@@ -85,6 +85,25 @@ pub struct GithubIssueReadParams<'a> {
     pub project_id: Option<i64>,
 }
 
+pub struct GithubIssueCreateParams<'a> {
+    pub owner: &'a str,
+    pub repo: &'a str,
+    pub title: &'a str,
+    pub body: &'a str,
+    pub labels: &'a [String],
+    pub connector_id: Option<&'a str>,
+    pub project_id: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CreatedGithubIssue {
+    pub number: i64,
+    pub key: String,
+    pub repo: String,
+    pub title: String,
+    pub url: Option<String>,
+}
+
 /// Built-in GitHub OAuth App Client ID for KlingKrunk Device Flow.
 pub const DEFAULT_CLIENT_ID: Option<&str> = Some("Ov23li87ffzRvdACZNKr");
 
@@ -107,6 +126,8 @@ const INTERNAL_MCP_TOOLS: &[&str] = &[
     "list_issues",
     "search_issues",
     "issue_read",
+    "issue_write",
+    "create_issue",
 ];
 
 pub fn is_allowed_tool(name: &str) -> bool {
@@ -1487,6 +1508,136 @@ pub async fn get_github_issue(
     .await
 }
 
+pub(crate) fn parse_created_github_issue(
+    val: &Value,
+    owner: &str,
+    repo: &str,
+    fallback_title: &str,
+) -> Result<CreatedGithubIssue, String> {
+    let unwrapped = unwrap_json_value(val.clone());
+    let item = unwrapped.get("issue").unwrap_or(&unwrapped);
+
+    let url = non_empty_str(item.get("html_url")).or_else(|| non_empty_str(item.get("url")));
+    let number = item
+        .get("number")
+        .and_then(|v| v.as_i64())
+        .or_else(|| {
+            url.as_deref()
+                .and_then(|u| u.rsplit('/').next())
+                .and_then(|s| s.parse::<i64>().ok())
+        })
+        .ok_or_else(|| {
+            format!(
+                "GitHub issue was created but response did not include an issue number: {unwrapped}"
+            )
+        })?;
+    let title = non_empty_str(item.get("title")).unwrap_or_else(|| fallback_title.to_string());
+    let repo_full = format!("{owner}/{repo}");
+    let resolved_url =
+        url.or_else(|| Some(format!("https://github.com/{repo_full}/issues/{number}")));
+
+    Ok(CreatedGithubIssue {
+        number,
+        key: format!("#{number}"),
+        repo: repo_full,
+        title,
+        url: resolved_url,
+    })
+}
+
+pub async fn create_github_issue_with_endpoints(
+    http: &reqwest::Client,
+    conn_mutex: &Mutex<rusqlite::Connection>,
+    params: GithubIssueCreateParams<'_>,
+    endpoints: &GithubEndpoints,
+) -> Result<CreatedGithubIssue, String> {
+    let owner = params.owner.trim();
+    let repo = params.repo.trim();
+    let title = params.title.trim();
+    if owner.is_empty() || repo.is_empty() {
+        return Err("GitHub owner and repo are required.".to_string());
+    }
+    if title.is_empty() {
+        return Err("Issue title is required.".to_string());
+    }
+
+    let mut session = connect_github_mcp_for_context(
+        http,
+        conn_mutex,
+        params.connector_id,
+        params.project_id,
+        endpoints,
+    )
+    .await?;
+
+    let mut write_args = json!({
+        "method": "create",
+        "owner": owner,
+        "repo": repo,
+        "title": title,
+        "body": params.body,
+    });
+    if !params.labels.is_empty()
+        && let Some(obj) = write_args.as_object_mut()
+    {
+        obj.insert("labels".to_string(), json!(params.labels));
+    }
+
+    let val = match session.call_tool("issue_write", write_args).await {
+        Ok(v) => v,
+        Err(first_err) => {
+            let mut fallback_args = json!({
+                "owner": owner,
+                "repo": repo,
+                "title": title,
+                "body": params.body,
+            });
+            if !params.labels.is_empty()
+                && let Some(obj) = fallback_args.as_object_mut()
+            {
+                obj.insert("labels".to_string(), json!(params.labels));
+            }
+            session
+                .call_tool("create_issue", fallback_args)
+                .await
+                .map_err(|_| first_err)?
+        }
+    };
+
+    parse_created_github_issue(&val, owner, repo, title)
+}
+
+#[allow(clippy::too_many_arguments)]
+#[tauri::command]
+pub async fn create_github_issue(
+    owner: String,
+    repo: String,
+    title: String,
+    body: String,
+    labels: Vec<String>,
+    connector_id: Option<String>,
+    project_id: Option<i64>,
+    state: State<'_, DbState>,
+    http_state: State<'_, crate::HttpClientState>,
+) -> Result<CreatedGithubIssue, String> {
+    let _ipc_guard = crate::diagnostics::ipc_guard("create_github_issue");
+    create_github_issue_with_endpoints(
+        &http_state.api,
+        &state.0,
+        GithubIssueCreateParams {
+            owner: &owner,
+            repo: &repo,
+            title: &title,
+            body: &body,
+            labels: &labels,
+            connector_id: connector_id.as_deref(),
+            project_id,
+        },
+        &GithubEndpoints::default(),
+    )
+    .await
+}
+
 async fn fetch_github_issue_detail(
     session: &mut McpClient,
     owner: &str,
@@ -2811,5 +2962,30 @@ mod tests {
         assert_eq!(a1.account_name.as_deref(), Some("alice"));
         assert_eq!(a2.assigned_project_count, 0);
         assert_eq!(a2.account_name.as_deref(), Some("bob"));
+    }
+
+    #[test]
+    fn test_parse_created_github_issue() {
+        let payload = json!({
+            "number": 128,
+            "title": "Add dark mode toggle",
+            "html_url": "https://github.com/acme/web/issues/128"
+        });
+        let created = parse_created_github_issue(&payload, "acme", "web", "Fallback").unwrap();
+        assert_eq!(created.number, 128);
+        assert_eq!(created.key, "#128");
+        assert_eq!(created.repo, "acme/web");
+        assert_eq!(created.title, "Add dark mode toggle");
+        assert_eq!(
+            created.url.as_deref(),
+            Some("https://github.com/acme/web/issues/128")
+        );
+
+        let url_only = json!({
+            "url": "https://github.com/acme/web/issues/99"
+        });
+        let created2 = parse_created_github_issue(&url_only, "acme", "web", "Fallback").unwrap();
+        assert_eq!(created2.number, 99);
+        assert_eq!(created2.title, "Fallback");
     }
 }

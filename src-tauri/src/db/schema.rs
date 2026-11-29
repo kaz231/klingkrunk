@@ -177,6 +177,25 @@ pub fn init_schema(conn: &Connection) -> Result<(), rusqlite::Error> {
             key TEXT PRIMARY KEY,
             value TEXT NOT NULL,
             updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+        );
+
+        CREATE TABLE IF NOT EXISTS issue_specs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            title TEXT NOT NULL,
+            project_id INTEGER NOT NULL,
+            issue_hosting TEXT NOT NULL CHECK(issue_hosting IN ('jira', 'github')),
+            jira_project_key TEXT,
+            jira_issue_type TEXT,
+            github_repo TEXT,
+            labels_json TEXT NOT NULL DEFAULT '[]',
+            title_spec TEXT NOT NULL DEFAULT '',
+            description_spec TEXT NOT NULL DEFAULT '',
+            agent_id TEXT NOT NULL DEFAULT 'claude',
+            agent_model TEXT,
+            agent_effort TEXT,
+            updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+            created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+            FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
         );",
     )?;
     migrate_tasks_issue_columns(conn)?;
@@ -186,7 +205,8 @@ pub fn init_schema(conn: &Connection) -> Result<(), rusqlite::Error> {
          CREATE INDEX IF NOT EXISTS idx_task_steps_task_id_status ON task_steps(task_id, status);
          CREATE INDEX IF NOT EXISTS idx_workflows_project_id ON workflows(project_id);
          CREATE INDEX IF NOT EXISTS idx_workflow_steps_workflow_id_order ON workflow_steps(workflow_id, step_order);
-         CREATE INDEX IF NOT EXISTS idx_connectors_provider ON connectors(provider);",
+         CREATE INDEX IF NOT EXISTS idx_connectors_provider ON connectors(provider);
+         CREATE INDEX IF NOT EXISTS idx_issue_specs_project_id ON issue_specs(project_id);",
     )?;
     Ok(())
 }
@@ -448,6 +468,7 @@ mod tests {
             "idx_workflows_project_id",
             "idx_workflow_steps_workflow_id_order",
             "idx_connectors_provider",
+            "idx_issue_specs_project_id",
         ];
         for idx_name in expected {
             assert!(

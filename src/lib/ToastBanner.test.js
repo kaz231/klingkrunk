@@ -62,4 +62,34 @@ describe("ToastBanner", () => {
     await vi.advanceTimersByTimeAsync(1500);
     expect(onDismiss).toHaveBeenCalledTimes(1);
   });
+
+  it("renders a clickable link when linkUrl is a safe HTTP(S) URL and ignores unsafe URLs", async () => {
+    const { rerender } = render(ToastBanner, {
+      toast: {
+        id: 1,
+        message: "Created Jira issue ENG-42.",
+        type: "success",
+        linkUrl: "https://acme.atlassian.net/browse/ENG-42",
+        linkLabel: "Open ENG-42",
+      },
+      onDismiss: vi.fn(),
+    });
+
+    const link = screen.getByRole("link", { name: /Open ENG-42/ });
+    expect(link.getAttribute("href")).toBe(
+      "https://acme.atlassian.net/browse/ENG-42",
+    );
+
+    await rerender({
+      toast: {
+        id: 2,
+        message: "Unsafe",
+        type: "success",
+        linkUrl: "javascript:alert(1)",
+        linkLabel: "Bad",
+      },
+      onDismiss: vi.fn(),
+    });
+    expect(screen.queryByRole("link")).toBeNull();
+  });
 });

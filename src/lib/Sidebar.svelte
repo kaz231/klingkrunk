@@ -6,6 +6,7 @@
     tasks = [],
     inProgressTaskIds = new Set(),
     projectsCount = 0,
+    issueSpecsCount = 0,
     selectedTaskId = null,
     activeView = "task",
     atlassianConnected = false,
@@ -13,6 +14,7 @@
     loading = false,
     onSelectTask,
     onSelectProjects,
+    onSelectIssueSpecs,
     onSelectIssues,
     onSelectGithubIssues,
     onAddTask,
@@ -206,6 +208,42 @@
         class="rounded-full bg-slate-800 px-2 py-0.5 text-[11px] font-medium text-slate-400"
       >
         {projectsCount}
+      </span>
+    </button>
+    <button
+      type="button"
+      onclick={() => onSelectIssueSpecs?.()}
+      aria-current={activeView === "issue-specs" ? "page" : undefined}
+      class="flex w-full cursor-pointer items-center justify-between gap-2.5 rounded-lg px-2.5 py-2 text-left text-sm font-medium transition focus-visible:ring-2 focus-visible:ring-sky-500 focus-visible:outline-none {activeView ===
+      'issue-specs'
+        ? 'bg-sky-500/15 text-white ring-1 ring-sky-500/30'
+        : 'text-slate-300 hover:bg-slate-800/70 hover:text-white'}"
+    >
+      <span class="flex items-center gap-2.5">
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.75"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+          class="h-4 w-4 shrink-0 {activeView === 'issue-specs'
+            ? 'text-sky-400'
+            : 'text-slate-400'}"
+        >
+          <path
+            d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"
+          />
+          <path d="M14 2v6h6" />
+          <path d="m9 15 2 2 4-4" />
+        </svg>
+        <span>Issue Specs</span>
+      </span>
+      <span
+        class="rounded-full bg-slate-800 px-2 py-0.5 text-[11px] font-medium text-slate-400"
+      >
+        {issueSpecsCount}
       </span>
     </button>
     <button

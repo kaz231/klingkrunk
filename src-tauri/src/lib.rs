@@ -3,6 +3,7 @@ pub mod db;
 pub mod diagnostics;
 pub mod git;
 pub mod github_mcp;
+pub mod issue_draft;
 mod llm;
 pub mod mcp_client;
 mod notifications;
@@ -21,14 +22,15 @@ pub mod workflow_spec;
 pub mod worktree;
 
 use atlassian_mcp::{
-    connect_atlassian_mcp, disconnect_atlassian_mcp, get_atlassian_connector_status,
-    get_atlassian_issue, search_atlassian_issues, select_atlassian_tenant,
+    connect_atlassian_mcp, create_atlassian_issue, disconnect_atlassian_mcp,
+    get_atlassian_connector_status, get_atlassian_issue, list_atlassian_issue_types,
+    list_atlassian_projects, search_atlassian_issues, select_atlassian_tenant,
 };
-use db::{NewTask, Project, StepTelemetry, Task, TaskStep, Workflow};
+use db::{IssueSpec, IssueSpecInput, NewTask, Project, StepTelemetry, Task, TaskStep, Workflow};
 use git::GitInfo;
 use rusqlite::Connection;
 use std::sync::Mutex;
-use tauri::{Manager, State};
+use tauri::{Emitter, Manager, State};
 use workflow_spec::WorkflowStepInput;
 use worktree::WorktreeInfo;
 
@@ -771,6 +773,100 @@ async fn send_test_notification() -> Result<(), String> {
     notifications::send_test_notification().await
 }
 
+#[tauri::command]
+fn list_issue_specs(state: State<'_, DbState>) -> Result<Vec<IssueSpec>, String> {
+    let _ipc_guard = crate::diagnostics::ipc_guard("list_issue_specs");
+    let conn = state.lock("list_issue_specs")?;
+    db::list_issue_specs(&conn).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn create_issue_spec(
+    input: IssueSpecInput,
+    state: State<'_, DbState>,
+) -> Result<IssueSpec, String> {
+    let _ipc_guard = crate::diagnostics::ipc_guard("create_issue_spec");
+    let conn = state.lock("create_issue_spec")?;
+    db::create_issue_spec(&conn, &input)
+}
+
+#[tauri::command]
+fn update_issue_spec(
+    id: i64,
+    input: IssueSpecInput,
+    state: State<'_, DbState>,
+) -> Result<IssueSpec, String> {
+    let _ipc_guard = crate::diagnostics::ipc_guard("update_issue_spec");
+    let conn = state.lock("update_issue_spec")?;
+    db::update_issue_spec(&conn, id, &input)
+}
+
+#[tauri::command]
+fn delete_issue_spec(id: i64, state: State<'_, DbState>) -> Result<bool, String> {
+    let _ipc_guard = crate::diagnostics::ipc_guard("delete_issue_spec");
+    let conn = state.lock("delete_issue_spec")?;
+    db::delete_issue_spec(&conn, id).map_err(|e| e.to_string())
+}
+
+#[allow(clippy::too_many_arguments)]
+#[tauri::command]
+async fn generate_issue_draft(
+    request_id: String,
+    spec_id: i64,
+    user_description: String,
+    previous_draft: Option<issue_draft::GeneratedIssueDraft>,
+    feedback: Option<String>,
+    app: tauri::AppHandle,
+    state: State<'_, DbState>,
+    jobs: State<'_, std::sync::Arc<issue_draft::IssueDraftJobRegistry>>,
+) -> Result<issue_draft::GeneratedIssueDraft, String> {
+    let _ipc_guard = crate::diagnostics::ipc_guard("generate_issue_draft");
+    let trimmed_desc = user_description.trim().to_string();
+    if trimmed_desc.is_empty() {
+        return Err("Task description cannot be empty.".to_string());
+    }
+
+    let spec = {
+        let conn = state.lock("generate_issue_draft")?;
+        db::get_issue_spec(&conn, spec_id)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| format!("Issue spec {spec_id} not found"))?
+    };
+
+    let agent = issue_draft::resolve_draft_agent(&spec.agent_id)?;
+    let jobs_arc = std::sync::Arc::clone(&jobs);
+    let cancel_flag = jobs_arc.register(&request_id);
+    let req_id_for_cleanup = request_id.clone();
+
+    let req = issue_draft::IssueDraftRequest {
+        request_id,
+        spec,
+        user_description: trimmed_desc,
+        previous_draft,
+        feedback,
+    };
+
+    tauri::async_runtime::spawn_blocking(move || {
+        let on_progress = |ev: issue_draft::IssueDraftProgressEvent| {
+            let _ = app.emit("issue-draft-progress", ev);
+        };
+        let res = agent.generate_draft(&req, &cancel_flag, &on_progress);
+        jobs_arc.unregister(&req_id_for_cleanup);
+        res
+    })
+    .await
+    .map_err(|e| format!("Issue draft task failed: {e}"))?
+}
+
+#[tauri::command]
+fn cancel_issue_draft(
+    request_id: String,
+    jobs: State<'_, std::sync::Arc<issue_draft::IssueDraftJobRegistry>>,
+) -> Result<bool, String> {
+    let _ipc_guard = crate::diagnostics::ipc_guard("cancel_issue_draft");
+    Ok(jobs.cancel(&request_id))
+}
+
 const DATA_DIR_ENV: &str = "KLINGKRUNK_DATA_DIR";
 const DB_FILENAME: &str = "klingkrunk.db";
 const LEGACY_DB_FILENAME: &str = "softwarefactory.db";
@@ -852,6 +948,9 @@ pub fn run() {
             window_state::restore_main_window(app.handle(), saved_window_state);
             app.manage(std::sync::Arc::new(terminal::TerminalState::new()));
             app.manage(std::sync::Arc::new(llm::LlmState::new()));
+            app.manage(std::sync::Arc::new(
+                issue_draft::IssueDraftJobRegistry::default(),
+            ));
             app.manage(HttpClientState::new().map_err(std::io::Error::other)?);
             app.manage(tauri_adapters::StepLogState::new(app.handle().clone()));
             let telemetry_state = tauri_adapters::start_telemetry_server(app.handle().clone())
@@ -911,6 +1010,9 @@ pub fn run() {
             disconnect_atlassian_mcp,
             search_atlassian_issues,
             get_atlassian_issue,
+            list_atlassian_projects,
+            list_atlassian_issue_types,
+            create_atlassian_issue,
             github_mcp::get_github_default_client_id,
             github_mcp::list_github_accounts,
             github_mcp::start_github_device_flow,
@@ -921,7 +1023,14 @@ pub fn run() {
             github_mcp::list_project_github_repos,
             github_mcp::search_github_issues,
             github_mcp::get_github_issue,
+            github_mcp::create_github_issue,
             github_mcp::call_github_mcp_tool,
+            list_issue_specs,
+            create_issue_spec,
+            update_issue_spec,
+            delete_issue_spec,
+            generate_issue_draft,
+            cancel_issue_draft,
             github_mcp::get_task_pr_details,
             tauri_adapters::get_tracked_pr_statuses,
             tauri_adapters::refresh_tracked_prs,

@@ -1,4 +1,5 @@
 mod claude;
+pub(crate) use claude::augmented_path_env;
 mod engine;
 mod git_step;
 mod github_step;

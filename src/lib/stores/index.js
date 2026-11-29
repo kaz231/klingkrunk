@@ -5,3 +5,4 @@ export {
   DEFAULT_TAB_ID,
 } from "./terminalsStore.svelte.js";
 export { createTasksStore } from "./tasksStore.svelte.js";
+export { createIssueSpecsStore } from "./issueSpecsStore.svelte.js";

@@ -1,11 +1,18 @@
 <script>
+  import { safeHttpUrl } from "./format.js";
+
   let { toast = null, durationMs = 4500, onDismiss } = $props();
+
+  let safeLinkUrl = $derived(safeHttpUrl(toast?.linkUrl));
 
   $effect(() => {
     if (!toast) return;
+    const timeoutMs =
+      toast.durationMs ??
+      (toast.linkUrl ? Math.max(durationMs, 9000) : durationMs);
     const id = setTimeout(() => {
       onDismiss?.();
-    }, durationMs);
+    }, timeoutMs);
     return () => clearTimeout(id);
   });
 </script>
@@ -14,7 +21,7 @@
   <div
     role="status"
     aria-live="polite"
-    class="fixed right-5 bottom-11 z-50 flex max-w-sm items-center gap-3 rounded-xl border px-4 py-3 text-xs shadow-2xl {toast.type ===
+    class="fixed right-5 bottom-11 z-50 flex max-w-md items-center gap-3 rounded-xl border px-4 py-3 text-xs shadow-2xl {toast.type ===
     'error'
       ? 'border-rose-500/40 bg-slate-900 text-rose-200'
       : 'border-emerald-500/40 bg-slate-900 text-emerald-200'}"
@@ -24,7 +31,20 @@
         ? 'bg-rose-400'
         : 'bg-emerald-400'}"
     ></span>
-    <span class="flex-1">{toast.message}</span>
+    <span class="flex-1">
+      {toast.message}
+      {#if safeLinkUrl}
+        <a
+          href={safeLinkUrl}
+          target="_blank"
+          rel="noopener noreferrer"
+          class="ml-1.5 inline-flex items-center gap-0.5 font-semibold text-sky-400 underline decoration-sky-400/50 underline-offset-2 transition hover:text-sky-300"
+        >
+          <span>{toast.linkLabel || "Open issue"}</span>
+          <span aria-hidden="true">↗</span>
+        </a>
+      {/if}
+    </span>
     <button
       type="button"
       onclick={() => onDismiss?.()}
