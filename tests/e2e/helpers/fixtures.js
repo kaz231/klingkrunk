@@ -3,6 +3,7 @@ import path from "node:path";
 import process from "node:process";
 import { fileURLToPath, URL } from "node:url";
 import { expect, test as baseTest } from "@playwright/test";
+import { AppPage } from "../pages/AppPage.js";
 
 const DEFAULT_TIMESTAMP = "2026-11-28T10:00:00Z";
 const DEFAULT_PORT = 4173;
@@ -248,10 +249,53 @@ export async function installSandboxDistRoute(pageOrContext, options = {}) {
   return true;
 }
 
+export function attachErrorGuards(page) {
+  const errors = [];
+  page.on("pageerror", (err) => {
+    errors.push(`pageerror: ${err.message}`);
+  });
+  page.on("console", (msg) => {
+    if (msg.type() === "error") {
+      errors.push(`console.error: ${msg.text()}`);
+    }
+  });
+  return errors;
+}
+
 export const test = baseTest.extend({
   page: async ({ page }, use) => {
     await installSandboxDistRoute(page);
     await use(page);
+  },
+  app: async ({ page }, use) => {
+    const errors = attachErrorGuards(page);
+    const app = new AppPage(page);
+    await use(app);
+    const relevant = app._consoleErrorsAllowed
+      ? errors.filter((e) => e.startsWith("pageerror:"))
+      : errors;
+    expect(relevant).toEqual([]);
+  },
+  openAppPage: async ({ context }, use) => {
+    const opened = [];
+    const factory = async () => {
+      const page = await context.newPage();
+      await installSandboxDistRoute(page);
+      const errors = attachErrorGuards(page);
+      const app = new AppPage(page);
+      opened.push({ page, app, errors });
+      return app;
+    };
+    await use(factory);
+    for (const entry of opened) {
+      if (!entry.page.isClosed()) {
+        await entry.page.close();
+      }
+      const relevant = entry.app._consoleErrorsAllowed
+        ? entry.errors.filter((e) => e.startsWith("pageerror:"))
+        : entry.errors;
+      expect(relevant).toEqual([]);
+    }
   },
 });
 
