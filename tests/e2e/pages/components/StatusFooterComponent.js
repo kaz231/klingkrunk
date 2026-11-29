@@ -1,7 +1,7 @@
 export class StatusFooterComponent {
   constructor(page) {
     this.page = page;
-    this.root = page.locator("footer");
+    this.root = page.locator("footer[aria-live='polite']");
     this.prPollProgressBar = this.root.getByRole("progressbar", {
       name: "GitHub polling progress",
     });
