@@ -299,6 +299,7 @@
           </span>
         </div>
         <div
+          data-testid="llm-stat-avg-inference"
           class="rounded-lg border border-slate-800/80 bg-slate-900/70 px-3 py-2"
         >
           <span
@@ -313,6 +314,7 @@
           </span>
         </div>
         <div
+          data-testid="llm-stat-avg-total"
           class="rounded-lg border border-slate-800/80 bg-slate-900/70 px-3 py-2"
         >
           <span

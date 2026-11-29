@@ -17,9 +17,17 @@ export class TaskHeaderComponent {
     this.archiveButton = page.getByRole("button", {
       name: "Archive task and remove worktree",
     });
-    this.deleteButton = page.getByRole("button", {
-      name: "Delete task",
+    this.refreshIssueButton = page.getByRole("button", {
+      name: "Refresh Issue",
     });
+    this.deleteButton = page.getByRole("button", {
+      name: "Delete",
+      exact: true,
+    });
+  }
+
+  async refreshIssue() {
+    await this.refreshIssueButton.click();
   }
 
   async toggleIssueDescription() {

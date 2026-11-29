@@ -17,6 +17,7 @@ import { ConfirmDialogs } from "./dialogs/ConfirmDialogs.js";
 import { CreateTaskDialog } from "./dialogs/CreateTaskDialog.js";
 import { SettingsDialog } from "./dialogs/SettingsDialog.js";
 import { RightSidebarDrawer } from "./drawers/RightSidebarDrawer.js";
+import { IssuesView } from "./views/IssuesView.js";
 import { ProjectsView } from "./views/ProjectsView.js";
 import { ProjectWorkflowsView } from "./views/ProjectWorkflowsView.js";
 import { TaskTimelineView } from "./views/TaskTimelineView.js";
@@ -35,6 +36,7 @@ export class AppPage {
     this.terminal = new TerminalView(page);
     this.projects = new ProjectsView(page);
     this.workflows = new ProjectWorkflowsView(page);
+    this.issues = new IssuesView(page);
     this.drawer = new RightSidebarDrawer(page);
     this.createTaskDialog = new CreateTaskDialog(page);
     this.settingsDialog = new SettingsDialog(page);
@@ -65,8 +67,8 @@ export class AppPage {
     await clearCalls(this.page);
   }
 
-  async failCommand(command, message) {
-    await failCommand(this.page, command, message);
+  async failCommand(command, message, options) {
+    await failCommand(this.page, command, message, options);
   }
 
   async overrideCommand(command, handlerOrValue) {
