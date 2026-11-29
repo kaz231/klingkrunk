@@ -7,52 +7,21 @@ import {
   createProjectTechnologies,
   createWorkflow,
   expect,
-  installSandboxDistRoute,
   test,
 } from "./helpers/fixtures.js";
-import {
-  clearCalls,
-  failCommand,
-  getCalls,
-  getMockState,
-  installTauriMock,
-} from "./helpers/tauriMock.js";
 
-function attachErrorGuards(page) {
-  const errors = [];
-  page.on("pageerror", (err) => {
-    errors.push(`pageerror: ${err.message}`);
-  });
-  page.on("console", (msg) => {
-    if (msg.type() === "error") {
-      errors.push(`console.error: ${msg.text()}`);
-    }
-  });
-  return errors;
-}
-
-async function openProjectWorkflows(page, projectIndex = 0) {
-  await page
-    .locator("aside[aria-label='Task sidebar']")
-    .getByRole("button", { name: /^Projects/ })
-    .click();
-  await page
-    .getByRole("button", { name: "Workflows", exact: true })
-    .nth(projectIndex)
-    .click();
-  await expect(
-    page.getByRole("heading", { level: 1, name: /— Workflows$/ }),
-  ).toBeVisible();
+async function openProjectWorkflows(app, projectIndex = 0) {
+  await app.sidebar.openProjects();
+  await app.projects.openWorkflows(projectIndex);
+  await expect(app.workflows.heading()).toBeVisible();
 }
 
 test.describe("Tier 1 — F3 Workflows Builder Core Flows", () => {
   test("T1.1 Auto-draft empty state, branch placeholder chips, base branch, and workflow creation", async ({
-    page,
+    app,
   }) => {
-    const errors = attachErrorGuards(page);
     const project = createProject({ id: 1, name: "klingkrunk" });
-    await installTauriMock(
-      page,
+    await app.boot(
       createEmptySeed({
         projects: [project],
         gitInfoByPath: {
@@ -63,59 +32,48 @@ test.describe("Tier 1 — F3 Workflows Builder Core Flows", () => {
         },
       }),
     );
-    await page.goto("/");
 
-    await openProjectWorkflows(page);
+    await openProjectWorkflows(app);
 
-    await expect(
-      page.getByRole("heading", {
-        level: 1,
-        name: "klingkrunk — Workflows",
-      }),
-    ).toBeVisible();
-    await expect(page.getByText("Saved Workflows (0)")).toBeVisible();
-    await expect(page.getByText("Unsaved draft")).toBeVisible();
-    await expect(page.getByLabel("Workflow Name")).toHaveValue(
-      "Default Workflow",
-    );
-    await expect(page.getByLabel("Default for this project")).toBeChecked();
-    await expect(
-      page.getByRole("button", { name: "Delete Workflow" }),
-    ).toHaveCount(0);
+    await expect(app.workflows.heading("klingkrunk")).toBeVisible();
+    await expect(app.page.getByText("Saved Workflows (0)")).toBeVisible();
+    await expect(app.page.getByText("Unsaved draft")).toBeVisible();
+    await expect(app.workflows.nameInput).toHaveValue("Default Workflow");
+    await expect(app.workflows.defaultCheckbox).toBeChecked();
+    await expect(app.workflows.deleteWorkflowButton).toHaveCount(0);
 
     // Wait for remote branches to populate
-    const baseBranchSelect = page.getByLabel(/Base Branch/);
     await expect(
-      baseBranchSelect.locator("option[value='develop']"),
+      app.workflows.baseBranchSelect.locator("option[value='develop']"),
     ).toHaveCount(1);
 
-    await page.getByLabel("Workflow Name").fill("Feature Flow");
-    await page.getByLabel("Branch Naming Template").fill("feat/{key}");
-    await page.getByRole("button", { name: "{ai-title}", exact: true }).click();
-    await expect(page.getByLabel("Branch Naming Template")).toHaveValue(
+    await app.workflows.nameInput.fill("Feature Flow");
+    await app.workflows.branchTemplateInput.fill("feat/{key}");
+    await app.page
+      .getByRole("button", { name: "{ai-title}", exact: true })
+      .click();
+    await expect(app.workflows.branchTemplateInput).toHaveValue(
       "feat/{key}-{ai-title}",
     );
-    await expect(
-      page.getByText("feat/PROJ-123-implement-user-login-flow"),
-    ).toBeVisible();
+    await expect(app.workflows.branchPreview).toHaveText(
+      "feat/PROJ-123-implement-user-login-flow",
+    );
 
-    await baseBranchSelect.selectOption("develop");
-    await page.getByRole("button", { name: "Add Script Step" }).click();
-    const step1Card = page.locator("ol > li").nth(1);
+    await app.workflows.baseBranchSelect.selectOption("develop");
+    await app.workflows.addStep("Add Script Step");
+    const step1Card = app.workflows.stepCard(0);
     await step1Card.getByLabel("Command").fill("pnpm test");
 
-    await page.getByRole("button", { name: "Create Workflow" }).click();
+    await app.workflows.createWorkflow();
 
-    await expect(page.getByText("Workflow saved.")).toBeVisible();
-    await expect(page.getByText("Saved Workflows (1)")).toBeVisible();
+    await expect(app.page.getByText("Workflow saved.")).toBeVisible();
+    await expect(app.page.getByText("Saved Workflows (1)")).toBeVisible();
     await expect(
-      page.getByRole("button", { name: /Feature Flow.*Default/ }),
+      app.workflows.workflowButton(/Feature Flow.*Default/),
     ).toBeVisible();
-    await expect(
-      page.getByRole("button", { name: "Delete Workflow" }),
-    ).toBeVisible();
+    await expect(app.workflows.deleteWorkflowButton).toBeVisible();
 
-    const createCalls = await getCalls(page, "create_project_workflow");
+    const createCalls = await app.getCalls("create_project_workflow");
     expect(createCalls).toHaveLength(1);
     expect(createCalls[0].args).toMatchObject({
       projectId: 1,
@@ -125,13 +83,11 @@ test.describe("Tier 1 — F3 Workflows Builder Core Flows", () => {
       baseBranch: "develop",
     });
     expect(createCalls[0].args.steps).toHaveLength(1);
-    expect(errors).toEqual([]);
   });
 
   test("T1.2 Select existing workflow, update fields, and toggle Default exclusivity", async ({
-    page,
+    app,
   }) => {
-    const errors = attachErrorGuards(page);
     const wf1 = createWorkflow({
       id: 1,
       project_id: 1,
@@ -147,55 +103,51 @@ test.describe("Tier 1 — F3 Workflows Builder Core Flows", () => {
       base_branch: "release/v1",
       steps: [],
     });
-    await installTauriMock(
-      page,
+    await app.boot(
       createPopulatedSeed({
         workflows: [wf1, wf2],
       }),
     );
-    await page.goto("/");
 
-    await openProjectWorkflows(page);
-    await expect(page.getByText("Saved Workflows (2)")).toBeVisible();
-    await expect(page.getByLabel("Workflow Name")).toHaveValue("CI Pipeline");
+    await openProjectWorkflows(app);
+    await expect(app.page.getByText("Saved Workflows (2)")).toBeVisible();
+    await expect(app.workflows.nameInput).toHaveValue("CI Pipeline");
 
-    await page.getByRole("button", { name: /Release/ }).click();
-    await expect(page.getByLabel("Workflow Name")).toHaveValue("Release");
-    await expect(page.getByLabel(/Base Branch/)).toHaveValue("release/v1");
+    await app.workflows.selectWorkflow(/Release/);
+    await expect(app.workflows.nameInput).toHaveValue("Release");
+    await expect(app.workflows.baseBranchSelect).toHaveValue("release/v1");
     await expect(
-      page.getByText("release/v1 (not in remote refs)"),
+      app.page.getByText("release/v1 (not in remote refs)"),
     ).toBeAttached();
 
-    await page.getByLabel("Workflow Name").fill("Release v2");
-    await page.getByLabel("Default for this project").check();
-    await page.getByRole("button", { name: "Save Changes" }).click();
+    await app.workflows.nameInput.fill("Release v2");
+    await app.workflows.defaultCheckbox.check();
+    await app.workflows.saveChanges();
 
-    await expect(page.getByText("Workflow saved.")).toBeVisible();
+    await expect(app.page.getByText("Workflow saved.")).toBeVisible();
     await expect(
-      page.getByRole("button", { name: /Release v2.*Default/ }),
+      app.workflows.workflowButton(/Release v2.*Default/),
     ).toBeVisible();
 
-    const state = await getMockState(page);
+    const state = await app.getMockState();
     const updatedWf1 = state.workflows.find((w) => w.id === 1);
     const updatedWf2 = state.workflows.find((w) => w.id === 2);
     expect(updatedWf1.is_default).toBe(false);
     expect(updatedWf2.is_default).toBe(true);
     expect(updatedWf2.name).toBe("Release v2");
 
-    const updateCalls = await getCalls(page, "update_project_workflow");
+    const updateCalls = await app.getCalls("update_project_workflow");
     expect(updateCalls).toHaveLength(1);
     expect(updateCalls[0].args).toMatchObject({
       workflowId: 2,
       name: "Release v2",
       isDefault: true,
     });
-    expect(errors).toEqual([]);
   });
 
   test("T1.3 Delete workflow falls back to remaining workflow then auto-draft", async ({
-    page,
+    app,
   }) => {
-    const errors = attachErrorGuards(page);
     const wf1 = createWorkflow({
       id: 1,
       project_id: 1,
@@ -210,40 +162,32 @@ test.describe("Tier 1 — F3 Workflows Builder Core Flows", () => {
       is_default: false,
       steps: [],
     });
-    await installTauriMock(
-      page,
+    await app.boot(
       createPopulatedSeed({
         workflows: [wf1, wf2],
       }),
     );
-    await page.goto("/");
 
-    await openProjectWorkflows(page);
-    await page.getByRole("button", { name: /Secondary/ }).click();
-    await page.getByRole("button", { name: "Delete Workflow" }).click();
+    await openProjectWorkflows(app);
+    await app.workflows.selectWorkflow(/Secondary/);
+    await app.workflows.deleteWorkflow();
 
-    await expect(page.getByText("Saved Workflows (1)")).toBeVisible();
-    await expect(page.getByRole("button", { name: /Secondary/ })).toHaveCount(
-      0,
-    );
-    await expect(page.getByLabel("Workflow Name")).toHaveValue("Primary");
+    await expect(app.page.getByText("Saved Workflows (1)")).toBeVisible();
+    await expect(app.workflows.workflowButton(/Secondary/)).toHaveCount(0);
+    await expect(app.workflows.nameInput).toHaveValue("Primary");
 
-    await page.getByRole("button", { name: "Delete Workflow" }).click();
-    await expect(page.getByText("Saved Workflows (0)")).toBeVisible();
-    await expect(page.getByText("Unsaved draft")).toBeVisible();
-    await expect(
-      page.getByRole("button", { name: "Delete Workflow" }),
-    ).toHaveCount(0);
+    await app.workflows.deleteWorkflow();
+    await expect(app.page.getByText("Saved Workflows (0)")).toBeVisible();
+    await expect(app.page.getByText("Unsaved draft")).toBeVisible();
+    await expect(app.workflows.deleteWorkflowButton).toHaveCount(0);
 
-    const deleteCalls = await getCalls(page, "delete_project_workflow");
+    const deleteCalls = await app.getCalls("delete_project_workflow");
     expect(deleteCalls.map((c) => c.args.workflowId)).toEqual([2, 1]);
-    expect(errors).toEqual([]);
   });
 
   test("T1.4 Author all 7 step types and save typed configurations", async ({
-    page,
+    app,
   }) => {
-    const errors = attachErrorGuards(page);
     const project = createProject({
       id: 1,
       name: "klingkrunk",
@@ -276,30 +220,27 @@ test.describe("Tier 1 — F3 Workflows Builder Core Flows", () => {
         }),
       },
     });
-    await installTauriMock(page, seed);
-    await page.goto("/");
+    await app.boot(seed);
 
-    await openProjectWorkflows(page);
+    await openProjectWorkflows(app);
 
     // Wait for project context (tech buttons, remote branches, PR templates)
     await expect(
-      page.getByRole("button", { name: "Install pnpm dependencies" }),
+      app.workflows.addStepButton("Install pnpm dependencies"),
     ).toBeVisible();
-    await expect(
-      page.getByRole("button", { name: "Run pnpm script" }),
-    ).toBeVisible();
+    await expect(app.workflows.addStepButton("Run pnpm script")).toBeVisible();
 
-    await page.getByLabel("Workflow Name").fill("All 7 Steps");
+    await app.workflows.nameInput.fill("All 7 Steps");
 
     // 1. Script
-    await page.getByRole("button", { name: "Add Script Step" }).click();
-    const s1 = page.locator("ol > li").nth(1);
+    await app.workflows.addStep("Add Script Step");
+    const s1 = app.workflows.stepCard(0);
     await s1.getByLabel(/Label/).fill("Build");
     await s1.getByLabel("Command").fill("pnpm build");
 
     // 2. AI Agent
-    await page.getByRole("button", { name: "Add AI Agent Step" }).click();
-    const s2 = page.locator("ol > li").nth(2);
+    await app.workflows.addStep("Add AI Agent Step");
+    const s2 = app.workflows.stepCard(1);
     await s2.getByLabel("Coding Agent").selectOption("claude");
     await s2.getByLabel("Model").selectOption("sonnet");
     await s2.getByLabel("Effort").selectOption("high");
@@ -312,8 +253,8 @@ test.describe("Tier 1 — F3 Workflows Builder Core Flows", () => {
     await s2.getByLabel("Prompt").fill("Solve {key}");
 
     // 3. GitHub MCP
-    await page.getByRole("button", { name: "Add GitHub MCP Step" }).click();
-    const s3 = page.locator("ol > li").nth(3);
+    await app.workflows.addStep("Add GitHub MCP Step");
+    const s3 = app.workflows.stepCard(2);
     await s3
       .getByLabel("GitHub MCP Tool")
       .selectOption("pull_request_review_write");
@@ -321,16 +262,14 @@ test.describe("Tier 1 — F3 Workflows Builder Core Flows", () => {
     await s3.getByLabel("Review Event").selectOption("APPROVE");
 
     // 4. Commit & Push
-    await page.getByRole("button", { name: "Add Commit & Push Step" }).click();
-    const s4 = page.locator("ol > li").nth(4);
+    await app.workflows.addStep("Add Commit & Push Step");
+    const s4 = app.workflows.stepCard(3);
     await expect(s4.getByLabel("AI Agent for Summary")).toHaveValue("local");
     await expect(s4.getByText(/Preview: PROJ-123:/)).toBeVisible();
 
     // 5. Create Pull Request
-    await page
-      .getByRole("button", { name: "Add Create Pull Request Step" })
-      .click();
-    const s5 = page.locator("ol > li").nth(5);
+    await app.workflows.addStep("Add Create Pull Request Step");
+    const s5 = app.workflows.stepCard(4);
     await expect(s5.getByLabel("PR Template")).toHaveValue(
       ".github/pull_request_template.md",
     );
@@ -339,25 +278,23 @@ test.describe("Tier 1 — F3 Workflows Builder Core Flows", () => {
     await s5.getByLabel("PR State").selectOption("draft");
 
     // 6. JS Install
-    await page
-      .getByRole("button", { name: "Install pnpm dependencies" })
-      .click();
-    const s6 = page.locator("ol > li").nth(6);
+    await app.workflows.addStep("Install pnpm dependencies");
+    const s6 = app.workflows.stepCard(5);
     await s6.getByLabel(/Additional Arguments/).fill("--frozen-lockfile");
     await expect(s6.locator("code")).toContainText(
       "pnpm install --frozen-lockfile",
     );
 
     // 7. JS Script
-    await page.getByRole("button", { name: "Run pnpm script" }).click();
-    const s7 = page.locator("ol > li").nth(7);
+    await app.workflows.addStep("Run pnpm script");
+    const s7 = app.workflows.stepCard(6);
     await s7.getByLabel(/Working Directory/).selectOption("apps/web");
     await expect(s7.locator("code").first()).toContainText("npm run dev");
 
-    await page.getByRole("button", { name: "Create Workflow" }).click();
-    await expect(page.getByText("Workflow saved.")).toBeVisible();
+    await app.workflows.createWorkflow();
+    await expect(app.page.getByText("Workflow saved.")).toBeVisible();
 
-    const createCalls = await getCalls(page, "create_project_workflow");
+    const createCalls = await app.getCalls("create_project_workflow");
     expect(createCalls).toHaveLength(1);
     const savedSteps = createCalls[0].args.steps;
     expect(savedSteps.map((s) => s.step_type)).toEqual([
@@ -395,15 +332,12 @@ test.describe("Tier 1 — F3 Workflows Builder Core Flows", () => {
       cwd: "apps/web",
       script: "dev",
     });
-    expect(errors).toEqual([]);
   });
 
   test("T1.5 Reorder steps (Move up / Move down) and remove step", async ({
-    page,
+    app,
   }) => {
-    const errors = attachErrorGuards(page);
-    await installTauriMock(
-      page,
+    await app.boot(
       createPopulatedSeed({
         workflows: [
           createWorkflow({
@@ -415,17 +349,16 @@ test.describe("Tier 1 — F3 Workflows Builder Core Flows", () => {
         ],
       }),
     );
-    await page.goto("/");
 
-    await openProjectWorkflows(page);
+    await openProjectWorkflows(app);
 
-    await page.getByRole("button", { name: "Add Script Step" }).click();
-    await page.getByRole("button", { name: "Add AI Agent Step" }).click();
-    await page.getByRole("button", { name: "Add Script Step" }).click();
+    await app.workflows.addStep("Add Script Step");
+    await app.workflows.addStep("Add AI Agent Step");
+    await app.workflows.addStep("Add Script Step");
 
-    const stepCard1 = page.locator("ol > li").nth(1);
-    const stepCard2 = page.locator("ol > li").nth(2);
-    const stepCard3 = page.locator("ol > li").nth(3);
+    const stepCard1 = app.workflows.stepCard(0);
+    const stepCard2 = app.workflows.stepCard(1);
+    const stepCard3 = app.workflows.stepCard(2);
 
     await stepCard1.getByLabel(/Label/).fill("Step A");
     await stepCard1.getByLabel("Command").fill("echo A");
@@ -443,7 +376,7 @@ test.describe("Tier 1 — F3 Workflows Builder Core Flows", () => {
       stepCard3.getByRole("button", { name: "Move step down" }),
     ).toBeDisabled();
 
-    // Move Step A down -> Step B becomes first user step (index 1), Step A becomes second (index 2)
+    // Move Step A down -> Step B becomes first user step (index 0), Step A becomes second (index 1)
     await stepCard1.getByRole("button", { name: "Move step down" }).click();
     await expect(stepCard1.getByLabel(/Label/)).toHaveValue("Step B");
     await expect(stepCard2.getByLabel(/Label/)).toHaveValue("Step A");
@@ -452,26 +385,23 @@ test.describe("Tier 1 — F3 Workflows Builder Core Flows", () => {
     await stepCard2
       .getByRole("button", { name: "Remove step", exact: true })
       .click();
-    await expect(page.locator("ol > li")).toHaveCount(3);
+    await expect(app.workflows.stepCards).toHaveCount(2);
 
-    await page.getByRole("button", { name: "Save Changes" }).click();
-    await expect(page.getByText("Workflow saved.")).toBeVisible();
+    await app.workflows.saveChanges();
+    await expect(app.page.getByText("Workflow saved.")).toBeVisible();
 
-    const updateCalls = await getCalls(page, "update_project_workflow");
+    const updateCalls = await app.getCalls("update_project_workflow");
     expect(updateCalls).toHaveLength(1);
     expect(updateCalls[0].args.steps.map((s) => s.label)).toEqual([
       "Step B",
       "Step C",
     ]);
-    expect(errors).toEqual([]);
   });
 
   test("T1.6 Slack sidekick toggle, Channel ID, 8 placeholder chips, and removal", async ({
-    page,
+    app,
   }) => {
-    const errors = attachErrorGuards(page);
-    await installTauriMock(
-      page,
+    await app.boot(
       createPopulatedSeed({
         workflows: [
           createWorkflow({
@@ -493,10 +423,9 @@ test.describe("Tier 1 — F3 Workflows Builder Core Flows", () => {
         ],
       }),
     );
-    await page.goto("/");
 
-    await openProjectWorkflows(page);
-    const stepCard = page.locator("ol > li").nth(1);
+    await openProjectWorkflows(app);
+    const stepCard = app.workflows.stepCard(0);
     await stepCard
       .getByRole("button", { name: /Add Slack Notification Side-kick/ })
       .click();
@@ -532,73 +461,67 @@ test.describe("Tier 1 — F3 Workflows Builder Core Flows", () => {
       .click();
     await expect(msgInput).toHaveValue("{pr_url}{step_status}");
 
-    await page.getByRole("button", { name: "Save Changes" }).click();
-    await expect(page.getByText("Workflow saved.")).toBeVisible();
+    await app.workflows.saveChanges();
+    await expect(app.page.getByText("Workflow saved.")).toBeVisible();
 
-    let updateCalls = await getCalls(page, "update_project_workflow");
+    let updateCalls = await app.getCalls("update_project_workflow");
     expect(updateCalls[0].args.steps[0].slack_notification).toEqual({
       channel_id: "C0123456789",
       message_template: "{pr_url}{step_status}",
     });
 
-    await clearCalls(page);
+    await app.clearCalls();
     await stepCard.getByRole("button", { name: "Remove", exact: true }).click();
-    await page.getByRole("button", { name: "Save Changes" }).click();
-    await expect(page.getByText("Workflow saved.")).toBeVisible();
+    await app.workflows.saveChanges();
+    await expect(app.page.getByText("Workflow saved.")).toBeVisible();
 
-    updateCalls = await getCalls(page, "update_project_workflow");
+    updateCalls = await app.getCalls("update_project_workflow");
     expect(updateCalls[0].args.steps[0].slack_notification).toBeNull();
-    expect(errors).toEqual([]);
   });
 });
 
 test.describe("Tier 2 — F3 Workflows Boundary & Error Cases", () => {
   test("T2.1 canSaveWorkflow validation gates Save on invalid inputs while allowing 0-step workflows", async ({
-    page,
+    app,
   }) => {
-    const errors = attachErrorGuards(page);
-    await installTauriMock(
-      page,
+    await app.boot(
       createEmptySeed({
         projects: [createProject({ id: 1 })],
         codingAgents: createCodingAgents(),
       }),
     );
-    await page.goto("/");
 
-    await openProjectWorkflows(page);
-    const saveBtn = page.getByRole("button", { name: "Create Workflow" });
+    await openProjectWorkflows(app);
+    const saveBtn = app.workflows.createWorkflowButton;
     await expect(saveBtn).toBeEnabled();
 
-    await page.getByLabel("Workflow Name").fill("   ");
+    await app.workflows.nameInput.fill("   ");
     await expect(saveBtn).toBeDisabled();
-    await page.getByLabel("Workflow Name").fill("Valid Name");
+    await app.workflows.nameInput.fill("Valid Name");
     await expect(saveBtn).toBeEnabled();
 
-    await page.getByLabel("Branch Naming Template").fill("   ");
+    await app.workflows.branchTemplateInput.fill("   ");
     await expect(saveBtn).toBeDisabled();
-    await page.getByLabel("Branch Naming Template").fill("{key}-{title}");
+    await app.workflows.branchTemplateInput.fill("{key}-{title}");
     await expect(saveBtn).toBeEnabled();
 
     // Script step requires command
-    await page.getByRole("button", { name: "Add Script Step" }).click();
-    const s1 = page.locator("ol > li").nth(1);
+    await app.workflows.addStep("Add Script Step");
+    const s1 = app.workflows.stepCard(0);
     await expect(saveBtn).toBeDisabled();
     await s1.getByLabel("Command").fill("echo ok");
     await expect(saveBtn).toBeEnabled();
 
     // AI Agent step requires prompt
-    await page.getByRole("button", { name: "Add AI Agent Step" }).click();
-    const s2 = page.locator("ol > li").nth(2);
+    await app.workflows.addStep("Add AI Agent Step");
+    const s2 = app.workflows.stepCard(1);
     await expect(saveBtn).toBeDisabled();
     await s2.getByLabel("Prompt").fill("Fix bug");
     await expect(saveBtn).toBeEnabled();
 
     // Create Pull Request with custom template cleared
-    await page
-      .getByRole("button", { name: "Add Create Pull Request Step" })
-      .click();
-    const s3 = page.locator("ol > li").nth(3);
+    await app.workflows.addStep("Add Create Pull Request Step");
+    const s3 = app.workflows.stepCard(2);
     await s3.getByLabel("Custom PR Description Template").fill("");
     await expect(saveBtn).toBeDisabled();
     await s3.getByLabel("Custom PR Description Template").fill("## Summary");
@@ -615,13 +538,11 @@ test.describe("Tier 2 — F3 Workflows Boundary & Error Cases", () => {
     await expect(saveBtn).toBeDisabled();
     await s1.getByLabel("Message Template").fill("Done!");
     await expect(saveBtn).toBeEnabled();
-    expect(errors).toEqual([]);
   });
 
   test("T2.2 Switching projects mid-edit resets dirty draft, banners, and tech buttons cleanly", async ({
-    page,
+    app,
   }) => {
-    const errors = attachErrorGuards(page);
     const projA = createProject({
       id: 1,
       name: "Project A",
@@ -646,8 +567,7 @@ test.describe("Tier 2 — F3 Workflows Boundary & Error Cases", () => {
       name: "Beta WF",
       steps: [],
     });
-    await installTauriMock(
-      page,
+    await app.boot(
       createEmptySeed({
         projects: [projA, projB],
         workflows: [wfA, wfB],
@@ -657,47 +577,36 @@ test.describe("Tier 2 — F3 Workflows Boundary & Error Cases", () => {
         },
       }),
     );
-    await page.goto("/");
 
-    await openProjectWorkflows(page, 0);
+    await openProjectWorkflows(app, 0);
+    await expect(app.workflows.heading("Project A")).toBeVisible();
     await expect(
-      page.getByRole("heading", { level: 1, name: "Project A — Workflows" }),
-    ).toBeVisible();
-    await expect(
-      page.getByRole("button", { name: "Install pnpm dependencies" }),
+      app.workflows.addStepButton("Install pnpm dependencies"),
     ).toBeVisible();
 
-    await page.getByRole("button", { name: "Save Changes" }).click();
-    await expect(page.getByText("Workflow saved.")).toBeVisible();
+    await app.workflows.saveChanges();
+    await expect(app.page.getByText("Workflow saved.")).toBeVisible();
 
-    await page.getByLabel("Workflow Name").fill("Dirty Draft A");
-    await page.getByRole("button", { name: "Add Script Step" }).click();
-    await page.getByRole("button", { name: "Projects", exact: true }).click();
+    await app.workflows.nameInput.fill("Dirty Draft A");
+    await app.workflows.addStep("Add Script Step");
+    await app.workflows.backToProjects();
 
-    await page
-      .getByRole("button", { name: "Workflows", exact: true })
-      .nth(1)
-      .click();
+    await app.projects.openWorkflows(1);
+    await expect(app.workflows.heading("Project B")).toBeVisible();
+    await expect(app.workflows.nameInput).toHaveValue("Beta WF");
+    await expect(app.page.getByText("Workflow saved.")).toHaveCount(0);
     await expect(
-      page.getByRole("heading", { level: 1, name: "Project B — Workflows" }),
-    ).toBeVisible();
-    await expect(page.getByLabel("Workflow Name")).toHaveValue("Beta WF");
-    await expect(page.getByText("Workflow saved.")).toHaveCount(0);
-    await expect(
-      page.getByRole("button", { name: "Install pnpm dependencies" }),
+      app.workflows.addStepButton("Install pnpm dependencies"),
     ).toHaveCount(0);
 
-    const state = await getMockState(page);
+    const state = await app.getMockState();
     expect(state.workflows.find((w) => w.id === 1).name).toBe("Alpha WF");
-    expect(errors).toEqual([]);
   });
 
   test("T2.3 create_project_workflow, update_project_workflow, and delete_project_workflow IPC failures", async ({
-    page,
+    app,
   }) => {
-    const errors = attachErrorGuards(page);
-    await installTauriMock(
-      page,
+    await app.boot(
       createPopulatedSeed({
         workflows: [
           createWorkflow({
@@ -709,87 +618,70 @@ test.describe("Tier 2 — F3 Workflows Boundary & Error Cases", () => {
         ],
       }),
     );
-    await page.goto("/");
 
-    await openProjectWorkflows(page);
+    await openProjectWorkflows(app);
 
     // 1. Update failure
-    await failCommand(
-      page,
+    await app.failCommand(
       "update_project_workflow",
       "Backend validation failed",
     );
-    await page.getByRole("button", { name: "Save Changes" }).click();
-    await expect(page.getByText("Backend validation failed")).toBeVisible();
-    await expect(page.getByText("Workflow saved.")).toHaveCount(0);
-    await expect(
-      page.getByRole("button", { name: "Save Changes" }),
-    ).toBeEnabled();
+    await app.workflows.saveChanges();
+    await expect(app.workflows.errorBanner).toContainText(
+      "Backend validation failed",
+    );
+    await expect(app.page.getByText("Workflow saved.")).toHaveCount(0);
+    await expect(app.workflows.saveChangesButton).toBeEnabled();
 
     // 2. Delete failure
-    await failCommand(
-      page,
-      "delete_project_workflow",
+    await app.failCommand("delete_project_workflow", "Cannot delete workflow");
+    await app.workflows.deleteWorkflow();
+    await expect(app.workflows.errorBanner).toContainText(
       "Cannot delete workflow",
     );
-    await page.getByRole("button", { name: "Delete Workflow" }).click();
-    await expect(page.getByText("Cannot delete workflow")).toBeVisible();
-    await expect(
-      page.getByRole("button", { name: /Existing WF/ }),
-    ).toBeVisible();
-    await expect(
-      page.getByRole("button", { name: "Delete Workflow" }),
-    ).toBeEnabled();
+    await expect(app.workflows.workflowButton(/Existing WF/)).toBeVisible();
+    await expect(app.workflows.deleteWorkflowButton).toBeEnabled();
 
     // 3. Create failure
-    await page.getByRole("button", { name: "New Workflow" }).click();
-    await failCommand(page, "create_project_workflow", "Duplicate name");
-    await page.getByLabel("Workflow Name").fill("Bad WF");
-    await page.getByRole("button", { name: "Create Workflow" }).click();
-    await expect(page.getByText("Duplicate name")).toBeVisible();
-    await expect(
-      page.getByRole("button", { name: "Create Workflow" }),
-    ).toBeEnabled();
-    expect(errors).toEqual([]);
+    await app.workflows.newWorkflowButton.click();
+    await app.failCommand("create_project_workflow", "Duplicate name");
+    await app.workflows.nameInput.fill("Bad WF");
+    await app.workflows.createWorkflow();
+    await expect(app.workflows.errorBanner).toContainText("Duplicate name");
+    await expect(app.workflows.createWorkflowButton).toBeEnabled();
   });
 
   test("T2.4 insertAtCursor middle-of-text caret insertion and branch template sanitization", async ({
-    page,
+    app,
   }) => {
-    const errors = attachErrorGuards(page);
-    await installTauriMock(
-      page,
+    await app.boot(
       createPopulatedSeed({
         workflows: [],
         codingAgents: createCodingAgents(),
       }),
     );
-    await page.goto("/");
 
-    await openProjectWorkflows(page);
+    await openProjectWorkflows(app);
 
     // Branch template sanitization & length cap
-    const branchInput = page.getByLabel("Branch Naming Template");
-    await branchInput.fill("feat//..{key}:*{title} test.lock/");
-    await expect(
-      page.getByText("feat/PROJ-123-add-user-login-flow-test-lock"),
-    ).toBeVisible();
+    await app.workflows.branchTemplateInput.fill(
+      "feat//..{key}:*{title} test.lock/",
+    );
+    await expect(app.workflows.branchPreview).toHaveText(
+      "feat/PROJ-123-add-user-login-flow-test-lock",
+    );
 
-    await branchInput.fill("feat/@{bad}/{key}");
-    await expect(page.getByText("feat/bad/PROJ-123")).toBeVisible();
+    await app.workflows.branchTemplateInput.fill("feat/@{bad}/{key}");
+    await expect(app.workflows.branchPreview).toHaveText("feat/bad/PROJ-123");
 
     const longPrefix = "a".repeat(260);
-    await branchInput.fill(`${longPrefix}-{title}`);
-    const previewSpan = page
-      .locator("p", { hasText: /Preview for PROJ-123/ })
-      .locator("span")
-      .last();
-    const previewText = (await previewSpan.innerText()).trim();
+    await app.workflows.branchTemplateInput.fill(`${longPrefix}-{title}`);
+    const previewText = (await app.workflows.branchPreview.innerText()).trim();
     expect(previewText.length).toBeLessThanOrEqual(240);
 
     // insertAtCursor on AI Agent Prompt
-    await page.getByRole("button", { name: "Add AI Agent Step" }).click();
-    const stepCard = page.locator("ol > li").nth(1);
+    await app.workflows.addStep("Add AI Agent Step");
+    const stepCard = app.workflows.stepCard(0);
     const promptEl = stepCard.getByLabel("Prompt");
     await promptEl.fill("Hello world");
     await promptEl.evaluate((el) => {
@@ -813,15 +705,12 @@ test.describe("Tier 2 — F3 Workflows Boundary & Error Cases", () => {
       .getByRole("button", { name: "{step_status}", exact: true })
       .click();
     await expect(slackMsg).toHaveValue("Status: {step_status} done");
-    expect(errors).toEqual([]);
   });
 
   test("T2.5 Graceful fallbacks when codingAgents, remoteBranches, and prTemplates are empty", async ({
-    page,
+    app,
   }) => {
-    const errors = attachErrorGuards(page);
-    await installTauriMock(
-      page,
+    await app.boot(
       createEmptySeed({
         projects: [createProject({ id: 1 })],
         codingAgents: [],
@@ -829,80 +718,66 @@ test.describe("Tier 2 — F3 Workflows Boundary & Error Cases", () => {
         prTemplatesByProject: {},
       }),
     );
-    await page.goto("/");
 
-    await openProjectWorkflows(page);
+    await openProjectWorkflows(app);
 
-    const baseBranchOptions = page.getByLabel(/Base Branch/).locator("option");
+    const baseBranchOptions = app.workflows.baseBranchSelect.locator("option");
     await expect(baseBranchOptions).toHaveCount(1);
     await expect(baseBranchOptions.first()).toHaveText(
       "Current HEAD (default)",
     );
-    await expect(page.getByRole("button", { name: /Install/ })).toHaveCount(0);
+    await expect(app.workflows.addStepButton(/Install/)).toHaveCount(0);
 
     // AI Agent without detected agents disables save
-    await page.getByRole("button", { name: "Add AI Agent Step" }).click();
-    const s1 = page.locator("ol > li").nth(1);
+    await app.workflows.addStep("Add AI Agent Step");
+    const s1 = app.workflows.stepCard(0);
     await expect(
       s1.getByText("No supported coding agents detected (e.g. Claude Code)."),
     ).toBeVisible();
-    await expect(
-      page.getByRole("button", { name: "Create Workflow" }),
-    ).toBeDisabled();
+    await expect(app.workflows.createWorkflowButton).toBeDisabled();
 
     await s1.getByRole("button", { name: "Remove step", exact: true }).click();
 
     // Create PR without repo templates defaults to custom template & main base branch
-    await page
-      .getByRole("button", { name: "Add Create Pull Request Step" })
-      .click();
-    const prStep = page.locator("ol > li").nth(1);
+    await app.workflows.addStep("Add Create Pull Request Step");
+    const prStep = app.workflows.stepCard(0);
     await expect(
       prStep.getByText("No PR template found in repository"),
     ).toBeVisible();
     await expect(prStep.getByLabel("PR Template")).toHaveValue("");
     await expect(prStep.getByLabel("Base Branch")).toHaveValue("main");
-    await expect(
-      page.getByRole("button", { name: "Create Workflow" }),
-    ).toBeEnabled();
-    expect(errors).toEqual([]);
+    await expect(app.workflows.createWorkflowButton).toBeEnabled();
   });
 
   test("T2.6 list_project_workflows initial failure and secondary context failure resilience", async ({
-    page,
-    context,
+    app,
+    openAppPage,
   }) => {
-    const errors = attachErrorGuards(page);
-
     // Case A: list_project_workflows fails
-    await installTauriMock(
-      page,
-      createEmptySeed({ projects: [createProject({ id: 1 })] }),
-    );
-    await failCommand(page, "list_project_workflows", "DB offline");
-    await page.goto("/");
+    await app.boot(createEmptySeed({ projects: [createProject({ id: 1 })] }), {
+      beforeGoto: () => app.failCommand("list_project_workflows", "DB offline"),
+    });
 
-    await openProjectWorkflows(page);
-    await expect(page.getByText("DB offline")).toBeVisible();
-    await expect(page.getByText("No workflows configured yet.")).toBeVisible();
-    expect(errors).toEqual([]);
+    await openProjectWorkflows(app);
+    await expect(app.workflows.errorBanner).toContainText("DB offline");
+    await expect(
+      app.page.getByText("No workflows configured yet."),
+    ).toBeVisible();
 
     // Case B: secondary context commands fail quietly (fresh page)
-    const pageB = await context.newPage();
-    await installSandboxDistRoute(pageB);
-    const errorsB = attachErrorGuards(pageB);
-    await installTauriMock(pageB, createPopulatedSeed());
-    await failCommand(pageB, "detect_coding_agents", "Agent probe failed");
-    await failCommand(pageB, "list_project_pr_templates", "PR template fail");
-    await failCommand(pageB, "list_project_remote_branches", "Branch fail");
-    await pageB.goto("/");
+    const appB = await openAppPage();
+    await appB.boot(createPopulatedSeed(), {
+      beforeGoto: async () => {
+        await appB.failCommand("detect_coding_agents", "Agent probe failed");
+        await appB.failCommand("list_project_pr_templates", "PR template fail");
+        await appB.failCommand("list_project_remote_branches", "Branch fail");
+      },
+    });
 
-    await openProjectWorkflows(pageB);
-    await expect(pageB.getByLabel("Workflow Name")).toHaveValue(
+    await openProjectWorkflows(appB);
+    await expect(appB.workflows.nameInput).toHaveValue(
       "Full Delivery Pipeline",
     );
-    await expect(pageB.locator("div.border-rose-500\\/30")).toHaveCount(0);
-    await pageB.close();
-    expect(errorsB).toEqual([]);
+    await expect(appB.workflows.errorBanner).toHaveCount(0);
   });
 });

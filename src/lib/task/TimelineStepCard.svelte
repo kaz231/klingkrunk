@@ -43,7 +43,11 @@
   let isSelected = $derived(selectedStepKey === step.step_key);
 </script>
 
-<li class="relative pl-11">
+<li
+  class="relative pl-11"
+  data-testid="timeline-step"
+  data-step-key={step.step_key}
+>
   <!-- Timeline node indicator -->
   <span
     class="absolute top-3.5 left-0 flex h-8 w-8 items-center justify-center rounded-full border bg-slate-950 {timelineNodeClasses(
@@ -190,6 +194,7 @@
 
         {#if step.status === "in_progress" && step.started_at}
           <time
+            data-testid="step-time"
             datetime={step.started_at}
             title={`Started: ${formatExactDate(step.started_at)}`}
             class="text-xs text-slate-500"
@@ -198,6 +203,7 @@
           </time>
         {:else if (step.status === "completed" || step.status === "failed") && step.started_at && step.completed_at}
           <time
+            data-testid="step-time"
             datetime={step.completed_at}
             title={`Started: ${formatExactDate(step.started_at)}\nEnded: ${formatExactDate(step.completed_at)}`}
             class="font-mono text-xs text-slate-500"

@@ -53,7 +53,10 @@
   let isConnected = $derived(connectorStatus?.status === "connected");
 </script>
 
-<div class="rounded-xl border border-slate-800 bg-slate-950/60 p-5">
+<div
+  data-testid="connector-card-atlassian"
+  class="rounded-xl border border-slate-800 bg-slate-950/60 p-5"
+>
   <div class="flex items-start justify-between gap-4">
     <div class="min-w-0">
       <div class="flex items-center gap-2.5">

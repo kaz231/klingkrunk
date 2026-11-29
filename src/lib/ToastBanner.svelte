@@ -21,6 +21,7 @@
   <div
     role="status"
     aria-live="polite"
+    data-variant={toast.type === "error" ? "error" : "success"}
     class="fixed right-5 bottom-11 z-50 flex max-w-md items-center gap-3 rounded-xl border px-4 py-3 text-xs shadow-2xl {toast.type ===
     'error'
       ? 'border-rose-500/40 bg-slate-900 text-rose-200'

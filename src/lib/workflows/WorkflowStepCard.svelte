@@ -29,7 +29,11 @@
   let agentDetected = $derived(detectedAgents.some((a) => a.id === step.agent));
 </script>
 
-<li class="relative pl-11">
+<li
+  class="relative pl-11"
+  data-testid="workflow-step-card"
+  data-step-index={index}
+>
   <span
     class="absolute top-4 left-0 flex h-8 w-8 items-center justify-center rounded-full border border-slate-700 bg-slate-950 text-xs font-semibold text-slate-300"
     aria-hidden="true"
