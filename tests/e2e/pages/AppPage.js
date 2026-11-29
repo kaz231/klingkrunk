@@ -1,0 +1,89 @@
+import {
+  clearCalls,
+  emitTauriEvent,
+  failCommand,
+  getCalls,
+  getMockState,
+  installTauriMock,
+  overrideCommand,
+  setDialogResult,
+} from "../helpers/tauriMock.js";
+import { SidebarComponent } from "./components/SidebarComponent.js";
+import { StatusFooterComponent } from "./components/StatusFooterComponent.js";
+import { TaskHeaderComponent } from "./components/TaskHeaderComponent.js";
+import { TaskTabBarComponent } from "./components/TaskTabBarComponent.js";
+import { ToastBannerComponent } from "./components/ToastBannerComponent.js";
+import { ConfirmDialogs } from "./dialogs/ConfirmDialogs.js";
+import { CreateTaskDialog } from "./dialogs/CreateTaskDialog.js";
+import { SettingsDialog } from "./dialogs/SettingsDialog.js";
+import { RightSidebarDrawer } from "./drawers/RightSidebarDrawer.js";
+import { IssuesView } from "./views/IssuesView.js";
+import { ProjectsView } from "./views/ProjectsView.js";
+import { ProjectWorkflowsView } from "./views/ProjectWorkflowsView.js";
+import { TaskTimelineView } from "./views/TaskTimelineView.js";
+import { TerminalView } from "./views/TerminalView.js";
+
+export class AppPage {
+  constructor(page) {
+    this.page = page;
+    this._consoleErrorsAllowed = false;
+    this.sidebar = new SidebarComponent(page);
+    this.footer = new StatusFooterComponent(page);
+    this.toast = new ToastBannerComponent(page);
+    this.taskHeader = new TaskHeaderComponent(page);
+    this.taskTabs = new TaskTabBarComponent(page);
+    this.timeline = new TaskTimelineView(page);
+    this.terminal = new TerminalView(page);
+    this.projects = new ProjectsView(page);
+    this.workflows = new ProjectWorkflowsView(page);
+    this.issues = new IssuesView(page);
+    this.drawer = new RightSidebarDrawer(page);
+    this.createTaskDialog = new CreateTaskDialog(page);
+    this.settingsDialog = new SettingsDialog(page);
+    this.confirmDialog = new ConfirmDialogs(page);
+  }
+
+  allowConsoleErrors() {
+    this._consoleErrorsAllowed = true;
+  }
+
+  async boot(seed, options = {}) {
+    await installTauriMock(this.page, seed);
+    if (options.beforeGoto) {
+      await options.beforeGoto(this.page);
+    }
+    await this.page.goto("/");
+  }
+
+  async emitEvent(eventName, payload) {
+    await emitTauriEvent(this.page, eventName, payload);
+  }
+
+  async getCalls(command) {
+    return getCalls(this.page, command);
+  }
+
+  async clearCalls() {
+    await clearCalls(this.page);
+  }
+
+  async failCommand(command, message, options) {
+    await failCommand(this.page, command, message, options);
+  }
+
+  async overrideCommand(command, handlerOrValue) {
+    await overrideCommand(this.page, command, handlerOrValue);
+  }
+
+  async getMockState() {
+    return getMockState(this.page);
+  }
+
+  async setDialogResult(result) {
+    await setDialogResult(this.page, result);
+  }
+
+  pageHeading(name) {
+    return this.page.getByRole("heading", { level: 1, name });
+  }
+}

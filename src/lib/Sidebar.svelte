@@ -45,6 +45,7 @@
         Tasks
       </h2>
       <span
+        data-testid="active-tasks-count"
         class="rounded-full bg-slate-800 px-2 py-0.5 text-[11px] font-medium text-slate-400"
       >
         {activeTasks.length}
@@ -94,6 +95,9 @@
           type="button"
           onclick={() => onSelectTask?.(task.id)}
           aria-current={isSelected ? "page" : undefined}
+          data-testid="task-item"
+          data-issue-key={task.issue_key}
+          data-in-progress={isInProgress ? "true" : "false"}
           title={`${task.issue_key}: ${task.issue_summary}`}
           class="group flex w-full cursor-pointer items-start gap-2.5 rounded-lg px-2.5 py-2 text-left transition focus-visible:ring-2 focus-visible:ring-sky-500 focus-visible:outline-none {isSelected
             ? 'bg-sky-500/15 text-white ring-1 ring-sky-500/30'
@@ -146,6 +150,8 @@
                   type="button"
                   onclick={() => onSelectTask?.(task.id)}
                   aria-current={isSelected ? "page" : undefined}
+                  data-testid="archived-task-item"
+                  data-issue-key={task.issue_key}
                   title={`${task.issue_key}: ${task.issue_summary} (Archived)`}
                   class="group flex w-full cursor-pointer items-start gap-2.5 rounded-lg px-2.5 py-2 text-left opacity-75 transition hover:opacity-100 focus-visible:ring-2 focus-visible:ring-sky-500 focus-visible:outline-none {isSelected
                     ? 'bg-sky-500/15 text-white ring-1 ring-sky-500/30 opacity-100'
@@ -238,6 +244,8 @@
         <span>Atlassian Issues</span>
       </span>
       <span
+        data-testid="connector-status"
+        data-connected={atlassianConnected ? "true" : "false"}
         class="h-2 w-2 rounded-full {atlassianConnected
           ? 'bg-emerald-400'
           : 'bg-slate-600'}"
@@ -275,6 +283,8 @@
           <span>GitHub Issues</span>
         </span>
         <span
+          data-testid="connector-status"
+          data-connected="true"
           class="h-2 w-2 rounded-full bg-emerald-400"
           title="GitHub connected"
         ></span>

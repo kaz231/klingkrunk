@@ -70,7 +70,10 @@
   }
 </script>
 
-<div class="rounded-xl border border-slate-800 bg-slate-950/60 p-5">
+<div
+  data-testid="connector-card-slack"
+  class="rounded-xl border border-slate-800 bg-slate-950/60 p-5"
+>
   <div class="flex items-start justify-between gap-4">
     <div>
       <div class="flex items-center gap-2.5">

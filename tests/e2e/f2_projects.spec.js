@@ -9,36 +9,13 @@ import {
   expect,
   test,
 } from "./helpers/fixtures.js";
-import {
-  clearCalls,
-  failCommand,
-  getCalls,
-  getMockState,
-  installTauriMock,
-  setDialogResult,
-} from "./helpers/tauriMock.js";
-
-function attachErrorGuards(page) {
-  const errors = [];
-  page.on("pageerror", (err) => {
-    errors.push(`pageerror: ${err.message}`);
-  });
-  page.on("console", (msg) => {
-    if (msg.type() === "error") {
-      errors.push(`console.error: ${msg.text()}`);
-    }
-  });
-  return errors;
-}
 
 test.describe("Tier 1 — F2 Projects Management Core Flows", () => {
   test("T1.1 Empty Projects state and Add Project flow with git and tech detection", async ({
-    page,
+    app,
   }) => {
-    const errors = attachErrorGuards(page);
     const newPath = "/Users/dev/Projects/alpha-app";
-    await installTauriMock(
-      page,
+    await app.boot(
       createEmptySeed({
         dialogResult: newPath,
         gitInfoByPath: {
@@ -51,34 +28,23 @@ test.describe("Tier 1 — F2 Projects Management Core Flows", () => {
         },
       }),
     );
-    await page.goto("/");
 
-    const sidebar = page.locator("aside[aria-label='Task sidebar']");
-    await sidebar.getByRole("button", { name: /^Projects/ }).click();
+    await app.sidebar.openProjects();
 
-    await expect(
-      page.getByRole("heading", { level: 1, name: "Projects" }),
-    ).toBeVisible();
-    await expect(
-      page.getByRole("heading", { level: 2, name: "No projects added yet" }),
-    ).toBeVisible();
-    const addButtons = page.getByRole("button", { name: "Add Project" });
-    await expect(addButtons).toHaveCount(2);
+    await expect(app.projects.heading).toBeVisible();
+    await expect(app.projects.emptyStateHeading).toBeVisible();
+    await expect(app.projects.addProjectButtons).toHaveCount(2);
 
-    await addButtons.first().click();
+    await app.projects.addProject();
 
-    await expect(
-      page.getByRole("heading", { level: 2, name: "alpha-app" }),
-    ).toBeVisible();
-    await expect(page.getByText("feat/init")).toBeVisible();
-    await expect(page.getByText("npm")).toBeVisible();
-    await expect(page.locator("img[alt='JavaScript']")).toBeVisible();
-    await expect(page.getByRole("button", { name: newPath })).toBeVisible();
-    await expect(
-      sidebar.getByRole("button", { name: /^Projects/ }),
-    ).toContainText("1");
+    await expect(app.projects.projectHeading("alpha-app")).toBeVisible();
+    await expect(app.projects.main.getByText("feat/init")).toBeVisible();
+    await expect(app.projects.main.getByText("npm")).toBeVisible();
+    await expect(app.projects.javascriptBadges).toBeVisible();
+    await expect(app.projects.pathButton(newPath)).toBeVisible();
+    await expect(app.sidebar.projectsButton).toContainText("1");
 
-    const dialogCalls = await getCalls(page, "plugin:dialog|open");
+    const dialogCalls = await app.getCalls("plugin:dialog|open");
     expect(dialogCalls).toHaveLength(1);
     expect(dialogCalls[0].args.options).toEqual({
       directory: true,
@@ -86,50 +52,40 @@ test.describe("Tier 1 — F2 Projects Management Core Flows", () => {
       title: "Select Project Folder",
     });
 
-    const addCalls = await getCalls(page, "add_project");
+    const addCalls = await app.getCalls("add_project");
     expect(addCalls).toHaveLength(1);
     expect(addCalls[0].args).toEqual({ path: newPath });
 
     await expect
       .poll(async () => {
-        const gitCalls = await getCalls(page, "get_git_info");
-        const techCalls = await getCalls(page, "detect_project_technologies");
+        const gitCalls = await app.getCalls("get_git_info");
+        const techCalls = await app.getCalls("detect_project_technologies");
         return (
           gitCalls.some((c) => c.args.path === newPath) &&
           techCalls.some((c) => c.args.path === newPath)
         );
       })
       .toBe(true);
-    expect(errors).toEqual([]);
   });
 
   test("T1.2 Cancelled folder dialog skips add_project and keeps empty state", async ({
-    page,
+    app,
   }) => {
-    const errors = attachErrorGuards(page);
-    await installTauriMock(page, createEmptySeed({ dialogResult: null }));
-    await page.goto("/");
+    await app.boot(createEmptySeed({ dialogResult: null }));
 
-    await page
-      .locator("aside[aria-label='Task sidebar']")
-      .getByRole("button", { name: /^Projects/ })
-      .click();
-    await page.getByRole("button", { name: "Add Project" }).first().click();
+    await app.sidebar.openProjects();
+    await app.projects.addProject();
 
     await expect
-      .poll(async () => (await getCalls(page, "plugin:dialog|open")).length)
+      .poll(async () => (await app.getCalls("plugin:dialog|open")).length)
       .toBe(1);
-    expect(await getCalls(page, "add_project")).toHaveLength(0);
-    await expect(
-      page.getByRole("heading", { level: 2, name: "No projects added yet" }),
-    ).toBeVisible();
-    expect(errors).toEqual([]);
+    expect(await app.getCalls("add_project")).toHaveLength(0);
+    await expect(app.projects.emptyStateHeading).toBeVisible();
   });
 
   test("T1.3 Remove project succeeds when unreferenced by tasks", async ({
-    page,
+    app,
   }) => {
-    const errors = attachErrorGuards(page);
     const seed = createPopulatedSeed({
       projects: [
         createProject({
@@ -145,64 +101,44 @@ test.describe("Tier 1 — F2 Projects Management Core Flows", () => {
         }),
       ],
     });
-    await installTauriMock(page, seed);
-    await page.goto("/");
+    await app.boot(seed);
 
-    const sidebar = page.locator("aside[aria-label='Task sidebar']");
-    await sidebar.getByRole("button", { name: /^Projects/ }).click();
+    await app.sidebar.openProjects();
 
-    await expect(
-      page.getByRole("heading", { level: 2, name: "beta-lib" }),
-    ).toBeVisible();
-    await page.getByRole("button", { name: "Remove project beta-lib" }).click();
+    await expect(app.projects.projectHeading("beta-lib")).toBeVisible();
+    await app.projects.removeProject("beta-lib");
 
-    await expect(
-      page.getByRole("heading", { level: 2, name: "beta-lib" }),
-    ).toHaveCount(0);
-    await expect(
-      page.getByRole("heading", { level: 2, name: "klingkrunk" }),
-    ).toBeVisible();
-    await expect(
-      sidebar.getByRole("button", { name: /^Projects/ }),
-    ).toContainText("1");
+    await expect(app.projects.projectHeading("beta-lib")).toHaveCount(0);
+    await expect(app.projects.projectHeading("klingkrunk")).toBeVisible();
+    await expect(app.sidebar.projectsButton).toContainText("1");
 
-    const removeCalls = await getCalls(page, "remove_project");
+    const removeCalls = await app.getCalls("remove_project");
     expect(removeCalls).toHaveLength(1);
     expect(removeCalls[0].args).toEqual({ id: 2 });
-    expect(errors).toEqual([]);
   });
 
   test("T1.4 Open project folder invokes open_project_folder", async ({
-    page,
+    app,
   }) => {
-    const errors = attachErrorGuards(page);
-    await installTauriMock(page, createPopulatedSeed());
-    await page.goto("/");
+    await app.boot(createPopulatedSeed());
 
-    await page
-      .locator("aside[aria-label='Task sidebar']")
-      .getByRole("button", { name: /^Projects/ })
-      .click();
-    await page
-      .getByRole("button", { name: "/Users/dev/Projects/klingkrunk" })
-      .click();
+    await app.sidebar.openProjects();
+    await app.projects.openProjectFolder("/Users/dev/Projects/klingkrunk");
 
     await expect
-      .poll(async () => (await getCalls(page, "open_project_folder")).length)
+      .poll(async () => (await app.getCalls("open_project_folder")).length)
       .toBe(1);
-    const calls = await getCalls(page, "open_project_folder");
+    const calls = await app.getCalls("open_project_folder");
     expect(calls[0].args).toEqual({
       path: "/Users/dev/Projects/klingkrunk",
     });
-    const state = await getMockState(page);
+    const state = await app.getMockState();
     expect(state.openedFolders).toContain("/Users/dev/Projects/klingkrunk");
-    expect(errors).toEqual([]);
   });
 
   test("T1.5 Assign and unassign GitHub account and Slack workspace dropdowns", async ({
-    page,
+    app,
   }) => {
-    const errors = attachErrorGuards(page);
     const seed = createPopulatedSeed({
       projects: [
         createProject({
@@ -228,89 +164,64 @@ test.describe("Tier 1 — F2 Projects Management Core Flows", () => {
         }),
       ],
     });
-    await installTauriMock(page, seed);
-    await page.goto("/");
+    await app.boot(seed);
 
-    await page
-      .locator("aside[aria-label='Task sidebar']")
-      .getByRole("button", { name: /^Projects/ })
-      .click();
-    await clearCalls(page);
+    await app.sidebar.openProjects();
+    await app.clearCalls();
 
-    const ghSelect = page.getByLabel("GitHub account for klingkrunk");
-    const slackSelect = page.getByLabel("Slack workspace for klingkrunk");
-
-    await ghSelect.selectOption("gh-2");
-    await ghSelect.selectOption("");
-    await slackSelect.selectOption("slack-2");
-    await slackSelect.selectOption("");
+    await app.projects.selectGithubAccount("klingkrunk", "gh-2");
+    await app.projects.selectGithubAccount("klingkrunk", "");
+    await app.projects.selectSlackWorkspace("klingkrunk", "slack-2");
+    await app.projects.selectSlackWorkspace("klingkrunk", "");
 
     await expect
       .poll(
         async () =>
-          (await getCalls(page, "set_project_github_account")).length === 2 &&
-          (await getCalls(page, "set_project_slack_account")).length === 2,
+          (await app.getCalls("set_project_github_account")).length === 2 &&
+          (await app.getCalls("set_project_slack_account")).length === 2,
       )
       .toBe(true);
 
-    const ghCalls = await getCalls(page, "set_project_github_account");
+    const ghCalls = await app.getCalls("set_project_github_account");
     expect(ghCalls.map((c) => c.args)).toEqual([
       { projectId: 1, connectorId: "gh-2" },
       { projectId: 1, connectorId: null },
     ]);
 
-    const slackCalls = await getCalls(page, "set_project_slack_account");
+    const slackCalls = await app.getCalls("set_project_slack_account");
     expect(slackCalls.map((c) => c.args)).toEqual([
       { projectId: 1, connectorId: "slack-2" },
       { projectId: 1, connectorId: null },
     ]);
 
-    expect((await getCalls(page, "list_github_accounts")).length).toBe(2);
-    expect((await getCalls(page, "list_slack_accounts")).length).toBe(2);
-    expect(errors).toEqual([]);
+    expect((await app.getCalls("list_github_accounts")).length).toBe(2);
+    expect((await app.getCalls("list_slack_accounts")).length).toBe(2);
   });
 
   test("T1.6 Workflows navigation opens ProjectWorkflowsView and Back returns to Projects", async ({
-    page,
+    app,
   }) => {
-    const errors = attachErrorGuards(page);
-    await installTauriMock(page, createPopulatedSeed());
-    await page.goto("/");
+    await app.boot(createPopulatedSeed());
 
-    await page
-      .locator("aside[aria-label='Task sidebar']")
-      .getByRole("button", { name: /^Projects/ })
-      .click();
-    await page.getByRole("button", { name: "Workflows", exact: true }).click();
+    await app.sidebar.openProjects();
+    await app.projects.openWorkflows();
 
-    await expect(
-      page.getByRole("heading", {
-        level: 1,
-        name: "klingkrunk — Workflows",
-      }),
-    ).toBeVisible();
-    await expect(
-      page.getByRole("button", { name: "New Workflow" }),
-    ).toBeVisible();
-    const backBtn = page.getByRole("button", { name: "Projects", exact: true });
-    await expect(backBtn).toBeVisible();
+    await expect(app.workflows.heading("klingkrunk")).toBeVisible();
+    await expect(app.workflows.newWorkflowButton).toBeVisible();
+    await expect(app.workflows.backToProjectsButton).toBeVisible();
 
-    const wfCalls = await getCalls(page, "list_project_workflows");
+    const wfCalls = await app.getCalls("list_project_workflows");
     expect(wfCalls.some((c) => c.args.projectId === 1)).toBe(true);
 
-    await backBtn.click();
-    await expect(
-      page.getByRole("heading", { level: 1, name: "Projects" }),
-    ).toBeVisible();
-    expect(errors).toEqual([]);
+    await app.workflows.backToProjects();
+    await expect(app.projects.heading).toBeVisible();
   });
 });
 
 test.describe("Tier 2 — F2 Projects Boundary & Error Cases", () => {
   test("T2.1 Git and Tech badge variations (non-repo, detached HEAD, named detached, no JS)", async ({
-    page,
+    app,
   }) => {
-    const errors = attachErrorGuards(page);
     const p1 = createProject({
       id: 1,
       name: "plain-folder",
@@ -330,8 +241,7 @@ test.describe("Tier 2 — F2 Projects Boundary & Error Cases", () => {
       updated_at: "2026-11-28T10:01:00Z",
     });
 
-    await installTauriMock(
-      page,
+    await app.boot(
       createEmptySeed({
         projects: [p1, p2, p3],
         gitInfoByPath: {
@@ -360,134 +270,89 @@ test.describe("Tier 2 — F2 Projects Boundary & Error Cases", () => {
         },
       }),
     );
-    await page.goto("/");
 
-    await page
-      .locator("aside[aria-label='Task sidebar']")
-      .getByRole("button", { name: /^Projects/ })
-      .click();
+    await app.sidebar.openProjects();
 
-    await expect(page.getByText("Not a git repo")).toBeVisible();
-    await expect(page.locator("[title='Detached HEAD at HEAD']")).toContainText(
+    await expect(app.projects.main.getByText("Not a git repo")).toBeVisible();
+    await expect(app.projects.detachedHeadBadge("HEAD")).toContainText(
       "(detached)",
     );
-    await expect(
-      page.locator("[title='Detached HEAD at release/v2']"),
-    ).toContainText("release/v2");
-    await expect(page.locator("img[alt='JavaScript']")).toHaveCount(1);
-    expect(errors).toEqual([]);
+    await expect(app.projects.detachedHeadBadge("release/v2")).toContainText(
+      "release/v2",
+    );
+    await expect(app.projects.javascriptBadges).toHaveCount(1);
   });
 
   test("T2.2 add_project error rejection and re-adding existing path deduplication", async ({
-    page,
+    app,
   }) => {
-    const errors = attachErrorGuards(page);
-    await installTauriMock(
-      page,
+    await app.boot(
       createPopulatedSeed({
         dialogResult: "/bad/path",
         invalidPaths: ["/bad/path"],
       }),
     );
-    await page.goto("/");
 
-    const sidebar = page.locator("aside[aria-label='Task sidebar']");
-    await sidebar.getByRole("button", { name: /^Projects/ }).click();
+    await app.sidebar.openProjects();
 
     // Sub-case A: invalid path fails
-    await page.getByRole("button", { name: "Add Project" }).first().click();
+    await app.projects.addProject();
     await expect(
-      page.getByText("Path does not exist: /bad/path"),
+      app.projects.main.getByText("Path does not exist: /bad/path"),
     ).toBeVisible();
 
     // Sub-case B: existing path clears error and deduplicates
-    await setDialogResult(page, "/Users/dev/Projects/klingkrunk");
-    await page.getByRole("button", { name: "Add Project" }).first().click();
+    await app.setDialogResult("/Users/dev/Projects/klingkrunk");
+    await app.projects.addProject();
 
-    await expect(page.getByText("Path does not exist: /bad/path")).toHaveCount(
-      0,
-    );
     await expect(
-      page.getByRole("heading", { level: 2, name: "klingkrunk" }),
-    ).toHaveCount(1);
-    await expect(
-      sidebar.getByRole("button", { name: /^Projects/ }),
-    ).toContainText("1");
-    expect(errors).toEqual([]);
+      app.projects.main.getByText("Path does not exist: /bad/path"),
+    ).toHaveCount(0);
+    await expect(app.projects.projectHeading("klingkrunk")).toHaveCount(1);
+    await expect(app.sidebar.projectsButton).toContainText("1");
   });
 
   test("T2.3 Remove project guarded failure when referenced by tasks", async ({
-    page,
+    app,
   }) => {
-    const errors = attachErrorGuards(page);
-    await installTauriMock(page, createPopulatedSeed());
-    await page.goto("/");
+    await app.boot(createPopulatedSeed());
 
-    const sidebar = page.locator("aside[aria-label='Task sidebar']");
-    await sidebar.getByRole("button", { name: /^Projects/ }).click();
-
-    await page
-      .getByRole("button", { name: "Remove project klingkrunk" })
-      .click();
+    await app.sidebar.openProjects();
+    await app.projects.removeProject("klingkrunk");
 
     await expect(
-      page.getByText(
+      app.projects.main.getByText(
         "Cannot remove project while 1 task(s) still reference it. Delete those tasks first.",
       ),
     ).toBeVisible();
-    await expect(
-      page.getByRole("heading", { level: 2, name: "klingkrunk" }),
-    ).toBeVisible();
-    await expect(
-      sidebar.getByRole("button", { name: /^Projects/ }),
-    ).toContainText("1");
-    expect(errors).toEqual([]);
+    await expect(app.projects.projectHeading("klingkrunk")).toBeVisible();
+    await expect(app.sidebar.projectsButton).toContainText("1");
   });
 
   test("T2.4 Missing GitHub/Slack connectors render deep-links opening Settings Connectors tab", async ({
-    page,
+    app,
   }) => {
-    const errors = attachErrorGuards(page);
-    await installTauriMock(
-      page,
+    await app.boot(
       createPopulatedSeed({ githubAccounts: [], slackAccounts: [] }),
     );
-    await page.goto("/");
 
-    await page
-      .locator("aside[aria-label='Task sidebar']")
-      .getByRole("button", { name: /^Projects/ })
-      .click();
+    await app.sidebar.openProjects();
+    await expect(app.projects.connectorSelects).toHaveCount(0);
 
-    await expect(page.locator("main select")).toHaveCount(0);
+    await app.projects.clickConnectGithubInSettings();
+    await expect(app.settingsDialog.root).toBeVisible();
+    await expect(app.settingsDialog.connectorsHeading).toBeVisible();
+    await app.settingsDialog.close();
+    await expect(app.settingsDialog.root).toBeHidden();
 
-    await page
-      .getByRole("button", { name: "Connect a GitHub account in Settings" })
-      .click();
-    const settingsDialog = page.getByRole("dialog", { name: "Settings" });
-    await expect(settingsDialog).toBeVisible();
-    await expect(
-      settingsDialog.getByRole("heading", { level: 3, name: "Connectors" }),
-    ).toBeVisible();
-    await settingsDialog
-      .getByRole("button", { name: "Close settings" })
-      .click();
-    await expect(settingsDialog).toBeHidden();
-
-    await page
-      .getByRole("button", { name: "Connect a Slack workspace in Settings" })
-      .click();
-    await expect(settingsDialog).toBeVisible();
-    await expect(
-      settingsDialog.getByRole("heading", { level: 3, name: "Connectors" }),
-    ).toBeVisible();
-    expect(errors).toEqual([]);
+    await app.projects.clickConnectSlackInSettings();
+    await expect(app.settingsDialog.root).toBeVisible();
+    await expect(app.settingsDialog.connectorsHeading).toBeVisible();
   });
 
   test("T2.5 Connector assignment IPC failures display error and preserve persisted assignment", async ({
-    page,
+    app,
   }) => {
-    const errors = attachErrorGuards(page);
     const seed = createPopulatedSeed({
       githubAccounts: [
         createGithubAccount({ id: "gh-1", account_name: "octocat" }),
@@ -506,86 +371,74 @@ test.describe("Tier 2 — F2 Projects Boundary & Error Cases", () => {
         }),
       ],
     });
-    await installTauriMock(page, seed);
-    await page.goto("/");
+    await app.boot(seed);
 
-    const sidebar = page.locator("aside[aria-label='Task sidebar']");
-    await sidebar.getByRole("button", { name: /^Projects/ }).click();
-    await clearCalls(page);
+    await app.sidebar.openProjects();
+    await app.clearCalls();
 
-    await failCommand(
-      page,
+    await app.failCommand(
       "set_project_github_account",
       "GitHub account disabled",
     );
-    await page.getByLabel("GitHub account for klingkrunk").selectOption("gh-2");
-    await expect(page.getByText("GitHub account disabled")).toBeVisible();
-    expect(await getCalls(page, "list_github_accounts")).toHaveLength(0);
+    await app.projects.selectGithubAccount("klingkrunk", "gh-2");
+    await expect(
+      app.projects.main.getByText("GitHub account disabled"),
+    ).toBeVisible();
+    expect(await app.getCalls("list_github_accounts")).toHaveLength(0);
 
-    await failCommand(
-      page,
+    await app.failCommand(
       "set_project_slack_account",
       "Slack workspace missing",
     );
-    await page
-      .getByLabel("Slack workspace for klingkrunk")
-      .selectOption("slack-2");
-    await expect(page.getByText("Slack workspace missing")).toBeVisible();
-    expect(await getCalls(page, "list_slack_accounts")).toHaveLength(0);
+    await app.projects.selectSlackWorkspace("klingkrunk", "slack-2");
+    await expect(
+      app.projects.main.getByText("Slack workspace missing"),
+    ).toBeVisible();
+    expect(await app.getCalls("list_slack_accounts")).toHaveLength(0);
 
-    const state = await getMockState(page);
+    const state = await app.getMockState();
     expect(state.projects[0].github_connector_id).toBe("gh-1");
     expect(state.projects[0].slack_connector_id).toBe("slack-1");
 
     // Remount ProjectsPanel and verify select elements reflect persisted assignments
-    await sidebar.getByRole("button", { name: "Atlassian Issues" }).click();
-    await sidebar.getByRole("button", { name: /^Projects/ }).click();
-    await expect(page.getByLabel("GitHub account for klingkrunk")).toHaveValue(
+    await app.sidebar.openAtlassianIssues();
+    await app.sidebar.openProjects();
+    await expect(app.projects.githubAccountSelect("klingkrunk")).toHaveValue(
       "gh-1",
     );
-    await expect(page.getByLabel("Slack workspace for klingkrunk")).toHaveValue(
+    await expect(app.projects.slackWorkspaceSelect("klingkrunk")).toHaveValue(
       "slack-1",
     );
-    expect(errors).toEqual([]);
   });
 
   test("T2.6 projectErrorMsg clears on sidebar navigation and open_project_folder failure routes cleanly", async ({
-    page,
+    app,
   }) => {
-    const errors = attachErrorGuards(page);
-    await installTauriMock(
-      page,
+    await app.boot(
       createPopulatedSeed({
         invalidPaths: ["/Users/dev/Projects/klingkrunk"],
       }),
     );
-    await page.goto("/");
 
-    const sidebar = page.locator("aside[aria-label='Task sidebar']");
-    await sidebar.getByRole("button", { name: /^Projects/ }).click();
+    await app.sidebar.openProjects();
 
-    await page
-      .getByRole("button", { name: "Remove project klingkrunk" })
-      .click();
+    await app.projects.removeProject("klingkrunk");
     const guardMsg =
       "Cannot remove project while 1 task(s) still reference it. Delete those tasks first.";
-    await expect(page.getByText(guardMsg)).toBeVisible();
+    await expect(app.projects.main.getByText(guardMsg)).toBeVisible();
 
-    await sidebar.getByRole("button", { name: "Atlassian Issues" }).click();
-    await sidebar.getByRole("button", { name: /^Projects/ }).click();
-    await expect(page.getByText(guardMsg)).toHaveCount(0);
+    await app.sidebar.openAtlassianIssues();
+    await app.sidebar.openProjects();
+    await expect(app.projects.main.getByText(guardMsg)).toHaveCount(0);
 
-    await page
-      .getByRole("button", { name: "/Users/dev/Projects/klingkrunk" })
-      .click();
+    await app.projects.openProjectFolder("/Users/dev/Projects/klingkrunk");
     await expect
-      .poll(async () => (await getCalls(page, "open_project_folder")).length)
+      .poll(async () => (await app.getCalls("open_project_folder")).length)
       .toBe(1);
     const folderErr = "Folder does not exist: /Users/dev/Projects/klingkrunk";
-    await expect(page.getByText(folderErr)).toHaveCount(0);
-    const openCalls = await getCalls(page, "open_project_folder");
+    await expect(app.projects.main.getByText(folderErr)).toHaveCount(0);
+    const openCalls = await app.getCalls("open_project_folder");
     expect(openCalls[0].ok).toBe(false);
     expect(openCalls[0].error).toBe(folderErr);
-    expect(errors).toEqual([]);
   });
 });
