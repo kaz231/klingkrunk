@@ -1,0 +1,779 @@
+import { formatBranchFromTemplate } from "../branchTemplate.js";
+
+export const SAMPLE_ISSUE = {
+  key: "PROJ-123",
+  summary: "Add user login flow",
+};
+
+export const SAMPLE_AI_BRANCH_TITLE = "implement-user-login-flow";
+export const DEFAULT_BRANCH_TEMPLATE = "{key}-{title}";
+export const DEFAULT_LOCAL_MODEL_ID = "qwen3-4b-instruct-2507";
+
+export const CLAUDE_MODELS = [
+  { value: "", label: "Default" },
+  { value: "sonnet", label: "sonnet" },
+  { value: "opus", label: "opus" },
+  { value: "haiku", label: "haiku" },
+];
+
+export const CLAUDE_EFFORTS = [
+  { value: "", label: "Default" },
+  { value: "low", label: "low" },
+  { value: "medium", label: "medium" },
+  { value: "high", label: "high" },
+  { value: "max", label: "max" },
+];
+
+export const PERMISSION_MODES = [
+  { value: "default", label: "Default (prompt as needed)" },
+  { value: "acceptEdits", label: "Accept Edits" },
+  { value: "bypassPermissions", label: "Bypass Permissions" },
+];
+
+export const PROMPT_PLACEHOLDERS = [
+  "{key}",
+  "{title}",
+  "{description}",
+  "{url}",
+];
+
+export const COMMIT_MESSAGE_PLACEHOLDERS = [
+  "{issue_key}",
+  "{ai_summary}",
+  "{title}",
+  "{key}",
+];
+
+export const CREATE_PR_PLACEHOLDERS = [
+  "{title}",
+  "{summary}",
+  "{issue_key}",
+  "{issue_url}",
+  "{issue_title}",
+  "{issue_description}",
+];
+
+export const SLACK_PLACEHOLDERS = [
+  "{task_title}",
+  "{issue_key}",
+  "{branch}",
+  "{project_name}",
+  "{pr_url}",
+  "{step_label}",
+  "{step_status}",
+  "{step_output}",
+];
+
+export const BRANCH_PLACEHOLDERS = ["{key}", "{title}", "{ai-title}"];
+
+export const ADD_STEP_BUTTONS = [
+  {
+    type: "script",
+    label: "Add Script Step",
+    buttonClass:
+      "border-slate-700 bg-slate-900/40 text-sky-400 hover:border-sky-500/50 hover:bg-slate-900",
+  },
+  {
+    type: "ai_agent",
+    label: "Add AI Agent Step",
+    buttonClass:
+      "border-violet-500/40 bg-violet-500/5 text-violet-300 hover:border-violet-400/70 hover:bg-violet-500/10",
+  },
+  {
+    type: "github_mcp",
+    label: "Add GitHub MCP Step",
+    buttonClass:
+      "border-emerald-500/40 bg-emerald-500/5 text-emerald-300 hover:border-emerald-400/70 hover:bg-emerald-500/10",
+  },
+  {
+    type: "commit_push",
+    label: "Add Commit & Push Step",
+    buttonClass:
+      "border-amber-500/40 bg-amber-500/5 text-amber-300 hover:border-amber-400/70 hover:bg-amber-500/10",
+  },
+  {
+    type: "create_pull_request",
+    label: "Add Create Pull Request Step",
+    buttonClass:
+      "border-teal-500/40 bg-teal-500/5 text-teal-300 hover:border-teal-400/70 hover:bg-teal-500/10",
+  },
+];
+
+export const DEFAULT_SLACK_TEMPLATE =
+  "✅ *{step_label}* completed for `{issue_key}` ({task_title}) on `{branch}`";
+
+export const DEFAULT_COMMIT_SUMMARY_PROMPT =
+  "Write a concise, single-line conventional commit summary describing the changes below. Output only the summary line, without quotes or markdown.";
+
+export const DEFAULT_PR_PROMPT =
+  "Generate a concise, descriptive pull request title and description based on the commits and issue context.";
+
+export const DEFAULT_CUSTOM_PR_TEMPLATE =
+  "## Summary\n{summary}\n\n## Issue\n[{issue_key}]({issue_url}) - {issue_title}";
+
+export const GITHUB_MCP_TOOLS = [
+  { id: "create_pull_request", label: "Create Pull Request" },
+  { id: "pull_request_read", label: "Read Pull Request" },
+  { id: "add_issue_comment", label: "Add Issue Comment" },
+  { id: "pull_request_review_write", label: "Write PR Review" },
+  {
+    id: "add_comment_to_pending_review",
+    label: "Add Comment to Pending Review",
+  },
+  { id: "actions_list", label: "List GitHub Actions" },
+  { id: "actions_get", label: "Get GitHub Action Run" },
+  { id: "get_job_logs", label: "Get Job Logs" },
+  { id: "actions_run_trigger", label: "Trigger GitHub Action" },
+];
+
+export const GITHUB_REVIEW_EVENTS = [
+  "COMMENT",
+  "APPROVE",
+  "REQUEST_CHANGES",
+  "PENDING",
+];
+
+let nextLocalKey = 1;
+
+export function allocLocalKey() {
+  return nextLocalKey++;
+}
+
+export function makeSlackNotification(cfg = null) {
+  return {
+    channelId: cfg?.channel_id ?? "",
+    messageTemplate: cfg?.message_template ?? DEFAULT_SLACK_TEMPLATE,
+  };
+}
+
+export function makeScriptStep(label = "", command = "", options = {}) {
+  return {
+    localKey: options.localKey ?? allocLocalKey(),
+    stepType: "script",
+    label,
+    command,
+    slackNotification: null,
+  };
+}
+
+export function makeAiAgentStep(label = "", config = null, context = {}) {
+  const defaultAgent = context.detectedAgents?.[0]?.id ?? "";
+  return {
+    localKey: context.localKey ?? allocLocalKey(),
+    stepType: "ai_agent",
+    label,
+    command: "",
+    agent: config?.agent ?? defaultAgent,
+    model: config?.model ?? "",
+    effort: config?.effort ?? "",
+    permissionMode: config?.permission_mode ?? "default",
+    interactive: Boolean(config?.interactive),
+    prompt: config?.prompt ?? "",
+    slackNotification: null,
+  };
+}
+
+export function makeGithubMcpStep(label = "", cfg = null, options = {}) {
+  return {
+    localKey: options.localKey ?? allocLocalKey(),
+    stepType: "github_mcp",
+    label,
+    command: "",
+    tool: cfg?.tool ?? "create_pull_request",
+    owner: cfg?.owner ?? "",
+    repo: cfg?.repo ?? "",
+    title: cfg?.title ?? "{key}: {title}",
+    body: cfg?.body ?? "",
+    head: cfg?.head ?? "",
+    base: cfg?.base ?? "",
+    draft: Boolean(cfg?.draft),
+    pullNumber: cfg?.pull_number ?? "",
+    issueNumber: cfg?.issue_number ?? "",
+    event: cfg?.event ?? "COMMENT",
+    workflowId: cfg?.workflow_id ?? "",
+    refName: cfg?.ref_name ?? "",
+    runId: cfg?.run_id ?? "",
+    jobId: cfg?.job_id ?? "",
+    extraArgsJson: cfg?.extra_args_json ?? "",
+    slackNotification: null,
+  };
+}
+
+export function makeCommitPushStep(label = "", cfg = null, context = {}) {
+  const defaultLocalModel =
+    context.llmModels?.[0]?.id ?? DEFAULT_LOCAL_MODEL_ID;
+  const agent = cfg?.agent ?? "local";
+  return {
+    localKey: context.localKey ?? allocLocalKey(),
+    stepType: "commit_push",
+    label,
+    command: "",
+    messageTemplate: cfg?.message_template ?? "{issue_key}: {ai_summary}",
+    summaryPrompt: cfg?.summary_prompt ?? DEFAULT_COMMIT_SUMMARY_PROMPT,
+    agent,
+    model: cfg?.model ?? (agent === "local" ? defaultLocalModel : ""),
+    effort: cfg?.effort ?? "",
+    slackNotification: null,
+  };
+}
+
+export function defaultPrBaseBranch(remoteBranches = []) {
+  if (remoteBranches.includes("main")) return "main";
+  if (remoteBranches.includes("master")) return "master";
+  return remoteBranches[0] ?? "main";
+}
+
+export function makeCreatePrStep(label = "", cfg = null, context = {}) {
+  const defaultLocalModel =
+    context.llmModels?.[0]?.id ?? DEFAULT_LOCAL_MODEL_ID;
+  const agent = cfg?.agent ?? "local";
+  const defaultTemplatePath =
+    cfg !== null
+      ? (cfg.template_path ?? "")
+      : (context.prTemplates?.[0]?.relative_path ?? "");
+  return {
+    localKey: context.localKey ?? allocLocalKey(),
+    stepType: "create_pull_request",
+    label,
+    command: "",
+    templatePath: defaultTemplatePath,
+    customTemplate: cfg?.custom_template ?? DEFAULT_CUSTOM_PR_TEMPLATE,
+    prompt: cfg?.prompt ?? DEFAULT_PR_PROMPT,
+    agent,
+    model: cfg?.model ?? (agent === "local" ? defaultLocalModel : ""),
+    effort: cfg?.effort ?? "",
+    baseBranch:
+      cfg?.base_branch ?? defaultPrBaseBranch(context.remoteBranches ?? []),
+    draft: Boolean(cfg?.draft),
+    slackNotification: null,
+  };
+}
+
+export function makeJsScriptStep(label = "", cfg = null, context = {}) {
+  const jsPackages = context.jsPackages ?? [];
+  const primaryJsPm = context.primaryJsPm ?? "npm";
+  const fallbackPkg = jsPackages[0] ?? null;
+  const cwd = cfg?.cwd ?? fallbackPkg?.cwd ?? ".";
+  const pkg = jsPackages.find((p) => p.cwd === cwd) ?? fallbackPkg;
+  const packageManager =
+    cfg?.package_manager ?? pkg?.package_manager ?? primaryJsPm;
+  const script = cfg?.script ?? pkg?.scripts?.[0]?.name ?? "";
+  return {
+    localKey: context.localKey ?? allocLocalKey(),
+    stepType: "js_script",
+    label,
+    command: "",
+    packageManager,
+    cwd,
+    script,
+    args: cfg?.args ?? "",
+    slackNotification: null,
+  };
+}
+
+export function makeJsInstallStep(label = "", cfg = null, context = {}) {
+  const jsInstallTargets = context.jsInstallTargets ?? [];
+  const primaryJsPm = context.primaryJsPm ?? "npm";
+  const fallbackTarget = jsInstallTargets[0] ?? null;
+  const cwd = cfg?.cwd ?? fallbackTarget?.cwd ?? ".";
+  const target = jsInstallTargets.find((t) => t.cwd === cwd) ?? fallbackTarget;
+  const packageManager =
+    cfg?.package_manager ?? target?.package_manager ?? primaryJsPm;
+  return {
+    localKey: context.localKey ?? allocLocalKey(),
+    stepType: "js_install",
+    label,
+    command: "",
+    packageManager,
+    cwd,
+    args: cfg?.args ?? "",
+    slackNotification: null,
+  };
+}
+
+export function createWorkflowStep(type, context = {}) {
+  switch (type) {
+    case "ai_agent":
+      return makeAiAgentStep("", null, context);
+    case "github_mcp":
+      return makeGithubMcpStep("", null, context);
+    case "commit_push":
+      return makeCommitPushStep("", null, context);
+    case "create_pull_request":
+      return makeCreatePrStep("", null, context);
+    case "js_script":
+      return makeJsScriptStep("", null, context);
+    case "js_install":
+      return makeJsInstallStep("", null, context);
+    default:
+      return makeScriptStep("", "", context);
+  }
+}
+
+export function loadWorkflowSteps(rawSteps = [], context = {}) {
+  return (rawSteps ?? []).map((s) => {
+    const label = s.label ?? "";
+    let base;
+    switch (s.step_type) {
+      case "ai_agent":
+        base = makeAiAgentStep(label, s.config ?? null, context);
+        break;
+      case "github_mcp":
+        base = makeGithubMcpStep(label, s.github_config ?? null, context);
+        break;
+      case "commit_push":
+        base = makeCommitPushStep(label, s.commit_push_config ?? null, context);
+        break;
+      case "create_pull_request":
+        base = makeCreatePrStep(label, s.create_pr_config ?? {}, context);
+        break;
+      case "js_script":
+        base = makeJsScriptStep(label, s.js_script_config ?? null, context);
+        break;
+      case "js_install":
+        base = makeJsInstallStep(label, s.js_install_config ?? null, context);
+        break;
+      default:
+        base = makeScriptStep(label, s.command ?? "", context);
+        break;
+    }
+    if (s.slack_notification) {
+      base.slackNotification = makeSlackNotification(s.slack_notification);
+    }
+    return base;
+  });
+}
+
+function isStepValid(s) {
+  switch (s.stepType) {
+    case "ai_agent":
+      return (
+        String(s.agent ?? "").trim().length > 0 &&
+        String(s.prompt ?? "").trim().length > 0
+      );
+    case "github_mcp":
+      return String(s.tool ?? "").trim().length > 0;
+    case "commit_push": {
+      const msg = String(s.messageTemplate ?? "");
+      return (
+        msg.trim().length > 0 &&
+        (!msg.includes("{ai_summary}") ||
+          String(s.agent ?? "").trim().length > 0)
+      );
+    }
+    case "create_pull_request":
+      return (
+        String(s.agent ?? "").trim().length > 0 &&
+        (String(s.templatePath ?? "").trim().length > 0 ||
+          String(s.customTemplate ?? "").trim().length > 0)
+      );
+    case "js_script":
+      return (
+        String(s.packageManager ?? "").trim().length > 0 &&
+        String(s.script ?? "").trim().length > 0
+      );
+    case "js_install":
+      return String(s.packageManager ?? "").trim().length > 0;
+    default:
+      return String(s.command ?? "").trim().length > 0;
+  }
+}
+
+/**
+ * Checks whether the workflow form satisfies client-side save preconditions.
+ * Note: `github_mcp.extraArgsJson` JSON syntax, `js_script`/`js_install` `cwd`
+ * path-traversal, and `packageManager` allowlist checks are intentionally
+ * validated server-side by `db.rs::validate_workflow_inputs` so users receive
+ * actionable server error messages on Save.
+ */
+export function canSaveWorkflow({
+  name,
+  branchTemplate,
+  steps = [],
+  saving = false,
+  deleting = false,
+}) {
+  return (
+    String(name ?? "").trim().length > 0 &&
+    String(branchTemplate ?? "").trim().length > 0 &&
+    steps.every(
+      (s) =>
+        isStepValid(s) &&
+        (!s.slackNotification ||
+          (String(s.slackNotification.channelId ?? "").trim().length > 0 &&
+            String(s.slackNotification.messageTemplate ?? "").trim().length >
+              0)),
+    ) &&
+    !saving &&
+    !deleting
+  );
+}
+
+export function toIntOrNull(val) {
+  if (val === null || val === undefined) return null;
+  const str = String(val).trim();
+  if (!str) return null;
+  const n = Number(str);
+  return Number.isFinite(n) ? Math.trunc(n) : null;
+}
+
+function trimOrNull(val) {
+  return String(val ?? "").trim() || null;
+}
+
+export function serializeWorkflowSteps(steps = []) {
+  return steps.map((s) => {
+    const slack_notification = s.slackNotification
+      ? {
+          channel_id: String(s.slackNotification.channelId ?? "").trim(),
+          message_template: String(
+            s.slackNotification.messageTemplate ?? "",
+          ).trim(),
+        }
+      : null;
+
+    const base = {
+      step_type: "script",
+      label: trimOrNull(s.label),
+      command: "",
+      config: null,
+      github_config: null,
+      commit_push_config: null,
+      create_pr_config: null,
+      js_script_config: null,
+      js_install_config: null,
+      slack_notification,
+    };
+
+    if (s.stepType === "ai_agent") {
+      return {
+        ...base,
+        step_type: "ai_agent",
+        config: {
+          agent: String(s.agent ?? "").trim(),
+          model: trimOrNull(s.model),
+          effort: trimOrNull(s.effort),
+          permission_mode: s.permissionMode || "default",
+          interactive: Boolean(s.interactive),
+          prompt: String(s.prompt ?? "").trim(),
+        },
+      };
+    }
+
+    if (s.stepType === "github_mcp") {
+      const tool = String(s.tool ?? "").trim();
+      return {
+        ...base,
+        step_type: "github_mcp",
+        github_config: {
+          tool,
+          owner: trimOrNull(s.owner),
+          repo: trimOrNull(s.repo),
+          title: trimOrNull(s.title),
+          body: trimOrNull(s.body),
+          head: trimOrNull(s.head),
+          base: trimOrNull(s.base),
+          draft: tool === "create_pull_request" ? Boolean(s.draft) : null,
+          pull_number: toIntOrNull(s.pullNumber),
+          issue_number: toIntOrNull(s.issueNumber),
+          event: trimOrNull(s.event),
+          workflow_id: trimOrNull(s.workflowId),
+          ref_name: trimOrNull(s.refName),
+          run_id: toIntOrNull(s.runId),
+          job_id: toIntOrNull(s.jobId),
+          extra_args_json: trimOrNull(s.extraArgsJson),
+        },
+      };
+    }
+
+    if (s.stepType === "commit_push") {
+      const agent = String(s.agent ?? "").trim() || "local";
+      return {
+        ...base,
+        step_type: "commit_push",
+        commit_push_config: {
+          message_template: String(s.messageTemplate ?? "").trim(),
+          summary_prompt: trimOrNull(s.summaryPrompt),
+          agent,
+          model: trimOrNull(s.model),
+          effort: agent === "claude" ? trimOrNull(s.effort) : null,
+        },
+      };
+    }
+
+    if (s.stepType === "create_pull_request") {
+      const agent = String(s.agent ?? "").trim() || "local";
+      return {
+        ...base,
+        step_type: "create_pull_request",
+        create_pr_config: {
+          template_path: trimOrNull(s.templatePath),
+          custom_template: String(s.customTemplate ?? "").trim(),
+          prompt: String(s.prompt ?? "").trim(),
+          agent,
+          model: trimOrNull(s.model),
+          effort: agent === "claude" ? trimOrNull(s.effort) : null,
+          base_branch: trimOrNull(s.baseBranch),
+          draft: Boolean(s.draft),
+        },
+      };
+    }
+
+    if (s.stepType === "js_script") {
+      return {
+        ...base,
+        step_type: "js_script",
+        js_script_config: {
+          package_manager: String(s.packageManager ?? "").trim() || "npm",
+          script: String(s.script ?? "").trim(),
+          cwd: String(s.cwd ?? ".").trim() || ".",
+          args: String(s.args ?? "").trim(),
+        },
+      };
+    }
+
+    if (s.stepType === "js_install") {
+      return {
+        ...base,
+        step_type: "js_install",
+        js_install_config: {
+          package_manager: String(s.packageManager ?? "").trim() || "npm",
+          cwd: String(s.cwd ?? ".").trim() || ".",
+          args: String(s.args ?? "").trim(),
+        },
+      };
+    }
+
+    return {
+      ...base,
+      command: String(s.command ?? "").trim(),
+    };
+  });
+}
+
+export function applyJsScriptCwdChange(step, newCwd, jsPackages = []) {
+  const patch = { cwd: newCwd };
+  const pkg = jsPackages.find((p) => p.cwd === newCwd);
+  if (pkg) {
+    const scripts = pkg.scripts ?? [];
+    patch.packageManager = pkg.package_manager;
+    if (!scripts.some((s) => s.name === step?.script)) {
+      patch.script = scripts[0]?.name ?? "";
+    }
+  }
+  return patch;
+}
+
+export function applyJsInstallCwdChange(_step, newCwd, jsInstallTargets = []) {
+  const patch = { cwd: newCwd };
+  const target = jsInstallTargets.find((t) => t.cwd === newCwd);
+  if (target) {
+    patch.packageManager = target.package_manager;
+  }
+  return patch;
+}
+
+export function formatJsCommandPreview(step) {
+  const pm =
+    String(step?.packageManager ?? "").trim() === "pnpm" ? "pnpm" : "npm";
+  const script = String(step?.script ?? "").trim() || "<script>";
+  const args = String(step?.args ?? "").trim();
+  if (!args) return `${pm} run ${script}`;
+  return pm === "npm"
+    ? `${pm} run ${script} -- ${args}`
+    : `${pm} run ${script} ${args}`;
+}
+
+export function formatJsInstallPreview(step) {
+  const pm =
+    String(step?.packageManager ?? "").trim() === "pnpm" ? "pnpm" : "npm";
+  const args = String(step?.args ?? "").trim();
+  return args ? `${pm} install ${args}` : `${pm} install`;
+}
+
+export function formatSampleBranchPreview(branchTemplate) {
+  return formatBranchFromTemplate(
+    branchTemplate,
+    SAMPLE_ISSUE,
+    SAMPLE_AI_BRANCH_TITLE,
+  );
+}
+
+export function formatCommitPreview(template) {
+  return String(template ?? "")
+    .replaceAll("{issue_key}", SAMPLE_ISSUE.key)
+    .replaceAll("{key}", SAMPLE_ISSUE.key)
+    .replaceAll("{ai_summary}", "feat: add user login flow")
+    .replaceAll("{title}", SAMPLE_ISSUE.summary)
+    .replaceAll("{description}", "Implement user login flow")
+    .replaceAll("{url}", "https://example.atlassian.net/browse/PROJ-123");
+}
+
+export function moveStepInList(steps, idx, delta) {
+  if (
+    !Array.isArray(steps) ||
+    !Number.isInteger(idx) ||
+    !Number.isInteger(delta) ||
+    delta === 0
+  ) {
+    return steps;
+  }
+  const target = idx + delta;
+  if (idx < 0 || idx >= steps.length || target < 0 || target >= steps.length) {
+    return steps;
+  }
+  const copy = [...steps];
+  const [item] = copy.splice(idx, 1);
+  copy.splice(target, 0, item);
+  return copy;
+}
+
+export function appendBranchPlaceholder(branchTemplate, token) {
+  const current = branchTemplate ?? "";
+  return current
+    ? `${current}${current.endsWith("-") || current.endsWith("/") ? "" : "-"}${token}`
+    : token;
+}
+
+export function buildWorkflowSavePayload({
+  name,
+  isDefault,
+  branchTemplate,
+  baseBranch,
+  steps,
+}) {
+  return {
+    name: String(name ?? "").trim(),
+    isDefault: Boolean(isDefault),
+    branchTemplate: String(branchTemplate ?? "").trim(),
+    baseBranch: String(baseBranch ?? "").trim() || null,
+    steps: serializeWorkflowSteps(steps),
+  };
+}
+
+export function createFormState(wf, existingCount = 0, context = {}) {
+  if (!wf) {
+    return {
+      name: "",
+      isDefault: existingCount === 0,
+      branchTemplate: DEFAULT_BRANCH_TEMPLATE,
+      baseBranch: "",
+      steps: [],
+    };
+  }
+  return {
+    name: wf.name,
+    isDefault: wf.is_default,
+    branchTemplate: wf.branch_template || DEFAULT_BRANCH_TEMPLATE,
+    baseBranch: wf.base_branch ?? "",
+    steps: loadWorkflowSteps(wf.steps, context),
+  };
+}
+
+export function createDefaultWorkflowForm() {
+  return {
+    name: "Default Workflow",
+    isDefault: true,
+    branchTemplate: DEFAULT_BRANCH_TEMPLATE,
+    baseBranch: "",
+    steps: [],
+  };
+}
+
+export const EMPTY_PROJECT_CONTEXT = {
+  prTemplates: [],
+  remoteBranches: [],
+  techInfo: null,
+};
+
+export function buildStepContext(detectedAgents, llmModels, projectCtx) {
+  const jsTech = projectCtx?.techInfo?.javascript ?? null;
+  return {
+    detectedAgents,
+    llmModels,
+    prTemplates: projectCtx?.prTemplates ?? [],
+    remoteBranches: projectCtx?.remoteBranches ?? [],
+    jsPackages: jsTech?.packages ?? [],
+    jsInstallTargets: jsTech?.install_targets ?? [],
+    primaryJsPm: jsTech?.primary_package_manager ?? "npm",
+  };
+}
+
+export function resolveSelectedWorkflow(list, preferSelectId, stepContext) {
+  const target =
+    (preferSelectId && list.find((w) => w.id === preferSelectId)) || list[0];
+  return {
+    selectedId: target ? target.id : "new",
+    form: target
+      ? createFormState(target, list.length, stepContext)
+      : createDefaultWorkflowForm(),
+  };
+}
+
+export function saveWorkflowRequest(workflowsApi, projectId, selectedId, form) {
+  const payload = buildWorkflowSavePayload(form);
+  return selectedId === "new" || selectedId === null
+    ? workflowsApi.createProjectWorkflow({ projectId, ...payload })
+    : workflowsApi.updateProjectWorkflow({
+        workflowId: selectedId,
+        ...payload,
+      });
+}
+
+export function getJsAddButtons(jsTech) {
+  const pm = jsTech?.primary_package_manager ?? "npm";
+  return [
+    ...(jsTech?.detected
+      ? [{ type: "js_install", label: `Install ${pm} dependencies` }]
+      : []),
+    ...((jsTech?.packages?.length ?? 0) > 0
+      ? [{ type: "js_script", label: `Run ${pm} script` }]
+      : []),
+  ];
+}
+
+export function loadQuietly(promise, fallback, warnMsg) {
+  return promise.catch((err) => {
+    console.warn(warnMsg, err);
+    return fallback;
+  });
+}
+
+export function loadGlobalWorkflowContext({
+  detectCodingAgents,
+  listLlmModels,
+}) {
+  return Promise.all([
+    loadQuietly(detectCodingAgents(), [], "Failed to detect coding agents:"),
+    loadQuietly(listLlmModels(), [], "Failed to list LLM models:"),
+  ]);
+}
+
+export function loadProjectWorkflowContext(
+  project,
+  {
+    listProjectPrTemplates,
+    listProjectRemoteBranches,
+    detectProjectTechnologies,
+  },
+) {
+  return Promise.all([
+    loadQuietly(
+      listProjectPrTemplates(project.id),
+      [],
+      "Failed to list project PR templates:",
+    ),
+    loadQuietly(
+      listProjectRemoteBranches(project.id),
+      [],
+      "Failed to list project remote branches:",
+    ),
+    project.path
+      ? loadQuietly(
+          detectProjectTechnologies(project.path),
+          null,
+          "Failed to detect project technologies:",
+        )
+      : Promise.resolve(null),
+  ]);
+}

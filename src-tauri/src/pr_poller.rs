@@ -1,0 +1,2681 @@
+use crate::db::{self, PrStatusRecord, TrackedPrTarget};
+use crate::github_mcp;
+use reqwest::StatusCode;
+use reqwest::header::{
+    ACCEPT, AUTHORIZATION, ETAG, HeaderMap, IF_MODIFIED_SINCE, IF_NONE_MATCH, LAST_MODIFIED,
+    RETRY_AFTER, USER_AGENT,
+};
+use serde::Serialize;
+use serde_json::Value;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tokio::sync::Notify;
+
+const BASE_POLL_INTERVAL: Duration = Duration::from_secs(30);
+const PER_PR_STAGGER: Duration = Duration::from_millis(150);
+const MAX_RATE_LIMIT_BACKOFF: Duration = Duration::from_secs(15 * 60);
+pub const GITHUB_API_BASE_URL: &str = "https://api.github.com";
+pub const PR_UPDATED_EVENT: &str = "pr-updated";
+pub const PR_POLL_STATUS_EVENT: &str = "pr-poll-status";
+
+#[cfg(test)]
+pub(crate) struct LocalHttpResponse {
+    pub status: StatusCode,
+    pub headers: HeaderMap,
+    pub body: Vec<u8>,
+}
+
+#[cfg(test)]
+pub(crate) type LocalHttpSender =
+    Arc<dyn Fn(reqwest::Request) -> Result<LocalHttpResponse, String> + Send + Sync>;
+
+#[derive(Clone)]
+pub struct GithubApiConfig {
+    pub api_base_url: String,
+    #[doc(hidden)]
+    pub http_fallback: Option<crate::mcp_client::HttpFallbackTransport>,
+    #[cfg(test)]
+    pub(crate) local_sender: Option<LocalHttpSender>,
+}
+
+impl std::fmt::Debug for GithubApiConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GithubApiConfig")
+            .field("api_base_url", &self.api_base_url)
+            .finish()
+    }
+}
+
+impl Default for GithubApiConfig {
+    fn default() -> Self {
+        Self {
+            api_base_url: GITHUB_API_BASE_URL.to_string(),
+            http_fallback: None,
+            #[cfg(test)]
+            local_sender: None,
+        }
+    }
+}
+
+impl GithubApiConfig {
+    #[cfg(test)]
+    pub(crate) fn with_local_sender(
+        api_base_url: impl Into<String>,
+        local_sender: LocalHttpSender,
+    ) -> Self {
+        Self {
+            api_base_url: api_base_url.into(),
+            http_fallback: None,
+            local_sender: Some(local_sender),
+        }
+    }
+
+    pub fn with_http_fallback(
+        mut self,
+        fallback: Option<crate::mcp_client::HttpFallbackTransport>,
+    ) -> Self {
+        self.http_fallback = fallback;
+        self
+    }
+
+    pub fn base_url(&self) -> &str {
+        self.api_base_url.trim_end_matches('/')
+    }
+}
+
+pub fn github_endpoints_from_config(config: &GithubApiConfig) -> github_mcp::GithubEndpoints {
+    github_mcp::GithubEndpoints {
+        api_base_url: config.base_url().to_string(),
+        http_fallback: config.http_fallback.clone(),
+        ..Default::default()
+    }
+}
+
+pub trait PrNotificationSink: Send + Sync {
+    fn emit_poll_status(&self, payload: &PrPollStatusPayload);
+    fn emit_pr_updated(&self, payload: &PrUpdatedPayload);
+    fn notify_pr_ready(&self, task_id: i64, title: &str, subtitle: &str, body: &str, pr_url: &str);
+    fn notify_pr_merged(&self, task_id: i64, title: &str, subtitle: &str, body: &str, pr_url: &str);
+}
+
+pub type PollerBoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+pub trait PrPollerRepo: Send + Sync {
+    fn list_tracked_open_prs(&self) -> Result<Vec<TrackedPrTarget>, String>;
+    fn upsert_pr_status_cache(&self, record: &PrStatusRecord) -> Result<PrStatusRecord, String>;
+    fn get_task(&self, task_id: i64) -> Result<Option<db::Task>, String>;
+    fn get_notification_context(
+        &self,
+        task_id: i64,
+        for_merged: bool,
+    ) -> Option<(bool, Option<String>)>;
+    fn get_project_github_token<'a>(
+        &'a self,
+        http: &'a reqwest::Client,
+        project_id: i64,
+        config: &'a GithubApiConfig,
+    ) -> PollerBoxFuture<'a, Result<Option<String>, String>>;
+}
+
+pub fn get_notification_context_with_conn(
+    conn: &rusqlite::Connection,
+    task_id: i64,
+    for_merged: bool,
+) -> Option<(bool, Option<String>)> {
+    let enabled = if for_merged {
+        db::is_pr_merged_notifications_enabled(conn).unwrap_or(true)
+    } else {
+        db::is_pr_ready_notifications_enabled(conn).unwrap_or(true)
+    };
+    let summary = db::get_task(conn, task_id)
+        .ok()
+        .flatten()
+        .map(|t| format!("{} — {}", t.issue_key, t.issue_summary));
+    Some((enabled, summary))
+}
+
+pub struct SqlitePrPollerRepo(pub Arc<Mutex<rusqlite::Connection>>);
+
+impl PrPollerRepo for SqlitePrPollerRepo {
+    fn list_tracked_open_prs(&self) -> Result<Vec<TrackedPrTarget>, String> {
+        let conn = self.0.lock().map_err(|e| e.to_string())?;
+        db::list_tracked_open_prs(&conn).map_err(|e| e.to_string())
+    }
+
+    fn upsert_pr_status_cache(&self, record: &PrStatusRecord) -> Result<PrStatusRecord, String> {
+        let conn = self.0.lock().map_err(|e| e.to_string())?;
+        db::upsert_pr_status_cache(&conn, record)
+    }
+
+    fn get_task(&self, task_id: i64) -> Result<Option<db::Task>, String> {
+        let conn = self.0.lock().map_err(|e| e.to_string())?;
+        db::get_task(&conn, task_id).map_err(|e| e.to_string())
+    }
+
+    fn get_notification_context(
+        &self,
+        task_id: i64,
+        for_merged: bool,
+    ) -> Option<(bool, Option<String>)> {
+        let conn = self.0.lock().ok()?;
+        get_notification_context_with_conn(&conn, task_id, for_merged)
+    }
+
+    fn get_project_github_token<'a>(
+        &'a self,
+        http: &'a reqwest::Client,
+        project_id: i64,
+        config: &'a GithubApiConfig,
+    ) -> PollerBoxFuture<'a, Result<Option<String>, String>> {
+        let endpoints = github_endpoints_from_config(config);
+        Box::pin(async move {
+            github_mcp::get_project_github_token_with_endpoints(
+                http, &self.0, project_id, &endpoints,
+            )
+            .await
+        })
+    }
+}
+
+struct PollerHttpResponse {
+    status: StatusCode,
+    headers: HeaderMap,
+    body: Vec<u8>,
+}
+
+async fn send_github_request(
+    http: &reqwest::Client,
+    config: &GithubApiConfig,
+    req_builder: reqwest::RequestBuilder,
+) -> Result<PollerHttpResponse, String> {
+    #[cfg(test)]
+    if let Some(ref sender) = config.local_sender {
+        let req = req_builder.build().map_err(|e| e.to_string())?;
+        let resp = sender(req)?;
+        return Ok(PollerHttpResponse {
+            status: resp.status,
+            headers: resp.headers,
+            body: resp.body,
+        });
+    }
+
+    let resp =
+        crate::mcp_client::send_reqwest(http, req_builder, config.http_fallback.as_ref()).await?;
+    Ok(PollerHttpResponse {
+        status: resp.status,
+        headers: resp.headers,
+        body: resp.body,
+    })
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PrPollStatusPayload {
+    pub status: String,
+    pub completed: usize,
+    pub total: usize,
+    pub last_polled_at_ms: Option<u64>,
+    pub rate_limited_until_ms: Option<u64>,
+}
+
+impl Default for PrPollStatusPayload {
+    fn default() -> Self {
+        Self {
+            status: "idle".to_string(),
+            completed: 0,
+            total: 0,
+            last_polled_at_ms: None,
+            rate_limited_until_ms: None,
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct PrPollerState {
+    notify: Arc<Notify>,
+    status: Arc<Mutex<PrPollStatusPayload>>,
+}
+
+impl Default for PrPollerState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl PrPollerState {
+    pub fn new() -> Self {
+        Self {
+            notify: Arc::new(Notify::new()),
+            status: Arc::new(Mutex::new(PrPollStatusPayload::default())),
+        }
+    }
+
+    pub fn trigger_refresh(&self) {
+        self.notify.notify_one();
+    }
+
+    pub fn notified(&self) -> tokio::sync::futures::Notified<'_> {
+        self.notify.notified()
+    }
+
+    pub fn current_status(&self) -> PrPollStatusPayload {
+        self.status
+            .lock()
+            .map(|guard| guard.clone())
+            .unwrap_or_default()
+    }
+
+    fn update_and_emit(&self, sink: &dyn PrNotificationSink, payload: PrPollStatusPayload) {
+        if let Ok(mut guard) = self.status.lock() {
+            *guard = payload.clone();
+        }
+        sink.emit_poll_status(&payload);
+    }
+}
+
+fn system_time_to_ms(t: SystemTime) -> Option<u64> {
+    t.duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|d| u64::try_from(d.as_millis()).ok())
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PrUpdatedPayload {
+    pub task_id: i64,
+    pub pr_url: String,
+    pub pr_state: String,
+    pub merged: bool,
+    pub draft: bool,
+    pub mergeable: Option<bool>,
+    pub head_sha: Option<String>,
+    pub review_status: Option<String>,
+    pub ci_status: Option<String>,
+    pub requested_reviewers: Vec<String>,
+    pub github_updated_at: Option<String>,
+    pub last_error: Option<String>,
+}
+
+impl From<&PrStatusRecord> for PrUpdatedPayload {
+    fn from(r: &PrStatusRecord) -> Self {
+        Self {
+            task_id: r.task_id,
+            pr_url: r.pr_url.clone(),
+            pr_state: r.pr_state.clone(),
+            merged: r.merged,
+            draft: r.draft,
+            mergeable: r.mergeable,
+            head_sha: r.head_sha.clone(),
+            review_status: r.review_status.clone(),
+            ci_status: r.ci_status.clone(),
+            requested_reviewers: r.requested_reviewers.clone(),
+            github_updated_at: r.github_updated_at.clone(),
+            last_error: r.last_error.clone(),
+        }
+    }
+}
+
+/// Runs the global PR poller background loop against injected repository, HTTP client,
+/// GitHub API configuration, and notification sink dependencies.
+pub async fn run_pr_poller_loop(
+    poller_state: PrPollerState,
+    repo: Arc<dyn PrPollerRepo>,
+    http: reqwest::Client,
+    config: GithubApiConfig,
+    sink: Arc<dyn PrNotificationSink>,
+) {
+    let notify = Arc::clone(&poller_state.notify);
+    let mut rate_limited_until: Option<SystemTime> = None;
+    let mut last_polled_at_ms: Option<u64> = None;
+
+    loop {
+        if let Some(until) = rate_limited_until {
+            if let Ok(wait_dur) = until.duration_since(SystemTime::now()) {
+                let capped = wait_dur.min(MAX_RATE_LIMIT_BACKOFF);
+                let prev = poller_state.current_status();
+                poller_state.update_and_emit(
+                    &*sink,
+                    PrPollStatusPayload {
+                        status: "rate_limited".to_string(),
+                        completed: prev.completed,
+                        total: prev.total,
+                        last_polled_at_ms,
+                        rate_limited_until_ms: system_time_to_ms(SystemTime::now() + capped),
+                    },
+                );
+                tokio::select! {
+                    _ = tokio::time::sleep(capped) => {}
+                    _ = notify.notified() => {}
+                }
+            }
+            rate_limited_until = None;
+        }
+
+        if let Some(backoff_until) = poll_cycle(
+            &*repo,
+            &http,
+            &config,
+            &poller_state,
+            &*sink,
+            &mut last_polled_at_ms,
+        )
+        .await
+        {
+            rate_limited_until = Some(backoff_until);
+            continue;
+        }
+
+        tokio::select! {
+            _ = tokio::time::sleep(BASE_POLL_INTERVAL) => {}
+            _ = notify.notified() => {}
+        }
+    }
+}
+
+pub async fn poll_cycle(
+    repo: &dyn PrPollerRepo,
+    http: &reqwest::Client,
+    config: &GithubApiConfig,
+    poller_state: &PrPollerState,
+    sink: &dyn PrNotificationSink,
+    last_polled_at_ms: &mut Option<u64>,
+) -> Option<SystemTime> {
+    poll_cycle_with_stagger(
+        repo,
+        http,
+        config,
+        poller_state,
+        sink,
+        last_polled_at_ms,
+        PER_PR_STAGGER,
+    )
+    .await
+}
+
+pub async fn poll_cycle_with_stagger(
+    repo: &dyn PrPollerRepo,
+    http: &reqwest::Client,
+    config: &GithubApiConfig,
+    poller_state: &PrPollerState,
+    sink: &dyn PrNotificationSink,
+    last_polled_at_ms: &mut Option<u64>,
+    stagger: Duration,
+) -> Option<SystemTime> {
+    let targets = match repo.list_tracked_open_prs() {
+        Ok(list) => list,
+        Err(err) => {
+            eprintln!("[pr_poller] failed to list tracked PRs: {err}");
+            return None;
+        }
+    };
+
+    let total = targets.len();
+    if total == 0 {
+        *last_polled_at_ms = system_time_to_ms(SystemTime::now());
+        poller_state.update_and_emit(
+            sink,
+            PrPollStatusPayload {
+                status: "idle".to_string(),
+                completed: 0,
+                total: 0,
+                last_polled_at_ms: *last_polled_at_ms,
+                rate_limited_until_ms: None,
+            },
+        );
+        return None;
+    }
+
+    poller_state.update_and_emit(
+        sink,
+        PrPollStatusPayload {
+            status: "polling".to_string(),
+            completed: 0,
+            total,
+            last_polled_at_ms: *last_polled_at_ms,
+            rate_limited_until_ms: None,
+        },
+    );
+
+    for (idx, target) in targets.into_iter().enumerate() {
+        if idx > 0 && !stagger.is_zero() {
+            tokio::time::sleep(stagger).await;
+        }
+        if let Some(until) = poll_single_pr(repo, http, config, sink, target).await {
+            return Some(until);
+        }
+        poller_state.update_and_emit(
+            sink,
+            PrPollStatusPayload {
+                status: "polling".to_string(),
+                completed: idx + 1,
+                total,
+                last_polled_at_ms: *last_polled_at_ms,
+                rate_limited_until_ms: None,
+            },
+        );
+    }
+
+    *last_polled_at_ms = system_time_to_ms(SystemTime::now());
+    poller_state.update_and_emit(
+        sink,
+        PrPollStatusPayload {
+            status: "idle".to_string(),
+            completed: total,
+            total,
+            last_polled_at_ms: *last_polled_at_ms,
+            rate_limited_until_ms: None,
+        },
+    );
+
+    None
+}
+
+pub async fn poll_single_pr(
+    repo_store: &dyn PrPollerRepo,
+    http: &reqwest::Client,
+    config: &GithubApiConfig,
+    sink: &dyn PrNotificationSink,
+    target: TrackedPrTarget,
+) -> Option<SystemTime> {
+    let Some((owner, repo, pull_number)) = github_mcp::parse_pr_url(&target.pr_url) else {
+        save_error_if_changed(
+            repo_store,
+            sink,
+            &target,
+            format!("Invalid GitHub PR URL: {}", target.pr_url),
+        );
+        return None;
+    };
+
+    let token = match repo_store
+        .get_project_github_token(http, target.project_id, config)
+        .await
+    {
+        Ok(Some(t)) => t,
+        Ok(None) => return None, // Project has no github_connector_id assigned; skip.
+        Err(err) => {
+            save_error_if_changed(repo_store, sink, &target, err);
+            return None;
+        }
+    };
+
+    let pr_api_url = format!(
+        "{}/repos/{owner}/{repo}/pulls/{pull_number}",
+        config.base_url()
+    );
+    let mut req = http
+        .get(&pr_api_url)
+        .header(AUTHORIZATION, format!("Bearer {token}"))
+        .header(ACCEPT, "application/vnd.github+json")
+        .header(USER_AGENT, "KlingKrunk")
+        .header("X-GitHub-Api-Version", "2022-11-28");
+
+    if let Some(cached) = &target.cached {
+        if let Some(etag) = cached.pr_etag.as_deref().filter(|s| !s.is_empty()) {
+            req = req.header(IF_NONE_MATCH, etag);
+        }
+        if let Some(lm) = cached.pr_last_modified.as_deref().filter(|s| !s.is_empty()) {
+            req = req.header(IF_MODIFIED_SINCE, lm);
+        }
+    }
+
+    let resp = match send_github_request(http, config, req).await {
+        Ok(r) => r,
+        Err(err) => {
+            save_error_if_changed(repo_store, sink, &target, format!("Request failed: {err}"));
+            return None;
+        }
+    };
+
+    if let Some(until) = parse_rate_limit_backoff(resp.status, &resp.headers) {
+        return Some(until);
+    }
+
+    let status = resp.status;
+    if status == StatusCode::NOT_MODIFIED {
+        // PR metadata unchanged; still check pending CI check-runs if applicable.
+        if let Some(mut cached) = target.cached.clone() {
+            let had_error = cached.last_error.is_some();
+            if cached.ci_status.as_deref() == Some("pending")
+                && let Some(sha) = cached.head_sha.clone()
+                && let Some((new_ci, new_checks_etag, backoff)) = fetch_check_runs(
+                    http,
+                    config,
+                    &token,
+                    &owner,
+                    &repo,
+                    &sha,
+                    cached.checks_etag.as_deref(),
+                )
+                .await
+            {
+                if let Some(until) = backoff {
+                    return Some(until);
+                }
+                let changed = cached.ci_status != Some(new_ci.clone()) || had_error;
+                cached.ci_status = Some(new_ci);
+                if new_checks_etag.is_some() {
+                    cached.checks_etag = new_checks_etag;
+                }
+                cached.last_error = None;
+                persist_and_maybe_emit(repo_store, sink, &cached, changed);
+                maybe_notify_pr_ready(repo_store, sink, target.cached.as_ref(), &cached, None);
+                return None;
+            }
+            // Touch last_checked_at; emit if clearing a prior error.
+            cached.last_error = None;
+            persist_and_maybe_emit(repo_store, sink, &cached, had_error);
+        }
+        return None;
+    }
+
+    if !status.is_success() {
+        save_error_if_changed(
+            repo_store,
+            sink,
+            &target,
+            format!("GitHub API returned HTTP {}", status.as_u16()),
+        );
+        return None;
+    }
+
+    let pr_etag = header_str(&resp.headers, ETAG);
+    let pr_last_modified = header_str(&resp.headers, LAST_MODIFIED);
+
+    let pr_json: Value = match serde_json::from_slice(&resp.body) {
+        Ok(v) => v,
+        Err(err) => {
+            save_error_if_changed(repo_store, sink, &target, format!("Invalid PR JSON: {err}"));
+            return None;
+        }
+    };
+
+    let merged = pr_json
+        .get("merged")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+        || pr_json
+            .get("merged_at")
+            .map(|v| !v.is_null())
+            .unwrap_or(false);
+    let raw_state = pr_json
+        .get("state")
+        .and_then(|v| v.as_str())
+        .unwrap_or("open")
+        .to_ascii_lowercase();
+    let pr_state = if merged {
+        "merged".to_string()
+    } else if raw_state == "closed" {
+        "closed".to_string()
+    } else {
+        "open".to_string()
+    };
+    let pr_title = pr_json
+        .get("title")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
+    let draft = pr_json
+        .get("draft")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let mergeable = pr_json.get("mergeable").and_then(|v| v.as_bool());
+    let head_sha = pr_json
+        .get("head")
+        .and_then(|h| h.get("sha"))
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
+    let github_updated_at = pr_json
+        .get("updated_at")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
+    let requested_reviewers = pr_json
+        .get("requested_reviewers")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|u| {
+                    u.get("login")
+                        .and_then(|l| l.as_str())
+                        .map(|s| s.to_string())
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+
+    let review_status = match fetch_reviews(http, config, &token, &owner, &repo, pull_number).await
+    {
+        Ok(reviews) => Some(summarize_reviews(&reviews, &requested_reviewers)),
+        Err(_) => target.cached.as_ref().and_then(|c| c.review_status.clone()),
+    };
+
+    let (ci_status, checks_etag) = if let Some(sha) = head_sha.as_deref() {
+        let prev_etag = target
+            .cached
+            .as_ref()
+            .filter(|c| c.head_sha.as_deref() == Some(sha))
+            .and_then(|c| c.checks_etag.as_deref());
+        match fetch_check_runs(http, config, &token, &owner, &repo, sha, prev_etag).await {
+            Some((ci, etag, backoff)) => {
+                if let Some(until) = backoff {
+                    return Some(until);
+                }
+                (Some(ci), etag.or_else(|| prev_etag.map(|s| s.to_string())))
+            }
+            None => (
+                target.cached.as_ref().and_then(|c| c.ci_status.clone()),
+                prev_etag.map(|s| s.to_string()),
+            ),
+        }
+    } else {
+        (None, None)
+    };
+
+    let next_record = PrStatusRecord {
+        task_id: target.task_id,
+        pr_url: target.pr_url.clone(),
+        pr_state,
+        merged,
+        draft,
+        mergeable,
+        head_sha,
+        review_status,
+        ci_status,
+        requested_reviewers,
+        pr_etag: pr_etag.or_else(|| target.cached.as_ref().and_then(|c| c.pr_etag.clone())),
+        pr_last_modified: pr_last_modified.or_else(|| {
+            target
+                .cached
+                .as_ref()
+                .and_then(|c| c.pr_last_modified.clone())
+        }),
+        checks_etag,
+        github_updated_at,
+        last_checked_at: None,
+        last_error: None,
+        updated_at: String::new(),
+    };
+
+    let changed = target
+        .cached
+        .as_ref()
+        .map(|prev| snapshot_changed(prev, &next_record))
+        .unwrap_or(true);
+
+    persist_and_maybe_emit(repo_store, sink, &next_record, changed);
+    maybe_notify_pr_ready(
+        repo_store,
+        sink,
+        target.cached.as_ref(),
+        &next_record,
+        pr_title.as_deref(),
+    );
+    maybe_notify_pr_merged(
+        repo_store,
+        sink,
+        target.cached.as_ref(),
+        &next_record,
+        pr_title.as_deref(),
+    );
+    None
+}
+
+async fn fetch_reviews(
+    http: &reqwest::Client,
+    config: &GithubApiConfig,
+    token: &str,
+    owner: &str,
+    repo: &str,
+    pull_number: u64,
+) -> Result<Vec<Value>, String> {
+    let url = format!(
+        "{}/repos/{owner}/{repo}/pulls/{pull_number}/reviews?per_page=100",
+        config.base_url()
+    );
+    let req = http
+        .get(&url)
+        .header(AUTHORIZATION, format!("Bearer {token}"))
+        .header(ACCEPT, "application/vnd.github+json")
+        .header(USER_AGENT, "KlingKrunk")
+        .header("X-GitHub-Api-Version", "2022-11-28");
+    let resp = send_github_request(http, config, req).await?;
+    if !resp.status.is_success() {
+        return Err(format!("HTTP {}", resp.status.as_u16()));
+    }
+    serde_json::from_slice::<Vec<Value>>(&resp.body).map_err(|e| e.to_string())
+}
+
+async fn fetch_check_runs(
+    http: &reqwest::Client,
+    config: &GithubApiConfig,
+    token: &str,
+    owner: &str,
+    repo: &str,
+    sha: &str,
+    prev_etag: Option<&str>,
+) -> Option<(String, Option<String>, Option<SystemTime>)> {
+    let url = format!(
+        "{}/repos/{owner}/{repo}/commits/{sha}/check-runs?per_page=100",
+        config.base_url()
+    );
+    let mut req = http
+        .get(&url)
+        .header(AUTHORIZATION, format!("Bearer {token}"))
+        .header(ACCEPT, "application/vnd.github+json")
+        .header(USER_AGENT, "KlingKrunk")
+        .header("X-GitHub-Api-Version", "2022-11-28");
+
+    if let Some(etag) = prev_etag.filter(|s| !s.is_empty()) {
+        req = req.header(IF_NONE_MATCH, etag);
+    }
+
+    let resp = send_github_request(http, config, req).await.ok()?;
+    if let Some(until) = parse_rate_limit_backoff(resp.status, &resp.headers) {
+        return Some(("pending".to_string(), None, Some(until)));
+    }
+    if resp.status == StatusCode::NOT_MODIFIED || !resp.status.is_success() {
+        return None;
+    }
+
+    let new_etag = header_str(&resp.headers, ETAG);
+    let json = serde_json::from_slice::<Value>(&resp.body).ok()?;
+    let runs = json
+        .get("check_runs")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    Some((summarize_check_runs(&runs), new_etag, None))
+}
+
+fn summarize_reviews(reviews: &[Value], requested_reviewers: &[String]) -> String {
+    github_mcp::aggregate_review_states(
+        reviews.iter().filter_map(|review| {
+            let login = review
+                .get("user")
+                .and_then(|u| u.get("login"))
+                .and_then(|v| v.as_str())?;
+            let state = review.get("state").and_then(|v| v.as_str())?;
+            Some((login, state))
+        }),
+        requested_reviewers,
+    )
+    .status
+}
+
+fn summarize_check_runs(runs: &[Value]) -> String {
+    github_mcp::aggregate_check_outcomes(runs.iter().map(|run| {
+        github_mcp::classify_check_run(
+            run.get("status").and_then(|v| v.as_str()),
+            run.get("conclusion").and_then(|v| v.as_str()),
+            github_mcp::CheckRunPolicy::POLLER_SUMMARY,
+        )
+    }))
+    .as_poller_str()
+    .to_string()
+}
+
+fn snapshot_changed(prev: &PrStatusRecord, next: &PrStatusRecord) -> bool {
+    prev.pr_state != next.pr_state
+        || prev.merged != next.merged
+        || prev.draft != next.draft
+        || prev.mergeable != next.mergeable
+        || prev.head_sha != next.head_sha
+        || prev.review_status != next.review_status
+        || prev.ci_status != next.ci_status
+        || prev.requested_reviewers != next.requested_reviewers
+        || prev.github_updated_at != next.github_updated_at
+        || prev.last_error != next.last_error
+}
+
+fn persist_and_maybe_emit(
+    repo_store: &dyn PrPollerRepo,
+    sink: &dyn PrNotificationSink,
+    record: &PrStatusRecord,
+    emit: bool,
+) {
+    let saved = match repo_store.upsert_pr_status_cache(record) {
+        Ok(s) => s,
+        Err(err) => {
+            eprintln!(
+                "[pr_poller] failed to save PR cache for task {}: {err}",
+                record.task_id
+            );
+            return;
+        }
+    };
+
+    if emit {
+        let payload = PrUpdatedPayload::from(&saved);
+        sink.emit_pr_updated(&payload);
+    }
+}
+
+pub fn is_pr_ready_for_merge(record: &PrStatusRecord) -> bool {
+    record.pr_state == "open"
+        && !record.merged
+        && !record.draft
+        && record.mergeable == Some(true)
+        && matches!(record.ci_status.as_deref(), Some("success") | Some("none"))
+        && matches!(
+            record.review_status.as_deref(),
+            Some("approved") | Some("none")
+        )
+        && record.requested_reviewers.is_empty()
+}
+
+pub fn is_pr_merged_transition(prev: Option<&PrStatusRecord>, next: &PrStatusRecord) -> bool {
+    next.merged && !prev.map(|p| p.merged).unwrap_or(false)
+}
+
+fn format_pr_notification_content(
+    record: &PrStatusRecord,
+    pr_title: Option<&str>,
+    status_label: &str,
+    notifications_enabled: bool,
+    task_summary: Option<String>,
+) -> Option<(String, String, String)> {
+    if !notifications_enabled {
+        return None;
+    }
+
+    let (title, subtitle) = match github_mcp::parse_pr_url(&record.pr_url) {
+        Some((owner, repo, pull_number)) => (
+            format!("PR #{pull_number} {status_label}"),
+            format!("{owner}/{repo}"),
+        ),
+        None => (format!("PR {status_label}"), String::new()),
+    };
+
+    let body = pr_title
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+        .or(task_summary)
+        .unwrap_or_else(|| record.pr_url.clone());
+
+    Some((title, subtitle, body))
+}
+
+#[cfg(test)]
+fn build_pr_notification_content_with_conn(
+    conn_mutex: &Mutex<rusqlite::Connection>,
+    record: &PrStatusRecord,
+    pr_title: Option<&str>,
+    status_label: &str,
+    check_enabled: impl FnOnce(&rusqlite::Connection) -> Result<bool, rusqlite::Error>,
+) -> Option<(String, String, String)> {
+    let (notifications_enabled, task_summary) = {
+        let Ok(conn) = conn_mutex.lock() else {
+            return None;
+        };
+        let enabled = check_enabled(&conn).unwrap_or(true);
+        let summary = db::get_task(&conn, record.task_id)
+            .ok()
+            .flatten()
+            .map(|t| format!("{} — {}", t.issue_key, t.issue_summary));
+        (enabled, summary)
+    };
+    format_pr_notification_content(
+        record,
+        pr_title,
+        status_label,
+        notifications_enabled,
+        task_summary,
+    )
+}
+
+fn maybe_notify_pr_ready(
+    repo_store: &dyn PrPollerRepo,
+    sink: &dyn PrNotificationSink,
+    prev: Option<&PrStatusRecord>,
+    next: &PrStatusRecord,
+    pr_title: Option<&str>,
+) {
+    let was_ready = prev.map(is_pr_ready_for_merge).unwrap_or(false);
+    if was_ready || !is_pr_ready_for_merge(next) {
+        return;
+    }
+
+    let Some((enabled, task_summary)) = repo_store.get_notification_context(next.task_id, false)
+    else {
+        return;
+    };
+    let Some((title, subtitle, body)) =
+        format_pr_notification_content(next, pr_title, "Ready to Merge", enabled, task_summary)
+    else {
+        return;
+    };
+
+    sink.notify_pr_ready(next.task_id, &title, &subtitle, &body, &next.pr_url);
+}
+
+fn maybe_notify_pr_merged(
+    repo_store: &dyn PrPollerRepo,
+    sink: &dyn PrNotificationSink,
+    prev: Option<&PrStatusRecord>,
+    next: &PrStatusRecord,
+    pr_title: Option<&str>,
+) {
+    if !is_pr_merged_transition(prev, next) {
+        return;
+    }
+
+    let Some((enabled, task_summary)) = repo_store.get_notification_context(next.task_id, true)
+    else {
+        return;
+    };
+    let Some((title, subtitle, body)) =
+        format_pr_notification_content(next, pr_title, "Merged", enabled, task_summary)
+    else {
+        return;
+    };
+
+    sink.notify_pr_merged(next.task_id, &title, &subtitle, &body, &next.pr_url);
+}
+
+pub async fn squash_merge_task_pr(
+    repo_store: &dyn PrPollerRepo,
+    http: &reqwest::Client,
+    config: &GithubApiConfig,
+    poller: &PrPollerState,
+    task_id: i64,
+) -> Result<(), String> {
+    let task = repo_store
+        .get_task(task_id)?
+        .ok_or_else(|| format!("Task {task_id} not found"))?;
+    let pr_url = task
+        .pr_url
+        .map(|u| u.trim().to_string())
+        .filter(|u| !u.is_empty())
+        .ok_or_else(|| "Task has no associated PR URL".to_string())?;
+    let project_id = task.project_id;
+
+    let (owner, repo, pull_number) = github_mcp::parse_pr_url(&pr_url)
+        .ok_or_else(|| format!("Invalid GitHub PR URL: {pr_url}"))?;
+
+    let token = repo_store
+        .get_project_github_token(http, project_id, config)
+        .await?
+        .ok_or_else(|| "Project has no GitHub account configured".to_string())?;
+
+    let merge_url = format!(
+        "{}/repos/{owner}/{repo}/pulls/{pull_number}/merge",
+        config.base_url()
+    );
+
+    let req = http
+        .put(&merge_url)
+        .header(AUTHORIZATION, format!("Bearer {token}"))
+        .header(ACCEPT, "application/vnd.github+json")
+        .header(USER_AGENT, "KlingKrunk")
+        .header("X-GitHub-Api-Version", "2022-11-28")
+        .json(&serde_json::json!({ "merge_method": "squash" }));
+
+    let resp = send_github_request(http, config, req)
+        .await
+        .map_err(|e| format!("GitHub merge request failed: {e}"))?;
+
+    let status = resp.status;
+    if !status.is_success() {
+        let body: Value = serde_json::from_slice(&resp.body).unwrap_or(Value::Null);
+        let msg = body
+            .get("message")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| format!("GitHub API returned HTTP {}", status.as_u16()));
+        return Err(format!("PR #{pull_number}: {msg}"));
+    }
+
+    poller.trigger_refresh();
+    Ok(())
+}
+
+fn save_error_if_changed(
+    repo_store: &dyn PrPollerRepo,
+    sink: &dyn PrNotificationSink,
+    target: &TrackedPrTarget,
+    error: String,
+) {
+    let mut record = target.cached.clone().unwrap_or_else(|| PrStatusRecord {
+        task_id: target.task_id,
+        pr_url: target.pr_url.clone(),
+        pr_state: "open".to_string(),
+        merged: false,
+        draft: false,
+        mergeable: None,
+        head_sha: None,
+        review_status: None,
+        ci_status: None,
+        requested_reviewers: Vec::new(),
+        pr_etag: None,
+        pr_last_modified: None,
+        checks_etag: None,
+        github_updated_at: None,
+        last_checked_at: None,
+        last_error: None,
+        updated_at: String::new(),
+    });
+    let changed = record.last_error.as_deref() != Some(error.as_str());
+    record.last_error = Some(error);
+    persist_and_maybe_emit(repo_store, sink, &record, changed);
+}
+
+fn header_str(
+    headers: &reqwest::header::HeaderMap,
+    name: reqwest::header::HeaderName,
+) -> Option<String> {
+    headers
+        .get(name)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+fn parse_rate_limit_backoff(
+    status: StatusCode,
+    headers: &reqwest::header::HeaderMap,
+) -> Option<SystemTime> {
+    parse_rate_limit_backoff_at(status, headers, SystemTime::now())
+}
+
+fn parse_rate_limit_backoff_at(
+    status: StatusCode,
+    headers: &reqwest::header::HeaderMap,
+    now: SystemTime,
+) -> Option<SystemTime> {
+    if (status == StatusCode::TOO_MANY_REQUESTS || status == StatusCode::FORBIDDEN)
+        && let Some(retry_after) =
+            header_str(headers, RETRY_AFTER).and_then(|s| s.parse::<u64>().ok())
+    {
+        return Some(now + Duration::from_secs(retry_after.max(5)).min(MAX_RATE_LIMIT_BACKOFF));
+    }
+
+    let remaining = headers
+        .get("x-ratelimit-remaining")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.trim().parse::<u64>().ok());
+
+    let is_rate_limited_status = status == StatusCode::TOO_MANY_REQUESTS
+        || (status == StatusCode::FORBIDDEN && remaining.is_none());
+
+    if remaining == Some(0) || is_rate_limited_status {
+        if let Some(reset_epoch) = headers
+            .get("x-ratelimit-reset")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.trim().parse::<u64>().ok())
+            && let Some(reset_time) = UNIX_EPOCH.checked_add(Duration::from_secs(reset_epoch))
+            && reset_time > now
+        {
+            return Some(reset_time);
+        }
+        if status == StatusCode::TOO_MANY_REQUESTS {
+            return Some(now + Duration::from_secs(60));
+        }
+    }
+
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn summarize_reviews_folds_latest_per_reviewer() {
+        let reviews = vec![
+            json!({ "user": { "login": "alice" }, "state": "APPROVED" }),
+            json!({ "user": { "login": "alice" }, "state": "COMMENTED" }),
+        ];
+        assert_eq!(summarize_reviews(&reviews, &[]), "approved");
+
+        let reviews = vec![
+            json!({ "user": { "login": "alice" }, "state": "APPROVED" }),
+            json!({ "user": { "login": "bob" }, "state": "CHANGES_REQUESTED" }),
+        ];
+        assert_eq!(summarize_reviews(&reviews, &[]), "changes_requested");
+
+        let reviews = vec![
+            json!({ "user": { "login": "alice" }, "state": "APPROVED" }),
+            json!({ "user": { "login": "alice" }, "state": "DISMISSED" }),
+        ];
+        assert_eq!(
+            summarize_reviews(&reviews, &["alice".to_string()]),
+            "review_required"
+        );
+    }
+
+    #[test]
+    fn summarize_check_runs_handles_states() {
+        assert_eq!(summarize_check_runs(&[]), "none");
+        assert_eq!(
+            summarize_check_runs(&[
+                json!({ "status": "completed", "conclusion": "success" }),
+                json!({ "status": "in_progress", "conclusion": null }),
+            ]),
+            "pending"
+        );
+        assert_eq!(
+            summarize_check_runs(&[
+                json!({ "status": "in_progress", "conclusion": null }),
+                json!({ "status": "completed", "conclusion": "failure" }),
+            ]),
+            "failure"
+        );
+        assert_eq!(
+            summarize_check_runs(&[
+                json!({ "status": "completed", "conclusion": "success" }),
+                json!({ "status": "completed", "conclusion": "neutral" }),
+            ]),
+            "success"
+        );
+    }
+
+    #[test]
+    fn snapshot_changed_ignores_etag_only_updates() {
+        let base = PrStatusRecord {
+            task_id: 1,
+            pr_url: "https://github.com/org/repo/pull/1".to_string(),
+            pr_state: "open".to_string(),
+            merged: false,
+            draft: false,
+            mergeable: Some(true),
+            head_sha: Some("abc".to_string()),
+            review_status: Some("review_required".to_string()),
+            ci_status: Some("pending".to_string()),
+            requested_reviewers: vec!["alice".to_string()],
+            pr_etag: Some("\"etag-1\"".to_string()),
+            pr_last_modified: None,
+            checks_etag: None,
+            github_updated_at: Some("2026-11-24T10:00:00Z".to_string()),
+            last_checked_at: None,
+            last_error: None,
+            updated_at: String::new(),
+        };
+        let mut same = base.clone();
+        same.pr_etag = Some("\"etag-2\"".to_string());
+        assert!(!snapshot_changed(&base, &same));
+
+        let mut changed = base.clone();
+        changed.ci_status = Some("success".to_string());
+        assert!(snapshot_changed(&base, &changed));
+    }
+
+    #[test]
+    fn pr_readiness_requires_open_non_draft_mergeable_ci_and_review() {
+        let mut record = PrStatusRecord {
+            task_id: 1,
+            pr_url: "https://github.com/org/repo/pull/42".to_string(),
+            pr_state: "open".to_string(),
+            merged: false,
+            draft: false,
+            mergeable: Some(true),
+            head_sha: Some("abc".to_string()),
+            review_status: Some("approved".to_string()),
+            ci_status: Some("success".to_string()),
+            requested_reviewers: Vec::new(),
+            pr_etag: None,
+            pr_last_modified: None,
+            checks_etag: None,
+            github_updated_at: None,
+            last_checked_at: None,
+            last_error: None,
+            updated_at: String::new(),
+        };
+        assert!(is_pr_ready_for_merge(&record));
+
+        record.ci_status = Some("none".to_string());
+        record.review_status = Some("none".to_string());
+        assert!(is_pr_ready_for_merge(&record));
+
+        record.draft = true;
+        assert!(!is_pr_ready_for_merge(&record));
+        record.draft = false;
+
+        record.mergeable = Some(false);
+        assert!(!is_pr_ready_for_merge(&record));
+        record.mergeable = None;
+        assert!(!is_pr_ready_for_merge(&record));
+        record.mergeable = Some(true);
+
+        record.ci_status = Some("pending".to_string());
+        assert!(!is_pr_ready_for_merge(&record));
+        record.ci_status = Some("failure".to_string());
+        assert!(!is_pr_ready_for_merge(&record));
+        record.ci_status = Some("success".to_string());
+
+        record.review_status = Some("changes_requested".to_string());
+        assert!(!is_pr_ready_for_merge(&record));
+        record.review_status = Some("review_required".to_string());
+        assert!(!is_pr_ready_for_merge(&record));
+        record.review_status = Some("approved".to_string());
+
+        record.requested_reviewers = vec!["alice".to_string()];
+        assert!(!is_pr_ready_for_merge(&record));
+        record.requested_reviewers.clear();
+
+        record.merged = true;
+        assert!(!is_pr_ready_for_merge(&record));
+    }
+
+    #[test]
+    fn pr_merged_transition_only_fires_when_newly_merged() {
+        let open_record = PrStatusRecord {
+            task_id: 1,
+            pr_url: "https://github.com/org/repo/pull/42".to_string(),
+            pr_state: "open".to_string(),
+            merged: false,
+            draft: false,
+            mergeable: Some(true),
+            head_sha: Some("abc".to_string()),
+            review_status: Some("approved".to_string()),
+            ci_status: Some("success".to_string()),
+            requested_reviewers: Vec::new(),
+            pr_etag: None,
+            pr_last_modified: None,
+            checks_etag: None,
+            github_updated_at: None,
+            last_checked_at: None,
+            last_error: None,
+            updated_at: String::new(),
+        };
+        let mut merged_record = open_record.clone();
+        merged_record.pr_state = "merged".to_string();
+        merged_record.merged = true;
+
+        assert!(!is_pr_merged_transition(None, &open_record));
+        assert!(!is_pr_merged_transition(Some(&open_record), &open_record));
+        assert!(is_pr_merged_transition(None, &merged_record));
+        assert!(is_pr_merged_transition(Some(&open_record), &merged_record));
+        assert!(!is_pr_merged_transition(
+            Some(&merged_record),
+            &merged_record
+        ));
+    }
+
+    fn make_record() -> PrStatusRecord {
+        PrStatusRecord {
+            task_id: 1,
+            pr_url: "https://github.com/org/repo/pull/42".to_string(),
+            pr_state: "open".to_string(),
+            merged: false,
+            draft: false,
+            mergeable: Some(true),
+            head_sha: Some("abc".to_string()),
+            review_status: Some("approved".to_string()),
+            ci_status: Some("success".to_string()),
+            requested_reviewers: Vec::new(),
+            pr_etag: None,
+            pr_last_modified: None,
+            checks_etag: None,
+            github_updated_at: None,
+            last_checked_at: None,
+            last_error: None,
+            updated_at: String::new(),
+        }
+    }
+
+    #[test]
+    fn parse_rate_limit_backoff_retry_after_clamps_floor_and_cap() {
+        use reqwest::header::{HeaderMap, HeaderValue, RETRY_AFTER};
+
+        let now = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+
+        let mut h_zero = HeaderMap::new();
+        h_zero.insert(RETRY_AFTER, HeaderValue::from_static("0"));
+        assert_eq!(
+            parse_rate_limit_backoff_at(StatusCode::TOO_MANY_REQUESTS, &h_zero, now),
+            Some(now + Duration::from_secs(5))
+        );
+
+        let mut h_small = HeaderMap::new();
+        h_small.insert(RETRY_AFTER, HeaderValue::from_static("2"));
+        assert_eq!(
+            parse_rate_limit_backoff_at(StatusCode::FORBIDDEN, &h_small, now),
+            Some(now + Duration::from_secs(5))
+        );
+
+        let mut h_mid = HeaderMap::new();
+        h_mid.insert(RETRY_AFTER, HeaderValue::from_static(" 45 "));
+        assert_eq!(
+            parse_rate_limit_backoff_at(StatusCode::TOO_MANY_REQUESTS, &h_mid, now),
+            Some(now + Duration::from_secs(45))
+        );
+
+        let mut h_huge = HeaderMap::new();
+        h_huge.insert(RETRY_AFTER, HeaderValue::from_static("3600"));
+        assert_eq!(
+            parse_rate_limit_backoff_at(StatusCode::FORBIDDEN, &h_huge, now),
+            Some(now + Duration::from_secs(900))
+        );
+
+        assert_eq!(
+            parse_rate_limit_backoff_at(StatusCode::OK, &h_mid, now),
+            None
+        );
+    }
+
+    #[test]
+    fn parse_rate_limit_backoff_handles_mixed_case_headers_and_remaining_zero() {
+        use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
+
+        let now_secs = 1_700_000_000u64;
+        let now = UNIX_EPOCH + Duration::from_secs(now_secs);
+        let reset_secs = now_secs + 180;
+
+        let mut h_zero = HeaderMap::new();
+        h_zero.insert(
+            HeaderName::from_static("x-ratelimit-remaining"),
+            HeaderValue::from_static("0"),
+        );
+        h_zero.insert(
+            HeaderName::from_static("x-ratelimit-reset"),
+            HeaderValue::from_str(&reset_secs.to_string()).unwrap(),
+        );
+        // HeaderMap preserves case-insensitive lookup even if inserted with mixed-case name
+        let mut h_mixed = HeaderMap::new();
+        h_mixed.insert(
+            HeaderName::from_bytes(b"X-RateLimit-Remaining").unwrap(),
+            HeaderValue::from_static("0"),
+        );
+        h_mixed.insert(
+            HeaderName::from_bytes(b"X-RateLimit-Reset").unwrap(),
+            HeaderValue::from_str(&reset_secs.to_string()).unwrap(),
+        );
+
+        for headers in [&h_zero, &h_mixed] {
+            for status in [
+                StatusCode::OK,
+                StatusCode::FORBIDDEN,
+                StatusCode::TOO_MANY_REQUESTS,
+            ] {
+                assert_eq!(
+                    parse_rate_limit_backoff_at(status, headers, now),
+                    Some(UNIX_EPOCH + Duration::from_secs(reset_secs))
+                );
+            }
+        }
+
+        let mut h_nonzero = HeaderMap::new();
+        h_nonzero.insert(
+            HeaderName::from_static("x-ratelimit-remaining"),
+            HeaderValue::from_static("10"),
+        );
+        h_nonzero.insert(
+            HeaderName::from_static("x-ratelimit-reset"),
+            HeaderValue::from_str(&reset_secs.to_string()).unwrap(),
+        );
+        assert_eq!(
+            parse_rate_limit_backoff_at(StatusCode::OK, &h_nonzero, now),
+            None
+        );
+    }
+
+    #[test]
+    fn parse_rate_limit_backoff_handles_past_reset_and_429_fallback() {
+        use reqwest::header::{HeaderMap, HeaderName, HeaderValue, RETRY_AFTER};
+
+        let now_secs = 1_700_000_000u64;
+        let now = UNIX_EPOCH + Duration::from_secs(now_secs);
+
+        for reset_val in ["0", &(now_secs - 60).to_string()] {
+            let mut h = HeaderMap::new();
+            h.insert(
+                HeaderName::from_static("x-ratelimit-remaining"),
+                HeaderValue::from_static("0"),
+            );
+            h.insert(
+                HeaderName::from_static("x-ratelimit-reset"),
+                HeaderValue::from_str(reset_val).unwrap(),
+            );
+            assert_eq!(parse_rate_limit_backoff_at(StatusCode::OK, &h, now), None);
+            assert_eq!(
+                parse_rate_limit_backoff_at(StatusCode::FORBIDDEN, &h, now),
+                None
+            );
+            assert_eq!(
+                parse_rate_limit_backoff_at(StatusCode::TOO_MANY_REQUESTS, &h, now),
+                Some(now + Duration::from_secs(60))
+            );
+        }
+
+        let mut h_date = HeaderMap::new();
+        h_date.insert(
+            RETRY_AFTER,
+            HeaderValue::from_static("Wed, 21 Oct 2015 07:28:00 GMT"),
+        );
+        assert_eq!(
+            parse_rate_limit_backoff_at(StatusCode::TOO_MANY_REQUESTS, &h_date, now),
+            Some(now + Duration::from_secs(60))
+        );
+    }
+
+    #[test]
+    fn parse_rate_limit_backoff_ignores_403_with_nonzero_remaining_and_overflow_reset() {
+        use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
+
+        let now_secs = 1_700_000_000u64;
+        let now = UNIX_EPOCH + Duration::from_secs(now_secs);
+        let future_reset = (now_secs + 300).to_string();
+
+        // 403 permission/SSO error with plenty of remaining quota should NOT sleep
+        let mut h_perm_403 = HeaderMap::new();
+        h_perm_403.insert(
+            HeaderName::from_static("x-ratelimit-remaining"),
+            HeaderValue::from_static("4999"),
+        );
+        h_perm_403.insert(
+            HeaderName::from_static("x-ratelimit-reset"),
+            HeaderValue::from_str(&future_reset).unwrap(),
+        );
+        assert_eq!(
+            parse_rate_limit_backoff_at(StatusCode::FORBIDDEN, &h_perm_403, now),
+            None
+        );
+
+        // 403 with omitted x-ratelimit-remaining and future x-ratelimit-reset still backs off
+        let mut h_omitted_remaining = HeaderMap::new();
+        h_omitted_remaining.insert(
+            HeaderName::from_static("x-ratelimit-reset"),
+            HeaderValue::from_str(&future_reset).unwrap(),
+        );
+        assert_eq!(
+            parse_rate_limit_backoff_at(StatusCode::FORBIDDEN, &h_omitted_remaining, now),
+            Some(UNIX_EPOCH + Duration::from_secs(now_secs + 300))
+        );
+
+        // Huge x-ratelimit-reset (u64::MAX) must not panic on SystemTime addition
+        let mut h_overflow = HeaderMap::new();
+        h_overflow.insert(
+            HeaderName::from_static("x-ratelimit-remaining"),
+            HeaderValue::from_static("0"),
+        );
+        h_overflow.insert(
+            HeaderName::from_static("x-ratelimit-reset"),
+            HeaderValue::from_str(&u64::MAX.to_string()).unwrap(),
+        );
+        assert_eq!(
+            parse_rate_limit_backoff_at(StatusCode::OK, &h_overflow, now),
+            None
+        );
+        assert_eq!(
+            parse_rate_limit_backoff_at(StatusCode::FORBIDDEN, &h_overflow, now),
+            None
+        );
+        assert_eq!(
+            parse_rate_limit_backoff_at(StatusCode::TOO_MANY_REQUESTS, &h_overflow, now),
+            Some(now + Duration::from_secs(60))
+        );
+    }
+
+    #[test]
+    fn summarize_reviews_handles_empty_malformed_case_and_state_overrides() {
+        assert_eq!(summarize_reviews(&[], &[]), "none");
+        assert_eq!(
+            summarize_reviews(&[], &["bob".to_string()]),
+            "review_required"
+        );
+
+        let reviews = vec![
+            json!({ "user": null, "state": "CHANGES_REQUESTED" }),
+            json!({ "user": { "id": 1 }, "state": "CHANGES_REQUESTED" }),
+            json!({ "user": { "login": "ghost" } }),
+            json!({ "user": { "login": "ghost" }, "state": 123 }),
+            json!({ "user": { "login": "alice" }, "state": "changes_requested" }),
+            json!({ "user": { "login": "alice" }, "state": "approved" }),
+            json!({ "user": { "login": "alice" }, "state": "PENDING" }),
+        ];
+        assert_eq!(summarize_reviews(&reviews, &[]), "approved");
+
+        let override_back = vec![
+            json!({ "user": { "login": "alice" }, "state": "APPROVED" }),
+            json!({ "user": { "login": "alice" }, "state": "CHANGES_REQUESTED" }),
+        ];
+        assert_eq!(summarize_reviews(&override_back, &[]), "changes_requested");
+
+        let dismissed_blocker = vec![
+            json!({ "user": { "login": "bob" }, "state": "APPROVED" }),
+            json!({ "user": { "login": "alice" }, "state": "CHANGES_REQUESTED" }),
+            json!({ "user": { "login": "alice" }, "state": "DISMISSED" }),
+        ];
+        assert_eq!(summarize_reviews(&dismissed_blocker, &[]), "approved");
+    }
+
+    #[test]
+    fn summarize_check_runs_covers_all_conclusions_and_pending_statuses() {
+        for failure in [
+            "timed_out",
+            "action_required",
+            "cancelled",
+            "startup_failure",
+            "FAILURE",
+        ] {
+            assert_eq!(
+                summarize_check_runs(&[json!({ "status": "completed", "conclusion": failure })]),
+                "failure",
+                "expected failure for conclusion {failure}"
+            );
+        }
+
+        for pending in ["queued", "waiting", "requested", "pending"] {
+            assert_eq!(
+                summarize_check_runs(&[json!({ "status": pending, "conclusion": null })]),
+                "pending",
+                "expected pending for status {pending}"
+            );
+        }
+        assert_eq!(
+            summarize_check_runs(&[json!({ "conclusion": "success" })]),
+            "pending"
+        );
+
+        assert_eq!(
+            summarize_check_runs(&[
+                json!({ "status": "completed", "conclusion": "skipped" }),
+                json!({ "status": "completed", "conclusion": "stale" }),
+                json!({ "status": "completed", "conclusion": null }),
+            ]),
+            "success"
+        );
+
+        // Precedence: failure > pending > success
+        assert_eq!(
+            summarize_check_runs(&[
+                json!({ "status": "completed", "conclusion": "success" }),
+                json!({ "status": "queued", "conclusion": null }),
+                json!({ "status": "completed", "conclusion": "timed_out" }),
+            ]),
+            "failure"
+        );
+    }
+
+    #[test]
+    fn snapshot_changed_checks_all_semantic_fields_and_ignores_cache_metadata() {
+        let base = make_record();
+
+        // Non-semantic cache metadata changes must not trigger snapshot_changed
+        let mut meta = base.clone();
+        meta.pr_last_modified = Some("Mon, 01 Jan 2026 00:00:00 GMT".to_string());
+        meta.checks_etag = Some("\"chk-1\"".to_string());
+        meta.last_checked_at = Some("2026-11-28T00:00:00Z".to_string());
+        meta.updated_at = "2026-11-28T00:00:00Z".to_string();
+        assert!(!snapshot_changed(&base, &meta));
+
+        // Each semantic field mutation must return true
+        let mut s = base.clone();
+        s.pr_state = "closed".to_string();
+        assert!(snapshot_changed(&base, &s));
+
+        let mut s = base.clone();
+        s.merged = true;
+        assert!(snapshot_changed(&base, &s));
+
+        let mut s = base.clone();
+        s.draft = true;
+        assert!(snapshot_changed(&base, &s));
+
+        let mut s = base.clone();
+        s.mergeable = Some(false);
+        assert!(snapshot_changed(&base, &s));
+
+        let mut s = base.clone();
+        s.head_sha = Some("def".to_string());
+        assert!(snapshot_changed(&base, &s));
+
+        let mut s = base.clone();
+        s.review_status = Some("changes_requested".to_string());
+        assert!(snapshot_changed(&base, &s));
+
+        let mut s = base.clone();
+        s.ci_status = Some("failure".to_string());
+        assert!(snapshot_changed(&base, &s));
+
+        let mut s = base.clone();
+        s.requested_reviewers = vec!["bob".to_string()];
+        assert!(snapshot_changed(&base, &s));
+
+        let mut s = base.clone();
+        s.github_updated_at = Some("2026-11-28T01:00:00Z".to_string());
+        assert!(snapshot_changed(&base, &s));
+
+        let mut s = base.clone();
+        s.last_error = Some("rate limit".to_string());
+        assert!(snapshot_changed(&base, &s));
+    }
+
+    #[test]
+    fn is_pr_ready_for_merge_rejects_closed_and_missing_status_fields() {
+        let mut rec = make_record();
+        rec.pr_state = "closed".to_string();
+        assert!(!is_pr_ready_for_merge(&rec));
+
+        rec.pr_state = "merged".to_string();
+        assert!(!is_pr_ready_for_merge(&rec));
+
+        rec.pr_state = "open".to_string();
+        rec.ci_status = None;
+        assert!(!is_pr_ready_for_merge(&rec));
+
+        rec.ci_status = Some("unknown".to_string());
+        assert!(!is_pr_ready_for_merge(&rec));
+
+        rec.ci_status = Some("success".to_string());
+        rec.review_status = None;
+        assert!(!is_pr_ready_for_merge(&rec));
+
+        rec.review_status = Some("commented".to_string());
+        assert!(!is_pr_ready_for_merge(&rec));
+    }
+
+    #[test]
+    fn is_pr_merged_transition_handles_closed_and_reopened_edges() {
+        let mut closed_unmerged = make_record();
+        closed_unmerged.pr_state = "closed".to_string();
+        closed_unmerged.merged = false;
+
+        let mut merged = make_record();
+        merged.pr_state = "merged".to_string();
+        merged.merged = true;
+
+        let open_unmerged = make_record();
+
+        assert!(is_pr_merged_transition(Some(&closed_unmerged), &merged));
+        assert!(!is_pr_merged_transition(Some(&merged), &open_unmerged));
+    }
+
+    #[test]
+    fn build_pr_notification_content_handles_toggles_fallbacks_and_urls() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        db::init_schema(&conn).unwrap();
+
+        let tmp = crate::test_support::tempdir().unwrap();
+        let proj_dir = tmp.path().join("proj");
+        std::fs::create_dir_all(&proj_dir).unwrap();
+        let proj = db::add_project(&conn, proj_dir.to_str().unwrap()).unwrap();
+        let task = db::create_task(
+            &conn,
+            &db::NewTask {
+                project_id: proj.id,
+                issue_provider: "github",
+                issue_repo: Some("org/repo"),
+                issue_key: "GH-42",
+                issue_summary: "Fix polling",
+                issue_status: None,
+                issue_priority: None,
+                issue_type: None,
+                issue_assignee: None,
+                issue_description: "",
+                issue_url: None,
+                worktree_name: "gh-42",
+                worktree_path: "/tmp/gh-42",
+            },
+        )
+        .unwrap();
+
+        let conn_mutex = Mutex::new(conn);
+        let mut rec = make_record();
+        rec.task_id = task.id;
+
+        // Disabled check returns None
+        assert_eq!(
+            build_pr_notification_content_with_conn(
+                &conn_mutex,
+                &rec,
+                Some("Title"),
+                "Merged",
+                |_| Ok(false)
+            ),
+            None
+        );
+
+        // Error in check_enabled defaults to enabled
+        let from_err = build_pr_notification_content_with_conn(
+            &conn_mutex,
+            &rec,
+            Some("  Trimmed PR Title  "),
+            "Ready to Merge",
+            |_| Err(rusqlite::Error::InvalidQuery),
+        )
+        .unwrap();
+        assert_eq!(
+            from_err,
+            (
+                "PR #42 Ready to Merge".to_string(),
+                "org/repo".to_string(),
+                "Trimmed PR Title".to_string(),
+            )
+        );
+
+        // Blank pr_title falls back to "{issue_key} — {issue_summary}"
+        let fallback_task = build_pr_notification_content_with_conn(
+            &conn_mutex,
+            &rec,
+            Some("   "),
+            "Merged",
+            |_| Ok(true),
+        )
+        .unwrap();
+        assert_eq!(
+            fallback_task,
+            (
+                "PR #42 Merged".to_string(),
+                "org/repo".to_string(),
+                "GH-42 — Fix polling".to_string(),
+            )
+        );
+
+        // Missing task + invalid PR URL falls back to pr_url body and generic title
+        let mut missing_rec = make_record();
+        missing_rec.task_id = 9999;
+        missing_rec.pr_url = "https://example.com/not-a-github-pr".to_string();
+        let fallback_url = build_pr_notification_content_with_conn(
+            &conn_mutex,
+            &missing_rec,
+            None,
+            "Merged",
+            |_| Ok(true),
+        )
+        .unwrap();
+        assert_eq!(
+            fallback_url,
+            (
+                "PR Merged".to_string(),
+                String::new(),
+                "https://example.com/not-a-github-pr".to_string(),
+            )
+        );
+    }
+
+    #[test]
+    fn header_str_trims_and_rejects_empty_missing_and_invalid_utf8() {
+        use reqwest::header::{ETAG, HeaderMap, HeaderName, HeaderValue};
+
+        let mut headers = HeaderMap::new();
+        headers.insert(ETAG, HeaderValue::from_static("  \"v1\"  "));
+        headers.insert(
+            HeaderName::from_static("x-empty"),
+            HeaderValue::from_static(""),
+        );
+        headers.insert(
+            HeaderName::from_static("x-spaces"),
+            HeaderValue::from_static("   \t "),
+        );
+        headers.insert(
+            HeaderName::from_static("x-bad-utf8"),
+            HeaderValue::from_bytes(b"\xff\xfe").unwrap(),
+        );
+
+        assert_eq!(header_str(&headers, ETAG).as_deref(), Some("\"v1\""));
+        assert_eq!(
+            header_str(&headers, HeaderName::from_static("x-empty")),
+            None
+        );
+        assert_eq!(
+            header_str(&headers, HeaderName::from_static("x-spaces")),
+            None
+        );
+        assert_eq!(
+            header_str(&headers, HeaderName::from_static("x-missing")),
+            None
+        );
+        assert_eq!(
+            header_str(&headers, HeaderName::from_static("x-bad-utf8")),
+            None
+        );
+    }
+
+    #[test]
+    fn system_time_to_ms_handles_epoch_future_and_pre_epoch() {
+        assert_eq!(system_time_to_ms(UNIX_EPOCH), Some(0));
+        assert_eq!(
+            system_time_to_ms(UNIX_EPOCH + Duration::from_millis(1234)),
+            Some(1234)
+        );
+        assert_eq!(system_time_to_ms(UNIX_EPOCH - Duration::from_secs(1)), None);
+    }
+
+    #[test]
+    fn payload_conversions_and_serde_casing_match_frontend_contracts() {
+        let state = PrPollerState::new();
+        let status = state.current_status();
+        assert_eq!(status.status, "idle");
+        assert_eq!(status.completed, 0);
+        assert_eq!(status.total, 0);
+        assert_eq!(status.last_polled_at_ms, None);
+        assert_eq!(status.rate_limited_until_ms, None);
+
+        let status_json = serde_json::to_value(&status).unwrap();
+        let status_obj = status_json.as_object().unwrap();
+        assert!(status_obj.contains_key("lastPolledAtMs"));
+        assert!(status_obj.contains_key("rateLimitedUntilMs"));
+        assert!(!status_obj.contains_key("last_polled_at_ms"));
+
+        let mut rec = make_record();
+        rec.requested_reviewers = vec!["alice".to_string(), "bob".to_string()];
+        rec.github_updated_at = Some("2026-11-28T09:00:00Z".to_string());
+        rec.last_error = Some("temporary".to_string());
+        let updated = PrUpdatedPayload::from(&rec);
+        let updated_json = serde_json::to_value(&updated).unwrap();
+        assert_eq!(updated_json["task_id"], 1);
+        assert_eq!(updated_json["pr_url"], rec.pr_url);
+        assert_eq!(updated_json["pr_state"], "open");
+        assert_eq!(updated_json["merged"], false);
+        assert_eq!(updated_json["draft"], false);
+        assert_eq!(updated_json["mergeable"], true);
+        assert_eq!(updated_json["head_sha"], "abc");
+        assert_eq!(updated_json["review_status"], "approved");
+        assert_eq!(updated_json["ci_status"], "success");
+        assert_eq!(updated_json["requested_reviewers"], json!(["alice", "bob"]));
+        assert_eq!(updated_json["github_updated_at"], "2026-11-28T09:00:00Z");
+        assert_eq!(updated_json["last_error"], "temporary");
+    }
+
+    #[derive(Clone)]
+    struct RecordedNotification {
+        title: String,
+    }
+
+    #[derive(Default)]
+    struct FakePrNotificationSink {
+        poll_statuses: Mutex<Vec<PrPollStatusPayload>>,
+        pr_updates: Mutex<Vec<PrUpdatedPayload>>,
+        ready_notifications: Mutex<Vec<RecordedNotification>>,
+        merged_notifications: Mutex<Vec<RecordedNotification>>,
+    }
+
+    impl PrNotificationSink for FakePrNotificationSink {
+        fn emit_poll_status(&self, payload: &PrPollStatusPayload) {
+            self.poll_statuses.lock().unwrap().push(payload.clone());
+        }
+
+        fn emit_pr_updated(&self, payload: &PrUpdatedPayload) {
+            self.pr_updates.lock().unwrap().push(payload.clone());
+        }
+
+        fn notify_pr_ready(
+            &self,
+            _task_id: i64,
+            title: &str,
+            _subtitle: &str,
+            _body: &str,
+            _pr_url: &str,
+        ) {
+            self.ready_notifications
+                .lock()
+                .unwrap()
+                .push(RecordedNotification {
+                    title: title.to_string(),
+                });
+        }
+
+        fn notify_pr_merged(
+            &self,
+            _task_id: i64,
+            title: &str,
+            _subtitle: &str,
+            _body: &str,
+            _pr_url: &str,
+        ) {
+            self.merged_notifications
+                .lock()
+                .unwrap()
+                .push(RecordedNotification {
+                    title: title.to_string(),
+                });
+        }
+    }
+
+    fn seed_poller_repo_with_task(
+        pr_url: &str,
+    ) -> (
+        crate::test_support::TempDir,
+        Arc<Mutex<rusqlite::Connection>>,
+        i64,
+    ) {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        db::init_schema(&conn).unwrap();
+        let tmp = crate::test_support::tempdir().unwrap();
+        let proj_dir = tmp.path().join("proj");
+        std::fs::create_dir_all(&proj_dir).unwrap();
+        let proj = db::add_project(&conn, proj_dir.to_str().unwrap()).unwrap();
+        db::upsert_connector(
+            &conn,
+            &db::ConnectorRecord {
+                id: "gh-test-1".to_string(),
+                provider: "github".to_string(),
+                endpoint: "https://api.github.com".to_string(),
+                client_id: None,
+                client_secret: None,
+                access_token: Some("gho_test_token".to_string()),
+                refresh_token: None,
+                token_expires_at: None,
+                scope: Some("repo".to_string()),
+                account_name: Some("octocat".to_string()),
+                account_email: None,
+                account_id: None,
+                tenant_id: None,
+                tenant_name: None,
+                tenant_url: None,
+                sites_json: None,
+                status: "connected".to_string(),
+                last_error: None,
+                updated_at: String::new(),
+                created_at: String::new(),
+            },
+        )
+        .unwrap();
+        db::set_project_github_connector(&conn, proj.id, Some("gh-test-1")).unwrap();
+        let task = db::create_task(
+            &conn,
+            &db::NewTask {
+                project_id: proj.id,
+                issue_provider: "github",
+                issue_repo: Some("org/repo"),
+                issue_key: "GH-42",
+                issue_summary: "Fix polling",
+                issue_status: None,
+                issue_priority: None,
+                issue_type: None,
+                issue_assignee: None,
+                issue_description: "",
+                issue_url: None,
+                worktree_name: "gh-42",
+                worktree_path: "/tmp/gh-42",
+            },
+        )
+        .unwrap();
+        db::update_task_pr_url(&conn, task.id, pr_url).unwrap();
+        (tmp, Arc::new(Mutex::new(conn)), task.id)
+    }
+
+    fn json_response(
+        status: StatusCode,
+        headers: Vec<(&str, &str)>,
+        body: Value,
+    ) -> LocalHttpResponse {
+        let mut header_map = HeaderMap::new();
+        for (k, v) in headers {
+            header_map.insert(
+                reqwest::header::HeaderName::from_bytes(k.as_bytes()).unwrap(),
+                reqwest::header::HeaderValue::from_str(v).unwrap(),
+            );
+        }
+        LocalHttpResponse {
+            status,
+            headers: header_map,
+            body: serde_json::to_vec(&body).unwrap(),
+        }
+    }
+
+    fn empty_response(status: StatusCode, headers: Vec<(&str, &str)>) -> LocalHttpResponse {
+        let mut header_map = HeaderMap::new();
+        for (k, v) in headers {
+            header_map.insert(
+                reqwest::header::HeaderName::from_bytes(k.as_bytes()).unwrap(),
+                reqwest::header::HeaderValue::from_str(v).unwrap(),
+            );
+        }
+        LocalHttpResponse {
+            status,
+            headers: header_map,
+            body: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn poll_cycle_state_machine_200_etag_304_pending_to_ready_to_merged() {
+        let (_tmp, conn, task_id) =
+            seed_poller_repo_with_task("https://github.com/org/repo/pull/42");
+        let repo = SqlitePrPollerRepo(Arc::clone(&conn));
+        let sink = FakePrNotificationSink::default();
+        let poller = PrPollerState::new();
+        let http = reqwest::Client::builder().no_proxy().build().unwrap();
+
+        let cycle = Arc::new(Mutex::new(1usize));
+        let seen_requests = Arc::new(Mutex::new(
+            Vec::<(String, Option<String>, Option<String>)>::new(),
+        ));
+
+        let cycle_c = Arc::clone(&cycle);
+        let reqs_c = Arc::clone(&seen_requests);
+        let config = GithubApiConfig::with_local_sender(
+            "http://mock.github.local/",
+            Arc::new(move |req| {
+                let url = req.url().to_string();
+                let if_none_match = req
+                    .headers()
+                    .get(IF_NONE_MATCH)
+                    .and_then(|v| v.to_str().ok())
+                    .map(ToString::to_string);
+                let if_mod_since = req
+                    .headers()
+                    .get(IF_MODIFIED_SINCE)
+                    .and_then(|v| v.to_str().ok())
+                    .map(ToString::to_string);
+                assert_eq!(
+                    req.headers()
+                        .get(AUTHORIZATION)
+                        .and_then(|v| v.to_str().ok()),
+                    Some("Bearer gho_test_token")
+                );
+                reqs_c
+                    .lock()
+                    .unwrap()
+                    .push((url, if_none_match, if_mod_since));
+
+                let c = *cycle_c.lock().unwrap();
+                match (c, req.url().path()) {
+                    (1, "/repos/org/repo/pulls/42") => Ok(json_response(
+                        StatusCode::OK,
+                        vec![
+                            ("etag", "\"pr-v1\""),
+                            ("last-modified", "Sat, 28 Nov 2026 10:00:00 GMT"),
+                        ],
+                        json!({
+                            "state": "open",
+                            "merged": false,
+                            "title": "Fix PR poller",
+                            "draft": false,
+                            "mergeable": true,
+                            "head": { "sha": "sha-1" },
+                            "updated_at": "2026-11-28T10:00:00Z",
+                            "requested_reviewers": []
+                        }),
+                    )),
+                    (1, "/repos/org/repo/pulls/42/reviews") => Ok(json_response(
+                        StatusCode::OK,
+                        vec![],
+                        json!([{ "user": { "login": "alice" }, "state": "APPROVED" }]),
+                    )),
+                    (1, "/repos/org/repo/commits/sha-1/check-runs") => Ok(json_response(
+                        StatusCode::OK,
+                        vec![("etag", "\"chk-v1\"")],
+                        json!({ "check_runs": [{ "status": "in_progress", "conclusion": null }] }),
+                    )),
+                    (2, "/repos/org/repo/pulls/42") => {
+                        Ok(empty_response(StatusCode::NOT_MODIFIED, vec![]))
+                    }
+                    (2, "/repos/org/repo/commits/sha-1/check-runs") => {
+                        Ok(empty_response(StatusCode::NOT_MODIFIED, vec![]))
+                    }
+                    (3, "/repos/org/repo/pulls/42") => {
+                        Ok(empty_response(StatusCode::NOT_MODIFIED, vec![]))
+                    }
+                    (3, "/repos/org/repo/commits/sha-1/check-runs") => Ok(json_response(
+                        StatusCode::OK,
+                        vec![("etag", "\"chk-v2\"")],
+                        json!({ "check_runs": [{ "status": "completed", "conclusion": "success" }] }),
+                    )),
+                    (4, "/repos/org/repo/pulls/42") => Ok(json_response(
+                        StatusCode::OK,
+                        vec![("etag", "\"pr-v2\"")],
+                        json!({
+                            "state": "open",
+                            "merged": false,
+                            "title": "Fix PR poller",
+                            "draft": false,
+                            "mergeable": true,
+                            "head": { "sha": "sha-1" },
+                            "updated_at": "2026-11-28T10:00:00Z",
+                            "requested_reviewers": []
+                        }),
+                    )),
+                    (4, "/repos/org/repo/pulls/42/reviews") => Ok(json_response(
+                        StatusCode::OK,
+                        vec![],
+                        json!([{ "user": { "login": "alice" }, "state": "APPROVED" }]),
+                    )),
+                    (4, "/repos/org/repo/commits/sha-1/check-runs") => {
+                        Ok(empty_response(StatusCode::NOT_MODIFIED, vec![]))
+                    }
+                    (5, "/repos/org/repo/pulls/42") => Ok(json_response(
+                        StatusCode::OK,
+                        vec![("etag", "\"pr-v3\"")],
+                        json!({
+                            "state": "closed",
+                            "merged": true,
+                            "title": "Fix PR poller",
+                            "draft": false,
+                            "mergeable": null,
+                            "head": { "sha": "sha-1" },
+                            "updated_at": "2026-11-28T10:05:00Z",
+                            "requested_reviewers": []
+                        }),
+                    )),
+                    (5, "/repos/org/repo/pulls/42/reviews") => Ok(json_response(
+                        StatusCode::OK,
+                        vec![],
+                        json!([{ "user": { "login": "alice" }, "state": "APPROVED" }]),
+                    )),
+                    (5, "/repos/org/repo/commits/sha-1/check-runs") => {
+                        Ok(empty_response(StatusCode::NOT_MODIFIED, vec![]))
+                    }
+                    other => panic!(
+                        "unexpected mock request: cycle={} path={}",
+                        other.0, other.1
+                    ),
+                }
+            }),
+        );
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let mut last_polled_at_ms = None;
+
+        rt.block_on(async {
+            // Cycle 1: 200 OK with pending CI -> emits pr-updated, caches ETags, no desktop notif
+            assert!(
+                poll_cycle_with_stagger(
+                    &repo,
+                    &http,
+                    &config,
+                    &poller,
+                    &sink,
+                    &mut last_polled_at_ms,
+                    Duration::ZERO,
+                )
+                .await
+                .is_none()
+            );
+            assert_eq!(sink.pr_updates.lock().unwrap().len(), 1);
+            assert_eq!(
+                sink.pr_updates.lock().unwrap()[0].ci_status.as_deref(),
+                Some("pending")
+            );
+            assert!(sink.ready_notifications.lock().unwrap().is_empty());
+            {
+                let statuses = sink.poll_statuses.lock().unwrap();
+                assert_eq!(statuses.len(), 3);
+                assert_eq!(
+                    (
+                        statuses[0].status.as_str(),
+                        statuses[0].completed,
+                        statuses[0].total
+                    ),
+                    ("polling", 0, 1)
+                );
+                assert_eq!(
+                    (
+                        statuses[1].status.as_str(),
+                        statuses[1].completed,
+                        statuses[1].total
+                    ),
+                    ("polling", 1, 1)
+                );
+                assert_eq!(
+                    (
+                        statuses[2].status.as_str(),
+                        statuses[2].completed,
+                        statuses[2].total
+                    ),
+                    ("idle", 1, 1)
+                );
+            }
+            {
+                let c_guard = conn.lock().unwrap();
+                let cached = db::get_pr_status(&c_guard, task_id).unwrap().unwrap();
+                assert_eq!(cached.pr_etag.as_deref(), Some("\"pr-v1\""));
+                assert_eq!(cached.checks_etag.as_deref(), Some("\"chk-v1\""));
+            }
+
+            // Cycle 2: 304 Not Modified on PR + 304 on pending check-runs -> no duplicate emit
+            *cycle.lock().unwrap() = 2;
+            seen_requests.lock().unwrap().clear();
+            assert!(
+                poll_cycle_with_stagger(
+                    &repo,
+                    &http,
+                    &config,
+                    &poller,
+                    &sink,
+                    &mut last_polled_at_ms,
+                    Duration::ZERO,
+                )
+                .await
+                .is_none()
+            );
+            {
+                let reqs = seen_requests.lock().unwrap();
+                assert_eq!(reqs.len(), 2);
+                assert_eq!(
+                    reqs[0].0,
+                    "http://mock.github.local/repos/org/repo/pulls/42"
+                );
+                assert_eq!(reqs[0].1.as_deref(), Some("\"pr-v1\""));
+                assert_eq!(reqs[0].2.as_deref(), Some("Sat, 28 Nov 2026 10:00:00 GMT"));
+                assert_eq!(
+                    reqs[1].0,
+                    "http://mock.github.local/repos/org/repo/commits/sha-1/check-runs?per_page=100"
+                );
+                assert_eq!(reqs[1].1.as_deref(), Some("\"chk-v1\""));
+            }
+            assert_eq!(sink.pr_updates.lock().unwrap().len(), 1);
+            assert!(sink.ready_notifications.lock().unwrap().is_empty());
+
+            // Cycle 3: 304 on PR + 200 on check-runs (success) -> emits pr-updated + ready notification
+            *cycle.lock().unwrap() = 3;
+            assert!(
+                poll_cycle_with_stagger(
+                    &repo,
+                    &http,
+                    &config,
+                    &poller,
+                    &sink,
+                    &mut last_polled_at_ms,
+                    Duration::ZERO,
+                )
+                .await
+                .is_none()
+            );
+            assert_eq!(sink.pr_updates.lock().unwrap().len(), 2);
+            assert_eq!(
+                sink.pr_updates.lock().unwrap()[1].ci_status.as_deref(),
+                Some("success")
+            );
+            assert_eq!(sink.ready_notifications.lock().unwrap().len(), 1);
+            assert_eq!(
+                sink.ready_notifications.lock().unwrap()[0].title,
+                "PR #42 Ready to Merge"
+            );
+            {
+                let c_guard = conn.lock().unwrap();
+                let cached = db::get_pr_status(&c_guard, task_id).unwrap().unwrap();
+                assert_eq!(cached.checks_etag.as_deref(), Some("\"chk-v2\""));
+            }
+
+            // Cycle 4: still ready -> was_ready prevents duplicate ready notification
+            *cycle.lock().unwrap() = 4;
+            assert!(
+                poll_cycle_with_stagger(
+                    &repo,
+                    &http,
+                    &config,
+                    &poller,
+                    &sink,
+                    &mut last_polled_at_ms,
+                    Duration::ZERO,
+                )
+                .await
+                .is_none()
+            );
+            assert_eq!(sink.ready_notifications.lock().unwrap().len(), 1);
+
+            // Cycle 5: merged -> emits merged update + merged notification
+            *cycle.lock().unwrap() = 5;
+            assert!(
+                poll_cycle_with_stagger(
+                    &repo,
+                    &http,
+                    &config,
+                    &poller,
+                    &sink,
+                    &mut last_polled_at_ms,
+                    Duration::ZERO,
+                )
+                .await
+                .is_none()
+            );
+            {
+                let updates = sink.pr_updates.lock().unwrap();
+                let last = updates.last().unwrap();
+                assert!(last.merged);
+                assert_eq!(last.pr_state, "merged");
+            }
+            assert_eq!(sink.merged_notifications.lock().unwrap().len(), 1);
+            assert_eq!(
+                sink.merged_notifications.lock().unwrap()[0].title,
+                "PR #42 Merged"
+            );
+
+            // Cycle 6: merged PR is excluded from tracked open PRs -> 0 HTTP requests
+            *cycle.lock().unwrap() = 6;
+            seen_requests.lock().unwrap().clear();
+            assert!(
+                poll_cycle_with_stagger(
+                    &repo,
+                    &http,
+                    &config,
+                    &poller,
+                    &sink,
+                    &mut last_polled_at_ms,
+                    Duration::ZERO,
+                )
+                .await
+                .is_none()
+            );
+            assert!(seen_requests.lock().unwrap().is_empty());
+            assert_eq!(poller.current_status().total, 0);
+            assert_eq!(poller.current_status().status, "idle");
+        });
+    }
+
+    #[test]
+    fn poll_cycle_403_and_429_backoff_and_permission_403_handling() {
+        let (_tmp, conn, task_id) =
+            seed_poller_repo_with_task("https://github.com/org/repo/pull/42");
+        let repo = SqlitePrPollerRepo(Arc::clone(&conn));
+        let sink = FakePrNotificationSink::default();
+        let poller = PrPollerState::new();
+        let http = reqwest::Client::builder().no_proxy().build().unwrap();
+        let mode = Arc::new(Mutex::new("429_retry_after"));
+        let mode_c = Arc::clone(&mode);
+
+        let future_reset = (SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+            + 300)
+            .to_string();
+
+        let config = GithubApiConfig::with_local_sender(
+            "http://mock.github.local",
+            Arc::new(move |req| {
+                let m = *mode_c.lock().unwrap();
+                match (m, req.url().path()) {
+                    ("429_retry_after", "/repos/org/repo/pulls/42") => Ok(empty_response(
+                        StatusCode::TOO_MANY_REQUESTS,
+                        vec![("retry-after", "12")],
+                    )),
+                    ("304_pr_429_checks", "/repos/org/repo/pulls/42") => {
+                        Ok(empty_response(StatusCode::NOT_MODIFIED, vec![]))
+                    }
+                    ("304_pr_429_checks", "/repos/org/repo/commits/sha-1/check-runs") => Ok(
+                        empty_response(StatusCode::TOO_MANY_REQUESTS, vec![("retry-after", "20")]),
+                    ),
+                    ("403_zero_remaining", "/repos/org/repo/pulls/42") => Ok(empty_response(
+                        StatusCode::FORBIDDEN,
+                        vec![
+                            ("x-ratelimit-remaining", "0"),
+                            ("x-ratelimit-reset", &future_reset),
+                        ],
+                    )),
+                    ("403_permission", "/repos/org/repo/pulls/42") => Ok(empty_response(
+                        StatusCode::FORBIDDEN,
+                        vec![("x-ratelimit-remaining", "4999")],
+                    )),
+                    other => panic!("unexpected mode/path: {:?}", other),
+                }
+            }),
+        );
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let mut last_polled_at_ms = None;
+
+        rt.block_on(async {
+            // 429 Retry-After: 12 -> backoff ~12s, no last_error persisted
+            let until = poll_cycle_with_stagger(
+                &repo,
+                &http,
+                &config,
+                &poller,
+                &sink,
+                &mut last_polled_at_ms,
+                Duration::ZERO,
+            )
+            .await
+            .expect("expected backoff on 429");
+            assert!(until > SystemTime::now());
+            assert!(sink.pr_updates.lock().unwrap().is_empty());
+
+            // Seed cached pending checks, then 304 on PR + 429 on check-runs -> propagates backoff
+            {
+                let c_guard = conn.lock().unwrap();
+                let mut rec = make_record();
+                rec.task_id = task_id;
+                rec.head_sha = Some("sha-1".to_string());
+                rec.ci_status = Some("pending".to_string());
+                db::upsert_pr_status_cache(&c_guard, &rec).unwrap();
+            }
+            *mode.lock().unwrap() = "304_pr_429_checks";
+            let until2 = poll_cycle_with_stagger(
+                &repo,
+                &http,
+                &config,
+                &poller,
+                &sink,
+                &mut last_polled_at_ms,
+                Duration::ZERO,
+            )
+            .await
+            .expect("expected backoff from check-runs 429");
+            assert!(until2 > SystemTime::now());
+
+            // 403 with x-ratelimit-remaining: 0 -> returns reset backoff
+            *mode.lock().unwrap() = "403_zero_remaining";
+            let until3 = poll_cycle_with_stagger(
+                &repo,
+                &http,
+                &config,
+                &poller,
+                &sink,
+                &mut last_polled_at_ms,
+                Duration::ZERO,
+            )
+            .await
+            .expect("expected backoff on 403 remaining=0");
+            assert!(until3 > SystemTime::now());
+
+            // 403 permission error (remaining=4999) -> returns None, persists last_error, emits once
+            *mode.lock().unwrap() = "403_permission";
+            assert!(
+                poll_cycle_with_stagger(
+                    &repo,
+                    &http,
+                    &config,
+                    &poller,
+                    &sink,
+                    &mut last_polled_at_ms,
+                    Duration::ZERO,
+                )
+                .await
+                .is_none()
+            );
+            assert_eq!(sink.pr_updates.lock().unwrap().len(), 1);
+            assert_eq!(
+                sink.pr_updates.lock().unwrap()[0].last_error.as_deref(),
+                Some("GitHub API returned HTTP 403")
+            );
+            // Repeat 403 permission error -> deduped (still 1 emit)
+            assert!(
+                poll_cycle_with_stagger(
+                    &repo,
+                    &http,
+                    &config,
+                    &poller,
+                    &sink,
+                    &mut last_polled_at_ms,
+                    Duration::ZERO,
+                )
+                .await
+                .is_none()
+            );
+            assert_eq!(sink.pr_updates.lock().unwrap().len(), 1);
+        });
+    }
+
+    #[test]
+    fn squash_merge_task_pr_uses_configured_base_url_and_triggers_refresh() {
+        let (_tmp, conn, task_id) =
+            seed_poller_repo_with_task("https://github.com/org/repo/pull/42");
+        let repo = SqlitePrPollerRepo(Arc::clone(&conn));
+        let poller = PrPollerState::new();
+        let http = reqwest::Client::builder().no_proxy().build().unwrap();
+        let fail_merge = Arc::new(Mutex::new(false));
+        let fail_merge_c = Arc::clone(&fail_merge);
+        let captured = Arc::new(Mutex::new(Vec::<(String, String, Value)>::new()));
+        let captured_c = Arc::clone(&captured);
+
+        let config = GithubApiConfig::with_local_sender(
+            "http://mock.github.local/",
+            Arc::new(move |req| {
+                let method = req.method().to_string();
+                let url = req.url().to_string();
+                assert_eq!(
+                    req.headers()
+                        .get(AUTHORIZATION)
+                        .and_then(|v| v.to_str().ok()),
+                    Some("Bearer gho_test_token")
+                );
+                let body: Value = req
+                    .body()
+                    .and_then(|b| b.as_bytes())
+                    .and_then(|bytes| serde_json::from_slice(bytes).ok())
+                    .unwrap_or(Value::Null);
+                captured_c.lock().unwrap().push((method, url, body));
+
+                if *fail_merge_c.lock().unwrap() {
+                    Ok(json_response(
+                        StatusCode::METHOD_NOT_ALLOWED,
+                        vec![],
+                        json!({ "message": "Pull Request is not mergeable" }),
+                    ))
+                } else {
+                    Ok(json_response(
+                        StatusCode::OK,
+                        vec![],
+                        json!({ "merged": true }),
+                    ))
+                }
+            }),
+        );
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+
+        rt.block_on(async {
+            let notified = poller.notify.notified();
+            squash_merge_task_pr(&repo, &http, &config, &poller, task_id)
+                .await
+                .unwrap();
+            // trigger_refresh stored a permit so notified() completes immediately without sleep
+            notified.await;
+
+            {
+                let reqs = captured.lock().unwrap();
+                assert_eq!(reqs.len(), 1);
+                assert_eq!(reqs[0].0, "PUT");
+                assert_eq!(
+                    reqs[0].1,
+                    "http://mock.github.local/repos/org/repo/pulls/42/merge"
+                );
+                assert_eq!(reqs[0].2, json!({ "merge_method": "squash" }));
+            }
+
+            *fail_merge.lock().unwrap() = true;
+            let err = squash_merge_task_pr(&repo, &http, &config, &poller, task_id)
+                .await
+                .unwrap_err();
+            assert_eq!(err, "PR #42: Pull Request is not mergeable");
+        });
+    }
+
+    #[test]
+    fn poll_cycle_304_emits_pr_updated_when_clearing_prior_last_error() {
+        let (_tmp, conn, task_id) =
+            seed_poller_repo_with_task("https://github.com/org/repo/pull/42");
+        {
+            let guard = conn.lock().unwrap();
+            let mut rec = make_record();
+            rec.task_id = task_id;
+            rec.ci_status = Some("success".to_string());
+            rec.last_error = Some("GitHub API returned HTTP 403".to_string());
+            db::upsert_pr_status_cache(&guard, &rec).unwrap();
+        }
+
+        let repo = SqlitePrPollerRepo(Arc::clone(&conn));
+        let sink = FakePrNotificationSink::default();
+        let poller = PrPollerState::new();
+        let http = reqwest::Client::builder().no_proxy().build().unwrap();
+
+        let config = GithubApiConfig::with_local_sender(
+            "http://mock.github.local",
+            Arc::new(move |req| match req.url().path() {
+                "/repos/org/repo/pulls/42" => Ok(empty_response(StatusCode::NOT_MODIFIED, vec![])),
+                "/repos/org/repo/commits/sha-1/check-runs" => Ok(json_response(
+                    StatusCode::OK,
+                    vec![],
+                    json!({ "check_runs": [{ "status": "in_progress", "conclusion": null }] }),
+                )),
+                other => panic!("unexpected path: {other}"),
+            }),
+        );
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let mut last_polled_at_ms = None;
+
+        rt.block_on(async {
+            // 1. Non-pending 304 clearing last_error -> emits pr-updated with last_error == None
+            assert!(
+                poll_cycle_with_stagger(
+                    &repo,
+                    &http,
+                    &config,
+                    &poller,
+                    &sink,
+                    &mut last_polled_at_ms,
+                    Duration::ZERO,
+                )
+                .await
+                .is_none()
+            );
+            assert_eq!(sink.pr_updates.lock().unwrap().len(), 1);
+            assert_eq!(sink.pr_updates.lock().unwrap()[0].last_error, None);
+
+            // 2. Subsequent 304 with no prior error -> does NOT emit duplicate event
+            assert!(
+                poll_cycle_with_stagger(
+                    &repo,
+                    &http,
+                    &config,
+                    &poller,
+                    &sink,
+                    &mut last_polled_at_ms,
+                    Duration::ZERO,
+                )
+                .await
+                .is_none()
+            );
+            assert_eq!(sink.pr_updates.lock().unwrap().len(), 1);
+
+            // 3. Pending checks unchanged (still pending) while clearing prior last_error -> emits!
+            {
+                let guard = conn.lock().unwrap();
+                let mut rec = make_record();
+                rec.task_id = task_id;
+                rec.head_sha = Some("sha-1".to_string());
+                rec.ci_status = Some("pending".to_string());
+                rec.last_error = Some("temporary 502".to_string());
+                db::upsert_pr_status_cache(&guard, &rec).unwrap();
+            }
+            assert!(
+                poll_cycle_with_stagger(
+                    &repo,
+                    &http,
+                    &config,
+                    &poller,
+                    &sink,
+                    &mut last_polled_at_ms,
+                    Duration::ZERO,
+                )
+                .await
+                .is_none()
+            );
+            assert_eq!(sink.pr_updates.lock().unwrap().len(), 2);
+            assert_eq!(sink.pr_updates.lock().unwrap()[1].last_error, None);
+            assert_eq!(
+                sink.pr_updates.lock().unwrap()[1].ci_status.as_deref(),
+                Some("pending")
+            );
+        });
+    }
+}

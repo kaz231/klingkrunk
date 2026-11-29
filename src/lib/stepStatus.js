@@ -1,0 +1,138 @@
+// @ts-check
+
+/**
+ * Returns Tailwind classes for a task/step status badge.
+ * @param {string | null | undefined} status
+ * @returns {string}
+ */
+export function statusBadgeClasses(status) {
+  switch (status) {
+    case "completed":
+      return "border-emerald-500/30 bg-emerald-500/10 text-emerald-300";
+    case "in_progress":
+      return "border-sky-500/30 bg-sky-500/15 text-sky-300";
+    case "failed":
+      return "border-rose-500/30 bg-rose-500/10 text-rose-300";
+    case "skipped":
+      return "border-slate-700 bg-slate-800/80 text-slate-400";
+    default:
+      return "border-slate-700/80 bg-slate-900 text-slate-400";
+  }
+}
+
+/**
+ * Returns a human-readable label for a task/step status.
+ * @param {string | null | undefined} status
+ * @returns {string}
+ */
+export function statusLabel(status) {
+  switch (status) {
+    case "in_progress":
+      return "In progress";
+    case "completed":
+      return "Completed";
+    case "failed":
+      return "Failed";
+    case "skipped":
+      return "Skipped";
+    default:
+      return "Pending";
+  }
+}
+
+/**
+ * Returns the Slack notification step status label ("Sent" when completed).
+ * @param {string | null | undefined} status
+ * @returns {string}
+ */
+export function slackStatusLabel(status) {
+  return status === "completed" ? "Sent" : statusLabel(status);
+}
+
+/**
+ * Returns border and icon color classes for a timeline step node indicator.
+ * @param {string | null | undefined} status
+ * @returns {string}
+ */
+export function timelineNodeClasses(status) {
+  switch (status) {
+    case "completed":
+      return "border-emerald-500/40 text-emerald-400";
+    case "in_progress":
+      return "border-sky-500/50 text-sky-400";
+    case "failed":
+      return "border-rose-500/40 text-rose-400";
+    default:
+      return "border-slate-700 text-slate-500";
+  }
+}
+
+/**
+ * Returns Tailwind classes for a pull request state badge.
+ * @param {string | null | undefined} state
+ * @returns {string}
+ */
+export function prStateBadgeClasses(state) {
+  switch (state) {
+    case "merged":
+      return "border-violet-500/40 bg-violet-500/15 text-violet-300";
+    case "closed":
+      return "border-rose-500/40 bg-rose-500/15 text-rose-300";
+    case "draft":
+      return "border-slate-600/80 bg-slate-800 text-slate-300";
+    default:
+      return "border-emerald-500/35 bg-emerald-500/10 text-emerald-300";
+  }
+}
+
+/**
+ * Returns a human-readable label for a pull request state.
+ * @param {string | null | undefined} state
+ * @returns {string}
+ */
+export function prStateLabel(state) {
+  switch (state) {
+    case "merged":
+      return "Merged";
+    case "closed":
+      return "Closed";
+    case "draft":
+      return "Draft";
+    default:
+      return "Open";
+  }
+}
+
+/**
+ * Returns Tailwind classes for a PR checks summary badge.
+ * @param {string | null | undefined} status
+ * @returns {string}
+ */
+export function prChecksBadgeClasses(status) {
+  switch (status) {
+    case "failed":
+      return "border-rose-500/35 bg-rose-500/10 text-rose-300";
+    case "running":
+      return "border-amber-500/35 bg-amber-500/10 text-amber-300";
+    case "passed":
+      return "border-emerald-500/35 bg-emerald-500/10 text-emerald-300";
+    default:
+      return "border-slate-700 bg-slate-800/80 text-slate-400";
+  }
+}
+
+/**
+ * Returns Tailwind classes for a PR review summary badge.
+ * @param {string | null | undefined} status
+ * @returns {string}
+ */
+export function prReviewBadgeClasses(status) {
+  switch (status) {
+    case "changes_requested":
+      return "border-amber-500/35 bg-amber-500/10 text-amber-300";
+    case "approved":
+      return "border-emerald-500/35 bg-emerald-500/10 text-emerald-300";
+    default:
+      return "border-slate-700 bg-slate-800/80 text-slate-400";
+  }
+}

@@ -1,0 +1,354 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { cleanup, render } from "@testing-library/svelte";
+import { tick } from "svelte";
+
+const { invokeMock, listenMock, terminals, fitAddons, resetMocks } = vi.hoisted(
+  () => {
+    const termInstances = [];
+    const fitInstances = [];
+    return {
+      invokeMock: vi.fn(),
+      listenMock: vi.fn(),
+      terminals: termInstances,
+      fitAddons: fitInstances,
+      resetMocks() {
+        termInstances.length = 0;
+        fitInstances.length = 0;
+        invokeMock.mockReset();
+        listenMock.mockReset();
+      },
+    };
+  },
+);
+
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: invokeMock,
+}));
+
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: listenMock,
+}));
+
+vi.mock("@xterm/xterm", () => {
+  class MockTerminal {
+    constructor() {
+      this.cols = 80;
+      this.rows = 24;
+      this.loadAddon = vi.fn();
+      this.open = vi.fn();
+      this.write = vi.fn();
+      this.writeln = vi.fn();
+      this.focus = vi.fn();
+      this.dispose = vi.fn();
+      this.onData = vi.fn(() => ({ dispose: vi.fn() }));
+      this.onResize = vi.fn((cb) => {
+        this._onResizeCb = cb;
+        return { dispose: vi.fn() };
+      });
+      terminals.push(this);
+    }
+  }
+  return { Terminal: MockTerminal };
+});
+
+vi.mock("@xterm/addon-fit", () => {
+  class MockFitAddon {
+    constructor() {
+      this.fit = vi.fn();
+      fitAddons.push(this);
+    }
+  }
+  return { FitAddon: MockFitAddon };
+});
+
+import Terminal from "./Terminal.svelte";
+
+function createDeferred() {
+  let resolve;
+  let reject;
+  const promise = new Promise((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+async function flushMicrotasks(rounds = 6) {
+  for (let i = 0; i < rounds; i += 1) {
+    await Promise.resolve();
+  }
+}
+
+let observers = [];
+let mockWidth = 800;
+let mockHeight = 600;
+let origWidthDesc;
+let origHeightDesc;
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  resetMocks();
+  observers = [];
+  mockWidth = 800;
+  mockHeight = 600;
+
+  class MockResizeObserver {
+    constructor(cb) {
+      this.cb = cb;
+      this.observe = vi.fn();
+      this.unobserve = vi.fn();
+      this.disconnect = vi.fn();
+      observers.push(this);
+    }
+    trigger() {
+      this.cb([]);
+    }
+  }
+  vi.stubGlobal("ResizeObserver", MockResizeObserver);
+
+  origWidthDesc = Object.getOwnPropertyDescriptor(
+    HTMLElement.prototype,
+    "clientWidth",
+  );
+  origHeightDesc = Object.getOwnPropertyDescriptor(
+    HTMLElement.prototype,
+    "clientHeight",
+  );
+  Object.defineProperty(HTMLElement.prototype, "clientWidth", {
+    configurable: true,
+    get: () => mockWidth,
+  });
+  Object.defineProperty(HTMLElement.prototype, "clientHeight", {
+    configurable: true,
+    get: () => mockHeight,
+  });
+});
+
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+  if (origWidthDesc) {
+    Object.defineProperty(HTMLElement.prototype, "clientWidth", origWidthDesc);
+  }
+  if (origHeightDesc) {
+    Object.defineProperty(
+      HTMLElement.prototype,
+      "clientHeight",
+      origHeightDesc,
+    );
+  }
+  vi.restoreAllMocks();
+});
+
+describe("Terminal.svelte race & resize fixes", () => {
+  it("immediately unlistens if unmounted while first listen(terminal-output) is pending", async () => {
+    const deferredOut = createDeferred();
+    const unlistenOutSpy = vi.fn();
+    listenMock.mockReturnValueOnce(deferredOut.promise);
+
+    const { unmount } = render(Terminal, {
+      props: { id: "term-1", cwd: "/tmp/wt", active: true },
+    });
+
+    expect(listenMock).toHaveBeenCalledTimes(1);
+    unmount();
+
+    deferredOut.resolve(unlistenOutSpy);
+    await flushMicrotasks();
+
+    expect(unlistenOutSpy).toHaveBeenCalledTimes(1);
+    expect(listenMock).toHaveBeenCalledTimes(1);
+    expect(invokeMock).not.toHaveBeenCalled();
+  });
+
+  it("immediately unlistens both listeners if unmounted while second listen(terminal-exit) is pending", async () => {
+    const deferredOut = createDeferred();
+    const deferredExit = createDeferred();
+    const unlistenOutSpy = vi.fn();
+    const unlistenExitSpy = vi.fn();
+
+    listenMock
+      .mockReturnValueOnce(deferredOut.promise)
+      .mockReturnValueOnce(deferredExit.promise);
+
+    const { unmount } = render(Terminal, {
+      props: { id: "term-2", cwd: "/tmp/wt", active: true },
+    });
+
+    deferredOut.resolve(unlistenOutSpy);
+    await flushMicrotasks();
+    expect(listenMock).toHaveBeenCalledTimes(2);
+
+    unmount();
+    expect(unlistenOutSpy).toHaveBeenCalledTimes(1);
+
+    deferredExit.resolve(unlistenExitSpy);
+    await flushMicrotasks();
+
+    expect(unlistenExitSpy).toHaveBeenCalledTimes(1);
+    expect(invokeMock).not.toHaveBeenCalled();
+  });
+
+  it("closes spawned PTY if unmounted while spawn_terminal is pending", async () => {
+    const unlistenOutSpy = vi.fn();
+    const unlistenExitSpy = vi.fn();
+    const deferredSpawn = createDeferred();
+
+    listenMock
+      .mockResolvedValueOnce(unlistenOutSpy)
+      .mockResolvedValueOnce(unlistenExitSpy);
+    invokeMock.mockImplementation((cmd) => {
+      if (cmd === "spawn_terminal") return deferredSpawn.promise;
+      return Promise.resolve(null);
+    });
+
+    const { unmount } = render(Terminal, {
+      props: { id: "term-3", cwd: "/tmp/wt", active: true },
+    });
+    await flushMicrotasks();
+
+    expect(invokeMock).toHaveBeenCalledWith(
+      "spawn_terminal",
+      expect.objectContaining({ id: "term-3" }),
+    );
+
+    unmount();
+    expect(unlistenOutSpy).toHaveBeenCalledTimes(1);
+    expect(unlistenExitSpy).toHaveBeenCalledTimes(1);
+
+    deferredSpawn.resolve(null);
+    await flushMicrotasks();
+
+    expect(invokeMock).toHaveBeenCalledWith("close_terminal", {
+      id: "term-3",
+    });
+  });
+
+  it("does not throw on term.focus() if unmounted while write_terminal or resize_terminal is pending", async () => {
+    const unlistenOutSpy = vi.fn();
+    const unlistenExitSpy = vi.fn();
+    const deferredWrite = createDeferred();
+
+    listenMock
+      .mockResolvedValueOnce(unlistenOutSpy)
+      .mockResolvedValueOnce(unlistenExitSpy);
+    invokeMock.mockImplementation((cmd) => {
+      if (cmd === "spawn_terminal") return Promise.resolve(null);
+      if (cmd === "write_terminal") return deferredWrite.promise;
+      return Promise.resolve(null);
+    });
+
+    const { unmount } = render(Terminal, {
+      props: {
+        id: "term-4",
+        cwd: "/tmp/wt",
+        active: true,
+        initialCommand: "echo hi",
+      },
+    });
+    await flushMicrotasks();
+
+    expect(invokeMock).toHaveBeenCalledWith("write_terminal", {
+      id: "term-4",
+      data: "echo hi\n",
+    });
+
+    const termInstance = terminals[0];
+    unmount();
+    deferredWrite.resolve(null);
+    await flushMicrotasks();
+
+    expect(termInstance.focus).not.toHaveBeenCalled();
+    expect(termInstance.writeln).not.toHaveBeenCalled();
+
+    // Also test attach + pending resize_terminal.
+    const deferredResize = createDeferred();
+    listenMock.mockResolvedValueOnce(vi.fn()).mockResolvedValueOnce(vi.fn());
+    invokeMock.mockImplementation((cmd) => {
+      if (cmd === "attach_terminal") return Promise.resolve([]);
+      if (cmd === "resize_terminal") return deferredResize.promise;
+      return Promise.resolve(null);
+    });
+
+    const second = render(Terminal, {
+      props: { id: "term-5", active: true, attach: true },
+    });
+    await flushMicrotasks();
+
+    const term2 = terminals[1];
+    second.unmount();
+    deferredResize.resolve(null);
+    await flushMicrotasks();
+
+    expect(term2.focus).not.toHaveBeenCalled();
+    expect(term2.writeln).not.toHaveBeenCalled();
+  });
+
+  it("debounces ResizeObserver bursts to 50ms and cancels pending resizes when inactive or unmounted", async () => {
+    listenMock.mockResolvedValue(vi.fn());
+    invokeMock.mockResolvedValue(null);
+
+    const { rerender, unmount } = render(Terminal, {
+      props: { id: "term-resize", cwd: "/tmp/wt", active: true },
+    });
+    await flushMicrotasks();
+
+    const fitAddon = fitAddons[0];
+    const observer = observers[0];
+    fitAddon.fit.mockClear();
+
+    // Trigger 5 resize events 10ms apart.
+    for (let i = 0; i < 5; i += 1) {
+      observer.trigger();
+      await vi.advanceTimersByTimeAsync(10);
+    }
+    // 10ms after the 5th trigger -> still < 50ms since last trigger.
+    expect(fitAddon.fit).toHaveBeenCalledTimes(0);
+
+    await vi.advanceTimersByTimeAsync(40);
+    expect(fitAddon.fit).toHaveBeenCalledTimes(1);
+
+    // Trigger resize, then deactivate tab before 50ms -> cancelled.
+    fitAddon.fit.mockClear();
+    observer.trigger();
+    await rerender({ id: "term-resize", cwd: "/tmp/wt", active: false });
+    await tick();
+    await vi.advanceTimersByTimeAsync(200);
+    expect(fitAddon.fit).toHaveBeenCalledTimes(0);
+
+    // Re-activate tab -> rAF runs syncSize + focus.
+    const termInstance = terminals[0];
+    termInstance.focus.mockClear();
+    await rerender({ id: "term-resize", cwd: "/tmp/wt", active: true });
+    await tick();
+    await vi.advanceTimersByTimeAsync(20);
+    expect(fitAddon.fit).toHaveBeenCalledTimes(1);
+    expect(termInstance.focus).toHaveBeenCalledTimes(1);
+
+    // Switching false -> true -> false before rAF fires cancels the rAF.
+    fitAddon.fit.mockClear();
+    termInstance.focus.mockClear();
+    await rerender({ id: "term-resize", cwd: "/tmp/wt", active: false });
+    await tick();
+    await rerender({ id: "term-resize", cwd: "/tmp/wt", active: true });
+    await tick();
+    await rerender({ id: "term-resize", cwd: "/tmp/wt", active: false });
+    await tick();
+    await vi.advanceTimersByTimeAsync(50);
+    expect(fitAddon.fit).toHaveBeenCalledTimes(0);
+    expect(termInstance.focus).toHaveBeenCalledTimes(0);
+
+    // Re-activate, trigger resize, then unmount before 50ms -> cancelled.
+    await rerender({ id: "term-resize", cwd: "/tmp/wt", active: true });
+    await tick();
+    await vi.advanceTimersByTimeAsync(20);
+    fitAddon.fit.mockClear();
+
+    observer.trigger();
+    unmount();
+    await vi.advanceTimersByTimeAsync(200);
+    expect(fitAddon.fit).toHaveBeenCalledTimes(0);
+    expect(observer.disconnect).toHaveBeenCalledTimes(1);
+  });
+});

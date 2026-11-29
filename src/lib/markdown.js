@@ -1,0 +1,339 @@
+const SAFE_URL_PROTOCOLS = new Set(["http:", "https:", "mailto:"]);
+
+/**
+ * Escapes HTML special characters so raw HTML in Markdown cannot execute.
+ */
+export function escapeHtml(str) {
+  return String(str)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+/**
+ * Validates that a URL uses a safe protocol (http, https, mailto).
+ * Returns the escaped URL if safe, or null otherwise.
+ */
+function sanitizeUrl(rawUrl) {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (!SAFE_URL_PROTOCOLS.has(parsed.protocol)) {
+      return null;
+    }
+    return escapeHtml(trimmed);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Formats inline Markdown (code spans, links, autolinks, bold, italic, strikethrough)
+ * on already-plain text (HTML-escaping everything safely).
+ */
+export function renderInlineMarkdown(text) {
+  const input = String(text);
+  let marker = "\uE000MD";
+  while (input.includes(marker)) {
+    marker += "X";
+  }
+
+  const tokens = [];
+  const stash = (html) => {
+    const idx = tokens.length;
+    tokens.push(html);
+    return `${marker}:${idx}\uE001`;
+  };
+
+  // 1. Stash inline code spans first so their contents are never formatted.
+  let working = input.replace(/``([^`]+)``|`([^`\n]+)`/g, (_, dbl, sgl) => {
+    const code = dbl !== undefined ? dbl.trim() : sgl;
+    return stash(`<code>${escapeHtml(code)}</code>`);
+  });
+
+  // 2. Stash Markdown links [label](url), allowing one level of balanced parens in URLs.
+  if (working.includes("](")) {
+    working = working.replace(
+      /\[([^[\]\n]+)\]\(((?:[^\s()]|\([^\s()]*\))+)\)/g,
+      (match, label, url) => {
+        const safeHref = sanitizeUrl(url);
+        if (!safeHref) return match;
+        return stash(
+          `<a href="${safeHref}" target="_blank" rel="noopener noreferrer">${renderInlineFormattingOnly(label)}</a>`,
+        );
+      },
+    );
+  }
+
+  // 3. Stash bare http(s) URLs, allowing balanced parens and keeping trailing punctuation outside.
+  working = working.replace(
+    /(^|[\s(])(https?:\/\/(?:[^\s<>()]|\([^\s<>()]*\))+)/g,
+    (_, prefix, rawUrl) => {
+      let url = rawUrl;
+      let trailing = "";
+      const punctMatch = url.match(/[.,;:!?"']+$/);
+      if (punctMatch) {
+        trailing = punctMatch[0];
+        url = url.slice(0, -trailing.length);
+      }
+      const safeHref = sanitizeUrl(url);
+      if (!safeHref) return `${prefix}${rawUrl}`;
+      return `${prefix}${stash(`<a href="${safeHref}" target="_blank" rel="noopener noreferrer">${safeHref}</a>`)}${trailing}`;
+    },
+  );
+
+  // 4. Escape remaining HTML and apply inline emphasis.
+  let out = renderInlineFormattingOnly(working);
+
+  // 5. Restore stashed HTML tokens (loop handles nested tokens e.g. [`code`](url)).
+  const restorePattern = new RegExp(`${marker}:(\\d+)\uE001`, "g");
+  while (out.includes(marker)) {
+    const next = out.replace(
+      restorePattern,
+      (_, idx) => tokens[Number(idx)] ?? "",
+    );
+    if (next === out) break;
+    out = next;
+  }
+  return out;
+}
+
+function renderInlineFormattingOnly(text) {
+  let out = escapeHtml(text);
+  // Bold + italic (***text***)
+  out = out.replace(/\*\*\*([^\n*]+?)\*\*\*/g, "<strong><em>$1</em></strong>");
+  // Bold (**text** or __text__)
+  out = out.replace(/\*\*([^\n*]+?)\*\*/g, "<strong>$1</strong>");
+  out = out.replace(
+    /(^|[^\w])__([^\n_]+?)__(?=[^\w]|$)/g,
+    "$1<strong>$2</strong>",
+  );
+  // Strikethrough (~~text~~)
+  out = out.replace(/~~([^\n~]+?)~~/g, "<del>$1</del>");
+  // Italic (*text* or _text_)
+  out = out.replace(/\*([^\n*]+?)\*/g, "<em>$1</em>");
+  out = out.replace(/(^|[^\w])_([^\n_]+?)_(?=[^\w]|$)/g, "$1<em>$2</em>");
+  return out;
+}
+
+function isTableSeparator(line) {
+  return (
+    line.includes("|") &&
+    /^\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)*\|?\s*$/.test(line)
+  );
+}
+
+function splitTableRow(line) {
+  const trimmed = line.trim().replace(/^\|/, "").replace(/\|$/, "");
+  return trimmed.split("|").map((cell) => cell.trim());
+}
+
+const MAX_BLOCKQUOTE_DEPTH = 64;
+const FENCE_START_RE = /^\s*(`{3,}|~{3,})(.*)$/;
+const HR_RE = /^\s*([-*_])(?:\s*\1){2,}\s*$/;
+const HEADING_RE = /^\s*(#{1,6})\s+(.+?)\s*#*$/;
+const BLOCKQUOTE_RE = /^\s*>\s?/;
+const UL_RE = /^\s*[-*+]\s+/;
+const OL_RE = /^\s*\d+\.\s+/;
+
+function matchFenceStart(line) {
+  const match = line.match(FENCE_START_RE);
+  if (!match) return null;
+  const fence = match[1];
+  const info = match[2];
+  // CommonMark: backtick fence info strings cannot contain backticks.
+  if (fence[0] === "`" && info.includes("`")) return null;
+  const firstToken = info.trim().split(/\s+/)[0] ?? "";
+  const lang = /^[\w.+-]+$/.test(firstToken) ? firstToken : "";
+  return { fence, lang };
+}
+
+function isBlockStarter(line, allowBlockquote = true) {
+  return (
+    matchFenceStart(line) !== null ||
+    HEADING_RE.test(line) ||
+    HR_RE.test(line) ||
+    (allowBlockquote && BLOCKQUOTE_RE.test(line)) ||
+    UL_RE.test(line) ||
+    OL_RE.test(line)
+  );
+}
+
+/**
+ * Converts Markdown text into sanitized HTML.
+ */
+export function renderMarkdownToHtml(markdown) {
+  return renderMarkdownBlocks(markdown, 0);
+}
+
+function renderMarkdownBlocks(markdown, depth) {
+  if (!markdown || !String(markdown).trim()) return "";
+
+  const lines = String(markdown).replace(/\r\n?/g, "\n").split("\n");
+  const blocks = [];
+  let i = 0;
+
+  while (i < lines.length) {
+    const line = lines[i];
+
+    // Skip blank lines
+    if (!line.trim()) {
+      i++;
+      continue;
+    }
+
+    // Fenced code block (``` or ~~~)
+    const fenceMatch = matchFenceStart(line);
+    if (fenceMatch) {
+      const { fence, lang } = fenceMatch;
+      const closeRe = new RegExp(`^\\s*${fence[0]}{${fence.length},}\\s*$`);
+      const codeLines = [];
+      i++;
+      while (i < lines.length && !closeRe.test(lines[i])) {
+        codeLines.push(lines[i]);
+        i++;
+      }
+      if (i < lines.length) i++; // consume closing fence
+      const langAttr = lang ? ` data-lang="${escapeHtml(lang)}"` : "";
+      const langBadge = lang
+        ? `<div class="md-code-lang">${escapeHtml(lang)}</div>`
+        : "";
+      blocks.push(
+        `<div class="md-pre-wrap">${langBadge}<pre${langAttr}><code>${escapeHtml(codeLines.join("\n"))}</code></pre></div>`,
+      );
+      continue;
+    }
+
+    // Horizontal rule
+    if (HR_RE.test(line)) {
+      blocks.push("<hr />");
+      i++;
+      continue;
+    }
+
+    // Heading (# through ######)
+    const headingMatch = line.match(HEADING_RE);
+    if (headingMatch) {
+      const level = headingMatch[1].length;
+      blocks.push(
+        `<h${level}>${renderInlineMarkdown(headingMatch[2])}</h${level}>`,
+      );
+      i++;
+      continue;
+    }
+
+    // Table (header row + separator row)
+    if (
+      line.includes("|") &&
+      i + 1 < lines.length &&
+      isTableSeparator(lines[i + 1])
+    ) {
+      const headers = splitTableRow(line);
+      i += 2;
+      const rows = [];
+      while (i < lines.length && lines[i].trim() && lines[i].includes("|")) {
+        rows.push(splitTableRow(lines[i]));
+        i++;
+      }
+      const thead = `<thead><tr>${headers.map((h) => `<th>${renderInlineMarkdown(h)}</th>`).join("")}</tr></thead>`;
+      const tbody =
+        rows.length > 0
+          ? `<tbody>${rows
+              .map(
+                (r) =>
+                  `<tr>${headers
+                    .map(
+                      (_, idx) =>
+                        `<td>${renderInlineMarkdown(r[idx] ?? "")}</td>`,
+                    )
+                    .join("")}</tr>`,
+              )
+              .join("")}</tbody>`
+          : "";
+      blocks.push(
+        `<div class="md-table-wrap"><table>${thead}${tbody}</table></div>`,
+      );
+      continue;
+    }
+
+    // Blockquote (> ...)
+    if (depth < MAX_BLOCKQUOTE_DEPTH && BLOCKQUOTE_RE.test(line)) {
+      const quoteLines = [];
+      while (i < lines.length && BLOCKQUOTE_RE.test(lines[i])) {
+        quoteLines.push(lines[i].replace(BLOCKQUOTE_RE, ""));
+        i++;
+      }
+      const inner = renderMarkdownBlocks(quoteLines.join("\n"), depth + 1);
+      blocks.push(`<blockquote>${inner}</blockquote>`);
+      continue;
+    }
+
+    // Unordered list (-, *, +) or task list (- [ ] / - [x])
+    if (UL_RE.test(line)) {
+      const items = [];
+      while (i < lines.length && UL_RE.test(lines[i])) {
+        const rawItem = lines[i].replace(UL_RE, "");
+        const taskMatch = rawItem.match(/^\[([ xX])\]\s+(.*)$/);
+        if (taskMatch) {
+          const checked = taskMatch[1].toLowerCase() === "x";
+          items.push(
+            `<li class="md-task-item"><input type="checkbox" disabled${checked ? " checked" : ""} /><span>${renderInlineMarkdown(taskMatch[2])}</span></li>`,
+          );
+        } else {
+          items.push(`<li>${renderInlineMarkdown(rawItem)}</li>`);
+        }
+        i++;
+      }
+      blocks.push(`<ul>${items.join("")}</ul>`);
+      continue;
+    }
+
+    // Ordered list (1. ...)
+    if (OL_RE.test(line)) {
+      const items = [];
+      while (i < lines.length && OL_RE.test(lines[i])) {
+        const rawItem = lines[i].replace(OL_RE, "");
+        items.push(`<li>${renderInlineMarkdown(rawItem)}</li>`);
+        i++;
+      }
+      blocks.push(`<ol>${items.join("")}</ol>`);
+      continue;
+    }
+
+    // Paragraph (consecutive non-empty, non-block-starter lines)
+    const allowBlockquote = depth < MAX_BLOCKQUOTE_DEPTH;
+    const paraLines = [];
+    while (
+      i < lines.length &&
+      lines[i].trim() &&
+      !isBlockStarter(lines[i], allowBlockquote)
+    ) {
+      // Stop before a table header
+      if (
+        lines[i].includes("|") &&
+        i + 1 < lines.length &&
+        isTableSeparator(lines[i + 1])
+      ) {
+        break;
+      }
+      paraLines.push(lines[i]);
+      i++;
+    }
+    // Unconditional progress guard: never allow `i` to stall on an unhandled line.
+    if (paraLines.length === 0 && i < lines.length) {
+      paraLines.push(lines[i]);
+      i++;
+    }
+    if (paraLines.length > 0) {
+      const formatted = paraLines
+        .map((l) => renderInlineMarkdown(l))
+        .join("<br />");
+      blocks.push(`<p>${formatted}</p>`);
+    }
+  }
+
+  return blocks.join("\n");
+}

@@ -1,0 +1,511 @@
+use super::connectors::get_connector;
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::Serialize;
+use std::path::Path;
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct Project {
+    pub id: i64,
+    pub name: String,
+    pub path: String,
+    pub github_connector_id: Option<String>,
+    pub slack_connector_id: Option<String>,
+    pub updated_at: String,
+    pub created_at: String,
+}
+
+fn row_to_project(row: &rusqlite::Row<'_>) -> Result<Project, rusqlite::Error> {
+    Ok(Project {
+        id: row.get(0)?,
+        name: row.get(1)?,
+        path: row.get(2)?,
+        github_connector_id: row.get(3)?,
+        slack_connector_id: row.get(4)?,
+        updated_at: row.get(5)?,
+        created_at: row.get(6)?,
+    })
+}
+
+/// Returns all projects ordered by most recently updated first.
+pub fn list_projects(conn: &Connection) -> Result<Vec<Project>, rusqlite::Error> {
+    let mut stmt = conn.prepare(
+        "SELECT id, name, path, github_connector_id, slack_connector_id, updated_at, created_at
+         FROM projects
+         ORDER BY updated_at DESC, id DESC",
+    )?;
+    let rows = stmt.query_map([], row_to_project)?;
+    rows.collect()
+}
+
+/// Validates that `folder_path` exists and is a directory without touching SQLite.
+pub fn validate_project_folder(folder_path: &str) -> Result<(), String> {
+    let path = Path::new(folder_path);
+    if !path.exists() {
+        return Err(format!("Path does not exist: {folder_path}"));
+    }
+    if !path.is_dir() {
+        return Err(format!("Path is not a directory: {folder_path}"));
+    }
+    Ok(())
+}
+
+/// Inserts or updates a validated project directory in SQLite.
+pub fn insert_or_update_project(conn: &Connection, folder_path: &str) -> Result<Project, String> {
+    let path = Path::new(folder_path);
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(folder_path);
+
+    conn.query_row(
+        "INSERT INTO projects (name, path)
+         VALUES (?1, ?2)
+         ON CONFLICT(path) DO UPDATE SET
+             name = excluded.name,
+             updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+         RETURNING id, name, path, github_connector_id, slack_connector_id, updated_at, created_at",
+        params![name, folder_path],
+        row_to_project,
+    )
+    .map_err(|e| e.to_string())
+}
+
+/// Validates that `folder_path` exists and is a directory, then inserts or updates it in SQLite.
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn add_project(conn: &Connection, folder_path: &str) -> Result<Project, String> {
+    validate_project_folder(folder_path)?;
+    insert_or_update_project(conn, folder_path)
+}
+
+/// Fetches a project by ID.
+pub fn get_project(conn: &Connection, id: i64) -> Result<Option<Project>, rusqlite::Error> {
+    conn.query_row(
+        "SELECT id, name, path, github_connector_id, slack_connector_id, updated_at, created_at FROM projects WHERE id = ?1",
+        params![id],
+        row_to_project,
+    )
+    .optional()
+}
+
+/// Assigns (or clears) the GitHub connector ID for a project.
+pub fn set_project_github_connector(
+    conn: &Connection,
+    project_id: i64,
+    connector_id: Option<&str>,
+) -> Result<Project, String> {
+    if let Some(cid) = connector_id {
+        let connector = get_connector(conn, cid)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| format!("GitHub account '{cid}' not found"))?;
+        if connector.provider != "github" {
+            return Err(format!("Connector '{cid}' is not a GitHub account"));
+        }
+    }
+
+    let changed = conn
+        .execute(
+            "UPDATE projects
+             SET github_connector_id = ?2,
+                 updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+             WHERE id = ?1",
+            params![project_id, connector_id],
+        )
+        .map_err(|e| e.to_string())?;
+    if changed == 0 {
+        return Err(format!("Project {project_id} not found"));
+    }
+    get_project(conn, project_id)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("Project {project_id} not found"))
+}
+
+/// Counts how many projects currently reference the given GitHub connector ID.
+pub fn count_projects_using_github_connector(
+    conn: &Connection,
+    connector_id: &str,
+) -> Result<i64, rusqlite::Error> {
+    conn.query_row(
+        "SELECT COUNT(*) FROM projects WHERE github_connector_id = ?1",
+        params![connector_id],
+        |row| row.get(0),
+    )
+}
+
+/// Clears `github_connector_id` on all projects referencing the given connector ID.
+pub fn clear_github_connector_from_projects(
+    conn: &Connection,
+    connector_id: &str,
+) -> Result<usize, rusqlite::Error> {
+    conn.execute(
+        "UPDATE projects
+         SET github_connector_id = NULL,
+             updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+         WHERE github_connector_id = ?1",
+        params![connector_id],
+    )
+}
+
+/// Assigns (or clears) the Slack connector ID for a project.
+pub fn set_project_slack_connector(
+    conn: &Connection,
+    project_id: i64,
+    connector_id: Option<&str>,
+) -> Result<Project, String> {
+    if let Some(cid) = connector_id {
+        let connector = get_connector(conn, cid)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| format!("Slack workspace '{cid}' not found."))?;
+        if connector.provider != "slack" {
+            return Err(format!("Connector '{cid}' is not a Slack workspace."));
+        }
+    }
+
+    let changed = conn
+        .execute(
+            "UPDATE projects
+             SET slack_connector_id = ?2,
+                 updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+             WHERE id = ?1",
+            params![project_id, connector_id],
+        )
+        .map_err(|e| e.to_string())?;
+    if changed == 0 {
+        return Err(format!("Project {project_id} not found."));
+    }
+    get_project(conn, project_id)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("Project {project_id} not found."))
+}
+
+/// Counts how many projects currently reference the given Slack connector ID.
+pub fn count_projects_using_slack_connector(
+    conn: &Connection,
+    connector_id: &str,
+) -> Result<i64, rusqlite::Error> {
+    conn.query_row(
+        "SELECT COUNT(*) FROM projects WHERE slack_connector_id = ?1",
+        params![connector_id],
+        |row| row.get(0),
+    )
+}
+
+/// Clears `slack_connector_id` on all projects referencing the given connector ID.
+pub fn clear_slack_connector_from_projects(
+    conn: &Connection,
+    connector_id: &str,
+) -> Result<usize, rusqlite::Error> {
+    conn.execute(
+        "UPDATE projects
+         SET slack_connector_id = NULL,
+             updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+         WHERE slack_connector_id = ?1",
+        params![connector_id],
+    )
+}
+
+/// Removes a project if no tasks currently reference it.
+pub fn remove_project(conn: &Connection, id: i64) -> Result<(), String> {
+    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+    let task_count: i64 = tx
+        .query_row(
+            "SELECT COUNT(*) FROM tasks WHERE project_id = ?1",
+            params![id],
+            |row| row.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+    if task_count > 0 {
+        return Err(format!(
+            "Cannot remove project while {task_count} task(s) still reference it. Delete those tasks first."
+        ));
+    }
+
+    tx.execute(
+        "DELETE FROM workflow_steps WHERE workflow_id IN (SELECT id FROM workflows WHERE project_id = ?1)",
+        params![id],
+    )
+    .map_err(|e| e.to_string())?;
+    tx.execute("DELETE FROM workflows WHERE project_id = ?1", params![id])
+        .map_err(|e| e.to_string())?;
+    tx.execute("DELETE FROM projects WHERE id = ?1", params![id])
+        .map_err(|e| e.to_string())?;
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::{ConnectorRecord, init_schema, list_connectors_by_provider, upsert_connector};
+    use std::fs;
+
+    fn make_connector_record(id: &str, provider: &str) -> ConnectorRecord {
+        ConnectorRecord {
+            id: id.to_string(),
+            provider: provider.to_string(),
+            endpoint: "https://example.com/mcp".to_string(),
+            client_id: Some("cid".to_string()),
+            client_secret: None,
+            access_token: Some("tok".to_string()),
+            refresh_token: None,
+            token_expires_at: None,
+            scope: None,
+            account_name: Some("Tester".to_string()),
+            account_email: None,
+            account_id: None,
+            tenant_id: None,
+            tenant_name: None,
+            tenant_url: None,
+            sites_json: None,
+            status: "connected".to_string(),
+            last_error: None,
+            updated_at: String::new(),
+            created_at: String::new(),
+        }
+    }
+
+    #[test]
+    fn test_add_and_list_projects() {
+        let conn = Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+
+        assert!(list_projects(&conn).unwrap().is_empty());
+
+        let base = crate::test_support::tempdir().unwrap();
+        let alpha = base.path().join("alpha-app");
+        let beta = base.path().join("beta-lib");
+        fs::create_dir_all(&alpha).unwrap();
+        fs::create_dir_all(&beta).unwrap();
+
+        let alpha_str = alpha.to_str().unwrap();
+        let beta_str = beta.to_str().unwrap();
+
+        let first = add_project(&conn, alpha_str).unwrap();
+        assert_eq!(first.name, "alpha-app");
+        assert_eq!(first.path, alpha_str);
+
+        let second = add_project(&conn, beta_str).unwrap();
+        assert_eq!(second.name, "beta-lib");
+
+        let list = list_projects(&conn).unwrap();
+        assert_eq!(list.len(), 2);
+
+        // Re-adding existing path updates rather than duplicating.
+        let again = add_project(&conn, alpha_str).unwrap();
+        assert_eq!(again.id, first.id);
+        assert_eq!(list_projects(&conn).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn test_add_project_rejects_missing_or_non_dir_path() {
+        let conn = Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+
+        let base = crate::test_support::tempdir().unwrap();
+        let missing = base.path().join("does-not-exist");
+        let err = add_project(&conn, missing.to_str().unwrap()).unwrap_err();
+        assert!(err.contains("does not exist"));
+
+        let file_path = base.path().join("file.txt");
+        fs::write(&file_path, "hello").unwrap();
+        let err = add_project(&conn, file_path.to_str().unwrap()).unwrap_err();
+        assert!(err.contains("not a directory"));
+
+        assert!(list_projects(&conn).unwrap().is_empty());
+    }
+
+    #[test]
+    fn test_github_multi_account_project_assignment() {
+        let conn = Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+
+        let base = crate::test_support::tempdir().unwrap();
+        let repo_a = base.path().join("repo-a");
+        let repo_b = base.path().join("repo-b");
+        fs::create_dir_all(&repo_a).unwrap();
+        fs::create_dir_all(&repo_b).unwrap();
+
+        let proj_a = add_project(&conn, repo_a.to_str().unwrap()).unwrap();
+        let proj_b = add_project(&conn, repo_b.to_str().unwrap()).unwrap();
+        assert_eq!(proj_a.github_connector_id, None);
+
+        let gh1 = ConnectorRecord {
+            id: "github:101".to_string(),
+            provider: "github".to_string(),
+            endpoint: "https://api.githubcopilot.com/mcp/".to_string(),
+            client_id: Some("cid-1".to_string()),
+            client_secret: None,
+            access_token: Some("tok-1".to_string()),
+            refresh_token: None,
+            token_expires_at: None,
+            scope: Some("repo workflow".to_string()),
+            account_name: Some("@alice".to_string()),
+            account_email: Some("alice@example.com".to_string()),
+            account_id: Some("101".to_string()),
+            tenant_id: None,
+            tenant_name: None,
+            tenant_url: None,
+            sites_json: None,
+            status: "connected".to_string(),
+            last_error: None,
+            updated_at: String::new(),
+            created_at: String::new(),
+        };
+        let mut gh2 = gh1.clone();
+        gh2.id = "github:202".to_string();
+        gh2.account_name = Some("@bob".to_string());
+        gh2.account_id = Some("202".to_string());
+
+        upsert_connector(&conn, &gh1).unwrap();
+        upsert_connector(&conn, &gh2).unwrap();
+
+        let gh_accounts = list_connectors_by_provider(&conn, "github").unwrap();
+        assert_eq!(gh_accounts.len(), 2);
+
+        // Assign gh1 to both projects, then switch proj_b to gh2 (1 account per project)
+        let updated_a = set_project_github_connector(&conn, proj_a.id, Some("github:101")).unwrap();
+        assert_eq!(updated_a.github_connector_id.as_deref(), Some("github:101"));
+        set_project_github_connector(&conn, proj_b.id, Some("github:101")).unwrap();
+        assert_eq!(
+            count_projects_using_github_connector(&conn, "github:101").unwrap(),
+            2
+        );
+
+        let updated_b = set_project_github_connector(&conn, proj_b.id, Some("github:202")).unwrap();
+        assert_eq!(updated_b.github_connector_id.as_deref(), Some("github:202"));
+        assert_eq!(
+            count_projects_using_github_connector(&conn, "github:101").unwrap(),
+            1
+        );
+
+        // Clearing gh1 only affects proj_a
+        let cleared = clear_github_connector_from_projects(&conn, "github:101").unwrap();
+        assert_eq!(cleared, 1);
+        assert_eq!(
+            get_project(&conn, proj_a.id)
+                .unwrap()
+                .unwrap()
+                .github_connector_id,
+            None
+        );
+        assert_eq!(
+            get_project(&conn, proj_b.id)
+                .unwrap()
+                .unwrap()
+                .github_connector_id
+                .as_deref(),
+            Some("github:202")
+        );
+    }
+
+    #[test]
+    fn set_project_github_connector_rejects_invalid_connector_or_project() {
+        let base = crate::test_support::tempdir().unwrap();
+        let conn = Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+        let proj = add_project(&conn, base.path().to_str().unwrap()).unwrap();
+
+        upsert_connector(&conn, &make_connector_record("atlassian-1", "atlassian")).unwrap();
+        upsert_connector(&conn, &make_connector_record("gh-1", "github")).unwrap();
+
+        let err_missing =
+            set_project_github_connector(&conn, proj.id, Some("missing")).unwrap_err();
+        assert!(err_missing.contains("not found"));
+
+        let err_wrong_provider =
+            set_project_github_connector(&conn, proj.id, Some("atlassian-1")).unwrap_err();
+        assert!(err_wrong_provider.contains("not a GitHub account"));
+
+        let err_no_proj = set_project_github_connector(&conn, 9999, Some("gh-1")).unwrap_err();
+        assert!(err_no_proj.contains("not found"));
+
+        let assigned = set_project_github_connector(&conn, proj.id, Some("gh-1")).unwrap();
+        assert_eq!(assigned.github_connector_id.as_deref(), Some("gh-1"));
+
+        let cleared = set_project_github_connector(&conn, proj.id, None).unwrap();
+        assert_eq!(cleared.github_connector_id, None);
+    }
+
+    #[test]
+    fn list_connectors_by_provider_and_slack_project_helpers() {
+        let base = crate::test_support::tempdir().unwrap();
+        let d1 = base.path().join("p1");
+        let d2 = base.path().join("p2");
+        fs::create_dir_all(&d1).unwrap();
+        fs::create_dir_all(&d2).unwrap();
+
+        let conn = Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+        let p1 = add_project(&conn, d1.to_str().unwrap()).unwrap();
+        let p2 = add_project(&conn, d2.to_str().unwrap()).unwrap();
+
+        upsert_connector(&conn, &make_connector_record("gh-1", "github")).unwrap();
+        upsert_connector(&conn, &make_connector_record("sl-1", "slack")).unwrap();
+        upsert_connector(&conn, &make_connector_record("sl-2", "slack")).unwrap();
+
+        let slack_list = list_connectors_by_provider(&conn, "slack").unwrap();
+        assert_eq!(slack_list.len(), 2);
+        assert!(slack_list.iter().all(|c| c.provider == "slack"));
+
+        set_project_slack_connector(&conn, p1.id, Some("sl-1")).unwrap();
+        set_project_slack_connector(&conn, p2.id, Some("sl-1")).unwrap();
+        assert_eq!(
+            count_projects_using_slack_connector(&conn, "sl-1").unwrap(),
+            2
+        );
+
+        let cleared = clear_slack_connector_from_projects(&conn, "sl-1").unwrap();
+        assert_eq!(cleared, 2);
+        assert_eq!(
+            count_projects_using_slack_connector(&conn, "sl-1").unwrap(),
+            0
+        );
+        assert_eq!(
+            get_project(&conn, p1.id)
+                .unwrap()
+                .unwrap()
+                .slack_connector_id,
+            None
+        );
+        assert_eq!(
+            get_project(&conn, p2.id)
+                .unwrap()
+                .unwrap()
+                .slack_connector_id,
+            None
+        );
+    }
+
+    #[test]
+    fn set_project_slack_connector_rejects_invalid_connector_or_project() {
+        let base = crate::test_support::tempdir().unwrap();
+        let conn = Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+        let proj = add_project(&conn, base.path().to_str().unwrap()).unwrap();
+
+        upsert_connector(&conn, &make_connector_record("github:101", "github")).unwrap();
+        upsert_connector(&conn, &make_connector_record("atlassian:1", "atlassian")).unwrap();
+        upsert_connector(&conn, &make_connector_record("slack:T1", "slack")).unwrap();
+
+        let err_missing =
+            set_project_slack_connector(&conn, proj.id, Some("slack:missing")).unwrap_err();
+        assert!(err_missing.contains("not found"));
+
+        let err_github =
+            set_project_slack_connector(&conn, proj.id, Some("github:101")).unwrap_err();
+        assert!(err_github.contains("not a Slack workspace"));
+
+        let err_atlassian =
+            set_project_slack_connector(&conn, proj.id, Some("atlassian:1")).unwrap_err();
+        assert!(err_atlassian.contains("not a Slack workspace"));
+
+        let err_no_proj = set_project_slack_connector(&conn, 9999, Some("slack:T1")).unwrap_err();
+        assert!(err_no_proj.contains("not found"));
+
+        let assigned = set_project_slack_connector(&conn, proj.id, Some("slack:T1")).unwrap();
+        assert_eq!(assigned.slack_connector_id.as_deref(), Some("slack:T1"));
+
+        let cleared = set_project_slack_connector(&conn, proj.id, None).unwrap();
+        assert_eq!(cleared.slack_connector_id, None);
+    }
+}

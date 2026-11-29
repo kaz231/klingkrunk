@@ -1,0 +1,918 @@
+import { untrack } from "svelte";
+import { SvelteMap, SvelteSet } from "svelte/reactivity";
+import {
+  onOpenTaskPr,
+  onPrPollStatus,
+  onPrUpdated,
+  onTaskAgentTerminal,
+  onTaskPrUpdated,
+  onTaskStepLog,
+  onTaskStepUpdated,
+  onTaskTelemetryUpdated,
+} from "../api/events.js";
+import {
+  archiveTask,
+  getPrPollStatus,
+  getTaskPrDetails,
+  listTasks,
+  listTaskSteps,
+  listTaskTelemetry,
+  refreshTaskIssue,
+  rerunTaskSetup,
+  retrySlackNotificationStep,
+  retryTaskWorkflow,
+} from "../api/tasks.js";
+
+/**
+ * Create a reactive store managing tasks, workflow steps, telemetry, PR details,
+ * PR poll status, rAF-batched step logs, and reactive task selection effects.
+ *
+ * @param {Object} [deps]
+ * @param {() => Promise<unknown[]>} [deps.onLoadProjects]
+ * @param {(projects: unknown[]) => Promise<void> | void} [deps.onRefreshProjectsMeta]
+ * @param {(task: unknown) => Promise<void> | void} [deps.onRefreshTaskGitInfo]
+ * @param {(taskId: number) => void} [deps.onClearTaskGitInfo]
+ * @param {(payload: unknown, task: unknown) => void} [deps.onTaskAgentTerminal]
+ * @param {(taskId: number, options?: { resetActive?: boolean }) => void} [deps.onClearTaskTabs]
+ * @param {() => void} [deps.onOpenTaskView]
+ * @param {(sidebar: { type: string, stepKey?: string }) => void} [deps.onOpenSidebar]
+ * @param {() => void} [deps.onCloseSidebar]
+ */
+export function createTasksStore(deps = {}) {
+  let tasks = $state([]);
+  let selectedTaskId = $state(null);
+  let loading = $state(true);
+  let errorMsg = $state("");
+  let refreshingJira = $state(false);
+
+  let stepsByTask = $state({});
+  let telemetryByTask = $state({});
+  let prDetailsByTask = $state({});
+  let prLoadingByTask = $state({});
+  let prErrorByTask = $state({});
+  let rerunningSetup = $state(false);
+  let archivingTaskId = $state(null);
+  let archiveForcePrompt = $state(null);
+  let prPollStatus = $state({
+    status: "idle",
+    completed: 0,
+    total: 0,
+    lastPolledAtMs: null,
+    rateLimitedUntilMs: null,
+  });
+
+  const pendingStepLogs = new SvelteMap();
+  let logFlushRafId = null;
+
+  let initialized = false;
+  let disposed = false;
+  let epoch = 0;
+  let initialDataReqSeq = 0;
+  let loadedStepsByTask = Object.create(null);
+  let activeStepLoadsByTask = Object.create(null);
+  const stepsReqSeqByTask = Object.create(null);
+  const prReqSeqByTask = Object.create(null);
+  const taskActionSeqById = Object.create(null);
+  let stopEffectRoot = null;
+  let unsubscribers = [];
+  let gitInterval = null;
+  let focusHandler = null;
+
+  function stepLogBufferKey(taskId, stepKey) {
+    return `${taskId}\0${stepKey}`;
+  }
+
+  function clearPendingStepLogs(taskId, stepKey = null) {
+    if (stepKey !== null) {
+      pendingStepLogs.delete(stepLogBufferKey(taskId, stepKey));
+    } else {
+      for (const [key, entry] of pendingStepLogs.entries()) {
+        if (entry.taskId === taskId) {
+          pendingStepLogs.delete(key);
+        }
+      }
+    }
+    if (pendingStepLogs.size === 0 && logFlushRafId !== null) {
+      cancelAnimationFrame(logFlushRafId);
+      logFlushRafId = null;
+    }
+  }
+
+  function flushPendingStepLogs(filterTaskId = null, filterStepKey = null) {
+    if (disposed || pendingStepLogs.size === 0) return;
+
+    const groupedByTask = new SvelteMap();
+    for (const [key, entry] of pendingStepLogs.entries()) {
+      if (
+        filterTaskId !== null &&
+        (entry.taskId !== filterTaskId ||
+          (filterStepKey !== null && entry.stepKey !== filterStepKey))
+      ) {
+        continue;
+      }
+      pendingStepLogs.delete(key);
+      if (entry.chunks.length === 0) continue;
+      let stepMap = groupedByTask.get(entry.taskId);
+      if (!stepMap) {
+        stepMap = new SvelteMap();
+        groupedByTask.set(entry.taskId, stepMap);
+      }
+      stepMap.set(entry.stepKey, entry.chunks.join(""));
+    }
+
+    if (pendingStepLogs.size === 0 && logFlushRafId !== null) {
+      cancelAnimationFrame(logFlushRafId);
+      logFlushRafId = null;
+    }
+
+    if (groupedByTask.size === 0) return;
+
+    let nextStepsByTask = null;
+    for (const [taskId, stepChunks] of groupedByTask.entries()) {
+      const activeLoad = activeStepLoadsByTask[taskId];
+      if (activeLoad) {
+        for (const [stepKey, appended] of stepChunks.entries()) {
+          const patched = activeLoad.steps[stepKey];
+          if (patched && appended) {
+            activeLoad.steps[stepKey] = {
+              ...patched,
+              logs: (patched.logs ?? "") + appended,
+            };
+          }
+        }
+      }
+      const existing = stepsByTask[taskId];
+      if (!existing) continue;
+      let changed = false;
+      const updatedSteps = existing.map((s) => {
+        const appended = stepChunks.get(s.step_key);
+        if (!appended) return s;
+        changed = true;
+        return { ...s, logs: (s.logs ?? "") + appended };
+      });
+      if (changed) {
+        if (!nextStepsByTask) {
+          nextStepsByTask = { ...stepsByTask };
+        }
+        nextStepsByTask[taskId] = updatedSteps;
+      }
+    }
+    if (nextStepsByTask) {
+      stepsByTask = nextStepsByTask;
+    }
+  }
+
+  function enqueueStepLog(taskId, stepKey, chunk) {
+    if (disposed || !chunk || !stepsByTask[taskId]) return;
+    const key = stepLogBufferKey(taskId, stepKey);
+    let entry = pendingStepLogs.get(key);
+    if (!entry) {
+      entry = { taskId, stepKey, chunks: [] };
+      pendingStepLogs.set(key, entry);
+    }
+    entry.chunks.push(chunk);
+    if (logFlushRafId === null) {
+      logFlushRafId = requestAnimationFrame(() => {
+        logFlushRafId = null;
+        if (disposed) return;
+        flushPendingStepLogs();
+      });
+    }
+  }
+
+  let selectedTask = $derived(
+    tasks.find((t) => t.id === selectedTaskId) ?? null,
+  );
+
+  let selectedTaskSteps = $derived(
+    selectedTask ? (stepsByTask[selectedTask.id] ?? []) : [],
+  );
+
+  let inProgressTaskIds = $derived(
+    new SvelteSet(
+      tasks
+        .filter((t) => {
+          const steps = stepsByTask[t.id];
+          return steps !== undefined
+            ? steps.some((s) => s.status === "in_progress")
+            : Boolean(t.has_in_progress_step);
+        })
+        .map((t) => t.id),
+    ),
+  );
+
+  let selectedTaskTelemetryByStep = $derived(
+    selectedTask ? (telemetryByTask[selectedTask.id] ?? {}) : {},
+  );
+
+  let selectedTaskPrDetails = $derived(
+    selectedTask ? (prDetailsByTask[selectedTask.id] ?? null) : null,
+  );
+
+  let selectedTaskPrLoading = $derived(
+    selectedTask ? Boolean(prLoadingByTask[selectedTask.id]) : false,
+  );
+
+  let selectedTaskPrError = $derived(
+    selectedTask ? (prErrorByTask[selectedTask.id] ?? null) : null,
+  );
+
+  let selectedTaskGitKey = $derived(
+    selectedTask && !selectedTask.archived_at && selectedTask.worktree_path
+      ? `${selectedTask.id}:${selectedTask.worktree_path}`
+      : null,
+  );
+
+  let loadedSelectedTaskId = $derived(selectedTask?.id ?? null);
+
+  let selectedTaskPrKey = $derived(
+    selectedTask?.pr_url ? `${selectedTask.id}:${selectedTask.pr_url}` : null,
+  );
+
+  function selectTask(id) {
+    if (disposed) return;
+    selectedTaskId = id;
+  }
+
+  function setErrorMsg(msg = "") {
+    if (disposed) return;
+    errorMsg = msg;
+  }
+
+  function dismissArchiveForcePrompt() {
+    if (disposed) return;
+    archiveForcePrompt = null;
+  }
+
+  function isTaskActionCurrent(taskId, reqEpoch, reqActionSeq) {
+    return (
+      !disposed &&
+      reqEpoch === epoch &&
+      (taskActionSeqById[taskId] ?? 0) === reqActionSeq &&
+      tasks.some((t) => t.id === taskId)
+    );
+  }
+
+  async function loadTaskPrDetails(task) {
+    if (disposed || !task?.id || !task?.pr_url) return;
+    const taskId = task.id;
+    const reqEpoch = epoch;
+    const reqSeq = (prReqSeqByTask[taskId] ?? 0) + 1;
+    prReqSeqByTask[taskId] = reqSeq;
+    prLoadingByTask = { ...prLoadingByTask, [taskId]: true };
+    prErrorByTask = { ...prErrorByTask, [taskId]: null };
+    try {
+      const details = await getTaskPrDetails(task.project_id, task.pr_url);
+      if (disposed || reqEpoch !== epoch || prReqSeqByTask[taskId] !== reqSeq) {
+        return;
+      }
+      prDetailsByTask = { ...prDetailsByTask, [taskId]: details };
+    } catch (err) {
+      if (disposed || reqEpoch !== epoch || prReqSeqByTask[taskId] !== reqSeq) {
+        return;
+      }
+      prErrorByTask = { ...prErrorByTask, [taskId]: String(err) };
+    } finally {
+      if (
+        !disposed &&
+        reqEpoch === epoch &&
+        prReqSeqByTask[taskId] === reqSeq
+      ) {
+        prLoadingByTask = { ...prLoadingByTask, [taskId]: false };
+      }
+    }
+  }
+
+  function reconcileExistingLogs(logs, existing) {
+    const existingLogs = existing?.logs ?? "";
+    if (existingLogs.length > logs.length && existingLogs.startsWith(logs)) {
+      return existingLogs;
+    }
+    return logs;
+  }
+
+  function mergeLoadedSteps(fetchedSteps, existingSteps, patchedDuringLoad) {
+    const existingByKey = Object.create(null);
+    for (const s of existingSteps ?? []) {
+      existingByKey[s.step_key] = s;
+    }
+    const seenKeys = Object.create(null);
+    const merged = fetchedSteps.map((fetched) => {
+      seenKeys[fetched.step_key] = true;
+      const existing = existingByKey[fetched.step_key];
+      const patched = patchedDuringLoad[fetched.step_key];
+      if (patched) {
+        const patchedLogs = patched.logs ?? "";
+        const fetchedLogs = fetched.logs ?? "";
+        const isResetStatus =
+          patched.status === "pending" || patched.status === "in_progress";
+        let logs =
+          patchedLogs.length >= fetchedLogs.length || isResetStatus
+            ? patchedLogs
+            : fetchedLogs.startsWith(patchedLogs)
+              ? fetchedLogs
+              : patchedLogs;
+        logs = reconcileExistingLogs(logs, existing);
+        return logs === patched.logs ? patched : { ...patched, logs };
+      }
+      if (!existing) return fetched;
+      const fetchedLogs = fetched.logs ?? "";
+      const logs = reconcileExistingLogs(fetchedLogs, existing);
+      return logs === fetchedLogs ? fetched : { ...fetched, logs };
+    });
+    for (const stepKey of Object.keys(patchedDuringLoad)) {
+      if (!seenKeys[stepKey]) {
+        const patched = patchedDuringLoad[stepKey];
+        const logs = reconcileExistingLogs(
+          patched.logs ?? "",
+          existingByKey[stepKey],
+        );
+        merged.push(logs === patched.logs ? patched : { ...patched, logs });
+      }
+    }
+    return merged;
+  }
+
+  async function loadTaskSteps(taskId) {
+    if (disposed || !taskId) return;
+    const reqEpoch = epoch;
+    const reqSeq = (stepsReqSeqByTask[taskId] ?? 0) + 1;
+    stepsReqSeqByTask[taskId] = reqSeq;
+    flushPendingStepLogs(taskId);
+    const loadTracker = {
+      reqSeq,
+      steps: Object.create(null),
+      telemetry: Object.create(null),
+    };
+    activeStepLoadsByTask[taskId] = loadTracker;
+    try {
+      const [steps, telemetryList] = await Promise.all([
+        listTaskSteps(taskId),
+        listTaskTelemetry(taskId),
+      ]);
+      if (
+        disposed ||
+        reqEpoch !== epoch ||
+        stepsReqSeqByTask[taskId] !== reqSeq
+      ) {
+        return;
+      }
+      delete activeStepLoadsByTask[taskId];
+      const mergedSteps = mergeLoadedSteps(
+        steps,
+        stepsByTask[taskId],
+        loadTracker.steps,
+      );
+      loadedStepsByTask[taskId] = true;
+      stepsByTask = {
+        ...stepsByTask,
+        [taskId]: mergedSteps,
+      };
+      const byStep = { ...(telemetryByTask[taskId] ?? {}) };
+      for (const item of telemetryList) {
+        byStep[item.step_key] = item;
+      }
+      for (const stepKey of Object.keys(loadTracker.telemetry)) {
+        byStep[stepKey] = loadTracker.telemetry[stepKey];
+      }
+      telemetryByTask = {
+        ...telemetryByTask,
+        [taskId]: byStep,
+      };
+      flushPendingStepLogs(taskId);
+    } catch (err) {
+      if (
+        disposed ||
+        reqEpoch !== epoch ||
+        stepsReqSeqByTask[taskId] !== reqSeq
+      ) {
+        return;
+      }
+      delete activeStepLoadsByTask[taskId];
+      console.warn(`Failed to load steps/telemetry for task ${taskId}:`, err);
+    }
+  }
+
+  async function handleArchiveTask(task, forceWorktree = false) {
+    if (disposed || !task || task.archived_at || archivingTaskId === task.id) {
+      return;
+    }
+    const reqEpoch = epoch;
+    const reqActionSeq = taskActionSeqById[task.id] ?? 0;
+    archivingTaskId = task.id;
+    errorMsg = "";
+    try {
+      const updated = await archiveTask(task.id, forceWorktree);
+      if (!isTaskActionCurrent(task.id, reqEpoch, reqActionSeq)) return;
+      tasks = tasks.map((t) => (t.id === updated.id ? updated : t));
+      deps.onClearTaskTabs?.(task.id, { resetActive: true });
+      deps.onClearTaskGitInfo?.(task.id);
+      archiveForcePrompt = null;
+    } catch (err) {
+      if (!isTaskActionCurrent(task.id, reqEpoch, reqActionSeq)) return;
+      const msg = String(err);
+      if (!forceWorktree) {
+        archiveForcePrompt = { task, error: msg };
+      } else {
+        archiveForcePrompt = null;
+        errorMsg = msg;
+      }
+    } finally {
+      if (!disposed && reqEpoch === epoch && archivingTaskId === task.id) {
+        archivingTaskId = null;
+      }
+    }
+  }
+
+  async function handleRerunSetup(task = selectedTask) {
+    if (disposed || !task || rerunningSetup) return;
+    const reqEpoch = epoch;
+    const reqActionSeq = taskActionSeqById[task.id] ?? 0;
+    rerunningSetup = true;
+    errorMsg = "";
+    try {
+      const step = await rerunTaskSetup(task.id);
+      if (!isTaskActionCurrent(task.id, reqEpoch, reqActionSeq)) return;
+      clearPendingStepLogs(task.id, step.step_key);
+      const existing = stepsByTask[task.id] ?? [];
+      const idx = existing.findIndex((s) => s.step_key === step.step_key);
+      const updated =
+        idx >= 0
+          ? existing.map((s) => (s.step_key === step.step_key ? step : s))
+          : [...existing, step];
+      stepsByTask = {
+        ...stepsByTask,
+        [task.id]: updated,
+      };
+      deps.onOpenSidebar?.({ type: "logs", stepKey: step.step_key });
+    } catch (err) {
+      if (!isTaskActionCurrent(task.id, reqEpoch, reqActionSeq)) return;
+      errorMsg = String(err);
+    } finally {
+      if (!disposed && reqEpoch === epoch) {
+        rerunningSetup = false;
+      }
+    }
+  }
+
+  async function handleRetryWorkflow(task = selectedTask, stepKey = null) {
+    if (disposed || !task || rerunningSetup) return;
+    const reqEpoch = epoch;
+    const reqActionSeq = taskActionSeqById[task.id] ?? 0;
+    rerunningSetup = true;
+    errorMsg = "";
+    try {
+      const resetSteps = await retryTaskWorkflow(task.id, stepKey);
+      if (!isTaskActionCurrent(task.id, reqEpoch, reqActionSeq)) return;
+      if (resetSteps.length > 0) {
+        for (const s of resetSteps) {
+          clearPendingStepLogs(task.id, s.step_key);
+        }
+        const byKey = new SvelteMap(
+          (stepsByTask[task.id] ?? []).map((s) => [s.step_key, s]),
+        );
+        for (const s of resetSteps) {
+          byKey.set(s.step_key, s);
+        }
+        stepsByTask = {
+          ...stepsByTask,
+          [task.id]: Array.from(byKey.values()),
+        };
+        const existingTelemetry = { ...(telemetryByTask[task.id] ?? {}) };
+        for (const s of resetSteps) {
+          delete existingTelemetry[s.step_key];
+        }
+        telemetryByTask = {
+          ...telemetryByTask,
+          [task.id]: existingTelemetry,
+        };
+        deps.onOpenSidebar?.({
+          type: "logs",
+          stepKey: resetSteps[0].step_key,
+        });
+      }
+    } catch (err) {
+      if (!isTaskActionCurrent(task.id, reqEpoch, reqActionSeq)) return;
+      errorMsg = String(err);
+    } finally {
+      if (!disposed && reqEpoch === epoch) {
+        rerunningSetup = false;
+      }
+    }
+  }
+
+  async function handleRetrySlackNotification(task = selectedTask, stepKey) {
+    if (disposed || !task || !stepKey) return;
+    const reqEpoch = epoch;
+    const reqActionSeq = taskActionSeqById[task.id] ?? 0;
+    try {
+      await retrySlackNotificationStep(task.id, stepKey);
+      if (!isTaskActionCurrent(task.id, reqEpoch, reqActionSeq)) return;
+    } catch (err) {
+      if (!isTaskActionCurrent(task.id, reqEpoch, reqActionSeq)) return;
+      errorMsg = String(err);
+    }
+  }
+
+  async function loadInitialData() {
+    if (disposed) return;
+    const reqEpoch = epoch;
+    const reqSeq = ++initialDataReqSeq;
+    loading = true;
+    errorMsg = "";
+    try {
+      const [taskList, projectList] = await Promise.all([
+        listTasks(),
+        deps.onLoadProjects ? deps.onLoadProjects() : Promise.resolve([]),
+      ]);
+      if (disposed || reqEpoch !== epoch || reqSeq !== initialDataReqSeq) {
+        return;
+      }
+      tasks = taskList;
+
+      if (
+        taskList.length > 0 &&
+        !taskList.some((t) => t.id === selectedTaskId)
+      ) {
+        selectedTaskId = taskList[0].id;
+      }
+
+      await deps.onRefreshProjectsMeta?.(projectList);
+      if (disposed || reqEpoch !== epoch || reqSeq !== initialDataReqSeq) {
+        return;
+      }
+    } catch (err) {
+      if (disposed || reqEpoch !== epoch || reqSeq !== initialDataReqSeq) {
+        return;
+      }
+      errorMsg = String(err);
+    } finally {
+      if (!disposed && reqEpoch === epoch && reqSeq === initialDataReqSeq) {
+        loading = false;
+      }
+    }
+  }
+
+  async function handleRefreshTaskIssue(task) {
+    if (disposed || !task || refreshingJira) return;
+    const reqEpoch = epoch;
+    const reqActionSeq = taskActionSeqById[task.id] ?? 0;
+    refreshingJira = true;
+    errorMsg = "";
+    try {
+      const updated = await refreshTaskIssue(task.id);
+      if (!isTaskActionCurrent(task.id, reqEpoch, reqActionSeq)) return;
+      tasks = tasks.map((t) => (t.id === updated.id ? updated : t));
+    } catch (err) {
+      if (!isTaskActionCurrent(task.id, reqEpoch, reqActionSeq)) return;
+      errorMsg = String(err);
+    } finally {
+      if (!disposed && reqEpoch === epoch) {
+        refreshingJira = false;
+      }
+    }
+  }
+
+  function handleTaskCreated(task) {
+    if (disposed) return;
+    tasks = [task, ...tasks.filter((t) => t.id !== task.id)];
+    selectedTaskId = task.id;
+    deps.onOpenTaskView?.();
+  }
+
+  function omitKey(obj, key) {
+    if (!(key in obj)) return obj;
+    const { [key]: _, ...rest } = obj;
+    return rest;
+  }
+
+  function handleTaskDeleted(deletedTask) {
+    if (disposed || !deletedTask) return;
+    const taskId =
+      typeof deletedTask === "object" ? deletedTask.id : deletedTask;
+    if (!taskId) return;
+    taskActionSeqById[taskId] = (taskActionSeqById[taskId] ?? 0) + 1;
+    stepsReqSeqByTask[taskId] = (stepsReqSeqByTask[taskId] ?? 0) + 1;
+    prReqSeqByTask[taskId] = (prReqSeqByTask[taskId] ?? 0) + 1;
+    delete loadedStepsByTask[taskId];
+    delete activeStepLoadsByTask[taskId];
+    clearPendingStepLogs(taskId);
+    deps.onClearTaskTabs?.(taskId, { resetActive: false });
+    deps.onClearTaskGitInfo?.(taskId);
+    if (archiveForcePrompt?.task?.id === taskId) {
+      archiveForcePrompt = null;
+    }
+    stepsByTask = omitKey(stepsByTask, taskId);
+    telemetryByTask = omitKey(telemetryByTask, taskId);
+    prDetailsByTask = omitKey(prDetailsByTask, taskId);
+    prLoadingByTask = omitKey(prLoadingByTask, taskId);
+    prErrorByTask = omitKey(prErrorByTask, taskId);
+    const remaining = tasks.filter((t) => t.id !== taskId);
+    tasks = remaining;
+    if (selectedTaskId === taskId) {
+      selectedTaskId = remaining[0]?.id ?? null;
+      deps.onCloseSidebar?.();
+    }
+  }
+
+  function dispose() {
+    disposed = true;
+    epoch += 1;
+    activeStepLoadsByTask = Object.create(null);
+    if (!initialized && unsubscribers.length === 0 && !stopEffectRoot) return;
+    initialized = false;
+    if (stopEffectRoot) {
+      stopEffectRoot();
+      stopEffectRoot = null;
+    }
+    for (const unsub of unsubscribers) {
+      unsub();
+    }
+    unsubscribers = [];
+    if (logFlushRafId !== null) {
+      cancelAnimationFrame(logFlushRafId);
+      logFlushRafId = null;
+    }
+    pendingStepLogs.clear();
+    if (gitInterval !== null) {
+      clearInterval(gitInterval);
+      gitInterval = null;
+    }
+    if (focusHandler) {
+      window.removeEventListener("focus", focusHandler);
+      focusHandler = null;
+    }
+  }
+
+  function init() {
+    if (initialized) return dispose;
+    initialized = true;
+    disposed = false;
+    epoch += 1;
+    const initEpoch = epoch;
+    loadedStepsByTask = Object.create(null);
+    activeStepLoadsByTask = Object.create(null);
+    prLoadingByTask = {};
+    rerunningSetup = false;
+    archivingTaskId = null;
+    refreshingJira = false;
+
+    loadInitialData();
+    getPrPollStatus()
+      .then((status) => {
+        if (!disposed && initEpoch === epoch && status) prPollStatus = status;
+      })
+      .catch((err) => {
+        if (disposed || initEpoch !== epoch) return;
+        console.warn("Failed to load PR poll status:", err);
+      });
+
+    stopEffectRoot = $effect.root(() => {
+      $effect(() => {
+        if (!selectedTaskGitKey) return;
+        untrack(() => {
+          if (selectedTask) {
+            deps.onRefreshTaskGitInfo?.(selectedTask);
+          }
+        });
+      });
+
+      $effect(() => {
+        const taskId = loadedSelectedTaskId;
+        if (!taskId) return;
+        untrack(() => {
+          if (!loadedStepsByTask[taskId]) {
+            loadTaskSteps(taskId);
+          }
+        });
+      });
+
+      $effect(() => {
+        if (!selectedTaskPrKey) return;
+        untrack(() => {
+          const task = selectedTask;
+          if (
+            task &&
+            task.pr_url &&
+            !prDetailsByTask[task.id] &&
+            !prLoadingByTask[task.id]
+          ) {
+            loadTaskPrDetails(task);
+          }
+        });
+      });
+    });
+
+    unsubscribers = [
+      onTaskStepLog((payload) => {
+        if (disposed || initEpoch !== epoch) return;
+        const { task_id, step_key, chunk } = payload;
+        enqueueStepLog(task_id, step_key, chunk);
+      }),
+      onTaskStepUpdated((payload) => {
+        if (disposed || initEpoch !== epoch) return;
+        const { task_id, step } = payload;
+        flushPendingStepLogs(task_id, step.step_key);
+        const existing = stepsByTask[task_id] ?? [];
+        const prevStep = existing.find((s) => s.step_key === step.step_key);
+        const isResetStatus =
+          step.status === "pending" || step.status === "in_progress";
+        const mergedLogs =
+          typeof step.logs === "string"
+            ? step.logs.length > 0 || isResetStatus
+              ? step.logs
+              : (prevStep?.logs ?? "")
+            : isResetStatus
+              ? ""
+              : (prevStep?.logs ?? "");
+        const mergedStep =
+          mergedLogs === step.logs ? step : { ...step, logs: mergedLogs };
+        const next = prevStep
+          ? existing.map((s) => (s.step_key === step.step_key ? mergedStep : s))
+          : [...existing, mergedStep];
+        const activeLoad = activeStepLoadsByTask[task_id];
+        if (activeLoad) {
+          activeLoad.steps[step.step_key] = mergedStep;
+        }
+        stepsByTask = {
+          ...stepsByTask,
+          [task_id]: next,
+        };
+      }),
+      onTaskAgentTerminal((payload) => {
+        if (disposed || initEpoch !== epoch) return;
+        const task = tasks.find((t) => t.id === payload.task_id) ?? null;
+        if (!task || task.archived_at) return;
+        deps.onTaskAgentTerminal?.(payload, task);
+      }),
+      onTaskTelemetryUpdated((payload) => {
+        if (disposed || initEpoch !== epoch) return;
+        const { task_id, step_key } = payload;
+        const activeLoad = activeStepLoadsByTask[task_id];
+        if (activeLoad) {
+          activeLoad.telemetry[step_key] = payload;
+        }
+        const existing = telemetryByTask[task_id] ?? {};
+        telemetryByTask = {
+          ...telemetryByTask,
+          [task_id]: {
+            ...existing,
+            [step_key]: payload,
+          },
+        };
+      }),
+      onTaskPrUpdated((payload) => {
+        if (disposed || initEpoch !== epoch) return;
+        const { taskId, prUrl } = payload;
+        tasks = tasks.map((t) =>
+          t.id === taskId ? { ...t, pr_url: prUrl } : t,
+        );
+        const updatedTask = tasks.find((t) => t.id === taskId);
+        if (updatedTask && taskId === selectedTaskId) {
+          loadTaskPrDetails(updatedTask);
+        }
+      }),
+      onPrUpdated((payload) => {
+        if (disposed || initEpoch !== epoch) return;
+        if (!payload?.task_id) return;
+        const taskId = payload.task_id;
+        const nextState =
+          payload.merged || payload.pr_state === "merged"
+            ? "merged"
+            : payload.pr_state === "closed"
+              ? "closed"
+              : payload.draft
+                ? "draft"
+                : "open";
+        const cached = prDetailsByTask[taskId];
+        if (taskId === selectedTaskId) {
+          if (cached) {
+            prDetailsByTask = {
+              ...prDetailsByTask,
+              [taskId]: { ...cached, state: nextState },
+            };
+          }
+          const targetTask = tasks.find((t) => t.id === taskId);
+          if (targetTask && !prLoadingByTask[taskId]) {
+            loadTaskPrDetails(targetTask);
+          }
+        } else if (cached) {
+          const next = { ...prDetailsByTask };
+          delete next[taskId];
+          prDetailsByTask = next;
+        }
+      }),
+      onOpenTaskPr((payload) => {
+        if (disposed || initEpoch !== epoch) return;
+        const { taskId } = payload ?? {};
+        if (!taskId) return;
+        const targetTask = tasks.find((t) => t.id === taskId);
+        if (!targetTask) return;
+        deps.onOpenTaskView?.();
+        selectedTaskId = taskId;
+        deps.onOpenSidebar?.({ type: "pr" });
+        loadTaskPrDetails(targetTask);
+      }),
+      onPrPollStatus((payload) => {
+        if (disposed || initEpoch !== epoch) return;
+        if (payload) prPollStatus = payload;
+      }),
+    ];
+
+    gitInterval = setInterval(() => {
+      if (!disposed && selectedTask) {
+        deps.onRefreshTaskGitInfo?.(selectedTask);
+      }
+    }, 5_000);
+
+    focusHandler = () => {
+      if (!disposed && selectedTask) {
+        deps.onRefreshTaskGitInfo?.(selectedTask);
+      }
+    };
+    window.addEventListener("focus", focusHandler);
+
+    return dispose;
+  }
+
+  return {
+    get tasks() {
+      return tasks;
+    },
+    get selectedTaskId() {
+      return selectedTaskId;
+    },
+    get loading() {
+      return loading;
+    },
+    get errorMsg() {
+      return errorMsg;
+    },
+    get refreshingJira() {
+      return refreshingJira;
+    },
+    get stepsByTask() {
+      return stepsByTask;
+    },
+    get telemetryByTask() {
+      return telemetryByTask;
+    },
+    get prDetailsByTask() {
+      return prDetailsByTask;
+    },
+    get prLoadingByTask() {
+      return prLoadingByTask;
+    },
+    get prErrorByTask() {
+      return prErrorByTask;
+    },
+    get rerunningSetup() {
+      return rerunningSetup;
+    },
+    get archivingTaskId() {
+      return archivingTaskId;
+    },
+    get archiveForcePrompt() {
+      return archiveForcePrompt;
+    },
+    get prPollStatus() {
+      return prPollStatus;
+    },
+    get selectedTask() {
+      return selectedTask;
+    },
+    get selectedTaskSteps() {
+      return selectedTaskSteps;
+    },
+    get inProgressTaskIds() {
+      return inProgressTaskIds;
+    },
+    get selectedTaskTelemetryByStep() {
+      return selectedTaskTelemetryByStep;
+    },
+    get selectedTaskPrDetails() {
+      return selectedTaskPrDetails;
+    },
+    get selectedTaskPrLoading() {
+      return selectedTaskPrLoading;
+    },
+    get selectedTaskPrError() {
+      return selectedTaskPrError;
+    },
+    selectTask,
+    setErrorMsg,
+    dismissArchiveForcePrompt,
+    loadInitialData,
+    loadTaskSteps,
+    loadTaskPrDetails,
+    handleArchiveTask,
+    handleRerunSetup,
+    handleRetryWorkflow,
+    handleRetrySlackNotification,
+    handleRefreshTaskIssue,
+    handleTaskCreated,
+    handleTaskDeleted,
+    init,
+    dispose,
+  };
+}

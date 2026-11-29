@@ -1,0 +1,629 @@
+mod claude;
+mod engine;
+mod git_step;
+mod github_step;
+mod pr_step;
+mod prompts;
+mod shell;
+mod slack_step;
+
+use crate::{db, github_mcp, telemetry};
+use serde::Serialize;
+use std::path::PathBuf;
+use std::sync::mpsc;
+
+pub const STEP_WORKTREE_CREATED: &str = "worktree_created";
+pub const STEP_PROJECT_SETUP: &str = "project_setup";
+pub const STEP_WORKFLOW_PREFIX: &str = "workflow_step_";
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct TaskStepLogEvent {
+    pub task_id: i64,
+    pub step_key: String,
+    pub chunk: String,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct TaskStepUpdatedEvent {
+    pub task_id: i64,
+    pub step: db::TaskStep,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct TaskAgentTerminalEvent {
+    pub task_id: i64,
+    pub step_key: String,
+    pub terminal_id: String,
+    pub title: String,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskPrUpdatedEvent {
+    pub task_id: i64,
+    pub pr_url: String,
+}
+
+pub trait WorkflowEventSink: Send + Sync {
+    fn emit_step_updated(&self, event: TaskStepUpdatedEvent);
+    fn emit_step_log(&self, event: TaskStepLogEvent);
+    fn emit_telemetry_updated(&self, telemetry: db::StepTelemetry);
+    fn emit_task_pr_updated(&self, event: TaskPrUpdatedEvent);
+    fn emit_agent_terminal(&self, event: TaskAgentTerminalEvent);
+}
+
+pub trait WorkflowRepo: Send + Sync {
+    fn get_task(&self, task_id: i64) -> Result<Option<db::Task>, String>;
+    fn list_task_steps(&self, task_id: i64) -> Result<Vec<db::TaskStep>, String>;
+    fn update_task_pr_url(&self, task_id: i64, pr_url: &str) -> Result<(), String>;
+
+    #[allow(clippy::too_many_arguments)]
+    fn upsert_task_step_with_config(
+        &self,
+        task_id: i64,
+        step_key: &str,
+        step_type: &str,
+        title: &str,
+        status: &str,
+        subtitle: Option<&str>,
+        logs: &str,
+        config_json: Option<&str>,
+        started_at_now: bool,
+        completed_at_now: bool,
+    ) -> Result<db::TaskStep, String>;
+
+    fn append_task_step_logs_batch(&self, entries: &[(i64, String, String)]) -> Result<(), String>;
+
+    fn finish_task_step_with_pending_log(
+        &self,
+        task_id: i64,
+        step_key: &str,
+        pending_chunk: Option<&str>,
+        status: &str,
+        subtitle: Option<&str>,
+    ) -> Result<db::TaskStep, String>;
+
+    fn start_workflow_steps_tx(
+        &self,
+        task_id: i64,
+        prepared: &[PreparedWorkflowStep],
+    ) -> Result<Vec<db::TaskStep>, String>;
+
+    fn retry_workflow_steps_tx(
+        &self,
+        task_id: i64,
+        prepared: &[PreparedWorkflowStep],
+        step_keys: &[String],
+    ) -> Result<Vec<db::TaskStep>, String>;
+
+    fn get_earliest_task_base_commit(&self, task_id: i64) -> Result<Option<String>, String>;
+
+    fn set_step_base_commit(
+        &self,
+        task_id: i64,
+        step_key: &str,
+        base_commit: Option<&str>,
+    ) -> Result<(), String>;
+
+    fn record_step_telemetry_and_diff(
+        &self,
+        task_id: i64,
+        step_key: &str,
+        transcripts: &[telemetry::CollectedWorktreeTranscript],
+        diff_snapshot: &str,
+    ) -> Result<Option<db::StepTelemetry>, String>;
+
+    fn record_claude_oneshot_telemetry(
+        &self,
+        task_id: i64,
+        step_key: &str,
+        session_id: Option<&str>,
+        cost_usd: Option<f64>,
+    ) -> Result<Option<db::StepTelemetry>, String>;
+}
+
+pub trait TerminalSpawner: Send + Sync {
+    #[allow(clippy::too_many_arguments)]
+    fn spawn_pty(
+        &self,
+        id: String,
+        cwd: Option<String>,
+        program: &str,
+        args: &[String],
+        extra_env: &[(&str, String)],
+        cols: u16,
+        rows: u16,
+        exit_tx: Option<mpsc::Sender<bool>>,
+    ) -> Result<(), String>;
+}
+
+pub trait LlmCompleter: Send + Sync {
+    fn generate_commit_summary(
+        &self,
+        model_id: Option<&str>,
+        system_prompt: &str,
+        user_prompt: &str,
+    ) -> Result<String, String>;
+
+    fn generate_raw_completion(
+        &self,
+        model_id: Option<&str>,
+        task_type: &str,
+        system_prompt: &str,
+        user_prompt: &str,
+    ) -> Result<String, String>;
+}
+
+pub trait PrRefreshTrigger: Send + Sync {
+    fn trigger_refresh(&self);
+}
+
+pub trait WorkflowMcpBridge: Send + Sync {
+    fn call_github_tool(
+        &self,
+        project_id: i64,
+        tool_name: &str,
+        arguments: serde_json::Value,
+    ) -> Result<serde_json::Value, String>;
+
+    #[allow(clippy::too_many_arguments)]
+    fn find_or_create_pull_request(
+        &self,
+        project_id: i64,
+        owner: &str,
+        repo: &str,
+        head: &str,
+        base: &str,
+        title: &str,
+        body: &str,
+        draft: bool,
+    ) -> Result<github_mcp::CreatePrOutcome, String>;
+
+    fn send_slack_message(
+        &self,
+        project_id: i64,
+        channel_id: &str,
+        message: &str,
+    ) -> Result<(String, String), String>;
+}
+
+pub trait ClaudeHooksPreparer: Send + Sync {
+    fn prepare_claude_hooks(&self, task_id: i64, step_key: &str) -> (u16, Option<PathBuf>);
+    fn collect_worktree_transcripts(
+        &self,
+        task_id: i64,
+        step_key: &str,
+        worktree_path: &str,
+        since: std::time::SystemTime,
+    ) -> Vec<crate::telemetry::CollectedWorktreeTranscript>;
+}
+
+#[allow(unused_imports)]
+pub use crate::github_mcp::CreatePrOutcome;
+#[allow(unused_imports)]
+pub use crate::tech::{PackageManager, detect_package_manager};
+#[allow(unused_imports)]
+pub use claude::{DetectedCodingAgent, detect_coding_agents, resolve_claude_binary};
+#[allow(unused_imports)]
+pub use engine::{
+    LOG_BATCH_MAX_AGE, LOG_BATCH_MAX_BYTES, PreparedWorkflowStep, PushOutcome, SqliteWorkflowRepo,
+    StepLogBuffer, StepLogFlusher, WorkflowExecutionStep, WorkflowRunner, prepare_workflow_steps,
+    reconstruct_retry_workflow_steps,
+};
+#[allow(unused_imports)]
+pub(crate) use engine::{
+    PreparedSlackNotification, StepLogFlushFn, retry_workflow_steps_tx,
+    sqlite_finish_task_step_with_pending_log, sqlite_record_claude_oneshot_telemetry,
+    sqlite_record_step_telemetry_and_diff, start_workflow_steps_tx,
+};
+pub use prompts::render_agent_prompt;
+
+#[cfg(test)]
+pub(crate) mod test_fixtures {
+    use super::{
+        ClaudeHooksPreparer, LlmCompleter, PrRefreshTrigger, SqliteWorkflowRepo, StepLogFlusher,
+        TaskAgentTerminalEvent, TaskPrUpdatedEvent, TaskStepLogEvent, TaskStepUpdatedEvent,
+        TerminalSpawner, WorkflowEventSink, WorkflowMcpBridge, WorkflowRepo, WorkflowRunner,
+    };
+    use crate::{db, github_mcp, workflow_spec};
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex, mpsc};
+
+    pub(crate) struct FakeEventSink {
+        pub(crate) step_updated: Mutex<Vec<TaskStepUpdatedEvent>>,
+        pub(crate) step_logs: Mutex<Vec<TaskStepLogEvent>>,
+        pub(crate) telemetry_updated: Mutex<Vec<db::StepTelemetry>>,
+        pub(crate) pr_updated: Mutex<Vec<TaskPrUpdatedEvent>>,
+        pub(crate) agent_terminals: Mutex<Vec<TaskAgentTerminalEvent>>,
+    }
+
+    impl FakeEventSink {
+        pub(crate) fn new() -> Self {
+            Self {
+                step_updated: Mutex::new(Vec::new()),
+                step_logs: Mutex::new(Vec::new()),
+                telemetry_updated: Mutex::new(Vec::new()),
+                pr_updated: Mutex::new(Vec::new()),
+                agent_terminals: Mutex::new(Vec::new()),
+            }
+        }
+    }
+
+    impl WorkflowEventSink for FakeEventSink {
+        fn emit_step_updated(&self, event: TaskStepUpdatedEvent) {
+            self.step_updated.lock().unwrap().push(event);
+        }
+
+        fn emit_step_log(&self, event: TaskStepLogEvent) {
+            self.step_logs.lock().unwrap().push(event);
+        }
+
+        fn emit_telemetry_updated(&self, telemetry: db::StepTelemetry) {
+            self.telemetry_updated.lock().unwrap().push(telemetry);
+        }
+
+        fn emit_task_pr_updated(&self, event: TaskPrUpdatedEvent) {
+            self.pr_updated.lock().unwrap().push(event);
+        }
+
+        fn emit_agent_terminal(&self, event: TaskAgentTerminalEvent) {
+            self.agent_terminals.lock().unwrap().push(event);
+        }
+    }
+
+    pub(crate) struct SpawnedPtyCall {
+        pub(crate) id: String,
+        pub(crate) cwd: Option<String>,
+        pub(crate) program: String,
+        pub(crate) args: Vec<String>,
+    }
+
+    pub(crate) struct FakeTerminalSpawner {
+        pub(crate) calls: Mutex<Vec<SpawnedPtyCall>>,
+        pub(crate) spawn_result: Mutex<Result<(), String>>,
+        pub(crate) exit_status: bool,
+    }
+
+    impl FakeTerminalSpawner {
+        pub(crate) fn succeeding(exit_status: bool) -> Self {
+            Self {
+                calls: Mutex::new(Vec::new()),
+                spawn_result: Mutex::new(Ok(())),
+                exit_status,
+            }
+        }
+    }
+
+    impl TerminalSpawner for FakeTerminalSpawner {
+        fn spawn_pty(
+            &self,
+            id: String,
+            cwd: Option<String>,
+            program: &str,
+            args: &[String],
+            _extra_env: &[(&str, String)],
+            _cols: u16,
+            _rows: u16,
+            exit_tx: Option<mpsc::Sender<bool>>,
+        ) -> Result<(), String> {
+            self.calls.lock().unwrap().push(SpawnedPtyCall {
+                id,
+                cwd,
+                program: program.to_string(),
+                args: args.to_vec(),
+            });
+            let res = self.spawn_result.lock().unwrap().clone();
+            if res.is_ok()
+                && let Some(tx) = exit_tx
+            {
+                let _ = tx.send(self.exit_status);
+            }
+            res
+        }
+    }
+
+    pub(crate) struct FakeLlmCompleter {
+        pub(crate) commit_result: Mutex<Result<String, String>>,
+        pub(crate) raw_result: Mutex<Result<String, String>>,
+        pub(crate) commit_calls: AtomicUsize,
+        pub(crate) raw_calls: AtomicUsize,
+    }
+
+    impl FakeLlmCompleter {
+        pub(crate) fn new(
+            commit_result: Result<String, String>,
+            raw_result: Result<String, String>,
+        ) -> Self {
+            Self {
+                commit_result: Mutex::new(commit_result),
+                raw_result: Mutex::new(raw_result),
+                commit_calls: AtomicUsize::new(0),
+                raw_calls: AtomicUsize::new(0),
+            }
+        }
+    }
+
+    impl LlmCompleter for FakeLlmCompleter {
+        fn generate_commit_summary(
+            &self,
+            _model_id: Option<&str>,
+            _system_prompt: &str,
+            _user_prompt: &str,
+        ) -> Result<String, String> {
+            self.commit_calls.fetch_add(1, Ordering::SeqCst);
+            self.commit_result.lock().unwrap().clone()
+        }
+
+        fn generate_raw_completion(
+            &self,
+            _model_id: Option<&str>,
+            _task_type: &str,
+            _system_prompt: &str,
+            _user_prompt: &str,
+        ) -> Result<String, String> {
+            self.raw_calls.fetch_add(1, Ordering::SeqCst);
+            self.raw_result.lock().unwrap().clone()
+        }
+    }
+
+    pub(crate) struct FakePrRefreshTrigger {
+        pub(crate) count: AtomicUsize,
+    }
+
+    impl FakePrRefreshTrigger {
+        pub(crate) fn new() -> Self {
+            Self {
+                count: AtomicUsize::new(0),
+            }
+        }
+    }
+
+    impl PrRefreshTrigger for FakePrRefreshTrigger {
+        fn trigger_refresh(&self) {
+            self.count.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    pub(crate) struct FakeMcpBridge {
+        pub(crate) github_tool_result: Mutex<Result<serde_json::Value, String>>,
+        pub(crate) pr_result: Mutex<Result<github_mcp::CreatePrOutcome, String>>,
+        pub(crate) slack_result: Mutex<Result<(String, String), String>>,
+        pub(crate) github_calls: Mutex<Vec<(i64, String, serde_json::Value)>>,
+        pub(crate) slack_calls: Mutex<Vec<(i64, String, String)>>,
+    }
+
+    impl FakeMcpBridge {
+        pub(crate) fn new() -> Self {
+            Self {
+                github_tool_result: Mutex::new(Ok(serde_json::json!({"ok": true}))),
+                pr_result: Mutex::new(Ok(github_mcp::CreatePrOutcome {
+                    url: "https://github.com/acme/web/pull/100".to_string(),
+                    created: true,
+                    diff: None,
+                })),
+                slack_result: Mutex::new(Ok(("Acme".to_string(), "ok".to_string()))),
+                github_calls: Mutex::new(Vec::new()),
+                slack_calls: Mutex::new(Vec::new()),
+            }
+        }
+    }
+
+    impl WorkflowMcpBridge for FakeMcpBridge {
+        fn call_github_tool(
+            &self,
+            project_id: i64,
+            tool_name: &str,
+            arguments: serde_json::Value,
+        ) -> Result<serde_json::Value, String> {
+            self.github_calls
+                .lock()
+                .unwrap()
+                .push((project_id, tool_name.to_string(), arguments));
+            self.github_tool_result.lock().unwrap().clone()
+        }
+
+        fn find_or_create_pull_request(
+            &self,
+            _project_id: i64,
+            _owner: &str,
+            _repo: &str,
+            _head: &str,
+            _base: &str,
+            _title: &str,
+            _body: &str,
+            _draft: bool,
+        ) -> Result<github_mcp::CreatePrOutcome, String> {
+            self.pr_result.lock().unwrap().clone()
+        }
+
+        fn send_slack_message(
+            &self,
+            project_id: i64,
+            channel_id: &str,
+            message: &str,
+        ) -> Result<(String, String), String> {
+            self.slack_calls.lock().unwrap().push((
+                project_id,
+                channel_id.to_string(),
+                message.to_string(),
+            ));
+            self.slack_result.lock().unwrap().clone()
+        }
+    }
+
+    pub(crate) struct FakeClaudeHooksPreparer {
+        pub(crate) port: u16,
+        pub(crate) settings_path: Option<PathBuf>,
+    }
+
+    impl ClaudeHooksPreparer for FakeClaudeHooksPreparer {
+        fn prepare_claude_hooks(&self, _task_id: i64, _step_key: &str) -> (u16, Option<PathBuf>) {
+            (self.port, self.settings_path.clone())
+        }
+
+        fn collect_worktree_transcripts(
+            &self,
+            _task_id: i64,
+            _step_key: &str,
+            _worktree_path: &str,
+            _since: std::time::SystemTime,
+        ) -> Vec<crate::telemetry::CollectedWorktreeTranscript> {
+            Vec::new()
+        }
+    }
+
+    pub(crate) struct TestRunnerHarness {
+        pub(crate) conn: Arc<Mutex<rusqlite::Connection>>,
+        pub(crate) events: Arc<FakeEventSink>,
+        pub(crate) terminal: Arc<FakeTerminalSpawner>,
+        pub(crate) llm: Arc<FakeLlmCompleter>,
+        pub(crate) pr_refresh: Arc<FakePrRefreshTrigger>,
+        pub(crate) mcp: Arc<FakeMcpBridge>,
+        pub(crate) runner: WorkflowRunner,
+    }
+
+    pub(crate) fn build_test_runner_harness() -> TestRunnerHarness {
+        let conn_raw = rusqlite::Connection::open_in_memory().unwrap();
+        db::init_schema(&conn_raw).unwrap();
+        let conn = Arc::new(Mutex::new(conn_raw));
+        let repo: Arc<dyn WorkflowRepo> = Arc::new(SqliteWorkflowRepo::new(Arc::clone(&conn)));
+        let events = Arc::new(FakeEventSink::new());
+        let flusher = Arc::new(StepLogFlusher::new(Arc::clone(&repo)));
+        let terminal = Arc::new(FakeTerminalSpawner::succeeding(true));
+        let llm = Arc::new(FakeLlmCompleter::new(
+            Ok("feat: test summary".to_string()),
+            Ok(r#"{"title":"feat: PR title","summary":"PR summary"}"#.to_string()),
+        ));
+        let pr_refresh = Arc::new(FakePrRefreshTrigger::new());
+        let mcp = Arc::new(FakeMcpBridge::new());
+        let hooks = Arc::new(FakeClaudeHooksPreparer {
+            port: 43123,
+            settings_path: None,
+        });
+
+        let runner = WorkflowRunner {
+            repo,
+            events: Arc::clone(&events) as Arc<dyn WorkflowEventSink>,
+            log_flusher: Some(flusher),
+            terminal: Arc::clone(&terminal) as Arc<dyn TerminalSpawner>,
+            llm: Arc::clone(&llm) as Arc<dyn LlmCompleter>,
+            pr_refresh: Arc::clone(&pr_refresh) as Arc<dyn PrRefreshTrigger>,
+            mcp: Arc::clone(&mcp) as Arc<dyn WorkflowMcpBridge>,
+            hooks,
+        };
+
+        TestRunnerHarness {
+            conn,
+            events,
+            terminal,
+            llm,
+            pr_refresh,
+            mcp,
+            runner,
+        }
+    }
+
+    pub(crate) fn make_test_task() -> db::Task {
+        db::Task {
+            id: 42,
+            project_id: 7,
+            project_name: "klingkrunk".to_string(),
+            project_path: "/tmp/projects/klingkrunk".to_string(),
+            issue_provider: "jira".to_string(),
+            issue_repo: None,
+            issue_key: "SF-42".to_string(),
+            issue_summary: "Fix login timeout".to_string(),
+            issue_status: Some("In Progress".to_string()),
+            issue_priority: Some("High".to_string()),
+            issue_type: Some("Bug".to_string()),
+            issue_assignee: Some("Ada".to_string()),
+            issue_description: "Detailed issue description".to_string(),
+            issue_url: Some("https://acme.atlassian.net/browse/SF-42".to_string()),
+            worktree_name: "feat/SF-42-fix-login".to_string(),
+            worktree_path: "/tmp/worktrees/SF-42".to_string(),
+            pr_url: Some("https://github.com/acme/web/pull/99".to_string()),
+            archived_at: None,
+            updated_at: "2026-01-01T00:00:00Z".to_string(),
+            created_at: "2026-01-01T00:00:00Z".to_string(),
+            has_in_progress_step: false,
+        }
+    }
+
+    pub(crate) fn make_base_gh_cfg(tool: &str) -> workflow_spec::GithubMcpStepConfig {
+        workflow_spec::GithubMcpStepConfig {
+            tool: tool.to_string(),
+            owner: None,
+            repo: None,
+            title: None,
+            body: None,
+            head: None,
+            base: None,
+            draft: None,
+            pull_number: None,
+            issue_number: None,
+            event: None,
+            workflow_id: None,
+            ref_name: None,
+            run_id: None,
+            job_id: None,
+            extra_args_json: None,
+        }
+    }
+
+    pub(crate) fn seed_setup_test_task(conn: &rusqlite::Connection) -> db::Task {
+        let dir = crate::test_support::tempdir().unwrap();
+        seed_setup_test_task_with_path(conn, dir.path().to_str().unwrap())
+    }
+
+    pub(crate) fn seed_setup_test_task_with_path(
+        conn: &rusqlite::Connection,
+        path: &str,
+    ) -> db::Task {
+        let proj = db::add_project(conn, path).unwrap();
+        db::create_task(
+            conn,
+            &db::NewTask {
+                project_id: proj.id,
+                issue_provider: "github",
+                issue_repo: Some("acme/web"),
+                issue_key: "#101",
+                issue_summary: "Setup tx test",
+                issue_status: None,
+                issue_priority: None,
+                issue_type: None,
+                issue_assignee: None,
+                issue_description: "",
+                issue_url: None,
+                worktree_name: "wt-101",
+                worktree_path: path,
+            },
+        )
+        .unwrap()
+    }
+
+    pub(crate) fn make_task_step_fixture(
+        id: i64,
+        step_key: &str,
+        step_type: &str,
+        title: &str,
+        status: &str,
+        subtitle: Option<&str>,
+        config_json: Option<String>,
+    ) -> db::TaskStep {
+        db::TaskStep {
+            id,
+            task_id: 1,
+            step_key: step_key.to_string(),
+            step_type: step_type.to_string(),
+            title: title.to_string(),
+            status: status.to_string(),
+            subtitle: subtitle.map(str::to_string),
+            logs: String::new(),
+            config_json,
+            started_at: None,
+            completed_at: None,
+            created_at: "2026-01-01T00:00:00Z".to_string(),
+        }
+    }
+}

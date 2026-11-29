@@ -1,0 +1,969 @@
+use serde::Serialize;
+use std::path::Path;
+use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct GitInfo {
+    pub is_repo: bool,
+    pub branch: Option<String>,
+    pub is_detached: bool,
+}
+
+impl GitInfo {
+    fn not_a_repo() -> Self {
+        Self {
+            is_repo: false,
+            branch: None,
+            is_detached: false,
+        }
+    }
+}
+
+fn run_git(path: &Path, args: &[&str]) -> Option<String> {
+    let output = git_command(Some(path)).args(args).output().ok()?;
+
+    if !output.status.success() {
+        return None;
+    }
+
+    let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if text.is_empty() { None } else { Some(text) }
+}
+
+/// Detects whether `folder_path` is inside a Git working tree and returns the current branch name.
+pub fn get_git_info(folder_path: &str) -> GitInfo {
+    let path = Path::new(folder_path);
+    if !path.is_dir() {
+        return GitInfo::not_a_repo();
+    }
+
+    let is_inside_work_tree = run_git(path, &["rev-parse", "--is-inside-work-tree"])
+        .map(|s| s == "true")
+        .unwrap_or(false);
+
+    if !is_inside_work_tree {
+        return GitInfo::not_a_repo();
+    }
+
+    if let Some(branch) = run_git(path, &["symbolic-ref", "--short", "HEAD"]) {
+        return GitInfo {
+            is_repo: true,
+            branch: Some(branch),
+            is_detached: false,
+        };
+    }
+
+    let detached_commit = run_git(path, &["rev-parse", "--short", "HEAD"]);
+    GitInfo {
+        is_repo: true,
+        branch: detached_commit,
+        is_detached: true,
+    }
+}
+
+/// Returns the full HEAD commit SHA for a git worktree, if available.
+pub fn get_head_commit(folder_path: &str) -> Option<String> {
+    let path = Path::new(folder_path);
+    if !path.is_dir() {
+        return None;
+    }
+    run_git(path, &["rev-parse", "HEAD"])
+}
+
+fn run_git_raw(path: &Path, args: &[&str]) -> Option<Vec<u8>> {
+    let output = git_command(Some(path)).args(args).output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    Some(output.stdout)
+}
+
+/// Captures the combined git diff (tracked changes since `base_commit` or `HEAD`, plus untracked files).
+pub fn capture_worktree_diff(folder_path: &str, base_commit: Option<&str>) -> String {
+    let path = Path::new(folder_path);
+    if !path.is_dir() {
+        return String::new();
+    }
+
+    let mut out = String::new();
+    let diff_target = base_commit
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("HEAD");
+
+    let tracked = run_git_raw(path, &["diff", "--no-color", diff_target])
+        .or_else(|| run_git_raw(path, &["diff", "--no-color"]));
+    if let Some(bytes) = tracked {
+        let text = String::from_utf8_lossy(&bytes);
+        if !text.trim().is_empty() {
+            out.push_str(&text);
+            if !out.ends_with('\n') {
+                out.push('\n');
+            }
+        }
+    }
+
+    if let Some(untracked_raw) = run_git_raw(
+        path,
+        &[
+            "-c",
+            "core.quotePath=false",
+            "ls-files",
+            "-z",
+            "--others",
+            "--exclude-standard",
+        ],
+    ) {
+        for raw_rel in untracked_raw.split(|&b| b == 0).filter(|s| !s.is_empty()) {
+            #[cfg(unix)]
+            let full = {
+                use std::os::unix::ffi::OsStrExt;
+                path.join(std::ffi::OsStr::from_bytes(raw_rel))
+            };
+            #[cfg(not(unix))]
+            let full = {
+                let Ok(s) = std::str::from_utf8(raw_rel) else {
+                    continue;
+                };
+                path.join(s)
+            };
+            let rel = String::from_utf8_lossy(raw_rel);
+            let Ok(meta) = std::fs::metadata(&full) else {
+                continue;
+            };
+            if !meta.is_file() || meta.len() > 256 * 1024 {
+                continue;
+            }
+            let Ok(bytes) = std::fs::read(&full) else {
+                continue;
+            };
+            if bytes.contains(&0) {
+                continue;
+            }
+            let content = String::from_utf8_lossy(&bytes);
+            let lines: Vec<&str> = content.lines().collect();
+            let line_count = lines.len();
+            out.push_str(&format!(
+                "diff --git a/{rel} b/{rel}\nnew file mode 100644\n--- /dev/null\n+++ b/{rel}\n@@ -0,0 +1,{line_count} @@\n"
+            ));
+            for line in lines {
+                out.push('+');
+                out.push_str(line);
+                out.push('\n');
+            }
+        }
+    }
+
+    out
+}
+
+fn augmented_git_path_env() -> String {
+    let mut dirs: Vec<std::path::PathBuf> = Vec::new();
+    if let Ok(existing) = std::env::var("PATH") {
+        for d in std::env::split_paths(&existing) {
+            if !dirs.contains(&d) {
+                dirs.push(d);
+            }
+        }
+    }
+    for extra in ["/opt/homebrew/bin", "/usr/local/bin"] {
+        let p = std::path::PathBuf::from(extra);
+        if !dirs.contains(&p) {
+            dirs.push(p);
+        }
+    }
+    std::env::join_paths(dirs)
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+pub const HERMETIC_GIT_ENV: &str = "KLINGKRUNK_HERMETIC_GIT";
+
+static HERMETIC_GIT_PROCESS_OVERRIDE: AtomicBool = AtomicBool::new(false);
+
+/// Enables hermetic git isolation (`GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_SYSTEM=/dev/null`)
+/// for the current process without mutating environment variables.
+pub fn enable_hermetic_git_for_process() {
+    HERMETIC_GIT_PROCESS_OVERRIDE.store(true, Ordering::SeqCst);
+}
+
+pub(crate) fn parse_hermetic_git_env(raw: Option<&str>) -> bool {
+    raw.map(|v| {
+        let trimmed = v.trim();
+        !trimmed.is_empty()
+            && trimmed != "0"
+            && !trimmed.eq_ignore_ascii_case("false")
+            && !trimmed.eq_ignore_ascii_case("no")
+    })
+    .unwrap_or(false)
+}
+
+fn is_hermetic_git_enabled() -> bool {
+    cfg!(test)
+        || HERMETIC_GIT_PROCESS_OVERRIDE.load(Ordering::SeqCst)
+        || parse_hermetic_git_env(std::env::var(HERMETIC_GIT_ENV).ok().as_deref())
+}
+
+fn apply_hermetic_git_env(cmd: &mut Command) {
+    cmd.env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_SYSTEM", "/dev/null")
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_CONFIG")
+        .env_remove("GIT_CONFIG_COUNT")
+        .env_remove("GIT_CONFIG_PARAMETERS");
+}
+
+fn build_git_command(cwd: Option<&Path>, hermetic: bool) -> Command {
+    let mut cmd = Command::new("git");
+    cmd.env("PATH", augmented_git_path_env());
+    if let Some(dir) = cwd {
+        cmd.current_dir(dir);
+    }
+    if hermetic {
+        apply_hermetic_git_env(&mut cmd);
+    }
+    cmd
+}
+
+/// Builds a hermetic `git` Command isolated from host user/system git configuration.
+pub fn git_command_hermetic(cwd: Option<&Path>) -> Command {
+    build_git_command(cwd, true)
+}
+
+/// Builds a `git` Command with augmented `PATH` and hermetic test config isolation.
+pub(crate) fn git_command(cwd: Option<&Path>) -> Command {
+    build_git_command(cwd, is_hermetic_git_enabled())
+}
+
+/// Resolves an active SSH_AUTH_SOCK, falling back to standard 1Password SSH agent sockets on macOS/Linux.
+pub fn resolve_ssh_auth_sock() -> Option<String> {
+    if let Ok(sock) = std::env::var("SSH_AUTH_SOCK") {
+        let trimmed = sock.trim();
+        if !trimmed.is_empty() && Path::new(trimmed).exists() {
+            return Some(trimmed.to_string());
+        }
+    }
+    if let Some(home) = std::env::var_os("HOME").map(std::path::PathBuf::from) {
+        let candidates = [
+            home.join("Library/Group Containers/2BUA8C4S2C.com.1password/t/agent.sock"),
+            home.join(".1password/agent.sock"),
+        ];
+        for c in candidates {
+            if c.exists() {
+                return Some(c.to_string_lossy().into_owned());
+            }
+        }
+    }
+    None
+}
+
+fn run_git_checked(path: &Path, args: &[&str]) -> Result<String, String> {
+    let mut cmd = git_command(Some(path));
+    cmd.args(args);
+    if !is_hermetic_git_enabled()
+        && let Some(sock) = resolve_ssh_auth_sock()
+    {
+        cmd.env("SSH_AUTH_SOCK", sock);
+    }
+
+    let output = cmd.output().map_err(|e| {
+        format!(
+            "Failed to execute `git {}` in `{}`: {e}",
+            args.join(" "),
+            path.display()
+        )
+    })?;
+    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+    if output.status.success() {
+        match (stdout.is_empty(), stderr.is_empty()) {
+            (false, false) => Ok(format!("{stdout}\n{stderr}")),
+            (false, true) => Ok(stdout),
+            (true, false) => Ok(stderr),
+            (true, true) => Ok(String::new()),
+        }
+    } else {
+        let code = output
+            .status
+            .code()
+            .map(|c| c.to_string())
+            .unwrap_or_else(|| "signal".to_string());
+        let mut parts = vec![format!(
+            "`git {}` failed (exit code {code}, cwd: {})",
+            args.join(" "),
+            path.display()
+        )];
+        if !stderr.is_empty() {
+            parts.push(format!("stderr:\n{stderr}"));
+        }
+        if !stdout.is_empty() {
+            parts.push(format!("stdout:\n{stdout}"));
+        }
+        Err(parts.join("\n"))
+    }
+}
+
+/// Stages all changes (tracked and untracked) in the worktree.
+pub fn stage_all(folder_path: &str) -> Result<(), String> {
+    run_git_checked(Path::new(folder_path), &["add", "-A"]).map(|_| ())
+}
+
+/// Returns true if there are staged changes ready to commit.
+pub fn has_staged_changes(folder_path: &str) -> Result<bool, String> {
+    let output = git_command(Some(Path::new(folder_path)))
+        .args(["diff", "--cached", "--quiet"])
+        .output()
+        .map_err(|e| format!("Failed to execute git diff --cached --quiet: {e}"))?;
+    match output.status.code() {
+        Some(0) => Ok(false),
+        Some(1) => Ok(true),
+        other => {
+            let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+            Err(format!(
+                "git diff --cached --quiet failed (exit {:?}): {stderr}",
+                other
+            ))
+        }
+    }
+}
+
+/// Returns `(git status --short, truncated git diff --cached)` for commit summarization.
+pub fn get_staged_status_and_diff(
+    folder_path: &str,
+    max_diff_chars: usize,
+) -> Result<(String, String), String> {
+    let path = Path::new(folder_path);
+    let status = run_git_checked(path, &["status", "--short"])?;
+    let raw_diff = run_git_raw(path, &["diff", "--cached"])
+        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+        .unwrap_or_default();
+    let diff = if raw_diff.chars().count() > max_diff_chars {
+        let mut truncated: String = raw_diff.chars().take(max_diff_chars).collect();
+        truncated.push_str("\n... [diff truncated]");
+        truncated
+    } else {
+        raw_diff
+    };
+    Ok((status, diff))
+}
+
+/// Creates a commit with the provided message.
+pub fn commit_with_message(folder_path: &str, message: &str) -> Result<String, String> {
+    run_git_checked(Path::new(folder_path), &["commit", "-m", message])
+}
+
+/// Pushes current HEAD to `origin` and sets upstream tracking if needed.
+pub fn push_head_with_upstream(folder_path: &str) -> Result<String, String> {
+    run_git_checked(Path::new(folder_path), &["push", "-u", "origin", "HEAD"])
+}
+
+/// Returns true if the `origin` remote URL uses SSH rather than HTTP(S).
+pub fn origin_uses_ssh(folder_path: &str) -> bool {
+    let Some(url) = run_git(Path::new(folder_path), &["remote", "get-url", "origin"]) else {
+        return false;
+    };
+    let lower = url.trim().to_lowercase();
+    !lower.starts_with("http://") && !lower.starts_with("https://") && !lower.starts_with("file://")
+}
+
+/// Checks whether the SSH agent (`ssh-add -l`) currently has unlocked identities available.
+/// Returns `Ok(true)` if keys are listed, `Ok(false)` if locked/no identities, or `Err` on spawn failure.
+pub fn check_ssh_agent_ready() -> Result<(bool, String), String> {
+    let mut cmd = Command::new("ssh-add");
+    cmd.arg("-l").env("PATH", augmented_git_path_env());
+    if let Some(sock) = resolve_ssh_auth_sock() {
+        cmd.env("SSH_AUTH_SOCK", sock);
+    }
+    let output = cmd
+        .output()
+        .map_err(|e| format!("Failed to run `ssh-add -l`: {e}"))?;
+    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+    let detail = match (stdout.is_empty(), stderr.is_empty()) {
+        (false, false) => format!("{stdout}\n{stderr}"),
+        (false, true) => stdout,
+        (true, false) => stderr,
+        (true, true) => String::new(),
+    };
+    Ok((output.status.success(), detail))
+}
+
+/// If the worktree has `.husky/` hooks that reference `.husky/_/husky.sh` (which is gitignored)
+/// and `.husky/_/` is missing in the worktree, copies `.husky/_/` from the main repository if present.
+/// Returns `Some(message)` if copied so the caller can log it.
+pub fn ensure_husky_worktree_support(folder_path: &str) -> Option<String> {
+    let wt = Path::new(folder_path);
+    let wt_husky = wt.join(".husky");
+    let wt_helper = wt_husky.join("_/husky.sh");
+    if !wt_husky.is_dir() || wt_helper.is_file() {
+        return None;
+    }
+
+    let common_dir = run_git(wt, &["rev-parse", "--git-common-dir"])?;
+    let common_path = {
+        let p = Path::new(&common_dir);
+        if p.is_absolute() {
+            p.to_path_buf()
+        } else {
+            wt.join(p)
+        }
+    };
+    let main_repo_root = common_path.parent()?;
+    let main_underscore = main_repo_root.join(".husky/_");
+    if !main_underscore.is_dir() {
+        return None;
+    }
+
+    let wt_underscore = wt_husky.join("_");
+    if std::fs::create_dir_all(&wt_underscore).is_err() {
+        return None;
+    }
+    let entries = std::fs::read_dir(&main_underscore).ok()?;
+    let mut copied = 0usize;
+    for entry in entries.flatten() {
+        let src = entry.path();
+        if src.is_file() {
+            let dst = wt_underscore.join(entry.file_name());
+            if std::fs::copy(&src, &dst).is_ok() {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    if let Ok(meta) = std::fs::metadata(&src) {
+                        let _ = std::fs::set_permissions(&dst, meta.permissions());
+                    } else {
+                        let _ =
+                            std::fs::set_permissions(&dst, std::fs::Permissions::from_mode(0o755));
+                    }
+                }
+                copied += 1;
+            }
+        }
+    }
+    if copied > 0 {
+        Some(format!(
+            "Copied {copied} Husky helper file(s) from `{}` into worktree `.husky/_/`.\n",
+            main_underscore.display()
+        ))
+    } else {
+        None
+    }
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct PrTemplateInfo {
+    pub name: String,
+    pub relative_path: String,
+}
+
+/// Scans standard GitHub PR template locations in `repo_path` and returns found templates.
+pub fn list_pr_templates(repo_path: &str) -> Vec<PrTemplateInfo> {
+    let root = Path::new(repo_path);
+    if !root.is_dir() {
+        return Vec::new();
+    }
+
+    let mut results = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+
+    let single_candidates = [
+        ".github/pull_request_template.md",
+        ".github/PULL_REQUEST_TEMPLATE.md",
+        "docs/pull_request_template.md",
+        "docs/PULL_REQUEST_TEMPLATE.md",
+        "pull_request_template.md",
+        "PULL_REQUEST_TEMPLATE.md",
+    ];
+    for rel in single_candidates {
+        let full = root.join(rel);
+        if full.is_file() {
+            let key = rel.to_lowercase();
+            if seen.insert(key) {
+                results.push(PrTemplateInfo {
+                    name: rel.to_string(),
+                    relative_path: rel.to_string(),
+                });
+            }
+        }
+    }
+
+    let dir_candidates = [
+        ".github/PULL_REQUEST_TEMPLATE",
+        "docs/PULL_REQUEST_TEMPLATE",
+    ];
+    for dir_rel in dir_candidates {
+        let dir_path = root.join(dir_rel);
+        if let Ok(entries) = std::fs::read_dir(&dir_path) {
+            let mut files: Vec<String> = entries
+                .filter_map(|e| e.ok())
+                .filter(|e| e.path().is_file())
+                .filter_map(|e| {
+                    let fname = e.file_name().to_string_lossy().into_owned();
+                    if fname.to_lowercase().ends_with(".md") {
+                        Some(format!("{dir_rel}/{fname}"))
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            files.sort();
+            for rel in files {
+                let key = rel.to_lowercase();
+                if seen.insert(key) {
+                    let display = rel.rsplit('/').next().unwrap_or(&rel).to_string();
+                    results.push(PrTemplateInfo {
+                        name: format!("{display} ({dir_rel})"),
+                        relative_path: rel,
+                    });
+                }
+            }
+        }
+    }
+
+    results
+}
+
+/// Reads a PR template file relative to `repo_path`, guarding against path traversal.
+pub fn read_pr_template(repo_path: &str, relative_path: &str) -> Result<String, String> {
+    let root = Path::new(repo_path)
+        .canonicalize()
+        .map_err(|e| format!("Invalid repository path: {e}"))?;
+    let target = root
+        .join(relative_path)
+        .canonicalize()
+        .map_err(|e| format!("PR template '{relative_path}' not found: {e}"))?;
+    if !target.starts_with(&root) {
+        return Err("PR template path must be inside the repository".to_string());
+    }
+    std::fs::read_to_string(&target)
+        .map_err(|e| format!("Failed to read PR template '{relative_path}': {e}"))
+}
+
+/// Returns true if `branch` exists on `origin` remote.
+pub fn is_branch_pushed_to_origin(folder_path: &str, branch: &str) -> Result<bool, String> {
+    let ref_name = format!("refs/heads/{branch}");
+    let out = run_git_checked(
+        Path::new(folder_path),
+        &["ls-remote", "--heads", "origin", &ref_name],
+    )?;
+    Ok(!out.trim().is_empty())
+}
+
+/// Resolves the effective base branch (falling back from `main` <-> `master` or `origin/HEAD` when using default)
+/// and returns `(resolved_base_branch, commit_log_since_base)`.
+pub fn get_commit_log_since_base(
+    folder_path: &str,
+    base_branch: &str,
+    max_chars: usize,
+) -> Result<(String, String), String> {
+    let path = Path::new(folder_path);
+    let mut candidates = vec![base_branch.to_string()];
+
+    if base_branch == "main" || base_branch == "master" {
+        if let Some(origin_head) = run_git(
+            path,
+            &["symbolic-ref", "--short", "refs/remotes/origin/HEAD"],
+        ) {
+            let trimmed = origin_head
+                .strip_prefix("origin/")
+                .unwrap_or(&origin_head)
+                .trim();
+            if !trimmed.is_empty() && !candidates.iter().any(|c| c == trimmed) {
+                candidates.push(trimmed.to_string());
+            }
+        }
+        let alt = if base_branch == "main" {
+            "master"
+        } else {
+            "main"
+        };
+        if !candidates.iter().any(|c| c == alt) {
+            candidates.push(alt.to_string());
+        }
+    }
+
+    let mut last_err = String::new();
+    for cand in &candidates {
+        for rev in [cand.clone(), format!("origin/{cand}")] {
+            let range = format!("{rev}..HEAD");
+            match run_git_checked(path, &["log", &range, "--pretty=format:%h %s%n%b"]) {
+                Ok(raw) => {
+                    let trimmed = raw.trim();
+                    let log = if trimmed.is_empty() {
+                        String::new()
+                    } else if trimmed.chars().count() > max_chars {
+                        let mut truncated: String = trimmed.chars().take(max_chars).collect();
+                        truncated.push_str("\n... [commit log truncated]");
+                        truncated
+                    } else {
+                        trimmed.to_string()
+                    };
+                    return Ok((cand.clone(), log));
+                }
+                Err(err) => {
+                    last_err = err;
+                }
+            }
+        }
+    }
+
+    Err(format!(
+        "Failed to read git log against candidate base branches ({}): {last_err}",
+        candidates.join(", ")
+    ))
+}
+
+/// Lists cached remote `origin/*` branch names (stripped of `origin/`), sorted with
+/// `main` first, then `master`, then alphabetically. Does not hit the network.
+pub fn list_remote_branches(repo_path: &str) -> Vec<String> {
+    let path = Path::new(repo_path);
+    if !path.is_dir() {
+        return Vec::new();
+    }
+    let Some(raw) = run_git(
+        path,
+        &[
+            "for-each-ref",
+            "--format=%(refname:short)",
+            "refs/remotes/origin",
+        ],
+    ) else {
+        return Vec::new();
+    };
+
+    let mut seen = std::collections::HashSet::new();
+    let mut branches: Vec<String> = raw
+        .lines()
+        .filter_map(|line| {
+            let trimmed = line.trim();
+            let name = trimmed.strip_prefix("origin/")?;
+            if name.is_empty() || name == "HEAD" {
+                return None;
+            }
+            if seen.insert(name.to_string()) {
+                Some(name.to_string())
+            } else {
+                None
+            }
+        })
+        .collect();
+
+    branches.sort_by(|a, b| {
+        let rank = |s: &str| match s {
+            "main" => 0,
+            "master" => 1,
+            _ => 2,
+        };
+        rank(a).cmp(&rank(b)).then_with(|| a.cmp(b))
+    });
+    branches
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    fn git(dir: &Path, args: &[&str]) {
+        let output = git_command(Some(dir))
+            .args(args)
+            .output()
+            .expect("git command should run");
+        assert!(
+            output.status.success(),
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    #[test]
+    fn test_git_command_isolates_config_in_tests() {
+        let dir = crate::test_support::tempdir().unwrap();
+        let cmd = git_command(Some(dir.path()));
+        assert_eq!(cmd.get_current_dir(), Some(dir.path()));
+        let envs: std::collections::HashMap<_, _> = cmd
+            .get_envs()
+            .map(|(k, v)| {
+                (
+                    k.to_string_lossy().into_owned(),
+                    v.map(|s| s.to_string_lossy().into_owned()),
+                )
+            })
+            .collect();
+        assert_eq!(
+            envs.get("GIT_CONFIG_GLOBAL").and_then(|v| v.as_deref()),
+            Some("/dev/null")
+        );
+        assert_eq!(
+            envs.get("GIT_CONFIG_SYSTEM").and_then(|v| v.as_deref()),
+            Some("/dev/null")
+        );
+        assert!(
+            envs.get("PATH")
+                .and_then(|v| v.as_deref())
+                .is_some_and(|p| !p.is_empty())
+        );
+        assert_eq!(envs.get("GIT_DIR"), Some(&None));
+        assert_eq!(envs.get("GIT_WORK_TREE"), Some(&None));
+        assert_eq!(envs.get("GIT_CONFIG"), Some(&None));
+        assert_eq!(envs.get("GIT_CONFIG_COUNT"), Some(&None));
+        assert_eq!(envs.get("GIT_CONFIG_PARAMETERS"), Some(&None));
+    }
+
+    #[test]
+    fn test_non_existent_and_non_git_dir() {
+        let tmp = crate::test_support::tempdir().unwrap();
+        let base = tmp.path();
+        let missing = base.join("missing");
+        assert_eq!(
+            get_git_info(missing.to_str().unwrap()),
+            GitInfo::not_a_repo()
+        );
+        assert_eq!(get_git_info(base.to_str().unwrap()), GitInfo::not_a_repo());
+    }
+
+    #[test]
+    fn test_git_repo_unborn_branch_and_commits_and_detached() {
+        let tmp = crate::test_support::tempdir().unwrap();
+        let repo = tmp.path();
+        git(repo, &["init", "-b", "main"]);
+
+        let info = get_git_info(repo.to_str().unwrap());
+        assert_eq!(
+            info,
+            GitInfo {
+                is_repo: true,
+                branch: Some("main".to_string()),
+                is_detached: false,
+            }
+        );
+
+        git(repo, &["config", "user.email", "test@example.com"]);
+        git(repo, &["config", "user.name", "Test User"]);
+        fs::write(repo.join("README.md"), "# Test\n").unwrap();
+        git(repo, &["add", "README.md"]);
+        git(repo, &["commit", "-m", "initial"]);
+
+        git(repo, &["checkout", "-b", "feature/git-badge"]);
+        let branch_info = get_git_info(repo.to_str().unwrap());
+        assert_eq!(
+            branch_info,
+            GitInfo {
+                is_repo: true,
+                branch: Some("feature/git-badge".to_string()),
+                is_detached: false,
+            }
+        );
+
+        git(repo, &["checkout", "--detach", "HEAD"]);
+        let detached_info = get_git_info(repo.to_str().unwrap());
+        assert!(detached_info.is_repo);
+        assert!(detached_info.is_detached);
+        assert!(detached_info.branch.is_some());
+    }
+
+    #[test]
+    fn test_capture_worktree_diff_tracked_and_untracked() {
+        let tmp = crate::test_support::tempdir().unwrap();
+        let repo = tmp.path();
+        git(repo, &["init", "-b", "main"]);
+        git(repo, &["config", "user.email", "test@example.com"]);
+        git(repo, &["config", "user.name", "Test User"]);
+
+        fs::write(repo.join("README.md"), "# Initial\n").unwrap();
+        git(repo, &["add", "README.md"]);
+        git(repo, &["commit", "-m", "initial"]);
+
+        let base_sha = get_head_commit(repo.to_str().unwrap()).unwrap();
+
+        // Modify tracked file and commit, plus add an untracked file
+        fs::write(repo.join("README.md"), "# Updated\n").unwrap();
+        git(repo, &["add", "README.md"]);
+        git(repo, &["commit", "-m", "update readme"]);
+        fs::write(repo.join("new_file.txt"), "hello\nworld\n").unwrap();
+
+        let diff = capture_worktree_diff(repo.to_str().unwrap(), Some(&base_sha));
+        assert!(diff.contains("diff --git a/README.md b/README.md"));
+        assert!(diff.contains("-# Initial"));
+        assert!(diff.contains("+# Updated"));
+        assert!(diff.contains("diff --git a/new_file.txt b/new_file.txt"));
+        assert!(diff.contains("new file mode 100644"));
+        assert!(diff.contains("+hello"));
+    }
+
+    #[test]
+    fn test_capture_worktree_diff_includes_untracked_non_ascii_with_quotepath_true() {
+        let tmp = crate::test_support::tempdir().unwrap();
+        let repo = tmp.path();
+        git(repo, &["init", "-b", "main"]);
+        git(repo, &["config", "user.email", "test@example.com"]);
+        git(repo, &["config", "user.name", "Test User"]);
+        git(repo, &["config", "core.quotePath", "true"]);
+
+        fs::write(repo.join("README.md"), "# Initial\n").unwrap();
+        git(repo, &["add", "README.md"]);
+        git(repo, &["commit", "-m", "initial"]);
+
+        fs::write(repo.join("café.txt"), "secret-non-ascii-content\n").unwrap();
+
+        let diff = capture_worktree_diff(repo.to_str().unwrap(), None);
+        assert!(
+            diff.contains("café.txt"),
+            "diff should contain unquoted non-ASCII filename, got:\n{diff}"
+        );
+        assert!(
+            diff.contains("+secret-non-ascii-content"),
+            "diff should contain content of untracked non-ASCII file, got:\n{diff}"
+        );
+    }
+
+    #[test]
+    fn test_stage_and_commit_helpers() {
+        let tmp = crate::test_support::tempdir().unwrap();
+        let dir = tmp.path();
+        git(dir, &["init", "-b", "main"]);
+        git(dir, &["config", "user.email", "test@example.com"]);
+        git(dir, &["config", "user.name", "Test User"]);
+
+        let path_str = dir.to_str().unwrap();
+        stage_all(path_str).unwrap();
+        assert!(!has_staged_changes(path_str).unwrap());
+
+        fs::write(dir.join("hello.txt"), "hello world\n").unwrap();
+        stage_all(path_str).unwrap();
+        assert!(has_staged_changes(path_str).unwrap());
+
+        let (status, diff) = get_staged_status_and_diff(path_str, 500).unwrap();
+        assert!(status.contains("hello.txt"));
+        assert!(diff.contains("hello world"));
+
+        commit_with_message(path_str, "PROJ-1: add hello.txt").unwrap();
+        assert!(!has_staged_changes(path_str).unwrap());
+    }
+
+    #[test]
+    fn test_list_and_read_pr_templates() {
+        let tmp = crate::test_support::tempdir().unwrap();
+        let dir = tmp.path();
+        let path_str = dir.to_str().unwrap();
+
+        assert!(list_pr_templates(path_str).is_empty());
+
+        fs::create_dir_all(dir.join(".github/PULL_REQUEST_TEMPLATE")).unwrap();
+        fs::write(
+            dir.join(".github/pull_request_template.md"),
+            "## Default PR\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.join(".github/PULL_REQUEST_TEMPLATE/bugfix.md"),
+            "## Bugfix\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.join(".github/PULL_REQUEST_TEMPLATE/feature.md"),
+            "## Feature\n",
+        )
+        .unwrap();
+
+        let templates = list_pr_templates(path_str);
+        let paths: Vec<&str> = templates.iter().map(|t| t.relative_path.as_str()).collect();
+        assert_eq!(
+            paths,
+            vec![
+                ".github/pull_request_template.md",
+                ".github/PULL_REQUEST_TEMPLATE/bugfix.md",
+                ".github/PULL_REQUEST_TEMPLATE/feature.md",
+            ]
+        );
+
+        let content =
+            read_pr_template(path_str, ".github/PULL_REQUEST_TEMPLATE/bugfix.md").unwrap();
+        assert_eq!(content, "## Bugfix\n");
+
+        assert!(read_pr_template(path_str, "../etc/passwd").is_err());
+    }
+
+    #[test]
+    fn test_list_remote_branches_sorts_main_then_master() {
+        let tmp = crate::test_support::tempdir().unwrap();
+        let dir = tmp.path();
+        git(dir, &["init", "-b", "main"]);
+        git(dir, &["config", "user.email", "test@example.com"]);
+        git(dir, &["config", "user.name", "Test User"]);
+        fs::write(dir.join("README.md"), "# Hi\n").unwrap();
+        git(dir, &["add", "README.md"]);
+        git(dir, &["commit", "-m", "init"]);
+
+        let head = get_head_commit(dir.to_str().unwrap()).unwrap();
+        git(dir, &["update-ref", "refs/remotes/origin/develop", &head]);
+        git(dir, &["update-ref", "refs/remotes/origin/master", &head]);
+        git(dir, &["update-ref", "refs/remotes/origin/main", &head]);
+        git(dir, &["update-ref", "refs/remotes/origin/alpha", &head]);
+        git(
+            dir,
+            &[
+                "symbolic-ref",
+                "refs/remotes/origin/HEAD",
+                "refs/remotes/origin/master",
+            ],
+        );
+
+        let branches = list_remote_branches(dir.to_str().unwrap());
+        assert_eq!(branches, vec!["main", "master", "alpha", "develop"]);
+    }
+
+    #[test]
+    fn test_git_command_hermetic_and_env_toggle() {
+        assert!(!parse_hermetic_git_env(None));
+        assert!(!parse_hermetic_git_env(Some("")));
+        assert!(!parse_hermetic_git_env(Some("  ")));
+        assert!(!parse_hermetic_git_env(Some("0")));
+        assert!(!parse_hermetic_git_env(Some("false")));
+        assert!(!parse_hermetic_git_env(Some("NO")));
+        assert!(parse_hermetic_git_env(Some("1")));
+        assert!(parse_hermetic_git_env(Some(" true ")));
+        assert!(parse_hermetic_git_env(Some("yes")));
+
+        let dir = crate::test_support::tempdir().unwrap();
+        let cmd = git_command_hermetic(Some(dir.path()));
+        assert_eq!(cmd.get_current_dir(), Some(dir.path()));
+        let envs: std::collections::HashMap<_, _> = cmd
+            .get_envs()
+            .map(|(k, v)| {
+                (
+                    k.to_string_lossy().into_owned(),
+                    v.map(|s| s.to_string_lossy().into_owned()),
+                )
+            })
+            .collect();
+        assert_eq!(
+            envs.get("GIT_CONFIG_GLOBAL").and_then(|v| v.as_deref()),
+            Some("/dev/null")
+        );
+        assert_eq!(
+            envs.get("GIT_CONFIG_SYSTEM").and_then(|v| v.as_deref()),
+            Some("/dev/null")
+        );
+        assert_eq!(envs.get("GIT_DIR"), Some(&None));
+        assert_eq!(envs.get("GIT_WORK_TREE"), Some(&None));
+        assert_eq!(envs.get("GIT_CONFIG"), Some(&None));
+        assert_eq!(envs.get("GIT_CONFIG_COUNT"), Some(&None));
+        assert_eq!(envs.get("GIT_CONFIG_PARAMETERS"), Some(&None));
+
+        let non_hermetic = build_git_command(None, false);
+        let non_hermetic_envs: std::collections::HashMap<_, _> = non_hermetic
+            .get_envs()
+            .map(|(k, v)| {
+                (
+                    k.to_string_lossy().into_owned(),
+                    v.map(|s| s.to_string_lossy().into_owned()),
+                )
+            })
+            .collect();
+        assert!(!non_hermetic_envs.contains_key("GIT_CONFIG_GLOBAL"));
+        assert!(!non_hermetic_envs.contains_key("GIT_CONFIG_SYSTEM"));
+    }
+}

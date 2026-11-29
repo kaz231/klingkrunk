@@ -1,0 +1,1674 @@
+use serde::{Deserialize, Serialize};
+use std::path::Path;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AiAgentConfig {
+    pub agent: String,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub permission_mode: String,
+    pub interactive: bool,
+    pub prompt: String,
+}
+
+fn default_step_type() -> String {
+    "script".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct GithubMcpStepConfig {
+    pub tool: String,
+    #[serde(default)]
+    pub owner: Option<String>,
+    #[serde(default)]
+    pub repo: Option<String>,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub body: Option<String>,
+    #[serde(default)]
+    pub head: Option<String>,
+    #[serde(default)]
+    pub base: Option<String>,
+    #[serde(default)]
+    pub draft: Option<bool>,
+    #[serde(default)]
+    pub pull_number: Option<i64>,
+    #[serde(default)]
+    pub issue_number: Option<i64>,
+    #[serde(default)]
+    pub event: Option<String>,
+    #[serde(default)]
+    pub workflow_id: Option<String>,
+    #[serde(default)]
+    pub ref_name: Option<String>,
+    #[serde(default)]
+    pub run_id: Option<i64>,
+    #[serde(default)]
+    pub job_id: Option<i64>,
+    #[serde(default)]
+    pub extra_args_json: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CommitPushStepConfig {
+    pub message_template: String,
+    #[serde(default)]
+    pub summary_prompt: Option<String>,
+    pub agent: String,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub effort: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CreatePullRequestStepConfig {
+    #[serde(default)]
+    pub template_path: Option<String>,
+    #[serde(default)]
+    pub custom_template: String,
+    #[serde(default)]
+    pub prompt: String,
+    pub agent: String,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub effort: Option<String>,
+    #[serde(default)]
+    pub base_branch: Option<String>,
+    #[serde(default)]
+    pub draft: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SlackNotificationConfig {
+    pub channel_id: String,
+    pub message_template: String,
+}
+
+fn default_js_cwd() -> String {
+    ".".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct JsScriptStepConfig {
+    pub package_manager: String,
+    pub script: String,
+    #[serde(default = "default_js_cwd")]
+    pub cwd: String,
+    #[serde(default)]
+    pub args: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct JsInstallStepConfig {
+    pub package_manager: String,
+    #[serde(default = "default_js_cwd")]
+    pub cwd: String,
+    #[serde(default)]
+    pub args: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SlackNotificationTaskConfig {
+    pub channel_id: String,
+    pub message_template: String,
+    pub parent_step_key: String,
+    #[serde(default)]
+    pub sent_message: Option<String>,
+    #[serde(default)]
+    pub workspace_name: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WorkflowStepInput {
+    #[serde(default = "default_step_type")]
+    pub step_type: String,
+    pub label: Option<String>,
+    #[serde(default)]
+    pub command: String,
+    #[serde(default)]
+    pub config: Option<AiAgentConfig>,
+    #[serde(default)]
+    pub github_config: Option<GithubMcpStepConfig>,
+    #[serde(default)]
+    pub commit_push_config: Option<CommitPushStepConfig>,
+    #[serde(default)]
+    pub create_pr_config: Option<CreatePullRequestStepConfig>,
+    #[serde(default)]
+    pub js_script_config: Option<JsScriptStepConfig>,
+    #[serde(default)]
+    pub js_install_config: Option<JsInstallStepConfig>,
+    #[serde(default)]
+    pub slack_notification: Option<SlackNotificationConfig>,
+}
+
+pub fn infer_step_type_from_config(config_json: Option<&str>) -> String {
+    let Some(raw) = config_json.map(str::trim).filter(|s| !s.is_empty()) else {
+        return "script".to_string();
+    };
+    if serde_json::from_str::<GithubMcpStepConfig>(raw).is_ok() {
+        return "github_mcp".to_string();
+    }
+    if serde_json::from_str::<CommitPushStepConfig>(raw).is_ok() {
+        return "commit_push".to_string();
+    }
+    if serde_json::from_str::<AiAgentConfig>(raw).is_ok() {
+        return "ai_agent".to_string();
+    }
+    if serde_json::from_str::<CreatePullRequestStepConfig>(raw).is_ok() {
+        return "create_pull_request".to_string();
+    }
+    if serde_json::from_str::<JsScriptStepConfig>(raw).is_ok() {
+        return "js_script".to_string();
+    }
+    if serde_json::from_str::<JsInstallStepConfig>(raw).is_ok() {
+        return "js_install".to_string();
+    }
+    "script".to_string()
+}
+
+pub fn format_github_mcp_summary(config: &GithubMcpStepConfig) -> String {
+    let tool_label = match config.tool.as_str() {
+        "create_pull_request" => "Create Pull Request",
+        "pull_request_read" => "Read Pull Request",
+        "add_issue_comment" => "Add Issue Comment",
+        "pull_request_review_write" => "Write PR Review",
+        "add_comment_to_pending_review" => "Add Pending Review Comment",
+        "actions_list" => "List GitHub Actions",
+        "actions_get" => "Get GitHub Action",
+        "get_job_logs" => "Get Job Logs",
+        "actions_run_trigger" => "Trigger GitHub Action",
+        other => other,
+    };
+    match (
+        config
+            .owner
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty()),
+        config
+            .repo
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty()),
+    ) {
+        (Some(o), Some(r)) => format!("GitHub MCP: {tool_label} ({o}/{r})"),
+        _ => format!("GitHub MCP: {tool_label}"),
+    }
+}
+
+pub fn format_ai_agent_summary(config: &AiAgentConfig) -> String {
+    let agent_name = match config.agent.as_str() {
+        "claude" => "Claude Code",
+        other => other,
+    };
+    let mut meta = Vec::new();
+    if let Some(ref model) = config.model
+        && !model.trim().is_empty()
+    {
+        meta.push(model.trim().to_string());
+    }
+    if let Some(ref effort) = config.effort
+        && !effort.trim().is_empty()
+    {
+        meta.push(format!("{} effort", effort.trim()));
+    }
+    if config.interactive {
+        meta.push("interactive".to_string());
+    }
+    if meta.is_empty() {
+        agent_name.to_string()
+    } else {
+        format!("{agent_name} ({})", meta.join(", "))
+    }
+}
+
+pub fn format_commit_push_summary(config: &CommitPushStepConfig) -> String {
+    if !config.message_template.contains("{ai_summary}") {
+        return "Commit & Push (static message)".to_string();
+    }
+    let agent_name = match config.agent.as_str() {
+        "local" => "Local LLM",
+        "claude" => "Claude Code",
+        other => other,
+    };
+    let mut meta = Vec::new();
+    if let Some(ref model) = config.model
+        && !model.trim().is_empty()
+    {
+        meta.push(model.trim().to_string());
+    }
+    if let Some(ref effort) = config.effort
+        && !effort.trim().is_empty()
+    {
+        meta.push(format!("{} effort", effort.trim()));
+    }
+    if meta.is_empty() {
+        format!("Commit & Push ({agent_name})")
+    } else {
+        format!("Commit & Push ({agent_name}, {})", meta.join(", "))
+    }
+}
+
+pub fn format_create_pr_summary(config: &CreatePullRequestStepConfig) -> String {
+    let agent_name = match config.agent.as_str() {
+        "local" => "Local LLM",
+        "claude" => "Claude Code",
+        other => other,
+    };
+    let state_label = if config.draft { "Draft" } else { "Open" };
+    let base = config
+        .base_branch
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("main");
+    format!("Create PR ({state_label} -> {base}, {agent_name})")
+}
+
+pub fn build_js_script_shell_command(config: &JsScriptStepConfig) -> String {
+    let pm = if config.package_manager.trim() == "pnpm" {
+        "pnpm"
+    } else {
+        "npm"
+    };
+    let script = config.script.trim();
+    let escaped_script = if script
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | ':' | '.'))
+    {
+        script.to_string()
+    } else {
+        format!("'{}'", script.replace('\'', "'\\''"))
+    };
+    let args = config.args.trim();
+    if args.is_empty() {
+        format!("{pm} run {escaped_script}")
+    } else if pm == "npm" {
+        format!("{pm} run {escaped_script} -- {args}")
+    } else {
+        format!("{pm} run {escaped_script} {args}")
+    }
+}
+
+pub fn format_js_script_summary(config: &JsScriptStepConfig) -> String {
+    let cmd = build_js_script_shell_command(config);
+    let cwd = config.cwd.trim();
+    if cwd.is_empty() || cwd == "." {
+        cmd
+    } else {
+        format!("{cmd} (in {cwd})")
+    }
+}
+
+pub fn build_js_install_shell_command(config: &JsInstallStepConfig) -> String {
+    let pm = if config.package_manager.trim() == "pnpm" {
+        "pnpm"
+    } else {
+        "npm"
+    };
+    let args = config.args.trim();
+    if args.is_empty() {
+        format!("{pm} install")
+    } else {
+        format!("{pm} install {args}")
+    }
+}
+
+pub fn format_js_install_summary(config: &JsInstallStepConfig) -> String {
+    let cmd = build_js_install_shell_command(config);
+    let cwd = config.cwd.trim();
+    if cwd.is_empty() || cwd == "." {
+        cmd
+    } else {
+        format!("{cmd} (in {cwd})")
+    }
+}
+
+pub fn normalize_relative_cwd(raw_cwd: &str, label: &str, idx: usize) -> Result<String, String> {
+    let normalized = raw_cwd.trim().replace('\\', "/");
+    let trimmed = normalized.trim_end_matches('/');
+    let cwd = if trimmed.is_empty() {
+        if normalized.is_empty() {
+            ".".to_string()
+        } else {
+            normalized
+        }
+    } else {
+        trimmed.to_string()
+    };
+    if cwd.split('/').any(|seg| seg == "..") || Path::new(&cwd).is_absolute() {
+        return Err(format!(
+            "{label} {} cwd must be a relative path inside the project",
+            idx + 1
+        ));
+    }
+    Ok(cwd)
+}
+
+pub fn validate_workflow_inputs(
+    name: &str,
+    branch_template: &str,
+    steps: &[WorkflowStepInput],
+) -> Result<(String, String, Vec<WorkflowStepInput>), String> {
+    let trimmed_name = name.trim();
+    if trimmed_name.is_empty() {
+        return Err("Workflow name cannot be empty".to_string());
+    }
+    let trimmed_template = branch_template.trim();
+    if trimmed_template.is_empty() {
+        return Err("Branch naming template cannot be empty".to_string());
+    }
+    let mut normalized_steps = Vec::with_capacity(steps.len());
+    for (idx, step) in steps.iter().enumerate() {
+        let step_type = step.step_type.trim();
+        let label = step
+            .label
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+
+        let slack_notification = if let Some(ref notif) = step.slack_notification {
+            let channel_id = notif.channel_id.trim();
+            if channel_id.is_empty() {
+                return Err(format!(
+                    "Step {} Slack notification channel ID cannot be empty",
+                    idx + 1
+                ));
+            }
+            let message_template = notif.message_template.trim();
+            if message_template.is_empty() {
+                return Err(format!(
+                    "Step {} Slack notification message cannot be empty",
+                    idx + 1
+                ));
+            }
+            Some(SlackNotificationConfig {
+                channel_id: channel_id.to_string(),
+                message_template: message_template.to_string(),
+            })
+        } else {
+            None
+        };
+
+        match step_type {
+            "script" => {
+                let cmd = step.command.trim();
+                if cmd.is_empty() {
+                    return Err(format!("Script step {} command cannot be empty", idx + 1));
+                }
+                normalized_steps.push(WorkflowStepInput {
+                    step_type: "script".to_string(),
+                    label,
+                    command: cmd.to_string(),
+                    config: None,
+                    github_config: None,
+                    commit_push_config: None,
+                    create_pr_config: None,
+                    js_script_config: None,
+                    js_install_config: None,
+                    slack_notification,
+                });
+            }
+            "ai_agent" => {
+                let cfg = step
+                    .config
+                    .as_ref()
+                    .ok_or_else(|| format!("AI Agent step {} configuration is missing", idx + 1))?;
+                let agent = cfg.agent.trim();
+                if agent.is_empty() {
+                    return Err(format!("AI Agent step {} must select an agent", idx + 1));
+                }
+                if cfg.prompt.trim().is_empty() {
+                    return Err(format!("AI Agent step {} prompt cannot be empty", idx + 1));
+                }
+                let normalized_cfg = AiAgentConfig {
+                    agent: agent.to_string(),
+                    model: cfg
+                        .model
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(ToString::to_string),
+                    effort: cfg
+                        .effort
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(ToString::to_string),
+                    permission_mode: if cfg.permission_mode.trim().is_empty() {
+                        "default".to_string()
+                    } else {
+                        cfg.permission_mode.trim().to_string()
+                    },
+                    interactive: cfg.interactive,
+                    prompt: cfg.prompt.trim().to_string(),
+                };
+                let summary = format_ai_agent_summary(&normalized_cfg);
+                normalized_steps.push(WorkflowStepInput {
+                    step_type: "ai_agent".to_string(),
+                    label,
+                    command: summary,
+                    config: Some(normalized_cfg),
+                    github_config: None,
+                    commit_push_config: None,
+                    create_pr_config: None,
+                    js_script_config: None,
+                    js_install_config: None,
+                    slack_notification,
+                });
+            }
+            "github_mcp" => {
+                let cfg = step.github_config.as_ref().ok_or_else(|| {
+                    format!("GitHub MCP step {} configuration is missing", idx + 1)
+                })?;
+                let tool = cfg.tool.trim();
+                if !crate::github_mcp::is_allowed_tool(tool) {
+                    return Err(format!(
+                        "GitHub MCP step {} tool '{tool}' is not in the allowed tool list",
+                        idx + 1
+                    ));
+                }
+                if let Some(ref extra) = cfg.extra_args_json {
+                    let trimmed = extra.trim();
+                    if !trimmed.is_empty() {
+                        let parsed: serde_json::Value =
+                            serde_json::from_str(trimmed).map_err(|e| {
+                                format!("GitHub MCP step {} extra JSON args invalid: {e}", idx + 1)
+                            })?;
+                        if !parsed.is_object() {
+                            return Err(format!(
+                                "GitHub MCP step {} extra JSON args must be a JSON object",
+                                idx + 1
+                            ));
+                        }
+                    }
+                }
+                let trim_opt = |v: &Option<String>| {
+                    v.as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(ToString::to_string)
+                };
+                let normalized_cfg = GithubMcpStepConfig {
+                    tool: tool.to_string(),
+                    owner: trim_opt(&cfg.owner),
+                    repo: trim_opt(&cfg.repo),
+                    title: trim_opt(&cfg.title),
+                    body: trim_opt(&cfg.body),
+                    head: trim_opt(&cfg.head),
+                    base: trim_opt(&cfg.base),
+                    draft: cfg.draft,
+                    pull_number: cfg.pull_number,
+                    issue_number: cfg.issue_number,
+                    event: trim_opt(&cfg.event),
+                    workflow_id: trim_opt(&cfg.workflow_id),
+                    ref_name: trim_opt(&cfg.ref_name),
+                    run_id: cfg.run_id,
+                    job_id: cfg.job_id,
+                    extra_args_json: trim_opt(&cfg.extra_args_json),
+                };
+                let summary = format_github_mcp_summary(&normalized_cfg);
+                normalized_steps.push(WorkflowStepInput {
+                    step_type: "github_mcp".to_string(),
+                    label,
+                    command: summary,
+                    config: None,
+                    github_config: Some(normalized_cfg),
+                    commit_push_config: None,
+                    create_pr_config: None,
+                    js_script_config: None,
+                    js_install_config: None,
+                    slack_notification,
+                });
+            }
+            "commit_push" => {
+                let cfg = step.commit_push_config.as_ref().ok_or_else(|| {
+                    format!("Commit & Push step {} configuration is missing", idx + 1)
+                })?;
+                let message_template = cfg.message_template.trim();
+                if message_template.is_empty() {
+                    return Err(format!(
+                        "Commit & Push step {} commit message format cannot be empty",
+                        idx + 1
+                    ));
+                }
+                let agent = cfg.agent.trim();
+                if message_template.contains("{ai_summary}") && agent.is_empty() {
+                    return Err(format!(
+                        "Commit & Push step {} must select an AI agent when using {{ai_summary}}",
+                        idx + 1
+                    ));
+                }
+                let trim_opt = |v: &Option<String>| {
+                    v.as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(ToString::to_string)
+                };
+                let normalized_cfg = CommitPushStepConfig {
+                    message_template: message_template.to_string(),
+                    summary_prompt: trim_opt(&cfg.summary_prompt),
+                    agent: if agent.is_empty() {
+                        "local".to_string()
+                    } else {
+                        agent.to_string()
+                    },
+                    model: trim_opt(&cfg.model),
+                    effort: trim_opt(&cfg.effort),
+                };
+                let summary = format_commit_push_summary(&normalized_cfg);
+                normalized_steps.push(WorkflowStepInput {
+                    step_type: "commit_push".to_string(),
+                    label,
+                    command: summary,
+                    config: None,
+                    github_config: None,
+                    commit_push_config: Some(normalized_cfg),
+                    create_pr_config: None,
+                    js_script_config: None,
+                    js_install_config: None,
+                    slack_notification,
+                });
+            }
+            "create_pull_request" => {
+                let cfg = step.create_pr_config.as_ref().ok_or_else(|| {
+                    format!(
+                        "Create Pull Request step {} configuration is missing",
+                        idx + 1
+                    )
+                })?;
+                let agent = cfg.agent.trim();
+                if agent.is_empty() {
+                    return Err(format!(
+                        "Create Pull Request step {} must select an Agent or LLM",
+                        idx + 1
+                    ));
+                }
+                let trim_opt = |v: &Option<String>| {
+                    v.as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(ToString::to_string)
+                };
+                let template_path = trim_opt(&cfg.template_path);
+                let custom_template = cfg.custom_template.trim().to_string();
+                if template_path.is_none() && custom_template.is_empty() {
+                    return Err(format!(
+                        "Create Pull Request step {} custom template cannot be empty",
+                        idx + 1
+                    ));
+                }
+                let normalized_cfg = CreatePullRequestStepConfig {
+                    template_path,
+                    custom_template,
+                    prompt: cfg.prompt.trim().to_string(),
+                    agent: agent.to_string(),
+                    model: trim_opt(&cfg.model),
+                    effort: trim_opt(&cfg.effort),
+                    base_branch: trim_opt(&cfg.base_branch),
+                    draft: cfg.draft,
+                };
+                let summary = format_create_pr_summary(&normalized_cfg);
+                normalized_steps.push(WorkflowStepInput {
+                    step_type: "create_pull_request".to_string(),
+                    label,
+                    command: summary,
+                    config: None,
+                    github_config: None,
+                    commit_push_config: None,
+                    create_pr_config: Some(normalized_cfg),
+                    js_script_config: None,
+                    js_install_config: None,
+                    slack_notification,
+                });
+            }
+            "js_script" => {
+                let cfg = step.js_script_config.as_ref().ok_or_else(|| {
+                    format!("JS script step {} configuration is missing", idx + 1)
+                })?;
+                let pm = cfg.package_manager.trim();
+                if pm != "npm" && pm != "pnpm" {
+                    return Err(format!(
+                        "JS script step {} package manager must be npm or pnpm",
+                        idx + 1
+                    ));
+                }
+                let script = cfg.script.trim();
+                if script.is_empty() {
+                    return Err(format!("JS script step {} must select a script", idx + 1));
+                }
+                let cwd = normalize_relative_cwd(&cfg.cwd, "JS script step", idx)?;
+                let normalized_cfg = JsScriptStepConfig {
+                    package_manager: pm.to_string(),
+                    script: script.to_string(),
+                    cwd,
+                    args: cfg.args.trim().to_string(),
+                };
+                let summary = format_js_script_summary(&normalized_cfg);
+                normalized_steps.push(WorkflowStepInput {
+                    step_type: "js_script".to_string(),
+                    label,
+                    command: summary,
+                    config: None,
+                    github_config: None,
+                    commit_push_config: None,
+                    create_pr_config: None,
+                    js_script_config: Some(normalized_cfg),
+                    js_install_config: None,
+                    slack_notification,
+                });
+            }
+            "js_install" => {
+                let cfg = step.js_install_config.as_ref().ok_or_else(|| {
+                    format!("JS install step {} configuration is missing", idx + 1)
+                })?;
+                let pm = cfg.package_manager.trim();
+                if pm != "npm" && pm != "pnpm" {
+                    return Err(format!(
+                        "JS install step {} package manager must be npm or pnpm",
+                        idx + 1
+                    ));
+                }
+                let cwd = normalize_relative_cwd(&cfg.cwd, "JS install step", idx)?;
+                let normalized_cfg = JsInstallStepConfig {
+                    package_manager: pm.to_string(),
+                    cwd,
+                    args: cfg.args.trim().to_string(),
+                };
+                let summary = format_js_install_summary(&normalized_cfg);
+                normalized_steps.push(WorkflowStepInput {
+                    step_type: "js_install".to_string(),
+                    label,
+                    command: summary,
+                    config: None,
+                    github_config: None,
+                    commit_push_config: None,
+                    create_pr_config: None,
+                    js_script_config: None,
+                    js_install_config: Some(normalized_cfg),
+                    slack_notification,
+                });
+            }
+            other => {
+                return Err(format!("Unsupported workflow step type: {other}"));
+            }
+        }
+    }
+    Ok((
+        trimmed_name.to_string(),
+        trimmed_template.to_string(),
+        normalized_steps,
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn make_step_input(step_type: &str) -> WorkflowStepInput {
+        WorkflowStepInput {
+            step_type: step_type.to_string(),
+            label: None,
+            command: String::new(),
+            config: None,
+            github_config: None,
+            commit_push_config: None,
+            create_pr_config: None,
+            js_script_config: None,
+            js_install_config: None,
+            slack_notification: None,
+        }
+    }
+
+    #[test]
+    fn validate_workflow_inputs_rejects_empty_metadata_and_unknown_step_type() {
+        assert_eq!(
+            validate_workflow_inputs("   ", "feat/{key}", &[]).unwrap_err(),
+            "Workflow name cannot be empty"
+        );
+        assert_eq!(
+            validate_workflow_inputs("CI", " \t ", &[]).unwrap_err(),
+            "Branch naming template cannot be empty"
+        );
+        assert_eq!(
+            validate_workflow_inputs("CI", "feat/{key}", &[make_step_input("docker")]).unwrap_err(),
+            "Unsupported workflow step type: docker"
+        );
+
+        let (name, tpl, steps) =
+            validate_workflow_inputs("  CI Flow  ", "  feat/{key}  ", &[]).unwrap();
+        assert_eq!(name, "CI Flow");
+        assert_eq!(tpl, "feat/{key}");
+        assert!(steps.is_empty());
+    }
+
+    #[test]
+    fn validate_workflow_inputs_script_and_slack_notification_normalization() {
+        let mut bad_cmd = make_step_input(" script ");
+        bad_cmd.command = "   ".to_string();
+        assert_eq!(
+            validate_workflow_inputs("WF", "b/{key}", &[bad_cmd]).unwrap_err(),
+            "Script step 1 command cannot be empty"
+        );
+
+        let mut bad_channel = make_step_input("script");
+        bad_channel.command = "echo ok".to_string();
+        bad_channel.slack_notification = Some(SlackNotificationConfig {
+            channel_id: "  ".to_string(),
+            message_template: "done".to_string(),
+        });
+        assert_eq!(
+            validate_workflow_inputs("WF", "b/{key}", &[bad_channel]).unwrap_err(),
+            "Step 1 Slack notification channel ID cannot be empty"
+        );
+
+        let mut bad_msg = make_step_input("script");
+        bad_msg.command = "echo ok".to_string();
+        bad_msg.slack_notification = Some(SlackNotificationConfig {
+            channel_id: "C123".to_string(),
+            message_template: " \n ".to_string(),
+        });
+        assert_eq!(
+            validate_workflow_inputs("WF", "b/{key}", &[bad_msg]).unwrap_err(),
+            "Step 1 Slack notification message cannot be empty"
+        );
+
+        let mut blank_label = make_step_input(" script ");
+        blank_label.label = Some("   ".to_string());
+        blank_label.command = "  cargo test  ".to_string();
+        blank_label.slack_notification = Some(SlackNotificationConfig {
+            channel_id: " C999 ".to_string(),
+            message_template: "  Finished {issue_key}  ".to_string(),
+        });
+        let (_, _, steps) = validate_workflow_inputs("WF", "b/{key}", &[blank_label]).unwrap();
+        assert_eq!(steps[0].step_type, "script");
+        assert_eq!(steps[0].label, None);
+        assert_eq!(steps[0].command, "cargo test");
+        assert_eq!(
+            steps[0].slack_notification,
+            Some(SlackNotificationConfig {
+                channel_id: "C999".to_string(),
+                message_template: "Finished {issue_key}".to_string(),
+            })
+        );
+    }
+
+    #[test]
+    fn validate_workflow_inputs_ai_agent_validation_and_defaults() {
+        assert_eq!(
+            validate_workflow_inputs("WF", "b/{key}", &[make_step_input("ai_agent")]).unwrap_err(),
+            "AI Agent step 1 configuration is missing"
+        );
+
+        let mut blank_agent = make_step_input("ai_agent");
+        blank_agent.config = Some(AiAgentConfig {
+            agent: "  ".to_string(),
+            model: None,
+            effort: None,
+            permission_mode: String::new(),
+            interactive: false,
+            prompt: "Do work".to_string(),
+        });
+        assert_eq!(
+            validate_workflow_inputs("WF", "b/{key}", &[blank_agent]).unwrap_err(),
+            "AI Agent step 1 must select an agent"
+        );
+
+        let mut blank_prompt = make_step_input("ai_agent");
+        blank_prompt.config = Some(AiAgentConfig {
+            agent: "claude".to_string(),
+            model: None,
+            effort: None,
+            permission_mode: String::new(),
+            interactive: false,
+            prompt: "   ".to_string(),
+        });
+        assert_eq!(
+            validate_workflow_inputs("WF", "b/{key}", &[blank_prompt]).unwrap_err(),
+            "AI Agent step 1 prompt cannot be empty"
+        );
+
+        let mut valid = make_step_input("ai_agent");
+        valid.label = Some("  Implement  ".to_string());
+        valid.config = Some(AiAgentConfig {
+            agent: " claude ".to_string(),
+            model: Some("   ".to_string()),
+            effort: Some(" high ".to_string()),
+            permission_mode: "  ".to_string(),
+            interactive: true,
+            prompt: "  Fix {key}  ".to_string(),
+        });
+        let (_, _, steps) = validate_workflow_inputs("WF", "b/{key}", &[valid]).unwrap();
+        let cfg = steps[0].config.as_ref().unwrap();
+        assert_eq!(cfg.agent, "claude");
+        assert_eq!(cfg.model, None);
+        assert_eq!(cfg.effort.as_deref(), Some("high"));
+        assert_eq!(cfg.permission_mode, "default");
+        assert!(cfg.interactive);
+        assert_eq!(cfg.prompt, "Fix {key}");
+        assert_eq!(steps[0].command, "Claude Code (high effort, interactive)");
+        assert_eq!(steps[0].label.as_deref(), Some("Implement"));
+    }
+
+    #[test]
+    fn validate_workflow_inputs_github_mcp_allowlist_and_extra_args_json() {
+        assert_eq!(
+            validate_workflow_inputs("WF", "b/{key}", &[make_step_input("github_mcp")])
+                .unwrap_err(),
+            "GitHub MCP step 1 configuration is missing"
+        );
+
+        let base_gh = GithubMcpStepConfig {
+            tool: "delete_repo".to_string(),
+            owner: None,
+            repo: None,
+            title: None,
+            body: None,
+            head: None,
+            base: None,
+            draft: None,
+            pull_number: None,
+            issue_number: None,
+            event: None,
+            workflow_id: None,
+            ref_name: None,
+            run_id: None,
+            job_id: None,
+            extra_args_json: None,
+        };
+
+        let mut disallowed = make_step_input("github_mcp");
+        disallowed.github_config = Some(base_gh.clone());
+        let err = validate_workflow_inputs("WF", "b/{key}", &[disallowed]).unwrap_err();
+        assert!(err.contains("not in the allowed tool list"));
+
+        let mut malformed_json = make_step_input("github_mcp");
+        malformed_json.github_config = Some(GithubMcpStepConfig {
+            tool: "pull_request_read".to_string(),
+            extra_args_json: Some("{bad".to_string()),
+            ..base_gh.clone()
+        });
+        let err = validate_workflow_inputs("WF", "b/{key}", &[malformed_json]).unwrap_err();
+        assert!(err.contains("extra JSON args invalid"));
+
+        for non_obj in ["[1, 2]", "\"x\"", "42", "null"] {
+            let mut s = make_step_input("github_mcp");
+            s.github_config = Some(GithubMcpStepConfig {
+                tool: "pull_request_read".to_string(),
+                extra_args_json: Some(non_obj.to_string()),
+                ..base_gh.clone()
+            });
+            let err = validate_workflow_inputs("WF", "b/{key}", &[s]).unwrap_err();
+            assert!(err.contains("must be a JSON object"));
+        }
+
+        let mut whitespace_extra = make_step_input("github_mcp");
+        whitespace_extra.github_config = Some(GithubMcpStepConfig {
+            tool: " pull_request_read ".to_string(),
+            owner: Some("  octocat  ".to_string()),
+            repo: Some("   ".to_string()),
+            extra_args_json: Some("   ".to_string()),
+            ..base_gh.clone()
+        });
+        let (_, _, steps) = validate_workflow_inputs("WF", "b/{key}", &[whitespace_extra]).unwrap();
+        let cfg = steps[0].github_config.as_ref().unwrap();
+        assert_eq!(cfg.tool, "pull_request_read");
+        assert_eq!(cfg.owner.as_deref(), Some("octocat"));
+        assert_eq!(cfg.repo, None);
+        assert_eq!(cfg.extra_args_json, None);
+
+        let mut valid_obj = make_step_input("github_mcp");
+        valid_obj.github_config = Some(GithubMcpStepConfig {
+            tool: "create_pull_request".to_string(),
+            owner: Some(" org ".to_string()),
+            repo: Some(" app ".to_string()),
+            extra_args_json: Some(" {\"draft\":true} ".to_string()),
+            ..base_gh
+        });
+        let (_, _, steps) = validate_workflow_inputs("WF", "b/{key}", &[valid_obj]).unwrap();
+        let cfg = steps[0].github_config.as_ref().unwrap();
+        assert_eq!(cfg.extra_args_json.as_deref(), Some("{\"draft\":true}"));
+        assert_eq!(
+            steps[0].command,
+            "GitHub MCP: Create Pull Request (org/app)"
+        );
+    }
+
+    #[test]
+    fn validate_workflow_inputs_commit_push_and_create_pr_rules() {
+        assert_eq!(
+            validate_workflow_inputs("WF", "b/{key}", &[make_step_input("commit_push")])
+                .unwrap_err(),
+            "Commit & Push step 1 configuration is missing"
+        );
+
+        let mut blank_tpl = make_step_input("commit_push");
+        blank_tpl.commit_push_config = Some(CommitPushStepConfig {
+            message_template: "  ".to_string(),
+            summary_prompt: None,
+            agent: "claude".to_string(),
+            model: None,
+            effort: None,
+        });
+        assert_eq!(
+            validate_workflow_inputs("WF", "b/{key}", &[blank_tpl]).unwrap_err(),
+            "Commit & Push step 1 commit message format cannot be empty"
+        );
+
+        let mut ai_no_agent = make_step_input("commit_push");
+        ai_no_agent.commit_push_config = Some(CommitPushStepConfig {
+            message_template: "{key}: {ai_summary}".to_string(),
+            summary_prompt: None,
+            agent: "  ".to_string(),
+            model: None,
+            effort: None,
+        });
+        assert_eq!(
+            validate_workflow_inputs("WF", "b/{key}", &[ai_no_agent]).unwrap_err(),
+            "Commit & Push step 1 must select an AI agent when using {ai_summary}"
+        );
+
+        let mut static_no_agent = make_step_input("commit_push");
+        static_no_agent.commit_push_config = Some(CommitPushStepConfig {
+            message_template: " {key}: static ".to_string(),
+            summary_prompt: Some("  ".to_string()),
+            agent: " ".to_string(),
+            model: Some("  ".to_string()),
+            effort: None,
+        });
+        let (_, _, steps) = validate_workflow_inputs("WF", "b/{key}", &[static_no_agent]).unwrap();
+        let cp_cfg = steps[0].commit_push_config.as_ref().unwrap();
+        assert_eq!(cp_cfg.agent, "local");
+        assert_eq!(cp_cfg.message_template, "{key}: static");
+        assert_eq!(cp_cfg.summary_prompt, None);
+        assert_eq!(steps[0].command, "Commit & Push (static message)");
+
+        assert_eq!(
+            validate_workflow_inputs("WF", "b/{key}", &[make_step_input("create_pull_request")])
+                .unwrap_err(),
+            "Create Pull Request step 1 configuration is missing"
+        );
+
+        let mut pr_no_agent = make_step_input("create_pull_request");
+        pr_no_agent.create_pr_config = Some(CreatePullRequestStepConfig {
+            template_path: Some("PR.md".to_string()),
+            custom_template: String::new(),
+            prompt: String::new(),
+            agent: " ".to_string(),
+            model: None,
+            effort: None,
+            base_branch: None,
+            draft: false,
+        });
+        assert_eq!(
+            validate_workflow_inputs("WF", "b/{key}", &[pr_no_agent]).unwrap_err(),
+            "Create Pull Request step 1 must select an Agent or LLM"
+        );
+
+        let mut pr_empty_tpl = make_step_input("create_pull_request");
+        pr_empty_tpl.create_pr_config = Some(CreatePullRequestStepConfig {
+            template_path: Some("   ".to_string()),
+            custom_template: "  ".to_string(),
+            prompt: String::new(),
+            agent: "local".to_string(),
+            model: None,
+            effort: None,
+            base_branch: None,
+            draft: false,
+        });
+        assert_eq!(
+            validate_workflow_inputs("WF", "b/{key}", &[pr_empty_tpl]).unwrap_err(),
+            "Create Pull Request step 1 custom template cannot be empty"
+        );
+
+        let mut pr_with_path = make_step_input("create_pull_request");
+        pr_with_path.create_pr_config = Some(CreatePullRequestStepConfig {
+            template_path: Some(" .github/PR.md ".to_string()),
+            custom_template: "  ".to_string(),
+            prompt: "  ".to_string(),
+            agent: " local ".to_string(),
+            model: Some(" qwen ".to_string()),
+            effort: None,
+            base_branch: Some(" develop ".to_string()),
+            draft: true,
+        });
+        let (_, _, steps) = validate_workflow_inputs("WF", "b/{key}", &[pr_with_path]).unwrap();
+        let pr_cfg = steps[0].create_pr_config.as_ref().unwrap();
+        assert_eq!(pr_cfg.template_path.as_deref(), Some(".github/PR.md"));
+        assert_eq!(pr_cfg.custom_template, "");
+        assert_eq!(pr_cfg.prompt, "");
+        assert_eq!(steps[0].command, "Create PR (Draft -> develop, Local LLM)");
+    }
+
+    #[test]
+    fn validate_workflow_inputs_js_script_and_js_install_rules() {
+        assert_eq!(
+            validate_workflow_inputs("WF", "b/{key}", &[make_step_input("js_script")]).unwrap_err(),
+            "JS script step 1 configuration is missing"
+        );
+
+        let mut bad_pm = make_step_input("js_script");
+        bad_pm.js_script_config = Some(JsScriptStepConfig {
+            package_manager: "yarn".to_string(),
+            script: "build".to_string(),
+            cwd: ".".to_string(),
+            args: String::new(),
+        });
+        assert_eq!(
+            validate_workflow_inputs("WF", "b/{key}", &[bad_pm]).unwrap_err(),
+            "JS script step 1 package manager must be npm or pnpm"
+        );
+
+        let mut blank_script = make_step_input("js_script");
+        blank_script.js_script_config = Some(JsScriptStepConfig {
+            package_manager: "npm".to_string(),
+            script: "  ".to_string(),
+            cwd: ".".to_string(),
+            args: String::new(),
+        });
+        assert_eq!(
+            validate_workflow_inputs("WF", "b/{key}", &[blank_script]).unwrap_err(),
+            "JS script step 1 must select a script"
+        );
+
+        let mut traversal = make_step_input("js_script");
+        traversal.js_script_config = Some(JsScriptStepConfig {
+            package_manager: "pnpm".to_string(),
+            script: "test".to_string(),
+            cwd: "../out".to_string(),
+            args: String::new(),
+        });
+        assert_eq!(
+            validate_workflow_inputs("WF", "b/{key}", &[traversal]).unwrap_err(),
+            "JS script step 1 cwd must be a relative path inside the project"
+        );
+
+        let mut valid_js = make_step_input("js_script");
+        valid_js.js_script_config = Some(JsScriptStepConfig {
+            package_manager: " pnpm ".to_string(),
+            script: " test:unit ".to_string(),
+            cwd: " apps\\web\\ ".to_string(),
+            args: " --watch=false ".to_string(),
+        });
+        let mut valid_install = make_step_input("js_install");
+        valid_install.js_install_config = Some(JsInstallStepConfig {
+            package_manager: " pnpm ".to_string(),
+            cwd: " ".to_string(),
+            args: " --frozen-lockfile ".to_string(),
+        });
+
+        let (_, _, steps) =
+            validate_workflow_inputs("WF", "b/{key}", &[valid_js, valid_install]).unwrap();
+        let js_cfg = steps[0].js_script_config.as_ref().unwrap();
+        assert_eq!(js_cfg.package_manager, "pnpm");
+        assert_eq!(js_cfg.script, "test:unit");
+        assert_eq!(js_cfg.cwd, "apps/web");
+        assert_eq!(js_cfg.args, "--watch=false");
+        assert_eq!(
+            steps[0].command,
+            "pnpm run test:unit --watch=false (in apps/web)"
+        );
+
+        let install_cfg = steps[1].js_install_config.as_ref().unwrap();
+        assert_eq!(install_cfg.package_manager, "pnpm");
+        assert_eq!(install_cfg.cwd, ".");
+        assert_eq!(install_cfg.args, "--frozen-lockfile");
+        assert_eq!(steps[1].command, "pnpm install --frozen-lockfile");
+
+        assert_eq!(
+            validate_workflow_inputs("WF", "b/{key}", &[make_step_input("js_install")])
+                .unwrap_err(),
+            "JS install step 1 configuration is missing"
+        );
+        let mut bad_install_pm = make_step_input("js_install");
+        bad_install_pm.js_install_config = Some(JsInstallStepConfig {
+            package_manager: "".to_string(),
+            cwd: ".".to_string(),
+            args: String::new(),
+        });
+        assert_eq!(
+            validate_workflow_inputs("WF", "b/{key}", &[bad_install_pm]).unwrap_err(),
+            "JS install step 1 package manager must be npm or pnpm"
+        );
+        let mut bad_install_cwd = make_step_input("js_install");
+        bad_install_cwd.js_install_config = Some(JsInstallStepConfig {
+            package_manager: "npm".to_string(),
+            cwd: "/etc".to_string(),
+            args: String::new(),
+        });
+        assert_eq!(
+            validate_workflow_inputs("WF", "b/{key}", &[bad_install_cwd]).unwrap_err(),
+            "JS install step 1 cwd must be a relative path inside the project"
+        );
+    }
+
+    #[test]
+    fn normalize_relative_cwd_valid_traversal_and_absolute_cases() {
+        for valid_root in ["", "   ", ".", "./"] {
+            assert_eq!(
+                normalize_relative_cwd(valid_root, "JS script step", 1).unwrap(),
+                "."
+            );
+        }
+        for valid_web in ["apps/web", "apps/web/", "apps\\web", "apps\\web\\"] {
+            assert_eq!(
+                normalize_relative_cwd(valid_web, "JS script step", 1).unwrap(),
+                "apps/web"
+            );
+        }
+        assert_eq!(
+            normalize_relative_cwd("apps/..foo", "JS script step", 1).unwrap(),
+            "apps/..foo"
+        );
+        assert_eq!(
+            normalize_relative_cwd("./apps/web/", "JS script step", 1).unwrap(),
+            "./apps/web"
+        );
+        assert_eq!(
+            normalize_relative_cwd("a/./b", "JS script step", 1).unwrap(),
+            "a/./b"
+        );
+        assert_eq!(
+            normalize_relative_cwd("...", "JS script step", 1).unwrap(),
+            "..."
+        );
+
+        for invalid in [
+            "/",
+            "///",
+            "/etc/passwd",
+            "\\etc\\passwd",
+            "..",
+            "../a",
+            "apps/../a",
+            "apps\\..\\a",
+            "/..",
+        ] {
+            let err = normalize_relative_cwd(invalid, "JS script step", 1).unwrap_err();
+            assert_eq!(
+                err,
+                "JS script step 2 cwd must be a relative path inside the project"
+            );
+        }
+    }
+
+    #[test]
+    fn build_js_script_shell_command_escaping_and_pm_flags() {
+        let npm_cmd = build_js_script_shell_command(&JsScriptStepConfig {
+            package_manager: "npm".to_string(),
+            script: "dev".to_string(),
+            cwd: ".".to_string(),
+            args: " --port 3000 ".to_string(),
+        });
+        assert_eq!(npm_cmd, "npm run dev -- --port 3000");
+
+        let pnpm_cmd = build_js_script_shell_command(&JsScriptStepConfig {
+            package_manager: "pnpm".to_string(),
+            script: "build:prod".to_string(),
+            cwd: ".".to_string(),
+            args: " --filter web ".to_string(),
+        });
+        assert_eq!(pnpm_cmd, "pnpm run build:prod --filter web");
+
+        let unknown_pm = build_js_script_shell_command(&JsScriptStepConfig {
+            package_manager: "yarn".to_string(),
+            script: "test_1.2".to_string(),
+            cwd: ".".to_string(),
+            args: String::new(),
+        });
+        assert_eq!(unknown_pm, "npm run test_1.2");
+
+        let quote_cases = [
+            ("my script", "npm run 'my script'"),
+            ("it's", "npm run 'it'\\''s'"),
+            ("$HOME", "npm run '$HOME'"),
+            ("$(whoami)", "npm run '$(whoami)'"),
+            ("a\"b", "npm run 'a\"b'"),
+            ("`id`", "npm run '`id`'"),
+            ("a\\b", "npm run 'a\\b'"),
+            ("a\nb", "npm run 'a\nb'"),
+        ];
+        for (script, expected) in quote_cases {
+            let actual = build_js_script_shell_command(&JsScriptStepConfig {
+                package_manager: "npm".to_string(),
+                script: script.to_string(),
+                cwd: ".".to_string(),
+                args: String::new(),
+            });
+            assert_eq!(actual, expected);
+        }
+
+        // Single-quote escaping combined with trimmed args on both npm and trimmed pnpm.
+        assert_eq!(
+            build_js_script_shell_command(&JsScriptStepConfig {
+                package_manager: "npm".to_string(),
+                script: "it's".to_string(),
+                cwd: ".".to_string(),
+                args: " --watch ".to_string(),
+            }),
+            "npm run 'it'\\''s' -- --watch"
+        );
+        assert_eq!(
+            build_js_script_shell_command(&JsScriptStepConfig {
+                package_manager: " pnpm ".to_string(),
+                script: "it's".to_string(),
+                cwd: ".".to_string(),
+                args: " --watch ".to_string(),
+            }),
+            "pnpm run 'it'\\''s' --watch"
+        );
+
+        // Direct call with empty script hits vacuous chars().all(...) branch.
+        let empty = build_js_script_shell_command(&JsScriptStepConfig {
+            package_manager: "npm".to_string(),
+            script: "   ".to_string(),
+            cwd: ".".to_string(),
+            args: String::new(),
+        });
+        assert_eq!(empty, "npm run ");
+    }
+
+    #[test]
+    fn build_js_install_shell_command_and_js_summaries() {
+        assert_eq!(
+            build_js_install_shell_command(&JsInstallStepConfig {
+                package_manager: "npm".to_string(),
+                cwd: ".".to_string(),
+                args: String::new(),
+            }),
+            "npm install"
+        );
+        assert_eq!(
+            build_js_install_shell_command(&JsInstallStepConfig {
+                package_manager: "pnpm".to_string(),
+                cwd: ".".to_string(),
+                args: " --frozen-lockfile ".to_string(),
+            }),
+            "pnpm install --frozen-lockfile"
+        );
+        assert_eq!(
+            build_js_install_shell_command(&JsInstallStepConfig {
+                package_manager: "yarn".to_string(),
+                cwd: ".".to_string(),
+                args: String::new(),
+            }),
+            "npm install"
+        );
+
+        assert_eq!(
+            format_js_script_summary(&JsScriptStepConfig {
+                package_manager: "npm".to_string(),
+                script: "lint".to_string(),
+                cwd: " ".to_string(),
+                args: String::new(),
+            }),
+            "npm run lint"
+        );
+        assert_eq!(
+            format_js_script_summary(&JsScriptStepConfig {
+                package_manager: "pnpm".to_string(),
+                script: "lint".to_string(),
+                cwd: "packages/ui".to_string(),
+                args: "--fix".to_string(),
+            }),
+            "pnpm run lint --fix (in packages/ui)"
+        );
+
+        assert_eq!(
+            format_js_install_summary(&JsInstallStepConfig {
+                package_manager: "pnpm".to_string(),
+                cwd: ".".to_string(),
+                args: String::new(),
+            }),
+            "pnpm install"
+        );
+        assert_eq!(
+            format_js_install_summary(&JsInstallStepConfig {
+                package_manager: "npm".to_string(),
+                cwd: "packages/ui".to_string(),
+                args: "--ci".to_string(),
+            }),
+            "npm install --ci (in packages/ui)"
+        );
+    }
+
+    #[test]
+    fn format_step_summaries_cover_all_step_configs() {
+        let base_gh = GithubMcpStepConfig {
+            tool: "create_pull_request".to_string(),
+            owner: Some(" acme ".to_string()),
+            repo: Some(" web ".to_string()),
+            title: None,
+            body: None,
+            head: None,
+            base: None,
+            draft: None,
+            pull_number: None,
+            issue_number: None,
+            event: None,
+            workflow_id: None,
+            ref_name: None,
+            run_id: None,
+            job_id: None,
+            extra_args_json: None,
+        };
+        assert_eq!(
+            format_github_mcp_summary(&base_gh),
+            "GitHub MCP: Create Pull Request (acme/web)"
+        );
+        assert_eq!(
+            format_github_mcp_summary(&GithubMcpStepConfig {
+                tool: "get_job_logs".to_string(),
+                repo: Some("  ".to_string()),
+                ..base_gh.clone()
+            }),
+            "GitHub MCP: Get Job Logs"
+        );
+        assert_eq!(
+            format_github_mcp_summary(&GithubMcpStepConfig {
+                tool: "actions_run_trigger".to_string(),
+                owner: None,
+                repo: None,
+                ..base_gh.clone()
+            }),
+            "GitHub MCP: Trigger GitHub Action"
+        );
+        assert_eq!(
+            format_github_mcp_summary(&GithubMcpStepConfig {
+                tool: "custom_tool".to_string(),
+                owner: None,
+                repo: None,
+                ..base_gh.clone()
+            }),
+            "GitHub MCP: custom_tool"
+        );
+
+        // Cover all 9 ALLOWED_TOOLS labels and partial owner/repo combinations.
+        let tool_labels = [
+            ("create_pull_request", "Create Pull Request"),
+            ("pull_request_read", "Read Pull Request"),
+            ("add_issue_comment", "Add Issue Comment"),
+            ("pull_request_review_write", "Write PR Review"),
+            (
+                "add_comment_to_pending_review",
+                "Add Pending Review Comment",
+            ),
+            ("actions_list", "List GitHub Actions"),
+            ("actions_get", "Get GitHub Action"),
+            ("get_job_logs", "Get Job Logs"),
+            ("actions_run_trigger", "Trigger GitHub Action"),
+        ];
+        for (tool, expected_label) in tool_labels {
+            assert_eq!(
+                format_github_mcp_summary(&GithubMcpStepConfig {
+                    tool: tool.to_string(),
+                    owner: None,
+                    repo: Some("only-repo".to_string()),
+                    ..base_gh.clone()
+                }),
+                format!("GitHub MCP: {expected_label}")
+            );
+            assert_eq!(
+                format_github_mcp_summary(&GithubMcpStepConfig {
+                    tool: tool.to_string(),
+                    owner: Some("only-owner".to_string()),
+                    repo: None,
+                    ..base_gh.clone()
+                }),
+                format!("GitHub MCP: {expected_label}")
+            );
+        }
+
+        assert_eq!(
+            format_ai_agent_summary(&AiAgentConfig {
+                agent: "claude".to_string(),
+                model: Some(" sonnet ".to_string()),
+                effort: Some(" high ".to_string()),
+                permission_mode: "default".to_string(),
+                interactive: true,
+                prompt: "p".to_string(),
+            }),
+            "Claude Code (sonnet, high effort, interactive)"
+        );
+        assert_eq!(
+            format_ai_agent_summary(&AiAgentConfig {
+                agent: "codex".to_string(),
+                model: None,
+                effort: Some("  ".to_string()),
+                permission_mode: "default".to_string(),
+                interactive: false,
+                prompt: "p".to_string(),
+            }),
+            "codex"
+        );
+        assert_eq!(
+            format_ai_agent_summary(&AiAgentConfig {
+                agent: "claude".to_string(),
+                model: Some(" opus ".to_string()),
+                effort: Some("   ".to_string()),
+                permission_mode: "default".to_string(),
+                interactive: false,
+                prompt: "p".to_string(),
+            }),
+            "Claude Code (opus)"
+        );
+        assert_eq!(
+            format_ai_agent_summary(&AiAgentConfig {
+                agent: "claude".to_string(),
+                model: Some("   ".to_string()),
+                effort: Some(" low ".to_string()),
+                permission_mode: "default".to_string(),
+                interactive: false,
+                prompt: "p".to_string(),
+            }),
+            "Claude Code (low effort)"
+        );
+
+        assert_eq!(
+            format_commit_push_summary(&CommitPushStepConfig {
+                message_template: "chore: static".to_string(),
+                summary_prompt: None,
+                agent: "claude".to_string(),
+                model: None,
+                effort: None,
+            }),
+            "Commit & Push (static message)"
+        );
+        assert_eq!(
+            format_commit_push_summary(&CommitPushStepConfig {
+                message_template: "{key}: {ai_summary}".to_string(),
+                summary_prompt: None,
+                agent: "local".to_string(),
+                model: None,
+                effort: None,
+            }),
+            "Commit & Push (Local LLM)"
+        );
+        assert_eq!(
+            format_commit_push_summary(&CommitPushStepConfig {
+                message_template: "{key}: {ai_summary}".to_string(),
+                summary_prompt: None,
+                agent: "claude".to_string(),
+                model: Some(" haiku ".to_string()),
+                effort: Some(" low ".to_string()),
+            }),
+            "Commit & Push (Claude Code, haiku, low effort)"
+        );
+        assert_eq!(
+            format_commit_push_summary(&CommitPushStepConfig {
+                message_template: "{ai_summary}".to_string(),
+                summary_prompt: None,
+                agent: "custom-llm".to_string(),
+                model: None,
+                effort: None,
+            }),
+            "Commit & Push (custom-llm)"
+        );
+        assert_eq!(
+            format_commit_push_summary(&CommitPushStepConfig {
+                message_template: "{ai_summary}".to_string(),
+                summary_prompt: None,
+                agent: "claude".to_string(),
+                model: Some(" sonnet ".to_string()),
+                effort: Some("   ".to_string()),
+            }),
+            "Commit & Push (Claude Code, sonnet)"
+        );
+        assert_eq!(
+            format_commit_push_summary(&CommitPushStepConfig {
+                message_template: "{ai_summary}".to_string(),
+                summary_prompt: None,
+                agent: "claude".to_string(),
+                model: Some("   ".to_string()),
+                effort: Some(" medium ".to_string()),
+            }),
+            "Commit & Push (Claude Code, medium effort)"
+        );
+
+        assert_eq!(
+            format_create_pr_summary(&CreatePullRequestStepConfig {
+                template_path: None,
+                custom_template: "t".to_string(),
+                prompt: "p".to_string(),
+                agent: "local".to_string(),
+                model: None,
+                effort: None,
+                base_branch: None,
+                draft: true,
+            }),
+            "Create PR (Draft -> main, Local LLM)"
+        );
+        assert_eq!(
+            format_create_pr_summary(&CreatePullRequestStepConfig {
+                template_path: None,
+                custom_template: "t".to_string(),
+                prompt: "p".to_string(),
+                agent: "claude".to_string(),
+                model: None,
+                effort: None,
+                base_branch: Some(" develop ".to_string()),
+                draft: false,
+            }),
+            "Create PR (Open -> develop, Claude Code)"
+        );
+    }
+
+    #[test]
+    fn infer_step_type_from_config_precedence() {
+        assert_eq!(infer_step_type_from_config(None), "script");
+        assert_eq!(infer_step_type_from_config(Some("")), "script");
+        assert_eq!(infer_step_type_from_config(Some("  ")), "script");
+        assert_eq!(infer_step_type_from_config(Some("{bad")), "script");
+        assert_eq!(infer_step_type_from_config(Some("{}")), "script");
+
+        assert_eq!(
+            infer_step_type_from_config(Some(r#"{"tool":"pull_request_read"}"#)),
+            "github_mcp"
+        );
+        assert_eq!(
+            infer_step_type_from_config(Some(r#"{"message_template":"{key}","agent":"local"}"#)),
+            "commit_push"
+        );
+        assert_eq!(
+            infer_step_type_from_config(Some(
+                r#"{"agent":"claude","permission_mode":"default","interactive":false,"prompt":"hi"}"#
+            )),
+            "ai_agent"
+        );
+        assert_eq!(
+            infer_step_type_from_config(Some(r#"{"agent":"local"}"#)),
+            "create_pull_request"
+        );
+        assert_eq!(
+            infer_step_type_from_config(Some(r#"{"package_manager":"pnpm","script":"test"}"#)),
+            "js_script"
+        );
+        assert_eq!(
+            infer_step_type_from_config(Some(r#"{"package_manager":"npm"}"#)),
+            "js_install"
+        );
+
+        // Precedence: github_mcp beats ai_agent when both shapes match.
+        assert_eq!(
+            infer_step_type_from_config(Some(
+                r#"{"tool":"actions_get","agent":"claude","permission_mode":"default","interactive":false,"prompt":"hi"}"#
+            )),
+            "github_mcp"
+        );
+    }
+
+    #[test]
+    fn validate_workflow_inputs_multi_step_index_and_ai_agent_slack_notification() {
+        let mut step1 = make_step_input("ai_agent");
+        step1.config = Some(AiAgentConfig {
+            agent: "claude".to_string(),
+            model: None,
+            effort: None,
+            permission_mode: "default".to_string(),
+            interactive: false,
+            prompt: "Analyze".to_string(),
+        });
+        step1.slack_notification = Some(SlackNotificationConfig {
+            channel_id: " C123 ".to_string(),
+            message_template: " Done {issue_key} ".to_string(),
+        });
+
+        let mut step2 = make_step_input("script");
+        step2.command = "cargo test".to_string();
+
+        let mut step3 = make_step_input("script");
+        step3.command = "   ".to_string();
+
+        assert_eq!(
+            validate_workflow_inputs(
+                "Multi",
+                "feat/{key}",
+                &[step1.clone(), step2.clone(), step3]
+            )
+            .unwrap_err(),
+            "Script step 3 command cannot be empty"
+        );
+
+        let mut bad_slack_step2 = step2.clone();
+        bad_slack_step2.slack_notification = Some(SlackNotificationConfig {
+            channel_id: "  ".to_string(),
+            message_template: "ok".to_string(),
+        });
+        assert_eq!(
+            validate_workflow_inputs("Multi", "feat/{key}", &[step1.clone(), bad_slack_step2])
+                .unwrap_err(),
+            "Step 2 Slack notification channel ID cannot be empty"
+        );
+
+        let (_, _, normalized) =
+            validate_workflow_inputs("Multi", "feat/{key}", &[step1, step2]).unwrap();
+        assert_eq!(
+            normalized[0].slack_notification,
+            Some(SlackNotificationConfig {
+                channel_id: "C123".to_string(),
+                message_template: "Done {issue_key}".to_string(),
+            })
+        );
+    }
+
+    #[test]
+    fn workflow_spec_serde_defaults_apply() {
+        let step_input: WorkflowStepInput = serde_json::from_str(r#"{"label": null}"#).unwrap();
+        assert_eq!(step_input.step_type, "script");
+        assert_eq!(step_input.command, "");
+
+        let js_script: JsScriptStepConfig =
+            serde_json::from_str(r#"{"package_manager":"pnpm","script":"test"}"#).unwrap();
+        assert_eq!(js_script.cwd, ".");
+        assert_eq!(js_script.args, "");
+
+        let js_install: JsInstallStepConfig =
+            serde_json::from_str(r#"{"package_manager":"npm"}"#).unwrap();
+        assert_eq!(js_install.cwd, ".");
+        assert_eq!(js_install.args, "");
+    }
+}

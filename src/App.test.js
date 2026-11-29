@@ -1,0 +1,517 @@
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/svelte";
+import { tick } from "svelte";
+
+const { invokeMock, listenMock, listeners, resetTauriMocks, emitTauriEvent } =
+  vi.hoisted(() => {
+    const listenerMap = new Map();
+    const invoker = vi.fn();
+    const listener = vi.fn(async (eventName, handler) => {
+      let handlers = listenerMap.get(eventName);
+      if (!handlers) {
+        handlers = new Set();
+        listenerMap.set(eventName, handlers);
+      }
+      handlers.add(handler);
+      return () => {
+        handlers.delete(handler);
+      };
+    });
+
+    return {
+      invokeMock: invoker,
+      listenMock: listener,
+      listeners: listenerMap,
+      resetTauriMocks() {
+        listenerMap.clear();
+        invoker.mockReset();
+        listener.mockClear();
+      },
+      emitTauriEvent(eventName, payload) {
+        const handlers = listenerMap.get(eventName);
+        if (!handlers) return;
+        for (const handler of Array.from(handlers)) {
+          handler({ event: eventName, id: 1, payload });
+        }
+      },
+    };
+  });
+
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: invokeMock,
+}));
+
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: listenMock,
+}));
+
+vi.mock("@tauri-apps/plugin-dialog", () => ({
+  open: vi.fn(async () => null),
+}));
+
+import App from "./App.svelte";
+
+function makeTask(overrides = {}) {
+  return {
+    id: 1,
+    project_id: 10,
+    project_name: "KlingKrunk",
+    issue_key: "SF-101",
+    issue_summary: "Prevent git info storm",
+    issue_description: "Details",
+    issue_provider: "github",
+    issue_status: "In Progress",
+    worktree_path: "/tmp/wt-1",
+    pr_url: "https://github.com/org/repo/pull/101",
+    archived_at: null,
+    has_in_progress_step: true,
+    updated_at: "2026-11-28T10:00:00Z",
+    ...overrides,
+  };
+}
+
+function makeStep(overrides = {}) {
+  return {
+    id: 11,
+    task_id: 1,
+    step_key: "workflow_step_1",
+    step_type: "agent_run",
+    title: "Implement feature",
+    subtitle: "Running agent",
+    status: "in_progress",
+    logs: "initial\n",
+    started_at: "2026-11-28T10:00:00Z",
+    completed_at: null,
+    config_json: null,
+    ...overrides,
+  };
+}
+
+function setupDefaultInvoke({
+  tasks = [makeTask()],
+  projects = [],
+  stepsByTask = { 1: [makeStep()] },
+  prPollStatus = {
+    status: "idle",
+    completed: 0,
+    total: 0,
+    lastPolledAtMs: null,
+    rateLimitedUntilMs: null,
+  },
+} = {}) {
+  invokeMock.mockImplementation(async (cmd, args) => {
+    switch (cmd) {
+      case "list_tasks":
+        return tasks;
+      case "list_projects":
+        return projects;
+      case "list_task_steps":
+        return stepsByTask[args?.taskId] ?? [];
+      case "list_task_telemetry":
+        return [];
+      case "get_git_info":
+        return { is_repo: true, branch: "feat/sf-101", is_detached: false };
+      case "detect_project_technologies":
+        return [];
+      case "get_atlassian_connector_status":
+        return { status: "disconnected" };
+      case "list_github_accounts":
+        return [];
+      case "list_slack_accounts":
+        return [];
+      case "list_llm_models":
+        return [];
+      case "get_pr_poll_status":
+        return prPollStatus;
+      case "get_task_pr_details":
+        return {
+          state: "open",
+          number: 101,
+          title: "Fix storm",
+          url: "https://github.com/org/repo/pull/101",
+          checks_status: "passed",
+          checks: [],
+          review_status: "none",
+          approvals_count: 0,
+          reviews: [],
+          comments_count: 0,
+          comments: [],
+        };
+      default:
+        return null;
+    }
+  });
+}
+
+function installManualRaf() {
+  let nextId = 1;
+  const queue = new Map();
+  const rafSpy = vi
+    .spyOn(window, "requestAnimationFrame")
+    .mockImplementation((cb) => {
+      const id = nextId;
+      nextId += 1;
+      queue.set(id, cb);
+      return id;
+    });
+  const cafSpy = vi
+    .spyOn(window, "cancelAnimationFrame")
+    .mockImplementation((id) => {
+      queue.delete(id);
+    });
+
+  return {
+    rafSpy,
+    cafSpy,
+    pendingCount: () => queue.size,
+    async flushAll() {
+      let guard = 0;
+      while (queue.size > 0 && guard < 20) {
+        guard += 1;
+        const batch = Array.from(queue.entries());
+        queue.clear();
+        for (const [, cb] of batch) {
+          cb(16 * guard);
+        }
+        await tick();
+      }
+    },
+  };
+}
+
+async function flushMicrotasks(rounds = 8) {
+  for (let i = 0; i < rounds; i += 1) {
+    await Promise.resolve();
+    await tick();
+  }
+}
+
+beforeAll(() => {
+  Element.prototype.getAnimations ??= () => [];
+  HTMLDialogElement.prototype.showModal ??= function () {
+    this.open = true;
+  };
+  HTMLDialogElement.prototype.close ??= function () {
+    this.open = false;
+    this.dispatchEvent(new Event("close"));
+  };
+  window.ResizeObserver ??= class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  };
+});
+
+beforeEach(() => {
+  resetTauriMocks();
+});
+
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
+describe("App.svelte performance & timer guards", () => {
+  it("calls get_git_info at most once for the selected task across 60 streamed task-step-log, task-step-updated, and pr-updated events", async () => {
+    const raf = installManualRaf();
+    const task = makeTask();
+    const step = makeStep();
+    setupDefaultInvoke({ tasks: [task], stepsByTask: { [task.id]: [step] } });
+
+    render(App);
+
+    await waitFor(() => {
+      expect(screen.getByText("Implement feature")).toBeTruthy();
+      expect(
+        invokeMock.mock.calls.some(([cmd]) => cmd === "get_task_pr_details"),
+      ).toBe(true);
+      expect(listeners.has("task-step-log")).toBe(true);
+    });
+
+    const getTaskGitInfoCalls = () =>
+      invokeMock.mock.calls.filter(
+        ([cmd, args]) =>
+          cmd === "get_git_info" && args?.path === task.worktree_path,
+      ).length;
+
+    expect(getTaskGitInfoCalls()).toBe(1);
+
+    for (let i = 0; i < 60; i += 1) {
+      emitTauriEvent("task-step-log", {
+        task_id: task.id,
+        step_key: step.step_key,
+        chunk: `log-line-${i}\n`,
+      });
+    }
+    await raf.flushAll();
+
+    emitTauriEvent("pr-updated", {
+      task_id: task.id,
+      pr_state: "open",
+      draft: false,
+      merged: false,
+    });
+    emitTauriEvent("task-step-updated", {
+      task_id: task.id,
+      step: {
+        ...step,
+        status: "completed",
+        logs: `${step.logs}completed\n`,
+      },
+    });
+    await flushMicrotasks();
+
+    expect(getTaskGitInfoCalls()).toBeLessThanOrEqual(1);
+    expect(getTaskGitInfoCalls()).toBe(1);
+  });
+
+  it("coalesces task-step-log chunks into one rAF flush and flushes synchronously before task-step-updated", async () => {
+    const raf = installManualRaf();
+    const task = makeTask({ pr_url: null });
+    const step = makeStep();
+    setupDefaultInvoke({ tasks: [task], stepsByTask: { [task.id]: [step] } });
+
+    const { container } = render(App);
+
+    await waitFor(() => {
+      expect(screen.getByText("Implement feature")).toBeTruthy();
+      expect(listeners.has("task-step-log")).toBe(true);
+    });
+
+    await fireEvent.click(screen.getByText("Implement feature"));
+    await raf.flushAll();
+
+    const pre = () => container.querySelector("aside pre");
+    expect(pre()?.textContent).toContain("initial");
+
+    const rafCallsBeforeBatch = raf.rafSpy.mock.calls.length;
+    for (let i = 0; i < 50; i += 1) {
+      emitTauriEvent("task-step-log", {
+        task_id: task.id,
+        step_key: step.step_key,
+        chunk: `chunk-${i}\n`,
+      });
+    }
+    await tick();
+
+    // All 50 chunks share a single scheduled rAF and haven't mutated the DOM yet.
+    expect(raf.rafSpy.mock.calls.length - rafCallsBeforeBatch).toBe(1);
+    expect(pre()?.textContent).not.toContain("chunk-49");
+
+    await raf.flushAll();
+    expect(pre()?.textContent).toContain("chunk-0");
+    expect(pre()?.textContent).toContain("chunk-49");
+
+    // Emit trailing chunks without flushing rAF, then immediately complete with empty logs.
+    emitTauriEvent("task-step-log", {
+      task_id: task.id,
+      step_key: step.step_key,
+      chunk: "tail-1\n",
+    });
+    emitTauriEvent("task-step-log", {
+      task_id: task.id,
+      step_key: step.step_key,
+      chunk: "tail-2\n",
+    });
+    expect(raf.pendingCount()).toBeGreaterThan(0);
+
+    const cancelCountBefore = raf.cafSpy.mock.calls.length;
+    emitTauriEvent("task-step-updated", {
+      task_id: task.id,
+      step: {
+        ...step,
+        status: "completed",
+        logs: "",
+      },
+    });
+    await tick();
+
+    expect(raf.cafSpy.mock.calls.length).toBeGreaterThan(cancelCountBefore);
+    expect(pre()?.textContent).toContain("tail-1");
+    expect(pre()?.textContent).toContain("tail-2");
+
+    // Flushing any remaining sidebar scroll rAFs does not duplicate tail-2.
+    await raf.flushAll();
+    expect(pre()?.textContent?.match(/tail-2/g)?.length).toBe(1);
+  });
+
+  it("runs the 1s footerNow interval only while prPollStatus is rate_limited and cleans up on exit and unmount", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_000_000);
+
+    const oneSecondIntervals = [];
+    const clearedIds = [];
+    const origSetInterval = window.setInterval.bind(window);
+    const origClearInterval = window.clearInterval.bind(window);
+
+    vi.spyOn(window, "setInterval").mockImplementation((fn, delay, ...args) => {
+      const id = origSetInterval(fn, delay, ...args);
+      if (delay === 1_000) {
+        oneSecondIntervals.push(id);
+      }
+      return id;
+    });
+    vi.spyOn(window, "clearInterval").mockImplementation((id) => {
+      clearedIds.push(id);
+      return origClearInterval(id);
+    });
+
+    setupDefaultInvoke({
+      tasks: [],
+      projects: [],
+      stepsByTask: {},
+      prPollStatus: {
+        status: "idle",
+        completed: 0,
+        total: 2,
+        lastPolledAtMs: null,
+        rateLimitedUntilMs: null,
+      },
+    });
+
+    const { unmount } = render(App);
+    await flushMicrotasks();
+
+    expect(screen.getByText("GitHub: Idle")).toBeTruthy();
+    expect(oneSecondIntervals).toHaveLength(0);
+
+    emitTauriEvent("pr-poll-status", {
+      status: "polling",
+      completed: 1,
+      total: 2,
+      lastPolledAtMs: null,
+      rateLimitedUntilMs: null,
+    });
+    await flushMicrotasks();
+    expect(oneSecondIntervals).toHaveLength(0);
+
+    emitTauriEvent("pr-poll-status", {
+      status: "rate_limited",
+      completed: 0,
+      total: 2,
+      lastPolledAtMs: null,
+      rateLimitedUntilMs: 1_010_000,
+    });
+    await flushMicrotasks();
+
+    expect(oneSecondIntervals).toHaveLength(1);
+    expect(screen.getByText(/retry in 10s/)).toBeTruthy();
+
+    await vi.advanceTimersByTimeAsync(3_000);
+    await tick();
+    expect(screen.getByText(/retry in 7s/)).toBeTruthy();
+
+    // Consecutive rate_limited updates do not recreate the 1s interval.
+    emitTauriEvent("pr-poll-status", {
+      status: "rate_limited",
+      completed: 0,
+      total: 2,
+      lastPolledAtMs: null,
+      rateLimitedUntilMs: 1_012_000,
+    });
+    await flushMicrotasks();
+    expect(oneSecondIntervals).toHaveLength(1);
+
+    // Leaving rate_limited clears the interval immediately.
+    emitTauriEvent("pr-poll-status", {
+      status: "idle",
+      completed: 2,
+      total: 2,
+      lastPolledAtMs: 1_003_000,
+      rateLimitedUntilMs: null,
+    });
+    await flushMicrotasks();
+
+    expect(clearedIds).toContain(oneSecondIntervals[0]);
+    expect(screen.getByText("GitHub: Idle")).toBeTruthy();
+
+    // Re-entering rate_limited and unmounting cleans up the new 1s interval.
+    emitTauriEvent("pr-poll-status", {
+      status: "rate_limited",
+      completed: 0,
+      total: 2,
+      lastPolledAtMs: 1_003_000,
+      rateLimitedUntilMs: 1_020_000,
+    });
+    await flushMicrotasks();
+    expect(oneSecondIntervals).toHaveLength(2);
+
+    unmount();
+    expect(clearedIds).toContain(oneSecondIntervals[1]);
+  });
+
+  it("closes step-scoped logs/review sidebar when switching tasks while preserving jira sidebar", async () => {
+    const task1 = makeTask({
+      id: 1,
+      issue_key: "SF-101",
+      issue_summary: "First task",
+      pr_url: null,
+    });
+    const task2 = makeTask({
+      id: 2,
+      issue_key: "SF-202",
+      issue_summary: "Second task",
+      pr_url: null,
+    });
+    setupDefaultInvoke({
+      tasks: [task1, task2],
+      stepsByTask: {
+        1: [
+          makeStep({
+            task_id: 1,
+            step_key: "workflow_step_1",
+            title: "Step 1",
+          }),
+        ],
+        2: [
+          makeStep({
+            task_id: 2,
+            step_key: "workflow_step_2",
+            title: "Step 2",
+          }),
+        ],
+      },
+    });
+
+    render(App);
+    await waitFor(() => {
+      expect(screen.getByText("Step 1")).toBeTruthy();
+    });
+
+    // Open logs sidebar for Task 1, then switch to Task 2 -> logs drawer closes
+    await fireEvent.click(screen.getByText("Step 1"));
+    const logsAside = screen.getByLabelText("Execution log stream");
+    expect(logsAside.hasAttribute("data-closed")).toBe(false);
+
+    await fireEvent.click(screen.getByRole("button", { name: /SF-202/ }));
+    await flushMicrotasks();
+    expect(logsAside.hasAttribute("data-closed")).toBe(true);
+
+    // Open Jira sidebar on Task 2, then switch back to Task 1 -> Jira drawer stays open
+    await fireEvent.click(
+      screen.getByRole("button", { name: "Toggle issue description" }),
+    );
+    const jiraAside = screen.getByLabelText("Jira description");
+    expect(jiraAside.hasAttribute("data-closed")).toBe(false);
+
+    await fireEvent.click(screen.getByRole("button", { name: /SF-101/ }));
+    await flushMicrotasks();
+    expect(jiraAside.hasAttribute("data-closed")).toBe(false);
+    expect(jiraAside.textContent).toContain("SF-101");
+  });
+});

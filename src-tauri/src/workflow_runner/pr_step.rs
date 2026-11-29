@@ -1,0 +1,425 @@
+use super::TaskPrUpdatedEvent;
+use super::claude::run_claude_oneshot_prompt;
+use super::engine::{WorkflowExecutionStep, WorkflowRunner};
+use super::git_step::ensure_ssh_agent_ready_for_remote;
+use super::github_step::detect_current_git_branch;
+use super::prompts::{
+    MAX_COMMIT_DIFF_CHARS, extract_json_object_from_ai_response, render_pr_placeholders,
+};
+use crate::{git, workflow_spec};
+
+pub(crate) fn run_create_pr_step(
+    runner: &WorkflowRunner,
+    task_id: i64,
+    item: &WorkflowExecutionStep,
+    worktree_path: &str,
+    cfg: &workflow_spec::CreatePullRequestStepConfig,
+    imported_diff_snapshot: &mut Option<String>,
+) -> bool {
+    run_create_pr_step_with_repo_detector(
+        runner,
+        task_id,
+        item,
+        worktree_path,
+        cfg,
+        imported_diff_snapshot,
+        crate::github_mcp::detect_github_owner_repo,
+    )
+}
+
+pub(crate) fn run_create_pr_step_with_repo_detector<F>(
+    runner: &WorkflowRunner,
+    task_id: i64,
+    item: &WorkflowExecutionStep,
+    worktree_path: &str,
+    cfg: &workflow_spec::CreatePullRequestStepConfig,
+    imported_diff_snapshot: &mut Option<String>,
+    detect_owner_repo: F,
+) -> bool
+where
+    F: FnOnce(&str) -> Option<(String, String)>,
+{
+    let fail = |msg: &str| {
+        runner.emit_and_append_log(task_id, &item.step_key, &format!("{msg}\n"));
+        runner.finish_step(task_id, &item.step_key, "failed", Some(&item.command));
+        false
+    };
+
+    let head = match detect_current_git_branch(worktree_path) {
+        Some(branch) => branch,
+        None => {
+            return fail("Could not detect current git branch (detached HEAD or not a git repo).");
+        }
+    };
+
+    if let Err(err) =
+        ensure_ssh_agent_ready_for_remote(runner, task_id, &item.step_key, worktree_path)
+    {
+        return fail(&err);
+    }
+
+    runner.emit_and_append_log(
+        task_id,
+        &item.step_key,
+        &format!("Checking if branch '{head}' is pushed to origin...\n"),
+    );
+    match git::is_branch_pushed_to_origin(worktree_path, &head) {
+        Ok(true) => {}
+        Ok(false) => {
+            return fail(&format!(
+                "Branch '{head}' is not pushed to origin yet. Add or run a Commit & Push step before Create Pull Request."
+            ));
+        }
+        Err(err) => {
+            return fail(&format!("Failed checking remote branch '{head}': {err}"));
+        }
+    }
+
+    let (owner, repo) = match detect_owner_repo(worktree_path) {
+        Some(pair) => pair,
+        None => {
+            return fail("Could not detect GitHub owner/repo from git remote 'origin'.");
+        }
+    };
+
+    let base = cfg
+        .base_branch
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("main");
+
+    let task = match runner.repo.get_task(task_id) {
+        Ok(Some(t)) => t,
+        Ok(None) => return fail(&format!("Task {task_id} not found.")),
+        Err(err) => return fail(&format!("Failed to load task {task_id}: {err}")),
+    };
+
+    let (base, commit_log) =
+        match git::get_commit_log_since_base(worktree_path, base, MAX_COMMIT_DIFF_CHARS) {
+            Ok(pair) => pair,
+            Err(err) => return fail(&err),
+        };
+    let base = base.as_str();
+
+    let using_repo_template = cfg.template_path.is_some();
+    let repo_template_content = if let Some(ref rel_path) = cfg.template_path {
+        match git::read_pr_template(worktree_path, rel_path)
+            .or_else(|_| git::read_pr_template(&task.project_path, rel_path))
+        {
+            Ok(content) => Some(content),
+            Err(err) => return fail(&err),
+        }
+    } else {
+        None
+    };
+
+    let custom_instructions = if cfg.prompt.trim().is_empty() {
+        "Generate a clear, concise pull request title and description based on the commits and issue context."
+    } else {
+        cfg.prompt.trim()
+    };
+
+    let issue_url = task.issue_url.as_deref().unwrap_or("");
+    let (system_prompt, user_prompt) = if let Some(ref tmpl) = repo_template_content {
+        (
+            "You generate GitHub Pull Request titles and descriptions by filling out the provided PR template. Respond ONLY with a valid JSON object containing keys \"title\" (string) and \"body\" (string). Do not include any commentary outside the JSON.",
+            format!(
+                "Instructions: {custom_instructions}\n\nIssue Key: {key}\nIssue URL: {url}\nIssue Title: {summary}\nIssue Description:\n{desc}\n\nCommits ({base}..HEAD):\n{commits}\n\nRepository PR Template (fill this out completely for \"body\"):\n```markdown\n{tmpl}\n```\n\nReturn JSON: {{\"title\": \"...\", \"body\": \"...\"}}",
+                key = task.issue_key,
+                url = issue_url,
+                summary = task.issue_summary,
+                desc = task.issue_description,
+                commits = if commit_log.is_empty() {
+                    "(no commits ahead of base)"
+                } else {
+                    &commit_log
+                },
+            ),
+        )
+    } else {
+        (
+            "You generate GitHub Pull Request titles and concise summaries. Respond ONLY with a valid JSON object containing keys \"title\" (string) and \"summary\" (string). Do not include any commentary outside the JSON.",
+            format!(
+                "Instructions: {custom_instructions}\n\nIssue Key: {key}\nIssue URL: {url}\nIssue Title: {summary}\nIssue Description:\n{desc}\n\nCommits ({base}..HEAD):\n{commits}\n\nReturn JSON: {{\"title\": \"...\", \"summary\": \"...\"}}",
+                key = task.issue_key,
+                url = issue_url,
+                summary = task.issue_summary,
+                desc = task.issue_description,
+                commits = if commit_log.is_empty() {
+                    "(no commits ahead of base)"
+                } else {
+                    &commit_log
+                },
+            ),
+        )
+    };
+
+    runner.emit_and_append_log(
+        task_id,
+        &item.step_key,
+        &format!(
+            "Generating PR title and description using {}...\n",
+            cfg.agent
+        ),
+    );
+
+    let raw_ai = match cfg.agent.as_str() {
+        "local" => runner.llm.generate_raw_completion(
+            cfg.model.as_deref(),
+            "create_pr",
+            system_prompt,
+            &user_prompt,
+        ),
+        "claude" => {
+            let combined = format!("{system_prompt}\n\n{user_prompt}");
+            run_claude_oneshot_prompt(
+                runner,
+                task_id,
+                &item.step_key,
+                worktree_path,
+                cfg.model.as_deref(),
+                cfg.effort.as_deref(),
+                &combined,
+            )
+        }
+        other => Err(format!(
+            "Unsupported AI agent for Create Pull Request: {other}"
+        )),
+    };
+
+    let raw_ai = match raw_ai {
+        Ok(text) => text,
+        Err(err) => return fail(&format!("Failed to generate PR content: {err}")),
+    };
+
+    let parsed = match extract_json_object_from_ai_response(&raw_ai) {
+        Ok(val) => val,
+        Err(err) => return fail(&err),
+    };
+
+    let pr_title = parsed
+        .get("title")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+    let pr_title = match pr_title {
+        Some(t) => t,
+        None => return fail("AI response JSON is missing a non-empty \"title\" field."),
+    };
+
+    let pr_body = if using_repo_template {
+        let body = parsed
+            .get("body")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+        match body {
+            Some(b) => render_pr_placeholders(&b, &task, &pr_title, ""),
+            None => return fail("AI response JSON is missing a non-empty \"body\" field."),
+        }
+    } else {
+        let summary = parsed
+            .get("summary")
+            .or_else(|| parsed.get("body"))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+        match summary {
+            Some(s) => render_pr_placeholders(&cfg.custom_template, &task, &pr_title, &s),
+            None => return fail("AI response JSON is missing a non-empty \"summary\" field."),
+        }
+    };
+
+    runner.emit_and_append_log(
+        task_id,
+        &item.step_key,
+        &format!(
+            "Creating {} PR on {owner}/{repo} ({head} -> {base})...\nTitle: {pr_title}\n",
+            if cfg.draft { "draft" } else { "open" }
+        ),
+    );
+
+    let outcome = match runner.mcp.find_or_create_pull_request(
+        task.project_id,
+        &owner,
+        &repo,
+        &head,
+        base,
+        &pr_title,
+        &pr_body,
+        cfg.draft,
+    ) {
+        Ok(res) => res,
+        Err(err) => return fail(&format!("GitHub MCP Create Pull Request failed: {err}")),
+    };
+
+    let _ = runner.repo.update_task_pr_url(task_id, &outcome.url);
+    runner.pr_refresh.trigger_refresh();
+    runner.events.emit_task_pr_updated(TaskPrUpdatedEvent {
+        task_id,
+        pr_url: outcome.url.clone(),
+    });
+
+    let msg = if outcome.created {
+        format!("Created Pull Request: {}\n", outcome.url)
+    } else if let Some(diff) = outcome.diff {
+        let len = diff.len();
+        *imported_diff_snapshot = Some(diff);
+        format!(
+            "Pull Request already exists for branch '{head}'. Linked without updating: {}\nImported PR changes for snapshot ({len} bytes).\n",
+            outcome.url
+        )
+    } else {
+        format!(
+            "Pull Request already exists for branch '{head}'. Linked without updating: {}\n",
+            outcome.url
+        )
+    };
+    runner.emit_and_append_log(task_id, &item.step_key, &msg);
+    runner.finish_step(task_id, &item.step_key, "completed", Some(&outcome.url));
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::TaskPrUpdatedEvent;
+    use super::super::engine::WorkflowExecutionStep;
+    use super::super::test_fixtures::{build_test_runner_harness, seed_setup_test_task_with_path};
+    use super::run_create_pr_step_with_repo_detector;
+    use crate::{db, git, workflow_spec};
+    use std::path::Path;
+    use std::sync::atomic::Ordering;
+
+    fn run_git(dir: &Path, args: &[&str]) {
+        let out = git::git_command(Some(dir)).args(args).output().unwrap();
+        assert!(
+            out.status.success(),
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    #[test]
+    fn create_pr_step_uses_llm_completer_updates_pr_url_triggers_refresh_and_emits_camel_case_event()
+     {
+        let payload = TaskPrUpdatedEvent {
+            task_id: 9,
+            pr_url: "https://github.com/acme/web/pull/1".to_string(),
+        };
+        let serialized = serde_json::to_value(&payload).unwrap();
+        assert_eq!(
+            serialized,
+            serde_json::json!({
+                "taskId": 9,
+                "prUrl": "https://github.com/acme/web/pull/1",
+            })
+        );
+
+        let tmp = crate::test_support::tempdir().unwrap();
+        let bare = tmp.path().join("origin.git");
+        let work = tmp.path().join("work");
+        std::fs::create_dir_all(&bare).unwrap();
+        std::fs::create_dir_all(&work).unwrap();
+
+        run_git(&bare, &["init", "--bare"]);
+        run_git(&work, &["init", "-b", "main"]);
+        run_git(&work, &["config", "user.email", "test@example.com"]);
+        run_git(&work, &["config", "user.name", "Test User"]);
+        let bare_url = format!("file://{}", bare.display());
+        run_git(&work, &["remote", "add", "origin", &bare_url]);
+
+        std::fs::write(work.join("README.md"), "# Init\n").unwrap();
+        run_git(&work, &["add", "README.md"]);
+        run_git(&work, &["commit", "-m", "init"]);
+        run_git(&work, &["push", "-u", "origin", "main"]);
+
+        run_git(&work, &["checkout", "-b", "feat/pr-step"]);
+        std::fs::write(work.join("feat.txt"), "feature\n").unwrap();
+        run_git(&work, &["add", "feat.txt"]);
+        run_git(&work, &["commit", "-m", "feat: implement"]);
+        run_git(&work, &["push", "-u", "origin", "feat/pr-step"]);
+
+        let h = build_test_runner_harness();
+        let task_id = {
+            let conn = h.conn.lock().unwrap();
+            let task = seed_setup_test_task_with_path(&conn, work.to_str().unwrap());
+            db::upsert_task_step(
+                &conn,
+                task.id,
+                "workflow_step_1",
+                "Create PR",
+                "in_progress",
+                Some("create_pull_request"),
+                "",
+                true,
+                false,
+            )
+            .unwrap();
+            task.id
+        };
+
+        let cfg = workflow_spec::CreatePullRequestStepConfig {
+            template_path: None,
+            custom_template: "{title}\n\n{summary}".to_string(),
+            prompt: "Summarize".to_string(),
+            agent: "local".to_string(),
+            model: None,
+            effort: None,
+            base_branch: Some("main".to_string()),
+            draft: false,
+        };
+        let item = WorkflowExecutionStep {
+            step_key: "workflow_step_1".to_string(),
+            step_type: "create_pull_request".to_string(),
+            title: "Create PR".to_string(),
+            command: "create_pull_request".to_string(),
+            agent_config: None,
+            github_config: None,
+            commit_push_config: None,
+            create_pr_config: Some(cfg.clone()),
+            js_script_config: None,
+            js_install_config: None,
+            slack_notification: None,
+        };
+
+        let mut imported_diff = None;
+        let ok = run_create_pr_step_with_repo_detector(
+            &h.runner,
+            task_id,
+            &item,
+            work.to_str().unwrap(),
+            &cfg,
+            &mut imported_diff,
+            |_| Some(("acme".to_string(), "web".to_string())),
+        );
+        assert!(ok);
+        assert_eq!(h.llm.raw_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(h.pr_refresh.count.load(Ordering::SeqCst), 1);
+
+        let pr_events = h.events.pr_updated.lock().unwrap();
+        assert_eq!(pr_events.len(), 1);
+        assert_eq!(pr_events[0].task_id, task_id);
+        assert_eq!(pr_events[0].pr_url, "https://github.com/acme/web/pull/100");
+        drop(pr_events);
+
+        let conn = h.conn.lock().unwrap();
+        let task = db::get_task(&conn, task_id).unwrap().unwrap();
+        assert_eq!(
+            task.pr_url.as_deref(),
+            Some("https://github.com/acme/web/pull/100")
+        );
+        let step = db::get_task_step(&conn, task_id, "workflow_step_1")
+            .unwrap()
+            .unwrap();
+        assert_eq!(step.status, "completed");
+        assert_eq!(
+            step.subtitle.as_deref(),
+            Some("https://github.com/acme/web/pull/100")
+        );
+    }
+}

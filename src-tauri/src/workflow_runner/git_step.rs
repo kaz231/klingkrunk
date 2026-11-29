@@ -1,0 +1,395 @@
+use super::claude::run_claude_oneshot_prompt;
+use super::engine::{WorkflowExecutionStep, WorkflowRunner};
+use super::prompts::{
+    MAX_COMMIT_DIFF_CHARS, build_commit_summary_user_prompt, render_commit_message,
+};
+use crate::{git, workflow_spec};
+
+pub(crate) fn ensure_ssh_agent_ready_for_remote(
+    runner: &WorkflowRunner,
+    task_id: i64,
+    step_key: &str,
+    worktree_path: &str,
+) -> Result<(), String> {
+    if !git::origin_uses_ssh(worktree_path) {
+        return Ok(());
+    }
+
+    let (ready, detail) = git::check_ssh_agent_ready()?;
+    if ready {
+        return Ok(());
+    }
+
+    let sock_info = git::resolve_ssh_auth_sock().unwrap_or_else(|| "<unset>".to_string());
+    runner.emit_and_append_log(
+        task_id,
+        step_key,
+        &format!(
+            "SSH agent is locked or has no keys available (SSH_AUTH_SOCK={sock_info}). Waiting up to 120s for SSH agent access (e.g. unlock 1Password)...\n{}\n",
+            if detail.is_empty() { "" } else { &detail }
+        ),
+    );
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+    let mut last_detail = detail;
+    while std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        match git::check_ssh_agent_ready() {
+            Ok((true, _)) => {
+                runner.emit_and_append_log(
+                    task_id,
+                    step_key,
+                    "SSH agent is now unlocked and ready.\n",
+                );
+                return Ok(());
+            }
+            Ok((false, d)) => {
+                last_detail = d;
+            }
+            Err(err) => {
+                last_detail = err;
+            }
+        }
+    }
+
+    Err(format!(
+        "Timed out after 120s waiting for SSH agent access (SSH_AUTH_SOCK={sock_info}). Last `ssh-add -l` output: {last_detail}"
+    ))
+}
+
+pub(crate) fn generate_commit_summary_with_claude(
+    runner: &WorkflowRunner,
+    task_id: i64,
+    step_key: &str,
+    worktree_path: &str,
+    cfg: &workflow_spec::CommitPushStepConfig,
+    prompt: &str,
+) -> Result<String, String> {
+    let stdout = run_claude_oneshot_prompt(
+        runner,
+        task_id,
+        step_key,
+        worktree_path,
+        cfg.model.as_deref(),
+        cfg.effort.as_deref(),
+        prompt,
+    )?;
+    let summary = crate::llm::sanitize_commit_summary(&stdout);
+    if summary.is_empty() {
+        return Err("Claude Code CLI returned an empty commit summary".to_string());
+    }
+    Ok(summary)
+}
+
+pub(crate) fn run_commit_push_step(
+    runner: &WorkflowRunner,
+    task_id: i64,
+    item: &WorkflowExecutionStep,
+    worktree_path: &str,
+    cfg: &workflow_spec::CommitPushStepConfig,
+) -> bool {
+    runner.emit_and_append_log(
+        task_id,
+        &item.step_key,
+        "Staging all changes (git add -A)...\n",
+    );
+    if let Err(err) = git::stage_all(worktree_path) {
+        runner.emit_and_append_log(task_id, &item.step_key, &format!("{err}\n"));
+        runner.finish_step(task_id, &item.step_key, "failed", Some(&item.command));
+        return false;
+    }
+
+    let has_changes = match git::has_staged_changes(worktree_path) {
+        Ok(changed) => changed,
+        Err(err) => {
+            runner.emit_and_append_log(task_id, &item.step_key, &format!("{err}\n"));
+            runner.finish_step(task_id, &item.step_key, "failed", Some(&item.command));
+            return false;
+        }
+    };
+
+    if let Some(husky_msg) = git::ensure_husky_worktree_support(worktree_path) {
+        runner.emit_and_append_log(task_id, &item.step_key, &husky_msg);
+    }
+
+    if !has_changes {
+        if let Err(err) =
+            ensure_ssh_agent_ready_for_remote(runner, task_id, &item.step_key, worktree_path)
+        {
+            runner.emit_and_append_log(task_id, &item.step_key, &format!("{err}\n"));
+            runner.finish_step(task_id, &item.step_key, "failed", Some(&item.command));
+            return false;
+        }
+        runner.emit_and_append_log(
+            task_id,
+            &item.step_key,
+            "No changes to commit. Pushing branch if ahead (git push -u origin HEAD)...\n",
+        );
+        match git::push_head_with_upstream(worktree_path) {
+            Ok(out) => {
+                if !out.is_empty() {
+                    runner.emit_and_append_log(task_id, &item.step_key, &format!("{out}\n"));
+                }
+                runner.finish_step(task_id, &item.step_key, "completed", Some(&item.command));
+                return true;
+            }
+            Err(err) => {
+                runner.emit_and_append_log(task_id, &item.step_key, &format!("{err}\n"));
+                runner.finish_step(task_id, &item.step_key, "failed", Some(&item.command));
+                return false;
+            }
+        }
+    }
+
+    let task = match runner.repo.get_task(task_id) {
+        Ok(Some(t)) => t,
+        Ok(None) => {
+            runner.emit_and_append_log(
+                task_id,
+                &item.step_key,
+                &format!("Task {task_id} not found.\n"),
+            );
+            runner.finish_step(task_id, &item.step_key, "failed", Some(&item.command));
+            return false;
+        }
+        Err(err) => {
+            runner.emit_and_append_log(
+                task_id,
+                &item.step_key,
+                &format!("Failed to load task {task_id}: {err}\n"),
+            );
+            runner.finish_step(task_id, &item.step_key, "failed", Some(&item.command));
+            return false;
+        }
+    };
+
+    let ai_summary = if cfg.message_template.contains("{ai_summary}") {
+        let (git_status, git_diff) =
+            match git::get_staged_status_and_diff(worktree_path, MAX_COMMIT_DIFF_CHARS) {
+                Ok(pair) => pair,
+                Err(err) => {
+                    runner.emit_and_append_log(task_id, &item.step_key, &format!("{err}\n"));
+                    runner.finish_step(task_id, &item.step_key, "failed", Some(&item.command));
+                    return false;
+                }
+            };
+
+        let user_prompt = build_commit_summary_user_prompt(
+            cfg.summary_prompt.as_deref(),
+            &task,
+            &git_status,
+            &git_diff,
+        );
+
+        runner.emit_and_append_log(
+            task_id,
+            &item.step_key,
+            &format!("Generating commit summary using {}...\n", cfg.agent),
+        );
+
+        let summary_result = match cfg.agent.as_str() {
+            "local" => runner.llm.generate_commit_summary(
+                cfg.model.as_deref(),
+                "You generate concise single-line git commit summaries from git diffs and issue context. Output ONLY the commit summary line without quotes, markdown, or explanations.",
+                &user_prompt,
+            ),
+            "claude" => generate_commit_summary_with_claude(
+                runner,
+                task_id,
+                &item.step_key,
+                worktree_path,
+                cfg,
+                &user_prompt,
+            ),
+            other => Err(format!("Unsupported AI agent for Commit & Push: {other}")),
+        };
+
+        match summary_result {
+            Ok(summary) => {
+                runner.emit_and_append_log(
+                    task_id,
+                    &item.step_key,
+                    &format!("Generated summary: {summary}\n"),
+                );
+                summary
+            }
+            Err(err) => {
+                runner.emit_and_append_log(
+                    task_id,
+                    &item.step_key,
+                    &format!("Failed to generate commit summary: {err}\n"),
+                );
+                runner.finish_step(task_id, &item.step_key, "failed", Some(&item.command));
+                return false;
+            }
+        }
+    } else {
+        String::new()
+    };
+
+    let commit_message = render_commit_message(&cfg.message_template, &task, &ai_summary)
+        .trim()
+        .to_string();
+    if commit_message.is_empty() {
+        runner.emit_and_append_log(
+            task_id,
+            &item.step_key,
+            "Rendered commit message is empty.\n",
+        );
+        runner.finish_step(task_id, &item.step_key, "failed", Some(&item.command));
+        return false;
+    }
+
+    runner.emit_and_append_log(
+        task_id,
+        &item.step_key,
+        &format!("Committing with message: {commit_message}\n"),
+    );
+    match git::commit_with_message(worktree_path, &commit_message) {
+        Ok(out) => {
+            if !out.is_empty() {
+                runner.emit_and_append_log(task_id, &item.step_key, &format!("{out}\n"));
+            }
+        }
+        Err(err) => {
+            runner.emit_and_append_log(task_id, &item.step_key, &format!("{err}\n"));
+            runner.finish_step(task_id, &item.step_key, "failed", Some(&item.command));
+            return false;
+        }
+    }
+
+    if let Err(err) =
+        ensure_ssh_agent_ready_for_remote(runner, task_id, &item.step_key, worktree_path)
+    {
+        runner.emit_and_append_log(task_id, &item.step_key, &format!("{err}\n"));
+        runner.finish_step(task_id, &item.step_key, "failed", Some(&item.command));
+        return false;
+    }
+
+    runner.emit_and_append_log(
+        task_id,
+        &item.step_key,
+        "Pushing to origin (git push -u origin HEAD)...\n",
+    );
+    match git::push_head_with_upstream(worktree_path) {
+        Ok(out) => {
+            if !out.is_empty() {
+                runner.emit_and_append_log(task_id, &item.step_key, &format!("{out}\n"));
+            }
+            runner.finish_step(task_id, &item.step_key, "completed", Some(&item.command));
+            true
+        }
+        Err(err) => {
+            runner.emit_and_append_log(task_id, &item.step_key, &format!("{err}\n"));
+            runner.finish_step(task_id, &item.step_key, "failed", Some(&item.command));
+            false
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::engine::WorkflowExecutionStep;
+    use super::super::test_fixtures::{build_test_runner_harness, seed_setup_test_task_with_path};
+    use super::run_commit_push_step;
+    use crate::{db, git, workflow_spec};
+    use std::path::Path;
+    use std::sync::atomic::Ordering;
+
+    fn run_git(dir: &Path, args: &[&str]) {
+        let out = git::git_command(Some(dir)).args(args).output().unwrap();
+        assert!(
+            out.status.success(),
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    #[test]
+    fn commit_push_step_uses_llm_completer_commits_and_pushes_to_bare_remote() {
+        let tmp = crate::test_support::tempdir().unwrap();
+        let bare = tmp.path().join("origin.git");
+        let work = tmp.path().join("work");
+        std::fs::create_dir_all(&bare).unwrap();
+        std::fs::create_dir_all(&work).unwrap();
+
+        run_git(&bare, &["init", "--bare"]);
+        run_git(&work, &["init", "-b", "main"]);
+        run_git(&work, &["config", "user.email", "test@example.com"]);
+        run_git(&work, &["config", "user.name", "Test User"]);
+        let bare_url = format!("file://{}", bare.display());
+        run_git(&work, &["remote", "add", "origin", &bare_url]);
+
+        std::fs::write(work.join("README.md"), "# Init\n").unwrap();
+        run_git(&work, &["add", "README.md"]);
+        run_git(&work, &["commit", "-m", "init"]);
+        run_git(&work, &["push", "-u", "origin", "main"]);
+
+        // Create uncommitted change to trigger LLM summary + commit + push.
+        std::fs::write(work.join("change.txt"), "hello\n").unwrap();
+
+        let h = build_test_runner_harness();
+        *h.llm.commit_result.lock().unwrap() = Ok("add change file".to_string());
+        let task_id = {
+            let conn = h.conn.lock().unwrap();
+            let task = seed_setup_test_task_with_path(&conn, work.to_str().unwrap());
+            db::upsert_task_step(
+                &conn,
+                task.id,
+                "workflow_step_1",
+                "Commit & Push",
+                "in_progress",
+                Some("commit_push"),
+                "",
+                true,
+                false,
+            )
+            .unwrap();
+            task.id
+        };
+
+        let cfg = workflow_spec::CommitPushStepConfig {
+            message_template: "{issue_key}: {ai_summary}".to_string(),
+            summary_prompt: None,
+            agent: "local".to_string(),
+            model: Some("qwen".to_string()),
+            effort: None,
+        };
+        let item = WorkflowExecutionStep {
+            step_key: "workflow_step_1".to_string(),
+            step_type: "commit_push".to_string(),
+            title: "Commit & Push".to_string(),
+            command: "commit_push".to_string(),
+            agent_config: None,
+            github_config: None,
+            commit_push_config: Some(cfg.clone()),
+            create_pr_config: None,
+            js_script_config: None,
+            js_install_config: None,
+            slack_notification: None,
+        };
+
+        assert!(run_commit_push_step(
+            &h.runner,
+            task_id,
+            &item,
+            work.to_str().unwrap(),
+            &cfg
+        ));
+        assert_eq!(h.llm.commit_calls.load(Ordering::SeqCst), 1);
+
+        let log_out = git::git_command(Some(&work))
+            .args(["log", "-1", "--pretty=%s"])
+            .output()
+            .unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&log_out.stdout).trim(),
+            "#101: add change file"
+        );
+        assert!(
+            git::is_branch_pushed_to_origin(work.to_str().unwrap(), "main").unwrap(),
+            "branch should be pushed to bare file:// remote"
+        );
+    }
+}

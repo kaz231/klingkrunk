@@ -1,0 +1,1027 @@
+use klingkrunk_app_lib::db::{
+    NewTask, StepTelemetry, TaskStep, add_project, create_task, get_step_telemetry, get_task_step,
+    init_schema, list_task_steps, upsert_task_step_with_config,
+};
+use klingkrunk_app_lib::git::{enable_hermetic_git_for_process, git_command_hermetic};
+use klingkrunk_app_lib::telemetry::{
+    SqliteTelemetryStore, TelemetryEventSink, TelemetryStore, serve_telemetry_stream_with,
+    start_telemetry_server_with, write_claude_hooks_settings,
+};
+use klingkrunk_app_lib::terminal::{MAX_BACKLOG_BYTES, TerminalEventSink, TerminalState};
+use klingkrunk_app_lib::workflow_runner::{
+    ClaudeHooksPreparer, CreatePrOutcome, LlmCompleter, PrRefreshTrigger, SqliteWorkflowRepo,
+    StepLogFlusher, TaskAgentTerminalEvent, TaskPrUpdatedEvent, TaskStepLogEvent,
+    TaskStepUpdatedEvent, TerminalSpawner, WorkflowEventSink, WorkflowExecutionStep,
+    WorkflowMcpBridge, WorkflowRepo, WorkflowRunner, reconstruct_retry_workflow_steps,
+};
+use klingkrunk_app_lib::workflow_spec::SlackNotificationConfig;
+use rusqlite::Connection;
+use std::fs;
+use std::io::{ErrorKind, Read, Write};
+use std::net::TcpStream;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::Duration;
+use tempfile::tempdir;
+
+struct RecordingWorkflowSink {
+    step_updates: Mutex<Vec<TaskStepUpdatedEvent>>,
+    step_logs: Mutex<Vec<TaskStepLogEvent>>,
+    notify_tx: mpsc::Sender<(String, String)>,
+}
+
+impl RecordingWorkflowSink {
+    fn new(notify_tx: mpsc::Sender<(String, String)>) -> Self {
+        Self {
+            step_updates: Mutex::new(Vec::new()),
+            step_logs: Mutex::new(Vec::new()),
+            notify_tx,
+        }
+    }
+}
+
+impl WorkflowEventSink for RecordingWorkflowSink {
+    fn emit_step_updated(&self, event: TaskStepUpdatedEvent) {
+        let key = event.step.step_key.clone();
+        let status = event.step.status.clone();
+        self.step_updates.lock().unwrap().push(event);
+        let _ = self.notify_tx.send((key, status));
+    }
+
+    fn emit_step_log(&self, event: TaskStepLogEvent) {
+        self.step_logs.lock().unwrap().push(event);
+    }
+
+    fn emit_telemetry_updated(&self, _telemetry: StepTelemetry) {}
+    fn emit_task_pr_updated(&self, _event: TaskPrUpdatedEvent) {}
+    fn emit_agent_terminal(&self, _event: TaskAgentTerminalEvent) {}
+}
+
+struct NoopTerminalSpawner;
+impl TerminalSpawner for NoopTerminalSpawner {
+    fn spawn_pty(
+        &self,
+        _id: String,
+        _cwd: Option<String>,
+        _program: &str,
+        _args: &[String],
+        _extra_env: &[(&str, String)],
+        _cols: u16,
+        _rows: u16,
+        _exit_tx: Option<mpsc::Sender<bool>>,
+    ) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+struct NoopLlmCompleter;
+impl LlmCompleter for NoopLlmCompleter {
+    fn generate_commit_summary(
+        &self,
+        _model_id: Option<&str>,
+        _system_prompt: &str,
+        _user_prompt: &str,
+    ) -> Result<String, String> {
+        Ok("chore: summary".to_string())
+    }
+
+    fn generate_raw_completion(
+        &self,
+        _model_id: Option<&str>,
+        _task_type: &str,
+        _system_prompt: &str,
+        _user_prompt: &str,
+    ) -> Result<String, String> {
+        Ok("ok".to_string())
+    }
+}
+
+struct NoopPrRefresh;
+impl PrRefreshTrigger for NoopPrRefresh {
+    fn trigger_refresh(&self) {}
+}
+
+struct FailingSlackMcpBridge {
+    slack_calls: Mutex<Vec<(i64, String, String)>>,
+}
+
+impl FailingSlackMcpBridge {
+    fn new() -> Self {
+        Self {
+            slack_calls: Mutex::new(Vec::new()),
+        }
+    }
+}
+
+impl WorkflowMcpBridge for FailingSlackMcpBridge {
+    fn call_github_tool(
+        &self,
+        _project_id: i64,
+        _tool_name: &str,
+        _arguments: serde_json::Value,
+    ) -> Result<serde_json::Value, String> {
+        Ok(serde_json::json!({ "ok": true }))
+    }
+
+    fn find_or_create_pull_request(
+        &self,
+        _project_id: i64,
+        _owner: &str,
+        _repo: &str,
+        _head: &str,
+        _base: &str,
+        _title: &str,
+        _body: &str,
+        _draft: bool,
+    ) -> Result<CreatePrOutcome, String> {
+        Ok(CreatePrOutcome {
+            url: "https://github.com/acme/web/pull/1".to_string(),
+            created: true,
+            diff: None,
+        })
+    }
+
+    fn send_slack_message(
+        &self,
+        project_id: i64,
+        channel_id: &str,
+        message: &str,
+    ) -> Result<(String, String), String> {
+        self.slack_calls.lock().unwrap().push((
+            project_id,
+            channel_id.to_string(),
+            message.to_string(),
+        ));
+        Err("simulated slack outage".to_string())
+    }
+}
+
+struct NoopClaudeHooks;
+impl ClaudeHooksPreparer for NoopClaudeHooks {
+    fn prepare_claude_hooks(&self, _task_id: i64, _step_key: &str) -> (u16, Option<PathBuf>) {
+        (0, None)
+    }
+
+    fn collect_worktree_transcripts(
+        &self,
+        _task_id: i64,
+        _step_key: &str,
+        _worktree_path: &str,
+        _since: std::time::SystemTime,
+    ) -> Vec<klingkrunk_app_lib::telemetry::CollectedWorktreeTranscript> {
+        Vec::new()
+    }
+}
+
+fn make_shell_step(
+    step_key: &str,
+    title: &str,
+    command: &str,
+    slack_notification: Option<SlackNotificationConfig>,
+) -> WorkflowExecutionStep {
+    WorkflowExecutionStep {
+        step_key: step_key.to_string(),
+        step_type: "script".to_string(),
+        title: title.to_string(),
+        command: command.to_string(),
+        agent_config: None,
+        github_config: None,
+        commit_push_config: None,
+        create_pr_config: None,
+        js_script_config: None,
+        js_install_config: None,
+        slack_notification,
+    }
+}
+
+fn wait_for_step_terminal_status(
+    rx: &mpsc::Receiver<(String, String)>,
+    target_key: &str,
+    target_status: &str,
+) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    loop {
+        let now = std::time::Instant::now();
+        assert!(
+            now < deadline,
+            "timed out waiting for step '{target_key}' to reach '{target_status}'"
+        );
+        let remaining = deadline - now;
+        let (key, status) = rx
+            .recv_timeout(remaining)
+            .expect("workflow event channel closed prematurely");
+        if key == target_key && status == target_status {
+            return;
+        }
+    }
+}
+
+fn git_hermetic(dir: &Path, args: &[&str]) {
+    let out = git_command_hermetic(Some(dir))
+        .args(args)
+        .output()
+        .expect("spawn git");
+    assert!(
+        out.status.success(),
+        "git {} failed: {}",
+        args.join(" "),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+fn workflow_multi_step_fail_fast_retry_and_slack_sidekick() {
+    enable_hermetic_git_for_process();
+
+    let dir = tempdir().unwrap();
+    let repo_dir = dir.path().join("repo");
+    fs::create_dir_all(&repo_dir).unwrap();
+    git_hermetic(&repo_dir, &["init", "-b", "main"]);
+    git_hermetic(&repo_dir, &["config", "user.name", "Tester"]);
+    git_hermetic(&repo_dir, &["config", "user.email", "tester@example.com"]);
+    fs::write(repo_dir.join("README.md"), "init\n").unwrap();
+    git_hermetic(&repo_dir, &["add", "-A"]);
+    git_hermetic(&repo_dir, &["commit", "-m", "initial"]);
+
+    let db_path = dir.path().join("workflow.db");
+    let conn = Arc::new(Mutex::new(Connection::open(&db_path).unwrap()));
+    {
+        let guard = conn.lock().unwrap();
+        init_schema(&guard).unwrap();
+    }
+
+    let task = {
+        let guard = conn.lock().unwrap();
+        let proj = add_project(&guard, repo_dir.to_str().unwrap()).unwrap();
+        create_task(
+            &guard,
+            &NewTask {
+                project_id: proj.id,
+                issue_provider: "github",
+                issue_repo: Some("acme/web"),
+                issue_key: "SF-10",
+                issue_summary: "Workflow runtime test",
+                issue_status: Some("open"),
+                issue_priority: None,
+                issue_type: None,
+                issue_assignee: None,
+                issue_description: "desc",
+                issue_url: None,
+                worktree_name: "sf-10",
+                worktree_path: repo_dir.to_str().unwrap(),
+            },
+        )
+        .unwrap()
+    };
+
+    let (notify_tx, notify_rx) = mpsc::channel();
+    let events = Arc::new(RecordingWorkflowSink::new(notify_tx));
+    let repo: Arc<dyn WorkflowRepo> = Arc::new(SqliteWorkflowRepo::new(Arc::clone(&conn)));
+    let flusher = Arc::new(StepLogFlusher::new(Arc::clone(&repo)));
+    let mcp = Arc::new(FailingSlackMcpBridge::new());
+
+    let runner = WorkflowRunner {
+        repo: Arc::clone(&repo),
+        events: Arc::clone(&events) as Arc<dyn WorkflowEventSink>,
+        log_flusher: Some(Arc::clone(&flusher)),
+        terminal: Arc::new(NoopTerminalSpawner),
+        llm: Arc::new(NoopLlmCompleter),
+        pr_refresh: Arc::new(NoopPrRefresh),
+        mcp: Arc::clone(&mcp) as Arc<dyn WorkflowMcpBridge>,
+        hooks: Arc::new(NoopClaudeHooks),
+    };
+
+    let steps = vec![
+        make_shell_step(
+            "workflow_step_1",
+            "Step 1",
+            "echo step1-ok && echo step1 > step1.txt",
+            Some(SlackNotificationConfig {
+                channel_id: "C123".to_string(),
+                message_template: "Step 1 done".to_string(),
+            }),
+        ),
+        make_shell_step(
+            "workflow_step_2",
+            "Step 2",
+            "echo step2-failing >&2; exit 2",
+            Some(SlackNotificationConfig {
+                channel_id: "C123".to_string(),
+                message_template: "Step 2 done".to_string(),
+            }),
+        ),
+        make_shell_step("workflow_step_3", "Step 3", "echo step3-ok", None),
+    ];
+
+    runner
+        .start_workflow_steps(task.id, repo_dir.to_string_lossy().into_owned(), steps)
+        .unwrap();
+
+    // Wait for Step 1 Slack sidekick failure and Step 2 fail-fast failure
+    wait_for_step_terminal_status(&notify_rx, "workflow_step_1_notify", "failed");
+    wait_for_step_terminal_status(&notify_rx, "workflow_step_2", "failed");
+
+    let steps_after_fail: Vec<TaskStep> = {
+        let guard = conn.lock().unwrap();
+        list_task_steps(&guard, task.id).unwrap()
+    };
+    let s1 = steps_after_fail
+        .iter()
+        .find(|s| s.step_key == "workflow_step_1")
+        .unwrap();
+    let s1_notify = steps_after_fail
+        .iter()
+        .find(|s| s.step_key == "workflow_step_1_notify")
+        .unwrap();
+    let s2 = steps_after_fail
+        .iter()
+        .find(|s| s.step_key == "workflow_step_2")
+        .unwrap();
+    let s2_notify = steps_after_fail
+        .iter()
+        .find(|s| s.step_key == "workflow_step_2_notify")
+        .unwrap();
+    let s3 = steps_after_fail
+        .iter()
+        .find(|s| s.step_key == "workflow_step_3")
+        .unwrap();
+
+    assert_eq!(s1.status, "completed");
+    assert!(s1.logs.contains("step1-ok"));
+    assert_eq!(s1_notify.status, "failed");
+    assert_eq!(s2.status, "failed");
+    assert!(s2.logs.contains("step2-failing"));
+    assert_eq!(
+        s2_notify.status, "pending",
+        "failed step must skip Slack sidekick"
+    );
+    assert_eq!(s3.status, "pending", "fail-fast must leave Step 3 pending");
+    assert_eq!(mcp.slack_calls.lock().unwrap().len(), 1);
+
+    // Seed distinct telemetry on Step 1 and Step 2 before retry to verify Step 1 preservation & Step 2 reset
+    {
+        let guard = conn.lock().unwrap();
+        let t1 = get_step_telemetry(&guard, task.id, "workflow_step_1")
+            .unwrap()
+            .unwrap();
+        assert!(t1.diff_snapshot.contains("step1.txt"));
+        guard
+            .execute(
+                "UPDATE step_telemetry SET cost_usd = 1.25 WHERE task_id = ?1 AND step_key = 'workflow_step_1'",
+                [task.id],
+            )
+            .unwrap();
+        guard
+            .execute(
+                "UPDATE step_telemetry SET cost_usd = 9.99 WHERE task_id = ?1 AND step_key = 'workflow_step_2'",
+                [task.id],
+            )
+            .unwrap();
+
+        // Fix Step 2 command in DB so retry succeeds
+        upsert_task_step_with_config(
+            &guard,
+            task.id,
+            "workflow_step_2",
+            "script",
+            "Step 2",
+            "failed",
+            Some("echo step2-fixed"),
+            &s2.logs,
+            None,
+            false,
+            false,
+        )
+        .unwrap();
+    }
+
+    // Also verify reconstruct_retry_workflow_steps directly from Step 2
+    let reconstructed = {
+        let guard = conn.lock().unwrap();
+        let current = list_task_steps(&guard, task.id).unwrap();
+        reconstruct_retry_workflow_steps(&current, Some("workflow_step_2")).unwrap()
+    };
+    assert_eq!(
+        reconstructed
+            .iter()
+            .map(|s| s.step_key.as_str())
+            .collect::<Vec<_>>(),
+        vec!["workflow_step_2", "workflow_step_3"]
+    );
+    assert_eq!(reconstructed[0].command, "echo step2-fixed");
+
+    runner
+        .retry_workflow_steps(
+            task.id,
+            repo_dir.to_string_lossy().into_owned(),
+            Some("workflow_step_2".to_string()),
+        )
+        .unwrap();
+
+    wait_for_step_terminal_status(&notify_rx, "workflow_step_3", "completed");
+
+    let (s1_final, s2_final, s3_final, t1_final, t2_final) = {
+        let guard = conn.lock().unwrap();
+        (
+            get_task_step(&guard, task.id, "workflow_step_1")
+                .unwrap()
+                .unwrap(),
+            get_task_step(&guard, task.id, "workflow_step_2")
+                .unwrap()
+                .unwrap(),
+            get_task_step(&guard, task.id, "workflow_step_3")
+                .unwrap()
+                .unwrap(),
+            get_step_telemetry(&guard, task.id, "workflow_step_1")
+                .unwrap()
+                .unwrap(),
+            get_step_telemetry(&guard, task.id, "workflow_step_2")
+                .unwrap()
+                .unwrap(),
+        )
+    };
+
+    assert_eq!(s1_final.status, "completed");
+    assert_eq!(t1_final.cost_usd, 1.25);
+    assert_eq!(s2_final.status, "completed");
+    assert!(s2_final.logs.contains("step2-fixed"));
+    assert_eq!(
+        t2_final.cost_usd, 0.0,
+        "Step 2 telemetry should have been cleared on retry"
+    );
+    assert_eq!(s3_final.status, "completed");
+    assert!(s3_final.logs.contains("step3-ok"));
+
+    flusher.shutdown();
+}
+
+struct RecordingTelemetrySink {
+    events: Mutex<Vec<StepTelemetry>>,
+}
+
+impl RecordingTelemetrySink {
+    fn new() -> Self {
+        Self {
+            events: Mutex::new(Vec::new()),
+        }
+    }
+}
+
+impl TelemetryEventSink for RecordingTelemetrySink {
+    fn emit_telemetry_updated(&self, telemetry: StepTelemetry) {
+        self.events.lock().unwrap().push(telemetry);
+    }
+}
+
+fn send_http_request_with_fallback(
+    port: u16,
+    store: Arc<dyn TelemetryStore>,
+    sink: Arc<dyn TelemetryEventSink>,
+    raw_request: &[u8],
+) -> String {
+    let require_tcp = std::env::var("KLINGKRUNK_REQUIRE_TCP")
+        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+        .unwrap_or(false);
+
+    match TcpStream::connect(("127.0.0.1", port)) {
+        Ok(mut stream) => {
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            stream.write_all(raw_request).unwrap();
+            stream.flush().unwrap();
+            let mut resp = String::new();
+            stream.read_to_string(&mut resp).unwrap();
+            resp
+        }
+        Err(err) => {
+            assert!(
+                !require_tcp,
+                "KLINGKRUNK_REQUIRE_TCP=1 set, but TcpStream::connect failed: {err}"
+            );
+            #[cfg(unix)]
+            if err.kind() == ErrorKind::PermissionDenied {
+                let (mut client_stream, server_stream) =
+                    std::os::unix::net::UnixStream::pair().unwrap();
+                let handle = std::thread::spawn(move || {
+                    serve_telemetry_stream_with(server_stream, store, sink);
+                });
+                client_stream
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                client_stream.write_all(raw_request).unwrap();
+                client_stream.flush().unwrap();
+                let mut resp = String::new();
+                client_stream.read_to_string(&mut resp).unwrap();
+                handle.join().unwrap();
+                return resp;
+            }
+            panic!("TcpStream::connect failed unexpectedly: {err}");
+        }
+    }
+}
+
+fn encode_chunked(body: &[u8]) -> Vec<u8> {
+    let mid = body.len() / 2;
+    let first = &body[..mid];
+    let second = &body[mid..];
+    let mut out = Vec::new();
+    if !first.is_empty() {
+        out.extend_from_slice(format!("{:X}\r\n", first.len()).as_bytes());
+        out.extend_from_slice(first);
+        out.extend_from_slice(b"\r\n");
+    }
+    if !second.is_empty() {
+        out.extend_from_slice(format!("{:X}\r\n", second.len()).as_bytes());
+        out.extend_from_slice(second);
+        out.extend_from_slice(b"\r\n");
+    }
+    out.extend_from_slice(b"0\r\n\r\n");
+    out
+}
+
+fn build_post_request(target: &str, body: &[u8], chunked: bool) -> Vec<u8> {
+    let mut req = Vec::new();
+    if chunked {
+        let encoded = encode_chunked(body);
+        req.extend_from_slice(
+            format!(
+                "POST {target} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+            )
+            .as_bytes(),
+        );
+        req.extend_from_slice(&encoded);
+    } else {
+        req.extend_from_slice(
+            format!(
+                "POST {target} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            )
+            .as_bytes(),
+        );
+        req.extend_from_slice(body);
+    }
+    req
+}
+
+#[test]
+fn telemetry_http_hooks_otlp_chunked_and_transcript_tailing() {
+    let dir = tempdir().unwrap();
+    let proj_dir = dir.path().join("proj");
+    let home_dir = dir.path().join("home");
+    fs::create_dir_all(&proj_dir).unwrap();
+    fs::create_dir_all(&home_dir).unwrap();
+
+    let conn = Arc::new(Mutex::new(
+        Connection::open(dir.path().join("telemetry.db")).unwrap(),
+    ));
+    let task = {
+        let guard = conn.lock().unwrap();
+        init_schema(&guard).unwrap();
+        let proj = add_project(&guard, proj_dir.to_str().unwrap()).unwrap();
+        create_task(
+            &guard,
+            &NewTask {
+                project_id: proj.id,
+                issue_provider: "github",
+                issue_repo: Some("acme/web"),
+                issue_key: "SF-20",
+                issue_summary: "Telemetry test",
+                issue_status: Some("open"),
+                issue_priority: None,
+                issue_type: None,
+                issue_assignee: None,
+                issue_description: "desc",
+                issue_url: None,
+                worktree_name: "sf-20",
+                worktree_path: proj_dir.to_str().unwrap(),
+            },
+        )
+        .unwrap()
+    };
+
+    let store_concrete = Arc::new(SqliteTelemetryStore(Arc::clone(&conn)));
+    let sink_concrete = Arc::new(RecordingTelemetrySink::new());
+    let store: Arc<dyn TelemetryStore> = store_concrete;
+    let sink: Arc<dyn TelemetryEventSink> =
+        Arc::clone(&sink_concrete) as Arc<dyn TelemetryEventSink>;
+
+    let state = start_telemetry_server_with(Arc::clone(&store), Arc::clone(&sink)).unwrap();
+    assert!(state.port > 0);
+
+    // Verify write_claude_hooks_settings output
+    let hooks_file =
+        write_claude_hooks_settings(&home_dir, state.port, task.id, "workflow_step_1").unwrap();
+    let hooks_raw = fs::read_to_string(&hooks_file).unwrap();
+    let hooks_json: serde_json::Value = serde_json::from_str(&hooks_raw).unwrap();
+    let cmd = hooks_json["hooks"]["UserPromptSubmit"][0]["hooks"][0]["command"]
+        .as_str()
+        .unwrap();
+    assert!(cmd.contains(&format!(
+        "http://127.0.0.1:{}/hooks?task_id={}&step_key=workflow_step_1",
+        state.port, task.id
+    )));
+
+    // Create transcript .jsonl with initial Skill tool_use line
+    let transcript_path = dir.path().join("transcript.jsonl");
+    let line1 = serde_json::json!({
+        "message": {
+            "content": [{
+                "type": "tool_use",
+                "id": "tu-1",
+                "name": "Skill",
+                "input": { "skill": "verification-before-completion" }
+            }]
+        }
+    });
+    fs::write(&transcript_path, format!("{line1}\n")).unwrap();
+
+    // 1. UserPromptSubmit
+    let hook1_body = serde_json::json!({
+        "hook_event_name": "UserPromptSubmit",
+        "session_id": "sess-rt-1",
+        "prompt": "/grill-me inspect telemetry"
+    })
+    .to_string();
+    let resp1 = send_http_request_with_fallback(
+        state.port,
+        Arc::clone(&store),
+        Arc::clone(&sink),
+        &build_post_request(
+            &format!("/hooks?task_id={}&step_key=workflow_step_1", task.id),
+            hook1_body.as_bytes(),
+            false,
+        ),
+    );
+    assert!(resp1.starts_with("HTTP/1.1 200 OK") && resp1.ends_with("{}"));
+
+    // 2. PostToolUse (chunked) with transcript_path -> reads line 1 via TranscriptTailer
+    let hook2_body = serde_json::json!({
+        "hook_event_name": "PostToolUse",
+        "tool_name": "Bash",
+        "transcript_path": transcript_path.to_string_lossy()
+    })
+    .to_string();
+    let resp2 = send_http_request_with_fallback(
+        state.port,
+        Arc::clone(&store),
+        Arc::clone(&sink),
+        &build_post_request(
+            &format!("/hooks?task_id={}&step_key=workflow_step_1", task.id),
+            hook2_body.as_bytes(),
+            true,
+        ),
+    );
+    assert!(resp2.starts_with("HTTP/1.1 200 OK") && resp2.ends_with("{}"));
+
+    // Append line 2 (mcp__ tool) and send Stop -> incremental TranscriptTailer reads delta only
+    let line2 = serde_json::json!({
+        "message": {
+            "content": [{
+                "type": "tool_use",
+                "id": "tu-2",
+                "name": "mcp__github__get_issue",
+                "input": { "issue_number": 20 }
+            }]
+        }
+    });
+    {
+        let mut f = fs::OpenOptions::new()
+            .append(true)
+            .open(&transcript_path)
+            .unwrap();
+        writeln!(f, "{line2}").unwrap();
+    }
+    let hook3_body = serde_json::json!({
+        "hook_event_name": "Stop",
+        "transcript_path": transcript_path.to_string_lossy()
+    })
+    .to_string();
+    let resp3 = send_http_request_with_fallback(
+        state.port,
+        Arc::clone(&store),
+        Arc::clone(&sink),
+        &build_post_request(
+            &format!("/hooks?task_id={}&step_key=workflow_step_1", task.id),
+            hook3_body.as_bytes(),
+            false,
+        ),
+    );
+    assert!(resp3.starts_with("HTTP/1.1 200 OK") && resp3.ends_with("{}"));
+
+    // 3. /v1/metrics (chunked OTLP claude_code.cost.usage)
+    let metrics_body = serde_json::json!({
+        "resourceMetrics": [{
+            "resource": {
+                "attributes": [
+                    { "key": "sf.task_id", "value": { "intValue": task.id.to_string() } },
+                    { "key": "sf.step_key", "value": { "stringValue": "workflow_step_1" } }
+                ]
+            },
+            "scopeMetrics": [{
+                "metrics": [{
+                    "name": "claude_code.cost.usage",
+                    "sum": {
+                        "aggregationTemporality": 1,
+                        "dataPoints": [{
+                            "asDouble": 0.42,
+                            "attributes": [
+                                { "key": "session.id", "value": { "stringValue": "sess-rt-1" } }
+                            ]
+                        }]
+                    }
+                }]
+            }]
+        }]
+    })
+    .to_string();
+    let resp4 = send_http_request_with_fallback(
+        state.port,
+        Arc::clone(&store),
+        Arc::clone(&sink),
+        &build_post_request("/v1/metrics", metrics_body.as_bytes(), true),
+    );
+    assert!(resp4.starts_with("HTTP/1.1 200 OK") && resp4.ends_with("{}"));
+
+    // 4. /v1/logs (OTLP Skill + mcp__*)
+    let logs_body = serde_json::json!({
+        "resourceLogs": [{
+            "resource": {
+                "attributes": [
+                    { "key": "sf.task_id", "value": { "stringValue": task.id.to_string() } },
+                    { "key": "sf.step_key", "value": { "stringValue": "workflow_step_1" } }
+                ]
+            },
+            "scopeLogs": [{
+                "logRecords": [
+                    {
+                        "attributes": [
+                            { "key": "session.id", "value": { "stringValue": "sess-rt-1" } },
+                            { "key": "tool_name", "value": { "stringValue": "Skill" } },
+                            { "key": "skill_name", "value": { "stringValue": "systematic-debugging" } }
+                        ]
+                    },
+                    {
+                        "attributes": [
+                            { "key": "tool_name", "value": { "stringValue": "mcp__slack__post_message" } }
+                        ]
+                    }
+                ]
+            }]
+        }]
+    })
+    .to_string();
+    let resp5 = send_http_request_with_fallback(
+        state.port,
+        Arc::clone(&store),
+        Arc::clone(&sink),
+        &build_post_request("/v1/logs", logs_body.as_bytes(), false),
+    );
+    assert!(resp5.starts_with("HTTP/1.1 200 OK") && resp5.ends_with("{}"));
+
+    let persisted = {
+        let guard = conn.lock().unwrap();
+        get_step_telemetry(&guard, task.id, "workflow_step_1")
+            .unwrap()
+            .unwrap()
+    };
+    assert_eq!(persisted.claude_session_id.as_deref(), Some("sess-rt-1"));
+    assert!((persisted.cost_usd - 0.42).abs() < 1e-6);
+    assert!(persisted.mcp_used);
+    let skill_names: Vec<&str> = persisted.skills.iter().map(|s| s.name.as_str()).collect();
+    assert!(skill_names.contains(&"grill-me"));
+    assert!(skill_names.contains(&"verification-before-completion"));
+    assert!(skill_names.contains(&"systematic-debugging"));
+    assert!(sink_concrete.events.lock().unwrap().len() >= 5);
+}
+
+type PtyExitHook = Box<dyn Fn(&str, bool) + Send + Sync>;
+
+struct RecordingTerminalSink {
+    output: Mutex<Vec<u8>>,
+    exits: Mutex<Vec<(String, bool)>>,
+    on_exit_hook: Option<PtyExitHook>,
+    output_notify: Option<mpsc::Sender<usize>>,
+}
+
+impl RecordingTerminalSink {
+    fn new() -> Self {
+        Self {
+            output: Mutex::new(Vec::new()),
+            exits: Mutex::new(Vec::new()),
+            on_exit_hook: None,
+            output_notify: None,
+        }
+    }
+
+    fn with_exit_hook(hook: impl Fn(&str, bool) + Send + Sync + 'static) -> Self {
+        Self {
+            output: Mutex::new(Vec::new()),
+            exits: Mutex::new(Vec::new()),
+            on_exit_hook: Some(Box::new(hook)),
+            output_notify: None,
+        }
+    }
+
+    fn with_output_notify(tx: mpsc::Sender<usize>) -> Self {
+        Self {
+            output: Mutex::new(Vec::new()),
+            exits: Mutex::new(Vec::new()),
+            on_exit_hook: None,
+            output_notify: Some(tx),
+        }
+    }
+}
+
+impl TerminalEventSink for RecordingTerminalSink {
+    fn on_output(&self, _id: &str, chunk: &[u8]) {
+        let total = {
+            let mut guard = self.output.lock().unwrap();
+            guard.extend_from_slice(chunk);
+            guard.len()
+        };
+        if let Some(ref tx) = self.output_notify {
+            let _ = tx.send(total);
+        }
+    }
+
+    fn on_exit(&self, id: &str, succeeded: bool) {
+        if let Some(ref hook) = self.on_exit_hook {
+            hook(id, succeeded);
+        }
+        self.exits.lock().unwrap().push((id.to_string(), succeeded));
+    }
+}
+
+#[test]
+fn pty_lifecycle_backlog_truncation_resize_kill_and_cleanup() {
+    // 1. Spawn, write, resize, natural exit cleanup before on_exit, post-exit failures
+    {
+        let state = TerminalState::new();
+        let id = "rt-pty-exit".to_string();
+        let (exit_tx, exit_rx) = mpsc::channel();
+        let state_in_hook = state.clone();
+        let has_session_in_hook = Arc::new(Mutex::new(true));
+        let flag = Arc::clone(&has_session_in_hook);
+
+        let sink = Arc::new(RecordingTerminalSink::with_exit_hook(
+            move |exited_id, _| {
+                *flag.lock().unwrap() = state_in_hook.has_session(exited_id);
+            },
+        ));
+
+        state
+            .spawn_pty(
+                id.clone(),
+                None,
+                "/bin/sh",
+                &[
+                    "-c".to_string(),
+                    "read line; printf 'pty:%s\\n' \"$line\"; exit 0".to_string(),
+                ],
+                &[],
+                80,
+                24,
+                Some(exit_tx),
+                Arc::clone(&sink) as Arc<dyn TerminalEventSink>,
+            )
+            .unwrap();
+
+        assert!(state.has_session(&id));
+        state.resize_terminal(&id, 120, 40).unwrap();
+        state.write_terminal(&id, "hello-rt\n").unwrap();
+
+        let succeeded = exit_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(succeeded);
+        assert!(
+            !*has_session_in_hook.lock().unwrap(),
+            "session must be removed before on_exit runs"
+        );
+        assert!(!state.has_session(&id));
+
+        let output_str = String::from_utf8_lossy(&sink.output.lock().unwrap()).into_owned();
+        assert!(output_str.contains("pty:hello-rt"));
+        assert!(state.attach_terminal(&id).is_err());
+        assert!(state.write_terminal(&id, "x\n").is_err());
+        assert!(state.resize_terminal(&id, 80, 24).is_err());
+    }
+
+    // 2. 256 KiB VecDeque<u8> backlog truncation
+    {
+        let state = TerminalState::new();
+        let id = "rt-pty-backlog".to_string();
+        let (out_tx, out_rx) = mpsc::channel();
+        let (exit_tx, exit_rx) = mpsc::channel();
+        let sink = Arc::new(RecordingTerminalSink::with_output_notify(out_tx));
+
+        state
+            .spawn_pty(
+                id.clone(),
+                None,
+                "/bin/sh",
+                &[
+                    "-c".to_string(),
+                    "head -c 300000 /dev/zero | tr '\\0' 'Z'; read done".to_string(),
+                ],
+                &[],
+                80,
+                24,
+                Some(exit_tx),
+                Arc::clone(&sink) as Arc<dyn TerminalEventSink>,
+            )
+            .unwrap();
+
+        loop {
+            let total = out_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            if total >= 300_000 {
+                break;
+            }
+        }
+
+        let snapshot = state.attach_terminal(&id).unwrap();
+        assert_eq!(snapshot.len(), MAX_BACKLOG_BYTES);
+        assert!(snapshot.iter().all(|&b| b == b'Z'));
+
+        state.write_terminal(&id, "\n").unwrap();
+        assert!(exit_rx.recv_timeout(Duration::from_secs(5)).unwrap());
+    }
+
+    // 3. close_terminal kills running PTY, removes session, and fires on_exit(id, false)
+    {
+        let state = TerminalState::new();
+        let id = "rt-pty-kill".to_string();
+        let (exit_tx, exit_rx) = mpsc::channel();
+        let sink = Arc::new(RecordingTerminalSink::new());
+
+        state
+            .spawn_pty(
+                id.clone(),
+                None,
+                "/bin/sh",
+                &["-c".to_string(), "sleep 30".to_string()],
+                &[],
+                80,
+                24,
+                Some(exit_tx),
+                Arc::clone(&sink) as Arc<dyn TerminalEventSink>,
+            )
+            .unwrap();
+
+        assert!(state.has_session(&id));
+        state.close_terminal(&id).unwrap();
+        assert!(!state.has_session(&id));
+
+        let succeeded = exit_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(!succeeded);
+        assert_eq!(*sink.exits.lock().unwrap(), vec![(id, false)]);
+    }
+}
+
+#[test]
+fn diagnostics_records_slow_db_lock_and_slow_ipc_outside_unit_cfg() {
+    use klingkrunk_app_lib::DbState;
+    use klingkrunk_app_lib::diagnostics::{
+        DIAGNOSTICS_ENABLED, DiagnosticKind, RecordingDiagnosticSink, capture_diagnostics,
+        measure_ipc_async,
+    };
+
+    const {
+        assert!(
+            DIAGNOSTICS_ENABLED,
+            "diagnostics must be enabled in debug/integration test builds"
+        );
+    }
+
+    let db = DbState::new(Connection::open_in_memory().unwrap());
+    let sink = Arc::new(RecordingDiagnosticSink::new());
+
+    {
+        let conn = db.lock_with_sink("rt_fast", sink.clone()).unwrap();
+        let one: i64 = conn.query_row("SELECT 1", [], |r| r.get(0)).unwrap();
+        assert_eq!(one, 1);
+    }
+    assert!(sink.events().is_empty());
+
+    {
+        let _conn = db.lock_with_sink("rt_slow_db", sink.clone()).unwrap();
+        std::thread::sleep(Duration::from_millis(60));
+    }
+    let db_events = sink.events();
+    assert_eq!(db_events.len(), 1);
+    assert_eq!(db_events[0].kind, DiagnosticKind::SlowDbLock);
+    assert_eq!(db_events[0].name, "rt_slow_db");
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let (_, ipc_events) = capture_diagnostics(|| {
+        rt.block_on(measure_ipc_async("rt_fast_ipc", async { 1 }));
+        rt.block_on(measure_ipc_async("rt_slow_ipc", async {
+            tokio::time::sleep(Duration::from_millis(260)).await;
+        }));
+    });
+    assert_eq!(ipc_events.len(), 1);
+    assert_eq!(ipc_events[0].kind, DiagnosticKind::SlowIpcCommand);
+    assert_eq!(ipc_events[0].name, "rt_slow_ipc");
+}

@@ -1,0 +1,41 @@
+# AGENTS.md
+
+## Context
+
+Tauri v2 desktop app (KlingKrunk): Svelte 5 + Tailwind CSS v4 + Vite frontend (`src/`), Rust edition 2024 + SQLite backend (`src-tauri/`). Use `pnpm` (never `npm`/`yarn`) and `cargo`.
+
+## Verification Commands
+
+Run scoped checks while iterating; run `verify:fast` before finishing:
+
+- Frontend single test: `pnpm vitest run path/to/file.test.js`
+- Rust single unit test: `cargo test --manifest-path src-tauri/Cargo.toml --lib --no-default-features <test_name>`
+- Rust single integration suite: `cargo test --manifest-path src-tauri/Cargo.toml --no-default-features --test <suite>`
+- Playwright single spec: `pnpm build && pnpm exec playwright test tests/e2e/<file>.spec.js` (prefix `PLAYWRIGHT_SANDBOX_STATIC=1` only if loopback TCP is blocked)
+- Fast gate (required before finishing): `pnpm run verify:fast`
+- Integration gate (DB, git/worktree, MCP/poller, runtime, E2E): `pnpm run verify:integration`
+- Perf gate (Criterion, Vitest bench, Playwright budgets): `pnpm run verify:perf`
+
+Always pass `--no-default-features` to `cargo test`/`cargo bench` unless editing `local-llm` (`mistralrs`), which compiles `candle`/Metal at `opt-level = 3`.
+
+## Architecture & Invariants
+
+- **Frontend IPC boundary**: Route all `@tauri-apps/` `invoke`/`listen` calls through `src/lib/api/` (canonical: `src/lib/api/events.js`). Never import `@tauri-apps/` directly in components or stores.
+- **Frontend state & reactivity**: Keep `.svelte` components under ~500 LOC and place shared state in Svelte 5 `.svelte.js` stores (canonical: `src/lib/stores/tasksStore.svelte.js`). Wrap non-triggering cache reads inside `$effect` with `untrack()` so streaming log events do not re-trigger IPC calls.
+- **Backend domain boundary**: Keep `src-tauri/src/db/`, `workflow_runner/`, `mcp_client.rs`, `oauth_callback.rs`, `pr_poller.rs`, `telemetry.rs`, `terminal.rs`, and `llm.rs` free of `&tauri::AppHandle` and `#[tauri::command]`. Place Tauri wiring in `src-tauri/src/tauri_adapters.rs` and command entrypoints in `src-tauri/src/lib.rs`.
+- **SQLite & locking**: Never hold the `DbState` mutex across filesystem, git subprocess, or network I/O. Wrap multi-statement mutations in transactions (`WAL` and `foreign_keys = ON` are required).
+- **Hermetic git**: Use the hermetic git command helper in `src-tauri/src/git.rs` so tests never read host `~/.gitconfig`.
+- **Do not touch**: Never hand-edit generated files under `src-tauri/gen/` or commit credentials/tokens.
+
+## Parallel Worktrees
+
+To run concurrent dev instances without port or DB collisions, use `pnpm tauri dev` (wraps `scripts/tauri.mjs`) with distinct `VITE_PORT`, `VITE_HMR_PORT`, `KLINGKRUNK_DATA_DIR`, `KLINGKRUNK_HOME_DIR`, and `KLINGKRUNK_SLACK_PORT`.
+
+## Task-Specific Docs (Read only when relevant)
+
+- Performance baselines & regression thresholds: `docs/perf-baselines.md`
+- Playwright Tauri IPC mock & fixtures: `tests/e2e/helpers/tauriMock.js`, `tests/e2e/helpers/fixtures.js`
+
+## Stop Conditions
+
+- Stop and ask before modifying SQLite schema migrations (`src-tauri/src/db/schema.rs`), Tauri capabilities (`src-tauri/capabilities/`), or adding new Rust/npm dependencies.

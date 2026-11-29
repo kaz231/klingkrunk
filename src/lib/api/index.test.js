@@ -1,0 +1,632 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const { invokeMock, listenMock, openMock } = vi.hoisted(() => ({
+  invokeMock: vi.fn(),
+  listenMock: vi.fn(),
+  openMock: vi.fn(),
+}));
+
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: invokeMock,
+}));
+
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: listenMock,
+}));
+
+vi.mock("@tauri-apps/plugin-dialog", () => ({
+  open: openMock,
+}));
+
+import * as apiIndex from "./index.js";
+import * as projectsApi from "./projects.js";
+import * as tasksApi from "./tasks.js";
+import * as workflowsApi from "./workflows.js";
+import * as connectorsApi from "./connectors.js";
+import * as llmApi from "./llm.js";
+import * as terminalApi from "./terminal.js";
+import * as notificationsApi from "./notifications.js";
+import * as systemApi from "./system.js";
+import * as eventsApi from "./events.js";
+
+beforeEach(() => {
+  invokeMock.mockReset();
+  listenMock.mockReset();
+  openMock.mockReset();
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+describe("src/lib/api/ command wrappers", () => {
+  const createTaskPayload = {
+    projectId: 1,
+    issueProvider: "github",
+    issueRepo: "org/repo",
+    issueKey: "GH-12",
+    issueSummary: "Fix bug",
+    issueStatus: "open",
+    issuePriority: "high",
+    issueType: "bug",
+    issueAssignee: "alice",
+    issueDescription: "Details",
+    issueUrl: "https://github.com/org/repo/issues/12",
+    worktreeName: "gh-12-fix-bug",
+    workflowId: 3,
+  };
+
+  const workflowSteps = [{ step_type: "script", command: "pnpm test" }];
+
+  /** @type {Array<[string, () => Promise<unknown>, string, Record<string, unknown> | undefined]>} */
+  const commandCases = [
+    // projects.js (12 commands)
+    [
+      "listProjects",
+      () => projectsApi.listProjects(),
+      "list_projects",
+      undefined,
+    ],
+    [
+      "addProject",
+      () => projectsApi.addProject("/tmp/proj"),
+      "add_project",
+      { path: "/tmp/proj" },
+    ],
+    [
+      "removeProject",
+      () => projectsApi.removeProject(7),
+      "remove_project",
+      { id: 7 },
+    ],
+    [
+      "openProjectFolder",
+      () => projectsApi.openProjectFolder("/tmp/proj"),
+      "open_project_folder",
+      { path: "/tmp/proj" },
+    ],
+    [
+      "getGitInfo",
+      () => projectsApi.getGitInfo("/tmp/wt"),
+      "get_git_info",
+      { path: "/tmp/wt" },
+    ],
+    [
+      "detectProjectTechnologies",
+      () => projectsApi.detectProjectTechnologies("/tmp/proj"),
+      "detect_project_technologies",
+      { path: "/tmp/proj" },
+    ],
+    [
+      "detectProjectGithubRepo",
+      () => projectsApi.detectProjectGithubRepo("/tmp/proj"),
+      "detect_project_github_repo",
+      { projectPath: "/tmp/proj" },
+    ],
+    [
+      "listProjectGithubRepos",
+      () => projectsApi.listProjectGithubRepos(),
+      "list_project_github_repos",
+      undefined,
+    ],
+    [
+      "listProjectPrTemplates",
+      () => projectsApi.listProjectPrTemplates(4),
+      "list_project_pr_templates",
+      { projectId: 4 },
+    ],
+    [
+      "listProjectRemoteBranches",
+      () => projectsApi.listProjectRemoteBranches(4),
+      "list_project_remote_branches",
+      { projectId: 4 },
+    ],
+    [
+      "setProjectGithubAccount",
+      () => projectsApi.setProjectGithubAccount(4, "gh-1"),
+      "set_project_github_account",
+      { projectId: 4, connectorId: "gh-1" },
+    ],
+    [
+      "setProjectGithubAccount (null)",
+      () => projectsApi.setProjectGithubAccount(4),
+      "set_project_github_account",
+      { projectId: 4, connectorId: null },
+    ],
+    [
+      "setProjectSlackAccount",
+      () => projectsApi.setProjectSlackAccount(4, "sl-1"),
+      "set_project_slack_account",
+      { projectId: 4, connectorId: "sl-1" },
+    ],
+    [
+      "setProjectSlackAccount (null)",
+      () => projectsApi.setProjectSlackAccount(4, ""),
+      "set_project_slack_account",
+      { projectId: 4, connectorId: null },
+    ],
+
+    // tasks.js (12 commands)
+    ["listTasks", () => tasksApi.listTasks(), "list_tasks", undefined],
+    [
+      "createTask",
+      () => tasksApi.createTask(createTaskPayload),
+      "create_task",
+      createTaskPayload,
+    ],
+    [
+      "deleteTask",
+      () =>
+        tasksApi.deleteTask({
+          id: 9,
+          removeWorktree: true,
+          forceWorktree: true,
+        }),
+      "delete_task",
+      { id: 9, removeWorktree: true, forceWorktree: true },
+    ],
+    [
+      "archiveTask (default)",
+      () => tasksApi.archiveTask(9),
+      "archive_task",
+      { taskId: 9, forceWorktree: false },
+    ],
+    [
+      "archiveTask (force)",
+      () => tasksApi.archiveTask(9, true),
+      "archive_task",
+      { taskId: 9, forceWorktree: true },
+    ],
+    [
+      "refreshTaskIssue",
+      () => tasksApi.refreshTaskIssue(9),
+      "refresh_task_issue",
+      { id: 9 },
+    ],
+    [
+      "listTaskSteps",
+      () => tasksApi.listTaskSteps(9),
+      "list_task_steps",
+      { taskId: 9 },
+    ],
+    [
+      "listTaskTelemetry",
+      () => tasksApi.listTaskTelemetry(9),
+      "list_task_telemetry",
+      { taskId: 9 },
+    ],
+    [
+      "rerunTaskSetup",
+      () => tasksApi.rerunTaskSetup(9),
+      "rerun_task_setup",
+      { taskId: 9 },
+    ],
+    [
+      "retryTaskWorkflow (default)",
+      () => tasksApi.retryTaskWorkflow(9),
+      "retry_task_workflow",
+      { taskId: 9, stepKey: null },
+    ],
+    [
+      "retryTaskWorkflow (step)",
+      () => tasksApi.retryTaskWorkflow(9, "step_2"),
+      "retry_task_workflow",
+      { taskId: 9, stepKey: "step_2" },
+    ],
+    [
+      "retrySlackNotificationStep",
+      () => tasksApi.retrySlackNotificationStep(9, "step_2"),
+      "retry_slack_notification_step",
+      { taskId: 9, stepKey: "step_2" },
+    ],
+    [
+      "getTaskPrDetails",
+      () => tasksApi.getTaskPrDetails(1, "https://github.com/org/repo/pull/5"),
+      "get_task_pr_details",
+      { projectId: 1, prUrl: "https://github.com/org/repo/pull/5" },
+    ],
+    [
+      "getPrPollStatus",
+      () => tasksApi.getPrPollStatus(),
+      "get_pr_poll_status",
+      undefined,
+    ],
+
+    // workflows.js (5 commands)
+    [
+      "listProjectWorkflows",
+      () => workflowsApi.listProjectWorkflows(1),
+      "list_project_workflows",
+      { projectId: 1 },
+    ],
+    [
+      "createProjectWorkflow",
+      () =>
+        workflowsApi.createProjectWorkflow({
+          projectId: 1,
+          name: "Default",
+          isDefault: true,
+          branchTemplate: "{key}-{title}",
+          baseBranch: "main",
+          steps: workflowSteps,
+        }),
+      "create_project_workflow",
+      {
+        projectId: 1,
+        name: "Default",
+        isDefault: true,
+        branchTemplate: "{key}-{title}",
+        baseBranch: "main",
+        steps: workflowSteps,
+      },
+    ],
+    [
+      "updateProjectWorkflow",
+      () =>
+        workflowsApi.updateProjectWorkflow({
+          workflowId: 2,
+          name: "Updated",
+          isDefault: false,
+          branchTemplate: "{key}",
+          baseBranch: null,
+          steps: workflowSteps,
+        }),
+      "update_project_workflow",
+      {
+        workflowId: 2,
+        name: "Updated",
+        isDefault: false,
+        branchTemplate: "{key}",
+        baseBranch: null,
+        steps: workflowSteps,
+      },
+    ],
+    [
+      "deleteProjectWorkflow",
+      () => workflowsApi.deleteProjectWorkflow(2),
+      "delete_project_workflow",
+      { workflowId: 2 },
+    ],
+    [
+      "detectCodingAgents",
+      () => workflowsApi.detectCodingAgents(),
+      "detect_coding_agents",
+      undefined,
+    ],
+
+    // connectors.js (14 commands)
+    [
+      "getAtlassianConnectorStatus",
+      () => connectorsApi.getAtlassianConnectorStatus(),
+      "get_atlassian_connector_status",
+      undefined,
+    ],
+    [
+      "connectAtlassianMcp",
+      () => connectorsApi.connectAtlassianMcp(),
+      "connect_atlassian_mcp",
+      undefined,
+    ],
+    [
+      "disconnectAtlassianMcp",
+      () => connectorsApi.disconnectAtlassianMcp(),
+      "disconnect_atlassian_mcp",
+      undefined,
+    ],
+    [
+      "searchAtlassianIssues",
+      () => connectorsApi.searchAtlassianIssues("PROJ-1", 10),
+      "search_atlassian_issues",
+      { query: "PROJ-1", maxResults: 10 },
+    ],
+    [
+      "getAtlassianIssue",
+      () => connectorsApi.getAtlassianIssue("PROJ-1"),
+      "get_atlassian_issue",
+      { issueKey: "PROJ-1" },
+    ],
+    [
+      "listGithubAccounts",
+      () => connectorsApi.listGithubAccounts(),
+      "list_github_accounts",
+      undefined,
+    ],
+    [
+      "startGithubDeviceFlow (default)",
+      () => connectorsApi.startGithubDeviceFlow(),
+      "start_github_device_flow",
+      { clientId: null },
+    ],
+    [
+      "startGithubDeviceFlow (custom)",
+      () => connectorsApi.startGithubDeviceFlow("cid-1"),
+      "start_github_device_flow",
+      { clientId: "cid-1" },
+    ],
+    [
+      "pollGithubDeviceFlow",
+      () => connectorsApi.pollGithubDeviceFlow("dc-1", "cid-1"),
+      "poll_github_device_flow",
+      { deviceCode: "dc-1", clientId: "cid-1" },
+    ],
+    [
+      "disconnectGithubAccount",
+      () => connectorsApi.disconnectGithubAccount("gh-1", true),
+      "disconnect_github_account",
+      { connectorId: "gh-1", force: true },
+    ],
+    [
+      "searchGithubIssues",
+      () =>
+        connectorsApi.searchGithubIssues({
+          owner: "org",
+          repo: "repo",
+          query: "is:open",
+          connectorId: "gh-1",
+          projectId: 1,
+          maxResults: 25,
+        }),
+      "search_github_issues",
+      {
+        owner: "org",
+        repo: "repo",
+        query: "is:open",
+        connectorId: "gh-1",
+        projectId: 1,
+        maxResults: 25,
+      },
+    ],
+    [
+      "getGithubIssue",
+      () =>
+        connectorsApi.getGithubIssue({
+          owner: "org",
+          repo: "repo",
+          issueNumber: 12,
+          connectorId: null,
+          projectId: 1,
+        }),
+      "get_github_issue",
+      {
+        owner: "org",
+        repo: "repo",
+        issueNumber: 12,
+        connectorId: null,
+        projectId: 1,
+      },
+    ],
+    [
+      "listSlackAccounts",
+      () => connectorsApi.listSlackAccounts(),
+      "list_slack_accounts",
+      undefined,
+    ],
+    [
+      "connectSlackMcp (default)",
+      () => connectorsApi.connectSlackMcp(),
+      "connect_slack_mcp",
+      { clientId: null, clientSecret: null, redirectUri: null },
+    ],
+    [
+      "connectSlackMcp (custom)",
+      () =>
+        connectorsApi.connectSlackMcp({
+          clientId: "sid",
+          clientSecret: "sec",
+          redirectUri: "http://localhost/cb",
+        }),
+      "connect_slack_mcp",
+      {
+        clientId: "sid",
+        clientSecret: "sec",
+        redirectUri: "http://localhost/cb",
+      },
+    ],
+    [
+      "disconnectSlackAccount",
+      () => connectorsApi.disconnectSlackAccount("sl-1", true),
+      "disconnect_slack_account",
+      { connectorId: "sl-1", force: true },
+    ],
+
+    // llm.js (7 commands)
+    [
+      "listLlmModels",
+      () => llmApi.listLlmModels(),
+      "list_llm_models",
+      undefined,
+    ],
+    [
+      "downloadLlmModel",
+      () => llmApi.downloadLlmModel("qwen3"),
+      "download_llm_model",
+      { modelId: "qwen3" },
+    ],
+    [
+      "cancelLlmDownload",
+      () => llmApi.cancelLlmDownload("qwen3"),
+      "cancel_llm_download",
+      { modelId: "qwen3" },
+    ],
+    [
+      "deleteLlmModel",
+      () => llmApi.deleteLlmModel("qwen3"),
+      "delete_llm_model",
+      { modelId: "qwen3" },
+    ],
+    [
+      "generateBranchTitle",
+      () => llmApi.generateBranchTitle("Add tests", "Body"),
+      "generate_branch_title",
+      { title: "Add tests", description: "Body" },
+    ],
+    [
+      "listLlmUsageLogs",
+      () => llmApi.listLlmUsageLogs(50),
+      "list_llm_usage_logs",
+      { limit: 50 },
+    ],
+    [
+      "clearLlmUsageLogs",
+      () => llmApi.clearLlmUsageLogs(),
+      "clear_llm_usage_logs",
+      undefined,
+    ],
+
+    // terminal.js (5 commands)
+    [
+      "spawnTerminal",
+      () =>
+        terminalApi.spawnTerminal({
+          id: "t-1",
+          cwd: "/tmp/wt",
+          cols: 120,
+          rows: 40,
+        }),
+      "spawn_terminal",
+      { id: "t-1", cwd: "/tmp/wt", cols: 120, rows: 40 },
+    ],
+    [
+      "attachTerminal",
+      () => terminalApi.attachTerminal("t-1"),
+      "attach_terminal",
+      { id: "t-1" },
+    ],
+    [
+      "writeTerminal",
+      () => terminalApi.writeTerminal("t-1", "ls\n"),
+      "write_terminal",
+      { id: "t-1", data: "ls\n" },
+    ],
+    [
+      "resizeTerminal",
+      () => terminalApi.resizeTerminal("t-1", 100, 30),
+      "resize_terminal",
+      { id: "t-1", cols: 100, rows: 30 },
+    ],
+    [
+      "closeTerminal",
+      () => terminalApi.closeTerminal("t-1"),
+      "close_terminal",
+      { id: "t-1" },
+    ],
+
+    // notifications.js (5 commands)
+    [
+      "getPrReadyNotificationsEnabled",
+      () => notificationsApi.getPrReadyNotificationsEnabled(),
+      "get_pr_ready_notifications_enabled",
+      undefined,
+    ],
+    [
+      "setPrReadyNotificationsEnabled",
+      () => notificationsApi.setPrReadyNotificationsEnabled(false),
+      "set_pr_ready_notifications_enabled",
+      { enabled: false },
+    ],
+    [
+      "getPrMergedNotificationsEnabled",
+      () => notificationsApi.getPrMergedNotificationsEnabled(),
+      "get_pr_merged_notifications_enabled",
+      undefined,
+    ],
+    [
+      "setPrMergedNotificationsEnabled",
+      () => notificationsApi.setPrMergedNotificationsEnabled(true),
+      "set_pr_merged_notifications_enabled",
+      { enabled: true },
+    ],
+    [
+      "sendTestNotification",
+      () => notificationsApi.sendTestNotification(),
+      "send_test_notification",
+      undefined,
+    ],
+
+    // system.js (1 command)
+    [
+      "openExternalUrl",
+      () => systemApi.openExternalUrl("https://example.com"),
+      "open_external_url",
+      { url: "https://example.com" },
+    ],
+  ];
+
+  it.each(commandCases)(
+    "%s invokes %s with exact args and passes through return value",
+    async (_label, callFn, expectedCmd, expectedArgs) => {
+      const sentinel = { ok: expectedCmd };
+      invokeMock.mockResolvedValueOnce(sentinel);
+
+      const res = await callFn();
+      expect(res).toBe(sentinel);
+      expect(invokeMock).toHaveBeenCalledTimes(1);
+
+      if (expectedArgs === undefined) {
+        expect(invokeMock.mock.calls[0]).toHaveLength(1);
+        expect(invokeMock).toHaveBeenCalledWith(expectedCmd);
+      } else {
+        expect(invokeMock).toHaveBeenCalledWith(expectedCmd, expectedArgs);
+      }
+    },
+  );
+
+  it("propagates invoke() rejections unmodified", async () => {
+    invokeMock.mockRejectedValueOnce("backend error");
+    await expect(tasksApi.listTasks()).rejects.toBe("backend error");
+  });
+
+  it("openDirectoryDialog wraps plugin-dialog open() and normalizes non-string/empty results to null", async () => {
+    openMock.mockResolvedValueOnce("/Users/dev/project");
+    await expect(
+      systemApi.openDirectoryDialog({ title: "Select Project Folder" }),
+    ).resolves.toBe("/Users/dev/project");
+    expect(openMock).toHaveBeenCalledWith({
+      directory: true,
+      multiple: false,
+      title: "Select Project Folder",
+    });
+
+    openMock.mockResolvedValueOnce(null);
+    await expect(systemApi.openDirectoryDialog()).resolves.toBeNull();
+    expect(openMock).toHaveBeenLastCalledWith({
+      directory: true,
+      multiple: false,
+    });
+
+    openMock.mockResolvedValueOnce("");
+    await expect(systemApi.openDirectoryDialog()).resolves.toBeNull();
+
+    openMock.mockResolvedValueOnce(["/a", "/b"]);
+    await expect(systemApi.openDirectoryDialog()).resolves.toBeNull();
+
+    openMock.mockRejectedValueOnce(new Error("dialog cancelled abnormally"));
+    await expect(systemApi.openDirectoryDialog()).rejects.toThrow(
+      "dialog cancelled abnormally",
+    );
+  });
+
+  it("index.js re-exports every runtime function from all 9 api modules identically", () => {
+    const modules = [
+      projectsApi,
+      tasksApi,
+      workflowsApi,
+      connectorsApi,
+      llmApi,
+      terminalApi,
+      notificationsApi,
+      systemApi,
+      eventsApi,
+    ];
+
+    const expectedKeys = [];
+    for (const mod of modules) {
+      for (const [key, value] of Object.entries(mod)) {
+        expectedKeys.push(key);
+        expect(apiIndex[key]).toBe(value);
+      }
+    }
+
+    expect(Object.keys(apiIndex).sort()).toEqual(expectedKeys.sort());
+  });
+});

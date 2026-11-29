@@ -1,0 +1,332 @@
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen } from "@testing-library/svelte";
+import { tick } from "svelte";
+import RightSidebar from "./RightSidebar.svelte";
+
+beforeAll(() => {
+  Element.prototype.getAnimations ??= () => [];
+});
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
+
+describe("RightSidebar 4-mode coverage", () => {
+  it("renders jira mode for both GitHub and Jira issues with metadata and description", async () => {
+    const onClose = vi.fn();
+    const baseTask = {
+      id: 1,
+      issue_provider: "github",
+      issue_key: "#42",
+      issue_summary: "Fix sidebar drawer",
+      issue_status: "open",
+      issue_priority: "High",
+      issue_type: "bug",
+      issue_assignee: "octocat",
+      issue_repo: "org/repo",
+      issue_url: "https://github.com/org/repo/issues/42",
+      pr_url: "https://github.com/org/repo/pull/99",
+      issue_description: "Details here",
+    };
+
+    const { rerender } = render(RightSidebar, {
+      props: { open: true, mode: "jira", task: baseTask, onClose },
+    });
+
+    expect(screen.getByText("GitHub Issue · #42")).toBeTruthy();
+    expect(screen.getByText("org/repo")).toBeTruthy();
+    expect(screen.getByText("Details here")).toBeTruthy();
+    expect(screen.getByRole("link", { name: /Open/ }).getAttribute("rel")).toBe(
+      "noopener noreferrer",
+    );
+
+    await fireEvent.click(
+      screen.getByRole("button", { name: "Close sidebar" }),
+    );
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    await rerender({
+      open: true,
+      mode: "jira",
+      task: {
+        ...baseTask,
+        issue_provider: "jira",
+        issue_key: "SF-9",
+        issue_description: "",
+      },
+      onClose,
+    });
+    expect(screen.getByText("Jira Issue · SF-9")).toBeTruthy();
+    expect(screen.getByText(/No description cached/)).toBeTruthy();
+  });
+
+  it("renders pr mode states: loading, error, details (checks/reviews/comments), refresh, and fallback pr_url", async () => {
+    const onRefreshPr = vi.fn();
+    const task = {
+      id: 2,
+      issue_key: "SF-2",
+      issue_summary: "PR task",
+      pr_url: "https://github.com/org/repo/pull/77",
+    };
+
+    const { rerender } = render(RightSidebar, {
+      props: {
+        open: true,
+        mode: "pr",
+        task,
+        prLoading: true,
+        prError: "Rate limited",
+        prDetails: null,
+        onRefreshPr,
+      },
+    });
+
+    expect(screen.getByText("Rate limited")).toBeTruthy();
+    expect(
+      screen.getByText("Fetching pull request details from GitHub..."),
+    ).toBeTruthy();
+
+    await rerender({
+      open: true,
+      mode: "pr",
+      task,
+      prLoading: false,
+      prError: null,
+      prDetails: {
+        state: "merged",
+        number: 77,
+        title: "Merge PR",
+        url: "https://github.com/org/repo/pull/77",
+        author: "ada",
+        head_ref: "feat/x",
+        base_ref: "main",
+        checks_status: "passed",
+        checks: [
+          {
+            id: 1,
+            name: "build",
+            status: "passed",
+            raw_status: "completed",
+            conclusion: "success",
+            details_url: null,
+          },
+        ],
+        review_status: "approved",
+        approvals_count: 1,
+        reviews: [
+          {
+            id: 10,
+            author: "bob",
+            state: "APPROVED",
+            body: "LGTM",
+            submitted_at: "2026-11-28T10:00:00Z",
+            html_url: null,
+          },
+        ],
+        comments_count: 1,
+        comments: [
+          {
+            id: 20,
+            author: "carol",
+            kind: "review",
+            path: "src/App.svelte",
+            line: 12,
+            body: "Nice",
+            created_at: "2026-11-28T10:05:00Z",
+            html_url: null,
+          },
+        ],
+      },
+      onRefreshPr,
+    });
+
+    expect(screen.getByText("Pull Request · #77")).toBeTruthy();
+    expect(screen.getByText("Merged")).toBeTruthy();
+    expect(screen.getByText("All passed")).toBeTruthy();
+    expect(screen.getByText("1 approved")).toBeTruthy();
+    expect(screen.getByText("src/App.svelte:12")).toBeTruthy();
+
+    await fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    expect(onRefreshPr).toHaveBeenCalledTimes(1);
+
+    await rerender({
+      open: true,
+      mode: "pr",
+      task,
+      prLoading: false,
+      prError: null,
+      prDetails: null,
+      onRefreshPr,
+    });
+    expect(
+      screen.getByRole("link", { name: /github\.com\/org\/repo\/pull\/77/ }),
+    ).toBeTruthy();
+  });
+
+  it("renders logs mode actions, slack metadata, and cancels pending rAF on mode switch", async () => {
+    const rafQueue = new Map();
+    let nextId = 1;
+    vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
+      const id = nextId++;
+      rafQueue.set(id, cb);
+      return id;
+    });
+    const cafSpy = vi
+      .spyOn(window, "cancelAnimationFrame")
+      .mockImplementation((id) => {
+        rafQueue.delete(id);
+      });
+
+    const onRerunSetup = vi.fn();
+    const onRetrySlackNotification = vi.fn();
+
+    const { rerender } = render(RightSidebar, {
+      props: {
+        open: true,
+        mode: "logs",
+        task: { id: 3, issue_key: "SF-3", issue_summary: "Setup" },
+        step: {
+          step_key: "project_setup",
+          title: "Project Setup",
+          status: "failed",
+          subtitle: "pnpm install",
+          logs: "ERR!\n",
+        },
+        rerunningSetup: false,
+        onRerunSetup,
+        onRetrySlackNotification,
+      },
+    });
+
+    await fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(onRerunSetup).toHaveBeenCalledTimes(1);
+    expect(rafQueue.size).toBe(1);
+
+    // Switching mode logs -> review unmounts StepLogsDrawer and cancels pending rAF
+    await rerender({
+      open: true,
+      mode: "review",
+      task: { id: 3, issue_key: "SF-3", issue_summary: "Setup" },
+      step: {
+        step_key: "project_setup",
+        title: "Project Setup",
+        status: "failed",
+        logs: "ERR!\n",
+      },
+      telemetry: { diff_snapshot: "" },
+    });
+    await tick();
+    expect(cafSpy).toHaveBeenCalled();
+    expect(rafQueue.size).toBe(0);
+
+    // Slack notification metadata & retry
+    await rerender({
+      open: true,
+      mode: "logs",
+      task: { id: 3, issue_key: "SF-3", issue_summary: "Setup" },
+      step: {
+        step_key: "workflow_step_1_notify",
+        step_type: "slack_notification",
+        title: "Notify Slack",
+        status: "completed",
+        logs: "",
+        config_json: JSON.stringify({
+          workspace_name: "Acme",
+          channel_id: "C123",
+          sent_message: "Done!",
+        }),
+      },
+      onRetrySlackNotification,
+    });
+    expect(screen.getByText("Acme")).toBeTruthy();
+    expect(screen.getByText("C123")).toBeTruthy();
+    expect(screen.getByText("Done!")).toBeTruthy();
+    await fireEvent.click(
+      screen.getByRole("button", { name: "Retry notification" }),
+    );
+    expect(onRetrySlackNotification).toHaveBeenCalledWith(
+      "workflow_step_1_notify",
+    );
+  });
+
+  it("renders review mode empty state, cost pill, and preserves collapsedFiles across open toggle", async () => {
+    const diff = [
+      "diff --git a/src/a.js b/src/a.js",
+      "new file mode 100644",
+      "--- /dev/null",
+      "+++ b/src/a.js",
+      "@@ -0,0 +1,1 @@",
+      "+hello",
+    ].join("\n");
+
+    const baseProps = {
+      open: true,
+      mode: "review",
+      task: { id: 4, issue_key: "SF-4", issue_summary: "Review" },
+      step: {
+        step_key: "workflow_step_1",
+        title: "Code",
+        status: "completed",
+        logs: "",
+      },
+      telemetry: { diff_snapshot: "", cost_usd: 0.025 },
+    };
+
+    const { rerender } = render(RightSidebar, { props: baseProps });
+    expect(screen.getByText("No code changes recorded")).toBeTruthy();
+    expect(screen.getByText("$0.03")).toBeTruthy();
+
+    await rerender({
+      ...baseProps,
+      telemetry: { diff_snapshot: diff, cost_usd: 0.025 },
+    });
+    expect(screen.getByText("hello")).toBeTruthy();
+
+    await fireEvent.click(screen.getByRole("button", { name: /src\/a\.js/ }));
+    expect(screen.queryByText("hello")).toBeNull();
+
+    // Close and reopen same (task, step) -> collapsedFiles preserved
+    await rerender({
+      ...baseProps,
+      open: false,
+      telemetry: { diff_snapshot: diff },
+    });
+    await rerender({
+      ...baseProps,
+      open: true,
+      telemetry: { diff_snapshot: diff },
+    });
+    expect(screen.queryByText("hello")).toBeNull();
+  });
+
+  it("renders explicit unavailable fallback instead of a blank body when step is null in logs or review mode", async () => {
+    const task = { id: 5, issue_key: "SF-5", issue_summary: "Missing step" };
+    const { rerender } = render(RightSidebar, {
+      props: {
+        open: true,
+        mode: "logs",
+        task,
+        step: null,
+      },
+    });
+
+    expect(screen.getByText("Step Logs")).toBeTruthy();
+    expect(
+      screen.getByText("Step logs unavailable for this task."),
+    ).toBeTruthy();
+
+    await rerender({
+      open: true,
+      mode: "review",
+      task,
+      step: null,
+      telemetry: null,
+    });
+
+    expect(screen.getByText("Review Changes · Step")).toBeTruthy();
+    expect(
+      screen.getByText("Step review unavailable for this task."),
+    ).toBeTruthy();
+  });
+});

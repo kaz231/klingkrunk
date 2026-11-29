@@ -1,0 +1,2815 @@
+use crate::DbState;
+use crate::db::{
+    ConnectorRecord, Project, clear_github_connector_from_projects,
+    count_projects_using_github_connector, delete_connector, get_connector, get_project,
+    list_connectors_by_provider, list_github_connectors_with_project_counts,
+    set_project_github_connector, upsert_connector,
+};
+use crate::mcp_client::{HttpFallbackTransport, McpClient, McpClientConfig, send_reqwest};
+use crate::oauth_callback::{
+    OAuthRefreshHttpRequest, RefreshCredentialsPolicy, RefreshedOAuthToken, now_epoch_secs,
+    refresh_connector_token_if_needed,
+};
+use reqwest::header::{ACCEPT, AUTHORIZATION, HeaderName, USER_AGENT};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::HashMap;
+use std::sync::Mutex;
+use tauri::{AppHandle, State};
+use tauri_plugin_opener::OpenerExt;
+
+pub const PROVIDER_ID: &str = "github";
+pub const MCP_ENDPOINT: &str = "https://api.githubcopilot.com/mcp/";
+pub const DEVICE_CODE_URL: &str = "https://github.com/login/device/code";
+pub const OAUTH_TOKEN_URL: &str = "https://github.com/login/oauth/access_token";
+pub const GITHUB_API_BASE_URL: &str = "https://api.github.com";
+#[allow(dead_code)]
+pub const GITHUB_USER_API_URL: &str = "https://api.github.com/user";
+#[allow(dead_code)]
+pub const GITHUB_USER_EMAILS_API_URL: &str = "https://api.github.com/user/emails";
+pub const REQUESTED_SCOPES: &str = "repo workflow read:user user:email";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GithubEndpoints {
+    pub mcp_endpoint: String,
+    pub device_code_url: String,
+    pub oauth_token_url: String,
+    pub api_base_url: String,
+    #[doc(hidden)]
+    pub http_fallback: Option<HttpFallbackTransport>,
+}
+
+impl Default for GithubEndpoints {
+    fn default() -> Self {
+        Self {
+            mcp_endpoint: MCP_ENDPOINT.to_string(),
+            device_code_url: DEVICE_CODE_URL.to_string(),
+            oauth_token_url: OAUTH_TOKEN_URL.to_string(),
+            api_base_url: GITHUB_API_BASE_URL.to_string(),
+            http_fallback: None,
+        }
+    }
+}
+
+impl GithubEndpoints {
+    pub fn with_http_fallback(mut self, fallback: Option<HttpFallbackTransport>) -> Self {
+        self.http_fallback = fallback;
+        self
+    }
+}
+
+pub struct CreatePullRequestParams<'a> {
+    pub owner: &'a str,
+    pub repo: &'a str,
+    pub head: &'a str,
+    pub base: &'a str,
+    pub title: &'a str,
+    pub body: &'a str,
+    pub draft: bool,
+}
+
+pub struct GithubIssueSearchParams<'a> {
+    pub owner: &'a str,
+    pub repo: &'a str,
+    pub query: &'a str,
+    pub connector_id: Option<&'a str>,
+    pub project_id: Option<i64>,
+    pub max_results: Option<u32>,
+}
+
+pub struct GithubIssueReadParams<'a> {
+    pub owner: &'a str,
+    pub repo: &'a str,
+    pub issue_number: i64,
+    pub connector_id: Option<&'a str>,
+    pub project_id: Option<i64>,
+}
+
+/// Built-in GitHub OAuth App Client ID for KlingKrunk Device Flow.
+pub const DEFAULT_CLIENT_ID: Option<&str> = Some("Ov23li87ffzRvdACZNKr");
+
+/// Strict allowlist of the 9 GitHub MCP tools supported by KlingKrunk.
+pub const ALLOWED_TOOLS: &[&str] = &[
+    "create_pull_request",
+    "pull_request_read",
+    "add_issue_comment",
+    "pull_request_review_write",
+    "add_comment_to_pending_review",
+    "actions_list",
+    "actions_get",
+    "get_job_logs",
+    "actions_run_trigger",
+];
+
+/// Internal GitHub MCP tools needed by KlingKrunk's own automation (not exposed in `ALLOWED_TOOLS`).
+const INTERNAL_MCP_TOOLS: &[&str] = &[
+    "list_pull_requests",
+    "list_issues",
+    "search_issues",
+    "issue_read",
+];
+
+pub fn is_allowed_tool(name: &str) -> bool {
+    ALLOWED_TOOLS.contains(&name)
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct GithubAccountStatus {
+    pub id: String,
+    pub provider: String,
+    pub endpoint: String,
+    pub status: String,
+    pub account_name: Option<String>,
+    pub account_email: Option<String>,
+    pub account_id: Option<String>,
+    pub scope: Option<String>,
+    pub client_id: Option<String>,
+    pub assigned_project_count: i64,
+    pub last_error: Option<String>,
+    pub updated_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct GithubDeviceFlowStart {
+    pub device_code: String,
+    pub user_code: String,
+    pub verification_uri: String,
+    pub expires_in: i64,
+    pub interval: i64,
+    pub client_id: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct GithubDeviceFlowPollResult {
+    /// One of: "pending", "slow_down", "connected", "expired", "denied", "error"
+    pub status: String,
+    pub interval: Option<i64>,
+    pub account: Option<GithubAccountStatus>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DisconnectGithubResult {
+    pub disconnected: bool,
+    pub affected_projects: i64,
+    pub connector_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct GithubIssueSummary {
+    pub key: String,
+    pub number: i64,
+    pub repo: String,
+    pub summary: String,
+    pub status: Option<String>,
+    pub priority: Option<String>,
+    pub issue_type: Option<String>,
+    pub assignee: Option<String>,
+    pub labels: Vec<String>,
+    pub updated: Option<String>,
+    pub url: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct GithubComment {
+    pub author: Option<String>,
+    pub created: Option<String>,
+    pub body: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct GithubIssueDetail {
+    pub key: String,
+    pub number: i64,
+    pub repo: String,
+    pub summary: String,
+    pub status: Option<String>,
+    pub priority: Option<String>,
+    pub issue_type: Option<String>,
+    pub assignee: Option<String>,
+    pub reporter: Option<String>,
+    pub labels: Vec<String>,
+    pub created: Option<String>,
+    pub updated: Option<String>,
+    pub description: String,
+    pub comments: Vec<GithubComment>,
+    pub url: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct ProjectGithubRepo {
+    pub project_id: i64,
+    pub project_name: String,
+    pub owner: String,
+    pub repo: String,
+    pub full_name: String,
+    pub github_connector_id: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct DeviceCodeResponse {
+    device_code: String,
+    user_code: String,
+    verification_uri: String,
+    expires_in: i64,
+    interval: Option<i64>,
+}
+
+#[derive(Debug, Deserialize)]
+struct OAuthTokenResponse {
+    access_token: Option<String>,
+    refresh_token: Option<String>,
+    expires_in: Option<i64>,
+    scope: Option<String>,
+    error: Option<String>,
+    error_description: Option<String>,
+    interval: Option<i64>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GithubUserResponse {
+    id: i64,
+    login: String,
+    name: Option<String>,
+    email: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GithubEmailEntry {
+    email: String,
+    primary: bool,
+    verified: bool,
+}
+
+fn resolve_client_id(provided: Option<String>) -> Result<String, String> {
+    if let Some(id) = provided {
+        let trimmed = id.trim();
+        if !trimmed.is_empty() {
+            return Ok(trimmed.to_string());
+        }
+    }
+    if let Some(default_id) = DEFAULT_CLIENT_ID {
+        let trimmed = default_id.trim();
+        if !trimmed.is_empty() {
+            return Ok(trimmed.to_string());
+        }
+    }
+    if let Ok(env_id) = std::env::var("KLINGKRUNK_GITHUB_CLIENT_ID") {
+        let trimmed = env_id.trim();
+        if !trimmed.is_empty() {
+            return Ok(trimmed.to_string());
+        }
+    }
+    Err("GitHub OAuth Client ID is not configured. Enter a GitHub App / OAuth App Client ID in Settings.".to_string())
+}
+
+fn record_to_status(record: ConnectorRecord, assigned_project_count: i64) -> GithubAccountStatus {
+    GithubAccountStatus {
+        id: record.id,
+        provider: record.provider,
+        endpoint: record.endpoint,
+        status: record.status,
+        account_name: record.account_name,
+        account_email: record.account_email,
+        account_id: record.account_id,
+        scope: record.scope,
+        client_id: record.client_id,
+        assigned_project_count,
+        last_error: record.last_error,
+        updated_at: Some(record.updated_at),
+    }
+}
+
+/// Parses `owner` and `repo` from a GitHub HTTPS or SSH remote URL.
+pub fn parse_github_owner_repo(remote_url: &str) -> Option<(String, String)> {
+    let trimmed = remote_url.trim().trim_end_matches('/');
+    let path_part = if let Some(rest) = trimmed
+        .strip_prefix("https://")
+        .or_else(|| trimmed.strip_prefix("http://"))
+    {
+        let (host_part, path) = rest.split_once('/')?;
+        let host = host_part.rsplit('@').next().unwrap_or(host_part);
+        if !host.eq_ignore_ascii_case("github.com") {
+            return None;
+        }
+        path
+    } else if let Some(rest) = trimmed.strip_prefix("ssh://") {
+        let (host_part, path) = rest.split_once('/')?;
+        let host_no_user = host_part.rsplit('@').next().unwrap_or(host_part);
+        let host = host_no_user.split(':').next().unwrap_or(host_no_user);
+        if !host.to_ascii_lowercase().contains("github") {
+            return None;
+        }
+        path
+    } else if !trimmed.contains("://") {
+        // SCP-style SSH remote, including SSH config host aliases (e.g. `github-livechat:org/repo.git` or `git@github.com:org/repo.git`)
+        let (host_part, path) = trimmed.split_once(':')?;
+        let host = host_part.rsplit('@').next().unwrap_or(host_part);
+        if !host.to_ascii_lowercase().contains("github") {
+            return None;
+        }
+        path
+    } else {
+        return None;
+    };
+
+    let clean = path_part.strip_suffix(".git").unwrap_or(path_part);
+    let mut parts = clean.split('/');
+    let owner = parts.next()?.trim();
+    let repo = parts.next()?.trim();
+    if owner.is_empty() || repo.is_empty() || parts.next().is_some() {
+        return None;
+    }
+    Some((owner.to_string(), repo.to_string()))
+}
+
+/// Detects `(owner, repo)` from `git remote get-url origin` in `repo_path`.
+pub fn detect_github_owner_repo(repo_path: &str) -> Option<(String, String)> {
+    let output = crate::git::git_command(Some(std::path::Path::new(repo_path)))
+        .args(["remote", "get-url", "origin"])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let url = String::from_utf8_lossy(&output.stdout);
+    parse_github_owner_repo(&url)
+}
+
+async fn fetch_github_user(
+    http: &reqwest::Client,
+    access_token: &str,
+    endpoints: &GithubEndpoints,
+) -> Result<(String, Option<String>, Option<String>), String> {
+    let api_base = endpoints.api_base_url.trim_end_matches('/');
+    let user_url = format!("{api_base}/user");
+    let emails_url = format!("{api_base}/user/emails");
+
+    let resp = send_reqwest(
+        http,
+        http.get(&user_url)
+            .header(AUTHORIZATION, format!("Bearer {access_token}"))
+            .header(ACCEPT, "application/vnd.github+json")
+            .header(USER_AGENT, "KlingKrunk"),
+        endpoints.http_fallback.as_ref(),
+    )
+    .await
+    .map_err(|e| format!("Failed to fetch GitHub user profile: {e}"))?;
+
+    if !resp.status.is_success() {
+        let status = resp.status;
+        let body = resp.text();
+        return Err(format!("GitHub /user returned {status}: {body}"));
+    }
+
+    let user: GithubUserResponse = resp
+        .json()
+        .map_err(|e| format!("Failed to parse GitHub user profile: {e}"))?;
+
+    let display_name = match user.name {
+        Some(ref n) if !n.trim().is_empty() => format!("{} (@{})", n.trim(), user.login),
+        _ => format!("@{}", user.login),
+    };
+
+    let mut email = user.email.filter(|e| !e.trim().is_empty());
+    if email.is_none()
+        && let Ok(email_resp) = send_reqwest(
+            http,
+            http.get(&emails_url)
+                .header(AUTHORIZATION, format!("Bearer {access_token}"))
+                .header(ACCEPT, "application/vnd.github+json")
+                .header(USER_AGENT, "KlingKrunk"),
+            endpoints.http_fallback.as_ref(),
+        )
+        .await
+        && email_resp.status.is_success()
+        && let Ok(emails) = email_resp.json::<Vec<GithubEmailEntry>>()
+    {
+        email = emails
+            .iter()
+            .find(|e| e.primary && e.verified)
+            .or_else(|| emails.iter().find(|e| e.verified))
+            .or_else(|| emails.first())
+            .map(|e| e.email.clone());
+    }
+
+    Ok((user.id.to_string(), Some(display_name), email))
+}
+
+async fn refresh_github_token_if_needed(
+    http: &reqwest::Client,
+    conn_mutex: &Mutex<rusqlite::Connection>,
+    record: ConnectorRecord,
+    endpoints: &GithubEndpoints,
+) -> Result<ConnectorRecord, String> {
+    let _access_token = record
+        .access_token
+        .as_deref()
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .ok_or_else(|| "GitHub account has no access token. Please reconnect.".to_string())?;
+
+    refresh_connector_token_if_needed(
+        http,
+        conn_mutex,
+        record,
+        RefreshCredentialsPolicy::SkipIfMissing,
+        true,
+        |_client, connector, refresh_token, client_id| {
+            let token_url = endpoints.oauth_token_url.clone();
+            let mut form = vec![
+                ("client_id".to_string(), client_id.to_string()),
+                ("grant_type".to_string(), "refresh_token".to_string()),
+                ("refresh_token".to_string(), refresh_token.to_string()),
+            ];
+            if let Some(secret) = connector
+                .client_secret
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                form.push(("client_secret".to_string(), secret.to_string()));
+            }
+            let http_fallback = endpoints.http_fallback.clone();
+            async move {
+                Ok(OAuthRefreshHttpRequest {
+                    url: token_url,
+                    headers: vec![
+                        ("accept", "application/json".to_string()),
+                        ("user-agent", "KlingKrunk".to_string()),
+                    ],
+                    form,
+                    http_fallback,
+                })
+            }
+        },
+        |_status, body| {
+            let parsed: OAuthTokenResponse = serde_json::from_str(body)
+                .map_err(|e| format!("Failed to parse GitHub refresh response: {e}"))?;
+
+            if let Some(new_access) = parsed.access_token {
+                return Ok(RefreshedOAuthToken {
+                    access_token: new_access,
+                    refresh_token: parsed.refresh_token,
+                    expires_in: parsed.expires_in,
+                    scope: parsed.scope,
+                });
+            }
+
+            let err_msg = parsed
+                .error_description
+                .or(parsed.error)
+                .unwrap_or_else(|| "GitHub token refresh failed".to_string());
+            Err(format!("{err_msg}. Please reconnect the GitHub account."))
+        },
+    )
+    .await
+}
+
+// ---------------------------------------------------------------------------
+// MCP JSON-RPC Client (Streamable HTTP + SSE fallback via mcp_client)
+// ---------------------------------------------------------------------------
+
+pub(crate) fn allowed_tools_header() -> String {
+    ALLOWED_TOOLS
+        .iter()
+        .chain(INTERNAL_MCP_TOOLS.iter())
+        .copied()
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+async fn connect_github_mcp_session(
+    http: reqwest::Client,
+    access_token: String,
+    endpoints: &GithubEndpoints,
+) -> Result<McpClient, String> {
+    let config = McpClientConfig::new(&endpoints.mcp_endpoint, "GitHub MCP")
+        .with_header(USER_AGENT, "KlingKrunk")
+        .with_header(
+            HeaderName::from_static("x-mcp-tools"),
+            allowed_tools_header(),
+        )
+        .with_http_fallback(endpoints.http_fallback.clone());
+    McpClient::connect(config, http, access_token).await
+}
+
+async fn call_github_tool_checked(
+    session: &mut McpClient,
+    name: &str,
+    arguments: Value,
+) -> Result<Value, String> {
+    if !is_allowed_tool(name) {
+        return Err(format!(
+            "GitHub MCP tool '{name}' is not in the allowed tool list"
+        ));
+    }
+    session.call_tool(name, arguments).await
+}
+
+/// Resolves the assigned GitHub account for `project_id` (no fallback) and runs an MCP tool.
+pub async fn call_project_github_tool(
+    http: &reqwest::Client,
+    state: &State<'_, DbState>,
+    project_id: i64,
+    tool_name: &str,
+    arguments: Value,
+) -> Result<Value, String> {
+    call_project_github_tool_with_endpoints(
+        http,
+        &state.0,
+        project_id,
+        tool_name,
+        arguments,
+        &GithubEndpoints::default(),
+    )
+    .await
+}
+
+/// Same as `call_project_github_tool` but takes `&rusqlite::Connection` directly for background workflow threads.
+pub async fn call_project_github_tool_with_conn(
+    http: &reqwest::Client,
+    conn_mutex: &Mutex<rusqlite::Connection>,
+    project_id: i64,
+    tool_name: &str,
+    arguments: Value,
+) -> Result<Value, String> {
+    call_project_github_tool_with_endpoints(
+        http,
+        conn_mutex,
+        project_id,
+        tool_name,
+        arguments,
+        &GithubEndpoints::default(),
+    )
+    .await
+}
+
+pub async fn call_project_github_tool_with_endpoints(
+    http: &reqwest::Client,
+    conn_mutex: &Mutex<rusqlite::Connection>,
+    project_id: i64,
+    tool_name: &str,
+    arguments: Value,
+    endpoints: &GithubEndpoints,
+) -> Result<Value, String> {
+    if !is_allowed_tool(tool_name) {
+        return Err(format!(
+            "GitHub MCP tool '{tool_name}' is not in the allowed tool list"
+        ));
+    }
+
+    let mut session = connect_project_github_mcp(http, conn_mutex, project_id, endpoints).await?;
+    call_github_tool_checked(&mut session, tool_name, arguments).await
+}
+
+#[derive(Debug, Clone)]
+pub struct CreatePrOutcome {
+    pub url: String,
+    pub created: bool,
+    pub diff: Option<String>,
+}
+
+fn extract_first_pr_url(value: &Value) -> Option<String> {
+    match value {
+        Value::Object(map) => {
+            if let Some(url) = map.get("html_url").and_then(|v| v.as_str())
+                && !url.trim().is_empty()
+            {
+                return Some(url.trim().to_string());
+            }
+            if let Some(url) = map.get("url").and_then(|v| v.as_str()) {
+                let trimmed = url.trim();
+                if !trimmed.is_empty()
+                    && !trimmed.contains("api.github.com/")
+                    && !trimmed.contains("/repos/")
+                {
+                    return Some(trimmed.to_string());
+                }
+            }
+            for v in map.values() {
+                if let Some(found) = extract_first_pr_url(v) {
+                    return Some(found);
+                }
+            }
+            None
+        }
+        Value::Array(arr) => arr.iter().find_map(extract_first_pr_url),
+        Value::String(s) => {
+            let trimmed = s.trim();
+            if let Ok(parsed) = serde_json::from_str::<Value>(trimmed) {
+                extract_first_pr_url(&parsed)
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+fn is_pr_already_exists_error(err: &str) -> bool {
+    err.to_ascii_lowercase()
+        .contains("pull request already exists")
+}
+
+async fn find_existing_pr_via_rest(
+    http: &reqwest::Client,
+    access_token: &str,
+    owner: &str,
+    repo: &str,
+    head: &str,
+    endpoints: &GithubEndpoints,
+) -> Option<String> {
+    let base = endpoints.api_base_url.trim_end_matches('/');
+    let url = format!("{base}/repos/{owner}/{repo}/pulls");
+    let head_filter = format!("{owner}:{head}");
+    let resp = send_reqwest(
+        http,
+        http.get(&url)
+            .query(&[("head", head_filter.as_str()), ("state", "open")])
+            .header(AUTHORIZATION, format!("Bearer {access_token}"))
+            .header(ACCEPT, "application/vnd.github+json")
+            .header(USER_AGENT, "KlingKrunk")
+            .header("X-GitHub-Api-Version", "2022-11-28"),
+        endpoints.http_fallback.as_ref(),
+    )
+    .await
+    .ok()?;
+    if !resp.status.is_success() {
+        return None;
+    }
+    let val: Value = resp.json().ok()?;
+    extract_first_pr_url(&val)
+}
+
+fn extract_pr_number_from_url(url: &str) -> Option<u64> {
+    let trimmed = url.trim().trim_end_matches('/');
+    let (_, tail) = trimmed.rsplit_once("/pull/")?;
+    let digits: String = tail.chars().take_while(|c| c.is_ascii_digit()).collect();
+    if digits.is_empty() {
+        None
+    } else {
+        digits.parse::<u64>().ok()
+    }
+}
+
+pub fn parse_pr_url(url: &str) -> Option<(String, String, u64)> {
+    let trimmed = url.trim().trim_end_matches('/');
+    let without_query = trimmed.split(['?', '#']).next().unwrap_or(trimmed);
+    let after_host = without_query
+        .strip_prefix("https://")
+        .or_else(|| without_query.strip_prefix("http://"))?;
+    let mut parts = after_host.split('/');
+    let _host = parts.next()?;
+    let owner = parts.next()?.trim();
+    let repo = parts.next()?.trim();
+    let pull_seg = parts.next()?.trim();
+    let number_seg = parts.next()?.trim();
+    if owner.is_empty() || repo.is_empty() || pull_seg != "pull" {
+        return None;
+    }
+    let number = number_seg.parse::<u64>().ok()?;
+    Some((owner.to_string(), repo.to_string(), number))
+}
+
+fn extract_diff_text(value: &Value) -> Option<String> {
+    match value {
+        Value::String(s) if !s.trim().is_empty() => Some(s.clone()),
+        Value::Object(map) => {
+            for key in ["diff", "patch", "body", "text"] {
+                if let Some(s) = map.get(key).and_then(|v| v.as_str())
+                    && !s.trim().is_empty()
+                {
+                    return Some(s.to_string());
+                }
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+async fn fetch_pr_diff_via_rest(
+    http: &reqwest::Client,
+    access_token: &str,
+    owner: &str,
+    repo: &str,
+    pull_number: u64,
+    endpoints: &GithubEndpoints,
+) -> Option<String> {
+    let base = endpoints.api_base_url.trim_end_matches('/');
+    let url = format!("{base}/repos/{owner}/{repo}/pulls/{pull_number}");
+    let resp = send_reqwest(
+        http,
+        http.get(&url)
+            .header(AUTHORIZATION, format!("Bearer {access_token}"))
+            .header(ACCEPT, "application/vnd.github.v3.diff")
+            .header(USER_AGENT, "KlingKrunk")
+            .header("X-GitHub-Api-Version", "2022-11-28"),
+        endpoints.http_fallback.as_ref(),
+    )
+    .await
+    .ok()?;
+    if !resp.status.is_success() {
+        return None;
+    }
+    let text = resp.text();
+    if text.trim().is_empty() {
+        None
+    } else {
+        Some(text)
+    }
+}
+
+async fn fetch_existing_pr_diff(
+    session: &mut McpClient,
+    owner: &str,
+    repo: &str,
+    pr_url: &str,
+    endpoints: &GithubEndpoints,
+) -> Option<String> {
+    let pull_number = extract_pr_number_from_url(pr_url)?;
+    let read_args = json!({
+        "method": "get_diff",
+        "owner": owner,
+        "repo": repo,
+        "pullNumber": pull_number,
+    });
+    if let Ok(val) = call_github_tool_checked(session, "pull_request_read", read_args).await
+        && let Some(diff) = extract_diff_text(&val)
+    {
+        return Some(diff);
+    }
+    fetch_pr_diff_via_rest(
+        session.http(),
+        session.access_token(),
+        owner,
+        repo,
+        pull_number,
+        endpoints,
+    )
+    .await
+}
+
+/// Checks if an open PR already exists for `owner:head` via GitHub MCP `list_pull_requests`;
+/// if found, returns its URL and imports its diff without modifying the PR. Otherwise creates a new PR via `create_pull_request`.
+/// If `create_pull_request` reports that a PR already exists, falls back to the GitHub REST API
+/// to look up and link the existing PR (and import its diff).
+#[allow(clippy::too_many_arguments)]
+pub async fn find_or_create_pull_request(
+    http: &reqwest::Client,
+    conn_mutex: &Mutex<rusqlite::Connection>,
+    project_id: i64,
+    owner: &str,
+    repo: &str,
+    head: &str,
+    base: &str,
+    title: &str,
+    body: &str,
+    draft: bool,
+) -> Result<CreatePrOutcome, String> {
+    find_or_create_pull_request_with_endpoints(
+        http,
+        conn_mutex,
+        project_id,
+        CreatePullRequestParams {
+            owner,
+            repo,
+            head,
+            base,
+            title,
+            body,
+            draft,
+        },
+        &GithubEndpoints::default(),
+    )
+    .await
+}
+
+pub async fn find_or_create_pull_request_with_endpoints(
+    http: &reqwest::Client,
+    conn_mutex: &Mutex<rusqlite::Connection>,
+    project_id: i64,
+    params: CreatePullRequestParams<'_>,
+    endpoints: &GithubEndpoints,
+) -> Result<CreatePrOutcome, String> {
+    let CreatePullRequestParams {
+        owner,
+        repo,
+        head,
+        base,
+        title,
+        body,
+        draft,
+    } = params;
+    let mut session = connect_project_github_mcp(http, conn_mutex, project_id, endpoints).await?;
+
+    let list_args = json!({
+        "owner": owner,
+        "repo": repo,
+        "head": format!("{owner}:{head}"),
+        "state": "open",
+    });
+    if let Ok(existing_val) = session.call_tool("list_pull_requests", list_args).await
+        && let Some(existing_url) = extract_first_pr_url(&existing_val)
+    {
+        let diff =
+            fetch_existing_pr_diff(&mut session, owner, repo, &existing_url, endpoints).await;
+        return Ok(CreatePrOutcome {
+            url: existing_url,
+            created: false,
+            diff,
+        });
+    }
+
+    let create_args = json!({
+        "owner": owner,
+        "repo": repo,
+        "head": head,
+        "base": base,
+        "title": title,
+        "body": body,
+        "draft": draft,
+    });
+    let created_val = match call_github_tool_checked(
+        &mut session,
+        "create_pull_request",
+        create_args,
+    )
+    .await
+    {
+        Ok(val) => val,
+        Err(err) => {
+            if is_pr_already_exists_error(&err)
+                && let Some(existing_url) = find_existing_pr_via_rest(
+                    session.http(),
+                    session.access_token(),
+                    owner,
+                    repo,
+                    head,
+                    endpoints,
+                )
+                .await
+            {
+                let diff =
+                    fetch_existing_pr_diff(&mut session, owner, repo, &existing_url, endpoints)
+                        .await;
+                return Ok(CreatePrOutcome {
+                    url: existing_url,
+                    created: false,
+                    diff,
+                });
+            }
+            if err.contains("404 Not Found") {
+                return Err(format!(
+                    "{err}\nHint: GitHub returned 404 for '{owner}/{repo}'. Check that:\n\
+                         1) The correct GitHub account (with access to '{owner}') is assigned to this project in Projects.\n\
+                         2) If '{owner}' is a GitHub organization, the OAuth/GitHub App is authorized for '{owner}' (and SAML SSO is authorized if enabled)."
+                ));
+            }
+            return Err(err);
+        }
+    };
+    let url = extract_first_pr_url(&created_val).ok_or_else(|| {
+        format!("GitHub MCP create_pull_request succeeded but did not return a PR html_url: {created_val}")
+    })?;
+    Ok(CreatePrOutcome {
+        url,
+        created: true,
+        diff: None,
+    })
+}
+
+async fn connect_project_github_mcp(
+    http: &reqwest::Client,
+    conn_mutex: &Mutex<rusqlite::Connection>,
+    project_id: i64,
+    endpoints: &GithubEndpoints,
+) -> Result<McpClient, String> {
+    let record = {
+        let conn = crate::diagnostics::lock_db_mutex(
+            conn_mutex,
+            "github_mcp::connect_project_github_mcp",
+        )?;
+        let project = get_project(&conn, project_id)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| format!("Project {project_id} not found"))?;
+        let connector_id = project.github_connector_id.ok_or_else(|| {
+            format!(
+                "Project '{}' has no GitHub account assigned. Assign one in Projects.",
+                project.name
+            )
+        })?;
+        get_connector(&conn, &connector_id)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| {
+                format!(
+                    "Assigned GitHub account '{connector_id}' was not found. Reassign it in Projects."
+                )
+            })?
+    };
+
+    connect_github_mcp_with_record(http, conn_mutex, record, endpoints).await
+}
+
+async fn connect_github_mcp_for_context(
+    http: &reqwest::Client,
+    conn_mutex: &Mutex<rusqlite::Connection>,
+    connector_id: Option<&str>,
+    project_id: Option<i64>,
+    endpoints: &GithubEndpoints,
+) -> Result<McpClient, String> {
+    let record = {
+        let conn = crate::diagnostics::lock_db_mutex(
+            conn_mutex,
+            "github_mcp::connect_github_mcp_for_context",
+        )?;
+        if let Some(cid) = connector_id.map(str::trim).filter(|s| !s.is_empty()) {
+            get_connector(&conn, cid)
+                .map_err(|e| e.to_string())?
+                .ok_or_else(|| format!("GitHub account '{cid}' not found."))?
+        } else if let Some(pid) = project_id {
+            let project = get_project(&conn, pid)
+                .map_err(|e| e.to_string())?
+                .ok_or_else(|| format!("Project {pid} not found"))?;
+            if let Some(cid) = project.github_connector_id {
+                get_connector(&conn, &cid)
+                    .map_err(|e| e.to_string())?
+                    .ok_or_else(|| format!("Assigned GitHub account '{cid}' was not found."))?
+            } else {
+                list_connectors_by_provider(&conn, PROVIDER_ID)
+                    .map_err(|e| e.to_string())?
+                    .into_iter()
+                    .find(|c| c.status == "connected")
+                    .ok_or_else(|| {
+                        "No connected GitHub account found. Connect one in Settings.".to_string()
+                    })?
+            }
+        } else {
+            list_connectors_by_provider(&conn, PROVIDER_ID)
+                .map_err(|e| e.to_string())?
+                .into_iter()
+                .find(|c| c.status == "connected")
+                .ok_or_else(|| {
+                    "No connected GitHub account found. Connect one in Settings.".to_string()
+                })?
+        }
+    };
+
+    connect_github_mcp_with_record(http, conn_mutex, record, endpoints).await
+}
+
+/// Resolves a valid GitHub access token for `project_id`, returning `Ok(None)` when the project
+/// has no `github_connector_id` assigned. Refreshes expiring OAuth tokens when possible.
+pub async fn get_project_github_token(
+    http: &reqwest::Client,
+    conn_mutex: &Mutex<rusqlite::Connection>,
+    project_id: i64,
+) -> Result<Option<String>, String> {
+    get_project_github_token_with_endpoints(
+        http,
+        conn_mutex,
+        project_id,
+        &GithubEndpoints::default(),
+    )
+    .await
+}
+
+pub async fn get_project_github_token_with_endpoints(
+    http: &reqwest::Client,
+    conn_mutex: &Mutex<rusqlite::Connection>,
+    project_id: i64,
+    endpoints: &GithubEndpoints,
+) -> Result<Option<String>, String> {
+    let record = {
+        let conn =
+            crate::diagnostics::lock_db_mutex(conn_mutex, "github_mcp::get_project_github_token")?;
+        let Some(project) = get_project(&conn, project_id).map_err(|e| e.to_string())? else {
+            return Ok(None);
+        };
+        let Some(connector_id) = project.github_connector_id else {
+            return Ok(None);
+        };
+        get_connector(&conn, &connector_id)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| {
+                format!("Assigned GitHub account '{connector_id}' was not found. Reassign it in Projects.")
+            })?
+    };
+
+    let updated = refresh_github_token_if_needed(http, conn_mutex, record, endpoints).await?;
+    let token = updated
+        .access_token
+        .filter(|t| !t.trim().is_empty())
+        .ok_or_else(|| "GitHub account has no access token. Please reconnect.".to_string())?;
+    Ok(Some(token))
+}
+
+async fn connect_github_mcp_with_record(
+    http: &reqwest::Client,
+    conn_mutex: &Mutex<rusqlite::Connection>,
+    record: ConnectorRecord,
+    endpoints: &GithubEndpoints,
+) -> Result<McpClient, String> {
+    let updated = refresh_github_token_if_needed(http, conn_mutex, record, endpoints).await?;
+    let access_token = updated
+        .access_token
+        .filter(|t| !t.trim().is_empty())
+        .ok_or_else(|| "GitHub account has no access token. Please reconnect.".to_string())?;
+    connect_github_mcp_session(http.clone(), access_token, endpoints).await
+}
+
+// ---------------------------------------------------------------------------
+// Tauri Commands
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+pub fn get_github_default_client_id() -> Option<String> {
+    let _ipc_guard = crate::diagnostics::ipc_guard("get_github_default_client_id");
+    DEFAULT_CLIENT_ID
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            std::env::var("KLINGKRUNK_GITHUB_CLIENT_ID")
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+        })
+}
+
+pub(crate) fn list_github_accounts_from_conn(
+    conn: &rusqlite::Connection,
+) -> Result<Vec<GithubAccountStatus>, rusqlite::Error> {
+    let rows = list_github_connectors_with_project_counts(conn)?;
+    Ok(rows
+        .into_iter()
+        .map(|(rec, count)| record_to_status(rec, count))
+        .collect())
+}
+
+#[tauri::command]
+pub fn list_github_accounts(state: State<'_, DbState>) -> Result<Vec<GithubAccountStatus>, String> {
+    let _ipc_guard = crate::diagnostics::ipc_guard("list_github_accounts");
+    let conn = state.lock("list_github_accounts")?;
+    list_github_accounts_from_conn(&conn).map_err(|e| e.to_string())
+}
+
+pub async fn start_github_device_flow_with_endpoints(
+    http: &reqwest::Client,
+    client_id: Option<String>,
+    endpoints: &GithubEndpoints,
+) -> Result<GithubDeviceFlowStart, String> {
+    let resolved_client_id = resolve_client_id(client_id)?;
+
+    let resp = send_reqwest(
+        http,
+        http.post(&endpoints.device_code_url)
+            .header(ACCEPT, "application/json")
+            .header(USER_AGENT, "KlingKrunk")
+            .form(&[
+                ("client_id", resolved_client_id.as_str()),
+                ("scope", REQUESTED_SCOPES),
+            ]),
+        endpoints.http_fallback.as_ref(),
+    )
+    .await
+    .map_err(|e| format!("Failed to start GitHub Device Flow: {e}"))?;
+
+    if !resp.status.is_success() {
+        let status = resp.status;
+        let text = resp.text();
+        return Err(format!("GitHub Device Flow returned {status}: {text}"));
+    }
+
+    let dc: DeviceCodeResponse = resp
+        .json()
+        .map_err(|e| format!("Failed to parse GitHub device code response: {e}"))?;
+
+    Ok(GithubDeviceFlowStart {
+        device_code: dc.device_code,
+        user_code: dc.user_code,
+        verification_uri: dc.verification_uri,
+        expires_in: dc.expires_in,
+        interval: dc.interval.unwrap_or(5).max(1),
+        client_id: resolved_client_id,
+    })
+}
+
+#[tauri::command]
+pub async fn start_github_device_flow(
+    client_id: Option<String>,
+    app: AppHandle,
+    http_state: State<'_, crate::HttpClientState>,
+) -> Result<GithubDeviceFlowStart, String> {
+    let _ipc_guard = crate::diagnostics::ipc_guard("start_github_device_flow");
+    let started = start_github_device_flow_with_endpoints(
+        &http_state.api,
+        client_id,
+        &GithubEndpoints::default(),
+    )
+    .await?;
+
+    let _ = app
+        .opener()
+        .open_url(&started.verification_uri, None::<&str>);
+
+    Ok(started)
+}
+
+pub async fn poll_github_device_flow_with_endpoints(
+    http: &reqwest::Client,
+    conn_mutex: &Mutex<rusqlite::Connection>,
+    device_code: &str,
+    client_id: &str,
+    endpoints: &GithubEndpoints,
+) -> Result<GithubDeviceFlowPollResult, String> {
+    let resp = send_reqwest(
+        http,
+        http.post(&endpoints.oauth_token_url)
+            .header(ACCEPT, "application/json")
+            .header(USER_AGENT, "KlingKrunk")
+            .form(&[
+                ("client_id", client_id),
+                ("device_code", device_code),
+                ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
+            ]),
+        endpoints.http_fallback.as_ref(),
+    )
+    .await
+    .map_err(|e| format!("Failed polling GitHub OAuth token: {e}"))?;
+
+    let parsed: OAuthTokenResponse = resp
+        .json()
+        .map_err(|e| format!("Failed parsing GitHub OAuth token response: {e}"))?;
+
+    if let Some(access_token) = parsed.access_token {
+        let (account_id, account_name, account_email) =
+            fetch_github_user(http, &access_token, endpoints).await?;
+        let connector_id = format!("github:{account_id}");
+        let expires_at = parsed.expires_in.map(|secs| now_epoch_secs() + secs);
+
+        let record = ConnectorRecord {
+            id: connector_id.clone(),
+            provider: PROVIDER_ID.to_string(),
+            endpoint: endpoints.mcp_endpoint.clone(),
+            client_id: Some(client_id.to_string()),
+            client_secret: None,
+            access_token: Some(access_token),
+            refresh_token: parsed.refresh_token,
+            token_expires_at: expires_at,
+            scope: parsed.scope.or_else(|| Some(REQUESTED_SCOPES.to_string())),
+            account_name,
+            account_email,
+            account_id: Some(account_id),
+            tenant_id: None,
+            tenant_name: None,
+            tenant_url: None,
+            sites_json: None,
+            status: "connected".to_string(),
+            last_error: None,
+            updated_at: String::new(),
+            created_at: String::new(),
+        };
+
+        let status = {
+            let conn = crate::diagnostics::lock_db_mutex(
+                conn_mutex,
+                "github_mcp::poll_github_device_flow",
+            )?;
+            upsert_connector(&conn, &record).map_err(|e| e.to_string())?;
+            let saved = get_connector(&conn, &connector_id)
+                .map_err(|e| e.to_string())?
+                .ok_or_else(|| "Failed to load saved GitHub account".to_string())?;
+            let count = count_projects_using_github_connector(&conn, &connector_id)
+                .map_err(|e| e.to_string())?;
+            record_to_status(saved, count)
+        };
+
+        return Ok(GithubDeviceFlowPollResult {
+            status: "connected".to_string(),
+            interval: None,
+            account: Some(status),
+            error: None,
+        });
+    }
+
+    let err_code = parsed.error.unwrap_or_else(|| "unknown_error".to_string());
+    let result_status = match err_code.as_str() {
+        "authorization_pending" => "pending",
+        "slow_down" => "slow_down",
+        "expired_token" => "expired",
+        "access_denied" => "denied",
+        _ => "error",
+    };
+
+    Ok(GithubDeviceFlowPollResult {
+        status: result_status.to_string(),
+        interval: parsed.interval,
+        account: None,
+        error: parsed.error_description.or(Some(err_code)),
+    })
+}
+
+#[tauri::command]
+pub async fn poll_github_device_flow(
+    device_code: String,
+    client_id: String,
+    state: State<'_, DbState>,
+    http_state: State<'_, crate::HttpClientState>,
+) -> Result<GithubDeviceFlowPollResult, String> {
+    let _ipc_guard = crate::diagnostics::ipc_guard("poll_github_device_flow");
+    poll_github_device_flow_with_endpoints(
+        &http_state.api,
+        &state.0,
+        &device_code,
+        &client_id,
+        &GithubEndpoints::default(),
+    )
+    .await
+}
+
+#[tauri::command]
+pub fn disconnect_github_account(
+    connector_id: String,
+    force: Option<bool>,
+    state: State<'_, DbState>,
+) -> Result<DisconnectGithubResult, String> {
+    let _ipc_guard = crate::diagnostics::ipc_guard("disconnect_github_account");
+    let conn = state.lock("disconnect_github_account")?;
+    let affected_projects =
+        count_projects_using_github_connector(&conn, &connector_id).map_err(|e| e.to_string())?;
+
+    if affected_projects > 0 && !force.unwrap_or(false) {
+        return Ok(DisconnectGithubResult {
+            disconnected: false,
+            affected_projects,
+            connector_id,
+        });
+    }
+
+    if affected_projects > 0 {
+        clear_github_connector_from_projects(&conn, &connector_id).map_err(|e| e.to_string())?;
+    }
+    delete_connector(&conn, &connector_id).map_err(|e| e.to_string())?;
+
+    Ok(DisconnectGithubResult {
+        disconnected: true,
+        affected_projects,
+        connector_id,
+    })
+}
+
+#[tauri::command]
+pub fn set_project_github_account(
+    project_id: i64,
+    connector_id: Option<String>,
+    state: State<'_, DbState>,
+) -> Result<Project, String> {
+    let _ipc_guard = crate::diagnostics::ipc_guard("set_project_github_account");
+    let conn = state.lock("set_project_github_account")?;
+    set_project_github_connector(&conn, project_id, connector_id.as_deref())
+}
+
+#[tauri::command]
+pub fn detect_project_github_repo(project_path: String) -> Option<(String, String)> {
+    let _ipc_guard = crate::diagnostics::ipc_guard("detect_project_github_repo");
+    detect_github_owner_repo(&project_path)
+}
+
+#[tauri::command]
+pub async fn call_github_mcp_tool(
+    project_id: i64,
+    tool_name: String,
+    arguments: Value,
+    state: State<'_, DbState>,
+    http_state: State<'_, crate::HttpClientState>,
+) -> Result<Value, String> {
+    let _ipc_guard = crate::diagnostics::ipc_guard("call_github_mcp_tool");
+    call_project_github_tool(&http_state.api, &state, project_id, &tool_name, arguments).await
+}
+
+#[tauri::command]
+pub async fn list_project_github_repos(
+    state: State<'_, DbState>,
+) -> Result<Vec<ProjectGithubRepo>, String> {
+    let _ipc_guard = crate::diagnostics::ipc_guard("list_project_github_repos");
+    let projects = {
+        let conn = state.lock("list_project_github_repos")?;
+        crate::db::list_projects(&conn).map_err(|e| e.to_string())?
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut repos = Vec::new();
+        for project in projects {
+            if let Some((owner, repo)) = detect_github_owner_repo(&project.path) {
+                repos.push(ProjectGithubRepo {
+                    project_id: project.id,
+                    project_name: project.name,
+                    full_name: format!("{owner}/{repo}"),
+                    owner,
+                    repo,
+                    github_connector_id: project.github_connector_id,
+                });
+            }
+        }
+        repos
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+pub async fn search_github_issues_with_endpoints(
+    http: &reqwest::Client,
+    conn_mutex: &Mutex<rusqlite::Connection>,
+    params: GithubIssueSearchParams<'_>,
+    endpoints: &GithubEndpoints,
+) -> Result<Vec<GithubIssueSummary>, String> {
+    let owner = params.owner.trim().to_string();
+    let repo = params.repo.trim().to_string();
+    if owner.is_empty() || repo.is_empty() {
+        return Err("GitHub owner and repo are required.".to_string());
+    }
+
+    let mut session = connect_github_mcp_for_context(
+        http,
+        conn_mutex,
+        params.connector_id,
+        params.project_id,
+        endpoints,
+    )
+    .await?;
+
+    let trimmed = params.query.trim();
+    let per_page = params.max_results.unwrap_or(25).clamp(1, 100);
+    let repo_full = format!("{owner}/{repo}");
+
+    // Direct issue number lookup (#123 or 123)
+    let bare_num = trimmed.strip_prefix('#').unwrap_or(trimmed);
+    if !bare_num.is_empty()
+        && bare_num.chars().all(|c| c.is_ascii_digit())
+        && let Ok(issue_number) = bare_num.parse::<i64>()
+    {
+        let detail =
+            fetch_github_issue_detail(&mut session, &owner, &repo, issue_number, false).await?;
+        return Ok(vec![GithubIssueSummary {
+            key: detail.key,
+            number: detail.number,
+            repo: detail.repo,
+            summary: detail.summary,
+            status: detail.status,
+            priority: detail.priority,
+            issue_type: detail.issue_type,
+            assignee: detail.assignee,
+            labels: detail.labels,
+            updated: detail.updated,
+            url: detail.url,
+        }]);
+    }
+
+    if trimmed.is_empty() {
+        let list_args = json!({
+            "owner": owner,
+            "repo": repo,
+            "state": "OPEN",
+            "perPage": per_page,
+        });
+        match session.call_tool("list_issues", list_args).await {
+            Ok(val) => return Ok(parse_github_issue_list(&val, &repo_full)),
+            Err(_) => {
+                // Fall back to search_issues if list_issues isn't supported or errors
+                let search_args = json!({
+                    "query": format!("repo:{repo_full} is:issue is:open"),
+                    "perPage": per_page,
+                    "page": 1,
+                });
+                let val = session.call_tool("search_issues", search_args).await?;
+                return Ok(parse_github_issue_list(&val, &repo_full));
+            }
+        }
+    }
+
+    let search_query = if trimmed.contains("repo:") {
+        if trimmed.contains("is:issue") || trimmed.contains("is:pr") {
+            trimmed.to_string()
+        } else {
+            format!("{trimmed} is:issue")
+        }
+    } else if trimmed.contains("is:issue") || trimmed.contains("is:pr") {
+        format!("repo:{repo_full} {trimmed}")
+    } else {
+        format!("repo:{repo_full} is:issue {trimmed}")
+    };
+
+    let search_args = json!({
+        "query": search_query,
+        "perPage": per_page,
+        "page": 1,
+    });
+    let val = session.call_tool("search_issues", search_args).await?;
+    Ok(parse_github_issue_list(&val, &repo_full))
+}
+
+#[allow(clippy::too_many_arguments)]
+#[tauri::command]
+pub async fn search_github_issues(
+    owner: String,
+    repo: String,
+    query: String,
+    connector_id: Option<String>,
+    project_id: Option<i64>,
+    max_results: Option<u32>,
+    state: State<'_, DbState>,
+    http_state: State<'_, crate::HttpClientState>,
+) -> Result<Vec<GithubIssueSummary>, String> {
+    let _ipc_guard = crate::diagnostics::ipc_guard("search_github_issues");
+    search_github_issues_with_endpoints(
+        &http_state.api,
+        &state.0,
+        GithubIssueSearchParams {
+            owner: &owner,
+            repo: &repo,
+            query: &query,
+            connector_id: connector_id.as_deref(),
+            project_id,
+            max_results,
+        },
+        &GithubEndpoints::default(),
+    )
+    .await
+}
+
+pub async fn get_github_issue_with_endpoints(
+    http: &reqwest::Client,
+    conn_mutex: &Mutex<rusqlite::Connection>,
+    params: GithubIssueReadParams<'_>,
+    endpoints: &GithubEndpoints,
+) -> Result<GithubIssueDetail, String> {
+    let owner = params.owner.trim().to_string();
+    let repo = params.repo.trim().to_string();
+    if owner.is_empty() || repo.is_empty() {
+        return Err("GitHub owner and repo are required.".to_string());
+    }
+
+    let mut session = connect_github_mcp_for_context(
+        http,
+        conn_mutex,
+        params.connector_id,
+        params.project_id,
+        endpoints,
+    )
+    .await?;
+
+    fetch_github_issue_detail(&mut session, &owner, &repo, params.issue_number, true).await
+}
+
+#[tauri::command]
+pub async fn get_github_issue(
+    owner: String,
+    repo: String,
+    issue_number: i64,
+    connector_id: Option<String>,
+    project_id: Option<i64>,
+    state: State<'_, DbState>,
+    http_state: State<'_, crate::HttpClientState>,
+) -> Result<GithubIssueDetail, String> {
+    let _ipc_guard = crate::diagnostics::ipc_guard("get_github_issue");
+    get_github_issue_with_endpoints(
+        &http_state.api,
+        &state.0,
+        GithubIssueReadParams {
+            owner: &owner,
+            repo: &repo,
+            issue_number,
+            connector_id: connector_id.as_deref(),
+            project_id,
+        },
+        &GithubEndpoints::default(),
+    )
+    .await
+}
+
+async fn fetch_github_issue_detail(
+    session: &mut McpClient,
+    owner: &str,
+    repo: &str,
+    issue_number: i64,
+    include_comments: bool,
+) -> Result<GithubIssueDetail, String> {
+    let read_args = json!({
+        "method": "get",
+        "owner": owner,
+        "repo": repo,
+        "issue_number": issue_number,
+    });
+    let val = session.call_tool("issue_read", read_args).await?;
+    let repo_full = format!("{owner}/{repo}");
+    let mut detail =
+        parse_github_issue_detail(&val, &repo_full, issue_number).ok_or_else(|| {
+            format!("Unexpected GitHub MCP issue_read response for {repo_full}#{issue_number}")
+        })?;
+
+    if include_comments && detail.comments.is_empty() {
+        let comments_args = json!({
+            "method": "get_comments",
+            "owner": owner,
+            "repo": repo,
+            "issue_number": issue_number,
+        });
+        if let Ok(comments_val) = session.call_tool("issue_read", comments_args).await {
+            detail.comments = parse_github_comments(&comments_val);
+        }
+    }
+
+    Ok(detail)
+}
+
+fn non_empty_str(val: Option<&Value>) -> Option<String> {
+    val.and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+}
+
+fn extract_issue_array(val: &Value) -> Vec<Value> {
+    if let Some(arr) = val.as_array() {
+        return arr.clone();
+    }
+    for key in ["items", "issues", "nodes", "results", "data"] {
+        if let Some(arr) = val.get(key).and_then(|v| v.as_array()) {
+            return arr.clone();
+        }
+    }
+    Vec::new()
+}
+
+fn extract_labels(item: &Value) -> Vec<String> {
+    item.get("labels")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|label| {
+                    label
+                        .as_str()
+                        .map(String::from)
+                        .or_else(|| non_empty_str(label.get("name")))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn extract_assignee(item: &Value) -> Option<String> {
+    if let Some(login) = item
+        .get("assignee")
+        .and_then(|a| non_empty_str(a.get("login")).or_else(|| non_empty_str(a.get("name"))))
+    {
+        return Some(login);
+    }
+    if let Some(arr) = item.get("assignees").and_then(|v| v.as_array()) {
+        let names: Vec<String> = arr
+            .iter()
+            .filter_map(|a| non_empty_str(a.get("login")).or_else(|| non_empty_str(a.get("name"))))
+            .collect();
+        if !names.is_empty() {
+            return Some(names.join(", "));
+        }
+    }
+    None
+}
+
+fn parse_github_issue_summary(item: &Value, default_repo: &str) -> Option<GithubIssueSummary> {
+    // Filter out pull requests returned by GitHub's search/list issues endpoints
+    if item.get("pull_request").is_some_and(|v| !v.is_null()) {
+        return None;
+    }
+
+    let number = item.get("number").and_then(|v| v.as_i64())?;
+    let summary = non_empty_str(item.get("title"))
+        .or_else(|| non_empty_str(item.get("summary")))
+        .unwrap_or_else(|| format!("Issue #{number}"));
+    let url = non_empty_str(item.get("html_url")).or_else(|| non_empty_str(item.get("url")));
+    let labels = extract_labels(item);
+    let issue_type = item
+        .get("type")
+        .and_then(|t| non_empty_str(t.get("name")).or_else(|| t.as_str().map(String::from)))
+        .or_else(|| labels.first().cloned());
+
+    Some(GithubIssueSummary {
+        key: format!("#{number}"),
+        number,
+        repo: default_repo.to_string(),
+        summary,
+        status: non_empty_str(item.get("state")),
+        priority: None,
+        issue_type,
+        assignee: extract_assignee(item),
+        labels,
+        updated: non_empty_str(item.get("updated_at"))
+            .or_else(|| non_empty_str(item.get("updatedAt"))),
+        url,
+    })
+}
+
+fn parse_github_issue_list(val: &Value, default_repo: &str) -> Vec<GithubIssueSummary> {
+    extract_issue_array(val)
+        .iter()
+        .filter_map(|item| parse_github_issue_summary(item, default_repo))
+        .collect()
+}
+
+fn parse_github_issue_detail(
+    val: &Value,
+    default_repo: &str,
+    fallback_number: i64,
+) -> Option<GithubIssueDetail> {
+    let item = val.get("issue").unwrap_or(val);
+    let number = item
+        .get("number")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(fallback_number);
+    let summary = non_empty_str(item.get("title"))
+        .or_else(|| non_empty_str(item.get("summary")))
+        .unwrap_or_else(|| format!("Issue #{number}"));
+    let labels = extract_labels(item);
+    let issue_type = item
+        .get("type")
+        .and_then(|t| non_empty_str(t.get("name")).or_else(|| t.as_str().map(String::from)))
+        .or_else(|| labels.first().cloned());
+
+    Some(GithubIssueDetail {
+        key: format!("#{number}"),
+        number,
+        repo: default_repo.to_string(),
+        summary,
+        status: non_empty_str(item.get("state")),
+        priority: None,
+        issue_type,
+        assignee: extract_assignee(item),
+        reporter: item
+            .get("user")
+            .or_else(|| item.get("author"))
+            .and_then(|u| non_empty_str(u.get("login")).or_else(|| non_empty_str(u.get("name")))),
+        labels,
+        created: non_empty_str(item.get("created_at"))
+            .or_else(|| non_empty_str(item.get("createdAt"))),
+        updated: non_empty_str(item.get("updated_at"))
+            .or_else(|| non_empty_str(item.get("updatedAt"))),
+        description: item
+            .get("body")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string(),
+        comments: Vec::new(),
+        url: non_empty_str(item.get("html_url")).or_else(|| non_empty_str(item.get("url"))),
+    })
+}
+
+fn parse_github_comments(val: &Value) -> Vec<GithubComment> {
+    let arr = if let Some(a) = val.as_array() {
+        a.clone()
+    } else if let Some(a) = val.get("comments").and_then(|v| v.as_array()) {
+        a.clone()
+    } else if let Some(a) = val.get("items").and_then(|v| v.as_array()) {
+        a.clone()
+    } else {
+        Vec::new()
+    };
+
+    arr.iter()
+        .filter_map(|c| {
+            let body = c.get("body").and_then(|v| v.as_str())?.trim().to_string();
+            if body.is_empty() {
+                return None;
+            }
+            let author = c.get("user").or_else(|| c.get("author")).and_then(|u| {
+                non_empty_str(u.get("login")).or_else(|| non_empty_str(u.get("name")))
+            });
+            let created =
+                non_empty_str(c.get("created_at")).or_else(|| non_empty_str(c.get("createdAt")));
+            Some(GithubComment {
+                author,
+                created,
+                body,
+            })
+        })
+        .collect()
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct PrCheckItem {
+    pub name: String,
+    pub status: String,
+    pub raw_status: String,
+    pub conclusion: Option<String>,
+    pub details_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct PrReviewItem {
+    pub id: Option<i64>,
+    pub author: String,
+    pub state: String,
+    pub body: Option<String>,
+    pub submitted_at: Option<String>,
+    pub html_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct PrCommentItem {
+    pub id: Option<i64>,
+    pub author: String,
+    pub body: String,
+    pub created_at: Option<String>,
+    pub html_url: Option<String>,
+    pub path: Option<String>,
+    pub line: Option<i64>,
+    pub kind: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PullRequestDetails {
+    pub number: u64,
+    pub title: String,
+    pub url: String,
+    pub state: String,
+    pub author: Option<String>,
+    pub head_ref: Option<String>,
+    pub base_ref: Option<String>,
+    pub checks_status: String,
+    pub checks: Vec<PrCheckItem>,
+    pub review_status: String,
+    pub approvals_count: usize,
+    pub changes_requested_count: usize,
+    pub reviews: Vec<PrReviewItem>,
+    pub comments_count: usize,
+    pub comments: Vec<PrCommentItem>,
+}
+
+fn unwrap_json_value(value: Value) -> Value {
+    if let Value::String(ref s) = value
+        && let Ok(parsed) = serde_json::from_str::<Value>(s.trim())
+    {
+        return parsed;
+    }
+    value
+}
+
+fn extract_json_array<'a>(value: &'a Value, candidate_keys: &[&str]) -> &'a [Value] {
+    match value {
+        Value::Array(arr) => arr.as_slice(),
+        Value::Object(map) => {
+            for key in candidate_keys {
+                if let Some(Value::Array(arr)) = map.get(*key) {
+                    return arr.as_slice();
+                }
+            }
+            &[]
+        }
+        _ => &[],
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CheckOutcome {
+    Passed,
+    Neutral,
+    Running,
+    Failed,
+}
+
+impl CheckOutcome {
+    pub(crate) fn as_pr_check_status(self) -> &'static str {
+        match self {
+            Self::Passed => "passed",
+            Self::Neutral => "neutral",
+            Self::Running => "running",
+            Self::Failed => "failed",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AggregateChecksOutcome {
+    None,
+    Failed,
+    Running,
+    Passed,
+}
+
+impl AggregateChecksOutcome {
+    pub(crate) fn as_mcp_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Failed => "failed",
+            Self::Running => "running",
+            Self::Passed => "passed",
+        }
+    }
+
+    pub(crate) fn as_poller_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Failed => "failure",
+            Self::Running => "pending",
+            Self::Passed => "success",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct CheckRunPolicy {
+    pub missing_status_is_completed: bool,
+    pub strict_known_failures_only: bool,
+}
+
+impl CheckRunPolicy {
+    pub(crate) const MCP_DETAILS: Self = Self {
+        missing_status_is_completed: true,
+        strict_known_failures_only: false,
+    };
+
+    pub(crate) const POLLER_SUMMARY: Self = Self {
+        missing_status_is_completed: false,
+        strict_known_failures_only: true,
+    };
+}
+
+pub(crate) fn classify_check_run(
+    raw_status: Option<&str>,
+    conclusion: Option<&str>,
+    policy: CheckRunPolicy,
+) -> CheckOutcome {
+    let status_completed = match raw_status {
+        Some(s) => s.trim().eq_ignore_ascii_case("completed"),
+        None => policy.missing_status_is_completed,
+    };
+    if !status_completed {
+        return CheckOutcome::Running;
+    }
+
+    match conclusion
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "success" => CheckOutcome::Passed,
+        "neutral" | "skipped" => CheckOutcome::Neutral,
+        "failure" | "timed_out" | "action_required" | "cancelled" | "startup_failure" => {
+            CheckOutcome::Failed
+        }
+        _ => {
+            if policy.strict_known_failures_only {
+                CheckOutcome::Neutral
+            } else {
+                CheckOutcome::Failed
+            }
+        }
+    }
+}
+
+pub(crate) fn classify_commit_status(state: &str) -> CheckOutcome {
+    match state.trim().to_ascii_lowercase().as_str() {
+        "success" => CheckOutcome::Passed,
+        "pending" => CheckOutcome::Running,
+        _ => CheckOutcome::Failed,
+    }
+}
+
+pub(crate) fn aggregate_check_outcomes(
+    outcomes: impl IntoIterator<Item = CheckOutcome>,
+) -> AggregateChecksOutcome {
+    let mut any = false;
+    let mut any_running = false;
+    for outcome in outcomes {
+        any = true;
+        match outcome {
+            CheckOutcome::Failed => return AggregateChecksOutcome::Failed,
+            CheckOutcome::Running => any_running = true,
+            CheckOutcome::Passed | CheckOutcome::Neutral => {}
+        }
+    }
+    if !any {
+        AggregateChecksOutcome::None
+    } else if any_running {
+        AggregateChecksOutcome::Running
+    } else {
+        AggregateChecksOutcome::Passed
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ReviewAggregation {
+    pub status: String,
+    pub approvals_count: usize,
+    pub changes_requested_count: usize,
+}
+
+pub(crate) fn aggregate_review_states<'a, I>(
+    reviews: I,
+    requested_reviewers: &[String],
+) -> ReviewAggregation
+where
+    I: IntoIterator<Item = (&'a str, &'a str)>,
+{
+    let mut latest_decisive: HashMap<&'a str, &'static str> = HashMap::new();
+    for (author, raw_state) in reviews {
+        if raw_state.eq_ignore_ascii_case("APPROVED") {
+            latest_decisive.insert(author, "APPROVED");
+        } else if raw_state.eq_ignore_ascii_case("CHANGES_REQUESTED") {
+            latest_decisive.insert(author, "CHANGES_REQUESTED");
+        } else if raw_state.eq_ignore_ascii_case("DISMISSED") {
+            latest_decisive.remove(author);
+        }
+    }
+
+    let approvals_count = latest_decisive
+        .values()
+        .filter(|&&s| s == "APPROVED")
+        .count();
+    let changes_requested_count = latest_decisive
+        .values()
+        .filter(|&&s| s == "CHANGES_REQUESTED")
+        .count();
+
+    let status = if changes_requested_count > 0 {
+        "changes_requested"
+    } else if approvals_count > 0 {
+        "approved"
+    } else if !requested_reviewers.is_empty() {
+        "review_required"
+    } else {
+        "none"
+    }
+    .to_string();
+
+    ReviewAggregation {
+        status,
+        approvals_count,
+        changes_requested_count,
+    }
+}
+
+fn normalize_check_run_status(raw_status: &str, conclusion: Option<&str>) -> String {
+    classify_check_run(Some(raw_status), conclusion, CheckRunPolicy::MCP_DETAILS)
+        .as_pr_check_status()
+        .to_string()
+}
+
+fn normalize_commit_status_state(state: &str) -> String {
+    classify_commit_status(state)
+        .as_pr_check_status()
+        .to_string()
+}
+
+fn aggregate_checks_status(checks: &[PrCheckItem]) -> String {
+    aggregate_check_outcomes(checks.iter().map(|c| match c.status.as_str() {
+        "failed" => CheckOutcome::Failed,
+        "running" => CheckOutcome::Running,
+        "neutral" => CheckOutcome::Neutral,
+        _ => CheckOutcome::Passed,
+    }))
+    .as_mcp_str()
+    .to_string()
+}
+
+fn parse_checks_from_value(value: &Value) -> Vec<PrCheckItem> {
+    let mut items = Vec::new();
+    let check_runs = extract_json_array(value, &["check_runs", "items", "runs"]);
+    for run in check_runs {
+        let Some(name) = run.get("name").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let raw_status = run
+            .get("status")
+            .and_then(|v| v.as_str())
+            .unwrap_or("completed")
+            .to_string();
+        let conclusion = run
+            .get("conclusion")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string());
+        let status = normalize_check_run_status(&raw_status, conclusion.as_deref());
+        let details_url = run
+            .get("html_url")
+            .or_else(|| run.get("details_url"))
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string());
+        items.push(PrCheckItem {
+            name: name.to_string(),
+            status,
+            raw_status,
+            conclusion,
+            details_url,
+        });
+    }
+
+    let statuses = extract_json_array(value, &["statuses"]);
+    for st in statuses {
+        let Some(context) = st.get("context").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        if items.iter().any(|c| c.name == context) {
+            continue;
+        }
+        let raw_state = st
+            .get("state")
+            .and_then(|v| v.as_str())
+            .unwrap_or("pending")
+            .to_string();
+        let status = normalize_commit_status_state(&raw_state);
+        let details_url = st
+            .get("target_url")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string());
+        items.push(PrCheckItem {
+            name: context.to_string(),
+            status,
+            raw_status: raw_state.clone(),
+            conclusion: Some(raw_state),
+            details_url,
+        });
+    }
+
+    items
+}
+
+fn parse_reviews_from_value(value: &Value) -> Vec<PrReviewItem> {
+    let arr = extract_json_array(value, &["reviews", "items"]);
+    let mut reviews = Vec::new();
+    for item in arr {
+        let author = item
+            .get("user")
+            .and_then(|u| u.get("login"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("unknown")
+            .to_string();
+        let state = item
+            .get("state")
+            .and_then(|v| v.as_str())
+            .unwrap_or("COMMENTED")
+            .to_ascii_uppercase();
+        if state == "PENDING" {
+            continue;
+        }
+        let body = item
+            .get("body")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let submitted_at = item
+            .get("submitted_at")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string());
+        let html_url = item
+            .get("html_url")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string());
+        let id = item.get("id").and_then(|v| v.as_i64());
+        reviews.push(PrReviewItem {
+            id,
+            author,
+            state,
+            body,
+            submitted_at,
+            html_url,
+        });
+    }
+    reviews
+}
+
+/// Computes `(review_status, approvals_count, changes_requested_count)` using each reviewer's
+/// latest decisive state (`APPROVED`, `CHANGES_REQUESTED`, `DISMISSED`). `COMMENTED` reviews do
+/// not overwrite a reviewer's earlier decisive state.
+fn aggregate_reviews(reviews: &[PrReviewItem]) -> (String, usize, usize) {
+    let agg = aggregate_review_states(
+        reviews
+            .iter()
+            .map(|r| (r.author.as_str(), r.state.as_str())),
+        &[],
+    );
+    (agg.status, agg.approvals_count, agg.changes_requested_count)
+}
+
+fn parse_comments_from_value(value: &Value, kind: &str) -> Vec<PrCommentItem> {
+    let arr = extract_json_array(value, &["comments", "items"]);
+    let mut comments = Vec::new();
+    for item in arr {
+        let body = item
+            .get("body")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if body.is_empty() {
+            continue;
+        }
+        let author = item
+            .get("user")
+            .and_then(|u| u.get("login"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("unknown")
+            .to_string();
+        let created_at = item
+            .get("created_at")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string());
+        let html_url = item
+            .get("html_url")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string());
+        let path = item
+            .get("path")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string());
+        let line = item
+            .get("line")
+            .or_else(|| item.get("original_line"))
+            .and_then(|v| v.as_i64());
+        let id = item.get("id").and_then(|v| v.as_i64());
+        comments.push(PrCommentItem {
+            id,
+            author,
+            body,
+            created_at,
+            html_url,
+            path,
+            line,
+            kind: kind.to_string(),
+        });
+    }
+    comments
+}
+
+async fn github_rest_get_json(
+    http: &reqwest::Client,
+    access_token: &str,
+    url: &str,
+    fallback: Option<&HttpFallbackTransport>,
+) -> Option<Value> {
+    let resp = send_reqwest(
+        http,
+        http.get(url)
+            .header(AUTHORIZATION, format!("Bearer {access_token}"))
+            .header(ACCEPT, "application/vnd.github+json")
+            .header(USER_AGENT, "KlingKrunk")
+            .header("X-GitHub-Api-Version", "2022-11-28"),
+        fallback,
+    )
+    .await
+    .ok()?;
+    if !resp.status.is_success() {
+        return None;
+    }
+    resp.json::<Value>().ok()
+}
+
+pub async fn get_task_pr_details_with_endpoints(
+    http: &reqwest::Client,
+    conn_mutex: &Mutex<rusqlite::Connection>,
+    project_id: i64,
+    pr_url: &str,
+    endpoints: &GithubEndpoints,
+) -> Result<PullRequestDetails, String> {
+    let (owner, repo, pull_number) =
+        parse_pr_url(pr_url).ok_or_else(|| format!("Invalid GitHub pull request URL: {pr_url}"))?;
+
+    let mut session = connect_project_github_mcp(http, conn_mutex, project_id, endpoints).await?;
+
+    let pr_raw = call_github_tool_checked(
+        &mut session,
+        "pull_request_read",
+        json!({
+            "method": "get",
+            "owner": owner,
+            "repo": repo,
+            "pullNumber": pull_number,
+        }),
+    )
+    .await?;
+    let pr_val = unwrap_json_value(pr_raw);
+
+    let title = pr_val
+        .get("title")
+        .and_then(|v| v.as_str())
+        .unwrap_or("Pull Request")
+        .to_string();
+    let html_url = pr_val
+        .get("html_url")
+        .and_then(|v| v.as_str())
+        .unwrap_or(pr_url)
+        .to_string();
+    let is_merged = pr_val
+        .get("merged")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+        || pr_val
+            .get("merged_at")
+            .map(|v| !v.is_null())
+            .unwrap_or(false);
+    let is_draft = pr_val
+        .get("draft")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let raw_state = pr_val
+        .get("state")
+        .and_then(|v| v.as_str())
+        .unwrap_or("open")
+        .to_ascii_lowercase();
+    let pr_state = if is_merged {
+        "merged".to_string()
+    } else if raw_state == "closed" {
+        "closed".to_string()
+    } else if is_draft {
+        "draft".to_string()
+    } else {
+        "open".to_string()
+    };
+
+    let author = pr_val
+        .get("user")
+        .and_then(|u| u.get("login"))
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
+    let head = pr_val.get("head");
+    let head_ref = head
+        .and_then(|h| h.get("ref"))
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
+    let head_sha = head
+        .and_then(|h| h.get("sha"))
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
+    let base_ref = pr_val
+        .get("base")
+        .and_then(|b| b.get("ref"))
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
+
+    let api_base = endpoints.api_base_url.trim_end_matches('/');
+
+    // Fetch checks via MCP get_status, and supplement with REST check-runs if needed.
+    let mut checks = Vec::new();
+    if let Ok(status_raw) = call_github_tool_checked(
+        &mut session,
+        "pull_request_read",
+        json!({
+            "method": "get_status",
+            "owner": owner,
+            "repo": repo,
+            "pullNumber": pull_number,
+        }),
+    )
+    .await
+    {
+        let status_val = unwrap_json_value(status_raw);
+        checks = parse_checks_from_value(&status_val);
+    }
+
+    if let Some(sha) = head_sha.as_deref() {
+        let check_runs_url =
+            format!("{api_base}/repos/{owner}/{repo}/commits/{sha}/check-runs?per_page=100");
+        if let Some(runs_val) = github_rest_get_json(
+            session.http(),
+            session.access_token(),
+            &check_runs_url,
+            endpoints.http_fallback.as_ref(),
+        )
+        .await
+        {
+            for item in parse_checks_from_value(&runs_val) {
+                if !checks.iter().any(|c| c.name == item.name) {
+                    checks.push(item);
+                }
+            }
+        }
+    }
+    let checks_status = aggregate_checks_status(&checks);
+
+    // Fetch reviews via MCP get_reviews.
+    let reviews = match call_github_tool_checked(
+        &mut session,
+        "pull_request_read",
+        json!({
+            "method": "get_reviews",
+            "owner": owner,
+            "repo": repo,
+            "pullNumber": pull_number,
+        }),
+    )
+    .await
+    {
+        Ok(val) => parse_reviews_from_value(&unwrap_json_value(val)),
+        Err(_) => Vec::new(),
+    };
+    let (review_status, approvals_count, changes_requested_count) = aggregate_reviews(&reviews);
+
+    // Fetch general PR comments + inline review comments via MCP, with REST fallback.
+    let issue_comments = match call_github_tool_checked(
+        &mut session,
+        "pull_request_read",
+        json!({
+            "method": "get_comments",
+            "owner": owner,
+            "repo": repo,
+            "pullNumber": pull_number,
+        }),
+    )
+    .await
+    {
+        Ok(val) => parse_comments_from_value(&unwrap_json_value(val), "issue"),
+        Err(_) => {
+            let url = format!(
+                "{api_base}/repos/{owner}/{repo}/issues/{pull_number}/comments?per_page=100"
+            );
+            github_rest_get_json(
+                session.http(),
+                session.access_token(),
+                &url,
+                endpoints.http_fallback.as_ref(),
+            )
+            .await
+            .map(|v| parse_comments_from_value(&v, "issue"))
+            .unwrap_or_default()
+        }
+    };
+
+    let review_comments = match call_github_tool_checked(
+        &mut session,
+        "pull_request_read",
+        json!({
+            "method": "get_review_comments",
+            "owner": owner,
+            "repo": repo,
+            "pullNumber": pull_number,
+        }),
+    )
+    .await
+    {
+        Ok(val) => parse_comments_from_value(&unwrap_json_value(val), "review"),
+        Err(_) => {
+            let url = format!(
+                "{api_base}/repos/{owner}/{repo}/pulls/{pull_number}/comments?per_page=100"
+            );
+            github_rest_get_json(
+                session.http(),
+                session.access_token(),
+                &url,
+                endpoints.http_fallback.as_ref(),
+            )
+            .await
+            .map(|v| parse_comments_from_value(&v, "review"))
+            .unwrap_or_default()
+        }
+    };
+
+    let mut comments = Vec::with_capacity(issue_comments.len() + review_comments.len());
+    comments.extend(issue_comments);
+    comments.extend(review_comments);
+    comments.sort_by(|a, b| a.created_at.cmp(&b.created_at));
+    let comments_count = comments.len();
+
+    Ok(PullRequestDetails {
+        number: pull_number,
+        title,
+        url: html_url,
+        state: pr_state,
+        author,
+        head_ref,
+        base_ref,
+        checks_status,
+        checks,
+        review_status,
+        approvals_count,
+        changes_requested_count,
+        reviews,
+        comments_count,
+        comments,
+    })
+}
+
+#[tauri::command]
+pub async fn get_task_pr_details(
+    project_id: i64,
+    pr_url: String,
+    state: State<'_, DbState>,
+    http_state: State<'_, crate::HttpClientState>,
+) -> Result<PullRequestDetails, String> {
+    let _ipc_guard = crate::diagnostics::ipc_guard("get_task_pr_details");
+    get_task_pr_details_with_endpoints(
+        &http_state.api,
+        &state.0,
+        project_id,
+        &pr_url,
+        &GithubEndpoints::default(),
+    )
+    .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_github_remotes() {
+        assert_eq!(
+            parse_github_owner_repo("git@github.com:octocat/hello-world.git"),
+            Some(("octocat".to_string(), "hello-world".to_string()))
+        );
+        assert_eq!(
+            parse_github_owner_repo("https://github.com/octocat/hello-world.git"),
+            Some(("octocat".to_string(), "hello-world".to_string()))
+        );
+        assert_eq!(
+            parse_github_owner_repo("https://github.com/octocat/hello-world/"),
+            Some(("octocat".to_string(), "hello-world".to_string()))
+        );
+        assert_eq!(
+            parse_github_owner_repo("ssh://git@github.com/octocat/hello-world.git"),
+            Some(("octocat".to_string(), "hello-world".to_string()))
+        );
+        assert_eq!(
+            parse_github_owner_repo("github-livechat:livechat/bigcommerce.git"),
+            Some(("livechat".to_string(), "bigcommerce".to_string()))
+        );
+        assert_eq!(
+            parse_github_owner_repo("git@github-work:octocat/hello-world.git"),
+            Some(("octocat".to_string(), "hello-world".to_string()))
+        );
+        assert_eq!(
+            parse_github_owner_repo("https://gitlab.com/octocat/hello-world.git"),
+            None
+        );
+    }
+
+    #[test]
+    fn enforces_strict_9_tool_allowlist() {
+        assert_eq!(ALLOWED_TOOLS.len(), 9);
+        assert!(is_allowed_tool("create_pull_request"));
+        assert!(is_allowed_tool("pull_request_read"));
+        assert!(is_allowed_tool("add_issue_comment"));
+        assert!(is_allowed_tool("pull_request_review_write"));
+        assert!(is_allowed_tool("add_comment_to_pending_review"));
+        assert!(is_allowed_tool("actions_list"));
+        assert!(is_allowed_tool("actions_get"));
+        assert!(is_allowed_tool("get_job_logs"));
+        assert!(is_allowed_tool("actions_run_trigger"));
+        assert!(!is_allowed_tool("delete_file"));
+        assert!(!is_allowed_tool("merge_pull_request"));
+    }
+
+    #[test]
+    fn session_tools_header_includes_internal_list_pull_requests() {
+        let header = allowed_tools_header();
+        let tools: Vec<&str> = header.split(',').collect();
+        assert!(tools.contains(&"list_pull_requests"));
+        assert!(tools.contains(&"create_pull_request"));
+        assert!(!is_allowed_tool("list_pull_requests"));
+    }
+
+    #[test]
+    fn detects_pr_already_exists_error() {
+        let err = "failed to create pull request: Validation Failed\nPullRequest (custom): A pull request already exists for livechat:SEL-2886-fix-store-not-found-logging.";
+        assert!(is_pr_already_exists_error(err));
+        assert!(!is_pr_already_exists_error("404 Not Found"));
+    }
+
+    #[test]
+    fn extracts_pr_url_from_list_response() {
+        let list_response = json!([
+            {
+                "number": 42,
+                "url": "https://api.github.com/repos/livechat/bigcommerce/pulls/42",
+                "html_url": "https://github.com/livechat/bigcommerce/pull/42"
+            }
+        ]);
+        assert_eq!(
+            extract_first_pr_url(&list_response),
+            Some("https://github.com/livechat/bigcommerce/pull/42".to_string())
+        );
+    }
+
+    #[test]
+    fn extracts_pr_number_and_diff_text() {
+        assert_eq!(
+            extract_pr_number_from_url("https://github.com/livechat/bigcommerce/pull/42"),
+            Some(42)
+        );
+        assert_eq!(
+            extract_pr_number_from_url("https://github.com/livechat/bigcommerce/pull/123/files"),
+            Some(123)
+        );
+        assert_eq!(
+            extract_pr_number_from_url("https://github.com/livechat/bigcommerce"),
+            None
+        );
+
+        let raw_diff =
+            "diff --git a/foo.rs b/foo.rs\n--- a/foo.rs\n+++ b/foo.rs\n@@ -1 +1 @@\n-old\n+new\n";
+        assert_eq!(
+            extract_diff_text(&json!(raw_diff)),
+            Some(raw_diff.to_string())
+        );
+        assert_eq!(extract_diff_text(&json!("   ")), None);
+        assert_eq!(
+            extract_diff_text(&json!({ "diff": raw_diff })),
+            Some(raw_diff.to_string())
+        );
+    }
+
+    #[test]
+    fn parses_pr_url_owner_repo_and_number() {
+        assert_eq!(
+            parse_pr_url("https://github.com/livechat/bigcommerce/pull/42"),
+            Some(("livechat".to_string(), "bigcommerce".to_string(), 42))
+        );
+        assert_eq!(
+            parse_pr_url("https://github.com/octocat/hello-world/pull/123/files?w=1"),
+            Some(("octocat".to_string(), "hello-world".to_string(), 123))
+        );
+        assert_eq!(parse_pr_url("https://github.com/octocat/hello-world"), None);
+    }
+
+    #[test]
+    fn aggregates_checks_with_failed_over_running_over_passed() {
+        assert_eq!(aggregate_checks_status(&[]), "none");
+
+        let passed = PrCheckItem {
+            name: "build".into(),
+            status: "passed".into(),
+            raw_status: "completed".into(),
+            conclusion: Some("success".into()),
+            details_url: None,
+        };
+        let running = PrCheckItem {
+            name: "test".into(),
+            status: "running".into(),
+            raw_status: "in_progress".into(),
+            conclusion: None,
+            details_url: None,
+        };
+        let failed = PrCheckItem {
+            name: "lint".into(),
+            status: "failed".into(),
+            raw_status: "completed".into(),
+            conclusion: Some("failure".into()),
+            details_url: None,
+        };
+
+        assert_eq!(
+            aggregate_checks_status(std::slice::from_ref(&passed)),
+            "passed"
+        );
+        assert_eq!(
+            aggregate_checks_status(&[passed.clone(), running.clone()]),
+            "running"
+        );
+        assert_eq!(
+            aggregate_checks_status(&[passed, running, failed]),
+            "failed"
+        );
+    }
+
+    #[test]
+    fn aggregates_reviews_using_latest_decisive_state_per_author() {
+        let reviews = vec![
+            PrReviewItem {
+                id: Some(1),
+                author: "alice".into(),
+                state: "CHANGES_REQUESTED".into(),
+                body: Some("Fix typo".into()),
+                submitted_at: Some("2026-11-22T10:00:00Z".into()),
+                html_url: None,
+            },
+            PrReviewItem {
+                id: Some(2),
+                author: "alice".into(),
+                state: "APPROVED".into(),
+                body: None,
+                submitted_at: Some("2026-11-22T11:00:00Z".into()),
+                html_url: None,
+            },
+            PrReviewItem {
+                id: Some(3),
+                author: "alice".into(),
+                state: "COMMENTED".into(),
+                body: Some("Nice!".into()),
+                submitted_at: Some("2026-11-22T11:05:00Z".into()),
+                html_url: None,
+            },
+            PrReviewItem {
+                id: Some(4),
+                author: "bob".into(),
+                state: "APPROVED".into(),
+                body: None,
+                submitted_at: Some("2026-11-22T12:00:00Z".into()),
+                html_url: None,
+            },
+        ];
+
+        assert_eq!(aggregate_reviews(&reviews), ("approved".to_string(), 2, 0));
+
+        let with_cr = vec![
+            reviews[1].clone(),
+            PrReviewItem {
+                id: Some(5),
+                author: "carol".into(),
+                state: "CHANGES_REQUESTED".into(),
+                body: Some("Needs tests".into()),
+                submitted_at: Some("2026-11-22T13:00:00Z".into()),
+                html_url: None,
+            },
+        ];
+        assert_eq!(
+            aggregate_reviews(&with_cr),
+            ("changes_requested".to_string(), 1, 1)
+        );
+
+        assert_eq!(aggregate_reviews(&[]), ("none".to_string(), 0, 0));
+    }
+
+    #[test]
+    fn parses_github_issue_list_and_filters_pull_requests() {
+        let payload = json!({
+            "items": [
+                {
+                    "number": 42,
+                    "title": "Fix OAuth redirect",
+                    "state": "open",
+                    "html_url": "https://github.com/acme/app/issues/42",
+                    "assignee": { "login": "alice" },
+                    "labels": [{ "name": "bug" }, { "name": "auth" }],
+                    "updated_at": "2026-11-23T10:00:00Z"
+                },
+                {
+                    "number": 43,
+                    "title": "PR disguised as issue",
+                    "state": "open",
+                    "pull_request": { "url": "https://api.github.com/repos/acme/app/pulls/43" }
+                }
+            ]
+        });
+
+        let parsed = parse_github_issue_list(&payload, "acme/app");
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].key, "#42");
+        assert_eq!(parsed[0].number, 42);
+        assert_eq!(parsed[0].repo, "acme/app");
+        assert_eq!(parsed[0].summary, "Fix OAuth redirect");
+        assert_eq!(parsed[0].status.as_deref(), Some("open"));
+        assert_eq!(parsed[0].assignee.as_deref(), Some("alice"));
+        assert_eq!(parsed[0].labels, vec!["bug", "auth"]);
+        assert_eq!(parsed[0].issue_type.as_deref(), Some("bug"));
+    }
+
+    #[test]
+    fn parses_github_issue_detail_and_comments() {
+        let detail_payload = json!({
+            "number": 17,
+            "title": "Add GitHub Issues support",
+            "state": "open",
+            "body": "Detailed markdown body",
+            "user": { "login": "kamil" },
+            "assignees": [{ "login": "alice" }, { "login": "bob" }],
+            "labels": ["enhancement"],
+            "created_at": "2026-11-20T08:00:00Z",
+            "updated_at": "2026-11-23T09:00:00Z",
+            "html_url": "https://github.com/acme/app/issues/17"
+        });
+
+        let detail = parse_github_issue_detail(&detail_payload, "acme/app", 17).unwrap();
+        assert_eq!(detail.key, "#17");
+        assert_eq!(detail.reporter.as_deref(), Some("kamil"));
+        assert_eq!(detail.assignee.as_deref(), Some("alice, bob"));
+        assert_eq!(detail.description, "Detailed markdown body");
+
+        let comments_payload = json!([
+            {
+                "user": { "login": "alice" },
+                "created_at": "2026-11-21T12:00:00Z",
+                "body": "Looks good!"
+            },
+            {
+                "user": { "login": "bob" },
+                "body": "   "
+            }
+        ]);
+        let comments = parse_github_comments(&comments_payload);
+        assert_eq!(comments.len(), 1);
+        assert_eq!(comments[0].author.as_deref(), Some("alice"));
+        assert_eq!(comments[0].body, "Looks good!");
+    }
+
+    #[test]
+    fn session_tools_header_includes_internal_issue_tools() {
+        let header = allowed_tools_header();
+        let tools: Vec<&str> = header.split(',').collect();
+        for tool in ["list_issues", "search_issues", "issue_read"] {
+            assert!(tools.contains(&tool), "missing internal tool {tool}");
+            assert!(!is_allowed_tool(tool));
+        }
+    }
+
+    #[test]
+    fn canonical_check_and_review_aggregation_preserves_mcp_and_poller_policies() {
+        assert_eq!(
+            classify_check_run(None, Some("success"), CheckRunPolicy::MCP_DETAILS),
+            CheckOutcome::Passed
+        );
+        assert_eq!(
+            classify_check_run(None, Some("success"), CheckRunPolicy::POLLER_SUMMARY),
+            CheckOutcome::Running
+        );
+        assert_eq!(
+            classify_check_run(
+                Some("completed"),
+                Some("stale"),
+                CheckRunPolicy::MCP_DETAILS
+            ),
+            CheckOutcome::Failed
+        );
+        assert_eq!(
+            classify_check_run(
+                Some("completed"),
+                Some("stale"),
+                CheckRunPolicy::POLLER_SUMMARY
+            ),
+            CheckOutcome::Neutral
+        );
+        assert_eq!(
+            classify_commit_status("pending").as_pr_check_status(),
+            "running"
+        );
+        assert_eq!(
+            aggregate_check_outcomes([CheckOutcome::Neutral, CheckOutcome::Passed]).as_poller_str(),
+            "success"
+        );
+        assert_eq!(
+            aggregate_check_outcomes([CheckOutcome::Neutral, CheckOutcome::Running]).as_mcp_str(),
+            "running"
+        );
+
+        let requested = vec!["alice".to_string()];
+        let review_agg =
+            aggregate_review_states([("alice", "APPROVED"), ("alice", "DISMISSED")], &requested);
+        assert_eq!(review_agg.status, "review_required");
+        assert_eq!(review_agg.approvals_count, 0);
+        assert_eq!(review_agg.changes_requested_count, 0);
+    }
+
+    #[test]
+    fn list_github_accounts_from_conn_aggregates_project_counts() {
+        let dir = crate::test_support::tempdir().unwrap();
+        let p1_dir = dir.path().join("p1");
+        let p2_dir = dir.path().join("p2");
+        std::fs::create_dir_all(&p1_dir).unwrap();
+        std::fs::create_dir_all(&p2_dir).unwrap();
+
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        crate::db::init_schema(&conn).unwrap();
+        let p1 = crate::db::add_project(&conn, p1_dir.to_str().unwrap()).unwrap();
+        let p2 = crate::db::add_project(&conn, p2_dir.to_str().unwrap()).unwrap();
+
+        let make_conn_rec = |id: &str, provider: &str, login: Option<&str>| ConnectorRecord {
+            id: id.to_string(),
+            provider: provider.to_string(),
+            endpoint: MCP_ENDPOINT.to_string(),
+            client_id: None,
+            client_secret: None,
+            access_token: Some("gho_tok".to_string()),
+            refresh_token: None,
+            token_expires_at: None,
+            scope: Some("repo".to_string()),
+            account_name: login.map(ToString::to_string),
+            account_email: None,
+            account_id: Some(id.to_string()),
+            tenant_id: None,
+            tenant_name: None,
+            tenant_url: None,
+            sites_json: None,
+            status: "connected".to_string(),
+            last_error: None,
+            updated_at: String::new(),
+            created_at: String::new(),
+        };
+
+        upsert_connector(
+            &conn,
+            &make_conn_rec("github:1", PROVIDER_ID, Some("alice")),
+        )
+        .unwrap();
+        upsert_connector(&conn, &make_conn_rec("github:2", PROVIDER_ID, Some("bob"))).unwrap();
+        upsert_connector(&conn, &make_conn_rec("slack:1", "slack", Some("ws"))).unwrap();
+
+        set_project_github_connector(&conn, p1.id, Some("github:1")).unwrap();
+        set_project_github_connector(&conn, p2.id, Some("github:1")).unwrap();
+
+        let accounts = list_github_accounts_from_conn(&conn).unwrap();
+        assert_eq!(accounts.len(), 2);
+        let a1 = accounts.iter().find(|a| a.id == "github:1").unwrap();
+        let a2 = accounts.iter().find(|a| a.id == "github:2").unwrap();
+        assert_eq!(a1.assigned_project_count, 2);
+        assert_eq!(a1.account_name.as_deref(), Some("alice"));
+        assert_eq!(a2.assigned_project_count, 0);
+        assert_eq!(a2.account_name.as_deref(), Some("bob"));
+    }
+}

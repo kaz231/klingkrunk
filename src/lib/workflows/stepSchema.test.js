@@ -1,0 +1,966 @@
+import { describe, expect, it, vi } from "vitest";
+import {
+  ADD_STEP_BUTTONS,
+  BRANCH_PLACEHOLDERS,
+  CLAUDE_EFFORTS,
+  CLAUDE_MODELS,
+  COMMIT_MESSAGE_PLACEHOLDERS,
+  CREATE_PR_PLACEHOLDERS,
+  DEFAULT_BRANCH_TEMPLATE,
+  DEFAULT_COMMIT_SUMMARY_PROMPT,
+  DEFAULT_CUSTOM_PR_TEMPLATE,
+  DEFAULT_LOCAL_MODEL_ID,
+  DEFAULT_PR_PROMPT,
+  DEFAULT_SLACK_TEMPLATE,
+  GITHUB_MCP_TOOLS,
+  GITHUB_REVIEW_EVENTS,
+  PERMISSION_MODES,
+  PROMPT_PLACEHOLDERS,
+  SAMPLE_AI_BRANCH_TITLE,
+  SAMPLE_ISSUE,
+  SLACK_PLACEHOLDERS,
+  appendBranchPlaceholder,
+  applyJsInstallCwdChange,
+  applyJsScriptCwdChange,
+  buildStepContext,
+  buildWorkflowSavePayload,
+  canSaveWorkflow,
+  createDefaultWorkflowForm,
+  createFormState,
+  createWorkflowStep,
+  defaultPrBaseBranch,
+  formatCommitPreview,
+  formatJsCommandPreview,
+  formatJsInstallPreview,
+  formatSampleBranchPreview,
+  getJsAddButtons,
+  loadGlobalWorkflowContext,
+  loadProjectWorkflowContext,
+  loadQuietly,
+  loadWorkflowSteps,
+  makeAiAgentStep,
+  makeCommitPushStep,
+  makeCreatePrStep,
+  makeGithubMcpStep,
+  makeJsInstallStep,
+  makeJsScriptStep,
+  makeScriptStep,
+  makeSlackNotification,
+  moveStepInList,
+  resolveSelectedWorkflow,
+  saveWorkflowRequest,
+  serializeWorkflowSteps,
+  toIntOrNull,
+} from "./stepSchema.js";
+
+describe("stepSchema constants", () => {
+  it("exports expected defaults, tool lists, and placeholders", () => {
+    expect(SAMPLE_ISSUE).toEqual({
+      key: "PROJ-123",
+      summary: "Add user login flow",
+    });
+    expect(SAMPLE_AI_BRANCH_TITLE).toBe("implement-user-login-flow");
+    expect(DEFAULT_BRANCH_TEMPLATE).toBe("{key}-{title}");
+    expect(DEFAULT_LOCAL_MODEL_ID).toBe("qwen3-4b-instruct-2507");
+    expect(CLAUDE_MODELS.map((m) => m.value)).toEqual([
+      "",
+      "sonnet",
+      "opus",
+      "haiku",
+    ]);
+    expect(CLAUDE_EFFORTS.map((e) => e.value)).toEqual([
+      "",
+      "low",
+      "medium",
+      "high",
+      "max",
+    ]);
+    expect(PERMISSION_MODES.map((p) => p.value)).toEqual([
+      "default",
+      "acceptEdits",
+      "bypassPermissions",
+    ]);
+    expect(PROMPT_PLACEHOLDERS).toEqual([
+      "{key}",
+      "{title}",
+      "{description}",
+      "{url}",
+    ]);
+    expect(COMMIT_MESSAGE_PLACEHOLDERS).toEqual([
+      "{issue_key}",
+      "{ai_summary}",
+      "{title}",
+      "{key}",
+    ]);
+    expect(CREATE_PR_PLACEHOLDERS).toEqual([
+      "{title}",
+      "{summary}",
+      "{issue_key}",
+      "{issue_url}",
+      "{issue_title}",
+      "{issue_description}",
+    ]);
+    expect(SLACK_PLACEHOLDERS).toHaveLength(8);
+    expect(BRANCH_PLACEHOLDERS).toEqual(["{key}", "{title}", "{ai-title}"]);
+    expect(ADD_STEP_BUTTONS.map((b) => b.type)).toEqual([
+      "script",
+      "ai_agent",
+      "github_mcp",
+      "commit_push",
+      "create_pull_request",
+    ]);
+    expect(GITHUB_MCP_TOOLS).toHaveLength(9);
+    expect(GITHUB_REVIEW_EVENTS).toEqual([
+      "COMMENT",
+      "APPROVE",
+      "REQUEST_CHANGES",
+      "PENDING",
+    ]);
+    expect(DEFAULT_SLACK_TEMPLATE).toContain("{step_label}");
+    expect(DEFAULT_COMMIT_SUMMARY_PROMPT).toContain("conventional commit");
+    expect(DEFAULT_PR_PROMPT).toContain("pull request title");
+    expect(DEFAULT_CUSTOM_PR_TEMPLATE).toContain("{summary}");
+  });
+});
+
+describe("step factories & defaultPrBaseBranch", () => {
+  it("increments unique localKeys across factories", () => {
+    const a = makeScriptStep("Build", "pnpm build");
+    const b = makeAiAgentStep("Code");
+    const c = makeGithubMcpStep("PR");
+    expect(new Set([a.localKey, b.localKey, c.localKey]).size).toBe(3);
+  });
+
+  it("computes defaultPrBaseBranch priority main > master > first > main", () => {
+    expect(defaultPrBaseBranch(["develop", "master", "main"])).toBe("main");
+    expect(defaultPrBaseBranch(["develop", "master"])).toBe("master");
+    expect(defaultPrBaseBranch(["develop", "release"])).toBe("develop");
+    expect(defaultPrBaseBranch([])).toBe("main");
+  });
+
+  it("initializes all 7 step types from context and config", () => {
+    const context = {
+      detectedAgents: [{ id: "claude", name: "Claude Code" }],
+      llmModels: [{ id: "custom-gguf" }],
+      prTemplates: [{ name: "Default", relative_path: ".github/pr.md" }],
+      remoteBranches: ["develop", "master"],
+      primaryJsPm: "pnpm",
+      jsPackages: [
+        {
+          cwd: "apps/web",
+          package_manager: "pnpm",
+          scripts: [{ name: "dev", command: "vite" }],
+        },
+        {
+          cwd: "apps/api",
+          package_manager: "npm",
+          scripts: [{ name: "start", command: "node index.js" }],
+        },
+      ],
+      jsInstallTargets: [
+        { cwd: ".", package_manager: "pnpm" },
+        { cwd: "apps/api", package_manager: "npm" },
+      ],
+    };
+
+    const ai = makeAiAgentStep("Agent", null, context);
+    expect(ai).toMatchObject({
+      stepType: "ai_agent",
+      agent: "claude",
+      permissionMode: "default",
+      interactive: false,
+      prompt: "",
+    });
+
+    const gh = makeGithubMcpStep("GH", null, { localKey: 99 });
+    expect(gh).toMatchObject({
+      localKey: 99,
+      stepType: "github_mcp",
+      tool: "create_pull_request",
+      title: "{key}: {title}",
+      event: "COMMENT",
+      draft: false,
+    });
+
+    const cp = makeCommitPushStep("CP", null, context);
+    expect(cp).toMatchObject({
+      stepType: "commit_push",
+      agent: "local",
+      model: "custom-gguf",
+      messageTemplate: "{issue_key}: {ai_summary}",
+      summaryPrompt: DEFAULT_COMMIT_SUMMARY_PROMPT,
+    });
+
+    const cpClaude = makeCommitPushStep(
+      "CP Claude",
+      { agent: "claude" },
+      context,
+    );
+    expect(cpClaude.model).toBe("");
+
+    // New create_pull_request step (cfg === null) selects first repo template
+    const prNew = makeCreatePrStep("PR", null, context);
+    expect(prNew).toMatchObject({
+      stepType: "create_pull_request",
+      templatePath: ".github/pr.md",
+      baseBranch: "master",
+      agent: "local",
+      model: "custom-gguf",
+      draft: false,
+    });
+
+    // Loaded create_pull_request step (cfg !== null) preserves custom template ("")
+    const prLoaded = makeCreatePrStep("PR", { template_path: null }, context);
+    expect(prLoaded.templatePath).toBe("");
+
+    const js = makeJsScriptStep("Run", { cwd: "apps/api" }, context);
+    expect(js).toMatchObject({
+      stepType: "js_script",
+      cwd: "apps/api",
+      packageManager: "npm",
+      script: "start",
+    });
+
+    const jsi = makeJsInstallStep("Install", null, context);
+    expect(jsi).toMatchObject({
+      stepType: "js_install",
+      cwd: ".",
+      packageManager: "pnpm",
+    });
+  });
+
+  it("creates steps via createWorkflowStep dispatcher and slack helper", () => {
+    expect(createWorkflowStep("script").stepType).toBe("script");
+    expect(createWorkflowStep("ai_agent").stepType).toBe("ai_agent");
+    expect(createWorkflowStep("github_mcp").stepType).toBe("github_mcp");
+    expect(createWorkflowStep("commit_push").stepType).toBe("commit_push");
+    expect(createWorkflowStep("create_pull_request").stepType).toBe(
+      "create_pull_request",
+    );
+    expect(createWorkflowStep("js_script").stepType).toBe("js_script");
+    expect(createWorkflowStep("js_install").stepType).toBe("js_install");
+    expect(makeSlackNotification()).toEqual({
+      channelId: "",
+      messageTemplate: DEFAULT_SLACK_TEMPLATE,
+    });
+  });
+});
+
+describe("loadWorkflowSteps & serializeWorkflowSteps", () => {
+  it("loads all 7 step types, slack sidekick, and unknown fallback cleanly", () => {
+    const context = {
+      prTemplates: [{ name: "T", relative_path: ".github/pr.md" }],
+    };
+    const steps = loadWorkflowSteps(
+      [
+        { step_type: "script", label: "Test", command: "pnpm test" },
+        {
+          step_type: "ai_agent",
+          label: null,
+          config: {
+            agent: "claude",
+            model: "sonnet",
+            effort: "high",
+            permission_mode: "acceptEdits",
+            interactive: true,
+            prompt: "Do {key}",
+          },
+          slack_notification: {
+            channel_id: "C123",
+            message_template: "Done {issue_key}",
+          },
+        },
+        {
+          step_type: "github_mcp",
+          label: "Comment",
+          github_config: {
+            tool: "add_issue_comment",
+            issue_number: 42,
+            draft: true,
+          },
+        },
+        {
+          step_type: "commit_push",
+          label: "Commit",
+          commit_push_config: {
+            message_template: "{issue_key}: {ai_summary}",
+            agent: "claude",
+            effort: "medium",
+          },
+        },
+        {
+          step_type: "create_pull_request",
+          label: "PR",
+          create_pr_config: null,
+        },
+        {
+          step_type: "js_script",
+          label: "Lint",
+          js_script_config: {
+            package_manager: "pnpm",
+            script: "lint",
+            cwd: ".",
+            args: "--fix",
+          },
+        },
+        {
+          step_type: "js_install",
+          label: "Install",
+          js_install_config: {
+            package_manager: "npm",
+            cwd: "web",
+            args: "--ci",
+          },
+        },
+        { step_type: "legacy_unknown", label: "Legacy", command: "echo hi" },
+      ],
+      context,
+    );
+
+    expect(steps.map((s) => s.stepType)).toEqual([
+      "script",
+      "ai_agent",
+      "github_mcp",
+      "commit_push",
+      "create_pull_request",
+      "js_script",
+      "js_install",
+      "script",
+    ]);
+    expect(steps[1].slackNotification).toEqual({
+      channelId: "C123",
+      messageTemplate: "Done {issue_key}",
+    });
+    // Loaded create_pull_request with null config keeps templatePath "" instead of prTemplates[0]
+    expect(steps[4].templatePath).toBe("");
+    expect(steps[7].command).toBe("echo hi");
+    expect(loadWorkflowSteps(null)).toEqual([]);
+  });
+
+  it("handles toIntOrNull edge cases including 0 and non-finite inputs", () => {
+    expect(toIntOrNull(0)).toBe(0);
+    expect(toIntOrNull("0")).toBe(0);
+    expect(toIntOrNull(" 42.9 ")).toBe(42);
+    expect(toIntOrNull("")).toBeNull();
+    expect(toIntOrNull("   ")).toBeNull();
+    expect(toIntOrNull(null)).toBeNull();
+    expect(toIntOrNull(undefined)).toBeNull();
+    expect(toIntOrNull("abc")).toBeNull();
+    expect(toIntOrNull(Infinity)).toBeNull();
+    expect(toIntOrNull(NaN)).toBeNull();
+  });
+
+  it("serializes all 7 step types to exact Rust WorkflowStepInput wire contracts", () => {
+    const serialized = serializeWorkflowSteps([
+      {
+        stepType: "script",
+        label: "  ",
+        command: "  echo ok  ",
+        slackNotification: { channelId: " C1 ", messageTemplate: " hi " },
+      },
+      {
+        stepType: "ai_agent",
+        label: "Code",
+        agent: " claude ",
+        model: "  ",
+        effort: " high ",
+        permissionMode: "",
+        interactive: 1,
+        prompt: " Implement ",
+        slackNotification: null,
+      },
+      {
+        stepType: "github_mcp",
+        label: "",
+        tool: "pull_request_review_write",
+        owner: " org ",
+        repo: " ",
+        title: "",
+        body: " LGTM ",
+        head: "",
+        base: "",
+        draft: true,
+        pullNumber: "0",
+        issueNumber: "",
+        event: "APPROVE",
+        workflowId: "",
+        refName: "",
+        runId: "123",
+        jobId: "abc",
+        extraArgsJson: " {} ",
+        slackNotification: null,
+      },
+      {
+        stepType: "github_mcp",
+        label: "",
+        tool: "create_pull_request",
+        owner: "",
+        repo: "",
+        title: "{key}",
+        body: "",
+        head: "",
+        base: "",
+        draft: true,
+        pullNumber: "",
+        issueNumber: "",
+        event: "",
+        workflowId: "",
+        refName: "",
+        runId: "",
+        jobId: "",
+        extraArgsJson: "",
+        slackNotification: null,
+      },
+      {
+        stepType: "commit_push",
+        label: "",
+        messageTemplate: " {issue_key} ",
+        summaryPrompt: "  ",
+        agent: "local",
+        model: "qwen",
+        effort: "high",
+        slackNotification: null,
+      },
+      {
+        stepType: "create_pull_request",
+        label: "PR",
+        templatePath: "",
+        customTemplate: " Body ",
+        prompt: " Prompt ",
+        agent: "claude",
+        model: "opus",
+        effort: "max",
+        baseBranch: "  ",
+        draft: true,
+        slackNotification: null,
+      },
+      {
+        stepType: "js_script",
+        label: "",
+        packageManager: "pnpm",
+        script: " test ",
+        cwd: "   ",
+        args: " --run ",
+        slackNotification: null,
+      },
+      {
+        stepType: "js_install",
+        label: "",
+        packageManager: "npm",
+        cwd: " web ",
+        args: " --ci ",
+        slackNotification: null,
+      },
+    ]);
+
+    expect(serialized[0]).toEqual({
+      step_type: "script",
+      label: null,
+      command: "echo ok",
+      config: null,
+      github_config: null,
+      commit_push_config: null,
+      create_pr_config: null,
+      js_script_config: null,
+      js_install_config: null,
+      slack_notification: { channel_id: "C1", message_template: "hi" },
+    });
+
+    expect(serialized[1].config).toEqual({
+      agent: "claude",
+      model: null,
+      effort: "high",
+      permission_mode: "default",
+      interactive: true,
+      prompt: "Implement",
+    });
+
+    // draft is null when tool !== "create_pull_request"; pull_number 0 preserved
+    expect(serialized[2].github_config).toMatchObject({
+      tool: "pull_request_review_write",
+      owner: "org",
+      repo: null,
+      draft: null,
+      pull_number: 0,
+      issue_number: null,
+      run_id: 123,
+      job_id: null,
+      extra_args_json: "{}",
+    });
+    expect(serialized[3].github_config.draft).toBe(true);
+
+    // effort is null on commit_push when agent !== "claude"
+    expect(serialized[4].commit_push_config).toEqual({
+      message_template: "{issue_key}",
+      summary_prompt: null,
+      agent: "local",
+      model: "qwen",
+      effort: null,
+    });
+
+    expect(serialized[5]).toMatchObject({
+      step_type: "create_pull_request",
+      create_pr_config: {
+        template_path: null,
+        custom_template: "Body",
+        prompt: "Prompt",
+        agent: "claude",
+        model: "opus",
+        effort: "max",
+        base_branch: null,
+        draft: true,
+      },
+    });
+
+    expect(serialized[6].js_script_config).toEqual({
+      package_manager: "pnpm",
+      script: "test",
+      cwd: ".",
+      args: "--run",
+    });
+    expect(serialized[7].js_install_config).toEqual({
+      package_manager: "npm",
+      cwd: "web",
+      args: "--ci",
+    });
+  });
+});
+
+describe("canSaveWorkflow", () => {
+  const base = {
+    name: "CI",
+    branchTemplate: "{key}-{title}",
+    steps: [],
+    saving: false,
+    deleting: false,
+  };
+
+  it("validates workflow-level flags and metadata", () => {
+    expect(canSaveWorkflow(base)).toBe(true);
+    expect(canSaveWorkflow({ ...base, name: "   " })).toBe(false);
+    expect(canSaveWorkflow({ ...base, branchTemplate: "" })).toBe(false);
+    expect(canSaveWorkflow({ ...base, saving: true })).toBe(false);
+    expect(canSaveWorkflow({ ...base, deleting: true })).toBe(false);
+  });
+
+  it("validates all 7 step types and Slack sidekick", () => {
+    expect(
+      canSaveWorkflow({
+        ...base,
+        steps: [{ stepType: "script", command: "   " }],
+      }),
+    ).toBe(false);
+    expect(
+      canSaveWorkflow({
+        ...base,
+        steps: [{ stepType: "ai_agent", agent: "claude", prompt: "  " }],
+      }),
+    ).toBe(false);
+    expect(
+      canSaveWorkflow({
+        ...base,
+        steps: [{ stepType: "github_mcp", tool: "  " }],
+      }),
+    ).toBe(false);
+    expect(
+      canSaveWorkflow({
+        ...base,
+        steps: [
+          {
+            stepType: "commit_push",
+            messageTemplate: "{issue_key}: {ai_summary}",
+            agent: "",
+          },
+        ],
+      }),
+    ).toBe(false);
+    expect(
+      canSaveWorkflow({
+        ...base,
+        steps: [
+          {
+            stepType: "commit_push",
+            messageTemplate: "{issue_key}: fixed",
+            agent: "",
+          },
+        ],
+      }),
+    ).toBe(true);
+    expect(
+      canSaveWorkflow({
+        ...base,
+        steps: [
+          {
+            stepType: "create_pull_request",
+            agent: "local",
+            templatePath: "",
+            customTemplate: "  ",
+          },
+        ],
+      }),
+    ).toBe(false);
+    expect(
+      canSaveWorkflow({
+        ...base,
+        steps: [
+          {
+            stepType: "create_pull_request",
+            agent: "local",
+            templatePath: ".github/pr.md",
+            customTemplate: "",
+          },
+        ],
+      }),
+    ).toBe(true);
+    expect(
+      canSaveWorkflow({
+        ...base,
+        steps: [{ stepType: "js_script", packageManager: "pnpm", script: "" }],
+      }),
+    ).toBe(false);
+    expect(
+      canSaveWorkflow({
+        ...base,
+        steps: [{ stepType: "js_install", packageManager: "" }],
+      }),
+    ).toBe(false);
+    expect(
+      canSaveWorkflow({
+        ...base,
+        steps: [
+          {
+            stepType: "script",
+            command: "echo ok",
+            slackNotification: { channelId: " ", messageTemplate: "hi" },
+          },
+        ],
+      }),
+    ).toBe(false);
+    expect(
+      canSaveWorkflow({
+        ...base,
+        steps: [
+          {
+            stepType: "script",
+            command: "echo ok",
+            slackNotification: { channelId: "C1", messageTemplate: "hi" },
+          },
+        ],
+      }),
+    ).toBe(true);
+  });
+});
+
+describe("CWD helpers, previews, and form utilities", () => {
+  it("updates JS CWD patches and formats command previews", () => {
+    const pkgs = [
+      {
+        cwd: ".",
+        package_manager: "npm",
+        scripts: [{ name: "test" }, { name: "build" }],
+      },
+      { cwd: "web", package_manager: "pnpm", scripts: [{ name: "dev" }] },
+    ];
+    expect(applyJsScriptCwdChange({ script: "test" }, "web", pkgs)).toEqual({
+      cwd: "web",
+      packageManager: "pnpm",
+      script: "dev",
+    });
+    expect(applyJsScriptCwdChange({ script: "build" }, ".", pkgs)).toEqual({
+      cwd: ".",
+      packageManager: "npm",
+    });
+
+    expect(
+      applyJsInstallCwdChange({}, "web", [
+        { cwd: "web", package_manager: "pnpm" },
+      ]),
+    ).toEqual({ cwd: "web", packageManager: "pnpm" });
+
+    expect(
+      formatJsCommandPreview({
+        packageManager: "npm",
+        script: "test",
+        args: "--watch",
+      }),
+    ).toBe("npm run test -- --watch");
+    expect(
+      formatJsCommandPreview({
+        packageManager: "pnpm",
+        script: "test",
+        args: "--watch",
+      }),
+    ).toBe("pnpm run test --watch");
+    expect(
+      formatJsCommandPreview({
+        packageManager: "unknown",
+        script: "",
+        args: "",
+      }),
+    ).toBe("npm run <script>");
+
+    expect(
+      formatJsInstallPreview({
+        packageManager: "pnpm",
+        args: "--frozen-lockfile",
+      }),
+    ).toBe("pnpm install --frozen-lockfile");
+    expect(formatJsInstallPreview({ packageManager: "npm", args: "" })).toBe(
+      "npm install",
+    );
+
+    expect(
+      formatCommitPreview(
+        "{issue_key}/{key}: {ai_summary} - {title} ({description}) {url}",
+      ),
+    ).toBe(
+      "PROJ-123/PROJ-123: feat: add user login flow - Add user login flow (Implement user login flow) https://example.atlassian.net/browse/PROJ-123",
+    );
+    expect(formatCommitPreview(null)).toBe("");
+  });
+
+  it("handles moveStepInList, appendBranchPlaceholder, form state, and context loaders", async () => {
+    expect(moveStepInList(["a", "b", "c"], 0, -1)).toEqual(["a", "b", "c"]);
+    expect(moveStepInList(["a", "b", "c"], 2, 1)).toEqual(["a", "b", "c"]);
+    expect(moveStepInList(["a", "b", "c"], 0, 1)).toEqual(["b", "a", "c"]);
+
+    expect(appendBranchPlaceholder("", "{key}")).toBe("{key}");
+    expect(appendBranchPlaceholder("feat/", "{key}")).toBe("feat/{key}");
+    expect(appendBranchPlaceholder("{key}-", "{title}")).toBe("{key}-{title}");
+    expect(appendBranchPlaceholder("{key}", "{title}")).toBe("{key}-{title}");
+
+    expect(createFormState(null, 2)).toEqual({
+      name: "",
+      isDefault: false,
+      branchTemplate: "{key}-{title}",
+      baseBranch: "",
+      steps: [],
+    });
+    expect(createDefaultWorkflowForm()).toEqual({
+      name: "Default Workflow",
+      isDefault: true,
+      branchTemplate: "{key}-{title}",
+      baseBranch: "",
+      steps: [],
+    });
+    expect(
+      buildWorkflowSavePayload({
+        name: " Build ",
+        isDefault: true,
+        branchTemplate: " {key} ",
+        baseBranch: " ",
+        steps: [{ stepType: "script", label: "", command: " echo 1 " }],
+      }),
+    ).toMatchObject({
+      name: "Build",
+      isDefault: true,
+      branchTemplate: "{key}",
+      baseBranch: null,
+    });
+    expect(
+      getJsAddButtons({
+        detected: true,
+        primary_package_manager: "pnpm",
+        packages: [{ cwd: "." }],
+      }),
+    ).toEqual([
+      { type: "js_install", label: "Install pnpm dependencies" },
+      { type: "js_script", label: "Run pnpm script" },
+    ]);
+
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    expect(
+      await loadQuietly(Promise.reject(new Error("boom")), "fb", "warn"),
+    ).toBe("fb");
+    expect(warnSpy).toHaveBeenCalledTimes(1);
+
+    const globalCtx = await loadGlobalWorkflowContext({
+      detectCodingAgents: () => Promise.resolve([{ id: "claude" }]),
+      listLlmModels: () => Promise.reject(new Error("no llm")),
+    });
+    expect(globalCtx).toEqual([[{ id: "claude" }], []]);
+
+    const projCtx = await loadProjectWorkflowContext(
+      { id: 1, path: "" },
+      {
+        listProjectPrTemplates: () => Promise.resolve([]),
+        listProjectRemoteBranches: () => Promise.resolve(["main"]),
+        detectProjectTechnologies: vi.fn(),
+      },
+    );
+    expect(projCtx).toEqual([[], ["main"], null]);
+    warnSpy.mockRestore();
+  });
+
+  it("guards out-of-range moveStepInList indices, whitespace templatePath/agent/tool/pm, and missing pkg.scripts", async () => {
+    // 1. moveStepInList bounds & invalid arguments
+    const items = ["a", "b", "c"];
+    expect(moveStepInList(items, -1, 1)).toBe(items);
+    expect(moveStepInList(items, 3, -1)).toBe(items);
+    expect(moveStepInList(items, 1, 0)).toBe(items);
+    expect(moveStepInList(items, NaN, 1)).toBe(items);
+    expect(moveStepInList(null, 0, 1)).toBeNull();
+
+    // 2. create_pull_request whitespace-only templatePath parity with db.rs
+    expect(
+      canSaveWorkflow({
+        name: "PR Flow",
+        branchTemplate: "{key}",
+        steps: [
+          {
+            stepType: "create_pull_request",
+            agent: "local",
+            templatePath: "   ",
+            customTemplate: "   ",
+          },
+        ],
+      }),
+    ).toBe(false);
+
+    // 3. applyJsScriptCwdChange when pkg.scripts is missing
+    expect(
+      applyJsScriptCwdChange({ script: "test" }, "noscr", [
+        { cwd: "noscr", package_manager: "npm" },
+      ]),
+    ).toEqual({
+      cwd: "noscr",
+      packageManager: "npm",
+      script: "",
+    });
+
+    // 4. Whitespace-padded agent / tool / packageManager in serializeWorkflowSteps & previews
+    const serialized = serializeWorkflowSteps([
+      {
+        stepType: "commit_push",
+        messageTemplate: "{issue_key}",
+        agent: " claude ",
+        model: "sonnet",
+        effort: " high ",
+      },
+      {
+        stepType: "commit_push",
+        messageTemplate: "{issue_key}",
+        agent: " local ",
+        model: "qwen",
+        effort: "high",
+      },
+      {
+        stepType: "create_pull_request",
+        templatePath: "   ",
+        customTemplate: "Body",
+        prompt: "Prompt",
+        agent: " claude ",
+        model: "opus",
+        effort: " medium ",
+        baseBranch: "main",
+        draft: true,
+      },
+      {
+        stepType: "github_mcp",
+        tool: " create_pull_request ",
+        draft: true,
+      },
+      {
+        stepType: "github_mcp",
+        tool: undefined,
+        draft: true,
+      },
+      {
+        stepType: "js_script",
+        packageManager: " pnpm ",
+        script: " test ",
+        cwd: ".",
+        args: "--run",
+      },
+      {
+        stepType: "js_install",
+        packageManager: "   ",
+        cwd: ".",
+        args: "",
+      },
+    ]);
+
+    expect(serialized[0].commit_push_config).toMatchObject({
+      agent: "claude",
+      effort: "high",
+    });
+    expect(serialized[1].commit_push_config).toMatchObject({
+      agent: "local",
+      effort: null,
+    });
+    expect(serialized[2].create_pr_config).toMatchObject({
+      template_path: null,
+      agent: "claude",
+      effort: "medium",
+    });
+    expect(serialized[3].github_config).toMatchObject({
+      tool: "create_pull_request",
+      draft: true,
+    });
+    expect(serialized[4].github_config).toMatchObject({
+      tool: "",
+      draft: null,
+    });
+    expect(serialized[5].js_script_config.package_manager).toBe("pnpm");
+    expect(serialized[6].js_install_config.package_manager).toBe("npm");
+
+    expect(
+      formatJsCommandPreview({
+        packageManager: " pnpm ",
+        script: "test",
+        args: "--run",
+      }),
+    ).toBe("pnpm run test --run");
+    expect(
+      formatJsInstallPreview({
+        packageManager: " pnpm ",
+        args: "--frozen-lockfile",
+      }),
+    ).toBe("pnpm install --frozen-lockfile");
+
+    // 5. Extracted shell helpers
+    expect(formatSampleBranchPreview("{key}-{ai-title}")).toBe(
+      "PROJ-123-implement-user-login-flow",
+    );
+    expect(
+      buildStepContext([{ id: "claude" }], [], {
+        prTemplates: [],
+        remoteBranches: ["main"],
+        techInfo: {
+          javascript: {
+            primary_package_manager: "pnpm",
+            packages: [{ cwd: "." }],
+            install_targets: [{ cwd: "." }],
+          },
+        },
+      }),
+    ).toMatchObject({
+      primaryJsPm: "pnpm",
+      remoteBranches: ["main"],
+    });
+    expect(resolveSelectedWorkflow([], null, {})).toMatchObject({
+      selectedId: "new",
+    });
+
+    const createProjectWorkflow = vi.fn().mockResolvedValue({ id: 5 });
+    const updateProjectWorkflow = vi.fn().mockResolvedValue({ id: 9 });
+    await saveWorkflowRequest(
+      { createProjectWorkflow, updateProjectWorkflow },
+      1,
+      "new",
+      { name: "N", isDefault: true, branchTemplate: "{key}", steps: [] },
+    );
+    expect(createProjectWorkflow).toHaveBeenCalledWith(
+      expect.objectContaining({ projectId: 1, name: "N" }),
+    );
+    await saveWorkflowRequest(
+      { createProjectWorkflow, updateProjectWorkflow },
+      1,
+      9,
+      { name: "U", isDefault: false, branchTemplate: "{key}", steps: [] },
+    );
+    expect(updateProjectWorkflow).toHaveBeenCalledWith(
+      expect.objectContaining({ workflowId: 9, name: "U" }),
+    );
+  });
+});

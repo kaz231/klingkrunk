@@ -1,0 +1,130 @@
+// @ts-check
+import { appDir } from "./appDir.js";
+
+export const MY_OPEN_JQL =
+  "assignee = currentUser() AND statusCategory != Done ORDER BY updated DESC";
+export const GH_ASSIGNED_TO_ME = "is:open assignee:@me";
+
+/**
+ * Extracts the final directory name from a POSIX or Windows project path.
+ * Mirrors `project_dir_name` in `src-tauri/src/worktree.rs`.
+ * @param {string | null | undefined} projectPath
+ * @returns {string}
+ */
+export function getProjectDirName(projectPath) {
+  if (typeof projectPath !== "string" || !projectPath.trim()) return "";
+  const trimmed = projectPath.trim().replace(/[/\\]+$/, "");
+  if (!trimmed) return "";
+  const lastSlash = Math.max(
+    trimmed.lastIndexOf("/"),
+    trimmed.lastIndexOf("\\"),
+  );
+  return lastSlash >= 0 ? trimmed.slice(lastSlash + 1) : trimmed;
+}
+
+/**
+ * Sanitizes a branch name into a worktree directory name.
+ * Mirrors `sanitize_worktree_dir_name` in `src-tauri/src/worktree.rs`.
+ * @param {string | null | undefined} branchName
+ * @returns {string}
+ */
+export function sanitizeWorktreeDirName(branchName) {
+  return String(branchName ?? "")
+    .trim()
+    .replace(/\//g, "-")
+    .replace(/^-+|-+$/g, "");
+}
+
+/**
+ * Formats the display preview path inside `~/.sfapp/worktrees/...`.
+ * @param {string | null | undefined} projectPath
+ * @param {string | null | undefined} branchName
+ * @returns {string}
+ */
+export function formatWorktreePreviewPath(projectPath, branchName) {
+  const projectDir = getProjectDirName(projectPath);
+  const dirName = sanitizeWorktreeDirName(branchName);
+  if (!projectDir || !dirName) return "";
+  return appDir(`worktrees/${projectDir}/${dirName}`);
+}
+
+/**
+ * Builds the 13-key CreateTaskParams payload expected by `createTask` in `src/lib/api/tasks.js`.
+ * @param {{
+ *   projectId: number,
+ *   issueProvider: string,
+ *   detectedGithubRepo?: [string, string] | null,
+ *   selectedIssue: Record<string, any>,
+ *   detail?: Record<string, any> | null,
+ *   worktreeName: string,
+ *   workflowId?: number | null,
+ * }} params
+ */
+export function buildCreateTaskPayload({
+  projectId,
+  issueProvider,
+  detectedGithubRepo = null,
+  selectedIssue,
+  detail = null,
+  worktreeName,
+  workflowId = null,
+}) {
+  const issueRepo =
+    issueProvider === "github" && detectedGithubRepo
+      ? `${detectedGithubRepo[0]}/${detectedGithubRepo[1]}`
+      : null;
+
+  return {
+    projectId,
+    issueProvider,
+    issueRepo,
+    issueKey: detail?.key ?? selectedIssue.key,
+    issueSummary: detail?.summary ?? selectedIssue.summary,
+    issueStatus: detail?.status ?? selectedIssue.status ?? null,
+    issuePriority: detail?.priority ?? selectedIssue.priority ?? null,
+    issueType: detail?.issue_type ?? selectedIssue.issue_type ?? null,
+    issueAssignee: detail?.assignee ?? selectedIssue.assignee ?? null,
+    issueDescription: detail?.description ?? "",
+    issueUrl: detail?.url ?? selectedIssue.url ?? null,
+    worktreeName: String(worktreeName ?? "").trim(),
+    workflowId: workflowId ?? null,
+  };
+}
+
+/**
+ * Builds the 3-step descriptor array for `MultiStepDialog`.
+ * @param {{
+ *   selectedProject: unknown,
+ *   selectedIssue: unknown,
+ *   worktreeName: string,
+ *   creating: boolean,
+ * }} params
+ */
+export function buildCreateTaskWizardSteps({
+  selectedProject,
+  selectedIssue,
+  worktreeName,
+  creating,
+}) {
+  return [
+    {
+      id: "project-workflow",
+      title: "New Task — Select Project",
+      canProceed: selectedProject !== null,
+    },
+    {
+      id: "select-issue",
+      title: "New Task — Select Issue",
+      canProceed: selectedIssue !== null,
+    },
+    {
+      id: "worktree",
+      title: "New Task — Branch & Worktree",
+      canProceed:
+        selectedProject !== null &&
+        selectedIssue !== null &&
+        worktreeName.trim().length > 0 &&
+        !creating,
+    },
+  ];
+}

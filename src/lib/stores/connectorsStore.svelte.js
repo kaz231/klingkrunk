@@ -1,0 +1,239 @@
+import {
+  getAtlassianConnectorStatus,
+  listGithubAccounts,
+  listSlackAccounts,
+} from "../api/connectors.js";
+import { onLlmDownloadProgress } from "../api/events.js";
+import { cancelLlmDownload, listLlmModels } from "../api/llm.js";
+
+/**
+ * Create a reactive store managing Atlassian/GitHub/Slack connector status,
+ * local LLM models, and LLM download progress events.
+ *
+ * @param {Object} [deps]
+ * @param {() => Promise<unknown> | unknown} [deps.onProjectsRefresh]
+ * @param {(message: string, type?: "success" | "error") => void} [deps.onToast]
+ */
+export function createConnectorsStore(deps = {}) {
+  let connectorStatus = $state(null);
+  let githubAccounts = $state([]);
+  let slackAccounts = $state([]);
+  let llmModels = $state([]);
+  let llmDownload = $state(null);
+
+  let atlassianConnected = $derived(connectorStatus?.status === "connected");
+  let githubConnected = $derived(
+    githubAccounts.some((a) => a.status === "connected"),
+  );
+
+  let initialized = false;
+  let disposed = false;
+  let epoch = 0;
+  let connectorStatusReqSeq = 0;
+  let githubAccountsReqSeq = 0;
+  let slackAccountsReqSeq = 0;
+  let llmModelsReqSeq = 0;
+  let unsubDownload = null;
+
+  function setConnectorStatus(status) {
+    if (disposed) return;
+    connectorStatus = status;
+  }
+
+  async function loadConnectorStatus() {
+    if (disposed) return;
+    const reqEpoch = epoch;
+    const reqSeq = ++connectorStatusReqSeq;
+    try {
+      const status = await getAtlassianConnectorStatus();
+      if (disposed || reqEpoch !== epoch || reqSeq !== connectorStatusReqSeq) {
+        return;
+      }
+      connectorStatus = status;
+    } catch (err) {
+      if (disposed || reqEpoch !== epoch || reqSeq !== connectorStatusReqSeq) {
+        return;
+      }
+      console.warn("Failed to load Atlassian connector status:", err);
+    }
+  }
+
+  async function loadGithubAccounts() {
+    if (disposed) return;
+    const reqEpoch = epoch;
+    const reqSeq = ++githubAccountsReqSeq;
+    try {
+      const accounts = await listGithubAccounts();
+      if (disposed || reqEpoch !== epoch || reqSeq !== githubAccountsReqSeq) {
+        return;
+      }
+      githubAccounts = accounts;
+    } catch (err) {
+      if (disposed || reqEpoch !== epoch || reqSeq !== githubAccountsReqSeq) {
+        return;
+      }
+      console.warn("Failed to load GitHub accounts:", err);
+    }
+  }
+
+  async function handleGithubAccountsChanged() {
+    if (disposed) return;
+    const reqEpoch = epoch;
+    await Promise.all([
+      loadGithubAccounts(),
+      Promise.resolve(deps.onProjectsRefresh?.()).catch((err) => {
+        if (disposed || reqEpoch !== epoch) return;
+        console.warn(
+          "Failed to refresh projects after GitHub account change:",
+          err,
+        );
+      }),
+    ]);
+    if (disposed || reqEpoch !== epoch) return;
+  }
+
+  async function loadSlackAccounts() {
+    if (disposed) return;
+    const reqEpoch = epoch;
+    const reqSeq = ++slackAccountsReqSeq;
+    try {
+      const accounts = await listSlackAccounts();
+      if (disposed || reqEpoch !== epoch || reqSeq !== slackAccountsReqSeq) {
+        return;
+      }
+      slackAccounts = accounts;
+    } catch (err) {
+      if (disposed || reqEpoch !== epoch || reqSeq !== slackAccountsReqSeq) {
+        return;
+      }
+      console.warn("Failed to load Slack accounts:", err);
+    }
+  }
+
+  async function handleSlackAccountsChanged() {
+    if (disposed) return;
+    const reqEpoch = epoch;
+    await Promise.all([
+      loadSlackAccounts(),
+      Promise.resolve(deps.onProjectsRefresh?.()).catch((err) => {
+        if (disposed || reqEpoch !== epoch) return;
+        console.warn(
+          "Failed to refresh projects after Slack account change:",
+          err,
+        );
+      }),
+    ]);
+    if (disposed || reqEpoch !== epoch) return;
+  }
+
+  async function loadLlmModels() {
+    if (disposed) return;
+    const reqEpoch = epoch;
+    const reqSeq = ++llmModelsReqSeq;
+    try {
+      const models = await listLlmModels();
+      if (disposed || reqEpoch !== epoch || reqSeq !== llmModelsReqSeq) {
+        return;
+      }
+      llmModels = models;
+    } catch (err) {
+      if (disposed || reqEpoch !== epoch || reqSeq !== llmModelsReqSeq) {
+        return;
+      }
+      console.warn("Failed to load LLM models:", err);
+    }
+  }
+
+  async function cancelBackgroundDownload() {
+    if (disposed || !llmDownload) return;
+    const reqEpoch = epoch;
+    try {
+      await cancelLlmDownload(llmDownload.modelId);
+    } catch (err) {
+      if (disposed || reqEpoch !== epoch) return;
+      console.warn("Failed to cancel LLM download:", err);
+    }
+  }
+
+  function dispose() {
+    disposed = true;
+    epoch += 1;
+    initialized = false;
+    unsubDownload?.();
+    unsubDownload = null;
+  }
+
+  function init() {
+    if (initialized) return dispose;
+    initialized = true;
+    disposed = false;
+    epoch += 1;
+    const initEpoch = epoch;
+    llmDownload = null;
+
+    loadConnectorStatus();
+    loadGithubAccounts();
+    loadSlackAccounts();
+    loadLlmModels();
+
+    unsubDownload = onLlmDownloadProgress((payload) => {
+      if (disposed || initEpoch !== epoch) return;
+      if (payload.status === "downloading" || payload.status === "verifying") {
+        llmDownload = payload;
+      } else if (payload.status === "completed") {
+        llmDownload = null;
+        loadLlmModels();
+        deps.onToast?.(
+          `${payload.modelName} downloaded and verified.`,
+          "success",
+        );
+      } else if (payload.status === "cancelled") {
+        llmDownload = null;
+        loadLlmModels();
+      } else if (payload.status === "error") {
+        llmDownload = null;
+        loadLlmModels();
+        deps.onToast?.(
+          payload.error || `Failed to download ${payload.modelName}.`,
+          "error",
+        );
+      }
+    });
+
+    return dispose;
+  }
+
+  return {
+    get connectorStatus() {
+      return connectorStatus;
+    },
+    get githubAccounts() {
+      return githubAccounts;
+    },
+    get slackAccounts() {
+      return slackAccounts;
+    },
+    get llmModels() {
+      return llmModels;
+    },
+    get llmDownload() {
+      return llmDownload;
+    },
+    get atlassianConnected() {
+      return atlassianConnected;
+    },
+    get githubConnected() {
+      return githubConnected;
+    },
+    setConnectorStatus,
+    loadConnectorStatus,
+    loadGithubAccounts,
+    handleGithubAccountsChanged,
+    loadSlackAccounts,
+    handleSlackAccountsChanged,
+    loadLlmModels,
+    cancelBackgroundDownload,
+    init,
+    dispose,
+  };
+}

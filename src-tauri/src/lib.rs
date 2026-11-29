@@ -1,0 +1,1301 @@
+pub mod atlassian_mcp;
+pub mod db;
+pub mod diagnostics;
+pub mod git;
+pub mod github_mcp;
+mod llm;
+pub mod mcp_client;
+mod notifications;
+pub mod oauth_callback;
+mod paths;
+pub mod pr_poller;
+pub mod slack_mcp;
+mod tauri_adapters;
+mod tech;
+pub mod telemetry;
+pub mod terminal;
+mod tray;
+mod window_state;
+pub mod workflow_runner;
+pub mod workflow_spec;
+pub mod worktree;
+
+use atlassian_mcp::{
+    connect_atlassian_mcp, disconnect_atlassian_mcp, get_atlassian_connector_status,
+    get_atlassian_issue, search_atlassian_issues, select_atlassian_tenant,
+};
+use db::{NewTask, Project, StepTelemetry, Task, TaskStep, Workflow};
+use git::GitInfo;
+use rusqlite::Connection;
+use std::sync::Mutex;
+use tauri::{Manager, State};
+use workflow_spec::WorkflowStepInput;
+use worktree::WorktreeInfo;
+
+pub struct DbState(pub Mutex<Connection>);
+
+impl DbState {
+    pub fn new(conn: Connection) -> Self {
+        Self(Mutex::new(conn))
+    }
+
+    pub fn lock(&self, site: &'static str) -> Result<diagnostics::TimedDbGuard<'_>, String> {
+        diagnostics::lock_db_mutex(&self.0, site)
+    }
+
+    pub fn lock_with_sink(
+        &self,
+        site: &'static str,
+        sink: std::sync::Arc<dyn diagnostics::DiagnosticSink>,
+    ) -> Result<diagnostics::TimedDbGuard<'_>, String> {
+        diagnostics::lock_db_mutex_with(
+            &self.0,
+            site,
+            diagnostics::DB_LOCK_WARN_THRESHOLD,
+            diagnostics::DIAGNOSTICS_ENABLED,
+            Some(sink),
+        )
+    }
+}
+
+#[derive(Clone)]
+pub struct HttpClientState {
+    pub api: reqwest::Client,
+    pub download: reqwest::Client,
+}
+
+impl HttpClientState {
+    pub fn new() -> Result<Self, String> {
+        let api = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(30))
+            .build()
+            .map_err(|e| format!("Failed to build API HTTP client: {e}"))?;
+        let download = reqwest::Client::builder()
+            .connect_timeout(std::time::Duration::from_secs(30))
+            .read_timeout(std::time::Duration::from_secs(60))
+            .user_agent("KlingKrunk/0.1.0")
+            .build()
+            .map_err(|e| format!("Failed to build download HTTP client: {e}"))?;
+        Ok(Self { api, download })
+    }
+}
+
+#[tauri::command]
+fn list_projects(state: State<'_, DbState>) -> Result<Vec<Project>, String> {
+    let _ipc_guard = crate::diagnostics::ipc_guard("list_projects");
+    let conn = state.lock("list_projects")?;
+    db::list_projects(&conn).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn add_project(path: String, state: State<'_, DbState>) -> Result<Project, String> {
+    let _ipc_guard = crate::diagnostics::ipc_guard("add_project");
+    let path_for_check = path.clone();
+    tauri::async_runtime::spawn_blocking(move || db::validate_project_folder(&path_for_check))
+        .await
+        .map_err(|e| e.to_string())??;
+    let conn = state.lock("add_project")?;
+    db::insert_or_update_project(&conn, &path)
+}
+
+#[tauri::command]
+fn remove_project(id: i64, state: State<'_, DbState>) -> Result<(), String> {
+    let _ipc_guard = crate::diagnostics::ipc_guard("remove_project");
+    let conn = state.lock("remove_project")?;
+    db::remove_project(&conn, id)
+}
+
+#[tauri::command]
+fn list_tasks(state: State<'_, DbState>) -> Result<Vec<Task>, String> {
+    let _ipc_guard = crate::diagnostics::ipc_guard("list_tasks");
+    let conn = state.lock("list_tasks")?;
+    db::list_tasks(&conn).map_err(|e| e.to_string())
+}
+
+fn persist_created_task_tx(
+    conn: &mut Connection,
+    new_task: &NewTask<'_>,
+    wt_info: &WorktreeInfo,
+) -> Result<Task, String> {
+    let tx = conn.transaction().map_err(|e| e.to_string())?;
+    let created = db::create_task(&tx, new_task)?;
+    let branch_label = wt_info.git.branch.as_deref().unwrap_or(&wt_info.name);
+    let wt_log = format!(
+        "Created git worktree '{}' (branch '{}') at {}\n",
+        wt_info.name, branch_label, wt_info.path
+    );
+    db::upsert_task_step(
+        &tx,
+        created.id,
+        workflow_runner::STEP_WORKTREE_CREATED,
+        "Worktree created",
+        "completed",
+        Some(branch_label),
+        &wt_log,
+        true,
+        true,
+    )?;
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(created)
+}
+
+async fn create_task_core<P>(
+    worktrees_root: std::path::PathBuf,
+    project_path: String,
+    worktree_name: String,
+    base_branch: Option<String>,
+    persist: P,
+) -> Result<Task, String>
+where
+    P: FnOnce(&WorktreeInfo) -> Result<Task, String>,
+{
+    let wt_root_create = worktrees_root.clone();
+    let proj_path_create = project_path.clone();
+    let wt_info = tokio::task::spawn_blocking(move || {
+        worktree::create_worktree_with_branch(
+            &wt_root_create,
+            &proj_path_create,
+            &worktree_name,
+            base_branch.as_deref(),
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+
+    match persist(&wt_info) {
+        Ok(task) => Ok(task),
+        Err(db_err) => {
+            let wt_name = wt_info.name.clone();
+            let rollback_res = tokio::task::spawn_blocking(move || {
+                worktree::remove_worktree_in_dir(&worktrees_root, &project_path, &wt_name, true)
+            })
+            .await;
+            match rollback_res {
+                Ok(Ok(())) => {}
+                Ok(Err(rb_err)) => {
+                    eprintln!(
+                        "[create_task] failed to roll back worktree '{}' after DB error: {rb_err}",
+                        wt_info.name
+                    );
+                }
+                Err(join_err) => {
+                    eprintln!(
+                        "[create_task] rollback task panicked for worktree '{}': {join_err}",
+                        wt_info.name
+                    );
+                }
+            }
+            Err(db_err)
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+#[tauri::command]
+async fn create_task(
+    project_id: i64,
+    issue_provider: String,
+    issue_repo: Option<String>,
+    issue_key: String,
+    issue_summary: String,
+    issue_status: Option<String>,
+    issue_priority: Option<String>,
+    issue_type: Option<String>,
+    issue_assignee: Option<String>,
+    issue_description: String,
+    issue_url: Option<String>,
+    worktree_name: String,
+    workflow_id: Option<i64>,
+    app: tauri::AppHandle,
+    state: State<'_, DbState>,
+) -> Result<Task, String> {
+    let _ipc_guard = crate::diagnostics::ipc_guard("create_task");
+    let (project_path, workflow) = {
+        let conn = state.lock("create_task::load_project_and_workflow")?;
+        let project = db::get_project(&conn, project_id)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| format!("Project {project_id} not found"))?;
+        let wf = match workflow_id {
+            Some(wf_id) => {
+                let found = db::get_workflow(&conn, wf_id)
+                    .map_err(|e| e.to_string())?
+                    .ok_or_else(|| format!("Workflow {wf_id} not found"))?;
+                if found.project_id != project_id {
+                    return Err("Selected workflow does not belong to this project".to_string());
+                }
+                Some(found)
+            }
+            None => None,
+        };
+        (project.path, wf)
+    };
+
+    let worktrees_root = paths::app_dir(&app, "worktrees")?;
+    let base_branch = workflow.as_ref().and_then(|wf| wf.base_branch.clone());
+
+    let task = create_task_core(
+        worktrees_root,
+        project_path,
+        worktree_name,
+        base_branch,
+        |wt_info| {
+            let mut conn = state.lock("create_task::persist")?;
+            persist_created_task_tx(
+                &mut conn,
+                &NewTask {
+                    project_id,
+                    issue_provider: issue_provider.trim(),
+                    issue_repo: issue_repo.as_deref(),
+                    issue_key: issue_key.trim(),
+                    issue_summary: issue_summary.trim(),
+                    issue_status: issue_status.as_deref(),
+                    issue_priority: issue_priority.as_deref(),
+                    issue_type: issue_type.as_deref(),
+                    issue_assignee: issue_assignee.as_deref(),
+                    issue_description: &issue_description,
+                    issue_url: issue_url.as_deref(),
+                    worktree_name: &wt_info.name,
+                    worktree_path: &wt_info.path,
+                },
+                wt_info,
+            )
+        },
+    )
+    .await?;
+
+    if let Some(wf) = workflow {
+        let exec_steps: Vec<workflow_runner::WorkflowExecutionStep> = wf
+            .steps
+            .into_iter()
+            .enumerate()
+            .map(|(idx, step)| {
+                let title = step
+                    .label
+                    .clone()
+                    .filter(|l| !l.trim().is_empty())
+                    .unwrap_or_else(|| step.command.clone());
+                let agent_config = if step.step_type == "ai_agent" {
+                    step.config.map(|mut cfg| {
+                        cfg.prompt = workflow_runner::render_agent_prompt(&cfg.prompt, &task);
+                        cfg
+                    })
+                } else {
+                    None
+                };
+                workflow_runner::WorkflowExecutionStep {
+                    step_key: format!("{}{}", workflow_runner::STEP_WORKFLOW_PREFIX, idx + 1),
+                    step_type: step.step_type,
+                    title,
+                    command: step.command,
+                    agent_config,
+                    github_config: step.github_config,
+                    commit_push_config: step.commit_push_config,
+                    create_pr_config: step.create_pr_config,
+                    js_script_config: step.js_script_config,
+                    js_install_config: step.js_install_config,
+                    slack_notification: step.slack_notification,
+                }
+            })
+            .collect();
+        if !exec_steps.is_empty() {
+            let _ = tauri_adapters::start_workflow_steps(
+                app,
+                task.id,
+                task.worktree_path.clone(),
+                exec_steps,
+            );
+        }
+    }
+
+    Ok(task)
+}
+
+#[tauri::command]
+fn list_task_steps(
+    task_id: i64,
+    state: State<'_, DbState>,
+    log_state: State<'_, tauri_adapters::StepLogState>,
+) -> Result<Vec<TaskStep>, String> {
+    let _ipc_guard = crate::diagnostics::ipc_guard("list_task_steps");
+    log_state.flush_task_and_run(&state, task_id, |conn| {
+        let mut steps = db::list_task_steps(conn, task_id).map_err(|e| e.to_string())?;
+        if steps.is_empty()
+            && let Some(task) = db::get_task(conn, task_id).map_err(|e| e.to_string())?
+        {
+            let wt_log = format!(
+                "Created git worktree '{}' at {}\n",
+                task.worktree_name, task.worktree_path
+            );
+            let step = db::upsert_task_step(
+                conn,
+                task.id,
+                workflow_runner::STEP_WORKTREE_CREATED,
+                "Worktree created",
+                "completed",
+                Some(&task.worktree_name),
+                &wt_log,
+                true,
+                true,
+            )?;
+            steps.push(step);
+        }
+        Ok(steps)
+    })
+}
+
+#[tauri::command]
+fn rerun_task_setup(
+    task_id: i64,
+    app: tauri::AppHandle,
+    state: State<'_, DbState>,
+) -> Result<TaskStep, String> {
+    let _ipc_guard = crate::diagnostics::ipc_guard("rerun_task_setup");
+    let worktree_path = {
+        let conn = state.lock("rerun_task_setup")?;
+        let task = db::get_task(&conn, task_id)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| format!("Task {task_id} not found"))?;
+        task.worktree_path
+    };
+    tauri_adapters::start_project_setup(app, task_id, worktree_path)
+}
+
+#[tauri::command]
+async fn refresh_task_issue(
+    id: i64,
+    state: State<'_, DbState>,
+    http_state: State<'_, HttpClientState>,
+) -> Result<Task, String> {
+    let _ipc_guard = crate::diagnostics::ipc_guard("refresh_task_issue");
+    let task = {
+        let conn = state.lock("refresh_task_issue::load_task")?;
+        db::get_task(&conn, id)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| format!("Task {id} not found"))?
+    };
+
+    if task.issue_provider == "github" {
+        let repo_full = task
+            .issue_repo
+            .clone()
+            .or_else(|| {
+                github_mcp::detect_github_owner_repo(&task.project_path)
+                    .map(|(o, r)| format!("{o}/{r}"))
+            })
+            .ok_or_else(|| "GitHub repository not found for this task".to_string())?;
+        let (owner, repo) = repo_full
+            .split_once('/')
+            .ok_or_else(|| format!("Invalid GitHub repository '{repo_full}'"))?;
+        let issue_number = task
+            .issue_key
+            .trim()
+            .strip_prefix('#')
+            .unwrap_or(task.issue_key.trim())
+            .parse::<i64>()
+            .map_err(|_| format!("Invalid GitHub issue number '{}'", task.issue_key))?;
+
+        let detail = github_mcp::get_github_issue(
+            owner.to_string(),
+            repo.to_string(),
+            issue_number,
+            None,
+            Some(task.project_id),
+            state.clone(),
+            http_state.clone(),
+        )
+        .await?;
+
+        let conn = state.lock("refresh_task_issue::update_github")?;
+        db::update_task_issue(
+            &conn,
+            id,
+            &detail.summary,
+            detail.status.as_deref(),
+            detail.priority.as_deref(),
+            detail.issue_type.as_deref(),
+            detail.assignee.as_deref(),
+            &detail.description,
+            detail.url.as_deref(),
+        )
+    } else {
+        let detail = get_atlassian_issue(task.issue_key, state.clone(), http_state.clone()).await?;
+
+        let conn = state.lock("refresh_task_issue::update_atlassian")?;
+        db::update_task_issue(
+            &conn,
+            id,
+            &detail.summary,
+            detail.status.as_deref(),
+            detail.priority.as_deref(),
+            detail.issue_type.as_deref(),
+            detail.assignee.as_deref(),
+            &detail.description,
+            detail.url.as_deref(),
+        )
+    }
+}
+
+async fn remove_task_worktree_if_present(
+    app: &tauri::AppHandle,
+    task: &Task,
+    force: bool,
+) -> Result<(), String> {
+    if task.worktree_name.trim().is_empty() {
+        return Ok(());
+    }
+    let worktrees_root = paths::app_dir(app, "worktrees")?;
+    let project_path = task.project_path.clone();
+    let worktree_name = task.worktree_name.clone();
+    // Only error if the worktree exists and git fails to remove it (e.g. uncommitted changes);
+    // if it was already deleted manually, allow proceeding cleanly.
+    let wt_result = tauri::async_runtime::spawn_blocking(move || {
+        worktree::remove_worktree_in_dir(&worktrees_root, &project_path, &worktree_name, force)
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+
+    if let Err(err) = wt_result
+        && !err.contains("does not exist")
+    {
+        return Err(err);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn delete_task(
+    id: i64,
+    remove_worktree: bool,
+    force_worktree: Option<bool>,
+    app: tauri::AppHandle,
+    state: State<'_, DbState>,
+    log_state: State<'_, tauri_adapters::StepLogState>,
+) -> Result<(), String> {
+    let _ipc_guard = crate::diagnostics::ipc_guard("delete_task");
+    let task = {
+        let conn = state.lock("delete_task::load_task")?;
+        db::get_task(&conn, id)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| format!("Task {id} not found"))?
+    };
+
+    if remove_worktree {
+        remove_task_worktree_if_present(&app, &task, force_worktree.unwrap_or(false)).await?;
+    }
+
+    log_state.discard_steps_and_run(id, None, || {
+        let conn = state.lock("delete_task::delete")?;
+        db::delete_task(&conn, id)
+    })
+}
+
+#[tauri::command]
+async fn get_git_info(path: String) -> Result<GitInfo, String> {
+    let _ipc_guard = crate::diagnostics::ipc_guard("get_git_info");
+    tauri::async_runtime::spawn_blocking(move || git::get_git_info(&path))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn detect_project_technologies(path: String) -> Result<tech::ProjectTechnologies, String> {
+    let _ipc_guard = crate::diagnostics::ipc_guard("detect_project_technologies");
+    tauri::async_runtime::spawn_blocking(move || tech::detect_project_technologies(&path))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn list_worktrees(path: String, app: tauri::AppHandle) -> Result<Vec<WorktreeInfo>, String> {
+    let _ipc_guard = crate::diagnostics::ipc_guard("list_worktrees");
+    let worktrees_root = paths::app_dir(&app, "worktrees")?;
+
+    tauri::async_runtime::spawn_blocking(move || {
+        worktree::list_worktrees_in_dir(&worktrees_root, &path)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn create_worktree(
+    path: String,
+    name: String,
+    app: tauri::AppHandle,
+) -> Result<WorktreeInfo, String> {
+    let _ipc_guard = crate::diagnostics::ipc_guard("create_worktree");
+    let worktrees_root = paths::app_dir(&app, "worktrees")?;
+
+    tauri::async_runtime::spawn_blocking(move || {
+        worktree::create_worktree_in_dir(&worktrees_root, &path, &name)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn remove_worktree(
+    path: String,
+    name: String,
+    force: Option<bool>,
+    app: tauri::AppHandle,
+) -> Result<(), String> {
+    let _ipc_guard = crate::diagnostics::ipc_guard("remove_worktree");
+    let worktrees_root = paths::app_dir(&app, "worktrees")?;
+
+    tauri::async_runtime::spawn_blocking(move || {
+        worktree::remove_worktree_in_dir(&worktrees_root, &path, &name, force.unwrap_or(false))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn list_project_workflows(
+    project_id: i64,
+    state: State<'_, DbState>,
+) -> Result<Vec<Workflow>, String> {
+    let _ipc_guard = crate::diagnostics::ipc_guard("list_project_workflows");
+    let conn = state.lock("list_project_workflows")?;
+    db::list_workflows_for_project(&conn, project_id).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn list_project_pr_templates(
+    project_id: i64,
+    state: State<'_, DbState>,
+) -> Result<Vec<git::PrTemplateInfo>, String> {
+    let _ipc_guard = crate::diagnostics::ipc_guard("list_project_pr_templates");
+    let project_path = {
+        let conn = state.lock("list_project_pr_templates")?;
+        let project = db::get_project(&conn, project_id)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| format!("Project {project_id} not found"))?;
+        project.path
+    };
+    tauri::async_runtime::spawn_blocking(move || git::list_pr_templates(&project_path))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn list_project_remote_branches(
+    project_id: i64,
+    state: State<'_, DbState>,
+) -> Result<Vec<String>, String> {
+    let _ipc_guard = crate::diagnostics::ipc_guard("list_project_remote_branches");
+    let project_path = {
+        let conn = state.lock("list_project_remote_branches")?;
+        let project = db::get_project(&conn, project_id)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| format!("Project {project_id} not found"))?;
+        project.path
+    };
+    tauri::async_runtime::spawn_blocking(move || git::list_remote_branches(&project_path))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn create_project_workflow(
+    project_id: i64,
+    name: String,
+    is_default: bool,
+    branch_template: String,
+    base_branch: Option<String>,
+    steps: Vec<WorkflowStepInput>,
+    state: State<'_, DbState>,
+) -> Result<Workflow, String> {
+    let _ipc_guard = crate::diagnostics::ipc_guard("create_project_workflow");
+    let conn = state.lock("create_project_workflow")?;
+    db::create_workflow(
+        &conn,
+        project_id,
+        &name,
+        is_default,
+        &branch_template,
+        base_branch.as_deref(),
+        &steps,
+    )
+}
+
+#[tauri::command]
+fn update_project_workflow(
+    workflow_id: i64,
+    name: String,
+    is_default: bool,
+    branch_template: String,
+    base_branch: Option<String>,
+    steps: Vec<WorkflowStepInput>,
+    state: State<'_, DbState>,
+) -> Result<Workflow, String> {
+    let _ipc_guard = crate::diagnostics::ipc_guard("update_project_workflow");
+    let conn = state.lock("update_project_workflow")?;
+    db::update_workflow(
+        &conn,
+        workflow_id,
+        &name,
+        is_default,
+        &branch_template,
+        base_branch.as_deref(),
+        &steps,
+    )
+}
+
+#[tauri::command]
+fn delete_project_workflow(workflow_id: i64, state: State<'_, DbState>) -> Result<(), String> {
+    let _ipc_guard = crate::diagnostics::ipc_guard("delete_project_workflow");
+    let conn = state.lock("delete_project_workflow")?;
+    db::delete_workflow(&conn, workflow_id)
+}
+
+#[tauri::command]
+fn retry_task_workflow(
+    task_id: i64,
+    step_key: Option<String>,
+    app: tauri::AppHandle,
+    state: State<'_, DbState>,
+) -> Result<Vec<TaskStep>, String> {
+    let _ipc_guard = crate::diagnostics::ipc_guard("retry_task_workflow");
+    let worktree_path = {
+        let conn = state.lock("retry_task_workflow")?;
+        let task = db::get_task(&conn, task_id)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| format!("Task {task_id} not found"))?;
+        task.worktree_path
+    };
+    tauri_adapters::retry_workflow_steps(app, task_id, worktree_path, step_key)
+}
+
+#[tauri::command]
+fn detect_coding_agents() -> Vec<workflow_runner::DetectedCodingAgent> {
+    let _ipc_guard = crate::diagnostics::ipc_guard("detect_coding_agents");
+    workflow_runner::detect_coding_agents()
+}
+
+#[tauri::command]
+fn list_task_telemetry(
+    task_id: i64,
+    state: State<'_, DbState>,
+) -> Result<Vec<StepTelemetry>, String> {
+    let _ipc_guard = crate::diagnostics::ipc_guard("list_task_telemetry");
+    let conn = state.lock("list_task_telemetry")?;
+    db::list_task_telemetry(&conn, task_id).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn archive_task(
+    task_id: i64,
+    force_worktree: Option<bool>,
+    app: tauri::AppHandle,
+    state: State<'_, DbState>,
+) -> Result<Task, String> {
+    let _ipc_guard = crate::diagnostics::ipc_guard("archive_task");
+    let task = {
+        let conn = state.lock("archive_task::load_task")?;
+        db::get_task(&conn, task_id)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| format!("Task {task_id} not found"))?
+    };
+
+    remove_task_worktree_if_present(&app, &task, force_worktree.unwrap_or(false)).await?;
+
+    let conn = state.lock("archive_task::archive")?;
+    db::archive_task(&conn, task_id)
+}
+
+#[tauri::command]
+fn open_project_folder(path: String, app: tauri::AppHandle) -> Result<(), String> {
+    let _ipc_guard = crate::diagnostics::ipc_guard("open_project_folder");
+    let dir = std::path::Path::new(&path);
+    if !dir.is_dir() {
+        return Err(format!("Folder does not exist: {path}"));
+    }
+    use tauri_plugin_opener::OpenerExt;
+    app.opener()
+        .open_path(&path, None::<&str>)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn open_external_url(url: String, app: tauri::AppHandle) -> Result<(), String> {
+    let _ipc_guard = crate::diagnostics::ipc_guard("open_external_url");
+    let trimmed = url.trim();
+    let parsed = url::Url::parse(trimmed).map_err(|e| format!("Invalid URL: {e}"))?;
+    if parsed.scheme() != "http" && parsed.scheme() != "https" {
+        return Err("Only http and https URLs can be opened externally".to_string());
+    }
+    use tauri_plugin_opener::OpenerExt;
+    app.opener()
+        .open_url(parsed.as_str(), None::<&str>)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn get_pr_ready_notifications_enabled(state: State<'_, DbState>) -> Result<bool, String> {
+    let _ipc_guard = crate::diagnostics::ipc_guard("get_pr_ready_notifications_enabled");
+    let conn = state.lock("get_pr_ready_notifications_enabled")?;
+    db::is_pr_ready_notifications_enabled(&conn).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn set_pr_ready_notifications_enabled(
+    enabled: bool,
+    state: State<'_, DbState>,
+) -> Result<(), String> {
+    let _ipc_guard = crate::diagnostics::ipc_guard("set_pr_ready_notifications_enabled");
+    let conn = state.lock("set_pr_ready_notifications_enabled")?;
+    db::set_pr_ready_notifications_enabled(&conn, enabled).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn get_pr_merged_notifications_enabled(state: State<'_, DbState>) -> Result<bool, String> {
+    let _ipc_guard = crate::diagnostics::ipc_guard("get_pr_merged_notifications_enabled");
+    let conn = state.lock("get_pr_merged_notifications_enabled")?;
+    db::is_pr_merged_notifications_enabled(&conn).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn set_pr_merged_notifications_enabled(
+    enabled: bool,
+    state: State<'_, DbState>,
+) -> Result<(), String> {
+    let _ipc_guard = crate::diagnostics::ipc_guard("set_pr_merged_notifications_enabled");
+    let conn = state.lock("set_pr_merged_notifications_enabled")?;
+    db::set_pr_merged_notifications_enabled(&conn, enabled).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn send_test_notification() -> Result<(), String> {
+    let _ipc_guard = crate::diagnostics::ipc_guard("send_test_notification");
+    notifications::send_test_notification().await
+}
+
+const DATA_DIR_ENV: &str = "KLINGKRUNK_DATA_DIR";
+const DB_FILENAME: &str = "klingkrunk.db";
+const LEGACY_DB_FILENAME: &str = "softwarefactory.db";
+const APP_IDENTIFIER: &str = "com.klingkrunk.app";
+const LEGACY_APP_IDENTIFIER: &str = "com.softwarefactory.app";
+
+fn resolve_data_dir_with<E, F>(
+    override_dir: Option<&std::ffi::OsStr>,
+    default_fn: F,
+) -> Result<std::path::PathBuf, E>
+where
+    F: FnOnce() -> Result<std::path::PathBuf, E>,
+{
+    paths::resolve_dir_with(override_dir, default_fn)
+}
+
+fn resolve_data_dir(app: &tauri::App) -> Result<std::path::PathBuf, tauri::Error> {
+    let env_override = std::env::var_os(DATA_DIR_ENV);
+    resolve_data_dir_with(env_override.as_deref(), || app.path().app_data_dir())
+}
+
+fn copy_sqlite_with_sidecars(
+    src_db: &std::path::Path,
+    dst_db: &std::path::Path,
+) -> std::io::Result<()> {
+    std::fs::copy(src_db, dst_db)?;
+    for suffix in ["-wal", "-shm"] {
+        let mut src_sidecar = src_db.as_os_str().to_os_string();
+        src_sidecar.push(suffix);
+        let src_sidecar_path = std::path::PathBuf::from(src_sidecar);
+        if src_sidecar_path.is_file() {
+            let mut dst_sidecar = dst_db.as_os_str().to_os_string();
+            dst_sidecar.push(suffix);
+            std::fs::copy(&src_sidecar_path, std::path::PathBuf::from(dst_sidecar))?;
+        }
+    }
+    Ok(())
+}
+
+fn resolve_and_migrate_db_path(data_dir: &std::path::Path) -> std::io::Result<std::path::PathBuf> {
+    let db_path = data_dir.join(DB_FILENAME);
+    if db_path.exists() {
+        return Ok(db_path);
+    }
+
+    let same_dir_legacy = data_dir.join(LEGACY_DB_FILENAME);
+    if same_dir_legacy.is_file() {
+        copy_sqlite_with_sidecars(&same_dir_legacy, &db_path)?;
+        return Ok(db_path);
+    }
+
+    if data_dir.file_name().and_then(|n| n.to_str()) == Some(APP_IDENTIFIER)
+        && let Some(parent) = data_dir.parent()
+    {
+        let sibling_legacy = parent.join(LEGACY_APP_IDENTIFIER).join(LEGACY_DB_FILENAME);
+        if sibling_legacy.is_file() {
+            copy_sqlite_with_sidecars(&sibling_legacy, &db_path)?;
+        }
+    }
+
+    Ok(db_path)
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init())
+        .setup(|app| {
+            let data_dir = resolve_data_dir(app)?;
+            std::fs::create_dir_all(&data_dir)?;
+            let db_path = resolve_and_migrate_db_path(&data_dir)?;
+            let conn = Connection::open(db_path)?;
+            db::configure_connection(&conn)?;
+            db::init_schema(&conn)?;
+            let saved_window_state = window_state::load_window_state(&conn);
+            app.manage(DbState(Mutex::new(conn)));
+            app.manage(window_state::WindowStateTracker::new(saved_window_state));
+            window_state::restore_main_window(app.handle(), saved_window_state);
+            app.manage(std::sync::Arc::new(terminal::TerminalState::new()));
+            app.manage(std::sync::Arc::new(llm::LlmState::new()));
+            app.manage(HttpClientState::new().map_err(std::io::Error::other)?);
+            app.manage(tauri_adapters::StepLogState::new(app.handle().clone()));
+            let telemetry_state = tauri_adapters::start_telemetry_server(app.handle().clone())
+                .map_err(std::io::Error::other)?;
+            app.manage(telemetry_state);
+            let pr_poller_state = tauri_adapters::start_pr_poller(app.handle().clone());
+            app.manage(pr_poller_state);
+            notifications::init(app.handle().clone());
+            tray::init(app.handle())?;
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            window_state::handle_window_event(window, event);
+            #[cfg(target_os = "macos")]
+            if window.label() == "main"
+                && let tauri::WindowEvent::CloseRequested { api, .. } = event
+            {
+                api.prevent_close();
+                let _ = window.hide();
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            list_projects,
+            add_project,
+            remove_project,
+            list_tasks,
+            create_task,
+            refresh_task_issue,
+            delete_task,
+            archive_task,
+            list_task_steps,
+            list_task_telemetry,
+            rerun_task_setup,
+            retry_task_workflow,
+            list_project_workflows,
+            list_project_pr_templates,
+            list_project_remote_branches,
+            create_project_workflow,
+            update_project_workflow,
+            delete_project_workflow,
+            detect_coding_agents,
+            detect_project_technologies,
+            get_git_info,
+            list_worktrees,
+            create_worktree,
+            remove_worktree,
+            open_project_folder,
+            open_external_url,
+            tauri_adapters::spawn_terminal,
+            tauri_adapters::attach_terminal,
+            tauri_adapters::write_terminal,
+            tauri_adapters::resize_terminal,
+            tauri_adapters::close_terminal,
+            get_atlassian_connector_status,
+            connect_atlassian_mcp,
+            select_atlassian_tenant,
+            disconnect_atlassian_mcp,
+            search_atlassian_issues,
+            get_atlassian_issue,
+            github_mcp::get_github_default_client_id,
+            github_mcp::list_github_accounts,
+            github_mcp::start_github_device_flow,
+            github_mcp::poll_github_device_flow,
+            github_mcp::disconnect_github_account,
+            github_mcp::set_project_github_account,
+            github_mcp::detect_project_github_repo,
+            github_mcp::list_project_github_repos,
+            github_mcp::search_github_issues,
+            github_mcp::get_github_issue,
+            github_mcp::call_github_mcp_tool,
+            github_mcp::get_task_pr_details,
+            tauri_adapters::get_tracked_pr_statuses,
+            tauri_adapters::refresh_tracked_prs,
+            tauri_adapters::get_pr_poll_status,
+            slack_mcp::get_slack_default_client_id,
+            slack_mcp::list_slack_accounts,
+            slack_mcp::connect_slack_mcp,
+            slack_mcp::disconnect_slack_account,
+            slack_mcp::set_project_slack_account,
+            tauri_adapters::retry_slack_notification_step,
+            tauri_adapters::list_llm_models,
+            tauri_adapters::download_llm_model,
+            tauri_adapters::cancel_llm_download,
+            tauri_adapters::delete_llm_model,
+            tauri_adapters::generate_branch_title,
+            tauri_adapters::list_llm_usage_logs,
+            tauri_adapters::clear_llm_usage_logs,
+            get_pr_ready_notifications_enabled,
+            set_pr_ready_notifications_enabled,
+            get_pr_merged_notifications_enabled,
+            set_pr_merged_notifications_enabled,
+            send_test_notification
+        ])
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|app_handle, event| {
+            if let tauri::RunEvent::Exit = event {
+                tauri_adapters::shutdown_step_logs(app_handle);
+                window_state::flush(app_handle);
+            }
+        });
+}
+
+#[cfg(test)]
+pub(crate) mod test_support {
+    use std::ops::Deref;
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static TEMP_DIR_SEQ: AtomicU64 = AtomicU64::new(0);
+
+    #[derive(Debug)]
+    pub(crate) struct TempDir {
+        path: PathBuf,
+    }
+
+    impl TempDir {
+        pub(crate) fn new() -> std::io::Result<Self> {
+            let base = std::env::temp_dir();
+            std::fs::create_dir_all(&base)?;
+            let pid = std::process::id();
+            loop {
+                let seq = TEMP_DIR_SEQ.fetch_add(1, Ordering::Relaxed);
+                let candidate = base.join(format!("sf_test_{pid}_{seq}"));
+                match std::fs::create_dir(&candidate) {
+                    Ok(()) => return Ok(Self { path: candidate }),
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                    Err(e) => return Err(e),
+                }
+            }
+        }
+
+        pub fn path(&self) -> &Path {
+            &self.path
+        }
+    }
+
+    impl Deref for TempDir {
+        type Target = Path;
+
+        fn deref(&self) -> &Self::Target {
+            &self.path
+        }
+    }
+
+    impl AsRef<Path> for TempDir {
+        fn as_ref(&self) -> &Path {
+            &self.path
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.path);
+        }
+    }
+
+    pub(crate) fn tempdir() -> std::io::Result<TempDir> {
+        TempDir::new()
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn test_tempdir_uniqueness_traits_and_drop_cleanup() {
+            let d1 = tempdir().expect("first tempdir should be created");
+            let d2 = tempdir().expect("second tempdir should be created");
+            assert_ne!(d1.path(), d2.path());
+            assert!(d1.path().is_dir());
+            assert!(d2.path().is_dir());
+
+            let as_deref: &Path = &d1;
+            let as_ref: &Path = d1.as_ref();
+            assert_eq!(as_deref, d1.path());
+            assert_eq!(as_ref, d1.path());
+
+            let p1 = d1.path().to_path_buf();
+            std::fs::write(p1.join("nested.txt"), "hello").unwrap();
+            drop(d1);
+            assert!(
+                !p1.exists(),
+                "dropped TempDir should remove directory and contents"
+            );
+            assert!(d2.path().exists(), "other TempDir should remain intact");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ffi::OsStr;
+    use std::path::PathBuf;
+
+    #[test]
+    fn test_resolve_data_dir_with_override_and_fallback() {
+        let custom = resolve_data_dir_with(Some(OsStr::new("/tmp/custom-data")), || {
+            Err::<PathBuf, _>("default should not be called")
+        })
+        .unwrap();
+        assert_eq!(custom, PathBuf::from("/tmp/custom-data"));
+
+        let trimmed = resolve_data_dir_with(Some(OsStr::new("  /tmp/trimmed-data\t")), || {
+            Ok::<PathBuf, String>(PathBuf::from("/tmp/default-data"))
+        })
+        .unwrap();
+        assert_eq!(trimmed, PathBuf::from("/tmp/trimmed-data"));
+
+        let none_fallback = resolve_data_dir_with(None, || {
+            Ok::<PathBuf, String>(PathBuf::from("/tmp/default-data"))
+        })
+        .unwrap();
+        assert_eq!(none_fallback, PathBuf::from("/tmp/default-data"));
+
+        let empty_fallback = resolve_data_dir_with(Some(OsStr::new("")), || {
+            Ok::<PathBuf, String>(PathBuf::from("/tmp/default-data"))
+        })
+        .unwrap();
+        assert_eq!(empty_fallback, PathBuf::from("/tmp/default-data"));
+
+        let whitespace_fallback = resolve_data_dir_with(Some(OsStr::new("   \t")), || {
+            Ok::<PathBuf, String>(PathBuf::from("/tmp/default-data"))
+        })
+        .unwrap();
+        assert_eq!(whitespace_fallback, PathBuf::from("/tmp/default-data"));
+
+        let err =
+            resolve_data_dir_with(None, || Err::<PathBuf, _>("data dir missing")).unwrap_err();
+        assert_eq!(err, "data dir missing");
+    }
+
+    fn init_real_git_repo(dir: &std::path::Path) {
+        let run = |args: &[&str]| {
+            let out = git::git_command(Some(dir)).args(args).output().unwrap();
+            assert!(
+                out.status.success(),
+                "git {:?} failed: {}",
+                args,
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        run(&["init", "-b", "main"]);
+        run(&["config", "user.email", "test@example.com"]);
+        run(&["config", "user.name", "Test User"]);
+        std::fs::write(dir.join("README.md"), "# Test\n").unwrap();
+        run(&["add", "README.md"]);
+        run(&["commit", "-m", "initial"]);
+    }
+
+    #[test]
+    fn create_task_core_rolls_back_worktree_and_branch_when_db_persist_fails() {
+        let tmp = test_support::tempdir().unwrap();
+        let repo_dir = tmp.path().join("demo-repo");
+        let worktrees_root = tmp.path().join("worktrees");
+        std::fs::create_dir_all(&repo_dir).unwrap();
+        std::fs::create_dir_all(&worktrees_root).unwrap();
+        init_real_git_repo(&repo_dir);
+
+        let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+        db::init_schema(&conn).unwrap();
+        let proj = db::add_project(&conn, repo_dir.to_str().unwrap()).unwrap();
+
+        // Abort when inserting the worktree_created step so both the task row AND
+        // the newly created git worktree + slash branch must roll back cleanly.
+        conn.execute_batch(
+            "CREATE TEMP TRIGGER fail_worktree_step_insert BEFORE INSERT ON task_steps
+             BEGIN SELECT RAISE(ABORT, 'injected_step_insert_fail'); END;",
+        )
+        .unwrap();
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let err = rt
+            .block_on(create_task_core(
+                worktrees_root.clone(),
+                proj.path.clone(),
+                "feat/SF-99-rollback".to_string(),
+                None,
+                |wt_info| {
+                    persist_created_task_tx(
+                        &mut conn,
+                        &NewTask {
+                            project_id: proj.id,
+                            issue_provider: "github",
+                            issue_repo: Some("acme/web"),
+                            issue_key: "#99",
+                            issue_summary: "Rollback test",
+                            issue_status: None,
+                            issue_priority: None,
+                            issue_type: None,
+                            issue_assignee: None,
+                            issue_description: "",
+                            issue_url: None,
+                            worktree_name: &wt_info.name,
+                            worktree_path: &wt_info.path,
+                        },
+                        wt_info,
+                    )
+                },
+            ))
+            .unwrap_err();
+
+        assert!(
+            err.contains("injected_step_insert_fail"),
+            "unexpected err: {err}"
+        );
+
+        let wt_dir = worktrees_root.join("demo-repo").join("feat-SF-99-rollback");
+        assert!(
+            !wt_dir.exists(),
+            "worktree directory should be removed on DB rollback: {}",
+            wt_dir.display()
+        );
+
+        let branch_check = git::git_command(Some(&repo_dir))
+            .args(["show-ref", "--verify", "refs/heads/feat/SF-99-rollback"])
+            .output()
+            .unwrap();
+        assert!(
+            !branch_check.status.success(),
+            "created slash branch should be deleted on DB rollback"
+        );
+
+        assert!(
+            db::list_tasks(&conn).unwrap().is_empty(),
+            "task row transaction should have rolled back"
+        );
+    }
+
+    #[test]
+    fn create_task_core_persists_task_and_worktree_step_atomically_on_success() {
+        let tmp = test_support::tempdir().unwrap();
+        let repo_dir = tmp.path().join("demo-repo");
+        let worktrees_root = tmp.path().join("worktrees");
+        std::fs::create_dir_all(&repo_dir).unwrap();
+        std::fs::create_dir_all(&worktrees_root).unwrap();
+        init_real_git_repo(&repo_dir);
+
+        let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+        db::init_schema(&conn).unwrap();
+        let proj = db::add_project(&conn, repo_dir.to_str().unwrap()).unwrap();
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let created = rt
+            .block_on(create_task_core(
+                worktrees_root,
+                proj.path.clone(),
+                "feat/SF-100-ok".to_string(),
+                None,
+                |wt_info| {
+                    persist_created_task_tx(
+                        &mut conn,
+                        &NewTask {
+                            project_id: proj.id,
+                            issue_provider: "github",
+                            issue_repo: Some("acme/web"),
+                            issue_key: "#100",
+                            issue_summary: "Happy create_task test",
+                            issue_status: None,
+                            issue_priority: None,
+                            issue_type: None,
+                            issue_assignee: None,
+                            issue_description: "",
+                            issue_url: None,
+                            worktree_name: &wt_info.name,
+                            worktree_path: &wt_info.path,
+                        },
+                        wt_info,
+                    )
+                },
+            ))
+            .unwrap();
+
+        assert_eq!(created.worktree_name, "feat-SF-100-ok");
+        assert!(std::path::Path::new(&created.worktree_path).is_dir());
+
+        let steps = db::list_task_steps(&conn, created.id).unwrap();
+        assert_eq!(steps.len(), 1);
+        assert_eq!(steps[0].step_key, workflow_runner::STEP_WORKTREE_CREATED);
+        assert_eq!(steps[0].status, "completed");
+        assert_eq!(steps[0].subtitle.as_deref(), Some("feat/SF-100-ok"));
+    }
+
+    #[test]
+    fn create_task_core_preserves_db_error_when_rollback_also_fails() {
+        let tmp = test_support::tempdir().unwrap();
+        let repo_dir = tmp.path().join("demo-repo");
+        let worktrees_root = tmp.path().join("worktrees");
+        std::fs::create_dir_all(&repo_dir).unwrap();
+        std::fs::create_dir_all(&worktrees_root).unwrap();
+        init_real_git_repo(&repo_dir);
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let err = rt
+            .block_on(create_task_core(
+                worktrees_root,
+                repo_dir.to_string_lossy().into_owned(),
+                "feat/SF-101-rb-fail".to_string(),
+                None,
+                |wt_info| {
+                    // Delete the worktree directory before returning DB error so rollback's
+                    // `remove_worktree_in_dir` fails with "does not exist".
+                    let _ = std::fs::remove_dir_all(&wt_info.path);
+                    Err("primary db persist failure".to_string())
+                },
+            ))
+            .unwrap_err();
+
+        assert_eq!(err, "primary db persist failure");
+    }
+
+    #[test]
+    fn resolve_and_migrate_db_path_copies_legacy_sibling_and_sidecars() {
+        let tmp = test_support::tempdir().unwrap();
+        let legacy_dir = tmp.path().join(LEGACY_APP_IDENTIFIER);
+        let new_dir = tmp.path().join(APP_IDENTIFIER);
+        std::fs::create_dir_all(&legacy_dir).unwrap();
+        std::fs::create_dir_all(&new_dir).unwrap();
+
+        let legacy_db = legacy_dir.join(LEGACY_DB_FILENAME);
+        std::fs::write(&legacy_db, b"legacy-sqlite-data").unwrap();
+        std::fs::write(legacy_dir.join("softwarefactory.db-wal"), b"wal-bytes").unwrap();
+
+        let resolved = resolve_and_migrate_db_path(&new_dir).unwrap();
+        assert_eq!(resolved, new_dir.join(DB_FILENAME));
+        assert_eq!(std::fs::read(&resolved).unwrap(), b"legacy-sqlite-data");
+        assert_eq!(
+            std::fs::read(new_dir.join("klingkrunk.db-wal")).unwrap(),
+            b"wal-bytes"
+        );
+
+        // Existing klingkrunk.db is never overwritten on subsequent runs.
+        std::fs::write(&resolved, b"updated-data").unwrap();
+        let resolved_again = resolve_and_migrate_db_path(&new_dir).unwrap();
+        assert_eq!(std::fs::read(&resolved_again).unwrap(), b"updated-data");
+    }
+}

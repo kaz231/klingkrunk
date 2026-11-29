@@ -1,0 +1,690 @@
+use crate::workflow_spec::{
+    AiAgentConfig, CommitPushStepConfig, CreatePullRequestStepConfig, GithubMcpStepConfig,
+    JsInstallStepConfig, JsScriptStepConfig, SlackNotificationConfig, WorkflowStepInput,
+    validate_workflow_inputs,
+};
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::Serialize;
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct WorkflowStep {
+    pub id: i64,
+    pub workflow_id: i64,
+    pub step_order: i32,
+    pub step_type: String,
+    pub label: Option<String>,
+    pub command: String,
+    pub config: Option<AiAgentConfig>,
+    pub github_config: Option<GithubMcpStepConfig>,
+    pub commit_push_config: Option<CommitPushStepConfig>,
+    pub create_pr_config: Option<CreatePullRequestStepConfig>,
+    pub js_script_config: Option<JsScriptStepConfig>,
+    pub js_install_config: Option<JsInstallStepConfig>,
+    pub slack_notification: Option<SlackNotificationConfig>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct Workflow {
+    pub id: i64,
+    pub project_id: i64,
+    pub name: String,
+    pub is_default: bool,
+    pub branch_template: String,
+    pub base_branch: Option<String>,
+    pub steps: Vec<WorkflowStep>,
+    pub updated_at: String,
+    pub created_at: String,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_workflow_step(
+    id: i64,
+    workflow_id: i64,
+    step_order: i32,
+    step_type: String,
+    label: Option<String>,
+    command: String,
+    config_json: Option<String>,
+    slack_notification_json: Option<String>,
+) -> WorkflowStep {
+    let slack_notification = slack_notification_json
+        .as_deref()
+        .and_then(|raw| serde_json::from_str::<SlackNotificationConfig>(raw).ok());
+    let config = if step_type == "ai_agent" {
+        config_json
+            .as_deref()
+            .and_then(|raw| serde_json::from_str::<AiAgentConfig>(raw).ok())
+    } else {
+        None
+    };
+    let github_config = if step_type == "github_mcp" {
+        config_json
+            .as_deref()
+            .and_then(|raw| serde_json::from_str::<GithubMcpStepConfig>(raw).ok())
+    } else {
+        None
+    };
+    let commit_push_config = if step_type == "commit_push" {
+        config_json
+            .as_deref()
+            .and_then(|raw| serde_json::from_str::<CommitPushStepConfig>(raw).ok())
+    } else {
+        None
+    };
+    let create_pr_config = if step_type == "create_pull_request" {
+        config_json
+            .as_deref()
+            .and_then(|raw| serde_json::from_str::<CreatePullRequestStepConfig>(raw).ok())
+    } else {
+        None
+    };
+    let js_script_config = if step_type == "js_script" {
+        config_json
+            .as_deref()
+            .and_then(|raw| serde_json::from_str::<JsScriptStepConfig>(raw).ok())
+    } else {
+        None
+    };
+    let js_install_config = if step_type == "js_install" {
+        config_json
+            .as_deref()
+            .and_then(|raw| serde_json::from_str::<JsInstallStepConfig>(raw).ok())
+    } else {
+        None
+    };
+    WorkflowStep {
+        id,
+        workflow_id,
+        step_order,
+        step_type,
+        label,
+        command,
+        config,
+        github_config,
+        commit_push_config,
+        create_pr_config,
+        js_script_config,
+        js_install_config,
+        slack_notification,
+    }
+}
+
+fn list_workflow_steps(
+    conn: &Connection,
+    workflow_id: i64,
+) -> Result<Vec<WorkflowStep>, rusqlite::Error> {
+    let mut stmt = conn.prepare(
+        "SELECT id, workflow_id, step_order, step_type, label, command, config_json, slack_notification_json
+         FROM workflow_steps
+         WHERE workflow_id = ?1
+         ORDER BY step_order ASC, id ASC",
+    )?;
+    let rows = stmt.query_map(params![workflow_id], |row| {
+        Ok(build_workflow_step(
+            row.get(0)?,
+            row.get(1)?,
+            row.get(2)?,
+            row.get(3)?,
+            row.get(4)?,
+            row.get(5)?,
+            row.get(6)?,
+            row.get(7)?,
+        ))
+    })?;
+    rows.collect()
+}
+
+/// Fetches a single workflow by ID, including its ordered script steps.
+pub fn get_workflow(conn: &Connection, id: i64) -> Result<Option<Workflow>, rusqlite::Error> {
+    let row = conn
+        .query_row(
+            "SELECT id, project_id, name, is_default, branch_template, base_branch, updated_at, created_at
+             FROM workflows
+             WHERE id = ?1",
+            params![id],
+            |row| {
+                let is_default_int: i64 = row.get(3)?;
+                Ok(Workflow {
+                    id: row.get(0)?,
+                    project_id: row.get(1)?,
+                    name: row.get(2)?,
+                    is_default: is_default_int != 0,
+                    branch_template: row.get(4)?,
+                    base_branch: row.get(5)?,
+                    steps: Vec::new(),
+                    updated_at: row.get(6)?,
+                    created_at: row.get(7)?,
+                })
+            },
+        )
+        .optional()?;
+
+    match row {
+        Some(mut wf) => {
+            wf.steps = list_workflow_steps(conn, wf.id)?;
+            Ok(Some(wf))
+        }
+        None => Ok(None),
+    }
+}
+
+/// Lists all workflows for a project, ordered with default first then most recently updated.
+pub fn list_workflows_for_project(
+    conn: &Connection,
+    project_id: i64,
+) -> Result<Vec<Workflow>, rusqlite::Error> {
+    let mut stmt = conn.prepare(
+        "SELECT w.id, w.project_id, w.name, w.is_default, w.branch_template, w.base_branch,
+                w.updated_at, w.created_at,
+                ws.id, ws.step_order, ws.step_type, ws.label, ws.command, ws.config_json,
+                ws.slack_notification_json
+         FROM workflows w
+         LEFT JOIN workflow_steps ws ON ws.workflow_id = w.id
+         WHERE w.project_id = ?1
+         ORDER BY w.is_default DESC, w.updated_at DESC, w.id DESC, ws.step_order ASC, ws.id ASC",
+    )?;
+    let mut rows = stmt.query(params![project_id])?;
+    let mut workflows: Vec<Workflow> = Vec::new();
+    while let Some(row) = rows.next()? {
+        let wf_id: i64 = row.get(0)?;
+        if workflows.last().is_none_or(|wf| wf.id != wf_id) {
+            let is_default_int: i64 = row.get(3)?;
+            workflows.push(Workflow {
+                id: wf_id,
+                project_id: row.get(1)?,
+                name: row.get(2)?,
+                is_default: is_default_int != 0,
+                branch_template: row.get(4)?,
+                base_branch: row.get(5)?,
+                steps: Vec::new(),
+                updated_at: row.get(6)?,
+                created_at: row.get(7)?,
+            });
+        }
+        let step_id: Option<i64> = row.get(8)?;
+        if let Some(sid) = step_id {
+            let step = build_workflow_step(
+                sid,
+                wf_id,
+                row.get(9)?,
+                row.get(10)?,
+                row.get(11)?,
+                row.get(12)?,
+                row.get(13)?,
+                row.get(14)?,
+            );
+            if let Some(wf) = workflows.last_mut() {
+                wf.steps.push(step);
+            }
+        }
+    }
+    Ok(workflows)
+}
+
+fn replace_workflow_steps(
+    conn: &Connection,
+    workflow_id: i64,
+    steps: &[WorkflowStepInput],
+) -> Result<(), String> {
+    conn.execute(
+        "DELETE FROM workflow_steps WHERE workflow_id = ?1",
+        params![workflow_id],
+    )
+    .map_err(|e| e.to_string())?;
+
+    for (idx, step) in steps.iter().enumerate() {
+        let config_json = if step.step_type == "github_mcp" {
+            step.github_config
+                .as_ref()
+                .map(serde_json::to_string)
+                .transpose()
+                .map_err(|e| e.to_string())?
+        } else if step.step_type == "commit_push" {
+            step.commit_push_config
+                .as_ref()
+                .map(serde_json::to_string)
+                .transpose()
+                .map_err(|e| e.to_string())?
+        } else if step.step_type == "create_pull_request" {
+            step.create_pr_config
+                .as_ref()
+                .map(serde_json::to_string)
+                .transpose()
+                .map_err(|e| e.to_string())?
+        } else if step.step_type == "js_script" {
+            step.js_script_config
+                .as_ref()
+                .map(serde_json::to_string)
+                .transpose()
+                .map_err(|e| e.to_string())?
+        } else if step.step_type == "js_install" {
+            step.js_install_config
+                .as_ref()
+                .map(serde_json::to_string)
+                .transpose()
+                .map_err(|e| e.to_string())?
+        } else {
+            step.config
+                .as_ref()
+                .map(serde_json::to_string)
+                .transpose()
+                .map_err(|e| e.to_string())?
+        };
+        let slack_notification_json = step
+            .slack_notification
+            .as_ref()
+            .filter(|n| !n.channel_id.trim().is_empty())
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(|e| e.to_string())?;
+        conn.execute(
+            "INSERT INTO workflow_steps (workflow_id, step_order, step_type, label, command, config_json, slack_notification_json)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                workflow_id,
+                (idx + 1) as i32,
+                step.step_type.as_str(),
+                step.label.as_deref(),
+                step.command.as_str(),
+                config_json,
+                slack_notification_json,
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// Creates a new workflow for a project with its linear script steps.
+pub fn create_workflow(
+    conn: &Connection,
+    project_id: i64,
+    name: &str,
+    is_default: bool,
+    branch_template: &str,
+    base_branch: Option<&str>,
+    steps: &[WorkflowStepInput],
+) -> Result<Workflow, String> {
+    let (wf_name, template, normalized_steps) =
+        validate_workflow_inputs(name, branch_template, steps)?;
+    let normalized_base = base_branch
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+
+    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+
+    if is_default {
+        tx.execute(
+            "UPDATE workflows SET is_default = 0 WHERE project_id = ?1",
+            params![project_id],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+
+    tx.execute(
+        "INSERT INTO workflows (project_id, name, is_default, branch_template, base_branch)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![
+            project_id,
+            wf_name,
+            if is_default { 1 } else { 0 },
+            template,
+            normalized_base.as_deref(),
+        ],
+    )
+    .map_err(|e| e.to_string())?;
+
+    let workflow_id = tx.last_insert_rowid();
+    replace_workflow_steps(&tx, workflow_id, &normalized_steps)?;
+
+    let workflow = get_workflow(&tx, workflow_id)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "Created workflow not found".to_string())?;
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(workflow)
+}
+
+/// Updates an existing workflow and replaces its script steps.
+pub fn update_workflow(
+    conn: &Connection,
+    workflow_id: i64,
+    name: &str,
+    is_default: bool,
+    branch_template: &str,
+    base_branch: Option<&str>,
+    steps: &[WorkflowStepInput],
+) -> Result<Workflow, String> {
+    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+
+    let existing = get_workflow(&tx, workflow_id)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("Workflow {workflow_id} not found"))?;
+
+    let (wf_name, template, normalized_steps) =
+        validate_workflow_inputs(name, branch_template, steps)?;
+    let normalized_base = base_branch
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+
+    if is_default {
+        tx.execute(
+            "UPDATE workflows SET is_default = 0 WHERE project_id = ?1 AND id != ?2",
+            params![existing.project_id, workflow_id],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+
+    tx.execute(
+        "UPDATE workflows
+         SET name = ?2,
+             is_default = ?3,
+             branch_template = ?4,
+             base_branch = ?5,
+             updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+         WHERE id = ?1",
+        params![
+            workflow_id,
+            wf_name,
+            if is_default { 1 } else { 0 },
+            template,
+            normalized_base.as_deref(),
+        ],
+    )
+    .map_err(|e| e.to_string())?;
+
+    replace_workflow_steps(&tx, workflow_id, &normalized_steps)?;
+
+    let workflow = get_workflow(&tx, workflow_id)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "Updated workflow not found".to_string())?;
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(workflow)
+}
+
+/// Deletes a workflow and its steps by ID.
+pub fn delete_workflow(conn: &Connection, workflow_id: i64) -> Result<(), String> {
+    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+    tx.execute(
+        "DELETE FROM workflow_steps WHERE workflow_id = ?1",
+        params![workflow_id],
+    )
+    .map_err(|e| e.to_string())?;
+    tx.execute("DELETE FROM workflows WHERE id = ?1", params![workflow_id])
+        .map_err(|e| e.to_string())?;
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::{add_project, init_schema};
+    use std::fs;
+
+    fn make_script_step_input(label: Option<&str>, command: &str) -> WorkflowStepInput {
+        WorkflowStepInput {
+            step_type: "script".to_string(),
+            label: label.map(ToString::to_string),
+            command: command.to_string(),
+            config: None,
+            github_config: None,
+            commit_push_config: None,
+            create_pr_config: None,
+            js_script_config: None,
+            js_install_config: None,
+            slack_notification: None,
+        }
+    }
+
+    #[test]
+    fn test_workflow_crud_and_default_switching() {
+        let base = crate::test_support::tempdir().unwrap();
+        let repo = base.path().join("wf-repo");
+        fs::create_dir_all(&repo).unwrap();
+
+        let conn = Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+        let project = add_project(&conn, repo.to_str().unwrap()).unwrap();
+
+        let wf1 = create_workflow(
+            &conn,
+            project.id,
+            "Frontend Setup",
+            true,
+            "feat/{key}-{title}",
+            Some("main"),
+            &[
+                WorkflowStepInput {
+                    step_type: "script".to_string(),
+                    label: Some("Install deps".to_string()),
+                    command: "pnpm install".to_string(),
+                    config: None,
+                    github_config: None,
+                    commit_push_config: None,
+                    create_pr_config: None,
+                    js_script_config: None,
+                    js_install_config: None,
+                    slack_notification: None,
+                },
+                WorkflowStepInput {
+                    step_type: "script".to_string(),
+                    label: None,
+                    command: "pnpm build".to_string(),
+                    config: None,
+                    github_config: None,
+                    commit_push_config: None,
+                    create_pr_config: None,
+                    js_script_config: None,
+                    js_install_config: None,
+                    slack_notification: None,
+                },
+            ],
+        )
+        .unwrap();
+        assert!(wf1.is_default);
+        assert_eq!(wf1.branch_template, "feat/{key}-{title}");
+        assert_eq!(wf1.base_branch.as_deref(), Some("main"));
+        assert_eq!(wf1.steps.len(), 2);
+        assert_eq!(wf1.steps[0].label.as_deref(), Some("Install deps"));
+        assert_eq!(wf1.steps[1].command, "pnpm build");
+
+        let wf2 = create_workflow(
+            &conn,
+            project.id,
+            "Quick Fix",
+            true,
+            "fix/{key}-{title}",
+            None,
+            &[],
+        )
+        .unwrap();
+        assert!(wf2.is_default);
+
+        let all = list_workflows_for_project(&conn, project.id).unwrap();
+        assert_eq!(all.len(), 2);
+        let refreshed_wf1 = get_workflow(&conn, wf1.id).unwrap().unwrap();
+        assert!(!refreshed_wf1.is_default);
+
+        let updated_wf1 = update_workflow(
+            &conn,
+            wf1.id,
+            "Frontend Full",
+            true,
+            "feat/{key}/{title}",
+            Some("develop"),
+            &[
+                WorkflowStepInput {
+                    step_type: "script".to_string(),
+                    label: Some("Test".to_string()),
+                    command: "pnpm test".to_string(),
+                    config: None,
+                    github_config: None,
+                    commit_push_config: None,
+                    create_pr_config: None,
+                    js_script_config: None,
+                    js_install_config: None,
+                    slack_notification: None,
+                },
+                WorkflowStepInput {
+                    step_type: "ai_agent".to_string(),
+                    label: Some("Implement ticket".to_string()),
+                    command: String::new(),
+                    config: Some(AiAgentConfig {
+                        agent: "claude".to_string(),
+                        model: Some("sonnet".to_string()),
+                        effort: Some("high".to_string()),
+                        permission_mode: "acceptEdits".to_string(),
+                        interactive: false,
+                        prompt: "Solve {key}: {title}".to_string(),
+                    }),
+                    github_config: None,
+                    commit_push_config: None,
+                    create_pr_config: None,
+                    js_script_config: None,
+                    js_install_config: None,
+                    slack_notification: None,
+                },
+            ],
+        )
+        .unwrap();
+        assert_eq!(updated_wf1.name, "Frontend Full");
+        assert!(updated_wf1.is_default);
+        assert_eq!(updated_wf1.steps.len(), 2);
+        assert_eq!(updated_wf1.steps[0].command, "pnpm test");
+        assert_eq!(updated_wf1.steps[1].step_type, "ai_agent");
+        assert_eq!(
+            updated_wf1.steps[1].command,
+            "Claude Code (sonnet, high effort)"
+        );
+        assert_eq!(
+            updated_wf1.steps[1].config.as_ref().unwrap().prompt,
+            "Solve {key}: {title}"
+        );
+
+        delete_workflow(&conn, wf2.id).unwrap();
+        assert_eq!(
+            list_workflows_for_project(&conn, project.id).unwrap().len(),
+            1
+        );
+    }
+
+    #[test]
+    fn list_workflows_for_project_handles_zero_step_multi_step_ordering_and_isolation() {
+        let base = crate::test_support::tempdir().unwrap();
+        let d1 = base.path().join("proj-a");
+        let d2 = base.path().join("proj-b");
+        fs::create_dir_all(&d1).unwrap();
+        fs::create_dir_all(&d2).unwrap();
+
+        let conn = Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+        let p1 = add_project(&conn, d1.to_str().unwrap()).unwrap();
+        let p2 = add_project(&conn, d2.to_str().unwrap()).unwrap();
+
+        // Zero-step non-default workflow (older updated_at)
+        let wf_zero = create_workflow(&conn, p1.id, "Empty WF", false, "{key}", None, &[]).unwrap();
+        conn.execute(
+            "UPDATE workflows SET updated_at = '2026-01-01T00:00:00Z' WHERE id = ?1",
+            params![wf_zero.id],
+        )
+        .unwrap();
+
+        // Multi-step non-default workflow (newer updated_at)
+        let wf_two = create_workflow(
+            &conn,
+            p1.id,
+            "Build & Test",
+            false,
+            "feat/{key}",
+            Some("main"),
+            &[
+                make_script_step_input(Some("Install"), "pnpm install"),
+                make_script_step_input(Some("Test"), "pnpm test"),
+            ],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE workflows SET updated_at = '2026-06-01T00:00:00Z' WHERE id = ?1",
+            params![wf_two.id],
+        )
+        .unwrap();
+
+        // Default workflow with typed step configs + slack notification
+        let wf_default = create_workflow(
+            &conn,
+            p1.id,
+            "Default Full",
+            true,
+            "fix/{key}",
+            None,
+            &[
+                WorkflowStepInput {
+                    step_type: "ai_agent".to_string(),
+                    label: Some("Implement".to_string()),
+                    command: String::new(),
+                    config: Some(AiAgentConfig {
+                        agent: "claude".to_string(),
+                        model: Some("sonnet".to_string()),
+                        effort: Some("medium".to_string()),
+                        permission_mode: "acceptEdits".to_string(),
+                        interactive: false,
+                        prompt: "Fix {key}".to_string(),
+                    }),
+                    github_config: None,
+                    commit_push_config: None,
+                    create_pr_config: None,
+                    js_script_config: None,
+                    js_install_config: None,
+                    slack_notification: Some(SlackNotificationConfig {
+                        channel_id: "C123".to_string(),
+                        message_template: "Done {key}".to_string(),
+                    }),
+                },
+                WorkflowStepInput {
+                    step_type: "js_script".to_string(),
+                    label: Some("Verify".to_string()),
+                    command: String::new(),
+                    config: None,
+                    github_config: None,
+                    commit_push_config: None,
+                    create_pr_config: None,
+                    js_script_config: Some(JsScriptStepConfig {
+                        package_manager: "pnpm".to_string(),
+                        script: "verify:fast".to_string(),
+                        cwd: ".".to_string(),
+                        args: String::new(),
+                    }),
+                    js_install_config: None,
+                    slack_notification: None,
+                },
+            ],
+        )
+        .unwrap();
+
+        // Other project's workflow must not appear for p1
+        let _wf_other = create_workflow(
+            &conn,
+            p2.id,
+            "Other Project WF",
+            true,
+            "{key}",
+            None,
+            &[make_script_step_input(None, "echo other")],
+        )
+        .unwrap();
+
+        let listed = list_workflows_for_project(&conn, p1.id).unwrap();
+        assert_eq!(listed.len(), 3);
+        assert_eq!(listed[0].id, wf_default.id);
+        assert_eq!(listed[1].id, wf_two.id);
+        assert_eq!(listed[2].id, wf_zero.id);
+        assert!(listed[2].steps.is_empty());
+
+        for wf in &listed {
+            let single = get_workflow(&conn, wf.id).unwrap().unwrap();
+            assert_eq!(wf, &single);
+        }
+    }
+}

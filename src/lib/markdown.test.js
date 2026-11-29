@@ -1,0 +1,304 @@
+import { describe, it, expect } from "vitest";
+import { renderMarkdownToHtml, renderInlineMarkdown } from "./markdown.js";
+
+describe("markdown", () => {
+  it("escapes raw HTML to prevent XSS", () => {
+    const html = renderMarkdownToHtml(
+      '<script>alert("xss")</script>\n\nHello <img src=x onerror=alert(1)>',
+    );
+    expect(html).not.toContain("<script>");
+    expect(html).not.toContain("<img");
+    expect(html).toContain("&lt;script&gt;");
+    expect(html).toContain("&lt;img");
+  });
+
+  it("rejects unsafe link protocols", () => {
+    const jsLink = renderInlineMarkdown("[click](javascript:alert(1))");
+    expect(jsLink).not.toContain("<a ");
+    expect(jsLink).toContain("[click](javascript:alert(1))");
+
+    const httpsLink = renderInlineMarkdown(
+      "[docs](https://example.com/path?a=1&b=2)",
+    );
+    expect(httpsLink).toContain(
+      '<a href="https://example.com/path?a=1&amp;b=2" target="_blank" rel="noopener noreferrer">docs</a>',
+    );
+  });
+
+  it("does not italicize snake_case identifiers", () => {
+    const html = renderInlineMarkdown(
+      "Use `jira_description` and some_other_var in RightSidebar",
+    );
+    expect(html).toContain("<code>jira_description</code>");
+    expect(html).toContain("some_other_var");
+    expect(html).not.toContain("<em>");
+  });
+
+  it("renders headings, lists, blockquotes, code blocks, tables, and hr", () => {
+    const md = [
+      "## Summary",
+      "",
+      "This is **bold**, *italic*, and ~~old~~.",
+      "",
+      "- Item one",
+      "- [x] Done task",
+      "- [ ] Open task",
+      "",
+      "1. First",
+      "2. Second",
+      "",
+      "> Important note",
+      "",
+      "```js",
+      "const x = a < b;",
+      "```",
+      "",
+      "| Col A | Col B |",
+      "| --- | --- |",
+      "| 1 | 2 |",
+      "",
+      "---",
+    ].join("\n");
+
+    const html = renderMarkdownToHtml(md);
+    expect(html).toContain("<h2>Summary</h2>");
+    expect(html).toContain("<strong>bold</strong>");
+    expect(html).toContain("<em>italic</em>");
+    expect(html).toContain("<del>old</del>");
+    expect(html).toContain("<li>Item one</li>");
+    expect(html).toContain('<input type="checkbox" disabled checked />');
+    expect(html).toContain('<input type="checkbox" disabled />');
+    expect(html).toContain("<ol><li>First</li><li>Second</li></ol>");
+    expect(html).toContain("<blockquote><p>Important note</p></blockquote>");
+    expect(html).toContain('<div class="md-code-lang">js</div>');
+    expect(html).toContain("const x = a &lt; b;");
+    expect(html).toContain(
+      "<table><thead><tr><th>Col A</th><th>Col B</th></tr></thead>",
+    );
+    expect(html).toContain("<hr />");
+  });
+
+  it("renders horizontal rule immediately after a paragraph without blank line", () => {
+    const md = ["First paragraph", "---", "Second paragraph"].join("\n");
+    const html = renderMarkdownToHtml(md);
+    expect(html).toContain(
+      "<p>First paragraph</p>\n<hr />\n<p>Second paragraph</p>",
+    );
+  });
+
+  it("handles fenced info strings, 4-tilde fences, and empty headings without hanging or XSS", () => {
+    const attrFence = renderMarkdownToHtml('```ts title="app.ts"\nx\n```');
+    expect(attrFence).toContain('<div class="md-code-lang">ts</div>');
+    expect(attrFence).toContain('<pre data-lang="ts"><code>x</code></pre>');
+
+    const xssFence = renderMarkdownToHtml(
+      '```js" onclick="alert(1)\n<script>alert(1)</script>\n```',
+    );
+    expect(xssFence).not.toContain("onclick");
+    expect(xssFence).not.toContain("<script>");
+    expect(xssFence).toContain("&lt;script&gt;alert(1)&lt;/script&gt;");
+
+    const unclosedXssFence = renderMarkdownToHtml('```js" onclick="alert(1)');
+    expect(unclosedXssFence).not.toContain("onclick");
+
+    const tilde4 = renderMarkdownToHtml("~~~~\nx\n~~~~");
+    expect(tilde4).toContain("<pre><code>x</code></pre>");
+
+    const emptyHeading = renderMarkdownToHtml("# ");
+    expect(emptyHeading).toBe("<p># </p>");
+
+    const inlineBackticks = renderMarkdownToHtml("```inline```");
+    expect(inlineBackticks).toBe("<p>`<code>inline</code>`</p>");
+
+    const paraThenFence = renderMarkdownToHtml(
+      'Before\n```ts title="app.ts"\nx\n```',
+    );
+    expect(paraThenFence).toContain("<p>Before</p>\n<div");
+    expect(paraThenFence).toContain('<pre data-lang="ts"><code>x</code></pre>');
+  });
+
+  it("blocks vbscript, data, mixed-case, and whitespace-obfuscated unsafe URLs and escapes attributes", () => {
+    for (const bad of [
+      "[a](vbscript:msgbox(1))",
+      "[a](data:text/html,<script>alert(1)</script>)",
+      "[a](JAVASCRIPT:alert(1))",
+      "[a](  javascript:alert(1)  )",
+      "[a](java\tscript:alert(1))",
+      "[a](/relative/path)",
+    ]) {
+      const out = renderInlineMarkdown(bad);
+      expect(out).not.toContain("<a ");
+    }
+
+    const attrBreakout = renderInlineMarkdown(
+      '[x](https://example.com/a"onclick="alert(1))',
+    );
+    expect(attrBreakout).toContain(
+      'href="https://example.com/a&quot;onclick=&quot;alert(1)"',
+    );
+    expect(attrBreakout).not.toContain('"onclick="');
+
+    const mailto = renderInlineMarkdown("[email](mailto:user@example.com)");
+    expect(mailto).toContain(
+      '<a href="mailto:user@example.com" target="_blank" rel="noopener noreferrer">email</a>',
+    );
+  });
+
+  it("handles NUL bytes and forged PUA sentinel strings safely without collision", () => {
+    const withNul = renderInlineMarkdown(
+      "before\x00`code\x00here`\x00[site](https://example.com)",
+    );
+    expect(withNul).toContain("<code>code\x00here</code>");
+    expect(withNul).toContain('<a href="https://example.com"');
+
+    const forged = renderInlineMarkdown(
+      "Literal \uE000MD:0\uE001 and `real` and \uE000MDX:0\uE001",
+    );
+    expect(forged).toContain("Literal \uE000MD:0\uE001");
+    expect(forged).toContain("<code>real</code>");
+    expect(forged).toContain("\uE000MDX:0\uE001");
+  });
+
+  it("renders nested emphasis and inline code inside link labels", () => {
+    const boldItalic = renderInlineMarkdown(
+      "[**bold** and *italic* and ~~del~~](https://example.com)",
+    );
+    expect(boldItalic).toBe(
+      '<a href="https://example.com" target="_blank" rel="noopener noreferrer"><strong>bold</strong> and <em>italic</em> and <del>del</del></a>',
+    );
+
+    const triple = renderInlineMarkdown("[***all***](https://example.com)");
+    expect(triple).toBe(
+      '<a href="https://example.com" target="_blank" rel="noopener noreferrer"><strong><em>all</em></strong></a>',
+    );
+
+    const codeInLabel = renderInlineMarkdown(
+      "[`my_fn()` and **bold**](https://example.com)",
+    );
+    expect(codeInLabel).toBe(
+      '<a href="https://example.com" target="_blank" rel="noopener noreferrer"><code>my_fn()</code> and <strong>bold</strong></a>',
+    );
+    expect(codeInLabel).not.toContain("\uE000");
+  });
+
+  it("preserves balanced parentheses in Markdown links and bare URLs", () => {
+    const mdLink = renderInlineMarkdown(
+      "[wiki](https://en.wikipedia.org/wiki/Foo_(bar))",
+    );
+    expect(mdLink).toBe(
+      '<a href="https://en.wikipedia.org/wiki/Foo_(bar)" target="_blank" rel="noopener noreferrer">wiki</a>',
+    );
+
+    const bare = renderInlineMarkdown(
+      "See https://en.wikipedia.org/wiki/Foo_(bar).",
+    );
+    expect(bare).toBe(
+      'See <a href="https://en.wikipedia.org/wiki/Foo_(bar)" target="_blank" rel="noopener noreferrer">https://en.wikipedia.org/wiki/Foo_(bar)</a>.',
+    );
+
+    const wrapped = renderInlineMarkdown(
+      "(https://en.wikipedia.org/wiki/Foo_(bar))",
+    );
+    expect(wrapped).toBe(
+      '(<a href="https://en.wikipedia.org/wiki/Foo_(bar)" target="_blank" rel="noopener noreferrer">https://en.wikipedia.org/wiki/Foo_(bar)</a>)',
+    );
+  });
+
+  it("preserves snake_case edge cases while allowing standalone _italic_ and __bold__", () => {
+    const html = renderInlineMarkdown(
+      "a_b_c FOO_BAR trailing_ _leading a__b__c _emph_ __strong__",
+    );
+    expect(html).toContain("a_b_c FOO_BAR trailing_ _leading a__b__c");
+    expect(html).toContain("<em>emph</em>");
+    expect(html).toContain("<strong>strong</strong>");
+  });
+
+  it("handles ragged tables, header-only tables, and 1-column pipe tables", () => {
+    const ragged = renderMarkdownToHtml(
+      [
+        "| A | B | C |",
+        "| --- | --- | --- |",
+        "| 1 |",
+        "| x | y | z | extra |",
+      ].join("\n"),
+    );
+    expect(ragged).toContain("<tr><td>1</td><td></td><td></td></tr>");
+    expect(ragged).toContain("<tr><td>x</td><td>y</td><td>z</td></tr>");
+    expect(ragged).not.toContain("extra");
+
+    const headerOnly = renderMarkdownToHtml("| A | B |\n| --- | --- |");
+    expect(headerOnly).toBe(
+      '<div class="md-table-wrap"><table><thead><tr><th>A</th><th>B</th></tr></thead></table></div>',
+    );
+
+    const oneCol = renderMarkdownToHtml("| Only |\n| --- |\n| val |");
+    expect(oneCol).toBe(
+      '<div class="md-table-wrap"><table><thead><tr><th>Only</th></tr></thead><tbody><tr><td>val</td></tr></tbody></table></div>',
+    );
+
+    const pipeThenHr = renderMarkdownToHtml("a | b\n---");
+    expect(pipeThenHr).toBe("<p>a | b</p>\n<hr />");
+  });
+
+  it("renders nested blockquotes, empty blockquotes, and blockquotes with lists", () => {
+    const nested = renderMarkdownToHtml(
+      "> outer\n> > inner\n>> deepest\n> - item",
+    );
+    expect(nested).toContain(
+      "<blockquote><p>outer</p>\n<blockquote><p>inner<br />deepest</p></blockquote>\n<ul><li>item</li></ul></blockquote>",
+    );
+
+    const emptyQuote = renderMarkdownToHtml(">");
+    expect(emptyQuote).toBe("<blockquote></blockquote>");
+  });
+
+  it("handles unclosed and mismatched fences safely without hanging", () => {
+    const unclosed = renderMarkdownToHtml(
+      "```ts\nconst a = 1 < 2;\n<script>alert(1)</script>",
+    );
+    expect(unclosed).toBe(
+      '<div class="md-pre-wrap"><div class="md-code-lang">ts</div><pre data-lang="ts"><code>const a = 1 &lt; 2;\n&lt;script&gt;alert(1)&lt;/script&gt;</code></pre></div>',
+    );
+
+    const mismatched = renderMarkdownToHtml("````\n```\n~~~\n````");
+    expect(mismatched).toBe(
+      '<div class="md-pre-wrap"><pre><code>```\n~~~</code></pre></div>',
+    );
+  });
+
+  it("handles pathological unclosed bracket sequences without quadratic ReDoS while preserving bracketed code labels", () => {
+    const start1 = performance.now();
+    const unclosed = renderInlineMarkdown("[a".repeat(40000));
+    const elapsed1 = performance.now() - start1;
+    expect(elapsed1).toBeLessThan(250);
+    expect(unclosed.startsWith("[a[a")).toBe(true);
+    expect(unclosed).not.toContain("<a ");
+
+    const start2 = performance.now();
+    const withTrigger = renderInlineMarkdown(`${"[a".repeat(40000)}](`);
+    const elapsed2 = performance.now() - start2;
+    expect(elapsed2).toBeLessThan(250);
+    expect(withTrigger.endsWith("](")).toBe(true);
+    expect(withTrigger).not.toContain("<a ");
+
+    const codeWithBrackets = renderInlineMarkdown(
+      "[`a[0]`](https://example.com)",
+    );
+    expect(codeWithBrackets).toBe(
+      '<a href="https://example.com" target="_blank" rel="noopener noreferrer"><code>a[0]</code></a>',
+    );
+  });
+
+  it("bounds deeply nested blockquotes without stack overflow and still escapes HTML", () => {
+    const deep = renderMarkdownToHtml(`${"> ".repeat(10000)}x`);
+    expect(deep).toContain("<blockquote>");
+    expect(deep).toContain("x</p>");
+    expect(deep).toContain("&gt;");
+
+    const deepXss = renderMarkdownToHtml(
+      `${"> ".repeat(100)}<script>alert(1)</script>`,
+    );
+    expect(deepXss).not.toContain("<script>");
+    expect(deepXss).toContain("&lt;script&gt;alert(1)&lt;/script&gt;");
+  });
+});

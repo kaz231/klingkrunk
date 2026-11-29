@@ -1,0 +1,172 @@
+// @ts-check
+import { invoke } from "@tauri-apps/api/core";
+
+/**
+ * @typedef {Object} Project
+ * @property {number} id
+ * @property {string} name
+ * @property {string} path
+ * @property {string | null} github_connector_id
+ * @property {string | null} slack_connector_id
+ * @property {string} updated_at
+ * @property {string} created_at
+ */
+
+/**
+ * @typedef {Object} GitInfo
+ * @property {boolean} is_repo
+ * @property {string | null} branch
+ * @property {boolean} is_detached
+ */
+
+/**
+ * @typedef {Object} JsScriptEntry
+ * @property {string} name
+ * @property {string} command
+ */
+
+/**
+ * @typedef {Object} JsInstallTarget
+ * @property {string} cwd
+ * @property {string | null} name
+ * @property {string} package_manager
+ */
+
+/**
+ * @typedef {Object} JsPackageInfo
+ * @property {string} cwd
+ * @property {string | null} name
+ * @property {string} package_manager
+ * @property {JsScriptEntry[]} scripts
+ */
+
+/**
+ * @typedef {Object} JavascriptTechInfo
+ * @property {boolean} detected
+ * @property {string} primary_package_manager
+ * @property {JsPackageInfo[]} packages
+ * @property {JsInstallTarget[]} install_targets
+ */
+
+/**
+ * @typedef {Object} ProjectTechnologies
+ * @property {JavascriptTechInfo | null} javascript
+ */
+
+/**
+ * @typedef {Object} ProjectGithubRepo
+ * @property {number} project_id
+ * @property {string} project_name
+ * @property {string} owner
+ * @property {string} repo
+ * @property {string} full_name
+ * @property {string | null} github_connector_id
+ */
+
+/**
+ * @typedef {Object} PrTemplateInfo
+ * @property {string} name
+ * @property {string} relative_path
+ */
+
+/**
+ * @returns {Promise<Project[]>}
+ */
+export function listProjects() {
+  return invoke("list_projects");
+}
+
+/**
+ * @param {string} path
+ * @returns {Promise<Project>}
+ */
+export function addProject(path) {
+  return invoke("add_project", { path });
+}
+
+/**
+ * @param {number} id
+ * @returns {Promise<void>}
+ */
+export function removeProject(id) {
+  return invoke("remove_project", { id });
+}
+
+/**
+ * @param {string} path
+ * @returns {Promise<void>}
+ */
+export function openProjectFolder(path) {
+  return invoke("open_project_folder", { path });
+}
+
+/**
+ * @param {string} path
+ * @returns {Promise<GitInfo>}
+ */
+export function getGitInfo(path) {
+  return invoke("get_git_info", { path });
+}
+
+/**
+ * @param {string} path
+ * @returns {Promise<ProjectTechnologies>}
+ */
+export function detectProjectTechnologies(path) {
+  return invoke("detect_project_technologies", { path });
+}
+
+/**
+ * @param {string} projectPath
+ * @returns {Promise<[string, string] | null>}
+ */
+export function detectProjectGithubRepo(projectPath) {
+  return invoke("detect_project_github_repo", { projectPath });
+}
+
+/**
+ * @returns {Promise<ProjectGithubRepo[]>}
+ */
+export function listProjectGithubRepos() {
+  return invoke("list_project_github_repos");
+}
+
+/**
+ * @param {number} projectId
+ * @returns {Promise<PrTemplateInfo[]>}
+ */
+export function listProjectPrTemplates(projectId) {
+  return invoke("list_project_pr_templates", { projectId });
+}
+
+/**
+ * @param {number} projectId
+ * @returns {Promise<string[]>}
+ */
+export function listProjectRemoteBranches(projectId) {
+  return invoke("list_project_remote_branches", { projectId });
+}
+
+/**
+ * @param {number} projectId
+ * @param {string | null} [connectorId=null]
+ * @returns {Promise<Project>}
+ */
+export function setProjectGithubAccount(projectId, connectorId = null) {
+  return invoke("set_project_github_account", {
+    projectId,
+    connectorId: connectorId || null,
+  });
+}
+
+/**
+ * @param {number} projectId
+ * @param {string | null} [connectorId=null]
+ * @returns {Promise<Project>}
+ */
+export function setProjectSlackAccount(projectId, connectorId = null) {
+  return invoke("set_project_slack_account", {
+    projectId,
+    connectorId: connectorId || null,
+  });
+}

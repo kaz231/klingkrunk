@@ -1,0 +1,509 @@
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
+import { cleanup, fireEvent, render, screen } from "@testing-library/svelte";
+import { tick } from "svelte";
+
+const apiMocks = vi.hoisted(() => ({
+  listProjectWorkflows: vi.fn(),
+  detectProjectGithubRepo: vi.fn(),
+  searchAtlassianIssues: vi.fn(),
+  getAtlassianIssue: vi.fn(),
+  searchGithubIssues: vi.fn(),
+  getGithubIssue: vi.fn(),
+  generateBranchTitle: vi.fn(),
+  createTask: vi.fn(),
+}));
+
+vi.mock("./api/workflows.js", () => ({
+  listProjectWorkflows: apiMocks.listProjectWorkflows,
+}));
+
+vi.mock("./api/projects.js", () => ({
+  detectProjectGithubRepo: apiMocks.detectProjectGithubRepo,
+}));
+
+vi.mock("./api/connectors.js", () => ({
+  searchAtlassianIssues: apiMocks.searchAtlassianIssues,
+  getAtlassianIssue: apiMocks.getAtlassianIssue,
+  searchGithubIssues: apiMocks.searchGithubIssues,
+  getGithubIssue: apiMocks.getGithubIssue,
+}));
+
+vi.mock("./api/llm.js", () => ({
+  generateBranchTitle: apiMocks.generateBranchTitle,
+}));
+
+vi.mock("./api/tasks.js", () => ({
+  createTask: apiMocks.createTask,
+}));
+
+import CreateTaskDialog from "./CreateTaskDialog.svelte";
+
+function createDeferred() {
+  let resolve;
+  let reject;
+  const promise = new Promise((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+async function flushUi(rounds = 4) {
+  for (let i = 0; i < rounds; i += 1) {
+    await Promise.resolve();
+    await tick();
+  }
+}
+
+beforeAll(() => {
+  if (typeof HTMLDialogElement !== "undefined") {
+    HTMLDialogElement.prototype.showModal ??= function showModal() {
+      this.open = true;
+    };
+    HTMLDialogElement.prototype.close ??= function close() {
+      this.open = false;
+      this.dispatchEvent(new Event("close"));
+    };
+  }
+});
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  apiMocks.listProjectWorkflows.mockResolvedValue([]);
+  apiMocks.detectProjectGithubRepo.mockResolvedValue(null);
+  apiMocks.searchAtlassianIssues.mockResolvedValue([]);
+  apiMocks.getAtlassianIssue.mockResolvedValue(null);
+  apiMocks.searchGithubIssues.mockResolvedValue([]);
+  apiMocks.getGithubIssue.mockResolvedValue(null);
+  apiMocks.generateBranchTitle.mockResolvedValue("ai-slug");
+  apiMocks.createTask.mockResolvedValue({ id: 999 });
+});
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
+
+const defaultProjects = [
+  {
+    id: 1,
+    name: "Alpha",
+    path: "/tmp/Alpha",
+    github_connector_id: "gh-1",
+  },
+  {
+    id: 2,
+    name: "Beta",
+    path: "/tmp/Beta",
+    github_connector_id: null,
+  },
+];
+
+function baseProps(overrides = {}) {
+  return {
+    open: true,
+    projects: defaultProjects,
+    connectorStatus: { status: "connected" },
+    githubAccounts: [
+      { id: "gh-1", status: "connected", account_name: "acc1" },
+      { id: "gh-2", status: "connected", account_name: "acc2" },
+    ],
+    llmModels: [{ id: "m1", status: "installed" }],
+    onOpenConnectors: vi.fn(),
+    onOpenLlmSettings: vi.fn(),
+    onAddProject: vi.fn(),
+    onCreated: vi.fn(),
+    onClose: vi.fn(),
+    ...overrides,
+  };
+}
+
+describe("CreateTaskDialog", () => {
+  it("completes full 3-step Jira wizard including inline + Add project and creates task", async () => {
+    const wf = {
+      id: 10,
+      name: "Default Flow",
+      is_default: true,
+      branch_template: "feat/{key}-{title}",
+      base_branch: "main",
+      steps: [{ id: 1, label: "Build", command: "pnpm build" }],
+    };
+    apiMocks.listProjectWorkflows.mockResolvedValue([wf]);
+    apiMocks.searchAtlassianIssues.mockResolvedValue([
+      {
+        key: "SF-42",
+        summary: "Add tests",
+        status: "To Do",
+        issue_type: "Task",
+      },
+    ]);
+    apiMocks.getAtlassianIssue.mockResolvedValue({
+      key: "SF-42",
+      summary: "Add tests",
+      status: "In Progress",
+      priority: "High",
+      issue_type: "Task",
+      assignee: "ada",
+      description: "Full description",
+      url: "https://jira.example/SF-42",
+    });
+
+    const addedProject = { id: 3, name: "Gamma", path: "/tmp/Gamma" };
+    let rerenderFn = null;
+    const onAddProject = vi.fn(async () => {
+      await rerenderFn?.(
+        baseProps({
+          projects: [...defaultProjects, addedProject],
+          onAddProject,
+          onCreated,
+          onClose,
+        }),
+      );
+      return addedProject;
+    });
+    const onCreated = vi.fn();
+    const onClose = vi.fn();
+
+    const { rerender } = render(CreateTaskDialog, {
+      props: baseProps({ onAddProject, onCreated, onClose }),
+    });
+    rerenderFn = rerender;
+    await flushUi();
+
+    // Add project inline -> projects updates before return, selecting Gamma
+    await fireEvent.click(
+      screen.getByRole("button", { name: "+ Add project" }),
+    );
+    await flushUi();
+    expect(onAddProject).toHaveBeenCalledTimes(1);
+
+    // Step 0 -> Step 1
+    await fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    await flushUi();
+    expect(apiMocks.searchAtlassianIssues).toHaveBeenCalledWith(
+      "assignee = currentUser() AND statusCategory != Done ORDER BY updated DESC",
+      25,
+    );
+
+    await fireEvent.click(screen.getByRole("button", { name: /SF-42/ }));
+    await fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    await flushUi();
+
+    const branchInput = screen.getByLabelText(/Branch & Worktree Name/);
+    expect(branchInput.value).toBe("feat/SF-42-add-tests");
+    expect(
+      screen.getByText("~/.sfapp/worktrees/Gamma/feat-SF-42-add-tests"),
+    ).toBeTruthy();
+
+    await fireEvent.click(screen.getByRole("button", { name: "Create Task" }));
+    await flushUi();
+
+    expect(apiMocks.createTask).toHaveBeenCalledWith({
+      projectId: 3,
+      issueProvider: "jira",
+      issueRepo: null,
+      issueKey: "SF-42",
+      issueSummary: "Add tests",
+      issueStatus: "In Progress",
+      issuePriority: "High",
+      issueType: "Task",
+      issueAssignee: "ada",
+      issueDescription: "Full description",
+      issueUrl: "https://jira.example/SF-42",
+      worktreeName: "feat/SF-42-add-tests",
+      workflowId: 10,
+    });
+    expect(onCreated).toHaveBeenCalledWith({ id: 999 });
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("guards against stale project switches, provider search races, and clears AI spinner on manual edit", async () => {
+    const p1Wf = createDeferred();
+    const p1Repo = createDeferred();
+    apiMocks.listProjectWorkflows
+      .mockReturnValueOnce(p1Wf.promise)
+      .mockResolvedValueOnce([
+        {
+          id: 20,
+          name: "AI Flow",
+          is_default: true,
+          branch_template: "fix/{key}-{ai-title}",
+          steps: [],
+        },
+      ]);
+    apiMocks.detectProjectGithubRepo
+      .mockReturnValueOnce(p1Repo.promise)
+      .mockResolvedValueOnce(["org", "beta"]);
+
+    const jiraDeferred = createDeferred();
+    apiMocks.searchAtlassianIssues.mockReturnValue(jiraDeferred.promise);
+    apiMocks.searchGithubIssues.mockResolvedValue([
+      {
+        key: "#7",
+        number: 7,
+        summary: "Fix race",
+        status: "open",
+      },
+    ]);
+    const aiDeferred = createDeferred();
+    apiMocks.generateBranchTitle.mockReturnValue(aiDeferred.promise);
+
+    render(CreateTaskDialog, { props: baseProps() });
+    await flushUi();
+
+    // Rapid switch Alpha -> Beta before Alpha fetches resolve
+    const projectSelect = screen.getByLabelText("Project");
+    await fireEvent.change(projectSelect, { target: { value: "2" } });
+    await flushUi();
+
+    // Late Alpha resolutions must be ignored
+    p1Wf.resolve([
+      { id: 99, name: "Stale Alpha Flow", is_default: true, steps: [] },
+    ]);
+    p1Repo.resolve(["stale", "alpha"]);
+    await flushUi();
+    expect(screen.queryByText(/Stale Alpha Flow/)).toBeNull();
+
+    // Step 1: auto-search Jira starts pending, switch to GitHub before it resolves
+    await fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    await flushUi();
+
+    await fireEvent.click(
+      screen.getByRole("button", { name: "GitHub Issues" }),
+    );
+    await flushUi();
+
+    // Late Jira results must not overwrite GitHub list
+    jiraDeferred.resolve([{ key: "OLD-1", summary: "Late Jira" }]);
+    await flushUi();
+    expect(screen.queryByText("OLD-1")).toBeNull();
+    expect(screen.getByText("#7")).toBeTruthy();
+
+    // Step 2: {ai-title} spinner starts, manual edit cancels spinner immediately & ignores late slug
+    await fireEvent.click(screen.getByRole("button", { name: /#7/ }));
+    await fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    await flushUi();
+
+    expect(screen.getByText("Generating AI branch title...")).toBeTruthy();
+    const branchInput = screen.getByLabelText(/Branch & Worktree Name/);
+    await fireEvent.input(branchInput, {
+      target: { value: "custom/my-branch" },
+    });
+    await flushUi();
+
+    expect(screen.queryByText("Generating AI branch title...")).toBeNull();
+    aiDeferred.resolve("late-ai-slug");
+    await flushUi();
+    expect(branchInput.value).toBe("custom/my-branch");
+  });
+
+  it("prevents double-submit, surfaces create errors, and handles settings link callbacks", async () => {
+    const taskCreateDeferred = createDeferred();
+    apiMocks.listProjectWorkflows.mockResolvedValue([
+      {
+        id: 11,
+        name: "AI Flow",
+        is_default: true,
+        branch_template: "{key}-{ai-title}",
+        steps: [],
+      },
+    ]);
+    apiMocks.searchAtlassianIssues.mockResolvedValue([
+      { key: "SF-1", summary: "Issue 1" },
+    ]);
+    apiMocks.createTask.mockReturnValueOnce(taskCreateDeferred.promise);
+
+    const onOpenLlmSettings = vi.fn();
+    const onOpenConnectors = vi.fn();
+    const onClose = vi.fn();
+
+    const { rerender } = render(CreateTaskDialog, {
+      props: baseProps({
+        llmModels: [],
+        onOpenLlmSettings,
+        onOpenConnectors,
+        onClose,
+      }),
+    });
+    await flushUi();
+
+    await fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    await flushUi();
+    await fireEvent.click(screen.getByRole("button", { name: /SF-1/ }));
+    await fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    await flushUi();
+
+    // Open LLMs button does not close dialog
+    await fireEvent.click(screen.getByRole("button", { name: "Open LLMs" }));
+    expect(onOpenLlmSettings).toHaveBeenCalledTimes(1);
+    expect(onClose).not.toHaveBeenCalled();
+
+    // Double-click Create Task -> only 1 IPC call
+    const createBtn = screen.getByRole("button", { name: "Create Task" });
+    await fireEvent.click(createBtn);
+    await fireEvent.click(createBtn);
+    await flushUi();
+    expect(apiMocks.createTask).toHaveBeenCalledTimes(1);
+
+    taskCreateDeferred.reject(new Error("branch exists"));
+    await flushUi();
+    expect(screen.getByText(/branch exists/)).toBeTruthy();
+
+    // Disconnected connector CTA calls onClose + onOpenConnectors
+    await rerender(
+      baseProps({
+        connectorStatus: { status: "disconnected" },
+        githubAccounts: [],
+        onOpenConnectors,
+        onClose,
+      }),
+    );
+    await flushUi();
+    await fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    await flushUi();
+    await fireEvent.click(
+      screen.getByRole("button", { name: "Open Connector Settings" }),
+    );
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(onOpenConnectors).toHaveBeenCalledTimes(1);
+  });
+
+  it("calls generateBranchTitle once when issue detail resolves non-null on {ai-title} and resets creating on programmatic close", async () => {
+    apiMocks.listProjectWorkflows.mockResolvedValue([
+      {
+        id: 30,
+        name: "AI Flow",
+        is_default: true,
+        branch_template: "feat/{key}-{ai-title}",
+        steps: [],
+      },
+    ]);
+    apiMocks.searchAtlassianIssues.mockResolvedValue([
+      { key: "SF-50", summary: "Cache bug" },
+    ]);
+    apiMocks.getAtlassianIssue.mockResolvedValue({
+      key: "SF-50",
+      summary: "Cache bug",
+      description: "Full detail triggers onDetailCached",
+    });
+    apiMocks.generateBranchTitle.mockResolvedValue("fix-cache-loop");
+
+    const createDeferredPending = createDeferred();
+    apiMocks.createTask.mockReturnValueOnce(createDeferredPending.promise);
+
+    const { rerender } = render(CreateTaskDialog, {
+      props: baseProps(),
+    });
+    await flushUi();
+
+    await fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    await flushUi();
+    await fireEvent.click(screen.getByRole("button", { name: /SF-50/ }));
+    await fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    await flushUi();
+
+    expect(apiMocks.getAtlassianIssue).toHaveBeenCalledTimes(1);
+    expect(apiMocks.generateBranchTitle).toHaveBeenCalledTimes(1);
+    expect(apiMocks.generateBranchTitle).toHaveBeenCalledWith(
+      "Cache bug",
+      "Full detail triggers onDetailCached",
+    );
+    const branchInput = screen.getByLabelText(/Branch & Worktree Name/);
+    expect(branchInput.value).toBe("feat/SF-50-fix-cache-loop");
+
+    // Start createTask, programmatically close (open: false) mid-flight, then reopen
+    await fireEvent.click(screen.getByRole("button", { name: "Create Task" }));
+    await flushUi();
+    expect(
+      screen.getByRole("button", { name: "Creating Task..." }),
+    ).toBeTruthy();
+
+    await rerender(baseProps({ open: false }));
+    await flushUi();
+    await rerender(baseProps({ open: true }));
+    await flushUi();
+
+    // Reopened dialog must not be stuck in creating state on Step 0 or Step 2
+    expect(screen.getByLabelText("Project").hasAttribute("disabled")).toBe(
+      false,
+    );
+    await fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    await flushUi();
+    await fireEvent.click(screen.getByRole("button", { name: /SF-50/ }));
+    await fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    await flushUi();
+
+    expect(
+      screen.queryByRole("button", { name: "Creating Task..." }),
+    ).toBeNull();
+    expect(screen.getByRole("button", { name: "Create Task" })).toBeTruthy();
+  });
+
+  it("blocks closing via Close/Cancel/Escape while creating is in progress and delivers onCreated on completion", async () => {
+    apiMocks.listProjectWorkflows.mockResolvedValue([
+      {
+        id: 10,
+        name: "Default Flow",
+        is_default: true,
+        branch_template: "feat/{key}-{title}",
+        steps: [],
+      },
+    ]);
+    apiMocks.searchAtlassianIssues.mockResolvedValue([
+      { key: "SF-88", summary: "Protect close race" },
+    ]);
+
+    const createDeferredPending = createDeferred();
+    apiMocks.createTask.mockReturnValueOnce(createDeferredPending.promise);
+
+    const onCreated = vi.fn();
+    const onClose = vi.fn();
+
+    render(CreateTaskDialog, {
+      props: baseProps({ onCreated, onClose }),
+    });
+    await flushUi();
+
+    await fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    await flushUi();
+    await fireEvent.click(screen.getByRole("button", { name: /SF-88/ }));
+    await fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    await flushUi();
+
+    await fireEvent.click(screen.getByRole("button", { name: "Create Task" }));
+    await flushUi();
+
+    const closeBtn = screen.getByRole("button", { name: "Close dialog" });
+    const cancelBtn = screen.getByRole("button", { name: "Cancel" });
+    const backBtn = screen.getByRole("button", { name: "Back" });
+    expect(closeBtn.hasAttribute("disabled")).toBe(true);
+    expect(cancelBtn.hasAttribute("disabled")).toBe(true);
+    expect(backBtn.hasAttribute("disabled")).toBe(true);
+
+    // Attempting close/cancel/Escape while creating must not close or drop dialogEpoch
+    const dialog = screen.getByRole("dialog");
+    expect(dialog.getAttribute("closedby")).toBe("none");
+    await fireEvent.click(closeBtn);
+    await fireEvent.click(cancelBtn);
+    await fireEvent(dialog, new Event("cancel", { cancelable: true }));
+    await fireEvent(dialog, new Event("close"));
+    await flushUi();
+
+    expect(onClose).not.toHaveBeenCalled();
+
+    createDeferredPending.resolve({ id: 8801, issue_key: "SF-88" });
+    await flushUi();
+
+    expect(onCreated).toHaveBeenCalledTimes(1);
+    expect(onCreated).toHaveBeenCalledWith({ id: 8801, issue_key: "SF-88" });
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+});

@@ -1,0 +1,212 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen } from "@testing-library/svelte";
+import { tick } from "svelte";
+
+const apiMocks = vi.hoisted(() => ({
+  searchAtlassianIssues: vi.fn(),
+  getAtlassianIssue: vi.fn(),
+}));
+
+vi.mock("./api/connectors.js", () => ({
+  searchAtlassianIssues: apiMocks.searchAtlassianIssues,
+  getAtlassianIssue: apiMocks.getAtlassianIssue,
+}));
+
+import IssuesPanel from "./IssuesPanel.svelte";
+
+function createDeferred() {
+  let resolve;
+  let reject;
+  const promise = new Promise((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+async function flushUi(rounds = 4) {
+  for (let i = 0; i < rounds; i += 1) {
+    await Promise.resolve();
+    await tick();
+  }
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  apiMocks.searchAtlassianIssues.mockResolvedValue([]);
+  apiMocks.getAtlassianIssue.mockResolvedValue(null);
+});
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
+
+const connectedStatus = {
+  status: "connected",
+  account_email: "ada@example.com",
+};
+
+describe("IssuesPanel", () => {
+  it("renders disconnected CTA and triggers onOpenSettings", async () => {
+    const onOpenSettings = vi.fn();
+    render(IssuesPanel, {
+      props: {
+        connectorStatus: { status: "disconnected" },
+        onOpenSettings,
+      },
+    });
+
+    expect(screen.getByText("Atlassian MCP v2 not connected")).toBeTruthy();
+    await fireEvent.click(
+      screen.getByRole("button", { name: "Connect Atlassian" }),
+    );
+    expect(onOpenSettings).toHaveBeenCalledTimes(1);
+  });
+
+  it("guards out-of-order getAtlassianIssue responses so latest selection wins", async () => {
+    apiMocks.searchAtlassianIssues.mockResolvedValue([
+      { key: "PROJ-1", summary: "First issue", status: "To Do" },
+      { key: "PROJ-2", summary: "Second issue", status: "In Progress" },
+    ]);
+
+    const slowDetail1 = createDeferred();
+    const fastDetail2 = createDeferred();
+    apiMocks.getAtlassianIssue
+      .mockReturnValueOnce(slowDetail1.promise)
+      .mockReturnValueOnce(fastDetail2.promise);
+
+    render(IssuesPanel, {
+      props: {
+        connectorStatus: connectedStatus,
+        onOpenSettings: vi.fn(),
+      },
+    });
+
+    await fireEvent.click(screen.getByRole("button", { name: "Search" }));
+    await flushUi();
+
+    await fireEvent.click(screen.getByRole("button", { name: /PROJ-1/ }));
+    await fireEvent.click(screen.getByRole("button", { name: /PROJ-2/ }));
+    await flushUi();
+
+    fastDetail2.resolve({
+      key: "PROJ-2",
+      status: "In Progress",
+      summary: "Detail Two",
+      description: "Winner body",
+      url: "https://acme.atlassian.net/browse/PROJ-2",
+    });
+    await flushUi();
+
+    expect(screen.getByText("Detail Two")).toBeTruthy();
+    expect(screen.queryByText(/Loading PROJ-2/)).toBeNull();
+    expect(
+      screen.getByRole("link", { name: "Open in Jira" }).getAttribute("href"),
+    ).toBe("https://acme.atlassian.net/browse/PROJ-2");
+
+    // Late resolution and late rejection from PROJ-1 must be ignored
+    slowDetail1.resolve({
+      key: "PROJ-1",
+      status: "To Do",
+      summary: "Detail One",
+      description: "Stale body",
+      url: "https://acme.atlassian.net/browse/PROJ-1",
+    });
+    await flushUi();
+
+    expect(screen.getByText("Detail Two")).toBeTruthy();
+    expect(screen.queryByText("Detail One")).toBeNull();
+    expect(screen.queryByText("Stale body")).toBeNull();
+  });
+
+  it("guards out-of-order searchAtlassianIssues responses and sanitizes unsafe issue URLs", async () => {
+    const slowSearch1 = createDeferred();
+    const fastSearch2 = createDeferred();
+    apiMocks.searchAtlassianIssues
+      .mockReturnValueOnce(slowSearch1.promise)
+      .mockReturnValueOnce(fastSearch2.promise);
+
+    render(IssuesPanel, {
+      props: {
+        connectorStatus: connectedStatus,
+        onOpenSettings: vi.fn(),
+      },
+    });
+
+    const input = screen.getByPlaceholderText(/Search issues by text/);
+    await fireEvent.input(input, { target: { value: "first" } });
+    await fireEvent.click(screen.getByRole("button", { name: "Search" }));
+    await flushUi();
+    expect(
+      screen
+        .getByRole("button", { name: "Searching..." })
+        .hasAttribute("disabled"),
+    ).toBe(true);
+
+    // Quick filter triggers a second search while first is still pending
+    await fireEvent.click(screen.getByRole("button", { name: "My Open" }));
+    await flushUi();
+
+    fastSearch2.resolve([
+      { key: "PROJ-20", summary: "Fresh Result", status: "To Do" },
+    ]);
+    await flushUi();
+
+    expect(screen.getByText("Fresh Result")).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: "Search" }).hasAttribute("disabled"),
+    ).toBe(false);
+
+    // Stale search 1 resolving or rejecting must not overwrite Fresh Result or show error
+    slowSearch1.reject(new Error("Stale search timeout"));
+    await flushUi();
+
+    expect(screen.getByText("Fresh Result")).toBeTruthy();
+    expect(screen.queryByText(/Stale search timeout/)).toBeNull();
+
+    // Unsafe javascript: URL on issue detail must not render an anchor tag
+    apiMocks.getAtlassianIssue.mockResolvedValueOnce({
+      key: "PROJ-20",
+      status: "To Do",
+      summary: "Fresh Result",
+      url: "javascript:alert(1)",
+    });
+    await fireEvent.click(screen.getByRole("button", { name: /PROJ-20/ }));
+    await flushUi();
+    expect(screen.queryByRole("link", { name: "Open in Jira" })).toBeNull();
+  });
+
+  it("ignores late search and detail settlements after unmount", async () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const searchDef = createDeferred();
+    const detailDef = createDeferred();
+    apiMocks.searchAtlassianIssues.mockResolvedValueOnce([
+      { key: "PROJ-1", summary: "Issue 1", status: "To Do" },
+    ]);
+
+    const { unmount } = render(IssuesPanel, {
+      props: {
+        connectorStatus: connectedStatus,
+        onOpenSettings: vi.fn(),
+      },
+    });
+
+    await fireEvent.click(screen.getByRole("button", { name: "Search" }));
+    await flushUi();
+
+    apiMocks.searchAtlassianIssues.mockReturnValueOnce(searchDef.promise);
+    apiMocks.getAtlassianIssue.mockReturnValueOnce(detailDef.promise);
+
+    await fireEvent.click(screen.getByRole("button", { name: /PROJ-1/ }));
+    await fireEvent.click(screen.getByRole("button", { name: "My Open" }));
+
+    unmount();
+
+    searchDef.reject(new Error("late search err"));
+    detailDef.resolve({ key: "PROJ-1", summary: "Late detail" });
+    await flushUi();
+
+    expect(warnSpy).not.toHaveBeenCalled();
+  });
+});

@@ -1,0 +1,425 @@
+use crate::db;
+
+pub(crate) const DEFAULT_COMMIT_SUMMARY_PROMPT: &str = "Write a concise, single-line conventional commit summary describing the changes below. Output only the summary line, without quotes or markdown.";
+pub(crate) const MAX_COMMIT_DIFF_CHARS: usize = 8000;
+pub(crate) const MAX_COMMIT_DESC_CHARS: usize = 1500;
+
+/// Renders task placeholders (`{key}`, `{title}`, `{description}`, `{url}`) into a prompt.
+pub fn render_agent_prompt(template: &str, task: &db::Task) -> String {
+    template
+        .replace("{key}", &task.issue_key)
+        .replace("{title}", &task.issue_summary)
+        .replace("{description}", &task.issue_description)
+        .replace("{url}", task.issue_url.as_deref().unwrap_or(""))
+}
+
+pub(crate) fn render_commit_message(template: &str, task: &db::Task, ai_summary: &str) -> String {
+    template
+        .replace("{issue_key}", &task.issue_key)
+        .replace("{key}", &task.issue_key)
+        .replace("{ai_summary}", ai_summary)
+        .replace("{title}", &task.issue_summary)
+        .replace("{description}", &task.issue_description)
+        .replace("{url}", task.issue_url.as_deref().unwrap_or(""))
+}
+
+pub(crate) fn build_commit_summary_user_prompt(
+    custom_prompt: Option<&str>,
+    task: &db::Task,
+    git_status: &str,
+    git_diff: &str,
+) -> String {
+    let base_prompt = custom_prompt
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(DEFAULT_COMMIT_SUMMARY_PROMPT);
+    let rendered_instruction =
+        render_agent_prompt(base_prompt, task).replace("{issue_key}", &task.issue_key);
+    let trimmed_desc: String = task
+        .issue_description
+        .trim()
+        .chars()
+        .take(MAX_COMMIT_DESC_CHARS)
+        .collect();
+
+    let mut out = format!(
+        "{rendered_instruction}\n\nIssue: {} - {}",
+        task.issue_key, task.issue_summary
+    );
+    if !trimmed_desc.is_empty() {
+        out.push_str(&format!("\nIssue Description:\n{trimmed_desc}"));
+    }
+    if !git_status.trim().is_empty() {
+        out.push_str(&format!("\n\nGit Status:\n{}", git_status.trim()));
+    }
+    if !git_diff.trim().is_empty() {
+        out.push_str(&format!("\n\nGit Diff:\n{}", git_diff.trim()));
+    }
+    out
+}
+
+pub(crate) fn extract_json_object_from_ai_response(raw: &str) -> Result<serde_json::Value, String> {
+    let trimmed = raw.trim();
+    let without_fences = if trimmed.starts_with("```") {
+        let mut lines = trimmed.lines();
+        let _first = lines.next();
+        let collected: Vec<&str> = lines.collect();
+        let body = if collected.last().is_some_and(|l| l.trim() == "```") {
+            &collected[..collected.len() - 1]
+        } else {
+            &collected[..]
+        };
+        body.join("\n")
+    } else {
+        trimmed.to_string()
+    };
+
+    if let Ok(val) = serde_json::from_str::<serde_json::Value>(without_fences.trim())
+        && val.is_object()
+    {
+        return Ok(val);
+    }
+
+    if let (Some(start), Some(end)) = (without_fences.find('{'), without_fences.rfind('}'))
+        && start < end
+        && let Ok(val) = serde_json::from_str::<serde_json::Value>(&without_fences[start..=end])
+        && val.is_object()
+    {
+        return Ok(val);
+    }
+
+    Err(format!(
+        "AI response was not a valid JSON object: {}",
+        trimmed.chars().take(240).collect::<String>()
+    ))
+}
+
+pub(crate) fn render_pr_placeholders(
+    template: &str,
+    task: &db::Task,
+    title: &str,
+    summary: &str,
+) -> String {
+    let issue_url = task.issue_url.as_deref().unwrap_or("");
+    template
+        .replace("{issue_key}", &task.issue_key)
+        .replace("{issue_url}", issue_url)
+        .replace("{issue_title}", &task.issue_summary)
+        .replace("{issue_description}", &task.issue_description)
+        .replace("{key}", &task.issue_key)
+        .replace("{url}", issue_url)
+        .replace("{description}", &task.issue_description)
+        .replace("{title}", title)
+        .replace("{summary}", summary)
+}
+
+pub(crate) fn render_slack_notification_message(
+    template: &str,
+    task: &db::Task,
+    step_label: &str,
+    step_type: &str,
+    step_status: &str,
+    step_output: &str,
+) -> String {
+    let trimmed_output = step_output.trim();
+    let output_excerpt = if trimmed_output.chars().count() > 800 {
+        let tail: String = trimmed_output
+            .chars()
+            .rev()
+            .take(800)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect();
+        format!("…{tail}")
+    } else {
+        trimmed_output.to_string()
+    };
+
+    template
+        .replace("{task_title}", &task.issue_summary)
+        .replace("{issue_key}", &task.issue_key)
+        .replace("{branch}", &task.worktree_name)
+        .replace("{project_name}", &task.project_name)
+        .replace("{pr_url}", task.pr_url.as_deref().unwrap_or(""))
+        .replace("{step_label}", step_label)
+        .replace("{step_type}", step_type)
+        .replace("{step_status}", step_status)
+        .replace("{step_output}", &output_excerpt)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::test_fixtures::make_test_task;
+    use super::{
+        DEFAULT_COMMIT_SUMMARY_PROMPT, MAX_COMMIT_DESC_CHARS, build_commit_summary_user_prompt,
+        extract_json_object_from_ai_response, render_agent_prompt, render_commit_message,
+        render_pr_placeholders, render_slack_notification_message,
+    };
+
+    #[test]
+    fn test_render_agent_prompt_replaces_all_placeholders_and_repeats() {
+        let task = make_test_task();
+        let tpl = "Key={key} again={key} | Title={title} | Desc={description} | URL={url} | Unknown={issue_key}:{unknown}";
+        let out = render_agent_prompt(tpl, &task);
+        assert_eq!(
+            out,
+            "Key=SF-42 again=SF-42 | Title=Fix login timeout | Desc=Detailed issue description | URL=https://acme.atlassian.net/browse/SF-42 | Unknown={issue_key}:{unknown}"
+        );
+    }
+
+    #[test]
+    fn test_render_agent_prompt_missing_url_and_empty_fields() {
+        let mut task = make_test_task();
+        task.issue_url = None;
+        task.issue_description = String::new();
+
+        assert_eq!(render_agent_prompt("", &task), "");
+        assert_eq!(
+            render_agent_prompt("{key}:{description}:{url}", &task),
+            "SF-42::"
+        );
+    }
+
+    #[test]
+    fn test_render_agent_prompt_preserves_special_chars_and_unicode() {
+        let mut task = make_test_task();
+        task.issue_summary = "Fix $1 \"quoted\" `cmd` 🚀 — café".to_string();
+        task.issue_description = "Line1\nLine2 {unmatched}".to_string();
+
+        let out = render_agent_prompt("[{key}] {title}\n{description}", &task);
+        assert_eq!(
+            out,
+            "[SF-42] Fix $1 \"quoted\" `cmd` 🚀 — café\nLine1\nLine2 {unmatched}"
+        );
+    }
+
+    #[test]
+    fn test_extract_json_object_plain_and_fenced_variants() {
+        let plain = extract_json_object_from_ai_response(r#"{"title":"feat: x","summary":"body"}"#)
+            .unwrap();
+        assert_eq!(plain["title"], "feat: x");
+        assert_eq!(plain["summary"], "body");
+
+        let empty = extract_json_object_from_ai_response("{}").unwrap();
+        assert!(empty.as_object().unwrap().is_empty());
+
+        let fenced_json =
+            extract_json_object_from_ai_response("```json\n{\"title\":\"fenced\"}\n```").unwrap();
+        assert_eq!(fenced_json["title"], "fenced");
+
+        let fenced_bare =
+            extract_json_object_from_ai_response("```\n{\"title\":\"bare\"}\n```").unwrap();
+        assert_eq!(fenced_bare["title"], "bare");
+
+        let inline_close =
+            extract_json_object_from_ai_response("```json\n{\"title\":\"inline\"}```").unwrap();
+        assert_eq!(inline_close["title"], "inline");
+    }
+
+    #[test]
+    fn test_extract_json_object_prose_nested_braces_and_array_wrapping() {
+        let nested = r#"Sure, here is the PR payload:
+{"meta":{"nested":{"ok":true}},"title":"fix \"quoted {braces}\""}
+Hope this helps!"#;
+        let parsed = extract_json_object_from_ai_response(nested).unwrap();
+        assert_eq!(parsed["meta"]["nested"]["ok"], true);
+        assert_eq!(parsed["title"], "fix \"quoted {braces}\"");
+
+        let prose_then_fence = "Here is the JSON:\n```json\n{\"title\":\"t\"}\n```";
+        assert_eq!(
+            extract_json_object_from_ai_response(prose_then_fence).unwrap()["title"],
+            "t"
+        );
+
+        let arr = r#"[{"title":"t","summary":"s"}]"#;
+        let arr_parsed = extract_json_object_from_ai_response(arr).unwrap();
+        assert_eq!(arr_parsed["title"], "t");
+        assert_eq!(arr_parsed["summary"], "s");
+    }
+
+    #[test]
+    fn test_extract_json_object_invalid_unbalanced_and_brace_prose_return_err() {
+        let invalid_cases = [
+            "",
+            "[1, 2]",
+            "{\"title\":\"x\"",
+            "} {",
+            "{\"a\":1} {\"b\":2}",
+            "See {key} for {\"title\":\"x\"}",
+            "```json {\"title\":\"t\"}```",
+        ];
+        for case in invalid_cases {
+            let err = extract_json_object_from_ai_response(case).unwrap_err();
+            assert!(
+                err.starts_with("AI response was not a valid JSON object:"),
+                "unexpected err for {case:?}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_render_commit_message_substitutes_all_tokens_and_none_url() {
+        let mut task = make_test_task();
+        let tpl = "{issue_key} ({key}): {ai_summary}\n\n{title}\n{description}\n{url}";
+        let rendered = render_commit_message(tpl, &task, "add unit tests");
+        assert_eq!(
+            rendered,
+            "SF-42 (SF-42): add unit tests\n\nFix login timeout\nDetailed issue description\nhttps://acme.atlassian.net/browse/SF-42"
+        );
+
+        task.issue_url = None;
+        let rendered_no_url = render_commit_message(tpl, &task, "add unit tests");
+        assert_eq!(
+            rendered_no_url,
+            "SF-42 (SF-42): add unit tests\n\nFix login timeout\nDetailed issue description\n"
+        );
+    }
+
+    #[test]
+    fn test_build_commit_summary_user_prompt_default_and_truncation() {
+        let mut task = make_test_task();
+        task.issue_description = "é".repeat(1600);
+
+        for custom in [None, Some("   ")] {
+            let out = build_commit_summary_user_prompt(custom, &task, "  ", "\n\t");
+            assert!(out.starts_with(DEFAULT_COMMIT_SUMMARY_PROMPT));
+            assert!(out.contains("Issue: SF-42 - Fix login timeout"));
+            assert!(!out.contains("Git Status:"));
+            assert!(!out.contains("Git Diff:"));
+
+            let desc_section = out.split("Issue Description:\n").nth(1).unwrap();
+            assert_eq!(desc_section.chars().count(), MAX_COMMIT_DESC_CHARS);
+        }
+    }
+
+    #[test]
+    fn test_build_commit_summary_user_prompt_custom_template_and_git_sections() {
+        let task = make_test_task();
+        let out = build_commit_summary_user_prompt(
+            Some("  Summarize {issue_key} / {key}: {title}  "),
+            &task,
+            "  M src/main.rs\n ",
+            " \n+let x = 1;\n ",
+        );
+        assert!(out.starts_with("Summarize SF-42 / SF-42: Fix login timeout"));
+        assert!(out.contains("\n\nGit Status:\nM src/main.rs"));
+        assert!(out.contains("\n\nGit Diff:\n+let x = 1;"));
+    }
+
+    #[test]
+    fn test_render_pr_placeholders_substitutes_all_nine_tokens() {
+        let task = make_test_task();
+        let tpl = "IK={issue_key};K={key};IU={issue_url};U={url};IT={issue_title};ID={issue_description};D={description};T={title};S={summary}";
+        let out = render_pr_placeholders(tpl, &task, "feat: add PR", "Summary body");
+        assert_eq!(
+            out,
+            "IK=SF-42;K=SF-42;IU=https://acme.atlassian.net/browse/SF-42;U=https://acme.atlassian.net/browse/SF-42;IT=Fix login timeout;ID=Detailed issue description;D=Detailed issue description;T=feat: add PR;S=Summary body"
+        );
+    }
+
+    #[test]
+    fn test_render_pr_placeholders_handles_none_url_empty_summary_and_unknown_tokens() {
+        let mut task = make_test_task();
+        task.issue_url = None;
+        let tpl =
+            "url={issue_url}|{url};sum={summary};unk={branch},{commits},{diff};special=$1 %s \"q\"";
+        let out = render_pr_placeholders(tpl, &task, "PR title", "");
+        assert_eq!(
+            out,
+            "url=|;sum=;unk={branch},{commits},{diff};special=$1 %s \"q\""
+        );
+    }
+
+    #[test]
+    fn test_render_pr_placeholders_sequential_order_expands_embedded_tokens() {
+        let mut task = make_test_task();
+        task.issue_description = "See {title} and {summary}".to_string();
+        let out = render_pr_placeholders("{issue_description}", &task, "My PR", "Details");
+        assert_eq!(out, "See My PR and Details");
+    }
+
+    #[test]
+    fn test_render_slack_notification_message_renders_all_nine_placeholders() {
+        let mut task = make_test_task();
+        let tpl = "{task_title}|{issue_key}|{branch}|{project_name}|{pr_url}|{step_label}|{step_type}|{step_status}|{step_output}";
+        let out = render_slack_notification_message(
+            tpl,
+            &task,
+            "Run Tests",
+            "js_script",
+            "completed",
+            "All passed",
+        );
+        assert_eq!(
+            out,
+            "Fix login timeout|SF-42|feat/SF-42-fix-login|klingkrunk|https://github.com/acme/web/pull/99|Run Tests|js_script|completed|All passed"
+        );
+
+        task.pr_url = None;
+        let out_no_pr =
+            render_slack_notification_message("{pr_url}", &task, "L", "script", "ok", "out");
+        assert_eq!(out_no_pr, "");
+    }
+
+    #[test]
+    fn test_render_slack_notification_message_trimming_and_exact_800_char_boundary() {
+        let task = make_test_task();
+        let exact_800 = format!("  \n{}\t\n", "a".repeat(800));
+        let out_800 = render_slack_notification_message(
+            "{step_output}",
+            &task,
+            "L",
+            "script",
+            "ok",
+            &exact_800,
+        );
+        assert_eq!(out_800, "a".repeat(800));
+        assert!(!out_800.starts_with('…'));
+
+        let over_800 = format!("x{}", "y".repeat(800));
+        let out_801 = render_slack_notification_message(
+            "{step_output}",
+            &task,
+            "L",
+            "script",
+            "ok",
+            &over_800,
+        );
+        assert_eq!(out_801.chars().count(), 801);
+        assert!(out_801.starts_with('…'));
+        assert_eq!(&out_801['…'.len_utf8()..], "y".repeat(800));
+    }
+
+    #[test]
+    fn test_render_slack_notification_message_utf8_multibyte_boundary_no_panic() {
+        let task = make_test_task();
+        let prefix = "🚀中é—🚀";
+        let tail: String = (0..800)
+            .map(|i| match i % 3 {
+                0 => '🚀',
+                1 => '中',
+                _ => 'é',
+            })
+            .collect();
+        let input = format!("{prefix}{tail}");
+        assert_eq!(input.chars().count(), 805);
+
+        let out =
+            render_slack_notification_message("{step_output}", &task, "L", "script", "ok", &input);
+        assert_eq!(out.chars().count(), 801);
+        assert_eq!(out, format!("…{tail}"));
+    }
+
+    #[test]
+    fn test_render_slack_notification_message_mixed_ascii_and_multibyte_tail_boundary() {
+        let task = make_test_task();
+        let input = format!("{}🚀{}", "a".repeat(10), "b".repeat(799));
+        assert_eq!(input.chars().count(), 810);
+
+        let out =
+            render_slack_notification_message("{step_output}", &task, "L", "script", "ok", &input);
+        assert_eq!(out.chars().count(), 801);
+        assert_eq!(out, format!("…🚀{}", "b".repeat(799)));
+    }
+}

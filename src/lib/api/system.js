@@ -1,0 +1,40 @@
+// @ts-check
+import { invoke } from "@tauri-apps/api/core";
+import { open } from "@tauri-apps/plugin-dialog";
+
+/**
+ * @typedef {Object} OpenDirectoryDialogOptions
+ * @property {string} [title]
+ * @property {string} [defaultPath]
+ * @property {boolean} [multiple]
+ * @property {boolean} [directory]
+ * @property {boolean} [recursive]
+ * @property {boolean} [canCreateDirectories]
+ */
+
+/**
+ * @param {string} url
+ * @returns {Promise<void>}
+ */
+export function openExternalUrl(url) {
+  return invoke("open_external_url", { url });
+}
+
+/**
+ * Open a native directory selection dialog and return the chosen folder path,
+ * or `null` if cancelled or non-string/empty.
+ *
+ * @param {OpenDirectoryDialogOptions} [options={}]
+ * @returns {Promise<string | null>}
+ */
+export async function openDirectoryDialog(options = {}) {
+  const selected = await open({
+    directory: true,
+    multiple: false,
+    ...options,
+  });
+  if (!selected || typeof selected !== "string") {
+    return null;
+  }
+  return selected;
+}

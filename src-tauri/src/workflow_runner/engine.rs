@@ -1,0 +1,3127 @@
+use super::claude::run_ai_agent_step;
+use super::git_step::run_commit_push_step;
+use super::github_step::run_github_mcp_step;
+use super::pr_step::run_create_pr_step;
+use super::shell::{run_js_install_step, run_js_script_step, run_shell_command_for_step};
+use super::slack_step::{prepare_slack_notification_retry, run_slack_notification_sidekick};
+use super::{
+    ClaudeHooksPreparer, LlmCompleter, PrRefreshTrigger, STEP_PROJECT_SETUP, STEP_WORKFLOW_PREFIX,
+    TaskStepLogEvent, TaskStepUpdatedEvent, TerminalSpawner, WorkflowEventSink, WorkflowMcpBridge,
+    WorkflowRepo,
+};
+use crate::{db, git, tech, telemetry, workflow_spec};
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
+
+pub const LOG_BATCH_MAX_BYTES: usize = 32 * 1024;
+pub const LOG_BATCH_MAX_AGE: Duration = Duration::from_millis(150);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PushOutcome {
+    Empty,
+    Buffered,
+    FlushNeeded,
+}
+
+struct PendingStepLog {
+    text: String,
+    first_chunk_at: Instant,
+}
+
+struct StepLogBufferInner {
+    entries: HashMap<(i64, String), PendingStepLog>,
+    order: Vec<(i64, String)>,
+    shutdown: bool,
+}
+
+pub(crate) type StepLogFlushFn =
+    Arc<dyn Fn(&[(i64, String, String)]) -> Result<(), String> + Send + Sync>;
+
+pub struct StepLogBuffer {
+    inner: Mutex<StepLogBufferInner>,
+    notify: Condvar,
+    flush_lock: Mutex<()>,
+    max_bytes: usize,
+    max_age: Duration,
+}
+
+impl StepLogBuffer {
+    pub fn new(max_bytes: usize, max_age: Duration) -> Self {
+        Self {
+            inner: Mutex::new(StepLogBufferInner {
+                entries: HashMap::new(),
+                order: Vec::new(),
+                shutdown: false,
+            }),
+            notify: Condvar::new(),
+            flush_lock: Mutex::new(()),
+            max_bytes: max_bytes.max(1),
+            max_age,
+        }
+    }
+
+    pub fn push(&self, task_id: i64, step_key: &str, chunk: &str) -> PushOutcome {
+        if chunk.is_empty() {
+            return PushOutcome::Empty;
+        }
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let key = (task_id, step_key.to_string());
+        let mut inserted_new = false;
+        let len = if let Some(entry) = inner.entries.get_mut(&key) {
+            entry.text.push_str(chunk);
+            entry.text.len()
+        } else {
+            inserted_new = true;
+            inner.order.push(key.clone());
+            let len = chunk.len();
+            inner.entries.insert(
+                key,
+                PendingStepLog {
+                    text: chunk.to_string(),
+                    first_chunk_at: Instant::now(),
+                },
+            );
+            len
+        };
+        if inserted_new {
+            self.notify.notify_all();
+        }
+        if len >= self.max_bytes {
+            PushOutcome::FlushNeeded
+        } else {
+            PushOutcome::Buffered
+        }
+    }
+
+    fn restore_failed_batch(&self, batch: Vec<(i64, String, String, Instant)>) {
+        if batch.is_empty() {
+            return;
+        }
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        for (task_id, step_key, failed_text, earlier_at) in batch {
+            if failed_text.is_empty() {
+                continue;
+            }
+            let key = (task_id, step_key);
+            if let Some(entry) = inner.entries.get_mut(&key) {
+                let mut combined = failed_text;
+                combined.push_str(&entry.text);
+                entry.text = combined;
+                if earlier_at < entry.first_chunk_at {
+                    entry.first_chunk_at = earlier_at;
+                }
+            } else {
+                inner.order.push(key.clone());
+                inner.entries.insert(
+                    key,
+                    PendingStepLog {
+                        text: failed_text,
+                        first_chunk_at: earlier_at,
+                    },
+                );
+            }
+        }
+        self.notify.notify_all();
+    }
+
+    pub fn flush_step_with<F>(
+        &self,
+        task_id: i64,
+        step_key: &str,
+        mut flush_fn: F,
+    ) -> Result<usize, String>
+    where
+        F: FnMut(&[(i64, String, String)]) -> Result<(), String>,
+    {
+        let _flush_guard = self.flush_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let drained = {
+            let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let key = (task_id, step_key.to_string());
+            let removed = inner.entries.remove(&key);
+            if removed.is_some() {
+                inner.order.retain(|k| k != &key);
+            }
+            removed
+        };
+        let Some(pending) = drained else {
+            return Ok(0);
+        };
+        if pending.text.is_empty() {
+            return Ok(0);
+        }
+        let batch = vec![(task_id, step_key.to_string(), pending.text)];
+        if let Err(err) = flush_fn(&batch) {
+            let restore = batch
+                .into_iter()
+                .map(|(tid, sk, text)| (tid, sk, text, pending.first_chunk_at))
+                .collect();
+            self.restore_failed_batch(restore);
+            return Err(err);
+        }
+        Ok(1)
+    }
+
+    pub(crate) fn with_flushed_step<R, F>(
+        &self,
+        task_id: i64,
+        step_key: &str,
+        op: F,
+    ) -> Result<R, String>
+    where
+        F: FnOnce(Option<&str>) -> Result<R, String>,
+    {
+        let _flush_guard = self.flush_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let drained = {
+            let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let key = (task_id, step_key.to_string());
+            let removed = inner.entries.remove(&key);
+            if removed.is_some() {
+                inner.order.retain(|k| k != &key);
+            }
+            removed
+        };
+        let (pending_text, first_chunk_at) = match drained {
+            Some(p) if !p.text.is_empty() => (Some(p.text), Some(p.first_chunk_at)),
+            _ => (None, None),
+        };
+        match op(pending_text.as_deref()) {
+            Ok(res) => Ok(res),
+            Err(err) => {
+                if let (Some(text), Some(at)) = (pending_text, first_chunk_at) {
+                    self.restore_failed_batch(vec![(task_id, step_key.to_string(), text, at)]);
+                }
+                Err(err)
+            }
+        }
+    }
+
+    pub(crate) fn with_flushed_task<R, F>(&self, task_id: i64, op: F) -> Result<R, String>
+    where
+        F: FnOnce(&[(i64, String, String)]) -> Result<R, String>,
+    {
+        let _flush_guard = self.flush_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let drained: Vec<(i64, String, String, Instant)> = {
+            let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let mut out = Vec::new();
+            let mut kept_order = Vec::with_capacity(inner.order.len());
+            let old_order = std::mem::take(&mut inner.order);
+            for key in old_order {
+                if key.0 == task_id {
+                    if let Some(pending) = inner.entries.remove(&key)
+                        && !pending.text.is_empty()
+                    {
+                        out.push((key.0, key.1, pending.text, pending.first_chunk_at));
+                    }
+                } else {
+                    kept_order.push(key);
+                }
+            }
+            inner.order = kept_order;
+            out
+        };
+        let batch: Vec<(i64, String, String)> = drained
+            .iter()
+            .map(|(tid, sk, text, _)| (*tid, sk.clone(), text.clone()))
+            .collect();
+        match op(&batch) {
+            Ok(res) => Ok(res),
+            Err(err) => {
+                self.restore_failed_batch(drained);
+                Err(err)
+            }
+        }
+    }
+
+    pub(crate) fn with_discarded_steps<R, F>(
+        &self,
+        task_id: i64,
+        step_keys: Option<&[String]>,
+        op: F,
+    ) -> R
+    where
+        F: FnOnce() -> R,
+    {
+        let _flush_guard = self.flush_lock.lock().unwrap_or_else(|e| e.into_inner());
+        {
+            let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            match step_keys {
+                Some(keys) => {
+                    for sk in keys {
+                        let key = (task_id, sk.clone());
+                        inner.entries.remove(&key);
+                    }
+                    inner
+                        .order
+                        .retain(|k| !(k.0 == task_id && keys.iter().any(|sk| sk == &k.1)));
+                }
+                None => {
+                    inner.entries.retain(|k, _| k.0 != task_id);
+                    inner.order.retain(|k| k.0 != task_id);
+                }
+            }
+        }
+        op()
+    }
+
+    pub(crate) fn flush_due_with<F>(&self, now: Instant, mut flush_fn: F) -> Result<usize, String>
+    where
+        F: FnMut(&[(i64, String, String)]) -> Result<(), String>,
+    {
+        let _flush_guard = self.flush_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let drained: Vec<(i64, String, String, Instant)> = {
+            let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let mut out = Vec::new();
+            let mut kept_order = Vec::with_capacity(inner.order.len());
+            let old_order = std::mem::take(&mut inner.order);
+            for key in old_order {
+                let is_due = inner.entries.get(&key).is_some_and(|entry| {
+                    now.saturating_duration_since(entry.first_chunk_at) >= self.max_age
+                        || entry.text.len() >= self.max_bytes
+                });
+                if is_due {
+                    if let Some(pending) = inner.entries.remove(&key)
+                        && !pending.text.is_empty()
+                    {
+                        out.push((key.0, key.1, pending.text, pending.first_chunk_at));
+                    }
+                } else {
+                    kept_order.push(key);
+                }
+            }
+            inner.order = kept_order;
+            out
+        };
+        if drained.is_empty() {
+            return Ok(0);
+        }
+        let batch: Vec<(i64, String, String)> = drained
+            .iter()
+            .map(|(tid, sk, text, _)| (*tid, sk.clone(), text.clone()))
+            .collect();
+        let count = batch.len();
+        if let Err(err) = flush_fn(&batch) {
+            self.restore_failed_batch(drained);
+            return Err(err);
+        }
+        Ok(count)
+    }
+
+    pub fn flush_all_with<F>(&self, mut flush_fn: F) -> Result<usize, String>
+    where
+        F: FnMut(&[(i64, String, String)]) -> Result<(), String>,
+    {
+        let _flush_guard = self.flush_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let drained: Vec<(i64, String, String, Instant)> = {
+            let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let old_order = std::mem::take(&mut inner.order);
+            let mut out = Vec::with_capacity(old_order.len());
+            for key in old_order {
+                if let Some(pending) = inner.entries.remove(&key)
+                    && !pending.text.is_empty()
+                {
+                    out.push((key.0, key.1, pending.text, pending.first_chunk_at));
+                }
+            }
+            out
+        };
+        if drained.is_empty() {
+            return Ok(0);
+        }
+        let batch: Vec<(i64, String, String)> = drained
+            .iter()
+            .map(|(tid, sk, text, _)| (*tid, sk.clone(), text.clone()))
+            .collect();
+        let count = batch.len();
+        if let Err(err) = flush_fn(&batch) {
+            self.restore_failed_batch(drained);
+            return Err(err);
+        }
+        Ok(count)
+    }
+
+    pub(crate) fn shutdown(&self) {
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        inner.shutdown = true;
+        self.notify.notify_all();
+    }
+
+    pub(crate) fn spawn_flusher_thread(
+        buffer: Arc<Self>,
+        flush_fn: StepLogFlushFn,
+    ) -> std::thread::JoinHandle<()> {
+        std::thread::spawn(move || {
+            loop {
+                let should_flush = {
+                    let mut inner = buffer.inner.lock().unwrap_or_else(|e| e.into_inner());
+                    while inner.entries.is_empty() && !inner.shutdown {
+                        inner = buffer.notify.wait(inner).unwrap_or_else(|e| e.into_inner());
+                    }
+                    if inner.shutdown {
+                        false
+                    } else if let Some(earliest) =
+                        inner.entries.values().map(|e| e.first_chunk_at).min()
+                    {
+                        let deadline = earliest + buffer.max_age;
+                        let now = Instant::now();
+                        if now < deadline {
+                            let (guard, _) = buffer
+                                .notify
+                                .wait_timeout(inner, deadline - now)
+                                .unwrap_or_else(|e| e.into_inner());
+                            !guard.shutdown
+                        } else {
+                            true
+                        }
+                    } else {
+                        false
+                    }
+                };
+                if !should_flush {
+                    break;
+                }
+                let _ = buffer.flush_due_with(Instant::now(), |batch| flush_fn(batch));
+            }
+            let _ = buffer.flush_all_with(|batch| flush_fn(batch));
+        })
+    }
+}
+
+pub struct StepLogFlusher {
+    buffer: Arc<StepLogBuffer>,
+    repo: Arc<dyn WorkflowRepo>,
+    flusher: Mutex<Option<std::thread::JoinHandle<()>>>,
+}
+
+impl StepLogFlusher {
+    pub fn new(repo: Arc<dyn WorkflowRepo>) -> Self {
+        let buffer = Arc::new(StepLogBuffer::new(LOG_BATCH_MAX_BYTES, LOG_BATCH_MAX_AGE));
+        let repo_for_thread = Arc::clone(&repo);
+        let flush_fn: StepLogFlushFn =
+            Arc::new(move |batch| repo_for_thread.append_task_step_logs_batch(batch));
+        let handle = StepLogBuffer::spawn_flusher_thread(Arc::clone(&buffer), flush_fn);
+        Self {
+            buffer,
+            repo,
+            flusher: Mutex::new(Some(handle)),
+        }
+    }
+
+    pub(crate) fn buffer(&self) -> &Arc<StepLogBuffer> {
+        &self.buffer
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn push_and_flush_if_needed(&self, task_id: i64, step_key: &str, chunk: &str) {
+        let outcome = self.buffer.push(task_id, step_key, chunk);
+        if outcome == PushOutcome::FlushNeeded {
+            let _ = self.flush_step(task_id, step_key);
+        }
+    }
+
+    pub fn flush_step(&self, task_id: i64, step_key: &str) -> Result<usize, String> {
+        self.buffer.flush_step_with(task_id, step_key, |batch| {
+            self.repo.append_task_step_logs_batch(batch)
+        })
+    }
+
+    pub fn flush_task_and_run<R, F>(&self, task_id: i64, op: F) -> Result<R, String>
+    where
+        F: FnOnce() -> Result<R, String>,
+    {
+        self.buffer.with_flushed_task(task_id, |batch| {
+            if !batch.is_empty() {
+                self.repo.append_task_step_logs_batch(batch)?;
+            }
+            Ok(op())
+        })?
+    }
+
+    pub fn discard_steps_and_run<R, F>(
+        &self,
+        task_id: i64,
+        step_keys: Option<&[String]>,
+        op: F,
+    ) -> R
+    where
+        F: FnOnce() -> R,
+    {
+        self.buffer.with_discarded_steps(task_id, step_keys, op)
+    }
+
+    pub fn with_flushed_step<R, F>(&self, task_id: i64, step_key: &str, op: F) -> Result<R, String>
+    where
+        F: FnOnce(Option<&str>) -> Result<R, String>,
+    {
+        self.buffer.with_flushed_step(task_id, step_key, op)
+    }
+
+    pub fn shutdown(&self) {
+        self.buffer.shutdown();
+        if let Ok(mut guard) = self.flusher.lock()
+            && let Some(handle) = guard.take()
+        {
+            let _ = handle.join();
+        }
+        let _ = self
+            .buffer
+            .flush_all_with(|batch| self.repo.append_task_step_logs_batch(batch));
+    }
+}
+
+impl Drop for StepLogFlusher {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+pub(crate) fn sqlite_finish_task_step_with_pending_log(
+    conn: &rusqlite::Connection,
+    task_id: i64,
+    step_key: &str,
+    pending_chunk: Option<&str>,
+    status: &str,
+    subtitle: Option<&str>,
+) -> Result<db::TaskStep, String> {
+    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+    if let Some(chunk) = pending_chunk {
+        db::append_task_step_log(&tx, task_id, step_key, chunk)?;
+    }
+    let step = db::finish_task_step(&tx, task_id, step_key, status, subtitle)?;
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(step)
+}
+
+pub(crate) fn sqlite_record_step_telemetry_and_diff(
+    conn: &rusqlite::Connection,
+    task_id: i64,
+    step_key: &str,
+    transcripts: &[telemetry::CollectedWorktreeTranscript],
+    diff_snapshot: &str,
+) -> Result<Option<db::StepTelemetry>, String> {
+    if !transcripts.is_empty() {
+        let _ = telemetry::apply_worktree_transcripts(conn, task_id, step_key, transcripts);
+    }
+    let _ = db::set_step_diff_snapshot(conn, task_id, step_key, diff_snapshot);
+    Ok(db::get_step_telemetry(conn, task_id, step_key)
+        .ok()
+        .flatten())
+}
+
+pub(crate) fn sqlite_record_claude_oneshot_telemetry(
+    conn: &rusqlite::Connection,
+    task_id: i64,
+    step_key: &str,
+    session_id: Option<&str>,
+    cost_usd: Option<f64>,
+) -> Result<Option<db::StepTelemetry>, String> {
+    let mut updated = false;
+    if let Some(sid) = session_id
+        && db::upsert_step_session(conn, task_id, step_key, sid).is_ok()
+    {
+        updated = true;
+    }
+    if let Some(cost) = cost_usd
+        && db::update_step_cost(conn, task_id, step_key, cost, false).is_ok()
+    {
+        updated = true;
+    }
+    if updated {
+        Ok(db::get_step_telemetry(conn, task_id, step_key)
+            .ok()
+            .flatten())
+    } else {
+        Ok(None)
+    }
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+pub struct SqliteWorkflowRepo {
+    conn: Arc<Mutex<rusqlite::Connection>>,
+}
+
+impl SqliteWorkflowRepo {
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn new(conn: Arc<Mutex<rusqlite::Connection>>) -> Self {
+        Self { conn }
+    }
+}
+
+impl WorkflowRepo for SqliteWorkflowRepo {
+    fn get_task(&self, task_id: i64) -> Result<Option<db::Task>, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        db::get_task(&conn, task_id).map_err(|e| e.to_string())
+    }
+
+    fn list_task_steps(&self, task_id: i64) -> Result<Vec<db::TaskStep>, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        db::list_task_steps(&conn, task_id).map_err(|e| e.to_string())
+    }
+
+    fn update_task_pr_url(&self, task_id: i64, pr_url: &str) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        db::update_task_pr_url(&conn, task_id, pr_url).map(|_| ())
+    }
+
+    fn upsert_task_step_with_config(
+        &self,
+        task_id: i64,
+        step_key: &str,
+        step_type: &str,
+        title: &str,
+        status: &str,
+        subtitle: Option<&str>,
+        logs: &str,
+        config_json: Option<&str>,
+        started_at_now: bool,
+        completed_at_now: bool,
+    ) -> Result<db::TaskStep, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        db::upsert_task_step_with_config(
+            &conn,
+            task_id,
+            step_key,
+            step_type,
+            title,
+            status,
+            subtitle,
+            logs,
+            config_json,
+            started_at_now,
+            completed_at_now,
+        )
+    }
+
+    fn append_task_step_logs_batch(&self, entries: &[(i64, String, String)]) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        db::append_task_step_logs_batch(&conn, entries)
+    }
+
+    fn finish_task_step_with_pending_log(
+        &self,
+        task_id: i64,
+        step_key: &str,
+        pending_chunk: Option<&str>,
+        status: &str,
+        subtitle: Option<&str>,
+    ) -> Result<db::TaskStep, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        sqlite_finish_task_step_with_pending_log(
+            &conn,
+            task_id,
+            step_key,
+            pending_chunk,
+            status,
+            subtitle,
+        )
+    }
+
+    fn start_workflow_steps_tx(
+        &self,
+        task_id: i64,
+        prepared: &[PreparedWorkflowStep],
+    ) -> Result<Vec<db::TaskStep>, String> {
+        let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
+        start_workflow_steps_tx(&mut conn, task_id, prepared)
+    }
+
+    fn retry_workflow_steps_tx(
+        &self,
+        task_id: i64,
+        prepared: &[PreparedWorkflowStep],
+        step_keys: &[String],
+    ) -> Result<Vec<db::TaskStep>, String> {
+        let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
+        retry_workflow_steps_tx(&mut conn, task_id, prepared, step_keys)
+    }
+
+    fn get_earliest_task_base_commit(&self, task_id: i64) -> Result<Option<String>, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        db::get_earliest_task_base_commit(&conn, task_id).map_err(|e| e.to_string())
+    }
+
+    fn set_step_base_commit(
+        &self,
+        task_id: i64,
+        step_key: &str,
+        base_commit: Option<&str>,
+    ) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        db::set_step_base_commit(&conn, task_id, step_key, base_commit).map_err(|e| e.to_string())
+    }
+
+    fn record_step_telemetry_and_diff(
+        &self,
+        task_id: i64,
+        step_key: &str,
+        transcripts: &[telemetry::CollectedWorktreeTranscript],
+        diff_snapshot: &str,
+    ) -> Result<Option<db::StepTelemetry>, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        sqlite_record_step_telemetry_and_diff(&conn, task_id, step_key, transcripts, diff_snapshot)
+    }
+
+    fn record_claude_oneshot_telemetry(
+        &self,
+        task_id: i64,
+        step_key: &str,
+        session_id: Option<&str>,
+        cost_usd: Option<f64>,
+    ) -> Result<Option<db::StepTelemetry>, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        sqlite_record_claude_oneshot_telemetry(&conn, task_id, step_key, session_id, cost_usd)
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct WorkflowExecutionStep {
+    pub step_key: String,
+    pub step_type: String,
+    pub title: String,
+    pub command: String,
+    pub agent_config: Option<workflow_spec::AiAgentConfig>,
+    pub github_config: Option<workflow_spec::GithubMcpStepConfig>,
+    pub commit_push_config: Option<workflow_spec::CommitPushStepConfig>,
+    pub create_pr_config: Option<workflow_spec::CreatePullRequestStepConfig>,
+    pub js_script_config: Option<workflow_spec::JsScriptStepConfig>,
+    pub js_install_config: Option<workflow_spec::JsInstallStepConfig>,
+    pub slack_notification: Option<workflow_spec::SlackNotificationConfig>,
+}
+
+pub(crate) fn serialize_step_config(
+    item: &WorkflowExecutionStep,
+) -> Result<Option<String>, String> {
+    if item.step_type == "github_mcp" {
+        item.github_config
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(|e| e.to_string())
+    } else if item.step_type == "commit_push" {
+        item.commit_push_config
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(|e| e.to_string())
+    } else if item.step_type == "create_pull_request" {
+        item.create_pr_config
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(|e| e.to_string())
+    } else if item.step_type == "js_script" {
+        item.js_script_config
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(|e| e.to_string())
+    } else if item.step_type == "js_install" {
+        item.js_install_config
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(|e| e.to_string())
+    } else {
+        item.agent_config
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(|e| e.to_string())
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct PreparedSlackNotification {
+    pub notify_key: String,
+    pub title: String,
+    pub channel_id: String,
+    pub config_json: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct PreparedWorkflowStep {
+    pub step_key: String,
+    pub step_type: String,
+    pub title: String,
+    pub command: String,
+    pub config_json: Option<String>,
+    pub(crate) slack_notify: Option<PreparedSlackNotification>,
+}
+
+pub fn prepare_workflow_steps(
+    steps: &[WorkflowExecutionStep],
+) -> Result<Vec<PreparedWorkflowStep>, String> {
+    let mut prepared = Vec::with_capacity(steps.len());
+    for item in steps {
+        let config_json = serialize_step_config(item)?;
+        let slack_notify = if let Some(ref notif) = item.slack_notification {
+            let notify_key = format!("{}_notify", item.step_key);
+            let notify_cfg = workflow_spec::SlackNotificationTaskConfig {
+                channel_id: notif.channel_id.clone(),
+                message_template: notif.message_template.clone(),
+                parent_step_key: item.step_key.clone(),
+                sent_message: None,
+                workspace_name: None,
+            };
+            let notify_cfg_json = serde_json::to_string(&notify_cfg).map_err(|e| e.to_string())?;
+            Some(PreparedSlackNotification {
+                notify_key,
+                title: format!("Slack → {}", notif.channel_id),
+                channel_id: notif.channel_id.clone(),
+                config_json: notify_cfg_json,
+            })
+        } else {
+            None
+        };
+        prepared.push(PreparedWorkflowStep {
+            step_key: item.step_key.clone(),
+            step_type: item.step_type.clone(),
+            title: item.title.clone(),
+            command: item.command.clone(),
+            config_json,
+            slack_notify,
+        });
+    }
+    Ok(prepared)
+}
+
+fn upsert_prepared_workflow_steps(
+    conn: &rusqlite::Connection,
+    task_id: i64,
+    prepared: &[PreparedWorkflowStep],
+) -> Result<Vec<db::TaskStep>, String> {
+    let mut out = Vec::with_capacity(prepared.len());
+    for item in prepared {
+        let step = db::upsert_task_step_with_config(
+            conn,
+            task_id,
+            &item.step_key,
+            &item.step_type,
+            &item.title,
+            "pending",
+            Some(&item.command),
+            "",
+            item.config_json.as_deref(),
+            false,
+            false,
+        )?;
+        out.push(step);
+
+        if let Some(ref notify) = item.slack_notify {
+            let notify_step = db::upsert_task_step_with_config(
+                conn,
+                task_id,
+                &notify.notify_key,
+                "slack_notification",
+                &notify.title,
+                "pending",
+                Some(&notify.channel_id),
+                "",
+                Some(&notify.config_json),
+                false,
+                false,
+            )?;
+            out.push(notify_step);
+        }
+    }
+    Ok(out)
+}
+
+pub(crate) fn start_workflow_steps_tx(
+    conn: &mut rusqlite::Connection,
+    task_id: i64,
+    prepared: &[PreparedWorkflowStep],
+) -> Result<Vec<db::TaskStep>, String> {
+    let tx = conn.transaction().map_err(|e| e.to_string())?;
+    let created_steps = upsert_prepared_workflow_steps(&tx, task_id, prepared)?;
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(created_steps)
+}
+
+pub(crate) fn retry_workflow_steps_tx(
+    conn: &mut rusqlite::Connection,
+    task_id: i64,
+    prepared: &[PreparedWorkflowStep],
+    step_keys: &[String],
+) -> Result<Vec<db::TaskStep>, String> {
+    let tx = conn.transaction().map_err(|e| e.to_string())?;
+    let reset_steps = upsert_prepared_workflow_steps(&tx, task_id, prepared)?;
+    db::reset_steps_telemetry(&tx, task_id, step_keys).map_err(|e| e.to_string())?;
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(reset_steps)
+}
+
+fn step_command_from_subtitle<F>(s: &db::TaskStep, default_summary: F) -> String
+where
+    F: FnOnce() -> String,
+{
+    s.subtitle
+        .clone()
+        .filter(|sub| !sub.trim().is_empty())
+        .unwrap_or_else(default_summary)
+}
+
+fn parse_typed_step_config<T: serde::de::DeserializeOwned>(
+    s: &db::TaskStep,
+    step_type: &str,
+) -> Result<T, String> {
+    let raw = s
+        .config_json
+        .as_deref()
+        .map(str::trim)
+        .filter(|raw| !raw.is_empty())
+        .ok_or_else(|| {
+            format!(
+                "Missing config_json for workflow step '{}' (type '{step_type}')",
+                s.step_key
+            )
+        })?;
+    serde_json::from_str::<T>(raw).map_err(|e| {
+        format!(
+            "Invalid config_json for workflow step '{}' (type '{step_type}'): {e}",
+            s.step_key
+        )
+    })
+}
+
+fn build_github_mcp_exec_step(
+    s: &db::TaskStep,
+    cfg: workflow_spec::GithubMcpStepConfig,
+    slack_notification: Option<workflow_spec::SlackNotificationConfig>,
+) -> WorkflowExecutionStep {
+    let command = step_command_from_subtitle(s, || workflow_spec::format_github_mcp_summary(&cfg));
+    WorkflowExecutionStep {
+        step_key: s.step_key.clone(),
+        step_type: "github_mcp".to_string(),
+        title: s.title.clone(),
+        command,
+        agent_config: None,
+        github_config: Some(cfg),
+        commit_push_config: None,
+        create_pr_config: None,
+        js_script_config: None,
+        js_install_config: None,
+        slack_notification,
+    }
+}
+
+fn build_commit_push_exec_step(
+    s: &db::TaskStep,
+    cfg: workflow_spec::CommitPushStepConfig,
+    slack_notification: Option<workflow_spec::SlackNotificationConfig>,
+) -> WorkflowExecutionStep {
+    let command = step_command_from_subtitle(s, || workflow_spec::format_commit_push_summary(&cfg));
+    WorkflowExecutionStep {
+        step_key: s.step_key.clone(),
+        step_type: "commit_push".to_string(),
+        title: s.title.clone(),
+        command,
+        agent_config: None,
+        github_config: None,
+        commit_push_config: Some(cfg),
+        create_pr_config: None,
+        js_script_config: None,
+        js_install_config: None,
+        slack_notification,
+    }
+}
+
+fn build_create_pr_exec_step(
+    s: &db::TaskStep,
+    cfg: workflow_spec::CreatePullRequestStepConfig,
+    slack_notification: Option<workflow_spec::SlackNotificationConfig>,
+) -> WorkflowExecutionStep {
+    let command = step_command_from_subtitle(s, || workflow_spec::format_create_pr_summary(&cfg));
+    WorkflowExecutionStep {
+        step_key: s.step_key.clone(),
+        step_type: "create_pull_request".to_string(),
+        title: s.title.clone(),
+        command,
+        agent_config: None,
+        github_config: None,
+        commit_push_config: None,
+        create_pr_config: Some(cfg),
+        js_script_config: None,
+        js_install_config: None,
+        slack_notification,
+    }
+}
+
+fn build_js_script_exec_step(
+    s: &db::TaskStep,
+    cfg: workflow_spec::JsScriptStepConfig,
+    slack_notification: Option<workflow_spec::SlackNotificationConfig>,
+) -> WorkflowExecutionStep {
+    let command = step_command_from_subtitle(s, || workflow_spec::format_js_script_summary(&cfg));
+    WorkflowExecutionStep {
+        step_key: s.step_key.clone(),
+        step_type: "js_script".to_string(),
+        title: s.title.clone(),
+        command,
+        agent_config: None,
+        github_config: None,
+        commit_push_config: None,
+        create_pr_config: None,
+        js_script_config: Some(cfg),
+        js_install_config: None,
+        slack_notification,
+    }
+}
+
+fn build_js_install_exec_step(
+    s: &db::TaskStep,
+    cfg: workflow_spec::JsInstallStepConfig,
+    slack_notification: Option<workflow_spec::SlackNotificationConfig>,
+) -> WorkflowExecutionStep {
+    let command = step_command_from_subtitle(s, || workflow_spec::format_js_install_summary(&cfg));
+    WorkflowExecutionStep {
+        step_key: s.step_key.clone(),
+        step_type: "js_install".to_string(),
+        title: s.title.clone(),
+        command,
+        agent_config: None,
+        github_config: None,
+        commit_push_config: None,
+        create_pr_config: None,
+        js_script_config: None,
+        js_install_config: Some(cfg),
+        slack_notification,
+    }
+}
+
+fn build_ai_agent_exec_step(
+    s: &db::TaskStep,
+    cfg: workflow_spec::AiAgentConfig,
+    slack_notification: Option<workflow_spec::SlackNotificationConfig>,
+) -> WorkflowExecutionStep {
+    let command = step_command_from_subtitle(s, || workflow_spec::format_ai_agent_summary(&cfg));
+    WorkflowExecutionStep {
+        step_key: s.step_key.clone(),
+        step_type: "ai_agent".to_string(),
+        title: s.title.clone(),
+        command,
+        agent_config: Some(cfg),
+        github_config: None,
+        commit_push_config: None,
+        create_pr_config: None,
+        js_script_config: None,
+        js_install_config: None,
+        slack_notification,
+    }
+}
+
+fn reconstruct_workflow_execution_step(
+    s: &db::TaskStep,
+    slack_notification: Option<workflow_spec::SlackNotificationConfig>,
+) -> Result<Option<WorkflowExecutionStep>, String> {
+    match s.step_type.trim() {
+        "github_mcp" => {
+            let cfg =
+                parse_typed_step_config::<workflow_spec::GithubMcpStepConfig>(s, "github_mcp")?;
+            Ok(Some(build_github_mcp_exec_step(s, cfg, slack_notification)))
+        }
+        "commit_push" => {
+            let cfg =
+                parse_typed_step_config::<workflow_spec::CommitPushStepConfig>(s, "commit_push")?;
+            Ok(Some(build_commit_push_exec_step(
+                s,
+                cfg,
+                slack_notification,
+            )))
+        }
+        "create_pull_request" => {
+            let cfg = parse_typed_step_config::<workflow_spec::CreatePullRequestStepConfig>(
+                s,
+                "create_pull_request",
+            )?;
+            Ok(Some(build_create_pr_exec_step(s, cfg, slack_notification)))
+        }
+        "js_script" => {
+            let cfg = parse_typed_step_config::<workflow_spec::JsScriptStepConfig>(s, "js_script")?;
+            Ok(Some(build_js_script_exec_step(s, cfg, slack_notification)))
+        }
+        "js_install" => {
+            let cfg =
+                parse_typed_step_config::<workflow_spec::JsInstallStepConfig>(s, "js_install")?;
+            Ok(Some(build_js_install_exec_step(s, cfg, slack_notification)))
+        }
+        "ai_agent" => {
+            let cfg = parse_typed_step_config::<workflow_spec::AiAgentConfig>(s, "ai_agent")?;
+            Ok(Some(build_ai_agent_exec_step(s, cfg, slack_notification)))
+        }
+        "script" | "" => {
+            if let Some(raw) = s
+                .config_json
+                .as_deref()
+                .map(str::trim)
+                .filter(|r| !r.is_empty())
+            {
+                if let Ok(cfg) = serde_json::from_str::<workflow_spec::GithubMcpStepConfig>(raw) {
+                    return Ok(Some(build_github_mcp_exec_step(s, cfg, slack_notification)));
+                }
+                if let Ok(cfg) = serde_json::from_str::<workflow_spec::CommitPushStepConfig>(raw) {
+                    return Ok(Some(build_commit_push_exec_step(
+                        s,
+                        cfg,
+                        slack_notification,
+                    )));
+                }
+                if let Ok(cfg) = serde_json::from_str::<workflow_spec::AiAgentConfig>(raw) {
+                    return Ok(Some(build_ai_agent_exec_step(s, cfg, slack_notification)));
+                }
+                if let Ok(cfg) =
+                    serde_json::from_str::<workflow_spec::CreatePullRequestStepConfig>(raw)
+                {
+                    return Ok(Some(build_create_pr_exec_step(s, cfg, slack_notification)));
+                }
+                if let Ok(cfg) = serde_json::from_str::<workflow_spec::JsScriptStepConfig>(raw) {
+                    return Ok(Some(build_js_script_exec_step(s, cfg, slack_notification)));
+                }
+                if let Ok(cfg) = serde_json::from_str::<workflow_spec::JsInstallStepConfig>(raw) {
+                    return Ok(Some(build_js_install_exec_step(s, cfg, slack_notification)));
+                }
+            }
+
+            let cmd = s.subtitle.as_deref().unwrap_or("").trim();
+            if cmd.is_empty() {
+                Ok(None)
+            } else {
+                Ok(Some(WorkflowExecutionStep {
+                    step_key: s.step_key.clone(),
+                    step_type: "script".to_string(),
+                    title: s.title.clone(),
+                    command: cmd.to_string(),
+                    agent_config: None,
+                    github_config: None,
+                    commit_push_config: None,
+                    create_pr_config: None,
+                    js_script_config: None,
+                    js_install_config: None,
+                    slack_notification,
+                }))
+            }
+        }
+        other => Err(format!(
+            "Unsupported workflow step type '{other}' for step '{}'",
+            s.step_key
+        )),
+    }
+}
+
+pub fn reconstruct_retry_workflow_steps(
+    existing_steps: &[db::TaskStep],
+    from_step_key: Option<&str>,
+) -> Result<Vec<WorkflowExecutionStep>, String> {
+    let mut notify_by_parent: HashMap<String, workflow_spec::SlackNotificationConfig> =
+        HashMap::new();
+    for s in existing_steps {
+        if s.step_type == "slack_notification"
+            && let Some(cfg) = s.config_json.as_deref().and_then(|raw| {
+                serde_json::from_str::<workflow_spec::SlackNotificationTaskConfig>(raw).ok()
+            })
+        {
+            notify_by_parent.insert(
+                cfg.parent_step_key,
+                workflow_spec::SlackNotificationConfig {
+                    channel_id: cfg.channel_id,
+                    message_template: cfg.message_template,
+                },
+            );
+        }
+    }
+
+    let workflow_steps: Vec<&db::TaskStep> = existing_steps
+        .iter()
+        .filter(|s| {
+            s.step_key.starts_with(STEP_WORKFLOW_PREFIX) && s.step_type != "slack_notification"
+        })
+        .collect();
+
+    if workflow_steps.is_empty() {
+        if let Some(key) = from_step_key {
+            return Err(format!("Workflow step '{key}' not found for retry"));
+        }
+        return Ok(Vec::new());
+    }
+
+    let start_idx = if let Some(key) = from_step_key {
+        workflow_steps
+            .iter()
+            .position(|s| s.step_key == key)
+            .ok_or_else(|| format!("Workflow step '{key}' not found for retry"))?
+    } else {
+        workflow_steps
+            .iter()
+            .position(|s| s.status != "completed")
+            .unwrap_or(0)
+    };
+
+    let mut to_run = Vec::with_capacity(workflow_steps.len() - start_idx);
+    for s in &workflow_steps[start_idx..] {
+        if let Some(step) =
+            reconstruct_workflow_execution_step(s, notify_by_parent.get(&s.step_key).cloned())?
+        {
+            to_run.push(step);
+        }
+    }
+    Ok(to_run)
+}
+
+#[derive(Clone)]
+pub struct WorkflowRunner {
+    pub repo: Arc<dyn WorkflowRepo>,
+    pub events: Arc<dyn WorkflowEventSink>,
+    pub log_flusher: Option<Arc<StepLogFlusher>>,
+    pub terminal: Arc<dyn TerminalSpawner>,
+    pub llm: Arc<dyn LlmCompleter>,
+    pub pr_refresh: Arc<dyn PrRefreshTrigger>,
+    pub mcp: Arc<dyn WorkflowMcpBridge>,
+    pub hooks: Arc<dyn ClaudeHooksPreparer>,
+}
+
+impl WorkflowRunner {
+    pub(crate) fn emit_step_updated(&self, task_id: i64, step: db::TaskStep) {
+        self.events
+            .emit_step_updated(TaskStepUpdatedEvent { task_id, step });
+    }
+
+    pub(crate) fn discard_steps<R, F>(&self, task_id: i64, step_keys: Option<&[String]>, op: F) -> R
+    where
+        F: FnOnce() -> R,
+    {
+        if let Some(ref flusher) = self.log_flusher {
+            flusher.discard_steps_and_run(task_id, step_keys, op)
+        } else {
+            op()
+        }
+    }
+
+    pub(crate) fn emit_and_append_log(&self, task_id: i64, step_key: &str, chunk: &str) {
+        if chunk.is_empty() {
+            return;
+        }
+        if let Some(ref flusher) = self.log_flusher {
+            let outcome = flusher.buffer().push(task_id, step_key, chunk);
+            self.events.emit_step_log(TaskStepLogEvent {
+                task_id,
+                step_key: step_key.to_string(),
+                chunk: chunk.to_string(),
+            });
+            if outcome == PushOutcome::FlushNeeded {
+                let _ = flusher.flush_step(task_id, step_key);
+            }
+            return;
+        }
+        let _ = self.repo.append_task_step_logs_batch(&[(
+            task_id,
+            step_key.to_string(),
+            chunk.to_string(),
+        )]);
+        self.events.emit_step_log(TaskStepLogEvent {
+            task_id,
+            step_key: step_key.to_string(),
+            chunk: chunk.to_string(),
+        });
+    }
+
+    pub(crate) fn finish_step(
+        &self,
+        task_id: i64,
+        step_key: &str,
+        status: &str,
+        subtitle: Option<&str>,
+    ) {
+        let result = if let Some(ref flusher) = self.log_flusher {
+            flusher.with_flushed_step(task_id, step_key, |pending| {
+                self.repo
+                    .finish_task_step_with_pending_log(task_id, step_key, pending, status, subtitle)
+            })
+        } else {
+            self.repo
+                .finish_task_step_with_pending_log(task_id, step_key, None, status, subtitle)
+        };
+        if let Ok(step) = result {
+            self.emit_step_updated(task_id, step);
+        }
+    }
+
+    /// Initializes the `project_setup` step for a task and spawns the install command in the background.
+    pub fn start_project_setup(
+        &self,
+        task_id: i64,
+        worktree_path: String,
+    ) -> Result<db::TaskStep, String> {
+        let dir = Path::new(&worktree_path);
+        let Some(pm) = tech::detect_package_manager(dir) else {
+            let step_keys = [STEP_PROJECT_SETUP.to_string()];
+            let step = self.discard_steps(task_id, Some(&step_keys), || {
+                self.repo.upsert_task_step_with_config(
+                    task_id,
+                    STEP_PROJECT_SETUP,
+                    "script",
+                    "Project setup",
+                    "skipped",
+                    Some("No package.json detected"),
+                    "No package.json found in worktree; skipping dependency installation.\n",
+                    None,
+                    true,
+                    true,
+                )
+            })?;
+            self.emit_step_updated(task_id, step.clone());
+            return Ok(step);
+        };
+
+        let cmd_label = pm.command_str();
+        let header_log = format!("$ {cmd_label}  (cwd: {worktree_path})\n\n");
+
+        let step_keys = [STEP_PROJECT_SETUP.to_string()];
+        let step = self.discard_steps(task_id, Some(&step_keys), || {
+            self.repo.upsert_task_step_with_config(
+                task_id,
+                STEP_PROJECT_SETUP,
+                "script",
+                "Project setup",
+                "in_progress",
+                Some(cmd_label),
+                &header_log,
+                None,
+                true,
+                false,
+            )
+        })?;
+
+        self.emit_step_updated(task_id, step.clone());
+
+        let runner = self.clone();
+        std::thread::spawn(move || {
+            run_shell_command_for_step(
+                &runner,
+                task_id,
+                STEP_PROJECT_SETUP,
+                &worktree_path,
+                cmd_label,
+            );
+        });
+
+        Ok(step)
+    }
+
+    /// Initializes all workflow steps as `pending` and runs them sequentially (fail-fast).
+    pub fn start_workflow_steps(
+        &self,
+        task_id: i64,
+        worktree_path: String,
+        steps: Vec<WorkflowExecutionStep>,
+    ) -> Result<Vec<db::TaskStep>, String> {
+        if steps.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let prepared = prepare_workflow_steps(&steps)?;
+        let mut discard_keys: Vec<String> = Vec::with_capacity(prepared.len() * 2);
+        for item in &prepared {
+            discard_keys.push(item.step_key.clone());
+            if let Some(ref notify) = item.slack_notify {
+                discard_keys.push(notify.notify_key.clone());
+            }
+        }
+        let created_steps = self.discard_steps(task_id, Some(&discard_keys), || {
+            self.repo.start_workflow_steps_tx(task_id, &prepared)
+        })?;
+
+        for step in &created_steps {
+            self.emit_step_updated(task_id, step.clone());
+        }
+
+        let runner = self.clone();
+        std::thread::spawn(move || {
+            runner.execute_workflow_sequence(task_id, &worktree_path, steps);
+        });
+
+        Ok(created_steps)
+    }
+
+    /// Retries a task's workflow starting from `from_step_key` (or the first non-completed step).
+    pub fn retry_workflow_steps(
+        &self,
+        task_id: i64,
+        worktree_path: String,
+        from_step_key: Option<String>,
+    ) -> Result<Vec<db::TaskStep>, String> {
+        let existing_steps = self.repo.list_task_steps(task_id)?;
+
+        let to_run = reconstruct_retry_workflow_steps(&existing_steps, from_step_key.as_deref())?;
+        if to_run.is_empty() {
+            let has_workflow_steps = existing_steps.iter().any(|s| {
+                s.step_key.starts_with(STEP_WORKFLOW_PREFIX) && s.step_type != "slack_notification"
+            });
+            if !has_workflow_steps {
+                let step = self.start_project_setup(task_id, worktree_path)?;
+                return Ok(vec![step]);
+            }
+            return Ok(Vec::new());
+        }
+
+        let prepared = prepare_workflow_steps(&to_run)?;
+        let step_keys: Vec<String> = to_run.iter().map(|s| s.step_key.clone()).collect();
+        let mut discard_keys: Vec<String> = Vec::with_capacity(prepared.len() * 2);
+        for item in &prepared {
+            discard_keys.push(item.step_key.clone());
+            if let Some(ref notify) = item.slack_notify {
+                discard_keys.push(notify.notify_key.clone());
+            }
+        }
+        let reset_steps = self.discard_steps(task_id, Some(&discard_keys), || {
+            self.repo
+                .retry_workflow_steps_tx(task_id, &prepared, &step_keys)
+        })?;
+
+        for step in &reset_steps {
+            self.emit_step_updated(task_id, step.clone());
+        }
+
+        let runner = self.clone();
+        std::thread::spawn(move || {
+            runner.execute_workflow_sequence(task_id, &worktree_path, to_run);
+        });
+
+        Ok(reset_steps)
+    }
+
+    pub fn retry_slack_notification(
+        &self,
+        task_id: i64,
+        step_key: String,
+    ) -> Result<db::TaskStep, String> {
+        let (notify_step, parent_step, notif) =
+            prepare_slack_notification_retry(self, task_id, &step_key)?;
+
+        let runner = self.clone();
+        std::thread::spawn(move || {
+            run_slack_notification_sidekick(
+                &runner,
+                task_id,
+                &parent_step.step_key,
+                &parent_step.step_type,
+                &parent_step.title,
+                &notif,
+            );
+        });
+
+        Ok(notify_step)
+    }
+
+    pub(crate) fn execute_workflow_sequence(
+        &self,
+        task_id: i64,
+        worktree_path: &str,
+        steps: Vec<WorkflowExecutionStep>,
+    ) {
+        let recorded_base_commit = self
+            .repo
+            .get_earliest_task_base_commit(task_id)
+            .ok()
+            .flatten();
+        let workflow_base_commit =
+            recorded_base_commit.or_else(|| git::get_head_commit(worktree_path));
+
+        for item in steps {
+            match self.repo.get_task(task_id) {
+                Ok(Some(_)) => {}
+                Ok(None) | Err(_) => return,
+            }
+
+            let header_log = if item.step_type == "ai_agent" {
+                let prompt_preview = item
+                    .agent_config
+                    .as_ref()
+                    .map(|c| c.prompt.as_str())
+                    .unwrap_or("");
+                format!(
+                    "Agent: {}  (cwd: {})\nPrompt:\n{}\n\n",
+                    item.command, worktree_path, prompt_preview
+                )
+            } else {
+                format!("$ {}  (cwd: {})\n\n", item.command, worktree_path)
+            };
+
+            let config_json = item
+                .agent_config
+                .as_ref()
+                .and_then(|c| serde_json::to_string(c).ok());
+
+            let step_key_discard = [item.step_key.clone()];
+            let updated = self.discard_steps(task_id, Some(&step_key_discard), || {
+                self.repo.upsert_task_step_with_config(
+                    task_id,
+                    &item.step_key,
+                    &item.step_type,
+                    &item.title,
+                    "in_progress",
+                    Some(&item.command),
+                    &header_log,
+                    config_json.as_deref(),
+                    true,
+                    false,
+                )
+            });
+            let step = match updated {
+                Ok(step) => step,
+                Err(_) => return,
+            };
+            self.emit_step_updated(task_id, step);
+
+            let _ = self.repo.set_step_base_commit(
+                task_id,
+                &item.step_key,
+                workflow_base_commit.as_deref(),
+            );
+
+            let step_started_at = std::time::SystemTime::now();
+
+            let mut imported_diff_snapshot: Option<String> = None;
+            let ok = if item.step_type == "github_mcp" {
+                if let Some(ref cfg) = item.github_config {
+                    run_github_mcp_step(self, task_id, &item, worktree_path, cfg)
+                } else {
+                    self.emit_and_append_log(
+                        task_id,
+                        &item.step_key,
+                        "Missing GitHub MCP step configuration.\n",
+                    );
+                    self.finish_step(task_id, &item.step_key, "failed", Some(&item.command));
+                    false
+                }
+            } else if item.step_type == "commit_push" {
+                if let Some(ref cfg) = item.commit_push_config {
+                    run_commit_push_step(self, task_id, &item, worktree_path, cfg)
+                } else {
+                    self.emit_and_append_log(
+                        task_id,
+                        &item.step_key,
+                        "Missing Commit & Push step configuration.\n",
+                    );
+                    self.finish_step(task_id, &item.step_key, "failed", Some(&item.command));
+                    false
+                }
+            } else if item.step_type == "create_pull_request" {
+                if let Some(ref cfg) = item.create_pr_config {
+                    run_create_pr_step(
+                        self,
+                        task_id,
+                        &item,
+                        worktree_path,
+                        cfg,
+                        &mut imported_diff_snapshot,
+                    )
+                } else {
+                    self.emit_and_append_log(
+                        task_id,
+                        &item.step_key,
+                        "Missing Create Pull Request step configuration.\n",
+                    );
+                    self.finish_step(task_id, &item.step_key, "failed", Some(&item.command));
+                    false
+                }
+            } else if item.step_type == "ai_agent" {
+                if let Some(ref cfg) = item.agent_config {
+                    run_ai_agent_step(self, task_id, &item, worktree_path, cfg)
+                } else {
+                    self.emit_and_append_log(
+                        task_id,
+                        &item.step_key,
+                        "Missing AI agent configuration.\n",
+                    );
+                    self.finish_step(task_id, &item.step_key, "failed", Some(&item.command));
+                    false
+                }
+            } else if item.step_type == "js_script" {
+                if let Some(ref cfg) = item.js_script_config {
+                    run_js_script_step(self, task_id, &item, worktree_path, cfg)
+                } else {
+                    self.emit_and_append_log(
+                        task_id,
+                        &item.step_key,
+                        "Missing JS script step configuration.\n",
+                    );
+                    self.finish_step(task_id, &item.step_key, "failed", Some(&item.command));
+                    false
+                }
+            } else if item.step_type == "js_install" {
+                if let Some(ref cfg) = item.js_install_config {
+                    run_js_install_step(self, task_id, &item, worktree_path, cfg)
+                } else {
+                    self.emit_and_append_log(
+                        task_id,
+                        &item.step_key,
+                        "Missing JS install step configuration.\n",
+                    );
+                    self.finish_step(task_id, &item.step_key, "failed", Some(&item.command));
+                    false
+                }
+            } else {
+                run_shell_command_for_step(
+                    self,
+                    task_id,
+                    &item.step_key,
+                    worktree_path,
+                    &item.command,
+                )
+            };
+
+            let diff_snapshot = imported_diff_snapshot.unwrap_or_else(|| {
+                git::capture_worktree_diff(worktree_path, workflow_base_commit.as_deref())
+            });
+            let collected_transcripts = if item.step_type == "ai_agent" {
+                self.hooks.collect_worktree_transcripts(
+                    task_id,
+                    &item.step_key,
+                    worktree_path,
+                    step_started_at,
+                )
+            } else {
+                Vec::new()
+            };
+            if let Ok(Some(telemetry)) = self.repo.record_step_telemetry_and_diff(
+                task_id,
+                &item.step_key,
+                &collected_transcripts,
+                &diff_snapshot,
+            ) {
+                self.events.emit_telemetry_updated(telemetry);
+            }
+
+            if !ok {
+                break;
+            }
+
+            if let Some(ref notif) = item.slack_notification {
+                if !matches!(self.repo.get_task(task_id), Ok(Some(_))) {
+                    return;
+                }
+                // Side-kick notification failures mark the notification step failed,
+                // but intentionally do NOT fail or halt the parent workflow.
+                run_slack_notification_sidekick(
+                    self,
+                    task_id,
+                    &item.step_key,
+                    &item.step_type,
+                    &item.title,
+                    notif,
+                );
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::STEP_WORKTREE_CREATED;
+    use super::super::test_fixtures::{
+        build_test_runner_harness, make_base_gh_cfg, make_task_step_fixture, seed_setup_test_task,
+        seed_setup_test_task_with_path,
+    };
+    use super::{
+        LOG_BATCH_MAX_AGE, LOG_BATCH_MAX_BYTES, PushOutcome, SqliteWorkflowRepo, StepLogBuffer,
+        StepLogFlushFn, StepLogFlusher, WorkflowExecutionStep, WorkflowRepo,
+        prepare_workflow_steps, reconstruct_retry_workflow_steps, retry_workflow_steps_tx,
+        serialize_step_config, start_workflow_steps_tx,
+    };
+    use crate::{db, workflow_spec};
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn test_serialize_step_config_dispatches_by_step_type() {
+        let make_exec_step = |step_type: &str| WorkflowExecutionStep {
+            step_key: "k".to_string(),
+            step_type: step_type.to_string(),
+            title: "t".to_string(),
+            command: "c".to_string(),
+            agent_config: None,
+            github_config: None,
+            commit_push_config: None,
+            create_pr_config: None,
+            js_script_config: None,
+            js_install_config: None,
+            slack_notification: None,
+        };
+
+        let mut gh = make_exec_step("github_mcp");
+        assert_eq!(serialize_step_config(&gh).unwrap(), None);
+        gh.github_config = Some(make_base_gh_cfg("pull_request_read"));
+        let gh_json = serialize_step_config(&gh).unwrap().unwrap();
+        assert!(gh_json.contains("pull_request_read"));
+
+        let mut cp = make_exec_step("commit_push");
+        assert_eq!(serialize_step_config(&cp).unwrap(), None);
+        cp.commit_push_config = Some(workflow_spec::CommitPushStepConfig {
+            message_template: "msg".to_string(),
+            summary_prompt: None,
+            agent: "local".to_string(),
+            model: None,
+            effort: None,
+        });
+        assert!(serialize_step_config(&cp).unwrap().unwrap().contains("msg"));
+
+        let mut pr = make_exec_step("create_pull_request");
+        assert_eq!(serialize_step_config(&pr).unwrap(), None);
+        pr.create_pr_config = Some(workflow_spec::CreatePullRequestStepConfig {
+            template_path: None,
+            custom_template: "tpl".to_string(),
+            prompt: "p".to_string(),
+            agent: "claude".to_string(),
+            model: None,
+            effort: None,
+            base_branch: None,
+            draft: false,
+        });
+        assert!(serialize_step_config(&pr).unwrap().unwrap().contains("tpl"));
+
+        let mut js_s = make_exec_step("js_script");
+        assert_eq!(serialize_step_config(&js_s).unwrap(), None);
+        js_s.js_script_config = Some(workflow_spec::JsScriptStepConfig {
+            package_manager: "pnpm".to_string(),
+            script: "build".to_string(),
+            cwd: ".".to_string(),
+            args: String::new(),
+        });
+        assert!(
+            serialize_step_config(&js_s)
+                .unwrap()
+                .unwrap()
+                .contains("build")
+        );
+
+        let mut js_i = make_exec_step("js_install");
+        assert_eq!(serialize_step_config(&js_i).unwrap(), None);
+        js_i.js_install_config = Some(workflow_spec::JsInstallStepConfig {
+            package_manager: "npm".to_string(),
+            cwd: "apps/web".to_string(),
+            args: String::new(),
+        });
+        assert!(
+            serialize_step_config(&js_i)
+                .unwrap()
+                .unwrap()
+                .contains("apps/web")
+        );
+
+        let mut ai = make_exec_step("ai_agent");
+        assert_eq!(serialize_step_config(&ai).unwrap(), None);
+        ai.agent_config = Some(workflow_spec::AiAgentConfig {
+            agent: "claude".to_string(),
+            model: None,
+            effort: None,
+            permission_mode: "default".to_string(),
+            interactive: false,
+            prompt: "solve".to_string(),
+        });
+        assert!(
+            serialize_step_config(&ai)
+                .unwrap()
+                .unwrap()
+                .contains("solve")
+        );
+    }
+
+    #[test]
+    fn start_workflow_steps_tx_commits_with_slack_notify_and_rolls_back_on_error() {
+        let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+        db::init_schema(&conn).unwrap();
+        let task = seed_setup_test_task(&conn);
+
+        let steps = vec![
+            WorkflowExecutionStep {
+                step_key: "workflow_step_1".to_string(),
+                step_type: "script".to_string(),
+                title: "Build".to_string(),
+                command: "pnpm build".to_string(),
+                agent_config: None,
+                github_config: None,
+                commit_push_config: None,
+                create_pr_config: None,
+                js_script_config: None,
+                js_install_config: None,
+                slack_notification: Some(workflow_spec::SlackNotificationConfig {
+                    channel_id: "C999".to_string(),
+                    message_template: "Built {key}".to_string(),
+                }),
+            },
+            WorkflowExecutionStep {
+                step_key: "workflow_step_2".to_string(),
+                step_type: "script".to_string(),
+                title: "Test".to_string(),
+                command: "pnpm test".to_string(),
+                agent_config: None,
+                github_config: None,
+                commit_push_config: None,
+                create_pr_config: None,
+                js_script_config: None,
+                js_install_config: None,
+                slack_notification: None,
+            },
+        ];
+
+        let prepared = prepare_workflow_steps(&steps).unwrap();
+        let created = start_workflow_steps_tx(&mut conn, task.id, &prepared).unwrap();
+        assert_eq!(created.len(), 3);
+        assert_eq!(created[0].step_key, "workflow_step_1");
+        assert_eq!(created[1].step_key, "workflow_step_1_notify");
+        assert_eq!(created[1].step_type, "slack_notification");
+        assert_eq!(created[2].step_key, "workflow_step_2");
+        assert!(created.iter().all(|s| s.status == "pending"));
+
+        // Mark step 1 completed, then inject failure on step 2 to verify full rollback.
+        db::finish_task_step(&conn, task.id, "workflow_step_1", "completed", Some("ok")).unwrap();
+        conn.execute_batch(
+            "CREATE TEMP TRIGGER fail_step_2_upsert BEFORE UPDATE ON task_steps
+             WHEN NEW.step_key = 'workflow_step_2'
+             BEGIN SELECT RAISE(ABORT, 'injected_step_2_fail'); END;",
+        )
+        .unwrap();
+
+        let err = start_workflow_steps_tx(&mut conn, task.id, &prepared).unwrap_err();
+        assert!(err.contains("injected_step_2_fail"));
+        let persisted = db::list_task_steps(&conn, task.id).unwrap();
+        let step_1 = persisted
+            .iter()
+            .find(|s| s.step_key == "workflow_step_1")
+            .unwrap();
+        assert_eq!(step_1.status, "completed");
+
+        // Foreign key enforcement must also reject nonexistent task_id cleanly.
+        assert!(start_workflow_steps_tx(&mut conn, 999_999, &prepared).is_err());
+    }
+
+    #[test]
+    fn retry_workflow_steps_tx_resets_steps_and_telemetry_atomically_and_rolls_back_on_error() {
+        let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+        db::init_schema(&conn).unwrap();
+        let task = seed_setup_test_task(&conn);
+
+        db::upsert_task_step(
+            &conn,
+            task.id,
+            "workflow_step_1",
+            "Step 1",
+            "completed",
+            Some("echo 1"),
+            "done\n",
+            true,
+            true,
+        )
+        .unwrap();
+        db::upsert_task_step(
+            &conn,
+            task.id,
+            "workflow_step_2",
+            "Step 2",
+            "failed",
+            Some("echo 2"),
+            "boom\n",
+            true,
+            true,
+        )
+        .unwrap();
+        db::upsert_step_session(&conn, task.id, "workflow_step_1", "sess-1").unwrap();
+        db::upsert_step_session(&conn, task.id, "workflow_step_2", "sess-2").unwrap();
+
+        let retry_steps = vec![WorkflowExecutionStep {
+            step_key: "workflow_step_2".to_string(),
+            step_type: "script".to_string(),
+            title: "Step 2".to_string(),
+            command: "echo 2".to_string(),
+            agent_config: None,
+            github_config: None,
+            commit_push_config: None,
+            create_pr_config: None,
+            js_script_config: None,
+            js_install_config: None,
+            slack_notification: None,
+        }];
+        let prepared = prepare_workflow_steps(&retry_steps).unwrap();
+        let step_keys = vec!["workflow_step_2".to_string()];
+
+        // First verify rollback when reset_steps_telemetry aborts mid-transaction.
+        conn.execute_batch(
+            "CREATE TEMP TRIGGER fail_telemetry_delete BEFORE DELETE ON step_telemetry
+             BEGIN SELECT RAISE(ABORT, 'injected_telemetry_fail'); END;",
+        )
+        .unwrap();
+        let err = retry_workflow_steps_tx(&mut conn, task.id, &prepared, &step_keys).unwrap_err();
+        assert!(err.contains("injected_telemetry_fail"));
+        let step_2_after_abort = db::get_task_step(&conn, task.id, "workflow_step_2")
+            .unwrap()
+            .unwrap();
+        assert_eq!(step_2_after_abort.status, "failed");
+        assert_eq!(step_2_after_abort.logs, "boom\n");
+        assert!(
+            db::get_step_telemetry(&conn, task.id, "workflow_step_2")
+                .unwrap()
+                .is_some()
+        );
+        conn.execute_batch("DROP TRIGGER fail_telemetry_delete;")
+            .unwrap();
+
+        // Happy path commits step reset AND telemetry deletion together, preserving step 1.
+        let reset = retry_workflow_steps_tx(&mut conn, task.id, &prepared, &step_keys).unwrap();
+        assert_eq!(reset.len(), 1);
+        assert_eq!(reset[0].status, "pending");
+        assert_eq!(reset[0].completed_at, None);
+        assert!(
+            db::get_step_telemetry(&conn, task.id, "workflow_step_2")
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            db::get_task_step(&conn, task.id, "workflow_step_1")
+                .unwrap()
+                .unwrap()
+                .status,
+            "completed"
+        );
+        assert!(
+            db::get_step_telemetry(&conn, task.id, "workflow_step_1")
+                .unwrap()
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn reconstruct_retry_workflow_steps_round_trips_all_step_types_and_preserves_ai_agent() {
+        let ai_cfg = workflow_spec::AiAgentConfig {
+            agent: "claude".to_string(),
+            model: Some("sonnet".to_string()),
+            effort: Some("high".to_string()),
+            permission_mode: "acceptEdits".to_string(),
+            interactive: true,
+            prompt: "Implement SF-42".to_string(),
+        };
+        let pr_cfg = workflow_spec::CreatePullRequestStepConfig {
+            template_path: Some(".github/pull_request_template.md".to_string()),
+            custom_template: String::new(),
+            prompt: "Summarize PR".to_string(),
+            agent: "claude".to_string(),
+            model: Some("haiku".to_string()),
+            effort: Some("low".to_string()),
+            base_branch: Some("main".to_string()),
+            draft: true,
+        };
+        let gh_cfg = make_base_gh_cfg("create_pull_request");
+        let commit_cfg = workflow_spec::CommitPushStepConfig {
+            message_template: "feat({key}): {title}".to_string(),
+            summary_prompt: Some("Short diff summary".to_string()),
+            agent: "claude".to_string(),
+            model: Some("haiku".to_string()),
+            effort: None,
+        };
+        let js_script_cfg = workflow_spec::JsScriptStepConfig {
+            package_manager: "pnpm".to_string(),
+            script: "test".to_string(),
+            cwd: "apps/web".to_string(),
+            args: "--run".to_string(),
+        };
+        let js_install_cfg = workflow_spec::JsInstallStepConfig {
+            package_manager: "npm".to_string(),
+            cwd: ".".to_string(),
+            args: "--frozen-lockfile".to_string(),
+        };
+        let notify_cfg = workflow_spec::SlackNotificationTaskConfig {
+            channel_id: "C12345".to_string(),
+            message_template: "Step {step_label} finished: {step_status}".to_string(),
+            parent_step_key: "workflow_step_1".to_string(),
+            sent_message: None,
+            workspace_name: None,
+        };
+        let legacy_ai_cfg = workflow_spec::AiAgentConfig {
+            agent: "claude".to_string(),
+            model: None,
+            effort: None,
+            permission_mode: "bypassPermissions".to_string(),
+            interactive: false,
+            prompt: "Legacy untyped AI step".to_string(),
+        };
+
+        let steps = vec![
+            make_task_step_fixture(
+                1,
+                STEP_WORKTREE_CREATED,
+                "script",
+                "Worktree",
+                "completed",
+                Some("wt"),
+                None,
+            ),
+            make_task_step_fixture(
+                2,
+                "workflow_step_1",
+                "ai_agent",
+                "Implement",
+                "failed",
+                Some("Claude Code · sonnet"),
+                Some(serde_json::to_string(&ai_cfg).unwrap()),
+            ),
+            make_task_step_fixture(
+                3,
+                "workflow_step_1_notify",
+                "slack_notification",
+                "Slack → C12345",
+                "pending",
+                Some("C12345"),
+                Some(serde_json::to_string(&notify_cfg).unwrap()),
+            ),
+            make_task_step_fixture(
+                4,
+                "workflow_step_2",
+                "create_pull_request",
+                "Create PR",
+                "pending",
+                None,
+                Some(serde_json::to_string(&pr_cfg).unwrap()),
+            ),
+            make_task_step_fixture(
+                5,
+                "workflow_step_3",
+                "github_mcp",
+                "GitHub MCP",
+                "pending",
+                Some("create_pull_request"),
+                Some(serde_json::to_string(&gh_cfg).unwrap()),
+            ),
+            make_task_step_fixture(
+                6,
+                "workflow_step_4",
+                "commit_push",
+                "Commit & Push",
+                "pending",
+                None,
+                Some(serde_json::to_string(&commit_cfg).unwrap()),
+            ),
+            make_task_step_fixture(
+                7,
+                "workflow_step_5",
+                "js_script",
+                "Run JS Tests",
+                "pending",
+                None,
+                Some(serde_json::to_string(&js_script_cfg).unwrap()),
+            ),
+            make_task_step_fixture(
+                8,
+                "workflow_step_6",
+                "js_install",
+                "Install Deps",
+                "pending",
+                None,
+                Some(serde_json::to_string(&js_install_cfg).unwrap()),
+            ),
+            make_task_step_fixture(
+                9,
+                "workflow_step_7",
+                "script",
+                "Shell Check",
+                "pending",
+                Some("cargo fmt --check"),
+                None,
+            ),
+            make_task_step_fixture(
+                10,
+                "workflow_step_8",
+                "",
+                "Legacy AI",
+                "pending",
+                None,
+                Some(serde_json::to_string(&legacy_ai_cfg).unwrap()),
+            ),
+        ];
+
+        let reconstructed = reconstruct_retry_workflow_steps(&steps, None).unwrap();
+        assert_eq!(reconstructed.len(), 8);
+
+        assert_eq!(reconstructed[0].step_key, "workflow_step_1");
+        assert_eq!(reconstructed[0].step_type, "ai_agent");
+        assert_eq!(reconstructed[0].agent_config.as_ref(), Some(&ai_cfg));
+        assert!(reconstructed[0].create_pr_config.is_none());
+        let rebuilt_ai = reconstructed[0].agent_config.as_ref().unwrap();
+        assert_eq!(rebuilt_ai.permission_mode, "acceptEdits");
+        assert!(rebuilt_ai.interactive);
+        assert_eq!(
+            reconstructed[0].slack_notification.as_ref(),
+            Some(&workflow_spec::SlackNotificationConfig {
+                channel_id: "C12345".to_string(),
+                message_template: "Step {step_label} finished: {step_status}".to_string(),
+            })
+        );
+
+        assert_eq!(reconstructed[1].step_type, "create_pull_request");
+        assert_eq!(reconstructed[1].create_pr_config.as_ref(), Some(&pr_cfg));
+        assert!(reconstructed[1].agent_config.is_none());
+
+        assert_eq!(reconstructed[2].step_type, "github_mcp");
+        assert_eq!(reconstructed[2].github_config.as_ref(), Some(&gh_cfg));
+
+        assert_eq!(reconstructed[3].step_type, "commit_push");
+        assert_eq!(
+            reconstructed[3].commit_push_config.as_ref(),
+            Some(&commit_cfg)
+        );
+
+        assert_eq!(reconstructed[4].step_type, "js_script");
+        assert_eq!(
+            reconstructed[4].js_script_config.as_ref(),
+            Some(&js_script_cfg)
+        );
+
+        assert_eq!(reconstructed[5].step_type, "js_install");
+        assert_eq!(
+            reconstructed[5].js_install_config.as_ref(),
+            Some(&js_install_cfg)
+        );
+
+        assert_eq!(reconstructed[6].step_type, "script");
+        assert_eq!(reconstructed[6].command, "cargo fmt --check");
+
+        assert_eq!(reconstructed[7].step_key, "workflow_step_8");
+        assert_eq!(reconstructed[7].step_type, "ai_agent");
+        assert_eq!(reconstructed[7].agent_config.as_ref(), Some(&legacy_ai_cfg));
+        assert!(reconstructed[7].create_pr_config.is_none());
+
+        let sliced = reconstruct_retry_workflow_steps(&steps, Some("workflow_step_6")).unwrap();
+        assert_eq!(sliced.len(), 3);
+        assert_eq!(sliced[0].step_key, "workflow_step_6");
+        assert_eq!(sliced[1].step_key, "workflow_step_7");
+        assert_eq!(sliced[2].step_key, "workflow_step_8");
+    }
+
+    #[test]
+    fn reconstruct_retry_workflow_steps_errors_on_missing_or_malformed_typed_config() {
+        for typed in [
+            "github_mcp",
+            "commit_push",
+            "create_pull_request",
+            "js_script",
+            "js_install",
+            "ai_agent",
+        ] {
+            let missing_cfg = vec![make_task_step_fixture(
+                1,
+                "workflow_step_1",
+                typed,
+                "Typed step",
+                "failed",
+                Some("GitHub MCP: Create Pull Request"),
+                None,
+            )];
+            let err_missing = reconstruct_retry_workflow_steps(&missing_cfg, None).unwrap_err();
+            assert!(
+                err_missing.contains("Missing config_json") && err_missing.contains(typed),
+                "unexpected missing error for {typed}: {err_missing}"
+            );
+
+            let malformed_cfg = vec![make_task_step_fixture(
+                1,
+                "workflow_step_1",
+                typed,
+                "Typed step",
+                "failed",
+                Some("echo should not run as shell"),
+                Some("{not valid json".to_string()),
+            )];
+            let err_malformed = reconstruct_retry_workflow_steps(&malformed_cfg, None).unwrap_err();
+            assert!(
+                err_malformed.contains("Invalid config_json") && err_malformed.contains(typed),
+                "unexpected malformed error for {typed}: {err_malformed}"
+            );
+        }
+
+        let unknown_type = vec![make_task_step_fixture(
+            1,
+            "workflow_step_1",
+            "bogus_step_type",
+            "Unknown",
+            "failed",
+            Some("echo nope"),
+            None,
+        )];
+        let err_unknown = reconstruct_retry_workflow_steps(&unknown_type, None).unwrap_err();
+        assert!(err_unknown.contains("Unsupported workflow step type"));
+    }
+
+    #[test]
+    fn reconstruct_retry_workflow_steps_errors_on_unknown_or_notify_from_step_key() {
+        let steps = vec![
+            make_task_step_fixture(
+                1,
+                "workflow_step_1",
+                "script",
+                "Build",
+                "completed",
+                Some("pnpm build"),
+                None,
+            ),
+            make_task_step_fixture(
+                2,
+                "workflow_step_1_notify",
+                "slack_notification",
+                "Slack → C1",
+                "failed",
+                Some("C1"),
+                None,
+            ),
+            make_task_step_fixture(
+                3,
+                "workflow_step_2",
+                "script",
+                "Test",
+                "failed",
+                Some("pnpm test"),
+                None,
+            ),
+        ];
+
+        let err_unknown =
+            reconstruct_retry_workflow_steps(&steps, Some("workflow_step_99")).unwrap_err();
+        assert!(err_unknown.contains("workflow_step_99"));
+
+        let err_notify =
+            reconstruct_retry_workflow_steps(&steps, Some("workflow_step_1_notify")).unwrap_err();
+        assert!(err_notify.contains("workflow_step_1_notify"));
+
+        let err_empty = reconstruct_retry_workflow_steps(&[], Some("workflow_step_1")).unwrap_err();
+        assert!(err_empty.contains("workflow_step_1"));
+        assert!(
+            reconstruct_retry_workflow_steps(&[], None)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn reconstruct_retry_workflow_steps_end_to_end_preserves_ai_agent_in_sqlite() {
+        let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+        db::init_schema(&conn).unwrap();
+        let task = seed_setup_test_task(&conn);
+
+        let ai_cfg = workflow_spec::AiAgentConfig {
+            agent: "claude".to_string(),
+            model: Some("sonnet".to_string()),
+            effort: Some("high".to_string()),
+            permission_mode: "acceptEdits".to_string(),
+            interactive: true,
+            prompt: "Implement SF-42".to_string(),
+        };
+        let pr_cfg = workflow_spec::CreatePullRequestStepConfig {
+            template_path: None,
+            custom_template: "PR body".to_string(),
+            prompt: "Write PR".to_string(),
+            agent: "claude".to_string(),
+            model: Some("haiku".to_string()),
+            effort: None,
+            base_branch: Some("main".to_string()),
+            draft: false,
+        };
+
+        let initial_steps = vec![
+            WorkflowExecutionStep {
+                step_key: "workflow_step_1".to_string(),
+                step_type: "ai_agent".to_string(),
+                title: "Implement".to_string(),
+                command: workflow_spec::format_ai_agent_summary(&ai_cfg),
+                agent_config: Some(ai_cfg.clone()),
+                github_config: None,
+                commit_push_config: None,
+                create_pr_config: None,
+                js_script_config: None,
+                js_install_config: None,
+                slack_notification: Some(workflow_spec::SlackNotificationConfig {
+                    channel_id: "C777".to_string(),
+                    message_template: "Done {key}".to_string(),
+                }),
+            },
+            WorkflowExecutionStep {
+                step_key: "workflow_step_2".to_string(),
+                step_type: "create_pull_request".to_string(),
+                title: "Create PR".to_string(),
+                command: workflow_spec::format_create_pr_summary(&pr_cfg),
+                agent_config: None,
+                github_config: None,
+                commit_push_config: None,
+                create_pr_config: Some(pr_cfg.clone()),
+                js_script_config: None,
+                js_install_config: None,
+                slack_notification: None,
+            },
+        ];
+
+        let initial_prepared = prepare_workflow_steps(&initial_steps).unwrap();
+        start_workflow_steps_tx(&mut conn, task.id, &initial_prepared).unwrap();
+        db::finish_task_step(&conn, task.id, "workflow_step_1", "failed", Some("err")).unwrap();
+        db::upsert_step_session(&conn, task.id, "workflow_step_1", "sess-ai-1").unwrap();
+
+        let existing_steps = db::list_task_steps(&conn, task.id).unwrap();
+        let to_run =
+            reconstruct_retry_workflow_steps(&existing_steps, Some("workflow_step_1")).unwrap();
+        assert_eq!(to_run.len(), 2);
+        assert_eq!(to_run[0].step_type, "ai_agent");
+        assert_eq!(to_run[0].agent_config.as_ref(), Some(&ai_cfg));
+
+        let prepared = prepare_workflow_steps(&to_run).unwrap();
+        let step_keys: Vec<String> = to_run.iter().map(|s| s.step_key.clone()).collect();
+        let reset = retry_workflow_steps_tx(&mut conn, task.id, &prepared, &step_keys).unwrap();
+        assert_eq!(reset.len(), 3);
+
+        let persisted_ai = db::get_task_step(&conn, task.id, "workflow_step_1")
+            .unwrap()
+            .unwrap();
+        assert_eq!(persisted_ai.step_type, "ai_agent");
+        assert_eq!(persisted_ai.status, "pending");
+        let persisted_cfg: workflow_spec::AiAgentConfig =
+            serde_json::from_str(persisted_ai.config_json.as_deref().unwrap()).unwrap();
+        assert_eq!(persisted_cfg, ai_cfg);
+        assert_eq!(persisted_cfg.permission_mode, "acceptEdits");
+        assert!(persisted_cfg.interactive);
+        assert!(
+            db::get_step_telemetry(&conn, task.id, "workflow_step_1")
+                .unwrap()
+                .is_none()
+        );
+
+        let persisted_notify = db::get_task_step(&conn, task.id, "workflow_step_1_notify")
+            .unwrap()
+            .unwrap();
+        assert_eq!(persisted_notify.step_type, "slack_notification");
+        assert_eq!(persisted_notify.status, "pending");
+
+        let persisted_pr = db::get_task_step(&conn, task.id, "workflow_step_2")
+            .unwrap()
+            .unwrap();
+        assert_eq!(persisted_pr.step_type, "create_pull_request");
+        let persisted_pr_cfg: workflow_spec::CreatePullRequestStepConfig =
+            serde_json::from_str(persisted_pr.config_json.as_deref().unwrap()).unwrap();
+        assert_eq!(persisted_pr_cfg, pr_cfg);
+    }
+
+    #[test]
+    fn step_log_buffer_flushes_at_size_threshold_and_preserves_order() {
+        assert_eq!(LOG_BATCH_MAX_BYTES, 32 * 1024);
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        db::init_schema(&conn).unwrap();
+        let task = seed_setup_test_task(&conn);
+        db::upsert_task_step(
+            &conn,
+            task.id,
+            "s1",
+            "Step 1",
+            "in_progress",
+            None,
+            "hdr\n",
+            true,
+            false,
+        )
+        .unwrap();
+
+        let buf = StepLogBuffer::new(LOG_BATCH_MAX_BYTES, LOG_BATCH_MAX_AGE);
+        let mut flush_calls = 0usize;
+
+        assert_eq!(buf.push(task.id, "s1", ""), PushOutcome::Empty);
+        let c1 = "a".repeat(16 * 1024);
+        assert_eq!(buf.push(task.id, "s1", &c1), PushOutcome::Buffered);
+        let c2 = "b".repeat(15 * 1024);
+        assert_eq!(buf.push(task.id, "s1", &c2), PushOutcome::Buffered);
+
+        assert_eq!(flush_calls, 0);
+        assert_eq!(
+            db::get_task_step(&conn, task.id, "s1")
+                .unwrap()
+                .unwrap()
+                .logs,
+            "hdr\n"
+        );
+
+        let c3 = "c".repeat(2 * 1024);
+        assert_eq!(buf.push(task.id, "s1", &c3), PushOutcome::FlushNeeded);
+
+        let flushed = buf
+            .flush_step_with(task.id, "s1", |batch| {
+                flush_calls += 1;
+                db::append_task_step_logs_batch(&conn, batch)
+            })
+            .unwrap();
+        assert_eq!(flushed, 1);
+        assert_eq!(flush_calls, 1);
+
+        let expected = format!("hdr\n{c1}{c2}{c3}");
+        assert_eq!(
+            db::get_task_step(&conn, task.id, "s1")
+                .unwrap()
+                .unwrap()
+                .logs,
+            expected
+        );
+
+        let flushed_again = buf
+            .flush_step_with(task.id, "s1", |batch| {
+                flush_calls += 1;
+                db::append_task_step_logs_batch(&conn, batch)
+            })
+            .unwrap();
+        assert_eq!(flushed_again, 0);
+        assert_eq!(flush_calls, 1);
+    }
+
+    #[test]
+    fn step_log_buffer_flushes_on_time_threshold_via_flusher_thread() {
+        assert_eq!(LOG_BATCH_MAX_AGE, Duration::from_millis(150));
+        let conn = Arc::new(Mutex::new(rusqlite::Connection::open_in_memory().unwrap()));
+        {
+            let guard = conn.lock().unwrap();
+            db::init_schema(&guard).unwrap();
+            let task = seed_setup_test_task(&guard);
+            db::upsert_task_step(
+                &guard,
+                task.id,
+                "s_time",
+                "Timed",
+                "in_progress",
+                None,
+                "",
+                true,
+                false,
+            )
+            .unwrap();
+        }
+        let task_id = {
+            let guard = conn.lock().unwrap();
+            db::list_tasks(&guard).unwrap()[0].id
+        };
+
+        let buf = Arc::new(StepLogBuffer::new(32 * 1024, Duration::from_millis(30)));
+        let conn_for_thread = Arc::clone(&conn);
+        let flush_fn: StepLogFlushFn = Arc::new(move |batch| {
+            let guard = conn_for_thread.lock().map_err(|e| e.to_string())?;
+            db::append_task_step_logs_batch(&guard, batch)
+        });
+        let handle = StepLogBuffer::spawn_flusher_thread(Arc::clone(&buf), flush_fn);
+
+        assert_eq!(
+            buf.push(task_id, "s_time", "timed-chunk\n"),
+            PushOutcome::Buffered
+        );
+
+        let start = Instant::now();
+        let mut persisted = String::new();
+        while start.elapsed() < Duration::from_secs(1) {
+            {
+                let guard = conn.lock().unwrap();
+                persisted = db::get_task_step(&guard, task_id, "s_time")
+                    .unwrap()
+                    .unwrap()
+                    .logs;
+            }
+            if persisted == "timed-chunk\n" {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(persisted, "timed-chunk\n");
+
+        buf.shutdown();
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn step_log_buffer_explicit_flush_on_finish_error_and_shutdown() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        db::init_schema(&conn).unwrap();
+        let task = seed_setup_test_task(&conn);
+        for (sk, title) in [
+            ("s_ok", "OK"),
+            ("s_err", "Err"),
+            ("s_shut1", "Shut1"),
+            ("s_shut2", "Shut2"),
+        ] {
+            db::upsert_task_step(
+                &conn,
+                task.id,
+                sk,
+                title,
+                "in_progress",
+                None,
+                "",
+                true,
+                false,
+            )
+            .unwrap();
+        }
+
+        let buf = StepLogBuffer::new(32 * 1024, Duration::from_secs(60));
+        buf.push(task.id, "s_ok", "ok-line-1\n");
+        buf.push(task.id, "s_ok", "ok-line-2\n");
+        let finished_ok = buf
+            .with_flushed_step(task.id, "s_ok", |pending| {
+                let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+                if let Some(chunk) = pending {
+                    db::append_task_step_log(&tx, task.id, "s_ok", chunk)?;
+                }
+                let step = db::finish_task_step(&tx, task.id, "s_ok", "completed", Some("done"))?;
+                tx.commit().map_err(|e| e.to_string())?;
+                Ok(step)
+            })
+            .unwrap();
+        assert_eq!(finished_ok.status, "completed");
+        assert_eq!(finished_ok.logs, "ok-line-1\nok-line-2\n");
+
+        buf.push(task.id, "s_err", "boom\n");
+        let finished_err = buf
+            .with_flushed_step(task.id, "s_err", |pending| {
+                let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+                if let Some(chunk) = pending {
+                    db::append_task_step_log(&tx, task.id, "s_err", chunk)?;
+                }
+                let step = db::finish_task_step(&tx, task.id, "s_err", "failed", Some("err"))?;
+                tx.commit().map_err(|e| e.to_string())?;
+                Ok(step)
+            })
+            .unwrap();
+        assert_eq!(finished_err.status, "failed");
+        assert_eq!(finished_err.logs, "boom\n");
+
+        buf.push(task.id, "s_shut1", "shut-1\n");
+        buf.push(task.id, "s_shut2", "shut-2\n");
+        let count = buf
+            .flush_all_with(|batch| db::append_task_step_logs_batch(&conn, batch))
+            .unwrap();
+        assert_eq!(count, 2);
+        assert_eq!(
+            db::get_task_step(&conn, task.id, "s_shut1")
+                .unwrap()
+                .unwrap()
+                .logs,
+            "shut-1\n"
+        );
+        assert_eq!(
+            db::get_task_step(&conn, task.id, "s_shut2")
+                .unwrap()
+                .unwrap()
+                .logs,
+            "shut-2\n"
+        );
+    }
+
+    #[test]
+    fn step_log_buffer_preserves_chunk_order_under_concurrent_flushes() {
+        let conn = Arc::new(Mutex::new(rusqlite::Connection::open_in_memory().unwrap()));
+        let task_id = {
+            let guard = conn.lock().unwrap();
+            db::init_schema(&guard).unwrap();
+            let task = seed_setup_test_task(&guard);
+            for (sk, title) in [("s1", "S1"), ("s2", "S2")] {
+                db::upsert_task_step(
+                    &guard,
+                    task.id,
+                    sk,
+                    title,
+                    "in_progress",
+                    None,
+                    "",
+                    true,
+                    false,
+                )
+                .unwrap();
+            }
+            task.id
+        };
+
+        let buf = Arc::new(StepLogBuffer::new(128, Duration::from_millis(2)));
+        let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+
+        let buf_flusher = Arc::clone(&buf);
+        let conn_flusher = Arc::clone(&conn);
+        let done_flusher = Arc::clone(&done);
+        let flusher = std::thread::spawn(move || {
+            while !done_flusher.load(std::sync::atomic::Ordering::Relaxed) {
+                let _ = buf_flusher.flush_due_with(Instant::now(), |batch| {
+                    let guard = conn_flusher.lock().map_err(|e| e.to_string())?;
+                    db::append_task_step_logs_batch(&guard, batch)
+                });
+                std::thread::yield_now();
+            }
+        });
+
+        let mut writers = Vec::new();
+        for step_key in ["s1", "s2"] {
+            let buf_w = Arc::clone(&buf);
+            let conn_w = Arc::clone(&conn);
+            let sk = step_key.to_string();
+            writers.push(std::thread::spawn(move || {
+                for i in 0..100 {
+                    let chunk = format!("{sk}:{i:03}\n");
+                    if buf_w.push(task_id, &sk, &chunk) == PushOutcome::FlushNeeded {
+                        let _ = buf_w.flush_step_with(task_id, &sk, |batch| {
+                            let guard = conn_w.lock().map_err(|e| e.to_string())?;
+                            db::append_task_step_logs_batch(&guard, batch)
+                        });
+                    }
+                }
+            }));
+        }
+
+        for w in writers {
+            w.join().unwrap();
+        }
+        done.store(true, std::sync::atomic::Ordering::Relaxed);
+        flusher.join().unwrap();
+
+        buf.flush_all_with(|batch| {
+            let guard = conn.lock().map_err(|e| e.to_string())?;
+            db::append_task_step_logs_batch(&guard, batch)
+        })
+        .unwrap();
+
+        let guard = conn.lock().unwrap();
+        for sk in ["s1", "s2"] {
+            let expected: String = (0..100).map(|i| format!("{sk}:{i:03}\n")).collect();
+            let actual = db::get_task_step(&guard, task_id, sk)
+                .unwrap()
+                .unwrap()
+                .logs;
+            assert_eq!(actual, expected);
+        }
+    }
+
+    #[test]
+    fn step_log_buffer_discard_prevents_pre_retry_logs_from_overwriting_reset() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        db::init_schema(&conn).unwrap();
+        let task = seed_setup_test_task(&conn);
+        db::upsert_task_step(
+            &conn,
+            task.id,
+            "s_retry",
+            "Retry",
+            "in_progress",
+            None,
+            "old-header\n",
+            true,
+            false,
+        )
+        .unwrap();
+
+        let buf = StepLogBuffer::new(32 * 1024, Duration::from_secs(60));
+        buf.push(task.id, "s_retry", "stale-1\n");
+        buf.push(task.id, "s_retry", "stale-2\n");
+
+        let discard = vec!["s_retry".to_string()];
+        buf.with_discarded_steps(task.id, Some(&discard), || {
+            db::upsert_task_step_with_config(
+                &conn,
+                task.id,
+                "s_retry",
+                "script",
+                "Retry",
+                "in_progress",
+                None,
+                "new-header\n",
+                None,
+                true,
+                false,
+            )
+            .unwrap();
+        });
+
+        buf.push(task.id, "s_retry", "post\n");
+        buf.flush_all_with(|batch| db::append_task_step_logs_batch(&conn, batch))
+            .unwrap();
+
+        let actual = db::get_task_step(&conn, task.id, "s_retry")
+            .unwrap()
+            .unwrap()
+            .logs;
+        assert_eq!(actual, "new-header\npost\n");
+    }
+
+    #[test]
+    fn step_log_buffer_retains_chunks_in_order_on_transient_flush_error() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        db::init_schema(&conn).unwrap();
+        let task = seed_setup_test_task(&conn);
+        db::upsert_task_step(
+            &conn,
+            task.id,
+            "s_err_rec",
+            "ErrRec",
+            "in_progress",
+            None,
+            "",
+            true,
+            false,
+        )
+        .unwrap();
+
+        let buf = StepLogBuffer::new(32 * 1024, Duration::from_secs(60));
+        buf.push(task.id, "s_err_rec", "first\n");
+
+        let err = buf
+            .flush_step_with(task.id, "s_err_rec", |_| {
+                Err("transient sqlite busy".to_string())
+            })
+            .unwrap_err();
+        assert!(err.contains("transient"));
+
+        buf.push(task.id, "s_err_rec", "second\n");
+        buf.flush_all_with(|batch| db::append_task_step_logs_batch(&conn, batch))
+            .unwrap();
+
+        let actual = db::get_task_step(&conn, task.id, "s_err_rec")
+            .unwrap()
+            .unwrap()
+            .logs;
+        assert_eq!(actual, "first\nsecond\n");
+    }
+
+    #[test]
+    fn workflow_runner_executes_fail_fast_sequence_and_triggers_slack_sidekick_without_halting() {
+        let tmp = crate::test_support::tempdir().unwrap();
+        let wt_str = tmp.path().to_str().unwrap();
+        let h = build_test_runner_harness();
+        let task_id = {
+            let conn = h.conn.lock().unwrap();
+            seed_setup_test_task_with_path(&conn, wt_str).id
+        };
+
+        *h.mcp.slack_result.lock().unwrap() = Err("slack offline".to_string());
+
+        let steps = vec![
+            WorkflowExecutionStep {
+                step_key: "workflow_step_1".to_string(),
+                step_type: "github_mcp".to_string(),
+                title: "Step 1".to_string(),
+                command: "pull_request_read".to_string(),
+                agent_config: None,
+                github_config: Some(workflow_spec::GithubMcpStepConfig {
+                    owner: Some("acme".to_string()),
+                    repo: Some("web".to_string()),
+                    pull_number: Some(10),
+                    ..make_base_gh_cfg("pull_request_read")
+                }),
+                commit_push_config: None,
+                create_pr_config: None,
+                js_script_config: None,
+                js_install_config: None,
+                slack_notification: Some(workflow_spec::SlackNotificationConfig {
+                    channel_id: "C9".to_string(),
+                    message_template: "Finished {step_label}".to_string(),
+                }),
+            },
+            WorkflowExecutionStep {
+                step_key: "workflow_step_2".to_string(),
+                step_type: "ai_agent".to_string(),
+                title: "Step 2 Fails".to_string(),
+                command: "unsupported".to_string(),
+                agent_config: Some(workflow_spec::AiAgentConfig {
+                    agent: "unknown-agent".to_string(),
+                    model: None,
+                    effort: None,
+                    permission_mode: "default".to_string(),
+                    interactive: false,
+                    prompt: "noop".to_string(),
+                }),
+                github_config: None,
+                commit_push_config: None,
+                create_pr_config: None,
+                js_script_config: None,
+                js_install_config: None,
+                slack_notification: None,
+            },
+            WorkflowExecutionStep {
+                step_key: "workflow_step_3".to_string(),
+                step_type: "github_mcp".to_string(),
+                title: "Step 3 Skipped On Fail-Fast".to_string(),
+                command: "pull_request_read".to_string(),
+                agent_config: None,
+                github_config: Some(workflow_spec::GithubMcpStepConfig {
+                    owner: Some("acme".to_string()),
+                    repo: Some("web".to_string()),
+                    pull_number: Some(11),
+                    ..make_base_gh_cfg("pull_request_read")
+                }),
+                commit_push_config: None,
+                create_pr_config: None,
+                js_script_config: None,
+                js_install_config: None,
+                slack_notification: None,
+            },
+        ];
+
+        let prepared = prepare_workflow_steps(&steps).unwrap();
+        h.runner
+            .repo
+            .start_workflow_steps_tx(task_id, &prepared)
+            .unwrap();
+        h.runner.execute_workflow_sequence(task_id, wt_str, steps);
+
+        // Slack sidekick failure did NOT prevent step 2 from running; step 2 failure halted step 3.
+        let conn = h.conn.lock().unwrap();
+        let s1 = db::get_task_step(&conn, task_id, "workflow_step_1")
+            .unwrap()
+            .unwrap();
+        let s1_notify = db::get_task_step(&conn, task_id, "workflow_step_1_notify")
+            .unwrap()
+            .unwrap();
+        let s2 = db::get_task_step(&conn, task_id, "workflow_step_2")
+            .unwrap()
+            .unwrap();
+        let s3 = db::get_task_step(&conn, task_id, "workflow_step_3")
+            .unwrap()
+            .unwrap();
+        assert_eq!(s1.status, "completed");
+        assert_eq!(s1_notify.status, "failed");
+        assert_eq!(s2.status, "failed");
+        assert_eq!(s3.status, "pending");
+        assert_eq!(h.mcp.github_calls.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn workflow_runner_start_project_setup_skips_when_no_package_json_and_emits_updated() {
+        let tmp = crate::test_support::tempdir().unwrap();
+        let wt_str = tmp.path().to_str().unwrap();
+        let h = build_test_runner_harness();
+        let task_id = {
+            let conn = h.conn.lock().unwrap();
+            seed_setup_test_task_with_path(&conn, wt_str).id
+        };
+
+        let step = h
+            .runner
+            .start_project_setup(task_id, wt_str.to_string())
+            .unwrap();
+        assert_eq!(step.step_key, "project_setup");
+        assert_eq!(step.status, "skipped");
+        assert_eq!(step.subtitle.as_deref(), Some("No package.json detected"));
+
+        let updates = h.events.step_updated.lock().unwrap();
+        assert_eq!(updates.len(), 1);
+        assert_eq!(updates[0].task_id, task_id);
+        assert_eq!(updates[0].step.status, "skipped");
+    }
+
+    #[test]
+    fn step_log_flusher_flushes_via_fake_repo_and_joins_on_shutdown() {
+        let conn = Arc::new(Mutex::new(rusqlite::Connection::open_in_memory().unwrap()));
+        let task_id = {
+            let guard = conn.lock().unwrap();
+            db::init_schema(&guard).unwrap();
+            let task = seed_setup_test_task(&guard);
+            db::upsert_task_step(
+                &guard,
+                task.id,
+                "s_flusher",
+                "Flusher",
+                "in_progress",
+                None,
+                "",
+                true,
+                false,
+            )
+            .unwrap();
+            task.id
+        };
+
+        let repo: Arc<dyn WorkflowRepo> = Arc::new(SqliteWorkflowRepo::new(Arc::clone(&conn)));
+        let flusher = StepLogFlusher::new(repo);
+        flusher.push_and_flush_if_needed(task_id, "s_flusher", "line-1\n");
+
+        let seen = flusher
+            .flush_task_and_run(task_id, || {
+                let guard = conn.lock().unwrap();
+                Ok(db::get_task_step(&guard, task_id, "s_flusher")
+                    .unwrap()
+                    .unwrap()
+                    .logs)
+            })
+            .unwrap();
+        assert_eq!(seen, "line-1\n");
+
+        flusher.push_and_flush_if_needed(task_id, "s_flusher", "line-2\n");
+        flusher.shutdown();
+
+        let guard = conn.lock().unwrap();
+        let after = db::get_task_step(&guard, task_id, "s_flusher")
+            .unwrap()
+            .unwrap();
+        assert_eq!(after.logs, "line-1\nline-2\n");
+    }
+
+    #[test]
+    fn step_log_flusher_flushes_pending_logs_on_drop_and_restores_on_with_flushed_step_error() {
+        let conn = Arc::new(Mutex::new(rusqlite::Connection::open_in_memory().unwrap()));
+        let task_id = {
+            let guard = conn.lock().unwrap();
+            db::init_schema(&guard).unwrap();
+            let task = seed_setup_test_task(&guard);
+            db::upsert_task_step(
+                &guard,
+                task.id,
+                "s_drop",
+                "Drop",
+                "in_progress",
+                None,
+                "",
+                true,
+                false,
+            )
+            .unwrap();
+            task.id
+        };
+
+        let repo: Arc<dyn WorkflowRepo> = Arc::new(SqliteWorkflowRepo::new(Arc::clone(&conn)));
+        {
+            let flusher = StepLogFlusher::new(repo);
+            flusher.push_and_flush_if_needed(task_id, "s_drop", "buffered-before-err\n");
+            let err = flusher
+                .with_flushed_step(task_id, "s_drop", |pending| {
+                    assert_eq!(pending, Some("buffered-before-err\n"));
+                    Err::<(), String>("simulated step finish failure".to_string())
+                })
+                .unwrap_err();
+            assert!(err.contains("simulated step finish failure"));
+            // Drop runs here without explicit shutdown(); pending chunk must be flushed.
+        }
+
+        let guard = conn.lock().unwrap();
+        let persisted = db::get_task_step(&guard, task_id, "s_drop")
+            .unwrap()
+            .unwrap();
+        assert_eq!(persisted.logs, "buffered-before-err\n");
+    }
+
+    #[test]
+    fn workflow_runner_aborts_sequence_when_task_deleted_mid_workflow_or_db_poisoned() {
+        use super::super::WorkflowRunner;
+        use super::super::test_fixtures::{
+            FakeClaudeHooksPreparer, FakeEventSink, FakeLlmCompleter, FakeMcpBridge,
+            FakePrRefreshTrigger, FakeTerminalSpawner,
+        };
+
+        let tmp = crate::test_support::tempdir().unwrap();
+        let wt_str = tmp.path().to_str().unwrap();
+        let h = build_test_runner_harness();
+        let task_id = {
+            let conn = h.conn.lock().unwrap();
+            seed_setup_test_task_with_path(&conn, wt_str).id
+        };
+
+        // Custom MCP bridge that deletes the task while step 1 runs.
+        struct TaskDeletingMcpBridge {
+            conn: Arc<Mutex<rusqlite::Connection>>,
+            task_id: i64,
+            calls: Mutex<Vec<String>>,
+        }
+        impl super::super::WorkflowMcpBridge for TaskDeletingMcpBridge {
+            fn call_github_tool(
+                &self,
+                _project_id: i64,
+                tool_name: &str,
+                _arguments: serde_json::Value,
+            ) -> Result<serde_json::Value, String> {
+                self.calls.lock().unwrap().push(tool_name.to_string());
+                let guard = self.conn.lock().unwrap();
+                db::delete_task(&guard, self.task_id)?;
+                Ok(serde_json::json!({ "deleted": true }))
+            }
+            fn find_or_create_pull_request(
+                &self,
+                _project_id: i64,
+                _owner: &str,
+                _repo: &str,
+                _head: &str,
+                _base: &str,
+                _title: &str,
+                _body: &str,
+                _draft: bool,
+            ) -> Result<crate::github_mcp::CreatePrOutcome, String> {
+                unreachable!()
+            }
+            fn send_slack_message(
+                &self,
+                _project_id: i64,
+                _channel_id: &str,
+                _message: &str,
+            ) -> Result<(String, String), String> {
+                self.calls.lock().unwrap().push("slack".to_string());
+                Ok(("Acme".to_string(), "ok".to_string()))
+            }
+        }
+
+        let mcp = Arc::new(TaskDeletingMcpBridge {
+            conn: Arc::clone(&h.conn),
+            task_id,
+            calls: Mutex::new(Vec::new()),
+        });
+        let runner = WorkflowRunner {
+            repo: Arc::new(SqliteWorkflowRepo::new(Arc::clone(&h.conn))),
+            events: Arc::new(FakeEventSink::new()),
+            log_flusher: None,
+            terminal: Arc::new(FakeTerminalSpawner::succeeding(true)),
+            llm: Arc::new(FakeLlmCompleter::new(Ok("ok".into()), Ok("ok".into()))),
+            pr_refresh: Arc::new(FakePrRefreshTrigger::new()),
+            mcp: Arc::clone(&mcp) as Arc<dyn super::super::WorkflowMcpBridge>,
+            hooks: Arc::new(FakeClaudeHooksPreparer {
+                port: 0,
+                settings_path: None,
+            }),
+        };
+
+        let marker = tmp.path().join("step2_must_not_run.txt");
+        let steps = vec![
+            WorkflowExecutionStep {
+                step_key: "workflow_step_1".to_string(),
+                step_type: "github_mcp".to_string(),
+                title: "Step 1 Deletes Task".to_string(),
+                command: "pull_request_read".to_string(),
+                agent_config: None,
+                github_config: Some(workflow_spec::GithubMcpStepConfig {
+                    owner: Some("acme".to_string()),
+                    repo: Some("web".to_string()),
+                    pull_number: Some(1),
+                    ..make_base_gh_cfg("pull_request_read")
+                }),
+                commit_push_config: None,
+                create_pr_config: None,
+                js_script_config: None,
+                js_install_config: None,
+                slack_notification: Some(workflow_spec::SlackNotificationConfig {
+                    channel_id: "C1".to_string(),
+                    message_template: "Should not send after delete".to_string(),
+                }),
+            },
+            WorkflowExecutionStep {
+                step_key: "workflow_step_2".to_string(),
+                step_type: "script".to_string(),
+                title: "Step 2 Must Not Run".to_string(),
+                command: format!("touch '{}'", marker.display()),
+                agent_config: None,
+                github_config: None,
+                commit_push_config: None,
+                create_pr_config: None,
+                js_script_config: None,
+                js_install_config: None,
+                slack_notification: None,
+            },
+        ];
+
+        let prepared = prepare_workflow_steps(&steps).unwrap();
+        runner
+            .repo
+            .start_workflow_steps_tx(task_id, &prepared)
+            .unwrap();
+        runner.execute_workflow_sequence(task_id, wt_str, steps.clone());
+
+        assert!(
+            !marker.exists(),
+            "step 2 must NOT run after task is deleted mid-workflow"
+        );
+        assert_eq!(
+            *mcp.calls.lock().unwrap(),
+            vec!["pull_request_read".to_string()],
+            "Slack sidekick must NOT run after task deletion"
+        );
+
+        // Also verify DB lock poison aborts cleanly before executing any step.
+        let poisoned_conn = Arc::new(Mutex::new(rusqlite::Connection::open_in_memory().unwrap()));
+        let _ = std::panic::catch_unwind({
+            let c = Arc::clone(&poisoned_conn);
+            move || {
+                let _guard = c.lock().unwrap();
+                panic!("intentional poison");
+            }
+        });
+        let poisoned_runner = WorkflowRunner {
+            repo: Arc::new(SqliteWorkflowRepo::new(poisoned_conn)),
+            events: Arc::new(FakeEventSink::new()),
+            log_flusher: None,
+            terminal: Arc::new(FakeTerminalSpawner::succeeding(true)),
+            llm: Arc::new(FakeLlmCompleter::new(Ok("ok".into()), Ok("ok".into()))),
+            pr_refresh: Arc::new(FakePrRefreshTrigger::new()),
+            mcp: Arc::new(FakeMcpBridge::new()),
+            hooks: Arc::new(FakeClaudeHooksPreparer {
+                port: 0,
+                settings_path: None,
+            }),
+        };
+        poisoned_runner.execute_workflow_sequence(999, wt_str, vec![steps[1].clone()]);
+        assert!(
+            !marker.exists(),
+            "step must NOT run when DB mutex is poisoned"
+        );
+    }
+
+    #[test]
+    fn concurrent_start_workflow_steps_on_same_task_serializes_cleanly() {
+        let tmp = crate::test_support::tempdir().unwrap();
+        let wt_str = tmp.path().to_str().unwrap();
+        let h = build_test_runner_harness();
+        let task_id = {
+            let conn = h.conn.lock().unwrap();
+            seed_setup_test_task_with_path(&conn, wt_str).id
+        };
+
+        let make_steps = |tag: &str| {
+            vec![WorkflowExecutionStep {
+                step_key: "workflow_step_1".to_string(),
+                step_type: "github_mcp".to_string(),
+                title: format!("Launch {tag}"),
+                command: "pull_request_read".to_string(),
+                agent_config: None,
+                github_config: Some(workflow_spec::GithubMcpStepConfig {
+                    owner: Some("acme".to_string()),
+                    repo: Some("web".to_string()),
+                    pull_number: Some(1),
+                    ..make_base_gh_cfg("pull_request_read")
+                }),
+                commit_push_config: None,
+                create_pr_config: None,
+                js_script_config: None,
+                js_install_config: None,
+                slack_notification: None,
+            }]
+        };
+
+        let r1 = h.runner.clone();
+        let r2 = h.runner.clone();
+        let wt1 = wt_str.to_string();
+        let wt2 = wt_str.to_string();
+        let s1 = make_steps("A");
+        let s2 = make_steps("B");
+
+        let t1 = std::thread::spawn(move || r1.start_workflow_steps(task_id, wt1, s1));
+        let t2 = std::thread::spawn(move || r2.start_workflow_steps(task_id, wt2, s2));
+
+        let res1 = t1.join().unwrap().unwrap();
+        let res2 = t2.join().unwrap().unwrap();
+        assert_eq!(res1.len(), 1);
+        assert_eq!(res2.len(), 1);
+
+        // Wait briefly for the spawned sequences to finish the mocked MCP call cleanly.
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline {
+            let conn = h.conn.lock().unwrap();
+            let step = db::get_task_step(&conn, task_id, "workflow_step_1")
+                .unwrap()
+                .unwrap();
+            if step.status == "completed" {
+                break;
+            }
+            drop(conn);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let conn = h.conn.lock().unwrap();
+        let step = db::get_task_step(&conn, task_id, "workflow_step_1")
+            .unwrap()
+            .unwrap();
+        assert_eq!(step.status, "completed");
+    }
+}

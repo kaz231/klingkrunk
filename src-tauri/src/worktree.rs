@@ -1,0 +1,484 @@
+use crate::git::{GitInfo, get_git_info, git_command};
+use serde::Serialize;
+use std::fs;
+use std::path::Path;
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct WorktreeInfo {
+    pub name: String,
+    pub path: String,
+    pub git: GitInfo,
+}
+
+/// Extracts the directory name from a project path.
+pub fn project_dir_name(project_path: &str) -> Option<&str> {
+    Path::new(project_path)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|s| !s.is_empty())
+}
+
+/// Lists worktree directories under `<worktrees_root>/<project_dir_name>`.
+pub fn list_worktrees_in_dir(
+    worktrees_root: &Path,
+    project_path: &str,
+) -> Result<Vec<WorktreeInfo>, String> {
+    let Some(dir_name) = project_dir_name(project_path) else {
+        return Ok(Vec::new());
+    };
+
+    let project_worktrees_dir = worktrees_root.join(dir_name);
+    if !project_worktrees_dir.is_dir() {
+        return Ok(Vec::new());
+    }
+
+    let entries = fs::read_dir(&project_worktrees_dir).map_err(|e| e.to_string())?;
+    let mut worktrees = Vec::new();
+
+    for entry in entries {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if name.starts_with('.') {
+            continue;
+        }
+
+        let path_str = path.to_string_lossy().to_string();
+        let git = get_git_info(&path_str);
+        worktrees.push(WorktreeInfo {
+            name: name.to_string(),
+            path: path_str,
+            git,
+        });
+    }
+
+    worktrees.sort_by_key(|a| a.name.to_lowercase());
+    Ok(worktrees)
+}
+
+fn validate_worktree_name(name: &str) -> Result<&str, String> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return Err("Worktree name cannot be empty".to_string());
+    }
+    if trimmed.starts_with('.') {
+        return Err("Worktree name cannot start with '.'".to_string());
+    }
+    if trimmed.contains('/')
+        || trimmed.contains('\\')
+        || trimmed.contains("..")
+        || trimmed.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return Err(
+            "Worktree name cannot contain spaces, slashes, '..', or control characters".to_string(),
+        );
+    }
+    Ok(trimmed)
+}
+
+fn git_error_detail(output: &std::process::Output, fallback_cmd: &str) -> String {
+    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if !stderr.is_empty() {
+        stderr
+    } else if !stdout.is_empty() {
+        stdout
+    } else {
+        format!("{fallback_cmd} exited with status {}", output.status)
+    }
+}
+
+fn validate_branch_name(name: &str) -> Result<&str, String> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return Err("Branch name cannot be empty".to_string());
+    }
+    if trimmed.starts_with('.')
+        || trimmed.starts_with('/')
+        || trimmed.ends_with('/')
+        || trimmed.ends_with(".lock")
+    {
+        return Err("Invalid git branch name".to_string());
+    }
+    if trimmed.contains('\\')
+        || trimmed.contains("..")
+        || trimmed.contains("//")
+        || trimmed.contains("~")
+        || trimmed.contains('^')
+        || trimmed.contains(':')
+        || trimmed.contains('?')
+        || trimmed.contains('*')
+        || trimmed.contains('[')
+        || trimmed.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return Err(
+            "Branch name cannot contain spaces, '..', '\\', or invalid git ref characters"
+                .to_string(),
+        );
+    }
+    Ok(trimmed)
+}
+
+fn sanitize_worktree_dir_name(branch_name: &str) -> String {
+    let sanitized = branch_name.replace('/', "-");
+    sanitized.trim_matches('-').to_string()
+}
+
+/// Creates a git worktree under `<worktrees_root>/<project_dir_name>/<sanitized_name>`
+/// on branch `branch_name`, optionally starting from `base_branch`.
+pub fn create_worktree_with_branch(
+    worktrees_root: &Path,
+    project_path: &str,
+    branch_name: &str,
+    base_branch: Option<&str>,
+) -> Result<WorktreeInfo, String> {
+    let branch = validate_branch_name(branch_name)?;
+    let wt_dir_name = sanitize_worktree_dir_name(branch);
+    if wt_dir_name.is_empty() {
+        return Err("Worktree directory name cannot be empty".to_string());
+    }
+
+    let dir_name = project_dir_name(project_path)
+        .ok_or_else(|| "Could not determine project directory name".to_string())?;
+
+    let wt_dir = worktrees_root.join(dir_name).join(&wt_dir_name);
+    if wt_dir.exists() {
+        return Err(format!("Worktree '{wt_dir_name}' already exists"));
+    }
+
+    if let Some(parent) = wt_dir.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+
+    let mut cmd = git_command(Some(Path::new(project_path)));
+    cmd.args(["worktree", "add", "-b", branch]).arg(&wt_dir);
+
+    if let Some(base) = base_branch.map(str::trim).filter(|s| !s.is_empty()) {
+        cmd.arg(base);
+    }
+
+    let output = cmd
+        .output()
+        .map_err(|e| format!("Failed to run git worktree add: {e}"))?;
+
+    if !output.status.success() {
+        return Err(git_error_detail(&output, "git worktree add"));
+    }
+
+    let path_str = wt_dir.to_string_lossy().to_string();
+    let git = get_git_info(&path_str);
+    Ok(WorktreeInfo {
+        name: wt_dir_name,
+        path: path_str,
+        git,
+    })
+}
+
+/// Creates a git worktree and branch under `<worktrees_root>/<project_dir_name>/<name>`.
+pub fn create_worktree_in_dir(
+    worktrees_root: &Path,
+    project_path: &str,
+    name: &str,
+) -> Result<WorktreeInfo, String> {
+    let wt_name = validate_worktree_name(name)?;
+    let dir_name = project_dir_name(project_path)
+        .ok_or_else(|| "Could not determine project directory name".to_string())?;
+
+    let wt_dir = worktrees_root.join(dir_name).join(wt_name);
+    if wt_dir.exists() {
+        return Err(format!("Worktree '{wt_name}' already exists"));
+    }
+
+    if let Some(parent) = wt_dir.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+
+    let output = git_command(Some(Path::new(project_path)))
+        .args(["worktree", "add", "-b", wt_name])
+        .arg(&wt_dir)
+        .output()
+        .map_err(|e| format!("Failed to run git worktree add: {e}"))?;
+
+    if !output.status.success() {
+        return Err(git_error_detail(&output, "git worktree add"));
+    }
+
+    let path_str = wt_dir.to_string_lossy().to_string();
+    let git = get_git_info(&path_str);
+    Ok(WorktreeInfo {
+        name: wt_name.to_string(),
+        path: path_str,
+        git,
+    })
+}
+
+/// Removes a git worktree under `<worktrees_root>/<project_dir_name>/<name>` and deletes its local branch.
+pub fn remove_worktree_in_dir(
+    worktrees_root: &Path,
+    project_path: &str,
+    name: &str,
+    force: bool,
+) -> Result<(), String> {
+    let wt_name = validate_worktree_name(name)?;
+    let dir_name = project_dir_name(project_path)
+        .ok_or_else(|| "Could not determine project directory name".to_string())?;
+
+    let wt_dir = worktrees_root.join(dir_name).join(wt_name);
+    if !wt_dir.exists() {
+        return Err(format!("Worktree '{wt_name}' does not exist"));
+    }
+
+    let branch_to_delete = {
+        let info = get_git_info(&wt_dir.to_string_lossy());
+        if info.is_repo && !info.is_detached {
+            info.branch
+        } else {
+            None
+        }
+    };
+
+    let mut cmd = git_command(Some(Path::new(project_path)));
+    cmd.args(["worktree", "remove"]);
+    if force {
+        cmd.arg("--force");
+    }
+    cmd.arg(&wt_dir);
+
+    let output = cmd
+        .output()
+        .map_err(|e| format!("Failed to run git worktree remove: {e}"))?;
+
+    if !output.status.success() {
+        return Err(git_error_detail(&output, "git worktree remove"));
+    }
+
+    if let Some(branch) = branch_to_delete {
+        let branch_output = git_command(Some(Path::new(project_path)))
+            .args(["branch", "-D", &branch])
+            .output()
+            .map_err(|e| format!("Failed to run git branch -D: {e}"))?;
+
+        if !branch_output.status.success() {
+            return Err(git_error_detail(&branch_output, "git branch -D"));
+        }
+    }
+
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn git(dir: &Path, args: &[&str]) {
+        let output = git_command(Some(dir))
+            .args(args)
+            .output()
+            .expect("git command should run");
+        assert!(
+            output.status.success(),
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    #[test]
+    fn test_missing_worktrees_dir_returns_empty() {
+        let root = crate::test_support::tempdir().unwrap();
+        let list = list_worktrees_in_dir(root.path(), "/Users/test/Projects/KlingKrunk").unwrap();
+        assert!(list.is_empty());
+    }
+
+    #[test]
+    fn test_lists_worktree_directories_and_ignores_files_and_hidden() {
+        let root = crate::test_support::tempdir().unwrap();
+        let project_wt_dir = root.path().join("KlingKrunk");
+        fs::create_dir_all(project_wt_dir.join("zeta")).unwrap();
+        fs::create_dir_all(project_wt_dir.join("alpha")).unwrap();
+        fs::create_dir_all(project_wt_dir.join(".hidden")).unwrap();
+        fs::write(project_wt_dir.join(".DS_Store"), "").unwrap();
+        fs::write(project_wt_dir.join("notes.txt"), "hi").unwrap();
+
+        let list = list_worktrees_in_dir(root.path(), "/Users/test/Projects/KlingKrunk").unwrap();
+        let names: Vec<&str> = list.iter().map(|w| w.name.as_str()).collect();
+        assert_eq!(names, vec!["alpha", "zeta"]);
+    }
+
+    #[test]
+    fn test_reads_git_branch_for_real_worktree() {
+        let base = crate::test_support::tempdir().unwrap();
+        let repo = base.path().join("my-repo");
+        let worktrees_root = base.path().join("worktrees");
+        let wt_dir = worktrees_root.join("my-repo").join("feat-one");
+        fs::create_dir_all(&repo).unwrap();
+        fs::create_dir_all(wt_dir.parent().unwrap()).unwrap();
+
+        git(&repo, &["init", "-b", "main"]);
+        git(&repo, &["config", "user.email", "test@example.com"]);
+        git(&repo, &["config", "user.name", "Test User"]);
+        fs::write(repo.join("README.md"), "# Repo\n").unwrap();
+        git(&repo, &["add", "README.md"]);
+        git(&repo, &["commit", "-m", "initial"]);
+        git(
+            &repo,
+            &[
+                "worktree",
+                "add",
+                "-b",
+                "feat/one",
+                wt_dir.to_str().unwrap(),
+            ],
+        );
+
+        let list = list_worktrees_in_dir(&worktrees_root, repo.to_str().unwrap()).unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].name, "feat-one");
+        assert!(list[0].git.is_repo);
+        assert_eq!(list[0].git.branch.as_deref(), Some("feat/one"));
+        assert!(!list[0].git.is_detached);
+    }
+
+    #[test]
+    fn test_create_worktree_in_dir_creates_branch_and_directory() {
+        let base = crate::test_support::tempdir().unwrap();
+        let repo = base.path().join("my-repo");
+        let worktrees_root = base.path().join("worktrees");
+        fs::create_dir_all(&repo).unwrap();
+
+        git(&repo, &["init", "-b", "main"]);
+        git(&repo, &["config", "user.email", "test@example.com"]);
+        git(&repo, &["config", "user.name", "Test User"]);
+        fs::write(repo.join("README.md"), "# Repo\n").unwrap();
+        git(&repo, &["add", "README.md"]);
+        git(&repo, &["commit", "-m", "initial"]);
+
+        let created =
+            create_worktree_in_dir(&worktrees_root, repo.to_str().unwrap(), "sf-42--fix-bug")
+                .unwrap();
+        assert_eq!(created.name, "sf-42--fix-bug");
+        assert!(created.git.is_repo);
+        assert_eq!(created.git.branch.as_deref(), Some("sf-42--fix-bug"));
+
+        let list = list_worktrees_in_dir(&worktrees_root, repo.to_str().unwrap()).unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].name, "sf-42--fix-bug");
+
+        let dup = create_worktree_in_dir(&worktrees_root, repo.to_str().unwrap(), "sf-42--fix-bug");
+        assert!(dup.is_err());
+
+        let invalid = create_worktree_in_dir(&worktrees_root, repo.to_str().unwrap(), "bad name");
+        assert!(invalid.is_err());
+    }
+
+    fn branch_exists(repo: &Path, branch: &str) -> bool {
+        git_command(Some(repo))
+            .args([
+                "show-ref",
+                "--verify",
+                "--quiet",
+                &format!("refs/heads/{branch}"),
+            ])
+            .output()
+            .expect("git show-ref should run")
+            .status
+            .success()
+    }
+
+    #[test]
+    fn test_remove_worktree_in_dir_removes_clean_and_respects_force() {
+        let base = crate::test_support::tempdir().unwrap();
+        let repo = base.path().join("my-repo");
+        let worktrees_root = base.path().join("worktrees");
+        fs::create_dir_all(&repo).unwrap();
+
+        git(&repo, &["init", "-b", "main"]);
+        git(&repo, &["config", "user.email", "test@example.com"]);
+        git(&repo, &["config", "user.name", "Test User"]);
+        fs::write(repo.join("README.md"), "# Repo\n").unwrap();
+        git(&repo, &["add", "README.md"]);
+        git(&repo, &["commit", "-m", "initial"]);
+
+        // Clean worktree removal also deletes branch
+        let clean =
+            create_worktree_in_dir(&worktrees_root, repo.to_str().unwrap(), "clean-wt").unwrap();
+        assert!(Path::new(&clean.path).is_dir());
+        assert!(branch_exists(&repo, "clean-wt"));
+        remove_worktree_in_dir(&worktrees_root, repo.to_str().unwrap(), "clean-wt", false).unwrap();
+        assert!(!Path::new(&clean.path).exists());
+        assert!(!branch_exists(&repo, "clean-wt"));
+
+        // Dirty worktree requires force; branch remains if removal fails
+        let dirty =
+            create_worktree_in_dir(&worktrees_root, repo.to_str().unwrap(), "dirty-wt").unwrap();
+        fs::write(Path::new(&dirty.path).join("untracked.txt"), "changes\n").unwrap();
+
+        let err =
+            remove_worktree_in_dir(&worktrees_root, repo.to_str().unwrap(), "dirty-wt", false);
+        assert!(err.is_err());
+        assert!(Path::new(&dirty.path).is_dir());
+        assert!(branch_exists(&repo, "dirty-wt"));
+
+        remove_worktree_in_dir(&worktrees_root, repo.to_str().unwrap(), "dirty-wt", true).unwrap();
+        assert!(!Path::new(&dirty.path).exists());
+        assert!(!branch_exists(&repo, "dirty-wt"));
+
+        // Missing and invalid names fail
+        assert!(
+            remove_worktree_in_dir(&worktrees_root, repo.to_str().unwrap(), "missing", false)
+                .is_err()
+        );
+        assert!(
+            remove_worktree_in_dir(&worktrees_root, repo.to_str().unwrap(), "../escape", false)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn test_create_worktree_with_slash_branch() {
+        let base = crate::test_support::tempdir().unwrap();
+        let repo = base.path().join("my-repo");
+        let worktrees_root = base.path().join("worktrees");
+        fs::create_dir_all(&repo).unwrap();
+
+        git(&repo, &["init", "-b", "main"]);
+        git(&repo, &["config", "user.email", "test@example.com"]);
+        git(&repo, &["config", "user.name", "Test User"]);
+        fs::write(repo.join("README.md"), "# Repo\n").unwrap();
+        git(&repo, &["add", "README.md"]);
+        git(&repo, &["commit", "-m", "initial"]);
+
+        let created = create_worktree_with_branch(
+            &worktrees_root,
+            repo.to_str().unwrap(),
+            "feat/SF-99-add-workflows",
+            Some("main"),
+        )
+        .unwrap();
+
+        assert_eq!(created.name, "feat-SF-99-add-workflows");
+        assert_eq!(
+            created.git.branch.as_deref(),
+            Some("feat/SF-99-add-workflows")
+        );
+        assert!(Path::new(&created.path).is_dir());
+        assert!(branch_exists(&repo, "feat/SF-99-add-workflows"));
+
+        // Removing the worktree also deletes the slash branch
+        remove_worktree_in_dir(
+            &worktrees_root,
+            repo.to_str().unwrap(),
+            "feat-SF-99-add-workflows",
+            false,
+        )
+        .unwrap();
+        assert!(!Path::new(&created.path).exists());
+        assert!(!branch_exists(&repo, "feat/SF-99-add-workflows"));
+    }
+}

@@ -1,0 +1,102 @@
+// @ts-check
+export {
+  subscribe,
+  subscribeWithReady,
+  onTaskStepLog,
+  onTaskStepUpdated,
+  onTaskAgentTerminal,
+  onTaskTelemetryUpdated,
+  onTaskPrUpdated,
+  onPrUpdated,
+  onOpenTaskPr,
+  onLlmDownloadProgress,
+  onPrPollStatus,
+  onLlmUsageRecorded,
+  onTerminalOutput,
+  onTerminalExit,
+  onTerminalOutputWithReady,
+  onTerminalExitWithReady,
+} from "./events.js";
+
+export {
+  listProjects,
+  addProject,
+  removeProject,
+  openProjectFolder,
+  getGitInfo,
+  detectProjectTechnologies,
+  detectProjectGithubRepo,
+  listProjectGithubRepos,
+  listProjectPrTemplates,
+  listProjectRemoteBranches,
+  setProjectGithubAccount,
+  setProjectSlackAccount,
+} from "./projects.js";
+
+export {
+  listTasks,
+  createTask,
+  deleteTask,
+  archiveTask,
+  refreshTaskIssue,
+  listTaskSteps,
+  listTaskTelemetry,
+  rerunTaskSetup,
+  retryTaskWorkflow,
+  retrySlackNotificationStep,
+  getTaskPrDetails,
+  getPrPollStatus,
+} from "./tasks.js";
+
+export {
+  listProjectWorkflows,
+  createProjectWorkflow,
+  updateProjectWorkflow,
+  deleteProjectWorkflow,
+  detectCodingAgents,
+} from "./workflows.js";
+
+export {
+  getAtlassianConnectorStatus,
+  connectAtlassianMcp,
+  disconnectAtlassianMcp,
+  searchAtlassianIssues,
+  getAtlassianIssue,
+  listGithubAccounts,
+  startGithubDeviceFlow,
+  pollGithubDeviceFlow,
+  disconnectGithubAccount,
+  searchGithubIssues,
+  getGithubIssue,
+  listSlackAccounts,
+  connectSlackMcp,
+  disconnectSlackAccount,
+} from "./connectors.js";
+
+export {
+  listLlmModels,
+  downloadLlmModel,
+  cancelLlmDownload,
+  deleteLlmModel,
+  generateBranchTitle,
+  listLlmUsageLogs,
+  clearLlmUsageLogs,
+} from "./llm.js";
+
+export {
+  spawnTerminal,
+  attachTerminal,
+  writeTerminal,
+  resizeTerminal,
+  closeTerminal,
+} from "./terminal.js";
+
+export {
+  getPrReadyNotificationsEnabled,
+  setPrReadyNotificationsEnabled,
+  getPrMergedNotificationsEnabled,
+  setPrMergedNotificationsEnabled,
+  sendTestNotification,
+} from "./notifications.js";
+
+export { openExternalUrl, openDirectoryDialog } from "./system.js";
