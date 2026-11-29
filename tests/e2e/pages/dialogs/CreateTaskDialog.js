@@ -1,7 +1,7 @@
 export class CreateTaskDialog {
   constructor(page) {
     this.page = page;
-    this.root = page.getByRole("dialog");
+    this.root = page.getByRole("dialog", { name: /New Task/ });
     this.projectStepHeading = this.root.getByRole("heading", {
       name: "New Task — Select Project",
     });
@@ -11,7 +11,44 @@ export class CreateTaskDialog {
     this.branchStepHeading = this.root.getByRole("heading", {
       name: "New Task — Branch & Worktree",
     });
+    this.projectSelect = this.root.getByLabel("Project");
+    this.workflowSelect = this.root.getByLabel("Workflow");
+    this.addProjectInlineButton = this.root.getByRole("button", {
+      name: "+ Add project",
+    });
+    this.githubProviderButton = this.root.getByRole("button", {
+      name: "GitHub Issues",
+    });
+    this.jiraProviderButton = this.root.getByRole("button", {
+      name: "Atlassian Jira",
+    });
+    this.githubAccountSelect = this.root.getByLabel("GitHub account");
+    this.jiraSearchInput = this.root.getByPlaceholder(
+      "Search by text, key (e.g. PROJ-123), or JQL",
+    );
+    this.githubSearchInput = this.root.getByPlaceholder(
+      "Search by text, #number, or GitHub query (e.g. label:bug)",
+    );
+    this.searchButton = this.root.getByRole("button", {
+      name: "Search",
+      exact: true,
+    });
+    this.myOpenPresetButton = this.root.getByRole("button", {
+      name: "My Open",
+    });
+    this.assignedToMePresetButton = this.root.getByRole("button", {
+      name: "Assigned to me",
+    });
+    this.openPresetButton = this.root.getByRole("button", {
+      name: "Open",
+      exact: true,
+    });
+    this.openConnectorSettingsButton = this.root.getByRole("button", {
+      name: "Open Connector Settings",
+    });
+    this.openLlmsButton = this.root.getByRole("button", { name: "Open LLMs" });
     this.nextButton = this.root.getByRole("button", { name: "Next" });
+    this.backButton = this.root.getByRole("button", { name: "Back" });
     this.cancelButton = this.root.getByRole("button", { name: "Cancel" });
     this.createTaskButton = this.root.getByRole("button", {
       name: "Create Task",
@@ -28,12 +65,46 @@ export class CreateTaskDialog {
     return this.root.getByRole("button", { name: matcher });
   }
 
-  async next() {
-    await this.nextButton.click();
+  async addProjectInline() {
+    await this.addProjectInlineButton.click();
+  }
+
+  async selectProject(value) {
+    await this.projectSelect.selectOption(value);
+  }
+
+  async selectWorkflow(value) {
+    await this.workflowSelect.selectOption(value);
+  }
+
+  async switchToGithubIssues() {
+    await this.githubProviderButton.click();
+  }
+
+  async switchToJiraIssues() {
+    await this.jiraProviderButton.click();
+  }
+
+  async searchJira(query) {
+    await this.jiraSearchInput.fill(query);
+    await this.searchButton.click();
+  }
+
+  async searchGithub(query) {
+    await this.githubSearchInput.fill(query);
+    await this.searchButton.click();
   }
 
   async selectIssue(keyOrPattern) {
     await this.issueOption(keyOrPattern).click();
+  }
+
+  async next() {
+    await this.nextButton.click();
+  }
+
+  async back() {
+    await this.backButton.click();
   }
 
   async submit() {

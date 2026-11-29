@@ -1,0 +1,70 @@
+export class ProjectWorkflowsView {
+  constructor(page) {
+    this.page = page;
+    this.main = page.locator("main");
+    this.backToProjectsButton = page.getByRole("button", {
+      name: "Projects",
+      exact: true,
+    });
+    this.newWorkflowButton = page.getByRole("button", { name: "New Workflow" });
+    this.createWorkflowButton = page.getByRole("button", {
+      name: "Create Workflow",
+    });
+    this.saveChangesButton = page.getByRole("button", {
+      name: "Save Changes",
+    });
+    this.deleteWorkflowButton = page.getByRole("button", {
+      name: "Delete Workflow",
+    });
+    this.nameInput = page.getByLabel("Workflow Name");
+    this.defaultCheckbox = page.getByLabel("Default for this project");
+    this.branchTemplateInput = page.getByLabel("Branch Naming Template");
+    this.branchPreview = page.getByTestId("branch-preview");
+    this.baseBranchSelect = page.getByLabel(/Base Branch/);
+    this.errorBanner = page.getByTestId("workflow-error-banner");
+    this.stepCards = page.getByTestId("workflow-step-card");
+  }
+
+  heading(projectName) {
+    return this.page.getByRole("heading", {
+      level: 1,
+      name: projectName ? `${projectName} — Workflows` : /— Workflows$/,
+    });
+  }
+
+  workflowButton(namePattern) {
+    return this.page.getByRole("button", { name: namePattern });
+  }
+
+  stepCard(index) {
+    return this.stepCards.nth(index);
+  }
+
+  addStepButton(name) {
+    return this.page.getByRole("button", { name });
+  }
+
+  async addStep(name) {
+    await this.addStepButton(name).click();
+  }
+
+  async selectWorkflow(namePattern) {
+    await this.workflowButton(namePattern).click();
+  }
+
+  async createWorkflow() {
+    await this.createWorkflowButton.click();
+  }
+
+  async saveChanges() {
+    await this.saveChangesButton.click();
+  }
+
+  async deleteWorkflow() {
+    await this.deleteWorkflowButton.click();
+  }
+
+  async backToProjects() {
+    await this.backToProjectsButton.click();
+  }
+}

@@ -246,6 +246,7 @@
       <form onsubmit={handleSave} class="mx-auto max-w-2xl space-y-6">
         {#if errorMsg}
           <div
+            data-testid="workflow-error-banner"
             class="rounded-lg border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-xs text-rose-300"
           >
             {errorMsg}
@@ -370,6 +371,7 @@
                     </span>
                     ("Add user login flow"):
                     <span
+                      data-testid="branch-preview"
                       class="ml-1 rounded bg-slate-950 px-1.5 py-0.5 font-mono text-sky-300"
                     >
                       {previewBranch || "—"}

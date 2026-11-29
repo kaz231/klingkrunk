@@ -10,6 +10,10 @@ export class SettingsDialog {
       level: 3,
       name: "Connectors",
     });
+    this.llmsHeading = this.root.getByRole("heading", {
+      level: 3,
+      name: "LLMs",
+    });
     this.closeButton = this.root.getByRole("button", {
       name: "Close settings",
     });
