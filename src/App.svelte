@@ -371,7 +371,13 @@
             tasksStore.selectedTask !== null &&
             tab.taskId === tasksStore.selectedTask.id &&
             tab.id === activeTabId}
-          <div class="h-full w-full" class:hidden={!isActive} role="tabpanel">
+          <div
+            class="h-full w-full"
+            class:hidden={!isActive}
+            role="tabpanel"
+            data-testid="terminal-panel"
+            data-active={isActive ? "true" : "false"}
+          >
             <Terminal
               id={tab.id}
               cwd={tab.cwd}

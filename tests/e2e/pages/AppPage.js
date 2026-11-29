@@ -11,11 +11,13 @@ import { StatusFooterComponent } from "./components/StatusFooterComponent.js";
 import { TaskHeaderComponent } from "./components/TaskHeaderComponent.js";
 import { TaskTabBarComponent } from "./components/TaskTabBarComponent.js";
 import { ToastBannerComponent } from "./components/ToastBannerComponent.js";
+import { ConfirmDialogs } from "./dialogs/ConfirmDialogs.js";
 import { CreateTaskDialog } from "./dialogs/CreateTaskDialog.js";
 import { SettingsDialog } from "./dialogs/SettingsDialog.js";
 import { RightSidebarDrawer } from "./drawers/RightSidebarDrawer.js";
 import { ProjectsView } from "./views/ProjectsView.js";
 import { TaskTimelineView } from "./views/TaskTimelineView.js";
+import { TerminalView } from "./views/TerminalView.js";
 
 export class AppPage {
   constructor(page) {
@@ -27,10 +29,12 @@ export class AppPage {
     this.taskHeader = new TaskHeaderComponent(page);
     this.taskTabs = new TaskTabBarComponent(page);
     this.timeline = new TaskTimelineView(page);
+    this.terminal = new TerminalView(page);
     this.projects = new ProjectsView(page);
     this.drawer = new RightSidebarDrawer(page);
     this.createTaskDialog = new CreateTaskDialog(page);
     this.settingsDialog = new SettingsDialog(page);
+    this.confirmDialog = new ConfirmDialogs(page);
   }
 
   allowConsoleErrors() {

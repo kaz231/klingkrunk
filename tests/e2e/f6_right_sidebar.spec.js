@@ -8,33 +8,11 @@ import {
   expect,
   test,
 } from "./helpers/fixtures.js";
-import {
-  clearCalls,
-  emitTauriEvent,
-  failCommand,
-  getCalls,
-  installTauriMock,
-  overrideCommand,
-} from "./helpers/tauriMock.js";
-
-function attachErrorGuards(page) {
-  const errors = [];
-  page.on("pageerror", (err) => {
-    errors.push(`pageerror: ${err.message}`);
-  });
-  page.on("console", (msg) => {
-    if (msg.type() === "error") {
-      errors.push(`console.error: ${msg.text()}`);
-    }
-  });
-  return errors;
-}
 
 test.describe("Tier 1 — F6 Right Sidebar 4-Mode Drawer Core Flows", () => {
   test("T1.1 Mode 1 (jira / GitHub Issue Detail): metadata <dl>, markdown, and external link", async ({
-    page,
+    app,
   }) => {
-    const errors = attachErrorGuards(page);
     const jiraTask = createTask({
       id: 1,
       issue_description:
@@ -55,285 +33,214 @@ test.describe("Tier 1 — F6 Right Sidebar 4-Mode Drawer Core Flows", () => {
       updated_at: "2026-11-28T09:30:00Z",
     });
 
-    await installTauriMock(
-      page,
+    await app.boot(
       createPopulatedSeed({
         tasks: [jiraTask, ghTask],
         stepsByTask: { 1: createTaskSteps(1), 2: createTaskSteps(2) },
       }),
     );
-    await page.goto("/");
 
-    const toggleBtn = page.getByRole("button", {
-      name: "Toggle issue description",
-    });
+    const toggleBtn = app.taskHeader.toggleIssueDescriptionButton;
     await expect(toggleBtn).toHaveAttribute("aria-pressed", "false");
-    await toggleBtn.click();
+    await app.taskHeader.toggleIssueDescription();
     await expect(toggleBtn).toHaveAttribute("aria-pressed", "true");
 
-    const drawer = page.locator("aside[aria-label='Jira description']");
-    await expect(drawer).toBeVisible();
-    await expect(drawer).toHaveText(/Jira Issue · SF-101/);
+    const drawer = app.drawer.issue;
+    await expect(drawer.root).toBeVisible();
+    await expect(drawer.root).toHaveText(/Jira Issue · SF-101/);
     await expect(
-      drawer.getByRole("heading", {
+      drawer.root.getByRole("heading", {
         level: 2,
         name: "Fix authentication redirect",
       }),
     ).toBeVisible();
-    await expect(drawer.locator("dl")).toContainText("In Progress");
-    await expect(drawer.locator("dl")).toContainText("High");
-    await expect(drawer.locator("dl")).toContainText("Bug");
-    await expect(drawer.locator("dl")).toContainText("Ada Lovelace");
-    await expect(drawer.locator("dl")).toContainText(
+    await expect(drawer.metadata).toContainText("In Progress");
+    await expect(drawer.metadata).toContainText("High");
+    await expect(drawer.metadata).toContainText("Bug");
+    await expect(drawer.metadata).toContainText("Ada Lovelace");
+    await expect(drawer.metadata).toContainText(
       "https://github.com/acme/klingkrunk/pull/88",
     );
 
     // Markdown rendered
     await expect(
-      drawer.getByRole("heading", { level: 2, name: "Context" }),
+      drawer.root.getByRole("heading", { level: 2, name: "Context" }),
     ).toBeVisible();
-    await expect(drawer.locator("strong")).toHaveText("query");
+    await expect(drawer.root.locator("strong")).toHaveText("query");
 
-    await drawer.getByRole("link", { name: "Open ↗" }).click();
+    await drawer.link("Open ↗").click();
     await expect
-      .poll(async () => (await getCalls(page, "open_external_url")).length)
+      .poll(async () => (await app.getCalls("open_external_url")).length)
       .toBe(1);
 
     // Switch to GitHub task -> header shows GitHub Issue · #42 and Repository row
-    await page
-      .locator("aside[aria-label='Task sidebar']")
-      .locator("button[title='#42: Add OAuth retry backoff']")
-      .click();
-    await expect(drawer).toContainText("GitHub Issue · #42");
-    await expect(drawer.locator("dl")).toContainText("acme/klingkrunk");
-    await expect(drawer.locator("dl")).toContainText("Unassigned");
-    expect(errors).toEqual([]);
+    await app.sidebar.selectTask("#42");
+    await expect(drawer.root).toContainText("GitHub Issue · #42");
+    await expect(drawer.metadata).toContainText("acme/klingkrunk");
+    await expect(drawer.metadata).toContainText("Unassigned");
   });
 
   test("T1.2 Mode 2 (logs): step log stream, live append, and Slack notification metadata", async ({
-    page,
+    app,
   }) => {
-    const errors = attachErrorGuards(page);
-    await installTauriMock(page, createPopulatedSeed());
-    await page.goto("/");
+    await app.boot(createPopulatedSeed());
 
-    await page
-      .locator("main")
-      .getByRole("button")
-      .filter({ hasText: "Implement ticket" })
-      .first()
-      .click();
+    await app.timeline.openStepLogs("Implement ticket");
 
-    const drawer = page.locator("aside[aria-label='Execution log stream']");
-    await expect(drawer).toBeVisible();
-    await expect(drawer).toContainText("Implement ticket");
-    await expect(drawer).toContainText("Completed");
-    await expect(drawer.locator("pre")).toContainText(
-      "Analyzing repository...",
-    );
+    const drawer = app.drawer.logs;
+    await expect(drawer.root).toBeVisible();
+    await expect(drawer.root).toContainText("Implement ticket");
+    await expect(drawer.root).toContainText("Completed");
+    await expect(drawer.output).toContainText("Analyzing repository...");
 
-    await emitTauriEvent(page, "task-step-log", {
+    await app.emitEvent("task-step-log", {
       task_id: 1,
       step_key: "workflow_step_1",
       chunk: "Live appended log line\n",
     });
-    await expect(drawer.locator("pre")).toContainText("Live appended log line");
+    await expect(drawer.output).toContainText("Live appended log line");
 
     // Select Slack sidekick card
-    await page
-      .locator("main")
-      .getByRole("button")
-      .filter({ hasText: "Slack notification" })
-      .first()
-      .click();
-    await expect(drawer).toContainText("Workspace: Acme Eng");
-    await expect(drawer).toContainText("Channel: C0123456789");
-    await expect(drawer).toContainText("Sent Message");
-    await expect(
-      drawer.getByRole("button", { name: "Retry notification" }),
-    ).toBeVisible();
-    expect(errors).toEqual([]);
+    await app.timeline.openStepLogs("Slack notification");
+    await expect(drawer.root).toContainText("Workspace: Acme Eng");
+    await expect(drawer.root).toContainText("Channel: C0123456789");
+    await expect(drawer.root).toContainText("Sent Message");
+    await expect(drawer.retryNotificationButton).toBeVisible();
   });
 
   test("T1.3 Mode 3 (review): summary bar, file status pills, hunks, and collapse/expand", async ({
-    page,
+    app,
   }) => {
-    const errors = attachErrorGuards(page);
-    await installTauriMock(page, createPopulatedSeed());
-    await page.goto("/");
+    await app.boot(createPopulatedSeed());
 
-    await page
-      .getByRole("button", { name: "Review", exact: true })
-      .first()
-      .click();
+    await app.timeline.openStepReview("Implement ticket");
 
-    const drawer = page.locator("aside[aria-label='Code changes review']");
-    await expect(drawer).toBeVisible();
-    await expect(drawer).toHaveAttribute("data-wide", "true");
-    await expect(drawer).toContainText("Review Changes · Implement ticket");
-    await expect(drawer).toContainText("4 files changed");
-    await expect(drawer).toContainText("+9");
-    await expect(drawer).toContainText("-5");
-    await expect(drawer).toContainText("$0.14");
-    await expect(drawer).toContainText("added");
-    await expect(drawer).toContainText("modified");
-    await expect(drawer).toContainText("deleted");
-    await expect(drawer).toContainText("renamed");
+    const drawer = app.drawer.diff;
+    await expect(drawer.root).toBeVisible();
+    await expect(drawer.root).toHaveAttribute("data-wide", "true");
+    await expect(drawer.root).toContainText(
+      "Review Changes · Implement ticket",
+    );
+    await expect(drawer.root).toContainText("4 files changed");
+    await expect(drawer.root).toContainText("+9");
+    await expect(drawer.root).toContainText("-5");
+    await expect(drawer.root).toContainText("$0.14");
+    await expect(drawer.root).toContainText("added");
+    await expect(drawer.root).toContainText("modified");
+    await expect(drawer.root).toContainText("deleted");
+    await expect(drawer.root).toContainText("renamed");
 
-    const authFileBtn = drawer.getByRole("button", { name: /src\/auth\.js/ });
+    const authFileBtn = drawer.fileToggle("src/auth.js");
     await expect(authFileBtn).toContainText("▼");
-    await expect(drawer).toContainText(
+    await expect(drawer.root).toContainText(
       "const target = preserveQueryParams(nextUrl, req.search);",
     );
 
-    await authFileBtn.click();
+    await drawer.toggleFile("src/auth.js");
     await expect(authFileBtn).toContainText("▶");
-    await expect(drawer).not.toContainText(
+    await expect(drawer.root).not.toContainText(
       "const target = preserveQueryParams(nextUrl, req.search);",
     );
 
-    await authFileBtn.click();
+    await drawer.toggleFile("src/auth.js");
     await expect(authFileBtn).toContainText("▼");
-    await expect(drawer).toContainText(
+    await expect(drawer.root).toContainText(
       "const target = preserveQueryParams(nextUrl, req.search);",
     );
-    expect(errors).toEqual([]);
   });
 
   test("T1.4 Mode 4 (pr): PR details header, branch refs, checks, reviews, comments, and Refresh", async ({
-    page,
+    app,
   }) => {
-    const errors = attachErrorGuards(page);
-    await installTauriMock(page, createPopulatedSeed());
-    await page.goto("/");
+    await app.boot(createPopulatedSeed());
 
-    await page
-      .getByRole("button", { name: "PR details →", exact: true })
-      .click();
+    await app.taskHeader.openPrDetails();
 
-    const drawer = page.locator("aside[aria-label='Pull request details']");
-    await expect(drawer).toBeVisible();
-    await expect(drawer).toHaveAttribute("data-wide", "true");
-    await expect(drawer).toContainText("Pull Request · #88");
-    await expect(drawer).toContainText("by @octocat");
-    await expect(drawer).toContainText("feat/SF-101-fix-auth-redirect → main");
+    const drawer = app.drawer.pr;
+    await expect(drawer.root).toBeVisible();
+    await expect(drawer.root).toHaveAttribute("data-wide", "true");
+    await expect(drawer.root).toContainText("Pull Request · #88");
+    await expect(drawer.root).toContainText("by @octocat");
+    await expect(drawer.root).toContainText(
+      "feat/SF-101-fix-auth-redirect → main",
+    );
 
-    await expect(
-      drawer.getByRole("heading", { level: 3, name: "Checks (2)" }),
-    ).toBeVisible();
-    await expect(drawer).toContainText("Failed");
-    await expect(
-      drawer.getByRole("heading", { level: 3, name: "Reviews (1)" }),
-    ).toBeVisible();
-    await expect(drawer).toContainText("1 approved");
-    await expect(drawer).toContainText("@reviewer1");
-    await expect(drawer).toContainText("LGTM!");
-    await expect(
-      drawer.getByRole("heading", { level: 3, name: "Comments (2)" }),
-    ).toBeVisible();
-    await expect(drawer).toContainText("Conversation");
-    await expect(drawer).toContainText("src/auth.js:42");
+    await expect(drawer.sectionHeading("Checks (2)")).toBeVisible();
+    await expect(drawer.root).toContainText("Failed");
+    await expect(drawer.sectionHeading("Reviews (1)")).toBeVisible();
+    await expect(drawer.root).toContainText("1 approved");
+    await expect(drawer.root).toContainText("@reviewer1");
+    await expect(drawer.root).toContainText("LGTM!");
+    await expect(drawer.sectionHeading("Comments (2)")).toBeVisible();
+    await expect(drawer.root).toContainText("Conversation");
+    await expect(drawer.root).toContainText("src/auth.js:42");
 
-    await clearCalls(page);
-    await drawer.getByRole("button", { name: "Refresh" }).click();
+    await app.clearCalls();
+    await drawer.refresh();
     await expect
-      .poll(async () => (await getCalls(page, "get_task_pr_details")).length)
+      .poll(async () => (await app.getCalls("get_task_pr_details")).length)
       .toBe(1);
-    expect(errors).toEqual([]);
   });
 
   test("T1.5 Switching across all 4 drawer modes seamlessly without stale content", async ({
-    page,
+    app,
   }) => {
-    const errors = attachErrorGuards(page);
-    await installTauriMock(page, createPopulatedSeed());
-    await page.goto("/");
+    await app.boot(createPopulatedSeed());
 
     // 1. Jira
-    await page
-      .getByRole("button", { name: "Toggle issue description" })
-      .click();
-    await expect(
-      page.locator("aside[aria-label='Jira description']"),
-    ).toContainText("Jira Issue · SF-101");
+    await app.taskHeader.toggleIssueDescription();
+    await expect(app.drawer.issue.root).toContainText("Jira Issue · SF-101");
 
     // 2. Logs
-    await page
-      .locator("main")
-      .getByRole("button")
-      .filter({ hasText: "Implement ticket" })
-      .first()
-      .click();
-    await expect(
-      page.locator("aside[aria-label='Execution log stream']"),
-    ).toContainText("Updated auth.js");
+    await app.timeline.openStepLogs("Implement ticket");
+    await expect(app.drawer.logs.root).toContainText("Updated auth.js");
 
     // 3. Review
-    await page
-      .getByRole("button", { name: "Review", exact: true })
-      .first()
-      .click();
-    const reviewDrawer = page.locator(
-      "aside[aria-label='Code changes review']",
-    );
-    await expect(reviewDrawer).toHaveAttribute("data-wide", "true");
-    await expect(reviewDrawer).toContainText("4 files changed");
+    await app.timeline.openStepReview("Implement ticket");
+    await expect(app.drawer.diff.root).toHaveAttribute("data-wide", "true");
+    await expect(app.drawer.diff.root).toContainText("4 files changed");
 
     // 4. PR
-    await page
-      .getByRole("button", { name: "PR details →", exact: true })
-      .click();
-    const prDrawer = page.locator("aside[aria-label='Pull request details']");
-    await expect(prDrawer).toHaveAttribute("data-wide", "true");
-    await expect(prDrawer).toContainText("Pull Request · #88");
+    await app.taskHeader.openPrDetails();
+    await expect(app.drawer.pr.root).toHaveAttribute("data-wide", "true");
+    await expect(app.drawer.pr.root).toContainText("Pull Request · #88");
 
     // Back to Jira (narrow width restored)
-    await page
-      .getByRole("button", { name: "Toggle issue description" })
-      .click();
-    const jiraDrawer = page.locator("aside[aria-label='Jira description']");
-    await expect(jiraDrawer).toBeVisible();
-    await expect(jiraDrawer).not.toHaveAttribute("data-wide", "true");
-    expect(errors).toEqual([]);
+    await app.taskHeader.toggleIssueDescription();
+    await expect(app.drawer.issue.root).toBeVisible();
+    await expect(app.drawer.issue.root).not.toHaveAttribute(
+      "data-wide",
+      "true",
+    );
   });
 
   test("T1.6 Closing RightSidebar via Close sidebar and Toggle issue description", async ({
-    page,
+    app,
   }) => {
-    const errors = attachErrorGuards(page);
-    await installTauriMock(page, createPopulatedSeed());
-    await page.goto("/");
+    await app.boot(createPopulatedSeed());
 
-    await page
-      .getByRole("button", { name: "PR details →", exact: true })
-      .click();
-    const prDrawer = page.locator("aside[aria-label='Pull request details']");
-    await expect(prDrawer).toBeVisible();
+    await app.taskHeader.openPrDetails();
+    await expect(app.drawer.pr.root).toBeVisible();
 
-    await prDrawer.getByRole("button", { name: "Close sidebar" }).click();
-    await expect(prDrawer).toBeHidden();
-    await expect(prDrawer).toHaveAttribute("data-closed", "");
+    await app.drawer.pr.close();
+    await expect(app.drawer.pr.root).toBeHidden();
+    await expect(app.drawer.pr.root).toHaveAttribute("data-closed", "");
 
-    const toggleBtn = page.getByRole("button", {
-      name: "Toggle issue description",
-    });
-    await toggleBtn.click();
-    const jiraDrawer = page.locator("aside[aria-label='Jira description']");
-    await expect(jiraDrawer).toBeVisible();
+    const toggleBtn = app.taskHeader.toggleIssueDescriptionButton;
+    await app.taskHeader.toggleIssueDescription();
+    await expect(app.drawer.issue.root).toBeVisible();
     await expect(toggleBtn).toHaveAttribute("aria-pressed", "true");
 
-    await toggleBtn.click();
-    await expect(jiraDrawer).toBeHidden();
+    await app.taskHeader.toggleIssueDescription();
+    await expect(app.drawer.issue.root).toBeHidden();
     await expect(toggleBtn).toHaveAttribute("aria-pressed", "false");
-    expect(errors).toEqual([]);
   });
 });
 
 test.describe("Tier 2 — F6 Right Sidebar Boundary & Error Cases", () => {
   test("T2.1 Regression: duplicate PR check names without id render without each_key_duplicate", async ({
-    page,
+    app,
   }) => {
-    const errors = attachErrorGuards(page);
     const prDup = createPrDetails({
       checks: [
         {
@@ -360,8 +267,7 @@ test.describe("Tier 2 — F6 Right Sidebar Boundary & Error Cases", () => {
       ],
     });
 
-    await installTauriMock(
-      page,
+    await app.boot(
       createPopulatedSeed({
         prDetailsByTask: { 1: prDup },
         prDetailsByUrl: {
@@ -369,19 +275,14 @@ test.describe("Tier 2 — F6 Right Sidebar Boundary & Error Cases", () => {
         },
       }),
     );
-    await page.goto("/");
 
-    await page
-      .getByRole("button", { name: "PR details →", exact: true })
-      .click();
-    const drawer = page.locator("aside[aria-label='Pull request details']");
-    await expect(
-      drawer.getByRole("heading", { level: 3, name: "Checks (3)" }),
-    ).toBeVisible();
-    await expect(drawer.getByText("CI / unit-tests")).toHaveCount(3);
-    await expect(drawer.getByText("success").first()).toBeVisible();
-    await expect(drawer.getByText("failure").first()).toBeVisible();
-    await expect(drawer.getByText("in_progress").first()).toBeVisible();
+    await app.taskHeader.openPrDetails();
+    const drawer = app.drawer.pr;
+    await expect(drawer.sectionHeading("Checks (3)")).toBeVisible();
+    await expect(drawer.root.getByText("CI / unit-tests")).toHaveCount(3);
+    await expect(drawer.root.getByText("success").first()).toBeVisible();
+    await expect(drawer.root.getByText("failure").first()).toBeVisible();
+    await expect(drawer.root.getByText("in_progress").first()).toBeVisible();
 
     // Update with a 4th duplicate check and refresh
     const prDup4 = createPrDetails({
@@ -396,19 +297,15 @@ test.describe("Tier 2 — F6 Right Sidebar Boundary & Error Cases", () => {
         },
       ],
     });
-    await overrideCommand(page, "get_task_pr_details", { result: prDup4 });
-    await drawer.getByRole("button", { name: "Refresh" }).click();
-    await expect(
-      drawer.getByRole("heading", { level: 3, name: "Checks (4)" }),
-    ).toBeVisible();
-    await expect(drawer.getByText("CI / unit-tests")).toHaveCount(4);
-    expect(errors).toEqual([]);
+    await app.overrideCommand("get_task_pr_details", { result: prDup4 });
+    await drawer.refresh();
+    await expect(drawer.sectionHeading("Checks (4)")).toBeVisible();
+    await expect(drawer.root.getByText("CI / unit-tests")).toHaveCount(4);
   });
 
   test("T2.2 XSS sanitization in IssueDetailDrawer markdown and empty description fallback", async ({
-    page,
+    app,
   }) => {
-    const errors = attachErrorGuards(page);
     const xssTask = createTask({
       id: 1,
       issue_description:
@@ -422,50 +319,41 @@ test.describe("Tier 2 — F6 Right Sidebar Boundary & Error Cases", () => {
       updated_at: "2026-11-28T09:30:00Z",
     });
 
-    await installTauriMock(
-      page,
+    await app.boot(
       createPopulatedSeed({
         tasks: [xssTask, emptyDescTask],
         stepsByTask: { 1: createTaskSteps(1), 2: createTaskSteps(2) },
       }),
     );
-    await page.goto("/");
 
-    await page
-      .getByRole("button", { name: "Toggle issue description" })
-      .click();
-    const drawer = page.locator("aside[aria-label='Jira description']");
-    await expect(drawer).toBeVisible();
+    await app.taskHeader.toggleIssueDescription();
+    const drawer = app.drawer.issue;
+    await expect(drawer.root).toBeVisible();
 
-    await expect(drawer.locator("script")).toHaveCount(0);
-    await expect(drawer.locator("img")).toHaveCount(0);
-    await expect(drawer.locator("a[href^='javascript:']")).toHaveCount(0);
-    await expect(drawer.locator("a[href^='data:']")).toHaveCount(0);
-    await expect(drawer).toContainText("<script>");
-    await expect(drawer).toContainText("bad");
+    await expect(drawer.root.locator("script")).toHaveCount(0);
+    await expect(drawer.root.locator("img")).toHaveCount(0);
+    await expect(drawer.root.locator("a[href^='javascript:']")).toHaveCount(0);
+    await expect(drawer.root.locator("a[href^='data:']")).toHaveCount(0);
+    await expect(drawer.root).toContainText("<script>");
+    await expect(drawer.root).toContainText("bad");
 
-    const safeLink = drawer.getByRole("link", { name: "safe" });
+    const safeLink = drawer.link("safe");
     await expect(safeLink).toHaveAttribute("href", "https://example.com");
     await expect(safeLink).toHaveAttribute("rel", "noopener noreferrer");
 
-    const xssFlag = await page.evaluate(() => globalThis.__xss);
+    const xssFlag = await app.page.evaluate(() => globalThis.__xss);
     expect(xssFlag).toBeUndefined();
 
     // Switch to task 2 with whitespace-only description
-    await page
-      .locator("aside[aria-label='Task sidebar']")
-      .locator("button[title='SF-102: Empty description task']")
-      .click();
-    await expect(drawer).toContainText(
+    await app.sidebar.selectTask("SF-102");
+    await expect(drawer.root).toContainText(
       'No description cached. Click "Refresh Issue" to fetch the latest details.',
     );
-    expect(errors).toEqual([]);
   });
 
   test("T2.3 collapsedFiles preserved across logs/mode switch and reset on step or task switch", async ({
-    page,
+    app,
   }) => {
-    const errors = attachErrorGuards(page);
     const task1 = createTask({ id: 1 });
     const task2 = createTask({
       id: 2,
@@ -492,8 +380,7 @@ test.describe("Tier 2 — F6 Right Sidebar Boundary & Error Cases", () => {
       },
     ];
 
-    await installTauriMock(
-      page,
+    await app.boot(
       createPopulatedSeed({
         tasks: [task1, task2],
         stepsByTask: { 1: steps1, 2: createTaskSteps(2) },
@@ -517,72 +404,52 @@ test.describe("Tier 2 — F6 Right Sidebar Boundary & Error Cases", () => {
         },
       }),
     );
-    await page.goto("/");
 
     // Open review on (task 1, workflow_step_1) and collapse src/auth.js
-    const step1Card = page
-      .locator("main")
-      .getByRole("button")
-      .filter({ hasText: "Implement ticket" })
-      .first();
-    await step1Card.getByRole("button", { name: "Review" }).click();
+    await app.timeline.openStepReview("Implement ticket");
 
-    const drawer = page.locator("aside[aria-label='Code changes review']");
-    const authBtn = drawer.getByRole("button", { name: /src\/auth\.js/ });
-    await authBtn.click();
+    const drawer = app.drawer.diff;
+    const authBtn = drawer.fileToggle("src/auth.js");
+    await drawer.toggleFile("src/auth.js");
     await expect(authBtn).toContainText("▶");
 
     // Emit task-step-log and switch modes (review -> logs -> review) on same (task 1, workflow_step_1)
-    await emitTauriEvent(page, "task-step-log", {
+    await app.emitEvent("task-step-log", {
       task_id: 1,
       step_key: "workflow_step_1",
       chunk: "extra log\n",
     });
-    await step1Card.getByText("Implement ticket").click();
-    await expect(
-      page.locator("aside[aria-label='Execution log stream']"),
-    ).toBeVisible();
-    await step1Card.getByRole("button", { name: "Review" }).click();
+    await app.timeline
+      .stepCard("Implement ticket")
+      .getByText("Implement ticket")
+      .click();
+    await expect(app.drawer.logs.root).toBeVisible();
+    await app.timeline.openStepReview("Implement ticket");
     await expect(authBtn).toContainText("▶");
 
     // Switch step to workflow_step_2 -> collapsedFiles resets to expanded
-    const step2Card = page
-      .locator("main")
-      .getByRole("button")
-      .filter({ hasText: "Commit changes" })
-      .first();
-    await step2Card.getByRole("button", { name: "Review" }).click();
+    await app.timeline.openStepReview("Commit changes");
     await expect(authBtn).toContainText("▼");
 
     // Re-open (task 1, workflow_step_1) and collapse src/auth.js, close sidebar before switching
     // to Task 2 so selectedSidebarStep never flashes null, then open Review on Task 2's
     // IDENTICAL stepKey (workflow_step_1) -> isolates nextTaskId !== activeTargetTaskId
-    await step1Card.getByRole("button", { name: "Review" }).click();
-    await authBtn.click();
+    await app.timeline.openStepReview("Implement ticket");
+    await drawer.toggleFile("src/auth.js");
     await expect(authBtn).toContainText("▶");
-    await drawer.getByRole("button", { name: "Close sidebar" }).click();
-    await expect(drawer).toBeHidden();
-    await page
-      .locator("aside[aria-label='Task sidebar']")
-      .locator("button[title='SF-202: Second task']")
-      .click();
-    await expect(page.locator("main")).toContainText("SF-202");
-    await page
-      .locator("main")
-      .getByRole("button")
-      .filter({ hasText: "Implement ticket" })
-      .first()
-      .getByRole("button", { name: "Review", exact: true })
-      .click();
-    await expect(drawer).toBeVisible();
+    await drawer.close();
+    await expect(drawer.root).toBeHidden();
+
+    await app.sidebar.selectTask("SF-202");
+    await expect(app.timeline.main).toContainText("SF-202");
+    await app.timeline.openStepReview("Implement ticket");
+    await expect(drawer.root).toBeVisible();
     await expect(authBtn).toContainText("▼");
-    expect(errors).toEqual([]);
   });
 
   test("T2.4 Large, binary, empty, and no-newline diffs with windowed pagination", async ({
-    page,
+    app,
   }) => {
-    const errors = attachErrorGuards(page);
     const largeDiff = createUnifiedDiff({ extraLines: 140 });
     const binaryAndNoNewlineDiff = [
       "diff --git a/logo.png b/logo.png",
@@ -632,8 +499,7 @@ test.describe("Tier 2 — F6 Right Sidebar Boundary & Error Cases", () => {
       },
     ];
 
-    await installTauriMock(
-      page,
+    await app.boot(
       createPopulatedSeed({
         stepsByTask: { 1: steps },
         telemetryByTask: {
@@ -656,78 +522,57 @@ test.describe("Tier 2 — F6 Right Sidebar Boundary & Error Cases", () => {
         },
       }),
     );
-    await page.goto("/");
+
+    const drawer = app.drawer.diff;
 
     // Sub-case A: Large diff pagination
-    const step1Card = page
-      .locator("main")
-      .getByRole("button")
-      .filter({ hasText: "Implement ticket" })
-      .first();
-    await step1Card.getByRole("button", { name: "Review" }).click();
+    await app.timeline.openStepReview("Implement ticket");
+    await expect(drawer.root).toContainText(/Showing 100 of \d+\s+diff lines/);
+    await expect(drawer.root).not.toContainText("generatedLine140");
 
-    const drawer = page.locator("aside[aria-label='Code changes review']");
-    await expect(drawer).toContainText(/Showing 100 of \d+\s+diff lines/);
-    await expect(drawer).not.toContainText("generatedLine140");
-
-    await drawer.getByRole("button", { name: /Show next/ }).click();
-    await expect(drawer).toContainText("generatedLine140");
+    await drawer.showNext();
+    await expect(drawer.root).toContainText("generatedLine140");
 
     // Reset via empty step then test Show all
-    const step3Card = page
-      .locator("main")
-      .getByRole("button")
-      .filter({ hasText: "Empty diff step" })
-      .first();
-    await step3Card.getByRole("button", { name: "Review" }).click();
-    await expect(drawer).toContainText("No code changes recorded");
+    await app.timeline.openStepReview("Empty diff step");
+    await expect(drawer.root).toContainText("No code changes recorded");
 
     // Sub-case B: Binary & no newline at end of file
-    const step2Card = page
-      .locator("main")
-      .getByRole("button")
-      .filter({ hasText: "Binary & meta step" })
-      .first();
-    await step2Card.getByRole("button", { name: "Review" }).click();
-    await expect(drawer).toContainText("Binary file");
-    await expect(drawer).toContainText("\\ No newline at end of file");
+    await app.timeline.openStepReview("Binary & meta step");
+    await expect(drawer.root).toContainText("Binary file");
+    await expect(drawer.root).toContainText("\\ No newline at end of file");
 
     // Back to step 1 and click Show all
-    await step1Card.getByRole("button", { name: "Review" }).click();
-    await drawer.getByRole("button", { name: "Show all" }).click();
-    await expect(drawer).toContainText("generatedLine140");
-    await expect(drawer.getByRole("button", { name: "Show all" })).toHaveCount(
-      0,
-    );
-    expect(errors).toEqual([]);
+    await app.timeline.openStepReview("Implement ticket");
+    await drawer.showAll();
+    await expect(drawer.root).toContainText("generatedLine140");
+    await expect(drawer.showAllButton).toHaveCount(0);
   });
 
   test("T2.5 get_git_info storm guard: <= 1 worktree call across 60 task-step-log events and mode switches", async ({
-    page,
+    app,
   }) => {
-    const errors = attachErrorGuards(page);
     const task = createTask({ id: 1 });
-    await installTauriMock(page, createPopulatedSeed({ tasks: [task] }));
-    await page.goto("/");
+    await app.boot(createPopulatedSeed({ tasks: [task] }));
 
     await expect
       .poll(async () => {
-        const calls = await getCalls(page, "get_git_info");
+        const calls = await app.getCalls("get_git_info");
         return calls.filter((c) => c.args.path === task.worktree_path).length;
       })
       .toBe(1);
 
-    await clearCalls(page);
+    await app.clearCalls();
 
     // Burst 60 task-step-log events + pr-updated
     for (let i = 0; i < 60; i++) {
-      await emitTauriEvent(page, "task-step-log", {
+      await app.emitEvent("task-step-log", {
         task_id: 1,
         step_key: "workflow_step_1",
         chunk: `log line ${i}\n`,
       });
     }
-    await emitTauriEvent(page, "pr-updated", {
+    await app.emitEvent("pr-updated", {
       task_id: 1,
       pr_url: task.pr_url,
       pr_state: "open",
@@ -737,72 +582,53 @@ test.describe("Tier 2 — F6 Right Sidebar Boundary & Error Cases", () => {
     });
 
     // Cycle all 4 RightSidebar modes and close
-    await page
-      .getByRole("button", { name: "Toggle issue description" })
-      .click();
-    await page
-      .locator("main")
-      .getByRole("button")
-      .filter({ hasText: "Implement ticket" })
-      .first()
-      .click();
-    await page
-      .getByRole("button", { name: "Review", exact: true })
-      .first()
-      .click();
-    await page
-      .getByRole("button", { name: "PR details →", exact: true })
-      .click();
-    await page.getByRole("button", { name: "Close sidebar" }).click();
+    await app.taskHeader.toggleIssueDescription();
+    await app.timeline.openStepLogs("Implement ticket");
+    await app.timeline.openStepReview("Implement ticket");
+    await app.taskHeader.openPrDetails();
+    await app.drawer.pr.close();
 
-    const gitCalls = await getCalls(page, "get_git_info");
+    const gitCalls = await app.getCalls("get_git_info");
     const worktreeGitCalls = gitCalls.filter(
       (c) => c.args.path === task.worktree_path,
     );
     expect(worktreeGitCalls.length).toBeLessThanOrEqual(1);
-    expect(errors).toEqual([]);
   });
 
   test("T2.6 get_task_pr_details error banner, fallback PR URL link, and Escape key non-interference", async ({
-    page,
+    app,
   }) => {
-    const errors = attachErrorGuards(page);
-    await installTauriMock(
-      page,
+    await app.boot(
       createPopulatedSeed({
         prDetailsByTask: {},
         prDetailsByUrl: {},
       }),
+      {
+        beforeGoto: () =>
+          app.failCommand(
+            "get_task_pr_details",
+            "GitHub API rate limit exceeded",
+          ),
+      },
     );
-    await failCommand(
-      page,
-      "get_task_pr_details",
-      "GitHub API rate limit exceeded",
-    );
-    await page.goto("/");
 
     await expect(
-      page.getByText("PR status unavailable · View details"),
+      app.timeline.main.getByText("PR status unavailable · View details"),
     ).toBeVisible();
-    await page
-      .getByRole("button", { name: "PR details →", exact: true })
-      .click();
+    await app.taskHeader.openPrDetails();
 
-    const drawer = page.locator("aside[aria-label='Pull request details']");
-    await expect(drawer).toBeVisible();
-    await expect(drawer).toContainText("GitHub API rate limit exceeded");
+    const drawer = app.drawer.pr;
+    await expect(drawer.root).toBeVisible();
+    await expect(drawer.root).toContainText("GitHub API rate limit exceeded");
     await expect(
-      drawer.getByRole("link", {
-        name: "https://github.com/acme/klingkrunk/pull/88",
-      }),
+      drawer.link("https://github.com/acme/klingkrunk/pull/88"),
     ).toBeVisible();
 
     // RightSidebar has no Escape handler: Escape keeps it open without errors
-    await page.keyboard.press("Escape");
-    await expect(drawer).toBeVisible();
+    await app.page.keyboard.press("Escape");
+    await expect(drawer.root).toBeVisible();
 
-    await drawer.getByRole("button", { name: "Close sidebar" }).click();
-    await expect(drawer).toBeHidden();
-    expect(errors).toEqual([]);
+    await drawer.close();
+    await expect(drawer.root).toBeHidden();
   });
 });

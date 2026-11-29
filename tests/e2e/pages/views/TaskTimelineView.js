@@ -11,6 +11,36 @@ export class TaskTimelineView {
       name: "New Task",
       exact: true,
     });
+    this.steps = this.main.getByTestId("timeline-step");
+    this.claudeSessionButton = this.main.getByRole("button", {
+      name: "Claude Session",
+      exact: true,
+    });
+    this.workflowDurationPill = this.main.locator('[title^="Started:"]');
+    this.workflowCostPill = this.main.locator(
+      '[title="Combined API cost for all Claude Code sessions in this workflow"]',
+    );
+    this.prMergedHeading = this.main.getByRole("heading", {
+      level: 3,
+      name: "PR merged",
+    });
+    this.archivedFinalHeading = this.main.getByRole("heading", {
+      level: 3,
+      name: "Task archived & worktree removed",
+    });
+    this.archiveWorktreeButton = this.main.getByRole("button", {
+      name: "Archive & Remove Worktree",
+    });
+    this.retryFromHereButton = this.main.getByRole("button", {
+      name: "Retry from here",
+      exact: true,
+    });
+  }
+
+  stepByKey(stepKey) {
+    return this.main.locator(
+      `[data-testid='timeline-step'][data-step-key='${stepKey}']`,
+    );
   }
 
   stepButton(titlePattern) {
@@ -21,6 +51,14 @@ export class TaskTimelineView {
     return this.main.getByRole("button", { name: matcher }).first();
   }
 
+  stepCard(titleText) {
+    return this.main.getByRole("button").filter({ hasText: titleText }).first();
+  }
+
+  stepTime(stepLocator) {
+    return stepLocator.getByTestId("step-time");
+  }
+
   async openStepLogs(titlePattern) {
     await this.stepButton(titlePattern).click();
   }
@@ -29,6 +67,24 @@ export class TaskTimelineView {
     await this.stepButton(titlePattern)
       .getByRole("button", { name: "Review", exact: true })
       .click();
+  }
+
+  async retryFromHere(titleText) {
+    if (titleText) {
+      await this.stepCard(titleText)
+        .getByRole("button", { name: "Retry from here" })
+        .click();
+    } else {
+      await this.retryFromHereButton.click();
+    }
+  }
+
+  async resumeClaudeSession() {
+    await this.claudeSessionButton.click();
+  }
+
+  async archiveAndRemoveWorktree() {
+    await this.archiveWorktreeButton.click();
   }
 
   async clickOnboardingNewTask() {

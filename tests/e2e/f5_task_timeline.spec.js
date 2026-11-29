@@ -6,77 +6,44 @@ import {
   createTelemetry,
   createUnifiedDiff,
   expect,
-  installSandboxDistRoute,
   test,
 } from "./helpers/fixtures.js";
-import {
-  clearCalls,
-  emitTauriEvent,
-  failCommand,
-  getCalls,
-  installTauriMock,
-  overrideCommand,
-} from "./helpers/tauriMock.js";
-
-function attachErrorGuards(page) {
-  const errors = [];
-  page.on("pageerror", (err) => {
-    errors.push(`pageerror: ${err.message}`);
-  });
-  page.on("console", (msg) => {
-    if (msg.type() === "error") {
-      errors.push(`console.error: ${msg.text()}`);
-    }
-  });
-  return errors;
-}
 
 test.describe("Tier 1 — F5 Task Execution Timeline Core Flows", () => {
   test("T1.1 Timeline rendering, worktree step, workflow duration & cost pills, and telemetry badges", async ({
-    page,
+    app,
   }) => {
-    const errors = attachErrorGuards(page);
-    await installTauriMock(page, createPopulatedSeed());
-    await page.goto("/");
+    await app.boot(createPopulatedSeed());
 
+    await expect(app.timeline.heading).toBeVisible();
     await expect(
-      page.getByRole("heading", { level: 2, name: "Execution Timeline" }),
-    ).toBeVisible();
-    await expect(
-      page.getByText(
+      app.timeline.main.getByText(
         "Click any step to inspect its log stream in the right sidebar.",
       ),
     ).toBeVisible();
 
     // Workflow header pills: Duration (2m 30s across workflow steps) & Cost ($0.1425 -> $0.14)
     await expect(
-      page
-        .locator('[title^="Started:"]')
-        .filter({ hasText: /Duration\s+2m 30s\s+·\s+Completed/ }),
+      app.timeline.workflowDurationPill.filter({
+        hasText: /Duration\s+2m 30s\s+·\s+Completed/,
+      }),
     ).toBeVisible();
-    await expect(
-      page.locator(
-        '[title="Combined API cost for all Claude Code sessions in this workflow"]',
-      ),
-    ).toHaveText(/Workflow cost \$0\.14/);
+    await expect(app.timeline.workflowCostPill).toHaveText(
+      /Workflow cost \$0\.14/,
+    );
 
     // Step ordering: Worktree created -> Implement ticket -> Open Pull Request
-    const main = page.locator("main");
-    const stepItems = main.locator("ol > li");
-    await expect(stepItems.nth(0)).toContainText("Worktree created");
-    await expect(stepItems.nth(1)).toContainText("Implement ticket");
-    await expect(stepItems.nth(2)).toContainText("Open Pull Request");
-    await expect(main.getByText("Worktree created")).toBeVisible();
+    await expect(app.timeline.steps.nth(0)).toContainText("Worktree created");
+    await expect(app.timeline.steps.nth(1)).toContainText("Implement ticket");
+    await expect(app.timeline.steps.nth(2)).toContainText("Open Pull Request");
+    await expect(app.timeline.main.getByText("Worktree created")).toBeVisible();
     await expect(
-      main.getByText(
+      app.timeline.main.getByText(
         "feat/SF-101-fix-auth-redirect · /Users/dev/.sfapp/worktrees/klingkrunk/feat-SF-101-fix-auth-redirect",
       ),
     ).toBeVisible();
 
-    const step1Card = main
-      .getByRole("button")
-      .filter({ hasText: "Implement ticket" })
-      .first();
+    const step1Card = app.timeline.stepCard("Implement ticket");
     await expect(step1Card).toContainText("Completed");
     await expect(step1Card).toContainText("1m 30s");
     await expect(step1Card).toContainText("$0.14");
@@ -90,20 +57,14 @@ test.describe("Tier 1 — F5 Task Execution Timeline Core Flows", () => {
     await expect(tooltip).toContainText("svelte-5");
     await expect(tooltip).toContainText("playwright-e2e");
 
-    const step2Card = main
-      .getByRole("button")
-      .filter({ hasText: "Open Pull Request" })
-      .first();
+    const step2Card = app.timeline.stepCard("Open Pull Request");
     await expect(step2Card).toContainText("Completed");
     await expect(step2Card).toContainText("30s");
-
-    expect(errors).toEqual([]);
   });
 
   test("T1.2 Live workflow execution via Tauri events updates status, logs, telemetry, and PR summary", async ({
-    page,
+    app,
   }) => {
-    const errors = attachErrorGuards(page);
     const task = createTask({ id: 1, pr_url: null });
     const pendingSteps = createTaskSteps(1, {
       workflow_step_1: {
@@ -128,14 +89,13 @@ test.describe("Tier 1 — F5 Task Execution Timeline Core Flows", () => {
       prDetailsByUrl: {},
     });
 
-    await installTauriMock(page, seed);
-    await page.goto("/");
+    await app.boot(seed);
 
-    await expect(page.getByText("Pending").first()).toBeVisible();
-    await expect(page.getByText(/Workflow cost/)).toHaveCount(0);
+    await expect(app.timeline.main.getByText("Pending").first()).toBeVisible();
+    await expect(app.timeline.main.getByText(/Workflow cost/)).toHaveCount(0);
 
     // Step 1 transitions to in_progress
-    await emitTauriEvent(page, "task-step-updated", {
+    await app.emitEvent("task-step-updated", {
       task_id: 1,
       step: {
         ...pendingSteps[1],
@@ -144,36 +104,34 @@ test.describe("Tier 1 — F5 Task Execution Timeline Core Flows", () => {
         completed_at: null,
       },
     });
-    await expect(page.getByText("In progress", { exact: true })).toBeVisible();
     await expect(
-      page.locator('[title^="Started:"]').filter({ hasText: /^Started / }),
+      app.timeline.main.getByText("In progress", { exact: true }),
+    ).toBeVisible();
+    await expect(
+      app.timeline.workflowDurationPill.filter({ hasText: /^Started / }),
     ).toBeVisible();
 
     // Stream log chunks and inspect step logs drawer
-    await emitTauriEvent(page, "task-step-log", {
+    await app.emitEvent("task-step-log", {
       task_id: 1,
       step_key: "workflow_step_1",
       chunk: "Running tests...\n",
     });
-    await emitTauriEvent(page, "task-step-log", {
+    await app.emitEvent("task-step-log", {
       task_id: 1,
       step_key: "workflow_step_1",
       chunk: "All assertions passed.\n",
     });
 
-    await page
-      .locator("main")
-      .getByRole("button")
-      .filter({ hasText: "Implement ticket" })
-      .first()
-      .click();
-    const drawer = page.locator("aside[aria-label='Execution log stream']");
-    await expect(drawer).toBeVisible();
-    await expect(drawer.locator("pre")).toContainText("Running tests...");
-    await expect(drawer.locator("pre")).toContainText("All assertions passed.");
+    await app.timeline.openStepLogs("Implement ticket");
+    await expect(app.drawer.logs.root).toBeVisible();
+    await expect(app.drawer.logs.output).toContainText("Running tests...");
+    await expect(app.drawer.logs.output).toContainText(
+      "All assertions passed.",
+    );
 
     // Telemetry event with sub-cent cost ($0.0055 -> 4 decimals)
-    await emitTauriEvent(page, "task-telemetry-updated", {
+    await app.emitEvent("task-telemetry-updated", {
       id: 99,
       task_id: 1,
       step_key: "workflow_step_1",
@@ -187,12 +145,14 @@ test.describe("Tier 1 — F5 Task Execution Timeline Core Flows", () => {
       created_at: "2026-11-28T10:01:00Z",
     });
 
-    await expect(page.getByText("Workflow cost $0.0055")).toBeVisible();
-    await expect(page.getByText("1 skill used")).toBeVisible();
-    await expect(page.getByText("MCP used")).toBeVisible();
+    await expect(
+      app.timeline.main.getByText("Workflow cost $0.0055"),
+    ).toBeVisible();
+    await expect(app.timeline.main.getByText("1 skill used")).toBeVisible();
+    await expect(app.timeline.main.getByText("MCP used")).toBeVisible();
 
     // Complete step 1 & step 2, then emit task-pr-updated
-    await emitTauriEvent(page, "task-step-updated", {
+    await app.emitEvent("task-step-updated", {
       task_id: 1,
       step: {
         ...pendingSteps[1],
@@ -201,7 +161,7 @@ test.describe("Tier 1 — F5 Task Execution Timeline Core Flows", () => {
         completed_at: "2026-11-28T10:02:00Z",
       },
     });
-    await emitTauriEvent(page, "task-step-updated", {
+    await app.emitEvent("task-step-updated", {
       task_id: 1,
       step: {
         ...pendingSteps[3],
@@ -212,75 +172,59 @@ test.describe("Tier 1 — F5 Task Execution Timeline Core Flows", () => {
       },
     });
 
-    await clearCalls(page);
+    await app.clearCalls();
     const prDetails = createPrDetails({
       url: "https://github.com/acme/klingkrunk/pull/88",
     });
-    await overrideCommand(page, "get_task_pr_details", { result: prDetails });
-    await emitTauriEvent(page, "task-pr-updated", {
+    await app.overrideCommand("get_task_pr_details", { result: prDetails });
+    await app.emitEvent("task-pr-updated", {
       taskId: 1,
       prUrl: "https://github.com/acme/klingkrunk/pull/88",
     });
 
     await expect
-      .poll(async () => (await getCalls(page, "get_task_pr_details")).length)
+      .poll(async () => (await app.getCalls("get_task_pr_details")).length)
       .toBeGreaterThanOrEqual(1);
-    await expect(page.getByText("#88 · Open")).toBeVisible();
-    await expect(page.getByText("Checks failed")).toBeVisible();
-    expect(errors).toEqual([]);
+    await expect(app.timeline.main.getByText("#88 · Open")).toBeVisible();
+    await expect(app.timeline.main.getByText("Checks failed")).toBeVisible();
   });
 
   test("T1.3 Step card click/keyboard selection opens Logs drawer and Review button opens Diff Review", async ({
-    page,
+    app,
   }) => {
-    const errors = attachErrorGuards(page);
-    await installTauriMock(page, createPopulatedSeed());
-    await page.goto("/");
+    await app.boot(createPopulatedSeed());
 
-    const step1Card = page
-      .locator("main")
-      .getByRole("button")
-      .filter({ hasText: "Implement ticket" })
-      .first();
+    const step1Card = app.timeline.stepCard("Implement ticket");
 
     // Keyboard Enter directly on card opens Logs drawer
     await step1Card.focus();
-    await page.keyboard.press("Enter");
+    await app.page.keyboard.press("Enter");
 
-    const logsDrawer = page.locator("aside[aria-label='Execution log stream']");
-    await expect(logsDrawer).toBeVisible();
+    await expect(app.drawer.logs.root).toBeVisible();
     await expect(step1Card).toContainText("Viewing logs");
-    await expect(logsDrawer.locator("pre")).toContainText("Updated auth.js");
+    await expect(app.drawer.logs.output).toContainText("Updated auth.js");
 
     // Keyboard Enter on nested Review button opens Diff Review without switching back to logs
     const reviewBtn = step1Card.getByRole("button", { name: "Review" });
     await reviewBtn.focus();
-    await page.keyboard.press("Enter");
-    await expect(
-      page.locator("aside[aria-label='Code changes review']"),
-    ).toBeVisible();
-    await expect(
-      page.getByText("Review Changes · Implement ticket"),
-    ).toBeVisible();
+    await app.page.keyboard.press("Enter");
+    await expect(app.drawer.diff.root).toBeVisible();
+    await expect(app.drawer.diff.root).toContainText(
+      "Review Changes · Implement ticket",
+    );
 
     // Space on Worktree created card switches back to logs
-    const worktreeCard = page
-      .locator("main")
-      .getByRole("button")
-      .filter({ hasText: "Worktree created" })
-      .first();
+    const worktreeCard = app.timeline.stepCard("Worktree created");
     await worktreeCard.focus();
-    await page.keyboard.press("Space");
-    await expect(logsDrawer).toBeVisible();
+    await app.page.keyboard.press("Space");
+    await expect(app.drawer.logs.root).toBeVisible();
     await expect(worktreeCard).toContainText("Viewing logs");
-    expect(errors).toEqual([]);
   });
 
   test("T1.4 Failed workflow step 'Retry from here' and legacy project_setup 'Re-run'", async ({
-    page,
-    context,
+    app,
+    openAppPage,
   }) => {
-    const errors = attachErrorGuards(page);
     const steps = [
       {
         id: 10,
@@ -340,8 +284,7 @@ test.describe("Tier 1 — F5 Task Execution Timeline Core Flows", () => {
       },
     ];
 
-    await installTauriMock(
-      page,
+    await app.boot(
       createPopulatedSeed({
         tasks: [createTask({ id: 1, pr_url: null })],
         stepsByTask: { 1: steps },
@@ -352,51 +295,33 @@ test.describe("Tier 1 — F5 Task Execution Timeline Core Flows", () => {
         prDetailsByUrl: {},
       }),
     );
-    await page.goto("/");
 
-    const step2Card = page
-      .locator("main")
-      .getByRole("button")
-      .filter({ hasText: "Run tests" })
-      .first();
+    const step2Card = app.timeline.stepCard("Run tests");
     await expect(step2Card).toContainText("Failed");
-    await step2Card.getByRole("button", { name: "Retry from here" }).click();
+    await app.timeline.retryFromHere("Run tests");
 
     await expect
-      .poll(async () => (await getCalls(page, "retry_task_workflow")).length)
+      .poll(async () => (await app.getCalls("retry_task_workflow")).length)
       .toBe(1);
-    const retryCalls = await getCalls(page, "retry_task_workflow");
+    const retryCalls = await app.getCalls("retry_task_workflow");
     expect(retryCalls[0].args).toEqual({
       taskId: 1,
       stepKey: "workflow_step_2",
     });
 
     // Step 1 stays Completed; step 2 & step 3 reset to Pending; Logs drawer opens on Run tests
-    await expect(
-      page
-        .locator("main")
-        .getByRole("button")
-        .filter({ hasText: "Install deps" })
-        .first(),
-    ).toContainText("Completed");
+    await expect(app.timeline.stepCard("Install deps")).toContainText(
+      "Completed",
+    );
     await expect(step2Card).toContainText("Pending");
-    await expect(
-      page
-        .locator("main")
-        .getByRole("button")
-        .filter({ hasText: "Open Pull Request" })
-        .first(),
-    ).toContainText("Pending");
-    await expect(
-      page.locator("aside[aria-label='Execution log stream']"),
-    ).toContainText("Run tests");
+    await expect(app.timeline.stepCard("Open Pull Request")).toContainText(
+      "Pending",
+    );
+    await expect(app.drawer.logs.root).toContainText("Run tests");
 
     // Legacy project_setup step Re-run button (fresh page)
-    const pageB = await context.newPage();
-    await installSandboxDistRoute(pageB);
-    const errorsB = attachErrorGuards(pageB);
-    await installTauriMock(
-      pageB,
+    const appB = await openAppPage();
+    await appB.boot(
       createPopulatedSeed({
         tasks: [createTask({ id: 2, issue_key: "SF-102", pr_url: null })],
         stepsByTask: {
@@ -436,29 +361,20 @@ test.describe("Tier 1 — F5 Task Execution Timeline Core Flows", () => {
         prDetailsByUrl: {},
       }),
     );
-    await pageB.goto("/");
 
-    const setupCard = pageB
-      .locator("main")
-      .getByRole("button")
-      .filter({ hasText: "Project setup" })
-      .first();
+    const setupCard = appB.timeline.stepCard("Project setup");
     await setupCard.getByRole("button", { name: "Re-run" }).click();
     await expect
-      .poll(async () => (await getCalls(pageB, "rerun_task_setup")).length)
+      .poll(async () => (await appB.getCalls("rerun_task_setup")).length)
       .toBe(1);
-    const setupCalls = await getCalls(pageB, "rerun_task_setup");
+    const setupCalls = await appB.getCalls("rerun_task_setup");
     expect(setupCalls[0].args).toEqual({ taskId: 2 });
     await expect(setupCard).toContainText("In progress");
-    await pageB.close();
-    expect(errors).toEqual([]);
-    expect(errorsB).toEqual([]);
   });
 
   test("T1.5 Slack notification sidekick Retry transition and Claude Session resume terminal", async ({
-    page,
+    app,
   }) => {
-    const errors = attachErrorGuards(page);
     const seed = createPopulatedSeed({
       stepsByTask: {
         1: createTaskSteps(1, {
@@ -469,14 +385,9 @@ test.describe("Tier 1 — F5 Task Execution Timeline Core Flows", () => {
         }),
       },
     });
-    await installTauriMock(page, seed);
-    await page.goto("/");
+    await app.boot(seed);
 
-    const slackCard = page
-      .locator("main")
-      .getByRole("button")
-      .filter({ hasText: "Slack notification" })
-      .first();
+    const slackCard = app.timeline.stepCard("Slack notification");
     await expect(slackCard).toContainText("Slack");
     await expect(slackCard).toContainText("Failed");
 
@@ -484,20 +395,17 @@ test.describe("Tier 1 — F5 Task Execution Timeline Core Flows", () => {
     await expect
       .poll(
         async () =>
-          (await getCalls(page, "retry_slack_notification_step")).length,
+          (await app.getCalls("retry_slack_notification_step")).length,
       )
       .toBe(1);
-    const slackRetryCalls = await getCalls(
-      page,
-      "retry_slack_notification_step",
-    );
+    const slackRetryCalls = await app.getCalls("retry_slack_notification_step");
     expect(slackRetryCalls[0].args).toEqual({
       taskId: 1,
       stepKey: "workflow_step_1_notify",
     });
 
     // Backend emits task-step-updated to move Slack badge to Sent
-    await emitTauriEvent(page, "task-step-updated", {
+    await app.emitEvent("task-step-updated", {
       task_id: 1,
       step: {
         ...seed.stepsByTask[1][2],
@@ -508,47 +416,42 @@ test.describe("Tier 1 — F5 Task Execution Timeline Core Flows", () => {
     await expect(slackCard).toContainText("Sent");
 
     // Click Claude Session button to resume session in embedded terminal
-    const resumeBtn = page.getByRole("button", {
-      name: "Claude Session",
-      exact: true,
-    });
-    await expect(resumeBtn).toHaveAttribute(
+    await expect(app.timeline.claudeSessionButton).toHaveAttribute(
       "title",
       "Resume Claude Code session (sess-claude-abc123)",
     );
-    await resumeBtn.click();
+    await app.timeline.resumeClaudeSession();
 
-    const tablist = page.getByRole("tablist", { name: "Task tabs" });
-    await expect(
-      tablist.getByRole("tab", { name: /Claude Session/ }),
-    ).toHaveAttribute("aria-selected", "true");
+    await expect(app.taskTabs.tab(/Claude Session/)).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
 
     await expect
-      .poll(async () => (await getCalls(page, "write_terminal")).length)
+      .poll(async () => (await app.getCalls("write_terminal")).length)
       .toBeGreaterThanOrEqual(1);
-    const spawnCalls = await getCalls(page, "spawn_terminal");
+    const spawnCalls = await app.getCalls("spawn_terminal");
     expect(spawnCalls).toHaveLength(1);
     expect(spawnCalls[0].args.cwd).toBe(
       "/Users/dev/.sfapp/worktrees/klingkrunk/feat-SF-101-fix-auth-redirect",
     );
-    const writeCalls = await getCalls(page, "write_terminal");
+    const writeCalls = await app.getCalls("write_terminal");
     expect(writeCalls[0].args.data).toBe(
       "claude --resume 'sess-claude-abc123'\n",
     );
-    await expect(page.getByRole("status")).toHaveCount(0);
-    expect(errors).toEqual([]);
+    await expect(app.toast.root).toHaveCount(0);
   });
 
   test("T1.6 PR merged final step -> Archive & Remove Worktree -> archived read-only timeline", async ({
-    page,
+    app,
   }) => {
-    const errors = attachErrorGuards(page);
     const mergedPr = createPrDetails({ state: "merged" });
-    await installTauriMock(page, createPopulatedSeed());
-    await overrideCommand(page, "get_task_pr_details", { result: mergedPr });
-    await page.goto("/");
+    await app.boot(createPopulatedSeed(), {
+      beforeGoto: () =>
+        app.overrideCommand("get_task_pr_details", { result: mergedPr }),
+    });
 
-    await emitTauriEvent(page, "pr-updated", {
+    await app.emitEvent("pr-updated", {
       task_id: 1,
       pr_url: "https://github.com/acme/klingkrunk/pull/88",
       pr_state: "merged",
@@ -563,57 +466,39 @@ test.describe("Tier 1 — F5 Task Execution Timeline Core Flows", () => {
       last_error: null,
     });
 
-    await expect(
-      page.getByRole("heading", { level: 3, name: "PR merged" }),
-    ).toBeVisible();
-    await expect(page.getByText("Final step")).toBeVisible();
+    await expect(app.timeline.prMergedHeading).toBeVisible();
+    await expect(app.timeline.main.getByText("Final step")).toBeVisible();
 
-    await page
-      .getByRole("button", { name: "Archive & Remove Worktree" })
-      .click();
+    await app.timeline.archiveAndRemoveWorktree();
 
     await expect
-      .poll(async () => (await getCalls(page, "archive_task")).length)
+      .poll(async () => (await app.getCalls("archive_task")).length)
       .toBe(1);
-    const archiveCalls = await getCalls(page, "archive_task");
+    const archiveCalls = await app.getCalls("archive_task");
     expect(archiveCalls[0].args).toEqual({ taskId: 1, forceWorktree: false });
 
-    await expect(
-      page.getByRole("heading", {
-        level: 3,
-        name: "Task archived & worktree removed",
-      }),
-    ).toBeVisible();
-    await expect(
-      page.locator("header").getByText("Archived", { exact: true }),
-    ).toBeVisible();
+    await expect(app.timeline.archivedFinalHeading).toBeVisible();
+    await expect(app.taskHeader.archivedBadge).toBeVisible();
 
     // Mutating actions hidden on archived task while Review remains available
+    await expect(app.timeline.claudeSessionButton).toHaveCount(0);
+    await expect(app.taskHeader.openTerminalButton).toHaveCount(0);
+    await expect(app.taskHeader.archiveButton).toHaveCount(0);
     await expect(
-      page.getByRole("button", { name: "Claude Session" }),
-    ).toHaveCount(0);
-    await expect(
-      page.getByRole("button", { name: "Open Terminal in Worktree" }),
-    ).toHaveCount(0);
-    await expect(
-      page.getByRole("button", { name: "Archive task and remove worktree" }),
-    ).toHaveCount(0);
-    await expect(
-      page.getByRole("button", { name: "Review", exact: true }).first(),
+      app.timeline.main
+        .getByRole("button", { name: "Review", exact: true })
+        .first(),
     ).toBeVisible();
-    expect(errors).toEqual([]);
   });
 });
 
 test.describe("Tier 2 — F5 Task Execution Timeline Boundary & Error Cases", () => {
   test("T2.1 Failed workflow step marks workflow Failed vs failed Slack sidekick is non-halting", async ({
-    page,
-    context,
+    app,
+    openAppPage,
   }) => {
-    const errors = attachErrorGuards(page);
     // Sub-case A: Failed Slack sidekick while workflow steps complete
-    await installTauriMock(
-      page,
+    await app.boot(
       createPopulatedSeed({
         stepsByTask: {
           1: createTaskSteps(1, {
@@ -622,29 +507,21 @@ test.describe("Tier 2 — F5 Task Execution Timeline Boundary & Error Cases", ()
         },
       }),
     );
-    await page.goto("/");
 
     await expect(
-      page
-        .locator('[title^="Started:"]')
-        .filter({ hasText: /Duration .* · Completed/ }),
+      app.timeline.workflowDurationPill.filter({
+        hasText: /Duration .* · Completed/,
+      }),
     ).toBeVisible();
-    const slackCard = page
-      .locator("main")
-      .getByRole("button")
-      .filter({ hasText: "Slack notification" })
-      .first();
+    const slackCard = app.timeline.stepCard("Slack notification");
     await expect(slackCard).toContainText("Failed");
     await expect(
       slackCard.getByRole("button", { name: "Retry" }),
     ).toBeVisible();
 
     // Sub-case B: Failed workflow step with downstream pending step
-    const pageB = await context.newPage();
-    await installSandboxDistRoute(pageB);
-    const errorsB = attachErrorGuards(pageB);
-    await installTauriMock(
-      pageB,
+    const appB = await openAppPage();
+    await appB.boot(
       createPopulatedSeed({
         tasks: [createTask({ id: 1, pr_url: null })],
         stepsByTask: {
@@ -665,34 +542,22 @@ test.describe("Tier 2 — F5 Task Execution Timeline Boundary & Error Cases", ()
         prDetailsByUrl: {},
       }),
     );
-    await pageB.goto("/");
 
     await expect(
-      pageB
-        .locator('[title^="Started:"]')
-        .filter({ hasText: /Duration\s+.*\s+·\s+Failed/ }),
+      appB.timeline.workflowDurationPill.filter({
+        hasText: /Duration\s+.*\s+·\s+Failed/,
+      }),
     ).toBeVisible();
-    await expect(
-      pageB.getByRole("button", { name: "Retry from here", exact: true }),
-    ).toBeVisible();
-    await expect(
-      pageB
-        .locator("main")
-        .getByRole("button")
-        .filter({ hasText: "Open Pull Request" })
-        .first(),
-    ).toContainText("Pending");
-
-    await pageB.close();
-    expect(errors).toEqual([]);
-    expect(errorsB).toEqual([]);
+    await expect(appB.timeline.retryFromHereButton).toBeVisible();
+    await expect(appB.timeline.stepCard("Open Pull Request")).toContainText(
+      "Pending",
+    );
   });
 
   test("T2.2 IPC rejections on retry/rerun/slack-retry and ForceArchiveDialog on dirty worktree", async ({
-    page,
-    context,
+    app,
+    openAppPage,
   }) => {
-    const errors = attachErrorGuards(page);
     const seed = createPopulatedSeed({
       tasks: [createTask({ id: 1 })],
       stepsByTask: {
@@ -710,37 +575,27 @@ test.describe("Tier 2 — F5 Task Execution Timeline Boundary & Error Cases", ()
       dirtyTaskIds: [1],
     });
 
-    await installTauriMock(page, seed);
-    await failCommand(page, "retry_task_workflow", "Workflow engine busy");
-    await failCommand(
-      page,
-      "retry_slack_notification_step",
-      "Slack channel archived",
-    );
-    await page.goto("/");
+    await app.boot(seed, {
+      beforeGoto: async () => {
+        await app.failCommand("retry_task_workflow", "Workflow engine busy");
+        await app.failCommand(
+          "retry_slack_notification_step",
+          "Slack channel archived",
+        );
+      },
+    });
 
-    await page
-      .getByRole("button", { name: "Retry from here", exact: true })
-      .click();
-    await expect(page.getByText("Workflow engine busy")).toBeVisible();
-    await expect(
-      page.getByRole("button", { name: "Retry from here", exact: true }),
-    ).toBeEnabled();
+    await app.timeline.retryFromHere();
+    await expect(app.page.getByText("Workflow engine busy")).toBeVisible();
+    await expect(app.timeline.retryFromHereButton).toBeEnabled();
 
-    const slackCard = page
-      .locator("main")
-      .getByRole("button")
-      .filter({ hasText: "Slack notification" })
-      .first();
+    const slackCard = app.timeline.stepCard("Slack notification");
     await slackCard.getByRole("button", { name: "Retry", exact: true }).click();
-    await expect(page.getByText("Slack channel archived")).toBeVisible();
+    await expect(app.page.getByText("Slack channel archived")).toBeVisible();
 
     // Legacy project_setup rerun_task_setup rejection on fresh page
-    const pageB = await context.newPage();
-    await installSandboxDistRoute(pageB);
-    const errorsB = attachErrorGuards(pageB);
-    await installTauriMock(
-      pageB,
+    const appB = await openAppPage();
+    await appB.boot(
       createPopulatedSeed({
         tasks: [createTask({ id: 2, issue_key: "SF-102", pr_url: null })],
         stepsByTask: {
@@ -765,28 +620,22 @@ test.describe("Tier 2 — F5 Task Execution Timeline Boundary & Error Cases", ()
         prDetailsByTask: {},
         prDetailsByUrl: {},
       }),
+      {
+        beforeGoto: () =>
+          appB.failCommand("rerun_task_setup", "Setup script missing"),
+      },
     );
-    await failCommand(pageB, "rerun_task_setup", "Setup script missing");
-    await pageB.goto("/");
 
-    const setupCard = pageB
-      .locator("main")
-      .getByRole("button")
-      .filter({ hasText: "Project setup" })
-      .first();
+    const setupCard = appB.timeline.stepCard("Project setup");
     await setupCard.getByRole("button", { name: "Retry", exact: true }).click();
-    await expect(pageB.getByText("Setup script missing")).toBeVisible();
+    await expect(appB.page.getByText("Setup script missing")).toBeVisible();
     await expect(
       setupCard.getByRole("button", { name: "Retry", exact: true }),
     ).toBeEnabled();
-    await pageB.close();
-    expect(errorsB).toEqual([]);
 
     // Dirty worktree triggers ForceArchiveDialog on Archive & Remove Worktree
-    await page
-      .getByRole("button", { name: "Archive & Remove Worktree" })
-      .click();
-    const forceDialog = page.getByRole("dialog", {
+    await app.timeline.archiveAndRemoveWorktree();
+    const forceDialog = app.page.getByRole("dialog", {
       name: "Worktree has uncommitted changes",
     });
     await expect(forceDialog).toBeVisible();
@@ -794,28 +643,19 @@ test.describe("Tier 2 — F5 Task Execution Timeline Boundary & Error Cases", ()
       "contains modified or untracked files",
     );
 
-    await forceDialog
-      .getByRole("button", { name: "Force Archive & Remove Worktree" })
-      .click();
+    await app.confirmDialog.confirm("Force Archive & Remove Worktree");
     await expect(forceDialog).toBeHidden();
-    await expect(
-      page.getByRole("heading", {
-        level: 3,
-        name: "Task archived & worktree removed",
-      }),
-    ).toBeVisible();
-    const archiveCalls = await getCalls(page, "archive_task");
+    await expect(app.timeline.archivedFinalHeading).toBeVisible();
+    const archiveCalls = await app.getCalls("archive_task");
     expect(archiveCalls.map((c) => c.args.forceWorktree)).toEqual([
       false,
       true,
     ]);
-    expect(errors).toEqual([]);
   });
 
   test("T2.3 Zero-cost, missing telemetry, null timestamps, and synthetic worktree_created fallback", async ({
-    page,
+    app,
   }) => {
-    const errors = attachErrorGuards(page);
     const seed = createPopulatedSeed({
       tasks: [createTask({ id: 1, pr_url: null })],
       stepsByTask: {
@@ -851,54 +691,46 @@ test.describe("Tier 2 — F5 Task Execution Timeline Boundary & Error Cases", ()
       prDetailsByUrl: {},
     });
 
-    await installTauriMock(page, seed);
-    await page.goto("/");
+    await app.boot(seed);
 
-    const main = page.locator("main");
-    const step1Card = main
-      .getByRole("button")
-      .filter({ hasText: "Implement ticket" })
-      .first();
-    await expect(main.getByText("Worktree created")).toBeVisible();
-    await expect(main.getByText(/Workflow cost/)).toHaveCount(0);
-    await expect(main.getByText(/Duration /)).toHaveCount(0);
-    await expect(step1Card.locator("time")).toHaveCount(0);
-    await expect(main.getByText(/\$\d/)).toHaveCount(0);
-    await expect(main.getByText(/skill used/)).toHaveCount(0);
-    await expect(main.getByText("MCP used")).toHaveCount(0);
-    await expect(
-      main.getByRole("button", { name: "Claude Session", exact: true }),
-    ).toHaveCount(0);
-    expect(errors).toEqual([]);
+    const step1Card = app.timeline.stepCard("Implement ticket");
+    await expect(app.timeline.main.getByText("Worktree created")).toBeVisible();
+    await expect(app.timeline.main.getByText(/Workflow cost/)).toHaveCount(0);
+    await expect(app.timeline.main.getByText(/Duration /)).toHaveCount(0);
+    await expect(app.timeline.stepTime(step1Card)).toHaveCount(0);
+    await expect(app.timeline.main.getByText(/\$\d/)).toHaveCount(0);
+    await expect(app.timeline.main.getByText(/skill used/)).toHaveCount(0);
+    await expect(app.timeline.main.getByText("MCP used")).toHaveCount(0);
+    await expect(app.timeline.claudeSessionButton).toHaveCount(0);
   });
 
   test("T2.4 PR state transitions (Draft -> Open -> Closed -> Merged) and PR details error fallback", async ({
-    page,
-    context,
+    app,
+    openAppPage,
   }) => {
-    const errors = attachErrorGuards(page);
     const prBase = createPrDetails({ state: "draft" });
-    await installTauriMock(
-      page,
+    await app.boot(
       createPopulatedSeed({
         prDetailsByTask: { 1: prBase },
         prDetailsByUrl: {
           "https://github.com/acme/klingkrunk/pull/88": prBase,
         },
       }),
+      {
+        beforeGoto: () =>
+          app.overrideCommand("get_task_pr_details", {
+            sequence: [
+              { result: { ...prBase, state: "draft" } },
+              { result: { ...prBase, state: "open" } },
+              { result: { ...prBase, state: "closed" } },
+              { result: { ...prBase, state: "merged" } },
+            ],
+          }),
+      },
     );
-    await overrideCommand(page, "get_task_pr_details", {
-      sequence: [
-        { result: { ...prBase, state: "draft" } },
-        { result: { ...prBase, state: "open" } },
-        { result: { ...prBase, state: "closed" } },
-        { result: { ...prBase, state: "merged" } },
-      ],
-    });
-    await page.goto("/");
-    await expect(page.getByText("#88 · Draft")).toBeVisible();
+    await expect(app.timeline.main.getByText("#88 · Draft")).toBeVisible();
 
-    await emitTauriEvent(page, "pr-updated", {
+    await app.emitEvent("pr-updated", {
       task_id: 1,
       pr_url: "https://github.com/acme/klingkrunk/pull/88",
       pr_state: "open",
@@ -906,9 +738,9 @@ test.describe("Tier 2 — F5 Task Execution Timeline Boundary & Error Cases", ()
       draft: false,
       last_error: null,
     });
-    await expect(page.getByText("#88 · Open")).toBeVisible();
+    await expect(app.timeline.main.getByText("#88 · Open")).toBeVisible();
 
-    await emitTauriEvent(page, "pr-updated", {
+    await app.emitEvent("pr-updated", {
       task_id: 1,
       pr_url: "https://github.com/acme/klingkrunk/pull/88",
       pr_state: "closed",
@@ -916,12 +748,10 @@ test.describe("Tier 2 — F5 Task Execution Timeline Boundary & Error Cases", ()
       draft: false,
       last_error: null,
     });
-    await expect(page.getByText("#88 · Closed")).toBeVisible();
-    await expect(
-      page.getByRole("heading", { level: 3, name: "PR merged" }),
-    ).toHaveCount(0);
+    await expect(app.timeline.main.getByText("#88 · Closed")).toBeVisible();
+    await expect(app.timeline.prMergedHeading).toHaveCount(0);
 
-    await emitTauriEvent(page, "pr-updated", {
+    await app.emitEvent("pr-updated", {
       task_id: 1,
       pr_url: "https://github.com/acme/klingkrunk/pull/88",
       pr_state: "merged",
@@ -929,26 +759,23 @@ test.describe("Tier 2 — F5 Task Execution Timeline Boundary & Error Cases", ()
       draft: false,
       last_error: null,
     });
-    await expect(page.getByText("#88 · Merged")).toBeVisible();
-    await expect(
-      page.getByRole("heading", { level: 3, name: "PR merged" }),
-    ).toBeVisible();
+    await expect(app.timeline.main.getByText("#88 · Merged")).toBeVisible();
+    await expect(app.timeline.prMergedHeading).toBeVisible();
 
     // Sub-case B: pr-updated with last_error paired with get_task_pr_details rejection
-    const pageB = await context.newPage();
-    await installSandboxDistRoute(pageB);
-    const errorsB = attachErrorGuards(pageB);
-    await installTauriMock(
-      pageB,
+    const appB = await openAppPage();
+    await appB.boot(
       createPopulatedSeed({
         prDetailsByTask: {},
         prDetailsByUrl: {},
       }),
+      {
+        beforeGoto: () =>
+          appB.failCommand("get_task_pr_details", "GitHub 502 Bad Gateway"),
+      },
     );
-    await failCommand(pageB, "get_task_pr_details", "GitHub 502 Bad Gateway");
-    await pageB.goto("/");
 
-    await emitTauriEvent(pageB, "pr-updated", {
+    await appB.emitEvent("pr-updated", {
       task_id: 1,
       pr_url: "https://github.com/acme/klingkrunk/pull/88",
       pr_state: "open",
@@ -958,17 +785,13 @@ test.describe("Tier 2 — F5 Task Execution Timeline Boundary & Error Cases", ()
     });
 
     await expect(
-      pageB.getByText("PR status unavailable · View details"),
+      appB.timeline.main.getByText("PR status unavailable · View details"),
     ).toBeVisible();
-    await pageB.close();
-    expect(errors).toEqual([]);
-    expect(errorsB).toEqual([]);
   });
 
   test("T2.5 Multi-task switching isolates timeline steps, telemetry costs, and PR summary", async ({
-    page,
+    app,
   }) => {
-    const errors = attachErrorGuards(page);
     const task1 = createTask({ id: 1, issue_key: "SF-101" });
     const task2 = createTask({
       id: 2,
@@ -1030,37 +853,35 @@ test.describe("Tier 2 — F5 Task Execution Timeline Boundary & Error Cases", ()
       },
     });
 
-    await installTauriMock(page, seed);
-    await page.goto("/");
+    await app.boot(seed);
 
-    await expect(page.getByText("Workflow cost $0.14")).toBeVisible();
-    await expect(page.getByText("#88 · Open")).toBeVisible();
-
-    const sidebar = page.locator("aside[aria-label='Task sidebar']");
-    await sidebar
-      .locator("button[title='SF-202: Add audit log exporter']")
-      .click();
-
-    await expect(page.getByText("Generate exporter")).toBeVisible();
-    await expect(page.getByText("Workflow cost $1.25")).toBeVisible();
     await expect(
-      page.getByRole("button", { name: "Retry from here", exact: true }),
+      app.timeline.main.getByText("Workflow cost $0.14"),
     ).toBeVisible();
-    await expect(page.getByText("#88 · Open")).toHaveCount(0);
+    await expect(app.timeline.main.getByText("#88 · Open")).toBeVisible();
 
-    await sidebar
-      .locator("button[title='SF-101: Fix authentication redirect']")
-      .click();
-    await expect(page.getByText("Implement ticket")).toBeVisible();
-    await expect(page.getByText("Workflow cost $0.14")).toBeVisible();
-    await expect(page.getByText("#88 · Open")).toBeVisible();
-    expect(errors).toEqual([]);
+    await app.sidebar.selectTask("SF-202");
+
+    await expect(
+      app.timeline.main.getByText("Generate exporter"),
+    ).toBeVisible();
+    await expect(
+      app.timeline.main.getByText("Workflow cost $1.25"),
+    ).toBeVisible();
+    await expect(app.timeline.retryFromHereButton).toBeVisible();
+    await expect(app.timeline.main.getByText("#88 · Open")).toHaveCount(0);
+
+    await app.sidebar.selectTask("SF-101");
+    await expect(app.timeline.main.getByText("Implement ticket")).toBeVisible();
+    await expect(
+      app.timeline.main.getByText("Workflow cost $0.14"),
+    ).toBeVisible();
+    await expect(app.timeline.main.getByText("#88 · Open")).toBeVisible();
   });
 
   test("T2.6 open-task-pr camelCase event and task-step-updated log preservation vs reset", async ({
-    page,
+    app,
   }) => {
-    const errors = attachErrorGuards(page);
     const task1 = createTask({ id: 1, issue_key: "SF-101", pr_url: null });
     const task2 = createTask({
       id: 2,
@@ -1082,8 +903,7 @@ test.describe("Tier 2 — F5 Task Execution Timeline Boundary & Error Cases", ()
       url: "https://github.com/acme/klingkrunk/pull/99",
     });
 
-    await installTauriMock(
-      page,
+    await app.boot(
       createPopulatedSeed({
         tasks: [task1, task2],
         stepsByTask: { 1: steps1, 2: createTaskSteps(2) },
@@ -1093,25 +913,18 @@ test.describe("Tier 2 — F5 Task Execution Timeline Boundary & Error Cases", ()
         },
       }),
     );
-    await page.goto("/");
 
-    await page
-      .locator("main")
-      .getByRole("button")
-      .filter({ hasText: "Implement ticket" })
-      .first()
-      .click();
+    await app.timeline.openStepLogs("Implement ticket");
 
-    await emitTauriEvent(page, "task-step-log", {
+    await app.emitEvent("task-step-log", {
       task_id: 1,
       step_key: "workflow_step_1",
       chunk: "streamed output line\n",
     });
-    const drawer = page.locator("aside[aria-label='Execution log stream']");
-    await expect(drawer.locator("pre")).toContainText("streamed output line");
+    await expect(app.drawer.logs.output).toContainText("streamed output line");
 
     // task-step-updated completed with empty logs preserves streamed logs
-    await emitTauriEvent(page, "task-step-updated", {
+    await app.emitEvent("task-step-updated", {
       task_id: 1,
       step: {
         ...steps1[1],
@@ -1120,10 +933,10 @@ test.describe("Tier 2 — F5 Task Execution Timeline Boundary & Error Cases", ()
         completed_at: "2026-11-28T10:02:00Z",
       },
     });
-    await expect(drawer.locator("pre")).toContainText("streamed output line");
+    await expect(app.drawer.logs.output).toContainText("streamed output line");
 
     // task-step-updated in_progress with null logs resets logs to empty
-    await emitTauriEvent(page, "task-step-updated", {
+    await app.emitEvent("task-step-updated", {
       task_id: 1,
       step: {
         ...steps1[1],
@@ -1132,16 +945,14 @@ test.describe("Tier 2 — F5 Task Execution Timeline Boundary & Error Cases", ()
         completed_at: null,
       },
     });
-    await expect(drawer.getByText("Waiting for output...")).toBeVisible();
+    await expect(
+      app.drawer.logs.root.getByText("Waiting for output..."),
+    ).toBeVisible();
 
     // open-task-pr switches task to Task 2 and opens Pull request details drawer
-    await emitTauriEvent(page, "open-task-pr", { taskId: 2 });
-    await expect(
-      page.getByRole("heading", { level: 1, name: "PR ready task" }),
-    ).toBeVisible();
-    const prDrawer = page.locator("aside[aria-label='Pull request details']");
-    await expect(prDrawer).toBeVisible();
-    await expect(prDrawer).toContainText("Pull Request · #99");
-    expect(errors).toEqual([]);
+    await app.emitEvent("open-task-pr", { taskId: 2 });
+    await expect(app.pageHeading("PR ready task")).toBeVisible();
+    await expect(app.drawer.pr.root).toBeVisible();
+    await expect(app.drawer.pr.root).toContainText("Pull Request · #99");
   });
 });

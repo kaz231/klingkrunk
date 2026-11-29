@@ -14,6 +14,12 @@ export class TaskHeaderComponent {
       name: "PR details →",
       exact: true,
     });
+    this.archiveButton = page.getByRole("button", {
+      name: "Archive task and remove worktree",
+    });
+    this.deleteButton = page.getByRole("button", {
+      name: "Delete task",
+    });
   }
 
   async toggleIssueDescription() {
@@ -26,5 +32,13 @@ export class TaskHeaderComponent {
 
   async openPrDetails() {
     await this.prDetailsButton.click();
+  }
+
+  async archiveTask() {
+    await this.archiveButton.click();
+  }
+
+  async deleteTask() {
+    await this.deleteButton.click();
   }
 }

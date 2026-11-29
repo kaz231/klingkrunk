@@ -6,29 +6,16 @@ import {
   expect,
   test,
 } from "./helpers/fixtures.js";
-import { clearCalls, getCalls, installTauriMock } from "./helpers/tauriMock.js";
 
 test.describe("Layer 3 UI performance guardrails", () => {
   test("500 streamed task-step-log events + 2,000-line diff stay within DOM, get_git_info, and <50ms long-task budgets", async ({
-    page,
+    app,
   }) => {
-    const pageErrors = [];
-    const consoleErrors = [];
-    page.on("pageerror", (err) => {
-      pageErrors.push(err?.message ?? String(err));
-    });
-    page.on("console", (msg) => {
-      if (msg.type() === "error") {
-        consoleErrors.push(msg.text());
-      }
-    });
-
     const worktreePath =
       "/Users/dev/.sfapp/worktrees/klingkrunk/feat-SF-101-fix-auth-redirect";
     const largeDiff = createUnifiedDiff({ extraLines: 2000 });
 
-    await installTauriMock(
-      page,
+    await app.boot(
       createPopulatedSeed({
         stepsByTask: {
           1: createTaskSteps(1, {
@@ -44,19 +31,18 @@ test.describe("Layer 3 UI performance guardrails", () => {
       }),
     );
 
-    await page.goto("/");
-    await expect(page.getByText("Worktree created")).toBeVisible();
+    await expect(app.timeline.main.getByText("Worktree created")).toBeVisible();
 
     await expect
       .poll(async () => {
-        const calls = await getCalls(page, "get_git_info");
+        const calls = await app.getCalls("get_git_info");
         return calls.filter((c) => c.args?.path === worktreePath).length;
       })
       .toBe(1);
-    await clearCalls(page);
+    await app.clearCalls();
 
     // Install long-task observer and frame-time tracker after boot warm-up.
-    await page.evaluate(() => {
+    await app.page.evaluate(() => {
       const state = {
         longTaskSupported: false,
         longTasks: [],
@@ -104,7 +90,7 @@ test.describe("Layer 3 UI performance guardrails", () => {
 
     // Stream 500 task-step-log events inside a real browser macrotask so
     // Blink PerformanceObserver("longtask") instruments the full emit + store turn.
-    await page.evaluate(
+    await app.page.evaluate(
       () =>
         new Promise((resolve) => {
           globalThis.setTimeout(() => {
@@ -120,19 +106,12 @@ test.describe("Layer 3 UI performance guardrails", () => {
         }),
     );
 
-    const step1Card = page
-      .locator("main")
-      .getByRole("button")
-      .filter({ hasText: "Implement ticket" })
-      .first();
-    await step1Card.click();
-
-    const logDrawer = page.locator("aside[aria-label='Execution log stream']");
-    await expect(logDrawer).toBeVisible();
-    await expect(logDrawer.locator("pre")).toContainText("Perf log line 500");
+    await app.timeline.openStepLogs("Implement ticket");
+    await expect(app.drawer.logs.root).toBeVisible();
+    await expect(app.drawer.logs.output).toContainText("Perf log line 500");
 
     // Transition step to completed so the Review button becomes available.
-    await page.evaluate(
+    await app.page.evaluate(
       () =>
         new Promise((resolve) => {
           globalThis.setTimeout(() => {
@@ -159,17 +138,13 @@ test.describe("Layer 3 UI performance guardrails", () => {
     );
 
     // Open Review drawer with 2,000-line diff (windowed rendering).
-    await step1Card
-      .getByRole("button", { name: "Review", exact: true })
-      .click();
-
-    const diffDrawer = page.locator("aside[aria-label='Code changes review']");
-    await expect(diffDrawer).toBeVisible();
-    await expect(diffDrawer).toContainText("Showing 100 of");
-    await expect(diffDrawer).toContainText("diff lines");
+    await app.timeline.openStepReview("Implement ticket");
+    await expect(app.drawer.diff.root).toBeVisible();
+    await expect(app.drawer.diff.root).toContainText("Showing 100 of");
+    await expect(app.drawer.diff.root).toContainText("diff lines");
 
     // Flush 2 animation frames and collect DOM + timing metrics.
-    const metrics = await page.evaluate(
+    const metrics = await app.page.evaluate(
       () =>
         new Promise((resolve) => {
           globalThis.requestAnimationFrame(() => {
@@ -226,7 +201,7 @@ test.describe("Layer 3 UI performance guardrails", () => {
         }),
     );
 
-    const postBootGitInfo = (await getCalls(page, "get_git_info")).filter(
+    const postBootGitInfo = (await app.getCalls("get_git_info")).filter(
       (c) => c.args?.path === worktreePath,
     );
 
@@ -234,8 +209,6 @@ test.describe("Layer 3 UI performance guardrails", () => {
       `[perf.spec.js] diffDrawerElements=${metrics.diffDrawerElements} diffDrawerNodes=${metrics.diffDrawerNodes} documentElements=${metrics.documentElements} postBootGitInfo=${postBootGitInfo.length} longTasks=${metrics.longTasks.length} maxLongTaskMs=${metrics.maxLongTaskMs} maxFrameMs=${metrics.maxFrameMs}`,
     );
 
-    expect(pageErrors).toEqual([]);
-    expect(consoleErrors).toEqual([]);
     expect(metrics.longTaskSupported).toBe(true);
     expect(metrics.longTasks.filter((t) => t.duration >= 50)).toEqual([]);
     expect(metrics.maxFrameMs).toBeGreaterThan(0);
