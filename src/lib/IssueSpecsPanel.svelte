@@ -1,6 +1,7 @@
 <script>
   import { onMount } from "svelte";
   import { detectCodingAgents } from "./api/workflows.js";
+  import { isGithubHosting, isJiraHosting } from "./issueHosting.js";
   import IssueSpecEditor from "./issueSpecs/IssueSpecEditor.svelte";
   import IssueSpecRunner from "./issueSpecs/IssueSpecRunner.svelte";
 
@@ -136,8 +137,9 @@
             <div class="flex items-center justify-between gap-2">
               <span class="truncate text-sm font-medium">{item.title}</span>
               <span
-                class="shrink-0 rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase {item.issue_hosting ===
-                'jira'
+                class="shrink-0 rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase {isJiraHosting(
+                  item.issue_hosting,
+                )
                   ? 'bg-blue-500/15 text-blue-300'
                   : 'bg-purple-500/15 text-purple-300'}"
               >
@@ -148,10 +150,10 @@
               class="flex items-center gap-1.5 truncate text-[11px] text-slate-400"
             >
               <span class="truncate">{item.project_name}</span>
-              {#if item.issue_hosting === "jira" && item.jira_project_key}
+              {#if isJiraHosting(item.issue_hosting) && item.jira_project_key}
                 <span aria-hidden="true">·</span>
                 <span class="font-mono">{item.jira_project_key}</span>
-              {:else if item.issue_hosting === "github" && item.github_repo}
+              {:else if isGithubHosting(item.issue_hosting) && item.github_repo}
                 <span aria-hidden="true">·</span>
                 <span class="truncate font-mono">{item.github_repo}</span>
               {/if}

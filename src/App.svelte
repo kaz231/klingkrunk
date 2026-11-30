@@ -1,6 +1,7 @@
 <script>
   import { onMount } from "svelte";
   import { openExternalUrl } from "./lib/api/system.js";
+  import { formatIssueCreatedToast } from "./lib/issueHosting.js";
   import {
     createConnectorsStore,
     createIssueSpecsStore,
@@ -230,13 +231,10 @@
           onUpdateSpec={(id, input) => issueSpecsStore.update(id, input)}
           onDeleteSpec={(id) => issueSpecsStore.remove(id)}
           onOpenSettings={() => openSettings("connectors")}
-          onIssueCreated={({ hosting, key, url }) => {
-            const label =
-              hosting === "jira" ? `Jira issue ${key}` : `GitHub issue ${key}`;
-            showToast(`Created ${label}.`, "success", {
-              linkUrl: url,
-              linkLabel: `Open ${key}`,
-            });
+          onIssueCreated={(created) => {
+            const { message, type, ...extra } =
+              formatIssueCreatedToast(created);
+            showToast(message, type, extra);
           }}
         />
       {:else if activeView === "issues"}

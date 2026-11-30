@@ -25,10 +25,10 @@ Always pass `--no-default-features` to `cargo test`/`cargo bench` unless editing
 - **Backend domain boundary**: Keep `src-tauri/src/db/`, `workflow_runner/`, `mcp_client.rs`, `oauth_callback.rs`, `pr_poller.rs`, `telemetry.rs`, `terminal.rs`, and `llm.rs` free of `&tauri::AppHandle` and `#[tauri::command]`. Place Tauri wiring in `src-tauri/src/tauri_adapters.rs` and command entrypoints in `src-tauri/src/lib.rs`.
 - **SQLite & locking**: Never hold the `DbState` mutex across filesystem, git subprocess, or network I/O. Wrap multi-statement mutations in transactions (`WAL` and `foreign_keys = ON` are required).
 - **Hermetic git**: Use the hermetic git command helper in `src-tauri/src/git.rs` so tests never read host `~/.gitconfig`.
-- **Reuse constants & enums**: Reuse existing constants/enums for identifiers and comparisons; never duplicate raw string/number literals.
-- **Extract & bubble pure transformations by scope**: Keep domain/persistence/transport files focused on their core concern. Extract stateless transformations (formatting, filtering, mapping) using concise Rust iterator pipelines and place them at the lowest common ancestor of their callers:
-  - **Single-module use**: Place in a sibling domain/type module next to the caller (e.g., `db/text.rs` if only used by `db/db.rs`).
-  - **Multi-module use**: When a second module needs an existing transformation, bubble it up to their nearest shared parent (`src/text.rs`, `src/collections.rs`, `src/ext.rs`) instead of duplicating it or importing across sibling layers.
+- **Reuse constants & enums**: Define and reuse constants/enums (both Rust and JS) for identifiers and comparisons; never inline or duplicate raw string/number literals.
+- **Extract & bubble pure transformations by scope**: Keep orchestration/domain/persistence/transport files (e.g., `src/App.svelte`, `db/*.rs`) focused on their core concern. Extract stateless transformations (formatting, filtering, mapping, toast/label builders — using concise iterator/array pipelines) and place them at the lowest common ancestor of their callers:
+  - **Single-module use**: Place in a sibling domain/type module next to the caller (e.g., `db/text.rs` next to `db/issue_specs.rs`).
+  - **Multi-module use**: When a second module needs an existing transformation, bubble it up to their nearest shared parent (`src-tauri/src/text.rs`, `src/lib/issueHosting.js`) instead of duplicating it or importing across sibling layers.
 - **Do not touch**: Never hand-edit generated files under `src-tauri/gen/` or commit credentials/tokens.
 
 ## Parallel Worktrees

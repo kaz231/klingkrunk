@@ -8,6 +8,7 @@
     generateIssueDraft,
   } from "../api/issueSpecs.js";
   import { detectProjectGithubRepo } from "../api/projects.js";
+  import { ISSUE_HOSTING, isJiraHosting } from "../issueHosting.js";
 
   let {
     spec,
@@ -74,7 +75,7 @@
 
   let mcpBlockedReason = $derived.by(() => {
     if (!spec) return null;
-    if (spec.issue_hosting === "jira") {
+    if (isJiraHosting(spec.issue_hosting)) {
       if (!atlassianConnected) {
         return "Atlassian MCP is not connected. Connect it in Settings to create Jira issues.";
       }
@@ -124,7 +125,7 @@
     creating = true;
     errorMsg = "";
     try {
-      if (spec.issue_hosting === "jira") {
+      if (isJiraHosting(spec.issue_hosting)) {
         const created = await createAtlassianIssue({
           projectKey: spec.jira_project_key,
           issueTypeName: spec.jira_issue_type,
@@ -134,7 +135,7 @@
         });
         if (disposed) return;
         onIssueCreated?.({
-          hosting: "jira",
+          hosting: ISSUE_HOSTING.JIRA,
           key: created.key,
           url: created.url,
           title: created.summary || title,
@@ -151,7 +152,7 @@
         });
         if (disposed) return;
         onIssueCreated?.({
-          hosting: "github",
+          hosting: ISSUE_HOSTING.GITHUB,
           key: created.key,
           url: created.url,
           title: created.title || title,
@@ -250,8 +251,9 @@
       <div class="flex flex-wrap items-center gap-2">
         <h2 class="truncate text-lg font-semibold text-white">{spec.title}</h2>
         <span
-          class="rounded-full px-2 py-0.5 text-[11px] font-medium uppercase {spec.issue_hosting ===
-          'jira'
+          class="rounded-full px-2 py-0.5 text-[11px] font-medium uppercase {isJiraHosting(
+            spec.issue_hosting,
+          )
             ? 'bg-blue-500/15 text-blue-300 ring-1 ring-blue-500/30'
             : 'bg-purple-500/15 text-purple-300 ring-1 ring-purple-500/30'}"
         >
@@ -267,7 +269,7 @@
           </strong>
         </span>
         <span aria-hidden="true">·</span>
-        {#if spec.issue_hosting === "jira"}
+        {#if isJiraHosting(spec.issue_hosting)}
           <span>
             Target:
             <strong class="font-mono font-medium text-slate-200">

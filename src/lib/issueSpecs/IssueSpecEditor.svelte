@@ -5,6 +5,11 @@
     listAtlassianProjects,
   } from "../api/issueSpecs.js";
   import { detectProjectGithubRepo } from "../api/projects.js";
+  import {
+    ISSUE_HOSTING,
+    isGithubHosting,
+    isJiraHosting,
+  } from "../issueHosting.js";
   import { CLAUDE_EFFORTS, CLAUDE_MODELS } from "../workflows/stepSchema.js";
 
   let {
@@ -22,7 +27,7 @@
 
   let title = $state("");
   let projectId = $state("");
-  let issueHosting = $state("jira");
+  let issueHosting = $state(ISSUE_HOSTING.JIRA);
   let jiraProjectKey = $state("");
   let jiraIssueType = $state("");
   let githubRepo = $state("");
@@ -60,7 +65,9 @@
     const defaultAgent = untrack(() => detectedAgents[0]?.id ?? "claude");
     title = s?.title ?? "";
     projectId = s?.project_id ? String(s.project_id) : String(defaultProjectId);
-    issueHosting = s?.issue_hosting ?? (atlassianConnected ? "jira" : "github");
+    issueHosting =
+      s?.issue_hosting ??
+      (atlassianConnected ? ISSUE_HOSTING.JIRA : ISSUE_HOSTING.GITHUB);
     jiraProjectKey = s?.jira_project_key ?? "";
     jiraIssueType = s?.jira_issue_type ?? "";
     githubRepo = s?.github_repo ?? "";
@@ -75,7 +82,7 @@
 
   // Load Jira projects when Jira hosting is selected and Atlassian is connected
   $effect(() => {
-    if (issueHosting !== "jira" || !atlassianConnected) return;
+    if (!isJiraHosting(issueHosting) || !atlassianConnected) return;
     if (untrack(() => jiraProjects.length > 0)) return;
     loadJiraProjects();
   });
@@ -83,7 +90,7 @@
   // Load Jira issue types whenever jiraProjectKey changes
   $effect(() => {
     const key = jiraProjectKey.trim();
-    if (issueHosting !== "jira" || !atlassianConnected || !key) {
+    if (!isJiraHosting(issueHosting) || !atlassianConnected || !key) {
       jiraIssueTypes = [];
       jiraTypesError = "";
       return;
@@ -93,7 +100,7 @@
 
   // Auto-detect GitHub repo when project changes under GitHub hosting (if repo is empty or new spec)
   $effect(() => {
-    if (issueHosting !== "github" || !projectId) return;
+    if (!isGithubHosting(issueHosting) || !projectId) return;
     const proj = projects.find((p) => String(p.id) === String(projectId));
     if (!proj) return;
     const existingRepo = untrack(() => githubRepo.trim());
@@ -180,7 +187,7 @@
       formError = "Please select a KlingKrunk project.";
       return;
     }
-    if (issueHosting === "jira") {
+    if (isJiraHosting(issueHosting)) {
       if (!jiraProjectKey.trim()) {
         formError = "Jira project key is required.";
         return;
@@ -203,11 +210,15 @@
         title: trimmedTitle,
         project_id: numericProjectId,
         issue_hosting: issueHosting,
-        jira_project_key:
-          issueHosting === "jira" ? jiraProjectKey.trim() : null,
-        jira_issue_type: issueHosting === "jira" ? jiraIssueType.trim() : null,
-        github_repo:
-          issueHosting === "github" ? githubRepo.trim() || null : null,
+        jira_project_key: isJiraHosting(issueHosting)
+          ? jiraProjectKey.trim()
+          : null,
+        jira_issue_type: isJiraHosting(issueHosting)
+          ? jiraIssueType.trim()
+          : null,
+        github_repo: isGithubHosting(issueHosting)
+          ? githubRepo.trim() || null
+          : null,
         labels: parseLabels(labelsText),
         title_spec: titleSpec.trim(),
         description_spec: descriptionSpec.trim(),
@@ -319,9 +330,10 @@
       <div class="mt-1.5 flex gap-2">
         <button
           type="button"
-          onclick={() => (issueHosting = "jira")}
-          class="flex flex-1 cursor-pointer items-center justify-center gap-2 rounded-lg border px-3 py-2 text-xs font-medium transition {issueHosting ===
-          'jira'
+          onclick={() => (issueHosting = ISSUE_HOSTING.JIRA)}
+          class="flex flex-1 cursor-pointer items-center justify-center gap-2 rounded-lg border px-3 py-2 text-xs font-medium transition {isJiraHosting(
+            issueHosting,
+          )
             ? 'border-sky-500/60 bg-sky-500/15 text-sky-200'
             : 'border-slate-700 bg-slate-950 text-slate-400 hover:border-slate-600 hover:text-slate-200'}"
         >
@@ -334,9 +346,10 @@
         </button>
         <button
           type="button"
-          onclick={() => (issueHosting = "github")}
-          class="flex flex-1 cursor-pointer items-center justify-center gap-2 rounded-lg border px-3 py-2 text-xs font-medium transition {issueHosting ===
-          'github'
+          onclick={() => (issueHosting = ISSUE_HOSTING.GITHUB)}
+          class="flex flex-1 cursor-pointer items-center justify-center gap-2 rounded-lg border px-3 py-2 text-xs font-medium transition {isGithubHosting(
+            issueHosting,
+          )
             ? 'border-sky-500/60 bg-sky-500/15 text-sky-200'
             : 'border-slate-700 bg-slate-950 text-slate-400 hover:border-slate-600 hover:text-slate-200'}"
         >
@@ -349,7 +362,7 @@
         </button>
       </div>
 
-      {#if issueHosting === "jira" && !atlassianConnected}
+      {#if isJiraHosting(issueHosting) && !atlassianConnected}
         <div
           class="mt-2 flex items-center justify-between gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200"
         >
@@ -365,7 +378,7 @@
             Connector Settings
           </button>
         </div>
-      {:else if issueHosting === "jira" && atlassianConnected && !atlassianHasWriteScope}
+      {:else if isJiraHosting(issueHosting) && atlassianConnected && !atlassianHasWriteScope}
         <div
           class="mt-2 flex items-center justify-between gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200"
         >
@@ -381,7 +394,7 @@
             Reconnect
           </button>
         </div>
-      {:else if issueHosting === "github" && !githubConnected}
+      {:else if isGithubHosting(issueHosting) && !githubConnected}
         <div
           class="mt-2 flex items-center justify-between gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200"
         >
@@ -399,7 +412,7 @@
       {/if}
     </div>
 
-    {#if issueHosting === "jira"}
+    {#if isJiraHosting(issueHosting)}
       <div
         class="space-y-3 rounded-xl border border-slate-800 bg-slate-900/40 p-4"
       >
