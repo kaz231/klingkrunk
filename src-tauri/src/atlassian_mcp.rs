@@ -30,8 +30,16 @@ pub const ACCESSIBLE_RESOURCES_URL: &str =
     "https://api.atlassian.com/oauth/token/accessible-resources";
 pub const JIRA_WRITE_SCOPE_AGENT: &str = "write:jira:agent-interface";
 pub const JIRA_WRITE_SCOPE_WORK: &str = "write:jira-work";
+const TOOL_GET_ACCESSIBLE_RESOURCES: &str = "getAccessibleAtlassianResources";
+const TOOL_ATLASSIAN_USER_INFO: &str = "atlassianUserInfo";
+const TOOL_GET_JIRA_CURRENT_USER: &str = "getJiraCurrentUser";
+const TOOL_LIST_JIRA_PROJECTS: &str = "listJiraProjects";
 const TOOL_GET_VISIBLE_JIRA_PROJECTS: &str = "getVisibleJiraProjects";
+const TOOL_LIST_JIRA_ISSUE_TYPES_METADATA: &str = "listJiraProjectIssueTypesMetadata";
 const TOOL_GET_JIRA_ISSUE_TYPES_METADATA: &str = "getJiraProjectIssueTypesMetadata";
+const TOOL_SEARCH_JIRA_ISSUES_USING_JQL: &str = "searchJiraIssuesUsingJql";
+const TOOL_GET_JIRA_ISSUE: &str = "getJiraIssue";
+const TOOL_LIST_JIRA_ISSUE_COMMENTS: &str = "listJiraIssueComments";
 const TOOL_CREATE_JIRA_ISSUE: &str = "createJiraIssue";
 
 pub const REQUESTED_SCOPES: &str = "read:me read:account offline_access email read:jira:agent-interface write:jira:agent-interface search:jira:agent-interface search:rovo:agent-interface";
@@ -409,67 +417,117 @@ async fn ensure_valid_access_token(
     .await
 }
 
-fn parse_sites(val: &Value) -> Vec<AtlassianSite> {
-    let arr = val
-        .as_array()
-        .or_else(|| val.get("resources").and_then(|v| v.as_array()))
-        .or_else(|| val.get("sites").and_then(|v| v.as_array()));
-
-    let Some(items) = arr else {
-        return Vec::new();
-    };
-
-    items
-        .iter()
-        .filter_map(|item| {
-            let id = item
-                .get("id")
-                .or_else(|| item.get("cloudId"))
-                .and_then(|v| v.as_str())?
-                .to_string();
-            let url = item
-                .get("url")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .trim_end_matches('/')
-                .to_string();
-            let name = item
-                .get("name")
-                .and_then(|v| v.as_str())
-                .filter(|s| !s.is_empty())
-                .unwrap_or(&url)
-                .to_string();
-            Some(AtlassianSite { id, name, url })
-        })
-        .collect()
+#[derive(Debug, Deserialize)]
+struct AtlassianSiteDto {
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(rename = "cloudId", default)]
+    cloud_id: Option<String>,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    url: Option<String>,
 }
 
-fn parse_user_info(val: &Value) -> (Option<String>, Option<String>, Option<String>) {
-    let name = val
-        .get("name")
-        .or_else(|| val.get("displayName"))
-        .or_else(|| val.get("display_name"))
-        .and_then(|v| v.as_str())
-        .map(String::from);
-    let email = val
-        .get("email")
-        .or_else(|| val.get("emailAddress"))
-        .and_then(|v| v.as_str())
-        .map(String::from);
-    let account_id = val
-        .get("account_id")
-        .or_else(|| val.get("accountId"))
-        .or_else(|| val.get("sub"))
-        .and_then(|v| v.as_str())
-        .map(String::from);
-    (name, email, account_id)
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum AtlassianSitesPayload {
+    List(Vec<AtlassianSiteDto>),
+    Resources { resources: Vec<AtlassianSiteDto> },
+    Sites { sites: Vec<AtlassianSiteDto> },
+}
+
+#[derive(Debug, Deserialize)]
+struct AtlassianUserInfoDto {
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(rename = "displayName", default)]
+    display_name: Option<String>,
+    #[serde(rename = "display_name", default)]
+    display_name_snake: Option<String>,
+    #[serde(default)]
+    email: Option<String>,
+    #[serde(rename = "emailAddress", default)]
+    email_address: Option<String>,
+    #[serde(default)]
+    account_id: Option<String>,
+    #[serde(rename = "accountId", default)]
+    account_id_camel: Option<String>,
+    #[serde(default)]
+    sub: Option<String>,
+}
+
+fn non_empty_string(opt: Option<String>) -> Option<String> {
+    opt.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+}
+
+pub(crate) fn parse_sites_v2(val: &Value) -> Result<Vec<AtlassianSite>, String> {
+    let parsed: AtlassianSitesPayload = decode_mcp_v2_json(val, "accessible resources")?;
+    let items = match parsed {
+        AtlassianSitesPayload::List(items)
+        | AtlassianSitesPayload::Resources { resources: items }
+        | AtlassianSitesPayload::Sites { sites: items } => items,
+    };
+
+    let raw_len = items.len();
+    let sites: Vec<AtlassianSite> = items
+        .into_iter()
+        .filter_map(|item| {
+            let id = non_empty_string(item.id).or_else(|| non_empty_string(item.cloud_id))?;
+            let url = item
+                .url
+                .unwrap_or_default()
+                .trim()
+                .trim_end_matches('/')
+                .to_string();
+            let name = non_empty_string(item.name)
+                .or_else(|| (!url.is_empty()).then(|| url.clone()))
+                .unwrap_or_else(|| id.clone());
+            Some(AtlassianSite { id, name, url })
+        })
+        .collect();
+
+    if raw_len > 0 && sites.is_empty() {
+        eprintln!(
+            "[atlassian_mcp] Unexpected Atlassian MCP v2 accessible resources response (missing id/cloudId). Raw payload: {val}"
+        );
+        return Err(
+            "Unexpected Atlassian MCP v2 accessible resources response: missing site id/cloudId"
+                .to_string(),
+        );
+    }
+
+    Ok(sites)
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct AtlassianUserProfile {
+    pub name: Option<String>,
+    pub email: Option<String>,
+    pub account_id: Option<String>,
+}
+
+pub(crate) fn parse_user_info_v2(val: &Value) -> Result<AtlassianUserProfile, String> {
+    let dto: AtlassianUserInfoDto = decode_mcp_v2_json(val, "user info")?;
+    let name = non_empty_string(dto.name)
+        .or_else(|| non_empty_string(dto.display_name))
+        .or_else(|| non_empty_string(dto.display_name_snake));
+    let email = non_empty_string(dto.email).or_else(|| non_empty_string(dto.email_address));
+    let account_id = non_empty_string(dto.account_id)
+        .or_else(|| non_empty_string(dto.account_id_camel))
+        .or_else(|| non_empty_string(dto.sub));
+    Ok(AtlassianUserProfile {
+        name,
+        email,
+        account_id,
+    })
 }
 
 /// Converts plain text or a Jira issue key into JQL, passing existing JQL through untouched.
 pub fn build_jql(query: &str) -> String {
     let trimmed = query.trim();
     if trimmed.is_empty() {
-        return "ORDER BY updated DESC".to_string();
+        return "updated >= -30d ORDER BY updated DESC".to_string();
     }
 
     let upper = format!(" {} ", trimmed.to_ascii_uppercase());
@@ -930,13 +988,19 @@ async fn fetch_accessible_sites(
     mcp: &mut McpClient,
     endpoints: &AtlassianEndpoints,
 ) -> Vec<AtlassianSite> {
-    if let Ok(val) = mcp
-        .call_tool("getAccessibleAtlassianResources", json!({}))
+    match mcp
+        .call_tool(TOOL_GET_ACCESSIBLE_RESOURCES, json!({}))
         .await
     {
-        let sites = parse_sites(&val);
-        if !sites.is_empty() {
-            return sites;
+        Ok(val) => match parse_sites_v2(&val) {
+            Ok(sites) if !sites.is_empty() => return sites,
+            Ok(_) => {}
+            Err(err) => {
+                eprintln!("[atlassian_mcp] {TOOL_GET_ACCESSIBLE_RESOURCES} parse error: {err}");
+            }
+        },
+        Err(err) => {
+            eprintln!("[atlassian_mcp] {TOOL_GET_ACCESSIBLE_RESOURCES} failed: {err}");
         }
     }
 
@@ -949,19 +1013,49 @@ async fn fetch_accessible_sites(
     .await
         && resp.status.is_success()
         && let Ok(val) = resp.json::<Value>()
+        && let Ok(sites) = parse_sites_v2(&val)
+        && !sites.is_empty()
     {
-        let sites = parse_sites(&val);
-        if !sites.is_empty() {
-            return sites;
-        }
+        return sites;
     }
 
     Vec::new()
 }
 
+async fn fetch_user_profile(
+    mcp: &mut McpClient,
+    tools: &HashSet<String>,
+    cloud_id: Option<&str>,
+) -> AtlassianUserProfile {
+    let mut profile = if tools.contains(TOOL_ATLASSIAN_USER_INFO) {
+        match mcp.call_tool(TOOL_ATLASSIAN_USER_INFO, json!({})).await {
+            Ok(val) => parse_user_info_v2(&val).unwrap_or_default(),
+            Err(_) => AtlassianUserProfile::default(),
+        }
+    } else {
+        AtlassianUserProfile::default()
+    };
+
+    if (profile.name.is_none() || profile.email.is_none())
+        && tools.contains(TOOL_GET_JIRA_CURRENT_USER)
+        && let Some(cid) = cloud_id
+        && let Ok(val) = mcp
+            .call_tool(TOOL_GET_JIRA_CURRENT_USER, json!({ "cloudId": cid }))
+            .await
+        && let Ok(jira_profile) = parse_user_info_v2(&val)
+    {
+        profile.name = profile.name.or(jira_profile.name);
+        profile.email = profile.email.or(jira_profile.email);
+        profile.account_id = profile.account_id.or(jira_profile.account_id);
+    }
+
+    profile
+}
+
 async fn resolve_cloud_id(
     http: &reqwest::Client,
     mcp: &mut McpClient,
+    tools: &HashSet<String>,
     record: &mut ConnectorRecord,
     conn_mutex: &Mutex<rusqlite::Connection>,
     endpoints: &AtlassianEndpoints,
@@ -980,6 +1074,16 @@ async fn resolve_cloud_id(
     record.tenant_name = Some(first.name.clone());
     record.tenant_url = Some(first.url.clone());
     record.sites_json = serde_json::to_string(&sites).ok();
+
+    if record.account_name.is_none()
+        || record.account_email.is_none()
+        || record.account_id.is_none()
+    {
+        let profile = fetch_user_profile(mcp, tools, Some(&first.id)).await;
+        record.account_name = record.account_name.take().or(profile.name);
+        record.account_email = record.account_email.take().or(profile.email);
+        record.account_id = record.account_id.take().or(profile.account_id);
+    }
 
     if let Ok(conn) =
         crate::diagnostics::lock_db_mutex(conn_mutex, "atlassian_mcp::resolve_cloud_id")
@@ -1047,18 +1151,14 @@ pub async fn complete_atlassian_oauth_with_endpoints(
     let (mut mcp, tools) =
         connect_atlassian_mcp_session(http.clone(), tokens.access_token.clone(), endpoints).await?;
 
-    let (account_name, account_email, account_id) = if tools.contains("atlassianUserInfo") {
-        match mcp.call_tool("atlassianUserInfo", json!({})).await {
-            Ok(val) => parse_user_info(&val),
-            Err(_) => (None, None, None),
-        }
-    } else {
-        (None, None, None)
-    };
-
     let sites = fetch_accessible_sites(http, &tokens.access_token, &mut mcp, endpoints).await;
-
     let active_site = sites.first().cloned();
+    let profile = fetch_user_profile(
+        &mut mcp,
+        &tools,
+        active_site.as_ref().map(|s| s.id.as_str()),
+    )
+    .await;
     let sites_json = serde_json::to_string(&sites).ok();
 
     let record = ConnectorRecord {
@@ -1071,9 +1171,9 @@ pub async fn complete_atlassian_oauth_with_endpoints(
         refresh_token: tokens.refresh_token,
         token_expires_at: tokens.expires_in.map(|secs| now_epoch_secs() + secs),
         scope: tokens.scope,
-        account_name,
-        account_email,
-        account_id,
+        account_name: profile.name,
+        account_email: profile.email,
+        account_id: profile.account_id,
         tenant_id: active_site.as_ref().map(|s| s.id.clone()),
         tenant_name: active_site.as_ref().map(|s| s.name.clone()),
         tenant_url: active_site.as_ref().map(|s| s.url.clone()),
@@ -1270,11 +1370,12 @@ pub async fn search_atlassian_issues_with_endpoints(
     let jql = build_jql(query);
     let limit = max_results.unwrap_or(25).clamp(1, 50);
 
-    if tools.contains("searchJiraIssuesUsingJql") || tools.is_empty() {
-        let cloud_id = resolve_cloud_id(http, &mut mcp, &mut record, conn_mutex, endpoints).await?;
+    if tools.contains(TOOL_SEARCH_JIRA_ISSUES_USING_JQL) || tools.is_empty() {
+        let cloud_id =
+            resolve_cloud_id(http, &mut mcp, &tools, &mut record, conn_mutex, endpoints).await?;
         let payload = mcp
             .call_tool(
-                "searchJiraIssuesUsingJql",
+                TOOL_SEARCH_JIRA_ISSUES_USING_JQL,
                 json!({
                     "cloudId": cloud_id,
                     "jql": jql,
@@ -1313,7 +1414,7 @@ pub async fn search_atlassian_issues_with_endpoints(
         for site in sites.into_iter().filter(|s| s.id != cloud_id).take(5) {
             if let Ok(alt_payload) = mcp
                 .call_tool(
-                    "searchJiraIssuesUsingJql",
+                    TOOL_SEARCH_JIRA_ISSUES_USING_JQL,
                     json!({
                         "cloudId": site.id,
                         "jql": jql,
@@ -1404,13 +1505,17 @@ pub async fn get_atlassian_issue_with_endpoints(
     let (mut mcp, tools) =
         connect_atlassian_mcp_session(http.clone(), access_token, endpoints).await?;
 
-    let payload = if tools.contains("getJiraIssue") || tools.is_empty() {
-        let cloud_id = resolve_cloud_id(http, &mut mcp, &mut record, conn_mutex, endpoints).await?;
+    let mut resolved_cloud_id: Option<String> = None;
+    let payload = if tools.contains(TOOL_GET_JIRA_ISSUE) || tools.is_empty() {
+        let cloud_id =
+            resolve_cloud_id(http, &mut mcp, &tools, &mut record, conn_mutex, endpoints).await?;
+        resolved_cloud_id = Some(cloud_id.clone());
         mcp.call_tool(
-            "getJiraIssue",
+            TOOL_GET_JIRA_ISSUE,
             json!({
                 "cloudId": cloud_id,
-                "issueIdOrKey": trimmed_key
+                "issueIdOrKey": trimmed_key,
+                "view": "evidence"
             }),
         )
         .await?
@@ -1425,7 +1530,33 @@ pub async fn get_atlassian_issue_with_endpoints(
         );
     };
 
-    let detail = parse_issue_detail(&payload, trimmed_key, record.tenant_url.as_deref());
+    let mut detail = parse_issue_detail(&payload, trimmed_key, record.tenant_url.as_deref());
+    let comment_total = payload
+        .get("data")
+        .unwrap_or(&payload)
+        .get("fields")
+        .and_then(|f| f.get("comment"))
+        .and_then(|c| c.get("total"))
+        .and_then(|t| t.as_u64())
+        .unwrap_or(0);
+    if detail.comments.is_empty()
+        && comment_total > 0
+        && tools.contains(TOOL_LIST_JIRA_ISSUE_COMMENTS)
+        && let Some(cloud_id) = resolved_cloud_id
+        && let Ok(comments_payload) = mcp
+            .call_tool(
+                TOOL_LIST_JIRA_ISSUE_COMMENTS,
+                json!({
+                    "cloudId": cloud_id,
+                    "issueIdOrKey": trimmed_key,
+                    "maxResults": 50
+                }),
+            )
+            .await
+        && let Ok(comments) = parse_jira_issue_comments_v2(&comments_payload)
+    {
+        detail.comments = comments;
+    }
     if detail.summary == "(No summary)" {
         eprintln!(
             "[atlassian_mcp] getJiraIssue returned no summary for {trimmed_key}. Raw payload: {payload}"
@@ -1485,18 +1616,90 @@ struct AtlassianMcpV2CreatedIssueResponse {
     url: Option<String>,
 }
 
+#[derive(Debug, Deserialize)]
+struct AtlassianMcpV2CommentAuthor {
+    #[serde(rename = "displayName", default)]
+    display_name: Option<String>,
+    #[serde(default)]
+    name: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct AtlassianMcpV2Comment {
+    #[serde(default)]
+    author: Option<AtlassianMcpV2CommentAuthor>,
+    #[serde(default)]
+    created: Option<String>,
+    #[serde(default)]
+    body: Value,
+}
+
+#[derive(Debug, Deserialize)]
+struct AtlassianMcpV2CommentsResponse {
+    comments: Vec<AtlassianMcpV2Comment>,
+}
+
 fn decode_mcp_v2_json<T: serde::de::DeserializeOwned>(
     val: &Value,
     context: &str,
 ) -> Result<T, String> {
-    let res = match val {
-        Value::String(s) => serde_json::from_str::<T>(s.trim()),
-        other => serde_json::from_value::<T>(other.clone()),
+    let parsed_string;
+    let root = match val {
+        Value::String(s) => {
+            parsed_string = serde_json::from_str::<Value>(s.trim()).map_err(|err| {
+                eprintln!(
+                    "[atlassian_mcp] Unexpected Atlassian MCP v2 {context} response: {err}. Raw payload: {val}"
+                );
+                format!("Unexpected Atlassian MCP v2 {context} response: {err}")
+            })?;
+            &parsed_string
+        }
+        other => other,
     };
-    res.map_err(|err| {
+    let target = root
+        .get("data")
+        .filter(|d| d.is_object() || d.is_array())
+        .unwrap_or(root);
+    serde_json::from_value::<T>(target.clone()).map_err(|err| {
         eprintln!("[atlassian_mcp] Unexpected Atlassian MCP v2 {context} response: {err}. Raw payload: {val}");
         format!("Unexpected Atlassian MCP v2 {context} response: {err}")
     })
+}
+
+pub(crate) fn parse_jira_issue_comments_v2(val: &Value) -> Result<Vec<JiraComment>, String> {
+    let parsed: AtlassianMcpV2CommentsResponse = decode_mcp_v2_json(val, "issue comments")?;
+    Ok(parsed
+        .comments
+        .into_iter()
+        .filter_map(|c| {
+            let body = extract_adf_text(&c.body).trim().to_string();
+            if body.is_empty() {
+                return None;
+            }
+            let author = c.author.and_then(|a| {
+                non_empty_string(a.display_name).or_else(|| non_empty_string(a.name))
+            });
+            Some(JiraComment {
+                author,
+                created: non_empty_string(c.created),
+                body,
+            })
+        })
+        .collect())
+}
+
+fn select_mcp_tool<'a>(
+    tools: &HashSet<String>,
+    preferred: &'a str,
+    fallback: &'a str,
+) -> Option<&'a str> {
+    if tools.is_empty() || tools.contains(preferred) {
+        Some(preferred)
+    } else if tools.contains(fallback) {
+        Some(fallback)
+    } else {
+        None
+    }
 }
 
 pub(crate) fn parse_jira_projects_v2(val: &Value) -> Result<Vec<JiraProject>, String> {
@@ -1564,17 +1767,23 @@ pub async fn list_atlassian_projects_with_endpoints(
 
     let (mut mcp, tools) =
         connect_atlassian_mcp_session(http.clone(), access_token, endpoints).await?;
-    let cloud_id = resolve_cloud_id(http, &mut mcp, &mut record, conn_mutex, endpoints).await?;
+    let cloud_id =
+        resolve_cloud_id(http, &mut mcp, &tools, &mut record, conn_mutex, endpoints).await?;
 
-    if !tools.is_empty() && !tools.contains(TOOL_GET_VISIBLE_JIRA_PROJECTS) {
-        return Err(format!(
-            "The connected Atlassian MCP session does not expose {TOOL_GET_VISIBLE_JIRA_PROJECTS}. You can still type the Jira project key manually."
-        ));
-    }
+    let tool_name = select_mcp_tool(
+        &tools,
+        TOOL_LIST_JIRA_PROJECTS,
+        TOOL_GET_VISIBLE_JIRA_PROJECTS,
+    )
+    .ok_or_else(|| {
+        format!(
+            "The connected Atlassian MCP session does not expose {TOOL_LIST_JIRA_PROJECTS}. You can still type the Jira project key manually."
+        )
+    })?;
 
     let payload = mcp
         .call_tool(
-            TOOL_GET_VISIBLE_JIRA_PROJECTS,
+            tool_name,
             json!({
                 "cloudId": cloud_id,
                 "action": "create",
@@ -1619,17 +1828,23 @@ pub async fn list_atlassian_issue_types_with_endpoints(
 
     let (mut mcp, tools) =
         connect_atlassian_mcp_session(http.clone(), access_token, endpoints).await?;
-    let cloud_id = resolve_cloud_id(http, &mut mcp, &mut record, conn_mutex, endpoints).await?;
+    let cloud_id =
+        resolve_cloud_id(http, &mut mcp, &tools, &mut record, conn_mutex, endpoints).await?;
 
-    if !tools.is_empty() && !tools.contains(TOOL_GET_JIRA_ISSUE_TYPES_METADATA) {
-        return Err(format!(
-            "The connected Atlassian MCP session does not expose {TOOL_GET_JIRA_ISSUE_TYPES_METADATA}. You can still type the issue type manually."
-        ));
-    }
+    let tool_name = select_mcp_tool(
+        &tools,
+        TOOL_LIST_JIRA_ISSUE_TYPES_METADATA,
+        TOOL_GET_JIRA_ISSUE_TYPES_METADATA,
+    )
+    .ok_or_else(|| {
+        format!(
+            "The connected Atlassian MCP session does not expose {TOOL_LIST_JIRA_ISSUE_TYPES_METADATA}. You can still type the issue type manually."
+        )
+    })?;
 
     let payload = mcp
         .call_tool(
-            TOOL_GET_JIRA_ISSUE_TYPES_METADATA,
+            tool_name,
             json!({
                 "cloudId": cloud_id,
                 "projectIdOrKey": trimmed_key
@@ -1690,11 +1905,12 @@ pub async fn create_atlassian_issue_with_endpoints(
         );
     }
 
-    let cloud_id = resolve_cloud_id(http, &mut mcp, &mut record, conn_mutex, endpoints).await?;
+    let cloud_id =
+        resolve_cloud_id(http, &mut mcp, &tools, &mut record, conn_mutex, endpoints).await?;
     let mut args = json!({
         "cloudId": cloud_id,
         "projectKey": project_key,
-        "issueTypeName": issue_type_name,
+        "issueType": issue_type_name,
         "summary": summary,
         "description": params.description,
         "contentFormat": "markdown",
@@ -1702,10 +1918,7 @@ pub async fn create_atlassian_issue_with_endpoints(
     if !params.labels.is_empty()
         && let Some(obj) = args.as_object_mut()
     {
-        obj.insert(
-            "additional_fields".to_string(),
-            json!({ "labels": params.labels }),
-        );
+        obj.insert("labels".to_string(), json!(params.labels));
     }
 
     let payload = mcp
@@ -1757,8 +1970,8 @@ mod tests {
 
     #[test]
     fn test_build_jql_variants() {
-        assert_eq!(build_jql(""), "ORDER BY updated DESC");
-        assert_eq!(build_jql("   "), "ORDER BY updated DESC");
+        assert_eq!(build_jql(""), "updated >= -30d ORDER BY updated DESC");
+        assert_eq!(build_jql("   "), "updated >= -30d ORDER BY updated DESC");
         assert_eq!(build_jql("SF-42"), "key = \"SF-42\"");
         assert_eq!(
             build_jql("project = SF AND status != Done"),
@@ -1985,5 +2198,90 @@ mod tests {
             Some("https://acme.atlassian.net/browse/WEB-42")
         );
         assert!(parse_created_jira_issue_v2(&json!({"id": "55555"}), "Missing key", None).is_err());
+
+        // Wrapped {"data": ...} responses from live Atlassian MCP v2
+        let wrapped_projects = json!({ "data": projects_val });
+        assert_eq!(parse_jira_projects_v2(&wrapped_projects).unwrap().len(), 2);
+
+        let wrapped_types = json!({ "data": types_val });
+        assert_eq!(parse_jira_issue_types_v2(&wrapped_types).unwrap().len(), 2);
+
+        let wrapped_created = json!({ "data": created_val });
+        assert_eq!(
+            parse_created_jira_issue_v2(&wrapped_created, "Fix login redirect", None)
+                .unwrap()
+                .key,
+            "WEB-42"
+        );
+
+        let wrapped_comments = json!({
+            "data": {
+                "comments": [
+                    {
+                        "author": { "displayName": "Ada" },
+                        "created": "2026-11-30T10:00:00Z",
+                        "body": "Looks ready"
+                    }
+                ]
+            }
+        });
+        let comments = parse_jira_issue_comments_v2(&wrapped_comments).unwrap();
+        assert_eq!(comments.len(), 1);
+        assert_eq!(comments[0].author.as_deref(), Some("Ada"));
+        assert_eq!(comments[0].body, "Looks ready");
+    }
+
+    #[test]
+    fn test_parse_sites_and_user_info_v2() {
+        let mcp_v2_sites = json!({
+            "data": {
+                "resources": [
+                    {
+                        "cloudId": "0535719f-9e88-424d-8b09-fafa17f84d60",
+                        "url": "https://livechatinc.atlassian.net/",
+                        "products": [{ "id": "jira", "access": "read-write" }]
+                    }
+                ]
+            }
+        });
+        let sites = parse_sites_v2(&mcp_v2_sites).unwrap();
+        assert_eq!(sites.len(), 1);
+        assert_eq!(sites[0].id, "0535719f-9e88-424d-8b09-fafa17f84d60");
+        assert_eq!(sites[0].url, "https://livechatinc.atlassian.net");
+        assert_eq!(sites[0].name, "https://livechatinc.atlassian.net");
+
+        let rest_sites = json!([
+            { "id": "cloud-1", "name": "Acme", "url": "https://acme.atlassian.net" }
+        ]);
+        let rest_parsed = parse_sites_v2(&rest_sites).unwrap();
+        assert_eq!(rest_parsed[0].name, "Acme");
+
+        assert!(parse_sites_v2(&json!([])).unwrap().is_empty());
+        assert!(parse_sites_v2(&json!({ "unexpected": true })).is_err());
+        assert!(parse_sites_v2(&json!([{ "name": "missing-id" }])).is_err());
+
+        let user_info = json!({ "data": { "accountId": "5bb1da939ba2930990f8081e" } });
+        let profile = parse_user_info_v2(&user_info).unwrap();
+        assert_eq!(profile.name, None);
+        assert_eq!(profile.email, None);
+        assert_eq!(
+            profile.account_id.as_deref(),
+            Some("5bb1da939ba2930990f8081e")
+        );
+
+        let current_user = json!({
+            "data": {
+                "accountId": "5bb1da939ba2930990f8081e",
+                "displayName": "Ada Lovelace",
+                "emailAddress": "ada@acme.test"
+            }
+        });
+        let profile = parse_user_info_v2(&current_user).unwrap();
+        assert_eq!(profile.name.as_deref(), Some("Ada Lovelace"));
+        assert_eq!(profile.email.as_deref(), Some("ada@acme.test"));
+        assert_eq!(
+            profile.account_id.as_deref(),
+            Some("5bb1da939ba2930990f8081e")
+        );
     }
 }
