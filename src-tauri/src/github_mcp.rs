@@ -1511,40 +1511,58 @@ pub async fn get_github_issue(
     .await
 }
 
+#[derive(Debug, Deserialize)]
+struct GithubMcpCreatedIssueResponse {
+    number: i64,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    html_url: Option<String>,
+    #[serde(default)]
+    url: Option<String>,
+}
+
+fn decode_github_mcp_json<T: serde::de::DeserializeOwned>(
+    val: &Value,
+    context: &str,
+) -> Result<T, String> {
+    let res = match val {
+        Value::String(s) => serde_json::from_str::<T>(s.trim()),
+        other => serde_json::from_value::<T>(other.clone()),
+    };
+    res.map_err(|err| {
+        eprintln!(
+            "[github_mcp] Unexpected GitHub MCP {context} response: {err}. Raw payload: {val}"
+        );
+        format!("Unexpected GitHub MCP {context} response: {err}")
+    })
+}
+
 pub(crate) fn parse_created_github_issue(
     val: &Value,
     owner: &str,
     repo: &str,
     fallback_title: &str,
 ) -> Result<CreatedGithubIssue, String> {
-    let unwrapped = unwrap_json_value(val.clone());
-    let item = unwrapped.get("issue").unwrap_or(&unwrapped);
-
-    let url = non_empty_str(item.get("html_url")).or_else(|| non_empty_str(item.get("url")));
-    let number = item
-        .get("number")
-        .and_then(|v| v.as_i64())
-        .or_else(|| {
-            url.as_deref()
-                .and_then(|u| u.rsplit('/').next())
-                .and_then(|s| s.parse::<i64>().ok())
-        })
-        .ok_or_else(|| {
-            format!(
-                "GitHub issue was created but response did not include an issue number: {unwrapped}"
-            )
-        })?;
-    let title = non_empty_str(item.get("title")).unwrap_or_else(|| fallback_title.to_string());
+    let parsed: GithubMcpCreatedIssueResponse = decode_github_mcp_json(val, "create issue")?;
+    let title = crate::text::trim_non_empty(parsed.title.as_deref())
+        .unwrap_or_else(|| fallback_title.to_string());
     let repo_full = format!("{owner}/{repo}");
-    let resolved_url =
-        url.or_else(|| Some(format!("https://github.com/{repo_full}/issues/{number}")));
+    let url = crate::text::trim_non_empty(parsed.html_url.as_deref())
+        .or_else(|| crate::text::trim_non_empty(parsed.url.as_deref()))
+        .or_else(|| {
+            Some(format!(
+                "https://github.com/{repo_full}/issues/{}",
+                parsed.number
+            ))
+        });
 
     Ok(CreatedGithubIssue {
-        number,
-        key: format!("#{number}"),
+        number: parsed.number,
+        key: format!("#{}", parsed.number),
         repo: repo_full,
         title,
-        url: resolved_url,
+        url,
     })
 }
 
@@ -2984,11 +3002,24 @@ mod tests {
             Some("https://github.com/acme/web/issues/128")
         );
 
-        let url_only = json!({
-            "url": "https://github.com/acme/web/issues/99"
-        });
-        let created2 = parse_created_github_issue(&url_only, "acme", "web", "Fallback").unwrap();
+        let string_payload = json!(r#"{"number": 99}"#);
+        let created2 =
+            parse_created_github_issue(&string_payload, "acme", "web", "Fallback").unwrap();
         assert_eq!(created2.number, 99);
         assert_eq!(created2.title, "Fallback");
+        assert_eq!(
+            created2.url.as_deref(),
+            Some("https://github.com/acme/web/issues/99")
+        );
+
+        assert!(
+            parse_created_github_issue(
+                &json!({"url": "missing-number"}),
+                "acme",
+                "web",
+                "Fallback"
+            )
+            .is_err()
+        );
     }
 }

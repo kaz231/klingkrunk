@@ -1450,127 +1450,102 @@ pub async fn get_atlassian_issue(
     .await
 }
 
-fn unwrap_atlassian_json_value(val: &Value) -> Value {
-    if let Value::String(s) = val {
-        let trimmed = s.trim();
-        if let Ok(parsed) = serde_json::from_str::<Value>(trimmed) {
-            return parsed;
-        }
-        if let (Some(start), Some(end)) = (trimmed.find('{'), trimmed.rfind('}'))
-            && start < end
-            && let Ok(parsed) = serde_json::from_str::<Value>(&trimmed[start..=end])
-        {
-            return parsed;
-        }
-        if let (Some(start), Some(end)) = (trimmed.find('['), trimmed.rfind(']'))
-            && start < end
-            && let Ok(parsed) = serde_json::from_str::<Value>(&trimmed[start..=end])
-        {
-            return parsed;
-        }
-    }
-    val.clone()
+#[derive(Debug, Deserialize)]
+struct AtlassianMcpV2Project {
+    id: String,
+    key: String,
+    name: String,
 }
 
-pub(crate) fn parse_jira_projects(val: &Value) -> Vec<JiraProject> {
-    let unwrapped = unwrap_atlassian_json_value(val);
-    let arr = unwrapped
-        .as_array()
-        .or_else(|| unwrapped.get("values").and_then(|v| v.as_array()))
-        .or_else(|| unwrapped.get("projects").and_then(|v| v.as_array()))
-        .or_else(|| unwrapped.get("items").and_then(|v| v.as_array()))
-        .or_else(|| {
-            unwrapped
-                .get("data")
-                .and_then(|d| d.get("values").or_else(|| d.get("projects")).or(Some(d)))
-                .and_then(|v| v.as_array())
-        });
+#[derive(Debug, Deserialize)]
+struct AtlassianMcpV2ProjectsResponse {
+    values: Vec<AtlassianMcpV2Project>,
+}
 
-    let Some(items) = arr else {
-        return Vec::new();
+#[derive(Debug, Deserialize)]
+struct AtlassianMcpV2IssueType {
+    id: String,
+    name: String,
+    #[serde(default)]
+    description: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct AtlassianMcpV2IssueTypesResponse {
+    #[serde(rename = "issueTypes")]
+    issue_types: Vec<AtlassianMcpV2IssueType>,
+}
+
+#[derive(Debug, Deserialize)]
+struct AtlassianMcpV2CreatedIssueResponse {
+    key: String,
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    url: Option<String>,
+}
+
+fn decode_mcp_v2_json<T: serde::de::DeserializeOwned>(
+    val: &Value,
+    context: &str,
+) -> Result<T, String> {
+    let res = match val {
+        Value::String(s) => serde_json::from_str::<T>(s.trim()),
+        other => serde_json::from_value::<T>(other.clone()),
     };
+    res.map_err(|err| {
+        eprintln!("[atlassian_mcp] Unexpected Atlassian MCP v2 {context} response: {err}. Raw payload: {val}");
+        format!("Unexpected Atlassian MCP v2 {context} response: {err}")
+    })
+}
 
+pub(crate) fn parse_jira_projects_v2(val: &Value) -> Result<Vec<JiraProject>, String> {
+    let parsed: AtlassianMcpV2ProjectsResponse = decode_mcp_v2_json(val, "projects")?;
     let mut seen = HashSet::new();
-    let mut out = Vec::new();
-    for item in items {
-        let key = str_field(item, &["key", "projectKey"]).unwrap_or_default();
-        if key.is_empty() || !seen.insert(key.clone()) {
-            continue;
-        }
-        let id = str_field(item, &["id", "projectId"]).unwrap_or_else(|| key.clone());
-        let name = str_field(item, &["name", "projectName"]).unwrap_or_else(|| key.clone());
-        out.push(JiraProject { id, key, name });
-    }
+    let mut out: Vec<JiraProject> = parsed
+        .values
+        .into_iter()
+        .filter(|p| !p.key.trim().is_empty() && seen.insert(p.key.clone()))
+        .map(|p| JiraProject {
+            id: p.id,
+            key: p.key,
+            name: p.name,
+        })
+        .collect();
     out.sort_by_key(|a| a.name.to_lowercase());
-    out
+    Ok(out)
 }
 
-pub(crate) fn parse_jira_issue_types(val: &Value) -> Vec<JiraIssueType> {
-    let unwrapped = unwrap_atlassian_json_value(val);
-    let arr = unwrapped
-        .as_array()
-        .or_else(|| unwrapped.get("issueTypes").and_then(|v| v.as_array()))
-        .or_else(|| unwrapped.get("values").and_then(|v| v.as_array()))
-        .or_else(|| unwrapped.get("issuetypes").and_then(|v| v.as_array()))
-        .or_else(|| {
-            unwrapped
-                .get("projects")
-                .and_then(|v| v.as_array())
-                .and_then(|a| a.first())
-                .and_then(|p| p.get("issuetypes").or_else(|| p.get("issueTypes")))
-                .and_then(|v| v.as_array())
-        });
-
-    let Some(items) = arr else {
-        return Vec::new();
-    };
-
+pub(crate) fn parse_jira_issue_types_v2(val: &Value) -> Result<Vec<JiraIssueType>, String> {
+    let parsed: AtlassianMcpV2IssueTypesResponse = decode_mcp_v2_json(val, "issue types")?;
     let mut seen = HashSet::new();
-    let mut out = Vec::new();
-    for item in items {
-        // Skip subtask types unless explicitly named, or keep all non-empty named types
-        let name = str_field(item, &["name", "untranslatedName"]).unwrap_or_default();
-        if name.is_empty() || !seen.insert(name.clone()) {
-            continue;
-        }
-        let id = str_field(item, &["id"]).unwrap_or_else(|| name.clone());
-        let description = str_field(item, &["description"]);
-        out.push(JiraIssueType {
-            id,
-            name,
-            description,
-        });
-    }
-    out
+    Ok(parsed
+        .issue_types
+        .into_iter()
+        .filter(|t| !t.name.trim().is_empty() && seen.insert(t.name.clone()))
+        .map(|t| JiraIssueType {
+            id: t.id,
+            name: t.name,
+            description: t.description,
+        })
+        .collect())
 }
 
-pub(crate) fn parse_created_jira_issue(
+pub(crate) fn parse_created_jira_issue_v2(
     val: &Value,
     fallback_summary: &str,
     tenant_url: Option<&str>,
 ) -> Result<CreatedJiraIssue, String> {
-    let unwrapped = unwrap_atlassian_json_value(val);
-    let root = unwrapped
-        .get("issue")
-        .or_else(|| unwrapped.get("result"))
-        .or_else(|| unwrapped.get("data"))
-        .unwrap_or(&unwrapped);
-
-    let key = str_field(root, &["key", "issueKey"])
-        .or_else(|| {
-            root.get("fields")
-                .and_then(|f| str_field(f, &["key", "issueKey"]))
-        })
-        .ok_or_else(|| {
-            format!("Jira issue was created but response did not include an issue key: {unwrapped}")
-        })?;
-    let id = str_field(root, &["id", "issueId"]);
-    let explicit_url = str_field(root, &["url", "webUrl", "browseUrl"]);
-    let url = issue_browse_url(tenant_url, &key, explicit_url);
+    let parsed: AtlassianMcpV2CreatedIssueResponse = decode_mcp_v2_json(val, "create issue")?;
+    if parsed.key.trim().is_empty() {
+        eprintln!("[atlassian_mcp] Empty issue key in createJiraIssue v2 response: {val}");
+        return Err("Atlassian MCP v2 createJiraIssue response contained an empty key".to_string());
+    }
+    let url = issue_browse_url(tenant_url, &parsed.key, parsed.url);
 
     Ok(CreatedJiraIssue {
-        key,
-        id,
+        key: parsed.key,
+        id: parsed.id,
         summary: fallback_summary.to_string(),
         url,
     })
@@ -1608,7 +1583,7 @@ pub async fn list_atlassian_projects_with_endpoints(
         )
         .await?;
 
-    Ok(parse_jira_projects(&payload))
+    parse_jira_projects_v2(&payload)
 }
 
 #[tauri::command]
@@ -1662,7 +1637,7 @@ pub async fn list_atlassian_issue_types_with_endpoints(
         )
         .await?;
 
-    Ok(parse_jira_issue_types(&payload))
+    parse_jira_issue_types_v2(&payload)
 }
 
 #[tauri::command]
@@ -1746,7 +1721,7 @@ pub async fn create_atlassian_issue_with_endpoints(
         }
     })?;
 
-    parse_created_jira_issue(&payload, summary, record.tenant_url.as_deref())
+    parse_created_jira_issue_v2(&payload, summary, record.tenant_url.as_deref())
 }
 
 #[tauri::command]
@@ -1973,10 +1948,11 @@ mod tests {
                 { "id": "10001", "key": "API", "name": "API Core Duplicate" }
             ]
         });
-        let projects = parse_jira_projects(&projects_val);
+        let projects = parse_jira_projects_v2(&projects_val).unwrap();
         assert_eq!(projects.len(), 2);
         assert_eq!(projects[0].key, "API");
         assert_eq!(projects[1].key, "WEB");
+        assert!(parse_jira_projects_v2(&json!("not valid json")).is_err());
 
         let types_val = json!({
             "issueTypes": [
@@ -1984,17 +1960,18 @@ mod tests {
                 { "id": "10011", "name": "Bug" }
             ]
         });
-        let types = parse_jira_issue_types(&types_val);
+        let types = parse_jira_issue_types_v2(&types_val).unwrap();
         assert_eq!(types.len(), 2);
         assert_eq!(types[0].name, "Story");
         assert_eq!(types[1].name, "Bug");
+        assert!(parse_jira_issue_types_v2(&json!({"unexpected": []})).is_err());
 
         let created_val = json!({
             "id": "55555",
             "key": "WEB-42",
             "self": "https://api.atlassian.com/ex/jira/abc/rest/api/3/issue/55555"
         });
-        let created = parse_created_jira_issue(
+        let created = parse_created_jira_issue_v2(
             &created_val,
             "Fix login redirect",
             Some("https://acme.atlassian.net"),
@@ -2007,5 +1984,6 @@ mod tests {
             created.url.as_deref(),
             Some("https://acme.atlassian.net/browse/WEB-42")
         );
+        assert!(parse_created_jira_issue_v2(&json!({"id": "55555"}), "Missing key", None).is_err());
     }
 }

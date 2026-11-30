@@ -1,9 +1,11 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { ISSUE_HOSTING } from "../issueHosting.js";
 import {
+  createIssueForSpec,
   getMcpBlockedReason,
   makeDraftRequestId,
   parseGithubOwnerRepo,
+  resolveGithubOwnerRepo,
 } from "./specRunner.js";
 
 describe("specRunner helpers", () => {
@@ -86,5 +88,85 @@ describe("specRunner helpers", () => {
     expect(parseGithubOwnerRepo("invalid")).toBeNull();
     expect(parseGithubOwnerRepo("a/b/c")).toBeNull();
     expect(parseGithubOwnerRepo("")).toBeNull();
+  });
+
+  it("resolveGithubOwnerRepo uses explicit github_repo, falls back to git detection, or throws", async () => {
+    const detectRepo = vi.fn().mockResolvedValue(["detected-org", "app"]);
+
+    await expect(
+      resolveGithubOwnerRepo(
+        { github_repo: "acme/web", project_path: "/tmp/web" },
+        detectRepo,
+      ),
+    ).resolves.toEqual({ owner: "acme", repo: "web" });
+    expect(detectRepo).not.toHaveBeenCalled();
+
+    await expect(
+      resolveGithubOwnerRepo(
+        { github_repo: null, project_path: "/tmp/app" },
+        detectRepo,
+      ),
+    ).resolves.toEqual({ owner: "detected-org", repo: "app" });
+    expect(detectRepo).toHaveBeenCalledWith("/tmp/app");
+
+    const detectNone = vi.fn().mockResolvedValue(null);
+    await expect(
+      resolveGithubOwnerRepo(
+        { github_repo: "", project_path: "/tmp/missing" },
+        detectNone,
+      ),
+    ).rejects.toThrow("Could not determine GitHub repository");
+  });
+
+  it("createIssueForSpec dispatches Jira and GitHub issue creation cleanly", async () => {
+    const createJira = vi.fn().mockResolvedValue({
+      key: "ENG-99",
+      summary: "Add feature",
+      url: "https://acme.atlassian.net/browse/ENG-99",
+    });
+    const createGh = vi.fn().mockResolvedValue({
+      key: "#42",
+      title: "Fix bug",
+      url: "https://github.com/acme/web/issues/42",
+    });
+
+    const jiraResult = await createIssueForSpec({
+      spec: {
+        id: 1,
+        project_id: 10,
+        issue_hosting: ISSUE_HOSTING.JIRA,
+        jira_project_key: "ENG",
+        jira_issue_type: "Story",
+        labels: ["backend"],
+      },
+      title: "Add feature",
+      description: "Details",
+      deps: { createAtlassianIssue: createJira, createGithubIssue: createGh },
+    });
+    expect(jiraResult).toEqual({
+      hosting: ISSUE_HOSTING.JIRA,
+      key: "ENG-99",
+      url: "https://acme.atlassian.net/browse/ENG-99",
+      title: "Add feature",
+    });
+
+    const ghResult = await createIssueForSpec({
+      spec: {
+        id: 2,
+        project_id: 10,
+        issue_hosting: ISSUE_HOSTING.GITHUB,
+        github_repo: "acme/web",
+        labels: ["bug"],
+      },
+      title: "Fix bug",
+      description: "Steps",
+      deps: { createAtlassianIssue: createJira, createGithubIssue: createGh },
+    });
+    expect(ghResult).toEqual({
+      hosting: ISSUE_HOSTING.GITHUB,
+      key: "#42",
+      url: "https://github.com/acme/web/issues/42",
+      title: "Fix bug",
+    });
   });
 });

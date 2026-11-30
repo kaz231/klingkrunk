@@ -1,20 +1,14 @@
 <script>
   import { onDestroy } from "svelte";
   import { onIssueDraftProgress } from "../api/events.js";
-  import {
-    cancelIssueDraft,
-    createAtlassianIssue,
-    createGithubIssue,
-    generateIssueDraft,
-  } from "../api/issueSpecs.js";
-  import { detectProjectGithubRepo } from "../api/projects.js";
+  import { cancelIssueDraft, generateIssueDraft } from "../api/issueSpecs.js";
   import { formatAgentLabel } from "../codingAgents.js";
-  import { ISSUE_HOSTING, isJiraHosting } from "../issueHosting.js";
+  import { isJiraHosting } from "../issueHosting.js";
   import IssueSpecDraftPreview from "./IssueSpecDraftPreview.svelte";
   import {
+    createIssueForSpec,
     getMcpBlockedReason,
     makeDraftRequestId,
-    parseGithubOwnerRepo,
   } from "./specRunner.js";
 
   let {
@@ -88,23 +82,6 @@
     }),
   );
 
-  async function resolveGithubOwnerRepo() {
-    let full = spec.github_repo?.trim() ?? "";
-    if (!full && spec.project_path) {
-      const detected = await detectProjectGithubRepo(spec.project_path);
-      if (detected && detected.length === 2) {
-        full = `${detected[0]}/${detected[1]}`;
-      }
-    }
-    const parsed = parseGithubOwnerRepo(full);
-    if (!parsed) {
-      throw new Error(
-        "Could not determine GitHub repository (owner/repo). Edit this spec to set the repository.",
-      );
-    }
-    return parsed;
-  }
-
   async function submitIssueToHosting(title, description) {
     if (mcpBlockedReason) {
       throw new Error(mcpBlockedReason);
@@ -112,39 +89,13 @@
     creating = true;
     errorMsg = "";
     try {
-      if (isJiraHosting(spec.issue_hosting)) {
-        const created = await createAtlassianIssue({
-          projectKey: spec.jira_project_key,
-          issueTypeName: spec.jira_issue_type,
-          summary: title,
-          description,
-          labels: spec.labels ?? [],
-        });
-        if (disposed) return;
-        onIssueCreated?.({
-          hosting: ISSUE_HOSTING.JIRA,
-          key: created.key,
-          url: created.url,
-          title: created.summary || title,
-        });
-      } else {
-        const { owner, repo } = await resolveGithubOwnerRepo();
-        const created = await createGithubIssue({
-          owner,
-          repo,
-          title,
-          body: description,
-          labels: spec.labels ?? [],
-          projectId: spec.project_id,
-        });
-        if (disposed) return;
-        onIssueCreated?.({
-          hosting: ISSUE_HOSTING.GITHUB,
-          key: created.key,
-          url: created.url,
-          title: created.title || title,
-        });
-      }
+      const created = await createIssueForSpec({
+        spec,
+        title,
+        description,
+      });
+      if (disposed) return;
+      onIssueCreated?.(created);
       draft = null;
       draftTitle = "";
       draftDescription = "";

@@ -1,3 +1,4 @@
+pub mod ai_agent;
 pub mod atlassian_mcp;
 pub mod db;
 pub mod diagnostics;
@@ -819,7 +820,7 @@ async fn generate_issue_draft(
     feedback: Option<String>,
     app: tauri::AppHandle,
     state: State<'_, DbState>,
-    jobs: State<'_, std::sync::Arc<issue_draft::IssueDraftJobRegistry>>,
+    jobs: State<'_, std::sync::Arc<ai_agent::AiAgentJobRegistry>>,
 ) -> Result<issue_draft::GeneratedIssueDraft, String> {
     let _ipc_guard = crate::diagnostics::ipc_guard("generate_issue_draft");
     let trimmed_desc = user_description.trim().to_string();
@@ -834,7 +835,7 @@ async fn generate_issue_draft(
             .ok_or_else(|| format!("Issue spec {spec_id} not found"))?
     };
 
-    let agent = issue_draft::resolve_draft_agent(&spec.agent_id)?;
+    let agent = ai_agent::resolve_ai_agent(&spec.agent_id)?;
     let jobs_arc = std::sync::Arc::clone(&jobs);
     let cancel_flag = jobs_arc.register(&request_id);
     let req_id_for_cleanup = request_id.clone();
@@ -848,10 +849,11 @@ async fn generate_issue_draft(
     };
 
     tauri::async_runtime::spawn_blocking(move || {
-        let on_progress = |ev: issue_draft::IssueDraftProgressEvent| {
+        let on_progress = |ev: ai_agent::AiAgentProgressEvent| {
             let _ = app.emit(issue_draft::ISSUE_DRAFT_PROGRESS_EVENT, ev);
         };
-        let res = agent.generate_draft(&req, &cancel_flag, &on_progress);
+        let res =
+            issue_draft::generate_issue_draft(agent.as_ref(), &req, &cancel_flag, &on_progress);
         jobs_arc.unregister(&req_id_for_cleanup);
         res
     })
@@ -862,7 +864,7 @@ async fn generate_issue_draft(
 #[tauri::command]
 fn cancel_issue_draft(
     request_id: String,
-    jobs: State<'_, std::sync::Arc<issue_draft::IssueDraftJobRegistry>>,
+    jobs: State<'_, std::sync::Arc<ai_agent::AiAgentJobRegistry>>,
 ) -> Result<bool, String> {
     let _ipc_guard = crate::diagnostics::ipc_guard("cancel_issue_draft");
     Ok(jobs.cancel(&request_id))
@@ -949,9 +951,7 @@ pub fn run() {
             window_state::restore_main_window(app.handle(), saved_window_state);
             app.manage(std::sync::Arc::new(terminal::TerminalState::new()));
             app.manage(std::sync::Arc::new(llm::LlmState::new()));
-            app.manage(std::sync::Arc::new(
-                issue_draft::IssueDraftJobRegistry::default(),
-            ));
+            app.manage(std::sync::Arc::new(ai_agent::AiAgentJobRegistry::default()));
             app.manage(HttpClientState::new().map_err(std::io::Error::other)?);
             app.manage(tauri_adapters::StepLogState::new(app.handle().clone()));
             let telemetry_state = tauri_adapters::start_telemetry_server(app.handle().clone())

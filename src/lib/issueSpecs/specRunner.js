@@ -1,5 +1,7 @@
 // @ts-check
-import { isJiraHosting } from "../issueHosting.js";
+import { createAtlassianIssue, createGithubIssue } from "../api/issueSpecs.js";
+import { detectProjectGithubRepo } from "../api/projects.js";
+import { ISSUE_HOSTING, isJiraHosting } from "../issueHosting.js";
 
 /**
  * @returns {string}
@@ -54,4 +56,85 @@ export function parseGithubOwnerRepo(repoString) {
     .filter(Boolean);
   if (parts.length !== 2) return null;
   return { owner: parts[0], repo: parts[1] };
+}
+
+/**
+ * Resolves `{ owner, repo }` from a spec's explicit `github_repo` or falls back
+ * to detecting the git remote from `spec.project_path`.
+ *
+ * @param {Pick<import("../api/issueSpecs.js").IssueSpec, "github_repo" | "project_path">} spec
+ * @param {(path: string) => Promise<[string, string] | null>} [detectRepo]
+ * @returns {Promise<{ owner: string, repo: string }>}
+ */
+export async function resolveGithubOwnerRepo(
+  spec,
+  detectRepo = detectProjectGithubRepo,
+) {
+  let full = spec.github_repo?.trim() ?? "";
+  if (!full && spec.project_path) {
+    const detected = await detectRepo(spec.project_path);
+    if (detected && detected.length === 2) {
+      full = `${detected[0]}/${detected[1]}`;
+    }
+  }
+  const parsed = parseGithubOwnerRepo(full);
+  if (!parsed) {
+    throw new Error(
+      "Could not determine GitHub repository (owner/repo). Edit this spec to set the repository.",
+    );
+  }
+  return parsed;
+}
+
+/**
+ * Creates a Jira or GitHub issue for the given spec and returns a normalized created-issue summary.
+ *
+ * @param {{
+ *   spec: import("../api/issueSpecs.js").IssueSpec,
+ *   title: string,
+ *   description: string,
+ *   deps?: {
+ *     createAtlassianIssue?: typeof createAtlassianIssue,
+ *     createGithubIssue?: typeof createGithubIssue,
+ *     detectProjectGithubRepo?: typeof detectProjectGithubRepo,
+ *   },
+ * }} params
+ * @returns {Promise<{ hosting: string, key: string, url: string | null, title: string }>}
+ */
+export async function createIssueForSpec({ spec, title, description, deps }) {
+  const createJira = deps?.createAtlassianIssue ?? createAtlassianIssue;
+  const createGh = deps?.createGithubIssue ?? createGithubIssue;
+  const detectRepo = deps?.detectProjectGithubRepo ?? detectProjectGithubRepo;
+
+  if (isJiraHosting(spec.issue_hosting)) {
+    const created = await createJira({
+      projectKey: spec.jira_project_key ?? "",
+      issueTypeName: spec.jira_issue_type ?? "",
+      summary: title,
+      description,
+      labels: spec.labels ?? [],
+    });
+    return {
+      hosting: ISSUE_HOSTING.JIRA,
+      key: created.key,
+      url: created.url,
+      title: created.summary || title,
+    };
+  }
+
+  const { owner, repo } = await resolveGithubOwnerRepo(spec, detectRepo);
+  const created = await createGh({
+    owner,
+    repo,
+    title,
+    body: description,
+    labels: spec.labels ?? [],
+    projectId: spec.project_id,
+  });
+  return {
+    hosting: ISSUE_HOSTING.GITHUB,
+    key: created.key,
+    url: created.url,
+    title: created.title || title,
+  };
 }
