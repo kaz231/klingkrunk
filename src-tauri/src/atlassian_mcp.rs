@@ -28,7 +28,20 @@ pub const OAUTH_AS_METADATA_URL: &str =
     "https://mcp.atlassian.com/.well-known/oauth-authorization-server";
 pub const ACCESSIBLE_RESOURCES_URL: &str =
     "https://api.atlassian.com/oauth/token/accessible-resources";
-pub const REQUESTED_SCOPES: &str = "read:me read:account offline_access email read:jira:agent-interface search:jira:agent-interface search:rovo:agent-interface";
+pub const JIRA_WRITE_SCOPE_AGENT: &str = "write:jira:agent-interface";
+pub const JIRA_WRITE_SCOPE_WORK: &str = "write:jira-work";
+const TOOL_GET_VISIBLE_JIRA_PROJECTS: &str = "getVisibleJiraProjects";
+const TOOL_GET_JIRA_ISSUE_TYPES_METADATA: &str = "getJiraProjectIssueTypesMetadata";
+const TOOL_CREATE_JIRA_ISSUE: &str = "createJiraIssue";
+
+pub const REQUESTED_SCOPES: &str = "read:me read:account offline_access email read:jira:agent-interface write:jira:agent-interface search:jira:agent-interface search:rovo:agent-interface";
+
+pub fn has_jira_write_scope(scope: Option<&str>) -> bool {
+    scope.is_some_and(|raw| {
+        raw.split_whitespace()
+            .any(|s| s == JIRA_WRITE_SCOPE_AGENT || s == JIRA_WRITE_SCOPE_WORK)
+    })
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AtlassianEndpoints {
@@ -90,8 +103,39 @@ pub struct ConnectorStatus {
     pub tenant_name: Option<String>,
     pub tenant_url: Option<String>,
     pub sites: Vec<AtlassianSite>,
+    pub has_jira_write_scope: bool,
     pub last_error: Option<String>,
     pub updated_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct JiraProject {
+    pub id: String,
+    pub key: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct JiraIssueType {
+    pub id: String,
+    pub name: String,
+    pub description: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CreatedJiraIssue {
+    pub key: String,
+    pub id: Option<String>,
+    pub summary: String,
+    pub url: Option<String>,
+}
+
+pub struct CreateAtlassianIssueParams<'a> {
+    pub project_key: &'a str,
+    pub issue_type_name: &'a str,
+    pub summary: &'a str,
+    pub description: &'a str,
+    pub labels: &'a [String],
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -179,6 +223,7 @@ fn disconnected_status(last_error: Option<String>) -> ConnectorStatus {
         tenant_name: None,
         tenant_url: None,
         sites: Vec::new(),
+        has_jira_write_scope: false,
         last_error,
         updated_at: None,
     }
@@ -202,6 +247,7 @@ fn status_from_record(rec: &ConnectorRecord) -> ConnectorStatus {
         tenant_name: rec.tenant_name.clone(),
         tenant_url: rec.tenant_url.clone(),
         sites,
+        has_jira_write_scope: has_jira_write_scope(rec.scope.as_deref()),
         last_error: rec.last_error.clone(),
         updated_at: Some(rec.updated_at.clone()),
     }
@@ -1404,6 +1450,306 @@ pub async fn get_atlassian_issue(
     .await
 }
 
+#[derive(Debug, Deserialize)]
+struct AtlassianMcpV2Project {
+    id: String,
+    key: String,
+    name: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct AtlassianMcpV2ProjectsResponse {
+    values: Vec<AtlassianMcpV2Project>,
+}
+
+#[derive(Debug, Deserialize)]
+struct AtlassianMcpV2IssueType {
+    id: String,
+    name: String,
+    #[serde(default)]
+    description: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct AtlassianMcpV2IssueTypesResponse {
+    #[serde(rename = "issueTypes")]
+    issue_types: Vec<AtlassianMcpV2IssueType>,
+}
+
+#[derive(Debug, Deserialize)]
+struct AtlassianMcpV2CreatedIssueResponse {
+    key: String,
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    url: Option<String>,
+}
+
+fn decode_mcp_v2_json<T: serde::de::DeserializeOwned>(
+    val: &Value,
+    context: &str,
+) -> Result<T, String> {
+    let res = match val {
+        Value::String(s) => serde_json::from_str::<T>(s.trim()),
+        other => serde_json::from_value::<T>(other.clone()),
+    };
+    res.map_err(|err| {
+        eprintln!("[atlassian_mcp] Unexpected Atlassian MCP v2 {context} response: {err}. Raw payload: {val}");
+        format!("Unexpected Atlassian MCP v2 {context} response: {err}")
+    })
+}
+
+pub(crate) fn parse_jira_projects_v2(val: &Value) -> Result<Vec<JiraProject>, String> {
+    let parsed: AtlassianMcpV2ProjectsResponse = decode_mcp_v2_json(val, "projects")?;
+    let mut seen = HashSet::new();
+    let mut out: Vec<JiraProject> = parsed
+        .values
+        .into_iter()
+        .filter(|p| !p.key.trim().is_empty() && seen.insert(p.key.clone()))
+        .map(|p| JiraProject {
+            id: p.id,
+            key: p.key,
+            name: p.name,
+        })
+        .collect();
+    out.sort_by_key(|a| a.name.to_lowercase());
+    Ok(out)
+}
+
+pub(crate) fn parse_jira_issue_types_v2(val: &Value) -> Result<Vec<JiraIssueType>, String> {
+    let parsed: AtlassianMcpV2IssueTypesResponse = decode_mcp_v2_json(val, "issue types")?;
+    let mut seen = HashSet::new();
+    Ok(parsed
+        .issue_types
+        .into_iter()
+        .filter(|t| !t.name.trim().is_empty() && seen.insert(t.name.clone()))
+        .map(|t| JiraIssueType {
+            id: t.id,
+            name: t.name,
+            description: t.description,
+        })
+        .collect())
+}
+
+pub(crate) fn parse_created_jira_issue_v2(
+    val: &Value,
+    fallback_summary: &str,
+    tenant_url: Option<&str>,
+) -> Result<CreatedJiraIssue, String> {
+    let parsed: AtlassianMcpV2CreatedIssueResponse = decode_mcp_v2_json(val, "create issue")?;
+    if parsed.key.trim().is_empty() {
+        eprintln!("[atlassian_mcp] Empty issue key in createJiraIssue v2 response: {val}");
+        return Err("Atlassian MCP v2 createJiraIssue response contained an empty key".to_string());
+    }
+    let url = issue_browse_url(tenant_url, &parsed.key, parsed.url);
+
+    Ok(CreatedJiraIssue {
+        key: parsed.key,
+        id: parsed.id,
+        summary: fallback_summary.to_string(),
+        url,
+    })
+}
+
+pub async fn list_atlassian_projects_with_endpoints(
+    http: &reqwest::Client,
+    conn_mutex: &Mutex<rusqlite::Connection>,
+    endpoints: &AtlassianEndpoints,
+) -> Result<Vec<JiraProject>, String> {
+    let mut record = ensure_valid_access_token(http, conn_mutex, endpoints).await?;
+    let access_token = record
+        .access_token
+        .clone()
+        .ok_or_else(|| "Missing Atlassian access token".to_string())?;
+
+    let (mut mcp, tools) =
+        connect_atlassian_mcp_session(http.clone(), access_token, endpoints).await?;
+    let cloud_id = resolve_cloud_id(http, &mut mcp, &mut record, conn_mutex, endpoints).await?;
+
+    if !tools.is_empty() && !tools.contains(TOOL_GET_VISIBLE_JIRA_PROJECTS) {
+        return Err(format!(
+            "The connected Atlassian MCP session does not expose {TOOL_GET_VISIBLE_JIRA_PROJECTS}. You can still type the Jira project key manually."
+        ));
+    }
+
+    let payload = mcp
+        .call_tool(
+            TOOL_GET_VISIBLE_JIRA_PROJECTS,
+            json!({
+                "cloudId": cloud_id,
+                "action": "create",
+                "maxResults": 50
+            }),
+        )
+        .await?;
+
+    parse_jira_projects_v2(&payload)
+}
+
+#[tauri::command]
+pub async fn list_atlassian_projects(
+    state: State<'_, DbState>,
+    http_state: State<'_, crate::HttpClientState>,
+) -> Result<Vec<JiraProject>, String> {
+    let _ipc_guard = crate::diagnostics::ipc_guard("list_atlassian_projects");
+    list_atlassian_projects_with_endpoints(
+        &http_state.api,
+        &state.0,
+        &AtlassianEndpoints::default(),
+    )
+    .await
+}
+
+pub async fn list_atlassian_issue_types_with_endpoints(
+    http: &reqwest::Client,
+    conn_mutex: &Mutex<rusqlite::Connection>,
+    project_key: &str,
+    endpoints: &AtlassianEndpoints,
+) -> Result<Vec<JiraIssueType>, String> {
+    let trimmed_key = project_key.trim();
+    if trimmed_key.is_empty() {
+        return Err("Jira project key is required".to_string());
+    }
+
+    let mut record = ensure_valid_access_token(http, conn_mutex, endpoints).await?;
+    let access_token = record
+        .access_token
+        .clone()
+        .ok_or_else(|| "Missing Atlassian access token".to_string())?;
+
+    let (mut mcp, tools) =
+        connect_atlassian_mcp_session(http.clone(), access_token, endpoints).await?;
+    let cloud_id = resolve_cloud_id(http, &mut mcp, &mut record, conn_mutex, endpoints).await?;
+
+    if !tools.is_empty() && !tools.contains(TOOL_GET_JIRA_ISSUE_TYPES_METADATA) {
+        return Err(format!(
+            "The connected Atlassian MCP session does not expose {TOOL_GET_JIRA_ISSUE_TYPES_METADATA}. You can still type the issue type manually."
+        ));
+    }
+
+    let payload = mcp
+        .call_tool(
+            TOOL_GET_JIRA_ISSUE_TYPES_METADATA,
+            json!({
+                "cloudId": cloud_id,
+                "projectIdOrKey": trimmed_key
+            }),
+        )
+        .await?;
+
+    parse_jira_issue_types_v2(&payload)
+}
+
+#[tauri::command]
+pub async fn list_atlassian_issue_types(
+    project_key: String,
+    state: State<'_, DbState>,
+    http_state: State<'_, crate::HttpClientState>,
+) -> Result<Vec<JiraIssueType>, String> {
+    let _ipc_guard = crate::diagnostics::ipc_guard("list_atlassian_issue_types");
+    list_atlassian_issue_types_with_endpoints(
+        &http_state.api,
+        &state.0,
+        &project_key,
+        &AtlassianEndpoints::default(),
+    )
+    .await
+}
+
+pub async fn create_atlassian_issue_with_endpoints(
+    http: &reqwest::Client,
+    conn_mutex: &Mutex<rusqlite::Connection>,
+    params: CreateAtlassianIssueParams<'_>,
+    endpoints: &AtlassianEndpoints,
+) -> Result<CreatedJiraIssue, String> {
+    let project_key = params.project_key.trim();
+    let issue_type_name = params.issue_type_name.trim();
+    let summary = params.summary.trim();
+    if project_key.is_empty() {
+        return Err("Jira project key is required".to_string());
+    }
+    if issue_type_name.is_empty() {
+        return Err("Jira issue type is required".to_string());
+    }
+    if summary.is_empty() {
+        return Err("Issue title is required".to_string());
+    }
+
+    let mut record = ensure_valid_access_token(http, conn_mutex, endpoints).await?;
+    let access_token = record
+        .access_token
+        .clone()
+        .ok_or_else(|| "Missing Atlassian access token".to_string())?;
+
+    let (mut mcp, tools) =
+        connect_atlassian_mcp_session(http.clone(), access_token, endpoints).await?;
+    if !tools.is_empty() && !tools.contains(TOOL_CREATE_JIRA_ISSUE) {
+        return Err(
+            "Atlassian MCP does not have permission to create Jira issues. Please disconnect and reconnect Atlassian MCP v2 in Settings → Connectors to grant write access."
+                .to_string(),
+        );
+    }
+
+    let cloud_id = resolve_cloud_id(http, &mut mcp, &mut record, conn_mutex, endpoints).await?;
+    let mut args = json!({
+        "cloudId": cloud_id,
+        "projectKey": project_key,
+        "issueTypeName": issue_type_name,
+        "summary": summary,
+        "description": params.description,
+        "contentFormat": "markdown",
+    });
+    if !params.labels.is_empty()
+        && let Some(obj) = args.as_object_mut()
+    {
+        obj.insert(
+            "additional_fields".to_string(),
+            json!({ "labels": params.labels }),
+        );
+    }
+
+    let payload = mcp
+        .call_tool(TOOL_CREATE_JIRA_ISSUE, args)
+        .await
+        .map_err(|err| {
+        if err.to_lowercase().contains("forbidden") || err.to_lowercase().contains("scope") {
+            format!(
+                "{err}. Try disconnecting and reconnecting Atlassian MCP v2 in Settings → Connectors to grant Jira write access."
+            )
+        } else {
+            err
+        }
+    })?;
+
+    parse_created_jira_issue_v2(&payload, summary, record.tenant_url.as_deref())
+}
+
+#[tauri::command]
+pub async fn create_atlassian_issue(
+    project_key: String,
+    issue_type_name: String,
+    summary: String,
+    description: String,
+    labels: Vec<String>,
+    state: State<'_, DbState>,
+    http_state: State<'_, crate::HttpClientState>,
+) -> Result<CreatedJiraIssue, String> {
+    let _ipc_guard = crate::diagnostics::ipc_guard("create_atlassian_issue");
+    create_atlassian_issue_with_endpoints(
+        &http_state.api,
+        &state.0,
+        CreateAtlassianIssueParams {
+            project_key: &project_key,
+            issue_type_name: &issue_type_name,
+            summary: &summary,
+            description: &description,
+            labels: &labels,
+        },
+        &AtlassianEndpoints::default(),
+    )
+    .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1581,5 +1927,63 @@ mod tests {
         assert_eq!(detail.labels, vec!["mcp", "jira"]);
         assert_eq!(detail.comments.len(), 1);
         assert_eq!(detail.comments[0].body, "Looks good!");
+    }
+
+    #[test]
+    fn test_has_jira_write_scope() {
+        assert!(!has_jira_write_scope(None));
+        assert!(!has_jira_write_scope(Some(
+            "read:me read:jira:agent-interface"
+        )));
+        assert!(has_jira_write_scope(Some(REQUESTED_SCOPES)));
+        assert!(has_jira_write_scope(Some("read:me write:jira-work")));
+    }
+
+    #[test]
+    fn test_parse_jira_projects_issue_types_and_created_issue() {
+        let projects_val = json!({
+            "values": [
+                { "id": "10002", "key": "WEB", "name": "Web App" },
+                { "id": "10001", "key": "API", "name": "API Core" },
+                { "id": "10001", "key": "API", "name": "API Core Duplicate" }
+            ]
+        });
+        let projects = parse_jira_projects_v2(&projects_val).unwrap();
+        assert_eq!(projects.len(), 2);
+        assert_eq!(projects[0].key, "API");
+        assert_eq!(projects[1].key, "WEB");
+        assert!(parse_jira_projects_v2(&json!("not valid json")).is_err());
+
+        let types_val = json!({
+            "issueTypes": [
+                { "id": "10010", "name": "Story", "description": "User story" },
+                { "id": "10011", "name": "Bug" }
+            ]
+        });
+        let types = parse_jira_issue_types_v2(&types_val).unwrap();
+        assert_eq!(types.len(), 2);
+        assert_eq!(types[0].name, "Story");
+        assert_eq!(types[1].name, "Bug");
+        assert!(parse_jira_issue_types_v2(&json!({"unexpected": []})).is_err());
+
+        let created_val = json!({
+            "id": "55555",
+            "key": "WEB-42",
+            "self": "https://api.atlassian.com/ex/jira/abc/rest/api/3/issue/55555"
+        });
+        let created = parse_created_jira_issue_v2(
+            &created_val,
+            "Fix login redirect",
+            Some("https://acme.atlassian.net"),
+        )
+        .unwrap();
+        assert_eq!(created.key, "WEB-42");
+        assert_eq!(created.id.as_deref(), Some("55555"));
+        assert_eq!(created.summary, "Fix login redirect");
+        assert_eq!(
+            created.url.as_deref(),
+            Some("https://acme.atlassian.net/browse/WEB-42")
+        );
+        assert!(parse_created_jira_issue_v2(&json!({"id": "55555"}), "Missing key", None).is_err());
     }
 }

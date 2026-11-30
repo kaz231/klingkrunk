@@ -1,0 +1,82 @@
+// @ts-check
+import { isGithubHosting, isJiraHosting } from "../issueHosting.js";
+
+/**
+ * @param {string} raw
+ * @returns {string[]}
+ */
+export function parseLabels(raw) {
+  return String(raw ?? "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+/**
+ * Validates form fields and builds an IssueSpecInput payload.
+ *
+ * @param {{
+ *   title: string,
+ *   projectId: string | number,
+ *   issueHosting: string,
+ *   jiraProjectKey: string,
+ *   jiraIssueType: string,
+ *   githubRepo: string,
+ *   labelsText: string,
+ *   titleSpec: string,
+ *   descriptionSpec: string,
+ *   agentId: string,
+ *   agentModel: string,
+ *   agentEffort: string,
+ * }} fields
+ * @returns {{ error: string } | { payload: import("../api/issueSpecs.js").IssueSpecInput }}
+ */
+export function validateAndBuildSpecInput(fields) {
+  const trimmedTitle = fields.title.trim();
+  if (!trimmedTitle) {
+    return { error: "Please enter a spec title." };
+  }
+  const numericProjectId = Number(fields.projectId);
+  if (!numericProjectId) {
+    return { error: "Please select a KlingKrunk project." };
+  }
+  if (isJiraHosting(fields.issueHosting)) {
+    if (!fields.jiraProjectKey.trim()) {
+      return { error: "Jira project key is required." };
+    }
+    if (!fields.jiraIssueType.trim()) {
+      return { error: "Jira issue type is required." };
+    }
+  } else if (
+    fields.githubRepo.trim() &&
+    !fields.githubRepo.trim().includes("/")
+  ) {
+    return { error: "GitHub repository must be in owner/repo format." };
+  }
+  if (!fields.agentId.trim()) {
+    return { error: "Please select an AI agent." };
+  }
+
+  return {
+    payload: {
+      title: trimmedTitle,
+      project_id: numericProjectId,
+      issue_hosting: /** @type {"jira" | "github"} */ (fields.issueHosting),
+      jira_project_key: isJiraHosting(fields.issueHosting)
+        ? fields.jiraProjectKey.trim()
+        : null,
+      jira_issue_type: isJiraHosting(fields.issueHosting)
+        ? fields.jiraIssueType.trim()
+        : null,
+      github_repo: isGithubHosting(fields.issueHosting)
+        ? fields.githubRepo.trim() || null
+        : null,
+      labels: parseLabels(fields.labelsText),
+      title_spec: fields.titleSpec.trim(),
+      description_spec: fields.descriptionSpec.trim(),
+      agent_id: fields.agentId.trim(),
+      agent_model: fields.agentModel.trim() || null,
+      agent_effort: fields.agentEffort.trim() || null,
+    },
+  };
+}

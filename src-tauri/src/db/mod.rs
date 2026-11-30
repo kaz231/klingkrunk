@@ -1,4 +1,5 @@
 mod connectors;
+mod issue_specs;
 mod pr_cache;
 mod projects;
 mod schema;
@@ -6,12 +7,18 @@ mod settings;
 mod steps;
 mod tasks;
 mod telemetry;
+mod text;
 mod workflows;
 
 pub use connectors::{
     ConnectorRecord, delete_connector, get_connector, list_connectors_by_provider,
     list_github_connectors_with_project_counts, list_slack_connectors_with_project_counts,
     update_connector_tenant, upsert_connector,
+};
+pub use issue_specs::{
+    AGENT_ID_CLAUDE, ISSUE_HOSTING_GITHUB, ISSUE_HOSTING_JIRA, IssueHosting, IssueSpec,
+    IssueSpecInput, create_issue_spec, delete_issue_spec, get_issue_spec, list_issue_specs,
+    update_issue_spec,
 };
 #[cfg_attr(not(test), allow(unused_imports))]
 pub use pr_cache::get_pr_status;

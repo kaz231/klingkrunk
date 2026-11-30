@@ -1,4 +1,5 @@
 <script>
+  import { formatAgentLabel, isClaudeAgent } from "../codingAgents.js";
   import { insertAtCursor } from "./insertAtCursor.js";
   import {
     CLAUDE_EFFORTS,
@@ -59,7 +60,7 @@
         {/each}
         {#if step.agent && !agentDetected}
           <option value={step.agent}>
-            {step.agent === "claude" ? "Claude Code" : step.agent} (not detected)
+            {formatAgentLabel(step.agent)} (not detected)
           </option>
         {/if}
       </select>
@@ -67,7 +68,7 @@
   </div>
 </div>
 
-{#if step.agent === "claude"}
+{#if isClaudeAgent(step.agent)}
   <div class="grid gap-3 sm:grid-cols-3">
     <div>
       <label

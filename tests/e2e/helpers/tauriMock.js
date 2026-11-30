@@ -128,6 +128,20 @@ function tauriMockInitScript(initialSeed) {
       atlassianStatus: s.atlassianStatus ?? defaultAtlassianStatus(),
       jiraIssues: Array.isArray(s.jiraIssues) ? s.jiraIssues : [],
       jiraIssueDetails: s.jiraIssueDetails ?? {},
+      jiraProjects: Array.isArray(s.jiraProjects)
+        ? s.jiraProjects
+        : [
+            { id: "10001", key: "ENG", name: "Engineering" },
+            { id: "10002", key: "WEB", name: "Web App" },
+          ],
+      jiraIssueTypesByProject: s.jiraIssueTypesByProject ?? {
+        ENG: [
+          { id: "1", name: "Story", description: "User story" },
+          { id: "2", name: "Bug", description: "Bug report" },
+        ],
+        WEB: [{ id: "3", name: "Task", description: "Task" }],
+      },
+      issueSpecs: Array.isArray(s.issueSpecs) ? s.issueSpecs : [],
       githubAccounts,
       githubDeviceFlow: s.githubDeviceFlow ?? {
         device_code: "dev-code-e2e-1",
@@ -182,6 +196,9 @@ function tauriMockInitScript(initialSeed) {
         usageLog: maxId(llmUsageLogs, 0) + 1,
         githubAccount: maxNumericSuffix(githubAccounts, 0) + 1,
         slackAccount: maxNumericSuffix(slackAccounts, 0) + 1,
+        issueSpec:
+          maxId(Array.isArray(s.issueSpecs) ? s.issueSpecs : [], 0) + 1,
+        createdIssue: 101,
       },
     };
     recomputeAccountCounts(state);
@@ -1765,6 +1782,128 @@ function tauriMockInitScript(initialSeed) {
       }
       state.openedExternalUrls.push(rawUrl);
       return null;
+    },
+
+    // --- I. Issue Specs (10) ---
+    list_issue_specs: () => sortByUpdatedDesc(state.issueSpecs),
+
+    create_issue_spec: (args) => {
+      const input = args?.input ?? {};
+      const project = state.projects.find((p) => p.id === input.project_id);
+      if (!project) {
+        throw new Error(`Project ${input.project_id} not found`);
+      }
+      const timestamp = nowIso();
+      const spec = {
+        id: state.nextIds.issueSpec++,
+        title: String(input.title ?? "").trim(),
+        project_id: project.id,
+        project_name: project.name,
+        project_path: project.path,
+        issue_hosting: input.issue_hosting,
+        jira_project_key:
+          input.issue_hosting === "jira" ? input.jira_project_key : null,
+        jira_issue_type:
+          input.issue_hosting === "jira" ? input.jira_issue_type : null,
+        github_repo:
+          input.issue_hosting === "github" ? (input.github_repo ?? null) : null,
+        labels: Array.isArray(input.labels) ? input.labels : [],
+        title_spec: input.title_spec ?? "",
+        description_spec: input.description_spec ?? "",
+        agent_id: input.agent_id ?? "claude",
+        agent_model: input.agent_model ?? null,
+        agent_effort: input.agent_effort ?? null,
+        updated_at: timestamp,
+        created_at: timestamp,
+      };
+      state.issueSpecs.unshift(spec);
+      return spec;
+    },
+
+    update_issue_spec: (args) => {
+      const id = args?.id;
+      const input = args?.input ?? {};
+      const idx = state.issueSpecs.findIndex((s) => s.id === id);
+      if (idx === -1) {
+        throw new Error(`Issue spec ${id} not found`);
+      }
+      const project = state.projects.find((p) => p.id === input.project_id);
+      if (!project) {
+        throw new Error(`Project ${input.project_id} not found`);
+      }
+      const updated = {
+        ...state.issueSpecs[idx],
+        title: String(input.title ?? "").trim(),
+        project_id: project.id,
+        project_name: project.name,
+        project_path: project.path,
+        issue_hosting: input.issue_hosting,
+        jira_project_key:
+          input.issue_hosting === "jira" ? input.jira_project_key : null,
+        jira_issue_type:
+          input.issue_hosting === "jira" ? input.jira_issue_type : null,
+        github_repo:
+          input.issue_hosting === "github" ? (input.github_repo ?? null) : null,
+        labels: Array.isArray(input.labels) ? input.labels : [],
+        title_spec: input.title_spec ?? "",
+        description_spec: input.description_spec ?? "",
+        agent_id: input.agent_id ?? "claude",
+        agent_model: input.agent_model ?? null,
+        agent_effort: input.agent_effort ?? null,
+        updated_at: nowIso(),
+      };
+      state.issueSpecs[idx] = updated;
+      return updated;
+    },
+
+    delete_issue_spec: (args) => {
+      const id = args?.id;
+      const before = state.issueSpecs.length;
+      state.issueSpecs = state.issueSpecs.filter((s) => s.id !== id);
+      return state.issueSpecs.length < before;
+    },
+
+    list_atlassian_projects: () => state.jiraProjects,
+
+    list_atlassian_issue_types: (args) => {
+      const key = String(args?.projectKey ?? "").trim();
+      return state.jiraIssueTypesByProject[key] ?? [];
+    },
+
+    generate_issue_draft: (args) => {
+      const desc = String(args?.userDescription ?? "").trim();
+      const firstLine = desc.split("\n")[0] || "Generated issue";
+      return {
+        title: `Draft: ${firstLine}`,
+        description: `## Context\n${desc}\n\n## Acceptance Criteria\n- [ ] Works as expected`,
+      };
+    },
+
+    cancel_issue_draft: () => true,
+
+    create_atlassian_issue: (args) => {
+      const num = state.nextIds.createdIssue++;
+      const key = `${args?.projectKey ?? "ENG"}-${num}`;
+      const baseUrl =
+        state.atlassianStatus?.tenant_url ?? "https://acme.atlassian.net";
+      return {
+        key,
+        id: String(10000 + num),
+        summary: String(args?.summary ?? ""),
+        url: `${baseUrl.replace(/\/+$/, "")}/browse/${key}`,
+      };
+    },
+
+    create_github_issue: (args) => {
+      const num = state.nextIds.createdIssue++;
+      const repo = `${args?.owner ?? "acme"}/${args?.repo ?? "web"}`;
+      return {
+        number: num,
+        key: `#${num}`,
+        repo,
+        title: String(args?.title ?? ""),
+        url: `https://github.com/${repo}/issues/${num}`,
+      };
     },
   };
 

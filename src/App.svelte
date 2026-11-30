@@ -1,8 +1,11 @@
 <script>
   import { onMount } from "svelte";
   import { openExternalUrl } from "./lib/api/system.js";
+  import { APP_VIEW } from "./lib/appViews.js";
+  import { formatIssueCreatedToast } from "./lib/issueHosting.js";
   import {
     createConnectorsStore,
+    createIssueSpecsStore,
     createProjectsStore,
     createTasksStore,
     createTerminalsStore,
@@ -16,6 +19,7 @@
   import ProjectWorkflowsView from "./lib/ProjectWorkflowsView.svelte";
   import IssuesPanel from "./lib/IssuesPanel.svelte";
   import GithubIssuesPanel from "./lib/GithubIssuesPanel.svelte";
+  import IssueSpecsPanel from "./lib/IssueSpecsPanel.svelte";
   import Terminal from "./lib/Terminal.svelte";
   import TaskTimeline from "./lib/TaskTimeline.svelte";
   import RightSidebar from "./lib/RightSidebar.svelte";
@@ -23,7 +27,7 @@
   import TaskTabBar from "./lib/TaskTabBar.svelte";
   import StatusFooter from "./lib/StatusFooter.svelte";
   import ForceArchiveDialog from "./lib/ForceArchiveDialog.svelte";
-  import ToastBanner from "./lib/ToastBanner.svelte";
+  import ToastBanner, { TOAST_TYPE } from "./lib/ToastBanner.svelte";
 
   let now = $state(Date.now());
   let settingsOpen = $state(false);
@@ -36,8 +40,8 @@
   let toast = $state(null);
   let toastSeq = 0;
 
-  function showToast(message, type = "success") {
-    toast = { id: ++toastSeq, message, type };
+  function showToast(message, type = TOAST_TYPE.SUCCESS, extra = {}) {
+    toast = { id: ++toastSeq, message, type, ...extra };
   }
 
   function openSettings(section = "connectors") {
@@ -46,6 +50,7 @@
   }
 
   const terminalsStore = createTerminalsStore();
+  const issueSpecsStore = createIssueSpecsStore();
   const projectsStore = createProjectsStore({
     onGithubAccountsChanged: () => connectorsStore.loadGithubAccounts(),
     onSlackAccountsChanged: () => connectorsStore.loadSlackAccounts(),
@@ -107,6 +112,7 @@
     const disposeProjects = projectsStore.init();
     const disposeConnectors = connectorsStore.init();
     const disposeTasks = tasksStore.init();
+    issueSpecsStore.refresh();
 
     const timeInterval = setInterval(() => {
       now = Date.now();
@@ -136,6 +142,7 @@
       disposeProjects();
       disposeConnectors();
       disposeTasks();
+      issueSpecsStore.destroy();
       clearInterval(timeInterval);
       document.removeEventListener("click", handleExternalLinkClick, true);
     };
@@ -148,6 +155,7 @@
       tasks={tasksStore.tasks}
       inProgressTaskIds={tasksStore.inProgressTaskIds}
       projectsCount={projectsStore.projects.length}
+      issueSpecsCount={issueSpecsStore.specs.length}
       selectedTaskId={tasksStore.selectedTaskId}
       {activeView}
       atlassianConnected={connectorsStore.atlassianConnected}
@@ -168,6 +176,10 @@
         activeView = "projects";
         selectedWorkflowProjectId = null;
         projectsStore.setProjectErrorMsg("");
+      }}
+      onSelectIssueSpecs={() => {
+        activeView = APP_VIEW.ISSUE_SPECS;
+        issueSpecsStore.refresh();
       }}
       onSelectIssues={() => (activeView = "issues")}
       onSelectGithubIssues={() => (activeView = "github-issues")}
@@ -196,7 +208,10 @@
             errorMsg={projectsStore.projectErrorMsg}
             {now}
             onAddProject={projectsStore.handleAddProject}
-            onRemoveProject={projectsStore.handleRemoveProject}
+            onRemoveProject={async (id) => {
+              await projectsStore.handleRemoveProject(id);
+              issueSpecsStore.refresh();
+            }}
             onOpenFolder={projectsStore.openFolder}
             onAssignGithubAccount={projectsStore.handleAssignGithubAccount}
             onAssignSlackAccount={projectsStore.handleAssignSlackAccount}
@@ -205,6 +220,24 @@
               (selectedWorkflowProjectId = project.id)}
           />
         {/if}
+      {:else if activeView === APP_VIEW.ISSUE_SPECS}
+        <IssueSpecsPanel
+          specs={issueSpecsStore.specs}
+          loading={issueSpecsStore.loading}
+          error={issueSpecsStore.error}
+          projects={projectsStore.projects}
+          connectorStatus={connectorsStore.connectorStatus}
+          githubAccounts={connectorsStore.githubAccounts}
+          onCreateSpec={(input) => issueSpecsStore.create(input)}
+          onUpdateSpec={(id, input) => issueSpecsStore.update(id, input)}
+          onDeleteSpec={(id) => issueSpecsStore.remove(id)}
+          onOpenSettings={() => openSettings("connectors")}
+          onIssueCreated={(created) => {
+            const { message, type, ...extra } =
+              formatIssueCreatedToast(created);
+            showToast(message, type, extra);
+          }}
+        />
       {:else if activeView === "issues"}
         <IssuesPanel
           connectorStatus={connectorsStore.connectorStatus}

@@ -298,6 +298,22 @@ export function onTerminalOutputWithReady(id, handler) {
 }
 
 /**
+ * @typedef {Object} IssueDraftProgressEvent
+ * @property {string} request_id
+ * @property {string} message
+ * @property {string} kind
+ */
+
+/**
+ * @param {EventPayloadHandler<IssueDraftProgressEvent>} handler
+ * @param {SubscribeOptions} [options]
+ * @returns {() => void}
+ */
+export function onIssueDraftProgress(handler, options) {
+  return subscribe("issue-draft-progress", handler, options);
+}
+
+/**
  * @param {string} id
  * @param {EventPayloadHandler<null>} handler
  * @returns {SubscriptionHandle}

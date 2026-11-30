@@ -16,7 +16,21 @@ export {
   onTerminalExit,
   onTerminalOutputWithReady,
   onTerminalExitWithReady,
+  onIssueDraftProgress,
 } from "./events.js";
+
+export {
+  listIssueSpecs,
+  createIssueSpec,
+  updateIssueSpec,
+  deleteIssueSpec,
+  generateIssueDraft,
+  cancelIssueDraft,
+  listAtlassianProjects,
+  listAtlassianIssueTypes,
+  createAtlassianIssue,
+  createGithubIssue,
+} from "./issueSpecs.js";
 
 export {
   listProjects,
