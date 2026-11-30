@@ -4,7 +4,7 @@
     detectCodingAgents,
     listCodingAgentModels,
   } from "./api/workflows.js";
-  import { CODING_AGENT, isAntigravityAgent } from "./codingAgents.js";
+  import { loadDynamicAgentModels } from "./codingAgents.js";
   import { isConnectorConnected } from "./connectors.js";
   import { isGithubHosting, isJiraHosting } from "./issueHosting.js";
   import IssueSpecEditor from "./issueSpecs/IssueSpecEditor.svelte";
@@ -56,20 +56,14 @@
       const agents = await detectCodingAgents();
       if (disposed) return;
       detectedAgents = agents;
-      if (
-        agents.some((a) => isAntigravityAgent(a.id)) &&
-        typeof listCodingAgentModels === "function"
-      ) {
-        listCodingAgentModels(CODING_AGENT.ANTIGRAVITY)
-          .then((models) => {
-            if (disposed) return;
-            agentModels = {
-              ...agentModels,
-              [CODING_AGENT.ANTIGRAVITY]: models,
-            };
-          })
-          .catch(() => {});
-      }
+      loadDynamicAgentModels(
+        agents,
+        listCodingAgentModels,
+        (id, list) => {
+          agentModels = { ...agentModels, [id]: list };
+        },
+        () => disposed,
+      );
     } catch {
       if (!disposed) detectedAgents = [];
     }

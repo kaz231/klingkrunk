@@ -7,6 +7,7 @@ use super::github_step::detect_current_git_branch;
 use super::prompts::{
     MAX_COMMIT_DIFF_CHARS, extract_json_object_from_ai_response, render_pr_placeholders,
 };
+use crate::coding_agents::{AGENT_ID_ANTIGRAVITY, AGENT_ID_CLAUDE, AGENT_ID_LOCAL};
 use crate::{git, workflow_spec};
 
 pub(crate) fn run_create_pr_step(
@@ -166,13 +167,13 @@ where
     );
 
     let raw_ai = match cfg.agent.as_str() {
-        "local" => runner.llm.generate_raw_completion(
+        AGENT_ID_LOCAL => runner.llm.generate_raw_completion(
             cfg.model.as_deref(),
             "create_pr",
             system_prompt,
             &user_prompt,
         ),
-        "claude" => {
+        AGENT_ID_CLAUDE => {
             let combined = format!("{system_prompt}\n\n{user_prompt}");
             run_claude_oneshot_prompt(
                 runner,
@@ -184,7 +185,7 @@ where
                 &combined,
             )
         }
-        "antigravity" => {
+        AGENT_ID_ANTIGRAVITY => {
             let combined = format!("{system_prompt}\n\n{user_prompt}");
             run_antigravity_oneshot_prompt(
                 runner,
@@ -432,6 +433,95 @@ mod tests {
         assert_eq!(
             step.subtitle.as_deref(),
             Some("https://github.com/acme/web/pull/100")
+        );
+    }
+
+    #[test]
+    fn create_pr_step_rejects_unsupported_agent() {
+        let dir = crate::test_support::tempdir().unwrap();
+        let bare = dir.path().join("origin.git");
+        let work = dir.path().join("work");
+        std::fs::create_dir_all(&bare).unwrap();
+        std::fs::create_dir_all(&work).unwrap();
+
+        let git_ok = |cwd: &std::path::Path, args: &[&str]| {
+            let out = git::git_command(Some(cwd)).args(args).output().unwrap();
+            assert!(out.status.success(), "git {args:?} failed");
+        };
+        git_ok(&bare, &["init", "--bare", "-b", "main"]);
+        git_ok(&work, &["init", "-b", "main"]);
+        git_ok(&work, &["config", "user.email", "test@example.com"]);
+        git_ok(&work, &["config", "user.name", "Test User"]);
+        let remote_url = format!("file://{}", bare.display());
+        git_ok(&work, &["remote", "add", "origin", &remote_url]);
+        std::fs::write(work.join("README.md"), "init\n").unwrap();
+        git_ok(&work, &["add", "."]);
+        git_ok(&work, &["commit", "-m", "initial"]);
+        git_ok(&work, &["push", "-u", "origin", "main"]);
+
+        let h = build_test_runner_harness();
+        let task_id = {
+            let conn = h.conn.lock().unwrap();
+            let task = seed_setup_test_task_with_path(&conn, work.to_str().unwrap());
+            db::upsert_task_step(
+                &conn,
+                task.id,
+                "workflow_step_1",
+                "Create PR",
+                "in_progress",
+                Some("create_pull_request"),
+                "",
+                true,
+                false,
+            )
+            .unwrap();
+            task.id
+        };
+
+        let cfg = workflow_spec::CreatePullRequestStepConfig {
+            template_path: None,
+            custom_template: "{title}\n\n{summary}".to_string(),
+            prompt: "Summarize".to_string(),
+            agent: "unknown-agent".to_string(),
+            model: None,
+            effort: None,
+            base_branch: Some("main".to_string()),
+            draft: false,
+        };
+        let item = WorkflowExecutionStep {
+            step_key: "workflow_step_1".to_string(),
+            step_type: "create_pull_request".to_string(),
+            title: "Create PR".to_string(),
+            command: "create_pull_request".to_string(),
+            agent_config: None,
+            github_config: None,
+            commit_push_config: None,
+            create_pr_config: Some(cfg.clone()),
+            js_script_config: None,
+            js_install_config: None,
+            slack_notification: None,
+        };
+
+        let mut imported_diff = None;
+        let ok = run_create_pr_step_with_repo_detector(
+            &h.runner,
+            task_id,
+            &item,
+            work.to_str().unwrap(),
+            &cfg,
+            &mut imported_diff,
+            |_| Some(("acme".to_string(), "web".to_string())),
+        );
+        assert!(!ok);
+
+        let conn = h.conn.lock().unwrap();
+        let step = db::get_task_step(&conn, task_id, "workflow_step_1")
+            .unwrap()
+            .unwrap();
+        assert_eq!(step.status, "failed");
+        assert!(
+            step.logs
+                .contains("Unsupported AI agent for Create Pull Request: unknown-agent")
         );
     }
 }

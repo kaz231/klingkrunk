@@ -1,5 +1,6 @@
 pub mod ai_agent;
 pub mod atlassian_mcp;
+pub mod coding_agents;
 pub mod db;
 pub mod diagnostics;
 pub mod git;
@@ -672,20 +673,21 @@ fn retry_task_workflow(
 }
 
 #[tauri::command]
-fn detect_coding_agents() -> Vec<workflow_runner::DetectedCodingAgent> {
+fn detect_coding_agents() -> Vec<coding_agents::DetectedCodingAgent> {
     let _ipc_guard = crate::diagnostics::ipc_guard("detect_coding_agents");
-    workflow_runner::detect_coding_agents()
+    coding_agents::CodingAgentsDetector::new().detect_available()
 }
 
 #[tauri::command]
 async fn list_coding_agent_models(
     agent_id: String,
-) -> Result<Vec<workflow_runner::CodingAgentModel>, String> {
+) -> Result<Vec<coding_agents::CodingAgentModel>, String> {
     let _ipc_guard = crate::diagnostics::ipc_guard("list_coding_agent_models");
-    let normalized = agent_id.trim().to_ascii_lowercase();
-    tauri::async_runtime::spawn_blocking(move || match normalized.as_str() {
-        db::AGENT_ID_ANTIGRAVITY => workflow_runner::list_antigravity_models(),
-        _ => Ok(Vec::new()),
+    tauri::async_runtime::spawn_blocking(move || {
+        match coding_agents::resolve_coding_agent(&agent_id) {
+            Some(agent) => agent.list_models(),
+            None => Ok(Vec::new()),
+        }
     })
     .await
     .map_err(|e| format!("Failed to list coding agent models: {e}"))?

@@ -202,11 +202,7 @@ pub fn format_github_mcp_summary(config: &GithubMcpStepConfig) -> String {
 }
 
 pub fn format_ai_agent_summary(config: &AiAgentConfig) -> String {
-    let agent_name = match config.agent.as_str() {
-        "claude" => "Claude Code",
-        "antigravity" => "Antigravity",
-        other => other,
-    };
+    let agent_name = crate::coding_agents::format_agent_display_name(&config.agent);
     let mut meta = Vec::new();
     if let Some(ref model) = config.model
         && !model.trim().is_empty()
@@ -235,12 +231,7 @@ pub fn format_commit_push_summary(config: &CommitPushStepConfig) -> String {
     if !config.message_template.contains("{ai_summary}") {
         return "Commit & Push (static message)".to_string();
     }
-    let agent_name = match config.agent.as_str() {
-        "local" => "Local LLM",
-        "claude" => "Claude Code",
-        "antigravity" => "Antigravity",
-        other => other,
-    };
+    let agent_name = crate::coding_agents::format_agent_display_name(&config.agent);
     let mut meta = Vec::new();
     if let Some(ref model) = config.model
         && !model.trim().is_empty()
@@ -260,12 +251,7 @@ pub fn format_commit_push_summary(config: &CommitPushStepConfig) -> String {
 }
 
 pub fn format_create_pr_summary(config: &CreatePullRequestStepConfig) -> String {
-    let agent_name = match config.agent.as_str() {
-        "local" => "Local LLM",
-        "claude" => "Claude Code",
-        "antigravity" => "Antigravity",
-        other => other,
-    };
+    let agent_name = crate::coding_agents::format_agent_display_name(&config.agent);
     let state_label = if config.draft { "Draft" } else { "Open" };
     let base = config
         .base_branch
@@ -1482,6 +1468,41 @@ mod tests {
                 prompt: "p".to_string(),
             }),
             "Claude Code (low effort)"
+        );
+        assert_eq!(
+            format_ai_agent_summary(&AiAgentConfig {
+                agent: "antigravity".to_string(),
+                model: Some("gemini-4-neon-high".to_string()),
+                effort: None,
+                permission_mode: "accept-edits".to_string(),
+                sandbox: true,
+                interactive: true,
+                prompt: "p".to_string(),
+            }),
+            "Antigravity (gemini-4-neon-high, sandbox, interactive)"
+        );
+        assert_eq!(
+            format_commit_push_summary(&CommitPushStepConfig {
+                message_template: "{key}: {ai_summary}".to_string(),
+                summary_prompt: None,
+                agent: "antigravity".to_string(),
+                model: Some("gemini-4-neon-medium".to_string()),
+                effort: None,
+            }),
+            "Commit & Push (Antigravity, gemini-4-neon-medium)"
+        );
+        assert_eq!(
+            format_create_pr_summary(&CreatePullRequestStepConfig {
+                template_path: None,
+                custom_template: String::new(),
+                prompt: String::new(),
+                agent: "antigravity".to_string(),
+                model: None,
+                effort: None,
+                base_branch: Some("develop".to_string()),
+                draft: true,
+            }),
+            "Create PR (Draft -> develop, Antigravity)"
         );
 
         assert_eq!(

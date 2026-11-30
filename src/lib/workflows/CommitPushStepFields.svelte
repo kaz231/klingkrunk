@@ -2,12 +2,13 @@
   import {
     agentSupportsEffort,
     buildAgentModelOptions,
+    CLAUDE_EFFORTS,
     formatAgentLabel,
     isCodingAgentWithModels,
+    LOCAL_LLM_AGENT,
   } from "../codingAgents.js";
   import { insertAtCursor } from "./insertAtCursor.js";
   import {
-    CLAUDE_EFFORTS,
     COMMIT_MESSAGE_PLACEHOLDERS,
     DEFAULT_COMMIT_SUMMARY_PROMPT,
     DEFAULT_LOCAL_MODEL_ID,
@@ -36,7 +37,7 @@
   let messageInputEl = $state(null);
 
   function handleAgentChange(agent) {
-    if (agent === "local") {
+    if (agent === LOCAL_LLM_AGENT) {
       onUpdate({
         agent,
         model: llmModels[0]?.id ?? DEFAULT_LOCAL_MODEL_ID,
@@ -79,11 +80,11 @@
       onchange={(e) => handleAgentChange(e.currentTarget.value)}
       class="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-100 focus:border-sky-500 focus:ring-1 focus:ring-sky-500 focus:outline-none"
     >
-      <option value="local">Local LLM</option>
+      <option value={LOCAL_LLM_AGENT}>Local LLM</option>
       {#each detectedAgents as ag (ag.id)}
         <option value={ag.id}>{ag.name}</option>
       {/each}
-      {#if step.agent && step.agent !== "local" && !detectedAgents.some((a) => a.id === step.agent)}
+      {#if step.agent && step.agent !== LOCAL_LLM_AGENT && !detectedAgents.some((a) => a.id === step.agent)}
         <option value={step.agent}>
           {formatAgentLabel(step.agent)} (not detected)
         </option>
@@ -140,7 +141,7 @@
 </div>
 
 {#if usesAiSummary}
-  {#if step.agent === "local"}
+  {#if step.agent === LOCAL_LLM_AGENT}
     <div class="grid gap-3 sm:grid-cols-2">
       <div>
         <label

@@ -3,12 +3,14 @@
     agentSupportsEffort,
     agentSupportsSandbox,
     buildAgentModelOptions,
+    CLAUDE_EFFORTS,
     formatAgentLabel,
     getPermissionModesForAgent,
     isCodingAgentWithModels,
+    PERMISSION_MODE,
   } from "../codingAgents.js";
   import { insertAtCursor } from "./insertAtCursor.js";
-  import { CLAUDE_EFFORTS, PROMPT_PLACEHOLDERS } from "./stepSchema.js";
+  import { PROMPT_PLACEHOLDERS } from "./stepSchema.js";
 
   let { step, detectedAgents = [], agentModels = {}, onUpdate } = $props();
 
@@ -27,7 +29,7 @@
       agent,
       model: "",
       effort: "",
-      permissionMode: "default",
+      permissionMode: PERMISSION_MODE.DEFAULT,
       sandbox: false,
     });
   }

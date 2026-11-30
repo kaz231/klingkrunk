@@ -1,8 +1,8 @@
-use crate::db::{AGENT_ID_ANTIGRAVITY, AGENT_ID_CLAUDE};
-use crate::text::{trim_non_empty, truncate_preview};
-use crate::workflow_runner::{
-    augmented_path_env, resolve_antigravity_binary, resolve_claude_binary,
+use crate::coding_agents::{
+    AGENT_ID_ANTIGRAVITY, AGENT_ID_CLAUDE, CodingAgentId, PERMISSION_MODE_PLAN, augmented_path_env,
+    resolve_antigravity_binary, resolve_claude_binary,
 };
+use crate::text::{trim_non_empty, truncate_preview};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -36,8 +36,7 @@ pub struct AiAgentRunRequest {
 
 /// Agent-agnostic service interface for executing a prompt via a local coding agent CLI.
 ///
-/// New coding agents (e.g., Codex, Antigravity) implement this trait and register in
-/// [`resolve_ai_agent`].
+/// New coding agents implement this trait and register in [`resolve_ai_agent`].
 pub trait AiAgentService: Send + Sync {
     #[allow(dead_code)]
     fn id(&self) -> &'static str;
@@ -84,13 +83,97 @@ impl AiAgentJobRegistry {
 
 /// Resolves a coding agent service implementation by ID.
 pub fn resolve_ai_agent(agent_id: &str) -> Result<Box<dyn AiAgentService>, String> {
-    match agent_id.trim().to_ascii_lowercase().as_str() {
-        AGENT_ID_CLAUDE => Ok(Box::new(ClaudeAgentService)),
-        AGENT_ID_ANTIGRAVITY => Ok(Box::new(AntigravityAgentService)),
-        other => Err(format!(
-            "Unsupported AI agent '{other}'. Currently supported: {AGENT_ID_CLAUDE}, {AGENT_ID_ANTIGRAVITY}."
+    match CodingAgentId::parse(agent_id) {
+        Some(CodingAgentId::Claude) => Ok(Box::new(ClaudeAgentService)),
+        Some(CodingAgentId::Antigravity) => Ok(Box::new(AntigravityAgentService)),
+        None => Err(format!(
+            "Unsupported AI agent '{}'. Currently supported: {AGENT_ID_CLAUDE}, {AGENT_ID_ANTIGRAVITY}.",
+            agent_id.trim()
         )),
     }
+}
+
+/// Spawns a CLI subprocess with piped stdout/stderr, streams each stdout line to `on_stdout_line`,
+/// polls `cancel_flag` every 100ms, and checks the final exit status.
+fn run_streaming_cli_command(
+    agent_label: &str,
+    mut cmd: Command,
+    cancel_flag: &AtomicBool,
+    mut on_stdout_line: impl FnMut(&str),
+) -> Result<(), String> {
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("Failed to start {agent_label} CLI: {e}"))?;
+
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| format!("Failed to capture {agent_label} stdout"))?;
+    let stderr = child.stderr.take();
+
+    let stderr_handle = thread::spawn(move || {
+        let mut buf = String::new();
+        if let Some(err_stream) = stderr {
+            let reader = BufReader::new(err_stream);
+            for line in reader.lines().map_while(Result::ok) {
+                if !buf.is_empty() {
+                    buf.push('\n');
+                }
+                buf.push_str(&line);
+            }
+        }
+        buf
+    });
+
+    let (tx, rx) = std::sync::mpsc::channel::<String>();
+    let stdout_handle = thread::spawn(move || {
+        let reader = BufReader::new(stdout);
+        for line in reader.lines().map_while(Result::ok) {
+            if tx.send(line).is_err() {
+                break;
+            }
+        }
+    });
+
+    loop {
+        if cancel_flag.load(Ordering::SeqCst) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("AI agent run cancelled.".to_string());
+        }
+
+        match rx.recv_timeout(Duration::from_millis(100)) {
+            Ok(line) => on_stdout_line(&line),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+    }
+
+    let _ = stdout_handle.join();
+    let status = child
+        .wait()
+        .map_err(|e| format!("Failed waiting for {agent_label} CLI: {e}"))?;
+    let stderr_text = stderr_handle.join().unwrap_or_default();
+
+    if cancel_flag.load(Ordering::SeqCst) {
+        return Err("AI agent run cancelled.".to_string());
+    }
+
+    if !status.success() {
+        let detail = stderr_text.trim();
+        if detail.is_empty() {
+            return Err(format!("{agent_label} exited with status {status}"));
+        }
+        return Err(format!(
+            "{agent_label} failed: {}",
+            truncate_preview(detail, 400)
+        ));
+    }
+
+    Ok(())
 }
 
 /// Parses one line of Claude CLI `stream-json` stdout, returning an optional `(kind, message)`
@@ -225,14 +308,11 @@ impl AiAgentService for ClaudeAgentService {
             .arg("--output-format")
             .arg("stream-json")
             .arg("--verbose")
-            .arg("--no-session-persistence")
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+            .arg("--no-session-persistence");
 
         if req.read_only {
             cmd.arg("--permission-mode")
-                .arg("plan")
+                .arg(PERMISSION_MODE_PLAN)
                 .arg("--allowedTools")
                 .arg("Read,Glob,Grep");
         }
@@ -243,108 +323,41 @@ impl AiAgentService for ClaudeAgentService {
             cmd.arg("--effort").arg(effort);
         }
 
-        let mut child = cmd
-            .spawn()
-            .map_err(|e| format!("Failed to start Claude Code CLI: {e}"))?;
-
-        let stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| "Failed to capture Claude Code stdout".to_string())?;
-        let stderr = child.stderr.take();
-
-        let stderr_handle = thread::spawn(move || {
-            let mut buf = String::new();
-            if let Some(err_stream) = stderr {
-                let reader = BufReader::new(err_stream);
-                for line in reader.lines().map_while(Result::ok) {
-                    if !buf.is_empty() {
-                        buf.push('\n');
-                    }
-                    buf.push_str(&line);
-                }
-            }
-            buf
-        });
-
-        let (tx, rx) = std::sync::mpsc::channel::<String>();
-        let stdout_handle = thread::spawn(move || {
-            let reader = BufReader::new(stdout);
-            for line in reader.lines().map_while(Result::ok) {
-                if tx.send(line).is_err() {
-                    break;
-                }
-            }
-        });
-
         let mut final_result_text: Option<String> = None;
         let mut last_assistant_text: Option<String> = None;
         let mut raw_fallback = String::new();
 
-        loop {
-            if cancel_flag.load(Ordering::SeqCst) {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err("AI agent run cancelled.".to_string());
+        run_streaming_cli_command("Claude Code", cmd, cancel_flag, |line| {
+            if !raw_fallback.is_empty() {
+                raw_fallback.push('\n');
             }
+            raw_fallback.push_str(line);
 
-            match rx.recv_timeout(Duration::from_millis(100)) {
-                Ok(line) => {
-                    if !raw_fallback.is_empty() {
-                        raw_fallback.push('\n');
-                    }
-                    raw_fallback.push_str(&line);
+            let is_result_line = serde_json::from_str::<Value>(line.trim())
+                .ok()
+                .and_then(|v| {
+                    v.get("type")
+                        .and_then(|t| t.as_str())
+                        .map(|s| s == "result")
+                })
+                .unwrap_or(false);
 
-                    let is_result_line = serde_json::from_str::<Value>(line.trim())
-                        .ok()
-                        .and_then(|v| {
-                            v.get("type")
-                                .and_then(|t| t.as_str())
-                                .map(|s| s == "result")
-                        })
-                        .unwrap_or(false);
-
-                    let (progress, text) = parse_claude_stream_line(&line);
-                    if let Some((kind, message)) = progress {
-                        on_progress(AiAgentProgressEvent {
-                            request_id: req.request_id.clone(),
-                            message,
-                            kind,
-                        });
-                    }
-                    if let Some(t) = text {
-                        if is_result_line {
-                            final_result_text = Some(t);
-                        } else {
-                            last_assistant_text = Some(t);
-                        }
-                    }
+            let (progress, text) = parse_claude_stream_line(line);
+            if let Some((kind, message)) = progress {
+                on_progress(AiAgentProgressEvent {
+                    request_id: req.request_id.clone(),
+                    message,
+                    kind,
+                });
+            }
+            if let Some(t) = text {
+                if is_result_line {
+                    final_result_text = Some(t);
+                } else {
+                    last_assistant_text = Some(t);
                 }
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
-                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
             }
-        }
-
-        let _ = stdout_handle.join();
-        let status = child
-            .wait()
-            .map_err(|e| format!("Failed waiting for Claude Code CLI: {e}"))?;
-        let stderr_text = stderr_handle.join().unwrap_or_default();
-
-        if cancel_flag.load(Ordering::SeqCst) {
-            return Err("AI agent run cancelled.".to_string());
-        }
-
-        if !status.success() {
-            let detail = stderr_text.trim();
-            if detail.is_empty() {
-                return Err(format!("Claude Code exited with status {status}"));
-            }
-            return Err(format!(
-                "Claude Code failed: {}",
-                truncate_preview(detail, 400)
-            ));
-        }
+        })?;
 
         Ok(final_result_text
             .or(last_assistant_text)
@@ -400,8 +413,12 @@ pub(crate) fn parse_antigravity_stream_line(line: &str) -> ParsedAntigravityStre
     if trimmed.is_empty() || !trimmed.starts_with('{') {
         return empty;
     }
-    let Ok(envelope) = serde_json::from_str::<AgyStreamEnvelope>(trimmed) else {
-        return empty;
+    let envelope = match serde_json::from_str::<AgyStreamEnvelope>(trimmed) {
+        Ok(env) => env,
+        Err(err) => {
+            eprintln!("[antigravity] Malformed stream-json line ({err}): {trimmed}");
+            return empty;
+        }
     };
 
     match envelope.event.as_str() {
@@ -521,122 +538,52 @@ impl AiAgentService for AntigravityAgentService {
             .arg("-p")
             .arg(&req.prompt)
             .arg("--output-format")
-            .arg("stream-json")
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+            .arg("stream-json");
 
         if req.read_only {
-            cmd.arg("--mode").arg("plan");
+            cmd.arg("--mode").arg(PERMISSION_MODE_PLAN);
         }
         if let Some(model) = trim_non_empty(req.model.as_deref()) {
             cmd.arg("--model").arg(model);
         }
 
-        let mut child = cmd
-            .spawn()
-            .map_err(|e| format!("Failed to start Antigravity CLI: {e}"))?;
-
-        let stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| "Failed to capture Antigravity stdout".to_string())?;
-        let stderr = child.stderr.take();
-
-        let stderr_handle = thread::spawn(move || {
-            let mut buf = String::new();
-            if let Some(err_stream) = stderr {
-                let reader = BufReader::new(err_stream);
-                for line in reader.lines().map_while(Result::ok) {
-                    if !buf.is_empty() {
-                        buf.push('\n');
-                    }
-                    buf.push_str(&line);
-                }
-            }
-            buf
-        });
-
-        let (tx, rx) = std::sync::mpsc::channel::<String>();
-        let stdout_handle = thread::spawn(move || {
-            let reader = BufReader::new(stdout);
-            for line in reader.lines().map_while(Result::ok) {
-                if tx.send(line).is_err() {
-                    break;
-                }
-            }
-        });
-
         let mut final_result: Option<Result<String, String>> = None;
         let mut accumulated_delta = String::new();
-        let mut raw_fallback = String::new();
+        let mut raw_stdout = String::new();
         let mut emitted_generating = false;
 
-        loop {
-            if cancel_flag.load(Ordering::SeqCst) {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err("AI agent run cancelled.".to_string());
+        let run_res = run_streaming_cli_command("Antigravity", cmd, cancel_flag, |line| {
+            if !raw_stdout.is_empty() {
+                raw_stdout.push('\n');
             }
+            raw_stdout.push_str(line);
 
-            match rx.recv_timeout(Duration::from_millis(100)) {
-                Ok(line) => {
-                    if !raw_fallback.is_empty() {
-                        raw_fallback.push('\n');
+            let parsed = parse_antigravity_stream_line(line);
+            if let Some((kind, message)) = parsed.progress {
+                let is_gen = kind == PROGRESS_KIND_STATUS && message == "Generating response...";
+                if !is_gen || !emitted_generating {
+                    if is_gen {
+                        emitted_generating = true;
                     }
-                    raw_fallback.push_str(&line);
-
-                    let parsed = parse_antigravity_stream_line(&line);
-                    if let Some((kind, message)) = parsed.progress {
-                        let is_gen =
-                            kind == PROGRESS_KIND_STATUS && message == "Generating response...";
-                        if !is_gen || !emitted_generating {
-                            if is_gen {
-                                emitted_generating = true;
-                            }
-                            on_progress(AiAgentProgressEvent {
-                                request_id: req.request_id.clone(),
-                                message,
-                                kind,
-                            });
-                        }
-                    }
-                    if let Some(delta) = parsed.text_delta {
-                        accumulated_delta.push_str(&delta);
-                    }
-                    if let Some(res) = parsed.final_result {
-                        final_result = Some(res);
-                    }
+                    on_progress(AiAgentProgressEvent {
+                        request_id: req.request_id.clone(),
+                        message,
+                        kind,
+                    });
                 }
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
-                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
             }
-        }
-
-        let _ = stdout_handle.join();
-        let status = child
-            .wait()
-            .map_err(|e| format!("Failed waiting for Antigravity CLI: {e}"))?;
-        let stderr_text = stderr_handle.join().unwrap_or_default();
-
-        if cancel_flag.load(Ordering::SeqCst) {
-            return Err("AI agent run cancelled.".to_string());
-        }
+            if let Some(delta) = parsed.text_delta {
+                accumulated_delta.push_str(&delta);
+            }
+            if let Some(res) = parsed.final_result {
+                final_result = Some(res);
+            }
+        });
 
         if let Some(Err(err)) = final_result {
             return Err(err);
         }
-
-        if !status.success() {
-            let detail = stderr_text.trim();
-            if detail.is_empty() {
-                return Err(format!("Antigravity exited with status {status}"));
-            }
-            return Err(format!(
-                "Antigravity failed: {}",
-                truncate_preview(detail, 400)
-            ));
-        }
+        run_res?;
 
         if let Some(Ok(text)) = final_result {
             return Ok(text);
@@ -645,7 +592,9 @@ impl AiAgentService for AntigravityAgentService {
         if !delta_trimmed.is_empty() {
             return Ok(delta_trimmed.to_string());
         }
-        Ok(raw_fallback)
+
+        eprintln!("[antigravity] Unexpected stream-json stdout without result: {raw_stdout}");
+        Err("Antigravity CLI returned an unexpected or empty stream response.".to_string())
     }
 }
 
@@ -740,6 +689,38 @@ mod tests {
         assert_eq!(
             parsed_result.final_result,
             Some(Ok("{\"title\":\"Hi\",\"description\":\"Body\"}".to_string()))
+        );
+    }
+
+    #[test]
+    fn parse_antigravity_stream_line_handles_error_paths_and_malformed_lines() {
+        let err_line = r#"{"event":"result","result":{"status":"ERROR","error":"quota exceeded"}}"#;
+        let parsed_err = parse_antigravity_stream_line(err_line);
+        assert_eq!(
+            parsed_err.final_result,
+            Some(Err(
+                "Antigravity returned an error: quota exceeded".to_string()
+            ))
+        );
+
+        let missing_response = r#"{"event":"result","result":{"status":"SUCCESS"}}"#;
+        let parsed_missing = parse_antigravity_stream_line(missing_response);
+        assert_eq!(parsed_missing.final_result, None);
+
+        let malformed = r#"{"event":"result", broken json"#;
+        let parsed_malformed = parse_antigravity_stream_line(malformed);
+        assert_eq!(parsed_malformed.progress, None);
+        assert_eq!(parsed_malformed.text_delta, None);
+        assert_eq!(parsed_malformed.final_result, None);
+
+        let unknown_step = r#"{"event":"step_update","step_update":{"step_type":"custom_check"}}"#;
+        let parsed_unknown = parse_antigravity_stream_line(unknown_step);
+        assert_eq!(
+            parsed_unknown.progress,
+            Some((
+                PROGRESS_KIND_TOOL.to_string(),
+                "Using custom_check".to_string()
+            ))
         );
     }
 }

@@ -1,0 +1,128 @@
+use super::{CodingAgent, CodingAgentId, CodingAgentModel, augmented_path_env, resolve_cli_binary};
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+use std::sync::{Mutex, OnceLock};
+
+static ANTIGRAVITY_MODELS_CACHE: OnceLock<Mutex<Option<Vec<CodingAgentModel>>>> = OnceLock::new();
+
+fn models_cache() -> &'static Mutex<Option<Vec<CodingAgentModel>>> {
+    ANTIGRAVITY_MODELS_CACHE.get_or_init(|| Mutex::new(None))
+}
+
+pub struct AntigravityAgent;
+
+impl CodingAgent for AntigravityAgent {
+    fn id(&self) -> CodingAgentId {
+        CodingAgentId::Antigravity
+    }
+
+    fn list_models(&self) -> Result<Vec<CodingAgentModel>, String> {
+        list_antigravity_models()
+    }
+}
+
+/// Resolves the `agy` CLI binary from PATH or common macOS install directories.
+pub fn resolve_antigravity_binary() -> Option<PathBuf> {
+    resolve_cli_binary(CodingAgentId::Antigravity.binary_name())
+}
+
+/// Parses `agy models` stdout lines (`<id>   <Display Label>`), stripping any `\r` spinner prefixes.
+pub fn parse_antigravity_models_output(raw: &str) -> Vec<CodingAgentModel> {
+    let mut models = Vec::new();
+    for line in raw.lines() {
+        let cleaned = line.rsplit('\r').next().unwrap_or(line).trim();
+        if cleaned.is_empty()
+            || cleaned.starts_with("warning:")
+            || cleaned.starts_with("Fetching ")
+            || cleaned.contains("Fetching available models")
+        {
+            continue;
+        }
+        let mut parts = cleaned.splitn(2, char::is_whitespace);
+        let Some(id) = parts.next().map(str::trim).filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        if !id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/' | ':'))
+        {
+            continue;
+        }
+        let label = parts
+            .next()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(id);
+        if !models.iter().any(|m: &CodingAgentModel| m.id == id) {
+            models.push(CodingAgentModel {
+                id: id.to_string(),
+                label: label.to_string(),
+            });
+        }
+    }
+    models
+}
+
+/// Queries available models from `agy models`, caching non-empty results in memory.
+pub fn list_antigravity_models() -> Result<Vec<CodingAgentModel>, String> {
+    if let Ok(guard) = models_cache().lock()
+        && let Some(cached) = guard.as_ref()
+    {
+        return Ok(cached.clone());
+    }
+
+    let binary = resolve_antigravity_binary().ok_or_else(|| {
+        "Antigravity CLI (`agy`) was not found in PATH or standard install directories.".to_string()
+    })?;
+    let path_env = augmented_path_env(&binary);
+
+    let output = Command::new(&binary)
+        .arg("models")
+        .env("PATH", path_env)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("Failed to execute `agy models`: {e}"))?;
+
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+    if !output.status.success() {
+        let detail = if !stderr.is_empty() {
+            stderr
+        } else {
+            format!("exit code {:?}", output.status.code())
+        };
+        return Err(format!("`agy models` failed: {detail}"));
+    }
+
+    let parsed = parse_antigravity_models_output(&stdout);
+    if !parsed.is_empty()
+        && let Ok(mut guard) = models_cache().lock()
+    {
+        *guard = Some(parsed.clone());
+    }
+    Ok(parsed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_antigravity_models_output_strips_spinner_and_parses_pairs() {
+        let raw = "\r⠋ Fetching available models...\r⠙ Fetching available models...\rgemini-4-neon-high        Gemini 4 Neon (High)\nclaude-sonnet-5-5-medium  Claude Sonnet 5.5 (Medium)\n\nwarning: ignored\ngemini-4-neon-high        Duplicate Ignored\n";
+        let models = parse_antigravity_models_output(raw);
+        assert_eq!(
+            models,
+            vec![
+                CodingAgentModel {
+                    id: "gemini-4-neon-high".to_string(),
+                    label: "Gemini 4 Neon (High)".to_string(),
+                },
+                CodingAgentModel {
+                    id: "claude-sonnet-5-5-medium".to_string(),
+                    label: "Claude Sonnet 5.5 (Medium)".to_string(),
+                },
+            ]
+        );
+    }
+}

@@ -1,6 +1,5 @@
 mod antigravity;
 mod claude;
-pub(crate) use claude::augmented_path_env;
 mod engine;
 mod git_step;
 mod github_step;
@@ -201,13 +200,14 @@ pub trait ClaudeHooksPreparer: Send + Sync {
 }
 
 #[allow(unused_imports)]
+pub use crate::coding_agents::{
+    CodingAgentModel, DetectedCodingAgent, detect_coding_agents, list_antigravity_models,
+    resolve_antigravity_binary, resolve_claude_binary,
+};
+#[allow(unused_imports)]
 pub use crate::github_mcp::CreatePrOutcome;
 #[allow(unused_imports)]
 pub use crate::tech::{PackageManager, detect_package_manager};
-#[allow(unused_imports)]
-pub use antigravity::{CodingAgentModel, list_antigravity_models, resolve_antigravity_binary};
-#[allow(unused_imports)]
-pub use claude::{DetectedCodingAgent, detect_coding_agents, resolve_claude_binary};
 #[allow(unused_imports)]
 pub use engine::{
     LOG_BATCH_MAX_AGE, LOG_BATCH_MAX_BYTES, PreparedWorkflowStep, PushOutcome, SqliteWorkflowRepo,

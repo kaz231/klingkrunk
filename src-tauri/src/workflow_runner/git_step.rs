@@ -4,6 +4,7 @@ use super::engine::{WorkflowExecutionStep, WorkflowRunner};
 use super::prompts::{
     MAX_COMMIT_DIFF_CHARS, build_commit_summary_user_prompt, render_commit_message,
 };
+use crate::coding_agents::{AGENT_ID_ANTIGRAVITY, AGENT_ID_CLAUDE, AGENT_ID_LOCAL};
 use crate::{git, workflow_spec};
 
 pub(crate) fn ensure_ssh_agent_ready_for_remote(
@@ -56,6 +57,14 @@ pub(crate) fn ensure_ssh_agent_ready_for_remote(
     Err(format!(
         "Timed out after 120s waiting for SSH agent access (SSH_AUTH_SOCK={sock_info}). Last `ssh-add -l` output: {last_detail}"
     ))
+}
+
+pub(crate) fn sanitize_antigravity_commit_summary(stdout: &str) -> Result<String, String> {
+    let summary = crate::llm::sanitize_commit_summary(stdout);
+    if summary.is_empty() {
+        return Err("Antigravity CLI returned an empty commit summary".to_string());
+    }
+    Ok(summary)
 }
 
 pub(crate) fn generate_commit_summary_with_claude(
@@ -189,12 +198,12 @@ pub(crate) fn run_commit_push_step(
         );
 
         let summary_result = match cfg.agent.as_str() {
-            "local" => runner.llm.generate_commit_summary(
+            AGENT_ID_LOCAL => runner.llm.generate_commit_summary(
                 cfg.model.as_deref(),
                 "You generate concise single-line git commit summaries from git diffs and issue context. Output ONLY the commit summary line without quotes, markdown, or explanations.",
                 &user_prompt,
             ),
-            "claude" => generate_commit_summary_with_claude(
+            AGENT_ID_CLAUDE => generate_commit_summary_with_claude(
                 runner,
                 task_id,
                 &item.step_key,
@@ -202,7 +211,7 @@ pub(crate) fn run_commit_push_step(
                 cfg,
                 &user_prompt,
             ),
-            "antigravity" => {
+            AGENT_ID_ANTIGRAVITY => {
                 run_antigravity_oneshot_prompt(
                     runner,
                     task_id,
@@ -211,14 +220,7 @@ pub(crate) fn run_commit_push_step(
                     cfg.model.as_deref(),
                     &user_prompt,
                 )
-                .and_then(|stdout| {
-                    let summary = crate::llm::sanitize_commit_summary(&stdout);
-                    if summary.is_empty() {
-                        Err("Antigravity CLI returned an empty commit summary".to_string())
-                    } else {
-                        Ok(summary)
-                    }
-                })
+                .and_then(|stdout| sanitize_antigravity_commit_summary(&stdout))
             }
             other => Err(format!("Unsupported AI agent for Commit & Push: {other}")),
         };
@@ -409,6 +411,18 @@ mod tests {
         assert!(
             git::is_branch_pushed_to_origin(work.to_str().unwrap(), "main").unwrap(),
             "branch should be pushed to bare file:// remote"
+        );
+    }
+
+    #[test]
+    fn sanitize_antigravity_commit_summary_sanitizes_and_rejects_empty() {
+        assert_eq!(
+            super::sanitize_antigravity_commit_summary("  \"feat: add agy support\"\n").unwrap(),
+            "feat: add agy support"
+        );
+        assert_eq!(
+            super::sanitize_antigravity_commit_summary("   \n  ").unwrap_err(),
+            "Antigravity CLI returned an empty commit summary"
         );
     }
 }

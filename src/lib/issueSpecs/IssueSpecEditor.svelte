@@ -8,6 +8,7 @@
   import {
     agentSupportsEffort,
     buildAgentModelOptions,
+    CLAUDE_EFFORTS,
     CODING_AGENT,
     formatAgentLabel,
     isCodingAgentWithModels,
@@ -17,7 +18,6 @@
     isGithubHosting,
     isJiraHosting,
   } from "../issueHosting.js";
-  import { CLAUDE_EFFORTS } from "../workflows/stepSchema.js";
   import IssueSpecHostingFields from "./IssueSpecHostingFields.svelte";
   import { validateAndBuildSpecInput } from "./specForm.js";
 

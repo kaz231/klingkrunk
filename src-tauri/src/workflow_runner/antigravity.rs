@@ -1,124 +1,15 @@
-use super::TaskAgentTerminalEvent;
-use super::claude::{augmented_path_env, is_executable_file};
+use super::claude::{STEP_STATUS_FAILED, run_interactive_agent_pty};
 use super::engine::{WorkflowExecutionStep, WorkflowRunner};
 use super::shell::stream_command_for_step;
+use crate::coding_agents::{
+    CodingAgentId, PERMISSION_MODE_ACCEPT_EDITS, PERMISSION_MODE_ACCEPT_EDITS_CLI,
+    PERMISSION_MODE_BYPASS, PERMISSION_MODE_PLAN, PERMISSION_MODE_SKIP_PERMISSIONS_CLI,
+    augmented_path_env, resolve_antigravity_binary,
+};
 use crate::workflow_spec;
-use serde::{Deserialize, Serialize};
-use std::path::{Path, PathBuf};
+use serde::Deserialize;
+use std::path::Path;
 use std::process::{Command, Stdio};
-use std::sync::{Mutex, OnceLock, mpsc};
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct CodingAgentModel {
-    pub id: String,
-    pub label: String,
-}
-
-static ANTIGRAVITY_MODELS_CACHE: OnceLock<Mutex<Option<Vec<CodingAgentModel>>>> = OnceLock::new();
-
-fn models_cache() -> &'static Mutex<Option<Vec<CodingAgentModel>>> {
-    ANTIGRAVITY_MODELS_CACHE.get_or_init(|| Mutex::new(None))
-}
-
-/// Resolves the `agy` CLI binary from PATH or common macOS install directories.
-pub fn resolve_antigravity_binary() -> Option<PathBuf> {
-    if let Ok(path_var) = std::env::var("PATH") {
-        for dir in std::env::split_paths(&path_var) {
-            let candidate = dir.join("agy");
-            if is_executable_file(&candidate) {
-                return Some(candidate);
-            }
-        }
-    }
-
-    let mut fallback_candidates = Vec::new();
-    if let Ok(home) = std::env::var("HOME") {
-        fallback_candidates.push(PathBuf::from(home).join(".local/bin/agy"));
-    }
-    fallback_candidates.push(PathBuf::from("/opt/homebrew/bin/agy"));
-    fallback_candidates.push(PathBuf::from("/usr/local/bin/agy"));
-
-    fallback_candidates
-        .into_iter()
-        .find(|p| is_executable_file(p))
-}
-
-/// Parses `agy models` stdout lines (`<id>   <Display Label>`), stripping any `\r` spinner prefixes.
-pub fn parse_antigravity_models_output(raw: &str) -> Vec<CodingAgentModel> {
-    let mut models = Vec::new();
-    for line in raw.lines() {
-        let cleaned = line.rsplit('\r').next().unwrap_or(line).trim();
-        if cleaned.is_empty()
-            || cleaned.starts_with("warning:")
-            || cleaned.starts_with("Fetching ")
-            || cleaned.contains("Fetching available models")
-        {
-            continue;
-        }
-        let mut parts = cleaned.splitn(2, char::is_whitespace);
-        let Some(id) = parts.next().map(str::trim).filter(|s| !s.is_empty()) else {
-            continue;
-        };
-        if !id
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/' | ':'))
-        {
-            continue;
-        }
-        let label = parts
-            .next()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or(id);
-        if !models.iter().any(|m: &CodingAgentModel| m.id == id) {
-            models.push(CodingAgentModel {
-                id: id.to_string(),
-                label: label.to_string(),
-            });
-        }
-    }
-    models
-}
-
-/// Queries available models from `agy models`, caching non-empty results in memory.
-pub fn list_antigravity_models() -> Result<Vec<CodingAgentModel>, String> {
-    if let Ok(guard) = models_cache().lock()
-        && let Some(cached) = guard.as_ref()
-    {
-        return Ok(cached.clone());
-    }
-
-    let binary = resolve_antigravity_binary().ok_or_else(|| {
-        "Antigravity CLI (`agy`) was not found in PATH or standard install directories.".to_string()
-    })?;
-    let path_env = augmented_path_env(&binary);
-
-    let output = Command::new(&binary)
-        .arg("models")
-        .env("PATH", path_env)
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|e| format!("Failed to execute `agy models`: {e}"))?;
-
-    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
-    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-    if !output.status.success() {
-        let detail = if !stderr.is_empty() {
-            stderr
-        } else {
-            format!("exit code {:?}", output.status.code())
-        };
-        return Err(format!("`agy models` failed: {detail}"));
-    }
-
-    let parsed = parse_antigravity_models_output(&stdout);
-    if !parsed.is_empty()
-        && let Ok(mut guard) = models_cache().lock()
-    {
-        *guard = Some(parsed.clone());
-    }
-    Ok(parsed)
-}
 
 pub(crate) fn build_antigravity_args(
     config: &workflow_spec::AiAgentConfig,
@@ -133,15 +24,15 @@ pub(crate) fn build_antigravity_args(
         }
     }
     match config.permission_mode.trim() {
-        "accept-edits" | "acceptEdits" => {
+        PERMISSION_MODE_ACCEPT_EDITS_CLI | PERMISSION_MODE_ACCEPT_EDITS => {
             args.push("--mode".to_string());
-            args.push("accept-edits".to_string());
+            args.push(PERMISSION_MODE_ACCEPT_EDITS_CLI.to_string());
         }
-        "plan" => {
+        PERMISSION_MODE_PLAN => {
             args.push("--mode".to_string());
-            args.push("plan".to_string());
+            args.push(PERMISSION_MODE_PLAN.to_string());
         }
-        "bypassPermissions" | "dangerously-skip-permissions" => {
+        PERMISSION_MODE_BYPASS | PERMISSION_MODE_SKIP_PERMISSIONS_CLI => {
             args.push("--dangerously-skip-permissions".to_string());
         }
         _ => {}
@@ -270,7 +161,7 @@ pub(crate) fn run_antigravity_oneshot_prompt(
         .arg("--output-format")
         .arg("json")
         .arg("--mode")
-        .arg("plan")
+        .arg(PERMISSION_MODE_PLAN)
         .stdin(Stdio::null());
 
     if let Some(model) = model {
@@ -318,64 +209,16 @@ pub(crate) fn run_antigravity_step_with_binary(
 
     if config.interactive {
         let args = build_antigravity_args(config, false);
-        let ts = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_millis())
-            .unwrap_or(0);
-        let terminal_id = format!("agent-{}-{}-{}", task_id, item.step_key, ts);
-        let (tx, rx) = mpsc::channel::<bool>();
-
-        if let Err(err) = runner.terminal.spawn_pty(
-            terminal_id.clone(),
-            Some(worktree_path.to_string()),
-            &binary.to_string_lossy(),
+        return run_interactive_agent_pty(
+            runner,
+            task_id,
+            item,
+            worktree_path,
+            CodingAgentId::Antigravity.display_name(),
+            binary,
             &args,
             &[("PATH", path_env)],
-            120,
-            32,
-            Some(tx),
-        ) {
-            runner.emit_and_append_log(
-                task_id,
-                &item.step_key,
-                &format!("Failed to start interactive Antigravity session: {err}\n"),
-            );
-            runner.finish_step(task_id, &item.step_key, "failed", Some(&item.command));
-            return false;
-        }
-
-        runner.events.emit_agent_terminal(TaskAgentTerminalEvent {
-            task_id,
-            step_key: item.step_key.clone(),
-            terminal_id: terminal_id.clone(),
-            title: item.title.clone(),
-        });
-
-        runner.emit_and_append_log(
-            task_id,
-            &item.step_key,
-            &format!(
-                "Started interactive Antigravity session ({terminal_id}). Waiting for session to exit...\n"
-            ),
         );
-
-        let succeeded = rx.recv().unwrap_or(false);
-        if succeeded {
-            runner.emit_and_append_log(
-                task_id,
-                &item.step_key,
-                "\nInteractive Antigravity session completed (exit 0).\n",
-            );
-            runner.finish_step(task_id, &item.step_key, "completed", Some(&item.command));
-        } else {
-            runner.emit_and_append_log(
-                task_id,
-                &item.step_key,
-                "\nInteractive Antigravity session exited with non-zero status.\n",
-            );
-            runner.finish_step(task_id, &item.step_key, "failed", Some(&item.command));
-        }
-        return succeeded;
     }
 
     let args = build_antigravity_args(config, true);
@@ -404,7 +247,12 @@ pub(crate) fn run_antigravity_step(
             &item.step_key,
             "Antigravity CLI (`agy`) was not found in PATH or standard install directories.\n",
         );
-        runner.finish_step(task_id, &item.step_key, "failed", Some(&item.command));
+        runner.finish_step(
+            task_id,
+            &item.step_key,
+            STEP_STATUS_FAILED,
+            Some(&item.command),
+        );
         return false;
     };
 
@@ -416,38 +264,22 @@ mod tests {
     use super::super::engine::WorkflowExecutionStep;
     use super::super::test_fixtures::{build_test_runner_harness, seed_setup_test_task};
     use super::{
-        CodingAgentModel, build_antigravity_args, parse_antigravity_models_output,
-        parse_antigravity_oneshot_output, run_antigravity_step_with_binary,
+        build_antigravity_args, parse_antigravity_oneshot_output, run_antigravity_step_with_binary,
+    };
+    use crate::coding_agents::{
+        AGENT_ID_ANTIGRAVITY, PERMISSION_MODE_ACCEPT_EDITS_CLI, PERMISSION_MODE_BYPASS,
+        PERMISSION_MODE_PLAN,
     };
     use crate::{db, workflow_spec};
     use std::path::Path;
 
     #[test]
-    fn parse_antigravity_models_output_strips_spinner_and_parses_pairs() {
-        let raw = "\r⠋ Fetching available models...\r⠙ Fetching available models...\rgemini-4-neon-high        Gemini 4 Neon (High)\nclaude-sonnet-5-5-medium  Claude Sonnet 5.5 (Medium)\n\nwarning: ignored\ngemini-4-neon-high        Duplicate Ignored\n";
-        let models = parse_antigravity_models_output(raw);
-        assert_eq!(
-            models,
-            vec![
-                CodingAgentModel {
-                    id: "gemini-4-neon-high".to_string(),
-                    label: "Gemini 4 Neon (High)".to_string(),
-                },
-                CodingAgentModel {
-                    id: "claude-sonnet-5-5-medium".to_string(),
-                    label: "Claude Sonnet 5.5 (Medium)".to_string(),
-                },
-            ]
-        );
-    }
-
-    #[test]
     fn build_antigravity_args_headless_maps_mode_sandbox_and_model() {
         let cfg = workflow_spec::AiAgentConfig {
-            agent: "antigravity".to_string(),
+            agent: AGENT_ID_ANTIGRAVITY.to_string(),
             model: Some("gemini-4-neon-high".to_string()),
             effort: None,
-            permission_mode: "accept-edits".to_string(),
+            permission_mode: PERMISSION_MODE_ACCEPT_EDITS_CLI.to_string(),
             sandbox: true,
             interactive: false,
             prompt: "Fix bug".to_string(),
@@ -469,10 +301,10 @@ mod tests {
     #[test]
     fn build_antigravity_args_maps_bypass_and_plan_and_interactive() {
         let bypass_cfg = workflow_spec::AiAgentConfig {
-            agent: "antigravity".to_string(),
+            agent: AGENT_ID_ANTIGRAVITY.to_string(),
             model: None,
             effort: None,
-            permission_mode: "bypassPermissions".to_string(),
+            permission_mode: PERMISSION_MODE_BYPASS.to_string(),
             sandbox: false,
             interactive: true,
             prompt: "Review PR".to_string(),
@@ -483,10 +315,10 @@ mod tests {
         );
 
         let plan_cfg = workflow_spec::AiAgentConfig {
-            agent: "antigravity".to_string(),
+            agent: AGENT_ID_ANTIGRAVITY.to_string(),
             model: None,
             effort: None,
-            permission_mode: "plan".to_string(),
+            permission_mode: PERMISSION_MODE_PLAN.to_string(),
             sandbox: false,
             interactive: true,
             prompt: "   ".to_string(),
@@ -539,10 +371,10 @@ mod tests {
         };
 
         let cfg = workflow_spec::AiAgentConfig {
-            agent: "antigravity".to_string(),
+            agent: AGENT_ID_ANTIGRAVITY.to_string(),
             model: Some("gemini-4-neon-medium".to_string()),
             effort: None,
-            permission_mode: "accept-edits".to_string(),
+            permission_mode: PERMISSION_MODE_ACCEPT_EDITS_CLI.to_string(),
             sandbox: true,
             interactive: true,
             prompt: "Build feature".to_string(),

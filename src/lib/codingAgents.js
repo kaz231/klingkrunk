@@ -5,6 +5,16 @@ export const CODING_AGENT = Object.freeze({
   ANTIGRAVITY: "antigravity",
 });
 
+export const LOCAL_LLM_AGENT = "local";
+
+export const PERMISSION_MODE = Object.freeze({
+  DEFAULT: "default",
+  ACCEPT_EDITS: "acceptEdits",
+  ACCEPT_EDITS_CLI: "accept-edits",
+  PLAN: "plan",
+  BYPASS_PERMISSIONS: "bypassPermissions",
+});
+
 export const CLAUDE_MODELS = [
   { value: "", label: "Default" },
   { value: "sonnet", label: "sonnet" },
@@ -21,16 +31,16 @@ export const CLAUDE_EFFORTS = [
 ];
 
 export const CLAUDE_PERMISSION_MODES = [
-  { value: "default", label: "Default (prompt as needed)" },
-  { value: "acceptEdits", label: "Accept Edits" },
-  { value: "bypassPermissions", label: "Bypass Permissions" },
+  { value: PERMISSION_MODE.DEFAULT, label: "Default (prompt as needed)" },
+  { value: PERMISSION_MODE.ACCEPT_EDITS, label: "Accept Edits" },
+  { value: PERMISSION_MODE.BYPASS_PERMISSIONS, label: "Bypass Permissions" },
 ];
 
 export const ANTIGRAVITY_PERMISSION_MODES = [
-  { value: "default", label: "Default (prompt as needed)" },
-  { value: "accept-edits", label: "Accept Edits" },
-  { value: "plan", label: "Plan (read-only)" },
-  { value: "bypassPermissions", label: "Skip Permissions" },
+  { value: PERMISSION_MODE.DEFAULT, label: "Default (prompt as needed)" },
+  { value: PERMISSION_MODE.ACCEPT_EDITS_CLI, label: "Accept Edits" },
+  { value: PERMISSION_MODE.PLAN, label: "Plan (read-only)" },
+  { value: PERMISSION_MODE.BYPASS_PERMISSIONS, label: "Skip Permissions" },
 ];
 
 /**
@@ -111,6 +121,38 @@ export function buildAgentModelOptions(
     return [...base, { value: trimmedCurrent, label: trimmedCurrent }];
   }
   return base;
+}
+
+/**
+ * Asynchronously fetches dynamic model lists for detected agents that support them
+ * (currently Antigravity), swallowing errors quietly so UI remains responsive.
+ *
+ * @param {{ id: string }[]} detectedAgents
+ * @param {((agentId: string) => Promise<{ id: string, label: string }[]>) | undefined} listCodingAgentModelsFn
+ * @param {(agentId: string, models: { id: string, label: string }[]) => void} onModelsLoaded
+ * @param {() => boolean} [isCancelled]
+ */
+export function loadDynamicAgentModels(
+  detectedAgents,
+  listCodingAgentModelsFn,
+  onModelsLoaded,
+  isCancelled = () => false,
+) {
+  if (
+    !detectedAgents.some((a) => isAntigravityAgent(a.id)) ||
+    typeof listCodingAgentModelsFn !== "function"
+  ) {
+    return;
+  }
+  listCodingAgentModelsFn(CODING_AGENT.ANTIGRAVITY)
+    .then((models) => {
+      if (!isCancelled()) {
+        onModelsLoaded(CODING_AGENT.ANTIGRAVITY, models ?? []);
+      }
+    })
+    .catch((err) => {
+      console.warn("Failed to list Antigravity models:", err);
+    });
 }
 
 /**

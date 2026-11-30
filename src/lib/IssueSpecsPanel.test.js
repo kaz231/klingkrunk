@@ -9,6 +9,7 @@ import {
 import IssueSpecsPanel from "./IssueSpecsPanel.svelte";
 
 const mockDetectCodingAgents = vi.fn();
+const mockListCodingAgentModels = vi.fn();
 const mockGenerateIssueDraft = vi.fn();
 const mockCancelIssueDraft = vi.fn();
 const mockCreateAtlassianIssue = vi.fn();
@@ -20,6 +21,7 @@ const mockOnIssueDraftProgress = vi.fn();
 
 vi.mock("./api/workflows.js", () => ({
   detectCodingAgents: (...args) => mockDetectCodingAgents(...args),
+  listCodingAgentModels: (...args) => mockListCodingAgentModels(...args),
 }));
 
 vi.mock("./api/issueSpecs.js", () => ({
@@ -209,6 +211,65 @@ describe("IssueSpecsPanel", () => {
       key: "#77",
       url: "https://github.com/acme/demo-app/issues/77",
       title: "[Bug] Fix crash on empty input",
+    });
+  });
+
+  it("allows creating an Issue Spec with Antigravity, loads dynamic models, hides Effort, and clears agent_effort", async () => {
+    mockDetectCodingAgents.mockResolvedValue([
+      { id: "claude", name: "Claude Code", path: "/usr/local/bin/claude" },
+      { id: "antigravity", name: "Antigravity", path: "/opt/homebrew/bin/agy" },
+    ]);
+    mockListCodingAgentModels.mockResolvedValue([
+      { id: "gemini-4-neon-high", label: "Gemini 4 Neon (High)" },
+    ]);
+    const onCreateSpec = vi.fn().mockResolvedValue({
+      ...GITHUB_SPEC,
+      id: 9,
+      agent_id: "antigravity",
+      agent_model: "gemini-4-neon-high",
+      agent_effort: null,
+    });
+
+    render(IssueSpecsPanel, {
+      specs: [],
+      projects: PROJECTS,
+      connectorStatus: { status: "disconnected", has_jira_write_scope: false },
+      githubAccounts: [{ id: "gh-1", status: "connected" }],
+      onCreateSpec,
+    });
+
+    await fireEvent.click(
+      screen.getAllByRole("button", { name: /New Spec/ })[0],
+    );
+
+    await fireEvent.input(screen.getByLabelText("Spec Title"), {
+      target: { value: "Antigravity Bug Spec" },
+    });
+
+    const agentSelect = screen.getByLabelText("AI Agent");
+    await waitFor(() => {
+      expect(mockListCodingAgentModels).toHaveBeenCalledWith("antigravity");
+    });
+
+    await fireEvent.change(agentSelect, { target: { value: "antigravity" } });
+    expect(screen.queryByLabelText("Effort")).toBeNull();
+
+    const modelSelect = screen.getByLabelText("Model");
+    await fireEvent.change(modelSelect, {
+      target: { value: "gemini-4-neon-high" },
+    });
+
+    await fireEvent.click(screen.getByRole("button", { name: "Create Spec" }));
+
+    await waitFor(() => {
+      expect(onCreateSpec).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: "Antigravity Bug Spec",
+          agent_id: "antigravity",
+          agent_model: "gemini-4-neon-high",
+          agent_effort: null,
+        }),
+      );
     });
   });
 });

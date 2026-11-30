@@ -4,7 +4,7 @@
   import { listLlmModels } from "./api/llm.js";
   import * as projectsApi from "./api/projects.js";
   import * as workflowsApi from "./api/workflows.js";
-  import { CODING_AGENT, isAntigravityAgent } from "./codingAgents.js";
+  import { loadDynamicAgentModels } from "./codingAgents.js";
   import GitIcon from "./GitIcon.svelte";
   import WorkflowListSidebar from "./workflows/WorkflowListSidebar.svelte";
   import WorkflowStepCard from "./workflows/WorkflowStepCard.svelte";
@@ -85,24 +85,14 @@
         if (disposed || cancelled) return;
         detectedAgents = agents;
         llmModels = models;
-        if (
-          agents.some((a) => isAntigravityAgent(a.id)) &&
-          typeof workflowsApi.listCodingAgentModels === "function"
-        ) {
-          schema
-            .loadQuietly(
-              workflowsApi.listCodingAgentModels(CODING_AGENT.ANTIGRAVITY),
-              [],
-              "Failed to list Antigravity models:",
-            )
-            .then((agyModels) => {
-              if (disposed || cancelled) return;
-              agentModels = {
-                ...agentModels,
-                [CODING_AGENT.ANTIGRAVITY]: agyModels,
-              };
-            });
-        }
+        loadDynamicAgentModels(
+          agents,
+          workflowsApi.listCodingAgentModels,
+          (id, list) => {
+            agentModels = { ...agentModels, [id]: list };
+          },
+          () => disposed || cancelled,
+        );
       });
     return () => {
       cancelled = true;
