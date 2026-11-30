@@ -15,6 +15,7 @@ mod tauri_adapters;
 mod tech;
 pub mod telemetry;
 pub mod terminal;
+pub mod text;
 mod tray;
 mod window_state;
 pub mod workflow_runner;

@@ -1,5 +1,51 @@
+use super::text::{normalize_labels, parse_labels_json};
+use crate::text::trim_non_empty;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
+
+pub const ISSUE_HOSTING_JIRA: &str = "jira";
+pub const ISSUE_HOSTING_GITHUB: &str = "github";
+pub const AGENT_ID_CLAUDE: &str = "claude";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IssueHosting {
+    Jira,
+    Github,
+}
+
+impl IssueHosting {
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            ISSUE_HOSTING_JIRA => Ok(Self::Jira),
+            ISSUE_HOSTING_GITHUB => Ok(Self::Github),
+            _ => Err(format!(
+                "Unsupported issue hosting '{raw}'; expected '{ISSUE_HOSTING_JIRA}' or '{ISSUE_HOSTING_GITHUB}'"
+            )),
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Jira => ISSUE_HOSTING_JIRA,
+            Self::Github => ISSUE_HOSTING_GITHUB,
+        }
+    }
+
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::Jira => "Jira",
+            Self::Github => "GitHub",
+        }
+    }
+
+    pub fn is_jira(self) -> bool {
+        matches!(self, Self::Jira)
+    }
+
+    pub fn is_github(self) -> bool {
+        matches!(self, Self::Github)
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct IssueSpec {
@@ -20,6 +66,21 @@ pub struct IssueSpec {
     pub agent_effort: Option<String>,
     pub updated_at: String,
     pub created_at: String,
+}
+
+impl IssueSpec {
+    pub fn hosting(&self) -> Option<IssueHosting> {
+        IssueHosting::parse(&self.issue_hosting).ok()
+    }
+
+    pub fn is_jira_issue(&self) -> bool {
+        self.hosting().is_some_and(IssueHosting::is_jira)
+    }
+
+    #[allow(dead_code)]
+    pub fn is_github_issue(&self) -> bool {
+        self.hosting().is_some_and(IssueHosting::is_github)
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -55,64 +116,37 @@ const SELECT_ISSUE_SPEC_COLUMNS: &str = "SELECT
  FROM issue_specs s
  INNER JOIN projects p ON p.id = s.project_id";
 
-fn parse_labels_json(raw: &str) -> Vec<String> {
-    serde_json::from_str::<Vec<String>>(raw).unwrap_or_default()
-}
-
-fn normalize_optional_trimmed(val: Option<&str>) -> Option<String> {
-    val.map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToString::to_string)
-}
-
-fn normalize_labels(labels: &[String]) -> Vec<String> {
-    let mut out = Vec::new();
-    for raw in labels {
-        let trimmed = raw.trim();
-        if !trimmed.is_empty() && !out.iter().any(|existing: &String| existing == trimmed) {
-            out.push(trimmed.to_string());
-        }
-    }
-    out
-}
-
 fn validate_issue_spec_input(input: &IssueSpecInput) -> Result<NormalizedInput, String> {
     let title = input.title.trim();
     if title.is_empty() {
         return Err("Spec title cannot be empty".to_string());
     }
 
-    let hosting = input.issue_hosting.trim().to_ascii_lowercase();
-    if hosting != "jira" && hosting != "github" {
-        return Err(format!(
-            "Unsupported issue hosting '{}'; expected 'jira' or 'github'",
-            input.issue_hosting
-        ));
-    }
+    let hosting = IssueHosting::parse(&input.issue_hosting)?;
 
     let agent_id = input.agent_id.trim();
     if agent_id.is_empty() {
         return Err("AI agent cannot be empty".to_string());
     }
 
-    let jira_project_key = if hosting == "jira" {
-        let key = normalize_optional_trimmed(input.jira_project_key.as_deref())
+    let jira_project_key = if hosting.is_jira() {
+        let key = trim_non_empty(input.jira_project_key.as_deref())
             .ok_or_else(|| "Jira project key is required for Jira specs".to_string())?;
         Some(key)
     } else {
         None
     };
 
-    let jira_issue_type = if hosting == "jira" {
-        let issue_type = normalize_optional_trimmed(input.jira_issue_type.as_deref())
+    let jira_issue_type = if hosting.is_jira() {
+        let issue_type = trim_non_empty(input.jira_issue_type.as_deref())
             .ok_or_else(|| "Jira issue type is required for Jira specs".to_string())?;
         Some(issue_type)
     } else {
         None
     };
 
-    let github_repo = if hosting == "github" {
-        normalize_optional_trimmed(input.github_repo.as_deref())
+    let github_repo = if hosting.is_github() {
+        trim_non_empty(input.github_repo.as_deref())
     } else {
         None
     };
@@ -123,7 +157,7 @@ fn validate_issue_spec_input(input: &IssueSpecInput) -> Result<NormalizedInput, 
     Ok(NormalizedInput {
         title: title.to_string(),
         project_id: input.project_id,
-        issue_hosting: hosting,
+        issue_hosting: hosting.as_str().to_string(),
         jira_project_key,
         jira_issue_type,
         github_repo,
@@ -131,8 +165,8 @@ fn validate_issue_spec_input(input: &IssueSpecInput) -> Result<NormalizedInput, 
         title_spec: input.title_spec.trim().to_string(),
         description_spec: input.description_spec.trim().to_string(),
         agent_id: agent_id.to_string(),
-        agent_model: normalize_optional_trimmed(input.agent_model.as_deref()),
-        agent_effort: normalize_optional_trimmed(input.agent_effort.as_deref()),
+        agent_model: trim_non_empty(input.agent_model.as_deref()),
+        agent_effort: trim_non_empty(input.agent_effort.as_deref()),
     })
 }
 

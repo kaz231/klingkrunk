@@ -7,6 +7,7 @@ mod settings;
 mod steps;
 mod tasks;
 mod telemetry;
+mod text;
 mod workflows;
 
 pub use connectors::{
@@ -15,8 +16,9 @@ pub use connectors::{
     update_connector_tenant, upsert_connector,
 };
 pub use issue_specs::{
-    IssueSpec, IssueSpecInput, create_issue_spec, delete_issue_spec, get_issue_spec,
-    list_issue_specs, update_issue_spec,
+    AGENT_ID_CLAUDE, ISSUE_HOSTING_GITHUB, ISSUE_HOSTING_JIRA, IssueHosting, IssueSpec,
+    IssueSpecInput, create_issue_spec, delete_issue_spec, get_issue_spec, list_issue_specs,
+    update_issue_spec,
 };
 #[cfg_attr(not(test), allow(unused_imports))]
 pub use pr_cache::get_pr_status;

@@ -1,4 +1,5 @@
-use crate::db::IssueSpec;
+use crate::db::{AGENT_ID_CLAUDE, IssueHosting, IssueSpec};
+use crate::text::{trim_non_empty, truncate_preview};
 use crate::workflow_runner::{augmented_path_env, resolve_claude_binary};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -83,9 +84,9 @@ impl IssueDraftJobRegistry {
 /// Resolves an agent adapter by ID.
 pub fn resolve_draft_agent(agent_id: &str) -> Result<Box<dyn IssueDraftAgent>, String> {
     match agent_id.trim().to_ascii_lowercase().as_str() {
-        "claude" => Ok(Box::new(ClaudeIssueDraftAgent)),
+        AGENT_ID_CLAUDE => Ok(Box::new(ClaudeIssueDraftAgent)),
         other => Err(format!(
-            "Unsupported AI agent '{other}' for issue draft generation. Currently supported: claude."
+            "Unsupported AI agent '{other}' for issue draft generation. Currently supported: {AGENT_ID_CLAUDE}."
         )),
     }
 }
@@ -94,11 +95,10 @@ pub fn resolve_draft_agent(agent_id: &str) -> Result<Box<dyn IssueDraftAgent>, S
 /// user task description, and optional regeneration feedback.
 pub fn build_issue_draft_prompt(req: &IssueDraftRequest) -> String {
     let spec = &req.spec;
-    let hosting_label = if spec.issue_hosting == "jira" {
-        "Jira"
-    } else {
-        "GitHub"
-    };
+    let hosting_label = spec.hosting().map_or(
+        IssueHosting::Github.display_name(),
+        IssueHosting::display_name,
+    );
 
     let mut lines = Vec::new();
     lines.push(format!(
@@ -113,7 +113,7 @@ pub fn build_issue_draft_prompt(req: &IssueDraftRequest) -> String {
 
     lines.push("## Target Issue Metadata".to_string());
     lines.push(format!("- Issue Hosting: {hosting_label}"));
-    if spec.issue_hosting == "jira" {
+    if spec.is_jira_issue() {
         if let Some(proj) = spec.jira_project_key.as_deref() {
             lines.push(format!("- Jira Project: {proj}"));
         }
@@ -152,14 +152,9 @@ pub fn build_issue_draft_prompt(req: &IssueDraftRequest) -> String {
         lines.push(String::new());
     }
 
-    if let Some(feedback) = req
-        .feedback
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
+    if let Some(feedback) = trim_non_empty(req.feedback.as_deref()) {
         lines.push("## Requested Revisions / Feedback".to_string());
-        lines.push(feedback.to_string());
+        lines.push(feedback);
         lines.push(String::new());
     }
 
@@ -233,14 +228,6 @@ fn try_parse_draft_value(candidate: &str) -> Option<GeneratedIssueDraft> {
         .trim()
         .to_string();
     Some(GeneratedIssueDraft { title, description })
-}
-
-fn truncate_preview(s: &str, max_chars: usize) -> String {
-    let mut out: String = s.chars().take(max_chars).collect();
-    if s.chars().count() > max_chars {
-        out.push_str("...");
-    }
-    out
 }
 
 /// Parses one line of Claude CLI `stream-json` stdout, returning an optional progress message
@@ -340,7 +327,7 @@ pub struct ClaudeIssueDraftAgent;
 
 impl IssueDraftAgent for ClaudeIssueDraftAgent {
     fn id(&self) -> &'static str {
-        "claude"
+        AGENT_ID_CLAUDE
     }
 
     fn generate_draft(
@@ -379,22 +366,10 @@ impl IssueDraftAgent for ClaudeIssueDraftAgent {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
 
-        if let Some(model) = req
-            .spec
-            .agent_model
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
+        if let Some(model) = trim_non_empty(req.spec.agent_model.as_deref()) {
             cmd.arg("--model").arg(model);
         }
-        if let Some(effort) = req
-            .spec
-            .agent_effort
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
+        if let Some(effort) = trim_non_empty(req.spec.agent_effort.as_deref()) {
             cmd.arg("--effort").arg(effort);
         }
 
