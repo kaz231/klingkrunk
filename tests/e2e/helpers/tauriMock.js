@@ -1216,6 +1216,20 @@ function tauriMockInitScript(initialSeed) {
 
     detect_coding_agents: () => state.codingAgents,
 
+    list_coding_agent_models: (args) => {
+      const id = String(args?.agentId ?? "").toLowerCase();
+      if (state.codingAgentModels?.[id]) {
+        return state.codingAgentModels[id];
+      }
+      if (id === "antigravity") {
+        return [
+          { id: "gemini-4-neon-high", label: "Gemini 4 Neon (High)" },
+          { id: "gemini-4-neon-medium", label: "Gemini 4 Neon (Medium)" },
+        ];
+      }
+      return [];
+    },
+
     // --- D. Connectors (14) ---
     get_atlassian_connector_status: () => state.atlassianStatus,
 

@@ -294,6 +294,12 @@ describe("src/lib/api/ command wrappers", () => {
       "detect_coding_agents",
       undefined,
     ],
+    [
+      "listCodingAgentModels",
+      () => workflowsApi.listCodingAgentModels("antigravity"),
+      "list_coding_agent_models",
+      { agentId: "antigravity" },
+    ],
 
     // connectors.js (14 commands)
     [

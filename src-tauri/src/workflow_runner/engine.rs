@@ -1716,6 +1716,7 @@ mod tests {
             model: None,
             effort: None,
             permission_mode: "default".to_string(),
+            sandbox: false,
             interactive: false,
             prompt: "solve".to_string(),
         });
@@ -1897,6 +1898,7 @@ mod tests {
             model: Some("sonnet".to_string()),
             effort: Some("high".to_string()),
             permission_mode: "acceptEdits".to_string(),
+            sandbox: false,
             interactive: true,
             prompt: "Implement SF-42".to_string(),
         };
@@ -1941,6 +1943,7 @@ mod tests {
             model: None,
             effort: None,
             permission_mode: "bypassPermissions".to_string(),
+            sandbox: false,
             interactive: false,
             prompt: "Legacy untyped AI step".to_string(),
         };
@@ -2210,6 +2213,7 @@ mod tests {
             model: Some("sonnet".to_string()),
             effort: Some("high".to_string()),
             permission_mode: "acceptEdits".to_string(),
+            sandbox: false,
             interactive: true,
             prompt: "Implement SF-42".to_string(),
         };
@@ -2726,6 +2730,7 @@ mod tests {
                     model: None,
                     effort: None,
                     permission_mode: "default".to_string(),
+                    sandbox: false,
                     interactive: false,
                     prompt: "noop".to_string(),
                 }),

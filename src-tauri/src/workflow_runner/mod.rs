@@ -1,3 +1,4 @@
+mod antigravity;
 mod claude;
 pub(crate) use claude::augmented_path_env;
 mod engine;
@@ -203,6 +204,8 @@ pub trait ClaudeHooksPreparer: Send + Sync {
 pub use crate::github_mcp::CreatePrOutcome;
 #[allow(unused_imports)]
 pub use crate::tech::{PackageManager, detect_package_manager};
+#[allow(unused_imports)]
+pub use antigravity::{CodingAgentModel, list_antigravity_models, resolve_antigravity_binary};
 #[allow(unused_imports)]
 pub use claude::{DetectedCodingAgent, detect_coding_agents, resolve_claude_binary};
 #[allow(unused_imports)]

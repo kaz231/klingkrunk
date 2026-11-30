@@ -1,6 +1,10 @@
 <script>
-  import { onMount } from "svelte";
-  import { detectCodingAgents } from "./api/workflows.js";
+  import { onDestroy, onMount } from "svelte";
+  import {
+    detectCodingAgents,
+    listCodingAgentModels,
+  } from "./api/workflows.js";
+  import { CODING_AGENT, isAntigravityAgent } from "./codingAgents.js";
   import { isConnectorConnected } from "./connectors.js";
   import { isGithubHosting, isJiraHosting } from "./issueHosting.js";
   import IssueSpecEditor from "./issueSpecs/IssueSpecEditor.svelte";
@@ -30,6 +34,12 @@
   let mode = $state(PANEL_MODE.RUN);
   let saving = $state(false);
   let detectedAgents = $state([]);
+  let agentModels = $state({});
+  let disposed = false;
+
+  onDestroy(() => {
+    disposed = true;
+  });
 
   let atlassianConnected = $derived(isConnectorConnected(connectorStatus));
   let atlassianHasWriteScope = $derived(
@@ -43,9 +53,25 @@
 
   onMount(async () => {
     try {
-      detectedAgents = await detectCodingAgents();
+      const agents = await detectCodingAgents();
+      if (disposed) return;
+      detectedAgents = agents;
+      if (
+        agents.some((a) => isAntigravityAgent(a.id)) &&
+        typeof listCodingAgentModels === "function"
+      ) {
+        listCodingAgentModels(CODING_AGENT.ANTIGRAVITY)
+          .then((models) => {
+            if (disposed) return;
+            agentModels = {
+              ...agentModels,
+              [CODING_AGENT.ANTIGRAVITY]: models,
+            };
+          })
+          .catch(() => {});
+      }
     } catch {
-      detectedAgents = [];
+      if (!disposed) detectedAgents = [];
     }
   });
 
@@ -175,6 +201,7 @@
         spec={mode === PANEL_MODE.EDIT ? selectedSpec : null}
         {projects}
         {detectedAgents}
+        {agentModels}
         {atlassianConnected}
         {atlassianHasWriteScope}
         {githubConnected}

@@ -22,6 +22,7 @@
 
   let detectedAgents = $derived(context.detectedAgents ?? []);
   let llmModels = $derived(context.llmModels ?? []);
+  let agentModels = $derived(context.agentModels ?? {});
   let prTemplates = $derived(context.prTemplates ?? []);
   let remoteBranches = $derived(context.remoteBranches ?? []);
   let jsPackages = $derived(context.jsPackages ?? []);
@@ -146,15 +147,23 @@
     </div>
 
     {#if step.stepType === "ai_agent"}
-      <AiAgentStepFields {step} {detectedAgents} {onUpdate} />
+      <AiAgentStepFields {step} {detectedAgents} {agentModels} {onUpdate} />
     {:else if step.stepType === "github_mcp"}
       <GithubMcpStepFields {step} {onUpdate} />
     {:else if step.stepType === "commit_push"}
-      <CommitPushStepFields {step} {detectedAgents} {llmModels} {onUpdate} />
+      <CommitPushStepFields
+        {step}
+        {detectedAgents}
+        {llmModels}
+        {agentModels}
+        {onUpdate}
+      />
     {:else if step.stepType === "create_pull_request"}
       <CreatePrStepFields
         {step}
+        {detectedAgents}
         {llmModels}
+        {agentModels}
         {prTemplates}
         {remoteBranches}
         {onUpdate}

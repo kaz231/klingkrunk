@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 pub const ISSUE_HOSTING_JIRA: &str = "jira";
 pub const ISSUE_HOSTING_GITHUB: &str = "github";
 pub const AGENT_ID_CLAUDE: &str = "claude";
+pub const AGENT_ID_ANTIGRAVITY: &str = "antigravity";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IssueHosting {

@@ -678,6 +678,20 @@ fn detect_coding_agents() -> Vec<workflow_runner::DetectedCodingAgent> {
 }
 
 #[tauri::command]
+async fn list_coding_agent_models(
+    agent_id: String,
+) -> Result<Vec<workflow_runner::CodingAgentModel>, String> {
+    let _ipc_guard = crate::diagnostics::ipc_guard("list_coding_agent_models");
+    let normalized = agent_id.trim().to_ascii_lowercase();
+    tauri::async_runtime::spawn_blocking(move || match normalized.as_str() {
+        db::AGENT_ID_ANTIGRAVITY => workflow_runner::list_antigravity_models(),
+        _ => Ok(Vec::new()),
+    })
+    .await
+    .map_err(|e| format!("Failed to list coding agent models: {e}"))?
+}
+
+#[tauri::command]
 fn list_task_telemetry(
     task_id: i64,
     state: State<'_, DbState>,
@@ -993,6 +1007,7 @@ pub fn run() {
             update_project_workflow,
             delete_project_workflow,
             detect_coding_agents,
+            list_coding_agent_models,
             detect_project_technologies,
             get_git_info,
             list_worktrees,

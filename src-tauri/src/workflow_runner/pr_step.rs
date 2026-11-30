@@ -1,4 +1,5 @@
 use super::TaskPrUpdatedEvent;
+use super::antigravity::run_antigravity_oneshot_prompt;
 use super::claude::run_claude_oneshot_prompt;
 use super::engine::{WorkflowExecutionStep, WorkflowRunner};
 use super::git_step::ensure_ssh_agent_ready_for_remote;
@@ -180,6 +181,17 @@ where
                 worktree_path,
                 cfg.model.as_deref(),
                 cfg.effort.as_deref(),
+                &combined,
+            )
+        }
+        "antigravity" => {
+            let combined = format!("{system_prompt}\n\n{user_prompt}");
+            run_antigravity_oneshot_prompt(
+                runner,
+                task_id,
+                &item.step_key,
+                worktree_path,
+                cfg.model.as_deref(),
                 &combined,
             )
         }

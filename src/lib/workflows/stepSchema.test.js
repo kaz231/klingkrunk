@@ -471,8 +471,32 @@ describe("loadWorkflowSteps & serializeWorkflowSteps", () => {
       model: null,
       effort: "high",
       permission_mode: "default",
+      sandbox: false,
       interactive: true,
       prompt: "Implement",
+    });
+
+    const agySerialized = serializeWorkflowSteps([
+      {
+        stepType: "ai_agent",
+        label: "Agy Step",
+        agent: "antigravity",
+        model: "gemini-4-neon-high",
+        effort: "high",
+        permissionMode: "accept-edits",
+        sandbox: true,
+        interactive: false,
+        prompt: "Build feature",
+      },
+    ]);
+    expect(agySerialized[0].config).toEqual({
+      agent: "antigravity",
+      model: "gemini-4-neon-high",
+      effort: null,
+      permission_mode: "accept-edits",
+      sandbox: true,
+      interactive: false,
+      prompt: "Build feature",
     });
 
     // draft is null when tool !== "create_pull_request"; pull_number 0 preserved

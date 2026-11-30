@@ -56,8 +56,15 @@ pub fn detect_coding_agents() -> Vec<DetectedCodingAgent> {
     let mut agents = Vec::new();
     if let Some(path) = resolve_claude_binary() {
         agents.push(DetectedCodingAgent {
-            id: "claude".to_string(),
+            id: crate::db::AGENT_ID_CLAUDE.to_string(),
             name: "Claude Code".to_string(),
+            path: path.to_string_lossy().into_owned(),
+        });
+    }
+    if let Some(path) = super::antigravity::resolve_antigravity_binary() {
+        agents.push(DetectedCodingAgent {
+            id: crate::db::AGENT_ID_ANTIGRAVITY.to_string(),
+            name: "Antigravity".to_string(),
             path: path.to_string_lossy().into_owned(),
         });
     }
@@ -398,27 +405,32 @@ pub(crate) fn run_ai_agent_step(
     worktree_path: &str,
     config: &workflow_spec::AiAgentConfig,
 ) -> bool {
-    if config.agent != "claude" {
-        runner.emit_and_append_log(
-            task_id,
-            &item.step_key,
-            &format!("Unsupported coding agent: {}\n", config.agent),
-        );
-        runner.finish_step(task_id, &item.step_key, "failed", Some(&item.command));
-        return false;
+    match config.agent.as_str() {
+        crate::db::AGENT_ID_CLAUDE => {
+            let Some(binary) = resolve_claude_binary() else {
+                runner.emit_and_append_log(
+                    task_id,
+                    &item.step_key,
+                    "Claude Code CLI (`claude`) was not found in PATH or standard install directories.\n",
+                );
+                runner.finish_step(task_id, &item.step_key, "failed", Some(&item.command));
+                return false;
+            };
+            run_ai_agent_step_with_binary(runner, task_id, item, worktree_path, config, &binary)
+        }
+        crate::db::AGENT_ID_ANTIGRAVITY => {
+            super::antigravity::run_antigravity_step(runner, task_id, item, worktree_path, config)
+        }
+        other => {
+            runner.emit_and_append_log(
+                task_id,
+                &item.step_key,
+                &format!("Unsupported coding agent: {other}\n"),
+            );
+            runner.finish_step(task_id, &item.step_key, "failed", Some(&item.command));
+            false
+        }
     }
-
-    let Some(binary) = resolve_claude_binary() else {
-        runner.emit_and_append_log(
-            task_id,
-            &item.step_key,
-            "Claude Code CLI (`claude`) was not found in PATH or standard install directories.\n",
-        );
-        runner.finish_step(task_id, &item.step_key, "failed", Some(&item.command));
-        return false;
-    };
-
-    run_ai_agent_step_with_binary(runner, task_id, item, worktree_path, config, &binary)
 }
 
 #[cfg(test)]
@@ -469,6 +481,7 @@ mod tests {
             model: Some("claude-sonnet-4-5".to_string()),
             effort: Some("high".to_string()),
             permission_mode: "acceptEdits".to_string(),
+            sandbox: false,
             interactive: false,
             prompt: "Fix bug".to_string(),
         };
@@ -497,6 +510,7 @@ mod tests {
             model: None,
             effort: None,
             permission_mode: "default".to_string(),
+            sandbox: false,
             interactive: true,
             prompt: "Review PR".to_string(),
         };
@@ -511,6 +525,7 @@ mod tests {
             model: Some("  ".to_string()),
             effort: Some("  medium  ".to_string()),
             permission_mode: "  default  ".to_string(),
+            sandbox: false,
             interactive: false,
             prompt: "  keep leading spaces  ".to_string(),
         };
@@ -681,6 +696,7 @@ mod tests {
             model: Some("sonnet".to_string()),
             effort: None,
             permission_mode: "acceptEdits".to_string(),
+            sandbox: false,
             interactive: true,
             prompt: "Build feature".to_string(),
         };

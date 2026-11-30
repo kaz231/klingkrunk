@@ -68,6 +68,7 @@ export {
   updateProjectWorkflow,
   deleteProjectWorkflow,
   detectCodingAgents,
+  listCodingAgentModels,
 } from "./workflows.js";
 
 export {

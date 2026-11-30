@@ -1,3 +1,4 @@
+use super::antigravity::run_antigravity_oneshot_prompt;
 use super::claude::run_claude_oneshot_prompt;
 use super::engine::{WorkflowExecutionStep, WorkflowRunner};
 use super::prompts::{
@@ -201,6 +202,24 @@ pub(crate) fn run_commit_push_step(
                 cfg,
                 &user_prompt,
             ),
+            "antigravity" => {
+                run_antigravity_oneshot_prompt(
+                    runner,
+                    task_id,
+                    &item.step_key,
+                    worktree_path,
+                    cfg.model.as_deref(),
+                    &user_prompt,
+                )
+                .and_then(|stdout| {
+                    let summary = crate::llm::sanitize_commit_summary(&stdout);
+                    if summary.is_empty() {
+                        Err("Antigravity CLI returned an empty commit summary".to_string())
+                    } else {
+                        Ok(summary)
+                    }
+                })
+            }
             other => Err(format!("Unsupported AI agent for Commit & Push: {other}")),
         };
 

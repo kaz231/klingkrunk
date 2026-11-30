@@ -4,6 +4,7 @@
   import { listLlmModels } from "./api/llm.js";
   import * as projectsApi from "./api/projects.js";
   import * as workflowsApi from "./api/workflows.js";
+  import { CODING_AGENT, isAntigravityAgent } from "./codingAgents.js";
   import GitIcon from "./GitIcon.svelte";
   import WorkflowListSidebar from "./workflows/WorkflowListSidebar.svelte";
   import WorkflowStepCard from "./workflows/WorkflowStepCard.svelte";
@@ -14,6 +15,7 @@
   let workflows = $state([]);
   let detectedAgents = $state([]);
   let llmModels = $state([]);
+  let agentModels = $state({});
   let projectCtx = $state({ ...schema.EMPTY_PROJECT_CONTEXT });
   let loading = $state(false);
   let saving = $state(false);
@@ -33,7 +35,7 @@
   let projectId = $derived(project?.id ?? null);
   let jsTech = $derived(projectCtx.techInfo?.javascript ?? null);
   let stepContext = $derived(
-    schema.buildStepContext(detectedAgents, llmModels, projectCtx),
+    schema.buildStepContext(detectedAgents, llmModels, projectCtx, agentModels),
   );
   let previewBranch = $derived(
     schema.formatSampleBranchPreview(form.branchTemplate),
@@ -83,6 +85,24 @@
         if (disposed || cancelled) return;
         detectedAgents = agents;
         llmModels = models;
+        if (
+          agents.some((a) => isAntigravityAgent(a.id)) &&
+          typeof workflowsApi.listCodingAgentModels === "function"
+        ) {
+          schema
+            .loadQuietly(
+              workflowsApi.listCodingAgentModels(CODING_AGENT.ANTIGRAVITY),
+              [],
+              "Failed to list Antigravity models:",
+            )
+            .then((agyModels) => {
+              if (disposed || cancelled) return;
+              agentModels = {
+                ...agentModels,
+                [CODING_AGENT.ANTIGRAVITY]: agyModels,
+              };
+            });
+        }
       });
     return () => {
       cancelled = true;
