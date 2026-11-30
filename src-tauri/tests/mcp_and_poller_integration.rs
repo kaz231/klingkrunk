@@ -3,13 +3,16 @@ use http_body_util::{BodyExt, Full};
 use hyper::body::Bytes;
 use hyper_util::rt::TokioIo;
 use klingkrunk_app_lib::atlassian_mcp::{
-    AtlassianEndpoints, AtlassianOAuthExchangeParams, complete_atlassian_oauth_with_endpoints,
+    AtlassianEndpoints, AtlassianOAuthExchangeParams, CreateAtlassianIssueParams,
+    complete_atlassian_oauth_with_endpoints, create_atlassian_issue_with_endpoints,
     discover_oauth_metadata_with_endpoints, get_atlassian_issue_with_endpoints,
+    list_atlassian_issue_types_with_endpoints, list_atlassian_projects_with_endpoints,
     register_atlassian_client_with_endpoints, search_atlassian_issues_with_endpoints,
 };
 use klingkrunk_app_lib::db::{
-    NewTask, add_project, create_task, get_connector, get_pr_status, init_schema,
+    ConnectorRecord, NewTask, add_project, create_task, get_connector, get_pr_status, init_schema,
     set_project_github_connector, set_project_slack_connector, update_task_pr_url,
+    upsert_connector,
 };
 use klingkrunk_app_lib::github_mcp::{
     CreatePullRequestParams, GithubEndpoints, find_or_create_pull_request_with_endpoints,
@@ -1131,6 +1134,317 @@ async fn atlassian_oauth_discovery_dcr_refresh_mcp_and_fallbacks() {
         .unwrap();
     assert_eq!(detail.key, "SF-101");
     assert_eq!(detail.description, "ADF body");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn atlassian_mcp_v2_data_envelope_and_jira_lifecycle() {
+    let mcp_text_resp = |id: Option<Value>, payload: Value| {
+        let sse = format!(
+            "event: message\ndata: {}\n\n",
+            json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": {
+                    "content": [{ "type": "text", "text": payload.to_string() }],
+                    "isError": false
+                }
+            })
+        );
+        text_resp(StatusCode::OK, "text/event-stream", &[], &sse)
+    };
+
+    let server = MockHttpServer::start(move |req| {
+        let cap = CapturedRequest::from_http(&req);
+
+        match (cap.method.as_str(), cap.path.as_str()) {
+            // Live MCP v2 tokens return [] from REST accessible-resources.
+            ("GET", "/oauth/token/accessible-resources") => {
+                json_resp(StatusCode::OK, &[], &json!([]))
+            }
+            ("POST", "/v2/mcp") => {
+                assert_eq!(cap.query.get("tools").map(String::as_str), Some("all"));
+                let body = cap.json_body();
+                let rpc_method = body["method"].as_str().unwrap_or("");
+                let id = body.get("id").cloned();
+
+                match rpc_method {
+                    "initialize" => json_resp(
+                        StatusCode::OK,
+                        &[("mcp-session-id", "atl-v2-sess")],
+                        &json!({ "jsonrpc": "2.0", "id": id, "result": { "capabilities": {} } }),
+                    ),
+                    "notifications/initialized" => empty_resp(StatusCode::ACCEPTED, &[]),
+                    "tools/list" => {
+                        let sse = format!(
+                            "event: message\ndata: {}\n\n",
+                            json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "result": {
+                                    "tools": [
+                                        { "name": "getAccessibleAtlassianResources" },
+                                        { "name": "atlassianUserInfo" },
+                                        { "name": "getJiraCurrentUser" },
+                                        { "name": "listJiraProjects" },
+                                        { "name": "listJiraProjectIssueTypesMetadata" },
+                                        { "name": "createJiraIssue" },
+                                        { "name": "searchJiraIssuesUsingJql" },
+                                        { "name": "getJiraIssue" },
+                                        { "name": "listJiraIssueComments" }
+                                    ]
+                                }
+                            })
+                        );
+                        text_resp(StatusCode::OK, "text/event-stream", &[], &sse)
+                    }
+                    "tools/call" => {
+                        let name = body["params"]["name"].as_str().unwrap_or("");
+                        let args = &body["params"]["arguments"];
+                        match name {
+                            "getAccessibleAtlassianResources" => mcp_text_resp(
+                                id,
+                                json!({
+                                    "data": {
+                                        "resources": [{
+                                            "cloudId": "cloud-v2-1",
+                                            "url": "https://live.atlassian.net",
+                                            "products": [{ "id": "jira", "access": "read-write" }]
+                                        }]
+                                    }
+                                }),
+                            ),
+                            "atlassianUserInfo" => mcp_text_resp(
+                                id,
+                                json!({ "data": { "accountId": "acc-v2" } }),
+                            ),
+                            "getJiraCurrentUser" => {
+                                assert_eq!(args["cloudId"], "cloud-v2-1");
+                                mcp_text_resp(
+                                    id,
+                                    json!({
+                                        "data": {
+                                            "accountId": "acc-v2",
+                                            "displayName": "Ada Lovelace",
+                                            "emailAddress": "ada@live.test"
+                                        }
+                                    }),
+                                )
+                            }
+                            "listJiraProjects" => {
+                                assert_eq!(args["cloudId"], "cloud-v2-1");
+                                mcp_text_resp(
+                                    id,
+                                    json!({
+                                        "data": {
+                                            "values": [
+                                                { "id": "10001", "key": "AC", "name": "App Core" }
+                                            ]
+                                        }
+                                    }),
+                                )
+                            }
+                            "listJiraProjectIssueTypesMetadata" => {
+                                assert_eq!(args["cloudId"], "cloud-v2-1");
+                                assert_eq!(args["projectIdOrKey"], "AC");
+                                mcp_text_resp(
+                                    id,
+                                    json!({
+                                        "data": {
+                                            "issueTypes": [
+                                                { "id": "10000", "name": "Task", "description": "Task work" }
+                                            ]
+                                        }
+                                    }),
+                                )
+                            }
+                            "createJiraIssue" => {
+                                assert_eq!(args["cloudId"], "cloud-v2-1");
+                                assert_eq!(args["projectKey"], "AC");
+                                assert_eq!(args["issueType"], "Task");
+                                assert!(args.get("issueTypeName").is_none());
+                                assert_eq!(args["labels"], json!(["backend", "mcp"]));
+                                mcp_text_resp(
+                                    id,
+                                    json!({
+                                        "data": {
+                                            "id": "20001",
+                                            "key": "AC-99"
+                                        }
+                                    }),
+                                )
+                            }
+                            "searchJiraIssuesUsingJql" => {
+                                assert_eq!(args["cloudId"], "cloud-v2-1");
+                                assert_eq!(args["jql"], "updated >= -30d ORDER BY updated DESC");
+                                mcp_text_resp(
+                                    id,
+                                    json!({
+                                        "data": {
+                                            "issues": [{
+                                                "key": "AC-99",
+                                                "fields": {
+                                                    "summary": "Fix MCP v2 envelope",
+                                                    "status": { "name": "To Do" }
+                                                }
+                                            }]
+                                        }
+                                    }),
+                                )
+                            }
+                            "getJiraIssue" => {
+                                assert_eq!(args["cloudId"], "cloud-v2-1");
+                                assert_eq!(args["issueIdOrKey"], "AC-99");
+                                assert_eq!(args["view"], "evidence");
+                                mcp_text_resp(
+                                    id,
+                                    json!({
+                                        "data": {
+                                            "key": "AC-99",
+                                            "fields": {
+                                                "summary": "Fix MCP v2 envelope",
+                                                "description": "Markdown body",
+                                                "issuetype": { "name": "Task" },
+                                                "reporter": { "displayName": "Ada Lovelace" },
+                                                "comment": { "total": 1 }
+                                            }
+                                        }
+                                    }),
+                                )
+                            }
+                            "listJiraIssueComments" => {
+                                assert_eq!(args["cloudId"], "cloud-v2-1");
+                                assert_eq!(args["issueIdOrKey"], "AC-99");
+                                mcp_text_resp(
+                                    id,
+                                    json!({
+                                        "data": {
+                                            "comments": [{
+                                                "author": { "displayName": "Ada Lovelace" },
+                                                "created": "2026-11-30T12:00:00Z",
+                                                "body": "Verified in staging"
+                                            }]
+                                        }
+                                    }),
+                                )
+                            }
+                            other => panic!("unexpected MCP v2 tool: {other}"),
+                        }
+                    }
+                    other => panic!("unexpected MCP v2 method: {other}"),
+                }
+            }
+            _ => panic!("unexpected request: {} {}", cap.method, cap.path),
+        }
+    })
+    .await;
+
+    let base = server.base_url();
+    let endpoints = AtlassianEndpoints {
+        mcp_endpoint: format!("{base}/v2/mcp"),
+        mcp_endpoint_all_tools: format!("{base}/v2/mcp?tools=all"),
+        protected_resource_metadata_url: format!(
+            "{base}/.well-known/oauth-protected-resource/v2/mcp"
+        ),
+        oauth_as_metadata_url: format!("{base}/as/.well-known/oauth-authorization-server"),
+        accessible_resources_url: format!("{base}/oauth/token/accessible-resources"),
+        http_fallback: server.fallback_transport(),
+    };
+
+    let conn = Connection::open_in_memory().unwrap();
+    init_schema(&conn).unwrap();
+    // Seed an existing connected record missing tenant_id/sites_json/account profile
+    upsert_connector(
+        &conn,
+        &ConnectorRecord {
+            id: "atlassian-mcp-v2".to_string(),
+            provider: "atlassian".to_string(),
+            endpoint: endpoints.mcp_endpoint.clone(),
+            client_id: Some("cid-v2".to_string()),
+            client_secret: None,
+            access_token: Some("tok-v2".to_string()),
+            refresh_token: Some("rt-v2".to_string()),
+            token_expires_at: Some(i64::MAX / 2),
+            scope: Some("read:jira:agent-interface write:jira:agent-interface".to_string()),
+            account_name: None,
+            account_email: None,
+            account_id: None,
+            tenant_id: None,
+            tenant_name: None,
+            tenant_url: None,
+            sites_json: Some("[]".to_string()),
+            status: "connected".to_string(),
+            last_error: None,
+            updated_at: String::new(),
+            created_at: String::new(),
+        },
+    )
+    .unwrap();
+    let conn_mutex = Mutex::new(conn);
+    let http = reqwest::Client::builder().no_proxy().build().unwrap();
+
+    // 1. Self-heals cloudId + user profile and lists projects via listJiraProjects
+    let projects = list_atlassian_projects_with_endpoints(&http, &conn_mutex, &endpoints)
+        .await
+        .unwrap();
+    assert_eq!(projects.len(), 1);
+    assert_eq!(projects[0].key, "AC");
+
+    {
+        let guard = conn_mutex.lock().unwrap();
+        let rec = get_connector(&guard, "atlassian-mcp-v2").unwrap().unwrap();
+        assert_eq!(rec.tenant_id.as_deref(), Some("cloud-v2-1"));
+        assert_eq!(
+            rec.tenant_url.as_deref(),
+            Some("https://live.atlassian.net")
+        );
+        assert_eq!(rec.account_name.as_deref(), Some("Ada Lovelace"));
+        assert_eq!(rec.account_email.as_deref(), Some("ada@live.test"));
+        assert_eq!(rec.account_id.as_deref(), Some("acc-v2"));
+    }
+
+    // 2. Lists issue types via listJiraProjectIssueTypesMetadata
+    let types = list_atlassian_issue_types_with_endpoints(&http, &conn_mutex, "AC", &endpoints)
+        .await
+        .unwrap();
+    assert_eq!(types.len(), 1);
+    assert_eq!(types[0].name, "Task");
+
+    // 3. Creates issue with "issueType" and top-level "labels"
+    let created = create_atlassian_issue_with_endpoints(
+        &http,
+        &conn_mutex,
+        CreateAtlassianIssueParams {
+            project_key: "AC",
+            issue_type_name: "Task",
+            summary: "Fix MCP v2 envelope",
+            description: "Markdown body",
+            labels: &["backend".to_string(), "mcp".to_string()],
+        },
+        &endpoints,
+    )
+    .await
+    .unwrap();
+    assert_eq!(created.key, "AC-99");
+    assert_eq!(
+        created.url.as_deref(),
+        Some("https://live.atlassian.net/browse/AC-99")
+    );
+
+    // 4. Empty search uses bounded JQL and parses wrapped issues
+    let issues = search_atlassian_issues_with_endpoints(&http, &conn_mutex, "", None, &endpoints)
+        .await
+        .unwrap();
+    assert_eq!(issues.len(), 1);
+    assert_eq!(issues[0].key, "AC-99");
+
+    // 5. getJiraIssue (evidence view) + listJiraIssueComments
+    let detail = get_atlassian_issue_with_endpoints(&http, &conn_mutex, "AC-99", &endpoints)
+        .await
+        .unwrap();
+    assert_eq!(detail.issue_type.as_deref(), Some("Task"));
+    assert_eq!(detail.reporter.as_deref(), Some("Ada Lovelace"));
+    assert_eq!(detail.comments.len(), 1);
+    assert_eq!(detail.comments[0].body, "Verified in staging");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
