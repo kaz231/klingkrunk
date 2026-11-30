@@ -457,10 +457,6 @@ struct AtlassianUserInfoDto {
     sub: Option<String>,
 }
 
-fn non_empty_string(opt: Option<String>) -> Option<String> {
-    opt.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
-}
-
 pub(crate) fn parse_sites_v2(val: &Value) -> Result<Vec<AtlassianSite>, String> {
     let parsed: AtlassianSitesPayload = decode_mcp_v2_json(val, "accessible resources")?;
     let items = match parsed {
@@ -473,14 +469,15 @@ pub(crate) fn parse_sites_v2(val: &Value) -> Result<Vec<AtlassianSite>, String> 
     let sites: Vec<AtlassianSite> = items
         .into_iter()
         .filter_map(|item| {
-            let id = non_empty_string(item.id).or_else(|| non_empty_string(item.cloud_id))?;
+            let id = crate::text::trim_non_empty(item.id.as_deref())
+                .or_else(|| crate::text::trim_non_empty(item.cloud_id.as_deref()))?;
             let url = item
                 .url
                 .unwrap_or_default()
                 .trim()
                 .trim_end_matches('/')
                 .to_string();
-            let name = non_empty_string(item.name)
+            let name = crate::text::trim_non_empty(item.name.as_deref())
                 .or_else(|| (!url.is_empty()).then(|| url.clone()))
                 .unwrap_or_else(|| id.clone());
             Some(AtlassianSite { id, name, url })
@@ -509,13 +506,25 @@ pub(crate) struct AtlassianUserProfile {
 
 pub(crate) fn parse_user_info_v2(val: &Value) -> Result<AtlassianUserProfile, String> {
     let dto: AtlassianUserInfoDto = decode_mcp_v2_json(val, "user info")?;
-    let name = non_empty_string(dto.name)
-        .or_else(|| non_empty_string(dto.display_name))
-        .or_else(|| non_empty_string(dto.display_name_snake));
-    let email = non_empty_string(dto.email).or_else(|| non_empty_string(dto.email_address));
-    let account_id = non_empty_string(dto.account_id)
-        .or_else(|| non_empty_string(dto.account_id_camel))
-        .or_else(|| non_empty_string(dto.sub));
+    let name = crate::text::trim_non_empty(dto.name.as_deref())
+        .or_else(|| crate::text::trim_non_empty(dto.display_name.as_deref()))
+        .or_else(|| crate::text::trim_non_empty(dto.display_name_snake.as_deref()));
+    let email = crate::text::trim_non_empty(dto.email.as_deref())
+        .or_else(|| crate::text::trim_non_empty(dto.email_address.as_deref()));
+    let account_id = crate::text::trim_non_empty(dto.account_id.as_deref())
+        .or_else(|| crate::text::trim_non_empty(dto.account_id_camel.as_deref()))
+        .or_else(|| crate::text::trim_non_empty(dto.sub.as_deref()));
+
+    if name.is_none() && email.is_none() && account_id.is_none() {
+        eprintln!(
+            "[atlassian_mcp] Unexpected Atlassian MCP v2 user info response (missing name/email/accountId). Raw payload: {val}"
+        );
+        return Err(
+            "Unexpected Atlassian MCP v2 user info response: missing user identity fields"
+                .to_string(),
+        );
+    }
+
     Ok(AtlassianUserProfile {
         name,
         email,
@@ -1531,18 +1540,10 @@ pub async fn get_atlassian_issue_with_endpoints(
     };
 
     let mut detail = parse_issue_detail(&payload, trimmed_key, record.tenant_url.as_deref());
-    let comment_total = payload
-        .get("data")
-        .unwrap_or(&payload)
-        .get("fields")
-        .and_then(|f| f.get("comment"))
-        .and_then(|c| c.get("total"))
-        .and_then(|t| t.as_u64())
-        .unwrap_or(0);
     if detail.comments.is_empty()
-        && comment_total > 0
         && tools.contains(TOOL_LIST_JIRA_ISSUE_COMMENTS)
         && let Some(cloud_id) = resolved_cloud_id
+        && parse_issue_comment_total_v2(&payload) > 0
         && let Ok(comments_payload) = mcp
             .call_tool(
                 TOOL_LIST_JIRA_ISSUE_COMMENTS,
@@ -1639,6 +1640,33 @@ struct AtlassianMcpV2CommentsResponse {
     comments: Vec<AtlassianMcpV2Comment>,
 }
 
+#[derive(Debug, Deserialize)]
+struct AtlassianMcpV2CommentMeta {
+    #[serde(default)]
+    total: u64,
+}
+
+#[derive(Debug, Deserialize)]
+struct AtlassianMcpV2IssueCommentCountFields {
+    #[serde(default)]
+    comment: Option<AtlassianMcpV2CommentMeta>,
+}
+
+#[derive(Debug, Deserialize)]
+struct AtlassianMcpV2IssueCommentCount {
+    #[serde(default)]
+    fields: Option<AtlassianMcpV2IssueCommentCountFields>,
+}
+
+pub(crate) fn parse_issue_comment_total_v2(val: &Value) -> u64 {
+    decode_mcp_v2_json::<AtlassianMcpV2IssueCommentCount>(val, "issue comment count")
+        .ok()
+        .and_then(|dto| dto.fields)
+        .and_then(|fields| fields.comment)
+        .map(|c| c.total)
+        .unwrap_or(0)
+}
+
 fn decode_mcp_v2_json<T: serde::de::DeserializeOwned>(
     val: &Value,
     context: &str,
@@ -1677,11 +1705,12 @@ pub(crate) fn parse_jira_issue_comments_v2(val: &Value) -> Result<Vec<JiraCommen
                 return None;
             }
             let author = c.author.and_then(|a| {
-                non_empty_string(a.display_name).or_else(|| non_empty_string(a.name))
+                crate::text::trim_non_empty(a.display_name.as_deref())
+                    .or_else(|| crate::text::trim_non_empty(a.name.as_deref()))
             });
             Some(JiraComment {
                 author,
-                created: non_empty_string(c.created),
+                created: crate::text::trim_non_empty(c.created.as_deref()),
                 body,
             })
         })
@@ -2283,5 +2312,20 @@ mod tests {
             profile.account_id.as_deref(),
             Some("5bb1da939ba2930990f8081e")
         );
+
+        assert!(parse_user_info_v2(&json!({ "unexpected": true })).is_err());
+        assert!(parse_user_info_v2(&json!({ "data": {} })).is_err());
+    }
+
+    #[test]
+    fn test_parse_issue_comment_total_v2() {
+        let wrapped = json!({ "data": { "fields": { "comment": { "total": 3 } } } });
+        assert_eq!(parse_issue_comment_total_v2(&wrapped), 3);
+
+        let stringified = json!(r#"{"data":{"fields":{"comment":{"total":2}}}}"#);
+        assert_eq!(parse_issue_comment_total_v2(&stringified), 2);
+
+        let without_comment = json!({ "data": { "fields": {} } });
+        assert_eq!(parse_issue_comment_total_v2(&without_comment), 0);
     }
 }
