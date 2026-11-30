@@ -6,11 +6,16 @@
   } from "../api/issueSpecs.js";
   import { detectProjectGithubRepo } from "../api/projects.js";
   import {
+    CODING_AGENT,
+    formatAgentLabel,
     ISSUE_HOSTING,
+    isClaudeAgent,
     isGithubHosting,
     isJiraHosting,
   } from "../issueHosting.js";
   import { CLAUDE_EFFORTS, CLAUDE_MODELS } from "../workflows/stepSchema.js";
+  import IssueSpecHostingFields from "./IssueSpecHostingFields.svelte";
+  import { validateAndBuildSpecInput } from "./specForm.js";
 
   let {
     spec = null,
@@ -34,7 +39,7 @@
   let labelsText = $state("");
   let titleSpec = $state("");
   let descriptionSpec = $state("");
-  let agentId = $state("claude");
+  let agentId = $state(CODING_AGENT.CLAUDE);
   let agentModel = $state("");
   let agentEffort = $state("");
   let formError = $state("");
@@ -58,11 +63,12 @@
     disposed = true;
   });
 
-  // Initialize form whenever `spec` changes
   $effect(() => {
     const s = spec;
     const defaultProjectId = untrack(() => projects[0]?.id ?? "");
-    const defaultAgent = untrack(() => detectedAgents[0]?.id ?? "claude");
+    const defaultAgent = untrack(
+      () => detectedAgents[0]?.id ?? CODING_AGENT.CLAUDE,
+    );
     title = s?.title ?? "";
     projectId = s?.project_id ? String(s.project_id) : String(defaultProjectId);
     issueHosting =
@@ -80,14 +86,12 @@
     formError = "";
   });
 
-  // Load Jira projects when Jira hosting is selected and Atlassian is connected
   $effect(() => {
     if (!isJiraHosting(issueHosting) || !atlassianConnected) return;
     if (untrack(() => jiraProjects.length > 0)) return;
     loadJiraProjects();
   });
 
-  // Load Jira issue types whenever jiraProjectKey changes
   $effect(() => {
     const key = jiraProjectKey.trim();
     if (!isJiraHosting(issueHosting) || !atlassianConnected || !key) {
@@ -98,7 +102,6 @@
     loadJiraIssueTypes(key);
   });
 
-  // Auto-detect GitHub repo when project changes under GitHub hosting (if repo is empty or new spec)
   $effect(() => {
     if (!isGithubHosting(issueHosting) || !projectId) return;
     const proj = projects.find((p) => String(p.id) === String(projectId));
@@ -166,66 +169,31 @@
     }
   }
 
-  function parseLabels(raw) {
-    return raw
-      .split(",")
-      .map((s) => s.trim())
-      .filter(Boolean);
-  }
-
   async function handleSubmit(event) {
     event.preventDefault();
     formError = "";
 
-    const trimmedTitle = title.trim();
-    if (!trimmedTitle) {
-      formError = "Please enter a spec title.";
-      return;
-    }
-    const numericProjectId = Number(projectId);
-    if (!numericProjectId) {
-      formError = "Please select a KlingKrunk project.";
-      return;
-    }
-    if (isJiraHosting(issueHosting)) {
-      if (!jiraProjectKey.trim()) {
-        formError = "Jira project key is required.";
-        return;
-      }
-      if (!jiraIssueType.trim()) {
-        formError = "Jira issue type is required.";
-        return;
-      }
-    } else if (githubRepo.trim() && !githubRepo.trim().includes("/")) {
-      formError = "GitHub repository must be in owner/repo format.";
-      return;
-    }
-    if (!agentId.trim()) {
-      formError = "Please select an AI agent.";
+    const validated = validateAndBuildSpecInput({
+      title,
+      projectId,
+      issueHosting,
+      jiraProjectKey,
+      jiraIssueType,
+      githubRepo,
+      labelsText,
+      titleSpec,
+      descriptionSpec,
+      agentId,
+      agentModel,
+      agentEffort,
+    });
+    if ("error" in validated) {
+      formError = validated.error;
       return;
     }
 
     try {
-      await onSave?.({
-        title: trimmedTitle,
-        project_id: numericProjectId,
-        issue_hosting: issueHosting,
-        jira_project_key: isJiraHosting(issueHosting)
-          ? jiraProjectKey.trim()
-          : null,
-        jira_issue_type: isJiraHosting(issueHosting)
-          ? jiraIssueType.trim()
-          : null,
-        github_repo: isGithubHosting(issueHosting)
-          ? githubRepo.trim() || null
-          : null,
-        labels: parseLabels(labelsText),
-        title_spec: titleSpec.trim(),
-        description_spec: descriptionSpec.trim(),
-        agent_id: agentId.trim(),
-        agent_model: agentModel.trim() || null,
-        agent_effort: agentEffort.trim() || null,
-      });
+      await onSave?.(validated.payload);
     } catch (err) {
       formError = String(err);
     }
@@ -323,254 +291,25 @@
       </div>
     </div>
 
-    <div>
-      <span class="block text-xs font-medium text-slate-300">
-        Issue Hosting
-      </span>
-      <div class="mt-1.5 flex gap-2">
-        <button
-          type="button"
-          onclick={() => (issueHosting = ISSUE_HOSTING.JIRA)}
-          class="flex flex-1 cursor-pointer items-center justify-center gap-2 rounded-lg border px-3 py-2 text-xs font-medium transition {isJiraHosting(
-            issueHosting,
-          )
-            ? 'border-sky-500/60 bg-sky-500/15 text-sky-200'
-            : 'border-slate-700 bg-slate-950 text-slate-400 hover:border-slate-600 hover:text-slate-200'}"
-        >
-          <span>Jira (Atlassian MCP)</span>
-          <span
-            class="h-2 w-2 rounded-full {atlassianConnected
-              ? 'bg-emerald-400'
-              : 'bg-slate-600'}"
-          ></span>
-        </button>
-        <button
-          type="button"
-          onclick={() => (issueHosting = ISSUE_HOSTING.GITHUB)}
-          class="flex flex-1 cursor-pointer items-center justify-center gap-2 rounded-lg border px-3 py-2 text-xs font-medium transition {isGithubHosting(
-            issueHosting,
-          )
-            ? 'border-sky-500/60 bg-sky-500/15 text-sky-200'
-            : 'border-slate-700 bg-slate-950 text-slate-400 hover:border-slate-600 hover:text-slate-200'}"
-        >
-          <span>GitHub (GitHub MCP)</span>
-          <span
-            class="h-2 w-2 rounded-full {githubConnected
-              ? 'bg-emerald-400'
-              : 'bg-slate-600'}"
-          ></span>
-        </button>
-      </div>
-
-      {#if isJiraHosting(issueHosting) && !atlassianConnected}
-        <div
-          class="mt-2 flex items-center justify-between gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200"
-        >
-          <span>
-            Connect Atlassian MCP in Settings to fetch projects and create Jira
-            issues.
-          </span>
-          <button
-            type="button"
-            onclick={() => onOpenSettings?.()}
-            class="shrink-0 cursor-pointer font-semibold text-amber-300 underline hover:text-amber-100"
-          >
-            Connector Settings
-          </button>
-        </div>
-      {:else if isJiraHosting(issueHosting) && atlassianConnected && !atlassianHasWriteScope}
-        <div
-          class="mt-2 flex items-center justify-between gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200"
-        >
-          <span>
-            Atlassian MCP needs write access to create issues. Reconnect
-            Atlassian in Settings.
-          </span>
-          <button
-            type="button"
-            onclick={() => onOpenSettings?.()}
-            class="shrink-0 cursor-pointer font-semibold text-amber-300 underline hover:text-amber-100"
-          >
-            Reconnect
-          </button>
-        </div>
-      {:else if isGithubHosting(issueHosting) && !githubConnected}
-        <div
-          class="mt-2 flex items-center justify-between gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200"
-        >
-          <span>
-            Connect a GitHub account in Settings to create GitHub issues.
-          </span>
-          <button
-            type="button"
-            onclick={() => onOpenSettings?.()}
-            class="shrink-0 cursor-pointer font-semibold text-amber-300 underline hover:text-amber-100"
-          >
-            Connector Settings
-          </button>
-        </div>
-      {/if}
-    </div>
-
-    {#if isJiraHosting(issueHosting)}
-      <div
-        class="space-y-3 rounded-xl border border-slate-800 bg-slate-900/40 p-4"
-      >
-        <div class="grid gap-3 sm:grid-cols-2">
-          <div>
-            <div class="flex items-center justify-between">
-              <label
-                for="issue-spec-jira-project"
-                class="block text-xs font-medium text-slate-300"
-              >
-                Jira Project
-              </label>
-              {#if atlassianConnected}
-                <button
-                  type="button"
-                  onclick={() => loadJiraProjects()}
-                  disabled={loadingJiraProjects}
-                  class="cursor-pointer text-[11px] text-sky-400 hover:text-sky-300 disabled:opacity-50"
-                >
-                  {loadingJiraProjects ? "Loading..." : "Refresh"}
-                </button>
-              {/if}
-            </div>
-            {#if jiraProjects.length > 0}
-              <select
-                id="issue-spec-jira-project"
-                bind:value={jiraProjectKey}
-                class="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-100 focus:border-sky-500 focus:ring-1 focus:ring-sky-500 focus:outline-none"
-              >
-                <option value="">Select Jira project...</option>
-                {#each jiraProjects as jp (jp.key)}
-                  <option value={jp.key}>{jp.key} — {jp.name}</option>
-                {/each}
-                {#if jiraProjectKey && !jiraProjects.some((jp) => jp.key === jiraProjectKey)}
-                  <option value={jiraProjectKey}>{jiraProjectKey}</option>
-                {/if}
-              </select>
-            {:else}
-              <input
-                id="issue-spec-jira-project"
-                type="text"
-                bind:value={jiraProjectKey}
-                placeholder="e.g. ENG"
-                class="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-100 placeholder-slate-500 focus:border-sky-500 focus:ring-1 focus:ring-sky-500 focus:outline-none"
-              />
-            {/if}
-            {#if jiraProjectsError}
-              <p class="mt-1 text-[11px] text-amber-400">
-                Using manual input ({jiraProjectsError})
-              </p>
-            {/if}
-          </div>
-
-          <div>
-            <label
-              for="issue-spec-jira-type"
-              class="block text-xs font-medium text-slate-300"
-            >
-              Issue Type
-              {#if loadingJiraTypes}
-                <span class="ml-1 text-[11px] text-slate-500">
-                  (loading...)
-                </span>
-              {/if}
-            </label>
-            {#if jiraIssueTypes.length > 0}
-              <select
-                id="issue-spec-jira-type"
-                bind:value={jiraIssueType}
-                class="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-100 focus:border-sky-500 focus:ring-1 focus:ring-sky-500 focus:outline-none"
-              >
-                <option value="">Select issue type...</option>
-                {#each jiraIssueTypes as jt (jt.id)}
-                  <option value={jt.name}>{jt.name}</option>
-                {/each}
-                {#if jiraIssueType && !jiraIssueTypes.some((jt) => jt.name === jiraIssueType)}
-                  <option value={jiraIssueType}>{jiraIssueType}</option>
-                {/if}
-              </select>
-            {:else}
-              <input
-                id="issue-spec-jira-type"
-                type="text"
-                bind:value={jiraIssueType}
-                placeholder="e.g. Story, Bug, Task"
-                class="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-100 placeholder-slate-500 focus:border-sky-500 focus:ring-1 focus:ring-sky-500 focus:outline-none"
-              />
-            {/if}
-            {#if jiraTypesError}
-              <p class="mt-1 text-[11px] text-amber-400">
-                Using manual input ({jiraTypesError})
-              </p>
-            {/if}
-          </div>
-        </div>
-
-        <div>
-          <label
-            for="issue-spec-labels"
-            class="block text-xs font-medium text-slate-300"
-          >
-            Labels <span class="text-slate-500">
-              (comma-separated, optional)
-            </span>
-          </label>
-          <input
-            id="issue-spec-labels"
-            type="text"
-            bind:value={labelsText}
-            placeholder="e.g. backend, api, q4"
-            class="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-100 placeholder-slate-500 focus:border-sky-500 focus:ring-1 focus:ring-sky-500 focus:outline-none"
-          />
-        </div>
-      </div>
-    {:else}
-      <div
-        class="grid gap-3 rounded-xl border border-slate-800 bg-slate-900/40 p-4 sm:grid-cols-2"
-      >
-        <div>
-          <label
-            for="issue-spec-github-repo"
-            class="block text-xs font-medium text-slate-300"
-          >
-            GitHub Repository
-            {#if detectingRepo}
-              <span class="ml-1 text-[11px] text-slate-500">
-                (detecting...)
-              </span>
-            {/if}
-          </label>
-          <input
-            id="issue-spec-github-repo"
-            type="text"
-            bind:value={githubRepo}
-            placeholder="owner/repo (auto-detected from project)"
-            class="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs text-slate-100 placeholder-slate-500 focus:border-sky-500 focus:ring-1 focus:ring-sky-500 focus:outline-none"
-          />
-        </div>
-
-        <div>
-          <label
-            for="issue-spec-gh-labels"
-            class="block text-xs font-medium text-slate-300"
-          >
-            Labels <span class="text-slate-500">
-              (comma-separated, optional)
-            </span>
-          </label>
-          <input
-            id="issue-spec-gh-labels"
-            type="text"
-            bind:value={labelsText}
-            placeholder="e.g. enhancement, frontend"
-            class="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-100 placeholder-slate-500 focus:border-sky-500 focus:ring-1 focus:ring-sky-500 focus:outline-none"
-          />
-        </div>
-      </div>
-    {/if}
+    <IssueSpecHostingFields
+      bind:issueHosting
+      bind:jiraProjectKey
+      bind:jiraIssueType
+      bind:githubRepo
+      bind:labelsText
+      {atlassianConnected}
+      {atlassianHasWriteScope}
+      {githubConnected}
+      {jiraProjects}
+      {loadingJiraProjects}
+      {jiraProjectsError}
+      {jiraIssueTypes}
+      {loadingJiraTypes}
+      {jiraTypesError}
+      {detectingRepo}
+      onRefreshJiraProjects={loadJiraProjects}
+      {onOpenSettings}
+    />
 
     <div class="space-y-3">
       <div>
@@ -627,13 +366,13 @@
             {/each}
             {#if !agentDetected}
               <option value={agentId}>
-                {agentId === "claude" ? "Claude Code" : agentId} (not detected)
+                {formatAgentLabel(agentId)} (not detected)
               </option>
             {/if}
           </select>
         </div>
 
-        {#if agentId === "claude"}
+        {#if isClaudeAgent(agentId)}
           <div>
             <label
               for="issue-spec-model"

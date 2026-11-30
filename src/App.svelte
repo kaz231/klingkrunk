@@ -1,7 +1,8 @@
 <script>
   import { onMount } from "svelte";
   import { openExternalUrl } from "./lib/api/system.js";
-  import { formatIssueCreatedToast } from "./lib/issueHosting.js";
+  import { APP_VIEW } from "./lib/appViews.js";
+  import { formatIssueCreatedToast, TOAST_TYPE } from "./lib/issueHosting.js";
   import {
     createConnectorsStore,
     createIssueSpecsStore,
@@ -39,7 +40,7 @@
   let toast = $state(null);
   let toastSeq = 0;
 
-  function showToast(message, type = "success", extra = {}) {
+  function showToast(message, type = TOAST_TYPE.SUCCESS, extra = {}) {
     toast = { id: ++toastSeq, message, type, ...extra };
   }
 
@@ -177,7 +178,7 @@
         projectsStore.setProjectErrorMsg("");
       }}
       onSelectIssueSpecs={() => {
-        activeView = "issue-specs";
+        activeView = APP_VIEW.ISSUE_SPECS;
         issueSpecsStore.refresh();
       }}
       onSelectIssues={() => (activeView = "issues")}
@@ -219,7 +220,7 @@
               (selectedWorkflowProjectId = project.id)}
           />
         {/if}
-      {:else if activeView === "issue-specs"}
+      {:else if activeView === APP_VIEW.ISSUE_SPECS}
         <IssueSpecsPanel
           specs={issueSpecsStore.specs}
           loading={issueSpecsStore.loading}

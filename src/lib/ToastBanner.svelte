@@ -1,9 +1,11 @@
 <script>
   import { safeHttpUrl } from "./format.js";
+  import { TOAST_TYPE } from "./issueHosting.js";
 
   let { toast = null, durationMs = 4500, onDismiss } = $props();
 
   let safeLinkUrl = $derived(safeHttpUrl(toast?.linkUrl));
+  let isError = $derived(toast?.type === TOAST_TYPE.ERROR);
 
   $effect(() => {
     if (!toast) return;
@@ -21,14 +23,13 @@
   <div
     role="status"
     aria-live="polite"
-    data-variant={toast.type === "error" ? "error" : "success"}
-    class="fixed right-5 bottom-11 z-50 flex max-w-md items-center gap-3 rounded-xl border px-4 py-3 text-xs shadow-2xl {toast.type ===
-    'error'
+    data-variant={isError ? TOAST_TYPE.ERROR : TOAST_TYPE.SUCCESS}
+    class="fixed right-5 bottom-11 z-50 flex max-w-md items-center gap-3 rounded-xl border px-4 py-3 text-xs shadow-2xl {isError
       ? 'border-rose-500/40 bg-slate-900 text-rose-200'
       : 'border-emerald-500/40 bg-slate-900 text-emerald-200'}"
   >
     <span
-      class="h-2 w-2 shrink-0 rounded-full {toast.type === 'error'
+      class="h-2 w-2 shrink-0 rounded-full {isError
         ? 'bg-rose-400'
         : 'bg-emerald-400'}"
     ></span>

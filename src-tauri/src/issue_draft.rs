@@ -11,6 +11,10 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
+pub const ISSUE_DRAFT_PROGRESS_EVENT: &str = "issue-draft-progress";
+const PROGRESS_KIND_STATUS: &str = "status";
+const PROGRESS_KIND_TOOL: &str = "tool";
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct GeneratedIssueDraft {
     pub title: String,
@@ -251,7 +255,7 @@ pub(crate) fn parse_claude_stream_line(line: &str) -> (Option<(String, String)>,
             if subtype == "init" {
                 return (
                     Some((
-                        "status".to_string(),
+                        PROGRESS_KIND_STATUS.to_string(),
                         "Claude Code session started".to_string(),
                     )),
                     None,
@@ -270,7 +274,10 @@ pub(crate) fn parse_claude_stream_line(line: &str) -> (Option<(String, String)>,
                 for block in contents {
                     let btype = block.get("type").and_then(|v| v.as_str()).unwrap_or("");
                     if btype == "tool_use" {
-                        let name = block.get("name").and_then(|v| v.as_str()).unwrap_or("tool");
+                        let name = block
+                            .get("name")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or(PROGRESS_KIND_TOOL);
                         let detail = block
                             .get("input")
                             .and_then(|inp| {
@@ -281,7 +288,10 @@ pub(crate) fn parse_claude_stream_line(line: &str) -> (Option<(String, String)>,
                             })
                             .map(|d| format!(" ({})", truncate_preview(d, 80)))
                             .unwrap_or_default();
-                        progress = Some(("tool".to_string(), format!("Using {name}{detail}")));
+                        progress = Some((
+                            PROGRESS_KIND_TOOL.to_string(),
+                            format!("Using {name}{detail}"),
+                        ));
                     } else if btype == "text"
                         && let Some(t) = block.get("text").and_then(|v| v.as_str())
                         && !t.trim().is_empty()
@@ -296,7 +306,7 @@ pub(crate) fn parse_claude_stream_line(line: &str) -> (Option<(String, String)>,
                 };
                 if progress.is_none() && combined_text.is_some() {
                     progress = Some((
-                        "status".to_string(),
+                        PROGRESS_KIND_STATUS.to_string(),
                         "Drafting issue content...".to_string(),
                     ));
                 }
@@ -313,7 +323,7 @@ pub(crate) fn parse_claude_stream_line(line: &str) -> (Option<(String, String)>,
                 .map(ToString::to_string);
             (
                 Some((
-                    "status".to_string(),
+                    PROGRESS_KIND_STATUS.to_string(),
                     "Finished generating draft".to_string(),
                 )),
                 result_text,
@@ -346,7 +356,7 @@ impl IssueDraftAgent for ClaudeIssueDraftAgent {
         on_progress(IssueDraftProgressEvent {
             request_id: req.request_id.clone(),
             message: format!("Starting Claude Code in {}...", req.spec.project_name),
-            kind: "status".to_string(),
+            kind: PROGRESS_KIND_STATUS.to_string(),
         });
 
         let mut cmd = Command::new(&binary);

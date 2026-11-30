@@ -28,12 +28,18 @@ pub const OAUTH_AS_METADATA_URL: &str =
     "https://mcp.atlassian.com/.well-known/oauth-authorization-server";
 pub const ACCESSIBLE_RESOURCES_URL: &str =
     "https://api.atlassian.com/oauth/token/accessible-resources";
+pub const JIRA_WRITE_SCOPE_AGENT: &str = "write:jira:agent-interface";
+pub const JIRA_WRITE_SCOPE_WORK: &str = "write:jira-work";
+const TOOL_GET_VISIBLE_JIRA_PROJECTS: &str = "getVisibleJiraProjects";
+const TOOL_GET_JIRA_ISSUE_TYPES_METADATA: &str = "getJiraProjectIssueTypesMetadata";
+const TOOL_CREATE_JIRA_ISSUE: &str = "createJiraIssue";
+
 pub const REQUESTED_SCOPES: &str = "read:me read:account offline_access email read:jira:agent-interface write:jira:agent-interface search:jira:agent-interface search:rovo:agent-interface";
 
 pub fn has_jira_write_scope(scope: Option<&str>) -> bool {
     scope.is_some_and(|raw| {
         raw.split_whitespace()
-            .any(|s| s == "write:jira:agent-interface" || s == "write:jira-work")
+            .any(|s| s == JIRA_WRITE_SCOPE_AGENT || s == JIRA_WRITE_SCOPE_WORK)
     })
 }
 
@@ -1585,16 +1591,15 @@ pub async fn list_atlassian_projects_with_endpoints(
         connect_atlassian_mcp_session(http.clone(), access_token, endpoints).await?;
     let cloud_id = resolve_cloud_id(http, &mut mcp, &mut record, conn_mutex, endpoints).await?;
 
-    if !tools.is_empty() && !tools.contains("getVisibleJiraProjects") {
-        return Err(
-            "The connected Atlassian MCP session does not expose getVisibleJiraProjects. You can still type the Jira project key manually."
-                .to_string(),
-        );
+    if !tools.is_empty() && !tools.contains(TOOL_GET_VISIBLE_JIRA_PROJECTS) {
+        return Err(format!(
+            "The connected Atlassian MCP session does not expose {TOOL_GET_VISIBLE_JIRA_PROJECTS}. You can still type the Jira project key manually."
+        ));
     }
 
     let payload = mcp
         .call_tool(
-            "getVisibleJiraProjects",
+            TOOL_GET_VISIBLE_JIRA_PROJECTS,
             json!({
                 "cloudId": cloud_id,
                 "action": "create",
@@ -1641,16 +1646,15 @@ pub async fn list_atlassian_issue_types_with_endpoints(
         connect_atlassian_mcp_session(http.clone(), access_token, endpoints).await?;
     let cloud_id = resolve_cloud_id(http, &mut mcp, &mut record, conn_mutex, endpoints).await?;
 
-    if !tools.is_empty() && !tools.contains("getJiraProjectIssueTypesMetadata") {
-        return Err(
-            "The connected Atlassian MCP session does not expose getJiraProjectIssueTypesMetadata. You can still type the issue type manually."
-                .to_string(),
-        );
+    if !tools.is_empty() && !tools.contains(TOOL_GET_JIRA_ISSUE_TYPES_METADATA) {
+        return Err(format!(
+            "The connected Atlassian MCP session does not expose {TOOL_GET_JIRA_ISSUE_TYPES_METADATA}. You can still type the issue type manually."
+        ));
     }
 
     let payload = mcp
         .call_tool(
-            "getJiraProjectIssueTypesMetadata",
+            TOOL_GET_JIRA_ISSUE_TYPES_METADATA,
             json!({
                 "cloudId": cloud_id,
                 "projectIdOrKey": trimmed_key
@@ -1704,7 +1708,7 @@ pub async fn create_atlassian_issue_with_endpoints(
 
     let (mut mcp, tools) =
         connect_atlassian_mcp_session(http.clone(), access_token, endpoints).await?;
-    if !tools.is_empty() && !tools.contains("createJiraIssue") {
+    if !tools.is_empty() && !tools.contains(TOOL_CREATE_JIRA_ISSUE) {
         return Err(
             "Atlassian MCP does not have permission to create Jira issues. Please disconnect and reconnect Atlassian MCP v2 in Settings → Connectors to grant write access."
                 .to_string(),
@@ -1729,7 +1733,10 @@ pub async fn create_atlassian_issue_with_endpoints(
         );
     }
 
-    let payload = mcp.call_tool("createJiraIssue", args).await.map_err(|err| {
+    let payload = mcp
+        .call_tool(TOOL_CREATE_JIRA_ISSUE, args)
+        .await
+        .map_err(|err| {
         if err.to_lowercase().contains("forbidden") || err.to_lowercase().contains("scope") {
             format!(
                 "{err}. Try disconnecting and reconnecting Atlassian MCP v2 in Settings → Connectors to grant Jira write access."

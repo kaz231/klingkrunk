@@ -1,5 +1,6 @@
 <script>
   import GitIcon from "./GitIcon.svelte";
+  import { APP_VIEW } from "./appViews.js";
   import logoUrl from "../../resources/logo.jpeg";
 
   let {
@@ -219,9 +220,9 @@
     <button
       type="button"
       onclick={() => onSelectIssueSpecs?.()}
-      aria-current={activeView === "issue-specs" ? "page" : undefined}
+      aria-current={activeView === APP_VIEW.ISSUE_SPECS ? "page" : undefined}
       class="flex w-full cursor-pointer items-center justify-between gap-2.5 rounded-lg px-2.5 py-2 text-left text-sm font-medium transition focus-visible:ring-2 focus-visible:ring-sky-500 focus-visible:outline-none {activeView ===
-      'issue-specs'
+      APP_VIEW.ISSUE_SPECS
         ? 'bg-sky-500/15 text-white ring-1 ring-sky-500/30'
         : 'text-slate-300 hover:bg-slate-800/70 hover:text-white'}"
     >
@@ -234,7 +235,7 @@
           stroke-linecap="round"
           stroke-linejoin="round"
           aria-hidden="true"
-          class="h-4 w-4 shrink-0 {activeView === 'issue-specs'
+          class="h-4 w-4 shrink-0 {activeView === APP_VIEW.ISSUE_SPECS
             ? 'text-sky-400'
             : 'text-slate-400'}"
         >

@@ -8,7 +8,17 @@
     generateIssueDraft,
   } from "../api/issueSpecs.js";
   import { detectProjectGithubRepo } from "../api/projects.js";
-  import { ISSUE_HOSTING, isJiraHosting } from "../issueHosting.js";
+  import {
+    formatAgentLabel,
+    ISSUE_HOSTING,
+    isJiraHosting,
+  } from "../issueHosting.js";
+  import IssueSpecDraftPreview from "./IssueSpecDraftPreview.svelte";
+  import {
+    getMcpBlockedReason,
+    makeDraftRequestId,
+    parseGithubOwnerRepo,
+  } from "./specRunner.js";
 
   let {
     spec,
@@ -56,7 +66,6 @@
     unlistenProgress();
   });
 
-  // Reset runner state when switching to a different spec
   let lastSpecId = null;
   $effect(() => {
     const id = spec?.id ?? null;
@@ -73,30 +82,14 @@
     }
   });
 
-  let mcpBlockedReason = $derived.by(() => {
-    if (!spec) return null;
-    if (isJiraHosting(spec.issue_hosting)) {
-      if (!atlassianConnected) {
-        return "Atlassian MCP is not connected. Connect it in Settings to create Jira issues.";
-      }
-      if (!atlassianHasWriteScope) {
-        return "Atlassian MCP needs Jira write permission. Reconnect Atlassian in Settings to create issues.";
-      }
-    } else if (!githubConnected) {
-      return "No GitHub account is connected. Connect GitHub in Settings to create GitHub issues.";
-    }
-    return null;
-  });
-
-  function makeRequestId() {
-    if (
-      typeof crypto !== "undefined" &&
-      typeof crypto.randomUUID === "function"
-    ) {
-      return crypto.randomUUID();
-    }
-    return `draft-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-  }
+  let mcpBlockedReason = $derived(
+    getMcpBlockedReason({
+      spec,
+      atlassianConnected,
+      atlassianHasWriteScope,
+      githubConnected,
+    }),
+  );
 
   async function resolveGithubOwnerRepo() {
     let full = spec.github_repo?.trim() ?? "";
@@ -106,16 +99,13 @@
         full = `${detected[0]}/${detected[1]}`;
       }
     }
-    const parts = full
-      .split("/")
-      .map((p) => p.trim())
-      .filter(Boolean);
-    if (parts.length !== 2) {
+    const parsed = parseGithubOwnerRepo(full);
+    if (!parsed) {
       throw new Error(
         "Could not determine GitHub repository (owner/repo). Edit this spec to set the repository.",
       );
     }
-    return { owner: parts[0], repo: parts[1] };
+    return parsed;
   }
 
   async function submitIssueToHosting(title, description) {
@@ -176,7 +166,7 @@
       errorMsg = "Please describe the task before generating.";
       return;
     }
-    const reqId = makeRequestId();
+    const reqId = makeDraftRequestId();
     activeRequestId = reqId;
     generating = true;
     errorMsg = "";
@@ -264,7 +254,8 @@
         class="mt-1.5 flex flex-wrap items-center gap-2 text-xs text-slate-400"
       >
         <span>
-          Project: <strong class="font-medium text-slate-200">
+          Project:
+          <strong class="font-medium text-slate-200">
             {spec.project_name}
           </strong>
         </span>
@@ -289,7 +280,7 @@
         <span>
           Agent:
           <strong class="font-medium text-slate-200">
-            {spec.agent_id === "claude" ? "Claude Code" : spec.agent_id}
+            {formatAgentLabel(spec.agent_id)}
             {#if spec.agent_model}
               ({spec.agent_model})
             {/if}
@@ -469,93 +460,19 @@
     {/if}
 
     {#if draft && !generating}
-      <section
-        aria-label="Issue Draft Preview"
-        class="space-y-4 rounded-xl border border-slate-700/80 bg-slate-900/60 p-5"
-      >
-        <div class="flex items-center justify-between gap-2">
-          <h3 class="text-sm font-semibold text-white">Draft Preview</h3>
-          <span class="text-[11px] text-slate-400">
-            Review and edit before creating
-          </span>
-        </div>
-
-        <div>
-          <label
-            for="draft-issue-title"
-            class="block text-xs font-medium text-slate-300"
-          >
-            Issue Title
-          </label>
-          <input
-            id="draft-issue-title"
-            type="text"
-            bind:value={draftTitle}
-            disabled={creating}
-            class="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 focus:border-sky-500 focus:ring-1 focus:ring-sky-500 focus:outline-none"
-          />
-        </div>
-
-        <div>
-          <label
-            for="draft-issue-description"
-            class="block text-xs font-medium text-slate-300"
-          >
-            Issue Description (Markdown)
-          </label>
-          <textarea
-            id="draft-issue-description"
-            rows="10"
-            bind:value={draftDescription}
-            disabled={creating}
-            class="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs leading-relaxed text-slate-100 focus:border-sky-500 focus:ring-1 focus:ring-sky-500 focus:outline-none"
-          ></textarea>
-        </div>
-
-        <div
-          class="flex flex-wrap items-center gap-2 border-t border-slate-800 pt-3"
-        >
-          <input
-            type="text"
-            bind:value={regenFeedback}
-            disabled={creating}
-            placeholder="Optional feedback to regenerate (e.g. 'add edge cases', 'make shorter')..."
-            class="min-w-0 flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-slate-100 placeholder-slate-500 focus:border-sky-500 focus:ring-1 focus:ring-sky-500 focus:outline-none"
-          />
-          <button
-            type="button"
-            onclick={() => runGeneration({ isRegenerate: true })}
-            disabled={creating}
-            class="cursor-pointer rounded-lg border border-slate-700 px-3 py-1.5 text-xs font-medium text-slate-300 transition hover:bg-slate-800 hover:text-white disabled:opacity-50"
-          >
-            Regenerate
-          </button>
-        </div>
-
-        <div class="flex items-center justify-end gap-2 pt-1">
-          <button
-            type="button"
-            onclick={() => {
-              draft = null;
-              errorMsg = "";
-            }}
-            disabled={creating}
-            class="cursor-pointer rounded-lg border border-slate-700 px-3.5 py-2 text-xs font-medium text-slate-300 transition hover:bg-slate-800 hover:text-white disabled:opacity-50"
-          >
-            Discard
-          </button>
-          <button
-            type="button"
-            onclick={handleApproveDraft}
-            disabled={creating ||
-              Boolean(mcpBlockedReason) ||
-              !draftTitle.trim()}
-            class="cursor-pointer rounded-lg bg-emerald-500 px-4 py-2 text-xs font-semibold text-slate-950 transition hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            {creating ? "Creating Issue..." : "Approve & Create Issue"}
-          </button>
-        </div>
-      </section>
+      <IssueSpecDraftPreview
+        bind:draftTitle
+        bind:draftDescription
+        bind:regenFeedback
+        {creating}
+        mcpBlocked={Boolean(mcpBlockedReason)}
+        onRegenerate={() => runGeneration({ isRegenerate: true })}
+        onDiscard={() => {
+          draft = null;
+          errorMsg = "";
+        }}
+        onApprove={handleApproveDraft}
+      />
     {/if}
   </div>
 </div>

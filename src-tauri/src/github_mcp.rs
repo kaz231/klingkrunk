@@ -120,14 +120,17 @@ pub const ALLOWED_TOOLS: &[&str] = &[
     "actions_run_trigger",
 ];
 
+const TOOL_ISSUE_WRITE: &str = "issue_write";
+const TOOL_CREATE_ISSUE: &str = "create_issue";
+
 /// Internal GitHub MCP tools needed by KlingKrunk's own automation (not exposed in `ALLOWED_TOOLS`).
 const INTERNAL_MCP_TOOLS: &[&str] = &[
     "list_pull_requests",
     "list_issues",
     "search_issues",
     "issue_read",
-    "issue_write",
-    "create_issue",
+    TOOL_ISSUE_WRITE,
+    TOOL_CREATE_ISSUE,
 ];
 
 pub fn is_allowed_tool(name: &str) -> bool {
@@ -1583,7 +1586,7 @@ pub async fn create_github_issue_with_endpoints(
         obj.insert("labels".to_string(), json!(params.labels));
     }
 
-    let val = match session.call_tool("issue_write", write_args).await {
+    let val = match session.call_tool(TOOL_ISSUE_WRITE, write_args).await {
         Ok(v) => v,
         Err(first_err) => {
             let mut fallback_args = json!({
@@ -1598,7 +1601,7 @@ pub async fn create_github_issue_with_endpoints(
                 obj.insert("labels".to_string(), json!(params.labels));
             }
             session
-                .call_tool("create_issue", fallback_args)
+                .call_tool(TOOL_CREATE_ISSUE, fallback_args)
                 .await
                 .map_err(|_| first_err)?
         }

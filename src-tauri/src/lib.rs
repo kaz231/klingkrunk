@@ -849,7 +849,7 @@ async fn generate_issue_draft(
 
     tauri::async_runtime::spawn_blocking(move || {
         let on_progress = |ev: issue_draft::IssueDraftProgressEvent| {
-            let _ = app.emit("issue-draft-progress", ev);
+            let _ = app.emit(issue_draft::ISSUE_DRAFT_PROGRESS_EVENT, ev);
         };
         let res = agent.generate_draft(&req, &cancel_flag, &on_progress);
         jobs_arc.unregister(&req_id_for_cleanup);

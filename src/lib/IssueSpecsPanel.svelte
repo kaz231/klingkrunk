@@ -1,9 +1,19 @@
 <script>
   import { onMount } from "svelte";
   import { detectCodingAgents } from "./api/workflows.js";
-  import { isGithubHosting, isJiraHosting } from "./issueHosting.js";
+  import {
+    isConnectorConnected,
+    isGithubHosting,
+    isJiraHosting,
+  } from "./issueHosting.js";
   import IssueSpecEditor from "./issueSpecs/IssueSpecEditor.svelte";
   import IssueSpecRunner from "./issueSpecs/IssueSpecRunner.svelte";
+
+  const PANEL_MODE = Object.freeze({
+    RUN: "run",
+    CREATE: "create",
+    EDIT: "edit",
+  });
 
   let {
     specs = [],
@@ -20,17 +30,15 @@
   } = $props();
 
   let selectedSpecId = $state(null);
-  let mode = $state("run"); // "run" | "create" | "edit"
+  let mode = $state(PANEL_MODE.RUN);
   let saving = $state(false);
   let detectedAgents = $state([]);
 
-  let atlassianConnected = $derived(connectorStatus?.status === "connected");
+  let atlassianConnected = $derived(isConnectorConnected(connectorStatus));
   let atlassianHasWriteScope = $derived(
     Boolean(connectorStatus?.has_jira_write_scope),
   );
-  let githubConnected = $derived(
-    githubAccounts.some((a) => a.status === "connected"),
-  );
+  let githubConnected = $derived(githubAccounts.some(isConnectorConnected));
 
   let selectedSpec = $derived(
     specs.find((s) => s.id === selectedSpecId) ?? specs[0] ?? null,
@@ -46,20 +54,20 @@
 
   function selectSpec(id) {
     selectedSpecId = id;
-    mode = "run";
+    mode = PANEL_MODE.RUN;
   }
 
   async function handleSave(input) {
     saving = true;
     try {
-      if (mode === "edit" && selectedSpec) {
+      if (mode === PANEL_MODE.EDIT && selectedSpec) {
         const updated = await onUpdateSpec?.(selectedSpec.id, input);
         selectedSpecId = updated?.id ?? selectedSpec.id;
       } else {
         const created = await onCreateSpec?.(input);
         selectedSpecId = created?.id ?? null;
       }
-      mode = "run";
+      mode = PANEL_MODE.RUN;
     } finally {
       saving = false;
     }
@@ -70,7 +78,7 @@
     if (selectedSpecId === id) {
       selectedSpecId = null;
     }
-    mode = "run";
+    mode = PANEL_MODE.RUN;
   }
 </script>
 
@@ -91,7 +99,7 @@
       </div>
       <button
         type="button"
-        onclick={() => (mode = "create")}
+        onclick={() => (mode = PANEL_MODE.CREATE)}
         class="inline-flex cursor-pointer items-center gap-1 rounded-lg bg-sky-500/15 px-2.5 py-1.5 text-xs font-medium text-sky-300 ring-1 ring-sky-500/30 transition hover:bg-sky-500/25"
       >
         <span aria-hidden="true">+</span>
@@ -125,7 +133,7 @@
       {:else}
         {#each specs as item (item.id)}
           {@const isSelected =
-            mode !== "create" && selectedSpec?.id === item.id}
+            mode !== PANEL_MODE.CREATE && selectedSpec?.id === item.id}
           <button
             type="button"
             onclick={() => selectSpec(item.id)}
@@ -165,9 +173,9 @@
   </aside>
 
   <section class="min-w-0 flex-1 overflow-hidden">
-    {#if mode === "create" || (mode === "edit" && selectedSpec)}
+    {#if mode === PANEL_MODE.CREATE || (mode === PANEL_MODE.EDIT && selectedSpec)}
       <IssueSpecEditor
-        spec={mode === "edit" ? selectedSpec : null}
+        spec={mode === PANEL_MODE.EDIT ? selectedSpec : null}
         {projects}
         {detectedAgents}
         {atlassianConnected}
@@ -175,7 +183,7 @@
         {githubConnected}
         {saving}
         onSave={handleSave}
-        onCancel={() => (mode = "run")}
+        onCancel={() => (mode = PANEL_MODE.RUN)}
         {onOpenSettings}
       />
     {:else if selectedSpec}
@@ -184,7 +192,7 @@
         {atlassianConnected}
         {atlassianHasWriteScope}
         {githubConnected}
-        onEdit={() => (mode = "edit")}
+        onEdit={() => (mode = PANEL_MODE.EDIT)}
         onDelete={handleDelete}
         {onOpenSettings}
         {onIssueCreated}
@@ -204,7 +212,7 @@
           </p>
           <button
             type="button"
-            onclick={() => (mode = "create")}
+            onclick={() => (mode = PANEL_MODE.CREATE)}
             class="mt-5 inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-sky-500 px-4 py-2 text-xs font-semibold text-slate-950 transition hover:bg-sky-400"
           >
             <span aria-hidden="true">+</span>
