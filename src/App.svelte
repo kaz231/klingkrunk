@@ -2,7 +2,7 @@
   import { onMount } from "svelte";
   import { openExternalUrl } from "./lib/api/system.js";
   import { APP_VIEW } from "./lib/appViews.js";
-  import { formatIssueCreatedToast, TOAST_TYPE } from "./lib/issueHosting.js";
+  import { formatIssueCreatedToast } from "./lib/issueHosting.js";
   import {
     createConnectorsStore,
     createIssueSpecsStore,
@@ -27,7 +27,7 @@
   import TaskTabBar from "./lib/TaskTabBar.svelte";
   import StatusFooter from "./lib/StatusFooter.svelte";
   import ForceArchiveDialog from "./lib/ForceArchiveDialog.svelte";
-  import ToastBanner from "./lib/ToastBanner.svelte";
+  import ToastBanner, { TOAST_TYPE } from "./lib/ToastBanner.svelte";
 
   let now = $state(Date.now());
   let settingsOpen = $state(false);

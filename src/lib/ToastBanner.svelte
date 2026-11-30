@@ -1,6 +1,12 @@
+<script module>
+  export const TOAST_TYPE = Object.freeze({
+    SUCCESS: "success",
+    ERROR: "error",
+  });
+</script>
+
 <script>
   import { safeHttpUrl } from "./format.js";
-  import { TOAST_TYPE } from "./issueHosting.js";
 
   let { toast = null, durationMs = 4500, onDismiss } = $props();
 

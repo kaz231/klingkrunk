@@ -1,13 +1,9 @@
 // @ts-check
+import { TOAST_TYPE } from "./ToastBanner.svelte";
 
 export const ISSUE_HOSTING = Object.freeze({
   JIRA: "jira",
   GITHUB: "github",
-});
-
-export const TOAST_TYPE = Object.freeze({
-  SUCCESS: "success",
-  ERROR: "error",
 });
 
 export const CONNECTOR_STATUS = Object.freeze({
