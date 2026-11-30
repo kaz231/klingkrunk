@@ -1,11 +1,8 @@
 <script>
   import { onMount } from "svelte";
   import { detectCodingAgents } from "./api/workflows.js";
-  import {
-    isConnectorConnected,
-    isGithubHosting,
-    isJiraHosting,
-  } from "./issueHosting.js";
+  import { isConnectorConnected } from "./connectors.js";
+  import { isGithubHosting, isJiraHosting } from "./issueHosting.js";
   import IssueSpecEditor from "./issueSpecs/IssueSpecEditor.svelte";
   import IssueSpecRunner from "./issueSpecs/IssueSpecRunner.svelte";
 

@@ -25,11 +25,11 @@ Always pass `--no-default-features` to `cargo test`/`cargo bench` unless editing
 - **Backend domain boundary**: Keep `src-tauri/src/db/`, `workflow_runner/`, `mcp_client.rs`, `oauth_callback.rs`, `pr_poller.rs`, `telemetry.rs`, `terminal.rs`, and `llm.rs` free of `&tauri::AppHandle` and `#[tauri::command]`. Place Tauri wiring in `src-tauri/src/tauri_adapters.rs` and command entrypoints in `src-tauri/src/lib.rs`.
 - **SQLite & locking**: Never hold the `DbState` mutex across filesystem, git subprocess, or network I/O. Wrap multi-statement mutations in transactions (`WAL` and `foreign_keys = ON` are required).
 - **Hermetic git**: Use the hermetic git command helper in `src-tauri/src/git.rs` so tests never read host `~/.gitconfig`.
-- **Reuse constants & enums**: Define and reuse constants/enums (both Rust and JS) for identifiers and comparisons; never inline or duplicate raw string/number literals.
+- **Reuse constants & enums**: Define and reuse constants/enums (both Rust and JS) for identifiers and comparisons, co-located with their owning component or domain module (e.g., `TOAST_TYPE` in `ToastBanner.svelte`, `CODING_AGENT` in `codingAgents.js`, `CONNECTOR_STATUS` in `connectors.js`); never mix unrelated constants into one helper or duplicate raw string/number literals.
 - **Extract & bubble pure transformations by scope**: Keep orchestration/domain/persistence/transport files (e.g., `src/App.svelte`, `db/*.rs`) focused on their core concern. Extract stateless transformations (formatting, filtering, mapping, toast/label builders — using concise iterator/array pipelines) and place them at the lowest common ancestor of their callers:
   - **Single-module use**: Place in a sibling domain/type module next to the caller (e.g., `db/text.rs` next to `db/issue_specs.rs`).
   - **Multi-module use**: When a second module needs an existing transformation, bubble it up to their nearest shared parent (`src-tauri/src/text.rs`, `src/lib/issueHosting.js`) instead of duplicating it or importing across sibling layers.
-- **Testing strategy**: Cover new features with Playwright E2E happy-path tests (`tests/e2e/`, using the Page Object Model in `tests/e2e/pages/`); cover edge cases, validation, and error paths in unit and integration tests.
+- **Testing strategy**: Cover new features with Playwright E2E happy-path tests (`tests/e2e/`, using the Page Object Model in `tests/e2e/pages/`); unit-test extracted pure helper/validation modules and cover edge cases and error paths in unit and integration tests.
 - **Do not touch**: Never hand-edit generated files under `src-tauri/gen/` or commit credentials/tokens.
 
 ## Parallel Worktrees

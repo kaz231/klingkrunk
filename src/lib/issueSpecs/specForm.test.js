@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { CODING_AGENT, ISSUE_HOSTING } from "../issueHosting.js";
+import { CODING_AGENT } from "../codingAgents.js";
+import { ISSUE_HOSTING } from "../issueHosting.js";
 import { parseLabels, validateAndBuildSpecInput } from "./specForm.js";
 
 const BASE_JIRA_FIELDS = {

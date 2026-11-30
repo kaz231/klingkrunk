@@ -8,8 +8,10 @@
   import {
     CODING_AGENT,
     formatAgentLabel,
-    ISSUE_HOSTING,
     isClaudeAgent,
+  } from "../codingAgents.js";
+  import {
+    ISSUE_HOSTING,
     isGithubHosting,
     isJiraHosting,
   } from "../issueHosting.js";

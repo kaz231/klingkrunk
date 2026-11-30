@@ -8,11 +8,8 @@
     generateIssueDraft,
   } from "../api/issueSpecs.js";
   import { detectProjectGithubRepo } from "../api/projects.js";
-  import {
-    formatAgentLabel,
-    ISSUE_HOSTING,
-    isJiraHosting,
-  } from "../issueHosting.js";
+  import { formatAgentLabel } from "../codingAgents.js";
+  import { ISSUE_HOSTING, isJiraHosting } from "../issueHosting.js";
   import IssueSpecDraftPreview from "./IssueSpecDraftPreview.svelte";
   import {
     getMcpBlockedReason,
