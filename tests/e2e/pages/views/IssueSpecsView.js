@@ -1,0 +1,57 @@
+export class IssueSpecsView {
+  constructor(page) {
+    this.page = page;
+    this.sidebar = page.locator("aside[aria-label='Issue spec templates']");
+    this.heading = this.sidebar.getByRole("heading", {
+      level: 1,
+      name: "Issue Specs",
+    });
+    this.newSpecButton = this.sidebar.getByRole("button", {
+      name: /New Spec/,
+    });
+
+    // Editor fields
+    this.specTitleInput = page.getByLabel("Spec Title");
+    this.projectSelect = page.getByLabel("KlingKrunk Project");
+    this.jiraHostingButton = page.getByRole("button", {
+      name: "Jira (Atlassian MCP)",
+    });
+    this.githubHostingButton = page.getByRole("button", {
+      name: "GitHub (GitHub MCP)",
+    });
+    this.jiraProjectField = page.getByLabel("Jira Project");
+    this.jiraIssueTypeField = page.getByLabel(/Issue Type/);
+    this.githubRepoInput = page.getByLabel(/GitHub Repository/);
+    this.labelsInput = page.getByLabel(/Labels/);
+    this.titleSpecInput = page.getByLabel("Title Spec");
+    this.descriptionSpecInput = page.getByLabel("Description Spec");
+    this.createSpecButton = page.getByRole("button", { name: "Create Spec" });
+    this.saveChangesButton = page.getByRole("button", { name: "Save Changes" });
+
+    // Runner fields
+    this.taskDescriptionInput = page.getByLabel("Describe the task");
+    this.reviewDraftCheckbox = page.getByLabel(
+      "See a draft first before creating the issue",
+    );
+    this.generateDraftButton = page.getByRole("button", {
+      name: "Generate Draft",
+    });
+    this.generateAndCreateButton = page.getByRole("button", {
+      name: "Generate & Create Issue",
+    });
+    this.draftPreview = page.locator(
+      "section[aria-label='Issue Draft Preview']",
+    );
+    this.draftTitleInput = page.getByLabel("Issue Title");
+    this.draftDescriptionInput = page.getByLabel(
+      "Issue Description (Markdown)",
+    );
+    this.approveAndCreateButton = page.getByRole("button", {
+      name: "Approve & Create Issue",
+    });
+  }
+
+  specListItem(title) {
+    return this.sidebar.getByRole("button", { name: new RegExp(title) });
+  }
+}

@@ -29,6 +29,7 @@ Always pass `--no-default-features` to `cargo test`/`cargo bench` unless editing
 - **Extract & bubble pure transformations by scope**: Keep orchestration/domain/persistence/transport files (e.g., `src/App.svelte`, `db/*.rs`) focused on their core concern. Extract stateless transformations (formatting, filtering, mapping, toast/label builders — using concise iterator/array pipelines) and place them at the lowest common ancestor of their callers:
   - **Single-module use**: Place in a sibling domain/type module next to the caller (e.g., `db/text.rs` next to `db/issue_specs.rs`).
   - **Multi-module use**: When a second module needs an existing transformation, bubble it up to their nearest shared parent (`src-tauri/src/text.rs`, `src/lib/issueHosting.js`) instead of duplicating it or importing across sibling layers.
+- **Testing strategy**: Cover new features with Playwright E2E happy-path tests (`tests/e2e/`, using the Page Object Model in `tests/e2e/pages/`); cover edge cases, validation, and error paths in unit and integration tests.
 - **Do not touch**: Never hand-edit generated files under `src-tauri/gen/` or commit credentials/tokens.
 
 ## Parallel Worktrees

@@ -18,6 +18,7 @@ import { CreateTaskDialog } from "./dialogs/CreateTaskDialog.js";
 import { SettingsDialog } from "./dialogs/SettingsDialog.js";
 import { RightSidebarDrawer } from "./drawers/RightSidebarDrawer.js";
 import { IssuesView } from "./views/IssuesView.js";
+import { IssueSpecsView } from "./views/IssueSpecsView.js";
 import { ProjectsView } from "./views/ProjectsView.js";
 import { ProjectWorkflowsView } from "./views/ProjectWorkflowsView.js";
 import { TaskTimelineView } from "./views/TaskTimelineView.js";
@@ -37,6 +38,7 @@ export class AppPage {
     this.projects = new ProjectsView(page);
     this.workflows = new ProjectWorkflowsView(page);
     this.issues = new IssuesView(page);
+    this.issueSpecs = new IssueSpecsView(page);
     this.drawer = new RightSidebarDrawer(page);
     this.createTaskDialog = new CreateTaskDialog(page);
     this.settingsDialog = new SettingsDialog(page);

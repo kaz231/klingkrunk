@@ -902,6 +902,7 @@ export function createAtlassianStatus(overrides = {}) {
     sites: connected
       ? [{ id: "s-1", name: "Acme", url: "https://acme.atlassian.net" }]
       : [],
+    has_jira_write_scope: connected,
     last_error: null,
     updated_at: connected ? "2026-11-28T09:00:00Z" : null,
     ...overrides,
