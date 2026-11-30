@@ -6,16 +6,18 @@
   } from "../api/issueSpecs.js";
   import { detectProjectGithubRepo } from "../api/projects.js";
   import {
+    agentSupportsEffort,
+    buildAgentModelOptions,
+    CLAUDE_EFFORTS,
     CODING_AGENT,
     formatAgentLabel,
-    isClaudeAgent,
+    isCodingAgentWithModels,
   } from "../codingAgents.js";
   import {
     ISSUE_HOSTING,
     isGithubHosting,
     isJiraHosting,
   } from "../issueHosting.js";
-  import { CLAUDE_EFFORTS, CLAUDE_MODELS } from "../workflows/stepSchema.js";
   import IssueSpecHostingFields from "./IssueSpecHostingFields.svelte";
   import { validateAndBuildSpecInput } from "./specForm.js";
 
@@ -23,6 +25,7 @@
     spec = null,
     projects = [],
     detectedAgents = [],
+    agentModels = {},
     atlassianConnected = false,
     atlassianHasWriteScope = false,
     githubConnected = false,
@@ -360,7 +363,12 @@
           </label>
           <select
             id="issue-spec-agent"
-            bind:value={agentId}
+            value={agentId}
+            onchange={(e) => {
+              agentId = e.currentTarget.value;
+              agentModel = "";
+              agentEffort = "";
+            }}
             class="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-100 focus:border-sky-500 focus:ring-1 focus:ring-sky-500 focus:outline-none"
           >
             {#each detectedAgents as ag (ag.id)}
@@ -374,7 +382,7 @@
           </select>
         </div>
 
-        {#if isClaudeAgent(agentId)}
+        {#if isCodingAgentWithModels(agentId)}
           <div>
             <label
               for="issue-spec-model"
@@ -387,29 +395,31 @@
               bind:value={agentModel}
               class="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-100 focus:border-sky-500 focus:ring-1 focus:ring-sky-500 focus:outline-none"
             >
-              {#each CLAUDE_MODELS as opt (opt.value)}
+              {#each buildAgentModelOptions(agentId, agentModels, agentModel) as opt (opt.value)}
                 <option value={opt.value}>{opt.label}</option>
               {/each}
             </select>
           </div>
 
-          <div>
-            <label
-              for="issue-spec-effort"
-              class="block text-xs font-medium text-slate-300"
-            >
-              Effort
-            </label>
-            <select
-              id="issue-spec-effort"
-              bind:value={agentEffort}
-              class="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-100 focus:border-sky-500 focus:ring-1 focus:ring-sky-500 focus:outline-none"
-            >
-              {#each CLAUDE_EFFORTS as opt (opt.value)}
-                <option value={opt.value}>{opt.label}</option>
-              {/each}
-            </select>
-          </div>
+          {#if agentSupportsEffort(agentId)}
+            <div>
+              <label
+                for="issue-spec-effort"
+                class="block text-xs font-medium text-slate-300"
+              >
+                Effort
+              </label>
+              <select
+                id="issue-spec-effort"
+                bind:value={agentEffort}
+                class="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-100 focus:border-sky-500 focus:ring-1 focus:ring-sky-500 focus:outline-none"
+              >
+                {#each CLAUDE_EFFORTS as opt (opt.value)}
+                  <option value={opt.value}>{opt.label}</option>
+                {/each}
+              </select>
+            </div>
+          {/if}
         {/if}
       </div>
       <p class="text-[11px] text-slate-500">

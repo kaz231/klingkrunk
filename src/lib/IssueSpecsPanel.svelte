@@ -1,6 +1,10 @@
 <script>
-  import { onMount } from "svelte";
-  import { detectCodingAgents } from "./api/workflows.js";
+  import { onDestroy, onMount } from "svelte";
+  import {
+    detectCodingAgents,
+    listCodingAgentModels,
+  } from "./api/workflows.js";
+  import { loadDynamicAgentModels } from "./codingAgents.js";
   import { isConnectorConnected } from "./connectors.js";
   import { isGithubHosting, isJiraHosting } from "./issueHosting.js";
   import IssueSpecEditor from "./issueSpecs/IssueSpecEditor.svelte";
@@ -30,6 +34,12 @@
   let mode = $state(PANEL_MODE.RUN);
   let saving = $state(false);
   let detectedAgents = $state([]);
+  let agentModels = $state({});
+  let disposed = false;
+
+  onDestroy(() => {
+    disposed = true;
+  });
 
   let atlassianConnected = $derived(isConnectorConnected(connectorStatus));
   let atlassianHasWriteScope = $derived(
@@ -43,9 +53,19 @@
 
   onMount(async () => {
     try {
-      detectedAgents = await detectCodingAgents();
+      const agents = await detectCodingAgents();
+      if (disposed) return;
+      detectedAgents = agents;
+      loadDynamicAgentModels(
+        agents,
+        listCodingAgentModels,
+        (id, list) => {
+          agentModels = { ...agentModels, [id]: list };
+        },
+        () => disposed,
+      );
     } catch {
-      detectedAgents = [];
+      if (!disposed) detectedAgents = [];
     }
   });
 
@@ -175,6 +195,7 @@
         spec={mode === PANEL_MODE.EDIT ? selectedSpec : null}
         {projects}
         {detectedAgents}
+        {agentModels}
         {atlassianConnected}
         {atlassianHasWriteScope}
         {githubConnected}

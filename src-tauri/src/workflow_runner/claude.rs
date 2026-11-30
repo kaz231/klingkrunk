@@ -1,90 +1,101 @@
 use super::TaskAgentTerminalEvent;
 use super::engine::{WorkflowExecutionStep, WorkflowRunner};
 use super::shell::stream_command_for_step;
+use crate::coding_agents::{
+    CodingAgentId, PERMISSION_MODE_DEFAULT, augmented_path_env, resolve_claude_binary,
+};
 use crate::workflow_spec;
-use serde::Serialize;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
 
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
-pub struct DetectedCodingAgent {
-    pub id: String,
-    pub name: String,
-    pub path: String,
-}
+pub(crate) const STEP_STATUS_COMPLETED: &str = "completed";
+pub(crate) const STEP_STATUS_FAILED: &str = "failed";
 
-pub(crate) fn is_executable_file(path: &Path) -> bool {
-    if !path.is_file() {
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn run_interactive_agent_pty(
+    runner: &WorkflowRunner,
+    task_id: i64,
+    item: &WorkflowExecutionStep,
+    worktree_path: &str,
+    agent_display_name: &str,
+    binary: &Path,
+    args: &[String],
+    extra_env: &[(&str, String)],
+) -> bool {
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let terminal_id = format!("agent-{}-{}-{}", task_id, item.step_key, ts);
+    let (tx, rx) = mpsc::channel::<bool>();
+
+    if let Err(err) = runner.terminal.spawn_pty(
+        terminal_id.clone(),
+        Some(worktree_path.to_string()),
+        &binary.to_string_lossy(),
+        args,
+        extra_env,
+        120,
+        32,
+        Some(tx),
+    ) {
+        runner.emit_and_append_log(
+            task_id,
+            &item.step_key,
+            &format!("Failed to start interactive {agent_display_name} session: {err}\n"),
+        );
+        runner.finish_step(
+            task_id,
+            &item.step_key,
+            STEP_STATUS_FAILED,
+            Some(&item.command),
+        );
         return false;
     }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if let Ok(meta) = std::fs::metadata(path) {
-            return meta.permissions().mode() & 0o111 != 0;
-        }
-    }
-    true
-}
 
-/// Resolves the `claude` CLI binary from PATH or common macOS install directories.
-pub fn resolve_claude_binary() -> Option<PathBuf> {
-    if let Ok(path_var) = std::env::var("PATH") {
-        for dir in std::env::split_paths(&path_var) {
-            let candidate = dir.join("claude");
-            if is_executable_file(&candidate) {
-                return Some(candidate);
-            }
-        }
-    }
+    runner.events.emit_agent_terminal(TaskAgentTerminalEvent {
+        task_id,
+        step_key: item.step_key.clone(),
+        terminal_id: terminal_id.clone(),
+        title: item.title.clone(),
+    });
 
-    let mut fallback_candidates = Vec::new();
-    if let Ok(home) = std::env::var("HOME") {
-        fallback_candidates.push(PathBuf::from(home).join(".local/bin/claude"));
-    }
-    fallback_candidates.push(PathBuf::from("/opt/homebrew/bin/claude"));
-    fallback_candidates.push(PathBuf::from("/usr/local/bin/claude"));
+    runner.emit_and_append_log(
+        task_id,
+        &item.step_key,
+        &format!(
+            "Started interactive {agent_display_name} session ({terminal_id}). Waiting for session to exit...\n"
+        ),
+    );
 
-    fallback_candidates
-        .into_iter()
-        .find(|p| is_executable_file(p))
-}
-
-/// Detects locally available coding agent CLIs.
-pub fn detect_coding_agents() -> Vec<DetectedCodingAgent> {
-    let mut agents = Vec::new();
-    if let Some(path) = resolve_claude_binary() {
-        agents.push(DetectedCodingAgent {
-            id: "claude".to_string(),
-            name: "Claude Code".to_string(),
-            path: path.to_string_lossy().into_owned(),
-        });
+    let succeeded = rx.recv().unwrap_or(false);
+    if succeeded {
+        runner.emit_and_append_log(
+            task_id,
+            &item.step_key,
+            &format!("\nInteractive {agent_display_name} session completed (exit 0).\n"),
+        );
+        runner.finish_step(
+            task_id,
+            &item.step_key,
+            STEP_STATUS_COMPLETED,
+            Some(&item.command),
+        );
+    } else {
+        runner.emit_and_append_log(
+            task_id,
+            &item.step_key,
+            &format!("\nInteractive {agent_display_name} session exited with non-zero status.\n"),
+        );
+        runner.finish_step(
+            task_id,
+            &item.step_key,
+            STEP_STATUS_FAILED,
+            Some(&item.command),
+        );
     }
-    agents
-}
-
-pub(crate) fn augmented_path_env(binary_path: &Path) -> String {
-    let mut dirs: Vec<PathBuf> = Vec::new();
-    if let Some(parent) = binary_path.parent() {
-        dirs.push(parent.to_path_buf());
-    }
-    if let Ok(existing) = std::env::var("PATH") {
-        for d in std::env::split_paths(&existing) {
-            if !dirs.contains(&d) {
-                dirs.push(d);
-            }
-        }
-    }
-    for extra in ["/opt/homebrew/bin", "/usr/local/bin"] {
-        let p = PathBuf::from(extra);
-        if !dirs.contains(&p) {
-            dirs.push(p);
-        }
-    }
-    std::env::join_paths(dirs)
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_default()
+    succeeded
 }
 
 pub(crate) fn build_claude_args(
@@ -115,7 +126,7 @@ pub(crate) fn build_claude_args(
         }
     }
     let perm = config.permission_mode.trim();
-    if !perm.is_empty() && perm != "default" {
+    if !perm.is_empty() && perm != PERMISSION_MODE_DEFAULT {
         args.push("--permission-mode".to_string());
         args.push(perm.to_string());
     }
@@ -302,17 +313,13 @@ pub(crate) fn run_ai_agent_step_with_binary(
 
     if config.interactive {
         let args = build_claude_args(config, false, settings_path.as_deref());
-        let ts = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_millis())
-            .unwrap_or(0);
-        let terminal_id = format!("agent-{}-{}-{}", task_id, item.step_key, ts);
-        let (tx, rx) = mpsc::channel::<bool>();
-
-        if let Err(err) = runner.terminal.spawn_pty(
-            terminal_id.clone(),
-            Some(worktree_path.to_string()),
-            &binary.to_string_lossy(),
+        return run_interactive_agent_pty(
+            runner,
+            task_id,
+            item,
+            worktree_path,
+            CodingAgentId::Claude.display_name(),
+            binary,
             &args,
             &[
                 ("PATH", path_env),
@@ -324,51 +331,7 @@ pub(crate) fn run_ai_agent_step_with_binary(
                 ("OTEL_METRIC_EXPORT_INTERVAL", "5000".to_string()),
                 ("OTEL_RESOURCE_ATTRIBUTES", otel_attrs),
             ],
-            120,
-            32,
-            Some(tx),
-        ) {
-            runner.emit_and_append_log(
-                task_id,
-                &item.step_key,
-                &format!("Failed to start interactive Claude Code session: {err}\n"),
-            );
-            runner.finish_step(task_id, &item.step_key, "failed", Some(&item.command));
-            return false;
-        }
-
-        runner.events.emit_agent_terminal(TaskAgentTerminalEvent {
-            task_id,
-            step_key: item.step_key.clone(),
-            terminal_id: terminal_id.clone(),
-            title: item.title.clone(),
-        });
-
-        runner.emit_and_append_log(
-            task_id,
-            &item.step_key,
-            &format!(
-                "Started interactive Claude Code session ({terminal_id}). Waiting for session to exit...\n"
-            ),
         );
-
-        let succeeded = rx.recv().unwrap_or(false);
-        if succeeded {
-            runner.emit_and_append_log(
-                task_id,
-                &item.step_key,
-                "\nInteractive Claude Code session completed (exit 0).\n",
-            );
-            runner.finish_step(task_id, &item.step_key, "completed", Some(&item.command));
-        } else {
-            runner.emit_and_append_log(
-                task_id,
-                &item.step_key,
-                "\nInteractive Claude Code session exited with non-zero status.\n",
-            );
-            runner.finish_step(task_id, &item.step_key, "failed", Some(&item.command));
-        }
-        return succeeded;
     }
 
     let args = build_claude_args(config, true, settings_path.as_deref());
@@ -398,27 +361,42 @@ pub(crate) fn run_ai_agent_step(
     worktree_path: &str,
     config: &workflow_spec::AiAgentConfig,
 ) -> bool {
-    if config.agent != "claude" {
-        runner.emit_and_append_log(
-            task_id,
-            &item.step_key,
-            &format!("Unsupported coding agent: {}\n", config.agent),
-        );
-        runner.finish_step(task_id, &item.step_key, "failed", Some(&item.command));
-        return false;
+    match CodingAgentId::parse(&config.agent) {
+        Some(CodingAgentId::Claude) => {
+            let Some(binary) = resolve_claude_binary() else {
+                runner.emit_and_append_log(
+                    task_id,
+                    &item.step_key,
+                    "Claude Code CLI (`claude`) was not found in PATH or standard install directories.\n",
+                );
+                runner.finish_step(
+                    task_id,
+                    &item.step_key,
+                    STEP_STATUS_FAILED,
+                    Some(&item.command),
+                );
+                return false;
+            };
+            run_ai_agent_step_with_binary(runner, task_id, item, worktree_path, config, &binary)
+        }
+        Some(CodingAgentId::Antigravity) => {
+            super::antigravity::run_antigravity_step(runner, task_id, item, worktree_path, config)
+        }
+        None => {
+            runner.emit_and_append_log(
+                task_id,
+                &item.step_key,
+                &format!("Unsupported coding agent: {}\n", config.agent),
+            );
+            runner.finish_step(
+                task_id,
+                &item.step_key,
+                STEP_STATUS_FAILED,
+                Some(&item.command),
+            );
+            false
+        }
     }
-
-    let Some(binary) = resolve_claude_binary() else {
-        runner.emit_and_append_log(
-            task_id,
-            &item.step_key,
-            "Claude Code CLI (`claude`) was not found in PATH or standard install directories.\n",
-        );
-        runner.finish_step(task_id, &item.step_key, "failed", Some(&item.command));
-        return false;
-    };
-
-    run_ai_agent_step_with_binary(runner, task_id, item, worktree_path, config, &binary)
 }
 
 #[cfg(test)]
@@ -426,9 +404,10 @@ mod tests {
     use super::super::engine::WorkflowExecutionStep;
     use super::super::test_fixtures::{build_test_runner_harness, seed_setup_test_task};
     use super::{
-        build_claude_args, is_executable_file, parse_claude_oneshot_object,
-        parse_claude_oneshot_output, run_ai_agent_step_with_binary,
+        build_claude_args, parse_claude_oneshot_object, parse_claude_oneshot_output,
+        run_ai_agent_step_with_binary,
     };
+    use crate::coding_agents::is_executable_file;
     use crate::{db, workflow_spec};
     use std::path::Path;
 
@@ -469,6 +448,7 @@ mod tests {
             model: Some("claude-sonnet-4-5".to_string()),
             effort: Some("high".to_string()),
             permission_mode: "acceptEdits".to_string(),
+            sandbox: false,
             interactive: false,
             prompt: "Fix bug".to_string(),
         };
@@ -497,6 +477,7 @@ mod tests {
             model: None,
             effort: None,
             permission_mode: "default".to_string(),
+            sandbox: false,
             interactive: true,
             prompt: "Review PR".to_string(),
         };
@@ -511,6 +492,7 @@ mod tests {
             model: Some("  ".to_string()),
             effort: Some("  medium  ".to_string()),
             permission_mode: "  default  ".to_string(),
+            sandbox: false,
             interactive: false,
             prompt: "  keep leading spaces  ".to_string(),
         };
@@ -681,6 +663,7 @@ mod tests {
             model: Some("sonnet".to_string()),
             effort: None,
             permission_mode: "acceptEdits".to_string(),
+            sandbox: false,
             interactive: true,
             prompt: "Build feature".to_string(),
         };

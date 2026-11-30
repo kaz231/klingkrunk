@@ -7,6 +7,7 @@ import { invoke } from "@tauri-apps/api/core";
  * @property {string | null} model
  * @property {string | null} effort
  * @property {string} permission_mode
+ * @property {boolean} [sandbox]
  * @property {boolean} interactive
  * @property {string} prompt
  */
@@ -185,8 +186,22 @@ export function deleteProjectWorkflow(workflowId) {
 }
 
 /**
+ * @typedef {Object} CodingAgentModel
+ * @property {string} id
+ * @property {string} label
+ */
+
+/**
  * @returns {Promise<DetectedCodingAgent[]>}
  */
 export function detectCodingAgents() {
   return invoke("detect_coding_agents");
+}
+
+/**
+ * @param {string} agentId
+ * @returns {Promise<CodingAgentModel[]>}
+ */
+export function listCodingAgentModels(agentId) {
+  return invoke("list_coding_agent_models", { agentId });
 }

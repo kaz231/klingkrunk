@@ -1,6 +1,8 @@
-use crate::db::AGENT_ID_CLAUDE;
+use crate::coding_agents::{
+    AGENT_ID_ANTIGRAVITY, AGENT_ID_CLAUDE, CodingAgentId, PERMISSION_MODE_PLAN, augmented_path_env,
+    resolve_antigravity_binary, resolve_claude_binary,
+};
 use crate::text::{trim_non_empty, truncate_preview};
-use crate::workflow_runner::{augmented_path_env, resolve_claude_binary};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -34,8 +36,7 @@ pub struct AiAgentRunRequest {
 
 /// Agent-agnostic service interface for executing a prompt via a local coding agent CLI.
 ///
-/// New coding agents (e.g., Codex, Antigravity) implement this trait and register in
-/// [`resolve_ai_agent`].
+/// New coding agents implement this trait and register in [`resolve_ai_agent`].
 pub trait AiAgentService: Send + Sync {
     #[allow(dead_code)]
     fn id(&self) -> &'static str;
@@ -82,12 +83,97 @@ impl AiAgentJobRegistry {
 
 /// Resolves a coding agent service implementation by ID.
 pub fn resolve_ai_agent(agent_id: &str) -> Result<Box<dyn AiAgentService>, String> {
-    match agent_id.trim().to_ascii_lowercase().as_str() {
-        AGENT_ID_CLAUDE => Ok(Box::new(ClaudeAgentService)),
-        other => Err(format!(
-            "Unsupported AI agent '{other}'. Currently supported: {AGENT_ID_CLAUDE}."
+    match CodingAgentId::parse(agent_id) {
+        Some(CodingAgentId::Claude) => Ok(Box::new(ClaudeAgentService)),
+        Some(CodingAgentId::Antigravity) => Ok(Box::new(AntigravityAgentService)),
+        None => Err(format!(
+            "Unsupported AI agent '{}'. Currently supported: {AGENT_ID_CLAUDE}, {AGENT_ID_ANTIGRAVITY}.",
+            agent_id.trim()
         )),
     }
+}
+
+/// Spawns a CLI subprocess with piped stdout/stderr, streams each stdout line to `on_stdout_line`,
+/// polls `cancel_flag` every 100ms, and checks the final exit status.
+fn run_streaming_cli_command(
+    agent_label: &str,
+    mut cmd: Command,
+    cancel_flag: &AtomicBool,
+    mut on_stdout_line: impl FnMut(&str),
+) -> Result<(), String> {
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("Failed to start {agent_label} CLI: {e}"))?;
+
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| format!("Failed to capture {agent_label} stdout"))?;
+    let stderr = child.stderr.take();
+
+    let stderr_handle = thread::spawn(move || {
+        let mut buf = String::new();
+        if let Some(err_stream) = stderr {
+            let reader = BufReader::new(err_stream);
+            for line in reader.lines().map_while(Result::ok) {
+                if !buf.is_empty() {
+                    buf.push('\n');
+                }
+                buf.push_str(&line);
+            }
+        }
+        buf
+    });
+
+    let (tx, rx) = std::sync::mpsc::channel::<String>();
+    let stdout_handle = thread::spawn(move || {
+        let reader = BufReader::new(stdout);
+        for line in reader.lines().map_while(Result::ok) {
+            if tx.send(line).is_err() {
+                break;
+            }
+        }
+    });
+
+    loop {
+        if cancel_flag.load(Ordering::SeqCst) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("AI agent run cancelled.".to_string());
+        }
+
+        match rx.recv_timeout(Duration::from_millis(100)) {
+            Ok(line) => on_stdout_line(&line),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+    }
+
+    let _ = stdout_handle.join();
+    let status = child
+        .wait()
+        .map_err(|e| format!("Failed waiting for {agent_label} CLI: {e}"))?;
+    let stderr_text = stderr_handle.join().unwrap_or_default();
+
+    if cancel_flag.load(Ordering::SeqCst) {
+        return Err("AI agent run cancelled.".to_string());
+    }
+
+    if !status.success() {
+        let detail = stderr_text.trim();
+        if detail.is_empty() {
+            return Err(format!("{agent_label} exited with status {status}"));
+        }
+        return Err(format!(
+            "{agent_label} failed: {}",
+            truncate_preview(detail, 400)
+        ));
+    }
+
+    Ok(())
 }
 
 /// Parses one line of Claude CLI `stream-json` stdout, returning an optional `(kind, message)`
@@ -222,14 +308,11 @@ impl AiAgentService for ClaudeAgentService {
             .arg("--output-format")
             .arg("stream-json")
             .arg("--verbose")
-            .arg("--no-session-persistence")
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+            .arg("--no-session-persistence");
 
         if req.read_only {
             cmd.arg("--permission-mode")
-                .arg("plan")
+                .arg(PERMISSION_MODE_PLAN)
                 .arg("--allowedTools")
                 .arg("Read,Glob,Grep");
         }
@@ -240,112 +323,278 @@ impl AiAgentService for ClaudeAgentService {
             cmd.arg("--effort").arg(effort);
         }
 
-        let mut child = cmd
-            .spawn()
-            .map_err(|e| format!("Failed to start Claude Code CLI: {e}"))?;
-
-        let stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| "Failed to capture Claude Code stdout".to_string())?;
-        let stderr = child.stderr.take();
-
-        let stderr_handle = thread::spawn(move || {
-            let mut buf = String::new();
-            if let Some(err_stream) = stderr {
-                let reader = BufReader::new(err_stream);
-                for line in reader.lines().map_while(Result::ok) {
-                    if !buf.is_empty() {
-                        buf.push('\n');
-                    }
-                    buf.push_str(&line);
-                }
-            }
-            buf
-        });
-
-        let (tx, rx) = std::sync::mpsc::channel::<String>();
-        let stdout_handle = thread::spawn(move || {
-            let reader = BufReader::new(stdout);
-            for line in reader.lines().map_while(Result::ok) {
-                if tx.send(line).is_err() {
-                    break;
-                }
-            }
-        });
-
         let mut final_result_text: Option<String> = None;
         let mut last_assistant_text: Option<String> = None;
         let mut raw_fallback = String::new();
 
-        loop {
-            if cancel_flag.load(Ordering::SeqCst) {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err("AI agent run cancelled.".to_string());
+        run_streaming_cli_command("Claude Code", cmd, cancel_flag, |line| {
+            if !raw_fallback.is_empty() {
+                raw_fallback.push('\n');
             }
+            raw_fallback.push_str(line);
 
-            match rx.recv_timeout(Duration::from_millis(100)) {
-                Ok(line) => {
-                    if !raw_fallback.is_empty() {
-                        raw_fallback.push('\n');
-                    }
-                    raw_fallback.push_str(&line);
+            let is_result_line = serde_json::from_str::<Value>(line.trim())
+                .ok()
+                .and_then(|v| {
+                    v.get("type")
+                        .and_then(|t| t.as_str())
+                        .map(|s| s == "result")
+                })
+                .unwrap_or(false);
 
-                    let is_result_line = serde_json::from_str::<Value>(line.trim())
-                        .ok()
-                        .and_then(|v| {
-                            v.get("type")
-                                .and_then(|t| t.as_str())
-                                .map(|s| s == "result")
-                        })
-                        .unwrap_or(false);
-
-                    let (progress, text) = parse_claude_stream_line(&line);
-                    if let Some((kind, message)) = progress {
-                        on_progress(AiAgentProgressEvent {
-                            request_id: req.request_id.clone(),
-                            message,
-                            kind,
-                        });
-                    }
-                    if let Some(t) = text {
-                        if is_result_line {
-                            final_result_text = Some(t);
-                        } else {
-                            last_assistant_text = Some(t);
-                        }
-                    }
+            let (progress, text) = parse_claude_stream_line(line);
+            if let Some((kind, message)) = progress {
+                on_progress(AiAgentProgressEvent {
+                    request_id: req.request_id.clone(),
+                    message,
+                    kind,
+                });
+            }
+            if let Some(t) = text {
+                if is_result_line {
+                    final_result_text = Some(t);
+                } else {
+                    last_assistant_text = Some(t);
                 }
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
-                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
             }
-        }
-
-        let _ = stdout_handle.join();
-        let status = child
-            .wait()
-            .map_err(|e| format!("Failed waiting for Claude Code CLI: {e}"))?;
-        let stderr_text = stderr_handle.join().unwrap_or_default();
-
-        if cancel_flag.load(Ordering::SeqCst) {
-            return Err("AI agent run cancelled.".to_string());
-        }
-
-        if !status.success() {
-            let detail = stderr_text.trim();
-            if detail.is_empty() {
-                return Err(format!("Claude Code exited with status {status}"));
-            }
-            return Err(format!(
-                "Claude Code failed: {}",
-                truncate_preview(detail, 400)
-            ));
-        }
+        })?;
 
         Ok(final_result_text
             .or(last_assistant_text)
             .unwrap_or(raw_fallback))
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct AgyStreamEnvelope {
+    #[serde(default)]
+    event: String,
+    #[serde(default)]
+    step_update: Option<AgyStreamStepUpdate>,
+    #[serde(default)]
+    result: Option<AgyStreamResult>,
+}
+
+#[derive(Debug, Deserialize)]
+struct AgyStreamStepUpdate {
+    #[serde(default)]
+    step_type: String,
+    #[serde(default)]
+    text_delta: Option<String>,
+    #[serde(default)]
+    tool_name: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct AgyStreamResult {
+    #[serde(default)]
+    status: Option<String>,
+    #[serde(default)]
+    response: Option<String>,
+    #[serde(default)]
+    error: Option<String>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct ParsedAntigravityStreamLine {
+    pub(crate) progress: Option<(String, String)>,
+    pub(crate) text_delta: Option<String>,
+    pub(crate) final_result: Option<Result<String, String>>,
+}
+
+/// Parses one line of Antigravity CLI (`agy --output-format stream-json`) stdout.
+pub(crate) fn parse_antigravity_stream_line(line: &str) -> ParsedAntigravityStreamLine {
+    let empty = ParsedAntigravityStreamLine {
+        progress: None,
+        text_delta: None,
+        final_result: None,
+    };
+    let trimmed = line.trim();
+    if trimmed.is_empty() || !trimmed.starts_with('{') {
+        return empty;
+    }
+    let envelope = match serde_json::from_str::<AgyStreamEnvelope>(trimmed) {
+        Ok(env) => env,
+        Err(err) => {
+            eprintln!("[antigravity] Malformed stream-json line ({err}): {trimmed}");
+            return empty;
+        }
+    };
+
+    match envelope.event.as_str() {
+        "init" => ParsedAntigravityStreamLine {
+            progress: Some((
+                PROGRESS_KIND_STATUS.to_string(),
+                "Antigravity session started".to_string(),
+            )),
+            text_delta: None,
+            final_result: None,
+        },
+        "step_update" => {
+            let Some(update) = envelope.step_update else {
+                return empty;
+            };
+            match update.step_type.as_str() {
+                "agent_response" => {
+                    let delta = update.text_delta.filter(|d| !d.is_empty());
+                    let progress = delta.as_ref().map(|_| {
+                        (
+                            PROGRESS_KIND_STATUS.to_string(),
+                            "Generating response...".to_string(),
+                        )
+                    });
+                    ParsedAntigravityStreamLine {
+                        progress,
+                        text_delta: delta,
+                        final_result: None,
+                    }
+                }
+                "" | "user_input" => empty,
+                other => {
+                    let label = update
+                        .tool_name
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(other);
+                    ParsedAntigravityStreamLine {
+                        progress: Some((PROGRESS_KIND_TOOL.to_string(), format!("Using {label}"))),
+                        text_delta: None,
+                        final_result: None,
+                    }
+                }
+            }
+        }
+        "result" => {
+            let Some(res) = envelope.result else {
+                return empty;
+            };
+            let is_error = res
+                .status
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .is_some_and(|s| !s.eq_ignore_ascii_case("SUCCESS"));
+            let response_text = res
+                .response
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string);
+            let final_result = if is_error {
+                let detail = res
+                    .error
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string)
+                    .or(response_text)
+                    .unwrap_or_else(|| "unknown error".to_string());
+                Some(Err(format!("Antigravity returned an error: {detail}")))
+            } else {
+                response_text.map(Ok)
+            };
+            ParsedAntigravityStreamLine {
+                progress: Some((
+                    PROGRESS_KIND_STATUS.to_string(),
+                    "Finished generating response".to_string(),
+                )),
+                text_delta: None,
+                final_result,
+            }
+        }
+        _ => empty,
+    }
+}
+
+pub struct AntigravityAgentService;
+
+impl AiAgentService for AntigravityAgentService {
+    fn id(&self) -> &'static str {
+        AGENT_ID_ANTIGRAVITY
+    }
+
+    fn run_prompt(
+        &self,
+        req: &AiAgentRunRequest,
+        cancel_flag: &AtomicBool,
+        on_progress: &(dyn Fn(AiAgentProgressEvent) + Send + Sync),
+    ) -> Result<String, String> {
+        let binary = resolve_antigravity_binary().ok_or_else(|| {
+            "Antigravity CLI (`agy`) was not found in PATH or standard install directories."
+                .to_string()
+        })?;
+        let path_env = augmented_path_env(&binary);
+
+        on_progress(AiAgentProgressEvent {
+            request_id: req.request_id.clone(),
+            message: format!("Starting Antigravity in {}...", req.working_label),
+            kind: PROGRESS_KIND_STATUS.to_string(),
+        });
+
+        let mut cmd = Command::new(&binary);
+        cmd.current_dir(&req.working_dir)
+            .env("PATH", path_env)
+            .arg("-p")
+            .arg(&req.prompt)
+            .arg("--output-format")
+            .arg("stream-json");
+
+        if req.read_only {
+            cmd.arg("--mode").arg(PERMISSION_MODE_PLAN);
+        }
+        if let Some(model) = trim_non_empty(req.model.as_deref()) {
+            cmd.arg("--model").arg(model);
+        }
+
+        let mut final_result: Option<Result<String, String>> = None;
+        let mut accumulated_delta = String::new();
+        let mut raw_stdout = String::new();
+        let mut emitted_generating = false;
+
+        let run_res = run_streaming_cli_command("Antigravity", cmd, cancel_flag, |line| {
+            if !raw_stdout.is_empty() {
+                raw_stdout.push('\n');
+            }
+            raw_stdout.push_str(line);
+
+            let parsed = parse_antigravity_stream_line(line);
+            if let Some((kind, message)) = parsed.progress {
+                let is_gen = kind == PROGRESS_KIND_STATUS && message == "Generating response...";
+                if !is_gen || !emitted_generating {
+                    if is_gen {
+                        emitted_generating = true;
+                    }
+                    on_progress(AiAgentProgressEvent {
+                        request_id: req.request_id.clone(),
+                        message,
+                        kind,
+                    });
+                }
+            }
+            if let Some(delta) = parsed.text_delta {
+                accumulated_delta.push_str(&delta);
+            }
+            if let Some(res) = parsed.final_result {
+                final_result = Some(res);
+            }
+        });
+
+        if let Some(Err(err)) = final_result {
+            return Err(err);
+        }
+        run_res?;
+
+        if let Some(Ok(text)) = final_result {
+            return Ok(text);
+        }
+        let delta_trimmed = accumulated_delta.trim();
+        if !delta_trimmed.is_empty() {
+            return Ok(delta_trimmed.to_string());
+        }
+
+        eprintln!("[antigravity] Unexpected stream-json stdout without result: {raw_stdout}");
+        Err("Antigravity CLI returned an unexpected or empty stream response.".to_string())
     }
 }
 
@@ -394,11 +643,84 @@ mod tests {
     }
 
     #[test]
-    fn resolve_ai_agent_supports_claude_and_rejects_unknown() {
+    fn resolve_ai_agent_supports_claude_and_antigravity_and_rejects_unknown() {
         assert_eq!(
             resolve_ai_agent(AGENT_ID_CLAUDE).unwrap().id(),
             AGENT_ID_CLAUDE
         );
+        assert_eq!(
+            resolve_ai_agent(AGENT_ID_ANTIGRAVITY).unwrap().id(),
+            AGENT_ID_ANTIGRAVITY
+        );
         assert!(resolve_ai_agent("unknown-agent").is_err());
+    }
+
+    #[test]
+    fn parse_antigravity_stream_line_extracts_init_delta_tool_and_result() {
+        let init = r#"{"event":"init","conversation_id":"c1","init":{"cwd":"/tmp"}}"#;
+        let parsed_init = parse_antigravity_stream_line(init);
+        assert_eq!(
+            parsed_init.progress,
+            Some((
+                PROGRESS_KIND_STATUS.to_string(),
+                "Antigravity session started".to_string()
+            ))
+        );
+
+        let delta = r#"{"event":"step_update","step_update":{"step_type":"agent_response","text_delta":"{\"title\":\"A\"}"}}"#;
+        let parsed_delta = parse_antigravity_stream_line(delta);
+        assert_eq!(
+            parsed_delta.text_delta.as_deref(),
+            Some("{\"title\":\"A\"}")
+        );
+
+        let tool = r#"{"event":"step_update","step_update":{"step_type":"tool_call","tool_name":"view_file"}}"#;
+        let parsed_tool = parse_antigravity_stream_line(tool);
+        assert_eq!(
+            parsed_tool.progress,
+            Some((
+                PROGRESS_KIND_TOOL.to_string(),
+                "Using view_file".to_string()
+            ))
+        );
+
+        let result = r#"{"event":"result","result":{"status":"SUCCESS","response":"{\"title\":\"Hi\",\"description\":\"Body\"}"}}"#;
+        let parsed_result = parse_antigravity_stream_line(result);
+        assert_eq!(
+            parsed_result.final_result,
+            Some(Ok("{\"title\":\"Hi\",\"description\":\"Body\"}".to_string()))
+        );
+    }
+
+    #[test]
+    fn parse_antigravity_stream_line_handles_error_paths_and_malformed_lines() {
+        let err_line = r#"{"event":"result","result":{"status":"ERROR","error":"quota exceeded"}}"#;
+        let parsed_err = parse_antigravity_stream_line(err_line);
+        assert_eq!(
+            parsed_err.final_result,
+            Some(Err(
+                "Antigravity returned an error: quota exceeded".to_string()
+            ))
+        );
+
+        let missing_response = r#"{"event":"result","result":{"status":"SUCCESS"}}"#;
+        let parsed_missing = parse_antigravity_stream_line(missing_response);
+        assert_eq!(parsed_missing.final_result, None);
+
+        let malformed = r#"{"event":"result", broken json"#;
+        let parsed_malformed = parse_antigravity_stream_line(malformed);
+        assert_eq!(parsed_malformed.progress, None);
+        assert_eq!(parsed_malformed.text_delta, None);
+        assert_eq!(parsed_malformed.final_result, None);
+
+        let unknown_step = r#"{"event":"step_update","step_update":{"step_type":"custom_check"}}"#;
+        let parsed_unknown = parse_antigravity_stream_line(unknown_step);
+        assert_eq!(
+            parsed_unknown.progress,
+            Some((
+                PROGRESS_KIND_TOOL.to_string(),
+                "Using custom_check".to_string()
+            ))
+        );
     }
 }

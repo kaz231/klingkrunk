@@ -7,6 +7,8 @@ pub struct AiAgentConfig {
     pub model: Option<String>,
     pub effort: Option<String>,
     pub permission_mode: String,
+    #[serde(default)]
+    pub sandbox: bool,
     pub interactive: bool,
     pub prompt: String,
 }
@@ -200,10 +202,7 @@ pub fn format_github_mcp_summary(config: &GithubMcpStepConfig) -> String {
 }
 
 pub fn format_ai_agent_summary(config: &AiAgentConfig) -> String {
-    let agent_name = match config.agent.as_str() {
-        "claude" => "Claude Code",
-        other => other,
-    };
+    let agent_name = crate::coding_agents::format_agent_display_name(&config.agent);
     let mut meta = Vec::new();
     if let Some(ref model) = config.model
         && !model.trim().is_empty()
@@ -214,6 +213,9 @@ pub fn format_ai_agent_summary(config: &AiAgentConfig) -> String {
         && !effort.trim().is_empty()
     {
         meta.push(format!("{} effort", effort.trim()));
+    }
+    if config.sandbox {
+        meta.push("sandbox".to_string());
     }
     if config.interactive {
         meta.push("interactive".to_string());
@@ -229,11 +231,7 @@ pub fn format_commit_push_summary(config: &CommitPushStepConfig) -> String {
     if !config.message_template.contains("{ai_summary}") {
         return "Commit & Push (static message)".to_string();
     }
-    let agent_name = match config.agent.as_str() {
-        "local" => "Local LLM",
-        "claude" => "Claude Code",
-        other => other,
-    };
+    let agent_name = crate::coding_agents::format_agent_display_name(&config.agent);
     let mut meta = Vec::new();
     if let Some(ref model) = config.model
         && !model.trim().is_empty()
@@ -253,11 +251,7 @@ pub fn format_commit_push_summary(config: &CommitPushStepConfig) -> String {
 }
 
 pub fn format_create_pr_summary(config: &CreatePullRequestStepConfig) -> String {
-    let agent_name = match config.agent.as_str() {
-        "local" => "Local LLM",
-        "claude" => "Claude Code",
-        other => other,
-    };
+    let agent_name = crate::coding_agents::format_agent_display_name(&config.agent);
     let state_label = if config.draft { "Draft" } else { "Open" };
     let base = config
         .base_branch
@@ -444,6 +438,7 @@ pub fn validate_workflow_inputs(
                     } else {
                         cfg.permission_mode.trim().to_string()
                     },
+                    sandbox: cfg.sandbox,
                     interactive: cfg.interactive,
                     prompt: cfg.prompt.trim().to_string(),
                 };
@@ -810,6 +805,7 @@ mod tests {
             model: None,
             effort: None,
             permission_mode: String::new(),
+            sandbox: false,
             interactive: false,
             prompt: "Do work".to_string(),
         });
@@ -824,6 +820,7 @@ mod tests {
             model: None,
             effort: None,
             permission_mode: String::new(),
+            sandbox: false,
             interactive: false,
             prompt: "   ".to_string(),
         });
@@ -839,6 +836,7 @@ mod tests {
             model: Some("   ".to_string()),
             effort: Some(" high ".to_string()),
             permission_mode: "  ".to_string(),
+            sandbox: false,
             interactive: true,
             prompt: "  Fix {key}  ".to_string(),
         });
@@ -1429,6 +1427,7 @@ mod tests {
                 model: Some(" sonnet ".to_string()),
                 effort: Some(" high ".to_string()),
                 permission_mode: "default".to_string(),
+                sandbox: false,
                 interactive: true,
                 prompt: "p".to_string(),
             }),
@@ -1440,6 +1439,7 @@ mod tests {
                 model: None,
                 effort: Some("  ".to_string()),
                 permission_mode: "default".to_string(),
+                sandbox: false,
                 interactive: false,
                 prompt: "p".to_string(),
             }),
@@ -1451,6 +1451,7 @@ mod tests {
                 model: Some(" opus ".to_string()),
                 effort: Some("   ".to_string()),
                 permission_mode: "default".to_string(),
+                sandbox: false,
                 interactive: false,
                 prompt: "p".to_string(),
             }),
@@ -1462,10 +1463,46 @@ mod tests {
                 model: Some("   ".to_string()),
                 effort: Some(" low ".to_string()),
                 permission_mode: "default".to_string(),
+                sandbox: false,
                 interactive: false,
                 prompt: "p".to_string(),
             }),
             "Claude Code (low effort)"
+        );
+        assert_eq!(
+            format_ai_agent_summary(&AiAgentConfig {
+                agent: "antigravity".to_string(),
+                model: Some("gemini-4-neon-high".to_string()),
+                effort: None,
+                permission_mode: "accept-edits".to_string(),
+                sandbox: true,
+                interactive: true,
+                prompt: "p".to_string(),
+            }),
+            "Antigravity (gemini-4-neon-high, sandbox, interactive)"
+        );
+        assert_eq!(
+            format_commit_push_summary(&CommitPushStepConfig {
+                message_template: "{key}: {ai_summary}".to_string(),
+                summary_prompt: None,
+                agent: "antigravity".to_string(),
+                model: Some("gemini-4-neon-medium".to_string()),
+                effort: None,
+            }),
+            "Commit & Push (Antigravity, gemini-4-neon-medium)"
+        );
+        assert_eq!(
+            format_create_pr_summary(&CreatePullRequestStepConfig {
+                template_path: None,
+                custom_template: String::new(),
+                prompt: String::new(),
+                agent: "antigravity".to_string(),
+                model: None,
+                effort: None,
+                base_branch: Some("develop".to_string()),
+                draft: true,
+            }),
+            "Create PR (Draft -> develop, Antigravity)"
         );
 
         assert_eq!(
@@ -1609,6 +1646,7 @@ mod tests {
             model: None,
             effort: None,
             permission_mode: "default".to_string(),
+            sandbox: false,
             interactive: false,
             prompt: "Analyze".to_string(),
         });

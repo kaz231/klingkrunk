@@ -732,7 +732,9 @@ test.describe("Tier 2 — F3 Workflows Boundary & Error Cases", () => {
     await app.workflows.addStep("Add AI Agent Step");
     const s1 = app.workflows.stepCard(0);
     await expect(
-      s1.getByText("No supported coding agents detected (e.g. Claude Code)."),
+      s1.getByText(
+        "No supported coding agents detected (e.g. Claude Code, Antigravity).",
+      ),
     ).toBeVisible();
     await expect(app.workflows.createWorkflowButton).toBeDisabled();
 
@@ -779,5 +781,56 @@ test.describe("Tier 2 — F3 Workflows Boundary & Error Cases", () => {
       "Full Delivery Pipeline",
     );
     await expect(appB.workflows.errorBanner).toHaveCount(0);
+  });
+
+  test("T2.7 Antigravity coding agent step loads dynamic models, shows agent-specific modes & sandbox, and saves", async ({
+    app,
+  }) => {
+    await app.boot(
+      createEmptySeed({
+        projects: [createProject({ id: 1 })],
+        codingAgents: [
+          { id: "claude", name: "Claude Code", path: "/usr/local/bin/claude" },
+          {
+            id: "antigravity",
+            name: "Antigravity",
+            path: "/opt/homebrew/bin/agy",
+          },
+        ],
+      }),
+    );
+
+    await openProjectWorkflows(app);
+    await app.workflows.nameInput.fill("Antigravity Pipeline");
+    await app.workflows.addStep("Add AI Agent Step");
+
+    const stepCard = app.workflows.stepCard(0);
+    await stepCard.getByLabel("Coding Agent").selectOption("antigravity");
+
+    await expect(stepCard.getByLabel("Effort")).toHaveCount(0);
+    await expect(
+      stepCard.getByLabel("Run in sandbox (terminal restrictions enabled)"),
+    ).toBeVisible();
+
+    await stepCard.getByLabel("Model").selectOption("gemini-4-neon-high");
+    await stepCard.getByLabel("Permissions").selectOption("accept-edits");
+    await stepCard
+      .getByLabel("Run in sandbox (terminal restrictions enabled)")
+      .check();
+    await stepCard.getByLabel("Prompt").fill("Implement {key}");
+
+    await app.workflows.createWorkflow();
+    await expect(app.page.getByText("Workflow saved.")).toBeVisible();
+
+    const createCall = (await app.getCalls("create_project_workflow")).at(-1);
+    expect(createCall.args.steps[0].config).toEqual({
+      agent: "antigravity",
+      model: "gemini-4-neon-high",
+      effort: null,
+      permission_mode: "accept-edits",
+      sandbox: true,
+      interactive: false,
+      prompt: "Implement {key}",
+    });
   });
 });

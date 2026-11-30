@@ -1,8 +1,14 @@
 <script>
+  import {
+    agentSupportsEffort,
+    buildAgentModelOptions,
+    CLAUDE_EFFORTS,
+    formatAgentLabel,
+    isCodingAgentWithModels,
+    LOCAL_LLM_AGENT,
+  } from "../codingAgents.js";
   import { insertAtCursor } from "./insertAtCursor.js";
   import {
-    CLAUDE_EFFORTS,
-    CLAUDE_MODELS,
     CREATE_PR_PLACEHOLDERS,
     DEFAULT_CUSTOM_PR_TEMPLATE,
     DEFAULT_LOCAL_MODEL_ID,
@@ -11,7 +17,9 @@
 
   let {
     step,
+    detectedAgents = [],
     llmModels = [],
+    agentModels = {},
     prTemplates = [],
     remoteBranches = [],
     onUpdate,
@@ -20,10 +28,15 @@
   let selectedLocalModel = $derived(
     llmModels.find((m) => m.id === step.model) ?? llmModels[0] ?? null,
   );
+  let showCodingAgentModels = $derived(isCodingAgentWithModels(step.agent));
+  let showEffort = $derived(agentSupportsEffort(step.agent));
+  let codingModelOptions = $derived(
+    buildAgentModelOptions(step.agent, agentModels, step.model),
+  );
   let customTemplateEl = $state(null);
 
   function handleAgentChange(agent) {
-    if (agent === "local") {
+    if (agent === LOCAL_LLM_AGENT) {
       onUpdate({
         agent,
         model: llmModels[0]?.id ?? DEFAULT_LOCAL_MODEL_ID,
@@ -192,12 +205,19 @@
     onchange={(e) => handleAgentChange(e.currentTarget.value)}
     class="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-100 focus:border-sky-500 focus:ring-1 focus:ring-sky-500 focus:outline-none"
   >
-    <option value="local">Local LLM (in-app)</option>
-    <option value="claude">Claude Code</option>
+    <option value={LOCAL_LLM_AGENT}>Local LLM (in-app)</option>
+    {#each detectedAgents as ag (ag.id)}
+      <option value={ag.id}>{ag.name}</option>
+    {/each}
+    {#if step.agent && step.agent !== LOCAL_LLM_AGENT && !detectedAgents.some((a) => a.id === step.agent)}
+      <option value={step.agent}>
+        {formatAgentLabel(step.agent)} (not detected)
+      </option>
+    {/if}
   </select>
 </div>
 
-{#if step.agent === "local"}
+{#if step.agent === LOCAL_LLM_AGENT}
   <div class="grid gap-3 sm:grid-cols-2">
     <div>
       <label
@@ -227,7 +247,7 @@
       {/if}
     </div>
   </div>
-{:else if step.agent === "claude"}
+{:else if showCodingAgentModels}
   <div class="grid gap-3 sm:grid-cols-2">
     <div>
       <label
@@ -242,30 +262,32 @@
         onchange={(e) => onUpdate({ model: e.currentTarget.value })}
         class="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-100 focus:border-sky-500 focus:ring-1 focus:ring-sky-500 focus:outline-none"
       >
-        {#each CLAUDE_MODELS as opt (opt.value)}
+        {#each codingModelOptions as opt (opt.value)}
           <option value={opt.value}>{opt.label}</option>
         {/each}
       </select>
     </div>
 
-    <div>
-      <label
-        for="wf-pr-claude-effort-{step.localKey}"
-        class="block text-xs font-medium text-slate-300"
-      >
-        Effort
-      </label>
-      <select
-        id="wf-pr-claude-effort-{step.localKey}"
-        value={step.effort}
-        onchange={(e) => onUpdate({ effort: e.currentTarget.value })}
-        class="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-100 focus:border-sky-500 focus:ring-1 focus:ring-sky-500 focus:outline-none"
-      >
-        {#each CLAUDE_EFFORTS as opt (opt.value)}
-          <option value={opt.value}>{opt.label}</option>
-        {/each}
-      </select>
-    </div>
+    {#if showEffort}
+      <div>
+        <label
+          for="wf-pr-claude-effort-{step.localKey}"
+          class="block text-xs font-medium text-slate-300"
+        >
+          Effort
+        </label>
+        <select
+          id="wf-pr-claude-effort-{step.localKey}"
+          value={step.effort}
+          onchange={(e) => onUpdate({ effort: e.currentTarget.value })}
+          class="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-100 focus:border-sky-500 focus:ring-1 focus:ring-sky-500 focus:outline-none"
+        >
+          {#each CLAUDE_EFFORTS as opt (opt.value)}
+            <option value={opt.value}>{opt.label}</option>
+          {/each}
+        </select>
+      </div>
+    {/if}
   </div>
 {/if}
 

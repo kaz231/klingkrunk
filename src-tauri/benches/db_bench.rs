@@ -21,6 +21,7 @@ fn build_workflow_steps() -> Vec<WorkflowStepInput> {
                 model: Some("sonnet".to_string()),
                 effort: Some("high".to_string()),
                 permission_mode: "acceptEdits".to_string(),
+                sandbox: false,
                 interactive: false,
                 prompt: "Implement {key}: {title}\n\n{description}".to_string(),
             }),

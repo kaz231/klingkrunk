@@ -1,4 +1,14 @@
 import { formatBranchFromTemplate } from "../branchTemplate.js";
+import {
+  agentSupportsEffort,
+  agentSupportsSandbox,
+  CLAUDE_EFFORTS,
+  CLAUDE_MODELS,
+  CLAUDE_PERMISSION_MODES,
+} from "../codingAgents.js";
+
+export { CLAUDE_EFFORTS, CLAUDE_MODELS };
+export const PERMISSION_MODES = CLAUDE_PERMISSION_MODES;
 
 export const SAMPLE_ISSUE = {
   key: "PROJ-123",
@@ -8,27 +18,6 @@ export const SAMPLE_ISSUE = {
 export const SAMPLE_AI_BRANCH_TITLE = "implement-user-login-flow";
 export const DEFAULT_BRANCH_TEMPLATE = "{key}-{title}";
 export const DEFAULT_LOCAL_MODEL_ID = "qwen3-4b-instruct-2507";
-
-export const CLAUDE_MODELS = [
-  { value: "", label: "Default" },
-  { value: "sonnet", label: "sonnet" },
-  { value: "opus", label: "opus" },
-  { value: "haiku", label: "haiku" },
-];
-
-export const CLAUDE_EFFORTS = [
-  { value: "", label: "Default" },
-  { value: "low", label: "low" },
-  { value: "medium", label: "medium" },
-  { value: "high", label: "high" },
-  { value: "max", label: "max" },
-];
-
-export const PERMISSION_MODES = [
-  { value: "default", label: "Default (prompt as needed)" },
-  { value: "acceptEdits", label: "Accept Edits" },
-  { value: "bypassPermissions", label: "Bypass Permissions" },
-];
 
 export const PROMPT_PLACEHOLDERS = [
   "{key}",
@@ -167,6 +156,7 @@ export function makeAiAgentStep(label = "", config = null, context = {}) {
     model: config?.model ?? "",
     effort: config?.effort ?? "",
     permissionMode: config?.permission_mode ?? "default",
+    sandbox: Boolean(config?.sandbox),
     interactive: Boolean(config?.interactive),
     prompt: config?.prompt ?? "",
     slackNotification: null,
@@ -446,14 +436,16 @@ export function serializeWorkflowSteps(steps = []) {
     };
 
     if (s.stepType === "ai_agent") {
+      const agent = String(s.agent ?? "").trim();
       return {
         ...base,
         step_type: "ai_agent",
         config: {
-          agent: String(s.agent ?? "").trim(),
+          agent,
           model: trimOrNull(s.model),
-          effort: trimOrNull(s.effort),
+          effort: agentSupportsEffort(agent) ? trimOrNull(s.effort) : null,
           permission_mode: s.permissionMode || "default",
+          sandbox: agentSupportsSandbox(agent) ? Boolean(s.sandbox) : false,
           interactive: Boolean(s.interactive),
           prompt: String(s.prompt ?? "").trim(),
         },
@@ -496,7 +488,7 @@ export function serializeWorkflowSteps(steps = []) {
           summary_prompt: trimOrNull(s.summaryPrompt),
           agent,
           model: trimOrNull(s.model),
-          effort: agent === "claude" ? trimOrNull(s.effort) : null,
+          effort: agentSupportsEffort(agent) ? trimOrNull(s.effort) : null,
         },
       };
     }
@@ -512,7 +504,7 @@ export function serializeWorkflowSteps(steps = []) {
           prompt: String(s.prompt ?? "").trim(),
           agent,
           model: trimOrNull(s.model),
-          effort: agent === "claude" ? trimOrNull(s.effort) : null,
+          effort: agentSupportsEffort(agent) ? trimOrNull(s.effort) : null,
           base_branch: trimOrNull(s.baseBranch),
           draft: Boolean(s.draft),
         },
@@ -686,11 +678,17 @@ export const EMPTY_PROJECT_CONTEXT = {
   techInfo: null,
 };
 
-export function buildStepContext(detectedAgents, llmModels, projectCtx) {
+export function buildStepContext(
+  detectedAgents,
+  llmModels,
+  projectCtx,
+  agentModels = {},
+) {
   const jsTech = projectCtx?.techInfo?.javascript ?? null;
   return {
     detectedAgents,
     llmModels,
+    agentModels,
     prTemplates: projectCtx?.prTemplates ?? [],
     remoteBranches: projectCtx?.remoteBranches ?? [],
     jsPackages: jsTech?.packages ?? [],

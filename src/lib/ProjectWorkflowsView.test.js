@@ -22,6 +22,7 @@ const apiMocks = vi.hoisted(() => ({
   updateProjectWorkflow: vi.fn(),
   deleteProjectWorkflow: vi.fn(),
   detectCodingAgents: vi.fn(),
+  listCodingAgentModels: vi.fn(),
   listProjectPrTemplates: vi.fn(),
   listProjectRemoteBranches: vi.fn(),
   detectProjectTechnologies: vi.fn(),
@@ -34,6 +35,7 @@ vi.mock("./api/workflows.js", () => ({
   updateProjectWorkflow: apiMocks.updateProjectWorkflow,
   deleteProjectWorkflow: apiMocks.deleteProjectWorkflow,
   detectCodingAgents: apiMocks.detectCodingAgents,
+  listCodingAgentModels: apiMocks.listCodingAgentModels,
 }));
 
 vi.mock("./api/projects.js", () => ({
@@ -927,5 +929,88 @@ describe("ProjectWorkflowsView", () => {
     await flushUi();
 
     expect(screen.getByLabelText("Workflow Name").value).toBe("Project 2 WF");
+  });
+
+  it("supports Antigravity agent with dynamic models, agent-specific modes, sandbox toggle, and no effort selector", async () => {
+    apiMocks.detectCodingAgents.mockResolvedValue([
+      { id: "claude", name: "Claude Code", path: "/usr/local/bin/claude" },
+      { id: "antigravity", name: "Antigravity", path: "/opt/homebrew/bin/agy" },
+    ]);
+    apiMocks.listCodingAgentModels.mockResolvedValue([
+      { id: "gemini-4-neon-high", label: "Gemini 4 Neon (High)" },
+      { id: "gemini-4-neon-medium", label: "Gemini 4 Neon (Medium)" },
+    ]);
+    apiMocks.listProjectWorkflows.mockResolvedValue([]);
+    apiMocks.createProjectWorkflow.mockResolvedValue({
+      ...sampleWorkflow,
+      id: 99,
+      name: "Antigravity Flow",
+      steps: [],
+    });
+
+    render(ProjectWorkflowsView, {
+      props: { project: baseProject, gitInfo: null, onBack: vi.fn() },
+    });
+    await flushUi();
+
+    await fireEvent.input(screen.getByLabelText("Workflow Name"), {
+      target: { value: "Antigravity Flow" },
+    });
+    await fireEvent.click(
+      screen.getByRole("button", { name: /Add AI Agent Step/ }),
+    );
+    await flushUi();
+
+    const agentSelect = screen.getByLabelText("Coding Agent");
+    await fireEvent.change(agentSelect, { target: { value: "antigravity" } });
+    await flushUi();
+
+    expect(apiMocks.listCodingAgentModels).toHaveBeenCalledWith("antigravity");
+    expect(screen.queryByLabelText("Effort")).toBeNull();
+    expect(
+      screen.getByLabelText("Run in sandbox (terminal restrictions enabled)"),
+    ).toBeTruthy();
+
+    const modelSelect = screen.getByLabelText("Model");
+    await fireEvent.change(modelSelect, {
+      target: { value: "gemini-4-neon-high" },
+    });
+
+    const permSelect = screen.getByLabelText("Permissions");
+    await fireEvent.change(permSelect, {
+      target: { value: "accept-edits" },
+    });
+
+    await fireEvent.click(
+      screen.getByLabelText("Run in sandbox (terminal restrictions enabled)"),
+    );
+    await fireEvent.input(screen.getByLabelText("Prompt"), {
+      target: { value: "Implement {key}" },
+    });
+
+    await fireEvent.click(
+      screen.getByRole("button", { name: "Create Workflow" }),
+    );
+    await flushUi();
+
+    expect(apiMocks.createProjectWorkflow).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: "Antigravity Flow",
+        steps: [
+          expect.objectContaining({
+            step_type: "ai_agent",
+            config: {
+              agent: "antigravity",
+              model: "gemini-4-neon-high",
+              effort: null,
+              permission_mode: "accept-edits",
+              sandbox: true,
+              interactive: false,
+              prompt: "Implement {key}",
+            },
+          }),
+        ],
+      }),
+    );
   });
 });

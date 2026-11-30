@@ -109,5 +109,29 @@ describe("specForm helpers", () => {
         agent_effort: null,
       },
     });
+
+    const antigravityResult = validateAndBuildSpecInput({
+      ...BASE_JIRA_FIELDS,
+      agentId: CODING_AGENT.ANTIGRAVITY,
+      agentModel: "gemini-4-neon-high",
+      agentEffort: "high",
+    });
+
+    expect(antigravityResult).toEqual({
+      payload: {
+        title: "Backend Story",
+        project_id: 10,
+        issue_hosting: ISSUE_HOSTING.JIRA,
+        jira_project_key: "ENG",
+        jira_issue_type: "Story",
+        github_repo: null,
+        labels: ["backend", "api"],
+        title_spec: "Use imperative mood",
+        description_spec: "Include AC",
+        agent_id: CODING_AGENT.ANTIGRAVITY,
+        agent_model: "gemini-4-neon-high",
+        agent_effort: null,
+      },
+    });
   });
 });

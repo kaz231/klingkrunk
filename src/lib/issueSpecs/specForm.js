@@ -1,4 +1,5 @@
 // @ts-check
+import { agentSupportsEffort } from "../codingAgents.js";
 import { isGithubHosting, isJiraHosting } from "../issueHosting.js";
 
 /**
@@ -76,7 +77,9 @@ export function validateAndBuildSpecInput(fields) {
       description_spec: fields.descriptionSpec.trim(),
       agent_id: fields.agentId.trim(),
       agent_model: fields.agentModel.trim() || null,
-      agent_effort: fields.agentEffort.trim() || null,
+      agent_effort: agentSupportsEffort(fields.agentId.trim())
+        ? fields.agentEffort.trim() || null
+        : null,
     },
   };
 }
