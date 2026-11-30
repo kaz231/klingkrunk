@@ -1592,6 +1592,10 @@ struct AtlassianMcpV2Project {
 #[derive(Debug, Deserialize)]
 struct AtlassianMcpV2ProjectsResponse {
     values: Vec<AtlassianMcpV2Project>,
+    #[serde(rename = "isLast", default)]
+    is_last: Option<bool>,
+    #[serde(default)]
+    total: Option<usize>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1731,21 +1735,70 @@ fn select_mcp_tool<'a>(
     }
 }
 
-pub(crate) fn parse_jira_projects_v2(val: &Value) -> Result<Vec<JiraProject>, String> {
+const JIRA_PROJECTS_PAGE_SIZE: usize = 50;
+const MAX_JIRA_PROJECT_PAGES: usize = 40;
+
+#[derive(Debug)]
+pub(crate) struct JiraProjectsPage {
+    pub projects: Vec<JiraProject>,
+    pub raw_count: usize,
+    pub is_last: Option<bool>,
+    pub total: Option<usize>,
+}
+
+pub(crate) fn parse_jira_projects_page_v2(val: &Value) -> Result<JiraProjectsPage, String> {
     let parsed: AtlassianMcpV2ProjectsResponse = decode_mcp_v2_json(val, "projects")?;
-    let mut seen = HashSet::new();
-    let mut out: Vec<JiraProject> = parsed
+    let raw_count = parsed.values.len();
+    let projects = parsed
         .values
         .into_iter()
-        .filter(|p| !p.key.trim().is_empty() && seen.insert(p.key.clone()))
+        .filter(|p| !p.key.trim().is_empty())
         .map(|p| JiraProject {
             id: p.id,
             key: p.key,
             name: p.name,
         })
         .collect();
+    Ok(JiraProjectsPage {
+        projects,
+        raw_count,
+        is_last: parsed.is_last,
+        total: parsed.total,
+    })
+}
+
+pub(crate) fn finalize_jira_projects(projects: Vec<JiraProject>) -> Vec<JiraProject> {
+    let mut seen = HashSet::new();
+    let mut out: Vec<JiraProject> = projects
+        .into_iter()
+        .filter(|p| !p.key.trim().is_empty() && seen.insert(p.key.clone()))
+        .collect();
     out.sort_by_key(|a| a.name.to_lowercase());
-    Ok(out)
+    out
+}
+
+fn should_stop_jira_projects_pagination(
+    page: &JiraProjectsPage,
+    next_start_at: usize,
+    added_new: bool,
+    page_size: usize,
+) -> bool {
+    if page.is_last == Some(true) || page.raw_count == 0 || !added_new {
+        return true;
+    }
+    if let Some(total) = page.total {
+        return next_start_at >= total;
+    }
+    if page.is_last == Some(false) {
+        return false;
+    }
+    page.raw_count < page_size
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn parse_jira_projects_v2(val: &Value) -> Result<Vec<JiraProject>, String> {
+    let page = parse_jira_projects_page_v2(val)?;
+    Ok(finalize_jira_projects(page.projects))
 }
 
 pub(crate) fn parse_jira_issue_types_v2(val: &Value) -> Result<Vec<JiraIssueType>, String> {
@@ -1810,18 +1863,46 @@ pub async fn list_atlassian_projects_with_endpoints(
         )
     })?;
 
-    let payload = mcp
-        .call_tool(
-            tool_name,
-            json!({
-                "cloudId": cloud_id,
-                "action": "create",
-                "maxResults": 50
-            }),
-        )
-        .await?;
+    let mut all_projects = Vec::new();
+    let mut seen_keys = HashSet::new();
+    let mut start_at: usize = 0;
 
-    parse_jira_projects_v2(&payload)
+    for _ in 0..MAX_JIRA_PROJECT_PAGES {
+        let payload = mcp
+            .call_tool(
+                tool_name,
+                json!({
+                    "cloudId": cloud_id,
+                    "action": "create",
+                    "startAt": start_at,
+                    "maxResults": JIRA_PROJECTS_PAGE_SIZE
+                }),
+            )
+            .await?;
+
+        let page = parse_jira_projects_page_v2(&payload)?;
+        let mut added_new = false;
+        for project in &page.projects {
+            if seen_keys.insert(project.key.clone()) {
+                added_new = true;
+            }
+        }
+        let next_start_at = start_at + page.raw_count;
+        let stop = should_stop_jira_projects_pagination(
+            &page,
+            next_start_at,
+            added_new,
+            JIRA_PROJECTS_PAGE_SIZE,
+        );
+        all_projects.extend(page.projects);
+
+        if stop {
+            break;
+        }
+        start_at = next_start_at;
+    }
+
+    Ok(finalize_jira_projects(all_projects))
 }
 
 #[tauri::command]
@@ -2327,5 +2408,105 @@ mod tests {
 
         let without_comment = json!({ "data": { "fields": {} } });
         assert_eq!(parse_issue_comment_total_v2(&without_comment), 0);
+    }
+
+    #[test]
+    fn test_jira_projects_pagination_metadata_and_stopping() {
+        let first_page_val = json!({
+            "data": {
+                "isLast": false,
+                "startAt": 0,
+                "maxResults": 50,
+                "total": 52,
+                "values": [
+                    { "id": "10002", "key": "WEB", "name": "Web App" },
+                    { "id": "10001", "key": "API", "name": "API Core" }
+                ]
+            }
+        });
+        let first_page = parse_jira_projects_page_v2(&first_page_val).unwrap();
+        assert_eq!(first_page.raw_count, 2);
+        assert_eq!(first_page.is_last, Some(false));
+        assert_eq!(first_page.total, Some(52));
+        assert!(!should_stop_jira_projects_pagination(
+            &first_page,
+            2,
+            true,
+            50
+        ));
+        // Stops if no new keys were added (e.g. server ignored startAt)
+        assert!(should_stop_jira_projects_pagination(
+            &first_page,
+            2,
+            false,
+            50
+        ));
+        // Stops when next_start_at reaches total
+        assert!(should_stop_jira_projects_pagination(
+            &first_page,
+            52,
+            true,
+            50
+        ));
+
+        let last_page_val = json!({
+            "data": {
+                "isLast": true,
+                "values": [
+                    { "id": "10003", "key": "OPS", "name": "Operations" }
+                ]
+            }
+        });
+        let last_page = parse_jira_projects_page_v2(&last_page_val).unwrap();
+        assert!(should_stop_jira_projects_pagination(
+            &last_page, 53, true, 50
+        ));
+
+        // Omitted pagination fields: stops when raw_count < page_size, continues when == page_size
+        let minimal_page = parse_jira_projects_page_v2(&json!({
+            "values": [{ "id": "10004", "key": "DOC", "name": "Docs" }]
+        }))
+        .unwrap();
+        assert!(should_stop_jira_projects_pagination(
+            &minimal_page,
+            1,
+            true,
+            50
+        ));
+        assert!(!should_stop_jira_projects_pagination(
+            &minimal_page,
+            1,
+            true,
+            1
+        ));
+    }
+
+    #[test]
+    fn test_finalize_jira_projects_dedupes_and_sorts_across_pages() {
+        let finalized = finalize_jira_projects(vec![
+            JiraProject {
+                id: "1".into(),
+                key: "ZEB".into(),
+                name: "Zebra".into(),
+            },
+            JiraProject {
+                id: "2".into(),
+                key: "alp".into(),
+                name: "alpha".into(),
+            },
+            JiraProject {
+                id: "1".into(),
+                key: "ZEB".into(),
+                name: "Zebra Duplicate".into(),
+            },
+            JiraProject {
+                id: "3".into(),
+                key: "   ".into(),
+                name: "Blank Key".into(),
+            },
+        ]);
+        assert_eq!(finalized.len(), 2);
+        assert_eq!(finalized[0].key, "alp");
+        assert_eq!(finalized[1].key, "ZEB");
     }
 }

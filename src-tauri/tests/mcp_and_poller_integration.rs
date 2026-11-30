@@ -1448,6 +1448,169 @@ async fn atlassian_mcp_v2_data_envelope_and_jira_lifecycle() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn atlassian_list_projects_paginates_all_pages() {
+    let seen_start_ats: Arc<Mutex<Vec<u64>>> = Arc::new(Mutex::new(Vec::new()));
+    let seen_start_ats_srv = Arc::clone(&seen_start_ats);
+
+    let mcp_text_resp = |id: Option<Value>, payload: Value| {
+        let sse = format!(
+            "event: message\ndata: {}\n\n",
+            json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": {
+                    "content": [{ "type": "text", "text": payload.to_string() }],
+                    "isError": false
+                }
+            })
+        );
+        text_resp(StatusCode::OK, "text/event-stream", &[], &sse)
+    };
+
+    let server = MockHttpServer::start(move |req| {
+        let cap = CapturedRequest::from_http(&req);
+        if (cap.method.as_str(), cap.path.as_str()) == ("POST", "/v2/mcp") {
+            let body = cap.json_body();
+            let id = body.get("id").cloned();
+            let rpc_method = body["method"].as_str().unwrap_or("");
+            return match rpc_method {
+                "initialize" => json_resp(
+                    StatusCode::OK,
+                    &[("mcp-session-id", "atl-v2-paginated")],
+                    &json!({ "jsonrpc": "2.0", "id": id, "result": { "capabilities": {} } }),
+                ),
+                "notifications/initialized" => empty_resp(StatusCode::ACCEPTED, &[]),
+                "tools/list" => {
+                    let sse = format!(
+                        "event: message\ndata: {}\n\n",
+                        json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": {
+                                "tools": [
+                                    { "name": "listJiraProjects" }
+                                ]
+                            }
+                        })
+                    );
+                    text_resp(StatusCode::OK, "text/event-stream", &[], &sse)
+                }
+                "tools/call" => {
+                    let name = body["params"]["name"].as_str().unwrap_or("");
+                    let args = &body["params"]["arguments"];
+                    match name {
+                        "listJiraProjects" => {
+                            assert_eq!(args["cloudId"], "cloud-v2-paginated");
+                            assert_eq!(args["action"], "create");
+                            assert_eq!(args["maxResults"], 50);
+                            let start_at = args["startAt"].as_u64().unwrap_or(0);
+                            seen_start_ats_srv.lock().unwrap().push(start_at);
+                            if start_at == 0 {
+                                let values: Vec<Value> = (0..50)
+                                    .map(|i| {
+                                        json!({
+                                            "id": format!("{}", 10000 + i),
+                                            "key": format!("PRJ{:02}", 49 - i),
+                                            "name": format!("Project {:02}", 49 - i)
+                                        })
+                                    })
+                                    .collect();
+                                mcp_text_resp(
+                                    id,
+                                    json!({
+                                        "data": {
+                                            "startAt": 0,
+                                            "maxResults": 50,
+                                            "total": 52,
+                                            "isLast": false,
+                                            "values": values
+                                        }
+                                    }),
+                                )
+                            } else {
+                                assert_eq!(start_at, 50);
+                                mcp_text_resp(
+                                    id,
+                                    json!({
+                                        "data": {
+                                            "startAt": 50,
+                                            "maxResults": 50,
+                                            "total": 52,
+                                            "isLast": true,
+                                            "values": [
+                                                { "id": "10049", "key": "PRJ49", "name": "Project 49 Dup" },
+                                                { "id": "10050", "key": "ALPHA", "name": "Alpha First" },
+                                                { "id": "10051", "key": "ZULU", "name": "Zulu Last" }
+                                            ]
+                                        }
+                                    }),
+                                )
+                            }
+                        }
+                        other => panic!("unexpected MCP tool call: {other}"),
+                    }
+                }
+                other => panic!("unexpected MCP method: {other}"),
+            };
+        }
+        json_resp(StatusCode::NOT_FOUND, &[], &json!({ "error": "not found" }))
+    })
+    .await;
+
+    let base = server.base_url();
+    let endpoints = AtlassianEndpoints {
+        mcp_endpoint: format!("{base}/v2/mcp"),
+        mcp_endpoint_all_tools: format!("{base}/v2/mcp?tools=all"),
+        protected_resource_metadata_url: format!("{base}/prm"),
+        oauth_as_metadata_url: format!("{base}/as"),
+        accessible_resources_url: format!("{base}/resources"),
+        http_fallback: server.fallback_transport(),
+    };
+
+    let conn = Connection::open_in_memory().unwrap();
+    init_schema(&conn).unwrap();
+    upsert_connector(
+        &conn,
+        &ConnectorRecord {
+            id: "atlassian-mcp-v2".to_string(),
+            provider: "atlassian".to_string(),
+            endpoint: endpoints.mcp_endpoint.clone(),
+            client_id: Some("cid".to_string()),
+            client_secret: Some("csec".to_string()),
+            access_token: Some("tok-v2-paginated".to_string()),
+            refresh_token: Some("ref-v2".to_string()),
+            token_expires_at: Some(i64::MAX / 2),
+            scope: Some("read:me write:jira:agent-interface".to_string()),
+            tenant_id: Some("cloud-v2-paginated".to_string()),
+            tenant_name: Some("Live".to_string()),
+            tenant_url: Some("https://live.atlassian.net".to_string()),
+            sites_json: None,
+            account_name: Some("Ada".to_string()),
+            account_email: Some("ada@live.test".to_string()),
+            account_id: Some("acc-v2".to_string()),
+            status: "connected".to_string(),
+            last_error: None,
+            updated_at: String::new(),
+            created_at: String::new(),
+        },
+    )
+    .unwrap();
+    let conn_mutex = Mutex::new(conn);
+    let http = reqwest::Client::builder().no_proxy().build().unwrap();
+
+    let projects = list_atlassian_projects_with_endpoints(&http, &conn_mutex, &endpoints)
+        .await
+        .unwrap();
+
+    assert_eq!(*seen_start_ats.lock().unwrap(), vec![0, 50]);
+    assert_eq!(projects.len(), 52);
+    assert_eq!(projects[0].key, "ALPHA");
+    assert_eq!(projects[1].key, "PRJ00");
+    assert_eq!(projects[50].key, "PRJ49");
+    assert_eq!(projects[51].key, "ZULU");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn slack_oauth_callback_token_refresh_mcp_and_port_resolution() {
     assert_eq!(resolve_callback_port_from(None), DEFAULT_CALLBACK_PORT);
     assert_eq!(resolve_callback_port_from(Some("0")), DEFAULT_CALLBACK_PORT);
