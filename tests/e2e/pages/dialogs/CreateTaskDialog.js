@@ -54,6 +54,8 @@ export class CreateTaskDialog {
       name: "Create Task",
     });
     this.branchInput = this.root.getByLabel("Branch & Worktree Name");
+    this.advancedButton = this.root.getByRole("button", { name: "Advanced" });
+    this.additionalContextInput = this.root.getByLabel(/Additional context/i);
     this.worktreePathLabel = this.root.getByText(/Worktree path:/);
   }
 
@@ -113,5 +115,11 @@ export class CreateTaskDialog {
 
   async cancel() {
     await this.cancelButton.click();
+  }
+
+  async expandAdvanced() {
+    if ((await this.advancedButton.getAttribute("aria-expanded")) !== "true") {
+      await this.advancedButton.click();
+    }
   }
 }

@@ -646,4 +646,75 @@ test.describe("Tier 2 — F4 Task Creation Wizard Boundary & Error Cases", () =>
       ),
     ).toBeVisible();
   });
+
+  test("T2.8 Expand Advanced, enter Additional context, create task, and reset on reopen", async ({
+    app,
+  }) => {
+    const newIssue = createJiraIssue({
+      key: "SF-303",
+      summary: "Support additional context",
+      status: "To Do",
+    });
+    await app.boot(
+      createPopulatedSeed({
+        jiraIssues: [newIssue],
+        jiraIssueDetails: {
+          "SF-303": createJiraIssueDetail({
+            key: "SF-303",
+            summary: "Support additional context",
+            status: "To Do",
+            description: "Task with custom additional context.",
+          }),
+        },
+      }),
+    );
+
+    await app.sidebar.openNewTask();
+    const dialog = app.createTaskDialog;
+    await dialog.next();
+    await dialog.selectIssue("SF-303");
+    await dialog.next();
+
+    await expect(dialog.branchStepHeading).toBeVisible();
+    await expect(dialog.advancedButton).toHaveAttribute(
+      "aria-expanded",
+      "false",
+    );
+    await expect(dialog.additionalContextInput).toHaveCount(0);
+
+    await dialog.expandAdvanced();
+    await expect(dialog.advancedButton).toHaveAttribute(
+      "aria-expanded",
+      "true",
+    );
+    await expect(dialog.additionalContextInput).toBeVisible();
+    await dialog.additionalContextInput.fill(
+      "  Prioritize backward compatibility and edge-case tests.  ",
+    );
+
+    await dialog.submit();
+    await expect(dialog.root).toBeHidden();
+    await expect(app.pageHeading("Support additional context")).toBeVisible();
+
+    const createCalls = await app.getCalls("create_task");
+    expect(createCalls).toHaveLength(1);
+    expect(createCalls[0].args).toMatchObject({
+      issueKey: "SF-303",
+      additionalContext:
+        "Prioritize backward compatibility and edge-case tests.",
+    });
+
+    // Reopening the wizard starts collapsed with cleared Additional context
+    await app.sidebar.openNewTask();
+    await dialog.next();
+    await dialog.selectIssue("SF-303");
+    await dialog.next();
+    await expect(dialog.advancedButton).toHaveAttribute(
+      "aria-expanded",
+      "false",
+    );
+    await expect(dialog.additionalContextInput).toHaveCount(0);
+    await dialog.expandAdvanced();
+    await expect(dialog.additionalContextInput).toHaveValue("");
+  });
 });

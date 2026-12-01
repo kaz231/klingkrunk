@@ -251,6 +251,7 @@ export async function generateAiBranchSlug({
  *   selectedGithubConnectorId?: string,
  *   issueDetailCache: Record<string, any>,
  *   worktreeName: string,
+ *   additionalContext?: string | null,
  *   workflowId: number | null,
  *   onDetailCached?: (cacheKey: string, detail: any) => void,
  *   isStale?: () => boolean,
@@ -264,6 +265,7 @@ export async function submitCreateTask({
   selectedGithubConnectorId,
   issueDetailCache,
   worktreeName,
+  additionalContext = null,
   workflowId,
   onDetailCached,
   isStale,
@@ -298,6 +300,7 @@ export async function submitCreateTask({
       selectedIssue: issue,
       detail,
       worktreeName,
+      additionalContext,
       workflowId,
     }),
   );

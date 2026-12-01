@@ -269,6 +269,7 @@ fn workflow_multi_step_fail_fast_retry_and_slack_sidekick() {
                 issue_url: None,
                 worktree_name: "sf-10",
                 worktree_path: repo_dir.to_str().unwrap(),
+                additional_context: None,
             },
         )
         .unwrap()
@@ -596,6 +597,7 @@ fn telemetry_http_hooks_otlp_chunked_and_transcript_tailing() {
                 issue_url: None,
                 worktree_name: "sf-20",
                 worktree_path: proj_dir.to_str().unwrap(),
+                additional_context: None,
             },
         )
         .unwrap()
@@ -1067,6 +1069,7 @@ fn pr_review_sub_workflow_execution_fifo_isolation_and_telemetry_tracking() {
                 issue_url: None,
                 worktree_name: "rev-10",
                 worktree_path: wt_str,
+                additional_context: None,
             },
         )
         .unwrap()

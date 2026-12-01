@@ -1,5 +1,9 @@
 import { formatBranchFromTemplate } from "../branchTemplate.js";
 import {
+  ADDITIONAL_CONTEXT_PLACEHOLDER,
+  DEFAULT_ADDITIONAL_CONTEXT,
+} from "../taskPath.js";
+import {
   agentSupportsEffort,
   agentSupportsSandbox,
   CLAUDE_EFFORTS,
@@ -24,6 +28,7 @@ export const PROMPT_PLACEHOLDERS = [
   "{title}",
   "{description}",
   "{url}",
+  ADDITIONAL_CONTEXT_PLACEHOLDER,
 ];
 
 export const COMMIT_MESSAGE_PLACEHOLDERS = [
@@ -627,7 +632,8 @@ export function formatCommitPreview(template) {
     .replaceAll("{ai_summary}", "feat: add user login flow")
     .replaceAll("{title}", SAMPLE_ISSUE.summary)
     .replaceAll("{description}", "Implement user login flow")
-    .replaceAll("{url}", "https://example.atlassian.net/browse/PROJ-123");
+    .replaceAll("{url}", "https://example.atlassian.net/browse/PROJ-123")
+    .replaceAll(ADDITIONAL_CONTEXT_PLACEHOLDER, DEFAULT_ADDITIONAL_CONTEXT);
 }
 
 export function moveStepInList(steps, idx, delta) {

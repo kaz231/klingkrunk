@@ -248,6 +248,7 @@ mod tests {
                     issue_url: None,
                     worktree_name: key,
                     worktree_path: "/tmp/wt",
+                    additional_context: None,
                 },
             )
             .unwrap()
@@ -335,6 +336,7 @@ mod tests {
                     issue_url: None,
                     worktree_name: key,
                     worktree_path: "/tmp/wt",
+                    additional_context: None,
                 },
             )
             .unwrap()
@@ -410,6 +412,7 @@ mod tests {
                     issue_url: None,
                     worktree_name: key,
                     worktree_path: "/tmp/wt",
+                    additional_context: None,
                 },
             )
             .unwrap()

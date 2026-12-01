@@ -303,6 +303,7 @@ fn bench_parsers(c: &mut Criterion) {
             issue_url: None,
             worktree_name: "wt-sf-900",
             worktree_path: proj_dir.to_str().expect("utf8"),
+            additional_context: None,
         },
     )
     .expect("create task");

@@ -210,6 +210,7 @@ async fn create_task(
     issue_description: String,
     issue_url: Option<String>,
     worktree_name: String,
+    additional_context: Option<String>,
     workflow_id: Option<i64>,
     app: tauri::AppHandle,
     state: State<'_, DbState>,
@@ -261,6 +262,7 @@ async fn create_task(
                     issue_url: issue_url.as_deref(),
                     worktree_name: &wt_info.name,
                     worktree_path: &wt_info.path,
+                    additional_context: additional_context.as_deref(),
                 },
                 wt_info,
             )
@@ -1279,6 +1281,7 @@ mod tests {
                             issue_url: None,
                             worktree_name: &wt_info.name,
                             worktree_path: &wt_info.path,
+                            additional_context: None,
                         },
                         wt_info,
                     )
@@ -1353,6 +1356,7 @@ mod tests {
                             issue_url: None,
                             worktree_name: &wt_info.name,
                             worktree_path: &wt_info.path,
+                            additional_context: None,
                         },
                         wt_info,
                     )

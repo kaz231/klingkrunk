@@ -54,6 +54,7 @@ describe("src/lib/api/ command wrappers", () => {
     issueDescription: "Details",
     issueUrl: "https://github.com/org/repo/issues/12",
     worktreeName: "gh-12-fix-bug",
+    additionalContext: "Check OAuth timeout",
     workflowId: 3,
   };
 
@@ -154,6 +155,16 @@ describe("src/lib/api/ command wrappers", () => {
       () => tasksApi.createTask(createTaskPayload),
       "create_task",
       createTaskPayload,
+    ],
+    [
+      "createTask (null additionalContext)",
+      () =>
+        tasksApi.createTask({
+          ...createTaskPayload,
+          additionalContext: undefined,
+        }),
+      "create_task",
+      { ...createTaskPayload, additionalContext: null },
     ],
     [
       "deleteTask",

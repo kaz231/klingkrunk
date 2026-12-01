@@ -703,6 +703,7 @@ export function createTask(overrides = {}) {
     worktree_name: "feat-SF-101-fix-auth-redirect",
     worktree_path:
       "/Users/dev/.sfapp/worktrees/klingkrunk/feat-SF-101-fix-auth-redirect",
+    additional_context: null,
     pr_url: "https://github.com/acme/klingkrunk/pull/88",
     archived_at: null,
     updated_at: "2026-11-28T10:05:00Z",

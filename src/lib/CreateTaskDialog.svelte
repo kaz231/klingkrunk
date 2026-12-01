@@ -49,6 +49,8 @@
   let selectedIssueKey = $state(null);
 
   let worktreeName = $state("");
+  let additionalContext = $state("");
+  let advancedOpen = $state(false);
   let branchEditedManually = $state(false);
   let lastGeneratedIssueKey = $state(null);
   let generatingAiTitle = $state(false);
@@ -118,6 +120,8 @@
     hasLoadedGithub = false;
     selectedIssueKey = null;
     worktreeName = "";
+    additionalContext = "";
+    advancedOpen = false;
     branchEditedManually = false;
     lastGeneratedIssueKey = null;
     aiTitleError = "";
@@ -385,6 +389,7 @@
         selectedGithubConnectorId,
         issueDetailCache,
         worktreeName,
+        additionalContext,
         workflowId: selectedWorkflowId,
         onDetailCached: (key, detail) => {
           issueDetailCache = { ...issueDetailCache, [key]: detail };
@@ -468,6 +473,8 @@
         {issueProvider}
         {selectedProject}
         {worktreeName}
+        {additionalContext}
+        bind:advancedOpen
         {generatingAiTitle}
         {usesAiTitle}
         {isLlmInstalled}
@@ -478,6 +485,7 @@
           worktreeName = val;
           branchEditedManually = true;
         }}
+        onAdditionalContextInput={(val) => (additionalContext = val)}
         {onOpenLlmSettings}
       />
     {/if}

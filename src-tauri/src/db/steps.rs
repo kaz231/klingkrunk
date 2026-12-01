@@ -293,6 +293,7 @@ mod tests {
                 issue_url: None,
                 worktree_name: "sf-10",
                 worktree_path: "/tmp/wt",
+                additional_context: None,
             },
         )
         .unwrap();
@@ -353,6 +354,7 @@ mod tests {
                 issue_url: None,
                 worktree_name: "gh-12",
                 worktree_path: "/tmp/wt",
+                additional_context: None,
             },
         )
         .unwrap();
@@ -427,6 +429,7 @@ mod tests {
                 issue_url: None,
                 worktree_name: "gh-13",
                 worktree_path: "/tmp/wt",
+                additional_context: None,
             },
         )
         .unwrap();

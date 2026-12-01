@@ -1613,6 +1613,7 @@ mod tests {
                 issue_url: None,
                 worktree_name: "sf-1",
                 worktree_path: "/tmp/sf-1",
+                additional_context: None,
             },
         )
         .unwrap();
@@ -1667,6 +1668,7 @@ mod tests {
                 issue_url: None,
                 worktree_name: "sf-2",
                 worktree_path: "/tmp/sf-2",
+                additional_context: None,
             },
         )
         .unwrap();

@@ -1,8 +1,11 @@
+/// Trims an optional string slice and drops empty/whitespace-only values without allocating.
+pub fn trim_non_empty_str(val: Option<&str>) -> Option<&str> {
+    val.map(str::trim).filter(|s| !s.is_empty())
+}
+
 /// Trims an optional string slice and drops empty/whitespace-only values.
 pub fn trim_non_empty(val: Option<&str>) -> Option<String> {
-    val.map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToString::to_string)
+    trim_non_empty_str(val).map(ToString::to_string)
 }
 
 /// Truncates `s` to at most `max_chars` Unicode scalar values, appending `"..."` if truncated.
@@ -22,6 +25,9 @@ mod tests {
 
     #[test]
     fn trim_non_empty_filters_blank_values() {
+        assert_eq!(trim_non_empty_str(None), None);
+        assert_eq!(trim_non_empty_str(Some("   ")), None);
+        assert_eq!(trim_non_empty_str(Some("  ENG  ")), Some("ENG"));
         assert_eq!(trim_non_empty(None), None);
         assert_eq!(trim_non_empty(Some("   ")), None);
         assert_eq!(trim_non_empty(Some("  ENG  ")), Some("ENG".to_string()));

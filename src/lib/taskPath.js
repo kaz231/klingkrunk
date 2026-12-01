@@ -4,6 +4,8 @@ import { appDir } from "./appDir.js";
 export const MY_OPEN_JQL =
   "assignee = currentUser() AND statusCategory != Done ORDER BY updated DESC";
 export const GH_ASSIGNED_TO_ME = "is:open assignee:@me";
+export const ADDITIONAL_CONTEXT_PLACEHOLDER = "{additional_context}";
+export const DEFAULT_ADDITIONAL_CONTEXT = "None";
 
 /**
  * Extracts the final directory name from a POSIX or Windows project path.
@@ -49,7 +51,18 @@ export function formatWorktreePreviewPath(projectPath, branchName) {
 }
 
 /**
- * Builds the 13-key CreateTaskParams payload expected by `createTask` in `src/lib/api/tasks.js`.
+ * Normalizes optional additional context text, returning null for empty or whitespace-only inputs.
+ * @param {string | null | undefined} value
+ * @returns {string | null}
+ */
+function normalizeAdditionalContext(value) {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+/**
+ * Builds the 14-key CreateTaskParams payload expected by `createTask` in `src/lib/api/tasks.js`.
  * @param {{
  *   projectId: number,
  *   issueProvider: string,
@@ -57,6 +70,7 @@ export function formatWorktreePreviewPath(projectPath, branchName) {
  *   selectedIssue: Record<string, any>,
  *   detail?: Record<string, any> | null,
  *   worktreeName: string,
+ *   additionalContext?: string | null,
  *   workflowId?: number | null,
  * }} params
  */
@@ -67,6 +81,7 @@ export function buildCreateTaskPayload({
   selectedIssue,
   detail = null,
   worktreeName,
+  additionalContext = null,
   workflowId = null,
 }) {
   const issueRepo =
@@ -87,6 +102,7 @@ export function buildCreateTaskPayload({
     issueDescription: detail?.description ?? "",
     issueUrl: detail?.url ?? selectedIssue.url ?? null,
     worktreeName: String(worktreeName ?? "").trim(),
+    additionalContext: normalizeAdditionalContext(additionalContext),
     workflowId: workflowId ?? null,
   };
 }

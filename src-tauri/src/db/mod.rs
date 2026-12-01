@@ -236,6 +236,7 @@ mod tests {
                 issue_url: None,
                 worktree_name: "wt-77",
                 worktree_path: p_dir.to_str().unwrap(),
+                additional_context: None,
             },
         )
         .unwrap();
