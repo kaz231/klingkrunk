@@ -23,6 +23,8 @@ export class ProjectWorkflowsView {
     this.baseBranchSelect = page.getByLabel(/Base Branch/);
     this.errorBanner = page.getByTestId("workflow-error-banner");
     this.savedBanner = page.getByText("Workflow saved.");
+    this.workflowActionsMenu = page.getByTestId("workflow-actions-menu");
+    this.duplicateMenuItem = page.getByRole("menuitem", { name: "Duplicate" });
     this.stepCards = page.getByTestId("workflow-step-card");
     this.reviewSubWorkflowEditors = page.getByTestId(
       "review-sub-workflow-editor",
@@ -54,6 +56,27 @@ export class ProjectWorkflowsView {
 
   workflowButton(namePattern) {
     return this.page.getByRole("button", { name: namePattern });
+  }
+
+  workflowItem(namePattern) {
+    return this.page
+      .getByTestId("workflow-item")
+      .filter({ has: this.workflowButton(namePattern) });
+  }
+
+  workflowActionsButton(namePattern) {
+    return this.workflowItem(namePattern).getByTestId(
+      "workflow-actions-trigger",
+    );
+  }
+
+  async openWorkflowActions(namePattern) {
+    await this.workflowActionsButton(namePattern).click();
+  }
+
+  async duplicateWorkflow(namePattern) {
+    await this.openWorkflowActions(namePattern);
+    await this.duplicateMenuItem.click();
   }
 
   stepCard(index) {
