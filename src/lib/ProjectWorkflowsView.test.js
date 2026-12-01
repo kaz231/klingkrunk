@@ -1013,4 +1013,66 @@ describe("ProjectWorkflowsView", () => {
       }),
     );
   });
+
+  it("allows defining and saving a review sub-workflow on create_pull_request steps but not github_mcp steps", async () => {
+    apiMocks.listProjectWorkflows.mockResolvedValue([]);
+    apiMocks.createProjectWorkflow.mockResolvedValue({
+      ...sampleWorkflow,
+      id: 101,
+      name: "PR Review Flow",
+      steps: [],
+    });
+
+    render(ProjectWorkflowsView, {
+      props: { project: baseProject, gitInfo: null, onBack: vi.fn() },
+    });
+    await flushUi();
+
+    await fireEvent.input(screen.getByLabelText("Workflow Name"), {
+      target: { value: "PR Review Flow" },
+    });
+
+    // Add a github_mcp step: must NOT show sub-workflow editor.
+    await fireEvent.click(
+      screen.getByRole("button", { name: /Add GitHub MCP Step/ }),
+    );
+    expect(screen.queryByTestId("review-sub-workflow-editor")).toBeNull();
+
+    // Add a create_pull_request step: MUST show sub-workflow editor.
+    await fireEvent.click(
+      screen.getByRole("button", { name: /Add Create Pull Request Step/ }),
+    );
+    expect(screen.getByTestId("review-sub-workflow-editor")).toBeTruthy();
+
+    // Add a Script step inside the review sub-workflow.
+    await fireEvent.click(screen.getByTestId("add-sub-workflow-step-script"));
+    const subCard = screen.getByTestId("sub-workflow-step-card");
+    const cmdInput = subCard.querySelector("input[id^='wf-step-cmd-']");
+    await fireEvent.input(cmdInput, { target: { value: "pnpm test" } });
+
+    await fireEvent.click(
+      screen.getByRole("button", { name: "Create Workflow" }),
+    );
+    await flushUi();
+
+    expect(apiMocks.createProjectWorkflow).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: "PR Review Flow",
+        steps: [
+          expect.objectContaining({ step_type: "github_mcp" }),
+          expect.objectContaining({
+            step_type: "create_pull_request",
+            create_pr_config: expect.objectContaining({
+              review_sub_workflow: [
+                expect.objectContaining({
+                  step_type: "script",
+                  command: "pnpm test",
+                }),
+              ],
+            }),
+          }),
+        ],
+      }),
+    );
+  });
 });

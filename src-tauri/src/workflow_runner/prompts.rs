@@ -148,6 +148,51 @@ pub(crate) fn render_slack_notification_message(
         .replace("{step_output}", &output_excerpt)
 }
 
+/// Formats a PR review and its inline comments as readable markdown for logs and prompt placeholders.
+pub fn format_pr_review_comments_markdown(
+    review: &crate::workflow_spec::PrReviewStepConfig,
+) -> String {
+    let mut sections: Vec<String> = Vec::new();
+    let trimmed_body = review.review_body.trim();
+    if !trimmed_body.is_empty() {
+        sections.push(format!(
+            "Review summary by @{}:\n{}",
+            review.reviewer_login, trimmed_body
+        ));
+    }
+    for comment in &review.comments {
+        let location = match (comment.path.as_deref(), comment.line) {
+            (Some(path), Some(line)) => format!("{path}:{line}"),
+            (Some(path), None) => path.to_string(),
+            _ => "PR".to_string(),
+        };
+        sections.push(format!(
+            "- [{}] @{}: {}",
+            location,
+            comment.author,
+            comment.body.trim()
+        ));
+    }
+    sections.join("\n\n")
+}
+
+/// Renders PR review placeholders (`{review_type}`, `{review_author}`, `{review_body}`,
+/// `{review_comments}`, `{review_comment_count}`, `{review_url}`) into a template string.
+pub fn render_pr_review_placeholders(
+    template: &str,
+    review: &crate::workflow_spec::PrReviewStepConfig,
+) -> String {
+    let comments_md = format_pr_review_comments_markdown(review);
+    let review_type_label = crate::workflow_spec::format_review_type_label(&review.review_type);
+    template
+        .replace("{review_type}", review_type_label)
+        .replace("{review_author}", &review.reviewer_login)
+        .replace("{review_body}", review.review_body.trim())
+        .replace("{review_comments}", &comments_md)
+        .replace("{review_comment_count}", &review.comment_count.to_string())
+        .replace("{review_url}", review.html_url.as_deref().unwrap_or(""))
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::test_fixtures::make_test_task;

@@ -3,6 +3,7 @@
   import { openExternalUrl } from "./lib/api/system.js";
   import { APP_VIEW } from "./lib/appViews.js";
   import { formatIssueCreatedToast } from "./lib/issueHosting.js";
+  import { STEP_TYPE_PR_REVIEW } from "./lib/timeline.js";
   import {
     createConnectorsStore,
     createIssueSpecsStore,
@@ -96,7 +97,9 @@
     terminalsStore.getActiveTabId(tasksStore.selectedTask?.id),
   );
   let selectedSidebarStep = $derived(
-    rightSidebar?.type === "logs" || rightSidebar?.type === "review"
+    rightSidebar?.type === "logs" ||
+      rightSidebar?.type === "review" ||
+      rightSidebar?.type === "pr_review"
       ? (tasksStore.selectedTaskSteps.find(
           (s) => s.step_key === rightSidebar.stepKey,
         ) ?? null)
@@ -309,7 +312,8 @@
               steps={tasksStore.selectedTaskSteps}
               telemetryByStep={tasksStore.selectedTaskTelemetryByStep}
               selectedStepKey={rightSidebar?.type === "logs" ||
-              rightSidebar?.type === "review"
+              rightSidebar?.type === "review" ||
+              rightSidebar?.type === "pr_review"
                 ? rightSidebar.stepKey
                 : null}
               {now}
@@ -318,7 +322,13 @@
               prLoading={tasksStore.selectedTaskPrLoading}
               prError={tasksStore.selectedTaskPrError}
               onSelectStep={(step) => {
-                rightSidebar = { type: "logs", stepKey: step.step_key };
+                rightSidebar = {
+                  type:
+                    step.step_type === STEP_TYPE_PR_REVIEW
+                      ? "pr_review"
+                      : "logs",
+                  stepKey: step.step_key,
+                };
               }}
               onReviewStep={(step) => {
                 rightSidebar = { type: "review", stepKey: step.step_key };

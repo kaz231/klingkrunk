@@ -22,7 +22,27 @@ export class ProjectWorkflowsView {
     this.branchPreview = page.getByTestId("branch-preview");
     this.baseBranchSelect = page.getByLabel(/Base Branch/);
     this.errorBanner = page.getByTestId("workflow-error-banner");
+    this.savedBanner = page.getByText("Workflow saved.");
     this.stepCards = page.getByTestId("workflow-step-card");
+    this.reviewSubWorkflowEditors = page.getByTestId(
+      "review-sub-workflow-editor",
+    );
+  }
+
+  reviewSubWorkflowEditor(index = 0) {
+    return this.reviewSubWorkflowEditors.nth(index);
+  }
+
+  subWorkflowStepCards(editorIndex = 0) {
+    return this.reviewSubWorkflowEditor(editorIndex).getByTestId(
+      "sub-workflow-step-card",
+    );
+  }
+
+  async addSubWorkflowStep(stepType, editorIndex = 0) {
+    await this.reviewSubWorkflowEditor(editorIndex)
+      .getByTestId(`add-sub-workflow-step-${stepType}`)
+      .click();
   }
 
   heading(projectName) {

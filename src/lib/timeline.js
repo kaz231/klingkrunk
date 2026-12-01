@@ -1,11 +1,198 @@
 // @ts-check
 import { formatDuration } from "./date.js";
 
+export const STEP_TYPE_PR_REVIEW = "pr_review";
+
+export const REVIEW_TYPE = {
+  COMMENTS: "comments",
+  REQUEST_CHANGES: "request_changes",
+};
+
 export const REVIEWABLE_STEP_TYPES = new Set([
   "ai_agent",
   "commit_push",
   "create_pull_request",
 ]);
+
+const REVIEW_STEP_KEY_RE = /^review_(\d+)_step_(\d+)$/;
+
+/**
+ * Safely parses `PrReviewStepConfig` from a `pr_review` task step's `config_json`.
+ * @param {Record<string, any> | null | undefined} step
+ */
+export function parseReviewStepConfig(step) {
+  const raw = step?.config_json;
+  if (typeof raw !== "string" || !raw.trim()) return null;
+  try {
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object") return null;
+    return {
+      parent_step_key:
+        typeof parsed.parent_step_key === "string"
+          ? parsed.parent_step_key
+          : "",
+      github_review_id: Number(parsed.github_review_id) || 0,
+      review_type:
+        parsed.review_type === REVIEW_TYPE.REQUEST_CHANGES
+          ? REVIEW_TYPE.REQUEST_CHANGES
+          : REVIEW_TYPE.COMMENTS,
+      reviewer_login:
+        typeof parsed.reviewer_login === "string" &&
+        parsed.reviewer_login.trim()
+          ? parsed.reviewer_login.trim()
+          : "unknown",
+      review_body:
+        typeof parsed.review_body === "string" ? parsed.review_body : "",
+      comments: Array.isArray(parsed.comments) ? parsed.comments : [],
+      comment_count: Number.isFinite(Number(parsed.comment_count))
+        ? Number(parsed.comment_count)
+        : 0,
+      submitted_at:
+        typeof parsed.submitted_at === "string" ? parsed.submitted_at : null,
+      html_url: typeof parsed.html_url === "string" ? parsed.html_url : null,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Formats human-readable review type label (`comments` or `request changes`).
+ * @param {string | null | undefined} reviewType
+ * @returns {string}
+ */
+export function formatReviewTypeLabel(reviewType) {
+  return reviewType === REVIEW_TYPE.REQUEST_CHANGES
+    ? "request changes"
+    : "comments";
+}
+
+/**
+ * Formats review comment count label (`1 comment` or `N comments`).
+ * @param {number | null | undefined} count
+ * @returns {string}
+ */
+export function formatReviewCommentCount(count) {
+  const n = Number.isFinite(Number(count)) ? Number(count) : 0;
+  return `${n} ${n === 1 ? "comment" : "comments"}`;
+}
+
+/**
+ * Groups `review_{id}_step_{n}` task steps into horizontal sub-workflow branches keyed by parent PR step key.
+ * @param {Array<Record<string, any>>} steps
+ * @param {Record<string, any> | null | undefined} telemetryByStep
+ * @returns {Record<string, Array<Record<string, any>>>}
+ */
+export function groupReviewSubWorkflows(steps, telemetryByStep = {}) {
+  /** @type {Record<string, Array<Record<string, any>>>} */
+  const byParent = {};
+  if (!Array.isArray(steps) || steps.length === 0) return byParent;
+
+  const fallbackPrStepKey =
+    steps.find(
+      (s) =>
+        s?.step_type === "create_pull_request" &&
+        typeof s?.step_key === "string" &&
+        s.step_key.startsWith("workflow_step_"),
+    )?.step_key ?? null;
+
+  /** @type {Map<number, { reviewId: number, reviewStep: Record<string, any> | null, entries: Array<{ idx: number, step: Record<string, any> }> }>} */
+  const grouped = new Map();
+
+  for (const step of steps) {
+    if (
+      !step ||
+      typeof step.step_key !== "string" ||
+      step.step_type === "slack_notification"
+    ) {
+      continue;
+    }
+    const match = REVIEW_STEP_KEY_RE.exec(step.step_key);
+    if (!match) continue;
+    const reviewId = Number(match[1]);
+    const stepIdx = Number(match[2]);
+    let bucket = grouped.get(reviewId);
+    if (!bucket) {
+      bucket = { reviewId, reviewStep: null, entries: [] };
+      grouped.set(reviewId, bucket);
+    }
+    if (stepIdx === 0 || step.step_type === STEP_TYPE_PR_REVIEW) {
+      bucket.reviewStep = step;
+    } else {
+      bucket.entries.push({ idx: stepIdx, step });
+    }
+  }
+
+  const branches = [];
+  for (const bucket of grouped.values()) {
+    if (!bucket.reviewStep) continue;
+    bucket.entries.sort((a, b) => a.idx - b.idx);
+    const subSteps = bucket.entries.map((e) => e.step);
+    const reviewConfig = parseReviewStepConfig(bucket.reviewStep);
+    const parentStepKey =
+      reviewConfig?.parent_step_key || fallbackPrStepKey || "workflow_step_1";
+
+    const startedAt =
+      pickBoundaryTimestamp(subSteps, "started_at", "min") ??
+      bucket.reviewStep.started_at ??
+      null;
+    const isInProgress = subSteps.some((s) => s?.status === "in_progress");
+    const hasFailed = subSteps.some((s) => s?.status === "failed");
+    const isFinished =
+      !isInProgress &&
+      subSteps.length > 0 &&
+      (hasFailed ||
+        subSteps.every(
+          (s) => s?.status === "completed" || s?.status === "skipped",
+        ));
+    const completedAt = isFinished
+      ? pickBoundaryTimestamp(subSteps, "completed_at", "max")
+      : null;
+    const duration =
+      startedAt && completedAt ? formatDuration(startedAt, completedAt) : "";
+
+    let totalCost = 0;
+    if (telemetryByStep && typeof telemetryByStep === "object") {
+      for (const s of subSteps) {
+        const cost = Number(telemetryByStep[s.step_key]?.cost_usd);
+        if (Number.isFinite(cost) && cost > 0) {
+          totalCost += cost;
+        }
+      }
+    }
+
+    branches.push({
+      reviewId: bucket.reviewId,
+      parentStepKey,
+      reviewStep: bucket.reviewStep,
+      reviewConfig,
+      steps: subSteps,
+      startedAt,
+      completedAt,
+      duration,
+      totalCost,
+      isInProgress,
+      hasFailed,
+      isFinished,
+    });
+  }
+
+  branches.sort((a, b) => {
+    const aTs = a.reviewConfig?.submitted_at ?? a.reviewStep.created_at ?? "";
+    const bTs = b.reviewConfig?.submitted_at ?? b.reviewStep.created_at ?? "";
+    if (aTs !== bTs) return aTs.localeCompare(bTs);
+    return a.reviewId - b.reviewId;
+  });
+
+  for (const branch of branches) {
+    if (!byParent[branch.parentStepKey]) {
+      byParent[branch.parentStepKey] = [];
+    }
+    byParent[branch.parentStepKey].push(branch);
+  }
+
+  return byParent;
+}
 
 /**
  * Picks the earliest ("min") or latest ("max") valid ISO timestamp across steps.
@@ -123,6 +310,11 @@ export function deriveTimelineModel({
       s.step_type !== "slack_notification",
   );
   const slackNotifyByParent = groupSlackNotificationsByParent(stepsList);
+  const reviewBranchesByParent = groupReviewSubWorkflows(
+    stepsList,
+    telemetryByStep,
+  );
+  const hasReviewBranches = Object.keys(reviewBranchesByParent).length > 0;
   const legacySetupStep =
     stepsList.find((s) => s?.step_key === "project_setup") ?? null;
 
@@ -172,6 +364,8 @@ export function deriveTimelineModel({
     worktreeStep,
     workflowScriptSteps,
     slackNotifyByParent,
+    reviewBranchesByParent,
+    hasReviewBranches,
     legacySetupStep,
     timelineSteps,
     executionSteps,
@@ -192,7 +386,8 @@ export function deriveTimelineModel({
 export function isReviewableStep(step) {
   return Boolean(
     typeof step?.step_key === "string" &&
-    step.step_key.startsWith("workflow_step_") &&
+    (step.step_key.startsWith("workflow_step_") ||
+      REVIEW_STEP_KEY_RE.test(step.step_key)) &&
     step.status === "completed" &&
     REVIEWABLE_STEP_TYPES.has(step.step_type),
   );

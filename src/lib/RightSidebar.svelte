@@ -2,6 +2,7 @@
   import DiffReviewDrawer from "./drawer/DiffReviewDrawer.svelte";
   import IssueDetailDrawer from "./drawer/IssueDetailDrawer.svelte";
   import PrDetailsDrawer from "./drawer/PrDetailsDrawer.svelte";
+  import PrReviewDetailDrawer from "./drawer/PrReviewDetailDrawer.svelte";
   import StepLogsDrawer from "./drawer/StepLogsDrawer.svelte";
 
   let {
@@ -122,7 +123,9 @@
   bind:this={asideEl}
   data-closed=""
   inert
-  data-wide={renderedMode === "review" || renderedMode === "pr"
+  data-wide={renderedMode === "review" ||
+  renderedMode === "pr" ||
+  renderedMode === "pr_review"
     ? "true"
     : undefined}
   class="right-sidebar h-full shrink-0 overflow-hidden bg-slate-900/70"
@@ -132,11 +135,15 @@
       ? "Code changes review"
       : renderedMode === "pr"
         ? "Pull request details"
-        : "Execution log stream"}
+        : renderedMode === "pr_review"
+          ? "Pull request review details"
+          : "Execution log stream"}
 >
   <div
     class="right-sidebar-inner flex h-full shrink-0 flex-col border-l border-slate-800 {renderedMode ===
-      'review' || renderedMode === 'pr'
+      'review' ||
+    renderedMode === 'pr' ||
+    renderedMode === 'pr_review'
       ? 'w-[38rem]'
       : 'w-96'}"
   >
@@ -156,6 +163,8 @@
               Review Changes · {renderedStep?.title ?? "Step"}
             {:else if renderedMode === "pr"}
               Pull Request{prDetails?.number ? ` · #${prDetails.number}` : ""}
+            {:else if renderedMode === "pr_review"}
+              {renderedStep?.title ?? "PR Review"}
             {:else}
               {renderedStep?.title ?? "Step Logs"}
             {/if}
@@ -191,6 +200,16 @@
           {prError}
           {onRefreshPr}
         />
+      {:else if renderedMode === "pr_review"}
+        {#if renderedStep}
+          <PrReviewDetailDrawer step={renderedStep} />
+        {:else}
+          <div
+            class="flex min-h-0 flex-1 items-center justify-center p-6 text-center text-xs text-slate-400"
+          >
+            Pull request review details unavailable for this task.
+          </div>
+        {/if}
       {:else if renderedMode === "logs"}
         {#if renderedStep}
           <StepLogsDrawer

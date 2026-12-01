@@ -35,6 +35,43 @@ export class TaskTimelineView {
       name: "Retry from here",
       exact: true,
     });
+    this.reviewBranches = this.main.getByTestId("review-sub-workflow-branch");
+  }
+
+  reviewBranch(index) {
+    return this.reviewBranches.nth(index);
+  }
+
+  reviewBranchStep(branchIndex) {
+    return this.reviewBranch(branchIndex).getByTestId("timeline-review-step");
+  }
+
+  reviewBranchSubSteps(branchIndex) {
+    return this.reviewBranch(branchIndex).getByTestId(
+      "timeline-sub-workflow-step",
+    );
+  }
+
+  reviewBranchType(branchIndex) {
+    return this.reviewBranch(branchIndex).getByTestId("review-step-type");
+  }
+
+  reviewBranchCommentCount(branchIndex) {
+    return this.reviewBranch(branchIndex).getByTestId(
+      "review-step-comment-count",
+    );
+  }
+
+  reviewBranchDuration(branchIndex) {
+    return this.reviewBranch(branchIndex).getByTestId("sub-workflow-duration");
+  }
+
+  reviewBranchCost(branchIndex) {
+    return this.reviewBranch(branchIndex).getByTestId("sub-workflow-cost");
+  }
+
+  async openReviewBranchDetails(branchIndex) {
+    await this.reviewBranchStep(branchIndex).click();
   }
 
   stepByKey(stepKey) {

@@ -17,12 +17,15 @@
     isReviewableStep,
   } from "../timeline.js";
   import TimelinePrSummary from "./TimelinePrSummary.svelte";
+  import TimelineReviewBranch from "./TimelineReviewBranch.svelte";
 
   let {
     task,
     step,
     stepTelemetry = null,
+    telemetryByStep = {},
     notifyStep = null,
+    reviewBranches = [],
     selectedStepKey = null,
     isArchived = false,
     now = Date.now(),
@@ -375,6 +378,26 @@
           </span>
         </div>
       </div>
+    </div>
+  {/if}
+
+  {#if reviewBranches.length > 0}
+    <div data-testid="pr-review-branches" class="mt-2 space-y-3">
+      {#each reviewBranches as branch (branch.reviewId)}
+        <TimelineReviewBranch
+          {task}
+          {branch}
+          {telemetryByStep}
+          {selectedStepKey}
+          {isArchived}
+          {now}
+          {rerunningSetup}
+          {onSelectStep}
+          {onReviewStep}
+          {onResumeSession}
+          {onRetryWorkflow}
+        />
+      {/each}
     </div>
   {/if}
 </li>

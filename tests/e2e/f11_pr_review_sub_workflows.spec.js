@@ -1,0 +1,246 @@
+import {
+  createPopulatedSeed,
+  createTaskSteps,
+  createTelemetry,
+  expect,
+  test,
+} from "./helpers/fixtures.js";
+
+test.describe("F11 — PR Review Sub-Workflows", () => {
+  test("defines and saves a review sub-workflow on create_pull_request steps while excluding github_mcp steps", async ({
+    app,
+  }) => {
+    await app.boot(createPopulatedSeed());
+
+    await app.sidebar.openProjects();
+    await app.projects.openWorkflows(0);
+    await app.workflows.newWorkflowButton.click();
+
+    await app.workflows.nameInput.fill("PR Review Automation");
+    await app.workflows.addStep(/Add GitHub MCP Step/);
+    await expect(app.workflows.reviewSubWorkflowEditors).toHaveCount(0);
+
+    await app.workflows.addStep(/Add Create Pull Request Step/);
+    await expect(app.workflows.reviewSubWorkflowEditor()).toBeVisible();
+
+    await app.workflows.addSubWorkflowStep("script");
+    const subCard = app.workflows.subWorkflowStepCards().first();
+    await expect(subCard).toBeVisible();
+    await subCard.locator("input[id^='wf-step-cmd-']").fill("pnpm test");
+
+    await app.workflows.createWorkflow();
+    await expect(app.workflows.savedBanner).toBeVisible();
+
+    const createCalls = await app.getCalls("create_project_workflow");
+    expect(createCalls).toHaveLength(1);
+    const savedSteps = createCalls[0].args.steps;
+    expect(savedSteps[0].step_type).toBe("github_mcp");
+    expect(savedSteps[1].step_type).toBe("create_pull_request");
+    expect(savedSteps[1].create_pr_config.review_sub_workflow).toHaveLength(1);
+    expect(savedSteps[1].create_pr_config.review_sub_workflow[0].command).toBe(
+      "pnpm test",
+    );
+  });
+
+  test("renders horizontal review sub-workflows from the PR step with cost, duration, error isolation, and review detail drawer", async ({
+    app,
+  }) => {
+    const baseSteps = createTaskSteps(1);
+    const reviewSteps = [
+      {
+        id: 201,
+        task_id: 1,
+        step_key: "review_901_step_0",
+        step_type: "pr_review",
+        title: "PR Review · @alice",
+        status: "completed",
+        subtitle: "2 comments · request changes",
+        logs: "Review summary by @alice:\nPlease handle null tokens.",
+        config_json: JSON.stringify({
+          parent_step_key: "workflow_step_2",
+          github_review_id: 901,
+          review_type: "request_changes",
+          reviewer_login: "alice",
+          review_body: "Please handle null tokens before redirecting.",
+          comments: [
+            {
+              id: 5001,
+              author: "alice",
+              body: "Guard against undefined session here.",
+              path: "src/auth/redirect.js",
+              line: 42,
+              diff_hunk: "@@ -40,3 +40,5 @@\n+const token = session.token;",
+            },
+          ],
+          comment_count: 2,
+          submitted_at: "2026-12-01T10:05:00Z",
+          html_url: "https://github.com/acme/web/pull/42#pullrequestreview-901",
+        }),
+        started_at: "2026-12-01T10:05:00Z",
+        completed_at: "2026-12-01T10:05:00Z",
+        created_at: "2026-12-01T10:05:00Z",
+      },
+      {
+        id: 202,
+        task_id: 1,
+        step_key: "review_901_step_1",
+        step_type: "ai_agent",
+        title: "Address Review Feedback",
+        status: "completed",
+        subtitle: "Claude Code (sonnet)",
+        logs: "Fixed null token guard.\n",
+        config_json: null,
+        started_at: "2026-12-01T10:05:05Z",
+        completed_at: "2026-12-01T10:06:05Z",
+        created_at: "2026-12-01T10:05:05Z",
+      },
+      {
+        id: 203,
+        task_id: 1,
+        step_key: "review_901_step_2",
+        step_type: "script",
+        title: "Verify Tests",
+        status: "completed",
+        subtitle: "pnpm test",
+        logs: "All tests passed.\n",
+        config_json: null,
+        started_at: "2026-12-01T10:06:05Z",
+        completed_at: "2026-12-01T10:06:20Z",
+        created_at: "2026-12-01T10:06:05Z",
+      },
+      {
+        id: 204,
+        task_id: 1,
+        step_key: "review_902_step_0",
+        step_type: "pr_review",
+        title: "PR Review · @bob",
+        status: "completed",
+        subtitle: "1 comment · comments",
+        logs: "Nit: check lint formatting.",
+        config_json: JSON.stringify({
+          parent_step_key: "workflow_step_2",
+          github_review_id: 902,
+          review_type: "comments",
+          reviewer_login: "bob",
+          review_body: "Nit: check lint formatting.",
+          comments: [],
+          comment_count: 1,
+          submitted_at: "2026-12-01T10:07:00Z",
+          html_url: "https://github.com/acme/web/pull/42#pullrequestreview-902",
+        }),
+        started_at: "2026-12-01T10:07:00Z",
+        completed_at: "2026-12-01T10:07:00Z",
+        created_at: "2026-12-01T10:07:00Z",
+      },
+      {
+        id: 205,
+        task_id: 1,
+        step_key: "review_902_step_1",
+        step_type: "script",
+        title: "Run Lint",
+        status: "failed",
+        subtitle: "pnpm lint",
+        logs: "ESLint error: unused var\n",
+        config_json: null,
+        started_at: "2026-12-01T10:07:02Z",
+        completed_at: "2026-12-01T10:07:22Z",
+        created_at: "2026-12-01T10:07:02Z",
+      },
+    ];
+
+    const seed = createPopulatedSeed({
+      stepsByTask: { 1: [...baseSteps, ...reviewSteps] },
+      telemetryByTask: {
+        1: [
+          createTelemetry({ task_id: 1 }),
+          {
+            id: 22,
+            task_id: 1,
+            step_key: "review_901_step_1",
+            claude_session_id: "sess-rev-901",
+            cost_usd: 0.35,
+            skills: [],
+            mcp_used: false,
+            base_commit: "abc123",
+            diff_snapshot: "",
+            updated_at: "2026-12-01T10:06:05Z",
+            created_at: "2026-12-01T10:05:05Z",
+          },
+          {
+            id: 23,
+            task_id: 1,
+            step_key: "review_902_step_1",
+            claude_session_id: null,
+            cost_usd: 0.05,
+            skills: [],
+            mcp_used: false,
+            base_commit: "abc123",
+            diff_snapshot: "",
+            updated_at: "2026-12-01T10:07:22Z",
+            created_at: "2026-12-01T10:07:02Z",
+          },
+        ],
+      },
+    });
+
+    await app.boot(seed);
+
+    await expect(app.timeline.reviewBranches).toHaveCount(2);
+
+    // Branch 1 (review 901): completed, request changes, 2 comments, 1m 15s, $0.35
+    await expect(app.timeline.reviewBranchType(0)).toHaveText(
+      "request changes",
+    );
+    await expect(app.timeline.reviewBranchCommentCount(0)).toHaveText(
+      "2 comments",
+    );
+    await expect(app.timeline.reviewBranchDuration(0)).toHaveText("1m 15s");
+    await expect(app.timeline.reviewBranchCost(0)).toHaveText("$0.35");
+
+    // Verify horizontal layout of review step -> sub-step 1 -> sub-step 2
+    const reviewStep1Box = await app.timeline.reviewBranchStep(0).boundingBox();
+    const subStep1Box = await app.timeline
+      .reviewBranchSubSteps(0)
+      .nth(0)
+      .boundingBox();
+    const subStep2Box = await app.timeline
+      .reviewBranchSubSteps(0)
+      .nth(1)
+      .boundingBox();
+    expect(reviewStep1Box).toBeTruthy();
+    expect(subStep1Box).toBeTruthy();
+    expect(subStep2Box).toBeTruthy();
+    expect(reviewStep1Box.x).toBeLessThan(subStep1Box.x);
+    expect(subStep1Box.x).toBeLessThan(subStep2Box.x);
+    expect(Math.abs(reviewStep1Box.y - subStep1Box.y)).toBeLessThan(20);
+    expect(Math.abs(subStep1Box.y - subStep2Box.y)).toBeLessThan(20);
+
+    // Branch 2 (review 902): failed step isolated, comments, 1 comment, 20s, $0.05
+    await expect(app.timeline.reviewBranchType(1)).toHaveText("comments");
+    await expect(app.timeline.reviewBranchCommentCount(1)).toHaveText(
+      "1 comment",
+    );
+    await expect(app.timeline.reviewBranchDuration(1)).toHaveText("20s");
+    await expect(app.timeline.reviewBranchCost(1)).toHaveText("$0.05");
+    await expect(app.timeline.reviewBranchSubSteps(1).first()).toHaveAttribute(
+      "data-step-status",
+      "failed",
+    );
+
+    // Click the review step card -> opens PrReviewDetailDrawer with full details and comments
+    await app.timeline.openReviewBranchDetails(0);
+    await expect(app.drawer.prReview.root).toBeVisible();
+    await expect(app.drawer.prReview.reviewType).toHaveText("request changes");
+    await expect(app.drawer.prReview.commentCount).toHaveText("2 comments");
+    await expect(app.drawer.prReview.body).toContainText(
+      "Please handle null tokens before redirecting.",
+    );
+    await expect(app.drawer.prReview.commentItems).toHaveCount(1);
+    await expect(app.drawer.prReview.root).toContainText(
+      "src/auth/redirect.js:42",
+    );
+    await expect(app.drawer.prReview.root).toContainText(
+      "Guard against undefined session here.",
+    );
+  });
+});

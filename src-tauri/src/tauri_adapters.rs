@@ -1,8 +1,9 @@
 use crate::workflow_runner::{
-    ClaudeHooksPreparer, LlmCompleter, PrRefreshTrigger, PreparedWorkflowStep, StepLogFlusher,
-    TaskAgentTerminalEvent, TaskPrUpdatedEvent, TaskStepLogEvent, TaskStepUpdatedEvent,
-    TerminalSpawner, WorkflowEventSink, WorkflowExecutionStep, WorkflowMcpBridge, WorkflowRepo,
-    WorkflowRunner, retry_workflow_steps_tx, sqlite_finish_task_step_with_pending_log,
+    ClaudeHooksPreparer, LlmCompleter, PrRefreshTrigger, PreparedWorkflowStep,
+    ReviewExecutionQueue, StepLogFlusher, TaskAgentTerminalEvent, TaskPrUpdatedEvent,
+    TaskStepLogEvent, TaskStepUpdatedEvent, TerminalSpawner, WorkflowEventSink,
+    WorkflowExecutionStep, WorkflowMcpBridge, WorkflowRepo, WorkflowRunner,
+    retry_workflow_steps_tx, sqlite_finish_task_step_with_pending_log,
     sqlite_record_claude_oneshot_telemetry, sqlite_record_step_telemetry_and_diff,
     start_workflow_steps_tx,
 };
@@ -14,6 +15,24 @@ use std::sync::{Arc, mpsc};
 use tauri::{AppHandle, Emitter, Manager, State};
 
 pub struct StepLogState(pub Arc<StepLogFlusher>);
+
+pub struct ReviewQueueState(pub Arc<ReviewExecutionQueue>);
+
+impl Default for ReviewQueueState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ReviewQueueState {
+    pub fn new() -> Self {
+        Self(Arc::new(ReviewExecutionQueue::new()))
+    }
+
+    pub fn queue(&self) -> Arc<ReviewExecutionQueue> {
+        Arc::clone(&self.0)
+    }
+}
 
 impl StepLogState {
     pub fn new(app: AppHandle) -> Self {
@@ -151,6 +170,30 @@ impl WorkflowRepo for TauriWorkflowRepo {
             config_json,
             started_at_now,
             completed_at_now,
+        )
+    }
+
+    fn try_insert_pr_review_step(
+        &self,
+        task_id: i64,
+        step_key: &str,
+        title: &str,
+        subtitle: Option<&str>,
+        logs: &str,
+        config_json: &str,
+        submitted_at: Option<&str>,
+    ) -> Result<Option<db::TaskStep>, String> {
+        let state = self.app.state::<DbState>();
+        let conn = state.lock("TauriWorkflowRepo::try_insert_pr_review_step")?;
+        db::try_insert_pr_review_step(
+            &conn,
+            task_id,
+            step_key,
+            title,
+            subtitle,
+            logs,
+            config_json,
+            submitted_at,
         )
     }
 
@@ -691,6 +734,14 @@ impl pr_poller::PrNotificationSink for TauriPrNotificationSink {
             &self.app, task_id, title, subtitle, body, pr_url,
         );
     }
+
+    fn trigger_pr_review_sub_workflow(
+        &self,
+        task_id: i64,
+        review: crate::workflow_spec::PrReviewStepConfig,
+    ) -> Result<bool, String> {
+        build_tauri_workflow_runner(self.app.clone()).start_pr_review_sub_workflow(task_id, review)
+    }
 }
 
 pub struct TauriPrPollerRepo {
@@ -723,6 +774,12 @@ impl pr_poller::PrPollerRepo for TauriPrPollerRepo {
         let state = self.app.state::<DbState>();
         let conn = state.lock("TauriPrPollerRepo::get_task")?;
         db::get_task(&conn, task_id).map_err(|e| e.to_string())
+    }
+
+    fn list_task_steps(&self, task_id: i64) -> Result<Vec<db::TaskStep>, String> {
+        let state = self.app.state::<DbState>();
+        let conn = state.lock("TauriPrPollerRepo::list_task_steps")?;
+        db::list_task_steps(&conn, task_id).map_err(|e| e.to_string())
     }
 
     fn get_notification_context(
@@ -859,6 +916,10 @@ impl ClaudeHooksPreparer for TauriClaudeHooksPreparer {
 
 pub fn build_tauri_workflow_runner(app: AppHandle) -> WorkflowRunner {
     let log_flusher = app.try_state::<StepLogState>().map(|s| s.flusher());
+    let review_queue = app
+        .try_state::<ReviewQueueState>()
+        .map(|s| s.queue())
+        .unwrap_or_else(|| Arc::new(ReviewExecutionQueue::new()));
     WorkflowRunner {
         repo: Arc::new(TauriWorkflowRepo::new(app.clone())),
         events: Arc::new(TauriWorkflowEventSink::new(app.clone())),
@@ -868,6 +929,7 @@ pub fn build_tauri_workflow_runner(app: AppHandle) -> WorkflowRunner {
         pr_refresh: Arc::new(TauriPrRefreshTrigger::new(app.clone())),
         mcp: Arc::new(TauriWorkflowMcpBridge::new(app.clone())),
         hooks: Arc::new(TauriClaudeHooksPreparer::new(app)),
+        review_queue,
     }
 }
 

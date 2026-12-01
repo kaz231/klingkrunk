@@ -2,15 +2,16 @@ use super::claude::run_ai_agent_step;
 use super::git_step::run_commit_push_step;
 use super::github_step::run_github_mcp_step;
 use super::pr_step::run_create_pr_step;
+use super::prompts::{format_pr_review_comments_markdown, render_pr_review_placeholders};
 use super::shell::{run_js_install_step, run_js_script_step, run_shell_command_for_step};
 use super::slack_step::{prepare_slack_notification_retry, run_slack_notification_sidekick};
 use super::{
-    ClaudeHooksPreparer, LlmCompleter, PrRefreshTrigger, STEP_PROJECT_SETUP, STEP_WORKFLOW_PREFIX,
-    TaskStepLogEvent, TaskStepUpdatedEvent, TerminalSpawner, WorkflowEventSink, WorkflowMcpBridge,
-    WorkflowRepo,
+    ClaudeHooksPreparer, LlmCompleter, PrRefreshTrigger, STEP_PROJECT_SETUP, STEP_REVIEW_PREFIX,
+    STEP_WORKFLOW_PREFIX, TaskStepLogEvent, TaskStepUpdatedEvent, TerminalSpawner,
+    WorkflowEventSink, WorkflowMcpBridge, WorkflowRepo, review_step_key,
 };
 use crate::{db, git, tech, telemetry, workflow_spec};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -593,6 +594,29 @@ impl WorkflowRepo for SqliteWorkflowRepo {
         )
     }
 
+    fn try_insert_pr_review_step(
+        &self,
+        task_id: i64,
+        step_key: &str,
+        title: &str,
+        subtitle: Option<&str>,
+        logs: &str,
+        config_json: &str,
+        submitted_at: Option<&str>,
+    ) -> Result<Option<db::TaskStep>, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        db::try_insert_pr_review_step(
+            &conn,
+            task_id,
+            step_key,
+            title,
+            subtitle,
+            logs,
+            config_json,
+            submitted_at,
+        )
+    }
+
     fn append_task_step_logs_batch(&self, entries: &[(i64, String, String)]) -> Result<(), String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         db::append_task_step_logs_batch(&conn, entries)
@@ -1131,10 +1155,26 @@ pub fn reconstruct_retry_workflow_steps(
         }
     }
 
+    let branch_prefix = from_step_key.and_then(|key| {
+        if key.starts_with(STEP_REVIEW_PREFIX)
+            && let Some(pos) = key.find("_step_")
+        {
+            Some(&key[..pos + "_step_".len()])
+        } else {
+            None
+        }
+    });
+
     let workflow_steps: Vec<&db::TaskStep> = existing_steps
         .iter()
         .filter(|s| {
-            s.step_key.starts_with(STEP_WORKFLOW_PREFIX) && s.step_type != "slack_notification"
+            if let Some(prefix) = branch_prefix {
+                s.step_key.starts_with(prefix)
+                    && s.step_type != "slack_notification"
+                    && s.step_type != workflow_spec::STEP_TYPE_PR_REVIEW
+            } else {
+                s.step_key.starts_with(STEP_WORKFLOW_PREFIX) && s.step_type != "slack_notification"
+            }
         })
         .collect();
 
@@ -1168,6 +1208,148 @@ pub fn reconstruct_retry_workflow_steps(
     Ok(to_run)
 }
 
+struct QueuedReviewExecution {
+    worktree_path: String,
+    steps: Vec<WorkflowExecutionStep>,
+}
+
+struct TaskReviewQueueState {
+    running: bool,
+    pending: VecDeque<QueuedReviewExecution>,
+}
+
+/// Per-task FIFO queue ensuring concurrent PR review sub-workflows on the same worktree
+/// execute sequentially in chronological order without git/file races.
+#[derive(Default)]
+pub struct ReviewExecutionQueue {
+    by_task: Mutex<HashMap<i64, TaskReviewQueueState>>,
+}
+
+impl ReviewExecutionQueue {
+    pub fn new() -> Self {
+        Self {
+            by_task: Mutex::new(HashMap::new()),
+        }
+    }
+
+    fn enqueue(&self, task_id: i64, item: QueuedReviewExecution) -> bool {
+        let mut map = self.by_task.lock().unwrap_or_else(|e| e.into_inner());
+        let state = map.entry(task_id).or_insert_with(|| TaskReviewQueueState {
+            running: false,
+            pending: VecDeque::new(),
+        });
+        state.pending.push_back(item);
+        if !state.running {
+            state.running = true;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn pop_next(&self, task_id: i64) -> Option<QueuedReviewExecution> {
+        let mut map = self.by_task.lock().unwrap_or_else(|e| e.into_inner());
+        let next = map.get_mut(&task_id).and_then(|s| s.pending.pop_front());
+        if next.is_none() {
+            map.remove(&task_id);
+        }
+        next
+    }
+}
+
+/// Finds the task's `create_pull_request` step and its configured review sub-workflow steps.
+pub fn find_task_pr_step_sub_workflow(
+    steps: &[db::TaskStep],
+) -> Option<(String, Vec<workflow_spec::WorkflowStepInput>)> {
+    for step in steps {
+        if step.step_type != "create_pull_request"
+            || !step.step_key.starts_with(STEP_WORKFLOW_PREFIX)
+        {
+            continue;
+        }
+        let Some(raw) = step.config_json.as_deref() else {
+            continue;
+        };
+        if let Ok(cfg) = serde_json::from_str::<workflow_spec::CreatePullRequestStepConfig>(raw)
+            && !cfg.review_sub_workflow.is_empty()
+        {
+            return Some((step.step_key.clone(), cfg.review_sub_workflow));
+        }
+    }
+    None
+}
+
+/// Converts configured `review_sub_workflow` step inputs into execution steps for a specific PR review,
+/// rendering review placeholders into prompts, commands, and templates.
+pub fn build_review_sub_workflow_execution_steps(
+    github_review_id: i64,
+    review: &workflow_spec::PrReviewStepConfig,
+    sub_steps: &[workflow_spec::WorkflowStepInput],
+) -> Vec<WorkflowExecutionStep> {
+    sub_steps
+        .iter()
+        .enumerate()
+        .map(|(idx, step)| {
+            let step_key = review_step_key(github_review_id, idx + 1);
+            let fallback_title = match step.step_type.as_str() {
+                "ai_agent" => format!("AI Agent {}", idx + 1),
+                "github_mcp" => format!("GitHub MCP {}", idx + 1),
+                "commit_push" => format!("Commit & Push {}", idx + 1),
+                "js_script" => format!("JS Script {}", idx + 1),
+                "js_install" => format!("JS Install {}", idx + 1),
+                _ => format!("Script {}", idx + 1),
+            };
+            let title = step
+                .label
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string)
+                .unwrap_or(fallback_title);
+
+            let agent_config = step.config.clone().map(|mut c| {
+                c.prompt = render_pr_review_placeholders(&c.prompt, review);
+                c
+            });
+            let github_config = step.github_config.clone().map(|mut c| {
+                c.title = c.title.map(|t| render_pr_review_placeholders(&t, review));
+                c.body = c.body.map(|b| render_pr_review_placeholders(&b, review));
+                c
+            });
+            let commit_push_config = step.commit_push_config.clone().map(|mut c| {
+                c.message_template = render_pr_review_placeholders(&c.message_template, review);
+                c.summary_prompt = c
+                    .summary_prompt
+                    .map(|p| render_pr_review_placeholders(&p, review));
+                c
+            });
+            let slack_notification = step.slack_notification.clone().map(|mut n| {
+                n.message_template = render_pr_review_placeholders(&n.message_template, review);
+                n
+            });
+            let command = if step.step_type == "script" {
+                render_pr_review_placeholders(&step.command, review)
+            } else {
+                step.command.clone()
+            };
+
+            WorkflowExecutionStep {
+                step_key,
+                step_type: step.step_type.clone(),
+                title,
+                command,
+                agent_config,
+                github_config,
+                commit_push_config,
+                create_pr_config: None,
+                js_script_config: step.js_script_config.clone(),
+                js_install_config: step.js_install_config.clone(),
+                slack_notification,
+            }
+        })
+        .collect()
+}
+
 #[derive(Clone)]
 pub struct WorkflowRunner {
     pub repo: Arc<dyn WorkflowRepo>,
@@ -1178,6 +1360,7 @@ pub struct WorkflowRunner {
     pub pr_refresh: Arc<dyn PrRefreshTrigger>,
     pub mcp: Arc<dyn WorkflowMcpBridge>,
     pub hooks: Arc<dyn ClaudeHooksPreparer>,
+    pub review_queue: Arc<ReviewExecutionQueue>,
 }
 
 impl WorkflowRunner {
@@ -1382,10 +1565,17 @@ impl WorkflowRunner {
             self.emit_step_updated(task_id, step.clone());
         }
 
-        let runner = self.clone();
-        std::thread::spawn(move || {
-            runner.execute_workflow_sequence(task_id, &worktree_path, to_run);
-        });
+        let is_review_branch = from_step_key
+            .as_deref()
+            .is_some_and(|k| k.starts_with(STEP_REVIEW_PREFIX));
+        if is_review_branch {
+            self.enqueue_review_execution(task_id, worktree_path, to_run);
+        } else {
+            let runner = self.clone();
+            std::thread::spawn(move || {
+                runner.execute_workflow_sequence(task_id, &worktree_path, to_run);
+            });
+        }
 
         Ok(reset_steps)
     }
@@ -1411,6 +1601,115 @@ impl WorkflowRunner {
         });
 
         Ok(notify_step)
+    }
+
+    /// Starts a PR review sub-workflow execution for a detected GitHub review.
+    ///
+    /// - Deduplicates atomically using `(task_id, "review_<github_review_id>_step_0")`.
+    /// - Auto-generates the review step (`step_type = "pr_review"`) and initializes configured
+    ///   sub-workflow steps (`review_<github_review_id>_step_1..N`).
+    /// - Enqueues execution into the per-task FIFO queue so concurrent reviews on the same PR
+    ///   run sequentially without worktree races, and failures in one review do not block others.
+    ///
+    /// Returns `Ok(true)` if a new sub-workflow was started/enqueued, or `Ok(false)` if skipped
+    /// (already processed, archived task, or no sub-workflow configured on the PR step).
+    pub fn start_pr_review_sub_workflow(
+        &self,
+        task_id: i64,
+        mut review: workflow_spec::PrReviewStepConfig,
+    ) -> Result<bool, String> {
+        let Some(task) = self.repo.get_task(task_id)? else {
+            return Ok(false);
+        };
+        if task.archived_at.is_some() || task.worktree_path.trim().is_empty() {
+            return Ok(false);
+        }
+
+        let existing_steps = self.repo.list_task_steps(task_id)?;
+        let Some((parent_step_key, sub_step_inputs)) =
+            find_task_pr_step_sub_workflow(&existing_steps)
+        else {
+            return Ok(false);
+        };
+        review.parent_step_key = parent_step_key;
+
+        let review_step_key_0 = review_step_key(review.github_review_id, 0);
+        let review_type_label = workflow_spec::format_review_type_label(&review.review_type);
+        let comment_noun = if review.comment_count == 1 {
+            "comment"
+        } else {
+            "comments"
+        };
+        let title = format!("PR Review · @{}", review.reviewer_login);
+        let subtitle = format!(
+            "{} {} · {}",
+            review.comment_count, comment_noun, review_type_label
+        );
+        let logs = format_pr_review_comments_markdown(&review);
+        let config_json = serde_json::to_string(&review).map_err(|e| e.to_string())?;
+
+        let Some(review_step) = self.repo.try_insert_pr_review_step(
+            task_id,
+            &review_step_key_0,
+            &title,
+            Some(&subtitle),
+            &logs,
+            &config_json,
+            review.submitted_at.as_deref(),
+        )?
+        else {
+            // Already processed review; skip.
+            return Ok(false);
+        };
+
+        self.emit_step_updated(task_id, review_step);
+
+        let sub_steps = build_review_sub_workflow_execution_steps(
+            review.github_review_id,
+            &review,
+            &sub_step_inputs,
+        );
+        let prepared = prepare_workflow_steps(&sub_steps)?;
+        let mut discard_keys: Vec<String> = Vec::with_capacity(prepared.len() * 2);
+        for item in &prepared {
+            discard_keys.push(item.step_key.clone());
+            if let Some(ref notify) = item.slack_notify {
+                discard_keys.push(notify.notify_key.clone());
+            }
+        }
+        let created_steps = self.discard_steps(task_id, Some(&discard_keys), || {
+            self.repo.start_workflow_steps_tx(task_id, &prepared)
+        })?;
+        for step in &created_steps {
+            self.emit_step_updated(task_id, step.clone());
+        }
+
+        self.enqueue_review_execution(task_id, task.worktree_path, sub_steps);
+
+        Ok(true)
+    }
+
+    fn enqueue_review_execution(
+        &self,
+        task_id: i64,
+        worktree_path: String,
+        steps: Vec<WorkflowExecutionStep>,
+    ) {
+        let should_spawn = self.review_queue.enqueue(
+            task_id,
+            QueuedReviewExecution {
+                worktree_path,
+                steps,
+            },
+        );
+        if should_spawn {
+            let runner = self.clone();
+            std::thread::spawn(move || {
+                while let Some(next) = runner.review_queue.pop_next(task_id) {
+                    runner.execute_workflow_sequence(task_id, &next.worktree_path, next.steps);
+                }
+            });
+        }
     }
 
     pub(crate) fn execute_workflow_sequence(
@@ -1677,6 +1976,7 @@ mod tests {
             effort: None,
             base_branch: None,
             draft: false,
+            review_sub_workflow: Vec::new(),
         });
         assert!(serialize_step_config(&pr).unwrap().unwrap().contains("tpl"));
 
@@ -1911,6 +2211,7 @@ mod tests {
             effort: Some("low".to_string()),
             base_branch: Some("main".to_string()),
             draft: true,
+            review_sub_workflow: Vec::new(),
         };
         let gh_cfg = make_base_gh_cfg("create_pull_request");
         let commit_cfg = workflow_spec::CommitPushStepConfig {
@@ -2226,6 +2527,7 @@ mod tests {
             effort: None,
             base_branch: Some("main".to_string()),
             draft: false,
+            review_sub_workflow: Vec::new(),
         };
 
         let initial_steps = vec![
@@ -2978,6 +3280,7 @@ mod tests {
                 port: 0,
                 settings_path: None,
             }),
+            review_queue: Arc::new(super::ReviewExecutionQueue::new()),
         };
 
         let marker = tmp.path().join("step2_must_not_run.txt");
@@ -3056,6 +3359,7 @@ mod tests {
                 port: 0,
                 settings_path: None,
             }),
+            review_queue: Arc::new(super::ReviewExecutionQueue::new()),
         };
         poisoned_runner.execute_workflow_sequence(999, wt_str, vec![steps[1].clone()]);
         assert!(
@@ -3128,5 +3432,249 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(step.status, "completed");
+    }
+
+    #[test]
+    fn pr_review_sub_workflow_deduplicates_runs_fifo_and_isolates_failures() {
+        struct RecordingReviewMcpBridge {
+            calls: Mutex<Vec<String>>,
+        }
+        impl super::super::WorkflowMcpBridge for RecordingReviewMcpBridge {
+            fn call_github_tool(
+                &self,
+                _project_id: i64,
+                _tool_name: &str,
+                arguments: serde_json::Value,
+            ) -> Result<serde_json::Value, String> {
+                let body = arguments
+                    .get("body")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                self.calls.lock().unwrap().push(body.clone());
+                if body.starts_with("bob:") {
+                    return Err("intentional review 102 failure".to_string());
+                }
+                Ok(serde_json::json!({ "ok": true }))
+            }
+
+            fn find_or_create_pull_request(
+                &self,
+                _project_id: i64,
+                _owner: &str,
+                _repo: &str,
+                _head: &str,
+                _base: &str,
+                _title: &str,
+                _body: &str,
+                _draft: bool,
+            ) -> Result<crate::github_mcp::CreatePrOutcome, String> {
+                Err("unused".to_string())
+            }
+
+            fn send_slack_message(
+                &self,
+                _project_id: i64,
+                _channel_id: &str,
+                _message: &str,
+            ) -> Result<(String, String), String> {
+                Ok(("Acme".to_string(), "ok".to_string()))
+            }
+        }
+
+        let tmp = crate::test_support::tempdir().unwrap();
+        let wt_str = tmp.path().to_str().unwrap();
+        let h = build_test_runner_harness();
+        let task_id = {
+            let conn = h.conn.lock().unwrap();
+            seed_setup_test_task_with_path(&conn, wt_str).id
+        };
+        let mcp = Arc::new(RecordingReviewMcpBridge {
+            calls: Mutex::new(Vec::new()),
+        });
+        let mut runner = h.runner.clone();
+        runner.mcp = Arc::clone(&mcp) as Arc<dyn super::super::WorkflowMcpBridge>;
+
+        // Seed a create_pull_request step with a 2-step review_sub_workflow.
+        let pr_cfg = workflow_spec::CreatePullRequestStepConfig {
+            template_path: None,
+            custom_template: "## Summary\n{summary}".to_string(),
+            prompt: "Write PR".to_string(),
+            agent: "local".to_string(),
+            model: None,
+            effort: None,
+            base_branch: Some("main".to_string()),
+            draft: false,
+            review_sub_workflow: vec![
+                workflow_spec::WorkflowStepInput {
+                    step_type: "github_mcp".to_string(),
+                    label: Some("Address feedback".to_string()),
+                    command: "GitHub MCP: Add Issue Comment".to_string(),
+                    config: None,
+                    github_config: Some(workflow_spec::GithubMcpStepConfig {
+                        owner: Some("acme".to_string()),
+                        repo: Some("web".to_string()),
+                        issue_number: Some(7),
+                        body: Some("{review_author}:step1:{review_type}".to_string()),
+                        ..make_base_gh_cfg("add_issue_comment")
+                    }),
+                    commit_push_config: None,
+                    create_pr_config: None,
+                    js_script_config: None,
+                    js_install_config: None,
+                    slack_notification: None,
+                },
+                workflow_spec::WorkflowStepInput {
+                    step_type: "github_mcp".to_string(),
+                    label: Some("Post summary".to_string()),
+                    command: "GitHub MCP: Add Issue Comment".to_string(),
+                    config: None,
+                    github_config: Some(workflow_spec::GithubMcpStepConfig {
+                        owner: Some("acme".to_string()),
+                        repo: Some("web".to_string()),
+                        issue_number: Some(7),
+                        body: Some("{review_author}:step2:{review_comment_count}".to_string()),
+                        ..make_base_gh_cfg("add_issue_comment")
+                    }),
+                    commit_push_config: None,
+                    create_pr_config: None,
+                    js_script_config: None,
+                    js_install_config: None,
+                    slack_notification: None,
+                },
+            ],
+        };
+        {
+            let conn = h.conn.lock().unwrap();
+            db::upsert_task_step_with_config(
+                &conn,
+                task_id,
+                "workflow_step_1",
+                "create_pull_request",
+                "Create Pull Request",
+                "completed",
+                Some("https://github.com/acme/web/pull/7"),
+                "",
+                Some(&serde_json::to_string(&pr_cfg).unwrap()),
+                true,
+                true,
+            )
+            .unwrap();
+        }
+
+        let make_review =
+            |id: i64, author: &str, rtype: &str, count: usize| workflow_spec::PrReviewStepConfig {
+                parent_step_key: String::new(),
+                github_review_id: id,
+                review_type: rtype.to_string(),
+                reviewer_login: author.to_string(),
+                review_body: format!("Feedback from {author}"),
+                comments: vec![],
+                comment_count: count,
+                submitted_at: Some("2026-12-01T12:00:00Z".to_string()),
+                html_url: Some(format!(
+                    "https://github.com/acme/web/pull/7#pullrequestreview-{id}"
+                )),
+            };
+
+        // Enqueue 3 reviews concurrently: 101 (alice, succeeds), 102 (bob, fails step 1), 103 (carol, succeeds).
+        assert!(
+            runner
+                .start_pr_review_sub_workflow(
+                    task_id,
+                    make_review(101, "alice", workflow_spec::REVIEW_TYPE_COMMENTS, 2)
+                )
+                .unwrap()
+        );
+        // Duplicate review 101 must be skipped atomically.
+        assert!(
+            !runner
+                .start_pr_review_sub_workflow(
+                    task_id,
+                    make_review(101, "alice", workflow_spec::REVIEW_TYPE_COMMENTS, 2)
+                )
+                .unwrap()
+        );
+        assert!(
+            runner
+                .start_pr_review_sub_workflow(
+                    task_id,
+                    make_review(102, "bob", workflow_spec::REVIEW_TYPE_REQUEST_CHANGES, 1)
+                )
+                .unwrap()
+        );
+        assert!(
+            runner
+                .start_pr_review_sub_workflow(
+                    task_id,
+                    make_review(103, "carol", workflow_spec::REVIEW_TYPE_REQUEST_CHANGES, 3)
+                )
+                .unwrap()
+        );
+
+        // Wait for the last queued step (review_103_step_2) to complete.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            let conn = h.conn.lock().unwrap();
+            let s3 = db::get_task_step(&conn, task_id, "review_103_step_2").unwrap();
+            if s3.as_ref().is_some_and(|s| s.status == "completed") {
+                break;
+            }
+            drop(conn);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
+        let conn = h.conn.lock().unwrap();
+        // Review 101: auto-generated review step + both sub-steps completed with timestamps.
+        let r101_0 = db::get_task_step(&conn, task_id, "review_101_step_0")
+            .unwrap()
+            .unwrap();
+        assert_eq!(r101_0.step_type, workflow_spec::STEP_TYPE_PR_REVIEW);
+        assert_eq!(r101_0.status, "completed");
+        assert_eq!(r101_0.subtitle.as_deref(), Some("2 comments · comments"));
+        let r101_1 = db::get_task_step(&conn, task_id, "review_101_step_1")
+            .unwrap()
+            .unwrap();
+        assert_eq!(r101_1.status, "completed");
+        assert!(r101_1.started_at.is_some() && r101_1.completed_at.is_some());
+        let r101_2 = db::get_task_step(&conn, task_id, "review_101_step_2")
+            .unwrap()
+            .unwrap();
+        assert_eq!(r101_2.status, "completed");
+
+        // Review 102: step 1 failed, step 2 stayed pending, did NOT block review 103.
+        let r102_1 = db::get_task_step(&conn, task_id, "review_102_step_1")
+            .unwrap()
+            .unwrap();
+        assert_eq!(r102_1.status, "failed");
+        let r102_2 = db::get_task_step(&conn, task_id, "review_102_step_2")
+            .unwrap()
+            .unwrap();
+        assert_eq!(r102_2.status, "pending");
+
+        // Review 103: ran after review 102 failed and completed cleanly.
+        let r103_2 = db::get_task_step(&conn, task_id, "review_103_step_2")
+            .unwrap()
+            .unwrap();
+        assert_eq!(r103_2.status, "completed");
+
+        // Verify strict FIFO execution order and placeholder rendering.
+        assert_eq!(
+            *mcp.calls.lock().unwrap(),
+            vec![
+                "alice:step1:comments".to_string(),
+                "alice:step2:2".to_string(),
+                "bob:step1:request changes".to_string(),
+                "carol:step1:request changes".to_string(),
+                "carol:step2:3".to_string(),
+            ]
+        );
+
+        // Verify retry reconstruction scopes cleanly to review 102's branch only.
+        let all_steps = db::list_task_steps(&conn, task_id).unwrap();
+        let retry_steps =
+            reconstruct_retry_workflow_steps(&all_steps, Some("review_102_step_1")).unwrap();
+        let retry_keys: Vec<&str> = retry_steps.iter().map(|s| s.step_key.as_str()).collect();
+        assert_eq!(retry_keys, vec!["review_102_step_1", "review_102_step_2"]);
     }
 }

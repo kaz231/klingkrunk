@@ -333,6 +333,7 @@ mod tests {
                     effort: None,
                     base_branch: Some("main".to_string()),
                     draft: true,
+                    review_sub_workflow: Vec::new(),
                 }),
                 js_script_config: None,
                 js_install_config: None,

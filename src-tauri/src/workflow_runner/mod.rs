@@ -16,6 +16,15 @@ use std::sync::mpsc;
 pub const STEP_WORKTREE_CREATED: &str = "worktree_created";
 pub const STEP_PROJECT_SETUP: &str = "project_setup";
 pub const STEP_WORKFLOW_PREFIX: &str = "workflow_step_";
+pub const STEP_REVIEW_PREFIX: &str = "review_";
+
+pub fn review_step_prefix(github_review_id: i64) -> String {
+    format!("{STEP_REVIEW_PREFIX}{github_review_id}_step_")
+}
+
+pub fn review_step_key(github_review_id: i64, step_index: usize) -> String {
+    format!("{STEP_REVIEW_PREFIX}{github_review_id}_step_{step_index}")
+}
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct TaskStepLogEvent {
@@ -72,6 +81,18 @@ pub trait WorkflowRepo: Send + Sync {
         started_at_now: bool,
         completed_at_now: bool,
     ) -> Result<db::TaskStep, String>;
+
+    #[allow(clippy::too_many_arguments)]
+    fn try_insert_pr_review_step(
+        &self,
+        task_id: i64,
+        step_key: &str,
+        title: &str,
+        subtitle: Option<&str>,
+        logs: &str,
+        config_json: &str,
+        submitted_at: Option<&str>,
+    ) -> Result<Option<db::TaskStep>, String>;
 
     fn append_task_step_logs_batch(&self, entries: &[(i64, String, String)]) -> Result<(), String>;
 
@@ -210,9 +231,10 @@ pub use crate::github_mcp::CreatePrOutcome;
 pub use crate::tech::{PackageManager, detect_package_manager};
 #[allow(unused_imports)]
 pub use engine::{
-    LOG_BATCH_MAX_AGE, LOG_BATCH_MAX_BYTES, PreparedWorkflowStep, PushOutcome, SqliteWorkflowRepo,
-    StepLogBuffer, StepLogFlusher, WorkflowExecutionStep, WorkflowRunner, prepare_workflow_steps,
-    reconstruct_retry_workflow_steps,
+    LOG_BATCH_MAX_AGE, LOG_BATCH_MAX_BYTES, PreparedWorkflowStep, PushOutcome,
+    ReviewExecutionQueue, SqliteWorkflowRepo, StepLogBuffer, StepLogFlusher, WorkflowExecutionStep,
+    WorkflowRunner, build_review_sub_workflow_execution_steps, find_task_pr_step_sub_workflow,
+    prepare_workflow_steps, reconstruct_retry_workflow_steps,
 };
 #[allow(unused_imports)]
 pub(crate) use engine::{
@@ -515,6 +537,7 @@ pub(crate) mod test_fixtures {
             pr_refresh: Arc::clone(&pr_refresh) as Arc<dyn PrRefreshTrigger>,
             mcp: Arc::clone(&mcp) as Arc<dyn WorkflowMcpBridge>,
             hooks,
+            review_queue: Arc::new(super::ReviewExecutionQueue::new()),
         };
 
         TestRunnerHarness {

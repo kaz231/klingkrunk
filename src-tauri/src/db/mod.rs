@@ -45,7 +45,7 @@ pub use settings::{
 pub use steps::get_task_step;
 pub use steps::{
     TaskStep, append_task_step_log, append_task_step_logs_batch, finish_task_step, list_task_steps,
-    upsert_task_step, upsert_task_step_with_config,
+    try_insert_pr_review_step, upsert_task_step, upsert_task_step_with_config,
 };
 pub use tasks::{
     NewTask, Task, archive_task, create_task, delete_task, get_task, list_tasks, update_task_issue,

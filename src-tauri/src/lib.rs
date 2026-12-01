@@ -970,6 +970,7 @@ pub fn run() {
             app.manage(std::sync::Arc::new(ai_agent::AiAgentJobRegistry::default()));
             app.manage(HttpClientState::new().map_err(std::io::Error::other)?);
             app.manage(tauri_adapters::StepLogState::new(app.handle().clone()));
+            app.manage(tauri_adapters::ReviewQueueState::new());
             let telemetry_state = tauri_adapters::start_telemetry_server(app.handle().clone())
                 .map_err(std::io::Error::other)?;
             app.manage(telemetry_state);

@@ -2430,3 +2430,345 @@ async fn pr_poller_full_state_machine_rate_limits_and_squash_merge() {
     );
     assert!(seen_requests.lock().unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn pr_poller_review_sub_workflow_detection_304_and_deduplication() {
+    use klingkrunk_app_lib::db::{try_insert_pr_review_step, upsert_task_step_with_config};
+    use klingkrunk_app_lib::workflow_runner::review_step_key;
+    use klingkrunk_app_lib::workflow_spec::{
+        CreatePullRequestStepConfig, PrReviewStepConfig, REVIEW_TYPE_COMMENTS,
+        REVIEW_TYPE_REQUEST_CHANGES, WorkflowStepInput,
+    };
+
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    enum Phase {
+        Initial200,
+        NotModified304NewReview,
+    }
+
+    struct ReviewCapturingSink {
+        conn: Arc<Mutex<Connection>>,
+        triggered: Mutex<Vec<(i64, PrReviewStepConfig)>>,
+    }
+
+    impl PrNotificationSink for ReviewCapturingSink {
+        fn emit_poll_status(&self, _payload: &PrPollStatusPayload) {}
+        fn emit_pr_updated(&self, _payload: &PrUpdatedPayload) {}
+        fn notify_pr_ready(
+            &self,
+            _task_id: i64,
+            _title: &str,
+            _subtitle: &str,
+            _body: &str,
+            _pr_url: &str,
+        ) {
+        }
+        fn notify_pr_merged(
+            &self,
+            _task_id: i64,
+            _title: &str,
+            _subtitle: &str,
+            _body: &str,
+            _pr_url: &str,
+        ) {
+        }
+        fn trigger_pr_review_sub_workflow(
+            &self,
+            task_id: i64,
+            review: PrReviewStepConfig,
+        ) -> Result<bool, String> {
+            let guard = self.conn.lock().unwrap();
+            let key = review_step_key(review.github_review_id, 0);
+            let inserted = try_insert_pr_review_step(
+                &guard,
+                task_id,
+                &key,
+                &format!("PR Review · @{}", review.reviewer_login),
+                None,
+                "",
+                &serde_json::to_string(&review).unwrap(),
+                review.submitted_at.as_deref(),
+            )?;
+            if inserted.is_some() {
+                self.triggered.lock().unwrap().push((task_id, review));
+                return Ok(true);
+            }
+            Ok(false)
+        }
+    }
+
+    let phase = Arc::new(Mutex::new(Phase::Initial200));
+    let phase_c = Arc::clone(&phase);
+
+    let server = MockHttpServer::start(move |cap| {
+        let cur = *phase_c.lock().unwrap();
+        let path_only = cap.uri().path();
+        match (cur, cap.method().as_str(), path_only) {
+            (Phase::Initial200, "GET", "/repos/org/repo/pulls/77") => json_resp(
+                StatusCode::OK,
+                &[("etag", "\"pr-rev-v1\"")],
+                &json!({
+                    "state": "open",
+                    "merged": false,
+                    "title": "Review sub-workflow PR",
+                    "draft": false,
+                    "mergeable": true,
+                    "head": { "sha": "sha-rev-1" },
+                    "updated_at": "2026-12-01T10:00:00Z",
+                    "requested_reviewers": []
+                }),
+            ),
+            (Phase::Initial200, "GET", "/repos/org/repo/pulls/77/reviews") => json_resp(
+                StatusCode::OK,
+                &[],
+                &json!([
+                    {
+                        "id": 701,
+                        "state": "CHANGES_REQUESTED",
+                        "body": "Fix edge case",
+                        "submitted_at": "2026-12-01T10:05:00Z",
+                        "html_url": "https://github.com/org/repo/pull/77#pullrequestreview-701",
+                        "user": { "login": "alice" }
+                    },
+                    {
+                        "id": 702,
+                        "state": "COMMENTED",
+                        "body": "",
+                        "submitted_at": "2026-12-01T10:02:00Z",
+                        "html_url": "https://github.com/org/repo/pull/77#pullrequestreview-702",
+                        "user": { "login": "bob" }
+                    }
+                ]),
+            ),
+            (_, "GET", "/repos/org/repo/pulls/77/reviews/701/comments") => json_resp(
+                StatusCode::OK,
+                &[],
+                &json!([{
+                    "id": 7011,
+                    "body": "Guard null input",
+                    "path": "src/lib.rs",
+                    "line": 18,
+                    "user": { "login": "alice" }
+                }]),
+            ),
+            (_, "GET", "/repos/org/repo/pulls/77/reviews/702/comments") => json_resp(
+                StatusCode::OK,
+                &[],
+                &json!([{
+                    "id": 7021,
+                    "body": "Nit: rename helper",
+                    "path": "src/main.rs",
+                    "line": 9,
+                    "user": { "login": "bob" }
+                }]),
+            ),
+            (Phase::Initial200, "GET", "/repos/org/repo/commits/sha-rev-1/check-runs") => {
+                json_resp(
+                    StatusCode::OK,
+                    &[("etag", "\"chk-rev-v1\"")],
+                    &json!({ "check_runs": [{ "status": "completed", "conclusion": "success" }] }),
+                )
+            }
+            (Phase::NotModified304NewReview, "GET", "/repos/org/repo/pulls/77") => {
+                assert_eq!(
+                    cap.headers()
+                        .get("if-none-match")
+                        .and_then(|v| v.to_str().ok()),
+                    Some("\"pr-rev-v1\"")
+                );
+                empty_resp(StatusCode::NOT_MODIFIED, &[])
+            }
+            (Phase::NotModified304NewReview, "GET", "/repos/org/repo/pulls/77/reviews") => {
+                json_resp(
+                    StatusCode::OK,
+                    &[],
+                    &json!([
+                        {
+                            "id": 701,
+                            "state": "CHANGES_REQUESTED",
+                            "body": "Fix edge case",
+                            "submitted_at": "2026-12-01T10:05:00Z",
+                            "user": { "login": "alice" }
+                        },
+                        {
+                            "id": 702,
+                            "state": "COMMENTED",
+                            "body": "",
+                            "submitted_at": "2026-12-01T10:02:00Z",
+                            "user": { "login": "bob" }
+                        },
+                        {
+                            "id": 703,
+                            "state": "CHANGES_REQUESTED",
+                            "body": "Follow-up review",
+                            "submitted_at": "2026-12-01T10:10:00Z",
+                            "user": { "login": "carol" }
+                        }
+                    ]),
+                )
+            }
+            (
+                Phase::NotModified304NewReview,
+                "GET",
+                "/repos/org/repo/pulls/77/reviews/703/comments",
+            ) => json_resp(StatusCode::OK, &[], &json!([])),
+            other => panic!("unexpected review poller request: {other:?}"),
+        }
+    })
+    .await;
+
+    let tmp = tempdir().unwrap();
+    let repo_dir = tmp.path().join("poller-review-repo");
+    std::fs::create_dir_all(&repo_dir).unwrap();
+    let conn = Connection::open_in_memory().unwrap();
+    init_schema(&conn).unwrap();
+    let proj = add_project(&conn, repo_dir.to_str().unwrap()).unwrap();
+    klingkrunk_app_lib::db::upsert_connector(
+        &conn,
+        &klingkrunk_app_lib::db::ConnectorRecord {
+            id: "gh-poller-rev".to_string(),
+            provider: "github".to_string(),
+            endpoint: "https://api.githubcopilot.com/mcp/".to_string(),
+            client_id: Some("gh-cid".to_string()),
+            client_secret: None,
+            access_token: Some("ghp_rev_test".to_string()),
+            refresh_token: None,
+            token_expires_at: None,
+            scope: Some("repo".to_string()),
+            account_name: Some("Tester".to_string()),
+            account_email: None,
+            account_id: Some("1".to_string()),
+            tenant_id: None,
+            tenant_name: None,
+            tenant_url: None,
+            sites_json: None,
+            status: "connected".to_string(),
+            last_error: None,
+            updated_at: String::new(),
+            created_at: String::new(),
+        },
+    )
+    .unwrap();
+    set_project_github_connector(&conn, proj.id, Some("gh-poller-rev")).unwrap();
+    let task = create_task(
+        &conn,
+        &NewTask {
+            project_id: proj.id,
+            issue_provider: "github",
+            issue_repo: Some("org/repo"),
+            issue_key: "REV-77",
+            issue_summary: "Review Poller Test",
+            issue_status: None,
+            issue_priority: None,
+            issue_type: None,
+            issue_assignee: None,
+            issue_description: "",
+            issue_url: None,
+            worktree_name: "rev-77",
+            worktree_path: repo_dir.to_str().unwrap(),
+        },
+    )
+    .unwrap();
+    update_task_pr_url(&conn, task.id, "https://github.com/org/repo/pull/77").unwrap();
+
+    let pr_cfg = CreatePullRequestStepConfig {
+        template_path: None,
+        custom_template: "## Summary".to_string(),
+        prompt: "Write PR".to_string(),
+        agent: "local".to_string(),
+        model: None,
+        effort: None,
+        base_branch: Some("main".to_string()),
+        draft: false,
+        review_sub_workflow: vec![WorkflowStepInput {
+            step_type: "script".to_string(),
+            label: Some("Run tests".to_string()),
+            command: "echo ok".to_string(),
+            config: None,
+            github_config: None,
+            commit_push_config: None,
+            create_pr_config: None,
+            js_script_config: None,
+            js_install_config: None,
+            slack_notification: None,
+        }],
+    };
+    upsert_task_step_with_config(
+        &conn,
+        task.id,
+        "workflow_step_1",
+        "create_pull_request",
+        "Create PR",
+        "completed",
+        None,
+        "",
+        Some(&serde_json::to_string(&pr_cfg).unwrap()),
+        true,
+        true,
+    )
+    .unwrap();
+
+    let conn_arc = Arc::new(Mutex::new(conn));
+    let repo = SqlitePrPollerRepo(Arc::clone(&conn_arc));
+    let sink = ReviewCapturingSink {
+        conn: Arc::clone(&conn_arc),
+        triggered: Mutex::new(Vec::new()),
+    };
+    let poller = PrPollerState::new();
+    let http = reqwest::Client::builder().no_proxy().build().unwrap();
+    let config = GithubApiConfig {
+        api_base_url: server.base_url(),
+        ..Default::default()
+    }
+    .with_http_fallback(server.fallback_transport());
+    let mut last_polled_at_ms = None;
+
+    // Cycle 1 (200 OK): detects 702 then 701 in chronological order.
+    assert!(
+        poll_cycle_with_stagger(
+            &repo,
+            &http,
+            &config,
+            &poller,
+            &sink,
+            &mut last_polled_at_ms,
+            Duration::ZERO,
+        )
+        .await
+        .is_none()
+    );
+    {
+        let triggered = sink.triggered.lock().unwrap();
+        assert_eq!(triggered.len(), 2);
+        assert_eq!(triggered[0].1.github_review_id, 702);
+        assert_eq!(triggered[0].1.review_type, REVIEW_TYPE_COMMENTS);
+        assert_eq!(triggered[0].1.comment_count, 1);
+        assert_eq!(triggered[1].1.github_review_id, 701);
+        assert_eq!(triggered[1].1.review_type, REVIEW_TYPE_REQUEST_CHANGES);
+        assert_eq!(triggered[1].1.comment_count, 2);
+    }
+
+    // Cycle 2 (304 Not Modified): skips 701/702 and detects new review 703.
+    *phase.lock().unwrap() = Phase::NotModified304NewReview;
+    assert!(
+        poll_cycle_with_stagger(
+            &repo,
+            &http,
+            &config,
+            &poller,
+            &sink,
+            &mut last_polled_at_ms,
+            Duration::ZERO,
+        )
+        .await
+        .is_none()
+    );
+    {
+        let triggered = sink.triggered.lock().unwrap();
+        assert_eq!(triggered.len(), 3);
+        assert_eq!(triggered[2].1.github_review_id, 703);
+        assert_eq!(triggered[2].1.reviewer_login, "carol");
+        assert_eq!(triggered[2].1.review_type, REVIEW_TYPE_REQUEST_CHANGES);
+        assert_eq!(triggered[2].1.comment_count, 1);
+    }
+}

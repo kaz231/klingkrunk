@@ -289,6 +289,7 @@ fn workflow_multi_step_fail_fast_retry_and_slack_sidekick() {
         pr_refresh: Arc::new(NoopPrRefresh),
         mcp: Arc::clone(&mcp) as Arc<dyn WorkflowMcpBridge>,
         hooks: Arc::new(NoopClaudeHooks),
+        review_queue: Arc::new(klingkrunk_app_lib::workflow_runner::ReviewExecutionQueue::new()),
     };
 
     let steps = vec![
@@ -1024,4 +1025,323 @@ fn diagnostics_records_slow_db_lock_and_slow_ipc_outside_unit_cfg() {
     assert_eq!(ipc_events.len(), 1);
     assert_eq!(ipc_events[0].kind, DiagnosticKind::SlowIpcCommand);
     assert_eq!(ipc_events[0].name, "rt_slow_ipc");
+}
+
+#[test]
+fn pr_review_sub_workflow_execution_fifo_isolation_and_telemetry_tracking() {
+    use klingkrunk_app_lib::workflow_runner::ReviewExecutionQueue;
+    use klingkrunk_app_lib::workflow_spec::{
+        CreatePullRequestStepConfig, PrReviewComment, PrReviewStepConfig, REVIEW_TYPE_COMMENTS,
+        REVIEW_TYPE_REQUEST_CHANGES, STEP_TYPE_PR_REVIEW, WorkflowStepInput,
+    };
+
+    let tmp = tempdir().unwrap();
+    let worktree_dir = tmp.path().join("wt-review");
+    fs::create_dir_all(&worktree_dir).unwrap();
+    let wt_str = worktree_dir.to_str().unwrap();
+
+    let conn = Arc::new(Mutex::new(Connection::open_in_memory().unwrap()));
+    {
+        let guard = conn.lock().unwrap();
+        init_schema(&guard).unwrap();
+    }
+    let project = {
+        let guard = conn.lock().unwrap();
+        add_project(&guard, wt_str).unwrap()
+    };
+    let task = {
+        let guard = conn.lock().unwrap();
+        create_task(
+            &guard,
+            &NewTask {
+                project_id: project.id,
+                issue_provider: "github",
+                issue_repo: Some("acme/web"),
+                issue_key: "REV-10",
+                issue_summary: "PR review integration",
+                issue_status: None,
+                issue_priority: None,
+                issue_type: None,
+                issue_assignee: None,
+                issue_description: "",
+                issue_url: None,
+                worktree_name: "rev-10",
+                worktree_path: wt_str,
+            },
+        )
+        .unwrap()
+    };
+
+    let order_log = tmp.path().join("review_order.log");
+    let flag_file = tmp.path().join("allow_bob.flag");
+    let order_log_str = order_log.to_str().unwrap();
+    let flag_file_str = flag_file.to_str().unwrap();
+
+    let pr_cfg = CreatePullRequestStepConfig {
+        template_path: None,
+        custom_template: "## Summary".to_string(),
+        prompt: "Write PR".to_string(),
+        agent: "local".to_string(),
+        model: None,
+        effort: None,
+        base_branch: Some("main".to_string()),
+        draft: false,
+        review_sub_workflow: vec![
+            WorkflowStepInput {
+                step_type: "script".to_string(),
+                label: Some("Handle Review".to_string()),
+                command: format!(
+                    "printf '%s:step1:%s\\n' '{{review_author}}' '{{review_type}}' >> '{order_log_str}'; if [ '{{review_author}}' = 'bob' ] && [ ! -f '{flag_file_str}' ]; then exit 1; fi"
+                ),
+                config: None,
+                github_config: None,
+                commit_push_config: None,
+                create_pr_config: None,
+                js_script_config: None,
+                js_install_config: None,
+                slack_notification: None,
+            },
+            WorkflowStepInput {
+                step_type: "script".to_string(),
+                label: Some("Verify Review".to_string()),
+                command: format!(
+                    "printf '%s:step2:%s\\n' '{{review_author}}' '{{review_comment_count}}' >> '{order_log_str}'"
+                ),
+                config: None,
+                github_config: None,
+                commit_push_config: None,
+                create_pr_config: None,
+                js_script_config: None,
+                js_install_config: None,
+                slack_notification: None,
+            },
+        ],
+    };
+    {
+        let guard = conn.lock().unwrap();
+        upsert_task_step_with_config(
+            &guard,
+            task.id,
+            "workflow_step_1",
+            "create_pull_request",
+            "Create PR",
+            "completed",
+            None,
+            "",
+            Some(&serde_json::to_string(&pr_cfg).unwrap()),
+            true,
+            true,
+        )
+        .unwrap();
+    }
+
+    let (tx, _rx) = mpsc::channel();
+    let sink = Arc::new(RecordingWorkflowSink::new(tx));
+    let repo: Arc<dyn WorkflowRepo> = Arc::new(SqliteWorkflowRepo::new(Arc::clone(&conn)));
+    let runner = WorkflowRunner {
+        repo,
+        events: Arc::clone(&sink) as Arc<dyn WorkflowEventSink>,
+        log_flusher: None,
+        terminal: Arc::new(NoopTerminalSpawner),
+        llm: Arc::new(NoopLlmCompleter),
+        pr_refresh: Arc::new(NoopPrRefresh),
+        mcp: Arc::new(FailingSlackMcpBridge::new()),
+        hooks: Arc::new(NoopClaudeHooks),
+        review_queue: Arc::new(ReviewExecutionQueue::new()),
+    };
+
+    let make_review = |id: i64, author: &str, review_type: &str, count: usize| PrReviewStepConfig {
+        parent_step_key: String::new(),
+        github_review_id: id,
+        review_type: review_type.to_string(),
+        reviewer_login: author.to_string(),
+        review_body: format!("Review from {author}"),
+        comments: vec![PrReviewComment {
+            id: id * 10,
+            author: author.to_string(),
+            body: "Please check edge case".to_string(),
+            path: Some("src/lib.rs".to_string()),
+            line: Some(12),
+            diff_hunk: None,
+            created_at: None,
+            html_url: None,
+        }],
+        comment_count: count,
+        submitted_at: Some("2026-12-01T12:00:00Z".to_string()),
+        html_url: Some(format!(
+            "https://github.com/acme/web/pull/10#pullrequestreview-{id}"
+        )),
+    };
+
+    assert!(
+        runner
+            .start_pr_review_sub_workflow(
+                task.id,
+                make_review(501, "alice", REVIEW_TYPE_COMMENTS, 2)
+            )
+            .unwrap()
+    );
+    // Duplicate review is skipped atomically.
+    assert!(
+        !runner
+            .start_pr_review_sub_workflow(
+                task.id,
+                make_review(501, "alice", REVIEW_TYPE_COMMENTS, 2)
+            )
+            .unwrap()
+    );
+    assert!(
+        runner
+            .start_pr_review_sub_workflow(
+                task.id,
+                make_review(502, "bob", REVIEW_TYPE_REQUEST_CHANGES, 1)
+            )
+            .unwrap()
+    );
+    assert!(
+        runner
+            .start_pr_review_sub_workflow(
+                task.id,
+                make_review(503, "carol", REVIEW_TYPE_REQUEST_CHANGES, 3)
+            )
+            .unwrap()
+    );
+
+    // Wait for carol's final step to finish.
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while std::time::Instant::now() < deadline {
+        let guard = conn.lock().unwrap();
+        if get_task_step(&guard, task.id, "review_503_step_2")
+            .unwrap()
+            .is_some_and(|s| s.status == "completed")
+        {
+            break;
+        }
+        drop(guard);
+        std::thread::sleep(Duration::from_millis(15));
+    }
+
+    {
+        let guard = conn.lock().unwrap();
+        let r501_0 = get_task_step(&guard, task.id, "review_501_step_0")
+            .unwrap()
+            .unwrap();
+        assert_eq!(r501_0.step_type, STEP_TYPE_PR_REVIEW);
+        assert_eq!(r501_0.status, "completed");
+        let r501_1 = get_task_step(&guard, task.id, "review_501_step_1")
+            .unwrap()
+            .unwrap();
+        assert_eq!(r501_1.status, "completed");
+        assert!(r501_1.started_at.is_some() && r501_1.completed_at.is_some());
+
+        // Review 502 failed on step 1, stayed pending on step 2, and did not block 503.
+        assert_eq!(
+            get_task_step(&guard, task.id, "review_502_step_1")
+                .unwrap()
+                .unwrap()
+                .status,
+            "failed"
+        );
+        assert_eq!(
+            get_task_step(&guard, task.id, "review_502_step_2")
+                .unwrap()
+                .unwrap()
+                .status,
+            "pending"
+        );
+        assert_eq!(
+            get_task_step(&guard, task.id, "review_503_step_2")
+                .unwrap()
+                .unwrap()
+                .status,
+            "completed"
+        );
+    }
+
+    let order_lines: Vec<String> = fs::read_to_string(&order_log)
+        .unwrap()
+        .lines()
+        .map(ToString::to_string)
+        .collect();
+    assert_eq!(
+        order_lines,
+        vec![
+            "alice:step1:comments",
+            "alice:step2:2",
+            "bob:step1:request changes",
+            "carol:step1:request changes",
+            "carol:step2:3",
+        ]
+    );
+
+    // Telemetry tracking for sub-workflow steps via OTLP metrics ingestion.
+    let telemetry_store: Arc<dyn TelemetryStore> =
+        Arc::new(SqliteTelemetryStore(Arc::clone(&conn)));
+    let telemetry_sink: Arc<dyn TelemetryEventSink> = Arc::new(RecordingTelemetrySink::new());
+    let telemetry_state =
+        start_telemetry_server_with(Arc::clone(&telemetry_store), Arc::clone(&telemetry_sink))
+            .unwrap();
+    let metrics_body = serde_json::json!({
+        "resourceMetrics": [{
+            "resource": {
+                "attributes": [
+                    { "key": "sf.task_id", "value": { "stringValue": task.id.to_string() } },
+                    { "key": "sf.step_key", "value": { "stringValue": "review_501_step_1" } }
+                ]
+            },
+            "scopeMetrics": [{
+                "metrics": [{
+                    "name": "claude_code.cost.usage",
+                    "sum": { "dataPoints": [{ "asDouble": 0.27 }] }
+                }]
+            }]
+        }]
+    })
+    .to_string();
+    let resp = send_http_request_with_fallback(
+        telemetry_state.port,
+        Arc::clone(&telemetry_store),
+        Arc::clone(&telemetry_sink),
+        &build_post_request("/v1/metrics", metrics_body.as_bytes(), false),
+    );
+    assert!(resp.starts_with("HTTP/1.1 200 OK"));
+    let persisted_telemetry = {
+        let guard = conn.lock().unwrap();
+        get_step_telemetry(&guard, task.id, "review_501_step_1")
+            .unwrap()
+            .unwrap()
+    };
+    assert!((persisted_telemetry.cost_usd - 0.27).abs() < 1e-6);
+
+    // Retry failed review 502 branch through ReviewExecutionQueue.
+    fs::write(&flag_file, "ok").unwrap();
+    runner
+        .retry_workflow_steps(
+            task.id,
+            wt_str.to_string(),
+            Some("review_502_step_1".to_string()),
+        )
+        .unwrap();
+    let retry_deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while std::time::Instant::now() < retry_deadline {
+        let guard = conn.lock().unwrap();
+        if get_task_step(&guard, task.id, "review_502_step_2")
+            .unwrap()
+            .is_some_and(|s| s.status == "completed")
+        {
+            break;
+        }
+        drop(guard);
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    {
+        let guard = conn.lock().unwrap();
+        assert_eq!(
+            get_task_step(&guard, task.id, "review_502_step_2")
+                .unwrap()
+                .unwrap()
+                .status,
+            "completed"
+        );
+    }
 }

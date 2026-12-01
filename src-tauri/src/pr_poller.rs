@@ -1,11 +1,15 @@
 use crate::db::{self, PrStatusRecord, TrackedPrTarget};
 use crate::github_mcp;
+use crate::workflow_runner::{find_task_pr_step_sub_workflow, review_step_key};
+use crate::workflow_spec::{
+    PrReviewComment, PrReviewStepConfig, REVIEW_TYPE_COMMENTS, REVIEW_TYPE_REQUEST_CHANGES,
+};
 use reqwest::StatusCode;
 use reqwest::header::{
     ACCEPT, AUTHORIZATION, ETAG, HeaderMap, IF_MODIFIED_SINCE, IF_NONE_MATCH, LAST_MODIFIED,
     RETRY_AFTER, USER_AGENT,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::future::Future;
 use std::pin::Pin;
@@ -98,6 +102,13 @@ pub trait PrNotificationSink: Send + Sync {
     fn emit_pr_updated(&self, payload: &PrUpdatedPayload);
     fn notify_pr_ready(&self, task_id: i64, title: &str, subtitle: &str, body: &str, pr_url: &str);
     fn notify_pr_merged(&self, task_id: i64, title: &str, subtitle: &str, body: &str, pr_url: &str);
+    fn trigger_pr_review_sub_workflow(
+        &self,
+        _task_id: i64,
+        _review: PrReviewStepConfig,
+    ) -> Result<bool, String> {
+        Ok(false)
+    }
 }
 
 pub type PollerBoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -106,6 +117,9 @@ pub trait PrPollerRepo: Send + Sync {
     fn list_tracked_open_prs(&self) -> Result<Vec<TrackedPrTarget>, String>;
     fn upsert_pr_status_cache(&self, record: &PrStatusRecord) -> Result<PrStatusRecord, String>;
     fn get_task(&self, task_id: i64) -> Result<Option<db::Task>, String>;
+    fn list_task_steps(&self, _task_id: i64) -> Result<Vec<db::TaskStep>, String> {
+        Ok(Vec::new())
+    }
     fn get_notification_context(
         &self,
         task_id: i64,
@@ -152,6 +166,11 @@ impl PrPollerRepo for SqlitePrPollerRepo {
     fn get_task(&self, task_id: i64) -> Result<Option<db::Task>, String> {
         let conn = self.0.lock().map_err(|e| e.to_string())?;
         db::get_task(&conn, task_id).map_err(|e| e.to_string())
+    }
+
+    fn list_task_steps(&self, task_id: i64) -> Result<Vec<db::TaskStep>, String> {
+        let conn = self.0.lock().map_err(|e| e.to_string())?;
+        db::list_task_steps(&conn, task_id).map_err(|e| e.to_string())
     }
 
     fn get_notification_context(
@@ -561,11 +580,36 @@ pub async fn poll_single_pr(
                 cached.last_error = None;
                 persist_and_maybe_emit(repo_store, sink, &cached, changed);
                 maybe_notify_pr_ready(repo_store, sink, target.cached.as_ref(), &cached, None);
-                return None;
+            } else {
+                // Touch last_checked_at; emit if clearing a prior error.
+                cached.last_error = None;
+                persist_and_maybe_emit(repo_store, sink, &cached, had_error);
             }
-            // Touch last_checked_at; emit if clearing a prior error.
-            cached.last_error = None;
-            persist_and_maybe_emit(repo_store, sink, &cached, had_error);
+
+            if cached.pr_state == "open"
+                && !cached.merged
+                && repo_store
+                    .list_task_steps(target.task_id)
+                    .ok()
+                    .and_then(|steps| find_task_pr_step_sub_workflow(&steps))
+                    .is_some()
+                && let Ok(reviews_raw) =
+                    fetch_reviews(http, config, &token, &owner, &repo, pull_number).await
+            {
+                detect_and_trigger_pr_review_sub_workflows(
+                    repo_store,
+                    http,
+                    config,
+                    sink,
+                    &token,
+                    target.task_id,
+                    &owner,
+                    &repo,
+                    pull_number,
+                    &reviews_raw,
+                )
+                .await;
+            }
         }
         return None;
     }
@@ -643,9 +687,9 @@ pub async fn poll_single_pr(
         })
         .unwrap_or_default();
 
-    let review_status = match fetch_reviews(http, config, &token, &owner, &repo, pull_number).await
-    {
-        Ok(reviews) => Some(summarize_reviews(&reviews, &requested_reviewers)),
+    let fetched_reviews = fetch_reviews(http, config, &token, &owner, &repo, pull_number).await;
+    let review_status = match &fetched_reviews {
+        Ok(reviews) => Some(summarize_reviews(reviews, &requested_reviewers)),
         Err(_) => target.cached.as_ref().and_then(|c| c.review_status.clone()),
     };
 
@@ -717,7 +761,246 @@ pub async fn poll_single_pr(
         &next_record,
         pr_title.as_deref(),
     );
+
+    if next_record.pr_state == "open"
+        && !next_record.merged
+        && let Ok(reviews_raw) = fetched_reviews
+    {
+        detect_and_trigger_pr_review_sub_workflows(
+            repo_store,
+            http,
+            config,
+            sink,
+            &token,
+            target.task_id,
+            &owner,
+            &repo,
+            pull_number,
+            &reviews_raw,
+        )
+        .await;
+    }
+
     None
+}
+
+#[derive(Debug, Deserialize)]
+struct GithubReviewUserDto {
+    login: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct GithubPrReviewDto {
+    id: i64,
+    state: String,
+    #[serde(default)]
+    body: Option<String>,
+    #[serde(default)]
+    submitted_at: Option<String>,
+    #[serde(default)]
+    html_url: Option<String>,
+    #[serde(default)]
+    user: Option<GithubReviewUserDto>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GithubPrReviewCommentDto {
+    id: i64,
+    #[serde(default)]
+    body: Option<String>,
+    #[serde(default)]
+    path: Option<String>,
+    #[serde(default)]
+    line: Option<i64>,
+    #[serde(default)]
+    original_line: Option<i64>,
+    #[serde(default)]
+    diff_hunk: Option<String>,
+    #[serde(default)]
+    created_at: Option<String>,
+    #[serde(default)]
+    html_url: Option<String>,
+    #[serde(default)]
+    user: Option<GithubReviewUserDto>,
+}
+
+fn parse_github_reviews_dtos(reviews_raw: &[Value]) -> Result<Vec<GithubPrReviewDto>, String> {
+    reviews_raw
+        .iter()
+        .map(|val| {
+            serde_json::from_value::<GithubPrReviewDto>(val.clone()).map_err(|err| {
+                let snippet: String = val.to_string().chars().take(240).collect();
+                eprintln!("[pr_poller] unexpected GitHub PR review payload: {err}; raw={snippet}");
+                format!("Invalid GitHub PR review payload: {err}")
+            })
+        })
+        .collect()
+}
+
+fn classify_triggerable_review_type(state: &str) -> Option<&'static str> {
+    match state.trim().to_ascii_uppercase().as_str() {
+        "CHANGES_REQUESTED" => Some(REVIEW_TYPE_REQUEST_CHANGES),
+        "COMMENTED" => Some(REVIEW_TYPE_COMMENTS),
+        _ => None,
+    }
+}
+
+async fn fetch_review_comments(
+    http: &reqwest::Client,
+    config: &GithubApiConfig,
+    token: &str,
+    owner: &str,
+    repo: &str,
+    pull_number: u64,
+    review_id: i64,
+) -> Result<Vec<PrReviewComment>, String> {
+    let url = format!(
+        "{}/repos/{owner}/{repo}/pulls/{pull_number}/reviews/{review_id}/comments?per_page=100",
+        config.base_url()
+    );
+    let req = http
+        .get(&url)
+        .header(AUTHORIZATION, format!("Bearer {token}"))
+        .header(ACCEPT, "application/vnd.github+json")
+        .header(USER_AGENT, "KlingKrunk")
+        .header("X-GitHub-Api-Version", "2022-11-28");
+    let resp = send_github_request(http, config, req).await?;
+    if !resp.status.is_success() {
+        return Err(format!("HTTP {}", resp.status.as_u16()));
+    }
+    let dtos: Vec<GithubPrReviewCommentDto> =
+        serde_json::from_slice(&resp.body).map_err(|err| {
+            let snippet: String = String::from_utf8_lossy(&resp.body)
+                .chars()
+                .take(240)
+                .collect();
+            eprintln!(
+                "[pr_poller] unexpected GitHub review comments payload: {err}; raw={snippet}"
+            );
+            format!("Invalid GitHub review comments payload: {err}")
+        })?;
+    Ok(dtos
+        .into_iter()
+        .map(|c| PrReviewComment {
+            id: c.id,
+            author: c
+                .user
+                .map(|u| u.login)
+                .unwrap_or_else(|| "unknown".to_string()),
+            body: c.body.unwrap_or_default(),
+            path: c.path,
+            line: c.line.or(c.original_line),
+            diff_hunk: c.diff_hunk,
+            created_at: c.created_at,
+            html_url: c.html_url,
+        })
+        .collect())
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn detect_and_trigger_pr_review_sub_workflows(
+    repo_store: &dyn PrPollerRepo,
+    http: &reqwest::Client,
+    config: &GithubApiConfig,
+    sink: &dyn PrNotificationSink,
+    token: &str,
+    task_id: i64,
+    owner: &str,
+    repo: &str,
+    pull_number: u64,
+    reviews_raw: &[Value],
+) {
+    let existing_steps = match repo_store.list_task_steps(task_id) {
+        Ok(steps) => steps,
+        Err(err) => {
+            eprintln!("[pr_poller] failed to list task steps for task {task_id}: {err}");
+            return;
+        }
+    };
+    let Some((parent_step_key, _sub_steps)) = find_task_pr_step_sub_workflow(&existing_steps)
+    else {
+        return;
+    };
+
+    let processed_keys: std::collections::HashSet<&str> =
+        existing_steps.iter().map(|s| s.step_key.as_str()).collect();
+
+    let Ok(dtos) = parse_github_reviews_dtos(reviews_raw) else {
+        return;
+    };
+
+    // Filter to unprocessed candidate reviews (COMMENTED or CHANGES_REQUESTED) and order chronologically.
+    let mut candidates: Vec<(GithubPrReviewDto, &'static str)> = dtos
+        .into_iter()
+        .filter_map(|dto| {
+            let review_type = classify_triggerable_review_type(&dto.state)?;
+            let key = review_step_key(dto.id, 0);
+            if processed_keys.contains(key.as_str()) {
+                return None;
+            }
+            Some((dto, review_type))
+        })
+        .collect();
+
+    candidates.sort_by(|(a, _), (b, _)| {
+        let a_ts = a.submitted_at.as_deref().unwrap_or("");
+        let b_ts = b.submitted_at.as_deref().unwrap_or("");
+        a_ts.cmp(b_ts).then_with(|| a.id.cmp(&b.id))
+    });
+
+    for (dto, review_type) in candidates {
+        let comments = match fetch_review_comments(
+            http,
+            config,
+            token,
+            owner,
+            repo,
+            pull_number,
+            dto.id,
+        )
+        .await
+        {
+            Ok(list) => list,
+            Err(err) => {
+                eprintln!(
+                    "[pr_poller] failed to fetch review comments for task {task_id} review {}: {err}",
+                    dto.id
+                );
+                continue;
+            }
+        };
+
+        let review_body = dto.body.unwrap_or_default();
+        let has_body = !review_body.trim().is_empty();
+        // COMMENTED reviews with neither body nor inline comments are not actionable.
+        if review_type == REVIEW_TYPE_COMMENTS && !has_body && comments.is_empty() {
+            continue;
+        }
+        let comment_count = comments.len() + usize::from(has_body);
+        let reviewer_login = dto
+            .user
+            .map(|u| u.login)
+            .unwrap_or_else(|| "unknown".to_string());
+
+        let review_cfg = PrReviewStepConfig {
+            parent_step_key: parent_step_key.clone(),
+            github_review_id: dto.id,
+            review_type: review_type.to_string(),
+            reviewer_login,
+            review_body,
+            comments,
+            comment_count,
+            submitted_at: dto.submitted_at,
+            html_url: dto.html_url,
+        };
+
+        if let Err(err) = sink.trigger_pr_review_sub_workflow(task_id, review_cfg) {
+            eprintln!(
+                "[pr_poller] failed to trigger review sub-workflow for task {task_id} review {}: {err}",
+                dto.id
+            );
+        }
+    }
 }
 
 async fn fetch_reviews(
@@ -2675,6 +2958,342 @@ mod tests {
             assert_eq!(
                 sink.pr_updates.lock().unwrap()[1].ci_status.as_deref(),
                 Some("pending")
+            );
+        });
+    }
+
+    #[test]
+    fn poller_detects_new_reviews_fetches_comments_orders_chronologically_and_deduplicates() {
+        struct ReviewRecordingSink {
+            triggered: Mutex<Vec<(i64, PrReviewStepConfig)>>,
+            conn: Arc<Mutex<rusqlite::Connection>>,
+        }
+        impl PrNotificationSink for ReviewRecordingSink {
+            fn emit_poll_status(&self, _payload: &PrPollStatusPayload) {}
+            fn emit_pr_updated(&self, _payload: &PrUpdatedPayload) {}
+            fn notify_pr_ready(
+                &self,
+                _task_id: i64,
+                _title: &str,
+                _subtitle: &str,
+                _body: &str,
+                _pr_url: &str,
+            ) {
+            }
+            fn notify_pr_merged(
+                &self,
+                _task_id: i64,
+                _title: &str,
+                _subtitle: &str,
+                _body: &str,
+                _pr_url: &str,
+            ) {
+            }
+            fn trigger_pr_review_sub_workflow(
+                &self,
+                task_id: i64,
+                review: PrReviewStepConfig,
+            ) -> Result<bool, String> {
+                let conn = self.conn.lock().unwrap();
+                let key = review_step_key(review.github_review_id, 0);
+                let inserted = db::try_insert_pr_review_step(
+                    &conn,
+                    task_id,
+                    &key,
+                    "Review",
+                    None,
+                    "",
+                    &serde_json::to_string(&review).unwrap(),
+                    review.submitted_at.as_deref(),
+                )?;
+                if inserted.is_some() {
+                    self.triggered.lock().unwrap().push((task_id, review));
+                    Ok(true)
+                } else {
+                    Ok(false)
+                }
+            }
+        }
+
+        let dir = crate::test_support::tempdir().unwrap();
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        db::init_schema(&conn).unwrap();
+        let project = db::add_project(&conn, dir.path().to_str().unwrap()).unwrap();
+        db::upsert_connector(
+            &conn,
+            &db::ConnectorRecord {
+                id: "gh-1".to_string(),
+                provider: "github".to_string(),
+                endpoint: "https://api.github.com".to_string(),
+                client_id: None,
+                client_secret: None,
+                access_token: Some("tok-review".to_string()),
+                refresh_token: None,
+                token_expires_at: None,
+                scope: Some("repo".to_string()),
+                account_name: Some("octocat".to_string()),
+                account_email: None,
+                account_id: None,
+                tenant_id: None,
+                tenant_name: None,
+                tenant_url: None,
+                sites_json: None,
+                status: "connected".to_string(),
+                last_error: None,
+                updated_at: String::new(),
+                created_at: String::new(),
+            },
+        )
+        .unwrap();
+        db::set_project_github_connector(&conn, project.id, Some("gh-1")).unwrap();
+        let task = db::create_task(
+            &conn,
+            &db::NewTask {
+                project_id: project.id,
+                issue_provider: "github",
+                issue_repo: Some("acme/web"),
+                issue_key: "#77",
+                issue_summary: "Sub-workflow review test",
+                issue_status: None,
+                issue_priority: None,
+                issue_type: None,
+                issue_assignee: None,
+                issue_description: "",
+                issue_url: None,
+                worktree_name: "gh-77",
+                worktree_path: dir.path().to_str().unwrap(),
+            },
+        )
+        .unwrap();
+        db::update_task_pr_url(&conn, task.id, "https://github.com/acme/web/pull/77").unwrap();
+
+        let pr_cfg = crate::workflow_spec::CreatePullRequestStepConfig {
+            template_path: None,
+            custom_template: "Body".to_string(),
+            prompt: "Write PR".to_string(),
+            agent: "local".to_string(),
+            model: None,
+            effort: None,
+            base_branch: Some("main".to_string()),
+            draft: false,
+            review_sub_workflow: vec![crate::workflow_spec::WorkflowStepInput {
+                step_type: "script".to_string(),
+                label: Some("Fix review".to_string()),
+                command: "echo ok".to_string(),
+                config: None,
+                github_config: None,
+                commit_push_config: None,
+                create_pr_config: None,
+                js_script_config: None,
+                js_install_config: None,
+                slack_notification: None,
+            }],
+        };
+        db::upsert_task_step_with_config(
+            &conn,
+            task.id,
+            "workflow_step_1",
+            "create_pull_request",
+            "Create PR",
+            "completed",
+            Some("https://github.com/acme/web/pull/77"),
+            "",
+            Some(&serde_json::to_string(&pr_cfg).unwrap()),
+            true,
+            true,
+        )
+        .unwrap();
+
+        let shared_conn = Arc::new(Mutex::new(conn));
+        let repo = SqlitePrPollerRepo(Arc::clone(&shared_conn));
+        let sink = ReviewRecordingSink {
+            triggered: Mutex::new(Vec::new()),
+            conn: Arc::clone(&shared_conn),
+        };
+        let comment_fetches = Arc::new(Mutex::new(Vec::<String>::new()));
+        let comment_fetches_clone = Arc::clone(&comment_fetches);
+
+        let sender: LocalHttpSender = Arc::new(move |req: reqwest::Request| {
+            let path = req.url().path().to_string();
+            if path.ends_with("/pulls/77") {
+                return Ok(LocalHttpResponse {
+                    status: StatusCode::OK,
+                    headers: HeaderMap::new(),
+                    body: serde_json::json!({
+                        "state": "open",
+                        "merged": false,
+                        "draft": false,
+                        "mergeable": true,
+                        "title": "PR 77",
+                        "head": { "sha": "abc123" },
+                        "updated_at": "2026-12-01T12:05:00Z",
+                        "requested_reviewers": []
+                    })
+                    .to_string()
+                    .into_bytes(),
+                });
+            }
+            if path.ends_with("/pulls/77/reviews") {
+                // Intentionally unsorted order + APPROVED + empty COMMENTED.
+                return Ok(LocalHttpResponse {
+                    status: StatusCode::OK,
+                    headers: HeaderMap::new(),
+                    body: serde_json::json!([
+                        {
+                            "id": 202,
+                            "state": "CHANGES_REQUESTED",
+                            "body": "Fix null check",
+                            "submitted_at": "2026-12-01T12:02:00Z",
+                            "html_url": "https://github.com/acme/web/pull/77#pullrequestreview-202",
+                            "user": { "login": "bob" }
+                        },
+                        {
+                            "id": 201,
+                            "state": "COMMENTED",
+                            "body": "",
+                            "submitted_at": "2026-12-01T12:01:00Z",
+                            "html_url": "https://github.com/acme/web/pull/77#pullrequestreview-201",
+                            "user": { "login": "alice" }
+                        },
+                        {
+                            "id": 203,
+                            "state": "APPROVED",
+                            "body": "LGTM",
+                            "submitted_at": "2026-12-01T12:03:00Z",
+                            "user": { "login": "carol" }
+                        },
+                        {
+                            "id": 204,
+                            "state": "COMMENTED",
+                            "body": "   ",
+                            "submitted_at": "2026-12-01T12:04:00Z",
+                            "user": { "login": "dave" }
+                        }
+                    ])
+                    .to_string()
+                    .into_bytes(),
+                });
+            }
+            if path.contains("/reviews/201/comments") {
+                comment_fetches_clone.lock().unwrap().push(path);
+                return Ok(LocalHttpResponse {
+                    status: StatusCode::OK,
+                    headers: HeaderMap::new(),
+                    body: serde_json::json!([
+                        {
+                            "id": 5001,
+                            "body": "Nit: rename variable",
+                            "path": "src/app.rs",
+                            "line": 12,
+                            "user": { "login": "alice" }
+                        },
+                        {
+                            "id": 5002,
+                            "body": "Add unit test",
+                            "path": "src/app.rs",
+                            "line": 44,
+                            "user": { "login": "alice" }
+                        }
+                    ])
+                    .to_string()
+                    .into_bytes(),
+                });
+            }
+            if path.contains("/reviews/202/comments") {
+                comment_fetches_clone.lock().unwrap().push(path);
+                return Ok(LocalHttpResponse {
+                    status: StatusCode::OK,
+                    headers: HeaderMap::new(),
+                    body: serde_json::json!([
+                        {
+                            "id": 5003,
+                            "body": "Unwrap panics here",
+                            "path": "src/lib.rs",
+                            "line": 88,
+                            "user": { "login": "bob" }
+                        }
+                    ])
+                    .to_string()
+                    .into_bytes(),
+                });
+            }
+            if path.contains("/reviews/204/comments") {
+                comment_fetches_clone.lock().unwrap().push(path);
+                return Ok(LocalHttpResponse {
+                    status: StatusCode::OK,
+                    headers: HeaderMap::new(),
+                    body: b"[]".to_vec(),
+                });
+            }
+            if path.contains("/check-runs") {
+                return Ok(LocalHttpResponse {
+                    status: StatusCode::OK,
+                    headers: HeaderMap::new(),
+                    body: serde_json::json!({ "check_runs": [] })
+                        .to_string()
+                        .into_bytes(),
+                });
+            }
+            Err(format!("unexpected path: {path}"))
+        });
+
+        let config = GithubApiConfig::with_local_sender("https://api.github.test", sender);
+        let http = reqwest::Client::new();
+        let poller = PrPollerState::new();
+        let mut last_polled_at_ms = None;
+
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            // Poll 1: triggers review 201 (alice, 2 inline comments) then 202 (bob, body + 1 inline = 2 comments).
+            assert!(
+                poll_cycle_with_stagger(
+                    &repo,
+                    &http,
+                    &config,
+                    &poller,
+                    &sink,
+                    &mut last_polled_at_ms,
+                    Duration::ZERO,
+                )
+                .await
+                .is_none()
+            );
+
+            {
+                let triggered = sink.triggered.lock().unwrap();
+                assert_eq!(triggered.len(), 2);
+                assert_eq!(triggered[0].1.github_review_id, 201);
+                assert_eq!(triggered[0].1.review_type, REVIEW_TYPE_COMMENTS);
+                assert_eq!(triggered[0].1.comment_count, 2);
+                assert_eq!(triggered[0].1.comments.len(), 2);
+                assert_eq!(triggered[1].1.github_review_id, 202);
+                assert_eq!(triggered[1].1.review_type, REVIEW_TYPE_REQUEST_CHANGES);
+                assert_eq!(triggered[1].1.comment_count, 2);
+                assert_eq!(triggered[1].1.comments.len(), 1);
+            }
+
+            // Poll 2: reviews 201 and 202 are already processed and must be skipped (and not re-fetched).
+            comment_fetches.lock().unwrap().clear();
+            assert!(
+                poll_cycle_with_stagger(
+                    &repo,
+                    &http,
+                    &config,
+                    &poller,
+                    &sink,
+                    &mut last_polled_at_ms,
+                    Duration::ZERO,
+                )
+                .await
+                .is_none()
+            );
+            assert_eq!(sink.triggered.lock().unwrap().len(), 2);
+            let second_fetches = comment_fetches.lock().unwrap();
+            assert!(
+                !second_fetches
+                    .iter()
+                    .any(|p| p.contains("201") || p.contains("202")),
+                "already processed reviews should not re-fetch comments: {second_fetches:?}"
             );
         });
     }

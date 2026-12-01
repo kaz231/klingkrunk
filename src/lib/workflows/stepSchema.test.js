@@ -987,4 +987,61 @@ describe("CWD helpers, previews, and form utilities", () => {
       expect.objectContaining({ workflowId: 9, name: "U" }),
     );
   });
+
+  it("loads, validates, and serializes reviewSubWorkflow on create_pull_request steps", () => {
+    const hydrated = loadWorkflowSteps([
+      {
+        step_type: "create_pull_request",
+        label: "Open PR",
+        create_pr_config: {
+          template_path: null,
+          custom_template: "## Summary\n{summary}",
+          prompt: "Write PR",
+          agent: "local",
+          model: "qwen3-4b-instruct-2507",
+          base_branch: "main",
+          draft: false,
+          review_sub_workflow: [
+            {
+              step_type: "script",
+              label: "Run tests",
+              command: "pnpm test",
+            },
+          ],
+        },
+      },
+    ]);
+
+    expect(hydrated[0].reviewSubWorkflow).toHaveLength(1);
+    expect(hydrated[0].reviewSubWorkflow[0].command).toBe("pnpm test");
+
+    expect(
+      canSaveWorkflow({
+        name: "PR Flow",
+        branchTemplate: "{key}",
+        steps: hydrated,
+      }),
+    ).toBe(true);
+
+    // Invalid sub-workflow step disables Save
+    hydrated[0].reviewSubWorkflow[0].command = "   ";
+    expect(
+      canSaveWorkflow({
+        name: "PR Flow",
+        branchTemplate: "{key}",
+        steps: hydrated,
+      }),
+    ).toBe(false);
+
+    // Restored command serializes into create_pr_config.review_sub_workflow
+    hydrated[0].reviewSubWorkflow[0].command = "pnpm test";
+    const serialized = serializeWorkflowSteps(hydrated);
+    expect(serialized[0].create_pr_config.review_sub_workflow).toEqual([
+      expect.objectContaining({
+        step_type: "script",
+        label: "Run tests",
+        command: "pnpm test",
+      }),
+    ]);
+  });
 });

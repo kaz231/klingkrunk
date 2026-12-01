@@ -1,6 +1,53 @@
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
+pub const STEP_TYPE_PR_REVIEW: &str = "pr_review";
+pub const REVIEW_TYPE_COMMENTS: &str = "comments";
+pub const REVIEW_TYPE_REQUEST_CHANGES: &str = "request_changes";
+
+pub fn format_review_type_label(review_type: &str) -> &'static str {
+    if review_type == REVIEW_TYPE_REQUEST_CHANGES {
+        "request changes"
+    } else {
+        "comments"
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PrReviewComment {
+    pub id: i64,
+    pub author: String,
+    pub body: String,
+    #[serde(default)]
+    pub path: Option<String>,
+    #[serde(default)]
+    pub line: Option<i64>,
+    #[serde(default)]
+    pub diff_hunk: Option<String>,
+    #[serde(default)]
+    pub created_at: Option<String>,
+    #[serde(default)]
+    pub html_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PrReviewStepConfig {
+    pub parent_step_key: String,
+    pub github_review_id: i64,
+    pub review_type: String,
+    pub reviewer_login: String,
+    #[serde(default)]
+    pub review_body: String,
+    #[serde(default)]
+    pub comments: Vec<PrReviewComment>,
+    #[serde(default)]
+    pub comment_count: usize,
+    #[serde(default)]
+    pub submitted_at: Option<String>,
+    #[serde(default)]
+    pub html_url: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AiAgentConfig {
     pub agent: String,
@@ -81,6 +128,8 @@ pub struct CreatePullRequestStepConfig {
     pub base_branch: Option<String>,
     #[serde(default)]
     pub draft: bool,
+    #[serde(default)]
+    pub review_sub_workflow: Vec<WorkflowStepInput>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -150,6 +199,9 @@ pub fn infer_step_type_from_config(config_json: Option<&str>) -> String {
     let Some(raw) = config_json.map(str::trim).filter(|s| !s.is_empty()) else {
         return "script".to_string();
     };
+    if serde_json::from_str::<PrReviewStepConfig>(raw).is_ok() {
+        return STEP_TYPE_PR_REVIEW.to_string();
+    }
     if serde_json::from_str::<GithubMcpStepConfig>(raw).is_ok() {
         return "github_mcp".to_string();
     }
@@ -355,6 +407,18 @@ pub fn validate_workflow_inputs(
     if trimmed_template.is_empty() {
         return Err("Branch naming template cannot be empty".to_string());
     }
+    let normalized_steps = validate_workflow_steps(steps, false)?;
+    Ok((
+        trimmed_name.to_string(),
+        trimmed_template.to_string(),
+        normalized_steps,
+    ))
+}
+
+pub fn validate_workflow_steps(
+    steps: &[WorkflowStepInput],
+    is_sub_workflow: bool,
+) -> Result<Vec<WorkflowStepInput>, String> {
     let mut normalized_steps = Vec::with_capacity(steps.len());
     for (idx, step) in steps.iter().enumerate() {
         let step_type = step.step_type.trim();
@@ -457,6 +521,16 @@ pub fn validate_workflow_inputs(
                 });
             }
             "github_mcp" => {
+                if step
+                    .create_pr_config
+                    .as_ref()
+                    .is_some_and(|c| !c.review_sub_workflow.is_empty())
+                {
+                    return Err(format!(
+                        "GitHub MCP step {} does not support sub-workflows",
+                        idx + 1
+                    ));
+                }
                 let cfg = step.github_config.as_ref().ok_or_else(|| {
                     format!("GitHub MCP step {} configuration is missing", idx + 1)
                 })?;
@@ -570,6 +644,12 @@ pub fn validate_workflow_inputs(
                 });
             }
             "create_pull_request" => {
+                if is_sub_workflow {
+                    return Err(format!(
+                        "Sub-workflow step {} cannot be a Create Pull Request step",
+                        idx + 1
+                    ));
+                }
                 let cfg = step.create_pr_config.as_ref().ok_or_else(|| {
                     format!(
                         "Create Pull Request step {} configuration is missing",
@@ -597,6 +677,13 @@ pub fn validate_workflow_inputs(
                         idx + 1
                     ));
                 }
+                let review_sub_workflow = validate_workflow_steps(&cfg.review_sub_workflow, true)
+                    .map_err(|err| {
+                    format!(
+                        "Create Pull Request step {} review sub-workflow: {err}",
+                        idx + 1
+                    )
+                })?;
                 let normalized_cfg = CreatePullRequestStepConfig {
                     template_path,
                     custom_template,
@@ -606,6 +693,7 @@ pub fn validate_workflow_inputs(
                     effort: trim_opt(&cfg.effort),
                     base_branch: trim_opt(&cfg.base_branch),
                     draft: cfg.draft,
+                    review_sub_workflow,
                 };
                 let summary = format_create_pr_summary(&normalized_cfg);
                 normalized_steps.push(WorkflowStepInput {
@@ -693,11 +781,7 @@ pub fn validate_workflow_inputs(
             }
         }
     }
-    Ok((
-        trimmed_name.to_string(),
-        trimmed_template.to_string(),
-        normalized_steps,
-    ))
+    Ok(normalized_steps)
 }
 
 #[cfg(test)]
@@ -1001,6 +1085,7 @@ mod tests {
             effort: None,
             base_branch: None,
             draft: false,
+            review_sub_workflow: Vec::new(),
         });
         assert_eq!(
             validate_workflow_inputs("WF", "b/{key}", &[pr_no_agent]).unwrap_err(),
@@ -1017,6 +1102,7 @@ mod tests {
             effort: None,
             base_branch: None,
             draft: false,
+            review_sub_workflow: Vec::new(),
         });
         assert_eq!(
             validate_workflow_inputs("WF", "b/{key}", &[pr_empty_tpl]).unwrap_err(),
@@ -1033,6 +1119,7 @@ mod tests {
             effort: None,
             base_branch: Some(" develop ".to_string()),
             draft: true,
+            review_sub_workflow: Vec::new(),
         });
         let (_, _, steps) = validate_workflow_inputs("WF", "b/{key}", &[pr_with_path]).unwrap();
         let pr_cfg = steps[0].create_pr_config.as_ref().unwrap();
@@ -1501,6 +1588,7 @@ mod tests {
                 effort: None,
                 base_branch: Some("develop".to_string()),
                 draft: true,
+                review_sub_workflow: Vec::new(),
             }),
             "Create PR (Draft -> develop, Antigravity)"
         );
@@ -1576,6 +1664,7 @@ mod tests {
                 effort: None,
                 base_branch: None,
                 draft: true,
+                review_sub_workflow: Vec::new(),
             }),
             "Create PR (Draft -> main, Local LLM)"
         );
@@ -1589,6 +1678,7 @@ mod tests {
                 effort: None,
                 base_branch: Some(" develop ".to_string()),
                 draft: false,
+                review_sub_workflow: Vec::new(),
             }),
             "Create PR (Open -> develop, Claude Code)"
         );
@@ -1708,5 +1798,98 @@ mod tests {
             serde_json::from_str(r#"{"package_manager":"npm"}"#).unwrap();
         assert_eq!(js_install.cwd, ".");
         assert_eq!(js_install.args, "");
+    }
+
+    #[test]
+    fn validate_workflow_inputs_validates_pr_review_sub_workflow_and_rejects_github_mcp() {
+        let mut sub_script = make_step_input("script");
+        sub_script.label = Some("  Run tests  ".to_string());
+        sub_script.command = "  pnpm test  ".to_string();
+
+        let mut pr_step = make_step_input("create_pull_request");
+        pr_step.create_pr_config = Some(CreatePullRequestStepConfig {
+            template_path: Some(".github/PR.md".to_string()),
+            custom_template: String::new(),
+            prompt: "Summarize".to_string(),
+            agent: "claude".to_string(),
+            model: None,
+            effort: None,
+            base_branch: Some("main".to_string()),
+            draft: false,
+            review_sub_workflow: vec![sub_script],
+        });
+
+        let (_, _, normalized) =
+            validate_workflow_inputs("PR Flow", "feat/{key}", &[pr_step.clone()]).unwrap();
+        let pr_cfg = normalized[0].create_pr_config.as_ref().unwrap();
+        assert_eq!(pr_cfg.review_sub_workflow.len(), 1);
+        assert_eq!(
+            pr_cfg.review_sub_workflow[0].label.as_deref(),
+            Some("Run tests")
+        );
+        assert_eq!(pr_cfg.review_sub_workflow[0].command, "pnpm test");
+
+        // Nested create_pull_request inside review_sub_workflow is rejected.
+        let mut nested_pr = pr_step.clone();
+        nested_pr
+            .create_pr_config
+            .as_mut()
+            .unwrap()
+            .review_sub_workflow = vec![pr_step.clone()];
+        assert!(
+            validate_workflow_inputs("PR Flow", "feat/{key}", &[nested_pr])
+                .unwrap_err()
+                .contains("cannot be a Create Pull Request step")
+        );
+
+        // github_mcp steps do not support sub-workflows.
+        let mut gh_step = make_step_input("github_mcp");
+        gh_step.github_config = Some(GithubMcpStepConfig {
+            tool: "create_pull_request".to_string(),
+            owner: None,
+            repo: None,
+            title: None,
+            body: None,
+            head: None,
+            base: None,
+            draft: None,
+            pull_number: None,
+            issue_number: None,
+            event: None,
+            workflow_id: None,
+            ref_name: None,
+            run_id: None,
+            job_id: None,
+            extra_args_json: None,
+        });
+        gh_step.create_pr_config = pr_step.create_pr_config;
+        assert_eq!(
+            validate_workflow_inputs("GH Flow", "feat/{key}", &[gh_step]).unwrap_err(),
+            "GitHub MCP step 1 does not support sub-workflows"
+        );
+
+        // PrReviewStepConfig infers STEP_TYPE_PR_REVIEW.
+        let review_cfg = PrReviewStepConfig {
+            parent_step_key: "workflow_step_1".to_string(),
+            github_review_id: 9001,
+            review_type: REVIEW_TYPE_REQUEST_CHANGES.to_string(),
+            reviewer_login: "alice".to_string(),
+            review_body: "Please fix edge case".to_string(),
+            comments: vec![PrReviewComment {
+                id: 55,
+                author: "alice".to_string(),
+                body: "Handle None here".to_string(),
+                path: Some("src/main.rs".to_string()),
+                line: Some(42),
+                diff_hunk: None,
+                created_at: None,
+                html_url: None,
+            }],
+            comment_count: 1,
+            submitted_at: Some("2026-12-01T12:00:00Z".to_string()),
+            html_url: Some("https://github.com/org/repo/pull/1#pullrequestreview-9001".to_string()),
+        };
+        let raw = serde_json::to_string(&review_cfg).unwrap();
+        assert_eq!(infer_step_type_from_config(Some(&raw)), STEP_TYPE_PR_REVIEW);
     }
 }

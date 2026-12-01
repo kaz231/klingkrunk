@@ -329,4 +329,55 @@ describe("RightSidebar 4-mode coverage", () => {
       screen.getByText("Step review unavailable for this task."),
     ).toBeTruthy();
   });
+
+  it("renders pr_review mode with full review details and inline comments", () => {
+    render(RightSidebar, {
+      props: {
+        open: true,
+        mode: "pr_review",
+        task: { id: 6, issue_key: "GH-6", issue_summary: "Sub-workflows" },
+        step: {
+          step_key: "review_888_step_0",
+          step_type: "pr_review",
+          title: "PR Review · @alice",
+          status: "completed",
+          config_json: JSON.stringify({
+            parent_step_key: "workflow_step_1",
+            github_review_id: 888,
+            review_type: "request_changes",
+            reviewer_login: "alice",
+            review_body: "Please add error handling for timeouts.",
+            comments: [
+              {
+                id: 1,
+                author: "alice",
+                body: "Check for null before dereferencing.",
+                path: "src/lib/timeline.js",
+                line: 42,
+              },
+            ],
+            comment_count: 2,
+            submitted_at: "2026-12-01T11:00:00Z",
+            html_url:
+              "https://github.com/acme/web/pull/6#pullrequestreview-888",
+          }),
+        },
+      },
+    });
+
+    expect(screen.getByTestId("pr-review-detail-drawer")).toBeTruthy();
+    expect(screen.getByTestId("pr-review-drawer-type").textContent.trim()).toBe(
+      "request changes",
+    );
+    expect(
+      screen.getByTestId("pr-review-drawer-comment-count").textContent.trim(),
+    ).toBe("2 comments");
+    expect(
+      screen.getByText("Please add error handling for timeouts."),
+    ).toBeTruthy();
+    expect(screen.getByText("src/lib/timeline.js:42")).toBeTruthy();
+    expect(
+      screen.getByText("Check for null before dereferencing."),
+    ).toBeTruthy();
+  });
 });
