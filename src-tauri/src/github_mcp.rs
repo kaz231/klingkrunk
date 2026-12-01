@@ -1513,13 +1513,32 @@ pub async fn get_github_issue(
 
 #[derive(Debug, Deserialize)]
 struct GithubMcpCreatedIssueResponse {
-    number: i64,
+    #[serde(default)]
+    number: Option<i64>,
     #[serde(default)]
     title: Option<String>,
     #[serde(default)]
     html_url: Option<String>,
     #[serde(default)]
     url: Option<String>,
+}
+
+fn parse_issue_number_from_url(raw_url: &str) -> Option<i64> {
+    let parsed = url::Url::parse(raw_url.trim()).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
+        return None;
+    }
+    let segments: Vec<&str> = parsed
+        .path_segments()?
+        .filter(|segment| !segment.is_empty())
+        .collect();
+    let number_seg = match segments.as_slice() {
+        [_, _, "issues", num]
+        | ["repos", _, _, "issues", num]
+        | ["api", "v3", "repos", _, _, "issues", num] => *num,
+        _ => return None,
+    };
+    number_seg.parse::<i64>().ok().filter(|&n| n > 0)
 }
 
 fn decode_github_mcp_json<T: serde::de::DeserializeOwned>(
@@ -1545,21 +1564,30 @@ pub(crate) fn parse_created_github_issue(
     fallback_title: &str,
 ) -> Result<CreatedGithubIssue, String> {
     let parsed: GithubMcpCreatedIssueResponse = decode_github_mcp_json(val, "create issue")?;
+    let html_url = crate::text::trim_non_empty(parsed.html_url.as_deref());
+    let raw_url = crate::text::trim_non_empty(parsed.url.as_deref());
+    let number = parsed
+        .number
+        .filter(|&n| n > 0)
+        .or_else(|| html_url.as_deref().and_then(parse_issue_number_from_url))
+        .or_else(|| raw_url.as_deref().and_then(parse_issue_number_from_url))
+        .ok_or_else(|| {
+            eprintln!(
+                "[github_mcp] Unexpected GitHub MCP create issue response: missing issue number. Raw payload: {val}"
+            );
+            "Unexpected GitHub MCP create issue response: missing field `number` and no valid issue URL"
+                .to_string()
+        })?;
     let title = crate::text::trim_non_empty(parsed.title.as_deref())
         .unwrap_or_else(|| fallback_title.to_string());
     let repo_full = format!("{owner}/{repo}");
-    let url = crate::text::trim_non_empty(parsed.html_url.as_deref())
-        .or_else(|| crate::text::trim_non_empty(parsed.url.as_deref()))
-        .or_else(|| {
-            Some(format!(
-                "https://github.com/{repo_full}/issues/{}",
-                parsed.number
-            ))
-        });
+    let url = html_url
+        .or(raw_url)
+        .or_else(|| Some(format!("https://github.com/{repo_full}/issues/{number}")));
 
     Ok(CreatedGithubIssue {
-        number: parsed.number,
-        key: format!("#{}", parsed.number),
+        number,
+        key: format!("#{number}"),
         repo: repo_full,
         title,
         url,
@@ -3012,6 +3040,42 @@ mod tests {
             Some("https://github.com/acme/web/issues/99")
         );
 
+        // GitHub MCP `issue_write` returns MinimalResponse `{ id, url }` without `number`.
+        let minimal_payload = json!({
+            "id": "2841928374",
+            "url": "https://github.com/acme/web/issues/42"
+        });
+        let created_minimal =
+            parse_created_github_issue(&minimal_payload, "acme", "web", "Minimal Title").unwrap();
+        assert_eq!(created_minimal.number, 42);
+        assert_eq!(created_minimal.key, "#42");
+        assert_eq!(created_minimal.repo, "acme/web");
+        assert_eq!(created_minimal.title, "Minimal Title");
+        assert_eq!(
+            created_minimal.url.as_deref(),
+            Some("https://github.com/acme/web/issues/42")
+        );
+
+        let minimal_string = json!(
+            r#"{"id": "2841928374", "url": "https://ghe.example.com/acme/web/issues/7/?foo=1"}"#
+        );
+        let created_ghe =
+            parse_created_github_issue(&minimal_string, "acme", "web", "GHE Title").unwrap();
+        assert_eq!(created_ghe.number, 7);
+        assert_eq!(created_ghe.key, "#7");
+        assert_eq!(
+            created_ghe.url.as_deref(),
+            Some("https://ghe.example.com/acme/web/issues/7/?foo=1")
+        );
+
+        let api_url_payload = json!({
+            "url": "https://api.github.com/repos/acme/web/issues/77"
+        });
+        let created_api =
+            parse_created_github_issue(&api_url_payload, "acme", "web", "API Title").unwrap();
+        assert_eq!(created_api.number, 77);
+        assert_eq!(created_api.key, "#77");
+
         assert!(
             parse_created_github_issue(
                 &json!({"url": "missing-number"}),
@@ -3020,6 +3084,18 @@ mod tests {
                 "Fallback"
             )
             .is_err()
+        );
+        assert!(
+            parse_created_github_issue(
+                &json!({"url": "https://github.com/acme/web/pull/42"}),
+                "acme",
+                "web",
+                "Fallback"
+            )
+            .is_err()
+        );
+        assert!(
+            parse_created_github_issue(&json!({"number": 0}), "acme", "web", "Fallback").is_err()
         );
     }
 }
