@@ -1523,19 +1523,19 @@ struct GithubMcpCreatedIssueResponse {
     url: Option<String>,
 }
 
-fn parse_issue_number_from_url(url: &str) -> Option<i64> {
-    let trimmed = url.trim();
-    let without_query = trimmed
-        .split(['?', '#'])
-        .next()
-        .unwrap_or(trimmed)
-        .trim_end_matches('/');
-    let after_scheme = without_query
-        .strip_prefix("https://")
-        .or_else(|| without_query.strip_prefix("http://"))?;
-    let parts: Vec<&str> = after_scheme.split('/').filter(|s| !s.is_empty()).collect();
-    let number_seg = match parts.as_slice() {
-        [_, _, _, "issues", num] | [_, "repos", _, _, "issues", num] => *num,
+fn parse_issue_number_from_url(raw_url: &str) -> Option<i64> {
+    let parsed = url::Url::parse(raw_url.trim()).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
+        return None;
+    }
+    let segments: Vec<&str> = parsed
+        .path_segments()?
+        .filter(|segment| !segment.is_empty())
+        .collect();
+    let number_seg = match segments.as_slice() {
+        [_, _, "issues", num]
+        | ["repos", _, _, "issues", num]
+        | ["api", "v3", "repos", _, _, "issues", num] => *num,
         _ => return None,
     };
     number_seg.parse::<i64>().ok().filter(|&n| n > 0)
