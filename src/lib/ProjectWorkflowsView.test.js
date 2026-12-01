@@ -1075,4 +1075,173 @@ describe("ProjectWorkflowsView", () => {
       }),
     );
   });
+
+  it("opens and closes workflow item actions menu via Escape, outside click, and Duplicate selection", async () => {
+    const duplicatedWorkflow = {
+      ...sampleWorkflow,
+      id: 99,
+      name: "CI Pipeline - Copy",
+      is_default: false,
+    };
+    apiMocks.listProjectWorkflows
+      .mockResolvedValueOnce([sampleWorkflow])
+      .mockResolvedValueOnce([sampleWorkflow, duplicatedWorkflow]);
+    apiMocks.createProjectWorkflow.mockResolvedValueOnce(duplicatedWorkflow);
+
+    render(ProjectWorkflowsView, {
+      props: { project: baseProject, gitInfo: null, onBack: vi.fn() },
+    });
+    await flushUi();
+
+    const trigger = screen.getByTestId("workflow-actions-trigger");
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByRole("menu")).toBeNull();
+
+    // Open menu and close via Escape
+    await fireEvent.click(trigger);
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByRole("menuitem", { name: "Duplicate" })).toBeTruthy();
+
+    await fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    expect(document.activeElement).toBe(trigger);
+
+    // Open menu and close via outside click
+    await fireEvent.click(trigger);
+    expect(screen.getByRole("menu")).toBeTruthy();
+    await fireEvent.click(document.body);
+    expect(screen.queryByRole("menu")).toBeNull();
+
+    // Open menu and select Duplicate
+    await fireEvent.click(trigger);
+    await fireEvent.click(screen.getByRole("menuitem", { name: "Duplicate" }));
+    expect(screen.queryByRole("menu")).toBeNull();
+    await flushUi();
+
+    expect(apiMocks.createProjectWorkflow).toHaveBeenCalledWith({
+      projectId: 1,
+      name: "CI Pipeline - Copy",
+      isDefault: false,
+      branchTemplate: "feat/{key}-{title}",
+      baseBranch: "main",
+      steps: [
+        {
+          step_type: "script",
+          label: "Run tests",
+          command: "pnpm test",
+          config: null,
+          github_config: null,
+          commit_push_config: null,
+          create_pr_config: null,
+          js_script_config: null,
+          js_install_config: null,
+          slack_notification: null,
+        },
+      ],
+    });
+    expect(screen.getByText("Saved Workflows (2)")).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: /CI Pipeline - Copy/ }),
+    ).toBeTruthy();
+    expect(screen.getByLabelText("Workflow Name").value).toBe(
+      "CI Pipeline - Copy",
+    );
+    expect(screen.getByLabelText("Default for this project").checked).toBe(
+      false,
+    );
+  });
+
+  it("disables three-dots trigger and Duplicate option while save, delete, or duplicate runs and shows error on duplicate failure", async () => {
+    const saveDeferred = createDeferred();
+    const deleteDeferred = createDeferred();
+    const dupDeferred = createDeferred();
+    apiMocks.updateProjectWorkflow.mockReturnValueOnce(saveDeferred.promise);
+    apiMocks.deleteProjectWorkflow.mockReturnValueOnce(deleteDeferred.promise);
+    apiMocks.createProjectWorkflow.mockReturnValueOnce(dupDeferred.promise);
+
+    render(ProjectWorkflowsView, {
+      props: { project: baseProject, gitInfo: null, onBack: vi.fn() },
+    });
+    await flushUi();
+
+    const trigger = screen.getByTestId("workflow-actions-trigger");
+
+    // While saving is in-flight, three-dots trigger is disabled
+    await fireEvent.click(screen.getByRole("button", { name: "Save Changes" }));
+    await flushUi();
+    expect(trigger.disabled).toBe(true);
+    saveDeferred.resolve(sampleWorkflow);
+    await flushUi();
+    await flushUi();
+    expect(trigger.disabled).toBe(false);
+
+    // While deleting is in-flight, three-dots trigger is disabled
+    await fireEvent.click(
+      screen.getByRole("button", { name: "Delete Workflow" }),
+    );
+    await flushUi();
+    expect(trigger.disabled).toBe(true);
+    deleteDeferred.reject(new Error("Delete failed"));
+    await flushUi();
+    expect(trigger.disabled).toBe(false);
+
+    // While duplicating is in-flight, trigger and action buttons are disabled
+    await fireEvent.click(trigger);
+    await fireEvent.click(screen.getByRole("menuitem", { name: "Duplicate" }));
+    await flushUi();
+
+    expect(trigger.disabled).toBe(true);
+    expect(screen.getByRole("button", { name: "Save Changes" }).disabled).toBe(
+      true,
+    );
+    expect(
+      screen.getByRole("button", { name: "Delete Workflow" }).disabled,
+    ).toBe(true);
+    expect(screen.getByRole("button", { name: /New Workflow/ }).disabled).toBe(
+      true,
+    );
+
+    // Reject duplication -> error shown in workflow-error-banner and buttons re-enabled
+    dupDeferred.reject(new Error("Duplicate failed"));
+    await flushUi();
+
+    expect(screen.getByTestId("workflow-error-banner").textContent).toContain(
+      "Duplicate failed",
+    );
+    expect(trigger.disabled).toBe(false);
+
+    // Also verify WorkflowListSidebar disables Duplicate menuitem when disabled becomes true while open
+    cleanup();
+    const onDuplicate = vi.fn();
+    const { rerender } = render(WorkflowListSidebar, {
+      props: {
+        workflows: [sampleWorkflow],
+        selectedId: sampleWorkflow.id,
+        loading: false,
+        draftName: "",
+        disabled: false,
+        onSelect: vi.fn(),
+        onDuplicate,
+      },
+    });
+    const sidebarTrigger = screen.getByTestId("workflow-actions-trigger");
+    await fireEvent.click(sidebarTrigger);
+    const dupItem = screen.getByRole("menuitem", { name: "Duplicate" });
+    expect(dupItem.disabled).toBe(false);
+
+    await rerender({
+      workflows: [sampleWorkflow],
+      selectedId: sampleWorkflow.id,
+      loading: false,
+      draftName: "",
+      disabled: true,
+      onSelect: vi.fn(),
+      onDuplicate,
+    });
+    expect(sidebarTrigger.disabled).toBe(true);
+    expect(dupItem.disabled).toBe(true);
+    await fireEvent.click(dupItem);
+    expect(onDuplicate).not.toHaveBeenCalled();
+  });
 });

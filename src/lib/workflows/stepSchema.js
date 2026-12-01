@@ -413,13 +413,15 @@ export function canSaveWorkflow({
   steps = [],
   saving = false,
   deleting = false,
+  duplicating = false,
 }) {
   return (
     String(name ?? "").trim().length > 0 &&
     String(branchTemplate ?? "").trim().length > 0 &&
     steps.every(isStepAndNotificationValid) &&
     !saving &&
-    !deleting
+    !deleting &&
+    !duplicating
   );
 }
 

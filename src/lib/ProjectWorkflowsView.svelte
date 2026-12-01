@@ -9,6 +9,7 @@
   import WorkflowListSidebar from "./workflows/WorkflowListSidebar.svelte";
   import WorkflowStepCard from "./workflows/WorkflowStepCard.svelte";
   import * as schema from "./workflows/stepSchema.js";
+  import { duplicateWorkflowRequest } from "./workflows/workflowDuplication.js";
 
   let { project, gitInfo = null, onBack } = $props();
 
@@ -20,6 +21,7 @@
   let loading = $state(false);
   let saving = $state(false);
   let deleting = $state(false);
+  let duplicating = $state(false);
   let errorMsg = $state("");
   let savedBanner = $state("");
   let selectedId = $state(null);
@@ -34,13 +36,16 @@
 
   let projectId = $derived(project?.id ?? null);
   let jsTech = $derived(projectCtx.techInfo?.javascript ?? null);
+  let mutating = $derived(saving || deleting || duplicating);
   let stepContext = $derived(
     schema.buildStepContext(detectedAgents, llmModels, projectCtx, agentModels),
   );
   let previewBranch = $derived(
     schema.formatSampleBranchPreview(form.branchTemplate),
   );
-  let canSave = $derived(schema.canSaveWorkflow({ ...form, saving, deleting }));
+  let canSave = $derived(
+    schema.canSaveWorkflow({ ...form, saving, deleting, duplicating }),
+  );
   let jsAddButtons = $derived(schema.getJsAddButtons(jsTech));
 
   async function fetchWorkflows(preferSelectId = null) {
@@ -112,6 +117,7 @@
       projectCtx = { ...schema.EMPTY_PROJECT_CONTEXT };
       saving = false;
       deleting = false;
+      duplicating = false;
       if (!pid) {
         ++reqSeq.wf;
         ++reqSeq.ctx;
@@ -130,7 +136,7 @@
   });
 
   function selectForm(id, wf) {
-    if (saving || deleting) return;
+    if (mutating) return;
     savedBanner = "";
     errorMsg = "";
     selectedId = id;
@@ -180,21 +186,28 @@
   }
 
   function handleDelete() {
-    if (
-      !selectedId ||
-      selectedId === "new" ||
-      saving ||
-      deleting ||
-      !project?.id
-    ) {
-      return;
-    }
+    if (!selectedId || selectedId === "new" || mutating || !project?.id) return;
     const targetWorkflowId = selectedId;
     return runMutation(
       (v) => (deleting = v),
       async (_pid, isCurrent) => {
         await workflowsApi.deleteProjectWorkflow(targetWorkflowId);
         if (isCurrent()) await fetchWorkflows();
+      },
+    );
+  }
+
+  function handleDuplicate(wf) {
+    if (!wf || mutating || !project?.id) return;
+    return runMutation(
+      (v) => (duplicating = v),
+      async (pid, isCurrent) => {
+        const duplicated = await duplicateWorkflowRequest(
+          workflowsApi,
+          pid,
+          wf,
+        );
+        if (isCurrent()) await fetchWorkflows(duplicated.id);
       },
     );
   }
@@ -234,7 +247,7 @@
     </div>
     <button
       type="button"
-      disabled={saving || deleting}
+      disabled={mutating}
       onclick={() => selectForm("new", null)}
       class="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-sky-500 px-3.5 py-2 text-xs font-semibold text-slate-950 transition hover:bg-sky-400 focus-visible:ring-2 focus-visible:ring-sky-400 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50"
     >
@@ -249,8 +262,9 @@
       {selectedId}
       {loading}
       draftName={form.name}
-      disabled={saving || deleting}
+      disabled={mutating}
       onSelect={(wf) => selectForm(wf.id, wf)}
+      onDuplicate={handleDuplicate}
     />
     <div class="min-h-0 flex-1 overflow-y-auto px-8 py-6">
       <form onsubmit={handleSave} class="mx-auto max-w-2xl space-y-6">
@@ -464,7 +478,7 @@
               <button
                 type="button"
                 onclick={handleDelete}
-                disabled={deleting || saving}
+                disabled={mutating}
                 class="cursor-pointer rounded-lg border border-rose-500/30 bg-rose-500/10 px-3.5 py-2 text-xs font-medium text-rose-300 transition hover:bg-rose-500/20 disabled:cursor-not-allowed disabled:opacity-50"
               >
                 {deleting ? "Deleting..." : "Delete Workflow"}

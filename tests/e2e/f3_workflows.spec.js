@@ -478,6 +478,145 @@ test.describe("Tier 1 — F3 Workflows Builder Core Flows", () => {
     updateCalls = await app.getCalls("update_project_workflow");
     expect(updateCalls[0].args.steps[0].slack_notification).toBeNull();
   });
+
+  test("T1.7 Duplicate workflow from sidebar three-dots menu preserves steps and sets is_default to false", async ({
+    app,
+  }) => {
+    const sourceWorkflow = createWorkflow({
+      id: 1,
+      project_id: 1,
+      name: "Release Pipeline",
+      is_default: true,
+      branch_template: "release/{key}-{title}",
+      base_branch: "develop",
+      steps: [
+        {
+          id: 101,
+          workflow_id: 1,
+          step_order: 0,
+          step_type: "script",
+          label: "Run tests",
+          command: "pnpm test",
+          slack_notification: {
+            channel_id: "C_OPS",
+            message_template: "Tests passed for {issue_key}",
+          },
+        },
+        {
+          id: 102,
+          workflow_id: 1,
+          step_order: 1,
+          step_type: "ai_agent",
+          label: "Review diff",
+          command: "",
+          config: {
+            agent: "claude",
+            model: "sonnet",
+            effort: "high",
+            permission_mode: "acceptEdits",
+            sandbox: false,
+            interactive: false,
+            prompt: "Review {key}",
+          },
+          slack_notification: null,
+        },
+      ],
+    });
+    await app.boot(
+      createPopulatedSeed({
+        workflows: [sourceWorkflow],
+        codingAgents: createCodingAgents(),
+      }),
+    );
+
+    await openProjectWorkflows(app);
+    await expect(app.page.getByText("Saved Workflows (1)")).toBeVisible();
+
+    // Open menu and close via Escape
+    await app.workflows.openWorkflowActions(/Release Pipeline/);
+    await expect(app.workflows.workflowActionsMenu).toBeVisible();
+    await expect(app.workflows.duplicateMenuItem).toBeVisible();
+    await app.page.keyboard.press("Escape");
+    await expect(app.workflows.workflowActionsMenu).toHaveCount(0);
+
+    // Open menu and close via outside click
+    await app.workflows.openWorkflowActions(/Release Pipeline/);
+    await expect(app.workflows.workflowActionsMenu).toBeVisible();
+    await app.workflows.heading().click();
+    await expect(app.workflows.workflowActionsMenu).toHaveCount(0);
+
+    // Duplicate the workflow
+    await app.workflows.duplicateWorkflow(/Release Pipeline/);
+    await expect(app.workflows.workflowActionsMenu).toHaveCount(0);
+    await expect(app.page.getByText("Saved Workflows (2)")).toBeVisible();
+    await expect(
+      app.workflows.workflowButton(/Release Pipeline - Copy/),
+    ).toBeVisible();
+    await expect(app.workflows.nameInput).toHaveValue(
+      "Release Pipeline - Copy",
+    );
+    await expect(app.workflows.defaultCheckbox).not.toBeChecked();
+    await expect(app.workflows.branchTemplateInput).toHaveValue(
+      "release/{key}-{title}",
+    );
+    await expect(app.workflows.baseBranchSelect).toHaveValue("develop");
+    await expect(app.workflows.stepCards).toHaveCount(2);
+
+    const createCalls = await app.getCalls("create_project_workflow");
+    expect(createCalls).toHaveLength(1);
+    expect(createCalls[0].args).toMatchObject({
+      projectId: 1,
+      name: "Release Pipeline - Copy",
+      isDefault: false,
+      branchTemplate: "release/{key}-{title}",
+      baseBranch: "develop",
+    });
+    expect(createCalls[0].args.steps).toHaveLength(2);
+    expect(createCalls[0].args.steps[0]).toMatchObject({
+      step_type: "script",
+      label: "Run tests",
+      command: "pnpm test",
+      slack_notification: {
+        channel_id: "C_OPS",
+        message_template: "Tests passed for {issue_key}",
+      },
+    });
+    expect(createCalls[0].args.steps[1]).toMatchObject({
+      step_type: "ai_agent",
+      label: "Review diff",
+      config: {
+        agent: "claude",
+        model: "sonnet",
+        effort: "high",
+        permission_mode: "acceptEdits",
+        sandbox: false,
+        interactive: false,
+        prompt: "Review {key}",
+      },
+    });
+
+    // Original workflow remains unchanged and still Default
+    const state = await app.getMockState();
+    const original = state.workflows.find((w) => w.id === 1);
+    const copy = state.workflows.find(
+      (w) => w.name === "Release Pipeline - Copy",
+    );
+    expect(original.name).toBe("Release Pipeline");
+    expect(original.is_default).toBe(true);
+    expect(original.steps).toHaveLength(2);
+    expect(copy).toBeTruthy();
+    expect(copy.is_default).toBe(false);
+
+    // Duplication failure shows error in workflow-error-banner
+    await app.failCommand(
+      "create_project_workflow",
+      "Failed to duplicate workflow",
+    );
+    await app.workflows.duplicateWorkflow(/^Release Pipeline(?! - Copy)/);
+    await expect(app.workflows.errorBanner).toContainText(
+      "Failed to duplicate workflow",
+    );
+  });
 });
 
 test.describe("Tier 2 — F3 Workflows Boundary & Error Cases", () => {
