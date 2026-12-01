@@ -739,6 +739,10 @@ function tauriMockInitScript(initialSeed) {
       const timestamp = nowIso();
       const taskId = state.nextIds.task++;
       const worktreePath = `${state.worktreeRoot}/${project.name}/${wtDirName}`;
+      const rawAdditionalContext =
+        typeof args?.additionalContext === "string"
+          ? args.additionalContext.trim()
+          : "";
       const task = {
         id: taskId,
         project_id: project.id,
@@ -756,6 +760,7 @@ function tauriMockInitScript(initialSeed) {
         issue_url: args.issueUrl ?? null,
         worktree_name: wtDirName,
         worktree_path: worktreePath,
+        additional_context: rawAdditionalContext || null,
         pr_url: null,
         archived_at: null,
         updated_at: timestamp,

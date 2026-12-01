@@ -1991,6 +1991,7 @@ mod tests {
                 issue_url: None,
                 worktree_name: "gh-42",
                 worktree_path: "/tmp/gh-42",
+                additional_context: None,
             },
         )
         .unwrap();
@@ -2264,6 +2265,7 @@ mod tests {
                 issue_url: None,
                 worktree_name: "gh-42",
                 worktree_path: "/tmp/gh-42",
+                additional_context: None,
             },
         )
         .unwrap();
@@ -3062,6 +3064,7 @@ mod tests {
                 issue_url: None,
                 worktree_name: "gh-77",
                 worktree_path: dir.path().to_str().unwrap(),
+                additional_context: None,
             },
         )
         .unwrap();

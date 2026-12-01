@@ -85,6 +85,7 @@ describe("stepSchema constants", () => {
       "{title}",
       "{description}",
       "{url}",
+      "{additional_context}",
     ]);
     expect(COMMIT_MESSAGE_PLACEHOLDERS).toEqual([
       "{issue_key}",
@@ -735,10 +736,10 @@ describe("CWD helpers, previews, and form utilities", () => {
 
     expect(
       formatCommitPreview(
-        "{issue_key}/{key}: {ai_summary} - {title} ({description}) {url}",
+        "{issue_key}/{key}: {ai_summary} - {title} ({description}) {url} [{additional_context}]",
       ),
     ).toBe(
-      "PROJ-123/PROJ-123: feat: add user login flow - Add user login flow (Implement user login flow) https://example.atlassian.net/browse/PROJ-123",
+      "PROJ-123/PROJ-123: feat: add user login flow - Add user login flow (Implement user login flow) https://example.atlassian.net/browse/PROJ-123 [None]",
     );
     expect(formatCommitPreview(null)).toBe("");
   });

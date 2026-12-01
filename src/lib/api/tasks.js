@@ -19,6 +19,7 @@ import { invoke } from "@tauri-apps/api/core";
  * @property {string | null} issue_url
  * @property {string} worktree_name
  * @property {string} worktree_path
+ * @property {string | null} additional_context
  * @property {string | null} pr_url
  * @property {string | null} archived_at
  * @property {string} updated_at
@@ -40,6 +41,7 @@ import { invoke } from "@tauri-apps/api/core";
  * @property {string} issueDescription
  * @property {string | null} [issueUrl]
  * @property {string} worktreeName
+ * @property {string | null} [additionalContext]
  * @property {number | null} [workflowId]
  */
 
@@ -165,6 +167,7 @@ export function createTask(params) {
     issueDescription: params.issueDescription,
     issueUrl: params.issueUrl ?? null,
     worktreeName: params.worktreeName,
+    additionalContext: params.additionalContext ?? null,
     workflowId: params.workflowId ?? null,
   });
 }

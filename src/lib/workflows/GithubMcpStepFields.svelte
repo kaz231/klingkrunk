@@ -1,5 +1,9 @@
 <script>
-  import { GITHUB_MCP_TOOLS, GITHUB_REVIEW_EVENTS } from "./stepSchema.js";
+  import {
+    GITHUB_MCP_TOOLS,
+    GITHUB_REVIEW_EVENTS,
+    PROMPT_PLACEHOLDERS,
+  } from "./stepSchema.js";
 
   let { step, onUpdate } = $props();
 
@@ -212,7 +216,7 @@
 {#if step.tool === "create_pull_request" || step.tool === "add_issue_comment" || step.tool === "pull_request_review_write" || step.tool === "add_comment_to_pending_review"}
   <label class="block text-xs font-medium text-slate-300">
     Body <span class="text-slate-500">
-      (supports {"{key}"}, {"{title}"}, {"{description}"}, {"{url}"})
+      (supports {PROMPT_PLACEHOLDERS.join(", ")})
     </span>
     <textarea
       rows="3"

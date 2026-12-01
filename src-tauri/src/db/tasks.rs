@@ -19,6 +19,7 @@ pub struct Task {
     pub issue_url: Option<String>,
     pub worktree_name: String,
     pub worktree_path: String,
+    pub additional_context: Option<String>,
     pub pr_url: Option<String>,
     pub archived_at: Option<String>,
     pub updated_at: String,
@@ -41,6 +42,7 @@ pub struct NewTask<'a> {
     pub issue_url: Option<&'a str>,
     pub worktree_name: &'a str,
     pub worktree_path: &'a str,
+    pub additional_context: Option<&'a str>,
 }
 
 fn row_to_task(row: &rusqlite::Row<'_>) -> Result<Task, rusqlite::Error> {
@@ -61,18 +63,19 @@ fn row_to_task(row: &rusqlite::Row<'_>) -> Result<Task, rusqlite::Error> {
         issue_url: row.get(13)?,
         worktree_name: row.get(14)?,
         worktree_path: row.get(15)?,
-        pr_url: row.get(16)?,
-        archived_at: row.get(17)?,
-        updated_at: row.get(18)?,
-        created_at: row.get(19)?,
-        has_in_progress_step: row.get(20)?,
+        additional_context: row.get(16)?,
+        pr_url: row.get(17)?,
+        archived_at: row.get(18)?,
+        updated_at: row.get(19)?,
+        created_at: row.get(20)?,
+        has_in_progress_step: row.get(21)?,
     })
 }
 
 const TASK_SELECT_SQL: &str = "SELECT t.id, t.project_id, p.name, p.path,
             t.issue_provider, t.issue_repo, t.issue_key, t.issue_summary, t.issue_status, t.issue_priority,
             t.issue_type, t.issue_assignee, t.issue_description, t.issue_url,
-            t.worktree_name, t.worktree_path, t.pr_url, t.archived_at, t.updated_at, t.created_at,
+            t.worktree_name, t.worktree_path, t.additional_context, t.pr_url, t.archived_at, t.updated_at, t.created_at,
             EXISTS(SELECT 1 FROM task_steps ts WHERE ts.task_id = t.id AND ts.status = 'in_progress')
      FROM tasks t
      JOIN projects p ON p.id = t.project_id";
@@ -93,12 +96,13 @@ pub fn get_task(conn: &Connection, id: i64) -> Result<Option<Task>, rusqlite::Er
 
 /// Inserts a new task and returns the hydrated Task record.
 pub fn create_task(conn: &Connection, input: &NewTask<'_>) -> Result<Task, String> {
+    let additional_context = crate::text::trim_non_empty(input.additional_context);
     conn.execute(
         "INSERT INTO tasks (
             project_id, issue_provider, issue_repo, issue_key, issue_summary, issue_status, issue_priority,
             issue_type, issue_assignee, issue_description, issue_url,
-            worktree_name, worktree_path
-        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+            worktree_name, worktree_path, additional_context
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
         params![
             input.project_id,
             input.issue_provider,
@@ -113,6 +117,7 @@ pub fn create_task(conn: &Connection, input: &NewTask<'_>) -> Result<Task, Strin
             input.issue_url,
             input.worktree_name,
             input.worktree_path,
+            additional_context.as_deref(),
         ],
     )
     .map_err(|e| e.to_string())?;
@@ -267,12 +272,14 @@ mod tests {
                 issue_url: Some("https://acme.atlassian.net/browse/SF-42"),
                 worktree_name: "SF-42-make-app-task-centered",
                 worktree_path: "/tmp/worktrees/my-repo/SF-42-make-app-task-centered",
+                additional_context: None,
             },
         )
         .unwrap();
 
         assert_eq!(task.issue_key, "SF-42");
         assert_eq!(task.project_name, "my-repo");
+        assert!(task.additional_context.is_none());
         assert_eq!(list_tasks(&conn).unwrap().len(), 1);
 
         // Cannot remove project while a task references it.
@@ -365,6 +372,7 @@ mod tests {
                 issue_url: Some("https://example.atlassian.net/browse/SF-99"),
                 worktree_name: "sf-99",
                 worktree_path: "/tmp/wt/sf-99",
+                additional_context: None,
             },
         )
         .unwrap();
@@ -376,5 +384,60 @@ mod tests {
             updated.pr_url.as_deref(),
             Some("https://github.com/org/repo/pull/42")
         );
+    }
+
+    #[test]
+    fn test_create_task_persists_and_normalizes_additional_context() {
+        let base = crate::test_support::tempdir().unwrap();
+        let proj_dir = base.path().join("repo");
+        fs::create_dir_all(&proj_dir).unwrap();
+
+        let conn = Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+        let project = add_project(&conn, proj_dir.to_str().unwrap()).unwrap();
+
+        let make_task = |key: &str, wt: &str, ctx: Option<&str>| {
+            create_task(
+                &conn,
+                &NewTask {
+                    project_id: project.id,
+                    issue_provider: "jira",
+                    issue_repo: None,
+                    issue_key: key,
+                    issue_summary: "Context test",
+                    issue_status: None,
+                    issue_priority: None,
+                    issue_type: None,
+                    issue_assignee: None,
+                    issue_description: "",
+                    issue_url: None,
+                    worktree_name: wt,
+                    worktree_path: "/tmp/wt",
+                    additional_context: ctx,
+                },
+            )
+            .unwrap()
+        };
+
+        let with_ctx = make_task(
+            "SF-1",
+            "wt-1",
+            Some("  Use feature flag X\nKeep tests green  "),
+        );
+        assert_eq!(
+            with_ctx.additional_context.as_deref(),
+            Some("Use feature flag X\nKeep tests green")
+        );
+        let reloaded = get_task(&conn, with_ctx.id).unwrap().unwrap();
+        assert_eq!(
+            reloaded.additional_context.as_deref(),
+            Some("Use feature flag X\nKeep tests green")
+        );
+
+        let with_blank = make_task("SF-2", "wt-2", Some("   \n\t  "));
+        assert!(with_blank.additional_context.is_none());
+
+        let with_none = make_task("SF-3", "wt-3", None);
+        assert!(with_none.additional_context.is_none());
     }
 }

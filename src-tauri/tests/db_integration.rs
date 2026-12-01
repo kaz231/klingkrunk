@@ -45,6 +45,7 @@ fn make_task_input<'a>(
         issue_url: Some("https://github.com/acme/web/issues/1"),
         worktree_name: wt_name,
         worktree_path: wt_path,
+        additional_context: None,
     }
 }
 

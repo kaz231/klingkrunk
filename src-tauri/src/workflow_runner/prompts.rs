@@ -1,16 +1,27 @@
 use crate::db;
 
 pub(crate) const DEFAULT_COMMIT_SUMMARY_PROMPT: &str = "Write a concise, single-line conventional commit summary describing the changes below. Output only the summary line, without quotes or markdown.";
+pub(crate) const ADDITIONAL_CONTEXT_PLACEHOLDER: &str = "{additional_context}";
+pub(crate) const DEFAULT_ADDITIONAL_CONTEXT: &str = "None";
 pub(crate) const MAX_COMMIT_DIFF_CHARS: usize = 8000;
 pub(crate) const MAX_COMMIT_DESC_CHARS: usize = 1500;
 
-/// Renders task placeholders (`{key}`, `{title}`, `{description}`, `{url}`) into a prompt.
+fn resolve_additional_context(task: &db::Task) -> &str {
+    crate::text::trim_non_empty_str(task.additional_context.as_deref())
+        .unwrap_or(DEFAULT_ADDITIONAL_CONTEXT)
+}
+
+/// Renders task placeholders (`{key}`, `{title}`, `{description}`, `{url}`, `{additional_context}`) into a prompt.
 pub fn render_agent_prompt(template: &str, task: &db::Task) -> String {
     template
         .replace("{key}", &task.issue_key)
         .replace("{title}", &task.issue_summary)
         .replace("{description}", &task.issue_description)
         .replace("{url}", task.issue_url.as_deref().unwrap_or(""))
+        .replace(
+            ADDITIONAL_CONTEXT_PLACEHOLDER,
+            resolve_additional_context(task),
+        )
 }
 
 pub(crate) fn render_commit_message(template: &str, task: &db::Task, ai_summary: &str) -> String {
@@ -21,6 +32,10 @@ pub(crate) fn render_commit_message(template: &str, task: &db::Task, ai_summary:
         .replace("{title}", &task.issue_summary)
         .replace("{description}", &task.issue_description)
         .replace("{url}", task.issue_url.as_deref().unwrap_or(""))
+        .replace(
+            ADDITIONAL_CONTEXT_PLACEHOLDER,
+            resolve_additional_context(task),
+        )
 }
 
 pub(crate) fn build_commit_summary_user_prompt(
@@ -109,6 +124,10 @@ pub(crate) fn render_pr_placeholders(
         .replace("{key}", &task.issue_key)
         .replace("{url}", issue_url)
         .replace("{description}", &task.issue_description)
+        .replace(
+            ADDITIONAL_CONTEXT_PLACEHOLDER,
+            resolve_additional_context(task),
+        )
         .replace("{title}", title)
         .replace("{summary}", summary)
 }
@@ -142,6 +161,10 @@ pub(crate) fn render_slack_notification_message(
         .replace("{branch}", &task.worktree_name)
         .replace("{project_name}", &task.project_name)
         .replace("{pr_url}", task.pr_url.as_deref().unwrap_or(""))
+        .replace(
+            ADDITIONAL_CONTEXT_PLACEHOLDER,
+            resolve_additional_context(task),
+        )
         .replace("{step_label}", step_label)
         .replace("{step_type}", step_type)
         .replace("{step_status}", step_status)
@@ -466,5 +489,108 @@ Hope this helps!"#;
             render_slack_notification_message("{step_output}", &task, "L", "script", "ok", &input);
         assert_eq!(out.chars().count(), 801);
         assert_eq!(out, format!("…🚀{}", "b".repeat(799)));
+    }
+
+    #[test]
+    fn test_render_agent_prompt_additional_context_custom_empty_and_none() {
+        let mut task = make_test_task();
+        let tpl = "Key={key}\nAdditional context:\n{additional_context}";
+
+        task.additional_context = None;
+        assert_eq!(
+            render_agent_prompt(tpl, &task),
+            "Key=SF-42\nAdditional context:\nNone"
+        );
+
+        task.additional_context = Some(String::new());
+        assert_eq!(
+            render_agent_prompt(tpl, &task),
+            "Key=SF-42\nAdditional context:\nNone"
+        );
+
+        task.additional_context = Some("   \n\t  ".to_string());
+        assert_eq!(
+            render_agent_prompt(tpl, &task),
+            "Key=SF-42\nAdditional context:\nNone"
+        );
+
+        task.additional_context =
+            Some("  Focus on OAuth retry edge cases.\nKeep API stable.  ".to_string());
+        assert_eq!(
+            render_agent_prompt(tpl, &task),
+            "Key=SF-42\nAdditional context:\nFocus on OAuth retry edge cases.\nKeep API stable."
+        );
+    }
+
+    #[test]
+    fn test_other_task_prompt_templates_render_additional_context() {
+        let mut task = make_test_task();
+
+        task.additional_context = Some("Use feature flag v2".to_string());
+        assert_eq!(
+            render_commit_message(
+                "{key}: {ai_summary}\nCtx: {additional_context}",
+                &task,
+                "add flag"
+            ),
+            "SF-42: add flag\nCtx: Use feature flag v2"
+        );
+        assert_eq!(
+            render_pr_placeholders(
+                "## {title}\nContext: {additional_context}\n{summary}",
+                &task,
+                "PR",
+                "Body"
+            ),
+            "## PR\nContext: Use feature flag v2\nBody"
+        );
+        assert_eq!(
+            render_slack_notification_message(
+                "{issue_key} ({additional_context}): {step_status}",
+                &task,
+                "Build",
+                "script",
+                "completed",
+                "ok"
+            ),
+            "SF-42 (Use feature flag v2): completed"
+        );
+        let summary_prompt = build_commit_summary_user_prompt(
+            Some("Summarize {key} (context: {additional_context})"),
+            &task,
+            "",
+            "",
+        );
+        assert!(summary_prompt.starts_with("Summarize SF-42 (context: Use feature flag v2)"));
+
+        for empty_ctx in [None, Some(String::new()), Some("  \t ".to_string())] {
+            task.additional_context = empty_ctx;
+            assert_eq!(
+                render_commit_message("{additional_context}", &task, "s"),
+                "None"
+            );
+            assert_eq!(
+                render_pr_placeholders("{additional_context}", &task, "t", "s"),
+                "None"
+            );
+            assert_eq!(
+                render_slack_notification_message(
+                    "{additional_context}",
+                    &task,
+                    "L",
+                    "script",
+                    "ok",
+                    "out"
+                ),
+                "None"
+            );
+            let fallback_summary = build_commit_summary_user_prompt(
+                Some("Context={additional_context}"),
+                &task,
+                "",
+                "",
+            );
+            assert!(fallback_summary.starts_with("Context=None"));
+        }
     }
 }

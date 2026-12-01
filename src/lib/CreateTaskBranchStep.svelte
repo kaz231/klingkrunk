@@ -1,11 +1,17 @@
 <script>
-  import { formatWorktreePreviewPath } from "./taskPath.js";
+  import {
+    ADDITIONAL_CONTEXT_PLACEHOLDER,
+    DEFAULT_ADDITIONAL_CONTEXT,
+    formatWorktreePreviewPath,
+  } from "./taskPath.js";
 
   let {
     selectedIssue = null,
     issueProvider = "jira",
     selectedProject = null,
     worktreeName = "",
+    additionalContext = "",
+    advancedOpen = $bindable(false),
     generatingAiTitle = false,
     usesAiTitle = false,
     isLlmInstalled = false,
@@ -13,6 +19,7 @@
     createError = "",
     disabled = false,
     onWorktreeNameInput,
+    onAdditionalContextInput,
     onOpenLlmSettings,
   } = $props();
 
@@ -108,6 +115,65 @@
           {previewPath}
         </span>
       </p>
+    {/if}
+  </div>
+
+  <div class="border-t border-slate-800/80 pt-3">
+    <button
+      type="button"
+      aria-expanded={advancedOpen}
+      aria-controls="task-advanced-section"
+      onclick={() => (advancedOpen = !advancedOpen)}
+      class="inline-flex cursor-pointer items-center gap-1.5 text-xs font-medium text-slate-400 transition hover:text-slate-200 focus-visible:ring-2 focus-visible:ring-sky-500 focus-visible:outline-none"
+    >
+      <svg
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="2"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+        aria-hidden="true"
+        class="h-3.5 w-3.5 transition-transform {advancedOpen
+          ? 'rotate-90'
+          : ''}"
+      >
+        <path d="m9 18 6-6-6-6" />
+      </svg>
+      Advanced
+    </button>
+
+    {#if advancedOpen}
+      <div
+        id="task-advanced-section"
+        class="mt-3 rounded-lg border border-slate-800 bg-slate-950/60 p-3.5"
+      >
+        <label
+          for="task-additional-context"
+          class="block text-xs font-medium text-slate-300"
+        >
+          Additional context <span class="text-slate-500">(optional)</span>
+        </label>
+        <textarea
+          id="task-additional-context"
+          rows="3"
+          value={additionalContext}
+          oninput={(e) => onAdditionalContextInput?.(e.currentTarget.value)}
+          {disabled}
+          placeholder="Extra instructions or constraints for task prompts"
+          class="mt-1.5 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-100 placeholder-slate-500 focus:border-sky-500 focus:ring-1 focus:ring-sky-500 focus:outline-none disabled:opacity-50"
+        ></textarea>
+        <p class="mt-1.5 text-[11px] text-slate-500">
+          Available in prompt templates as
+          <span class="font-mono text-slate-400">
+            {ADDITIONAL_CONTEXT_PLACEHOLDER}
+          </span>
+          (defaults to
+          <span class="font-mono text-slate-400">
+            {DEFAULT_ADDITIONAL_CONTEXT}
+          </span> when empty).
+        </p>
+      </div>
     {/if}
   </div>
 

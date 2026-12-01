@@ -61,7 +61,7 @@ describe("taskPath", () => {
   });
 
   describe("buildCreateTaskPayload", () => {
-    it("builds exact 13-key CreateTaskParams for GitHub with detail overrides", () => {
+    it("builds exact 14-key CreateTaskParams for GitHub with detail overrides and additionalContext", () => {
       const payload = buildCreateTaskPayload({
         projectId: 7,
         issueProvider: "github",
@@ -82,6 +82,7 @@ describe("taskPath", () => {
           url: "https://github.com/acme/app/issues/12",
         },
         worktreeName: "  fix/gh-12  ",
+        additionalContext: "  Focus on auth edge cases.\nKeep API stable.  ",
         workflowId: 3,
       });
 
@@ -98,36 +99,41 @@ describe("taskPath", () => {
         issueDescription: "Detailed body",
         issueUrl: "https://github.com/acme/app/issues/12",
         worktreeName: "fix/gh-12",
+        additionalContext: "Focus on auth edge cases.\nKeep API stable.",
         workflowId: 3,
       });
     });
 
-    it("falls back to selectedIssue and null normalizations for Jira without detail", () => {
-      const payload = buildCreateTaskPayload({
-        projectId: 2,
-        issueProvider: "jira",
-        detectedGithubRepo: ["ignored", "repo"],
-        selectedIssue: { key: "SF-9", summary: "Jira task" },
-        detail: null,
-        worktreeName: "SF-9-jira-task",
-        workflowId: undefined,
-      });
+    it("falls back to selectedIssue and normalizes empty/whitespace additionalContext to null", () => {
+      for (const emptyContext of [undefined, null, "", "   \n\t  "]) {
+        const payload = buildCreateTaskPayload({
+          projectId: 2,
+          issueProvider: "jira",
+          detectedGithubRepo: ["ignored", "repo"],
+          selectedIssue: { key: "SF-9", summary: "Jira task" },
+          detail: null,
+          worktreeName: "SF-9-jira-task",
+          additionalContext: emptyContext,
+          workflowId: undefined,
+        });
 
-      expect(payload).toEqual({
-        projectId: 2,
-        issueProvider: "jira",
-        issueRepo: null,
-        issueKey: "SF-9",
-        issueSummary: "Jira task",
-        issueStatus: null,
-        issuePriority: null,
-        issueType: null,
-        issueAssignee: null,
-        issueDescription: "",
-        issueUrl: null,
-        worktreeName: "SF-9-jira-task",
-        workflowId: null,
-      });
+        expect(payload).toEqual({
+          projectId: 2,
+          issueProvider: "jira",
+          issueRepo: null,
+          issueKey: "SF-9",
+          issueSummary: "Jira task",
+          issueStatus: null,
+          issuePriority: null,
+          issueType: null,
+          issueAssignee: null,
+          issueDescription: "",
+          issueUrl: null,
+          worktreeName: "SF-9-jira-task",
+          additionalContext: null,
+          workflowId: null,
+        });
+      }
     });
   });
 });

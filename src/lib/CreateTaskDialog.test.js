@@ -219,6 +219,7 @@ describe("CreateTaskDialog", () => {
       issueDescription: "Full description",
       issueUrl: "https://jira.example/SF-42",
       worktreeName: "feat/SF-42-add-tests",
+      additionalContext: null,
       workflowId: 10,
     });
     expect(onCreated).toHaveBeenCalledWith({ id: 999 });
@@ -505,5 +506,69 @@ describe("CreateTaskDialog", () => {
     expect(onCreated).toHaveBeenCalledTimes(1);
     expect(onCreated).toHaveBeenCalledWith({ id: 8801, issue_key: "SF-88" });
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps Advanced collapsed by default, submits Additional context, and clears it on reset", async () => {
+    apiMocks.searchAtlassianIssues.mockResolvedValue([
+      { key: "SF-90", summary: "Additional context test" },
+    ]);
+
+    const { rerender } = render(CreateTaskDialog, {
+      props: baseProps(),
+    });
+    await flushUi();
+
+    await fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    await flushUi();
+    await fireEvent.click(screen.getByRole("button", { name: /SF-90/ }));
+    await fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    await flushUi();
+
+    const advancedToggle = screen.getByRole("button", { name: "Advanced" });
+    expect(advancedToggle.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByLabelText(/Additional context/i)).toBeNull();
+
+    await fireEvent.click(advancedToggle);
+    expect(advancedToggle.getAttribute("aria-expanded")).toBe("true");
+    const contextTextarea = screen.getByLabelText(/Additional context/i);
+    await fireEvent.input(contextTextarea, {
+      target: { value: "  Keep backwards compatibility  " },
+    });
+    expect(contextTextarea.value).toBe("  Keep backwards compatibility  ");
+
+    // Cancel/close resets Advanced state and clears Additional context when reopened
+    await fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await flushUi();
+    await rerender(baseProps({ open: false }));
+    await flushUi();
+    await rerender(baseProps({ open: true }));
+    await flushUi();
+
+    await fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    await flushUi();
+    await fireEvent.click(screen.getByRole("button", { name: /SF-90/ }));
+    await fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    await flushUi();
+
+    const reopenedToggle = screen.getByRole("button", { name: "Advanced" });
+    expect(reopenedToggle.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByLabelText(/Additional context/i)).toBeNull();
+
+    await fireEvent.click(reopenedToggle);
+    const clearedTextarea = screen.getByLabelText(/Additional context/i);
+    expect(clearedTextarea.value).toBe("");
+
+    await fireEvent.input(clearedTextarea, {
+      target: { value: "Focus on retry backoff" },
+    });
+    await fireEvent.click(screen.getByRole("button", { name: "Create Task" }));
+    await flushUi();
+
+    expect(apiMocks.createTask).toHaveBeenCalledWith(
+      expect.objectContaining({
+        issueKey: "SF-90",
+        additionalContext: "Focus on retry backoff",
+      }),
+    );
   });
 });

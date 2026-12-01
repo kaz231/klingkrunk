@@ -199,6 +199,7 @@ fn seed_bench_db() -> SeededDb {
                     issue_url: Some("https://github.com/acme/klingkrunk/issues/1"),
                     worktree_name: &wt_name,
                     worktree_path: &wt_path,
+                    additional_context: None,
                 },
             )
             .expect("create task");

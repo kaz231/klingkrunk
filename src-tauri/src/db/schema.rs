@@ -59,6 +59,7 @@ pub fn init_schema(conn: &Connection) -> Result<(), rusqlite::Error> {
             issue_url TEXT,
             worktree_name TEXT NOT NULL,
             worktree_path TEXT NOT NULL,
+            additional_context TEXT,
             archived_at TEXT,
             updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
             created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
@@ -118,6 +119,7 @@ pub fn init_schema(conn: &Connection) -> Result<(), rusqlite::Error> {
     )?;
     ensure_column_exists(conn, "tasks", "archived_at", "TEXT")?;
     ensure_column_exists(conn, "tasks", "pr_url", "TEXT")?;
+    ensure_column_exists(conn, "tasks", "additional_context", "TEXT")?;
 
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS step_telemetry (
@@ -329,6 +331,7 @@ mod tests {
             task.issue_url.as_deref(),
             Some("https://jira.example/LEG-1")
         );
+        assert!(task.additional_context.is_none());
     }
 
     #[test]
@@ -399,6 +402,7 @@ mod tests {
                 issue_url: None,
                 worktree_name: "wt-1",
                 worktree_path: proj_dir.to_str().unwrap(),
+                additional_context: None,
             },
         )
         .unwrap();

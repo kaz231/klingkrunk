@@ -2249,6 +2249,7 @@ async fn pr_poller_full_state_machine_rate_limits_and_squash_merge() {
             issue_url: None,
             worktree_name: "gh-42",
             worktree_path: repo_dir.to_str().unwrap(),
+            additional_context: None,
         },
     )
     .unwrap();
@@ -2666,6 +2667,7 @@ async fn pr_poller_review_sub_workflow_detection_304_and_deduplication() {
             issue_url: None,
             worktree_name: "rev-77",
             worktree_path: repo_dir.to_str().unwrap(),
+            additional_context: None,
         },
     )
     .unwrap();
