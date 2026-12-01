@@ -14,7 +14,7 @@
   let isError = $derived(toast?.type === TOAST_TYPE.ERROR);
 
   $effect(() => {
-    if (!toast) return;
+    if (!toast || toast.persistent) return;
     const timeoutMs =
       toast.durationMs ??
       (toast.linkUrl ? Math.max(durationMs, 9000) : durationMs);

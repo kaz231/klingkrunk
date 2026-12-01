@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { TOAST_TYPE } from "./ToastBanner.svelte";
 import {
   formatIssueCreatedToast,
   formatIssueHostingLabel,
@@ -26,9 +27,10 @@ describe("issueHosting helpers", () => {
       }),
     ).toEqual({
       message: "Created Jira issue ENG-42.",
-      type: "success",
+      type: TOAST_TYPE.SUCCESS,
       linkUrl: "https://acme.atlassian.net/browse/ENG-42",
       linkLabel: "Open ENG-42",
+      persistent: true,
     });
 
     expect(
@@ -39,9 +41,10 @@ describe("issueHosting helpers", () => {
       }),
     ).toEqual({
       message: "Created GitHub issue #77.",
-      type: "success",
+      type: TOAST_TYPE.SUCCESS,
       linkUrl: "https://github.com/acme/web/issues/77",
       linkLabel: "Open #77",
+      persistent: true,
     });
   });
 });
