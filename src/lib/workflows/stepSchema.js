@@ -55,6 +55,15 @@ export const SLACK_PLACEHOLDERS = [
 
 export const BRANCH_PLACEHOLDERS = ["{key}", "{title}", "{ai-title}"];
 
+export const REVIEW_SUB_WORKFLOW_PLACEHOLDERS = [
+  "{review_type}",
+  "{review_author}",
+  "{review_body}",
+  "{review_comments}",
+  "{review_comment_count}",
+  "{review_url}",
+];
+
 export const ADD_STEP_BUTTONS = [
   {
     type: "script",
@@ -87,6 +96,10 @@ export const ADD_STEP_BUTTONS = [
       "border-teal-500/40 bg-teal-500/5 text-teal-300 hover:border-teal-400/70 hover:bg-teal-500/10",
   },
 ];
+
+export const SUB_WORKFLOW_ADD_STEP_BUTTONS = ADD_STEP_BUTTONS.filter(
+  (btn) => btn.type !== "create_pull_request",
+);
 
 export const DEFAULT_SLACK_TEMPLATE =
   "✅ *{step_label}* completed for `{issue_key}` ({task_title}) on `{branch}`";
@@ -235,6 +248,10 @@ export function makeCreatePrStep(label = "", cfg = null, context = {}) {
     baseBranch:
       cfg?.base_branch ?? defaultPrBaseBranch(context.remoteBranches ?? []),
     draft: Boolean(cfg?.draft),
+    reviewSubWorkflow: loadWorkflowSteps(
+      cfg?.review_sub_workflow ?? [],
+      context,
+    ),
     slackNotification: null,
   };
 }
@@ -334,6 +351,15 @@ export function loadWorkflowSteps(rawSteps = [], context = {}) {
   });
 }
 
+function isStepAndNotificationValid(s) {
+  return (
+    isStepValid(s) &&
+    (!s.slackNotification ||
+      (String(s.slackNotification.channelId ?? "").trim().length > 0 &&
+        String(s.slackNotification.messageTemplate ?? "").trim().length > 0))
+  );
+}
+
 function isStepValid(s) {
   switch (s.stepType) {
     case "ai_agent":
@@ -355,7 +381,12 @@ function isStepValid(s) {
       return (
         String(s.agent ?? "").trim().length > 0 &&
         (String(s.templatePath ?? "").trim().length > 0 ||
-          String(s.customTemplate ?? "").trim().length > 0)
+          String(s.customTemplate ?? "").trim().length > 0) &&
+        (s.reviewSubWorkflow ?? []).every(
+          (sub) =>
+            sub.stepType !== "create_pull_request" &&
+            isStepAndNotificationValid(sub),
+        )
       );
     case "js_script":
       return (
@@ -386,14 +417,7 @@ export function canSaveWorkflow({
   return (
     String(name ?? "").trim().length > 0 &&
     String(branchTemplate ?? "").trim().length > 0 &&
-    steps.every(
-      (s) =>
-        isStepValid(s) &&
-        (!s.slackNotification ||
-          (String(s.slackNotification.channelId ?? "").trim().length > 0 &&
-            String(s.slackNotification.messageTemplate ?? "").trim().length >
-              0)),
-    ) &&
+    steps.every(isStepAndNotificationValid) &&
     !saving &&
     !deleting
   );
@@ -507,6 +531,9 @@ export function serializeWorkflowSteps(steps = []) {
           effort: agentSupportsEffort(agent) ? trimOrNull(s.effort) : null,
           base_branch: trimOrNull(s.baseBranch),
           draft: Boolean(s.draft),
+          review_sub_workflow: serializeWorkflowSteps(
+            s.reviewSubWorkflow ?? [],
+          ),
         },
       };
     }

@@ -37,7 +37,7 @@
   );
 </script>
 
-<section class="mx-auto max-w-3xl">
+<section class="mx-auto {model.hasReviewBranches ? 'max-w-5xl' : 'max-w-3xl'}">
   <div class="mb-5 flex items-center justify-between gap-3">
     <div>
       <h2 class="text-sm font-semibold text-white">Execution Timeline</h2>
@@ -93,7 +93,9 @@
         {task}
         {step}
         stepTelemetry={telemetryByStep[step.step_key] ?? null}
+        {telemetryByStep}
         notifyStep={model.slackNotifyByParent[step.step_key] ?? null}
+        reviewBranches={model.reviewBranchesByParent[step.step_key] ?? []}
         {selectedStepKey}
         isArchived={model.isArchived}
         {now}

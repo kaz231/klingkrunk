@@ -222,6 +222,50 @@ pub fn finish_task_step(
         .ok_or_else(|| format!("Failed to load step {step_key} for task {task_id}"))
 }
 
+/// Atomically inserts an auto-generated PR review step if `(task_id, step_key)` does not exist yet.
+/// Returns `Ok(Some(step))` when newly inserted, or `Ok(None)` when that review was already processed.
+#[allow(clippy::too_many_arguments)]
+pub fn try_insert_pr_review_step(
+    conn: &Connection,
+    task_id: i64,
+    step_key: &str,
+    title: &str,
+    subtitle: Option<&str>,
+    logs: &str,
+    config_json: &str,
+    submitted_at: Option<&str>,
+) -> Result<Option<TaskStep>, String> {
+    let ts = submitted_at.map(str::trim).filter(|s| !s.is_empty());
+    let rows_affected = conn
+        .execute(
+            "INSERT OR IGNORE INTO task_steps (
+                 task_id, step_key, step_type, title, status, subtitle, logs, config_json, started_at, completed_at
+             )
+             VALUES (
+                 ?1, ?2, ?3, ?4, 'completed', ?5, ?6, ?7,
+                 COALESCE(?8, strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+                 COALESCE(?8, strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+             )",
+            params![
+                task_id,
+                step_key,
+                crate::workflow_spec::STEP_TYPE_PR_REVIEW,
+                title,
+                subtitle,
+                logs,
+                config_json,
+                ts,
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+
+    if rows_affected == 0 {
+        return Ok(None);
+    }
+
+    get_task_step(conn, task_id, step_key).map_err(|e| e.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

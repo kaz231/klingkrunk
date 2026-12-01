@@ -5,6 +5,7 @@
   import CreatePrStepFields from "./CreatePrStepFields.svelte";
   import GithubMcpStepFields from "./GithubMcpStepFields.svelte";
   import JsStepFields from "./JsStepFields.svelte";
+  import ReviewSubWorkflowEditor from "./ReviewSubWorkflowEditor.svelte";
   import ScriptStepFields from "./ScriptStepFields.svelte";
   import SlackNotificationSidekick from "./SlackNotificationSidekick.svelte";
   import { makeSlackNotification } from "./stepSchema.js";
@@ -15,6 +16,8 @@
     totalSteps,
     project,
     context = {},
+    isSubWorkflow = false,
+    stepBadge = null,
     onUpdate,
     onMove,
     onRemove,
@@ -32,14 +35,14 @@
 
 <li
   class="relative pl-11"
-  data-testid="workflow-step-card"
+  data-testid={isSubWorkflow ? "sub-workflow-step-card" : "workflow-step-card"}
   data-step-index={index}
 >
   <span
     class="absolute top-4 left-0 flex h-8 w-8 items-center justify-center rounded-full border border-slate-700 bg-slate-950 text-xs font-semibold text-slate-300"
     aria-hidden="true"
   >
-    {index + 2}
+    {stepBadge ?? index + 2}
   </span>
 
   <div class="rounded-xl border border-slate-800 bg-slate-900/50 p-4 space-y-3">
@@ -185,4 +188,14 @@
       })}
     onRemove={() => onUpdate({ slackNotification: null })}
   />
+
+  {#if !isSubWorkflow && step.stepType === "create_pull_request"}
+    <ReviewSubWorkflowEditor
+      localKey={step.localKey}
+      subSteps={step.reviewSubWorkflow ?? []}
+      {project}
+      {context}
+      onChange={(reviewSubWorkflow) => onUpdate({ reviewSubWorkflow })}
+    />
+  {/if}
 </li>

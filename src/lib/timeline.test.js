@@ -5,10 +5,13 @@ import {
   canResumeSession,
   computeTotalWorkflowCost,
   deriveTimelineModel,
+  formatReviewCommentCount,
+  formatReviewTypeLabel,
   formatSkillsTooltip,
   groupSlackNotificationsByParent,
   isReviewableStep,
   pickBoundaryTimestamp,
+  REVIEW_TYPE,
 } from "./timeline.js";
 
 describe("timeline", () => {
@@ -202,5 +205,106 @@ describe("timeline", () => {
         { name: "rust", trigger: "auto", failed: true },
       ]),
     ).toBe("svelte (invoked)\nrust (auto, failed)");
+  });
+
+  it("groups review sub-workflow branches by parent PR step with duration, cost, and error isolation", () => {
+    const steps = [
+      {
+        step_key: "workflow_step_1",
+        step_type: "create_pull_request",
+        title: "Create PR",
+        status: "completed",
+        started_at: "2026-12-01T10:00:00Z",
+        completed_at: "2026-12-01T10:01:00Z",
+      },
+      {
+        step_key: "review_501_step_0",
+        step_type: "pr_review",
+        title: "PR Review · @alice",
+        status: "completed",
+        config_json: JSON.stringify({
+          parent_step_key: "workflow_step_1",
+          github_review_id: 501,
+          review_type: "request_changes",
+          reviewer_login: "alice",
+          review_body: "Fix edge case",
+          comments: [
+            {
+              id: 1,
+              author: "alice",
+              body: "Null check",
+              path: "a.js",
+              line: 10,
+            },
+          ],
+          comment_count: 2,
+          submitted_at: "2026-12-01T10:05:00Z",
+        }),
+      },
+      {
+        step_key: "review_501_step_1",
+        step_type: "ai_agent",
+        title: "Address review",
+        status: "completed",
+        started_at: "2026-12-01T10:05:05Z",
+        completed_at: "2026-12-01T10:06:05Z",
+      },
+      {
+        step_key: "review_502_step_0",
+        step_type: "pr_review",
+        title: "PR Review · @bob",
+        status: "completed",
+        config_json: JSON.stringify({
+          parent_step_key: "workflow_step_1",
+          github_review_id: 502,
+          review_type: "comments",
+          reviewer_login: "bob",
+          review_body: "Nit",
+          comments: [],
+          comment_count: 1,
+          submitted_at: "2026-12-01T10:07:00Z",
+        }),
+      },
+      {
+        step_key: "review_502_step_1",
+        step_type: "script",
+        title: "Run lint",
+        status: "failed",
+        started_at: "2026-12-01T10:07:02Z",
+        completed_at: "2026-12-01T10:07:12Z",
+      },
+    ];
+    const telemetryByStep = {
+      workflow_step_1: { cost_usd: 0.1 },
+      review_501_step_1: { cost_usd: 0.25 },
+      review_502_step_1: { cost_usd: 0.05 },
+    };
+
+    const model = deriveTimelineModel({ steps, telemetryByStep });
+    expect(model.hasReviewBranches).toBe(true);
+    expect(model.totalWorkflowCost).toBeCloseTo(0.4, 5);
+    const branches = model.reviewBranchesByParent.workflow_step_1;
+    expect(branches).toHaveLength(2);
+    expect(branches[0].reviewId).toBe(501);
+    expect(branches[0].hasFailed).toBe(false);
+    expect(branches[0].duration).toBe("1m");
+    expect(branches[0].totalCost).toBeCloseTo(0.25, 5);
+    expect(branches[1].reviewId).toBe(502);
+    expect(branches[1].hasFailed).toBe(true);
+    expect(branches[1].duration).toBe("10s");
+    expect(branches[1].totalCost).toBeCloseTo(0.05, 5);
+  });
+
+  it("formats review type labels and comment counts consistently", () => {
+    expect(formatReviewTypeLabel(REVIEW_TYPE.REQUEST_CHANGES)).toBe(
+      "request changes",
+    );
+    expect(formatReviewTypeLabel(REVIEW_TYPE.COMMENTS)).toBe("comments");
+    expect(formatReviewTypeLabel(null)).toBe("comments");
+
+    expect(formatReviewCommentCount(0)).toBe("0 comments");
+    expect(formatReviewCommentCount(1)).toBe("1 comment");
+    expect(formatReviewCommentCount(3)).toBe("3 comments");
+    expect(formatReviewCommentCount(null)).toBe("0 comments");
   });
 });
