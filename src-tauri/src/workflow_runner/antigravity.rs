@@ -2,9 +2,9 @@ use super::claude::{STEP_STATUS_FAILED, run_interactive_agent_pty};
 use super::engine::{WorkflowExecutionStep, WorkflowRunner};
 use super::shell::stream_command_for_step;
 use crate::coding_agents::{
-    CodingAgentId, PERMISSION_MODE_ACCEPT_EDITS, PERMISSION_MODE_ACCEPT_EDITS_CLI,
+    AgyDeniedAction, CodingAgentId, PERMISSION_MODE_ACCEPT_EDITS, PERMISSION_MODE_ACCEPT_EDITS_CLI,
     PERMISSION_MODE_BYPASS, PERMISSION_MODE_PLAN, PERMISSION_MODE_SKIP_PERMISSIONS_CLI,
-    augmented_path_env, resolve_antigravity_binary,
+    augmented_path_env, format_antigravity_denied_actions, resolve_antigravity_binary,
 };
 use crate::workflow_spec;
 use serde::Deserialize;
@@ -60,6 +60,8 @@ struct AgyOneshotPayload {
     response: Option<String>,
     #[serde(default)]
     error: Option<String>,
+    #[serde(default)]
+    denied_actions: Vec<AgyDeniedAction>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -124,6 +126,11 @@ pub(crate) fn parse_antigravity_oneshot_output(
     }
 
     if response_text.is_empty() {
+        if let Some(denied) = format_antigravity_denied_actions(&payload.denied_actions) {
+            return Err(format!(
+                "Antigravity CLI stopped because required actions were denied in non-interactive mode: {denied}"
+            ));
+        }
         return Err("Antigravity CLI returned an empty response".to_string());
     }
 
@@ -162,6 +169,7 @@ pub(crate) fn run_antigravity_oneshot_prompt(
         .arg("json")
         .arg("--mode")
         .arg(PERMISSION_MODE_PLAN)
+        .arg("--sandbox")
         .stdin(Stdio::null());
 
     if let Some(model) = model {
@@ -345,6 +353,10 @@ mod tests {
 
         let empty_raw = r#"{"status":"SUCCESS","response":"   "}"#;
         assert!(parse_antigravity_oneshot_output(empty_raw).is_err());
+
+        let denied_raw = r#"{"status":"SUCCESS","response":"","denied_actions":[{"action":"command","display_name":"Bash"}]}"#;
+        let denied_err = parse_antigravity_oneshot_output(denied_raw).unwrap_err();
+        assert!(denied_err.contains("denied in non-interactive mode: Bash"));
 
         assert!(parse_antigravity_oneshot_output("not json at all").is_err());
     }

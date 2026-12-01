@@ -1,6 +1,7 @@
 use crate::coding_agents::{
-    AGENT_ID_ANTIGRAVITY, AGENT_ID_CLAUDE, CodingAgentId, PERMISSION_MODE_PLAN, augmented_path_env,
-    resolve_antigravity_binary, resolve_claude_binary,
+    AGENT_ID_ANTIGRAVITY, AGENT_ID_CLAUDE, AgyDeniedAction, CodingAgentId, PERMISSION_MODE_PLAN,
+    augmented_path_env, format_antigravity_denied_actions, resolve_antigravity_binary,
+    resolve_claude_binary,
 };
 use crate::text::{trim_non_empty, truncate_preview};
 use serde::{Deserialize, Serialize};
@@ -393,6 +394,8 @@ struct AgyStreamResult {
     response: Option<String>,
     #[serde(default)]
     error: Option<String>,
+    #[serde(default)]
+    denied_actions: Vec<AgyDeniedAction>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -491,8 +494,14 @@ pub(crate) fn parse_antigravity_stream_line(line: &str) -> ParsedAntigravityStre
                     .or(response_text)
                     .unwrap_or_else(|| "unknown error".to_string());
                 Some(Err(format!("Antigravity returned an error: {detail}")))
+            } else if let Some(text) = response_text {
+                Some(Ok(text))
             } else {
-                response_text.map(Ok)
+                format_antigravity_denied_actions(&res.denied_actions).map(|denied| {
+                    Err(format!(
+                        "Antigravity stopped because required actions were denied in non-interactive mode: {denied}"
+                    ))
+                })
             };
             ParsedAntigravityStreamLine {
                 progress: Some((
@@ -505,6 +514,25 @@ pub(crate) fn parse_antigravity_stream_line(line: &str) -> ParsedAntigravityStre
         }
         _ => empty,
     }
+}
+
+pub(crate) fn build_antigravity_prompt_args(req: &AiAgentRunRequest) -> Vec<String> {
+    let mut args = vec![
+        "-p".to_string(),
+        req.prompt.clone(),
+        "--output-format".to_string(),
+        "stream-json".to_string(),
+    ];
+    if req.read_only {
+        args.push("--mode".to_string());
+        args.push(PERMISSION_MODE_PLAN.to_string());
+        args.push("--sandbox".to_string());
+    }
+    if let Some(model) = trim_non_empty(req.model.as_deref()) {
+        args.push("--model".to_string());
+        args.push(model);
+    }
+    args
 }
 
 pub struct AntigravityAgentService;
@@ -535,17 +563,7 @@ impl AiAgentService for AntigravityAgentService {
         let mut cmd = Command::new(&binary);
         cmd.current_dir(&req.working_dir)
             .env("PATH", path_env)
-            .arg("-p")
-            .arg(&req.prompt)
-            .arg("--output-format")
-            .arg("stream-json");
-
-        if req.read_only {
-            cmd.arg("--mode").arg(PERMISSION_MODE_PLAN);
-        }
-        if let Some(model) = trim_non_empty(req.model.as_deref()) {
-            cmd.arg("--model").arg(model);
-        }
+            .args(build_antigravity_prompt_args(req));
 
         let mut final_result: Option<Result<String, String>> = None;
         let mut accumulated_delta = String::new();
@@ -721,6 +739,52 @@ mod tests {
                 PROGRESS_KIND_TOOL.to_string(),
                 "Using custom_check".to_string()
             ))
+        );
+
+        let denied_empty = r#"{"event":"result","result":{"status":"SUCCESS","response":"","denied_actions":[{"action":"command","display_name":"Bash"}]}}"#;
+        let parsed_denied = parse_antigravity_stream_line(denied_empty);
+        assert_eq!(
+            parsed_denied.final_result,
+            Some(Err(
+                "Antigravity stopped because required actions were denied in non-interactive mode: Bash"
+                    .to_string()
+            ))
+        );
+
+        let denied_with_response = r#"{"event":"result","result":{"status":"SUCCESS","response":"{\"title\":\"Recovered\",\"description\":\"Body\"}","denied_actions":[{"action":"command","display_name":"Bash"}]}}"#;
+        let parsed_recovered = parse_antigravity_stream_line(denied_with_response);
+        assert_eq!(
+            parsed_recovered.final_result,
+            Some(Ok(
+                "{\"title\":\"Recovered\",\"description\":\"Body\"}".to_string()
+            ))
+        );
+    }
+
+    #[test]
+    fn build_antigravity_prompt_args_enables_plan_and_sandbox_for_read_only() {
+        let req = AiAgentRunRequest {
+            request_id: "req-1".to_string(),
+            working_dir: "/tmp/repo".to_string(),
+            working_label: "repo".to_string(),
+            prompt: "Draft an issue".to_string(),
+            model: Some("gemini-4-neon-medium".to_string()),
+            effort: None,
+            read_only: true,
+        };
+        assert_eq!(
+            build_antigravity_prompt_args(&req),
+            vec![
+                "-p",
+                "Draft an issue",
+                "--output-format",
+                "stream-json",
+                "--mode",
+                "plan",
+                "--sandbox",
+                "--model",
+                "gemini-4-neon-medium",
+            ]
         );
     }
 }

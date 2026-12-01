@@ -5,8 +5,8 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 pub use antigravity::{
-    AntigravityAgent, list_antigravity_models, parse_antigravity_models_output,
-    resolve_antigravity_binary,
+    AgyDeniedAction, AntigravityAgent, format_antigravity_denied_actions, list_antigravity_models,
+    parse_antigravity_models_output, resolve_antigravity_binary,
 };
 pub use claude::{ClaudeCodeAgent, resolve_claude_binary};
 

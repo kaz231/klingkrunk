@@ -1,7 +1,45 @@
 use super::{CodingAgent, CodingAgentId, CodingAgentModel, augmented_path_env, resolve_cli_binary};
+use serde::Deserialize;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::{Mutex, OnceLock};
+
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+pub struct AgyDeniedAction {
+    #[serde(default)]
+    pub action: Option<String>,
+    #[serde(default)]
+    pub display_name: Option<String>,
+}
+
+/// Formats Antigravity CLI `denied_actions` entries into a deduplicated comma-separated label list.
+pub fn format_antigravity_denied_actions(denied: &[AgyDeniedAction]) -> Option<String> {
+    let mut labels: Vec<String> = Vec::new();
+    for entry in denied {
+        let label = entry
+            .display_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                entry
+                    .action
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            });
+        if let Some(label) = label
+            && !labels.iter().any(|existing| existing == label)
+        {
+            labels.push(label.to_string());
+        }
+    }
+    if labels.is_empty() {
+        None
+    } else {
+        Some(labels.join(", "))
+    }
+}
 
 static ANTIGRAVITY_MODELS_CACHE: OnceLock<Mutex<Option<Vec<CodingAgentModel>>>> = OnceLock::new();
 
@@ -123,6 +161,29 @@ mod tests {
                     label: "Claude Sonnet 5.5 (Medium)".to_string(),
                 },
             ]
+        );
+    }
+
+    #[test]
+    fn format_antigravity_denied_actions_prefers_display_name_and_deduplicates() {
+        assert_eq!(format_antigravity_denied_actions(&[]), None);
+        let denied = vec![
+            AgyDeniedAction {
+                action: Some("command".to_string()),
+                display_name: Some("Bash".to_string()),
+            },
+            AgyDeniedAction {
+                action: Some("command".to_string()),
+                display_name: Some("Bash".to_string()),
+            },
+            AgyDeniedAction {
+                action: Some("write_file".to_string()),
+                display_name: None,
+            },
+        ];
+        assert_eq!(
+            format_antigravity_denied_actions(&denied).as_deref(),
+            Some("Bash, write_file")
         );
     }
 }

@@ -37,7 +37,7 @@ pub fn build_issue_draft_prompt(req: &IssueDraftRequest) -> String {
         spec.project_name
     ));
     lines.push(
-        "You have read-only access to the project repository in the current working directory. Inspect relevant files if helpful to make the issue accurate and concrete, but DO NOT modify any files or run write commands."
+        "You have read-only access to the project repository in the current working directory. Inspect relevant files if helpful to make the issue accurate and concrete using built-in file read/search tools only — DO NOT run shell/terminal commands, modify any files, or perform write operations."
             .to_string(),
     );
     lines.push(String::new());
