@@ -32,7 +32,7 @@ export function formatIssueHostingLabel(hosting) {
 
 /**
  * @param {{ hosting: string, key: string, url?: string | null }} created
- * @returns {{ message: string, type: "success", linkUrl: string | null, linkLabel: string }}
+ * @returns {{ message: string, type: "success", linkUrl: string | null, linkLabel: string, persistent: boolean }}
  */
 export function formatIssueCreatedToast({ hosting, key, url = null }) {
   const provider = formatIssueHostingLabel(hosting);
@@ -41,5 +41,6 @@ export function formatIssueCreatedToast({ hosting, key, url = null }) {
     type: TOAST_TYPE.SUCCESS,
     linkUrl: url ?? null,
     linkLabel: `Open ${key}`,
+    persistent: true,
   };
 }

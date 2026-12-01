@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/svelte";
-import ToastBanner from "./ToastBanner.svelte";
+import ToastBanner, { TOAST_TYPE } from "./ToastBanner.svelte";
 
 describe("ToastBanner", () => {
   afterEach(() => {
@@ -15,7 +15,7 @@ describe("ToastBanner", () => {
     expect(screen.queryByRole("status")).toBeNull();
 
     await rerender({
-      toast: { id: 1, message: "Model ready", type: "success" },
+      toast: { id: 1, message: "Model ready", type: TOAST_TYPE.SUCCESS },
       onDismiss,
     });
     const status = screen.getByRole("status");
@@ -23,7 +23,7 @@ describe("ToastBanner", () => {
     expect(status.className).toContain("border-emerald-500/40");
 
     await rerender({
-      toast: { id: 2, message: "Download failed", type: "error" },
+      toast: { id: 2, message: "Download failed", type: TOAST_TYPE.ERROR },
       onDismiss,
     });
     const errorStatus = screen.getByRole("status");
@@ -41,7 +41,7 @@ describe("ToastBanner", () => {
     const onDismiss = vi.fn();
 
     const { rerender } = render(ToastBanner, {
-      toast: { id: 1, message: "First", type: "success" },
+      toast: { id: 1, message: "First", type: TOAST_TYPE.SUCCESS },
       durationMs: 4500,
       onDismiss,
     });
@@ -51,7 +51,7 @@ describe("ToastBanner", () => {
 
     // Fresh toast reference resets the 4500ms timer
     await rerender({
-      toast: { id: 2, message: "Second", type: "success" },
+      toast: { id: 2, message: "Second", type: TOAST_TYPE.SUCCESS },
       durationMs: 4500,
       onDismiss,
     });
@@ -63,12 +63,102 @@ describe("ToastBanner", () => {
     expect(onDismiss).toHaveBeenCalledTimes(1);
   });
 
+  it("auto-dismisses non-persistent link toasts after 9000ms", async () => {
+    vi.useFakeTimers();
+    const onDismiss = vi.fn();
+
+    render(ToastBanner, {
+      toast: {
+        id: 1,
+        message: "Link ready",
+        type: TOAST_TYPE.SUCCESS,
+        linkUrl: "https://example.com/1",
+        linkLabel: "Open",
+      },
+      durationMs: 4500,
+      onDismiss,
+    });
+
+    await vi.advanceTimersByTimeAsync(8999);
+    expect(onDismiss).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(1);
+    expect(onDismiss).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps persistent toasts open past 9000ms until dismissed manually", async () => {
+    vi.useFakeTimers();
+    const onDismiss = vi.fn();
+
+    render(ToastBanner, {
+      toast: {
+        id: 1,
+        message: "Created Jira issue ENG-42.",
+        type: TOAST_TYPE.SUCCESS,
+        linkUrl: "https://acme.atlassian.net/browse/ENG-42",
+        linkLabel: "Open ENG-42",
+        persistent: true,
+      },
+      durationMs: 4500,
+      onDismiss,
+    });
+
+    await vi.advanceTimersByTimeAsync(30000);
+    expect(onDismiss).not.toHaveBeenCalled();
+
+    await fireEvent.click(
+      screen.getByRole("button", { name: "Dismiss notification" }),
+    );
+    expect(onDismiss).toHaveBeenCalledTimes(1);
+  });
+
+  it("cancels pending auto-dismiss when replaced by a persistent toast and resumes auto-dismiss for a later non-persistent toast", async () => {
+    vi.useFakeTimers();
+    const onDismiss = vi.fn();
+
+    const { rerender } = render(ToastBanner, {
+      toast: { id: 1, message: "Transient", type: TOAST_TYPE.SUCCESS },
+      durationMs: 4500,
+      onDismiss,
+    });
+
+    await vi.advanceTimersByTimeAsync(3000);
+    await rerender({
+      toast: {
+        id: 2,
+        message: "Created GitHub issue #77.",
+        type: TOAST_TYPE.SUCCESS,
+        linkUrl: "https://github.com/acme/web/issues/77",
+        linkLabel: "Open #77",
+        durationMs: 1000,
+        persistent: true,
+      },
+      durationMs: 4500,
+      onDismiss,
+    });
+
+    await vi.advanceTimersByTimeAsync(15000);
+    expect(onDismiss).not.toHaveBeenCalled();
+
+    await rerender({
+      toast: { id: 3, message: "Saved", type: TOAST_TYPE.SUCCESS },
+      durationMs: 4500,
+      onDismiss,
+    });
+
+    await vi.advanceTimersByTimeAsync(4499);
+    expect(onDismiss).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(1);
+    expect(onDismiss).toHaveBeenCalledTimes(1);
+  });
+
   it("renders a clickable link when linkUrl is a safe HTTP(S) URL and ignores unsafe URLs", async () => {
     const { rerender } = render(ToastBanner, {
       toast: {
         id: 1,
         message: "Created Jira issue ENG-42.",
-        type: "success",
+        type: TOAST_TYPE.SUCCESS,
         linkUrl: "https://acme.atlassian.net/browse/ENG-42",
         linkLabel: "Open ENG-42",
       },
@@ -84,7 +174,7 @@ describe("ToastBanner", () => {
       toast: {
         id: 2,
         message: "Unsafe",
-        type: "success",
+        type: TOAST_TYPE.SUCCESS,
         linkUrl: "javascript:alert(1)",
         linkLabel: "Bad",
       },

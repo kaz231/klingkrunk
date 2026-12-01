@@ -17,6 +17,7 @@ test.describe("Tier 1 — F10 Issue Specs Happy Paths", () => {
       path: "/Users/dev/klingkrunk",
     });
 
+    await app.page.clock.install();
     await app.boot(
       createPopulatedSeed({
         projects: [project],
@@ -82,6 +83,13 @@ test.describe("Tier 1 — F10 Issue Specs Happy Paths", () => {
       "href",
       "https://acme.atlassian.net/browse/ENG-101",
     );
+
+    await app.page.clock.fastForward(10000);
+    await expect(app.toast.root).toBeVisible();
+    await expect(app.toast.root).toContainText("Created Jira issue ENG-101.");
+
+    await app.toast.dismiss();
+    await expect(app.toast.root).toHaveCount(0);
   });
 
   test("T1.2 creates a GitHub spec and directly creates an issue when draft preview is unchecked", async ({
@@ -94,6 +102,7 @@ test.describe("Tier 1 — F10 Issue Specs Happy Paths", () => {
       github_connector_id: "github-1",
     });
 
+    await app.page.clock.install();
     await app.boot(
       createPopulatedSeed({
         projects: [project],
@@ -143,5 +152,12 @@ test.describe("Tier 1 — F10 Issue Specs Happy Paths", () => {
       "href",
       "https://github.com/acme/klingkrunk/issues/101",
     );
+
+    await app.page.clock.fastForward(10000);
+    await expect(app.toast.root).toBeVisible();
+    await expect(app.toast.root).toContainText("Created GitHub issue #101.");
+
+    await app.toast.dismiss();
+    await expect(app.toast.root).toHaveCount(0);
   });
 });
