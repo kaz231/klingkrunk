@@ -862,6 +862,8 @@ export function createPrDetails(overrides = {}) {
       },
     ],
     comments_count: 2,
+    resolved_comments_count: 0,
+    review_threads_count: 1,
     comments: [
       {
         id: 601,
@@ -872,6 +874,7 @@ export function createPrDetails(overrides = {}) {
         path: null,
         line: null,
         kind: "issue",
+        is_resolved: null,
       },
       {
         id: 602,
@@ -882,6 +885,7 @@ export function createPrDetails(overrides = {}) {
         path: "src/auth.js",
         line: 42,
         kind: "review",
+        is_resolved: false,
       },
     ],
     ...overrides,

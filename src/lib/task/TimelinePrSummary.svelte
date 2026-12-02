@@ -1,6 +1,8 @@
 <script>
   import {
     prChecksBadgeClasses,
+    prCommentsBadgeClasses,
+    prCommentsLabel,
     prReviewBadgeClasses,
     prStateBadgeClasses,
     prStateLabel,
@@ -69,10 +71,13 @@
       </span>
 
       <span
-        class="inline-flex items-center gap-1 rounded-full border border-slate-700/80 bg-slate-900 px-2 py-0.5 text-[11px] font-medium text-slate-300"
+        data-testid="pr-comments-badge"
+        class="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium {prCommentsBadgeClasses(
+          prDetails.resolved_comments_count,
+          prDetails.review_threads_count,
+        )}"
       >
-        {prDetails.comments_count}
-        {prDetails.comments_count === 1 ? "comment" : "comments"}
+        {prCommentsLabel(prDetails)}
       </span>
     {:else if prLoading}
       <span class="inline-flex items-center gap-1.5 text-[11px] text-slate-400">

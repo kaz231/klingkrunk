@@ -1,7 +1,12 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
 import {
+  hasResolvedCommentCounts,
   prChecksBadgeClasses,
+  prCommentResolutionBadgeClasses,
+  prCommentResolutionLabel,
+  prCommentsBadgeClasses,
+  prCommentsLabel,
   prReviewBadgeClasses,
   prStateBadgeClasses,
   prStateLabel,
@@ -65,5 +70,75 @@ describe("stepStatus", () => {
     expect(prReviewBadgeClasses("changes_requested")).toContain("amber");
     expect(prReviewBadgeClasses("approved")).toContain("emerald");
     expect(prReviewBadgeClasses("none")).toContain("slate");
+  });
+
+  it("maps prCommentsBadgeClasses to emerald when all threads resolved and slate otherwise", () => {
+    expect(prCommentsBadgeClasses(5, 5)).toContain("emerald");
+    expect(prCommentsBadgeClasses(1, 1)).toContain("emerald");
+    expect(prCommentsBadgeClasses(3, 5)).toContain("slate");
+    expect(prCommentsBadgeClasses(0, 2)).toContain("slate");
+    expect(prCommentsBadgeClasses(0, 0)).toContain("slate");
+    expect(prCommentsBadgeClasses(null, null)).toContain("slate");
+    expect(prCommentsBadgeClasses(undefined, 3)).toContain("slate");
+  });
+
+  it("formats prCommentsLabel for resolved review threads and fallback comment counts", () => {
+    expect(
+      prCommentsLabel({
+        comments_count: 7,
+        resolved_comments_count: 3,
+        review_threads_count: 5,
+      }),
+    ).toBe("3/5 resolved");
+    expect(
+      prCommentsLabel({
+        comments_count: 5,
+        resolved_comments_count: 5,
+        review_threads_count: 5,
+      }),
+    ).toBe("5/5 resolved");
+    expect(
+      prCommentsLabel({
+        comments_count: 2,
+        resolved_comments_count: 0,
+        review_threads_count: 0,
+      }),
+    ).toBe("2 comments");
+    expect(
+      prCommentsLabel({
+        comments_count: 1,
+        resolved_comments_count: null,
+        review_threads_count: null,
+      }),
+    ).toBe("1 comment");
+    expect(prCommentsLabel({ comments_count: 0 })).toBe("0 comments");
+    expect(prCommentsLabel(null)).toBe("0 comments");
+  });
+
+  it("checks hasResolvedCommentCounts and formats individual comment resolution badges", () => {
+    expect(
+      hasResolvedCommentCounts({
+        resolved_comments_count: 1,
+        review_threads_count: 2,
+      }),
+    ).toBe(true);
+    expect(
+      hasResolvedCommentCounts({
+        resolved_comments_count: 0,
+        review_threads_count: 0,
+      }),
+    ).toBe(false);
+    expect(
+      hasResolvedCommentCounts({
+        resolved_comments_count: null,
+        review_threads_count: null,
+      }),
+    ).toBe(false);
+    expect(hasResolvedCommentCounts(null)).toBe(false);
+
+    expect(prCommentResolutionBadgeClasses(true)).toContain("emerald");
+    expect(prCommentResolutionBadgeClasses(false)).toContain("slate");
+    expect(prCommentResolutionLabel(true)).toBe("Resolved");
+    expect(prCommentResolutionLabel(false)).toBe("Unresolved");
   });
 });

@@ -1118,6 +1118,8 @@ function tauriMockInitScript(initialSeed) {
         changes_requested_count: 0,
         reviews: [],
         comments_count: 0,
+        resolved_comments_count: 0,
+        review_threads_count: 0,
         comments: [],
       };
     },

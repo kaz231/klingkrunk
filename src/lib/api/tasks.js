@@ -112,6 +112,7 @@ import { invoke } from "@tauri-apps/api/core";
  * @property {string | null} path
  * @property {number | null} line
  * @property {string} kind
+ * @property {boolean | null} [is_resolved]
  */
 
 /**
@@ -130,6 +131,8 @@ import { invoke } from "@tauri-apps/api/core";
  * @property {number} changes_requested_count
  * @property {PrReviewItem[]} reviews
  * @property {number} comments_count
+ * @property {number | null} [resolved_comments_count]
+ * @property {number | null} [review_threads_count]
  * @property {PrCommentItem[]} comments
  */
 

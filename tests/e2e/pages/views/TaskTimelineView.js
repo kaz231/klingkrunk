@@ -36,6 +36,7 @@ export class TaskTimelineView {
       exact: true,
     });
     this.reviewBranches = this.main.getByTestId("review-sub-workflow-branch");
+    this.prCommentsBadge = this.main.getByTestId("pr-comments-badge");
   }
 
   reviewBranch(index) {
