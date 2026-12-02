@@ -120,7 +120,7 @@ export default defineConfig([
     },
   },
   {
-    files: ["scripts/**/*.mjs", "*.config.js", "*.config.mjs"],
+    files: ["scripts/**/*.{js,mjs}", "*.config.js", "*.config.mjs"],
     languageOptions: {
       globals: nodeGlobals,
     },

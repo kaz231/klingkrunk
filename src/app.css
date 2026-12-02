@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@import "./lib/ui/tokens/index.css";
 
 dialog:modal {
   overscroll-behavior: contain;
