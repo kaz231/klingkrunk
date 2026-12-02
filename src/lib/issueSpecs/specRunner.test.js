@@ -3,12 +3,42 @@ import { ISSUE_HOSTING } from "../issueHosting.js";
 import {
   createIssueForSpec,
   getMcpBlockedReason,
+  hasActiveIssueSpecWork,
   makeDraftRequestId,
   parseGithubOwnerRepo,
   resolveGithubOwnerRepo,
 } from "./specRunner.js";
 
 describe("specRunner helpers", () => {
+  it("hasActiveIssueSpecWork detects each active guard condition and clean state", () => {
+    expect(hasActiveIssueSpecWork()).toBe(false);
+    expect(
+      hasActiveIssueSpecWork({
+        userDescription: "   \n\t  ",
+        generating: false,
+        creating: false,
+        draft: null,
+        draftTitle: "   ",
+        draftDescription: "\n",
+      }),
+    ).toBe(false);
+
+    expect(
+      hasActiveIssueSpecWork({ userDescription: "  Fix login bug  " }),
+    ).toBe(true);
+    expect(hasActiveIssueSpecWork({ generating: true })).toBe(true);
+    expect(hasActiveIssueSpecWork({ creating: true })).toBe(true);
+    expect(
+      hasActiveIssueSpecWork({
+        draft: { title: "", description: "" },
+      }),
+    ).toBe(true);
+    expect(hasActiveIssueSpecWork({ draftTitle: "Draft title" })).toBe(true);
+    expect(
+      hasActiveIssueSpecWork({ draftDescription: "Draft description" }),
+    ).toBe(true);
+  });
+
   it("makeDraftRequestId returns unique non-empty identifiers", () => {
     const first = makeDraftRequestId();
     const second = makeDraftRequestId();

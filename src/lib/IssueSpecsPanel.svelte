@@ -1,5 +1,5 @@
 <script>
-  import { onDestroy, onMount } from "svelte";
+  import { onDestroy, onMount, tick } from "svelte";
   import {
     detectCodingAgents,
     listCodingAgentModels,
@@ -7,6 +7,7 @@
   import { loadDynamicAgentModels } from "./codingAgents.js";
   import { isConnectorConnected } from "./connectors.js";
   import { isGithubHosting, isJiraHosting } from "./issueHosting.js";
+  import ConfirmExitDialog from "./issueSpecs/ConfirmExitDialog.svelte";
   import IssueSpecEditor from "./issueSpecs/IssueSpecEditor.svelte";
   import IssueSpecRunner from "./issueSpecs/IssueSpecRunner.svelte";
 
@@ -35,6 +36,9 @@
   let saving = $state(false);
   let detectedAgents = $state([]);
   let agentModels = $state({});
+  let runnerRef = $state(null);
+  let pendingExitAction = $state(null);
+  let confirmingExit = $state(false);
   let disposed = false;
 
   onDestroy(() => {
@@ -69,9 +73,57 @@
     }
   });
 
+  function isRunnerGuarded() {
+    return (
+      mode === PANEL_MODE.RUN &&
+      Boolean(selectedSpec) &&
+      Boolean(runnerRef?.hasActiveWork?.())
+    );
+  }
+
+  /**
+   * Runs `action` immediately unless `IssueSpecRunner` has active work, in
+   * which case the exit confirmation dialog is shown first.
+   *
+   * @param {() => void} action
+   */
+  export function requestExit(action) {
+    if (typeof action !== "function" || confirmingExit) return;
+    if (!isRunnerGuarded()) {
+      action();
+      return;
+    }
+    pendingExitAction = action;
+  }
+
   function selectSpec(id) {
-    selectedSpecId = id;
-    mode = PANEL_MODE.RUN;
+    if (mode === PANEL_MODE.RUN && selectedSpec?.id === id) return;
+    requestExit(() => {
+      selectedSpecId = id;
+      mode = PANEL_MODE.RUN;
+    });
+  }
+
+  function openCreateEditor() {
+    if (mode === PANEL_MODE.CREATE) return;
+    requestExit(() => {
+      mode = PANEL_MODE.CREATE;
+    });
+  }
+
+  async function handleConfirmExit() {
+    if (confirmingExit) return;
+    const action = pendingExitAction;
+    confirmingExit = true;
+    try {
+      await runnerRef?.cancelActiveGeneration?.();
+    } finally {
+      pendingExitAction = null;
+      confirmingExit = false;
+    }
+    if (disposed) return;
+    await tick();
+    action?.();
   }
 
   async function handleSave(input) {
@@ -116,7 +168,7 @@
       </div>
       <button
         type="button"
-        onclick={() => (mode = PANEL_MODE.CREATE)}
+        onclick={openCreateEditor}
         class="inline-flex cursor-pointer items-center gap-1 rounded-lg bg-sky-500/15 px-2.5 py-1.5 text-xs font-medium text-sky-300 ring-1 ring-sky-500/30 transition hover:bg-sky-500/25"
       >
         <span aria-hidden="true">+</span>
@@ -206,11 +258,15 @@
       />
     {:else if selectedSpec}
       <IssueSpecRunner
+        bind:this={runnerRef}
         spec={selectedSpec}
         {atlassianConnected}
         {atlassianHasWriteScope}
         {githubConnected}
-        onEdit={() => (mode = PANEL_MODE.EDIT)}
+        onEdit={() =>
+          requestExit(() => {
+            mode = PANEL_MODE.EDIT;
+          })}
         onDelete={handleDelete}
         {onOpenSettings}
         {onIssueCreated}
@@ -230,7 +286,7 @@
           </p>
           <button
             type="button"
-            onclick={() => (mode = PANEL_MODE.CREATE)}
+            onclick={openCreateEditor}
             class="mt-5 inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-sky-500 px-4 py-2 text-xs font-semibold text-slate-950 transition hover:bg-sky-400"
           >
             <span aria-hidden="true">+</span>
@@ -241,3 +297,12 @@
     {/if}
   </section>
 </div>
+
+<ConfirmExitDialog
+  open={pendingExitAction !== null}
+  confirming={confirmingExit}
+  onConfirm={handleConfirmExit}
+  onClose={() => {
+    if (!confirmingExit) pendingExitAction = null;
+  }}
+/>

@@ -35,11 +35,23 @@
   let settingsSection = $state("connectors");
   let createTaskOpen = $state(false);
   let taskToDelete = $state(null);
-  let activeView = $state("task");
+  let activeView = $state(APP_VIEW.TASK);
   let selectedWorkflowProjectId = $state(null);
   let rightSidebar = $state(null);
+  let issueSpecsPanelRef = $state(null);
   let toast = $state(null);
   let toastSeq = 0;
+
+  function navigateFromSidebar(action) {
+    if (
+      activeView === APP_VIEW.ISSUE_SPECS &&
+      issueSpecsPanelRef?.requestExit
+    ) {
+      issueSpecsPanelRef.requestExit(action);
+      return;
+    }
+    action();
+  }
 
   function showToast(message, type = TOAST_TYPE.SUCCESS, extra = {}) {
     toast = { id: ++toastSeq, message, type, ...extra };
@@ -71,7 +83,7 @@
     onClearTaskTabs: (taskId, opts) =>
       terminalsStore.clearTaskTabs(taskId, opts),
     onOpenTaskView: () => {
-      activeView = "task";
+      activeView = APP_VIEW.TASK;
     },
     onOpenSidebar: (sidebar) => {
       rightSidebar = sidebar;
@@ -164,34 +176,38 @@
       atlassianConnected={connectorsStore.atlassianConnected}
       githubConnected={connectorsStore.githubConnected}
       loading={tasksStore.loading}
-      onSelectTask={(id) => {
-        if (
-          id !== tasksStore.selectedTaskId &&
-          (rightSidebar?.type === "logs" || rightSidebar?.type === "review")
-        ) {
-          rightSidebar = null;
-        }
-        tasksStore.selectTask(id);
-        activeView = "task";
-        tasksStore.setErrorMsg("");
-      }}
-      onSelectProjects={() => {
-        activeView = "projects";
-        selectedWorkflowProjectId = null;
-        projectsStore.setProjectErrorMsg("");
-      }}
+      onSelectTask={(id) =>
+        navigateFromSidebar(() => {
+          if (
+            id !== tasksStore.selectedTaskId &&
+            (rightSidebar?.type === "logs" || rightSidebar?.type === "review")
+          ) {
+            rightSidebar = null;
+          }
+          tasksStore.selectTask(id);
+          activeView = APP_VIEW.TASK;
+          tasksStore.setErrorMsg("");
+        })}
+      onSelectProjects={() =>
+        navigateFromSidebar(() => {
+          activeView = APP_VIEW.PROJECTS;
+          selectedWorkflowProjectId = null;
+          projectsStore.setProjectErrorMsg("");
+        })}
       onSelectIssueSpecs={() => {
         activeView = APP_VIEW.ISSUE_SPECS;
         issueSpecsStore.refresh();
       }}
-      onSelectIssues={() => (activeView = "issues")}
-      onSelectGithubIssues={() => (activeView = "github-issues")}
+      onSelectIssues={() =>
+        navigateFromSidebar(() => (activeView = APP_VIEW.ISSUES))}
+      onSelectGithubIssues={() =>
+        navigateFromSidebar(() => (activeView = APP_VIEW.GITHUB_ISSUES))}
       onAddTask={() => (createTaskOpen = true)}
       onOpenSettings={() => (settingsOpen = true)}
     />
 
     <main class="flex flex-1 flex-col overflow-hidden">
-      {#if activeView === "projects"}
+      {#if activeView === APP_VIEW.PROJECTS}
         {#if selectedWorkflowProject}
           <ProjectWorkflowsView
             project={selectedWorkflowProject}
@@ -225,6 +241,7 @@
         {/if}
       {:else if activeView === APP_VIEW.ISSUE_SPECS}
         <IssueSpecsPanel
+          bind:this={issueSpecsPanelRef}
           specs={issueSpecsStore.specs}
           loading={issueSpecsStore.loading}
           error={issueSpecsStore.error}
@@ -241,18 +258,18 @@
             showToast(message, type, extra);
           }}
         />
-      {:else if activeView === "issues"}
+      {:else if activeView === APP_VIEW.ISSUES}
         <IssuesPanel
           connectorStatus={connectorsStore.connectorStatus}
           onOpenSettings={() => (settingsOpen = true)}
         />
-      {:else if activeView === "github-issues"}
+      {:else if activeView === APP_VIEW.GITHUB_ISSUES}
         <GithubIssuesPanel
           githubAccounts={connectorsStore.githubAccounts}
           projects={projectsStore.projects}
           onOpenSettings={() => openSettings("connectors")}
           onSelectProjects={() => {
-            activeView = "projects";
+            activeView = APP_VIEW.PROJECTS;
             selectedWorkflowProjectId = null;
             projectsStore.setProjectErrorMsg("");
           }}
@@ -403,14 +420,14 @@
 
       <div
         class="relative min-h-0 flex-1"
-        class:hidden={activeView !== "task" ||
+        class:hidden={activeView !== APP_VIEW.TASK ||
           !tasksStore.selectedTask ||
           taskTabs.length === 0 ||
           activeTabId === DEFAULT_TAB_ID}
       >
         {#each terminalsStore.tabs as tab (tab.id)}
           {@const isActive =
-            activeView === "task" &&
+            activeView === APP_VIEW.TASK &&
             tasksStore.selectedTask !== null &&
             tab.taskId === tasksStore.selectedTask.id &&
             tab.id === activeTabId}
@@ -434,7 +451,7 @@
     </main>
 
     <RightSidebar
-      open={activeView === "task" &&
+      open={activeView === APP_VIEW.TASK &&
         tasksStore.selectedTask !== null &&
         rightSidebar !== null}
       mode={rightSidebar?.type ?? null}

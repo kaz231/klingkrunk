@@ -160,4 +160,137 @@ test.describe("Tier 1 — F10 Issue Specs Happy Paths", () => {
     await app.toast.dismiss();
     await expect(app.toast.root).toHaveCount(0);
   });
+
+  test("T1.3 guards exiting IssueSpecRunner on active work, keeps state on cancel, and navigates on confirm", async ({
+    app,
+  }) => {
+    const project = createProject({
+      id: 1,
+      name: "klingkrunk",
+      path: "/Users/dev/klingkrunk",
+      github_connector_id: "github-1",
+    });
+
+    const jiraSpec = {
+      id: 1,
+      title: "Backend Story Spec",
+      project_id: 1,
+      project_name: "klingkrunk",
+      project_path: "/Users/dev/klingkrunk",
+      issue_hosting: "jira",
+      jira_project_key: "ENG",
+      jira_issue_type: "Story",
+      github_repo: null,
+      labels: ["backend"],
+      title_spec: "Use imperative mood",
+      description_spec: "Include AC",
+      agent_id: "claude",
+      agent_model: null,
+      agent_effort: null,
+      updated_at: "2026-11-28T10:00:00Z",
+      created_at: "2026-11-28T10:00:00Z",
+    };
+
+    const githubSpec = {
+      id: 2,
+      title: "GitHub Bug Spec",
+      project_id: 1,
+      project_name: "klingkrunk",
+      project_path: "/Users/dev/klingkrunk",
+      issue_hosting: "github",
+      jira_project_key: null,
+      jira_issue_type: null,
+      github_repo: "acme/klingkrunk",
+      labels: ["bug"],
+      title_spec: "Prefix with [Bug]",
+      description_spec: "Include repro",
+      agent_id: "claude",
+      agent_model: null,
+      agent_effort: null,
+      updated_at: "2026-11-28T09:00:00Z",
+      created_at: "2026-11-28T09:00:00Z",
+    };
+
+    await app.boot(
+      createPopulatedSeed({
+        projects: [project],
+        tasks: [],
+        issueSpecs: [jiraSpec, githubSpec],
+        atlassianStatus: createAtlassianStatus({
+          status: "connected",
+          has_jira_write_scope: true,
+        }),
+        githubAccounts: [createGithubAccount({ id: "github-1" })],
+        codingAgents: [
+          { id: "claude", name: "Claude Code", path: "/usr/local/bin/claude" },
+        ],
+      }),
+    );
+
+    await app.sidebar.openIssueSpecs();
+    await expect(
+      app.issueSpecs.runnerHeading("Backend Story Spec"),
+    ).toBeVisible();
+
+    // Clean state allows immediate spec switch and sidebar view switch without dialog
+    await app.issueSpecs.specListItem("GitHub Bug Spec").click();
+    await expect(app.confirmDialog.root).toHaveCount(0);
+    await expect(app.issueSpecs.runnerHeading("GitHub Bug Spec")).toBeVisible();
+
+    await app.sidebar.openProjects();
+    await expect(app.confirmDialog.root).toHaveCount(0);
+    await expect(app.pageHeading("Projects")).toBeVisible();
+
+    await app.sidebar.openIssueSpecs();
+    await app.issueSpecs.specListItem("Backend Story Spec").click();
+
+    // Typed task description triggers confirmation; Cancel keeps state intact
+    await app.issueSpecs.taskDescriptionInput.fill("Add audit logging");
+    await app.issueSpecs.specListItem("GitHub Bug Spec").click();
+    await expect(app.confirmDialog.root).toBeVisible();
+    await app.confirmDialog.cancel();
+    await expect(app.confirmDialog.root).toHaveCount(0);
+    await expect(
+      app.issueSpecs.runnerHeading("Backend Story Spec"),
+    ).toBeVisible();
+    await expect(app.issueSpecs.taskDescriptionInput).toHaveValue(
+      "Add audit logging",
+    );
+
+    // Generated draft also guards Edit and sidebar navigation; Confirm executes navigation
+    await app.issueSpecs.generateDraftButton.click();
+    await expect(app.issueSpecs.draftPreview).toBeVisible();
+    await app.issueSpecs.editButton.click();
+    await expect(app.confirmDialog.root).toBeVisible();
+    await app.confirmDialog.cancel();
+    await expect(app.issueSpecs.draftPreview).toBeVisible();
+
+    await app.issueSpecs.specListItem("GitHub Bug Spec").click();
+    await expect(app.confirmDialog.root).toBeVisible();
+    await app.confirmDialog.confirm("Discard & Leave");
+    await expect(app.issueSpecs.runnerHeading("GitHub Bug Spec")).toBeVisible();
+    await expect(app.issueSpecs.taskDescriptionInput).toHaveValue("");
+
+    // Active draft generation cancels request via cancel_issue_draft when confirmed
+    await app.overrideCommand(
+      "generate_issue_draft",
+      () => new Promise(() => {}),
+    );
+    await app.issueSpecs.taskDescriptionInput.fill("Slow draft generation");
+    await app.issueSpecs.generateDraftButton.click();
+
+    await app.sidebar.openProjects();
+    await expect(app.confirmDialog.root).toBeVisible();
+    await app.confirmDialog.cancel();
+    await expect(app.issueSpecs.runnerHeading("GitHub Bug Spec")).toBeVisible();
+    expect(await app.getCalls("cancel_issue_draft")).toHaveLength(0);
+
+    await app.sidebar.openProjects();
+    await expect(app.confirmDialog.root).toBeVisible();
+    await app.confirmDialog.confirm("Discard & Leave");
+    await expect(app.pageHeading("Projects")).toBeVisible();
+    await expect
+      .poll(async () => (await app.getCalls("cancel_issue_draft")).length)
+      .toBe(1);
+  });
 });

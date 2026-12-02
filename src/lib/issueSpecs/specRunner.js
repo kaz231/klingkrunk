@@ -4,6 +4,38 @@ import { detectProjectGithubRepo } from "../api/projects.js";
 import { ISSUE_HOSTING, isJiraHosting } from "../issueHosting.js";
 
 /**
+ * Returns whether `IssueSpecRunner` has active unsaved input, a draft, or an
+ * in-flight generation/creation request that should guard against navigation.
+ *
+ * @param {{
+ *   userDescription?: string | null,
+ *   generating?: boolean,
+ *   creating?: boolean,
+ *   draft?: unknown,
+ *   draftTitle?: string | null,
+ *   draftDescription?: string | null,
+ * }} [state]
+ * @returns {boolean}
+ */
+export function hasActiveIssueSpecWork({
+  userDescription = "",
+  generating = false,
+  creating = false,
+  draft = null,
+  draftTitle = "",
+  draftDescription = "",
+} = {}) {
+  return (
+    Boolean(generating) ||
+    Boolean(creating) ||
+    Boolean(userDescription?.trim()) ||
+    Boolean(draft) ||
+    Boolean(draftTitle?.trim()) ||
+    Boolean(draftDescription?.trim())
+  );
+}
+
+/**
  * @returns {string}
  */
 export function makeDraftRequestId() {
