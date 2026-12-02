@@ -1,5 +1,6 @@
 <script>
   import { onDestroy, untrack } from "svelte";
+  import { Button, BUTTON_SIZE, BUTTON_VARIANT } from "$lib/ui";
   import javascriptIconUrl from "../assets/javascript.svg";
   import { listLlmModels } from "./api/llm.js";
   import * as projectsApi from "./api/projects.js";
@@ -221,45 +222,47 @@
 
 <div class="flex h-full flex-col overflow-hidden">
   <header
-    class="flex shrink-0 flex-wrap items-center justify-between gap-4 border-b border-slate-800 px-8 py-5"
+    class="flex shrink-0 flex-wrap items-center justify-between gap-ui-4 border-b border-border-subtle px-ui-8 py-ui-5"
   >
-    <div class="flex min-w-0 items-center gap-3">
-      <button
-        type="button"
+    <div class="flex min-w-0 items-center gap-ui-3">
+      <Button
+        variant={BUTTON_VARIANT.SECONDARY}
+        size={BUTTON_SIZE.SM}
         onclick={() => onBack?.()}
-        class="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-700/80 bg-slate-900 px-2.5 py-1.5 text-xs font-medium text-slate-300 transition hover:border-slate-600 hover:bg-slate-800 hover:text-white focus-visible:ring-2 focus-visible:ring-sky-400 focus-visible:outline-none"
       >
         <span aria-hidden="true">←</span>
         <span>{backLabel}</span>
-      </button>
+      </Button>
       <div class="min-w-0">
-        <div class="flex items-center gap-2.5">
-          <h1 class="truncate text-lg font-bold tracking-tight text-white">
+        <div class="flex items-center gap-ui-2-5">
+          <h1
+            class="truncate text-ui-lg font-bold tracking-tight text-text-strong"
+          >
             {project.name} — Workflows
           </h1>
           {#if gitInfo?.is_repo}
             <span
-              class="inline-flex items-center gap-1.5 rounded-full border border-slate-700/80 bg-slate-900 px-2 py-0.5 text-xs font-medium text-slate-200"
+              class="inline-flex items-center gap-ui-1-5 rounded-ui-full border border-border-default bg-surface-base px-ui-2 py-0.5 text-ui-xs font-medium text-text-primary"
             >
-              <GitIcon class="h-3 w-3 shrink-0 text-orange-400" />
-              <span class="font-mono">{gitInfo.branch ?? "HEAD"}</span>
+              <GitIcon class="size-3 shrink-0 text-status-warning" />
+              <span class="font-ui-mono">{gitInfo.branch ?? "HEAD"}</span>
             </span>
           {/if}
         </div>
-        <p class="mt-0.5 truncate font-mono text-xs text-slate-500">
+        <p class="mt-0.5 truncate font-ui-mono text-ui-xs text-text-subtle">
           {project.path}
         </p>
       </div>
     </div>
-    <button
-      type="button"
+    <Button
+      variant={BUTTON_VARIANT.PRIMARY}
+      size={BUTTON_SIZE.MD}
       disabled={mutating}
       onclick={() => selectForm("new", null)}
-      class="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-sky-500 px-3.5 py-2 text-xs font-semibold text-slate-950 transition hover:bg-sky-400 focus-visible:ring-2 focus-visible:ring-sky-400 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50"
     >
       <span aria-hidden="true">+</span>
       <span>New Workflow</span>
-    </button>
+    </Button>
   </header>
 
   <div class="flex min-h-0 flex-1 overflow-hidden">
@@ -272,31 +275,31 @@
       onSelect={(wf) => selectForm(wf.id, wf)}
       onDuplicate={handleDuplicate}
     />
-    <div class="min-h-0 flex-1 overflow-y-auto px-8 py-6">
-      <form onsubmit={handleSave} class="mx-auto max-w-2xl space-y-6">
+    <div class="min-h-0 flex-1 overflow-y-auto px-ui-8 py-ui-6">
+      <form onsubmit={handleSave} class="mx-auto max-w-2xl space-y-ui-6">
         {#if errorMsg}
           <div
             data-testid="workflow-error-banner"
-            class="rounded-lg border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-xs text-rose-300"
+            class="rounded-ui-lg border border-status-danger-border bg-status-danger-subtle px-ui-4 py-ui-3 text-ui-xs text-status-danger-text"
           >
             {errorMsg}
           </div>
         {/if}
         {#if savedBanner}
           <div
-            class="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-4 py-2.5 text-xs text-emerald-300"
+            class="rounded-ui-lg border border-status-success-border bg-status-success-subtle px-ui-4 py-ui-2-5 text-ui-xs text-status-success-text"
           >
             {savedBanner}
           </div>
         {/if}
         <div
-          class="rounded-xl border border-slate-800 bg-slate-900/50 p-5 space-y-4"
+          class="space-y-ui-4 rounded-ui-xl border border-border-subtle bg-surface-subtle p-ui-5"
         >
-          <div class="flex flex-wrap items-end justify-between gap-4">
+          <div class="flex flex-wrap items-end justify-between gap-ui-4">
             <div class="min-w-0 flex-1">
               <label
                 for="wf-name"
-                class="block text-xs font-medium text-slate-300"
+                class="block text-ui-xs font-medium text-text-secondary"
               >
                 Workflow Name
               </label>
@@ -305,51 +308,53 @@
                 type="text"
                 bind:value={form.name}
                 placeholder="e.g. Frontend Setup"
-                class="mt-1.5 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 placeholder-slate-500 focus:border-sky-500 focus:ring-1 focus:ring-sky-500 focus:outline-none"
+                class="mt-ui-1-5 w-full rounded-ui-lg border border-border-default bg-surface-canvas px-ui-3 py-ui-2 text-ui-sm text-text-primary placeholder:text-text-subtle focus:border-accent-primary focus:ring-1 focus:ring-focus-ring focus:outline-none"
               />
             </div>
             <label
-              class="flex cursor-pointer items-center gap-2 rounded-lg border border-slate-800 bg-slate-950/60 px-3 py-2 text-xs text-slate-300"
+              class="flex cursor-pointer items-center gap-ui-2 rounded-ui-lg border border-border-subtle bg-surface-canvas/60 px-ui-3 py-ui-2 text-ui-xs text-text-secondary"
             >
               <input
                 type="checkbox"
                 bind:checked={form.isDefault}
-                class="h-3.5 w-3.5 rounded border-slate-600 bg-slate-900 text-sky-500 focus:ring-sky-500"
+                class="size-3.5 rounded-ui-sm border-border-strong bg-surface-base text-accent-primary focus:ring-focus-ring"
               />
               <span>Default for this project</span>
             </label>
           </div>
         </div>
         <div>
-          <div class="mb-3 flex items-center justify-between">
+          <div class="mb-ui-3 flex items-center justify-between">
             <div>
-              <h2 class="text-sm font-semibold text-white">Linear Pipeline</h2>
-              <p class="mt-0.5 text-xs text-slate-400">
+              <h2 class="text-ui-sm font-semibold text-text-strong">
+                Linear Pipeline
+              </h2>
+              <p class="mt-0.5 text-ui-xs text-text-muted">
                 Steps run sequentially from top to bottom. Execution stops if
                 any script fails.
               </p>
             </div>
           </div>
           <ol
-            class="relative space-y-4 before:absolute before:top-5 before:bottom-5 before:left-4 before:w-px before:bg-slate-800"
+            class="relative space-y-ui-4 before:absolute before:inset-y-5 before:left-4 before:w-px before:bg-border-subtle"
           >
             <li class="relative pl-11">
               <span
-                class="absolute top-4 left-0 flex h-8 w-8 items-center justify-center rounded-full border border-sky-500/40 bg-slate-950 text-xs font-bold text-sky-400"
+                class="absolute top-4 left-0 flex size-8 items-center justify-center rounded-ui-full border border-accent-border bg-surface-canvas text-ui-xs font-bold text-accent-hover"
                 aria-hidden="true"
               >
                 1
               </span>
               <div
-                class="rounded-xl border border-slate-700/80 bg-slate-900/70 p-5 space-y-4"
+                class="space-y-ui-4 rounded-ui-xl border border-border-default bg-surface-base/70 p-ui-5"
               >
-                <div class="flex items-center justify-between gap-2">
-                  <div class="flex items-center gap-2">
-                    <h3 class="text-sm font-semibold text-white">
+                <div class="flex items-center justify-between gap-ui-2">
+                  <div class="flex items-center gap-ui-2">
+                    <h3 class="text-ui-sm font-semibold text-text-strong">
                       Create Worktree
                     </h3>
                     <span
-                      class="rounded-full border border-sky-500/30 bg-sky-500/10 px-2 py-0.5 text-[10px] font-medium text-sky-300"
+                      class="rounded-ui-full border border-accent-border bg-accent-subtle px-ui-2 py-0.5 text-2xs font-medium text-accent-hover"
                     >
                       Fixed First Step
                     </span>
@@ -357,16 +362,16 @@
                 </div>
                 <div>
                   <div
-                    class="flex flex-wrap items-center justify-between gap-2"
+                    class="flex flex-wrap items-center justify-between gap-ui-2"
                   >
                     <label
                       for="wf-branch-template"
-                      class="block text-xs font-medium text-slate-300"
+                      class="block text-ui-xs font-medium text-text-secondary"
                     >
                       Branch Naming Template
                     </label>
-                    <div class="flex items-center gap-1.5">
-                      <span class="text-[11px] text-slate-500">
+                    <div class="flex items-center gap-ui-1-5">
+                      <span class="text-caption text-text-subtle">
                         Placeholders:
                       </span>
                       {#each schema.BRANCH_PLACEHOLDERS as token (token)}
@@ -381,7 +386,7 @@
                           title={token === "{ai-title}"
                             ? "Generate a short branch title using the optional local LLM"
                             : undefined}
-                          class="cursor-pointer rounded border border-slate-700 bg-slate-950 px-1.5 py-0.5 font-mono text-[11px] text-sky-400 transition hover:border-sky-500/50 hover:bg-slate-900"
+                          class="cursor-pointer rounded-ui-sm border border-border-default bg-surface-canvas px-ui-1-5 py-0.5 font-ui-mono text-caption text-accent-hover transition hover:border-accent-border hover:bg-surface-base"
                         >
                           {token}
                         </button>
@@ -393,16 +398,16 @@
                     type="text"
                     bind:value={form.branchTemplate}
                     placeholder={"e.g. feat/{key}-{title}"}
-                    class="mt-1.5 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-sm text-slate-100 placeholder-slate-500 focus:border-sky-500 focus:ring-1 focus:ring-sky-500 focus:outline-none"
+                    class="mt-ui-1-5 w-full rounded-ui-lg border border-border-default bg-surface-canvas px-ui-3 py-ui-2 font-ui-mono text-ui-sm text-text-primary placeholder:text-text-subtle focus:border-accent-primary focus:ring-1 focus:ring-focus-ring focus:outline-none"
                   />
-                  <p class="mt-1.5 text-[11px] text-slate-400">
-                    Preview for <span class="font-mono text-slate-300">
+                  <p class="mt-ui-1-5 text-caption text-text-muted">
+                    Preview for <span class="font-ui-mono text-text-secondary">
                       PROJ-123
                     </span>
                     ("Add user login flow"):
                     <span
                       data-testid="branch-preview"
-                      class="ml-1 rounded bg-slate-950 px-1.5 py-0.5 font-mono text-sky-300"
+                      class="ml-ui-1 rounded-ui-sm bg-surface-canvas px-ui-1-5 py-0.5 font-ui-mono text-accent-hover"
                     >
                       {previewBranch || "—"}
                     </span>
@@ -411,14 +416,14 @@
                 <div>
                   <label
                     for="wf-base-branch"
-                    class="block text-xs font-medium text-slate-300"
+                    class="block text-ui-xs font-medium text-text-secondary"
                   >
-                    Base Branch <span class="text-slate-500">(optional)</span>
+                    Base Branch <span class="text-text-subtle">(optional)</span>
                   </label>
                   <select
                     id="wf-base-branch"
                     bind:value={form.baseBranch}
-                    class="mt-1.5 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-sm text-slate-100 focus:border-sky-500 focus:ring-1 focus:ring-sky-500 focus:outline-none"
+                    class="mt-ui-1-5 w-full rounded-ui-lg border border-border-default bg-surface-canvas px-ui-3 py-ui-2 font-ui-mono text-ui-sm text-text-primary focus:border-accent-primary focus:ring-1 focus:ring-focus-ring focus:outline-none"
                   >
                     <option value="">Current HEAD (default)</option>
                     {#if form.baseBranch && !projectCtx.remoteBranches.includes(form.baseBranch)}
@@ -449,12 +454,12 @@
               />
             {/each}
           </ol>
-          <div class="mt-4 flex flex-wrap items-center gap-2 pl-11">
+          <div class="mt-ui-4 flex flex-wrap items-center gap-ui-2 pl-11">
             {#each schema.ADD_STEP_BUTTONS as btn (btn.type)}
               <button
                 type="button"
                 onclick={() => addStep(btn.type)}
-                class="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-dashed px-3.5 py-2 text-xs font-medium transition {btn.buttonClass}"
+                class="inline-flex cursor-pointer items-center gap-ui-1-5 rounded-ui-lg border border-dashed px-ui-3-5 py-ui-2 text-ui-xs font-medium transition {btn.buttonClass}"
               >
                 <span aria-hidden="true">+</span>
                 <span>{btn.label}</span>
@@ -464,44 +469,41 @@
               <button
                 type="button"
                 onclick={() => addStep(btn.type)}
-                class="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-dashed border-yellow-500/40 bg-yellow-500/5 px-3.5 py-2 text-xs font-medium text-yellow-300 transition hover:border-yellow-400/70 hover:bg-yellow-500/10"
+                class="inline-flex cursor-pointer items-center gap-ui-1-5 rounded-ui-lg border border-dashed border-status-warning-border bg-status-warning-subtle px-ui-3-5 py-ui-2 text-ui-xs font-medium text-status-warning-text transition hover:border-status-warning hover:bg-status-warning/20"
               >
-                <img
-                  src={javascriptIconUrl}
-                  alt=""
-                  class="h-3.5 w-3.5 shrink-0"
-                />
+                <img src={javascriptIconUrl} alt="" class="size-3.5 shrink-0" />
                 <span>{btn.label}</span>
               </button>
             {/each}
           </div>
         </div>
         <div
-          class="flex items-center justify-between border-t border-slate-800 pt-5"
+          class="flex items-center justify-between border-t border-border-subtle pt-ui-5"
         >
           <div>
             {#if selectedId && selectedId !== "new"}
-              <button
-                type="button"
+              <Button
+                variant={BUTTON_VARIANT.DANGER}
+                size={BUTTON_SIZE.MD}
                 onclick={handleDelete}
                 disabled={mutating}
-                class="cursor-pointer rounded-lg border border-rose-500/30 bg-rose-500/10 px-3.5 py-2 text-xs font-medium text-rose-300 transition hover:bg-rose-500/20 disabled:cursor-not-allowed disabled:opacity-50"
               >
                 {deleting ? "Deleting..." : "Delete Workflow"}
-              </button>
+              </Button>
             {/if}
           </div>
-          <button
+          <Button
             type="submit"
+            variant={BUTTON_VARIANT.PRIMARY}
+            size={BUTTON_SIZE.MD}
             disabled={!canSave}
-            class="cursor-pointer rounded-lg bg-sky-500 px-4 py-2 text-xs font-semibold text-slate-950 transition hover:bg-sky-400 focus-visible:ring-2 focus-visible:ring-sky-400 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50"
           >
             {saving
               ? "Saving..."
               : selectedId === "new"
                 ? "Create Workflow"
                 : "Save Changes"}
-          </button>
+          </Button>
         </div>
       </form>
     </div>

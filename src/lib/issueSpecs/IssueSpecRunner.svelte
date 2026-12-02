@@ -8,6 +8,7 @@
   import {
     createIssueForSpec,
     getMcpBlockedReason,
+    hasActiveIssueSpecWork,
     makeDraftRequestId,
   } from "./specRunner.js";
 
@@ -40,6 +41,41 @@
   let confirmDelete = $state(false);
 
   let disposed = false;
+  let specEpoch = 0;
+
+  /**
+   * Returns whether this runner holds active input, a draft, or an in-flight request.
+   */
+  export function hasActiveWork() {
+    return hasActiveIssueSpecWork({
+      userDescription,
+      generating,
+      creating,
+      draft,
+      draftTitle,
+      draftDescription,
+    });
+  }
+
+  /**
+   * Cancels any in-flight draft generation before exiting or switching specs.
+   */
+  export async function cancelActiveGeneration() {
+    specEpoch += 1;
+    generating = false;
+    const reqId = activeRequestId;
+    activeRequestId = null;
+    await sendCancelDraft(reqId);
+  }
+
+  async function sendCancelDraft(reqId) {
+    if (!reqId) return;
+    try {
+      await cancelIssueDraft(reqId);
+    } catch {
+      // Ignore cancellation errors
+    }
+  }
 
   const unlistenProgress = onIssueDraftProgress((payload) => {
     if (
@@ -62,6 +98,10 @@
     const id = spec?.id ?? null;
     if (id !== lastSpecId) {
       lastSpecId = id;
+      specEpoch += 1;
+      generating = false;
+      creating = false;
+      activeRequestId = null;
       userDescription = "";
       draft = null;
       draftTitle = "";
@@ -86,6 +126,7 @@
     if (mcpBlockedReason) {
       throw new Error(mcpBlockedReason);
     }
+    const epoch = specEpoch;
     creating = true;
     errorMsg = "";
     try {
@@ -94,7 +135,7 @@
         title,
         description,
       });
-      if (disposed) return;
+      if (disposed || epoch !== specEpoch) return;
       onIssueCreated?.(created);
       draft = null;
       draftTitle = "";
@@ -103,7 +144,7 @@
       userDescription = "";
       progressLog = [];
     } finally {
-      if (!disposed) {
+      if (!disposed && epoch === specEpoch) {
         creating = false;
       }
     }
@@ -114,6 +155,7 @@
       errorMsg = "Please describe the task before generating.";
       return;
     }
+    const epoch = specEpoch;
     const reqId = makeDraftRequestId();
     activeRequestId = reqId;
     generating = true;
@@ -130,7 +172,7 @@
           : null,
         feedback: isRegenerate ? regenFeedback.trim() || null : null,
       });
-      if (disposed) return;
+      if (disposed || epoch !== specEpoch) return;
 
       if (reviewDraftFirst || isRegenerate) {
         draft = result;
@@ -141,11 +183,11 @@
         await submitIssueToHosting(result.title, result.description);
       }
     } catch (err) {
-      if (!disposed) {
+      if (!disposed && epoch === specEpoch) {
         errorMsg = String(err);
       }
     } finally {
-      if (!disposed) {
+      if (!disposed && epoch === specEpoch) {
         generating = false;
         activeRequestId = null;
       }
@@ -153,12 +195,7 @@
   }
 
   async function handleCancelGeneration() {
-    if (!activeRequestId) return;
-    try {
-      await cancelIssueDraft(activeRequestId);
-    } catch {
-      // Ignore cancellation errors
-    }
+    await sendCancelDraft(activeRequestId);
   }
 
   async function handleApproveDraft() {
@@ -166,10 +203,11 @@
       errorMsg = "Issue title cannot be empty.";
       return;
     }
+    const epoch = specEpoch;
     try {
       await submitIssueToHosting(draftTitle.trim(), draftDescription);
     } catch (err) {
-      if (!disposed) {
+      if (!disposed && epoch === specEpoch) {
         errorMsg = String(err);
       }
     }
@@ -417,6 +455,9 @@
         onRegenerate={() => runGeneration({ isRegenerate: true })}
         onDiscard={() => {
           draft = null;
+          draftTitle = "";
+          draftDescription = "";
+          regenFeedback = "";
           errorMsg = "";
         }}
         onApprove={handleApproveDraft}

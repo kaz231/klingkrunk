@@ -1,4 +1,5 @@
 <script>
+  import { Button, BUTTON_SIZE, BUTTON_VARIANT } from "$lib/ui";
   import GitIcon from "./GitIcon.svelte";
   import javascriptIconUrl from "../assets/javascript.svg";
   import { formatRelativeTime, formatExactDate } from "./date.js";
@@ -25,113 +26,118 @@
 
 <div class="flex h-full flex-col overflow-hidden">
   <header
-    class="flex shrink-0 flex-wrap items-center justify-between gap-4 border-b border-slate-800 px-8 py-5"
+    class="flex shrink-0 flex-wrap items-center justify-between gap-ui-4 border-b border-border-subtle px-ui-8 py-ui-5"
   >
     <div>
-      <h1 class="text-xl font-bold tracking-tight text-white">Projects</h1>
-      <p class="mt-1 text-xs text-slate-400">
+      <h1 class="text-ui-xl font-bold tracking-tight text-text-strong">
+        Projects
+      </h1>
+      <p class="mt-ui-1 text-ui-xs text-text-muted">
         Manage local repositories used as bases for task worktrees.
       </p>
     </div>
 
-    <button
-      type="button"
+    <Button
+      variant={BUTTON_VARIANT.PRIMARY}
+      size={BUTTON_SIZE.MD}
       onclick={() => onAddProject?.()}
-      class="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-sky-500 px-3.5 py-2 text-xs font-semibold text-slate-950 transition hover:bg-sky-400 focus-visible:ring-2 focus-visible:ring-sky-400 focus-visible:outline-none"
     >
       <span aria-hidden="true">+</span>
       <span>Add Project</span>
-    </button>
+    </Button>
   </header>
 
   {#if errorMsg}
-    <div class="shrink-0 px-8 pt-6">
+    <div class="shrink-0 px-ui-8 pt-ui-6">
       <div
-        class="max-w-4xl rounded-lg border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-sm text-rose-300"
+        class="max-w-4xl rounded-ui-lg border border-status-danger-border bg-status-danger-subtle px-ui-4 py-ui-3 text-ui-sm text-status-danger-text"
       >
         {errorMsg}
       </div>
     </div>
   {/if}
 
-  <div class="min-h-0 flex-1 overflow-y-auto px-8 py-6">
+  <div class="min-h-0 flex-1 overflow-y-auto px-ui-8 py-ui-6">
     {#if loading}
       <div
-        class="flex h-full items-center justify-center text-sm text-slate-500"
+        class="flex h-full items-center justify-center text-ui-sm text-text-subtle"
       >
         Loading projects...
       </div>
     {:else if projects.length === 0}
       <div class="flex h-full items-center justify-center">
         <div
-          class="max-w-sm rounded-2xl border border-dashed border-slate-800 bg-slate-900/40 p-8 text-center"
+          class="max-w-sm rounded-ui-2xl border border-dashed border-border-subtle bg-surface-subtle p-ui-8 text-center"
         >
-          <h2 class="text-base font-semibold text-slate-200">
+          <h2 class="text-ui-base font-semibold text-text-primary">
             No projects added yet
           </h2>
-          <p class="mt-2 text-sm text-slate-400">
+          <p class="mt-ui-2 text-ui-sm text-text-muted">
             Add a local git repository so you can create tasks and worktrees
             against it.
           </p>
-          <button
-            type="button"
+          <Button
+            variant={BUTTON_VARIANT.PRIMARY}
+            size={BUTTON_SIZE.MD}
+            class="mt-ui-5"
             onclick={() => onAddProject?.()}
-            class="mt-5 inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-sky-500 px-4 py-2 text-xs font-semibold text-slate-950 transition hover:bg-sky-400 focus-visible:ring-2 focus-visible:ring-sky-400 focus-visible:outline-none"
           >
             <span aria-hidden="true">+</span>
             <span>Add Project</span>
-          </button>
+          </Button>
         </div>
       </div>
     {:else}
-      <div class="mx-auto max-w-4xl space-y-3">
+      <div class="mx-auto max-w-4xl space-y-ui-3">
         {#each projects as project (project.id)}
           {@const gitInfo = gitInfoByProject[project.id]}
           {@const techInfo = techInfoByProject[project.id]}
           <div
-            class="flex items-center justify-between gap-4 rounded-xl border border-slate-800 bg-slate-900/50 px-5 py-4 transition hover:border-slate-700"
+            class="flex items-center justify-between gap-ui-4 rounded-ui-xl border border-border-subtle bg-surface-subtle px-ui-5 py-ui-4 transition hover:border-border-default"
           >
             <div class="min-w-0 flex-1">
-              <div class="flex flex-wrap items-center gap-2.5">
-                <h2 class="truncate text-sm font-semibold text-white">
+              <div class="flex flex-wrap items-center gap-ui-2-5">
+                <h2 class="truncate text-ui-sm font-semibold text-text-strong">
                   <button
                     type="button"
                     onclick={() => onOpenProject?.(project)}
-                    class="max-w-full cursor-pointer truncate rounded text-left text-sm font-semibold text-white transition hover:text-sky-300 focus-visible:ring-2 focus-visible:ring-sky-500 focus-visible:outline-none"
+                    class="max-w-full cursor-pointer truncate rounded-ui-sm text-left text-ui-sm font-semibold text-text-strong transition hover:text-accent-hover focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:outline-none"
                   >
                     {project.name}
                   </button>
                 </h2>
                 {#if gitInfo?.is_repo}
                   <span
-                    class="inline-flex items-center gap-1.5 rounded-full border border-slate-700/80 bg-slate-900 px-2 py-0.5 text-xs font-medium text-slate-200"
+                    class="inline-flex items-center gap-ui-1-5 rounded-ui-full border border-border-default bg-surface-base px-ui-2 py-0.5 text-ui-xs font-medium text-text-primary"
                     title={gitInfo.is_detached
                       ? `Detached HEAD at ${gitInfo.branch ?? "HEAD"}`
                       : `Git branch: ${gitInfo.branch ?? "unknown"}`}
                   >
-                    <GitIcon class="h-3 w-3 shrink-0 text-orange-400" />
-                    <span class="font-mono">{gitInfo.branch ?? "HEAD"}</span>
+                    <GitIcon class="size-3 shrink-0 text-status-warning" />
+                    <span class="font-ui-mono">{gitInfo.branch ?? "HEAD"}</span>
                     {#if gitInfo.is_detached}
-                      <span class="text-[10px] text-amber-400">(detached)</span>
+                      <span class="text-2xs text-status-warning-hover">
+                        (detached)
+                      </span>
                     {/if}
                   </span>
                 {:else if gitInfo && !gitInfo.is_repo}
                   <span
-                    class="rounded-full border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-[11px] font-medium text-amber-300"
+                    class="rounded-ui-full border border-status-warning-border bg-status-warning-subtle px-ui-2 py-0.5 text-caption font-medium text-status-warning-text"
                   >
                     Not a git repo
                   </span>
                 {/if}
                 {#if techInfo?.javascript?.detected}
                   <span
-                    class="inline-flex items-center gap-1.5 rounded-full border border-yellow-500/30 bg-yellow-500/10 px-2 py-0.5 text-[11px] font-medium text-yellow-200"
+                    class="inline-flex items-center gap-ui-1-5 rounded-ui-full border border-status-warning-border bg-status-warning-subtle px-ui-2 py-0.5 text-caption font-medium text-status-warning-text"
                     title="JavaScript project ({techInfo.javascript
                       .primary_package_manager})"
                   >
                     <img
                       src={javascriptIconUrl}
                       alt="JavaScript"
-                      class="h-3 w-3 shrink-0"
+                      class="size-3 shrink-0"
                     />
                     <span>{techInfo.javascript.primary_package_manager}</span>
                   </span>
@@ -142,24 +148,26 @@
                 type="button"
                 onclick={() => onOpenFolder?.(project.path)}
                 title="Open folder in Finder"
-                class="mt-1.5 block max-w-full cursor-pointer truncate rounded font-mono text-xs text-sky-400 transition hover:text-sky-300 hover:underline focus-visible:ring-2 focus-visible:ring-sky-500 focus-visible:outline-none"
+                class="mt-ui-1-5 block max-w-full cursor-pointer truncate rounded-ui-sm font-ui-mono text-ui-xs text-accent-hover transition hover:underline focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:outline-none"
               >
                 {project.path}
               </button>
 
-              <p class="mt-1.5 text-[11px] text-slate-500">
+              <p class="mt-ui-1-5 text-caption text-text-subtle">
                 Added
                 <time
                   datetime={project.created_at}
                   title={formatExactDate(project.created_at)}
-                  class="text-slate-400"
+                  class="text-text-muted"
                 >
                   {formatRelativeTime(project.created_at, now)}
                 </time>
               </p>
 
-              <div class="mt-2.5 flex flex-wrap items-center gap-2 text-xs">
-                <span class="text-[11px] font-medium text-slate-400">
+              <div
+                class="mt-ui-2-5 flex flex-wrap items-center gap-ui-2 text-ui-xs"
+              >
+                <span class="text-caption font-medium text-text-muted">
                   GitHub Account:
                 </span>
                 {#if githubAccounts.length > 0}
@@ -171,7 +179,7 @@
                         project.id,
                         e.currentTarget.value || null,
                       )}
-                    class="rounded-md border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] text-slate-200 focus:border-sky-500 focus:outline-none"
+                    class="rounded-ui-md border border-border-default bg-surface-base px-ui-2 py-ui-1 text-caption text-text-primary focus:border-accent-primary focus:outline-none"
                   >
                     <option value="">None (unassigned)</option>
                     {#each githubAccounts as acc (acc.id)}
@@ -184,15 +192,17 @@
                   <button
                     type="button"
                     onclick={() => onOpenSettings?.()}
-                    class="cursor-pointer text-[11px] text-sky-400 underline hover:text-sky-300"
+                    class="cursor-pointer text-caption text-accent-hover underline"
                   >
                     Connect a GitHub account in Settings
                   </button>
                 {/if}
               </div>
 
-              <div class="mt-2 flex flex-wrap items-center gap-2 text-xs">
-                <span class="text-[11px] font-medium text-slate-400">
+              <div
+                class="mt-ui-2 flex flex-wrap items-center gap-ui-2 text-ui-xs"
+              >
+                <span class="text-caption font-medium text-text-muted">
                   Slack Workspace:
                 </span>
                 {#if slackAccounts.length > 0}
@@ -204,7 +214,7 @@
                         project.id,
                         e.currentTarget.value || null,
                       )}
-                    class="rounded-md border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] text-slate-200 focus:border-sky-500 focus:outline-none"
+                    class="rounded-ui-md border border-border-default bg-surface-base px-ui-2 py-ui-1 text-caption text-text-primary focus:border-accent-primary focus:outline-none"
                   >
                     <option value="">None (unassigned)</option>
                     {#each slackAccounts as acc (acc.id)}
@@ -219,7 +229,7 @@
                   <button
                     type="button"
                     onclick={() => onOpenSettings?.()}
-                    class="cursor-pointer text-[11px] text-sky-400 underline hover:text-sky-300"
+                    class="cursor-pointer text-caption text-accent-hover underline"
                   >
                     Connect a Slack workspace in Settings
                   </button>
@@ -227,31 +237,31 @@
               </div>
             </div>
 
-            <div class="flex shrink-0 items-center gap-2">
-              <button
-                type="button"
+            <div class="flex shrink-0 items-center gap-ui-2">
+              <Button
+                variant={BUTTON_VARIANT.SECONDARY}
+                size={BUTTON_SIZE.SM}
                 onclick={() => onOpenProject?.(project)}
                 aria-label="Open project {project.name}"
-                class="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-700/80 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-200 transition hover:border-sky-500/50 hover:bg-slate-800 hover:text-white focus-visible:ring-2 focus-visible:ring-sky-500 focus-visible:outline-none"
               >
                 <span>Open</span>
-              </button>
+              </Button>
 
-              <button
-                type="button"
+              <Button
+                variant={BUTTON_VARIANT.SECONDARY}
+                size={BUTTON_SIZE.SM}
                 onclick={() => onSelectProject?.(project)}
-                class="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-700/80 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-200 transition hover:border-sky-500/50 hover:bg-slate-800 hover:text-white focus-visible:ring-2 focus-visible:ring-sky-500 focus-visible:outline-none"
               >
                 <span>Workflows</span>
                 <span aria-hidden="true">→</span>
-              </button>
+              </Button>
 
-              <button
-                type="button"
+              <Button
+                variant={BUTTON_VARIANT.DANGER}
+                size={BUTTON_SIZE.ICON}
                 onclick={() => onRemoveProject?.(project.id)}
                 aria-label="Remove project {project.name}"
                 title="Remove project"
-                class="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-slate-800 bg-slate-900/80 text-slate-400 transition hover:border-rose-500/40 hover:bg-rose-500/10 hover:text-rose-300 focus-visible:ring-2 focus-visible:ring-rose-500 focus-visible:outline-none"
               >
                 <svg
                   viewBox="0 0 24 24"
@@ -261,7 +271,7 @@
                   stroke-linecap="round"
                   stroke-linejoin="round"
                   aria-hidden="true"
-                  class="h-4 w-4"
+                  class="size-4"
                 >
                   <path d="M3 6h18" />
                   <path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6" />
@@ -269,7 +279,7 @@
                   <line x1="10" x2="10" y1="11" y2="17" />
                   <line x1="14" x2="14" y1="11" y2="17" />
                 </svg>
-              </button>
+              </Button>
             </div>
           </div>
         {/each}

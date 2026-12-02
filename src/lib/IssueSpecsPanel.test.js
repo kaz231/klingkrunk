@@ -1,4 +1,12 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 import {
   cleanup,
   fireEvent,
@@ -78,6 +86,17 @@ const GITHUB_SPEC = {
   agent_model: null,
   agent_effort: null,
 };
+
+beforeAll(() => {
+  Element.prototype.getAnimations ??= () => [];
+  HTMLDialogElement.prototype.showModal ??= function () {
+    this.open = true;
+  };
+  HTMLDialogElement.prototype.close ??= function () {
+    this.open = false;
+    this.dispatchEvent(new Event("close"));
+  };
+});
 
 describe("IssueSpecsPanel", () => {
   beforeEach(() => {
@@ -270,6 +289,180 @@ describe("IssueSpecsPanel", () => {
           agent_effort: null,
         }),
       );
+    });
+  });
+
+  it("allows immediate spec switching and opening editor when runner is clean or whitespace-only", async () => {
+    render(IssueSpecsPanel, {
+      specs: [JIRA_SPEC, GITHUB_SPEC],
+      projects: PROJECTS,
+      connectorStatus: { status: "connected", has_jira_write_scope: true },
+      githubAccounts: [{ id: "gh-1", status: "connected" }],
+    });
+
+    await fireEvent.input(screen.getByLabelText("Describe the task"), {
+      target: { value: "   \n  " },
+    });
+
+    await fireEvent.click(screen.getByRole("button", { name: /GitHub Bug/ }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(
+      screen.getByRole("heading", { level: 2, name: "GitHub Bug" }),
+    ).toBeTruthy();
+
+    await fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.getByLabelText("Spec Title").value).toBe("GitHub Bug");
+  });
+
+  it("guards spec switching and editor transitions when active input or draft exists, keeping state on cancel", async () => {
+    mockGenerateIssueDraft.mockResolvedValue({
+      title: "Generated title",
+      description: "Generated description",
+    });
+
+    render(IssueSpecsPanel, {
+      specs: [JIRA_SPEC, GITHUB_SPEC],
+      projects: PROJECTS,
+      connectorStatus: { status: "connected", has_jira_write_scope: true },
+      githubAccounts: [{ id: "gh-1", status: "connected" }],
+    });
+
+    const taskInput = screen.getByLabelText("Describe the task");
+    await fireEvent.input(taskInput, {
+      target: { value: "Implement rate limiting" },
+    });
+
+    // Switch spec -> dialog opens; Cancel keeps runner state intact
+    await fireEvent.click(screen.getByRole("button", { name: /GitHub Bug/ }));
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    await fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(
+      screen.getByRole("heading", { level: 2, name: "Backend Story" }),
+    ).toBeTruthy();
+    expect(screen.getByLabelText("Describe the task").value).toBe(
+      "Implement rate limiting",
+    );
+
+    // Generate a draft, then try opening Edit -> Cancel preserves draft
+    await fireEvent.click(
+      screen.getByRole("button", { name: "Generate Draft" }),
+    );
+    await screen.findByLabelText("Issue Title");
+    await fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    await fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.getByLabelText("Issue Title").value).toBe("Generated title");
+
+    // Try New Spec -> Confirm opens Create editor
+    await fireEvent.click(screen.getByRole("button", { name: /New Spec/ }));
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    await fireEvent.click(
+      screen.getByRole("button", { name: "Discard & Leave" }),
+    );
+    await waitFor(() => {
+      expect(screen.getByLabelText("Spec Title").value).toBe("");
+    });
+  });
+
+  it("cancels active draft generation via cancelIssueDraft when user confirms switching specs", async () => {
+    let resolveDraft;
+    mockGenerateIssueDraft.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveDraft = resolve;
+        }),
+    );
+    mockCancelIssueDraft.mockResolvedValue(true);
+
+    render(IssueSpecsPanel, {
+      specs: [JIRA_SPEC, GITHUB_SPEC],
+      projects: PROJECTS,
+      connectorStatus: { status: "connected", has_jira_write_scope: true },
+      githubAccounts: [{ id: "gh-1", status: "connected" }],
+    });
+
+    await fireEvent.input(screen.getByLabelText("Describe the task"), {
+      target: { value: "Generate slow draft" },
+    });
+    await fireEvent.click(
+      screen.getByRole("button", { name: "Generate Draft" }),
+    );
+    expect(mockGenerateIssueDraft).toHaveBeenCalledTimes(1);
+    const reqId = mockGenerateIssueDraft.mock.calls[0][0].requestId;
+
+    await fireEvent.click(screen.getByRole("button", { name: /GitHub Bug/ }));
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    await fireEvent.click(
+      screen.getByRole("button", { name: "Discard & Leave" }),
+    );
+
+    await waitFor(() => {
+      expect(mockCancelIssueDraft).toHaveBeenCalledWith(reqId);
+      expect(
+        screen.getByRole("heading", { level: 2, name: "GitHub Bug" }),
+      ).toBeTruthy();
+    });
+
+    // Late resolution of cancelled request must not pollute newly selected spec
+    resolveDraft({ title: "Stale draft", description: "Stale body" });
+    await waitFor(() => {
+      expect(screen.queryByLabelText("Issue Title")).toBeNull();
+    });
+  });
+
+  it("guards navigation while issue creation is in progress and ignores stale errors after confirm", async () => {
+    let rejectIssue;
+    mockGenerateIssueDraft.mockResolvedValue({
+      title: "Draft issue",
+      description: "Body",
+    });
+    mockCreateAtlassianIssue.mockImplementation(
+      () =>
+        new Promise((_resolve, reject) => {
+          rejectIssue = reject;
+        }),
+    );
+
+    render(IssueSpecsPanel, {
+      specs: [JIRA_SPEC, GITHUB_SPEC],
+      projects: PROJECTS,
+      connectorStatus: { status: "connected", has_jira_write_scope: true },
+      githubAccounts: [{ id: "gh-1", status: "connected" }],
+    });
+
+    await fireEvent.input(screen.getByLabelText("Describe the task"), {
+      target: { value: "Create slow issue" },
+    });
+    await fireEvent.click(
+      screen.getByRole("button", { name: "Generate Draft" }),
+    );
+    await screen.findByLabelText("Issue Title");
+    await fireEvent.click(
+      screen.getByRole("button", { name: "Approve & Create Issue" }),
+    );
+
+    await fireEvent.click(screen.getByRole("button", { name: /GitHub Bug/ }));
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    await fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(
+      screen.getByRole("heading", { level: 2, name: "Backend Story" }),
+    ).toBeTruthy();
+
+    await fireEvent.click(screen.getByRole("button", { name: /GitHub Bug/ }));
+    await fireEvent.click(
+      screen.getByRole("button", { name: "Discard & Leave" }),
+    );
+    await waitFor(() => {
+      expect(
+        screen.getByRole("heading", { level: 2, name: "GitHub Bug" }),
+      ).toBeTruthy();
+    });
+
+    rejectIssue(new Error("Stale creation failure"));
+    await waitFor(() => {
+      expect(screen.queryByRole("alert")).toBeNull();
     });
   });
 });

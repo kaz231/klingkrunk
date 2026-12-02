@@ -1,12 +1,16 @@
 <script>
-  import { onDestroy, onMount } from "svelte";
+  import { onDestroy, onMount, tick } from "svelte";
   import {
     detectCodingAgents,
     listCodingAgentModels,
   } from "./api/workflows.js";
+  import { APP_VIEW } from "./appViews.js";
   import { loadDynamicAgentModels } from "./codingAgents.js";
   import { isConnectorConnected } from "./connectors.js";
   import { isGithubHosting, isJiraHosting } from "./issueHosting.js";
+  import { beforeNavigate, getRouterContext } from "./router.js";
+  import { createRouterStore } from "./stores/index.js";
+  import ConfirmExitDialog from "./issueSpecs/ConfirmExitDialog.svelte";
   import IssueSpecEditor from "./issueSpecs/IssueSpecEditor.svelte";
   import IssueSpecRunner from "./issueSpecs/IssueSpecRunner.svelte";
 
@@ -30,16 +34,30 @@
     onIssueCreated,
   } = $props();
 
-  let selectedSpecId = $state(null);
-  let mode = $state(PANEL_MODE.RUN);
+  const router =
+    getRouterContext() ??
+    createRouterStore({
+      view: APP_VIEW.ISSUE_SPECS,
+      params: { specId: null, mode: PANEL_MODE.RUN },
+    });
+
   let saving = $state(false);
   let detectedAgents = $state([]);
   let agentModels = $state({});
+  let runnerRef = $state(null);
+  let pendingProceed = $state(null);
+  let confirmingExit = $state(false);
   let disposed = false;
 
   onDestroy(() => {
     disposed = true;
   });
+
+  let routeParams = $derived(
+    router.view === APP_VIEW.ISSUE_SPECS ? router.params : {},
+  );
+  let selectedSpecId = $derived(routeParams.specId ?? null);
+  let mode = $derived(routeParams.mode ?? PANEL_MODE.RUN);
 
   let atlassianConnected = $derived(isConnectorConnected(connectorStatus));
   let atlassianHasWriteScope = $derived(
@@ -69,22 +87,82 @@
     }
   });
 
+  function isRunnerGuarded() {
+    return (
+      mode === PANEL_MODE.RUN &&
+      Boolean(selectedSpec) &&
+      Boolean(runnerRef?.hasActiveWork?.())
+    );
+  }
+
+  function navigateIssueSpecs(params, options) {
+    router.navigate({ view: APP_VIEW.ISSUE_SPECS, params }, options);
+  }
+
+  beforeNavigate(({ to, cancel, proceed }) => {
+    if (confirmingExit) {
+      cancel();
+      return;
+    }
+    if (!isRunnerGuarded()) return;
+
+    const targetMode = to.params.mode ?? PANEL_MODE.RUN;
+    const targetSpecId = to.params.specId ?? selectedSpec?.id ?? null;
+    if (
+      to.view === APP_VIEW.ISSUE_SPECS &&
+      targetMode === PANEL_MODE.RUN &&
+      targetSpecId === (selectedSpec?.id ?? null)
+    ) {
+      return;
+    }
+
+    cancel();
+    pendingProceed = proceed;
+  }, router);
+
   function selectSpec(id) {
-    selectedSpecId = id;
-    mode = PANEL_MODE.RUN;
+    if (mode === PANEL_MODE.RUN && selectedSpec?.id === id) return;
+    navigateIssueSpecs({ specId: id, mode: PANEL_MODE.RUN });
+  }
+
+  function openCreateEditor() {
+    if (mode === PANEL_MODE.CREATE) return;
+    navigateIssueSpecs({
+      specId: selectedSpec?.id ?? null,
+      mode: PANEL_MODE.CREATE,
+    });
+  }
+
+  async function handleConfirmExit() {
+    if (confirmingExit) return;
+    const proceed = pendingProceed;
+    confirmingExit = true;
+    try {
+      await runnerRef?.cancelActiveGeneration?.();
+    } finally {
+      pendingProceed = null;
+      confirmingExit = false;
+    }
+    if (disposed) return;
+    await tick();
+    proceed?.();
   }
 
   async function handleSave(input) {
     saving = true;
     try {
+      let savedSpecId = null;
       if (mode === PANEL_MODE.EDIT && selectedSpec) {
         const updated = await onUpdateSpec?.(selectedSpec.id, input);
-        selectedSpecId = updated?.id ?? selectedSpec.id;
+        savedSpecId = updated?.id ?? selectedSpec.id;
       } else {
         const created = await onCreateSpec?.(input);
-        selectedSpecId = created?.id ?? null;
+        savedSpecId = created?.id ?? null;
       }
-      mode = PANEL_MODE.RUN;
+      navigateIssueSpecs(
+        { specId: savedSpecId, mode: PANEL_MODE.RUN },
+        { force: true },
+      );
     } finally {
       saving = false;
     }
@@ -92,10 +170,11 @@
 
   async function handleDelete(id) {
     await onDeleteSpec?.(id);
-    if (selectedSpecId === id) {
-      selectedSpecId = null;
-    }
-    mode = PANEL_MODE.RUN;
+    const nextSpecId = selectedSpecId === id ? null : selectedSpecId;
+    navigateIssueSpecs(
+      { specId: nextSpecId, mode: PANEL_MODE.RUN },
+      { force: true },
+    );
   }
 </script>
 
@@ -116,7 +195,7 @@
       </div>
       <button
         type="button"
-        onclick={() => (mode = PANEL_MODE.CREATE)}
+        onclick={openCreateEditor}
         class="inline-flex cursor-pointer items-center gap-1 rounded-lg bg-sky-500/15 px-2.5 py-1.5 text-xs font-medium text-sky-300 ring-1 ring-sky-500/30 transition hover:bg-sky-500/25"
       >
         <span aria-hidden="true">+</span>
@@ -201,16 +280,25 @@
         {githubConnected}
         {saving}
         onSave={handleSave}
-        onCancel={() => (mode = PANEL_MODE.RUN)}
+        onCancel={() =>
+          navigateIssueSpecs({
+            specId: selectedSpec?.id ?? null,
+            mode: PANEL_MODE.RUN,
+          })}
         {onOpenSettings}
       />
     {:else if selectedSpec}
       <IssueSpecRunner
+        bind:this={runnerRef}
         spec={selectedSpec}
         {atlassianConnected}
         {atlassianHasWriteScope}
         {githubConnected}
-        onEdit={() => (mode = PANEL_MODE.EDIT)}
+        onEdit={() =>
+          navigateIssueSpecs({
+            specId: selectedSpec.id,
+            mode: PANEL_MODE.EDIT,
+          })}
         onDelete={handleDelete}
         {onOpenSettings}
         {onIssueCreated}
@@ -230,7 +318,7 @@
           </p>
           <button
             type="button"
-            onclick={() => (mode = PANEL_MODE.CREATE)}
+            onclick={openCreateEditor}
             class="mt-5 inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-sky-500 px-4 py-2 text-xs font-semibold text-slate-950 transition hover:bg-sky-400"
           >
             <span aria-hidden="true">+</span>
@@ -241,3 +329,12 @@
     {/if}
   </section>
 </div>
+
+<ConfirmExitDialog
+  open={pendingProceed !== null}
+  confirming={confirmingExit}
+  onConfirm={handleConfirmExit}
+  onClose={() => {
+    if (!confirmingExit) pendingProceed = null;
+  }}
+/>

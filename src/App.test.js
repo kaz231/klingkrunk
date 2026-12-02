@@ -13,6 +13,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/svelte";
 import { tick } from "svelte";
 
@@ -104,6 +105,7 @@ function makeStep(overrides = {}) {
 function setupDefaultInvoke({
   tasks = [makeTask()],
   projects = [],
+  issueSpecs = [],
   stepsByTask = { 1: [makeStep()] },
   prPollStatus = {
     status: "idle",
@@ -119,6 +121,12 @@ function setupDefaultInvoke({
         return tasks;
       case "list_projects":
         return projects;
+      case "list_issue_specs":
+        return issueSpecs;
+      case "detect_coding_agents":
+        return [
+          { id: "claude", name: "Claude Code", path: "/usr/local/bin/claude" },
+        ];
       case "list_task_steps":
         return stepsByTask[args?.taskId] ?? [];
       case "list_task_telemetry":
@@ -513,5 +521,113 @@ describe("App.svelte performance & timer guards", () => {
     await flushMicrotasks();
     expect(jiraAside.hasAttribute("data-closed")).toBe(false);
     expect(jiraAside.textContent).toContain("SF-101");
+  });
+
+  it("guards sidebar view switching from Issue Specs when active work exists and cancels active draft on confirm", async () => {
+    const spec = {
+      id: 1,
+      title: "Backend Story",
+      project_id: 10,
+      project_name: "KlingKrunk",
+      project_path: "/tmp/klingkrunk",
+      issue_hosting: "jira",
+      jira_project_key: "ENG",
+      jira_issue_type: "Story",
+      github_repo: null,
+      labels: [],
+      title_spec: "Imperative",
+      description_spec: "AC",
+      agent_id: "claude",
+      agent_model: null,
+      agent_effort: null,
+    };
+
+    setupDefaultInvoke({
+      tasks: [makeTask()],
+      issueSpecs: [spec],
+    });
+
+    const baseImpl = invokeMock.getMockImplementation();
+    let resolveDraft;
+    invokeMock.mockImplementation(async (cmd, args) => {
+      if (cmd === "generate_issue_draft") {
+        return new Promise((resolve) => {
+          resolveDraft = resolve;
+        });
+      }
+      if (cmd === "cancel_issue_draft") {
+        return true;
+      }
+      return baseImpl(cmd, args);
+    });
+
+    render(App);
+    await waitFor(() => {
+      expect(screen.getByText("Implement feature")).toBeTruthy();
+    });
+
+    // Navigate to Issue Specs
+    await fireEvent.click(screen.getByRole("button", { name: /^Issue Specs/ }));
+    await screen.findByLabelText("Describe the task");
+
+    // Clean state -> immediate switch to Projects and back
+    await fireEvent.click(screen.getByRole("button", { name: /^Projects/ }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(
+      screen.getByRole("heading", { level: 1, name: "Projects" }),
+    ).toBeTruthy();
+
+    await fireEvent.click(screen.getByRole("button", { name: /^Issue Specs/ }));
+    await screen.findByLabelText("Describe the task");
+
+    // Start draft generation
+    await fireEvent.input(screen.getByLabelText("Describe the task"), {
+      target: { value: "Protect API endpoints" },
+    });
+    await fireEvent.click(
+      screen.getByRole("button", { name: "Generate Draft" }),
+    );
+    const generateCall = invokeMock.mock.calls.find(
+      ([cmd]) => cmd === "generate_issue_draft",
+    );
+    expect(generateCall).toBeTruthy();
+    const requestId = generateCall[1].requestId;
+
+    // Switching sidebar view opens confirmation dialog; Cancel stays on Issue Specs
+    await fireEvent.click(screen.getByRole("button", { name: /^Projects/ }));
+    const dialog = screen.getByRole("dialog");
+    expect(dialog).toBeTruthy();
+    await fireEvent.click(
+      within(dialog).getByRole("button", { name: "Cancel" }),
+    );
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.getByLabelText("Describe the task").value).toBe(
+      "Protect API endpoints",
+    );
+    expect(
+      invokeMock.mock.calls.some(([cmd]) => cmd === "cancel_issue_draft"),
+    ).toBe(false);
+
+    // Switching to another view (or task) and confirming cancels generation and navigates
+    await fireEvent.click(screen.getByRole("button", { name: /^Projects/ }));
+    const confirmDialog = screen.getByRole("dialog");
+    expect(confirmDialog).toBeTruthy();
+    await fireEvent.click(
+      within(confirmDialog).getByRole("button", { name: "Discard & Leave" }),
+    );
+
+    await waitFor(() => {
+      expect(
+        invokeMock.mock.calls.some(
+          ([cmd, args]) =>
+            cmd === "cancel_issue_draft" && args?.requestId === requestId,
+        ),
+      ).toBe(true);
+      expect(
+        screen.getByRole("heading", { level: 1, name: "Projects" }),
+      ).toBeTruthy();
+    });
+
+    resolveDraft?.({ title: "Late", description: "Late" });
   });
 });

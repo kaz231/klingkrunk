@@ -1,0 +1,57 @@
+:root {
+  /* Font families */
+  --ui-font-sans:
+    ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI",
+    Roboto, sans-serif;
+  --ui-font-mono:
+    ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono",
+    monospace;
+
+  /* Typography scale */
+  --ui-text-2xs: 0.625rem;
+  --ui-text-2xs-leading: 0.875rem;
+  --ui-text-caption: 0.6875rem;
+  --ui-text-caption-leading: 1rem;
+  --ui-text-xs: 0.75rem;
+  --ui-text-xs-leading: 1rem;
+  --ui-text-sm: 0.875rem;
+  --ui-text-sm-leading: 1.25rem;
+  --ui-text-base: 1rem;
+  --ui-text-base-leading: 1.5rem;
+  --ui-text-lg: 1.125rem;
+  --ui-text-lg-leading: 1.75rem;
+  --ui-text-xl: 1.25rem;
+  --ui-text-xl-leading: 1.75rem;
+
+  /* Line heights */
+  --ui-leading-tight: 1.25;
+  --ui-leading-snug: 1.375;
+  --ui-leading-normal: 1.5;
+  --ui-leading-relaxed: 1.625;
+
+  /* Font weights */
+  --ui-font-weight-normal: 400;
+  --ui-font-weight-medium: 500;
+  --ui-font-weight-semibold: 600;
+  --ui-font-weight-bold: 700;
+}
+
+@theme inline {
+  --font-ui-sans: var(--ui-font-sans);
+  --font-ui-mono: var(--ui-font-mono);
+
+  --text-2xs: var(--ui-text-2xs);
+  --text-2xs--line-height: var(--ui-text-2xs-leading);
+  --text-caption: var(--ui-text-caption);
+  --text-caption--line-height: var(--ui-text-caption-leading);
+  --text-ui-xs: var(--ui-text-xs);
+  --text-ui-xs--line-height: var(--ui-text-xs-leading);
+  --text-ui-sm: var(--ui-text-sm);
+  --text-ui-sm--line-height: var(--ui-text-sm-leading);
+  --text-ui-base: var(--ui-text-base);
+  --text-ui-base--line-height: var(--ui-text-base-leading);
+  --text-ui-lg: var(--ui-text-lg);
+  --text-ui-lg--line-height: var(--ui-text-lg-leading);
+  --text-ui-xl: var(--ui-text-xl);
+  --text-ui-xl--line-height: var(--ui-text-xl-leading);
+}

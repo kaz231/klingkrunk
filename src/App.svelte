@@ -11,15 +11,18 @@
     resolveProjectNav,
   } from "./lib/appViews.js";
   import { formatIssueCreatedToast } from "./lib/issueHosting.js";
+  import { setRouterContext } from "./lib/router.js";
   import { STEP_TYPE_PR_REVIEW } from "./lib/timeline.js";
   import {
     createConnectorsStore,
     createIssueSpecsStore,
     createProjectsStore,
+    createRouterStore,
     createTasksStore,
     createTerminalsStore,
     DEFAULT_TAB_ID,
   } from "./lib/stores/index.js";
+  import { Button, BUTTON_SIZE, BUTTON_VARIANT } from "$lib/ui";
   import Sidebar from "./lib/Sidebar.svelte";
   import SettingsDialog from "./lib/SettingsDialog.svelte";
   import CreateTaskDialog from "./lib/CreateTaskDialog.svelte";
@@ -44,11 +47,47 @@
   let settingsSection = $state("connectors");
   let createTaskOpen = $state(false);
   let taskToDelete = $state(null);
-  let activeView = $state("task");
-  let projectNav = $state(createProjectNavState());
   let rightSidebar = $state(null);
   let toast = $state(null);
   let toastSeq = 0;
+
+  /**
+   * @param {import("./lib/appViews.js").ProjectNavState} navState
+   */
+  function toProjectRoute(navState) {
+    return {
+      view: APP_VIEW.PROJECTS,
+      params: {
+        subview: navState.view,
+        projectId: navState.projectId,
+        returnTo: navState.returnTo,
+      },
+    };
+  }
+
+  const router = setRouterContext(createRouterStore(APP_VIEW.TASK));
+  let activeView = $derived(router.view);
+  let projectNav = $derived(
+    router.view === APP_VIEW.PROJECTS
+      ? {
+          view:
+            router.params.subview ??
+            (router.params.projectId != null
+              ? PROJECT_SUBVIEW.WORKFLOWS
+              : PROJECT_SUBVIEW.LIST),
+          projectId: router.params.projectId ?? null,
+          returnTo: router.params.returnTo ?? PROJECT_SUBVIEW.LIST,
+        }
+      : createProjectNavState(),
+  );
+
+  function openProjectsView() {
+    router.navigate(toProjectRoute(createProjectNavState()), {
+      onCommit: () => {
+        projectsStore.setProjectErrorMsg("");
+      },
+    });
+  }
 
   function showToast(message, type = TOAST_TYPE.SUCCESS, extra = {}) {
     toast = { id: ++toastSeq, message, type, ...extra };
@@ -80,7 +119,10 @@
     onClearTaskTabs: (taskId, opts) =>
       terminalsStore.clearTaskTabs(taskId, opts),
     onOpenTaskView: () => {
-      activeView = "task";
+      router.navigate({
+        view: APP_VIEW.TASK,
+        params: { taskId: tasksStore.selectedTaskId },
+      });
     },
     onOpenSidebar: (sidebar) => {
       rightSidebar = sidebar;
@@ -154,13 +196,16 @@
       disposeConnectors();
       disposeTasks();
       issueSpecsStore.destroy();
+      router.destroy();
       clearInterval(timeInterval);
       document.removeEventListener("click", handleExternalLinkClick, true);
     };
   });
 </script>
 
-<div class="flex h-screen flex-col overflow-hidden bg-slate-950 text-slate-100">
+<div
+  class="flex h-screen flex-col overflow-hidden bg-surface-canvas text-text-primary"
+>
   <div class="flex min-h-0 flex-1 overflow-hidden">
     <Sidebar
       tasks={tasksStore.tasks}
@@ -172,28 +217,37 @@
       atlassianConnected={connectorsStore.atlassianConnected}
       githubConnected={connectorsStore.githubConnected}
       loading={tasksStore.loading}
-      onSelectTask={(id) => {
-        if (
-          id !== tasksStore.selectedTaskId &&
-          (rightSidebar?.type === "logs" || rightSidebar?.type === "review")
-        ) {
-          rightSidebar = null;
-        }
-        tasksStore.selectTask(id);
-        activeView = "task";
-        tasksStore.setErrorMsg("");
-      }}
-      onSelectProjects={() => {
-        activeView = APP_VIEW.PROJECTS;
-        projectNav = createProjectNavState();
-        projectsStore.setProjectErrorMsg("");
-      }}
+      onSelectTask={(id) =>
+        router.navigate(
+          { view: APP_VIEW.TASK, params: { taskId: id } },
+          {
+            onCommit: () => {
+              if (
+                id !== tasksStore.selectedTaskId &&
+                (rightSidebar?.type === "logs" ||
+                  rightSidebar?.type === "review")
+              ) {
+                rightSidebar = null;
+              }
+              tasksStore.selectTask(id);
+              tasksStore.setErrorMsg("");
+            },
+          },
+        )}
+      onSelectProjects={openProjectsView}
       onSelectIssueSpecs={() => {
-        activeView = APP_VIEW.ISSUE_SPECS;
-        issueSpecsStore.refresh();
+        if (router.view === APP_VIEW.ISSUE_SPECS) {
+          issueSpecsStore.refresh();
+          return;
+        }
+        router.navigate(APP_VIEW.ISSUE_SPECS, {
+          onCommit: () => {
+            issueSpecsStore.refresh();
+          },
+        });
       }}
-      onSelectIssues={() => (activeView = "issues")}
-      onSelectGithubIssues={() => (activeView = "github-issues")}
+      onSelectIssues={() => router.navigate(APP_VIEW.ISSUES)}
+      onSelectGithubIssues={() => router.navigate(APP_VIEW.GITHUB_ISSUES)}
       onAddTask={() => (createTaskOpen = true)}
       onOpenSettings={() => (settingsOpen = true)}
     />
@@ -207,7 +261,8 @@
               resolvedProjectNav.project.id
             ] ?? null}
             backLabel={resolvedProjectNav.workflowsBackLabel}
-            onBack={() => (projectNav = navigateProjectBack(projectNav))}
+            onBack={() =>
+              router.navigate(toProjectRoute(navigateProjectBack(projectNav)))}
           />
         {:else if resolvedProjectNav.view === PROJECT_SUBVIEW.DETAIL && resolvedProjectNav.project}
           <ProjectPage
@@ -215,12 +270,14 @@
             gitInfo={projectsStore.gitInfoByProject[
               resolvedProjectNav.project.id
             ] ?? null}
-            onBack={() => (projectNav = navigateProjectBack(projectNav))}
+            onBack={() =>
+              router.navigate(toProjectRoute(navigateProjectBack(projectNav)))}
             onOpenWorkflows={(project) =>
-              (projectNav = openProjectWorkflowsNav(
-                project.id,
-                PROJECT_SUBVIEW.DETAIL,
-              ))}
+              router.navigate(
+                toProjectRoute(
+                  openProjectWorkflowsNav(project.id, PROJECT_SUBVIEW.DETAIL),
+                ),
+              )}
             onOpenFolder={projectsStore.openFolder}
           />
         {:else}
@@ -243,12 +300,13 @@
             onAssignSlackAccount={projectsStore.handleAssignSlackAccount}
             onOpenSettings={() => openSettings("connectors")}
             onOpenProject={(project) =>
-              (projectNav = openProjectDetailNav(project.id))}
+              router.navigate(toProjectRoute(openProjectDetailNav(project.id)))}
             onSelectProject={(project) =>
-              (projectNav = openProjectWorkflowsNav(
-                project.id,
-                PROJECT_SUBVIEW.LIST,
-              ))}
+              router.navigate(
+                toProjectRoute(
+                  openProjectWorkflowsNav(project.id, PROJECT_SUBVIEW.LIST),
+                ),
+              )}
           />
         {/if}
       {:else if activeView === APP_VIEW.ISSUE_SPECS}
@@ -269,25 +327,21 @@
             showToast(message, type, extra);
           }}
         />
-      {:else if activeView === "issues"}
+      {:else if activeView === APP_VIEW.ISSUES}
         <IssuesPanel
           connectorStatus={connectorsStore.connectorStatus}
           onOpenSettings={() => (settingsOpen = true)}
         />
-      {:else if activeView === "github-issues"}
+      {:else if activeView === APP_VIEW.GITHUB_ISSUES}
         <GithubIssuesPanel
           githubAccounts={connectorsStore.githubAccounts}
           projects={projectsStore.projects}
           onOpenSettings={() => openSettings("connectors")}
-          onSelectProjects={() => {
-            activeView = APP_VIEW.PROJECTS;
-            projectNav = createProjectNavState();
-            projectsStore.setProjectErrorMsg("");
-          }}
+          onSelectProjects={openProjectsView}
         />
       {:else if tasksStore.loading}
         <div
-          class="flex h-full items-center justify-center p-8 text-sm text-slate-500"
+          class="flex h-full items-center justify-center p-ui-8 text-ui-sm text-text-subtle"
         >
           Loading tasks...
         </div>
@@ -311,9 +365,9 @@
         />
 
         {#if tasksStore.errorMsg}
-          <div class="shrink-0 px-8 pt-6">
+          <div class="shrink-0 px-ui-8 pt-ui-6">
             <div
-              class="max-w-4xl rounded-lg border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-sm text-rose-300"
+              class="max-w-4xl rounded-ui-lg border border-status-danger-border bg-status-danger-subtle px-ui-4 py-ui-3 text-ui-sm text-status-danger-text"
             >
               {tasksStore.errorMsg}
             </div>
@@ -396,10 +450,10 @@
           </div>
         {/if}
       {:else}
-        <div class="flex h-full flex-col p-8">
+        <div class="flex h-full flex-col p-ui-8">
           {#if tasksStore.errorMsg}
             <div
-              class="mx-auto mb-6 w-full max-w-3xl rounded-lg border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-sm text-rose-300"
+              class="mx-auto mb-ui-6 w-full max-w-3xl rounded-ui-lg border border-status-danger-border bg-status-danger-subtle px-ui-4 py-ui-3 text-ui-sm text-status-danger-text"
             >
               {tasksStore.errorMsg}
             </div>
@@ -407,23 +461,24 @@
 
           <div class="flex flex-1 items-center justify-center">
             <div
-              class="max-w-sm rounded-2xl border border-dashed border-slate-800 bg-slate-900/40 p-8 text-center"
+              class="max-w-sm rounded-ui-2xl border border-dashed border-border-subtle bg-surface-subtle p-ui-8 text-center"
             >
-              <h2 class="text-base font-semibold text-slate-200">
+              <h2 class="text-ui-base font-semibold text-text-primary">
                 No tasks yet
               </h2>
-              <p class="mt-2 text-sm text-slate-400">
+              <p class="mt-ui-2 text-ui-sm text-text-muted">
                 Create a task by pairing a Jira issue with a local project and a
                 dedicated git worktree.
               </p>
-              <button
-                type="button"
+              <Button
+                variant={BUTTON_VARIANT.PRIMARY}
+                size={BUTTON_SIZE.MD}
+                class="mt-ui-5"
                 onclick={() => (createTaskOpen = true)}
-                class="mt-5 inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-sky-500 px-4 py-2 text-sm font-medium text-slate-950 transition hover:bg-sky-400 active:bg-sky-600"
               >
                 <span aria-hidden="true">+</span>
                 <span>New Task</span>
-              </button>
+              </Button>
             </div>
           </div>
         </div>
@@ -431,19 +486,19 @@
 
       <div
         class="relative min-h-0 flex-1"
-        class:hidden={activeView !== "task" ||
+        class:hidden={activeView !== APP_VIEW.TASK ||
           !tasksStore.selectedTask ||
           taskTabs.length === 0 ||
           activeTabId === DEFAULT_TAB_ID}
       >
         {#each terminalsStore.tabs as tab (tab.id)}
           {@const isActive =
-            activeView === "task" &&
+            activeView === APP_VIEW.TASK &&
             tasksStore.selectedTask !== null &&
             tab.taskId === tasksStore.selectedTask.id &&
             tab.id === activeTabId}
           <div
-            class="h-full w-full"
+            class="size-full"
             class:hidden={!isActive}
             role="tabpanel"
             data-testid="terminal-panel"
@@ -462,7 +517,7 @@
     </main>
 
     <RightSidebar
-      open={activeView === "task" &&
+      open={activeView === APP_VIEW.TASK &&
         tasksStore.selectedTask !== null &&
         rightSidebar !== null}
       mode={rightSidebar?.type ?? null}

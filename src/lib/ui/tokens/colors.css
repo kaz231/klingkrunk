@@ -1,0 +1,94 @@
+:root {
+  color-scheme: dark;
+
+  /* Surface tokens */
+  --ui-surface-canvas: #020617;
+  --ui-surface-base: #0f172a;
+  --ui-surface-subtle: rgb(15 23 42 / 0.5);
+  --ui-surface-elevated: #1e293b;
+  --ui-surface-hover: #334155;
+  --ui-surface-backdrop: rgb(2 6 23 / 0.75);
+
+  /* Text tokens */
+  --ui-text-strong: #ffffff;
+  --ui-text-primary: #f1f5f9;
+  --ui-text-secondary: #cbd5e1;
+  --ui-text-muted: #94a3b8;
+  --ui-text-subtle: #64748b;
+  --ui-text-inverse: #020617;
+
+  /* Border tokens */
+  --ui-border-subtle: #1e293b;
+  --ui-border-default: #334155;
+  --ui-border-strong: #475569;
+
+  /* Accent & focus tokens */
+  --ui-accent-primary: #0ea5e9;
+  --ui-accent-hover: #38bdf8;
+  --ui-accent-subtle: rgb(14 165 233 / 0.15);
+  --ui-accent-border: rgb(14 165 233 / 0.4);
+  --ui-focus-ring: #0ea5e9;
+
+  /* Semantic status tokens */
+  --ui-status-success: #10b981;
+  --ui-status-success-hover: #34d399;
+  --ui-status-success-subtle: rgb(16 185 129 / 0.1);
+  --ui-status-success-border: rgb(16 185 129 / 0.4);
+  --ui-status-success-text: #a7f3d0;
+
+  --ui-status-warning: #f59e0b;
+  --ui-status-warning-hover: #fbbf24;
+  --ui-status-warning-subtle: rgb(245 158 11 / 0.1);
+  --ui-status-warning-border: rgb(245 158 11 / 0.3);
+  --ui-status-warning-text: #fde68a;
+
+  --ui-status-danger: #f43f5e;
+  --ui-status-danger-hover: #fb7185;
+  --ui-status-danger-subtle: rgb(244 63 94 / 0.1);
+  --ui-status-danger-border: rgb(244 63 94 / 0.35);
+  --ui-status-danger-text: #fecdd3;
+}
+
+@theme inline {
+  --color-surface-canvas: var(--ui-surface-canvas);
+  --color-surface-base: var(--ui-surface-base);
+  --color-surface-subtle: var(--ui-surface-subtle);
+  --color-surface-elevated: var(--ui-surface-elevated);
+  --color-surface-hover: var(--ui-surface-hover);
+  --color-surface-backdrop: var(--ui-surface-backdrop);
+
+  --color-text-strong: var(--ui-text-strong);
+  --color-text-primary: var(--ui-text-primary);
+  --color-text-secondary: var(--ui-text-secondary);
+  --color-text-muted: var(--ui-text-muted);
+  --color-text-subtle: var(--ui-text-subtle);
+  --color-text-inverse: var(--ui-text-inverse);
+
+  --color-border-subtle: var(--ui-border-subtle);
+  --color-border-default: var(--ui-border-default);
+  --color-border-strong: var(--ui-border-strong);
+
+  --color-accent-primary: var(--ui-accent-primary);
+  --color-accent-hover: var(--ui-accent-hover);
+  --color-accent-subtle: var(--ui-accent-subtle);
+  --color-accent-border: var(--ui-accent-border);
+  --color-focus-ring: var(--ui-focus-ring);
+
+  --color-status-success: var(--ui-status-success);
+  --color-status-success-hover: var(--ui-status-success-hover);
+  --color-status-success-subtle: var(--ui-status-success-subtle);
+  --color-status-success-border: var(--ui-status-success-border);
+  --color-status-success-text: var(--ui-status-success-text);
+
+  --color-status-warning: var(--ui-status-warning);
+  --color-status-warning-hover: var(--ui-status-warning-hover);
+  --color-status-warning-subtle: var(--ui-status-warning-subtle);
+  --color-status-warning-border: var(--ui-status-warning-border);
+  --color-status-warning-text: var(--ui-status-warning-text);
+
+  --color-status-danger: var(--ui-status-danger);
+  --color-status-danger-hover: var(--ui-status-danger-hover);
+  --color-status-danger-subtle: var(--ui-status-danger-subtle);
+  --color-status-danger-border: var(--ui-status-danger-border);
+  --color-status-danger-text: var(--ui-status-danger-text);
+}
