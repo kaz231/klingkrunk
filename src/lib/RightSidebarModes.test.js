@@ -124,7 +124,9 @@ describe("RightSidebar 4-mode coverage", () => {
             html_url: null,
           },
         ],
-        comments_count: 1,
+        comments_count: 3,
+        resolved_comments_count: 1,
+        review_threads_count: 2,
         comments: [
           {
             id: 20,
@@ -135,6 +137,29 @@ describe("RightSidebar 4-mode coverage", () => {
             body: "Nice",
             created_at: "2026-11-28T10:05:00Z",
             html_url: null,
+            is_resolved: true,
+          },
+          {
+            id: 21,
+            author: "dave",
+            kind: "review",
+            path: "src/lib/api.js",
+            line: 8,
+            body: "Needs retry",
+            created_at: "2026-11-28T10:06:00Z",
+            html_url: null,
+            is_resolved: false,
+          },
+          {
+            id: 22,
+            author: "eve",
+            kind: "issue",
+            path: null,
+            line: null,
+            body: "Deployed to staging",
+            created_at: "2026-11-28T10:07:00Z",
+            html_url: null,
+            is_resolved: null,
           },
         ],
       },
@@ -146,6 +171,11 @@ describe("RightSidebar 4-mode coverage", () => {
     expect(screen.getByText("All passed")).toBeTruthy();
     expect(screen.getByText("1 approved")).toBeTruthy();
     expect(screen.getByText("src/App.svelte:12")).toBeTruthy();
+    expect(
+      screen.getByTestId("pr-drawer-comments-badge").textContent.trim(),
+    ).toBe("1/2 resolved");
+    expect(screen.getByText("Resolved")).toBeTruthy();
+    expect(screen.getByText("Unresolved")).toBeTruthy();
 
     await fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
     expect(onRefreshPr).toHaveBeenCalledTimes(1);

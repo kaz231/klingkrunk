@@ -2,7 +2,12 @@
   import { formatExactDate } from "../date.js";
   import { safeHttpUrl } from "../format.js";
   import {
+    hasResolvedCommentCounts,
     prChecksBadgeClasses,
+    prCommentResolutionBadgeClasses,
+    prCommentResolutionLabel,
+    prCommentsBadgeClasses,
+    prCommentsLabel,
     prReviewBadgeClasses,
     prStateBadgeClasses,
     prStateLabel,
@@ -271,9 +276,22 @@
 
     <!-- Comments -->
     <section class="mt-5">
-      <h3 class="text-xs font-medium tracking-wide text-slate-400 uppercase">
-        Comments ({prDetails.comments_count})
-      </h3>
+      <div class="flex items-center justify-between gap-2">
+        <h3 class="text-xs font-medium tracking-wide text-slate-400 uppercase">
+          Comments ({prDetails.comments_count})
+        </h3>
+        {#if hasResolvedCommentCounts(prDetails)}
+          <span
+            data-testid="pr-drawer-comments-badge"
+            class="rounded-full border px-2 py-0.5 text-[11px] font-medium {prCommentsBadgeClasses(
+              prDetails.resolved_comments_count,
+              prDetails.review_threads_count,
+            )}"
+          >
+            {prCommentsLabel(prDetails)}
+          </span>
+        {/if}
+      </div>
 
       {#if prDetails.comments.length === 0}
         <p class="mt-2 text-xs text-slate-500 italic">No comments yet.</p>
@@ -300,6 +318,15 @@
                       class="rounded bg-slate-900 px-1.5 py-0.5 text-[10px] text-slate-400 ring-1 ring-slate-800"
                     >
                       Conversation
+                    </span>
+                  {/if}
+                  {#if typeof comment.is_resolved === "boolean"}
+                    <span
+                      class="rounded-full border px-2 py-0.5 text-[10px] font-medium {prCommentResolutionBadgeClasses(
+                        comment.is_resolved,
+                      )}"
+                    >
+                      {prCommentResolutionLabel(comment.is_resolved)}
                     </span>
                   {/if}
                 </div>

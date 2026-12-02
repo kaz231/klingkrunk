@@ -1923,6 +1923,7 @@ pub struct PrCommentItem {
     pub path: Option<String>,
     pub line: Option<i64>,
     pub kind: String,
+    pub is_resolved: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1941,6 +1942,8 @@ pub struct PullRequestDetails {
     pub changes_requested_count: usize,
     pub reviews: Vec<PrReviewItem>,
     pub comments_count: usize,
+    pub resolved_comments_count: Option<usize>,
+    pub review_threads_count: Option<usize>,
     pub comments: Vec<PrCommentItem>,
 }
 
@@ -2297,8 +2300,17 @@ struct GithubMcpReviewThreadsResponseDto {
 
 #[derive(Debug, Deserialize)]
 struct GithubMcpReviewThreadDto {
+    #[serde(default, alias = "isResolved")]
+    is_resolved: Option<bool>,
     #[serde(default)]
     comments: Vec<GithubMcpReviewCommentDto>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ParsedMcpReviewComments {
+    comments: Vec<PrCommentItem>,
+    resolved_comments_count: Option<usize>,
+    review_threads_count: Option<usize>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -2322,8 +2334,8 @@ struct GithubMcpReviewCommentDto {
 }
 
 /// Parses GitHub MCP `pull_request_read` (`method: "get_review_comments"`) responses,
-/// which return `MinimalReviewThreadsResponse` (`{ review_threads: [{ comments: [...] }] }`).
-fn parse_mcp_review_comments(value: &Value) -> Result<Vec<PrCommentItem>, String> {
+/// which return `MinimalReviewThreadsResponse` (`{ review_threads: [{ is_resolved, comments: [...] }] }`).
+fn parse_mcp_review_comments(value: &Value) -> Result<ParsedMcpReviewComments, String> {
     let parsed: GithubMcpReviewThreadsResponseDto =
         serde_json::from_value(value.clone()).map_err(|err| {
             let snippet: String = value.to_string().chars().take(240).collect();
@@ -2334,7 +2346,24 @@ fn parse_mcp_review_comments(value: &Value) -> Result<Vec<PrCommentItem>, String
         })?;
 
     let mut comments = Vec::new();
+    let mut resolved_threads = 0usize;
+    let mut total_threads = 0usize;
+    let mut missing_resolution = false;
+
     for thread in parsed.review_threads {
+        match thread.is_resolved {
+            Some(true) => {
+                total_threads += 1;
+                resolved_threads += 1;
+            }
+            Some(false) => {
+                total_threads += 1;
+            }
+            None => {
+                missing_resolution = true;
+            }
+        }
+
         for item in thread.comments {
             let body = item.body.unwrap_or_default().trim().to_string();
             if body.is_empty() {
@@ -2356,10 +2385,22 @@ fn parse_mcp_review_comments(value: &Value) -> Result<Vec<PrCommentItem>, String
                 path: item.path,
                 line: item.line.or(item.original_line),
                 kind: "review".to_string(),
+                is_resolved: thread.is_resolved,
             });
         }
     }
-    Ok(comments)
+
+    let (resolved_comments_count, review_threads_count) = if missing_resolution {
+        (None, None)
+    } else {
+        (Some(resolved_threads), Some(total_threads))
+    };
+
+    Ok(ParsedMcpReviewComments {
+        comments,
+        resolved_comments_count,
+        review_threads_count,
+    })
 }
 
 fn parse_comments_from_value(value: &Value, kind: &str) -> Vec<PrCommentItem> {
@@ -2407,6 +2448,7 @@ fn parse_comments_from_value(value: &Value, kind: &str) -> Vec<PrCommentItem> {
             path,
             line,
             kind: kind.to_string(),
+            is_resolved: None,
         });
     }
     comments
@@ -2605,36 +2647,42 @@ pub async fn get_task_pr_details_with_endpoints(
         }
     };
 
-    let review_comments = match call_github_tool_checked(
-        &mut session,
-        "pull_request_read",
-        json!({
-            "method": "get_review_comments",
-            "owner": owner,
-            "repo": repo,
-            "pullNumber": pull_number,
-            "perPage": 100,
-        }),
-    )
-    .await
-    .and_then(|val| parse_mcp_review_comments(&unwrap_json_value(val)))
-    {
-        Ok(comments) => comments,
-        Err(_) => {
-            let url = format!(
-                "{api_base}/repos/{owner}/{repo}/pulls/{pull_number}/comments?per_page=100"
-            );
-            github_rest_get_json(
-                session.http(),
-                session.access_token(),
-                &url,
-                endpoints.http_fallback.as_ref(),
-            )
-            .await
-            .map(|v| parse_comments_from_value(&v, "review"))
-            .unwrap_or_default()
-        }
-    };
+    let (review_comments, resolved_comments_count, review_threads_count) =
+        match call_github_tool_checked(
+            &mut session,
+            "pull_request_read",
+            json!({
+                "method": "get_review_comments",
+                "owner": owner,
+                "repo": repo,
+                "pullNumber": pull_number,
+                "perPage": 100,
+            }),
+        )
+        .await
+        .and_then(|val| parse_mcp_review_comments(&unwrap_json_value(val)))
+        {
+            Ok(parsed) => (
+                parsed.comments,
+                parsed.resolved_comments_count,
+                parsed.review_threads_count,
+            ),
+            Err(_) => {
+                let url = format!(
+                    "{api_base}/repos/{owner}/{repo}/pulls/{pull_number}/comments?per_page=100"
+                );
+                let fallback_comments = github_rest_get_json(
+                    session.http(),
+                    session.access_token(),
+                    &url,
+                    endpoints.http_fallback.as_ref(),
+                )
+                .await
+                .map(|v| parse_comments_from_value(&v, "review"))
+                .unwrap_or_default();
+                (fallback_comments, None, None)
+            }
+        };
 
     let mut comments = Vec::with_capacity(issue_comments.len() + review_comments.len());
     comments.extend(issue_comments);
@@ -2657,6 +2705,8 @@ pub async fn get_task_pr_details_with_endpoints(
         changes_requested_count,
         reviews,
         comments_count,
+        resolved_comments_count,
+        review_threads_count,
         comments,
     })
 }
@@ -3230,7 +3280,10 @@ mod tests {
             }
         });
 
-        let comments = parse_mcp_review_comments(&payload).unwrap();
+        let parsed = parse_mcp_review_comments(&payload).unwrap();
+        assert_eq!(parsed.resolved_comments_count, Some(0));
+        assert_eq!(parsed.review_threads_count, Some(2));
+        let comments = parsed.comments;
         assert_eq!(comments.len(), 3);
 
         assert_eq!(comments[0].author, "Copilot");
@@ -3238,6 +3291,7 @@ mod tests {
         assert_eq!(comments[0].path.as_deref(), Some("shopify/client.go"));
         assert_eq!(comments[0].line, Some(70));
         assert_eq!(comments[0].kind, "review");
+        assert_eq!(comments[0].is_resolved, Some(false));
         assert_eq!(
             comments[0].html_url.as_deref(),
             Some("https://github.com/livechat/api/pull/7694#discussion_r1")
@@ -3245,14 +3299,111 @@ mod tests {
 
         assert_eq!(comments[1].author, "kaz231");
         assert_eq!(comments[1].line, Some(408));
+        assert_eq!(comments[1].is_resolved, Some(false));
 
         assert_eq!(comments[2].author, "unknown");
         assert_eq!(comments[2].line, None);
+        assert_eq!(comments[2].is_resolved, Some(false));
 
         let empty = parse_mcp_review_comments(&json!({ "review_threads": [] })).unwrap();
-        assert!(empty.is_empty());
+        assert!(empty.comments.is_empty());
+        assert_eq!(empty.resolved_comments_count, Some(0));
+        assert_eq!(empty.review_threads_count, Some(0));
 
         assert!(parse_mcp_review_comments(&json!({ "comments": [] })).is_err());
         assert!(parse_mcp_review_comments(&json!([])).is_err());
+    }
+
+    #[test]
+    fn parses_resolved_review_threads_counts_and_missing_metadata() {
+        let mixed = json!({
+            "review_threads": [
+                {
+                    "id": "PRRT_1",
+                    "is_resolved": true,
+                    "comments": [
+                        { "id": 101, "body": "Fix typo", "author": "alice", "path": "a.rs", "line": 10 },
+                        { "id": 102, "body": "Done", "author": "bob", "path": "a.rs", "line": 10 }
+                    ]
+                },
+                {
+                    "id": "PRRT_2",
+                    "isResolved": false,
+                    "comments": [
+                        { "id": 103, "body": "Add test", "author": "alice", "path": "b.rs", "line": 20 }
+                    ]
+                },
+                {
+                    "id": "PRRT_3",
+                    "is_resolved": true,
+                    "comments": [
+                        { "id": 104, "body": "Nit resolved", "author": "carol", "path": "c.rs", "line": 5 }
+                    ]
+                }
+            ]
+        });
+
+        let parsed = parse_mcp_review_comments(&mixed).unwrap();
+        // 2 of 3 review threads resolved (even though 4 total comments exist across threads)
+        assert_eq!(parsed.resolved_comments_count, Some(2));
+        assert_eq!(parsed.review_threads_count, Some(3));
+        assert_eq!(parsed.comments.len(), 4);
+        assert_eq!(parsed.comments[0].is_resolved, Some(true));
+        assert_eq!(parsed.comments[1].is_resolved, Some(true));
+        assert_eq!(parsed.comments[2].is_resolved, Some(false));
+        assert_eq!(parsed.comments[3].is_resolved, Some(true));
+
+        let all_resolved = json!({
+            "review_threads": [
+                {
+                    "id": "PRRT_1",
+                    "is_resolved": true,
+                    "comments": [{ "body": "Fixed", "author": "bob" }]
+                },
+                {
+                    "id": "PRRT_2",
+                    "is_resolved": true,
+                    "comments": [{ "body": "LGTM", "author": "alice" }]
+                }
+            ]
+        });
+        let parsed_all = parse_mcp_review_comments(&all_resolved).unwrap();
+        assert_eq!(parsed_all.resolved_comments_count, Some(2));
+        assert_eq!(parsed_all.review_threads_count, Some(2));
+        assert!(
+            parsed_all
+                .comments
+                .iter()
+                .all(|c| c.is_resolved == Some(true))
+        );
+
+        // Missing is_resolved metadata degrades gracefully to None counts
+        let missing_meta = json!({
+            "review_threads": [
+                {
+                    "id": "PRRT_1",
+                    "comments": [{ "body": "Legacy thread", "author": "alice" }]
+                }
+            ]
+        });
+        let parsed_missing = parse_mcp_review_comments(&missing_meta).unwrap();
+        assert_eq!(parsed_missing.resolved_comments_count, None);
+        assert_eq!(parsed_missing.review_threads_count, None);
+        assert_eq!(parsed_missing.comments.len(), 1);
+        assert_eq!(parsed_missing.comments[0].is_resolved, None);
+
+        // REST fallback parser leaves is_resolved as None
+        let rest_payload = json!([
+            {
+                "id": 500,
+                "user": { "login": "alice" },
+                "body": "REST comment",
+                "path": "src/main.rs",
+                "line": 12
+            }
+        ]);
+        let rest_comments = parse_comments_from_value(&rest_payload, "review");
+        assert_eq!(rest_comments.len(), 1);
+        assert_eq!(rest_comments[0].is_resolved, None);
     }
 }

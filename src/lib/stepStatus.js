@@ -136,3 +136,78 @@ export function prReviewBadgeClasses(status) {
       return "border-slate-700 bg-slate-800/80 text-slate-400";
   }
 }
+
+/**
+ * Returns whether a pull request details payload includes review thread resolution counts.
+ * @param {{
+ *   resolved_comments_count?: number | null,
+ *   review_threads_count?: number | null,
+ * } | null | undefined} prDetails
+ * @returns {boolean}
+ */
+export function hasResolvedCommentCounts(prDetails) {
+  return (
+    typeof prDetails?.resolved_comments_count === "number" &&
+    typeof prDetails?.review_threads_count === "number" &&
+    prDetails.review_threads_count > 0
+  );
+}
+
+/**
+ * Returns Tailwind classes for a PR comments resolution badge.
+ * Returns green emerald classes when all review threads are resolved (`totalCount > 0 && resolvedCount === totalCount`),
+ * and neutral slate classes otherwise.
+ * @param {number | null | undefined} resolvedCount
+ * @param {number | null | undefined} totalCount
+ * @returns {string}
+ */
+export function prCommentsBadgeClasses(resolvedCount, totalCount) {
+  if (
+    typeof resolvedCount === "number" &&
+    typeof totalCount === "number" &&
+    totalCount > 0 &&
+    resolvedCount === totalCount
+  ) {
+    return "border-emerald-500/35 bg-emerald-500/10 text-emerald-300";
+  }
+  return "border-slate-700/80 bg-slate-900 text-slate-300";
+}
+
+/**
+ * Returns a human-readable label for a PR comments summary badge.
+ * Displays `resolved/total resolved` when review thread counts are available (`total > 0`),
+ * otherwise falls back to the total comment count (`N comment(s)`).
+ * @param {{
+ *   comments_count?: number | null,
+ *   resolved_comments_count?: number | null,
+ *   review_threads_count?: number | null,
+ * } | null | undefined} prDetails
+ * @returns {string}
+ */
+export function prCommentsLabel(prDetails) {
+  if (hasResolvedCommentCounts(prDetails)) {
+    return `${prDetails?.resolved_comments_count}/${prDetails?.review_threads_count} resolved`;
+  }
+  const count = prDetails?.comments_count ?? 0;
+  return `${count} ${count === 1 ? "comment" : "comments"}`;
+}
+
+/**
+ * Returns Tailwind classes for an individual PR review comment resolution badge.
+ * @param {boolean} isResolved
+ * @returns {string}
+ */
+export function prCommentResolutionBadgeClasses(isResolved) {
+  return isResolved
+    ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-300"
+    : "border-slate-700 bg-slate-800/80 text-slate-300";
+}
+
+/**
+ * Returns a human-readable label for an individual PR review comment resolution state.
+ * @param {boolean} isResolved
+ * @returns {string}
+ */
+export function prCommentResolutionLabel(isResolved) {
+  return isResolved ? "Resolved" : "Unresolved";
+}

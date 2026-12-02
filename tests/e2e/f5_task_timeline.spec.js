@@ -490,6 +490,97 @@ test.describe("Tier 1 — F5 Task Execution Timeline Core Flows", () => {
         .first(),
     ).toBeVisible();
   });
+
+  test("T1.7 PR comments badge shows neutral slate styling for partial resolution and green emerald when all resolved", async ({
+    app,
+  }) => {
+    const prUrl = "https://github.com/acme/klingkrunk/pull/88";
+    const partialPr = createPrDetails({
+      url: prUrl,
+      comments_count: 6,
+      resolved_comments_count: 3,
+      review_threads_count: 5,
+      comments: [
+        {
+          id: 701,
+          author: "reviewer1",
+          body: "General discussion comment.",
+          created_at: "2026-11-28T10:14:00Z",
+          html_url: `${prUrl}#issuecomment-701`,
+          path: null,
+          line: null,
+          kind: "issue",
+          is_resolved: null,
+        },
+        {
+          id: 702,
+          author: "reviewer2",
+          body: "Fixed null check.",
+          created_at: "2026-11-28T10:15:00Z",
+          html_url: `${prUrl}#discussion_r702`,
+          path: "src/auth.js",
+          line: 12,
+          kind: "review",
+          is_resolved: true,
+        },
+        {
+          id: 703,
+          author: "reviewer2",
+          body: "Please add an assertion here.",
+          created_at: "2026-11-28T10:16:00Z",
+          html_url: `${prUrl}#discussion_r703`,
+          path: "src/auth.js",
+          line: 42,
+          kind: "review",
+          is_resolved: false,
+        },
+      ],
+    });
+
+    await app.boot(
+      createPopulatedSeed({
+        prDetailsByTask: { 1: partialPr },
+        prDetailsByUrl: { [prUrl]: partialPr },
+      }),
+    );
+
+    const badge = app.timeline.prCommentsBadge;
+    await expect(badge).toHaveText("3/5 resolved");
+    await expect(badge).toHaveClass(/slate/);
+    await expect(badge).not.toHaveClass(/emerald/);
+
+    await app.taskHeader.openPrDetails();
+    await expect(app.drawer.pr.commentsBadge).toHaveText("3/5 resolved");
+    await expect(app.drawer.pr.commentsBadge).toHaveClass(/slate/);
+    await expect(
+      app.drawer.pr.commentResolutionBadges("Resolved"),
+    ).toBeVisible();
+    await expect(
+      app.drawer.pr.commentResolutionBadges("Unresolved"),
+    ).toBeVisible();
+
+    const allResolvedPr = createPrDetails({
+      ...partialPr,
+      resolved_comments_count: 5,
+      review_threads_count: 5,
+      comments: partialPr.comments.map((c) =>
+        c.kind === "review" ? { ...c, is_resolved: true } : c,
+      ),
+    });
+    await app.overrideCommand("get_task_pr_details", {
+      result: allResolvedPr,
+    });
+    await app.drawer.pr.refresh();
+
+    await expect(badge).toHaveText("5/5 resolved");
+    await expect(badge).toHaveClass(/emerald/);
+    await expect(badge).not.toHaveClass(/slate/);
+    await expect(app.drawer.pr.commentsBadge).toHaveText("5/5 resolved");
+    await expect(app.drawer.pr.commentsBadge).toHaveClass(/emerald/);
+    await expect(
+      app.drawer.pr.commentResolutionBadges("Unresolved"),
+    ).toHaveCount(0);
+  });
 });
 
 test.describe("Tier 2 — F5 Task Execution Timeline Boundary & Error Cases", () => {

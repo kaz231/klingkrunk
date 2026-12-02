@@ -4,10 +4,15 @@ export class PrDetailsDrawer {
     this.root = page.locator("aside[aria-label='Pull request details']");
     this.closeButton = this.root.getByRole("button", { name: "Close sidebar" });
     this.refreshButton = this.root.getByRole("button", { name: "Refresh" });
+    this.commentsBadge = this.root.getByTestId("pr-drawer-comments-badge");
   }
 
   sectionHeading(name) {
     return this.root.getByRole("heading", { level: 3, name });
+  }
+
+  commentResolutionBadges(label) {
+    return this.root.getByText(label, { exact: true });
   }
 
   link(name) {
