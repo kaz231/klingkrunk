@@ -1,5 +1,6 @@
+// @vitest-environment node
 import { ESLint } from "eslint";
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 import { isLintableFile, parseCliArgs } from "./lint-design-system.mjs";
 
 const eslint = new ESLint();
@@ -32,7 +33,13 @@ describe("lint-design-system helpers", () => {
   });
 });
 
-describe("design system ESLint rules", () => {
+describe("design system ESLint rules", { timeout: 15_000 }, () => {
+  beforeAll(async () => {
+    // Warm up ESLint and eslint-plugin-better-tailwindcss's Tailwind v4 workers
+    // (multiple classes ensure ordering/conflict workers initialize too)
+    // so cold-start compilation on slower CI runners does not time out a test.
+    await lintText('<div class="flex items-center"></div>');
+  }, 30_000);
   it("allows valid design token classes with zero errors or warnings", async () => {
     const messages = await lintText(`
       <button
