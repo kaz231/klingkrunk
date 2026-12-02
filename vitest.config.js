@@ -9,7 +9,7 @@ export default mergeConfig(
     resolve: process.env.VITEST ? { conditions: ["browser"] } : undefined,
     test: {
       environment: "jsdom",
-      include: ["src/**/*.test.js"],
+      include: ["src/**/*.test.js", "scripts/**/*.test.js"],
       exclude: [...configDefaults.exclude, "tests/e2e/**"],
       benchmark: {
         include: ["src/**/*.bench.js"],

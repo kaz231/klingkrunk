@@ -1,0 +1,65 @@
+<script module>
+  export const BUTTON_VARIANT = Object.freeze({
+    PRIMARY: "primary",
+    SECONDARY: "secondary",
+    WARNING: "warning",
+    DANGER: "danger",
+    GHOST: "ghost",
+  });
+
+  export const BUTTON_SIZE = Object.freeze({
+    SM: "sm",
+    MD: "md",
+    ICON: "icon",
+  });
+
+  const BASE_CLASSES =
+    "inline-flex cursor-pointer items-center justify-center rounded-ui-md transition focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50";
+
+  const VARIANT_CLASSES = Object.freeze({
+    [BUTTON_VARIANT.PRIMARY]:
+      "bg-accent-primary font-semibold text-text-inverse hover:bg-accent-hover",
+    [BUTTON_VARIANT.SECONDARY]:
+      "border border-border-default bg-surface-elevated font-medium text-text-primary hover:bg-surface-hover",
+    [BUTTON_VARIANT.WARNING]:
+      "bg-status-warning font-semibold text-text-inverse hover:bg-status-warning-hover",
+    [BUTTON_VARIANT.DANGER]:
+      "border border-status-danger-border bg-status-danger-subtle font-medium text-status-danger-text hover:bg-status-danger/20",
+    [BUTTON_VARIANT.GHOST]:
+      "text-text-muted hover:bg-surface-elevated hover:text-text-strong",
+  });
+
+  const SIZE_CLASSES = Object.freeze({
+    [BUTTON_SIZE.SM]: "gap-ui-1-5 px-ui-3 py-ui-1-5 text-ui-xs",
+    [BUTTON_SIZE.MD]: "gap-ui-2 px-ui-4 py-ui-2 text-ui-sm",
+    [BUTTON_SIZE.ICON]: "h-ui-7 w-ui-7",
+  });
+</script>
+
+<script>
+  let {
+    type = "button",
+    variant = BUTTON_VARIANT.SECONDARY,
+    size = BUTTON_SIZE.SM,
+    disabled = false,
+    class: className = "",
+    children,
+    ...rest
+  } = $props();
+
+  let variantClass = $derived(
+    VARIANT_CLASSES[variant] ?? VARIANT_CLASSES[BUTTON_VARIANT.SECONDARY],
+  );
+  let sizeClass = $derived(SIZE_CLASSES[size] ?? SIZE_CLASSES[BUTTON_SIZE.SM]);
+</script>
+
+<button
+  {type}
+  {disabled}
+  data-variant={variant}
+  data-size={size}
+  class="{BASE_CLASSES} {variantClass} {sizeClass} {className}"
+  {...rest}
+>
+  {@render children?.()}
+</button>
