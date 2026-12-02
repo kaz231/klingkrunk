@@ -1,13 +1,21 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import path from "node:path";
-import {
-  formatViolations,
-  isLintableFrontendFile,
-  lintDesignSystemSource,
-} from "./designSystemLint.mjs";
+import { ESLint } from "eslint";
 
 const DEFAULT_BASE_REFS = ["origin/main", "main", "origin/master", "master"];
+const ESLINT_EXTENSIONS = [".js", ".mjs", ".svelte"];
+
+function normalizePath(filePath) {
+  return String(filePath || "")
+    .replaceAll("\\", "/")
+    .replace(/^\.\//, "");
+}
+
+export function isLintableFile(filePath) {
+  const normalized = normalizePath(filePath);
+  return ESLINT_EXTENSIONS.some((ext) => normalized.endsWith(ext));
+}
 
 function runGit(args) {
   return execFileSync("git", args, {
@@ -100,7 +108,7 @@ function collectAllFrontendFiles() {
   return Array.from(new Set([...tracked, ...untracked]));
 }
 
-function parseCliArgs(argv) {
+export function parseCliArgs(argv) {
   let checkAll = false;
   let baseRef = "";
   const explicitFiles = [];
@@ -120,7 +128,7 @@ function parseCliArgs(argv) {
   return { checkAll, baseRef, explicitFiles };
 }
 
-function main() {
+async function main() {
   const { checkAll, baseRef, explicitFiles } = parseCliArgs(
     process.argv.slice(2),
   );
@@ -133,23 +141,47 @@ function main() {
         : collectChangedFiles(baseRef);
 
   const filesToCheck = candidateFiles.filter(
-    (file) => isLintableFrontendFile(file) && existsSync(path.resolve(file)),
+    (file) => isLintableFile(file) && existsSync(path.resolve(file)),
   );
 
-  const violations = [];
-  for (const file of filesToCheck) {
-    const content = readFileSync(path.resolve(file), "utf8");
-    violations.push(...lintDesignSystemSource(file, content));
+  if (filesToCheck.length === 0) {
+    return;
   }
 
-  if (violations.length > 0) {
-    console.error("Design system lint failed:\n");
-    console.error(formatViolations(violations));
+  const eslint = new ESLint();
+  const nonIgnoredFiles = [];
+  for (const file of filesToCheck) {
+    if (!(await eslint.isPathIgnored(file))) {
+      nonIgnoredFiles.push(file);
+    }
+  }
+
+  if (nonIgnoredFiles.length === 0) {
+    return;
+  }
+
+  const results = await eslint.lintFiles(nonIgnoredFiles);
+  const totalErrors = results.reduce((sum, r) => sum + r.errorCount, 0);
+  const totalWarnings = results.reduce((sum, r) => sum + r.warningCount, 0);
+
+  if (totalErrors > 0 || totalWarnings > 0) {
+    const formatter = await eslint.loadFormatter("stylish");
+    const output = formatter.format(results);
+    if (output) {
+      console.error(output);
+    }
     console.error(
-      `\nFound ${violations.length} design system violation${violations.length === 1 ? "" : "s"}.`,
+      `Modified/new files must have 0 ESLint errors and 0 warnings (found ${totalErrors} error${totalErrors === 1 ? "" : "s"}, ${totalWarnings} warning${totalWarnings === 1 ? "" : "s"}).`,
     );
     process.exit(1);
   }
 }
 
-main();
+const isDirectExecution =
+  process.argv[1] &&
+  path.resolve(process.argv[1]) ===
+    path.resolve(new URL(import.meta.url).pathname);
+
+if (isDirectExecution) {
+  await main();
+}

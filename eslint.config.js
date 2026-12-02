@@ -1,7 +1,39 @@
 import { defineConfig, globalIgnores } from "eslint/config";
 import { builtinRules } from "eslint/use-at-your-own-risk";
+import betterTailwindcss from "eslint-plugin-better-tailwindcss";
+import { getDefaultSelectors } from "eslint-plugin-better-tailwindcss/defaults";
+import {
+  MatcherType,
+  SelectorKind,
+} from "eslint-plugin-better-tailwindcss/types";
 import svelte from "eslint-plugin-svelte";
 import svelteConfig from "./svelte.config.js";
+
+const DESIGN_SYSTEM_RESTRICTED_CLASSES = [
+  {
+    pattern: "(?:^|:)[a-z][a-z0-9-]*-\\[#[0-9a-fA-F]{3,8}(?:/[0-9]+)?\\]$",
+    message:
+      "Raw hex color utility is disallowed; use a design token class from src/lib/ui/tokens.",
+  },
+  {
+    pattern:
+      "(?:^|:)[a-z][a-z0-9-]*-\\[(?:rgba?|hsla?|oklch|oklab|lch|lab)\\(.*\\)\\]$",
+    message:
+      "Raw color function utility is disallowed; use a design token class from src/lib/ui/tokens.",
+  },
+  {
+    pattern:
+      "(?:^|:)-?[a-z][a-z0-9-]*-\\[(?:0*[1-9]\\d*(?:\\.\\d+)?|0*\\.\\d*[1-9]\\d*)(?:px|rem|em|pt|ch|vw|vh|dvh|svh)\\]$",
+    message:
+      "Hardcoded arbitrary value is disallowed; use a design token scale class.",
+  },
+  {
+    pattern:
+      "(?:^|:)(?:bg|text|border|ring|outline|fill|stroke|from|via|to|divide|decoration|accent|caret|shadow|placeholder)-(?:slate|gray|zinc|neutral|stone|red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose)-[0-9]{2,3}(?:/[0-9]+)?$",
+    message:
+      "Raw Tailwind palette color is disallowed; use a semantic color token from src/lib/ui/tokens/colors.css.",
+  },
+];
 
 const jsRecommendedRules = Object.fromEntries(
   Array.from(builtinRules.entries())
@@ -111,6 +143,38 @@ export default defineConfig([
     },
     rules: {
       "svelte/no-target-blank": "error",
+      "svelte/no-inline-styles": ["warn", { allowTransitions: true }],
+    },
+  },
+  {
+    files: ["src/**/*.{js,svelte}"],
+    ignores: ["**/*.test.js", "**/*.bench.js"],
+    ...betterTailwindcss.configs["recommended-warn"],
+    settings: {
+      "better-tailwindcss": {
+        entryPoint: "src/app.css",
+        selectors: [
+          ...getDefaultSelectors(),
+          {
+            kind: SelectorKind.Variable,
+            name: ".*_CLASSES$",
+            match: [
+              { type: MatcherType.String },
+              { type: MatcherType.ObjectValue },
+            ],
+          },
+        ],
+      },
+    },
+    rules: {
+      ...betterTailwindcss.configs["recommended-warn"].rules,
+      "better-tailwindcss/enforce-consistent-line-wrapping": "off",
+      "better-tailwindcss/no-restricted-classes": [
+        "warn",
+        {
+          restrict: DESIGN_SYSTEM_RESTRICTED_CLASSES,
+        },
+      ],
     },
   },
   {

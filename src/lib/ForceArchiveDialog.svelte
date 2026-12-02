@@ -55,7 +55,7 @@
         </p>
         {#if error}
           <div
-            class="rounded-ui-lg border border-status-warning-border bg-status-warning-subtle px-ui-3 py-ui-2 font-ui-mono text-ui-xs break-words text-status-warning-text"
+            class="rounded-ui-lg border border-status-warning-border bg-status-warning-subtle px-ui-3 py-ui-2 font-ui-mono text-ui-xs wrap-break-word text-status-warning-text"
           >
             {error}
           </div>

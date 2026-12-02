@@ -9,7 +9,7 @@ Tauri v2 desktop app (KlingKrunk): Svelte 5 + Tailwind CSS v4 + Vite frontend (`
 Run scoped checks while iterating; run `verify:fast` before finishing:
 
 - Frontend single test: `pnpm vitest run path/to/file.test.js`
-- Design system lint (new/modified frontend files): `pnpm run lint:ui`
+- Design system / modified-files strict lint (0 ESLint errors or warnings): `pnpm run lint:ui`
 - Rust single unit test: `cargo test --manifest-path src-tauri/Cargo.toml --lib --no-default-features <test_name>`
 - Rust single integration suite: `cargo test --manifest-path src-tauri/Cargo.toml --no-default-features --test <suite>`
 - Playwright single spec: `pnpm build && pnpm exec playwright test tests/e2e/<file>.spec.js` (prefix `PLAYWRIGHT_SANDBOX_STATIC=1` only if loopback TCP is blocked)
@@ -23,7 +23,7 @@ Always pass `--no-default-features` to `cargo test`/`cargo bench` unless editing
 
 - **Frontend IPC boundary**: Route all `@tauri-apps/` `invoke`/`listen` calls through `src/lib/api/` (canonical: `src/lib/api/events.js`). Never import `@tauri-apps/` directly in components or stores.
 - **Frontend design system (`$lib/ui`)**:
-  - **Tokens only**: Never use raw hex colors (e.g., `#0f172a`), raw CSS color functions (`rgb()`, `rgba()`, `hsl()`, `oklch()`), or hardcoded dimension/typography values (e.g., `text-[11px]`, `px-[10px]`, `padding: 12px`) in new or modified frontend files outside `src/lib/ui/tokens/`. Always use the shared CSS custom properties and Tailwind v4 `@theme` tokens defined under `src/lib/ui/tokens/` (enforced by `pnpm run lint:ui` and `verify:fast`).
+  - **Tokens only & no inline styles**: Never use raw hex colors (e.g., `#0f172a`), raw CSS color functions (`rgb()`, `rgba()`, `hsl()`, `oklch()`), raw Tailwind palette colors (e.g., `bg-slate-900`, `text-sky-400`), hardcoded arbitrary values (e.g., `text-[11px]`, `px-[10px]`), or inline styles (`style="..."`, `style:*`) in new or modified frontend files outside `src/lib/ui/tokens/`. Always use the shared CSS custom properties and Tailwind v4 `@theme` tokens defined under `src/lib/ui/tokens/` (enforced via `eslint-plugin-better-tailwindcss` and `svelte/no-inline-styles` warnings with 0 errors/warnings required on modified/new files by `pnpm run lint:ui` and `verify:fast`).
   - **Check `src/lib/ui` first**: Before creating any reusable UI component or pattern, check `src/lib/ui/components/` and `src/lib/ui/patterns/` (imported via `$lib/ui`). Reuse or extend existing design system primitives instead of duplicating UI controls, and add new shared primitives under `src/lib/ui` rather than `src/lib/`.
 - **Frontend state & reactivity**: Keep `.svelte` components under ~500 LOC and place shared state in Svelte 5 `.svelte.js` stores (canonical: `src/lib/stores/tasksStore.svelte.js`). Wrap non-triggering cache reads inside `$effect` with `untrack()` so streaming log events do not re-trigger IPC calls.
 - **Backend domain boundary**: Keep `src-tauri/src/db/`, `workflow_runner/`, `ai_agent.rs`, `issue_draft.rs`, `mcp_client.rs`, `oauth_callback.rs`, `pr_poller.rs`, `telemetry.rs`, `terminal.rs`, and `llm.rs` free of `&tauri::AppHandle` and `#[tauri::command]`. Place Tauri wiring in `src-tauri/src/tauri_adapters.rs` and command entrypoints in `src-tauri/src/lib.rs`.
