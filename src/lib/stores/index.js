@@ -6,3 +6,4 @@ export {
 } from "./terminalsStore.svelte.js";
 export { createTasksStore } from "./tasksStore.svelte.js";
 export { createIssueSpecsStore } from "./issueSpecsStore.svelte.js";
+export { createRouterStore } from "./routerStore.svelte.js";

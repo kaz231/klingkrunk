@@ -3,11 +3,13 @@
   import { openExternalUrl } from "./lib/api/system.js";
   import { APP_VIEW } from "./lib/appViews.js";
   import { formatIssueCreatedToast } from "./lib/issueHosting.js";
+  import { setRouterContext } from "./lib/router.js";
   import { STEP_TYPE_PR_REVIEW } from "./lib/timeline.js";
   import {
     createConnectorsStore,
     createIssueSpecsStore,
     createProjectsStore,
+    createRouterStore,
     createTasksStore,
     createTerminalsStore,
     DEFAULT_TAB_ID,
@@ -35,22 +37,27 @@
   let settingsSection = $state("connectors");
   let createTaskOpen = $state(false);
   let taskToDelete = $state(null);
-  let activeView = $state(APP_VIEW.TASK);
-  let selectedWorkflowProjectId = $state(null);
   let rightSidebar = $state(null);
-  let issueSpecsPanelRef = $state(null);
   let toast = $state(null);
   let toastSeq = 0;
 
-  function navigateFromSidebar(action) {
-    if (
-      activeView === APP_VIEW.ISSUE_SPECS &&
-      issueSpecsPanelRef?.requestExit
-    ) {
-      issueSpecsPanelRef.requestExit(action);
-      return;
-    }
-    action();
+  const router = setRouterContext(createRouterStore(APP_VIEW.TASK));
+  let activeView = $derived(router.view);
+  let selectedWorkflowProjectId = $derived(
+    router.view === APP_VIEW.PROJECTS
+      ? (router.params.projectId ?? null)
+      : null,
+  );
+
+  function openProjectsView() {
+    router.navigate(
+      { view: APP_VIEW.PROJECTS, params: { projectId: null } },
+      {
+        onCommit: () => {
+          projectsStore.setProjectErrorMsg("");
+        },
+      },
+    );
   }
 
   function showToast(message, type = TOAST_TYPE.SUCCESS, extra = {}) {
@@ -83,7 +90,10 @@
     onClearTaskTabs: (taskId, opts) =>
       terminalsStore.clearTaskTabs(taskId, opts),
     onOpenTaskView: () => {
-      activeView = APP_VIEW.TASK;
+      router.navigate({
+        view: APP_VIEW.TASK,
+        params: { taskId: tasksStore.selectedTaskId },
+      });
     },
     onOpenSidebar: (sidebar) => {
       rightSidebar = sidebar;
@@ -158,6 +168,7 @@
       disposeConnectors();
       disposeTasks();
       issueSpecsStore.destroy();
+      router.destroy();
       clearInterval(timeInterval);
       document.removeEventListener("click", handleExternalLinkClick, true);
     };
@@ -177,31 +188,36 @@
       githubConnected={connectorsStore.githubConnected}
       loading={tasksStore.loading}
       onSelectTask={(id) =>
-        navigateFromSidebar(() => {
-          if (
-            id !== tasksStore.selectedTaskId &&
-            (rightSidebar?.type === "logs" || rightSidebar?.type === "review")
-          ) {
-            rightSidebar = null;
-          }
-          tasksStore.selectTask(id);
-          activeView = APP_VIEW.TASK;
-          tasksStore.setErrorMsg("");
-        })}
-      onSelectProjects={() =>
-        navigateFromSidebar(() => {
-          activeView = APP_VIEW.PROJECTS;
-          selectedWorkflowProjectId = null;
-          projectsStore.setProjectErrorMsg("");
-        })}
+        router.navigate(
+          { view: APP_VIEW.TASK, params: { taskId: id } },
+          {
+            onCommit: () => {
+              if (
+                id !== tasksStore.selectedTaskId &&
+                (rightSidebar?.type === "logs" ||
+                  rightSidebar?.type === "review")
+              ) {
+                rightSidebar = null;
+              }
+              tasksStore.selectTask(id);
+              tasksStore.setErrorMsg("");
+            },
+          },
+        )}
+      onSelectProjects={openProjectsView}
       onSelectIssueSpecs={() => {
-        activeView = APP_VIEW.ISSUE_SPECS;
-        issueSpecsStore.refresh();
+        if (router.view === APP_VIEW.ISSUE_SPECS) {
+          issueSpecsStore.refresh();
+          return;
+        }
+        router.navigate(APP_VIEW.ISSUE_SPECS, {
+          onCommit: () => {
+            issueSpecsStore.refresh();
+          },
+        });
       }}
-      onSelectIssues={() =>
-        navigateFromSidebar(() => (activeView = APP_VIEW.ISSUES))}
-      onSelectGithubIssues={() =>
-        navigateFromSidebar(() => (activeView = APP_VIEW.GITHUB_ISSUES))}
+      onSelectIssues={() => router.navigate(APP_VIEW.ISSUES)}
+      onSelectGithubIssues={() => router.navigate(APP_VIEW.GITHUB_ISSUES)}
       onAddTask={() => (createTaskOpen = true)}
       onOpenSettings={() => (settingsOpen = true)}
     />
@@ -214,7 +230,11 @@
             gitInfo={projectsStore.gitInfoByProject[
               selectedWorkflowProject.id
             ] ?? null}
-            onBack={() => (selectedWorkflowProjectId = null)}
+            onBack={() =>
+              router.navigate({
+                view: APP_VIEW.PROJECTS,
+                params: { projectId: null },
+              })}
           />
         {:else}
           <ProjectsPanel
@@ -236,12 +256,14 @@
             onAssignSlackAccount={projectsStore.handleAssignSlackAccount}
             onOpenSettings={() => openSettings("connectors")}
             onSelectProject={(project) =>
-              (selectedWorkflowProjectId = project.id)}
+              router.navigate({
+                view: APP_VIEW.PROJECTS,
+                params: { projectId: project.id },
+              })}
           />
         {/if}
       {:else if activeView === APP_VIEW.ISSUE_SPECS}
         <IssueSpecsPanel
-          bind:this={issueSpecsPanelRef}
           specs={issueSpecsStore.specs}
           loading={issueSpecsStore.loading}
           error={issueSpecsStore.error}
@@ -268,11 +290,7 @@
           githubAccounts={connectorsStore.githubAccounts}
           projects={projectsStore.projects}
           onOpenSettings={() => openSettings("connectors")}
-          onSelectProjects={() => {
-            activeView = APP_VIEW.PROJECTS;
-            selectedWorkflowProjectId = null;
-            projectsStore.setProjectErrorMsg("");
-          }}
+          onSelectProjects={openProjectsView}
         />
       {:else if tasksStore.loading}
         <div
