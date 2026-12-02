@@ -29,6 +29,7 @@ export class IssueSpecsView {
     this.saveChangesButton = page.getByRole("button", { name: "Save Changes" });
 
     // Runner fields
+    this.editButton = page.getByRole("button", { name: "Edit", exact: true });
     this.taskDescriptionInput = page.getByLabel("Describe the task");
     this.reviewDraftCheckbox = page.getByLabel(
       "See a draft first before creating the issue",
@@ -53,5 +54,9 @@ export class IssueSpecsView {
 
   specListItem(title) {
     return this.sidebar.getByRole("button", { name: new RegExp(title) });
+  }
+
+  runnerHeading(title) {
+    return this.page.getByRole("heading", { level: 2, name: title });
   }
 }

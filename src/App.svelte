@@ -3,11 +3,13 @@
   import { openExternalUrl } from "./lib/api/system.js";
   import { APP_VIEW } from "./lib/appViews.js";
   import { formatIssueCreatedToast } from "./lib/issueHosting.js";
+  import { setRouterContext } from "./lib/router.js";
   import { STEP_TYPE_PR_REVIEW } from "./lib/timeline.js";
   import {
     createConnectorsStore,
     createIssueSpecsStore,
     createProjectsStore,
+    createRouterStore,
     createTasksStore,
     createTerminalsStore,
     DEFAULT_TAB_ID,
@@ -35,11 +37,28 @@
   let settingsSection = $state("connectors");
   let createTaskOpen = $state(false);
   let taskToDelete = $state(null);
-  let activeView = $state("task");
-  let selectedWorkflowProjectId = $state(null);
   let rightSidebar = $state(null);
   let toast = $state(null);
   let toastSeq = 0;
+
+  const router = setRouterContext(createRouterStore(APP_VIEW.TASK));
+  let activeView = $derived(router.view);
+  let selectedWorkflowProjectId = $derived(
+    router.view === APP_VIEW.PROJECTS
+      ? (router.params.projectId ?? null)
+      : null,
+  );
+
+  function openProjectsView() {
+    router.navigate(
+      { view: APP_VIEW.PROJECTS, params: { projectId: null } },
+      {
+        onCommit: () => {
+          projectsStore.setProjectErrorMsg("");
+        },
+      },
+    );
+  }
 
   function showToast(message, type = TOAST_TYPE.SUCCESS, extra = {}) {
     toast = { id: ++toastSeq, message, type, ...extra };
@@ -71,7 +90,10 @@
     onClearTaskTabs: (taskId, opts) =>
       terminalsStore.clearTaskTabs(taskId, opts),
     onOpenTaskView: () => {
-      activeView = "task";
+      router.navigate({
+        view: APP_VIEW.TASK,
+        params: { taskId: tasksStore.selectedTaskId },
+      });
     },
     onOpenSidebar: (sidebar) => {
       rightSidebar = sidebar;
@@ -146,6 +168,7 @@
       disposeConnectors();
       disposeTasks();
       issueSpecsStore.destroy();
+      router.destroy();
       clearInterval(timeInterval);
       document.removeEventListener("click", handleExternalLinkClick, true);
     };
@@ -164,41 +187,54 @@
       atlassianConnected={connectorsStore.atlassianConnected}
       githubConnected={connectorsStore.githubConnected}
       loading={tasksStore.loading}
-      onSelectTask={(id) => {
-        if (
-          id !== tasksStore.selectedTaskId &&
-          (rightSidebar?.type === "logs" || rightSidebar?.type === "review")
-        ) {
-          rightSidebar = null;
-        }
-        tasksStore.selectTask(id);
-        activeView = "task";
-        tasksStore.setErrorMsg("");
-      }}
-      onSelectProjects={() => {
-        activeView = "projects";
-        selectedWorkflowProjectId = null;
-        projectsStore.setProjectErrorMsg("");
-      }}
+      onSelectTask={(id) =>
+        router.navigate(
+          { view: APP_VIEW.TASK, params: { taskId: id } },
+          {
+            onCommit: () => {
+              if (
+                id !== tasksStore.selectedTaskId &&
+                (rightSidebar?.type === "logs" ||
+                  rightSidebar?.type === "review")
+              ) {
+                rightSidebar = null;
+              }
+              tasksStore.selectTask(id);
+              tasksStore.setErrorMsg("");
+            },
+          },
+        )}
+      onSelectProjects={openProjectsView}
       onSelectIssueSpecs={() => {
-        activeView = APP_VIEW.ISSUE_SPECS;
-        issueSpecsStore.refresh();
+        if (router.view === APP_VIEW.ISSUE_SPECS) {
+          issueSpecsStore.refresh();
+          return;
+        }
+        router.navigate(APP_VIEW.ISSUE_SPECS, {
+          onCommit: () => {
+            issueSpecsStore.refresh();
+          },
+        });
       }}
-      onSelectIssues={() => (activeView = "issues")}
-      onSelectGithubIssues={() => (activeView = "github-issues")}
+      onSelectIssues={() => router.navigate(APP_VIEW.ISSUES)}
+      onSelectGithubIssues={() => router.navigate(APP_VIEW.GITHUB_ISSUES)}
       onAddTask={() => (createTaskOpen = true)}
       onOpenSettings={() => (settingsOpen = true)}
     />
 
     <main class="flex flex-1 flex-col overflow-hidden">
-      {#if activeView === "projects"}
+      {#if activeView === APP_VIEW.PROJECTS}
         {#if selectedWorkflowProject}
           <ProjectWorkflowsView
             project={selectedWorkflowProject}
             gitInfo={projectsStore.gitInfoByProject[
               selectedWorkflowProject.id
             ] ?? null}
-            onBack={() => (selectedWorkflowProjectId = null)}
+            onBack={() =>
+              router.navigate({
+                view: APP_VIEW.PROJECTS,
+                params: { projectId: null },
+              })}
           />
         {:else}
           <ProjectsPanel
@@ -220,7 +256,10 @@
             onAssignSlackAccount={projectsStore.handleAssignSlackAccount}
             onOpenSettings={() => openSettings("connectors")}
             onSelectProject={(project) =>
-              (selectedWorkflowProjectId = project.id)}
+              router.navigate({
+                view: APP_VIEW.PROJECTS,
+                params: { projectId: project.id },
+              })}
           />
         {/if}
       {:else if activeView === APP_VIEW.ISSUE_SPECS}
@@ -241,21 +280,17 @@
             showToast(message, type, extra);
           }}
         />
-      {:else if activeView === "issues"}
+      {:else if activeView === APP_VIEW.ISSUES}
         <IssuesPanel
           connectorStatus={connectorsStore.connectorStatus}
           onOpenSettings={() => (settingsOpen = true)}
         />
-      {:else if activeView === "github-issues"}
+      {:else if activeView === APP_VIEW.GITHUB_ISSUES}
         <GithubIssuesPanel
           githubAccounts={connectorsStore.githubAccounts}
           projects={projectsStore.projects}
           onOpenSettings={() => openSettings("connectors")}
-          onSelectProjects={() => {
-            activeView = "projects";
-            selectedWorkflowProjectId = null;
-            projectsStore.setProjectErrorMsg("");
-          }}
+          onSelectProjects={openProjectsView}
         />
       {:else if tasksStore.loading}
         <div
@@ -403,14 +438,14 @@
 
       <div
         class="relative min-h-0 flex-1"
-        class:hidden={activeView !== "task" ||
+        class:hidden={activeView !== APP_VIEW.TASK ||
           !tasksStore.selectedTask ||
           taskTabs.length === 0 ||
           activeTabId === DEFAULT_TAB_ID}
       >
         {#each terminalsStore.tabs as tab (tab.id)}
           {@const isActive =
-            activeView === "task" &&
+            activeView === APP_VIEW.TASK &&
             tasksStore.selectedTask !== null &&
             tab.taskId === tasksStore.selectedTask.id &&
             tab.id === activeTabId}
@@ -434,7 +469,7 @@
     </main>
 
     <RightSidebar
-      open={activeView === "task" &&
+      open={activeView === APP_VIEW.TASK &&
         tasksStore.selectedTask !== null &&
         rightSidebar !== null}
       mode={rightSidebar?.type ?? null}

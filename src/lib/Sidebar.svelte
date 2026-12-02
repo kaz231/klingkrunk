@@ -9,7 +9,7 @@
     projectsCount = 0,
     issueSpecsCount = 0,
     selectedTaskId = null,
-    activeView = "task",
+    activeView = APP_VIEW.TASK,
     atlassianConnected = false,
     githubConnected = false,
     loading = false,
@@ -92,7 +92,7 @@
     {:else}
       {#each activeTasks as task (task.id)}
         {@const isSelected =
-          activeView === "task" && task.id === selectedTaskId}
+          activeView === APP_VIEW.TASK && task.id === selectedTaskId}
         {@const isInProgress = inProgressTaskIds.has(task.id)}
         <button
           type="button"
@@ -186,9 +186,9 @@
     <button
       type="button"
       onclick={() => onSelectProjects?.()}
-      aria-current={activeView === "projects" ? "page" : undefined}
+      aria-current={activeView === APP_VIEW.PROJECTS ? "page" : undefined}
       class="flex w-full cursor-pointer items-center justify-between gap-2.5 rounded-lg px-2.5 py-2 text-left text-sm font-medium transition focus-visible:ring-2 focus-visible:ring-sky-500 focus-visible:outline-none {activeView ===
-      'projects'
+      APP_VIEW.PROJECTS
         ? 'bg-sky-500/15 text-white ring-1 ring-sky-500/30'
         : 'text-slate-300 hover:bg-slate-800/70 hover:text-white'}"
     >
@@ -201,7 +201,7 @@
           stroke-linecap="round"
           stroke-linejoin="round"
           aria-hidden="true"
-          class="h-4 w-4 shrink-0 {activeView === 'projects'
+          class="h-4 w-4 shrink-0 {activeView === APP_VIEW.PROJECTS
             ? 'text-sky-400'
             : 'text-slate-400'}"
         >
@@ -256,9 +256,9 @@
     <button
       type="button"
       onclick={() => onSelectIssues?.()}
-      aria-current={activeView === "issues" ? "page" : undefined}
+      aria-current={activeView === APP_VIEW.ISSUES ? "page" : undefined}
       class="flex w-full cursor-pointer items-center justify-between gap-2.5 rounded-lg px-2.5 py-2 text-left text-sm font-medium transition focus-visible:ring-2 focus-visible:ring-sky-500 focus-visible:outline-none {activeView ===
-      'issues'
+      APP_VIEW.ISSUES
         ? 'bg-sky-500/15 text-white ring-1 ring-sky-500/30'
         : 'text-slate-300 hover:bg-slate-800/70 hover:text-white'}"
     >
@@ -271,7 +271,7 @@
           stroke-linecap="round"
           stroke-linejoin="round"
           aria-hidden="true"
-          class="h-4 w-4 shrink-0 {activeView === 'issues'
+          class="h-4 w-4 shrink-0 {activeView === APP_VIEW.ISSUES
             ? 'text-sky-400'
             : 'text-slate-400'}"
         >
@@ -298,9 +298,11 @@
       <button
         type="button"
         onclick={() => onSelectGithubIssues?.()}
-        aria-current={activeView === "github-issues" ? "page" : undefined}
+        aria-current={activeView === APP_VIEW.GITHUB_ISSUES
+          ? "page"
+          : undefined}
         class="flex w-full cursor-pointer items-center justify-between gap-2.5 rounded-lg px-2.5 py-2 text-left text-sm font-medium transition focus-visible:ring-2 focus-visible:ring-sky-500 focus-visible:outline-none {activeView ===
-        'github-issues'
+        APP_VIEW.GITHUB_ISSUES
           ? 'bg-sky-500/15 text-white ring-1 ring-sky-500/30'
           : 'text-slate-300 hover:bg-slate-800/70 hover:text-white'}"
       >
@@ -309,7 +311,7 @@
             viewBox="0 0 24 24"
             fill="currentColor"
             aria-hidden="true"
-            class="h-4 w-4 shrink-0 {activeView === 'github-issues'
+            class="h-4 w-4 shrink-0 {activeView === APP_VIEW.GITHUB_ISSUES
               ? 'text-sky-400'
               : 'text-slate-400'}"
           >
