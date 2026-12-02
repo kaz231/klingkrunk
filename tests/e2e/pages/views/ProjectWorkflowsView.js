@@ -107,6 +107,14 @@ export class ProjectWorkflowsView {
     await this.deleteWorkflowButton.click();
   }
 
+  backButton(label) {
+    return this.page.getByRole("button", { name: label, exact: true });
+  }
+
+  async backTo(label) {
+    await this.backButton(label).click();
+  }
+
   async backToProjects() {
     await this.backToProjectsButton.click();
   }

@@ -8,10 +8,16 @@
   import GitIcon from "./GitIcon.svelte";
   import WorkflowListSidebar from "./workflows/WorkflowListSidebar.svelte";
   import WorkflowStepCard from "./workflows/WorkflowStepCard.svelte";
+  import { DEFAULT_PROJECTS_BACK_LABEL } from "./appViews.js";
   import * as schema from "./workflows/stepSchema.js";
   import { duplicateWorkflowRequest } from "./workflows/workflowDuplication.js";
 
-  let { project, gitInfo = null, onBack } = $props();
+  let {
+    project,
+    gitInfo = null,
+    backLabel = DEFAULT_PROJECTS_BACK_LABEL,
+    onBack,
+  } = $props();
 
   let workflows = $state([]);
   let detectedAgents = $state([]);
@@ -224,7 +230,7 @@
         class="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-700/80 bg-slate-900 px-2.5 py-1.5 text-xs font-medium text-slate-300 transition hover:border-slate-600 hover:bg-slate-800 hover:text-white focus-visible:ring-2 focus-visible:ring-sky-400 focus-visible:outline-none"
       >
         <span aria-hidden="true">←</span>
-        <span>Projects</span>
+        <span>{backLabel}</span>
       </button>
       <div class="min-w-0">
         <div class="flex items-center gap-2.5">

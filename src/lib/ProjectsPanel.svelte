@@ -18,6 +18,7 @@
     onAssignGithubAccount,
     onAssignSlackAccount,
     onOpenSettings,
+    onOpenProject,
     onSelectProject,
   } = $props();
 </script>
@@ -93,7 +94,13 @@
             <div class="min-w-0 flex-1">
               <div class="flex flex-wrap items-center gap-2.5">
                 <h2 class="truncate text-sm font-semibold text-white">
-                  {project.name}
+                  <button
+                    type="button"
+                    onclick={() => onOpenProject?.(project)}
+                    class="max-w-full cursor-pointer truncate rounded text-left text-sm font-semibold text-white transition hover:text-sky-300 focus-visible:ring-2 focus-visible:ring-sky-500 focus-visible:outline-none"
+                  >
+                    {project.name}
+                  </button>
                 </h2>
                 {#if gitInfo?.is_repo}
                   <span
@@ -221,6 +228,15 @@
             </div>
 
             <div class="flex shrink-0 items-center gap-2">
+              <button
+                type="button"
+                onclick={() => onOpenProject?.(project)}
+                aria-label="Open project {project.name}"
+                class="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-700/80 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-200 transition hover:border-sky-500/50 hover:bg-slate-800 hover:text-white focus-visible:ring-2 focus-visible:ring-sky-500 focus-visible:outline-none"
+              >
+                <span>Open</span>
+              </button>
+
               <button
                 type="button"
                 onclick={() => onSelectProject?.(project)}

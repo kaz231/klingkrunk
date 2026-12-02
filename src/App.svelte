@@ -1,7 +1,15 @@
 <script>
   import { onMount } from "svelte";
   import { openExternalUrl } from "./lib/api/system.js";
-  import { APP_VIEW } from "./lib/appViews.js";
+  import {
+    APP_VIEW,
+    PROJECT_SUBVIEW,
+    createProjectNavState,
+    navigateProjectBack,
+    openProjectDetailNav,
+    openProjectWorkflowsNav,
+    resolveProjectNav,
+  } from "./lib/appViews.js";
   import { formatIssueCreatedToast } from "./lib/issueHosting.js";
   import { STEP_TYPE_PR_REVIEW } from "./lib/timeline.js";
   import {
@@ -17,6 +25,7 @@
   import CreateTaskDialog from "./lib/CreateTaskDialog.svelte";
   import DeleteTaskDialog from "./lib/DeleteTaskDialog.svelte";
   import ProjectsPanel from "./lib/ProjectsPanel.svelte";
+  import ProjectPage from "./lib/ProjectPage.svelte";
   import ProjectWorkflowsView from "./lib/ProjectWorkflowsView.svelte";
   import IssuesPanel from "./lib/IssuesPanel.svelte";
   import GithubIssuesPanel from "./lib/GithubIssuesPanel.svelte";
@@ -36,7 +45,7 @@
   let createTaskOpen = $state(false);
   let taskToDelete = $state(null);
   let activeView = $state("task");
-  let selectedWorkflowProjectId = $state(null);
+  let projectNav = $state(createProjectNavState());
   let rightSidebar = $state(null);
   let toast = $state(null);
   let toastSeq = 0;
@@ -81,9 +90,8 @@
     },
   });
 
-  let selectedWorkflowProject = $derived(
-    projectsStore.projects.find((p) => p.id === selectedWorkflowProjectId) ??
-      null,
+  let resolvedProjectNav = $derived(
+    resolveProjectNav(projectNav, projectsStore.projects),
   );
   let selectedTaskGitInfo = $derived(
     tasksStore.selectedTask
@@ -176,8 +184,8 @@
         tasksStore.setErrorMsg("");
       }}
       onSelectProjects={() => {
-        activeView = "projects";
-        selectedWorkflowProjectId = null;
+        activeView = APP_VIEW.PROJECTS;
+        projectNav = createProjectNavState();
         projectsStore.setProjectErrorMsg("");
       }}
       onSelectIssueSpecs={() => {
@@ -191,14 +199,29 @@
     />
 
     <main class="flex flex-1 flex-col overflow-hidden">
-      {#if activeView === "projects"}
-        {#if selectedWorkflowProject}
+      {#if activeView === APP_VIEW.PROJECTS}
+        {#if resolvedProjectNav.view === PROJECT_SUBVIEW.WORKFLOWS && resolvedProjectNav.project}
           <ProjectWorkflowsView
-            project={selectedWorkflowProject}
+            project={resolvedProjectNav.project}
             gitInfo={projectsStore.gitInfoByProject[
-              selectedWorkflowProject.id
+              resolvedProjectNav.project.id
             ] ?? null}
-            onBack={() => (selectedWorkflowProjectId = null)}
+            backLabel={resolvedProjectNav.workflowsBackLabel}
+            onBack={() => (projectNav = navigateProjectBack(projectNav))}
+          />
+        {:else if resolvedProjectNav.view === PROJECT_SUBVIEW.DETAIL && resolvedProjectNav.project}
+          <ProjectPage
+            project={resolvedProjectNav.project}
+            gitInfo={projectsStore.gitInfoByProject[
+              resolvedProjectNav.project.id
+            ] ?? null}
+            onBack={() => (projectNav = navigateProjectBack(projectNav))}
+            onOpenWorkflows={(project) =>
+              (projectNav = openProjectWorkflowsNav(
+                project.id,
+                PROJECT_SUBVIEW.DETAIL,
+              ))}
+            onOpenFolder={projectsStore.openFolder}
           />
         {:else}
           <ProjectsPanel
@@ -219,8 +242,13 @@
             onAssignGithubAccount={projectsStore.handleAssignGithubAccount}
             onAssignSlackAccount={projectsStore.handleAssignSlackAccount}
             onOpenSettings={() => openSettings("connectors")}
+            onOpenProject={(project) =>
+              (projectNav = openProjectDetailNav(project.id))}
             onSelectProject={(project) =>
-              (selectedWorkflowProjectId = project.id)}
+              (projectNav = openProjectWorkflowsNav(
+                project.id,
+                PROJECT_SUBVIEW.LIST,
+              ))}
           />
         {/if}
       {:else if activeView === APP_VIEW.ISSUE_SPECS}
@@ -252,8 +280,8 @@
           projects={projectsStore.projects}
           onOpenSettings={() => openSettings("connectors")}
           onSelectProjects={() => {
-            activeView = "projects";
-            selectedWorkflowProjectId = null;
+            activeView = APP_VIEW.PROJECTS;
+            projectNav = createProjectNavState();
             projectsStore.setProjectErrorMsg("");
           }}
         />

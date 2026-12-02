@@ -216,6 +216,35 @@ test.describe("Tier 1 — F2 Projects Management Core Flows", () => {
     await app.workflows.backToProjects();
     await expect(app.projects.heading).toBeVisible();
   });
+
+  test("T1.7 Project page displays basic info, opens workflows view, and returns to projects list", async ({
+    app,
+  }) => {
+    await app.boot(createPopulatedSeed());
+
+    await app.sidebar.openProjects();
+    await app.projects.openProject("klingkrunk");
+
+    await expect(app.projectPage.heading("klingkrunk")).toBeVisible();
+    await expect(app.projectPage.nameValue).toHaveText("klingkrunk");
+    await expect(app.projectPage.pathValue).toHaveText(
+      "/Users/dev/Projects/klingkrunk",
+    );
+    await expect(app.projectPage.branchValue).toHaveText("main");
+
+    await app.projectPage.openWorkflows();
+    await expect(app.workflows.heading("klingkrunk")).toBeVisible();
+    await expect(app.workflows.backButton("klingkrunk")).toBeVisible();
+
+    const wfCalls = await app.getCalls("list_project_workflows");
+    expect(wfCalls.some((c) => c.args.projectId === 1)).toBe(true);
+
+    await app.workflows.backTo("klingkrunk");
+    await expect(app.projectPage.heading("klingkrunk")).toBeVisible();
+
+    await app.projectPage.backToProjects();
+    await expect(app.projects.heading).toBeVisible();
+  });
 });
 
 test.describe("Tier 2 — F2 Projects Boundary & Error Cases", () => {
@@ -440,5 +469,58 @@ test.describe("Tier 2 — F2 Projects Boundary & Error Cases", () => {
     const openCalls = await app.getCalls("open_project_folder");
     expect(openCalls[0].ok).toBe(false);
     expect(openCalls[0].error).toBe(folderErr);
+  });
+
+  test("T2.7 Project page handles detached HEAD and non-git directories without errors", async ({
+    app,
+  }) => {
+    const detachedProject = createProject({
+      id: 1,
+      name: "detached-repo",
+      path: "/Users/dev/Projects/detached-repo",
+      updated_at: "2026-11-28T10:02:00Z",
+    });
+    const plainProject = createProject({
+      id: 2,
+      name: "plain-dir",
+      path: "/Users/dev/Projects/plain-dir",
+      updated_at: "2026-11-28T10:01:00Z",
+    });
+
+    await app.boot(
+      createEmptySeed({
+        projects: [detachedProject, plainProject],
+        gitInfoByPath: {
+          [detachedProject.path]: createGitInfo({
+            is_repo: true,
+            branch: "release/v2",
+            is_detached: true,
+          }),
+          [plainProject.path]: createGitInfo({
+            is_repo: false,
+            branch: null,
+            is_detached: false,
+          }),
+        },
+      }),
+    );
+
+    await app.sidebar.openProjects();
+
+    await app.projects.openProject("detached-repo");
+    await expect(app.projectPage.heading("detached-repo")).toBeVisible();
+    await expect(app.projectPage.pathValue).toHaveText(detachedProject.path);
+    await expect(app.projectPage.branchValue).toContainText("release/v2");
+    await expect(app.projectPage.branchValue).toContainText("(detached)");
+
+    await app.projectPage.backToProjects();
+    await expect(app.projects.heading).toBeVisible();
+
+    await app.projects.openProject("plain-dir");
+    await expect(app.projectPage.heading("plain-dir")).toBeVisible();
+    await expect(app.projectPage.pathValue).toHaveText(plainProject.path);
+    await expect(app.projectPage.branchValue).toHaveText(
+      "Not a git repository",
+    );
   });
 });

@@ -35,6 +35,12 @@ export class ProjectsView {
     return this.page.getByLabel(`Slack workspace for ${projectName}`);
   }
 
+  openProjectButton(projectName) {
+    return this.page.getByRole("button", {
+      name: `Open project ${projectName}`,
+    });
+  }
+
   workflowsButton(index = 0) {
     return this.page
       .getByRole("button", { name: "Workflows", exact: true })
@@ -55,6 +61,10 @@ export class ProjectsView {
 
   async openProjectFolder(projectPath) {
     await this.pathButton(projectPath).click();
+  }
+
+  async openProject(projectName) {
+    await this.openProjectButton(projectName).click();
   }
 
   async openWorkflows(index = 0) {
