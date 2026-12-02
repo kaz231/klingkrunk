@@ -2290,6 +2290,78 @@ fn aggregate_reviews(reviews: &[PrReviewItem]) -> (String, usize, usize) {
     (agg.status, agg.approvals_count, agg.changes_requested_count)
 }
 
+#[derive(Debug, Deserialize)]
+struct GithubMcpReviewThreadsResponseDto {
+    review_threads: Vec<GithubMcpReviewThreadDto>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GithubMcpReviewThreadDto {
+    #[serde(default)]
+    comments: Vec<GithubMcpReviewCommentDto>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GithubMcpReviewCommentDto {
+    #[serde(default)]
+    id: Option<i64>,
+    #[serde(default)]
+    body: Option<String>,
+    #[serde(default)]
+    path: Option<String>,
+    #[serde(default)]
+    line: Option<i64>,
+    #[serde(default)]
+    original_line: Option<i64>,
+    #[serde(default)]
+    author: Option<String>,
+    #[serde(default)]
+    created_at: Option<String>,
+    #[serde(default)]
+    html_url: Option<String>,
+}
+
+/// Parses GitHub MCP `pull_request_read` (`method: "get_review_comments"`) responses,
+/// which return `MinimalReviewThreadsResponse` (`{ review_threads: [{ comments: [...] }] }`).
+fn parse_mcp_review_comments(value: &Value) -> Result<Vec<PrCommentItem>, String> {
+    let parsed: GithubMcpReviewThreadsResponseDto =
+        serde_json::from_value(value.clone()).map_err(|err| {
+            let snippet: String = value.to_string().chars().take(240).collect();
+            eprintln!(
+                "[github_mcp] unexpected pull_request_read(get_review_comments) payload: {err}; raw={snippet}"
+            );
+            format!("Invalid GitHub MCP review comments payload: {err}")
+        })?;
+
+    let mut comments = Vec::new();
+    for thread in parsed.review_threads {
+        for item in thread.comments {
+            let body = item.body.unwrap_or_default().trim().to_string();
+            if body.is_empty() {
+                continue;
+            }
+            let author = item
+                .author
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("unknown")
+                .to_string();
+            comments.push(PrCommentItem {
+                id: item.id,
+                author,
+                body,
+                created_at: item.created_at,
+                html_url: item.html_url,
+                path: item.path,
+                line: item.line.or(item.original_line),
+                kind: "review".to_string(),
+            });
+        }
+    }
+    Ok(comments)
+}
+
 fn parse_comments_from_value(value: &Value, kind: &str) -> Vec<PrCommentItem> {
     let arr = extract_json_array(value, &["comments", "items"]);
     let mut comments = Vec::new();
@@ -2541,11 +2613,13 @@ pub async fn get_task_pr_details_with_endpoints(
             "owner": owner,
             "repo": repo,
             "pullNumber": pull_number,
+            "perPage": 100,
         }),
     )
     .await
+    .and_then(|val| parse_mcp_review_comments(&unwrap_json_value(val)))
     {
-        Ok(val) => parse_comments_from_value(&unwrap_json_value(val), "review"),
+        Ok(comments) => comments,
         Err(_) => {
             let url = format!(
                 "{api_base}/repos/{owner}/{repo}/pulls/{pull_number}/comments?per_page=100"
@@ -3097,5 +3171,88 @@ mod tests {
         assert!(
             parse_created_github_issue(&json!({"number": 0}), "acme", "web", "Fallback").is_err()
         );
+    }
+
+    #[test]
+    fn parses_github_mcp_review_threads_comments() {
+        let payload = json!({
+            "review_threads": [
+                {
+                    "id": "PRRT_1",
+                    "is_resolved": false,
+                    "is_outdated": false,
+                    "is_collapsed": false,
+                    "comments": [
+                        {
+                            "body": "Consider retrying on 429.",
+                            "path": "shopify/client.go",
+                            "line": 70,
+                            "original_line": 70,
+                            "author": "Copilot",
+                            "created_at": "2026-12-01T23:21:23Z",
+                            "html_url": "https://github.com/livechat/api/pull/7694#discussion_r1"
+                        },
+                        {
+                            "body": "   ",
+                            "path": "shopify/client.go",
+                            "line": 70,
+                            "author": "alice"
+                        }
+                    ],
+                    "total_count": 2
+                },
+                {
+                    "id": "PRRT_2",
+                    "is_resolved": false,
+                    "is_outdated": true,
+                    "is_collapsed": false,
+                    "comments": [
+                        {
+                            "body": "Please rename this helper.",
+                            "path": "shopify/client.go",
+                            "original_line": 408,
+                            "author": "kaz231",
+                            "created_at": "2026-12-01T23:22:44Z",
+                            "html_url": "https://github.com/livechat/api/pull/7694#discussion_r2"
+                        },
+                        {
+                            "body": "Anonymous note.",
+                            "path": "shopify/client.go"
+                        }
+                    ],
+                    "total_count": 2
+                }
+            ],
+            "totalCount": 2,
+            "pageInfo": {
+                "hasNextPage": false,
+                "hasPreviousPage": false
+            }
+        });
+
+        let comments = parse_mcp_review_comments(&payload).unwrap();
+        assert_eq!(comments.len(), 3);
+
+        assert_eq!(comments[0].author, "Copilot");
+        assert_eq!(comments[0].body, "Consider retrying on 429.");
+        assert_eq!(comments[0].path.as_deref(), Some("shopify/client.go"));
+        assert_eq!(comments[0].line, Some(70));
+        assert_eq!(comments[0].kind, "review");
+        assert_eq!(
+            comments[0].html_url.as_deref(),
+            Some("https://github.com/livechat/api/pull/7694#discussion_r1")
+        );
+
+        assert_eq!(comments[1].author, "kaz231");
+        assert_eq!(comments[1].line, Some(408));
+
+        assert_eq!(comments[2].author, "unknown");
+        assert_eq!(comments[2].line, None);
+
+        let empty = parse_mcp_review_comments(&json!({ "review_threads": [] })).unwrap();
+        assert!(empty.is_empty());
+
+        assert!(parse_mcp_review_comments(&json!({ "comments": [] })).is_err());
+        assert!(parse_mcp_review_comments(&json!([])).is_err());
     }
 }
