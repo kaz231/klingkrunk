@@ -7,7 +7,11 @@ import {
   within,
 } from "@testing-library/svelte";
 import ProjectPage from "./ProjectPage.svelte";
-import { DEFAULT_TAB_ID } from "./stores/terminalsStore.svelte.js";
+import {
+  createTerminalsStore,
+  DEFAULT_TAB_ID,
+} from "./stores/terminalsStore.svelte.js";
+import { TERMINALS_CONTEXT_KEY } from "./terminals.js";
 
 const sampleProject = {
   id: 1,
@@ -116,32 +120,30 @@ describe("ProjectPage.svelte", () => {
     ).toBeNull();
   });
 
-  it("invokes header and tab bar callbacks and hides overview panel when a terminal tab is active", async () => {
+  it("opens, switches, and closes project terminal tabs via terminals context while keeping header callbacks", async () => {
     const onBack = vi.fn();
     const onOpenWorkflows = vi.fn();
     const onOpenFolder = vi.fn();
-    const onOpenTerminal = vi.fn();
-    const onSelectTab = vi.fn();
-    const onCloseTab = vi.fn();
-    const onNewTerminal = vi.fn();
+    const terminalsStore = createTerminalsStore();
+    terminalsStore.openProjectTerminalTab(sampleProject);
+    const initialTabId = terminalsStore.getProjectActiveTabId(sampleProject.id);
 
     render(ProjectPage, {
       props: {
         project: sampleProject,
         gitInfo: { is_repo: true, branch: "main", is_detached: false },
-        tabs: [{ id: "pt-1", title: "zsh" }],
-        activeTabId: "pt-1",
         onBack,
         onOpenWorkflows,
         onOpenFolder,
-        onOpenTerminal,
-        onSelectTab,
-        onCloseTab,
-        onNewTerminal,
       },
+      context: new Map([[TERMINALS_CONTEXT_KEY, terminalsStore]]),
     });
 
     expect(screen.queryByTestId("project-overview-panel")).toBeNull();
+    expect(terminalsStore.getProjectTabs(sampleProject.id)).toHaveLength(1);
+    expect(terminalsStore.getProjectTabs(sampleProject.id)[0].cwd).toBe(
+      sampleProject.path,
+    );
 
     await fireEvent.click(screen.getByRole("button", { name: "Projects" }));
     expect(onBack).toHaveBeenCalledTimes(1);
@@ -154,27 +156,37 @@ describe("ProjectPage.svelte", () => {
     await fireEvent.click(screen.getByTestId("project-page-path"));
     expect(onOpenFolder).toHaveBeenCalledWith("/Users/dev/Projects/klingkrunk");
 
+    const tablist = screen.getByRole("tablist", { name: "Project tabs" });
+    await fireEvent.click(
+      within(tablist).getByRole("tab", { name: "Overview" }),
+    );
+    expect(terminalsStore.getProjectActiveTabId(sampleProject.id)).toBe(
+      DEFAULT_TAB_ID,
+    );
+    expect(screen.getByTestId("project-overview-panel")).toBeTruthy();
+
     await fireEvent.click(
       screen.getByRole("button", {
         name: "Open Terminal in Project Directory",
       }),
     );
-    expect(onOpenTerminal).toHaveBeenCalledTimes(1);
-
-    const tablist = screen.getByRole("tablist", { name: "Project tabs" });
-    await fireEvent.click(
-      within(tablist).getByRole("tab", { name: "Overview" }),
-    );
-    expect(onSelectTab).toHaveBeenCalledWith(DEFAULT_TAB_ID);
-
-    await fireEvent.click(
-      within(tablist).getByRole("button", { name: "Close zsh tab" }),
-    );
-    expect(onCloseTab).toHaveBeenCalledWith("pt-1");
+    expect(terminalsStore.getProjectTabs(sampleProject.id)).toHaveLength(2);
+    expect(screen.queryByTestId("project-overview-panel")).toBeNull();
 
     await fireEvent.click(
       within(tablist).getByRole("button", { name: "New terminal tab" }),
     );
-    expect(onNewTerminal).toHaveBeenCalledTimes(1);
+    expect(terminalsStore.getProjectTabs(sampleProject.id)).toHaveLength(3);
+
+    const closeButtons = within(tablist).getAllByRole("button", {
+      name: "Close zsh tab",
+    });
+    await fireEvent.click(closeButtons[0]);
+    expect(terminalsStore.getProjectTabs(sampleProject.id)).toHaveLength(2);
+    expect(
+      terminalsStore
+        .getProjectTabs(sampleProject.id)
+        .some((t) => t.id === initialTabId),
+    ).toBe(false);
   });
 });

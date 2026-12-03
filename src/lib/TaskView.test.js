@@ -1,0 +1,105 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@testing-library/svelte";
+import TaskView from "./TaskView.svelte";
+import {
+  createTerminalsStore,
+  DEFAULT_TAB_ID,
+} from "./stores/terminalsStore.svelte.js";
+import { TERMINALS_CONTEXT_KEY } from "./terminals.js";
+
+const sampleTask = {
+  id: 1,
+  project_id: 10,
+  project_name: "KlingKrunk",
+  issue_key: "SF-101",
+  issue_summary: "Add terminal tabs",
+  issue_description: "Details",
+  issue_provider: "github",
+  issue_status: "In Progress",
+  worktree_path: "/tmp/wt-1",
+  pr_url: null,
+  archived_at: null,
+  updated_at: "2026-11-28T10:00:00Z",
+};
+
+const sampleSteps = [
+  {
+    id: 11,
+    task_id: 1,
+    step_key: "workflow_step_1",
+    step_type: "ai_agent",
+    title: "Implement feature",
+    subtitle: "Done",
+    status: "completed",
+    logs: "",
+    started_at: "2026-11-28T10:00:00Z",
+    completed_at: "2026-11-28T10:05:00Z",
+    config_json: null,
+  },
+];
+
+describe("TaskView.svelte", () => {
+  afterEach(() => {
+    cleanup();
+  });
+
+  it("dispatches terminal tab creation, selection, closing, and session resume via terminals context", async () => {
+    const terminalsStore = createTerminalsStore();
+    const onDelete = vi.fn();
+
+    render(TaskView, {
+      props: {
+        task: sampleTask,
+        steps: sampleSteps,
+        telemetryByStep: {
+          workflow_step_1: { claude_session_id: "sess-123" },
+        },
+        onDelete,
+      },
+      context: new Map([[TERMINALS_CONTEXT_KEY, terminalsStore]]),
+    });
+
+    expect(screen.getByText("Execution Timeline")).toBeTruthy();
+
+    await fireEvent.click(
+      screen.getByRole("button", { name: "Open Terminal in Worktree" }),
+    );
+    expect(terminalsStore.getTaskTabs(sampleTask.id)).toHaveLength(1);
+    expect(screen.queryByText("Execution Timeline")).toBeNull();
+
+    const tablist = screen.getByRole("tablist", { name: "Task tabs" });
+    await fireEvent.click(
+      within(tablist).getByRole("tab", { name: "Overview" }),
+    );
+    expect(terminalsStore.getActiveTabId(sampleTask.id)).toBe(DEFAULT_TAB_ID);
+    expect(screen.getByText("Execution Timeline")).toBeTruthy();
+
+    await fireEvent.click(
+      within(tablist).getByRole("button", { name: "New terminal tab" }),
+    );
+    expect(terminalsStore.getTaskTabs(sampleTask.id)).toHaveLength(2);
+
+    const closeButtons = within(tablist).getAllByRole("button", {
+      name: "Close zsh tab",
+    });
+    await fireEvent.click(closeButtons[0]);
+    expect(terminalsStore.getTaskTabs(sampleTask.id)).toHaveLength(1);
+
+    await fireEvent.click(
+      within(tablist).getByRole("tab", { name: "Overview" }),
+    );
+    await fireEvent.click(
+      screen.getByRole("button", { name: "Claude Session" }),
+    );
+    const tabs = terminalsStore.getTaskTabs(sampleTask.id);
+    expect(tabs).toHaveLength(2);
+    expect(tabs[1].title).toBe("Claude Session");
+    expect(tabs[1].initialCommand).toBe("claude --resume 'sess-123'");
+  });
+});

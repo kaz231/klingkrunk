@@ -2,7 +2,11 @@
   import { Button, BUTTON_SIZE, BUTTON_VARIANT } from "$lib/ui";
   import GitIcon from "./GitIcon.svelte";
   import TaskTabBar from "./TaskTabBar.svelte";
-  import { DEFAULT_TAB_ID } from "./stores/terminalsStore.svelte.js";
+  import {
+    createTerminalsStore,
+    DEFAULT_TAB_ID,
+  } from "./stores/terminalsStore.svelte.js";
+  import { getTerminalsContext } from "./terminals.js";
   import {
     PROJECT_GIT_STATUS,
     buildProjectPageInfo,
@@ -11,22 +15,21 @@
   let {
     project,
     gitInfo = null,
-    tabs = [],
-    activeTabId = DEFAULT_TAB_ID,
-    overviewTabId = DEFAULT_TAB_ID,
     onBack,
     onOpenWorkflows,
     onOpenFolder,
-    onOpenTerminal,
-    onSelectTab,
-    onCloseTab,
-    onNewTerminal,
   } = $props();
+
+  const terminalsStore = getTerminalsContext() ?? createTerminalsStore();
 
   let info = $derived(buildProjectPageInfo(project, gitInfo));
   let canOpenTerminal = $derived(Boolean(info.path));
+  let tabs = $derived(terminalsStore.getProjectTabs(project?.id ?? null));
+  let activeTabId = $derived(
+    terminalsStore.getProjectActiveTabId(project?.id ?? null) ?? DEFAULT_TAB_ID,
+  );
   let isOverviewActive = $derived(
-    activeTabId === overviewTabId || !tabs.some((t) => t.id === activeTabId),
+    activeTabId === DEFAULT_TAB_ID || !tabs.some((t) => t.id === activeTabId),
   );
 </script>
 
@@ -103,7 +106,7 @@
             <Button
               variant={BUTTON_VARIANT.SECONDARY}
               size={BUTTON_SIZE.SM}
-              onclick={() => onOpenTerminal?.()}
+              onclick={() => terminalsStore.openProjectTerminalTab(project)}
               aria-label="Open Terminal in Project Directory"
               title="Open Terminal in Project Directory"
             >
@@ -160,13 +163,13 @@
 
   <TaskTabBar
     {tabs}
-    activeTabId={isOverviewActive ? overviewTabId : activeTabId}
-    {overviewTabId}
+    activeTabId={isOverviewActive ? DEFAULT_TAB_ID : activeTabId}
+    overviewTabId={DEFAULT_TAB_ID}
     {canOpenTerminal}
     ariaLabel="Project tabs"
-    {onSelectTab}
-    {onCloseTab}
-    {onNewTerminal}
+    onSelectTab={(tabId) => terminalsStore.selectProjectTab(project.id, tabId)}
+    onCloseTab={(tabId) => terminalsStore.closeTab(tabId)}
+    onNewTerminal={() => terminalsStore.openProjectTerminalTab(project)}
   />
 
   {#if isOverviewActive}

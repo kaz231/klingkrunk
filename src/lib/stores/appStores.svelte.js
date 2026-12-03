@@ -1,0 +1,77 @@
+import { APP_VIEW } from "../appViews.js";
+import { createConnectorsStore } from "./connectorsStore.svelte.js";
+import { createIssueSpecsStore } from "./issueSpecsStore.svelte.js";
+import { createProjectsStore } from "./projectsStore.svelte.js";
+import { createTasksStore } from "./tasksStore.svelte.js";
+import { createTerminalsStore } from "./terminalsStore.svelte.js";
+
+/**
+ * Create and wire the root application stores and return them along with an `init` lifecycle helper.
+ *
+ * @param {Object} deps
+ * @param {ReturnType<typeof import("./routerStore.svelte.js").createRouterStore>} deps.router
+ * @param {(message: string, type?: string, extra?: Record<string, unknown>) => void} deps.onToast
+ * @param {(sidebar: { type: string, stepKey?: string }) => void} deps.onOpenSidebar
+ * @param {() => void} deps.onCloseSidebar
+ */
+export function createAppStores({
+  router,
+  onToast,
+  onOpenSidebar,
+  onCloseSidebar,
+}) {
+  const terminalsStore = createTerminalsStore();
+  const issueSpecsStore = createIssueSpecsStore();
+  const projectsStore = createProjectsStore({
+    onGithubAccountsChanged: () => connectorsStore.loadGithubAccounts(),
+    onSlackAccountsChanged: () => connectorsStore.loadSlackAccounts(),
+    onOpenFolderError: (msg) => tasksStore.setErrorMsg(msg),
+    onClearProjectTabs: (projectId, opts) =>
+      terminalsStore.clearProjectTabs(projectId, opts),
+  });
+  const connectorsStore = createConnectorsStore({
+    onProjectsRefresh: () => projectsStore.loadProjects(),
+    onToast,
+  });
+  const tasksStore = createTasksStore({
+    onLoadProjects: () => projectsStore.loadProjects(),
+    onRefreshProjectsMeta: (list) => projectsStore.refreshAllProjectsMeta(list),
+    onRefreshTaskGitInfo: (task) => projectsStore.refreshTaskGitInfo(task),
+    onClearTaskGitInfo: (taskId) => projectsStore.clearTaskGitInfo(taskId),
+    onTaskAgentTerminal: (payload, task) =>
+      terminalsStore.handleTaskAgentTerminal(payload, task),
+    onClearTaskTabs: (taskId, opts) =>
+      terminalsStore.clearTaskTabs(taskId, opts),
+    onOpenTaskView: () => {
+      router.navigate({
+        view: APP_VIEW.TASK,
+        params: { taskId: tasksStore.selectedTaskId },
+      });
+    },
+    onOpenSidebar,
+    onCloseSidebar,
+  });
+
+  function init() {
+    const disposeProjects = projectsStore.init();
+    const disposeConnectors = connectorsStore.init();
+    const disposeTasks = tasksStore.init();
+    issueSpecsStore.refresh();
+
+    return () => {
+      disposeProjects();
+      disposeConnectors();
+      disposeTasks();
+      issueSpecsStore.destroy();
+    };
+  }
+
+  return {
+    terminalsStore,
+    issueSpecsStore,
+    projectsStore,
+    connectorsStore,
+    tasksStore,
+    init,
+  };
+}

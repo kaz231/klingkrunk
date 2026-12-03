@@ -1,0 +1,122 @@
+<script>
+  import TaskHeader from "./TaskHeader.svelte";
+  import TaskTabBar from "./TaskTabBar.svelte";
+  import TaskTimeline from "./TaskTimeline.svelte";
+  import {
+    createTerminalsStore,
+    DEFAULT_TAB_ID,
+  } from "./stores/terminalsStore.svelte.js";
+  import { getTerminalsContext } from "./terminals.js";
+
+  let {
+    task,
+    gitInfo = null,
+    steps = [],
+    telemetryByStep = {},
+    errorMsg = "",
+    now = Date.now(),
+    issueSidebarOpen = false,
+    selectedStepKey = null,
+    rerunningSetup = false,
+    archiving = false,
+    refreshingIssue = false,
+    prDetails = null,
+    prLoading = false,
+    prError = null,
+    onToggleIssueSidebar,
+    onArchive,
+    onOpenFolder,
+    onRefreshIssue,
+    onDelete,
+    onSelectStep,
+    onReviewStep,
+    onRerunSetup,
+    onRetryWorkflow,
+    onRetrySlackNotification,
+    onOpenPrDetails,
+    onRefreshPr,
+  } = $props();
+
+  const terminalsStore = getTerminalsContext() ?? createTerminalsStore();
+
+  let tabs = $derived(terminalsStore.getTaskTabs(task?.id));
+  let activeTabId = $derived(
+    terminalsStore.getActiveTabId(task?.id) ?? DEFAULT_TAB_ID,
+  );
+  let isOverviewActive = $derived(
+    activeTabId === DEFAULT_TAB_ID || !tabs.some((t) => t.id === activeTabId),
+  );
+  let canOpenTerminal = $derived(
+    Boolean(!task?.archived_at && task?.worktree_path),
+  );
+</script>
+
+<div
+  class={isOverviewActive
+    ? "flex min-h-0 flex-1 flex-col overflow-hidden"
+    : "flex shrink-0 flex-col"}
+>
+  <TaskHeader
+    {task}
+    {gitInfo}
+    {now}
+    {issueSidebarOpen}
+    {archiving}
+    {refreshingIssue}
+    {onToggleIssueSidebar}
+    onOpenTerminal={() => terminalsStore.openTerminalTab(task)}
+    {onArchive}
+    {onOpenFolder}
+    {onRefreshIssue}
+    {onDelete}
+  />
+
+  {#if errorMsg}
+    <div class="shrink-0 px-ui-8 pt-ui-6">
+      <div
+        class="max-w-4xl rounded-ui-lg border border-status-danger-border bg-status-danger-subtle px-ui-4 py-ui-3 text-ui-sm text-status-danger-text"
+      >
+        {errorMsg}
+      </div>
+    </div>
+  {/if}
+
+  <TaskTabBar
+    {tabs}
+    activeTabId={isOverviewActive ? DEFAULT_TAB_ID : activeTabId}
+    overviewTabId={DEFAULT_TAB_ID}
+    {canOpenTerminal}
+    onSelectTab={(tabId) => terminalsStore.selectTab(task.id, tabId)}
+    onCloseTab={(tabId) => terminalsStore.closeTab(tabId)}
+    onNewTerminal={() => terminalsStore.openTerminalTab(task)}
+  />
+
+  {#if isOverviewActive}
+    <div class="min-h-0 flex-1 overflow-y-auto px-ui-8 py-ui-6" role="tabpanel">
+      <TaskTimeline
+        {task}
+        {steps}
+        {telemetryByStep}
+        {selectedStepKey}
+        {now}
+        {rerunningSetup}
+        {prDetails}
+        {prLoading}
+        {prError}
+        {onSelectStep}
+        {onReviewStep}
+        onResumeSession={task.archived_at
+          ? undefined
+          : (step, telemetry) =>
+              terminalsStore.resumeAgentSession(task, step, telemetry)}
+        {onRerunSetup}
+        {onRetryWorkflow}
+        {onRetrySlackNotification}
+        {onOpenPrDetails}
+        {onRefreshPr}
+        {archiving}
+        onArchiveAndRemoveWorktree={onArchive}
+      />
+    </div>
+  {/if}
+</div>
