@@ -104,6 +104,8 @@
     onGithubAccountsChanged: () => connectorsStore.loadGithubAccounts(),
     onSlackAccountsChanged: () => connectorsStore.loadSlackAccounts(),
     onOpenFolderError: (msg) => tasksStore.setErrorMsg(msg),
+    onClearProjectTabs: (projectId, opts) =>
+      terminalsStore.clearProjectTabs(projectId, opts),
   });
   const connectorsStore = createConnectorsStore({
     onProjectsRefresh: () => projectsStore.loadProjects(),
@@ -135,6 +137,12 @@
   let resolvedProjectNav = $derived(
     resolveProjectNav(projectNav, projectsStore.projects),
   );
+  let activeProject = $derived(
+    activeView === APP_VIEW.PROJECTS &&
+      resolvedProjectNav.view === PROJECT_SUBVIEW.DETAIL
+      ? resolvedProjectNav.project
+      : null,
+  );
   let selectedTaskGitInfo = $derived(
     tasksStore.selectedTask
       ? projectsStore.getTaskGitInfo(tasksStore.selectedTask.id)
@@ -145,6 +153,23 @@
   );
   let activeTabId = $derived(
     terminalsStore.getActiveTabId(tasksStore.selectedTask?.id),
+  );
+  let projectTabs = $derived(
+    terminalsStore.getProjectTabs(activeProject?.id ?? null),
+  );
+  let activeProjectTabId = $derived(
+    terminalsStore.getProjectActiveTabId(activeProject?.id ?? null),
+  );
+  let showingTaskTerminal = $derived(
+    activeView === APP_VIEW.TASK &&
+      tasksStore.selectedTask !== null &&
+      taskTabs.length > 0 &&
+      activeTabId !== DEFAULT_TAB_ID,
+  );
+  let showingProjectTerminal = $derived(
+    activeProject !== null &&
+      projectTabs.length > 0 &&
+      activeProjectTabId !== DEFAULT_TAB_ID,
   );
   let selectedSidebarStep = $derived(
     rightSidebar?.type === "logs" ||
@@ -265,11 +290,13 @@
               router.navigate(toProjectRoute(navigateProjectBack(projectNav)))}
           />
         {:else if resolvedProjectNav.view === PROJECT_SUBVIEW.DETAIL && resolvedProjectNav.project}
+          {@const selectedProject = resolvedProjectNav.project}
           <ProjectPage
-            project={resolvedProjectNav.project}
-            gitInfo={projectsStore.gitInfoByProject[
-              resolvedProjectNav.project.id
-            ] ?? null}
+            project={selectedProject}
+            gitInfo={projectsStore.gitInfoByProject[selectedProject.id] ?? null}
+            tabs={projectTabs}
+            activeTabId={activeProjectTabId ?? DEFAULT_TAB_ID}
+            overviewTabId={DEFAULT_TAB_ID}
             onBack={() =>
               router.navigate(toProjectRoute(navigateProjectBack(projectNav)))}
             onOpenWorkflows={(project) =>
@@ -279,6 +306,13 @@
                 ),
               )}
             onOpenFolder={projectsStore.openFolder}
+            onOpenTerminal={() =>
+              terminalsStore.openProjectTerminalTab(selectedProject)}
+            onSelectTab={(tabId) =>
+              terminalsStore.selectProjectTab(selectedProject.id, tabId)}
+            onCloseTab={(tabId) => terminalsStore.closeTab(tabId)}
+            onNewTerminal={() =>
+              terminalsStore.openProjectTerminalTab(selectedProject)}
           />
         {:else}
           <ProjectsPanel
@@ -486,17 +520,16 @@
 
       <div
         class="relative min-h-0 flex-1"
-        class:hidden={activeView !== APP_VIEW.TASK ||
-          !tasksStore.selectedTask ||
-          taskTabs.length === 0 ||
-          activeTabId === DEFAULT_TAB_ID}
+        class:hidden={!showingTaskTerminal && !showingProjectTerminal}
       >
         {#each terminalsStore.tabs as tab (tab.id)}
           {@const isActive =
-            activeView === APP_VIEW.TASK &&
-            tasksStore.selectedTask !== null &&
-            tab.taskId === tasksStore.selectedTask.id &&
-            tab.id === activeTabId}
+            (showingTaskTerminal &&
+              tab.taskId === tasksStore.selectedTask?.id &&
+              tab.id === activeTabId) ||
+            (showingProjectTerminal &&
+              tab.projectId === activeProject?.id &&
+              tab.id === activeProjectTabId)}
           <div
             class="size-full"
             class:hidden={!isActive}

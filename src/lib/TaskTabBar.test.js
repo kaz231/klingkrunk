@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/svelte";
 import TaskTabBar from "./TaskTabBar.svelte";
+import { DEFAULT_TAB_ID } from "./stores/terminalsStore.svelte.js";
 
 describe("TaskTabBar", () => {
   afterEach(() => {
@@ -36,7 +37,7 @@ describe("TaskTabBar", () => {
     expect(t2Tab.getAttribute("aria-selected")).toBe("true");
 
     await fireEvent.click(overviewTab);
-    expect(onSelectTab).toHaveBeenCalledWith("overview");
+    expect(onSelectTab).toHaveBeenCalledWith(DEFAULT_TAB_ID);
 
     await fireEvent.click(t1Tab);
     expect(onSelectTab).toHaveBeenCalledWith("t1");
@@ -55,7 +56,7 @@ describe("TaskTabBar", () => {
   it("hides new terminal button when canOpenTerminal is false", () => {
     render(TaskTabBar, {
       tabs: [],
-      activeTabId: "overview",
+      activeTabId: DEFAULT_TAB_ID,
       canOpenTerminal: false,
     });
 
@@ -67,5 +68,16 @@ describe("TaskTabBar", () => {
     expect(
       screen.queryByRole("button", { name: "New terminal tab" }),
     ).toBeNull();
+  });
+
+  it("supports a custom ariaLabel for project tabs", () => {
+    render(TaskTabBar, {
+      tabs: [{ id: "p1", title: "zsh" }],
+      activeTabId: "p1",
+      canOpenTerminal: true,
+      ariaLabel: "Project tabs",
+    });
+
+    expect(screen.getByRole("tablist", { name: "Project tabs" })).toBeTruthy();
   });
 });

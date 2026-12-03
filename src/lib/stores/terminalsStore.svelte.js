@@ -1,12 +1,13 @@
 export const DEFAULT_TAB_ID = "overview";
 
 /**
- * Create a reactive store managing per-task terminal tabs, active tab selection,
- * Claude agent terminal attachment, and session resume commands.
+ * Create a reactive store managing per-task and per-project terminal tabs,
+ * active tab selection, Claude agent terminal attachment, and session resume commands.
  */
 export function createTerminalsStore() {
   let tabs = $state([]);
   let activeTabByTask = $state({});
+  let activeTabByProject = $state({});
 
   function getTaskTabs(taskId) {
     return taskId ? tabs.filter((t) => t.taskId === taskId) : [];
@@ -14,6 +15,14 @@ export function createTerminalsStore() {
 
   function getActiveTabId(taskId) {
     return taskId ? (activeTabByTask[taskId] ?? DEFAULT_TAB_ID) : null;
+  }
+
+  function getProjectTabs(projectId) {
+    return projectId ? tabs.filter((t) => t.projectId === projectId) : [];
+  }
+
+  function getProjectActiveTabId(projectId) {
+    return projectId ? (activeTabByProject[projectId] ?? DEFAULT_TAB_ID) : null;
   }
 
   function openTerminalTab(task, options = {}) {
@@ -33,6 +42,27 @@ export function createTerminalsStore() {
     activeTabByTask = {
       ...activeTabByTask,
       [task.id]: id,
+    };
+  }
+
+  function openProjectTerminalTab(project, options = {}) {
+    const cwd = typeof project?.path === "string" ? project.path.trim() : "";
+    if (!project || !project.id || !cwd) return;
+    const { title = "zsh", initialCommand = null } = options;
+    const id = crypto.randomUUID();
+    tabs = [
+      ...tabs,
+      {
+        id,
+        projectId: project.id,
+        title,
+        cwd,
+        initialCommand,
+      },
+    ];
+    activeTabByProject = {
+      ...activeTabByProject,
+      [project.id]: id,
     };
   }
 
@@ -56,9 +86,34 @@ export function createTerminalsStore() {
     };
   }
 
+  function selectProjectTab(projectId, tabId) {
+    if (!projectId) return;
+    activeTabByProject = {
+      ...activeTabByProject,
+      [projectId]: tabId,
+    };
+  }
+
   function closeTab(tabId) {
     const target = tabs.find((t) => t.id === tabId);
     if (!target) return;
+
+    if (target.projectId != null) {
+      const remainingForProject = tabs.filter(
+        (t) => t.projectId === target.projectId && t.id !== tabId,
+      );
+      tabs = tabs.filter((t) => t.id !== tabId);
+
+      if (activeTabByProject[target.projectId] === tabId) {
+        const nextTab =
+          remainingForProject[remainingForProject.length - 1] ?? null;
+        activeTabByProject = {
+          ...activeTabByProject,
+          [target.projectId]: nextTab ? nextTab.id : DEFAULT_TAB_ID,
+        };
+      }
+      return;
+    }
 
     const remainingForTask = tabs.filter(
       (t) => t.taskId === target.taskId && t.id !== tabId,
@@ -108,6 +163,20 @@ export function createTerminalsStore() {
     }
   }
 
+  function clearProjectTabs(projectId, { resetActive = false } = {}) {
+    tabs = tabs.filter((t) => t.projectId !== projectId);
+    if (
+      resetActive &&
+      activeTabByProject[projectId] &&
+      activeTabByProject[projectId] !== DEFAULT_TAB_ID
+    ) {
+      activeTabByProject = {
+        ...activeTabByProject,
+        [projectId]: DEFAULT_TAB_ID,
+      };
+    }
+  }
+
   return {
     get tabs() {
       return tabs;
@@ -115,13 +184,21 @@ export function createTerminalsStore() {
     get activeTabByTask() {
       return activeTabByTask;
     },
+    get activeTabByProject() {
+      return activeTabByProject;
+    },
     getTaskTabs,
     getActiveTabId,
+    getProjectTabs,
+    getProjectActiveTabId,
     openTerminalTab,
+    openProjectTerminalTab,
     resumeAgentSession,
     selectTab,
+    selectProjectTab,
     closeTab,
     handleTaskAgentTerminal,
     clearTaskTabs,
+    clearProjectTabs,
   };
 }

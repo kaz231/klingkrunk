@@ -112,4 +112,82 @@ describe("terminalsStore", () => {
     expect(store.getTaskTabs(10)).toEqual([]);
     expect(store.getActiveTabId(10)).toBe(DEFAULT_TAB_ID);
   });
+
+  it("opens, selects, closes, and clears project terminal tabs independently from task tabs", () => {
+    let seq = 0;
+    vi.spyOn(crypto, "randomUUID").mockImplementation(() => `tab-${++seq}`);
+
+    const store = createTerminalsStore();
+    expect(store.getProjectActiveTabId(null)).toBeNull();
+    expect(store.getProjectTabs(null)).toEqual([]);
+    expect(store.getProjectActiveTabId(1)).toBe(DEFAULT_TAB_ID);
+
+    // Guards invalid or path-less projects
+    store.openProjectTerminalTab(null);
+    store.openProjectTerminalTab({ id: null, path: "/proj/1" });
+    store.openProjectTerminalTab({ id: 1, path: "" });
+    store.openProjectTerminalTab({ id: 1, path: "   " });
+    expect(store.tabs).toEqual([]);
+
+    // Same numeric id (1) for task and project must stay isolated
+    const task1 = { id: 1, archived_at: null, worktree_path: "/wt/1" };
+    const project1 = { id: 1, path: " /Users/dev/Projects/alpha " };
+    const project2 = { id: 2, path: "/Users/dev/Projects/beta" };
+
+    store.openTerminalTab(task1);
+    store.openProjectTerminalTab(project1);
+    store.openProjectTerminalTab(project1, { title: "Server" });
+    store.openProjectTerminalTab(project2);
+
+    expect(store.getTaskTabs(1).map((t) => t.id)).toEqual(["tab-1"]);
+    expect(store.getActiveTabId(1)).toBe("tab-1");
+
+    expect(store.getProjectTabs(1)).toEqual([
+      {
+        id: "tab-2",
+        projectId: 1,
+        title: "zsh",
+        cwd: "/Users/dev/Projects/alpha",
+        initialCommand: null,
+      },
+      {
+        id: "tab-3",
+        projectId: 1,
+        title: "Server",
+        cwd: "/Users/dev/Projects/alpha",
+        initialCommand: null,
+      },
+    ]);
+    expect(store.getProjectActiveTabId(1)).toBe("tab-3");
+    expect(store.getProjectActiveTabId(2)).toBe("tab-4");
+
+    // Switching project tab to Overview or another tab keeps sessions alive
+    store.selectProjectTab(1, DEFAULT_TAB_ID);
+    expect(store.getProjectActiveTabId(1)).toBe(DEFAULT_TAB_ID);
+    expect(store.getProjectTabs(1)).toHaveLength(2);
+
+    // Closing non-active project tab keeps Overview active
+    store.selectProjectTab(1, "tab-3");
+    store.closeTab("tab-2");
+    expect(store.getProjectActiveTabId(1)).toBe("tab-3");
+
+    // Opening another tab and closing active tab falls back to previous tab
+    store.openProjectTerminalTab(project1);
+    expect(store.getProjectActiveTabId(1)).toBe("tab-5");
+    store.closeTab("tab-5");
+    expect(store.getProjectActiveTabId(1)).toBe("tab-3");
+
+    // Closing last active project tab falls back to Overview without affecting task1 or project2
+    store.closeTab("tab-3");
+    expect(store.getProjectTabs(1)).toEqual([]);
+    expect(store.getProjectActiveTabId(1)).toBe(DEFAULT_TAB_ID);
+    expect(store.getTaskTabs(1).map((t) => t.id)).toEqual(["tab-1"]);
+    expect(store.getProjectTabs(2).map((t) => t.id)).toEqual(["tab-4"]);
+
+    // clearProjectTabs removes only that project's tabs and resets active tab
+    store.clearProjectTabs(2, { resetActive: true });
+    expect(store.getProjectTabs(2)).toEqual([]);
+    expect(store.getProjectActiveTabId(2)).toBe(DEFAULT_TAB_ID);
+    expect(store.getTaskTabs(1).map((t) => t.id)).toEqual(["tab-1"]);
+  });
 });

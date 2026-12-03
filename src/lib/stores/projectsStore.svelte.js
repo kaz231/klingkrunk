@@ -18,6 +18,7 @@ import { openDirectoryDialog } from "../api/system.js";
  * @param {() => Promise<void> | void} [deps.onGithubAccountsChanged]
  * @param {() => Promise<void> | void} [deps.onSlackAccountsChanged]
  * @param {(message: string) => void} [deps.onOpenFolderError]
+ * @param {(projectId: number, opts?: { resetActive?: boolean }) => void} [deps.onClearProjectTabs]
  */
 export function createProjectsStore(deps = {}) {
   let projects = $state([]);
@@ -225,6 +226,7 @@ export function createProjectsStore(deps = {}) {
       assignSlackSeqByProjectId[projectId] =
         (assignSlackSeqByProjectId[projectId] ?? 0) + 1;
       projects = projects.filter((p) => p.id !== projectId);
+      deps.onClearProjectTabs?.(projectId, { resetActive: true });
     } catch (err) {
       if (disposed || reqEpoch !== epoch) return;
       projectErrorMsg = String(err);
