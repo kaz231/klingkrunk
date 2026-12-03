@@ -85,4 +85,18 @@ describe("Button", () => {
     expect(button.className).toContain("bg-surface-elevated");
     expect(button.className).toContain("px-ui-3");
   });
+
+  it("supports the subtle accent variant", () => {
+    render(Button, {
+      variant: BUTTON_VARIANT.SUBTLE,
+      size: BUTTON_SIZE.SM,
+      children: textSnippet("New Spec"),
+    });
+
+    const button = screen.getByRole("button", { name: "New Spec" });
+    expect(button.getAttribute("data-variant")).toBe(BUTTON_VARIANT.SUBTLE);
+    expect(button.className).toContain("border-accent-border");
+    expect(button.className).toContain("bg-accent-subtle");
+    expect(button.className).toContain("text-accent-hover");
+  });
 });

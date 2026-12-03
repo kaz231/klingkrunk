@@ -2,6 +2,7 @@
   export const BUTTON_VARIANT = Object.freeze({
     PRIMARY: "primary",
     SECONDARY: "secondary",
+    SUBTLE: "subtle",
     WARNING: "warning",
     DANGER: "danger",
     GHOST: "ghost",
@@ -21,6 +22,8 @@
       "bg-accent-primary font-semibold text-text-inverse hover:bg-accent-hover",
     [BUTTON_VARIANT.SECONDARY]:
       "border border-border-default bg-surface-elevated font-medium text-text-primary hover:bg-surface-hover",
+    [BUTTON_VARIANT.SUBTLE]:
+      "border border-accent-border bg-accent-subtle font-medium text-accent-hover hover:bg-accent-primary/20",
     [BUTTON_VARIANT.WARNING]:
       "bg-status-warning font-semibold text-text-inverse hover:bg-status-warning-hover",
     [BUTTON_VARIANT.DANGER]:
