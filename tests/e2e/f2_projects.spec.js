@@ -6,6 +6,7 @@ import {
   createProject,
   createProjectTechnologies,
   createSlackAccount,
+  createTerminalBacklog,
   expect,
   test,
 } from "./helpers/fixtures.js";
@@ -217,7 +218,7 @@ test.describe("Tier 1 — F2 Projects Management Core Flows", () => {
     await expect(app.projects.heading).toBeVisible();
   });
 
-  test("T1.7 Project page displays basic info, opens workflows view, and returns to projects list", async ({
+  test("T1.7 Project page displays header info, opens folder and workflows view, and returns to projects list", async ({
     app,
   }) => {
     await app.boot(createPopulatedSeed());
@@ -231,6 +232,20 @@ test.describe("Tier 1 — F2 Projects Management Core Flows", () => {
       "/Users/dev/Projects/klingkrunk",
     );
     await expect(app.projectPage.branchValue).toHaveText("main");
+    await expect(app.projectPage.openTerminalButton).toBeVisible();
+    await expect(app.projectPage.overviewTab).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    await expect(app.projectPage.overviewPanel).toBeVisible();
+
+    await app.projectPage.openFolder();
+    await expect
+      .poll(async () => (await app.getCalls("open_project_folder")).length)
+      .toBe(1);
+    expect((await app.getCalls("open_project_folder"))[0].args).toEqual({
+      path: "/Users/dev/Projects/klingkrunk",
+    });
 
     await app.projectPage.openWorkflows();
     await expect(app.workflows.heading("klingkrunk")).toBeVisible();
@@ -244,6 +259,134 @@ test.describe("Tier 1 — F2 Projects Management Core Flows", () => {
 
     await app.projectPage.backToProjects();
     await expect(app.projects.heading).toBeVisible();
+  });
+
+  test("T1.8 Project terminal tabs open in project directory, switch without terminating, close cleanly, and clean up on project removal", async ({
+    app,
+  }) => {
+    const betaProject = createProject({
+      id: 2,
+      name: "beta-lib",
+      path: "/Users/dev/Projects/beta-lib",
+      updated_at: "2026-11-28T09:00:00Z",
+    });
+    await app.boot(
+      createPopulatedSeed({
+        projects: [
+          createProject({
+            id: 1,
+            name: "klingkrunk",
+            path: "/Users/dev/Projects/klingkrunk",
+          }),
+          betaProject,
+        ],
+        gitInfoByPath: {
+          "/Users/dev/Projects/klingkrunk": createGitInfo({ branch: "main" }),
+          [betaProject.path]: createGitInfo({ branch: "develop" }),
+        },
+      }),
+    );
+
+    await app.sidebar.openProjects();
+    await app.projects.openProject("beta-lib");
+
+    // Open first terminal from the project header
+    await app.projectPage.openTerminal();
+    await expect
+      .poll(async () => (await app.getCalls("spawn_terminal")).length)
+      .toBe(1);
+    const firstSpawn = (await app.getCalls("spawn_terminal"))[0];
+    expect(firstSpawn.args.cwd).toBe("/Users/dev/Projects/beta-lib");
+    const firstId = firstSpawn.args.id;
+
+    await expect(app.projectPage.tab(/zsh/)).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    await expect(app.projectPage.overviewPanel).toHaveCount(0);
+    await expect(app.terminal.activeXterm).toBeVisible();
+
+    await app.emitEvent(
+      `terminal-output-${firstId}`,
+      createTerminalBacklog("PROJECT_TAB_ONE\r\n"),
+    );
+    await expect(app.terminal.activeRows).toContainText("PROJECT_TAB_ONE");
+
+    // Open second terminal from the tab bar + button
+    await app.projectPage.openNewTerminalTab();
+    await expect
+      .poll(async () => (await app.getCalls("spawn_terminal")).length)
+      .toBe(2);
+    const secondSpawn = (await app.getCalls("spawn_terminal"))[1];
+    expect(secondSpawn.args.cwd).toBe("/Users/dev/Projects/beta-lib");
+    const secondId = secondSpawn.args.id;
+
+    const zshTabs = app.projectPage.tab(/zsh/);
+    await expect(zshTabs).toHaveCount(2);
+    await expect(zshTabs.nth(1)).toHaveAttribute("aria-selected", "true");
+
+    // Switch to Overview -> Overview visible, terminal hidden, no close_terminal called
+    await app.projectPage.selectOverview();
+    await expect(app.projectPage.overviewTab).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    await expect(app.projectPage.overviewPanel).toBeVisible();
+    await expect(app.terminal.activeXterm).toHaveCount(0);
+    expect(await app.getCalls("close_terminal")).toHaveLength(0);
+
+    // Switch back to first terminal -> output preserved, no extra spawn_terminal
+    await zshTabs.nth(0).click();
+    await expect(zshTabs.nth(0)).toHaveAttribute("aria-selected", "true");
+    await expect(app.terminal.activeRows).toContainText("PROJECT_TAB_ONE");
+    expect(await app.getCalls("spawn_terminal")).toHaveLength(2);
+
+    // Switch to second tab and close it -> returns to first tab and closes second PTY
+    await zshTabs.nth(1).click();
+    await app.projectPage.closeTerminalTab("zsh", 1);
+    await expect
+      .poll(async () => (await app.getCalls("close_terminal")).length)
+      .toBe(1);
+    expect((await app.getCalls("close_terminal"))[0].args).toEqual({
+      id: secondId,
+    });
+    await expect(app.projectPage.tab(/zsh/)).toHaveCount(1);
+    await expect(app.projectPage.tab(/zsh/)).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    await expect(app.terminal.activeRows).toContainText("PROJECT_TAB_ONE");
+
+    // Close remaining active tab -> returns to Overview
+    await app.projectPage.closeTerminalTab("zsh", 0);
+    await expect
+      .poll(async () => (await app.getCalls("close_terminal")).length)
+      .toBe(2);
+    expect((await app.getCalls("close_terminal"))[1].args).toEqual({
+      id: firstId,
+    });
+    await expect(app.projectPage.tab(/zsh/)).toHaveCount(0);
+    await expect(app.projectPage.overviewTab).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    await expect(app.projectPage.overviewPanel).toBeVisible();
+
+    // Open a new terminal tab, return to projects list, and remove beta-lib -> cleans up project terminal
+    await app.projectPage.openTerminal();
+    await expect
+      .poll(async () => (await app.getCalls("spawn_terminal")).length)
+      .toBe(3);
+    const thirdId = (await app.getCalls("spawn_terminal"))[2].args.id;
+
+    await app.projectPage.backToProjects();
+    await app.projects.removeProject("beta-lib");
+    await expect
+      .poll(async () => (await app.getCalls("close_terminal")).length)
+      .toBe(3);
+    expect((await app.getCalls("close_terminal"))[2].args).toEqual({
+      id: thirdId,
+    });
   });
 });
 

@@ -141,8 +141,9 @@ describe("projectsStore", () => {
     expect(store.projectErrorMsg).toBe("Permission denied");
   });
 
-  it("removes projects and handles removal errors", async () => {
-    const store = createProjectsStore();
+  it("removes projects, clears project tabs on success, and handles removal errors", async () => {
+    const onClearProjectTabs = vi.fn();
+    const store = createProjectsStore({ onClearProjectTabs });
     store.setProjects([
       { id: 1, name: "Alpha", path: "/repos/alpha" },
       { id: 2, name: "Beta", path: "/repos/beta" },
@@ -151,10 +152,13 @@ describe("projectsStore", () => {
     projectsApiMock.removeProject.mockResolvedValueOnce(undefined);
     await store.handleRemoveProject(1);
     expect(store.projects.map((p) => p.id)).toEqual([2]);
+    expect(onClearProjectTabs).toHaveBeenCalledTimes(1);
+    expect(onClearProjectTabs).toHaveBeenCalledWith(1, { resetActive: true });
 
     projectsApiMock.removeProject.mockRejectedValueOnce(new Error("busy"));
     await store.handleRemoveProject(2);
     expect(store.projectErrorMsg).toContain("busy");
+    expect(onClearProjectTabs).toHaveBeenCalledTimes(1);
   });
 
   it("assigns GitHub and Slack accounts, normalizes empty IDs to null, and forwards folder errors", async () => {

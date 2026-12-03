@@ -12,16 +12,9 @@
   } from "./lib/appViews.js";
   import { formatIssueCreatedToast } from "./lib/issueHosting.js";
   import { setRouterContext } from "./lib/router.js";
+  import { setTerminalsContext } from "./lib/terminals.js";
   import { STEP_TYPE_PR_REVIEW } from "./lib/timeline.js";
-  import {
-    createConnectorsStore,
-    createIssueSpecsStore,
-    createProjectsStore,
-    createRouterStore,
-    createTasksStore,
-    createTerminalsStore,
-    DEFAULT_TAB_ID,
-  } from "./lib/stores/index.js";
+  import { createAppStores, createRouterStore } from "./lib/stores/index.js";
   import { Button, BUTTON_SIZE, BUTTON_VARIANT } from "$lib/ui";
   import Sidebar from "./lib/Sidebar.svelte";
   import SettingsDialog from "./lib/SettingsDialog.svelte";
@@ -33,11 +26,9 @@
   import IssuesPanel from "./lib/IssuesPanel.svelte";
   import GithubIssuesPanel from "./lib/GithubIssuesPanel.svelte";
   import IssueSpecsPanel from "./lib/IssueSpecsPanel.svelte";
-  import Terminal from "./lib/Terminal.svelte";
-  import TaskTimeline from "./lib/TaskTimeline.svelte";
+  import TerminalViewport from "./lib/TerminalViewport.svelte";
+  import TaskView from "./lib/TaskView.svelte";
   import RightSidebar from "./lib/RightSidebar.svelte";
-  import TaskHeader from "./lib/TaskHeader.svelte";
-  import TaskTabBar from "./lib/TaskTabBar.svelte";
   import StatusFooter from "./lib/StatusFooter.svelte";
   import ForceArchiveDialog from "./lib/ForceArchiveDialog.svelte";
   import ToastBanner, { TOAST_TYPE } from "./lib/ToastBanner.svelte";
@@ -98,32 +89,16 @@
     settingsOpen = true;
   }
 
-  const terminalsStore = createTerminalsStore();
-  const issueSpecsStore = createIssueSpecsStore();
-  const projectsStore = createProjectsStore({
-    onGithubAccountsChanged: () => connectorsStore.loadGithubAccounts(),
-    onSlackAccountsChanged: () => connectorsStore.loadSlackAccounts(),
-    onOpenFolderError: (msg) => tasksStore.setErrorMsg(msg),
-  });
-  const connectorsStore = createConnectorsStore({
-    onProjectsRefresh: () => projectsStore.loadProjects(),
+  const {
+    terminalsStore,
+    issueSpecsStore,
+    projectsStore,
+    connectorsStore,
+    tasksStore,
+    init: initStores,
+  } = createAppStores({
+    router,
     onToast: showToast,
-  });
-  const tasksStore = createTasksStore({
-    onLoadProjects: () => projectsStore.loadProjects(),
-    onRefreshProjectsMeta: (list) => projectsStore.refreshAllProjectsMeta(list),
-    onRefreshTaskGitInfo: (task) => projectsStore.refreshTaskGitInfo(task),
-    onClearTaskGitInfo: (taskId) => projectsStore.clearTaskGitInfo(taskId),
-    onTaskAgentTerminal: (payload, task) =>
-      terminalsStore.handleTaskAgentTerminal(payload, task),
-    onClearTaskTabs: (taskId, opts) =>
-      terminalsStore.clearTaskTabs(taskId, opts),
-    onOpenTaskView: () => {
-      router.navigate({
-        view: APP_VIEW.TASK,
-        params: { taskId: tasksStore.selectedTaskId },
-      });
-    },
     onOpenSidebar: (sidebar) => {
       rightSidebar = sidebar;
     },
@@ -131,20 +106,21 @@
       rightSidebar = null;
     },
   });
+  setTerminalsContext(terminalsStore);
 
   let resolvedProjectNav = $derived(
     resolveProjectNav(projectNav, projectsStore.projects),
+  );
+  let activeProject = $derived(
+    activeView === APP_VIEW.PROJECTS &&
+      resolvedProjectNav.view === PROJECT_SUBVIEW.DETAIL
+      ? resolvedProjectNav.project
+      : null,
   );
   let selectedTaskGitInfo = $derived(
     tasksStore.selectedTask
       ? projectsStore.getTaskGitInfo(tasksStore.selectedTask.id)
       : null,
-  );
-  let taskTabs = $derived(
-    terminalsStore.getTaskTabs(tasksStore.selectedTask?.id),
-  );
-  let activeTabId = $derived(
-    terminalsStore.getActiveTabId(tasksStore.selectedTask?.id),
   );
   let selectedSidebarStep = $derived(
     rightSidebar?.type === "logs" ||
@@ -162,10 +138,7 @@
   );
 
   onMount(() => {
-    const disposeProjects = projectsStore.init();
-    const disposeConnectors = connectorsStore.init();
-    const disposeTasks = tasksStore.init();
-    issueSpecsStore.refresh();
+    const disposeStores = initStores();
 
     const timeInterval = setInterval(() => {
       now = Date.now();
@@ -192,10 +165,7 @@
 
     document.addEventListener("click", handleExternalLinkClick, true);
     return () => {
-      disposeProjects();
-      disposeConnectors();
-      disposeTasks();
-      issueSpecsStore.destroy();
+      disposeStores();
       router.destroy();
       clearInterval(timeInterval);
       document.removeEventListener("click", handleExternalLinkClick, true);
@@ -265,11 +235,10 @@
               router.navigate(toProjectRoute(navigateProjectBack(projectNav)))}
           />
         {:else if resolvedProjectNav.view === PROJECT_SUBVIEW.DETAIL && resolvedProjectNav.project}
+          {@const selectedProject = resolvedProjectNav.project}
           <ProjectPage
-            project={resolvedProjectNav.project}
-            gitInfo={projectsStore.gitInfoByProject[
-              resolvedProjectNav.project.id
-            ] ?? null}
+            project={selectedProject}
+            gitInfo={projectsStore.gitInfoByProject[selectedProject.id] ?? null}
             onBack={() =>
               router.navigate(toProjectRoute(navigateProjectBack(projectNav)))}
             onOpenWorkflows={(project) =>
@@ -347,108 +316,60 @@
         </div>
       {:else if tasksStore.selectedTask}
         {@const selectedTask = tasksStore.selectedTask}
-        <TaskHeader
+        <TaskView
           task={selectedTask}
           gitInfo={selectedTaskGitInfo}
+          steps={tasksStore.selectedTaskSteps}
+          telemetryByStep={tasksStore.selectedTaskTelemetryByStep}
+          errorMsg={tasksStore.errorMsg}
           {now}
           issueSidebarOpen={rightSidebar?.type === "jira"}
+          selectedStepKey={rightSidebar?.type === "logs" ||
+          rightSidebar?.type === "review" ||
+          rightSidebar?.type === "pr_review"
+            ? rightSidebar.stepKey
+            : null}
+          rerunningSetup={tasksStore.rerunningSetup}
           archiving={tasksStore.archivingTaskId === selectedTask.id}
           refreshingIssue={tasksStore.refreshingJira}
+          prDetails={tasksStore.selectedTaskPrDetails}
+          prLoading={tasksStore.selectedTaskPrLoading}
+          prError={tasksStore.selectedTaskPrError}
           onToggleIssueSidebar={() =>
             (rightSidebar =
               rightSidebar?.type === "jira" ? null : { type: "jira" })}
-          onOpenTerminal={() => terminalsStore.openTerminalTab(selectedTask)}
           onArchive={() => tasksStore.handleArchiveTask(selectedTask)}
           onOpenFolder={projectsStore.openFolder}
           onRefreshIssue={() => tasksStore.handleRefreshTaskIssue(selectedTask)}
           onDelete={() => (taskToDelete = selectedTask)}
+          onSelectStep={(step) => {
+            rightSidebar = {
+              type:
+                step.step_type === STEP_TYPE_PR_REVIEW ? "pr_review" : "logs",
+              stepKey: step.step_key,
+            };
+          }}
+          onReviewStep={(step) => {
+            rightSidebar = { type: "review", stepKey: step.step_key };
+          }}
+          onRerunSetup={selectedTask.archived_at
+            ? undefined
+            : () => tasksStore.handleRerunSetup(selectedTask)}
+          onRetryWorkflow={selectedTask.archived_at
+            ? undefined
+            : (stepKey) =>
+                tasksStore.handleRetryWorkflow(selectedTask, stepKey)}
+          onRetrySlackNotification={selectedTask.archived_at
+            ? undefined
+            : (stepKey) =>
+                tasksStore.handleRetrySlackNotification(selectedTask, stepKey)}
+          onOpenPrDetails={() => {
+            rightSidebar = { type: "pr" };
+          }}
+          onRefreshPr={() =>
+            tasksStore.selectedTask &&
+            tasksStore.loadTaskPrDetails(tasksStore.selectedTask)}
         />
-
-        {#if tasksStore.errorMsg}
-          <div class="shrink-0 px-ui-8 pt-ui-6">
-            <div
-              class="max-w-4xl rounded-ui-lg border border-status-danger-border bg-status-danger-subtle px-ui-4 py-ui-3 text-ui-sm text-status-danger-text"
-            >
-              {tasksStore.errorMsg}
-            </div>
-          </div>
-        {/if}
-
-        <TaskTabBar
-          tabs={taskTabs}
-          {activeTabId}
-          overviewTabId={DEFAULT_TAB_ID}
-          canOpenTerminal={Boolean(
-            !selectedTask.archived_at && selectedTask.worktree_path,
-          )}
-          onSelectTab={(tabId) =>
-            terminalsStore.selectTab(selectedTask.id, tabId)}
-          onCloseTab={(tabId) => terminalsStore.closeTab(tabId)}
-          onNewTerminal={() => terminalsStore.openTerminalTab(selectedTask)}
-        />
-
-        {#if activeTabId === DEFAULT_TAB_ID}
-          <div class="min-h-0 flex-1 overflow-y-auto px-8 py-6" role="tabpanel">
-            <TaskTimeline
-              task={selectedTask}
-              steps={tasksStore.selectedTaskSteps}
-              telemetryByStep={tasksStore.selectedTaskTelemetryByStep}
-              selectedStepKey={rightSidebar?.type === "logs" ||
-              rightSidebar?.type === "review" ||
-              rightSidebar?.type === "pr_review"
-                ? rightSidebar.stepKey
-                : null}
-              {now}
-              rerunningSetup={tasksStore.rerunningSetup}
-              prDetails={tasksStore.selectedTaskPrDetails}
-              prLoading={tasksStore.selectedTaskPrLoading}
-              prError={tasksStore.selectedTaskPrError}
-              onSelectStep={(step) => {
-                rightSidebar = {
-                  type:
-                    step.step_type === STEP_TYPE_PR_REVIEW
-                      ? "pr_review"
-                      : "logs",
-                  stepKey: step.step_key,
-                };
-              }}
-              onReviewStep={(step) => {
-                rightSidebar = { type: "review", stepKey: step.step_key };
-              }}
-              onResumeSession={selectedTask.archived_at
-                ? undefined
-                : (step, telemetry) =>
-                    terminalsStore.resumeAgentSession(
-                      selectedTask,
-                      step,
-                      telemetry,
-                    )}
-              onRerunSetup={selectedTask.archived_at
-                ? undefined
-                : () => tasksStore.handleRerunSetup(selectedTask)}
-              onRetryWorkflow={selectedTask.archived_at
-                ? undefined
-                : (stepKey) =>
-                    tasksStore.handleRetryWorkflow(selectedTask, stepKey)}
-              onRetrySlackNotification={selectedTask.archived_at
-                ? undefined
-                : (stepKey) =>
-                    tasksStore.handleRetrySlackNotification(
-                      selectedTask,
-                      stepKey,
-                    )}
-              onOpenPrDetails={() => {
-                rightSidebar = { type: "pr" };
-              }}
-              onRefreshPr={() =>
-                tasksStore.selectedTask &&
-                tasksStore.loadTaskPrDetails(tasksStore.selectedTask)}
-              archiving={tasksStore.archivingTaskId === selectedTask.id}
-              onArchiveAndRemoveWorktree={() =>
-                tasksStore.handleArchiveTask(selectedTask)}
-            />
-          </div>
-        {/if}
       {:else}
         <div class="flex h-full flex-col p-ui-8">
           {#if tasksStore.errorMsg}
@@ -484,36 +405,12 @@
         </div>
       {/if}
 
-      <div
-        class="relative min-h-0 flex-1"
-        class:hidden={activeView !== APP_VIEW.TASK ||
-          !tasksStore.selectedTask ||
-          taskTabs.length === 0 ||
-          activeTabId === DEFAULT_TAB_ID}
-      >
-        {#each terminalsStore.tabs as tab (tab.id)}
-          {@const isActive =
-            activeView === APP_VIEW.TASK &&
-            tasksStore.selectedTask !== null &&
-            tab.taskId === tasksStore.selectedTask.id &&
-            tab.id === activeTabId}
-          <div
-            class="size-full"
-            class:hidden={!isActive}
-            role="tabpanel"
-            data-testid="terminal-panel"
-            data-active={isActive ? "true" : "false"}
-          >
-            <Terminal
-              id={tab.id}
-              cwd={tab.cwd}
-              active={isActive}
-              attach={Boolean(tab.attach)}
-              initialCommand={tab.initialCommand ?? null}
-            />
-          </div>
-        {/each}
-      </div>
+      <TerminalViewport
+        activeTaskId={activeView === APP_VIEW.TASK
+          ? (tasksStore.selectedTask?.id ?? null)
+          : null}
+        activeProjectId={activeProject?.id ?? null}
+      />
     </main>
 
     <RightSidebar

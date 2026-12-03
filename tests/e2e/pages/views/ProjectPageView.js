@@ -2,21 +2,39 @@ export class ProjectPageView {
   constructor(page) {
     this.page = page;
     this.root = page.getByTestId("project-page");
-    this.backToProjectsButton = page.getByRole("button", {
+    this.header = this.root.locator("header");
+    this.backToProjectsButton = this.header.getByRole("button", {
       name: "Projects",
       exact: true,
     });
-    this.openWorkflowsButton = page.getByRole("button", {
+    this.openWorkflowsButton = this.header.getByRole("button", {
       name: "Open Workflows",
       exact: true,
     });
-    this.nameValue = page.getByTestId("project-page-name");
-    this.pathValue = page.getByTestId("project-page-path");
-    this.branchValue = page.getByTestId("project-page-branch");
+    this.openTerminalButton = this.header.getByRole("button", {
+      name: "Open Terminal in Project Directory",
+    });
+    this.nameValue = this.header.getByTestId("project-page-name");
+    this.pathValue = this.header.getByTestId("project-page-path");
+    this.branchValue = this.header.getByTestId("project-page-branch");
+    this.overviewPanel = this.root.getByTestId("project-overview-panel");
+    this.tablist = this.root.getByRole("tablist", { name: "Project tabs" });
+    this.overviewTab = this.tablist.getByRole("tab", { name: "Overview" });
+    this.newTerminalButton = this.tablist.getByRole("button", {
+      name: "New terminal tab",
+    });
   }
 
   heading(projectName) {
-    return this.page.getByRole("heading", { level: 1, name: projectName });
+    return this.header.getByRole("heading", { level: 1, name: projectName });
+  }
+
+  tab(name) {
+    return this.tablist.getByRole("tab", { name });
+  }
+
+  closeTabButton(tabName) {
+    return this.tablist.getByRole("button", { name: `Close ${tabName} tab` });
   }
 
   async backToProjects() {
@@ -25,5 +43,25 @@ export class ProjectPageView {
 
   async openWorkflows() {
     await this.openWorkflowsButton.click();
+  }
+
+  async openTerminal() {
+    await this.openTerminalButton.click();
+  }
+
+  async openFolder() {
+    await this.pathValue.click();
+  }
+
+  async selectOverview() {
+    await this.overviewTab.click();
+  }
+
+  async openNewTerminalTab() {
+    await this.newTerminalButton.click();
+  }
+
+  async closeTerminalTab(tabName, index = 0) {
+    await this.closeTabButton(tabName).nth(index).click();
   }
 }
