@@ -19,6 +19,7 @@ import { SettingsDialog } from "./dialogs/SettingsDialog.js";
 import { RightSidebarDrawer } from "./drawers/RightSidebarDrawer.js";
 import { IssuesView } from "./views/IssuesView.js";
 import { IssueSpecsView } from "./views/IssueSpecsView.js";
+import { ProjectPageView } from "./views/ProjectPageView.js";
 import { ProjectsView } from "./views/ProjectsView.js";
 import { ProjectWorkflowsView } from "./views/ProjectWorkflowsView.js";
 import { TaskTimelineView } from "./views/TaskTimelineView.js";
@@ -36,6 +37,7 @@ export class AppPage {
     this.timeline = new TaskTimelineView(page);
     this.terminal = new TerminalView(page);
     this.projects = new ProjectsView(page);
+    this.projectPage = new ProjectPageView(page);
     this.workflows = new ProjectWorkflowsView(page);
     this.issues = new IssuesView(page);
     this.issueSpecs = new IssueSpecsView(page);

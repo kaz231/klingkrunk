@@ -1,7 +1,15 @@
 <script>
   import { onMount } from "svelte";
   import { openExternalUrl } from "./lib/api/system.js";
-  import { APP_VIEW } from "./lib/appViews.js";
+  import {
+    APP_VIEW,
+    PROJECT_SUBVIEW,
+    createProjectNavState,
+    navigateProjectBack,
+    openProjectDetailNav,
+    openProjectWorkflowsNav,
+    resolveProjectNav,
+  } from "./lib/appViews.js";
   import { formatIssueCreatedToast } from "./lib/issueHosting.js";
   import { setRouterContext } from "./lib/router.js";
   import { STEP_TYPE_PR_REVIEW } from "./lib/timeline.js";
@@ -14,11 +22,13 @@
     createTerminalsStore,
     DEFAULT_TAB_ID,
   } from "./lib/stores/index.js";
+  import { Button, BUTTON_SIZE, BUTTON_VARIANT } from "$lib/ui";
   import Sidebar from "./lib/Sidebar.svelte";
   import SettingsDialog from "./lib/SettingsDialog.svelte";
   import CreateTaskDialog from "./lib/CreateTaskDialog.svelte";
   import DeleteTaskDialog from "./lib/DeleteTaskDialog.svelte";
   import ProjectsPanel from "./lib/ProjectsPanel.svelte";
+  import ProjectPage from "./lib/ProjectPage.svelte";
   import ProjectWorkflowsView from "./lib/ProjectWorkflowsView.svelte";
   import IssuesPanel from "./lib/IssuesPanel.svelte";
   import GithubIssuesPanel from "./lib/GithubIssuesPanel.svelte";
@@ -41,23 +51,42 @@
   let toast = $state(null);
   let toastSeq = 0;
 
+  /**
+   * @param {import("./lib/appViews.js").ProjectNavState} navState
+   */
+  function toProjectRoute(navState) {
+    return {
+      view: APP_VIEW.PROJECTS,
+      params: {
+        subview: navState.view,
+        projectId: navState.projectId,
+        returnTo: navState.returnTo,
+      },
+    };
+  }
+
   const router = setRouterContext(createRouterStore(APP_VIEW.TASK));
   let activeView = $derived(router.view);
-  let selectedWorkflowProjectId = $derived(
+  let projectNav = $derived(
     router.view === APP_VIEW.PROJECTS
-      ? (router.params.projectId ?? null)
-      : null,
+      ? {
+          view:
+            router.params.subview ??
+            (router.params.projectId != null
+              ? PROJECT_SUBVIEW.WORKFLOWS
+              : PROJECT_SUBVIEW.LIST),
+          projectId: router.params.projectId ?? null,
+          returnTo: router.params.returnTo ?? PROJECT_SUBVIEW.LIST,
+        }
+      : createProjectNavState(),
   );
 
   function openProjectsView() {
-    router.navigate(
-      { view: APP_VIEW.PROJECTS, params: { projectId: null } },
-      {
-        onCommit: () => {
-          projectsStore.setProjectErrorMsg("");
-        },
+    router.navigate(toProjectRoute(createProjectNavState()), {
+      onCommit: () => {
+        projectsStore.setProjectErrorMsg("");
       },
-    );
+    });
   }
 
   function showToast(message, type = TOAST_TYPE.SUCCESS, extra = {}) {
@@ -103,9 +132,8 @@
     },
   });
 
-  let selectedWorkflowProject = $derived(
-    projectsStore.projects.find((p) => p.id === selectedWorkflowProjectId) ??
-      null,
+  let resolvedProjectNav = $derived(
+    resolveProjectNav(projectNav, projectsStore.projects),
   );
   let selectedTaskGitInfo = $derived(
     tasksStore.selectedTask
@@ -175,7 +203,9 @@
   });
 </script>
 
-<div class="flex h-screen flex-col overflow-hidden bg-slate-950 text-slate-100">
+<div
+  class="flex h-screen flex-col overflow-hidden bg-surface-canvas text-text-primary"
+>
   <div class="flex min-h-0 flex-1 overflow-hidden">
     <Sidebar
       tasks={tasksStore.tasks}
@@ -224,17 +254,31 @@
 
     <main class="flex flex-1 flex-col overflow-hidden">
       {#if activeView === APP_VIEW.PROJECTS}
-        {#if selectedWorkflowProject}
+        {#if resolvedProjectNav.view === PROJECT_SUBVIEW.WORKFLOWS && resolvedProjectNav.project}
           <ProjectWorkflowsView
-            project={selectedWorkflowProject}
+            project={resolvedProjectNav.project}
             gitInfo={projectsStore.gitInfoByProject[
-              selectedWorkflowProject.id
+              resolvedProjectNav.project.id
+            ] ?? null}
+            backLabel={resolvedProjectNav.workflowsBackLabel}
+            onBack={() =>
+              router.navigate(toProjectRoute(navigateProjectBack(projectNav)))}
+          />
+        {:else if resolvedProjectNav.view === PROJECT_SUBVIEW.DETAIL && resolvedProjectNav.project}
+          <ProjectPage
+            project={resolvedProjectNav.project}
+            gitInfo={projectsStore.gitInfoByProject[
+              resolvedProjectNav.project.id
             ] ?? null}
             onBack={() =>
-              router.navigate({
-                view: APP_VIEW.PROJECTS,
-                params: { projectId: null },
-              })}
+              router.navigate(toProjectRoute(navigateProjectBack(projectNav)))}
+            onOpenWorkflows={(project) =>
+              router.navigate(
+                toProjectRoute(
+                  openProjectWorkflowsNav(project.id, PROJECT_SUBVIEW.DETAIL),
+                ),
+              )}
+            onOpenFolder={projectsStore.openFolder}
           />
         {:else}
           <ProjectsPanel
@@ -255,11 +299,14 @@
             onAssignGithubAccount={projectsStore.handleAssignGithubAccount}
             onAssignSlackAccount={projectsStore.handleAssignSlackAccount}
             onOpenSettings={() => openSettings("connectors")}
+            onOpenProject={(project) =>
+              router.navigate(toProjectRoute(openProjectDetailNav(project.id)))}
             onSelectProject={(project) =>
-              router.navigate({
-                view: APP_VIEW.PROJECTS,
-                params: { projectId: project.id },
-              })}
+              router.navigate(
+                toProjectRoute(
+                  openProjectWorkflowsNav(project.id, PROJECT_SUBVIEW.LIST),
+                ),
+              )}
           />
         {/if}
       {:else if activeView === APP_VIEW.ISSUE_SPECS}
@@ -294,7 +341,7 @@
         />
       {:else if tasksStore.loading}
         <div
-          class="flex h-full items-center justify-center p-8 text-sm text-slate-500"
+          class="flex h-full items-center justify-center p-ui-8 text-ui-sm text-text-subtle"
         >
           Loading tasks...
         </div>
@@ -318,9 +365,9 @@
         />
 
         {#if tasksStore.errorMsg}
-          <div class="shrink-0 px-8 pt-6">
+          <div class="shrink-0 px-ui-8 pt-ui-6">
             <div
-              class="max-w-4xl rounded-lg border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-sm text-rose-300"
+              class="max-w-4xl rounded-ui-lg border border-status-danger-border bg-status-danger-subtle px-ui-4 py-ui-3 text-ui-sm text-status-danger-text"
             >
               {tasksStore.errorMsg}
             </div>
@@ -403,10 +450,10 @@
           </div>
         {/if}
       {:else}
-        <div class="flex h-full flex-col p-8">
+        <div class="flex h-full flex-col p-ui-8">
           {#if tasksStore.errorMsg}
             <div
-              class="mx-auto mb-6 w-full max-w-3xl rounded-lg border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-sm text-rose-300"
+              class="mx-auto mb-ui-6 w-full max-w-3xl rounded-ui-lg border border-status-danger-border bg-status-danger-subtle px-ui-4 py-ui-3 text-ui-sm text-status-danger-text"
             >
               {tasksStore.errorMsg}
             </div>
@@ -414,23 +461,24 @@
 
           <div class="flex flex-1 items-center justify-center">
             <div
-              class="max-w-sm rounded-2xl border border-dashed border-slate-800 bg-slate-900/40 p-8 text-center"
+              class="max-w-sm rounded-ui-2xl border border-dashed border-border-subtle bg-surface-subtle p-ui-8 text-center"
             >
-              <h2 class="text-base font-semibold text-slate-200">
+              <h2 class="text-ui-base font-semibold text-text-primary">
                 No tasks yet
               </h2>
-              <p class="mt-2 text-sm text-slate-400">
+              <p class="mt-ui-2 text-ui-sm text-text-muted">
                 Create a task by pairing a Jira issue with a local project and a
                 dedicated git worktree.
               </p>
-              <button
-                type="button"
+              <Button
+                variant={BUTTON_VARIANT.PRIMARY}
+                size={BUTTON_SIZE.MD}
+                class="mt-ui-5"
                 onclick={() => (createTaskOpen = true)}
-                class="mt-5 inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-sky-500 px-4 py-2 text-sm font-medium text-slate-950 transition hover:bg-sky-400 active:bg-sky-600"
               >
                 <span aria-hidden="true">+</span>
                 <span>New Task</span>
-              </button>
+              </Button>
             </div>
           </div>
         </div>
@@ -450,7 +498,7 @@
             tab.taskId === tasksStore.selectedTask.id &&
             tab.id === activeTabId}
           <div
-            class="h-full w-full"
+            class="size-full"
             class:hidden={!isActive}
             role="tabpanel"
             data-testid="terminal-panel"
