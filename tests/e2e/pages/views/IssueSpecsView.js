@@ -9,6 +9,11 @@ export class IssueSpecsView {
     this.newSpecButton = this.sidebar.getByRole("button", {
       name: /New Spec/,
     });
+    this.specActionsMenu = this.sidebar.getByTestId("issue-spec-actions-menu");
+    this.duplicateMenuItem = this.sidebar.getByRole("menuitem", {
+      name: "Duplicate",
+    });
+    this.errorBanner = this.sidebar.getByTestId("issue-spec-error-banner");
 
     // Editor fields
     this.specTitleInput = page.getByLabel("Spec Title");
@@ -54,6 +59,25 @@ export class IssueSpecsView {
 
   specListItem(title) {
     return this.sidebar.getByRole("button", { name: new RegExp(title) });
+  }
+
+  specItem(title) {
+    return this.sidebar.getByTestId("issue-spec-item").filter({
+      has: this.page.getByRole("button", { name: new RegExp(title) }),
+    });
+  }
+
+  specActionsButton(title) {
+    return this.specItem(title).getByTestId("issue-spec-actions-trigger");
+  }
+
+  async openSpecActions(title) {
+    await this.specActionsButton(title).click();
+  }
+
+  async duplicateSpec(title) {
+    await this.openSpecActions(title);
+    await this.duplicateMenuItem.click();
   }
 
   runnerHeading(title) {

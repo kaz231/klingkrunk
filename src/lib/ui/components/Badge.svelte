@@ -1,0 +1,56 @@
+<script module>
+  export const BADGE_VARIANT = Object.freeze({
+    NEUTRAL: "neutral",
+    ACCENT: "accent",
+    SUCCESS: "success",
+    WARNING: "warning",
+    DANGER: "danger",
+  });
+
+  export const BADGE_SIZE = Object.freeze({
+    XS: "xs",
+    SM: "sm",
+  });
+
+  const BASE_CLASSES = "inline-flex items-center font-semibold";
+
+  const VARIANT_CLASSES = Object.freeze({
+    [BADGE_VARIANT.NEUTRAL]: "bg-surface-elevated text-text-secondary",
+    [BADGE_VARIANT.ACCENT]: "bg-accent-subtle text-accent-hover",
+    [BADGE_VARIANT.SUCCESS]:
+      "border border-status-success-border bg-status-success-subtle text-status-success-text",
+    [BADGE_VARIANT.WARNING]:
+      "border border-status-warning-border bg-status-warning-subtle text-status-warning-text",
+    [BADGE_VARIANT.DANGER]:
+      "border border-status-danger-border bg-status-danger-subtle text-status-danger-text",
+  });
+
+  const SIZE_CLASSES = Object.freeze({
+    [BADGE_SIZE.XS]: "rounded-ui-sm px-ui-1-5 py-0.5 text-2xs",
+    [BADGE_SIZE.SM]: "rounded-ui-full px-ui-2 py-0.5 text-caption font-medium",
+  });
+</script>
+
+<script>
+  let {
+    variant = BADGE_VARIANT.NEUTRAL,
+    size = BADGE_SIZE.SM,
+    class: className = "",
+    children,
+    ...rest
+  } = $props();
+
+  let variantClass = $derived(
+    VARIANT_CLASSES[variant] ?? VARIANT_CLASSES[BADGE_VARIANT.NEUTRAL],
+  );
+  let sizeClass = $derived(SIZE_CLASSES[size] ?? SIZE_CLASSES[BADGE_SIZE.SM]);
+</script>
+
+<span
+  data-variant={variant}
+  data-size={size}
+  class="{BASE_CLASSES} {variantClass} {sizeClass} {className}"
+  {...rest}
+>
+  {@render children?.()}
+</span>

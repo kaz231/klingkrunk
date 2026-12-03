@@ -465,4 +465,174 @@ describe("IssueSpecsPanel", () => {
       expect(screen.queryByRole("alert")).toBeNull();
     });
   });
+
+  it("opens three-dot menu without selecting item, supports keyboard nav and outside-click dismissal", async () => {
+    render(IssueSpecsPanel, {
+      specs: [JIRA_SPEC, GITHUB_SPEC],
+      projects: PROJECTS,
+      connectorStatus: { status: "connected", has_jira_write_scope: true },
+      githubAccounts: [{ id: "gh-1", status: "connected" }],
+      onCreateSpec: vi.fn(),
+    });
+
+    // Backend Story (JIRA_SPEC) is selected initially
+    expect(
+      screen.getByRole("heading", { level: 2, name: "Backend Story" }),
+    ).toBeTruthy();
+
+    const triggers = screen.getAllByTestId("issue-spec-actions-trigger");
+    expect(triggers).toHaveLength(2);
+    const githubTrigger = triggers[1];
+    expect(githubTrigger.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByRole("menu")).toBeNull();
+
+    // Clicking trigger on non-selected spec opens menu without changing selection
+    await fireEvent.click(githubTrigger);
+    expect(githubTrigger.getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByRole("menu")).toBeTruthy();
+    expect(screen.getByRole("menuitem", { name: "Duplicate" })).toBeTruthy();
+    expect(
+      screen.getByRole("heading", { level: 2, name: "Backend Story" }),
+    ).toBeTruthy();
+
+    // Escape closes menu and restores focus to the trigger
+    await fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(githubTrigger.getAttribute("aria-expanded")).toBe("false");
+    expect(document.activeElement).toBe(githubTrigger);
+
+    // ArrowDown on trigger opens menu and focuses first menuitem
+    await fireEvent.keyDown(githubTrigger, { key: "ArrowDown" });
+    await waitFor(() => {
+      expect(document.activeElement).toBe(
+        screen.getByRole("menuitem", { name: "Duplicate" }),
+      );
+    });
+
+    // ArrowDown, ArrowUp, Home, End inside menu keep focus on valid menuitem
+    const menu = screen.getByRole("menu");
+    for (const key of ["ArrowDown", "ArrowUp", "Home", "End"]) {
+      await fireEvent.keyDown(menu, { key });
+      expect(document.activeElement).toBe(
+        screen.getByRole("menuitem", { name: "Duplicate" }),
+      );
+    }
+
+    // Tab closes menu
+    await fireEvent.keyDown(menu, { key: "Tab" });
+    expect(screen.queryByRole("menu")).toBeNull();
+
+    // Outside click dismisses open menu
+    await fireEvent.click(githubTrigger);
+    expect(screen.getByRole("menu")).toBeTruthy();
+    await fireEvent.click(document.body);
+    expect(screen.queryByRole("menu")).toBeNull();
+  });
+
+  it("duplicates spec via onCreateSpec, disables actions while saving, and selects the created copy", async () => {
+    let resolveCreate;
+    const onCreateSpec = vi.fn(
+      () =>
+        new Promise((resolve) => {
+          resolveCreate = resolve;
+        }),
+    );
+
+    const { rerender } = render(IssueSpecsPanel, {
+      specs: [JIRA_SPEC, GITHUB_SPEC],
+      projects: PROJECTS,
+      connectorStatus: { status: "connected", has_jira_write_scope: true },
+      githubAccounts: [{ id: "gh-1", status: "connected" }],
+      onCreateSpec,
+    });
+
+    const triggers = screen.getAllByTestId("issue-spec-actions-trigger");
+    await fireEvent.click(triggers[1]);
+    await fireEvent.click(screen.getByRole("menuitem", { name: "Duplicate" }));
+
+    // Menu closes, selection does not switch to GitHub Bug, triggers are disabled while saving
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(
+      screen.getByRole("heading", { level: 2, name: "Backend Story" }),
+    ).toBeTruthy();
+    for (const btn of screen.getAllByTestId("issue-spec-actions-trigger")) {
+      expect(btn.disabled).toBe(true);
+    }
+
+    expect(onCreateSpec).toHaveBeenCalledTimes(1);
+    expect(onCreateSpec).toHaveBeenCalledWith({
+      title: "GitHub Bug - Copy",
+      project_id: 10,
+      issue_hosting: "github",
+      jira_project_key: null,
+      jira_issue_type: null,
+      github_repo: "acme/demo-app",
+      labels: ["bug"],
+      title_spec: "Prefix with [Bug]",
+      description_spec: "Include repro steps",
+      agent_id: "claude",
+      agent_model: null,
+      agent_effort: null,
+    });
+
+    const duplicatedSpec = {
+      ...GITHUB_SPEC,
+      id: 99,
+      title: "GitHub Bug - Copy",
+    };
+
+    // Simulate store inserting created spec and resolving onCreateSpec
+    await rerender({
+      specs: [duplicatedSpec, JIRA_SPEC, GITHUB_SPEC],
+      projects: PROJECTS,
+      connectorStatus: { status: "connected", has_jira_write_scope: true },
+      githubAccounts: [{ id: "gh-1", status: "connected" }],
+      onCreateSpec,
+    });
+    resolveCreate(duplicatedSpec);
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole("heading", { level: 2, name: "GitHub Bug - Copy" }),
+      ).toBeTruthy();
+    });
+    for (const btn of screen.getAllByTestId("issue-spec-actions-trigger")) {
+      expect(btn.disabled).toBe(false);
+    }
+  });
+
+  it("displays an error message and keeps current selection when duplication fails", async () => {
+    const onCreateSpec = vi
+      .fn()
+      .mockRejectedValue(new Error("Failed to duplicate issue spec"));
+
+    render(IssueSpecsPanel, {
+      specs: [JIRA_SPEC, GITHUB_SPEC],
+      projects: PROJECTS,
+      connectorStatus: { status: "connected", has_jira_write_scope: true },
+      githubAccounts: [{ id: "gh-1", status: "connected" }],
+      onCreateSpec,
+    });
+
+    expect(
+      screen.getByRole("heading", { level: 2, name: "Backend Story" }),
+    ).toBeTruthy();
+
+    const triggers = screen.getAllByTestId("issue-spec-actions-trigger");
+    await fireEvent.click(triggers[1]);
+    await fireEvent.click(screen.getByRole("menuitem", { name: "Duplicate" }));
+
+    await waitFor(() => {
+      const alert = screen.getByRole("alert");
+      expect(alert.textContent).toContain("Failed to duplicate issue spec");
+    });
+
+    // Selection remains on Backend Story and triggers are re-enabled
+    expect(
+      screen.getByRole("heading", { level: 2, name: "Backend Story" }),
+    ).toBeTruthy();
+    for (const btn of screen.getAllByTestId("issue-spec-actions-trigger")) {
+      expect(btn.disabled).toBe(false);
+    }
+  });
 });

@@ -1,4 +1,14 @@
 export {
+  default as Alert,
+  ALERT_SIZE,
+  ALERT_VARIANT,
+} from "./components/Alert.svelte";
+export {
+  default as Badge,
+  BADGE_SIZE,
+  BADGE_VARIANT,
+} from "./components/Badge.svelte";
+export {
   default as Button,
   BUTTON_SIZE,
   BUTTON_VARIANT,

@@ -1,0 +1,61 @@
+import { afterEach, describe, expect, it } from "vitest";
+import { cleanup, render, screen } from "@testing-library/svelte";
+import { createRawSnippet } from "svelte";
+import { Badge, BADGE_SIZE, BADGE_VARIANT } from "$lib/ui";
+
+function textSnippet(text) {
+  return createRawSnippet(() => ({
+    render: () => `<span>${text}</span>`,
+  }));
+}
+
+describe("Badge", () => {
+  afterEach(() => {
+    cleanup();
+  });
+
+  it("renders with default neutral variant and sm size", () => {
+    render(Badge, {
+      "data-testid": "badge",
+      children: textSnippet("github"),
+    });
+
+    const badge = screen.getByTestId("badge");
+    expect(badge.getAttribute("data-variant")).toBe(BADGE_VARIANT.NEUTRAL);
+    expect(badge.getAttribute("data-size")).toBe(BADGE_SIZE.SM);
+    expect(badge.className).toContain("bg-surface-elevated");
+    expect(badge.className).toContain("rounded-ui-full");
+  });
+
+  it("applies accent variant, xs size, and custom classes", () => {
+    render(Badge, {
+      variant: BADGE_VARIANT.ACCENT,
+      size: BADGE_SIZE.XS,
+      class: "shrink-0 uppercase",
+      "data-testid": "badge",
+      children: textSnippet("jira"),
+    });
+
+    const badge = screen.getByTestId("badge");
+    expect(badge.getAttribute("data-variant")).toBe(BADGE_VARIANT.ACCENT);
+    expect(badge.getAttribute("data-size")).toBe(BADGE_SIZE.XS);
+    expect(badge.className).toContain("bg-accent-subtle");
+    expect(badge.className).toContain("text-accent-hover");
+    expect(badge.className).toContain("rounded-ui-sm");
+    expect(badge.className).toContain("shrink-0");
+    expect(badge.className).toContain("uppercase");
+  });
+
+  it("falls back to neutral/sm for unknown variant or size", () => {
+    render(Badge, {
+      variant: "unknown",
+      size: "huge",
+      "data-testid": "badge",
+      children: textSnippet("Fallback"),
+    });
+
+    const badge = screen.getByTestId("badge");
+    expect(badge.className).toContain("bg-surface-elevated");
+    expect(badge.className).toContain("rounded-ui-full");
+  });
+});
