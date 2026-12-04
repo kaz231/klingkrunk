@@ -1,0 +1,572 @@
+// @ts-check
+import { deriveTimelineModel } from "./timeline.js";
+
+export const ARCHIVE_NODE_ID = "archive_step";
+
+export const TIMELINE_NODE_TYPE = Object.freeze({
+  STEP: "timeline_step",
+  SLACK_NOTIFICATION: "slack_notification",
+  REVIEW_ENTRY: "pr_review",
+  REVIEW_STEP: "review_sub_step",
+  ARCHIVE: "archive_step",
+});
+
+export const TIMELINE_EDGE_TYPE = Object.freeze({
+  SEQUENCE: "sequence",
+  NOTIFICATION: "notification",
+  REVIEW_BRANCH: "review_branch",
+  REVIEW_SEQUENCE: "review_sequence",
+  ARCHIVE: "archive",
+});
+
+/**
+ * @typedef {{
+ *   mainX: number,
+ *   startY: number,
+ *   stepWidth: number,
+ *   stepHeight: number,
+ *   verticalGap: number,
+ *   horizontalGap: number,
+ *   notifyWidth: number,
+ *   notifyHeight: number,
+ *   reviewStepWidth: number,
+ *   reviewStepHeight: number,
+ *   branchHorizontalGap: number,
+ *   branchVerticalGap: number,
+ *   archiveWidth: number,
+ *   archiveHeight: number,
+ * }} TimelineGraphLayout
+ */
+
+/** @type {Readonly<TimelineGraphLayout>} */
+export const TIMELINE_GRAPH_LAYOUT = Object.freeze({
+  mainX: 0,
+  startY: 0,
+  stepWidth: 360,
+  stepHeight: 120,
+  verticalGap: 64,
+  horizontalGap: 64,
+  notifyWidth: 300,
+  notifyHeight: 64,
+  reviewStepWidth: 240,
+  reviewStepHeight: 112,
+  branchHorizontalGap: 48,
+  branchVerticalGap: 40,
+  archiveWidth: 360,
+  archiveHeight: 104,
+});
+
+/**
+ * Checks whether a value is a non-null plain object (not an array).
+ * @param {unknown} value
+ * @returns {value is Record<string, any>}
+ */
+function isRecord(value) {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+/**
+ * Resolves a finite layout dimension/coordinate override with fallback.
+ * @param {unknown} value
+ * @param {number} fallback
+ * @param {{ min?: number }} [options]
+ * @returns {number}
+ */
+function finiteNumberOr(value, fallback, { min = -Infinity } = {}) {
+  return typeof value === "number" && Number.isFinite(value) && value >= min
+    ? value
+    : fallback;
+}
+
+/**
+ * Normalizes optional layout overrides against `TIMELINE_GRAPH_LAYOUT`.
+ * @param {Partial<TimelineGraphLayout> | null | undefined} overrides
+ * @returns {TimelineGraphLayout}
+ */
+function normalizeLayoutConfig(overrides) {
+  if (!isRecord(overrides)) return TIMELINE_GRAPH_LAYOUT;
+  return {
+    mainX: finiteNumberOr(overrides.mainX, TIMELINE_GRAPH_LAYOUT.mainX),
+    startY: finiteNumberOr(overrides.startY, TIMELINE_GRAPH_LAYOUT.startY),
+    stepWidth: finiteNumberOr(
+      overrides.stepWidth,
+      TIMELINE_GRAPH_LAYOUT.stepWidth,
+      { min: 1 },
+    ),
+    stepHeight: finiteNumberOr(
+      overrides.stepHeight,
+      TIMELINE_GRAPH_LAYOUT.stepHeight,
+      { min: 1 },
+    ),
+    verticalGap: finiteNumberOr(
+      overrides.verticalGap,
+      TIMELINE_GRAPH_LAYOUT.verticalGap,
+      { min: 0 },
+    ),
+    horizontalGap: finiteNumberOr(
+      overrides.horizontalGap,
+      TIMELINE_GRAPH_LAYOUT.horizontalGap,
+      { min: 0 },
+    ),
+    notifyWidth: finiteNumberOr(
+      overrides.notifyWidth,
+      TIMELINE_GRAPH_LAYOUT.notifyWidth,
+      { min: 1 },
+    ),
+    notifyHeight: finiteNumberOr(
+      overrides.notifyHeight,
+      TIMELINE_GRAPH_LAYOUT.notifyHeight,
+      { min: 1 },
+    ),
+    reviewStepWidth: finiteNumberOr(
+      overrides.reviewStepWidth,
+      TIMELINE_GRAPH_LAYOUT.reviewStepWidth,
+      { min: 1 },
+    ),
+    reviewStepHeight: finiteNumberOr(
+      overrides.reviewStepHeight,
+      TIMELINE_GRAPH_LAYOUT.reviewStepHeight,
+      { min: 1 },
+    ),
+    branchHorizontalGap: finiteNumberOr(
+      overrides.branchHorizontalGap,
+      TIMELINE_GRAPH_LAYOUT.branchHorizontalGap,
+      { min: 0 },
+    ),
+    branchVerticalGap: finiteNumberOr(
+      overrides.branchVerticalGap,
+      TIMELINE_GRAPH_LAYOUT.branchVerticalGap,
+      { min: 0 },
+    ),
+    archiveWidth: finiteNumberOr(
+      overrides.archiveWidth,
+      TIMELINE_GRAPH_LAYOUT.archiveWidth,
+      { min: 1 },
+    ),
+    archiveHeight: finiteNumberOr(
+      overrides.archiveHeight,
+      TIMELINE_GRAPH_LAYOUT.archiveHeight,
+      { min: 1 },
+    ),
+  };
+}
+
+/**
+ * Reserves a unique node ID, appending a numeric suffix if already used.
+ * @param {unknown} rawId
+ * @param {string} fallbackId
+ * @param {Set<string>} usedIds
+ * @returns {string}
+ */
+function reserveNodeId(rawId, fallbackId, usedIds) {
+  const base =
+    typeof rawId === "string" && rawId.trim() ? rawId.trim() : fallbackId;
+  let candidate = base;
+  let suffix = 2;
+  while (usedIds.has(candidate)) {
+    candidate = `${base}__${suffix}`;
+    suffix += 1;
+  }
+  usedIds.add(candidate);
+  return candidate;
+}
+
+/**
+ * Creates a graph edge descriptor compatible with `xyflow/svelte`.
+ * @param {{
+ *   source: string,
+ *   target: string,
+ *   type: string,
+ *   data?: Record<string, any>,
+ * }} params
+ */
+function createEdge({ source, target, type, data = {} }) {
+  return {
+    id: `edge:${type}:${source}->${target}`,
+    source,
+    target,
+    type,
+    data,
+  };
+}
+
+/**
+ * Computes bounding box dimensions for a set of positioned nodes.
+ * @param {Array<{ position: { x: number, y: number }, width: number, height: number }>} nodes
+ * @returns {{ width: number, height: number }}
+ */
+function computeGraphBounds(nodes) {
+  if (nodes.length === 0) return { width: 0, height: 0 };
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const node of nodes) {
+    minX = Math.min(minX, node.position.x);
+    minY = Math.min(minY, node.position.y);
+    maxX = Math.max(maxX, node.position.x + node.width);
+    maxY = Math.max(maxY, node.position.y + node.height);
+  }
+  return {
+    width: Math.max(0, maxX - minX),
+    height: Math.max(0, maxY - minY),
+  };
+}
+
+/**
+ * Lays out a single PR review sub-workflow branch horizontally.
+ * @param {{
+ *   branch: Record<string, any> | null | undefined,
+ *   parentId: string | null,
+ *   startX: number,
+ *   startY: number,
+ *   layout: TimelineGraphLayout,
+ *   telemetryByStep: Record<string, any>,
+ *   usedIds: Set<string>,
+ * }} params
+ */
+function layoutReviewBranch({
+  branch,
+  parentId,
+  startX,
+  startY,
+  layout,
+  telemetryByStep,
+  usedIds,
+}) {
+  if (!isRecord(branch) || !isRecord(branch.reviewStep)) {
+    return { nodes: [], edges: [], bottomY: startY };
+  }
+
+  const nodes = [];
+  const edges = [];
+  const reviewStep = branch.reviewStep;
+  const reviewFallbackId = `review_${branch.reviewId ?? "branch"}_step_0`;
+  const reviewNodeId = reserveNodeId(
+    reviewStep.step_key,
+    reviewFallbackId,
+    usedIds,
+  );
+
+  nodes.push({
+    id: reviewNodeId,
+    type: TIMELINE_NODE_TYPE.REVIEW_ENTRY,
+    position: { x: startX, y: startY },
+    width: layout.reviewStepWidth,
+    height: layout.reviewStepHeight,
+    data: {
+      step: reviewStep,
+      stepKey: reviewNodeId,
+      reviewId: branch.reviewId ?? null,
+      parentStepKey: parentId,
+      reviewConfig: branch.reviewConfig ?? null,
+      duration: branch.duration ?? "",
+      totalCost: Number(branch.totalCost) || 0,
+      isInProgress: Boolean(branch.isInProgress),
+      hasFailed: Boolean(branch.hasFailed),
+      isFinished: Boolean(branch.isFinished),
+    },
+  });
+
+  if (parentId) {
+    edges.push(
+      createEdge({
+        source: parentId,
+        target: reviewNodeId,
+        type: TIMELINE_EDGE_TYPE.REVIEW_BRANCH,
+        data: { reviewId: branch.reviewId ?? null },
+      }),
+    );
+  }
+
+  const subSteps = Array.isArray(branch.steps)
+    ? branch.steps.filter(isRecord)
+    : [];
+  const colStride = layout.reviewStepWidth + layout.branchHorizontalGap;
+  let prevNodeId = reviewNodeId;
+
+  for (let i = 0; i < subSteps.length; i += 1) {
+    const subStep = subSteps[i];
+    const subFallbackId = `review_${branch.reviewId ?? "branch"}_step_${i + 1}`;
+    const subStepKey =
+      typeof subStep.step_key === "string" && subStep.step_key.trim()
+        ? subStep.step_key.trim()
+        : subFallbackId;
+    const subNodeId = reserveNodeId(subStep.step_key, subFallbackId, usedIds);
+    const x = startX + (i + 1) * colStride;
+
+    nodes.push({
+      id: subNodeId,
+      type: TIMELINE_NODE_TYPE.REVIEW_STEP,
+      position: { x, y: startY },
+      width: layout.reviewStepWidth,
+      height: layout.reviewStepHeight,
+      data: {
+        step: subStep,
+        stepKey: subNodeId,
+        reviewId: branch.reviewId ?? null,
+        parentStepKey: parentId,
+        telemetry: telemetryByStep[subStepKey] ?? null,
+      },
+    });
+
+    edges.push(
+      createEdge({
+        source: prevNodeId,
+        target: subNodeId,
+        type: TIMELINE_EDGE_TYPE.REVIEW_SEQUENCE,
+        data: { reviewId: branch.reviewId ?? null },
+      }),
+    );
+
+    prevNodeId = subNodeId;
+  }
+
+  return {
+    nodes,
+    edges,
+    bottomY: startY + layout.reviewStepHeight,
+  };
+}
+
+/**
+ * Maps `deriveTimelineModel` output into positioned graph nodes and wired edges.
+ * @param {ReturnType<typeof deriveTimelineModel> | Record<string, any> | null | undefined} model
+ * @param {{
+ *   task?: Record<string, any> | null,
+ *   telemetryByStep?: Record<string, any> | null,
+ *   layout?: Partial<TimelineGraphLayout> | null,
+ * } | null | undefined} [options]
+ */
+export function layoutTimelineGraph(model, options = {}) {
+  if (!isRecord(model)) {
+    return {
+      nodes: [],
+      edges: [],
+      bounds: { width: 0, height: 0 },
+    };
+  }
+
+  const safeOptions = isRecord(options) ? options : {};
+  const task = safeOptions.task ?? null;
+  const telemetryByStep = safeOptions.telemetryByStep ?? {};
+  const layoutOverrides = safeOptions.layout ?? null;
+
+  const layout = normalizeLayoutConfig(layoutOverrides);
+  const safeTelemetry = isRecord(telemetryByStep) ? telemetryByStep : {};
+  const slackByParent = isRecord(model.slackNotifyByParent)
+    ? model.slackNotifyByParent
+    : {};
+  const branchesByParent = isRecord(model.reviewBranchesByParent)
+    ? model.reviewBranchesByParent
+    : {};
+  const timelineSteps = Array.isArray(model.timelineSteps)
+    ? model.timelineSteps.filter(isRecord)
+    : [];
+
+  const nodes = [];
+  const edges = [];
+  const usedIds = new Set();
+  const attachedBranchParents = new Set();
+  const sideStartX = layout.mainX + layout.stepWidth + layout.horizontalGap;
+
+  let currentY = layout.startY;
+  /** @type {string | null} */
+  let prevMainNodeId = null;
+
+  for (let i = 0; i < timelineSteps.length; i += 1) {
+    const step = timelineSteps[i];
+    const stepKey =
+      typeof step.step_key === "string" && step.step_key.trim()
+        ? step.step_key.trim()
+        : `step_${i}`;
+    const stepNodeId = reserveNodeId(step.step_key, stepKey, usedIds);
+
+    nodes.push({
+      id: stepNodeId,
+      type: TIMELINE_NODE_TYPE.STEP,
+      position: { x: layout.mainX, y: currentY },
+      width: layout.stepWidth,
+      height: layout.stepHeight,
+      data: {
+        step,
+        stepKey: stepNodeId,
+        telemetry: safeTelemetry[stepKey] ?? null,
+        isWorktree: stepKey === "worktree_created",
+        isPrStep: step.step_type === "create_pull_request",
+      },
+    });
+
+    if (prevMainNodeId) {
+      edges.push(
+        createEdge({
+          source: prevMainNodeId,
+          target: stepNodeId,
+          type: TIMELINE_EDGE_TYPE.SEQUENCE,
+        }),
+      );
+    }
+
+    let rowBottomY = currentY + layout.stepHeight;
+    let sideCursorY = currentY;
+
+    const notifyStep = slackByParent[stepKey];
+    if (isRecord(notifyStep)) {
+      const notifyNodeId = reserveNodeId(
+        notifyStep.step_key,
+        `${stepNodeId}_notify`,
+        usedIds,
+      );
+
+      nodes.push({
+        id: notifyNodeId,
+        type: TIMELINE_NODE_TYPE.SLACK_NOTIFICATION,
+        position: { x: sideStartX, y: sideCursorY },
+        width: layout.notifyWidth,
+        height: layout.notifyHeight,
+        data: {
+          step: notifyStep,
+          stepKey: notifyNodeId,
+          parentStepKey: stepNodeId,
+        },
+      });
+
+      edges.push(
+        createEdge({
+          source: stepNodeId,
+          target: notifyNodeId,
+          type: TIMELINE_EDGE_TYPE.NOTIFICATION,
+        }),
+      );
+
+      const notifyBottomY = sideCursorY + layout.notifyHeight;
+      rowBottomY = Math.max(rowBottomY, notifyBottomY);
+      sideCursorY = notifyBottomY + layout.branchVerticalGap;
+    }
+
+    const attachedBranches = Array.isArray(branchesByParent[stepKey])
+      ? branchesByParent[stepKey]
+      : [];
+    if (attachedBranches.length > 0) {
+      attachedBranchParents.add(stepKey);
+      for (const branch of attachedBranches) {
+        const result = layoutReviewBranch({
+          branch,
+          parentId: stepNodeId,
+          startX: sideStartX,
+          startY: sideCursorY,
+          layout,
+          telemetryByStep: safeTelemetry,
+          usedIds,
+        });
+        if (result.nodes.length > 0) {
+          nodes.push(...result.nodes);
+          edges.push(...result.edges);
+          rowBottomY = Math.max(rowBottomY, result.bottomY);
+          sideCursorY = result.bottomY + layout.branchVerticalGap;
+        }
+      }
+    }
+
+    prevMainNodeId = stepNodeId;
+    currentY = rowBottomY + layout.verticalGap;
+  }
+
+  for (const [parentKey, branches] of Object.entries(branchesByParent)) {
+    if (attachedBranchParents.has(parentKey) || !Array.isArray(branches)) {
+      continue;
+    }
+    for (const branch of branches) {
+      const result = layoutReviewBranch({
+        branch,
+        parentId: null,
+        startX: sideStartX,
+        startY: currentY,
+        layout,
+        telemetryByStep: safeTelemetry,
+        usedIds,
+      });
+      if (result.nodes.length > 0) {
+        nodes.push(...result.nodes);
+        edges.push(...result.edges);
+        currentY = result.bottomY + layout.verticalGap;
+      }
+    }
+  }
+
+  if (model.showFinalArchiveStep) {
+    const archiveNodeId = reserveNodeId(
+      ARCHIVE_NODE_ID,
+      ARCHIVE_NODE_ID,
+      usedIds,
+    );
+    nodes.push({
+      id: archiveNodeId,
+      type: TIMELINE_NODE_TYPE.ARCHIVE,
+      position: { x: layout.mainX, y: currentY },
+      width: layout.archiveWidth,
+      height: layout.archiveHeight,
+      data: {
+        task: isRecord(task) ? task : null,
+        isArchived: Boolean(model.isArchived),
+        isPrMerged: Boolean(model.isPrMerged),
+      },
+    });
+
+    if (prevMainNodeId) {
+      edges.push(
+        createEdge({
+          source: prevMainNodeId,
+          target: archiveNodeId,
+          type: TIMELINE_EDGE_TYPE.ARCHIVE,
+        }),
+      );
+    }
+  }
+
+  return {
+    nodes,
+    edges,
+    bounds: computeGraphBounds(nodes),
+  };
+}
+
+/**
+ * Derives a timeline model from raw task/step inputs and builds its graph layout.
+ * @param {{
+ *   task?: Record<string, any> | null,
+ *   steps?: Array<Record<string, any>> | null,
+ *   telemetryByStep?: Record<string, any> | null,
+ *   prDetails?: Record<string, any> | null,
+ *   layout?: Partial<TimelineGraphLayout> | null,
+ * } | null | undefined} [params]
+ */
+export function buildTimelineGraph(params = {}) {
+  const safeParams = isRecord(params) ? params : {};
+  const task = isRecord(safeParams.task) ? safeParams.task : null;
+  const steps = Array.isArray(safeParams.steps) ? safeParams.steps : [];
+  const telemetryByStep = isRecord(safeParams.telemetryByStep)
+    ? safeParams.telemetryByStep
+    : {};
+  const prDetails = isRecord(safeParams.prDetails)
+    ? safeParams.prDetails
+    : null;
+
+  const model = deriveTimelineModel({
+    task,
+    steps,
+    telemetryByStep,
+    prDetails,
+  });
+
+  const graph = layoutTimelineGraph(model, {
+    task,
+    telemetryByStep,
+    layout: safeParams.layout,
+  });
+
+  return {
+    ...graph,
+    model,
+  };
+}

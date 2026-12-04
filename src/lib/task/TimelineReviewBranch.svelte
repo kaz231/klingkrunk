@@ -1,11 +1,23 @@
 <script>
   import {
+    BADGE_SIZE,
+    BADGE_VARIANT,
+    Badge,
+    BUTTON_SIZE,
+    BUTTON_VARIANT,
+    Button,
+  } from "$lib/ui";
+  import {
     formatDuration,
     formatExactDate,
     formatRelativeTime,
   } from "../date.js";
   import { formatCostUsd } from "../format.js";
-  import { statusBadgeClasses, statusLabel } from "../stepStatus.js";
+  import {
+    statusLabel,
+    STEP_STATUS,
+    stepStatusBadgeVariant,
+  } from "../stepStatus.js";
   import {
     canResumeSession,
     formatReviewCommentCount,
@@ -42,61 +54,77 @@
 <div
   data-testid="review-sub-workflow-branch"
   data-review-id={branch.reviewId}
-  class="relative mt-3 ml-4 border-l-2 pl-4 {branch.hasFailed
-    ? 'border-rose-500/50'
-    : 'border-teal-500/40'}"
+  class="relative mt-ui-3 ml-ui-4 border-l-2 pl-ui-4 {branch.hasFailed
+    ? 'border-status-danger/50'
+    : 'border-accent-info-border'}"
 >
-  <div class="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs">
-    <div class="flex items-center gap-2">
-      <span
-        class="rounded border px-1.5 py-0.5 text-[10px] font-semibold tracking-wide uppercase {isRequestChanges
-          ? 'border-amber-500/40 bg-amber-500/15 text-amber-300'
-          : 'border-sky-500/40 bg-sky-500/15 text-sky-300'}"
+  <div
+    class="mb-ui-2 flex flex-wrap items-center justify-between gap-ui-2 text-ui-xs"
+  >
+    <div class="flex items-center gap-ui-2">
+      <Badge
+        variant={isRequestChanges
+          ? BADGE_VARIANT.WARNING
+          : BADGE_VARIANT.ACCENT}
+        size={BADGE_SIZE.XS}
+        class="border tracking-wide uppercase {isRequestChanges
+          ? 'border-status-warning-border'
+          : 'border-accent-border'}"
       >
         PR Review Sub-Workflow
-      </span>
-      <span class="font-medium text-slate-300">@{reviewerLogin}</span>
+      </Badge>
+      <span class="font-medium text-text-secondary">@{reviewerLogin}</span>
       {#if branch.hasFailed}
-        <span
-          class="rounded-full border border-rose-500/40 bg-rose-500/10 px-2 py-0.5 text-[10px] font-medium text-rose-300"
+        <Badge
+          variant={BADGE_VARIANT.DANGER}
+          size={BADGE_SIZE.XS}
+          class="rounded-ui-full px-ui-2 font-medium"
         >
           Failed
-        </span>
+        </Badge>
       {:else if branch.isInProgress}
-        <span
-          class="inline-flex items-center gap-1 rounded-full border border-sky-500/40 bg-sky-500/10 px-2 py-0.5 text-[10px] font-medium text-sky-300"
+        <Badge
+          variant={BADGE_VARIANT.ACCENT}
+          size={BADGE_SIZE.XS}
+          class="gap-ui-1 rounded-ui-full border border-accent-border px-ui-2 font-medium"
         >
-          <span class="h-1.5 w-1.5 animate-pulse rounded-full bg-sky-400"
+          <span class="size-1.5 animate-pulse rounded-ui-full bg-accent-hover"
           ></span>
           Running
-        </span>
+        </Badge>
       {:else if branch.isFinished}
-        <span
-          class="rounded-full border border-emerald-500/40 bg-emerald-500/10 px-2 py-0.5 text-[10px] font-medium text-emerald-300"
+        <Badge
+          variant={BADGE_VARIANT.SUCCESS}
+          size={BADGE_SIZE.XS}
+          class="rounded-ui-full px-ui-2 font-medium"
         >
           Completed
-        </span>
+        </Badge>
       {/if}
     </div>
 
-    <div class="flex items-center gap-2">
+    <div class="flex items-center gap-ui-2">
       {#if branch.duration}
-        <span
+        <Badge
           data-testid="sub-workflow-duration"
-          class="rounded-full border border-slate-700/80 bg-slate-900 px-2 py-0.5 font-mono text-[11px] text-slate-300"
+          variant={BADGE_VARIANT.NEUTRAL}
+          size={BADGE_SIZE.SM}
+          class="border border-border-default/80 bg-surface-base font-ui-mono text-text-secondary"
           title={`Started: ${formatExactDate(branch.startedAt)}\nCompleted: ${formatExactDate(branch.completedAt)}`}
         >
           {branch.duration}
-        </span>
+        </Badge>
       {/if}
       {#if branch.totalCost > 0}
-        <span
+        <Badge
           data-testid="sub-workflow-cost"
-          class="rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 font-mono text-[11px] font-medium text-emerald-300"
+          variant={BADGE_VARIANT.SUCCESS}
+          size={BADGE_SIZE.SM}
+          class="font-ui-mono"
           title="Combined API cost for this review sub-workflow"
         >
           {formatCostUsd(branch.totalCost)}
-        </span>
+        </Badge>
       {/if}
     </div>
   </div>
@@ -104,7 +132,7 @@
   <!-- Horizontal execution track -->
   <div
     data-testid="review-sub-workflow-track"
-    class="flex flex-row items-stretch gap-2 overflow-x-auto pb-1"
+    class="flex flex-row items-stretch gap-ui-2 overflow-x-auto pb-ui-1"
   >
     <!-- Auto-generated PR Review first step -->
     <div
@@ -120,42 +148,48 @@
           onSelectStep?.(branch.reviewStep);
         }
       }}
-      class="group flex w-56 shrink-0 cursor-pointer flex-col justify-between rounded-xl border p-3 text-left transition focus-visible:ring-2 focus-visible:ring-teal-500 focus-visible:outline-none {isReviewSelected
-        ? 'border-teal-400/70 bg-slate-900/95 ring-1 ring-teal-400/30'
+      class="group flex w-56 shrink-0 cursor-pointer flex-col justify-between rounded-ui-xl border p-ui-3 text-left transition focus-visible:ring-2 focus-visible:ring-accent-info focus-visible:outline-none {isReviewSelected
+        ? 'border-accent-info-hover/70 bg-surface-base/95 ring-1 ring-accent-info-hover/30'
         : isRequestChanges
-          ? 'border-amber-500/35 bg-amber-500/5 hover:border-amber-400/60 hover:bg-amber-500/10'
-          : 'border-sky-500/35 bg-sky-500/5 hover:border-sky-400/60 hover:bg-sky-500/10'}"
+          ? 'border-status-warning-border bg-status-warning/5 hover:border-status-warning-hover/60 hover:bg-status-warning-subtle'
+          : 'border-accent-border bg-accent-primary/5 hover:border-accent-hover/60 hover:bg-accent-primary/10'}"
     >
       <div>
-        <div class="flex items-center justify-between gap-1.5">
-          <span
+        <div class="flex items-center justify-between gap-ui-1-5">
+          <Badge
             data-testid="review-step-type"
-            class="inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-semibold {isRequestChanges
-              ? 'border-amber-500/40 bg-amber-500/15 text-amber-200'
-              : 'border-sky-500/40 bg-sky-500/15 text-sky-200'}"
+            variant={isRequestChanges
+              ? BADGE_VARIANT.WARNING
+              : BADGE_VARIANT.ACCENT}
+            size={BADGE_SIZE.XS}
+            class="rounded-ui-full border px-ui-2 {isRequestChanges
+              ? 'border-status-warning-border'
+              : 'border-accent-border'}"
           >
             {reviewTypeLabel}
-          </span>
-          <span
+          </Badge>
+          <Badge
             data-testid="review-step-comment-count"
-            class="rounded-full border border-slate-700 bg-slate-950/80 px-2 py-0.5 font-mono text-[10px] font-medium text-slate-200"
+            variant={BADGE_VARIANT.NEUTRAL}
+            size={BADGE_SIZE.XS}
+            class="rounded-ui-full border border-border-default bg-surface-canvas/80 px-ui-2 font-ui-mono font-medium text-text-primary"
           >
             {formatReviewCommentCount(commentCount)}
-          </span>
+          </Badge>
         </div>
-        <p class="mt-2 truncate text-xs font-semibold text-white">
+        <p class="mt-ui-2 truncate text-ui-xs font-semibold text-text-strong">
           {branch.reviewStep.title}
         </p>
       </div>
 
       <div
-        class="mt-2.5 flex items-center justify-between gap-2 text-[11px] text-slate-400"
+        class="mt-ui-2-5 flex items-center justify-between gap-ui-2 text-caption text-text-muted"
       >
         {#if reviewConfig?.submitted_at}
           <time
             datetime={reviewConfig.submitted_at}
             title={formatExactDate(reviewConfig.submitted_at)}
-            class="truncate text-[10px] text-slate-500"
+            class="truncate text-2xs text-text-subtle"
           >
             {formatRelativeTime(reviewConfig.submitted_at, now)}
           </time>
@@ -163,7 +197,7 @@
           <span></span>
         {/if}
         <span
-          class="shrink-0 font-medium text-teal-300 opacity-85 transition group-hover:opacity-100"
+          class="shrink-0 font-medium text-accent-info-text opacity-85 transition group-hover:opacity-100"
         >
           {isReviewSelected ? "Viewing review" : "View review →"}
         </span>
@@ -173,13 +207,13 @@
     {#each branch.steps as subStep (subStep.step_key)}
       {@const stepTelemetry = telemetryByStep[subStep.step_key] ?? null}
       {@const isSelected = selectedStepKey === subStep.step_key}
-      {@const isFailed = subStep.status === "failed"}
+      {@const isFailed = subStep.status === STEP_STATUS.FAILED}
       <div
-        class="flex shrink-0 items-center text-slate-600 select-none"
+        class="flex shrink-0 items-center text-text-subtle select-none"
         aria-hidden="true"
       >
-        <span class="h-px w-3 bg-slate-700"></span>
-        <span class="text-xs">→</span>
+        <span class="h-px w-ui-3 bg-border-default"></span>
+        <span class="text-ui-xs">→</span>
       </div>
 
       <div
@@ -196,105 +230,115 @@
             onSelectStep?.(subStep);
           }
         }}
-        class="group flex w-60 shrink-0 cursor-pointer flex-col justify-between rounded-xl border p-3 text-left transition focus-visible:ring-2 focus-visible:ring-sky-500 focus-visible:outline-none {isSelected
-          ? 'border-sky-500/60 bg-slate-900/95 ring-1 ring-sky-500/30'
+        class="group flex w-60 shrink-0 cursor-pointer flex-col justify-between rounded-ui-xl border p-ui-3 text-left transition focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:outline-none {isSelected
+          ? 'border-accent-primary/60 bg-surface-base/95 ring-1 ring-accent-primary/30'
           : isFailed
-            ? 'border-rose-500/50 bg-rose-500/5 hover:border-rose-400/70 hover:bg-rose-500/10'
-            : 'border-slate-800 bg-slate-900/60 hover:border-slate-700 hover:bg-slate-900/90'}"
+            ? 'border-status-danger/50 bg-status-danger/5 hover:border-status-danger-hover/70 hover:bg-status-danger-subtle'
+            : 'border-border-subtle bg-surface-base/60 hover:border-border-default hover:bg-surface-base/90'}"
       >
         <div>
-          <div class="flex items-start justify-between gap-1.5">
-            <span class="truncate text-xs font-semibold text-white">
+          <div class="flex items-start justify-between gap-ui-1-5">
+            <span class="truncate text-ui-xs font-semibold text-text-strong">
               {subStep.title}
             </span>
-            <span
-              class="inline-flex shrink-0 items-center gap-1 rounded-full border px-1.5 py-0.5 text-[10px] font-medium {statusBadgeClasses(
-                subStep.status,
-              )}"
+            <Badge
+              variant={stepStatusBadgeVariant(subStep.status)}
+              size={BADGE_SIZE.XS}
+              class="shrink-0 gap-ui-1 rounded-ui-full font-medium"
             >
-              {#if subStep.status === "in_progress"}
-                <span class="h-1.5 w-1.5 animate-pulse rounded-full bg-sky-400"
+              {#if subStep.status === STEP_STATUS.IN_PROGRESS}
+                <span
+                  class="size-1.5 animate-pulse rounded-ui-full bg-accent-hover"
                 ></span>
               {/if}
               {statusLabel(subStep.status)}
-            </span>
+            </Badge>
           </div>
 
-          <p class="mt-1.5 truncate font-mono text-[11px] text-slate-400">
+          <p
+            class="mt-ui-1-5 truncate font-ui-mono text-caption text-text-muted"
+          >
             {subStep.subtitle ?? subStep.step_type}
           </p>
         </div>
 
-        <div class="mt-2.5 flex flex-wrap items-center justify-between gap-1.5">
-          <div class="flex items-center gap-1.5">
+        <div
+          class="mt-ui-2-5 flex flex-wrap items-center justify-between gap-ui-1-5"
+        >
+          <div class="flex items-center gap-ui-1-5">
             {#if (stepTelemetry?.cost_usd ?? 0) > 0}
-              <span
+              <Badge
                 data-testid="sub-step-cost"
-                class="rounded-full border border-emerald-500/30 bg-emerald-500/10 px-1.5 py-0.5 font-mono text-[10px] font-medium text-emerald-300"
+                variant={BADGE_VARIANT.SUCCESS}
+                size={BADGE_SIZE.XS}
+                class="rounded-ui-full font-ui-mono font-medium"
                 title="Claude Code session cost"
               >
                 {formatCostUsd(stepTelemetry.cost_usd)}
-              </span>
+              </Badge>
             {/if}
-            {#if subStep.status === "in_progress" && subStep.started_at}
+            {#if subStep.status === STEP_STATUS.IN_PROGRESS && subStep.started_at}
               <time
                 data-testid="sub-step-time"
                 datetime={subStep.started_at}
                 title={`Started: ${formatExactDate(subStep.started_at)}`}
-                class="text-[10px] text-slate-500"
+                class="text-2xs text-text-subtle"
               >
                 {formatRelativeTime(subStep.started_at, now)}
               </time>
-            {:else if (subStep.status === "completed" || subStep.status === "failed") && subStep.started_at && subStep.completed_at}
+            {:else if (subStep.status === STEP_STATUS.COMPLETED || subStep.status === STEP_STATUS.FAILED) && subStep.started_at && subStep.completed_at}
               <time
                 data-testid="sub-step-time"
                 datetime={subStep.completed_at}
                 title={`Started: ${formatExactDate(subStep.started_at)}\nEnded: ${formatExactDate(subStep.completed_at)}`}
-                class="font-mono text-[10px] text-slate-400"
+                class="font-ui-mono text-2xs text-text-muted"
               >
                 {formatDuration(subStep.started_at, subStep.completed_at)}
               </time>
             {/if}
           </div>
 
-          <div class="flex items-center gap-1.5">
+          <div class="flex items-center gap-ui-1-5">
             {#if isFailed && onRetryWorkflow}
-              <button
-                type="button"
+              <Button
+                variant={BUTTON_VARIANT.DANGER}
+                size={BUTTON_SIZE.SM}
                 onclick={(e) => {
                   e.stopPropagation();
                   onSelectStep?.(subStep);
                   onRetryWorkflow(subStep.step_key);
                 }}
                 disabled={rerunningSetup}
-                class="cursor-pointer rounded border border-rose-500/40 bg-rose-500/15 px-1.5 py-0.5 text-[10px] font-medium text-rose-200 transition hover:bg-rose-500/25 disabled:cursor-not-allowed disabled:opacity-50"
+                class="rounded-ui-sm px-ui-1-5 py-0.5 text-2xs"
               >
                 Retry
-              </button>
+              </Button>
             {/if}
             {#if isReviewableStep(subStep) && onReviewStep}
-              <button
-                type="button"
+              <Button
+                variant={BUTTON_VARIANT.SUBTLE}
+                size={BUTTON_SIZE.SM}
                 onclick={(e) => {
                   e.stopPropagation();
                   onReviewStep(subStep);
                 }}
-                class="cursor-pointer rounded border border-sky-500/40 bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-medium text-sky-200 transition hover:bg-sky-500/25"
+                class="rounded-ui-sm px-ui-1-5 py-0.5 text-2xs"
               >
                 Diff
-              </button>
+              </Button>
             {/if}
             {#if canResumeSession( subStep, stepTelemetry, { isArchived, worktreePath: task?.worktree_path, hasResumeHandler: Boolean(onResumeSession) } )}
-              <button
-                type="button"
+              <Button
+                variant={BUTTON_VARIANT.HIGHLIGHT_SUBTLE}
+                size={BUTTON_SIZE.SM}
                 onclick={(e) => {
                   e.stopPropagation();
                   onResumeSession(subStep, stepTelemetry);
                 }}
-                class="cursor-pointer rounded border border-violet-500/40 bg-violet-500/15 px-1.5 py-0.5 text-[10px] font-medium text-violet-200 transition hover:bg-violet-500/25"
+                class="rounded-ui-sm px-ui-1-5 py-0.5 text-2xs"
               >
                 Resume
-              </button>
+              </Button>
             {/if}
           </div>
         </div>

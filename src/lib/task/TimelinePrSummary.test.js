@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render, screen } from "@testing-library/svelte";
+import { BADGE_VARIANT } from "$lib/ui";
 import TimelinePrSummary from "./TimelinePrSummary.svelte";
 
 afterEach(() => {
@@ -31,7 +32,7 @@ function makePrDetails(overrides = {}) {
 }
 
 describe("TimelinePrSummary", () => {
-  it("renders partial review thread resolution with neutral slate badge", () => {
+  it("renders partial review thread resolution with neutral badge", () => {
     render(TimelinePrSummary, {
       props: {
         prDetails: makePrDetails({
@@ -44,11 +45,12 @@ describe("TimelinePrSummary", () => {
 
     const badge = screen.getByTestId("pr-comments-badge");
     expect(badge.textContent.trim()).toBe("3/5 resolved");
-    expect(badge.className).toContain("slate");
-    expect(badge.className).not.toContain("emerald");
+    expect(badge.getAttribute("data-variant")).toBe(BADGE_VARIANT.NEUTRAL);
+    expect(badge.className).toContain("bg-surface-elevated");
+    expect(badge.className).not.toContain("bg-status-success-subtle");
   });
 
-  it("renders green emerald badge when all review threads are resolved", () => {
+  it("renders success badge when all review threads are resolved", () => {
     render(TimelinePrSummary, {
       props: {
         prDetails: makePrDetails({
@@ -61,7 +63,8 @@ describe("TimelinePrSummary", () => {
 
     const badge = screen.getByTestId("pr-comments-badge");
     expect(badge.textContent.trim()).toBe("5/5 resolved");
-    expect(badge.className).toContain("emerald");
+    expect(badge.getAttribute("data-variant")).toBe(BADGE_VARIANT.SUCCESS);
+    expect(badge.className).toContain("bg-status-success-subtle");
   });
 
   it("falls back to neutral comment count when resolution metadata is missing or no review threads exist", async () => {
@@ -77,7 +80,8 @@ describe("TimelinePrSummary", () => {
 
     let badge = screen.getByTestId("pr-comments-badge");
     expect(badge.textContent.trim()).toBe("2 comments");
-    expect(badge.className).toContain("slate");
+    expect(badge.getAttribute("data-variant")).toBe(BADGE_VARIANT.NEUTRAL);
+    expect(badge.className).toContain("bg-surface-elevated");
 
     await rerender({
       prDetails: makePrDetails({
@@ -89,6 +93,7 @@ describe("TimelinePrSummary", () => {
 
     badge = screen.getByTestId("pr-comments-badge");
     expect(badge.textContent.trim()).toBe("1 comment");
-    expect(badge.className).toContain("slate");
+    expect(badge.getAttribute("data-variant")).toBe(BADGE_VARIANT.NEUTRAL);
+    expect(badge.className).toContain("bg-surface-elevated");
   });
 });

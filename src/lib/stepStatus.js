@@ -1,4 +1,29 @@
 // @ts-check
+import { BADGE_VARIANT } from "$lib/ui";
+
+export const STEP_STATUS = Object.freeze({
+  PENDING: "pending",
+  IN_PROGRESS: "in_progress",
+  COMPLETED: "completed",
+  FAILED: "failed",
+  SKIPPED: "skipped",
+});
+
+/** @type {Record<string, string>} */
+const STEP_STATUS_BADGE_VARIANTS = Object.freeze({
+  [STEP_STATUS.COMPLETED]: BADGE_VARIANT.SUCCESS,
+  [STEP_STATUS.IN_PROGRESS]: BADGE_VARIANT.ACCENT,
+  [STEP_STATUS.FAILED]: BADGE_VARIANT.DANGER,
+});
+
+/**
+ * Maps a task/step status to its `$lib/ui` Badge variant.
+ * @param {string | null | undefined} status
+ * @returns {string}
+ */
+export function stepStatusBadgeVariant(status) {
+  return STEP_STATUS_BADGE_VARIANTS[status ?? ""] ?? BADGE_VARIANT.NEUTRAL;
+}
 
 /**
  * Returns Tailwind classes for a task/step status badge.
@@ -27,13 +52,13 @@ export function statusBadgeClasses(status) {
  */
 export function statusLabel(status) {
   switch (status) {
-    case "in_progress":
+    case STEP_STATUS.IN_PROGRESS:
       return "In progress";
-    case "completed":
+    case STEP_STATUS.COMPLETED:
       return "Completed";
-    case "failed":
+    case STEP_STATUS.FAILED:
       return "Failed";
-    case "skipped":
+    case STEP_STATUS.SKIPPED:
       return "Skipped";
     default:
       return "Pending";
@@ -46,7 +71,7 @@ export function statusLabel(status) {
  * @returns {string}
  */
 export function slackStatusLabel(status) {
-  return status === "completed" ? "Sent" : statusLabel(status);
+  return status === STEP_STATUS.COMPLETED ? "Sent" : statusLabel(status);
 }
 
 /**
