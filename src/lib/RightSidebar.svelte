@@ -1,9 +1,21 @@
 <script>
+  import { untrack } from "svelte";
+  import { Button, BUTTON_SIZE, BUTTON_VARIANT } from "$lib/ui";
   import DiffReviewDrawer from "./drawer/DiffReviewDrawer.svelte";
   import IssueDetailDrawer from "./drawer/IssueDetailDrawer.svelte";
   import PrDetailsDrawer from "./drawer/PrDetailsDrawer.svelte";
   import PrReviewDetailDrawer from "./drawer/PrReviewDetailDrawer.svelte";
   import StepLogsDrawer from "./drawer/StepLogsDrawer.svelte";
+  import {
+    clampRightSidebarWidth,
+    computeRightSidebarKeyboardWidth,
+    getRightSidebarAriaLabel,
+    getRightSidebarTitle,
+    isWideRightSidebarMode,
+    measureRightSidebarBounds,
+    resolveRightSidebarWidthOnStateChange,
+    RIGHT_SIDEBAR_MODE,
+  } from "./rightSidebarResize.js";
 
   let {
     open = false,
@@ -31,6 +43,14 @@
   let collapsedFiles = $state({});
   let activeTargetTaskId = null;
   let activeTargetStepKey = null;
+  let wasShowing = false;
+
+  let customWidthPx = $state(null);
+  let isResizing = $state(false);
+  let stopActiveDrag = null;
+
+  let activeMode = $derived(renderedMode ?? mode);
+  let isWide = $derived(isWideRightSidebarMode(activeMode));
 
   let supportsDisplayTransition;
   function canTransitionDisplay() {
@@ -82,6 +102,26 @@
     el.removeAttribute("data-closed");
   }
 
+  function stopResize() {
+    if (stopActiveDrag) {
+      const cleanup = stopActiveDrag;
+      stopActiveDrag = null;
+      cleanup();
+    }
+    isResizing = false;
+    document.body?.removeAttribute("data-resizing-sidebar");
+  }
+
+  function syncBoundsAndClamp() {
+    if (!asideEl) return;
+    const currentMode = untrack(() => activeMode);
+    const bounds = measureRightSidebarBounds(asideEl, currentMode);
+    const currentWidth = untrack(() => customWidthPx);
+    if (currentWidth !== null) {
+      customWidthPx = clampRightSidebarWidth(currentWidth, bounds);
+    }
+  }
+
   $effect(() => {
     const shouldShow = Boolean(open && mode && task);
     if (shouldShow) {
@@ -101,6 +141,21 @@
       renderedStep = step;
       renderedTelemetry = telemetry;
     }
+
+    const nextMode = shouldShow ? mode : untrack(() => renderedMode);
+    const bounds = measureRightSidebarBounds(asideEl, nextMode);
+    customWidthPx = resolveRightSidebarWidthOnStateChange({
+      wasOpen: wasShowing,
+      isOpen: shouldShow,
+      customWidthPx: untrack(() => customWidthPx),
+      bounds,
+    });
+    wasShowing = shouldShow;
+
+    if (!shouldShow) {
+      stopResize();
+    }
+
     if (!asideEl) return;
     if (shouldShow) {
       showElement(asideEl);
@@ -108,6 +163,96 @@
       hideElement(asideEl);
     }
   });
+
+  $effect(() => {
+    if (!asideEl) return;
+    if (customWidthPx === null) {
+      asideEl.style.removeProperty("--right-sidebar-width");
+    } else {
+      asideEl.style.setProperty("--right-sidebar-width", `${customWidthPx}px`);
+    }
+  });
+
+  $effect(() => {
+    if (!asideEl) return;
+    const parentEl = asideEl.parentElement;
+    const observer =
+      typeof ResizeObserver !== "undefined" && parentEl
+        ? new ResizeObserver(() => {
+            syncBoundsAndClamp();
+          })
+        : null;
+    if (observer && parentEl) {
+      observer.observe(parentEl);
+    }
+    window.addEventListener("resize", syncBoundsAndClamp);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener("resize", syncBoundsAndClamp);
+      stopResize();
+    };
+  });
+
+  function startResize(event) {
+    if (event.button !== 0 || !open || !mode || !task || !asideEl) return;
+    event.preventDefault();
+    stopResize();
+
+    const bounds = measureRightSidebarBounds(asideEl, activeMode);
+    const measuredWidth = Math.round(asideEl.getBoundingClientRect().width);
+    const startWidth = clampRightSidebarWidth(
+      customWidthPx ?? Math.max(bounds.minWidthPx, measuredWidth),
+      bounds,
+    );
+    const startX = event.clientX;
+
+    isResizing = true;
+    document.body?.toggleAttribute("data-resizing-sidebar", true);
+    const handleEl = event.currentTarget;
+    const pointerId = event.pointerId;
+    handleEl?.setPointerCapture?.(pointerId);
+
+    const handlePointerMove = (moveEvent) => {
+      const currentBounds = measureRightSidebarBounds(asideEl, activeMode);
+      customWidthPx = clampRightSidebarWidth(
+        startWidth + (startX - moveEvent.clientX),
+        currentBounds,
+      );
+    };
+
+    const handlePointerEnd = () => {
+      stopResize();
+    };
+
+    window.addEventListener("pointermove", handlePointerMove);
+    window.addEventListener("pointerup", handlePointerEnd);
+    window.addEventListener("pointercancel", handlePointerEnd);
+    window.addEventListener("blur", handlePointerEnd);
+
+    stopActiveDrag = () => {
+      window.removeEventListener("pointermove", handlePointerMove);
+      window.removeEventListener("pointerup", handlePointerEnd);
+      window.removeEventListener("pointercancel", handlePointerEnd);
+      window.removeEventListener("blur", handlePointerEnd);
+      if (handleEl?.hasPointerCapture?.(pointerId)) {
+        handleEl.releasePointerCapture(pointerId);
+      }
+    };
+  }
+
+  function handleResizeKeyDown(event) {
+    if (!open || !mode || !task || !asideEl) return;
+    const bounds = measureRightSidebarBounds(asideEl, activeMode);
+    const nextWidth = computeRightSidebarKeyboardWidth({
+      key: event.key,
+      shiftKey: event.shiftKey,
+      customWidthPx,
+      bounds,
+    });
+    if (nextWidth === undefined) return;
+    event.preventDefault();
+    customWidthPx = nextWidth;
+  }
 
   function toggleFileCollapse(path) {
     const currentlyCollapsed =
@@ -121,64 +266,62 @@
 
 <aside
   bind:this={asideEl}
+  data-right-sidebar=""
   data-closed=""
   inert
-  data-wide={renderedMode === "review" ||
-  renderedMode === "pr" ||
-  renderedMode === "pr_review"
-    ? "true"
-    : undefined}
-  class="right-sidebar h-full shrink-0 overflow-hidden bg-slate-900/70"
-  aria-label={renderedMode === "jira"
-    ? "Jira description"
-    : renderedMode === "review"
-      ? "Code changes review"
-      : renderedMode === "pr"
-        ? "Pull request details"
-        : renderedMode === "pr_review"
-          ? "Pull request review details"
-          : "Execution log stream"}
+  data-wide={isWide ? "true" : undefined}
+  data-resizing={isResizing ? "true" : undefined}
+  class="flex h-full shrink-0 overflow-hidden bg-surface-base/70"
+  aria-label={getRightSidebarAriaLabel(renderedMode)}
 >
   <div
-    class="right-sidebar-inner flex h-full shrink-0 flex-col border-l border-slate-800 {renderedMode ===
-      'review' ||
-    renderedMode === 'pr' ||
-    renderedMode === 'pr_review'
-      ? 'w-[38rem]'
-      : 'w-96'}"
+    data-right-sidebar-inner=""
+    class="relative flex h-full shrink-0 flex-col border-l border-border-subtle"
   >
+    <button
+      type="button"
+      aria-label="Resize right sidebar"
+      title="Drag to resize sidebar (ArrowLeft / ArrowRight to adjust)"
+      tabindex={open ? 0 : -1}
+      data-testid="right-sidebar-resize-handle"
+      onpointerdown={startResize}
+      onkeydown={handleResizeKeyDown}
+      class="group absolute inset-y-0 left-0 z-10 w-2 cursor-ew-resize touch-none bg-transparent p-0 select-none focus-visible:outline-none"
+    >
+      <span
+        aria-hidden="true"
+        class="block h-full w-0.5 transition-colors {isResizing
+          ? 'bg-accent-primary'
+          : 'bg-transparent group-hover:bg-accent-primary/60 group-focus-visible:bg-accent-primary'}"
+      ></span>
+    </button>
+
     {#if renderedMode && renderedTask}
       <div
-        class="flex shrink-0 items-center justify-between gap-3 border-b border-slate-800 px-5 py-3.5"
+        class="flex shrink-0 items-center justify-between gap-ui-3 border-b border-border-subtle px-ui-5 py-ui-3-5"
       >
         <div class="min-w-0">
           <p
-            class="truncate text-xs font-semibold tracking-wide text-slate-200 uppercase"
+            class="truncate text-ui-xs font-semibold tracking-wide text-text-primary uppercase"
           >
-            {#if renderedMode === "jira"}
-              {renderedTask.issue_provider === "github"
-                ? "GitHub Issue"
-                : "Jira Issue"} · {renderedTask.issue_key}
-            {:else if renderedMode === "review"}
-              Review Changes · {renderedStep?.title ?? "Step"}
-            {:else if renderedMode === "pr"}
-              Pull Request{prDetails?.number ? ` · #${prDetails.number}` : ""}
-            {:else if renderedMode === "pr_review"}
-              {renderedStep?.title ?? "PR Review"}
-            {:else}
-              {renderedStep?.title ?? "Step Logs"}
-            {/if}
+            {getRightSidebarTitle({
+              mode: renderedMode,
+              task: renderedTask,
+              step: renderedStep,
+              prDetails,
+            })}
           </p>
         </div>
-        <button
-          type="button"
+        <Button
+          variant={BUTTON_VARIANT.GHOST}
+          size={BUTTON_SIZE.ICON}
           onclick={onClose}
           aria-label="Close sidebar"
           title="Close sidebar"
-          class="flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-slate-400 transition hover:bg-slate-800 hover:text-white focus-visible:ring-2 focus-visible:ring-sky-500 focus-visible:outline-none"
+          class="shrink-0"
         >
           <svg
-            class="h-4 w-4"
+            class="size-4"
             viewBox="0 0 20 20"
             fill="currentColor"
             aria-hidden="true"
@@ -187,12 +330,12 @@
               d="M6.28 5.22a.75.75 0 0 0-1.06 1.06L8.94 10l-3.72 3.72a.75.75 0 1 0 1.06 1.06L10 11.06l3.72 3.72a.75.75 0 1 0 1.06-1.06L11.06 10l3.72-3.72a.75.75 0 0 0-1.06-1.06L10 8.94 6.28 5.22Z"
             />
           </svg>
-        </button>
+        </Button>
       </div>
 
-      {#if renderedMode === "jira"}
+      {#if renderedMode === RIGHT_SIDEBAR_MODE.JIRA}
         <IssueDetailDrawer task={renderedTask} />
-      {:else if renderedMode === "pr"}
+      {:else if renderedMode === RIGHT_SIDEBAR_MODE.PR}
         <PrDetailsDrawer
           task={renderedTask}
           {prDetails}
@@ -200,17 +343,17 @@
           {prError}
           {onRefreshPr}
         />
-      {:else if renderedMode === "pr_review"}
+      {:else if renderedMode === RIGHT_SIDEBAR_MODE.PR_REVIEW}
         {#if renderedStep}
           <PrReviewDetailDrawer step={renderedStep} />
         {:else}
           <div
-            class="flex min-h-0 flex-1 items-center justify-center p-6 text-center text-xs text-slate-400"
+            class="flex min-h-0 flex-1 items-center justify-center p-ui-6 text-center text-ui-xs text-text-muted"
           >
             Pull request review details unavailable for this task.
           </div>
         {/if}
-      {:else if renderedMode === "logs"}
+      {:else if renderedMode === RIGHT_SIDEBAR_MODE.LOGS}
         {#if renderedStep}
           <StepLogsDrawer
             open={Boolean(open && mode && task)}
@@ -221,12 +364,12 @@
           />
         {:else}
           <div
-            class="flex min-h-0 flex-1 items-center justify-center p-6 text-center text-xs text-slate-400"
+            class="flex min-h-0 flex-1 items-center justify-center p-ui-6 text-center text-ui-xs text-text-muted"
           >
             Step logs unavailable for this task.
           </div>
         {/if}
-      {:else if renderedMode === "review"}
+      {:else if renderedMode === RIGHT_SIDEBAR_MODE.REVIEW}
         {#if renderedStep}
           <DiffReviewDrawer
             task={renderedTask}
@@ -237,7 +380,7 @@
           />
         {:else}
           <div
-            class="flex min-h-0 flex-1 items-center justify-center p-6 text-center text-xs text-slate-400"
+            class="flex min-h-0 flex-1 items-center justify-center p-ui-6 text-center text-ui-xs text-text-muted"
           >
             Step review unavailable for this task.
           </div>
@@ -248,9 +391,9 @@
 </aside>
 
 <style>
-  .right-sidebar {
+  aside[data-right-sidebar] {
     display: flex;
-    width: 24rem;
+    width: var(--right-sidebar-width, 24rem);
     opacity: 1;
     transition:
       display 240ms cubic-bezier(0.22, 1, 0.36, 1),
@@ -259,61 +402,81 @@
     transition-behavior: allow-discrete;
   }
 
-  .right-sidebar[data-wide="true"] {
-    width: 38rem;
+  aside[data-right-sidebar][data-wide="true"] {
+    width: var(--right-sidebar-width, 38rem);
   }
 
-  .right-sidebar-inner {
+  aside[data-right-sidebar][data-resizing="true"] {
+    transition: none;
+  }
+
+  [data-right-sidebar-inner] {
+    width: var(--right-sidebar-width, 24rem);
     translate: 0;
     transition: translate 240ms cubic-bezier(0.22, 1, 0.36, 1);
   }
 
+  aside[data-right-sidebar][data-wide="true"] [data-right-sidebar-inner] {
+    width: var(--right-sidebar-width, 38rem);
+  }
+
+  :global(body[data-resizing-sidebar]) {
+    -webkit-user-select: none;
+    user-select: none;
+    cursor: ew-resize;
+  }
+
   @starting-style {
-    .right-sidebar {
+    aside[data-right-sidebar],
+    aside[data-right-sidebar][data-wide="true"] {
       width: 0;
       opacity: 0;
     }
 
-    .right-sidebar-inner {
+    [data-right-sidebar-inner] {
       translate: 16px 0;
     }
   }
 
-  .right-sidebar:where([data-closed], :global([data-closing])) {
+  aside[data-right-sidebar]:is([data-closed], :global([data-closing])),
+  aside[data-right-sidebar][data-wide="true"]:is(
+      [data-closed],
+      :global([data-closing])
+    ) {
     width: 0;
     opacity: 0;
   }
 
-  .right-sidebar:where([data-closed], :global([data-closing]))
-    .right-sidebar-inner {
+  aside[data-right-sidebar]:is([data-closed], :global([data-closing]))
+    [data-right-sidebar-inner] {
     translate: 16px 0;
   }
 
-  .right-sidebar[data-closed] {
+  aside[data-right-sidebar][data-closed] {
     display: none;
   }
 
   @media (prefers-reduced-motion: reduce) {
-    .right-sidebar {
+    aside[data-right-sidebar] {
       transition:
         display 0.1s,
         opacity 0.1s ease-out;
       transition-behavior: allow-discrete;
     }
 
-    .right-sidebar-inner {
+    [data-right-sidebar-inner] {
       translate: none;
       transition: none;
     }
 
     @starting-style {
-      .right-sidebar-inner {
+      [data-right-sidebar-inner] {
         translate: none;
       }
     }
 
-    .right-sidebar:where([data-closed], :global([data-closing]))
-      .right-sidebar-inner {
+    aside[data-right-sidebar]:is([data-closed], :global([data-closing]))
+      [data-right-sidebar-inner] {
       translate: none;
     }
   }
