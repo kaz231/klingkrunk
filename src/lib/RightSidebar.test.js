@@ -1,6 +1,7 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/svelte";
 import { tick } from "svelte";
+import { RESIZING_BODY_ATTR } from "$lib/ui";
 import RightSidebar from "./RightSidebar.svelte";
 
 function makeUnifiedDiff(fileSpecs) {
@@ -866,14 +867,13 @@ describe("RightSidebar", () => {
     const aside = container.querySelector("aside[data-right-sidebar]");
     const handle = screen.getByTestId("right-sidebar-resize-handle");
     expect(aside).toBeTruthy();
-    expect(aside.style.getPropertyValue("--right-sidebar-width")).toBe("");
+    expect(aside.style.getPropertyValue("--side-drawer-width")).toBe("");
 
     // Render RightSidebar directly inside row (since target wraps it in Testing Library)
     row.replaceChildren(leftSidebar, main, aside);
     aside.getBoundingClientRect = () => ({
       width:
-        parseFloat(aside.style.getPropertyValue("--right-sidebar-width")) ||
-        384,
+        parseFloat(aside.style.getPropertyValue("--side-drawer-width")) || 384,
     });
 
     const EventCtor = window.PointerEvent ?? window.MouseEvent;
@@ -883,22 +883,22 @@ describe("RightSidebar", () => {
     expect(aside.getAttribute("data-resizing")).toBe("true");
     window.dispatchEvent(new EventCtor("pointermove", { clientX: 746 }));
     await tick();
-    expect(aside.style.getPropertyValue("--right-sidebar-width")).toBe("534px");
+    expect(aside.style.getPropertyValue("--side-drawer-width")).toBe("534px");
 
     // Drag further left past max bound (1280 - 256 - 320 = 704px) -> clamps to 704px
     window.dispatchEvent(new EventCtor("pointermove", { clientX: 300 }));
     await tick();
-    expect(aside.style.getPropertyValue("--right-sidebar-width")).toBe("704px");
+    expect(aside.style.getPropertyValue("--side-drawer-width")).toBe("704px");
 
     // Drag right past narrow minimum (384px) -> clamps to 384px
     window.dispatchEvent(new EventCtor("pointermove", { clientX: 1200 }));
     await tick();
-    expect(aside.style.getPropertyValue("--right-sidebar-width")).toBe("384px");
+    expect(aside.style.getPropertyValue("--side-drawer-width")).toBe("384px");
 
     // Set to 620px and release pointer
     window.dispatchEvent(new EventCtor("pointermove", { clientX: 660 }));
     await tick();
-    expect(aside.style.getPropertyValue("--right-sidebar-width")).toBe("620px");
+    expect(aside.style.getPropertyValue("--side-drawer-width")).toBe("620px");
     window.dispatchEvent(new EventCtor("pointerup"));
     await tick();
     expect(aside.hasAttribute("data-resizing")).toBe(false);
@@ -906,13 +906,13 @@ describe("RightSidebar", () => {
     // Further pointermove after pointerup does nothing
     window.dispatchEvent(new EventCtor("pointermove", { clientX: 500 }));
     await tick();
-    expect(aside.style.getPropertyValue("--right-sidebar-width")).toBe("620px");
+    expect(aside.style.getPropertyValue("--side-drawer-width")).toBe("620px");
 
     // Shrink window to 1000px (max becomes 1000 - 256 - 320 = 424px) -> clamps to 424px
     rowWidth = 1000;
     window.dispatchEvent(new Event("resize"));
     await tick();
-    expect(aside.style.getPropertyValue("--right-sidebar-width")).toBe("424px");
+    expect(aside.style.getPropertyValue("--side-drawer-width")).toBe("424px");
 
     // Switch to wide mode ("review") while open at 1280px -> raises below-min 424px to 608px
     rowWidth = 1280;
@@ -921,12 +921,12 @@ describe("RightSidebar", () => {
       mode: "review",
       step: { step_key: "s1", title: "Review", status: "completed" },
     });
-    expect(aside.style.getPropertyValue("--right-sidebar-width")).toBe("608px");
+    expect(aside.style.getPropertyValue("--side-drawer-width")).toBe("608px");
 
     // Close and reopen -> resets custom width back to default (no saved width)
     await rerender({ ...baseProps, mode: "review", open: false });
     await rerender({ ...baseProps, mode: "jira", open: true });
-    expect(aside.style.getPropertyValue("--right-sidebar-width")).toBe("");
+    expect(aside.style.getPropertyValue("--side-drawer-width")).toBe("");
   });
 
   it("supports keyboard resizing on the handle and Home reset", async () => {
@@ -942,16 +942,16 @@ describe("RightSidebar", () => {
     const handle = screen.getByTestId("right-sidebar-resize-handle");
 
     await fireEvent.keyDown(handle, { key: "ArrowLeft" });
-    expect(aside.style.getPropertyValue("--right-sidebar-width")).toBe("400px");
+    expect(aside.style.getPropertyValue("--side-drawer-width")).toBe("400px");
 
     await fireEvent.keyDown(handle, { key: "ArrowLeft", shiftKey: true });
-    expect(aside.style.getPropertyValue("--right-sidebar-width")).toBe("448px");
+    expect(aside.style.getPropertyValue("--side-drawer-width")).toBe("448px");
 
     await fireEvent.keyDown(handle, { key: "ArrowRight" });
-    expect(aside.style.getPropertyValue("--right-sidebar-width")).toBe("432px");
+    expect(aside.style.getPropertyValue("--side-drawer-width")).toBe("432px");
 
     await fireEvent.keyDown(handle, { key: "Home" });
-    expect(aside.style.getPropertyValue("--right-sidebar-width")).toBe("");
+    expect(aside.style.getPropertyValue("--side-drawer-width")).toBe("");
   });
 
   it("ends an active drag session when the window loses focus", async () => {
@@ -968,12 +968,31 @@ describe("RightSidebar", () => {
 
     await fireEvent.pointerDown(handle, { button: 0, clientX: 800 });
     expect(aside.getAttribute("data-resizing")).toBe("true");
-    expect(document.body.hasAttribute("data-resizing-sidebar")).toBe(true);
+    expect(document.body.hasAttribute(RESIZING_BODY_ATTR)).toBe(true);
 
     window.dispatchEvent(new Event("blur"));
     await tick();
 
     expect(aside.hasAttribute("data-resizing")).toBe(false);
-    expect(document.body.hasAttribute("data-resizing-sidebar")).toBe(false);
+    expect(document.body.hasAttribute(RESIZING_BODY_ATTR)).toBe(false);
+  });
+
+  it("clears rendered drawer content via onAfterClose once the close transition finishes", async () => {
+    const baseProps = {
+      open: true,
+      mode: "jira",
+      task: {
+        id: 1,
+        issue_key: "SF-99",
+        issue_summary: "Close cleanup test",
+      },
+    };
+
+    const { rerender } = render(RightSidebar, { props: baseProps });
+    expect(screen.getByText("Close cleanup test")).toBeTruthy();
+
+    await rerender({ ...baseProps, open: false });
+    await tick();
+    expect(screen.queryByText("Close cleanup test")).toBeNull();
   });
 });
