@@ -1,6 +1,39 @@
+<script module>
+  import { BADGE_VARIANT } from "$lib/ui";
+
+  export const STEP_TYPE = Object.freeze({
+    AI_AGENT: "ai_agent",
+    SLACK_NOTIFICATION: "slack_notification",
+  });
+
+  export const STEP_STATUS = Object.freeze({
+    COMPLETED: "completed",
+    IN_PROGRESS: "in_progress",
+    FAILED: "failed",
+  });
+
+  const STEP_KEY = Object.freeze({
+    PROJECT_SETUP: "project_setup",
+  });
+
+  const STEP_STATUS_BADGE_VARIANT = Object.freeze({
+    [STEP_STATUS.COMPLETED]: BADGE_VARIANT.SUCCESS,
+    [STEP_STATUS.IN_PROGRESS]: BADGE_VARIANT.ACCENT,
+    [STEP_STATUS.FAILED]: BADGE_VARIANT.DANGER,
+  });
+</script>
+
 <script>
   import { formatExactDate } from "../date.js";
-  import { statusBadgeClasses, statusLabel } from "../stepStatus.js";
+  import MarkdownContent from "../MarkdownContent.svelte";
+  import { statusLabel } from "../stepStatus.js";
+  import {
+    BADGE_SIZE,
+    Badge,
+    BUTTON_SIZE,
+    BUTTON_VARIANT,
+    Button,
+  } from "$lib/ui";
 
   let {
     open = false,
@@ -13,8 +46,15 @@
   let logContainer = $state(null);
   let scrollRafId = null;
 
+  let statusBadgeVariant = $derived(
+    STEP_STATUS_BADGE_VARIANT[step?.status] ?? BADGE_VARIANT.NEUTRAL,
+  );
+
   let slackNotificationMeta = $derived.by(() => {
-    if (step?.step_type !== "slack_notification" || !step?.config_json) {
+    if (
+      step?.step_type !== STEP_TYPE.SLACK_NOTIFICATION ||
+      !step?.config_json
+    ) {
       return null;
     }
     try {
@@ -58,76 +98,77 @@
 </script>
 
 <div
-  class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-800/80 bg-slate-950/40 px-5 py-3"
+  class="flex shrink-0 flex-wrap items-center justify-between gap-ui-2 border-b border-border-subtle/80 bg-surface-canvas/40 px-ui-5 py-ui-3"
 >
-  <div class="flex min-w-0 items-center gap-2">
-    <span
-      class="inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px] font-medium {statusBadgeClasses(
-        step.status,
-      )}"
-    >
-      {#if step.status === "in_progress"}
-        <span class="h-1.5 w-1.5 animate-pulse rounded-full bg-sky-400"></span>
+  <div class="flex min-w-0 items-center gap-ui-2">
+    <Badge variant={statusBadgeVariant} size={BADGE_SIZE.SM} class="gap-ui-1-5">
+      {#if step.status === STEP_STATUS.IN_PROGRESS}
+        <span class="size-1.5 animate-pulse rounded-ui-full bg-accent-hover"
+        ></span>
       {/if}
       {statusLabel(step.status)}
-    </span>
+    </Badge>
     {#if step.subtitle}
-      <span class="truncate font-mono text-xs text-slate-400">
+      <span class="truncate font-ui-mono text-ui-xs text-text-muted">
         {step.subtitle}
       </span>
     {/if}
   </div>
 
-  {#if step.step_key === "project_setup" && step.status !== "in_progress" && onRerunSetup}
-    <button
-      type="button"
+  {#if step.step_key === STEP_KEY.PROJECT_SETUP && step.status !== STEP_STATUS.IN_PROGRESS && onRerunSetup}
+    <Button
+      variant={BUTTON_VARIANT.SECONDARY}
+      size={BUTTON_SIZE.SM}
       onclick={onRerunSetup}
       disabled={rerunningSetup}
-      class="cursor-pointer rounded-md border border-slate-700 bg-slate-900 px-2.5 py-1 text-[11px] font-medium text-slate-200 transition hover:border-slate-600 hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50"
+      class="px-ui-2-5 py-ui-1 text-caption"
     >
       {rerunningSetup
         ? "Starting..."
-        : step.status === "failed"
+        : step.status === STEP_STATUS.FAILED
           ? "Retry"
           : "Re-run"}
-    </button>
-  {:else if step.step_type === "slack_notification" && step.status !== "in_progress" && onRetrySlackNotification}
-    <button
-      type="button"
+    </Button>
+  {:else if step.step_type === STEP_TYPE.SLACK_NOTIFICATION && step.status !== STEP_STATUS.IN_PROGRESS && onRetrySlackNotification}
+    <Button
+      variant={BUTTON_VARIANT.SUBTLE}
+      size={BUTTON_SIZE.SM}
       onclick={() => onRetrySlackNotification(step.step_key)}
-      class="cursor-pointer rounded-md border border-fuchsia-500/40 bg-fuchsia-500/10 px-2.5 py-1 text-[11px] font-medium text-fuchsia-200 transition hover:bg-fuchsia-500/20"
+      class="px-ui-2-5 py-ui-1 text-caption"
     >
       Retry notification
-    </button>
+    </Button>
   {/if}
 </div>
 
 {#if slackNotificationMeta}
   <div
-    class="shrink-0 space-y-2.5 border-b border-slate-800/80 bg-slate-900/40 px-5 py-3.5 text-xs"
+    class="shrink-0 space-y-ui-2-5 border-b border-border-subtle/80 bg-surface-subtle px-ui-5 py-ui-3-5 text-ui-xs"
   >
-    <div class="flex flex-wrap items-center gap-3 text-[11px] text-slate-400">
+    <div
+      class="flex flex-wrap items-center gap-ui-3 text-caption text-text-muted"
+    >
       {#if slackNotificationMeta.workspace_name}
         <span>
-          Workspace: <span class="font-medium text-slate-200">
+          Workspace: <span class="font-medium text-text-secondary">
             {slackNotificationMeta.workspace_name}
           </span>
         </span>
       {/if}
       <span>
-        Channel: <span class="font-mono text-fuchsia-300">
+        Channel: <span class="font-ui-mono text-accent-hover">
           {slackNotificationMeta.channel_id}
         </span>
       </span>
     </div>
     <div>
-      <p class="mb-1 text-[11px] font-medium text-slate-400">
+      <p class="mb-ui-1 text-caption font-medium text-text-muted">
         {slackNotificationMeta.sent_message
           ? "Sent Message"
           : "Message Template (Pending)"}
       </p>
       <div
-        class="max-h-48 overflow-auto rounded-lg border border-slate-800 bg-slate-950 p-3 font-mono text-xs break-words whitespace-pre-wrap text-slate-100"
+        class="max-h-48 overflow-auto rounded-ui-lg border border-border-subtle bg-surface-canvas p-ui-3 font-ui-mono text-ui-xs wrap-break-word whitespace-pre-wrap text-text-primary"
       >
         {slackNotificationMeta.sent_message ??
           slackNotificationMeta.message_template}
@@ -138,18 +179,18 @@
 
 {#if step.started_at || step.completed_at}
   <div
-    class="flex shrink-0 flex-wrap gap-x-4 gap-y-1 border-b border-slate-800/60 px-5 py-2 text-[11px] text-slate-500"
+    class="flex shrink-0 flex-wrap gap-x-ui-4 gap-y-ui-1 border-b border-border-subtle/60 px-ui-5 py-ui-2 text-caption text-text-subtle"
   >
     {#if step.started_at}
       <span>
-        Started: <span class="text-slate-400">
+        Started: <span class="text-text-muted">
           {formatExactDate(step.started_at)}
         </span>
       </span>
     {/if}
     {#if step.completed_at}
       <span>
-        Finished: <span class="text-slate-400">
+        Finished: <span class="text-text-muted">
           {formatExactDate(step.completed_at)}
         </span>
       </span>
@@ -159,14 +200,19 @@
 
 <div
   bind:this={logContainer}
-  class="min-h-0 flex-1 overflow-auto bg-slate-950 p-4"
+  data-testid="step-logs-output"
+  class="min-h-0 flex-1 overflow-auto bg-surface-canvas p-ui-4"
 >
   {#if step.logs?.trim()}
-    <pre
-      class="font-mono text-xs leading-relaxed break-words whitespace-pre-wrap text-slate-200">{step.logs}</pre>
+    {#if step.step_type === STEP_TYPE.AI_AGENT}
+      <MarkdownContent content={step.logs} />
+    {:else}
+      <pre
+        class="font-ui-mono text-ui-xs/relaxed wrap-break-word whitespace-pre-wrap text-text-secondary">{step.logs}</pre>
+    {/if}
   {:else}
-    <p class="font-mono text-xs text-slate-500">
-      {step.status === "in_progress"
+    <p class="font-ui-mono text-ui-xs text-text-subtle">
+      {step.status === STEP_STATUS.IN_PROGRESS
         ? "Waiting for output..."
         : "No log output recorded."}
     </p>

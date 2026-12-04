@@ -690,4 +690,125 @@ test.describe("Tier 2 — F6 Right Sidebar Boundary & Error Cases", () => {
     await drawer.close();
     await expect(drawer.root).toBeHidden();
   });
+
+  test("T2.7 Mode 2 (logs): ai_agent step renders formatted Markdown while script step keeps plain <pre>", async ({
+    app,
+  }) => {
+    const aiMarkdownLogs = [
+      "## Implementation Summary",
+      "",
+      "Updated **auth.js** to preserve query parameters.",
+      "",
+      "- Preserved query parameters on redirect",
+      "- Added coverage per [Spec](https://docs.example.com/spec)",
+      "",
+      "```js",
+      "const ok = true;",
+      "```",
+      "",
+      '<script>alert("xss")</script>',
+      "[blocked](javascript:alert(1))",
+    ].join("\n");
+
+    const scriptRawLogs = "## Not parsed\n**literal text**\n";
+
+    await app.boot(
+      createPopulatedSeed({
+        stepsByTask: {
+          1: [
+            {
+              id: 10,
+              task_id: 1,
+              step_key: "worktree_created",
+              step_type: "worktree",
+              title: "Worktree created",
+              status: "completed",
+              subtitle: "feat/SF-101-fix-auth-redirect",
+              logs: "",
+              config_json: null,
+              started_at: "2026-11-28T10:00:00Z",
+              completed_at: "2026-11-28T10:00:05Z",
+              created_at: "2026-11-28T10:00:00Z",
+            },
+            {
+              id: 11,
+              task_id: 1,
+              step_key: "workflow_step_1",
+              step_type: "ai_agent",
+              title: "Implement ticket",
+              status: "completed",
+              subtitle: "Claude Code · sonnet",
+              logs: aiMarkdownLogs,
+              config_json: null,
+              started_at: "2026-11-28T10:01:00Z",
+              completed_at: "2026-11-28T10:02:30Z",
+              created_at: "2026-11-28T10:00:05Z",
+            },
+            {
+              id: 12,
+              task_id: 1,
+              step_key: "workflow_step_2",
+              step_type: "script",
+              title: "Run tests",
+              status: "completed",
+              subtitle: "pnpm test",
+              logs: scriptRawLogs,
+              config_json: null,
+              started_at: "2026-11-28T10:02:35Z",
+              completed_at: "2026-11-28T10:03:00Z",
+              created_at: "2026-11-28T10:00:05Z",
+            },
+          ],
+        },
+      }),
+    );
+
+    const drawer = app.drawer.logs;
+
+    // Click ai_agent step -> rendered as formatted Markdown
+    await app.timeline.openStepLogs("Implement ticket");
+    await expect(drawer.root).toBeVisible();
+    await expect(drawer.markdownOutput).toBeVisible();
+    await expect(drawer.plainOutput).toHaveCount(0);
+    await expect(
+      drawer.markdownOutput.getByRole("heading", {
+        level: 2,
+        name: "Implementation Summary",
+      }),
+    ).toBeVisible();
+    await expect(drawer.markdownOutput.locator("strong")).toHaveText("auth.js");
+    await expect(drawer.markdownOutput.locator("li").first()).toContainText(
+      "Preserved query parameters on redirect",
+    );
+    await expect(drawer.markdownOutput.locator("pre code")).toHaveText(
+      "const ok = true;",
+    );
+    const specLink = drawer.markdownOutput.getByRole("link", {
+      name: "Spec",
+    });
+    await expect(specLink).toHaveAttribute(
+      "href",
+      "https://docs.example.com/spec",
+    );
+    await expect(specLink).toHaveAttribute("rel", "noopener noreferrer");
+
+    // Raw HTML escaped and unsafe protocol link blocked
+    await expect(drawer.markdownOutput.locator("script")).toHaveCount(0);
+    await expect(drawer.markdownOutput).toContainText(
+      '<script>alert("xss")</script>',
+    );
+    await expect(
+      drawer.markdownOutput.getByRole("link", { name: "blocked" }),
+    ).toHaveCount(0);
+    await expect(drawer.markdownOutput).toContainText(
+      "[blocked](javascript:alert(1))",
+    );
+
+    // Click non-ai_agent step -> rendered in plain <pre>
+    await app.timeline.openStepLogs("Run tests");
+    await expect(drawer.plainOutput).toBeVisible();
+    await expect(drawer.markdownOutput).toHaveCount(0);
+    await expect(drawer.plainOutput).toContainText("## Not parsed");
+    await expect(drawer.plainOutput).toContainText("**literal text**");
+  });
 });
