@@ -222,7 +222,7 @@
       onOpenSettings={() => (settingsOpen = true)}
     />
 
-    <main class="flex flex-1 flex-col overflow-hidden">
+    <main class="flex min-w-80 flex-1 flex-col overflow-hidden">
       {#if activeView === APP_VIEW.PROJECTS}
         {#if resolvedProjectNav.view === PROJECT_SUBVIEW.WORKFLOWS && resolvedProjectNav.project}
           <ProjectWorkflowsView

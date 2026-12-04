@@ -3,3 +3,15 @@ export {
   ACTION_MENU_ALIGN,
   ACTION_MENU_ITEM_VARIANT,
 } from "./ActionMenu.svelte";
+export { default as ResizablePanel } from "./ResizablePanel.svelte";
+export { default as ResizeHandle } from "./ResizeHandle.svelte";
+export { default as SideDrawer } from "./SideDrawer.svelte";
+export { createResizablePanel } from "./createResizablePanel.svelte.js";
+export {
+  RESIZE_EDGE,
+  RESIZING_BODY_ATTR,
+  DEFAULT_KEYBOARD_STEP_PX,
+  DEFAULT_KEYBOARD_FAST_STEP_PX,
+  DEFAULT_MIN_WIDTH_REM,
+  DEFAULT_SIBLING_MIN_WIDTH_REM,
+} from "./panelResize.js";

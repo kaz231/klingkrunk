@@ -235,6 +235,65 @@ test.describe("Tier 1 — F6 Right Sidebar 4-Mode Drawer Core Flows", () => {
     await expect(app.drawer.issue.root).toBeHidden();
     await expect(toggleBtn).toHaveAttribute("aria-pressed", "false");
   });
+
+  test("T1.7 Resizing RightSidebar via drag, enforcing bounds on window resize, and resetting on reopen", async ({
+    app,
+  }) => {
+    await app.page.setViewportSize({ width: 1280, height: 720 });
+    await app.boot(createPopulatedSeed());
+
+    // Narrow mode opens at default 24rem (384px)
+    await app.taskHeader.toggleIssueDescription();
+    await expect(app.drawer.issue.root).toBeVisible();
+    await expect.poll(() => app.drawer.width()).toBe(384);
+    await expect.poll(() => app.drawer.mainWidth()).toBe(640);
+
+    // Drag left by 140px -> widens to 524px
+    await app.drawer.dragResizeBy(-140);
+    await expect.poll(() => app.drawer.width()).toBe(524);
+    await expect.poll(() => app.drawer.mainWidth()).toBe(500);
+
+    // Drag right past narrow minimum (384px) -> clamps to 384px
+    await app.drawer.dragResizeBy(300);
+    await expect.poll(() => app.drawer.width()).toBe(384);
+
+    // Drag left past maximum (1280 - 256 - 320 = 704px) -> clamps so main stays >= 320px
+    await app.drawer.dragResizeBy(-500);
+    await expect.poll(() => app.drawer.width()).toBe(704);
+    await expect.poll(() => app.drawer.mainWidth()).toBeGreaterThanOrEqual(320);
+
+    // Shrink viewport to 1000x720 -> sidebar clamps to 1000 - 256 - 320 = 424px, main stays >= 320px
+    await app.page.setViewportSize({ width: 1000, height: 720 });
+    await expect.poll(() => app.drawer.width()).toBe(424);
+    await expect.poll(() => app.drawer.mainWidth()).toBeGreaterThanOrEqual(320);
+
+    // Close and reopen narrow mode -> resets to default 384px (resized width not saved)
+    await app.page.setViewportSize({ width: 1280, height: 720 });
+    await app.drawer.issue.close();
+    await expect(app.drawer.issue.root).toBeHidden();
+    await app.taskHeader.toggleIssueDescription();
+    await expect(app.drawer.issue.root).toBeVisible();
+    await expect.poll(() => app.drawer.width()).toBe(384);
+
+    // Wide mode ("review") opens at default 38rem (608px), prevents shrinking below 608px, and resets on reopen
+    await app.drawer.issue.close();
+    await expect(app.drawer.issue.root).toBeHidden();
+    await app.timeline.openStepReview("Implement ticket");
+    await expect(app.drawer.diff.root).toBeVisible();
+    await expect.poll(() => app.drawer.width()).toBe(608);
+
+    await app.drawer.dragResizeBy(150);
+    await expect.poll(() => app.drawer.width()).toBe(608);
+
+    await app.drawer.dragResizeBy(-60);
+    await expect.poll(() => app.drawer.width()).toBe(668);
+
+    await app.drawer.diff.close();
+    await expect(app.drawer.diff.root).toBeHidden();
+    await app.timeline.openStepReview("Implement ticket");
+    await expect(app.drawer.diff.root).toBeVisible();
+    await expect.poll(() => app.drawer.width()).toBe(608);
+  });
 });
 
 test.describe("Tier 2 — F6 Right Sidebar Boundary & Error Cases", () => {
