@@ -1,0 +1,438 @@
+// @vitest-environment node
+import { describe, expect, it } from "vitest";
+import { deriveTimelineModel } from "./timeline.js";
+import {
+  ARCHIVE_NODE_ID,
+  buildTimelineGraph,
+  layoutTimelineGraph,
+  TIMELINE_EDGE_TYPE,
+  TIMELINE_GRAPH_LAYOUT,
+  TIMELINE_NODE_TYPE,
+} from "./timelineGraph.js";
+
+function rectsOverlap(a, b) {
+  const aLeft = a.position.x;
+  const aRight = a.position.x + a.width;
+  const aTop = a.position.y;
+  const aBottom = a.position.y + a.height;
+
+  const bLeft = b.position.x;
+  const bRight = b.position.x + b.width;
+  const bTop = b.position.y;
+  const bBottom = b.position.y + b.height;
+
+  return aLeft < bRight && aRight > bLeft && aTop < bBottom && aBottom > bTop;
+}
+
+describe("timelineGraph", () => {
+  it("generates main step spine, Slack notifications, review branches, and archive step with wired edges", () => {
+    const task = {
+      id: 42,
+      worktree_name: "feat/timeline-graph",
+      worktree_path: "/tmp/wt/42",
+      created_at: "2026-12-01T10:00:00Z",
+      pr_url: "https://github.com/acme/app/pull/19",
+      archived_at: null,
+    };
+    const steps = [
+      {
+        step_key: "workflow_step_1",
+        step_type: "ai_agent",
+        title: "Implement feature",
+        status: "completed",
+      },
+      {
+        step_key: "workflow_step_1_notify",
+        step_type: "slack_notification",
+        title: "Notify #dev",
+        status: "completed",
+      },
+      {
+        step_key: "workflow_step_2",
+        step_type: "create_pull_request",
+        title: "Create Pull Request",
+        status: "completed",
+      },
+      {
+        step_key: "review_701_step_0",
+        step_type: "pr_review",
+        title: "PR Review · @alice",
+        status: "completed",
+        config_json: JSON.stringify({
+          parent_step_key: "workflow_step_2",
+          github_review_id: 701,
+          review_type: "request_changes",
+          reviewer_login: "alice",
+          comment_count: 2,
+          submitted_at: "2026-12-01T10:05:00Z",
+        }),
+      },
+      {
+        step_key: "review_701_step_1",
+        step_type: "ai_agent",
+        title: "Address review",
+        status: "completed",
+        started_at: "2026-12-01T10:05:10Z",
+        completed_at: "2026-12-01T10:06:10Z",
+      },
+      {
+        step_key: "review_701_step_2",
+        step_type: "commit_push",
+        title: "Push fixes",
+        status: "completed",
+        started_at: "2026-12-01T10:06:15Z",
+        completed_at: "2026-12-01T10:06:25Z",
+      },
+    ];
+    const telemetryByStep = {
+      workflow_step_1: { cost_usd: 0.35 },
+      review_701_step_1: { cost_usd: 0.15 },
+    };
+
+    const result = buildTimelineGraph({
+      task,
+      steps,
+      telemetryByStep,
+      prDetails: { state: "merged" },
+    });
+
+    const nodeById = new Map(result.nodes.map((n) => [n.id, n]));
+    expect(Array.from(nodeById.keys())).toEqual([
+      "worktree_created",
+      "workflow_step_1",
+      "workflow_step_1_notify",
+      "workflow_step_2",
+      "review_701_step_0",
+      "review_701_step_1",
+      "review_701_step_2",
+      ARCHIVE_NODE_ID,
+    ]);
+
+    expect(nodeById.get("worktree_created")?.type).toBe(
+      TIMELINE_NODE_TYPE.STEP,
+    );
+    expect(nodeById.get("worktree_created")?.data.isWorktree).toBe(true);
+    expect(nodeById.get("workflow_step_1")?.data.telemetry).toEqual({
+      cost_usd: 0.35,
+    });
+    expect(nodeById.get("workflow_step_1_notify")?.type).toBe(
+      TIMELINE_NODE_TYPE.SLACK_NOTIFICATION,
+    );
+    expect(nodeById.get("workflow_step_2")?.data.isPrStep).toBe(true);
+    expect(nodeById.get("review_701_step_0")?.type).toBe(
+      TIMELINE_NODE_TYPE.REVIEW_ENTRY,
+    );
+    expect(nodeById.get("review_701_step_1")?.type).toBe(
+      TIMELINE_NODE_TYPE.REVIEW_STEP,
+    );
+    expect(nodeById.get("review_701_step_1")?.data.telemetry).toEqual({
+      cost_usd: 0.15,
+    });
+    expect(nodeById.get(ARCHIVE_NODE_ID)?.type).toBe(
+      TIMELINE_NODE_TYPE.ARCHIVE,
+    );
+    expect(nodeById.get(ARCHIVE_NODE_ID)?.data.isPrMerged).toBe(true);
+    expect(nodeById.get(ARCHIVE_NODE_ID)?.data.isArchived).toBe(false);
+
+    expect(result.edges.map((e) => [e.source, e.target, e.type])).toEqual([
+      ["worktree_created", "workflow_step_1", TIMELINE_EDGE_TYPE.SEQUENCE],
+      [
+        "workflow_step_1",
+        "workflow_step_1_notify",
+        TIMELINE_EDGE_TYPE.NOTIFICATION,
+      ],
+      ["workflow_step_1", "workflow_step_2", TIMELINE_EDGE_TYPE.SEQUENCE],
+      [
+        "workflow_step_2",
+        "review_701_step_0",
+        TIMELINE_EDGE_TYPE.REVIEW_BRANCH,
+      ],
+      [
+        "review_701_step_0",
+        "review_701_step_1",
+        TIMELINE_EDGE_TYPE.REVIEW_SEQUENCE,
+      ],
+      [
+        "review_701_step_1",
+        "review_701_step_2",
+        TIMELINE_EDGE_TYPE.REVIEW_SEQUENCE,
+      ],
+      ["workflow_step_2", ARCHIVE_NODE_ID, TIMELINE_EDGE_TYPE.ARCHIVE],
+    ]);
+
+    expect(result.bounds.width).toBeGreaterThan(
+      TIMELINE_GRAPH_LAYOUT.stepWidth,
+    );
+    expect(result.bounds.height).toBeGreaterThan(
+      TIMELINE_GRAPH_LAYOUT.stepHeight,
+    );
+  });
+
+  it("computes non-overlapping layout coordinates across main steps, sidekick notifications, and multiple review branches", () => {
+    const steps = [
+      {
+        step_key: "workflow_step_1",
+        step_type: "create_pull_request",
+        title: "Create PR",
+        status: "completed",
+      },
+      {
+        step_key: "workflow_step_1_notify",
+        step_type: "slack_notification",
+        title: "Notify PR",
+        status: "completed",
+      },
+      {
+        step_key: "workflow_step_2",
+        step_type: "script",
+        title: "Post-PR check",
+        status: "completed",
+      },
+      {
+        step_key: "review_801_step_0",
+        step_type: "pr_review",
+        title: "PR Review 1",
+        status: "completed",
+        config_json: JSON.stringify({
+          parent_step_key: "workflow_step_1",
+          github_review_id: 801,
+          submitted_at: "2026-12-01T10:01:00Z",
+        }),
+      },
+      {
+        step_key: "review_801_step_1",
+        step_type: "ai_agent",
+        title: "Fix 1",
+        status: "completed",
+      },
+      {
+        step_key: "review_802_step_0",
+        step_type: "pr_review",
+        title: "PR Review 2",
+        status: "completed",
+        config_json: JSON.stringify({
+          parent_step_key: "workflow_step_1",
+          github_review_id: 802,
+          submitted_at: "2026-12-01T10:02:00Z",
+        }),
+      },
+      {
+        step_key: "review_802_step_1",
+        step_type: "ai_agent",
+        title: "Fix 2",
+        status: "in_progress",
+      },
+    ];
+
+    const { nodes } = buildTimelineGraph({ steps });
+    const byId = new Map(nodes.map((n) => [n.id, n]));
+
+    // Main spine shares mainX and advances monotonically downward
+    const mainNodes = [
+      byId.get("worktree_created"),
+      byId.get("workflow_step_1"),
+      byId.get("workflow_step_2"),
+    ];
+    for (const n of mainNodes) {
+      expect(n.position.x).toBe(TIMELINE_GRAPH_LAYOUT.mainX);
+    }
+    expect(mainNodes[0].position.y).toBeLessThan(mainNodes[1].position.y);
+    expect(mainNodes[1].position.y).toBeLessThan(mainNodes[2].position.y);
+
+    // Side items sit to the right of main spine
+    const notifyNode = byId.get("workflow_step_1_notify");
+    const r1Entry = byId.get("review_801_step_0");
+    const r1Sub = byId.get("review_801_step_1");
+    const r2Entry = byId.get("review_802_step_0");
+    const r2Sub = byId.get("review_802_step_1");
+
+    expect(notifyNode.position.x).toBe(
+      TIMELINE_GRAPH_LAYOUT.stepWidth + TIMELINE_GRAPH_LAYOUT.horizontalGap,
+    );
+    expect(r1Entry.position.x).toBe(notifyNode.position.x);
+    expect(r2Entry.position.x).toBe(notifyNode.position.x);
+
+    // Within each review branch, nodes share y and advance horizontally
+    expect(r1Entry.position.y).toBe(r1Sub.position.y);
+    expect(r1Entry.position.x).toBeLessThan(r1Sub.position.x);
+    expect(r2Entry.position.y).toBe(r2Sub.position.y);
+    expect(r2Entry.position.x).toBeLessThan(r2Sub.position.x);
+
+    // Second branch sits below first branch, and workflow_step_2 sits below second branch
+    expect(r1Entry.position.y).toBeGreaterThan(
+      notifyNode.position.y + notifyNode.height,
+    );
+    expect(r2Entry.position.y).toBeGreaterThan(
+      r1Entry.position.y + r1Entry.height,
+    );
+    expect(byId.get("workflow_step_2").position.y).toBeGreaterThan(
+      r2Entry.position.y + r2Entry.height,
+    );
+
+    // Exhaustive pairwise non-overlap check
+    for (let i = 0; i < nodes.length; i += 1) {
+      for (let j = i + 1; j < nodes.length; j += 1) {
+        expect(rectsOverlap(nodes[i], nodes[j])).toBe(false);
+      }
+    }
+  });
+
+  it("maps deriveTimelineModel output directly via layoutTimelineGraph and supports custom layout overrides", () => {
+    const model = deriveTimelineModel({
+      task: {
+        id: 7,
+        worktree_name: "wt-legacy",
+        archived_at: "2026-12-01T12:00:00Z",
+      },
+      steps: [
+        {
+          step_key: "project_setup",
+          step_type: "script",
+          title: "Setup",
+          status: "completed",
+        },
+      ],
+    });
+
+    const graph = layoutTimelineGraph(model, {
+      task: { id: 7, archived_at: "2026-12-01T12:00:00Z" },
+      layout: { mainX: 100, startY: 50, verticalGap: 20, stepHeight: 80 },
+    });
+
+    expect(graph.nodes.map((n) => n.id)).toEqual([
+      "worktree_created",
+      "project_setup",
+      ARCHIVE_NODE_ID,
+    ]);
+    expect(graph.nodes[0].position).toEqual({ x: 100, y: 50 });
+    expect(graph.nodes[1].position).toEqual({ x: 100, y: 150 });
+    expect(graph.nodes[2].position).toEqual({ x: 100, y: 250 });
+    expect(graph.nodes[2].data.isArchived).toBe(true);
+    expect(graph.edges.map((e) => e.type)).toEqual([
+      TIMELINE_EDGE_TYPE.SEQUENCE,
+      TIMELINE_EDGE_TYPE.ARCHIVE,
+    ]);
+  });
+
+  it("handles empty step arrays, missing optional fields, orphan review branches, and null/invalid inputs without throwing", () => {
+    expect(() => buildTimelineGraph()).not.toThrow();
+    expect(() => buildTimelineGraph(null)).not.toThrow();
+    expect(() => buildTimelineGraph("invalid")).not.toThrow();
+    expect(() =>
+      buildTimelineGraph({
+        task: null,
+        steps: [],
+        telemetryByStep: null,
+        prDetails: null,
+      }),
+    ).not.toThrow();
+
+    const emptyStepsGraph = buildTimelineGraph({ steps: [] });
+    expect(emptyStepsGraph.nodes).toHaveLength(1);
+    expect(emptyStepsGraph.nodes[0].id).toBe("worktree_created");
+    expect(emptyStepsGraph.edges).toEqual([]);
+
+    // Null / malformed model passed directly to layoutTimelineGraph
+    expect(layoutTimelineGraph(null)).toEqual({
+      nodes: [],
+      edges: [],
+      bounds: { width: 0, height: 0 },
+    });
+    expect(layoutTimelineGraph(undefined)).toEqual({
+      nodes: [],
+      edges: [],
+      bounds: { width: 0, height: 0 },
+    });
+    expect(
+      layoutTimelineGraph({ timelineSteps: [], showFinalArchiveStep: false }),
+    ).toEqual({
+      nodes: [],
+      edges: [],
+      bounds: { width: 0, height: 0 },
+    });
+
+    // Malformed entries and orphan review branch without a matching parent step
+    const malformedGraph = layoutTimelineGraph({
+      timelineSteps: [null, { title: "Missing key" }],
+      slackNotifyByParent: { missing_parent: null },
+      reviewBranchesByParent: {
+        missing_parent: [
+          null,
+          { reviewId: 900, reviewStep: null },
+          {
+            reviewId: 901,
+            reviewStep: { step_key: "review_901_step_0", title: "Orphan" },
+            steps: [null, { title: "Orphan child missing key" }],
+          },
+        ],
+      },
+      showFinalArchiveStep: true,
+    });
+
+    const ids = malformedGraph.nodes.map((n) => n.id);
+    expect(ids).toEqual([
+      "step_0",
+      "review_901_step_0",
+      "review_901_step_1",
+      ARCHIVE_NODE_ID,
+    ]);
+
+    // Every edge must reference existing source and target nodes (no dangling edges)
+    const idSet = new Set(ids);
+    for (const edge of malformedGraph.edges) {
+      expect(idSet.has(edge.source)).toBe(true);
+      expect(idSet.has(edge.target)).toBe(true);
+    }
+
+    // Duplicate step keys are deduplicated cleanly without collisions
+    const duplicateGraph = layoutTimelineGraph({
+      timelineSteps: [
+        { step_key: "workflow_step_1", title: "First" },
+        { step_key: "workflow_step_1", title: "Second" },
+      ],
+    });
+    expect(duplicateGraph.nodes.map((n) => n.id)).toEqual([
+      "workflow_step_1",
+      "workflow_step_1__2",
+    ]);
+    expect(duplicateGraph.edges).toHaveLength(1);
+    expect(duplicateGraph.edges[0].source).toBe("workflow_step_1");
+    expect(duplicateGraph.edges[0].target).toBe("workflow_step_1__2");
+
+    // Null or invalid options passed to layoutTimelineGraph do not throw
+    expect(() =>
+      layoutTimelineGraph({ timelineSteps: [{ step_key: "s1" }] }, null),
+    ).not.toThrow();
+    expect(() =>
+      layoutTimelineGraph({ timelineSteps: [{ step_key: "s1" }] }, "invalid"),
+    ).not.toThrow();
+
+    // Invalid layout override numbers fall back to TIMELINE_GRAPH_LAYOUT defaults
+    const invalidLayoutGraph = layoutTimelineGraph(
+      { timelineSteps: [{ step_key: "s1" }] },
+      {
+        layout: {
+          mainX: Number.NaN,
+          stepWidth: -50,
+          stepHeight: 0,
+          verticalGap: -10,
+        },
+      },
+    );
+    expect(invalidLayoutGraph.nodes[0].position).toEqual({
+      x: TIMELINE_GRAPH_LAYOUT.mainX,
+      y: TIMELINE_GRAPH_LAYOUT.startY,
+    });
+    expect(invalidLayoutGraph.nodes[0].width).toBe(
+      TIMELINE_GRAPH_LAYOUT.stepWidth,
+    );
+    expect(invalidLayoutGraph.nodes[0].height).toBe(
+      TIMELINE_GRAPH_LAYOUT.stepHeight,
+    );
+
+    // Malformed step entries passed to buildTimelineGraph do not throw
+    expect(() =>
+      buildTimelineGraph({ steps: [null, undefined, "bad", {}] }),
+    ).not.toThrow();
+  });
+});

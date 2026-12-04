@@ -546,8 +546,9 @@ test.describe("Tier 1 — F5 Task Execution Timeline Core Flows", () => {
 
     const badge = app.timeline.prCommentsBadge;
     await expect(badge).toHaveText("3/5 resolved");
-    await expect(badge).toHaveClass(/slate/);
-    await expect(badge).not.toHaveClass(/emerald/);
+    await expect(badge).toHaveAttribute("data-variant", "neutral");
+    await expect(badge).toHaveClass(/bg-surface-elevated/);
+    await expect(badge).not.toHaveClass(/bg-status-success-subtle/);
 
     await app.taskHeader.openPrDetails();
     await expect(app.drawer.pr.commentsBadge).toHaveText("3/5 resolved");
@@ -573,8 +574,9 @@ test.describe("Tier 1 — F5 Task Execution Timeline Core Flows", () => {
     await app.drawer.pr.refresh();
 
     await expect(badge).toHaveText("5/5 resolved");
-    await expect(badge).toHaveClass(/emerald/);
-    await expect(badge).not.toHaveClass(/slate/);
+    await expect(badge).toHaveAttribute("data-variant", "success");
+    await expect(badge).toHaveClass(/bg-status-success-subtle/);
+    await expect(badge).not.toHaveClass(/bg-surface-elevated/);
     await expect(app.drawer.pr.commentsBadge).toHaveText("5/5 resolved");
     await expect(app.drawer.pr.commentsBadge).toHaveClass(/emerald/);
     await expect(

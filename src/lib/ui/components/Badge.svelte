@@ -5,6 +5,9 @@
     SUCCESS: "success",
     WARNING: "warning",
     DANGER: "danger",
+    HIGHLIGHT: "highlight",
+    NOTIFY: "notify",
+    INFO: "info",
   });
 
   export const BADGE_SIZE = Object.freeze({
@@ -23,6 +26,12 @@
       "border border-status-warning-border bg-status-warning-subtle text-status-warning-text",
     [BADGE_VARIANT.DANGER]:
       "border border-status-danger-border bg-status-danger-subtle text-status-danger-text",
+    [BADGE_VARIANT.HIGHLIGHT]:
+      "border border-accent-secondary-border bg-accent-secondary-subtle text-accent-secondary-text",
+    [BADGE_VARIANT.NOTIFY]:
+      "border border-accent-notify-border bg-accent-notify-subtle text-accent-notify-text",
+    [BADGE_VARIANT.INFO]:
+      "border border-accent-info-border bg-accent-info-subtle text-accent-info-text",
   });
 
   const SIZE_CLASSES = Object.freeze({

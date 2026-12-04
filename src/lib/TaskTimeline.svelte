@@ -1,4 +1,5 @@
 <script>
+  import { BADGE_SIZE, BADGE_VARIANT, Badge } from "$lib/ui";
   import { formatExactDate, formatRelativeTime } from "./date.js";
   import { formatCostUsd } from "./format.js";
   import TimelineArchiveStep from "./task/TimelineArchiveStep.svelte";
@@ -38,55 +39,63 @@
 </script>
 
 <section class="mx-auto {model.hasReviewBranches ? 'max-w-5xl' : 'max-w-3xl'}">
-  <div class="mb-5 flex items-center justify-between gap-3">
+  <div class="mb-ui-5 flex items-center justify-between gap-ui-3">
     <div>
-      <h2 class="text-sm font-semibold text-white">Execution Timeline</h2>
-      <p class="mt-0.5 text-xs text-slate-400">
+      <h2 class="text-ui-sm font-semibold text-text-strong">
+        Execution Timeline
+      </h2>
+      <p class="mt-0.5 text-ui-xs text-text-muted">
         Click any step to inspect its log stream in the right sidebar.
       </p>
     </div>
-    <div class="flex flex-wrap items-center justify-end gap-2">
+    <div class="flex flex-wrap items-center justify-end gap-ui-2">
       {#if model.workflowDuration && model.workflowCompletedAt}
-        <div
-          class="inline-flex items-center gap-1.5 rounded-full border border-slate-700/80 bg-slate-900 px-3 py-1 text-xs font-medium text-slate-300"
+        <Badge
+          variant={BADGE_VARIANT.NEUTRAL}
+          size={BADGE_SIZE.SM}
+          class="gap-ui-1-5 border border-border-default/80 bg-surface-base px-ui-3 py-ui-1 text-ui-xs text-text-secondary"
           title={`Started: ${formatExactDate(model.workflowStartedAt)}\nCompleted: ${formatExactDate(model.workflowCompletedAt)}`}
         >
-          <span class="text-slate-400">Duration</span>
-          <span class="font-mono font-semibold text-white">
+          <span class="text-text-muted">Duration</span>
+          <span class="font-ui-mono font-semibold text-text-strong">
             {model.workflowDuration}
           </span>
-          <span class="text-slate-600">·</span>
-          <span class="text-slate-400">
+          <span class="text-text-subtle">·</span>
+          <span class="text-text-muted">
             {model.hasWorkflowFailed ? "Failed" : "Completed"}
             {formatRelativeTime(model.workflowCompletedAt, now)}
           </span>
-        </div>
+        </Badge>
       {:else if model.isWorkflowInProgress && model.workflowStartedAt}
-        <div
-          class="inline-flex items-center gap-1.5 rounded-full border border-sky-500/30 bg-sky-500/10 px-3 py-1 text-xs font-medium text-sky-300"
+        <Badge
+          variant={BADGE_VARIANT.ACCENT}
+          size={BADGE_SIZE.SM}
+          class="gap-ui-1-5 border border-accent-border px-ui-3 py-ui-1 text-ui-xs"
           title={`Started: ${formatExactDate(model.workflowStartedAt)}`}
         >
-          <span class="text-sky-400/80">Started</span>
+          <span class="text-accent-hover/80">Started</span>
           <span>{formatRelativeTime(model.workflowStartedAt, now)}</span>
-        </div>
+        </Badge>
       {/if}
 
       {#if model.totalWorkflowCost > 0}
-        <div
-          class="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-3 py-1 text-xs font-medium text-emerald-300"
+        <Badge
+          variant={BADGE_VARIANT.SUCCESS}
+          size={BADGE_SIZE.SM}
+          class="gap-ui-1-5 px-ui-3 py-ui-1 text-ui-xs"
           title="Combined API cost for all Claude Code sessions in this workflow"
         >
-          <span class="text-emerald-400/80">Workflow cost</span>
-          <span class="font-mono font-semibold">
+          <span class="text-status-success-hover/80">Workflow cost</span>
+          <span class="font-ui-mono font-semibold">
             {formatCostUsd(model.totalWorkflowCost)}
           </span>
-        </div>
+        </Badge>
       {/if}
     </div>
   </div>
 
   <ol
-    class="relative space-y-5 before:absolute before:top-4 before:bottom-4 before:left-4 before:w-px before:bg-slate-800"
+    class="relative space-y-ui-5 before:absolute before:inset-y-ui-4 before:left-ui-4 before:w-px before:bg-border-subtle"
   >
     {#each model.timelineSteps as step (step.step_key)}
       <TimelineStepCard

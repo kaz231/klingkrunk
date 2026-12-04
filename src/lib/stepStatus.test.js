@@ -13,6 +13,7 @@ import {
   slackStatusLabel,
   statusBadgeClasses,
   statusLabel,
+  stepStatusBadgeVariant,
   timelineNodeClasses,
 } from "./stepStatus.js";
 
@@ -32,6 +33,13 @@ describe("stepStatus", () => {
     expect(statusLabel("skipped")).toBe("Skipped");
     expect(statusLabel("pending")).toBe("Pending");
     expect(statusLabel(undefined)).toBe("Pending");
+
+    expect(stepStatusBadgeVariant("completed")).toBe("success");
+    expect(stepStatusBadgeVariant("in_progress")).toBe("accent");
+    expect(stepStatusBadgeVariant("failed")).toBe("danger");
+    expect(stepStatusBadgeVariant("skipped")).toBe("neutral");
+    expect(stepStatusBadgeVariant("pending")).toBe("neutral");
+    expect(stepStatusBadgeVariant(null)).toBe("neutral");
   });
 
   it("maps slackStatusLabel to Sent for completed and delegates others", () => {
