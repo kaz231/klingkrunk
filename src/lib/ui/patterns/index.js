@@ -5,6 +5,7 @@ export {
 } from "./ActionMenu.svelte";
 export { default as ResizablePanel } from "./ResizablePanel.svelte";
 export { default as ResizeHandle } from "./ResizeHandle.svelte";
+export { default as SideDrawer } from "./SideDrawer.svelte";
 export { createResizablePanel } from "./createResizablePanel.svelte.js";
 export {
   RESIZE_EDGE,
