@@ -117,6 +117,12 @@ pub fn init_schema(conn: &Connection) -> Result<(), rusqlite::Error> {
     )?;
     ensure_column_exists(conn, "workflow_steps", "config_json", "TEXT")?;
     ensure_column_exists(conn, "workflow_steps", "slack_notification_json", "TEXT")?;
+    ensure_column_exists(
+        conn,
+        "workflow_steps",
+        "parent_step_id",
+        "INTEGER REFERENCES workflow_steps(id) ON DELETE CASCADE",
+    )?;
     ensure_column_exists(conn, "task_steps", "config_json", "TEXT")?;
     ensure_column_exists(
         conn,

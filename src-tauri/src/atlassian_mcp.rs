@@ -41,6 +41,11 @@ const TOOL_SEARCH_JIRA_ISSUES_USING_JQL: &str = "searchJiraIssuesUsingJql";
 const TOOL_GET_JIRA_ISSUE: &str = "getJiraIssue";
 const TOOL_LIST_JIRA_ISSUE_COMMENTS: &str = "listJiraIssueComments";
 const TOOL_CREATE_JIRA_ISSUE: &str = "createJiraIssue";
+const TOOL_GET_TRANSITIONS_FOR_JIRA_ISSUE: &str = "getTransitionsForJiraIssue";
+const TOOL_TRANSITION_JIRA_ISSUE: &str = "transitionJiraIssue";
+const TOOL_EDIT_JIRA_ISSUE: &str = "editJiraIssue";
+const TOOL_GET_JIRA_STATUSES: &str = "getJiraStatuses";
+const TOOL_LIST_JIRA_STATUSES: &str = "listJiraStatuses";
 
 pub const REQUESTED_SCOPES: &str = "read:me read:account offline_access email read:jira:agent-interface write:jira:agent-interface search:jira:agent-interface search:rovo:agent-interface";
 
@@ -2047,6 +2052,306 @@ pub async fn create_atlassian_issue_with_endpoints(
     parse_created_jira_issue_v2(&payload, summary, record.tenant_url.as_deref())
 }
 
+#[derive(Debug, Deserialize)]
+struct JiraTransitionToDto {
+    name: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct JiraTransitionDto {
+    id: String,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    to: Option<JiraTransitionToDto>,
+}
+
+#[derive(Debug, Deserialize)]
+struct JiraTransitionsResponseDto {
+    #[serde(default)]
+    transitions: Vec<JiraTransitionDto>,
+}
+
+#[derive(Debug, Deserialize)]
+struct JiraStatusDto {
+    name: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum JiraStatusesResponseDto {
+    List(Vec<JiraStatusDto>),
+    Wrapped {
+        #[serde(default)]
+        statuses: Vec<JiraStatusDto>,
+        #[serde(default)]
+        values: Vec<JiraStatusDto>,
+    },
+}
+
+#[derive(Debug, Deserialize)]
+struct JiraSearchStatusFieldsDto {
+    #[serde(default)]
+    status: Option<JiraStatusDto>,
+}
+
+#[derive(Debug, Deserialize)]
+struct JiraSearchStatusIssueDto {
+    #[serde(default)]
+    fields: Option<JiraSearchStatusFieldsDto>,
+}
+
+#[derive(Debug, Deserialize)]
+struct JiraSearchStatusResponseDto {
+    #[serde(default)]
+    issues: Vec<JiraSearchStatusIssueDto>,
+}
+
+pub(crate) fn parse_jira_transitions_v2(val: &Value) -> Result<Vec<(String, String)>, String> {
+    let parsed: JiraTransitionsResponseDto = decode_mcp_v2_json(val, "issue transitions")?;
+    Ok(parsed
+        .transitions
+        .into_iter()
+        .filter_map(|t| {
+            let id = t.id.trim().to_string();
+            if id.is_empty() {
+                return None;
+            }
+            let status_name = t.to.map(|to| to.name).unwrap_or(t.name).trim().to_string();
+            if status_name.is_empty() {
+                return None;
+            }
+            Some((id, status_name))
+        })
+        .collect())
+}
+
+pub(crate) fn parse_jira_statuses_v2(val: &Value) -> Result<Vec<String>, String> {
+    let parsed: JiraStatusesResponseDto = decode_mcp_v2_json(val, "jira statuses")?;
+    let raw = match parsed {
+        JiraStatusesResponseDto::List(items) => items,
+        JiraStatusesResponseDto::Wrapped { statuses, values } => {
+            if !statuses.is_empty() {
+                statuses
+            } else {
+                values
+            }
+        }
+    };
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for item in raw {
+        let name = item.name.trim().to_string();
+        if !name.is_empty() && seen.insert(name.to_ascii_lowercase()) {
+            out.push(name);
+        }
+    }
+    Ok(out)
+}
+
+pub(crate) fn parse_jira_statuses_from_search_v2(val: &Value) -> Result<Vec<String>, String> {
+    let parsed: JiraSearchStatusResponseDto = decode_mcp_v2_json(val, "jira status search")?;
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for issue in parsed.issues {
+        if let Some(name) = issue
+            .fields
+            .and_then(|f| f.status)
+            .map(|s| s.name.trim().to_string())
+            .filter(|s| !s.is_empty())
+            && seen.insert(name.to_ascii_lowercase())
+        {
+            out.push(name);
+        }
+    }
+    out.sort_by_key(|a| a.to_ascii_lowercase());
+    Ok(out)
+}
+
+fn map_jira_write_error(err: String) -> String {
+    let lower = err.to_ascii_lowercase();
+    if lower.contains("forbidden") || lower.contains("scope") {
+        format!(
+            "{err}. Try disconnecting and reconnecting Atlassian MCP v2 in Settings → Connectors to grant Jira write access."
+        )
+    } else {
+        err
+    }
+}
+
+pub async fn list_atlassian_statuses_with_endpoints(
+    http: &reqwest::Client,
+    conn_mutex: &Mutex<rusqlite::Connection>,
+    endpoints: &AtlassianEndpoints,
+) -> Result<Vec<String>, String> {
+    let mut record = ensure_valid_access_token(http, conn_mutex, endpoints).await?;
+    let access_token = record
+        .access_token
+        .clone()
+        .ok_or_else(|| "Missing Atlassian access token".to_string())?;
+
+    let (mut mcp, tools) =
+        connect_atlassian_mcp_session(http.clone(), access_token, endpoints).await?;
+    let cloud_id =
+        resolve_cloud_id(http, &mut mcp, &tools, &mut record, conn_mutex, endpoints).await?;
+
+    if let Some(status_tool) =
+        select_mcp_tool(&tools, TOOL_LIST_JIRA_STATUSES, TOOL_GET_JIRA_STATUSES)
+        && tools.contains(status_tool)
+    {
+        let payload = mcp
+            .call_tool(status_tool, json!({ "cloudId": cloud_id }))
+            .await?;
+        return parse_jira_statuses_v2(&payload);
+    }
+
+    if tools.is_empty() || tools.contains(TOOL_SEARCH_JIRA_ISSUES_USING_JQL) {
+        let payload = mcp
+            .call_tool(
+                TOOL_SEARCH_JIRA_ISSUES_USING_JQL,
+                json!({
+                    "cloudId": cloud_id,
+                    "jql": "ORDER BY updated DESC",
+                    "maxResults": 50,
+                    "fields": ["status"]
+                }),
+            )
+            .await?;
+        return parse_jira_statuses_from_search_v2(&payload);
+    }
+
+    Err("The connected Atlassian MCP session does not expose Jira status listing or JQL search tools.".to_string())
+}
+
+pub async fn update_atlassian_issue_with_endpoints(
+    http: &reqwest::Client,
+    conn_mutex: &Mutex<rusqlite::Connection>,
+    issue_key: &str,
+    target_status: &str,
+    assign_to_me: bool,
+    endpoints: &AtlassianEndpoints,
+) -> Result<crate::issue_update::IssueUpdateOutcome, String> {
+    let trimmed_key = issue_key.trim();
+    if trimmed_key.is_empty() {
+        return Err("Jira issue key is required for issue update".to_string());
+    }
+    let trimmed_status = target_status.trim();
+    if trimmed_status.is_empty() {
+        return Err("Target Jira status cannot be empty".to_string());
+    }
+
+    let mut record = ensure_valid_access_token(http, conn_mutex, endpoints).await?;
+    let access_token = record
+        .access_token
+        .clone()
+        .ok_or_else(|| "Missing Atlassian access token".to_string())?;
+
+    let (mut mcp, tools) =
+        connect_atlassian_mcp_session(http.clone(), access_token, endpoints).await?;
+    if !tools.is_empty() && !tools.contains(TOOL_TRANSITION_JIRA_ISSUE) {
+        return Err(
+            "Atlassian MCP does not have permission to transition Jira issues. Please disconnect and reconnect Atlassian MCP v2 in Settings → Connectors to grant write access."
+                .to_string(),
+        );
+    }
+
+    let cloud_id =
+        resolve_cloud_id(http, &mut mcp, &tools, &mut record, conn_mutex, endpoints).await?;
+
+    let transitions_payload = mcp
+        .call_tool(
+            TOOL_GET_TRANSITIONS_FOR_JIRA_ISSUE,
+            json!({
+                "cloudId": cloud_id,
+                "issueIdOrKey": trimmed_key,
+            }),
+        )
+        .await?;
+    let transitions = parse_jira_transitions_v2(&transitions_payload)?;
+    let (transition_id, matched_status) = transitions
+        .iter()
+        .find(|(_, name)| name.eq_ignore_ascii_case(trimmed_status))
+        .cloned()
+        .ok_or_else(|| {
+            let available: Vec<&str> = transitions.iter().map(|(_, n)| n.as_str()).collect();
+            format!(
+                "No Jira transition to status '{trimmed_status}' found for {trimmed_key}. Available transitions: [{}]",
+                available.join(", ")
+            )
+        })?;
+
+    mcp.call_tool(
+        TOOL_TRANSITION_JIRA_ISSUE,
+        json!({
+            "cloudId": cloud_id,
+            "issueIdOrKey": trimmed_key,
+            "transition": { "id": transition_id }
+        }),
+    )
+    .await
+    .map_err(map_jira_write_error)?;
+
+    let mut assigned_user: Option<String> = None;
+    if assign_to_me {
+        if !tools.is_empty() && !tools.contains(TOOL_EDIT_JIRA_ISSUE) {
+            return Err(
+                "Atlassian MCP does not expose editJiraIssue to assign the Jira issue.".to_string(),
+            );
+        }
+        let account_id = if let Some(id) = record
+            .account_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            id.to_string()
+        } else {
+            let profile = fetch_user_profile(&mut mcp, &tools, Some(&cloud_id)).await;
+            profile
+                .account_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string)
+                .ok_or_else(|| {
+                    "Could not determine current Atlassian user account ID for assignment."
+                        .to_string()
+                })?
+        };
+        mcp.call_tool(
+            TOOL_EDIT_JIRA_ISSUE,
+            json!({
+                "cloudId": cloud_id,
+                "issueIdOrKey": trimmed_key,
+                "fields": {
+                    "assignee": { "accountId": account_id }
+                }
+            }),
+        )
+        .await
+        .map_err(map_jira_write_error)?;
+        assigned_user = record
+            .account_name
+            .clone()
+            .or_else(|| record.account_email.clone())
+            .or(Some(account_id));
+    }
+
+    let details = match assigned_user.as_deref() {
+        Some(user) => {
+            format!("Updated Jira issue {trimmed_key} to '{matched_status}' and assigned to {user}")
+        }
+        None => format!("Updated Jira issue {trimmed_key} to '{matched_status}'"),
+    };
+    Ok(crate::issue_update::IssueUpdateOutcome {
+        provider: crate::issue_update::ISSUE_SOURCE_JIRA.to_string(),
+        issue_key: trimmed_key.to_string(),
+        status: matched_status,
+        assigned_user,
+        details,
+    })
+}
+
 #[tauri::command]
 pub async fn create_atlassian_issue(
     project_key: String,
@@ -2508,5 +2813,228 @@ mod tests {
         assert_eq!(finalized.len(), 2);
         assert_eq!(finalized[0].key, "alp");
         assert_eq!(finalized[1].key, "ZEB");
+    }
+
+    #[test]
+    fn test_parse_jira_transitions_and_statuses_v2() {
+        let transitions_val = json!({
+            "transitions": [
+                { "id": "11", "name": "Start Progress", "to": { "name": "In Progress" } },
+                { "id": "21", "name": "Done", "to": { "name": "Done" } }
+            ]
+        });
+        let transitions = parse_jira_transitions_v2(&transitions_val).unwrap();
+        assert_eq!(
+            transitions,
+            vec![
+                ("11".to_string(), "In Progress".to_string()),
+                ("21".to_string(), "Done".to_string()),
+            ]
+        );
+
+        let statuses_val = json!([
+            { "name": "To Do" },
+            { "name": "In Progress" },
+            { "name": "in progress" },
+            { "name": "Done" }
+        ]);
+        assert_eq!(
+            parse_jira_statuses_v2(&statuses_val).unwrap(),
+            vec!["To Do", "In Progress", "Done"]
+        );
+
+        let search_val = json!({
+            "issues": [
+                { "fields": { "status": { "name": "In Review" } } },
+                { "fields": { "status": { "name": "Done" } } },
+                { "fields": { "status": { "name": "in review" } } }
+            ]
+        });
+        assert_eq!(
+            parse_jira_statuses_from_search_v2(&search_val).unwrap(),
+            vec!["Done", "In Review"]
+        );
+
+        assert!(parse_jira_transitions_v2(&json!("not-json")).is_err());
+    }
+
+    #[test]
+    fn test_update_atlassian_issue_and_list_statuses_with_endpoints() {
+        use crate::db::{ConnectorRecord, init_schema, upsert_connector};
+        use crate::mcp_client::HttpResponseData;
+        use std::sync::{Arc, Mutex as StdMutex};
+
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+        let rec = ConnectorRecord {
+            id: CONNECTOR_ID.to_string(),
+            provider: "atlassian".to_string(),
+            endpoint: MCP_ENDPOINT.to_string(),
+            status: "connected".to_string(),
+            account_name: Some("Alice".to_string()),
+            account_email: Some("alice@example.com".to_string()),
+            account_id: Some("acct-123".to_string()),
+            scope: Some(REQUESTED_SCOPES.to_string()),
+            tenant_id: Some("cloud-1".to_string()),
+            tenant_name: Some("Acme".to_string()),
+            tenant_url: Some("https://acme.atlassian.net".to_string()),
+            sites_json: None,
+            client_id: Some("cid".to_string()),
+            client_secret: None,
+            access_token: Some("tok-1".to_string()),
+            refresh_token: None,
+            token_expires_at: Some(9_999_999_999),
+            last_error: None,
+            updated_at: String::new(),
+            created_at: String::new(),
+        };
+        upsert_connector(&conn, &rec).unwrap();
+        let conn_mutex = StdMutex::new(conn);
+
+        let calls: Arc<StdMutex<Vec<(String, Value)>>> = Arc::new(StdMutex::new(Vec::new()));
+        let calls_ref = calls.clone();
+        let transport = HttpFallbackTransport(Arc::new(move |req: reqwest::Request| {
+            let calls_ref = calls_ref.clone();
+            Box::pin(async move {
+                if *req.method() != reqwest::Method::POST {
+                    return Ok(HttpResponseData {
+                        status: reqwest::StatusCode::OK,
+                        headers: Default::default(),
+                        body: Vec::new(),
+                    });
+                }
+                let body_bytes = req.body().and_then(|b| b.as_bytes()).unwrap_or(b"{}");
+                let rpc: Value = serde_json::from_slice(body_bytes).unwrap();
+                let rpc_method = rpc.get("method").and_then(|v| v.as_str()).unwrap_or("");
+                let id = rpc.get("id").cloned().unwrap_or(json!(1));
+                let resp_body = match rpc_method {
+                    "initialize" => json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": { "protocolVersion": "2024-11-05", "capabilities": {} }
+                    }),
+                    "tools/list" => json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {
+                            "tools": [
+                                { "name": TOOL_GET_TRANSITIONS_FOR_JIRA_ISSUE },
+                                { "name": TOOL_TRANSITION_JIRA_ISSUE },
+                                { "name": TOOL_EDIT_JIRA_ISSUE },
+                                { "name": TOOL_SEARCH_JIRA_ISSUES_USING_JQL }
+                            ]
+                        }
+                    }),
+                    "tools/call" => {
+                        let params = rpc.get("params").cloned().unwrap_or(json!({}));
+                        let tool = params
+                            .get("name")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string();
+                        let args = params.get("arguments").cloned().unwrap_or(json!({}));
+                        calls_ref.lock().unwrap().push((tool.clone(), args));
+                        let content_json = match tool.as_str() {
+                            t if t == TOOL_GET_TRANSITIONS_FOR_JIRA_ISSUE => json!({
+                                "transitions": [
+                                    { "id": "31", "name": "In Progress", "to": { "name": "In Progress" } }
+                                ]
+                            }),
+                            t if t == TOOL_SEARCH_JIRA_ISSUES_USING_JQL => json!({
+                                "issues": [
+                                    { "fields": { "status": { "name": "To Do" } } },
+                                    { "fields": { "status": { "name": "In Progress" } } }
+                                ]
+                            }),
+                            _ => json!({ "ok": true }),
+                        };
+                        json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": {
+                                "content": [{ "type": "text", "text": content_json.to_string() }]
+                            }
+                        })
+                    }
+                    _ => json!({ "jsonrpc": "2.0", "id": id, "result": {} }),
+                };
+                Ok(HttpResponseData {
+                    status: reqwest::StatusCode::OK,
+                    headers: Default::default(),
+                    body: resp_body.to_string().into_bytes(),
+                })
+            })
+        }));
+
+        let endpoints = AtlassianEndpoints::default().with_http_fallback(Some(transport));
+        let http = reqwest::Client::new();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+
+        let statuses = rt
+            .block_on(list_atlassian_statuses_with_endpoints(
+                &http,
+                &conn_mutex,
+                &endpoints,
+            ))
+            .unwrap();
+        assert_eq!(statuses, vec!["In Progress", "To Do"]);
+
+        let outcome = rt
+            .block_on(update_atlassian_issue_with_endpoints(
+                &http,
+                &conn_mutex,
+                "SF-43",
+                "in progress",
+                true,
+                &endpoints,
+            ))
+            .unwrap();
+        assert_eq!(outcome.provider, "jira");
+        assert_eq!(outcome.status, "In Progress");
+        assert_eq!(outcome.assigned_user.as_deref(), Some("Alice"));
+
+        {
+            let mut recorded = calls.lock().unwrap();
+            assert!(
+                recorded
+                    .iter()
+                    .any(|(t, _)| t == TOOL_TRANSITION_JIRA_ISSUE)
+            );
+            assert!(recorded.iter().any(|(t, a)| {
+                t == TOOL_EDIT_JIRA_ISSUE && a["fields"]["assignee"]["accountId"] == "acct-123"
+            }));
+            recorded.clear();
+        }
+
+        // assign_to_me = false skips editJiraIssue
+        rt.block_on(update_atlassian_issue_with_endpoints(
+            &http,
+            &conn_mutex,
+            "SF-43",
+            "In Progress",
+            false,
+            &endpoints,
+        ))
+        .unwrap();
+        {
+            let recorded = calls.lock().unwrap();
+            assert!(!recorded.iter().any(|(t, _)| t == TOOL_EDIT_JIRA_ISSUE));
+        }
+
+        // Unknown transition returns clear error
+        let err = rt
+            .block_on(update_atlassian_issue_with_endpoints(
+                &http,
+                &conn_mutex,
+                "SF-43",
+                "NonExistent",
+                false,
+                &endpoints,
+            ))
+            .unwrap_err();
+        assert!(err.contains("No Jira transition to status 'NonExistent'"));
     }
 }

@@ -4,11 +4,12 @@
   import CommitPushStepFields from "./CommitPushStepFields.svelte";
   import CreatePrStepFields from "./CreatePrStepFields.svelte";
   import GithubMcpStepFields from "./GithubMcpStepFields.svelte";
+  import IssueUpdateSidekick from "./IssueUpdateSidekick.svelte";
   import JsStepFields from "./JsStepFields.svelte";
   import ReviewSubWorkflowEditor from "./ReviewSubWorkflowEditor.svelte";
   import ScriptStepFields from "./ScriptStepFields.svelte";
   import SlackNotificationSidekick from "./SlackNotificationSidekick.svelte";
-  import { makeSlackNotification } from "./stepSchema.js";
+  import { makeIssueUpdate, makeSlackNotification } from "./stepSchema.js";
 
   let {
     step,
@@ -187,6 +188,18 @@
         slackNotification: { ...step.slackNotification, ...patch },
       })}
     onRemove={() => onUpdate({ slackNotification: null })}
+  />
+
+  <IssueUpdateSidekick
+    localKey={step.localKey}
+    issueUpdate={step.issueUpdate}
+    {project}
+    onAttach={() => onUpdate({ issueUpdate: makeIssueUpdate() })}
+    onUpdate={(patch) =>
+      onUpdate({
+        issueUpdate: { ...step.issueUpdate, ...patch },
+      })}
+    onRemove={() => onUpdate({ issueUpdate: null })}
   />
 
   {#if !isSubWorkflow && step.stepType === "create_pull_request"}

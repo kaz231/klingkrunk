@@ -1879,7 +1879,7 @@ struct GithubMcpCreatedIssueResponse {
     url: Option<String>,
 }
 
-fn parse_issue_number_from_url(raw_url: &str) -> Option<i64> {
+fn parse_issue_ref_from_url(raw_url: &str) -> Option<(String, String, i64)> {
     let parsed = url::Url::parse(raw_url.trim()).ok()?;
     if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
         return None;
@@ -1888,13 +1888,48 @@ fn parse_issue_number_from_url(raw_url: &str) -> Option<i64> {
         .path_segments()?
         .filter(|segment| !segment.is_empty())
         .collect();
-    let number_seg = match segments.as_slice() {
-        [_, _, "issues", num]
-        | ["repos", _, _, "issues", num]
-        | ["api", "v3", "repos", _, _, "issues", num] => *num,
+    let (owner, repo, number_seg) = match segments.as_slice() {
+        [owner, repo, "issues", num]
+        | ["repos", owner, repo, "issues", num]
+        | ["api", "v3", "repos", owner, repo, "issues", num] => (*owner, *repo, *num),
         _ => return None,
     };
-    number_seg.parse::<i64>().ok().filter(|&n| n > 0)
+    let num = number_seg.parse::<i64>().ok().filter(|&n| n > 0)?;
+    Some((owner.to_string(), repo.to_string(), num))
+}
+
+fn parse_issue_number_from_url(raw_url: &str) -> Option<i64> {
+    parse_issue_ref_from_url(raw_url).map(|(_, _, num)| num)
+}
+
+pub(crate) fn resolve_github_issue_target(
+    issue_key: &str,
+    issue_url: Option<&str>,
+    repo_path: Option<&str>,
+) -> Result<(String, String, i64), String> {
+    if let Some(url) = issue_url
+        && let Some(parsed) = parse_issue_ref_from_url(url)
+    {
+        return Ok(parsed);
+    }
+    let trimmed_key = issue_key.trim().trim_start_matches('#');
+    let issue_number = trimmed_key
+        .parse::<i64>()
+        .ok()
+        .filter(|&n| n > 0)
+        .ok_or_else(|| {
+            format!(
+                "Could not determine GitHub issue number from '{issue_key}'. Expected #<number> or a GitHub issue URL."
+            )
+        })?;
+    let (owner, repo) = repo_path
+        .and_then(detect_github_owner_repo)
+        .ok_or_else(|| {
+            format!(
+                "Could not determine GitHub owner/repo for issue '{issue_key}'. Set a GitHub issue URL or configure the git 'origin' remote."
+            )
+        })?;
+    Ok((owner, repo, issue_number))
 }
 
 fn decode_github_mcp_json<T: serde::de::DeserializeOwned>(
@@ -2029,6 +2064,103 @@ pub async fn create_github_issue_with_endpoints_and_sink(
         },
     )
     .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn update_github_issue_with_endpoints_and_sink(
+    http: &reqwest::Client,
+    conn_mutex: &Mutex<rusqlite::Connection>,
+    project_id: i64,
+    issue_key: &str,
+    issue_url: Option<&str>,
+    target_status: &str,
+    assign_to_me: bool,
+    endpoints: &GithubEndpoints,
+    sink: Option<&dyn GithubEventSink>,
+) -> Result<crate::issue_update::IssueUpdateOutcome, String> {
+    let normalized_status = crate::issue_update::normalize_github_issue_status(target_status)?;
+    let repo_path = {
+        let conn = crate::diagnostics::lock_db_mutex(
+            conn_mutex,
+            "github_mcp::update_github_issue_repo_path",
+        )?;
+        crate::db::get_project(&conn, project_id)
+            .map_err(|e| e.to_string())?
+            .map(|p| p.path)
+    };
+    let (owner, repo, issue_number) =
+        resolve_github_issue_target(issue_key, issue_url, repo_path.as_deref())?;
+
+    let record = resolve_context_github_connector(conn_mutex, None, Some(project_id))?;
+    let assigned_user = if assign_to_me {
+        if let Some(login) = record
+            .account_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(login.to_string())
+        } else {
+            let refreshed = refresh_github_token_if_needed_with_sink(
+                http,
+                conn_mutex,
+                record.clone(),
+                endpoints,
+                sink,
+            )
+            .await?;
+            let token = refreshed.access_token.as_deref().unwrap_or("");
+            let (login, _, _) = fetch_github_user(http, token, endpoints).await?;
+            Some(login)
+        }
+    } else {
+        None
+    };
+
+    let assigned_for_call = assigned_user.clone();
+    let status_for_call = normalized_status.clone();
+    let owner_for_call = owner.clone();
+    let repo_for_call = repo.clone();
+    run_with_github_mcp_session(
+        http,
+        conn_mutex,
+        record,
+        endpoints,
+        sink,
+        |mut session| async move {
+            let mut args = json!({
+                "method": "update",
+                "owner": owner_for_call,
+                "repo": repo_for_call,
+                "issue_number": issue_number,
+                "state": status_for_call,
+            });
+            if let Some(ref login) = assigned_for_call
+                && let Some(obj) = args.as_object_mut()
+            {
+                obj.insert("assignees".to_string(), json!([login]));
+            }
+            session.call_tool(TOOL_ISSUE_WRITE, args).await
+        },
+    )
+    .await?;
+
+    let formatted_key = format!("#{issue_number}");
+    let details = match assigned_user.as_deref() {
+        Some(login) => format!(
+            "Updated GitHub issue {owner}/{repo}{formatted_key} to '{normalized_status}' and assigned to {login}"
+        ),
+        None => {
+            format!("Updated GitHub issue {owner}/{repo}{formatted_key} to '{normalized_status}'")
+        }
+    };
+    Ok(crate::issue_update::IssueUpdateOutcome {
+        provider: crate::issue_update::ISSUE_SOURCE_GITHUB.to_string(),
+        issue_key: formatted_key,
+        status: normalized_status,
+        assigned_user,
+        details,
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3986,5 +4118,172 @@ mod tests {
         assert_eq!(saved1.status, "error");
         assert_eq!(saved2.status, "error");
         assert!(saved2.last_error.as_deref().unwrap().contains("expired"));
+    }
+
+    #[test]
+    fn test_resolve_github_issue_target_and_update_issue() {
+        use crate::db::{add_project, init_schema, set_project_issue_source};
+        use crate::mcp_client::HttpResponseData;
+        use std::sync::{Arc, Mutex as StdMutex};
+
+        assert_eq!(
+            resolve_github_issue_target(
+                "#43",
+                Some("https://github.com/acme/web/issues/43"),
+                None,
+            )
+            .unwrap(),
+            ("acme".to_string(), "web".to_string(), 43)
+        );
+        assert!(resolve_github_issue_target("invalid", None, None).is_err());
+
+        let base = crate::test_support::tempdir().unwrap();
+        let repo_dir = base.path().join("gh-repo");
+        std::fs::create_dir_all(&repo_dir).unwrap();
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+        let project = add_project(&conn, repo_dir.to_str().unwrap()).unwrap();
+        set_project_issue_source(&conn, project.id, "github").unwrap();
+        let conn_rec = ConnectorRecord {
+            id: "github:1".to_string(),
+            provider: "github".to_string(),
+            endpoint: MCP_ENDPOINT.to_string(),
+            status: "connected".to_string(),
+            account_name: Some("octocat".to_string()),
+            account_email: None,
+            account_id: Some("1".to_string()),
+            scope: Some("repo".to_string()),
+            tenant_id: None,
+            tenant_name: None,
+            tenant_url: None,
+            sites_json: None,
+            client_id: Some("cid".to_string()),
+            client_secret: None,
+            access_token: Some("ghu_valid".to_string()),
+            refresh_token: None,
+            token_expires_at: Some(9_999_999_999),
+            last_error: None,
+            updated_at: String::new(),
+            created_at: String::new(),
+        };
+        upsert_connector(&conn, &conn_rec).unwrap();
+        set_project_github_connector(&conn, project.id, Some(&conn_rec.id)).unwrap();
+        let conn_mutex = StdMutex::new(conn);
+
+        let calls: Arc<StdMutex<Vec<(String, Value)>>> = Arc::new(StdMutex::new(Vec::new()));
+        let calls_ref = calls.clone();
+        let transport = HttpFallbackTransport(Arc::new(move |req: reqwest::Request| {
+            let calls_ref = calls_ref.clone();
+            Box::pin(async move {
+                if *req.method() != reqwest::Method::POST {
+                    return Ok(HttpResponseData {
+                        status: reqwest::StatusCode::OK,
+                        headers: Default::default(),
+                        body: Vec::new(),
+                    });
+                }
+                let body_bytes = req.body().and_then(|b| b.as_bytes()).unwrap_or(b"{}");
+                let rpc: Value = serde_json::from_slice(body_bytes).unwrap();
+                let rpc_method = rpc.get("method").and_then(|v| v.as_str()).unwrap_or("");
+                let id = rpc.get("id").cloned().unwrap_or(json!(1));
+                let resp_body = match rpc_method {
+                    "initialize" => json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": { "protocolVersion": "2024-11-05", "capabilities": {} }
+                    }),
+                    "tools/call" => {
+                        let params = rpc.get("params").cloned().unwrap_or(json!({}));
+                        let tool = params
+                            .get("name")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string();
+                        let args = params.get("arguments").cloned().unwrap_or(json!({}));
+                        calls_ref.lock().unwrap().push((tool, args));
+                        json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": {
+                                "content": [{ "type": "text", "text": "{\"id\":1,\"url\":\"https://github.com/acme/web/issues/43\"}" }]
+                            }
+                        })
+                    }
+                    _ => json!({ "jsonrpc": "2.0", "id": id, "result": {} }),
+                };
+                Ok(HttpResponseData {
+                    status: reqwest::StatusCode::OK,
+                    headers: Default::default(),
+                    body: resp_body.to_string().into_bytes(),
+                })
+            })
+        }));
+
+        let endpoints = GithubEndpoints::default().with_http_fallback(Some(transport));
+        let http = reqwest::Client::new();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+
+        let outcome = rt
+            .block_on(update_github_issue_with_endpoints_and_sink(
+                &http,
+                &conn_mutex,
+                project.id,
+                "#43",
+                Some("https://github.com/acme/web/issues/43"),
+                "Closed",
+                true,
+                &endpoints,
+                None,
+            ))
+            .unwrap();
+        assert_eq!(outcome.provider, "github");
+        assert_eq!(outcome.status, "closed");
+        assert_eq!(outcome.assigned_user.as_deref(), Some("octocat"));
+        {
+            let mut recorded = calls.lock().unwrap();
+            assert_eq!(recorded.len(), 1);
+            assert_eq!(recorded[0].0, TOOL_ISSUE_WRITE);
+            assert_eq!(recorded[0].1["state"], "closed");
+            assert_eq!(recorded[0].1["assignees"], json!(["octocat"]));
+            recorded.clear();
+        }
+
+        // assign_to_me = false omits assignees
+        rt.block_on(update_github_issue_with_endpoints_and_sink(
+            &http,
+            &conn_mutex,
+            project.id,
+            "#43",
+            Some("https://github.com/acme/web/issues/43"),
+            "open",
+            false,
+            &endpoints,
+            None,
+        ))
+        .unwrap();
+        {
+            let recorded = calls.lock().unwrap();
+            assert_eq!(recorded.len(), 1);
+            assert!(recorded[0].1.get("assignees").is_none());
+        }
+
+        // Invalid GitHub status fails before MCP call
+        let err = rt
+            .block_on(update_github_issue_with_endpoints_and_sink(
+                &http,
+                &conn_mutex,
+                project.id,
+                "#43",
+                Some("https://github.com/acme/web/issues/43"),
+                "In Progress",
+                false,
+                &endpoints,
+                None,
+            ))
+            .unwrap_err();
+        assert!(err.contains("GitHub issue status must be 'open' or 'closed'"));
     }
 }

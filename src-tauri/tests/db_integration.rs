@@ -21,6 +21,7 @@ fn make_script_step(label: Option<&str>, command: &str) -> WorkflowStepInput {
         js_script_config: None,
         js_install_config: None,
         slack_notification: None,
+        issue_update: None,
     }
 }
 

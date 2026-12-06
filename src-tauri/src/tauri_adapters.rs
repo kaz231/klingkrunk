@@ -131,6 +131,12 @@ impl WorkflowRepo for TauriWorkflowRepo {
         db::get_task(&conn, task_id).map_err(|e| e.to_string())
     }
 
+    fn get_project(&self, project_id: i64) -> Result<Option<db::Project>, String> {
+        let state = self.app.state::<DbState>();
+        let conn = state.lock("TauriWorkflowRepo::get_project")?;
+        db::get_project(&conn, project_id).map_err(|e| e.to_string())
+    }
+
     fn list_task_steps(&self, task_id: i64) -> Result<Vec<db::TaskStep>, String> {
         let state = self.app.state::<DbState>();
         let conn = state.lock("TauriWorkflowRepo::list_task_steps")?;
@@ -669,6 +675,47 @@ impl WorkflowMcpBridge for TauriWorkflowMcpBridge {
             channel_id,
             message,
         ))
+    }
+
+    fn update_issue(
+        &self,
+        project_id: i64,
+        issue_source: &str,
+        issue_key: &str,
+        issue_url: Option<&str>,
+        target_status: &str,
+        assign_to_me: bool,
+    ) -> Result<crate::issue_update::IssueUpdateOutcome, String> {
+        let state = self.app.state::<DbState>();
+        let http_state = self.app.state::<HttpClientState>();
+        match crate::issue_update::IssueProvider::from_issue_source(issue_source)? {
+            crate::issue_update::IssueProvider::Jira => tauri::async_runtime::block_on(
+                crate::atlassian_mcp::update_atlassian_issue_with_endpoints(
+                    &http_state.api,
+                    &state.0,
+                    issue_key,
+                    target_status,
+                    assign_to_me,
+                    &crate::atlassian_mcp::AtlassianEndpoints::default(),
+                ),
+            ),
+            crate::issue_update::IssueProvider::GitHub => {
+                let sink = TauriGithubEventSink::new(self.app.clone());
+                tauri::async_runtime::block_on(
+                    crate::github_mcp::update_github_issue_with_endpoints_and_sink(
+                        &http_state.api,
+                        &state.0,
+                        project_id,
+                        issue_key,
+                        issue_url,
+                        target_status,
+                        assign_to_me,
+                        &crate::github_mcp::GithubEndpoints::default(),
+                        Some(&sink),
+                    ),
+                )
+            }
+        }
     }
 }
 

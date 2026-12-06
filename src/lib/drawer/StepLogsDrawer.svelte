@@ -4,12 +4,14 @@
   export const STEP_TYPE = Object.freeze({
     AI_AGENT: "ai_agent",
     SLACK_NOTIFICATION: "slack_notification",
+    ISSUE_UPDATE: "issue_update",
   });
 
   export const STEP_STATUS = Object.freeze({
     COMPLETED: "completed",
     IN_PROGRESS: "in_progress",
     FAILED: "failed",
+    SKIPPED: "skipped",
   });
 
   const STEP_KEY = Object.freeze({
@@ -28,6 +30,9 @@
   import MarkdownContent from "../MarkdownContent.svelte";
   import { statusLabel } from "../stepStatus.js";
   import {
+    ALERT_SIZE,
+    ALERT_VARIANT,
+    Alert,
     BADGE_SIZE,
     Badge,
     BUTTON_SIZE,
@@ -61,6 +66,18 @@
       return JSON.parse(step.config_json);
     } catch (err) {
       console.warn("Invalid slack_notification config_json:", err);
+      return null;
+    }
+  });
+
+  let issueUpdateMeta = $derived.by(() => {
+    if (step?.step_type !== STEP_TYPE.ISSUE_UPDATE || !step?.config_json) {
+      return null;
+    }
+    try {
+      return JSON.parse(step.config_json);
+    } catch (err) {
+      console.warn("Invalid issue_update config_json:", err);
       return null;
     }
   });
@@ -174,6 +191,67 @@
           slackNotificationMeta.message_template}
       </div>
     </div>
+  </div>
+{/if}
+
+{#if issueUpdateMeta}
+  <div
+    data-testid="issue-update-drawer-meta"
+    class="shrink-0 space-y-ui-2-5 border-b border-border-subtle/80 bg-surface-subtle px-ui-5 py-ui-3-5 text-ui-xs"
+  >
+    <div
+      class="flex flex-wrap items-center gap-ui-3 text-caption text-text-muted"
+    >
+      {#if issueUpdateMeta.provider}
+        <span>
+          Provider: <span class="font-medium text-text-secondary uppercase">
+            {issueUpdateMeta.provider}
+          </span>
+        </span>
+      {/if}
+      {#if issueUpdateMeta.issue_key}
+        <span>
+          Issue: <span class="font-ui-mono text-accent-hover">
+            {issueUpdateMeta.issue_key}
+          </span>
+        </span>
+      {/if}
+      <span>
+        Target status: <span class="font-ui-mono text-text-primary">
+          {issueUpdateMeta.status}
+        </span>
+      </span>
+      {#if issueUpdateMeta.assigned_user}
+        <span>
+          Assigned: <span class="font-medium text-text-secondary">
+            {issueUpdateMeta.assigned_user}
+          </span>
+        </span>
+      {/if}
+      {#if issueUpdateMeta.status_condition}
+        <span>
+          Condition: <span class="font-ui-mono text-text-secondary">
+            {issueUpdateMeta.status_condition}
+          </span>
+        </span>
+      {/if}
+      {#if issueUpdateMeta.skip_if_failed}
+        <span>
+          Failure policy: <span class="text-text-secondary">
+            Skip if failed
+          </span>
+        </span>
+      {/if}
+    </div>
+    {#if issueUpdateMeta.error}
+      <Alert
+        variant={ALERT_VARIANT.DANGER}
+        size={ALERT_SIZE.SM}
+        data-testid="issue-update-drawer-error"
+      >
+        {issueUpdateMeta.error}
+      </Alert>
+    {/if}
   </div>
 {/if}
 

@@ -1,6 +1,7 @@
 use super::claude::run_ai_agent_step;
 use super::git_step::run_commit_push_step;
 use super::github_step::run_github_mcp_step;
+use super::issue_update_step::run_issue_update_sidekick;
 use super::pr_step::run_create_pr_step;
 use super::prompts::{format_pr_review_comments_markdown, render_pr_review_placeholders};
 use super::shell::{run_js_install_step, run_js_script_step, run_shell_command_for_step};
@@ -555,6 +556,11 @@ impl WorkflowRepo for SqliteWorkflowRepo {
         db::get_task(&conn, task_id).map_err(|e| e.to_string())
     }
 
+    fn get_project(&self, project_id: i64) -> Result<Option<db::Project>, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        db::get_project(&conn, project_id).map_err(|e| e.to_string())
+    }
+
     fn list_task_steps(&self, task_id: i64) -> Result<Vec<db::TaskStep>, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         db::list_task_steps(&conn, task_id).map_err(|e| e.to_string())
@@ -711,6 +717,7 @@ pub struct WorkflowExecutionStep {
     pub js_script_config: Option<workflow_spec::JsScriptStepConfig>,
     pub js_install_config: Option<workflow_spec::JsInstallStepConfig>,
     pub slack_notification: Option<workflow_spec::SlackNotificationConfig>,
+    pub issue_update: Option<workflow_spec::IssueUpdateConfig>,
 }
 
 pub(crate) fn serialize_step_config(
@@ -764,6 +771,14 @@ pub(crate) struct PreparedSlackNotification {
 }
 
 #[derive(Debug, Clone)]
+pub(crate) struct PreparedIssueUpdate {
+    pub step_key: String,
+    pub title: String,
+    pub status: String,
+    pub config_json: String,
+}
+
+#[derive(Debug, Clone)]
 pub struct PreparedWorkflowStep {
     pub step_key: String,
     pub step_type: String,
@@ -771,6 +786,7 @@ pub struct PreparedWorkflowStep {
     pub command: String,
     pub config_json: Option<String>,
     pub(crate) slack_notify: Option<PreparedSlackNotification>,
+    pub(crate) issue_update: Option<PreparedIssueUpdate>,
 }
 
 pub fn prepare_workflow_steps(
@@ -798,6 +814,29 @@ pub fn prepare_workflow_steps(
         } else {
             None
         };
+        let issue_update = if let Some(ref upd) = item.issue_update {
+            let sub_key = format!("{}_issue_update", item.step_key);
+            let task_cfg = workflow_spec::IssueUpdateTaskConfig {
+                status: upd.status.clone(),
+                assign_to_me: upd.assign_to_me,
+                skip_if_failed: upd.skip_if_failed,
+                status_condition: upd.status_condition.clone(),
+                parent_step_key: item.step_key.clone(),
+                provider: None,
+                issue_key: None,
+                assigned_user: None,
+                error: None,
+            };
+            let upd_cfg_json = serde_json::to_string(&task_cfg).map_err(|e| e.to_string())?;
+            Some(PreparedIssueUpdate {
+                step_key: sub_key,
+                title: format!("Issue → {}", upd.status.trim()),
+                status: upd.status.clone(),
+                config_json: upd_cfg_json,
+            })
+        } else {
+            None
+        };
         prepared.push(PreparedWorkflowStep {
             step_key: item.step_key.clone(),
             step_type: item.step_type.clone(),
@@ -805,6 +844,7 @@ pub fn prepare_workflow_steps(
             command: item.command.clone(),
             config_json,
             slack_notify,
+            issue_update,
         });
     }
     Ok(prepared)
@@ -847,6 +887,23 @@ fn upsert_prepared_workflow_steps(
                 false,
             )?;
             out.push(notify_step);
+        }
+
+        if let Some(ref upd) = item.issue_update {
+            let upd_step = db::upsert_task_step_with_config(
+                conn,
+                task_id,
+                &upd.step_key,
+                "issue_update",
+                &upd.title,
+                "pending",
+                Some(&upd.status),
+                "",
+                Some(&upd.config_json),
+                false,
+                false,
+            )?;
+            out.push(upd_step);
         }
     }
     Ok(out)
@@ -927,6 +984,7 @@ fn build_github_mcp_exec_step(
         js_script_config: None,
         js_install_config: None,
         slack_notification,
+        issue_update: None,
     }
 }
 
@@ -948,6 +1006,7 @@ fn build_commit_push_exec_step(
         js_script_config: None,
         js_install_config: None,
         slack_notification,
+        issue_update: None,
     }
 }
 
@@ -969,6 +1028,7 @@ fn build_create_pr_exec_step(
         js_script_config: None,
         js_install_config: None,
         slack_notification,
+        issue_update: None,
     }
 }
 
@@ -990,6 +1050,7 @@ fn build_js_script_exec_step(
         js_script_config: Some(cfg),
         js_install_config: None,
         slack_notification,
+        issue_update: None,
     }
 }
 
@@ -1011,6 +1072,7 @@ fn build_js_install_exec_step(
         js_script_config: None,
         js_install_config: Some(cfg),
         slack_notification,
+        issue_update: None,
     }
 }
 
@@ -1032,6 +1094,7 @@ fn build_ai_agent_exec_step(
         js_script_config: None,
         js_install_config: None,
         slack_notification,
+        issue_update: None,
     }
 }
 
@@ -1123,6 +1186,7 @@ fn reconstruct_workflow_execution_step(
                     js_script_config: None,
                     js_install_config: None,
                     slack_notification,
+                    issue_update: None,
                 }))
             }
         }
@@ -1139,6 +1203,8 @@ pub fn reconstruct_retry_workflow_steps(
 ) -> Result<Vec<WorkflowExecutionStep>, String> {
     let mut notify_by_parent: HashMap<String, workflow_spec::SlackNotificationConfig> =
         HashMap::new();
+    let mut issue_update_by_parent: HashMap<String, workflow_spec::IssueUpdateConfig> =
+        HashMap::new();
     for s in existing_steps {
         if s.step_type == "slack_notification"
             && let Some(cfg) = s.config_json.as_deref().and_then(|raw| {
@@ -1150,6 +1216,20 @@ pub fn reconstruct_retry_workflow_steps(
                 workflow_spec::SlackNotificationConfig {
                     channel_id: cfg.channel_id,
                     message_template: cfg.message_template,
+                },
+            );
+        } else if s.step_type == "issue_update"
+            && let Some(cfg) = s.config_json.as_deref().and_then(|raw| {
+                serde_json::from_str::<workflow_spec::IssueUpdateTaskConfig>(raw).ok()
+            })
+        {
+            issue_update_by_parent.insert(
+                cfg.parent_step_key,
+                workflow_spec::IssueUpdateConfig {
+                    status: cfg.status,
+                    assign_to_me: cfg.assign_to_me,
+                    skip_if_failed: cfg.skip_if_failed,
+                    status_condition: cfg.status_condition,
                 },
             );
         }
@@ -1171,9 +1251,12 @@ pub fn reconstruct_retry_workflow_steps(
             if let Some(prefix) = branch_prefix {
                 s.step_key.starts_with(prefix)
                     && s.step_type != "slack_notification"
+                    && s.step_type != "issue_update"
                     && s.step_type != workflow_spec::STEP_TYPE_PR_REVIEW
             } else {
-                s.step_key.starts_with(STEP_WORKFLOW_PREFIX) && s.step_type != "slack_notification"
+                s.step_key.starts_with(STEP_WORKFLOW_PREFIX)
+                    && s.step_type != "slack_notification"
+                    && s.step_type != "issue_update"
             }
         })
         .collect();
@@ -1199,9 +1282,10 @@ pub fn reconstruct_retry_workflow_steps(
 
     let mut to_run = Vec::with_capacity(workflow_steps.len() - start_idx);
     for s in &workflow_steps[start_idx..] {
-        if let Some(step) =
+        if let Some(mut step) =
             reconstruct_workflow_execution_step(s, notify_by_parent.get(&s.step_key).cloned())?
         {
+            step.issue_update = issue_update_by_parent.get(&s.step_key).cloned();
             to_run.push(step);
         }
     }
@@ -1345,6 +1429,7 @@ pub fn build_review_sub_workflow_execution_steps(
                 js_script_config: step.js_script_config.clone(),
                 js_install_config: step.js_install_config.clone(),
                 slack_notification,
+                issue_update: step.issue_update.clone(),
             }
         })
         .collect()
@@ -1892,6 +1977,23 @@ impl WorkflowRunner {
                 self.events.emit_telemetry_updated(telemetry);
             }
 
+            if let Some(ref issue_upd) = item.issue_update {
+                if !matches!(self.repo.get_task(task_id), Ok(Some(_))) {
+                    return;
+                }
+                let parent_status = if ok { "completed" } else { "failed" };
+                let should_continue = run_issue_update_sidekick(
+                    self,
+                    task_id,
+                    &item.step_key,
+                    parent_status,
+                    issue_upd,
+                );
+                if !should_continue {
+                    break;
+                }
+            }
+
             if !ok {
                 break;
             }
@@ -1946,6 +2048,7 @@ mod tests {
             js_script_config: None,
             js_install_config: None,
             slack_notification: None,
+            issue_update: None,
         };
 
         let mut gh = make_exec_step("github_mcp");
@@ -2050,6 +2153,7 @@ mod tests {
                     channel_id: "C999".to_string(),
                     message_template: "Built {key}".to_string(),
                 }),
+                issue_update: None,
             },
             WorkflowExecutionStep {
                 step_key: "workflow_step_2".to_string(),
@@ -2063,6 +2167,7 @@ mod tests {
                 js_script_config: None,
                 js_install_config: None,
                 slack_notification: None,
+                issue_update: None,
             },
         ];
 
@@ -2142,6 +2247,7 @@ mod tests {
             js_script_config: None,
             js_install_config: None,
             slack_notification: None,
+            issue_update: None,
         }];
         let prepared = prepare_workflow_steps(&retry_steps).unwrap();
         let step_keys = vec!["workflow_step_2".to_string()];
@@ -2546,6 +2652,7 @@ mod tests {
                     channel_id: "C777".to_string(),
                     message_template: "Done {key}".to_string(),
                 }),
+                issue_update: None,
             },
             WorkflowExecutionStep {
                 step_key: "workflow_step_2".to_string(),
@@ -2559,6 +2666,7 @@ mod tests {
                 js_script_config: None,
                 js_install_config: None,
                 slack_notification: None,
+                issue_update: None,
             },
         ];
 
@@ -3021,6 +3129,7 @@ mod tests {
                     channel_id: "C9".to_string(),
                     message_template: "Finished {step_label}".to_string(),
                 }),
+                issue_update: None,
             },
             WorkflowExecutionStep {
                 step_key: "workflow_step_2".to_string(),
@@ -3042,6 +3151,7 @@ mod tests {
                 js_script_config: None,
                 js_install_config: None,
                 slack_notification: None,
+                issue_update: None,
             },
             WorkflowExecutionStep {
                 step_key: "workflow_step_3".to_string(),
@@ -3060,6 +3170,7 @@ mod tests {
                 js_script_config: None,
                 js_install_config: None,
                 slack_notification: None,
+                issue_update: None,
             },
         ];
 
@@ -3261,6 +3372,17 @@ mod tests {
                 self.calls.lock().unwrap().push("slack".to_string());
                 Ok(("Acme".to_string(), "ok".to_string()))
             }
+            fn update_issue(
+                &self,
+                _project_id: i64,
+                _issue_source: &str,
+                _issue_key: &str,
+                _issue_url: Option<&str>,
+                _target_status: &str,
+                _assign_to_me: bool,
+            ) -> Result<crate::issue_update::IssueUpdateOutcome, String> {
+                unreachable!()
+            }
         }
 
         let mcp = Arc::new(TaskDeletingMcpBridge {
@@ -3305,6 +3427,7 @@ mod tests {
                     channel_id: "C1".to_string(),
                     message_template: "Should not send after delete".to_string(),
                 }),
+                issue_update: None,
             },
             WorkflowExecutionStep {
                 step_key: "workflow_step_2".to_string(),
@@ -3318,6 +3441,7 @@ mod tests {
                 js_script_config: None,
                 js_install_config: None,
                 slack_notification: None,
+                issue_update: None,
             },
         ];
 
@@ -3396,6 +3520,7 @@ mod tests {
                 js_script_config: None,
                 js_install_config: None,
                 slack_notification: None,
+                issue_update: None,
             }]
         };
 
@@ -3480,6 +3605,17 @@ mod tests {
             ) -> Result<(String, String), String> {
                 Ok(("Acme".to_string(), "ok".to_string()))
             }
+            fn update_issue(
+                &self,
+                _project_id: i64,
+                _issue_source: &str,
+                _issue_key: &str,
+                _issue_url: Option<&str>,
+                _target_status: &str,
+                _assign_to_me: bool,
+            ) -> Result<crate::issue_update::IssueUpdateOutcome, String> {
+                unreachable!()
+            }
         }
 
         let tmp = crate::test_support::tempdir().unwrap();
@@ -3523,6 +3659,7 @@ mod tests {
                     js_script_config: None,
                     js_install_config: None,
                     slack_notification: None,
+                    issue_update: None,
                 },
                 workflow_spec::WorkflowStepInput {
                     step_type: "github_mcp".to_string(),
@@ -3541,6 +3678,7 @@ mod tests {
                     js_script_config: None,
                     js_install_config: None,
                     slack_notification: None,
+                    issue_update: None,
                 },
             ],
         };
@@ -3676,5 +3814,141 @@ mod tests {
             reconstruct_retry_workflow_steps(&all_steps, Some("review_102_step_1")).unwrap();
         let retry_keys: Vec<&str> = retry_steps.iter().map(|s| s.step_key.as_str()).collect();
         assert_eq!(retry_keys, vec!["review_102_step_1", "review_102_step_2"]);
+    }
+
+    #[test]
+    fn issue_update_workflow_execution_handles_stop_continue_and_failed_condition() {
+        let tmp = crate::test_support::tempdir().unwrap();
+        let wt = tmp.path().to_str().unwrap();
+
+        // Case 1: skip_if_failed = false stops workflow before step 2.
+        let h1 = build_test_runner_harness();
+        let t1 = {
+            let conn = h1.conn.lock().unwrap();
+            seed_setup_test_task_with_path(&conn, wt).id
+        };
+        *h1.mcp.issue_update_result.lock().unwrap() = Err("API down".to_string());
+        let steps_stop = vec![
+            WorkflowExecutionStep {
+                step_key: "workflow_step_1".to_string(),
+                step_type: "script".to_string(),
+                title: "Step 1".to_string(),
+                command: "echo one".to_string(),
+                agent_config: None,
+                github_config: None,
+                commit_push_config: None,
+                create_pr_config: None,
+                js_script_config: None,
+                js_install_config: None,
+                slack_notification: None,
+                issue_update: Some(workflow_spec::IssueUpdateConfig {
+                    status: "In Progress".to_string(),
+                    assign_to_me: false,
+                    skip_if_failed: false,
+                    status_condition: String::new(),
+                }),
+            },
+            WorkflowExecutionStep {
+                step_key: "workflow_step_2".to_string(),
+                step_type: "script".to_string(),
+                title: "Step 2".to_string(),
+                command: "echo two".to_string(),
+                agent_config: None,
+                github_config: None,
+                commit_push_config: None,
+                create_pr_config: None,
+                js_script_config: None,
+                js_install_config: None,
+                slack_notification: None,
+                issue_update: None,
+            },
+        ];
+        let prep1 = prepare_workflow_steps(&steps_stop).unwrap();
+        {
+            let mut conn = h1.conn.lock().unwrap();
+            start_workflow_steps_tx(&mut conn, t1, &prep1).unwrap();
+        }
+        h1.runner.execute_workflow_sequence(t1, wt, steps_stop);
+        {
+            let conn = h1.conn.lock().unwrap();
+            assert_eq!(
+                db::get_task_step(&conn, t1, "workflow_step_1_issue_update")
+                    .unwrap()
+                    .unwrap()
+                    .status,
+                "failed"
+            );
+            assert_eq!(
+                db::get_task_step(&conn, t1, "workflow_step_2")
+                    .unwrap()
+                    .unwrap()
+                    .status,
+                "pending"
+            );
+        }
+
+        // Case 2: skip_if_failed = true continues to step 2 even when issue update fails.
+        let h2 = build_test_runner_harness();
+        let t2 = {
+            let conn = h2.conn.lock().unwrap();
+            seed_setup_test_task_with_path(&conn, wt).id
+        };
+        *h2.mcp.issue_update_result.lock().unwrap() = Err("Rate limited".to_string());
+        let steps_continue = vec![
+            WorkflowExecutionStep {
+                step_key: "workflow_step_1".to_string(),
+                step_type: "script".to_string(),
+                title: "Step 1".to_string(),
+                command: "echo one".to_string(),
+                agent_config: None,
+                github_config: None,
+                commit_push_config: None,
+                create_pr_config: None,
+                js_script_config: None,
+                js_install_config: None,
+                slack_notification: None,
+                issue_update: Some(workflow_spec::IssueUpdateConfig {
+                    status: "In Progress".to_string(),
+                    assign_to_me: false,
+                    skip_if_failed: true,
+                    status_condition: String::new(),
+                }),
+            },
+            WorkflowExecutionStep {
+                step_key: "workflow_step_2".to_string(),
+                step_type: "script".to_string(),
+                title: "Step 2".to_string(),
+                command: "echo two".to_string(),
+                agent_config: None,
+                github_config: None,
+                commit_push_config: None,
+                create_pr_config: None,
+                js_script_config: None,
+                js_install_config: None,
+                slack_notification: None,
+                issue_update: None,
+            },
+        ];
+        let prep2 = prepare_workflow_steps(&steps_continue).unwrap();
+        {
+            let mut conn = h2.conn.lock().unwrap();
+            start_workflow_steps_tx(&mut conn, t2, &prep2).unwrap();
+        }
+        h2.runner.execute_workflow_sequence(t2, wt, steps_continue);
+        {
+            let conn = h2.conn.lock().unwrap();
+            let sub = db::get_task_step(&conn, t2, "workflow_step_1_issue_update")
+                .unwrap()
+                .unwrap();
+            assert_eq!(sub.status, "failed");
+            assert!(sub.logs.contains("Rate limited"));
+            assert_eq!(
+                db::get_task_step(&conn, t2, "workflow_step_2")
+                    .unwrap()
+                    .unwrap()
+                    .status,
+                "completed"
+            );
+        }
     }
 }

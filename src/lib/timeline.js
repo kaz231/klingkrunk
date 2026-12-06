@@ -261,24 +261,40 @@ export function buildWorktreeStep(task, steps) {
 }
 
 /**
+ * @param {Array<Record<string, any>>} steps
+ * @param {string} stepType
+ * @param {RegExp} suffixRe
+ * @returns {Record<string, Record<string, any>>}
+ */
+function groupSidekicksByParent(steps, stepType, suffixRe) {
+  /** @type {Record<string, Record<string, any>>} */
+  const map = {};
+  if (!Array.isArray(steps)) return map;
+  for (const s of steps) {
+    if (s?.step_type === stepType && typeof s.step_key === "string") {
+      const parentKey = s.step_key.replace(suffixRe, "");
+      map[parentKey] = s;
+    }
+  }
+  return map;
+}
+
+/**
  * Groups Slack notification steps keyed by their parent workflow step key.
  * @param {Array<Record<string, any>>} steps
  * @returns {Record<string, Record<string, any>>}
  */
 export function groupSlackNotificationsByParent(steps) {
-  /** @type {Record<string, Record<string, any>>} */
-  const map = {};
-  if (!Array.isArray(steps)) return map;
-  for (const s of steps) {
-    if (
-      s?.step_type === "slack_notification" &&
-      typeof s.step_key === "string"
-    ) {
-      const parentKey = s.step_key.replace(/_notify$/, "");
-      map[parentKey] = s;
-    }
-  }
-  return map;
+  return groupSidekicksByParent(steps, "slack_notification", /_notify$/);
+}
+
+/**
+ * Groups issue update sub-steps keyed by their parent workflow step key.
+ * @param {Array<Record<string, any>>} steps
+ * @returns {Record<string, Record<string, any>>}
+ */
+export function groupIssueUpdatesByParent(steps) {
+  return groupSidekicksByParent(steps, "issue_update", /_issue_update$/);
 }
 
 /**
@@ -307,9 +323,11 @@ export function deriveTimelineModel({
     (s) =>
       typeof s?.step_key === "string" &&
       s.step_key.startsWith("workflow_step_") &&
-      s.step_type !== "slack_notification",
+      s.step_type !== "slack_notification" &&
+      s.step_type !== "issue_update",
   );
   const slackNotifyByParent = groupSlackNotificationsByParent(stepsList);
+  const issueUpdateByParent = groupIssueUpdatesByParent(stepsList);
   const reviewBranchesByParent = groupReviewSubWorkflows(
     stepsList,
     telemetryByStep,
@@ -364,6 +382,7 @@ export function deriveTimelineModel({
     worktreeStep,
     workflowScriptSteps,
     slackNotifyByParent,
+    issueUpdateByParent,
     reviewBranchesByParent,
     hasReviewBranches,
     legacySetupStep,

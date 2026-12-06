@@ -47,6 +47,7 @@ export {
   setProjectGithubAccount,
   setProjectIssueSource,
   setProjectSlackAccount,
+  listProjectIssueStatuses,
 } from "./projects.js";
 
 export {

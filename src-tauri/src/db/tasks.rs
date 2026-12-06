@@ -345,6 +345,7 @@ mod tests {
                 js_script_config: None,
                 js_install_config: None,
                 slack_notification: None,
+                issue_update: None,
             }],
         )
         .unwrap();

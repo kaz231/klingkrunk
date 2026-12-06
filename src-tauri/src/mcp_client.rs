@@ -74,6 +74,12 @@ pub async fn send_reqwest(
     } else {
         None
     };
+    if cfg!(test)
+        && let Some(hook) = fallback
+        && let Some(backup_req) = backup
+    {
+        return (hook.0)(backup_req).await;
+    }
     match http.execute(req).await {
         Ok(resp) => {
             let status = resp.status();

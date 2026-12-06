@@ -183,3 +183,11 @@ export function setProjectSlackAccount(projectId, connectorId = null) {
     connectorId: connectorId || null,
   });
 }
+
+/**
+ * @param {number} projectId
+ * @returns {Promise<string[]>}
+ */
+export function listProjectIssueStatuses(projectId) {
+  return invoke("list_project_issue_statuses", { projectId });
+}

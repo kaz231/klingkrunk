@@ -6,6 +6,7 @@ pub mod diagnostics;
 pub mod git;
 pub mod github_mcp;
 pub mod issue_draft;
+pub mod issue_update;
 mod llm;
 pub mod mcp_client;
 mod notifications;
@@ -312,6 +313,7 @@ async fn create_task(
                     js_script_config: step.js_script_config,
                     js_install_config: step.js_install_config,
                     slack_notification: step.slack_notification,
+                    issue_update: step.issue_update,
                 }
             })
             .collect();
@@ -807,6 +809,33 @@ async fn send_test_notification() -> Result<(), String> {
 }
 
 #[tauri::command]
+async fn list_project_issue_statuses(
+    project_id: i64,
+    state: State<'_, DbState>,
+    http_state: State<'_, HttpClientState>,
+) -> Result<Vec<String>, String> {
+    let _ipc_guard = diagnostics::ipc_guard("list_project_issue_statuses");
+    let issue_source = {
+        let conn = state.lock("list_project_issue_statuses")?;
+        let project = db::get_project(&conn, project_id)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| format!("Project {project_id} not found"))?;
+        project.issue_source
+    };
+    match issue_update::IssueProvider::from_issue_source(&issue_source)? {
+        issue_update::IssueProvider::GitHub => Ok(issue_update::native_github_statuses()),
+        issue_update::IssueProvider::Jira => {
+            atlassian_mcp::list_atlassian_statuses_with_endpoints(
+                &http_state.api,
+                &state.0,
+                &atlassian_mcp::AtlassianEndpoints::default(),
+            )
+            .await
+        }
+    }
+}
+
+#[tauri::command]
 fn list_issue_specs(state: State<'_, DbState>) -> Result<Vec<IssueSpec>, String> {
     let _ipc_guard = crate::diagnostics::ipc_guard("list_issue_specs");
     let conn = state.lock("list_issue_specs")?;
@@ -1048,6 +1077,7 @@ pub fn run() {
             list_atlassian_projects,
             list_atlassian_issue_types,
             create_atlassian_issue,
+            list_project_issue_statuses,
             github_mcp::get_github_default_client_id,
             github_mcp::list_github_accounts,
             github_mcp::start_github_device_flow,

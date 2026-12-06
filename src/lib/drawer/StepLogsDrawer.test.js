@@ -261,4 +261,38 @@ describe("StepLogsDrawer", () => {
     unmount();
     expect(cancelSpy).toHaveBeenCalled();
   });
+
+  it("renders issue_update metadata and error details alert when failed", () => {
+    render(StepLogsDrawer, {
+      props: {
+        open: true,
+        step: {
+          step_key: "workflow_step_1_issue_update",
+          step_type: "issue_update",
+          title: "Issue → In Progress",
+          status: "failed",
+          subtitle: "Jira 403 Forbidden",
+          logs: "Failed: Jira 403 Forbidden\n",
+          config_json: JSON.stringify({
+            provider: "jira",
+            issue_key: "SF-43",
+            status: "In Progress",
+            assign_to_me: true,
+            skip_if_failed: true,
+            status_condition: "completed",
+            parent_step_key: "workflow_step_1",
+            error: "Jira 403 Forbidden",
+          }),
+        },
+      },
+    });
+
+    const meta = screen.getByTestId("issue-update-drawer-meta");
+    expect(meta.textContent).toContain("jira");
+    expect(meta.textContent).toContain("SF-43");
+    expect(meta.textContent).toContain("In Progress");
+    expect(meta.textContent).toContain("Skip if failed");
+    const errAlert = screen.getByTestId("issue-update-drawer-error");
+    expect(errAlert.textContent).toContain("Jira 403 Forbidden");
+  });
 });

@@ -154,6 +154,18 @@ impl WorkflowMcpBridge for FailingSlackMcpBridge {
         ));
         Err("simulated slack outage".to_string())
     }
+
+    fn update_issue(
+        &self,
+        _project_id: i64,
+        _issue_source: &str,
+        _issue_key: &str,
+        _issue_url: Option<&str>,
+        _target_status: &str,
+        _assign_to_me: bool,
+    ) -> Result<klingkrunk_app_lib::issue_update::IssueUpdateOutcome, String> {
+        unreachable!()
+    }
 }
 
 struct NoopClaudeHooks;
@@ -191,6 +203,7 @@ fn make_shell_step(
         js_script_config: None,
         js_install_config: None,
         slack_notification,
+        issue_update: None,
     }
 }
 
@@ -1103,6 +1116,7 @@ fn pr_review_sub_workflow_execution_fifo_isolation_and_telemetry_tracking() {
                 js_script_config: None,
                 js_install_config: None,
                 slack_notification: None,
+                issue_update: None,
             },
             WorkflowStepInput {
                 step_type: "script".to_string(),
@@ -1117,6 +1131,7 @@ fn pr_review_sub_workflow_execution_fifo_isolation_and_telemetry_tracking() {
                 js_script_config: None,
                 js_install_config: None,
                 slack_notification: None,
+                issue_update: None,
             },
         ],
     };

@@ -1,7 +1,7 @@
 use crate::workflow_spec::{
     AiAgentConfig, CommitPushStepConfig, CreatePullRequestStepConfig, GithubMcpStepConfig,
-    JsInstallStepConfig, JsScriptStepConfig, SlackNotificationConfig, WorkflowStepInput,
-    validate_workflow_inputs,
+    IssueUpdateConfig, JsInstallStepConfig, JsScriptStepConfig, SlackNotificationConfig,
+    WorkflowStepInput, validate_workflow_inputs,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
@@ -21,6 +21,7 @@ pub struct WorkflowStep {
     pub js_script_config: Option<JsScriptStepConfig>,
     pub js_install_config: Option<JsInstallStepConfig>,
     pub slack_notification: Option<SlackNotificationConfig>,
+    pub issue_update: Option<IssueUpdateConfig>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -106,7 +107,83 @@ fn build_workflow_step(
         js_script_config,
         js_install_config,
         slack_notification,
+        issue_update: None,
     }
+}
+
+struct RawWorkflowStep {
+    step: WorkflowStep,
+    parent_step_id: Option<i64>,
+}
+
+fn assemble_workflow_steps(raw_steps: Vec<RawWorkflowStep>) -> Vec<WorkflowStep> {
+    let mut parents: Vec<WorkflowStep> = Vec::new();
+    let mut children: Vec<(i64, WorkflowStep)> = Vec::new();
+    for raw in raw_steps {
+        if let Some(pid) = raw.parent_step_id {
+            children.push((pid, raw.step));
+        } else {
+            parents.push(raw.step);
+        }
+    }
+    for (pid, child) in children {
+        if child.step_type == "issue_update"
+            && let Some(parent) = parents.iter_mut().find(|p| p.id == pid)
+            && let Some(cfg) = child.issue_update
+        {
+            parent.issue_update = Some(cfg);
+        }
+    }
+    parents
+}
+
+fn build_raw_workflow_step_from_row(
+    row: &rusqlite::Row<'_>,
+    id: i64,
+    workflow_id: i64,
+    offset: usize,
+) -> Result<RawWorkflowStep, rusqlite::Error> {
+    let step_order: i32 = row.get(offset)?;
+    let step_type: String = row.get(offset + 1)?;
+    let label: Option<String> = row.get(offset + 2)?;
+    let command: String = row.get(offset + 3)?;
+    let config_json: Option<String> = row.get(offset + 4)?;
+    let slack_notification_json: Option<String> = row.get(offset + 5)?;
+    let parent_step_id: Option<i64> = row.get(offset + 6)?;
+
+    if step_type == "issue_update" && parent_step_id.is_some() {
+        let issue_update = config_json
+            .as_deref()
+            .and_then(|raw| serde_json::from_str::<IssueUpdateConfig>(raw).ok());
+        let mut step = build_workflow_step(
+            id,
+            workflow_id,
+            step_order,
+            step_type,
+            label,
+            command,
+            None,
+            None,
+        );
+        step.issue_update = issue_update;
+        return Ok(RawWorkflowStep {
+            step,
+            parent_step_id,
+        });
+    }
+    Ok(RawWorkflowStep {
+        step: build_workflow_step(
+            id,
+            workflow_id,
+            step_order,
+            step_type,
+            label,
+            command,
+            config_json,
+            slack_notification_json,
+        ),
+        parent_step_id,
+    })
 }
 
 fn list_workflow_steps(
@@ -114,24 +191,18 @@ fn list_workflow_steps(
     workflow_id: i64,
 ) -> Result<Vec<WorkflowStep>, rusqlite::Error> {
     let mut stmt = conn.prepare(
-        "SELECT id, workflow_id, step_order, step_type, label, command, config_json, slack_notification_json
+        "SELECT id, workflow_id, step_order, step_type, label, command, config_json, slack_notification_json, parent_step_id
          FROM workflow_steps
          WHERE workflow_id = ?1
          ORDER BY step_order ASC, id ASC",
     )?;
     let rows = stmt.query_map(params![workflow_id], |row| {
-        Ok(build_workflow_step(
-            row.get(0)?,
-            row.get(1)?,
-            row.get(2)?,
-            row.get(3)?,
-            row.get(4)?,
-            row.get(5)?,
-            row.get(6)?,
-            row.get(7)?,
-        ))
+        let id: i64 = row.get(0)?;
+        let wf_id: i64 = row.get(1)?;
+        build_raw_workflow_step_from_row(row, id, wf_id, 2)
     })?;
-    rows.collect()
+    let raw: Vec<RawWorkflowStep> = rows.collect::<Result<_, _>>()?;
+    Ok(assemble_workflow_steps(raw))
 }
 
 /// Fetches a single workflow by ID, including its ordered script steps.
@@ -177,48 +248,48 @@ pub fn list_workflows_for_project(
         "SELECT w.id, w.project_id, w.name, w.is_default, w.branch_template, w.base_branch,
                 w.updated_at, w.created_at,
                 ws.id, ws.step_order, ws.step_type, ws.label, ws.command, ws.config_json,
-                ws.slack_notification_json
+                ws.slack_notification_json, ws.parent_step_id
          FROM workflows w
          LEFT JOIN workflow_steps ws ON ws.workflow_id = w.id
          WHERE w.project_id = ?1
          ORDER BY w.is_default DESC, w.updated_at DESC, w.id DESC, ws.step_order ASC, ws.id ASC",
     )?;
     let mut rows = stmt.query(params![project_id])?;
-    let mut workflows: Vec<Workflow> = Vec::new();
+    let mut workflows: Vec<(Workflow, Vec<RawWorkflowStep>)> = Vec::new();
     while let Some(row) = rows.next()? {
         let wf_id: i64 = row.get(0)?;
-        if workflows.last().is_none_or(|wf| wf.id != wf_id) {
+        if workflows.last().is_none_or(|(wf, _)| wf.id != wf_id) {
             let is_default_int: i64 = row.get(3)?;
-            workflows.push(Workflow {
-                id: wf_id,
-                project_id: row.get(1)?,
-                name: row.get(2)?,
-                is_default: is_default_int != 0,
-                branch_template: row.get(4)?,
-                base_branch: row.get(5)?,
-                steps: Vec::new(),
-                updated_at: row.get(6)?,
-                created_at: row.get(7)?,
-            });
+            workflows.push((
+                Workflow {
+                    id: wf_id,
+                    project_id: row.get(1)?,
+                    name: row.get(2)?,
+                    is_default: is_default_int != 0,
+                    branch_template: row.get(4)?,
+                    base_branch: row.get(5)?,
+                    steps: Vec::new(),
+                    updated_at: row.get(6)?,
+                    created_at: row.get(7)?,
+                },
+                Vec::new(),
+            ));
         }
         let step_id: Option<i64> = row.get(8)?;
         if let Some(sid) = step_id {
-            let step = build_workflow_step(
-                sid,
-                wf_id,
-                row.get(9)?,
-                row.get(10)?,
-                row.get(11)?,
-                row.get(12)?,
-                row.get(13)?,
-                row.get(14)?,
-            );
-            if let Some(wf) = workflows.last_mut() {
-                wf.steps.push(step);
+            let raw_step = build_raw_workflow_step_from_row(row, sid, wf_id, 9)?;
+            if let Some((_, raw_steps)) = workflows.last_mut() {
+                raw_steps.push(raw_step);
             }
         }
     }
-    Ok(workflows)
+    Ok(workflows
+        .into_iter()
+        .map(|(mut wf, raw_steps)| {
+            wf.steps = assemble_workflow_steps(raw_steps);
+            wf
+        })
+        .collect())
 }
 
 fn replace_workflow_steps(
@@ -278,8 +349,8 @@ fn replace_workflow_steps(
             .transpose()
             .map_err(|e| e.to_string())?;
         conn.execute(
-            "INSERT INTO workflow_steps (workflow_id, step_order, step_type, label, command, config_json, slack_notification_json)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            "INSERT INTO workflow_steps (workflow_id, step_order, step_type, label, command, config_json, slack_notification_json, parent_step_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL)",
             params![
                 workflow_id,
                 (idx + 1) as i32,
@@ -291,6 +362,16 @@ fn replace_workflow_steps(
             ],
         )
         .map_err(|e| e.to_string())?;
+        let parent_step_id = conn.last_insert_rowid();
+        if let Some(ref issue_update) = step.issue_update {
+            let sub_config_json = serde_json::to_string(issue_update).map_err(|e| e.to_string())?;
+            conn.execute(
+                "INSERT INTO workflow_steps (workflow_id, step_order, step_type, label, command, config_json, slack_notification_json, parent_step_id)
+                 VALUES (?1, 1, 'issue_update', NULL, '', ?2, NULL, ?3)",
+                params![workflow_id, sub_config_json, parent_step_id],
+            )
+            .map_err(|e| e.to_string())?;
+        }
     }
     Ok(())
 }
@@ -435,6 +516,7 @@ mod tests {
             js_script_config: None,
             js_install_config: None,
             slack_notification: None,
+            issue_update: None,
         }
     }
 
@@ -467,6 +549,7 @@ mod tests {
                     js_script_config: None,
                     js_install_config: None,
                     slack_notification: None,
+                    issue_update: None,
                 },
                 WorkflowStepInput {
                     step_type: "script".to_string(),
@@ -479,6 +562,7 @@ mod tests {
                     js_script_config: None,
                     js_install_config: None,
                     slack_notification: None,
+                    issue_update: None,
                 },
             ],
         )
@@ -526,6 +610,7 @@ mod tests {
                     js_script_config: None,
                     js_install_config: None,
                     slack_notification: None,
+                    issue_update: None,
                 },
                 WorkflowStepInput {
                     step_type: "ai_agent".to_string(),
@@ -546,6 +631,7 @@ mod tests {
                     js_script_config: None,
                     js_install_config: None,
                     slack_notification: None,
+                    issue_update: None,
                 },
             ],
         )
@@ -643,6 +729,12 @@ mod tests {
                         channel_id: "C123".to_string(),
                         message_template: "Done {key}".to_string(),
                     }),
+                    issue_update: Some(IssueUpdateConfig {
+                        status: "In Progress".to_string(),
+                        assign_to_me: true,
+                        skip_if_failed: false,
+                        status_condition: "completed".to_string(),
+                    }),
                 },
                 WorkflowStepInput {
                     step_type: "js_script".to_string(),
@@ -660,6 +752,7 @@ mod tests {
                     }),
                     js_install_config: None,
                     slack_notification: None,
+                    issue_update: None,
                 },
             ],
         )
@@ -688,5 +781,24 @@ mod tests {
             let single = get_workflow(&conn, wf.id).unwrap().unwrap();
             assert_eq!(wf, &single);
         }
+
+        // Verify issue_update is persisted as a child row with parent_step_id.
+        let child_count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM workflow_steps WHERE workflow_id = ?1 AND parent_step_id IS NOT NULL AND step_type = 'issue_update'",
+                params![wf_default.id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(child_count, 1);
+        assert_eq!(
+            wf_default.steps[0].issue_update,
+            Some(IssueUpdateConfig {
+                status: "In Progress".to_string(),
+                assign_to_me: true,
+                skip_if_failed: false,
+                status_condition: "completed".to_string(),
+            })
+        );
     }
 }
