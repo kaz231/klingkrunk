@@ -15,8 +15,11 @@ use klingkrunk_app_lib::db::{
     upsert_connector,
 };
 use klingkrunk_app_lib::github_mcp::{
-    CreatePullRequestParams, GithubEndpoints, find_or_create_pull_request_with_endpoints,
-    poll_github_device_flow_with_endpoints, start_github_device_flow_with_endpoints,
+    CreatePullRequestParams, GITHUB_CREDENTIALS_EXPIRED_EVENT, GithubCredentialsExpiredPayload,
+    GithubEndpoints, GithubEventSink, GithubIssueSearchParams,
+    call_project_github_tool_with_endpoints_and_sink, find_or_create_pull_request_with_endpoints,
+    is_github_credentials_expired_error, poll_github_device_flow_with_endpoints,
+    search_github_issues_with_endpoints_and_sink, start_github_device_flow_with_endpoints,
 };
 use klingkrunk_app_lib::mcp_client::{HttpFallbackTransport, HttpResponseData};
 use klingkrunk_app_lib::oauth_callback::{
@@ -2773,4 +2776,332 @@ async fn pr_poller_review_sub_workflow_detection_304_and_deduplication() {
         assert_eq!(triggered[2].1.review_type, REVIEW_TYPE_REQUEST_CHANGES);
         assert_eq!(triggered[2].1.comment_count, 1);
     }
+}
+
+#[tokio::test]
+async fn github_mcp_and_poller_emit_credentials_expired_on_refresh_and_401_without_false_positives()
+{
+    #[derive(Clone, Copy)]
+    enum Mode {
+        RefreshFail,
+        McpInit401,
+        McpTool401,
+        McpTool404,
+        PollerRest401,
+    }
+
+    struct SinkRecorder {
+        mcp_events: Mutex<Vec<GithubCredentialsExpiredPayload>>,
+        poller_events: Mutex<Vec<GithubCredentialsExpiredPayload>>,
+    }
+
+    impl GithubEventSink for SinkRecorder {
+        fn emit_credentials_expired(&self, payload: &GithubCredentialsExpiredPayload) {
+            self.mcp_events.lock().unwrap().push(payload.clone());
+        }
+    }
+
+    impl PrNotificationSink for SinkRecorder {
+        fn emit_poll_status(&self, _payload: &PrPollStatusPayload) {}
+        fn emit_pr_updated(&self, _payload: &PrUpdatedPayload) {}
+        fn notify_pr_ready(&self, _: i64, _: &str, _: &str, _: &str, _: &str) {}
+        fn notify_pr_merged(&self, _: i64, _: &str, _: &str, _: &str, _: &str) {}
+        fn emit_github_credentials_expired(&self, payload: &GithubCredentialsExpiredPayload) {
+            self.poller_events.lock().unwrap().push(payload.clone());
+        }
+    }
+
+    let mode = Arc::new(Mutex::new(Mode::RefreshFail));
+    let mode_ref = Arc::clone(&mode);
+    let server = MockHttpServer::start(move |req| {
+        let cap = CapturedRequest::from_http(&req);
+        let cur = *mode_ref.lock().unwrap();
+        match (cap.method.as_str(), cap.path.as_str(), cur) {
+            ("POST", "/login/oauth/access_token", Mode::RefreshFail) => json_resp(
+                StatusCode::OK,
+                &[],
+                &json!({
+                    "error": "bad_refresh_token",
+                    "error_description": "The refresh token passed is incorrect or expired."
+                }),
+            ),
+            ("POST", "/mcp", Mode::McpInit401) => json_resp(
+                StatusCode::UNAUTHORIZED,
+                &[],
+                &json!({ "message": "Bad credentials" }),
+            ),
+            ("POST", "/mcp", Mode::McpTool401 | Mode::McpTool404) => {
+                let body = cap.json_body();
+                let method = body.get("method").and_then(|v| v.as_str()).unwrap_or("");
+                let id = body.get("id").cloned().unwrap_or(json!(1));
+                if method == "initialize" {
+                    json_resp(
+                        StatusCode::OK,
+                        &[],
+                        &json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": { "protocolVersion": "2025-03-26", "capabilities": {} }
+                        }),
+                    )
+                } else if method == "notifications/initialized" {
+                    empty_resp(StatusCode::NO_CONTENT, &[])
+                } else if matches!(cur, Mode::McpTool401) {
+                    json_resp(
+                        StatusCode::UNAUTHORIZED,
+                        &[],
+                        &json!({ "message": "token expired" }),
+                    )
+                } else {
+                    json_resp(
+                        StatusCode::NOT_FOUND,
+                        &[],
+                        &json!({ "message": "Not Found" }),
+                    )
+                }
+            }
+            ("GET", "/api/repos/acme/app/pulls/12", Mode::PollerRest401) => json_resp(
+                StatusCode::UNAUTHORIZED,
+                &[],
+                &json!({ "message": "Bad credentials" }),
+            ),
+            ("PUT", "/api/repos/acme/app/pulls/12/merge", Mode::PollerRest401) => json_resp(
+                StatusCode::UNAUTHORIZED,
+                &[],
+                &json!({ "message": "Requires authentication" }),
+            ),
+            _ => empty_resp(StatusCode::NOT_FOUND, &[]),
+        }
+    })
+    .await;
+
+    let tmp = tempdir().unwrap();
+    let repo_dir = tmp.path().join("app");
+    std::fs::create_dir_all(&repo_dir).unwrap();
+
+    let conn = Connection::open_in_memory().unwrap();
+    init_schema(&conn).unwrap();
+    let project = add_project(&conn, repo_dir.to_str().unwrap()).unwrap();
+    let task = create_task(
+        &conn,
+        &NewTask {
+            project_id: project.id,
+            issue_provider: "github",
+            issue_repo: Some("acme/app"),
+            issue_key: "#1",
+            issue_summary: "Track PR",
+            issue_status: None,
+            issue_priority: None,
+            issue_type: None,
+            issue_assignee: None,
+            issue_description: "",
+            issue_url: None,
+            worktree_name: "wt-1",
+            worktree_path: repo_dir.to_str().unwrap(),
+            additional_context: None,
+        },
+    )
+    .unwrap();
+    update_task_pr_url(&conn, task.id, "https://github.com/acme/app/pull/12").unwrap();
+
+    let base = server.base_url();
+    let endpoints = GithubEndpoints {
+        mcp_endpoint: format!("{base}/mcp"),
+        device_code_url: format!("{base}/login/device/code"),
+        oauth_token_url: format!("{base}/login/oauth/access_token"),
+        api_base_url: format!("{base}/api"),
+        http_fallback: server.fallback_transport(),
+    };
+
+    let seed_connector = |c: &Connection, expires_at: Option<i64>, rt: Option<&str>| {
+        upsert_connector(
+            c,
+            &ConnectorRecord {
+                id: "github:1".to_string(),
+                provider: "github".to_string(),
+                endpoint: endpoints.mcp_endpoint.clone(),
+                client_id: Some("cid-gh".to_string()),
+                client_secret: None,
+                access_token: Some("gho_stale".to_string()),
+                refresh_token: rt.map(ToString::to_string),
+                token_expires_at: expires_at,
+                scope: Some("repo".to_string()),
+                account_name: Some("@octocat".to_string()),
+                account_email: Some("octocat@example.com".to_string()),
+                account_id: Some("1".to_string()),
+                tenant_id: None,
+                tenant_name: None,
+                tenant_url: None,
+                sites_json: None,
+                status: "connected".to_string(),
+                last_error: None,
+                updated_at: String::new(),
+                created_at: String::new(),
+            },
+        )
+        .unwrap();
+        set_project_github_connector(c, project.id, Some("github:1")).unwrap();
+    };
+
+    seed_connector(&conn, Some(1), Some("ghr_bad"));
+    let conn_mutex = Arc::new(Mutex::new(conn));
+    let http = reqwest::Client::builder().no_proxy().build().unwrap();
+    let sink = SinkRecorder {
+        mcp_events: Mutex::new(Vec::new()),
+        poller_events: Mutex::new(Vec::new()),
+    };
+
+    assert_eq!(
+        GITHUB_CREDENTIALS_EXPIRED_EVENT,
+        "github-mcp-credentials-expired"
+    );
+
+    // 1. Refresh failure emits event once and sets DB status = error
+    let err1 = call_project_github_tool_with_endpoints_and_sink(
+        &http,
+        &conn_mutex,
+        project.id,
+        "actions_list",
+        json!({ "owner": "acme", "repo": "app" }),
+        &endpoints,
+        Some(&sink),
+    )
+    .await
+    .unwrap_err();
+    assert!(err1.contains("incorrect or expired"));
+    assert_eq!(sink.mcp_events.lock().unwrap().len(), 1);
+    assert_eq!(
+        get_connector(&conn_mutex.lock().unwrap(), "github:1")
+            .unwrap()
+            .unwrap()
+            .status,
+        "error"
+    );
+
+    // 2. MCP initialize 401 emits event
+    {
+        let guard = conn_mutex.lock().unwrap();
+        seed_connector(&guard, None, None);
+    }
+    *mode.lock().unwrap() = Mode::McpInit401;
+    let err2 = search_github_issues_with_endpoints_and_sink(
+        &http,
+        &conn_mutex,
+        GithubIssueSearchParams {
+            owner: "acme",
+            repo: "app",
+            query: "bug",
+            connector_id: Some("github:1"),
+            project_id: Some(project.id),
+            max_results: Some(10),
+        },
+        &endpoints,
+        Some(&sink),
+    )
+    .await
+    .unwrap_err();
+    assert!(err2.contains("401 Unauthorized"));
+    assert_eq!(sink.mcp_events.lock().unwrap().len(), 2);
+
+    // 3. MCP tools/call 401 emits event
+    {
+        let guard = conn_mutex.lock().unwrap();
+        seed_connector(&guard, None, None);
+    }
+    *mode.lock().unwrap() = Mode::McpTool401;
+    let err3 = call_project_github_tool_with_endpoints_and_sink(
+        &http,
+        &conn_mutex,
+        project.id,
+        "actions_list",
+        json!({ "owner": "acme", "repo": "app" }),
+        &endpoints,
+        Some(&sink),
+    )
+    .await
+    .unwrap_err();
+    assert!(err3.contains("401 Unauthorized"));
+    assert_eq!(sink.mcp_events.lock().unwrap().len(), 3);
+
+    // 4. MCP tools/call 404 does NOT emit credentials-expired event
+    {
+        let guard = conn_mutex.lock().unwrap();
+        seed_connector(&guard, None, None);
+    }
+    *mode.lock().unwrap() = Mode::McpTool404;
+    let err4 = call_project_github_tool_with_endpoints_and_sink(
+        &http,
+        &conn_mutex,
+        project.id,
+        "actions_list",
+        json!({ "owner": "acme", "repo": "app" }),
+        &endpoints,
+        Some(&sink),
+    )
+    .await
+    .unwrap_err();
+    assert!(err4.contains("404 Not Found"));
+    assert_eq!(sink.mcp_events.lock().unwrap().len(), 3);
+    assert_eq!(
+        get_connector(&conn_mutex.lock().unwrap(), "github:1")
+            .unwrap()
+            .unwrap()
+            .status,
+        "connected"
+    );
+
+    // 5. PR poller HTTP 401 emits once on first error, not repeatedly on second cycle
+    *mode.lock().unwrap() = Mode::PollerRest401;
+    let repo = SqlitePrPollerRepo(Arc::clone(&conn_mutex));
+    let poller = PrPollerState::new();
+    let config = GithubApiConfig {
+        api_base_url: format!("{base}/api"),
+        ..Default::default()
+    }
+    .with_http_fallback(server.fallback_transport());
+    let mut last_polled_at_ms = None;
+
+    poll_cycle_with_stagger(
+        &repo,
+        &http,
+        &config,
+        &poller,
+        &sink,
+        &mut last_polled_at_ms,
+        Duration::ZERO,
+    )
+    .await;
+    poll_cycle_with_stagger(
+        &repo,
+        &http,
+        &config,
+        &poller,
+        &sink,
+        &mut last_polled_at_ms,
+        Duration::ZERO,
+    )
+    .await;
+
+    {
+        let poller_events = sink.poller_events.lock().unwrap();
+        assert_eq!(poller_events.len(), 1);
+        assert_eq!(poller_events[0].connector_id.as_deref(), Some("github:1"));
+        assert_eq!(poller_events[0].account_name.as_deref(), Some("@octocat"));
+    }
+    assert_eq!(
+        get_connector(&conn_mutex.lock().unwrap(), "github:1")
+            .unwrap()
+            .unwrap()
+            .status,
+        "error"
+    );
+
+    // 6. Squash merge HTTP 401 preserves HTTP 401 even for generic JSON messages
+    let merge_err = klingkrunk_app_lib::pr_poller::squash_merge_task_pr(
+        &repo, &http, &config, &poller, task.id,
+    )
+    .await
+    .unwrap_err();
+    assert!(merge_err.contains("HTTP 401"));
+    assert!(is_github_credentials_expired_error(&merge_err));
 }

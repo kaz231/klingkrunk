@@ -3,7 +3,10 @@ import {
   listGithubAccounts,
   listSlackAccounts,
 } from "../api/connectors.js";
-import { onLlmDownloadProgress } from "../api/events.js";
+import {
+  onGithubCredentialsExpired,
+  onLlmDownloadProgress,
+} from "../api/events.js";
 import { cancelLlmDownload, listLlmModels } from "../api/llm.js";
 
 /**
@@ -13,6 +16,7 @@ import { cancelLlmDownload, listLlmModels } from "../api/llm.js";
  * @param {Object} [deps]
  * @param {() => Promise<unknown> | unknown} [deps.onProjectsRefresh]
  * @param {(message: string, type?: "success" | "error") => void} [deps.onToast]
+ * @param {(payload: import("../api/events.js").GithubCredentialsExpiredEvent) => void} [deps.onGithubCredentialsExpired]
  */
 export function createConnectorsStore(deps = {}) {
   let connectorStatus = $state(null);
@@ -34,6 +38,7 @@ export function createConnectorsStore(deps = {}) {
   let slackAccountsReqSeq = 0;
   let llmModelsReqSeq = 0;
   let unsubDownload = null;
+  let unsubGithubExpired = null;
 
   function setConnectorStatus(status) {
     if (disposed) return;
@@ -161,6 +166,8 @@ export function createConnectorsStore(deps = {}) {
     initialized = false;
     unsubDownload?.();
     unsubDownload = null;
+    unsubGithubExpired?.();
+    unsubGithubExpired = null;
   }
 
   function init() {
@@ -198,6 +205,12 @@ export function createConnectorsStore(deps = {}) {
           "error",
         );
       }
+    });
+
+    unsubGithubExpired = onGithubCredentialsExpired((payload) => {
+      if (disposed || initEpoch !== epoch) return;
+      loadGithubAccounts();
+      deps.onGithubCredentialsExpired?.(payload);
     });
 
     return dispose;

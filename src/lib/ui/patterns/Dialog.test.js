@@ -1,0 +1,106 @@
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen } from "@testing-library/svelte";
+import { createRawSnippet, tick } from "svelte";
+import { Dialog } from "$lib/ui";
+
+function snippet(html) {
+  return createRawSnippet(() => ({
+    render: () => html,
+  }));
+}
+
+beforeAll(() => {
+  if (typeof HTMLDialogElement !== "undefined") {
+    HTMLDialogElement.prototype.showModal ??= function showModal() {
+      this.open = true;
+    };
+    HTMLDialogElement.prototype.close ??= function close() {
+      this.open = false;
+      this.dispatchEvent(new Event("close"));
+    };
+  }
+});
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
+
+describe("Dialog", () => {
+  it("opens via showModal, renders title, body, and footer snippets, and closes via close button", async () => {
+    const onClose = vi.fn();
+
+    render(Dialog, {
+      props: {
+        open: true,
+        title: "Confirm action",
+        onClose,
+        children: snippet(`<p data-testid="dialog-body">Are you sure?</p>`),
+        footer: snippet(
+          `<button type="button" data-testid="footer-ok">Confirm</button>`,
+        ),
+      },
+    });
+
+    const dialog = screen.getByRole("dialog", { name: "Confirm action" });
+    expect(dialog.open).toBe(true);
+    expect(
+      screen.getByRole("heading", { level: 2, name: "Confirm action" }),
+    ).toBeTruthy();
+    expect(screen.getByTestId("dialog-body").textContent).toBe("Are you sure?");
+    expect(screen.getByTestId("footer-ok")).toBeTruthy();
+
+    await fireEvent.click(screen.getByRole("button", { name: "Close dialog" }));
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("supports custom header snippet and custom ariaLabel", () => {
+    render(Dialog, {
+      props: {
+        open: true,
+        ariaLabel: "Custom panel",
+        header: snippet(`<div data-testid="custom-header">Custom Header</div>`),
+        children: snippet(`<div>Body content</div>`),
+      },
+    });
+
+    expect(screen.getByRole("dialog", { name: "Custom panel" })).toBeTruthy();
+    expect(screen.getByTestId("custom-header").textContent).toBe(
+      "Custom Header",
+    );
+  });
+
+  it("prevents closing when preventClose is true", async () => {
+    const onClose = vi.fn();
+
+    const { rerender } = render(Dialog, {
+      props: {
+        open: true,
+        title: "Working",
+        preventClose: true,
+        onClose,
+        children: snippet(`<p>Busy</p>`),
+      },
+    });
+
+    const closeBtn = screen.getByRole("button", { name: "Close dialog" });
+    expect(closeBtn.disabled).toBe(true);
+
+    const dialog = screen.getByRole("dialog", { name: "Working" });
+    const cancelEvent = new Event("cancel", { cancelable: true });
+    dialog.dispatchEvent(cancelEvent);
+    expect(cancelEvent.defaultPrevented).toBe(true);
+    expect(onClose).not.toHaveBeenCalled();
+
+    await rerender({
+      open: false,
+      title: "Working",
+      preventClose: false,
+      onClose,
+      children: snippet(`<p>Busy</p>`),
+    });
+    await tick();
+    expect(dialog.open).toBe(false);
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+});

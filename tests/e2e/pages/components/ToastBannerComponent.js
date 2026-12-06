@@ -7,6 +7,10 @@ export class ToastBannerComponent {
     });
   }
 
+  actionButton(name) {
+    return this.root.getByRole("button", { name });
+  }
+
   async dismiss() {
     await this.dismissButton.click();
   }

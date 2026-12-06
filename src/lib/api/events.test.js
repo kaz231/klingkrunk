@@ -10,6 +10,7 @@ vi.mock("@tauri-apps/api/event", () => ({
 }));
 
 import {
+  onGithubCredentialsExpired,
   onLlmDownloadProgress,
   onLlmUsageRecorded,
   onOpenTaskPr,
@@ -239,6 +240,11 @@ describe("events.js subscribe & subscribeWithReady", () => {
     ["onLlmDownloadProgress", onLlmDownloadProgress, "llm-download-progress"],
     ["onPrPollStatus", onPrPollStatus, "pr-poll-status"],
     ["onLlmUsageRecorded", onLlmUsageRecorded, "llm-usage-recorded"],
+    [
+      "onGithubCredentialsExpired",
+      onGithubCredentialsExpired,
+      "github-mcp-credentials-expired",
+    ],
   ])(
     "%s subscribes to %s and unwraps payload",
     async (_label, helper, expectedChannel) => {

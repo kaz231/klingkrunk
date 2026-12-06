@@ -19,6 +19,8 @@ use tauri::{AppHandle, State};
 use tauri_plugin_opener::OpenerExt;
 
 pub const PROVIDER_ID: &str = "github";
+pub const GITHUB_CREDENTIALS_EXPIRED_EVENT: &str = "github-mcp-credentials-expired";
+const CONNECTOR_STATUS_ERROR: &str = "error";
 pub const MCP_ENDPOINT: &str = "https://api.githubcopilot.com/mcp/";
 pub const DEVICE_CODE_URL: &str = "https://github.com/login/device/code";
 pub const OAUTH_TOKEN_URL: &str = "https://github.com/login/oauth/access_token";
@@ -28,6 +30,115 @@ pub const GITHUB_USER_API_URL: &str = "https://api.github.com/user";
 #[allow(dead_code)]
 pub const GITHUB_USER_EMAILS_API_URL: &str = "https://api.github.com/user/emails";
 pub const REQUESTED_SCOPES: &str = "repo workflow read:user user:email";
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct GithubCredentialsExpiredPayload {
+    pub connector_id: Option<String>,
+    pub account_name: Option<String>,
+    pub error: String,
+}
+
+pub trait GithubEventSink: Send + Sync {
+    fn emit_credentials_expired(&self, payload: &GithubCredentialsExpiredPayload);
+}
+
+/// Returns `true` if `err` indicates expired, revoked, or invalid GitHub OAuth/MCP credentials.
+pub fn is_github_credentials_expired_error(err: &str) -> bool {
+    let lower = err.to_ascii_lowercase();
+    if lower.contains("http 500")
+        || lower.contains("http 502")
+        || lower.contains("http 503")
+        || lower.contains("http 504")
+    {
+        return false;
+    }
+
+    const EXPIRY_PATTERNS: &[&str] = &[
+        "http 401",
+        "401 unauthorized",
+        "returned 401",
+        "bad credentials",
+        "token expired",
+        "expired token",
+        "expired_token",
+        "token has expired",
+        "invalid_token",
+        "invalid token",
+        "bad_refresh_token",
+        "refresh token passed is incorrect or expired",
+        "invalid_grant",
+        "incorrect_client_credentials",
+        "unauthorized_client",
+        "github account has no access token",
+        "please reconnect the github account",
+        "error (-32001)",
+    ];
+    if EXPIRY_PATTERNS
+        .iter()
+        .any(|pattern| lower.contains(pattern))
+    {
+        return true;
+    }
+    lower.contains("github mcp") && lower.contains("unauthorized")
+}
+
+pub fn mark_connector_credentials_expired(
+    conn_mutex: &Mutex<rusqlite::Connection>,
+    connector_id: &str,
+    err: &str,
+) {
+    let Ok(conn) = crate::diagnostics::lock_db_mutex(
+        conn_mutex,
+        "github_mcp::mark_connector_credentials_expired",
+    ) else {
+        return;
+    };
+    if let Ok(Some(mut record)) = get_connector(&conn, connector_id) {
+        record.status = CONNECTOR_STATUS_ERROR.to_string();
+        record.last_error = Some(err.to_string());
+        let _ = upsert_connector(&conn, &record);
+    }
+}
+
+pub fn mark_project_github_credentials_expired(
+    conn_mutex: &Mutex<rusqlite::Connection>,
+    project_id: i64,
+    err: &str,
+) -> Option<GithubCredentialsExpiredPayload> {
+    let conn = crate::diagnostics::lock_db_mutex(
+        conn_mutex,
+        "github_mcp::mark_project_github_credentials_expired",
+    )
+    .ok()?;
+    let project = get_project(&conn, project_id).ok().flatten()?;
+    let connector_id = project.github_connector_id?;
+    let mut record = get_connector(&conn, &connector_id).ok().flatten()?;
+    record.status = CONNECTOR_STATUS_ERROR.to_string();
+    record.last_error = Some(err.to_string());
+    let _ = upsert_connector(&conn, &record);
+    Some(GithubCredentialsExpiredPayload {
+        connector_id: Some(record.id),
+        account_name: record.account_name,
+        error: err.to_string(),
+    })
+}
+
+fn notify_github_credentials_expired(
+    conn_mutex: &Mutex<rusqlite::Connection>,
+    record: &ConnectorRecord,
+    err: &str,
+    sink: Option<&dyn GithubEventSink>,
+) {
+    mark_connector_credentials_expired(conn_mutex, &record.id, err);
+    if let Some(s) = sink {
+        s.emit_credentials_expired(&GithubCredentialsExpiredPayload {
+            connector_id: Some(record.id.clone()),
+            account_name: record.account_name.clone(),
+            error: err.to_string(),
+        });
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GithubEndpoints {
@@ -420,20 +531,42 @@ async fn fetch_github_user(
     Ok((user.id.to_string(), Some(display_name), email))
 }
 
-async fn refresh_github_token_if_needed(
+async fn refresh_github_token_if_needed_with_sink(
     http: &reqwest::Client,
     conn_mutex: &Mutex<rusqlite::Connection>,
     record: ConnectorRecord,
     endpoints: &GithubEndpoints,
+    sink: Option<&dyn GithubEventSink>,
 ) -> Result<ConnectorRecord, String> {
-    let _access_token = record
+    let Some(_access_token) = record
         .access_token
         .as_deref()
         .map(str::trim)
         .filter(|t| !t.is_empty())
-        .ok_or_else(|| "GitHub account has no access token. Please reconnect.".to_string())?;
+    else {
+        let err = "GitHub account has no access token. Please reconnect.".to_string();
+        notify_github_credentials_expired(conn_mutex, &record, &err, sink);
+        return Err(err);
+    };
 
-    refresh_connector_token_if_needed(
+    let has_refresh_creds = record
+        .refresh_token
+        .as_deref()
+        .is_some_and(|s| !s.trim().is_empty())
+        && record
+            .client_id
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty());
+    if crate::oauth_callback::token_needs_refresh(record.token_expires_at, 0) && !has_refresh_creds
+    {
+        let err = "GitHub access token expired and no refresh token is available. Please reconnect the GitHub account.".to_string();
+        notify_github_credentials_expired(conn_mutex, &record, &err, sink);
+        return Err(err);
+    }
+
+    let connector_id = record.id.clone();
+    let account_name = record.account_name.clone();
+    let res = refresh_connector_token_if_needed(
         http,
         conn_mutex,
         record,
@@ -467,11 +600,29 @@ async fn refresh_github_token_if_needed(
                 })
             }
         },
-        |_status, body| {
-            let parsed: OAuthTokenResponse = serde_json::from_str(body)
-                .map_err(|e| format!("Failed to parse GitHub refresh response: {e}"))?;
+        |status, body| {
+            if status.is_server_error() {
+                return Err(format!("GitHub token refresh returned HTTP {status}"));
+            }
 
-            if let Some(new_access) = parsed.access_token {
+            let parsed: OAuthTokenResponse = match serde_json::from_str(body) {
+                Ok(parsed) => parsed,
+                Err(e) => {
+                    if status == reqwest::StatusCode::UNAUTHORIZED
+                        || status == reqwest::StatusCode::FORBIDDEN
+                    {
+                        return Err(format!(
+                            "GitHub token refresh returned HTTP {status}: {body}. Please reconnect the GitHub account."
+                        ));
+                    }
+                    return Err(format!("Failed to parse GitHub refresh response: {e}"));
+                }
+            };
+
+            if let Some(new_access) = parsed
+                .access_token
+                .filter(|token| !token.trim().is_empty())
+            {
                 return Ok(RefreshedOAuthToken {
                     access_token: new_access,
                     refresh_token: parsed.refresh_token,
@@ -483,11 +634,30 @@ async fn refresh_github_token_if_needed(
             let err_msg = parsed
                 .error_description
                 .or(parsed.error)
-                .unwrap_or_else(|| "GitHub token refresh failed".to_string());
+                .unwrap_or_else(|| {
+                    if !status.is_success() {
+                        format!("GitHub token refresh returned HTTP {status}")
+                    } else {
+                        "GitHub token refresh failed".to_string()
+                    }
+                });
             Err(format!("{err_msg}. Please reconnect the GitHub account."))
         },
     )
-    .await
+    .await;
+
+    if let Err(ref err) = res
+        && is_github_credentials_expired_error(err)
+        && let Some(s) = sink
+    {
+        s.emit_credentials_expired(&GithubCredentialsExpiredPayload {
+            connector_id: Some(connector_id),
+            account_name,
+            error: err.clone(),
+        });
+    }
+
+    res
 }
 
 // ---------------------------------------------------------------------------
@@ -539,13 +709,14 @@ pub async fn call_project_github_tool(
     tool_name: &str,
     arguments: Value,
 ) -> Result<Value, String> {
-    call_project_github_tool_with_endpoints(
+    call_project_github_tool_with_endpoints_and_sink(
         http,
         &state.0,
         project_id,
         tool_name,
         arguments,
         &GithubEndpoints::default(),
+        None,
     )
     .await
 }
@@ -558,13 +729,34 @@ pub async fn call_project_github_tool_with_conn(
     tool_name: &str,
     arguments: Value,
 ) -> Result<Value, String> {
-    call_project_github_tool_with_endpoints(
+    call_project_github_tool_with_endpoints_and_sink(
         http,
         conn_mutex,
         project_id,
         tool_name,
         arguments,
         &GithubEndpoints::default(),
+        None,
+    )
+    .await
+}
+
+pub async fn call_project_github_tool_with_sink(
+    http: &reqwest::Client,
+    conn_mutex: &Mutex<rusqlite::Connection>,
+    project_id: i64,
+    tool_name: &str,
+    arguments: Value,
+    sink: Option<&dyn GithubEventSink>,
+) -> Result<Value, String> {
+    call_project_github_tool_with_endpoints_and_sink(
+        http,
+        conn_mutex,
+        project_id,
+        tool_name,
+        arguments,
+        &GithubEndpoints::default(),
+        sink,
     )
     .await
 }
@@ -577,14 +769,33 @@ pub async fn call_project_github_tool_with_endpoints(
     arguments: Value,
     endpoints: &GithubEndpoints,
 ) -> Result<Value, String> {
+    call_project_github_tool_with_endpoints_and_sink(
+        http, conn_mutex, project_id, tool_name, arguments, endpoints, None,
+    )
+    .await
+}
+
+pub async fn call_project_github_tool_with_endpoints_and_sink(
+    http: &reqwest::Client,
+    conn_mutex: &Mutex<rusqlite::Connection>,
+    project_id: i64,
+    tool_name: &str,
+    arguments: Value,
+    endpoints: &GithubEndpoints,
+    sink: Option<&dyn GithubEventSink>,
+) -> Result<Value, String> {
     if !is_allowed_tool(tool_name) {
         return Err(format!(
             "GitHub MCP tool '{tool_name}' is not in the allowed tool list"
         ));
     }
 
-    let mut session = connect_project_github_mcp(http, conn_mutex, project_id, endpoints).await?;
-    call_github_tool_checked(&mut session, tool_name, arguments).await
+    let record = resolve_project_github_connector(conn_mutex, project_id)?;
+    let tool_name = tool_name.to_string();
+    run_with_github_mcp_session(http, conn_mutex, record, endpoints, sink, |mut session| {
+        async move { call_github_tool_checked(&mut session, &tool_name, arguments).await }
+    })
+    .await
 }
 
 #[derive(Debug, Clone)]
@@ -792,7 +1003,7 @@ pub async fn find_or_create_pull_request(
     body: &str,
     draft: bool,
 ) -> Result<CreatePrOutcome, String> {
-    find_or_create_pull_request_with_endpoints(
+    find_or_create_pull_request_with_endpoints_and_sink(
         http,
         conn_mutex,
         project_id,
@@ -806,6 +1017,40 @@ pub async fn find_or_create_pull_request(
             draft,
         },
         &GithubEndpoints::default(),
+        None,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn find_or_create_pull_request_with_sink(
+    http: &reqwest::Client,
+    conn_mutex: &Mutex<rusqlite::Connection>,
+    project_id: i64,
+    owner: &str,
+    repo: &str,
+    head: &str,
+    base: &str,
+    title: &str,
+    body: &str,
+    draft: bool,
+    sink: Option<&dyn GithubEventSink>,
+) -> Result<CreatePrOutcome, String> {
+    find_or_create_pull_request_with_endpoints_and_sink(
+        http,
+        conn_mutex,
+        project_id,
+        CreatePullRequestParams {
+            owner,
+            repo,
+            head,
+            base,
+            title,
+            body,
+            draft,
+        },
+        &GithubEndpoints::default(),
+        sink,
     )
     .await
 }
@@ -817,6 +1062,21 @@ pub async fn find_or_create_pull_request_with_endpoints(
     params: CreatePullRequestParams<'_>,
     endpoints: &GithubEndpoints,
 ) -> Result<CreatePrOutcome, String> {
+    find_or_create_pull_request_with_endpoints_and_sink(
+        http, conn_mutex, project_id, params, endpoints, None,
+    )
+    .await
+}
+
+pub async fn find_or_create_pull_request_with_endpoints_and_sink(
+    http: &reqwest::Client,
+    conn_mutex: &Mutex<rusqlite::Connection>,
+    project_id: i64,
+    params: CreatePullRequestParams<'_>,
+    endpoints: &GithubEndpoints,
+    sink: Option<&dyn GithubEventSink>,
+) -> Result<CreatePrOutcome, String> {
+    let record = resolve_project_github_connector(conn_mutex, project_id)?;
     let CreatePullRequestParams {
         owner,
         repo,
@@ -826,54 +1086,17 @@ pub async fn find_or_create_pull_request_with_endpoints(
         body,
         draft,
     } = params;
-    let mut session = connect_project_github_mcp(http, conn_mutex, project_id, endpoints).await?;
 
-    let list_args = json!({
-        "owner": owner,
-        "repo": repo,
-        "head": format!("{owner}:{head}"),
-        "state": "open",
-    });
-    if let Ok(existing_val) = session.call_tool("list_pull_requests", list_args).await
-        && let Some(existing_url) = extract_first_pr_url(&existing_val)
-    {
-        let diff =
-            fetch_existing_pr_diff(&mut session, owner, repo, &existing_url, endpoints).await;
-        return Ok(CreatePrOutcome {
-            url: existing_url,
-            created: false,
-            diff,
-        });
-    }
-
-    let create_args = json!({
-        "owner": owner,
-        "repo": repo,
-        "head": head,
-        "base": base,
-        "title": title,
-        "body": body,
-        "draft": draft,
-    });
-    let created_val = match call_github_tool_checked(
-        &mut session,
-        "create_pull_request",
-        create_args,
-    )
-    .await
-    {
-        Ok(val) => val,
-        Err(err) => {
-            if is_pr_already_exists_error(&err)
-                && let Some(existing_url) = find_existing_pr_via_rest(
-                    session.http(),
-                    session.access_token(),
-                    owner,
-                    repo,
-                    head,
-                    endpoints,
-                )
-                .await
+    run_with_github_mcp_session(http, conn_mutex, record, endpoints, sink, |mut session| {
+        async move {
+            let list_args = json!({
+                "owner": owner,
+                "repo": repo,
+                "head": format!("{owner}:{head}"),
+                "state": "open",
+            });
+            if let Ok(existing_val) = session.call_tool("list_pull_requests", list_args).await
+                && let Some(existing_url) = extract_first_pr_url(&existing_val)
             {
                 let diff =
                     fetch_existing_pr_diff(&mut session, owner, repo, &existing_url, endpoints)
@@ -884,91 +1107,120 @@ pub async fn find_or_create_pull_request_with_endpoints(
                     diff,
                 });
             }
-            if err.contains("404 Not Found") {
-                return Err(format!(
-                    "{err}\nHint: GitHub returned 404 for '{owner}/{repo}'. Check that:\n\
-                         1) The correct GitHub account (with access to '{owner}') is assigned to this project in Projects.\n\
-                         2) If '{owner}' is a GitHub organization, the OAuth/GitHub App is authorized for '{owner}' (and SAML SSO is authorized if enabled)."
-                ));
-            }
-            return Err(err);
+
+            let create_args = json!({
+                "owner": owner,
+                "repo": repo,
+                "head": head,
+                "base": base,
+                "title": title,
+                "body": body,
+                "draft": draft,
+            });
+            let created_val = match call_github_tool_checked(
+                &mut session,
+                "create_pull_request",
+                create_args,
+            )
+            .await
+            {
+                Ok(val) => val,
+                Err(err) => {
+                    if is_pr_already_exists_error(&err)
+                        && let Some(existing_url) = find_existing_pr_via_rest(
+                            session.http(),
+                            session.access_token(),
+                            owner,
+                            repo,
+                            head,
+                            endpoints,
+                        )
+                        .await
+                    {
+                        let diff = fetch_existing_pr_diff(
+                            &mut session,
+                            owner,
+                            repo,
+                            &existing_url,
+                            endpoints,
+                        )
+                        .await;
+                        return Ok(CreatePrOutcome {
+                            url: existing_url,
+                            created: false,
+                            diff,
+                        });
+                    }
+                    if err.contains("404 Not Found") {
+                        return Err(format!(
+                            "{err}\nHint: GitHub returned 404 for '{owner}/{repo}'. Check that:\n\
+                                 1) The correct GitHub account (with access to '{owner}') is assigned to this project in Projects.\n\
+                                 2) If '{owner}' is a GitHub organization, the OAuth/GitHub App is authorized for '{owner}' (and SAML SSO is authorized if enabled)."
+                        ));
+                    }
+                    return Err(err);
+                }
+            };
+            let url = extract_first_pr_url(&created_val).ok_or_else(|| {
+                format!("GitHub MCP create_pull_request succeeded but did not return a PR html_url: {created_val}")
+            })?;
+            Ok(CreatePrOutcome {
+                url,
+                created: true,
+                diff: None,
+            })
         }
-    };
-    let url = extract_first_pr_url(&created_val).ok_or_else(|| {
-        format!("GitHub MCP create_pull_request succeeded but did not return a PR html_url: {created_val}")
-    })?;
-    Ok(CreatePrOutcome {
-        url,
-        created: true,
-        diff: None,
     })
+    .await
 }
 
-async fn connect_project_github_mcp(
-    http: &reqwest::Client,
+fn resolve_project_github_connector(
     conn_mutex: &Mutex<rusqlite::Connection>,
     project_id: i64,
-    endpoints: &GithubEndpoints,
-) -> Result<McpClient, String> {
-    let record = {
-        let conn = crate::diagnostics::lock_db_mutex(
-            conn_mutex,
-            "github_mcp::connect_project_github_mcp",
-        )?;
-        let project = get_project(&conn, project_id)
-            .map_err(|e| e.to_string())?
-            .ok_or_else(|| format!("Project {project_id} not found"))?;
-        let connector_id = project.github_connector_id.ok_or_else(|| {
+) -> Result<ConnectorRecord, String> {
+    let conn = crate::diagnostics::lock_db_mutex(
+        conn_mutex,
+        "github_mcp::resolve_project_github_connector",
+    )?;
+    let project = get_project(&conn, project_id)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("Project {project_id} not found"))?;
+    let connector_id = project.github_connector_id.ok_or_else(|| {
+        format!(
+            "Project '{}' has no GitHub account assigned. Assign one in Projects.",
+            project.name
+        )
+    })?;
+    get_connector(&conn, &connector_id)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| {
             format!(
-                "Project '{}' has no GitHub account assigned. Assign one in Projects.",
-                project.name
+                "Assigned GitHub account '{connector_id}' was not found. Reassign it in Projects."
             )
-        })?;
-        get_connector(&conn, &connector_id)
-            .map_err(|e| e.to_string())?
-            .ok_or_else(|| {
-                format!(
-                    "Assigned GitHub account '{connector_id}' was not found. Reassign it in Projects."
-                )
-            })?
-    };
-
-    connect_github_mcp_with_record(http, conn_mutex, record, endpoints).await
+        })
 }
 
-async fn connect_github_mcp_for_context(
-    http: &reqwest::Client,
+fn resolve_context_github_connector(
     conn_mutex: &Mutex<rusqlite::Connection>,
     connector_id: Option<&str>,
     project_id: Option<i64>,
-    endpoints: &GithubEndpoints,
-) -> Result<McpClient, String> {
-    let record = {
-        let conn = crate::diagnostics::lock_db_mutex(
-            conn_mutex,
-            "github_mcp::connect_github_mcp_for_context",
-        )?;
-        if let Some(cid) = connector_id.map(str::trim).filter(|s| !s.is_empty()) {
-            get_connector(&conn, cid)
+) -> Result<ConnectorRecord, String> {
+    let conn = crate::diagnostics::lock_db_mutex(
+        conn_mutex,
+        "github_mcp::resolve_context_github_connector",
+    )?;
+    if let Some(cid) = connector_id.map(str::trim).filter(|s| !s.is_empty()) {
+        get_connector(&conn, cid)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| format!("GitHub account '{cid}' not found."))
+    } else if let Some(pid) = project_id {
+        let project = get_project(&conn, pid)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| format!("Project {pid} not found"))?;
+        if let Some(cid) = project.github_connector_id {
+            get_connector(&conn, &cid)
                 .map_err(|e| e.to_string())?
-                .ok_or_else(|| format!("GitHub account '{cid}' not found."))?
-        } else if let Some(pid) = project_id {
-            let project = get_project(&conn, pid)
-                .map_err(|e| e.to_string())?
-                .ok_or_else(|| format!("Project {pid} not found"))?;
-            if let Some(cid) = project.github_connector_id {
-                get_connector(&conn, &cid)
-                    .map_err(|e| e.to_string())?
-                    .ok_or_else(|| format!("Assigned GitHub account '{cid}' was not found."))?
-            } else {
-                list_connectors_by_provider(&conn, PROVIDER_ID)
-                    .map_err(|e| e.to_string())?
-                    .into_iter()
-                    .find(|c| c.status == "connected")
-                    .ok_or_else(|| {
-                        "No connected GitHub account found. Connect one in Settings.".to_string()
-                    })?
-            }
+                .ok_or_else(|| format!("Assigned GitHub account '{cid}' was not found."))
         } else {
             list_connectors_by_provider(&conn, PROVIDER_ID)
                 .map_err(|e| e.to_string())?
@@ -976,11 +1228,17 @@ async fn connect_github_mcp_for_context(
                 .find(|c| c.status == "connected")
                 .ok_or_else(|| {
                     "No connected GitHub account found. Connect one in Settings.".to_string()
-                })?
+                })
         }
-    };
-
-    connect_github_mcp_with_record(http, conn_mutex, record, endpoints).await
+    } else {
+        list_connectors_by_provider(&conn, PROVIDER_ID)
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .find(|c| c.status == "connected")
+            .ok_or_else(|| {
+                "No connected GitHub account found. Connect one in Settings.".to_string()
+            })
+    }
 }
 
 /// Resolves a valid GitHub access token for `project_id`, returning `Ok(None)` when the project
@@ -990,11 +1248,12 @@ pub async fn get_project_github_token(
     conn_mutex: &Mutex<rusqlite::Connection>,
     project_id: i64,
 ) -> Result<Option<String>, String> {
-    get_project_github_token_with_endpoints(
+    get_project_github_token_with_endpoints_and_sink(
         http,
         conn_mutex,
         project_id,
         &GithubEndpoints::default(),
+        None,
     )
     .await
 }
@@ -1004,6 +1263,17 @@ pub async fn get_project_github_token_with_endpoints(
     conn_mutex: &Mutex<rusqlite::Connection>,
     project_id: i64,
     endpoints: &GithubEndpoints,
+) -> Result<Option<String>, String> {
+    get_project_github_token_with_endpoints_and_sink(http, conn_mutex, project_id, endpoints, None)
+        .await
+}
+
+pub async fn get_project_github_token_with_endpoints_and_sink(
+    http: &reqwest::Client,
+    conn_mutex: &Mutex<rusqlite::Connection>,
+    project_id: i64,
+    endpoints: &GithubEndpoints,
+    sink: Option<&dyn GithubEventSink>,
 ) -> Result<Option<String>, String> {
     let record = {
         let conn =
@@ -1021,26 +1291,71 @@ pub async fn get_project_github_token_with_endpoints(
             })?
     };
 
-    let updated = refresh_github_token_if_needed(http, conn_mutex, record, endpoints).await?;
-    let token = updated
+    let updated =
+        refresh_github_token_if_needed_with_sink(http, conn_mutex, record, endpoints, sink).await?;
+    let token = match updated
         .access_token
-        .filter(|t| !t.trim().is_empty())
-        .ok_or_else(|| "GitHub account has no access token. Please reconnect.".to_string())?;
+        .as_deref()
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+    {
+        Some(t) => t.to_string(),
+        None => {
+            let err = "GitHub account has no access token. Please reconnect.".to_string();
+            notify_github_credentials_expired(conn_mutex, &updated, &err, sink);
+            return Err(err);
+        }
+    };
     Ok(Some(token))
 }
 
-async fn connect_github_mcp_with_record(
+async fn run_with_github_mcp_session<T, F, Fut>(
     http: &reqwest::Client,
     conn_mutex: &Mutex<rusqlite::Connection>,
     record: ConnectorRecord,
     endpoints: &GithubEndpoints,
-) -> Result<McpClient, String> {
-    let updated = refresh_github_token_if_needed(http, conn_mutex, record, endpoints).await?;
-    let access_token = updated
+    sink: Option<&dyn GithubEventSink>,
+    op: F,
+) -> Result<T, String>
+where
+    F: FnOnce(McpClient) -> Fut,
+    Fut: std::future::Future<Output = Result<T, String>>,
+{
+    let updated =
+        refresh_github_token_if_needed_with_sink(http, conn_mutex, record, endpoints, sink).await?;
+    let access_token = match updated
         .access_token
-        .filter(|t| !t.trim().is_empty())
-        .ok_or_else(|| "GitHub account has no access token. Please reconnect.".to_string())?;
-    connect_github_mcp_session(http.clone(), access_token, endpoints).await
+        .as_deref()
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+    {
+        Some(t) => t.to_string(),
+        None => {
+            let err = "GitHub account has no access token. Please reconnect.".to_string();
+            notify_github_credentials_expired(conn_mutex, &updated, &err, sink);
+            return Err(err);
+        }
+    };
+
+    let session = match connect_github_mcp_session(http.clone(), access_token, endpoints).await {
+        Ok(s) => s,
+        Err(err) => {
+            if is_github_credentials_expired_error(&err) {
+                notify_github_credentials_expired(conn_mutex, &updated, &err, sink);
+            }
+            return Err(err);
+        }
+    };
+
+    match op(session).await {
+        Ok(val) => Ok(val),
+        Err(err) => {
+            if is_github_credentials_expired_error(&err) {
+                notify_github_credentials_expired(conn_mutex, &updated, &err, sink);
+            }
+            Err(err)
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1305,11 +1620,21 @@ pub async fn call_github_mcp_tool(
     project_id: i64,
     tool_name: String,
     arguments: Value,
+    app: AppHandle,
     state: State<'_, DbState>,
     http_state: State<'_, crate::HttpClientState>,
 ) -> Result<Value, String> {
     let _ipc_guard = crate::diagnostics::ipc_guard("call_github_mcp_tool");
-    call_project_github_tool(&http_state.api, &state, project_id, &tool_name, arguments).await
+    let sink = crate::tauri_adapters::TauriGithubEventSink::new(app);
+    call_project_github_tool_with_sink(
+        &http_state.api,
+        &state.0,
+        project_id,
+        &tool_name,
+        arguments,
+        Some(&sink),
+    )
+    .await
 }
 
 #[tauri::command]
@@ -1347,89 +1672,99 @@ pub async fn search_github_issues_with_endpoints(
     params: GithubIssueSearchParams<'_>,
     endpoints: &GithubEndpoints,
 ) -> Result<Vec<GithubIssueSummary>, String> {
+    search_github_issues_with_endpoints_and_sink(http, conn_mutex, params, endpoints, None).await
+}
+
+pub async fn search_github_issues_with_endpoints_and_sink(
+    http: &reqwest::Client,
+    conn_mutex: &Mutex<rusqlite::Connection>,
+    params: GithubIssueSearchParams<'_>,
+    endpoints: &GithubEndpoints,
+    sink: Option<&dyn GithubEventSink>,
+) -> Result<Vec<GithubIssueSummary>, String> {
     let owner = params.owner.trim().to_string();
     let repo = params.repo.trim().to_string();
     if owner.is_empty() || repo.is_empty() {
         return Err("GitHub owner and repo are required.".to_string());
     }
 
-    let mut session = connect_github_mcp_for_context(
-        http,
-        conn_mutex,
-        params.connector_id,
-        params.project_id,
-        endpoints,
-    )
-    .await?;
-
-    let trimmed = params.query.trim();
+    let record =
+        resolve_context_github_connector(conn_mutex, params.connector_id, params.project_id)?;
+    let trimmed = params.query.trim().to_string();
     let per_page = params.max_results.unwrap_or(25).clamp(1, 100);
     let repo_full = format!("{owner}/{repo}");
 
-    // Direct issue number lookup (#123 or 123)
-    let bare_num = trimmed.strip_prefix('#').unwrap_or(trimmed);
-    if !bare_num.is_empty()
-        && bare_num.chars().all(|c| c.is_ascii_digit())
-        && let Ok(issue_number) = bare_num.parse::<i64>()
-    {
-        let detail =
-            fetch_github_issue_detail(&mut session, &owner, &repo, issue_number, false).await?;
-        return Ok(vec![GithubIssueSummary {
-            key: detail.key,
-            number: detail.number,
-            repo: detail.repo,
-            summary: detail.summary,
-            status: detail.status,
-            priority: detail.priority,
-            issue_type: detail.issue_type,
-            assignee: detail.assignee,
-            labels: detail.labels,
-            updated: detail.updated,
-            url: detail.url,
-        }]);
-    }
-
-    if trimmed.is_empty() {
-        let list_args = json!({
-            "owner": owner,
-            "repo": repo,
-            "state": "OPEN",
-            "perPage": per_page,
-        });
-        match session.call_tool("list_issues", list_args).await {
-            Ok(val) => return Ok(parse_github_issue_list(&val, &repo_full)),
-            Err(_) => {
-                // Fall back to search_issues if list_issues isn't supported or errors
-                let search_args = json!({
-                    "query": format!("repo:{repo_full} is:issue is:open"),
-                    "perPage": per_page,
-                    "page": 1,
-                });
-                let val = session.call_tool("search_issues", search_args).await?;
-                return Ok(parse_github_issue_list(&val, &repo_full));
+    run_with_github_mcp_session(http, conn_mutex, record, endpoints, sink, |mut session| {
+        async move {
+            // Direct issue number lookup (#123 or 123)
+            let bare_num = trimmed.strip_prefix('#').unwrap_or(&trimmed);
+            if !bare_num.is_empty()
+                && bare_num.chars().all(|c| c.is_ascii_digit())
+                && let Ok(issue_number) = bare_num.parse::<i64>()
+            {
+                let detail =
+                    fetch_github_issue_detail(&mut session, &owner, &repo, issue_number, false)
+                        .await?;
+                return Ok(vec![GithubIssueSummary {
+                    key: detail.key,
+                    number: detail.number,
+                    repo: detail.repo,
+                    summary: detail.summary,
+                    status: detail.status,
+                    priority: detail.priority,
+                    issue_type: detail.issue_type,
+                    assignee: detail.assignee,
+                    labels: detail.labels,
+                    updated: detail.updated,
+                    url: detail.url,
+                }]);
             }
-        }
-    }
 
-    let search_query = if trimmed.contains("repo:") {
-        if trimmed.contains("is:issue") || trimmed.contains("is:pr") {
-            trimmed.to_string()
-        } else {
-            format!("{trimmed} is:issue")
-        }
-    } else if trimmed.contains("is:issue") || trimmed.contains("is:pr") {
-        format!("repo:{repo_full} {trimmed}")
-    } else {
-        format!("repo:{repo_full} is:issue {trimmed}")
-    };
+            if trimmed.is_empty() {
+                let list_args = json!({
+                    "owner": owner,
+                    "repo": repo,
+                    "state": "OPEN",
+                    "perPage": per_page,
+                });
+                match session.call_tool("list_issues", list_args).await {
+                    Ok(val) => return Ok(parse_github_issue_list(&val, &repo_full)),
+                    Err(err) if is_github_credentials_expired_error(&err) => return Err(err),
+                    Err(_) => {
+                        // Fall back to search_issues if list_issues isn't supported or errors
+                        let search_args = json!({
+                            "query": format!("repo:{repo_full} is:issue is:open"),
+                            "perPage": per_page,
+                            "page": 1,
+                        });
+                        let val = session.call_tool("search_issues", search_args).await?;
+                        return Ok(parse_github_issue_list(&val, &repo_full));
+                    }
+                }
+            }
 
-    let search_args = json!({
-        "query": search_query,
-        "perPage": per_page,
-        "page": 1,
-    });
-    let val = session.call_tool("search_issues", search_args).await?;
-    Ok(parse_github_issue_list(&val, &repo_full))
+            let search_query = if trimmed.contains("repo:") {
+                if trimmed.contains("is:issue") || trimmed.contains("is:pr") {
+                    trimmed
+                } else {
+                    format!("{trimmed} is:issue")
+                }
+            } else if trimmed.contains("is:issue") || trimmed.contains("is:pr") {
+                format!("repo:{repo_full} {trimmed}")
+            } else {
+                format!("repo:{repo_full} is:issue {trimmed}")
+            };
+
+            let search_args = json!({
+                "query": search_query,
+                "perPage": per_page,
+                "page": 1,
+            });
+            let val = session.call_tool("search_issues", search_args).await?;
+            Ok(parse_github_issue_list(&val, &repo_full))
+        }
+    })
+    .await
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1441,11 +1776,13 @@ pub async fn search_github_issues(
     connector_id: Option<String>,
     project_id: Option<i64>,
     max_results: Option<u32>,
+    app: AppHandle,
     state: State<'_, DbState>,
     http_state: State<'_, crate::HttpClientState>,
 ) -> Result<Vec<GithubIssueSummary>, String> {
     let _ipc_guard = crate::diagnostics::ipc_guard("search_github_issues");
-    search_github_issues_with_endpoints(
+    let sink = crate::tauri_adapters::TauriGithubEventSink::new(app);
+    search_github_issues_with_endpoints_and_sink(
         &http_state.api,
         &state.0,
         GithubIssueSearchParams {
@@ -1457,6 +1794,7 @@ pub async fn search_github_issues(
             max_results,
         },
         &GithubEndpoints::default(),
+        Some(&sink),
     )
     .await
 }
@@ -1467,24 +1805,39 @@ pub async fn get_github_issue_with_endpoints(
     params: GithubIssueReadParams<'_>,
     endpoints: &GithubEndpoints,
 ) -> Result<GithubIssueDetail, String> {
+    get_github_issue_with_endpoints_and_sink(http, conn_mutex, params, endpoints, None).await
+}
+
+pub async fn get_github_issue_with_endpoints_and_sink(
+    http: &reqwest::Client,
+    conn_mutex: &Mutex<rusqlite::Connection>,
+    params: GithubIssueReadParams<'_>,
+    endpoints: &GithubEndpoints,
+    sink: Option<&dyn GithubEventSink>,
+) -> Result<GithubIssueDetail, String> {
     let owner = params.owner.trim().to_string();
     let repo = params.repo.trim().to_string();
     if owner.is_empty() || repo.is_empty() {
         return Err("GitHub owner and repo are required.".to_string());
     }
 
-    let mut session = connect_github_mcp_for_context(
+    let record =
+        resolve_context_github_connector(conn_mutex, params.connector_id, params.project_id)?;
+    let issue_number = params.issue_number;
+    run_with_github_mcp_session(
         http,
         conn_mutex,
-        params.connector_id,
-        params.project_id,
+        record,
         endpoints,
+        sink,
+        |mut session| async move {
+            fetch_github_issue_detail(&mut session, &owner, &repo, issue_number, true).await
+        },
     )
-    .await?;
-
-    fetch_github_issue_detail(&mut session, &owner, &repo, params.issue_number, true).await
+    .await
 }
 
+#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub async fn get_github_issue(
     owner: String,
@@ -1492,11 +1845,13 @@ pub async fn get_github_issue(
     issue_number: i64,
     connector_id: Option<String>,
     project_id: Option<i64>,
+    app: AppHandle,
     state: State<'_, DbState>,
     http_state: State<'_, crate::HttpClientState>,
 ) -> Result<GithubIssueDetail, String> {
     let _ipc_guard = crate::diagnostics::ipc_guard("get_github_issue");
-    get_github_issue_with_endpoints(
+    let sink = crate::tauri_adapters::TauriGithubEventSink::new(app);
+    get_github_issue_with_endpoints_and_sink(
         &http_state.api,
         &state.0,
         GithubIssueReadParams {
@@ -1507,6 +1862,7 @@ pub async fn get_github_issue(
             project_id,
         },
         &GithubEndpoints::default(),
+        Some(&sink),
     )
     .await
 }
@@ -1600,9 +1956,19 @@ pub async fn create_github_issue_with_endpoints(
     params: GithubIssueCreateParams<'_>,
     endpoints: &GithubEndpoints,
 ) -> Result<CreatedGithubIssue, String> {
-    let owner = params.owner.trim();
-    let repo = params.repo.trim();
-    let title = params.title.trim();
+    create_github_issue_with_endpoints_and_sink(http, conn_mutex, params, endpoints, None).await
+}
+
+pub async fn create_github_issue_with_endpoints_and_sink(
+    http: &reqwest::Client,
+    conn_mutex: &Mutex<rusqlite::Connection>,
+    params: GithubIssueCreateParams<'_>,
+    endpoints: &GithubEndpoints,
+    sink: Option<&dyn GithubEventSink>,
+) -> Result<CreatedGithubIssue, String> {
+    let owner = params.owner.trim().to_string();
+    let repo = params.repo.trim().to_string();
+    let title = params.title.trim().to_string();
     if owner.is_empty() || repo.is_empty() {
         return Err("GitHub owner and repo are required.".to_string());
     }
@@ -1610,50 +1976,59 @@ pub async fn create_github_issue_with_endpoints(
         return Err("Issue title is required.".to_string());
     }
 
-    let mut session = connect_github_mcp_for_context(
+    let record =
+        resolve_context_github_connector(conn_mutex, params.connector_id, params.project_id)?;
+    let body = params.body.to_string();
+    let labels = params.labels.to_vec();
+
+    run_with_github_mcp_session(
         http,
         conn_mutex,
-        params.connector_id,
-        params.project_id,
+        record,
         endpoints,
-    )
-    .await?;
-
-    let mut write_args = json!({
-        "method": "create",
-        "owner": owner,
-        "repo": repo,
-        "title": title,
-        "body": params.body,
-    });
-    if !params.labels.is_empty()
-        && let Some(obj) = write_args.as_object_mut()
-    {
-        obj.insert("labels".to_string(), json!(params.labels));
-    }
-
-    let val = match session.call_tool(TOOL_ISSUE_WRITE, write_args).await {
-        Ok(v) => v,
-        Err(first_err) => {
-            let mut fallback_args = json!({
+        sink,
+        |mut session| async move {
+            let mut write_args = json!({
+                "method": "create",
                 "owner": owner,
                 "repo": repo,
                 "title": title,
-                "body": params.body,
+                "body": body,
             });
-            if !params.labels.is_empty()
-                && let Some(obj) = fallback_args.as_object_mut()
+            if !labels.is_empty()
+                && let Some(obj) = write_args.as_object_mut()
             {
-                obj.insert("labels".to_string(), json!(params.labels));
+                obj.insert("labels".to_string(), json!(labels));
             }
-            session
-                .call_tool(TOOL_CREATE_ISSUE, fallback_args)
-                .await
-                .map_err(|_| first_err)?
-        }
-    };
 
-    parse_created_github_issue(&val, owner, repo, title)
+            let val = match session.call_tool(TOOL_ISSUE_WRITE, write_args).await {
+                Ok(v) => v,
+                Err(first_err) if is_github_credentials_expired_error(&first_err) => {
+                    return Err(first_err);
+                }
+                Err(first_err) => {
+                    let mut fallback_args = json!({
+                        "owner": owner,
+                        "repo": repo,
+                        "title": title,
+                        "body": body,
+                    });
+                    if !labels.is_empty()
+                        && let Some(obj) = fallback_args.as_object_mut()
+                    {
+                        obj.insert("labels".to_string(), json!(labels));
+                    }
+                    session
+                        .call_tool(TOOL_CREATE_ISSUE, fallback_args)
+                        .await
+                        .map_err(|_| first_err)?
+                }
+            };
+
+            parse_created_github_issue(&val, &owner, &repo, &title)
+        },
+    )
+    .await
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1666,11 +2041,13 @@ pub async fn create_github_issue(
     labels: Vec<String>,
     connector_id: Option<String>,
     project_id: Option<i64>,
+    app: AppHandle,
     state: State<'_, DbState>,
     http_state: State<'_, crate::HttpClientState>,
 ) -> Result<CreatedGithubIssue, String> {
     let _ipc_guard = crate::diagnostics::ipc_guard("create_github_issue");
-    create_github_issue_with_endpoints(
+    let sink = crate::tauri_adapters::TauriGithubEventSink::new(app);
+    create_github_issue_with_endpoints_and_sink(
         &http_state.api,
         &state.0,
         GithubIssueCreateParams {
@@ -1683,6 +2060,7 @@ pub async fn create_github_issue(
             project_id,
         },
         &GithubEndpoints::default(),
+        Some(&sink),
     )
     .await
 }
@@ -2484,13 +2862,56 @@ pub async fn get_task_pr_details_with_endpoints(
     pr_url: &str,
     endpoints: &GithubEndpoints,
 ) -> Result<PullRequestDetails, String> {
+    get_task_pr_details_with_endpoints_and_sink(
+        http, conn_mutex, project_id, pr_url, endpoints, None,
+    )
+    .await
+}
+
+pub async fn get_task_pr_details_with_endpoints_and_sink(
+    http: &reqwest::Client,
+    conn_mutex: &Mutex<rusqlite::Connection>,
+    project_id: i64,
+    pr_url: &str,
+    endpoints: &GithubEndpoints,
+    sink: Option<&dyn GithubEventSink>,
+) -> Result<PullRequestDetails, String> {
     let (owner, repo, pull_number) =
         parse_pr_url(pr_url).ok_or_else(|| format!("Invalid GitHub pull request URL: {pr_url}"))?;
 
-    let mut session = connect_project_github_mcp(http, conn_mutex, project_id, endpoints).await?;
+    let record = resolve_project_github_connector(conn_mutex, project_id)?;
+    let pr_url_owned = pr_url.to_string();
+    run_with_github_mcp_session(
+        http,
+        conn_mutex,
+        record,
+        endpoints,
+        sink,
+        |mut session| async move {
+            fetch_task_pr_details_with_session(
+                &mut session,
+                &owner,
+                &repo,
+                pull_number,
+                &pr_url_owned,
+                endpoints,
+            )
+            .await
+        },
+    )
+    .await
+}
 
+async fn fetch_task_pr_details_with_session(
+    session: &mut McpClient,
+    owner: &str,
+    repo: &str,
+    pull_number: u64,
+    pr_url: &str,
+    endpoints: &GithubEndpoints,
+) -> Result<PullRequestDetails, String> {
     let pr_raw = call_github_tool_checked(
-        &mut session,
+        session,
         "pull_request_read",
         json!({
             "method": "get",
@@ -2564,7 +2985,7 @@ pub async fn get_task_pr_details_with_endpoints(
     // Fetch checks via MCP get_status, and supplement with REST check-runs if needed.
     let mut checks = Vec::new();
     if let Ok(status_raw) = call_github_tool_checked(
-        &mut session,
+        session,
         "pull_request_read",
         json!({
             "method": "get_status",
@@ -2601,7 +3022,7 @@ pub async fn get_task_pr_details_with_endpoints(
 
     // Fetch reviews via MCP get_reviews.
     let reviews = match call_github_tool_checked(
-        &mut session,
+        session,
         "pull_request_read",
         json!({
             "method": "get_reviews",
@@ -2619,7 +3040,7 @@ pub async fn get_task_pr_details_with_endpoints(
 
     // Fetch general PR comments + inline review comments via MCP, with REST fallback.
     let issue_comments = match call_github_tool_checked(
-        &mut session,
+        session,
         "pull_request_read",
         json!({
             "method": "get_comments",
@@ -2649,7 +3070,7 @@ pub async fn get_task_pr_details_with_endpoints(
 
     let (review_comments, resolved_comments_count, review_threads_count) =
         match call_github_tool_checked(
-            &mut session,
+            session,
             "pull_request_read",
             json!({
                 "method": "get_review_comments",
@@ -2715,16 +3136,19 @@ pub async fn get_task_pr_details_with_endpoints(
 pub async fn get_task_pr_details(
     project_id: i64,
     pr_url: String,
+    app: AppHandle,
     state: State<'_, DbState>,
     http_state: State<'_, crate::HttpClientState>,
 ) -> Result<PullRequestDetails, String> {
     let _ipc_guard = crate::diagnostics::ipc_guard("get_task_pr_details");
-    get_task_pr_details_with_endpoints(
+    let sink = crate::tauri_adapters::TauriGithubEventSink::new(app);
+    get_task_pr_details_with_endpoints_and_sink(
         &http_state.api,
         &state.0,
         project_id,
         &pr_url,
         &GithubEndpoints::default(),
+        Some(&sink),
     )
     .await
 }
@@ -3405,5 +3829,162 @@ mod tests {
         let rest_comments = parse_comments_from_value(&rest_payload, "review");
         assert_eq!(rest_comments.len(), 1);
         assert_eq!(rest_comments[0].is_resolved, None);
+    }
+
+    struct RecordingGithubSink {
+        events: Mutex<Vec<GithubCredentialsExpiredPayload>>,
+    }
+
+    impl RecordingGithubSink {
+        fn new() -> Self {
+            Self {
+                events: Mutex::new(Vec::new()),
+            }
+        }
+
+        fn take(&self) -> Vec<GithubCredentialsExpiredPayload> {
+            std::mem::take(&mut *self.events.lock().unwrap())
+        }
+    }
+
+    impl GithubEventSink for RecordingGithubSink {
+        fn emit_credentials_expired(&self, payload: &GithubCredentialsExpiredPayload) {
+            self.events.lock().unwrap().push(payload.clone());
+        }
+    }
+
+    #[test]
+    fn detects_expired_or_invalid_github_credentials_errors() {
+        assert!(is_github_credentials_expired_error(
+            "GitHub MCP initialize HTTP 401 Unauthorized: Bad credentials"
+        ));
+        assert!(is_github_credentials_expired_error(
+            "GitHub MCP tools/call HTTP 401 Unauthorized: token expired"
+        ));
+        assert!(is_github_credentials_expired_error(
+            "GitHub MCP error (-32001): Unauthorized"
+        ));
+        assert!(is_github_credentials_expired_error(
+            "GitHub API returned HTTP 401"
+        ));
+        assert!(is_github_credentials_expired_error(
+            "The refresh token passed is incorrect or expired.. Please reconnect the GitHub account."
+        ));
+        assert!(is_github_credentials_expired_error(
+            "bad_refresh_token. Please reconnect the GitHub account."
+        ));
+        assert!(is_github_credentials_expired_error(
+            "GitHub account has no access token. Please reconnect."
+        ));
+        assert!(is_github_credentials_expired_error(
+            "GitHub token refresh returned HTTP 403 Forbidden: Bad credentials"
+        ));
+
+        // Non-credential / transient errors must not trigger reconnect flow
+        assert!(!is_github_credentials_expired_error(
+            "GitHub MCP create_pull_request HTTP 404 Not Found: Not Found"
+        ));
+        assert!(!is_github_credentials_expired_error(
+            "GitHub MCP tools/call HTTP 403 Forbidden: API rate limit exceeded"
+        ));
+        assert!(!is_github_credentials_expired_error(
+            "GitHub MCP initialize HTTP 502 Bad Gateway"
+        ));
+        assert!(!is_github_credentials_expired_error(
+            "Failed refreshing github token: connection refused"
+        ));
+        assert!(!is_github_credentials_expired_error(
+            "Project 'demo' has no GitHub account assigned. Assign one in Projects."
+        ));
+    }
+
+    #[test]
+    fn refresh_github_token_emits_when_access_token_missing_or_expired_without_refresh() {
+        let dir = crate::test_support::tempdir().unwrap();
+        let repo_dir = dir.path().join("repo");
+        std::fs::create_dir_all(&repo_dir).unwrap();
+
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        crate::db::init_schema(&conn).unwrap();
+        let project = crate::db::add_project(&conn, repo_dir.to_str().unwrap()).unwrap();
+
+        let missing_tok = ConnectorRecord {
+            id: "github:missing".to_string(),
+            provider: PROVIDER_ID.to_string(),
+            endpoint: MCP_ENDPOINT.to_string(),
+            client_id: Some("cid".to_string()),
+            client_secret: None,
+            access_token: None,
+            refresh_token: None,
+            token_expires_at: None,
+            scope: Some("repo".to_string()),
+            account_name: Some("@octocat".to_string()),
+            account_email: None,
+            account_id: Some("1".to_string()),
+            tenant_id: None,
+            tenant_name: None,
+            tenant_url: None,
+            sites_json: None,
+            status: "connected".to_string(),
+            last_error: None,
+            updated_at: String::new(),
+            created_at: String::new(),
+        };
+        upsert_connector(&conn, &missing_tok).unwrap();
+
+        let expired_no_rt = ConnectorRecord {
+            id: "github:expired".to_string(),
+            access_token: Some("ghu_old".to_string()),
+            token_expires_at: Some(1),
+            account_name: Some("@hubot".to_string()),
+            ..missing_tok.clone()
+        };
+        upsert_connector(&conn, &expired_no_rt).unwrap();
+        set_project_github_connector(&conn, project.id, Some(&expired_no_rt.id)).unwrap();
+
+        let conn_mutex = Mutex::new(conn);
+        let http = reqwest::Client::new();
+        let sink = RecordingGithubSink::new();
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+
+        let err1 = rt
+            .block_on(refresh_github_token_if_needed_with_sink(
+                &http,
+                &conn_mutex,
+                missing_tok,
+                &GithubEndpoints::default(),
+                Some(&sink),
+            ))
+            .unwrap_err();
+        assert!(err1.contains("no access token"));
+
+        let err2 = rt
+            .block_on(get_project_github_token_with_endpoints_and_sink(
+                &http,
+                &conn_mutex,
+                project.id,
+                &GithubEndpoints::default(),
+                Some(&sink),
+            ))
+            .unwrap_err();
+        assert!(err2.contains("expired"));
+
+        let events = sink.take();
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0].connector_id.as_deref(), Some("github:missing"));
+        assert_eq!(events[0].account_name.as_deref(), Some("@octocat"));
+        assert_eq!(events[1].connector_id.as_deref(), Some("github:expired"));
+        assert_eq!(events[1].account_name.as_deref(), Some("@hubot"));
+
+        let guard = conn_mutex.lock().unwrap();
+        let saved1 = get_connector(&guard, "github:missing").unwrap().unwrap();
+        let saved2 = get_connector(&guard, "github:expired").unwrap().unwrap();
+        assert_eq!(saved1.status, "error");
+        assert_eq!(saved2.status, "error");
+        assert!(saved2.last_error.as_deref().unwrap().contains("expired"));
     }
 }

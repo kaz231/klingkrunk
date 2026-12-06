@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { TOAST_TYPE } from "./ToastBanner.svelte";
+import { TOAST_TYPE } from "$lib/ui";
 import {
   formatIssueCreatedToast,
   formatIssueHostingLabel,

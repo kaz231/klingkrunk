@@ -17,6 +17,7 @@ export {
   onTerminalOutputWithReady,
   onTerminalExitWithReady,
   onIssueDraftProgress,
+  onGithubCredentialsExpired,
 } from "./events.js";
 
 export {

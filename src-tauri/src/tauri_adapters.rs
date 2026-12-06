@@ -571,6 +571,30 @@ impl PrRefreshTrigger for TauriPrRefreshTrigger {
     }
 }
 
+pub struct TauriGithubEventSink {
+    app: AppHandle,
+}
+
+impl TauriGithubEventSink {
+    pub fn new(app: AppHandle) -> Self {
+        Self { app }
+    }
+}
+
+impl github_mcp::GithubEventSink for TauriGithubEventSink {
+    fn emit_credentials_expired(&self, payload: &github_mcp::GithubCredentialsExpiredPayload) {
+        if let Err(err) = self
+            .app
+            .emit(github_mcp::GITHUB_CREDENTIALS_EXPIRED_EVENT, payload)
+        {
+            eprintln!(
+                "[github_mcp] failed to emit {}: {err}",
+                github_mcp::GITHUB_CREDENTIALS_EXPIRED_EVENT
+            );
+        }
+    }
+}
+
 pub struct TauriWorkflowMcpBridge {
     app: AppHandle,
 }
@@ -590,12 +614,14 @@ impl WorkflowMcpBridge for TauriWorkflowMcpBridge {
     ) -> Result<serde_json::Value, String> {
         let state = self.app.state::<DbState>();
         let http_state = self.app.state::<HttpClientState>();
-        tauri::async_runtime::block_on(github_mcp::call_project_github_tool_with_conn(
+        let sink = TauriGithubEventSink::new(self.app.clone());
+        tauri::async_runtime::block_on(github_mcp::call_project_github_tool_with_sink(
             &http_state.api,
             &state.0,
             project_id,
             tool_name,
             arguments,
+            Some(&sink),
         ))
     }
 
@@ -612,7 +638,8 @@ impl WorkflowMcpBridge for TauriWorkflowMcpBridge {
     ) -> Result<github_mcp::CreatePrOutcome, String> {
         let state = self.app.state::<DbState>();
         let http_state = self.app.state::<HttpClientState>();
-        tauri::async_runtime::block_on(github_mcp::find_or_create_pull_request(
+        let sink = TauriGithubEventSink::new(self.app.clone());
+        tauri::async_runtime::block_on(github_mcp::find_or_create_pull_request_with_sink(
             &http_state.api,
             &state.0,
             project_id,
@@ -623,6 +650,7 @@ impl WorkflowMcpBridge for TauriWorkflowMcpBridge {
             title,
             body,
             draft,
+            Some(&sink),
         ))
     }
 
@@ -742,6 +770,14 @@ impl pr_poller::PrNotificationSink for TauriPrNotificationSink {
     ) -> Result<bool, String> {
         build_tauri_workflow_runner(self.app.clone()).start_pr_review_sub_workflow(task_id, review)
     }
+
+    fn emit_github_credentials_expired(
+        &self,
+        payload: &github_mcp::GithubCredentialsExpiredPayload,
+    ) {
+        use github_mcp::GithubEventSink;
+        TauriGithubEventSink::new(self.app.clone()).emit_credentials_expired(payload);
+    }
 }
 
 pub struct TauriPrPollerRepo {
@@ -820,6 +856,15 @@ impl pr_poller::PrPollerRepo for TauriPrPollerRepo {
             }
         })
     }
+
+    fn mark_project_github_credentials_expired(
+        &self,
+        project_id: i64,
+        err: &str,
+    ) -> Option<github_mcp::GithubCredentialsExpiredPayload> {
+        let db_state = self.app.state::<DbState>();
+        github_mcp::mark_project_github_credentials_expired(&db_state.0, project_id, err)
+    }
 }
 
 pub fn start_pr_poller(app: AppHandle) -> pr_poller::PrPollerState {
@@ -841,14 +886,32 @@ pub async fn squash_merge_task_pr(app: &AppHandle, task_id: i64) -> Result<(), S
     let repo = TauriPrPollerRepo::new(app.clone());
     let http = app.state::<HttpClientState>().api.clone();
     let poller = app.state::<pr_poller::PrPollerState>();
-    pr_poller::squash_merge_task_pr(
+    let res = pr_poller::squash_merge_task_pr(
         &repo,
         &http,
         &pr_poller::GithubApiConfig::default(),
         &poller,
         task_id,
     )
-    .await
+    .await;
+    if let Err(ref err) = res
+        && github_mcp::is_github_credentials_expired_error(err)
+    {
+        use github_mcp::GithubEventSink;
+        use pr_poller::PrPollerRepo;
+        let payload = repo
+            .get_task(task_id)
+            .ok()
+            .flatten()
+            .and_then(|task| repo.mark_project_github_credentials_expired(task.project_id, err))
+            .unwrap_or(github_mcp::GithubCredentialsExpiredPayload {
+                connector_id: None,
+                account_name: None,
+                error: err.clone(),
+            });
+        TauriGithubEventSink::new(app.clone()).emit_credentials_expired(&payload);
+    }
+    res
 }
 
 #[tauri::command]

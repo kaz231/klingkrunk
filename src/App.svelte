@@ -15,7 +15,13 @@
   import { setTerminalsContext } from "./lib/terminals.js";
   import { STEP_TYPE_PR_REVIEW } from "./lib/timeline.js";
   import { createAppStores, createRouterStore } from "./lib/stores/index.js";
-  import { Button, BUTTON_SIZE, BUTTON_VARIANT } from "$lib/ui";
+  import {
+    Button,
+    BUTTON_SIZE,
+    BUTTON_VARIANT,
+    ToastBanner,
+    TOAST_TYPE,
+  } from "$lib/ui";
   import Sidebar from "./lib/Sidebar.svelte";
   import SettingsDialog from "./lib/SettingsDialog.svelte";
   import CreateTaskDialog from "./lib/CreateTaskDialog.svelte";
@@ -31,11 +37,16 @@
   import RightSidebar from "./lib/RightSidebar.svelte";
   import StatusFooter from "./lib/StatusFooter.svelte";
   import ForceArchiveDialog from "./lib/ForceArchiveDialog.svelte";
-  import ToastBanner, { TOAST_TYPE } from "./lib/ToastBanner.svelte";
+  import GithubReconnectDialog from "./lib/GithubReconnectDialog.svelte";
+
+  const TOAST_KIND = Object.freeze({
+    GITHUB_CREDENTIALS_EXPIRED: "github_credentials_expired",
+  });
 
   let now = $state(Date.now());
   let settingsOpen = $state(false);
   let settingsSection = $state("connectors");
+  let githubReconnectOpen = $state(false);
   let createTaskOpen = $state(false);
   let taskToDelete = $state(null);
   let rightSidebar = $state(null);
@@ -84,6 +95,23 @@
     toast = { id: ++toastSeq, message, type, ...extra };
   }
 
+  function handleGithubCredentialsExpired() {
+    if (githubReconnectOpen) return;
+    if (toast?.kind === TOAST_KIND.GITHUB_CREDENTIALS_EXPIRED) return;
+    showToast(
+      "GitHub MCP credentials expired. Reconnect your account to continue.",
+      TOAST_TYPE.ERROR,
+      {
+        kind: TOAST_KIND.GITHUB_CREDENTIALS_EXPIRED,
+        persistent: true,
+        actionLabel: "Reconnect",
+        onAction: () => {
+          githubReconnectOpen = true;
+        },
+      },
+    );
+  }
+
   function openSettings(section = "connectors") {
     settingsSection = section;
     settingsOpen = true;
@@ -99,6 +127,7 @@
   } = createAppStores({
     router,
     onToast: showToast,
+    onGithubCredentialsExpired: handleGithubCredentialsExpired,
     onOpenSidebar: (sidebar) => {
       rightSidebar = sidebar;
     },
@@ -489,6 +518,12 @@
         settingsOpen = false;
         settingsSection = "connectors";
       }}
+    />
+
+    <GithubReconnectDialog
+      open={githubReconnectOpen}
+      onConnected={connectorsStore.handleGithubAccountsChanged}
+      onClose={() => (githubReconnectOpen = false)}
     />
   </div>
 
