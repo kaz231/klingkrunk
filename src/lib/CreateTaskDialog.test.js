@@ -97,12 +97,14 @@ const defaultProjects = [
     id: 1,
     name: "Alpha",
     path: "/tmp/Alpha",
+    issue_source: "jira",
     github_connector_id: "gh-1",
   },
   {
     id: 2,
     name: "Beta",
     path: "/tmp/Beta",
+    issue_source: "github",
     github_connector_id: null,
   },
 ];
@@ -246,21 +248,15 @@ describe("CreateTaskDialog", () => {
 
     const jiraDeferred = createDeferred();
     apiMocks.searchAtlassianIssues.mockReturnValue(jiraDeferred.promise);
-    apiMocks.searchGithubIssues.mockResolvedValue([
-      {
-        key: "#7",
-        number: 7,
-        summary: "Fix race",
-        status: "open",
-      },
-    ]);
+    const ghDeferred = createDeferred();
+    apiMocks.searchGithubIssues.mockReturnValueOnce(ghDeferred.promise);
     const aiDeferred = createDeferred();
     apiMocks.generateBranchTitle.mockReturnValue(aiDeferred.promise);
 
     render(CreateTaskDialog, { props: baseProps() });
     await flushUi();
 
-    // Rapid switch Alpha -> Beta before Alpha fetches resolve
+    // Rapid switch Alpha (jira) -> Beta (github) before Alpha fetches resolve
     const projectSelect = screen.getByLabelText("Project");
     await fireEvent.change(projectSelect, { target: { value: "2" } });
     await flushUi();
@@ -273,16 +269,28 @@ describe("CreateTaskDialog", () => {
     await flushUi();
     expect(screen.queryByText(/Stale Alpha Flow/)).toBeNull();
 
-    // Step 1: auto-search Jira starts pending, switch to GitHub before it resolves
+    // Step 1: Beta has issue_source = github -> loads GitHub issues directly without provider toggle
     await fireEvent.click(screen.getByRole("button", { name: "Next" }));
     await flushUi();
-
-    await fireEvent.click(
-      screen.getByRole("button", { name: "GitHub Issues" }),
+    expect(screen.queryByRole("button", { name: "Atlassian Jira" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "GitHub Issues" })).toBeNull();
+    expect(screen.getByTestId("issue-source-display").textContent).toContain(
+      "GitHub Issues",
     );
-    await flushUi();
 
-    // Late Jira results must not overwrite GitHub list
+    // Resolve GitHub search
+    ghDeferred.resolve([
+      {
+        key: "#7",
+        number: 7,
+        summary: "Fix race",
+        status: "open",
+      },
+    ]);
+    await flushUi();
+    expect(screen.getByText("#7")).toBeTruthy();
+
+    // Late Jira results (if any) must not overwrite GitHub list
     jiraDeferred.resolve([{ key: "OLD-1", summary: "Late Jira" }]);
     await flushUi();
     expect(screen.queryByText("OLD-1")).toBeNull();
@@ -570,5 +578,78 @@ describe("CreateTaskDialog", () => {
         additionalContext: "Focus on retry backoff",
       }),
     );
+  });
+
+  it("filters Step 2 to the selected project issue source, updates on project change, and keeps disconnected source active", async () => {
+    apiMocks.detectProjectGithubRepo.mockResolvedValue(["acme", "beta"]);
+    apiMocks.searchAtlassianIssues.mockResolvedValue([
+      { key: "JIRA-1", summary: "Jira issue" },
+    ]);
+    apiMocks.searchGithubIssues.mockResolvedValue([
+      { key: "#12", number: 12, summary: "GitHub issue" },
+    ]);
+
+    // 1) Jira project with Atlassian disconnected & GitHub connected -> stays on Jira prompt
+    const { rerender } = render(CreateTaskDialog, {
+      props: baseProps({
+        connectorStatus: { status: "disconnected" },
+      }),
+    });
+    await flushUi();
+
+    await fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    await flushUi();
+
+    expect(screen.getByTestId("issue-source-display").textContent).toContain(
+      "Atlassian Jira",
+    );
+    expect(screen.queryByText(/GitHub Issues/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Atlassian Jira" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "GitHub Issues" })).toBeNull();
+    expect(screen.getByText("Atlassian MCP v2 is not connected")).toBeTruthy();
+    expect(apiMocks.searchGithubIssues).not.toHaveBeenCalled();
+
+    // 2) Switch to GitHub project (Beta) when GitHub is disconnected & Atlassian is connected -> stays on GitHub prompt
+    await fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    await rerender(
+      baseProps({
+        connectorStatus: { status: "connected" },
+        githubAccounts: [],
+      }),
+    );
+    await flushUi();
+    await fireEvent.change(screen.getByLabelText("Project"), {
+      target: { value: "2" },
+    });
+    await flushUi();
+    await fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    await flushUi();
+
+    expect(screen.getByTestId("issue-source-display").textContent).toContain(
+      "GitHub Issues",
+    );
+    expect(screen.queryByText(/Atlassian Jira/)).toBeNull();
+    expect(screen.getByText("No GitHub account connected")).toBeTruthy();
+    expect(apiMocks.searchAtlassianIssues).not.toHaveBeenCalled();
+
+    // 3) Connect both connectors -> Beta loads GitHub issues; switching back to Alpha loads Jira issues
+    await rerender(baseProps());
+    await flushUi();
+    expect(screen.getByText("#12")).toBeTruthy();
+    expect(screen.queryByText("JIRA-1")).toBeNull();
+
+    await fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    await fireEvent.change(screen.getByLabelText("Project"), {
+      target: { value: "1" },
+    });
+    await flushUi();
+    await fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    await flushUi();
+
+    expect(screen.getByTestId("issue-source-display").textContent).toContain(
+      "Atlassian Jira",
+    );
+    expect(screen.getByText("JIRA-1")).toBeTruthy();
+    expect(screen.queryByText("#12")).toBeNull();
   });
 });

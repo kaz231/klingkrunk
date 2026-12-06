@@ -1,4 +1,5 @@
 use super::connectors::get_connector;
+use super::issue_specs::{ISSUE_HOSTING_GITHUB, ISSUE_HOSTING_JIRA, IssueHosting};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 use std::path::Path;
@@ -8,6 +9,7 @@ pub struct Project {
     pub id: i64,
     pub name: String,
     pub path: String,
+    pub issue_source: String,
     pub github_connector_id: Option<String>,
     pub slack_connector_id: Option<String>,
     pub updated_at: String,
@@ -19,17 +21,29 @@ fn row_to_project(row: &rusqlite::Row<'_>) -> Result<Project, rusqlite::Error> {
         id: row.get(0)?,
         name: row.get(1)?,
         path: row.get(2)?,
-        github_connector_id: row.get(3)?,
-        slack_connector_id: row.get(4)?,
-        updated_at: row.get(5)?,
-        created_at: row.get(6)?,
+        issue_source: row.get(3)?,
+        github_connector_id: row.get(4)?,
+        slack_connector_id: row.get(5)?,
+        updated_at: row.get(6)?,
+        created_at: row.get(7)?,
     })
+}
+
+/// Validates that `issue_source` is either `"jira"` or `"github"`.
+pub fn validate_issue_source(issue_source: &str) -> Result<IssueHosting, String> {
+    match issue_source {
+        ISSUE_HOSTING_JIRA => Ok(IssueHosting::Jira),
+        ISSUE_HOSTING_GITHUB => Ok(IssueHosting::Github),
+        _ => Err(format!(
+            "Invalid issue source '{issue_source}'; expected '{ISSUE_HOSTING_JIRA}' or '{ISSUE_HOSTING_GITHUB}'"
+        )),
+    }
 }
 
 /// Returns all projects ordered by most recently updated first.
 pub fn list_projects(conn: &Connection) -> Result<Vec<Project>, rusqlite::Error> {
     let mut stmt = conn.prepare(
-        "SELECT id, name, path, github_connector_id, slack_connector_id, updated_at, created_at
+        "SELECT id, name, path, issue_source, github_connector_id, slack_connector_id, updated_at, created_at
          FROM projects
          ORDER BY updated_at DESC, id DESC",
     )?;
@@ -64,7 +78,7 @@ pub fn insert_or_update_project(conn: &Connection, folder_path: &str) -> Result<
          ON CONFLICT(path) DO UPDATE SET
              name = excluded.name,
              updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
-         RETURNING id, name, path, github_connector_id, slack_connector_id, updated_at, created_at",
+         RETURNING id, name, path, issue_source, github_connector_id, slack_connector_id, updated_at, created_at",
         params![name, folder_path],
         row_to_project,
     )
@@ -81,11 +95,35 @@ pub fn add_project(conn: &Connection, folder_path: &str) -> Result<Project, Stri
 /// Fetches a project by ID.
 pub fn get_project(conn: &Connection, id: i64) -> Result<Option<Project>, rusqlite::Error> {
     conn.query_row(
-        "SELECT id, name, path, github_connector_id, slack_connector_id, updated_at, created_at FROM projects WHERE id = ?1",
+        "SELECT id, name, path, issue_source, github_connector_id, slack_connector_id, updated_at, created_at FROM projects WHERE id = ?1",
         params![id],
         row_to_project,
     )
     .optional()
+}
+
+/// Validates and updates the configured issue source (`"jira"` or `"github"`) for a project.
+pub fn set_project_issue_source(
+    conn: &Connection,
+    project_id: i64,
+    issue_source: &str,
+) -> Result<Project, String> {
+    let validated = validate_issue_source(issue_source)?;
+    let changed = conn
+        .execute(
+            "UPDATE projects
+             SET issue_source = ?2,
+                 updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+             WHERE id = ?1",
+            params![project_id, validated.as_str()],
+        )
+        .map_err(|e| e.to_string())?;
+    if changed == 0 {
+        return Err(format!("Project {project_id} not found"));
+    }
+    get_project(conn, project_id)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("Project {project_id} not found"))
 }
 
 /// Assigns (or clears) the GitHub connector ID for a project.
@@ -283,6 +321,7 @@ mod tests {
         let first = add_project(&conn, alpha_str).unwrap();
         assert_eq!(first.name, "alpha-app");
         assert_eq!(first.path, alpha_str);
+        assert_eq!(first.issue_source, ISSUE_HOSTING_JIRA);
 
         let second = add_project(&conn, beta_str).unwrap();
         assert_eq!(second.name, "beta-lib");
@@ -507,5 +546,47 @@ mod tests {
 
         let cleared = set_project_slack_connector(&conn, proj.id, None).unwrap();
         assert_eq!(cleared.slack_connector_id, None);
+    }
+
+    #[test]
+    fn set_project_issue_source_updates_and_validates() {
+        let base = crate::test_support::tempdir().unwrap();
+        let proj_dir = base.path().join("issue-src-proj");
+        fs::create_dir_all(&proj_dir).unwrap();
+
+        let conn = Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+
+        let proj = add_project(&conn, proj_dir.to_str().unwrap()).unwrap();
+        assert_eq!(proj.issue_source, ISSUE_HOSTING_JIRA);
+
+        let updated_gh = set_project_issue_source(&conn, proj.id, ISSUE_HOSTING_GITHUB).unwrap();
+        assert_eq!(updated_gh.issue_source, ISSUE_HOSTING_GITHUB);
+        assert_eq!(
+            get_project(&conn, proj.id).unwrap().unwrap().issue_source,
+            ISSUE_HOSTING_GITHUB
+        );
+
+        // Re-adding the same path preserves the saved issue_source.
+        let readded = add_project(&conn, proj_dir.to_str().unwrap()).unwrap();
+        assert_eq!(readded.issue_source, ISSUE_HOSTING_GITHUB);
+
+        let updated_jira = set_project_issue_source(&conn, proj.id, ISSUE_HOSTING_JIRA).unwrap();
+        assert_eq!(updated_jira.issue_source, ISSUE_HOSTING_JIRA);
+
+        for invalid in ["", "gitlab", "JIRA", " github ", "linear"] {
+            let err = set_project_issue_source(&conn, proj.id, invalid).unwrap_err();
+            assert!(
+                err.contains("Invalid issue source"),
+                "unexpected error for '{invalid}': {err}"
+            );
+        }
+        assert_eq!(
+            get_project(&conn, proj.id).unwrap().unwrap().issue_source,
+            ISSUE_HOSTING_JIRA
+        );
+
+        let missing_err = set_project_issue_source(&conn, 9999, ISSUE_HOSTING_GITHUB).unwrap_err();
+        assert!(missing_err.contains("not found"));
     }
 }

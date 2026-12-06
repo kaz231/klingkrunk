@@ -447,7 +447,7 @@ test.describe("Tier 4 — Real-World End-to-End Application Scenarios", () => {
   test("Scenario 4 (F1, F4, F8, F9): Settings & multi-connector setup — Device Flow, Slack, notifications, LLM download/profiler, GitHub Issues & AI task", async ({
     app,
   }) => {
-    const project = createProject({ id: 1 });
+    const project = createProject({ id: 1, issue_source: "github" });
     await app.page.clock.install();
     await app.boot(
       createEmptySeed({

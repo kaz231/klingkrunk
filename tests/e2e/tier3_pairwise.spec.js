@@ -857,7 +857,7 @@ test.describe("Tier 3 — Pairwise Cross-Feature Integration (F1–F9)", () => {
   test("Pair 9 (F9 + F1/F4/F8): Settings 3 tabs unlock GitHub Issues, Notifications toggle, LLM download + toast/footer & AI branch profiler", async ({
     app,
   }) => {
-    const project = createProject({ id: 1 });
+    const project = createProject({ id: 1, issue_source: "github" });
     await app.page.clock.install();
     await app.boot(
       createEmptySeed({
@@ -964,7 +964,7 @@ test.describe("Tier 3 — Pairwise Cross-Feature Integration (F1–F9)", () => {
     await app.issues.searchGithub("#42");
     await expect(app.issues.githubResults).toContainText("#42");
 
-    // Create Task wizard -> auto-switches to GitHub provider -> AI branch title
+    // Create Task wizard -> uses project's GitHub issue source -> AI branch title
     await app.sidebar.openNewTask();
     const createDialog = app.createTaskDialog;
     await expect(createDialog.workflowSelect).toHaveValue("1");

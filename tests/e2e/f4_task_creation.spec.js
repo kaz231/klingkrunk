@@ -220,6 +220,7 @@ test.describe("Tier 1 — F4 Task Creation Wizard Core Flows", () => {
     });
     await app.boot(
       createPopulatedSeed({
+        projects: [createProject({ issue_source: "github" })],
         workflows: [
           createWorkflow({
             id: 1,
@@ -239,7 +240,9 @@ test.describe("Tier 1 — F4 Task Creation Wizard Core Flows", () => {
     const dialog = app.createTaskDialog;
     await dialog.next();
 
-    await dialog.switchToGithubIssues();
+    await expect(dialog.providerToggleButtons).toHaveCount(0);
+    await expect(dialog.issueSourceDisplay).toContainText("GitHub Issues");
+    await expect(dialog.root.getByText("Atlassian Jira")).toHaveCount(0);
     await expect(dialog.root.getByText("acme/klingkrunk")).toBeVisible();
     await expect(dialog.githubAccountSelect).toHaveValue("gh-1");
 
@@ -316,19 +319,21 @@ test.describe("Tier 1 — F4 Task Creation Wizard Core Flows", () => {
     ).toBeVisible();
   });
 
-  test("T1.6 Switching project in Step 1 and switching issue provider in Step 2 resets stale state", async ({
+  test("T1.6 Switching project in Step 1 updates Step 2 issue source and resets stale state", async ({
     app,
   }) => {
     const projA = createProject({
       id: 1,
       name: "alpha",
       path: "/Users/dev/Projects/alpha",
+      issue_source: "jira",
       updated_at: "2026-11-28T10:05:00Z",
     });
     const projB = createProject({
       id: 2,
       name: "beta",
       path: "/Users/dev/Projects/beta",
+      issue_source: "github",
       updated_at: "2026-11-28T10:00:00Z",
     });
     const wfA = createWorkflow({
@@ -353,6 +358,9 @@ test.describe("Tier 1 — F4 Task Creation Wizard Core Flows", () => {
           [projA.path]: ["acme", "alpha"],
           [projB.path]: ["acme", "beta"],
         },
+        jiraIssues: [
+          createJiraIssue({ key: "ALPHA-1", summary: "Alpha Jira issue" }),
+        ],
         githubIssues: [
           createGithubIssue({
             number: 11,
@@ -372,26 +380,22 @@ test.describe("Tier 1 — F4 Task Creation Wizard Core Flows", () => {
     const dialog = app.createTaskDialog;
     await dialog.next();
 
-    await dialog.switchToGithubIssues();
-    await expect(dialog.root.getByText("acme/alpha")).toBeVisible();
-    await dialog.selectIssue("#11");
+    await expect(dialog.providerToggleButtons).toHaveCount(0);
+    await expect(dialog.issueSourceDisplay).toContainText("Atlassian Jira");
+    await expect(dialog.root.getByText("GitHub Issues")).toHaveCount(0);
+    await dialog.selectIssue("ALPHA-1");
     await expect(dialog.nextButton).toBeEnabled();
 
-    // Switching provider clears selection & disables Next
-    await dialog.switchToJiraIssues();
-    await expect(dialog.nextButton).toBeDisabled();
-
-    // Re-select GitHub issue, go Back to Step 1, switch project to beta
-    await dialog.switchToGithubIssues();
-    await dialog.selectIssue("#11");
     await dialog.back();
-
     await app.clearCalls();
     await dialog.selectProject("2");
     await expect(dialog.workflowSelect).toHaveValue("2");
 
     await dialog.next();
+    await expect(dialog.issueSourceDisplay).toContainText("GitHub Issues");
+    await expect(dialog.root.getByText("Atlassian Jira")).toHaveCount(0);
     await expect(dialog.root.getByText("acme/beta")).toBeVisible();
+    await expect(dialog.issueOption("ALPHA-1")).toHaveCount(0);
     await expect(dialog.issueOption("#11")).toHaveCount(0);
     await expect(dialog.issueOption("#22")).toBeVisible();
     await expect(dialog.nextButton).toBeDisabled();
@@ -404,6 +408,7 @@ test.describe("Tier 2 — F4 Task Creation Wizard Boundary & Error Cases", () =>
   }) => {
     await app.boot(
       createPopulatedSeed({
+        projects: [createProject({ issue_source: "github" })],
         githubRepoByPath: {},
       }),
     );
@@ -411,8 +416,8 @@ test.describe("Tier 2 — F4 Task Creation Wizard Boundary & Error Cases", () =>
     await app.sidebar.openNewTask();
     const dialog = app.createTaskDialog;
     await dialog.next();
-    await dialog.switchToGithubIssues();
 
+    await expect(dialog.issueSourceDisplay).toContainText("GitHub Issues");
     await expect(
       dialog.root.getByText("No GitHub remote detected for klingkrunk"),
     ).toBeVisible();
@@ -423,21 +428,25 @@ test.describe("Tier 2 — F4 Task Creation Wizard Boundary & Error Cases", () =>
     await expect(dialog.nextButton).toBeDisabled();
   });
 
-  test("T2.2 Disconnected Atlassian and GitHub warnings with Open Connector Settings shortcut", async ({
+  test("T2.2 Disconnected Atlassian and GitHub warnings stay on project issue source with Open Connector Settings shortcut", async ({
     app,
     openAppPage,
   }) => {
-    // Part A: Atlassian disconnected & GitHub disconnected
+    // Part A: Jira project with Atlassian disconnected & GitHub connected -> stays on Jira prompt
     await app.boot(
       createPopulatedSeed({
+        projects: [createProject({ issue_source: "jira" })],
         atlassianStatus: createAtlassianStatus({ status: "disconnected" }),
-        githubAccounts: [],
+        githubAccounts: [createGithubAccount({ id: "gh-1" })],
       }),
     );
 
     await app.sidebar.openNewTask();
     await app.createTaskDialog.next();
 
+    await expect(app.createTaskDialog.issueSourceDisplay).toContainText(
+      "Atlassian Jira",
+    );
     await expect(
       app.createTaskDialog.root.getByText("Atlassian MCP v2 is not connected"),
     ).toBeVisible();
@@ -446,10 +455,11 @@ test.describe("Tier 2 — F4 Task Creation Wizard Boundary & Error Cases", () =>
     await expect(app.settingsDialog.root).toBeVisible();
     await expect(app.settingsDialog.connectorsHeading).toBeVisible();
 
-    // Part B: Atlassian connected, GitHub disconnected (fresh page)
+    // Part B: GitHub project with Atlassian connected & GitHub disconnected -> stays on GitHub prompt
     const appB = await openAppPage();
     await appB.boot(
       createPopulatedSeed({
+        projects: [createProject({ issue_source: "github" })],
         atlassianStatus: createAtlassianStatus({ status: "connected" }),
         githubAccounts: [],
       }),
@@ -457,8 +467,10 @@ test.describe("Tier 2 — F4 Task Creation Wizard Boundary & Error Cases", () =>
 
     await appB.sidebar.openNewTask();
     await appB.createTaskDialog.next();
-    await appB.createTaskDialog.switchToGithubIssues();
 
+    await expect(appB.createTaskDialog.issueSourceDisplay).toContainText(
+      "GitHub Issues",
+    );
     await expect(
       appB.createTaskDialog.root.getByText("No GitHub account connected"),
     ).toBeVisible();

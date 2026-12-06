@@ -2,6 +2,7 @@ import {
   createEmptySeed,
   createGitInfo,
   createGithubAccount,
+  createGithubIssue,
   createPopulatedSeed,
   createProject,
   createProjectTechnologies,
@@ -664,6 +665,75 @@ test.describe("Tier 2 — F2 Projects Boundary & Error Cases", () => {
     await expect(app.projectPage.pathValue).toHaveText(plainProject.path);
     await expect(app.projectPage.branchValue).toHaveText(
       "Not a git repository",
+    );
+  });
+
+  test("T2.8 Project issue source selector persists, filters New Task dialog, and handles save errors", async ({
+    app,
+    openAppPage,
+  }) => {
+    await app.boot(
+      createPopulatedSeed({
+        githubIssues: [
+          createGithubIssue({
+            number: 42,
+            summary: "Support project issue source",
+          }),
+        ],
+      }),
+    );
+
+    await app.sidebar.openProjects();
+    await app.projects.openProject("klingkrunk");
+    await expect(app.projectPage.issueSourceSelect).toHaveValue("jira");
+
+    await app.projectPage.selectIssueSource("github");
+    await expect
+      .poll(async () => (await app.getCalls("set_project_issue_source")).length)
+      .toBe(1);
+    expect((await app.getCalls("set_project_issue_source"))[0].args).toEqual({
+      projectId: 1,
+      issueSource: "github",
+    });
+    await expect(app.projectPage.issueSourceSelect).toHaveValue("github");
+
+    // Remount ProjectPage and confirm persisted value remains displayed
+    await app.projectPage.backToProjects();
+    await app.projects.openProject("klingkrunk");
+    await expect(app.projectPage.issueSourceSelect).toHaveValue("github");
+
+    // Open New Task dialog -> Step 2 only shows GitHub Issues and hides Jira
+    await app.sidebar.openNewTask();
+    await app.createTaskDialog.next();
+    await expect(app.createTaskDialog.providerToggleButtons).toHaveCount(0);
+    await expect(app.createTaskDialog.issueSourceDisplay).toContainText(
+      "GitHub Issues",
+    );
+    await expect(
+      app.createTaskDialog.root.getByText("Atlassian Jira"),
+    ).toHaveCount(0);
+    await expect(app.createTaskDialog.issueOption("#42")).toBeVisible();
+    await app.createTaskDialog.cancel();
+
+    // Error path: saving failure shows error alert and reverts selector
+    await app.failCommand("set_project_issue_source", "Invalid issue source");
+    await app.projectPage.selectIssueSource("jira");
+    await expect(app.projectPage.issueSourceError).toContainText(
+      "Invalid issue source",
+    );
+    await expect(app.projectPage.issueSourceSelect).toHaveValue("github");
+
+    // Fresh boot with saved github issue_source renders github on ProjectPage immediately
+    const appReloaded = await openAppPage();
+    await appReloaded.boot(
+      createPopulatedSeed({
+        projects: [createProject({ issue_source: "github" })],
+      }),
+    );
+    await appReloaded.sidebar.openProjects();
+    await appReloaded.projects.openProject("klingkrunk");
+    await expect(appReloaded.projectPage.issueSourceSelect).toHaveValue(
+      "github",
     );
   });
 });

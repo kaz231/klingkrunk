@@ -138,14 +138,27 @@ describe("buildProjectPageInfo", () => {
 
     expect(info.name).toBe("klingkrunk");
     expect(info.path).toBe("/Users/dev/Projects/klingkrunk");
+    expect(info.issueSource).toBe("jira");
     expect(info.git.status).toBe(PROJECT_GIT_STATUS.BRANCH);
     expect(info.git.branch).toBe("feat/project-page");
   });
 
-  it("falls back safely when project fields are missing", () => {
+  it("uses saved github issue_source when present and falls back safely when fields are missing", () => {
+    const ghInfo = buildProjectPageInfo(
+      {
+        id: 2,
+        name: "gh-proj",
+        path: "/tmp/gh",
+        issue_source: "github",
+      },
+      null,
+    );
+    expect(ghInfo.issueSource).toBe("github");
+
     const info = buildProjectPageInfo(null, null);
     expect(info.name).toBe("Untitled project");
     expect(info.path).toBe("");
+    expect(info.issueSource).toBe("jira");
     expect(info.git.status).toBe(PROJECT_GIT_STATUS.UNAVAILABLE);
   });
 });

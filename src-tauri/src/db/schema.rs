@@ -17,6 +17,7 @@ pub fn init_schema(conn: &Connection) -> Result<(), rusqlite::Error> {
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             name TEXT NOT NULL,
             path TEXT NOT NULL UNIQUE,
+            issue_source TEXT NOT NULL DEFAULT 'jira' CHECK(issue_source IN ('jira', 'github')),
             updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
             created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
         );
@@ -108,6 +109,12 @@ pub fn init_schema(conn: &Connection) -> Result<(), rusqlite::Error> {
 
     ensure_column_exists(conn, "projects", "github_connector_id", "TEXT")?;
     ensure_column_exists(conn, "projects", "slack_connector_id", "TEXT")?;
+    ensure_column_exists(
+        conn,
+        "projects",
+        "issue_source",
+        "TEXT NOT NULL DEFAULT 'jira' CHECK(issue_source IN ('jira', 'github'))",
+    )?;
     ensure_column_exists(conn, "workflow_steps", "config_json", "TEXT")?;
     ensure_column_exists(conn, "workflow_steps", "slack_notification_json", "TEXT")?;
     ensure_column_exists(conn, "task_steps", "config_json", "TEXT")?;
@@ -269,7 +276,7 @@ mod tests {
     use super::*;
     use crate::db::{
         NewTask, PrStatusRecord, add_project, create_task, create_workflow, get_pr_status,
-        get_task, list_task_steps, list_task_telemetry, upsert_pr_status_cache,
+        get_project, get_task, list_task_steps, list_task_telemetry, upsert_pr_status_cache,
         upsert_step_session, upsert_task_step,
     };
     use rusqlite::params;
@@ -317,6 +324,11 @@ mod tests {
 
         init_schema(&conn).unwrap();
         init_schema(&conn).unwrap();
+
+        let project = get_project(&conn, 1).unwrap().unwrap();
+        assert_eq!(project.name, "legacy");
+        assert_eq!(project.path, "/tmp/legacy");
+        assert_eq!(project.issue_source, "jira");
 
         let task = get_task(&conn, 7).unwrap().unwrap();
         assert_eq!(task.issue_provider, "jira");

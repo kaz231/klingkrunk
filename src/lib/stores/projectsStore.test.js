@@ -8,6 +8,7 @@ const projectsApiMock = vi.hoisted(() => ({
   openProjectFolder: vi.fn(),
   removeProject: vi.fn(),
   setProjectGithubAccount: vi.fn(),
+  setProjectIssueSource: vi.fn(),
   setProjectSlackAccount: vi.fn(),
 }));
 
@@ -767,6 +768,54 @@ describe("projectsStore", () => {
       github_connector_id: null,
       slack_connector_id: "sl-2",
     });
+
+    store.dispose();
+  });
+
+  it("handleSetIssueSource updates project issue_source, ignores stale responses, and propagates errors", async () => {
+    const store = createProjectsStore();
+    store.init();
+
+    const p1 = {
+      id: 1,
+      name: "P1",
+      path: "/p1",
+      issue_source: "jira",
+      github_connector_id: "gh-1",
+      slack_connector_id: null,
+    };
+    store.setProjects([p1]);
+
+    const firstDef = deferred();
+    const secondDef = deferred();
+    projectsApiMock.setProjectIssueSource
+      .mockReturnValueOnce(firstDef.promise)
+      .mockReturnValueOnce(secondDef.promise);
+
+    const req1 = store.handleSetIssueSource(1, "github");
+    const req2 = store.handleSetIssueSource(1, "jira");
+
+    secondDef.resolve({ ...p1, issue_source: "jira" });
+    await req2;
+    firstDef.resolve({ ...p1, issue_source: "github" });
+    expect(await req1).toBeNull();
+    expect(store.projects[0].issue_source).toBe("jira");
+
+    projectsApiMock.setProjectIssueSource.mockResolvedValueOnce({
+      ...p1,
+      issue_source: "github",
+    });
+    await store.handleSetIssueSource(1, "github");
+    expect(store.projects[0].issue_source).toBe("github");
+
+    projectsApiMock.setProjectIssueSource.mockRejectedValueOnce(
+      new Error("Invalid issue source"),
+    );
+    await expect(store.handleSetIssueSource(1, "invalid")).rejects.toThrow(
+      "Invalid issue source",
+    );
+    expect(store.projects[0].issue_source).toBe("github");
+    expect(store.projectErrorMsg).toBe("");
 
     store.dispose();
   });

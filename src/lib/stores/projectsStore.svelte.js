@@ -6,6 +6,7 @@ import {
   openProjectFolder,
   removeProject,
   setProjectGithubAccount,
+  setProjectIssueSource,
   setProjectSlackAccount,
 } from "../api/projects.js";
 import { openDirectoryDialog } from "../api/system.js";
@@ -36,6 +37,7 @@ export function createProjectsStore(deps = {}) {
   const taskGitSeqById = Object.create(null);
   const assignGithubSeqByProjectId = Object.create(null);
   const assignSlackSeqByProjectId = Object.create(null);
+  const assignIssueSourceSeqByProjectId = Object.create(null);
 
   function setProjects(list) {
     if (disposed) return;
@@ -225,6 +227,8 @@ export function createProjectsStore(deps = {}) {
         (assignGithubSeqByProjectId[projectId] ?? 0) + 1;
       assignSlackSeqByProjectId[projectId] =
         (assignSlackSeqByProjectId[projectId] ?? 0) + 1;
+      assignIssueSourceSeqByProjectId[projectId] =
+        (assignIssueSourceSeqByProjectId[projectId] ?? 0) + 1;
       projects = projects.filter((p) => p.id !== projectId);
       deps.onClearProjectTabs?.(projectId, { resetActive: true });
     } catch (err) {
@@ -331,6 +335,45 @@ export function createProjectsStore(deps = {}) {
     }
   }
 
+  async function handleSetIssueSource(projectId, issueSource) {
+    if (disposed) return null;
+    const reqEpoch = epoch;
+    const reqSeq = (assignIssueSourceSeqByProjectId[projectId] =
+      (assignIssueSourceSeqByProjectId[projectId] ?? 0) + 1);
+    try {
+      const updated = await setProjectIssueSource(projectId, issueSource);
+      if (
+        disposed ||
+        reqEpoch !== epoch ||
+        assignIssueSourceSeqByProjectId[projectId] !== reqSeq
+      ) {
+        return null;
+      }
+      projectsListReqSeq += 1;
+      projects = projects.map((p) =>
+        p.id === projectId
+          ? {
+              ...p,
+              issue_source:
+                updated?.issue_source !== undefined
+                  ? updated.issue_source
+                  : issueSource,
+            }
+          : p,
+      );
+      return updated ?? null;
+    } catch (err) {
+      if (
+        disposed ||
+        reqEpoch !== epoch ||
+        assignIssueSourceSeqByProjectId[projectId] !== reqSeq
+      ) {
+        return null;
+      }
+      throw err;
+    }
+  }
+
   async function openFolder(path) {
     if (disposed) return;
     const reqEpoch = epoch;
@@ -386,6 +429,7 @@ export function createProjectsStore(deps = {}) {
     handleRemoveProject,
     handleAssignGithubAccount,
     handleAssignSlackAccount,
+    handleSetIssueSource,
     openFolder,
     init,
     dispose,

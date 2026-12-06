@@ -32,7 +32,7 @@ pub use projects::{
     Project, clear_github_connector_from_projects, clear_slack_connector_from_projects,
     count_projects_using_github_connector, count_projects_using_slack_connector, get_project,
     insert_or_update_project, list_projects, remove_project, set_project_github_connector,
-    set_project_slack_connector, validate_project_folder,
+    set_project_issue_source, set_project_slack_connector, validate_project_folder,
 };
 pub use schema::{configure_connection, init_schema};
 #[allow(unused_imports)]

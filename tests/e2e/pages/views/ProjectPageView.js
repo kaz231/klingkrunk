@@ -17,6 +17,12 @@ export class ProjectPageView {
     this.nameValue = this.header.getByTestId("project-page-name");
     this.pathValue = this.header.getByTestId("project-page-path");
     this.branchValue = this.header.getByTestId("project-page-branch");
+    this.issueSourceSelect = this.header.getByTestId(
+      "project-page-issue-source",
+    );
+    this.issueSourceError = this.header.getByTestId(
+      "project-issue-source-error",
+    );
     this.overviewPanel = this.root.getByTestId("project-overview-panel");
     this.tablist = this.root.getByRole("tablist", { name: "Project tabs" });
     this.overviewTab = this.tablist.getByRole("tab", { name: "Overview" });
@@ -51,6 +57,10 @@ export class ProjectPageView {
 
   async openFolder() {
     await this.pathValue.click();
+  }
+
+  async selectIssueSource(source) {
+    await this.issueSourceSelect.selectOption(source);
   }
 
   async selectOverview() {

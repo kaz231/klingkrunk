@@ -111,6 +111,17 @@ fn remove_project(id: i64, state: State<'_, DbState>) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn set_project_issue_source(
+    project_id: i64,
+    issue_source: String,
+    state: State<'_, DbState>,
+) -> Result<Project, String> {
+    let _ipc_guard = crate::diagnostics::ipc_guard("set_project_issue_source");
+    let conn = state.lock("set_project_issue_source")?;
+    db::set_project_issue_source(&conn, project_id, &issue_source)
+}
+
+#[tauri::command]
 fn list_tasks(state: State<'_, DbState>) -> Result<Vec<Task>, String> {
     let _ipc_guard = crate::diagnostics::ipc_guard("list_tasks");
     let conn = state.lock("list_tasks")?;
@@ -998,6 +1009,7 @@ pub fn run() {
             list_projects,
             add_project,
             remove_project,
+            set_project_issue_source,
             list_tasks,
             create_task,
             refresh_task_issue,

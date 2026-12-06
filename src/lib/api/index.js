@@ -45,6 +45,7 @@ export {
   listProjectPrTemplates,
   listProjectRemoteBranches,
   setProjectGithubAccount,
+  setProjectIssueSource,
   setProjectSlackAccount,
 } from "./projects.js";
 

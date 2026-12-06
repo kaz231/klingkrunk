@@ -136,6 +136,12 @@ describe("src/lib/api/ command wrappers", () => {
       { projectId: 4, connectorId: null },
     ],
     [
+      "setProjectIssueSource",
+      () => projectsApi.setProjectIssueSource(4, "github"),
+      "set_project_issue_source",
+      { projectId: 4, issueSource: "github" },
+    ],
+    [
       "setProjectSlackAccount",
       () => projectsApi.setProjectSlackAccount(4, "sl-1"),
       "set_project_slack_account",
