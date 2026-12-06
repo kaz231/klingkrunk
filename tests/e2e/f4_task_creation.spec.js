@@ -14,14 +14,14 @@ import {
 } from "./helpers/fixtures.js";
 
 test.describe("Tier 1 — F4 Task Creation Wizard Core Flows", () => {
-  test("T1.1 Open wizard from onboarding CTA and Sidebar +; Step 1 workflow preselection & pipeline preview", async ({
+  test("T1.1 Open wizard from onboarding CTA and Sidebar +; Step 2 workflow preselection, pipeline preview, and template branch update", async ({
     app,
   }) => {
     // Part A: Empty cold-start onboarding CTA
     await app.boot(createEmptySeed());
 
     await app.timeline.clickOnboardingNewTask();
-    await expect(app.createTaskDialog.projectStepHeading).toBeVisible();
+    await expect(app.createTaskDialog.taskStepHeading).toBeVisible();
     await expect(
       app.createTaskDialog.root.getByText(/No projects added yet\./),
     ).toBeVisible();
@@ -35,6 +35,7 @@ test.describe("Tier 1 — F4 Task Creation Wizard Core Flows", () => {
       project_id: 1,
       name: "Default Pipe",
       is_default: true,
+      branch_template: "feat/{key}-{title}",
       base_branch: "main",
       steps: [
         {
@@ -60,6 +61,7 @@ test.describe("Tier 1 — F4 Task Creation Wizard Core Flows", () => {
       project_id: 1,
       name: "Quick Fix",
       is_default: false,
+      branch_template: "fix/{key}-{title}",
       base_branch: null,
       steps: [],
     });
@@ -72,7 +74,13 @@ test.describe("Tier 1 — F4 Task Creation Wizard Core Flows", () => {
     await app.sidebar.openNewTask();
 
     const dialog = app.createTaskDialog;
-    await expect(dialog.projectStepHeading).toBeVisible();
+    await expect(dialog.taskStepHeading).toBeVisible();
+    await expect(dialog.nextButton).toBeDisabled();
+    await dialog.selectIssue("SF-101");
+    await expect(dialog.nextButton).toBeEnabled();
+    await dialog.next();
+
+    await expect(dialog.workflowStepHeading).toBeVisible();
     await expect(dialog.workflowSelect).toHaveValue("1");
     await expect(dialog.workflowSelect.locator("option[value='1']")).toHaveText(
       "Default Pipe (Default)",
@@ -80,10 +88,21 @@ test.describe("Tier 1 — F4 Task Creation Wizard Core Flows", () => {
     await expect(dialog.root.getByText("Worktree (main)")).toBeVisible();
     await expect(dialog.root.getByText("Lint")).toBeVisible();
     await expect(dialog.root.getByText("Test")).toBeVisible();
+    await expect(dialog.branchInput).toHaveValue(
+      "feat/SF-101-fix-authentication-redirect",
+    );
+
+    await dialog.selectWorkflow("2");
+    await expect(dialog.branchInput).toHaveValue(
+      "fix/SF-101-fix-authentication-redirect",
+    );
 
     await dialog.selectWorkflow("");
     await expect(dialog.root.getByText("Worktree (main)")).toHaveCount(0);
-    await expect(dialog.nextButton).toBeEnabled();
+    await expect(dialog.branchInput).toHaveValue(
+      "SF-101-fix-authentication-redirect",
+    );
+    await expect(dialog.createTaskButton).toBeEnabled();
   });
 
   test("T1.2 Inline + Add project in Step 1 adds and selects project", async ({
@@ -107,7 +126,8 @@ test.describe("Tier 1 — F4 Task Creation Wizard Core Flows", () => {
       "inline-repo",
     );
     await expect(dialog.projectSelect).toHaveValue("1");
-    await expect(dialog.nextButton).toBeEnabled();
+    await expect(dialog.issueSourceDisplay).toBeVisible();
+    await expect(dialog.nextButton).toBeDisabled();
 
     expect(await app.getCalls("plugin:dialog|open")).toHaveLength(1);
     const addCalls = await app.getCalls("add_project");
@@ -156,9 +176,8 @@ test.describe("Tier 1 — F4 Task Creation Wizard Core Flows", () => {
 
     await app.sidebar.openNewTask();
     const dialog = app.createTaskDialog;
-    await dialog.next();
 
-    await expect(dialog.issueStepHeading).toBeVisible();
+    await expect(dialog.taskStepHeading).toBeVisible();
     await expect(dialog.issueOption("SF-101")).toBeVisible();
     await expect(dialog.issueOption("SF-202")).toBeVisible();
 
@@ -175,7 +194,7 @@ test.describe("Tier 1 — F4 Task Creation Wizard Core Flows", () => {
     await dialog.selectIssue("SF-202");
     await dialog.next();
 
-    await expect(dialog.branchStepHeading).toBeVisible();
+    await expect(dialog.workflowStepHeading).toBeVisible();
     await expect(
       dialog.root.getByText("SF-202", { exact: true }),
     ).toBeVisible();
@@ -238,7 +257,6 @@ test.describe("Tier 1 — F4 Task Creation Wizard Core Flows", () => {
 
     await app.sidebar.openNewTask();
     const dialog = app.createTaskDialog;
-    await dialog.next();
 
     await expect(dialog.providerToggleButtons).toHaveCount(0);
     await expect(dialog.issueSourceDisplay).toContainText("GitHub Issues");
@@ -300,8 +318,8 @@ test.describe("Tier 1 — F4 Task Creation Wizard Core Flows", () => {
 
     await app.sidebar.openNewTask();
     const dialog = app.createTaskDialog;
-    await dialog.next();
     await dialog.selectIssue("SF-101");
+    expect(await app.getCalls("generate_branch_title")).toHaveLength(0);
     await dialog.next();
 
     await expect(dialog.branchInput).toHaveValue(
@@ -319,7 +337,7 @@ test.describe("Tier 1 — F4 Task Creation Wizard Core Flows", () => {
     ).toBeVisible();
   });
 
-  test("T1.6 Switching project in Step 1 updates Step 2 issue source and resets stale state", async ({
+  test("T1.6 Switching project in Step 1 updates issue source, reloads issues, and resets stale state", async ({
     app,
   }) => {
     const projA = createProject({
@@ -378,7 +396,6 @@ test.describe("Tier 1 — F4 Task Creation Wizard Core Flows", () => {
 
     await app.sidebar.openNewTask();
     const dialog = app.createTaskDialog;
-    await dialog.next();
 
     await expect(dialog.providerToggleButtons).toHaveCount(0);
     await expect(dialog.issueSourceDisplay).toContainText("Atlassian Jira");
@@ -386,12 +403,9 @@ test.describe("Tier 1 — F4 Task Creation Wizard Core Flows", () => {
     await dialog.selectIssue("ALPHA-1");
     await expect(dialog.nextButton).toBeEnabled();
 
-    await dialog.back();
     await app.clearCalls();
     await dialog.selectProject("2");
-    await expect(dialog.workflowSelect).toHaveValue("2");
 
-    await dialog.next();
     await expect(dialog.issueSourceDisplay).toContainText("GitHub Issues");
     await expect(dialog.root.getByText("Atlassian Jira")).toHaveCount(0);
     await expect(dialog.root.getByText("acme/beta")).toBeVisible();
@@ -399,11 +413,16 @@ test.describe("Tier 1 — F4 Task Creation Wizard Core Flows", () => {
     await expect(dialog.issueOption("#11")).toHaveCount(0);
     await expect(dialog.issueOption("#22")).toBeVisible();
     await expect(dialog.nextButton).toBeDisabled();
+
+    await dialog.selectIssue("#22");
+    await dialog.next();
+    await expect(dialog.workflowSelect).toHaveValue("2");
+    await expect(dialog.branchInput).toHaveValue("beta/gh-22");
   });
 });
 
 test.describe("Tier 2 — F4 Task Creation Wizard Boundary & Error Cases", () => {
-  test("T2.1 Missing GitHub remote in Step 2 shows warning without Open Connector Settings button", async ({
+  test("T2.1 Missing GitHub remote in Step 1 shows warning without Open Connector Settings button", async ({
     app,
   }) => {
     await app.boot(
@@ -415,7 +434,6 @@ test.describe("Tier 2 — F4 Task Creation Wizard Boundary & Error Cases", () =>
 
     await app.sidebar.openNewTask();
     const dialog = app.createTaskDialog;
-    await dialog.next();
 
     await expect(dialog.issueSourceDisplay).toContainText("GitHub Issues");
     await expect(
@@ -442,7 +460,6 @@ test.describe("Tier 2 — F4 Task Creation Wizard Boundary & Error Cases", () =>
     );
 
     await app.sidebar.openNewTask();
-    await app.createTaskDialog.next();
 
     await expect(app.createTaskDialog.issueSourceDisplay).toContainText(
       "Atlassian Jira",
@@ -466,7 +483,6 @@ test.describe("Tier 2 — F4 Task Creation Wizard Boundary & Error Cases", () =>
     );
 
     await appB.sidebar.openNewTask();
-    await appB.createTaskDialog.next();
 
     await expect(appB.createTaskDialog.issueSourceDisplay).toContainText(
       "GitHub Issues",
@@ -498,7 +514,6 @@ test.describe("Tier 2 — F4 Task Creation Wizard Boundary & Error Cases", () =>
 
     await app.sidebar.openNewTask();
     const dialog = app.createTaskDialog;
-    await dialog.next();
     await dialog.selectIssue("SF-101");
     await dialog.next();
 
@@ -518,7 +533,7 @@ test.describe("Tier 2 — F4 Task Creation Wizard Boundary & Error Cases", () =>
 
     await app.settingsDialog.close();
     await expect(app.settingsDialog.root).toBeHidden();
-    await expect(dialog.branchStepHeading).toBeVisible();
+    await expect(dialog.workflowStepHeading).toBeVisible();
   });
 
   test("T2.4 generate_branch_title IPC failure falls back cleanly to slugified title", async ({
@@ -543,7 +558,6 @@ test.describe("Tier 2 — F4 Task Creation Wizard Boundary & Error Cases", () =>
 
     await app.sidebar.openNewTask();
     const dialog = app.createTaskDialog;
-    await dialog.next();
     await dialog.selectIssue("SF-101");
     await dialog.next();
 
@@ -568,7 +582,6 @@ test.describe("Tier 2 — F4 Task Creation Wizard Boundary & Error Cases", () =>
 
     await app.sidebar.openNewTask();
     const dialog = app.createTaskDialog;
-    await dialog.next();
 
     await dialog.searchJira("   ");
     await expect
@@ -598,7 +611,6 @@ test.describe("Tier 2 — F4 Task Creation Wizard Boundary & Error Cases", () =>
 
     await app.sidebar.openNewTask();
     const dialog = app.createTaskDialog;
-    await dialog.next();
     await dialog.selectIssue("SF-101");
     await dialog.next();
 
@@ -644,7 +656,6 @@ test.describe("Tier 2 — F4 Task Creation Wizard Boundary & Error Cases", () =>
     await app.boot(createPopulatedSeed());
 
     await app.sidebar.openNewTask();
-    await dialog.next();
     await dialog.selectIssue("SF-101");
     await dialog.next();
 
@@ -683,11 +694,10 @@ test.describe("Tier 2 — F4 Task Creation Wizard Boundary & Error Cases", () =>
 
     await app.sidebar.openNewTask();
     const dialog = app.createTaskDialog;
-    await dialog.next();
     await dialog.selectIssue("SF-303");
     await dialog.next();
 
-    await expect(dialog.branchStepHeading).toBeVisible();
+    await expect(dialog.workflowStepHeading).toBeVisible();
     await expect(dialog.advancedButton).toHaveAttribute(
       "aria-expanded",
       "false",
@@ -718,7 +728,6 @@ test.describe("Tier 2 — F4 Task Creation Wizard Boundary & Error Cases", () =>
 
     // Reopening the wizard starts collapsed with cleared Additional context
     await app.sidebar.openNewTask();
-    await dialog.next();
     await dialog.selectIssue("SF-303");
     await dialog.next();
     await expect(dialog.advancedButton).toHaveAttribute(

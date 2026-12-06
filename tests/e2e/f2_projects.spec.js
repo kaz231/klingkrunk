@@ -702,9 +702,8 @@ test.describe("Tier 2 — F2 Projects Boundary & Error Cases", () => {
     await app.projects.openProject("klingkrunk");
     await expect(app.projectPage.issueSourceSelect).toHaveValue("github");
 
-    // Open New Task dialog -> Step 2 only shows GitHub Issues and hides Jira
+    // Open New Task dialog -> Step 1 only shows GitHub Issues and hides Jira
     await app.sidebar.openNewTask();
-    await app.createTaskDialog.next();
     await expect(app.createTaskDialog.providerToggleButtons).toHaveCount(0);
     await expect(app.createTaskDialog.issueSourceDisplay).toContainText(
       "GitHub Issues",

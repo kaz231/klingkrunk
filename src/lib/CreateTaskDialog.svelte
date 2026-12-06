@@ -1,14 +1,15 @@
 <script>
   import { tick, untrack } from "svelte";
   import { Button, BUTTON_SIZE, BUTTON_VARIANT } from "$lib/ui";
-  import CreateTaskBranchStep from "./CreateTaskBranchStep.svelte";
-  import CreateTaskIssueStep from "./CreateTaskIssueStep.svelte";
-  import CreateTaskProjectStep from "./CreateTaskProjectStep.svelte";
+  import CreateTaskTaskStep from "./CreateTaskTaskStep.svelte";
+  import CreateTaskWorkflowStep from "./CreateTaskWorkflowStep.svelte";
   import MultiStepDialog from "./MultiStepDialog.svelte";
   import {
+    DEFAULT_BRANCH_TEMPLATE,
     formatBranchFromTemplate,
     templateUsesAiTitle,
   } from "./branchTemplate.js";
+  import { isConnectorConnected } from "./connectors.js";
   import {
     generateAiBranchSlug,
     loadProjectSetup,
@@ -72,9 +73,9 @@
   let lastConnectorProjectId = null;
 
   let isOpen = $derived(Boolean(open));
-  let isAtlassianConnected = $derived(connectorStatus?.status === "connected");
+  let isAtlassianConnected = $derived(isConnectorConnected(connectorStatus));
   let connectedGithubAccounts = $derived(
-    githubAccounts.filter((a) => a.status === "connected"),
+    githubAccounts.filter(isConnectorConnected),
   );
   let isGithubConnected = $derived(connectedGithubAccounts.length > 0);
   let isLlmInstalled = $derived(
@@ -94,7 +95,9 @@
     issues.find((issue) => issue.key === selectedIssueKey) ?? null,
   );
   let usesAiTitle = $derived(
-    templateUsesAiTitle(selectedWorkflow?.branch_template ?? "{key}-{title}"),
+    templateUsesAiTitle(
+      selectedWorkflow?.branch_template ?? DEFAULT_BRANCH_TEMPLATE,
+    ),
   );
 
   let steps = $derived(
@@ -183,6 +186,11 @@
     hasLoadedJira = false;
     hasLoadedGithub = false;
     issueDetailCache = {};
+    worktreeName = "";
+    branchEditedManually = false;
+    lastGeneratedIssueKey = null;
+    aiTitleError = "";
+    createError = "";
     aiTitleReqSeq += 1;
     generatingAiTitle = false;
     searchReqSeq += 1;
@@ -236,7 +244,7 @@
   });
 
   $effect(() => {
-    if (!isOpen || stepIndex !== 1 || loadingIssues) return;
+    if (!isOpen || stepIndex !== 0 || !selectedProject || loadingIssues) return;
     if (
       isJiraHosting(issueProvider) &&
       isAtlassianConnected &&
@@ -257,7 +265,7 @@
 
   async function searchIssues(searchQuery = query) {
     const canSearch = isJiraHosting(issueProvider)
-      ? isAtlassianConnected
+      ? Boolean(selectedProject && isAtlassianConnected)
       : Boolean(isGithubConnected && detectedGithubRepo && selectedProject);
     if (!canSearch) return;
 
@@ -292,7 +300,7 @@
       generatingAiTitle = false;
       return;
     }
-    const compositeKey = `${issueProvider}:${selectedIssue.key}`;
+    const compositeKey = `${selectedProject?.id ?? ""}:${issueProvider}:${selectedIssue.key}`;
     if (compositeKey !== lastGeneratedIssueKey) {
       branchEditedManually = false;
       lastGeneratedIssueKey = compositeKey;
@@ -302,11 +310,12 @@
       return;
     }
 
-    const template = selectedWorkflow?.branch_template ?? "{key}-{title}";
+    const template =
+      selectedWorkflow?.branch_template ?? DEFAULT_BRANCH_TEMPLATE;
     worktreeName = formatBranchFromTemplate(template, selectedIssue);
     aiTitleError = "";
 
-    if (!usesAiTitle || !isLlmInstalled || stepIndex !== 2) {
+    if (!usesAiTitle || !isLlmInstalled || stepIndex !== 1) {
       generatingAiTitle = false;
       return;
     }
@@ -414,36 +423,24 @@
 >
   {#snippet children({ stepIndex: currentStep })}
     {#if currentStep === 0}
-      <CreateTaskProjectStep
+      <CreateTaskTaskStep
         {projects}
         {selectedProjectId}
-        {workflows}
-        {selectedWorkflowId}
-        {selectedWorkflow}
         {selectedProject}
-        {loadingWorkflows}
-        disabled={creating}
-        onSelectProject={(id) => (selectedProjectId = id)}
-        onSelectWorkflow={(id) => {
-          selectedWorkflowId = id;
-          branchEditedManually = false;
-        }}
-        onAddProject={handleAddProjectInline}
-      />
-    {:else if currentStep === 1}
-      <CreateTaskIssueStep
         {issueProvider}
         {isAtlassianConnected}
         {isGithubConnected}
         {detectedGithubRepo}
         {connectedGithubAccounts}
         {selectedGithubConnectorId}
-        selectedProjectName={selectedProject?.name ?? ""}
         {query}
         {issues}
         {loadingIssues}
         {issuesError}
         {selectedIssueKey}
+        disabled={creating}
+        onSelectProject={(id) => (selectedProjectId = id)}
+        onAddProject={handleAddProjectInline}
         onChangeGithubConnector={(id) => {
           selectedGithubConnectorId = id;
           hasLoadedGithub = false;
@@ -457,11 +454,15 @@
           onOpenConnectors?.();
         }}
       />
-    {:else if currentStep === 2}
-      <CreateTaskBranchStep
+    {:else if currentStep === 1}
+      <CreateTaskWorkflowStep
         {selectedIssue}
         {issueProvider}
         {selectedProject}
+        {workflows}
+        {selectedWorkflowId}
+        {selectedWorkflow}
+        {loadingWorkflows}
         {worktreeName}
         {additionalContext}
         bind:advancedOpen
@@ -471,6 +472,10 @@
         {aiTitleError}
         {createError}
         disabled={creating}
+        onSelectWorkflow={(id) => {
+          selectedWorkflowId = id;
+          branchEditedManually = false;
+        }}
         onWorktreeNameInput={(val) => {
           worktreeName = val;
           branchEditedManually = true;

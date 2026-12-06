@@ -1,5 +1,6 @@
 // @ts-check
 import { appDir } from "./appDir.js";
+import { isGithubHosting } from "./issueHosting.js";
 
 export const MY_OPEN_JQL =
   "assignee = currentUser() AND statusCategory != Done ORDER BY updated DESC";
@@ -85,7 +86,7 @@ export function buildCreateTaskPayload({
   workflowId = null,
 }) {
   const issueRepo =
-    issueProvider === "github" && detectedGithubRepo
+    isGithubHosting(issueProvider) && detectedGithubRepo
       ? `${detectedGithubRepo[0]}/${detectedGithubRepo[1]}`
       : null;
 
@@ -108,7 +109,7 @@ export function buildCreateTaskPayload({
 }
 
 /**
- * Builds the 3-step descriptor array for `MultiStepDialog`.
+ * Builds the 2-step descriptor array for `MultiStepDialog`.
  * @param {{
  *   selectedProject: unknown,
  *   selectedIssue: unknown,
@@ -122,24 +123,24 @@ export function buildCreateTaskWizardSteps({
   worktreeName,
   creating,
 }) {
+  const hasProjectAndIssue =
+    selectedProject !== null &&
+    selectedProject !== undefined &&
+    selectedIssue !== null &&
+    selectedIssue !== undefined;
+
   return [
     {
-      id: "project-workflow",
-      title: "New Task — Select Project",
-      canProceed: selectedProject !== null,
+      id: "select-task",
+      title: "New Task — Select Task",
+      canProceed: hasProjectAndIssue,
     },
     {
-      id: "select-issue",
-      title: "New Task — Select Issue",
-      canProceed: selectedIssue !== null,
-    },
-    {
-      id: "worktree",
-      title: "New Task — Branch & Worktree",
+      id: "select-workflow",
+      title: "New Task — Select Workflow",
       canProceed:
-        selectedProject !== null &&
-        selectedIssue !== null &&
-        worktreeName.trim().length > 0 &&
+        hasProjectAndIssue &&
+        String(worktreeName ?? "").trim().length > 0 &&
         !creating,
     },
   ];

@@ -270,24 +270,21 @@ test.describe("Tier 3 — Pairwise Cross-Feature Integration (F1–F9)", () => {
     await app.workflows.createWorkflow();
     await expect(app.page.getByText("Workflow saved.")).toBeVisible();
 
-    // Open New task wizard from Sidebar -> newly authored default workflow is preselected
+    // Open New task wizard from Sidebar -> Step 1 select Jira SF-101, Step 2 newly authored default workflow is preselected
     await app.sidebar.openNewTask();
     const dialog = app.createTaskDialog;
+    await expect(dialog.taskStepHeading).toBeVisible();
+    await dialog.selectIssue("SF-101");
+    await dialog.next();
+
+    // Step 2: verify default workflow, pipeline preview, AI branch title & sanitized worktree path
+    await expect(dialog.workflowStepHeading).toBeVisible();
     await expect(dialog.workflowSelect).toHaveValue("1");
     await expect(dialog.workflowSelect.locator("option[value='1']")).toHaveText(
       "AI Branch Flow (Default)",
     );
     await expect(dialog.root).toContainText("Worktree");
     await expect(dialog.root).toContainText("Run checks");
-    await dialog.next();
-
-    // Step 2: select Jira SF-101
-    await expect(dialog.issueStepHeading).toBeVisible();
-    await dialog.selectIssue("SF-101");
-    await dialog.next();
-
-    // Step 3: verify AI branch title & sanitized worktree path
-    await expect(dialog.branchStepHeading).toBeVisible();
     await expect(dialog.branchInput).toHaveValue("feat/SF-101/oauth-query-fix");
     await expect(dialog.root).toContainText(
       "~/.sfapp/worktrees/klingkrunk/feat-SF-101-oauth-query-fix",
@@ -372,10 +369,9 @@ test.describe("Tier 3 — Pairwise Cross-Feature Integration (F1–F9)", () => {
 
     // Create task via wizard
     await app.timeline.clickOnboardingNewTask();
-    await expect(app.createTaskDialog.workflowSelect).toHaveValue("1");
-    await app.createTaskDialog.next();
     await app.createTaskDialog.selectIssue("SF-101");
     await app.createTaskDialog.next();
+    await expect(app.createTaskDialog.workflowSelect).toHaveValue("1");
     await app.createTaskDialog.submit();
     await expect(app.createTaskDialog.root).toBeHidden();
 
@@ -967,10 +963,9 @@ test.describe("Tier 3 — Pairwise Cross-Feature Integration (F1–F9)", () => {
     // Create Task wizard -> uses project's GitHub issue source -> AI branch title
     await app.sidebar.openNewTask();
     const createDialog = app.createTaskDialog;
-    await expect(createDialog.workflowSelect).toHaveValue("1");
-    await createDialog.next();
     await createDialog.selectIssue("#42");
     await createDialog.next();
+    await expect(createDialog.workflowSelect).toHaveValue("1");
     await expect(
       createDialog.root.getByText(/no local LLM is installed/),
     ).toHaveCount(0);
