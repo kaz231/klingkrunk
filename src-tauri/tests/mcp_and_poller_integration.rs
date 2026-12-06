@@ -2696,6 +2696,7 @@ async fn pr_poller_review_sub_workflow_detection_304_and_deduplication() {
             js_script_config: None,
             js_install_config: None,
             slack_notification: None,
+            issue_update: None,
         }],
     };
     upsert_task_step_with_config(

@@ -7,6 +7,7 @@ export const ARCHIVE_NODE_ID = "archive_step";
 export const TIMELINE_NODE_TYPE = Object.freeze({
   STEP: "timeline_step",
   SLACK_NOTIFICATION: "slack_notification",
+  ISSUE_UPDATE: "issue_update",
   REVIEW_ENTRY: "pr_review",
   REVIEW_STEP: "review_sub_step",
   ARCHIVE: "archive_step",
@@ -419,6 +420,9 @@ export function layoutTimelineGraph(model, options = {}) {
   const slackByParent = isRecord(model.slackNotifyByParent)
     ? model.slackNotifyByParent
     : {};
+  const issueUpdateByParent = isRecord(model.issueUpdateByParent)
+    ? model.issueUpdateByParent
+    : {};
   const branchesByParent = isRecord(model.reviewBranchesByParent)
     ? model.reviewBranchesByParent
     : {};
@@ -513,6 +517,41 @@ export function layoutTimelineGraph(model, options = {}) {
       const notifyBottomY = sideCursorY + layout.notifyHeight;
       rowBottomY = Math.max(rowBottomY, notifyBottomY);
       sideCursorY = notifyBottomY + layout.branchVerticalGap;
+    }
+
+    const issueUpdateStep = issueUpdateByParent[stepKey];
+    if (isRecord(issueUpdateStep)) {
+      const issueUpdateNodeId = reserveNodeId(
+        issueUpdateStep.step_key,
+        `${stepNodeId}_issue_update`,
+        usedIds,
+      );
+
+      nodes.push({
+        id: issueUpdateNodeId,
+        type: TIMELINE_NODE_TYPE.ISSUE_UPDATE,
+        position: { x: sideStartX, y: sideCursorY },
+        width: layout.notifyWidth,
+        height: layout.notifyHeight,
+        data: {
+          step: issueUpdateStep,
+          stepKey: issueUpdateNodeId,
+          parentStepKey: stepNodeId,
+        },
+      });
+
+      edges.push(
+        createEdge({
+          source: stepNodeId,
+          target: issueUpdateNodeId,
+          type: TIMELINE_EDGE_TYPE.NOTIFICATION,
+          animated: issueUpdateStep.status === STEP_STATUS.IN_PROGRESS,
+        }),
+      );
+
+      const issueUpdateBottomY = sideCursorY + layout.notifyHeight;
+      rowBottomY = Math.max(rowBottomY, issueUpdateBottomY);
+      sideCursorY = issueUpdateBottomY + layout.branchVerticalGap;
     }
 
     const attachedBranches = Array.isArray(branchesByParent[stepKey])

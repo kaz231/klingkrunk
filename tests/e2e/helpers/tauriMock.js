@@ -703,6 +703,14 @@ function tauriMockInitScript(initialSeed) {
       return project;
     },
 
+    list_project_issue_statuses: (args) => {
+      const p = state.projects.find((x) => x.id === args?.projectId);
+      if (p?.issue_source === "github") {
+        return ["open", "closed"];
+      }
+      return ["To Do", "In Progress", "In Review", "Done"];
+    },
+
     // --- B. Tasks (13) ---
     list_tasks: () => {
       return sortByUpdatedDesc(state.tasks).map((task) => {

@@ -11,6 +11,7 @@
   import { formatExactDate, formatRelativeTime } from "./date.js";
   import { formatCostUsd } from "./format.js";
   import TimelineArchiveStep from "./task/TimelineArchiveStep.svelte";
+  import TimelineIssueUpdateNode from "./task/TimelineIssueUpdateNode.svelte";
   import { setTimelineFlowContext } from "./task/timelineFlowContext.js";
   import TimelineReviewEntryNode from "./task/TimelineReviewEntryNode.svelte";
   import TimelineReviewStepNode from "./task/TimelineReviewStepNode.svelte";
@@ -26,6 +27,7 @@
   const NODE_TYPES = {
     [TIMELINE_NODE_TYPE.STEP]: TimelineStepCard,
     [TIMELINE_NODE_TYPE.SLACK_NOTIFICATION]: TimelineSlackNode,
+    [TIMELINE_NODE_TYPE.ISSUE_UPDATE]: TimelineIssueUpdateNode,
     [TIMELINE_NODE_TYPE.REVIEW_ENTRY]: TimelineReviewEntryNode,
     [TIMELINE_NODE_TYPE.REVIEW_STEP]: TimelineReviewStepNode,
     [TIMELINE_NODE_TYPE.ARCHIVE]: TimelineArchiveStep,

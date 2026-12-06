@@ -138,6 +138,64 @@ pub struct SlackNotificationConfig {
     pub message_template: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct IssueUpdateConfig {
+    pub status: String,
+    #[serde(default)]
+    pub assign_to_me: bool,
+    #[serde(default)]
+    pub skip_if_failed: bool,
+    #[serde(default)]
+    pub status_condition: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct IssueUpdateTaskConfig {
+    pub status: String,
+    #[serde(default)]
+    pub assign_to_me: bool,
+    #[serde(default)]
+    pub skip_if_failed: bool,
+    #[serde(default)]
+    pub status_condition: String,
+    pub parent_step_key: String,
+    #[serde(default)]
+    pub provider: Option<String>,
+    #[serde(default)]
+    pub issue_key: Option<String>,
+    #[serde(default)]
+    pub assigned_user: Option<String>,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+pub const VALID_ISSUE_UPDATE_CONDITIONS: &[&str] = &["", "completed", "failed"];
+
+pub fn validate_issue_update_config(
+    cfg: &IssueUpdateConfig,
+    step_prefix: &str,
+) -> Result<IssueUpdateConfig, String> {
+    let status = cfg.status.trim();
+    if status.is_empty() {
+        return Err(format!(
+            "{step_prefix} issue update target status cannot be empty"
+        ));
+    }
+    let condition = cfg.status_condition.trim().to_ascii_lowercase();
+    if !VALID_ISSUE_UPDATE_CONDITIONS.contains(&condition.as_str()) {
+        return Err(format!(
+            "{step_prefix} issue update status condition must be empty, 'completed', or 'failed' (got '{}')",
+            cfg.status_condition.trim()
+        ));
+    }
+    Ok(IssueUpdateConfig {
+        status: status.to_string(),
+        assign_to_me: cfg.assign_to_me,
+        skip_if_failed: cfg.skip_if_failed,
+        status_condition: condition,
+    })
+}
+
 fn default_js_cwd() -> String {
     ".".to_string()
 }
@@ -193,6 +251,8 @@ pub struct WorkflowStepInput {
     pub js_install_config: Option<JsInstallStepConfig>,
     #[serde(default)]
     pub slack_notification: Option<SlackNotificationConfig>,
+    #[serde(default)]
+    pub issue_update: Option<IssueUpdateConfig>,
 }
 
 pub fn infer_step_type_from_config(config_json: Option<&str>) -> String {
@@ -452,6 +512,15 @@ pub fn validate_workflow_steps(
             None
         };
 
+        let issue_update = if let Some(ref cfg) = step.issue_update {
+            Some(validate_issue_update_config(
+                cfg,
+                &format!("Step {}", idx + 1),
+            )?)
+        } else {
+            None
+        };
+
         match step_type {
             "script" => {
                 let cmd = step.command.trim();
@@ -469,6 +538,7 @@ pub fn validate_workflow_steps(
                     js_script_config: None,
                     js_install_config: None,
                     slack_notification,
+                    issue_update,
                 });
             }
             "ai_agent" => {
@@ -518,6 +588,7 @@ pub fn validate_workflow_steps(
                     js_script_config: None,
                     js_install_config: None,
                     slack_notification,
+                    issue_update,
                 });
             }
             "github_mcp" => {
@@ -592,6 +663,7 @@ pub fn validate_workflow_steps(
                     js_script_config: None,
                     js_install_config: None,
                     slack_notification,
+                    issue_update,
                 });
             }
             "commit_push" => {
@@ -641,6 +713,7 @@ pub fn validate_workflow_steps(
                     js_script_config: None,
                     js_install_config: None,
                     slack_notification,
+                    issue_update,
                 });
             }
             "create_pull_request" => {
@@ -707,6 +780,7 @@ pub fn validate_workflow_steps(
                     js_script_config: None,
                     js_install_config: None,
                     slack_notification,
+                    issue_update,
                 });
             }
             "js_script" => {
@@ -743,6 +817,7 @@ pub fn validate_workflow_steps(
                     js_script_config: Some(normalized_cfg),
                     js_install_config: None,
                     slack_notification,
+                    issue_update,
                 });
             }
             "js_install" => {
@@ -774,6 +849,7 @@ pub fn validate_workflow_steps(
                     js_script_config: None,
                     js_install_config: Some(normalized_cfg),
                     slack_notification,
+                    issue_update,
                 });
             }
             other => {
@@ -800,6 +876,7 @@ mod tests {
             js_script_config: None,
             js_install_config: None,
             slack_notification: None,
+            issue_update: None,
         }
     }
 
@@ -1891,5 +1968,55 @@ mod tests {
         };
         let raw = serde_json::to_string(&review_cfg).unwrap();
         assert_eq!(infer_step_type_from_config(Some(&raw)), STEP_TYPE_PR_REVIEW);
+    }
+
+    #[test]
+    fn validate_workflow_inputs_validates_and_normalizes_issue_update() {
+        let mut step = make_step_input("script");
+        step.command = "pnpm test".to_string();
+        step.issue_update = Some(IssueUpdateConfig {
+            status: "  In Progress  ".to_string(),
+            assign_to_me: true,
+            skip_if_failed: true,
+            status_condition: " COMPLETED ".to_string(),
+        });
+
+        let (_, _, normalized) = validate_workflow_inputs("WF", "feat/{key}", &[step]).unwrap();
+        assert_eq!(
+            normalized[0].issue_update,
+            Some(IssueUpdateConfig {
+                status: "In Progress".to_string(),
+                assign_to_me: true,
+                skip_if_failed: true,
+                status_condition: "completed".to_string(),
+            })
+        );
+
+        let mut bad_status = make_step_input("script");
+        bad_status.command = "pnpm test".to_string();
+        bad_status.issue_update = Some(IssueUpdateConfig {
+            status: "   ".to_string(),
+            assign_to_me: false,
+            skip_if_failed: false,
+            status_condition: String::new(),
+        });
+        assert_eq!(
+            validate_workflow_inputs("WF", "feat/{key}", &[bad_status]).unwrap_err(),
+            "Step 1 issue update target status cannot be empty"
+        );
+
+        let mut bad_cond = make_step_input("script");
+        bad_cond.command = "pnpm test".to_string();
+        bad_cond.issue_update = Some(IssueUpdateConfig {
+            status: "closed".to_string(),
+            assign_to_me: false,
+            skip_if_failed: false,
+            status_condition: "in_progress".to_string(),
+        });
+        assert!(
+            validate_workflow_inputs("WF", "feat/{key}", &[bad_cond])
+                .unwrap_err()
+                .contains("issue update status condition must be empty, 'completed', or 'failed'")
+        );
     }
 }

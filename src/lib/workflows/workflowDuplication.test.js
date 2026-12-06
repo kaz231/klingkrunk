@@ -126,6 +126,7 @@ describe("cloneWorkflowStepForInput", () => {
             channel_id: "C_REVIEW",
             message_template: "Reviewed {pr_url}",
           },
+          issue_update: null,
         },
       ],
     });
@@ -249,6 +250,7 @@ describe("buildDuplicateWorkflowPayload", () => {
             args: "--frozen-lockfile",
           },
           slack_notification: null,
+          issue_update: null,
         },
         {
           step_type: "script",
@@ -261,6 +263,7 @@ describe("buildDuplicateWorkflowPayload", () => {
           js_script_config: null,
           js_install_config: null,
           slack_notification: null,
+          issue_update: null,
         },
         {
           step_type: "js_script",
@@ -278,6 +281,7 @@ describe("buildDuplicateWorkflowPayload", () => {
           },
           js_install_config: null,
           slack_notification: null,
+          issue_update: null,
         },
       ],
     });
@@ -356,6 +360,7 @@ describe("duplicateWorkflowRequest", () => {
           js_script_config: null,
           js_install_config: null,
           slack_notification: null,
+          issue_update: null,
         },
       ],
     });

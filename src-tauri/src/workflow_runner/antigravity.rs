@@ -403,6 +403,7 @@ mod tests {
             js_script_config: None,
             js_install_config: None,
             slack_notification: None,
+            issue_update: None,
         };
 
         let ok = run_antigravity_step_with_binary(

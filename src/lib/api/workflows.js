@@ -76,6 +76,14 @@ import { invoke } from "@tauri-apps/api/core";
  */
 
 /**
+ * @typedef {Object} IssueUpdateConfig
+ * @property {string} status
+ * @property {boolean} assign_to_me
+ * @property {boolean} skip_if_failed
+ * @property {string} status_condition
+ */
+
+/**
  * @typedef {Object} WorkflowStepInput
  * @property {string} [step_type]
  * @property {string | null} [label]
@@ -87,6 +95,7 @@ import { invoke } from "@tauri-apps/api/core";
  * @property {JsScriptStepConfig | null} [js_script_config]
  * @property {JsInstallStepConfig | null} [js_install_config]
  * @property {SlackNotificationConfig | null} [slack_notification]
+ * @property {IssueUpdateConfig | null} [issue_update]
  */
 
 /**
@@ -104,6 +113,7 @@ import { invoke } from "@tauri-apps/api/core";
  * @property {JsScriptStepConfig | null} js_script_config
  * @property {JsInstallStepConfig | null} js_install_config
  * @property {SlackNotificationConfig | null} slack_notification
+ * @property {IssueUpdateConfig | null} [issue_update]
  */
 
 /**

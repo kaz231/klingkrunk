@@ -34,6 +34,7 @@ fn build_workflow_steps() -> Vec<WorkflowStepInput> {
                 channel_id: "C123456".to_string(),
                 message_template: "Step finished for {key}".to_string(),
             }),
+            issue_update: None,
         },
         WorkflowStepInput {
             step_type: "js_script".to_string(),
@@ -51,6 +52,7 @@ fn build_workflow_steps() -> Vec<WorkflowStepInput> {
             }),
             js_install_config: None,
             slack_notification: None,
+            issue_update: None,
         },
         WorkflowStepInput {
             step_type: "script".to_string(),
@@ -63,6 +65,7 @@ fn build_workflow_steps() -> Vec<WorkflowStepInput> {
             js_script_config: None,
             js_install_config: None,
             slack_notification: None,
+            issue_update: None,
         },
         WorkflowStepInput {
             step_type: "script".to_string(),
@@ -75,6 +78,7 @@ fn build_workflow_steps() -> Vec<WorkflowStepInput> {
             js_script_config: None,
             js_install_config: None,
             slack_notification: None,
+            issue_update: None,
         },
         WorkflowStepInput {
             step_type: "script".to_string(),
@@ -87,6 +91,7 @@ fn build_workflow_steps() -> Vec<WorkflowStepInput> {
             js_script_config: None,
             js_install_config: None,
             slack_notification: None,
+            issue_update: None,
         },
         WorkflowStepInput {
             step_type: "script".to_string(),
@@ -99,6 +104,7 @@ fn build_workflow_steps() -> Vec<WorkflowStepInput> {
             js_script_config: None,
             js_install_config: None,
             slack_notification: None,
+            issue_update: None,
         },
         WorkflowStepInput {
             step_type: "script".to_string(),
@@ -111,6 +117,7 @@ fn build_workflow_steps() -> Vec<WorkflowStepInput> {
             js_script_config: None,
             js_install_config: None,
             slack_notification: None,
+            issue_update: None,
         },
         WorkflowStepInput {
             step_type: "script".to_string(),
@@ -123,6 +130,7 @@ fn build_workflow_steps() -> Vec<WorkflowStepInput> {
             js_script_config: None,
             js_install_config: None,
             slack_notification: None,
+            issue_update: None,
         },
     ]
 }

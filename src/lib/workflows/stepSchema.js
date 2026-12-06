@@ -146,6 +146,37 @@ export function allocLocalKey() {
   return nextLocalKey++;
 }
 
+export const GITHUB_NATIVE_ISSUE_STATUSES = Object.freeze(["open", "closed"]);
+
+export const ISSUE_UPDATE_STATUS_CONDITIONS = Object.freeze([
+  { value: "", label: "Always (any parent status)" },
+  { value: "completed", label: "When parent step succeeds (completed)" },
+  { value: "failed", label: "When parent step fails (failed)" },
+]);
+
+export function makeIssueUpdate(cfg = null) {
+  return {
+    status: cfg?.status ?? "",
+    assignToMe: Boolean(cfg?.assign_to_me),
+    skipIfFailed: Boolean(cfg?.skip_if_failed),
+    statusCondition: cfg?.status_condition ?? "",
+  };
+}
+
+export function validateIssueUpdate(upd) {
+  if (!upd) return null;
+  if (!String(upd.status ?? "").trim()) {
+    return "Target issue status cannot be empty.";
+  }
+  const cond = String(upd.statusCondition ?? "")
+    .trim()
+    .toLowerCase();
+  if (cond !== "" && cond !== "completed" && cond !== "failed") {
+    return "Status condition must be empty, 'completed', or 'failed'.";
+  }
+  return null;
+}
+
 export function makeSlackNotification(cfg = null) {
   return {
     channelId: cfg?.channel_id ?? "",
@@ -352,6 +383,9 @@ export function loadWorkflowSteps(rawSteps = [], context = {}) {
     if (s.slack_notification) {
       base.slackNotification = makeSlackNotification(s.slack_notification);
     }
+    if (s.issue_update) {
+      base.issueUpdate = makeIssueUpdate(s.issue_update);
+    }
     return base;
   });
 }
@@ -361,7 +395,8 @@ function isStepAndNotificationValid(s) {
     isStepValid(s) &&
     (!s.slackNotification ||
       (String(s.slackNotification.channelId ?? "").trim().length > 0 &&
-        String(s.slackNotification.messageTemplate ?? "").trim().length > 0))
+        String(s.slackNotification.messageTemplate ?? "").trim().length > 0)) &&
+    validateIssueUpdate(s.issueUpdate) === null
   );
 }
 
@@ -453,6 +488,17 @@ export function serializeWorkflowSteps(steps = []) {
         }
       : null;
 
+    const issue_update = s.issueUpdate
+      ? {
+          status: String(s.issueUpdate.status ?? "").trim(),
+          assign_to_me: Boolean(s.issueUpdate.assignToMe),
+          skip_if_failed: Boolean(s.issueUpdate.skipIfFailed),
+          status_condition: String(s.issueUpdate.statusCondition ?? "")
+            .trim()
+            .toLowerCase(),
+        }
+      : null;
+
     const base = {
       step_type: "script",
       label: trimOrNull(s.label),
@@ -464,6 +510,7 @@ export function serializeWorkflowSteps(steps = []) {
       js_script_config: null,
       js_install_config: null,
       slack_notification,
+      issue_update,
     };
 
     if (s.stepType === "ai_agent") {

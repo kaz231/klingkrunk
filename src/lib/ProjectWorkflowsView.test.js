@@ -1137,6 +1137,7 @@ describe("ProjectWorkflowsView", () => {
           js_script_config: null,
           js_install_config: null,
           slack_notification: null,
+          issue_update: null,
         },
       ],
     });

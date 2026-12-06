@@ -972,4 +972,154 @@ test.describe("Tier 2 — F3 Workflows Boundary & Error Cases", () => {
       prompt: "Implement {key}",
     });
   });
+
+  test("T2.8 Attach issue update sub-step for Jira and GitHub projects and view failed sub-step error in drawer", async ({
+    app,
+  }) => {
+    await app.boot(
+      createEmptySeed({
+        projects: [
+          createProject({ id: 1, name: "Jira Project", issue_source: "jira" }),
+          createProject({
+            id: 2,
+            name: "GitHub Project",
+            path: "/Users/test/gh-repo",
+            issue_source: "github",
+          }),
+        ],
+        tasks: [
+          {
+            id: 101,
+            project_id: 1,
+            project_name: "Jira Project",
+            project_path: "/Users/test/repo",
+            issue_provider: "jira",
+            issue_repo: null,
+            issue_key: "SF-43",
+            issue_summary: "Issue update sub-step",
+            issue_status: "To Do",
+            issue_priority: "Medium",
+            issue_type: "Story",
+            issue_assignee: "Alice",
+            issue_description: "Desc",
+            issue_url: "https://acme.atlassian.net/browse/SF-43",
+            worktree_name: "SF-43-issue-update",
+            worktree_path: "/Users/test/repo/.worktrees/SF-43",
+            pr_url: null,
+            archived_at: null,
+            created_at: "2026-12-06T10:00:00Z",
+            updated_at: "2026-12-06T10:00:00Z",
+            has_in_progress_step: false,
+          },
+        ],
+        stepsByTask: {
+          101: [
+            {
+              id: 1,
+              task_id: 101,
+              step_key: "workflow_step_1",
+              step_type: "script",
+              title: "Build",
+              status: "completed",
+              subtitle: "pnpm build",
+              logs: "Build ok\n",
+              config_json: null,
+              started_at: "2026-12-06T10:00:01Z",
+              completed_at: "2026-12-06T10:00:05Z",
+              created_at: "2026-12-06T10:00:01Z",
+            },
+            {
+              id: 2,
+              task_id: 101,
+              step_key: "workflow_step_1_issue_update",
+              step_type: "issue_update",
+              title: "Issue → In Progress",
+              status: "failed",
+              subtitle: "Jira 403 Forbidden",
+              logs: "Failed: Jira 403 Forbidden\n",
+              config_json: JSON.stringify({
+                provider: "jira",
+                issue_key: "SF-43",
+                status: "In Progress",
+                assign_to_me: true,
+                skip_if_failed: true,
+                status_condition: "completed",
+                parent_step_key: "workflow_step_1",
+                error: "Jira 403 Forbidden",
+              }),
+              started_at: "2026-12-06T10:00:05Z",
+              completed_at: "2026-12-06T10:00:06Z",
+              created_at: "2026-12-06T10:00:05Z",
+            },
+          ],
+        },
+      }),
+    );
+
+    // 1. Jira project loads Jira statuses via list_project_issue_statuses.
+    await openProjectWorkflows(app, 1);
+    await app.workflows.nameInput.fill("Jira Issue Flow");
+    await app.workflows.addStep("Add Script Step");
+    const stepCard = app.workflows.stepCard(0);
+    await stepCard.getByLabel("Command").fill("pnpm build");
+    await stepCard
+      .getByRole("button", { name: /Add Jira Issue Update Sub-step/i })
+      .click();
+
+    await expect(
+      stepCard
+        .getByLabel("Target Status")
+        .locator("option", { hasText: "In Progress" }),
+    ).toBeAttached();
+    await stepCard.getByLabel("Target Status").selectOption("In Progress");
+    await stepCard.getByLabel("Assign to me").check();
+    await stepCard.getByLabel("Skip if failed").check();
+    await stepCard
+      .getByLabel("Parent Step Status Condition")
+      .selectOption("completed");
+
+    await app.workflows.createWorkflow();
+    await expect(app.page.getByText("Workflow saved.")).toBeVisible();
+
+    const jiraCall = (await app.getCalls("create_project_workflow")).at(-1);
+    expect(jiraCall.args.steps[0].issue_update).toEqual({
+      status: "In Progress",
+      assign_to_me: true,
+      skip_if_failed: true,
+      status_condition: "completed",
+    });
+
+    // 2. GitHub project shows native open/closed without calling list_project_issue_statuses.
+    const statusCallsBeforeGh = (
+      await app.getCalls("list_project_issue_statuses")
+    ).length;
+    await openProjectWorkflows(app, 0);
+    await app.workflows.nameInput.fill("GH Issue Flow");
+    await app.workflows.addStep("Add Script Step");
+    const ghStepCard = app.workflows.stepCard(0);
+    await ghStepCard.getByLabel("Command").fill("pnpm test");
+    await ghStepCard
+      .getByRole("button", { name: /Add GitHub Issue Update Sub-step/i })
+      .click();
+    await ghStepCard.getByLabel("Target Status").selectOption("closed");
+    await app.workflows.createWorkflow();
+    await expect(app.page.getByText("Workflow saved.")).toBeVisible();
+    expect((await app.getCalls("list_project_issue_statuses")).length).toBe(
+      statusCallsBeforeGh,
+    );
+
+    // 3. Viewing failed skip_if_failed issue update sub-step in the timeline drawer shows error details.
+    await app.page.getByRole("button", { name: /SF-43/i }).click();
+    const issueNode = app.page.getByTestId("timeline-issue-update-node");
+    await expect(issueNode).toBeVisible();
+    await issueNode
+      .getByRole("button", { name: /Issue → In Progress/i })
+      .click();
+    await expect(
+      app.page.getByTestId("issue-update-drawer-meta"),
+    ).toBeVisible();
+    await expect(
+      app.page.getByTestId("issue-update-drawer-error"),
+    ).toContainText("Jira 403 Forbidden");
+  });
 });

@@ -121,6 +121,42 @@ describe("stepSchema constants", () => {
     expect(DEFAULT_COMMIT_SUMMARY_PROMPT).toContain("conventional commit");
     expect(DEFAULT_PR_PROMPT).toContain("pull request title");
     expect(DEFAULT_CUSTOM_PR_TEMPLATE).toContain("{summary}");
+    expect(
+      canSaveWorkflow({
+        name: "W",
+        branchTemplate: "{key}",
+        steps: [
+          {
+            stepType: "script",
+            command: "echo ok",
+            issueUpdate: {
+              status: "  ",
+              assignToMe: false,
+              skipIfFailed: false,
+              statusCondition: "",
+            },
+          },
+        ],
+      }),
+    ).toBe(false);
+    expect(
+      canSaveWorkflow({
+        name: "W",
+        branchTemplate: "{key}",
+        steps: [
+          {
+            stepType: "script",
+            command: "echo ok",
+            issueUpdate: {
+              status: "In Progress",
+              assignToMe: true,
+              skipIfFailed: true,
+              statusCondition: "completed",
+            },
+          },
+        ],
+      }),
+    ).toBe(true);
   });
 });
 
@@ -244,6 +280,42 @@ describe("step factories & defaultPrBaseBranch", () => {
       channelId: "",
       messageTemplate: DEFAULT_SLACK_TEMPLATE,
     });
+    expect(
+      canSaveWorkflow({
+        name: "W",
+        branchTemplate: "{key}",
+        steps: [
+          {
+            stepType: "script",
+            command: "echo ok",
+            issueUpdate: {
+              status: "  ",
+              assignToMe: false,
+              skipIfFailed: false,
+              statusCondition: "",
+            },
+          },
+        ],
+      }),
+    ).toBe(false);
+    expect(
+      canSaveWorkflow({
+        name: "W",
+        branchTemplate: "{key}",
+        steps: [
+          {
+            stepType: "script",
+            command: "echo ok",
+            issueUpdate: {
+              status: "In Progress",
+              assignToMe: true,
+              skipIfFailed: true,
+              statusCondition: "completed",
+            },
+          },
+        ],
+      }),
+    ).toBe(true);
   });
 });
 
@@ -465,6 +537,7 @@ describe("loadWorkflowSteps & serializeWorkflowSteps", () => {
       js_script_config: null,
       js_install_config: null,
       slack_notification: { channel_id: "C1", message_template: "hi" },
+      issue_update: null,
     });
 
     expect(serialized[1].config).toEqual({
@@ -548,6 +621,42 @@ describe("loadWorkflowSteps & serializeWorkflowSteps", () => {
       cwd: "web",
       args: "--ci",
     });
+    expect(
+      canSaveWorkflow({
+        name: "W",
+        branchTemplate: "{key}",
+        steps: [
+          {
+            stepType: "script",
+            command: "echo ok",
+            issueUpdate: {
+              status: "  ",
+              assignToMe: false,
+              skipIfFailed: false,
+              statusCondition: "",
+            },
+          },
+        ],
+      }),
+    ).toBe(false);
+    expect(
+      canSaveWorkflow({
+        name: "W",
+        branchTemplate: "{key}",
+        steps: [
+          {
+            stepType: "script",
+            command: "echo ok",
+            issueUpdate: {
+              status: "In Progress",
+              assignToMe: true,
+              skipIfFailed: true,
+              statusCondition: "completed",
+            },
+          },
+        ],
+      }),
+    ).toBe(true);
   });
 });
 
@@ -669,6 +778,42 @@ describe("canSaveWorkflow", () => {
             stepType: "script",
             command: "echo ok",
             slackNotification: { channelId: "C1", messageTemplate: "hi" },
+          },
+        ],
+      }),
+    ).toBe(true);
+    expect(
+      canSaveWorkflow({
+        name: "W",
+        branchTemplate: "{key}",
+        steps: [
+          {
+            stepType: "script",
+            command: "echo ok",
+            issueUpdate: {
+              status: "  ",
+              assignToMe: false,
+              skipIfFailed: false,
+              statusCondition: "",
+            },
+          },
+        ],
+      }),
+    ).toBe(false);
+    expect(
+      canSaveWorkflow({
+        name: "W",
+        branchTemplate: "{key}",
+        steps: [
+          {
+            stepType: "script",
+            command: "echo ok",
+            issueUpdate: {
+              status: "In Progress",
+              assignToMe: true,
+              skipIfFailed: true,
+              statusCondition: "completed",
+            },
           },
         ],
       }),
@@ -1044,5 +1189,41 @@ describe("CWD helpers, previews, and form utilities", () => {
         command: "pnpm test",
       }),
     ]);
+    expect(
+      canSaveWorkflow({
+        name: "W",
+        branchTemplate: "{key}",
+        steps: [
+          {
+            stepType: "script",
+            command: "echo ok",
+            issueUpdate: {
+              status: "  ",
+              assignToMe: false,
+              skipIfFailed: false,
+              statusCondition: "",
+            },
+          },
+        ],
+      }),
+    ).toBe(false);
+    expect(
+      canSaveWorkflow({
+        name: "W",
+        branchTemplate: "{key}",
+        steps: [
+          {
+            stepType: "script",
+            command: "echo ok",
+            issueUpdate: {
+              status: "In Progress",
+              assignToMe: true,
+              skipIfFailed: true,
+              statusCondition: "completed",
+            },
+          },
+        ],
+      }),
+    ).toBe(true);
   });
 });

@@ -21,6 +21,7 @@ fn make_script_step(label: Option<&str>, command: &str) -> WorkflowStepInput {
         js_script_config: None,
         js_install_config: None,
         slack_notification: None,
+        issue_update: None,
     }
 }
 
@@ -899,4 +900,120 @@ fn list_tracked_open_prs_edge_cases() {
 
     assert!(tracked[2].cached.is_none());
     assert_eq!(tracked[2].pr_url, new_url);
+}
+
+#[test]
+fn legacy_workflow_steps_migrate_to_universal_tree_idempotently() {
+    let conn = Connection::open_in_memory().unwrap();
+    init_schema(&conn).unwrap();
+
+    let dir = tempdir().unwrap();
+    let repo_dir = dir.path().join("legacy-wf");
+    fs::create_dir_all(&repo_dir).unwrap();
+    let project = add_project(&conn, repo_dir.to_str().unwrap()).unwrap();
+
+    conn.execute(
+        "INSERT INTO workflows (project_id, name, is_default, branch_template) VALUES (?1, 'Legacy WF', 1, '{key}')",
+        rusqlite::params![project.id],
+    )
+    .unwrap();
+    let wf_id = conn.last_insert_rowid();
+
+    // 1. Legacy script step with command only + slack_notification_json
+    conn.execute(
+        "INSERT INTO workflow_steps (workflow_id, step_order, step_type, label, command, config_json, slack_notification_json)
+         VALUES (?1, 1, 'script', 'Build', 'pnpm build', NULL, '{\"channel_id\":\"C1\",\"message_template\":\"Built\"}')",
+        rusqlite::params![wf_id],
+    )
+    .unwrap();
+    let script_id = conn.last_insert_rowid();
+
+    // 2. Legacy create_pull_request with inline review_sub_workflow
+    let pr_cfg = serde_json::json!({
+        "template_path": null,
+        "custom_template": "PR body",
+        "prompt": "Open PR",
+        "agent": "claude",
+        "model": null,
+        "effort": null,
+        "base_branch": "main",
+        "draft": false,
+        "review_sub_workflow": [
+            {
+                "step_type": "script",
+                "label": "Fix review",
+                "command": "pnpm lint",
+                "slack_notification": {
+                    "channel_id": "C_REV",
+                    "message_template": "Fixed"
+                }
+            }
+        ]
+    })
+    .to_string();
+    conn.execute(
+        "INSERT INTO workflow_steps (workflow_id, step_order, step_type, label, command, config_json, slack_notification_json)
+         VALUES (?1, 2, 'create_pull_request', 'Open PR', 'Create PR', ?2, NULL)",
+        rusqlite::params![wf_id, pr_cfg],
+    )
+    .unwrap();
+    let pr_id = conn.last_insert_rowid();
+
+    // Run init_schema twice to verify migration + idempotency.
+    init_schema(&conn).unwrap();
+    init_schema(&conn).unwrap();
+
+    // Script config_json populated & slack_notification_json moved to child row.
+    let (script_cfg, script_slack): (Option<String>, Option<String>) = conn
+        .query_row(
+            "SELECT config_json, slack_notification_json FROM workflow_steps WHERE id = ?1",
+            rusqlite::params![script_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(script_cfg.as_deref().unwrap()).unwrap(),
+        serde_json::json!({ "command": "pnpm build" })
+    );
+    assert!(script_slack.is_none());
+
+    let slack_children: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM workflow_steps WHERE parent_step_id = ?1 AND step_type = 'slack_notification'",
+            rusqlite::params![script_id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(slack_children, 1);
+
+    // PR config_json no longer contains review_sub_workflow, and child + grandchild rows exist.
+    let pr_cfg_after: String = conn
+        .query_row(
+            "SELECT config_json FROM workflow_steps WHERE id = ?1",
+            rusqlite::params![pr_id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let pr_val: serde_json::Value = serde_json::from_str(&pr_cfg_after).unwrap();
+    assert!(pr_val.get("review_sub_workflow").is_none());
+
+    let (rev_child_id, rev_cfg): (i64, String) = conn
+        .query_row(
+            "SELECT id, config_json FROM workflow_steps WHERE parent_step_id = ?1 AND step_type = 'script'",
+            rusqlite::params![pr_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&rev_cfg).unwrap(),
+        serde_json::json!({ "command": "pnpm lint" })
+    );
+    let grandchild_slack: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM workflow_steps WHERE parent_step_id = ?1 AND step_type = 'slack_notification'",
+            rusqlite::params![rev_child_id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(grandchild_slack, 1);
 }

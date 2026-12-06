@@ -117,6 +117,12 @@ pub fn init_schema(conn: &Connection) -> Result<(), rusqlite::Error> {
     )?;
     ensure_column_exists(conn, "workflow_steps", "config_json", "TEXT")?;
     ensure_column_exists(conn, "workflow_steps", "slack_notification_json", "TEXT")?;
+    ensure_column_exists(
+        conn,
+        "workflow_steps",
+        "parent_step_id",
+        "INTEGER REFERENCES workflow_steps(id) ON DELETE CASCADE",
+    )?;
     ensure_column_exists(conn, "task_steps", "config_json", "TEXT")?;
     ensure_column_exists(
         conn,
@@ -208,12 +214,14 @@ pub fn init_schema(conn: &Connection) -> Result<(), rusqlite::Error> {
         );",
     )?;
     migrate_tasks_issue_columns(conn)?;
+    migrate_workflow_steps_tree(conn)?;
     conn.execute_batch(
         "CREATE INDEX IF NOT EXISTS idx_tasks_project_id ON tasks(project_id);
          CREATE INDEX IF NOT EXISTS idx_tasks_archived_pr_url ON tasks(archived_at, pr_url);
          CREATE INDEX IF NOT EXISTS idx_task_steps_task_id_status ON task_steps(task_id, status);
          CREATE INDEX IF NOT EXISTS idx_workflows_project_id ON workflows(project_id);
          CREATE INDEX IF NOT EXISTS idx_workflow_steps_workflow_id_order ON workflow_steps(workflow_id, step_order);
+         CREATE INDEX IF NOT EXISTS idx_workflow_steps_parent_step_id ON workflow_steps(parent_step_id, step_order);
          CREATE INDEX IF NOT EXISTS idx_connectors_provider ON connectors(provider);
          CREATE INDEX IF NOT EXISTS idx_issue_specs_project_id ON issue_specs(project_id);",
     )?;
@@ -250,6 +258,194 @@ fn migrate_tasks_issue_columns(conn: &Connection) -> Result<(), rusqlite::Error>
         "TEXT NOT NULL DEFAULT 'jira'",
     )?;
     ensure_column_exists(conn, "tasks", "issue_repo", "TEXT")?;
+    Ok(())
+}
+
+fn migrate_workflow_steps_tree(conn: &Connection) -> Result<(), rusqlite::Error> {
+    conn.execute_batch("SAVEPOINT sp_workflow_steps_tree;")?;
+    let res = migrate_workflow_steps_tree_inner(conn);
+    match res {
+        Ok(()) => {
+            conn.execute_batch("RELEASE SAVEPOINT sp_workflow_steps_tree;")?;
+            Ok(())
+        }
+        Err(err) => {
+            let _ = conn.execute_batch(
+                "ROLLBACK TO SAVEPOINT sp_workflow_steps_tree; RELEASE SAVEPOINT sp_workflow_steps_tree;",
+            );
+            Err(err)
+        }
+    }
+}
+
+fn migrate_workflow_steps_tree_inner(conn: &Connection) -> Result<(), rusqlite::Error> {
+    // 1. Move legacy `script` command into `config_json` (`{"command": "..."}`).
+    let mut script_stmt = conn.prepare(
+        "SELECT id, command FROM workflow_steps
+         WHERE step_type = 'script'
+           AND (config_json IS NULL OR trim(config_json) = '')
+           AND trim(command) != ''",
+    )?;
+    let script_rows: Vec<(i64, String)> = script_stmt
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<Result<_, _>>()?;
+    for (step_id, command) in script_rows {
+        let cfg = serde_json::json!({ "command": command }).to_string();
+        conn.execute(
+            "UPDATE workflow_steps SET config_json = ?1 WHERE id = ?2",
+            rusqlite::params![cfg, step_id],
+        )?;
+    }
+
+    // 2. Move `slack_notification_json` into child rows (`parent_step_id = row.id`).
+    let mut slack_stmt = conn.prepare(
+        "SELECT id, workflow_id, slack_notification_json FROM workflow_steps
+         WHERE slack_notification_json IS NOT NULL AND trim(slack_notification_json) != ''",
+    )?;
+    let slack_rows: Vec<(i64, i64, String)> = slack_stmt
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+        .collect::<Result<_, _>>()?;
+    for (parent_id, workflow_id, slack_json) in slack_rows {
+        let exists: Option<i64> = conn
+            .query_row(
+                "SELECT 1 FROM workflow_steps
+                 WHERE parent_step_id = ?1 AND step_type = 'slack_notification' LIMIT 1",
+                rusqlite::params![parent_id],
+                |r| r.get(0),
+            )
+            .ok();
+        if exists.is_none() {
+            conn.execute(
+                "INSERT INTO workflow_steps
+                    (workflow_id, parent_step_id, step_order, step_type, label, command, config_json, slack_notification_json)
+                 VALUES (?1, ?2, 0, 'slack_notification', NULL, '', ?3, NULL)",
+                rusqlite::params![workflow_id, parent_id, slack_json],
+            )?;
+        }
+        conn.execute(
+            "UPDATE workflow_steps SET slack_notification_json = NULL WHERE id = ?1",
+            rusqlite::params![parent_id],
+        )?;
+    }
+
+    // 3. Move `create_pull_request.review_sub_workflow` out of parent `config_json` into child rows.
+    let mut pr_stmt = conn.prepare(
+        "SELECT id, workflow_id, config_json FROM workflow_steps
+         WHERE step_type = 'create_pull_request' AND config_json IS NOT NULL AND trim(config_json) != ''",
+    )?;
+    let pr_rows: Vec<(i64, i64, String)> = pr_stmt
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+        .collect::<Result<_, _>>()?;
+    for (pr_id, workflow_id, raw_cfg) in pr_rows {
+        let Ok(mut val) = serde_json::from_str::<serde_json::Value>(&raw_cfg) else {
+            continue;
+        };
+        let Some(obj) = val.as_object_mut() else {
+            continue;
+        };
+        let Some(sub_val) = obj.remove("review_sub_workflow") else {
+            continue;
+        };
+        if let Some(sub_steps) = sub_val.as_array()
+            && !sub_steps.is_empty()
+        {
+            let has_children: Option<i64> = conn
+                .query_row(
+                    "SELECT 1 FROM workflow_steps
+                     WHERE parent_step_id = ?1
+                       AND step_type NOT IN ('slack_notification', 'issue_update')
+                     LIMIT 1",
+                    rusqlite::params![pr_id],
+                    |r| r.get(0),
+                )
+                .ok();
+            if has_children.is_none() {
+                for (idx, sub) in sub_steps.iter().enumerate() {
+                    insert_legacy_sub_step(conn, workflow_id, pr_id, (idx + 1) as i32, sub)?;
+                }
+            }
+        }
+        let cleaned_cfg = serde_json::to_string(&val).unwrap_or(raw_cfg);
+        conn.execute(
+            "UPDATE workflow_steps SET config_json = ?1 WHERE id = ?2",
+            rusqlite::params![cleaned_cfg, pr_id],
+        )?;
+    }
+
+    Ok(())
+}
+
+fn insert_legacy_sub_step(
+    conn: &Connection,
+    workflow_id: i64,
+    parent_step_id: i64,
+    step_order: i32,
+    sub: &serde_json::Value,
+) -> Result<(), rusqlite::Error> {
+    let step_type = sub
+        .get("step_type")
+        .and_then(|v| v.as_str())
+        .unwrap_or("script");
+    let label = sub
+        .get("label")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let command = sub.get("command").and_then(|v| v.as_str()).unwrap_or("");
+    let cfg_json: Option<String> = match step_type {
+        "ai_agent" => sub
+            .get("config")
+            .filter(|v| !v.is_null())
+            .map(|v| v.to_string()),
+        "github_mcp" => sub
+            .get("github_config")
+            .filter(|v| !v.is_null())
+            .map(|v| v.to_string()),
+        "commit_push" => sub
+            .get("commit_push_config")
+            .filter(|v| !v.is_null())
+            .map(|v| v.to_string()),
+        "js_script" => sub
+            .get("js_script_config")
+            .filter(|v| !v.is_null())
+            .map(|v| v.to_string()),
+        "js_install" => sub
+            .get("js_install_config")
+            .filter(|v| !v.is_null())
+            .map(|v| v.to_string()),
+        _ => Some(serde_json::json!({ "command": command }).to_string()),
+    };
+    conn.execute(
+        "INSERT INTO workflow_steps
+            (workflow_id, parent_step_id, step_order, step_type, label, command, config_json, slack_notification_json)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL)",
+        rusqlite::params![
+            workflow_id,
+            parent_step_id,
+            step_order,
+            step_type,
+            label,
+            command,
+            cfg_json
+        ],
+    )?;
+    let child_id = conn.last_insert_rowid();
+    if let Some(slack) = sub.get("slack_notification").filter(|v| !v.is_null()) {
+        conn.execute(
+            "INSERT INTO workflow_steps
+                (workflow_id, parent_step_id, step_order, step_type, label, command, config_json, slack_notification_json)
+             VALUES (?1, ?2, 0, 'slack_notification', NULL, '', ?3, NULL)",
+            rusqlite::params![workflow_id, child_id, slack.to_string()],
+        )?;
+    }
+    if let Some(upd) = sub.get("issue_update").filter(|v| !v.is_null()) {
+        conn.execute(
+            "INSERT INTO workflow_steps
+                (workflow_id, parent_step_id, step_order, step_type, label, command, config_json, slack_notification_json)
+             VALUES (?1, ?2, 1, 'issue_update', NULL, '', ?3, NULL)",
+            rusqlite::params![workflow_id, child_id, upd.to_string()],
+        )?;
+    }
     Ok(())
 }
 

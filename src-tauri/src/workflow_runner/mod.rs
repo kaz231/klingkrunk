@@ -3,6 +3,7 @@ mod claude;
 mod engine;
 mod git_step;
 mod github_step;
+mod issue_update_step;
 mod pr_step;
 mod prompts;
 mod shell;
@@ -118,6 +119,8 @@ pub trait WorkflowRepo: Send + Sync {
         step_keys: &[String],
     ) -> Result<Vec<db::TaskStep>, String>;
 
+    fn get_project(&self, project_id: i64) -> Result<Option<db::Project>, String>;
+
     fn get_earliest_task_base_commit(&self, task_id: i64) -> Result<Option<String>, String>;
 
     fn set_step_base_commit(
@@ -207,6 +210,16 @@ pub trait WorkflowMcpBridge: Send + Sync {
         channel_id: &str,
         message: &str,
     ) -> Result<(String, String), String>;
+
+    fn update_issue(
+        &self,
+        project_id: i64,
+        issue_source: &str,
+        issue_key: &str,
+        issue_url: Option<&str>,
+        target_status: &str,
+        assign_to_me: bool,
+    ) -> Result<crate::issue_update::IssueUpdateOutcome, String>;
 }
 
 pub trait ClaudeHooksPreparer: Send + Sync {
@@ -411,12 +424,25 @@ pub(crate) mod test_fixtures {
         }
     }
 
+    #[allow(dead_code)]
+    pub(crate) struct RecordedIssueUpdateCall {
+        pub(crate) project_id: i64,
+        pub(crate) issue_source: String,
+        pub(crate) issue_key: String,
+        pub(crate) issue_url: Option<String>,
+        pub(crate) target_status: String,
+        pub(crate) assign_to_me: bool,
+    }
+
     pub(crate) struct FakeMcpBridge {
         pub(crate) github_tool_result: Mutex<Result<serde_json::Value, String>>,
         pub(crate) pr_result: Mutex<Result<github_mcp::CreatePrOutcome, String>>,
         pub(crate) slack_result: Mutex<Result<(String, String), String>>,
+        pub(crate) issue_update_result:
+            Mutex<Result<crate::issue_update::IssueUpdateOutcome, String>>,
         pub(crate) github_calls: Mutex<Vec<(i64, String, serde_json::Value)>>,
         pub(crate) slack_calls: Mutex<Vec<(i64, String, String)>>,
+        pub(crate) issue_update_calls: Mutex<Vec<RecordedIssueUpdateCall>>,
     }
 
     impl FakeMcpBridge {
@@ -429,8 +455,16 @@ pub(crate) mod test_fixtures {
                     diff: None,
                 })),
                 slack_result: Mutex::new(Ok(("Acme".to_string(), "ok".to_string()))),
+                issue_update_result: Mutex::new(Ok(crate::issue_update::IssueUpdateOutcome {
+                    provider: "jira".to_string(),
+                    issue_key: "#101".to_string(),
+                    status: "In Progress".to_string(),
+                    assigned_user: None,
+                    details: "Updated issue #101 to 'In Progress'".to_string(),
+                })),
                 github_calls: Mutex::new(Vec::new()),
                 slack_calls: Mutex::new(Vec::new()),
+                issue_update_calls: Mutex::new(Vec::new()),
             }
         }
     }
@@ -475,6 +509,29 @@ pub(crate) mod test_fixtures {
                 message.to_string(),
             ));
             self.slack_result.lock().unwrap().clone()
+        }
+
+        fn update_issue(
+            &self,
+            project_id: i64,
+            issue_source: &str,
+            issue_key: &str,
+            issue_url: Option<&str>,
+            target_status: &str,
+            assign_to_me: bool,
+        ) -> Result<crate::issue_update::IssueUpdateOutcome, String> {
+            self.issue_update_calls
+                .lock()
+                .unwrap()
+                .push(RecordedIssueUpdateCall {
+                    project_id,
+                    issue_source: issue_source.to_string(),
+                    issue_key: issue_key.to_string(),
+                    issue_url: issue_url.map(ToString::to_string),
+                    target_status: target_status.to_string(),
+                    assign_to_me,
+                });
+            self.issue_update_result.lock().unwrap().clone()
         }
     }
 
