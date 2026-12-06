@@ -15,7 +15,13 @@
   import { setTerminalsContext } from "./lib/terminals.js";
   import { STEP_TYPE_PR_REVIEW } from "./lib/timeline.js";
   import { createAppStores, createRouterStore } from "./lib/stores/index.js";
-  import { Button, BUTTON_SIZE, BUTTON_VARIANT } from "$lib/ui";
+  import {
+    Button,
+    BUTTON_SIZE,
+    BUTTON_VARIANT,
+    ToastBanner,
+    TOAST_TYPE,
+  } from "$lib/ui";
   import Sidebar from "./lib/Sidebar.svelte";
   import SettingsDialog from "./lib/SettingsDialog.svelte";
   import CreateTaskDialog from "./lib/CreateTaskDialog.svelte";
@@ -32,10 +38,10 @@
   import StatusFooter from "./lib/StatusFooter.svelte";
   import ForceArchiveDialog from "./lib/ForceArchiveDialog.svelte";
   import GithubReconnectDialog from "./lib/GithubReconnectDialog.svelte";
-  import ToastBanner, {
-    TOAST_KIND,
-    TOAST_TYPE,
-  } from "./lib/ToastBanner.svelte";
+
+  const TOAST_KIND = Object.freeze({
+    GITHUB_CREDENTIALS_EXPIRED: "github_credentials_expired",
+  });
 
   let now = $state(Date.now());
   let settingsOpen = $state(false);

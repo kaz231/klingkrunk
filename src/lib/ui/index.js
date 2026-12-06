@@ -13,4 +13,8 @@ export {
   BUTTON_SIZE,
   BUTTON_VARIANT,
 } from "./components/Button.svelte";
+export {
+  default as CopyButton,
+  COPY_STATUS,
+} from "./components/CopyButton.svelte";
 export * from "./patterns/index.js";

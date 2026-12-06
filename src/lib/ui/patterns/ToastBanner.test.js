@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/svelte";
-import ToastBanner, { TOAST_TYPE } from "./ToastBanner.svelte";
+import { ToastBanner, TOAST_TYPE } from "$lib/ui";
 
 describe("ToastBanner", () => {
   afterEach(() => {
@@ -159,15 +159,14 @@ describe("ToastBanner", () => {
     const { rerender } = render(ToastBanner, {
       toast: {
         id: 1,
-        message: "Created Jira issue ENG-42.",
+        message: "Created item.",
         type: TOAST_TYPE.SUCCESS,
         linkUrl: "https://acme.atlassian.net/browse/ENG-42",
-        linkLabel: "Open ENG-42",
       },
       onDismiss: vi.fn(),
     });
 
-    const link = screen.getByRole("link", { name: /Open ENG-42/ });
+    const link = screen.getByRole("link", { name: /Open link/ });
     expect(link.getAttribute("href")).toBe(
       "https://acme.atlassian.net/browse/ENG-42",
     );
@@ -193,7 +192,7 @@ describe("ToastBanner", () => {
     render(ToastBanner, {
       toast: {
         id: 1,
-        message: "GitHub MCP credentials expired.",
+        message: "Session expired.",
         type: TOAST_TYPE.ERROR,
         persistent: true,
         actionLabel: "Reconnect",

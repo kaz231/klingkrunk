@@ -1,5 +1,5 @@
 // @ts-check
-import { TOAST_TYPE } from "./ToastBanner.svelte";
+import { TOAST_TYPE } from "$lib/ui";
 
 export const ISSUE_HOSTING = Object.freeze({
   JIRA: "jira",
