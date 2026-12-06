@@ -91,6 +91,24 @@
     });
   }
 
+  function openTaskView(id) {
+    router.navigate(
+      { view: APP_VIEW.TASK, params: { taskId: id } },
+      {
+        onCommit: () => {
+          if (
+            id !== tasksStore.selectedTaskId &&
+            (rightSidebar?.type === "logs" || rightSidebar?.type === "review")
+          ) {
+            rightSidebar = null;
+          }
+          tasksStore.selectTask(id);
+          tasksStore.setErrorMsg("");
+        },
+      },
+    );
+  }
+
   function showToast(message, type = TOAST_TYPE.SUCCESS, extra = {}) {
     toast = { id: ++toastSeq, message, type, ...extra };
   }
@@ -216,23 +234,7 @@
       atlassianConnected={connectorsStore.atlassianConnected}
       githubConnected={connectorsStore.githubConnected}
       loading={tasksStore.loading}
-      onSelectTask={(id) =>
-        router.navigate(
-          { view: APP_VIEW.TASK, params: { taskId: id } },
-          {
-            onCommit: () => {
-              if (
-                id !== tasksStore.selectedTaskId &&
-                (rightSidebar?.type === "logs" ||
-                  rightSidebar?.type === "review")
-              ) {
-                rightSidebar = null;
-              }
-              tasksStore.selectTask(id);
-              tasksStore.setErrorMsg("");
-            },
-          },
-        )}
+      onSelectTask={openTaskView}
       onSelectProjects={openProjectsView}
       onSelectIssueSpecs={() => {
         if (router.view === APP_VIEW.ISSUE_SPECS) {
@@ -268,6 +270,7 @@
           <ProjectPage
             project={selectedProject}
             gitInfo={projectsStore.gitInfoByProject[selectedProject.id] ?? null}
+            {now}
             onBack={() =>
               router.navigate(toProjectRoute(navigateProjectBack(projectNav)))}
             onOpenWorkflows={(project) =>
@@ -278,6 +281,7 @@
               )}
             onOpenFolder={projectsStore.openFolder}
             onUpdateIssueSource={projectsStore.handleSetIssueSource}
+            onOpenTask={openTaskView}
           />
         {:else}
           <ProjectsPanel

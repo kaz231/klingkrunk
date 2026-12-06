@@ -3,6 +3,7 @@ import {
   formatRelativeTime,
   formatExactDate,
   formatDuration,
+  formatDurationSeconds,
   formatRetryIn,
 } from "./date.js";
 
@@ -93,6 +94,29 @@ describe("formatDuration", () => {
     expect(formatDuration(start, at(3_600_000))).toBe("1h");
     expect(formatDuration(start, at(3_900_000))).toBe("1h 5m");
     expect(formatDuration(start, at(90_000_000))).toBe("25h");
+  });
+});
+
+describe("formatDurationSeconds", () => {
+  it("returns empty string for missing, boolean, blank, or non-finite inputs", () => {
+    expect(formatDurationSeconds(null)).toBe("");
+    expect(formatDurationSeconds(undefined)).toBe("");
+    expect(formatDurationSeconds("")).toBe("");
+    expect(formatDurationSeconds("   ")).toBe("");
+    expect(formatDurationSeconds(false)).toBe("");
+    expect(formatDurationSeconds(true)).toBe("");
+    expect(formatDurationSeconds(Number.NaN)).toBe("");
+    expect(formatDurationSeconds(Number.POSITIVE_INFINITY)).toBe("");
+  });
+
+  it("clamps negatives to 0s and formats seconds, minutes, and hours", () => {
+    expect(formatDurationSeconds(-10)).toBe("0s");
+    expect(formatDurationSeconds(0)).toBe("0s");
+    expect(formatDurationSeconds(42)).toBe("42s");
+    expect(formatDurationSeconds(60)).toBe("1m");
+    expect(formatDurationSeconds(135)).toBe("2m 15s");
+    expect(formatDurationSeconds(3600)).toBe("1h");
+    expect(formatDurationSeconds(3900)).toBe("1h 5m");
   });
 });
 

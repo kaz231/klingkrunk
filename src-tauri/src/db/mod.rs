@@ -48,8 +48,8 @@ pub use steps::{
     try_insert_pr_review_step, upsert_task_step, upsert_task_step_with_config,
 };
 pub use tasks::{
-    NewTask, Task, archive_task, create_task, delete_task, get_task, list_tasks, update_task_issue,
-    update_task_pr_url,
+    ArchivedProjectTask, NewTask, Task, archive_task, create_task, delete_task, get_task,
+    list_project_archived_tasks, list_tasks, update_task_issue, update_task_pr_url,
 };
 pub use telemetry::{
     LlmUsageLog, StepTelemetry, clear_llm_usage_logs, get_earliest_task_base_commit,

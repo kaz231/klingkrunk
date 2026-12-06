@@ -1,4 +1,5 @@
 <script>
+  import { untrack } from "svelte";
   import {
     Alert,
     ALERT_SIZE,
@@ -7,7 +8,9 @@
     BUTTON_SIZE,
     BUTTON_VARIANT,
   } from "$lib/ui";
+  import { listProjectArchivedTasks } from "./api/tasks.js";
   import GitIcon from "./GitIcon.svelte";
+  import ProjectArchivedTab from "./ProjectArchivedTab.svelte";
   import TaskTabBar from "./TaskTabBar.svelte";
   import {
     ISSUE_SOURCE_OPTIONS,
@@ -19,19 +22,27 @@
   } from "./stores/terminalsStore.svelte.js";
   import { getTerminalsContext } from "./terminals.js";
   import {
+    PROJECT_ARCHIVED_TAB_ID,
     PROJECT_GIT_STATUS,
     buildProjectPageInfo,
+    prepareArchivedTasks,
   } from "./projectPageHelpers.js";
 
+  const PROJECT_EXTRA_TABS = [
+    { id: PROJECT_ARCHIVED_TAB_ID, label: "Archived" },
+  ];
   const issueSourceSelectId = $props.id();
 
   let {
     project,
     gitInfo = null,
+    now = Date.now(),
     onBack,
     onOpenWorkflows,
     onOpenFolder,
     onUpdateIssueSource,
+    onOpenTask,
+    loadArchivedTasks = listProjectArchivedTasks,
   } = $props();
 
   const terminalsStore = getTerminalsContext() ?? createTerminalsStore();
@@ -39,8 +50,13 @@
   let issueSourceSelectEl = $state(null);
   let savingIssueSource = $state(false);
   let issueSourceError = $state("");
+  let archivedTasks = $state([]);
+  let archivedLoading = $state(false);
+  let archivedError = $state("");
+  let loadedArchivedProjectId = $state(null);
   let lastProjectId = null;
   let issueSourceSaveSeq = 0;
+  let archivedReqSeq = 0;
 
   let info = $derived(buildProjectPageInfo(project, gitInfo));
   let canOpenTerminal = $derived(Boolean(info.path));
@@ -48,9 +64,41 @@
   let activeTabId = $derived(
     terminalsStore.getProjectActiveTabId(project?.id ?? null) ?? DEFAULT_TAB_ID,
   );
-  let isOverviewActive = $derived(
-    activeTabId === DEFAULT_TAB_ID || !tabs.some((t) => t.id === activeTabId),
+  let isArchivedActive = $derived(activeTabId === PROJECT_ARCHIVED_TAB_ID);
+  let isTerminalTabActive = $derived(tabs.some((t) => t.id === activeTabId));
+  let isOverviewActive = $derived(!isArchivedActive && !isTerminalTabActive);
+  let effectiveActiveTabId = $derived(
+    isArchivedActive
+      ? PROJECT_ARCHIVED_TAB_ID
+      : isTerminalTabActive
+        ? activeTabId
+        : DEFAULT_TAB_ID,
   );
+
+  async function fetchArchivedTasks(targetProjectId) {
+    if (!targetProjectId) return;
+    const reqSeq = ++archivedReqSeq;
+    archivedLoading = true;
+    archivedError = "";
+    try {
+      const items = await loadArchivedTasks(targetProjectId);
+      if (reqSeq !== archivedReqSeq || project?.id !== targetProjectId) {
+        return;
+      }
+      archivedTasks = prepareArchivedTasks(items, targetProjectId);
+      loadedArchivedProjectId = targetProjectId;
+    } catch (err) {
+      if (reqSeq !== archivedReqSeq || project?.id !== targetProjectId) {
+        return;
+      }
+      archivedTasks = [];
+      archivedError = err instanceof Error ? err.message : String(err);
+    } finally {
+      if (reqSeq === archivedReqSeq && project?.id === targetProjectId) {
+        archivedLoading = false;
+      }
+    }
+  }
 
   $effect(() => {
     const projectId = project?.id ?? null;
@@ -59,9 +107,25 @@
       issueSourceSaveSeq += 1;
       savingIssueSource = false;
       issueSourceError = "";
+      archivedReqSeq += 1;
+      archivedTasks = [];
+      archivedLoading = false;
+      archivedError = "";
+      loadedArchivedProjectId = null;
     }
     if (issueSourceSelectEl) {
       issueSourceSelectEl.value = info.issueSource;
+    }
+    if (
+      isArchivedActive &&
+      projectId !== null &&
+      loadedArchivedProjectId !== projectId &&
+      !untrack(() => archivedLoading) &&
+      !untrack(() => archivedError)
+    ) {
+      untrack(() => {
+        fetchArchivedTasks(projectId);
+      });
     }
   });
 
@@ -93,7 +157,7 @@
 </script>
 
 <div
-  class={isOverviewActive
+  class={!isTerminalTabActive
     ? "flex min-h-0 flex-1 flex-col overflow-hidden"
     : "flex shrink-0 flex-col"}
   data-testid="project-page"
@@ -252,16 +316,31 @@
 
   <TaskTabBar
     {tabs}
-    activeTabId={isOverviewActive ? DEFAULT_TAB_ID : activeTabId}
+    extraTabs={PROJECT_EXTRA_TABS}
+    activeTabId={effectiveActiveTabId}
     overviewTabId={DEFAULT_TAB_ID}
     {canOpenTerminal}
     ariaLabel="Project tabs"
-    onSelectTab={(tabId) => terminalsStore.selectProjectTab(project.id, tabId)}
+    onSelectTab={(tabId) => {
+      terminalsStore.selectProjectTab(project.id, tabId);
+      if (tabId === PROJECT_ARCHIVED_TAB_ID && archivedError && project?.id) {
+        fetchArchivedTasks(project.id);
+      }
+    }}
     onCloseTab={(tabId) => terminalsStore.closeTab(tabId)}
     onNewTerminal={() => terminalsStore.openProjectTerminalTab(project)}
   />
 
-  {#if isOverviewActive}
+  {#if isArchivedActive}
+    <ProjectArchivedTab
+      items={archivedTasks}
+      loading={archivedLoading}
+      error={archivedError}
+      {now}
+      {onOpenTask}
+      onRetry={() => project?.id && fetchArchivedTasks(project.id)}
+    />
+  {:else if isOverviewActive}
     <div
       class="min-h-0 flex-1 overflow-y-auto px-ui-8 py-ui-6"
       role="tabpanel"

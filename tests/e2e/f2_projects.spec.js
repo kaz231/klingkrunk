@@ -7,6 +7,9 @@ import {
   createProject,
   createProjectTechnologies,
   createSlackAccount,
+  createTask,
+  createTaskSteps,
+  createTelemetry,
   createTerminalBacklog,
   expect,
   test,
@@ -733,6 +736,256 @@ test.describe("Tier 2 — F2 Projects Boundary & Error Cases", () => {
     await appReloaded.projects.openProject("klingkrunk");
     await expect(appReloaded.projectPage.issueSourceSelect).toHaveValue(
       "github",
+    );
+  });
+
+  test("T2.9 Project Archived tab filters, sorts newest-to-oldest, opens external links and TaskView, and handles missing optionals", async ({
+    app,
+  }) => {
+    const projectA = createProject({
+      id: 1,
+      name: "klingkrunk",
+      path: "/Users/dev/Projects/klingkrunk",
+    });
+    const projectB = createProject({
+      id: 2,
+      name: "other-project",
+      path: "/Users/dev/Projects/other-project",
+    });
+
+    const activeTask = createTask({
+      id: 100,
+      project_id: projectA.id,
+      project_name: projectA.name,
+      project_path: projectA.path,
+      issue_key: "SF-ACTIVE",
+      issue_summary: "Active task should not appear in Archived tab",
+      archived_at: null,
+    });
+
+    const olderArchived = createTask({
+      id: 101,
+      project_id: projectA.id,
+      project_name: projectA.name,
+      project_path: projectA.path,
+      issue_key: "SF-10",
+      issue_summary: "Legacy setup without links",
+      issue_url: null,
+      pr_url: null,
+      worktree_name: "",
+      worktree_path: "",
+      archived_at: "2026-11-28T08:00:00Z",
+    });
+
+    const newerArchived = createTask({
+      id: 102,
+      project_id: projectA.id,
+      project_name: projectA.name,
+      project_path: projectA.path,
+      issue_key: "SF-45",
+      issue_summary: "Add Archived tab to project view",
+      issue_url: "https://acme.atlassian.net/browse/SF-45",
+      pr_url: "https://github.com/acme/klingkrunk/pull/88",
+      worktree_name: "",
+      worktree_path: "",
+      archived_at: "2026-11-28T12:00:00Z",
+    });
+
+    const otherProjectArchived = createTask({
+      id: 103,
+      project_id: projectB.id,
+      project_name: projectB.name,
+      project_path: projectB.path,
+      issue_key: "OTHER-9",
+      issue_summary: "Archived in another project",
+      archived_at: "2026-11-28T14:00:00Z",
+    });
+
+    await app.boot(
+      createEmptySeed({
+        projects: [projectA, projectB],
+        tasks: [activeTask, olderArchived, newerArchived, otherProjectArchived],
+        stepsByTask: {
+          [olderArchived.id]: [
+            {
+              id: 201,
+              task_id: olderArchived.id,
+              step_key: "workflow_step_1",
+              step_type: "script",
+              title: "Pending step",
+              status: "pending",
+              subtitle: null,
+              logs: "",
+              config_json: null,
+              started_at: "2026-11-28T07:00:00Z",
+              completed_at: null,
+              created_at: "2026-11-28T07:00:00Z",
+            },
+          ],
+          [newerArchived.id]: createTaskSteps(newerArchived.id, {
+            worktree_created: {
+              started_at: "2026-11-28T10:00:00Z",
+              completed_at: "2026-11-28T10:00:05Z",
+            },
+            workflow_step_1: {
+              started_at: "2026-11-28T10:01:00Z",
+              completed_at: "2026-11-28T10:02:00Z",
+            },
+            workflow_step_1_notify: {
+              started_at: "2026-11-28T10:02:00Z",
+              completed_at: "2026-11-28T10:02:02Z",
+            },
+            workflow_step_2: {
+              started_at: "2026-11-28T10:03:00Z",
+              completed_at: "2026-11-28T10:03:28Z",
+            },
+          }),
+        },
+        telemetryByTask: {
+          [newerArchived.id]: [
+            createTelemetry({
+              id: 301,
+              task_id: newerArchived.id,
+              step_key: "workflow_step_1",
+              cost_usd: 0.3,
+            }),
+            createTelemetry({
+              id: 302,
+              task_id: newerArchived.id,
+              step_key: "workflow_step_2",
+              cost_usd: 0.12,
+            }),
+          ],
+        },
+        gitInfoByPath: {
+          [projectA.path]: createGitInfo({ branch: "main" }),
+          [projectB.path]: createGitInfo({ branch: "main" }),
+        },
+      }),
+    );
+
+    await app.sidebar.openProjects();
+    await app.projects.openProject("klingkrunk");
+
+    await expect(app.projectPage.overviewTab).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    await expect(app.projectPage.archivedTab).toBeVisible();
+    await expect(app.projectPage.archivedTab).toHaveAttribute(
+      "aria-selected",
+      "false",
+    );
+
+    await app.projectPage.selectArchived();
+    await expect(app.projectPage.archivedTab).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    await expect(app.projectPage.archivedPanel).toBeVisible();
+    await expect(app.projectPage.overviewPanel).toHaveCount(0);
+
+    await expect(app.projectPage.archivedItems).toHaveCount(2);
+    await expect(app.projectPage.archivedItems.nth(0)).toHaveAttribute(
+      "data-issue-key",
+      "SF-45",
+    );
+    await expect(app.projectPage.archivedItems.nth(1)).toHaveAttribute(
+      "data-issue-key",
+      "SF-10",
+    );
+
+    const newerRow = app.projectPage.archivedItem("SF-45");
+    await expect(newerRow.getByTestId("archived-issue-link")).toHaveText(
+      /SF-45/,
+    );
+    await expect(newerRow.getByTestId("archived-issue-title")).toHaveText(
+      "Add Archived tab to project view",
+    );
+    await expect(newerRow.getByTestId("archived-pr-link")).toHaveText(/PR #88/);
+    // 5s + 60s + 2s + 28s = 95s -> 1m 35s
+    await expect(newerRow.getByTestId("archived-elapsed")).toContainText(
+      "1m 35s",
+    );
+    await expect(newerRow.getByTestId("archived-cost")).toContainText("$0.42");
+
+    // External link clicks open via open_external_url
+    await newerRow.getByTestId("archived-issue-link").click();
+    await expect
+      .poll(async () => (await app.getCalls("open_external_url")).length)
+      .toBe(1);
+    expect((await app.getCalls("open_external_url"))[0].args).toEqual({
+      url: "https://acme.atlassian.net/browse/SF-45",
+    });
+
+    await newerRow.getByTestId("archived-pr-link").click();
+    await expect
+      .poll(async () => (await app.getCalls("open_external_url")).length)
+      .toBe(2);
+    expect((await app.getCalls("open_external_url"))[1].args).toEqual({
+      url: "https://github.com/acme/klingkrunk/pull/88",
+    });
+
+    // Missing optional values show fallback text
+    const olderRow = app.projectPage.archivedItem("SF-10");
+    await expect(olderRow.getByTestId("archived-issue-link")).toHaveCount(0);
+    await expect(olderRow.getByTestId("archived-issue-fallback")).toContainText(
+      "SF-10",
+    );
+    await expect(olderRow.getByTestId("archived-issue-fallback")).toContainText(
+      "No link",
+    );
+    await expect(olderRow.getByTestId("archived-pr-link")).toHaveCount(0);
+    await expect(olderRow.getByTestId("archived-pr-fallback")).toHaveText(
+      "No PR",
+    );
+    await expect(olderRow.getByTestId("archived-elapsed")).toContainText("—");
+    await expect(olderRow.getByTestId("archived-cost")).toContainText("—");
+
+    // Clicking Open Workflow opens TaskView for the archived task
+    await app.projectPage.openArchivedWorkflow("SF-45");
+    await expect(app.taskHeader.title).toHaveText(
+      "Add Archived tab to project view",
+    );
+    await expect(app.taskHeader.archivedBadge).toBeVisible();
+  });
+
+  test("T2.10 Project Archived tab displays empty state and recovers from load error on retry", async ({
+    app,
+  }) => {
+    const project = createProject({
+      id: 1,
+      name: "empty-archive-project",
+      path: "/Users/dev/Projects/empty-archive-project",
+    });
+
+    await app.boot(
+      createEmptySeed({
+        projects: [project],
+        gitInfoByPath: {
+          [project.path]: createGitInfo({ branch: "main" }),
+        },
+      }),
+    );
+
+    await app.sidebar.openProjects();
+    await app.projects.openProject("empty-archive-project");
+
+    await app.failCommand("list_project_archived_tasks", "SQLite read error", {
+      once: true,
+    });
+    await app.projectPage.selectArchived();
+
+    await expect(app.projectPage.archivedError).toBeVisible();
+    await expect(app.projectPage.archivedError).toContainText(
+      "SQLite read error",
+    );
+
+    await app.projectPage.retryArchivedLoad();
+    await expect(app.projectPage.archivedError).toHaveCount(0);
+    await expect(app.projectPage.archivedEmpty).toBeVisible();
+    await expect(app.projectPage.archivedEmpty).toContainText(
+      "No archived issues",
     );
   });
 });

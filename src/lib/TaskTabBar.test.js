@@ -80,4 +80,30 @@ describe("TaskTabBar", () => {
 
     expect(screen.getByRole("tablist", { name: "Project tabs" })).toBeTruthy();
   });
+
+  it("renders extraTabs next to Overview and dispatches selection", async () => {
+    const onSelectTab = vi.fn();
+
+    render(TaskTabBar, {
+      tabs: [{ id: "p1", title: "zsh" }],
+      extraTabs: [{ id: "archived", label: "Archived" }],
+      activeTabId: "archived",
+      canOpenTerminal: true,
+      ariaLabel: "Project tabs",
+      onSelectTab,
+    });
+
+    const tabs = screen.getAllByRole("tab");
+    expect(tabs.map((el) => el.textContent?.trim())).toEqual([
+      "Overview",
+      "Archived",
+      ">_ zsh",
+    ]);
+    expect(tabs[0].getAttribute("aria-selected")).toBe("false");
+    expect(tabs[1].getAttribute("aria-selected")).toBe("true");
+    expect(tabs[2].getAttribute("aria-selected")).toBe("false");
+
+    await fireEvent.click(tabs[1]);
+    expect(onSelectTab).toHaveBeenCalledWith("archived");
+  });
 });
