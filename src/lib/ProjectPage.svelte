@@ -1,7 +1,18 @@
 <script>
-  import { Button, BUTTON_SIZE, BUTTON_VARIANT } from "$lib/ui";
+  import {
+    Alert,
+    ALERT_SIZE,
+    ALERT_VARIANT,
+    Button,
+    BUTTON_SIZE,
+    BUTTON_VARIANT,
+  } from "$lib/ui";
   import GitIcon from "./GitIcon.svelte";
   import TaskTabBar from "./TaskTabBar.svelte";
+  import {
+    ISSUE_SOURCE_OPTIONS,
+    normalizeIssueSource,
+  } from "./issueHosting.js";
   import {
     createTerminalsStore,
     DEFAULT_TAB_ID,
@@ -12,15 +23,24 @@
     buildProjectPageInfo,
   } from "./projectPageHelpers.js";
 
+  const issueSourceSelectId = $props.id();
+
   let {
     project,
     gitInfo = null,
     onBack,
     onOpenWorkflows,
     onOpenFolder,
+    onUpdateIssueSource,
   } = $props();
 
   const terminalsStore = getTerminalsContext() ?? createTerminalsStore();
+
+  let issueSourceSelectEl = $state(null);
+  let savingIssueSource = $state(false);
+  let issueSourceError = $state("");
+  let lastProjectId = null;
+  let issueSourceSaveSeq = 0;
 
   let info = $derived(buildProjectPageInfo(project, gitInfo));
   let canOpenTerminal = $derived(Boolean(info.path));
@@ -31,6 +51,45 @@
   let isOverviewActive = $derived(
     activeTabId === DEFAULT_TAB_ID || !tabs.some((t) => t.id === activeTabId),
   );
+
+  $effect(() => {
+    const projectId = project?.id ?? null;
+    if (projectId !== lastProjectId) {
+      lastProjectId = projectId;
+      issueSourceSaveSeq += 1;
+      savingIssueSource = false;
+      issueSourceError = "";
+    }
+    if (issueSourceSelectEl) {
+      issueSourceSelectEl.value = info.issueSource;
+    }
+  });
+
+  async function handleIssueSourceChange(event) {
+    const selectEl = event.currentTarget;
+    const targetProjectId = project?.id;
+    const nextSource = normalizeIssueSource(selectEl.value);
+    const prevSource = info.issueSource;
+    if (!targetProjectId || nextSource === prevSource) return;
+
+    const reqSeq = ++issueSourceSaveSeq;
+    issueSourceError = "";
+    savingIssueSource = true;
+    try {
+      await onUpdateIssueSource?.(targetProjectId, nextSource);
+    } catch (err) {
+      if (reqSeq === issueSourceSaveSeq && project?.id === targetProjectId) {
+        issueSourceError = err instanceof Error ? err.message : String(err);
+        if (issueSourceSelectEl) {
+          issueSourceSelectEl.value = info.issueSource;
+        }
+      }
+    } finally {
+      if (reqSeq === issueSourceSaveSeq) {
+        savingIssueSource = false;
+      }
+    }
+  }
 </script>
 
 <div
@@ -145,6 +204,25 @@
               </span>
             {/if}
           </span>
+
+          <div class="inline-flex items-center gap-ui-2">
+            <label for={issueSourceSelectId} class="shrink-0">
+              Issue source:
+            </label>
+            <select
+              bind:this={issueSourceSelectEl}
+              id={issueSourceSelectId}
+              data-testid="project-page-issue-source"
+              value={info.issueSource}
+              disabled={savingIssueSource || !project?.id}
+              onchange={handleIssueSourceChange}
+              class="cursor-pointer rounded-ui-md border border-border-default bg-surface-base px-ui-2 py-ui-1 text-ui-xs text-text-primary transition focus:border-accent-primary focus:ring-2 focus:ring-focus-ring focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {#each ISSUE_SOURCE_OPTIONS as option (option.value)}
+                <option value={option.value}>{option.label}</option>
+              {/each}
+            </select>
+          </div>
         </div>
       </div>
 
@@ -159,6 +237,17 @@
         </Button>
       </div>
     </div>
+
+    {#if issueSourceError}
+      <Alert
+        variant={ALERT_VARIANT.DANGER}
+        size={ALERT_SIZE.SM}
+        class="mt-ui-3"
+        data-testid="project-issue-source-error"
+      >
+        {issueSourceError}
+      </Alert>
+    {/if}
   </header>
 
   <TaskTabBar

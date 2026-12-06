@@ -372,6 +372,7 @@ export function createProject(overrides = {}) {
     id: 1,
     name: "klingkrunk",
     path: "/Users/dev/Projects/klingkrunk",
+    issue_source: "jira",
     github_connector_id: null,
     slack_connector_id: null,
     updated_at: DEFAULT_TIMESTAMP,

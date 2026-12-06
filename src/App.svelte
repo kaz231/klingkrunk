@@ -277,6 +277,7 @@
                 ),
               )}
             onOpenFolder={projectsStore.openFolder}
+            onUpdateIssueSource={projectsStore.handleSetIssueSource}
           />
         {:else}
           <ProjectsPanel

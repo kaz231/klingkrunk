@@ -1,4 +1,5 @@
 // @ts-check
+import { normalizeIssueSource } from "./issueHosting.js";
 
 export const PROJECT_GIT_STATUS = Object.freeze({
   BRANCH: "branch",
@@ -77,7 +78,7 @@ export function formatProjectGitBranch(gitInfo) {
  *
  * @param {import("./api/projects.js").Project | null | undefined} project
  * @param {import("./api/projects.js").GitInfo | null | undefined} gitInfo
- * @returns {{ name: string, path: string, git: FormattedProjectGitBranch }}
+ * @returns {{ name: string, path: string, issueSource: "jira" | "github", git: FormattedProjectGitBranch }}
  */
 export function buildProjectPageInfo(project, gitInfo) {
   const name =
@@ -89,6 +90,7 @@ export function buildProjectPageInfo(project, gitInfo) {
   return {
     name,
     path,
+    issueSource: normalizeIssueSource(project?.issue_source),
     git: formatProjectGitBranch(gitInfo),
   };
 }

@@ -79,7 +79,9 @@ function tauriMockInitScript(initialSeed) {
 
   function buildInitialState(seed = {}) {
     const s = clone(seed) ?? {};
-    const projects = Array.isArray(s.projects) ? s.projects : [];
+    const projects = Array.isArray(s.projects)
+      ? s.projects.map((p) => ({ issue_source: "jira", ...p }))
+      : [];
     const workflows = Array.isArray(s.workflows) ? s.workflows : [];
     const tasks = Array.isArray(s.tasks) ? s.tasks : [];
     const stepsByTask = s.stepsByTask ?? {};
@@ -553,6 +555,7 @@ function tauriMockInitScript(initialSeed) {
         id: state.nextIds.project++,
         name,
         path: rawPath,
+        issue_source: "jira",
         github_connector_id: null,
         slack_connector_id: null,
         updated_at: timestamp,
@@ -681,6 +684,22 @@ function tauriMockInitScript(initialSeed) {
       project.slack_connector_id = connectorId || null;
       project.updated_at = nowIso();
       recomputeAccountCounts(state);
+      return project;
+    },
+
+    set_project_issue_source: (args) => {
+      const { projectId, issueSource } = args ?? {};
+      if (issueSource !== "jira" && issueSource !== "github") {
+        throw new Error(
+          `Invalid issue source '${issueSource}'; expected 'jira' or 'github'`,
+        );
+      }
+      const project = state.projects.find((p) => p.id === projectId);
+      if (!project) {
+        throw new Error(`Project ${projectId} not found`);
+      }
+      project.issue_source = issueSource;
+      project.updated_at = nowIso();
       return project;
     },
 

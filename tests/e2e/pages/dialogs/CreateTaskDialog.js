@@ -16,11 +16,9 @@ export class CreateTaskDialog {
     this.addProjectInlineButton = this.root.getByRole("button", {
       name: "+ Add project",
     });
-    this.githubProviderButton = this.root.getByRole("button", {
-      name: "GitHub Issues",
-    });
-    this.jiraProviderButton = this.root.getByRole("button", {
-      name: "Atlassian Jira",
+    this.issueSourceDisplay = this.root.getByTestId("issue-source-display");
+    this.providerToggleButtons = this.root.getByRole("button", {
+      name: /^(Atlassian Jira|GitHub Issues)$/,
     });
     this.githubAccountSelect = this.root.getByLabel("GitHub account");
     this.jiraSearchInput = this.root.getByPlaceholder(
@@ -77,14 +75,6 @@ export class CreateTaskDialog {
 
   async selectWorkflow(value) {
     await this.workflowSelect.selectOption(value);
-  }
-
-  async switchToGithubIssues() {
-    await this.githubProviderButton.click();
-  }
-
-  async switchToJiraIssues() {
-    await this.jiraProviderButton.click();
   }
 
   async searchJira(query) {

@@ -6,6 +6,24 @@ export const ISSUE_HOSTING = Object.freeze({
   GITHUB: "github",
 });
 
+export const ISSUE_SOURCE_OPTIONS = Object.freeze([
+  Object.freeze({ value: ISSUE_HOSTING.JIRA, label: "Jira" }),
+  Object.freeze({ value: ISSUE_HOSTING.GITHUB, label: "GitHub" }),
+]);
+
+/**
+ * Normalizes a project's configured issue source to `"jira"` or `"github"`,
+ * defaulting to `"jira"` when missing or unrecognized.
+ *
+ * @param {string | null | undefined} source
+ * @returns {"jira" | "github"}
+ */
+export function normalizeIssueSource(source) {
+  return source === ISSUE_HOSTING.GITHUB
+    ? ISSUE_HOSTING.GITHUB
+    : ISSUE_HOSTING.JIRA;
+}
+
 /**
  * @param {string | null | undefined} hosting
  * @returns {boolean}

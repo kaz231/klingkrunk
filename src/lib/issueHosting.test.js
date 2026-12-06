@@ -4,8 +4,10 @@ import {
   formatIssueCreatedToast,
   formatIssueHostingLabel,
   ISSUE_HOSTING,
+  ISSUE_SOURCE_OPTIONS,
   isGithubHosting,
   isJiraHosting,
+  normalizeIssueSource,
 } from "./issueHosting.js";
 
 describe("issueHosting helpers", () => {
@@ -16,6 +18,16 @@ describe("issueHosting helpers", () => {
     expect(isGithubHosting(ISSUE_HOSTING.JIRA)).toBe(false);
     expect(formatIssueHostingLabel(ISSUE_HOSTING.JIRA)).toBe("Jira");
     expect(formatIssueHostingLabel(ISSUE_HOSTING.GITHUB)).toBe("GitHub");
+    expect(ISSUE_SOURCE_OPTIONS).toEqual([
+      { value: ISSUE_HOSTING.JIRA, label: "Jira" },
+      { value: ISSUE_HOSTING.GITHUB, label: "GitHub" },
+    ]);
+    expect(normalizeIssueSource(ISSUE_HOSTING.GITHUB)).toBe(
+      ISSUE_HOSTING.GITHUB,
+    );
+    expect(normalizeIssueSource(ISSUE_HOSTING.JIRA)).toBe(ISSUE_HOSTING.JIRA);
+    expect(normalizeIssueSource(undefined)).toBe(ISSUE_HOSTING.JIRA);
+    expect(normalizeIssueSource("gitlab")).toBe(ISSUE_HOSTING.JIRA);
   });
 
   it("formats created-issue toast payloads for Jira and GitHub", () => {

@@ -6,6 +6,7 @@ import { invoke } from "@tauri-apps/api/core";
  * @property {number} id
  * @property {string} name
  * @property {string} path
+ * @property {"jira" | "github"} [issue_source]
  * @property {string | null} github_connector_id
  * @property {string | null} slack_connector_id
  * @property {string} updated_at
@@ -156,6 +157,18 @@ export function setProjectGithubAccount(projectId, connectorId = null) {
   return invoke("set_project_github_account", {
     projectId,
     connectorId: connectorId || null,
+  });
+}
+
+/**
+ * @param {number} projectId
+ * @param {"jira" | "github"} issueSource
+ * @returns {Promise<Project>}
+ */
+export function setProjectIssueSource(projectId, issueSource) {
+  return invoke("set_project_issue_source", {
+    projectId,
+    issueSource,
   });
 }
 

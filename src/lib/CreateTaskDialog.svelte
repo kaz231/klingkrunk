@@ -1,5 +1,6 @@
 <script>
   import { tick, untrack } from "svelte";
+  import { Button, BUTTON_SIZE, BUTTON_VARIANT } from "$lib/ui";
   import CreateTaskBranchStep from "./CreateTaskBranchStep.svelte";
   import CreateTaskIssueStep from "./CreateTaskIssueStep.svelte";
   import CreateTaskProjectStep from "./CreateTaskProjectStep.svelte";
@@ -15,6 +16,11 @@
     searchProviderIssues,
     submitCreateTask,
   } from "./createTaskActions.js";
+  import {
+    isGithubHosting,
+    isJiraHosting,
+    normalizeIssueSource,
+  } from "./issueHosting.js";
   import { MY_OPEN_JQL, buildCreateTaskWizardSteps } from "./taskPath.js";
 
   let {
@@ -36,7 +42,6 @@
   let loadingWorkflows = $state(false);
   let selectedWorkflowId = $state(null);
 
-  let issueProvider = $state("jira"); // "jira" | "github"
   let detectedGithubRepo = $state(null); // [owner, repo] | null
   let selectedGithubConnectorId = $state("");
 
@@ -78,6 +83,9 @@
 
   let selectedProject = $derived(
     projects.find((p) => p.id === selectedProjectId) ?? null,
+  );
+  let issueProvider = $derived(
+    normalizeIssueSource(selectedProject?.issue_source),
   );
   let selectedWorkflow = $derived(
     workflows.find((w) => w.id === selectedWorkflowId) ?? null,
@@ -145,14 +153,21 @@
     }
   });
 
-  // Load workflows & detect GitHub repo whenever selectedProject changes
+  // Load workflows & detect GitHub repo whenever selectedProject or its issue source changes
   $effect(() => {
     const project = selectedProject;
+    const provider = issueProvider;
     if (!isOpen || !project) {
       workflows = [];
       selectedWorkflowId = null;
       detectedGithubRepo = null;
       loadingWorkflows = false;
+      searchReqSeq += 1;
+      loadingIssues = false;
+      issues = [];
+      selectedIssueKey = null;
+      issuesError = "";
+      hasLoadedJira = false;
       hasLoadedGithub = false;
       issueDetailCache = {};
       return;
@@ -165,17 +180,17 @@
     workflows = [];
     selectedWorkflowId = null;
     detectedGithubRepo = null;
+    hasLoadedJira = false;
     hasLoadedGithub = false;
     issueDetailCache = {};
     aiTitleReqSeq += 1;
     generatingAiTitle = false;
-    if (untrack(() => issueProvider) === "github") {
-      searchReqSeq += 1;
-      loadingIssues = false;
-      issues = [];
-      selectedIssueKey = null;
-      issuesError = "";
-    }
+    searchReqSeq += 1;
+    loadingIssues = false;
+    issues = [];
+    selectedIssueKey = null;
+    issuesError = "";
+    query = isJiraHosting(provider) ? MY_OPEN_JQL : "";
 
     loadingWorkflows = true;
     loadProjectSetup({
@@ -191,7 +206,7 @@
       onRepo: (pair) => {
         detectedGithubRepo = pair;
         hasLoadedGithub = false;
-        if (untrack(() => issueProvider) === "github") {
+        if (isGithubHosting(provider)) {
           issues = [];
           selectedIssueKey = null;
         }
@@ -221,23 +236,16 @@
   });
 
   $effect(() => {
-    if (!isOpen) return;
-    if (
-      issueProvider === "jira" &&
-      !isAtlassianConnected &&
-      isGithubConnected
-    ) {
-      issueProvider = "github";
-    }
-  });
-
-  $effect(() => {
     if (!isOpen || stepIndex !== 1 || loadingIssues) return;
-    if (issueProvider === "jira" && isAtlassianConnected && !hasLoadedJira) {
+    if (
+      isJiraHosting(issueProvider) &&
+      isAtlassianConnected &&
+      !hasLoadedJira
+    ) {
       query = MY_OPEN_JQL;
       searchIssues(MY_OPEN_JQL);
     } else if (
-      issueProvider === "github" &&
+      isGithubHosting(issueProvider) &&
       isGithubConnected &&
       detectedGithubRepo &&
       !hasLoadedGithub
@@ -247,27 +255,10 @@
     }
   });
 
-  function switchProvider(nextProvider) {
-    if (issueProvider === nextProvider) return;
-    searchReqSeq += 1;
-    loadingIssues = false;
-    issueProvider = nextProvider;
-    issues = [];
-    selectedIssueKey = null;
-    issuesError = "";
-    query = nextProvider === "jira" ? MY_OPEN_JQL : "";
-    if (nextProvider === "jira") {
-      hasLoadedJira = false;
-    } else {
-      hasLoadedGithub = false;
-    }
-  }
-
   async function searchIssues(searchQuery = query) {
-    const canSearch =
-      issueProvider === "jira"
-        ? isAtlassianConnected
-        : Boolean(isGithubConnected && detectedGithubRepo && selectedProject);
+    const canSearch = isJiraHosting(issueProvider)
+      ? isAtlassianConnected
+      : Boolean(isGithubConnected && detectedGithubRepo && selectedProject);
     if (!canSearch) return;
 
     const reqSeq = ++searchReqSeq;
@@ -275,7 +266,7 @@
     const isCurrent = () => reqSeq === searchReqSeq && epoch === dialogEpoch;
     loadingIssues = true;
     issuesError = "";
-    if (issueProvider === "jira") hasLoadedJira = true;
+    if (isJiraHosting(issueProvider)) hasLoadedJira = true;
     else hasLoadedGithub = true;
 
     try {
@@ -453,7 +444,6 @@
         {loadingIssues}
         {issuesError}
         {selectedIssueKey}
-        onSwitchProvider={switchProvider}
         onChangeGithubConnector={(id) => {
           selectedGithubConnectorId = id;
           hasLoadedGithub = false;
@@ -492,16 +482,16 @@
   {/snippet}
 
   {#snippet finalActions({ close })}
-    <button
-      type="button"
+    <Button
+      variant={BUTTON_VARIANT.PRIMARY}
+      size={BUTTON_SIZE.MD}
       onclick={() => handleCreate(close)}
       disabled={!selectedProject ||
         !selectedIssue ||
         !worktreeName.trim() ||
         creating}
-      class="cursor-pointer rounded-lg bg-sky-500 px-4 py-2 text-xs font-semibold text-slate-950 transition hover:bg-sky-400 focus-visible:ring-2 focus-visible:ring-sky-400 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50"
     >
       {creating ? "Creating Task..." : "Create Task"}
-    </button>
+    </Button>
   {/snippet}
 </MultiStepDialog>
