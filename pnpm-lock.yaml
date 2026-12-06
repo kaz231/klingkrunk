@@ -23,6 +23,9 @@ importers:
       '@xyflow/svelte':
         specifier: ^2.0.3
         version: 2.0.3(svelte@5.58.0)
+      sugar-high:
+        specifier: ^2.7.0
+        version: 2.7.0
     devDependencies:
       '@playwright/test':
         specifier: ^1.65.1
@@ -1298,6 +1301,9 @@ packages:
   strip-bom@3.0.0:
     resolution: {integrity: sha512-vavAMRXOgBVNF6nyEEmL3DBK19iRpDcoIwW+swQ+CbGiu7lju6t+JklA1MHweoWtadgt4ISVUsXLyDq34ddcwA==}
     engines: {node: '>=4'}
+
+  sugar-high@2.7.0:
+    resolution: {integrity: sha512-N9Ed+lQ3lvmWVKf+TBXgp5p2Lfwqx8VIInD8K1BvWvkyLuEZ7mjPB2KFa5vuAs71T4P16hAcI4343Y3pD0zddw==}
 
   supports-color@7.2.0:
     resolution: {integrity: sha512-qpCAvRl9stuOHveKsn7HncJRvv501qIacKzQlO/+Lwxc9+0q2wLyv4Dfvt80/DPn2pqOBsJdDiogXGR9+OvwRw==}
@@ -2609,6 +2615,8 @@ snapshots:
   std-env@4.3.0: {}
 
   strip-bom@3.0.0: {}
+
+  sugar-high@2.7.0: {}
 
   supports-color@7.2.0:
     dependencies:

@@ -67,6 +67,17 @@
   --ui-status-danger-subtle: rgb(244 63 94 / 0.1);
   --ui-status-danger-border: rgb(244 63 94 / 0.35);
   --ui-status-danger-text: #fecdd3;
+
+  /* Syntax highlighting tokens (sugar-high) */
+  --sh-class: #67e8f9;
+  --sh-identifier: #e2e8f0;
+  --sh-sign: #94a3b8;
+  --sh-property: #7dd3fc;
+  --sh-entity: #93c5fd;
+  --sh-jsxliterals: #cbd5e1;
+  --sh-string: #6ee7b7;
+  --sh-keyword: #c4b5fd;
+  --sh-comment: #64748b;
 }
 
 @theme inline {
