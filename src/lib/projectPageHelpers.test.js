@@ -1,8 +1,16 @@
 import { describe, expect, it } from "vitest";
 import {
+  ARCHIVED_ITEM_FALLBACK,
   PROJECT_GIT_STATUS,
   buildProjectPageInfo,
+  filterArchivedTasksForProject,
+  formatArchivedCost,
+  formatArchivedElapsed,
+  formatArchivedTaskItem,
+  formatPrLinkLabel,
   formatProjectGitBranch,
+  prepareArchivedTasks,
+  sortArchivedTasksNewestFirst,
 } from "./projectPageHelpers.js";
 
 describe("formatProjectGitBranch", () => {
@@ -160,5 +168,176 @@ describe("buildProjectPageInfo", () => {
     expect(info.path).toBe("");
     expect(info.issueSource).toBe("jira");
     expect(info.git.status).toBe(PROJECT_GIT_STATUS.UNAVAILABLE);
+  });
+});
+
+describe("archived project task helpers", () => {
+  it("filters to archived tasks belonging to the active project", () => {
+    const items = [
+      { id: 1, project_id: 10, archived_at: "2026-11-28T09:00:00Z" },
+      { id: 2, project_id: 10, archived_at: null },
+      { id: 3, project_id: 10, archived_at: "   " },
+      { id: 4, project_id: 20, archived_at: "2026-11-28T10:00:00Z" },
+      null,
+    ];
+
+    expect(filterArchivedTasksForProject(items, 10).map((t) => t.id)).toEqual([
+      1,
+    ]);
+    expect(filterArchivedTasksForProject(items, null).map((t) => t.id)).toEqual(
+      [1, 4],
+    );
+    expect(filterArchivedTasksForProject(null, 10)).toEqual([]);
+  });
+
+  it("sorts archived tasks newest-to-oldest by archived_at without mutating input", () => {
+    const input = [
+      { id: 1, archived_at: "2026-11-28T08:00:00Z" },
+      { id: 2, archived_at: "2026-11-28T12:00:00Z" },
+      { id: 3, archived_at: "2026-11-28T14:00:00+03:00" }, // 11:00:00Z
+      { id: 4, archived_at: "2026-11-28T12:00:00Z" },
+      { id: 5, archived_at: "invalid-date" },
+    ];
+    const snapshot = input.map((i) => ({ ...i }));
+
+    const sorted = sortArchivedTasksNewestFirst(input);
+    expect(input).toEqual(snapshot);
+    expect(sorted.map((t) => t.id)).toEqual([4, 2, 3, 1, 5]);
+  });
+
+  it("formats PR link labels, elapsed durations, and USD costs with fallback text", () => {
+    expect(formatPrLinkLabel("https://github.com/acme/repo/pull/88")).toBe(
+      "PR #88",
+    );
+    expect(
+      formatPrLinkLabel("https://gitlab.com/acme/repo/-/merge_requests/14"),
+    ).toBe("PR #14");
+    expect(formatPrLinkLabel("https://example.com/custom-pr")).toBe("PR");
+    expect(formatPrLinkLabel("javascript:alert(1)")).toBeNull();
+    expect(formatPrLinkLabel(null)).toBeNull();
+
+    expect(formatArchivedElapsed(0)).toBe("0s");
+    expect(formatArchivedElapsed(135)).toBe("2m 15s");
+    expect(formatArchivedElapsed(null)).toBe(ARCHIVED_ITEM_FALLBACK.ELAPSED);
+    expect(formatArchivedElapsed(undefined)).toBe(
+      ARCHIVED_ITEM_FALLBACK.ELAPSED,
+    );
+
+    expect(formatArchivedCost(0)).toBe(ARCHIVED_ITEM_FALLBACK.COST);
+    expect(formatArchivedCost(-1)).toBe(ARCHIVED_ITEM_FALLBACK.COST);
+    expect(formatArchivedCost(null)).toBe(ARCHIVED_ITEM_FALLBACK.COST);
+    expect(formatArchivedCost(0.0045)).toBe("$0.0045");
+    expect(formatArchivedCost(1.5)).toBe("$1.50");
+  });
+
+  it("formats archived items and handles missing optional fields safely", () => {
+    const formatted = formatArchivedTaskItem({
+      id: 7,
+      project_id: 1,
+      issue_provider: "github",
+      issue_key: "  #45  ",
+      issue_summary: "  Add Archived tab  ",
+      issue_url: "https://github.com/acme/repo/issues/45",
+      pr_url: "https://github.com/acme/repo/pull/99",
+      archived_at: "2026-11-28T12:00:00Z",
+      elapsed_seconds: 95,
+      total_cost_usd: 0.42,
+    });
+
+    expect(formatted).toEqual({
+      id: 7,
+      projectId: 1,
+      issueProvider: "github",
+      issueKey: "#45",
+      issueSummary: "Add Archived tab",
+      issueUrl: "https://github.com/acme/repo/issues/45",
+      issueLinkFallback: null,
+      prUrl: "https://github.com/acme/repo/pull/99",
+      prLabel: "PR #99",
+      prLinkFallback: null,
+      elapsedLabel: "1m 35s",
+      costLabel: "$0.42",
+      archivedAt: "2026-11-28T12:00:00Z",
+    });
+
+    const missing = formatArchivedTaskItem({
+      id: 8,
+      project_id: 1,
+      issue_provider: "",
+      issue_key: "",
+      issue_summary: "   ",
+      issue_url: "javascript:void(0)",
+      pr_url: null,
+      archived_at: "",
+      elapsed_seconds: null,
+      total_cost_usd: 0,
+    });
+
+    expect(missing).toEqual({
+      id: 8,
+      projectId: 1,
+      issueProvider: "jira",
+      issueKey: ARCHIVED_ITEM_FALLBACK.ISSUE_KEY,
+      issueSummary: ARCHIVED_ITEM_FALLBACK.ISSUE_SUMMARY,
+      issueUrl: null,
+      issueLinkFallback: ARCHIVED_ITEM_FALLBACK.ISSUE_LINK,
+      prUrl: null,
+      prLabel: null,
+      prLinkFallback: ARCHIVED_ITEM_FALLBACK.PR_LINK,
+      elapsedLabel: ARCHIVED_ITEM_FALLBACK.ELAPSED,
+      costLabel: ARCHIVED_ITEM_FALLBACK.COST,
+      archivedAt: null,
+    });
+  });
+
+  it("prepares filtered, sorted, and formatted archived items for a project", () => {
+    const prepared = prepareArchivedTasks(
+      [
+        {
+          id: 1,
+          project_id: 1,
+          issue_provider: "jira",
+          issue_key: "SF-1",
+          issue_summary: "Older",
+          issue_url: null,
+          pr_url: null,
+          archived_at: "2026-11-28T08:00:00Z",
+          elapsed_seconds: 30,
+          total_cost_usd: 0,
+        },
+        {
+          id: 2,
+          project_id: 2,
+          issue_provider: "jira",
+          issue_key: "OTHER-1",
+          issue_summary: "Wrong project",
+          issue_url: null,
+          pr_url: null,
+          archived_at: "2026-11-28T15:00:00Z",
+          elapsed_seconds: 10,
+          total_cost_usd: 1,
+        },
+        {
+          id: 3,
+          project_id: 1,
+          issue_provider: "jira",
+          issue_key: "SF-2",
+          issue_summary: "Newer",
+          issue_url: "https://acme.atlassian.net/browse/SF-2",
+          pr_url: "https://github.com/acme/repo/pull/2",
+          archived_at: "2026-11-28T12:00:00Z",
+          elapsed_seconds: null,
+          total_cost_usd: 0.05,
+        },
+      ],
+      1,
+    );
+
+    expect(prepared.map((item) => item.id)).toEqual([3, 1]);
+    expect(prepared[0].costLabel).toBe("$0.05");
+    expect(prepared[0].elapsedLabel).toBe("—");
+    expect(prepared[1].costLabel).toBe("—");
+    expect(prepared[1].issueLinkFallback).toBe("No link");
+    expect(prepared[1].prLinkFallback).toBe("No PR");
   });
 });

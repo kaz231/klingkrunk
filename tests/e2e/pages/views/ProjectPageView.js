@@ -24,8 +24,20 @@ export class ProjectPageView {
       "project-issue-source-error",
     );
     this.overviewPanel = this.root.getByTestId("project-overview-panel");
+    this.archivedPanel = this.root.getByTestId("project-archived-panel");
+    this.archivedList = this.archivedPanel.getByTestId("project-archived-list");
+    this.archivedItems = this.archivedPanel.getByTestId(
+      "archived-project-item",
+    );
+    this.archivedEmpty = this.archivedPanel.getByTestId(
+      "project-archived-empty",
+    );
+    this.archivedError = this.archivedPanel.getByTestId(
+      "project-archived-error",
+    );
     this.tablist = this.root.getByRole("tablist", { name: "Project tabs" });
     this.overviewTab = this.tablist.getByRole("tab", { name: "Overview" });
+    this.archivedTab = this.tablist.getByRole("tab", { name: "Archived" });
     this.newTerminalButton = this.tablist.getByRole("button", {
       name: "New terminal tab",
     });
@@ -65,6 +77,26 @@ export class ProjectPageView {
 
   async selectOverview() {
     await this.overviewTab.click();
+  }
+
+  async selectArchived() {
+    await this.archivedTab.click();
+  }
+
+  archivedItem(issueKey) {
+    return this.archivedPanel.locator(
+      `[data-testid="archived-project-item"][data-issue-key="${issueKey}"]`,
+    );
+  }
+
+  async openArchivedWorkflow(issueKey) {
+    await this.archivedItem(issueKey)
+      .getByRole("button", { name: "Open Workflow" })
+      .click();
+  }
+
+  async retryArchivedLoad() {
+    await this.archivedError.getByRole("button", { name: "Retry" }).click();
   }
 
   async openNewTerminalTab() {

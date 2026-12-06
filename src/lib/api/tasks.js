@@ -28,6 +28,20 @@ import { invoke } from "@tauri-apps/api/core";
  */
 
 /**
+ * @typedef {Object} ArchivedProjectTask
+ * @property {number} id
+ * @property {number} project_id
+ * @property {string} issue_provider
+ * @property {string} issue_key
+ * @property {string} issue_summary
+ * @property {string | null} issue_url
+ * @property {string | null} pr_url
+ * @property {string} archived_at
+ * @property {number | null} elapsed_seconds
+ * @property {number} total_cost_usd
+ */
+
+/**
  * @typedef {Object} CreateTaskParams
  * @property {number} projectId
  * @property {string} issueProvider
@@ -150,6 +164,14 @@ import { invoke } from "@tauri-apps/api/core";
  */
 export function listTasks() {
   return invoke("list_tasks");
+}
+
+/**
+ * @param {number} projectId
+ * @returns {Promise<ArchivedProjectTask[]>}
+ */
+export function listProjectArchivedTasks(projectId) {
+  return invoke("list_project_archived_tasks", { projectId });
 }
 
 /**

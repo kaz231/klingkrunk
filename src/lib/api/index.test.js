@@ -154,8 +154,14 @@ describe("src/lib/api/ command wrappers", () => {
       { projectId: 4, connectorId: null },
     ],
 
-    // tasks.js (12 commands)
+    // tasks.js (13 commands)
     ["listTasks", () => tasksApi.listTasks(), "list_tasks", undefined],
+    [
+      "listProjectArchivedTasks",
+      () => tasksApi.listProjectArchivedTasks(4),
+      "list_project_archived_tasks",
+      { projectId: 4 },
+    ],
     [
       "createTask",
       () => tasksApi.createTask(createTaskPayload),
