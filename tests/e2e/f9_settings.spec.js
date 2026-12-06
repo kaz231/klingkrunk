@@ -1,6 +1,7 @@
 import {
   createAtlassianStatus,
   createEmptySeed,
+  createGithubAccount,
   createLlmModel,
   createLlmUsageLog,
   createPopulatedSeed,
@@ -669,5 +670,140 @@ test.describe("Tier 2 — F9 Settings Dialog Boundary & Error Cases", () => {
 
     await settings.sendTestNotificationButton.click();
     await expect(settings.root).toContainText("Notification permission denied");
+  });
+
+  test("T2.7 GitHub MCP credentials expired shows deduplicated error toast, supports manual dismiss, and reconnects via Device Flow dialog", async ({
+    app,
+  }) => {
+    await app.page
+      .context()
+      .grantPermissions(["clipboard-read", "clipboard-write"]);
+    await app.page.clock.install();
+    await app.boot(
+      createEmptySeed({
+        githubAccounts: [
+          createGithubAccount({
+            id: "gh-1",
+            status: "connected",
+            account_name: "@octocat",
+          }),
+        ],
+        githubDeviceFlow: {
+          user_code: "RECN-9876",
+          sequence: [
+            "pending",
+            {
+              status: "connected",
+              account: {
+                id: "gh-1",
+                account_name: "@octocat",
+                account_email: "octocat@github.com",
+              },
+            },
+          ],
+        },
+      }),
+    );
+
+    await expect(app.sidebar.githubIssuesButton).toBeVisible();
+
+    // 1. Multiple concurrent credential-expired events show a single error toast
+    await app.emitEvent("github-mcp-credentials-expired", {
+      connectorId: "gh-1",
+      accountName: "@octocat",
+      error: "GitHub MCP initialize HTTP 401 Unauthorized: Bad credentials",
+    });
+    await app.emitEvent("github-mcp-credentials-expired", {
+      connectorId: "gh-1",
+      accountName: "@octocat",
+      error: "GitHub MCP tools/call HTTP 401 Unauthorized: token expired",
+    });
+
+    await expect(app.toast.root).toHaveCount(1);
+    await expect(app.toast.root).toHaveAttribute("data-variant", "error");
+    await expect(app.toast.root).toContainText(
+      "GitHub MCP credentials expired",
+    );
+    const reconnectBtn = app.toast.actionButton("Reconnect");
+    await expect(reconnectBtn).toBeVisible();
+
+    // Persistent error toast stays visible past normal auto-dismiss timeout
+    await app.page.clock.fastForward(12000);
+    await expect(app.toast.root).toBeVisible();
+
+    // 2. Manual dismissal hides the toast without opening the reconnect dialog
+    await app.toast.dismiss();
+    await expect(app.toast.root).toHaveCount(0);
+    await expect(app.githubReconnectDialog.root).toHaveCount(0);
+
+    // 3. Subsequent expired event shows the toast again; clicking Reconnect dismisses toast and opens Device Flow dialog
+    await app.emitEvent("github-mcp-credentials-expired", {
+      connectorId: "gh-1",
+      accountName: "@octocat",
+      error: "bad_refresh_token. Please reconnect the GitHub account.",
+    });
+    await expect(app.toast.root).toBeVisible();
+    await app.toast.actionButton("Reconnect").click();
+
+    await expect(app.toast.root).toHaveCount(0);
+    const dialog = app.githubReconnectDialog;
+    await expect(dialog.root).toBeVisible();
+    await expect(dialog.heading).toBeVisible();
+
+    await expect
+      .poll(async () => (await app.getCalls("start_github_device_flow")).length)
+      .toBe(1);
+    await expect(dialog.userCode).toHaveText("RECN-9876");
+    await expect(dialog.verificationLink()).toBeVisible();
+    await expect(dialog.copyButton).toBeVisible();
+
+    // Copy button copies user code
+    await dialog.copyButton.click();
+    await expect(dialog.copyButton).toHaveText("Copied");
+
+    // 4. First poll: pending (dialog stays open)
+    await app.page.clock.fastForward(1000);
+    await expect
+      .poll(async () => (await app.getCalls("poll_github_device_flow")).length)
+      .toBe(1);
+    await expect(dialog.root).toBeVisible();
+
+    // 5. Second poll: connected -> refreshes GitHub accounts and auto-closes dialog
+    await app.page.clock.fastForward(1000);
+    await expect(dialog.root).toHaveCount(0);
+    await expect
+      .poll(async () => (await app.getCalls("list_github_accounts")).length)
+      .toBeGreaterThanOrEqual(3);
+  });
+
+  test("T2.8 Cancelling the GitHub reconnect dialog cancels active Device Flow polling", async ({
+    app,
+  }) => {
+    await app.page.clock.install();
+    await app.boot(
+      createEmptySeed({
+        githubDeviceFlow: {
+          user_code: "STOP-4321",
+          sequence: ["pending", "pending", "connected"],
+        },
+      }),
+    );
+
+    await app.emitEvent("github-mcp-credentials-expired", {
+      connectorId: "gh-1",
+      accountName: "@octocat",
+      error: "GitHub MCP HTTP 401 Unauthorized",
+    });
+    await app.toast.actionButton("Reconnect").click();
+
+    const dialog = app.githubReconnectDialog;
+    await expect(dialog.root).toBeVisible();
+    await expect(dialog.userCode).toHaveText("STOP-4321");
+
+    await dialog.cancelButton.click();
+    await expect(dialog.root).toHaveCount(0);
+
+    await app.page.clock.fastForward(10000);
+    expect(await app.getCalls("poll_github_device_flow")).toHaveLength(0);
   });
 });

@@ -20,7 +20,8 @@ describe("ToastBanner", () => {
     });
     const status = screen.getByRole("status");
     expect(status.textContent).toContain("Model ready");
-    expect(status.className).toContain("border-emerald-500/40");
+    expect(status.getAttribute("data-variant")).toBe(TOAST_TYPE.SUCCESS);
+    expect(status.className).toContain("border-status-success-border");
 
     await rerender({
       toast: { id: 2, message: "Download failed", type: TOAST_TYPE.ERROR },
@@ -28,7 +29,8 @@ describe("ToastBanner", () => {
     });
     const errorStatus = screen.getByRole("status");
     expect(errorStatus.textContent).toContain("Download failed");
-    expect(errorStatus.className).toContain("border-rose-500/40");
+    expect(errorStatus.getAttribute("data-variant")).toBe(TOAST_TYPE.ERROR);
+    expect(errorStatus.className).toContain("border-status-danger-border");
 
     await fireEvent.click(
       screen.getByRole("button", { name: "Dismiss notification" }),
@@ -181,5 +183,73 @@ describe("ToastBanner", () => {
       onDismiss: vi.fn(),
     });
     expect(screen.queryByRole("link")).toBeNull();
+  });
+
+  it("renders an in-app action button that dismisses the toast and runs onAction, while preserving manual dismiss", async () => {
+    vi.useFakeTimers();
+    const onDismiss = vi.fn();
+    const onAction = vi.fn();
+
+    render(ToastBanner, {
+      toast: {
+        id: 1,
+        message: "GitHub MCP credentials expired.",
+        type: TOAST_TYPE.ERROR,
+        persistent: true,
+        actionLabel: "Reconnect",
+        onAction,
+      },
+      onDismiss,
+    });
+
+    await vi.advanceTimersByTimeAsync(20000);
+    expect(onDismiss).not.toHaveBeenCalled();
+
+    const actionBtn = screen.getByRole("button", { name: "Reconnect" });
+    await fireEvent.click(actionBtn);
+    expect(onDismiss).toHaveBeenCalledTimes(1);
+    expect(onAction).toHaveBeenCalledTimes(1);
+
+    // Manual dismiss button also works independently
+    onDismiss.mockClear();
+    onAction.mockClear();
+    await fireEvent.click(
+      screen.getByRole("button", { name: "Dismiss notification" }),
+    );
+    expect(onDismiss).toHaveBeenCalledTimes(1);
+    expect(onAction).not.toHaveBeenCalled();
+  });
+
+  it("keeps non-persistent action-link toasts open for at least 9000ms and ignores incomplete action props", async () => {
+    vi.useFakeTimers();
+    const onDismiss = vi.fn();
+
+    const { rerender } = render(ToastBanner, {
+      toast: {
+        id: 1,
+        message: "Session expired.",
+        type: TOAST_TYPE.ERROR,
+        actionLabel: "Reconnect",
+        onAction: vi.fn(),
+      },
+      durationMs: 4500,
+      onDismiss,
+    });
+
+    await vi.advanceTimersByTimeAsync(8999);
+    expect(onDismiss).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(onDismiss).toHaveBeenCalledTimes(1);
+
+    await rerender({
+      toast: {
+        id: 2,
+        message: "Missing callback",
+        type: TOAST_TYPE.ERROR,
+        actionLabel: "Reconnect",
+      },
+      onDismiss,
+    });
+    expect(screen.queryByRole("button", { name: "Reconnect" })).toBeNull();
   });
 });

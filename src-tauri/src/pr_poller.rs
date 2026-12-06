@@ -109,6 +109,11 @@ pub trait PrNotificationSink: Send + Sync {
     ) -> Result<bool, String> {
         Ok(false)
     }
+    fn emit_github_credentials_expired(
+        &self,
+        _payload: &github_mcp::GithubCredentialsExpiredPayload,
+    ) {
+    }
 }
 
 pub type PollerBoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -131,6 +136,13 @@ pub trait PrPollerRepo: Send + Sync {
         project_id: i64,
         config: &'a GithubApiConfig,
     ) -> PollerBoxFuture<'a, Result<Option<String>, String>>;
+    fn mark_project_github_credentials_expired(
+        &self,
+        _project_id: i64,
+        _err: &str,
+    ) -> Option<github_mcp::GithubCredentialsExpiredPayload> {
+        None
+    }
 }
 
 pub fn get_notification_context_with_conn(
@@ -195,6 +207,14 @@ impl PrPollerRepo for SqlitePrPollerRepo {
             )
             .await
         })
+    }
+
+    fn mark_project_github_credentials_expired(
+        &self,
+        project_id: i64,
+        err: &str,
+    ) -> Option<github_mcp::GithubCredentialsExpiredPayload> {
+        github_mcp::mark_project_github_credentials_expired(&self.0, project_id, err)
     }
 }
 
@@ -514,7 +534,17 @@ pub async fn poll_single_pr(
         Ok(Some(t)) => t,
         Ok(None) => return None, // Project has no github_connector_id assigned; skip.
         Err(err) => {
-            save_error_if_changed(repo_store, sink, &target, err);
+            let changed = save_error_if_changed(repo_store, sink, &target, err.clone());
+            if changed && github_mcp::is_github_credentials_expired_error(&err) {
+                let payload = repo_store
+                    .mark_project_github_credentials_expired(target.project_id, &err)
+                    .unwrap_or(github_mcp::GithubCredentialsExpiredPayload {
+                        connector_id: None,
+                        account_name: None,
+                        error: err,
+                    });
+                sink.emit_github_credentials_expired(&payload);
+            }
             return None;
         }
     };
@@ -615,12 +645,18 @@ pub async fn poll_single_pr(
     }
 
     if !status.is_success() {
-        save_error_if_changed(
-            repo_store,
-            sink,
-            &target,
-            format!("GitHub API returned HTTP {}", status.as_u16()),
-        );
+        let err = format!("GitHub API returned HTTP {}", status.as_u16());
+        let changed = save_error_if_changed(repo_store, sink, &target, err.clone());
+        if changed && status == StatusCode::UNAUTHORIZED {
+            let payload = repo_store
+                .mark_project_github_credentials_expired(target.project_id, &err)
+                .unwrap_or(github_mcp::GithubCredentialsExpiredPayload {
+                    connector_id: None,
+                    account_name: None,
+                    error: err,
+                });
+            sink.emit_github_credentials_expired(&payload);
+        }
         return None;
     }
 
@@ -1306,6 +1342,9 @@ pub async fn squash_merge_task_pr(
             .and_then(|v| v.as_str())
             .map(|s| s.to_string())
             .unwrap_or_else(|| format!("GitHub API returned HTTP {}", status.as_u16()));
+        if status == StatusCode::UNAUTHORIZED {
+            return Err(format!("PR #{pull_number}: HTTP 401 Unauthorized: {msg}"));
+        }
         return Err(format!("PR #{pull_number}: {msg}"));
     }
 
@@ -1318,7 +1357,7 @@ fn save_error_if_changed(
     sink: &dyn PrNotificationSink,
     target: &TrackedPrTarget,
     error: String,
-) {
+) -> bool {
     let mut record = target.cached.clone().unwrap_or_else(|| PrStatusRecord {
         task_id: target.task_id,
         pr_url: target.pr_url.clone(),
@@ -1341,6 +1380,7 @@ fn save_error_if_changed(
     let changed = record.last_error.as_deref() != Some(error.as_str());
     record.last_error = Some(error);
     persist_and_maybe_emit(repo_store, sink, &record, changed);
+    changed
 }
 
 fn header_str(

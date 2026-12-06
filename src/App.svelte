@@ -31,11 +31,16 @@
   import RightSidebar from "./lib/RightSidebar.svelte";
   import StatusFooter from "./lib/StatusFooter.svelte";
   import ForceArchiveDialog from "./lib/ForceArchiveDialog.svelte";
-  import ToastBanner, { TOAST_TYPE } from "./lib/ToastBanner.svelte";
+  import GithubReconnectDialog from "./lib/GithubReconnectDialog.svelte";
+  import ToastBanner, {
+    TOAST_KIND,
+    TOAST_TYPE,
+  } from "./lib/ToastBanner.svelte";
 
   let now = $state(Date.now());
   let settingsOpen = $state(false);
   let settingsSection = $state("connectors");
+  let githubReconnectOpen = $state(false);
   let createTaskOpen = $state(false);
   let taskToDelete = $state(null);
   let rightSidebar = $state(null);
@@ -84,6 +89,23 @@
     toast = { id: ++toastSeq, message, type, ...extra };
   }
 
+  function handleGithubCredentialsExpired() {
+    if (githubReconnectOpen) return;
+    if (toast?.kind === TOAST_KIND.GITHUB_CREDENTIALS_EXPIRED) return;
+    showToast(
+      "GitHub MCP credentials expired. Reconnect your account to continue.",
+      TOAST_TYPE.ERROR,
+      {
+        kind: TOAST_KIND.GITHUB_CREDENTIALS_EXPIRED,
+        persistent: true,
+        actionLabel: "Reconnect",
+        onAction: () => {
+          githubReconnectOpen = true;
+        },
+      },
+    );
+  }
+
   function openSettings(section = "connectors") {
     settingsSection = section;
     settingsOpen = true;
@@ -99,6 +121,7 @@
   } = createAppStores({
     router,
     onToast: showToast,
+    onGithubCredentialsExpired: handleGithubCredentialsExpired,
     onOpenSidebar: (sidebar) => {
       rightSidebar = sidebar;
     },
@@ -489,6 +512,12 @@
         settingsOpen = false;
         settingsSection = "connectors";
       }}
+    />
+
+    <GithubReconnectDialog
+      open={githubReconnectOpen}
+      onConnected={connectorsStore.handleGithubAccountsChanged}
+      onClose={() => (githubReconnectOpen = false)}
     />
   </div>
 

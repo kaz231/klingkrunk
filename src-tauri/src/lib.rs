@@ -370,6 +370,7 @@ fn rerun_task_setup(
 #[tauri::command]
 async fn refresh_task_issue(
     id: i64,
+    app: tauri::AppHandle,
     state: State<'_, DbState>,
     http_state: State<'_, HttpClientState>,
 ) -> Result<Task, String> {
@@ -407,6 +408,7 @@ async fn refresh_task_issue(
             issue_number,
             None,
             Some(task.project_id),
+            app,
             state.clone(),
             http_state.clone(),
         )

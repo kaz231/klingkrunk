@@ -14,19 +14,31 @@ const llmApiMock = vi.hoisted(() => ({
 
 const eventsApiMock = vi.hoisted(() => {
   let downloadHandler = null;
+  let githubExpiredHandler = null;
   const unsubFn = vi.fn();
+  const unsubGithubFn = vi.fn();
   return {
     unsubFn,
+    unsubGithubFn,
     onLlmDownloadProgress: vi.fn((handler) => {
       downloadHandler = handler;
       return unsubFn;
     }),
+    onGithubCredentialsExpired: vi.fn((handler) => {
+      githubExpiredHandler = handler;
+      return unsubGithubFn;
+    }),
     emitDownloadProgress(payload) {
       downloadHandler?.(payload);
     },
+    emitGithubCredentialsExpired(payload) {
+      githubExpiredHandler?.(payload);
+    },
     reset() {
       downloadHandler = null;
+      githubExpiredHandler = null;
       unsubFn.mockClear();
+      unsubGithubFn.mockClear();
     },
   };
 });
@@ -35,6 +47,7 @@ vi.mock("../api/connectors.js", () => connectorsApiMock);
 vi.mock("../api/llm.js", () => llmApiMock);
 vi.mock("../api/events.js", () => ({
   onLlmDownloadProgress: eventsApiMock.onLlmDownloadProgress,
+  onGithubCredentialsExpired: eventsApiMock.onGithubCredentialsExpired,
 }));
 
 import { createConnectorsStore } from "./connectorsStore.svelte.js";
@@ -98,6 +111,7 @@ describe("connectorsStore", () => {
 
     dispose();
     expect(eventsApiMock.unsubFn).toHaveBeenCalledTimes(1);
+    expect(eventsApiMock.unsubGithubFn).toHaveBeenCalledTimes(1);
   });
 
   it("reloads accounts and refreshes projects in parallel on account change", async () => {
@@ -339,5 +353,36 @@ describe("connectorsStore", () => {
     store.init();
     expect(store.llmDownload).toBeNull();
     store.dispose();
+  });
+
+  it("reloads GitHub accounts and forwards expired credential events to onGithubCredentialsExpired", async () => {
+    const onGithubCredentialsExpired = vi.fn();
+    connectorsApiMock.listGithubAccounts
+      .mockResolvedValueOnce([{ id: "gh-1", status: "connected" }])
+      .mockResolvedValueOnce([{ id: "gh-1", status: "error" }]);
+
+    const store = createConnectorsStore({ onGithubCredentialsExpired });
+    store.init();
+    await vi.waitFor(() => {
+      expect(store.githubConnected).toBe(true);
+    });
+
+    const payload = {
+      connectorId: "gh-1",
+      accountName: "@octocat",
+      error: "GitHub MCP HTTP 401 Unauthorized",
+    };
+    eventsApiMock.emitGithubCredentialsExpired(payload);
+
+    expect(onGithubCredentialsExpired).toHaveBeenCalledTimes(1);
+    expect(onGithubCredentialsExpired).toHaveBeenCalledWith(payload);
+    await vi.waitFor(() => {
+      expect(store.githubAccounts).toEqual([{ id: "gh-1", status: "error" }]);
+      expect(store.githubConnected).toBe(false);
+    });
+
+    store.dispose();
+    eventsApiMock.emitGithubCredentialsExpired(payload);
+    expect(onGithubCredentialsExpired).toHaveBeenCalledTimes(1);
   });
 });

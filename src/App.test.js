@@ -630,4 +630,90 @@ describe("App.svelte performance & timer guards", () => {
 
     resolveDraft?.({ title: "Late", description: "Late" });
   });
+
+  it("shows a deduplicated error toast when github-mcp-credentials-expired arrives and opens GithubReconnectDialog on Reconnect", async () => {
+    setupDefaultInvoke();
+    invokeMock.mockImplementation(async (cmd) => {
+      switch (cmd) {
+        case "list_tasks":
+          return [];
+        case "list_projects":
+          return [];
+        case "list_issue_specs":
+          return [];
+        case "get_atlassian_connector_status":
+          return { status: "disconnected", sites: [] };
+        case "list_github_accounts":
+          return [];
+        case "list_slack_accounts":
+          return [];
+        case "list_llm_models":
+          return [];
+        case "get_pr_poll_status":
+          return {
+            status: "idle",
+            completed: 0,
+            total: 0,
+            lastPolledAtMs: null,
+            rateLimitedUntilMs: null,
+          };
+        case "get_tracked_pr_statuses":
+          return [];
+        case "start_github_device_flow":
+          return {
+            device_code: "dev-app-1",
+            user_code: "APPX-1234",
+            verification_uri: "https://github.com/login/device",
+            expires_in: 900,
+            interval: 10,
+            client_id: "cid-1",
+          };
+        default:
+          return null;
+      }
+    });
+
+    render(App);
+    await waitFor(() => {
+      expect(listeners.has("github-mcp-credentials-expired")).toBe(true);
+    });
+
+    emitTauriEvent("github-mcp-credentials-expired", {
+      connectorId: "gh-1",
+      accountName: "@octocat",
+      error: "401 Unauthorized",
+    });
+    emitTauriEvent("github-mcp-credentials-expired", {
+      connectorId: "gh-1",
+      accountName: "@octocat",
+      error: "401 Unauthorized again",
+    });
+
+    await waitFor(() => {
+      const toasts = screen.getAllByRole("status");
+      expect(toasts).toHaveLength(1);
+      expect(toasts[0].getAttribute("data-variant")).toBe("error");
+      expect(toasts[0].textContent).toContain("GitHub MCP credentials expired");
+    });
+
+    await fireEvent.click(screen.getByRole("button", { name: "Reconnect" }));
+
+    await waitFor(() => {
+      expect(screen.queryByRole("status")).toBeNull();
+      const dialog = screen.getByRole("dialog", {
+        name: "Reconnect GitHub MCP",
+      });
+      expect(dialog).toBeTruthy();
+      expect(within(dialog).getByText("APPX-1234")).toBeTruthy();
+    });
+
+    // Further expired events while dialog is open do not re-trigger the toast
+    emitTauriEvent("github-mcp-credentials-expired", {
+      connectorId: "gh-1",
+      accountName: "@octocat",
+      error: "401 Unauthorized",
+    });
+    await tick();
+    expect(screen.queryByRole("status")).toBeNull();
+  });
 });

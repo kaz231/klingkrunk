@@ -314,6 +314,22 @@ export function onIssueDraftProgress(handler, options) {
 }
 
 /**
+ * @typedef {Object} GithubCredentialsExpiredEvent
+ * @property {string | null} connectorId
+ * @property {string | null} accountName
+ * @property {string} error
+ */
+
+/**
+ * @param {EventPayloadHandler<GithubCredentialsExpiredEvent>} handler
+ * @param {SubscribeOptions} [options]
+ * @returns {() => void}
+ */
+export function onGithubCredentialsExpired(handler, options) {
+  return subscribe("github-mcp-credentials-expired", handler, options);
+}
+
+/**
  * @param {string} id
  * @param {EventPayloadHandler<null>} handler
  * @returns {SubscriptionHandle}

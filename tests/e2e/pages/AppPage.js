@@ -15,6 +15,7 @@ import { TaskTabBarComponent } from "./components/TaskTabBarComponent.js";
 import { ToastBannerComponent } from "./components/ToastBannerComponent.js";
 import { ConfirmDialogs } from "./dialogs/ConfirmDialogs.js";
 import { CreateTaskDialog } from "./dialogs/CreateTaskDialog.js";
+import { GithubReconnectDialog } from "./dialogs/GithubReconnectDialog.js";
 import { SettingsDialog } from "./dialogs/SettingsDialog.js";
 import { RightSidebarDrawer } from "./drawers/RightSidebarDrawer.js";
 import { IssuesView } from "./views/IssuesView.js";
@@ -44,6 +45,7 @@ export class AppPage {
     this.drawer = new RightSidebarDrawer(page);
     this.createTaskDialog = new CreateTaskDialog(page);
     this.settingsDialog = new SettingsDialog(page);
+    this.githubReconnectDialog = new GithubReconnectDialog(page);
     this.confirmDialog = new ConfirmDialogs(page);
   }
 
