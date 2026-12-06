@@ -29,6 +29,26 @@
   --ui-accent-border: rgb(14 165 233 / 0.4);
   --ui-focus-ring: #0ea5e9;
 
+  /* Extended semantic accent tokens */
+  --ui-accent-secondary: #8b5cf6;
+  --ui-accent-secondary-hover: #a78bfa;
+  --ui-accent-secondary-active: #7c3aed;
+  --ui-accent-secondary-subtle: rgb(139 92 246 / 0.15);
+  --ui-accent-secondary-border: rgb(139 92 246 / 0.4);
+  --ui-accent-secondary-text: #ddd6fe;
+
+  --ui-accent-notify: #d946ef;
+  --ui-accent-notify-hover: #e879f9;
+  --ui-accent-notify-subtle: rgb(217 70 239 / 0.1);
+  --ui-accent-notify-border: rgb(217 70 239 / 0.35);
+  --ui-accent-notify-text: #f5d0fe;
+
+  --ui-accent-info: #14b8a6;
+  --ui-accent-info-hover: #2dd4bf;
+  --ui-accent-info-subtle: rgb(20 184 166 / 0.1);
+  --ui-accent-info-border: rgb(20 184 166 / 0.4);
+  --ui-accent-info-text: #99f6e4;
+
   /* Semantic status tokens */
   --ui-status-success: #10b981;
   --ui-status-success-hover: #34d399;
@@ -73,6 +93,25 @@
   --color-accent-subtle: var(--ui-accent-subtle);
   --color-accent-border: var(--ui-accent-border);
   --color-focus-ring: var(--ui-focus-ring);
+
+  --color-accent-secondary: var(--ui-accent-secondary);
+  --color-accent-secondary-hover: var(--ui-accent-secondary-hover);
+  --color-accent-secondary-active: var(--ui-accent-secondary-active);
+  --color-accent-secondary-subtle: var(--ui-accent-secondary-subtle);
+  --color-accent-secondary-border: var(--ui-accent-secondary-border);
+  --color-accent-secondary-text: var(--ui-accent-secondary-text);
+
+  --color-accent-notify: var(--ui-accent-notify);
+  --color-accent-notify-hover: var(--ui-accent-notify-hover);
+  --color-accent-notify-subtle: var(--ui-accent-notify-subtle);
+  --color-accent-notify-border: var(--ui-accent-notify-border);
+  --color-accent-notify-text: var(--ui-accent-notify-text);
+
+  --color-accent-info: var(--ui-accent-info);
+  --color-accent-info-hover: var(--ui-accent-info-hover);
+  --color-accent-info-subtle: var(--ui-accent-info-subtle);
+  --color-accent-info-border: var(--ui-accent-info-border);
+  --color-accent-info-text: var(--ui-accent-info-text);
 
   --color-status-success: var(--ui-status-success);
   --color-status-success-hover: var(--ui-status-success-hover);

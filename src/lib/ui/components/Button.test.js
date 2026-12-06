@@ -99,4 +99,28 @@ describe("Button", () => {
     expect(button.className).toContain("bg-accent-subtle");
     expect(button.className).toContain("text-accent-hover");
   });
+
+  it("supports highlight and highlight_subtle variants", () => {
+    const { rerender } = render(Button, {
+      variant: BUTTON_VARIANT.HIGHLIGHT,
+      size: BUTTON_SIZE.MD,
+      children: textSnippet("Archive"),
+    });
+
+    let button = screen.getByRole("button", { name: "Archive" });
+    expect(button.getAttribute("data-variant")).toBe(BUTTON_VARIANT.HIGHLIGHT);
+    expect(button.className).toContain("bg-accent-secondary");
+
+    rerender({
+      variant: BUTTON_VARIANT.HIGHLIGHT_SUBTLE,
+      size: BUTTON_SIZE.SM,
+      children: textSnippet("Claude Session"),
+    });
+    button = screen.getByRole("button", { name: "Claude Session" });
+    expect(button.getAttribute("data-variant")).toBe(
+      BUTTON_VARIANT.HIGHLIGHT_SUBTLE,
+    );
+    expect(button.className).toContain("bg-accent-secondary-subtle");
+    expect(button.className).toContain("text-accent-secondary-text");
+  });
 });

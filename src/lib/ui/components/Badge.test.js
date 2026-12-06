@@ -58,4 +58,31 @@ describe("Badge", () => {
     expect(badge.className).toContain("bg-surface-elevated");
     expect(badge.className).toContain("rounded-ui-full");
   });
+
+  it("supports highlight, notify, and info semantic variants", () => {
+    const { rerender } = render(Badge, {
+      variant: BADGE_VARIANT.HIGHLIGHT,
+      "data-testid": "badge",
+      children: textSnippet("MCP"),
+    });
+
+    let badge = screen.getByTestId("badge");
+    expect(badge.className).toContain("bg-accent-secondary-subtle");
+
+    rerender({
+      variant: BADGE_VARIANT.NOTIFY,
+      "data-testid": "badge",
+      children: textSnippet("Slack"),
+    });
+    badge = screen.getByTestId("badge");
+    expect(badge.className).toContain("bg-accent-notify-subtle");
+
+    rerender({
+      variant: BADGE_VARIANT.INFO,
+      "data-testid": "badge",
+      children: textSnippet("Review"),
+    });
+    badge = screen.getByTestId("badge");
+    expect(badge.className).toContain("bg-accent-info-subtle");
+  });
 });

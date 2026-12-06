@@ -6,6 +6,8 @@
     WARNING: "warning",
     DANGER: "danger",
     GHOST: "ghost",
+    HIGHLIGHT: "highlight",
+    HIGHLIGHT_SUBTLE: "highlight_subtle",
   });
 
   export const BUTTON_SIZE = Object.freeze({
@@ -30,6 +32,10 @@
       "border border-status-danger-border bg-status-danger-subtle font-medium text-status-danger-text hover:bg-status-danger/20",
     [BUTTON_VARIANT.GHOST]:
       "text-text-muted hover:bg-surface-elevated hover:text-text-strong",
+    [BUTTON_VARIANT.HIGHLIGHT]:
+      "bg-accent-secondary font-semibold text-text-strong hover:bg-accent-secondary-hover active:bg-accent-secondary-active",
+    [BUTTON_VARIANT.HIGHLIGHT_SUBTLE]:
+      "border border-accent-secondary-border bg-accent-secondary-subtle font-medium text-accent-secondary-text hover:bg-accent-secondary/25",
   });
 
   const SIZE_CLASSES = Object.freeze({
