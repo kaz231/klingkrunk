@@ -71,7 +71,8 @@ describe("markdown", () => {
     expect(html).toContain("<ol><li>First</li><li>Second</li></ol>");
     expect(html).toContain("<blockquote><p>Important note</p></blockquote>");
     expect(html).toContain('<div class="md-code-lang">js</div>');
-    expect(html).toContain("const x = a &lt; b;");
+    expect(html).toContain("sh__token--keyword");
+    expect(html).toContain("&lt;");
     expect(html).toContain(
       "<table><thead><tr><th>Col A</th><th>Col B</th></tr></thead>",
     );
@@ -89,20 +90,26 @@ describe("markdown", () => {
   it("handles fenced info strings, 4-tilde fences, and empty headings without hanging or XSS", () => {
     const attrFence = renderMarkdownToHtml('```ts title="app.ts"\nx\n```');
     expect(attrFence).toContain('<div class="md-code-lang">ts</div>');
-    expect(attrFence).toContain('<pre data-lang="ts"><code>x</code></pre>');
+    expect(attrFence).toContain('<pre data-lang="ts"><code>');
+    expect(attrFence).toContain("sh__line");
+    expect(attrFence).toContain(">x</span>");
 
     const xssFence = renderMarkdownToHtml(
       '```js" onclick="alert(1)\n<script>alert(1)</script>\n```',
     );
     expect(xssFence).not.toContain("onclick");
     expect(xssFence).not.toContain("<script>");
-    expect(xssFence).toContain("&lt;script&gt;alert(1)&lt;/script&gt;");
+    expect(xssFence).toContain("&lt;");
+    expect(xssFence).toContain("script");
+    expect(xssFence).toContain("&gt;");
 
     const unclosedXssFence = renderMarkdownToHtml('```js" onclick="alert(1)');
     expect(unclosedXssFence).not.toContain("onclick");
 
     const tilde4 = renderMarkdownToHtml("~~~~\nx\n~~~~");
-    expect(tilde4).toContain("<pre><code>x</code></pre>");
+    expect(tilde4).toContain("<pre><code>");
+    expect(tilde4).toContain("sh__line");
+    expect(tilde4).toContain(">x</span>");
 
     const emptyHeading = renderMarkdownToHtml("# ");
     expect(emptyHeading).toBe("<p># </p>");
@@ -114,7 +121,8 @@ describe("markdown", () => {
       'Before\n```ts title="app.ts"\nx\n```',
     );
     expect(paraThenFence).toContain("<p>Before</p>\n<div");
-    expect(paraThenFence).toContain('<pre data-lang="ts"><code>x</code></pre>');
+    expect(paraThenFence).toContain('<pre data-lang="ts"><code>');
+    expect(paraThenFence).toContain(">x</span>");
   });
 
   it("blocks vbscript, data, mixed-case, and whitespace-obfuscated unsafe URLs and escapes attributes", () => {
@@ -256,13 +264,19 @@ describe("markdown", () => {
     const unclosed = renderMarkdownToHtml(
       "```ts\nconst a = 1 < 2;\n<script>alert(1)</script>",
     );
-    expect(unclosed).toBe(
-      '<div class="md-pre-wrap"><div class="md-code-lang">ts</div><pre data-lang="ts"><code>const a = 1 &lt; 2;\n&lt;script&gt;alert(1)&lt;/script&gt;</code></pre></div>',
+    expect(unclosed).toContain(
+      '<div class="md-pre-wrap"><div class="md-code-lang">ts</div><pre data-lang="ts"><code>',
     );
+    expect(unclosed).toContain("sh__token--keyword");
+    expect(unclosed).toContain("&lt;");
+    expect(unclosed).not.toContain("<script>");
 
     const mismatched = renderMarkdownToHtml("````\n```\n~~~\n````");
-    expect(mismatched).toBe(
-      '<div class="md-pre-wrap"><pre><code>```\n~~~</code></pre></div>',
+    expect(mismatched).toContain('<div class="md-pre-wrap"><pre><code>');
+    const mismatchedEl = document.createElement("div");
+    mismatchedEl.innerHTML = mismatched;
+    expect(mismatchedEl.querySelector("pre code")?.textContent).toBe(
+      "```\n~~~",
     );
   });
 
@@ -300,5 +314,35 @@ describe("markdown", () => {
     );
     expect(deepXss).not.toContain("<script>");
     expect(deepXss).toContain("&lt;script&gt;alert(1)&lt;/script&gt;");
+  });
+
+  it("syntax-highlights fenced code blocks with sugar-high while preserving text and escaping HTML", () => {
+    const html = renderMarkdownToHtml(
+      [
+        "```rust",
+        'let greeting = "hello <world>";',
+        "```",
+        "",
+        "```",
+        "const ok = true;",
+        "```",
+      ].join("\n"),
+    );
+
+    const container = document.createElement("div");
+    container.innerHTML = html;
+    const blocks = container.querySelectorAll("pre code");
+    expect(blocks).toHaveLength(2);
+    expect(blocks[0].textContent).toBe('let greeting = "hello <world>";');
+    expect(blocks[0].querySelector(".sh__token--keyword")?.textContent).toBe(
+      "let",
+    );
+    expect(blocks[0].querySelector(".sh__token--string")?.textContent).toBe(
+      '"hello <world>"',
+    );
+    expect(blocks[1].textContent).toBe("const ok = true;");
+    expect(blocks[1].querySelector(".sh__token--keyword")?.textContent).toBe(
+      "const",
+    );
   });
 });

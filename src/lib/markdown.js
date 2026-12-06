@@ -1,3 +1,5 @@
+import { highlightCode } from "./syntaxHighlight.js";
+
 const SAFE_URL_PROTOCOLS = new Set(["http:", "https:", "mailto:"]);
 
 /**
@@ -201,8 +203,9 @@ function renderMarkdownBlocks(markdown, depth) {
       const langBadge = lang
         ? `<div class="md-code-lang">${escapeHtml(lang)}</div>`
         : "";
+      const highlightedCode = highlightCode(codeLines.join("\n"), { lang });
       blocks.push(
-        `<div class="md-pre-wrap">${langBadge}<pre${langAttr}><code>${escapeHtml(codeLines.join("\n"))}</code></pre></div>`,
+        `<div class="md-pre-wrap">${langBadge}<pre${langAttr}><code>${highlightedCode}</code></pre></div>`,
       );
       continue;
     }

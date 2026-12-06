@@ -61,15 +61,32 @@ test.describe("F11 — PR Review Sub-Workflows", () => {
           github_review_id: 901,
           review_type: "request_changes",
           reviewer_login: "alice",
-          review_body: "Please handle null tokens before redirecting.",
+          review_body: [
+            "Please handle **null tokens** before redirecting.",
+            "",
+            "See [auth guide](https://example.com/auth) and avoid <script>alert(1)</script>.",
+          ].join("\n"),
           comments: [
             {
               id: 5001,
               author: "alice",
-              body: "Guard against undefined session here.",
+              body: [
+                "Guard against `undefined` session here.",
+                "",
+                "```js",
+                "const token = session?.token;",
+                "```",
+                "",
+                "[unsafe](javascript:alert(1))",
+              ].join("\n"),
               path: "src/auth/redirect.js",
               line: 42,
-              diff_hunk: "@@ -40,3 +40,5 @@\n+const token = session.token;",
+              diff_hunk: [
+                "@@ -40,3 +40,4 @@ function redirect() {",
+                " const user = getUser();",
+                "-const token = session.token;",
+                "+const token = session?.token;",
+              ].join("\n"),
             },
           ],
           comment_count: 2,
@@ -235,6 +252,14 @@ test.describe("F11 — PR Review Sub-Workflows", () => {
     await expect(app.drawer.prReview.body).toContainText(
       "Please handle null tokens before redirecting.",
     );
+    await expect(app.drawer.prReview.body.locator("strong")).toHaveText(
+      "null tokens",
+    );
+    await expect(
+      app.drawer.prReview.body.locator('a[href="https://example.com/auth"]'),
+    ).toHaveText("auth guide");
+    await expect(app.drawer.prReview.body.locator("script")).toHaveCount(0);
+
     await expect(app.drawer.prReview.commentItems).toHaveCount(1);
     await expect(app.drawer.prReview.root).toContainText(
       "src/auth/redirect.js:42",
@@ -242,5 +267,45 @@ test.describe("F11 — PR Review Sub-Workflows", () => {
     await expect(app.drawer.prReview.root).toContainText(
       "Guard against undefined session here.",
     );
+
+    const commentBody = app.drawer.prReview.commentBodies.first();
+    await expect(commentBody.locator("code").first()).toHaveText("undefined");
+    const commentCodeKeyword = commentBody
+      .locator("pre code .sh__token--keyword")
+      .first();
+    await expect(commentCodeKeyword).toHaveText("const");
+    await expect(commentCodeKeyword).toHaveCSS("color", "rgb(196, 181, 253)");
+    await expect(commentBody.locator("a")).toHaveCount(0);
+
+    // Verify diff hunk lines, background tokens, and syntax highlighting
+    await expect(app.drawer.prReview.diffHunks).toHaveCount(1);
+    await expect(app.drawer.prReview.diffLines).toHaveCount(4);
+    const hunkLine = app.drawer.prReview.diffLinesByType("hunk").first();
+    const addLine = app.drawer.prReview.diffLinesByType("add").first();
+    const delLine = app.drawer.prReview.diffLinesByType("del").first();
+    const contextLine = app.drawer.prReview.diffLinesByType("context").first();
+    await expect(hunkLine).toBeVisible();
+    await expect(addLine).toBeVisible();
+    await expect(delLine).toBeVisible();
+    await expect(contextLine).toBeVisible();
+
+    await expect(hunkLine).toHaveCSS(
+      "background-color",
+      "rgba(14, 165, 233, 0.15)",
+    );
+
+    await expect(addLine).toHaveCSS(
+      "background-color",
+      "rgba(16, 185, 129, 0.1)",
+    );
+    await expect(delLine).toHaveCSS(
+      "background-color",
+      "rgba(244, 63, 94, 0.1)",
+    );
+    await expect(contextLine).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+
+    const diffKeyword = addLine.locator(".sh__token--keyword").first();
+    await expect(diffKeyword).toHaveText("const");
+    await expect(diffKeyword).toHaveCSS("color", "rgb(196, 181, 253)");
   });
 });

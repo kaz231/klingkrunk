@@ -1,12 +1,33 @@
+<script module>
+  import { DIFF_LINE_TYPE } from "./prReviewDiff.js";
+
+  const DIFF_LINE_CLASSES = Object.freeze({
+    [DIFF_LINE_TYPE.HUNK]: "bg-accent-subtle text-accent-hover select-none",
+    [DIFF_LINE_TYPE.ADD]: "bg-status-success-subtle text-text-primary",
+    [DIFF_LINE_TYPE.DEL]: "bg-status-danger-subtle text-text-primary",
+    [DIFF_LINE_TYPE.CONTEXT]: "text-text-secondary",
+  });
+
+  const DIFF_PREFIX_CLASSES = Object.freeze({
+    [DIFF_LINE_TYPE.HUNK]: "text-accent-hover",
+    [DIFF_LINE_TYPE.ADD]: "text-status-success-text",
+    [DIFF_LINE_TYPE.DEL]: "text-status-danger-text",
+    [DIFF_LINE_TYPE.CONTEXT]: "text-text-subtle",
+  });
+</script>
+
 <script>
   import { formatExactDate } from "../date.js";
   import { safeHttpUrl } from "../format.js";
+  import MarkdownContent from "../MarkdownContent.svelte";
   import {
     formatReviewCommentCount,
     formatReviewTypeLabel,
     parseReviewStepConfig,
     REVIEW_TYPE,
   } from "../timeline.js";
+  import { BADGE_SIZE, BADGE_VARIANT, Badge } from "$lib/ui";
+  import { parseDiffHunk } from "./prReviewDiff.js";
 
   let { step } = $props();
 
@@ -20,33 +41,38 @@
 
 <div
   data-testid="pr-review-detail-drawer"
-  class="min-h-0 flex-1 overflow-y-auto px-5 py-5 space-y-5"
+  class="min-h-0 flex-1 space-y-ui-5 overflow-y-auto p-ui-5"
 >
   {#if review}
-    <div class="rounded-lg border border-slate-800 bg-slate-950/60 p-4">
-      <div class="flex flex-wrap items-start justify-between gap-3">
+    <div
+      class="rounded-ui-lg border border-border-subtle bg-surface-canvas/60 p-ui-4"
+    >
+      <div class="flex flex-wrap items-start justify-between gap-ui-3">
         <div class="min-w-0">
-          <div class="flex flex-wrap items-center gap-2">
-            <span
+          <div class="flex flex-wrap items-center gap-ui-2">
+            <Badge
               data-testid="pr-review-drawer-type"
-              class="inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-semibold {isRequestChanges
-                ? 'border-amber-500/40 bg-amber-500/15 text-amber-200'
-                : 'border-sky-500/40 bg-sky-500/15 text-sky-200'}"
+              variant={isRequestChanges
+                ? BADGE_VARIANT.WARNING
+                : BADGE_VARIANT.ACCENT}
+              size={BADGE_SIZE.SM}
             >
               {reviewTypeLabel}
-            </span>
-            <span class="text-xs font-medium text-slate-200">
+            </Badge>
+            <span class="text-ui-xs font-medium text-text-primary">
               @{review.reviewer_login}
             </span>
-            <span
+            <Badge
               data-testid="pr-review-drawer-comment-count"
-              class="rounded-full border border-slate-700 bg-slate-900 px-2 py-0.5 font-mono text-[11px] text-slate-300"
+              variant={BADGE_VARIANT.NEUTRAL}
+              size={BADGE_SIZE.SM}
+              class="border border-border-default font-ui-mono"
             >
               {formatReviewCommentCount(review.comment_count)}
-            </span>
+            </Badge>
           </div>
           {#if review.submitted_at}
-            <p class="mt-2 text-[11px] text-slate-400">
+            <p class="mt-ui-2 text-caption text-text-muted">
               Submitted {formatExactDate(review.submitted_at)}
             </p>
           {/if}
@@ -57,51 +83,57 @@
             href={safeReviewUrl}
             target="_blank"
             rel="noopener noreferrer"
-            class="shrink-0 text-xs font-medium text-teal-400 transition hover:text-teal-300 hover:underline"
+            class="shrink-0 text-ui-xs font-medium text-accent-info-hover transition hover:text-accent-info-text hover:underline"
           >
             Open on GitHub &nearr;
           </a>
         {/if}
       </div>
 
-      {#if review.review_body.trim()}
+      {#if review.review_body?.trim()}
         <div
           data-testid="pr-review-drawer-body"
-          class="mt-3 rounded-lg border border-slate-800/80 bg-slate-900/60 p-3 text-xs whitespace-pre-wrap text-slate-200"
+          class="mt-ui-3 rounded-ui-lg border border-border-subtle/80 bg-surface-base/60 p-ui-3"
         >
-          {review.review_body.trim()}
+          <MarkdownContent content={review.review_body} />
         </div>
       {/if}
     </div>
 
     <section>
-      <h3 class="text-xs font-medium tracking-wide text-slate-400 uppercase">
+      <h3
+        class="text-ui-xs font-medium tracking-wide text-text-muted uppercase"
+      >
         Review Comments ({review.comments.length})
       </h3>
 
       {#if review.comments.length === 0}
-        <p class="mt-2 text-xs text-slate-500 italic">
+        <p class="mt-ui-2 text-ui-xs text-text-subtle italic">
           No inline code comments attached to this review.
         </p>
       {:else}
-        <ul class="mt-2.5 space-y-3">
-          {#each review.comments as comment, idx (comment.id ?? idx)}
-            {@const safeCommentUrl = safeHttpUrl(comment.html_url)}
+        <ul class="mt-ui-2-5 space-y-ui-3">
+          {#each review.comments as comment, idx (comment?.id ?? idx)}
+            {@const safeCommentUrl = safeHttpUrl(comment?.html_url)}
+            {@const diffLines = parseDiffHunk(
+              comment?.diff_hunk,
+              comment?.path,
+            )}
             <li
               data-testid="pr-review-comment-item"
-              class="rounded-lg border border-slate-800 bg-slate-950/60 p-3.5 space-y-2"
+              class="space-y-ui-2 rounded-ui-lg border border-border-subtle bg-surface-canvas/60 p-ui-3-5"
             >
-              <div class="flex flex-wrap items-center justify-between gap-2">
-                <div class="flex min-w-0 items-center gap-2">
-                  {#if comment.path}
+              <div class="flex flex-wrap items-center justify-between gap-ui-2">
+                <div class="flex min-w-0 items-center gap-ui-2">
+                  {#if comment?.path}
                     <span
-                      class="truncate rounded bg-slate-900 px-1.5 py-0.5 font-mono text-[11px] text-sky-300 ring-1 ring-slate-800"
+                      class="truncate rounded-ui-sm bg-surface-base px-ui-1-5 py-0.5 font-ui-mono text-caption text-accent-hover ring-1 ring-border-subtle"
                     >
                       {comment.path}{comment.line ? `:${comment.line}` : ""}
                     </span>
                   {/if}
-                  <span class="text-[11px] font-medium text-slate-300">
-                    @{comment.author || review.reviewer_login}
+                  <span class="text-caption font-medium text-text-secondary">
+                    @{comment?.author || review.reviewer_login}
                   </span>
                 </div>
                 {#if safeCommentUrl}
@@ -109,30 +141,58 @@
                     href={safeCommentUrl}
                     target="_blank"
                     rel="noopener noreferrer"
-                    class="shrink-0 text-[11px] font-medium text-teal-400 hover:underline"
+                    class="shrink-0 text-caption font-medium text-accent-info-hover transition hover:text-accent-info-text hover:underline"
                   >
                     View &nearr;
                   </a>
                 {/if}
               </div>
 
-              {#if comment.diff_hunk}
-                <pre
-                  class="overflow-x-auto rounded border border-slate-800/80 bg-slate-950 p-2 font-mono text-[11px] text-slate-400"><code
-                    >{comment.diff_hunk}</code
-                  ></pre>
+              {#if diffLines.length > 0}
+                <div
+                  data-testid="pr-review-diff-hunk"
+                  class="overflow-x-auto rounded-ui-md border border-border-subtle/80 bg-surface-canvas py-ui-1 font-ui-mono text-caption"
+                >
+                  <div class="w-max min-w-full">
+                    {#each diffLines as line, lineIdx (lineIdx)}
+                      <div
+                        data-testid="pr-review-diff-line"
+                        data-diff-line-type={line.type}
+                        class="flex px-ui-2 whitespace-pre {DIFF_LINE_CLASSES[
+                          line.type
+                        ]}"
+                      >
+                        {#if line.type === DIFF_LINE_TYPE.HUNK}
+                          <span class="select-none">{line.text}</span>
+                        {:else}
+                          <span
+                            class="w-4 shrink-0 select-none {DIFF_PREFIX_CLASSES[
+                              line.type
+                            ]}"
+                          >
+                            {line.prefix}
+                          </span>
+                          <!-- eslint-disable-next-line svelte/no-at-html-tags -- parseDiffHunk escapes HTML and highlights tokens via sugar-high -->
+                          <span>{@html line.highlightedHtml}</span>
+                        {/if}
+                      </div>
+                    {/each}
+                  </div>
+                </div>
               {/if}
 
-              <p class="text-xs whitespace-pre-wrap text-slate-200">
-                {comment.body}
-              </p>
+              {#if typeof comment?.body === "string" && comment.body.trim()}
+                <div data-testid="pr-review-comment-body">
+                  <MarkdownContent content={comment.body} />
+                </div>
+              {/if}
             </li>
           {/each}
         </ul>
       {/if}
     </section>
   {:else}
-    <p class="text-xs text-slate-400">
+    <p class="text-ui-xs text-text-muted">
       Review details are unavailable for this step.
     </p>
   {/if}
