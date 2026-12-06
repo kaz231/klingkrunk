@@ -92,7 +92,7 @@
   />
 
   {#if isOverviewActive}
-    <div class="min-h-0 flex-1 overflow-y-auto px-ui-8 py-ui-6" role="tabpanel">
+    <div class="flex min-h-0 flex-1 flex-col overflow-hidden" role="tabpanel">
       <TaskTimeline
         {task}
         {steps}

@@ -1,0 +1,178 @@
+<script>
+  import { Handle, Position } from "@xyflow/svelte";
+  import {
+    BADGE_SIZE,
+    BADGE_VARIANT,
+    Badge,
+    BUTTON_SIZE,
+    BUTTON_VARIANT,
+    Button,
+  } from "$lib/ui";
+  import {
+    formatDuration,
+    formatExactDate,
+    formatRelativeTime,
+  } from "../date.js";
+  import { formatCostUsd } from "../format.js";
+  import {
+    statusLabel,
+    STEP_STATUS,
+    stepStatusBadgeVariant,
+  } from "../stepStatus.js";
+  import { canResumeSession, isReviewableStep } from "../timeline.js";
+  import { TIMELINE_HANDLE } from "../timelineGraph.js";
+  import { getTimelineFlowContext } from "./timelineFlowContext.js";
+
+  let { data } = $props();
+
+  const ctx = getTimelineFlowContext();
+
+  let subStep = $derived(data.step);
+  let stepTelemetry = $derived(data.telemetry ?? null);
+  let isSelected = $derived(ctx.selectedStepKey === subStep?.step_key);
+  let isFailed = $derived(subStep?.status === STEP_STATUS.FAILED);
+</script>
+
+<div class="relative w-full">
+  <Handle
+    type="target"
+    position={Position.Left}
+    id={TIMELINE_HANDLE.LEFT}
+    isConnectable={false}
+    class="pointer-events-none size-ui-2 border-border-strong bg-surface-canvas"
+  />
+  <Handle
+    type="source"
+    position={Position.Right}
+    id={TIMELINE_HANDLE.RIGHT}
+    isConnectable={false}
+    class="pointer-events-none size-ui-2 border-border-strong bg-surface-canvas"
+  />
+
+  <div
+    role="button"
+    tabindex="0"
+    data-testid="timeline-sub-workflow-step"
+    data-review-id={data.reviewId}
+    data-review-branch-index={data.branchIndex}
+    data-step-key={subStep.step_key}
+    data-step-status={subStep.status}
+    onclick={() => ctx.onSelectStep?.(subStep)}
+    onkeydown={(e) => {
+      if (e.target !== e.currentTarget) return;
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        ctx.onSelectStep?.(subStep);
+      }
+    }}
+    class="group flex w-full cursor-pointer flex-col justify-between rounded-ui-xl border p-ui-3 text-left transition focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:outline-none {isSelected
+      ? 'border-accent-primary/60 bg-surface-base/95 ring-1 ring-accent-primary/30'
+      : isFailed
+        ? 'border-status-danger/50 bg-status-danger/5 hover:border-status-danger-hover/70 hover:bg-status-danger-subtle'
+        : 'border-border-subtle bg-surface-base/60 hover:border-border-default hover:bg-surface-base/90'}"
+  >
+    <div>
+      <div class="flex items-start justify-between gap-ui-1-5">
+        <span class="truncate text-ui-xs font-semibold text-text-strong">
+          {subStep.title}
+        </span>
+        <Badge
+          variant={stepStatusBadgeVariant(subStep.status)}
+          size={BADGE_SIZE.XS}
+          class="shrink-0 gap-ui-1 rounded-ui-full font-medium"
+        >
+          {#if subStep.status === STEP_STATUS.IN_PROGRESS}
+            <span class="size-1.5 animate-pulse rounded-ui-full bg-accent-hover"
+            ></span>
+          {/if}
+          {statusLabel(subStep.status)}
+        </Badge>
+      </div>
+
+      <p class="mt-ui-1-5 truncate font-ui-mono text-caption text-text-muted">
+        {subStep.subtitle ?? subStep.step_type}
+      </p>
+    </div>
+
+    <div
+      class="mt-ui-2-5 flex flex-wrap items-center justify-between gap-ui-1-5"
+    >
+      <div class="flex items-center gap-ui-1-5">
+        {#if (stepTelemetry?.cost_usd ?? 0) > 0}
+          <Badge
+            data-testid="sub-step-cost"
+            variant={BADGE_VARIANT.SUCCESS}
+            size={BADGE_SIZE.XS}
+            class="rounded-ui-full font-ui-mono font-medium"
+            title="Claude Code session cost"
+          >
+            {formatCostUsd(stepTelemetry.cost_usd)}
+          </Badge>
+        {/if}
+        {#if subStep.status === STEP_STATUS.IN_PROGRESS && subStep.started_at}
+          <time
+            data-testid="sub-step-time"
+            datetime={subStep.started_at}
+            title={`Started: ${formatExactDate(subStep.started_at)}`}
+            class="text-2xs text-text-subtle"
+          >
+            {formatRelativeTime(subStep.started_at, ctx.now)}
+          </time>
+        {:else if (subStep.status === STEP_STATUS.COMPLETED || subStep.status === STEP_STATUS.FAILED) && subStep.started_at && subStep.completed_at}
+          <time
+            data-testid="sub-step-time"
+            datetime={subStep.completed_at}
+            title={`Started: ${formatExactDate(subStep.started_at)}\nEnded: ${formatExactDate(subStep.completed_at)}`}
+            class="font-ui-mono text-2xs text-text-muted"
+          >
+            {formatDuration(subStep.started_at, subStep.completed_at)}
+          </time>
+        {/if}
+      </div>
+
+      <div class="flex items-center gap-ui-1-5">
+        {#if isFailed && ctx.onRetryWorkflow}
+          <Button
+            variant={BUTTON_VARIANT.DANGER}
+            size={BUTTON_SIZE.SM}
+            onclick={(e) => {
+              e.stopPropagation();
+              ctx.onSelectStep?.(subStep);
+              ctx.onRetryWorkflow(subStep.step_key);
+            }}
+            disabled={ctx.rerunningSetup}
+            class="rounded-ui-sm px-ui-1-5 py-0.5 text-2xs"
+          >
+            Retry
+          </Button>
+        {/if}
+        {#if isReviewableStep(subStep) && ctx.onReviewStep}
+          <Button
+            variant={BUTTON_VARIANT.SUBTLE}
+            size={BUTTON_SIZE.SM}
+            onclick={(e) => {
+              e.stopPropagation();
+              ctx.onReviewStep(subStep);
+            }}
+            class="rounded-ui-sm px-ui-1-5 py-0.5 text-2xs"
+          >
+            Diff
+          </Button>
+        {/if}
+        {#if canResumeSession( subStep, stepTelemetry, { isArchived: ctx.isArchived, worktreePath: ctx.task?.worktree_path, hasResumeHandler: Boolean(ctx.onResumeSession) } )}
+          <Button
+            variant={BUTTON_VARIANT.HIGHLIGHT_SUBTLE}
+            size={BUTTON_SIZE.SM}
+            onclick={(e) => {
+              e.stopPropagation();
+              ctx.onResumeSession(subStep, stepTelemetry);
+            }}
+            class="rounded-ui-sm px-ui-1-5 py-0.5 text-2xs"
+          >
+            Resume
+          </Button>
+        {/if}
+      </div>
+    </div>
+  </div>
+</div>

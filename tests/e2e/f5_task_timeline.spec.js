@@ -62,6 +62,83 @@ test.describe("Tier 1 — F5 Task Execution Timeline Core Flows", () => {
     await expect(step2Card).toContainText("30s");
   });
 
+  test("T1.1b Svelte Flow canvas renders vertical layout, dots background, directed edges, step selection, and zoom controls", async ({
+    app,
+  }) => {
+    await app.boot(createPopulatedSeed());
+
+    await expect(app.timeline.flowCanvas).toBeVisible();
+    await expect(app.timeline.flowBackground).toBeVisible();
+    await expect(app.timeline.controls).toBeVisible();
+    await expect(app.timeline.flowEdges).toHaveCount(3);
+
+    // Subtle dots background uses design system token (--ui-border-default = #334155 -> rgb(51, 65, 85))
+    const dotPattern = app.timeline.flowBackground.locator(
+      ".svelte-flow__background-pattern.dots",
+    );
+    await expect(dotPattern).toHaveCSS("fill", "rgb(51, 65, 85)");
+
+    // Vertical top-to-bottom layout on main spine
+    const step0Box = await app.timeline.steps.nth(0).boundingBox();
+    const step1Box = await app.timeline.steps.nth(1).boundingBox();
+    const step2Box = await app.timeline.steps.nth(2).boundingBox();
+    expect(step0Box).toBeTruthy();
+    expect(step1Box).toBeTruthy();
+    expect(step2Box).toBeTruthy();
+    expect(step0Box.y).toBeLessThan(step1Box.y);
+    expect(step1Box.y).toBeLessThan(step2Box.y);
+    expect(Math.abs(step0Box.x - step1Box.x)).toBeLessThan(5);
+    expect(Math.abs(step1Box.x - step2Box.x)).toBeLessThan(5);
+
+    const readViewportTransform = async () =>
+      app.timeline.flowViewport.evaluate((el) => {
+        const transform = el.style.transform || "";
+        const translateMatch = /translate\(([^,]+)px,\s*([^)]+)px\)/.exec(
+          transform,
+        );
+        const scaleMatch = /scale\(([^)]+)\)/.exec(transform);
+        return {
+          x: translateMatch ? Number(translateMatch[1]) : 0,
+          y: translateMatch ? Number(translateMatch[2]) : 0,
+          scale: scaleMatch ? Number(scaleMatch[1]) : 1,
+        };
+      });
+
+    const initialTransform = await readViewportTransform();
+    await app.timeline.zoomInButton.click();
+    await expect
+      .poll(async () => (await readViewportTransform()).scale)
+      .toBeGreaterThan(initialTransform.scale);
+
+    const zoomedInTransform = await readViewportTransform();
+    await app.timeline.zoomOutButton.click();
+    await expect
+      .poll(async () => (await readViewportTransform()).scale)
+      .toBeLessThan(zoomedInTransform.scale);
+
+    // Dragging the canvas pane pans the viewport
+    const beforePan = await readViewportTransform();
+    const canvasBox = await app.timeline.flowCanvas.boundingBox();
+    expect(canvasBox).toBeTruthy();
+    await app.page.mouse.move(canvasBox.x + 24, canvasBox.y + 24);
+    await app.page.mouse.down();
+    await app.page.mouse.move(canvasBox.x + 124, canvasBox.y + 84, {
+      steps: 5,
+    });
+    await app.page.mouse.up();
+    await expect
+      .poll(async () => (await readViewportTransform()).x)
+      .toBeGreaterThan(beforePan.x + 20);
+
+    await app.timeline.fitViewButton.click();
+    await expect(app.timeline.steps.nth(1)).toBeVisible();
+
+    // Selecting a step node on the flow canvas opens the logs drawer
+    await app.timeline.openStepLogs("Implement ticket");
+    await expect(app.drawer.logs.root).toBeVisible();
+    await expect(app.drawer.logs.output).toContainText("Updated auth.js");
+  });
+
   test("T1.2 Live workflow execution via Tauri events updates status, logs, telemetry, and PR summary", async ({
     app,
   }) => {

@@ -1,4 +1,5 @@
 // @ts-check
+import { STEP_STATUS } from "./stepStatus.js";
 import { deriveTimelineModel } from "./timeline.js";
 
 export const ARCHIVE_NODE_ID = "archive_step";
@@ -19,12 +20,26 @@ export const TIMELINE_EDGE_TYPE = Object.freeze({
   ARCHIVE: "archive",
 });
 
+export const TIMELINE_HANDLE = Object.freeze({
+  TOP: "top",
+  BOTTOM: "bottom",
+  LEFT: "left",
+  RIGHT: "right",
+});
+
+export const TIMELINE_EDGE_MARKER = Object.freeze({
+  type: "arrowclosed",
+  width: 16,
+  height: 16,
+});
+
 /**
  * @typedef {{
  *   mainX: number,
  *   startY: number,
  *   stepWidth: number,
  *   stepHeight: number,
+ *   prStepExtraHeight: number,
  *   verticalGap: number,
  *   horizontalGap: number,
  *   notifyWidth: number,
@@ -44,6 +59,7 @@ export const TIMELINE_GRAPH_LAYOUT = Object.freeze({
   startY: 0,
   stepWidth: 360,
   stepHeight: 120,
+  prStepExtraHeight: 0,
   verticalGap: 64,
   horizontalGap: 64,
   notifyWidth: 300,
@@ -54,6 +70,25 @@ export const TIMELINE_GRAPH_LAYOUT = Object.freeze({
   branchVerticalGap: 40,
   archiveWidth: 360,
   archiveHeight: 104,
+});
+
+/** @type {Readonly<TimelineGraphLayout>} */
+export const TIMELINE_FLOW_LAYOUT = Object.freeze({
+  mainX: 0,
+  startY: 0,
+  stepWidth: 540,
+  stepHeight: 148,
+  prStepExtraHeight: 96,
+  verticalGap: 48,
+  horizontalGap: 72,
+  notifyWidth: 360,
+  notifyHeight: 72,
+  reviewStepWidth: 264,
+  reviewStepHeight: 152,
+  branchHorizontalGap: 44,
+  branchVerticalGap: 36,
+  archiveWidth: 540,
+  archiveHeight: 112,
 });
 
 /**
@@ -97,6 +132,11 @@ function normalizeLayoutConfig(overrides) {
       overrides.stepHeight,
       TIMELINE_GRAPH_LAYOUT.stepHeight,
       { min: 1 },
+    ),
+    prStepExtraHeight: finiteNumberOr(
+      overrides.prStepExtraHeight,
+      TIMELINE_GRAPH_LAYOUT.prStepExtraHeight,
+      { min: 0 },
     ),
     verticalGap: finiteNumberOr(
       overrides.verticalGap,
@@ -171,21 +211,35 @@ function reserveNodeId(rawId, fallbackId, usedIds) {
   return candidate;
 }
 
+/** @type {Set<string>} */
+const HORIZONTAL_EDGE_TYPES = new Set([
+  TIMELINE_EDGE_TYPE.NOTIFICATION,
+  TIMELINE_EDGE_TYPE.REVIEW_BRANCH,
+  TIMELINE_EDGE_TYPE.REVIEW_SEQUENCE,
+]);
+
 /**
- * Creates a graph edge descriptor compatible with `xyflow/svelte`.
+ * Creates a graph edge descriptor compatible with `@xyflow/svelte`.
  * @param {{
  *   source: string,
  *   target: string,
  *   type: string,
+ *   animated?: boolean,
  *   data?: Record<string, any>,
  * }} params
  */
-function createEdge({ source, target, type, data = {} }) {
+function createEdge({ source, target, type, animated = false, data = {} }) {
+  const isHorizontal = HORIZONTAL_EDGE_TYPES.has(type);
   return {
     id: `edge:${type}:${source}->${target}`,
     source,
     target,
+    sourceHandle: isHorizontal ? TIMELINE_HANDLE.RIGHT : TIMELINE_HANDLE.BOTTOM,
+    targetHandle: isHorizontal ? TIMELINE_HANDLE.LEFT : TIMELINE_HANDLE.TOP,
     type,
+    animated,
+    markerEnd: { ...TIMELINE_EDGE_MARKER },
+    class: `timeline-edge timeline-edge--${type}`,
     data,
   };
 }
@@ -217,6 +271,7 @@ function computeGraphBounds(nodes) {
  * Lays out a single PR review sub-workflow branch horizontally.
  * @param {{
  *   branch: Record<string, any> | null | undefined,
+ *   branchIndex: number,
  *   parentId: string | null,
  *   startX: number,
  *   startY: number,
@@ -227,6 +282,7 @@ function computeGraphBounds(nodes) {
  */
 function layoutReviewBranch({
   branch,
+  branchIndex,
   parentId,
   startX,
   startY,
@@ -258,8 +314,11 @@ function layoutReviewBranch({
       step: reviewStep,
       stepKey: reviewNodeId,
       reviewId: branch.reviewId ?? null,
+      branchIndex,
       parentStepKey: parentId,
       reviewConfig: branch.reviewConfig ?? null,
+      startedAt: branch.startedAt ?? null,
+      completedAt: branch.completedAt ?? null,
       duration: branch.duration ?? "",
       totalCost: Number(branch.totalCost) || 0,
       isInProgress: Boolean(branch.isInProgress),
@@ -274,6 +333,7 @@ function layoutReviewBranch({
         source: parentId,
         target: reviewNodeId,
         type: TIMELINE_EDGE_TYPE.REVIEW_BRANCH,
+        animated: Boolean(branch.isInProgress),
         data: { reviewId: branch.reviewId ?? null },
       }),
     );
@@ -305,6 +365,7 @@ function layoutReviewBranch({
         step: subStep,
         stepKey: subNodeId,
         reviewId: branch.reviewId ?? null,
+        branchIndex,
         parentStepKey: parentId,
         telemetry: telemetryByStep[subStepKey] ?? null,
       },
@@ -315,6 +376,7 @@ function layoutReviewBranch({
         source: prevNodeId,
         target: subNodeId,
         type: TIMELINE_EDGE_TYPE.REVIEW_SEQUENCE,
+        animated: subStep.status === STEP_STATUS.IN_PROGRESS,
         data: { reviewId: branch.reviewId ?? null },
       }),
     );
@@ -373,6 +435,7 @@ export function layoutTimelineGraph(model, options = {}) {
   let currentY = layout.startY;
   /** @type {string | null} */
   let prevMainNodeId = null;
+  let nextBranchIndex = 0;
 
   for (let i = 0; i < timelineSteps.length; i += 1) {
     const step = timelineSteps[i];
@@ -381,19 +444,25 @@ export function layoutTimelineGraph(model, options = {}) {
         ? step.step_key.trim()
         : `step_${i}`;
     const stepNodeId = reserveNodeId(step.step_key, stepKey, usedIds);
+    const isPrStep = step.step_type === "create_pull_request";
+    const stepNodeHeight =
+      layout.stepHeight +
+      (isPrStep && isRecord(task) && task.pr_url
+        ? layout.prStepExtraHeight
+        : 0);
 
     nodes.push({
       id: stepNodeId,
       type: TIMELINE_NODE_TYPE.STEP,
       position: { x: layout.mainX, y: currentY },
       width: layout.stepWidth,
-      height: layout.stepHeight,
+      height: stepNodeHeight,
       data: {
         step,
         stepKey: stepNodeId,
         telemetry: safeTelemetry[stepKey] ?? null,
         isWorktree: stepKey === "worktree_created",
-        isPrStep: step.step_type === "create_pull_request",
+        isPrStep,
       },
     });
 
@@ -403,11 +472,12 @@ export function layoutTimelineGraph(model, options = {}) {
           source: prevMainNodeId,
           target: stepNodeId,
           type: TIMELINE_EDGE_TYPE.SEQUENCE,
+          animated: step.status === STEP_STATUS.IN_PROGRESS,
         }),
       );
     }
 
-    let rowBottomY = currentY + layout.stepHeight;
+    let rowBottomY = currentY + stepNodeHeight;
     let sideCursorY = currentY;
 
     const notifyStep = slackByParent[stepKey];
@@ -436,6 +506,7 @@ export function layoutTimelineGraph(model, options = {}) {
           source: stepNodeId,
           target: notifyNodeId,
           type: TIMELINE_EDGE_TYPE.NOTIFICATION,
+          animated: notifyStep.status === STEP_STATUS.IN_PROGRESS,
         }),
       );
 
@@ -452,6 +523,7 @@ export function layoutTimelineGraph(model, options = {}) {
       for (const branch of attachedBranches) {
         const result = layoutReviewBranch({
           branch,
+          branchIndex: nextBranchIndex,
           parentId: stepNodeId,
           startX: sideStartX,
           startY: sideCursorY,
@@ -460,6 +532,7 @@ export function layoutTimelineGraph(model, options = {}) {
           usedIds,
         });
         if (result.nodes.length > 0) {
+          nextBranchIndex += 1;
           nodes.push(...result.nodes);
           edges.push(...result.edges);
           rowBottomY = Math.max(rowBottomY, result.bottomY);
@@ -479,6 +552,7 @@ export function layoutTimelineGraph(model, options = {}) {
     for (const branch of branches) {
       const result = layoutReviewBranch({
         branch,
+        branchIndex: nextBranchIndex,
         parentId: null,
         startX: sideStartX,
         startY: currentY,
@@ -487,6 +561,7 @@ export function layoutTimelineGraph(model, options = {}) {
         usedIds,
       });
       if (result.nodes.length > 0) {
+        nextBranchIndex += 1;
         nodes.push(...result.nodes);
         edges.push(...result.edges);
         currentY = result.bottomY + layout.verticalGap;
