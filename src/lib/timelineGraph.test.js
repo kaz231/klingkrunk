@@ -5,8 +5,11 @@ import {
   ARCHIVE_NODE_ID,
   buildTimelineGraph,
   layoutTimelineGraph,
+  TIMELINE_EDGE_MARKER,
   TIMELINE_EDGE_TYPE,
+  TIMELINE_FLOW_LAYOUT,
   TIMELINE_GRAPH_LAYOUT,
+  TIMELINE_HANDLE,
   TIMELINE_NODE_TYPE,
 } from "./timelineGraph.js";
 
@@ -434,5 +437,100 @@ describe("timelineGraph", () => {
     expect(() =>
       buildTimelineGraph({ steps: [null, undefined, "bad", {}] }),
     ).not.toThrow();
+  });
+
+  it("assigns vertical and horizontal handles, directed markers, animation state, branch indices, and PR step extra height", () => {
+    const task = {
+      id: 9,
+      worktree_name: "feat/xyflow",
+      worktree_path: "/tmp/wt/9",
+      pr_url: "https://github.com/acme/app/pull/99",
+    };
+    const steps = [
+      {
+        step_key: "workflow_step_1",
+        step_type: "create_pull_request",
+        title: "Create PR",
+        status: "completed",
+      },
+      {
+        step_key: "workflow_step_1_notify",
+        step_type: "slack_notification",
+        title: "Notify PR",
+        status: "in_progress",
+      },
+      {
+        step_key: "review_10_step_0",
+        step_type: "pr_review",
+        title: "PR Review 1",
+        status: "completed",
+        config_json: JSON.stringify({
+          parent_step_key: "workflow_step_1",
+          github_review_id: 10,
+          submitted_at: "2026-12-01T10:01:00Z",
+        }),
+      },
+      {
+        step_key: "review_10_step_1",
+        step_type: "ai_agent",
+        title: "Fix review",
+        status: "in_progress",
+      },
+      {
+        step_key: "review_11_step_0",
+        step_type: "pr_review",
+        title: "PR Review 2",
+        status: "completed",
+        config_json: JSON.stringify({
+          parent_step_key: "workflow_step_1",
+          github_review_id: 11,
+          submitted_at: "2026-12-01T10:02:00Z",
+        }),
+      },
+    ];
+
+    const { nodes, edges } = buildTimelineGraph({
+      task,
+      steps,
+      prDetails: { state: "merged" },
+      layout: TIMELINE_FLOW_LAYOUT,
+    });
+
+    const nodeById = new Map(nodes.map((n) => [n.id, n]));
+    expect(nodeById.get("workflow_step_1")?.height).toBe(
+      TIMELINE_FLOW_LAYOUT.stepHeight + TIMELINE_FLOW_LAYOUT.prStepExtraHeight,
+    );
+    expect(nodeById.get("review_10_step_0")?.data.branchIndex).toBe(0);
+    expect(nodeById.get("review_10_step_1")?.data.branchIndex).toBe(0);
+    expect(nodeById.get("review_11_step_0")?.data.branchIndex).toBe(1);
+
+    const seqEdge = edges.find((e) => e.type === TIMELINE_EDGE_TYPE.SEQUENCE);
+    expect(seqEdge?.sourceHandle).toBe(TIMELINE_HANDLE.BOTTOM);
+    expect(seqEdge?.targetHandle).toBe(TIMELINE_HANDLE.TOP);
+    expect(seqEdge?.markerEnd).toEqual(TIMELINE_EDGE_MARKER);
+    expect(seqEdge?.animated).toBe(false);
+
+    const archiveEdge = edges.find(
+      (e) => e.type === TIMELINE_EDGE_TYPE.ARCHIVE,
+    );
+    expect(archiveEdge?.sourceHandle).toBe(TIMELINE_HANDLE.BOTTOM);
+    expect(archiveEdge?.targetHandle).toBe(TIMELINE_HANDLE.TOP);
+
+    const notifyEdge = edges.find(
+      (e) => e.type === TIMELINE_EDGE_TYPE.NOTIFICATION,
+    );
+    expect(notifyEdge?.sourceHandle).toBe(TIMELINE_HANDLE.RIGHT);
+    expect(notifyEdge?.targetHandle).toBe(TIMELINE_HANDLE.LEFT);
+    expect(notifyEdge?.animated).toBe(true);
+
+    const reviewBranchEdge = edges.find((e) => e.target === "review_10_step_0");
+    expect(reviewBranchEdge?.sourceHandle).toBe(TIMELINE_HANDLE.RIGHT);
+    expect(reviewBranchEdge?.targetHandle).toBe(TIMELINE_HANDLE.LEFT);
+    expect(reviewBranchEdge?.animated).toBe(true);
+
+    const reviewSeqEdge = edges.find((e) => e.target === "review_10_step_1");
+    expect(reviewSeqEdge?.sourceHandle).toBe(TIMELINE_HANDLE.RIGHT);
+    expect(reviewSeqEdge?.targetHandle).toBe(TIMELINE_HANDLE.LEFT);
+    expect(reviewSeqEdge?.animated).toBe(true);
   });
 });

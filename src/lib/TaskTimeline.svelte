@@ -1,10 +1,48 @@
 <script>
+  import {
+    Background,
+    BackgroundVariant,
+    Controls,
+    SmoothStepEdge,
+    SvelteFlow,
+  } from "@xyflow/svelte";
+  import "@xyflow/svelte/dist/style.css";
   import { BADGE_SIZE, BADGE_VARIANT, Badge } from "$lib/ui";
   import { formatExactDate, formatRelativeTime } from "./date.js";
   import { formatCostUsd } from "./format.js";
   import TimelineArchiveStep from "./task/TimelineArchiveStep.svelte";
+  import { setTimelineFlowContext } from "./task/timelineFlowContext.js";
+  import TimelineReviewEntryNode from "./task/TimelineReviewEntryNode.svelte";
+  import TimelineReviewStepNode from "./task/TimelineReviewStepNode.svelte";
+  import TimelineSlackNode from "./task/TimelineSlackNode.svelte";
   import TimelineStepCard from "./task/TimelineStepCard.svelte";
-  import { deriveTimelineModel } from "./timeline.js";
+  import {
+    buildTimelineGraph,
+    TIMELINE_EDGE_TYPE,
+    TIMELINE_FLOW_LAYOUT,
+    TIMELINE_NODE_TYPE,
+  } from "./timelineGraph.js";
+
+  const NODE_TYPES = {
+    [TIMELINE_NODE_TYPE.STEP]: TimelineStepCard,
+    [TIMELINE_NODE_TYPE.SLACK_NOTIFICATION]: TimelineSlackNode,
+    [TIMELINE_NODE_TYPE.REVIEW_ENTRY]: TimelineReviewEntryNode,
+    [TIMELINE_NODE_TYPE.REVIEW_STEP]: TimelineReviewStepNode,
+    [TIMELINE_NODE_TYPE.ARCHIVE]: TimelineArchiveStep,
+  };
+
+  const EDGE_TYPES = {
+    [TIMELINE_EDGE_TYPE.SEQUENCE]: SmoothStepEdge,
+    [TIMELINE_EDGE_TYPE.NOTIFICATION]: SmoothStepEdge,
+    [TIMELINE_EDGE_TYPE.REVIEW_BRANCH]: SmoothStepEdge,
+    [TIMELINE_EDGE_TYPE.REVIEW_SEQUENCE]: SmoothStepEdge,
+    [TIMELINE_EDGE_TYPE.ARCHIVE]: SmoothStepEdge,
+  };
+
+  const FIT_VIEW_OPTIONS = {
+    padding: 0.16,
+    maxZoom: 1,
+  };
 
   let {
     task,
@@ -28,18 +66,91 @@
     onArchiveAndRemoveWorktree,
   } = $props();
 
-  let model = $derived(
-    deriveTimelineModel({
+  let graph = $derived(
+    buildTimelineGraph({
       task,
       steps,
       telemetryByStep,
       prDetails,
+      layout: TIMELINE_FLOW_LAYOUT,
     }),
   );
+
+  let model = $derived(graph.model);
+
+  let flowNodes = $state.raw([]);
+  let flowEdges = $state.raw([]);
+
+  $effect.pre(() => {
+    flowNodes = graph.nodes.map(({ height, ...node }) => ({
+      ...node,
+      initialHeight: height,
+    }));
+    flowEdges = graph.edges;
+  });
+
+  setTimelineFlowContext({
+    get task() {
+      return task;
+    },
+    get selectedStepKey() {
+      return selectedStepKey;
+    },
+    get isArchived() {
+      return model.isArchived;
+    },
+    get now() {
+      return now;
+    },
+    get rerunningSetup() {
+      return rerunningSetup;
+    },
+    get prDetails() {
+      return prDetails;
+    },
+    get prLoading() {
+      return prLoading;
+    },
+    get prError() {
+      return prError;
+    },
+    get archiving() {
+      return archiving;
+    },
+    get onSelectStep() {
+      return onSelectStep;
+    },
+    get onReviewStep() {
+      return onReviewStep;
+    },
+    get onResumeSession() {
+      return onResumeSession;
+    },
+    get onRerunSetup() {
+      return onRerunSetup;
+    },
+    get onRetryWorkflow() {
+      return onRetryWorkflow;
+    },
+    get onRetrySlackNotification() {
+      return onRetrySlackNotification;
+    },
+    get onOpenPrDetails() {
+      return onOpenPrDetails;
+    },
+    get onRefreshPr() {
+      return onRefreshPr;
+    },
+    get onArchiveAndRemoveWorktree() {
+      return onArchiveAndRemoveWorktree;
+    },
+  });
 </script>
 
-<section class="mx-auto {model.hasReviewBranches ? 'max-w-5xl' : 'max-w-3xl'}">
-  <div class="mb-ui-5 flex items-center justify-between gap-ui-3">
+<section class="flex min-h-0 flex-1 flex-col">
+  <div
+    class="flex shrink-0 flex-wrap items-center justify-between gap-ui-3 border-b border-border-subtle px-ui-6 py-ui-4"
+  >
     <div>
       <h2 class="text-ui-sm font-semibold text-text-strong">
         Execution Timeline
@@ -94,43 +205,76 @@
     </div>
   </div>
 
-  <ol
-    class="relative space-y-ui-5 before:absolute before:inset-y-ui-4 before:left-ui-4 before:w-px before:bg-border-subtle"
+  <div
+    data-testid="timeline-flow-canvas"
+    class="relative min-h-0 flex-1 bg-surface-canvas"
   >
-    {#each model.timelineSteps as step (step.step_key)}
-      <TimelineStepCard
-        {task}
-        {step}
-        stepTelemetry={telemetryByStep[step.step_key] ?? null}
-        {telemetryByStep}
-        notifyStep={model.slackNotifyByParent[step.step_key] ?? null}
-        reviewBranches={model.reviewBranchesByParent[step.step_key] ?? []}
-        {selectedStepKey}
-        isArchived={model.isArchived}
-        {now}
-        {rerunningSetup}
-        {prDetails}
-        {prLoading}
-        {prError}
-        {onSelectStep}
-        {onReviewStep}
-        {onResumeSession}
-        {onRerunSetup}
-        {onRetryWorkflow}
-        {onRetrySlackNotification}
-        {onOpenPrDetails}
-        {onRefreshPr}
-      />
-    {/each}
-
-    {#if model.showFinalArchiveStep}
-      <TimelineArchiveStep
-        {task}
-        isArchived={model.isArchived}
-        {now}
-        {archiving}
-        {onArchiveAndRemoveWorktree}
-      />
-    {/if}
-  </ol>
+    {#key task?.id}
+      <SvelteFlow
+        bind:nodes={flowNodes}
+        bind:edges={flowEdges}
+        nodeTypes={NODE_TYPES}
+        edgeTypes={EDGE_TYPES}
+        fitView
+        fitViewOptions={FIT_VIEW_OPTIONS}
+        minZoom={0.35}
+        maxZoom={1.75}
+        nodesDraggable={false}
+        nodesConnectable={false}
+        elementsSelectable={false}
+        nodesFocusable={false}
+        edgesFocusable={false}
+        panActivationKey={[]}
+        deleteKey={[]}
+        defaultMarkerColor={null}
+        colorMode="dark"
+        proOptions={{ hideAttribution: true }}
+      >
+        <Background variant={BackgroundVariant.Dots} gap={20} size={1.5} />
+        <Controls
+          position="bottom-left"
+          showLock={false}
+          fitViewOptions={FIT_VIEW_OPTIONS}
+        />
+      </SvelteFlow>
+    {/key}
+  </div>
 </section>
+
+<style>
+  [data-testid="timeline-flow-canvas"] :global(.svelte-flow) {
+    --xy-background-color: var(--ui-surface-canvas);
+    --xy-background-pattern-color: var(--ui-border-default);
+    --xy-edge-stroke: var(--ui-border-strong);
+    --xy-edge-stroke-width: 1.5;
+    --xy-node-border: none;
+    --xy-node-background-color: transparent;
+    --xy-node-boxshadow-hover: none;
+    --xy-node-boxshadow-selected: none;
+    --xy-controls-button-background-color: var(--ui-surface-base);
+    --xy-controls-button-background-color-hover: var(--ui-surface-elevated);
+    --xy-controls-button-color: var(--ui-text-secondary);
+    --xy-controls-button-color-hover: var(--ui-text-strong);
+    --xy-controls-button-border-color: var(--ui-border-default);
+  }
+
+  [data-testid="timeline-flow-canvas"] :global(.svelte-flow__controls) {
+    border: 1px solid var(--ui-border-default);
+    border-radius: var(--ui-radius-lg);
+    overflow: hidden;
+  }
+
+  [data-testid="timeline-flow-canvas"] :global(.timeline-edge--notification) {
+    --xy-edge-stroke: var(--ui-accent-notify-border);
+  }
+
+  [data-testid="timeline-flow-canvas"] :global(.timeline-edge--review_branch),
+  [data-testid="timeline-flow-canvas"]
+    :global(.timeline-edge--review_sequence) {
+    --xy-edge-stroke: var(--ui-accent-info-border);
+  }
+
+  [data-testid="timeline-flow-canvas"] :global(.timeline-edge--archive) {
+    --xy-edge-stroke: var(--ui-accent-secondary-border);
+  }
+</style>

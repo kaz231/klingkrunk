@@ -37,6 +37,20 @@ export class TaskTimelineView {
     });
     this.reviewBranches = this.main.getByTestId("review-sub-workflow-branch");
     this.prCommentsBadge = this.main.getByTestId("pr-comments-badge");
+    this.flowCanvas = this.main.getByTestId("timeline-flow-canvas");
+    this.flowViewport = this.flowCanvas.locator(".svelte-flow__viewport");
+    this.flowBackground = this.flowCanvas.getByTestId(
+      "svelte-flow__background",
+    );
+    this.flowEdges = this.flowCanvas.locator(".svelte-flow__edge");
+    this.controls = this.flowCanvas.getByTestId("svelte-flow__controls");
+    this.zoomInButton = this.controls.locator(".svelte-flow__controls-zoomin");
+    this.zoomOutButton = this.controls.locator(
+      ".svelte-flow__controls-zoomout",
+    );
+    this.fitViewButton = this.controls.locator(
+      ".svelte-flow__controls-fitview",
+    );
   }
 
   reviewBranch(index) {
@@ -48,8 +62,8 @@ export class TaskTimelineView {
   }
 
   reviewBranchSubSteps(branchIndex) {
-    return this.reviewBranch(branchIndex).getByTestId(
-      "timeline-sub-workflow-step",
+    return this.main.locator(
+      `[data-testid="timeline-sub-workflow-step"][data-review-branch-index="${branchIndex}"]`,
     );
   }
 

@@ -12,6 +12,7 @@
 </script>
 
 <script>
+  import { Handle, Position } from "@xyflow/svelte";
   import {
     BADGE_SIZE,
     BADGE_VARIANT,
@@ -26,104 +27,61 @@
     formatRelativeTime,
   } from "../date.js";
   import { formatCostUsd, safeHttpUrl } from "../format.js";
-  import {
-    slackStatusLabel,
-    statusLabel,
-    stepStatusBadgeVariant,
-  } from "../stepStatus.js";
+  import { statusLabel, stepStatusBadgeVariant } from "../stepStatus.js";
   import {
     canResumeSession,
     formatSkillsTooltip,
     isReviewableStep,
   } from "../timeline.js";
+  import { TIMELINE_HANDLE } from "../timelineGraph.js";
+  import { getTimelineFlowContext } from "./timelineFlowContext.js";
   import TimelinePrSummary from "./TimelinePrSummary.svelte";
-  import TimelineReviewBranch from "./TimelineReviewBranch.svelte";
 
-  let {
-    task,
-    step,
-    stepTelemetry = null,
-    telemetryByStep = {},
-    notifyStep = null,
-    reviewBranches = [],
-    selectedStepKey = null,
-    isArchived = false,
-    now = Date.now(),
-    rerunningSetup = false,
-    prDetails = null,
-    prLoading = false,
-    prError = null,
-    onSelectStep,
-    onReviewStep,
-    onResumeSession,
-    onRerunSetup,
-    onRetryWorkflow,
-    onRetrySlackNotification,
-    onOpenPrDetails,
-    onRefreshPr,
-  } = $props();
+  let { data } = $props();
 
-  let isSelected = $derived(selectedStepKey === step.step_key);
+  const ctx = getTimelineFlowContext();
+
+  let step = $derived(data.step);
+  let stepTelemetry = $derived(data.telemetry ?? null);
+  let isSelected = $derived(ctx.selectedStepKey === step?.step_key);
 </script>
 
-<li
-  class="relative pl-11"
+<div
+  class="relative w-full"
   data-testid="timeline-step"
   data-step-key={step.step_key}
 >
-  <!-- Timeline node indicator -->
-  <span
-    class="absolute top-3.5 left-0 flex size-ui-8 items-center justify-center rounded-ui-full border bg-surface-canvas {TIMELINE_NODE_CLASSES[
-      step.status
-    ] ?? DEFAULT_TIMELINE_NODE_CLASSES}"
-    aria-hidden="true"
-  >
-    {#if step.status === STEP_STATUS.COMPLETED}
-      <svg class="size-ui-4" viewBox="0 0 20 20" fill="currentColor">
-        <path
-          fill-rule="evenodd"
-          d="M16.704 4.153a.75.75 0 0 1 .143 1.052l-8 10.5a.75.75 0 0 1-1.127.075l-4.5-4.5a.75.75 0 0 1 1.06-1.06l3.894 3.893 7.48-9.817a.75.75 0 0 1 1.05-.143Z"
-          clip-rule="evenodd"
-        />
-      </svg>
-    {:else if step.status === STEP_STATUS.IN_PROGRESS}
-      <svg class="size-ui-4 animate-spin" viewBox="0 0 24 24" fill="none">
-        <circle
-          class="opacity-25"
-          cx="12"
-          cy="12"
-          r="10"
-          stroke="currentColor"
-          stroke-width="3"
-        />
-        <path
-          class="opacity-90"
-          fill="currentColor"
-          d="M4 12a8 8 0 0 1 8-8V1C5.925 1 1 5.925 1 12h3Z"
-        />
-      </svg>
-    {:else if step.status === STEP_STATUS.FAILED}
-      <svg class="size-ui-4" viewBox="0 0 20 20" fill="currentColor">
-        <path
-          d="M6.28 5.22a.75.75 0 0 0-1.06 1.06L8.94 10l-3.72 3.72a.75.75 0 1 0 1.06 1.06L10 11.06l3.72 3.72a.75.75 0 1 0 1.06-1.06L11.06 10l3.72-3.72a.75.75 0 0 0-1.06-1.06L10 8.94 6.28 5.22Z"
-        />
-      </svg>
-    {:else if step.status === STEP_STATUS.SKIPPED}
-      <span class="h-0.5 w-ui-3 rounded-ui-full bg-text-subtle"></span>
-    {:else}
-      <span class="size-ui-2 rounded-ui-full bg-border-strong"></span>
-    {/if}
-  </span>
+  <Handle
+    type="target"
+    position={Position.Top}
+    id={TIMELINE_HANDLE.TOP}
+    isConnectable={false}
+    class="pointer-events-none size-ui-2 border-border-strong bg-surface-canvas"
+  />
+  <Handle
+    type="source"
+    position={Position.Bottom}
+    id={TIMELINE_HANDLE.BOTTOM}
+    isConnectable={false}
+    class="pointer-events-none size-ui-2 border-border-strong bg-surface-canvas"
+  />
+  <Handle
+    type="source"
+    position={Position.Right}
+    id={TIMELINE_HANDLE.RIGHT}
+    isConnectable={false}
+    class="pointer-events-none size-ui-2 border-border-strong bg-surface-canvas"
+  />
 
   <div
     role="button"
     tabindex="0"
-    onclick={() => onSelectStep?.(step)}
+    onclick={() => ctx.onSelectStep?.(step)}
     onkeydown={(e) => {
       if (e.target !== e.currentTarget) return;
       if (e.key === "Enter" || e.key === " ") {
         e.preventDefault();
-        onSelectStep?.(step);
+        ctx.onSelectStep?.(step);
       }
     }}
     class="group w-full cursor-pointer rounded-ui-xl border p-ui-4 text-left transition focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:outline-none {isSelected
@@ -132,6 +90,53 @@
   >
     <div class="flex flex-wrap items-center justify-between gap-ui-2">
       <div class="flex min-w-0 items-center gap-ui-2-5">
+        <span
+          class="flex size-ui-7 shrink-0 items-center justify-center rounded-ui-full border bg-surface-canvas {TIMELINE_NODE_CLASSES[
+            step.status
+          ] ?? DEFAULT_TIMELINE_NODE_CLASSES}"
+          aria-hidden="true"
+        >
+          {#if step.status === STEP_STATUS.COMPLETED}
+            <svg class="size-ui-3-5" viewBox="0 0 20 20" fill="currentColor">
+              <path
+                fill-rule="evenodd"
+                d="M16.704 4.153a.75.75 0 0 1 .143 1.052l-8 10.5a.75.75 0 0 1-1.127.075l-4.5-4.5a.75.75 0 0 1 1.06-1.06l3.894 3.893 7.48-9.817a.75.75 0 0 1 1.05-.143Z"
+                clip-rule="evenodd"
+              />
+            </svg>
+          {:else if step.status === STEP_STATUS.IN_PROGRESS}
+            <svg
+              class="size-ui-3-5 animate-spin"
+              viewBox="0 0 24 24"
+              fill="none"
+            >
+              <circle
+                class="opacity-25"
+                cx="12"
+                cy="12"
+                r="10"
+                stroke="currentColor"
+                stroke-width="3"
+              />
+              <path
+                class="opacity-90"
+                fill="currentColor"
+                d="M4 12a8 8 0 0 1 8-8V1C5.925 1 1 5.925 1 12h3Z"
+              />
+            </svg>
+          {:else if step.status === STEP_STATUS.FAILED}
+            <svg class="size-ui-3-5" viewBox="0 0 20 20" fill="currentColor">
+              <path
+                d="M6.28 5.22a.75.75 0 0 0-1.06 1.06L8.94 10l-3.72 3.72a.75.75 0 1 0 1.06 1.06L10 11.06l3.72 3.72a.75.75 0 1 0 1.06-1.06L11.06 10l3.72-3.72a.75.75 0 0 0-1.06-1.06L10 8.94 6.28 5.22Z"
+              />
+            </svg>
+          {:else if step.status === STEP_STATUS.SKIPPED}
+            <span class="h-0.5 w-ui-3 rounded-ui-full bg-text-subtle"></span>
+          {:else}
+            <span class="size-ui-2 rounded-ui-full bg-border-strong"></span>
+          {/if}
+        </span>
+
         <span class="text-ui-sm font-semibold text-text-strong">
           {step.title}
         </span>
@@ -149,16 +154,16 @@
       </div>
 
       <div class="flex items-center gap-ui-2-5">
-        {#if step.step_key === "project_setup" && step.status !== STEP_STATUS.IN_PROGRESS && onRerunSetup}
+        {#if step.step_key === "project_setup" && step.status !== STEP_STATUS.IN_PROGRESS && ctx.onRerunSetup}
           <Button
             variant={BUTTON_VARIANT.SECONDARY}
             size={BUTTON_SIZE.SM}
             onclick={(e) => {
               e.stopPropagation();
-              onSelectStep?.(step);
-              onRerunSetup();
+              ctx.onSelectStep?.(step);
+              ctx.onRerunSetup();
             }}
-            disabled={rerunningSetup}
+            disabled={ctx.rerunningSetup}
             class="px-ui-2-5 py-ui-1 text-caption"
           >
             {step.status === STEP_STATUS.PENDING
@@ -167,29 +172,29 @@
                 ? "Retry"
                 : "Re-run"}
           </Button>
-        {:else if step.step_key.startsWith("workflow_step_") && step.status === STEP_STATUS.FAILED && onRetryWorkflow}
+        {:else if step.step_key.startsWith("workflow_step_") && step.status === STEP_STATUS.FAILED && ctx.onRetryWorkflow}
           <Button
             variant={BUTTON_VARIANT.DANGER}
             size={BUTTON_SIZE.SM}
             onclick={(e) => {
               e.stopPropagation();
-              onSelectStep?.(step);
-              onRetryWorkflow(step.step_key);
+              ctx.onSelectStep?.(step);
+              ctx.onRetryWorkflow(step.step_key);
             }}
-            disabled={rerunningSetup}
+            disabled={ctx.rerunningSetup}
             class="px-ui-2-5 py-ui-1 text-caption"
           >
             Retry from here
           </Button>
         {/if}
 
-        {#if isReviewableStep(step) && onReviewStep}
+        {#if isReviewableStep(step) && ctx.onReviewStep}
           <Button
             variant={BUTTON_VARIANT.SUBTLE}
             size={BUTTON_SIZE.SM}
             onclick={(e) => {
               e.stopPropagation();
-              onReviewStep(step);
+              ctx.onReviewStep(step);
             }}
             class="px-ui-2-5 py-ui-1 text-caption"
           >
@@ -197,13 +202,13 @@
           </Button>
         {/if}
 
-        {#if canResumeSession( step, stepTelemetry, { isArchived, worktreePath: task?.worktree_path, hasResumeHandler: Boolean(onResumeSession) } )}
+        {#if canResumeSession( step, stepTelemetry, { isArchived: ctx.isArchived, worktreePath: ctx.task?.worktree_path, hasResumeHandler: Boolean(ctx.onResumeSession) } )}
           <Button
             variant={BUTTON_VARIANT.HIGHLIGHT_SUBTLE}
             size={BUTTON_SIZE.SM}
             onclick={(e) => {
               e.stopPropagation();
-              onResumeSession(step, stepTelemetry);
+              ctx.onResumeSession(step, stepTelemetry);
             }}
             title={`Resume Claude Code session (${stepTelemetry.claude_session_id})`}
             class="px-ui-2-5 py-ui-1 text-caption"
@@ -230,7 +235,7 @@
             title={`Started: ${formatExactDate(step.started_at)}`}
             class="text-ui-xs text-text-subtle"
           >
-            {formatRelativeTime(step.started_at, now)}
+            {formatRelativeTime(step.started_at, ctx.now)}
           </time>
         {:else if (step.status === STEP_STATUS.COMPLETED || step.status === STEP_STATUS.FAILED) && step.started_at && step.completed_at}
           <time
@@ -299,23 +304,23 @@
       </div>
     {/if}
 
-    {#if step.step_type === "create_pull_request" && task?.pr_url}
+    {#if step.step_type === "create_pull_request" && ctx.task?.pr_url}
       <TimelinePrSummary
-        {prDetails}
-        {prLoading}
-        {prError}
-        {onOpenPrDetails}
-        {onRefreshPr}
+        prDetails={ctx.prDetails}
+        prLoading={ctx.prLoading}
+        prError={ctx.prError}
+        onOpenPrDetails={ctx.onOpenPrDetails}
+        onRefreshPr={ctx.onRefreshPr}
       />
     {/if}
 
     <div class="mt-ui-2 flex items-center justify-between gap-ui-3 text-ui-xs">
       <p class="min-w-0 truncate font-ui-mono text-text-muted">
         {#if step.step_key === "worktree_created"}
-          {#if isArchived || !task?.worktree_path}
+          {#if ctx.isArchived || !ctx.task?.worktree_path}
             {step.subtitle || "Worktree removed"}
           {:else}
-            {step.subtitle ?? task.worktree_name} · {task.worktree_path}
+            {step.subtitle ?? ctx.task.worktree_name} · {ctx.task.worktree_path}
           {/if}
         {:else if step.step_type === "create_pull_request"}
           {@const prSubtitleUrl = safeHttpUrl(step.subtitle)}
@@ -344,95 +349,4 @@
       </span>
     </div>
   </div>
-
-  {#if notifyStep}
-    {@const isNotifySelected = selectedStepKey === notifyStep.step_key}
-    <div
-      class="relative mt-ui-2 ml-ui-4 pl-ui-5 before:absolute before:top-0 before:bottom-ui-4 before:left-ui-1-5 before:w-px before:bg-border-subtle"
-    >
-      <div
-        role="button"
-        tabindex="0"
-        onclick={() => onSelectStep?.(notifyStep)}
-        onkeydown={(e) => {
-          if (e.target !== e.currentTarget) return;
-          if (e.key === "Enter" || e.key === " ") {
-            e.preventDefault();
-            onSelectStep?.(notifyStep);
-          }
-        }}
-        class="group/notify flex w-full cursor-pointer flex-wrap items-center justify-between gap-ui-2 rounded-ui-lg border px-ui-3-5 py-ui-2-5 text-left transition focus-visible:ring-2 focus-visible:ring-accent-notify focus-visible:outline-none {isNotifySelected
-          ? 'border-accent-notify/60 bg-surface-base/90 ring-1 ring-accent-notify/30'
-          : 'border-accent-notify/25 bg-surface-subtle hover:border-accent-notify/45 hover:bg-surface-base/80'}"
-      >
-        <div class="flex min-w-0 items-center gap-ui-2">
-          <Badge
-            variant={BADGE_VARIANT.NOTIFY}
-            size={BADGE_SIZE.XS}
-            class="tracking-wide uppercase"
-          >
-            Slack
-          </Badge>
-          <span class="truncate text-ui-xs font-medium text-text-primary">
-            {notifyStep.title}
-          </span>
-          <Badge
-            variant={stepStatusBadgeVariant(notifyStep.status)}
-            size={BADGE_SIZE.XS}
-            class="gap-ui-1 rounded-ui-full px-ui-2 font-medium"
-          >
-            {#if notifyStep.status === STEP_STATUS.IN_PROGRESS}
-              <span
-                class="size-1.5 animate-pulse rounded-ui-full bg-accent-hover"
-              ></span>
-            {/if}
-            {slackStatusLabel(notifyStep.status)}
-          </Badge>
-        </div>
-
-        <div class="flex shrink-0 items-center gap-ui-2">
-          {#if notifyStep.status !== STEP_STATUS.IN_PROGRESS && onRetrySlackNotification}
-            <Button
-              variant={notifyStep.status === STEP_STATUS.FAILED
-                ? BUTTON_VARIANT.DANGER
-                : BUTTON_VARIANT.SECONDARY}
-              size={BUTTON_SIZE.SM}
-              onclick={(e) => {
-                e.stopPropagation();
-                onRetrySlackNotification(notifyStep.step_key);
-              }}
-              class="rounded-ui-sm px-ui-2 py-0.5 text-caption"
-            >
-              Retry
-            </Button>
-          {/if}
-          <span
-            class="text-caption font-medium text-accent-notify-text opacity-80 transition group-hover/notify:opacity-100"
-          >
-            {isNotifySelected ? "Viewing message" : "View message →"}
-          </span>
-        </div>
-      </div>
-    </div>
-  {/if}
-
-  {#if reviewBranches.length > 0}
-    <div data-testid="pr-review-branches" class="mt-ui-2 space-y-ui-3">
-      {#each reviewBranches as branch (branch.reviewId)}
-        <TimelineReviewBranch
-          {task}
-          {branch}
-          {telemetryByStep}
-          {selectedStepKey}
-          {isArchived}
-          {now}
-          {rerunningSetup}
-          {onSelectStep}
-          {onReviewStep}
-          {onResumeSession}
-          {onRetryWorkflow}
-        />
-      {/each}
-    </div>
-  {/if}
-</li>
+</div>
