@@ -1,5 +1,19 @@
 // @ts-check
-import { normalizeIssueSource } from "./issueHosting.js";
+import { formatDurationSeconds } from "./date.js";
+import { formatCostUsd, safeHttpUrl } from "./format.js";
+import { ISSUE_HOSTING, normalizeIssueSource } from "./issueHosting.js";
+
+export const PROJECT_ARCHIVED_TAB_ID = "archived";
+
+export const ARCHIVED_ITEM_FALLBACK = Object.freeze({
+  ISSUE_KEY: "—",
+  ISSUE_SUMMARY: "Untitled issue",
+  ISSUE_LINK: "No link",
+  PR_LINK: "No PR",
+  ELAPSED: "—",
+  COST: "—",
+  ARCHIVED_AT: "—",
+});
 
 export const PROJECT_GIT_STATUS = Object.freeze({
   BRANCH: "branch",
@@ -93,4 +107,192 @@ export function buildProjectPageInfo(project, gitInfo) {
     issueSource: normalizeIssueSource(project?.issue_source),
     git: formatProjectGitBranch(gitInfo),
   };
+}
+
+/**
+ * @typedef {Object} FormattedArchivedTaskItem
+ * @property {number} id
+ * @property {number | null} projectId
+ * @property {string} issueProvider
+ * @property {string} issueKey
+ * @property {string} issueSummary
+ * @property {string | null} issueUrl
+ * @property {string | null} issueLinkFallback
+ * @property {string | null} prUrl
+ * @property {string | null} prLabel
+ * @property {string | null} prLinkFallback
+ * @property {string} elapsedLabel
+ * @property {string} costLabel
+ * @property {string | null} archivedAt
+ */
+
+/**
+ * Filters a task list to only archived tasks belonging to the given project.
+ *
+ * @template {{ project_id?: number | null, archived_at?: string | null }} T
+ * @param {T[] | null | undefined} items
+ * @param {number | null | undefined} projectId
+ * @returns {T[]}
+ */
+export function filterArchivedTasksForProject(items, projectId) {
+  if (!Array.isArray(items)) return [];
+  return items.filter((item) => {
+    if (!item || typeof item !== "object") return false;
+    if (typeof item.archived_at !== "string" || !item.archived_at.trim()) {
+      return false;
+    }
+    if (projectId !== null && projectId !== undefined) {
+      return item.project_id === projectId;
+    }
+    return true;
+  });
+}
+
+/**
+ * @param {unknown} raw
+ * @returns {number}
+ */
+function parseArchivedAtMs(raw) {
+  if (typeof raw !== "string" || !raw.trim()) return Number.NaN;
+  return Date.parse(raw);
+}
+
+/**
+ * Sorts archived tasks from newest to oldest by `archived_at` without mutating input.
+ *
+ * @template {{ id?: number, archived_at?: string | null }} T
+ * @param {T[] | null | undefined} items
+ * @returns {T[]}
+ */
+export function sortArchivedTasksNewestFirst(items) {
+  if (!Array.isArray(items)) return [];
+  return [...items].sort((a, b) => {
+    const aMs = parseArchivedAtMs(a?.archived_at);
+    const bMs = parseArchivedAtMs(b?.archived_at);
+    const aValid = Number.isFinite(aMs);
+    const bValid = Number.isFinite(bMs);
+    if (aValid && bValid && bMs !== aMs) {
+      return bMs - aMs;
+    }
+    if (aValid !== bValid) {
+      return bValid ? 1 : -1;
+    }
+    const aRaw = typeof a?.archived_at === "string" ? a.archived_at.trim() : "";
+    const bRaw = typeof b?.archived_at === "string" ? b.archived_at.trim() : "";
+    if (aRaw !== bRaw) {
+      return bRaw.localeCompare(aRaw);
+    }
+    return Number(b?.id ?? 0) - Number(a?.id ?? 0);
+  });
+}
+
+/**
+ * Derives a concise display label for a pull request URL.
+ *
+ * @param {string | null | undefined} prUrl
+ * @returns {string | null}
+ */
+export function formatPrLinkLabel(prUrl) {
+  const safeUrl = safeHttpUrl(prUrl);
+  if (!safeUrl) return null;
+  try {
+    const parsed = new URL(safeUrl);
+    const prMatch = parsed.pathname.match(
+      /\/(?:pull|merge_requests)\/(\d+)(?:\/|$)/,
+    );
+    if (prMatch) {
+      return `PR #${prMatch[1]}`;
+    }
+  } catch {
+    return "PR";
+  }
+  return "PR";
+}
+
+/**
+ * Formats aggregated step elapsed seconds or returns fallback text when missing.
+ *
+ * @param {number | null | undefined} elapsedSeconds
+ * @returns {string}
+ */
+export function formatArchivedElapsed(elapsedSeconds) {
+  return (
+    formatDurationSeconds(elapsedSeconds) || ARCHIVED_ITEM_FALLBACK.ELAPSED
+  );
+}
+
+/**
+ * Formats total USD cost for an archived task or returns fallback text when zero/missing.
+ *
+ * @param {number | null | undefined} totalCostUsd
+ * @returns {string}
+ */
+export function formatArchivedCost(totalCostUsd) {
+  const cost = Number(totalCostUsd);
+  if (!Number.isFinite(cost) || cost <= 0) {
+    return ARCHIVED_ITEM_FALLBACK.COST;
+  }
+  return formatCostUsd(cost);
+}
+
+/**
+ * Normalizes a single archived task record for display in the Project Archived tab.
+ *
+ * @param {{
+ *   id?: number,
+ *   project_id?: number | null,
+ *   issue_provider?: string | null,
+ *   issue_key?: string | null,
+ *   issue_summary?: string | null,
+ *   issue_url?: string | null,
+ *   pr_url?: string | null,
+ *   archived_at?: string | null,
+ *   elapsed_seconds?: number | null,
+ *   total_cost_usd?: number | null,
+ * } | null | undefined} item
+ * @returns {FormattedArchivedTaskItem}
+ */
+export function formatArchivedTaskItem(item) {
+  const rawKey =
+    typeof item?.issue_key === "string" ? item.issue_key.trim() : "";
+  const rawSummary =
+    typeof item?.issue_summary === "string" ? item.issue_summary.trim() : "";
+  const issueUrl = safeHttpUrl(item?.issue_url);
+  const prUrl = safeHttpUrl(item?.pr_url);
+  const archivedAt =
+    typeof item?.archived_at === "string" && item.archived_at.trim()
+      ? item.archived_at.trim()
+      : null;
+
+  return {
+    id: Number(item?.id ?? 0),
+    projectId: typeof item?.project_id === "number" ? item.project_id : null,
+    issueProvider:
+      typeof item?.issue_provider === "string" && item.issue_provider.trim()
+        ? item.issue_provider.trim()
+        : ISSUE_HOSTING.JIRA,
+    issueKey: rawKey || ARCHIVED_ITEM_FALLBACK.ISSUE_KEY,
+    issueSummary: rawSummary || ARCHIVED_ITEM_FALLBACK.ISSUE_SUMMARY,
+    issueUrl,
+    issueLinkFallback: issueUrl ? null : ARCHIVED_ITEM_FALLBACK.ISSUE_LINK,
+    prUrl,
+    prLabel: prUrl ? formatPrLinkLabel(prUrl) : null,
+    prLinkFallback: prUrl ? null : ARCHIVED_ITEM_FALLBACK.PR_LINK,
+    elapsedLabel: formatArchivedElapsed(item?.elapsed_seconds),
+    costLabel: formatArchivedCost(item?.total_cost_usd),
+    archivedAt,
+  };
+}
+
+/**
+ * Filters, sorts newest-to-oldest, and formats archived tasks for the active project.
+ *
+ * @param {Array<import("./api/tasks.js").ArchivedProjectTask> | null | undefined} items
+ * @param {number | null | undefined} projectId
+ * @returns {FormattedArchivedTaskItem[]}
+ */
+export function prepareArchivedTasks(items, projectId) {
+  return sortArchivedTasksNewestFirst(
+    filterArchivedTasksForProject(items, projectId),
+  ).map(formatArchivedTaskItem);
 }

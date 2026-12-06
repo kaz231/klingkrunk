@@ -52,6 +52,7 @@ export {
 
 export {
   listTasks,
+  listProjectArchivedTasks,
   createTask,
   deleteTask,
   archiveTask,

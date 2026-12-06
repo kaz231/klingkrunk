@@ -711,7 +711,7 @@ function tauriMockInitScript(initialSeed) {
       return ["To Do", "In Progress", "In Review", "Done"];
     },
 
-    // --- B. Tasks (12) ---
+    // --- B. Tasks (13) ---
     list_tasks: () => {
       return sortByUpdatedDesc(state.tasks).map((task) => {
         const steps = state.stepsByTask[task.id];
@@ -723,6 +723,64 @@ function tauriMockInitScript(initialSeed) {
           has_in_progress_step: hasInProgress,
         };
       });
+    },
+
+    list_project_archived_tasks: (args) => {
+      const projectId = args?.projectId;
+      return state.tasks
+        .filter(
+          (task) =>
+            task.project_id === projectId &&
+            typeof task.archived_at === "string" &&
+            task.archived_at.trim().length > 0,
+        )
+        .sort((a, b) => {
+          const bMs = Date.parse(b.archived_at);
+          const aMs = Date.parse(a.archived_at);
+          if (Number.isFinite(aMs) && Number.isFinite(bMs) && bMs !== aMs) {
+            return bMs - aMs;
+          }
+          return (b.id ?? 0) - (a.id ?? 0);
+        })
+        .map((task) => {
+          const steps = Array.isArray(state.stepsByTask[task.id])
+            ? state.stepsByTask[task.id]
+            : [];
+          let hasTimedStep = false;
+          let elapsedSeconds = 0;
+          for (const step of steps) {
+            if (!step?.started_at || !step?.completed_at) continue;
+            const startMs = Date.parse(step.started_at);
+            const endMs = Date.parse(step.completed_at);
+            if (!Number.isFinite(startMs) || !Number.isFinite(endMs)) continue;
+            hasTimedStep = true;
+            elapsedSeconds += Math.max(0, Math.round((endMs - startMs) / 1000));
+          }
+
+          const telemetry = Array.isArray(state.telemetryByTask[task.id])
+            ? state.telemetryByTask[task.id]
+            : [];
+          let totalCostUsd = 0;
+          for (const entry of telemetry) {
+            const cost = Number(entry?.cost_usd);
+            if (Number.isFinite(cost) && cost > 0) {
+              totalCostUsd += cost;
+            }
+          }
+
+          return {
+            id: task.id,
+            project_id: task.project_id,
+            issue_provider: task.issue_provider,
+            issue_key: task.issue_key,
+            issue_summary: task.issue_summary,
+            issue_url: task.issue_url ?? null,
+            pr_url: task.pr_url ?? null,
+            archived_at: task.archived_at,
+            elapsed_seconds: hasTimedStep ? elapsedSeconds : null,
+            total_cost_usd: totalCostUsd,
+          };
+        });
     },
 
     create_task: (args) => {

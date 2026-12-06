@@ -3,6 +3,7 @@
 
   let {
     tabs = [],
+    extraTabs = [],
     activeTabId = DEFAULT_TAB_ID,
     overviewTabId = DEFAULT_TAB_ID,
     canOpenTerminal = false,
@@ -34,6 +35,25 @@
       <span>Overview</span>
     </button>
   </div>
+
+  {#each extraTabs as extraTab (extraTab.id)}
+    {@const isActive = extraTab.id === activeTabId}
+    <div
+      class="flex items-center rounded-t-ui-lg border border-b-0 px-ui-3 py-ui-1-5 text-ui-xs font-medium transition {isActive
+        ? 'border-border-subtle bg-surface-canvas text-text-strong'
+        : 'border-transparent text-text-muted hover:bg-surface-elevated hover:text-text-primary'}"
+    >
+      <button
+        type="button"
+        role="tab"
+        aria-selected={isActive}
+        onclick={() => onSelectTab?.(extraTab.id)}
+        class="flex cursor-pointer items-center gap-ui-1-5 focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:outline-none"
+      >
+        <span>{extraTab.label}</span>
+      </button>
+    </div>
+  {/each}
 
   {#each tabs as tab (tab.id)}
     {@const isActive = tab.id === activeTabId}

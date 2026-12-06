@@ -30,7 +30,10 @@ use atlassian_mcp::{
     get_atlassian_connector_status, get_atlassian_issue, list_atlassian_issue_types,
     list_atlassian_projects, search_atlassian_issues, select_atlassian_tenant,
 };
-use db::{IssueSpec, IssueSpecInput, NewTask, Project, StepTelemetry, Task, TaskStep, Workflow};
+use db::{
+    ArchivedProjectTask, IssueSpec, IssueSpecInput, NewTask, Project, StepTelemetry, Task,
+    TaskStep, Workflow,
+};
 use git::GitInfo;
 use rusqlite::Connection;
 use std::sync::Mutex;
@@ -127,6 +130,16 @@ fn list_tasks(state: State<'_, DbState>) -> Result<Vec<Task>, String> {
     let _ipc_guard = crate::diagnostics::ipc_guard("list_tasks");
     let conn = state.lock("list_tasks")?;
     db::list_tasks(&conn).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn list_project_archived_tasks(
+    project_id: i64,
+    state: State<'_, DbState>,
+) -> Result<Vec<ArchivedProjectTask>, String> {
+    let _ipc_guard = crate::diagnostics::ipc_guard("list_project_archived_tasks");
+    let conn = state.lock("list_project_archived_tasks")?;
+    db::list_project_archived_tasks(&conn, project_id).map_err(|e| e.to_string())
 }
 
 fn persist_created_task_tx(
@@ -1040,6 +1053,7 @@ pub fn run() {
             remove_project,
             set_project_issue_source,
             list_tasks,
+            list_project_archived_tasks,
             create_task,
             refresh_task_issue,
             delete_task,

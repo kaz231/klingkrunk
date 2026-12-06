@@ -252,7 +252,7 @@ test.describe("Smoke Suite (Built dist/ + Mocked Tauri IPC)", () => {
     await expect(app.toast.root).toHaveCount(0);
   });
 
-  test("7. Create Task 3-step wizard", async ({ app }) => {
+  test("7. Create Task 2-step wizard", async ({ app }) => {
     const secondIssue = createJiraIssue({
       key: "SF-202",
       summary: "Implement dark mode",
@@ -274,14 +274,11 @@ test.describe("Smoke Suite (Built dist/ + Mocked Tauri IPC)", () => {
     await app.boot(seed);
 
     await app.sidebar.openNewTask();
-    await expect(app.createTaskDialog.projectStepHeading).toBeVisible();
-    await app.createTaskDialog.next();
-
-    await expect(app.createTaskDialog.issueStepHeading).toBeVisible();
+    await expect(app.createTaskDialog.taskStepHeading).toBeVisible();
     await app.createTaskDialog.selectIssue("SF-202");
     await app.createTaskDialog.next();
 
-    await expect(app.createTaskDialog.branchStepHeading).toBeVisible();
+    await expect(app.createTaskDialog.workflowStepHeading).toBeVisible();
     await expect(app.createTaskDialog.branchInput).toHaveValue(/SF-202/);
     await expect(app.createTaskDialog.worktreePathLabel).toBeVisible();
 

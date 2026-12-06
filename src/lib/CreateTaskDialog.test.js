@@ -129,7 +129,7 @@ function baseProps(overrides = {}) {
 }
 
 describe("CreateTaskDialog", () => {
-  it("completes full 3-step Jira wizard including inline + Add project and creates task", async () => {
+  it("completes full 2-step Jira wizard including inline + Add project and creates task", async () => {
     const wf = {
       id: 10,
       name: "Default Flow",
@@ -180,24 +180,36 @@ describe("CreateTaskDialog", () => {
     rerenderFn = rerender;
     await flushUi();
 
+    expect(
+      screen.getByRole("heading", { name: "New Task — Select Task" }),
+    ).toBeTruthy();
+
     // Add project inline -> projects updates before return, selecting Gamma
     await fireEvent.click(
       screen.getByRole("button", { name: "+ Add project" }),
     );
     await flushUi();
     expect(onAddProject).toHaveBeenCalledTimes(1);
-
-    // Step 0 -> Step 1
-    await fireEvent.click(screen.getByRole("button", { name: "Next" }));
-    await flushUi();
     expect(apiMocks.searchAtlassianIssues).toHaveBeenCalledWith(
       "assignee = currentUser() AND statusCategory != Done ORDER BY updated DESC",
       25,
     );
 
+    const nextBtn = screen.getByRole("button", { name: "Next" });
+    expect(nextBtn.hasAttribute("disabled")).toBe(true);
+
+    // Step 1 -> Step 2 (Select Workflow) after selecting issue
     await fireEvent.click(screen.getByRole("button", { name: /SF-42/ }));
-    await fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    expect(nextBtn.hasAttribute("disabled")).toBe(false);
+    await fireEvent.click(nextBtn);
     await flushUi();
+
+    expect(
+      screen.getByRole("heading", { name: "New Task — Select Workflow" }),
+    ).toBeTruthy();
+    expect(screen.getByLabelText("Workflow")).toBeTruthy();
+    expect(screen.getByText("Worktree (main)")).toBeTruthy();
+    expect(screen.getByText("Build")).toBeTruthy();
 
     const branchInput = screen.getByLabelText(/Branch & Worktree Name/);
     expect(branchInput.value).toBe("feat/SF-42-add-tests");
@@ -256,7 +268,7 @@ describe("CreateTaskDialog", () => {
     render(CreateTaskDialog, { props: baseProps() });
     await flushUi();
 
-    // Rapid switch Alpha (jira) -> Beta (github) before Alpha fetches resolve
+    // Rapid switch Alpha (jira) -> Beta (github) on Step 1 before Alpha fetches resolve
     const projectSelect = screen.getByLabelText("Project");
     await fireEvent.change(projectSelect, { target: { value: "2" } });
     await flushUi();
@@ -267,11 +279,7 @@ describe("CreateTaskDialog", () => {
     ]);
     p1Repo.resolve(["stale", "alpha"]);
     await flushUi();
-    expect(screen.queryByText(/Stale Alpha Flow/)).toBeNull();
 
-    // Step 1: Beta has issue_source = github -> loads GitHub issues directly without provider toggle
-    await fireEvent.click(screen.getByRole("button", { name: "Next" }));
-    await flushUi();
     expect(screen.queryByRole("button", { name: "Atlassian Jira" })).toBeNull();
     expect(screen.queryByRole("button", { name: "GitHub Issues" })).toBeNull();
     expect(screen.getByTestId("issue-source-display").textContent).toContain(
@@ -290,17 +298,19 @@ describe("CreateTaskDialog", () => {
     await flushUi();
     expect(screen.getByText("#7")).toBeTruthy();
 
-    // Late Jira results (if any) must not overwrite GitHub list
+    // Late Jira results must not overwrite GitHub list
     jiraDeferred.resolve([{ key: "OLD-1", summary: "Late Jira" }]);
     await flushUi();
     expect(screen.queryByText("OLD-1")).toBeNull();
     expect(screen.getByText("#7")).toBeTruthy();
 
-    // Step 2: {ai-title} spinner starts, manual edit cancels spinner immediately & ignores late slug
+    // Step 2: AI Flow selected (not stale Alpha), {ai-title} spinner starts, manual edit cancels spinner immediately & ignores late slug
     await fireEvent.click(screen.getByRole("button", { name: /#7/ }));
     await fireEvent.click(screen.getByRole("button", { name: "Next" }));
     await flushUi();
 
+    expect(screen.queryByText(/Stale Alpha Flow/)).toBeNull();
+    expect(screen.getByLabelText("Workflow").value).toBe("20");
     expect(screen.getByText("Generating AI branch title...")).toBeTruthy();
     const branchInput = screen.getByLabelText(/Branch & Worktree Name/);
     await fireEvent.input(branchInput, {
@@ -344,8 +354,6 @@ describe("CreateTaskDialog", () => {
     });
     await flushUi();
 
-    await fireEvent.click(screen.getByRole("button", { name: "Next" }));
-    await flushUi();
     await fireEvent.click(screen.getByRole("button", { name: /SF-1/ }));
     await fireEvent.click(screen.getByRole("button", { name: "Next" }));
     await flushUi();
@@ -366,7 +374,7 @@ describe("CreateTaskDialog", () => {
     await flushUi();
     expect(screen.getByText(/branch exists/)).toBeTruthy();
 
-    // Disconnected connector CTA calls onClose + onOpenConnectors
+    // Disconnected connector CTA on Step 1 calls onClose + onOpenConnectors
     await rerender(
       baseProps({
         connectorStatus: { status: "disconnected" },
@@ -385,7 +393,7 @@ describe("CreateTaskDialog", () => {
     expect(onOpenConnectors).toHaveBeenCalledTimes(1);
   });
 
-  it("calls generateBranchTitle once when issue detail resolves non-null on {ai-title} and resets creating on programmatic close", async () => {
+  it("calls generateBranchTitle once on Step 2 when issue detail resolves non-null on {ai-title} and resets creating on programmatic close", async () => {
     apiMocks.listProjectWorkflows.mockResolvedValue([
       {
         id: 30,
@@ -413,9 +421,11 @@ describe("CreateTaskDialog", () => {
     });
     await flushUi();
 
-    await fireEvent.click(screen.getByRole("button", { name: "Next" }));
-    await flushUi();
     await fireEvent.click(screen.getByRole("button", { name: /SF-50/ }));
+    await flushUi();
+    // AI title generation must wait until Step 2
+    expect(apiMocks.generateBranchTitle).not.toHaveBeenCalled();
+
     await fireEvent.click(screen.getByRole("button", { name: "Next" }));
     await flushUi();
 
@@ -440,12 +450,10 @@ describe("CreateTaskDialog", () => {
     await rerender(baseProps({ open: true }));
     await flushUi();
 
-    // Reopened dialog must not be stuck in creating state on Step 0 or Step 2
+    // Reopened dialog must not be stuck in creating state on Step 1 or Step 2
     expect(screen.getByLabelText("Project").hasAttribute("disabled")).toBe(
       false,
     );
-    await fireEvent.click(screen.getByRole("button", { name: "Next" }));
-    await flushUi();
     await fireEvent.click(screen.getByRole("button", { name: /SF-50/ }));
     await fireEvent.click(screen.getByRole("button", { name: "Next" }));
     await flushUi();
@@ -481,8 +489,6 @@ describe("CreateTaskDialog", () => {
     });
     await flushUi();
 
-    await fireEvent.click(screen.getByRole("button", { name: "Next" }));
-    await flushUi();
     await fireEvent.click(screen.getByRole("button", { name: /SF-88/ }));
     await fireEvent.click(screen.getByRole("button", { name: "Next" }));
     await flushUi();
@@ -526,8 +532,6 @@ describe("CreateTaskDialog", () => {
     });
     await flushUi();
 
-    await fireEvent.click(screen.getByRole("button", { name: "Next" }));
-    await flushUi();
     await fireEvent.click(screen.getByRole("button", { name: /SF-90/ }));
     await fireEvent.click(screen.getByRole("button", { name: "Next" }));
     await flushUi();
@@ -552,8 +556,6 @@ describe("CreateTaskDialog", () => {
     await rerender(baseProps({ open: true }));
     await flushUi();
 
-    await fireEvent.click(screen.getByRole("button", { name: "Next" }));
-    await flushUi();
     await fireEvent.click(screen.getByRole("button", { name: /SF-90/ }));
     await fireEvent.click(screen.getByRole("button", { name: "Next" }));
     await flushUi();
@@ -580,7 +582,7 @@ describe("CreateTaskDialog", () => {
     );
   });
 
-  it("filters Step 2 to the selected project issue source, updates on project change, and keeps disconnected source active", async () => {
+  it("filters Step 1 to the selected project issue source, updates on project change, and keeps disconnected source active", async () => {
     apiMocks.detectProjectGithubRepo.mockResolvedValue(["acme", "beta"]);
     apiMocks.searchAtlassianIssues.mockResolvedValue([
       { key: "JIRA-1", summary: "Jira issue" },
@@ -597,9 +599,6 @@ describe("CreateTaskDialog", () => {
     });
     await flushUi();
 
-    await fireEvent.click(screen.getByRole("button", { name: "Next" }));
-    await flushUi();
-
     expect(screen.getByTestId("issue-source-display").textContent).toContain(
       "Atlassian Jira",
     );
@@ -610,10 +609,9 @@ describe("CreateTaskDialog", () => {
     expect(apiMocks.searchGithubIssues).not.toHaveBeenCalled();
 
     // 2) Switch to GitHub project (Beta) when GitHub is disconnected & Atlassian is connected -> stays on GitHub prompt
-    await fireEvent.click(screen.getByRole("button", { name: "Back" }));
     await rerender(
       baseProps({
-        connectorStatus: { status: "connected" },
+        connectorStatus: { status: "disconnected" },
         githubAccounts: [],
       }),
     );
@@ -621,8 +619,12 @@ describe("CreateTaskDialog", () => {
     await fireEvent.change(screen.getByLabelText("Project"), {
       target: { value: "2" },
     });
-    await flushUi();
-    await fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    await rerender(
+      baseProps({
+        connectorStatus: { status: "connected" },
+        githubAccounts: [],
+      }),
+    );
     await flushUi();
 
     expect(screen.getByTestId("issue-source-display").textContent).toContain(
@@ -632,18 +634,15 @@ describe("CreateTaskDialog", () => {
     expect(screen.getByText("No GitHub account connected")).toBeTruthy();
     expect(apiMocks.searchAtlassianIssues).not.toHaveBeenCalled();
 
-    // 3) Connect both connectors -> Beta loads GitHub issues; switching back to Alpha loads Jira issues
+    // 3) Connect both connectors -> Beta loads GitHub issues; switching back to Alpha resets & loads Jira issues
     await rerender(baseProps());
     await flushUi();
     expect(screen.getByText("#12")).toBeTruthy();
     expect(screen.queryByText("JIRA-1")).toBeNull();
 
-    await fireEvent.click(screen.getByRole("button", { name: "Back" }));
     await fireEvent.change(screen.getByLabelText("Project"), {
       target: { value: "1" },
     });
-    await flushUi();
-    await fireEvent.click(screen.getByRole("button", { name: "Next" }));
     await flushUi();
 
     expect(screen.getByTestId("issue-source-display").textContent).toContain(
@@ -651,5 +650,87 @@ describe("CreateTaskDialog", () => {
     );
     expect(screen.getByText("JIRA-1")).toBeTruthy();
     expect(screen.queryByText("#12")).toBeNull();
+  });
+
+  it("shows empty project notice on Step 1 and updates branch template & AI title when changing workflow on Step 2", async () => {
+    apiMocks.listProjectWorkflows.mockResolvedValue([
+      {
+        id: 1,
+        name: "Default Flow",
+        is_default: true,
+        branch_template: "feat/{key}-{title}",
+        base_branch: "main",
+        steps: [{ id: 10, label: "Lint", command: "pnpm lint" }],
+      },
+      {
+        id: 2,
+        name: "AI Fix Flow",
+        is_default: false,
+        branch_template: "fix/{key}-{ai-title}",
+        base_branch: "develop",
+        steps: [{ id: 20, label: "Test", command: "pnpm test" }],
+      },
+      {
+        id: 3,
+        name: "Chore Flow",
+        is_default: false,
+        branch_template: "chore/{key}-{title}",
+        steps: [],
+      },
+    ]);
+    apiMocks.searchAtlassianIssues.mockResolvedValue([
+      { key: "SF-10", summary: "Build UI" },
+    ]);
+    apiMocks.getAtlassianIssue.mockResolvedValue({
+      key: "SF-10",
+      summary: "Build UI",
+      description: "Two step redesign",
+    });
+    apiMocks.generateBranchTitle.mockResolvedValue("redesign-wizard");
+
+    const { rerender } = render(CreateTaskDialog, {
+      props: baseProps({ projects: [] }),
+    });
+    await flushUi();
+
+    expect(screen.getByText(/No projects added yet\./)).toBeTruthy();
+    expect(screen.queryByTestId("issue-source-display")).toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Next" }).hasAttribute("disabled"),
+    ).toBe(true);
+
+    await rerender(baseProps());
+    await flushUi();
+
+    await fireEvent.click(screen.getByRole("button", { name: /SF-10/ }));
+    await fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    await flushUi();
+
+    const workflowSelect = screen.getByLabelText("Workflow");
+    const branchInput = screen.getByLabelText(/Branch & Worktree Name/);
+    expect(workflowSelect.value).toBe("1");
+    expect(branchInput.value).toBe("feat/SF-10-build-ui");
+    expect(apiMocks.generateBranchTitle).not.toHaveBeenCalled();
+
+    // Manually edit branch, then switch workflow -> template overrides & updates branch
+    await fireEvent.input(branchInput, { target: { value: "custom/branch" } });
+    await fireEvent.change(workflowSelect, { target: { value: "3" } });
+    await flushUi();
+    expect(branchInput.value).toBe("chore/SF-10-build-ui");
+
+    // Switch to {ai-title} workflow -> runs AI title generation on Step 2
+    await fireEvent.change(workflowSelect, { target: { value: "2" } });
+    await flushUi();
+    expect(apiMocks.generateBranchTitle).toHaveBeenCalledTimes(1);
+    expect(branchInput.value).toBe("fix/SF-10-redesign-wizard");
+    expect(screen.getByText("Worktree (develop)")).toBeTruthy();
+
+    // Empty branch disables Create Task
+    await fireEvent.input(branchInput, { target: { value: "   " } });
+    expect(
+      screen
+        .getByRole("button", { name: "Create Task" })
+        .hasAttribute("disabled"),
+    ).toBe(true);
   });
 });

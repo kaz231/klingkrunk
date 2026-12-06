@@ -1,6 +1,5 @@
 <script>
   import Terminal from "./Terminal.svelte";
-  import { DEFAULT_TAB_ID } from "./stores/terminalsStore.svelte.js";
   import { getTerminalsContext } from "./terminals.js";
 
   let { activeTaskId = null, activeProjectId = null } = $props();
@@ -22,14 +21,11 @@
       : null,
   );
   let showingTaskTerminal = $derived(
-    activeTaskId !== null &&
-      taskTabs.length > 0 &&
-      activeTaskTabId !== DEFAULT_TAB_ID,
+    activeTaskId !== null && taskTabs.some((t) => t.id === activeTaskTabId),
   );
   let showingProjectTerminal = $derived(
     activeProjectId !== null &&
-      projectTabs.length > 0 &&
-      activeProjectTabId !== DEFAULT_TAB_ID,
+      projectTabs.some((t) => t.id === activeProjectTabId),
   );
 </script>
 

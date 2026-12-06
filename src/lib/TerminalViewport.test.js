@@ -101,5 +101,11 @@ describe("TerminalViewport.svelte", () => {
     await rerender({ activeTaskId: null, activeProjectId: project1.id });
     panels = screen.getAllByTestId("terminal-panel");
     expect(panels[0].parentElement.classList.contains("hidden")).toBe(true);
+
+    terminalsStore.selectProjectTab(project1.id, "archived");
+    await rerender({ activeTaskId: null, activeProjectId: project1.id });
+    panels = screen.getAllByTestId("terminal-panel");
+    expect(panels[0].parentElement.classList.contains("hidden")).toBe(true);
+    expect(panels[1].getAttribute("data-active")).toBe("false");
   });
 });

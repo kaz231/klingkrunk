@@ -47,6 +47,31 @@ export function formatExactDate(dateString) {
 }
 
 /**
+ * Formats a duration in seconds into a human-readable string (e.g. "42s", "2m 15s", "1h 5m").
+ * Returns an empty string when the input is missing or non-finite.
+ *
+ * @param {number | string | null | undefined} totalSeconds
+ * @returns {string}
+ */
+export function formatDurationSeconds(totalSeconds) {
+  const diffSeconds = parseFiniteNumber(totalSeconds);
+  if (!Number.isFinite(diffSeconds)) return "";
+
+  const clamped = Math.max(0, Math.round(diffSeconds));
+  if (clamped < 60) {
+    return `${clamped}s`;
+  }
+  if (clamped < 3600) {
+    const mins = Math.floor(clamped / 60);
+    const secs = clamped % 60;
+    return secs === 0 ? `${mins}m` : `${mins}m ${secs}s`;
+  }
+  const hours = Math.floor(clamped / 3600);
+  const mins = Math.floor((clamped % 3600) / 60);
+  return mins === 0 ? `${hours}h` : `${hours}h ${mins}m`;
+}
+
+/**
  * Formats the elapsed duration between two ISO timestamp strings (e.g. "42s", "2m 15s", "1h 5m").
  */
 export function formatDuration(startDateString, endDateString) {
@@ -55,21 +80,10 @@ export function formatDuration(startDateString, endDateString) {
   const end = new Date(endDateString).getTime();
   if (Number.isNaN(start) || Number.isNaN(end)) return "";
 
-  const diffSeconds = Math.max(0, Math.round((end - start) / 1000));
-  if (diffSeconds < 60) {
-    return `${diffSeconds}s`;
-  }
-  if (diffSeconds < 3600) {
-    const mins = Math.floor(diffSeconds / 60);
-    const secs = diffSeconds % 60;
-    return secs === 0 ? `${mins}m` : `${mins}m ${secs}s`;
-  }
-  const hours = Math.floor(diffSeconds / 3600);
-  const mins = Math.floor((diffSeconds % 3600) / 60);
-  return mins === 0 ? `${hours}h` : `${hours}h ${mins}m`;
+  return formatDurationSeconds((end - start) / 1000);
 }
 
-function parseEpochMs(value) {
+function parseFiniteNumber(value) {
   if (
     value === null ||
     value === undefined ||
@@ -97,8 +111,8 @@ export function formatRetryIn(untilMs, nowMs = Date.now()) {
   if (!untilMs) {
     return "";
   }
-  const until = parseEpochMs(untilMs);
-  const now = parseEpochMs(nowMs);
+  const until = parseFiniteNumber(untilMs);
+  const now = parseFiniteNumber(nowMs);
   if (!Number.isFinite(until) || !Number.isFinite(now)) {
     return "";
   }

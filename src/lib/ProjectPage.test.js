@@ -7,6 +7,7 @@ import {
   within,
 } from "@testing-library/svelte";
 import ProjectPage from "./ProjectPage.svelte";
+import { PROJECT_ARCHIVED_TAB_ID } from "./projectPageHelpers.js";
 import {
   createTerminalsStore,
   DEFAULT_TAB_ID,
@@ -273,5 +274,210 @@ describe("ProjectPage.svelte", () => {
     await Promise.resolve();
     expect(screen.queryByTestId("project-issue-source-error")).toBeNull();
     expect(select.value).toBe("github");
+  });
+
+  it("renders Archived tab next to Overview, displays sorted archived items, handles missing optionals, and opens TaskView", async () => {
+    const onOpenTask = vi.fn();
+    const loadArchivedTasks = vi.fn(async () => [
+      {
+        id: 11,
+        project_id: sampleProject.id,
+        issue_provider: "jira",
+        issue_key: "SF-10",
+        issue_summary: "Older archived task",
+        issue_url: null,
+        pr_url: null,
+        archived_at: "2026-11-28T08:00:00Z",
+        elapsed_seconds: null,
+        total_cost_usd: 0,
+      },
+      {
+        id: 12,
+        project_id: sampleProject.id,
+        issue_provider: "jira",
+        issue_key: "SF-20",
+        issue_summary: "Newer archived task",
+        issue_url: "https://acme.atlassian.net/browse/SF-20",
+        pr_url: "https://github.com/acme/klingkrunk/pull/88",
+        archived_at: "2026-11-28T12:00:00Z",
+        elapsed_seconds: 135,
+        total_cost_usd: 0.42,
+      },
+    ]);
+
+    render(ProjectPage, {
+      props: {
+        project: sampleProject,
+        gitInfo: { is_repo: true, branch: "main", is_detached: false },
+        onOpenTask,
+        loadArchivedTasks,
+      },
+    });
+
+    const tablist = screen.getByRole("tablist", { name: "Project tabs" });
+    const tabs = within(tablist).getAllByRole("tab");
+    expect(tabs.map((t) => t.textContent?.trim())).toEqual([
+      "Overview",
+      "Archived",
+    ]);
+
+    await fireEvent.click(
+      within(tablist).getByRole("tab", { name: "Archived" }),
+    );
+
+    const panel = await screen.findByTestId("project-archived-panel");
+    expect(loadArchivedTasks).toHaveBeenCalledWith(sampleProject.id);
+
+    const rows = await within(panel).findAllByTestId("archived-project-item");
+    expect(rows).toHaveLength(2);
+
+    // Newest first (SF-20 then SF-10)
+    expect(rows[0].getAttribute("data-issue-key")).toBe("SF-20");
+    const issueLink = within(rows[0]).getByTestId("archived-issue-link");
+    expect(issueLink.getAttribute("href")).toBe(
+      "https://acme.atlassian.net/browse/SF-20",
+    );
+    expect(issueLink.getAttribute("target")).toBe("_blank");
+    expect(issueLink.textContent).toContain("SF-20");
+    expect(
+      within(rows[0]).getByTestId("archived-issue-title").textContent?.trim(),
+    ).toBe("Newer archived task");
+    const prLink = within(rows[0]).getByTestId("archived-pr-link");
+    expect(prLink.getAttribute("href")).toBe(
+      "https://github.com/acme/klingkrunk/pull/88",
+    );
+    expect(prLink.textContent).toContain("PR #88");
+    expect(
+      within(rows[0]).getByTestId("archived-elapsed").textContent,
+    ).toContain("2m 15s");
+    expect(within(rows[0]).getByTestId("archived-cost").textContent).toContain(
+      "$0.42",
+    );
+
+    // Fallback handling on SF-10
+    expect(rows[1].getAttribute("data-issue-key")).toBe("SF-10");
+    expect(within(rows[1]).queryByTestId("archived-issue-link")).toBeNull();
+    expect(
+      within(rows[1]).getByTestId("archived-issue-fallback").textContent,
+    ).toContain("SF-10");
+    expect(
+      within(rows[1]).getByTestId("archived-issue-fallback").textContent,
+    ).toContain("No link");
+    expect(within(rows[1]).queryByTestId("archived-pr-link")).toBeNull();
+    expect(
+      within(rows[1]).getByTestId("archived-pr-fallback").textContent?.trim(),
+    ).toBe("No PR");
+    expect(
+      within(rows[1]).getByTestId("archived-elapsed").textContent,
+    ).toContain("—");
+    expect(within(rows[1]).getByTestId("archived-cost").textContent).toContain(
+      "—",
+    );
+
+    await fireEvent.click(
+      within(rows[0]).getByRole("button", { name: "Open Workflow" }),
+    );
+    expect(onOpenTask).toHaveBeenCalledWith(12);
+  });
+
+  it("shows empty state when project has no archived tasks and error state with retry when loading fails", async () => {
+    const loadArchivedTasks = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("SQLite read error"))
+      .mockResolvedValueOnce([]);
+
+    render(ProjectPage, {
+      props: {
+        project: sampleProject,
+        gitInfo: { is_repo: true, branch: "main", is_detached: false },
+        loadArchivedTasks,
+      },
+    });
+
+    const tablist = screen.getByRole("tablist", { name: "Project tabs" });
+    await fireEvent.click(
+      within(tablist).getByRole("tab", { name: "Archived" }),
+    );
+
+    const errorAlert = await screen.findByTestId("project-archived-error");
+    expect(errorAlert.textContent).toContain("SQLite read error");
+
+    await fireEvent.click(
+      within(errorAlert).getByRole("button", { name: "Retry" }),
+    );
+
+    const emptyState = await screen.findByTestId("project-archived-empty");
+    expect(emptyState.textContent).toContain("No archived issues");
+  });
+
+  it("ignores stale archived task responses after switching projects", async () => {
+    let resolveFirst;
+    const firstPromise = new Promise((res) => {
+      resolveFirst = res;
+    });
+    const loadArchivedTasks = vi
+      .fn()
+      .mockReturnValueOnce(firstPromise)
+      .mockResolvedValueOnce([
+        {
+          id: 99,
+          project_id: 2,
+          issue_provider: "github",
+          issue_key: "#99",
+          issue_summary: "Project 2 archived item",
+          issue_url: null,
+          pr_url: null,
+          archived_at: "2026-11-28T10:00:00Z",
+          elapsed_seconds: 15,
+          total_cost_usd: 0,
+        },
+      ]);
+
+    const terminalsStore = createTerminalsStore();
+    terminalsStore.selectProjectTab(1, PROJECT_ARCHIVED_TAB_ID);
+    terminalsStore.selectProjectTab(2, PROJECT_ARCHIVED_TAB_ID);
+
+    const { rerender } = render(ProjectPage, {
+      props: {
+        project: { ...sampleProject, id: 1 },
+        gitInfo: null,
+        loadArchivedTasks,
+      },
+      context: new Map([[TERMINALS_CONTEXT_KEY, terminalsStore]]),
+    });
+
+    expect(loadArchivedTasks).toHaveBeenCalledWith(1);
+
+    await rerender({
+      project: { ...sampleProject, id: 2, name: "project-two" },
+      gitInfo: null,
+      loadArchivedTasks,
+    });
+
+    const items = await screen.findAllByTestId("archived-project-item");
+    expect(items).toHaveLength(1);
+    expect(items[0].getAttribute("data-issue-key")).toBe("#99");
+
+    // Resolve stale project 1 request — must not overwrite project 2 items
+    resolveFirst([
+      {
+        id: 1,
+        project_id: 1,
+        issue_provider: "jira",
+        issue_key: "SF-STALE",
+        issue_summary: "Stale item",
+        issue_url: null,
+        pr_url: null,
+        archived_at: "2026-11-28T10:00:00Z",
+        elapsed_seconds: 10,
+        total_cost_usd: 0,
+      },
+    ]);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    const currentItems = screen.getAllByTestId("archived-project-item");
+    expect(currentItems).toHaveLength(1);
+    expect(currentItems[0].getAttribute("data-issue-key")).toBe("#99");
   });
 });

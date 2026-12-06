@@ -27,6 +27,20 @@ pub struct Task {
     pub has_in_progress_step: bool,
 }
 
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct ArchivedProjectTask {
+    pub id: i64,
+    pub project_id: i64,
+    pub issue_provider: String,
+    pub issue_key: String,
+    pub issue_summary: String,
+    pub issue_url: Option<String>,
+    pub pr_url: Option<String>,
+    pub archived_at: String,
+    pub elapsed_seconds: Option<i64>,
+    pub total_cost_usd: f64,
+}
+
 #[derive(Debug, Clone)]
 pub struct NewTask<'a> {
     pub project_id: i64,
@@ -85,6 +99,71 @@ pub fn list_tasks(conn: &Connection) -> Result<Vec<Task>, rusqlite::Error> {
     let sql = format!("{TASK_SELECT_SQL} ORDER BY t.updated_at DESC, t.id DESC");
     let mut stmt = conn.prepare(&sql)?;
     let rows = stmt.query_map([], row_to_task)?;
+    rows.collect()
+}
+
+fn map_archived_project_task_row(
+    row: &rusqlite::Row<'_>,
+) -> Result<ArchivedProjectTask, rusqlite::Error> {
+    Ok(ArchivedProjectTask {
+        id: row.get(0)?,
+        project_id: row.get(1)?,
+        issue_provider: row.get(2)?,
+        issue_key: row.get(3)?,
+        issue_summary: row.get(4)?,
+        issue_url: row.get(5)?,
+        pr_url: row.get(6)?,
+        archived_at: row.get(7)?,
+        elapsed_seconds: row.get(8)?,
+        total_cost_usd: row.get(9)?,
+    })
+}
+
+/// Returns archived tasks for a project ordered newest-to-oldest by `archived_at`,
+/// aggregating step duration sums and total `step_telemetry.cost_usd`.
+pub fn list_project_archived_tasks(
+    conn: &Connection,
+    project_id: i64,
+) -> Result<Vec<ArchivedProjectTask>, rusqlite::Error> {
+    let mut stmt = conn.prepare(
+        "SELECT
+             t.id,
+             t.project_id,
+             t.issue_provider,
+             t.issue_key,
+             t.issue_summary,
+             t.issue_url,
+             t.pr_url,
+             t.archived_at,
+             (
+                 SELECT SUM(
+                     CASE
+                         WHEN ts.started_at IS NOT NULL
+                          AND ts.completed_at IS NOT NULL
+                          AND unixepoch(ts.started_at) IS NOT NULL
+                          AND unixepoch(ts.completed_at) IS NOT NULL
+                         THEN MAX(0, CAST(ROUND((julianday(ts.completed_at) - julianday(ts.started_at)) * 86400.0) AS INTEGER))
+                         ELSE NULL
+                     END
+                 )
+                 FROM task_steps ts
+                 WHERE ts.task_id = t.id
+             ) AS elapsed_seconds,
+             COALESCE(
+                 (
+                     SELECT SUM(CASE WHEN st.cost_usd > 0 THEN st.cost_usd ELSE 0.0 END)
+                     FROM step_telemetry st
+                     WHERE st.task_id = t.id
+                 ),
+                 0.0
+             ) AS total_cost_usd
+         FROM tasks t
+         WHERE t.project_id = ?1
+           AND t.archived_at IS NOT NULL
+           AND TRIM(t.archived_at) != ''
+         ORDER BY COALESCE(julianday(t.archived_at), 0.0) DESC, t.archived_at DESC, t.id DESC",
+    )?;
+    let rows = stmt.query_map(params![project_id], map_archived_project_task_row)?;
     rows.collect()
 }
 
@@ -440,5 +519,154 @@ mod tests {
 
         let with_none = make_task("SF-3", "wt-3", None);
         assert!(with_none.additional_context.is_none());
+    }
+
+    #[test]
+    fn test_list_project_archived_tasks_filters_sorts_and_aggregates() {
+        let base = crate::test_support::tempdir().unwrap();
+        let repo_a = base.path().join("repo-a");
+        let repo_b = base.path().join("repo-b");
+        fs::create_dir_all(&repo_a).unwrap();
+        fs::create_dir_all(&repo_b).unwrap();
+
+        let conn = Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+
+        let project_a = add_project(&conn, repo_a.to_str().unwrap()).unwrap();
+        let project_b = add_project(&conn, repo_b.to_str().unwrap()).unwrap();
+
+        assert!(
+            list_project_archived_tasks(&conn, project_a.id)
+                .unwrap()
+                .is_empty()
+        );
+
+        let create = |project_id: i64,
+                      key: &str,
+                      summary: &str,
+                      issue_url: Option<&str>,
+                      pr_url: Option<&str>| {
+            let task = create_task(
+                &conn,
+                &NewTask {
+                    project_id,
+                    issue_provider: "jira",
+                    issue_repo: None,
+                    issue_key: key,
+                    issue_summary: summary,
+                    issue_status: None,
+                    issue_priority: None,
+                    issue_type: None,
+                    issue_assignee: None,
+                    issue_description: "",
+                    issue_url,
+                    worktree_name: &format!("wt-{key}"),
+                    worktree_path: &format!("/tmp/wt/{key}"),
+                    additional_context: None,
+                },
+            )
+            .unwrap();
+            if let Some(pr) = pr_url {
+                update_task_pr_url(&conn, task.id, pr).unwrap()
+            } else {
+                task
+            }
+        };
+
+        // Active task in project A must be excluded
+        let _active_a = create(
+            project_a.id,
+            "SF-ACTIVE",
+            "Active task",
+            Some("https://acme.atlassian.net/browse/SF-ACTIVE"),
+            None,
+        );
+
+        // Archived task in project B must be excluded from project A query
+        let archived_b = create(
+            project_b.id,
+            "OTHER-1",
+            "Other project archived task",
+            None,
+            None,
+        );
+        archive_task(&conn, archived_b.id).unwrap();
+
+        // Older archived task in project A: multiple steps + multiple telemetry rows (checks no join multiplication)
+        let older = create(
+            project_a.id,
+            "SF-10",
+            "Older archived issue",
+            Some("https://acme.atlassian.net/browse/SF-10"),
+            Some("https://github.com/acme/repo-a/pull/10"),
+        );
+        archive_task(&conn, older.id).unwrap();
+        conn.execute(
+            "UPDATE tasks SET archived_at = ?2 WHERE id = ?1",
+            params![older.id, "2026-11-28T08:00:00Z"],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO task_steps (task_id, step_key, step_type, title, status, started_at, completed_at)
+             VALUES (?1, 's1', 'script', 'Setup', 'completed', '2026-11-28T07:00:00Z', '2026-11-28T07:00:45Z'),
+                    (?1, 's2', 'ai_agent', 'Implement', 'completed', '2026-11-28T07:01:00Z', '2026-11-28T07:02:15Z'),
+                    (?1, 's3', 'script', 'Skipped', 'skipped', NULL, NULL),
+                    (?1, 's4', 'script', 'Skewed', 'completed', '2026-11-28T07:05:00Z', '2026-11-28T07:04:00Z')",
+            params![older.id],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO step_telemetry (task_id, step_key, cost_usd)
+             VALUES (?1, 's1', 0.125),
+                    (?1, 's2', 0.375),
+                    (?1, 's3', -1.0)",
+            params![older.id],
+        )
+        .unwrap();
+
+        // Newer archived task in project A: missing optional fields, zero cost, missing step timestamps
+        let newer = create(project_a.id, "SF-20", "Newer archived issue", None, None);
+        archive_task(&conn, newer.id).unwrap();
+        conn.execute(
+            "UPDATE tasks SET archived_at = ?2 WHERE id = ?1",
+            params![newer.id, "2026-11-28T11:30:00Z"],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO task_steps (task_id, step_key, step_type, title, status, started_at, completed_at)
+             VALUES (?1, 's1', 'script', 'Pending', 'pending', '2026-11-28T11:00:00Z', NULL)",
+            params![newer.id],
+        )
+        .unwrap();
+
+        let results = list_project_archived_tasks(&conn, project_a.id).unwrap();
+        assert_eq!(results.len(), 2);
+
+        assert_eq!(results[0].id, newer.id);
+        assert_eq!(results[0].issue_key, "SF-20");
+        assert_eq!(results[0].issue_summary, "Newer archived issue");
+        assert!(results[0].issue_url.is_none());
+        assert!(results[0].pr_url.is_none());
+        assert_eq!(results[0].archived_at, "2026-11-28T11:30:00Z");
+        assert_eq!(results[0].elapsed_seconds, None);
+        assert!((results[0].total_cost_usd - 0.0).abs() < f64::EPSILON);
+
+        assert_eq!(results[1].id, older.id);
+        assert_eq!(results[1].issue_key, "SF-10");
+        assert_eq!(
+            results[1].issue_url.as_deref(),
+            Some("https://acme.atlassian.net/browse/SF-10")
+        );
+        assert_eq!(
+            results[1].pr_url.as_deref(),
+            Some("https://github.com/acme/repo-a/pull/10")
+        );
+        assert_eq!(results[1].archived_at, "2026-11-28T08:00:00Z");
+        assert_eq!(results[1].elapsed_seconds, Some(120));
+        assert!((results[1].total_cost_usd - 0.5).abs() < 1e-9);
+
+        let project_b_results = list_project_archived_tasks(&conn, project_b.id).unwrap();
+        assert_eq!(project_b_results.len(), 1);
+        assert_eq!(project_b_results[0].id, archived_b.id);
     }
 }

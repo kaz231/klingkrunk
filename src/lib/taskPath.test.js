@@ -2,6 +2,7 @@
 import { describe, expect, it } from "vitest";
 import {
   buildCreateTaskPayload,
+  buildCreateTaskWizardSteps,
   formatWorktreePreviewPath,
   getProjectDirName,
   sanitizeWorktreeDirName,
@@ -134,6 +135,88 @@ describe("taskPath", () => {
           workflowId: null,
         });
       }
+    });
+  });
+
+  describe("buildCreateTaskWizardSteps", () => {
+    it("returns two steps (Select Task and Select Workflow) with expected ids and titles", () => {
+      const steps = buildCreateTaskWizardSteps({
+        selectedProject: { id: 1 },
+        selectedIssue: { key: "SF-1" },
+        worktreeName: "feat/SF-1-test",
+        creating: false,
+      });
+
+      expect(steps).toEqual([
+        {
+          id: "select-task",
+          title: "New Task — Select Task",
+          canProceed: true,
+        },
+        {
+          id: "select-workflow",
+          title: "New Task — Select Workflow",
+          canProceed: true,
+        },
+      ]);
+    });
+
+    it("requires both project and issue to proceed from Step 1", () => {
+      expect(
+        buildCreateTaskWizardSteps({
+          selectedProject: null,
+          selectedIssue: null,
+          worktreeName: "",
+          creating: false,
+        })[0].canProceed,
+      ).toBe(false);
+
+      expect(
+        buildCreateTaskWizardSteps({
+          selectedProject: { id: 1 },
+          selectedIssue: null,
+          worktreeName: "",
+          creating: false,
+        })[0].canProceed,
+      ).toBe(false);
+
+      expect(
+        buildCreateTaskWizardSteps({
+          selectedProject: null,
+          selectedIssue: { key: "SF-1" },
+          worktreeName: "",
+          creating: false,
+        })[0].canProceed,
+      ).toBe(false);
+
+      expect(
+        buildCreateTaskWizardSteps({
+          selectedProject: { id: 1 },
+          selectedIssue: { key: "SF-1" },
+          worktreeName: "",
+          creating: false,
+        })[0].canProceed,
+      ).toBe(true);
+    });
+
+    it("disables Step 2 proceed when branch name is empty or creating is true", () => {
+      expect(
+        buildCreateTaskWizardSteps({
+          selectedProject: { id: 1 },
+          selectedIssue: { key: "SF-1" },
+          worktreeName: "   ",
+          creating: false,
+        })[1].canProceed,
+      ).toBe(false);
+
+      expect(
+        buildCreateTaskWizardSteps({
+          selectedProject: { id: 1 },
+          selectedIssue: { key: "SF-1" },
+          worktreeName: "feat/SF-1",
+          creating: true,
+        })[1].canProceed,
+      ).toBe(false);
     });
   });
 });

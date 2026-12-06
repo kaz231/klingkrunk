@@ -2,14 +2,11 @@ export class CreateTaskDialog {
   constructor(page) {
     this.page = page;
     this.root = page.getByRole("dialog", { name: /New Task/ });
-    this.projectStepHeading = this.root.getByRole("heading", {
-      name: "New Task — Select Project",
+    this.taskStepHeading = this.root.getByRole("heading", {
+      name: "New Task — Select Task",
     });
-    this.issueStepHeading = this.root.getByRole("heading", {
-      name: "New Task — Select Issue",
-    });
-    this.branchStepHeading = this.root.getByRole("heading", {
-      name: "New Task — Branch & Worktree",
+    this.workflowStepHeading = this.root.getByRole("heading", {
+      name: "New Task — Select Workflow",
     });
     this.projectSelect = this.root.getByLabel("Project");
     this.workflowSelect = this.root.getByLabel("Workflow");
