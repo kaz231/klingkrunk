@@ -136,10 +136,9 @@ test.describe("Tier 4 — Real-World End-to-End Application Scenarios", () => {
     // 4. Task Creation Wizard: Jira SF-101 + AI branch title
     await app.sidebar.openNewTask();
     const taskDialog = app.createTaskDialog;
-    await expect(taskDialog.workflowSelect).toHaveValue("1");
-    await taskDialog.next();
     await taskDialog.selectIssue("SF-101");
     await taskDialog.next();
+    await expect(taskDialog.workflowSelect).toHaveValue("1");
     await expect(taskDialog.branchInput).toHaveValue(
       "feat/SF-101/fix-authentication-redirect",
     );
@@ -545,10 +544,9 @@ test.describe("Tier 4 — Real-World End-to-End Application Scenarios", () => {
     // Create task w/ GitHub #42 & AI branch title -> task auto-selected
     await app.sidebar.openNewTask();
     const createDialog = app.createTaskDialog;
-    await expect(createDialog.workflowSelect).toHaveValue("1");
-    await createDialog.next();
     await createDialog.selectIssue("#42");
     await createDialog.next();
+    await expect(createDialog.workflowSelect).toHaveValue("1");
     await expect(createDialog.branchInput).toHaveValue(
       "feat/gh-42-add-oauth-retry-backoff",
     );

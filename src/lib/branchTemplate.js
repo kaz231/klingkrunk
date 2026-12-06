@@ -1,4 +1,5 @@
 export const MAX_BRANCH_LENGTH = 240;
+export const DEFAULT_BRANCH_TEMPLATE = "{key}-{title}";
 
 /**
  * Converts an issue summary into a lowercase hyphen-separated git-safe slug.
@@ -50,7 +51,7 @@ export function templateUsesAiTitle(template) {
  * @param {string | null | undefined} [aiTitle]
  */
 export function formatBranchFromTemplate(template, issue, aiTitle = null) {
-  const rawTemplate = String(template ?? "").trim() || "{key}-{title}";
+  const rawTemplate = String(template ?? "").trim() || DEFAULT_BRANCH_TEMPLATE;
   const rawKey = String(issue?.key ?? "").trim();
   const key = rawKey.startsWith("#") ? `gh-${rawKey.slice(1)}` : rawKey;
   const titleSlug = slugifyTitle(issue?.summary ?? "", 120);

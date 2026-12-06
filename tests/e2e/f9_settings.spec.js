@@ -56,7 +56,6 @@ test.describe("Tier 1 — F9 Settings Dialog Core Flows", () => {
 
     // Deep-link via CreateTaskDialog -> Open LLMs
     await app.sidebar.openNewTask();
-    await app.createTaskDialog.next();
     await app.createTaskDialog.selectIssue("SF-101");
     await app.createTaskDialog.next();
     await app.createTaskDialog.openLlmsButton.click();

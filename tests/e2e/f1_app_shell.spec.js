@@ -40,7 +40,7 @@ test.describe("Tier 1 — F1 App Shell Core Flows", () => {
 
     await app.timeline.clickOnboardingNewTask();
     await expect(app.createTaskDialog.root).toBeVisible();
-    await expect(app.createTaskDialog.projectStepHeading).toBeVisible();
+    await expect(app.createTaskDialog.taskStepHeading).toBeVisible();
   });
 
   test("T1.2 Sidebar navigation switching, aria-current='page', and GitHub Issues visibility", async ({
