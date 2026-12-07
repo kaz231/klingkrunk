@@ -1,31 +1,43 @@
+use crate::os::{OsAdapters, TrayAdapter, TrayIconSpec};
+use std::sync::Arc;
 use tauri::{
-    AppHandle,
+    AppHandle, Manager,
     image::Image,
     menu::{Menu, MenuItem, PredefinedMenuItem},
     tray::TrayIconBuilder,
 };
 
-const TRAY_ID: &str = "main-tray";
 const MENU_OPEN_APP_ID: &str = "tray_open_app";
 const MENU_QUIT_ID: &str = "tray_quit";
 
-#[cfg(target_os = "macos")]
-pub fn init(app: &AppHandle) -> tauri::Result<()> {
+pub fn init(app: &AppHandle, adapter: &dyn TrayAdapter) -> tauri::Result<()> {
+    init_with_spec(app, adapter.tray_icon_spec())
+}
+
+fn init_with_spec(app: &AppHandle, spec: Option<TrayIconSpec>) -> tauri::Result<()> {
+    let Some(spec) = spec else {
+        return Ok(());
+    };
+
     let open_item = MenuItem::with_id(app, MENU_OPEN_APP_ID, "Open App", true, None::<&str>)?;
     let separator = PredefinedMenuItem::separator(app)?;
     let quit_item = MenuItem::with_id(app, MENU_QUIT_ID, "Quit", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&open_item, &separator, &quit_item])?;
 
-    let icon = Image::from_bytes(include_bytes!("../../resources/logo_mac.png"))?;
+    let icon = Image::from_bytes(spec.icon_png_bytes)?;
 
-    TrayIconBuilder::with_id(TRAY_ID)
+    TrayIconBuilder::with_id(spec.id)
         .icon(icon)
-        .icon_as_template(true)
-        .tooltip("KlingKrunk")
+        .icon_as_template(spec.icon_as_template)
+        .tooltip(spec.tooltip)
         .menu(&menu)
-        .show_menu_on_left_click(true)
+        .show_menu_on_left_click(spec.show_menu_on_left_click)
         .on_menu_event(|app, event| match event.id().as_ref() {
-            MENU_OPEN_APP_ID => crate::notifications::focus_main_window(app),
+            MENU_OPEN_APP_ID => {
+                if let Some(os) = app.try_state::<Arc<OsAdapters>>() {
+                    crate::notifications::focus_main_window(app, os.window_focus.as_ref());
+                }
+            }
             MENU_QUIT_ID => {
                 crate::tauri_adapters::shutdown_step_logs(app);
                 crate::window_state::flush(app);
@@ -35,10 +47,5 @@ pub fn init(app: &AppHandle) -> tauri::Result<()> {
         })
         .build(app)?;
 
-    Ok(())
-}
-
-#[cfg(not(target_os = "macos"))]
-pub fn init(_app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }

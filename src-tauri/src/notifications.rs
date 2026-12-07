@@ -1,18 +1,12 @@
+use crate::os::{NotificationAction, NotificationAdapter, PrNotification, WindowFocusAdapter};
 use serde::Serialize;
-use std::ffi::{CStr, CString};
-use std::os::raw::c_char;
-use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::future::Future;
+use std::sync::Arc;
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::mpsc;
 
-const ACTION_SQUASH_MERGE: &str = "PR_ACTION_SQUASH_MERGE";
-const ACTION_OPEN: &str = "PR_ACTION_OPEN";
-const ACTION_DISMISS: &str = "PR_ACTION_DISMISS";
-const APPLE_DEFAULT_ACTION: &str = "com.apple.UNNotificationDefaultActionIdentifier";
-const APPLE_DISMISS_ACTION: &str = "com.apple.UNNotificationDismissActionIdentifier";
-
 pub const OPEN_TASK_PR_EVENT: &str = "open-task-pr";
+const MAIN_WINDOW_LABEL: &str = "main";
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -20,321 +14,289 @@ pub struct OpenTaskPrPayload {
     pub task_id: i64,
 }
 
-static ACTION_TX: OnceLock<mpsc::UnboundedSender<(i64, String)>> = OnceLock::new();
-#[cfg(target_os = "macos")]
-static UN_CENTER_AVAILABLE: AtomicBool = AtomicBool::new(false);
-
-#[cfg(target_os = "macos")]
-unsafe extern "C" {
-    fn sf_notifications_init(callback: extern "C" fn(i64, *const c_char)) -> bool;
-    fn sf_notifications_send_pr_ready(
-        task_id: i64,
-        title: *const c_char,
-        subtitle: *const c_char,
-        body: *const c_char,
-        pr_url: *const c_char,
-    );
-    fn sf_notifications_send_pr_merged(
-        task_id: i64,
-        title: *const c_char,
-        subtitle: *const c_char,
-        body: *const c_char,
-        pr_url: *const c_char,
-    );
-    fn sf_notifications_send_error(task_id: i64, title: *const c_char, body: *const c_char);
-    fn sf_notifications_send_test(
-        error_buf: *mut c_char,
-        error_buf_len: std::os::raw::c_int,
-    ) -> bool;
-    fn sf_activate_app();
-}
-
-#[cfg(target_os = "macos")]
-extern "C" fn on_notification_action(task_id: i64, action_id: *const c_char) {
-    let action = if action_id.is_null() {
-        String::new()
-    } else {
-        unsafe { CStr::from_ptr(action_id) }
-            .to_string_lossy()
-            .into_owned()
-    };
-    if let Some(tx) = ACTION_TX.get() {
-        let _ = tx.send((task_id, action));
-    }
-}
-
-pub fn init(app: AppHandle) {
-    let (tx, mut rx) = mpsc::unbounded_channel::<(i64, String)>();
-    let _ = ACTION_TX.set(tx);
-
-    #[cfg(target_os = "macos")]
-    {
-        let ok = unsafe { sf_notifications_init(on_notification_action) };
-        UN_CENTER_AVAILABLE.store(ok, Ordering::Relaxed);
-        if !ok {
-            eprintln!(
-                "[notifications] macOS UNUserNotificationCenter unavailable (unbundled dev binary?); using osascript fallback"
-            );
-        }
-    }
+pub fn init(
+    app: AppHandle,
+    notifications: Arc<dyn NotificationAdapter>,
+    window_focus: Arc<dyn WindowFocusAdapter>,
+) {
+    let (tx, mut rx) = mpsc::unbounded_channel::<NotificationAction>();
+    notifications.init(tx);
 
     tauri::async_runtime::spawn(async move {
-        while let Some((task_id, action)) = rx.recv().await {
-            if task_id <= 0 {
-                continue;
-            }
-            match action.as_str() {
-                ACTION_SQUASH_MERGE => {
-                    if let Err(err) =
-                        crate::tauri_adapters::squash_merge_task_pr(&app, task_id).await
-                    {
-                        send_merge_error_notification(task_id, "Squash & Merge Failed", &err);
-                        open_task_pr_in_app(&app, task_id);
-                    }
-                }
-                ACTION_OPEN | APPLE_DEFAULT_ACTION => {
-                    open_task_pr_in_app(&app, task_id);
-                }
-                ACTION_DISMISS | APPLE_DISMISS_ACTION | "" => {}
-                other => {
-                    eprintln!(
-                        "[notifications] unhandled notification action '{other}' for task {task_id}"
-                    );
-                }
-            }
+        while let Some(action) = rx.recv().await {
+            let app_for_merge = app.clone();
+            let app_for_open = app.clone();
+            let window_focus_for_open = Arc::clone(&window_focus);
+            dispatch_notification_action(
+                action,
+                notifications.as_ref(),
+                move |task_id| async move {
+                    crate::tauri_adapters::squash_merge_task_pr(&app_for_merge, task_id).await
+                },
+                move |task_id| {
+                    open_task_pr_in_app(&app_for_open, window_focus_for_open.as_ref(), task_id);
+                },
+            )
+            .await;
         }
     });
 }
 
+pub(crate) async fn dispatch_notification_action<MergeFn, MergeFut, OpenFn>(
+    action: NotificationAction,
+    notifications: &dyn NotificationAdapter,
+    squash_merge: MergeFn,
+    open_task_pr: OpenFn,
+) where
+    MergeFn: FnOnce(i64) -> MergeFut,
+    MergeFut: Future<Output = Result<(), String>>,
+    OpenFn: FnOnce(i64),
+{
+    match action {
+        NotificationAction::SquashMerge { task_id } if task_id > 0 => {
+            if let Err(err) = squash_merge(task_id).await {
+                send_merge_error_notification(
+                    notifications,
+                    task_id,
+                    "Squash & Merge Failed",
+                    &err,
+                );
+                open_task_pr(task_id);
+            }
+        }
+        NotificationAction::Open { task_id } if task_id > 0 => {
+            open_task_pr(task_id);
+        }
+        NotificationAction::Unknown { task_id, action_id } if task_id > 0 => {
+            eprintln!(
+                "[notifications] unhandled notification action '{action_id}' for task {task_id}"
+            );
+        }
+        _ => {}
+    }
+}
+
 pub fn is_main_window_focused(app: &AppHandle) -> bool {
-    app.get_webview_window("main")
+    app.get_webview_window(MAIN_WINDOW_LABEL)
         .and_then(|w| w.is_focused().ok())
         .unwrap_or(false)
 }
 
-#[cfg(target_os = "macos")]
-fn send_osascript_notification(title: &str, subtitle: &str, body: &str) {
-    let title = sanitize_cstr(title);
-    let subtitle = sanitize_cstr(subtitle);
-    let body = sanitize_cstr(body);
-
-    std::thread::spawn(move || {
-        let output = std::process::Command::new("osascript")
-            .args([
-                "-e",
-                "on run argv",
-                "-e",
-                "if (count of argv) >= 3 and (item 3 of argv) is not \"\" then",
-                "-e",
-                "display notification (item 1 of argv) with title (item 2 of argv) subtitle (item 3 of argv) sound name \"default\"",
-                "-e",
-                "else",
-                "-e",
-                "display notification (item 1 of argv) with title (item 2 of argv) sound name \"default\"",
-                "-e",
-                "end if",
-                "-e",
-                "end run",
-                "--",
-                &body,
-                &title,
-                &subtitle,
-            ])
-            .output();
-        match output {
-            Ok(out) if !out.status.success() => {
-                let stderr = String::from_utf8_lossy(&out.stderr);
-                eprintln!(
-                    "[notifications] osascript notification failed: {}",
-                    stderr.trim()
-                );
-            }
-            Err(err) => {
-                eprintln!("[notifications] failed to run osascript: {err}");
-            }
-            _ => {}
-        }
-    });
+pub(crate) fn send_pr_ready_with_focus(
+    is_focused: bool,
+    adapter: &dyn NotificationAdapter,
+    notification: &PrNotification<'_>,
+) {
+    if is_focused {
+        return;
+    }
+    adapter.send_pr_ready(notification);
 }
 
-#[cfg(target_os = "macos")]
-fn send_pr_notification_with(
-    app: &AppHandle,
-    task_id: i64,
-    title: &str,
-    subtitle: &str,
-    body: &str,
-    pr_url: &str,
-    sender: unsafe extern "C" fn(i64, *const c_char, *const c_char, *const c_char, *const c_char),
+pub(crate) fn send_pr_merged_with_focus(
+    is_focused: bool,
+    adapter: &dyn NotificationAdapter,
+    notification: &PrNotification<'_>,
 ) {
-    if is_main_window_focused(app) {
+    if is_focused {
         return;
     }
-
-    if !UN_CENTER_AVAILABLE.load(Ordering::Relaxed) {
-        send_osascript_notification(title, subtitle, body);
-        return;
-    }
-
-    let Ok(c_title) = CString::new(sanitize_cstr(title)) else {
-        return;
-    };
-    let Ok(c_subtitle) = CString::new(sanitize_cstr(subtitle)) else {
-        return;
-    };
-    let Ok(c_body) = CString::new(sanitize_cstr(body)) else {
-        return;
-    };
-    let Ok(c_pr_url) = CString::new(sanitize_cstr(pr_url)) else {
-        return;
-    };
-    unsafe {
-        sender(
-            task_id,
-            c_title.as_ptr(),
-            c_subtitle.as_ptr(),
-            c_body.as_ptr(),
-            c_pr_url.as_ptr(),
-        );
-    }
+    adapter.send_pr_merged(notification);
 }
 
 pub fn send_pr_ready_notification(
     app: &AppHandle,
-    task_id: i64,
-    title: &str,
-    subtitle: &str,
-    body: &str,
-    pr_url: &str,
+    adapter: &dyn NotificationAdapter,
+    notification: &PrNotification<'_>,
 ) {
-    #[cfg(target_os = "macos")]
-    {
-        send_pr_notification_with(
-            app,
-            task_id,
-            title,
-            subtitle,
-            body,
-            pr_url,
-            sf_notifications_send_pr_ready,
-        );
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = (app, task_id, title, subtitle, body, pr_url);
-    }
+    send_pr_ready_with_focus(is_main_window_focused(app), adapter, notification);
 }
 
 pub fn send_pr_merged_notification(
     app: &AppHandle,
+    adapter: &dyn NotificationAdapter,
+    notification: &PrNotification<'_>,
+) {
+    send_pr_merged_with_focus(is_main_window_focused(app), adapter, notification);
+}
+
+pub fn send_merge_error_notification(
+    adapter: &dyn NotificationAdapter,
     task_id: i64,
     title: &str,
-    subtitle: &str,
     body: &str,
-    pr_url: &str,
 ) {
-    #[cfg(target_os = "macos")]
-    {
-        send_pr_notification_with(
-            app,
-            task_id,
-            title,
-            subtitle,
-            body,
-            pr_url,
-            sf_notifications_send_pr_merged,
-        );
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = (app, task_id, title, subtitle, body, pr_url);
-    }
+    adapter.send_error(task_id, title, body);
 }
 
-pub fn send_merge_error_notification(task_id: i64, title: &str, body: &str) {
-    #[cfg(target_os = "macos")]
-    {
-        if !UN_CENTER_AVAILABLE.load(Ordering::Relaxed) {
-            send_osascript_notification(title, "", body);
-            return;
-        }
-        let Ok(c_title) = CString::new(sanitize_cstr(title)) else {
-            return;
-        };
-        let Ok(c_body) = CString::new(sanitize_cstr(body)) else {
-            return;
-        };
-        unsafe {
-            sf_notifications_send_error(task_id, c_title.as_ptr(), c_body.as_ptr());
-        }
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = (task_id, title, body);
-    }
+pub async fn send_test_notification(adapter: &dyn NotificationAdapter) -> Result<(), String> {
+    adapter.send_test().await
 }
 
-pub async fn send_test_notification() -> Result<(), String> {
-    #[cfg(target_os = "macos")]
-    {
-        if !UN_CENTER_AVAILABLE.load(Ordering::Relaxed) {
-            send_osascript_notification(
-                "KlingKrunk Notifications Enabled",
-                "KlingKrunk",
-                "macOS notifications are working for PR updates.",
-            );
-            return Ok(());
-        }
-        tauri::async_runtime::spawn_blocking(|| {
-            let mut buf = [0u8; 512];
-            let ok = unsafe {
-                sf_notifications_send_test(
-                    buf.as_mut_ptr() as *mut c_char,
-                    buf.len() as std::os::raw::c_int,
-                )
-            };
-            if ok {
-                Ok(())
-            } else {
-                let len = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
-                let msg = String::from_utf8_lossy(&buf[..len]).trim().to_string();
-                Err(if msg.is_empty() {
-                    "Failed to send macOS notification.".to_string()
-                } else {
-                    msg
-                })
-            }
-        })
-        .await
-        .map_err(|e| format!("Notification test task failed: {e}"))?
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        Ok(())
-    }
-}
-
-pub fn focus_main_window(app: &AppHandle) {
-    if let Some(window) = app.get_webview_window("main") {
+pub fn focus_main_window(app: &AppHandle, window_focus: &dyn WindowFocusAdapter) {
+    if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
         let _ = window.unminimize();
         let _ = window.show();
         let _ = window.set_focus();
     }
 
-    #[cfg(target_os = "macos")]
-    unsafe {
-        sf_activate_app();
-    }
+    window_focus.activate_app();
 }
 
-pub fn open_task_pr_in_app(app: &AppHandle, task_id: i64) {
-    focus_main_window(app);
+pub fn open_task_pr_in_app(app: &AppHandle, window_focus: &dyn WindowFocusAdapter, task_id: i64) {
+    focus_main_window(app, window_focus);
 
     if let Err(err) = app.emit(OPEN_TASK_PR_EVENT, OpenTaskPrPayload { task_id }) {
         eprintln!("[notifications] failed to emit {OPEN_TASK_PR_EVENT}: {err}");
     }
 }
 
-fn sanitize_cstr(s: &str) -> String {
-    s.replace('\0', "")
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::os::NotificationBoxFuture;
+    use std::sync::Mutex;
+
+    struct RecordingNotificationAdapter {
+        ready: Mutex<Vec<i64>>,
+        merged: Mutex<Vec<i64>>,
+        errors: Mutex<Vec<(i64, String, String)>>,
+        test_result: Result<(), String>,
+    }
+
+    impl RecordingNotificationAdapter {
+        fn new(test_result: Result<(), String>) -> Self {
+            Self {
+                ready: Mutex::new(Vec::new()),
+                merged: Mutex::new(Vec::new()),
+                errors: Mutex::new(Vec::new()),
+                test_result,
+            }
+        }
+    }
+
+    impl NotificationAdapter for RecordingNotificationAdapter {
+        fn init(&self, _action_tx: mpsc::UnboundedSender<NotificationAction>) {}
+
+        fn send_pr_ready(&self, notification: &PrNotification<'_>) {
+            self.ready.lock().unwrap().push(notification.task_id);
+        }
+
+        fn send_pr_merged(&self, notification: &PrNotification<'_>) {
+            self.merged.lock().unwrap().push(notification.task_id);
+        }
+
+        fn send_error(&self, task_id: i64, title: &str, body: &str) {
+            self.errors
+                .lock()
+                .unwrap()
+                .push((task_id, title.to_string(), body.to_string()));
+        }
+
+        fn send_test(&self) -> NotificationBoxFuture<'_, Result<(), String>> {
+            let res = self.test_result.clone();
+            Box::pin(async move { res })
+        }
+    }
+
+    #[test]
+    fn focused_window_suppresses_pr_ready_and_merged_notifications() {
+        let adapter = RecordingNotificationAdapter::new(Ok(()));
+        let notif = PrNotification {
+            task_id: 11,
+            title: "PR Ready",
+            subtitle: "Repo",
+            body: "Ready to merge",
+            pr_url: "https://example.com/pr/11",
+        };
+
+        send_pr_ready_with_focus(true, &adapter, &notif);
+        send_pr_merged_with_focus(true, &adapter, &notif);
+        assert!(adapter.ready.lock().unwrap().is_empty());
+        assert!(adapter.merged.lock().unwrap().is_empty());
+
+        send_pr_ready_with_focus(false, &adapter, &notif);
+        send_pr_merged_with_focus(false, &adapter, &notif);
+        assert_eq!(*adapter.ready.lock().unwrap(), vec![11]);
+        assert_eq!(*adapter.merged.lock().unwrap(), vec![11]);
+    }
+
+    #[tokio::test]
+    async fn send_test_notification_propagates_adapter_result() {
+        let ok_adapter = RecordingNotificationAdapter::new(Ok(()));
+        assert!(send_test_notification(&ok_adapter).await.is_ok());
+
+        let err_adapter = RecordingNotificationAdapter::new(Err("boom".to_string()));
+        assert_eq!(
+            send_test_notification(&err_adapter).await.unwrap_err(),
+            "boom"
+        );
+    }
+
+    #[tokio::test]
+    async fn dispatch_notification_action_handles_merge_open_dismiss_and_errors() {
+        let adapter = RecordingNotificationAdapter::new(Ok(()));
+        let opened = Arc::new(Mutex::new(Vec::new()));
+
+        // Squash merge success
+        let opened_clone = Arc::clone(&opened);
+        dispatch_notification_action(
+            NotificationAction::SquashMerge { task_id: 5 },
+            &adapter,
+            |_| async { Ok(()) },
+            move |id| opened_clone.lock().unwrap().push(id),
+        )
+        .await;
+        assert!(adapter.errors.lock().unwrap().is_empty());
+        assert!(opened.lock().unwrap().is_empty());
+
+        // Squash merge error -> sends error notification and opens task PR
+        let opened_clone = Arc::clone(&opened);
+        dispatch_notification_action(
+            NotificationAction::SquashMerge { task_id: 6 },
+            &adapter,
+            |_| async { Err("merge conflict".to_string()) },
+            move |id| opened_clone.lock().unwrap().push(id),
+        )
+        .await;
+        assert_eq!(
+            *adapter.errors.lock().unwrap(),
+            vec![(
+                6,
+                "Squash & Merge Failed".to_string(),
+                "merge conflict".to_string()
+            )]
+        );
+        assert_eq!(*opened.lock().unwrap(), vec![6]);
+
+        // Open action -> opens task PR
+        let opened_clone = Arc::clone(&opened);
+        dispatch_notification_action(
+            NotificationAction::Open { task_id: 7 },
+            &adapter,
+            |_| async { Ok(()) },
+            move |id| opened_clone.lock().unwrap().push(id),
+        )
+        .await;
+        assert_eq!(*opened.lock().unwrap(), vec![6, 7]);
+
+        // Dismiss / invalid task id -> ignored
+        let opened_clone = Arc::clone(&opened);
+        dispatch_notification_action(
+            NotificationAction::Dismiss { task_id: 8 },
+            &adapter,
+            |_| async { Err("should not run".to_string()) },
+            move |id| opened_clone.lock().unwrap().push(id),
+        )
+        .await;
+        let opened_clone = Arc::clone(&opened);
+        dispatch_notification_action(
+            NotificationAction::Open { task_id: 0 },
+            &adapter,
+            |_| async { Ok(()) },
+            move |id| opened_clone.lock().unwrap().push(id),
+        )
+        .await;
+        assert_eq!(*opened.lock().unwrap(), vec![6, 7]);
+    }
 }

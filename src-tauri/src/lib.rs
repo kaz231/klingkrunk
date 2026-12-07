@@ -11,6 +11,7 @@ mod llm;
 pub mod mcp_client;
 mod notifications;
 pub mod oauth_callback;
+pub mod os;
 mod paths;
 pub mod pr_poller;
 pub mod slack_mcp;
@@ -816,9 +817,11 @@ fn set_pr_merged_notifications_enabled(
 }
 
 #[tauri::command]
-async fn send_test_notification() -> Result<(), String> {
+async fn send_test_notification(
+    os: State<'_, std::sync::Arc<os::OsAdapters>>,
+) -> Result<(), String> {
     let _ipc_guard = crate::diagnostics::ipc_guard("send_test_notification");
-    notifications::send_test_notification().await
+    notifications::send_test_notification(os.notifications.as_ref()).await
 }
 
 #[tauri::command]
@@ -1022,7 +1025,13 @@ pub fn run() {
             app.manage(DbState(Mutex::new(conn)));
             app.manage(window_state::WindowStateTracker::new(saved_window_state));
             window_state::restore_main_window(app.handle(), saved_window_state);
-            app.manage(std::sync::Arc::new(terminal::TerminalState::new()));
+            let os_adapters = std::sync::Arc::new(os::OsAdapters::native());
+            app.manage(std::sync::Arc::clone(&os_adapters));
+            app.manage(std::sync::Arc::new(
+                terminal::TerminalState::with_shell_adapter(std::sync::Arc::clone(
+                    &os_adapters.shell,
+                )),
+            ));
             app.manage(std::sync::Arc::new(llm::LlmState::new()));
             app.manage(std::sync::Arc::new(ai_agent::AiAgentJobRegistry::default()));
             app.manage(HttpClientState::new().map_err(std::io::Error::other)?);
@@ -1033,15 +1042,22 @@ pub fn run() {
             app.manage(telemetry_state);
             let pr_poller_state = tauri_adapters::start_pr_poller(app.handle().clone());
             app.manage(pr_poller_state);
-            notifications::init(app.handle().clone());
-            tray::init(app.handle())?;
+            notifications::init(
+                app.handle().clone(),
+                std::sync::Arc::clone(&os_adapters.notifications),
+                std::sync::Arc::clone(&os_adapters.window_focus),
+            );
+            tray::init(app.handle(), os_adapters.tray.as_ref())?;
             Ok(())
         })
         .on_window_event(|window, event| {
             window_state::handle_window_event(window, event);
-            #[cfg(target_os = "macos")]
             if window.label() == "main"
                 && let tauri::WindowEvent::CloseRequested { api, .. } = event
+                && window
+                    .app_handle()
+                    .try_state::<std::sync::Arc<os::OsAdapters>>()
+                    .is_some_and(|os| os.window_focus.hide_on_close_requested())
             {
                 api.prevent_close();
                 let _ = window.hide();

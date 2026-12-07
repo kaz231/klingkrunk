@@ -1,3 +1,4 @@
+use crate::os::{DefaultShellAdapter, native_default_shell_adapter};
 use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
 use std::collections::{HashMap, VecDeque};
 use std::io::{Read, Write};
@@ -21,14 +22,28 @@ pub struct TerminalSession {
     backlog: Arc<Mutex<VecDeque<u8>>>,
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct TerminalState {
     sessions: Arc<Mutex<HashMap<String, TerminalSession>>>,
+    shell_adapter: Arc<dyn DefaultShellAdapter>,
+}
+
+impl Default for TerminalState {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl TerminalState {
     pub fn new() -> Self {
-        Self::default()
+        Self::with_shell_adapter(native_default_shell_adapter())
+    }
+
+    pub fn with_shell_adapter(shell_adapter: Arc<dyn DefaultShellAdapter>) -> Self {
+        Self {
+            sessions: Arc::new(Mutex::new(HashMap::new())),
+            shell_adapter,
+        }
     }
 
     pub fn has_session(&self, id: &str) -> bool {
@@ -108,11 +123,12 @@ impl TerminalState {
         rows: u16,
         sink: Arc<dyn TerminalEventSink>,
     ) -> Result<(), String> {
+        let shell = self.shell_adapter.default_shell();
         self.spawn_pty(
             id,
             cwd,
-            default_zsh_path(),
-            &["-l".to_string()],
+            &shell.program,
+            &shell.args,
             &[],
             cols,
             rows,
@@ -186,14 +202,6 @@ fn backlog_to_vec(backlog: &VecDeque<u8>) -> Vec<u8> {
     out.extend_from_slice(front);
     out.extend_from_slice(back);
     out
-}
-
-fn default_zsh_path() -> &'static str {
-    if Path::new("/bin/zsh").exists() {
-        "/bin/zsh"
-    } else {
-        "zsh"
-    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -774,5 +782,47 @@ mod tests {
 
         state.close_terminal(&id).unwrap();
         let _ = exit_rx.recv_timeout(Duration::from_secs(2));
+    }
+
+    #[test]
+    fn test_spawn_shell_uses_injected_default_shell_adapter() {
+        use crate::os::ShellSpec;
+
+        struct MockShellAdapter;
+        impl DefaultShellAdapter for MockShellAdapter {
+            fn default_shell(&self) -> ShellSpec {
+                ShellSpec {
+                    program: "/bin/sh".to_string(),
+                    args: vec!["-c".to_string(), "printf 'mock-shell-ok'".to_string()],
+                }
+            }
+        }
+
+        let state = TerminalState::with_shell_adapter(Arc::new(MockShellAdapter));
+        let (out_tx, out_rx) = mpsc::channel();
+        let sink = Arc::new(RecordingSink::with_output_notify(out_tx));
+
+        state
+            .spawn_shell(
+                "mock-shell-test".to_string(),
+                None,
+                80,
+                24,
+                Arc::clone(&sink) as Arc<dyn TerminalEventSink>,
+            )
+            .unwrap();
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while std::time::Instant::now() < deadline {
+            let _ = out_rx.recv_timeout(Duration::from_millis(200));
+            let text = String::from_utf8_lossy(&sink.output.lock().unwrap()).to_string();
+            if text.contains("mock-shell-ok") {
+                return;
+            }
+        }
+        panic!(
+            "expected output from mock shell adapter, got: {}",
+            String::from_utf8_lossy(&sink.output.lock().unwrap())
+        );
     }
 }
