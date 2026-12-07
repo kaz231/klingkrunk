@@ -181,11 +181,15 @@
         class="flex shrink-0 items-center justify-between gap-ui-3 border-b border-border-subtle px-ui-5 py-ui-3-5"
       >
         <div class="min-w-0">
-          <p
-            class="truncate text-ui-xs font-semibold tracking-wide text-text-primary uppercase"
-          >
-            {title}
-          </p>
+          {#if typeof title === "function"}
+            {@render title()}
+          {:else}
+            <p
+              class="truncate text-ui-xs font-semibold tracking-wide text-text-primary uppercase"
+            >
+              {title}
+            </p>
+          {/if}
         </div>
         {#if onClose}
           <Button

@@ -1,0 +1,80 @@
+<script>
+  import IssueUpdateSidekick from "./IssueUpdateSidekick.svelte";
+  import ReviewTriggerNodeConfig from "./ReviewTriggerNodeConfig.svelte";
+  import SlackNodeConfig from "./SlackNodeConfig.svelte";
+  import * as schema from "./stepSchema.js";
+  import { SELECTED_NODE_KIND } from "./workflowGraph.js";
+  import WorkflowStepConfig from "./WorkflowStepConfig.svelte";
+  import WorktreeNodeConfig from "./WorktreeNodeConfig.svelte";
+
+  let {
+    selected = null,
+    form,
+    project = null,
+    context = {},
+    onUpdateWorktree,
+    onUpdateStep,
+    onMoveStep,
+    onRemoveStep,
+    onRemoveReviewSubWorkflow,
+    onOpenAddReviewStep,
+    onClose,
+  } = $props();
+</script>
+
+{#if selected?.kind === SELECTED_NODE_KIND.WORKTREE}
+  <WorktreeNodeConfig
+    branchTemplate={form.branchTemplate}
+    baseBranch={form.baseBranch}
+    remoteBranches={context.remoteBranches ?? []}
+    onUpdate={onUpdateWorktree}
+  />
+{:else if selected?.kind === SELECTED_NODE_KIND.STEP || selected?.kind === SELECTED_NODE_KIND.REVIEW_STEP}
+  {@const totalSteps =
+    selected.kind === SELECTED_NODE_KIND.STEP
+      ? form.steps.length
+      : (selected.parentStep.reviewSubWorkflow ?? []).length}
+  <WorkflowStepConfig
+    step={selected.step}
+    index={selected.index}
+    total={totalSteps}
+    {project}
+    {context}
+    onUpdate={(patch) => onUpdateStep?.(selected, patch)}
+    onMove={(delta) => onMoveStep?.(selected, delta)}
+    onRemove={() => onRemoveStep?.(selected)}
+  />
+{:else if selected?.kind === SELECTED_NODE_KIND.SLACK}
+  <SlackNodeConfig
+    localKey={selected.step.localKey}
+    slackNotification={selected.step.slackNotification}
+    onUpdate={(slackNotification) =>
+      onUpdateStep?.(selected, { slackNotification })}
+    onRemove={() => {
+      onUpdateStep?.(selected, { slackNotification: null });
+      onClose?.();
+    }}
+  />
+{:else if selected?.kind === SELECTED_NODE_KIND.ISSUE_UPDATE}
+  <IssueUpdateSidekick
+    localKey={selected.step.localKey}
+    issueUpdate={selected.step.issueUpdate}
+    {project}
+    onAttach={() =>
+      onUpdateStep?.(selected, { issueUpdate: schema.makeIssueUpdate() })}
+    onUpdate={(patch) =>
+      onUpdateStep?.(selected, {
+        issueUpdate: { ...selected.step.issueUpdate, ...patch },
+      })}
+    onRemove={() => {
+      onUpdateStep?.(selected, { issueUpdate: null });
+      onClose?.();
+    }}
+  />
+{:else if selected?.kind === SELECTED_NODE_KIND.REVIEW_TRIGGER}
+  <ReviewTriggerNodeConfig
+    subStepCount={(selected.step.reviewSubWorkflow ?? []).length}
+    onRemoveSubWorkflow={() => onRemoveReviewSubWorkflow?.(selected.index)}
+    onAddReviewStep={() => onOpenAddReviewStep?.(selected.step.localKey)}
+  />
+{/if}

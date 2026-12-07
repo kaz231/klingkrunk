@@ -20,10 +20,13 @@ import {
   applyAddOption,
   buildWorkflowGraph,
   getAddableOptionsForTarget,
+  getSelectedNodeTitle,
   issueUpdateNodeId,
   moveReviewStepInList,
+  moveSelectedNodeStepInList,
   removeReviewStepFromList,
   removeReviewSubWorkflowInList,
+  removeSelectedNodeStepFromList,
   removeStepFromList,
   resolveSelectedNode,
   reviewStepNodeId,
@@ -33,6 +36,7 @@ import {
   stepNodeId,
   summarizeWorkflowStep,
   updateReviewStepInList,
+  updateSelectedNodeStepInList,
   updateStepInList,
   WORKFLOW_EDGE_TYPE,
   WORKFLOW_NODE_TYPE,
@@ -432,5 +436,68 @@ describe("workflowGraph", () => {
     const clearedReview = removeReviewSubWorkflowInList(removedSub, 1);
     expect(clearedReview[1].reviewSubWorkflow).toEqual([]);
     expect(clearedReview[1].reviewSubWorkflowEnabled).toBe(false);
+  });
+
+  it("computes selected node titles and dispatches selected-node step mutations", () => {
+    const s1 = makeScriptStep("Build", "pnpm build", { localKey: 1 });
+    const sub1 = {
+      ...makeScriptStep("Lint", "pnpm lint", { localKey: 11 }),
+      slackNotification: makeSlackNotification({ channel_id: "C1" }),
+    };
+    const sub2 = makeScriptStep("Test", "pnpm test", { localKey: 12 });
+    const pr = {
+      ...makeCreatePrStep("PR", null, { ...baseContext, localKey: 2 }),
+      reviewSubWorkflowEnabled: true,
+      reviewSubWorkflow: [sub1, sub2],
+    };
+    const form = { steps: [s1, pr] };
+
+    const selectedWorktree = resolveSelectedNode(form, WORKTREE_NODE_ID);
+    const selectedStep = resolveSelectedNode(form, stepNodeId(1));
+    const selectedSub = resolveSelectedNode(form, reviewStepNodeId(2, 11));
+    const selectedSubSlack = resolveSelectedNode(form, slackNodeId(11));
+    const selectedTrigger = resolveSelectedNode(form, reviewTriggerNodeId(2));
+
+    expect(getSelectedNodeTitle(null)).toBe("");
+    expect(getSelectedNodeTitle(selectedWorktree)).toBe("Create Worktree");
+    expect(getSelectedNodeTitle(selectedStep)).toBe("Build");
+    expect(getSelectedNodeTitle(selectedSub)).toBe("Lint");
+    expect(getSelectedNodeTitle(selectedSubSlack)).toBe("Slack Notification");
+    expect(getSelectedNodeTitle(selectedTrigger)).toBe(
+      "PR Review Sub-Workflow",
+    );
+
+    const patchedMain = updateSelectedNodeStepInList(form.steps, selectedStep, {
+      command: "pnpm build:prod",
+    });
+    expect(patchedMain[0].command).toBe("pnpm build:prod");
+
+    const patchedSubAttachment = updateSelectedNodeStepInList(
+      patchedMain,
+      selectedSubSlack,
+      { slackNotification: null },
+    );
+    expect(
+      patchedSubAttachment[1].reviewSubWorkflow[0].slackNotification,
+    ).toBeNull();
+
+    const movedSub = moveSelectedNodeStepInList(
+      patchedSubAttachment,
+      selectedSub,
+      1,
+    );
+    expect(movedSub[1].reviewSubWorkflow.map((s) => s.localKey)).toEqual([
+      12, 11,
+    ]);
+
+    const removedMain = removeSelectedNodeStepFromList(movedSub, selectedStep);
+    expect(removedMain).toHaveLength(1);
+    const removedSub = removeSelectedNodeStepFromList(
+      movedSub,
+      resolveSelectedNode({ steps: movedSub }, reviewStepNodeId(2, 12)),
+    );
+    expect(removedSub[1].reviewSubWorkflow.map((s) => s.localKey)).toEqual([
+      11,
+    ]);
   });
 });

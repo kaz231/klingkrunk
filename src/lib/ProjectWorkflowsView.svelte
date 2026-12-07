@@ -24,15 +24,15 @@
     applyAddOption,
     buildWorkflowGraph,
     getAddableOptionsForTarget,
-    moveReviewStepInList,
-    removeReviewStepFromList,
+    getSelectedNodeTitle,
+    moveSelectedNodeStepInList,
     removeReviewSubWorkflowInList,
-    removeStepFromList,
+    removeSelectedNodeStepFromList,
     resolveSelectedNode,
-    updateReviewStepInList,
-    updateStepInList,
+    updateSelectedNodeStepInList,
   } from "./workflows/workflowGraph.js";
   import WorkflowListSidebar from "./workflows/WorkflowListSidebar.svelte";
+  import WorkflowNodeConfigContent from "./workflows/WorkflowNodeConfigContent.svelte";
   import WorkflowNodeConfigDrawer from "./workflows/WorkflowNodeConfigDrawer.svelte";
 
   let {
@@ -80,6 +80,9 @@
     schema.canSaveWorkflow({ ...form, saving, deleting, duplicating }),
   );
   let selectedNode = $derived(resolveSelectedNode(form, selectedNodeId));
+  let selectedDrawerTitle = $derived(
+    getSelectedNodeTitle(selectedNode, { project, context: stepContext }),
+  );
   let addDialogOptions = $derived(
     getAddableOptionsForTarget({
       target: addDialogTarget,
@@ -231,34 +234,16 @@
     Object.assign(form, patch);
   }
 
-  function handleUpdateStep(index, patch) {
-    form.steps = updateStepInList(form.steps, index, patch);
+  function handleUpdateSelectedStep(node, patch) {
+    form.steps = updateSelectedNodeStepInList(form.steps, node, patch);
   }
 
-  function handleMoveStep(index, delta) {
-    form.steps = schema.moveStepInList(form.steps, index, delta);
+  function handleMoveSelectedStep(node, delta) {
+    form.steps = moveSelectedNodeStepInList(form.steps, node, delta);
   }
 
-  function handleRemoveStep(index) {
-    form.steps = removeStepFromList(form.steps, index);
-    selectedNodeId = null;
-  }
-
-  function handleUpdateReviewStep(parentIndex, subIndex, patch) {
-    form.steps = updateReviewStepInList(
-      form.steps,
-      parentIndex,
-      subIndex,
-      patch,
-    );
-  }
-
-  function handleMoveReviewStep(parentIndex, subIndex, delta) {
-    form.steps = moveReviewStepInList(form.steps, parentIndex, subIndex, delta);
-  }
-
-  function handleRemoveReviewStep(parentIndex, subIndex) {
-    form.steps = removeReviewStepFromList(form.steps, parentIndex, subIndex);
+  function handleRemoveSelectedStep(node) {
+    form.steps = removeSelectedNodeStepFromList(form.steps, node);
     selectedNodeId = null;
   }
 
@@ -479,25 +464,34 @@
       </form>
 
       <WorkflowNodeConfigDrawer
-        selected={selectedNode}
-        {form}
-        {project}
-        context={stepContext}
+        open={Boolean(selectedNode)}
         onClose={() => (selectedNodeId = null)}
-        onUpdateWorktree={handleUpdateWorktree}
-        onUpdateStep={handleUpdateStep}
-        onMoveStep={handleMoveStep}
-        onRemoveStep={handleRemoveStep}
-        onUpdateReviewStep={handleUpdateReviewStep}
-        onMoveReviewStep={handleMoveReviewStep}
-        onRemoveReviewStep={handleRemoveReviewStep}
-        onRemoveReviewSubWorkflow={handleRemoveReviewSubWorkflow}
-        onOpenAddReviewStep={(parentLocalKey) =>
-          (addDialogTarget = {
-            kind: ADD_TARGET_KIND.REVIEW_END,
-            parentLocalKey,
-          })}
-      />
+      >
+        {#snippet title()}
+          <p
+            class="truncate text-ui-xs font-semibold tracking-wide text-text-primary uppercase"
+          >
+            {selectedDrawerTitle}
+          </p>
+        {/snippet}
+        <WorkflowNodeConfigContent
+          selected={selectedNode}
+          {form}
+          {project}
+          context={stepContext}
+          onUpdateWorktree={handleUpdateWorktree}
+          onUpdateStep={handleUpdateSelectedStep}
+          onMoveStep={handleMoveSelectedStep}
+          onRemoveStep={handleRemoveSelectedStep}
+          onRemoveReviewSubWorkflow={handleRemoveReviewSubWorkflow}
+          onOpenAddReviewStep={(parentLocalKey) =>
+            (addDialogTarget = {
+              kind: ADD_TARGET_KIND.REVIEW_END,
+              parentLocalKey,
+            })}
+          onClose={() => (selectedNodeId = null)}
+        />
+      </WorkflowNodeConfigDrawer>
     </div>
   </div>
 </div>

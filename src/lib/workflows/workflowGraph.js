@@ -1,5 +1,4 @@
 // @ts-check
-import { formatAgentLabel } from "../codingAgents.js";
 import {
   ISSUE_HOSTING,
   isGithubHosting,
@@ -8,15 +7,25 @@ import {
 import { BADGE_VARIANT } from "../ui/components/Badge.svelte";
 import {
   createWorkflowStep,
-  formatJsCommandPreview,
-  formatJsInstallPreview,
-  getJsAddButtons,
-  GITHUB_MCP_TOOLS,
   makeIssueUpdate,
   makeSlackNotification,
   moveStepInList,
   validateIssueUpdate,
 } from "./stepSchema.js";
+import {
+  buildStepAddOptions,
+  hasVisibleReviewSubWorkflow,
+  isStepConfigValid,
+  summarizeWorkflowStep,
+  WORKFLOW_STEP_TYPE,
+} from "./steps/index.js";
+
+export {
+  hasVisibleReviewSubWorkflow,
+  isStepConfigValid,
+  summarizeWorkflowStep,
+  WORKFLOW_STEP_TYPE,
+};
 
 export const WORKTREE_NODE_ID = "worktree";
 export const ADD_MAIN_NODE_ID = "add:main";
@@ -49,16 +58,6 @@ export const WORKFLOW_EDGE_MARKER = Object.freeze({
   type: "arrowclosed",
   width: 14,
   height: 14,
-});
-
-export const WORKFLOW_STEP_TYPE = Object.freeze({
-  SCRIPT: "script",
-  AI_AGENT: "ai_agent",
-  GITHUB_MCP: "github_mcp",
-  COMMIT_PUSH: "commit_push",
-  CREATE_PULL_REQUEST: "create_pull_request",
-  JS_SCRIPT: "js_script",
-  JS_INSTALL: "js_install",
 });
 
 export const SELECTED_NODE_KIND = Object.freeze({
@@ -109,40 +108,6 @@ export const WORKFLOW_GRAPH_LAYOUT = Object.freeze({
   addVerticalGap: 36,
 });
 
-const MAIN_STEP_CATALOG = Object.freeze([
-  Object.freeze({
-    stepType: WORKFLOW_STEP_TYPE.SCRIPT,
-    label: "Script",
-    description: "Run a shell command in the task worktree.",
-    badgeVariant: BADGE_VARIANT.NEUTRAL,
-  }),
-  Object.freeze({
-    stepType: WORKFLOW_STEP_TYPE.AI_AGENT,
-    label: "AI Agent",
-    description: "Run a coding agent prompt against the repository.",
-    badgeVariant: BADGE_VARIANT.HIGHLIGHT,
-  }),
-  Object.freeze({
-    stepType: WORKFLOW_STEP_TYPE.GITHUB_MCP,
-    label: "GitHub MCP",
-    description: "Call a GitHub MCP tool with issue or PR parameters.",
-    badgeVariant: BADGE_VARIANT.SUCCESS,
-  }),
-  Object.freeze({
-    stepType: WORKFLOW_STEP_TYPE.COMMIT_PUSH,
-    label: "Commit & Push",
-    description: "Stage changes, generate a commit message, and push.",
-    badgeVariant: BADGE_VARIANT.WARNING,
-  }),
-  Object.freeze({
-    stepType: WORKFLOW_STEP_TYPE.CREATE_PULL_REQUEST,
-    label: "Create Pull Request",
-    description:
-      "Open a GitHub pull request with optional review sub-workflow.",
-    badgeVariant: BADGE_VARIANT.INFO,
-  }),
-]);
-
 /** @type {Set<string>} */
 const HORIZONTAL_EDGE_TYPES = new Set([
   WORKFLOW_EDGE_TYPE.ATTACHMENT,
@@ -189,18 +154,6 @@ export function addReviewNodeId(parentLocalKey) {
 }
 
 /**
- * @param {string} value
- * @param {number} [maxLen]
- */
-function truncateText(value, maxLen = 58) {
-  const clean = String(value ?? "")
-    .replace(/\s+/g, " ")
-    .trim();
-  if (!clean) return "";
-  return clean.length > maxLen ? `${clean.slice(0, maxLen - 1)}…` : clean;
-}
-
-/**
  * Checks if a project supports Jira or GitHub issue updates.
  * @param {Record<string, any> | null | undefined} project
  */
@@ -217,46 +170,6 @@ export function isProjectGithubHosting(project) {
 }
 
 /**
- * Checks whether a single step's own fields are valid (matching stepSchema).
- * @param {Record<string, any>} step
- */
-export function isStepConfigValid(step) {
-  if (!step) return false;
-  switch (step.stepType) {
-    case WORKFLOW_STEP_TYPE.AI_AGENT:
-      return (
-        String(step.agent ?? "").trim().length > 0 &&
-        String(step.prompt ?? "").trim().length > 0
-      );
-    case WORKFLOW_STEP_TYPE.GITHUB_MCP:
-      return String(step.tool ?? "").trim().length > 0;
-    case WORKFLOW_STEP_TYPE.COMMIT_PUSH: {
-      const msg = String(step.messageTemplate ?? "");
-      return (
-        msg.trim().length > 0 &&
-        (!msg.includes("{ai_summary}") ||
-          String(step.agent ?? "").trim().length > 0)
-      );
-    }
-    case WORKFLOW_STEP_TYPE.CREATE_PULL_REQUEST:
-      return (
-        String(step.agent ?? "").trim().length > 0 &&
-        (String(step.templatePath ?? "").trim().length > 0 ||
-          String(step.customTemplate ?? "").trim().length > 0)
-      );
-    case WORKFLOW_STEP_TYPE.JS_SCRIPT:
-      return (
-        String(step.packageManager ?? "").trim().length > 0 &&
-        String(step.script ?? "").trim().length > 0
-      );
-    case WORKFLOW_STEP_TYPE.JS_INSTALL:
-      return String(step.packageManager ?? "").trim().length > 0;
-    default:
-      return String(step.command ?? "").trim().length > 0;
-  }
-}
-
-/**
  * Checks whether a Slack notification attachment is valid.
  * @param {Record<string, any> | null | undefined} slack
  */
@@ -265,130 +178,6 @@ export function isSlackConfigValid(slack) {
   return (
     String(slack.channelId ?? "").trim().length > 0 &&
     String(slack.messageTemplate ?? "").trim().length > 0
-  );
-}
-
-/**
- * Returns compact display metadata for a workflow step node.
- * @param {Record<string, any>} step
- * @param {{ project?: Record<string, any> | null, context?: Record<string, any> }} [opts]
- */
-export function summarizeWorkflowStep(
-  step,
-  { project = null, context = {} } = {},
-) {
-  const detectedAgents = context?.detectedAgents ?? [];
-  const label = String(step?.label ?? "").trim();
-
-  switch (step?.stepType) {
-    case WORKFLOW_STEP_TYPE.AI_AGENT: {
-      const agentId = String(step.agent ?? "").trim();
-      const agentLabel = agentId ? formatAgentLabel(agentId) : "No agent";
-      const agentDetected =
-        !agentId ||
-        detectedAgents.some(
-          (/** @type {{ id?: string }} */ a) => a.id === agentId,
-        );
-      const promptSnippet = truncateText(step.prompt);
-      return {
-        typeLabel: "AI Agent",
-        badgeVariant: BADGE_VARIANT.HIGHLIGHT,
-        title: label || "AI Agent",
-        subtitle: promptSnippet
-          ? `${agentLabel} · ${promptSnippet}`
-          : `${agentLabel} · Prompt required`,
-        warning: !agentDetected ? "Not detected on this machine" : "",
-        isValid: isStepConfigValid(step),
-      };
-    }
-    case WORKFLOW_STEP_TYPE.GITHUB_MCP: {
-      const toolInfo = GITHUB_MCP_TOOLS.find((t) => t.id === step.tool);
-      const toolLabel = toolInfo?.label ?? (step.tool || "Select tool");
-      return {
-        typeLabel: "GitHub MCP",
-        badgeVariant: BADGE_VARIANT.SUCCESS,
-        title: label || toolLabel,
-        subtitle: label
-          ? toolLabel
-          : step.repo
-            ? `${step.owner || ""}/${step.repo}`
-            : toolLabel,
-        warning: !project?.github_connector_id
-          ? "No GitHub account assigned to project"
-          : "",
-        isValid: isStepConfigValid(step),
-      };
-    }
-    case WORKFLOW_STEP_TYPE.COMMIT_PUSH:
-      return {
-        typeLabel: "Commit & Push",
-        badgeVariant: BADGE_VARIANT.WARNING,
-        title: label || "Commit & Push",
-        subtitle:
-          truncateText(step.messageTemplate) || "Commit message required",
-        warning: "",
-        isValid: isStepConfigValid(step),
-      };
-    case WORKFLOW_STEP_TYPE.CREATE_PULL_REQUEST: {
-      const mode = step.draft ? "Draft PR" : "Pull Request";
-      const target = String(step.baseBranch ?? "").trim() || "main";
-      return {
-        typeLabel: "Create Pull Request",
-        badgeVariant: BADGE_VARIANT.INFO,
-        title: label || "Create Pull Request",
-        subtitle: `${mode} → ${target}`,
-        warning: !project?.github_connector_id
-          ? "No GitHub account assigned to project"
-          : "",
-        isValid: isStepConfigValid(step),
-      };
-    }
-    case WORKFLOW_STEP_TYPE.JS_SCRIPT: {
-      const pm = step.packageManager || "npm";
-      return {
-        typeLabel: `Run ${pm} script`,
-        badgeVariant: BADGE_VARIANT.WARNING,
-        title: label || `Run ${pm} script`,
-        subtitle: formatJsCommandPreview(step),
-        warning: "",
-        isValid: isStepConfigValid(step),
-        isJs: true,
-      };
-    }
-    case WORKFLOW_STEP_TYPE.JS_INSTALL: {
-      const pm = step.packageManager || "npm";
-      return {
-        typeLabel: `Install ${pm} dependencies`,
-        badgeVariant: BADGE_VARIANT.WARNING,
-        title: label || `Install ${pm} dependencies`,
-        subtitle: formatJsInstallPreview(step),
-        warning: "",
-        isValid: isStepConfigValid(step),
-        isJs: true,
-      };
-    }
-    default:
-      return {
-        typeLabel: "Script",
-        badgeVariant: BADGE_VARIANT.NEUTRAL,
-        title: label || "Script Step",
-        subtitle: truncateText(step?.command) || "Command required",
-        warning: "",
-        isValid: isStepConfigValid(step),
-      };
-  }
-}
-
-/**
- * Returns whether a create_pull_request step should show its review sub-workflow branch.
- * @param {Record<string, any>} step
- */
-export function hasVisibleReviewSubWorkflow(step) {
-  if (!step || step.stepType !== WORKFLOW_STEP_TYPE.CREATE_PULL_REQUEST)
-    return false;
-  return (
-    Boolean(step.reviewSubWorkflowEnabled) ||
-    (Array.isArray(step.reviewSubWorkflow) && step.reviewSubWorkflow.length > 0)
   );
 }
 
@@ -804,44 +593,13 @@ export function buildWorkflowGraph({
  * @param {{ includeCreatePr: boolean, context?: Record<string, any> }} params
  */
 function buildStepOptions({ includeCreatePr, context = {} }) {
-  const base = MAIN_STEP_CATALOG.filter(
-    (item) =>
-      includeCreatePr ||
-      item.stepType !== WORKFLOW_STEP_TYPE.CREATE_PULL_REQUEST,
-  ).map((item) => ({
-    id: `step:${item.stepType}`,
+  return buildStepAddOptions({
+    includeCreatePr,
+    context,
     kind: includeCreatePr
       ? ADD_ELEMENT_KIND.STEP
       : ADD_ELEMENT_KIND.REVIEW_STEP,
-    stepType: item.stepType,
-    label: item.label,
-    description: item.description,
-    badgeVariant: item.badgeVariant,
-    isJs: false,
-  }));
-
-  const jsTech = context?.techInfo?.javascript ?? {
-    detected: (context?.jsInstallTargets?.length ?? 0) > 0,
-    primary_package_manager: context?.primaryJsPm ?? "npm",
-    packages: context?.jsPackages ?? [],
-  };
-  const jsButtons = getJsAddButtons(jsTech);
-  const jsOptions = jsButtons.map((btn) => ({
-    id: `step:${btn.type}`,
-    kind: includeCreatePr
-      ? ADD_ELEMENT_KIND.STEP
-      : ADD_ELEMENT_KIND.REVIEW_STEP,
-    stepType: btn.type,
-    label: btn.label,
-    description:
-      btn.type === WORKFLOW_STEP_TYPE.JS_INSTALL
-        ? "Install JavaScript package dependencies."
-        : "Run a package.json script in the worktree.",
-    badgeVariant: BADGE_VARIANT.WARNING,
-    isJs: true,
-  }));
-
-  return [...base, ...jsOptions];
+  });
 }
 
 /**
@@ -1166,6 +924,33 @@ export function resolveSelectedNode(form, selectedNodeId) {
 }
 
 /**
+ * Returns the display title for a resolved selected workflow node.
+ * @param {Record<string, any> | null | undefined} selected
+ * @param {{ project?: Record<string, any> | null, context?: Record<string, any> }} [opts]
+ */
+export function getSelectedNodeTitle(
+  selected,
+  { project = null, context = {} } = {},
+) {
+  if (!selected) return "";
+  switch (selected.kind) {
+    case SELECTED_NODE_KIND.WORKTREE:
+      return "Create Worktree";
+    case SELECTED_NODE_KIND.STEP:
+    case SELECTED_NODE_KIND.REVIEW_STEP:
+      return summarizeWorkflowStep(selected.step, { project, context }).title;
+    case SELECTED_NODE_KIND.SLACK:
+      return "Slack Notification";
+    case SELECTED_NODE_KIND.ISSUE_UPDATE:
+      return "Issue Update";
+    case SELECTED_NODE_KIND.REVIEW_TRIGGER:
+      return "PR Review Sub-Workflow";
+    default:
+      return "Configure Node";
+  }
+}
+
+/**
  * Pure step-list mutation helpers for workflow editing.
  * @param {Array<Record<string, any>>} steps
  * @param {number} index
@@ -1255,4 +1040,67 @@ export function removeReviewSubWorkflowInList(steps, parentIndex) {
       reviewSubWorkflowEnabled: false,
     };
   });
+}
+
+/**
+ * Applies a patch to whichever main or review step a resolved selected node targets.
+ * @param {Array<Record<string, any>>} steps
+ * @param {Record<string, any> | null | undefined} selected
+ * @param {Record<string, any>} patch
+ */
+export function updateSelectedNodeStepInList(steps, selected, patch) {
+  if (!selected) return steps;
+  if (selected.kind === SELECTED_NODE_KIND.REVIEW_STEP) {
+    return updateReviewStepInList(
+      steps,
+      selected.parentIndex,
+      selected.index,
+      patch,
+    );
+  }
+  if (selected.subStepIndex !== null && selected.subStepIndex !== undefined) {
+    return updateReviewStepInList(
+      steps,
+      selected.parentIndex,
+      selected.subStepIndex,
+      patch,
+    );
+  }
+  return updateStepInList(steps, selected.index, patch);
+}
+
+/**
+ * Moves whichever main or review step a resolved selected node targets.
+ * @param {Array<Record<string, any>>} steps
+ * @param {Record<string, any> | null | undefined} selected
+ * @param {number} delta
+ */
+export function moveSelectedNodeStepInList(steps, selected, delta) {
+  if (!selected) return steps;
+  if (selected.kind === SELECTED_NODE_KIND.REVIEW_STEP) {
+    return moveReviewStepInList(
+      steps,
+      selected.parentIndex,
+      selected.index,
+      delta,
+    );
+  }
+  return moveStepInList(steps, selected.index, delta);
+}
+
+/**
+ * Removes whichever main or review step a resolved selected node targets.
+ * @param {Array<Record<string, any>>} steps
+ * @param {Record<string, any> | null | undefined} selected
+ */
+export function removeSelectedNodeStepFromList(steps, selected) {
+  if (!selected) return steps;
+  if (selected.kind === SELECTED_NODE_KIND.REVIEW_STEP) {
+    return removeReviewStepFromList(
+      steps,
+      selected.parentIndex,
+      selected.index,
+    );
+  }
+  return removeStepFromList(steps, selected.index);
 }
