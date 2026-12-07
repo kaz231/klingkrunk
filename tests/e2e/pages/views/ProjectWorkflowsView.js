@@ -1,3 +1,29 @@
+const STEP_LABEL_TO_TYPE = Object.freeze({
+  "Add Script Step": "script",
+  "Add AI Agent Step": "ai_agent",
+  "Add GitHub MCP Step": "github_mcp",
+  "Add Commit & Push Step": "commit_push",
+  "Add Create Pull Request Step": "create_pull_request",
+  "Install pnpm dependencies": "js_install",
+  "Install npm dependencies": "js_install",
+  "Run pnpm script": "js_script",
+  "Run npm script": "js_script",
+});
+
+function resolveStepType(stepTypeOrLabel) {
+  if (typeof stepTypeOrLabel === "string") {
+    return STEP_LABEL_TO_TYPE[stepTypeOrLabel] ?? stepTypeOrLabel;
+  }
+  const src = stepTypeOrLabel?.source ?? "";
+  if (src.includes("GitHub MCP")) return "github_mcp";
+  if (src.includes("Create Pull Request")) return "create_pull_request";
+  if (src.includes("AI Agent")) return "ai_agent";
+  if (src.includes("Commit")) return "commit_push";
+  if (src.includes("Install")) return "js_install";
+  if (src.includes("Run")) return "js_script";
+  return "script";
+}
+
 export class ProjectWorkflowsView {
   constructor(page) {
     this.page = page;
@@ -25,26 +51,27 @@ export class ProjectWorkflowsView {
     this.savedBanner = page.getByText("Workflow saved.");
     this.workflowActionsMenu = page.getByTestId("workflow-actions-menu");
     this.duplicateMenuItem = page.getByRole("menuitem", { name: "Duplicate" });
-    this.stepCards = page.getByTestId("workflow-step-card");
-    this.reviewSubWorkflowEditors = page.getByTestId(
-      "review-sub-workflow-editor",
-    );
-  }
 
-  reviewSubWorkflowEditor(index = 0) {
-    return this.reviewSubWorkflowEditors.nth(index);
-  }
-
-  subWorkflowStepCards(editorIndex = 0) {
-    return this.reviewSubWorkflowEditor(editorIndex).getByTestId(
-      "sub-workflow-step-card",
-    );
-  }
-
-  async addSubWorkflowStep(stepType, editorIndex = 0) {
-    await this.reviewSubWorkflowEditor(editorIndex)
-      .getByTestId(`add-sub-workflow-step-${stepType}`)
-      .click();
+    // Flow canvas, nodes, drawer, and add dialog
+    this.canvas = page.getByTestId("workflow-flow-canvas");
+    this.worktreeNode = page.getByTestId("workflow-worktree-node");
+    this.stepNodes = page.getByTestId("workflow-step-node");
+    this.slackNodes = page.getByTestId("workflow-slack-node");
+    this.issueUpdateNodes = page.getByTestId("workflow-issue-update-node");
+    this.reviewTriggerNodes = page.getByTestId("workflow-review-trigger-node");
+    this.reviewStepNodes = page.getByTestId("workflow-review-step-node");
+    this.addMainButton = page.getByTestId("workflow-add-node-main");
+    this.addStepButtons = page.getByTestId("workflow-add-node-step");
+    this.addReviewButtons = page.getByTestId("workflow-add-node-review");
+    this.drawer = page.getByTestId("workflow-config-drawer");
+    this.closeDrawerButton = page.getByRole("button", {
+      name: "Close configuration drawer",
+    });
+    this.addDialog = page.getByTestId("add-workflow-node-dialog");
+    this.confirmAddButton = page.getByTestId("confirm-add-workflow-node");
+    this.cancelAddButton = this.addDialog.getByRole("button", {
+      name: "Cancel",
+    });
   }
 
   heading(projectName) {
@@ -79,16 +106,73 @@ export class ProjectWorkflowsView {
     await this.duplicateMenuItem.click();
   }
 
-  stepCard(index) {
-    return this.stepCards.nth(index);
+  nodeButton(locator) {
+    return locator.locator('[role="button"][tabindex="0"]');
   }
 
-  addStepButton(name) {
-    return this.page.getByRole("button", { name });
+  async openWorktreeConfig() {
+    await this.nodeButton(this.worktreeNode).click();
   }
 
-  async addStep(name) {
-    await this.addStepButton(name).click();
+  async openStepConfig(index = 0) {
+    await this.nodeButton(this.stepNodes.nth(index)).click();
+  }
+
+  async openSlackConfig(index = 0) {
+    await this.nodeButton(this.slackNodes.nth(index)).click();
+  }
+
+  async openIssueUpdateConfig(index = 0) {
+    await this.nodeButton(this.issueUpdateNodes.nth(index)).click();
+  }
+
+  async openReviewTriggerConfig(index = 0) {
+    await this.nodeButton(this.reviewTriggerNodes.nth(index)).click();
+  }
+
+  async openReviewStepConfig(index = 0) {
+    await this.nodeButton(this.reviewStepNodes.nth(index)).click();
+  }
+
+  async closeDrawer() {
+    await this.closeDrawerButton.click();
+  }
+
+  addDialogOption(optionId) {
+    return this.addDialog.getByTestId(`add-node-option-${optionId}`);
+  }
+
+  async openAddMainDialog() {
+    await this.addMainButton.click();
+  }
+
+  async openAddStepDialog(stepIndex = 0) {
+    await this.addStepButtons.nth(stepIndex).click();
+  }
+
+  async openAddReviewDialog(index = 0) {
+    await this.addReviewButtons.nth(index).click();
+  }
+
+  async confirmAddOption(optionId) {
+    await this.addDialogOption(optionId).click();
+    await this.confirmAddButton.click();
+  }
+
+  async addStep(stepTypeOrLabel) {
+    const stepType = resolveStepType(stepTypeOrLabel);
+    await this.openAddMainDialog();
+    await this.confirmAddOption(`step:${stepType}`);
+  }
+
+  async attachToStep(stepIndex, attachmentOptionId) {
+    await this.openAddStepDialog(stepIndex);
+    await this.confirmAddOption(attachmentOptionId);
+  }
+
+  async addSubWorkflowStep(stepType, index = 0) {
+    await this.openAddReviewDialog(index);
+    await this.confirmAddOption(`step:${stepType}`);
   }
 
   async selectWorkflow(namePattern) {

@@ -1,0 +1,436 @@
+import { describe, expect, it } from "vitest";
+import { ISSUE_HOSTING } from "../issueHosting.js";
+import {
+  makeAiAgentStep,
+  makeCommitPushStep,
+  makeCreatePrStep,
+  makeGithubMcpStep,
+  makeIssueUpdate,
+  makeJsInstallStep,
+  makeJsScriptStep,
+  makeScriptStep,
+  makeSlackNotification,
+} from "./stepSchema.js";
+import {
+  ADD_ELEMENT_KIND,
+  ADD_MAIN_NODE_ID,
+  ADD_TARGET_KIND,
+  addReviewNodeId,
+  addStepNodeId,
+  applyAddOption,
+  buildWorkflowGraph,
+  getAddableOptionsForTarget,
+  issueUpdateNodeId,
+  moveReviewStepInList,
+  removeReviewStepFromList,
+  removeReviewSubWorkflowInList,
+  removeStepFromList,
+  resolveSelectedNode,
+  reviewStepNodeId,
+  reviewTriggerNodeId,
+  SELECTED_NODE_KIND,
+  slackNodeId,
+  stepNodeId,
+  summarizeWorkflowStep,
+  updateReviewStepInList,
+  updateStepInList,
+  WORKFLOW_EDGE_TYPE,
+  WORKFLOW_NODE_TYPE,
+  WORKFLOW_STEP_TYPE,
+  WORKTREE_NODE_ID,
+} from "./workflowGraph.js";
+
+const baseContext = {
+  detectedAgents: [{ id: "claude", name: "Claude Code" }],
+  llmModels: [{ id: "qwen3-4b-instruct-2507", name: "Qwen 3" }],
+  prTemplates: [{ name: "Default", relative_path: ".github/PR.md" }],
+  remoteBranches: ["main", "develop"],
+  jsPackages: [
+    {
+      cwd: ".",
+      name: "root",
+      package_manager: "pnpm",
+      scripts: [{ name: "test", command: "vitest run" }],
+    },
+  ],
+  jsInstallTargets: [{ cwd: ".", name: "root", package_manager: "pnpm" }],
+  primaryJsPm: "pnpm",
+};
+
+const baseProject = {
+  id: 1,
+  name: "KlingKrunk",
+  issue_source: ISSUE_HOSTING.JIRA,
+  github_connector_id: "gh-1",
+};
+
+describe("workflowGraph", () => {
+  it("builds a minimal graph for an empty workflow with worktree and main add node", () => {
+    const graph = buildWorkflowGraph({
+      form: { branchTemplate: "feat/{key}", baseBranch: "main", steps: [] },
+      project: baseProject,
+      context: baseContext,
+    });
+
+    expect(graph.nodes.map((n) => n.id)).toEqual([
+      WORKTREE_NODE_ID,
+      ADD_MAIN_NODE_ID,
+    ]);
+    expect(graph.nodes[0].type).toBe(WORKFLOW_NODE_TYPE.WORKTREE);
+    expect(graph.nodes[0].data).toMatchObject({
+      branchTemplate: "feat/{key}",
+      baseBranch: "main",
+      isValid: true,
+    });
+    expect(graph.nodes[1].type).toBe(WORKFLOW_NODE_TYPE.ADD_NODE);
+    expect(graph.edges).toHaveLength(1);
+    expect(graph.edges[0]).toMatchObject({
+      source: WORKTREE_NODE_ID,
+      target: ADD_MAIN_NODE_ID,
+      type: WORKFLOW_EDGE_TYPE.ADD,
+    });
+  });
+
+  it("renders main steps, Slack, issue updates, review sub-workflows, and plus nodes", () => {
+    const scriptStep = {
+      ...makeScriptStep("Run tests", "pnpm test", { localKey: 10 }),
+      slackNotification: makeSlackNotification({
+        channel_id: "C123",
+        message_template: "Done",
+      }),
+      issueUpdate: makeIssueUpdate({ status: "In Progress" }),
+    };
+    const subStep = {
+      ...makeScriptStep("Verify fix", "pnpm lint", { localKey: 30 }),
+      slackNotification: makeSlackNotification({
+        channel_id: "C456",
+        message_template: "Fixed",
+      }),
+    };
+    const prStep = {
+      ...makeCreatePrStep("Open PR", null, { ...baseContext, localKey: 20 }),
+      reviewSubWorkflow: [subStep],
+    };
+
+    const graph = buildWorkflowGraph({
+      form: {
+        branchTemplate: "{key}-{title}",
+        baseBranch: "",
+        steps: [scriptStep, prStep],
+      },
+      project: baseProject,
+      context: baseContext,
+    });
+
+    const nodeIds = graph.nodes.map((n) => n.id);
+    expect(nodeIds).toEqual([
+      WORKTREE_NODE_ID,
+      stepNodeId(10),
+      slackNodeId(10),
+      issueUpdateNodeId(10),
+      addStepNodeId(10),
+      stepNodeId(20),
+      reviewTriggerNodeId(20),
+      reviewStepNodeId(20, 30),
+      slackNodeId(30),
+      addReviewNodeId(20),
+      addStepNodeId(20),
+      ADD_MAIN_NODE_ID,
+    ]);
+
+    const byId = Object.fromEntries(graph.nodes.map((n) => [n.id, n]));
+    // Attached nodes sit to the right of their parent step
+    expect(byId[slackNodeId(10)].position.x).toBeGreaterThan(
+      byId[stepNodeId(10)].position.x,
+    );
+    expect(byId[issueUpdateNodeId(10)].position.y).toBeGreaterThan(
+      byId[slackNodeId(10)].position.y,
+    );
+    // Review sub-workflow lays out horizontally
+    expect(byId[reviewStepNodeId(20, 30)].position.x).toBeGreaterThan(
+      byId[reviewTriggerNodeId(20)].position.x,
+    );
+    expect(byId[addReviewNodeId(20)].position.x).toBeGreaterThan(
+      byId[reviewStepNodeId(20, 30)].position.x,
+    );
+    // Next main step sits below all attached nodes of step 10
+    expect(byId[stepNodeId(20)].position.y).toBeGreaterThan(
+      byId[addStepNodeId(10)].position.y,
+    );
+  });
+
+  it("summarizes all 7 step types and surfaces warnings", () => {
+    const ai = summarizeWorkflowStep(
+      makeAiAgentStep("", { agent: "codex", prompt: "Fix {key}" }),
+      { project: baseProject, context: baseContext },
+    );
+    expect(ai.typeLabel).toBe("AI Agent");
+    expect(ai.warning).toBe("Not detected on this machine");
+    expect(ai.isValid).toBe(true);
+
+    const gh = summarizeWorkflowStep(makeGithubMcpStep("", null), {
+      project: { ...baseProject, github_connector_id: null },
+      context: baseContext,
+    });
+    expect(gh.typeLabel).toBe("GitHub MCP");
+    expect(gh.warning).toBe("No GitHub account assigned to project");
+
+    const cp = summarizeWorkflowStep(
+      makeCommitPushStep("", null, baseContext),
+      {
+        project: baseProject,
+        context: baseContext,
+      },
+    );
+    expect(cp.typeLabel).toBe("Commit & Push");
+    expect(cp.subtitle).toContain("{issue_key}");
+
+    const pr = summarizeWorkflowStep(
+      makeCreatePrStep(
+        "Ship",
+        { draft: true, base_branch: "develop" },
+        baseContext,
+      ),
+      { project: baseProject, context: baseContext },
+    );
+    expect(pr.title).toBe("Ship");
+    expect(pr.subtitle).toBe("Draft PR → develop");
+
+    const jsInstall = summarizeWorkflowStep(
+      makeJsInstallStep("", null, baseContext),
+      { project: baseProject, context: baseContext },
+    );
+    expect(jsInstall.subtitle).toBe("pnpm install");
+
+    const jsScript = summarizeWorkflowStep(
+      makeJsScriptStep("", null, baseContext),
+      { project: baseProject, context: baseContext },
+    );
+    expect(jsScript.subtitle).toBe("pnpm run test");
+  });
+
+  it("filters valid addable options by target position and existing attachments", () => {
+    const scriptStep = makeScriptStep("Test", "pnpm test", { localKey: 1 });
+    const prStep = makeCreatePrStep("PR", null, {
+      ...baseContext,
+      localKey: 2,
+    });
+    const form = { steps: [scriptStep, prStep] };
+
+    // Main end: all 5 core steps + 2 JS steps, no attachments
+    const mainOpts = getAddableOptionsForTarget({
+      target: { kind: ADD_TARGET_KIND.MAIN_END },
+      form,
+      project: baseProject,
+      context: baseContext,
+    });
+    expect(mainOpts.attachmentOptions).toEqual([]);
+    expect(mainOpts.stepOptions.map((o) => o.stepType)).toEqual([
+      "script",
+      "ai_agent",
+      "github_mcp",
+      "commit_push",
+      "create_pull_request",
+      "js_install",
+      "js_script",
+    ]);
+
+    // Script step: Slack + Jira Issue Update, NO PR Review Sub-Workflow
+    const scriptOpts = getAddableOptionsForTarget({
+      target: { kind: ADD_TARGET_KIND.STEP, stepLocalKey: 1 },
+      form,
+      project: baseProject,
+      context: baseContext,
+    });
+    expect(scriptOpts.attachmentOptions.map((o) => o.kind)).toEqual([
+      ADD_ELEMENT_KIND.SLACK_NOTIFICATION,
+      ADD_ELEMENT_KIND.ISSUE_UPDATE,
+    ]);
+    expect(scriptOpts.attachmentOptions[1].label).toBe("Jira Issue Update");
+
+    // PR step with GitHub hosting: includes Slack, GitHub Issue Update, and PR Review Sub-Workflow
+    const prOpts = getAddableOptionsForTarget({
+      target: { kind: ADD_TARGET_KIND.STEP, stepLocalKey: 2 },
+      form,
+      project: { ...baseProject, issue_source: ISSUE_HOSTING.GITHUB },
+      context: baseContext,
+    });
+    expect(prOpts.attachmentOptions.map((o) => o.kind)).toEqual([
+      ADD_ELEMENT_KIND.SLACK_NOTIFICATION,
+      ADD_ELEMENT_KIND.ISSUE_UPDATE,
+      ADD_ELEMENT_KIND.REVIEW_SUB_WORKFLOW,
+    ]);
+    expect(prOpts.attachmentOptions[1].label).toBe("GitHub Issue Update");
+
+    // Once Slack is attached and review sub-workflow is enabled, they disappear from addable list
+    prStep.slackNotification = makeSlackNotification();
+    prStep.reviewSubWorkflowEnabled = true;
+    const prOptsAfter = getAddableOptionsForTarget({
+      target: { kind: ADD_TARGET_KIND.STEP, stepLocalKey: 2 },
+      form,
+      project: { ...baseProject, issue_source: "unsupported" },
+      context: baseContext,
+    });
+    expect(prOptsAfter.attachmentOptions).toEqual([]);
+
+    // Review branch end: excludes create_pull_request
+    const reviewOpts = getAddableOptionsForTarget({
+      target: { kind: ADD_TARGET_KIND.REVIEW_END, parentLocalKey: 2 },
+      form,
+      project: baseProject,
+      context: baseContext,
+    });
+    expect(reviewOpts.stepOptions.map((o) => o.stepType)).not.toContain(
+      "create_pull_request",
+    );
+    expect(reviewOpts.stepOptions.map((o) => o.stepType)).toContain("ai_agent");
+    expect(reviewOpts.stepOptions.map((o) => o.stepType)).toContain(
+      "commit_push",
+    );
+  });
+
+  it("applies confirmed add options and returns the inserted node ID for selection", () => {
+    const first = makeScriptStep("First", "echo 1", { localKey: 100 });
+    const pr = makeCreatePrStep("PR", null, { ...baseContext, localKey: 200 });
+
+    // 1. Insert AI Agent after first step
+    const afterInsert = applyAddOption({
+      steps: [first, pr],
+      target: { kind: ADD_TARGET_KIND.STEP, stepLocalKey: 100 },
+      option: { kind: ADD_ELEMENT_KIND.STEP, stepType: "ai_agent" },
+      context: baseContext,
+    });
+    expect(afterInsert.steps).toHaveLength(3);
+    expect(afterInsert.steps[1].stepType).toBe("ai_agent");
+    expect(afterInsert.selectedNodeId).toBe(
+      stepNodeId(afterInsert.steps[1].localKey),
+    );
+
+    // 2. Attach Slack notification to first step
+    const afterSlack = applyAddOption({
+      steps: afterInsert.steps,
+      target: { kind: ADD_TARGET_KIND.STEP, stepLocalKey: 100 },
+      option: { kind: ADD_ELEMENT_KIND.SLACK_NOTIFICATION },
+      context: baseContext,
+    });
+    expect(afterSlack.steps[0].slackNotification).toBeTruthy();
+    expect(afterSlack.selectedNodeId).toBe(slackNodeId(100));
+
+    // 3. Attach Issue Update to first step
+    const afterIssue = applyAddOption({
+      steps: afterSlack.steps,
+      target: { kind: ADD_TARGET_KIND.STEP, stepLocalKey: 100 },
+      option: { kind: ADD_ELEMENT_KIND.ISSUE_UPDATE },
+      context: baseContext,
+    });
+    expect(afterIssue.steps[0].issueUpdate).toBeTruthy();
+    expect(afterIssue.selectedNodeId).toBe(issueUpdateNodeId(100));
+
+    // 4. Enable PR Review Sub-Workflow on PR step
+    const afterReviewEnable = applyAddOption({
+      steps: afterIssue.steps,
+      target: { kind: ADD_TARGET_KIND.STEP, stepLocalKey: 200 },
+      option: { kind: ADD_ELEMENT_KIND.REVIEW_SUB_WORKFLOW },
+      context: baseContext,
+    });
+    expect(afterReviewEnable.steps[2].reviewSubWorkflowEnabled).toBe(true);
+    expect(afterReviewEnable.selectedNodeId).toBe(reviewTriggerNodeId(200));
+
+    // 5. Add review sub-step to PR step
+    const afterSubStep = applyAddOption({
+      steps: afterReviewEnable.steps,
+      target: { kind: ADD_TARGET_KIND.REVIEW_END, parentLocalKey: 200 },
+      option: { kind: ADD_ELEMENT_KIND.REVIEW_STEP, stepType: "script" },
+      context: baseContext,
+    });
+    expect(afterSubStep.steps[2].reviewSubWorkflow).toHaveLength(1);
+    const subKey = afterSubStep.steps[2].reviewSubWorkflow[0].localKey;
+    expect(afterSubStep.selectedNodeId).toBe(reviewStepNodeId(200, subKey));
+
+    // 6. Reject create_pull_request inside review sub-workflow
+    const rejected = applyAddOption({
+      steps: afterSubStep.steps,
+      target: { kind: ADD_TARGET_KIND.REVIEW_END, parentLocalKey: 200 },
+      option: {
+        kind: ADD_ELEMENT_KIND.REVIEW_STEP,
+        stepType: "create_pull_request",
+      },
+      context: baseContext,
+    });
+    expect(rejected.selectedNodeId).toBeNull();
+    expect(rejected.steps[2].reviewSubWorkflow).toHaveLength(1);
+  });
+
+  it("resolves selected nodes across worktree, steps, attachments, and review sub-steps", () => {
+    const sub = {
+      ...makeScriptStep("Sub", "pnpm test", { localKey: 3 }),
+      slackNotification: makeSlackNotification({ channel_id: "C1" }),
+    };
+    const pr = {
+      ...makeCreatePrStep("PR", null, { ...baseContext, localKey: 2 }),
+      slackNotification: makeSlackNotification({ channel_id: "C2" }),
+      issueUpdate: makeIssueUpdate({ status: "Done" }),
+      reviewSubWorkflow: [sub],
+    };
+    const form = { steps: [pr] };
+
+    expect(resolveSelectedNode(form, WORKTREE_NODE_ID)?.kind).toBe(
+      SELECTED_NODE_KIND.WORKTREE,
+    );
+    expect(resolveSelectedNode(form, stepNodeId(2))?.kind).toBe(
+      SELECTED_NODE_KIND.STEP,
+    );
+    expect(resolveSelectedNode(form, slackNodeId(2))?.kind).toBe(
+      SELECTED_NODE_KIND.SLACK,
+    );
+    expect(resolveSelectedNode(form, issueUpdateNodeId(2))?.kind).toBe(
+      SELECTED_NODE_KIND.ISSUE_UPDATE,
+    );
+    expect(resolveSelectedNode(form, reviewTriggerNodeId(2))?.kind).toBe(
+      SELECTED_NODE_KIND.REVIEW_TRIGGER,
+    );
+    expect(resolveSelectedNode(form, reviewStepNodeId(2, 3))?.kind).toBe(
+      SELECTED_NODE_KIND.REVIEW_STEP,
+    );
+    expect(resolveSelectedNode(form, slackNodeId(3))?.subStepIndex).toBe(0);
+    expect(resolveSelectedNode(form, "step:999")).toBeNull();
+  });
+
+  it("mutates main steps and review sub-workflow steps immutably", () => {
+    const s1 = makeScriptStep("One", "echo 1", { localKey: 1 });
+    const sub1 = makeScriptStep("Sub1", "echo s1", { localKey: 11 });
+    const sub2 = makeScriptStep("Sub2", "echo s2", { localKey: 12 });
+    const pr = {
+      ...makeCreatePrStep("PR", null, { ...baseContext, localKey: 2 }),
+      reviewSubWorkflowEnabled: true,
+      reviewSubWorkflow: [sub1, sub2],
+    };
+
+    const updated = updateStepInList([s1, pr], 0, { command: "echo 1b" });
+    expect(updated[0].command).toBe("echo 1b");
+    expect(s1.command).toBe("echo 1");
+
+    const removed = removeStepFromList(updated, 0);
+    expect(removed).toHaveLength(1);
+    expect(removed[0].stepType).toBe(WORKFLOW_STEP_TYPE.CREATE_PULL_REQUEST);
+
+    const updatedSub = updateReviewStepInList([s1, pr], 1, 0, {
+      label: "Sub1-edited",
+    });
+    expect(updatedSub[1].reviewSubWorkflow[0].label).toBe("Sub1-edited");
+
+    const movedSub = moveReviewStepInList(updatedSub, 1, 0, 1);
+    expect(movedSub[1].reviewSubWorkflow.map((s) => s.localKey)).toEqual([
+      12, 11,
+    ]);
+
+    const removedSub = removeReviewStepFromList(movedSub, 1, 0);
+    expect(removedSub[1].reviewSubWorkflow.map((s) => s.localKey)).toEqual([
+      11,
+    ]);
+
+    const clearedReview = removeReviewSubWorkflowInList(removedSub, 1);
+    expect(clearedReview[1].reviewSubWorkflow).toEqual([]);
+    expect(clearedReview[1].reviewSubWorkflowEnabled).toBe(false);
+  });
+});

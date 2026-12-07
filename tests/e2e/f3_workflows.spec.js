@@ -43,13 +43,14 @@ test.describe("Tier 1 — F3 Workflows Builder Core Flows", () => {
     await expect(app.workflows.deleteWorkflowButton).toHaveCount(0);
 
     // Wait for remote branches to populate
+    await app.workflows.openWorktreeConfig();
     await expect(
       app.workflows.baseBranchSelect.locator("option[value='develop']"),
     ).toHaveCount(1);
 
     await app.workflows.nameInput.fill("Feature Flow");
     await app.workflows.branchTemplateInput.fill("feat/{key}");
-    await app.page
+    await app.workflows.drawer
       .getByRole("button", { name: "{ai-title}", exact: true })
       .click();
     await expect(app.workflows.branchTemplateInput).toHaveValue(
@@ -60,9 +61,8 @@ test.describe("Tier 1 — F3 Workflows Builder Core Flows", () => {
     );
 
     await app.workflows.baseBranchSelect.selectOption("develop");
-    await app.workflows.addStep("Add Script Step");
-    const step1Card = app.workflows.stepCard(0);
-    await step1Card.getByLabel("Command").fill("pnpm test");
+    await app.workflows.addStep("script");
+    await app.workflows.drawer.getByLabel("Command").fill("pnpm test");
 
     await app.workflows.createWorkflow();
 
@@ -115,9 +115,10 @@ test.describe("Tier 1 — F3 Workflows Builder Core Flows", () => {
 
     await app.workflows.selectWorkflow(/Release/);
     await expect(app.workflows.nameInput).toHaveValue("Release");
+    await app.workflows.openWorktreeConfig();
     await expect(app.workflows.baseBranchSelect).toHaveValue("release/v1");
     await expect(
-      app.page.getByText("release/v1 (not in remote refs)"),
+      app.workflows.drawer.getByText("release/v1 (not in remote refs)"),
     ).toBeAttached();
 
     await app.workflows.nameInput.fill("Release v2");
@@ -224,72 +225,85 @@ test.describe("Tier 1 — F3 Workflows Builder Core Flows", () => {
 
     await openProjectWorkflows(app);
 
-    // Wait for project context (tech buttons, remote branches, PR templates)
+    // Wait for project context (tech options, remote branches, PR templates)
+    await app.workflows.openAddMainDialog();
     await expect(
-      app.workflows.addStepButton("Install pnpm dependencies"),
+      app.workflows.addDialogOption("step:js_install"),
     ).toBeVisible();
-    await expect(app.workflows.addStepButton("Run pnpm script")).toBeVisible();
+    await expect(app.workflows.addDialogOption("step:js_script")).toBeVisible();
+    await app.workflows.cancelAddButton.click();
 
     await app.workflows.nameInput.fill("All 7 Steps");
 
     // 1. Script
-    await app.workflows.addStep("Add Script Step");
-    const s1 = app.workflows.stepCard(0);
-    await s1.getByLabel(/Label/).fill("Build");
-    await s1.getByLabel("Command").fill("pnpm build");
+    await app.workflows.addStep("script");
+    await app.workflows.drawer.getByLabel(/Label/).fill("Build");
+    await app.workflows.drawer.getByLabel("Command").fill("pnpm build");
 
     // 2. AI Agent
-    await app.workflows.addStep("Add AI Agent Step");
-    const s2 = app.workflows.stepCard(1);
-    await s2.getByLabel("Coding Agent").selectOption("claude");
-    await s2.getByLabel("Model").selectOption("sonnet");
-    await s2.getByLabel("Effort").selectOption("high");
-    await s2.getByLabel("Permissions").selectOption("acceptEdits");
-    await s2
+    await app.workflows.addStep("ai_agent");
+    await app.workflows.drawer
+      .getByLabel("Coding Agent")
+      .selectOption("claude");
+    await app.workflows.drawer.getByLabel("Model").selectOption("sonnet");
+    await app.workflows.drawer.getByLabel("Effort").selectOption("high");
+    await app.workflows.drawer
+      .getByLabel("Permissions")
+      .selectOption("acceptEdits");
+    await app.workflows.drawer
       .getByLabel(
         "Run interactively in terminal (waits for session exit before next step)",
       )
       .check();
-    await s2.getByLabel("Prompt").fill("Solve {key}");
+    await app.workflows.drawer.getByLabel("Prompt").fill("Solve {key}");
 
     // 3. GitHub MCP
-    await app.workflows.addStep("Add GitHub MCP Step");
-    const s3 = app.workflows.stepCard(2);
-    await s3
+    await app.workflows.addStep("github_mcp");
+    await app.workflows.drawer
       .getByLabel("GitHub MCP Tool")
       .selectOption("pull_request_review_write");
-    await s3.getByLabel("Pull Request #").fill("42");
-    await s3.getByLabel("Review Event").selectOption("APPROVE");
+    await app.workflows.drawer.getByLabel("Pull Request #").fill("42");
+    await app.workflows.drawer
+      .getByLabel("Review Event")
+      .selectOption("APPROVE");
 
     // 4. Commit & Push
-    await app.workflows.addStep("Add Commit & Push Step");
-    const s4 = app.workflows.stepCard(3);
-    await expect(s4.getByLabel("AI Agent for Summary")).toHaveValue("local");
-    await expect(s4.getByText(/Preview: PROJ-123:/)).toBeVisible();
+    await app.workflows.addStep("commit_push");
+    await expect(
+      app.workflows.drawer.getByLabel("AI Agent for Summary"),
+    ).toHaveValue("local");
+    await expect(
+      app.workflows.drawer.getByText(/Preview: PROJ-123:/),
+    ).toBeVisible();
 
     // 5. Create Pull Request
-    await app.workflows.addStep("Add Create Pull Request Step");
-    const s5 = app.workflows.stepCard(4);
-    await expect(s5.getByLabel("PR Template")).toHaveValue(
+    await app.workflows.addStep("create_pull_request");
+    await expect(app.workflows.drawer.getByLabel("PR Template")).toHaveValue(
       ".github/pull_request_template.md",
     );
-    await s5.getByLabel("PR Template").selectOption("");
-    await expect(s5.getByLabel("Custom PR Description Template")).toBeVisible();
-    await s5.getByLabel("PR State").selectOption("draft");
+    await app.workflows.drawer.getByLabel("PR Template").selectOption("");
+    await expect(
+      app.workflows.drawer.getByLabel("Custom PR Description Template"),
+    ).toBeVisible();
+    await app.workflows.drawer.getByLabel("PR State").selectOption("draft");
 
     // 6. JS Install
-    await app.workflows.addStep("Install pnpm dependencies");
-    const s6 = app.workflows.stepCard(5);
-    await s6.getByLabel(/Additional Arguments/).fill("--frozen-lockfile");
-    await expect(s6.locator("code")).toContainText(
+    await app.workflows.addStep("js_install");
+    await app.workflows.drawer
+      .getByLabel(/Additional Arguments/)
+      .fill("--frozen-lockfile");
+    await expect(app.workflows.drawer.locator("code")).toContainText(
       "pnpm install --frozen-lockfile",
     );
 
     // 7. JS Script
-    await app.workflows.addStep("Run pnpm script");
-    const s7 = app.workflows.stepCard(6);
-    await s7.getByLabel(/Working Directory/).selectOption("apps/web");
-    await expect(s7.locator("code").first()).toContainText("npm run dev");
+    await app.workflows.addStep("js_script");
+    await app.workflows.drawer
+      .getByLabel(/Working Directory/)
+      .selectOption("apps/web");
+    await expect(app.workflows.drawer.locator("code").first()).toContainText(
+      "npm run dev",
+    );
 
     await app.workflows.createWorkflow();
     await expect(app.page.getByText("Workflow saved.")).toBeVisible();
@@ -352,40 +366,37 @@ test.describe("Tier 1 — F3 Workflows Builder Core Flows", () => {
 
     await openProjectWorkflows(app);
 
-    await app.workflows.addStep("Add Script Step");
-    await app.workflows.addStep("Add AI Agent Step");
-    await app.workflows.addStep("Add Script Step");
+    await app.workflows.addStep("script");
+    await app.workflows.drawer.getByLabel(/Label/).fill("Step A");
+    await app.workflows.drawer.getByLabel("Command").fill("echo A");
 
-    const stepCard1 = app.workflows.stepCard(0);
-    const stepCard2 = app.workflows.stepCard(1);
-    const stepCard3 = app.workflows.stepCard(2);
+    await app.workflows.addStep("ai_agent");
+    await app.workflows.drawer.getByLabel(/Label/).fill("Step B");
+    await app.workflows.drawer.getByLabel("Prompt").fill("Do B");
 
-    await stepCard1.getByLabel(/Label/).fill("Step A");
-    await stepCard1.getByLabel("Command").fill("echo A");
-
-    await stepCard2.getByLabel(/Label/).fill("Step B");
-    await stepCard2.getByLabel("Prompt").fill("Do B");
-
-    await stepCard3.getByLabel(/Label/).fill("Step C");
-    await stepCard3.getByLabel("Command").fill("echo C");
-
+    await app.workflows.addStep("script");
+    await app.workflows.drawer.getByLabel(/Label/).fill("Step C");
+    await app.workflows.drawer.getByLabel("Command").fill("echo C");
     await expect(
-      stepCard1.getByRole("button", { name: "Move step up" }),
-    ).toBeDisabled();
-    await expect(
-      stepCard3.getByRole("button", { name: "Move step down" }),
+      app.workflows.drawer.getByRole("button", { name: "Move step down" }),
     ).toBeDisabled();
 
-    // Move Step A down -> Step B becomes first user step (index 0), Step A becomes second (index 1)
-    await stepCard1.getByRole("button", { name: "Move step down" }).click();
-    await expect(stepCard1.getByLabel(/Label/)).toHaveValue("Step B");
-    await expect(stepCard2.getByLabel(/Label/)).toHaveValue("Step A");
+    // Open Step A (index 0) -> Move up is disabled, move down swaps A & B
+    await app.workflows.openStepConfig(0);
+    await expect(
+      app.workflows.drawer.getByRole("button", { name: "Move step up" }),
+    ).toBeDisabled();
+    await app.workflows.drawer
+      .getByRole("button", { name: "Move step down" })
+      .click();
+    await expect(app.workflows.stepNodes.nth(0)).toContainText("Step B");
+    await expect(app.workflows.stepNodes.nth(1)).toContainText("Step A");
 
-    // Remove middle step (Step A)
-    await stepCard2
+    // Remove middle step (Step A, still selected in drawer)
+    await app.workflows.drawer
       .getByRole("button", { name: "Remove step", exact: true })
       .click();
-    await expect(app.workflows.stepCards).toHaveCount(2);
+    await expect(app.workflows.stepNodes).toHaveCount(2);
 
     await app.workflows.saveChanges();
     await expect(app.page.getByText("Workflow saved.")).toBeVisible();
@@ -425,15 +436,15 @@ test.describe("Tier 1 — F3 Workflows Builder Core Flows", () => {
     );
 
     await openProjectWorkflows(app);
-    const stepCard = app.workflows.stepCard(0);
-    await stepCard
-      .getByRole("button", { name: /Add Slack Notification Side-kick/ })
-      .click();
+    await app.workflows.attachToStep(0, "attach:slack_notification");
+    await expect(app.workflows.slackNodes).toHaveCount(1);
 
-    await expect(stepCard.getByText("Side-kick")).toBeVisible();
-    await expect(stepCard.getByText("Slack Notification")).toBeVisible();
-    const channelInput = stepCard.getByLabel("Channel ID");
-    const msgInput = stepCard.getByLabel("Message Template");
+    await expect(app.workflows.drawer.getByText("Side-kick")).toBeVisible();
+    await expect(
+      app.workflows.drawer.getByText("Slack Notification"),
+    ).toBeVisible();
+    const channelInput = app.workflows.drawer.getByLabel("Channel ID");
+    const msgInput = app.workflows.drawer.getByLabel("Message Template");
     await expect(msgInput).toHaveValue(/\{step_label\}/);
 
     for (const token of [
@@ -447,16 +458,16 @@ test.describe("Tier 1 — F3 Workflows Builder Core Flows", () => {
       "{step_output}",
     ]) {
       await expect(
-        stepCard.getByRole("button", { name: token, exact: true }),
+        app.workflows.drawer.getByRole("button", { name: token, exact: true }),
       ).toBeVisible();
     }
 
     await channelInput.fill("C0123456789");
     await msgInput.fill("");
-    await stepCard
+    await app.workflows.drawer
       .getByRole("button", { name: "{pr_url}", exact: true })
       .click();
-    await stepCard
+    await app.workflows.drawer
       .getByRole("button", { name: "{step_status}", exact: true })
       .click();
     await expect(msgInput).toHaveValue("{pr_url}{step_status}");
@@ -471,7 +482,11 @@ test.describe("Tier 1 — F3 Workflows Builder Core Flows", () => {
     });
 
     await app.clearCalls();
-    await stepCard.getByRole("button", { name: "Remove", exact: true }).click();
+    await app.workflows.openSlackConfig(0);
+    await app.workflows.drawer
+      .getByRole("button", { name: "Remove", exact: true })
+      .click();
+    await expect(app.workflows.slackNodes).toHaveCount(0);
     await app.workflows.saveChanges();
     await expect(app.page.getByText("Workflow saved.")).toBeVisible();
 
@@ -556,11 +571,13 @@ test.describe("Tier 1 — F3 Workflows Builder Core Flows", () => {
       "Release Pipeline - Copy",
     );
     await expect(app.workflows.defaultCheckbox).not.toBeChecked();
+    await app.workflows.openWorktreeConfig();
     await expect(app.workflows.branchTemplateInput).toHaveValue(
       "release/{key}-{title}",
     );
     await expect(app.workflows.baseBranchSelect).toHaveValue("develop");
-    await expect(app.workflows.stepCards).toHaveCount(2);
+    await expect(app.workflows.stepNodes).toHaveCount(2);
+    await expect(app.workflows.slackNodes).toHaveCount(1);
 
     const createCalls = await app.getCalls("create_project_workflow");
     expect(createCalls).toHaveLength(1);
@@ -617,6 +634,120 @@ test.describe("Tier 1 — F3 Workflows Builder Core Flows", () => {
       "Failed to duplicate workflow",
     );
   });
+
+  test("T1.8 Flow canvas renders compact nodes, preserves unsaved SideDrawer edits on close, and filters Dialog options by position", async ({
+    app,
+  }) => {
+    const wf = createWorkflow({
+      id: 1,
+      project_id: 1,
+      name: "Flow Canvas WF",
+      is_default: true,
+      branch_template: "feat/{key}",
+      steps: [
+        {
+          id: 101,
+          workflow_id: 1,
+          step_order: 0,
+          step_type: "script",
+          label: "Run Lint",
+          command: "pnpm lint",
+          slack_notification: null,
+          issue_update: null,
+        },
+      ],
+    });
+    const otherWf = createWorkflow({
+      id: 2,
+      project_id: 1,
+      name: "Other WF",
+      is_default: false,
+      branch_template: "fix/{key}",
+      steps: [],
+    });
+
+    await app.boot(
+      createPopulatedSeed({
+        workflows: [wf, otherWf],
+        codingAgents: createCodingAgents(),
+      }),
+    );
+
+    await openProjectWorkflows(app);
+
+    // Compact nodes rendered on the @xyflow/svelte canvas
+    await expect(app.workflows.canvas).toBeVisible();
+    await expect(app.workflows.worktreeNode).toContainText("Create Worktree");
+    await expect(app.workflows.worktreeNode).toContainText("feat/{key}");
+    await expect(app.workflows.stepNodes).toHaveCount(1);
+    await expect(app.workflows.stepNodes.first()).toContainText("Run Lint");
+    await expect(app.workflows.stepNodes.first()).toContainText("pnpm lint");
+
+    // Open SideDrawer, make unsaved edit, close drawer -> edit stays in memory and reflects on node
+    await app.workflows.openStepConfig(0);
+    await expect(app.workflows.drawer).toBeVisible();
+    await app.workflows.drawer.getByLabel("Command").fill("pnpm lint --fix");
+    await app.workflows.closeDrawer();
+    await expect(app.workflows.drawer).toBeHidden();
+    await expect(app.workflows.stepNodes.first()).toContainText(
+      "pnpm lint --fix",
+    );
+
+    // Reopening the node shows the unsaved edit still in memory
+    await app.workflows.openStepConfig(0);
+    await expect(app.workflows.drawer.getByLabel("Command")).toHaveValue(
+      "pnpm lint --fix",
+    );
+    await app.workflows.closeDrawer();
+
+    // Plus-button on a Script step offers Slack & Issue Update, but NOT PR Review Sub-Workflow
+    await app.workflows.openAddStepDialog(0);
+    await expect(app.workflows.addDialog).toBeVisible();
+    await expect(app.workflows.confirmAddButton).toBeDisabled();
+    await expect(
+      app.workflows.addDialogOption("attach:slack_notification"),
+    ).toBeVisible();
+    await expect(
+      app.workflows.addDialogOption("attach:issue_update"),
+    ).toBeVisible();
+    await expect(
+      app.workflows.addDialogOption("attach:review_sub_workflow"),
+    ).toHaveCount(0);
+
+    // Confirm Slack notification -> node appears and is automatically selected in SideDrawer
+    await app.workflows.confirmAddOption("attach:slack_notification");
+    await expect(app.workflows.slackNodes).toHaveCount(1);
+    await expect(app.workflows.drawer).toBeVisible();
+    await app.workflows.drawer.getByLabel("Channel ID").fill("C_FLOW");
+    await app.workflows.closeDrawer();
+
+    // Add Create Pull Request step via main plus-button, then attach PR Review Sub-Workflow
+    await app.workflows.addStep("create_pull_request");
+    await expect(app.workflows.stepNodes).toHaveCount(2);
+    await app.workflows.attachToStep(1, "attach:review_sub_workflow");
+    await expect(app.workflows.reviewTriggerNodes).toHaveCount(1);
+
+    // Review branch plus-button lists valid sub-workflow steps and excludes Create Pull Request
+    await app.workflows.openAddReviewDialog(0);
+    await expect(app.workflows.addDialogOption("step:ai_agent")).toBeVisible();
+    await expect(
+      app.workflows.addDialogOption("step:commit_push"),
+    ).toBeVisible();
+    await expect(
+      app.workflows.addDialogOption("step:create_pull_request"),
+    ).toHaveCount(0);
+    await app.workflows.confirmAddOption("step:commit_push");
+    await expect(app.workflows.reviewStepNodes).toHaveCount(1);
+    await expect(app.workflows.drawer).toBeVisible();
+
+    // Switching workflows discards unsaved edits and closes drawer
+    await app.workflows.selectWorkflow(/Other WF/);
+    await expect(app.workflows.drawer).toBeHidden();
+    await expect(app.workflows.stepNodes).toHaveCount(0);
+    await app.workflows.selectWorkflow(/Flow Canvas WF/);
+    await expect(app.workflows.stepNodes.first()).toContainText("pnpm lint");
+    await expect(app.workflows.slackNodes).toHaveCount(0);
+  });
 });
 
 test.describe("Tier 2 — F3 Workflows Boundary & Error Cases", () => {
@@ -639,43 +770,43 @@ test.describe("Tier 2 — F3 Workflows Boundary & Error Cases", () => {
     await app.workflows.nameInput.fill("Valid Name");
     await expect(saveBtn).toBeEnabled();
 
+    await app.workflows.openWorktreeConfig();
     await app.workflows.branchTemplateInput.fill("   ");
     await expect(saveBtn).toBeDisabled();
     await app.workflows.branchTemplateInput.fill("{key}-{title}");
     await expect(saveBtn).toBeEnabled();
 
     // Script step requires command
-    await app.workflows.addStep("Add Script Step");
-    const s1 = app.workflows.stepCard(0);
+    await app.workflows.addStep("script");
     await expect(saveBtn).toBeDisabled();
-    await s1.getByLabel("Command").fill("echo ok");
+    await app.workflows.drawer.getByLabel("Command").fill("echo ok");
     await expect(saveBtn).toBeEnabled();
 
     // AI Agent step requires prompt
-    await app.workflows.addStep("Add AI Agent Step");
-    const s2 = app.workflows.stepCard(1);
+    await app.workflows.addStep("ai_agent");
     await expect(saveBtn).toBeDisabled();
-    await s2.getByLabel("Prompt").fill("Fix bug");
+    await app.workflows.drawer.getByLabel("Prompt").fill("Fix bug");
     await expect(saveBtn).toBeEnabled();
 
     // Create Pull Request with custom template cleared
-    await app.workflows.addStep("Add Create Pull Request Step");
-    const s3 = app.workflows.stepCard(2);
-    await s3.getByLabel("Custom PR Description Template").fill("");
+    await app.workflows.addStep("create_pull_request");
+    await app.workflows.drawer
+      .getByLabel("Custom PR Description Template")
+      .fill("");
     await expect(saveBtn).toBeDisabled();
-    await s3.getByLabel("Custom PR Description Template").fill("## Summary");
+    await app.workflows.drawer
+      .getByLabel("Custom PR Description Template")
+      .fill("## Summary");
     await expect(saveBtn).toBeEnabled();
 
     // Slack sidekick requires Channel ID & Message Template
-    await s1
-      .getByRole("button", { name: /Add Slack Notification Side-kick/ })
-      .click();
+    await app.workflows.attachToStep(0, "attach:slack_notification");
     await expect(saveBtn).toBeDisabled();
-    await s1.getByLabel("Channel ID").fill("C99");
+    await app.workflows.drawer.getByLabel("Channel ID").fill("C99");
     await expect(saveBtn).toBeEnabled();
-    await s1.getByLabel("Message Template").fill("   ");
+    await app.workflows.drawer.getByLabel("Message Template").fill("   ");
     await expect(saveBtn).toBeDisabled();
-    await s1.getByLabel("Message Template").fill("Done!");
+    await app.workflows.drawer.getByLabel("Message Template").fill("Done!");
     await expect(saveBtn).toBeEnabled();
   });
 
@@ -719,24 +850,28 @@ test.describe("Tier 2 — F3 Workflows Boundary & Error Cases", () => {
 
     await openProjectWorkflows(app, 0);
     await expect(app.workflows.heading("Project A")).toBeVisible();
+    await app.workflows.openAddMainDialog();
     await expect(
-      app.workflows.addStepButton("Install pnpm dependencies"),
+      app.workflows.addDialogOption("step:js_install"),
     ).toBeVisible();
+    await app.workflows.cancelAddButton.click();
 
     await app.workflows.saveChanges();
     await expect(app.page.getByText("Workflow saved.")).toBeVisible();
 
     await app.workflows.nameInput.fill("Dirty Draft A");
-    await app.workflows.addStep("Add Script Step");
+    await app.workflows.addStep("script");
     await app.workflows.backToProjects();
 
     await app.projects.openWorkflows(1);
     await expect(app.workflows.heading("Project B")).toBeVisible();
     await expect(app.workflows.nameInput).toHaveValue("Beta WF");
     await expect(app.page.getByText("Workflow saved.")).toHaveCount(0);
-    await expect(
-      app.workflows.addStepButton("Install pnpm dependencies"),
-    ).toHaveCount(0);
+    await app.workflows.openAddMainDialog();
+    await expect(app.workflows.addDialogOption("step:js_install")).toHaveCount(
+      0,
+    );
+    await app.workflows.cancelAddButton.click();
 
     const state = await app.getMockState();
     expect(state.workflows.find((w) => w.id === 1).name).toBe("Alpha WF");
@@ -803,6 +938,7 @@ test.describe("Tier 2 — F3 Workflows Boundary & Error Cases", () => {
     await openProjectWorkflows(app);
 
     // Branch template sanitization & length cap
+    await app.workflows.openWorktreeConfig();
     await app.workflows.branchTemplateInput.fill(
       "feat//..{key}:*{title} test.lock/",
     );
@@ -819,28 +955,27 @@ test.describe("Tier 2 — F3 Workflows Boundary & Error Cases", () => {
     expect(previewText.length).toBeLessThanOrEqual(240);
 
     // insertAtCursor on AI Agent Prompt
-    await app.workflows.addStep("Add AI Agent Step");
-    const stepCard = app.workflows.stepCard(0);
-    const promptEl = stepCard.getByLabel("Prompt");
+    await app.workflows.addStep("ai_agent");
+    const promptEl = app.workflows.drawer.getByLabel("Prompt");
     await promptEl.fill("Hello world");
     await promptEl.evaluate((el) => {
       el.focus();
       el.setSelectionRange(6, 6);
     });
-    await stepCard.getByRole("button", { name: "{key}", exact: true }).click();
+    await app.workflows.drawer
+      .getByRole("button", { name: "{key}", exact: true })
+      .click();
     await expect(promptEl).toHaveValue("Hello {key}world");
 
     // insertAtCursor on Slack Message Template
-    await stepCard
-      .getByRole("button", { name: /Add Slack Notification Side-kick/ })
-      .click();
-    const slackMsg = stepCard.getByLabel("Message Template");
+    await app.workflows.attachToStep(0, "attach:slack_notification");
+    const slackMsg = app.workflows.drawer.getByLabel("Message Template");
     await slackMsg.fill("Status:  done");
     await slackMsg.evaluate((el) => {
       el.focus();
       el.setSelectionRange(8, 8);
     });
-    await stepCard
+    await app.workflows.drawer
       .getByRole("button", { name: "{step_status}", exact: true })
       .click();
     await expect(slackMsg).toHaveValue("Status: {step_status} done");
@@ -860,33 +995,42 @@ test.describe("Tier 2 — F3 Workflows Boundary & Error Cases", () => {
 
     await openProjectWorkflows(app);
 
+    await app.workflows.openWorktreeConfig();
     const baseBranchOptions = app.workflows.baseBranchSelect.locator("option");
     await expect(baseBranchOptions).toHaveCount(1);
     await expect(baseBranchOptions.first()).toHaveText(
       "Current HEAD (default)",
     );
-    await expect(app.workflows.addStepButton(/Install/)).toHaveCount(0);
+    await app.workflows.openAddMainDialog();
+    await expect(app.workflows.addDialogOption("step:js_install")).toHaveCount(
+      0,
+    );
+    await app.workflows.cancelAddButton.click();
 
     // AI Agent without detected agents disables save
-    await app.workflows.addStep("Add AI Agent Step");
-    const s1 = app.workflows.stepCard(0);
+    await app.workflows.addStep("ai_agent");
     await expect(
-      s1.getByText(
+      app.workflows.drawer.getByText(
         "No supported coding agents detected (e.g. Claude Code, Antigravity).",
       ),
     ).toBeVisible();
     await expect(app.workflows.createWorkflowButton).toBeDisabled();
 
-    await s1.getByRole("button", { name: "Remove step", exact: true }).click();
+    await app.workflows.drawer
+      .getByRole("button", { name: "Remove step", exact: true })
+      .click();
 
     // Create PR without repo templates defaults to custom template & main base branch
-    await app.workflows.addStep("Add Create Pull Request Step");
-    const prStep = app.workflows.stepCard(0);
+    await app.workflows.addStep("create_pull_request");
     await expect(
-      prStep.getByText("No PR template found in repository"),
+      app.workflows.drawer.getByText("No PR template found in repository"),
     ).toBeVisible();
-    await expect(prStep.getByLabel("PR Template")).toHaveValue("");
-    await expect(prStep.getByLabel("Base Branch")).toHaveValue("main");
+    await expect(app.workflows.drawer.getByLabel("PR Template")).toHaveValue(
+      "",
+    );
+    await expect(app.workflows.drawer.getByLabel("Base Branch")).toHaveValue(
+      "main",
+    );
     await expect(app.workflows.createWorkflowButton).toBeEnabled();
   });
 
@@ -941,22 +1085,29 @@ test.describe("Tier 2 — F3 Workflows Boundary & Error Cases", () => {
 
     await openProjectWorkflows(app);
     await app.workflows.nameInput.fill("Antigravity Pipeline");
-    await app.workflows.addStep("Add AI Agent Step");
+    await app.workflows.addStep("ai_agent");
 
-    const stepCard = app.workflows.stepCard(0);
-    await stepCard.getByLabel("Coding Agent").selectOption("antigravity");
+    await app.workflows.drawer
+      .getByLabel("Coding Agent")
+      .selectOption("antigravity");
 
-    await expect(stepCard.getByLabel("Effort")).toHaveCount(0);
+    await expect(app.workflows.drawer.getByLabel("Effort")).toHaveCount(0);
     await expect(
-      stepCard.getByLabel("Run in sandbox (terminal restrictions enabled)"),
+      app.workflows.drawer.getByLabel(
+        "Run in sandbox (terminal restrictions enabled)",
+      ),
     ).toBeVisible();
 
-    await stepCard.getByLabel("Model").selectOption("gemini-4-neon-high");
-    await stepCard.getByLabel("Permissions").selectOption("accept-edits");
-    await stepCard
+    await app.workflows.drawer
+      .getByLabel("Model")
+      .selectOption("gemini-4-neon-high");
+    await app.workflows.drawer
+      .getByLabel("Permissions")
+      .selectOption("accept-edits");
+    await app.workflows.drawer
       .getByLabel("Run in sandbox (terminal restrictions enabled)")
       .check();
-    await stepCard.getByLabel("Prompt").fill("Implement {key}");
+    await app.workflows.drawer.getByLabel("Prompt").fill("Implement {key}");
 
     await app.workflows.createWorkflow();
     await expect(app.page.getByText("Workflow saved.")).toBeVisible();
@@ -1059,22 +1210,22 @@ test.describe("Tier 2 — F3 Workflows Boundary & Error Cases", () => {
     // 1. Jira project loads Jira statuses via list_project_issue_statuses.
     await openProjectWorkflows(app, 1);
     await app.workflows.nameInput.fill("Jira Issue Flow");
-    await app.workflows.addStep("Add Script Step");
-    const stepCard = app.workflows.stepCard(0);
-    await stepCard.getByLabel("Command").fill("pnpm build");
-    await stepCard
-      .getByRole("button", { name: /Add Jira Issue Update Sub-step/i })
-      .click();
+    await app.workflows.addStep("script");
+    await app.workflows.drawer.getByLabel("Command").fill("pnpm build");
+    await app.workflows.attachToStep(0, "attach:issue_update");
+    await expect(app.workflows.issueUpdateNodes).toHaveCount(1);
 
     await expect(
-      stepCard
+      app.workflows.drawer
         .getByLabel("Target Status")
         .locator("option", { hasText: "In Progress" }),
     ).toBeAttached();
-    await stepCard.getByLabel("Target Status").selectOption("In Progress");
-    await stepCard.getByLabel("Assign to me").check();
-    await stepCard.getByLabel("Skip if failed").check();
-    await stepCard
+    await app.workflows.drawer
+      .getByLabel("Target Status")
+      .selectOption("In Progress");
+    await app.workflows.drawer.getByLabel("Assign to me").check();
+    await app.workflows.drawer.getByLabel("Skip if failed").check();
+    await app.workflows.drawer
       .getByLabel("Parent Step Status Condition")
       .selectOption("completed");
 
@@ -1095,13 +1246,10 @@ test.describe("Tier 2 — F3 Workflows Boundary & Error Cases", () => {
     ).length;
     await openProjectWorkflows(app, 0);
     await app.workflows.nameInput.fill("GH Issue Flow");
-    await app.workflows.addStep("Add Script Step");
-    const ghStepCard = app.workflows.stepCard(0);
-    await ghStepCard.getByLabel("Command").fill("pnpm test");
-    await ghStepCard
-      .getByRole("button", { name: /Add GitHub Issue Update Sub-step/i })
-      .click();
-    const ghTargetStatus = ghStepCard.getByLabel("Target Status");
+    await app.workflows.addStep("script");
+    await app.workflows.drawer.getByLabel("Command").fill("pnpm test");
+    await app.workflows.attachToStep(0, "attach:issue_update");
+    const ghTargetStatus = app.workflows.drawer.getByLabel("Target Status");
     await expect(ghTargetStatus.locator("option")).toHaveText([
       "Select status...",
       "Open",

@@ -83,6 +83,7 @@
       return;
     }
     el.inert = true;
+    el.setAttribute("inert", "");
     if (canTransitionDisplay()) {
       el.setAttribute("data-closed", "");
       if (shouldNotify) {
@@ -106,6 +107,7 @@
 
   function showElement(el) {
     el.inert = false;
+    el.removeAttribute("inert");
     el.removeAttribute("data-closing");
     el.removeAttribute("data-closed");
   }
