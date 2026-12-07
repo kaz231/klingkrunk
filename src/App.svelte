@@ -10,7 +10,10 @@
     openProjectWorkflowsNav,
     resolveProjectNav,
   } from "./lib/appViews.js";
-  import { formatIssueCreatedToast } from "./lib/issueHosting.js";
+  import {
+    buildCreateTaskPrefillFromCreatedIssue,
+    formatIssueCreatedToast,
+  } from "./lib/issueHosting.js";
   import { setRouterContext } from "./lib/router.js";
   import { setTerminalsContext } from "./lib/terminals.js";
   import { STEP_TYPE_PR_REVIEW } from "./lib/timeline.js";
@@ -48,6 +51,7 @@
   let settingsSection = $state("connectors");
   let githubReconnectOpen = $state(false);
   let createTaskOpen = $state(false);
+  let createTaskPrefill = $state(null);
   let taskToDelete = $state(null);
   let rightSidebar = $state(null);
   let toast = $state(null);
@@ -111,6 +115,13 @@
 
   function showToast(message, type = TOAST_TYPE.SUCCESS, extra = {}) {
     toast = { id: ++toastSeq, message, type, ...extra };
+  }
+
+  function openCreateTaskForCreatedIssue(created) {
+    const prefill = buildCreateTaskPrefillFromCreatedIssue(created);
+    if (!prefill) return;
+    createTaskPrefill = prefill;
+    createTaskOpen = true;
   }
 
   function handleGithubCredentialsExpired() {
@@ -325,8 +336,12 @@
           onDeleteSpec={(id) => issueSpecsStore.remove(id)}
           onOpenSettings={() => openSettings("connectors")}
           onIssueCreated={(created) => {
-            const { message, type, ...extra } =
-              formatIssueCreatedToast(created);
+            const { message, type, ...extra } = formatIssueCreatedToast(
+              created,
+              {
+                onRunWorkflow: () => openCreateTaskForCreatedIssue(created),
+              },
+            );
             showToast(message, type, extra);
           }}
         />
@@ -493,11 +508,15 @@
       connectorStatus={connectorsStore.connectorStatus}
       githubAccounts={connectorsStore.githubAccounts}
       llmModels={connectorsStore.llmModels}
+      prefill={createTaskPrefill}
       onOpenConnectors={() => openSettings("connectors")}
       onOpenLlmSettings={() => openSettings("llms")}
       onAddProject={projectsStore.handleAddProject}
       onCreated={tasksStore.handleTaskCreated}
-      onClose={() => (createTaskOpen = false)}
+      onClose={() => {
+        createTaskOpen = false;
+        createTaskPrefill = null;
+      }}
     />
 
     <DeleteTaskDialog

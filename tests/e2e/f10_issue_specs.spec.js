@@ -3,6 +3,7 @@ import {
   createGithubAccount,
   createPopulatedSeed,
   createProject,
+  createWorkflow,
   expect,
   test,
 } from "./helpers/fixtures.js";
@@ -147,11 +148,13 @@ test.describe("Tier 1 — F10 Issue Specs Happy Paths", () => {
     });
 
     await expect(app.toast.root).toContainText("Created GitHub issue #101.");
-    const link = app.toast.root.getByRole("link", { name: /Open #101/ });
+    const link = app.toast.link("#101");
     await expect(link).toHaveAttribute(
       "href",
       "https://github.com/acme/klingkrunk/issues/101",
     );
+    await expect(app.toast.link(/Open #101/)).toHaveCount(0);
+    await expect(app.toast.actionButton("Run workflow")).toBeVisible();
 
     await app.page.clock.fastForward(10000);
     await expect(app.toast.root).toBeVisible();
@@ -432,5 +435,152 @@ test.describe("Tier 1 — F10 Issue Specs Happy Paths", () => {
     await expect(
       app.issueSpecs.runnerHeading("GitHub Bug Spec - Copy"),
     ).toBeVisible();
+  });
+
+  test("T1.5 renders inline GitHub issue link (or plain text without valid URL) and jumps from Run workflow to CreateTaskDialog step 2", async ({
+    app,
+  }) => {
+    const jiraProject = createProject({
+      id: 1,
+      name: "alpha",
+      path: "/Users/dev/alpha",
+      issue_source: "jira",
+    });
+    const githubProject = createProject({
+      id: 2,
+      name: "klingkrunk",
+      path: "/Users/dev/klingkrunk",
+      issue_source: "github",
+      github_connector_id: "github-1",
+    });
+
+    const defaultWorkflow = createWorkflow({
+      id: 10,
+      project_id: 2,
+      name: "Feature Workflow",
+      is_default: true,
+      branch_template: "feat/{key}-{title}",
+      base_branch: "main",
+    });
+    const hotfixWorkflow = createWorkflow({
+      id: 11,
+      project_id: 2,
+      name: "Bugfix Workflow",
+      is_default: false,
+      branch_template: "fix/{key}-{title}",
+      base_branch: "main",
+    });
+
+    const githubSpec = {
+      id: 2,
+      title: "GitHub Bug Spec",
+      project_id: 2,
+      project_name: "klingkrunk",
+      project_path: "/Users/dev/klingkrunk",
+      issue_hosting: "github",
+      jira_project_key: null,
+      jira_issue_type: null,
+      github_repo: "acme/klingkrunk",
+      labels: ["bug"],
+      title_spec: "Prefix with [Bug]",
+      description_spec: "Include repro steps",
+      agent_id: "claude",
+      agent_model: null,
+      agent_effort: null,
+      updated_at: "2026-11-28T09:00:00Z",
+      created_at: "2026-11-28T09:00:00Z",
+    };
+
+    await app.boot(
+      createPopulatedSeed({
+        projects: [jiraProject, githubProject],
+        workflows: [defaultWorkflow, hotfixWorkflow],
+        tasks: [],
+        issueSpecs: [githubSpec],
+        githubAccounts: [createGithubAccount({ id: "github-1" })],
+        githubRepoByPath: { "/Users/dev/klingkrunk": ["acme", "klingkrunk"] },
+        codingAgents: [
+          { id: "claude", name: "Claude Code", path: "/usr/local/bin/claude" },
+        ],
+      }),
+    );
+
+    await app.sidebar.openIssueSpecs();
+
+    // 1) When created GitHub issue has no valid HTTP(S) URL, issue number stays plain text
+    await app.overrideCommand("create_github_issue", {
+      once: true,
+      result: {
+        number: 100,
+        key: "#100",
+        repo: "acme/klingkrunk",
+        title: "Handle missing url",
+        url: null,
+      },
+    });
+    await app.issueSpecs.taskDescriptionInput.fill("Handle missing url");
+    await app.issueSpecs.reviewDraftCheckbox.uncheck();
+    await app.issueSpecs.generateAndCreateButton.click();
+
+    await expect(app.toast.root).toContainText("Created GitHub issue #100.");
+    await expect(app.toast.links).toHaveCount(0);
+    await expect(app.toast.actionButton("Run workflow")).toBeVisible();
+    await app.toast.dismiss();
+
+    // 2) Normal GitHub issue creation renders #101 as link and jumps to CreateTaskDialog step 2
+    await app.issueSpecs.taskDescriptionInput.fill(
+      "Fix crash when submitting empty form",
+    );
+    await app.issueSpecs.generateAndCreateButton.click();
+
+    await expect(app.toast.root).toContainText("Created GitHub issue #101.");
+    const issueLink = app.toast.link("#101");
+    await expect(issueLink).toHaveAttribute(
+      "href",
+      "https://github.com/acme/klingkrunk/issues/101",
+    );
+    await expect(app.toast.link(/Open #101/)).toHaveCount(0);
+
+    await app.toast.actionButton("Run workflow").click();
+
+    await expect(app.toast.root).toHaveCount(0);
+    await expect(app.createTaskDialog.root).toBeVisible();
+    await expect(app.createTaskDialog.workflowStepHeading).toBeVisible();
+    await expect(app.createTaskDialog.root).toContainText("#101");
+    await expect(app.createTaskDialog.root).toContainText(
+      "Draft: Fix crash when submitting empty form",
+    );
+    await expect(app.createTaskDialog.workflowSelect).toHaveValue("10");
+    await expect(app.createTaskDialog.branchInput).toHaveValue(
+      "feat/gh-101-draft-fix-crash-when-submitting-empty-form",
+    );
+
+    // Choose a different workflow and edit branch name without returning to step 1
+    await app.createTaskDialog.selectWorkflow("11");
+    await expect(app.createTaskDialog.branchInput).toHaveValue(
+      "fix/gh-101-draft-fix-crash-when-submitting-empty-form",
+    );
+    await app.createTaskDialog.branchInput.fill("fix/gh-101-empty-form-guard");
+    await app.createTaskDialog.submit();
+
+    await expect(app.createTaskDialog.root).toBeHidden();
+    await expect
+      .poll(async () => (await app.getCalls("create_task")).length)
+      .toBe(1);
+    expect((await app.getCalls("create_task"))[0].args).toMatchObject({
+      projectId: 2,
+      issueProvider: "github",
+      issueRepo: "acme/klingkrunk",
+      issueKey: "#101",
+      worktreeName: "fix/gh-101-empty-form-guard",
+      workflowId: 11,
+    });
+
+    // Normal task creation starts back at step 1 after closing
+    await app.sidebar.openNewTask();
+    await expect(app.createTaskDialog.root).toBeVisible();
+    await expect(app.createTaskDialog.taskStepHeading).toBeVisible();
+    await expect(app.createTaskDialog.workflowStepHeading).toHaveCount(0);
+    await app.createTaskDialog.cancel();
   });
 });

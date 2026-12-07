@@ -251,4 +251,72 @@ describe("ToastBanner", () => {
     });
     expect(screen.queryByRole("button", { name: "Reconnect" })).toBeNull();
   });
+
+  it("renders inlineLink text inside message as a safe external link and keeps plain text when URL is missing or invalid", async () => {
+    const onDismiss = vi.fn();
+    const onAction = vi.fn();
+
+    const { rerender } = render(ToastBanner, {
+      toast: {
+        id: 1,
+        message: "Created GitHub issue #123.",
+        type: TOAST_TYPE.SUCCESS,
+        inlineLink: {
+          text: "#123",
+          url: "https://github.com/acme/web/issues/123",
+        },
+        actionLabel: "Run workflow",
+        onAction,
+        persistent: true,
+      },
+      onDismiss,
+    });
+
+    const status = screen.getByRole("status");
+    expect(status.textContent).toContain("Created GitHub issue #123.");
+    const link = screen.getByRole("link", { name: "#123" });
+    expect(link.getAttribute("href")).toBe(
+      "https://github.com/acme/web/issues/123",
+    );
+    expect(link.getAttribute("target")).toBe("_blank");
+    expect(link.getAttribute("rel")).toBe("noopener noreferrer");
+    expect(screen.queryByRole("link", { name: /Open/ })).toBeNull();
+
+    const runBtn = screen.getByRole("button", { name: "Run workflow" });
+    await fireEvent.click(runBtn);
+    expect(onDismiss).toHaveBeenCalledTimes(1);
+    expect(onAction).toHaveBeenCalledTimes(1);
+
+    await rerender({
+      toast: {
+        id: 2,
+        message: "Created GitHub issue #124.",
+        type: TOAST_TYPE.SUCCESS,
+        inlineLink: { text: "#124", url: null },
+        actionLabel: "Run workflow",
+        onAction: vi.fn(),
+        persistent: true,
+      },
+      onDismiss,
+    });
+    expect(screen.getByRole("status").textContent).toContain(
+      "Created GitHub issue #124.",
+    );
+    expect(screen.queryByRole("link")).toBeNull();
+
+    await rerender({
+      toast: {
+        id: 3,
+        message: "Created GitHub issue #125.",
+        type: TOAST_TYPE.SUCCESS,
+        inlineLink: { text: "#125", url: "javascript:alert(1)" },
+        persistent: true,
+      },
+      onDismiss,
+    });
+    expect(screen.getByRole("status").textContent).toContain(
+      "Created GitHub issue #125.",
+    );
+    expect(screen.queryByRole("link")).toBeNull();
+  });
 });

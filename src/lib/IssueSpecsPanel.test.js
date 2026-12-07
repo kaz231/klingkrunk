@@ -172,6 +172,7 @@ describe("IssueSpecsPanel", () => {
 
     expect(onIssueCreated).toHaveBeenCalledWith({
       hosting: "jira",
+      projectId: 10,
       key: "ENG-42",
       url: "https://acme.atlassian.net/browse/ENG-42",
       title: "Add rate limiter (edited)",
@@ -227,7 +228,11 @@ describe("IssueSpecsPanel", () => {
 
     expect(onIssueCreated).toHaveBeenCalledWith({
       hosting: "github",
+      projectId: 10,
       key: "#77",
+      number: 77,
+      repo: "acme/demo-app",
+      labels: ["bug"],
       url: "https://github.com/acme/demo-app/issues/77",
       title: "[Bug] Fix crash on empty input",
     });

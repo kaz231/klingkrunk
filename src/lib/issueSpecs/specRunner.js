@@ -1,7 +1,13 @@
 // @ts-check
 import { createAtlassianIssue, createGithubIssue } from "../api/issueSpecs.js";
 import { detectProjectGithubRepo } from "../api/projects.js";
-import { ISSUE_HOSTING, isJiraHosting } from "../issueHosting.js";
+import {
+  ISSUE_HOSTING,
+  isJiraHosting,
+  parseGithubOwnerRepo,
+} from "../issueHosting.js";
+
+export { parseGithubOwnerRepo };
 
 /**
  * Returns whether `IssueSpecRunner` has active unsaved input, a draft, or an
@@ -78,19 +84,6 @@ export function getMcpBlockedReason({
 }
 
 /**
- * @param {string} repoString
- * @returns {{ owner: string, repo: string } | null}
- */
-export function parseGithubOwnerRepo(repoString) {
-  const parts = String(repoString ?? "")
-    .split("/")
-    .map((p) => p.trim())
-    .filter(Boolean);
-  if (parts.length !== 2) return null;
-  return { owner: parts[0], repo: parts[1] };
-}
-
-/**
  * Resolves `{ owner, repo }` from a spec's explicit `github_repo` or falls back
  * to detecting the git remote from `spec.project_path`.
  *
@@ -131,7 +124,16 @@ export async function resolveGithubOwnerRepo(
  *     detectProjectGithubRepo?: typeof detectProjectGithubRepo,
  *   },
  * }} params
- * @returns {Promise<{ hosting: string, key: string, url: string | null, title: string }>}
+ * @returns {Promise<{
+ *   hosting: string,
+ *   projectId: number | null,
+ *   key: string,
+ *   url: string | null,
+ *   title: string,
+ *   number?: number | null,
+ *   repo?: string,
+ *   labels?: string[],
+ * }>}
  */
 export async function createIssueForSpec({ spec, title, description, deps }) {
   const createJira = deps?.createAtlassianIssue ?? createAtlassianIssue;
@@ -148,6 +150,7 @@ export async function createIssueForSpec({ spec, title, description, deps }) {
     });
     return {
       hosting: ISSUE_HOSTING.JIRA,
+      projectId: spec.project_id ?? null,
       key: created.key,
       url: created.url,
       title: created.summary || title,
@@ -165,7 +168,14 @@ export async function createIssueForSpec({ spec, title, description, deps }) {
   });
   return {
     hosting: ISSUE_HOSTING.GITHUB,
+    projectId: spec.project_id ?? null,
     key: created.key,
+    number:
+      typeof created.number === "number"
+        ? created.number
+        : Number(String(created.key ?? "").replace(/^#/, "")) || null,
+    repo: created.repo || `${owner}/${repo}`,
+    labels: Array.isArray(spec.labels) ? [...spec.labels] : [],
     url: created.url,
     title: created.title || title,
   };

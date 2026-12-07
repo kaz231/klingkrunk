@@ -1,6 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { TOAST_TYPE } from "$lib/ui";
 import {
+  buildCreateTaskPrefillFromCreatedIssue,
   formatIssueCreatedToast,
   formatIssueHostingLabel,
   ISSUE_HOSTING,
@@ -8,6 +9,8 @@ import {
   isGithubHosting,
   isJiraHosting,
   normalizeIssueSource,
+  parseGithubOwnerRepo,
+  RUN_WORKFLOW_ACTION_LABEL,
 } from "./issueHosting.js";
 
 describe("issueHosting helpers", () => {
@@ -45,18 +48,99 @@ describe("issueHosting helpers", () => {
       persistent: true,
     });
 
+    const onRunWorkflow = vi.fn();
     expect(
-      formatIssueCreatedToast({
-        hosting: ISSUE_HOSTING.GITHUB,
-        key: "#77",
-        url: "https://github.com/acme/web/issues/77",
-      }),
+      formatIssueCreatedToast(
+        {
+          hosting: ISSUE_HOSTING.GITHUB,
+          key: "#77",
+          url: "https://github.com/acme/web/issues/77",
+        },
+        { onRunWorkflow },
+      ),
     ).toEqual({
       message: "Created GitHub issue #77.",
       type: TOAST_TYPE.SUCCESS,
-      linkUrl: "https://github.com/acme/web/issues/77",
-      linkLabel: "Open #77",
+      inlineLink: {
+        text: "#77",
+        url: "https://github.com/acme/web/issues/77",
+      },
+      actionLabel: RUN_WORKFLOW_ACTION_LABEL,
+      onAction: onRunWorkflow,
       persistent: true,
+    });
+
+    expect(
+      formatIssueCreatedToast({
+        hosting: ISSUE_HOSTING.GITHUB,
+        key: "#78",
+        url: null,
+      }),
+    ).toEqual({
+      message: "Created GitHub issue #78.",
+      type: TOAST_TYPE.SUCCESS,
+      inlineLink: {
+        text: "#78",
+        url: null,
+      },
+      actionLabel: RUN_WORKFLOW_ACTION_LABEL,
+      persistent: true,
+    });
+  });
+
+  it("parses GitHub owner/repo pairs and builds step-2 CreateTaskDialog prefill for GitHub issues", () => {
+    expect(parseGithubOwnerRepo("acme/web")).toEqual({
+      owner: "acme",
+      repo: "web",
+    });
+    expect(parseGithubOwnerRepo(" acme / web ")).toEqual({
+      owner: "acme",
+      repo: "web",
+    });
+    expect(parseGithubOwnerRepo("invalid")).toBeNull();
+    expect(parseGithubOwnerRepo(null)).toBeNull();
+
+    expect(
+      buildCreateTaskPrefillFromCreatedIssue({
+        hosting: ISSUE_HOSTING.JIRA,
+        projectId: 10,
+        key: "ENG-42",
+        title: "Add rate limiter",
+      }),
+    ).toBeNull();
+
+    expect(
+      buildCreateTaskPrefillFromCreatedIssue({
+        hosting: ISSUE_HOSTING.GITHUB,
+        projectId: null,
+        key: "#77",
+      }),
+    ).toBeNull();
+
+    expect(
+      buildCreateTaskPrefillFromCreatedIssue({
+        hosting: ISSUE_HOSTING.GITHUB,
+        projectId: 10,
+        key: "#77",
+        number: 77,
+        repo: "acme/web",
+        labels: ["bug"],
+        url: "https://github.com/acme/web/issues/77",
+        title: "Fix crash",
+      }),
+    ).toEqual({
+      projectId: 10,
+      issueProvider: ISSUE_HOSTING.GITHUB,
+      stepIndex: 1,
+      issue: {
+        key: "#77",
+        number: 77,
+        repo: "acme/web",
+        summary: "Fix crash",
+        status: "open",
+        labels: ["bug"],
+        url: "https://github.com/acme/web/issues/77",
+      },
     });
   });
 });
