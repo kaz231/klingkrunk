@@ -146,7 +146,58 @@ export function allocLocalKey() {
   return nextLocalKey++;
 }
 
-export const GITHUB_NATIVE_ISSUE_STATUSES = Object.freeze(["open", "closed"]);
+export const GITHUB_NATIVE_ISSUE_STATUSES = Object.freeze([
+  Object.freeze({ value: "open", label: "Open" }),
+  Object.freeze({ value: "closed", label: "Closed" }),
+  Object.freeze({ value: "reopened", label: "Reopened" }),
+  Object.freeze({ value: "completed", label: "Completed" }),
+  Object.freeze({ value: "not_planned", label: "Not planned" }),
+  Object.freeze({ value: "duplicate", label: "Duplicate" }),
+]);
+
+/**
+ * Builds the Target Status dropdown options for an issue update sub-step,
+ * preserving any non-matching legacy/custom status at the front.
+ *
+ * @param {{ isGithub: boolean, jiraStatuses?: string[], currentStatus?: string | null }} params
+ * @returns {Array<{ value: string, label: string }>}
+ */
+export function buildIssueStatusOptions({
+  isGithub,
+  jiraStatuses = [],
+  currentStatus = "",
+}) {
+  const base = isGithub
+    ? [...GITHUB_NATIVE_ISSUE_STATUSES]
+    : jiraStatuses.map((s) => ({ value: s, label: s }));
+  const current = String(currentStatus ?? "").trim();
+  if (
+    current &&
+    base.length > 0 &&
+    !base.some((opt) => opt.value.toLowerCase() === current.toLowerCase())
+  ) {
+    base.unshift({ value: current, label: current });
+  }
+  return base;
+}
+
+/**
+ * Resolves the `<select>` value for an issue update status by matching
+ * case-insensitively against available options.
+ *
+ * @param {Array<{ value: string, label: string }>} statusOptions
+ * @param {string | null | undefined} currentStatus
+ * @returns {string}
+ */
+export function resolveSelectedIssueStatus(statusOptions, currentStatus) {
+  const current = String(currentStatus ?? "");
+  const trimmed = current.trim();
+  if (!trimmed) return "";
+  const matched = statusOptions.find(
+    (opt) => opt.value.toLowerCase() === trimmed.toLowerCase(),
+  );
+  return matched ? matched.value : current;
+}
 
 export const ISSUE_UPDATE_STATUS_CONDITIONS = Object.freeze([
   { value: "", label: "Always (any parent status)" },

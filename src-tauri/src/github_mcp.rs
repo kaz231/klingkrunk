@@ -2078,7 +2078,8 @@ pub async fn update_github_issue_with_endpoints_and_sink(
     endpoints: &GithubEndpoints,
     sink: Option<&dyn GithubEventSink>,
 ) -> Result<crate::issue_update::IssueUpdateOutcome, String> {
-    let normalized_status = crate::issue_update::normalize_github_issue_status(target_status)?;
+    let status_mapping = crate::issue_update::resolve_github_issue_status(target_status)?;
+    let normalized_status = status_mapping.status.to_string();
     let repo_path = {
         let conn = crate::diagnostics::lock_db_mutex(
             conn_mutex,
@@ -2118,7 +2119,6 @@ pub async fn update_github_issue_with_endpoints_and_sink(
     };
 
     let assigned_for_call = assigned_user.clone();
-    let status_for_call = normalized_status.clone();
     let owner_for_call = owner.clone();
     let repo_for_call = repo.clone();
     run_with_github_mcp_session(
@@ -2133,8 +2133,13 @@ pub async fn update_github_issue_with_endpoints_and_sink(
                 "owner": owner_for_call,
                 "repo": repo_for_call,
                 "issue_number": issue_number,
-                "state": status_for_call,
+                "state": status_mapping.state,
             });
+            if let Some(reason) = status_mapping.state_reason
+                && let Some(obj) = args.as_object_mut()
+            {
+                obj.insert("state_reason".to_string(), json!(reason));
+            }
             if let Some(ref login) = assigned_for_call
                 && let Some(obj) = args.as_object_mut()
             {
@@ -4247,27 +4252,62 @@ mod tests {
             assert_eq!(recorded.len(), 1);
             assert_eq!(recorded[0].0, TOOL_ISSUE_WRITE);
             assert_eq!(recorded[0].1["state"], "closed");
+            assert!(recorded[0].1.get("state_reason").is_none());
             assert_eq!(recorded[0].1["assignees"], json!(["octocat"]));
             recorded.clear();
         }
 
-        // assign_to_me = false omits assignees
-        rt.block_on(update_github_issue_with_endpoints_and_sink(
-            &http,
-            &conn_mutex,
-            project.id,
-            "#43",
-            Some("https://github.com/acme/web/issues/43"),
-            "open",
-            false,
-            &endpoints,
-            None,
-        ))
-        .unwrap();
+        // assign_to_me = false omits assignees, and 'open' omits state_reason
+        let open_outcome = rt
+            .block_on(update_github_issue_with_endpoints_and_sink(
+                &http,
+                &conn_mutex,
+                project.id,
+                "#43",
+                Some("https://github.com/acme/web/issues/43"),
+                "open",
+                false,
+                &endpoints,
+                None,
+            ))
+            .unwrap();
+        assert_eq!(open_outcome.status, "open");
         {
-            let recorded = calls.lock().unwrap();
+            let mut recorded = calls.lock().unwrap();
             assert_eq!(recorded.len(), 1);
+            assert_eq!(recorded[0].1["state"], "open");
+            assert!(recorded[0].1.get("state_reason").is_none());
             assert!(recorded[0].1.get("assignees").is_none());
+            recorded.clear();
+        }
+
+        // State reasons map to parent state and send state_reason
+        for (input_status, expected_status, expected_state, expected_reason) in [
+            ("reopened", "reopened", "open", "reopened"),
+            ("completed", "completed", "closed", "completed"),
+            ("NOT_PLANNED", "not_planned", "closed", "not_planned"),
+            ("Duplicate", "duplicate", "closed", "duplicate"),
+        ] {
+            let reason_outcome = rt
+                .block_on(update_github_issue_with_endpoints_and_sink(
+                    &http,
+                    &conn_mutex,
+                    project.id,
+                    "#43",
+                    Some("https://github.com/acme/web/issues/43"),
+                    input_status,
+                    false,
+                    &endpoints,
+                    None,
+                ))
+                .unwrap();
+            assert_eq!(reason_outcome.status, expected_status);
+            let mut recorded = calls.lock().unwrap();
+            assert_eq!(recorded.len(), 1);
+            assert_eq!(recorded[0].0, TOOL_ISSUE_WRITE);
+            assert_eq!(recorded[0].1["state"], expected_state);
+            assert_eq!(recorded[0].1["state_reason"], expected_reason);
+            recorded.clear();
         }
 
         // Invalid GitHub status fails before MCP call
@@ -4284,6 +4324,7 @@ mod tests {
                 None,
             ))
             .unwrap_err();
-        assert!(err.contains("GitHub issue status must be 'open' or 'closed'"));
+        assert!(err.contains("GitHub issue status must be one of"));
+        assert!(calls.lock().unwrap().is_empty());
     }
 }

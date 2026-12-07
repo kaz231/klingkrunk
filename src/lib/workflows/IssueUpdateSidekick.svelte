@@ -2,6 +2,11 @@
   import { untrack } from "svelte";
   import { listProjectIssueStatuses } from "../api/index.js";
   import {
+    ISSUE_HOSTING,
+    isGithubHosting,
+    isJiraHosting,
+  } from "../issueHosting.js";
+  import {
     BADGE_SIZE,
     BADGE_VARIANT,
     BUTTON_SIZE,
@@ -10,39 +15,37 @@
     Button,
   } from "$lib/ui";
   import {
-    GITHUB_NATIVE_ISSUE_STATUSES,
     ISSUE_UPDATE_STATUS_CONDITIONS,
+    buildIssueStatusOptions,
+    resolveSelectedIssueStatus,
     validateIssueUpdate,
   } from "./stepSchema.js";
 
   let { localKey, issueUpdate, project, onAttach, onUpdate, onRemove } =
     $props();
 
-  let issueSource = $derived(project?.issue_source ?? "jira");
+  let issueSource = $derived(project?.issue_source ?? ISSUE_HOSTING.JIRA);
   let supportsIssueUpdate = $derived(
-    issueSource === "jira" || issueSource === "github",
+    isJiraHosting(issueSource) || isGithubHosting(issueSource),
   );
-  let isGithub = $derived(issueSource === "github");
+  let isGithub = $derived(isGithubHosting(issueSource));
 
   let jiraStatuses = $state([]);
   let loadingStatuses = $state(false);
   let statusesError = $state("");
   let loadedForProjectId = $state(null);
 
-  let statusOptions = $derived.by(() => {
-    const base = isGithub
-      ? [...GITHUB_NATIVE_ISSUE_STATUSES]
-      : [...jiraStatuses];
-    const current = String(issueUpdate?.status ?? "").trim();
-    if (
-      current &&
-      base.length > 0 &&
-      !base.some((s) => s.toLowerCase() === current.toLowerCase())
-    ) {
-      base.unshift(current);
-    }
-    return base;
-  });
+  let statusOptions = $derived(
+    buildIssueStatusOptions({
+      isGithub,
+      jiraStatuses,
+      currentStatus: issueUpdate?.status,
+    }),
+  );
+
+  let selectedStatus = $derived(
+    resolveSelectedIssueStatus(statusOptions, issueUpdate?.status),
+  );
 
   let validationError = $derived(validateIssueUpdate(issueUpdate));
 
@@ -66,7 +69,7 @@
     const attached = Boolean(issueUpdate);
     const source = issueSource;
     const projectId = project?.id ?? null;
-    if (!attached || source !== "jira" || !projectId) {
+    if (!attached || !isJiraHosting(source) || !projectId) {
       return;
     }
     const alreadyLoaded = untrack(() => loadedForProjectId === projectId);
@@ -139,13 +142,13 @@
             {#if statusOptions.length > 0}
               <select
                 id="wf-issue-status-{localKey}"
-                value={issueUpdate.status}
+                value={selectedStatus}
                 onchange={(e) => onUpdate({ status: e.currentTarget.value })}
                 class="mt-ui-1 w-full rounded-ui-lg border border-border-default bg-surface-canvas px-ui-2-5 py-ui-1-5 text-ui-xs text-text-primary focus:border-accent-hover focus:outline-none"
               >
                 <option value="">Select status...</option>
-                {#each statusOptions as opt (opt)}
-                  <option value={opt}>{opt}</option>
+                {#each statusOptions as opt (opt.value)}
+                  <option value={opt.value}>{opt.label}</option>
                 {/each}
               </select>
             {:else}
@@ -154,13 +157,15 @@
                 type="text"
                 value={issueUpdate.status}
                 oninput={(e) => onUpdate({ status: e.currentTarget.value })}
-                placeholder={isGithub ? "open or closed" : "e.g. In Progress"}
+                placeholder={isGithub
+                  ? "open, closed, reopened, completed, not_planned, or duplicate"
+                  : "e.g. In Progress"}
                 class="mt-ui-1 w-full rounded-ui-lg border border-border-default bg-surface-canvas px-ui-2-5 py-ui-1-5 text-ui-xs text-text-primary placeholder:text-text-muted focus:border-accent-hover focus:outline-none"
               />
             {/if}
 
             {#if statusesError}
-              <p class="mt-ui-1 text-caption text-danger">
+              <p class="mt-ui-1 text-caption text-status-danger-text">
                 Could not load Jira statuses: {statusesError}
               </p>
             {/if}
@@ -220,7 +225,7 @@
         </div>
 
         {#if validationError}
-          <p class="mt-ui-2 text-caption text-danger" role="alert">
+          <p class="mt-ui-2 text-caption text-status-danger-text" role="alert">
             {validationError}
           </p>
         {/if}

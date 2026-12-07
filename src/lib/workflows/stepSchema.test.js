@@ -13,6 +13,7 @@ import {
   DEFAULT_PR_PROMPT,
   DEFAULT_SLACK_TEMPLATE,
   GITHUB_MCP_TOOLS,
+  GITHUB_NATIVE_ISSUE_STATUSES,
   GITHUB_REVIEW_EVENTS,
   PERMISSION_MODES,
   PROMPT_PLACEHOLDERS,
@@ -22,6 +23,7 @@ import {
   appendBranchPlaceholder,
   applyJsInstallCwdChange,
   applyJsScriptCwdChange,
+  buildIssueStatusOptions,
   buildStepContext,
   buildWorkflowSavePayload,
   canSaveWorkflow,
@@ -47,6 +49,7 @@ import {
   makeScriptStep,
   makeSlackNotification,
   moveStepInList,
+  resolveSelectedIssueStatus,
   resolveSelectedWorkflow,
   saveWorkflowRequest,
   serializeWorkflowSteps,
@@ -111,6 +114,63 @@ describe("stepSchema constants", () => {
       "create_pull_request",
     ]);
     expect(GITHUB_MCP_TOOLS).toHaveLength(9);
+    expect(GITHUB_NATIVE_ISSUE_STATUSES).toEqual([
+      { value: "open", label: "Open" },
+      { value: "closed", label: "Closed" },
+      { value: "reopened", label: "Reopened" },
+      { value: "completed", label: "Completed" },
+      { value: "not_planned", label: "Not planned" },
+      { value: "duplicate", label: "Duplicate" },
+    ]);
+  });
+
+  it("builds issue status options and resolves case-insensitive selection", () => {
+    expect(
+      buildIssueStatusOptions({ isGithub: true, currentStatus: "REOPENED" }),
+    ).toEqual(GITHUB_NATIVE_ISSUE_STATUSES);
+
+    expect(
+      buildIssueStatusOptions({ isGithub: true, currentStatus: "legacy" }),
+    ).toEqual([
+      { value: "legacy", label: "legacy" },
+      ...GITHUB_NATIVE_ISSUE_STATUSES,
+    ]);
+
+    expect(
+      buildIssueStatusOptions({
+        isGithub: false,
+        jiraStatuses: ["To Do", "Done"],
+        currentStatus: "In Review",
+      }),
+    ).toEqual([
+      { value: "In Review", label: "In Review" },
+      { value: "To Do", label: "To Do" },
+      { value: "Done", label: "Done" },
+    ]);
+
+    expect(
+      buildIssueStatusOptions({
+        isGithub: false,
+        jiraStatuses: [],
+        currentStatus: "In Progress",
+      }),
+    ).toEqual([]);
+
+    expect(
+      resolveSelectedIssueStatus(
+        GITHUB_NATIVE_ISSUE_STATUSES,
+        "  NOT_PLANNED ",
+      ),
+    ).toBe("not_planned");
+    expect(
+      resolveSelectedIssueStatus(GITHUB_NATIVE_ISSUE_STATUSES, "   "),
+    ).toBe("");
+    expect(
+      resolveSelectedIssueStatus(GITHUB_NATIVE_ISSUE_STATUSES, "custom"),
+    ).toBe("custom");
+  });
+
+  it("exports remaining workflow constants and defaults", () => {
     expect(GITHUB_REVIEW_EVENTS).toEqual([
       "COMMENT",
       "APPROVE",
