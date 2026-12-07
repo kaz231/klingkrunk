@@ -1,0 +1,57 @@
+// @ts-check
+
+/**
+ * @typedef {{
+ *   label: string,
+ *   description: string,
+ *   badgeVariant: string,
+ * }} StepCatalogEntry
+ *
+ * @typedef {{
+ *   typeLabel: string,
+ *   badgeVariant: string,
+ *   title: string,
+ *   subtitle: string,
+ *   warning: string,
+ *   isValid: boolean,
+ *   isJs?: boolean,
+ * }} WorkflowStepSummary
+ *
+ * @typedef {{
+ *   stepType: string,
+ *   allowInReviewSubWorkflow: boolean,
+ *   catalog?: StepCatalogEntry | null,
+ *   isJs?: boolean,
+ *   addDescription?: string,
+ *   badgeVariant?: string,
+ *   FieldsComponent: import("svelte").Component<any>,
+ *   getFieldProps: (context?: Record<string, any>) => Record<string, any>,
+ *   isValid: (step: Record<string, any>) => boolean,
+ *   summarize: (
+ *     step: Record<string, any>,
+ *     opts?: { project?: Record<string, any> | null, context?: Record<string, any> },
+ *   ) => WorkflowStepSummary,
+ * }} StepDefinition
+ */
+
+export const WORKFLOW_STEP_TYPE = Object.freeze({
+  SCRIPT: "script",
+  AI_AGENT: "ai_agent",
+  GITHUB_MCP: "github_mcp",
+  COMMIT_PUSH: "commit_push",
+  CREATE_PULL_REQUEST: "create_pull_request",
+  JS_SCRIPT: "js_script",
+  JS_INSTALL: "js_install",
+});
+
+/**
+ * @param {string} value
+ * @param {number} [maxLen]
+ */
+export function truncateStepText(value, maxLen = 58) {
+  const clean = String(value ?? "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!clean) return "";
+  return clean.length > maxLen ? `${clean.slice(0, maxLen - 1)}…` : clean;
+}

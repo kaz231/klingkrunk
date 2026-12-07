@@ -104,8 +104,7 @@ test.describe("Tier 4 — Real-World End-to-End Application Scenarios", () => {
 
     // 3. Workflows: author multi-step workflow with Slack sidekick
     await app.projects.openWorkflows();
-    const installBtn = app.workflows.addStepButton("Install pnpm dependencies");
-    await expect(installBtn).toBeVisible();
+    await app.workflows.openWorktreeConfig();
     await expect(
       app.workflows.baseBranchSelect.locator("option[value='develop']"),
     ).toHaveCount(1);
@@ -114,21 +113,19 @@ test.describe("Tier 4 — Real-World End-to-End Application Scenarios", () => {
     await app.workflows.defaultCheckbox.check();
     await app.workflows.branchTemplateInput.fill("feat/{key}/{ai-title}");
 
-    await app.workflows.addStep("Install pnpm dependencies");
-    await app.workflows.stepCard(0).getByLabel(/Label/).fill("Install deps");
+    await app.workflows.addStep("js_install");
+    await app.workflows.drawer.getByLabel(/Label/).fill("Install deps");
 
-    await app.workflows.addStep("Add AI Agent Step");
-    const aiStep = app.workflows.stepCard(1);
-    await aiStep.getByLabel(/^Label/).fill("Implement");
-    await aiStep.getByLabel("Prompt").fill("Solve {key}: {title}");
+    await app.workflows.addStep("ai_agent");
+    await app.workflows.drawer.getByLabel(/^Label/).fill("Implement");
+    await app.workflows.drawer
+      .getByLabel("Prompt")
+      .fill("Solve {key}: {title}");
 
-    await app.workflows.addStep("Add Create Pull Request Step");
-    const prStep = app.workflows.stepCard(2);
-    await prStep.getByLabel(/Step Label/).fill("Open PR");
-    await prStep
-      .getByRole("button", { name: /Add Slack Notification Side-kick/ })
-      .click();
-    await prStep.getByLabel("Channel ID").fill("C0123456789");
+    await app.workflows.addStep("create_pull_request");
+    await app.workflows.drawer.getByLabel(/Step Label/).fill("Open PR");
+    await app.workflows.attachToStep(2, "attach:slack_notification");
+    await app.workflows.drawer.getByLabel("Channel ID").fill("C0123456789");
 
     await app.workflows.createWorkflow();
     await expect(app.page.getByText("Workflow saved.")).toBeVisible();

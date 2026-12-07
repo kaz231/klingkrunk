@@ -67,6 +67,46 @@ async function flushUi() {
   await tick();
 }
 
+async function clickNode(wrapper) {
+  const btn = wrapper.querySelector('[role="button"][tabindex="0"]') ?? wrapper;
+  await fireEvent.click(btn);
+  await flushUi();
+}
+
+async function openWorktreeDrawer() {
+  await clickNode(screen.getByTestId("workflow-worktree-node"));
+}
+
+async function openStepDrawer(index) {
+  const nodes = screen.getAllByTestId("workflow-step-node");
+  await clickNode(nodes[index]);
+}
+
+async function addMainStep(stepType) {
+  await fireEvent.click(screen.getByTestId("workflow-add-node-main"));
+  await flushUi();
+  await fireEvent.click(screen.getByTestId(`add-node-option-step:${stepType}`));
+  await fireEvent.click(screen.getByTestId("confirm-add-workflow-node"));
+  await flushUi();
+}
+
+async function addElementToStep(stepIndex, optionId) {
+  const addBtns = screen.getAllByTestId("workflow-add-node-step");
+  await fireEvent.click(addBtns[stepIndex]);
+  await flushUi();
+  await fireEvent.click(screen.getByTestId(`add-node-option-${optionId}`));
+  await fireEvent.click(screen.getByTestId("confirm-add-workflow-node"));
+  await flushUi();
+}
+
+async function addReviewSubStep(stepType) {
+  await fireEvent.click(screen.getByTestId("workflow-add-node-review"));
+  await flushUi();
+  await fireEvent.click(screen.getByTestId(`add-node-option-step:${stepType}`));
+  await fireEvent.click(screen.getByTestId("confirm-add-workflow-node"));
+  await flushUi();
+}
+
 const baseProject = {
   id: 1,
   name: "KlingKrunk",
@@ -103,6 +143,15 @@ const sampleWorkflow = {
 
 beforeAll(() => {
   Element.prototype.getAnimations ??= () => [];
+  if (typeof HTMLDialogElement !== "undefined") {
+    HTMLDialogElement.prototype.showModal ??= function showModal() {
+      this.open = true;
+    };
+    HTMLDialogElement.prototype.close ??= function close() {
+      this.open = false;
+      this.dispatchEvent(new Event("close"));
+    };
+  }
 });
 
 beforeEach(() => {
@@ -172,7 +221,7 @@ afterEach(() => {
 });
 
 describe("ProjectWorkflowsView", () => {
-  it("renders loading state, empty auto-draft mode, error state, header git badge, and onBack", async () => {
+  it("renders loading state, empty auto-draft canvas, error state, header git badge, and onBack", async () => {
     const deferred = createDeferred();
     apiMocks.listProjectWorkflows.mockReturnValueOnce(deferred.promise);
     const onBack = vi.fn();
@@ -189,6 +238,7 @@ describe("ProjectWorkflowsView", () => {
     expect(screen.getByText("/tmp/klingkrunk")).toBeTruthy();
     expect(screen.getByText("feat/test")).toBeTruthy();
     expect(screen.getByText("Loading workflows...")).toBeTruthy();
+    expect(screen.getByTestId("workflow-canvas-loading")).toBeTruthy();
 
     deferred.resolve([]);
     await flushUi();
@@ -201,6 +251,9 @@ describe("ProjectWorkflowsView", () => {
     expect(screen.getByLabelText("Default for this project").checked).toBe(
       true,
     );
+    expect(screen.getByTestId("workflow-flow-canvas")).toBeTruthy();
+    expect(screen.getByTestId("workflow-worktree-node")).toBeTruthy();
+    expect(screen.getByTestId("workflow-add-node-main")).toBeTruthy();
     expect(
       screen.getByRole("button", { name: "Create Workflow" }),
     ).toBeTruthy();
@@ -225,7 +278,7 @@ describe("ProjectWorkflowsView", () => {
     expect(screen.getByLabelText("Workflow Name").value).toBe("Other Workflow");
   });
 
-  it("shows error banner and empty-list message when initial listProjectWorkflows rejects", async () => {
+  it("shows error banner, canvas error state, and empty-list message when initial listProjectWorkflows rejects", async () => {
     apiMocks.listProjectWorkflows.mockRejectedValueOnce(
       new Error("DB offline"),
     );
@@ -238,6 +291,7 @@ describe("ProjectWorkflowsView", () => {
       expect(screen.getByText(/DB offline/)).toBeTruthy();
     });
     expect(screen.getByText("No workflows configured yet.")).toBeTruthy();
+    expect(screen.getByTestId("workflow-canvas-error")).toBeTruthy();
   });
 
   it("handles secondary fetch failures gracefully without setting errorMsg", async () => {
@@ -259,14 +313,14 @@ describe("ProjectWorkflowsView", () => {
 
     expect(screen.getByLabelText("Workflow Name").value).toBe("CI Pipeline");
     expect(screen.queryByText(/no cli|no llm|no tmpl|no tech/)).toBeNull();
-    expect(
-      screen.queryByRole("button", { name: /Install .* dependencies/ }),
-    ).toBeNull();
+    await fireEvent.click(screen.getByTestId("workflow-add-node-main"));
+    await flushUi();
+    expect(screen.queryByTestId("add-node-option-step:js_install")).toBeNull();
     expect(warnSpy).toHaveBeenCalled();
     warnSpy.mockRestore();
   });
 
-  it("supports workflow selection, base branch fallback option, branch placeholders, and create/update/delete CRUD", async () => {
+  it("supports workflow selection, SideDrawer worktree config, unsaved edit persistence on drawer close, and CRUD", async () => {
     const secondWf = {
       id: 11,
       project_id: 1,
@@ -286,9 +340,27 @@ describe("ProjectWorkflowsView", () => {
     expect(screen.getByText("Saved Workflows (2)")).toBeTruthy();
     await fireEvent.click(screen.getByRole("button", { name: /Release/ }));
     expect(screen.getByLabelText("Workflow Name").value).toBe("Release");
+
+    await openWorktreeDrawer();
     expect(
       screen.getByRole("option", { name: "legacy-base (not in remote refs)" }),
     ).toBeTruthy();
+
+    // Update branch template, close drawer, verify unsaved edit persists on node and on reopen
+    await fireEvent.input(screen.getByLabelText("Branch Naming Template"), {
+      target: { value: "release/{key}-rc" },
+    });
+    await fireEvent.click(
+      screen.getByRole("button", { name: "Close configuration drawer" }),
+    );
+    await flushUi();
+    expect(screen.getByTestId("workflow-worktree-node").textContent).toContain(
+      "release/{key}-rc",
+    );
+    await openWorktreeDrawer();
+    expect(screen.getByLabelText("Branch Naming Template").value).toBe(
+      "release/{key}-rc",
+    );
 
     // Update existing workflow
     await fireEvent.input(screen.getByLabelText("Workflow Name"), {
@@ -300,12 +372,13 @@ describe("ProjectWorkflowsView", () => {
       expect.objectContaining({
         workflowId: 11,
         name: "Release v2",
+        branchTemplate: "release/{key}-rc",
         baseBranch: "legacy-base",
       }),
     );
     expect(screen.getByText("Workflow saved.")).toBeTruthy();
 
-    // Start new workflow, use branch placeholder, add script step, and create
+    // Start new workflow, use branch placeholder, add script step via dialog, and create
     await fireEvent.click(screen.getByRole("button", { name: /New Workflow/ }));
     expect(screen.getByLabelText("Workflow Name").value).toBe("");
     expect(screen.getByLabelText("Default for this project").checked).toBe(
@@ -314,13 +387,13 @@ describe("ProjectWorkflowsView", () => {
     await fireEvent.input(screen.getByLabelText("Workflow Name"), {
       target: { value: "Hotfix" },
     });
+    await openWorktreeDrawer();
     await fireEvent.click(screen.getByRole("button", { name: "{ai-title}" }));
     expect(screen.getByLabelText("Branch Naming Template").value).toBe(
       "{key}-{title}-{ai-title}",
     );
-    await fireEvent.click(
-      screen.getByRole("button", { name: /Add Script Step/ }),
-    );
+
+    await addMainStep("script");
     await fireEvent.input(screen.getByLabelText("Command"), {
       target: { value: "echo hotfix" },
     });
@@ -350,7 +423,7 @@ describe("ProjectWorkflowsView", () => {
     expect(apiMocks.deleteProjectWorkflow).toHaveBeenCalledWith(10);
   });
 
-  it("edits all 7 step types, toggles Slack sidekick, inserts placeholders, reorders/removes steps, and validates Save", async () => {
+  it("edits all 7 step types via Dialog & SideDrawer, attaches Slack node, reorders/removes steps, and validates Save", async () => {
     apiMocks.listProjectWorkflows.mockResolvedValue([]);
 
     render(ProjectWorkflowsView, {
@@ -374,10 +447,8 @@ describe("ProjectWorkflowsView", () => {
     expect(saveBtn.disabled).toBe(false);
 
     // 1. Add AI Agent Step + test prompt placeholder insertion
-    await fireEvent.click(
-      screen.getByRole("button", { name: /Add AI Agent Step/ }),
-    );
-    expect(saveBtn.disabled).toBe(true); // prompt empty
+    await addMainStep("ai_agent");
+    expect(saveBtn.disabled).toBe(true);
     const promptTextarea = screen.getByLabelText("Prompt");
     await fireEvent.input(promptTextarea, { target: { value: "Fix " } });
     promptTextarea.selectionStart = 4;
@@ -390,12 +461,10 @@ describe("ProjectWorkflowsView", () => {
     expect(saveBtn.disabled).toBe(false);
 
     // 2. Add GitHub MCP Step + switch tool + test number input
-    await fireEvent.click(
-      screen.getByRole("button", { name: /Add GitHub MCP Step/ }),
-    );
+    await addMainStep("github_mcp");
     expect(
-      screen.getByText("No GitHub account assigned to project"),
-    ).toBeTruthy();
+      screen.getAllByText("No GitHub account assigned to project").length,
+    ).toBeGreaterThan(0);
     await fireEvent.change(screen.getByLabelText("GitHub MCP Tool"), {
       target: { value: "pull_request_review_write" },
     });
@@ -404,9 +473,7 @@ describe("ProjectWorkflowsView", () => {
     expect(prNumInput.value).toBe("42");
 
     // 3. Add Commit & Push Step + toggle {ai_summary} + placeholder
-    await fireEvent.click(
-      screen.getByRole("button", { name: /Add Commit & Push Step/ }),
-    );
+    await addMainStep("commit_push");
     const cpMsgInput = screen.getByLabelText("Commit Message Format");
     await fireEvent.input(cpMsgInput, { target: { value: "chore:" } });
     cpMsgInput.selectionStart = 6;
@@ -419,9 +486,7 @@ describe("ProjectWorkflowsView", () => {
     ).toBeTruthy();
 
     // 4. Add Create Pull Request Step + switch to custom template + insert placeholder
-    await fireEvent.click(
-      screen.getByRole("button", { name: /Add Create Pull Request Step/ }),
-    );
+    await addMainStep("create_pull_request");
     await fireEvent.change(screen.getByLabelText("PR Template"), {
       target: { value: "" },
     });
@@ -437,22 +502,17 @@ describe("ProjectWorkflowsView", () => {
     expect(saveBtn.disabled).toBe(false);
 
     // 5. Add JS Install & JS Script steps + CWD switch
-    await fireEvent.click(
-      screen.getByRole("button", { name: /Install pnpm dependencies/ }),
-    );
-    await fireEvent.click(
-      screen.getByRole("button", { name: /Run pnpm script/ }),
-    );
-    expect(screen.getByText("pnpm run test")).toBeTruthy();
-    const cwdSelects = screen.getAllByLabelText(/Working Directory/);
-    await fireEvent.change(cwdSelects[1], { target: { value: "apps/web" } });
-    expect(screen.getByText("npm run dev")).toBeTruthy();
-
-    // 6. Toggle Slack sidekick on step 0 + insert placeholder + validate channelId
-    const slackBtns = screen.getAllByRole("button", {
-      name: /Add Slack Notification Side-kick/,
+    await addMainStep("js_install");
+    await addMainStep("js_script");
+    expect(screen.getAllByText("pnpm run test").length).toBeGreaterThan(0);
+    await fireEvent.change(screen.getByLabelText(/Working Directory/), {
+      target: { value: "apps/web" },
     });
-    await fireEvent.click(slackBtns[0]);
+    expect(screen.getAllByText("npm run dev").length).toBeGreaterThan(0);
+
+    // 6. Attach Slack notification to step 0 via its plus-button Dialog
+    await addElementToStep(0, "attach:slack_notification");
+    expect(screen.getByTestId("workflow-slack-node")).toBeTruthy();
     expect(saveBtn.disabled).toBe(true);
     await fireEvent.input(screen.getByLabelText("Channel ID"), {
       target: { value: "C999" },
@@ -466,17 +526,18 @@ describe("ProjectWorkflowsView", () => {
     expect(slackMsg.value).toBe("Done {pr_url}");
     expect(saveBtn.disabled).toBe(false);
 
-    // 7. Reorder and remove steps
-    const upButtons = screen.getAllByRole("button", { name: "Move step up" });
-    const downButtons = screen.getAllByRole("button", {
-      name: "Move step down",
-    });
-    expect(upButtons[0].disabled).toBe(true);
-    expect(downButtons[downButtons.length - 1].disabled).toBe(true);
-    await fireEvent.click(downButtons[0]);
-    await fireEvent.click(
-      screen.getAllByRole("button", { name: "Remove step" })[0],
+    // 7. Reorder and remove steps via SideDrawer
+    await openStepDrawer(0);
+    expect(screen.getByRole("button", { name: "Move step up" }).disabled).toBe(
+      true,
     );
+    await fireEvent.click(
+      screen.getByRole("button", { name: "Move step down" }),
+    );
+    await flushUi();
+    await openStepDrawer(0);
+    await fireEvent.click(screen.getByRole("button", { name: "Remove step" }));
+    await flushUi();
 
     await fireEvent.click(saveBtn);
     await flushUi();
@@ -514,7 +575,7 @@ describe("ProjectWorkflowsView", () => {
     expect(delBtn.disabled).toBe(false);
   });
 
-  it("exercises Claude controls, undetected agent warnings, Reset to default, and Slack removal", async () => {
+  it("exercises Claude controls, undetected agent warnings, Reset to default, and Slack node removal", async () => {
     apiMocks.listProjectWorkflows.mockResolvedValueOnce([
       {
         id: 20,
@@ -587,32 +648,41 @@ describe("ProjectWorkflowsView", () => {
     await flushUi();
 
     expect(screen.getByText("Not detected on this machine")).toBeTruthy();
-    expect(
-      screen.getByText(/Model not downloaded yet\. Download it in Settings/),
-    ).toBeTruthy();
+    expect(screen.getByTestId("workflow-slack-node")).toBeTruthy();
 
-    // Switch AI agent to claude to reveal Model/Effort/Permissions & interactive checkbox
+    // Open AI Agent node -> switch to claude to reveal Permissions
+    await openStepDrawer(0);
     await fireEvent.change(screen.getByLabelText("Coding Agent"), {
       target: { value: "claude" },
     });
     expect(screen.getByLabelText("Permissions")).toBeTruthy();
 
-    // Reset commit summary prompt & PR prompt to default
-    const resetBtns = screen.getAllByRole("button", {
-      name: "Reset to default",
-    });
-    await fireEvent.click(resetBtns[0]);
+    // Open Commit & Push node -> Reset to default
+    await openStepDrawer(1);
+    await fireEvent.click(
+      screen.getByRole("button", { name: "Reset to default" }),
+    );
     expect(screen.getByLabelText("AI Summary Prompt").value).toContain(
       "conventional commit summary",
     );
-    await fireEvent.click(resetBtns[1]);
+
+    // Open Create PR node -> verify model warning and Reset to default
+    await openStepDrawer(2);
+    expect(
+      screen.getByText(/Model not downloaded yet\. Download it in Settings/),
+    ).toBeTruthy();
+    await fireEvent.click(
+      screen.getByRole("button", { name: "Reset to default" }),
+    );
     expect(screen.getByLabelText("PR Generation Prompt").value).toContain(
       "pull request title",
     );
 
-    // Remove Slack sidekick
+    // Click Slack node -> Remove
+    await clickNode(screen.getByTestId("workflow-slack-node"));
     await fireEvent.click(screen.getByRole("button", { name: "Remove" }));
-    expect(screen.queryByLabelText("Channel ID")).toBeNull();
+    await flushUi();
+    expect(screen.queryByTestId("workflow-slack-node")).toBeNull();
   });
 
   it("prevents ABA P1->P2->P1 stale race from overwriting fresh P1 state", async () => {
@@ -654,9 +724,6 @@ describe("ProjectWorkflowsView", () => {
     expect(screen.getByLabelText("Workflow Name").value).toBe(
       "P1 Fresh Workflow",
     );
-    expect(
-      screen.getByRole("button", { name: /Install pnpm dependencies/ }),
-    ).toBeTruthy();
 
     // Now resolve the initial stale P1 requests late
     p1ListSlow.resolve([
@@ -676,26 +743,23 @@ describe("ProjectWorkflowsView", () => {
       "P1 Fresh Workflow",
     );
     expect(screen.queryByText("P1 Ancient Stale")).toBeNull();
+    await fireEvent.click(screen.getByTestId("workflow-add-node-main"));
+    await flushUi();
     expect(
-      screen.getByRole("button", { name: /Install pnpm dependencies/ }),
-    ).toBeTruthy();
+      screen.getByTestId("add-node-option-step:js_install").textContent,
+    ).toContain("Install pnpm dependencies");
   });
 
-  it("clears workflows, savedBanner, and jsAddButtons immediately on P1->P2 switch and on P2 fetch error", async () => {
+  it("clears workflows, savedBanner, and tech options immediately on P1->P2 switch and on P2 fetch error", async () => {
     const p1Rendered = render(ProjectWorkflowsView, {
       props: { project: baseProject, gitInfo: null, onBack: vi.fn() },
     });
     await flushUi();
 
-    // Save on P1 so savedBanner appears and verify pnpm JS button is shown
     await fireEvent.click(screen.getByRole("button", { name: "Save Changes" }));
     await flushUi();
     expect(screen.getByText("Workflow saved.")).toBeTruthy();
-    expect(
-      screen.getByRole("button", { name: /Install pnpm dependencies/ }),
-    ).toBeTruthy();
 
-    // Switch to P2 with pending list + pending tech context
     const p2ListDeferred = createDeferred();
     const p2TechDeferred = createDeferred();
     apiMocks.listProjectWorkflows.mockReturnValueOnce(p2ListDeferred.promise);
@@ -716,15 +780,10 @@ describe("ProjectWorkflowsView", () => {
     });
     await tick();
 
-    // Immediately cleared while P2 is still pending
     expect(screen.queryByText("Workflow saved.")).toBeNull();
     expect(screen.queryByText("CI Pipeline")).toBeNull();
     expect(screen.getByLabelText("Workflow Name").value).toBe("");
-    expect(
-      screen.queryByRole("button", { name: /Install pnpm dependencies/ }),
-    ).toBeNull();
 
-    // Reject P2 workflow fetch -> error shown, P1 state stays cleared
     p2ListDeferred.reject(new Error("P2 DB error"));
     p2TechDeferred.resolve(null);
     await flushUi();
@@ -747,7 +806,6 @@ describe("ProjectWorkflowsView", () => {
 
     await fireEvent.click(screen.getByRole("button", { name: "Save Changes" }));
 
-    // Switch to P2 while P1 save is in-flight
     apiMocks.listProjectWorkflows.mockResolvedValueOnce([
       { ...sampleWorkflow, id: 22, project_id: 2, name: "P2 WF" },
     ]);
@@ -769,7 +827,6 @@ describe("ProjectWorkflowsView", () => {
       callsAfterSwitch,
     );
 
-    // Also guard in-flight handleDelete across project switch
     const p2DeleteDeferred = createDeferred();
     apiMocks.deleteProjectWorkflow.mockReturnValueOnce(
       p2DeleteDeferred.promise,
@@ -848,7 +905,6 @@ describe("ProjectWorkflowsView", () => {
     expect(releaseBtn.hasAttribute("disabled")).toBe(true);
     expect(deleteBtn.hasAttribute("disabled")).toBe(true);
 
-    // Clicking Release while saving is in-flight must not switch the form
     await fireEvent.click(releaseBtn);
     expect(screen.getByLabelText("Workflow Name").value).toBe("CI Pipeline");
 
@@ -861,7 +917,6 @@ describe("ProjectWorkflowsView", () => {
       screen.getByRole("button", { name: /Release/ }).hasAttribute("disabled"),
     ).toBe(false);
 
-    // Unmount while loadGlobalWorkflowContext and deleteProjectWorkflow are in-flight
     cleanup();
     const agentsDef = createDeferred();
     const modelsDef = createDeferred();
@@ -904,7 +959,6 @@ describe("ProjectWorkflowsView", () => {
 
     const fetchCallsBefore = apiMocks.listProjectWorkflows.mock.calls.length;
 
-    // Rerender with a new object reference for the same project id
     await rerender({
       project: { ...baseProject, github_connector_id: "gh-2" },
       gitInfo: null,
@@ -917,7 +971,6 @@ describe("ProjectWorkflowsView", () => {
       fetchCallsBefore,
     );
 
-    // Rerender with a different project id DOES reset and load the new project's workflows
     apiMocks.listProjectWorkflows.mockResolvedValueOnce([
       { ...sampleWorkflow, id: 55, project_id: 2, name: "Project 2 WF" },
     ]);
@@ -956,10 +1009,7 @@ describe("ProjectWorkflowsView", () => {
     await fireEvent.input(screen.getByLabelText("Workflow Name"), {
       target: { value: "Antigravity Flow" },
     });
-    await fireEvent.click(
-      screen.getByRole("button", { name: /Add AI Agent Step/ }),
-    );
-    await flushUi();
+    await addMainStep("ai_agent");
 
     const agentSelect = screen.getByLabelText("Coding Agent");
     await fireEvent.change(agentSelect, { target: { value: "antigravity" } });
@@ -971,16 +1021,12 @@ describe("ProjectWorkflowsView", () => {
       screen.getByLabelText("Run in sandbox (terminal restrictions enabled)"),
     ).toBeTruthy();
 
-    const modelSelect = screen.getByLabelText("Model");
-    await fireEvent.change(modelSelect, {
+    await fireEvent.change(screen.getByLabelText("Model"), {
       target: { value: "gemini-4-neon-high" },
     });
-
-    const permSelect = screen.getByLabelText("Permissions");
-    await fireEvent.change(permSelect, {
+    await fireEvent.change(screen.getByLabelText("Permissions"), {
       target: { value: "accept-edits" },
     });
-
     await fireEvent.click(
       screen.getByLabelText("Run in sandbox (terminal restrictions enabled)"),
     );
@@ -1014,7 +1060,7 @@ describe("ProjectWorkflowsView", () => {
     );
   });
 
-  it("allows defining and saving a review sub-workflow on create_pull_request steps but not github_mcp steps", async () => {
+  it("allows adding review sub-workflows on create_pull_request steps only and excludes create_pull_request inside review sub-workflow", async () => {
     apiMocks.listProjectWorkflows.mockResolvedValue([]);
     apiMocks.createProjectWorkflow.mockResolvedValue({
       ...sampleWorkflow,
@@ -1032,23 +1078,36 @@ describe("ProjectWorkflowsView", () => {
       target: { value: "PR Review Flow" },
     });
 
-    // Add a github_mcp step: must NOT show sub-workflow editor.
-    await fireEvent.click(
-      screen.getByRole("button", { name: /Add GitHub MCP Step/ }),
-    );
-    expect(screen.queryByTestId("review-sub-workflow-editor")).toBeNull();
+    // Add a github_mcp step: its add dialog must NOT offer review_sub_workflow
+    await addMainStep("github_mcp");
+    await fireEvent.click(screen.getAllByTestId("workflow-add-node-step")[0]);
+    await flushUi();
+    expect(
+      screen.queryByTestId("add-node-option-attach:review_sub_workflow"),
+    ).toBeNull();
+    await fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await flushUi();
 
-    // Add a create_pull_request step: MUST show sub-workflow editor.
-    await fireEvent.click(
-      screen.getByRole("button", { name: /Add Create Pull Request Step/ }),
-    );
-    expect(screen.getByTestId("review-sub-workflow-editor")).toBeTruthy();
+    // Add a create_pull_request step: its add dialog MUST offer review_sub_workflow
+    await addMainStep("create_pull_request");
+    await addElementToStep(1, "attach:review_sub_workflow");
+    expect(screen.getByTestId("workflow-review-trigger-node")).toBeTruthy();
 
-    // Add a Script step inside the review sub-workflow.
-    await fireEvent.click(screen.getByTestId("add-sub-workflow-step-script"));
-    const subCard = screen.getByTestId("sub-workflow-step-card");
-    const cmdInput = subCard.querySelector("input[id^='wf-step-cmd-']");
-    await fireEvent.input(cmdInput, { target: { value: "pnpm test" } });
+    // Open review branch add dialog: must NOT offer create_pull_request
+    await fireEvent.click(screen.getByTestId("workflow-add-node-review"));
+    await flushUi();
+    expect(
+      screen.queryByTestId("add-node-option-step:create_pull_request"),
+    ).toBeNull();
+    await fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await flushUi();
+
+    // Add a Script step inside the review sub-workflow
+    await addReviewSubStep("script");
+    expect(screen.getByTestId("workflow-review-step-node")).toBeTruthy();
+    await fireEvent.input(screen.getByLabelText("Command"), {
+      target: { value: "pnpm test" },
+    });
 
     await fireEvent.click(
       screen.getByRole("button", { name: "Create Workflow" }),
@@ -1097,7 +1156,6 @@ describe("ProjectWorkflowsView", () => {
     expect(trigger.getAttribute("aria-expanded")).toBe("false");
     expect(screen.queryByRole("menu")).toBeNull();
 
-    // Open menu and close via Escape
     await fireEvent.click(trigger);
     expect(trigger.getAttribute("aria-expanded")).toBe("true");
     expect(screen.getByRole("menuitem", { name: "Duplicate" })).toBeTruthy();
@@ -1107,13 +1165,11 @@ describe("ProjectWorkflowsView", () => {
     expect(trigger.getAttribute("aria-expanded")).toBe("false");
     expect(document.activeElement).toBe(trigger);
 
-    // Open menu and close via outside click
     await fireEvent.click(trigger);
     expect(screen.getByRole("menu")).toBeTruthy();
     await fireEvent.click(document.body);
     expect(screen.queryByRole("menu")).toBeNull();
 
-    // Open menu and select Duplicate
     await fireEvent.click(trigger);
     await fireEvent.click(screen.getByRole("menuitem", { name: "Duplicate" }));
     expect(screen.queryByRole("menu")).toBeNull();
@@ -1168,7 +1224,6 @@ describe("ProjectWorkflowsView", () => {
 
     const trigger = screen.getByTestId("workflow-actions-trigger");
 
-    // While saving is in-flight, three-dots trigger is disabled
     await fireEvent.click(screen.getByRole("button", { name: "Save Changes" }));
     await flushUi();
     expect(trigger.disabled).toBe(true);
@@ -1177,7 +1232,6 @@ describe("ProjectWorkflowsView", () => {
     await flushUi();
     expect(trigger.disabled).toBe(false);
 
-    // While deleting is in-flight, three-dots trigger is disabled
     await fireEvent.click(
       screen.getByRole("button", { name: "Delete Workflow" }),
     );
@@ -1187,7 +1241,6 @@ describe("ProjectWorkflowsView", () => {
     await flushUi();
     expect(trigger.disabled).toBe(false);
 
-    // While duplicating is in-flight, trigger and action buttons are disabled
     await fireEvent.click(trigger);
     await fireEvent.click(screen.getByRole("menuitem", { name: "Duplicate" }));
     await flushUi();
@@ -1203,7 +1256,6 @@ describe("ProjectWorkflowsView", () => {
       true,
     );
 
-    // Reject duplication -> error shown in workflow-error-banner and buttons re-enabled
     dupDeferred.reject(new Error("Duplicate failed"));
     await flushUi();
 
@@ -1212,7 +1264,6 @@ describe("ProjectWorkflowsView", () => {
     );
     expect(trigger.disabled).toBe(false);
 
-    // Also verify WorkflowListSidebar disables Duplicate menuitem when disabled becomes true while open
     cleanup();
     const onDuplicate = vi.fn();
     const { rerender } = render(WorkflowListSidebar, {

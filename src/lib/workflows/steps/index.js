@@ -1,0 +1,113 @@
+// @ts-check
+import { getJsAddButtons } from "../stepSchema.js";
+import { aiAgentStep } from "./aiAgent.js";
+import { commitPushStep } from "./commitPush.js";
+import {
+  createPullRequestStep,
+  hasVisibleReviewSubWorkflow,
+} from "./createPullRequest.js";
+import { githubMcpStep } from "./githubMcp.js";
+import { jsInstallStep } from "./jsInstall.js";
+import { jsScriptStep } from "./jsScript.js";
+import { scriptStep } from "./script.js";
+import { WORKFLOW_STEP_TYPE } from "./shared.js";
+
+export { hasVisibleReviewSubWorkflow, WORKFLOW_STEP_TYPE };
+
+/** @typedef {import("./shared.js").StepDefinition} StepDefinition */
+
+/** @type {readonly StepDefinition[]} */
+const STEP_DEFINITIONS = Object.freeze([
+  scriptStep,
+  aiAgentStep,
+  githubMcpStep,
+  commitPushStep,
+  createPullRequestStep,
+  jsInstallStep,
+  jsScriptStep,
+]);
+
+/** @type {Map<string, StepDefinition>} */
+const STEP_BY_TYPE = new Map(
+  STEP_DEFINITIONS.map((def) => [def.stepType, def]),
+);
+
+/** @type {readonly StepDefinition[]} */
+const CATALOG_STEPS = Object.freeze(
+  STEP_DEFINITIONS.filter((def) => Boolean(def.catalog)),
+);
+
+/**
+ * Returns the step definition for a given step type, defaulting to `scriptStep`.
+ * @param {string | undefined | null} stepType
+ * @returns {StepDefinition}
+ */
+export function getStepDefinition(stepType) {
+  return (stepType && STEP_BY_TYPE.get(stepType)) || scriptStep;
+}
+
+/**
+ * Checks whether a single step's own fields are valid (matching stepSchema).
+ * @param {Record<string, any> | null | undefined} step
+ */
+export function isStepConfigValid(step) {
+  if (!step) return false;
+  return getStepDefinition(step.stepType).isValid(step);
+}
+
+/**
+ * Returns compact display metadata for a workflow step node.
+ * @param {Record<string, any>} step
+ * @param {{ project?: Record<string, any> | null, context?: Record<string, any> }} [opts]
+ */
+export function summarizeWorkflowStep(step, opts = {}) {
+  return getStepDefinition(step?.stepType).summarize(step, opts);
+}
+
+/**
+ * Builds the list of valid workflow step options (including detected JS steps).
+ * @param {{
+ *   includeCreatePr: boolean,
+ *   context?: Record<string, any>,
+ *   kind: string,
+ * }} params
+ */
+export function buildStepAddOptions({ includeCreatePr, context = {}, kind }) {
+  const base = CATALOG_STEPS.filter(
+    (def) => includeCreatePr || def.allowInReviewSubWorkflow,
+  ).map((def) => {
+    const catalog = /** @type {NonNullable<StepDefinition["catalog"]>} */ (
+      def.catalog
+    );
+    return {
+      id: `step:${def.stepType}`,
+      kind,
+      stepType: def.stepType,
+      label: catalog.label,
+      description: catalog.description,
+      badgeVariant: catalog.badgeVariant,
+      isJs: false,
+    };
+  });
+
+  const jsTech = context?.techInfo?.javascript ?? {
+    detected: (context?.jsInstallTargets?.length ?? 0) > 0,
+    primary_package_manager: context?.primaryJsPm ?? "npm",
+    packages: context?.jsPackages ?? [],
+  };
+  const jsButtons = getJsAddButtons(jsTech);
+  const jsOptions = jsButtons.map((btn) => {
+    const def = getStepDefinition(btn.type);
+    return {
+      id: `step:${btn.type}`,
+      kind,
+      stepType: btn.type,
+      label: btn.label,
+      description: def.addDescription ?? "",
+      badgeVariant: def.badgeVariant ?? "",
+      isJs: true,
+    };
+  });
+
+  return [...base, ...jsOptions];
+}

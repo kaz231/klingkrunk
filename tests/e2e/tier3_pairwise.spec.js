@@ -157,8 +157,7 @@ test.describe("Tier 3 — Pairwise Cross-Feature Integration (F1–F9)", () => {
     await expect(app.page.getByText("Unsaved draft")).toBeVisible();
 
     // Async hydration barrier for projectCtx (techInfo + remoteBranches + prTemplates)
-    const installBtn = app.workflows.addStepButton("Install pnpm dependencies");
-    await expect(installBtn).toBeVisible();
+    await app.workflows.openWorktreeConfig();
     await expect(
       app.workflows.baseBranchSelect.locator("option[value='develop']"),
     ).toHaveCount(1);
@@ -169,43 +168,46 @@ test.describe("Tier 3 — Pairwise Cross-Feature Integration (F1–F9)", () => {
     await app.workflows.baseBranchSelect.selectOption("develop");
 
     // Step 1: js_install
-    await app.workflows.addStep("Install pnpm dependencies");
-    const jsInstallStep = app.workflows.stepCard(0);
-    await jsInstallStep.getByLabel(/Label/).fill("Install deps");
-    await jsInstallStep
+    await app.workflows.addStep("js_install");
+    await app.workflows.drawer.getByLabel(/Label/).fill("Install deps");
+    await app.workflows.drawer
       .getByLabel(/Additional Arguments/)
       .fill("--frozen-lockfile");
-    await expect(jsInstallStep.locator("code")).toContainText(
+    await expect(app.workflows.drawer.locator("code")).toContainText(
       "pnpm install --frozen-lockfile",
     );
 
     // Step 2: js_script
-    await app.workflows.addStep("Run pnpm script");
-    const jsScriptStep = app.workflows.stepCard(1);
-    await jsScriptStep.getByLabel(/Label/).fill("Run tests");
-    await jsScriptStep.getByLabel("Script").selectOption("test");
-    await expect(jsScriptStep.locator("code")).toContainText("pnpm run test");
+    await app.workflows.addStep("js_script");
+    await app.workflows.drawer.getByLabel(/Label/).fill("Run tests");
+    await app.workflows.drawer.getByLabel("Script").selectOption("test");
+    await expect(app.workflows.drawer.locator("code")).toContainText(
+      "pnpm run test",
+    );
 
     // Step 3: create_pull_request + Slack sidekick
-    await app.workflows.addStep("Add Create Pull Request Step");
-    const prStep = app.workflows.stepCard(2);
-    await expect(prStep.getByLabel("PR Template")).toHaveValue(
+    await app.workflows.addStep("create_pull_request");
+    await expect(app.workflows.drawer.getByLabel("PR Template")).toHaveValue(
       ".github/pull_request_template.md",
     );
-    await expect(prStep.getByLabel("Base Branch")).toHaveValue("main");
-    await prStep.getByLabel("Base Branch").selectOption("develop");
-    await prStep.getByLabel(/Step Label/).fill("Open PR");
+    await expect(app.workflows.drawer.getByLabel("Base Branch")).toHaveValue(
+      "main",
+    );
+    await app.workflows.drawer
+      .getByLabel("Base Branch")
+      .selectOption("develop");
+    await app.workflows.drawer.getByLabel(/Step Label/).fill("Open PR");
 
-    await prStep
-      .getByRole("button", { name: /Add Slack Notification Side-kick/ })
-      .click();
-    await prStep.getByLabel("Channel ID").fill("C0123456789");
-    const msgInput = prStep.getByLabel("Message Template");
+    await app.workflows.attachToStep(2, "attach:slack_notification");
+    await app.workflows.drawer.getByLabel("Channel ID").fill("C0123456789");
+    const msgInput = app.workflows.drawer.getByLabel("Message Template");
     await msgInput.fill("");
-    await prStep
+    await app.workflows.drawer
       .getByRole("button", { name: "{issue_key}", exact: true })
       .click();
-    await prStep.getByRole("button", { name: "{pr_url}", exact: true }).click();
+    await app.workflows.drawer
+      .getByRole("button", { name: "{pr_url}", exact: true })
+      .click();
 
     await app.workflows.createWorkflow();
     await expect(app.page.getByText("Workflow saved.")).toBeVisible();
@@ -257,16 +259,16 @@ test.describe("Tier 3 — Pairwise Cross-Feature Integration (F1–F9)", () => {
     await app.sidebar.openProjects();
     await app.projects.openWorkflows();
 
+    await app.workflows.openWorktreeConfig();
     await expect(
       app.workflows.baseBranchSelect.locator("option[value='develop']"),
     ).toHaveCount(1);
     await app.workflows.nameInput.fill("AI Branch Flow");
     await app.workflows.defaultCheckbox.check();
     await app.workflows.branchTemplateInput.fill("feat/{key}/{ai-title}");
-    await app.workflows.addStep("Add Script Step");
-    const step1 = app.workflows.stepCard(0);
-    await step1.getByLabel(/^Label/).fill("Run checks");
-    await step1.getByLabel("Command").fill("pnpm test");
+    await app.workflows.addStep("script");
+    await app.workflows.drawer.getByLabel(/^Label/).fill("Run checks");
+    await app.workflows.drawer.getByLabel("Command").fill("pnpm test");
     await app.workflows.createWorkflow();
     await expect(app.page.getByText("Workflow saved.")).toBeVisible();
 

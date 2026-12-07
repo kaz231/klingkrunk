@@ -17,16 +17,20 @@ test.describe("F11 — PR Review Sub-Workflows", () => {
     await app.workflows.newWorkflowButton.click();
 
     await app.workflows.nameInput.fill("PR Review Automation");
-    await app.workflows.addStep(/Add GitHub MCP Step/);
-    await expect(app.workflows.reviewSubWorkflowEditors).toHaveCount(0);
+    await app.workflows.addStep("github_mcp");
+    await app.workflows.openAddStepDialog(0);
+    await expect(
+      app.workflows.addDialogOption("attach:review_sub_workflow"),
+    ).toHaveCount(0);
+    await app.workflows.cancelAddButton.click();
 
-    await app.workflows.addStep(/Add Create Pull Request Step/);
-    await expect(app.workflows.reviewSubWorkflowEditor()).toBeVisible();
+    await app.workflows.addStep("create_pull_request");
+    await app.workflows.attachToStep(1, "attach:review_sub_workflow");
+    await expect(app.workflows.reviewTriggerNodes).toHaveCount(1);
 
     await app.workflows.addSubWorkflowStep("script");
-    const subCard = app.workflows.subWorkflowStepCards().first();
-    await expect(subCard).toBeVisible();
-    await subCard.locator("input[id^='wf-step-cmd-']").fill("pnpm test");
+    await expect(app.workflows.reviewStepNodes).toHaveCount(1);
+    await app.workflows.drawer.getByLabel("Command").fill("pnpm test");
 
     await app.workflows.createWorkflow();
     await expect(app.workflows.savedBanner).toBeVisible();

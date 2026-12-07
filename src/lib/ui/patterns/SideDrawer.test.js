@@ -165,4 +165,26 @@ describe("SideDrawer", () => {
       expect(onAfterClose).toHaveBeenCalledTimes(1);
     });
   });
+
+  it("supports a title snippet alongside the default close button", async () => {
+    const onClose = vi.fn();
+    render(SideDrawer, {
+      props: {
+        open: true,
+        title: createRawSnippet(() => ({
+          render: () => `<span data-testid="snippet-title">Custom Title</span>`,
+        })),
+        onClose,
+        children: makeTextSnippet("Body"),
+      },
+    });
+
+    expect(screen.getByTestId("snippet-title").textContent).toBe(
+      "Custom Title",
+    );
+    await fireEvent.click(
+      screen.getByRole("button", { name: "Close sidebar" }),
+    );
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
 });
