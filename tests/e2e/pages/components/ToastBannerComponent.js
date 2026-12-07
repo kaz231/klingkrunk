@@ -7,6 +7,14 @@ export class ToastBannerComponent {
     });
   }
 
+  get links() {
+    return this.root.getByRole("link");
+  }
+
+  link(name) {
+    return this.root.getByRole("link", { name });
+  }
+
   actionButton(name) {
     return this.root.getByRole("button", { name });
   }

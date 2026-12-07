@@ -733,4 +733,260 @@ describe("CreateTaskDialog", () => {
         .hasAttribute("disabled"),
     ).toBe(true);
   });
+
+  it("opens directly at Step 2 with prefilled GitHub issue, loads workflows, supports edit/switch/submit without returning to Step 1, and resets on close", async () => {
+    apiMocks.listProjectWorkflows.mockResolvedValue([
+      {
+        id: 11,
+        name: "Default Feature",
+        is_default: true,
+        branch_template: "feat/{key}-{title}",
+        base_branch: "main",
+        steps: [{ id: 1, label: "Test", command: "pnpm test" }],
+      },
+      {
+        id: 12,
+        name: "Bugfix Flow",
+        is_default: false,
+        branch_template: "fix/{key}-{title}",
+        base_branch: "main",
+        steps: [],
+      },
+    ]);
+    apiMocks.detectProjectGithubRepo.mockResolvedValue(["acme", "beta"]);
+    apiMocks.getGithubIssue.mockResolvedValue({
+      key: "#101",
+      number: 101,
+      repo: "acme/beta",
+      summary: "Fix empty form crash",
+      status: "open",
+      labels: ["bug"],
+      description: "Full GitHub issue body",
+      url: "https://github.com/acme/beta/issues/101",
+    });
+
+    const onCreated = vi.fn();
+    const onClose = vi.fn();
+
+    const prefill = {
+      projectId: 2,
+      issueProvider: "github",
+      stepIndex: 1,
+      issue: {
+        key: "#101",
+        number: 101,
+        repo: "acme/beta",
+        summary: "Fix empty form crash",
+        status: "open",
+        labels: ["bug"],
+        url: "https://github.com/acme/beta/issues/101",
+      },
+    };
+
+    // Even if project 2 has issue_source: "jira", prefill preserves GitHub hosting for the created issue
+    const projectsWithJiraDefault = [
+      defaultProjects[0],
+      { ...defaultProjects[1], issue_source: "jira" },
+    ];
+
+    const { rerender } = render(CreateTaskDialog, {
+      props: baseProps({
+        projects: projectsWithJiraDefault,
+        prefill,
+        onCreated,
+        onClose,
+      }),
+    });
+    await flushUi();
+
+    expect(
+      screen.getByRole("heading", { name: "New Task — Select Workflow" }),
+    ).toBeTruthy();
+    expect(screen.getByText("#101")).toBeTruthy();
+    expect(screen.getByText("Fix empty form crash")).toBeTruthy();
+    expect(screen.getByText("github")).toBeTruthy();
+    expect(apiMocks.listProjectWorkflows).toHaveBeenCalledWith(2);
+    expect(apiMocks.searchGithubIssues).not.toHaveBeenCalled();
+
+    const workflowSelect = screen.getByLabelText("Workflow");
+    const branchInput = screen.getByLabelText(/Branch & Worktree Name/);
+    expect(workflowSelect.value).toBe("11");
+    expect(branchInput.value).toBe("feat/gh-101-fix-empty-form-crash");
+
+    // Switch workflow -> updates branch from new template
+    await fireEvent.change(workflowSelect, { target: { value: "12" } });
+    await flushUi();
+    expect(branchInput.value).toBe("fix/gh-101-fix-empty-form-crash");
+
+    // Edit branch manually and submit without going back to Step 1
+    await fireEvent.input(branchInput, {
+      target: { value: "fix/gh-101-custom-name" },
+    });
+    await fireEvent.click(screen.getByRole("button", { name: "Create Task" }));
+    await flushUi();
+
+    expect(apiMocks.createTask).toHaveBeenCalledWith({
+      projectId: 2,
+      issueProvider: "github",
+      issueRepo: "acme/beta",
+      issueKey: "#101",
+      issueSummary: "Fix empty form crash",
+      issueStatus: "open",
+      issuePriority: null,
+      issueType: null,
+      issueAssignee: null,
+      issueDescription: "Full GitHub issue body",
+      issueUrl: "https://github.com/acme/beta/issues/101",
+      worktreeName: "fix/gh-101-custom-name",
+      additionalContext: null,
+      workflowId: 12,
+    });
+    expect(onCreated).toHaveBeenCalledWith({ id: 999 });
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    // Reopen normally without prefill -> resets and starts at Step 1
+    await rerender(
+      baseProps({
+        open: false,
+        projects: projectsWithJiraDefault,
+        prefill: null,
+        onCreated,
+        onClose,
+      }),
+    );
+    await flushUi();
+    await rerender(
+      baseProps({
+        open: true,
+        projects: projectsWithJiraDefault,
+        prefill: null,
+        onCreated,
+        onClose,
+      }),
+    );
+    await flushUi();
+
+    expect(
+      screen.getByRole("heading", { name: "New Task — Select Task" }),
+    ).toBeTruthy();
+    expect(screen.getByLabelText("Project").value).toBe("1");
+  });
+
+  it("resets preselected Step 2 state when cancelled via Cancel button", async () => {
+    apiMocks.listProjectWorkflows.mockResolvedValue([
+      {
+        id: 11,
+        name: "Default Feature",
+        is_default: true,
+        branch_template: "feat/{key}-{title}",
+        steps: [],
+      },
+    ]);
+
+    const onClose = vi.fn();
+    const { rerender } = render(CreateTaskDialog, {
+      props: baseProps({
+        prefill: {
+          projectId: 2,
+          issueProvider: "github",
+          stepIndex: 1,
+          issue: {
+            key: "#202",
+            number: 202,
+            repo: "acme/beta",
+            summary: "Cancelled issue",
+            status: "open",
+            labels: [],
+            url: "https://github.com/acme/beta/issues/202",
+          },
+        },
+        onClose,
+      }),
+    });
+    await flushUi();
+
+    expect(
+      screen.getByRole("heading", { name: "New Task — Select Workflow" }),
+    ).toBeTruthy();
+
+    await fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await flushUi();
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    await rerender(baseProps({ open: false, prefill: null, onClose }));
+    await flushUi();
+    await rerender(baseProps({ open: true, prefill: null, onClose }));
+    await flushUi();
+
+    expect(
+      screen.getByRole("heading", { name: "New Task — Select Task" }),
+    ).toBeTruthy();
+  });
+
+  it("preserves the prefilled GitHub issue repo when it differs from the project's detected git remote", async () => {
+    apiMocks.listProjectWorkflows.mockResolvedValue([
+      {
+        id: 11,
+        name: "Default Feature",
+        is_default: true,
+        branch_template: "feat/{key}-{title}",
+        steps: [],
+      },
+    ]);
+    apiMocks.detectProjectGithubRepo.mockResolvedValue(["acme", "beta"]);
+    apiMocks.getGithubIssue.mockResolvedValue({
+      key: "#303",
+      number: 303,
+      repo: "other-org/external-tracker",
+      summary: "Tracked in external repo",
+      status: "open",
+      labels: [],
+      description: "Body from external repo",
+      url: "https://github.com/other-org/external-tracker/issues/303",
+    });
+
+    const onCreated = vi.fn();
+    const onClose = vi.fn();
+
+    render(CreateTaskDialog, {
+      props: baseProps({
+        prefill: {
+          projectId: 2,
+          issueProvider: "github",
+          stepIndex: 1,
+          issue: {
+            key: "#303",
+            number: 303,
+            repo: "other-org/external-tracker",
+            summary: "Tracked in external repo",
+            status: "open",
+            labels: [],
+            url: "https://github.com/other-org/external-tracker/issues/303",
+          },
+        },
+        onCreated,
+        onClose,
+      }),
+    });
+    await flushUi();
+
+    await fireEvent.click(screen.getByRole("button", { name: "Create Task" }));
+    await flushUi();
+
+    expect(apiMocks.getGithubIssue).toHaveBeenCalledWith(
+      expect.objectContaining({
+        owner: "other-org",
+        repo: "external-tracker",
+        issueNumber: 303,
+      }),
+    );
+    expect(apiMocks.createTask).toHaveBeenCalledWith(
+      expect.objectContaining({
+        projectId: 2,
+        issueProvider: "github",
+        issueRepo: "other-org/external-tracker",
+        issueKey: "#303",
+      }),
+    );
+  });
 });

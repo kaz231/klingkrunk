@@ -2003,12 +2003,30 @@ function tauriMockInitScript(initialSeed) {
     create_github_issue: (args) => {
       const num = state.nextIds.createdIssue++;
       const repo = `${args?.owner ?? "acme"}/${args?.repo ?? "web"}`;
-      return {
+      const created = {
         number: num,
         key: `#${num}`,
         repo,
+        summary: String(args?.title ?? ""),
         title: String(args?.title ?? ""),
+        status: "open",
+        priority: null,
+        issue_type: null,
+        assignee: null,
+        reporter: "maintainer",
+        labels: Array.isArray(args?.labels) ? [...args.labels] : [],
+        description: String(args?.body ?? ""),
+        comments: [],
+        updated: new Date().toISOString(),
         url: `https://github.com/${repo}/issues/${num}`,
+      };
+      state.githubIssues.unshift(created);
+      return {
+        number: created.number,
+        key: created.key,
+        repo: created.repo,
+        title: created.title,
+        url: created.url,
       };
     },
   };

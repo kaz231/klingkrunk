@@ -14,6 +14,7 @@
     generateAiBranchSlug,
     loadProjectSetup,
     resolveGithubConnectorId,
+    resolvePrefillRepoPair,
     searchProviderIssues,
     submitCreateTask,
   } from "./createTaskActions.js";
@@ -30,6 +31,7 @@
     connectorStatus = null,
     githubAccounts = [],
     llmModels = [],
+    prefill = null,
     onOpenConnectors,
     onOpenLlmSettings,
     onAddProject,
@@ -71,6 +73,7 @@
   let aiTitleReqSeq = 0;
   let wasOpen = false;
   let lastConnectorProjectId = null;
+  let activePrefill = $state(null);
 
   let isOpen = $derived(Boolean(open));
   let isAtlassianConnected = $derived(isConnectorConnected(connectorStatus));
@@ -85,14 +88,28 @@
   let selectedProject = $derived(
     projects.find((p) => p.id === selectedProjectId) ?? null,
   );
+  let isPrefilledIssueActive = $derived(
+    Boolean(
+      activePrefill?.issue &&
+      selectedProjectId === activePrefill.projectId &&
+      selectedIssueKey === activePrefill.issue.key,
+    ),
+  );
   let issueProvider = $derived(
-    normalizeIssueSource(selectedProject?.issue_source),
+    isPrefilledIssueActive && activePrefill?.issueProvider
+      ? normalizeIssueSource(activePrefill.issueProvider)
+      : normalizeIssueSource(selectedProject?.issue_source),
   );
   let selectedWorkflow = $derived(
     workflows.find((w) => w.id === selectedWorkflowId) ?? null,
   );
   let selectedIssue = $derived(
-    issues.find((issue) => issue.key === selectedIssueKey) ?? null,
+    issues.find((issue) => issue.key === selectedIssueKey) ??
+      (isPrefilledIssueActive ? activePrefill.issue : null),
+  );
+  let effectiveGithubRepo = $derived(
+    (isPrefilledIssueActive ? resolvePrefillRepoPair(activePrefill) : null) ??
+      detectedGithubRepo,
   );
   let usesAiTitle = $derived(
     templateUsesAiTitle(
@@ -120,9 +137,50 @@
     creating = false;
   }
 
+  function applyPrefill(nextPrefill) {
+    if (!nextPrefill?.issue) return;
+    if (!projects.some((p) => p.id === nextPrefill.projectId)) return;
+    activePrefill = nextPrefill;
+    selectedProjectId = nextPrefill.projectId;
+    issues = [nextPrefill.issue];
+    selectedIssueKey = nextPrefill.issue.key;
+    stepIndex = nextPrefill.stepIndex ?? 1;
+  }
+
+  function resetProjectState({
+    fallbackRepoPair = null,
+    prefillIssue = null,
+    clearBranch = false,
+    nextQuery = null,
+  } = {}) {
+    workflows = [];
+    selectedWorkflowId = null;
+    detectedGithubRepo = fallbackRepoPair;
+    hasLoadedJira = false;
+    hasLoadedGithub = false;
+    issueDetailCache = {};
+    searchReqSeq += 1;
+    loadingIssues = false;
+    issues = prefillIssue ? [prefillIssue] : [];
+    selectedIssueKey = prefillIssue ? prefillIssue.key : null;
+    issuesError = "";
+    if (clearBranch) {
+      worktreeName = "";
+      branchEditedManually = false;
+      lastGeneratedIssueKey = null;
+      aiTitleError = "";
+      createError = "";
+      aiTitleReqSeq += 1;
+      generatingAiTitle = false;
+    }
+    if (nextQuery !== null) query = nextQuery;
+  }
+
   function handleReset() {
     invalidatePendingRequests();
     lastConnectorProjectId = null;
+    activePrefill = null;
+    selectedProjectId = null;
     stepIndex = 0;
     query = "";
     issues = [];
@@ -142,7 +200,11 @@
   }
 
   $effect(() => {
-    if (wasOpen && !isOpen) invalidatePendingRequests();
+    if (wasOpen && !isOpen) {
+      handleReset();
+    } else if (!wasOpen && isOpen) {
+      applyPrefill(untrack(() => prefill));
+    }
     wasOpen = isOpen;
   });
 
@@ -161,44 +223,28 @@
     const project = selectedProject;
     const provider = issueProvider;
     if (!isOpen || !project) {
-      workflows = [];
-      selectedWorkflowId = null;
-      detectedGithubRepo = null;
       loadingWorkflows = false;
-      searchReqSeq += 1;
-      loadingIssues = false;
-      issues = [];
-      selectedIssueKey = null;
-      issuesError = "";
-      hasLoadedJira = false;
-      hasLoadedGithub = false;
-      issueDetailCache = {};
+      resetProjectState();
       return;
     }
 
     let cancelled = false;
     const metaSeq = ++projectMetaReqSeq;
     const epoch = dialogEpoch;
+    const currentPrefill = untrack(() => activePrefill);
+    const keepPrefill = Boolean(
+      currentPrefill?.issue && project.id === currentPrefill.projectId,
+    );
+    const fallbackRepoPair = keepPrefill
+      ? resolvePrefillRepoPair(currentPrefill)
+      : null;
 
-    workflows = [];
-    selectedWorkflowId = null;
-    detectedGithubRepo = null;
-    hasLoadedJira = false;
-    hasLoadedGithub = false;
-    issueDetailCache = {};
-    worktreeName = "";
-    branchEditedManually = false;
-    lastGeneratedIssueKey = null;
-    aiTitleError = "";
-    createError = "";
-    aiTitleReqSeq += 1;
-    generatingAiTitle = false;
-    searchReqSeq += 1;
-    loadingIssues = false;
-    issues = [];
-    selectedIssueKey = null;
-    issuesError = "";
-    query = isJiraHosting(provider) ? MY_OPEN_JQL : "";
+    resetProjectState({
+      fallbackRepoPair,
+      prefillIssue: keepPrefill ? currentPrefill.issue : null,
+      clearBranch: true,
+      nextQuery: isJiraHosting(provider) ? MY_OPEN_JQL : "",
+    });
 
     loadingWorkflows = true;
     loadProjectSetup({
@@ -212,9 +258,9 @@
         branchEditedManually = false;
       },
       onRepo: (pair) => {
-        detectedGithubRepo = pair;
+        detectedGithubRepo = pair ?? fallbackRepoPair;
         hasLoadedGithub = false;
-        if (isGithubHosting(provider)) {
+        if (isGithubHosting(provider) && !keepPrefill) {
           issues = [];
           selectedIssueKey = null;
         }
@@ -333,7 +379,7 @@
     generateAiBranchSlug({
       issue: selectedIssue,
       issueProvider,
-      detectedGithubRepo,
+      detectedGithubRepo: effectiveGithubRepo,
       selectedProject,
       selectedGithubConnectorId,
       issueDetailCache,
@@ -385,7 +431,7 @@
         project: selectedProject,
         issue: selectedIssue,
         issueProvider,
-        detectedGithubRepo,
+        detectedGithubRepo: effectiveGithubRepo,
         selectedGithubConnectorId,
         issueDetailCache,
         worktreeName,
@@ -439,7 +485,10 @@
         {issuesError}
         {selectedIssueKey}
         disabled={creating}
-        onSelectProject={(id) => (selectedProjectId = id)}
+        onSelectProject={(id) => {
+          activePrefill = null;
+          selectedProjectId = id;
+        }}
         onAddProject={handleAddProjectInline}
         onChangeGithubConnector={(id) => {
           selectedGithubConnectorId = id;
@@ -448,7 +497,12 @@
         }}
         onQueryChange={(val) => (query = val)}
         onSearch={(q) => searchIssues(q)}
-        onSelectIssue={(key) => (selectedIssueKey = key)}
+        onSelectIssue={(key) => {
+          if (key !== activePrefill?.issue?.key) {
+            activePrefill = null;
+          }
+          selectedIssueKey = key;
+        }}
         onOpenConnectors={() => {
           onClose?.();
           onOpenConnectors?.();

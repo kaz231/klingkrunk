@@ -9,7 +9,18 @@ import { generateBranchTitle } from "./api/llm.js";
 import { detectProjectGithubRepo } from "./api/projects.js";
 import { createTask } from "./api/tasks.js";
 import { listProjectWorkflows } from "./api/workflows.js";
+import { parseGithubOwnerRepo } from "./issueHosting.js";
 import { buildCreateTaskPayload } from "./taskPath.js";
+
+/**
+ * Extracts `[owner, repo]` from a prefill descriptor's GitHub issue, if valid.
+ * @param {{ issue?: { repo?: string | null } | null } | null | undefined} prefillObj
+ * @returns {[string, string] | null}
+ */
+export function resolvePrefillRepoPair(prefillObj) {
+  const parsed = parseGithubOwnerRepo(prefillObj?.issue?.repo);
+  return parsed ? [parsed.owner, parsed.repo] : null;
+}
 
 /**
  * Loads project workflows and detects the GitHub origin repository.

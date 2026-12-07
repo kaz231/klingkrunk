@@ -1,4 +1,6 @@
 <script module>
+  import { safeHttpUrl } from "$lib/format.js";
+
   export const TOAST_TYPE = Object.freeze({
     SUCCESS: "success",
     ERROR: "error",
@@ -17,10 +19,24 @@
     [TOAST_TYPE.SUCCESS]: "bg-status-success",
     [TOAST_TYPE.ERROR]: "bg-status-danger",
   });
+
+  function resolveInlineLinkParts(message, inlineLink) {
+    const text = typeof message === "string" ? message : "";
+    const url = safeHttpUrl(inlineLink?.url);
+    const label = typeof inlineLink?.text === "string" ? inlineLink.text : "";
+    if (!url || !label) return null;
+    const idx = text.indexOf(label);
+    if (idx === -1) return null;
+    return {
+      before: text.slice(0, idx),
+      label,
+      after: text.slice(idx + label.length),
+      url,
+    };
+  }
 </script>
 
 <script>
-  import { safeHttpUrl } from "$lib/format.js";
   import Button, {
     BUTTON_SIZE,
     BUTTON_VARIANT,
@@ -34,6 +50,9 @@
   } = $props();
 
   let safeLinkUrl = $derived(safeHttpUrl(toast?.linkUrl));
+  let inlineLinkParts = $derived(
+    resolveInlineLinkParts(toast?.message, toast?.inlineLink),
+  );
   let hasAction = $derived(
     Boolean(toast?.actionLabel && typeof toast?.onAction === "function"),
   );
@@ -45,7 +64,9 @@
     if (!toast || toast.persistent) return;
     const timeoutMs =
       toast.durationMs ??
-      (toast.linkUrl || hasAction ? Math.max(durationMs, 9000) : durationMs);
+      (toast.linkUrl || inlineLinkParts || hasAction
+        ? Math.max(durationMs, 9000)
+        : durationMs);
     const id = setTimeout(() => {
       onDismiss?.();
     }, timeoutMs);
@@ -70,7 +91,18 @@
       class="size-ui-2 shrink-0 rounded-ui-full {INDICATOR_CLASSES[variant]}"
     ></span>
     <span class="flex-1">
-      {toast.message}
+      {#if inlineLinkParts}
+        {inlineLinkParts.before}<a
+          href={inlineLinkParts.url}
+          target="_blank"
+          rel="noopener noreferrer"
+          class="inline rounded-ui-sm font-semibold text-accent-primary underline decoration-accent-border underline-offset-2 transition hover:text-accent-hover focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:outline-none"
+        >
+          {inlineLinkParts.label}
+        </a>{inlineLinkParts.after}
+      {:else}
+        {toast.message}
+      {/if}
       {#if safeLinkUrl}
         <a
           href={safeLinkUrl}

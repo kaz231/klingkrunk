@@ -155,7 +155,9 @@ describe("specRunner helpers", () => {
       url: "https://acme.atlassian.net/browse/ENG-99",
     });
     const createGh = vi.fn().mockResolvedValue({
+      number: 42,
       key: "#42",
+      repo: "acme/web",
       title: "Fix bug",
       url: "https://github.com/acme/web/issues/42",
     });
@@ -175,6 +177,7 @@ describe("specRunner helpers", () => {
     });
     expect(jiraResult).toEqual({
       hosting: ISSUE_HOSTING.JIRA,
+      projectId: 10,
       key: "ENG-99",
       url: "https://acme.atlassian.net/browse/ENG-99",
       title: "Add feature",
@@ -194,7 +197,11 @@ describe("specRunner helpers", () => {
     });
     expect(ghResult).toEqual({
       hosting: ISSUE_HOSTING.GITHUB,
+      projectId: 10,
       key: "#42",
+      number: 42,
+      repo: "acme/web",
+      labels: ["bug"],
       url: "https://github.com/acme/web/issues/42",
       title: "Fix bug",
     });
