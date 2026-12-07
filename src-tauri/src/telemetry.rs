@@ -2690,16 +2690,15 @@ mod tests {
         for mut c in burst_clients {
             let _ = c.set_read_timeout(Some(Duration::from_millis(250)));
             let mut resp = String::new();
-            match c.read_to_string(&mut resp) {
-                Ok(_) if resp.starts_with("HTTP/1.1 503 Service Unavailable") => {
-                    saw_503 += 1;
-                }
-                Ok(_) if resp.starts_with("HTTP/1.1 200 OK") => {
-                    saw_200 += 1;
-                }
-                _ => {
-                    remaining_burst.push(c);
-                }
+            // On Linux, closing a peer UnixStream with unread request bytes can surface ECONNRESET
+            // after the 503 response bytes have already been appended to `resp`.
+            let _ = c.read_to_string(&mut resp);
+            if resp.starts_with("HTTP/1.1 503 Service Unavailable") {
+                saw_503 += 1;
+            } else if resp.starts_with("HTTP/1.1 200 OK") {
+                saw_200 += 1;
+            } else {
+                remaining_burst.push(c);
             }
         }
 

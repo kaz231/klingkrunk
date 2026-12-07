@@ -1,0 +1,356 @@
+use crate::os::{
+    DefaultShellAdapter, NotificationAction, NotificationAdapter, NotificationBoxFuture,
+    PrNotification, ShellSpec, TRAY_ID, TRAY_TOOLTIP, TrayAdapter, TrayIconSpec,
+    WindowFocusAdapter, sanitize_cstr,
+};
+use std::ffi::{CStr, CString};
+use std::os::raw::c_char;
+use std::path::Path;
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
+use tokio::sync::mpsc;
+
+const ACTION_SQUASH_MERGE: &str = "PR_ACTION_SQUASH_MERGE";
+const ACTION_OPEN: &str = "PR_ACTION_OPEN";
+const ACTION_DISMISS: &str = "PR_ACTION_DISMISS";
+const APPLE_DEFAULT_ACTION: &str = "com.apple.UNNotificationDefaultActionIdentifier";
+const APPLE_DISMISS_ACTION: &str = "com.apple.UNNotificationDismissActionIdentifier";
+const DEFAULT_SHELL_PATH: &str = "/bin/zsh";
+const DEFAULT_SHELL_FALLBACK: &str = "zsh";
+const LOGIN_SHELL_ARG: &str = "-l";
+
+static ACTION_TX: OnceLock<mpsc::UnboundedSender<NotificationAction>> = OnceLock::new();
+static UN_CENTER_AVAILABLE: AtomicBool = AtomicBool::new(false);
+
+unsafe extern "C" {
+    fn sf_notifications_init(callback: extern "C" fn(i64, *const c_char)) -> bool;
+    fn sf_notifications_send_pr_ready(
+        task_id: i64,
+        title: *const c_char,
+        subtitle: *const c_char,
+        body: *const c_char,
+        pr_url: *const c_char,
+    );
+    fn sf_notifications_send_pr_merged(
+        task_id: i64,
+        title: *const c_char,
+        subtitle: *const c_char,
+        body: *const c_char,
+        pr_url: *const c_char,
+    );
+    fn sf_notifications_send_error(task_id: i64, title: *const c_char, body: *const c_char);
+    fn sf_notifications_send_test(
+        error_buf: *mut c_char,
+        error_buf_len: std::os::raw::c_int,
+    ) -> bool;
+    fn sf_activate_app();
+}
+
+pub(crate) fn map_macos_action(task_id: i64, action_id: &str) -> NotificationAction {
+    match action_id {
+        ACTION_SQUASH_MERGE => NotificationAction::SquashMerge { task_id },
+        ACTION_OPEN | APPLE_DEFAULT_ACTION => NotificationAction::Open { task_id },
+        ACTION_DISMISS | APPLE_DISMISS_ACTION | "" => NotificationAction::Dismiss { task_id },
+        other => NotificationAction::Unknown {
+            task_id,
+            action_id: other.to_string(),
+        },
+    }
+}
+
+extern "C" fn on_notification_action(task_id: i64, action_id: *const c_char) {
+    let raw_action = if action_id.is_null() {
+        String::new()
+    } else {
+        unsafe { CStr::from_ptr(action_id) }
+            .to_string_lossy()
+            .into_owned()
+    };
+    if let Some(tx) = ACTION_TX.get() {
+        let _ = tx.send(map_macos_action(task_id, &raw_action));
+    }
+}
+
+fn send_osascript_notification(title: &str, subtitle: &str, body: &str) {
+    let title = sanitize_cstr(title);
+    let subtitle = sanitize_cstr(subtitle);
+    let body = sanitize_cstr(body);
+
+    std::thread::spawn(move || {
+        let output = std::process::Command::new("osascript")
+            .args([
+                "-e",
+                "on run argv",
+                "-e",
+                "if (count of argv) >= 3 and (item 3 of argv) is not \"\" then",
+                "-e",
+                "display notification (item 1 of argv) with title (item 2 of argv) subtitle (item 3 of argv) sound name \"default\"",
+                "-e",
+                "else",
+                "-e",
+                "display notification (item 1 of argv) with title (item 2 of argv) sound name \"default\"",
+                "-e",
+                "end if",
+                "-e",
+                "end run",
+                "--",
+                &body,
+                &title,
+                &subtitle,
+            ])
+            .output();
+        match output {
+            Ok(out) if !out.status.success() => {
+                let stderr = String::from_utf8_lossy(&out.stderr);
+                eprintln!(
+                    "[notifications] osascript notification failed: {}",
+                    stderr.trim()
+                );
+            }
+            Err(err) => {
+                eprintln!("[notifications] failed to run osascript: {err}");
+            }
+            _ => {}
+        }
+    });
+}
+
+fn send_pr_notification_with(
+    notification: &PrNotification<'_>,
+    sender: unsafe extern "C" fn(i64, *const c_char, *const c_char, *const c_char, *const c_char),
+) {
+    if !UN_CENTER_AVAILABLE.load(Ordering::Relaxed) {
+        send_osascript_notification(notification.title, notification.subtitle, notification.body);
+        return;
+    }
+
+    let Ok(c_title) = CString::new(sanitize_cstr(notification.title)) else {
+        return;
+    };
+    let Ok(c_subtitle) = CString::new(sanitize_cstr(notification.subtitle)) else {
+        return;
+    };
+    let Ok(c_body) = CString::new(sanitize_cstr(notification.body)) else {
+        return;
+    };
+    let Ok(c_pr_url) = CString::new(sanitize_cstr(notification.pr_url)) else {
+        return;
+    };
+    unsafe {
+        sender(
+            notification.task_id,
+            c_title.as_ptr(),
+            c_subtitle.as_ptr(),
+            c_body.as_ptr(),
+            c_pr_url.as_ptr(),
+        );
+    }
+}
+
+#[derive(Default)]
+pub struct MacosNotificationAdapter;
+
+impl MacosNotificationAdapter {
+    pub fn new() -> Self {
+        Self
+    }
+}
+
+impl NotificationAdapter for MacosNotificationAdapter {
+    fn init(&self, action_tx: mpsc::UnboundedSender<NotificationAction>) {
+        let _ = ACTION_TX.set(action_tx);
+        let ok = unsafe { sf_notifications_init(on_notification_action) };
+        UN_CENTER_AVAILABLE.store(ok, Ordering::Relaxed);
+        if !ok {
+            eprintln!(
+                "[notifications] macOS UNUserNotificationCenter unavailable (unbundled dev binary?); using osascript fallback"
+            );
+        }
+    }
+
+    fn send_pr_ready(&self, notification: &PrNotification<'_>) {
+        send_pr_notification_with(notification, sf_notifications_send_pr_ready);
+    }
+
+    fn send_pr_merged(&self, notification: &PrNotification<'_>) {
+        send_pr_notification_with(notification, sf_notifications_send_pr_merged);
+    }
+
+    fn send_error(&self, task_id: i64, title: &str, body: &str) {
+        if !UN_CENTER_AVAILABLE.load(Ordering::Relaxed) {
+            send_osascript_notification(title, "", body);
+            return;
+        }
+        let Ok(c_title) = CString::new(sanitize_cstr(title)) else {
+            return;
+        };
+        let Ok(c_body) = CString::new(sanitize_cstr(body)) else {
+            return;
+        };
+        unsafe {
+            sf_notifications_send_error(task_id, c_title.as_ptr(), c_body.as_ptr());
+        }
+    }
+
+    fn send_test(&self) -> NotificationBoxFuture<'_, Result<(), String>> {
+        Box::pin(async {
+            if !UN_CENTER_AVAILABLE.load(Ordering::Relaxed) {
+                send_osascript_notification(
+                    "KlingKrunk Notifications Enabled",
+                    "KlingKrunk",
+                    "macOS notifications are working for PR updates.",
+                );
+                return Ok(());
+            }
+            tokio::task::spawn_blocking(|| {
+                let mut buf = [0u8; 512];
+                let ok = unsafe {
+                    sf_notifications_send_test(
+                        buf.as_mut_ptr() as *mut c_char,
+                        buf.len() as std::os::raw::c_int,
+                    )
+                };
+                if ok {
+                    Ok(())
+                } else {
+                    let len = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+                    let msg = String::from_utf8_lossy(&buf[..len]).trim().to_string();
+                    Err(if msg.is_empty() {
+                        "Failed to send macOS notification.".to_string()
+                    } else {
+                        msg
+                    })
+                }
+            })
+            .await
+            .map_err(|e| format!("Notification test task failed: {e}"))?
+        })
+    }
+}
+
+pub struct MacosTrayAdapter;
+
+impl TrayAdapter for MacosTrayAdapter {
+    fn tray_icon_spec(&self) -> Option<TrayIconSpec> {
+        Some(TrayIconSpec {
+            id: TRAY_ID,
+            tooltip: TRAY_TOOLTIP,
+            icon_png_bytes: include_bytes!("../../../resources/logo_mac.png"),
+            icon_as_template: true,
+            show_menu_on_left_click: true,
+        })
+    }
+}
+
+pub struct MacosWindowFocusAdapter;
+
+impl WindowFocusAdapter for MacosWindowFocusAdapter {
+    fn activate_app(&self) {
+        unsafe {
+            sf_activate_app();
+        }
+    }
+
+    fn hide_on_close_requested(&self) -> bool {
+        true
+    }
+}
+
+pub(crate) fn resolve_macos_shell(zsh_exists: bool) -> ShellSpec {
+    ShellSpec {
+        program: if zsh_exists {
+            DEFAULT_SHELL_PATH.to_string()
+        } else {
+            DEFAULT_SHELL_FALLBACK.to_string()
+        },
+        args: vec![LOGIN_SHELL_ARG.to_string()],
+    }
+}
+
+pub struct MacosDefaultShellAdapter;
+
+impl DefaultShellAdapter for MacosDefaultShellAdapter {
+    fn default_shell(&self) -> ShellSpec {
+        resolve_macos_shell(Path::new(DEFAULT_SHELL_PATH).exists())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn macos_action_mapping_covers_known_apple_and_unknown_ids() {
+        assert_eq!(
+            map_macos_action(7, ACTION_SQUASH_MERGE),
+            NotificationAction::SquashMerge { task_id: 7 }
+        );
+        assert_eq!(
+            map_macos_action(7, ACTION_OPEN),
+            NotificationAction::Open { task_id: 7 }
+        );
+        assert_eq!(
+            map_macos_action(7, APPLE_DEFAULT_ACTION),
+            NotificationAction::Open { task_id: 7 }
+        );
+        assert_eq!(
+            map_macos_action(7, ACTION_DISMISS),
+            NotificationAction::Dismiss { task_id: 7 }
+        );
+        assert_eq!(
+            map_macos_action(7, APPLE_DISMISS_ACTION),
+            NotificationAction::Dismiss { task_id: 7 }
+        );
+        assert_eq!(
+            map_macos_action(7, ""),
+            NotificationAction::Dismiss { task_id: 7 }
+        );
+        assert_eq!(
+            map_macos_action(7, "CUSTOM_ACTION"),
+            NotificationAction::Unknown {
+                task_id: 7,
+                action_id: "CUSTOM_ACTION".to_string(),
+            }
+        );
+    }
+
+    #[test]
+    fn macos_tray_spec_uses_template_icon() {
+        let adapter = MacosTrayAdapter;
+        let spec = adapter
+            .tray_icon_spec()
+            .expect("macOS tray must be enabled");
+        assert_eq!(spec.id, TRAY_ID);
+        assert_eq!(spec.tooltip, TRAY_TOOLTIP);
+        assert!(spec.icon_as_template);
+        assert!(spec.show_menu_on_left_click);
+        assert!(!spec.icon_png_bytes.is_empty());
+    }
+
+    #[test]
+    fn macos_window_focus_hides_on_close_requested() {
+        let adapter = MacosWindowFocusAdapter;
+        assert!(adapter.hide_on_close_requested());
+    }
+
+    #[test]
+    fn macos_default_shell_prefers_bin_zsh_login_shell() {
+        assert_eq!(
+            resolve_macos_shell(true),
+            ShellSpec {
+                program: "/bin/zsh".to_string(),
+                args: vec!["-l".to_string()],
+            }
+        );
+        assert_eq!(
+            resolve_macos_shell(false),
+            ShellSpec {
+                program: "zsh".to_string(),
+                args: vec!["-l".to_string()],
+            }
+        );
+        let live = MacosDefaultShellAdapter.default_shell();
+        assert_eq!(live.args, vec!["-l".to_string()]);
+        assert!(live.program == "/bin/zsh" || live.program == "zsh");
+    }
+}

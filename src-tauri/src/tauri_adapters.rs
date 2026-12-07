@@ -792,8 +792,18 @@ impl pr_poller::PrNotificationSink for TauriPrNotificationSink {
     }
 
     fn notify_pr_ready(&self, task_id: i64, title: &str, subtitle: &str, body: &str, pr_url: &str) {
+        let os = self.app.state::<Arc<crate::os::OsAdapters>>();
+        let notification = crate::os::PrNotification {
+            task_id,
+            title,
+            subtitle,
+            body,
+            pr_url,
+        };
         crate::notifications::send_pr_ready_notification(
-            &self.app, task_id, title, subtitle, body, pr_url,
+            &self.app,
+            os.notifications.as_ref(),
+            &notification,
         );
     }
 
@@ -805,8 +815,18 @@ impl pr_poller::PrNotificationSink for TauriPrNotificationSink {
         body: &str,
         pr_url: &str,
     ) {
+        let os = self.app.state::<Arc<crate::os::OsAdapters>>();
+        let notification = crate::os::PrNotification {
+            task_id,
+            title,
+            subtitle,
+            body,
+            pr_url,
+        };
         crate::notifications::send_pr_merged_notification(
-            &self.app, task_id, title, subtitle, body, pr_url,
+            &self.app,
+            os.notifications.as_ref(),
+            &notification,
         );
     }
 
