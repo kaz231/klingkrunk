@@ -471,11 +471,43 @@ pub fn detect_github_owner_repo(repo_path: &str) -> Option<(String, String)> {
     parse_github_owner_repo(&url)
 }
 
+/// Validates and strips a single leading `@` from a raw GitHub login candidate.
+fn normalize_github_login(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    let candidate = trimmed.strip_prefix('@').unwrap_or(trimmed);
+    if candidate.is_empty()
+        || candidate.chars().any(char::is_whitespace)
+        || candidate.contains(['@', '(', ')'])
+    {
+        return None;
+    }
+    Some(candidate.to_string())
+}
+
+/// Extracts a bare GitHub `login` username from stored `account_name` values
+/// such as `"Name (@login)"`, `"@login"`, or `"login"`.
+fn extract_github_login_from_account_name(account_name: Option<&str>) -> Option<String> {
+    let trimmed = crate::text::trim_non_empty_str(account_name)?;
+    if let Some(without_paren) = trimmed.strip_suffix(')') {
+        let (_, login_part) = without_paren.rsplit_once("(@")?;
+        return normalize_github_login(login_part);
+    }
+    normalize_github_login(trimmed)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct GithubUserProfile {
+    account_id: String,
+    login: String,
+    account_name: Option<String>,
+    account_email: Option<String>,
+}
+
 async fn fetch_github_user(
     http: &reqwest::Client,
     access_token: &str,
     endpoints: &GithubEndpoints,
-) -> Result<(String, Option<String>, Option<String>), String> {
+) -> Result<GithubUserProfile, String> {
     let api_base = endpoints.api_base_url.trim_end_matches('/');
     let user_url = format!("{api_base}/user");
     let emails_url = format!("{api_base}/user/emails");
@@ -497,13 +529,22 @@ async fn fetch_github_user(
         return Err(format!("GitHub /user returned {status}: {body}"));
     }
 
-    let user: GithubUserResponse = resp
-        .json()
-        .map_err(|e| format!("Failed to parse GitHub user profile: {e}"))?;
+    let raw_body = resp.text();
+    let user: GithubUserResponse = serde_json::from_str(&raw_body).map_err(|e| {
+        eprintln!("[github_mcp] Unexpected GitHub /user response: {e}. Raw payload: {raw_body}");
+        format!("Failed to parse GitHub user profile: {e}")
+    })?;
 
-    let display_name = match user.name {
-        Some(ref n) if !n.trim().is_empty() => format!("{} (@{})", n.trim(), user.login),
-        _ => format!("@{}", user.login),
+    let login = normalize_github_login(&user.login).ok_or_else(|| {
+        eprintln!(
+            "[github_mcp] Unexpected GitHub /user response: missing or invalid login. Raw payload: {raw_body}"
+        );
+        "GitHub /user response did not include a valid non-empty login username.".to_string()
+    })?;
+
+    let display_name = match crate::text::trim_non_empty_str(user.name.as_deref()) {
+        Some(n) => format!("{n} (@{login})"),
+        None => format!("@{login}"),
     };
 
     let mut email = user.email.filter(|e| !e.trim().is_empty());
@@ -528,7 +569,12 @@ async fn fetch_github_user(
             .map(|e| e.email.clone());
     }
 
-    Ok((user.id.to_string(), Some(display_name), email))
+    Ok(GithubUserProfile {
+        account_id: user.id.to_string(),
+        login,
+        account_name: Some(display_name),
+        account_email: email,
+    })
 }
 
 async fn refresh_github_token_if_needed_with_sink(
@@ -1482,9 +1528,8 @@ pub async fn poll_github_device_flow_with_endpoints(
         .map_err(|e| format!("Failed parsing GitHub OAuth token response: {e}"))?;
 
     if let Some(access_token) = parsed.access_token {
-        let (account_id, account_name, account_email) =
-            fetch_github_user(http, &access_token, endpoints).await?;
-        let connector_id = format!("github:{account_id}");
+        let profile = fetch_github_user(http, &access_token, endpoints).await?;
+        let connector_id = format!("github:{}", profile.account_id);
         let expires_at = parsed.expires_in.map(|secs| now_epoch_secs() + secs);
 
         let record = ConnectorRecord {
@@ -1497,9 +1542,9 @@ pub async fn poll_github_device_flow_with_endpoints(
             refresh_token: parsed.refresh_token,
             token_expires_at: expires_at,
             scope: parsed.scope.or_else(|| Some(REQUESTED_SCOPES.to_string())),
-            account_name,
-            account_email,
-            account_id: Some(account_id),
+            account_name: profile.account_name,
+            account_email: profile.account_email,
+            account_id: Some(profile.account_id),
             tenant_id: None,
             tenant_name: None,
             tenant_url: None,
@@ -2066,6 +2111,26 @@ pub async fn create_github_issue_with_endpoints_and_sink(
     .await
 }
 
+async fn resolve_github_assignee_login(
+    http: &reqwest::Client,
+    conn_mutex: &Mutex<rusqlite::Connection>,
+    record: &mut ConnectorRecord,
+    endpoints: &GithubEndpoints,
+    sink: Option<&dyn GithubEventSink>,
+) -> Result<String, String> {
+    if let Some(login) = extract_github_login_from_account_name(record.account_name.as_deref()) {
+        return Ok(login);
+    }
+
+    let refreshed =
+        refresh_github_token_if_needed_with_sink(http, conn_mutex, record.clone(), endpoints, sink)
+            .await?;
+    *record = refreshed;
+    let token = record.access_token.as_deref().unwrap_or("");
+    let profile = fetch_github_user(http, token, endpoints).await?;
+    Ok(profile.login)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub async fn update_github_issue_with_endpoints_and_sink(
     http: &reqwest::Client,
@@ -2092,28 +2157,9 @@ pub async fn update_github_issue_with_endpoints_and_sink(
     let (owner, repo, issue_number) =
         resolve_github_issue_target(issue_key, issue_url, repo_path.as_deref())?;
 
-    let record = resolve_context_github_connector(conn_mutex, None, Some(project_id))?;
+    let mut record = resolve_context_github_connector(conn_mutex, None, Some(project_id))?;
     let assigned_user = if assign_to_me {
-        if let Some(login) = record
-            .account_name
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            Some(login.to_string())
-        } else {
-            let refreshed = refresh_github_token_if_needed_with_sink(
-                http,
-                conn_mutex,
-                record.clone(),
-                endpoints,
-                sink,
-            )
-            .await?;
-            let token = refreshed.access_token.as_deref().unwrap_or("");
-            let (login, _, _) = fetch_github_user(http, token, endpoints).await?;
-            Some(login)
-        }
+        Some(resolve_github_assignee_login(http, conn_mutex, &mut record, endpoints, sink).await?)
     } else {
         None
     };
@@ -4326,5 +4372,256 @@ mod tests {
             .unwrap_err();
         assert!(err.contains("GitHub issue status must be one of"));
         assert!(calls.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn test_extract_github_login_from_account_name() {
+        assert_eq!(
+            extract_github_login_from_account_name(Some("The Octocat (@octocat)")),
+            Some("octocat".to_string())
+        );
+        assert_eq!(
+            extract_github_login_from_account_name(Some("Ada (Admin) (@ada-lovelace)")),
+            Some("ada-lovelace".to_string())
+        );
+        assert_eq!(
+            extract_github_login_from_account_name(Some("@octocat")),
+            Some("octocat".to_string())
+        );
+        assert_eq!(
+            extract_github_login_from_account_name(Some("  octocat  ")),
+            Some("octocat".to_string())
+        );
+        assert_eq!(extract_github_login_from_account_name(None), None);
+        assert_eq!(extract_github_login_from_account_name(Some("")), None);
+        assert_eq!(extract_github_login_from_account_name(Some("   ")), None);
+        assert_eq!(extract_github_login_from_account_name(Some("@")), None);
+        assert_eq!(
+            extract_github_login_from_account_name(Some("Name (@)")),
+            None
+        );
+        assert_eq!(
+            extract_github_login_from_account_name(Some("Name (team)")),
+            None
+        );
+        assert_eq!(
+            extract_github_login_from_account_name(Some("The Octocat")),
+            None
+        );
+        assert_eq!(
+            extract_github_login_from_account_name(Some("@@octocat")),
+            None
+        );
+    }
+
+    #[test]
+    fn test_update_github_issue_assignee_login_resolution() {
+        use crate::db::{add_project, init_schema, set_project_issue_source};
+        use crate::mcp_client::HttpResponseData;
+        use std::sync::{Arc, Mutex as StdMutex};
+
+        let base = crate::test_support::tempdir().unwrap();
+        let repo_dir = base.path().join("gh-repo");
+        std::fs::create_dir_all(&repo_dir).unwrap();
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+        let project = add_project(&conn, repo_dir.to_str().unwrap()).unwrap();
+        set_project_issue_source(&conn, project.id, crate::issue_update::ISSUE_SOURCE_GITHUB)
+            .unwrap();
+        let conn_mutex = StdMutex::new(conn);
+
+        let tool_calls: Arc<StdMutex<Vec<(String, Value)>>> = Arc::new(StdMutex::new(Vec::new()));
+        let user_response: Arc<StdMutex<Option<Value>>> = Arc::new(StdMutex::new(None));
+        let user_hits: Arc<StdMutex<usize>> = Arc::new(StdMutex::new(0));
+
+        let tool_calls_ref = tool_calls.clone();
+        let user_response_ref = user_response.clone();
+        let user_hits_ref = user_hits.clone();
+        let transport = HttpFallbackTransport(Arc::new(move |req: reqwest::Request| {
+            let tool_calls_ref = tool_calls_ref.clone();
+            let user_response_ref = user_response_ref.clone();
+            let user_hits_ref = user_hits_ref.clone();
+            Box::pin(async move {
+                let path = req.url().path().to_string();
+                if *req.method() == reqwest::Method::GET && path == "/user" {
+                    *user_hits_ref.lock().unwrap() += 1;
+                    let body = user_response_ref
+                        .lock()
+                        .unwrap()
+                        .clone()
+                        .unwrap_or_else(|| json!({ "id": 999999, "login": "" }));
+                    return Ok(HttpResponseData {
+                        status: reqwest::StatusCode::OK,
+                        headers: Default::default(),
+                        body: body.to_string().into_bytes(),
+                    });
+                }
+                if *req.method() == reqwest::Method::GET && path == "/user/emails" {
+                    return Ok(HttpResponseData {
+                        status: reqwest::StatusCode::OK,
+                        headers: Default::default(),
+                        body: b"[]".to_vec(),
+                    });
+                }
+                if *req.method() != reqwest::Method::POST {
+                    return Ok(HttpResponseData {
+                        status: reqwest::StatusCode::OK,
+                        headers: Default::default(),
+                        body: Vec::new(),
+                    });
+                }
+                let body_bytes = req.body().and_then(|b| b.as_bytes()).unwrap_or(b"{}");
+                let rpc: Value = serde_json::from_slice(body_bytes).unwrap();
+                let rpc_method = rpc.get("method").and_then(|v| v.as_str()).unwrap_or("");
+                let id = rpc.get("id").cloned().unwrap_or(json!(1));
+                let resp_body = match rpc_method {
+                    "initialize" => json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": { "protocolVersion": "2024-11-05", "capabilities": {} }
+                    }),
+                    "tools/call" => {
+                        let params = rpc.get("params").cloned().unwrap_or(json!({}));
+                        let tool = params
+                            .get("name")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string();
+                        let args = params.get("arguments").cloned().unwrap_or(json!({}));
+                        tool_calls_ref.lock().unwrap().push((tool, args));
+                        json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": {
+                                "content": [{ "type": "text", "text": "{\"id\":1,\"url\":\"https://github.com/acme/web/issues/43\"}" }]
+                            }
+                        })
+                    }
+                    _ => json!({ "jsonrpc": "2.0", "id": id, "result": {} }),
+                };
+                Ok(HttpResponseData {
+                    status: reqwest::StatusCode::OK,
+                    headers: Default::default(),
+                    body: resp_body.to_string().into_bytes(),
+                })
+            })
+        }));
+
+        let endpoints = GithubEndpoints::default().with_http_fallback(Some(transport));
+        let http = reqwest::Client::new();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+
+        let set_account_name = |account_name: Option<&str>| {
+            let conn = conn_mutex.lock().unwrap();
+            let rec = ConnectorRecord {
+                id: "github:1".to_string(),
+                provider: PROVIDER_ID.to_string(),
+                endpoint: MCP_ENDPOINT.to_string(),
+                status: "connected".to_string(),
+                account_name: account_name.map(ToString::to_string),
+                account_email: None,
+                account_id: Some("1".to_string()),
+                scope: Some("repo".to_string()),
+                tenant_id: None,
+                tenant_name: None,
+                tenant_url: None,
+                sites_json: None,
+                client_id: Some("cid".to_string()),
+                client_secret: None,
+                access_token: Some("ghu_valid".to_string()),
+                refresh_token: None,
+                token_expires_at: Some(9_999_999_999),
+                last_error: None,
+                updated_at: String::new(),
+                created_at: String::new(),
+            };
+            upsert_connector(&conn, &rec).unwrap();
+            set_project_github_connector(&conn, project.id, Some(&rec.id)).unwrap();
+        };
+
+        // Stored account_name formats should resolve bare login without hitting /user
+        for (stored, expected_login) in [
+            (Some("The Octocat (@octocat)"), "octocat"),
+            (Some("@hubot"), "hubot"),
+            (Some("monalisa"), "monalisa"),
+        ] {
+            set_account_name(stored);
+            let outcome = rt
+                .block_on(update_github_issue_with_endpoints_and_sink(
+                    &http,
+                    &conn_mutex,
+                    project.id,
+                    "#43",
+                    Some("https://github.com/acme/web/issues/43"),
+                    "open",
+                    true,
+                    &endpoints,
+                    None,
+                ))
+                .unwrap();
+            assert_eq!(outcome.assigned_user.as_deref(), Some(expected_login));
+            let mut recorded = tool_calls.lock().unwrap();
+            assert_eq!(recorded.len(), 1);
+            assert_eq!(recorded[0].0, TOOL_ISSUE_WRITE);
+            assert_eq!(recorded[0].1["assignees"], json!([expected_login]));
+            recorded.clear();
+            assert_eq!(*user_hits.lock().unwrap(), 0);
+        }
+
+        // Empty account_name falls back to /user and uses login (not numeric user.id)
+        *user_response.lock().unwrap() = Some(json!({
+            "id": 999999,
+            "login": "fallback-octocat",
+            "name": "Fallback User"
+        }));
+        for empty_name in [Some(""), None] {
+            set_account_name(empty_name);
+            *user_hits.lock().unwrap() = 0;
+            let outcome = rt
+                .block_on(update_github_issue_with_endpoints_and_sink(
+                    &http,
+                    &conn_mutex,
+                    project.id,
+                    "#43",
+                    Some("https://github.com/acme/web/issues/43"),
+                    "open",
+                    true,
+                    &endpoints,
+                    None,
+                ))
+                .unwrap();
+            assert_eq!(outcome.assigned_user.as_deref(), Some("fallback-octocat"));
+            assert_eq!(*user_hits.lock().unwrap(), 1);
+            let mut recorded = tool_calls.lock().unwrap();
+            assert_eq!(recorded.len(), 1);
+            assert_eq!(recorded[0].1["assignees"], json!(["fallback-octocat"]));
+            recorded.clear();
+        }
+
+        // Unresolvable / empty login returns an explicit error before calling issue_write
+        *user_response.lock().unwrap() = Some(json!({
+            "id": 999999,
+            "login": "   ",
+            "name": "Blank Login"
+        }));
+        set_account_name(Some("Name (@)"));
+        let err = rt
+            .block_on(update_github_issue_with_endpoints_and_sink(
+                &http,
+                &conn_mutex,
+                project.id,
+                "#43",
+                Some("https://github.com/acme/web/issues/43"),
+                "open",
+                true,
+                &endpoints,
+                None,
+            ))
+            .unwrap_err();
+        assert!(err.contains("valid non-empty login username"));
+        assert!(tool_calls.lock().unwrap().is_empty());
     }
 }
