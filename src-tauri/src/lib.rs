@@ -16,7 +16,7 @@ mod paths;
 pub mod pr_poller;
 pub mod slack_mcp;
 mod tauri_adapters;
-mod tech;
+mod techs;
 pub mod telemetry;
 pub mod terminal;
 pub mod text;
@@ -535,9 +535,9 @@ async fn get_git_info(path: String) -> Result<GitInfo, String> {
 }
 
 #[tauri::command]
-async fn detect_project_technologies(path: String) -> Result<tech::ProjectTechnologies, String> {
+async fn detect_project_technologies(path: String) -> Result<techs::ProjectTechnologies, String> {
     let _ipc_guard = crate::diagnostics::ipc_guard("detect_project_technologies");
-    tauri::async_runtime::spawn_blocking(move || tech::detect_project_technologies(&path))
+    tauri::async_runtime::spawn_blocking(move || techs::detect_project_technologies(&path))
         .await
         .map_err(|e| e.to_string())?
 }

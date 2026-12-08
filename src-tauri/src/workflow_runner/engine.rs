@@ -13,7 +13,7 @@ use super::{
     STEP_WORKFLOW_PREFIX, TaskStepLogEvent, TaskStepUpdatedEvent, TerminalSpawner,
     WorkflowEventSink, WorkflowMcpBridge, WorkflowRepo, review_step_key,
 };
-use crate::{db, git, tech, telemetry, workflow_spec};
+use crate::{db, git, techs, telemetry, workflow_spec};
 use std::collections::{HashMap, VecDeque};
 use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex};
@@ -1572,7 +1572,7 @@ impl WorkflowRunner {
         worktree_path: String,
     ) -> Result<db::TaskStep, String> {
         let dir = Path::new(&worktree_path);
-        let Some(pm) = tech::detect_package_manager(dir) else {
+        let Some(pm) = techs::detect_package_manager(dir) else {
             let step_keys = [STEP_PROJECT_SETUP.to_string()];
             let step = self.discard_steps(task_id, Some(&step_keys), || {
                 self.repo.upsert_task_step_with_config(

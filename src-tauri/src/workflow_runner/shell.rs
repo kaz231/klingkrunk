@@ -361,7 +361,7 @@ mod tests {
         TestRunnerHarness, build_test_runner_harness, seed_setup_test_task_with_path,
     };
     use super::resolve_worktree_cwd_path;
-    use crate::tech::{PackageManager, detect_package_manager};
+    use crate::techs::{PackageManager, detect_package_manager};
     use crate::workflow_spec;
     use std::path::Path;
 
