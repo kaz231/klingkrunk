@@ -4207,11 +4207,77 @@ mod tests {
                 base_branch: Some("main".to_string()),
                 draft: false,
                 review_sub_workflow: Vec::new(),
-                manual_sub_workflows: vec![workflow_spec::ManualSubWorkflowConfig {
-                    id: "custom_fix".to_string(),
-                    name: "Custom Fix".to_string(),
-                    steps: vec![
-                        workflow_spec::WorkflowStepInput {
+                manual_sub_workflows: vec![
+                    workflow_spec::ManualSubWorkflowConfig {
+                        id: "custom_fix".to_string(),
+                        name: "Custom Fix".to_string(),
+                        steps: vec![
+                            workflow_spec::WorkflowStepInput {
+                                step_type: "github_mcp".to_string(),
+                                label: Some("Record Instructions".to_string()),
+                                command: "GitHub MCP".to_string(),
+                                config: None,
+                                github_config: Some(workflow_spec::GithubMcpStepConfig {
+                                    tool: "add_issue_comment".to_string(),
+                                    owner: Some("acme".to_string()),
+                                    repo: Some("web".to_string()),
+                                    title: None,
+                                    body: Some("Issue {key}: {prompt}".to_string()),
+                                    head: None,
+                                    base: None,
+                                    draft: None,
+                                    pull_number: None,
+                                    issue_number: Some(42),
+                                    event: None,
+                                    workflow_id: None,
+                                    ref_name: None,
+                                    run_id: None,
+                                    job_id: None,
+                                    extra_args_json: None,
+                                }),
+                                commit_push_config: None,
+                                create_pr_config: None,
+                                js_script_config: None,
+                                js_install_config: None,
+                                slack_notification: None,
+                                issue_update: None,
+                            },
+                            workflow_spec::WorkflowStepInput {
+                                step_type: "github_mcp".to_string(),
+                                label: Some("Comment Prompt".to_string()),
+                                command: "GitHub MCP".to_string(),
+                                config: None,
+                                github_config: Some(workflow_spec::GithubMcpStepConfig {
+                                    tool: "add_issue_comment".to_string(),
+                                    owner: Some("acme".to_string()),
+                                    repo: Some("web".to_string()),
+                                    title: None,
+                                    body: Some("Ran manual action: {prompt}".to_string()),
+                                    head: None,
+                                    base: None,
+                                    draft: None,
+                                    pull_number: None,
+                                    issue_number: Some(42),
+                                    event: None,
+                                    workflow_id: None,
+                                    ref_name: None,
+                                    run_id: None,
+                                    job_id: None,
+                                    extra_args_json: None,
+                                }),
+                                commit_push_config: None,
+                                create_pr_config: None,
+                                js_script_config: None,
+                                js_install_config: None,
+                                slack_notification: None,
+                                issue_update: None,
+                            },
+                        ],
+                    },
+                    workflow_spec::ManualSubWorkflowConfig {
+                        id: "ai_fix".to_string(),
+                        name: "AI Fix".to_string(),
+                        steps: vec![workflow_spec::WorkflowStepInput {
                             step_type: "ai_agent".to_string(),
                             label: Some("Apply Instructions".to_string()),
                             command: String::new(),
@@ -4231,39 +4297,9 @@ mod tests {
                             js_install_config: None,
                             slack_notification: None,
                             issue_update: None,
-                        },
-                        workflow_spec::WorkflowStepInput {
-                            step_type: "github_mcp".to_string(),
-                            label: Some("Comment Prompt".to_string()),
-                            command: "GitHub MCP".to_string(),
-                            config: None,
-                            github_config: Some(workflow_spec::GithubMcpStepConfig {
-                                tool: "add_issue_comment".to_string(),
-                                owner: Some("acme".to_string()),
-                                repo: Some("web".to_string()),
-                                title: None,
-                                body: Some("Ran manual action: {prompt}".to_string()),
-                                head: None,
-                                base: None,
-                                draft: None,
-                                pull_number: None,
-                                issue_number: Some(42),
-                                event: None,
-                                workflow_id: None,
-                                ref_name: None,
-                                run_id: None,
-                                job_id: None,
-                                extra_args_json: None,
-                            }),
-                            commit_push_config: None,
-                            create_pr_config: None,
-                            js_script_config: None,
-                            js_install_config: None,
-                            slack_notification: None,
-                            issue_update: None,
-                        },
-                    ],
-                }],
+                        }],
+                    },
+                ],
             };
             let pr_cfg_json = serde_json::to_string(&pr_cfg).unwrap();
             db::upsert_task_step_with_config(
@@ -4329,13 +4365,26 @@ mod tests {
         assert_eq!(built.len(), 2);
         assert_eq!(built[0].step_key, "manual_1_step_1");
         assert_eq!(
-            built[0].agent_config.as_ref().unwrap().prompt,
-            "Issue #101: Fix the {title} flaky test"
+            built[0].github_config.as_ref().unwrap().body.as_deref(),
+            Some("Issue {key}: Fix the {title} flaky test")
         );
         assert_eq!(built[1].step_key, "manual_1_step_2");
         assert_eq!(
             built[1].github_config.as_ref().unwrap().body.as_deref(),
             Some("Ran manual action: Fix the {title} flaky test")
+        );
+
+        let built_ai = super::build_manual_sub_workflow_execution_steps(
+            2,
+            &task,
+            "Fix the {title} flaky test",
+            &manual_wfs[1].steps,
+        );
+        assert_eq!(built_ai.len(), 1);
+        assert_eq!(built_ai[0].step_key, "manual_2_step_1");
+        assert_eq!(
+            built_ai[0].agent_config.as_ref().unwrap().prompt,
+            "Issue #101: Fix the {title} flaky test"
         );
 
         // Trigger the manual sub-workflow and verify entry + child steps and retry reconstruction.
@@ -4374,18 +4423,40 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
 
-        // Verify the AI agent step persisted the substituted prompt and retry reconstruction works.
+        // Verify both steps completed, substituted config persisted, and retry reconstruction works.
         let all_steps = {
             let conn = h.conn.lock().unwrap();
             db::list_task_steps(&conn, task_id).unwrap()
         };
-        let ai_step = all_steps
+        let step1 = all_steps
             .iter()
             .find(|s| s.step_key == "manual_1_step_1")
             .unwrap();
-        let persisted_ai: workflow_spec::AiAgentConfig =
-            serde_json::from_str(ai_step.config_json.as_deref().unwrap()).unwrap();
-        assert_eq!(persisted_ai.prompt, "Issue #101: Add regression test");
+        let step2 = all_steps
+            .iter()
+            .find(|s| s.step_key == "manual_1_step_2")
+            .unwrap();
+        assert_eq!(step1.status, "completed");
+        assert_eq!(step2.status, "completed");
+
+        let persisted_gh: workflow_spec::GithubMcpStepConfig =
+            serde_json::from_str(step2.config_json.as_deref().unwrap()).unwrap();
+        assert_eq!(
+            persisted_gh.body.as_deref(),
+            Some("Ran manual action: Add regression test")
+        );
+
+        let gh_calls = h.mcp.github_calls.lock().unwrap();
+        assert_eq!(gh_calls.len(), 2);
+        assert_eq!(
+            gh_calls[0].2.get("body").and_then(|v| v.as_str()),
+            Some("Issue #101: Add regression test")
+        );
+        assert_eq!(
+            gh_calls[1].2.get("body").and_then(|v| v.as_str()),
+            Some("Ran manual action: Add regression test")
+        );
+        drop(gh_calls);
 
         let retry_steps =
             reconstruct_retry_workflow_steps(&all_steps, Some("manual_1_step_2")).unwrap();
