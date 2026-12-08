@@ -61,6 +61,7 @@ export {
   listTaskTelemetry,
   rerunTaskSetup,
   retryTaskWorkflow,
+  triggerManualSubWorkflow,
   retrySlackNotificationStep,
   getTaskPrDetails,
   getPrPollStatus,

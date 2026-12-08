@@ -21,6 +21,7 @@ import {
   rerunTaskSetup,
   retrySlackNotificationStep,
   retryTaskWorkflow,
+  triggerManualSubWorkflow,
 } from "../api/tasks.js";
 
 /**
@@ -501,6 +502,41 @@ export function createTasksStore(deps = {}) {
     }
   }
 
+  async function handleTriggerManualSubWorkflow(
+    task = selectedTask,
+    { stepKey, subWorkflowId, prompt } = {},
+  ) {
+    if (disposed || !task) return;
+    const reqEpoch = epoch;
+    const reqActionSeq = taskActionSeqById[task.id] ?? 0;
+    errorMsg = "";
+    const createdSteps = await triggerManualSubWorkflow(
+      task.id,
+      stepKey,
+      subWorkflowId,
+      prompt,
+    );
+    if (!isTaskActionCurrent(task.id, reqEpoch, reqActionSeq)) return;
+    if (Array.isArray(createdSteps) && createdSteps.length > 0) {
+      const byKey = new SvelteMap(
+        (stepsByTask[task.id] ?? []).map((s) => [s.step_key, s]),
+      );
+      for (const s of createdSteps) {
+        clearPendingStepLogs(task.id, s.step_key);
+        byKey.set(s.step_key, s);
+      }
+      stepsByTask = {
+        ...stepsByTask,
+        [task.id]: Array.from(byKey.values()),
+      };
+      const firstRunnable = createdSteps[1] ?? createdSteps[0];
+      deps.onOpenSidebar?.({
+        type: "logs",
+        stepKey: firstRunnable.step_key,
+      });
+    }
+  }
+
   async function handleRetrySlackNotification(task = selectedTask, stepKey) {
     if (disposed || !task || !stepKey) return;
     const reqEpoch = epoch;
@@ -909,6 +945,7 @@ export function createTasksStore(deps = {}) {
     handleRerunSetup,
     handleRetryWorkflow,
     handleRetrySlackNotification,
+    handleTriggerManualSubWorkflow,
     handleRefreshTaskIssue,
     handleTaskCreated,
     handleTaskDeleted,

@@ -8,6 +8,7 @@ import { BADGE_VARIANT } from "../ui/components/Badge.svelte";
 import {
   createWorkflowStep,
   makeIssueUpdate,
+  makeManualSubWorkflow,
   makeSlackNotification,
   moveStepInList,
   validateIssueUpdate,
@@ -36,6 +37,7 @@ export const WORKFLOW_NODE_TYPE = Object.freeze({
   SLACK_NOTIFICATION: "workflow_slack",
   ISSUE_UPDATE: "workflow_issue_update",
   REVIEW_TRIGGER: "workflow_review_trigger",
+  MANUAL_TRIGGER: "workflow_manual_trigger",
   ADD_NODE: "workflow_add",
 });
 
@@ -44,6 +46,8 @@ export const WORKFLOW_EDGE_TYPE = Object.freeze({
   ATTACHMENT: "attachment",
   REVIEW_BRANCH: "review_branch",
   REVIEW_SEQUENCE: "review_sequence",
+  MANUAL_BRANCH: "manual_branch",
+  MANUAL_SEQUENCE: "manual_sequence",
   ADD: "add",
 });
 
@@ -67,6 +71,8 @@ export const SELECTED_NODE_KIND = Object.freeze({
   ISSUE_UPDATE: "issue_update",
   REVIEW_TRIGGER: "review_trigger",
   REVIEW_STEP: "review_step",
+  MANUAL_TRIGGER: "manual_trigger",
+  MANUAL_STEP: "manual_step",
 });
 
 export const WORKFLOW_ADD_ORIENTATION = Object.freeze({
@@ -78,14 +84,17 @@ export const ADD_TARGET_KIND = Object.freeze({
   MAIN_END: "main_end",
   STEP: "step",
   REVIEW_END: "review_end",
+  MANUAL_END: "manual_end",
 });
 
 export const ADD_ELEMENT_KIND = Object.freeze({
   STEP: "step",
   REVIEW_STEP: "review_step",
+  MANUAL_STEP: "manual_step",
   SLACK_NOTIFICATION: "slack_notification",
   ISSUE_UPDATE: "issue_update",
   REVIEW_SUB_WORKFLOW: "review_sub_workflow",
+  MANUAL_SUB_WORKFLOW: "manual_sub_workflow",
 });
 
 export const WORKFLOW_GRAPH_LAYOUT = Object.freeze({
@@ -113,6 +122,8 @@ const HORIZONTAL_EDGE_TYPES = new Set([
   WORKFLOW_EDGE_TYPE.ATTACHMENT,
   WORKFLOW_EDGE_TYPE.REVIEW_BRANCH,
   WORKFLOW_EDGE_TYPE.REVIEW_SEQUENCE,
+  WORKFLOW_EDGE_TYPE.MANUAL_BRANCH,
+  WORKFLOW_EDGE_TYPE.MANUAL_SEQUENCE,
 ]);
 
 /** @param {string | number} localKey */
@@ -151,6 +162,31 @@ export function addStepNodeId(localKey) {
 /** @param {string | number} parentLocalKey */
 export function addReviewNodeId(parentLocalKey) {
   return `add:review:${parentLocalKey}`;
+}
+
+/**
+ * @param {string | number} parentLocalKey
+ * @param {string | number} manualLocalKey
+ */
+export function manualTriggerNodeId(parentLocalKey, manualLocalKey) {
+  return `manual_trigger:${parentLocalKey}:${manualLocalKey}`;
+}
+
+/**
+ * @param {string | number} parentLocalKey
+ * @param {string | number} manualLocalKey
+ * @param {string | number} subLocalKey
+ */
+export function manualStepNodeId(parentLocalKey, manualLocalKey, subLocalKey) {
+  return `manual_step:${parentLocalKey}:${manualLocalKey}:${subLocalKey}`;
+}
+
+/**
+ * @param {string | number} parentLocalKey
+ * @param {string | number} manualLocalKey
+ */
+export function addManualNodeId(parentLocalKey, manualLocalKey) {
+  return `add:manual:${parentLocalKey}:${manualLocalKey}`;
 }
 
 /**
@@ -514,6 +550,190 @@ export function buildWorkflowGraph({
       sideCursorY = reviewRowBottomY + layout.branchVerticalGap;
     }
 
+    // 2c-bis. PR Manual Sub-Workflow branches
+    const manualSubWorkflows =
+      step.stepType === WORKFLOW_STEP_TYPE.CREATE_PULL_REQUEST &&
+      Array.isArray(step.manualSubWorkflows)
+        ? step.manualSubWorkflows
+        : [];
+    const requireManualNames = manualSubWorkflows.length > 1;
+    for (let m = 0; m < manualSubWorkflows.length; m += 1) {
+      const manualWf = manualSubWorkflows[m];
+      const manualSteps = Array.isArray(manualWf.steps) ? manualWf.steps : [];
+      const manualName = String(manualWf.name ?? "").trim();
+      const triggerId = manualTriggerNodeId(step.localKey, manualWf.localKey);
+      nodes.push({
+        id: triggerId,
+        type: WORKFLOW_NODE_TYPE.MANUAL_TRIGGER,
+        position: { x: sideStartX, y: sideCursorY },
+        width: layout.reviewTriggerWidth,
+        height: layout.reviewTriggerHeight,
+        data: {
+          parentLocalKey: step.localKey,
+          parentStepIndex: i,
+          manualLocalKey: manualWf.localKey,
+          manualIndex: m,
+          manualSubWorkflow: manualWf,
+          subStepCount: manualSteps.length,
+          nameRequired: requireManualNames,
+          isValid: !requireManualNames || manualName.length > 0,
+        },
+      });
+      edges.push(
+        createEdge({
+          source: nodeId,
+          target: triggerId,
+          type: WORKFLOW_EDGE_TYPE.MANUAL_BRANCH,
+        }),
+      );
+
+      let prevManualNodeId = triggerId;
+      let manualCursorX =
+        sideStartX + layout.reviewTriggerWidth + layout.branchHorizontalGap;
+      let manualRowBottomY = sideCursorY + layout.reviewTriggerHeight;
+
+      for (let j = 0; j < manualSteps.length; j += 1) {
+        const subStep = manualSteps[j];
+        const subId = manualStepNodeId(
+          step.localKey,
+          manualWf.localKey,
+          subStep.localKey,
+        );
+        const subSummary = summarizeWorkflowStep(subStep, { project, context });
+
+        nodes.push({
+          id: subId,
+          type: WORKFLOW_NODE_TYPE.STEP,
+          position: { x: manualCursorX, y: sideCursorY },
+          width: layout.reviewStepWidth,
+          height: layout.reviewStepHeight,
+          data: {
+            step: subStep,
+            index: j,
+            totalSteps: manualSteps.length,
+            badge: `M${j + 1}`,
+            isSubWorkflow: true,
+            isManualSubWorkflow: true,
+            parentLocalKey: step.localKey,
+            manualLocalKey: manualWf.localKey,
+            summary: subSummary,
+          },
+        });
+
+        edges.push(
+          createEdge({
+            source: prevManualNodeId,
+            target: subId,
+            type: WORKFLOW_EDGE_TYPE.MANUAL_SEQUENCE,
+          }),
+        );
+
+        let subBottomY = sideCursorY + layout.reviewStepHeight;
+        let subAttachY = subBottomY + layout.branchVerticalGap;
+
+        if (subStep.slackNotification) {
+          const subSlackId = slackNodeId(subStep.localKey);
+          nodes.push({
+            id: subSlackId,
+            type: WORKFLOW_NODE_TYPE.SLACK_NOTIFICATION,
+            position: { x: manualCursorX, y: subAttachY },
+            width: layout.reviewStepWidth,
+            height: layout.attachmentHeight,
+            data: {
+              parentLocalKey: step.localKey,
+              parentStepIndex: i,
+              manualLocalKey: manualWf.localKey,
+              subStepLocalKey: subStep.localKey,
+              slackNotification: subStep.slackNotification,
+              isValid: isSlackConfigValid(subStep.slackNotification),
+            },
+          });
+          edges.push(
+            createEdge({
+              source: subId,
+              target: subSlackId,
+              type: WORKFLOW_EDGE_TYPE.ATTACHMENT,
+              sourceHandle: WORKFLOW_HANDLE.BOTTOM,
+              targetHandle: WORKFLOW_HANDLE.TOP,
+            }),
+          );
+          subBottomY = subAttachY + layout.attachmentHeight;
+          subAttachY = subBottomY + layout.branchVerticalGap;
+        }
+
+        if (subStep.issueUpdate) {
+          const subIssueId = issueUpdateNodeId(subStep.localKey);
+          nodes.push({
+            id: subIssueId,
+            type: WORKFLOW_NODE_TYPE.ISSUE_UPDATE,
+            position: { x: manualCursorX, y: subAttachY },
+            width: layout.reviewStepWidth,
+            height: layout.attachmentHeight,
+            data: {
+              parentLocalKey: step.localKey,
+              parentStepIndex: i,
+              manualLocalKey: manualWf.localKey,
+              subStepLocalKey: subStep.localKey,
+              issueUpdate: subStep.issueUpdate,
+              isGithub,
+              isValid: validateIssueUpdate(subStep.issueUpdate) === null,
+            },
+          });
+          edges.push(
+            createEdge({
+              source: subId,
+              target: subIssueId,
+              type: WORKFLOW_EDGE_TYPE.ATTACHMENT,
+              sourceHandle: WORKFLOW_HANDLE.BOTTOM,
+              targetHandle: WORKFLOW_HANDLE.TOP,
+            }),
+          );
+          subBottomY = subAttachY + layout.attachmentHeight;
+        }
+
+        manualRowBottomY = Math.max(manualRowBottomY, subBottomY);
+        prevManualNodeId = subId;
+        manualCursorX += layout.reviewStepWidth + layout.branchHorizontalGap;
+      }
+
+      const manualAddId = addManualNodeId(step.localKey, manualWf.localKey);
+      const manualAddY =
+        sideCursorY +
+        Math.round((layout.reviewTriggerHeight - layout.addNodeSize) / 2);
+      nodes.push({
+        id: manualAddId,
+        type: WORKFLOW_NODE_TYPE.ADD_NODE,
+        position: { x: manualCursorX, y: manualAddY },
+        width: layout.addNodeSize,
+        height: layout.addNodeSize,
+        data: {
+          target: {
+            kind: ADD_TARGET_KIND.MANUAL_END,
+            parentLocalKey: step.localKey,
+            manualLocalKey: manualWf.localKey,
+          },
+          ariaLabel: `Add manual sub-workflow step to ${manualName || "Manual Sub-Workflow"}`,
+          testId: "workflow-add-node-manual",
+          stepLocalKey: manualWf.localKey,
+          stepIndex: m,
+          orientation: WORKFLOW_ADD_ORIENTATION.HORIZONTAL,
+        },
+      });
+      edges.push(
+        createEdge({
+          source: prevManualNodeId,
+          target: manualAddId,
+          type: WORKFLOW_EDGE_TYPE.ADD,
+          sourceHandle: WORKFLOW_HANDLE.RIGHT,
+          targetHandle: WORKFLOW_HANDLE.LEFT,
+          dashed: true,
+        }),
+      );
+
+      rowBottomY = Math.max(rowBottomY, manualRowBottomY);
+      sideCursorY = manualRowBottomY + layout.branchVerticalGap;
+    }
+
     // 2d. Round plus-button node connected to this step (for attachments & insert-after)
     const stepAddId = addStepNodeId(step.localKey);
     const stepAddY =
@@ -590,15 +810,17 @@ export function buildWorkflowGraph({
 
 /**
  * Builds the list of valid workflow step options (including detected JS steps).
- * @param {{ includeCreatePr: boolean, context?: Record<string, any> }} params
+ * @param {{ includeCreatePr: boolean, context?: Record<string, any>, kind?: string }} params
  */
-function buildStepOptions({ includeCreatePr, context = {} }) {
+function buildStepOptions({
+  includeCreatePr,
+  context = {},
+  kind = includeCreatePr ? ADD_ELEMENT_KIND.STEP : ADD_ELEMENT_KIND.REVIEW_STEP,
+}) {
   return buildStepAddOptions({
     includeCreatePr,
     context,
-    kind: includeCreatePr
-      ? ADD_ELEMENT_KIND.STEP
-      : ADD_ELEMENT_KIND.REVIEW_STEP,
+    kind,
   });
 }
 
@@ -645,7 +867,34 @@ export function getAddableOptionsForTarget({
     return {
       title: `Add Review Sub-Workflow Step`,
       description: `Choose a step to run when a PR review is received on "${parentTitle}".`,
-      stepOptions: buildStepOptions({ includeCreatePr: false, context }),
+      stepOptions: buildStepOptions({
+        includeCreatePr: false,
+        context,
+        kind: ADD_ELEMENT_KIND.REVIEW_STEP,
+      }),
+      attachmentOptions: [],
+    };
+  }
+
+  if (target.kind === ADD_TARGET_KIND.MANUAL_END) {
+    const parentStep = steps.find((s) => s.localKey === target.parentLocalKey);
+    /** @type {Array<Record<string, any>>} */
+    const manualList = Array.isArray(parentStep?.manualSubWorkflows)
+      ? parentStep.manualSubWorkflows
+      : [];
+    const manualWf = manualList.find(
+      (mw) => mw.localKey === target.manualLocalKey,
+    );
+    const manualLabel =
+      String(manualWf?.name ?? "").trim() || "Manual Sub-Workflow";
+    return {
+      title: "Add Manual Sub-Workflow Step",
+      description: `Choose a step to run when "${manualLabel}" is triggered manually.`,
+      stepOptions: buildStepOptions({
+        includeCreatePr: false,
+        context,
+        kind: ADD_ELEMENT_KIND.MANUAL_STEP,
+      }),
       attachmentOptions: [],
     };
   }
@@ -696,6 +945,17 @@ export function getAddableOptionsForTarget({
         description:
           "Run a sub-workflow branch when reviewers comment or request changes.",
         badgeVariant: BADGE_VARIANT.INFO,
+      });
+    }
+
+    if (step.stepType === WORKFLOW_STEP_TYPE.CREATE_PULL_REQUEST) {
+      attachmentOptions.push({
+        id: "attach:manual_sub_workflow",
+        kind: ADD_ELEMENT_KIND.MANUAL_SUB_WORKFLOW,
+        label: "Manual Sub-Workflow",
+        description:
+          "Add a custom sub-workflow triggered manually from the task timeline with a prompt.",
+        badgeVariant: BADGE_VARIANT.ACCENT,
       });
     }
 
@@ -772,6 +1032,42 @@ export function applyAddOption({ steps = [], target, option, context = {} }) {
     };
   }
 
+  if (option.kind === ADD_ELEMENT_KIND.MANUAL_STEP) {
+    if (option.stepType === WORKFLOW_STEP_TYPE.CREATE_PULL_REQUEST) {
+      return { steps: safeSteps, selectedNodeId: null };
+    }
+    const parentIdx = safeSteps.findIndex(
+      (s) => s.localKey === target.parentLocalKey,
+    );
+    if (parentIdx < 0) return { steps: safeSteps, selectedNodeId: null };
+    const parent = safeSteps[parentIdx];
+    const manualList = Array.isArray(parent.manualSubWorkflows)
+      ? parent.manualSubWorkflows
+      : [];
+    const manualIdx = manualList.findIndex(
+      (mw) => mw.localKey === target.manualLocalKey,
+    );
+    if (manualIdx < 0) return { steps: safeSteps, selectedNodeId: null };
+    const newSubStep = createWorkflowStep(option.stepType, context);
+    const nextManuals = manualList.map((mw, idx) =>
+      idx === manualIdx
+        ? { ...mw, steps: [...(mw.steps ?? []), newSubStep] }
+        : mw,
+    );
+    safeSteps[parentIdx] = {
+      ...parent,
+      manualSubWorkflows: nextManuals,
+    };
+    return {
+      steps: safeSteps,
+      selectedNodeId: manualStepNodeId(
+        parent.localKey,
+        manualList[manualIdx].localKey,
+        newSubStep.localKey,
+      ),
+    };
+  }
+
   if (target.kind === ADD_TARGET_KIND.STEP) {
     const idx = safeSteps.findIndex((s) => s.localKey === target.stepLocalKey);
     if (idx < 0) return { steps: safeSteps, selectedNodeId: null };
@@ -807,6 +1103,21 @@ export function applyAddOption({ steps = [], target, option, context = {} }) {
       return {
         steps: safeSteps,
         selectedNodeId: reviewTriggerNodeId(step.localKey),
+      };
+    }
+
+    if (
+      option.kind === ADD_ELEMENT_KIND.MANUAL_SUB_WORKFLOW &&
+      step.stepType === WORKFLOW_STEP_TYPE.CREATE_PULL_REQUEST
+    ) {
+      const newManual = makeManualSubWorkflow(null, context);
+      safeSteps[idx] = {
+        ...step,
+        manualSubWorkflows: [...(step.manualSubWorkflows ?? []), newManual],
+      };
+      return {
+        steps: safeSteps,
+        selectedNodeId: manualTriggerNodeId(step.localKey, newManual.localKey),
       };
     }
   }
@@ -918,6 +1229,77 @@ export function resolveSelectedNode(form, selectedNodeId) {
         };
       }
     }
+
+    const manualSubWorkflows = Array.isArray(step.manualSubWorkflows)
+      ? step.manualSubWorkflows
+      : [];
+    for (let m = 0; m < manualSubWorkflows.length; m += 1) {
+      const manualWf = manualSubWorkflows[m];
+      if (
+        selectedNodeId === manualTriggerNodeId(step.localKey, manualWf.localKey)
+      ) {
+        return {
+          kind: SELECTED_NODE_KIND.MANUAL_TRIGGER,
+          nodeId: selectedNodeId,
+          parentStep: step,
+          parentIndex: i,
+          manualSubWorkflow: manualWf,
+          manualIndex: m,
+          totalManualSubWorkflows: manualSubWorkflows.length,
+        };
+      }
+      const manualSteps = Array.isArray(manualWf.steps) ? manualWf.steps : [];
+      for (let j = 0; j < manualSteps.length; j += 1) {
+        const subStep = manualSteps[j];
+        if (
+          selectedNodeId ===
+          manualStepNodeId(step.localKey, manualWf.localKey, subStep.localKey)
+        ) {
+          return {
+            kind: SELECTED_NODE_KIND.MANUAL_STEP,
+            nodeId: selectedNodeId,
+            parentStep: step,
+            parentIndex: i,
+            manualSubWorkflow: manualWf,
+            manualIndex: m,
+            step: subStep,
+            index: j,
+          };
+        }
+        if (
+          subStep.slackNotification &&
+          selectedNodeId === slackNodeId(subStep.localKey)
+        ) {
+          return {
+            kind: SELECTED_NODE_KIND.SLACK,
+            nodeId: selectedNodeId,
+            parentStep: step,
+            parentIndex: i,
+            manualSubWorkflow: manualWf,
+            manualIndex: m,
+            step: subStep,
+            index: j,
+            subStepIndex: j,
+          };
+        }
+        if (
+          subStep.issueUpdate &&
+          selectedNodeId === issueUpdateNodeId(subStep.localKey)
+        ) {
+          return {
+            kind: SELECTED_NODE_KIND.ISSUE_UPDATE,
+            nodeId: selectedNodeId,
+            parentStep: step,
+            parentIndex: i,
+            manualSubWorkflow: manualWf,
+            manualIndex: m,
+            step: subStep,
+            index: j,
+            subStepIndex: j,
+          };
+        }
+      }
+    }
   }
 
   return null;
@@ -938,6 +1320,7 @@ export function getSelectedNodeTitle(
       return "Create Worktree";
     case SELECTED_NODE_KIND.STEP:
     case SELECTED_NODE_KIND.REVIEW_STEP:
+    case SELECTED_NODE_KIND.MANUAL_STEP:
       return summarizeWorkflowStep(selected.step, { project, context }).title;
     case SELECTED_NODE_KIND.SLACK:
       return "Slack Notification";
@@ -945,6 +1328,11 @@ export function getSelectedNodeTitle(
       return "Issue Update";
     case SELECTED_NODE_KIND.REVIEW_TRIGGER:
       return "PR Review Sub-Workflow";
+    case SELECTED_NODE_KIND.MANUAL_TRIGGER:
+      return (
+        String(selected.manualSubWorkflow?.name ?? "").trim() ||
+        "Manual Sub-Workflow"
+      );
     default:
       return "Configure Node";
   }
@@ -1043,13 +1431,169 @@ export function removeReviewSubWorkflowInList(steps, parentIndex) {
 }
 
 /**
- * Applies a patch to whichever main or review step a resolved selected node targets.
+ * @param {Array<Record<string, any>>} steps
+ * @param {number} parentIndex
+ * @param {number} manualIndex
+ * @param {Record<string, any>} patch
+ */
+export function updateManualSubWorkflowInList(
+  steps,
+  parentIndex,
+  manualIndex,
+  patch,
+) {
+  return steps.map((s, i) => {
+    if (i !== parentIndex) return s;
+    /** @type {Array<Record<string, any>>} */
+    const manualList = Array.isArray(s.manualSubWorkflows)
+      ? s.manualSubWorkflows
+      : [];
+    return {
+      ...s,
+      manualSubWorkflows: manualList.map((mw, m) =>
+        m === manualIndex ? { ...mw, ...patch } : mw,
+      ),
+    };
+  });
+}
+
+/**
+ * @param {Array<Record<string, any>>} steps
+ * @param {number} parentIndex
+ * @param {number} manualIndex
+ */
+export function removeManualSubWorkflowInList(steps, parentIndex, manualIndex) {
+  return steps.map((s, i) => {
+    if (i !== parentIndex) return s;
+    /** @type {Array<Record<string, any>>} */
+    const manualList = Array.isArray(s.manualSubWorkflows)
+      ? s.manualSubWorkflows
+      : [];
+    return {
+      ...s,
+      manualSubWorkflows: manualList.filter((_, m) => m !== manualIndex),
+    };
+  });
+}
+
+/**
+ * @param {Array<Record<string, any>>} steps
+ * @param {number} parentIndex
+ * @param {number} manualIndex
+ * @param {number} subIndex
+ * @param {Record<string, any>} patch
+ */
+export function updateManualStepInList(
+  steps,
+  parentIndex,
+  manualIndex,
+  subIndex,
+  patch,
+) {
+  return steps.map((s, i) => {
+    if (i !== parentIndex) return s;
+    /** @type {Array<Record<string, any>>} */
+    const manualList = Array.isArray(s.manualSubWorkflows)
+      ? s.manualSubWorkflows
+      : [];
+    return {
+      ...s,
+      manualSubWorkflows: manualList.map((mw, m) => {
+        if (m !== manualIndex) return mw;
+        /** @type {Array<Record<string, any>>} */
+        const subSteps = Array.isArray(mw.steps) ? mw.steps : [];
+        return {
+          ...mw,
+          steps: subSteps.map((sub, j) =>
+            j === subIndex ? { ...sub, ...patch } : sub,
+          ),
+        };
+      }),
+    };
+  });
+}
+
+/**
+ * @param {Array<Record<string, any>>} steps
+ * @param {number} parentIndex
+ * @param {number} manualIndex
+ * @param {number} subIndex
+ * @param {number} delta
+ */
+export function moveManualStepInList(
+  steps,
+  parentIndex,
+  manualIndex,
+  subIndex,
+  delta,
+) {
+  return steps.map((s, i) => {
+    if (i !== parentIndex) return s;
+    /** @type {Array<Record<string, any>>} */
+    const manualList = Array.isArray(s.manualSubWorkflows)
+      ? s.manualSubWorkflows
+      : [];
+    return {
+      ...s,
+      manualSubWorkflows: manualList.map((mw, m) =>
+        m === manualIndex
+          ? { ...mw, steps: moveStepInList(mw.steps ?? [], subIndex, delta) }
+          : mw,
+      ),
+    };
+  });
+}
+
+/**
+ * @param {Array<Record<string, any>>} steps
+ * @param {number} parentIndex
+ * @param {number} manualIndex
+ * @param {number} subIndex
+ */
+export function removeManualStepFromList(
+  steps,
+  parentIndex,
+  manualIndex,
+  subIndex,
+) {
+  return steps.map((s, i) => {
+    if (i !== parentIndex) return s;
+    /** @type {Array<Record<string, any>>} */
+    const manualList = Array.isArray(s.manualSubWorkflows)
+      ? s.manualSubWorkflows
+      : [];
+    return {
+      ...s,
+      manualSubWorkflows: manualList.map((mw, m) => {
+        if (m !== manualIndex) return mw;
+        /** @type {Array<Record<string, any>>} */
+        const subSteps = Array.isArray(mw.steps) ? mw.steps : [];
+        return {
+          ...mw,
+          steps: subSteps.filter((_, j) => j !== subIndex),
+        };
+      }),
+    };
+  });
+}
+
+/**
+ * Applies a patch to whichever main, review, or manual step a resolved selected node targets.
  * @param {Array<Record<string, any>>} steps
  * @param {Record<string, any> | null | undefined} selected
  * @param {Record<string, any>} patch
  */
 export function updateSelectedNodeStepInList(steps, selected, patch) {
   if (!selected) return steps;
+  if (selected.kind === SELECTED_NODE_KIND.MANUAL_STEP) {
+    return updateManualStepInList(
+      steps,
+      selected.parentIndex,
+      selected.manualIndex,
+      selected.index,
+      patch,
+    );
+  }
   if (selected.kind === SELECTED_NODE_KIND.REVIEW_STEP) {
     return updateReviewStepInList(
       steps,
@@ -1059,6 +1603,15 @@ export function updateSelectedNodeStepInList(steps, selected, patch) {
     );
   }
   if (selected.subStepIndex !== null && selected.subStepIndex !== undefined) {
+    if (selected.manualIndex !== null && selected.manualIndex !== undefined) {
+      return updateManualStepInList(
+        steps,
+        selected.parentIndex,
+        selected.manualIndex,
+        selected.subStepIndex,
+        patch,
+      );
+    }
     return updateReviewStepInList(
       steps,
       selected.parentIndex,
@@ -1070,13 +1623,22 @@ export function updateSelectedNodeStepInList(steps, selected, patch) {
 }
 
 /**
- * Moves whichever main or review step a resolved selected node targets.
+ * Moves whichever main, review, or manual step a resolved selected node targets.
  * @param {Array<Record<string, any>>} steps
  * @param {Record<string, any> | null | undefined} selected
  * @param {number} delta
  */
 export function moveSelectedNodeStepInList(steps, selected, delta) {
   if (!selected) return steps;
+  if (selected.kind === SELECTED_NODE_KIND.MANUAL_STEP) {
+    return moveManualStepInList(
+      steps,
+      selected.parentIndex,
+      selected.manualIndex,
+      selected.index,
+      delta,
+    );
+  }
   if (selected.kind === SELECTED_NODE_KIND.REVIEW_STEP) {
     return moveReviewStepInList(
       steps,
@@ -1089,12 +1651,20 @@ export function moveSelectedNodeStepInList(steps, selected, delta) {
 }
 
 /**
- * Removes whichever main or review step a resolved selected node targets.
+ * Removes whichever main, review, or manual step a resolved selected node targets.
  * @param {Array<Record<string, any>>} steps
  * @param {Record<string, any> | null | undefined} selected
  */
 export function removeSelectedNodeStepFromList(steps, selected) {
   if (!selected) return steps;
+  if (selected.kind === SELECTED_NODE_KIND.MANUAL_STEP) {
+    return removeManualStepFromList(
+      steps,
+      selected.parentIndex,
+      selected.manualIndex,
+      selected.index,
+    );
+  }
   if (selected.kind === SELECTED_NODE_KIND.REVIEW_STEP) {
     return removeReviewStepFromList(
       steps,

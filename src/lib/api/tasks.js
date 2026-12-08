@@ -258,6 +258,27 @@ export function retryTaskWorkflow(taskId, stepKey = null) {
 /**
  * @param {number} taskId
  * @param {string} stepKey
+ * @param {string} subWorkflowId
+ * @param {string} prompt
+ * @returns {Promise<TaskStep[]>}
+ */
+export function triggerManualSubWorkflow(
+  taskId,
+  stepKey,
+  subWorkflowId,
+  prompt,
+) {
+  return invoke("trigger_manual_sub_workflow", {
+    taskId,
+    stepKey,
+    subWorkflowId,
+    prompt,
+  });
+}
+
+/**
+ * @param {number} taskId
+ * @param {string} stepKey
  * @returns {Promise<TaskStep>}
  */
 export function retrySlackNotificationStep(taskId, stepKey) {

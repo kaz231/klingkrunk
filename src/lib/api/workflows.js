@@ -42,6 +42,13 @@ import { invoke } from "@tauri-apps/api/core";
  */
 
 /**
+ * @typedef {Object} ManualSubWorkflowConfig
+ * @property {string} [id]
+ * @property {string} [name]
+ * @property {WorkflowStepInput[]} [steps]
+ */
+
+/**
  * @typedef {Object} CreatePullRequestStepConfig
  * @property {string | null} [template_path]
  * @property {string} [custom_template]
@@ -52,6 +59,7 @@ import { invoke } from "@tauri-apps/api/core";
  * @property {string | null} [base_branch]
  * @property {boolean} [draft]
  * @property {WorkflowStepInput[]} [review_sub_workflow]
+ * @property {ManualSubWorkflowConfig[]} [manual_sub_workflows]
  */
 
 /**

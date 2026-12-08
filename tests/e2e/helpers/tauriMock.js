@@ -1182,6 +1182,84 @@ function tauriMockInitScript(initialSeed) {
       return step;
     },
 
+    trigger_manual_sub_workflow: (args) => {
+      const taskId = args?.taskId;
+      const stepKey = args?.stepKey;
+      const subWorkflowId = args?.subWorkflowId;
+      const prompt = String(args?.prompt ?? "").trim();
+      if (!prompt) {
+        throw new Error("Prompt cannot be empty");
+      }
+      const task = state.tasks.find((t) => t.id === taskId);
+      if (!task) {
+        throw new Error(`Task ${taskId} not found`);
+      }
+      const steps = state.stepsByTask[taskId] ?? [];
+      const prStep = steps.find((s) => s.step_key === stepKey);
+      const prCfg = prStep?.config_json ? JSON.parse(prStep.config_json) : {};
+      const manualList = Array.isArray(prCfg.manual_sub_workflows)
+        ? prCfg.manual_sub_workflows
+        : [];
+      const selected = manualList.find((mw) => mw.id === subWorkflowId);
+      if (!selected) {
+        throw new Error(`Manual sub-workflow '${subWorkflowId}' not found`);
+      }
+      const runId =
+        steps
+          .map((s) => /^manual_(\d+)_step_/.exec(s.step_key))
+          .filter(Boolean)
+          .reduce((max, m) => Math.max(max, Number(m[1])), 0) + 1;
+      const timestamp = nowIso();
+      const displayName = selected.name?.trim() || "Manual Sub-Workflow";
+      const entryStep = {
+        id: state.nextStepId++,
+        task_id: taskId,
+        step_key: `manual_${runId}_step_0`,
+        step_type: "pr_manual",
+        title: displayName,
+        status: "completed",
+        subtitle: prompt.slice(0, 120),
+        logs: prompt,
+        config_json: JSON.stringify({
+          parent_step_key: stepKey,
+          manual_run_id: runId,
+          sub_workflow_id: selected.id,
+          sub_workflow_name: displayName,
+          prompt,
+          triggered_at: timestamp,
+        }),
+        started_at: timestamp,
+        completed_at: timestamp,
+        created_at: timestamp,
+      };
+      const childSteps = (selected.steps ?? []).map((sub, idx) => {
+        const renderedPrompt = sub.config?.prompt
+          ? String(sub.config.prompt).replaceAll("{prompt}", prompt)
+          : null;
+        return {
+          id: state.nextStepId++,
+          task_id: taskId,
+          step_key: `manual_${runId}_step_${idx + 1}`,
+          step_type: sub.step_type ?? "script",
+          title: sub.label ?? `Step ${idx + 1}`,
+          status: "completed",
+          subtitle: renderedPrompt ?? sub.command ?? "",
+          logs: renderedPrompt
+            ? `Prompt:\n${renderedPrompt}\n`
+            : `$ ${sub.command ?? ""}\n`,
+          config_json: sub.config
+            ? JSON.stringify({ ...sub.config, prompt: renderedPrompt })
+            : null,
+          started_at: timestamp,
+          completed_at: timestamp,
+          created_at: timestamp,
+        };
+      });
+      const created = [entryStep, ...childSteps];
+      state.stepsByTask[taskId] = [...steps, ...created];
+      return created;
+    },
+
     get_task_pr_details: (args) => {
       const { projectId, prUrl } = args ?? {};
       if (prUrl && state.prDetailsByUrl[prUrl]) {

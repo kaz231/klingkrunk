@@ -2,6 +2,8 @@ use serde::{Deserialize, Serialize};
 use std::path::Path;
 
 pub const STEP_TYPE_PR_REVIEW: &str = "pr_review";
+pub const STEP_TYPE_PR_MANUAL: &str = "pr_manual";
+pub const STEP_TYPE_MANUAL_SUB_WORKFLOW: &str = "manual_sub_workflow";
 pub const REVIEW_TYPE_COMMENTS: &str = "comments";
 pub const REVIEW_TYPE_REQUEST_CHANGES: &str = "request_changes";
 
@@ -46,6 +48,29 @@ pub struct PrReviewStepConfig {
     pub submitted_at: Option<String>,
     #[serde(default)]
     pub html_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PrManualStepConfig {
+    pub parent_step_key: String,
+    pub manual_run_id: i64,
+    #[serde(default)]
+    pub sub_workflow_id: String,
+    #[serde(default)]
+    pub sub_workflow_name: String,
+    pub prompt: String,
+    #[serde(default)]
+    pub triggered_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ManualSubWorkflowConfig {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub steps: Vec<WorkflowStepInput>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -130,6 +155,8 @@ pub struct CreatePullRequestStepConfig {
     pub draft: bool,
     #[serde(default)]
     pub review_sub_workflow: Vec<WorkflowStepInput>,
+    #[serde(default)]
+    pub manual_sub_workflows: Vec<ManualSubWorkflowConfig>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -261,6 +288,9 @@ pub fn infer_step_type_from_config(config_json: Option<&str>) -> String {
     };
     if serde_json::from_str::<PrReviewStepConfig>(raw).is_ok() {
         return STEP_TYPE_PR_REVIEW.to_string();
+    }
+    if serde_json::from_str::<PrManualStepConfig>(raw).is_ok() {
+        return STEP_TYPE_PR_MANUAL.to_string();
     }
     if serde_json::from_str::<GithubMcpStepConfig>(raw).is_ok() {
         return "github_mcp".to_string();
@@ -592,11 +622,9 @@ pub fn validate_workflow_steps(
                 });
             }
             "github_mcp" => {
-                if step
-                    .create_pr_config
-                    .as_ref()
-                    .is_some_and(|c| !c.review_sub_workflow.is_empty())
-                {
+                if step.create_pr_config.as_ref().is_some_and(|c| {
+                    !c.review_sub_workflow.is_empty() || !c.manual_sub_workflows.is_empty()
+                }) {
                     return Err(format!(
                         "GitHub MCP step {} does not support sub-workflows",
                         idx + 1
@@ -757,6 +785,49 @@ pub fn validate_workflow_steps(
                         idx + 1
                     )
                 })?;
+                let require_manual_names = cfg.manual_sub_workflows.len() > 1;
+                let mut used_manual_ids = std::collections::HashSet::new();
+                let mut manual_sub_workflows = Vec::with_capacity(cfg.manual_sub_workflows.len());
+                for (manual_idx, manual) in cfg.manual_sub_workflows.iter().enumerate() {
+                    let trimmed_name = manual.name.trim().to_string();
+                    if require_manual_names && trimmed_name.is_empty() {
+                        return Err(format!(
+                            "Create Pull Request step {} manual sub-workflow {} name cannot be empty when multiple manual sub-workflows are configured",
+                            idx + 1,
+                            manual_idx + 1
+                        ));
+                    }
+                    let base_id = manual.id.trim();
+                    let mut normalized_id = if base_id.is_empty() {
+                        format!("manual_{}", manual_idx + 1)
+                    } else {
+                        base_id.to_string()
+                    };
+                    if !used_manual_ids.insert(normalized_id.clone()) {
+                        let mut suffix = 2usize;
+                        loop {
+                            let candidate = format!("{normalized_id}_{suffix}");
+                            if used_manual_ids.insert(candidate.clone()) {
+                                normalized_id = candidate;
+                                break;
+                            }
+                            suffix += 1;
+                        }
+                    }
+                    let manual_steps =
+                        validate_workflow_steps(&manual.steps, true).map_err(|err| {
+                            format!(
+                                "Create Pull Request step {} manual sub-workflow {}: {err}",
+                                idx + 1,
+                                manual_idx + 1
+                            )
+                        })?;
+                    manual_sub_workflows.push(ManualSubWorkflowConfig {
+                        id: normalized_id,
+                        name: trimmed_name,
+                        steps: manual_steps,
+                    });
+                }
                 let normalized_cfg = CreatePullRequestStepConfig {
                     template_path,
                     custom_template,
@@ -767,6 +838,7 @@ pub fn validate_workflow_steps(
                     base_branch: trim_opt(&cfg.base_branch),
                     draft: cfg.draft,
                     review_sub_workflow,
+                    manual_sub_workflows,
                 };
                 let summary = format_create_pr_summary(&normalized_cfg);
                 normalized_steps.push(WorkflowStepInput {
@@ -1163,6 +1235,7 @@ mod tests {
             base_branch: None,
             draft: false,
             review_sub_workflow: Vec::new(),
+            manual_sub_workflows: Vec::new(),
         });
         assert_eq!(
             validate_workflow_inputs("WF", "b/{key}", &[pr_no_agent]).unwrap_err(),
@@ -1180,6 +1253,7 @@ mod tests {
             base_branch: None,
             draft: false,
             review_sub_workflow: Vec::new(),
+            manual_sub_workflows: Vec::new(),
         });
         assert_eq!(
             validate_workflow_inputs("WF", "b/{key}", &[pr_empty_tpl]).unwrap_err(),
@@ -1197,6 +1271,7 @@ mod tests {
             base_branch: Some(" develop ".to_string()),
             draft: true,
             review_sub_workflow: Vec::new(),
+            manual_sub_workflows: Vec::new(),
         });
         let (_, _, steps) = validate_workflow_inputs("WF", "b/{key}", &[pr_with_path]).unwrap();
         let pr_cfg = steps[0].create_pr_config.as_ref().unwrap();
@@ -1666,6 +1741,7 @@ mod tests {
                 base_branch: Some("develop".to_string()),
                 draft: true,
                 review_sub_workflow: Vec::new(),
+                manual_sub_workflows: Vec::new(),
             }),
             "Create PR (Draft -> develop, Antigravity)"
         );
@@ -1742,6 +1818,7 @@ mod tests {
                 base_branch: None,
                 draft: true,
                 review_sub_workflow: Vec::new(),
+                manual_sub_workflows: Vec::new(),
             }),
             "Create PR (Draft -> main, Local LLM)"
         );
@@ -1756,6 +1833,7 @@ mod tests {
                 base_branch: Some(" develop ".to_string()),
                 draft: false,
                 review_sub_workflow: Vec::new(),
+                manual_sub_workflows: Vec::new(),
             }),
             "Create PR (Open -> develop, Claude Code)"
         );
@@ -1894,6 +1972,7 @@ mod tests {
             base_branch: Some("main".to_string()),
             draft: false,
             review_sub_workflow: vec![sub_script],
+            manual_sub_workflows: Vec::new(),
         });
 
         let (_, _, normalized) =
@@ -2018,5 +2097,115 @@ mod tests {
                 .unwrap_err()
                 .contains("issue update status condition must be empty, 'completed', or 'failed'")
         );
+    }
+
+    #[test]
+    fn validate_workflow_inputs_validates_manual_sub_workflows_and_name_rules() {
+        let mut sub_script = make_step_input("script");
+        sub_script.label = Some("  Run lint  ".to_string());
+        sub_script.command = "  pnpm lint  ".to_string();
+
+        // Single manual sub-workflow may have an empty name.
+        let mut pr_single = make_step_input("create_pull_request");
+        pr_single.create_pr_config = Some(CreatePullRequestStepConfig {
+            template_path: Some(".github/PR.md".to_string()),
+            custom_template: String::new(),
+            prompt: "Summarize".to_string(),
+            agent: "claude".to_string(),
+            model: None,
+            effort: None,
+            base_branch: Some("main".to_string()),
+            draft: false,
+            review_sub_workflow: Vec::new(),
+            manual_sub_workflows: vec![ManualSubWorkflowConfig {
+                id: "  ".to_string(),
+                name: "   ".to_string(),
+                steps: vec![sub_script.clone()],
+            }],
+        });
+
+        let (_, _, normalized) =
+            validate_workflow_inputs("PR Flow", "feat/{key}", &[pr_single.clone()]).unwrap();
+        let pr_cfg = normalized[0].create_pr_config.as_ref().unwrap();
+        assert_eq!(pr_cfg.manual_sub_workflows.len(), 1);
+        assert_eq!(pr_cfg.manual_sub_workflows[0].id, "manual_1");
+        assert_eq!(pr_cfg.manual_sub_workflows[0].name, "");
+        assert_eq!(pr_cfg.manual_sub_workflows[0].steps[0].command, "pnpm lint");
+
+        // Multiple manual sub-workflows require non-empty names on every sub-workflow.
+        let mut pr_multi_empty = pr_single.clone();
+        pr_multi_empty
+            .create_pr_config
+            .as_mut()
+            .unwrap()
+            .manual_sub_workflows = vec![
+            ManualSubWorkflowConfig {
+                id: "m1".to_string(),
+                name: "Fix Lint".to_string(),
+                steps: vec![sub_script.clone()],
+            },
+            ManualSubWorkflowConfig {
+                id: "m2".to_string(),
+                name: "   ".to_string(),
+                steps: vec![sub_script.clone()],
+            },
+        ];
+        let err = validate_workflow_inputs("PR Flow", "feat/{key}", &[pr_multi_empty]).unwrap_err();
+        assert!(
+            err.contains("manual sub-workflow 2 name cannot be empty"),
+            "unexpected err: {err}"
+        );
+
+        // Multiple manual sub-workflows with valid names pass and deduplicate IDs.
+        let mut pr_multi_valid = pr_single.clone();
+        pr_multi_valid
+            .create_pr_config
+            .as_mut()
+            .unwrap()
+            .manual_sub_workflows = vec![
+            ManualSubWorkflowConfig {
+                id: "dup".to_string(),
+                name: "  Fix Lint  ".to_string(),
+                steps: vec![sub_script.clone()],
+            },
+            ManualSubWorkflowConfig {
+                id: "dup".to_string(),
+                name: "  Add Tests  ".to_string(),
+                steps: vec![sub_script],
+            },
+        ];
+        let (_, _, norm_multi) =
+            validate_workflow_inputs("PR Flow", "feat/{key}", &[pr_multi_valid]).unwrap();
+        let multi_cfg = norm_multi[0].create_pr_config.as_ref().unwrap();
+        assert_eq!(multi_cfg.manual_sub_workflows[0].id, "dup");
+        assert_eq!(multi_cfg.manual_sub_workflows[0].name, "Fix Lint");
+        assert_eq!(multi_cfg.manual_sub_workflows[1].id, "dup_2");
+        assert_eq!(multi_cfg.manual_sub_workflows[1].name, "Add Tests");
+
+        // Nested create_pull_request inside manual_sub_workflows is rejected.
+        let mut nested_pr = pr_single.clone();
+        nested_pr
+            .create_pr_config
+            .as_mut()
+            .unwrap()
+            .manual_sub_workflows[0]
+            .steps = vec![pr_single.clone()];
+        assert!(
+            validate_workflow_inputs("PR Flow", "feat/{key}", &[nested_pr])
+                .unwrap_err()
+                .contains("cannot be a Create Pull Request step")
+        );
+
+        // PrManualStepConfig infers STEP_TYPE_PR_MANUAL.
+        let manual_step_cfg = PrManualStepConfig {
+            parent_step_key: "workflow_step_1".to_string(),
+            manual_run_id: 1,
+            sub_workflow_id: "manual_1".to_string(),
+            sub_workflow_name: "Fix Lint".to_string(),
+            prompt: "Please fix lint warnings".to_string(),
+            triggered_at: Some("2026-12-08T14:00:00Z".to_string()),
+        };
+        let raw = serde_json::to_string(&manual_step_cfg).unwrap();
+        assert_eq!(infer_step_type_from_config(Some(&raw)), STEP_TYPE_PR_MANUAL);
     }
 }

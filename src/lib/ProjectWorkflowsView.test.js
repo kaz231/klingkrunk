@@ -1135,6 +1135,121 @@ describe("ProjectWorkflowsView", () => {
     );
   });
 
+  it("supports adding multiple manual sub-workflows on a PR step, enforces non-empty names when multiple exist, and saves", async () => {
+    apiMocks.listProjectWorkflows.mockResolvedValueOnce([]);
+    apiMocks.createProjectWorkflow.mockResolvedValueOnce({
+      id: 88,
+      name: "Manual PR Flow",
+      is_default: true,
+      branch_template: "{key}-{title}",
+      base_branch: null,
+      steps: [],
+    });
+
+    render(ProjectWorkflowsView, {
+      props: { project: baseProject, gitInfo: null, onBack: vi.fn() },
+    });
+    await flushUi();
+
+    await fireEvent.input(screen.getByLabelText("Workflow Name"), {
+      target: { value: "Manual PR Flow" },
+    });
+
+    await addMainStep("create_pull_request");
+    await addElementToStep(0, "attach:manual_sub_workflow");
+
+    expect(screen.getAllByTestId("workflow-manual-trigger-node")).toHaveLength(
+      1,
+    );
+    const createBtn = screen.getByRole("button", { name: "Create Workflow" });
+    // Single manual sub-workflow without a name is allowed
+    expect(createBtn.disabled).toBe(false);
+    expect(screen.queryByTestId("workflow-validation-error")).toBeNull();
+
+    // Add a step inside the first manual sub-workflow
+    await fireEvent.click(screen.getByTestId("workflow-add-node-manual"));
+    await flushUi();
+    expect(
+      screen.queryByTestId("add-node-option-step:create_pull_request"),
+    ).toBeNull();
+    await fireEvent.click(screen.getByTestId("add-node-option-step:ai_agent"));
+    await fireEvent.click(screen.getByTestId("confirm-add-workflow-node"));
+    await flushUi();
+    expect(screen.getByTestId("workflow-manual-step-node")).toBeTruthy();
+    await fireEvent.input(screen.getByLabelText("Prompt"), {
+      target: { value: "Handle user request: {prompt}" },
+    });
+
+    // Add a second manual sub-workflow -> empty names now block saving and show validation errors
+    await addElementToStep(0, "attach:manual_sub_workflow");
+    expect(screen.getAllByTestId("workflow-manual-trigger-node")).toHaveLength(
+      2,
+    );
+    expect(createBtn.disabled).toBe(true);
+    expect(screen.getByTestId("workflow-validation-error")).toBeTruthy();
+    expect(screen.getByTestId("manual-sub-workflow-name-error")).toBeTruthy();
+
+    // Name the second manual sub-workflow (currently selected)
+    await fireEvent.input(
+      screen.getByTestId("manual-sub-workflow-name-input"),
+      {
+        target: { value: "Add Tests" },
+      },
+    );
+    // Still blocked because first manual sub-workflow name is empty
+    expect(createBtn.disabled).toBe(true);
+    expect(screen.getByTestId("workflow-validation-error")).toBeTruthy();
+
+    // Select first manual sub-workflow and name it
+    const triggerNodes = screen.getAllByTestId("workflow-manual-trigger-node");
+    await clickNode(triggerNodes[0]);
+    expect(screen.getByTestId("manual-sub-workflow-name-input").value).toBe("");
+    await fireEvent.input(
+      screen.getByTestId("manual-sub-workflow-name-input"),
+      {
+        target: { value: "Fix Lint" },
+      },
+    );
+    await flushUi();
+
+    // Validation error clears and save succeeds
+    expect(screen.queryByTestId("workflow-validation-error")).toBeNull();
+    expect(createBtn.disabled).toBe(false);
+
+    await fireEvent.click(createBtn);
+    await flushUi();
+
+    expect(apiMocks.createProjectWorkflow).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: "Manual PR Flow",
+        steps: [
+          expect.objectContaining({
+            step_type: "create_pull_request",
+            create_pr_config: expect.objectContaining({
+              manual_sub_workflows: [
+                expect.objectContaining({
+                  name: "Fix Lint",
+                  steps: [
+                    expect.objectContaining({
+                      step_type: "ai_agent",
+                      config: expect.objectContaining({
+                        prompt: "Handle user request: {prompt}",
+                      }),
+                    }),
+                  ],
+                }),
+                expect.objectContaining({
+                  name: "Add Tests",
+                  steps: [],
+                }),
+              ],
+            }),
+          }),
+        ],
+      }),
+    );
+  });
+
   it("opens and closes workflow item actions menu via Escape, outside click, and Duplicate selection", async () => {
     const duplicatedWorkflow = {
       ...sampleWorkflow,

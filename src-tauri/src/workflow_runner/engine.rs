@@ -3,13 +3,17 @@ use super::git_step::run_commit_push_step;
 use super::github_step::run_github_mcp_step;
 use super::issue_update_step::run_issue_update_sidekick;
 use super::pr_step::run_create_pr_step;
-use super::prompts::{format_pr_review_comments_markdown, render_pr_review_placeholders};
+use super::prompts::{
+    format_pr_review_comments_markdown, render_agent_prompt, render_manual_prompt_placeholders,
+    render_pr_review_placeholders,
+};
 use super::shell::{run_js_install_step, run_js_script_step, run_shell_command_for_step};
 use super::slack_step::{prepare_slack_notification_retry, run_slack_notification_sidekick};
 use super::{
-    ClaudeHooksPreparer, LlmCompleter, PrRefreshTrigger, STEP_PROJECT_SETUP, STEP_REVIEW_PREFIX,
-    STEP_WORKFLOW_PREFIX, TaskStepLogEvent, TaskStepUpdatedEvent, TerminalSpawner,
-    WorkflowEventSink, WorkflowMcpBridge, WorkflowRepo, review_step_key,
+    ClaudeHooksPreparer, LlmCompleter, PrRefreshTrigger, STEP_MANUAL_PREFIX, STEP_PROJECT_SETUP,
+    STEP_REVIEW_PREFIX, STEP_WORKFLOW_PREFIX, TaskStepLogEvent, TaskStepUpdatedEvent,
+    TerminalSpawner, WorkflowEventSink, WorkflowMcpBridge, WorkflowRepo, manual_step_key,
+    review_step_key,
 };
 use crate::{db, git, tech, telemetry, workflow_spec};
 use std::collections::{HashMap, VecDeque};
@@ -1236,7 +1240,7 @@ pub fn reconstruct_retry_workflow_steps(
     }
 
     let branch_prefix = from_step_key.and_then(|key| {
-        if key.starts_with(STEP_REVIEW_PREFIX)
+        if (key.starts_with(STEP_REVIEW_PREFIX) || key.starts_with(STEP_MANUAL_PREFIX))
             && let Some(pos) = key.find("_step_")
         {
             Some(&key[..pos + "_step_".len()])
@@ -1253,6 +1257,7 @@ pub fn reconstruct_retry_workflow_steps(
                     && s.step_type != "slack_notification"
                     && s.step_type != "issue_update"
                     && s.step_type != workflow_spec::STEP_TYPE_PR_REVIEW
+                    && s.step_type != workflow_spec::STEP_TYPE_PR_MANUAL
             } else {
                 s.step_key.starts_with(STEP_WORKFLOW_PREFIX)
                     && s.step_type != "slack_notification"
@@ -1361,6 +1366,134 @@ pub fn find_task_pr_step_sub_workflow(
         }
     }
     None
+}
+
+/// Finds the task's `create_pull_request` step (matching `step_key` when provided) and its
+/// configured manual sub-workflows.
+pub fn find_task_pr_step_manual_sub_workflows(
+    steps: &[db::TaskStep],
+    step_key: Option<&str>,
+) -> Option<(String, Vec<workflow_spec::ManualSubWorkflowConfig>)> {
+    let target_key = step_key.map(str::trim).filter(|s| !s.is_empty());
+    for step in steps {
+        if step.step_type != "create_pull_request"
+            || !step.step_key.starts_with(STEP_WORKFLOW_PREFIX)
+        {
+            continue;
+        }
+        if let Some(expected) = target_key
+            && step.step_key != expected
+        {
+            continue;
+        }
+        let Some(raw) = step.config_json.as_deref() else {
+            continue;
+        };
+        if let Ok(cfg) = serde_json::from_str::<workflow_spec::CreatePullRequestStepConfig>(raw)
+            && !cfg.manual_sub_workflows.is_empty()
+        {
+            return Some((step.step_key.clone(), cfg.manual_sub_workflows));
+        }
+    }
+    None
+}
+
+fn next_manual_run_id(existing_steps: &[db::TaskStep]) -> i64 {
+    let max_id = existing_steps
+        .iter()
+        .filter_map(|s| s.step_key.strip_prefix(STEP_MANUAL_PREFIX))
+        .filter_map(|rest| rest.split("_step_").next())
+        .filter_map(|id_str| id_str.parse::<i64>().ok())
+        .max()
+        .unwrap_or(0);
+    max_id + 1
+}
+
+/// Converts configured manual sub-workflow step inputs into execution steps for a triggered run,
+/// passing the submitted `prompt` as `{prompt}` context to every step (and rendering task
+/// placeholders on AI Agent prompts).
+pub fn build_manual_sub_workflow_execution_steps(
+    manual_run_id: i64,
+    task: &db::Task,
+    prompt: &str,
+    sub_steps: &[workflow_spec::WorkflowStepInput],
+) -> Vec<WorkflowExecutionStep> {
+    sub_steps
+        .iter()
+        .enumerate()
+        .map(|(idx, step)| {
+            let step_key = manual_step_key(manual_run_id, idx + 1);
+            let fallback_title = match step.step_type.as_str() {
+                "ai_agent" => format!("AI Agent {}", idx + 1),
+                "github_mcp" => format!("GitHub MCP {}", idx + 1),
+                "commit_push" => format!("Commit & Push {}", idx + 1),
+                "js_script" => format!("JS Script {}", idx + 1),
+                "js_install" => format!("JS Install {}", idx + 1),
+                _ => format!("Script {}", idx + 1),
+            };
+            let title = step
+                .label
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string)
+                .unwrap_or(fallback_title);
+
+            let agent_config = step.config.clone().map(|mut c| {
+                let with_task = render_agent_prompt(&c.prompt, task);
+                c.prompt = render_manual_prompt_placeholders(&with_task, prompt);
+                c
+            });
+            let github_config = step.github_config.clone().map(|mut c| {
+                c.title = c
+                    .title
+                    .map(|t| render_manual_prompt_placeholders(&t, prompt));
+                c.body = c
+                    .body
+                    .map(|b| render_manual_prompt_placeholders(&b, prompt));
+                c
+            });
+            let commit_push_config = step.commit_push_config.clone().map(|mut c| {
+                c.message_template = render_manual_prompt_placeholders(&c.message_template, prompt);
+                c.summary_prompt = c
+                    .summary_prompt
+                    .map(|p| render_manual_prompt_placeholders(&p, prompt));
+                c
+            });
+            let js_script_config = step.js_script_config.clone().map(|mut c| {
+                c.args = render_manual_prompt_placeholders(&c.args, prompt);
+                c
+            });
+            let js_install_config = step.js_install_config.clone().map(|mut c| {
+                c.args = render_manual_prompt_placeholders(&c.args, prompt);
+                c
+            });
+            let slack_notification = step.slack_notification.clone().map(|mut n| {
+                n.message_template = render_manual_prompt_placeholders(&n.message_template, prompt);
+                n
+            });
+            let command = if step.step_type == "script" {
+                render_manual_prompt_placeholders(&step.command, prompt)
+            } else {
+                step.command.clone()
+            };
+
+            WorkflowExecutionStep {
+                step_key,
+                step_type: step.step_type.clone(),
+                title,
+                command,
+                agent_config,
+                github_config,
+                commit_push_config,
+                create_pr_config: None,
+                js_script_config,
+                js_install_config,
+                slack_notification,
+                issue_update: step.issue_update.clone(),
+            }
+        })
+        .collect()
 }
 
 /// Converts configured `review_sub_workflow` step inputs into execution steps for a specific PR review,
@@ -1650,10 +1783,10 @@ impl WorkflowRunner {
             self.emit_step_updated(task_id, step.clone());
         }
 
-        let is_review_branch = from_step_key
-            .as_deref()
-            .is_some_and(|k| k.starts_with(STEP_REVIEW_PREFIX));
-        if is_review_branch {
+        let is_branch_retry = from_step_key.as_deref().is_some_and(|k| {
+            k.starts_with(STEP_REVIEW_PREFIX) || k.starts_with(STEP_MANUAL_PREFIX)
+        });
+        if is_branch_retry {
             self.enqueue_review_execution(task_id, worktree_path, to_run);
         } else {
             let runner = self.clone();
@@ -1772,6 +1905,107 @@ impl WorkflowRunner {
         self.enqueue_review_execution(task_id, task.worktree_path, sub_steps);
 
         Ok(true)
+    }
+
+    /// Triggers a configured manual sub-workflow on a task's `create_pull_request` step
+    /// with a user-supplied prompt passed as `{prompt}` context to every step.
+    pub fn start_manual_sub_workflow(
+        &self,
+        task_id: i64,
+        step_key: String,
+        sub_workflow_id: String,
+        prompt: String,
+    ) -> Result<Vec<db::TaskStep>, String> {
+        let trimmed_prompt = prompt.trim();
+        if trimmed_prompt.is_empty() {
+            return Err("Prompt cannot be empty".to_string());
+        }
+        let task = self
+            .repo
+            .get_task(task_id)?
+            .ok_or_else(|| format!("Task {task_id} not found"))?;
+        if task.archived_at.is_some() {
+            return Err("Cannot run manual sub-workflow on an archived task".to_string());
+        }
+        if task.worktree_path.trim().is_empty() {
+            return Err("Task worktree path is empty".to_string());
+        }
+
+        let existing_steps = self.repo.list_task_steps(task_id)?;
+        let (parent_step_key, manual_sub_workflows) =
+            find_task_pr_step_manual_sub_workflows(&existing_steps, Some(&step_key)).ok_or_else(
+                || format!("Pull request step '{step_key}' has no manual sub-workflows configured"),
+            )?;
+
+        let trimmed_sub_id = sub_workflow_id.trim();
+        let selected = manual_sub_workflows
+            .iter()
+            .find(|mw| mw.id == trimmed_sub_id)
+            .ok_or_else(|| format!("Manual sub-workflow '{trimmed_sub_id}' not found"))?;
+
+        if selected.steps.is_empty() {
+            return Err("Selected manual sub-workflow has no steps configured".to_string());
+        }
+
+        let run_id = next_manual_run_id(&existing_steps);
+        let entry_step_key = manual_step_key(run_id, 0);
+        let display_name = if selected.name.trim().is_empty() {
+            "Manual Sub-Workflow".to_string()
+        } else {
+            selected.name.trim().to_string()
+        };
+        let subtitle: String = trimmed_prompt.chars().take(120).collect();
+        let entry_cfg = workflow_spec::PrManualStepConfig {
+            parent_step_key,
+            manual_run_id: run_id,
+            sub_workflow_id: selected.id.clone(),
+            sub_workflow_name: display_name.clone(),
+            prompt: trimmed_prompt.to_string(),
+            triggered_at: None,
+        };
+        let entry_cfg_json = serde_json::to_string(&entry_cfg).map_err(|e| e.to_string())?;
+
+        let entry_step = self.repo.upsert_task_step_with_config(
+            task_id,
+            &entry_step_key,
+            workflow_spec::STEP_TYPE_PR_MANUAL,
+            &display_name,
+            "completed",
+            Some(&subtitle),
+            trimmed_prompt,
+            Some(&entry_cfg_json),
+            true,
+            true,
+        )?;
+        self.emit_step_updated(task_id, entry_step.clone());
+
+        let sub_steps = build_manual_sub_workflow_execution_steps(
+            run_id,
+            &task,
+            trimmed_prompt,
+            &selected.steps,
+        );
+        let prepared = prepare_workflow_steps(&sub_steps)?;
+        let mut discard_keys: Vec<String> = Vec::with_capacity(prepared.len() * 2);
+        for item in &prepared {
+            discard_keys.push(item.step_key.clone());
+            if let Some(ref notify) = item.slack_notify {
+                discard_keys.push(notify.notify_key.clone());
+            }
+        }
+        let created_steps = self.discard_steps(task_id, Some(&discard_keys), || {
+            self.repo.start_workflow_steps_tx(task_id, &prepared)
+        })?;
+        for step in &created_steps {
+            self.emit_step_updated(task_id, step.clone());
+        }
+
+        self.enqueue_review_execution(task_id, task.worktree_path, sub_steps);
+
+        let mut all_created = Vec::with_capacity(1 + created_steps.len());
+        all_created.push(entry_step);
+        all_created.extend(created_steps);
+        Ok(all_created)
     }
 
     fn enqueue_review_execution(
@@ -2080,6 +2314,7 @@ mod tests {
             base_branch: None,
             draft: false,
             review_sub_workflow: Vec::new(),
+            manual_sub_workflows: Vec::new(),
         });
         assert!(serialize_step_config(&pr).unwrap().unwrap().contains("tpl"));
 
@@ -2318,6 +2553,7 @@ mod tests {
             base_branch: Some("main".to_string()),
             draft: true,
             review_sub_workflow: Vec::new(),
+            manual_sub_workflows: Vec::new(),
         };
         let gh_cfg = make_base_gh_cfg("create_pull_request");
         let commit_cfg = workflow_spec::CommitPushStepConfig {
@@ -2634,6 +2870,7 @@ mod tests {
             base_branch: Some("main".to_string()),
             draft: false,
             review_sub_workflow: Vec::new(),
+            manual_sub_workflows: Vec::new(),
         };
 
         let initial_steps = vec![
@@ -3681,6 +3918,7 @@ mod tests {
                     issue_update: None,
                 },
             ],
+            manual_sub_workflows: Vec::new(),
         };
         {
             let conn = h.conn.lock().unwrap();
@@ -3950,5 +4188,207 @@ mod tests {
                 "completed"
             );
         }
+    }
+
+    #[test]
+    fn manual_sub_workflow_validates_prompt_substitutes_placeholders_and_runs_steps() {
+        let h = build_test_runner_harness();
+        let wt_dir = crate::test_support::tempdir().unwrap();
+        let task_id = {
+            let conn = h.conn.lock().unwrap();
+            let task = seed_setup_test_task_with_path(&conn, wt_dir.path().to_str().unwrap());
+            let pr_cfg = workflow_spec::CreatePullRequestStepConfig {
+                template_path: None,
+                custom_template: "{title}\n\n{summary}".to_string(),
+                prompt: "Summarize".to_string(),
+                agent: "claude".to_string(),
+                model: None,
+                effort: None,
+                base_branch: Some("main".to_string()),
+                draft: false,
+                review_sub_workflow: Vec::new(),
+                manual_sub_workflows: vec![workflow_spec::ManualSubWorkflowConfig {
+                    id: "custom_fix".to_string(),
+                    name: "Custom Fix".to_string(),
+                    steps: vec![
+                        workflow_spec::WorkflowStepInput {
+                            step_type: "ai_agent".to_string(),
+                            label: Some("Apply Instructions".to_string()),
+                            command: String::new(),
+                            config: Some(workflow_spec::AiAgentConfig {
+                                agent: "claude".to_string(),
+                                model: None,
+                                effort: None,
+                                permission_mode: "default".to_string(),
+                                sandbox: false,
+                                interactive: true,
+                                prompt: "Issue {key}: {prompt}".to_string(),
+                            }),
+                            github_config: None,
+                            commit_push_config: None,
+                            create_pr_config: None,
+                            js_script_config: None,
+                            js_install_config: None,
+                            slack_notification: None,
+                            issue_update: None,
+                        },
+                        workflow_spec::WorkflowStepInput {
+                            step_type: "github_mcp".to_string(),
+                            label: Some("Comment Prompt".to_string()),
+                            command: "GitHub MCP".to_string(),
+                            config: None,
+                            github_config: Some(workflow_spec::GithubMcpStepConfig {
+                                tool: "add_issue_comment".to_string(),
+                                owner: Some("acme".to_string()),
+                                repo: Some("web".to_string()),
+                                title: None,
+                                body: Some("Ran manual action: {prompt}".to_string()),
+                                head: None,
+                                base: None,
+                                draft: None,
+                                pull_number: None,
+                                issue_number: Some(42),
+                                event: None,
+                                workflow_id: None,
+                                ref_name: None,
+                                run_id: None,
+                                job_id: None,
+                                extra_args_json: None,
+                            }),
+                            commit_push_config: None,
+                            create_pr_config: None,
+                            js_script_config: None,
+                            js_install_config: None,
+                            slack_notification: None,
+                            issue_update: None,
+                        },
+                    ],
+                }],
+            };
+            let pr_cfg_json = serde_json::to_string(&pr_cfg).unwrap();
+            db::upsert_task_step_with_config(
+                &conn,
+                task.id,
+                "workflow_step_1",
+                "create_pull_request",
+                "Create PR",
+                "completed",
+                Some("https://github.com/acme/web/pull/10"),
+                "",
+                Some(&pr_cfg_json),
+                true,
+                true,
+            )
+            .unwrap();
+            task.id
+        };
+
+        // Empty prompt is rejected.
+        let empty_err = h
+            .runner
+            .start_manual_sub_workflow(
+                task_id,
+                "workflow_step_1".to_string(),
+                "custom_fix".to_string(),
+                "   \n\t ".to_string(),
+            )
+            .unwrap_err();
+        assert_eq!(empty_err, "Prompt cannot be empty");
+
+        // Unknown sub-workflow ID is rejected.
+        let missing_err = h
+            .runner
+            .start_manual_sub_workflow(
+                task_id,
+                "workflow_step_1".to_string(),
+                "nonexistent".to_string(),
+                "Fix the flaky test".to_string(),
+            )
+            .unwrap_err();
+        assert!(missing_err.contains("not found"));
+
+        // Verify build_manual_sub_workflow_execution_steps substitutes `{prompt}` and task tokens.
+        let task = {
+            let conn = h.conn.lock().unwrap();
+            db::get_task(&conn, task_id).unwrap().unwrap()
+        };
+        let steps_in_db = {
+            let conn = h.conn.lock().unwrap();
+            db::list_task_steps(&conn, task_id).unwrap()
+        };
+        let (parent_key, manual_wfs) =
+            super::find_task_pr_step_manual_sub_workflows(&steps_in_db, Some("workflow_step_1"))
+                .unwrap();
+        assert_eq!(parent_key, "workflow_step_1");
+        let built = super::build_manual_sub_workflow_execution_steps(
+            1,
+            &task,
+            "Fix the {title} flaky test",
+            &manual_wfs[0].steps,
+        );
+        assert_eq!(built.len(), 2);
+        assert_eq!(built[0].step_key, "manual_1_step_1");
+        assert_eq!(
+            built[0].agent_config.as_ref().unwrap().prompt,
+            "Issue #101: Fix the {title} flaky test"
+        );
+        assert_eq!(built[1].step_key, "manual_1_step_2");
+        assert_eq!(
+            built[1].github_config.as_ref().unwrap().body.as_deref(),
+            Some("Ran manual action: Fix the {title} flaky test")
+        );
+
+        // Trigger the manual sub-workflow and verify entry + child steps and retry reconstruction.
+        let created = h
+            .runner
+            .start_manual_sub_workflow(
+                task_id,
+                "workflow_step_1".to_string(),
+                "custom_fix".to_string(),
+                "  Add regression test  ".to_string(),
+            )
+            .unwrap();
+        assert_eq!(created.len(), 3);
+        assert_eq!(created[0].step_key, "manual_1_step_0");
+        assert_eq!(created[0].step_type, workflow_spec::STEP_TYPE_PR_MANUAL);
+        assert_eq!(created[0].title, "Custom Fix");
+        assert_eq!(created[0].logs, "Add regression test");
+        assert_eq!(created[1].step_key, "manual_1_step_1");
+        assert_eq!(created[2].step_key, "manual_1_step_2");
+
+        // Wait briefly for the background worker to finish executing the steps.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let conn = h.conn.lock().unwrap();
+            let s2 = db::get_task_step(&conn, task_id, "manual_1_step_2")
+                .unwrap()
+                .unwrap();
+            if s2.status == "completed" || s2.status == "failed" {
+                break;
+            }
+            drop(conn);
+            if std::time::Instant::now() > deadline {
+                panic!("manual sub-workflow did not finish in time");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+
+        // Verify the AI agent step persisted the substituted prompt and retry reconstruction works.
+        let all_steps = {
+            let conn = h.conn.lock().unwrap();
+            db::list_task_steps(&conn, task_id).unwrap()
+        };
+        let ai_step = all_steps
+            .iter()
+            .find(|s| s.step_key == "manual_1_step_1")
+            .unwrap();
+        let persisted_ai: workflow_spec::AiAgentConfig =
+            serde_json::from_str(ai_step.config_json.as_deref().unwrap()).unwrap();
+        assert_eq!(persisted_ai.prompt, "Issue #101: Add regression test");
+
+        let retry_steps =
+            reconstruct_retry_workflow_steps(&all_steps, Some("manual_1_step_2")).unwrap();
+        assert_eq!(retry_steps.len(), 1);
+        assert_eq!(retry_steps[0].step_key, "manual_1_step_2");
     }
 }

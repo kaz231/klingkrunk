@@ -11,6 +11,7 @@
   import WorkflowAddNode from "./WorkflowAddNode.svelte";
   import { WORKFLOW_EDGE_TYPE, WORKFLOW_NODE_TYPE } from "./workflowGraph.js";
   import WorkflowIssueUpdateNode from "./WorkflowIssueUpdateNode.svelte";
+  import WorkflowManualTriggerNode from "./WorkflowManualTriggerNode.svelte";
   import WorkflowReviewTriggerNode from "./WorkflowReviewTriggerNode.svelte";
   import WorkflowSlackNode from "./WorkflowSlackNode.svelte";
   import WorkflowStepNode from "./WorkflowStepNode.svelte";
@@ -22,6 +23,7 @@
     [WORKFLOW_NODE_TYPE.SLACK_NOTIFICATION]: WorkflowSlackNode,
     [WORKFLOW_NODE_TYPE.ISSUE_UPDATE]: WorkflowIssueUpdateNode,
     [WORKFLOW_NODE_TYPE.REVIEW_TRIGGER]: WorkflowReviewTriggerNode,
+    [WORKFLOW_NODE_TYPE.MANUAL_TRIGGER]: WorkflowManualTriggerNode,
     [WORKFLOW_NODE_TYPE.ADD_NODE]: WorkflowAddNode,
   };
 
@@ -30,6 +32,8 @@
     [WORKFLOW_EDGE_TYPE.ATTACHMENT]: SmoothStepEdge,
     [WORKFLOW_EDGE_TYPE.REVIEW_BRANCH]: SmoothStepEdge,
     [WORKFLOW_EDGE_TYPE.REVIEW_SEQUENCE]: SmoothStepEdge,
+    [WORKFLOW_EDGE_TYPE.MANUAL_BRANCH]: SmoothStepEdge,
+    [WORKFLOW_EDGE_TYPE.MANUAL_SEQUENCE]: SmoothStepEdge,
     [WORKFLOW_EDGE_TYPE.ADD]: SmoothStepEdge,
   };
 
@@ -149,6 +153,12 @@
   [data-testid="workflow-flow-canvas"]
     :global(.workflow-edge--review_sequence) {
     --xy-edge-stroke: var(--ui-accent-info-border);
+  }
+
+  [data-testid="workflow-flow-canvas"] :global(.workflow-edge--manual_branch),
+  [data-testid="workflow-flow-canvas"]
+    :global(.workflow-edge--manual_sequence) {
+    --xy-edge-stroke: var(--ui-accent-border);
   }
 
   [data-testid="workflow-flow-canvas"] :global(.workflow-edge--add path) {

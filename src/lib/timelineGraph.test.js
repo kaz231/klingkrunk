@@ -533,4 +533,85 @@ describe("timelineGraph", () => {
     expect(reviewSeqEdge?.targetHandle).toBe(TIMELINE_HANDLE.LEFT);
     expect(reviewSeqEdge?.animated).toBe(true);
   });
+
+  it("renders a manual trigger node only for PR steps with at least one manual sub-workflow and lays out executed manual branches", () => {
+    const task = {
+      id: 12,
+      worktree_name: "feat/manual",
+      worktree_path: "/tmp/wt/12",
+      pr_url: "https://github.com/acme/app/pull/12",
+    };
+
+    const prWithoutManual = {
+      step_key: "workflow_step_1",
+      step_type: "create_pull_request",
+      title: "Create PR",
+      status: "completed",
+      config_json: JSON.stringify({
+        agent: "claude",
+        manual_sub_workflows: [],
+      }),
+    };
+    const graphWithout = buildTimelineGraph({
+      task,
+      steps: [prWithoutManual],
+    });
+    expect(
+      graphWithout.nodes.some(
+        (n) => n.type === TIMELINE_NODE_TYPE.MANUAL_TRIGGER,
+      ),
+    ).toBe(false);
+
+    const prWithManual = {
+      ...prWithoutManual,
+      config_json: JSON.stringify({
+        agent: "claude",
+        manual_sub_workflows: [
+          { id: "fix_lint", name: "Fix Lint", steps: [] },
+          { id: "add_tests", name: "Add Tests", steps: [] },
+        ],
+      }),
+    };
+    const manualEntry = {
+      step_key: "manual_1_step_0",
+      step_type: "pr_manual",
+      title: "Fix Lint",
+      status: "completed",
+      subtitle: "Fix eslint warnings",
+      config_json: JSON.stringify({
+        parent_step_key: "workflow_step_1",
+        manual_run_id: 1,
+        sub_workflow_id: "fix_lint",
+        sub_workflow_name: "Fix Lint",
+        prompt: "Fix eslint warnings",
+      }),
+    };
+    const manualChild = {
+      step_key: "manual_1_step_1",
+      step_type: "ai_agent",
+      title: "Apply Fix",
+      status: "in_progress",
+    };
+
+    const graphWith = buildTimelineGraph({
+      task,
+      steps: [prWithManual, manualEntry, manualChild],
+    });
+    const triggerNode = graphWith.nodes.find(
+      (n) => n.type === TIMELINE_NODE_TYPE.MANUAL_TRIGGER,
+    );
+    expect(triggerNode).toBeTruthy();
+    expect(triggerNode?.data.parentStepKey).toBe("workflow_step_1");
+    expect(triggerNode?.data.manualSubWorkflows).toHaveLength(2);
+    expect(
+      graphWith.edges.some(
+        (e) =>
+          e.source === "workflow_step_1" &&
+          e.target === triggerNode?.id &&
+          e.type === TIMELINE_EDGE_TYPE.MANUAL_TRIGGER,
+      ),
+    ).toBe(true);
+    expect(graphWith.nodes.some((n) => n.id === "manual_1_step_0")).toBe(true);
+    expect(graphWith.nodes.some((n) => n.id === "manual_1_step_1")).toBe(true);
+  });
 });

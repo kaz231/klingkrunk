@@ -1,10 +1,11 @@
 use crate::workflow_spec::{
     AiAgentConfig, CommitPushStepConfig, CreatePullRequestStepConfig, GithubMcpStepConfig,
-    IssueUpdateConfig, JsInstallStepConfig, JsScriptStepConfig, SlackNotificationConfig,
-    WorkflowStepInput, validate_workflow_inputs,
+    IssueUpdateConfig, JsInstallStepConfig, JsScriptStepConfig, ManualSubWorkflowConfig,
+    STEP_TYPE_MANUAL_SUB_WORKFLOW, SlackNotificationConfig, WorkflowStepInput,
+    validate_workflow_inputs,
 };
 use rusqlite::{Connection, OptionalExtension, params};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct WorkflowStep {
@@ -125,9 +126,18 @@ fn build_workflow_step(
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct ManualSubWorkflowNodeMeta {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    name: String,
+}
+
 struct RawWorkflowStep {
     step: WorkflowStep,
     parent_step_id: Option<i64>,
+    manual_meta: Option<ManualSubWorkflowNodeMeta>,
 }
 
 fn workflow_step_to_input(step: &WorkflowStep) -> WorkflowStepInput {
@@ -164,24 +174,42 @@ fn attach_sidekick_child(target: &mut WorkflowStep, child: &WorkflowStep) -> boo
 
 fn assemble_workflow_steps(raw_steps: Vec<RawWorkflowStep>) -> Vec<WorkflowStep> {
     let mut parents: Vec<WorkflowStep> = Vec::new();
-    let mut child_nodes: Vec<(i64, WorkflowStep)> = Vec::new();
+    let mut child_nodes: Vec<RawWorkflowStep> = Vec::new();
     for raw in raw_steps {
-        if let Some(pid) = raw.parent_step_id {
-            child_nodes.push((pid, raw.step));
+        if raw.parent_step_id.is_some() {
+            child_nodes.push(raw);
         } else {
             parents.push(raw.step);
         }
     }
 
-    // Separate sidekick leaf nodes (`slack_notification`, `issue_update`) from nested step nodes
-    // (such as `review_sub_workflow` children under `create_pull_request`) so grandchildren attach first.
+    // Separate sidekick leaf nodes (`slack_notification`, `issue_update`), manual sub-workflow
+    // containers (`manual_sub_workflow`), and nested step nodes so deepest children attach first.
     let mut sidekicks: Vec<(i64, WorkflowStep)> = Vec::new();
+    let mut manual_containers: Vec<(i64, i64, ManualSubWorkflowConfig)> = Vec::new();
     let mut nested_steps: Vec<(i64, WorkflowStep)> = Vec::new();
-    for (pid, child) in child_nodes {
-        if child.step_type == "slack_notification" || child.step_type == "issue_update" {
-            sidekicks.push((pid, child));
+    for raw in child_nodes {
+        let Some(pid) = raw.parent_step_id else {
+            continue;
+        };
+        if raw.step.step_type == "slack_notification" || raw.step.step_type == "issue_update" {
+            sidekicks.push((pid, raw.step));
+        } else if raw.step.step_type == STEP_TYPE_MANUAL_SUB_WORKFLOW {
+            let meta = raw.manual_meta.unwrap_or(ManualSubWorkflowNodeMeta {
+                id: format!("manual_{}", raw.step.step_order.max(1)),
+                name: raw.step.label.clone().unwrap_or_default(),
+            });
+            manual_containers.push((
+                pid,
+                raw.step.id,
+                ManualSubWorkflowConfig {
+                    id: meta.id,
+                    name: meta.name,
+                    steps: Vec::new(),
+                },
+            ));
         } else {
-            nested_steps.push((pid, child));
+            nested_steps.push((pid, raw.step));
         }
     }
 
@@ -194,13 +222,27 @@ fn assemble_workflow_steps(raw_steps: Vec<RawWorkflowStep>) -> Vec<WorkflowStep>
     }
 
     for (pid, nested) in nested_steps {
-        if let Some(parent) = parents.iter_mut().find(|p| p.id == pid)
+        if let Some((_, _, manual_cfg)) = manual_containers
+            .iter_mut()
+            .find(|(_, node_id, _)| *node_id == pid)
+        {
+            manual_cfg.steps.push(workflow_step_to_input(&nested));
+        } else if let Some(parent) = parents.iter_mut().find(|p| p.id == pid)
             && parent.step_type == "create_pull_request"
             && let Some(ref mut pr_cfg) = parent.create_pr_config
         {
             pr_cfg
                 .review_sub_workflow
                 .push(workflow_step_to_input(&nested));
+        }
+    }
+
+    for (pid, _, manual_cfg) in manual_containers {
+        if let Some(parent) = parents.iter_mut().find(|p| p.id == pid)
+            && parent.step_type == "create_pull_request"
+            && let Some(ref mut pr_cfg) = parent.create_pr_config
+        {
+            pr_cfg.manual_sub_workflows.push(manual_cfg);
         }
     }
 
@@ -239,6 +281,7 @@ fn build_raw_workflow_step_from_row(
         return Ok(RawWorkflowStep {
             step,
             parent_step_id,
+            manual_meta: None,
         });
     }
     if step_type == "slack_notification" && parent_step_id.is_some() {
@@ -259,6 +302,27 @@ fn build_raw_workflow_step_from_row(
         return Ok(RawWorkflowStep {
             step,
             parent_step_id,
+            manual_meta: None,
+        });
+    }
+    if step_type == STEP_TYPE_MANUAL_SUB_WORKFLOW && parent_step_id.is_some() {
+        let manual_meta = config_json
+            .as_deref()
+            .and_then(|raw| serde_json::from_str::<ManualSubWorkflowNodeMeta>(raw).ok());
+        let step = build_workflow_step(
+            id,
+            workflow_id,
+            step_order,
+            step_type,
+            label,
+            command,
+            None,
+            None,
+        );
+        return Ok(RawWorkflowStep {
+            step,
+            parent_step_id,
+            manual_meta,
         });
     }
     Ok(RawWorkflowStep {
@@ -273,6 +337,7 @@ fn build_raw_workflow_step_from_row(
             slack_notification_json,
         ),
         parent_step_id,
+        manual_meta: None,
     })
 }
 
@@ -402,6 +467,7 @@ fn serialize_step_node_config(step: &WorkflowStepInput) -> Result<Option<String>
             };
             let mut stripped = cfg.clone();
             stripped.review_sub_workflow.clear();
+            stripped.manual_sub_workflows.clear();
             serde_json::to_string(&stripped)
                 .map(Some)
                 .map_err(|e| e.to_string())
@@ -487,6 +553,41 @@ fn insert_workflow_step_node(
                 (sub_idx + 1) as i32,
                 sub_step,
             )?;
+        }
+        for (manual_idx, manual) in pr_cfg.manual_sub_workflows.iter().enumerate() {
+            let meta_json = serde_json::to_string(&ManualSubWorkflowNodeMeta {
+                id: manual.id.clone(),
+                name: manual.name.clone(),
+            })
+            .map_err(|e| e.to_string())?;
+            let label = if manual.name.is_empty() {
+                None
+            } else {
+                Some(manual.name.as_str())
+            };
+            conn.execute(
+                "INSERT INTO workflow_steps (workflow_id, step_order, step_type, label, command, config_json, slack_notification_json, parent_step_id)
+                 VALUES (?1, ?2, ?3, ?4, '', ?5, NULL, ?6)",
+                params![
+                    workflow_id,
+                    (manual_idx + 1) as i32,
+                    STEP_TYPE_MANUAL_SUB_WORKFLOW,
+                    label,
+                    meta_json,
+                    node_id,
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+            let manual_node_id = conn.last_insert_rowid();
+            for (sub_idx, sub_step) in manual.steps.iter().enumerate() {
+                insert_workflow_step_node(
+                    conn,
+                    workflow_id,
+                    Some(manual_node_id),
+                    (sub_idx + 1) as i32,
+                    sub_step,
+                )?;
+            }
         }
     }
 
@@ -952,5 +1053,121 @@ mod tests {
             )
             .unwrap();
         assert_eq!(legacy_slack_cols, 0);
+    }
+
+    #[test]
+    fn create_and_list_workflow_round_trips_manual_sub_workflows_and_sidekicks() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+        let dir = crate::test_support::tempdir().unwrap();
+        let proj = add_project(&conn, dir.path().to_str().unwrap()).unwrap();
+
+        let pr_step = WorkflowStepInput {
+            step_type: "create_pull_request".to_string(),
+            label: Some("Open PR".to_string()),
+            command: String::new(),
+            config: None,
+            github_config: None,
+            commit_push_config: None,
+            create_pr_config: Some(CreatePullRequestStepConfig {
+                template_path: None,
+                custom_template: "{title}\n\n{summary}".to_string(),
+                prompt: "Summarize PR".to_string(),
+                agent: "claude".to_string(),
+                model: None,
+                effort: None,
+                base_branch: Some("main".to_string()),
+                draft: false,
+                review_sub_workflow: vec![make_script_step_input(
+                    Some("Review Check"),
+                    "pnpm check",
+                )],
+                manual_sub_workflows: vec![
+                    ManualSubWorkflowConfig {
+                        id: "fix_tests".to_string(),
+                        name: "Fix Tests".to_string(),
+                        steps: vec![
+                            WorkflowStepInput {
+                                step_type: "ai_agent".to_string(),
+                                label: Some("Apply Prompt".to_string()),
+                                command: String::new(),
+                                config: Some(AiAgentConfig {
+                                    agent: "claude".to_string(),
+                                    model: None,
+                                    effort: None,
+                                    permission_mode: "default".to_string(),
+                                    sandbox: false,
+                                    interactive: false,
+                                    prompt: "Handle request: {prompt}".to_string(),
+                                }),
+                                github_config: None,
+                                commit_push_config: None,
+                                create_pr_config: None,
+                                js_script_config: None,
+                                js_install_config: None,
+                                slack_notification: Some(SlackNotificationConfig {
+                                    channel_id: "C123".to_string(),
+                                    message_template: "Done: {prompt}".to_string(),
+                                }),
+                                issue_update: None,
+                            },
+                            make_script_step_input(Some("Run Tests"), "pnpm test"),
+                        ],
+                    },
+                    ManualSubWorkflowConfig {
+                        id: "rebase".to_string(),
+                        name: "Rebase".to_string(),
+                        steps: vec![make_script_step_input(
+                            Some("Rebase Main"),
+                            "git rebase main",
+                        )],
+                    },
+                ],
+            }),
+            js_script_config: None,
+            js_install_config: None,
+            slack_notification: None,
+            issue_update: None,
+        };
+
+        let created = create_workflow(
+            &conn,
+            proj.id,
+            "PR With Manual",
+            true,
+            "feat/{key}",
+            Some("main"),
+            &[pr_step],
+        )
+        .unwrap();
+
+        let listed = list_workflows_for_project(&conn, proj.id).unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0], created);
+
+        let pr_cfg = created.steps[0].create_pr_config.as_ref().unwrap();
+        assert_eq!(pr_cfg.review_sub_workflow.len(), 1);
+        assert_eq!(pr_cfg.manual_sub_workflows.len(), 2);
+        assert_eq!(pr_cfg.manual_sub_workflows[0].id, "fix_tests");
+        assert_eq!(pr_cfg.manual_sub_workflows[0].name, "Fix Tests");
+        assert_eq!(pr_cfg.manual_sub_workflows[0].steps.len(), 2);
+        assert_eq!(
+            pr_cfg.manual_sub_workflows[0].steps[0]
+                .config
+                .as_ref()
+                .unwrap()
+                .prompt,
+            "Handle request: {prompt}"
+        );
+        assert_eq!(
+            pr_cfg.manual_sub_workflows[0].steps[0]
+                .slack_notification
+                .as_ref()
+                .unwrap()
+                .channel_id,
+            "C123"
+        );
+        assert_eq!(pr_cfg.manual_sub_workflows[1].id, "rebase");
+        assert_eq!(pr_cfg.manual_sub_workflows[1].name, "Rebase");
     }
 }

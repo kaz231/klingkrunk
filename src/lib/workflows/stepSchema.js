@@ -69,6 +69,10 @@ export const REVIEW_SUB_WORKFLOW_PLACEHOLDERS = [
   "{review_url}",
 ];
 
+export const MANUAL_PROMPT_PLACEHOLDER = "{prompt}";
+
+export const MANUAL_SUB_WORKFLOW_PLACEHOLDERS = [MANUAL_PROMPT_PLACEHOLDER];
+
 export const ADD_STEP_BUTTONS = [
   {
     type: "script",
@@ -313,6 +317,16 @@ export function defaultPrBaseBranch(remoteBranches = []) {
   return remoteBranches[0] ?? "main";
 }
 
+export function makeManualSubWorkflow(cfg = null, context = {}) {
+  const localKey = context.localKey ?? allocLocalKey();
+  return {
+    localKey,
+    id: String(cfg?.id ?? "").trim() || `manual_${localKey}`,
+    name: cfg?.name ?? "",
+    steps: loadWorkflowSteps(cfg?.steps ?? [], context),
+  };
+}
+
 export function makeCreatePrStep(label = "", cfg = null, context = {}) {
   const defaultLocalModel =
     context.llmModels?.[0]?.id ?? DEFAULT_LOCAL_MODEL_ID;
@@ -338,6 +352,9 @@ export function makeCreatePrStep(label = "", cfg = null, context = {}) {
     reviewSubWorkflow: loadWorkflowSteps(
       cfg?.review_sub_workflow ?? [],
       context,
+    ),
+    manualSubWorkflows: (cfg?.manual_sub_workflows ?? []).map((mw) =>
+      makeManualSubWorkflow(mw, context),
     ),
     slackNotification: null,
   };
@@ -441,6 +458,40 @@ export function loadWorkflowSteps(rawSteps = [], context = {}) {
   });
 }
 
+/**
+ * Returns a validation error message if a pull request step's manual sub-workflows
+ * violate the naming rule (non-empty name required when multiple manual sub-workflows exist).
+ * @param {Array<Record<string, any>> | null | undefined} manualSubWorkflows
+ * @returns {string | null}
+ */
+export function validateManualSubWorkflows(manualSubWorkflows) {
+  const list = Array.isArray(manualSubWorkflows) ? manualSubWorkflows : [];
+  if (list.length <= 1) return null;
+  for (let i = 0; i < list.length; i += 1) {
+    if (!String(list[i]?.name ?? "").trim()) {
+      return `Manual sub-workflow ${i + 1} requires a non-empty name when a pull request step has multiple manual sub-workflows.`;
+    }
+  }
+  return null;
+}
+
+/**
+ * Returns the first form-level validation error message to display in the workflow editor,
+ * or `null` when no explicit validation banner error is present.
+ * @param {Record<string, any> | null | undefined} form
+ * @returns {string | null}
+ */
+export function getWorkflowValidationError(form) {
+  const steps = Array.isArray(form?.steps) ? form.steps : [];
+  for (const step of steps) {
+    if (step?.stepType === "create_pull_request") {
+      const manualErr = validateManualSubWorkflows(step.manualSubWorkflows);
+      if (manualErr) return manualErr;
+    }
+  }
+  return null;
+}
+
 function isStepAndNotificationValid(s) {
   return (
     isStepValid(s) &&
@@ -468,7 +519,10 @@ function isStepValid(s) {
           String(s.agent ?? "").trim().length > 0)
       );
     }
-    case "create_pull_request":
+    case "create_pull_request": {
+      const manualList = Array.isArray(s.manualSubWorkflows)
+        ? s.manualSubWorkflows
+        : [];
       return (
         String(s.agent ?? "").trim().length > 0 &&
         (String(s.templatePath ?? "").trim().length > 0 ||
@@ -477,8 +531,17 @@ function isStepValid(s) {
           (sub) =>
             sub.stepType !== "create_pull_request" &&
             isStepAndNotificationValid(sub),
+        ) &&
+        validateManualSubWorkflows(manualList) === null &&
+        manualList.every((mw) =>
+          (mw?.steps ?? []).every(
+            (sub) =>
+              sub.stepType !== "create_pull_request" &&
+              isStepAndNotificationValid(sub),
+          ),
         )
       );
+    }
     case "js_script":
       return (
         String(s.packageManager ?? "").trim().length > 0 &&
@@ -639,6 +702,11 @@ export function serializeWorkflowSteps(steps = []) {
           review_sub_workflow: serializeWorkflowSteps(
             s.reviewSubWorkflow ?? [],
           ),
+          manual_sub_workflows: (s.manualSubWorkflows ?? []).map((mw, idx) => ({
+            id: String(mw?.id ?? "").trim() || `manual_${idx + 1}`,
+            name: String(mw?.name ?? "").trim(),
+            steps: serializeWorkflowSteps(mw?.steps ?? []),
+          })),
         },
       };
     }

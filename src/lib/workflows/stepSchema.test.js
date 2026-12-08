@@ -1286,4 +1286,95 @@ describe("CWD helpers, previews, and form utilities", () => {
       }),
     ).toBe(true);
   });
+
+  it("validates, loads, and serializes manual sub-workflows on create_pull_request steps", async () => {
+    const {
+      getWorkflowValidationError,
+      makeManualSubWorkflow,
+      validateManualSubWorkflows,
+    } = await import("./stepSchema.js");
+
+    const singlePr = makeCreatePrStep("PR", null, {
+      detectedAgents: [{ id: "claude", name: "Claude" }],
+    });
+    singlePr.manualSubWorkflows = [
+      makeManualSubWorkflow({
+        id: "m1",
+        name: "",
+        steps: [
+          {
+            step_type: "ai_agent",
+            label: "Run Agent",
+            config: { agent: "claude", prompt: "Do: {prompt}" },
+          },
+        ],
+      }),
+    ];
+    expect(validateManualSubWorkflows(singlePr.manualSubWorkflows)).toBeNull();
+    expect(
+      getWorkflowValidationError({
+        name: "W",
+        branchTemplate: "{key}",
+        steps: [singlePr],
+      }),
+    ).toBeNull();
+    expect(
+      canSaveWorkflow({
+        name: "W",
+        branchTemplate: "{key}",
+        steps: [singlePr],
+      }),
+    ).toBe(true);
+
+    const multiPr = {
+      ...singlePr,
+      manualSubWorkflows: [
+        makeManualSubWorkflow({ id: "m1", name: "Lint", steps: [] }),
+        makeManualSubWorkflow({ id: "m2", name: "   ", steps: [] }),
+      ],
+    };
+    const err = getWorkflowValidationError({
+      name: "W",
+      branchTemplate: "{key}",
+      steps: [multiPr],
+    });
+    expect(err).toContain("Manual sub-workflow 2");
+    expect(
+      canSaveWorkflow({
+        name: "W",
+        branchTemplate: "{key}",
+        steps: [multiPr],
+      }),
+    ).toBe(false);
+
+    multiPr.manualSubWorkflows[1].name = "Add Tests";
+    expect(
+      getWorkflowValidationError({
+        name: "W",
+        branchTemplate: "{key}",
+        steps: [multiPr],
+      }),
+    ).toBeNull();
+    expect(
+      canSaveWorkflow({
+        name: "W",
+        branchTemplate: "{key}",
+        steps: [multiPr],
+      }),
+    ).toBe(true);
+
+    const serialized = serializeWorkflowSteps([singlePr]);
+    expect(serialized[0].create_pr_config.manual_sub_workflows).toEqual([
+      {
+        id: "m1",
+        name: "",
+        steps: [
+          expect.objectContaining({
+            step_type: "ai_agent",
+            config: expect.objectContaining({ prompt: "Do: {prompt}" }),
+          }),
+        ],
+      },
+    ]);
+  });
 });

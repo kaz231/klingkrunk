@@ -1,5 +1,6 @@
 <script>
   import IssueUpdateSidekick from "./IssueUpdateSidekick.svelte";
+  import ManualTriggerNodeConfig from "./ManualTriggerNodeConfig.svelte";
   import ReviewTriggerNodeConfig from "./ReviewTriggerNodeConfig.svelte";
   import SlackNodeConfig from "./SlackNodeConfig.svelte";
   import * as schema from "./stepSchema.js";
@@ -18,6 +19,9 @@
     onRemoveStep,
     onRemoveReviewSubWorkflow,
     onOpenAddReviewStep,
+    onUpdateManualSubWorkflow,
+    onRemoveManualSubWorkflow,
+    onOpenAddManualStep,
     onClose,
   } = $props();
 </script>
@@ -29,11 +33,13 @@
     remoteBranches={context.remoteBranches ?? []}
     onUpdate={onUpdateWorktree}
   />
-{:else if selected?.kind === SELECTED_NODE_KIND.STEP || selected?.kind === SELECTED_NODE_KIND.REVIEW_STEP}
+{:else if selected?.kind === SELECTED_NODE_KIND.STEP || selected?.kind === SELECTED_NODE_KIND.REVIEW_STEP || selected?.kind === SELECTED_NODE_KIND.MANUAL_STEP}
   {@const totalSteps =
     selected.kind === SELECTED_NODE_KIND.STEP
       ? form.steps.length
-      : (selected.parentStep.reviewSubWorkflow ?? []).length}
+      : selected.kind === SELECTED_NODE_KIND.MANUAL_STEP
+        ? (selected.manualSubWorkflow?.steps ?? []).length
+        : (selected.parentStep.reviewSubWorkflow ?? []).length}
   <WorkflowStepConfig
     step={selected.step}
     index={selected.index}
@@ -76,5 +82,23 @@
     subStepCount={(selected.step.reviewSubWorkflow ?? []).length}
     onRemoveSubWorkflow={() => onRemoveReviewSubWorkflow?.(selected.index)}
     onAddReviewStep={() => onOpenAddReviewStep?.(selected.step.localKey)}
+  />
+{:else if selected?.kind === SELECTED_NODE_KIND.MANUAL_TRIGGER}
+  <ManualTriggerNodeConfig
+    manualSubWorkflow={selected.manualSubWorkflow}
+    nameRequired={selected.totalManualSubWorkflows > 1}
+    onUpdate={(patch) =>
+      onUpdateManualSubWorkflow?.(
+        selected.parentIndex,
+        selected.manualIndex,
+        patch,
+      )}
+    onRemoveSubWorkflow={() =>
+      onRemoveManualSubWorkflow?.(selected.parentIndex, selected.manualIndex)}
+    onAddManualStep={() =>
+      onOpenAddManualStep?.(
+        selected.parentStep.localKey,
+        selected.manualSubWorkflow.localKey,
+      )}
   />
 {/if}
