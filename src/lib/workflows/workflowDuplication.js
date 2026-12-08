@@ -43,6 +43,15 @@ export function cloneWorkflowStepForInput(step) {
       cloneWorkflowStepForInput,
     );
   }
+  if (createPrConfig && Array.isArray(createPrConfig.manual_sub_workflows)) {
+    createPrConfig.manual_sub_workflows =
+      createPrConfig.manual_sub_workflows.map((mw) => ({
+        ...mw,
+        steps: Array.isArray(mw?.steps)
+          ? mw.steps.map(cloneWorkflowStepForInput)
+          : [],
+      }));
+  }
 
   return {
     step_type: step?.step_type ?? "script",

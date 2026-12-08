@@ -1137,6 +1137,7 @@ fn pr_review_sub_workflow_execution_fifo_isolation_and_telemetry_tracking() {
                 issue_update: None,
             },
         ],
+        manual_sub_workflows: Vec::new(),
     };
     {
         let guard = conn.lock().unwrap();

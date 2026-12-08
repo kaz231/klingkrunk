@@ -412,6 +412,13 @@
             ? undefined
             : (stepKey) =>
                 tasksStore.handleRetrySlackNotification(selectedTask, stepKey)}
+          onTriggerManualSubWorkflow={selectedTask.archived_at
+            ? undefined
+            : (payload) =>
+                tasksStore.handleTriggerManualSubWorkflow(
+                  selectedTask,
+                  payload,
+                )}
           onOpenPrDetails={() => {
             rightSidebar = { type: "pr" };
           }}

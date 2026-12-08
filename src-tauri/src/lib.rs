@@ -705,6 +705,18 @@ fn retry_task_workflow(
 }
 
 #[tauri::command]
+fn trigger_manual_sub_workflow(
+    task_id: i64,
+    step_key: String,
+    sub_workflow_id: String,
+    prompt: String,
+    app: tauri::AppHandle,
+) -> Result<Vec<TaskStep>, String> {
+    let _ipc_guard = crate::diagnostics::ipc_guard("trigger_manual_sub_workflow");
+    tauri_adapters::trigger_manual_sub_workflow(app, task_id, step_key, sub_workflow_id, prompt)
+}
+
+#[tauri::command]
 fn detect_coding_agents() -> Vec<coding_agents::DetectedCodingAgent> {
     let _ipc_guard = crate::diagnostics::ipc_guard("detect_coding_agents");
     coding_agents::CodingAgentsDetector::new().detect_available()
@@ -1079,6 +1091,7 @@ pub fn run() {
             list_task_telemetry,
             rerun_task_setup,
             retry_task_workflow,
+            trigger_manual_sub_workflow,
             list_project_workflows,
             list_project_pr_templates,
             list_project_remote_branches,

@@ -2,6 +2,7 @@ use crate::db;
 
 pub(crate) const DEFAULT_COMMIT_SUMMARY_PROMPT: &str = "Write a concise, single-line conventional commit summary describing the changes below. Output only the summary line, without quotes or markdown.";
 pub(crate) const ADDITIONAL_CONTEXT_PLACEHOLDER: &str = "{additional_context}";
+pub const MANUAL_PROMPT_PLACEHOLDER: &str = "{prompt}";
 pub(crate) const DEFAULT_ADDITIONAL_CONTEXT: &str = "None";
 pub(crate) const MAX_COMMIT_DIFF_CHARS: usize = 8000;
 pub(crate) const MAX_COMMIT_DESC_CHARS: usize = 1500;
@@ -214,6 +215,11 @@ pub fn render_pr_review_placeholders(
         .replace("{review_comments}", &comments_md)
         .replace("{review_comment_count}", &review.comment_count.to_string())
         .replace("{review_url}", review.html_url.as_deref().unwrap_or(""))
+}
+
+/// Renders the manual sub-workflow `{prompt}` placeholder into a template string.
+pub fn render_manual_prompt_placeholders(template: &str, prompt: &str) -> String {
+    template.replace(MANUAL_PROMPT_PLACEHOLDER, prompt)
 }
 
 #[cfg(test)]
@@ -592,5 +598,22 @@ Hope this helps!"#;
             );
             assert!(fallback_summary.starts_with("Context=None"));
         }
+    }
+
+    #[test]
+    fn test_render_manual_prompt_placeholders_replaces_all_occurrences_and_preserves_others() {
+        let out = super::render_manual_prompt_placeholders(
+            "Task {key}: {prompt}\nRepeat: {prompt}",
+            "Add unit tests for {title} edge cases",
+        );
+        assert_eq!(
+            out,
+            "Task {key}: Add unit tests for {title} edge cases\nRepeat: Add unit tests for {title} edge cases"
+        );
+        assert_eq!(super::render_manual_prompt_placeholders("", "hello"), "");
+        assert_eq!(
+            super::render_manual_prompt_placeholders("No placeholder", "hello"),
+            "No placeholder"
+        );
     }
 }

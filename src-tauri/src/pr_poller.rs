@@ -3133,6 +3133,7 @@ mod tests {
                 slack_notification: None,
                 issue_update: None,
             }],
+            manual_sub_workflows: Vec::new(),
         };
         db::upsert_task_step_with_config(
             &conn,

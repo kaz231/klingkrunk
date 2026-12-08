@@ -263,10 +263,11 @@ describe("workflowGraph", () => {
       ADD_ELEMENT_KIND.SLACK_NOTIFICATION,
       ADD_ELEMENT_KIND.ISSUE_UPDATE,
       ADD_ELEMENT_KIND.REVIEW_SUB_WORKFLOW,
+      ADD_ELEMENT_KIND.MANUAL_SUB_WORKFLOW,
     ]);
     expect(prOpts.attachmentOptions[1].label).toBe("GitHub Issue Update");
 
-    // Once Slack is attached and review sub-workflow is enabled, they disappear from addable list
+    // Once Slack is attached and review sub-workflow is enabled, manual sub-workflow remains available (multiple allowed)
     prStep.slackNotification = makeSlackNotification();
     prStep.reviewSubWorkflowEnabled = true;
     const prOptsAfter = getAddableOptionsForTarget({
@@ -275,7 +276,9 @@ describe("workflowGraph", () => {
       project: { ...baseProject, issue_source: "unsupported" },
       context: baseContext,
     });
-    expect(prOptsAfter.attachmentOptions).toEqual([]);
+    expect(prOptsAfter.attachmentOptions.map((o) => o.kind)).toEqual([
+      ADD_ELEMENT_KIND.MANUAL_SUB_WORKFLOW,
+    ]);
 
     // Review branch end: excludes create_pull_request
     const reviewOpts = getAddableOptionsForTarget({
@@ -499,5 +502,70 @@ describe("workflowGraph", () => {
     expect(removedSub[1].reviewSubWorkflow.map((s) => s.localKey)).toEqual([
       11,
     ]);
+  });
+
+  it("supports multiple manual sub-workflows, selection, mutations, and name-required validation metadata", () => {
+    const pr = makeCreatePrStep("PR", null, { ...baseContext, localKey: 50 });
+
+    // Add first manual sub-workflow
+    const afterFirst = applyAddOption({
+      steps: [pr],
+      target: { kind: ADD_TARGET_KIND.STEP, stepLocalKey: 50 },
+      option: { kind: ADD_ELEMENT_KIND.MANUAL_SUB_WORKFLOW },
+      context: baseContext,
+    });
+    expect(afterFirst.steps[0].manualSubWorkflows).toHaveLength(1);
+    const mw1 = afterFirst.steps[0].manualSubWorkflows[0];
+    expect(afterFirst.selectedNodeId).toBe(`manual_trigger:50:${mw1.localKey}`);
+
+    // Add an AI agent step into the first manual sub-workflow
+    const afterStep = applyAddOption({
+      steps: afterFirst.steps,
+      target: {
+        kind: ADD_TARGET_KIND.MANUAL_END,
+        parentLocalKey: 50,
+        manualLocalKey: mw1.localKey,
+      },
+      option: { kind: ADD_ELEMENT_KIND.MANUAL_STEP, stepType: "ai_agent" },
+      context: baseContext,
+    });
+    expect(afterStep.steps[0].manualSubWorkflows[0].steps).toHaveLength(1);
+
+    // Reject create_pull_request inside manual sub-workflow
+    const rejected = applyAddOption({
+      steps: afterStep.steps,
+      target: {
+        kind: ADD_TARGET_KIND.MANUAL_END,
+        parentLocalKey: 50,
+        manualLocalKey: mw1.localKey,
+      },
+      option: {
+        kind: ADD_ELEMENT_KIND.MANUAL_STEP,
+        stepType: "create_pull_request",
+      },
+      context: baseContext,
+    });
+    expect(rejected.steps[0].manualSubWorkflows[0].steps).toHaveLength(1);
+
+    // Add second manual sub-workflow -> both trigger nodes now require non-empty names
+    const afterSecond = applyAddOption({
+      steps: afterStep.steps,
+      target: { kind: ADD_TARGET_KIND.STEP, stepLocalKey: 50 },
+      option: { kind: ADD_ELEMENT_KIND.MANUAL_SUB_WORKFLOW },
+      context: baseContext,
+    });
+    const graph = buildWorkflowGraph({
+      form: { branchTemplate: "{key}", steps: afterSecond.steps },
+      project: baseProject,
+      context: baseContext,
+    });
+    const triggers = graph.nodes.filter(
+      (n) => n.type === "workflow_manual_trigger",
+    );
+    expect(triggers).toHaveLength(2);
+    expect(triggers[0].data.nameRequired).toBe(true);
+    expect(triggers[0].data.isValid).toBe(false);
+    expect(triggers[1].data.nameRequired).toBe(true);
+    expect(triggers[1].data.isValid).toBe(false);
   });
 });

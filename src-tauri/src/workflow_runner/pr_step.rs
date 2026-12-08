@@ -386,6 +386,7 @@ mod tests {
             base_branch: Some("main".to_string()),
             draft: false,
             review_sub_workflow: Vec::new(),
+            manual_sub_workflows: Vec::new(),
         };
         let item = WorkflowExecutionStep {
             step_key: "workflow_step_1".to_string(),
@@ -491,6 +492,7 @@ mod tests {
             base_branch: Some("main".to_string()),
             draft: false,
             review_sub_workflow: Vec::new(),
+            manual_sub_workflows: Vec::new(),
         };
         let item = WorkflowExecutionStep {
             step_key: "workflow_step_1".to_string(),

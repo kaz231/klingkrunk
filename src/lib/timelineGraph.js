@@ -10,6 +10,8 @@ export const TIMELINE_NODE_TYPE = Object.freeze({
   ISSUE_UPDATE: "issue_update",
   REVIEW_ENTRY: "pr_review",
   REVIEW_STEP: "review_sub_step",
+  MANUAL_TRIGGER: "manual_trigger",
+  MANUAL_ENTRY: "pr_manual",
   ARCHIVE: "archive_step",
 });
 
@@ -18,6 +20,9 @@ export const TIMELINE_EDGE_TYPE = Object.freeze({
   NOTIFICATION: "notification",
   REVIEW_BRANCH: "review_branch",
   REVIEW_SEQUENCE: "review_sequence",
+  MANUAL_TRIGGER: "manual_trigger",
+  MANUAL_BRANCH: "manual_branch",
+  MANUAL_SEQUENCE: "manual_sequence",
   ARCHIVE: "archive",
 });
 
@@ -49,6 +54,7 @@ export const TIMELINE_EDGE_MARKER = Object.freeze({
  *   reviewStepHeight: number,
  *   branchHorizontalGap: number,
  *   branchVerticalGap: number,
+ *   manualTriggerSize: number,
  *   archiveWidth: number,
  *   archiveHeight: number,
  * }} TimelineGraphLayout
@@ -69,6 +75,7 @@ export const TIMELINE_GRAPH_LAYOUT = Object.freeze({
   reviewStepHeight: 112,
   branchHorizontalGap: 48,
   branchVerticalGap: 40,
+  manualTriggerSize: 44,
   archiveWidth: 360,
   archiveHeight: 104,
 });
@@ -88,6 +95,7 @@ export const TIMELINE_FLOW_LAYOUT = Object.freeze({
   reviewStepHeight: 152,
   branchHorizontalGap: 44,
   branchVerticalGap: 36,
+  manualTriggerSize: 44,
   archiveWidth: 540,
   archiveHeight: 112,
 });
@@ -179,6 +187,11 @@ function normalizeLayoutConfig(overrides) {
       TIMELINE_GRAPH_LAYOUT.branchVerticalGap,
       { min: 0 },
     ),
+    manualTriggerSize: finiteNumberOr(
+      overrides.manualTriggerSize,
+      TIMELINE_GRAPH_LAYOUT.manualTriggerSize,
+      { min: 1 },
+    ),
     archiveWidth: finiteNumberOr(
       overrides.archiveWidth,
       TIMELINE_GRAPH_LAYOUT.archiveWidth,
@@ -217,6 +230,9 @@ const HORIZONTAL_EDGE_TYPES = new Set([
   TIMELINE_EDGE_TYPE.NOTIFICATION,
   TIMELINE_EDGE_TYPE.REVIEW_BRANCH,
   TIMELINE_EDGE_TYPE.REVIEW_SEQUENCE,
+  TIMELINE_EDGE_TYPE.MANUAL_TRIGGER,
+  TIMELINE_EDGE_TYPE.MANUAL_BRANCH,
+  TIMELINE_EDGE_TYPE.MANUAL_SEQUENCE,
 ]);
 
 /**
@@ -393,6 +409,130 @@ function layoutReviewBranch({
 }
 
 /**
+ * Lays out a single executed manual sub-workflow branch horizontally.
+ * @param {{
+ *   branch: Record<string, any> | null | undefined,
+ *   branchIndex: number,
+ *   parentId: string | null,
+ *   startX: number,
+ *   startY: number,
+ *   layout: TimelineGraphLayout,
+ *   telemetryByStep: Record<string, any>,
+ *   usedIds: Set<string>,
+ * }} params
+ */
+function layoutManualBranch({
+  branch,
+  branchIndex,
+  parentId,
+  startX,
+  startY,
+  layout,
+  telemetryByStep,
+  usedIds,
+}) {
+  if (!isRecord(branch) || !isRecord(branch.entryStep)) {
+    return { nodes: [], edges: [], bottomY: startY };
+  }
+
+  const nodes = [];
+  const edges = [];
+  const entryStep = branch.entryStep;
+  const entryFallbackId = `manual_${branch.manualRunId ?? "run"}_step_0`;
+  const entryNodeId = reserveNodeId(
+    entryStep.step_key,
+    entryFallbackId,
+    usedIds,
+  );
+
+  nodes.push({
+    id: entryNodeId,
+    type: TIMELINE_NODE_TYPE.MANUAL_ENTRY,
+    position: { x: startX, y: startY },
+    width: layout.reviewStepWidth,
+    height: layout.reviewStepHeight,
+    data: {
+      step: entryStep,
+      stepKey: entryNodeId,
+      manualRunId: branch.manualRunId ?? null,
+      branchIndex,
+      parentStepKey: parentId,
+      manualConfig: branch.manualConfig ?? null,
+      startedAt: branch.startedAt ?? null,
+      completedAt: branch.completedAt ?? null,
+      duration: branch.duration ?? "",
+      totalCost: Number(branch.totalCost) || 0,
+      isInProgress: Boolean(branch.isInProgress),
+      hasFailed: Boolean(branch.hasFailed),
+      isFinished: Boolean(branch.isFinished),
+    },
+  });
+
+  if (parentId) {
+    edges.push(
+      createEdge({
+        source: parentId,
+        target: entryNodeId,
+        type: TIMELINE_EDGE_TYPE.MANUAL_BRANCH,
+        animated: Boolean(branch.isInProgress),
+        data: { manualRunId: branch.manualRunId ?? null },
+      }),
+    );
+  }
+
+  const subSteps = Array.isArray(branch.steps)
+    ? branch.steps.filter(isRecord)
+    : [];
+  const colStride = layout.reviewStepWidth + layout.branchHorizontalGap;
+  let prevNodeId = entryNodeId;
+
+  for (let i = 0; i < subSteps.length; i += 1) {
+    const subStep = subSteps[i];
+    const subFallbackId = `manual_${branch.manualRunId ?? "run"}_step_${i + 1}`;
+    const subStepKey =
+      typeof subStep.step_key === "string" && subStep.step_key.trim()
+        ? subStep.step_key.trim()
+        : subFallbackId;
+    const subNodeId = reserveNodeId(subStep.step_key, subFallbackId, usedIds);
+    const x = startX + (i + 1) * colStride;
+
+    nodes.push({
+      id: subNodeId,
+      type: TIMELINE_NODE_TYPE.REVIEW_STEP,
+      position: { x, y: startY },
+      width: layout.reviewStepWidth,
+      height: layout.reviewStepHeight,
+      data: {
+        step: subStep,
+        stepKey: subNodeId,
+        manualRunId: branch.manualRunId ?? null,
+        branchIndex,
+        parentStepKey: parentId,
+        telemetry: telemetryByStep[subStepKey] ?? null,
+      },
+    });
+
+    edges.push(
+      createEdge({
+        source: prevNodeId,
+        target: subNodeId,
+        type: TIMELINE_EDGE_TYPE.MANUAL_SEQUENCE,
+        animated: subStep.status === STEP_STATUS.IN_PROGRESS,
+        data: { manualRunId: branch.manualRunId ?? null },
+      }),
+    );
+
+    prevNodeId = subNodeId;
+  }
+
+  return {
+    nodes,
+    edges,
+    bottomY: startY + layout.reviewStepHeight,
+  };
+}
+
+/**
  * Maps `deriveTimelineModel` output into positioned graph nodes and wired edges.
  * @param {ReturnType<typeof deriveTimelineModel> | Record<string, any> | null | undefined} model
  * @param {{
@@ -426,6 +566,12 @@ export function layoutTimelineGraph(model, options = {}) {
   const branchesByParent = isRecord(model.reviewBranchesByParent)
     ? model.reviewBranchesByParent
     : {};
+  const manualBranchesByParent = isRecord(model.manualBranchesByParent)
+    ? model.manualBranchesByParent
+    : {};
+  const manualSubWorkflowsByParent = isRecord(model.manualSubWorkflowsByParent)
+    ? model.manualSubWorkflowsByParent
+    : {};
   const timelineSteps = Array.isArray(model.timelineSteps)
     ? model.timelineSteps.filter(isRecord)
     : [];
@@ -434,12 +580,14 @@ export function layoutTimelineGraph(model, options = {}) {
   const edges = [];
   const usedIds = new Set();
   const attachedBranchParents = new Set();
+  const attachedManualBranchParents = new Set();
   const sideStartX = layout.mainX + layout.stepWidth + layout.horizontalGap;
 
   let currentY = layout.startY;
   /** @type {string | null} */
   let prevMainNodeId = null;
   let nextBranchIndex = 0;
+  let nextManualBranchIndex = 0;
 
   for (let i = 0; i < timelineSteps.length; i += 1) {
     const step = timelineSteps[i];
@@ -578,6 +726,72 @@ export function layoutTimelineGraph(model, options = {}) {
           sideCursorY = result.bottomY + layout.branchVerticalGap;
         }
       }
+    }
+
+    const attachedManualBranches = Array.isArray(
+      manualBranchesByParent[stepKey],
+    )
+      ? manualBranchesByParent[stepKey]
+      : [];
+    if (attachedManualBranches.length > 0) {
+      attachedManualBranchParents.add(stepKey);
+      for (const branch of attachedManualBranches) {
+        const result = layoutManualBranch({
+          branch,
+          branchIndex: nextManualBranchIndex,
+          parentId: stepNodeId,
+          startX: sideStartX,
+          startY: sideCursorY,
+          layout,
+          telemetryByStep: safeTelemetry,
+          usedIds,
+        });
+        if (result.nodes.length > 0) {
+          nextManualBranchIndex += 1;
+          nodes.push(...result.nodes);
+          edges.push(...result.edges);
+          rowBottomY = Math.max(rowBottomY, result.bottomY);
+          sideCursorY = result.bottomY + layout.branchVerticalGap;
+        }
+      }
+    }
+
+    const configuredManualSubWorkflows = Array.isArray(
+      manualSubWorkflowsByParent[stepKey],
+    )
+      ? manualSubWorkflowsByParent[stepKey]
+      : [];
+    if (isPrStep && configuredManualSubWorkflows.length > 0) {
+      const triggerNodeId = reserveNodeId(
+        `manual_trigger:${stepNodeId}`,
+        `manual_trigger:${stepKey}`,
+        usedIds,
+      );
+      const triggerY =
+        sideCursorY === currentY
+          ? currentY +
+            Math.round((stepNodeHeight - layout.manualTriggerSize) / 2)
+          : sideCursorY;
+      nodes.push({
+        id: triggerNodeId,
+        type: TIMELINE_NODE_TYPE.MANUAL_TRIGGER,
+        position: { x: sideStartX, y: triggerY },
+        width: layout.manualTriggerSize,
+        height: layout.manualTriggerSize,
+        data: {
+          parentStepKey: stepKey,
+          manualSubWorkflows: configuredManualSubWorkflows,
+        },
+      });
+      edges.push(
+        createEdge({
+          source: stepNodeId,
+          target: triggerNodeId,
+          type: TIMELINE_EDGE_TYPE.MANUAL_TRIGGER,
+        }),
+      );
+      const triggerBottomY = triggerY + layout.manualTriggerSize;
+      rowBottomY = Math.max(rowBottomY, triggerBottomY);
     }
 
     prevMainNodeId = stepNodeId;

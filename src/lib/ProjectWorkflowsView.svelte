@@ -26,9 +26,11 @@
     getAddableOptionsForTarget,
     getSelectedNodeTitle,
     moveSelectedNodeStepInList,
+    removeManualSubWorkflowInList,
     removeReviewSubWorkflowInList,
     removeSelectedNodeStepFromList,
     resolveSelectedNode,
+    updateManualSubWorkflowInList,
     updateSelectedNodeStepInList,
   } from "./workflows/workflowGraph.js";
   import WorkflowListSidebar from "./workflows/WorkflowListSidebar.svelte";
@@ -76,6 +78,7 @@
     ),
     techInfo: projectCtx.techInfo,
   });
+  let validationError = $derived(schema.getWorkflowValidationError(form));
   let canSave = $derived(
     schema.canSaveWorkflow({ ...form, saving, deleting, duplicating }),
   );
@@ -252,6 +255,24 @@
     selectedNodeId = null;
   }
 
+  function handleUpdateManualSubWorkflow(parentIndex, manualIndex, patch) {
+    form.steps = updateManualSubWorkflowInList(
+      form.steps,
+      parentIndex,
+      manualIndex,
+      patch,
+    );
+  }
+
+  function handleRemoveManualSubWorkflow(parentIndex, manualIndex) {
+    form.steps = removeManualSubWorkflowInList(
+      form.steps,
+      parentIndex,
+      manualIndex,
+    );
+    selectedNodeId = null;
+  }
+
   async function runMutation(setFlag, fn) {
     const pid = project.id;
     const seq = ++reqSeq.mut;
@@ -271,6 +292,10 @@
 
   function handleSave(e) {
     e?.preventDefault();
+    if (validationError) {
+      errorMsg = validationError;
+      return;
+    }
     if (!canSave || !project?.id) return;
     const targetWorkflowId = selectedId;
     return runMutation(
@@ -390,6 +415,14 @@
             >
               {errorMsg}
             </Alert>
+          {:else if validationError}
+            <Alert
+              variant={ALERT_VARIANT.DANGER}
+              size={ALERT_SIZE.SM}
+              data-testid="workflow-validation-error"
+            >
+              {validationError}
+            </Alert>
           {/if}
           {#if savedBanner}
             <Alert variant={ALERT_VARIANT.SUCCESS} size={ALERT_SIZE.SM}>
@@ -488,6 +521,14 @@
             (addDialogTarget = {
               kind: ADD_TARGET_KIND.REVIEW_END,
               parentLocalKey,
+            })}
+          onUpdateManualSubWorkflow={handleUpdateManualSubWorkflow}
+          onRemoveManualSubWorkflow={handleRemoveManualSubWorkflow}
+          onOpenAddManualStep={(parentLocalKey, manualLocalKey) =>
+            (addDialogTarget = {
+              kind: ADD_TARGET_KIND.MANUAL_END,
+              parentLocalKey,
+              manualLocalKey,
             })}
           onClose={() => (selectedNodeId = null)}
         />

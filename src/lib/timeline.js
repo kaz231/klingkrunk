@@ -2,6 +2,7 @@
 import { formatDuration } from "./date.js";
 
 export const STEP_TYPE_PR_REVIEW = "pr_review";
+export const STEP_TYPE_PR_MANUAL = "pr_manual";
 
 export const REVIEW_TYPE = {
   COMMENTS: "comments",
@@ -15,6 +16,7 @@ export const REVIEWABLE_STEP_TYPES = new Set([
 ]);
 
 const REVIEW_STEP_KEY_RE = /^review_(\d+)_step_(\d+)$/;
+const MANUAL_STEP_KEY_RE = /^manual_(\d+)_step_(\d+)$/;
 
 /**
  * Safely parses `PrReviewStepConfig` from a `pr_review` task step's `config_json`.
@@ -195,6 +197,183 @@ export function groupReviewSubWorkflows(steps, telemetryByStep = {}) {
 }
 
 /**
+ * Safely parses `manual_sub_workflows` from a `create_pull_request` task step's `config_json`.
+ * @param {Record<string, any> | null | undefined} step
+ * @returns {Array<{ id: string, name: string, steps: Array<Record<string, any>> }>}
+ */
+export function parseManualSubWorkflowsFromPrStep(step) {
+  if (!step || step.step_type !== "create_pull_request") return [];
+  const raw = step.config_json;
+  if (typeof raw !== "string" || !raw.trim()) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object") return [];
+    /** @type {Array<Record<string, any>>} */
+    const list = Array.isArray(parsed.manual_sub_workflows)
+      ? parsed.manual_sub_workflows
+      : [];
+    return list
+      .filter((item) => item && typeof item === "object")
+      .map((item, idx) => ({
+        id:
+          typeof item.id === "string" && item.id.trim()
+            ? item.id.trim()
+            : `manual_${idx + 1}`,
+        name: typeof item.name === "string" ? item.name.trim() : "",
+        steps: Array.isArray(item.steps) ? item.steps : [],
+      }));
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Safely parses `PrManualStepConfig` from a `pr_manual` task step's `config_json`.
+ * @param {Record<string, any> | null | undefined} step
+ */
+export function parseManualStepConfig(step) {
+  const raw = step?.config_json;
+  if (typeof raw !== "string" || !raw.trim()) return null;
+  try {
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object") return null;
+    return {
+      parent_step_key:
+        typeof parsed.parent_step_key === "string"
+          ? parsed.parent_step_key
+          : "",
+      manual_run_id: Number(parsed.manual_run_id) || 0,
+      sub_workflow_id:
+        typeof parsed.sub_workflow_id === "string"
+          ? parsed.sub_workflow_id
+          : "",
+      sub_workflow_name:
+        typeof parsed.sub_workflow_name === "string"
+          ? parsed.sub_workflow_name
+          : "",
+      prompt: typeof parsed.prompt === "string" ? parsed.prompt : "",
+      triggered_at:
+        typeof parsed.triggered_at === "string" ? parsed.triggered_at : null,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Groups `manual_{id}_step_{n}` task steps into horizontal sub-workflow branches keyed by parent PR step key.
+ * @param {Array<Record<string, any>>} steps
+ * @param {Record<string, any> | null | undefined} telemetryByStep
+ * @returns {Record<string, Array<Record<string, any>>>}
+ */
+export function groupManualSubWorkflows(steps, telemetryByStep = {}) {
+  /** @type {Record<string, Array<Record<string, any>>>} */
+  const byParent = {};
+  if (!Array.isArray(steps) || steps.length === 0) return byParent;
+
+  const fallbackPrStepKey =
+    steps.find(
+      (s) =>
+        s?.step_type === "create_pull_request" &&
+        typeof s?.step_key === "string" &&
+        s.step_key.startsWith("workflow_step_"),
+    )?.step_key ?? null;
+
+  /** @type {Map<number, { manualRunId: number, entryStep: Record<string, any> | null, entries: Array<{ idx: number, step: Record<string, any> }> }>} */
+  const grouped = new Map();
+
+  for (const step of steps) {
+    if (
+      !step ||
+      typeof step.step_key !== "string" ||
+      step.step_type === "slack_notification" ||
+      step.step_type === "issue_update"
+    ) {
+      continue;
+    }
+    const match = MANUAL_STEP_KEY_RE.exec(step.step_key);
+    if (!match) continue;
+    const manualRunId = Number(match[1]);
+    const stepIdx = Number(match[2]);
+    let bucket = grouped.get(manualRunId);
+    if (!bucket) {
+      bucket = { manualRunId, entryStep: null, entries: [] };
+      grouped.set(manualRunId, bucket);
+    }
+    if (stepIdx === 0 || step.step_type === STEP_TYPE_PR_MANUAL) {
+      bucket.entryStep = step;
+    } else {
+      bucket.entries.push({ idx: stepIdx, step });
+    }
+  }
+
+  const branches = [];
+  for (const bucket of grouped.values()) {
+    if (!bucket.entryStep) continue;
+    bucket.entries.sort((a, b) => a.idx - b.idx);
+    const subSteps = bucket.entries.map((e) => e.step);
+    const manualConfig = parseManualStepConfig(bucket.entryStep);
+    const parentStepKey =
+      manualConfig?.parent_step_key || fallbackPrStepKey || "workflow_step_1";
+
+    const startedAt =
+      pickBoundaryTimestamp(subSteps, "started_at", "min") ??
+      bucket.entryStep.started_at ??
+      null;
+    const isInProgress = subSteps.some((s) => s?.status === "in_progress");
+    const hasFailed = subSteps.some((s) => s?.status === "failed");
+    const isFinished =
+      !isInProgress &&
+      subSteps.length > 0 &&
+      (hasFailed ||
+        subSteps.every(
+          (s) => s?.status === "completed" || s?.status === "skipped",
+        ));
+    const completedAt = isFinished
+      ? pickBoundaryTimestamp(subSteps, "completed_at", "max")
+      : null;
+    const duration =
+      startedAt && completedAt ? formatDuration(startedAt, completedAt) : "";
+
+    let totalCost = 0;
+    if (telemetryByStep && typeof telemetryByStep === "object") {
+      for (const s of subSteps) {
+        const cost = Number(telemetryByStep[s.step_key]?.cost_usd);
+        if (Number.isFinite(cost) && cost > 0) {
+          totalCost += cost;
+        }
+      }
+    }
+
+    branches.push({
+      manualRunId: bucket.manualRunId,
+      parentStepKey,
+      entryStep: bucket.entryStep,
+      manualConfig,
+      steps: subSteps,
+      startedAt,
+      completedAt,
+      duration,
+      totalCost,
+      isInProgress,
+      hasFailed,
+      isFinished,
+    });
+  }
+
+  branches.sort((a, b) => a.manualRunId - b.manualRunId);
+
+  for (const branch of branches) {
+    if (!byParent[branch.parentStepKey]) {
+      byParent[branch.parentStepKey] = [];
+    }
+    byParent[branch.parentStepKey].push(branch);
+  }
+
+  return byParent;
+}
+
+/**
  * Picks the earliest ("min") or latest ("max") valid ISO timestamp across steps.
  * @param {Array<Record<string, any>>} stepsList
  * @param {string} field
@@ -332,6 +511,18 @@ export function deriveTimelineModel({
     stepsList,
     telemetryByStep,
   );
+  const manualBranchesByParent = groupManualSubWorkflows(
+    stepsList,
+    telemetryByStep,
+  );
+  /** @type {Record<string, Array<{ id: string, name: string, steps: Array<Record<string, any>> }>>} */
+  const manualSubWorkflowsByParent = {};
+  for (const s of workflowScriptSteps) {
+    const manualList = parseManualSubWorkflowsFromPrStep(s);
+    if (manualList.length > 0) {
+      manualSubWorkflowsByParent[s.step_key] = manualList;
+    }
+  }
   const hasReviewBranches = Object.keys(reviewBranchesByParent).length > 0;
   const legacySetupStep =
     stepsList.find((s) => s?.step_key === "project_setup") ?? null;
@@ -384,6 +575,8 @@ export function deriveTimelineModel({
     slackNotifyByParent,
     issueUpdateByParent,
     reviewBranchesByParent,
+    manualBranchesByParent,
+    manualSubWorkflowsByParent,
     hasReviewBranches,
     legacySetupStep,
     timelineSteps,
@@ -406,7 +599,8 @@ export function isReviewableStep(step) {
   return Boolean(
     typeof step?.step_key === "string" &&
     (step.step_key.startsWith("workflow_step_") ||
-      REVIEW_STEP_KEY_RE.test(step.step_key)) &&
+      REVIEW_STEP_KEY_RE.test(step.step_key) ||
+      MANUAL_STEP_KEY_RE.test(step.step_key)) &&
     step.status === "completed" &&
     REVIEWABLE_STEP_TYPES.has(step.step_type),
   );

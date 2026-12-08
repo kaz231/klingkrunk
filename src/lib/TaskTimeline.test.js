@@ -1,6 +1,18 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/svelte";
 import TaskTimeline from "./TaskTimeline.svelte";
+
+beforeAll(() => {
+  if (typeof HTMLDialogElement !== "undefined") {
+    HTMLDialogElement.prototype.showModal ??= function showModal() {
+      this.open = true;
+    };
+    HTMLDialogElement.prototype.close ??= function close() {
+      this.open = false;
+      this.dispatchEvent(new Event("close"));
+    };
+  }
+});
 
 afterEach(() => {
   cleanup();
@@ -176,5 +188,112 @@ describe("TaskTimeline", () => {
 
     await fireEvent.click(screen.getByTestId("timeline-review-step"));
     expect(onSelectStep).toHaveBeenCalledWith(reviewStep);
+  });
+
+  it("hides manual trigger node when PR step has no manual sub-workflows", () => {
+    render(TaskTimeline, {
+      props: {
+        task: {
+          id: 2,
+          worktree_name: "wt-2",
+          worktree_path: "/tmp/wt-2",
+          pr_url: "https://github.com/acme/web/pull/2",
+        },
+        steps: [
+          {
+            step_key: "workflow_step_1",
+            step_type: "create_pull_request",
+            title: "Create PR",
+            status: "completed",
+            config_json: JSON.stringify({
+              agent: "claude",
+              manual_sub_workflows: [],
+            }),
+          },
+        ],
+        onTriggerManualSubWorkflow: vi.fn(),
+      },
+    });
+
+    expect(screen.queryByTestId("timeline-manual-trigger-node")).toBeNull();
+    expect(screen.queryByTestId("timeline-manual-trigger-button")).toBeNull();
+  });
+
+  it("renders play button for PR step with manual sub-workflows, validates prompt, and submits selected sub-workflow", async () => {
+    const onTriggerManualSubWorkflow = vi.fn().mockResolvedValue(undefined);
+    render(TaskTimeline, {
+      props: {
+        task: {
+          id: 3,
+          worktree_name: "wt-3",
+          worktree_path: "/tmp/wt-3",
+          pr_url: "https://github.com/acme/web/pull/3",
+        },
+        steps: [
+          {
+            step_key: "workflow_step_1",
+            step_type: "create_pull_request",
+            title: "Create PR",
+            status: "completed",
+            config_json: JSON.stringify({
+              agent: "claude",
+              manual_sub_workflows: [
+                {
+                  id: "fix_lint",
+                  name: "Fix Lint",
+                  steps: [{ step_type: "script", command: "pnpm lint" }],
+                },
+                {
+                  id: "add_tests",
+                  name: "Add Tests",
+                  steps: [
+                    {
+                      step_type: "ai_agent",
+                      config: { agent: "claude", prompt: "{prompt}" },
+                    },
+                  ],
+                },
+              ],
+            }),
+          },
+        ],
+        onTriggerManualSubWorkflow,
+      },
+    });
+
+    const playBtn = screen.getByTestId("timeline-manual-trigger-button");
+    expect(playBtn).toBeTruthy();
+    expect(playBtn.querySelector("svg")).toBeTruthy();
+
+    await fireEvent.click(playBtn);
+
+    const selectEl = screen.getByTestId("manual-sub-workflow-select");
+    const promptEl = screen.getByTestId("manual-sub-workflow-prompt");
+    const submitBtn = screen.getByTestId("manual-sub-workflow-submit");
+
+    // Empty prompt blocks submission and shows a validation error
+    await fireEvent.click(submitBtn);
+    expect(screen.getByTestId("manual-sub-workflow-prompt-error")).toBeTruthy();
+    expect(onTriggerManualSubWorkflow).not.toHaveBeenCalled();
+
+    // Whitespace-only prompt also blocks submission
+    await fireEvent.input(promptEl, { target: { value: "   \n  " } });
+    await fireEvent.click(submitBtn);
+    expect(screen.getByTestId("manual-sub-workflow-prompt-error")).toBeTruthy();
+    expect(onTriggerManualSubWorkflow).not.toHaveBeenCalled();
+
+    // Select second manual sub-workflow, enter valid prompt, and submit
+    await fireEvent.change(selectEl, { target: { value: "add_tests" } });
+    await fireEvent.input(promptEl, {
+      target: { value: "Add edge-case tests for empty prompts" },
+    });
+    expect(screen.queryByTestId("manual-sub-workflow-prompt-error")).toBeNull();
+
+    await fireEvent.click(submitBtn);
+    expect(onTriggerManualSubWorkflow).toHaveBeenCalledWith({
+      stepKey: "workflow_step_1",
+      subWorkflowId: "add_tests",
+      prompt: "Add edge-case tests for empty prompts",
+    });
   });
 });

@@ -13,10 +13,13 @@
   import TimelineArchiveStep from "./task/TimelineArchiveStep.svelte";
   import TimelineIssueUpdateNode from "./task/TimelineIssueUpdateNode.svelte";
   import { setTimelineFlowContext } from "./task/timelineFlowContext.js";
+  import TimelineManualEntryNode from "./task/TimelineManualEntryNode.svelte";
+  import TimelineManualTriggerNode from "./task/TimelineManualTriggerNode.svelte";
   import TimelineReviewEntryNode from "./task/TimelineReviewEntryNode.svelte";
   import TimelineReviewStepNode from "./task/TimelineReviewStepNode.svelte";
   import TimelineSlackNode from "./task/TimelineSlackNode.svelte";
   import TimelineStepCard from "./task/TimelineStepCard.svelte";
+  import TriggerManualSubWorkflowDialog from "./task/TriggerManualSubWorkflowDialog.svelte";
   import {
     buildTimelineGraph,
     TIMELINE_EDGE_TYPE,
@@ -30,6 +33,8 @@
     [TIMELINE_NODE_TYPE.ISSUE_UPDATE]: TimelineIssueUpdateNode,
     [TIMELINE_NODE_TYPE.REVIEW_ENTRY]: TimelineReviewEntryNode,
     [TIMELINE_NODE_TYPE.REVIEW_STEP]: TimelineReviewStepNode,
+    [TIMELINE_NODE_TYPE.MANUAL_TRIGGER]: TimelineManualTriggerNode,
+    [TIMELINE_NODE_TYPE.MANUAL_ENTRY]: TimelineManualEntryNode,
     [TIMELINE_NODE_TYPE.ARCHIVE]: TimelineArchiveStep,
   };
 
@@ -38,6 +43,9 @@
     [TIMELINE_EDGE_TYPE.NOTIFICATION]: SmoothStepEdge,
     [TIMELINE_EDGE_TYPE.REVIEW_BRANCH]: SmoothStepEdge,
     [TIMELINE_EDGE_TYPE.REVIEW_SEQUENCE]: SmoothStepEdge,
+    [TIMELINE_EDGE_TYPE.MANUAL_TRIGGER]: SmoothStepEdge,
+    [TIMELINE_EDGE_TYPE.MANUAL_BRANCH]: SmoothStepEdge,
+    [TIMELINE_EDGE_TYPE.MANUAL_SEQUENCE]: SmoothStepEdge,
     [TIMELINE_EDGE_TYPE.ARCHIVE]: SmoothStepEdge,
   };
 
@@ -62,11 +70,35 @@
     onRerunSetup,
     onRetryWorkflow,
     onRetrySlackNotification,
+    onTriggerManualSubWorkflow,
     onOpenPrDetails,
     onRefreshPr,
     archiving = false,
     onArchiveAndRemoveWorktree,
   } = $props();
+
+  let manualDialogTarget = $state(null);
+  let manualSubmitting = $state(false);
+  let manualSubmitError = $state("");
+
+  async function handleSubmitManualSubWorkflow({ subWorkflowId, prompt }) {
+    if (!manualDialogTarget || !onTriggerManualSubWorkflow || manualSubmitting)
+      return;
+    manualSubmitting = true;
+    manualSubmitError = "";
+    try {
+      await onTriggerManualSubWorkflow({
+        stepKey: manualDialogTarget.stepKey,
+        subWorkflowId,
+        prompt,
+      });
+      manualDialogTarget = null;
+    } catch (err) {
+      manualSubmitError = String(err);
+    } finally {
+      manualSubmitting = false;
+    }
+  }
 
   let graph = $derived(
     buildTimelineGraph({
@@ -136,6 +168,14 @@
     },
     get onRetrySlackNotification() {
       return onRetrySlackNotification;
+    },
+    get onOpenManualSubWorkflowDialog() {
+      return onTriggerManualSubWorkflow
+        ? (target) => {
+            manualSubmitError = "";
+            manualDialogTarget = target;
+          }
+        : undefined;
     },
     get onOpenPrDetails() {
       return onOpenPrDetails;
@@ -241,6 +281,20 @@
       </SvelteFlow>
     {/key}
   </div>
+
+  <TriggerManualSubWorkflowDialog
+    open={Boolean(manualDialogTarget)}
+    manualSubWorkflows={manualDialogTarget?.manualSubWorkflows ?? []}
+    submitting={manualSubmitting}
+    submitError={manualSubmitError}
+    onClose={() => {
+      if (!manualSubmitting) {
+        manualDialogTarget = null;
+        manualSubmitError = "";
+      }
+    }}
+    onSubmit={handleSubmitManualSubWorkflow}
+  />
 </section>
 
 <style>
