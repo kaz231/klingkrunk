@@ -84,6 +84,111 @@ pub(crate) fn run_js_install_step(
     run_shell_command_for_step(runner, task_id, &item.step_key, &target_cwd, &cmd)
 }
 
+pub(crate) fn resolve_make_binary() -> Option<PathBuf> {
+    crate::coding_agents::resolve_cli_binary("make").or_else(|| {
+        [
+            "/usr/bin/make",
+            "/opt/homebrew/bin/make",
+            "/usr/local/bin/make",
+        ]
+        .into_iter()
+        .map(PathBuf::from)
+        .find(|p| crate::coding_agents::is_executable_file(p))
+    })
+}
+
+fn fail_makefile_step(
+    runner: &WorkflowRunner,
+    task_id: i64,
+    item: &WorkflowExecutionStep,
+    msg: &str,
+) -> bool {
+    runner.emit_and_append_log(task_id, &item.step_key, &format!("{msg}\n"));
+    runner.finish_step(task_id, &item.step_key, "failed", Some(&item.command));
+    false
+}
+
+pub(crate) fn run_makefile_step(
+    runner: &WorkflowRunner,
+    task_id: i64,
+    item: &WorkflowExecutionStep,
+    worktree_path: &str,
+    cfg: &workflow_spec::MakefileStepConfig,
+) -> bool {
+    let make_bin = resolve_make_binary();
+    run_makefile_step_with_bin(
+        runner,
+        task_id,
+        item,
+        worktree_path,
+        cfg,
+        make_bin.as_deref(),
+    )
+}
+
+pub(crate) fn run_makefile_step_with_bin(
+    runner: &WorkflowRunner,
+    task_id: i64,
+    item: &WorkflowExecutionStep,
+    worktree_path: &str,
+    cfg: &workflow_spec::MakefileStepConfig,
+    make_bin: Option<&Path>,
+) -> bool {
+    let makefile_path = match workflow_spec::normalize_relative_makefile_path(
+        &cfg.makefile_path,
+        "Makefile step",
+        0,
+    ) {
+        Ok(p) => p,
+        Err(err) => return fail_makefile_step(runner, task_id, item, &err),
+    };
+
+    let target = cfg.target.trim();
+    if target.is_empty() {
+        return fail_makefile_step(runner, task_id, item, "Makefile target cannot be empty.");
+    }
+
+    let (rel_dir, filename) = workflow_spec::split_makefile_path(&makefile_path);
+    let target_cwd = match resolve_worktree_cwd_path(worktree_path, rel_dir) {
+        Ok(dir) => dir,
+        Err(err) => return fail_makefile_step(runner, task_id, item, &err),
+    };
+
+    let makefile_full = Path::new(&target_cwd).join(filename);
+    if !makefile_full.is_file() {
+        return fail_makefile_step(
+            runner,
+            task_id,
+            item,
+            &format!("Makefile not found in worktree: {makefile_path}"),
+        );
+    }
+
+    let Some(bin) = make_bin.filter(|p| crate::coding_agents::is_executable_file(p)) else {
+        return fail_makefile_step(
+            runner,
+            task_id,
+            item,
+            "GNU Make (`make`) is not available on the host system. Please install `make` and ensure it is in your PATH.",
+        );
+    };
+
+    let normalized_cfg = workflow_spec::MakefileStepConfig {
+        makefile_path: makefile_path.clone(),
+        target: target.to_string(),
+        args: cfg.args.trim().to_string(),
+    };
+    let exec_cmd = workflow_spec::build_makefile_exec_command(&normalized_cfg);
+    let escaped_bin = workflow_spec::shell_escape_token(&bin.to_string_lossy());
+    let shell_cmd = match exec_cmd.strip_prefix("make ") {
+        Some(rest) => format!("{escaped_bin} {rest}"),
+        None => exec_cmd,
+    };
+    let cmd_label = workflow_spec::build_makefile_shell_command(&normalized_cfg);
+    let command = build_login_shell_command(&target_cwd, &shell_cmd);
+    stream_command_for_step(runner, task_id, &item.step_key, &cmd_label, command)
+}
+
 fn drain_utf8_prefix(pending: &mut Vec<u8>, flush_eof: bool) -> String {
     if pending.is_empty() {
         return String::new();
@@ -154,13 +259,7 @@ pub(crate) fn spawn_stream_reader<R: Read + Send + 'static>(
     });
 }
 
-pub(crate) fn run_shell_command_for_step(
-    runner: &WorkflowRunner,
-    task_id: i64,
-    step_key: &str,
-    worktree_path: &str,
-    cmd_label: &str,
-) -> bool {
+fn build_login_shell_command(worktree_path: &str, cmd_label: &str) -> Command {
     let shell = login_shell();
     let mut command = Command::new(shell);
     if shell == "/bin/zsh" {
@@ -173,7 +272,17 @@ pub(crate) fn run_shell_command_for_step(
         .env("CI", "true")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    command
+}
 
+pub(crate) fn run_shell_command_for_step(
+    runner: &WorkflowRunner,
+    task_id: i64,
+    step_key: &str,
+    worktree_path: &str,
+    cmd_label: &str,
+) -> bool {
+    let command = build_login_shell_command(worktree_path, cmd_label);
     stream_command_for_step(runner, task_id, step_key, cmd_label, command)
 }
 
@@ -247,8 +356,13 @@ pub(crate) fn stream_command_for_step(
 
 #[cfg(test)]
 mod tests {
+    use super::super::engine::WorkflowExecutionStep;
+    use super::super::test_fixtures::{
+        TestRunnerHarness, build_test_runner_harness, seed_setup_test_task_with_path,
+    };
     use super::resolve_worktree_cwd_path;
-    use crate::tech::{PackageManager, detect_package_manager};
+    use crate::techs::{PackageManager, detect_package_manager};
+    use crate::workflow_spec;
     use std::path::Path;
 
     #[test]
@@ -400,5 +514,232 @@ mod tests {
             "UTF-8 split across 4096-byte boundary must not produce replacement chars"
         );
         assert_eq!(combined, format!("{}é\n🚀!", "a".repeat(4095)));
+    }
+
+    fn seed_makefile_test_step(
+        worktree: &Path,
+        cfg: &workflow_spec::MakefileStepConfig,
+    ) -> (TestRunnerHarness, i64, WorkflowExecutionStep) {
+        let h = build_test_runner_harness();
+        let task_id = {
+            let conn = h.conn.lock().unwrap();
+            let task = seed_setup_test_task_with_path(&conn, worktree.to_str().unwrap());
+            crate::db::upsert_task_step(
+                &conn,
+                task.id,
+                "workflow_step_1",
+                "Run Makefile",
+                "in_progress",
+                Some(&workflow_spec::format_makefile_summary(cfg)),
+                "",
+                true,
+                false,
+            )
+            .unwrap();
+            task.id
+        };
+        let item = WorkflowExecutionStep {
+            step_key: "workflow_step_1".to_string(),
+            step_type: "makefile".to_string(),
+            title: "Run Makefile".to_string(),
+            command: workflow_spec::format_makefile_summary(cfg),
+            agent_config: None,
+            github_config: None,
+            commit_push_config: None,
+            create_pr_config: None,
+            js_script_config: None,
+            js_install_config: None,
+            makefile_config: Some(cfg.clone()),
+            slack_notification: None,
+            issue_update: None,
+        };
+        (h, task_id, item)
+    }
+
+    #[test]
+    fn test_run_makefile_step_executes_in_makefile_directory_and_streams_logs() {
+        let tmp = crate::test_support::tempdir().unwrap();
+        let wt = tmp.path();
+        let nested = wt.join("services").join("api");
+        std::fs::create_dir_all(&nested).unwrap();
+        std::fs::write(
+            nested.join("makefile"),
+            "check:\n\t@echo \"cwd=$$(pwd)\"\n\t@echo \"flag=$(FLAG)\"\n",
+        )
+        .unwrap();
+
+        let cfg = workflow_spec::MakefileStepConfig {
+            makefile_path: "services/api/makefile".to_string(),
+            target: "check".to_string(),
+            args: "FLAG=ok".to_string(),
+        };
+        let (h, task_id, item) = seed_makefile_test_step(wt, &cfg);
+
+        assert!(super::run_makefile_step(
+            &h.runner,
+            task_id,
+            &item,
+            wt.to_str().unwrap(),
+            &cfg
+        ));
+
+        let conn = h.conn.lock().unwrap();
+        let step = crate::db::get_task_step(&conn, task_id, "workflow_step_1")
+            .unwrap()
+            .unwrap();
+        assert_eq!(step.status, "completed");
+        let canonical_nested = std::fs::canonicalize(&nested).unwrap();
+        assert!(
+            step.logs
+                .contains(&format!("cwd={}", canonical_nested.display())),
+            "expected nested cwd in logs, got:\n{}",
+            step.logs
+        );
+        assert!(step.logs.contains("flag=ok"));
+        assert!(
+            step.logs
+                .contains("Completed make -f makefile check FLAG=ok (exit 0).")
+        );
+    }
+
+    #[test]
+    fn test_run_makefile_step_marks_failed_on_nonzero_exit() {
+        let tmp = crate::test_support::tempdir().unwrap();
+        let wt = tmp.path();
+        std::fs::write(
+            wt.join("Makefile"),
+            "fail:\n\t@echo \"boom\" >&2\n\t@exit 2\n",
+        )
+        .unwrap();
+
+        let cfg = workflow_spec::MakefileStepConfig {
+            makefile_path: "Makefile".to_string(),
+            target: "fail".to_string(),
+            args: String::new(),
+        };
+        let (h, task_id, item) = seed_makefile_test_step(wt, &cfg);
+
+        assert!(!super::run_makefile_step(
+            &h.runner,
+            task_id,
+            &item,
+            wt.to_str().unwrap(),
+            &cfg
+        ));
+
+        let conn = h.conn.lock().unwrap();
+        let step = crate::db::get_task_step(&conn, task_id, "workflow_step_1")
+            .unwrap()
+            .unwrap();
+        assert_eq!(step.status, "failed");
+        assert!(step.logs.contains("boom"));
+        assert!(step.logs.contains("make fail failed with exit code"));
+    }
+
+    #[test]
+    fn test_run_makefile_step_reports_clear_error_when_make_missing_or_file_missing() {
+        let tmp = crate::test_support::tempdir().unwrap();
+        let wt = tmp.path();
+        std::fs::write(wt.join("Makefile"), "test:\n\t@echo ok\n").unwrap();
+
+        let cfg = workflow_spec::MakefileStepConfig {
+            makefile_path: "Makefile".to_string(),
+            target: "test".to_string(),
+            args: String::new(),
+        };
+        let (h, task_id, item) = seed_makefile_test_step(wt, &cfg);
+
+        assert!(!super::run_makefile_step_with_bin(
+            &h.runner,
+            task_id,
+            &item,
+            wt.to_str().unwrap(),
+            &cfg,
+            None
+        ));
+        {
+            let conn = h.conn.lock().unwrap();
+            let step = crate::db::get_task_step(&conn, task_id, "workflow_step_1")
+                .unwrap()
+                .unwrap();
+            assert_eq!(step.status, "failed");
+            assert!(
+                step.logs
+                    .contains("GNU Make (`make`) is not available on the host system")
+            );
+        }
+
+        // Missing Makefile directory in worktree
+        let missing_cfg = workflow_spec::MakefileStepConfig {
+            makefile_path: "missing/Makefile".to_string(),
+            target: "test".to_string(),
+            args: String::new(),
+        };
+        let (h2, task_id2, item2) = seed_makefile_test_step(wt, &missing_cfg);
+        assert!(!super::run_makefile_step(
+            &h2.runner,
+            task_id2,
+            &item2,
+            wt.to_str().unwrap(),
+            &missing_cfg
+        ));
+        let conn2 = h2.conn.lock().unwrap();
+        let step2 = crate::db::get_task_step(&conn2, task_id2, "workflow_step_1")
+            .unwrap()
+            .unwrap();
+        assert_eq!(step2.status, "failed");
+        assert!(step2.logs.contains("Working directory does not exist"));
+
+        // Existing directory but missing Makefile file in worktree
+        let empty_dir = wt.join("empty_svc");
+        std::fs::create_dir_all(&empty_dir).unwrap();
+        let missing_file_cfg = workflow_spec::MakefileStepConfig {
+            makefile_path: "empty_svc/Makefile".to_string(),
+            target: "test".to_string(),
+            args: String::new(),
+        };
+        let (h2b, task_id2b, item2b) = seed_makefile_test_step(wt, &missing_file_cfg);
+        assert!(!super::run_makefile_step(
+            &h2b.runner,
+            task_id2b,
+            &item2b,
+            wt.to_str().unwrap(),
+            &missing_file_cfg
+        ));
+        let conn2b = h2b.conn.lock().unwrap();
+        let step2b = crate::db::get_task_step(&conn2b, task_id2b, "workflow_step_1")
+            .unwrap()
+            .unwrap();
+        assert_eq!(step2b.status, "failed");
+        assert!(
+            step2b
+                .logs
+                .contains("Makefile not found in worktree: empty_svc/Makefile")
+        );
+
+        // Escaping path
+        let escape_cfg = workflow_spec::MakefileStepConfig {
+            makefile_path: "../Makefile".to_string(),
+            target: "test".to_string(),
+            args: String::new(),
+        };
+        let (h3, task_id3, item3) = seed_makefile_test_step(wt, &escape_cfg);
+        assert!(!super::run_makefile_step(
+            &h3.runner,
+            task_id3,
+            &item3,
+            wt.to_str().unwrap(),
+            &escape_cfg
+        ));
+        let conn3 = h3.conn.lock().unwrap();
+        let step3 = crate::db::get_task_step(&conn3, task_id3, "workflow_step_1")
+            .unwrap()
+            .unwrap();
+        assert_eq!(step3.status, "failed");
+        assert!(
+            step3
+                .logs
+                .contains("Makefile path must be a relative path inside the project")
+        );
     }
 }

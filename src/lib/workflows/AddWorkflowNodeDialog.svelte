@@ -7,6 +7,7 @@
     Button,
     Dialog,
   } from "$lib/ui";
+  import goIconUrl from "../../assets/go.svg";
   import javascriptIconUrl from "../../assets/javascript.svg";
 
   let {
@@ -131,6 +132,8 @@
                       alt=""
                       class="size-3.5 shrink-0"
                     />
+                  {:else if option.isGo}
+                    <img src={goIconUrl} alt="" class="size-3.5 shrink-0" />
                   {/if}
                   <p class="text-ui-xs font-semibold text-text-strong">
                     {option.label}

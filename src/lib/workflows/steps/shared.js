@@ -15,6 +15,7 @@
  *   warning: string,
  *   isValid: boolean,
  *   isJs?: boolean,
+ *   isGo?: boolean,
  * }} WorkflowStepSummary
  *
  * @typedef {{
@@ -22,6 +23,7 @@
  *   allowInReviewSubWorkflow: boolean,
  *   catalog?: StepCatalogEntry | null,
  *   isJs?: boolean,
+ *   isGo?: boolean,
  *   addDescription?: string,
  *   badgeVariant?: string,
  *   FieldsComponent: import("svelte").Component<any>,
@@ -42,6 +44,7 @@ export const WORKFLOW_STEP_TYPE = Object.freeze({
   CREATE_PULL_REQUEST: "create_pull_request",
   JS_SCRIPT: "js_script",
   JS_INSTALL: "js_install",
+  MAKEFILE: "makefile",
 });
 
 /**

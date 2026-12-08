@@ -70,6 +70,13 @@ import { invoke } from "@tauri-apps/api/core";
  */
 
 /**
+ * @typedef {Object} MakefileStepConfig
+ * @property {string} [makefile_path]
+ * @property {string} target
+ * @property {string} [args]
+ */
+
+/**
  * @typedef {Object} SlackNotificationConfig
  * @property {string} channel_id
  * @property {string} message_template
@@ -94,6 +101,7 @@ import { invoke } from "@tauri-apps/api/core";
  * @property {CreatePullRequestStepConfig | null} [create_pr_config]
  * @property {JsScriptStepConfig | null} [js_script_config]
  * @property {JsInstallStepConfig | null} [js_install_config]
+ * @property {MakefileStepConfig | null} [makefile_config]
  * @property {SlackNotificationConfig | null} [slack_notification]
  * @property {IssueUpdateConfig | null} [issue_update]
  */
@@ -112,6 +120,7 @@ import { invoke } from "@tauri-apps/api/core";
  * @property {CreatePullRequestStepConfig | null} create_pr_config
  * @property {JsScriptStepConfig | null} js_script_config
  * @property {JsInstallStepConfig | null} js_install_config
+ * @property {MakefileStepConfig | null} [makefile_config]
  * @property {SlackNotificationConfig | null} slack_notification
  * @property {IssueUpdateConfig | null} [issue_update]
  */

@@ -23,6 +23,7 @@ import {
   appendBranchPlaceholder,
   applyJsInstallCwdChange,
   applyJsScriptCwdChange,
+  applyMakefilePathChange,
   buildIssueStatusOptions,
   buildStepContext,
   buildWorkflowSavePayload,
@@ -34,7 +35,11 @@ import {
   formatCommitPreview,
   formatJsCommandPreview,
   formatJsInstallPreview,
+  formatMakefileCommandPreview,
+  formatMakefileDirectory,
+  formatMakefilePath,
   formatSampleBranchPreview,
+  getGoAddButtons,
   getJsAddButtons,
   loadGlobalWorkflowContext,
   loadProjectWorkflowContext,
@@ -46,6 +51,7 @@ import {
   makeGithubMcpStep,
   makeJsInstallStep,
   makeJsScriptStep,
+  makeMakefileStep,
   makeScriptStep,
   makeSlackNotification,
   moveStepInList,
@@ -596,6 +602,7 @@ describe("loadWorkflowSteps & serializeWorkflowSteps", () => {
       create_pr_config: null,
       js_script_config: null,
       js_install_config: null,
+      makefile_config: null,
       slack_notification: { channel_id: "C1", message_template: "hi" },
       issue_update: null,
     });
@@ -1285,5 +1292,129 @@ describe("CWD helpers, previews, and form utilities", () => {
         ],
       }),
     ).toBe(true);
+  });
+
+  it("supports makefile step creation, loading, validation, path changes, previews, and serialization", () => {
+    const goMakefiles = [
+      { cwd: ".", filename: "Makefile", targets: ["build", "test"] },
+      { cwd: "services/api", filename: "makefile", targets: ["lint", "run"] },
+    ];
+    const created = createWorkflowStep("makefile", { goMakefiles });
+    expect(created).toMatchObject({
+      stepType: "makefile",
+      makefilePath: "Makefile",
+      target: "build",
+      args: "",
+    });
+    expect(makeMakefileStep("Build", null, { goMakefiles })).toMatchObject({
+      stepType: "makefile",
+      label: "Build",
+      makefilePath: "Makefile",
+      target: "build",
+    });
+    expect(formatMakefilePath(goMakefiles[0])).toBe("Makefile");
+    expect(formatMakefilePath(goMakefiles[1])).toBe("services/api/makefile");
+    expect(formatMakefileDirectory("Makefile")).toBe("");
+    expect(formatMakefileDirectory("services/api/makefile")).toBe(
+      "services/api",
+    );
+
+    expect(
+      applyMakefilePathChange(created, "services/api/makefile", goMakefiles),
+    ).toEqual({
+      makefilePath: "services/api/makefile",
+      target: "lint",
+    });
+
+    expect(
+      formatMakefileCommandPreview({
+        makefilePath: "Makefile",
+        target: "test",
+        args: "-race",
+      }),
+    ).toBe("make test -race");
+    expect(
+      formatMakefileCommandPreview({
+        makefilePath: "services/api/makefile",
+        target: "lint",
+        args: "",
+      }),
+    ).toBe("make -f makefile lint");
+
+    expect(
+      canSaveWorkflow({
+        name: "Go CI",
+        branchTemplate: "{key}",
+        steps: [{ stepType: "makefile", makefilePath: "Makefile", target: "" }],
+      }),
+    ).toBe(false);
+    expect(
+      canSaveWorkflow({
+        name: "Go CI",
+        branchTemplate: "{key}",
+        steps: [
+          { stepType: "makefile", makefilePath: "Makefile", target: "test" },
+        ],
+      }),
+    ).toBe(true);
+
+    const hydrated = loadWorkflowSteps([
+      {
+        step_type: "makefile",
+        label: "Run API",
+        makefile_config: {
+          makefile_path: "services/api/makefile",
+          target: "run",
+          args: "-j2",
+        },
+      },
+    ]);
+    expect(hydrated[0]).toMatchObject({
+      stepType: "makefile",
+      label: "Run API",
+      makefilePath: "services/api/makefile",
+      target: "run",
+      args: "-j2",
+    });
+
+    const serialized = serializeWorkflowSteps(hydrated);
+    expect(serialized[0]).toEqual({
+      step_type: "makefile",
+      label: "Run API",
+      command: "",
+      config: null,
+      github_config: null,
+      commit_push_config: null,
+      create_pr_config: null,
+      js_script_config: null,
+      js_install_config: null,
+      makefile_config: {
+        makefile_path: "services/api/makefile",
+        target: "run",
+        args: "-j2",
+      },
+      slack_notification: null,
+      issue_update: null,
+    });
+
+    expect(
+      getGoAddButtons({
+        detected: true,
+        makefiles: [{ cwd: ".", filename: "Makefile", targets: ["test"] }],
+      }),
+    ).toEqual([{ type: "makefile", label: "Run Makefile target" }]);
+    expect(
+      getGoAddButtons({
+        detected: true,
+        makefiles: [{ cwd: ".", filename: "Makefile", targets: [] }],
+      }),
+    ).toEqual([]);
+    expect(
+      buildStepContext([], [], {
+        prTemplates: [],
+        remoteBranches: [],
+        techInfo: { go: { detected: true, makefiles: goMakefiles } },
+      }).goMakefiles,
+    ).toEqual(goMakefiles);
   });
 });

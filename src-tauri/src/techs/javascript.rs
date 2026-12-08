@@ -1,24 +1,11 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
+use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-const SKIP_DIRS: &[&str] = &[
-    "node_modules",
-    ".git",
-    "dist",
-    "build",
-    "target",
-    ".next",
-    ".svelte-kit",
-    ".nuxt",
-    ".turbo",
-    ".cache",
-    "coverage",
-    "out",
-    ".worktrees",
-];
+use super::{cmp_cwd, relative_cwd};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct JsScriptEntry {
@@ -49,11 +36,6 @@ pub struct JavascriptTechInfo {
     pub install_targets: Vec<JsInstallTarget>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct ProjectTechnologies {
-    pub javascript: Option<JavascriptTechInfo>,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PackageManager {
     Pnpm,
@@ -76,8 +58,18 @@ impl PackageManager {
     }
 }
 
-fn should_skip_dir(name: &str) -> bool {
-    SKIP_DIRS.contains(&name)
+#[derive(Default)]
+pub(super) struct CollectedFiles {
+    package_jsons: Vec<PathBuf>,
+}
+
+pub(super) fn collect_file(file_name: &OsStr, path: &Path, out: &mut CollectedFiles) -> bool {
+    if file_name == "package.json" {
+        out.package_jsons.push(path.to_path_buf());
+        true
+    } else {
+        false
+    }
 }
 
 fn parse_package_manager_field(json: &Value) -> Option<PackageManager> {
@@ -176,60 +168,16 @@ pub fn detect_package_manager(project_dir: &Path) -> Option<PackageManager> {
     None
 }
 
-fn collect_package_json_files(dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
-    };
-
-    for entry in entries.flatten() {
-        let Ok(file_type) = entry.file_type() else {
-            continue;
-        };
-        let path = entry.path();
-        if file_type.is_dir() {
-            let name = entry.file_name();
-            if let Some(name_str) = name.to_str()
-                && should_skip_dir(name_str)
-            {
-                continue;
-            }
-            collect_package_json_files(&path, out);
-        } else if file_type.is_file() && entry.file_name() == "package.json" {
-            out.push(path);
-        }
-    }
-}
-
-fn relative_cwd(root: &Path, pkg_dir: &Path) -> String {
-    match pkg_dir.strip_prefix(root) {
-        Ok(rel) if rel.as_os_str().is_empty() => ".".to_string(),
-        Ok(rel) => rel
-            .components()
-            .filter_map(|c| c.as_os_str().to_str())
-            .collect::<Vec<_>>()
-            .join("/"),
-        Err(_) => ".".to_string(),
-    }
-}
-
-pub fn detect_project_technologies(project_path: &str) -> Result<ProjectTechnologies, String> {
-    let root = Path::new(project_path);
-    if !root.is_dir() {
-        return Ok(ProjectTechnologies { javascript: None });
-    }
-
-    let mut pkg_files = Vec::new();
-    collect_package_json_files(root, &mut pkg_files);
-
-    if pkg_files.is_empty() {
-        return Ok(ProjectTechnologies { javascript: None });
+pub(super) fn detect(root: &Path, collected: CollectedFiles) -> Option<JavascriptTechInfo> {
+    if collected.package_jsons.is_empty() {
+        return None;
     }
 
     let mut packages = Vec::new();
     let mut install_targets = Vec::new();
     let mut root_pm: Option<String> = None;
 
-    for pkg_file in pkg_files {
+    for pkg_file in collected.package_jsons {
         let pkg_dir = pkg_file.parent().unwrap_or(root);
         let cwd = relative_cwd(root, pkg_dir);
         let json = read_package_json(&pkg_file);
@@ -287,12 +235,6 @@ pub fn detect_project_technologies(project_path: &str) -> Result<ProjectTechnolo
         });
     }
 
-    let cmp_cwd = |a: &str, b: &str| match (a, b) {
-        (".", ".") => std::cmp::Ordering::Equal,
-        (".", _) => std::cmp::Ordering::Less,
-        (_, ".") => std::cmp::Ordering::Greater,
-        (x, y) => x.cmp(y),
-    };
     packages.sort_by(|a, b| cmp_cwd(&a.cwd, &b.cwd));
     install_targets.sort_by(|a, b| cmp_cwd(&a.cwd, &b.cwd));
 
@@ -304,29 +246,18 @@ pub fn detect_project_technologies(project_path: &str) -> Result<ProjectTechnolo
                 .to_string()
         });
 
-    Ok(ProjectTechnologies {
-        javascript: Some(JavascriptTechInfo {
-            detected: true,
-            primary_package_manager,
-            packages,
-            install_targets,
-        }),
+    Some(JavascriptTechInfo {
+        detected: true,
+        primary_package_manager,
+        packages,
+        install_targets,
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn non_js_project_returns_none() {
-        let tmp = crate::test_support::tempdir().unwrap();
-        let dir = tmp.path();
-        fs::write(dir.join("Cargo.toml"), "[package]\nname = \"demo\"\n").unwrap();
-
-        let res = detect_project_technologies(dir.to_str().unwrap()).unwrap();
-        assert!(res.javascript.is_none());
-    }
+    use crate::techs::detect_project_technologies;
 
     #[test]
     fn detects_pnpm_from_lockfile_and_skips_node_modules() {

@@ -71,10 +71,11 @@ pub use workflows::{
 #[allow(unused_imports)]
 pub use crate::workflow_spec::{
     AiAgentConfig, CommitPushStepConfig, CreatePullRequestStepConfig, GithubMcpStepConfig,
-    JsInstallStepConfig, JsScriptStepConfig, SlackNotificationConfig, SlackNotificationTaskConfig,
-    WorkflowStepInput, build_js_install_shell_command, build_js_script_shell_command,
-    format_ai_agent_summary, format_commit_push_summary, format_create_pr_summary,
-    format_github_mcp_summary, format_js_install_summary, format_js_script_summary,
+    JsInstallStepConfig, JsScriptStepConfig, MakefileStepConfig, SlackNotificationConfig,
+    SlackNotificationTaskConfig, WorkflowStepInput, build_js_install_shell_command,
+    build_js_script_shell_command, build_makefile_shell_command, format_ai_agent_summary,
+    format_commit_push_summary, format_create_pr_summary, format_github_mcp_summary,
+    format_js_install_summary, format_js_script_summary, format_makefile_summary,
 };
 
 #[cfg(test)]
@@ -94,6 +95,7 @@ mod tests {
             create_pr_config: None,
             js_script_config: None,
             js_install_config: None,
+            makefile_config: None,
             slack_notification: None,
             issue_update: None,
         }

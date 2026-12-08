@@ -1,6 +1,7 @@
 <script>
   import { Handle, Position } from "@xyflow/svelte";
   import { BADGE_SIZE, BADGE_VARIANT, Badge } from "$lib/ui";
+  import goIconUrl from "../../assets/go.svg";
   import javascriptIconUrl from "../../assets/javascript.svg";
   import { getWorkflowFlowContext } from "./workflowFlowContext.js";
   import { WORKFLOW_HANDLE } from "./workflowGraph.js";
@@ -108,6 +109,8 @@
       >
         {#if summary.isJs}
           <img src={javascriptIconUrl} alt="" class="size-3 shrink-0" />
+        {:else if summary.isGo}
+          <img src={goIconUrl} alt="" class="size-3 shrink-0" />
         {/if}
         <span>{summary.typeLabel}</span>
       </Badge>

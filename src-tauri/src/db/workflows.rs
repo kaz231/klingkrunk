@@ -1,7 +1,7 @@
 use crate::workflow_spec::{
     AiAgentConfig, CommitPushStepConfig, CreatePullRequestStepConfig, GithubMcpStepConfig,
-    IssueUpdateConfig, JsInstallStepConfig, JsScriptStepConfig, SlackNotificationConfig,
-    WorkflowStepInput, validate_workflow_inputs,
+    IssueUpdateConfig, JsInstallStepConfig, JsScriptStepConfig, MakefileStepConfig,
+    STEP_TYPE_MAKEFILE, SlackNotificationConfig, WorkflowStepInput, validate_workflow_inputs,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
@@ -20,6 +20,7 @@ pub struct WorkflowStep {
     pub create_pr_config: Option<CreatePullRequestStepConfig>,
     pub js_script_config: Option<JsScriptStepConfig>,
     pub js_install_config: Option<JsInstallStepConfig>,
+    pub makefile_config: Option<MakefileStepConfig>,
     pub slack_notification: Option<SlackNotificationConfig>,
     pub issue_update: Option<IssueUpdateConfig>,
 }
@@ -107,6 +108,13 @@ fn build_workflow_step(
     } else {
         None
     };
+    let makefile_config = if step_type == STEP_TYPE_MAKEFILE {
+        config_json
+            .as_deref()
+            .and_then(|raw| serde_json::from_str::<MakefileStepConfig>(raw).ok())
+    } else {
+        None
+    };
     WorkflowStep {
         id,
         workflow_id,
@@ -120,6 +128,7 @@ fn build_workflow_step(
         create_pr_config,
         js_script_config,
         js_install_config,
+        makefile_config,
         slack_notification,
         issue_update: None,
     }
@@ -141,6 +150,7 @@ fn workflow_step_to_input(step: &WorkflowStep) -> WorkflowStepInput {
         create_pr_config: step.create_pr_config.clone(),
         js_script_config: step.js_script_config.clone(),
         js_install_config: step.js_install_config.clone(),
+        makefile_config: step.makefile_config.clone(),
         slack_notification: step.slack_notification.clone(),
         issue_update: step.issue_update.clone(),
     }
@@ -418,6 +428,12 @@ fn serialize_step_node_config(step: &WorkflowStepInput) -> Result<Option<String>
             .map(serde_json::to_string)
             .transpose()
             .map_err(|e| e.to_string()),
+        STEP_TYPE_MAKEFILE => step
+            .makefile_config
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(|e| e.to_string()),
         "ai_agent" => step
             .config
             .as_ref()
@@ -649,6 +665,7 @@ mod tests {
             create_pr_config: None,
             js_script_config: None,
             js_install_config: None,
+            makefile_config: None,
             slack_notification: None,
             issue_update: None,
         }
@@ -682,6 +699,7 @@ mod tests {
                     create_pr_config: None,
                     js_script_config: None,
                     js_install_config: None,
+                    makefile_config: None,
                     slack_notification: None,
                     issue_update: None,
                 },
@@ -695,6 +713,7 @@ mod tests {
                     create_pr_config: None,
                     js_script_config: None,
                     js_install_config: None,
+                    makefile_config: None,
                     slack_notification: None,
                     issue_update: None,
                 },
@@ -743,6 +762,7 @@ mod tests {
                     create_pr_config: None,
                     js_script_config: None,
                     js_install_config: None,
+                    makefile_config: None,
                     slack_notification: None,
                     issue_update: None,
                 },
@@ -764,6 +784,7 @@ mod tests {
                     create_pr_config: None,
                     js_script_config: None,
                     js_install_config: None,
+                    makefile_config: None,
                     slack_notification: None,
                     issue_update: None,
                 },
@@ -859,6 +880,7 @@ mod tests {
                     create_pr_config: None,
                     js_script_config: None,
                     js_install_config: None,
+                    makefile_config: None,
                     slack_notification: Some(SlackNotificationConfig {
                         channel_id: "C123".to_string(),
                         message_template: "Done {key}".to_string(),
@@ -885,6 +907,7 @@ mod tests {
                         args: String::new(),
                     }),
                     js_install_config: None,
+                    makefile_config: None,
                     slack_notification: None,
                     issue_update: None,
                 },
@@ -952,5 +975,59 @@ mod tests {
             )
             .unwrap();
         assert_eq!(legacy_slack_cols, 0);
+    }
+
+    #[test]
+    fn test_workflow_persists_and_loads_makefile_step() {
+        let base = crate::test_support::tempdir().unwrap();
+        let repo = base.path().join("go-repo");
+        fs::create_dir_all(&repo).unwrap();
+
+        let conn = Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+        let project = add_project(&conn, repo.to_str().unwrap()).unwrap();
+
+        let wf = create_workflow(
+            &conn,
+            project.id,
+            "Go CI",
+            true,
+            "feat/{key}",
+            None,
+            &[WorkflowStepInput {
+                step_type: "makefile".to_string(),
+                label: Some("Run Go Tests".to_string()),
+                command: String::new(),
+                config: None,
+                github_config: None,
+                commit_push_config: None,
+                create_pr_config: None,
+                js_script_config: None,
+                js_install_config: None,
+                makefile_config: Some(MakefileStepConfig {
+                    makefile_path: "services/api/makefile".to_string(),
+                    target: "test".to_string(),
+                    args: "-v".to_string(),
+                }),
+                slack_notification: None,
+                issue_update: None,
+            }],
+        )
+        .unwrap();
+
+        assert_eq!(wf.steps.len(), 1);
+        assert_eq!(wf.steps[0].step_type, "makefile");
+        assert_eq!(
+            wf.steps[0].command,
+            "make -f makefile test -v (in services/api)"
+        );
+        assert_eq!(
+            wf.steps[0].makefile_config,
+            Some(MakefileStepConfig {
+                makefile_path: "services/api/makefile".to_string(),
+                target: "test".to_string(),
+                args: "-v".to_string(),
+            })
+        );
     }
 }

@@ -10,6 +10,7 @@ import {
   CLAUDE_MODELS,
   CLAUDE_PERMISSION_MODES,
 } from "../codingAgents.js";
+import { WORKFLOW_STEP_TYPE } from "./steps/shared.js";
 
 export { CLAUDE_EFFORTS, CLAUDE_MODELS };
 export const PERMISSION_MODES = CLAUDE_PERMISSION_MODES;
@@ -385,6 +386,38 @@ export function makeJsInstallStep(label = "", cfg = null, context = {}) {
   };
 }
 
+export function formatMakefilePath(mk) {
+  if (!mk) return "Makefile";
+  const filename = String(mk.filename ?? "Makefile").trim() || "Makefile";
+  const cwd = String(mk.cwd ?? ".").trim();
+  return !cwd || cwd === "." ? filename : `${cwd}/${filename}`;
+}
+
+export function makeMakefileStep(label = "", cfg = null, context = {}) {
+  const goMakefiles = context.goMakefiles ?? [];
+  const defaultMk =
+    goMakefiles.find((m) => (m.targets?.length ?? 0) > 0) ??
+    goMakefiles[0] ??
+    null;
+  const makefilePath =
+    cfg?.makefile_path ??
+    (defaultMk ? formatMakefilePath(defaultMk) : "Makefile");
+  const mk =
+    goMakefiles.find((m) => formatMakefilePath(m) === makefilePath) ??
+    defaultMk;
+  const target = cfg?.target ?? mk?.targets?.[0] ?? "";
+  return {
+    localKey: context.localKey ?? allocLocalKey(),
+    stepType: WORKFLOW_STEP_TYPE.MAKEFILE,
+    label,
+    command: "",
+    makefilePath,
+    target,
+    args: cfg?.args ?? "",
+    slackNotification: null,
+  };
+}
+
 export function createWorkflowStep(type, context = {}) {
   switch (type) {
     case "ai_agent":
@@ -399,6 +432,8 @@ export function createWorkflowStep(type, context = {}) {
       return makeJsScriptStep("", null, context);
     case "js_install":
       return makeJsInstallStep("", null, context);
+    case WORKFLOW_STEP_TYPE.MAKEFILE:
+      return makeMakefileStep("", null, context);
     default:
       return makeScriptStep("", "", context);
   }
@@ -426,6 +461,9 @@ export function loadWorkflowSteps(rawSteps = [], context = {}) {
         break;
       case "js_install":
         base = makeJsInstallStep(label, s.js_install_config ?? null, context);
+        break;
+      case WORKFLOW_STEP_TYPE.MAKEFILE:
+        base = makeMakefileStep(label, s.makefile_config ?? null, context);
         break;
       default:
         base = makeScriptStep(label, s.command ?? "", context);
@@ -486,6 +524,11 @@ function isStepValid(s) {
       );
     case "js_install":
       return String(s.packageManager ?? "").trim().length > 0;
+    case WORKFLOW_STEP_TYPE.MAKEFILE:
+      return (
+        String(s.makefilePath ?? "").trim().length > 0 &&
+        String(s.target ?? "").trim().length > 0
+      );
     default:
       return String(s.command ?? "").trim().length > 0;
   }
@@ -560,6 +603,7 @@ export function serializeWorkflowSteps(steps = []) {
       create_pr_config: null,
       js_script_config: null,
       js_install_config: null,
+      makefile_config: null,
       slack_notification,
       issue_update,
     };
@@ -668,6 +712,18 @@ export function serializeWorkflowSteps(steps = []) {
       };
     }
 
+    if (s.stepType === WORKFLOW_STEP_TYPE.MAKEFILE) {
+      return {
+        ...base,
+        step_type: WORKFLOW_STEP_TYPE.MAKEFILE,
+        makefile_config: {
+          makefile_path: String(s.makefilePath ?? "").trim() || "Makefile",
+          target: String(s.target ?? "").trim(),
+          args: String(s.args ?? "").trim(),
+        },
+      };
+    }
+
     return {
       ...base,
       command: String(s.command ?? "").trim(),
@@ -713,6 +769,37 @@ export function formatJsInstallPreview(step) {
     String(step?.packageManager ?? "").trim() === "pnpm" ? "pnpm" : "npm";
   const args = String(step?.args ?? "").trim();
   return args ? `${pm} install ${args}` : `${pm} install`;
+}
+
+export function applyMakefilePathChange(step, newPath, goMakefiles = []) {
+  const patch = { makefilePath: newPath };
+  const mk = goMakefiles.find((m) => formatMakefilePath(m) === newPath);
+  if (mk) {
+    const targets = mk.targets ?? [];
+    if (!targets.includes(step?.target)) {
+      patch.target = targets[0] ?? "";
+    }
+  }
+  return patch;
+}
+
+export function formatMakefileDirectory(makefilePath) {
+  const raw = String(makefilePath ?? "").trim();
+  const idx = raw.lastIndexOf("/");
+  return idx > 0 ? raw.slice(0, idx) : "";
+}
+
+export function formatMakefileCommandPreview(step) {
+  const rawPath = String(step?.makefilePath ?? "").trim();
+  const idx = rawPath.lastIndexOf("/");
+  const filename = idx >= 0 ? rawPath.slice(idx + 1) : rawPath || "Makefile";
+  const target = String(step?.target ?? "").trim() || "<target>";
+  const args = String(step?.args ?? "").trim();
+  const base =
+    filename === "Makefile"
+      ? `make ${target}`
+      : `make -f ${filename} ${target}`;
+  return args ? `${base} ${args}` : base;
 }
 
 export function formatSampleBranchPreview(branchTemplate) {
@@ -818,6 +905,7 @@ export function buildStepContext(
   agentModels = {},
 ) {
   const jsTech = projectCtx?.techInfo?.javascript ?? null;
+  const goTech = projectCtx?.techInfo?.go ?? null;
   return {
     detectedAgents,
     llmModels,
@@ -827,6 +915,7 @@ export function buildStepContext(
     jsPackages: jsTech?.packages ?? [],
     jsInstallTargets: jsTech?.install_targets ?? [],
     primaryJsPm: jsTech?.primary_package_manager ?? "npm",
+    goMakefiles: goTech?.makefiles ?? [],
   };
 }
 
@@ -861,6 +950,15 @@ export function getJsAddButtons(jsTech) {
       ? [{ type: "js_script", label: `Run ${pm} script` }]
       : []),
   ];
+}
+
+export function getGoAddButtons(goTech) {
+  const hasTargets =
+    goTech?.detected &&
+    (goTech?.makefiles?.some((m) => (m.targets?.length ?? 0) > 0) ?? false);
+  return hasTargets
+    ? [{ type: WORKFLOW_STEP_TYPE.MAKEFILE, label: "Run Makefile target" }]
+    : [];
 }
 
 export function loadQuietly(promise, fallback, warnMsg) {
