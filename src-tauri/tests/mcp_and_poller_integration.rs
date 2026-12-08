@@ -2698,6 +2698,7 @@ async fn pr_poller_review_sub_workflow_detection_304_and_deduplication() {
             slack_notification: None,
             issue_update: None,
         }],
+        manual_sub_workflows: Vec::new(),
     };
     upsert_task_step_with_config(
         &conn,

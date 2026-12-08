@@ -4367,9 +4367,10 @@ mod tests {
                 break;
             }
             drop(conn);
-            if std::time::Instant::now() > deadline {
-                panic!("manual sub-workflow did not finish in time");
-            }
+            assert!(
+                std::time::Instant::now() <= deadline,
+                "manual sub-workflow did not finish in time"
+            );
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
 

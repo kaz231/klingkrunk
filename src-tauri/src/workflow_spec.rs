@@ -2189,7 +2189,7 @@ mod tests {
             .as_mut()
             .unwrap()
             .manual_sub_workflows[0]
-            .steps = vec![pr_single.clone()];
+            .steps = vec![pr_single];
         assert!(
             validate_workflow_inputs("PR Flow", "feat/{key}", &[nested_pr])
                 .unwrap_err()
