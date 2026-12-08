@@ -10,6 +10,7 @@ export class ProjectsView {
     this.addProjectButtons = page.getByRole("button", { name: "Add Project" });
     this.addProjectButton = this.addProjectButtons.first();
     this.javascriptBadges = page.locator("img[alt='JavaScript']");
+    this.goBadges = page.locator("img[alt='Go']");
     this.connectorSelects = this.main.locator("select");
   }
 

@@ -326,6 +326,7 @@ async fn create_task(
                     create_pr_config: step.create_pr_config,
                     js_script_config: step.js_script_config,
                     js_install_config: step.js_install_config,
+                    makefile_config: step.makefile_config,
                     slack_notification: step.slack_notification,
                     issue_update: step.issue_update,
                 }

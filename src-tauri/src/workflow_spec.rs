@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
+pub const STEP_TYPE_MAKEFILE: &str = "makefile";
 pub const STEP_TYPE_PR_REVIEW: &str = "pr_review";
 pub const REVIEW_TYPE_COMMENTS: &str = "comments";
 pub const REVIEW_TYPE_REQUEST_CHANGES: &str = "request_changes";
@@ -219,6 +220,19 @@ pub struct JsInstallStepConfig {
     pub args: String,
 }
 
+fn default_makefile_path() -> String {
+    "Makefile".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MakefileStepConfig {
+    #[serde(default = "default_makefile_path")]
+    pub makefile_path: String,
+    pub target: String,
+    #[serde(default)]
+    pub args: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SlackNotificationTaskConfig {
     pub channel_id: String,
@@ -250,6 +264,8 @@ pub struct WorkflowStepInput {
     #[serde(default)]
     pub js_install_config: Option<JsInstallStepConfig>,
     #[serde(default)]
+    pub makefile_config: Option<MakefileStepConfig>,
+    #[serde(default)]
     pub slack_notification: Option<SlackNotificationConfig>,
     #[serde(default)]
     pub issue_update: Option<IssueUpdateConfig>,
@@ -279,6 +295,9 @@ pub fn infer_step_type_from_config(config_json: Option<&str>) -> String {
     }
     if serde_json::from_str::<JsInstallStepConfig>(raw).is_ok() {
         return "js_install".to_string();
+    }
+    if serde_json::from_str::<MakefileStepConfig>(raw).is_ok() {
+        return STEP_TYPE_MAKEFILE.to_string();
     }
     "script".to_string()
 }
@@ -374,6 +393,17 @@ pub fn format_create_pr_summary(config: &CreatePullRequestStepConfig) -> String 
     format!("Create PR ({state_label} -> {base}, {agent_name})")
 }
 
+pub fn shell_escape_token(value: &str) -> String {
+    if value
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | ':' | '.'))
+    {
+        value.to_string()
+    } else {
+        format!("'{}'", value.replace('\'', "'\\''"))
+    }
+}
+
 pub fn build_js_script_shell_command(config: &JsScriptStepConfig) -> String {
     let pm = if config.package_manager.trim() == "pnpm" {
         "pnpm"
@@ -381,14 +411,7 @@ pub fn build_js_script_shell_command(config: &JsScriptStepConfig) -> String {
         "npm"
     };
     let script = config.script.trim();
-    let escaped_script = if script
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | ':' | '.'))
-    {
-        script.to_string()
-    } else {
-        format!("'{}'", script.replace('\'', "'\\''"))
-    };
+    let escaped_script = shell_escape_token(script);
     let args = config.args.trim();
     if args.is_empty() {
         format!("{pm} run {escaped_script}")
@@ -431,6 +454,90 @@ pub fn format_js_install_summary(config: &JsInstallStepConfig) -> String {
     } else {
         format!("{cmd} (in {cwd})")
     }
+}
+
+pub fn split_makefile_path(makefile_path: &str) -> (&str, &str) {
+    match makefile_path.trim().rsplit_once('/') {
+        Some((dir, file)) if !dir.is_empty() => (dir, file),
+        _ => (".", makefile_path.trim()),
+    }
+}
+
+pub fn build_makefile_shell_command(config: &MakefileStepConfig) -> String {
+    let (_, raw_filename) = split_makefile_path(&config.makefile_path);
+    let filename = if raw_filename.is_empty() {
+        "Makefile"
+    } else {
+        raw_filename
+    };
+    let escaped_target = shell_escape_token(config.target.trim());
+    let args = config.args.trim();
+    let base = if filename == "Makefile" {
+        format!("make {escaped_target}")
+    } else {
+        let escaped_file = shell_escape_token(filename);
+        format!("make -f {escaped_file} {escaped_target}")
+    };
+    if args.is_empty() {
+        base
+    } else {
+        format!("{base} {args}")
+    }
+}
+
+pub fn build_makefile_exec_command(config: &MakefileStepConfig) -> String {
+    let (_, raw_filename) = split_makefile_path(&config.makefile_path);
+    let filename = if raw_filename.is_empty() {
+        "Makefile"
+    } else {
+        raw_filename
+    };
+    let escaped_file = shell_escape_token(filename);
+    let escaped_target = shell_escape_token(config.target.trim());
+    let args = config.args.trim();
+    if args.is_empty() {
+        format!("make -f {escaped_file} {escaped_target}")
+    } else {
+        format!("make -f {escaped_file} {escaped_target} {args}")
+    }
+}
+
+pub fn format_makefile_summary(config: &MakefileStepConfig) -> String {
+    let cmd = build_makefile_shell_command(config);
+    let (cwd, _) = split_makefile_path(&config.makefile_path);
+    if cwd.is_empty() || cwd == "." {
+        cmd
+    } else {
+        format!("{cmd} (in {cwd})")
+    }
+}
+
+pub fn normalize_relative_makefile_path(
+    raw_path: &str,
+    label: &str,
+    idx: usize,
+) -> Result<String, String> {
+    let mut normalized = raw_path.trim().replace('\\', "/");
+    while let Some(stripped) = normalized.strip_prefix("./") {
+        normalized = stripped.to_string();
+    }
+    if normalized.is_empty() || normalized == "." || normalized.ends_with('/') {
+        return Err(format!("{label} {} Makefile path cannot be empty", idx + 1));
+    }
+    let has_windows_drive = normalized.as_bytes().get(1) == Some(&b':')
+        && normalized.as_bytes()[0].is_ascii_alphabetic();
+    if has_windows_drive
+        || Path::new(&normalized).is_absolute()
+        || normalized
+            .split('/')
+            .any(|seg| seg.is_empty() || seg == "." || seg == "..")
+    {
+        return Err(format!(
+            "{label} {} Makefile path must be a relative path inside the project",
+            idx + 1
+        ));
+    }
+    Ok(normalized)
 }
 
 pub fn normalize_relative_cwd(raw_cwd: &str, label: &str, idx: usize) -> Result<String, String> {
@@ -537,6 +644,7 @@ pub fn validate_workflow_steps(
                     create_pr_config: None,
                     js_script_config: None,
                     js_install_config: None,
+                    makefile_config: None,
                     slack_notification,
                     issue_update,
                 });
@@ -587,6 +695,7 @@ pub fn validate_workflow_steps(
                     create_pr_config: None,
                     js_script_config: None,
                     js_install_config: None,
+                    makefile_config: None,
                     slack_notification,
                     issue_update,
                 });
@@ -662,6 +771,7 @@ pub fn validate_workflow_steps(
                     create_pr_config: None,
                     js_script_config: None,
                     js_install_config: None,
+                    makefile_config: None,
                     slack_notification,
                     issue_update,
                 });
@@ -712,6 +822,7 @@ pub fn validate_workflow_steps(
                     create_pr_config: None,
                     js_script_config: None,
                     js_install_config: None,
+                    makefile_config: None,
                     slack_notification,
                     issue_update,
                 });
@@ -779,6 +890,7 @@ pub fn validate_workflow_steps(
                     create_pr_config: Some(normalized_cfg),
                     js_script_config: None,
                     js_install_config: None,
+                    makefile_config: None,
                     slack_notification,
                     issue_update,
                 });
@@ -816,6 +928,7 @@ pub fn validate_workflow_steps(
                     create_pr_config: None,
                     js_script_config: Some(normalized_cfg),
                     js_install_config: None,
+                    makefile_config: None,
                     slack_notification,
                     issue_update,
                 });
@@ -848,6 +961,39 @@ pub fn validate_workflow_steps(
                     create_pr_config: None,
                     js_script_config: None,
                     js_install_config: Some(normalized_cfg),
+                    makefile_config: None,
+                    slack_notification,
+                    issue_update,
+                });
+            }
+            STEP_TYPE_MAKEFILE => {
+                let cfg = step
+                    .makefile_config
+                    .as_ref()
+                    .ok_or_else(|| format!("Makefile step {} configuration is missing", idx + 1))?;
+                let makefile_path =
+                    normalize_relative_makefile_path(&cfg.makefile_path, "Makefile step", idx)?;
+                let target = cfg.target.trim();
+                if target.is_empty() {
+                    return Err(format!("Makefile step {} must select a target", idx + 1));
+                }
+                let normalized_cfg = MakefileStepConfig {
+                    makefile_path,
+                    target: target.to_string(),
+                    args: cfg.args.trim().to_string(),
+                };
+                let summary = format_makefile_summary(&normalized_cfg);
+                normalized_steps.push(WorkflowStepInput {
+                    step_type: STEP_TYPE_MAKEFILE.to_string(),
+                    label,
+                    command: summary,
+                    config: None,
+                    github_config: None,
+                    commit_push_config: None,
+                    create_pr_config: None,
+                    js_script_config: None,
+                    js_install_config: None,
+                    makefile_config: Some(normalized_cfg),
                     slack_notification,
                     issue_update,
                 });
@@ -875,6 +1021,7 @@ mod tests {
             create_pr_config: None,
             js_script_config: None,
             js_install_config: None,
+            makefile_config: None,
             slack_notification: None,
             issue_update: None,
         }
@@ -2017,6 +2164,128 @@ mod tests {
             validate_workflow_inputs("WF", "feat/{key}", &[bad_cond])
                 .unwrap_err()
                 .contains("issue update status condition must be empty, 'completed', or 'failed'")
+        );
+    }
+
+    #[test]
+    fn makefile_step_command_summary_serde_and_validation() {
+        assert_eq!(
+            build_makefile_shell_command(&MakefileStepConfig {
+                makefile_path: "Makefile".to_string(),
+                target: "test".to_string(),
+                args: String::new(),
+            }),
+            "make test"
+        );
+        assert_eq!(
+            build_makefile_shell_command(&MakefileStepConfig {
+                makefile_path: "services/api/makefile".to_string(),
+                target: "build-all".to_string(),
+                args: "-j4 VERBOSE=1".to_string(),
+            }),
+            "make -f makefile build-all -j4 VERBOSE=1"
+        );
+        assert_eq!(
+            build_makefile_exec_command(&MakefileStepConfig {
+                makefile_path: "services/api/Makefile".to_string(),
+                target: "it's".to_string(),
+                args: "--always-make".to_string(),
+            }),
+            "make -f Makefile 'it'\\''s' --always-make"
+        );
+        assert_eq!(
+            format_makefile_summary(&MakefileStepConfig {
+                makefile_path: "services/api/Makefile".to_string(),
+                target: "test".to_string(),
+                args: "-race".to_string(),
+            }),
+            "make test -race (in services/api)"
+        );
+
+        let parsed: MakefileStepConfig = serde_json::from_str(r#"{"target":"lint"}"#).unwrap();
+        assert_eq!(parsed.makefile_path, "Makefile");
+        assert_eq!(parsed.target, "lint");
+        assert_eq!(parsed.args, "");
+
+        assert_eq!(
+            infer_step_type_from_config(Some(r#"{"makefile_path":"Makefile","target":"test"}"#)),
+            "makefile"
+        );
+
+        // Missing config
+        let missing = make_step_input("makefile");
+        assert_eq!(
+            validate_workflow_inputs("Go CI", "feat/{key}", &[missing]).unwrap_err(),
+            "Makefile step 1 configuration is missing"
+        );
+
+        // Escaping / invalid paths
+        for bad_path in [
+            "../Makefile",
+            "services/../../Makefile",
+            "/etc/Makefile",
+            "services/./Makefile",
+            "C:\\Makefile",
+        ] {
+            let mut s = make_step_input("makefile");
+            s.makefile_config = Some(MakefileStepConfig {
+                makefile_path: bad_path.to_string(),
+                target: "test".to_string(),
+                args: String::new(),
+            });
+            let err = validate_workflow_inputs("Go CI", "feat/{key}", &[s]).unwrap_err();
+            assert!(
+                err.contains("Makefile path must be a relative path inside the project"),
+                "unexpected error for {bad_path:?}: {err}"
+            );
+        }
+
+        // Empty path / directory path
+        for empty_path in ["", "   ", ".", "services/api/"] {
+            let mut s = make_step_input("makefile");
+            s.makefile_config = Some(MakefileStepConfig {
+                makefile_path: empty_path.to_string(),
+                target: "test".to_string(),
+                args: String::new(),
+            });
+            let err = validate_workflow_inputs("Go CI", "feat/{key}", &[s]).unwrap_err();
+            assert!(
+                err.contains("Makefile path cannot be empty"),
+                "unexpected error for {empty_path:?}: {err}"
+            );
+        }
+
+        // Empty target
+        let mut empty_target = make_step_input("makefile");
+        empty_target.makefile_config = Some(MakefileStepConfig {
+            makefile_path: "Makefile".to_string(),
+            target: "   ".to_string(),
+            args: String::new(),
+        });
+        assert_eq!(
+            validate_workflow_inputs("Go CI", "feat/{key}", &[empty_target]).unwrap_err(),
+            "Makefile step 1 must select a target"
+        );
+
+        // Valid normalization
+        let mut valid = make_step_input("makefile");
+        valid.makefile_config = Some(MakefileStepConfig {
+            makefile_path: "  ./services\\api\\makefile  ".to_string(),
+            target: "  test  ".to_string(),
+            args: "  -v  ".to_string(),
+        });
+        let (_, _, normalized) = validate_workflow_inputs("Go CI", "feat/{key}", &[valid]).unwrap();
+        assert_eq!(
+            normalized[0].command,
+            "make -f makefile test -v (in services/api)"
+        );
+        assert_eq!(
+            normalized[0].makefile_config,
+            Some(MakefileStepConfig {
+                makefile_path: "services/api/makefile".to_string(),
+                target: "test".to_string(),
+                args: "-v".to_string(),
+            })
         );
     }
 }

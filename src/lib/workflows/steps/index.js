@@ -1,5 +1,5 @@
 // @ts-check
-import { getJsAddButtons } from "../stepSchema.js";
+import { getGoAddButtons, getJsAddButtons } from "../stepSchema.js";
 import { aiAgentStep } from "./aiAgent.js";
 import { commitPushStep } from "./commitPush.js";
 import {
@@ -9,6 +9,7 @@ import {
 import { githubMcpStep } from "./githubMcp.js";
 import { jsInstallStep } from "./jsInstall.js";
 import { jsScriptStep } from "./jsScript.js";
+import { makefileStep } from "./makefile.js";
 import { scriptStep } from "./script.js";
 import { WORKFLOW_STEP_TYPE } from "./shared.js";
 
@@ -25,6 +26,7 @@ const STEP_DEFINITIONS = Object.freeze([
   createPullRequestStep,
   jsInstallStep,
   jsScriptStep,
+  makefileStep,
 ]);
 
 /** @type {Map<string, StepDefinition>} */
@@ -106,8 +108,28 @@ export function buildStepAddOptions({ includeCreatePr, context = {}, kind }) {
       description: def.addDescription ?? "",
       badgeVariant: def.badgeVariant ?? "",
       isJs: true,
+      isGo: false,
     };
   });
 
-  return [...base, ...jsOptions];
+  const goTech = context?.techInfo?.go ?? {
+    detected: (context?.goMakefiles?.length ?? 0) > 0,
+    makefiles: context?.goMakefiles ?? [],
+  };
+  const goButtons = getGoAddButtons(goTech);
+  const goOptions = goButtons.map((btn) => {
+    const def = getStepDefinition(btn.type);
+    return {
+      id: `step:${btn.type}`,
+      kind,
+      stepType: btn.type,
+      label: btn.label,
+      description: def.addDescription ?? "",
+      badgeVariant: def.badgeVariant ?? "",
+      isJs: false,
+      isGo: true,
+    };
+  });
+
+  return [...base, ...jsOptions, ...goOptions];
 }

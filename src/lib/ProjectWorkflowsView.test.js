@@ -136,6 +136,7 @@ const sampleWorkflow = {
       create_pr_config: null,
       js_script_config: null,
       js_install_config: null,
+      makefile_config: null,
       slack_notification: null,
     },
   ],
@@ -1192,6 +1193,7 @@ describe("ProjectWorkflowsView", () => {
           create_pr_config: null,
           js_script_config: null,
           js_install_config: null,
+          makefile_config: null,
           slack_notification: null,
           issue_update: null,
         },
@@ -1295,5 +1297,86 @@ describe("ProjectWorkflowsView", () => {
     expect(dupItem.disabled).toBe(true);
     await fireEvent.click(dupItem);
     expect(onDuplicate).not.toHaveBeenCalled();
+  });
+
+  it("allows selecting a discovered Makefile and target in a Go project and saving", async () => {
+    apiMocks.detectProjectTechnologies.mockResolvedValueOnce({
+      javascript: null,
+      go: {
+        detected: true,
+        makefiles: [
+          {
+            cwd: ".",
+            filename: "Makefile",
+            targets: ["build", "test"],
+          },
+          {
+            cwd: "services/api",
+            filename: "makefile",
+            targets: ["lint", "run"],
+          },
+        ],
+      },
+    });
+    apiMocks.listProjectWorkflows.mockResolvedValueOnce([]);
+
+    render(ProjectWorkflowsView, {
+      props: { project: baseProject, gitInfo: null, onBack: vi.fn() },
+    });
+    await flushUi();
+
+    await fireEvent.input(screen.getByLabelText("Workflow Name"), {
+      target: { value: "Go CI" },
+    });
+
+    await fireEvent.click(screen.getByTestId("workflow-add-node-main"));
+    await flushUi();
+    expect(screen.queryByTestId("add-node-option-step:js_script")).toBeNull();
+    const mkOption = screen.getByTestId("add-node-option-step:makefile");
+    expect(mkOption.textContent).toContain("Run Makefile target");
+    await fireEvent.click(mkOption);
+    await fireEvent.click(screen.getByTestId("confirm-add-workflow-node"));
+    await flushUi();
+
+    const drawer = screen.getByTestId("workflow-config-drawer");
+    const makefileSelect = drawer.querySelector('select[id^="wf-mk-path-"]');
+    const targetSelect = drawer.querySelector('select[id^="wf-mk-target-"]');
+    const argsInput = drawer.querySelector('input[id^="wf-mk-args-"]');
+
+    expect(makefileSelect.value).toBe("Makefile");
+    expect(targetSelect.value).toBe("build");
+
+    await fireEvent.change(makefileSelect, {
+      target: { value: "services/api/makefile" },
+    });
+    await flushUi();
+    expect(targetSelect.value).toBe("lint");
+
+    await fireEvent.change(targetSelect, { target: { value: "run" } });
+    await fireEvent.input(argsInput, { target: { value: "PORT=8080" } });
+    await flushUi();
+    expect(drawer.textContent).toContain("make -f makefile run PORT=8080");
+    expect(drawer.textContent).toContain("services/api");
+
+    await fireEvent.click(
+      screen.getByRole("button", { name: "Create Workflow" }),
+    );
+    await flushUi();
+
+    expect(apiMocks.createProjectWorkflow).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: "Go CI",
+        steps: [
+          expect.objectContaining({
+            step_type: "makefile",
+            makefile_config: {
+              makefile_path: "services/api/makefile",
+              target: "run",
+              args: "PORT=8080",
+            },
+          }),
+        ],
+      }),
+    );
   });
 });

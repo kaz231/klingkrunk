@@ -20,6 +20,7 @@ fn make_script_step(label: Option<&str>, command: &str) -> WorkflowStepInput {
         create_pr_config: None,
         js_script_config: None,
         js_install_config: None,
+        makefile_config: None,
         slack_notification: None,
         issue_update: None,
     }

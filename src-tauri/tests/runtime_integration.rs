@@ -202,6 +202,7 @@ fn make_shell_step(
         create_pr_config: None,
         js_script_config: None,
         js_install_config: None,
+        makefile_config: None,
         slack_notification,
         issue_update: None,
     }
@@ -1115,6 +1116,7 @@ fn pr_review_sub_workflow_execution_fifo_isolation_and_telemetry_tracking() {
                 create_pr_config: None,
                 js_script_config: None,
                 js_install_config: None,
+                makefile_config: None,
                 slack_notification: None,
                 issue_update: None,
             },
@@ -1130,6 +1132,7 @@ fn pr_review_sub_workflow_execution_fifo_isolation_and_telemetry_tracking() {
                 create_pr_config: None,
                 js_script_config: None,
                 js_install_config: None,
+                makefile_config: None,
                 slack_notification: None,
                 issue_update: None,
             },
