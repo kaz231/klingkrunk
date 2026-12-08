@@ -255,6 +255,22 @@ function tauriMockInitScript(initialSeed) {
         const extra = cfg.args ? ` ${cfg.args}` : "";
         return `${pm} run ${script}${extra}`;
       }
+      case "makefile": {
+        const cfg = step.makefile_config ?? {};
+        const rawPath = String(cfg.makefile_path ?? "Makefile").trim();
+        const slashIdx = rawPath.lastIndexOf("/");
+        const dir = slashIdx > 0 ? rawPath.slice(0, slashIdx) : ".";
+        const filename =
+          slashIdx >= 0 ? rawPath.slice(slashIdx + 1) : rawPath || "Makefile";
+        const target = String(cfg.target ?? "").trim() || "test";
+        const args = String(cfg.args ?? "").trim();
+        const base =
+          filename === "Makefile"
+            ? `make ${target}`
+            : `make -f ${filename} ${target}`;
+        const cmd = args ? `${base} ${args}` : base;
+        return dir && dir !== "." ? `${cmd} (in ${dir})` : cmd;
+      }
       case "ai_agent": {
         const cfg = step.config ?? {};
         const agent = cfg.agent || "claude";
@@ -289,6 +305,7 @@ function tauriMockInitScript(initialSeed) {
       "create_pull_request",
       "js_script",
       "js_install",
+      "makefile",
     ]);
     const list = Array.isArray(rawSteps) ? rawSteps : [];
     return list.map((raw, index) => {
@@ -339,6 +356,23 @@ function tauriMockInitScript(initialSeed) {
           );
         }
       }
+      if (stepType === "makefile" && raw.makefile_config) {
+        const makefilePath = String(
+          raw.makefile_config.makefile_path ?? "",
+        ).trim();
+        if (
+          !makefilePath ||
+          makefilePath.startsWith("/") ||
+          makefilePath.split("/").includes("..")
+        ) {
+          throw new Error(
+            `Makefile step ${stepNum} Makefile path must be a relative path inside the project`,
+          );
+        }
+        if (!String(raw.makefile_config.target ?? "").trim()) {
+          throw new Error(`Makefile step ${stepNum} must select a target`);
+        }
+      }
 
       const normalized = {
         id: state.nextIds.workflowStep++,
@@ -360,6 +394,9 @@ function tauriMockInitScript(initialSeed) {
           : null,
         js_install_config: raw.js_install_config
           ? clone(raw.js_install_config)
+          : null,
+        makefile_config: raw.makefile_config
+          ? clone(raw.makefile_config)
           : null,
         slack_notification: raw.slack_notification
           ? clone(raw.slack_notification)

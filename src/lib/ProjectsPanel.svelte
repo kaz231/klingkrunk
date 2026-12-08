@@ -1,6 +1,14 @@
 <script>
-  import { Button, BUTTON_SIZE, BUTTON_VARIANT } from "$lib/ui";
+  import {
+    BADGE_SIZE,
+    BADGE_VARIANT,
+    Badge,
+    Button,
+    BUTTON_SIZE,
+    BUTTON_VARIANT,
+  } from "$lib/ui";
   import GitIcon from "./GitIcon.svelte";
+  import goIconUrl from "../assets/go.svg";
   import javascriptIconUrl from "../assets/javascript.svg";
   import { formatRelativeTime, formatExactDate } from "./date.js";
 
@@ -141,6 +149,17 @@
                     />
                     <span>{techInfo.javascript.primary_package_manager}</span>
                   </span>
+                {/if}
+                {#if techInfo?.go?.detected}
+                  <Badge
+                    variant={BADGE_VARIANT.INFO}
+                    size={BADGE_SIZE.SM}
+                    class="gap-ui-1-5"
+                    title="Go project"
+                  >
+                    <img src={goIconUrl} alt="Go" class="size-3 shrink-0" />
+                    <span>go</span>
+                  </Badge>
                 {/if}
               </div>
 

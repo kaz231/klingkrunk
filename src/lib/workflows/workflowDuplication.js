@@ -63,6 +63,7 @@ export function cloneWorkflowStepForInput(step) {
     create_pr_config: createPrConfig,
     js_script_config: cloneConfig(step?.js_script_config),
     js_install_config: cloneConfig(step?.js_install_config),
+    makefile_config: cloneConfig(step?.makefile_config),
     slack_notification: cloneConfig(step?.slack_notification),
     issue_update: cloneConfig(step?.issue_update),
   };

@@ -416,7 +416,10 @@ export function createProjectTechnologies(overrides = {}) {
   };
 
   if (overrides.javascript === null) {
-    return { javascript: null };
+    return {
+      javascript: null,
+      go: overrides.go ?? null,
+    };
   }
 
   return {
@@ -424,6 +427,7 @@ export function createProjectTechnologies(overrides = {}) {
       ...defaultJavascript,
       ...(overrides.javascript ?? {}),
     },
+    go: overrides.go ?? null,
   };
 }
 
@@ -456,6 +460,7 @@ export function createWorkflow(overrides = {}) {
       create_pr_config: null,
       js_script_config: null,
       js_install_config: null,
+      makefile_config: null,
       slack_notification: {
         channel_id: "C0123456789",
         message_template: "✅ *{step_label}* done for `{issue_key}`",
@@ -478,6 +483,7 @@ export function createWorkflow(overrides = {}) {
         cwd: ".",
         args: "--frozen-lockfile",
       },
+      makefile_config: null,
       slack_notification: null,
     },
     {
@@ -498,6 +504,7 @@ export function createWorkflow(overrides = {}) {
         cwd: ".",
         args: "",
       },
+      makefile_config: null,
       slack_notification: null,
     },
     {
@@ -520,6 +527,7 @@ export function createWorkflow(overrides = {}) {
       create_pr_config: null,
       js_script_config: null,
       js_install_config: null,
+      makefile_config: null,
       slack_notification: null,
     },
     {

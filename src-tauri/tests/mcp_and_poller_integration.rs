@@ -2695,6 +2695,7 @@ async fn pr_poller_review_sub_workflow_detection_304_and_deduplication() {
             create_pr_config: None,
             js_script_config: None,
             js_install_config: None,
+            makefile_config: None,
             slack_notification: None,
             issue_update: None,
         }],

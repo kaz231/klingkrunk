@@ -7,7 +7,9 @@ use super::prompts::{
     format_pr_review_comments_markdown, render_agent_prompt, render_manual_prompt_placeholders,
     render_pr_review_placeholders,
 };
-use super::shell::{run_js_install_step, run_js_script_step, run_shell_command_for_step};
+use super::shell::{
+    run_js_install_step, run_js_script_step, run_makefile_step, run_shell_command_for_step,
+};
 use super::slack_step::{prepare_slack_notification_retry, run_slack_notification_sidekick};
 use super::{
     ClaudeHooksPreparer, LlmCompleter, PrRefreshTrigger, STEP_MANUAL_PREFIX, STEP_PROJECT_SETUP,
@@ -15,7 +17,7 @@ use super::{
     TerminalSpawner, WorkflowEventSink, WorkflowMcpBridge, WorkflowRepo, manual_step_key,
     review_step_key,
 };
-use crate::{db, git, tech, telemetry, workflow_spec};
+use crate::{db, git, techs, telemetry, workflow_spec};
 use std::collections::{HashMap, VecDeque};
 use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex};
@@ -720,6 +722,7 @@ pub struct WorkflowExecutionStep {
     pub create_pr_config: Option<workflow_spec::CreatePullRequestStepConfig>,
     pub js_script_config: Option<workflow_spec::JsScriptStepConfig>,
     pub js_install_config: Option<workflow_spec::JsInstallStepConfig>,
+    pub makefile_config: Option<workflow_spec::MakefileStepConfig>,
     pub slack_notification: Option<workflow_spec::SlackNotificationConfig>,
     pub issue_update: Option<workflow_spec::IssueUpdateConfig>,
 }
@@ -753,6 +756,12 @@ pub(crate) fn serialize_step_config(
             .map_err(|e| e.to_string())
     } else if item.step_type == "js_install" {
         item.js_install_config
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(|e| e.to_string())
+    } else if item.step_type == workflow_spec::STEP_TYPE_MAKEFILE {
+        item.makefile_config
             .as_ref()
             .map(serde_json::to_string)
             .transpose()
@@ -987,6 +996,7 @@ fn build_github_mcp_exec_step(
         create_pr_config: None,
         js_script_config: None,
         js_install_config: None,
+        makefile_config: None,
         slack_notification,
         issue_update: None,
     }
@@ -1009,6 +1019,7 @@ fn build_commit_push_exec_step(
         create_pr_config: None,
         js_script_config: None,
         js_install_config: None,
+        makefile_config: None,
         slack_notification,
         issue_update: None,
     }
@@ -1031,6 +1042,7 @@ fn build_create_pr_exec_step(
         create_pr_config: Some(cfg),
         js_script_config: None,
         js_install_config: None,
+        makefile_config: None,
         slack_notification,
         issue_update: None,
     }
@@ -1053,6 +1065,7 @@ fn build_js_script_exec_step(
         create_pr_config: None,
         js_script_config: Some(cfg),
         js_install_config: None,
+        makefile_config: None,
         slack_notification,
         issue_update: None,
     }
@@ -1075,6 +1088,30 @@ fn build_js_install_exec_step(
         create_pr_config: None,
         js_script_config: None,
         js_install_config: Some(cfg),
+        makefile_config: None,
+        slack_notification,
+        issue_update: None,
+    }
+}
+
+fn build_makefile_exec_step(
+    s: &db::TaskStep,
+    cfg: workflow_spec::MakefileStepConfig,
+    slack_notification: Option<workflow_spec::SlackNotificationConfig>,
+) -> WorkflowExecutionStep {
+    let command = step_command_from_subtitle(s, || workflow_spec::format_makefile_summary(&cfg));
+    WorkflowExecutionStep {
+        step_key: s.step_key.clone(),
+        step_type: workflow_spec::STEP_TYPE_MAKEFILE.to_string(),
+        title: s.title.clone(),
+        command,
+        agent_config: None,
+        github_config: None,
+        commit_push_config: None,
+        create_pr_config: None,
+        js_script_config: None,
+        js_install_config: None,
+        makefile_config: Some(cfg),
         slack_notification,
         issue_update: None,
     }
@@ -1097,6 +1134,7 @@ fn build_ai_agent_exec_step(
         create_pr_config: None,
         js_script_config: None,
         js_install_config: None,
+        makefile_config: None,
         slack_notification,
         issue_update: None,
     }
@@ -1137,6 +1175,13 @@ fn reconstruct_workflow_execution_step(
                 parse_typed_step_config::<workflow_spec::JsInstallStepConfig>(s, "js_install")?;
             Ok(Some(build_js_install_exec_step(s, cfg, slack_notification)))
         }
+        workflow_spec::STEP_TYPE_MAKEFILE => {
+            let cfg = parse_typed_step_config::<workflow_spec::MakefileStepConfig>(
+                s,
+                workflow_spec::STEP_TYPE_MAKEFILE,
+            )?;
+            Ok(Some(build_makefile_exec_step(s, cfg, slack_notification)))
+        }
         "ai_agent" => {
             let cfg = parse_typed_step_config::<workflow_spec::AiAgentConfig>(s, "ai_agent")?;
             Ok(Some(build_ai_agent_exec_step(s, cfg, slack_notification)))
@@ -1172,6 +1217,9 @@ fn reconstruct_workflow_execution_step(
                 if let Ok(cfg) = serde_json::from_str::<workflow_spec::JsInstallStepConfig>(raw) {
                     return Ok(Some(build_js_install_exec_step(s, cfg, slack_notification)));
                 }
+                if let Ok(cfg) = serde_json::from_str::<workflow_spec::MakefileStepConfig>(raw) {
+                    return Ok(Some(build_makefile_exec_step(s, cfg, slack_notification)));
+                }
             }
 
             let cmd = s.subtitle.as_deref().unwrap_or("").trim();
@@ -1189,6 +1237,7 @@ fn reconstruct_workflow_execution_step(
                     create_pr_config: None,
                     js_script_config: None,
                     js_install_config: None,
+                    makefile_config: None,
                     slack_notification,
                     issue_update: None,
                 }))
@@ -1429,6 +1478,7 @@ pub fn build_manual_sub_workflow_execution_steps(
                 "commit_push" => format!("Commit & Push {}", idx + 1),
                 "js_script" => format!("JS Script {}", idx + 1),
                 "js_install" => format!("JS Install {}", idx + 1),
+                workflow_spec::STEP_TYPE_MAKEFILE => format!("Makefile {}", idx + 1),
                 _ => format!("Script {}", idx + 1),
             };
             let title = step
@@ -1468,6 +1518,10 @@ pub fn build_manual_sub_workflow_execution_steps(
                 c.args = render_manual_prompt_placeholders(&c.args, prompt);
                 c
             });
+            let makefile_config = step.makefile_config.clone().map(|mut c| {
+                c.args = render_manual_prompt_placeholders(&c.args, prompt);
+                c
+            });
             let slack_notification = step.slack_notification.clone().map(|mut n| {
                 n.message_template = render_manual_prompt_placeholders(&n.message_template, prompt);
                 n
@@ -1489,6 +1543,7 @@ pub fn build_manual_sub_workflow_execution_steps(
                 create_pr_config: None,
                 js_script_config,
                 js_install_config,
+                makefile_config,
                 slack_notification,
                 issue_update: step.issue_update.clone(),
             }
@@ -1514,6 +1569,7 @@ pub fn build_review_sub_workflow_execution_steps(
                 "commit_push" => format!("Commit & Push {}", idx + 1),
                 "js_script" => format!("JS Script {}", idx + 1),
                 "js_install" => format!("JS Install {}", idx + 1),
+                workflow_spec::STEP_TYPE_MAKEFILE => format!("Makefile {}", idx + 1),
                 _ => format!("Script {}", idx + 1),
             };
             let title = step
@@ -1561,6 +1617,7 @@ pub fn build_review_sub_workflow_execution_steps(
                 create_pr_config: None,
                 js_script_config: step.js_script_config.clone(),
                 js_install_config: step.js_install_config.clone(),
+                makefile_config: step.makefile_config.clone(),
                 slack_notification,
                 issue_update: step.issue_update.clone(),
             }
@@ -1654,7 +1711,7 @@ impl WorkflowRunner {
         worktree_path: String,
     ) -> Result<db::TaskStep, String> {
         let dir = Path::new(&worktree_path);
-        let Some(pm) = tech::detect_package_manager(dir) else {
+        let Some(pm) = techs::detect_package_manager(dir) else {
             let step_keys = [STEP_PROJECT_SETUP.to_string()];
             let step = self.discard_steps(task_id, Some(&step_keys), || {
                 self.repo.upsert_task_step_with_config(
@@ -2179,6 +2236,18 @@ impl WorkflowRunner {
                     self.finish_step(task_id, &item.step_key, "failed", Some(&item.command));
                     false
                 }
+            } else if item.step_type == workflow_spec::STEP_TYPE_MAKEFILE {
+                if let Some(ref cfg) = item.makefile_config {
+                    run_makefile_step(self, task_id, &item, worktree_path, cfg)
+                } else {
+                    self.emit_and_append_log(
+                        task_id,
+                        &item.step_key,
+                        "Missing Makefile step configuration.\n",
+                    );
+                    self.finish_step(task_id, &item.step_key, "failed", Some(&item.command));
+                    false
+                }
             } else {
                 run_shell_command_for_step(
                     self,
@@ -2281,6 +2350,7 @@ mod tests {
             create_pr_config: None,
             js_script_config: None,
             js_install_config: None,
+            makefile_config: None,
             slack_notification: None,
             issue_update: None,
         };
@@ -2347,6 +2417,20 @@ mod tests {
                 .contains("apps/web")
         );
 
+        let mut mk = make_exec_step("makefile");
+        assert_eq!(serialize_step_config(&mk).unwrap(), None);
+        mk.makefile_config = Some(workflow_spec::MakefileStepConfig {
+            makefile_path: "services/api/Makefile".to_string(),
+            target: "test".to_string(),
+            args: "-race".to_string(),
+        });
+        assert!(
+            serialize_step_config(&mk)
+                .unwrap()
+                .unwrap()
+                .contains("services/api/Makefile")
+        );
+
         let mut ai = make_exec_step("ai_agent");
         assert_eq!(serialize_step_config(&ai).unwrap(), None);
         ai.agent_config = Some(workflow_spec::AiAgentConfig {
@@ -2384,6 +2468,7 @@ mod tests {
                 create_pr_config: None,
                 js_script_config: None,
                 js_install_config: None,
+                makefile_config: None,
                 slack_notification: Some(workflow_spec::SlackNotificationConfig {
                     channel_id: "C999".to_string(),
                     message_template: "Built {key}".to_string(),
@@ -2401,6 +2486,7 @@ mod tests {
                 create_pr_config: None,
                 js_script_config: None,
                 js_install_config: None,
+                makefile_config: None,
                 slack_notification: None,
                 issue_update: None,
             },
@@ -2481,6 +2567,7 @@ mod tests {
             create_pr_config: None,
             js_script_config: None,
             js_install_config: None,
+            makefile_config: None,
             slack_notification: None,
             issue_update: None,
         }];
@@ -2573,6 +2660,11 @@ mod tests {
             package_manager: "npm".to_string(),
             cwd: ".".to_string(),
             args: "--frozen-lockfile".to_string(),
+        };
+        let makefile_cfg = workflow_spec::MakefileStepConfig {
+            makefile_path: "services/api/makefile".to_string(),
+            target: "test".to_string(),
+            args: "-v".to_string(),
         };
         let notify_cfg = workflow_spec::SlackNotificationTaskConfig {
             channel_id: "C12345".to_string(),
@@ -2667,6 +2759,15 @@ mod tests {
             make_task_step_fixture(
                 9,
                 "workflow_step_7",
+                "makefile",
+                "Run Go Tests",
+                "pending",
+                None,
+                Some(serde_json::to_string(&makefile_cfg).unwrap()),
+            ),
+            make_task_step_fixture(
+                10,
+                "workflow_step_8",
                 "script",
                 "Shell Check",
                 "pending",
@@ -2674,8 +2775,8 @@ mod tests {
                 None,
             ),
             make_task_step_fixture(
-                10,
-                "workflow_step_8",
+                11,
+                "workflow_step_9",
                 "",
                 "Legacy AI",
                 "pending",
@@ -2685,7 +2786,7 @@ mod tests {
         ];
 
         let reconstructed = reconstruct_retry_workflow_steps(&steps, None).unwrap();
-        assert_eq!(reconstructed.len(), 8);
+        assert_eq!(reconstructed.len(), 9);
 
         assert_eq!(reconstructed[0].step_key, "workflow_step_1");
         assert_eq!(reconstructed[0].step_type, "ai_agent");
@@ -2727,19 +2828,26 @@ mod tests {
             Some(&js_install_cfg)
         );
 
-        assert_eq!(reconstructed[6].step_type, "script");
-        assert_eq!(reconstructed[6].command, "cargo fmt --check");
+        assert_eq!(reconstructed[6].step_type, "makefile");
+        assert_eq!(
+            reconstructed[6].makefile_config.as_ref(),
+            Some(&makefile_cfg)
+        );
 
-        assert_eq!(reconstructed[7].step_key, "workflow_step_8");
-        assert_eq!(reconstructed[7].step_type, "ai_agent");
-        assert_eq!(reconstructed[7].agent_config.as_ref(), Some(&legacy_ai_cfg));
-        assert!(reconstructed[7].create_pr_config.is_none());
+        assert_eq!(reconstructed[7].step_type, "script");
+        assert_eq!(reconstructed[7].command, "cargo fmt --check");
+
+        assert_eq!(reconstructed[8].step_key, "workflow_step_9");
+        assert_eq!(reconstructed[8].step_type, "ai_agent");
+        assert_eq!(reconstructed[8].agent_config.as_ref(), Some(&legacy_ai_cfg));
+        assert!(reconstructed[8].create_pr_config.is_none());
 
         let sliced = reconstruct_retry_workflow_steps(&steps, Some("workflow_step_6")).unwrap();
-        assert_eq!(sliced.len(), 3);
+        assert_eq!(sliced.len(), 4);
         assert_eq!(sliced[0].step_key, "workflow_step_6");
         assert_eq!(sliced[1].step_key, "workflow_step_7");
         assert_eq!(sliced[2].step_key, "workflow_step_8");
+        assert_eq!(sliced[3].step_key, "workflow_step_9");
     }
 
     #[test]
@@ -2750,6 +2858,7 @@ mod tests {
             "create_pull_request",
             "js_script",
             "js_install",
+            "makefile",
             "ai_agent",
         ] {
             let missing_cfg = vec![make_task_step_fixture(
@@ -2885,6 +2994,7 @@ mod tests {
                 create_pr_config: None,
                 js_script_config: None,
                 js_install_config: None,
+                makefile_config: None,
                 slack_notification: Some(workflow_spec::SlackNotificationConfig {
                     channel_id: "C777".to_string(),
                     message_template: "Done {key}".to_string(),
@@ -2902,6 +3012,7 @@ mod tests {
                 create_pr_config: Some(pr_cfg.clone()),
                 js_script_config: None,
                 js_install_config: None,
+                makefile_config: None,
                 slack_notification: None,
                 issue_update: None,
             },
@@ -3362,6 +3473,7 @@ mod tests {
                 create_pr_config: None,
                 js_script_config: None,
                 js_install_config: None,
+                makefile_config: None,
                 slack_notification: Some(workflow_spec::SlackNotificationConfig {
                     channel_id: "C9".to_string(),
                     message_template: "Finished {step_label}".to_string(),
@@ -3387,6 +3499,7 @@ mod tests {
                 create_pr_config: None,
                 js_script_config: None,
                 js_install_config: None,
+                makefile_config: None,
                 slack_notification: None,
                 issue_update: None,
             },
@@ -3406,6 +3519,7 @@ mod tests {
                 create_pr_config: None,
                 js_script_config: None,
                 js_install_config: None,
+                makefile_config: None,
                 slack_notification: None,
                 issue_update: None,
             },
@@ -3660,6 +3774,7 @@ mod tests {
                 create_pr_config: None,
                 js_script_config: None,
                 js_install_config: None,
+                makefile_config: None,
                 slack_notification: Some(workflow_spec::SlackNotificationConfig {
                     channel_id: "C1".to_string(),
                     message_template: "Should not send after delete".to_string(),
@@ -3677,6 +3792,7 @@ mod tests {
                 create_pr_config: None,
                 js_script_config: None,
                 js_install_config: None,
+                makefile_config: None,
                 slack_notification: None,
                 issue_update: None,
             },
@@ -3756,6 +3872,7 @@ mod tests {
                 create_pr_config: None,
                 js_script_config: None,
                 js_install_config: None,
+                makefile_config: None,
                 slack_notification: None,
                 issue_update: None,
             }]
@@ -3895,6 +4012,7 @@ mod tests {
                     create_pr_config: None,
                     js_script_config: None,
                     js_install_config: None,
+                    makefile_config: None,
                     slack_notification: None,
                     issue_update: None,
                 },
@@ -3914,6 +4032,7 @@ mod tests {
                     create_pr_config: None,
                     js_script_config: None,
                     js_install_config: None,
+                    makefile_config: None,
                     slack_notification: None,
                     issue_update: None,
                 },
@@ -4078,6 +4197,7 @@ mod tests {
                 create_pr_config: None,
                 js_script_config: None,
                 js_install_config: None,
+                makefile_config: None,
                 slack_notification: None,
                 issue_update: Some(workflow_spec::IssueUpdateConfig {
                     status: "In Progress".to_string(),
@@ -4097,6 +4217,7 @@ mod tests {
                 create_pr_config: None,
                 js_script_config: None,
                 js_install_config: None,
+                makefile_config: None,
                 slack_notification: None,
                 issue_update: None,
             },
@@ -4144,6 +4265,7 @@ mod tests {
                 create_pr_config: None,
                 js_script_config: None,
                 js_install_config: None,
+                makefile_config: None,
                 slack_notification: None,
                 issue_update: Some(workflow_spec::IssueUpdateConfig {
                     status: "In Progress".to_string(),
@@ -4163,6 +4285,7 @@ mod tests {
                 create_pr_config: None,
                 js_script_config: None,
                 js_install_config: None,
+                makefile_config: None,
                 slack_notification: None,
                 issue_update: None,
             },
@@ -4239,6 +4362,7 @@ mod tests {
                                 create_pr_config: None,
                                 js_script_config: None,
                                 js_install_config: None,
+                                makefile_config: None,
                                 slack_notification: None,
                                 issue_update: None,
                             },
@@ -4269,6 +4393,7 @@ mod tests {
                                 create_pr_config: None,
                                 js_script_config: None,
                                 js_install_config: None,
+                                makefile_config: None,
                                 slack_notification: None,
                                 issue_update: None,
                             },
@@ -4295,6 +4420,7 @@ mod tests {
                             create_pr_config: None,
                             js_script_config: None,
                             js_install_config: None,
+                            makefile_config: None,
                             slack_notification: None,
                             issue_update: None,
                         }],

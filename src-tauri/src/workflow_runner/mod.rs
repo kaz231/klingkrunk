@@ -246,7 +246,7 @@ pub use crate::coding_agents::{
 #[allow(unused_imports)]
 pub use crate::github_mcp::CreatePrOutcome;
 #[allow(unused_imports)]
-pub use crate::tech::{PackageManager, detect_package_manager};
+pub use crate::techs::{PackageManager, detect_package_manager};
 #[allow(unused_imports)]
 pub use engine::{
     LOG_BATCH_MAX_AGE, LOG_BATCH_MAX_BYTES, PreparedWorkflowStep, PushOutcome,

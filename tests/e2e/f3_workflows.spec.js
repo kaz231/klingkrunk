@@ -1,7 +1,10 @@
 import {
+  createAtlassianStatus,
   createCodingAgents,
   createEmptySeed,
   createGitInfo,
+  createJiraIssue,
+  createJiraIssueDetail,
   createPopulatedSeed,
   createProject,
   createProjectTechnologies,
@@ -1286,5 +1289,141 @@ test.describe("Tier 2 — F3 Workflows Boundary & Error Cases", () => {
     await expect(
       app.page.getByTestId("issue-update-drawer-error"),
     ).toContainText("Jira 403 Forbidden");
+  });
+
+  test("T2.9 Go project detection, configuring a Makefile step, and running it in a task workflow", async ({
+    app,
+  }) => {
+    const goProject = createProject({
+      id: 1,
+      name: "go-service",
+      path: "/Users/dev/Projects/go-service",
+    });
+    const jiraIssue = createJiraIssue({
+      key: "GO-42",
+      summary: "Add healthcheck endpoint",
+    });
+
+    await app.boot(
+      createEmptySeed({
+        projects: [goProject],
+        gitInfoByPath: {
+          [goProject.path]: createGitInfo({ branch: "main" }),
+        },
+        techInfoByPath: {
+          [goProject.path]: createProjectTechnologies({
+            javascript: null,
+            go: {
+              detected: true,
+              makefiles: [
+                {
+                  cwd: ".",
+                  filename: "Makefile",
+                  targets: ["build", "test"],
+                },
+                {
+                  cwd: "services/api",
+                  filename: "makefile",
+                  targets: ["lint", "run"],
+                },
+              ],
+            },
+          }),
+        },
+        remoteBranchesByProject: { [goProject.id]: ["main"] },
+        atlassianStatus: createAtlassianStatus(),
+        jiraIssues: [jiraIssue],
+        jiraIssueDetails: {
+          [jiraIssue.key]: createJiraIssueDetail({ key: jiraIssue.key }),
+        },
+      }),
+    );
+
+    // 1. Go badge is shown in Projects panel
+    await app.sidebar.openProjects();
+    await expect(app.projects.goBadges).toHaveCount(1);
+    await expect(app.projects.javascriptBadges).toHaveCount(0);
+
+    // 2. Workflow editor detects Go Makefiles and hides JS step options
+    await app.projects.openWorkflows(0);
+    await expect(app.workflows.heading("go-service")).toBeVisible();
+    await app.workflows.openAddMainDialog();
+    await expect(app.workflows.addDialogOption("step:makefile")).toBeVisible();
+    await expect(app.workflows.addDialogOption("step:js_script")).toHaveCount(
+      0,
+    );
+    await expect(app.workflows.addDialogOption("step:js_install")).toHaveCount(
+      0,
+    );
+    await app.workflows.cancelAddButton.click();
+
+    await app.workflows.nameInput.fill("Go CI");
+    await app.workflows.addStep("makefile");
+
+    const drawer = app.workflows.drawer;
+    await drawer.getByLabel(/Label/).fill("Run API");
+    await drawer.getByLabel("Makefile").selectOption("services/api/makefile");
+    await expect(drawer.getByLabel("Target")).toHaveValue("lint");
+    await drawer.getByLabel("Target").selectOption("run");
+    await drawer.getByLabel(/Additional Arguments/).fill("PORT=8080");
+    await expect(drawer.locator("code").first()).toContainText(
+      "make -f makefile run PORT=8080",
+    );
+    await expect(drawer.locator("code").nth(1)).toContainText("services/api");
+
+    await app.workflows.createWorkflow();
+    await expect(app.page.getByText("Workflow saved.")).toBeVisible();
+
+    const createWfCalls = await app.getCalls("create_project_workflow");
+    expect(createWfCalls).toHaveLength(1);
+    expect(createWfCalls[0].args.steps).toHaveLength(1);
+    expect(createWfCalls[0].args.steps[0]).toMatchObject({
+      step_type: "makefile",
+      label: "Run API",
+      makefile_config: {
+        makefile_path: "services/api/makefile",
+        target: "run",
+        args: "PORT=8080",
+      },
+    });
+
+    // 3. Create a task using the Go workflow and inspect Makefile step execution + logs
+    await app.sidebar.openNewTask();
+    await app.createTaskDialog.selectIssue("GO-42");
+    await app.createTaskDialog.next();
+    await expect(app.createTaskDialog.workflowSelect).toHaveValue("1");
+    await expect(app.createTaskDialog.root.getByText("Run API")).toBeVisible();
+    await app.createTaskDialog.submit();
+
+    await expect(app.timeline.heading).toBeVisible();
+    const stepCard = app.timeline.stepCard("Run API");
+    await expect(stepCard).toContainText("Pending");
+
+    const state = await app.getMockState();
+    const createdTask = state.tasks[0];
+    const mkTaskStep = state.stepsByTask[createdTask.id].find(
+      (s) => s.step_key === "workflow_step_1",
+    );
+    expect(mkTaskStep.step_type).toBe("makefile");
+
+    await app.emitEvent("task-step-log", {
+      task_id: createdTask.id,
+      step_key: "workflow_step_1",
+      chunk: "go run ./cmd/api PORT=8080\nListening on :8080\n",
+    });
+    await app.emitEvent("task-step-updated", {
+      task_id: createdTask.id,
+      step: {
+        ...mkTaskStep,
+        status: "completed",
+        started_at: "2026-12-08T10:00:00Z",
+        completed_at: "2026-12-08T10:00:05Z",
+      },
+    });
+
+    await expect(stepCard).toContainText("Completed");
+    await app.timeline.openStepLogs("Run API");
+    await expect(app.drawer.logs.root).toBeVisible();
+    await expect(app.drawer.logs.output).toContainText("Listening on :8080");
   });
 });

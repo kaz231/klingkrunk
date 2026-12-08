@@ -72,6 +72,7 @@ describe("StepLogsDrawer", () => {
     "script",
     "js_script",
     "js_install",
+    "makefile",
     "github_mcp",
     "commit_push",
     "create_pull_request",

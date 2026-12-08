@@ -50,8 +50,22 @@ import { invoke } from "@tauri-apps/api/core";
  */
 
 /**
+ * @typedef {Object} MakefileInfo
+ * @property {string} cwd
+ * @property {string} filename
+ * @property {string[]} targets
+ */
+
+/**
+ * @typedef {Object} GoTechInfo
+ * @property {boolean} detected
+ * @property {MakefileInfo[]} makefiles
+ */
+
+/**
  * @typedef {Object} ProjectTechnologies
  * @property {JavascriptTechInfo | null} javascript
+ * @property {GoTechInfo | null} [go]
  */
 
 /**

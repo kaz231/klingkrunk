@@ -6,6 +6,7 @@ import {
   makeGithubMcpStep,
   makeJsInstallStep,
   makeJsScriptStep,
+  makeMakefileStep,
   makeScriptStep,
 } from "../stepSchema.js";
 import {
@@ -32,6 +33,7 @@ const context = {
   ],
   jsInstallTargets: [{ cwd: ".", name: "root", package_manager: "pnpm" }],
   primaryJsPm: "pnpm",
+  goMakefiles: [{ cwd: ".", filename: "Makefile", targets: ["build", "test"] }],
 };
 
 describe("workflows/steps", () => {
@@ -78,6 +80,20 @@ describe("workflows/steps", () => {
     expect(isStepConfigValid(makeCreatePrStep("", null, context))).toBe(true);
     expect(isStepConfigValid(makeJsInstallStep("", null, context))).toBe(true);
     expect(isStepConfigValid(makeJsScriptStep("", null, context))).toBe(true);
+    expect(isStepConfigValid(makeMakefileStep("", null, context))).toBe(true);
+    expect(
+      isStepConfigValid(
+        makeMakefileStep("", { makefile_path: "Makefile", target: "" }, {}),
+      ),
+    ).toBe(false);
+    expect(
+      summarizeWorkflowStep(makeMakefileStep("", null, context)),
+    ).toMatchObject({
+      typeLabel: "Run Makefile target",
+      subtitle: "make build",
+      isValid: true,
+      isGo: true,
+    });
   });
 
   it("excludes create_pull_request from review step options and detects review sub-workflows", () => {

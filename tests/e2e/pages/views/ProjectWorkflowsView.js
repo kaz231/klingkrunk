@@ -8,6 +8,7 @@ const STEP_LABEL_TO_TYPE = Object.freeze({
   "Install npm dependencies": "js_install",
   "Run pnpm script": "js_script",
   "Run npm script": "js_script",
+  "Run Makefile target": "makefile",
 });
 
 function resolveStepType(stepTypeOrLabel) {
@@ -20,6 +21,7 @@ function resolveStepType(stepTypeOrLabel) {
   if (src.includes("AI Agent")) return "ai_agent";
   if (src.includes("Commit")) return "commit_push";
   if (src.includes("Install")) return "js_install";
+  if (src.includes("Makefile")) return "makefile";
   if (src.includes("Run")) return "js_script";
   return "script";
 }
