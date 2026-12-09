@@ -295,6 +295,16 @@ export function getTaskPrDetails(projectId, prUrl) {
 }
 
 /**
+ * @param {number} taskId
+ * @param {string | null} [baseRef=null]
+ * @param {string | null} [headRef=null]
+ * @returns {Promise<string>}
+ */
+export function getTaskPrDiff(taskId, baseRef = null, headRef = null) {
+  return invoke("get_task_pr_diff", { taskId, baseRef, headRef });
+}
+
+/**
  * @returns {Promise<PrPollStatusPayload>}
  */
 export function getPrPollStatus() {

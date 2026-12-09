@@ -103,4 +103,31 @@ describe("Dialog", () => {
     expect(dialog.open).toBe(false);
     expect(onClose).toHaveBeenCalledTimes(1);
   });
+
+  it("renders fullscreen layout with closerequest semantics when fullscreen is true", async () => {
+    const onClose = vi.fn();
+
+    render(Dialog, {
+      props: {
+        open: true,
+        fullscreen: true,
+        showCloseButton: false,
+        ariaLabel: "Fullscreen review",
+        onClose,
+        header: snippet(`<div data-testid="fs-header">Header</div>`),
+        children: snippet(`<div data-testid="fs-body">Body</div>`),
+      },
+    });
+
+    const dialog = screen.getByRole("dialog", { name: "Fullscreen review" });
+    expect(dialog.open).toBe(true);
+    expect(dialog.getAttribute("closedby")).toBe("closerequest");
+    expect(dialog.className).toContain("h-dvh");
+    expect(dialog.className).toContain("max-w-none");
+    expect(screen.getByTestId("fs-header")).toBeTruthy();
+    expect(screen.getByTestId("fs-body")).toBeTruthy();
+
+    dialog.close();
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
 });

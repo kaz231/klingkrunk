@@ -9,7 +9,9 @@
     BUTTON_VARIANT,
   } from "$lib/ui";
   import { listProjectArchivedTasks } from "./api/tasks.js";
+  import { isConnectorConnected } from "./connectors.js";
   import GitIcon from "./GitIcon.svelte";
+  import IssueSpecRunner from "./issueSpecs/IssueSpecRunner.svelte";
   import ProjectArchivedTab from "./ProjectArchivedTab.svelte";
   import TaskTabBar from "./TaskTabBar.svelte";
   import {
@@ -24,6 +26,8 @@
   import {
     PROJECT_ARCHIVED_TAB_ID,
     PROJECT_GIT_STATUS,
+    PROJECT_TAB_KIND,
+    buildProjectNewTabMenuItems,
     buildProjectPageInfo,
     prepareArchivedTasks,
   } from "./projectPageHelpers.js";
@@ -37,11 +41,19 @@
     project,
     gitInfo = null,
     now = Date.now(),
+    issueSpecs = [],
+    connectorStatus = null,
+    githubAccounts = [],
     onBack,
     onOpenWorkflows,
     onOpenFolder,
     onUpdateIssueSource,
     onOpenTask,
+    onNewIssueSpec,
+    onEditIssueSpec,
+    onDeleteIssueSpec,
+    onOpenSettings,
+    onIssueCreated,
     loadArchivedTasks = listProjectArchivedTasks,
   } = $props();
 
@@ -57,22 +69,60 @@
   let lastProjectId = null;
   let issueSourceSaveSeq = 0;
   let archivedReqSeq = 0;
+  let issueRunnerRefs = $state({});
 
   let info = $derived(buildProjectPageInfo(project, gitInfo));
   let canOpenTerminal = $derived(Boolean(info.path));
-  let tabs = $derived(terminalsStore.getProjectTabs(project?.id ?? null));
+  let atlassianConnected = $derived(isConnectorConnected(connectorStatus));
+  let atlassianHasWriteScope = $derived(
+    Boolean(connectorStatus?.has_jira_write_scope),
+  );
+  let githubConnected = $derived(githubAccounts.some(isConnectorConnected));
+  let terminalTabs = $derived(
+    terminalsStore.getProjectTabs(project?.id ?? null),
+  );
+  let issueTabs = $derived(
+    terminalsStore.getProjectIssueTabs(project?.id ?? null),
+  );
+  let tabs = $derived(
+    terminalsStore.getProjectAllTabs(project?.id ?? null).map((tab) => {
+      if (tab.kind !== PROJECT_TAB_KIND.ISSUE_SPEC) return tab;
+      const resolved = issueSpecs.find((s) => s.id === tab.specId);
+      return resolved ? { ...tab, title: resolved.title } : tab;
+    }),
+  );
   let activeTabId = $derived(
     terminalsStore.getProjectActiveTabId(project?.id ?? null) ?? DEFAULT_TAB_ID,
   );
   let isArchivedActive = $derived(activeTabId === PROJECT_ARCHIVED_TAB_ID);
-  let isTerminalTabActive = $derived(tabs.some((t) => t.id === activeTabId));
-  let isOverviewActive = $derived(!isArchivedActive && !isTerminalTabActive);
+  let isTerminalTabActive = $derived(
+    terminalTabs.some((t) => t.id === activeTabId),
+  );
+  let isIssueTabActive = $derived(
+    issueTabs.some((t) => t.id === activeTabId) &&
+      issueSpecs.some(
+        (s) => s.id === issueTabs.find((t) => t.id === activeTabId)?.specId,
+      ),
+  );
+  let isOverviewActive = $derived(
+    !isArchivedActive && !isTerminalTabActive && !isIssueTabActive,
+  );
   let effectiveActiveTabId = $derived(
     isArchivedActive
       ? PROJECT_ARCHIVED_TAB_ID
-      : isTerminalTabActive
+      : isTerminalTabActive || isIssueTabActive
         ? activeTabId
         : DEFAULT_TAB_ID,
+  );
+  let newTabMenuItems = $derived(
+    buildProjectNewTabMenuItems({
+      specs: issueSpecs,
+      projectId: project?.id ?? null,
+      canOpenTerminal,
+      onNewTerminal: () => terminalsStore.openProjectTerminalTab(project),
+      onSelectSpec: (spec) => terminalsStore.openProjectIssueTab(project, spec),
+      onNewSpec: () => onNewIssueSpec?.(project),
+    }),
   );
 
   async function fetchArchivedTasks(targetProjectId) {
@@ -153,6 +203,27 @@
         savingIssueSource = false;
       }
     }
+  }
+
+  async function handleCloseTab(tabId) {
+    const runner = issueRunnerRefs[tabId];
+    delete issueRunnerRefs[tabId];
+    const cancelPromise = runner?.cancelActiveGeneration?.();
+    terminalsStore.closeTab(tabId);
+    await cancelPromise;
+  }
+
+  async function handleDeleteSpecFromTab(specId) {
+    const matchingTabs = issueTabs.filter((tab) => tab.specId === specId);
+    for (const tab of matchingTabs) {
+      await issueRunnerRefs[tab.id]?.cancelActiveGeneration?.();
+    }
+    const deleted = await onDeleteIssueSpec?.(specId);
+    if (deleted === false) return;
+    for (const tab of matchingTabs) {
+      delete issueRunnerRefs[tab.id];
+    }
+    terminalsStore.removeProjectIssueTabsForSpec(specId);
   }
 </script>
 
@@ -320,6 +391,7 @@
     activeTabId={effectiveActiveTabId}
     overviewTabId={DEFAULT_TAB_ID}
     {canOpenTerminal}
+    {newTabMenuItems}
     ariaLabel="Project tabs"
     onSelectTab={(tabId) => {
       terminalsStore.selectProjectTab(project.id, tabId);
@@ -327,7 +399,7 @@
         fetchArchivedTasks(project.id);
       }
     }}
-    onCloseTab={(tabId) => terminalsStore.closeTab(tabId)}
+    onCloseTab={handleCloseTab}
     onNewTerminal={() => terminalsStore.openProjectTerminalTab(project)}
   />
 
@@ -361,4 +433,36 @@
       </div>
     </div>
   {/if}
+
+  {#each issueTabs as issueTab (issueTab.id)}
+    {@const resolvedSpec =
+      issueSpecs.find((s) => s.id === issueTab.specId) ?? null}
+    {#if resolvedSpec}
+      {@const isTabActive = issueTab.id === effectiveActiveTabId}
+      <div
+        class="min-h-0 flex-1 overflow-hidden"
+        class:hidden={!isTabActive}
+        role="tabpanel"
+        data-testid="project-issue-spec-panel"
+        data-tab-id={issueTab.id}
+        data-spec-id={resolvedSpec.id}
+      >
+        <IssueSpecRunner
+          bind:this={issueRunnerRefs[issueTab.id]}
+          spec={resolvedSpec}
+          {atlassianConnected}
+          {atlassianHasWriteScope}
+          {githubConnected}
+          onEdit={onEditIssueSpec
+            ? () => onEditIssueSpec(resolvedSpec)
+            : undefined}
+          onDelete={onDeleteIssueSpec
+            ? () => handleDeleteSpecFromTab(resolvedSpec.id)
+            : undefined}
+          {onOpenSettings}
+          {onIssueCreated}
+        />
+      </div>
+    {/if}
+  {/each}
 </div>

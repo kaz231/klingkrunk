@@ -1,9 +1,11 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   ARCHIVED_ITEM_FALLBACK,
   PROJECT_GIT_STATUS,
+  buildProjectNewTabMenuItems,
   buildProjectPageInfo,
   filterArchivedTasksForProject,
+  filterIssueSpecsForProject,
   formatArchivedCost,
   formatArchivedElapsed,
   formatArchivedTaskItem,
@@ -12,6 +14,7 @@ import {
   prepareArchivedTasks,
   sortArchivedTasksNewestFirst,
 } from "./projectPageHelpers.js";
+import { ACTION_MENU_ITEM_TYPE } from "./ui/patterns/actionMenu.js";
 
 describe("formatProjectGitBranch", () => {
   it("formats a normal git branch", () => {
@@ -339,5 +342,95 @@ describe("archived project task helpers", () => {
     expect(prepared[1].costLabel).toBe("—");
     expect(prepared[1].issueLinkFallback).toBe("No link");
     expect(prepared[1].prLinkFallback).toBe("No PR");
+  });
+});
+
+describe("filterIssueSpecsForProject", () => {
+  it("returns only issue specs matching the active project id", () => {
+    const specs = [
+      { id: 1, project_id: 10, title: "Alpha Bug" },
+      { id: 2, project_id: 20, title: "Beta Feature" },
+      { id: 3, project_id: 10, title: "Alpha Story" },
+      null,
+    ];
+
+    expect(filterIssueSpecsForProject(specs, 10)).toEqual([
+      { id: 1, project_id: 10, title: "Alpha Bug" },
+      { id: 3, project_id: 10, title: "Alpha Story" },
+    ]);
+    expect(filterIssueSpecsForProject(specs, 99)).toEqual([]);
+    expect(filterIssueSpecsForProject(specs, null)).toEqual([]);
+    expect(filterIssueSpecsForProject(null, 10)).toEqual([]);
+  });
+});
+
+describe("buildProjectNewTabMenuItems", () => {
+  it("builds Terminal and Issue submenu filtered to the active project with New spec", () => {
+    const onNewTerminal = vi.fn();
+    const onSelectSpec = vi.fn();
+    const onNewSpec = vi.fn();
+
+    const items = buildProjectNewTabMenuItems({
+      projectId: 10,
+      canOpenTerminal: true,
+      specs: [
+        { id: 1, project_id: 10, title: "Alpha Bug" },
+        { id: 2, project_id: 20, title: "Beta Story" },
+      ],
+      onNewTerminal,
+      onSelectSpec,
+      onNewSpec,
+    });
+
+    expect(items).toHaveLength(2);
+    expect(items[0]).toMatchObject({
+      id: "terminal",
+      label: "Terminal",
+      disabled: false,
+    });
+    items[0].onSelect();
+    expect(onNewTerminal).toHaveBeenCalledTimes(1);
+
+    expect(items[1]).toMatchObject({
+      id: "issue",
+      label: "Issue",
+    });
+    expect(items[1].items).toHaveLength(3);
+    expect(items[1].items[0]).toMatchObject({
+      id: "issue-spec-1",
+      label: "Alpha Bug",
+    });
+    expect(items[1].items[1]).toMatchObject({
+      type: ACTION_MENU_ITEM_TYPE.SEPARATOR,
+    });
+    expect(items[1].items[2]).toMatchObject({
+      id: "new-issue-spec",
+      label: "New spec",
+    });
+
+    items[1].items[0].onSelect();
+    expect(onSelectSpec).toHaveBeenCalledWith({
+      id: 1,
+      project_id: 10,
+      title: "Alpha Bug",
+    });
+
+    items[1].items[2].onSelect();
+    expect(onNewSpec).toHaveBeenCalledTimes(1);
+  });
+
+  it("includes New spec without separator when project has no issue specs and disables Terminal when path is missing", () => {
+    const items = buildProjectNewTabMenuItems({
+      projectId: 10,
+      canOpenTerminal: false,
+      specs: [{ id: 2, project_id: 20, title: "Other Project Spec" }],
+    });
+
+    expect(items[0].disabled).toBe(true);
+    expect(items[1].items).toHaveLength(1);
+    expect(items[1].items[0]).toMatchObject({
+      id: "new-issue-spec",
+      label: "New spec",
+    });
   });
 });

@@ -1,4 +1,6 @@
 <script>
+  import { ACTION_MENU_ALIGN, ActionMenu } from "$lib/ui";
+  import { PROJECT_TAB_KIND } from "./projectPageHelpers.js";
   import { DEFAULT_TAB_ID } from "./stores/terminalsStore.svelte.js";
 
   let {
@@ -7,6 +9,10 @@
     activeTabId = DEFAULT_TAB_ID,
     overviewTabId = DEFAULT_TAB_ID,
     canOpenTerminal = false,
+    newTabMenuItems = null,
+    newTabMenuLabel = "New tab",
+    newTabTriggerTestId = "project-new-tab-trigger",
+    newTabMenuTestId = "project-new-tab-menu",
     ariaLabel = "Task tabs",
     onSelectTab,
     onCloseTab,
@@ -69,12 +75,26 @@
         onclick={() => onSelectTab?.(tab.id)}
         class="flex cursor-pointer items-center gap-ui-1-5 focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:outline-none"
       >
-        <span
-          class="font-ui-mono text-caption text-accent-hover"
-          aria-hidden="true"
-        >
-          &gt;_
-        </span>
+        {#if tab.kind === PROJECT_TAB_KIND.ISSUE_SPEC}
+          <svg
+            viewBox="0 0 16 16"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.5"
+            class="size-3.5 shrink-0 text-accent-secondary-hover"
+            aria-hidden="true"
+          >
+            <circle cx="8" cy="8" r="5.5" />
+            <circle cx="8" cy="8" r="1.5" fill="currentColor" stroke="none" />
+          </svg>
+        {:else}
+          <span
+            class="font-ui-mono text-caption text-accent-hover"
+            aria-hidden="true"
+          >
+            &gt;_
+          </span>
+        {/if}
         <span>{tab.title}</span>
       </button>
       <button
@@ -89,7 +109,23 @@
     </div>
   {/each}
 
-  {#if canOpenTerminal}
+  {#if Array.isArray(newTabMenuItems)}
+    <ActionMenu
+      items={newTabMenuItems}
+      label={newTabMenuLabel}
+      triggerTitle={newTabMenuLabel}
+      align={ACTION_MENU_ALIGN.LEFT}
+      floating={true}
+      triggerTestId={newTabTriggerTestId}
+      menuTestId={newTabMenuTestId}
+      triggerClass="text-ui-sm"
+      class="mb-ui-1 ml-ui-1"
+    >
+      {#snippet triggerContent()}
+        <span aria-hidden="true">+</span>
+      {/snippet}
+    </ActionMenu>
+  {:else if canOpenTerminal}
     <button
       type="button"
       onclick={() => onNewTerminal?.()}

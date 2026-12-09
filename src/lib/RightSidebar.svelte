@@ -1,10 +1,17 @@
 <script>
-  import { SideDrawer } from "$lib/ui";
+  import {
+    Button,
+    BUTTON_SIZE,
+    BUTTON_VARIANT,
+    CodeBracketIcon,
+    SideDrawer,
+  } from "$lib/ui";
   import DiffReviewDrawer from "./drawer/DiffReviewDrawer.svelte";
   import IssueDetailDrawer from "./drawer/IssueDetailDrawer.svelte";
   import PrDetailsDrawer from "./drawer/PrDetailsDrawer.svelte";
   import PrReviewDetailDrawer from "./drawer/PrReviewDetailDrawer.svelte";
   import StepLogsDrawer from "./drawer/StepLogsDrawer.svelte";
+  import { canOpenPrCodeReview } from "./prCodeReview.js";
   import {
     getRightSidebarAriaLabel,
     getRightSidebarTitle,
@@ -26,6 +33,7 @@
     onRerunSetup,
     onRetrySlackNotification,
     onRefreshPr,
+    onOpenPrCodeReview = undefined,
     rerunningSetup = false,
   } = $props();
 
@@ -43,6 +51,10 @@
   let activeMode = $derived(renderedMode ?? mode);
   let isWide = $derived(isWideRightSidebarMode(activeMode));
   let defaultWidthRem = $derived(getRightSidebarWidthRem(activeMode));
+  let canShowPrCodeReview = $derived(
+    renderedMode === RIGHT_SIDEBAR_MODE.PR &&
+      canOpenPrCodeReview(renderedTask, prDetails),
+  );
   let drawerTitle = $derived(
     renderedMode && renderedTask
       ? getRightSidebarTitle({
@@ -90,6 +102,20 @@
   }
 </script>
 
+{#snippet prHeaderActions()}
+  <Button
+    variant={BUTTON_VARIANT.GHOST}
+    size={BUTTON_SIZE.ICON}
+    onclick={() => onOpenPrCodeReview?.()}
+    aria-label="Code review"
+    title="Code review"
+    data-testid="pr-code-review-button"
+    class="shrink-0"
+  >
+    <CodeBracketIcon />
+  </Button>
+{/snippet}
+
 <SideDrawer
   open={shouldShow}
   title={drawerTitle}
@@ -97,6 +123,7 @@
   {defaultWidthRem}
   handleAriaLabel="Resize right sidebar"
   handleTestId="right-sidebar-resize-handle"
+  headerActions={canShowPrCodeReview ? prHeaderActions : undefined}
   {onClose}
   onAfterClose={handleAfterClose}
   data-right-sidebar=""

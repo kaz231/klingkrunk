@@ -1,3 +1,11 @@
+<script module>
+  export const ISSUE_SPECS_PANEL_MODE = Object.freeze({
+    RUN: "run",
+    CREATE: "create",
+    EDIT: "edit",
+  });
+</script>
+
 <script>
   import { onDestroy, onMount, tick } from "svelte";
   import {
@@ -16,11 +24,7 @@
   import { duplicateIssueSpecRequest } from "./issueSpecs/specDuplication.js";
   import { BUTTON_SIZE, BUTTON_VARIANT, Button } from "./ui";
 
-  const PANEL_MODE = Object.freeze({
-    RUN: "run",
-    CREATE: "create",
-    EDIT: "edit",
-  });
+  const PANEL_MODE = ISSUE_SPECS_PANEL_MODE;
 
   let {
     specs = [],

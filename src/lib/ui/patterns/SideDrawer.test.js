@@ -187,4 +187,21 @@ describe("SideDrawer", () => {
     );
     expect(onClose).toHaveBeenCalledTimes(1);
   });
+
+  it("renders optional headerActions alongside the close button", () => {
+    render(SideDrawer, {
+      props: {
+        open: true,
+        title: "PR Drawer",
+        onClose: vi.fn(),
+        headerActions: createRawSnippet(() => ({
+          render: () => `<button type="button">Extra Action</button>`,
+        })),
+        children: makeTextSnippet("Body"),
+      },
+    });
+
+    expect(screen.getByRole("button", { name: "Extra Action" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Close sidebar" })).toBeTruthy();
+  });
 });

@@ -250,6 +250,12 @@ describe("src/lib/api/ command wrappers", () => {
       { projectId: 1, prUrl: "https://github.com/org/repo/pull/5" },
     ],
     [
+      "getTaskPrDiff",
+      () => tasksApi.getTaskPrDiff(4, "main", "feat/x"),
+      "get_task_pr_diff",
+      { taskId: 4, baseRef: "main", headRef: "feat/x" },
+    ],
+    [
       "getPrPollStatus",
       () => tasksApi.getPrPollStatus(),
       "get_pr_poll_status",

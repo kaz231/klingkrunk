@@ -17,4 +17,5 @@ export {
   default as CopyButton,
   COPY_STATUS,
 } from "./components/CopyButton.svelte";
+export * from "./components/icons/index.js";
 export * from "./patterns/index.js";

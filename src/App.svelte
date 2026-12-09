@@ -34,10 +34,14 @@
   import ProjectWorkflowsView from "./lib/ProjectWorkflowsView.svelte";
   import IssuesPanel from "./lib/IssuesPanel.svelte";
   import GithubIssuesPanel from "./lib/GithubIssuesPanel.svelte";
-  import IssueSpecsPanel from "./lib/IssueSpecsPanel.svelte";
+  import IssueSpecsPanel, {
+    ISSUE_SPECS_PANEL_MODE,
+  } from "./lib/IssueSpecsPanel.svelte";
   import TerminalViewport from "./lib/TerminalViewport.svelte";
   import TaskView from "./lib/TaskView.svelte";
   import RightSidebar from "./lib/RightSidebar.svelte";
+  import PrCodeReviewView from "./lib/PrCodeReviewView.svelte";
+  import { canOpenPrCodeReview } from "./lib/prCodeReview.js";
   import StatusFooter from "./lib/StatusFooter.svelte";
   import ForceArchiveDialog from "./lib/ForceArchiveDialog.svelte";
   import GithubReconnectDialog from "./lib/GithubReconnectDialog.svelte";
@@ -54,6 +58,7 @@
   let createTaskPrefill = $state(null);
   let taskToDelete = $state(null);
   let rightSidebar = $state(null);
+  let prCodeReviewOpen = $state(false);
   let toast = $state(null);
   let toastSeq = 0;
 
@@ -106,6 +111,9 @@
           ) {
             rightSidebar = null;
           }
+          if (id !== tasksStore.selectedTaskId) {
+            prCodeReviewOpen = false;
+          }
           tasksStore.selectTask(id);
           tasksStore.setErrorMsg("");
         },
@@ -122,6 +130,13 @@
     if (!prefill) return;
     createTaskPrefill = prefill;
     createTaskOpen = true;
+  }
+
+  function handleIssueCreated(created) {
+    const { message, type, ...extra } = formatIssueCreatedToast(created, {
+      onRunWorkflow: () => openCreateTaskForCreatedIssue(created),
+    });
+    showToast(message, type, extra);
   }
 
   function handleGithubCredentialsExpired() {
@@ -194,6 +209,18 @@
       ? (tasksStore.selectedTaskTelemetryByStep[rightSidebar.stepKey] ?? null)
       : null,
   );
+  let canOpenSelectedPrCodeReview = $derived(
+    canOpenPrCodeReview(
+      tasksStore.selectedTask,
+      tasksStore.selectedTaskPrDetails,
+    ),
+  );
+
+  $effect(() => {
+    if (prCodeReviewOpen && !canOpenSelectedPrCodeReview) {
+      prCodeReviewOpen = false;
+    }
+  });
 
   onMount(() => {
     const disposeStores = initStores();
@@ -282,6 +309,9 @@
             project={selectedProject}
             gitInfo={projectsStore.gitInfoByProject[selectedProject.id] ?? null}
             {now}
+            issueSpecs={issueSpecsStore.specs}
+            connectorStatus={connectorsStore.connectorStatus}
+            githubAccounts={connectorsStore.githubAccounts}
             onBack={() =>
               router.navigate(toProjectRoute(navigateProjectBack(projectNav)))}
             onOpenWorkflows={(project) =>
@@ -293,6 +323,42 @@
             onOpenFolder={projectsStore.openFolder}
             onUpdateIssueSource={projectsStore.handleSetIssueSource}
             onOpenTask={openTaskView}
+            onNewIssueSpec={() =>
+              router.navigate(
+                {
+                  view: APP_VIEW.ISSUE_SPECS,
+                  params: { specId: null, mode: ISSUE_SPECS_PANEL_MODE.CREATE },
+                },
+                {
+                  onCommit: () => {
+                    issueSpecsStore.refresh();
+                  },
+                },
+              )}
+            onEditIssueSpec={(spec) =>
+              router.navigate(
+                {
+                  view: APP_VIEW.ISSUE_SPECS,
+                  params: {
+                    specId: spec.id,
+                    mode: ISSUE_SPECS_PANEL_MODE.EDIT,
+                  },
+                },
+                {
+                  onCommit: () => {
+                    issueSpecsStore.refresh();
+                  },
+                },
+              )}
+            onDeleteIssueSpec={async (id) => {
+              const deleted = await issueSpecsStore.remove(id);
+              if (deleted) {
+                terminalsStore.removeProjectIssueTabsForSpec(id);
+              }
+              return deleted;
+            }}
+            onOpenSettings={() => openSettings("connectors")}
+            onIssueCreated={handleIssueCreated}
           />
         {:else}
           <ProjectsPanel
@@ -333,17 +399,15 @@
           githubAccounts={connectorsStore.githubAccounts}
           onCreateSpec={(input) => issueSpecsStore.create(input)}
           onUpdateSpec={(id, input) => issueSpecsStore.update(id, input)}
-          onDeleteSpec={(id) => issueSpecsStore.remove(id)}
-          onOpenSettings={() => openSettings("connectors")}
-          onIssueCreated={(created) => {
-            const { message, type, ...extra } = formatIssueCreatedToast(
-              created,
-              {
-                onRunWorkflow: () => openCreateTaskForCreatedIssue(created),
-              },
-            );
-            showToast(message, type, extra);
+          onDeleteSpec={async (id) => {
+            const deleted = await issueSpecsStore.remove(id);
+            if (deleted) {
+              terminalsStore.removeProjectIssueTabsForSpec(id);
+            }
+            return deleted;
           }}
+          onOpenSettings={() => openSettings("connectors")}
+          onIssueCreated={handleIssueCreated}
         />
       {:else if activeView === APP_VIEW.ISSUES}
         <IssuesPanel
@@ -498,6 +562,20 @@
       onRefreshPr={() =>
         tasksStore.selectedTask &&
         tasksStore.loadTaskPrDetails(tasksStore.selectedTask)}
+      onOpenPrCodeReview={() => {
+        if (canOpenSelectedPrCodeReview) {
+          prCodeReviewOpen = true;
+        }
+      }}
+    />
+
+    <PrCodeReviewView
+      open={prCodeReviewOpen &&
+        activeView === APP_VIEW.TASK &&
+        canOpenSelectedPrCodeReview}
+      task={tasksStore.selectedTask}
+      prDetails={tasksStore.selectedTaskPrDetails}
+      onClose={() => (prCodeReviewOpen = false)}
     />
 
     <ForceArchiveDialog

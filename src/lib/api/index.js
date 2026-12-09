@@ -64,6 +64,7 @@ export {
   triggerManualSubWorkflow,
   retrySlackNotificationStep,
   getTaskPrDetails,
+  getTaskPrDiff,
   getPrPollStatus,
 } from "./tasks.js";
 

@@ -1,20 +1,18 @@
 <script module>
-  export const ACTION_MENU_ALIGN = Object.freeze({
-    LEFT: "left",
-    RIGHT: "right",
-  });
-
-  export const ACTION_MENU_ITEM_VARIANT = Object.freeze({
-    DEFAULT: "default",
-    DANGER: "danger",
-  });
-
-  const MENU_NAV_KEYS = new Set(["ArrowDown", "ArrowUp", "Home", "End"]);
+  import { ACTION_MENU_ALIGN, ACTION_MENU_ITEM_VARIANT } from "./actionMenu.js";
 
   const ALIGN_CLASSES = Object.freeze({
     [ACTION_MENU_ALIGN.LEFT]: "left-0",
     [ACTION_MENU_ALIGN.RIGHT]: "right-0",
   });
+
+  const SUBMENU_ALIGN_CLASSES = Object.freeze({
+    [ACTION_MENU_ALIGN.LEFT]: "left-full ml-ui-1",
+    [ACTION_MENU_ALIGN.RIGHT]: "right-full mr-ui-1",
+  });
+
+  const MENU_SURFACE_CLASSES =
+    "min-w-36 rounded-ui-lg border border-border-default bg-surface-base px-ui-0 py-ui-1 text-text-primary shadow-xl shadow-surface-canvas/60";
 
   const ITEM_BASE_CLASSES =
     "flex w-full cursor-pointer items-center gap-ui-2 px-ui-3 py-ui-1-5 text-left text-ui-xs font-medium transition focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50";
@@ -28,20 +26,39 @@
 </script>
 
 <script>
-  import { tick } from "svelte";
+  import { onDestroy, tick } from "svelte";
   import Button, {
     BUTTON_SIZE,
     BUTTON_VARIANT,
   } from "../components/Button.svelte";
+  import {
+    createSubmenuHoverController,
+    findSubmenuItem,
+    FLOATING_PLACEMENT,
+    getOwnMenuItems,
+    isSeparatorItem,
+    isSubmenuItem,
+    MENU_NAV_KEYS,
+    resolveMenuNavTarget,
+    syncFloatingMenuOverlay,
+  } from "./actionMenu.js";
+
+  const supportsPopover =
+    typeof HTMLElement !== "undefined" &&
+    typeof HTMLElement.prototype.showPopover === "function";
 
   let {
     items = [],
     label = "Actions",
     menuId = undefined,
     align = ACTION_MENU_ALIGN.RIGHT,
+    floating = false,
     disabled = false,
     triggerTestId = undefined,
     menuTestId = undefined,
+    triggerClass = "",
+    triggerTitle = undefined,
+    triggerContent = undefined,
     class: className = "",
     onSelect = undefined,
   } = $props();
@@ -51,25 +68,91 @@
   let alignClass = $derived(
     ALIGN_CLASSES[align] ?? ALIGN_CLASSES[ACTION_MENU_ALIGN.RIGHT],
   );
+  let submenuAlignClass = $derived(
+    SUBMENU_ALIGN_CLASSES[align] ??
+      SUBMENU_ALIGN_CLASSES[ACTION_MENU_ALIGN.RIGHT],
+  );
 
   let open = $state(false);
+  let openSubmenuId = $state(null);
   let containerEl = $state(null);
+  let triggerEl = $state(null);
+  let menuEl = $state(null);
+  let submenuEl = $state(null);
+  let submenuTriggerEls = $state({});
+
+  const submenuHover = createSubmenuHoverController({
+    getOpenId: () => openSubmenuId,
+    setOpenId: (id) => {
+      openSubmenuId = id;
+    },
+  });
+
+  onDestroy(() => {
+    submenuHover.clear();
+  });
+
+  function syncOverlay(el, anchorEl, placement) {
+    if (!floating) return;
+    syncFloatingMenuOverlay(el, anchorEl, { align, placement });
+  }
 
   $effect(() => {
     if (disabled && open) {
+      submenuHover.clear();
+      openSubmenuId = null;
       open = false;
     }
   });
 
   $effect(() => {
-    if (!open) return;
+    if (!open || !floating || !menuEl) return;
+    const updatePositions = () => {
+      syncOverlay(menuEl, triggerEl, FLOATING_PLACEMENT.BELOW);
+      if (openSubmenuId && submenuEl) {
+        syncOverlay(
+          submenuEl,
+          submenuTriggerEls[openSubmenuId],
+          FLOATING_PLACEMENT.BESIDE,
+        );
+      }
+    };
+    updatePositions();
+    window.addEventListener("resize", updatePositions);
+    window.addEventListener("scroll", updatePositions, true);
+    return () => {
+      window.removeEventListener("resize", updatePositions);
+      window.removeEventListener("scroll", updatePositions, true);
+    };
+  });
+
+  $effect(() => {
+    if (!open || !floating || !openSubmenuId || !submenuEl) return;
+    syncOverlay(
+      submenuEl,
+      submenuTriggerEls[openSubmenuId],
+      FLOATING_PLACEMENT.BESIDE,
+    );
+  });
+
+  $effect(() => {
+    if (!open) {
+      openSubmenuId = null;
+      submenuHover.clear();
+      return;
+    }
 
     function handleOutsideInteraction(event) {
       const target = event.target;
-      if (target instanceof Node && containerEl?.contains(target)) {
+      if (
+        target instanceof Node &&
+        (containerEl?.contains(target) ||
+          menuEl?.contains(target) ||
+          submenuEl?.contains(target))
+      ) {
         return;
       }
-      open = false;
+      closeMenu(false);
     }
 
     function handleWindowKeydown(event) {
@@ -90,42 +173,53 @@
   });
 
   function closeMenu(restoreFocus = false) {
+    submenuHover.clear();
+    openSubmenuId = null;
     open = false;
     if (restoreFocus) {
-      const trigger = containerEl?.querySelector('[aria-haspopup="menu"]');
-      if (trigger instanceof HTMLElement) {
-        trigger.focus();
+      const target = containerEl?.querySelector('[aria-haspopup="menu"]');
+      if (target instanceof HTMLElement) {
+        target.focus();
       }
     }
   }
 
   function toggleMenu() {
     if (disabled) return;
-    open = !open;
+    if (open) {
+      closeMenu(false);
+    } else {
+      open = true;
+    }
   }
 
-  function getFocusableMenuItems(menu) {
-    return [...menu.querySelectorAll('[role="menuitem"]')].filter(
-      (el) => el instanceof HTMLElement && !el.hasAttribute("disabled"),
-    );
-  }
-
-  async function focusMenuItem(index = 0) {
+  async function focusMenuItem(targetMenuEl, index = 0) {
     await tick();
-    const menu = containerEl?.querySelector('[role="menu"]');
-    if (!(menu instanceof HTMLElement)) return;
-    const focusable = getFocusableMenuItems(menu);
+    if (!(targetMenuEl instanceof HTMLElement)) return;
+    const focusable = getOwnMenuItems(targetMenuEl);
     if (focusable.length === 0) return;
     const target = focusable[index] ?? focusable[0];
     target.focus();
+  }
+
+  async function openMenuAndFocusFirst() {
+    open = true;
+    await tick();
+    await focusMenuItem(menuEl, 0);
+  }
+
+  async function openSubmenuAndFocusFirst(submenuId) {
+    submenuHover.clear();
+    openSubmenuId = submenuId;
+    await tick();
+    await focusMenuItem(submenuEl, 0);
   }
 
   function handleTriggerKeydown(event) {
     if (disabled) return;
     if (event.key === "ArrowDown") {
       event.preventDefault();
-      open = true;
-      focusMenuItem(0);
+      openMenuAndFocusFirst();
     } else if (event.key === "Escape" && open) {
       event.preventDefault();
       closeMenu(true);
@@ -134,91 +228,253 @@
 
   function handleMenuKeydown(event) {
     if (event.key === "Tab") {
-      open = false;
+      closeMenu(false);
+      return;
+    }
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      closeMenu(true);
       return;
     }
     if (!MENU_NAV_KEYS.has(event.key)) return;
-    const menu = event.currentTarget;
-    if (!(menu instanceof HTMLElement)) return;
-    const focusable = getFocusableMenuItems(menu);
-    if (focusable.length === 0) return;
-    const current = focusable.indexOf(document.activeElement);
-    let next;
-    if (event.key === "Home") {
-      next = 0;
-    } else if (event.key === "End") {
-      next = focusable.length - 1;
-    } else if (current < 0) {
-      next = event.key === "ArrowUp" ? focusable.length - 1 : 0;
-    } else {
-      next =
-        (current + (event.key === "ArrowUp" ? -1 : 1) + focusable.length) %
-        focusable.length;
-    }
+    const next = resolveMenuNavTarget(
+      event.currentTarget,
+      event.key,
+      document.activeElement,
+    );
+    if (!next) return;
     event.preventDefault();
-    focusable[next].focus();
+    if (
+      openSubmenuId &&
+      next !== submenuTriggerEls[openSubmenuId] &&
+      !submenuEl?.contains(next)
+    ) {
+      openSubmenuId = null;
+    }
+    next.focus();
+  }
+
+  function handleSubmenuKeydown(event) {
+    if (event.key === "Tab") {
+      closeMenu(false);
+      return;
+    }
+    if (event.key === "Escape" || event.key === "ArrowLeft") {
+      event.preventDefault();
+      event.stopPropagation();
+      const closedId = openSubmenuId;
+      openSubmenuId = null;
+      const subTrigger = closedId ? submenuTriggerEls[closedId] : null;
+      if (subTrigger instanceof HTMLElement) {
+        subTrigger.focus();
+      }
+      return;
+    }
+    if (!MENU_NAV_KEYS.has(event.key)) return;
+    const next = resolveMenuNavTarget(
+      event.currentTarget,
+      event.key,
+      document.activeElement,
+    );
+    if (!next) return;
+    event.preventDefault();
+    event.stopPropagation();
+    next.focus();
   }
 
   function handleItemClick(item) {
     if (disabled || item.disabled) return;
-    open = false;
+    closeMenu(false);
     item.onSelect?.(item);
     onSelect?.(item);
+  }
+
+  function handleSubmenuTriggerClick(itemId, itemDisabled) {
+    if (disabled || itemDisabled) return;
+    submenuHover.clear();
+    openSubmenuId = itemId;
+  }
+
+  function handleSubmenuTriggerKeydown(event, itemId, itemDisabled) {
+    if (disabled || itemDisabled) return;
+    if (
+      event.key === "ArrowRight" ||
+      event.key === "Enter" ||
+      event.key === " "
+    ) {
+      event.preventDefault();
+      event.stopPropagation();
+      openSubmenuAndFocusFirst(itemId);
+    }
+  }
+
+  function handleSubmenuTriggerEnter(itemId, itemDisabled) {
+    if (disabled || itemDisabled) return;
+    submenuHover.enterTrigger(itemId);
   }
 </script>
 
 <div bind:this={containerEl} class="relative inline-flex {className}">
-  <Button
-    variant={BUTTON_VARIANT.GHOST}
-    size={BUTTON_SIZE.ICON}
-    data-testid={triggerTestId}
-    aria-label={label}
-    title={label}
-    aria-haspopup="menu"
-    aria-expanded={open}
-    aria-controls={open ? resolvedMenuId : undefined}
-    {disabled}
-    onclick={toggleMenu}
-    onkeydown={handleTriggerKeydown}
-    class={open ? "bg-surface-elevated text-text-strong" : ""}
-  >
-    <svg
-      viewBox="0 0 16 16"
-      fill="currentColor"
-      class="size-3.5"
-      aria-hidden="true"
+  <span bind:this={triggerEl} class="inline-flex">
+    <Button
+      variant={BUTTON_VARIANT.GHOST}
+      size={BUTTON_SIZE.ICON}
+      data-testid={triggerTestId}
+      aria-label={label}
+      title={triggerTitle ?? label}
+      aria-haspopup="menu"
+      aria-expanded={open}
+      aria-controls={open ? resolvedMenuId : undefined}
+      {disabled}
+      onclick={toggleMenu}
+      onkeydown={handleTriggerKeydown}
+      class="{open
+        ? 'bg-surface-elevated text-text-strong'
+        : ''} {triggerClass}"
     >
-      <circle cx="8" cy="3" r="1.25" />
-      <circle cx="8" cy="8" r="1.25" />
-      <circle cx="8" cy="13" r="1.25" />
-    </svg>
-  </Button>
+      {#if triggerContent}
+        {@render triggerContent({ open })}
+      {:else}
+        <svg
+          viewBox="0 0 16 16"
+          fill="currentColor"
+          class="size-3.5"
+          aria-hidden="true"
+        >
+          <circle cx="8" cy="3" r="1.25" />
+          <circle cx="8" cy="8" r="1.25" />
+          <circle cx="8" cy="13" r="1.25" />
+        </svg>
+      {/if}
+    </Button>
+  </span>
 
   {#if open}
+    {@const activeSubmenu = findSubmenuItem(items, openSubmenuId)}
     <div
+      bind:this={menuEl}
       id={resolvedMenuId}
+      popover={floating && supportsPopover ? "manual" : undefined}
+      data-floating-menu={floating ? "" : undefined}
       role="menu"
       aria-label={label}
       data-testid={menuTestId}
       tabindex="-1"
       onkeydown={handleMenuKeydown}
-      class="absolute top-full z-20 mt-ui-1 min-w-36 rounded-ui-lg border border-border-default bg-surface-base py-ui-1 shadow-xl shadow-surface-canvas/60 {alignClass}"
+      class="{floating
+        ? 'fixed inset-auto z-50 m-0'
+        : `absolute top-full z-20 mt-ui-1 ${alignClass}`} {MENU_SURFACE_CLASSES}"
     >
       {#each items as item, idx (item.id ?? idx)}
-        {@const itemVariantClass =
-          ITEM_VARIANT_CLASSES[item.variant] ??
-          ITEM_VARIANT_CLASSES[ACTION_MENU_ITEM_VARIANT.DEFAULT]}
-        <button
-          type="button"
-          role="menuitem"
-          data-testid={item.testId}
-          disabled={disabled || Boolean(item.disabled)}
-          onclick={() => handleItemClick(item)}
-          class="{ITEM_BASE_CLASSES} {itemVariantClass}"
-        >
-          {item.label}
-        </button>
+        {#if isSeparatorItem(item)}
+          <hr aria-hidden="true" class="my-ui-1 border-border-subtle" />
+        {:else if isSubmenuItem(item)}
+          {@const subId = item.id ?? item.label ?? `sub-${idx}`}
+          {@const subMenuDomId = `${resolvedMenuId}-sub-${idx}`}
+          {@const isSubOpen = openSubmenuId === subId}
+          {@const itemVariantClass =
+            ITEM_VARIANT_CLASSES[item.variant] ??
+            ITEM_VARIANT_CLASSES[ACTION_MENU_ITEM_VARIANT.DEFAULT]}
+          <div
+            role="none"
+            class="relative"
+            onpointerenter={() =>
+              handleSubmenuTriggerEnter(subId, Boolean(item.disabled))}
+            onpointerleave={() => submenuHover.leaveTrigger(subId)}
+          >
+            <button
+              bind:this={submenuTriggerEls[subId]}
+              type="button"
+              role="menuitem"
+              aria-haspopup="menu"
+              aria-expanded={isSubOpen}
+              aria-controls={isSubOpen ? subMenuDomId : undefined}
+              data-testid={item.testId}
+              disabled={disabled || Boolean(item.disabled)}
+              onclick={() =>
+                handleSubmenuTriggerClick(subId, Boolean(item.disabled))}
+              onkeydown={(event) =>
+                handleSubmenuTriggerKeydown(
+                  event,
+                  subId,
+                  Boolean(item.disabled),
+                )}
+              class="{ITEM_BASE_CLASSES} {itemVariantClass} {isSubOpen
+                ? 'bg-surface-elevated text-text-strong'
+                : ''}"
+            >
+              <span>{item.label}</span>
+              <span class="ml-auto pl-ui-3 text-text-subtle" aria-hidden="true">
+                &rsaquo;
+              </span>
+            </button>
+
+            {#if isSubOpen && activeSubmenu}
+              <div
+                bind:this={submenuEl}
+                id={subMenuDomId}
+                popover={floating && supportsPopover ? "manual" : undefined}
+                data-floating-menu={floating ? "" : undefined}
+                role="menu"
+                aria-label={activeSubmenu.label}
+                data-testid={activeSubmenu.submenuTestId}
+                tabindex="-1"
+                onpointerenter={submenuHover.cancelClose}
+                onkeydown={handleSubmenuKeydown}
+                class="{floating
+                  ? 'fixed inset-auto z-50 m-0'
+                  : `absolute top-0 z-30 ${submenuAlignClass}`} max-h-64 overflow-y-auto {MENU_SURFACE_CLASSES}"
+              >
+                {#each activeSubmenu.items as subItem, subIdx (subItem.id ?? subIdx)}
+                  {#if isSeparatorItem(subItem)}
+                    <hr
+                      aria-hidden="true"
+                      class="my-ui-1 border-border-subtle"
+                    />
+                  {:else}
+                    {@const subVariantClass =
+                      ITEM_VARIANT_CLASSES[subItem.variant] ??
+                      ITEM_VARIANT_CLASSES[ACTION_MENU_ITEM_VARIANT.DEFAULT]}
+                    <button
+                      type="button"
+                      role="menuitem"
+                      data-testid={subItem.testId}
+                      disabled={disabled || Boolean(subItem.disabled)}
+                      onclick={() => handleItemClick(subItem)}
+                      class="{ITEM_BASE_CLASSES} {subVariantClass}"
+                    >
+                      <span class="truncate">{subItem.label}</span>
+                    </button>
+                  {/if}
+                {/each}
+              </div>
+            {/if}
+          </div>
+        {:else}
+          {@const itemVariantClass =
+            ITEM_VARIANT_CLASSES[item.variant] ??
+            ITEM_VARIANT_CLASSES[ACTION_MENU_ITEM_VARIANT.DEFAULT]}
+          <button
+            type="button"
+            role="menuitem"
+            data-testid={item.testId}
+            disabled={disabled || Boolean(item.disabled)}
+            onpointerenter={submenuHover.cancelOpen}
+            onclick={() => handleItemClick(item)}
+            class="{ITEM_BASE_CLASSES} {itemVariantClass}"
+          >
+            {item.label}
+          </button>
+        {/if}
       {/each}
     </div>
   {/if}
 </div>
+
+<style>
+  div[data-floating-menu] {
+    top: var(--menu-top, 0px);
+    left: var(--menu-left, 0px);
+  }
+</style>
