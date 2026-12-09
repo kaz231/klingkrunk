@@ -2,6 +2,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/svelte";
 import { tick } from "svelte";
 import PrCodeReviewView from "./PrCodeReviewView.svelte";
+import { PR_STATE } from "./prCodeReview.js";
 
 const SAMPLE_DIFF = [
   "diff --git a/src/auth.js b/src/auth.js",
@@ -189,5 +190,83 @@ describe("PrCodeReviewView", () => {
     expect(screen.getByTestId("code-review-empty").textContent).toContain(
       "No changed files",
     );
+  });
+
+  it("recomputes diff in real time on reopen and does not load for merged PRs or archived tasks", async () => {
+    const updatedDiff = [
+      "diff --git a/src/fresh.js b/src/fresh.js",
+      "new file mode 100644",
+      "--- /dev/null",
+      "+++ b/src/fresh.js",
+      "@@ -0,0 +1 @@",
+      "+export const fresh = true;",
+    ].join("\n");
+
+    const loadPrDiff = vi
+      .fn()
+      .mockResolvedValueOnce(SAMPLE_DIFF)
+      .mockResolvedValueOnce(updatedDiff);
+
+    const { rerender } = render(PrCodeReviewView, {
+      props: {
+        open: true,
+        task: baseTask,
+        prDetails: basePrDetails,
+        onClose: vi.fn(),
+        loadPrDiff,
+      },
+    });
+
+    await vi.waitFor(() => {
+      expect(screen.getByTestId("code-review-file-tree")).toBeTruthy();
+    });
+    expect(loadPrDiff).toHaveBeenCalledTimes(1);
+
+    // Close and reopen -> fetches fresh diff in real time
+    await rerender({
+      open: false,
+      task: baseTask,
+      prDetails: basePrDetails,
+      onClose: vi.fn(),
+      loadPrDiff,
+    });
+    await rerender({
+      open: true,
+      task: baseTask,
+      prDetails: basePrDetails,
+      onClose: vi.fn(),
+      loadPrDiff,
+    });
+
+    await vi.waitFor(() => {
+      expect(
+        screen.getByTestId("code-review-selected-file-header").textContent,
+      ).toContain("src/fresh.js");
+    });
+    expect(loadPrDiff).toHaveBeenCalledTimes(2);
+
+    // Merged PR -> closes dialog and skips diff fetch
+    await rerender({
+      open: true,
+      task: baseTask,
+      prDetails: { ...basePrDetails, state: PR_STATE.MERGED },
+      onClose: vi.fn(),
+      loadPrDiff,
+    });
+    await tick();
+    expect(screen.getByTestId("pr-code-review-view").open).toBe(false);
+    expect(loadPrDiff).toHaveBeenCalledTimes(2);
+
+    // Archived task -> closes dialog and skips diff fetch
+    await rerender({
+      open: true,
+      task: { ...baseTask, archived_at: "2026-12-09T12:00:00Z" },
+      prDetails: basePrDetails,
+      onClose: vi.fn(),
+      loadPrDiff,
+    });
+    await tick();
+    expect(screen.getByTestId("pr-code-review-view").open).toBe(false);
+    expect(loadPrDiff).toHaveBeenCalledTimes(2);
   });
 });

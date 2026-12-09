@@ -4,12 +4,14 @@ import { parseUnifiedDiff } from "./diffParser.js";
 import {
   buildDiffFileTree,
   buildFileDiffPresentation,
+  canOpenPrCodeReview,
   DIFF_LINE_NUM_CLASSES,
   DIFF_LINE_PREFIX_CLASSES,
   DIFF_LINE_ROW_CLASSES,
   DIFF_ROW_TYPE,
   formatFileDisplayTitle,
   getFileStatusMeta,
+  PR_STATE,
   resolveSelectedFilePath,
   TREE_NODE_KIND,
 } from "./prCodeReview.js";
@@ -173,5 +175,41 @@ describe("prCodeReview helpers", () => {
     expect(DIFF_LINE_NUM_CLASSES[DIFF_ROW_TYPE.ADD]).toContain(
       "text-status-success-text",
     );
+  });
+
+  it("blocks code review only when task is missing, archived, or PR is merged", () => {
+    const activeTask = { id: 1, archived_at: null };
+    expect(canOpenPrCodeReview(null, null)).toBe(false);
+    expect(canOpenPrCodeReview(undefined, { state: PR_STATE.OPEN })).toBe(
+      false,
+    );
+
+    expect(canOpenPrCodeReview(activeTask, null)).toBe(true);
+    expect(canOpenPrCodeReview(activeTask, { state: PR_STATE.OPEN })).toBe(
+      true,
+    );
+    expect(canOpenPrCodeReview(activeTask, { state: PR_STATE.DRAFT })).toBe(
+      true,
+    );
+    expect(canOpenPrCodeReview(activeTask, { state: PR_STATE.CLOSED })).toBe(
+      true,
+    );
+    expect(canOpenPrCodeReview({ id: 2, archived_at: "   " }, null)).toBe(true);
+
+    expect(canOpenPrCodeReview(activeTask, { state: PR_STATE.MERGED })).toBe(
+      false,
+    );
+    expect(
+      canOpenPrCodeReview(
+        { id: 3, archived_at: "2026-12-09T12:00:00Z" },
+        { state: PR_STATE.OPEN },
+      ),
+    ).toBe(false);
+    expect(
+      canOpenPrCodeReview(
+        { id: 4, archived_at: "2026-12-09T12:00:00Z" },
+        { state: PR_STATE.MERGED },
+      ),
+    ).toBe(false);
   });
 });

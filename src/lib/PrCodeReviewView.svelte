@@ -20,6 +20,7 @@
   import {
     buildDiffFileTree,
     buildFileDiffPresentation,
+    canOpenPrCodeReview,
     DIFF_LINE_NUM_CLASSES,
     DIFF_LINE_PREFIX_CLASSES,
     DIFF_LINE_ROW_CLASSES,
@@ -44,8 +45,9 @@
   let reqSeq = 0;
   let lastLoadedKey = null;
 
+  let canLoadDiff = $derived(canOpenPrCodeReview(task, prDetails));
   let loadKey = $derived(
-    open && task?.id
+    open && task?.id && canLoadDiff
       ? `${task.id}:${prDetails?.base_ref ?? ""}:${prDetails?.head_ref ?? ""}`
       : null,
   );
@@ -122,13 +124,13 @@
   }
 
   function handleRetry() {
-    if (!task?.id) return;
+    if (!task?.id || !canLoadDiff) return;
     fetchDiff(task, prDetails);
   }
 </script>
 
 <Dialog
-  {open}
+  open={open && canLoadDiff}
   fullscreen={true}
   showCloseButton={false}
   {onClose}

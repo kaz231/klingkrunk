@@ -3,6 +3,36 @@ import { BADGE_VARIANT } from "$lib/ui";
 import { escapeHtml } from "./markdown.js";
 import { highlightCode } from "./syntaxHighlight.js";
 
+export const PR_STATE = Object.freeze({
+  OPEN: "open",
+  DRAFT: "draft",
+  CLOSED: "closed",
+  MERGED: "merged",
+});
+
+/**
+ * Returns whether fullscreen PR code review is available for the given task and PR details.
+ * Blocked when `task` is missing, `task.archived_at` has a value, or `prDetails?.state === "merged"`.
+ *
+ * @param {{ archived_at?: string | null } | null | undefined} task
+ * @param {{ state?: string | null } | null | undefined} [prDetails]
+ * @returns {boolean}
+ */
+export function canOpenPrCodeReview(task, prDetails = null) {
+  if (!task) return false;
+  if (
+    typeof task.archived_at === "string"
+      ? task.archived_at.trim().length > 0
+      : Boolean(task.archived_at)
+  ) {
+    return false;
+  }
+  if (prDetails?.state === PR_STATE.MERGED) {
+    return false;
+  }
+  return true;
+}
+
 export const TREE_NODE_KIND = Object.freeze({
   DIR: "dir",
   FILE: "file",

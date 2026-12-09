@@ -1164,6 +1164,52 @@ mod tests {
     }
 
     #[test]
+    fn test_get_pr_diff_reflects_new_commits_in_real_time_and_resolves_origin_head() {
+        let tmp = crate::test_support::tempdir().unwrap();
+        let dir = tmp.path();
+        let path_str = dir.to_str().unwrap();
+        git(dir, &["init", "-b", "develop"]);
+        git(dir, &["config", "user.email", "test@example.com"]);
+        git(dir, &["config", "user.name", "Test User"]);
+
+        fs::write(dir.join("base.txt"), "base v1\n").unwrap();
+        git(dir, &["add", "base.txt"]);
+        git(dir, &["commit", "-m", "base init"]);
+        let base_sha = get_head_commit(path_str).unwrap();
+        git(
+            dir,
+            &["update-ref", "refs/remotes/origin/develop", &base_sha],
+        );
+        git(
+            dir,
+            &[
+                "symbolic-ref",
+                "refs/remotes/origin/HEAD",
+                "refs/remotes/origin/develop",
+            ],
+        );
+
+        git(dir, &["checkout", "-b", "feat/realtime"]);
+        fs::write(dir.join("part1.txt"), "one\n").unwrap();
+        git(dir, &["add", "part1.txt"]);
+        git(dir, &["commit", "-m", "part 1"]);
+
+        let first_diff = get_pr_diff(path_str, None, None).unwrap();
+        assert!(first_diff.contains("part1.txt"));
+        assert!(!first_diff.contains("part2.txt"));
+
+        // Additional commit on feature branch appears immediately on next get_pr_diff call.
+        fs::write(dir.join("part2.txt"), "two\n").unwrap();
+        git(dir, &["add", "part2.txt"]);
+        git(dir, &["commit", "-m", "part 2"]);
+
+        let second_diff = get_pr_diff(path_str, None, Some("feat/realtime")).unwrap();
+        assert!(second_diff.contains("part1.txt"));
+        assert!(second_diff.contains("part2.txt"));
+        assert!(second_diff.contains("+two"));
+    }
+
+    #[test]
     fn test_get_pr_diff_empty_when_no_changes() {
         let tmp = crate::test_support::tempdir().unwrap();
         let dir = tmp.path();

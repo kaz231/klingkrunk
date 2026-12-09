@@ -16,6 +16,7 @@ import {
   within,
 } from "@testing-library/svelte";
 import { tick } from "svelte";
+import { PR_STATE } from "./lib/prCodeReview.js";
 
 const { invokeMock, listenMock, listeners, resetTauriMocks, emitTauriEvent } =
   vi.hoisted(() => {
@@ -715,5 +716,155 @@ describe("App.svelte performance & timer guards", () => {
     });
     await tick();
     expect(screen.queryByRole("status")).toBeNull();
+  });
+
+  it("blocks code review for merged PRs and archived tasks and auto-closes PrCodeReviewView when PR merges or task archives", async () => {
+    const openTask = makeTask({
+      id: 1,
+      issue_key: "SF-101",
+      issue_summary: "Open PR task",
+      pr_url: "https://github.com/org/repo/pull/101",
+      archived_at: null,
+    });
+    const archivedTask = makeTask({
+      id: 2,
+      issue_key: "SF-102",
+      issue_summary: "Archived PR task",
+      pr_url: "https://github.com/org/repo/pull/102",
+      archived_at: "2026-12-09T12:00:00Z",
+    });
+    const mergedTask = makeTask({
+      id: 3,
+      issue_key: "SF-103",
+      issue_summary: "Merged PR task",
+      pr_url: "https://github.com/org/repo/pull/103",
+      archived_at: null,
+    });
+
+    const prStateByUrl = {
+      [openTask.pr_url]: PR_STATE.OPEN,
+      [archivedTask.pr_url]: PR_STATE.OPEN,
+      [mergedTask.pr_url]: PR_STATE.MERGED,
+    };
+
+    setupDefaultInvoke({
+      tasks: [openTask, archivedTask, mergedTask],
+      stepsByTask: {
+        1: [makeStep({ id: 11, task_id: 1 })],
+        2: [makeStep({ id: 21, task_id: 2 })],
+        3: [makeStep({ id: 31, task_id: 3 })],
+      },
+    });
+    const baseImpl = invokeMock.getMockImplementation();
+    invokeMock.mockImplementation(async (cmd, args) => {
+      if (cmd === "get_task_pr_details") {
+        const prUrl = args?.prUrl;
+        return {
+          state: prStateByUrl[prUrl] ?? "open",
+          number: 101,
+          title: "PR title",
+          url: prUrl,
+          head_ref: "feat/sf-101",
+          base_ref: "main",
+          checks_status: "passed",
+          checks: [],
+          review_status: "none",
+          approvals_count: 0,
+          reviews: [],
+          comments_count: 0,
+          comments: [],
+        };
+      }
+      if (cmd === "get_task_pr_diff") {
+        return [
+          "diff --git a/src/demo.js b/src/demo.js",
+          "index 1111111..2222222 100644",
+          "--- a/src/demo.js",
+          "+++ b/src/demo.js",
+          "@@ -1 +1 @@",
+          "-old",
+          "+new",
+        ].join("\n");
+      }
+      if (cmd === "archive_task") {
+        return {
+          ...openTask,
+          archived_at: "2026-12-09T12:30:00Z",
+        };
+      }
+      return baseImpl(cmd, args);
+    });
+
+    render(App);
+
+    await waitFor(() => {
+      expect(screen.getByText("Open PR task")).toBeTruthy();
+      expect(listeners.has("pr-updated")).toBe(true);
+    });
+
+    // Open PR drawer via backend open-task-pr event for active open PR
+    emitTauriEvent("open-task-pr", { taskId: openTask.id });
+    await waitFor(() => {
+      expect(screen.getByTestId("pr-code-review-button")).toBeTruthy();
+    });
+
+    // Open fullscreen code review
+    await fireEvent.click(screen.getByTestId("pr-code-review-button"));
+    await waitFor(() => {
+      expect(screen.getByTestId("pr-code-review-view").open).toBe(true);
+      expect(screen.getByTestId("code-review-file-tree")).toBeTruthy();
+    });
+
+    // When pr-updated marks the PR as merged, PrCodeReviewView closes automatically and the button hides
+    prStateByUrl[openTask.pr_url] = PR_STATE.MERGED;
+    emitTauriEvent("pr-updated", {
+      task_id: openTask.id,
+      pr_state: PR_STATE.MERGED,
+      draft: false,
+      merged: true,
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId("pr-code-review-view").open).toBe(false);
+      expect(screen.queryByTestId("pr-code-review-button")).toBeNull();
+    });
+
+    // Reopen PR for an open task, then archive it -> auto-closes PrCodeReviewView and hides button
+    prStateByUrl[openTask.pr_url] = PR_STATE.OPEN;
+    emitTauriEvent("pr-updated", {
+      task_id: openTask.id,
+      pr_state: PR_STATE.OPEN,
+      draft: false,
+      merged: false,
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId("pr-code-review-button")).toBeTruthy();
+    });
+
+    await fireEvent.click(screen.getByTestId("pr-code-review-button"));
+    await waitFor(() => {
+      expect(screen.getByTestId("pr-code-review-view").open).toBe(true);
+    });
+
+    await fireEvent.click(
+      screen.getByRole("button", { name: "Archive task and remove worktree" }),
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId("pr-code-review-view").open).toBe(false);
+      expect(screen.queryByTestId("pr-code-review-button")).toBeNull();
+    });
+
+    // Selecting merged PR task hides code review button in PR drawer
+    emitTauriEvent("open-task-pr", { taskId: mergedTask.id });
+    await waitFor(() => {
+      expect(screen.getByText("Merged")).toBeTruthy();
+    });
+    expect(screen.queryByTestId("pr-code-review-button")).toBeNull();
+
+    // Selecting archived task hides code review button in PR drawer
+    emitTauriEvent("open-task-pr", { taskId: archivedTask.id });
+    await waitFor(() => {
+      expect(screen.getByText("Archived PR task")).toBeTruthy();
+    });
+    expect(screen.queryByTestId("pr-code-review-button")).toBeNull();
   });
 });

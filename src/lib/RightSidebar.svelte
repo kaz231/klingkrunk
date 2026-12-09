@@ -11,6 +11,7 @@
   import PrDetailsDrawer from "./drawer/PrDetailsDrawer.svelte";
   import PrReviewDetailDrawer from "./drawer/PrReviewDetailDrawer.svelte";
   import StepLogsDrawer from "./drawer/StepLogsDrawer.svelte";
+  import { canOpenPrCodeReview } from "./prCodeReview.js";
   import {
     getRightSidebarAriaLabel,
     getRightSidebarTitle,
@@ -50,6 +51,10 @@
   let activeMode = $derived(renderedMode ?? mode);
   let isWide = $derived(isWideRightSidebarMode(activeMode));
   let defaultWidthRem = $derived(getRightSidebarWidthRem(activeMode));
+  let canShowPrCodeReview = $derived(
+    renderedMode === RIGHT_SIDEBAR_MODE.PR &&
+      canOpenPrCodeReview(renderedTask, prDetails),
+  );
   let drawerTitle = $derived(
     renderedMode && renderedTask
       ? getRightSidebarTitle({
@@ -118,9 +123,7 @@
   {defaultWidthRem}
   handleAriaLabel="Resize right sidebar"
   handleTestId="right-sidebar-resize-handle"
-  headerActions={renderedMode === RIGHT_SIDEBAR_MODE.PR
-    ? prHeaderActions
-    : undefined}
+  headerActions={canShowPrCodeReview ? prHeaderActions : undefined}
   {onClose}
   onAfterClose={handleAfterClose}
   data-right-sidebar=""

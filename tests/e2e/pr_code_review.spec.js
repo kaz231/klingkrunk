@@ -1,6 +1,8 @@
 import {
   createPopulatedSeed,
   createPrDetails,
+  createTask,
+  createTaskSteps,
   createUnifiedDiff,
   expect,
   test,
@@ -161,5 +163,201 @@ test.describe("PR Fullscreen Code Review", () => {
     await modal.returnToPrevious();
     await expect(modal.root).toBeHidden();
     await expect(app.drawer.pr.root).toBeVisible();
+  });
+
+  test("prepares updated diffs in real time when reopening code review", async ({
+    app,
+  }) => {
+    const seed = createPopulatedSeed({
+      prDetailsByUrl: {
+        "https://github.com/acme/klingkrunk/pull/88": createPrDetails({
+          number: 88,
+          title: "Real-time diff PR",
+          url: "https://github.com/acme/klingkrunk/pull/88",
+          head_ref: "feat/SF-101-fix-auth-redirect",
+          base_ref: "main",
+        }),
+      },
+      prDiffByTask: {
+        1: createUnifiedDiff(),
+      },
+    });
+
+    await app.boot(seed);
+    await app.taskHeader.openPrDetails();
+    await app.drawer.pr.openCodeReview();
+
+    const modal = app.prCodeReviewModal;
+    await expect(modal.fileTreeItem("src/auth.js")).toBeVisible();
+    await expect(modal.fileTreeItem("src/realtimeUpdate.js")).toHaveCount(0);
+
+    await modal.returnToPrevious();
+    await expect(modal.root).toBeHidden();
+
+    // Simulate new commits added to the branch after initial review
+    await app.overrideCommand("get_task_pr_diff", {
+      result: [
+        "diff --git a/src/realtimeUpdate.js b/src/realtimeUpdate.js",
+        "new file mode 100644",
+        "--- /dev/null",
+        "+++ b/src/realtimeUpdate.js",
+        "@@ -0,0 +1,2 @@",
+        "+export const realTime = true;",
+        "+export const updatedAt = 'now';",
+      ].join("\n"),
+    });
+
+    await app.drawer.pr.openCodeReview();
+    await expect(modal.fileTreeItem("src/realtimeUpdate.js")).toBeVisible();
+    await expect(modal.diffPane).toContainText("export const realTime = true;");
+  });
+
+  test("hides code review for merged PRs and archived workflows, and auto-closes on merge or archive", async ({
+    app,
+  }) => {
+    const baseSeed = createPopulatedSeed();
+    const project = baseSeed.projects[0];
+
+    const openTask = createTask({
+      id: 1,
+      project_id: project.id,
+      project_name: project.name,
+      project_path: project.path,
+      issue_key: "SF-101",
+      issue_summary: "Open PR task",
+      pr_url: "https://github.com/acme/klingkrunk/pull/101",
+      archived_at: null,
+    });
+    const mergedTask = createTask({
+      id: 2,
+      project_id: project.id,
+      project_name: project.name,
+      project_path: project.path,
+      issue_key: "SF-102",
+      issue_summary: "Merged PR task",
+      pr_url: "https://github.com/acme/klingkrunk/pull/102",
+      archived_at: null,
+    });
+    const archivedTask = createTask({
+      id: 3,
+      project_id: project.id,
+      project_name: project.name,
+      project_path: project.path,
+      issue_key: "SF-103",
+      issue_summary: "Archived PR task",
+      pr_url: "https://github.com/acme/klingkrunk/pull/103",
+      archived_at: "2026-12-09T12:00:00Z",
+    });
+    const archiveTargetTask = createTask({
+      id: 4,
+      project_id: project.id,
+      project_name: project.name,
+      project_path: project.path,
+      issue_key: "SF-104",
+      issue_summary: "Archive while open task",
+      pr_url: "https://github.com/acme/klingkrunk/pull/104",
+      archived_at: null,
+    });
+
+    const openDetails = createPrDetails({
+      number: 101,
+      state: "open",
+      title: "Open PR",
+      url: openTask.pr_url,
+    });
+    const mergedDetails = createPrDetails({
+      number: 102,
+      state: "merged",
+      title: "Merged PR",
+      url: mergedTask.pr_url,
+    });
+    const archivedDetails = createPrDetails({
+      number: 103,
+      state: "open",
+      title: "Archived Task PR",
+      url: archivedTask.pr_url,
+    });
+    const archiveTargetDetails = createPrDetails({
+      number: 104,
+      state: "open",
+      title: "Archive Target PR",
+      url: archiveTargetTask.pr_url,
+    });
+
+    await app.boot({
+      ...baseSeed,
+      tasks: [openTask, mergedTask, archivedTask, archiveTargetTask],
+      stepsByTask: {
+        1: createTaskSteps(1),
+        2: createTaskSteps(2),
+        3: createTaskSteps(3),
+        4: createTaskSteps(4),
+      },
+      prDetailsByTask: {
+        1: openDetails,
+        2: mergedDetails,
+        3: archivedDetails,
+        4: archiveTargetDetails,
+      },
+      prDetailsByUrl: {
+        [openTask.pr_url]: openDetails,
+        [mergedTask.pr_url]: mergedDetails,
+        [archivedTask.pr_url]: archivedDetails,
+        [archiveTargetTask.pr_url]: archiveTargetDetails,
+      },
+      prDiffByTask: {
+        1: createUnifiedDiff(),
+        4: createUnifiedDiff(),
+      },
+    });
+
+    // 1) Open PR shows the button and opens fullscreen code review
+    await app.sidebar.selectTask("SF-101");
+    await app.taskHeader.openPrDetails();
+    await expect(app.drawer.pr.root).toBeVisible();
+    await expect(app.drawer.pr.codeReviewButton).toBeVisible();
+    await app.drawer.pr.openCodeReview();
+
+    const modal = app.prCodeReviewModal;
+    await expect(modal.root).toBeVisible();
+    await expect(modal.fileTree).toBeVisible();
+
+    // 2) Merging the PR while code review is open closes the view and hides the button
+    await app.overrideCommand("get_task_pr_details", ({ prUrl }, state) => {
+      const details = state.prDetailsByUrl[prUrl];
+      if (prUrl === "https://github.com/acme/klingkrunk/pull/101" && details) {
+        return { ...details, state: "merged" };
+      }
+      return details;
+    });
+    await app.emitEvent("pr-updated", {
+      task_id: openTask.id,
+      pr_state: "merged",
+      draft: false,
+      merged: true,
+    });
+    await expect(modal.root).toBeHidden();
+    await expect(app.drawer.pr.codeReviewButton).toHaveCount(0);
+
+    // 3) Merged PR task hides the code review button
+    await app.sidebar.selectTask("SF-102");
+    await app.taskHeader.openPrDetails();
+    await expect(app.drawer.pr.root).toContainText("Merged");
+    await expect(app.drawer.pr.codeReviewButton).toHaveCount(0);
+
+    // 4) Archived workflow hides the code review button
+    await app.sidebar.toggleArchivedSection();
+    await app.sidebar.selectArchivedTask("SF-103");
+    await app.taskHeader.openPrDetails();
+    await expect(app.drawer.pr.root).toContainText("Pull Request · #103");
+    await expect(app.drawer.pr.codeReviewButton).toHaveCount(0);
+
+    // 5) Archiving an active workflow hides the code review button immediately
+    await app.sidebar.selectTask("SF-104");
+    await app.taskHeader.openPrDetails();
+    await expect(app.drawer.pr.codeReviewButton).toBeVisible();
+    await app.taskHeader.archiveTask();
+    await expect(app.taskHeader.archivedBadge).toBeVisible();
+    await expect(app.drawer.pr.codeReviewButton).toHaveCount(0);
   });
 });
