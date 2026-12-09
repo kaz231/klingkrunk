@@ -113,6 +113,7 @@ function tauriMockInitScript(initialSeed) {
       telemetryByTask,
       prDetailsByTask: s.prDetailsByTask ?? {},
       prDetailsByUrl: s.prDetailsByUrl ?? {},
+      prDiffByTask: s.prDiffByTask ?? {},
       prPollStatus: s.prPollStatus ?? {
         status: "idle",
         completed: 0,
@@ -1329,6 +1330,24 @@ function tauriMockInitScript(initialSeed) {
         review_threads_count: 0,
         comments: [],
       };
+    },
+
+    get_task_pr_diff: (args) => {
+      const taskId = args?.taskId;
+      const task = state.tasks.find((t) => t.id === taskId);
+      if (!task) {
+        throw new Error(`Task ${taskId} not found`);
+      }
+      if (!task.pr_url) {
+        throw new Error("Task does not have an active pull request");
+      }
+      if (Object.hasOwn(state.prDiffByTask, String(taskId))) {
+        return state.prDiffByTask[String(taskId)];
+      }
+      if (Object.hasOwn(state.prDiffByTask, taskId)) {
+        return state.prDiffByTask[taskId];
+      }
+      return "";
     },
 
     get_pr_poll_status: () => state.prPollStatus,

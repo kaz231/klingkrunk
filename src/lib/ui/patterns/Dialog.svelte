@@ -15,7 +15,8 @@
     preventClose = false,
     showCloseButton = true,
     closeAriaLabel = "Close dialog",
-    class: className = "max-w-md",
+    fullscreen = false,
+    class: className = "",
     bodyClass = "",
     footerClass = "",
     onClose = undefined,
@@ -62,12 +63,12 @@
   }
 
   function handlePointerDown(event) {
-    if (preventClose || supportsClosedBy || !dialogEl) return;
+    if (preventClose || fullscreen || supportsClosedBy || !dialogEl) return;
     pressedOutside = isOutsideDialog(event, dialogEl);
   }
 
   function handlePointerUp(event) {
-    if (preventClose || supportsClosedBy || !dialogEl) return;
+    if (preventClose || fullscreen || supportsClosedBy || !dialogEl) return;
     if (pressedOutside && isOutsideDialog(event, dialogEl)) {
       dialogEl.close();
     }
@@ -96,17 +97,23 @@
 
 <dialog
   bind:this={dialogEl}
-  closedby={preventClose ? "none" : "any"}
+  closedby={preventClose ? "none" : fullscreen ? "closerequest" : "any"}
   aria-labelledby={resolvedAriaLabelledby}
   aria-label={resolvedAriaLabelledby ? undefined : ariaLabel}
   oncancel={handleCancel}
   onclose={handleClose}
   onpointerdown={handlePointerDown}
   onpointerup={handlePointerUp}
-  class="m-auto w-full rounded-ui-2xl border border-border-subtle bg-surface-base p-0 text-text-primary shadow-2xl backdrop:bg-surface-backdrop backdrop:backdrop-blur-xs {className}"
+  class={fullscreen
+    ? `inset-0 m-0 h-dvh max-h-none w-full max-w-none rounded-none border-0 bg-surface-canvas p-0 text-text-primary ${className}`
+    : `m-auto w-full rounded-ui-2xl border border-border-subtle bg-surface-base p-0 text-text-primary shadow-2xl backdrop:bg-surface-backdrop backdrop:backdrop-blur-xs ${className || "max-w-md"}`}
   {...restProps}
 >
-  <div class="flex flex-col overflow-hidden">
+  <div
+    class={fullscreen
+      ? "flex h-full min-h-0 flex-col overflow-hidden"
+      : "flex flex-col overflow-hidden"}
+  >
     {#if header}
       {@render header({
         close: closeDialog,
@@ -141,7 +148,11 @@
       </header>
     {/if}
 
-    <div class="px-ui-6 py-ui-5 {bodyClass}">
+    <div
+      class={fullscreen
+        ? `flex min-h-0 flex-1 flex-col overflow-hidden ${bodyClass}`
+        : `px-ui-6 py-ui-5 ${bodyClass}`}
+    >
       {@render children?.({ close: closeDialog })}
     </div>
 

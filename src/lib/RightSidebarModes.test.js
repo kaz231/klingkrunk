@@ -2,6 +2,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/svelte";
 import { tick } from "svelte";
 import RightSidebar from "./RightSidebar.svelte";
+import { RIGHT_SIDEBAR_MODE } from "./rightSidebarConfig.js";
 
 beforeAll(() => {
   Element.prototype.getAnimations ??= () => [];
@@ -73,7 +74,7 @@ describe("RightSidebar 4-mode coverage", () => {
     const { rerender } = render(RightSidebar, {
       props: {
         open: true,
-        mode: "pr",
+        mode: RIGHT_SIDEBAR_MODE.PR,
         task,
         prLoading: true,
         prError: "Rate limited",
@@ -409,5 +410,66 @@ describe("RightSidebar 4-mode coverage", () => {
     expect(
       screen.getByText("Check for null before dereferencing."),
     ).toBeTruthy();
+  });
+
+  it("shows the Code review icon button with tooltip only in PR mode and invokes onOpenPrCodeReview", async () => {
+    const onOpenPrCodeReview = vi.fn();
+    const task = {
+      id: 7,
+      issue_key: "SF-7",
+      issue_summary: "Code review button",
+      pr_url: "https://github.com/org/repo/pull/7",
+    };
+    const step = {
+      step_key: "workflow_step_1",
+      step_type: "ai_agent",
+      title: "Implement",
+      status: "completed",
+      logs: "",
+    };
+
+    const { rerender } = render(RightSidebar, {
+      props: {
+        open: true,
+        mode: RIGHT_SIDEBAR_MODE.PR,
+        task,
+        prDetails: {
+          state: "open",
+          number: 7,
+          title: "Add code review",
+          url: task.pr_url,
+          checks_status: "none",
+          checks: [],
+          review_status: "none",
+          approvals_count: 0,
+          reviews: [],
+          comments_count: 0,
+          comments: [],
+        },
+        onOpenPrCodeReview,
+      },
+    });
+
+    const codeReviewBtn = screen.getByRole("button", { name: "Code review" });
+    expect(codeReviewBtn.getAttribute("title")).toBe("Code review");
+    await fireEvent.click(codeReviewBtn);
+    expect(onOpenPrCodeReview).toHaveBeenCalledTimes(1);
+
+    for (const otherMode of [
+      RIGHT_SIDEBAR_MODE.JIRA,
+      RIGHT_SIDEBAR_MODE.LOGS,
+      RIGHT_SIDEBAR_MODE.REVIEW,
+      RIGHT_SIDEBAR_MODE.PR_REVIEW,
+    ]) {
+      await rerender({
+        open: true,
+        mode: otherMode,
+        task,
+        step,
+        telemetry: { diff_snapshot: "" },
+        onOpenPrCodeReview,
+      });
+      expect(screen.queryByRole("button", { name: "Code review" })).toBeNull();
+    }
   });
 });

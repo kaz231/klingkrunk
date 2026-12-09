@@ -534,6 +534,65 @@ async fn get_git_info(path: String) -> Result<GitInfo, String> {
         .map_err(|e| e.to_string())
 }
 
+fn resolve_task_pr_diff_repo(
+    task: &Task,
+    head_ref: Option<&str>,
+) -> Result<(String, Option<String>), String> {
+    if task
+        .pr_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|u| !u.is_empty())
+        .is_none()
+    {
+        return Err("Task does not have an active pull request".to_string());
+    }
+
+    let normalized_head = head_ref
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+
+    if std::path::Path::new(&task.worktree_path).is_dir() {
+        return Ok((task.worktree_path.clone(), normalized_head));
+    }
+
+    if std::path::Path::new(&task.project_path).is_dir() {
+        let head = normalized_head.ok_or_else(|| {
+            "Worktree directory is unavailable and pull request head branch is unknown".to_string()
+        })?;
+        return Ok((task.project_path.clone(), Some(head)));
+    }
+
+    Err(format!(
+        "Repository directory not found for pull request (worktree: {})",
+        task.worktree_path
+    ))
+}
+
+#[tauri::command]
+async fn get_task_pr_diff(
+    task_id: i64,
+    base_ref: Option<String>,
+    head_ref: Option<String>,
+    state: State<'_, DbState>,
+) -> Result<String, String> {
+    let _ipc_guard = crate::diagnostics::ipc_guard("get_task_pr_diff");
+    let task = {
+        let conn = state.lock("get_task_pr_diff")?;
+        db::get_task(&conn, task_id)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| format!("Task {task_id} not found"))?
+    };
+
+    let (repo_path, resolved_head) = resolve_task_pr_diff_repo(&task, head_ref.as_deref())?;
+    tauri::async_runtime::spawn_blocking(move || {
+        git::get_pr_diff(&repo_path, base_ref.as_deref(), resolved_head.as_deref())
+    })
+    .await
+    .map_err(|e| format!("Failed to load pull request diff: {e}"))?
+}
+
 #[tauri::command]
 async fn detect_project_technologies(path: String) -> Result<techs::ProjectTechnologies, String> {
     let _ipc_guard = crate::diagnostics::ipc_guard("detect_project_technologies");
@@ -1141,6 +1200,7 @@ pub fn run() {
             generate_issue_draft,
             cancel_issue_draft,
             github_mcp::get_task_pr_details,
+            get_task_pr_diff,
             tauri_adapters::get_tracked_pr_statuses,
             tauri_adapters::refresh_tracked_prs,
             tauri_adapters::get_pr_poll_status,
@@ -1517,5 +1577,79 @@ mod tests {
         std::fs::write(&resolved, b"updated-data").unwrap();
         let resolved_again = resolve_and_migrate_db_path(&new_dir).unwrap();
         assert_eq!(std::fs::read(&resolved_again).unwrap(), b"updated-data");
+    }
+
+    #[test]
+    fn resolve_task_pr_diff_repo_validates_pr_url_and_paths() {
+        let tmp = test_support::tempdir().unwrap();
+        let project_dir = tmp.path().join("project");
+        let worktree_dir = tmp.path().join("worktree");
+        std::fs::create_dir_all(&project_dir).unwrap();
+        std::fs::create_dir_all(&worktree_dir).unwrap();
+
+        let base_task = Task {
+            id: 1,
+            project_id: 1,
+            project_name: "demo".to_string(),
+            project_path: project_dir.to_string_lossy().into_owned(),
+            issue_provider: "github".to_string(),
+            issue_repo: Some("acme/demo".to_string()),
+            issue_key: "#1".to_string(),
+            issue_summary: "Demo".to_string(),
+            issue_status: None,
+            issue_priority: None,
+            issue_type: None,
+            issue_assignee: None,
+            issue_description: String::new(),
+            issue_url: None,
+            worktree_name: "feat-1".to_string(),
+            worktree_path: worktree_dir.to_string_lossy().into_owned(),
+            additional_context: None,
+            pr_url: Some("https://github.com/acme/demo/pull/1".to_string()),
+            archived_at: None,
+            updated_at: String::new(),
+            created_at: String::new(),
+            has_in_progress_step: false,
+        };
+
+        // Prefers worktree when present
+        let (repo, head) = resolve_task_pr_diff_repo(&base_task, Some(" feat-1 ")).unwrap();
+        assert_eq!(repo, base_task.worktree_path);
+        assert_eq!(head.as_deref(), Some("feat-1"));
+
+        // Errors when pr_url is missing
+        let mut no_pr_task = base_task.clone();
+        no_pr_task.pr_url = None;
+        assert!(
+            resolve_task_pr_diff_repo(&no_pr_task, Some("feat-1"))
+                .unwrap_err()
+                .contains("active pull request")
+        );
+
+        // Falls back to project_path when worktree is removed and head_ref is provided
+        let mut archived_task = base_task;
+        archived_task.worktree_path = tmp.path().join("missing-wt").to_string_lossy().into_owned();
+        let (repo, head) = resolve_task_pr_diff_repo(&archived_task, Some("feat-1")).unwrap();
+        assert_eq!(repo, archived_task.project_path);
+        assert_eq!(head.as_deref(), Some("feat-1"));
+
+        // Errors when worktree is missing and head_ref is unknown
+        assert!(
+            resolve_task_pr_diff_repo(&archived_task, None)
+                .unwrap_err()
+                .contains("head branch is unknown")
+        );
+
+        // Errors when neither worktree nor project exists
+        archived_task.project_path = tmp
+            .path()
+            .join("missing-proj")
+            .to_string_lossy()
+            .into_owned();
+        assert!(
+            resolve_task_pr_diff_repo(&archived_task, Some("feat-1"))
+                .unwrap_err()
+                .contains("Repository directory not found")
+        );
     }
 }
