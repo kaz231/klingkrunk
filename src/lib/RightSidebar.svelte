@@ -1,5 +1,5 @@
 <script>
-  import { SideDrawer } from "$lib/ui";
+  import { Button, BUTTON_SIZE, BUTTON_VARIANT, SideDrawer } from "$lib/ui";
   import DiffReviewDrawer from "./drawer/DiffReviewDrawer.svelte";
   import IssueDetailDrawer from "./drawer/IssueDetailDrawer.svelte";
   import PrDetailsDrawer from "./drawer/PrDetailsDrawer.svelte";
@@ -26,6 +26,7 @@
     onRerunSetup,
     onRetrySlackNotification,
     onRefreshPr,
+    onOpenPrCodeReview = undefined,
     rerunningSetup = false,
   } = $props();
 
@@ -90,6 +91,31 @@
   }
 </script>
 
+{#snippet prHeaderActions()}
+  <Button
+    variant={BUTTON_VARIANT.GHOST}
+    size={BUTTON_SIZE.ICON}
+    onclick={() => onOpenPrCodeReview?.()}
+    aria-label="Code review"
+    title="Code review"
+    data-testid="pr-code-review-button"
+    class="shrink-0"
+  >
+    <svg
+      class="size-4"
+      viewBox="0 0 20 20"
+      fill="currentColor"
+      aria-hidden="true"
+    >
+      <path
+        fill-rule="evenodd"
+        d="M6.28 5.22a.75.75 0 0 1 0 1.06L2.56 10l3.72 3.72a.75.75 0 0 1-1.06 1.06L.97 10.53a.75.75 0 0 1 0-1.06l4.25-4.25a.75.75 0 0 1 1.06 0Zm7.44 0a.75.75 0 0 1 1.06 0l4.25 4.25a.75.75 0 0 1 0 1.06l-4.25 4.25a.75.75 0 0 1-1.06-1.06L17.44 10l-3.72-3.72a.75.75 0 0 1 0-1.06ZM11.377 2.011a.75.75 0 0 1 .612.867l-2.5 14.5a.75.75 0 0 1-1.478-.255l2.5-14.5a.75.75 0 0 1 .866-.612Z"
+        clip-rule="evenodd"
+      />
+    </svg>
+  </Button>
+{/snippet}
+
 <SideDrawer
   open={shouldShow}
   title={drawerTitle}
@@ -97,6 +123,9 @@
   {defaultWidthRem}
   handleAriaLabel="Resize right sidebar"
   handleTestId="right-sidebar-resize-handle"
+  headerActions={renderedMode === RIGHT_SIDEBAR_MODE.PR
+    ? prHeaderActions
+    : undefined}
   {onClose}
   onAfterClose={handleAfterClose}
   data-right-sidebar=""

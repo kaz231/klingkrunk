@@ -660,6 +660,139 @@ pub fn list_remote_branches(repo_path: &str) -> Vec<String> {
     branches
 }
 
+fn validate_git_ref_input(raw: &str, label: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(format!("{label} cannot be empty"));
+    }
+    if trimmed.starts_with('-')
+        || trimmed.contains("..")
+        || trimmed.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return Err(format!("Invalid {label}: {trimmed}"));
+    }
+    Ok(trimmed.to_string())
+}
+
+fn resolve_git_commit(path: &Path, candidate: &str) -> Option<String> {
+    let target = format!("{candidate}^{{commit}}");
+    run_git(path, &["rev-parse", "--verify", "--quiet", &target])
+}
+
+fn resolve_pr_base_commit(path: &Path, base_ref: Option<&str>) -> Result<String, String> {
+    if let Some(raw) = base_ref.map(str::trim).filter(|s| !s.is_empty()) {
+        let valid = validate_git_ref_input(raw, "base branch")?;
+        let mut candidates = Vec::new();
+        if let Some(stripped) = valid.strip_prefix("origin/") {
+            candidates.push(valid.clone());
+            if !stripped.is_empty() {
+                candidates.push(stripped.to_string());
+            }
+        } else {
+            candidates.push(format!("origin/{valid}"));
+            candidates.push(valid.clone());
+        }
+        return candidates
+            .iter()
+            .find_map(|cand| resolve_git_commit(path, cand))
+            .ok_or_else(|| format!("Base branch '{valid}' not found in repository"));
+    }
+
+    let mut candidates = Vec::new();
+    if let Some(origin_head) = run_git(
+        path,
+        &["symbolic-ref", "--short", "refs/remotes/origin/HEAD"],
+    ) {
+        let trimmed = origin_head.trim();
+        if !trimmed.is_empty() {
+            candidates.push(trimmed.to_string());
+            if let Some(stripped) = trimmed.strip_prefix("origin/")
+                && !stripped.is_empty()
+                && !candidates.iter().any(|c| c == stripped)
+            {
+                candidates.push(stripped.to_string());
+            }
+        }
+    }
+    for fallback in ["origin/main", "main", "origin/master", "master"] {
+        if !candidates.iter().any(|c| c == fallback) {
+            candidates.push(fallback.to_string());
+        }
+    }
+
+    candidates
+        .iter()
+        .find_map(|cand| resolve_git_commit(path, cand))
+        .ok_or_else(|| {
+            "Could not resolve a base branch (tried origin/HEAD, main, master)".to_string()
+        })
+}
+
+fn resolve_pr_head_commit(path: &Path, head_ref: Option<&str>) -> Result<String, String> {
+    if let Some(raw) = head_ref.map(str::trim).filter(|s| !s.is_empty()) {
+        let valid = validate_git_ref_input(raw, "head branch")?;
+        let mut candidates = vec![valid.clone()];
+        if !valid.starts_with("origin/") {
+            candidates.push(format!("origin/{valid}"));
+        }
+        return candidates
+            .iter()
+            .find_map(|cand| resolve_git_commit(path, cand))
+            .ok_or_else(|| format!("Head branch '{valid}' not found in repository"));
+    }
+
+    resolve_git_commit(path, "HEAD")
+        .ok_or_else(|| "Could not resolve HEAD commit in repository".to_string())
+}
+
+/// Returns the unified `git diff` for a pull request (`base...head`) inside `folder_path`.
+pub fn get_pr_diff(
+    folder_path: &str,
+    base_ref: Option<&str>,
+    head_ref: Option<&str>,
+) -> Result<String, String> {
+    let path = Path::new(folder_path);
+    if !path.is_dir() {
+        return Err(format!(
+            "Repository directory does not exist: {folder_path}"
+        ));
+    }
+
+    let is_inside_work_tree = run_git(path, &["rev-parse", "--is-inside-work-tree"])
+        .map(|s| s == "true")
+        .unwrap_or(false);
+    if !is_inside_work_tree {
+        return Err(format!("Path is not a git repository: {folder_path}"));
+    }
+
+    let base_sha = resolve_pr_base_commit(path, base_ref)?;
+    let head_sha = resolve_pr_head_commit(path, head_ref)?;
+    let range = format!("{base_sha}...{head_sha}");
+
+    let output = git_command(Some(path))
+        .args([
+            "-c",
+            "core.quotePath=false",
+            "diff",
+            "--no-color",
+            "--no-ext-diff",
+            &range,
+        ])
+        .output()
+        .map_err(|e| format!("Failed to execute `git diff` in `{folder_path}`: {e}"))?;
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        return Err(if stderr.is_empty() {
+            format!("`git diff` failed for range {range}")
+        } else {
+            format!("`git diff` failed: {stderr}")
+        });
+    }
+
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -965,5 +1098,133 @@ mod tests {
             .collect();
         assert!(!non_hermetic_envs.contains_key("GIT_CONFIG_GLOBAL"));
         assert!(!non_hermetic_envs.contains_key("GIT_CONFIG_SYSTEM"));
+    }
+
+    #[test]
+    fn test_get_pr_diff_returns_unified_diff_and_resolves_remote_and_default_base() {
+        let tmp = crate::test_support::tempdir().unwrap();
+        let dir = tmp.path();
+        let path_str = dir.to_str().unwrap();
+        git(dir, &["init", "-b", "main"]);
+        git(dir, &["config", "user.email", "test@example.com"]);
+        git(dir, &["config", "user.name", "Test User"]);
+
+        fs::write(
+            dir.join("app.rs"),
+            "fn main() {\n    println!(\"v1\");\n}\n",
+        )
+        .unwrap();
+        git(dir, &["add", "app.rs"]);
+        git(dir, &["commit", "-m", "init"]);
+        let base_sha = get_head_commit(path_str).unwrap();
+
+        // Create remote ref origin/main so origin/<base> resolution is also covered
+        git(dir, &["update-ref", "refs/remotes/origin/main", &base_sha]);
+
+        git(dir, &["checkout", "-b", "feat/pr-diff"]);
+        fs::write(
+            dir.join("app.rs"),
+            "fn main() {\n    println!(\"v2\");\n}\n",
+        )
+        .unwrap();
+        fs::write(dir.join("extra.txt"), "added line\n").unwrap();
+        git(dir, &["add", "app.rs", "extra.txt"]);
+        git(dir, &["commit", "-m", "feature commit"]);
+
+        // Explicit base and head
+        let diff = get_pr_diff(path_str, Some("main"), Some("feat/pr-diff")).unwrap();
+        assert!(diff.contains("diff --git a/app.rs b/app.rs"));
+        assert!(diff.contains("-    println!(\"v1\");"));
+        assert!(diff.contains("+    println!(\"v2\");"));
+        assert!(diff.contains("diff --git a/extra.txt b/extra.txt"));
+        assert!(diff.contains("+added line"));
+
+        // Default base (None) and HEAD (None)
+        let default_diff = get_pr_diff(path_str, None, None).unwrap();
+        assert_eq!(default_diff, diff);
+
+        // Origin-prefixed base_ref
+        let origin_diff = get_pr_diff(path_str, Some("origin/main"), None).unwrap();
+        assert_eq!(origin_diff, diff);
+
+        // Three-dot merge-base ignores unrelated commits added directly to main after branch point
+        git(dir, &["checkout", "main"]);
+        fs::write(dir.join("main_only.txt"), "main only\n").unwrap();
+        git(dir, &["add", "main_only.txt"]);
+        git(dir, &["commit", "-m", "main advance"]);
+        let advanced_main = get_head_commit(path_str).unwrap();
+        git(
+            dir,
+            &["update-ref", "refs/remotes/origin/main", &advanced_main],
+        );
+
+        let three_dot_diff = get_pr_diff(path_str, Some("main"), Some("feat/pr-diff")).unwrap();
+        assert!(!three_dot_diff.contains("main_only.txt"));
+        assert!(three_dot_diff.contains("extra.txt"));
+    }
+
+    #[test]
+    fn test_get_pr_diff_empty_when_no_changes() {
+        let tmp = crate::test_support::tempdir().unwrap();
+        let dir = tmp.path();
+        let path_str = dir.to_str().unwrap();
+        git(dir, &["init", "-b", "main"]);
+        git(dir, &["config", "user.email", "test@example.com"]);
+        git(dir, &["config", "user.name", "Test User"]);
+
+        fs::write(dir.join("README.md"), "# Same\n").unwrap();
+        git(dir, &["add", "README.md"]);
+        git(dir, &["commit", "-m", "init"]);
+
+        git(dir, &["checkout", "-b", "feat/no-changes"]);
+        let diff = get_pr_diff(path_str, Some("main"), Some("feat/no-changes")).unwrap();
+        assert!(diff.is_empty());
+    }
+
+    #[test]
+    fn test_get_pr_diff_error_paths() {
+        let tmp = crate::test_support::tempdir().unwrap();
+        let base = tmp.path();
+
+        // Non-existent directory
+        let missing = base.join("missing");
+        let missing_err = get_pr_diff(missing.to_str().unwrap(), None, None).unwrap_err();
+        assert!(missing_err.contains("does not exist"));
+
+        // Non-git directory
+        let non_git_err = get_pr_diff(base.to_str().unwrap(), None, None).unwrap_err();
+        assert!(non_git_err.contains("not a git repository"));
+
+        // Git repo with unborn HEAD / missing branches
+        let repo = base.join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        git(&repo, &["init", "-b", "main"]);
+        git(&repo, &["config", "user.email", "test@example.com"]);
+        git(&repo, &["config", "user.name", "Test User"]);
+        fs::write(repo.join("README.md"), "# Test\n").unwrap();
+        git(&repo, &["add", "README.md"]);
+        git(&repo, &["commit", "-m", "init"]);
+
+        let repo_str = repo.to_str().unwrap();
+
+        let bad_base = get_pr_diff(repo_str, Some("nonexistent-base"), None).unwrap_err();
+        assert!(bad_base.contains("Base branch 'nonexistent-base' not found"));
+
+        let bad_head = get_pr_diff(repo_str, Some("main"), Some("nonexistent-head")).unwrap_err();
+        assert!(bad_head.contains("Head branch 'nonexistent-head' not found"));
+
+        let injection_base = get_pr_diff(repo_str, Some("--output=/tmp/x"), None).unwrap_err();
+        assert!(injection_base.contains("Invalid base branch"));
+
+        let range_head = get_pr_diff(repo_str, Some("main"), Some("a..b")).unwrap_err();
+        assert!(range_head.contains("Invalid head branch"));
+
+        // Orphan branch with no merge base
+        git(&repo, &["checkout", "--orphan", "orphan"]);
+        fs::write(repo.join("orphan.txt"), "orphan\n").unwrap();
+        git(&repo, &["add", "orphan.txt"]);
+        git(&repo, &["commit", "-m", "orphan init"]);
+        let orphan_err = get_pr_diff(repo_str, Some("main"), Some("orphan")).unwrap_err();
+        assert!(orphan_err.contains("git diff"));
     }
 }

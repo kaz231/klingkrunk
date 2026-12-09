@@ -3,6 +3,9 @@ export class PrDetailsDrawer {
     this.page = page;
     this.root = page.locator("aside[aria-label='Pull request details']");
     this.closeButton = this.root.getByRole("button", { name: "Close sidebar" });
+    this.codeReviewButton = this.root.getByRole("button", {
+      name: "Code review",
+    });
     this.refreshButton = this.root.getByRole("button", { name: "Refresh" });
     this.commentsBadge = this.root.getByTestId("pr-drawer-comments-badge");
   }
@@ -17,6 +20,10 @@ export class PrDetailsDrawer {
 
   link(name) {
     return this.root.getByRole("link", { name });
+  }
+
+  async openCodeReview() {
+    await this.codeReviewButton.click();
   }
 
   async refresh() {

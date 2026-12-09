@@ -38,6 +38,7 @@
   import TerminalViewport from "./lib/TerminalViewport.svelte";
   import TaskView from "./lib/TaskView.svelte";
   import RightSidebar from "./lib/RightSidebar.svelte";
+  import PrCodeReviewView from "./lib/PrCodeReviewView.svelte";
   import StatusFooter from "./lib/StatusFooter.svelte";
   import ForceArchiveDialog from "./lib/ForceArchiveDialog.svelte";
   import GithubReconnectDialog from "./lib/GithubReconnectDialog.svelte";
@@ -54,6 +55,7 @@
   let createTaskPrefill = $state(null);
   let taskToDelete = $state(null);
   let rightSidebar = $state(null);
+  let prCodeReviewOpen = $state(false);
   let toast = $state(null);
   let toastSeq = 0;
 
@@ -105,6 +107,9 @@
             (rightSidebar?.type === "logs" || rightSidebar?.type === "review")
           ) {
             rightSidebar = null;
+          }
+          if (id !== tasksStore.selectedTaskId) {
+            prCodeReviewOpen = false;
           }
           tasksStore.selectTask(id);
           tasksStore.setErrorMsg("");
@@ -498,6 +503,20 @@
       onRefreshPr={() =>
         tasksStore.selectedTask &&
         tasksStore.loadTaskPrDetails(tasksStore.selectedTask)}
+      onOpenPrCodeReview={() => {
+        if (tasksStore.selectedTask) {
+          prCodeReviewOpen = true;
+        }
+      }}
+    />
+
+    <PrCodeReviewView
+      open={prCodeReviewOpen &&
+        activeView === APP_VIEW.TASK &&
+        tasksStore.selectedTask !== null}
+      task={tasksStore.selectedTask}
+      prDetails={tasksStore.selectedTaskPrDetails}
+      onClose={() => (prCodeReviewOpen = false)}
     />
 
     <ForceArchiveDialog
