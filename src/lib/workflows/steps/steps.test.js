@@ -8,6 +8,7 @@ import {
   makeJsScriptStep,
   makeMakefileStep,
   makeScriptStep,
+  makeUpdatePrDescriptionStep,
 } from "../stepSchema.js";
 import {
   buildStepAddOptions,
@@ -94,9 +95,40 @@ describe("workflows/steps", () => {
       isValid: true,
       isGo: true,
     });
+    expect(
+      isStepConfigValid(makeUpdatePrDescriptionStep("", null, context)),
+    ).toBe(true);
+    expect(
+      isStepConfigValid({
+        stepType: WORKFLOW_STEP_TYPE.UPDATE_PR_DESCRIPTION,
+        agent: "  ",
+      }),
+    ).toBe(false);
+    expect(
+      summarizeWorkflowStep(
+        makeUpdatePrDescriptionStep(
+          "Sync PR",
+          { agent: "claude", base_branch: "main" },
+          context,
+        ),
+        { project: { github_connector_id: "gh-1" }, context },
+      ),
+    ).toMatchObject({
+      typeLabel: "Update PR Description",
+      title: "Sync PR",
+      subtitle: "Claude Code → main",
+      warning: "",
+      isValid: true,
+    });
+    expect(
+      summarizeWorkflowStep(makeUpdatePrDescriptionStep("", null, context), {
+        project: null,
+        context,
+      }).warning,
+    ).toBe("No GitHub account assigned to project");
   });
 
-  it("excludes create_pull_request from review step options and detects review sub-workflows", () => {
+  it("excludes create_pull_request from review step options, restricts update_pr_description to sub-workflows, and detects review sub-workflows", () => {
     const mainOptions = buildStepAddOptions({
       includeCreatePr: true,
       context,
@@ -104,6 +136,9 @@ describe("workflows/steps", () => {
     });
     expect(mainOptions.map((o) => o.stepType)).toContain(
       WORKFLOW_STEP_TYPE.CREATE_PULL_REQUEST,
+    );
+    expect(mainOptions.map((o) => o.stepType)).not.toContain(
+      WORKFLOW_STEP_TYPE.UPDATE_PR_DESCRIPTION,
     );
 
     const reviewOptions = buildStepAddOptions({
@@ -113,6 +148,18 @@ describe("workflows/steps", () => {
     });
     expect(reviewOptions.map((o) => o.stepType)).not.toContain(
       WORKFLOW_STEP_TYPE.CREATE_PULL_REQUEST,
+    );
+    expect(reviewOptions.map((o) => o.stepType)).toContain(
+      WORKFLOW_STEP_TYPE.UPDATE_PR_DESCRIPTION,
+    );
+
+    const manualOptions = buildStepAddOptions({
+      includeCreatePr: false,
+      context,
+      kind: "manual_step",
+    });
+    expect(manualOptions.map((o) => o.stepType)).toContain(
+      WORKFLOW_STEP_TYPE.UPDATE_PR_DESCRIPTION,
     );
 
     const pr = makeCreatePrStep("PR", null, context);

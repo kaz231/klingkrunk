@@ -504,6 +504,7 @@ mod tests {
             github_config: Some(cfg.clone()),
             commit_push_config: None,
             create_pr_config: None,
+            update_pr_description_config: None,
             js_script_config: None,
             js_install_config: None,
             makefile_config: None,

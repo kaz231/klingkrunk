@@ -12,6 +12,7 @@ import { jsScriptStep } from "./jsScript.js";
 import { makefileStep } from "./makefile.js";
 import { scriptStep } from "./script.js";
 import { WORKFLOW_STEP_TYPE } from "./shared.js";
+import { updatePrDescriptionStep } from "./updatePrDescription.js";
 
 export { hasVisibleReviewSubWorkflow, WORKFLOW_STEP_TYPE };
 
@@ -24,6 +25,7 @@ const STEP_DEFINITIONS = Object.freeze([
   githubMcpStep,
   commitPushStep,
   createPullRequestStep,
+  updatePrDescriptionStep,
   jsInstallStep,
   jsScriptStep,
   makefileStep,
@@ -75,8 +77,10 @@ export function summarizeWorkflowStep(step, opts = {}) {
  * }} params
  */
 export function buildStepAddOptions({ includeCreatePr, context = {}, kind }) {
-  const base = CATALOG_STEPS.filter(
-    (def) => includeCreatePr || def.allowInReviewSubWorkflow,
+  const base = CATALOG_STEPS.filter((def) =>
+    includeCreatePr
+      ? def.allowInMainWorkflow !== false
+      : def.allowInReviewSubWorkflow,
   ).map((def) => {
     const catalog = /** @type {NonNullable<StepDefinition["catalog"]>} */ (
       def.catalog

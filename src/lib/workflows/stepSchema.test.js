@@ -33,6 +33,7 @@ import {
   createWorkflowStep,
   defaultPrBaseBranch,
   formatCommitPreview,
+  getWorkflowValidationError,
   formatJsCommandPreview,
   formatJsInstallPreview,
   formatMakefileCommandPreview,
@@ -600,6 +601,7 @@ describe("loadWorkflowSteps & serializeWorkflowSteps", () => {
       github_config: null,
       commit_push_config: null,
       create_pr_config: null,
+      update_pr_description_config: null,
       js_script_config: null,
       js_install_config: null,
       makefile_config: null,
@@ -1477,6 +1479,7 @@ describe("CWD helpers, previews, and form utilities", () => {
       github_config: null,
       commit_push_config: null,
       create_pr_config: null,
+      update_pr_description_config: null,
       js_script_config: null,
       js_install_config: null,
       makefile_config: {
@@ -1507,5 +1510,118 @@ describe("CWD helpers, previews, and form utilities", () => {
         techInfo: { go: { detected: true, makefiles: goMakefiles } },
       }).goMakefiles,
     ).toEqual(goMakefiles);
+  });
+
+  it("supports update_pr_description validation, sub-workflow serialization, and top-level rejection", () => {
+    const created = createWorkflowStep("update_pr_description", {
+      llmModels: [{ id: "qwen3-4b-instruct-2507", name: "Qwen 3" }],
+    });
+    expect(created).toMatchObject({
+      stepType: "update_pr_description",
+      agent: "local",
+      model: "qwen3-4b-instruct-2507",
+      baseBranch: "",
+    });
+
+    // Top-level usage is rejected by both getWorkflowValidationError and canSaveWorkflow
+    const topLevelForm = {
+      name: "WF",
+      branchTemplate: "{key}",
+      steps: [created],
+    };
+    expect(getWorkflowValidationError(topLevelForm)).toBe(
+      "Update PR Description steps can only be used inside PR sub-workflows.",
+    );
+    expect(canSaveWorkflow(topLevelForm)).toBe(false);
+
+    // Valid inside PR review_sub_workflow and manual_sub_workflows
+    const hydrated = loadWorkflowSteps([
+      {
+        step_type: "create_pull_request",
+        label: "Create PR",
+        create_pr_config: {
+          template_path: null,
+          custom_template: "{summary}",
+          prompt: "Summarize",
+          agent: "local",
+          base_branch: "main",
+          draft: false,
+          review_sub_workflow: [
+            {
+              step_type: "update_pr_description",
+              label: "Sync PR",
+              update_pr_description_config: {
+                prompt: "  Keep updated  ",
+                agent: "claude",
+                model: "claude-sonnet-4-5",
+                effort: "high",
+                base_branch: "main",
+              },
+            },
+          ],
+          manual_sub_workflows: [
+            {
+              id: "sync",
+              name: "Sync",
+              steps: [
+                {
+                  step_type: "update_pr_description",
+                  label: null,
+                  update_pr_description_config: {
+                    prompt: "Manual sync",
+                    agent: "antigravity",
+                    model: "gemini-4-neon-high",
+                    effort: "high",
+                    base_branch: null,
+                  },
+                },
+              ],
+            },
+          ],
+        },
+      },
+    ]);
+
+    expect(
+      getWorkflowValidationError({
+        name: "PR Flow",
+        branchTemplate: "{key}",
+        steps: hydrated,
+      }),
+    ).toBeNull();
+    expect(
+      canSaveWorkflow({
+        name: "PR Flow",
+        branchTemplate: "{key}",
+        steps: hydrated,
+      }),
+    ).toBe(true);
+
+    const serialized = serializeWorkflowSteps(hydrated);
+    expect(serialized[0].create_pr_config.review_sub_workflow[0]).toMatchObject(
+      {
+        step_type: "update_pr_description",
+        label: "Sync PR",
+        update_pr_description_config: {
+          prompt: "Keep updated",
+          agent: "claude",
+          model: "claude-sonnet-4-5",
+          effort: "high",
+          base_branch: "main",
+        },
+      },
+    );
+    expect(
+      serialized[0].create_pr_config.manual_sub_workflows[0].steps[0],
+    ).toMatchObject({
+      step_type: "update_pr_description",
+      update_pr_description_config: {
+        prompt: "Manual sync",
+        agent: "antigravity",
+        model: "gemini-4-neon-high",
+        effort: null,
+        base_branch: null,
+      },
+    });
   });
 });

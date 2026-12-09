@@ -422,6 +422,7 @@ mod tests {
                     review_sub_workflow: Vec::new(),
                     manual_sub_workflows: Vec::new(),
                 }),
+                update_pr_description_config: None,
                 js_script_config: None,
                 js_install_config: None,
                 makefile_config: None,

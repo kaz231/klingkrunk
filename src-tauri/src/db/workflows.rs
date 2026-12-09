@@ -2,7 +2,8 @@ use crate::workflow_spec::{
     AiAgentConfig, CommitPushStepConfig, CreatePullRequestStepConfig, GithubMcpStepConfig,
     IssueUpdateConfig, JsInstallStepConfig, JsScriptStepConfig, MakefileStepConfig,
     ManualSubWorkflowConfig, STEP_TYPE_MAKEFILE, STEP_TYPE_MANUAL_SUB_WORKFLOW,
-    SlackNotificationConfig, WorkflowStepInput, validate_workflow_inputs,
+    STEP_TYPE_UPDATE_PR_DESCRIPTION, SlackNotificationConfig, UpdatePrDescriptionStepConfig,
+    WorkflowStepInput, validate_workflow_inputs,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -19,6 +20,7 @@ pub struct WorkflowStep {
     pub github_config: Option<GithubMcpStepConfig>,
     pub commit_push_config: Option<CommitPushStepConfig>,
     pub create_pr_config: Option<CreatePullRequestStepConfig>,
+    pub update_pr_description_config: Option<UpdatePrDescriptionStepConfig>,
     pub js_script_config: Option<JsScriptStepConfig>,
     pub js_install_config: Option<JsInstallStepConfig>,
     pub makefile_config: Option<MakefileStepConfig>,
@@ -95,6 +97,13 @@ fn build_workflow_step(
     } else {
         None
     };
+    let update_pr_description_config = if step_type == STEP_TYPE_UPDATE_PR_DESCRIPTION {
+        config_json
+            .as_deref()
+            .and_then(|raw| serde_json::from_str::<UpdatePrDescriptionStepConfig>(raw).ok())
+    } else {
+        None
+    };
     let js_script_config = if step_type == "js_script" {
         config_json
             .as_deref()
@@ -127,6 +136,7 @@ fn build_workflow_step(
         github_config,
         commit_push_config,
         create_pr_config,
+        update_pr_description_config,
         js_script_config,
         js_install_config,
         makefile_config,
@@ -158,6 +168,7 @@ fn workflow_step_to_input(step: &WorkflowStep) -> WorkflowStepInput {
         github_config: step.github_config.clone(),
         commit_push_config: step.commit_push_config.clone(),
         create_pr_config: step.create_pr_config.clone(),
+        update_pr_description_config: step.update_pr_description_config.clone(),
         js_script_config: step.js_script_config.clone(),
         js_install_config: step.js_install_config.clone(),
         makefile_config: step.makefile_config.clone(),
@@ -500,6 +511,12 @@ fn serialize_step_node_config(step: &WorkflowStepInput) -> Result<Option<String>
             .map(serde_json::to_string)
             .transpose()
             .map_err(|e| e.to_string()),
+        STEP_TYPE_UPDATE_PR_DESCRIPTION => step
+            .update_pr_description_config
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(|e| e.to_string()),
         "ai_agent" => step
             .config
             .as_ref()
@@ -764,6 +781,7 @@ mod tests {
             github_config: None,
             commit_push_config: None,
             create_pr_config: None,
+            update_pr_description_config: None,
             js_script_config: None,
             js_install_config: None,
             makefile_config: None,
@@ -798,6 +816,7 @@ mod tests {
                     github_config: None,
                     commit_push_config: None,
                     create_pr_config: None,
+                    update_pr_description_config: None,
                     js_script_config: None,
                     js_install_config: None,
                     makefile_config: None,
@@ -812,6 +831,7 @@ mod tests {
                     github_config: None,
                     commit_push_config: None,
                     create_pr_config: None,
+                    update_pr_description_config: None,
                     js_script_config: None,
                     js_install_config: None,
                     makefile_config: None,
@@ -861,6 +881,7 @@ mod tests {
                     github_config: None,
                     commit_push_config: None,
                     create_pr_config: None,
+                    update_pr_description_config: None,
                     js_script_config: None,
                     js_install_config: None,
                     makefile_config: None,
@@ -883,6 +904,7 @@ mod tests {
                     github_config: None,
                     commit_push_config: None,
                     create_pr_config: None,
+                    update_pr_description_config: None,
                     js_script_config: None,
                     js_install_config: None,
                     makefile_config: None,
@@ -979,6 +1001,7 @@ mod tests {
                     github_config: None,
                     commit_push_config: None,
                     create_pr_config: None,
+                    update_pr_description_config: None,
                     js_script_config: None,
                     js_install_config: None,
                     makefile_config: None,
@@ -1001,6 +1024,7 @@ mod tests {
                     github_config: None,
                     commit_push_config: None,
                     create_pr_config: None,
+                    update_pr_description_config: None,
                     js_script_config: Some(JsScriptStepConfig {
                         package_manager: "pnpm".to_string(),
                         script: "verify:fast".to_string(),
@@ -1126,6 +1150,7 @@ mod tests {
                                 github_config: None,
                                 commit_push_config: None,
                                 create_pr_config: None,
+                                update_pr_description_config: None,
                                 js_script_config: None,
                                 js_install_config: None,
                                 makefile_config: None,
@@ -1148,6 +1173,7 @@ mod tests {
                     },
                 ],
             }),
+            update_pr_description_config: None,
             js_script_config: None,
             js_install_config: None,
             makefile_config: None,
@@ -1221,6 +1247,7 @@ mod tests {
                 github_config: None,
                 commit_push_config: None,
                 create_pr_config: None,
+                update_pr_description_config: None,
                 js_script_config: None,
                 js_install_config: None,
                 makefile_config: Some(MakefileStepConfig {
@@ -1247,6 +1274,126 @@ mod tests {
                 target: "test".to_string(),
                 args: "-v".to_string(),
             })
+        );
+    }
+
+    #[test]
+    fn create_and_list_workflow_round_trips_update_pr_description_in_sub_workflows() {
+        let base = crate::test_support::tempdir().unwrap();
+        let proj_dir = base.path().join("proj-update-pr");
+        std::fs::create_dir_all(&proj_dir).unwrap();
+        let conn = Connection::open_in_memory().unwrap();
+        crate::db::init_schema(&conn).unwrap();
+        let proj = crate::db::add_project(&conn, proj_dir.to_str().unwrap()).unwrap();
+
+        let review_update_step = WorkflowStepInput {
+            step_type: STEP_TYPE_UPDATE_PR_DESCRIPTION.to_string(),
+            label: Some("Update PR Description".to_string()),
+            command: String::new(),
+            config: None,
+            github_config: None,
+            commit_push_config: None,
+            create_pr_config: None,
+            update_pr_description_config: Some(UpdatePrDescriptionStepConfig {
+                prompt: "Update PR from review fixes".to_string(),
+                agent: "local".to_string(),
+                model: Some("qwen3-4b-instruct-2507".to_string()),
+                effort: None,
+                base_branch: Some("main".to_string()),
+            }),
+            js_script_config: None,
+            js_install_config: None,
+            makefile_config: None,
+            slack_notification: None,
+            issue_update: None,
+        };
+
+        let manual_update_step = WorkflowStepInput {
+            step_type: STEP_TYPE_UPDATE_PR_DESCRIPTION.to_string(),
+            label: None,
+            command: String::new(),
+            config: None,
+            github_config: None,
+            commit_push_config: None,
+            create_pr_config: None,
+            update_pr_description_config: Some(UpdatePrDescriptionStepConfig {
+                prompt: String::new(),
+                agent: "claude".to_string(),
+                model: None,
+                effort: Some("medium".to_string()),
+                base_branch: None,
+            }),
+            js_script_config: None,
+            js_install_config: None,
+            makefile_config: None,
+            slack_notification: None,
+            issue_update: None,
+        };
+
+        let pr_step = WorkflowStepInput {
+            step_type: "create_pull_request".to_string(),
+            label: Some("Create PR".to_string()),
+            command: String::new(),
+            config: None,
+            github_config: None,
+            commit_push_config: None,
+            create_pr_config: Some(CreatePullRequestStepConfig {
+                template_path: None,
+                custom_template: "{summary}".to_string(),
+                prompt: "Summarize".to_string(),
+                agent: "local".to_string(),
+                model: None,
+                effort: None,
+                base_branch: Some("main".to_string()),
+                draft: false,
+                review_sub_workflow: vec![review_update_step],
+                manual_sub_workflows: vec![ManualSubWorkflowConfig {
+                    id: "sync_pr".to_string(),
+                    name: "Sync PR".to_string(),
+                    steps: vec![manual_update_step],
+                }],
+            }),
+            update_pr_description_config: None,
+            js_script_config: None,
+            js_install_config: None,
+            makefile_config: None,
+            slack_notification: None,
+            issue_update: None,
+        };
+
+        let created = create_workflow(
+            &conn,
+            proj.id,
+            "PR Sync Flow",
+            true,
+            "feat/{key}",
+            Some("main"),
+            &[pr_step],
+        )
+        .unwrap();
+
+        let listed = list_workflows_for_project(&conn, proj.id).unwrap();
+        assert_eq!(listed, vec![created.clone()]);
+        let pr_cfg = created.steps[0].create_pr_config.as_ref().unwrap();
+        assert_eq!(
+            pr_cfg.review_sub_workflow[0].step_type,
+            STEP_TYPE_UPDATE_PR_DESCRIPTION
+        );
+        assert_eq!(
+            pr_cfg.review_sub_workflow[0]
+                .update_pr_description_config
+                .as_ref()
+                .unwrap()
+                .prompt,
+            "Update PR from review fixes"
+        );
+        assert_eq!(
+            pr_cfg.manual_sub_workflows[0].steps[0]
+                .update_pr_description_config
+                .as_ref()
+                .unwrap()
+                .agent,
+            "claude"
         );
     }
 }

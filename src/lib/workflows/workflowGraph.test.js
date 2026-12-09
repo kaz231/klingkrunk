@@ -294,6 +294,33 @@ describe("workflowGraph", () => {
     expect(reviewOpts.stepOptions.map((o) => o.stepType)).toContain(
       "commit_push",
     );
+    expect(reviewOpts.stepOptions.map((o) => o.stepType)).toContain(
+      "update_pr_description",
+    );
+    expect(mainOpts.stepOptions.map((o) => o.stepType)).not.toContain(
+      "update_pr_description",
+    );
+
+    // Manual branch end: includes update_pr_description
+    prStep.manualSubWorkflows = [
+      { localKey: 99, id: "sync", name: "Sync PR", steps: [] },
+    ];
+    const manualOpts = getAddableOptionsForTarget({
+      target: {
+        kind: ADD_TARGET_KIND.MANUAL_END,
+        parentLocalKey: 2,
+        manualLocalKey: 99,
+      },
+      form,
+      project: baseProject,
+      context: baseContext,
+    });
+    expect(manualOpts.stepOptions.map((o) => o.stepType)).toContain(
+      "update_pr_description",
+    );
+    expect(manualOpts.stepOptions.map((o) => o.stepType)).not.toContain(
+      "create_pull_request",
+    );
   });
 
   it("applies confirmed add options and returns the inserted node ID for selection", () => {

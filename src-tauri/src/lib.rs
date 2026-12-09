@@ -324,6 +324,7 @@ async fn create_task(
                     github_config: step.github_config,
                     commit_push_config: step.commit_push_config,
                     create_pr_config: step.create_pr_config,
+                    update_pr_description_config: step.update_pr_description_config,
                     js_script_config: step.js_script_config,
                     js_install_config: step.js_install_config,
                     makefile_config: step.makefile_config,
