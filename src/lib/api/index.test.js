@@ -124,6 +124,30 @@ describe("src/lib/api/ command wrappers", () => {
       { projectId: 4 },
     ],
     [
+      "listProjectLocalBranches",
+      () => projectsApi.listProjectLocalBranches(4),
+      "list_project_local_branches",
+      { projectId: 4 },
+    ],
+    [
+      "getProjectPullStatus",
+      () => projectsApi.getProjectPullStatus(4),
+      "get_project_pull_status",
+      { projectId: 4 },
+    ],
+    [
+      "switchProjectBranch",
+      () => projectsApi.switchProjectBranch(4, "feature/x"),
+      "switch_project_branch",
+      { projectId: 4, branch: "feature/x" },
+    ],
+    [
+      "pullProjectBranch",
+      () => projectsApi.pullProjectBranch(4),
+      "pull_project_branch",
+      { projectId: 4 },
+    ],
+    [
       "setProjectGithubAccount",
       () => projectsApi.setProjectGithubAccount(4, "gh-1"),
       "set_project_github_account",

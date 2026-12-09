@@ -597,19 +597,25 @@ fn list_project_workflows(
     db::list_workflows_for_project(&conn, project_id).map_err(|e| e.to_string())
 }
 
+fn resolve_project_path(
+    state: &State<'_, DbState>,
+    project_id: i64,
+    context: &'static str,
+) -> Result<String, String> {
+    let conn = state.lock(context)?;
+    let project = db::get_project(&conn, project_id)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("Project {project_id} not found"))?;
+    Ok(project.path)
+}
+
 #[tauri::command]
 async fn list_project_pr_templates(
     project_id: i64,
     state: State<'_, DbState>,
 ) -> Result<Vec<git::PrTemplateInfo>, String> {
     let _ipc_guard = crate::diagnostics::ipc_guard("list_project_pr_templates");
-    let project_path = {
-        let conn = state.lock("list_project_pr_templates")?;
-        let project = db::get_project(&conn, project_id)
-            .map_err(|e| e.to_string())?
-            .ok_or_else(|| format!("Project {project_id} not found"))?;
-        project.path
-    };
+    let project_path = resolve_project_path(&state, project_id, "list_project_pr_templates")?;
     tauri::async_runtime::spawn_blocking(move || git::list_pr_templates(&project_path))
         .await
         .map_err(|e| e.to_string())
@@ -621,16 +627,56 @@ async fn list_project_remote_branches(
     state: State<'_, DbState>,
 ) -> Result<Vec<String>, String> {
     let _ipc_guard = crate::diagnostics::ipc_guard("list_project_remote_branches");
-    let project_path = {
-        let conn = state.lock("list_project_remote_branches")?;
-        let project = db::get_project(&conn, project_id)
-            .map_err(|e| e.to_string())?
-            .ok_or_else(|| format!("Project {project_id} not found"))?;
-        project.path
-    };
+    let project_path = resolve_project_path(&state, project_id, "list_project_remote_branches")?;
     tauri::async_runtime::spawn_blocking(move || git::list_remote_branches(&project_path))
         .await
         .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn list_project_local_branches(
+    project_id: i64,
+    state: State<'_, DbState>,
+) -> Result<Vec<String>, String> {
+    let _ipc_guard = crate::diagnostics::ipc_guard("list_project_local_branches");
+    let project_path = resolve_project_path(&state, project_id, "list_project_local_branches")?;
+    tauri::async_runtime::spawn_blocking(move || git::list_local_branches(&project_path))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn get_project_pull_status(
+    project_id: i64,
+    state: State<'_, DbState>,
+) -> Result<git::PullStatus, String> {
+    let _ipc_guard = crate::diagnostics::ipc_guard("get_project_pull_status");
+    let project_path = resolve_project_path(&state, project_id, "get_project_pull_status")?;
+    tauri::async_runtime::spawn_blocking(move || git::get_pull_status(&project_path))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn switch_project_branch(
+    project_id: i64,
+    branch: String,
+    state: State<'_, DbState>,
+) -> Result<(), String> {
+    let _ipc_guard = crate::diagnostics::ipc_guard("switch_project_branch");
+    let project_path = resolve_project_path(&state, project_id, "switch_project_branch")?;
+    tauri::async_runtime::spawn_blocking(move || git::switch_local_branch(&project_path, &branch))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn pull_project_branch(project_id: i64, state: State<'_, DbState>) -> Result<String, String> {
+    let _ipc_guard = crate::diagnostics::ipc_guard("pull_project_branch");
+    let project_path = resolve_project_path(&state, project_id, "pull_project_branch")?;
+    tauri::async_runtime::spawn_blocking(move || git::pull_current_branch(&project_path))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -1095,6 +1141,10 @@ pub fn run() {
             list_project_workflows,
             list_project_pr_templates,
             list_project_remote_branches,
+            list_project_local_branches,
+            get_project_pull_status,
+            switch_project_branch,
+            pull_project_branch,
             create_project_workflow,
             update_project_workflow,
             delete_project_workflow,

@@ -11,6 +11,7 @@
   import { listProjectArchivedTasks } from "./api/tasks.js";
   import GitIcon from "./GitIcon.svelte";
   import ProjectArchivedTab from "./ProjectArchivedTab.svelte";
+  import ProjectGitControls from "./ProjectGitControls.svelte";
   import TaskTabBar from "./TaskTabBar.svelte";
   import {
     ISSUE_SOURCE_OPTIONS,
@@ -36,11 +37,16 @@
   let {
     project,
     gitInfo = null,
+    localBranches = [],
+    pullStatus = null,
     now = Date.now(),
     onBack,
     onOpenWorkflows,
     onOpenFolder,
     onUpdateIssueSource,
+    onRefreshGitState,
+    onSwitchBranch,
+    onPullBranch,
     onOpenTask,
     loadArchivedTasks = listProjectArchivedTasks,
   } = $props();
@@ -48,17 +54,24 @@
   const terminalsStore = getTerminalsContext() ?? createTerminalsStore();
 
   let issueSourceSelectEl = $state(null);
+  let gitControlsRef = $state(null);
   let savingIssueSource = $state(false);
   let issueSourceError = $state("");
+  let switchingBranch = $state(false);
+  let pullingBranch = $state(false);
+  let gitActionError = $state("");
   let archivedTasks = $state([]);
   let archivedLoading = $state(false);
   let archivedError = $state("");
   let loadedArchivedProjectId = $state(null);
   let lastProjectId = null;
+  let lastGitRefreshProjectId = null;
   let issueSourceSaveSeq = 0;
+  let gitActionSeq = 0;
   let archivedReqSeq = 0;
 
   let info = $derived(buildProjectPageInfo(project, gitInfo));
+  let isGitActionRunning = $derived(switchingBranch || pullingBranch);
   let canOpenTerminal = $derived(Boolean(info.path));
   let tabs = $derived(terminalsStore.getProjectTabs(project?.id ?? null));
   let activeTabId = $derived(
@@ -104,9 +117,14 @@
     const projectId = project?.id ?? null;
     if (projectId !== lastProjectId) {
       lastProjectId = projectId;
+      lastGitRefreshProjectId = null;
       issueSourceSaveSeq += 1;
       savingIssueSource = false;
       issueSourceError = "";
+      gitActionSeq += 1;
+      switchingBranch = false;
+      pullingBranch = false;
+      gitActionError = "";
       archivedReqSeq += 1;
       archivedTasks = [];
       archivedLoading = false;
@@ -115,6 +133,14 @@
     }
     if (issueSourceSelectEl) {
       issueSourceSelectEl.value = info.issueSource;
+    }
+    if (!info.git.isRepo) {
+      lastGitRefreshProjectId = null;
+    } else if (projectId !== null && lastGitRefreshProjectId !== projectId) {
+      lastGitRefreshProjectId = projectId;
+      untrack(() => {
+        onRefreshGitState?.(project);
+      });
     }
     if (
       isArchivedActive &&
@@ -151,6 +177,57 @@
     } finally {
       if (reqSeq === issueSourceSaveSeq) {
         savingIssueSource = false;
+      }
+    }
+  }
+
+  async function handleBranchSwitch(nextBranch) {
+    const targetProject = project;
+    const targetProjectId = targetProject?.id;
+    if (!targetProjectId || !nextBranch || isGitActionRunning) {
+      return;
+    }
+
+    const reqSeq = ++gitActionSeq;
+    gitActionError = "";
+    switchingBranch = true;
+    try {
+      await onSwitchBranch?.(targetProject, nextBranch);
+    } catch (err) {
+      if (reqSeq === gitActionSeq && project?.id === targetProjectId) {
+        gitActionError = err instanceof Error ? err.message : String(err);
+        gitControlsRef?.resetBranchSelect();
+      }
+    } finally {
+      if (reqSeq === gitActionSeq) {
+        switchingBranch = false;
+      }
+    }
+  }
+
+  async function handlePullClick() {
+    const targetProject = project;
+    const targetProjectId = targetProject?.id;
+    if (
+      !targetProjectId ||
+      isGitActionRunning ||
+      pullStatus?.has_uncommitted_changes
+    ) {
+      return;
+    }
+
+    const reqSeq = ++gitActionSeq;
+    gitActionError = "";
+    pullingBranch = true;
+    try {
+      await onPullBranch?.(targetProject);
+    } catch (err) {
+      if (reqSeq === gitActionSeq && project?.id === targetProjectId) {
+        gitActionError = err instanceof Error ? err.message : String(err);
+      }
+    } finally {
+      if (reqSeq === gitActionSeq) {
+        pullingBranch = false;
       }
     }
   }
@@ -214,6 +291,20 @@
             >
               {info.git.label}
             </span>
+          {/if}
+
+          {#if info.git.isRepo}
+            <ProjectGitControls
+              bind:this={gitControlsRef}
+              projectId={project?.id ?? null}
+              formattedGit={info.git}
+              {localBranches}
+              {pullStatus}
+              {switchingBranch}
+              {pullingBranch}
+              onSwitchBranch={handleBranchSwitch}
+              onPullBranch={handlePullClick}
+            />
           {/if}
         </div>
 
@@ -301,6 +392,17 @@
         </Button>
       </div>
     </div>
+
+    {#if gitActionError}
+      <Alert
+        variant={ALERT_VARIANT.DANGER}
+        size={ALERT_SIZE.SM}
+        class="mt-ui-3"
+        data-testid="project-git-error"
+      >
+        {gitActionError}
+      </Alert>
+    {/if}
 
     {#if issueSourceError}
       <Alert

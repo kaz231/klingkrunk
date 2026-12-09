@@ -4,12 +4,16 @@ const projectsApiMock = vi.hoisted(() => ({
   addProject: vi.fn(),
   detectProjectTechnologies: vi.fn(),
   getGitInfo: vi.fn(),
+  getProjectPullStatus: vi.fn(),
+  listProjectLocalBranches: vi.fn(),
   listProjects: vi.fn(),
   openProjectFolder: vi.fn(),
+  pullProjectBranch: vi.fn(),
   removeProject: vi.fn(),
   setProjectGithubAccount: vi.fn(),
   setProjectIssueSource: vi.fn(),
   setProjectSlackAccount: vi.fn(),
+  switchProjectBranch: vi.fn(),
 }));
 
 const systemApiMock = vi.hoisted(() => ({
@@ -39,6 +43,11 @@ describe("projectsStore", () => {
       is_repo: true,
       branch: "main",
       is_detached: false,
+    });
+    projectsApiMock.listProjectLocalBranches.mockResolvedValue(["main"]);
+    projectsApiMock.getProjectPullStatus.mockResolvedValue({
+      has_uncommitted_changes: false,
+      uncommitted_files: [],
     });
     projectsApiMock.detectProjectTechnologies.mockResolvedValue({
       javascript: null,
@@ -816,6 +825,127 @@ describe("projectsStore", () => {
     );
     expect(store.projects[0].issue_source).toBe("github");
     expect(store.projectErrorMsg).toBe("");
+
+    store.dispose();
+  });
+
+  it("refreshes local branches and pull status, switches branches, pulls, and refreshes gitInfoByProject", async () => {
+    const store = createProjectsStore();
+    store.init();
+
+    const p1 = { id: 1, name: "P1", path: "/repos/p1" };
+    store.setProjects([p1]);
+
+    projectsApiMock.listProjectLocalBranches.mockResolvedValueOnce([
+      "main",
+      "feature/ui",
+    ]);
+    projectsApiMock.getProjectPullStatus.mockResolvedValueOnce({
+      has_uncommitted_changes: true,
+      uncommitted_files: ["README.md"],
+    });
+
+    await store.refreshProjectGitControls(p1);
+    expect(store.localBranchesByProject[1]).toEqual(["main", "feature/ui"]);
+    expect(store.pullStatusByProject[1]).toEqual({
+      has_uncommitted_changes: true,
+      uncommitted_files: ["README.md"],
+    });
+
+    // Switch branch refreshes gitInfoByProject, local branches, and pull status
+    projectsApiMock.switchProjectBranch.mockResolvedValueOnce(undefined);
+    projectsApiMock.getGitInfo.mockResolvedValueOnce({
+      is_repo: true,
+      branch: "feature/ui",
+      is_detached: false,
+    });
+    projectsApiMock.listProjectLocalBranches.mockResolvedValueOnce([
+      "main",
+      "feature/ui",
+    ]);
+    projectsApiMock.getProjectPullStatus.mockResolvedValueOnce({
+      has_uncommitted_changes: false,
+      uncommitted_files: [],
+    });
+
+    await store.switchProjectBranch(p1, "feature/ui");
+    expect(projectsApiMock.switchProjectBranch).toHaveBeenCalledWith(
+      1,
+      "feature/ui",
+    );
+    expect(store.gitInfoByProject[1]).toEqual({
+      is_repo: true,
+      branch: "feature/ui",
+      is_detached: false,
+    });
+    expect(store.pullStatusByProject[1]).toEqual({
+      has_uncommitted_changes: false,
+      uncommitted_files: [],
+    });
+
+    // Pull branch refreshes gitInfoByProject, local branches, and pull status
+    projectsApiMock.pullProjectBranch.mockResolvedValueOnce(
+      "Already up to date.",
+    );
+    projectsApiMock.getGitInfo.mockResolvedValueOnce({
+      is_repo: true,
+      branch: "feature/ui",
+      is_detached: false,
+    });
+    const out = await store.pullProjectBranch(p1);
+    expect(out).toBe("Already up to date.");
+    expect(projectsApiMock.pullProjectBranch).toHaveBeenCalledWith(1);
+    expect(projectsApiMock.getGitInfo).toHaveBeenCalledTimes(2);
+
+    // Errors propagate to caller without mutating gitInfoByProject
+    projectsApiMock.switchProjectBranch.mockRejectedValueOnce(
+      new Error("Switch failed"),
+    );
+    await expect(store.switchProjectBranch(p1, "broken")).rejects.toThrow(
+      "Switch failed",
+    );
+
+    projectsApiMock.pullProjectBranch.mockRejectedValueOnce(
+      new Error("Pull conflict"),
+    );
+    projectsApiMock.getProjectPullStatus.mockResolvedValueOnce({
+      has_uncommitted_changes: true,
+      uncommitted_files: ["README.md"],
+    });
+    await expect(store.pullProjectBranch(p1)).rejects.toThrow("Pull conflict");
+    expect(store.pullStatusByProject[1]).toEqual({
+      has_uncommitted_changes: true,
+      uncommitted_files: ["README.md"],
+    });
+
+    store.dispose();
+  });
+
+  it("ignores stale branch/pull-status responses when newer requests or removal occur", async () => {
+    const store = createProjectsStore();
+    store.init();
+    const p1 = { id: 1, name: "P1", path: "/repos/p1" };
+    store.setProjects([p1]);
+
+    const branches1 = deferred();
+    const branches2 = deferred();
+    projectsApiMock.listProjectLocalBranches
+      .mockReturnValueOnce(branches1.promise)
+      .mockReturnValueOnce(branches2.promise);
+
+    const req1 = store.refreshProjectLocalBranches(p1);
+    const req2 = store.refreshProjectLocalBranches(p1);
+    branches2.resolve(["main", "fresh"]);
+    await req2;
+    branches1.resolve(["main", "stale"]);
+    await req1;
+    expect(store.localBranchesByProject[1]).toEqual(["main", "fresh"]);
+
+    // Removing project clears cached branches and pull status
+    projectsApiMock.removeProject.mockResolvedValueOnce(undefined);
+    await store.handleRemoveProject(1);
+    expect(store.localBranchesByProject[1]).toBeUndefined();
+    expect(store.pullStatusByProject[1]).toBeUndefined();
 
     store.dispose();
   });

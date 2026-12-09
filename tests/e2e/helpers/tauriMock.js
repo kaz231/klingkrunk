@@ -126,6 +126,8 @@ function tauriMockInitScript(initialSeed) {
       projectGithubRepos: s.projectGithubRepos ?? null,
       prTemplatesByProject: s.prTemplatesByProject ?? {},
       remoteBranchesByProject: s.remoteBranchesByProject ?? {},
+      localBranchesByProject: s.localBranchesByProject ?? {},
+      pullStatusByProject: s.pullStatusByProject ?? {},
       codingAgents: Array.isArray(s.codingAgents) ? s.codingAgents : [],
       atlassianStatus: s.atlassianStatus ?? defaultAtlassianStatus(),
       jiraIssues: Array.isArray(s.jiraIssues) ? s.jiraIssues : [],
@@ -683,6 +685,68 @@ function tauriMockInitScript(initialSeed) {
         throw new Error(`Project ${projectId} not found`);
       }
       return state.remoteBranchesByProject[projectId] ?? [];
+    },
+
+    list_project_local_branches: (args) => {
+      const projectId = args?.projectId;
+      const project = state.projects.find((p) => p.id === projectId);
+      if (!project) {
+        throw new Error(`Project ${projectId} not found`);
+      }
+      if (Array.isArray(state.localBranchesByProject[projectId])) {
+        return state.localBranchesByProject[projectId];
+      }
+      const gitInfo = state.gitInfoByPath[project.path];
+      return gitInfo?.is_repo && gitInfo?.branch && !gitInfo?.is_detached
+        ? [gitInfo.branch]
+        : [];
+    },
+
+    get_project_pull_status: (args) => {
+      const projectId = args?.projectId;
+      const project = state.projects.find((p) => p.id === projectId);
+      if (!project) {
+        throw new Error(`Project ${projectId} not found`);
+      }
+      return (
+        state.pullStatusByProject[projectId] ?? {
+          has_uncommitted_changes: false,
+          uncommitted_files: [],
+        }
+      );
+    },
+
+    switch_project_branch: (args) => {
+      const { projectId, branch } = args ?? {};
+      const project = state.projects.find((p) => p.id === projectId);
+      if (!project) {
+        throw new Error(`Project ${projectId} not found`);
+      }
+      const branches = state.localBranchesByProject[projectId] ?? [];
+      if (branches.length > 0 && !branches.includes(branch)) {
+        throw new Error(`Local branch '${branch}' does not exist`);
+      }
+      state.gitInfoByPath[project.path] = {
+        is_repo: true,
+        branch,
+        is_detached: false,
+      };
+      return null;
+    },
+
+    pull_project_branch: (args) => {
+      const projectId = args?.projectId;
+      const project = state.projects.find((p) => p.id === projectId);
+      if (!project) {
+        throw new Error(`Project ${projectId} not found`);
+      }
+      const pullStatus = state.pullStatusByProject[projectId];
+      if (pullStatus?.has_uncommitted_changes) {
+        throw new Error(
+          `Cannot pull while there are uncommitted changes (${(pullStatus.uncommitted_files ?? []).join(", ")})`,
+        );
+      }
+      return "Already up to date.";
     },
 
     set_project_github_account: (args) => {

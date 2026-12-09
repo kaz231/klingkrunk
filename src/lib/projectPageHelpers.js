@@ -110,6 +110,70 @@ export function buildProjectPageInfo(project, gitInfo) {
 }
 
 /**
+ * Builds local branch select options and active value for a git repository project.
+ *
+ * @param {string[] | null | undefined} localBranches
+ * @param {FormattedProjectGitBranch} formattedGit
+ * @returns {{ options: string[], selectedBranch: string }}
+ */
+export function buildLocalBranchOptions(localBranches, formattedGit) {
+  if (!formattedGit?.isRepo) {
+    return { options: [], selectedBranch: "" };
+  }
+
+  const seen = new Set();
+  const options = [];
+  if (Array.isArray(localBranches)) {
+    for (const raw of localBranches) {
+      if (typeof raw !== "string") continue;
+      const trimmed = raw.trim();
+      if (!trimmed || seen.has(trimmed)) continue;
+      seen.add(trimmed);
+      options.push(trimmed);
+    }
+  }
+
+  if (formattedGit.isDetached) {
+    return { options, selectedBranch: "" };
+  }
+
+  const currentBranch =
+    typeof formattedGit.branch === "string" ? formattedGit.branch.trim() : "";
+  if (currentBranch && !seen.has(currentBranch)) {
+    options.unshift(currentBranch);
+  }
+
+  return {
+    options,
+    selectedBranch: currentBranch,
+  };
+}
+
+/**
+ * Builds a concise warning tooltip message explaining why `git pull` is disabled.
+ *
+ * @param {import("./api/projects.js").PullStatus | null | undefined} pullStatus
+ * @returns {string}
+ */
+export function formatPullWarningTooltip(pullStatus) {
+  if (!pullStatus?.has_uncommitted_changes) {
+    return "";
+  }
+  const files = Array.isArray(pullStatus.uncommitted_files)
+    ? pullStatus.uncommitted_files
+        .map((file) => (typeof file === "string" ? file.trim() : ""))
+        .filter(Boolean)
+    : [];
+  if (files.length === 0) {
+    return "Uncommitted changes can interrupt git pull. Commit or stash your changes first.";
+  }
+  const preview = files.slice(0, 3).join(", ");
+  const extraCount = files.length - 3;
+  const suffix = extraCount > 0 ? ` +${extraCount} more` : "";
+  return `Uncommitted changes can interrupt git pull (${preview}${suffix}). Commit or stash your changes first.`;
+}
+
+/**
  * @typedef {Object} FormattedArchivedTaskItem
  * @property {number} id
  * @property {number | null} projectId

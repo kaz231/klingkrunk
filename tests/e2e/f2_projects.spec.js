@@ -988,4 +988,144 @@ test.describe("Tier 2 — F2 Projects Boundary & Error Cases", () => {
       "No archived issues",
     );
   });
+
+  test("T2.11 Project branch switching, pull updates, blocked pull warning tooltip, and non-repo/ProjectsPanel isolation", async ({
+    app,
+  }) => {
+    const cleanRepo = createProject({
+      id: 1,
+      name: "clean-repo",
+      path: "/Users/dev/Projects/clean-repo",
+      updated_at: "2026-11-28T10:03:00Z",
+    });
+    const dirtyRepo = createProject({
+      id: 2,
+      name: "dirty-repo",
+      path: "/Users/dev/Projects/dirty-repo",
+      updated_at: "2026-11-28T10:02:00Z",
+    });
+    const plainDir = createProject({
+      id: 3,
+      name: "plain-folder",
+      path: "/Users/dev/Projects/plain-folder",
+      updated_at: "2026-11-28T10:01:00Z",
+    });
+
+    await app.boot(
+      createEmptySeed({
+        projects: [cleanRepo, dirtyRepo, plainDir],
+        gitInfoByPath: {
+          [cleanRepo.path]: createGitInfo({
+            is_repo: true,
+            branch: "main",
+            is_detached: false,
+          }),
+          [dirtyRepo.path]: createGitInfo({
+            is_repo: true,
+            branch: "develop",
+            is_detached: false,
+          }),
+          [plainDir.path]: createGitInfo({
+            is_repo: false,
+            branch: null,
+            is_detached: false,
+          }),
+        },
+        localBranchesByProject: {
+          [cleanRepo.id]: ["main", "feature/branch-ui"],
+          [dirtyRepo.id]: ["main", "develop"],
+        },
+        remoteBranchesByProject: {
+          [cleanRepo.id]: ["main", "origin-only"],
+        },
+        pullStatusByProject: {
+          [cleanRepo.id]: {
+            has_uncommitted_changes: false,
+            uncommitted_files: [],
+          },
+          [dirtyRepo.id]: {
+            has_uncommitted_changes: true,
+            uncommitted_files: ["src/App.svelte"],
+          },
+        },
+      }),
+    );
+
+    await app.sidebar.openProjects();
+    await expect(app.projects.heading).toBeVisible();
+    // ProjectsPanel must not show branch switching or pull controls
+    await expect(
+      app.page.getByTestId("project-page-branch-select"),
+    ).toHaveCount(0);
+    await expect(app.page.getByTestId("project-page-pull-branch")).toHaveCount(
+      0,
+    );
+
+    // 1. Clean Git repository: local branch switching + git pull + error alerts
+    await app.projects.openProject("clean-repo");
+    await expect(app.projectPage.branchSelect).toBeVisible();
+    await expect(app.projectPage.branchSelect).toHaveValue("main");
+    await expect(app.projectPage.branchSelect.locator("option")).toHaveText([
+      "main",
+      "feature/branch-ui",
+    ]);
+    await expect(app.projectPage.pullButton).toBeEnabled();
+
+    await app.projectPage.selectBranch("feature/branch-ui");
+    await expect
+      .poll(async () => (await app.getCalls("switch_project_branch")).length)
+      .toBe(1);
+    expect((await app.getCalls("switch_project_branch"))[0].args).toEqual({
+      projectId: cleanRepo.id,
+      branch: "feature/branch-ui",
+    });
+    await expect(app.projectPage.branchValue).toHaveText("feature/branch-ui");
+    await expect(app.projectPage.branchSelect).toHaveValue("feature/branch-ui");
+
+    await app.projectPage.pullBranch();
+    await expect
+      .poll(async () => (await app.getCalls("pull_project_branch")).length)
+      .toBe(1);
+    expect((await app.getCalls("pull_project_branch"))[0].args).toEqual({
+      projectId: cleanRepo.id,
+    });
+
+    // Switch failure shows error alert and keeps current branch
+    await app.failCommand("switch_project_branch", "Checkout blocked", {
+      once: true,
+    });
+    await app.projectPage.selectBranch("main");
+    await expect(app.projectPage.gitError).toContainText("Checkout blocked");
+    await expect(app.projectPage.branchSelect).toHaveValue("feature/branch-ui");
+
+    // Pull failure shows error alert
+    await app.failCommand("pull_project_branch", "Merge conflict", {
+      once: true,
+    });
+    await app.projectPage.pullBranch();
+    await expect(app.projectPage.gitError).toContainText("Merge conflict");
+
+    // 2. Dirty Git repository: pull button disabled with warning tooltip
+    await app.projectPage.backToProjects();
+    await app.projects.openProject("dirty-repo");
+    await expect(app.projectPage.branchSelect).toHaveValue("develop");
+    await expect(app.projectPage.pullButton).toBeDisabled();
+    await app.projectPage.pullWrapper.hover();
+    await expect(app.projectPage.pullWarningTooltip).toBeVisible();
+    await expect(app.projectPage.pullWarningTooltip).toContainText(
+      "Uncommitted changes",
+    );
+    await expect(app.projectPage.pullWarningTooltip).toContainText(
+      "src/App.svelte",
+    );
+
+    // 3. Non-Git project: branch selector and pull button hidden
+    await app.projectPage.backToProjects();
+    await app.projects.openProject("plain-folder");
+    await expect(app.projectPage.branchValue).toHaveText(
+      "Not a git repository",
+    );
+    await expect(app.projectPage.branchSelect).toHaveCount(0);
+    await expect(app.projectPage.pullButton).toHaveCount(0);
+  });
 });

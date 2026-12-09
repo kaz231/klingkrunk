@@ -1024,6 +1024,8 @@ export function createEmptySeed(overrides = {}) {
     githubRepoByPath: {},
     prTemplatesByProject: {},
     remoteBranchesByProject: {},
+    localBranchesByProject: {},
+    pullStatusByProject: {},
     codingAgents: [],
     atlassianStatus: createAtlassianStatus({ status: "disconnected" }),
     jiraIssues: [],

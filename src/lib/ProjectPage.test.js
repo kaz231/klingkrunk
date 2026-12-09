@@ -480,4 +480,174 @@ describe("ProjectPage.svelte", () => {
     expect(currentItems).toHaveLength(1);
     expect(currentItems[0].getAttribute("data-issue-key")).toBe("#99");
   });
+
+  it("shows local branch selector and pull button only when gitInfo.is_repo is true", () => {
+    const { rerender } = render(ProjectPage, {
+      props: {
+        project: sampleProject,
+        gitInfo: { is_repo: true, branch: "main", is_detached: false },
+        localBranches: ["main", "feature/ui"],
+        pullStatus: { has_uncommitted_changes: false, uncommitted_files: [] },
+      },
+    });
+
+    const branchSelect = screen.getByTestId("project-page-branch-select");
+    expect(branchSelect.value).toBe("main");
+    expect(
+      Array.from(branchSelect.querySelectorAll("option")).map((o) => o.value),
+    ).toEqual(["main", "feature/ui"]);
+    const pullBtn = screen.getByTestId("project-page-pull-branch");
+    expect(pullBtn.hasAttribute("disabled")).toBe(false);
+
+    rerender({
+      project: sampleProject,
+      gitInfo: { is_repo: false, branch: null, is_detached: false },
+      localBranches: [],
+      pullStatus: null,
+    });
+    expect(screen.queryByTestId("project-page-branch-select")).toBeNull();
+    expect(screen.queryByTestId("project-page-pull-branch")).toBeNull();
+
+    rerender({
+      project: sampleProject,
+      gitInfo: null,
+      localBranches: [],
+      pullStatus: null,
+    });
+    expect(screen.queryByTestId("project-page-branch-select")).toBeNull();
+    expect(screen.queryByTestId("project-page-pull-branch")).toBeNull();
+  });
+
+  it("switches branches, disables controls while running, and shows error alert + reverts on failure", async () => {
+    let resolveSwitch;
+    const pendingSwitch = new Promise((res) => {
+      resolveSwitch = res;
+    });
+    const onSwitchBranch = vi
+      .fn()
+      .mockReturnValueOnce(pendingSwitch)
+      .mockRejectedValueOnce(new Error("Local changes would be overwritten"));
+    const onRefreshGitState = vi.fn();
+
+    const { rerender } = render(ProjectPage, {
+      props: {
+        project: sampleProject,
+        gitInfo: { is_repo: true, branch: "main", is_detached: false },
+        localBranches: ["main", "feature/ui"],
+        pullStatus: { has_uncommitted_changes: false, uncommitted_files: [] },
+        onRefreshGitState,
+        onSwitchBranch,
+      },
+    });
+
+    expect(onRefreshGitState).toHaveBeenCalledTimes(1);
+    expect(onRefreshGitState).toHaveBeenCalledWith(sampleProject);
+
+    const branchSelect = screen.getByTestId("project-page-branch-select");
+    const pullBtn = screen.getByTestId("project-page-pull-branch");
+
+    await fireEvent.change(branchSelect, { target: { value: "feature/ui" } });
+    expect(onSwitchBranch).toHaveBeenCalledWith(sampleProject, "feature/ui");
+    expect(branchSelect.hasAttribute("disabled")).toBe(true);
+    expect(pullBtn.hasAttribute("disabled")).toBe(true);
+
+    resolveSwitch();
+    await rerender({
+      project: sampleProject,
+      gitInfo: { is_repo: true, branch: "feature/ui", is_detached: false },
+      localBranches: ["main", "feature/ui"],
+      pullStatus: { has_uncommitted_changes: false, uncommitted_files: [] },
+      onRefreshGitState,
+      onSwitchBranch,
+    });
+
+    expect(branchSelect.hasAttribute("disabled")).toBe(false);
+    expect(pullBtn.hasAttribute("disabled")).toBe(false);
+    expect(branchSelect.value).toBe("feature/ui");
+
+    // Failed branch switch shows error alert and reverts select to current branch
+    await fireEvent.change(branchSelect, { target: { value: "main" } });
+    const errAlert = await screen.findByTestId("project-git-error");
+    expect(errAlert.textContent).toContain(
+      "Local changes would be overwritten",
+    );
+    expect(branchSelect.value).toBe("feature/ui");
+  });
+
+  it("pulls updates, disables controls while pulling, and shows error alert on failure", async () => {
+    let resolvePull;
+    const pendingPull = new Promise((res) => {
+      resolvePull = res;
+    });
+    const onPullBranch = vi
+      .fn()
+      .mockReturnValueOnce(pendingPull)
+      .mockRejectedValueOnce(new Error("No tracking information"));
+
+    render(ProjectPage, {
+      props: {
+        project: sampleProject,
+        gitInfo: { is_repo: true, branch: "main", is_detached: false },
+        localBranches: ["main", "develop"],
+        pullStatus: { has_uncommitted_changes: false, uncommitted_files: [] },
+        onPullBranch,
+      },
+    });
+
+    const branchSelect = screen.getByTestId("project-page-branch-select");
+    const pullBtn = screen.getByTestId("project-page-pull-branch");
+
+    await fireEvent.click(pullBtn);
+    expect(onPullBranch).toHaveBeenCalledWith(sampleProject);
+    expect(branchSelect.hasAttribute("disabled")).toBe(true);
+    expect(pullBtn.hasAttribute("disabled")).toBe(true);
+    expect(pullBtn.textContent?.trim()).toBe("Pulling...");
+
+    resolvePull("Already up to date.");
+    await vi.waitFor(() => {
+      expect(pullBtn.hasAttribute("disabled")).toBe(false);
+    });
+    expect(branchSelect.hasAttribute("disabled")).toBe(false);
+    expect(pullBtn.textContent?.trim()).toBe("Pull");
+
+    await fireEvent.click(pullBtn);
+    const errAlert = await screen.findByTestId("project-git-error");
+    expect(errAlert.textContent).toContain("No tracking information");
+  });
+
+  it("disables pull button and shows warning tooltip when uncommitted changes block git pull", async () => {
+    const onPullBranch = vi.fn();
+
+    render(ProjectPage, {
+      props: {
+        project: sampleProject,
+        gitInfo: { is_repo: true, branch: "main", is_detached: false },
+        localBranches: ["main"],
+        pullStatus: {
+          has_uncommitted_changes: true,
+          uncommitted_files: ["README.md"],
+        },
+        onPullBranch,
+      },
+    });
+
+    const pullBtn = screen.getByTestId("project-page-pull-branch");
+    expect(pullBtn.hasAttribute("disabled")).toBe(true);
+    expect(pullBtn.getAttribute("title")).toBeNull();
+    expect(pullBtn.getAttribute("aria-describedby")).toBeNull();
+
+    await fireEvent.click(pullBtn);
+    expect(onPullBranch).not.toHaveBeenCalled();
+
+    const wrapper = screen.getByTestId("project-page-pull-wrapper");
+    await fireEvent.mouseEnter(wrapper);
+
+    const tooltip = screen.getByRole("tooltip");
+    expect(tooltip.getAttribute("data-testid")).toBe(
+      "project-page-pull-warning",
+    );
+    expect(pullBtn.getAttribute("aria-describedby")).toBe(tooltip.id);
+    expect(tooltip.textContent).toContain("Uncommitted changes");
+    expect(tooltip.textContent).toContain("README.md");
+  });
 });
