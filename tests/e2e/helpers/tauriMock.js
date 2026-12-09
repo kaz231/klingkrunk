@@ -1338,8 +1338,18 @@ function tauriMockInitScript(initialSeed) {
       if (!task) {
         throw new Error(`Task ${taskId} not found`);
       }
-      if (!task.pr_url) {
-        throw new Error("Task does not have an active pull request");
+      if (
+        typeof task.archived_at === "string"
+          ? task.archived_at.trim().length > 0
+          : Boolean(task.archived_at)
+      ) {
+        throw new Error("Code review is unavailable for archived workflows");
+      }
+      const prDetails =
+        state.prDetailsByTask[String(taskId)] ??
+        (task.pr_url ? state.prDetailsByUrl[task.pr_url] : null);
+      if (prDetails?.state === "merged") {
+        throw new Error("Code review is unavailable for merged pull requests");
       }
       if (Object.hasOwn(state.prDiffByTask, String(taskId))) {
         return state.prDiffByTask[String(taskId)];

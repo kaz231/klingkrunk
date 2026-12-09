@@ -41,6 +41,7 @@
   import TaskView from "./lib/TaskView.svelte";
   import RightSidebar from "./lib/RightSidebar.svelte";
   import PrCodeReviewView from "./lib/PrCodeReviewView.svelte";
+  import { canOpenPrCodeReview } from "./lib/prCodeReview.js";
   import StatusFooter from "./lib/StatusFooter.svelte";
   import ForceArchiveDialog from "./lib/ForceArchiveDialog.svelte";
   import GithubReconnectDialog from "./lib/GithubReconnectDialog.svelte";
@@ -208,6 +209,18 @@
       ? (tasksStore.selectedTaskTelemetryByStep[rightSidebar.stepKey] ?? null)
       : null,
   );
+  let canOpenSelectedPrCodeReview = $derived(
+    canOpenPrCodeReview(
+      tasksStore.selectedTask,
+      tasksStore.selectedTaskPrDetails,
+    ),
+  );
+
+  $effect(() => {
+    if (prCodeReviewOpen && !canOpenSelectedPrCodeReview) {
+      prCodeReviewOpen = false;
+    }
+  });
 
   onMount(() => {
     const disposeStores = initStores();
@@ -550,7 +563,7 @@
         tasksStore.selectedTask &&
         tasksStore.loadTaskPrDetails(tasksStore.selectedTask)}
       onOpenPrCodeReview={() => {
-        if (tasksStore.selectedTask) {
+        if (canOpenSelectedPrCodeReview) {
           prCodeReviewOpen = true;
         }
       }}
@@ -559,7 +572,7 @@
     <PrCodeReviewView
       open={prCodeReviewOpen &&
         activeView === APP_VIEW.TASK &&
-        tasksStore.selectedTask !== null}
+        canOpenSelectedPrCodeReview}
       task={tasksStore.selectedTask}
       prDetails={tasksStore.selectedTaskPrDetails}
       onClose={() => (prCodeReviewOpen = false)}
