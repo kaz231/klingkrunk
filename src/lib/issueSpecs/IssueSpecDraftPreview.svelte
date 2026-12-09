@@ -1,4 +1,10 @@
 <script>
+  import { Button, BUTTON_SIZE, BUTTON_VARIANT } from "$lib/ui";
+
+  const uid = $props.id();
+  const draftTitleId = `${uid}-title`;
+  const draftDescriptionId = `${uid}-description`;
+
   let {
     draftTitle = $bindable(""),
     draftDescription = $bindable(""),
@@ -13,81 +19,83 @@
 
 <section
   aria-label="Issue Draft Preview"
-  class="space-y-4 rounded-xl border border-slate-700/80 bg-slate-900/60 p-5"
+  class="space-y-ui-4 rounded-ui-xl border border-border-default bg-surface-subtle p-ui-5"
 >
-  <div class="flex items-center justify-between gap-2">
-    <h3 class="text-sm font-semibold text-white">Draft Preview</h3>
-    <span class="text-[11px] text-slate-400">
+  <div class="flex items-center justify-between gap-ui-2">
+    <h3 class="text-ui-sm font-semibold text-text-strong">Draft Preview</h3>
+    <span class="text-caption text-text-muted">
       Review and edit before creating
     </span>
   </div>
 
   <div>
     <label
-      for="draft-issue-title"
-      class="block text-xs font-medium text-slate-300"
+      for={draftTitleId}
+      class="block text-ui-xs font-medium text-text-secondary"
     >
       Issue Title
     </label>
     <input
-      id="draft-issue-title"
+      id={draftTitleId}
       type="text"
       bind:value={draftTitle}
       disabled={creating}
-      class="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 focus:border-sky-500 focus:ring-1 focus:ring-sky-500 focus:outline-none"
+      class="mt-ui-1 w-full rounded-ui-lg border border-border-default bg-surface-canvas px-ui-3 py-ui-2 text-ui-sm text-text-primary focus:border-accent-primary focus:ring-1 focus:ring-focus-ring focus:outline-none"
     />
   </div>
 
   <div>
     <label
-      for="draft-issue-description"
-      class="block text-xs font-medium text-slate-300"
+      for={draftDescriptionId}
+      class="block text-ui-xs font-medium text-text-secondary"
     >
       Issue Description (Markdown)
     </label>
     <textarea
-      id="draft-issue-description"
+      id={draftDescriptionId}
       rows="10"
       bind:value={draftDescription}
       disabled={creating}
-      class="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs leading-relaxed text-slate-100 focus:border-sky-500 focus:ring-1 focus:ring-sky-500 focus:outline-none"
+      class="mt-ui-1 w-full rounded-ui-lg border border-border-default bg-surface-canvas px-ui-3 py-ui-2 font-ui-mono text-ui-xs/relaxed text-text-primary focus:border-accent-primary focus:ring-1 focus:ring-focus-ring focus:outline-none"
     ></textarea>
   </div>
 
-  <div class="flex flex-wrap items-center gap-2 border-t border-slate-800 pt-3">
+  <div
+    class="flex flex-wrap items-center gap-ui-2 border-t border-border-subtle pt-ui-3"
+  >
     <input
       type="text"
       bind:value={regenFeedback}
       disabled={creating}
       placeholder="Optional feedback to regenerate (e.g. 'add edge cases', 'make shorter')..."
-      class="min-w-0 flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-slate-100 placeholder-slate-500 focus:border-sky-500 focus:ring-1 focus:ring-sky-500 focus:outline-none"
+      class="min-w-0 flex-1 rounded-ui-lg border border-border-default bg-surface-canvas px-ui-3 py-ui-1-5 text-ui-xs text-text-primary placeholder-text-subtle focus:border-accent-primary focus:ring-1 focus:ring-focus-ring focus:outline-none"
     />
-    <button
-      type="button"
+    <Button
+      variant={BUTTON_VARIANT.SECONDARY}
+      size={BUTTON_SIZE.SM}
       onclick={() => onRegenerate?.()}
       disabled={creating}
-      class="cursor-pointer rounded-lg border border-slate-700 px-3 py-1.5 text-xs font-medium text-slate-300 transition hover:bg-slate-800 hover:text-white disabled:opacity-50"
     >
       Regenerate
-    </button>
+    </Button>
   </div>
 
-  <div class="flex items-center justify-end gap-2 pt-1">
-    <button
-      type="button"
+  <div class="flex items-center justify-end gap-ui-2 pt-ui-1">
+    <Button
+      variant={BUTTON_VARIANT.SECONDARY}
+      size={BUTTON_SIZE.MD}
       onclick={() => onDiscard?.()}
       disabled={creating}
-      class="cursor-pointer rounded-lg border border-slate-700 px-3.5 py-2 text-xs font-medium text-slate-300 transition hover:bg-slate-800 hover:text-white disabled:opacity-50"
     >
       Discard
-    </button>
-    <button
-      type="button"
+    </Button>
+    <Button
+      variant={BUTTON_VARIANT.SUCCESS}
+      size={BUTTON_SIZE.MD}
       onclick={() => onApprove?.()}
       disabled={creating || mcpBlocked || !draftTitle.trim()}
-      class="cursor-pointer rounded-lg bg-emerald-500 px-4 py-2 text-xs font-semibold text-slate-950 transition hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-50"
     >
       {creating ? "Creating Issue..." : "Approve & Create Issue"}
-    </button>
+    </Button>
   </div>
 </section>

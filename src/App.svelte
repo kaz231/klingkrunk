@@ -34,7 +34,9 @@
   import ProjectWorkflowsView from "./lib/ProjectWorkflowsView.svelte";
   import IssuesPanel from "./lib/IssuesPanel.svelte";
   import GithubIssuesPanel from "./lib/GithubIssuesPanel.svelte";
-  import IssueSpecsPanel from "./lib/IssueSpecsPanel.svelte";
+  import IssueSpecsPanel, {
+    ISSUE_SPECS_PANEL_MODE,
+  } from "./lib/IssueSpecsPanel.svelte";
   import TerminalViewport from "./lib/TerminalViewport.svelte";
   import TaskView from "./lib/TaskView.svelte";
   import RightSidebar from "./lib/RightSidebar.svelte";
@@ -122,6 +124,13 @@
     if (!prefill) return;
     createTaskPrefill = prefill;
     createTaskOpen = true;
+  }
+
+  function handleIssueCreated(created) {
+    const { message, type, ...extra } = formatIssueCreatedToast(created, {
+      onRunWorkflow: () => openCreateTaskForCreatedIssue(created),
+    });
+    showToast(message, type, extra);
   }
 
   function handleGithubCredentialsExpired() {
@@ -282,6 +291,9 @@
             project={selectedProject}
             gitInfo={projectsStore.gitInfoByProject[selectedProject.id] ?? null}
             {now}
+            issueSpecs={issueSpecsStore.specs}
+            connectorStatus={connectorsStore.connectorStatus}
+            githubAccounts={connectorsStore.githubAccounts}
             onBack={() =>
               router.navigate(toProjectRoute(navigateProjectBack(projectNav)))}
             onOpenWorkflows={(project) =>
@@ -293,6 +305,42 @@
             onOpenFolder={projectsStore.openFolder}
             onUpdateIssueSource={projectsStore.handleSetIssueSource}
             onOpenTask={openTaskView}
+            onNewIssueSpec={() =>
+              router.navigate(
+                {
+                  view: APP_VIEW.ISSUE_SPECS,
+                  params: { specId: null, mode: ISSUE_SPECS_PANEL_MODE.CREATE },
+                },
+                {
+                  onCommit: () => {
+                    issueSpecsStore.refresh();
+                  },
+                },
+              )}
+            onEditIssueSpec={(spec) =>
+              router.navigate(
+                {
+                  view: APP_VIEW.ISSUE_SPECS,
+                  params: {
+                    specId: spec.id,
+                    mode: ISSUE_SPECS_PANEL_MODE.EDIT,
+                  },
+                },
+                {
+                  onCommit: () => {
+                    issueSpecsStore.refresh();
+                  },
+                },
+              )}
+            onDeleteIssueSpec={async (id) => {
+              const deleted = await issueSpecsStore.remove(id);
+              if (deleted) {
+                terminalsStore.removeProjectIssueTabsForSpec(id);
+              }
+              return deleted;
+            }}
+            onOpenSettings={() => openSettings("connectors")}
+            onIssueCreated={handleIssueCreated}
           />
         {:else}
           <ProjectsPanel
@@ -333,17 +381,15 @@
           githubAccounts={connectorsStore.githubAccounts}
           onCreateSpec={(input) => issueSpecsStore.create(input)}
           onUpdateSpec={(id, input) => issueSpecsStore.update(id, input)}
-          onDeleteSpec={(id) => issueSpecsStore.remove(id)}
-          onOpenSettings={() => openSettings("connectors")}
-          onIssueCreated={(created) => {
-            const { message, type, ...extra } = formatIssueCreatedToast(
-              created,
-              {
-                onRunWorkflow: () => openCreateTaskForCreatedIssue(created),
-              },
-            );
-            showToast(message, type, extra);
+          onDeleteSpec={async (id) => {
+            const deleted = await issueSpecsStore.remove(id);
+            if (deleted) {
+              terminalsStore.removeProjectIssueTabsForSpec(id);
+            }
+            return deleted;
           }}
+          onOpenSettings={() => openSettings("connectors")}
+          onIssueCreated={handleIssueCreated}
         />
       {:else if activeView === APP_VIEW.ISSUES}
         <IssuesPanel

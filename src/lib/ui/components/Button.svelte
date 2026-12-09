@@ -3,6 +3,7 @@
     PRIMARY: "primary",
     SECONDARY: "secondary",
     SUBTLE: "subtle",
+    SUCCESS: "success",
     WARNING: "warning",
     DANGER: "danger",
     GHOST: "ghost",
@@ -26,6 +27,8 @@
       "border border-border-default bg-surface-elevated font-medium text-text-primary hover:bg-surface-hover",
     [BUTTON_VARIANT.SUBTLE]:
       "border border-accent-border bg-accent-subtle font-medium text-accent-hover hover:bg-accent-primary/20",
+    [BUTTON_VARIANT.SUCCESS]:
+      "bg-status-success font-semibold text-text-inverse hover:bg-status-success-hover",
     [BUTTON_VARIANT.WARNING]:
       "bg-status-warning font-semibold text-text-inverse hover:bg-status-warning-hover",
     [BUTTON_VARIANT.DANGER]:

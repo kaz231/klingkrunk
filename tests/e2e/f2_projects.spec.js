@@ -1,4 +1,5 @@
 import {
+  createAtlassianStatus,
   createEmptySeed,
   createGitInfo,
   createGithubAccount,
@@ -987,5 +988,199 @@ test.describe("Tier 2 — F2 Projects Boundary & Error Cases", () => {
     await expect(app.projectPage.archivedEmpty).toContainText(
       "No archived issues",
     );
+  });
+
+  test("T2.11 Project + menu opens Terminal and project-filtered Issue submenu, navigates to New spec, and switches between independent issue spec tabs", async ({
+    app,
+  }) => {
+    const projectA = createProject({
+      id: 1,
+      name: "klingkrunk",
+      path: "/Users/dev/Projects/klingkrunk",
+      github_connector_id: "github-1",
+    });
+    const projectB = createProject({
+      id: 2,
+      name: "empty-project",
+      path: "/Users/dev/Projects/empty-project",
+    });
+
+    const jiraSpec = {
+      id: 1,
+      title: "Backend Story Spec",
+      project_id: 1,
+      project_name: "klingkrunk",
+      project_path: "/Users/dev/Projects/klingkrunk",
+      issue_hosting: "jira",
+      jira_project_key: "ENG",
+      jira_issue_type: "Story",
+      github_repo: null,
+      labels: ["backend"],
+      title_spec: "Use imperative mood",
+      description_spec: "Include AC",
+      agent_id: "claude",
+      agent_model: null,
+      agent_effort: null,
+      updated_at: "2026-11-28T10:00:00Z",
+      created_at: "2026-11-28T10:00:00Z",
+    };
+
+    const githubSpec = {
+      id: 2,
+      title: "GitHub Bug Spec",
+      project_id: 1,
+      project_name: "klingkrunk",
+      project_path: "/Users/dev/Projects/klingkrunk",
+      issue_hosting: "github",
+      jira_project_key: null,
+      jira_issue_type: null,
+      github_repo: "acme/klingkrunk",
+      labels: ["bug"],
+      title_spec: "Prefix with [Bug]",
+      description_spec: "Include repro",
+      agent_id: "claude",
+      agent_model: null,
+      agent_effort: null,
+      updated_at: "2026-11-28T09:00:00Z",
+      created_at: "2026-11-28T09:00:00Z",
+    };
+
+    const otherSpec = {
+      id: 3,
+      title: "Other Project Spec",
+      project_id: 99,
+      project_name: "unrelated",
+      project_path: "/Users/dev/Projects/unrelated",
+      issue_hosting: "jira",
+      jira_project_key: "OPS",
+      jira_issue_type: "Task",
+      github_repo: null,
+      labels: [],
+      title_spec: "",
+      description_spec: "",
+      agent_id: "claude",
+      agent_model: null,
+      agent_effort: null,
+      updated_at: "2026-11-28T08:00:00Z",
+      created_at: "2026-11-28T08:00:00Z",
+    };
+
+    await app.boot(
+      createPopulatedSeed({
+        projects: [projectA, projectB],
+        tasks: [],
+        issueSpecs: [jiraSpec, githubSpec, otherSpec],
+        atlassianStatus: createAtlassianStatus({
+          status: "connected",
+          has_jira_write_scope: true,
+        }),
+        githubAccounts: [createGithubAccount({ id: "github-1" })],
+        codingAgents: [
+          { id: "claude", name: "Claude Code", path: "/usr/local/bin/claude" },
+        ],
+        gitInfoByPath: {
+          [projectA.path]: createGitInfo({ branch: "main" }),
+          [projectB.path]: createGitInfo({ branch: "main" }),
+        },
+      }),
+    );
+
+    // 1. Project with no specs still shows New spec in Issue submenu and navigates to IssueSpecsPanel
+    await app.sidebar.openProjects();
+    await app.projects.openProject("empty-project");
+    await app.projectPage.openIssueSubmenu();
+    await expect(app.projectPage.issueSubmenu).toBeVisible();
+    await expect(app.projectPage.newSpecMenuItem).toBeVisible();
+    await expect(
+      app.projectPage.issueSubmenu.getByRole("menuitem"),
+    ).toHaveCount(1);
+    await app.projectPage.newSpecMenuItem.click();
+    await expect(app.issueSpecs.heading).toBeVisible();
+    await expect(app.issueSpecs.specTitleInput).toBeVisible();
+
+    // 2. Navigate to klingkrunk -> Issue submenu lists only projectA's specs
+    await app.sidebar.openProjects();
+    await app.projects.openProject("klingkrunk");
+    await app.projectPage.openNewTabMenu();
+    await expect(app.projectPage.newTabTerminalMenuItem).toBeVisible();
+    await expect(app.projectPage.newTabIssueMenuItem).toBeVisible();
+    await app.projectPage.newTabIssueMenuItem.click();
+    await expect(
+      app.projectPage.issueSubmenu.getByRole("menuitem", {
+        name: "Backend Story Spec",
+      }),
+    ).toBeVisible();
+    await expect(
+      app.projectPage.issueSubmenu.getByRole("menuitem", {
+        name: "GitHub Bug Spec",
+      }),
+    ).toBeVisible();
+    await expect(
+      app.projectPage.issueSubmenu.getByRole("menuitem", {
+        name: "Other Project Spec",
+      }),
+    ).toHaveCount(0);
+
+    // 3. Open first issue spec tab and generate a draft
+    await app.projectPage.issueSubmenu
+      .getByRole("menuitem", { name: "Backend Story Spec" })
+      .click();
+    await expect(app.projectPage.tab("Backend Story Spec")).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    const tab1Panel = app.projectPage.activeIssueSpecPanel();
+    await tab1Panel
+      .getByLabel("Describe the task")
+      .fill("Add login rate limiting");
+    await tab1Panel.getByRole("button", { name: "Generate Draft" }).click();
+    await expect(tab1Panel.getByLabel("Issue Title")).toHaveValue(
+      "Draft: Add login rate limiting",
+    );
+
+    // 4. Open second issue spec tab -> switches active tab and holds independent state
+    await app.projectPage.openIssueSpecTab("GitHub Bug Spec");
+    await expect(app.projectPage.tab("GitHub Bug Spec")).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    const tab2Panel = app.projectPage.activeIssueSpecPanel();
+    await expect(tab2Panel.getByLabel("Describe the task")).toHaveValue("");
+    await tab2Panel.getByLabel("Describe the task").fill("Fix form crash");
+
+    // 5. Switch back to first tab -> draft preview is intact; approve & create issue
+    await app.projectPage.tab("Backend Story Spec").click();
+    await expect(
+      app.projectPage.activeIssueSpecPanel().getByLabel("Issue Title"),
+    ).toHaveValue("Draft: Add login rate limiting");
+    await app.projectPage
+      .activeIssueSpecPanel()
+      .getByRole("button", { name: "Approve & Create Issue" })
+      .click();
+
+    await expect
+      .poll(async () => (await app.getCalls("create_atlassian_issue")).length)
+      .toBe(1);
+    await expect(app.toast.root).toContainText("Created Jira issue ENG-101.");
+
+    // 6. Switch to second tab, start slow generation, and close tab -> cancels active draft generation
+    await app.overrideCommand(
+      "generate_issue_draft",
+      () => new Promise(() => {}),
+    );
+    await app.projectPage.tab("GitHub Bug Spec").click();
+    await expect(
+      app.projectPage.activeIssueSpecPanel().getByLabel("Describe the task"),
+    ).toHaveValue("Fix form crash");
+    await app.projectPage
+      .activeIssueSpecPanel()
+      .getByRole("button", { name: "Generate Draft" })
+      .click();
+
+    await app.projectPage.closeTerminalTab("GitHub Bug Spec");
+    await expect(app.projectPage.tab("GitHub Bug Spec")).toHaveCount(0);
+    await expect
+      .poll(async () => (await app.getCalls("cancel_issue_draft")).length)
+      .toBe(1);
   });
 });

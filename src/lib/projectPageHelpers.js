@@ -2,8 +2,14 @@
 import { formatDurationSeconds } from "./date.js";
 import { formatCostUsd, safeHttpUrl } from "./format.js";
 import { ISSUE_HOSTING, normalizeIssueSource } from "./issueHosting.js";
+import { ACTION_MENU_ITEM_TYPE } from "$lib/ui";
 
 export const PROJECT_ARCHIVED_TAB_ID = "archived";
+
+export const PROJECT_TAB_KIND = Object.freeze({
+  TERMINAL: "terminal",
+  ISSUE_SPEC: "issue_spec",
+});
 
 export const ARCHIVED_ITEM_FALLBACK = Object.freeze({
   ISSUE_KEY: "—",
@@ -295,4 +301,85 @@ export function prepareArchivedTasks(items, projectId) {
   return sortArchivedTasksNewestFirst(
     filterArchivedTasksForProject(items, projectId),
   ).map(formatArchivedTaskItem);
+}
+
+/**
+ * Filters issue specs to only those belonging to the given project.
+ *
+ * @template {{ project_id?: number | null }} T
+ * @param {T[] | null | undefined} specs
+ * @param {number | null | undefined} projectId
+ * @returns {T[]}
+ */
+export function filterIssueSpecsForProject(specs, projectId) {
+  if (!Array.isArray(specs) || projectId === null || projectId === undefined) {
+    return [];
+  }
+  return specs.filter(
+    (spec) => spec && typeof spec === "object" && spec.project_id === projectId,
+  );
+}
+
+/**
+ * Builds the dropdown menu structure for the ProjectPage `+` new tab menu.
+ *
+ * @template {{ id: number, title?: string | null, project_id?: number | null }} T
+ * @param {{
+ *   specs?: T[] | null,
+ *   projectId?: number | null,
+ *   canOpenTerminal?: boolean,
+ *   onNewTerminal?: () => void,
+ *   onSelectSpec?: (spec: T) => void,
+ *   onNewSpec?: () => void,
+ * }} [params]
+ * @returns {Array<Record<string, unknown>>}
+ */
+export function buildProjectNewTabMenuItems({
+  specs = [],
+  projectId = null,
+  canOpenTerminal = true,
+  onNewTerminal = undefined,
+  onSelectSpec = undefined,
+  onNewSpec = undefined,
+} = {}) {
+  const projectSpecs = filterIssueSpecsForProject(specs, projectId);
+  const specItems = projectSpecs.map((spec) => ({
+    id: `issue-spec-${spec.id}`,
+    label:
+      typeof spec.title === "string" && spec.title.trim()
+        ? spec.title.trim()
+        : "Untitled Spec",
+    spec,
+    onSelect: () => onSelectSpec?.(spec),
+  }));
+
+  const issueSubmenuItems = [
+    ...specItems,
+    ...(specItems.length > 0
+      ? [{ id: "issue-specs-sep", type: ACTION_MENU_ITEM_TYPE.SEPARATOR }]
+      : []),
+    {
+      id: "new-issue-spec",
+      label: "New spec",
+      testId: "project-new-tab-new-spec",
+      onSelect: () => onNewSpec?.(),
+    },
+  ];
+
+  return [
+    {
+      id: "terminal",
+      label: "Terminal",
+      testId: "project-new-tab-terminal",
+      disabled: !canOpenTerminal,
+      onSelect: () => onNewTerminal?.(),
+    },
+    {
+      id: "issue",
+      label: "Issue",
+      testId: "project-new-tab-issue",
+      submenuTestId: "project-new-tab-issue-submenu",
+      items: issueSubmenuItems,
+    },
+  ];
 }

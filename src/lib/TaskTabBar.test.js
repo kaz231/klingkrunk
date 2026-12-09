@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/svelte";
 import TaskTabBar from "./TaskTabBar.svelte";
+import { PROJECT_TAB_KIND } from "./projectPageHelpers.js";
 import { DEFAULT_TAB_ID } from "./stores/terminalsStore.svelte.js";
 
 describe("TaskTabBar", () => {
@@ -105,5 +106,37 @@ describe("TaskTabBar", () => {
 
     await fireEvent.click(tabs[1]);
     expect(onSelectTab).toHaveBeenCalledWith("archived");
+  });
+
+  it("renders issue spec tabs and opens dropdown menu when newTabMenuItems is provided", async () => {
+    const onSelectTerminal = vi.fn();
+    const onSelectSpec = vi.fn();
+
+    render(TaskTabBar, {
+      tabs: [
+        { id: "t1", title: "zsh", kind: PROJECT_TAB_KIND.TERMINAL },
+        { id: "i1", title: "Bug Spec", kind: PROJECT_TAB_KIND.ISSUE_SPEC },
+      ],
+      activeTabId: "i1",
+      ariaLabel: "Project tabs",
+      newTabMenuItems: [
+        { id: "terminal", label: "Terminal", onSelect: onSelectTerminal },
+        {
+          id: "issue",
+          label: "Issue",
+          items: [{ id: "spec-1", label: "Bug Spec", onSelect: onSelectSpec }],
+        },
+      ],
+    });
+
+    const issueTab = screen.getByRole("tab", { name: "Bug Spec" });
+    expect(issueTab.getAttribute("aria-selected")).toBe("true");
+    expect(
+      screen.queryByRole("button", { name: "New terminal tab" }),
+    ).toBeNull();
+
+    await fireEvent.click(screen.getByTestId("project-new-tab-trigger"));
+    await fireEvent.click(screen.getByRole("menuitem", { name: "Terminal" }));
+    expect(onSelectTerminal).toHaveBeenCalledTimes(1);
   });
 });

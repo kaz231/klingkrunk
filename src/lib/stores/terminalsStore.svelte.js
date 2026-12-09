@@ -1,13 +1,36 @@
+import { PROJECT_TAB_KIND } from "../projectPageHelpers.js";
+
 export const DEFAULT_TAB_ID = "overview";
 
 /**
  * Create a reactive store managing per-task and per-project terminal tabs,
- * active tab selection, Claude agent terminal attachment, and session resume commands.
+ * per-project issue spec tabs, active tab selection, Claude agent terminal attachment,
+ * and session resume commands.
  */
 export function createTerminalsStore() {
   let tabs = $state([]);
+  let issueTabs = $state([]);
+  let projectTabOrder = $state({});
   let activeTabByTask = $state({});
   let activeTabByProject = $state({});
+
+  function appendProjectTabOrder(projectId, tabId) {
+    const existing = projectTabOrder[projectId] ?? [];
+    projectTabOrder = {
+      ...projectTabOrder,
+      [projectId]: [...existing, tabId],
+    };
+  }
+
+  function removeFromProjectTabOrder(projectId, tabId) {
+    const existing = projectTabOrder[projectId] ?? [];
+    const nextOrder = existing.filter((id) => id !== tabId);
+    projectTabOrder = {
+      ...projectTabOrder,
+      [projectId]: nextOrder,
+    };
+    return nextOrder;
+  }
 
   function getTaskTabs(taskId) {
     return taskId ? tabs.filter((t) => t.taskId === taskId) : [];
@@ -19,6 +42,36 @@ export function createTerminalsStore() {
 
   function getProjectTabs(projectId) {
     return projectId ? tabs.filter((t) => t.projectId === projectId) : [];
+  }
+
+  function getProjectIssueTabs(projectId) {
+    return projectId ? issueTabs.filter((t) => t.projectId === projectId) : [];
+  }
+
+  function getProjectAllTabs(projectId) {
+    if (!projectId) return [];
+    const terminalItems = getProjectTabs(projectId).map((t) => ({
+      ...t,
+      kind: PROJECT_TAB_KIND.TERMINAL,
+    }));
+    const issueItems = getProjectIssueTabs(projectId);
+    const byId = Object.create(null);
+    for (const item of [...terminalItems, ...issueItems]) {
+      byId[item.id] = item;
+    }
+    const orderedIds = projectTabOrder[projectId] ?? [];
+    const ordered = [];
+    for (const id of orderedIds) {
+      const item = byId[id];
+      if (item) {
+        ordered.push(item);
+        delete byId[id];
+      }
+    }
+    for (const item of Object.values(byId)) {
+      ordered.push(item);
+    }
+    return ordered;
   }
 
   function getProjectActiveTabId(projectId) {
@@ -60,10 +113,34 @@ export function createTerminalsStore() {
         initialCommand,
       },
     ];
+    appendProjectTabOrder(project.id, id);
     activeTabByProject = {
       ...activeTabByProject,
       [project.id]: id,
     };
+  }
+
+  function openProjectIssueTab(project, spec) {
+    if (!project || !project.id || !spec || !spec.id) return null;
+    const id = crypto.randomUUID();
+    const title =
+      typeof spec.title === "string" && spec.title.trim()
+        ? spec.title.trim()
+        : "Issue Spec";
+    const tab = {
+      id,
+      projectId: project.id,
+      specId: spec.id,
+      title,
+      kind: PROJECT_TAB_KIND.ISSUE_SPEC,
+    };
+    issueTabs = [...issueTabs, tab];
+    appendProjectTabOrder(project.id, id);
+    activeTabByProject = {
+      ...activeTabByProject,
+      [project.id]: id,
+    };
+    return tab;
   }
 
   function resumeAgentSession(task, _step, telemetry) {
@@ -96,36 +173,65 @@ export function createTerminalsStore() {
 
   function closeTab(tabId) {
     const target = tabs.find((t) => t.id === tabId);
-    if (!target) return;
+    if (target) {
+      if (target.projectId != null) {
+        tabs = tabs.filter((t) => t.id !== tabId);
+        const remainingOrder = removeFromProjectTabOrder(
+          target.projectId,
+          tabId,
+        );
 
-    if (target.projectId != null) {
-      const remainingForProject = tabs.filter(
-        (t) => t.projectId === target.projectId && t.id !== tabId,
+        if (activeTabByProject[target.projectId] === tabId) {
+          const nextTabId =
+            remainingOrder[remainingOrder.length - 1] ?? DEFAULT_TAB_ID;
+          activeTabByProject = {
+            ...activeTabByProject,
+            [target.projectId]: nextTabId,
+          };
+        }
+        return;
+      }
+
+      const remainingForTask = tabs.filter(
+        (t) => t.taskId === target.taskId && t.id !== tabId,
       );
       tabs = tabs.filter((t) => t.id !== tabId);
 
-      if (activeTabByProject[target.projectId] === tabId) {
-        const nextTab =
-          remainingForProject[remainingForProject.length - 1] ?? null;
-        activeTabByProject = {
-          ...activeTabByProject,
-          [target.projectId]: nextTab ? nextTab.id : DEFAULT_TAB_ID,
+      if (activeTabByTask[target.taskId] === tabId) {
+        const nextTab = remainingForTask[remainingForTask.length - 1] ?? null;
+        activeTabByTask = {
+          ...activeTabByTask,
+          [target.taskId]: nextTab ? nextTab.id : DEFAULT_TAB_ID,
         };
       }
       return;
     }
 
-    const remainingForTask = tabs.filter(
-      (t) => t.taskId === target.taskId && t.id !== tabId,
+    const issueTarget = issueTabs.find((t) => t.id === tabId);
+    if (!issueTarget) return;
+    issueTabs = issueTabs.filter((t) => t.id !== tabId);
+    const remainingOrder = removeFromProjectTabOrder(
+      issueTarget.projectId,
+      tabId,
     );
-    tabs = tabs.filter((t) => t.id !== tabId);
 
-    if (activeTabByTask[target.taskId] === tabId) {
-      const nextTab = remainingForTask[remainingForTask.length - 1] ?? null;
-      activeTabByTask = {
-        ...activeTabByTask,
-        [target.taskId]: nextTab ? nextTab.id : DEFAULT_TAB_ID,
+    if (activeTabByProject[issueTarget.projectId] === tabId) {
+      const nextTabId =
+        remainingOrder[remainingOrder.length - 1] ?? DEFAULT_TAB_ID;
+      activeTabByProject = {
+        ...activeTabByProject,
+        [issueTarget.projectId]: nextTabId,
       };
+    }
+  }
+
+  function removeProjectIssueTabsForSpec(specId) {
+    if (specId == null) return;
+    const matchingIds = issueTabs
+      .filter((t) => t.specId === specId)
+      .map((t) => t.id);
+    for (const id of matchingIds) {
+      closeTab(id);
     }
   }
 
@@ -165,6 +271,12 @@ export function createTerminalsStore() {
 
   function clearProjectTabs(projectId, { resetActive = false } = {}) {
     tabs = tabs.filter((t) => t.projectId !== projectId);
+    issueTabs = issueTabs.filter((t) => t.projectId !== projectId);
+    if (projectId != null && projectTabOrder[projectId]) {
+      const nextOrder = { ...projectTabOrder };
+      delete nextOrder[projectId];
+      projectTabOrder = nextOrder;
+    }
     if (
       resetActive &&
       activeTabByProject[projectId] &&
@@ -181,6 +293,9 @@ export function createTerminalsStore() {
     get tabs() {
       return tabs;
     },
+    get issueTabs() {
+      return issueTabs;
+    },
     get activeTabByTask() {
       return activeTabByTask;
     },
@@ -190,13 +305,17 @@ export function createTerminalsStore() {
     getTaskTabs,
     getActiveTabId,
     getProjectTabs,
+    getProjectIssueTabs,
+    getProjectAllTabs,
     getProjectActiveTabId,
     openTerminalTab,
     openProjectTerminalTab,
+    openProjectIssueTab,
     resumeAgentSession,
     selectTab,
     selectProjectTab,
     closeTab,
+    removeProjectIssueTabsForSpec,
     handleTaskAgentTerminal,
     clearTaskTabs,
     clearProjectTabs,
