@@ -14,9 +14,10 @@
     buildCreateTaskPrefillFromCreatedIssue,
     formatIssueCreatedToast,
   } from "./lib/issueHosting.js";
+  import { RIGHT_SIDEBAR_MODE } from "./lib/rightSidebarConfig.js";
   import { setRouterContext } from "./lib/router.js";
   import { setTerminalsContext } from "./lib/terminals.js";
-  import { STEP_TYPE_PR_REVIEW } from "./lib/timeline.js";
+  import { STEP_TYPE_CREATE_PR, STEP_TYPE_PR_REVIEW } from "./lib/timeline.js";
   import { createAppStores, createRouterStore } from "./lib/stores/index.js";
   import {
     Button,
@@ -204,17 +205,29 @@
       ? projectsStore.getTaskGitInfo(tasksStore.selectedTask.id)
       : null,
   );
+  const SIDEBAR_STEP_MODES = new Set([
+    RIGHT_SIDEBAR_MODE.LOGS,
+    RIGHT_SIDEBAR_MODE.REVIEW,
+    RIGHT_SIDEBAR_MODE.PR_REVIEW,
+    RIGHT_SIDEBAR_MODE.PR,
+  ]);
+
   let selectedSidebarStep = $derived(
-    rightSidebar?.type === "logs" ||
-      rightSidebar?.type === "review" ||
-      rightSidebar?.type === "pr_review"
-      ? (tasksStore.selectedTaskSteps.find(
-          (s) => s.step_key === rightSidebar.stepKey,
-        ) ?? null)
+    SIDEBAR_STEP_MODES.has(rightSidebar?.type)
+      ? rightSidebar.stepKey
+        ? (tasksStore.selectedTaskSteps.find(
+            (s) => s.step_key === rightSidebar.stepKey,
+          ) ?? null)
+        : rightSidebar.type === RIGHT_SIDEBAR_MODE.PR
+          ? (tasksStore.selectedTaskSteps.find(
+              (s) => s.step_type === STEP_TYPE_CREATE_PR,
+            ) ?? null)
+          : null
       : null,
   );
   let selectedSidebarTelemetry = $derived(
-    rightSidebar?.type === "review" || rightSidebar?.type === "logs"
+    rightSidebar?.type === RIGHT_SIDEBAR_MODE.REVIEW ||
+      rightSidebar?.type === RIGHT_SIDEBAR_MODE.LOGS
       ? (tasksStore.selectedTaskTelemetryByStep[rightSidebar.stepKey] ?? null)
       : null,
   );
@@ -452,10 +465,8 @@
           telemetryByStep={tasksStore.selectedTaskTelemetryByStep}
           errorMsg={tasksStore.errorMsg}
           {now}
-          issueSidebarOpen={rightSidebar?.type === "jira"}
-          selectedStepKey={rightSidebar?.type === "logs" ||
-          rightSidebar?.type === "review" ||
-          rightSidebar?.type === "pr_review"
+          issueSidebarOpen={rightSidebar?.type === RIGHT_SIDEBAR_MODE.JIRA}
+          selectedStepKey={SIDEBAR_STEP_MODES.has(rightSidebar?.type)
             ? rightSidebar.stepKey
             : null}
           rerunningSetup={tasksStore.rerunningSetup}
@@ -466,7 +477,9 @@
           prError={tasksStore.selectedTaskPrError}
           onToggleIssueSidebar={() =>
             (rightSidebar =
-              rightSidebar?.type === "jira" ? null : { type: "jira" })}
+              rightSidebar?.type === RIGHT_SIDEBAR_MODE.JIRA
+                ? null
+                : { type: RIGHT_SIDEBAR_MODE.JIRA })}
           onArchive={() => tasksStore.handleArchiveTask(selectedTask)}
           onOpenFolder={projectsStore.openFolder}
           onOpenProject={openProjectDetail}
@@ -475,12 +488,19 @@
           onSelectStep={(step) => {
             rightSidebar = {
               type:
-                step.step_type === STEP_TYPE_PR_REVIEW ? "pr_review" : "logs",
+                step.step_type === STEP_TYPE_PR_REVIEW
+                  ? RIGHT_SIDEBAR_MODE.PR_REVIEW
+                  : step.step_type === STEP_TYPE_CREATE_PR
+                    ? RIGHT_SIDEBAR_MODE.PR
+                    : RIGHT_SIDEBAR_MODE.LOGS,
               stepKey: step.step_key,
             };
           }}
           onReviewStep={(step) => {
-            rightSidebar = { type: "review", stepKey: step.step_key };
+            rightSidebar = {
+              type: RIGHT_SIDEBAR_MODE.REVIEW,
+              stepKey: step.step_key,
+            };
           }}
           onRerunSetup={selectedTask.archived_at
             ? undefined
@@ -500,9 +520,6 @@
                   selectedTask,
                   payload,
                 )}
-          onOpenPrDetails={() => {
-            rightSidebar = { type: "pr" };
-          }}
           onRefreshPr={() =>
             tasksStore.selectedTask &&
             tasksStore.loadTaskPrDetails(tasksStore.selectedTask)}

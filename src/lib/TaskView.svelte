@@ -35,7 +35,6 @@
     onRetryWorkflow,
     onRetrySlackNotification,
     onTriggerManualSubWorkflow,
-    onOpenPrDetails,
     onRefreshPr,
   } = $props();
 
@@ -116,7 +115,6 @@
         {onRetryWorkflow}
         {onRetrySlackNotification}
         {onTriggerManualSubWorkflow}
-        {onOpenPrDetails}
         {onRefreshPr}
         {archiving}
         onArchiveAndRemoveWorktree={onArchive}

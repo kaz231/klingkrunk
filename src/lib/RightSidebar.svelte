@@ -4,6 +4,7 @@
     BUTTON_SIZE,
     BUTTON_VARIANT,
     CodeBracketIcon,
+    SegmentedControl,
     SideDrawer,
   } from "$lib/ui";
   import DiffReviewDrawer from "./drawer/DiffReviewDrawer.svelte";
@@ -17,8 +18,11 @@
     getRightSidebarTitle,
     getRightSidebarWidthRem,
     isWideRightSidebarMode,
+    PR_SIDEBAR_TAB,
+    PR_SIDEBAR_TAB_OPTIONS,
     RIGHT_SIDEBAR_MODE,
   } from "./rightSidebarConfig.js";
+  import { STEP_TYPE_CREATE_PR } from "./timeline.js";
 
   let {
     open = false,
@@ -44,13 +48,20 @@
   let renderedStep = $state(null);
   let renderedTelemetry = $state(null);
   let collapsedFiles = $state({});
+  let prTab = $state(PR_SIDEBAR_TAB.DETAILS);
   let activeTargetTaskId = null;
   let activeTargetStepKey = null;
+  let activeTargetMode = null;
+  let wasShown = false;
 
   let shouldShow = $derived(Boolean(open && mode && task));
   let activeMode = $derived(renderedMode ?? mode);
   let isWide = $derived(isWideRightSidebarMode(activeMode));
   let defaultWidthRem = $derived(getRightSidebarWidthRem(activeMode));
+  let hasPrStepTabs = $derived(
+    renderedMode === RIGHT_SIDEBAR_MODE.PR &&
+      renderedStep?.step_type === STEP_TYPE_CREATE_PR,
+  );
   let canShowPrCodeReview = $derived(
     renderedMode === RIGHT_SIDEBAR_MODE.PR &&
       canOpenPrCodeReview(renderedTask, prDetails),
@@ -67,18 +78,25 @@
   );
 
   $effect(() => {
-    if (!shouldShow) return;
+    if (!shouldShow) {
+      wasShown = false;
+      return;
+    }
 
     const nextTaskId = task?.id ?? null;
     const nextStepKey = step?.step_key ?? null;
-    if (
-      nextTaskId !== activeTargetTaskId ||
-      nextStepKey !== activeTargetStepKey
-    ) {
+    const targetChanged =
+      nextTaskId !== activeTargetTaskId || nextStepKey !== activeTargetStepKey;
+    if (targetChanged) {
       collapsedFiles = {};
     }
+    if (!wasShown || targetChanged || mode !== activeTargetMode) {
+      prTab = PR_SIDEBAR_TAB.DETAILS;
+    }
+    wasShown = true;
     activeTargetTaskId = nextTaskId;
     activeTargetStepKey = nextStepKey;
+    activeTargetMode = mode;
 
     renderedMode = mode;
     renderedTask = task;
@@ -90,6 +108,7 @@
     renderedTask = null;
     renderedStep = null;
     renderedTelemetry = null;
+    prTab = PR_SIDEBAR_TAB.DETAILS;
   }
 
   function toggleFileCollapse(path) {
@@ -133,13 +152,38 @@
     {#if renderedMode === RIGHT_SIDEBAR_MODE.JIRA}
       <IssueDetailDrawer task={renderedTask} />
     {:else if renderedMode === RIGHT_SIDEBAR_MODE.PR}
-      <PrDetailsDrawer
-        task={renderedTask}
-        {prDetails}
-        {prLoading}
-        {prError}
-        {onRefreshPr}
-      />
+      {#if hasPrStepTabs}
+        <div
+          class="flex shrink-0 items-center border-b border-border-subtle px-ui-5 py-ui-2-5"
+        >
+          <SegmentedControl
+            options={PR_SIDEBAR_TAB_OPTIONS}
+            value={prTab}
+            onChange={(nextTab) => {
+              prTab = nextTab;
+            }}
+            ariaLabel="Pull request sidebar view"
+            data-testid="pr-sidebar-segmented-control"
+          />
+        </div>
+      {/if}
+      {#if hasPrStepTabs && prTab === PR_SIDEBAR_TAB.LOGS}
+        <StepLogsDrawer
+          open={shouldShow}
+          step={renderedStep}
+          {rerunningSetup}
+          {onRerunSetup}
+          {onRetrySlackNotification}
+        />
+      {:else}
+        <PrDetailsDrawer
+          task={renderedTask}
+          {prDetails}
+          {prLoading}
+          {prError}
+          {onRefreshPr}
+        />
+      {/if}
     {:else if renderedMode === RIGHT_SIDEBAR_MODE.PR_REVIEW}
       {#if renderedStep}
         <PrReviewDetailDrawer step={renderedStep} />

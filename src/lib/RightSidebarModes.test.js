@@ -4,6 +4,7 @@ import { tick } from "svelte";
 import RightSidebar from "./RightSidebar.svelte";
 import { PR_STATE } from "./prCodeReview.js";
 import { RIGHT_SIDEBAR_MODE } from "./rightSidebarConfig.js";
+import { STEP_TYPE_CREATE_PR } from "./timeline.js";
 
 beforeAll(() => {
   Element.prototype.getAnimations ??= () => [];
@@ -547,5 +548,107 @@ describe("RightSidebar 4-mode coverage", () => {
       onOpenPrCodeReview,
     });
     expect(screen.queryByTestId("pr-code-review-button")).toBeNull();
+  });
+
+  it("renders segmented control for PR steps defaulting to PR details, switching to Logs, and resetting on reopen", async () => {
+    const task = {
+      id: 99,
+      issue_key: "SF-79",
+      pr_url: "https://github.com/acme/repo/pull/79",
+      archived_at: null,
+    };
+    const prStep = {
+      step_key: "workflow_step_2",
+      step_type: STEP_TYPE_CREATE_PR,
+      title: "Create Pull Request",
+      status: "completed",
+      logs: "Created PR #79 cleanly\n",
+      started_at: "2026-12-10T10:00:00Z",
+      completed_at: "2026-12-10T10:00:10Z",
+    };
+    const prDetails = {
+      number: 79,
+      title: "PR UX improvements",
+      state: PR_STATE.OPEN,
+      url: task.pr_url,
+      author: "octocat",
+      head_ref: "feat/pr-ux",
+      base_ref: "main",
+      checks_status: "passed",
+      checks: [],
+      review_status: "approved",
+      approvals_count: 1,
+      reviews: [],
+      comments_count: 0,
+      comments: [],
+    };
+
+    const { rerender } = render(RightSidebar, {
+      props: {
+        open: true,
+        mode: RIGHT_SIDEBAR_MODE.PR,
+        task,
+        step: prStep,
+        prDetails,
+      },
+    });
+
+    const segmented = screen.getByTestId("pr-sidebar-segmented-control");
+    expect(segmented).toBeTruthy();
+
+    const detailsTab = screen.getByRole("tab", { name: "PR details" });
+    const logsTab = screen.getByRole("tab", { name: "Logs" });
+    expect(detailsTab.getAttribute("aria-selected")).toBe("true");
+    expect(logsTab.getAttribute("aria-selected")).toBe("false");
+    expect(screen.getByText("PR UX improvements")).toBeTruthy();
+    expect(screen.queryByText(/Created PR #79 cleanly/)).toBeNull();
+
+    // Switch to Logs tab
+    await fireEvent.click(logsTab);
+    expect(logsTab.getAttribute("aria-selected")).toBe("true");
+    expect(detailsTab.getAttribute("aria-selected")).toBe("false");
+    expect(screen.getByText(/Created PR #79 cleanly/)).toBeTruthy();
+    expect(screen.queryByText("PR UX improvements")).toBeNull();
+
+    // Switch back to PR details tab
+    await fireEvent.click(detailsTab);
+    expect(detailsTab.getAttribute("aria-selected")).toBe("true");
+    expect(screen.getByText("PR UX improvements")).toBeTruthy();
+
+    // Switch to Logs, close, and reopen -> resets to PR details
+    await fireEvent.click(logsTab);
+    expect(logsTab.getAttribute("aria-selected")).toBe("true");
+
+    await rerender({
+      open: false,
+      mode: RIGHT_SIDEBAR_MODE.PR,
+      task,
+      step: prStep,
+      prDetails,
+    });
+    await rerender({
+      open: true,
+      mode: RIGHT_SIDEBAR_MODE.PR,
+      task,
+      step: prStep,
+      prDetails,
+    });
+
+    expect(
+      screen
+        .getByRole("tab", { name: "PR details" })
+        .getAttribute("aria-selected"),
+    ).toBe("true");
+    expect(screen.getByText("PR UX improvements")).toBeTruthy();
+
+    // Without a PR step, segmented control is hidden
+    await rerender({
+      open: true,
+      mode: RIGHT_SIDEBAR_MODE.PR,
+      task,
+      step: null,
+      prDetails,
+    });
+    expect(screen.queryByTestId("pr-sidebar-segmented-control")).toBeNull();
   });
 });

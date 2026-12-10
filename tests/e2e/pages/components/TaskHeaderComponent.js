@@ -10,10 +10,7 @@ export class TaskHeaderComponent {
     this.openTerminalButton = page.getByRole("button", {
       name: "Open Terminal in Worktree",
     });
-    this.prDetailsButton = page.getByRole("button", {
-      name: "PR details →",
-      exact: true,
-    });
+    this.prDetailsButton = page.getByTestId("timeline-pr-summary");
     this.archiveButton = page.getByRole("button", {
       name: "Archive task and remove worktree",
     });

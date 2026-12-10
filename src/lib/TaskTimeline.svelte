@@ -71,7 +71,6 @@
     onRetryWorkflow,
     onRetrySlackNotification,
     onTriggerManualSubWorkflow,
-    onOpenPrDetails,
     onRefreshPr,
     archiving = false,
     onArchiveAndRemoveWorktree,
@@ -176,9 +175,6 @@
             manualDialogTarget = target;
           }
         : undefined;
-    },
-    get onOpenPrDetails() {
-      return onOpenPrDetails;
     },
     get onRefreshPr() {
       return onRefreshPr;

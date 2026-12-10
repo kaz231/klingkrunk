@@ -16,6 +16,17 @@ export class RightSidebarDrawer {
     this.diff = new DiffReviewDrawer(page);
     this.pr = new PrDetailsDrawer(page);
     this.prReview = new PrReviewDetailDrawer(page);
+    this.prSegmentedControl = this.root.getByTestId(
+      "pr-sidebar-segmented-control",
+    );
+  }
+
+  prTab(name) {
+    return this.prSegmentedControl.getByRole("tab", { name, exact: true });
+  }
+
+  async selectPrTab(name) {
+    await this.prTab(name).click();
   }
 
   async width() {
