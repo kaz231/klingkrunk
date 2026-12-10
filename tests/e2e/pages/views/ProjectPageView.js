@@ -48,9 +48,19 @@ export class ProjectPageView {
     this.tablist = this.root.getByRole("tablist", { name: "Project tabs" });
     this.overviewTab = this.tablist.getByRole("tab", { name: "Overview" });
     this.archivedTab = this.tablist.getByRole("tab", { name: "Archived" });
-    this.newTerminalButton = this.tablist.getByRole("button", {
-      name: "New terminal tab",
+    this.newTabButton = this.tablist.getByTestId("project-new-tab-trigger");
+    this.newTabMenu = page.getByTestId("project-new-tab-menu");
+    this.newTabTerminalMenuItem = this.newTabMenu.getByRole("menuitem", {
+      name: "Terminal",
     });
+    this.newTabIssueMenuItem = this.newTabMenu.getByRole("menuitem", {
+      name: /Issue/,
+    });
+    this.issueSubmenu = page.getByTestId("project-new-tab-issue-submenu");
+    this.newSpecMenuItem = this.issueSubmenu.getByRole("menuitem", {
+      name: "New spec",
+    });
+    this.issueSpecPanels = this.root.getByTestId("project-issue-spec-panel");
   }
 
   heading(projectName) {
@@ -117,8 +127,38 @@ export class ProjectPageView {
     await this.archivedError.getByRole("button", { name: "Retry" }).click();
   }
 
+  async openNewTabMenu() {
+    await this.newTabButton.click();
+  }
+
+  async openIssueSubmenu() {
+    await this.openNewTabMenu();
+    await this.newTabIssueMenuItem.hover();
+  }
+
   async openNewTerminalTab() {
-    await this.newTerminalButton.click();
+    await this.openNewTabMenu();
+    await this.newTabTerminalMenuItem.click();
+  }
+
+  async openIssueSpecTab(specTitle) {
+    await this.openNewTabMenu();
+    await this.newTabIssueMenuItem.click();
+    await this.issueSubmenu
+      .getByRole("menuitem", { name: specTitle, exact: true })
+      .click();
+  }
+
+  async clickNewSpec() {
+    await this.openNewTabMenu();
+    await this.newTabIssueMenuItem.click();
+    await this.newSpecMenuItem.click();
+  }
+
+  activeIssueSpecPanel() {
+    return this.root.locator(
+      '[data-testid="project-issue-spec-panel"]:not(.hidden)',
+    );
   }
 
   async closeTerminalTab(tabName, index = 0) {

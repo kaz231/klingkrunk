@@ -123,4 +123,17 @@ describe("Button", () => {
     expect(button.className).toContain("bg-accent-secondary-subtle");
     expect(button.className).toContain("text-accent-secondary-text");
   });
+
+  it("supports the success variant", () => {
+    render(Button, {
+      variant: BUTTON_VARIANT.SUCCESS,
+      size: BUTTON_SIZE.MD,
+      children: textSnippet("Approve"),
+    });
+
+    const button = screen.getByRole("button", { name: "Approve" });
+    expect(button.getAttribute("data-variant")).toBe(BUTTON_VARIANT.SUCCESS);
+    expect(button.className).toContain("bg-status-success");
+    expect(button.className).toContain("text-text-inverse");
+  });
 });

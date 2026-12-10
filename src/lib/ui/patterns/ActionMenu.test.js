@@ -9,8 +9,10 @@ import {
 import {
   ActionMenu,
   ACTION_MENU_ALIGN,
+  ACTION_MENU_ITEM_TYPE,
   ACTION_MENU_ITEM_VARIANT,
 } from "$lib/ui";
+import { computeFloatingMenuPosition } from "./actionMenu.js";
 
 describe("ActionMenu", () => {
   afterEach(() => {
@@ -137,5 +139,104 @@ describe("ActionMenu", () => {
     trigger.click();
     expect(screen.queryByRole("menu")).toBeNull();
     expect(onSelect).not.toHaveBeenCalled();
+  });
+
+  it("supports nested submenus with keyboard navigation, separators, and selection", async () => {
+    const onTerminal = vi.fn();
+    const onSpec = vi.fn();
+    const onNewSpec = vi.fn();
+
+    render(ActionMenu, {
+      label: "New tab",
+      align: ACTION_MENU_ALIGN.LEFT,
+      floating: true,
+      triggerTestId: "new-tab-trigger",
+      menuTestId: "new-tab-menu",
+      items: [
+        { id: "terminal", label: "Terminal", onSelect: onTerminal },
+        {
+          id: "issue",
+          label: "Issue",
+          submenuTestId: "issue-submenu",
+          items: [
+            { id: "spec-1", label: "Backend Story", onSelect: onSpec },
+            { id: "sep", type: ACTION_MENU_ITEM_TYPE.SEPARATOR },
+            { id: "new-spec", label: "New spec", onSelect: onNewSpec },
+          ],
+        },
+      ],
+    });
+
+    const trigger = screen.getByTestId("new-tab-trigger");
+    await fireEvent.keyDown(trigger, { key: "ArrowDown" });
+
+    const terminalItem = screen.getByRole("menuitem", { name: "Terminal" });
+    const issueTrigger = screen.getByRole("menuitem", { name: /Issue/ });
+    const rootMenu = screen.getByTestId("new-tab-menu");
+
+    await waitFor(() => {
+      expect(document.activeElement).toBe(terminalItem);
+    });
+
+    await fireEvent.keyDown(rootMenu, { key: "ArrowDown" });
+    expect(document.activeElement).toBe(issueTrigger);
+    expect(screen.queryByTestId("issue-submenu")).toBeNull();
+
+    // ArrowRight opens submenu and focuses its first item
+    await fireEvent.keyDown(issueTrigger, { key: "ArrowRight" });
+    const submenu = await screen.findByTestId("issue-submenu");
+    const specItem = screen.getByRole("menuitem", { name: "Backend Story" });
+    const newSpecItem = screen.getByRole("menuitem", { name: "New spec" });
+    await waitFor(() => {
+      expect(document.activeElement).toBe(specItem);
+    });
+
+    // ArrowDown skips separator and wraps inside submenu only
+    await fireEvent.keyDown(submenu, { key: "ArrowDown" });
+    expect(document.activeElement).toBe(newSpecItem);
+
+    // ArrowLeft closes only submenu and restores focus to Issue trigger
+    await fireEvent.keyDown(submenu, { key: "ArrowLeft" });
+    expect(screen.queryByTestId("issue-submenu")).toBeNull();
+    expect(screen.getByTestId("new-tab-menu")).toBeTruthy();
+    expect(document.activeElement).toBe(issueTrigger);
+
+    // Reopen via click and select submenu item -> closes everything
+    await fireEvent.click(issueTrigger);
+    await fireEvent.click(screen.getByRole("menuitem", { name: "New spec" }));
+    expect(onNewSpec).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("menu")).toBeNull();
+  });
+
+  it("computes viewport-aware floating menu coordinates with flipping and clamping", () => {
+    // Normal below-left placement
+    expect(
+      computeFloatingMenuPosition(
+        { left: 100, right: 130, top: 80, bottom: 108 },
+        { width: 160, height: 120 },
+        { width: 1024, height: 768 },
+        { align: ACTION_MENU_ALIGN.LEFT, placement: "below" },
+      ),
+    ).toEqual({ left: 100, top: 112 });
+
+    // Flips above when bottom overflows
+    expect(
+      computeFloatingMenuPosition(
+        { left: 100, right: 130, top: 700, bottom: 728 },
+        { width: 160, height: 120 },
+        { width: 1024, height: 768 },
+        { align: ACTION_MENU_ALIGN.LEFT, placement: "below" },
+      ),
+    ).toEqual({ left: 100, top: 576 });
+
+    // Submenu flips to left side when right side overflows
+    expect(
+      computeFloatingMenuPosition(
+        { left: 880, right: 980, top: 200, bottom: 230 },
+        { width: 160, height: 120 },
+        { width: 1024, height: 768 },
+        { placement: "beside" },
+      ),
+    ).toEqual({ left: 716, top: 200 });
   });
 });

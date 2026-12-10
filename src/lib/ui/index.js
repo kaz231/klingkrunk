@@ -22,4 +22,5 @@ export {
   TOOLTIP_VARIANT,
   TOOLTIP_POSITION,
 } from "./components/Tooltip.svelte";
+export * from "./components/icons/index.js";
 export * from "./patterns/index.js";

@@ -4,6 +4,17 @@
   import { cancelIssueDraft, generateIssueDraft } from "../api/issueSpecs.js";
   import { formatAgentLabel } from "../codingAgents.js";
   import { isJiraHosting } from "../issueHosting.js";
+  import {
+    Alert,
+    ALERT_SIZE,
+    ALERT_VARIANT,
+    Badge,
+    BADGE_SIZE,
+    BADGE_VARIANT,
+    Button,
+    BUTTON_SIZE,
+    BUTTON_VARIANT,
+  } from "$lib/ui";
   import IssueSpecDraftPreview from "./IssueSpecDraftPreview.svelte";
   import {
     createIssueForSpec,
@@ -11,6 +22,8 @@
     hasActiveIssueSpecWork,
     makeDraftRequestId,
   } from "./specRunner.js";
+
+  const taskDescId = $props.id();
 
   let {
     spec,
@@ -221,27 +234,29 @@
 
 <div class="flex h-full flex-col overflow-hidden">
   <header
-    class="flex shrink-0 flex-wrap items-start justify-between gap-4 border-b border-slate-800 px-6 py-4"
+    class="flex shrink-0 flex-wrap items-start justify-between gap-ui-4 border-b border-border-subtle px-ui-6 py-ui-4"
   >
     <div class="min-w-0 flex-1">
-      <div class="flex flex-wrap items-center gap-2">
-        <h2 class="truncate text-lg font-semibold text-white">{spec.title}</h2>
-        <span
-          class="rounded-full px-2 py-0.5 text-[11px] font-medium uppercase {isJiraHosting(
-            spec.issue_hosting,
-          )
-            ? 'bg-blue-500/15 text-blue-300 ring-1 ring-blue-500/30'
-            : 'bg-purple-500/15 text-purple-300 ring-1 ring-purple-500/30'}"
+      <div class="flex flex-wrap items-center gap-ui-2">
+        <h2 class="truncate text-ui-lg font-semibold text-text-strong">
+          {spec.title}
+        </h2>
+        <Badge
+          variant={isJiraHosting(spec.issue_hosting)
+            ? BADGE_VARIANT.ACCENT
+            : BADGE_VARIANT.HIGHLIGHT}
+          size={BADGE_SIZE.SM}
+          class="uppercase"
         >
           {spec.issue_hosting}
-        </span>
+        </Badge>
       </div>
       <div
-        class="mt-1.5 flex flex-wrap items-center gap-2 text-xs text-slate-400"
+        class="mt-ui-1-5 flex flex-wrap items-center gap-ui-2 text-ui-xs text-text-muted"
       >
         <span>
           Project:
-          <strong class="font-medium text-slate-200">
+          <strong class="font-medium text-text-primary">
             {spec.project_name}
           </strong>
         </span>
@@ -249,7 +264,7 @@
         {#if isJiraHosting(spec.issue_hosting)}
           <span>
             Target:
-            <strong class="font-mono font-medium text-slate-200">
+            <strong class="font-ui-mono font-medium text-text-primary">
               {spec.jira_project_key}
             </strong>
             ({spec.jira_issue_type})
@@ -257,7 +272,7 @@
         {:else}
           <span>
             Repo:
-            <strong class="font-mono font-medium text-slate-200">
+            <strong class="font-ui-mono font-medium text-text-primary">
               {spec.github_repo || "auto-detect"}
             </strong>
           </span>
@@ -265,7 +280,7 @@
         <span aria-hidden="true">·</span>
         <span>
           Agent:
-          <strong class="font-medium text-slate-200">
+          <strong class="font-medium text-text-primary">
             {formatAgentLabel(spec.agent_id)}
             {#if spec.agent_model}
               ({spec.agent_model})
@@ -274,118 +289,123 @@
         </span>
       </div>
       {#if spec.labels?.length > 0}
-        <div class="mt-2 flex flex-wrap gap-1.5">
+        <div class="mt-ui-2 flex flex-wrap gap-ui-1-5">
           {#each spec.labels as label (label)}
-            <span
-              class="rounded-md bg-slate-800 px-2 py-0.5 text-[11px] text-slate-300"
-            >
+            <Badge variant={BADGE_VARIANT.NEUTRAL} size={BADGE_SIZE.SM}>
               {label}
-            </span>
+            </Badge>
           {/each}
         </div>
       {/if}
     </div>
 
-    <div class="flex shrink-0 items-center gap-2">
-      <button
-        type="button"
-        onclick={() => onEdit?.(spec)}
-        disabled={generating || creating}
-        class="cursor-pointer rounded-lg border border-slate-700 px-3 py-1.5 text-xs font-medium text-slate-300 transition hover:bg-slate-800 hover:text-white disabled:opacity-50"
-      >
-        Edit
-      </button>
-      {#if confirmDelete}
-        <button
-          type="button"
-          onclick={() => onDelete?.(spec.id)}
-          class="cursor-pointer rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-rose-500"
-        >
-          Confirm Delete
-        </button>
-        <button
-          type="button"
-          onclick={() => (confirmDelete = false)}
-          class="cursor-pointer rounded-lg border border-slate-700 px-2.5 py-1.5 text-xs text-slate-400 hover:text-white"
-        >
-          Cancel
-        </button>
-      {:else}
-        <button
-          type="button"
-          onclick={() => (confirmDelete = true)}
-          disabled={generating || creating}
-          class="cursor-pointer rounded-lg border border-slate-700 px-3 py-1.5 text-xs font-medium text-rose-300 transition hover:border-rose-500/40 hover:bg-rose-500/10 disabled:opacity-50"
-        >
-          Delete
-        </button>
-      {/if}
-    </div>
+    {#if onEdit || onDelete}
+      <div class="flex shrink-0 items-center gap-ui-2">
+        {#if onEdit}
+          <Button
+            variant={BUTTON_VARIANT.SECONDARY}
+            size={BUTTON_SIZE.SM}
+            onclick={() => onEdit?.(spec)}
+            disabled={generating || creating}
+          >
+            Edit
+          </Button>
+        {/if}
+        {#if onDelete}
+          {#if confirmDelete}
+            <Button
+              variant={BUTTON_VARIANT.DANGER}
+              size={BUTTON_SIZE.SM}
+              onclick={() => onDelete?.(spec.id)}
+            >
+              Confirm Delete
+            </Button>
+            <Button
+              variant={BUTTON_VARIANT.GHOST}
+              size={BUTTON_SIZE.SM}
+              onclick={() => (confirmDelete = false)}
+            >
+              Cancel
+            </Button>
+          {:else}
+            <Button
+              variant={BUTTON_VARIANT.DANGER}
+              size={BUTTON_SIZE.SM}
+              onclick={() => (confirmDelete = true)}
+              disabled={generating || creating}
+            >
+              Delete
+            </Button>
+          {/if}
+        {/if}
+      </div>
+    {/if}
   </header>
 
-  <div class="flex-1 space-y-5 overflow-y-auto px-6 py-5">
+  <div class="flex-1 space-y-ui-5 overflow-y-auto px-ui-6 py-ui-5">
     {#if mcpBlockedReason}
-      <div
-        class="flex items-center justify-between gap-3 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-xs text-amber-200"
+      <Alert
+        variant={ALERT_VARIANT.WARNING}
+        size={ALERT_SIZE.MD}
+        class="flex items-center justify-between gap-ui-3"
       >
         <span>{mcpBlockedReason}</span>
-        <button
-          type="button"
+        <Button
+          variant={BUTTON_VARIANT.WARNING}
+          size={BUTTON_SIZE.SM}
+          class="shrink-0"
           onclick={() => onOpenSettings?.()}
-          class="shrink-0 cursor-pointer rounded-md bg-amber-500/20 px-2.5 py-1 font-semibold text-amber-200 ring-1 ring-amber-500/40 transition hover:bg-amber-500/30"
         >
           Connector Settings
-        </button>
-      </div>
+        </Button>
+      </Alert>
     {/if}
 
     {#if errorMsg}
-      <div
-        role="alert"
-        class="rounded-xl border border-rose-500/40 bg-rose-500/10 px-4 py-3 text-xs text-rose-200"
-      >
+      <Alert variant={ALERT_VARIANT.DANGER} size={ALERT_SIZE.MD}>
         {errorMsg}
-      </div>
+      </Alert>
     {/if}
 
-    <form onsubmit={handleFormSubmit} class="space-y-3">
+    <form onsubmit={handleFormSubmit} class="space-y-ui-3">
       <div>
         <label
-          for="issue-spec-task-desc"
-          class="block text-xs font-medium text-slate-300"
+          for={taskDescId}
+          class="block text-ui-xs font-medium text-text-secondary"
         >
           Describe the task
         </label>
         <textarea
-          id="issue-spec-task-desc"
+          id={taskDescId}
           rows="5"
           bind:value={userDescription}
           disabled={generating || creating}
           placeholder="Describe what needs to be built, fixed, or changed..."
-          class="mt-1.5 w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-sm text-slate-100 placeholder-slate-500 focus:border-sky-500 focus:ring-1 focus:ring-sky-500 focus:outline-none disabled:opacity-60"
+          class="mt-ui-1-5 w-full rounded-ui-xl border border-border-default bg-surface-canvas px-ui-3-5 py-ui-2-5 text-ui-sm text-text-primary placeholder-text-subtle focus:border-accent-primary focus:ring-1 focus:ring-focus-ring focus:outline-none disabled:opacity-60"
         ></textarea>
       </div>
 
-      <div class="flex flex-wrap items-center justify-between gap-3">
+      <div class="flex flex-wrap items-center justify-between gap-ui-3">
         <label
-          class="flex cursor-pointer items-center gap-2 text-xs text-slate-300"
+          class="flex cursor-pointer items-center gap-ui-2 text-ui-xs text-text-secondary"
         >
           <input
             type="checkbox"
             bind:checked={reviewDraftFirst}
             disabled={generating || creating}
-            class="h-3.5 w-3.5 rounded border-slate-700 bg-slate-950 text-sky-500 focus:ring-sky-500"
+            class="size-3.5 rounded-ui-sm border-border-default bg-surface-canvas text-accent-primary focus:ring-focus-ring"
           />
           <span>See a draft first before creating the issue</span>
         </label>
 
-        <button
+        <Button
           type="submit"
+          variant={BUTTON_VARIANT.PRIMARY}
+          size={BUTTON_SIZE.MD}
           disabled={generating ||
             creating ||
             !userDescription.trim() ||
             (!reviewDraftFirst && Boolean(mcpBlockedReason))}
-          class="cursor-pointer rounded-lg bg-sky-500 px-4 py-2 text-xs font-semibold text-slate-950 transition hover:bg-sky-400 disabled:cursor-not-allowed disabled:opacity-50"
         >
           {#if generating}
             Generating...
@@ -396,47 +416,49 @@
           {:else}
             Generate & Create Issue
           {/if}
-        </button>
+        </Button>
       </div>
     </form>
 
     {#if generating}
-      <div class="rounded-xl border border-sky-500/30 bg-sky-500/5 p-4 text-xs">
-        <div class="flex items-center justify-between gap-3">
-          <div class="flex items-center gap-2.5">
-            <span class="h-2.5 w-2.5 animate-pulse rounded-full bg-sky-400"
+      <div
+        class="rounded-ui-xl border border-accent-border bg-accent-subtle p-ui-4 text-ui-xs"
+      >
+        <div class="flex items-center justify-between gap-ui-3">
+          <div class="flex items-center gap-ui-2-5">
+            <span class="size-2.5 animate-pulse rounded-ui-full bg-accent-hover"
             ></span>
-            <span class="font-medium text-sky-200">
+            <span class="font-medium text-text-primary">
               {progressLog.at(-1)?.message || "Generating issue draft..."}
             </span>
           </div>
-          <div class="flex items-center gap-2">
+          <div class="flex items-center gap-ui-2">
             {#if progressLog.length > 0}
               <button
                 type="button"
                 onclick={() => (showProgressDetails = !showProgressDetails)}
-                class="cursor-pointer text-[11px] text-slate-400 hover:text-slate-200"
+                class="cursor-pointer text-caption text-text-muted hover:text-text-primary"
               >
                 {showProgressDetails ? "Hide activity" : "Show activity"}
               </button>
             {/if}
-            <button
-              type="button"
+            <Button
+              variant={BUTTON_VARIANT.DANGER}
+              size={BUTTON_SIZE.SM}
               onclick={handleCancelGeneration}
-              class="cursor-pointer rounded-md border border-slate-700 px-2.5 py-1 text-[11px] font-medium text-slate-300 transition hover:border-rose-500/40 hover:text-rose-200"
             >
               Cancel
-            </button>
+            </Button>
           </div>
         </div>
 
         {#if showProgressDetails && progressLog.length > 0}
           <ul
-            class="mt-3 max-h-36 space-y-1 overflow-y-auto border-t border-slate-800/80 pt-2.5 font-mono text-[11px] text-slate-400"
+            class="mt-ui-3 max-h-36 space-y-ui-1 overflow-y-auto border-t border-border-subtle pt-ui-2-5 font-ui-mono text-caption text-text-muted"
           >
             {#each progressLog as entry, idx (idx)}
               <li class="truncate">
-                <span class="text-slate-600">›</span>
+                <span class="text-text-subtle">›</span>
                 {entry.message}
               </li>
             {/each}

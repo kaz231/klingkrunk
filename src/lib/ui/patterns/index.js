@@ -1,8 +1,9 @@
+export { default as ActionMenu } from "./ActionMenu.svelte";
 export {
-  default as ActionMenu,
   ACTION_MENU_ALIGN,
+  ACTION_MENU_ITEM_TYPE,
   ACTION_MENU_ITEM_VARIANT,
-} from "./ActionMenu.svelte";
+} from "./actionMenu.js";
 export { default as Dialog } from "./Dialog.svelte";
 export { default as ResizablePanel } from "./ResizablePanel.svelte";
 export { default as ResizeHandle } from "./ResizeHandle.svelte";

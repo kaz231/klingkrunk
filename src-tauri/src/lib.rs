@@ -534,6 +534,100 @@ async fn get_git_info(path: String) -> Result<GitInfo, String> {
         .map_err(|e| e.to_string())
 }
 
+const PR_STATE_MERGED: &str = "merged";
+
+fn is_pr_status_merged_for_task(task: &Task, pr_status: Option<&db::PrStatusRecord>) -> bool {
+    let Some(status) = pr_status else {
+        return false;
+    };
+    let Some(task_pr_url) = task
+        .pr_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|u| !u.is_empty())
+    else {
+        return false;
+    };
+    status.pr_url.trim() == task_pr_url
+        && (status.merged || status.pr_state.trim().eq_ignore_ascii_case(PR_STATE_MERGED))
+}
+
+fn resolve_task_pr_diff_repo(
+    task: &Task,
+    pr_status: Option<&db::PrStatusRecord>,
+    head_ref: Option<&str>,
+) -> Result<(String, Option<String>), String> {
+    if task
+        .archived_at
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .is_some()
+    {
+        return Err("Code review is unavailable for archived workflows".to_string());
+    }
+
+    if is_pr_status_merged_for_task(task, pr_status) {
+        return Err("Code review is unavailable for merged pull requests".to_string());
+    }
+
+    let normalized_head = head_ref
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+
+    if std::path::Path::new(&task.worktree_path).is_dir() {
+        return Ok((task.worktree_path.clone(), normalized_head));
+    }
+
+    if std::path::Path::new(&task.project_path).is_dir() {
+        let head = normalized_head.ok_or_else(|| {
+            "Worktree directory is unavailable and pull request head branch is unknown".to_string()
+        })?;
+        return Ok((task.project_path.clone(), Some(head)));
+    }
+
+    Err(format!(
+        "Repository directory not found for pull request (worktree: {})",
+        task.worktree_path
+    ))
+}
+
+async fn get_task_pr_diff_core(
+    task_id: i64,
+    base_ref: Option<String>,
+    head_ref: Option<String>,
+    state: &DbState,
+) -> Result<String, String> {
+    let (task, pr_status) = {
+        let conn = state.lock("get_task_pr_diff")?;
+        let task = db::get_task(&conn, task_id)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| format!("Task {task_id} not found"))?;
+        let pr_status = db::get_pr_status(&conn, task_id).map_err(|e| e.to_string())?;
+        (task, pr_status)
+    };
+
+    let (repo_path, resolved_head) =
+        resolve_task_pr_diff_repo(&task, pr_status.as_ref(), head_ref.as_deref())?;
+    tokio::task::spawn_blocking(move || {
+        git::get_pr_diff(&repo_path, base_ref.as_deref(), resolved_head.as_deref())
+    })
+    .await
+    .map_err(|e| format!("Failed to load pull request diff: {e}"))?
+}
+
+#[tauri::command]
+async fn get_task_pr_diff(
+    task_id: i64,
+    base_ref: Option<String>,
+    head_ref: Option<String>,
+    state: State<'_, DbState>,
+) -> Result<String, String> {
+    let _ipc_guard = crate::diagnostics::ipc_guard("get_task_pr_diff");
+    get_task_pr_diff_core(task_id, base_ref, head_ref, &state).await
+}
+
 #[tauri::command]
 async fn detect_project_technologies(path: String) -> Result<techs::ProjectTechnologies, String> {
     let _ipc_guard = crate::diagnostics::ipc_guard("detect_project_technologies");
@@ -1191,6 +1285,7 @@ pub fn run() {
             generate_issue_draft,
             cancel_issue_draft,
             github_mcp::get_task_pr_details,
+            get_task_pr_diff,
             tauri_adapters::get_tracked_pr_statuses,
             tauri_adapters::refresh_tracked_prs,
             tauri_adapters::get_pr_poll_status,
@@ -1567,5 +1662,329 @@ mod tests {
         std::fs::write(&resolved, b"updated-data").unwrap();
         let resolved_again = resolve_and_migrate_db_path(&new_dir).unwrap();
         assert_eq!(std::fs::read(&resolved_again).unwrap(), b"updated-data");
+    }
+
+    #[test]
+    fn resolve_task_pr_diff_repo_rejects_archived_merged_and_resolves_paths() {
+        let tmp = test_support::tempdir().unwrap();
+        let project_dir = tmp.path().join("project");
+        let worktree_dir = tmp.path().join("worktree");
+        std::fs::create_dir_all(&project_dir).unwrap();
+        std::fs::create_dir_all(&worktree_dir).unwrap();
+
+        let base_task = Task {
+            id: 1,
+            project_id: 1,
+            project_name: "demo".to_string(),
+            project_path: project_dir.to_string_lossy().into_owned(),
+            issue_provider: "github".to_string(),
+            issue_repo: Some("acme/demo".to_string()),
+            issue_key: "#1".to_string(),
+            issue_summary: "Demo".to_string(),
+            issue_status: None,
+            issue_priority: None,
+            issue_type: None,
+            issue_assignee: None,
+            issue_description: String::new(),
+            issue_url: None,
+            worktree_name: "feat-1".to_string(),
+            worktree_path: worktree_dir.to_string_lossy().into_owned(),
+            additional_context: None,
+            pr_url: Some("https://github.com/acme/demo/pull/1".to_string()),
+            archived_at: None,
+            updated_at: String::new(),
+            created_at: String::new(),
+            has_in_progress_step: false,
+        };
+
+        let make_pr_status = |pr_url: &str, pr_state: &str, merged: bool| db::PrStatusRecord {
+            task_id: base_task.id,
+            pr_url: pr_url.to_string(),
+            pr_state: pr_state.to_string(),
+            merged,
+            draft: false,
+            mergeable: None,
+            head_sha: None,
+            review_status: None,
+            ci_status: None,
+            requested_reviewers: Vec::new(),
+            pr_etag: None,
+            pr_last_modified: None,
+            checks_etag: None,
+            github_updated_at: None,
+            last_checked_at: None,
+            last_error: None,
+            updated_at: String::new(),
+        };
+
+        // Prefers worktree when present
+        let (repo, head) = resolve_task_pr_diff_repo(&base_task, None, Some(" feat-1 ")).unwrap();
+        assert_eq!(repo, base_task.worktree_path);
+        assert_eq!(head.as_deref(), Some("feat-1"));
+
+        // Works even when pr_url is missing (active workflow without PR or no backfill)
+        let mut no_pr_task = base_task.clone();
+        no_pr_task.pr_url = None;
+        let (repo, head) = resolve_task_pr_diff_repo(&no_pr_task, None, Some("feat-1")).unwrap();
+        assert_eq!(repo, no_pr_task.worktree_path);
+        assert_eq!(head.as_deref(), Some("feat-1"));
+
+        // Rejects archived tasks even when pr_url and worktree exist
+        let mut archived_task = base_task.clone();
+        archived_task.archived_at = Some("2026-12-09T12:00:00Z".to_string());
+        assert!(
+            resolve_task_pr_diff_repo(&archived_task, None, Some("feat-1"))
+                .unwrap_err()
+                .contains("archived")
+        );
+
+        // Rejects merged PRs (via merged flag or pr_state == "merged")
+        let merged_status = make_pr_status("https://github.com/acme/demo/pull/1", "merged", true);
+        assert!(
+            resolve_task_pr_diff_repo(&base_task, Some(&merged_status), Some("feat-1"))
+                .unwrap_err()
+                .contains("merged")
+        );
+        let merged_state_only =
+            make_pr_status("https://github.com/acme/demo/pull/1", "MERGED", false);
+        assert!(
+            resolve_task_pr_diff_repo(&base_task, Some(&merged_state_only), Some("feat-1"))
+                .unwrap_err()
+                .contains("merged")
+        );
+
+        // Ignores stale merged cache for a different PR URL and allows open PRs
+        let open_status = make_pr_status("https://github.com/acme/demo/pull/1", "open", false);
+        assert!(resolve_task_pr_diff_repo(&base_task, Some(&open_status), Some("feat-1")).is_ok());
+        let other_url_merged =
+            make_pr_status("https://github.com/acme/demo/pull/999", "merged", true);
+        assert!(
+            resolve_task_pr_diff_repo(&base_task, Some(&other_url_merged), Some("feat-1")).is_ok()
+        );
+
+        // Falls back to project_path when worktree is removed and head_ref is provided
+        let mut missing_wt_task = base_task;
+        missing_wt_task.worktree_path =
+            tmp.path().join("missing-wt").to_string_lossy().into_owned();
+        let (repo, head) =
+            resolve_task_pr_diff_repo(&missing_wt_task, None, Some("feat-1")).unwrap();
+        assert_eq!(repo, missing_wt_task.project_path);
+        assert_eq!(head.as_deref(), Some("feat-1"));
+
+        // Errors when worktree is missing and head_ref is unknown
+        assert!(
+            resolve_task_pr_diff_repo(&missing_wt_task, None, None)
+                .unwrap_err()
+                .contains("head branch is unknown")
+        );
+
+        // Errors when neither worktree nor project exists
+        missing_wt_task.project_path = tmp
+            .path()
+            .join("missing-proj")
+            .to_string_lossy()
+            .into_owned();
+        assert!(
+            resolve_task_pr_diff_repo(&missing_wt_task, None, Some("feat-1"))
+                .unwrap_err()
+                .contains("Repository directory not found")
+        );
+    }
+
+    #[test]
+    fn get_task_pr_diff_core_computes_real_time_diffs_and_rejects_archived_tasks() {
+        let tmp = test_support::tempdir().unwrap();
+        let repo_dir = tmp.path().join("demo-repo");
+        let worktrees_root = tmp.path().join("worktrees");
+        std::fs::create_dir_all(&repo_dir).unwrap();
+        std::fs::create_dir_all(&worktrees_root).unwrap();
+        init_real_git_repo(&repo_dir);
+
+        let wt_info = worktree::create_worktree_in_dir(
+            &worktrees_root,
+            repo_dir.to_str().unwrap(),
+            "feat-sf-71",
+        )
+        .unwrap();
+
+        let run_wt_git = |args: &[&str]| {
+            let out = git::git_command(Some(std::path::Path::new(&wt_info.path)))
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "git {:?} failed: {}",
+                args,
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+
+        std::fs::write(
+            std::path::Path::new(&wt_info.path).join("feature.txt"),
+            "first\n",
+        )
+        .unwrap();
+        run_wt_git(&["add", "feature.txt"]);
+        run_wt_git(&["commit", "-m", "first change"]);
+
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        db::init_schema(&conn).unwrap();
+        let proj = db::add_project(&conn, repo_dir.to_str().unwrap()).unwrap();
+        let task_without_pr = db::create_task(
+            &conn,
+            &NewTask {
+                project_id: proj.id,
+                issue_provider: "github",
+                issue_repo: Some("acme/demo"),
+                issue_key: "#71",
+                issue_summary: "Real-time diff",
+                issue_status: None,
+                issue_priority: None,
+                issue_type: None,
+                issue_assignee: None,
+                issue_description: "",
+                issue_url: None,
+                worktree_name: &wt_info.name,
+                worktree_path: &wt_info.path,
+                additional_context: None,
+            },
+        )
+        .unwrap();
+
+        let task_with_pr = db::create_task(
+            &conn,
+            &NewTask {
+                project_id: proj.id,
+                issue_provider: "github",
+                issue_repo: Some("acme/demo"),
+                issue_key: "#72",
+                issue_summary: "Existing PR",
+                issue_status: None,
+                issue_priority: None,
+                issue_type: None,
+                issue_assignee: None,
+                issue_description: "",
+                issue_url: None,
+                worktree_name: &wt_info.name,
+                worktree_path: &wt_info.path,
+                additional_context: None,
+            },
+        )
+        .unwrap();
+        db::update_task_pr_url(
+            &conn,
+            task_with_pr.id,
+            "https://github.com/acme/demo/pull/72",
+        )
+        .unwrap();
+
+        let db_state = DbState::new(conn);
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+
+        // Works without pr_url
+        let initial_diff = rt
+            .block_on(get_task_pr_diff_core(
+                task_without_pr.id,
+                Some("main".to_string()),
+                None,
+                &db_state,
+            ))
+            .unwrap();
+        assert!(initial_diff.contains("feature.txt"));
+        assert!(initial_diff.contains("+first"));
+
+        // Works for existing task with pr_url without backfill
+        let existing_pr_diff = rt
+            .block_on(get_task_pr_diff_core(
+                task_with_pr.id,
+                Some("main".to_string()),
+                Some("feat-sf-71".to_string()),
+                &db_state,
+            ))
+            .unwrap();
+        assert_eq!(existing_pr_diff, initial_diff);
+
+        // Reflects new commits in real time when re-requested
+        std::fs::write(
+            std::path::Path::new(&wt_info.path).join("second.txt"),
+            "second\n",
+        )
+        .unwrap();
+        run_wt_git(&["add", "second.txt"]);
+        run_wt_git(&["commit", "-m", "second change"]);
+
+        let updated_diff = rt
+            .block_on(get_task_pr_diff_core(
+                task_with_pr.id,
+                Some("main".to_string()),
+                Some("feat-sf-71".to_string()),
+                &db_state,
+            ))
+            .unwrap();
+        assert!(updated_diff.contains("feature.txt"));
+        assert!(updated_diff.contains("second.txt"));
+        assert!(updated_diff.contains("+second"));
+
+        // Rejects merged PRs when cached PR status is merged
+        {
+            let conn = db_state.lock("test_merged_pr").unwrap();
+            db::upsert_pr_status_cache(
+                &conn,
+                &db::PrStatusRecord {
+                    task_id: task_with_pr.id,
+                    pr_url: "https://github.com/acme/demo/pull/72".to_string(),
+                    pr_state: PR_STATE_MERGED.to_string(),
+                    merged: true,
+                    draft: false,
+                    mergeable: None,
+                    head_sha: None,
+                    review_status: None,
+                    ci_status: None,
+                    requested_reviewers: Vec::new(),
+                    pr_etag: None,
+                    pr_last_modified: None,
+                    checks_etag: None,
+                    github_updated_at: None,
+                    last_checked_at: None,
+                    last_error: None,
+                    updated_at: String::new(),
+                },
+            )
+            .unwrap();
+        }
+        let merged_err = rt
+            .block_on(get_task_pr_diff_core(
+                task_with_pr.id,
+                Some("main".to_string()),
+                Some("feat-sf-71".to_string()),
+                &db_state,
+            ))
+            .unwrap_err();
+        assert!(merged_err.contains("merged"));
+
+        // Rejects archived tasks
+        {
+            let conn = db_state.lock("test_archive").unwrap();
+            db::archive_task(&conn, task_with_pr.id).unwrap();
+        }
+        let archived_err = rt
+            .block_on(get_task_pr_diff_core(
+                task_with_pr.id,
+                Some("main".to_string()),
+                Some("feat-sf-71".to_string()),
+                &db_state,
+            ))
+            .unwrap_err();
+        assert!(archived_err.contains("archived"));
+
+        // Rejects missing task IDs
+        let missing_err = rt
+            .block_on(get_task_pr_diff_core(999_999, None, None, &db_state))
+            .unwrap_err();
+        assert!(missing_err.contains("Task 999999 not found"));
     }
 }

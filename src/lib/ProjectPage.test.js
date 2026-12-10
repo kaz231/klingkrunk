@@ -1,9 +1,10 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   cleanup,
   fireEvent,
   render,
   screen,
+  waitFor,
   within,
 } from "@testing-library/svelte";
 import ProjectPage from "./ProjectPage.svelte";
@@ -14,6 +15,23 @@ import {
 } from "./stores/terminalsStore.svelte.js";
 import { TERMINALS_CONTEXT_KEY } from "./terminals.js";
 
+const mockGenerateIssueDraft = vi.fn();
+const mockCancelIssueDraft = vi.fn();
+const mockCreateAtlassianIssue = vi.fn();
+const mockCreateGithubIssue = vi.fn();
+const mockOnIssueDraftProgress = vi.fn();
+
+vi.mock("./api/issueSpecs.js", () => ({
+  generateIssueDraft: (...args) => mockGenerateIssueDraft(...args),
+  cancelIssueDraft: (...args) => mockCancelIssueDraft(...args),
+  createAtlassianIssue: (...args) => mockCreateAtlassianIssue(...args),
+  createGithubIssue: (...args) => mockCreateGithubIssue(...args),
+}));
+
+vi.mock("./api/events.js", () => ({
+  onIssueDraftProgress: (...args) => mockOnIssueDraftProgress(...args),
+}));
+
 const sampleProject = {
   id: 1,
   name: "klingkrunk",
@@ -23,6 +41,66 @@ const sampleProject = {
   created_at: "2026-11-28T10:00:00Z",
   updated_at: "2026-11-28T10:00:00Z",
 };
+
+const sampleSpecs = [
+  {
+    id: 101,
+    title: "Backend Story Spec",
+    project_id: 1,
+    project_name: "klingkrunk",
+    project_path: "/Users/dev/Projects/klingkrunk",
+    issue_hosting: "jira",
+    jira_project_key: "ENG",
+    jira_issue_type: "Story",
+    github_repo: null,
+    labels: ["backend"],
+    title_spec: "Imperative",
+    description_spec: "Include AC",
+    agent_id: "claude",
+    agent_model: "sonnet",
+    agent_effort: "medium",
+  },
+  {
+    id: 102,
+    title: "GitHub Bug Spec",
+    project_id: 1,
+    project_name: "klingkrunk",
+    project_path: "/Users/dev/Projects/klingkrunk",
+    issue_hosting: "github",
+    jira_project_key: null,
+    jira_issue_type: null,
+    github_repo: "acme/klingkrunk",
+    labels: ["bug"],
+    title_spec: "Prefix with [Bug]",
+    description_spec: "Include repro steps",
+    agent_id: "claude",
+    agent_model: null,
+    agent_effort: null,
+  },
+  {
+    id: 103,
+    title: "Other Project Spec",
+    project_id: 2,
+    project_name: "other",
+    project_path: "/Users/dev/Projects/other",
+    issue_hosting: "jira",
+    jira_project_key: "OPS",
+    jira_issue_type: "Task",
+    github_repo: null,
+    labels: [],
+    title_spec: "",
+    description_spec: "",
+    agent_id: "claude",
+    agent_model: null,
+    agent_effort: null,
+  },
+];
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  mockOnIssueDraftProgress.mockReturnValue(() => {});
+  mockCancelIssueDraft.mockResolvedValue(true);
+});
 
 afterEach(() => {
   cleanup();
@@ -176,8 +254,9 @@ describe("ProjectPage.svelte", () => {
     expect(screen.queryByTestId("project-overview-panel")).toBeNull();
 
     await fireEvent.click(
-      within(tablist).getByRole("button", { name: "New terminal tab" }),
+      within(tablist).getByTestId("project-new-tab-trigger"),
     );
+    await fireEvent.click(screen.getByRole("menuitem", { name: "Terminal" }));
     expect(terminalsStore.getProjectTabs(sampleProject.id)).toHaveLength(3);
 
     const closeButtons = within(tablist).getAllByRole("button", {
@@ -649,5 +728,224 @@ describe("ProjectPage.svelte", () => {
     expect(pullBtn.getAttribute("aria-describedby")).toBe(tooltip.id);
     expect(tooltip.textContent).toContain("Uncommitted changes");
     expect(tooltip.textContent).toContain("README.md");
+  });
+
+  it("opens + menu with Terminal and project-filtered Issue submenu including New spec when empty", async () => {
+    const onNewIssueSpec = vi.fn();
+
+    render(ProjectPage, {
+      props: {
+        project: { ...sampleProject, id: 99, name: "no-specs-proj" },
+        gitInfo: null,
+        issueSpecs: sampleSpecs,
+        onNewIssueSpec,
+      },
+    });
+
+    await fireEvent.click(screen.getByTestId("project-new-tab-trigger"));
+    expect(screen.getByRole("menuitem", { name: "Terminal" })).toBeTruthy();
+    const issueMenuItem = screen.getByRole("menuitem", { name: /Issue/ });
+    await fireEvent.click(issueMenuItem);
+
+    const submenu = screen.getByTestId("project-new-tab-issue-submenu");
+    expect(
+      within(submenu).queryByRole("menuitem", { name: "Backend Story Spec" }),
+    ).toBeNull();
+    expect(
+      within(submenu).queryByRole("menuitem", { name: "Other Project Spec" }),
+    ).toBeNull();
+
+    const newSpecItem = within(submenu).getByRole("menuitem", {
+      name: "New spec",
+    });
+    await fireEvent.click(newSpecItem);
+    expect(onNewIssueSpec).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 99 }),
+    );
+  });
+
+  it("opens multiple issue spec tabs with independent draft state, creates issues via shared callback, and cancels generation on close", async () => {
+    let resolvePendingDraft;
+    mockGenerateIssueDraft
+      .mockResolvedValueOnce({
+        title: "Draft: Rate limit login",
+        description: "Rate limit description",
+      })
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolvePendingDraft = resolve;
+          }),
+      );
+    mockCreateAtlassianIssue.mockResolvedValue({
+      key: "ENG-202",
+      id: "202",
+      summary: "Draft: Rate limit login",
+      url: "https://acme.atlassian.net/browse/ENG-202",
+    });
+
+    const onIssueCreated = vi.fn();
+    const terminalsStore = createTerminalsStore();
+
+    render(ProjectPage, {
+      props: {
+        project: sampleProject,
+        gitInfo: { is_repo: true, branch: "main", is_detached: false },
+        issueSpecs: sampleSpecs,
+        connectorStatus: { status: "connected", has_jira_write_scope: true },
+        githubAccounts: [{ id: "gh-1", status: "connected" }],
+        onIssueCreated,
+      },
+      context: new Map([[TERMINALS_CONTEXT_KEY, terminalsStore]]),
+    });
+
+    // Open Issue submenu -> confirm only project 1 specs appear (not Other Project Spec)
+    await fireEvent.click(screen.getByTestId("project-new-tab-trigger"));
+    await fireEvent.click(screen.getByRole("menuitem", { name: /Issue/ }));
+    const submenu = screen.getByTestId("project-new-tab-issue-submenu");
+    expect(
+      within(submenu).queryByRole("menuitem", { name: "Other Project Spec" }),
+    ).toBeNull();
+
+    // Open first issue spec tab: Backend Story Spec
+    await fireEvent.click(
+      within(submenu).getByRole("menuitem", { name: "Backend Story Spec" }),
+    );
+
+    const tablist = screen.getByRole("tablist", { name: "Project tabs" });
+    const firstIssueTab = within(tablist).getByRole("tab", {
+      name: "Backend Story Spec",
+    });
+    expect(firstIssueTab.getAttribute("aria-selected")).toBe("true");
+
+    const panels = screen.getAllByTestId("project-issue-spec-panel");
+    expect(panels).toHaveLength(1);
+    const firstPanel = panels[0];
+    await fireEvent.input(
+      within(firstPanel).getByLabelText("Describe the task"),
+      {
+        target: { value: "Rate limit login" },
+      },
+    );
+    await fireEvent.click(
+      within(firstPanel).getByRole("button", { name: "Generate Draft" }),
+    );
+    await waitFor(() => {
+      expect(within(firstPanel).getByLabelText("Issue Title").value).toBe(
+        "Draft: Rate limit login",
+      );
+    });
+
+    // Open second issue spec tab: GitHub Bug Spec
+    await fireEvent.click(screen.getByTestId("project-new-tab-trigger"));
+    await fireEvent.click(screen.getByRole("menuitem", { name: /Issue/ }));
+    await fireEvent.click(
+      screen.getByRole("menuitem", { name: "GitHub Bug Spec" }),
+    );
+
+    const allPanels = screen.getAllByTestId("project-issue-spec-panel");
+    expect(allPanels).toHaveLength(2);
+    const secondPanel = allPanels[1];
+    expect(firstPanel.classList.contains("hidden")).toBe(true);
+    expect(secondPanel.classList.contains("hidden")).toBe(false);
+
+    // Start draft generation in second tab (left in flight)
+    await fireEvent.input(
+      within(secondPanel).getByLabelText("Describe the task"),
+      {
+        target: { value: "Fix crash on empty submit" },
+      },
+    );
+    await fireEvent.click(
+      within(secondPanel).getByRole("button", { name: "Generate Draft" }),
+    );
+    expect(mockGenerateIssueDraft).toHaveBeenCalledTimes(2);
+    const secondReqId = mockGenerateIssueDraft.mock.calls[1][0].requestId;
+
+    // Switch back to first tab -> draft state is intact
+    await fireEvent.click(firstIssueTab);
+    expect(firstPanel.classList.contains("hidden")).toBe(false);
+    expect(secondPanel.classList.contains("hidden")).toBe(true);
+    expect(within(firstPanel).getByLabelText("Issue Title").value).toBe(
+      "Draft: Rate limit login",
+    );
+
+    // Approve and create issue from first tab -> uses same onIssueCreated flow
+    await fireEvent.click(
+      within(firstPanel).getByRole("button", {
+        name: "Approve & Create Issue",
+      }),
+    );
+    await waitFor(() => {
+      expect(onIssueCreated).toHaveBeenCalledWith(
+        expect.objectContaining({
+          hosting: "jira",
+          key: "ENG-202",
+          projectId: 1,
+        }),
+      );
+    });
+
+    // Close second tab while generation is active -> cancels active draft generation and removes tab
+    await fireEvent.click(
+      within(tablist).getByRole("button", {
+        name: "Close GitHub Bug Spec tab",
+      }),
+    );
+    await waitFor(() => {
+      expect(mockCancelIssueDraft).toHaveBeenCalledWith(secondReqId);
+    });
+    expect(
+      within(tablist).queryByRole("tab", { name: "GitHub Bug Spec" }),
+    ).toBeNull();
+    expect(screen.getAllByTestId("project-issue-spec-panel")).toHaveLength(1);
+
+    resolvePendingDraft?.({ title: "Late", description: "Late" });
+  });
+
+  it("keeps issue spec tab open when spec deletion fails and closes it when deletion succeeds", async () => {
+    const onDeleteIssueSpec = vi
+      .fn()
+      .mockResolvedValueOnce(false)
+      .mockResolvedValueOnce(true);
+    const terminalsStore = createTerminalsStore();
+    terminalsStore.openProjectIssueTab(sampleProject, sampleSpecs[0]);
+
+    render(ProjectPage, {
+      props: {
+        project: sampleProject,
+        gitInfo: { is_repo: true, branch: "main", is_detached: false },
+        issueSpecs: sampleSpecs,
+        onDeleteIssueSpec,
+      },
+      context: new Map([[TERMINALS_CONTEXT_KEY, terminalsStore]]),
+    });
+
+    const tablist = screen.getByRole("tablist", { name: "Project tabs" });
+    const panel = screen.getByTestId("project-issue-spec-panel");
+
+    // Failed delete keeps the tab open
+    await fireEvent.click(
+      within(panel).getByRole("button", { name: "Delete" }),
+    );
+    await fireEvent.click(
+      within(panel).getByRole("button", { name: "Confirm Delete" }),
+    );
+    await waitFor(() => {
+      expect(onDeleteIssueSpec).toHaveBeenCalledTimes(1);
+    });
+    expect(
+      within(tablist).getByRole("tab", { name: "Backend Story Spec" }),
+    ).toBeTruthy();
+
+    // Successful delete removes the tab
+    await fireEvent.click(
+      within(panel).getByRole("button", { name: "Confirm Delete" }),
+    );
+    await waitFor(() => {
+      expect(
+        within(tablist).queryByRole("tab", { name: "Backend Story Spec" }),
+      ).toBeNull();
+    });
   });
 });

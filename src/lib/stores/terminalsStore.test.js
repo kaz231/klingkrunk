@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { PROJECT_TAB_KIND } from "../projectPageHelpers.js";
 import {
   createTerminalsStore,
   DEFAULT_TAB_ID,
@@ -189,5 +190,85 @@ describe("terminalsStore", () => {
     expect(store.getProjectTabs(2)).toEqual([]);
     expect(store.getProjectActiveTabId(2)).toBe(DEFAULT_TAB_ID);
     expect(store.getTaskTabs(1).map((t) => t.id)).toEqual(["tab-1"]);
+  });
+
+  it("opens, orders, selects, closes, and clears project issue spec tabs alongside terminal tabs", () => {
+    let seq = 0;
+    vi.spyOn(crypto, "randomUUID").mockImplementation(() => `tab-${++seq}`);
+
+    const store = createTerminalsStore();
+    const project1 = { id: 1, path: "/Users/dev/Projects/alpha" };
+    const project2 = { id: 2, path: "/Users/dev/Projects/beta" };
+    const specA = { id: 11, project_id: 1, title: "Bug Spec" };
+    const specB = { id: 12, project_id: 1, title: "Feature Spec" };
+    const specC = { id: 13, project_id: 2, title: "Beta Spec" };
+
+    // Guards invalid project or spec
+    expect(store.openProjectIssueTab(null, specA)).toBeNull();
+    expect(store.openProjectIssueTab(project1, null)).toBeNull();
+    expect(store.getProjectIssueTabs(1)).toEqual([]);
+
+    // Open interleaved terminal and issue tabs (including duplicate spec tab)
+    store.openProjectTerminalTab(project1);
+    const issue1 = store.openProjectIssueTab(project1, specA);
+    store.openProjectTerminalTab(project1, { title: "Server" });
+    const issue2 = store.openProjectIssueTab(project1, specB);
+    const issue3 = store.openProjectIssueTab(project1, specA);
+    store.openProjectIssueTab(project2, specC);
+
+    expect(issue1).toEqual({
+      id: "tab-2",
+      projectId: 1,
+      specId: 11,
+      title: "Bug Spec",
+      kind: PROJECT_TAB_KIND.ISSUE_SPEC,
+    });
+    expect(store.getProjectActiveTabId(1)).toBe(issue3.id);
+    expect(store.getProjectIssueTabs(1).map((t) => t.id)).toEqual([
+      "tab-2",
+      "tab-4",
+      "tab-5",
+    ]);
+    // Terminal tabs list stays isolated for TerminalViewport
+    expect(store.getProjectTabs(1).map((t) => t.id)).toEqual([
+      "tab-1",
+      "tab-3",
+    ]);
+    // Unified tab bar order keeps exact interleaved creation order
+    expect(
+      store.getProjectAllTabs(1).map((t) => ({ id: t.id, kind: t.kind })),
+    ).toEqual([
+      { id: "tab-1", kind: PROJECT_TAB_KIND.TERMINAL },
+      { id: "tab-2", kind: PROJECT_TAB_KIND.ISSUE_SPEC },
+      { id: "tab-3", kind: PROJECT_TAB_KIND.TERMINAL },
+      { id: "tab-4", kind: PROJECT_TAB_KIND.ISSUE_SPEC },
+      { id: "tab-5", kind: PROJECT_TAB_KIND.ISSUE_SPEC },
+    ]);
+
+    // Closing active issue tab falls back to previous remaining tab (issue2)
+    store.closeTab(issue3.id);
+    expect(store.getProjectActiveTabId(1)).toBe(issue2.id);
+
+    // Removing all issue tabs for specA removes issue1 while leaving issue2 and project2 untouched
+    store.removeProjectIssueTabsForSpec(specA.id);
+    expect(store.getProjectIssueTabs(1).map((t) => t.id)).toEqual(["tab-4"]);
+    expect(store.getProjectIssueTabs(2).map((t) => t.id)).toEqual(["tab-6"]);
+
+    // Closing remaining terminal tab when active falls back to issue2 instead of Overview
+    store.selectProjectTab(1, "tab-3");
+    store.closeTab("tab-3");
+    expect(store.getProjectActiveTabId(1)).toBe(issue2.id);
+
+    // Closing remaining terminal and issue tab returns to Overview
+    store.closeTab("tab-1");
+    expect(store.getProjectActiveTabId(1)).toBe(issue2.id);
+    store.closeTab(issue2.id);
+    expect(store.getProjectAllTabs(1)).toEqual([]);
+    expect(store.getProjectActiveTabId(1)).toBe(DEFAULT_TAB_ID);
+
+    // clearProjectTabs removes project2 issue tabs too
+    store.clearProjectTabs(2, { resetActive: true });
+    expect(store.getProjectIssueTabs(2)).toEqual([]);
+    expect(store.getProjectActiveTabId(2)).toBe(DEFAULT_TAB_ID);
   });
 });

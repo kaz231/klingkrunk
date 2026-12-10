@@ -113,6 +113,7 @@ function tauriMockInitScript(initialSeed) {
       telemetryByTask,
       prDetailsByTask: s.prDetailsByTask ?? {},
       prDetailsByUrl: s.prDetailsByUrl ?? {},
+      prDiffByTask: s.prDiffByTask ?? {},
       prPollStatus: s.prPollStatus ?? {
         status: "idle",
         completed: 0,
@@ -1393,6 +1394,34 @@ function tauriMockInitScript(initialSeed) {
         review_threads_count: 0,
         comments: [],
       };
+    },
+
+    get_task_pr_diff: (args) => {
+      const taskId = args?.taskId;
+      const task = state.tasks.find((t) => t.id === taskId);
+      if (!task) {
+        throw new Error(`Task ${taskId} not found`);
+      }
+      if (
+        typeof task.archived_at === "string"
+          ? task.archived_at.trim().length > 0
+          : Boolean(task.archived_at)
+      ) {
+        throw new Error("Code review is unavailable for archived workflows");
+      }
+      const prDetails =
+        state.prDetailsByTask[String(taskId)] ??
+        (task.pr_url ? state.prDetailsByUrl[task.pr_url] : null);
+      if (prDetails?.state === "merged") {
+        throw new Error("Code review is unavailable for merged pull requests");
+      }
+      if (Object.hasOwn(state.prDiffByTask, String(taskId))) {
+        return state.prDiffByTask[String(taskId)];
+      }
+      if (Object.hasOwn(state.prDiffByTask, taskId)) {
+        return state.prDiffByTask[taskId];
+      }
+      return "";
     },
 
     get_pr_poll_status: () => state.prPollStatus,
