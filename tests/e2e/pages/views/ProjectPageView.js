@@ -17,6 +17,16 @@ export class ProjectPageView {
     this.nameValue = this.header.getByTestId("project-page-name");
     this.pathValue = this.header.getByTestId("project-page-path");
     this.branchValue = this.header.getByTestId("project-page-branch");
+    this.branchSelect = this.header.getByTestId("project-page-branch-select");
+    this.pullButton = this.header.getByTestId("project-page-pull-branch");
+    this.pullWrapper = this.header.getByTestId("project-page-pull-wrapper");
+    this.pullWarningTrigger = this.header.getByTestId(
+      "project-page-pull-warning-trigger",
+    );
+    this.pullWarningTooltip = this.header.getByTestId(
+      "project-page-pull-warning",
+    );
+    this.gitError = this.header.getByTestId("project-git-error");
     this.issueSourceSelect = this.header.getByTestId(
       "project-page-issue-source",
     );
@@ -83,6 +93,14 @@ export class ProjectPageView {
 
   async selectIssueSource(source) {
     await this.issueSourceSelect.selectOption(source);
+  }
+
+  async selectBranch(branch) {
+    await this.branchSelect.selectOption(branch);
+  }
+
+  async pullBranch() {
+    await this.pullButton.click();
   }
 
   async selectOverview() {

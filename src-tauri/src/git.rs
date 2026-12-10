@@ -259,22 +259,11 @@ pub fn resolve_ssh_auth_sock() -> Option<String> {
     None
 }
 
-fn run_git_checked(path: &Path, args: &[&str]) -> Result<String, String> {
-    let mut cmd = git_command(Some(path));
-    cmd.args(args);
-    if !is_hermetic_git_enabled()
-        && let Some(sock) = resolve_ssh_auth_sock()
-    {
-        cmd.env("SSH_AUTH_SOCK", sock);
-    }
-
-    let output = cmd.output().map_err(|e| {
-        format!(
-            "Failed to execute `git {}` in `{}`: {e}",
-            args.join(" "),
-            path.display()
-        )
-    })?;
+fn format_git_command_output(
+    args: &[&str],
+    path: &Path,
+    output: &std::process::Output,
+) -> Result<String, String> {
     let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
     let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
     if output.status.success() {
@@ -303,6 +292,36 @@ fn run_git_checked(path: &Path, args: &[&str]) -> Result<String, String> {
         }
         Err(parts.join("\n"))
     }
+}
+
+fn run_git_checked_with_env(
+    path: &Path,
+    args: &[&str],
+    extra_env: &[(&str, &str)],
+) -> Result<String, String> {
+    let mut cmd = git_command(Some(path));
+    cmd.args(args);
+    for (k, v) in extra_env {
+        cmd.env(k, v);
+    }
+    if !is_hermetic_git_enabled()
+        && let Some(sock) = resolve_ssh_auth_sock()
+    {
+        cmd.env("SSH_AUTH_SOCK", sock);
+    }
+
+    let output = cmd.output().map_err(|e| {
+        format!(
+            "Failed to execute `git {}` in `{}`: {e}",
+            args.join(" "),
+            path.display()
+        )
+    })?;
+    format_git_command_output(args, path, &output)
+}
+
+fn run_git_checked(path: &Path, args: &[&str]) -> Result<String, String> {
+    run_git_checked_with_env(path, args, &[])
 }
 
 /// Stages all changes (tracked and untracked) in the worktree.
@@ -614,6 +633,144 @@ pub fn get_commit_log_since_base(
     ))
 }
 
+fn sort_branch_names(branches: &mut [String]) {
+    branches.sort_by(|a, b| {
+        let rank = |s: &str| match s {
+            "main" => 0,
+            "master" => 1,
+            _ => 2,
+        };
+        rank(a).cmp(&rank(b)).then_with(|| a.cmp(b))
+    });
+}
+
+fn ensure_git_work_tree(repo_path: &str) -> Result<&Path, String> {
+    let path = Path::new(repo_path);
+    if !path.is_dir() {
+        return Err(format!(
+            "Repository directory does not exist: {}",
+            path.display()
+        ));
+    }
+    let inside = run_git(path, &["rev-parse", "--is-inside-work-tree"])
+        .map(|s| s == "true")
+        .unwrap_or(false);
+    if !inside {
+        return Err(format!(
+            "Directory is not a git repository: {}",
+            path.display()
+        ));
+    }
+    Ok(path)
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct PullStatus {
+    pub has_uncommitted_changes: bool,
+    pub uncommitted_files: Vec<String>,
+}
+
+fn parse_porcelain_z_paths(raw: &[u8]) -> Vec<String> {
+    let mut files = Vec::new();
+    let mut parts = raw.split(|&b| b == 0).filter(|s| !s.is_empty());
+    while let Some(entry) = parts.next() {
+        if entry.len() <= 3 {
+            continue;
+        }
+        let x = entry[0];
+        let y = entry[1];
+        let path = String::from_utf8_lossy(&entry[3..]).trim().to_string();
+        if !path.is_empty() {
+            files.push(path);
+        }
+        // Renames/copies emit an extra NUL-terminated source path immediately after the target path.
+        if matches!(x, b'R' | b'C') || matches!(y, b'R' | b'C') {
+            let _ = parts.next();
+        }
+    }
+    files
+}
+
+/// Lists local branch names (`refs/heads/*`), sorted with `main` first, then `master`, then alphabetically.
+pub fn list_local_branches(repo_path: &str) -> Result<Vec<String>, String> {
+    let path = ensure_git_work_tree(repo_path)?;
+    let raw = run_git_checked(
+        path,
+        &["for-each-ref", "--format=%(refname:short)", "refs/heads"],
+    )?;
+
+    let mut seen = std::collections::HashSet::new();
+    let mut branches: Vec<String> = raw
+        .lines()
+        .filter_map(|line| {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || !seen.insert(trimmed.to_string()) {
+                return None;
+            }
+            Some(trimmed.to_string())
+        })
+        .collect();
+
+    sort_branch_names(&mut branches);
+    Ok(branches)
+}
+
+/// Detects uncommitted tracked, staged, or unmerged changes that can interrupt `git pull`.
+pub fn get_pull_status(repo_path: &str) -> Result<PullStatus, String> {
+    let path = ensure_git_work_tree(repo_path)?;
+    let output = git_command(Some(path))
+        .args(["status", "--porcelain=v1", "-z", "--untracked-files=no"])
+        .output()
+        .map_err(|e| format!("Failed to execute `git status`: {e}"))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        return Err(format!("`git status` failed: {stderr}"));
+    }
+
+    let uncommitted_files = parse_porcelain_z_paths(&output.stdout);
+    Ok(PullStatus {
+        has_uncommitted_changes: !uncommitted_files.is_empty(),
+        uncommitted_files,
+    })
+}
+
+/// Switches the working tree to an existing local branch (`refs/heads/<branch>`).
+pub fn switch_local_branch(repo_path: &str, branch: &str) -> Result<(), String> {
+    let path = ensure_git_work_tree(repo_path)?;
+    let trimmed = branch.trim();
+    if trimmed.is_empty() {
+        return Err("Branch name cannot be empty".to_string());
+    }
+    if trimmed.starts_with('-') {
+        return Err(format!("Invalid branch name: '{trimmed}'"));
+    }
+
+    let ref_name = format!("refs/heads/{trimmed}");
+    let status = git_command(Some(path))
+        .args(["show-ref", "--verify", "--quiet", &ref_name])
+        .status()
+        .map_err(|e| format!("Failed to verify local branch '{trimmed}': {e}"))?;
+    if !status.success() {
+        return Err(format!("Local branch '{trimmed}' does not exist"));
+    }
+
+    run_git_checked(path, &["switch", "--", trimmed]).map(|_| ())
+}
+
+/// Runs `git pull` in `repo_path` after verifying no uncommitted changes block pulling.
+pub fn pull_current_branch(repo_path: &str) -> Result<String, String> {
+    let path = ensure_git_work_tree(repo_path)?;
+    let pull_status = get_pull_status(repo_path)?;
+    if pull_status.has_uncommitted_changes {
+        return Err(format!(
+            "Cannot pull while there are uncommitted changes ({}). Commit or stash your changes first.",
+            pull_status.uncommitted_files.join(", ")
+        ));
+    }
+
+    run_git_checked_with_env(path, &["pull"], &[("GIT_TERMINAL_PROMPT", "0")])
+}
+
 /// Lists cached remote `origin/*` branch names (stripped of `origin/`), sorted with
 /// `main` first, then `master`, then alphabetically. Does not hit the network.
 pub fn list_remote_branches(repo_path: &str) -> Vec<String> {
@@ -649,14 +806,7 @@ pub fn list_remote_branches(repo_path: &str) -> Vec<String> {
         })
         .collect();
 
-    branches.sort_by(|a, b| {
-        let rank = |s: &str| match s {
-            "main" => 0,
-            "master" => 1,
-            _ => 2,
-        };
-        rank(a).cmp(&rank(b)).then_with(|| a.cmp(b))
-    });
+    sort_branch_names(&mut branches);
     branches
 }
 
@@ -1098,6 +1248,212 @@ mod tests {
             .collect();
         assert!(!non_hermetic_envs.contains_key("GIT_CONFIG_GLOBAL"));
         assert!(!non_hermetic_envs.contains_key("GIT_CONFIG_SYSTEM"));
+    }
+
+    fn init_repo_with_commit(dir: &Path, branch: &str) {
+        git(dir, &["init", "-b", branch]);
+        git(dir, &["config", "user.email", "test@example.com"]);
+        git(dir, &["config", "user.name", "Test User"]);
+        fs::write(dir.join("README.md"), "# Test\n").unwrap();
+        git(dir, &["add", "README.md"]);
+        git(dir, &["commit", "-m", "initial commit"]);
+    }
+
+    #[test]
+    fn test_list_local_branches_excludes_remotes_and_handles_errors() {
+        let tmp = crate::test_support::tempdir().unwrap();
+        let dir = tmp.path();
+
+        assert!(list_local_branches(dir.join("missing").to_str().unwrap()).is_err());
+        assert!(list_local_branches(dir.to_str().unwrap()).is_err());
+
+        let repo = dir.join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        git(&repo, &["init", "-b", "main"]);
+        let repo_str = repo.to_str().unwrap();
+        // Unborn repo has no refs/heads yet
+        assert_eq!(list_local_branches(repo_str).unwrap(), Vec::<String>::new());
+
+        git(&repo, &["config", "user.email", "test@example.com"]);
+        git(&repo, &["config", "user.name", "Test User"]);
+        fs::write(repo.join("README.md"), "# Test\n").unwrap();
+        git(&repo, &["add", "README.md"]);
+        git(&repo, &["commit", "-m", "initial commit"]);
+
+        let head = get_head_commit(repo_str).unwrap();
+        git(&repo, &["branch", "develop"]);
+        git(&repo, &["branch", "master"]);
+        git(&repo, &["branch", "alpha"]);
+        // Remote-only branch must not appear in list_local_branches
+        git(
+            &repo,
+            &["update-ref", "refs/remotes/origin/remote-only", &head],
+        );
+
+        assert_eq!(
+            list_local_branches(repo_str).unwrap(),
+            vec!["main", "master", "alpha", "develop"]
+        );
+    }
+
+    #[test]
+    fn test_get_pull_status_detects_dirty_worktree_and_ignores_untracked() {
+        let tmp = crate::test_support::tempdir().unwrap();
+        let base = tmp.path();
+        assert!(get_pull_status(base.join("missing").to_str().unwrap()).is_err());
+        assert!(get_pull_status(base.to_str().unwrap()).is_err());
+
+        let repo = base.join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        init_repo_with_commit(&repo, "main");
+        let repo_str = repo.to_str().unwrap();
+
+        // Clean worktree
+        assert_eq!(
+            get_pull_status(repo_str).unwrap(),
+            PullStatus {
+                has_uncommitted_changes: false,
+                uncommitted_files: Vec::new(),
+            }
+        );
+
+        // Untracked file alone should not block pull
+        fs::write(repo.join("scratch.txt"), "untracked\n").unwrap();
+        assert_eq!(
+            get_pull_status(repo_str).unwrap(),
+            PullStatus {
+                has_uncommitted_changes: false,
+                uncommitted_files: Vec::new(),
+            }
+        );
+
+        // Staged file blocks pull
+        git(&repo, &["add", "scratch.txt"]);
+        let staged = get_pull_status(repo_str).unwrap();
+        assert!(staged.has_uncommitted_changes);
+        assert_eq!(staged.uncommitted_files, vec!["scratch.txt"]);
+
+        git(&repo, &["commit", "-m", "add scratch"]);
+        assert!(!get_pull_status(repo_str).unwrap().has_uncommitted_changes);
+
+        // Modified tracked file blocks pull
+        fs::write(repo.join("README.md"), "# Modified\n").unwrap();
+        let modified = get_pull_status(repo_str).unwrap();
+        assert!(modified.has_uncommitted_changes);
+        assert_eq!(modified.uncommitted_files, vec!["README.md"]);
+
+        // Renamed staged file blocks pull and captures destination path
+        git(&repo, &["checkout", "--", "README.md"]);
+        git(&repo, &["mv", "scratch.txt", "renamed.txt"]);
+        let renamed = get_pull_status(repo_str).unwrap();
+        assert!(renamed.has_uncommitted_changes);
+        assert_eq!(renamed.uncommitted_files, vec!["renamed.txt"]);
+    }
+
+    #[test]
+    fn test_switch_local_branch_and_error_cases() {
+        let tmp = crate::test_support::tempdir().unwrap();
+        let base = tmp.path();
+        assert!(switch_local_branch(base.join("missing").to_str().unwrap(), "main").is_err());
+        assert!(switch_local_branch(base.to_str().unwrap(), "main").is_err());
+
+        let repo = base.join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        init_repo_with_commit(&repo, "main");
+        let repo_str = repo.to_str().unwrap();
+
+        git(&repo, &["checkout", "-b", "feature/ui"]);
+        fs::write(repo.join("feature.txt"), "feature content\n").unwrap();
+        git(&repo, &["add", "feature.txt"]);
+        git(&repo, &["commit", "-m", "feature commit"]);
+
+        let head = get_head_commit(repo_str).unwrap();
+        git(
+            &repo,
+            &["update-ref", "refs/remotes/origin/remote-only", &head],
+        );
+
+        // Switch to main
+        switch_local_branch(repo_str, "main").unwrap();
+        assert_eq!(get_git_info(repo_str).branch.as_deref(), Some("main"));
+        assert!(!get_git_info(repo_str).is_detached);
+
+        // Switch from detached HEAD to local branch
+        git(&repo, &["checkout", "--detach", "HEAD"]);
+        assert!(get_git_info(repo_str).is_detached);
+        switch_local_branch(repo_str, "feature/ui").unwrap();
+        assert_eq!(get_git_info(repo_str).branch.as_deref(), Some("feature/ui"));
+        assert!(!get_git_info(repo_str).is_detached);
+
+        // Error cases: empty, flag-like, missing, remote-only
+        assert!(switch_local_branch(repo_str, "").is_err());
+        assert!(switch_local_branch(repo_str, "--orphan").is_err());
+        assert!(switch_local_branch(repo_str, "does-not-exist").is_err());
+        assert!(switch_local_branch(repo_str, "remote-only").is_err());
+
+        // Error case: conflicting local changes when switching
+        switch_local_branch(repo_str, "main").unwrap();
+        fs::write(repo.join("feature.txt"), "conflicting untracked\n").unwrap();
+        assert!(switch_local_branch(repo_str, "feature/ui").is_err());
+    }
+
+    #[test]
+    fn test_pull_current_branch_success_dirty_block_and_errors() {
+        let tmp = crate::test_support::tempdir().unwrap();
+        let base = tmp.path();
+
+        let bare = base.join("origin.git");
+        let seed = base.join("seed");
+        let clone = base.join("clone");
+        fs::create_dir_all(&bare).unwrap();
+        fs::create_dir_all(&seed).unwrap();
+
+        git(&bare, &["init", "--bare", "-b", "main"]);
+        init_repo_with_commit(&seed, "main");
+        let remote_url = format!("file://{}", bare.display());
+        git(&seed, &["remote", "add", "origin", &remote_url]);
+        git(&seed, &["push", "-u", "origin", "main"]);
+
+        let clone_out = git_command(None)
+            .args(["clone", "-b", "main", &remote_url, clone.to_str().unwrap()])
+            .output()
+            .unwrap();
+        assert!(clone_out.status.success());
+        git(&clone, &["config", "user.email", "test@example.com"]);
+        git(&clone, &["config", "user.name", "Test User"]);
+        let clone_str = clone.to_str().unwrap();
+
+        // Push a new commit from seed
+        fs::write(seed.join("README.md"), "# Updated from remote\n").unwrap();
+        git(&seed, &["add", "README.md"]);
+        git(&seed, &["commit", "-m", "remote update"]);
+        git(&seed, &["push", "origin", "main"]);
+
+        // Dirty worktree blocks pull
+        fs::write(clone.join("README.md"), "# Local dirty edit\n").unwrap();
+        let dirty_err = pull_current_branch(clone_str).unwrap_err();
+        assert!(dirty_err.contains("uncommitted changes"));
+        assert!(dirty_err.contains("README.md"));
+
+        // Clean worktree pulls successfully
+        git(&clone, &["checkout", "--", "README.md"]);
+        pull_current_branch(clone_str).unwrap();
+        assert_eq!(
+            fs::read_to_string(clone.join("README.md")).unwrap(),
+            "# Updated from remote\n"
+        );
+
+        // Error case: branch without upstream
+        git(&clone, &["checkout", "-b", "local-no-upstream"]);
+        assert!(pull_current_branch(clone_str).is_err());
+
+        // Error case: detached HEAD
+        git(&clone, &["checkout", "--detach", "HEAD"]);
+        assert!(pull_current_branch(clone_str).is_err());
+
+        // Error case: non-repo / missing dir
+        assert!(pull_current_branch(base.to_str().unwrap()).is_err());
+        assert!(pull_current_branch(base.join("missing").to_str().unwrap()).is_err());
     }
 
     #[test]

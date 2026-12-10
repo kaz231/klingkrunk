@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   ARCHIVED_ITEM_FALLBACK,
   PROJECT_GIT_STATUS,
+  buildLocalBranchOptions,
   buildProjectNewTabMenuItems,
   buildProjectPageInfo,
   filterArchivedTasksForProject,
@@ -11,6 +12,7 @@ import {
   formatArchivedTaskItem,
   formatPrLinkLabel,
   formatProjectGitBranch,
+  formatPullWarningTooltip,
   prepareArchivedTasks,
   sortArchivedTasksNewestFirst,
 } from "./projectPageHelpers.js";
@@ -342,6 +344,85 @@ describe("archived project task helpers", () => {
     expect(prepared[1].costLabel).toBe("—");
     expect(prepared[1].issueLinkFallback).toBe("No link");
     expect(prepared[1].prLinkFallback).toBe("No PR");
+  });
+});
+
+describe("buildLocalBranchOptions", () => {
+  it("returns empty options when project is not a git repository", () => {
+    expect(
+      buildLocalBranchOptions(
+        ["main", "develop"],
+        formatProjectGitBranch({
+          is_repo: false,
+          branch: null,
+          is_detached: false,
+        }),
+      ),
+    ).toEqual({ options: [], selectedBranch: "" });
+  });
+
+  it("deduplicates branches and preserves current branch if not yet listed", () => {
+    expect(
+      buildLocalBranchOptions(
+        ["develop", "develop", "  ", "feature/ui"],
+        formatProjectGitBranch({
+          is_repo: true,
+          branch: "main",
+          is_detached: false,
+        }),
+      ),
+    ).toEqual({
+      options: ["main", "develop", "feature/ui"],
+      selectedBranch: "main",
+    });
+  });
+
+  it("uses empty selection when HEAD is detached", () => {
+    expect(
+      buildLocalBranchOptions(
+        ["main", "develop"],
+        formatProjectGitBranch({
+          is_repo: true,
+          branch: "abc1234",
+          is_detached: true,
+        }),
+      ),
+    ).toEqual({
+      options: ["main", "develop"],
+      selectedBranch: "",
+    });
+  });
+});
+
+describe("formatPullWarningTooltip", () => {
+  it("returns empty string when pull is not blocked", () => {
+    expect(formatPullWarningTooltip(null)).toBe("");
+    expect(
+      formatPullWarningTooltip({
+        has_uncommitted_changes: false,
+        uncommitted_files: [],
+      }),
+    ).toBe("");
+  });
+
+  it("formats warning message with or without file list summary", () => {
+    expect(
+      formatPullWarningTooltip({
+        has_uncommitted_changes: true,
+        uncommitted_files: [],
+      }),
+    ).toBe(
+      "Uncommitted changes can interrupt git pull. Commit or stash your changes first.",
+    );
+
+    expect(
+      formatPullWarningTooltip({
+        has_uncommitted_changes: true,
+        uncommitted_files: ["a.js", "b.js", "c.js", "d.js"],
+      }),
+    ).toBe(
+      "Uncommitted changes can interrupt git pull (a.js, b.js, c.js +1 more). Commit or stash your changes first.",
+    );
   });
 });
 
