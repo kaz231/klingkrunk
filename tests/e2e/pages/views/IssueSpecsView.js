@@ -10,6 +10,9 @@ export class IssueSpecsView {
       name: /New Spec/,
     });
     this.specActionsMenu = this.sidebar.getByTestId("issue-spec-actions-menu");
+    this.specTitleTooltip = this.sidebar.getByTestId(
+      "issue-spec-title-tooltip",
+    );
     this.duplicateMenuItem = this.sidebar.getByRole("menuitem", {
       name: "Duplicate",
     });
@@ -69,6 +72,14 @@ export class IssueSpecsView {
 
   specActionsButton(title) {
     return this.specItem(title).getByTestId("issue-spec-actions-trigger");
+  }
+
+  specTitle(title) {
+    return this.specItem(title).getByTestId("issue-spec-title");
+  }
+
+  specHostingBadge(title) {
+    return this.specItem(title).getByText(/^(jira|github)$/i);
   }
 
   async openSpecActions(title) {

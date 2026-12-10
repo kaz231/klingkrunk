@@ -640,4 +640,59 @@ describe("IssueSpecsPanel", () => {
       expect(btn.disabled).toBe(false);
     }
   });
+
+  it("truncates long issue spec names and shows full name in tooltip on hover and focus", async () => {
+    const longTitle =
+      "Implement comprehensive end-to-end authentication flow with OAuth2 token refresh and audit logging";
+    const longSpec = {
+      ...JIRA_SPEC,
+      id: 3,
+      title: longTitle,
+    };
+
+    render(IssueSpecsPanel, {
+      specs: [longSpec],
+      projects: PROJECTS,
+      connectorStatus: { status: "connected", has_jira_write_scope: true },
+      githubAccounts: [],
+    });
+
+    const titleEl = screen.getByTestId("issue-spec-title");
+    expect(titleEl.textContent?.trim()).toBe(longTitle);
+    expect(titleEl.className).toContain("truncate");
+    expect(titleEl.className).toContain("min-w-0");
+
+    const titleRow = titleEl.parentElement;
+    expect(titleRow?.className).toContain("w-full");
+    expect(titleRow?.className).toContain("min-w-0");
+
+    const specButton = titleEl.closest("button");
+    expect(specButton).toBeTruthy();
+    expect(screen.queryByRole("tooltip")).toBeNull();
+
+    const tooltipWrapper = screen.getByTestId("issue-spec-tooltip-wrapper");
+    await fireEvent.mouseEnter(tooltipWrapper);
+
+    const hoverTooltip = screen.getByRole("tooltip");
+    expect(hoverTooltip.getAttribute("data-testid")).toBe(
+      "issue-spec-title-tooltip",
+    );
+    expect(hoverTooltip.textContent?.trim()).toBe(longTitle);
+    expect(specButton?.getAttribute("aria-describedby")).toBe(hoverTooltip.id);
+
+    await fireEvent.mouseLeave(tooltipWrapper);
+    expect(screen.queryByRole("tooltip")).toBeNull();
+
+    await fireEvent.focusIn(specButton);
+    const focusTooltip = screen.getByRole("tooltip");
+    expect(focusTooltip.textContent?.trim()).toBe(longTitle);
+
+    await fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("tooltip")).toBeNull();
+
+    await fireEvent.focusIn(specButton);
+    expect(screen.getByRole("tooltip")).toBeTruthy();
+    await fireEvent.focusOut(specButton, { relatedTarget: document.body });
+    expect(screen.queryByRole("tooltip")).toBeNull();
+  });
 });

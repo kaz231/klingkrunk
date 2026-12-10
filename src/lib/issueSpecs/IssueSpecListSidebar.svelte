@@ -10,6 +10,7 @@
     Button,
     BUTTON_SIZE,
     BUTTON_VARIANT,
+    Tooltip,
   } from "$lib/ui";
   import { isGithubHosting, isJiraHosting } from "../issueHosting.js";
 
@@ -83,39 +84,57 @@
             ? 'border-accent-border bg-accent-subtle text-text-strong'
             : 'border-transparent text-text-secondary hover:bg-surface-elevated/70 hover:text-text-strong'}"
         >
-          <button
-            type="button"
-            onclick={() => onSelect?.(item.id)}
-            aria-current={isSelected ? "true" : undefined}
-            class="flex w-full cursor-pointer flex-col gap-ui-1 rounded-ui-lg px-ui-3 py-ui-2-5 pr-ui-10 text-left transition focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:outline-none"
+          <Tooltip
+            text={item.title}
+            floating
+            fullWidth
+            tooltipTestId="issue-spec-title-tooltip"
+            data-testid="issue-spec-tooltip-wrapper"
           >
-            <div class="flex items-center justify-between gap-ui-2">
-              <span class="truncate text-ui-sm font-medium">
-                {item.title}
-              </span>
-              <Badge
-                variant={isJiraHosting(item.issue_hosting)
-                  ? BADGE_VARIANT.ACCENT
-                  : BADGE_VARIANT.NEUTRAL}
-                size={BADGE_SIZE.XS}
-                class="shrink-0 uppercase"
+            {#snippet children({ tooltipId })}
+              <button
+                type="button"
+                onclick={() => onSelect?.(item.id)}
+                aria-current={isSelected ? "true" : undefined}
+                aria-describedby={tooltipId}
+                class="flex w-full min-w-0 cursor-pointer flex-col gap-ui-1 rounded-ui-lg px-ui-3 py-ui-2-5 pr-ui-10 text-left transition focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:outline-none"
               >
-                {item.issue_hosting}
-              </Badge>
-            </div>
-            <div
-              class="flex items-center gap-ui-1-5 truncate text-caption text-text-muted"
-            >
-              <span class="truncate">{item.project_name}</span>
-              {#if isJiraHosting(item.issue_hosting) && item.jira_project_key}
-                <span aria-hidden="true">·</span>
-                <span class="font-ui-mono">{item.jira_project_key}</span>
-              {:else if isGithubHosting(item.issue_hosting) && item.github_repo}
-                <span aria-hidden="true">·</span>
-                <span class="truncate font-ui-mono">{item.github_repo}</span>
-              {/if}
-            </div>
-          </button>
+                <div
+                  class="flex w-full min-w-0 items-center justify-between gap-ui-2"
+                >
+                  <span
+                    data-testid="issue-spec-title"
+                    class="min-w-0 truncate text-ui-sm font-medium"
+                  >
+                    {item.title}
+                  </span>
+                  <Badge
+                    variant={isJiraHosting(item.issue_hosting)
+                      ? BADGE_VARIANT.ACCENT
+                      : BADGE_VARIANT.NEUTRAL}
+                    size={BADGE_SIZE.XS}
+                    class="shrink-0 uppercase"
+                  >
+                    {item.issue_hosting}
+                  </Badge>
+                </div>
+                <div
+                  class="flex w-full min-w-0 items-center gap-ui-1-5 truncate text-caption text-text-muted"
+                >
+                  <span class="truncate">{item.project_name}</span>
+                  {#if isJiraHosting(item.issue_hosting) && item.jira_project_key}
+                    <span aria-hidden="true">·</span>
+                    <span class="font-ui-mono">{item.jira_project_key}</span>
+                  {:else if isGithubHosting(item.issue_hosting) && item.github_repo}
+                    <span aria-hidden="true">·</span>
+                    <span class="truncate font-ui-mono">
+                      {item.github_repo}
+                    </span>
+                  {/if}
+                </div>
+              </button>
+            {/snippet}
+          </Tooltip>
 
           <div class="absolute top-ui-2 right-ui-2">
             <ActionMenu

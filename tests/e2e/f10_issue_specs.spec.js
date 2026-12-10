@@ -583,4 +583,111 @@ test.describe("Tier 1 — F10 Issue Specs Happy Paths", () => {
     await expect(app.createTaskDialog.workflowStepHeading).toHaveCount(0);
     await app.createTaskDialog.cancel();
   });
+
+  test("T1.6 truncates long issue spec names with ellipsis without overlapping controls and shows full name in tooltip", async ({
+    app,
+  }) => {
+    const project = createProject({
+      id: 1,
+      name: "klingkrunk",
+      path: "/Users/dev/klingkrunk",
+    });
+
+    const longTitle =
+      "Implement comprehensive end-to-end authentication flow with OAuth2 token refresh and audit logging";
+
+    const longJiraSpec = {
+      id: 1,
+      title: longTitle,
+      project_id: 1,
+      project_name: "klingkrunk",
+      project_path: "/Users/dev/klingkrunk",
+      issue_hosting: "jira",
+      jira_project_key: "ENG",
+      jira_issue_type: "Story",
+      github_repo: null,
+      labels: ["security"],
+      title_spec: "Use imperative mood",
+      description_spec: "Include AC",
+      agent_id: "claude",
+      agent_model: null,
+      agent_effort: null,
+      updated_at: "2026-11-28T10:00:00Z",
+      created_at: "2026-11-28T10:00:00Z",
+    };
+
+    await app.boot(
+      createPopulatedSeed({
+        projects: [project],
+        tasks: [],
+        issueSpecs: [longJiraSpec],
+        atlassianStatus: createAtlassianStatus({
+          status: "connected",
+          has_jira_write_scope: true,
+        }),
+        codingAgents: [
+          { id: "claude", name: "Claude Code", path: "/usr/local/bin/claude" },
+        ],
+      }),
+    );
+
+    await app.sidebar.openIssueSpecs();
+
+    const specItem = app.issueSpecs.specItem(longTitle);
+    const specButton = app.issueSpecs.specListItem(longTitle);
+    const titleEl = app.issueSpecs.specTitle(longTitle);
+    const badgeEl = app.issueSpecs.specHostingBadge(longTitle);
+    const actionsEl = app.issueSpecs.specActionsButton(longTitle);
+
+    await expect(titleEl).toBeVisible();
+    await expect(badgeEl).toBeVisible();
+    await expect(actionsEl).toBeVisible();
+
+    await expect(titleEl).toHaveCSS("text-overflow", "ellipsis");
+    await expect(titleEl).toHaveCSS("overflow-x", "hidden");
+    await expect(titleEl).toHaveCSS("white-space", "nowrap");
+    const isTruncated = await titleEl.evaluate(
+      (el) => el.scrollWidth > el.clientWidth,
+    );
+    expect(isTruncated).toBe(true);
+
+    const [itemBox, titleBox, badgeBox, actionsBox] = await Promise.all([
+      specItem.boundingBox(),
+      titleEl.boundingBox(),
+      badgeEl.boundingBox(),
+      actionsEl.boundingBox(),
+    ]);
+
+    expect(itemBox).toBeTruthy();
+    expect(titleBox).toBeTruthy();
+    expect(badgeBox).toBeTruthy();
+    expect(actionsBox).toBeTruthy();
+    expect(titleBox.x + titleBox.width).toBeLessThanOrEqual(badgeBox.x + 1);
+    expect(badgeBox.x + badgeBox.width).toBeLessThanOrEqual(actionsBox.x + 1);
+    expect(actionsBox.x + actionsBox.width).toBeLessThanOrEqual(
+      itemBox.x + itemBox.width + 1,
+    );
+
+    // Hovering the truncated spec name reveals the full-title tooltip without clipping
+    await titleEl.hover();
+    await expect(app.issueSpecs.specTitleTooltip).toBeVisible();
+    await expect(app.issueSpecs.specTitleTooltip).toHaveText(longTitle);
+
+    const tooltipBox = await app.issueSpecs.specTitleTooltip.boundingBox();
+    const viewport = app.page.viewportSize();
+    expect(tooltipBox).toBeTruthy();
+    expect(tooltipBox.x).toBeGreaterThanOrEqual(0);
+    expect(tooltipBox.x + tooltipBox.width).toBeLessThanOrEqual(viewport.width);
+
+    await app.issueSpecs.heading.hover();
+    await expect(app.issueSpecs.specTitleTooltip).toHaveCount(0);
+
+    // Focusing the spec item also reveals the tooltip and Escape dismisses it
+    await specButton.focus();
+    await expect(app.issueSpecs.specTitleTooltip).toBeVisible();
+    await expect(app.issueSpecs.specTitleTooltip).toHaveText(longTitle);
+
+    await app.page.keyboard.press("Escape");
+    await expect(app.issueSpecs.specTitleTooltip).toHaveCount(0);
+  });
 });

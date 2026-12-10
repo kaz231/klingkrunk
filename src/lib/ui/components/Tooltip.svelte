@@ -1,17 +1,14 @@
 <script module>
+  import { TOOLTIP_POSITION, syncFloatingTooltipOverlay } from "./tooltip.js";
+
   export const TOOLTIP_VARIANT = Object.freeze({
     DEFAULT: "default",
     WARNING: "warning",
     DANGER: "danger",
   });
 
-  export const TOOLTIP_POSITION = Object.freeze({
-    BOTTOM: "bottom",
-    TOP: "top",
-  });
-
   const PANEL_BASE_CLASSES =
-    "w-max max-w-xs rounded-ui-md border px-ui-2-5 py-ui-1-5 text-ui-xs font-medium shadow-lg shadow-surface-canvas/60";
+    "w-max max-w-xs rounded-ui-md border px-ui-2-5 py-ui-1-5 text-ui-xs font-medium wrap-break-word shadow-lg shadow-surface-canvas/60";
 
   const VARIANT_CLASSES = Object.freeze({
     [TOOLTIP_VARIANT.DEFAULT]:
@@ -26,9 +23,18 @@
     [TOOLTIP_POSITION.BOTTOM]: "top-full left-0 pt-ui-1-5",
     [TOOLTIP_POSITION.TOP]: "bottom-full left-0 pb-ui-1-5",
   });
+
+  const FLOATING_PADDING_CLASSES = Object.freeze({
+    [TOOLTIP_POSITION.BOTTOM]: "px-0 pt-ui-1-5 pb-0",
+    [TOOLTIP_POSITION.TOP]: "px-0 pt-0 pb-ui-1-5",
+  });
 </script>
 
 <script>
+  const supportsPopover =
+    typeof HTMLElement !== "undefined" &&
+    typeof HTMLElement.prototype.showPopover === "function";
+
   const generatedId = $props.id();
 
   let {
@@ -36,6 +42,8 @@
     id = undefined,
     variant = TOOLTIP_VARIANT.DEFAULT,
     position = TOOLTIP_POSITION.BOTTOM,
+    floating = false,
+    fullWidth = false,
     disabled = false,
     tooltipTestId = undefined,
     class: className = "",
@@ -45,15 +53,24 @@
 
   let open = $state(false);
   let containerEl = $state(null);
+  let tooltipEl = $state(null);
+  let floatingPlacement = $state(null);
 
   let resolvedId = $derived(id ?? `tooltip-${generatedId}`);
   let isEnabled = $derived(!disabled && Boolean(text));
   let isVisible = $derived(open && isEnabled);
+  let effectivePosition = $derived(
+    floating && floatingPlacement ? floatingPlacement : position,
+  );
   let variantClass = $derived(
     VARIANT_CLASSES[variant] ?? VARIANT_CLASSES[TOOLTIP_VARIANT.DEFAULT],
   );
   let positionClass = $derived(
     POSITION_CLASSES[position] ?? POSITION_CLASSES[TOOLTIP_POSITION.BOTTOM],
+  );
+  let floatingPaddingClass = $derived(
+    FLOATING_PADDING_CLASSES[effectivePosition] ??
+      FLOATING_PADDING_CLASSES[TOOLTIP_POSITION.BOTTOM],
   );
 
   $effect(() => {
@@ -63,7 +80,10 @@
   });
 
   $effect(() => {
-    if (!isVisible) return;
+    if (!isVisible) {
+      floatingPlacement = null;
+      return;
+    }
     function handleWindowKeydown(event) {
       if (event.key === "Escape") {
         open = false;
@@ -72,6 +92,22 @@
     window.addEventListener("keydown", handleWindowKeydown);
     return () => {
       window.removeEventListener("keydown", handleWindowKeydown);
+    };
+  });
+
+  $effect(() => {
+    if (!isVisible || !floating || !tooltipEl) return;
+    const updatePosition = () => {
+      floatingPlacement = syncFloatingTooltipOverlay(tooltipEl, containerEl, {
+        position,
+      });
+    };
+    updatePosition();
+    window.addEventListener("resize", updatePosition);
+    window.addEventListener("scroll", updatePosition, true);
+    return () => {
+      window.removeEventListener("resize", updatePosition);
+      window.removeEventListener("scroll", updatePosition, true);
     };
   });
 
@@ -100,7 +136,9 @@
 
 <span
   bind:this={containerEl}
-  class="relative inline-flex items-center {className}"
+  class="relative {fullWidth
+    ? 'flex w-full min-w-0'
+    : 'inline-flex items-center'} {className}"
   onmouseenter={show}
   onmouseleave={hide}
   onfocusin={show}
@@ -117,12 +155,17 @@
 
   {#if isVisible}
     <div
+      bind:this={tooltipEl}
       id={resolvedId}
       role="tooltip"
+      popover={floating && supportsPopover ? "manual" : undefined}
+      data-floating-tooltip={floating ? "" : undefined}
       data-testid={tooltipTestId}
       data-variant={variant}
-      data-position={position}
-      class="absolute z-30 {positionClass}"
+      data-position={effectivePosition}
+      class={floating
+        ? `fixed inset-auto z-50 m-0 overflow-visible border-0 bg-transparent ${floatingPaddingClass}`
+        : `absolute z-30 ${positionClass}`}
     >
       <div class="{PANEL_BASE_CLASSES} {variantClass}">
         {text}
@@ -130,3 +173,10 @@
     </div>
   {/if}
 </span>
+
+<style>
+  div[data-floating-tooltip] {
+    top: var(--tooltip-top, 0px);
+    left: var(--tooltip-left, 0px);
+  }
+</style>
