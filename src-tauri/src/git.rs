@@ -339,13 +339,8 @@ pub fn get_staged_status_and_diff(
     let raw_diff = run_git_raw(path, &["diff", "--cached"])
         .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
         .unwrap_or_default();
-    let diff = if raw_diff.chars().count() > max_diff_chars {
-        let mut truncated: String = raw_diff.chars().take(max_diff_chars).collect();
-        truncated.push_str("\n... [diff truncated]");
-        truncated
-    } else {
-        raw_diff
-    };
+    let diff =
+        crate::text::truncate_with_notice(&raw_diff, max_diff_chars, "\n... [diff truncated]");
     Ok((status, diff))
 }
 
@@ -657,19 +652,6 @@ fn resolve_base_branch_candidates(path: &Path, base_branch: &str) -> Vec<String>
     candidates
 }
 
-fn truncate_with_notice(raw: &str, max_chars: usize, notice: &str) -> String {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        String::new()
-    } else if trimmed.chars().count() > max_chars {
-        let mut truncated: String = trimmed.chars().take(max_chars).collect();
-        truncated.push_str(notice);
-        truncated
-    } else {
-        trimmed.to_string()
-    }
-}
-
 /// Resolves the effective base branch (falling back from `main` <-> `master` or `origin/HEAD` when using default)
 /// and returns `(resolved_base_branch, commit_log_since_base)`.
 pub fn get_commit_log_since_base(
@@ -686,7 +668,11 @@ pub fn get_commit_log_since_base(
             let range = format!("{rev}..HEAD");
             match run_git_checked(path, &["log", &range, "--pretty=format:%h %s%n%b"]) {
                 Ok(raw) => {
-                    let log = truncate_with_notice(&raw, max_chars, "\n... [commit log truncated]");
+                    let log = crate::text::truncate_with_notice(
+                        raw.trim(),
+                        max_chars,
+                        "\n... [commit log truncated]",
+                    );
                     return Ok((cand.clone(), log));
                 }
                 Err(err) => {
@@ -748,7 +734,11 @@ pub fn get_diff_since_base(
                         (true, false) => diff_trimmed.to_string(),
                         (false, false) => format!("{stat_trimmed}\n\n{diff_trimmed}"),
                     };
-                    let out = truncate_with_notice(&combined, max_chars, "\n... [diff truncated]");
+                    let out = crate::text::truncate_with_notice(
+                        &combined,
+                        max_chars,
+                        "\n... [diff truncated]",
+                    );
                     return Ok((cand.clone(), out));
                 }
                 (Err(err), _) | (_, Err(err)) => {
