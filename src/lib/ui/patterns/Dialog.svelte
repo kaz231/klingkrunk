@@ -28,6 +28,7 @@
 
   let dialogEl = $state(null);
   let pressedOutside = false;
+  let pendingSyncClose = false;
 
   const supportsClosedBy =
     typeof HTMLDialogElement !== "undefined" &&
@@ -47,8 +48,12 @@
   });
 
   function closeDialog() {
-    if (!preventClose) {
-      dialogEl?.close();
+    if (!preventClose && dialogEl) {
+      if (!dialogEl.open) return;
+      pendingSyncClose = true;
+      dialogEl.close();
+      dialogEl.returnValue = "";
+      onClose?.();
     }
   }
 
@@ -83,9 +88,17 @@
 
   function handleClose() {
     if (preventClose && open && dialogEl) {
+      pendingSyncClose = false;
       if (!dialogEl.open) {
         dialogEl.showModal();
       }
+      return;
+    }
+    if (pendingSyncClose) {
+      pendingSyncClose = false;
+      return;
+    }
+    if (dialogEl?.open) {
       return;
     }
     if (dialogEl) {

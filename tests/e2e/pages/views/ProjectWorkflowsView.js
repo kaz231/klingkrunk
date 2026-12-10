@@ -1,3 +1,5 @@
+import { waitForSideDrawerSettled } from "./drawerSettled.js";
+
 const STEP_LABEL_TO_TYPE = Object.freeze({
   "Add Script Step": "script",
   "Add AI Agent Step": "ai_agent",
@@ -64,9 +66,11 @@ export class ProjectWorkflowsView {
     this.issueUpdateNodes = page.getByTestId("workflow-issue-update-node");
     this.reviewTriggerNodes = page.getByTestId("workflow-review-trigger-node");
     this.reviewStepNodes = page.getByTestId("workflow-review-step-node");
+    this.manualTriggerNodes = page.getByTestId("workflow-manual-trigger-node");
     this.addMainButton = page.getByTestId("workflow-add-node-main");
     this.addStepButtons = page.getByTestId("workflow-add-node-step");
     this.addReviewButtons = page.getByTestId("workflow-add-node-review");
+    this.addManualButtons = page.getByTestId("workflow-add-node-manual");
     this.drawer = page.getByTestId("workflow-config-drawer");
     this.closeDrawerButton = page.getByRole("button", {
       name: "Close configuration drawer",
@@ -114,28 +118,43 @@ export class ProjectWorkflowsView {
     return locator.locator('[role="button"][tabindex="0"]');
   }
 
+  async waitForCanvasSettled() {
+    await waitForSideDrawerSettled(this.drawer);
+  }
+
   async openWorktreeConfig() {
+    await this.waitForCanvasSettled();
     await this.nodeButton(this.worktreeNode).click();
   }
 
   async openStepConfig(index = 0) {
+    await this.waitForCanvasSettled();
     await this.nodeButton(this.stepNodes.nth(index)).click();
   }
 
   async openSlackConfig(index = 0) {
+    await this.waitForCanvasSettled();
     await this.nodeButton(this.slackNodes.nth(index)).click();
   }
 
   async openIssueUpdateConfig(index = 0) {
+    await this.waitForCanvasSettled();
     await this.nodeButton(this.issueUpdateNodes.nth(index)).click();
   }
 
   async openReviewTriggerConfig(index = 0) {
+    await this.waitForCanvasSettled();
     await this.nodeButton(this.reviewTriggerNodes.nth(index)).click();
   }
 
   async openReviewStepConfig(index = 0) {
+    await this.waitForCanvasSettled();
     await this.nodeButton(this.reviewStepNodes.nth(index)).click();
+  }
+
+  async openManualTriggerConfig(index = 0) {
+    await this.waitForCanvasSettled();
+    await this.nodeButton(this.manualTriggerNodes.nth(index)).click();
   }
 
   async closeDrawer() {
@@ -147,15 +166,23 @@ export class ProjectWorkflowsView {
   }
 
   async openAddMainDialog() {
+    await this.waitForCanvasSettled();
     await this.addMainButton.click();
   }
 
   async openAddStepDialog(stepIndex = 0) {
+    await this.waitForCanvasSettled();
     await this.addStepButtons.nth(stepIndex).click();
   }
 
   async openAddReviewDialog(index = 0) {
+    await this.waitForCanvasSettled();
     await this.addReviewButtons.nth(index).click();
+  }
+
+  async openAddManualDialog(index = 0) {
+    await this.waitForCanvasSettled();
+    await this.addManualButtons.nth(index).click();
   }
 
   async confirmAddOption(optionId) {

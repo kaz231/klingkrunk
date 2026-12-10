@@ -9,6 +9,7 @@
   import "@xyflow/svelte/dist/style.css";
   import { Button, BUTTON_SIZE, BUTTON_VARIANT } from "$lib/ui";
   import WorkflowAddNode from "./WorkflowAddNode.svelte";
+  import WorkflowFlowAutoFit from "./WorkflowFlowAutoFit.svelte";
   import { WORKFLOW_EDGE_TYPE, WORKFLOW_NODE_TYPE } from "./workflowGraph.js";
   import WorkflowIssueUpdateNode from "./WorkflowIssueUpdateNode.svelte";
   import WorkflowManualTriggerNode from "./WorkflowManualTriggerNode.svelte";
@@ -50,8 +51,10 @@
     onRetry,
   } = $props();
 
+  let canvasEl = $state(null);
   let flowNodes = $state.raw([]);
   let flowEdges = $state.raw([]);
+  let nodeIdsKey = $derived(flowNodes.map((node) => node.id).join("|"));
 
   $effect.pre(() => {
     flowNodes = graph.nodes.map(({ height, ...node }) => ({
@@ -63,6 +66,7 @@
 </script>
 
 <div
+  bind:this={canvasEl}
   data-testid="workflow-flow-canvas"
   class="relative min-h-0 flex-1 bg-surface-canvas"
 >
@@ -115,6 +119,11 @@
         <Controls
           position="bottom-left"
           showLock={false}
+          fitViewOptions={FIT_VIEW_OPTIONS}
+        />
+        <WorkflowFlowAutoFit
+          containerEl={canvasEl}
+          {nodeIdsKey}
           fitViewOptions={FIT_VIEW_OPTIONS}
         />
       </SvelteFlow>

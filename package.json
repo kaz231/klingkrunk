@@ -17,6 +17,7 @@
     "check": "svelte-check --tsconfig ./jsconfig.json --fail-on-warnings",
     "verify:fast": "eslint --quiet . && node scripts/lint-design-system.mjs && prettier --check . && svelte-check --tsconfig ./jsconfig.json --fail-on-warnings && vitest run && cargo fmt --manifest-path src-tauri/Cargo.toml --check && cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings && cargo test --manifest-path src-tauri/Cargo.toml --lib --no-default-features",
     "verify:integration": "cargo test --manifest-path src-tauri/Cargo.toml --no-default-features --test db_integration --test git_worktree_integration --test mcp_and_poller_integration --test runtime_integration && vite build && playwright test",
+    "verify:integration:detect-flaky": "vite build && node scripts/detect-flaky-playwright.mjs",
     "verify:perf": "cargo bench --manifest-path src-tauri/Cargo.toml --no-default-features --bench db_bench --bench parsers_bench -- --noplot && vitest bench --run && vite build && playwright test tests/e2e/perf.spec.js"
   },
   "devDependencies": {
