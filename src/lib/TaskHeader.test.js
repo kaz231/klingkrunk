@@ -112,4 +112,53 @@ describe("TaskHeader", () => {
         .hasAttribute("disabled"),
     ).toBe(true);
   });
+
+  it("renders project_name as a focusable button and invokes onOpenProject when project_id and onOpenProject exist", async () => {
+    const onOpenProject = vi.fn();
+
+    render(TaskHeader, {
+      task: {
+        ...baseTask,
+        project_id: 42,
+      },
+      onOpenProject,
+    });
+
+    const projectBtn = screen.getByRole("button", { name: "KlingKrunk" });
+    expect(projectBtn.getAttribute("type")).toBe("button");
+    expect(projectBtn.className).toContain("focus-visible:ring-focus-ring");
+
+    projectBtn.focus();
+    expect(document.activeElement).toBe(projectBtn);
+
+    await fireEvent.click(projectBtn);
+    expect(onOpenProject).toHaveBeenCalledTimes(1);
+    expect(onOpenProject).toHaveBeenCalledWith(42);
+  });
+
+  it("renders project_name as plain text when project_id or onOpenProject is absent", () => {
+    const onOpenProject = vi.fn();
+
+    const { rerender } = render(TaskHeader, {
+      task: {
+        ...baseTask,
+        project_id: null,
+      },
+      onOpenProject,
+    });
+
+    expect(screen.queryByRole("button", { name: "KlingKrunk" })).toBeNull();
+    expect(screen.getByText("KlingKrunk").tagName).toBe("SPAN");
+
+    rerender({
+      task: {
+        ...baseTask,
+        project_id: 42,
+      },
+      onOpenProject: undefined,
+    });
+
+    expect(screen.queryByRole("button", { name: "KlingKrunk" })).toBeNull();
+    expect(screen.getByText("KlingKrunk").tagName).toBe("SPAN");
+  });
 });

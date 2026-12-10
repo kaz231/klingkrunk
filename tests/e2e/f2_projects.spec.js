@@ -1323,4 +1323,39 @@ test.describe("Tier 2 — F2 Projects Boundary & Error Cases", () => {
     await expect(app.projectPage.branchSelect).toHaveCount(0);
     await expect(app.projectPage.pullButton).toHaveCount(0);
   });
+
+  test("T2.13 Clicking or keyboard-activating project link in TaskHeader opens ProjectPage", async ({
+    app,
+  }) => {
+    await app.boot(createPopulatedSeed());
+
+    await expect(app.taskHeader.title).toHaveText(
+      "Fix authentication redirect",
+    );
+    const projectButton = app.taskHeader.projectLink("klingkrunk");
+    await expect(projectButton).toBeVisible();
+
+    await app.taskHeader.openProject("klingkrunk");
+
+    await expect(app.projectPage.root).toBeVisible();
+    await expect(app.projectPage.nameValue).toHaveText("klingkrunk");
+    await expect(app.projectPage.pathValue).toHaveText(
+      "/Users/dev/Projects/klingkrunk",
+    );
+    await expect(app.sidebar.projectsButton).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
+
+    await app.sidebar.selectTask("SF-101");
+    await expect(app.taskHeader.title).toHaveText(
+      "Fix authentication redirect",
+    );
+    await projectButton.focus();
+    await expect(projectButton).toBeFocused();
+    await app.page.keyboard.press("Enter");
+
+    await expect(app.projectPage.root).toBeVisible();
+    await expect(app.projectPage.nameValue).toHaveText("klingkrunk");
+  });
 });

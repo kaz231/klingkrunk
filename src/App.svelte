@@ -100,6 +100,15 @@
     });
   }
 
+  function openProjectDetail(projectId) {
+    if (projectId == null) return;
+    router.navigate(toProjectRoute(openProjectDetailNav(projectId)), {
+      onCommit: () => {
+        projectsStore.setProjectErrorMsg("");
+      },
+    });
+  }
+
   function openTaskView(id) {
     router.navigate(
       { view: APP_VIEW.TASK, params: { taskId: id } },
@@ -387,8 +396,7 @@
             onAssignGithubAccount={projectsStore.handleAssignGithubAccount}
             onAssignSlackAccount={projectsStore.handleAssignSlackAccount}
             onOpenSettings={() => openSettings("connectors")}
-            onOpenProject={(project) =>
-              router.navigate(toProjectRoute(openProjectDetailNav(project.id)))}
+            onOpenProject={(project) => openProjectDetail(project.id)}
             onSelectProject={(project) =>
               router.navigate(
                 toProjectRoute(
@@ -461,6 +469,7 @@
               rightSidebar?.type === "jira" ? null : { type: "jira" })}
           onArchive={() => tasksStore.handleArchiveTask(selectedTask)}
           onOpenFolder={projectsStore.openFolder}
+          onOpenProject={openProjectDetail}
           onRefreshIssue={() => tasksStore.handleRefreshTaskIssue(selectedTask)}
           onDelete={() => (taskToDelete = selectedTask)}
           onSelectStep={(step) => {
