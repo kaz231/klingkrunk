@@ -546,7 +546,7 @@ test.describe("Tier 2 — F6 Right Sidebar Boundary & Error Cases", () => {
         id: 15,
         task_id: 1,
         step_key: "workflow_step_3",
-        step_type: "create_pull_request",
+        step_type: "commit_push",
         title: "Empty diff step",
         status: "completed",
         subtitle: "PR",
@@ -672,7 +672,7 @@ test.describe("Tier 2 — F6 Right Sidebar Boundary & Error Cases", () => {
     );
 
     await expect(
-      app.timeline.main.getByText("PR status unavailable · View details"),
+      app.timeline.main.getByText("PR status unavailable"),
     ).toBeVisible();
     await app.taskHeader.openPrDetails();
 
@@ -810,5 +810,100 @@ test.describe("Tier 2 — F6 Right Sidebar Boundary & Error Cases", () => {
     await expect(drawer.markdownOutput).toHaveCount(0);
     await expect(drawer.plainOutput).toContainText("## Not parsed");
     await expect(drawer.plainOutput).toContainText("**literal text**");
+  });
+
+  test("T2.7 PR step card status-focused layout and RightSidebar PR details / Logs segmented control", async ({
+    app,
+  }) => {
+    const seed = createPopulatedSeed({
+      prDetailsByTask: {
+        1: createPrDetails({
+          state: "open",
+          checks_status: "passed",
+          review_status: "approved",
+          approvals_count: 1,
+          comments_count: 2,
+          resolved_comments_count: 2,
+          review_threads_count: 2,
+        }),
+      },
+      prDetailsByUrl: {
+        "https://github.com/acme/klingkrunk/pull/88": createPrDetails({
+          state: "open",
+          checks_status: "passed",
+          review_status: "approved",
+          approvals_count: 1,
+          comments_count: 2,
+          resolved_comments_count: 2,
+          review_threads_count: 2,
+        }),
+      },
+    });
+    await app.boot(seed);
+
+    const prStepCard = app.timeline.stepByKey("workflow_step_2");
+    await expect(prStepCard).toBeVisible();
+    await expect(prStepCard).toContainText("Open Pull Request");
+    await expect(prStepCard).not.toContainText("View logs");
+    await expect(
+      prStepCard.getByRole("button", { name: "Review" }),
+    ).toHaveCount(0);
+    await expect(
+      prStepCard.getByRole("button", { name: /PR details/i }),
+    ).toHaveCount(0);
+
+    // Status-focused PR summary box with ready-to-merge tone and icon controls
+    await expect(app.timeline.prSummary).toHaveAttribute(
+      "data-pr-status",
+      "ready-to-merge",
+    );
+    await expect(app.timeline.prChecksBadge).toContainText("Checks passed");
+    await expect(app.timeline.prReviewBadge).toContainText("1 approved");
+    await expect(app.timeline.prCommentsBadge).toContainText("2/2 resolved");
+    await expect(app.timeline.prExternalLink).toHaveAttribute(
+      "href",
+      "https://github.com/acme/klingkrunk/pull/88",
+    );
+
+    // Clicking refresh icon triggers refresh without opening the sidebar
+    await app.clearCalls();
+    await app.timeline.prRefreshButton.click();
+    await expect
+      .poll(async () => (await app.getCalls("get_task_pr_details")).length)
+      .toBe(1);
+    await expect(app.drawer.root).toHaveAttribute("data-closed", "");
+
+    // Clicking the PR step card opens RightSidebar on PR details (default) with segmented control
+    await prStepCard.click();
+    await expect(app.drawer.pr.root).toBeVisible();
+    await expect(app.drawer.prSegmentedControl).toBeVisible();
+    await expect(app.drawer.prTab("PR details")).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    await expect(app.drawer.prTab("Logs")).toHaveAttribute(
+      "aria-selected",
+      "false",
+    );
+    await expect(app.drawer.pr.root).toContainText("Pull Request · #88");
+    await expect(app.drawer.pr.root).toContainText(
+      "feat/SF-101-fix-auth-redirect → main",
+    );
+
+    // Switch to Logs tab -> shows StepLogsDrawer for the PR step
+    await app.drawer.selectPrTab("Logs");
+    await expect(app.drawer.prTab("Logs")).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    await expect(app.drawer.root).toContainText("Created PR #88 against main");
+
+    // Switch back to PR details tab -> restores PrDetailsDrawer
+    await app.drawer.selectPrTab("PR details");
+    await expect(app.drawer.prTab("PR details")).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    await expect(app.drawer.pr.root).toContainText("by @octocat");
   });
 });

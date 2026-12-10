@@ -39,7 +39,18 @@ export class TaskTimelineView {
       exact: true,
     });
     this.reviewBranches = this.main.getByTestId("review-sub-workflow-branch");
+    this.prSummary = this.main.getByTestId("timeline-pr-summary");
+    this.prChecksBadge = this.main.getByTestId("pr-checks-badge");
+    this.prReviewBadge = this.main.getByTestId("pr-review-badge");
     this.prCommentsBadge = this.main.getByTestId("pr-comments-badge");
+    this.prRefreshButton = this.prSummary.getByRole("button", {
+      name: "Refresh PR status",
+      exact: true,
+    });
+    this.prExternalLink = this.prSummary.getByRole("link", {
+      name: "Open Pull Request on GitHub",
+      exact: true,
+    });
     this.flowCanvas = this.main.getByTestId("timeline-flow-canvas");
     this.flowViewport = this.flowCanvas.locator(".svelte-flow__viewport");
     this.flowBackground = this.flowCanvas.getByTestId(

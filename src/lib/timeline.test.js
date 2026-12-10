@@ -163,6 +163,13 @@ describe("timeline", () => {
     ).toBe(true);
     expect(
       isReviewableStep({
+        step_key: "workflow_step_2",
+        step_type: "create_pull_request",
+        status: "completed",
+      }),
+    ).toBe(false);
+    expect(
+      isReviewableStep({
         step_key: "workflow_step_1",
         step_type: "script",
         status: "completed",

@@ -955,7 +955,7 @@ test.describe("Tier 2 — F5 Task Execution Timeline Boundary & Error Cases", ()
     });
 
     await expect(
-      appB.timeline.main.getByText("PR status unavailable · View details"),
+      appB.timeline.main.getByText("PR status unavailable"),
     ).toBeVisible();
   });
 

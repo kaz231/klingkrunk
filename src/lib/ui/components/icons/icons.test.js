@@ -1,6 +1,12 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { cleanup, render } from "@testing-library/svelte";
-import { CloseIcon, CodeBracketIcon } from "$lib/ui";
+import {
+  ClaudeIcon,
+  CloseIcon,
+  CodeBracketIcon,
+  ExternalLinkIcon,
+  RefreshIcon,
+} from "$lib/ui";
 
 describe("UI icons", () => {
   afterEach(() => {
@@ -39,5 +45,25 @@ describe("UI icons", () => {
     svg = container.querySelector("svg");
     expect(svg.getAttribute("class")).toContain("size-3.5");
     expect(svg.getAttribute("data-testid")).toBe("code-icon");
+  });
+
+  it("renders RefreshIcon, ExternalLinkIcon, and ClaudeIcon with aria-hidden and custom classes", () => {
+    for (const [Icon, expectedViewBox, testId] of [
+      [RefreshIcon, "0 0 20 20", "refresh-icon"],
+      [ExternalLinkIcon, "0 0 20 20", "external-link-icon"],
+      [ClaudeIcon, "0 0 24 24", "claude-icon"],
+    ]) {
+      const { container } = render(Icon, {
+        props: { class: "size-ui-3-5", "data-testid": testId },
+      });
+      const svg = container.querySelector("svg");
+      expect(svg).toBeTruthy();
+      expect(svg.getAttribute("viewBox")).toBe(expectedViewBox);
+      expect(svg.getAttribute("aria-hidden")).toBe("true");
+      expect(svg.getAttribute("class")).toContain("size-ui-3-5");
+      expect(svg.getAttribute("data-testid")).toBe(testId);
+      expect(svg.querySelector("path")).toBeTruthy();
+      cleanup();
+    }
   });
 });

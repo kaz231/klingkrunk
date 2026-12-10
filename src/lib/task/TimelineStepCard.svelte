@@ -20,6 +20,7 @@
     BUTTON_SIZE,
     BUTTON_VARIANT,
     Button,
+    ClaudeIcon,
   } from "$lib/ui";
   import {
     formatDuration,
@@ -32,8 +33,10 @@
     canResumeSession,
     formatSkillsTooltip,
     isReviewableStep,
+    STEP_TYPE_CREATE_PR,
   } from "../timeline.js";
   import { TIMELINE_HANDLE } from "../timelineGraph.js";
+  import { formatPrStepTitle } from "./prSummaryStatus.js";
   import { getTimelineFlowContext } from "./timelineFlowContext.js";
   import TimelinePrSummary from "./TimelinePrSummary.svelte";
 
@@ -44,6 +47,11 @@
   let step = $derived(data.step);
   let stepTelemetry = $derived(data.telemetry ?? null);
   let isSelected = $derived(ctx.selectedStepKey === step?.step_key);
+  let isPrStep = $derived(step?.step_type === STEP_TYPE_CREATE_PR);
+  let displayTitle = $derived(
+    isPrStep ? formatPrStepTitle(step?.title) : step?.title,
+  );
+  let prUrl = $derived(ctx.task?.pr_url ?? safeHttpUrl(step?.subtitle));
 </script>
 
 <div
@@ -138,7 +146,7 @@
         </span>
 
         <span class="text-ui-sm font-semibold text-text-strong">
-          {step.title}
+          {displayTitle}
         </span>
         <Badge
           variant={stepStatusBadgeVariant(step.status)}
@@ -205,15 +213,15 @@
         {#if canResumeSession( step, stepTelemetry, { isArchived: ctx.isArchived, worktreePath: ctx.task?.worktree_path, hasResumeHandler: Boolean(ctx.onResumeSession) } )}
           <Button
             variant={BUTTON_VARIANT.HIGHLIGHT_SUBTLE}
-            size={BUTTON_SIZE.SM}
+            size={BUTTON_SIZE.ICON}
             onclick={(e) => {
               e.stopPropagation();
               ctx.onResumeSession(step, stepTelemetry);
             }}
+            aria-label="Claude Session"
             title={`Resume Claude Code session (${stepTelemetry.claude_session_id})`}
-            class="px-ui-2-5 py-ui-1 text-caption"
           >
-            Claude Session
+            <ClaudeIcon class="size-ui-3-5" />
           </Button>
         {/if}
 
@@ -250,7 +258,7 @@
       </div>
     </div>
 
-    {#if stepTelemetry && (stepTelemetry.skills?.length > 0 || stepTelemetry.mcp_used)}
+    {#if !isPrStep && stepTelemetry && (stepTelemetry.skills?.length > 0 || stepTelemetry.mcp_used)}
       {@const skills = stepTelemetry.skills ?? []}
       {@const skillsTooltip = formatSkillsTooltip(skills)}
       <div class="mt-ui-2-5 flex flex-wrap items-center gap-ui-1-5">
@@ -304,49 +312,38 @@
       </div>
     {/if}
 
-    {#if step.step_type === "create_pull_request" && ctx.task?.pr_url}
+    {#if isPrStep && prUrl}
       <TimelinePrSummary
         prDetails={ctx.prDetails}
+        {prUrl}
         prLoading={ctx.prLoading}
         prError={ctx.prError}
-        onOpenPrDetails={ctx.onOpenPrDetails}
         onRefreshPr={ctx.onRefreshPr}
       />
     {/if}
 
-    <div class="mt-ui-2 flex items-center justify-between gap-ui-3 text-ui-xs">
-      <p class="min-w-0 truncate font-ui-mono text-text-muted">
-        {#if step.step_key === "worktree_created"}
-          {#if ctx.isArchived || !ctx.task?.worktree_path}
-            {step.subtitle || "Worktree removed"}
-          {:else}
-            {step.subtitle ?? ctx.task.worktree_name} · {ctx.task.worktree_path}
-          {/if}
-        {:else if step.step_type === "create_pull_request"}
-          {@const prSubtitleUrl = safeHttpUrl(step.subtitle)}
-          {#if prSubtitleUrl}
-            <a
-              href={prSubtitleUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              onclick={(e) => e.stopPropagation()}
-              title={prSubtitleUrl}
-              class="text-accent-info-hover transition hover:text-accent-info-text hover:underline"
-            >
-              {prSubtitleUrl}
-            </a>
+    {#if !isPrStep}
+      <div
+        class="mt-ui-2 flex items-center justify-between gap-ui-3 text-ui-xs"
+      >
+        <p class="min-w-0 truncate font-ui-mono text-text-muted">
+          {#if step.step_key === "worktree_created"}
+            {#if ctx.isArchived || !ctx.task?.worktree_path}
+              {step.subtitle || "Worktree removed"}
+            {:else}
+              {step.subtitle ?? ctx.task.worktree_name} · {ctx.task
+                .worktree_path}
+            {/if}
           {:else}
             {step.subtitle ?? "Script command"}
           {/if}
-        {:else}
-          {step.subtitle ?? "Script command"}
-        {/if}
-      </p>
-      <span
-        class="shrink-0 text-caption font-medium text-accent-hover opacity-80 transition group-hover:opacity-100"
-      >
-        {isSelected ? "Viewing logs" : "View logs →"}
-      </span>
-    </div>
+        </p>
+        <span
+          class="shrink-0 text-caption font-medium text-accent-hover opacity-80 transition group-hover:opacity-100"
+        >
+          {isSelected ? "Viewing logs" : "View logs →"}
+        </span>
+      </div>
+    {/if}
   </div>
 </div>

@@ -6,6 +6,16 @@ export const RIGHT_SIDEBAR_MODE = Object.freeze({
   PR_REVIEW: "pr_review",
 });
 
+export const PR_SIDEBAR_TAB = Object.freeze({
+  DETAILS: "details",
+  LOGS: "logs",
+});
+
+export const PR_SIDEBAR_TAB_OPTIONS = Object.freeze([
+  Object.freeze({ value: PR_SIDEBAR_TAB.DETAILS, label: "PR details" }),
+  Object.freeze({ value: PR_SIDEBAR_TAB.LOGS, label: "Logs" }),
+]);
+
 export const RIGHT_SIDEBAR_NARROW_WIDTH_REM = 24;
 export const RIGHT_SIDEBAR_WIDE_WIDTH_REM = 38;
 

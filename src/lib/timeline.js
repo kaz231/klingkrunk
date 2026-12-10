@@ -1,6 +1,7 @@
 // @ts-check
 import { formatDuration } from "./date.js";
 
+export const STEP_TYPE_CREATE_PR = "create_pull_request";
 export const STEP_TYPE_PR_REVIEW = "pr_review";
 export const STEP_TYPE_PR_MANUAL = "pr_manual";
 
@@ -9,11 +10,7 @@ export const REVIEW_TYPE = {
   REQUEST_CHANGES: "request_changes",
 };
 
-export const REVIEWABLE_STEP_TYPES = new Set([
-  "ai_agent",
-  "commit_push",
-  "create_pull_request",
-]);
+export const REVIEWABLE_STEP_TYPES = new Set(["ai_agent", "commit_push"]);
 
 const REVIEW_STEP_KEY_RE = /^review_(\d+)_step_(\d+)$/;
 const MANUAL_STEP_KEY_RE = /^manual_(\d+)_step_(\d+)$/;
