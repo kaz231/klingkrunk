@@ -21,6 +21,12 @@ import { invoke } from "@tauri-apps/api/core";
  */
 
 /**
+ * @typedef {Object} PullStatus
+ * @property {boolean} has_uncommitted_changes
+ * @property {string[]} uncommitted_files
+ */
+
+/**
  * @typedef {Object} JsScriptEntry
  * @property {string} name
  * @property {string} command
@@ -160,6 +166,39 @@ export function listProjectPrTemplates(projectId) {
  */
 export function listProjectRemoteBranches(projectId) {
   return invoke("list_project_remote_branches", { projectId });
+}
+
+/**
+ * @param {number} projectId
+ * @returns {Promise<string[]>}
+ */
+export function listProjectLocalBranches(projectId) {
+  return invoke("list_project_local_branches", { projectId });
+}
+
+/**
+ * @param {number} projectId
+ * @returns {Promise<PullStatus>}
+ */
+export function getProjectPullStatus(projectId) {
+  return invoke("get_project_pull_status", { projectId });
+}
+
+/**
+ * @param {number} projectId
+ * @param {string} branch
+ * @returns {Promise<void>}
+ */
+export function switchProjectBranch(projectId, branch) {
+  return invoke("switch_project_branch", { projectId, branch });
+}
+
+/**
+ * @param {number} projectId
+ * @returns {Promise<string>}
+ */
+export function pullProjectBranch(projectId) {
+  return invoke("pull_project_branch", { projectId });
 }
 
 /**

@@ -17,5 +17,10 @@ export {
   default as CopyButton,
   COPY_STATUS,
 } from "./components/CopyButton.svelte";
+export {
+  default as Tooltip,
+  TOOLTIP_VARIANT,
+  TOOLTIP_POSITION,
+} from "./components/Tooltip.svelte";
 export * from "./components/icons/index.js";
 export * from "./patterns/index.js";

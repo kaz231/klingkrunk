@@ -2,12 +2,16 @@ import {
   addProject,
   detectProjectTechnologies,
   getGitInfo,
+  getProjectPullStatus,
+  listProjectLocalBranches,
   listProjects,
   openProjectFolder,
+  pullProjectBranch as pullProjectBranchApi,
   removeProject,
   setProjectGithubAccount,
   setProjectIssueSource,
   setProjectSlackAccount,
+  switchProjectBranch as switchProjectBranchApi,
 } from "../api/projects.js";
 import { openDirectoryDialog } from "../api/system.js";
 
@@ -25,6 +29,8 @@ export function createProjectsStore(deps = {}) {
   let projects = $state([]);
   let projectErrorMsg = $state("");
   let gitInfoByProject = $state({});
+  let localBranchesByProject = $state({});
+  let pullStatusByProject = $state({});
   let techInfoByProject = $state({});
   let gitInfoByTask = $state({});
 
@@ -33,6 +39,8 @@ export function createProjectsStore(deps = {}) {
   let epoch = 0;
   let projectsListReqSeq = 0;
   const projectGitSeqById = Object.create(null);
+  const projectBranchesSeqById = Object.create(null);
+  const projectPullStatusSeqById = Object.create(null);
   const projectTechSeqById = Object.create(null);
   const taskGitSeqById = Object.create(null);
   const assignGithubSeqByProjectId = Object.create(null);
@@ -92,6 +100,114 @@ export function createProjectsStore(deps = {}) {
         `Failed to refresh git info for project ${project.id}:`,
         err,
       );
+    }
+  }
+
+  async function refreshProjectLocalBranches(project) {
+    if (disposed || !project?.id) return [];
+    const reqEpoch = epoch;
+    const reqSeq = (projectBranchesSeqById[project.id] ?? 0) + 1;
+    projectBranchesSeqById[project.id] = reqSeq;
+    try {
+      const branches = await listProjectLocalBranches(project.id);
+      if (
+        disposed ||
+        reqEpoch !== epoch ||
+        projectBranchesSeqById[project.id] !== reqSeq
+      ) {
+        return [];
+      }
+      localBranchesByProject = {
+        ...localBranchesByProject,
+        [project.id]: branches,
+      };
+      return branches;
+    } catch (err) {
+      if (
+        disposed ||
+        reqEpoch !== epoch ||
+        projectBranchesSeqById[project.id] !== reqSeq
+      ) {
+        return [];
+      }
+      console.warn(
+        `Failed to list local branches for project ${project.id}:`,
+        err,
+      );
+      return [];
+    }
+  }
+
+  async function refreshProjectPullStatus(project) {
+    if (disposed || !project?.id) return null;
+    const reqEpoch = epoch;
+    const reqSeq = (projectPullStatusSeqById[project.id] ?? 0) + 1;
+    projectPullStatusSeqById[project.id] = reqSeq;
+    try {
+      const status = await getProjectPullStatus(project.id);
+      if (
+        disposed ||
+        reqEpoch !== epoch ||
+        projectPullStatusSeqById[project.id] !== reqSeq
+      ) {
+        return null;
+      }
+      pullStatusByProject = {
+        ...pullStatusByProject,
+        [project.id]: status,
+      };
+      return status;
+    } catch (err) {
+      if (
+        disposed ||
+        reqEpoch !== epoch ||
+        projectPullStatusSeqById[project.id] !== reqSeq
+      ) {
+        return null;
+      }
+      console.warn(
+        `Failed to check pull status for project ${project.id}:`,
+        err,
+      );
+      return null;
+    }
+  }
+
+  async function refreshProjectGitControls(project) {
+    if (disposed || !project?.id) return;
+    await Promise.all([
+      refreshProjectLocalBranches(project),
+      refreshProjectPullStatus(project),
+    ]);
+  }
+
+  async function switchProjectBranch(project, branch) {
+    if (disposed || !project?.id) return;
+    const reqEpoch = epoch;
+    await switchProjectBranchApi(project.id, branch);
+    if (disposed || reqEpoch !== epoch) return;
+    await Promise.all([
+      refreshProjectGitInfo(project),
+      refreshProjectGitControls(project),
+    ]);
+  }
+
+  async function pullProjectBranch(project) {
+    if (disposed || !project?.id) return "";
+    const reqEpoch = epoch;
+    try {
+      const output = await pullProjectBranchApi(project.id);
+      if (disposed || reqEpoch !== epoch) return "";
+      await Promise.all([
+        refreshProjectGitInfo(project),
+        refreshProjectGitControls(project),
+      ]);
+      return output;
+    } catch (err) {
+      if (!disposed && reqEpoch === epoch) {
+        await refreshProjectPullStatus(project);
+      }
+      throw err;
     }
   }
 
@@ -229,6 +345,14 @@ export function createProjectsStore(deps = {}) {
         (assignSlackSeqByProjectId[projectId] ?? 0) + 1;
       assignIssueSourceSeqByProjectId[projectId] =
         (assignIssueSourceSeqByProjectId[projectId] ?? 0) + 1;
+      projectBranchesSeqById[projectId] =
+        (projectBranchesSeqById[projectId] ?? 0) + 1;
+      projectPullStatusSeqById[projectId] =
+        (projectPullStatusSeqById[projectId] ?? 0) + 1;
+      const { [projectId]: _b, ...restBranches } = localBranchesByProject;
+      localBranchesByProject = restBranches;
+      const { [projectId]: _p, ...restPullStatus } = pullStatusByProject;
+      pullStatusByProject = restPullStatus;
       projects = projects.filter((p) => p.id !== projectId);
       deps.onClearProjectTabs?.(projectId, { resetActive: true });
     } catch (err) {
@@ -410,6 +534,12 @@ export function createProjectsStore(deps = {}) {
     get gitInfoByProject() {
       return gitInfoByProject;
     },
+    get localBranchesByProject() {
+      return localBranchesByProject;
+    },
+    get pullStatusByProject() {
+      return pullStatusByProject;
+    },
     get techInfoByProject() {
       return techInfoByProject;
     },
@@ -422,6 +552,11 @@ export function createProjectsStore(deps = {}) {
     clearTaskGitInfo,
     loadProjects,
     refreshProjectGitInfo,
+    refreshProjectLocalBranches,
+    refreshProjectPullStatus,
+    refreshProjectGitControls,
+    switchProjectBranch,
+    pullProjectBranch,
     refreshProjectTechInfo,
     refreshAllProjectsMeta,
     refreshTaskGitInfo,

@@ -308,6 +308,11 @@
           <ProjectPage
             project={selectedProject}
             gitInfo={projectsStore.gitInfoByProject[selectedProject.id] ?? null}
+            localBranches={projectsStore.localBranchesByProject[
+              selectedProject.id
+            ] ?? []}
+            pullStatus={projectsStore.pullStatusByProject[selectedProject.id] ??
+              null}
             {now}
             issueSpecs={issueSpecsStore.specs}
             connectorStatus={connectorsStore.connectorStatus}
@@ -322,6 +327,9 @@
               )}
             onOpenFolder={projectsStore.openFolder}
             onUpdateIssueSource={projectsStore.handleSetIssueSource}
+            onRefreshGitState={projectsStore.refreshProjectGitControls}
+            onSwitchBranch={projectsStore.switchProjectBranch}
+            onPullBranch={projectsStore.pullProjectBranch}
             onOpenTask={openTaskView}
             onNewIssueSpec={() =>
               router.navigate(
