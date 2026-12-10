@@ -1306,6 +1306,7 @@ describe("ProjectWorkflowsView", () => {
           github_config: null,
           commit_push_config: null,
           create_pr_config: null,
+          update_pr_description_config: null,
           js_script_config: null,
           js_install_config: null,
           makefile_config: null,

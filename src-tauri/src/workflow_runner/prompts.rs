@@ -5,7 +5,9 @@ pub(crate) const ADDITIONAL_CONTEXT_PLACEHOLDER: &str = "{additional_context}";
 pub const MANUAL_PROMPT_PLACEHOLDER: &str = "{prompt}";
 pub(crate) const DEFAULT_ADDITIONAL_CONTEXT: &str = "None";
 pub(crate) const MAX_COMMIT_DIFF_CHARS: usize = 8000;
+pub(crate) const MAX_PR_UPDATE_DIFF_CHARS: usize = 12000;
 pub(crate) const MAX_COMMIT_DESC_CHARS: usize = 1500;
+pub(crate) const DEFAULT_UPDATE_PR_DESCRIPTION_PROMPT: &str = "Update the existing pull request description to accurately reflect all recent commits and code changes on this branch while preserving existing structure, issue links, and relevant sections.";
 
 fn resolve_additional_context(task: &db::Task) -> &str {
     crate::text::trim_non_empty_str(task.additional_context.as_deref())
@@ -220,6 +222,73 @@ pub fn render_pr_review_placeholders(
 /// Renders the manual sub-workflow `{prompt}` placeholder into a template string.
 pub fn render_manual_prompt_placeholders(template: &str, prompt: &str) -> String {
     template.replace(MANUAL_PROMPT_PLACEHOLDER, prompt)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn build_update_pr_description_prompts(
+    custom_prompt: &str,
+    task: &db::Task,
+    pr_title: &str,
+    existing_body: &str,
+    base_branch: &str,
+    head_branch: &str,
+    commit_log: &str,
+    branch_diff: &str,
+) -> (&'static str, String) {
+    let base_instruction = if custom_prompt.trim().is_empty() {
+        DEFAULT_UPDATE_PR_DESCRIPTION_PROMPT
+    } else {
+        custom_prompt.trim()
+    };
+    let rendered_instruction =
+        render_agent_prompt(base_instruction, task).replace("{issue_key}", &task.issue_key);
+    let issue_url = task.issue_url.as_deref().unwrap_or("");
+    let existing = if existing_body.trim().is_empty() {
+        "(empty)"
+    } else {
+        existing_body.trim()
+    };
+    let commits = if commit_log.trim().is_empty() {
+        "(no commits ahead of base)"
+    } else {
+        commit_log.trim()
+    };
+    let diff = if branch_diff.trim().is_empty() {
+        "(no diff ahead of base)"
+    } else {
+        branch_diff.trim()
+    };
+
+    let system_prompt = "You update GitHub Pull Request descriptions based on the current PR description, recent commits, and branch diff. Output ONLY the updated PR description in Markdown without surrounding code fences or commentary.";
+    let user_prompt = format!(
+        "Instructions: {rendered_instruction}\n\nIssue Key: {key}\nIssue URL: {url}\nIssue Title: {summary}\nIssue Description:\n{desc}\n\nPull Request Title: {pr_title}\nBranch: {head_branch} -> {base_branch}\n\nCurrent PR Description:\n```markdown\n{existing}\n```\n\nCommits ({base_branch}..HEAD):\n{commits}\n\nBranch Diff ({base_branch}...HEAD):\n```diff\n{diff}\n```\n\nOutput only the complete updated PR description in Markdown.",
+        key = task.issue_key,
+        url = issue_url,
+        summary = task.issue_summary,
+        desc = task.issue_description,
+    );
+    (system_prompt, user_prompt)
+}
+
+pub(crate) fn sanitize_pr_description_response(raw: &str) -> Result<String, String> {
+    let cleaned = crate::llm::strip_think_blocks(raw).trim();
+    let unwrapped = if cleaned.starts_with("```") {
+        let mut lines = cleaned.lines();
+        let first = lines.next().unwrap_or("");
+        let rest: Vec<&str> = lines.collect();
+        if first.starts_with("```") && rest.last().is_some_and(|l| l.trim() == "```") {
+            rest[..rest.len() - 1].join("\n")
+        } else {
+            cleaned.to_string()
+        }
+    } else {
+        cleaned.to_string()
+    };
+    let trimmed = unwrapped.trim();
+    if trimmed.is_empty() {
+        return Err("AI returned an empty PR description.".to_string());
+    }
+    Ok(trimmed.to_string())
 }
 
 #[cfg(test)]
@@ -614,6 +683,41 @@ Hope this helps!"#;
         assert_eq!(
             super::render_manual_prompt_placeholders("No placeholder", "hello"),
             "No placeholder"
+        );
+    }
+
+    #[test]
+    fn test_build_and_sanitize_update_pr_description_prompts() {
+        let task = make_test_task();
+        let (sys, user) = super::build_update_pr_description_prompts(
+            "",
+            &task,
+            "Fix login timeout",
+            "## Summary\nInitial PR",
+            "main",
+            "feat/login",
+            "abc1234 fix: handle timeout",
+            "src/auth.rs | 4 ++--\n+timeout_ms = 5000",
+        );
+        assert!(sys.contains("update GitHub Pull Request descriptions"));
+        assert!(user.contains("## Summary\nInitial PR"));
+        assert!(user.contains("abc1234 fix: handle timeout"));
+        assert!(user.contains("+timeout_ms = 5000"));
+        assert!(user.contains("feat/login -> main"));
+
+        let sanitized = super::sanitize_pr_description_response(
+            "<think>reasoning</think>\n```markdown\n## Summary\nUpdated PR body\n\n- Added timeout\n```",
+        )
+        .unwrap();
+        assert_eq!(sanitized, "## Summary\nUpdated PR body\n\n- Added timeout");
+
+        let plain = super::sanitize_pr_description_response("## Summary\nPlain body").unwrap();
+        assert_eq!(plain, "## Summary\nPlain body");
+
+        assert_eq!(
+            super::sanitize_pr_description_response("<think>only thinking</think>   \n")
+                .unwrap_err(),
+            "AI returned an empty PR description."
         );
     }
 }

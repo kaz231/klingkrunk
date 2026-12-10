@@ -20,6 +20,7 @@
  *
  * @typedef {{
  *   stepType: string,
+ *   allowInMainWorkflow?: boolean,
  *   allowInReviewSubWorkflow: boolean,
  *   catalog?: StepCatalogEntry | null,
  *   isJs?: boolean,
@@ -42,6 +43,7 @@ export const WORKFLOW_STEP_TYPE = Object.freeze({
   GITHUB_MCP: "github_mcp",
   COMMIT_PUSH: "commit_push",
   CREATE_PULL_REQUEST: "create_pull_request",
+  UPDATE_PR_DESCRIPTION: "update_pr_description",
   JS_SCRIPT: "js_script",
   JS_INSTALL: "js_install",
   MAKEFILE: "makefile",

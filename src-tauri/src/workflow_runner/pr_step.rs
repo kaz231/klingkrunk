@@ -5,10 +5,58 @@ use super::engine::{WorkflowExecutionStep, WorkflowRunner};
 use super::git_step::ensure_ssh_agent_ready_for_remote;
 use super::github_step::detect_current_git_branch;
 use super::prompts::{
-    MAX_COMMIT_DIFF_CHARS, extract_json_object_from_ai_response, render_pr_placeholders,
+    MAX_COMMIT_DIFF_CHARS, MAX_PR_UPDATE_DIFF_CHARS, build_update_pr_description_prompts,
+    extract_json_object_from_ai_response, render_pr_placeholders, sanitize_pr_description_response,
 };
 use crate::coding_agents::{AGENT_ID_ANTIGRAVITY, AGENT_ID_CLAUDE, AGENT_ID_LOCAL};
 use crate::{git, workflow_spec};
+
+#[allow(clippy::too_many_arguments)]
+fn run_oneshot_ai_prompt(
+    runner: &WorkflowRunner,
+    task_id: i64,
+    step_key: &str,
+    worktree_path: &str,
+    step_label: &str,
+    local_task_type: &str,
+    agent: &str,
+    model: Option<&str>,
+    effort: Option<&str>,
+    system_prompt: &str,
+    user_prompt: &str,
+) -> Result<String, String> {
+    match agent {
+        AGENT_ID_LOCAL => {
+            runner
+                .llm
+                .generate_raw_completion(model, local_task_type, system_prompt, user_prompt)
+        }
+        AGENT_ID_CLAUDE => {
+            let combined = format!("{system_prompt}\n\n{user_prompt}");
+            run_claude_oneshot_prompt(
+                runner,
+                task_id,
+                step_key,
+                worktree_path,
+                model,
+                effort,
+                &combined,
+            )
+        }
+        AGENT_ID_ANTIGRAVITY => {
+            let combined = format!("{system_prompt}\n\n{user_prompt}");
+            run_antigravity_oneshot_prompt(
+                runner,
+                task_id,
+                step_key,
+                worktree_path,
+                model,
+                &combined,
+            )
+        }
+        other => Err(format!("Unsupported AI agent for {step_label}: {other}")),
+    }
+}
 
 pub(crate) fn run_create_pr_step(
     runner: &WorkflowRunner,
@@ -166,42 +214,19 @@ where
         ),
     );
 
-    let raw_ai = match cfg.agent.as_str() {
-        AGENT_ID_LOCAL => runner.llm.generate_raw_completion(
-            cfg.model.as_deref(),
-            "create_pr",
-            system_prompt,
-            &user_prompt,
-        ),
-        AGENT_ID_CLAUDE => {
-            let combined = format!("{system_prompt}\n\n{user_prompt}");
-            run_claude_oneshot_prompt(
-                runner,
-                task_id,
-                &item.step_key,
-                worktree_path,
-                cfg.model.as_deref(),
-                cfg.effort.as_deref(),
-                &combined,
-            )
-        }
-        AGENT_ID_ANTIGRAVITY => {
-            let combined = format!("{system_prompt}\n\n{user_prompt}");
-            run_antigravity_oneshot_prompt(
-                runner,
-                task_id,
-                &item.step_key,
-                worktree_path,
-                cfg.model.as_deref(),
-                &combined,
-            )
-        }
-        other => Err(format!(
-            "Unsupported AI agent for Create Pull Request: {other}"
-        )),
-    };
-
-    let raw_ai = match raw_ai {
+    let raw_ai = match run_oneshot_ai_prompt(
+        runner,
+        task_id,
+        &item.step_key,
+        worktree_path,
+        "Create Pull Request",
+        "create_pr",
+        cfg.agent.as_str(),
+        cfg.model.as_deref(),
+        cfg.effort.as_deref(),
+        system_prompt,
+        &user_prompt,
+    ) {
         Ok(text) => text,
         Err(err) => return fail(&format!("Failed to generate PR content: {err}")),
     };
@@ -294,6 +319,193 @@ where
     };
     runner.emit_and_append_log(task_id, &item.step_key, &msg);
     runner.finish_step(task_id, &item.step_key, "completed", Some(&outcome.url));
+    true
+}
+
+pub(crate) fn run_update_pr_description_step(
+    runner: &WorkflowRunner,
+    task_id: i64,
+    item: &WorkflowExecutionStep,
+    worktree_path: &str,
+    cfg: &workflow_spec::UpdatePrDescriptionStepConfig,
+) -> bool {
+    let fail = |msg: &str| {
+        runner.emit_and_append_log(task_id, &item.step_key, &format!("{msg}\n"));
+        runner.finish_step(task_id, &item.step_key, "failed", Some(&item.command));
+        false
+    };
+
+    let task = match runner.repo.get_task(task_id) {
+        Ok(Some(t)) => t,
+        Ok(None) => return fail(&format!("Task {task_id} not found.")),
+        Err(err) => return fail(&format!("Failed to load task {task_id}: {err}")),
+    };
+
+    let pr_url = match task
+        .pr_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(url) => url.to_string(),
+        None => {
+            return fail(
+                "Task has no linked GitHub PR. Create or link a pull request before updating its description.",
+            );
+        }
+    };
+
+    let (owner, repo, pull_number) = match crate::github_mcp::parse_pr_url(&pr_url) {
+        Some(parsed) => parsed,
+        None => {
+            return fail(&format!(
+                "Task PR URL '{pr_url}' is not a valid GitHub pull request URL."
+            ));
+        }
+    };
+
+    let head = match detect_current_git_branch(worktree_path) {
+        Some(branch) => branch,
+        None => {
+            return fail("Could not detect current git branch (detached HEAD or not a git repo).");
+        }
+    };
+
+    if let Err(err) =
+        ensure_ssh_agent_ready_for_remote(runner, task_id, &item.step_key, worktree_path)
+    {
+        return fail(&err);
+    }
+
+    runner.emit_and_append_log(
+        task_id,
+        &item.step_key,
+        &format!("Checking branch '{head}' for unpushed commits...\n"),
+    );
+    if let Err(err) = git::ensure_branch_pushed_without_unpushed_commits(worktree_path, &head) {
+        return fail(&err);
+    }
+
+    runner.emit_and_append_log(
+        task_id,
+        &item.step_key,
+        &format!("Fetching current PR #{pull_number} from {owner}/{repo}...\n"),
+    );
+    let pr_meta =
+        match runner
+            .mcp
+            .get_pull_request_metadata(task.project_id, &owner, &repo, pull_number)
+        {
+            Ok(meta) => meta,
+            Err(err) => {
+                return fail(&format!(
+                    "Failed to fetch GitHub PR #{pull_number} from {owner}/{repo}: {err}"
+                ));
+            }
+        };
+
+    let base_candidate = cfg
+        .base_branch
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            let trimmed = pr_meta.base_ref.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed)
+            }
+        })
+        .unwrap_or("main");
+
+    runner.emit_and_append_log(
+        task_id,
+        &item.step_key,
+        &format!("Collecting recent commits and diff against '{base_candidate}'...\n"),
+    );
+    let (resolved_base, commit_log) = match git::get_commit_log_since_base(
+        worktree_path,
+        base_candidate,
+        MAX_COMMIT_DIFF_CHARS,
+    ) {
+        Ok(pair) => pair,
+        Err(err) => return fail(&err),
+    };
+    let (_, branch_diff) =
+        match git::get_diff_since_base(worktree_path, &resolved_base, MAX_PR_UPDATE_DIFF_CHARS) {
+            Ok(pair) => pair,
+            Err(err) => return fail(&err),
+        };
+
+    let (system_prompt, user_prompt) = build_update_pr_description_prompts(
+        &cfg.prompt,
+        &task,
+        &pr_meta.title,
+        &pr_meta.body,
+        &resolved_base,
+        &head,
+        &commit_log,
+        &branch_diff,
+    );
+
+    runner.emit_and_append_log(
+        task_id,
+        &item.step_key,
+        &format!("Generating updated PR description using {}...\n", cfg.agent),
+    );
+    let raw_ai = match run_oneshot_ai_prompt(
+        runner,
+        task_id,
+        &item.step_key,
+        worktree_path,
+        "Update PR Description",
+        "update_pr_description",
+        cfg.agent.as_str(),
+        cfg.model.as_deref(),
+        cfg.effort.as_deref(),
+        system_prompt,
+        &user_prompt,
+    ) {
+        Ok(text) => text,
+        Err(err) => return fail(&format!("Failed to generate updated PR description: {err}")),
+    };
+
+    let updated_body = match sanitize_pr_description_response(&raw_ai) {
+        Ok(body) => body,
+        Err(err) => return fail(&err),
+    };
+
+    runner.emit_and_append_log(
+        task_id,
+        &item.step_key,
+        &format!(
+            "Updating PR #{pull_number} description on {owner}/{repo} ({} chars)...\n",
+            updated_body.chars().count()
+        ),
+    );
+    let updated_url = match runner.mcp.update_pull_request_body(
+        task.project_id,
+        &owner,
+        &repo,
+        pull_number,
+        &updated_body,
+    ) {
+        Ok(url) => url,
+        Err(err) => {
+            return fail(&format!(
+                "Failed to update GitHub PR #{pull_number} description on {owner}/{repo}: {err}"
+            ));
+        }
+    };
+
+    runner.pr_refresh.trigger_refresh();
+    runner.emit_and_append_log(
+        task_id,
+        &item.step_key,
+        &format!("Updated Pull Request description: {updated_url}\n"),
+    );
+    runner.finish_step(task_id, &item.step_key, "completed", Some(&updated_url));
     true
 }
 
@@ -397,6 +609,7 @@ mod tests {
             github_config: None,
             commit_push_config: None,
             create_pr_config: Some(cfg.clone()),
+            update_pr_description_config: None,
             js_script_config: None,
             js_install_config: None,
             makefile_config: None,
@@ -503,6 +716,7 @@ mod tests {
             github_config: None,
             commit_push_config: None,
             create_pr_config: Some(cfg.clone()),
+            update_pr_description_config: None,
             js_script_config: None,
             js_install_config: None,
             makefile_config: None,
@@ -530,6 +744,295 @@ mod tests {
         assert!(
             step.logs
                 .contains("Unsupported AI agent for Create Pull Request: unknown-agent")
+        );
+    }
+
+    #[test]
+    fn update_pr_description_step_updates_pr_body_and_handles_all_error_paths() {
+        use super::run_update_pr_description_step;
+
+        let tmp = crate::test_support::tempdir().unwrap();
+        let bare = tmp.path().join("origin.git");
+        let work = tmp.path().join("work");
+        std::fs::create_dir_all(&bare).unwrap();
+        std::fs::create_dir_all(&work).unwrap();
+
+        run_git(&bare, &["init", "--bare", "-b", "main"]);
+        run_git(&work, &["init", "-b", "main"]);
+        run_git(&work, &["config", "user.email", "test@example.com"]);
+        run_git(&work, &["config", "user.name", "Test User"]);
+        let bare_url = format!("file://{}", bare.display());
+        run_git(&work, &["remote", "add", "origin", &bare_url]);
+
+        std::fs::write(work.join("README.md"), "# Init\n").unwrap();
+        run_git(&work, &["add", "README.md"]);
+        run_git(&work, &["commit", "-m", "init"]);
+        run_git(&work, &["push", "-u", "origin", "main"]);
+
+        run_git(&work, &["checkout", "-b", "feat/pr-update"]);
+        std::fs::write(work.join("feat.txt"), "feature v1\n").unwrap();
+        run_git(&work, &["add", "feat.txt"]);
+        run_git(&work, &["commit", "-m", "feat: add v1"]);
+
+        let h = build_test_runner_harness();
+        let task_id = {
+            let conn = h.conn.lock().unwrap();
+            let task = seed_setup_test_task_with_path(&conn, work.to_str().unwrap());
+            db::upsert_task_step_with_config(
+                &conn,
+                task.id,
+                "review_1_step_2",
+                workflow_spec::STEP_TYPE_UPDATE_PR_DESCRIPTION,
+                "Update PR Description",
+                "in_progress",
+                Some("Update PR Description (Local LLM)"),
+                "",
+                None,
+                true,
+                false,
+            )
+            .unwrap();
+            task.id
+        };
+
+        let make_cfg = |agent: &str| workflow_spec::UpdatePrDescriptionStepConfig {
+            prompt: "Keep summary aligned with commits.".to_string(),
+            agent: agent.to_string(),
+            model: None,
+            effort: None,
+            base_branch: None,
+        };
+        let make_item =
+            |cfg: &workflow_spec::UpdatePrDescriptionStepConfig| WorkflowExecutionStep {
+                step_key: "review_1_step_2".to_string(),
+                step_type: workflow_spec::STEP_TYPE_UPDATE_PR_DESCRIPTION.to_string(),
+                title: "Update PR Description".to_string(),
+                command: "Update PR Description (Local LLM)".to_string(),
+                agent_config: None,
+                github_config: None,
+                commit_push_config: None,
+                create_pr_config: None,
+                update_pr_description_config: Some(cfg.clone()),
+                js_script_config: None,
+                js_install_config: None,
+                makefile_config: None,
+                slack_notification: None,
+                issue_update: None,
+            };
+
+        let cfg = make_cfg("local");
+        let item = make_item(&cfg);
+
+        // 1. Missing linked PR fails clearly
+        assert!(!run_update_pr_description_step(
+            &h.runner,
+            task_id,
+            &item,
+            work.to_str().unwrap(),
+            &cfg
+        ));
+        {
+            let conn = h.conn.lock().unwrap();
+            let step = db::get_task_step(&conn, task_id, "review_1_step_2")
+                .unwrap()
+                .unwrap();
+            assert_eq!(step.status, "failed");
+            assert!(step.logs.contains("no linked GitHub PR"));
+        }
+
+        // 2. Invalid PR URL fails clearly
+        {
+            let conn = h.conn.lock().unwrap();
+            db::update_task_pr_url(&conn, task_id, "https://example.com/not-a-pr").unwrap();
+        }
+        assert!(!run_update_pr_description_step(
+            &h.runner,
+            task_id,
+            &item,
+            work.to_str().unwrap(),
+            &cfg
+        ));
+        {
+            let conn = h.conn.lock().unwrap();
+            let step = db::get_task_step(&conn, task_id, "review_1_step_2")
+                .unwrap()
+                .unwrap();
+            assert_eq!(step.status, "failed");
+            assert!(step.logs.contains("not a valid GitHub pull request URL"));
+        }
+
+        // Link valid PR URL
+        {
+            let conn = h.conn.lock().unwrap();
+            db::update_task_pr_url(&conn, task_id, "https://github.com/acme/web/pull/42").unwrap();
+        }
+
+        // 3. Branch not pushed yet -> fails clearly
+        assert!(!run_update_pr_description_step(
+            &h.runner,
+            task_id,
+            &item,
+            work.to_str().unwrap(),
+            &cfg
+        ));
+        {
+            let conn = h.conn.lock().unwrap();
+            let step = db::get_task_step(&conn, task_id, "review_1_step_2")
+                .unwrap()
+                .unwrap();
+            assert_eq!(step.status, "failed");
+            assert!(step.logs.contains("not pushed to origin yet"));
+        }
+
+        // Push branch, then create an unpushed local commit -> fails clearly
+        run_git(&work, &["push", "-u", "origin", "feat/pr-update"]);
+        std::fs::write(work.join("feat.txt"), "feature v2\n").unwrap();
+        run_git(&work, &["add", "feat.txt"]);
+        run_git(&work, &["commit", "-m", "fix: address review"]);
+        assert!(!run_update_pr_description_step(
+            &h.runner,
+            task_id,
+            &item,
+            work.to_str().unwrap(),
+            &cfg
+        ));
+        {
+            let conn = h.conn.lock().unwrap();
+            let step = db::get_task_step(&conn, task_id, "review_1_step_2")
+                .unwrap()
+                .unwrap();
+            assert_eq!(step.status, "failed");
+            assert!(step.logs.contains("1 unpushed commit(s)"));
+        }
+
+        // Push the commit
+        run_git(&work, &["push", "origin", "feat/pr-update"]);
+
+        // 4. GitHub fetch PR API failure -> fails clearly
+        *h.mcp.pr_metadata_result.lock().unwrap() =
+            Err("GitHub API fetch pull request failed (HTTP 502)".to_string());
+        assert!(!run_update_pr_description_step(
+            &h.runner,
+            task_id,
+            &item,
+            work.to_str().unwrap(),
+            &cfg
+        ));
+        {
+            let conn = h.conn.lock().unwrap();
+            let step = db::get_task_step(&conn, task_id, "review_1_step_2")
+                .unwrap()
+                .unwrap();
+            assert_eq!(step.status, "failed");
+            assert!(step.logs.contains("Failed to fetch GitHub PR #42"));
+        }
+
+        // Restore metadata fetch; test GitHub update API failure
+        *h.mcp.pr_metadata_result.lock().unwrap() =
+            Ok(crate::github_mcp::GithubPullRequestMetadata {
+                html_url: "https://github.com/acme/web/pull/42".to_string(),
+                title: "feat: v1".to_string(),
+                body: "## Summary\nOld PR body".to_string(),
+                base_ref: "main".to_string(),
+                head_ref: "feat/pr-update".to_string(),
+                state: "open".to_string(),
+            });
+        *h.llm.raw_result.lock().unwrap() =
+            Ok("```markdown\n## Summary\nUpdated PR body with v2 fixes\n```".to_string());
+        *h.mcp.update_pr_body_result.lock().unwrap() =
+            Err("GitHub API update pull request failed (HTTP 500)".to_string());
+        assert!(!run_update_pr_description_step(
+            &h.runner,
+            task_id,
+            &item,
+            work.to_str().unwrap(),
+            &cfg
+        ));
+        {
+            let conn = h.conn.lock().unwrap();
+            let step = db::get_task_step(&conn, task_id, "review_1_step_2")
+                .unwrap()
+                .unwrap();
+            assert_eq!(step.status, "failed");
+            assert!(
+                step.logs
+                    .contains("Failed to update GitHub PR #42 description")
+            );
+        }
+
+        // 5. Unsupported agent fails clearly
+        let bad_cfg = make_cfg("unknown-agent");
+        let bad_item = make_item(&bad_cfg);
+        assert!(!run_update_pr_description_step(
+            &h.runner,
+            task_id,
+            &bad_item,
+            work.to_str().unwrap(),
+            &bad_cfg
+        ));
+        {
+            let conn = h.conn.lock().unwrap();
+            let step = db::get_task_step(&conn, task_id, "review_1_step_2")
+                .unwrap()
+                .unwrap();
+            assert_eq!(step.status, "failed");
+            assert!(
+                step.logs
+                    .contains("Unsupported AI agent for Update PR Description: unknown-agent")
+            );
+        }
+
+        // 6. Happy path updates PR body and logs progress & result
+        *h.mcp.update_pr_body_result.lock().unwrap() =
+            Ok("https://github.com/acme/web/pull/42".to_string());
+        h.mcp.update_pr_body_calls.lock().unwrap().clear();
+        let prev_refresh = h.pr_refresh.count.load(Ordering::SeqCst);
+
+        assert!(run_update_pr_description_step(
+            &h.runner,
+            task_id,
+            &item,
+            work.to_str().unwrap(),
+            &cfg
+        ));
+        assert_eq!(h.pr_refresh.count.load(Ordering::SeqCst), prev_refresh + 1);
+
+        let update_calls = h.mcp.update_pr_body_calls.lock().unwrap();
+        assert_eq!(update_calls.len(), 1);
+        assert_eq!(update_calls[0].1, "acme");
+        assert_eq!(update_calls[0].2, "web");
+        assert_eq!(update_calls[0].3, 42);
+        assert_eq!(
+            update_calls[0].4,
+            "## Summary\nUpdated PR body with v2 fixes"
+        );
+        drop(update_calls);
+
+        let conn = h.conn.lock().unwrap();
+        let step = db::get_task_step(&conn, task_id, "review_1_step_2")
+            .unwrap()
+            .unwrap();
+        assert_eq!(step.status, "completed");
+        assert_eq!(
+            step.subtitle.as_deref(),
+            Some("https://github.com/acme/web/pull/42")
+        );
+        assert!(
+            step.logs
+                .contains("Checking branch 'feat/pr-update' for unpushed commits")
+        );
+        assert!(step.logs.contains("Fetching current PR #42 from acme/web"));
+        assert!(
+            step.logs
+                .contains("Collecting recent commits and diff against 'main'")
+        );
+        assert!(
+            step.logs
+                .contains("Generating updated PR description using local")
+        );
+        assert!(
+            step.logs
+                .contains("Updated Pull Request description: https://github.com/acme/web/pull/42")
         );
     }
 }

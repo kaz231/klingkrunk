@@ -9,6 +9,7 @@ import {
   CLAUDE_EFFORTS,
   CLAUDE_MODELS,
   CLAUDE_PERMISSION_MODES,
+  LOCAL_LLM_AGENT,
 } from "../codingAgents.js";
 import { WORKFLOW_STEP_TYPE } from "./steps/shared.js";
 
@@ -119,6 +120,9 @@ export const DEFAULT_COMMIT_SUMMARY_PROMPT =
 
 export const DEFAULT_PR_PROMPT =
   "Generate a concise, descriptive pull request title and description based on the commits and issue context.";
+
+export const DEFAULT_UPDATE_PR_DESCRIPTION_PROMPT =
+  "Update the existing pull request description to accurately reflect all recent commits and code changes on this branch while preserving existing structure, issue links, and relevant sections.";
 
 export const DEFAULT_CUSTOM_PR_TEMPLATE =
   "## Summary\n{summary}\n\n## Issue\n[{issue_key}]({issue_url}) - {issue_title}";
@@ -361,6 +365,28 @@ export function makeCreatePrStep(label = "", cfg = null, context = {}) {
   };
 }
 
+export function makeUpdatePrDescriptionStep(
+  label = "",
+  cfg = null,
+  context = {},
+) {
+  const defaultLocalModel =
+    context.llmModels?.[0]?.id ?? DEFAULT_LOCAL_MODEL_ID;
+  const agent = cfg?.agent ?? LOCAL_LLM_AGENT;
+  return {
+    localKey: context.localKey ?? allocLocalKey(),
+    stepType: WORKFLOW_STEP_TYPE.UPDATE_PR_DESCRIPTION,
+    label,
+    command: "",
+    prompt: cfg?.prompt ?? DEFAULT_UPDATE_PR_DESCRIPTION_PROMPT,
+    agent,
+    model: cfg?.model ?? (agent === LOCAL_LLM_AGENT ? defaultLocalModel : ""),
+    effort: cfg?.effort ?? "",
+    baseBranch: cfg?.base_branch ?? "",
+    slackNotification: null,
+  };
+}
+
 export function makeJsScriptStep(label = "", cfg = null, context = {}) {
   const jsPackages = context.jsPackages ?? [];
   const primaryJsPm = context.primaryJsPm ?? "npm";
@@ -445,6 +471,8 @@ export function createWorkflowStep(type, context = {}) {
       return makeCommitPushStep("", null, context);
     case "create_pull_request":
       return makeCreatePrStep("", null, context);
+    case WORKFLOW_STEP_TYPE.UPDATE_PR_DESCRIPTION:
+      return makeUpdatePrDescriptionStep("", null, context);
     case "js_script":
       return makeJsScriptStep("", null, context);
     case "js_install":
@@ -472,6 +500,13 @@ export function loadWorkflowSteps(rawSteps = [], context = {}) {
         break;
       case "create_pull_request":
         base = makeCreatePrStep(label, s.create_pr_config ?? {}, context);
+        break;
+      case WORKFLOW_STEP_TYPE.UPDATE_PR_DESCRIPTION:
+        base = makeUpdatePrDescriptionStep(
+          label,
+          s.update_pr_description_config ?? null,
+          context,
+        );
         break;
       case "js_script":
         base = makeJsScriptStep(label, s.js_script_config ?? null, context);
@@ -522,6 +557,9 @@ export function validateManualSubWorkflows(manualSubWorkflows) {
 export function getWorkflowValidationError(form) {
   const steps = Array.isArray(form?.steps) ? form.steps : [];
   for (const step of steps) {
+    if (step?.stepType === WORKFLOW_STEP_TYPE.UPDATE_PR_DESCRIPTION) {
+      return "Update PR Description steps can only be used inside PR sub-workflows.";
+    }
     if (step?.stepType === "create_pull_request") {
       const manualErr = validateManualSubWorkflows(step.manualSubWorkflows);
       if (manualErr) return manualErr;
@@ -580,6 +618,8 @@ function isStepValid(s) {
         )
       );
     }
+    case WORKFLOW_STEP_TYPE.UPDATE_PR_DESCRIPTION:
+      return String(s.agent ?? "").trim().length > 0;
     case "js_script":
       return (
         String(s.packageManager ?? "").trim().length > 0 &&
@@ -615,6 +655,9 @@ export function canSaveWorkflow({
   return (
     String(name ?? "").trim().length > 0 &&
     String(branchTemplate ?? "").trim().length > 0 &&
+    !steps.some(
+      (s) => s?.stepType === WORKFLOW_STEP_TYPE.UPDATE_PR_DESCRIPTION,
+    ) &&
     steps.every(isStepAndNotificationValid) &&
     !saving &&
     !deleting &&
@@ -664,6 +707,7 @@ export function serializeWorkflowSteps(steps = []) {
       github_config: null,
       commit_push_config: null,
       create_pr_config: null,
+      update_pr_description_config: null,
       js_script_config: null,
       js_install_config: null,
       makefile_config: null,
@@ -751,6 +795,21 @@ export function serializeWorkflowSteps(steps = []) {
             name: String(mw?.name ?? "").trim(),
             steps: serializeWorkflowSteps(mw?.steps ?? []),
           })),
+        },
+      };
+    }
+
+    if (s.stepType === WORKFLOW_STEP_TYPE.UPDATE_PR_DESCRIPTION) {
+      const agent = String(s.agent ?? "").trim() || LOCAL_LLM_AGENT;
+      return {
+        ...base,
+        step_type: WORKFLOW_STEP_TYPE.UPDATE_PR_DESCRIPTION,
+        update_pr_description_config: {
+          prompt: String(s.prompt ?? "").trim(),
+          agent,
+          model: trimOrNull(s.model),
+          effort: agentSupportsEffort(agent) ? trimOrNull(s.effort) : null,
+          base_branch: trimOrNull(s.baseBranch),
         },
       };
     }

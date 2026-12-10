@@ -63,6 +63,15 @@ import { invoke } from "@tauri-apps/api/core";
  */
 
 /**
+ * @typedef {Object} UpdatePrDescriptionStepConfig
+ * @property {string} [prompt]
+ * @property {string} agent
+ * @property {string | null} [model]
+ * @property {string | null} [effort]
+ * @property {string | null} [base_branch]
+ */
+
+/**
  * @typedef {Object} JsScriptStepConfig
  * @property {string} package_manager
  * @property {string} script
@@ -107,6 +116,7 @@ import { invoke } from "@tauri-apps/api/core";
  * @property {GithubMcpStepConfig | null} [github_config]
  * @property {CommitPushStepConfig | null} [commit_push_config]
  * @property {CreatePullRequestStepConfig | null} [create_pr_config]
+ * @property {UpdatePrDescriptionStepConfig | null} [update_pr_description_config]
  * @property {JsScriptStepConfig | null} [js_script_config]
  * @property {JsInstallStepConfig | null} [js_install_config]
  * @property {MakefileStepConfig | null} [makefile_config]
@@ -126,6 +136,7 @@ import { invoke } from "@tauri-apps/api/core";
  * @property {GithubMcpStepConfig | null} github_config
  * @property {CommitPushStepConfig | null} commit_push_config
  * @property {CreatePullRequestStepConfig | null} create_pr_config
+ * @property {UpdatePrDescriptionStepConfig | null} [update_pr_description_config]
  * @property {JsScriptStepConfig | null} js_script_config
  * @property {JsInstallStepConfig | null} js_install_config
  * @property {MakefileStepConfig | null} [makefile_config]

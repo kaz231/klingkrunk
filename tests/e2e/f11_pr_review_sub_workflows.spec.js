@@ -46,6 +46,59 @@ test.describe("F11 — PR Review Sub-Workflows", () => {
     );
   });
 
+  test("adds Update PR Description after Commit & Push in a PR review sub-workflow and excludes it from main workflow", async ({
+    app,
+  }) => {
+    await app.boot(createPopulatedSeed());
+
+    await app.sidebar.openProjects();
+    await app.projects.openWorkflows(0);
+    await app.workflows.newWorkflowButton.click();
+
+    await app.workflows.nameInput.fill("PR Description Sync");
+
+    // Main pipeline must NOT offer Update PR Description
+    await app.workflows.openAddMainDialog();
+    await expect(
+      app.workflows.addDialogOption("step:update_pr_description"),
+    ).toHaveCount(0);
+    await app.workflows.cancelAddButton.click();
+
+    await app.workflows.addStep("create_pull_request");
+    await app.workflows.attachToStep(0, "attach:review_sub_workflow");
+
+    await app.workflows.addSubWorkflowStep("commit_push");
+    await app.workflows.addSubWorkflowStep("update_pr_description");
+    await expect(app.workflows.reviewStepNodes).toHaveCount(2);
+
+    await app.workflows.drawer
+      .getByLabel(/Step Label/)
+      .fill("Sync PR Description");
+    await app.workflows.drawer
+      .getByLabel("Update Instructions Prompt")
+      .fill("Summarize review changes");
+
+    await app.workflows.createWorkflow();
+    await expect(app.workflows.savedBanner).toBeVisible();
+
+    const createCalls = await app.getCalls("create_project_workflow");
+    expect(createCalls).toHaveLength(1);
+    const revSteps =
+      createCalls[0].args.steps[0].create_pr_config.review_sub_workflow;
+    expect(revSteps.map((s) => s.step_type)).toEqual([
+      "commit_push",
+      "update_pr_description",
+    ]);
+    expect(revSteps[1]).toMatchObject({
+      step_type: "update_pr_description",
+      label: "Sync PR Description",
+      update_pr_description_config: {
+        prompt: "Summarize review changes",
+        agent: "local",
+      },
+    });
+  });
+
   test("renders horizontal review sub-workflows from the PR step with cost, duration, error isolation, and review detail drawer", async ({
     app,
   }) => {

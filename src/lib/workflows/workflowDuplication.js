@@ -61,6 +61,9 @@ export function cloneWorkflowStepForInput(step) {
     github_config: cloneConfig(step?.github_config),
     commit_push_config: cloneConfig(step?.commit_push_config),
     create_pr_config: createPrConfig,
+    update_pr_description_config: cloneConfig(
+      step?.update_pr_description_config,
+    ),
     js_script_config: cloneConfig(step?.js_script_config),
     js_install_config: cloneConfig(step?.js_install_config),
     makefile_config: cloneConfig(step?.makefile_config),

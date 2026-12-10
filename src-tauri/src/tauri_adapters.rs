@@ -660,6 +660,50 @@ impl WorkflowMcpBridge for TauriWorkflowMcpBridge {
         ))
     }
 
+    fn get_pull_request_metadata(
+        &self,
+        project_id: i64,
+        owner: &str,
+        repo: &str,
+        pull_number: u64,
+    ) -> Result<github_mcp::GithubPullRequestMetadata, String> {
+        let state = self.app.state::<DbState>();
+        let http_state = self.app.state::<HttpClientState>();
+        let sink = TauriGithubEventSink::new(self.app.clone());
+        tauri::async_runtime::block_on(github_mcp::fetch_pull_request_metadata_with_sink(
+            &http_state.api,
+            &state.0,
+            project_id,
+            owner,
+            repo,
+            pull_number,
+            Some(&sink),
+        ))
+    }
+
+    fn update_pull_request_body(
+        &self,
+        project_id: i64,
+        owner: &str,
+        repo: &str,
+        pull_number: u64,
+        body: &str,
+    ) -> Result<String, String> {
+        let state = self.app.state::<DbState>();
+        let http_state = self.app.state::<HttpClientState>();
+        let sink = TauriGithubEventSink::new(self.app.clone());
+        tauri::async_runtime::block_on(github_mcp::update_pull_request_body_with_sink(
+            &http_state.api,
+            &state.0,
+            project_id,
+            owner,
+            repo,
+            pull_number,
+            body,
+            Some(&sink),
+        ))
+    }
+
     fn send_slack_message(
         &self,
         project_id: i64,

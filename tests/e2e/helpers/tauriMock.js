@@ -294,18 +294,28 @@ function tauriMockInitScript(initialSeed) {
         const cfg = step.create_pr_config ?? {};
         return `create_pull_request: ${cfg.base_branch || "HEAD"}`;
       }
+      case "update_pr_description": {
+        const cfg = step.update_pr_description_config ?? {};
+        return `Update PR Description (${cfg.agent || "local"})`;
+      }
       default:
         return String(step.command || "");
     }
   }
 
-  function validateAndNormalizeSteps(state, workflowId, rawSteps) {
+  function validateAndNormalizeSteps(
+    state,
+    workflowId,
+    rawSteps,
+    isSubWorkflow = false,
+  ) {
     const allowedTypes = new Set([
       "script",
       "ai_agent",
       "github_mcp",
       "commit_push",
       "create_pull_request",
+      "update_pr_description",
       "js_script",
       "js_install",
       "makefile",
@@ -316,6 +326,16 @@ function tauriMockInitScript(initialSeed) {
       const stepType = raw?.step_type;
       if (!allowedTypes.has(stepType)) {
         throw new Error(`Unsupported workflow step type: ${stepType}`);
+      }
+      if (stepType === "update_pr_description" && !isSubWorkflow) {
+        throw new Error(
+          `Step ${stepNum} (Update PR Description) can only be used inside a PR sub-workflow`,
+        );
+      }
+      if (stepType === "create_pull_request" && isSubWorkflow) {
+        throw new Error(
+          `Sub-workflow step ${stepNum} cannot be a Create Pull Request step`,
+        );
       }
       if (
         stepType === "github_mcp" &&
@@ -390,7 +410,36 @@ function tauriMockInitScript(initialSeed) {
           ? clone(raw.commit_push_config)
           : null,
         create_pr_config: raw.create_pr_config
-          ? clone(raw.create_pr_config)
+          ? (() => {
+              const prCfg = clone(raw.create_pr_config);
+              if (Array.isArray(prCfg.review_sub_workflow)) {
+                prCfg.review_sub_workflow = validateAndNormalizeSteps(
+                  state,
+                  workflowId,
+                  prCfg.review_sub_workflow,
+                  true,
+                );
+              }
+              if (Array.isArray(prCfg.manual_sub_workflows)) {
+                prCfg.manual_sub_workflows = prCfg.manual_sub_workflows.map(
+                  (mw) => ({
+                    ...mw,
+                    steps: Array.isArray(mw?.steps)
+                      ? validateAndNormalizeSteps(
+                          state,
+                          workflowId,
+                          mw.steps,
+                          true,
+                        )
+                      : [],
+                  }),
+                );
+              }
+              return prCfg;
+            })()
+          : null,
+        update_pr_description_config: raw.update_pr_description_config
+          ? clone(raw.update_pr_description_config)
           : null,
         js_script_config: raw.js_script_config
           ? clone(raw.js_script_config)

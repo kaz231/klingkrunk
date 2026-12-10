@@ -141,6 +141,27 @@ impl WorkflowMcpBridge for FailingSlackMcpBridge {
         })
     }
 
+    fn get_pull_request_metadata(
+        &self,
+        _project_id: i64,
+        _owner: &str,
+        _repo: &str,
+        _pull_number: u64,
+    ) -> Result<klingkrunk_app_lib::github_mcp::GithubPullRequestMetadata, String> {
+        unreachable!()
+    }
+
+    fn update_pull_request_body(
+        &self,
+        _project_id: i64,
+        _owner: &str,
+        _repo: &str,
+        _pull_number: u64,
+        _body: &str,
+    ) -> Result<String, String> {
+        unreachable!()
+    }
+
     fn send_slack_message(
         &self,
         project_id: i64,
@@ -200,6 +221,7 @@ fn make_shell_step(
         github_config: None,
         commit_push_config: None,
         create_pr_config: None,
+        update_pr_description_config: None,
         js_script_config: None,
         js_install_config: None,
         makefile_config: None,
@@ -1114,6 +1136,7 @@ fn pr_review_sub_workflow_execution_fifo_isolation_and_telemetry_tracking() {
                 github_config: None,
                 commit_push_config: None,
                 create_pr_config: None,
+                update_pr_description_config: None,
                 js_script_config: None,
                 js_install_config: None,
                 makefile_config: None,
@@ -1130,6 +1153,7 @@ fn pr_review_sub_workflow_execution_fifo_isolation_and_telemetry_tracking() {
                 github_config: None,
                 commit_push_config: None,
                 create_pr_config: None,
+                update_pr_description_config: None,
                 js_script_config: None,
                 js_install_config: None,
                 makefile_config: None,
@@ -1364,6 +1388,572 @@ fn pr_review_sub_workflow_execution_fifo_isolation_and_telemetry_tracking() {
                 .unwrap()
                 .status,
             "completed"
+        );
+    }
+}
+
+#[test]
+fn pr_sub_workflows_commit_push_and_update_github_pr_description_via_connector() {
+    use klingkrunk_app_lib::db::{
+        ConnectorRecord, set_project_github_connector, update_task_pr_url, upsert_connector,
+    };
+    use klingkrunk_app_lib::git::git_command_hermetic;
+    use klingkrunk_app_lib::github_mcp::{
+        GithubEndpoints, GithubPullRequestMetadata, MCP_ENDPOINT,
+        fetch_pull_request_metadata_with_endpoints_and_sink,
+        update_pull_request_body_with_endpoints_and_sink,
+    };
+    use klingkrunk_app_lib::mcp_client::{HttpFallbackTransport, HttpResponseData};
+    use klingkrunk_app_lib::workflow_runner::ReviewExecutionQueue;
+    use klingkrunk_app_lib::workflow_spec::{
+        CommitPushStepConfig, CreatePullRequestStepConfig, ManualSubWorkflowConfig,
+        PrReviewStepConfig, REVIEW_TYPE_REQUEST_CHANGES, STEP_TYPE_UPDATE_PR_DESCRIPTION,
+        UpdatePrDescriptionStepConfig, WorkflowStepInput,
+    };
+
+    enable_hermetic_git_for_process();
+
+    let tmp = tempdir().unwrap();
+    let bare = tmp.path().join("origin.git");
+    let work = tmp.path().join("work");
+    fs::create_dir_all(&bare).unwrap();
+    fs::create_dir_all(&work).unwrap();
+
+    let run_git = |cwd: &std::path::Path, args: &[&str]| {
+        let out = git_command_hermetic(Some(cwd)).args(args).output().unwrap();
+        assert!(
+            out.status.success(),
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    run_git(&bare, &["init", "--bare", "-b", "main"]);
+    run_git(&work, &["init", "-b", "main"]);
+    run_git(&work, &["config", "user.email", "test@example.com"]);
+    run_git(&work, &["config", "user.name", "Test User"]);
+    let remote_url = format!("file://{}", bare.display());
+    run_git(&work, &["remote", "add", "origin", &remote_url]);
+    fs::write(work.join("app.txt"), "v1\n").unwrap();
+    run_git(&work, &["add", "app.txt"]);
+    run_git(&work, &["commit", "-m", "init"]);
+    run_git(&work, &["push", "-u", "origin", "main"]);
+
+    run_git(&work, &["checkout", "-b", "feat/rev-20"]);
+    fs::write(work.join("app.txt"), "v1\nfeature-base\n").unwrap();
+    run_git(&work, &["add", "app.txt"]);
+    run_git(&work, &["commit", "-m", "feat: initial feature"]);
+    run_git(&work, &["push", "-u", "origin", "feat/rev-20"]);
+
+    let wt_str = work.to_str().unwrap();
+    let conn = Arc::new(Mutex::new(Connection::open_in_memory().unwrap()));
+    {
+        let guard = conn.lock().unwrap();
+        init_schema(&guard).unwrap();
+    }
+    let project = {
+        let guard = conn.lock().unwrap();
+        let proj = add_project(&guard, wt_str).unwrap();
+        let rec = ConnectorRecord {
+            id: "github:50".to_string(),
+            provider: "github".to_string(),
+            endpoint: MCP_ENDPOINT.to_string(),
+            status: "connected".to_string(),
+            account_name: Some("octocat".to_string()),
+            account_email: None,
+            account_id: Some("50".to_string()),
+            scope: Some("repo".to_string()),
+            tenant_id: None,
+            tenant_name: None,
+            tenant_url: None,
+            sites_json: None,
+            client_id: Some("cid".to_string()),
+            client_secret: None,
+            access_token: Some("ghu_integration_token".to_string()),
+            refresh_token: None,
+            token_expires_at: Some(9_999_999_999),
+            last_error: None,
+            updated_at: String::new(),
+            created_at: String::new(),
+        };
+        upsert_connector(&guard, &rec).unwrap();
+        set_project_github_connector(&guard, proj.id, Some(&rec.id)).unwrap();
+        proj
+    };
+
+    let task = {
+        let guard = conn.lock().unwrap();
+        let t = create_task(
+            &guard,
+            &NewTask {
+                project_id: project.id,
+                issue_provider: "github",
+                issue_repo: Some("acme/web"),
+                issue_key: "REV-20",
+                issue_summary: "Keep PR description synced",
+                issue_status: None,
+                issue_priority: None,
+                issue_type: None,
+                issue_assignee: None,
+                issue_description: "Integration test",
+                issue_url: Some("https://github.com/acme/web/issues/20"),
+                worktree_name: "feat/rev-20",
+                worktree_path: wt_str,
+                additional_context: None,
+            },
+        )
+        .unwrap();
+        update_task_pr_url(&guard, t.id, "https://github.com/acme/web/pull/20").unwrap();
+        t
+    };
+
+    type RecordedGithubHttpRequests = Arc<Mutex<Vec<(String, String, Option<String>)>>>;
+    let pr_body_state = Arc::new(Mutex::new("## Summary\nInitial PR description".to_string()));
+    let http_requests: RecordedGithubHttpRequests = Arc::new(Mutex::new(Vec::new()));
+
+    let handle_github_http = {
+        let pr_body_ref = Arc::clone(&pr_body_state);
+        let http_req_ref = Arc::clone(&http_requests);
+        move |method: String,
+              path_or_url: String,
+              parsed_body: Option<serde_json::Value>|
+              -> Vec<u8> {
+            let new_body = parsed_body
+                .as_ref()
+                .and_then(|v| v.get("body").and_then(|b| b.as_str()))
+                .map(ToString::to_string);
+            if method == "PATCH"
+                && let Some(ref updated) = new_body
+            {
+                *pr_body_ref.lock().unwrap() = updated.clone();
+            }
+            http_req_ref
+                .lock()
+                .unwrap()
+                .push((method, path_or_url, new_body));
+            let current_body = pr_body_ref.lock().unwrap().clone();
+            serde_json::json!({
+                "html_url": "https://github.com/acme/web/pull/20",
+                "title": "feat: keep PR description synced",
+                "body": current_body,
+                "state": "open",
+                "base": { "ref": "main" },
+                "head": { "ref": "feat/rev-20" }
+            })
+            .to_string()
+            .into_bytes()
+        }
+    };
+
+    let (api_base_url, _server_handle) = match std::net::TcpListener::bind("127.0.0.1:0") {
+        Ok(listener) => {
+            let port = listener.local_addr().unwrap().port();
+            let handler = handle_github_http.clone();
+            let join = std::thread::spawn(move || {
+                for stream in listener.incoming().flatten() {
+                    let mut stream = stream;
+                    let mut buf = [0u8; 16384];
+                    let n = match stream.read(&mut buf) {
+                        Ok(n) if n > 0 => n,
+                        _ => continue,
+                    };
+                    let raw = String::from_utf8_lossy(&buf[..n]);
+                    let mut lines = raw.lines();
+                    let req_line = lines.next().unwrap_or("");
+                    let mut parts = req_line.split_whitespace();
+                    let method = parts.next().unwrap_or("GET").to_string();
+                    let target = parts.next().unwrap_or("/").to_string();
+                    let body_str = raw.split("\r\n\r\n").nth(1).unwrap_or("");
+                    let parsed_body: Option<serde_json::Value> =
+                        serde_json::from_str(body_str).ok();
+                    let json_bytes = handler(method, target, parsed_body);
+                    let resp_head = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        json_bytes.len()
+                    );
+                    let _ = stream.write_all(resp_head.as_bytes());
+                    let _ = stream.write_all(&json_bytes);
+                    let _ = stream.flush();
+                }
+            });
+            (format!("http://127.0.0.1:{port}"), Some(join))
+        }
+        Err(_) => ("http://127.0.0.1:1".to_string(), None),
+    };
+
+    let transport = HttpFallbackTransport(Arc::new(move |req: reqwest::Request| {
+        let handler = handle_github_http.clone();
+        Box::pin(async move {
+            let method = req.method().as_str().to_string();
+            let url = req.url().to_string();
+            let parsed_body: Option<serde_json::Value> = req
+                .body()
+                .and_then(|b| b.as_bytes())
+                .and_then(|bytes| serde_json::from_slice(bytes).ok());
+            let body = handler(method, url, parsed_body);
+            Ok(HttpResponseData {
+                status: reqwest::StatusCode::OK,
+                headers: Default::default(),
+                body,
+            })
+        })
+    }));
+    let mut endpoints = GithubEndpoints::default().with_http_fallback(Some(transport));
+    endpoints.api_base_url = api_base_url;
+
+    struct RealGithubRestMcpBridge {
+        conn: Arc<Mutex<Connection>>,
+        http: reqwest::Client,
+        endpoints: GithubEndpoints,
+        rt: tokio::runtime::Runtime,
+    }
+    impl WorkflowMcpBridge for RealGithubRestMcpBridge {
+        fn call_github_tool(
+            &self,
+            _project_id: i64,
+            _tool_name: &str,
+            _arguments: serde_json::Value,
+        ) -> Result<serde_json::Value, String> {
+            Ok(serde_json::json!({ "ok": true }))
+        }
+        fn find_or_create_pull_request(
+            &self,
+            _project_id: i64,
+            _owner: &str,
+            _repo: &str,
+            _head: &str,
+            _base: &str,
+            _title: &str,
+            _body: &str,
+            _draft: bool,
+        ) -> Result<CreatePrOutcome, String> {
+            unreachable!()
+        }
+        fn get_pull_request_metadata(
+            &self,
+            project_id: i64,
+            owner: &str,
+            repo: &str,
+            pull_number: u64,
+        ) -> Result<GithubPullRequestMetadata, String> {
+            self.rt
+                .block_on(fetch_pull_request_metadata_with_endpoints_and_sink(
+                    &self.http,
+                    &self.conn,
+                    project_id,
+                    owner,
+                    repo,
+                    pull_number,
+                    &self.endpoints,
+                    None,
+                ))
+        }
+        fn update_pull_request_body(
+            &self,
+            project_id: i64,
+            owner: &str,
+            repo: &str,
+            pull_number: u64,
+            body: &str,
+        ) -> Result<String, String> {
+            self.rt
+                .block_on(update_pull_request_body_with_endpoints_and_sink(
+                    &self.http,
+                    &self.conn,
+                    project_id,
+                    owner,
+                    repo,
+                    pull_number,
+                    body,
+                    &self.endpoints,
+                    None,
+                ))
+        }
+        fn send_slack_message(
+            &self,
+            _project_id: i64,
+            _channel_id: &str,
+            _message: &str,
+        ) -> Result<(String, String), String> {
+            unreachable!()
+        }
+        fn update_issue(
+            &self,
+            _project_id: i64,
+            _issue_source: &str,
+            _issue_key: &str,
+            _issue_url: Option<&str>,
+            _target_status: &str,
+            _assign_to_me: bool,
+        ) -> Result<klingkrunk_app_lib::issue_update::IssueUpdateOutcome, String> {
+            unreachable!()
+        }
+    }
+
+    struct RecordingLlm {
+        raw_prompts: Mutex<Vec<String>>,
+    }
+    impl LlmCompleter for RecordingLlm {
+        fn generate_commit_summary(
+            &self,
+            _model_id: Option<&str>,
+            _system_prompt: &str,
+            _user_prompt: &str,
+        ) -> Result<String, String> {
+            Ok("apply requested PR changes".to_string())
+        }
+        fn generate_raw_completion(
+            &self,
+            _model_id: Option<&str>,
+            _task_type: &str,
+            _system_prompt: &str,
+            user_prompt: &str,
+        ) -> Result<String, String> {
+            self.raw_prompts
+                .lock()
+                .unwrap()
+                .push(user_prompt.to_string());
+            let count = self.raw_prompts.lock().unwrap().len();
+            Ok(format!("## Summary\nUpdated PR description pass #{count}"))
+        }
+    }
+
+    let make_step = |step_type: &str, label: &str, command: &str| WorkflowStepInput {
+        step_type: step_type.to_string(),
+        label: Some(label.to_string()),
+        command: command.to_string(),
+        config: None,
+        github_config: None,
+        commit_push_config: None,
+        create_pr_config: None,
+        update_pr_description_config: None,
+        js_script_config: None,
+        js_install_config: None,
+        makefile_config: None,
+        slack_notification: None,
+        issue_update: None,
+    };
+
+    let mut commit_push_step = make_step("commit_push", "Commit & Push", "");
+    commit_push_step.commit_push_config = Some(CommitPushStepConfig {
+        message_template: "{issue_key}: {ai_summary}".to_string(),
+        summary_prompt: None,
+        agent: "local".to_string(),
+        model: None,
+        effort: None,
+    });
+
+    let mut update_pr_step =
+        make_step(STEP_TYPE_UPDATE_PR_DESCRIPTION, "Update PR Description", "");
+    update_pr_step.update_pr_description_config = Some(UpdatePrDescriptionStepConfig {
+        prompt: "Keep PR body accurate.".to_string(),
+        agent: "local".to_string(),
+        model: None,
+        effort: None,
+        base_branch: None,
+    });
+
+    let pr_cfg = CreatePullRequestStepConfig {
+        template_path: None,
+        custom_template: "## Summary\n{summary}".to_string(),
+        prompt: "Summarize".to_string(),
+        agent: "local".to_string(),
+        model: None,
+        effort: None,
+        base_branch: Some("main".to_string()),
+        draft: false,
+        review_sub_workflow: vec![
+            make_step("script", "Apply Fix", "printf 'review-fix\\n' >> app.txt"),
+            commit_push_step.clone(),
+            update_pr_step.clone(),
+        ],
+        manual_sub_workflows: vec![ManualSubWorkflowConfig {
+            id: "sync_pr".to_string(),
+            name: "Sync PR".to_string(),
+            steps: vec![
+                make_step(
+                    "script",
+                    "Manual Edit",
+                    "printf 'manual-edit\\n' >> app.txt",
+                ),
+                commit_push_step,
+                update_pr_step,
+            ],
+        }],
+    };
+    {
+        let guard = conn.lock().unwrap();
+        upsert_task_step_with_config(
+            &guard,
+            task.id,
+            "workflow_step_1",
+            "create_pull_request",
+            "Create PR",
+            "completed",
+            None,
+            "",
+            Some(&serde_json::to_string(&pr_cfg).unwrap()),
+            true,
+            true,
+        )
+        .unwrap();
+    }
+
+    let (tx, rx) = mpsc::channel();
+    let sink = Arc::new(RecordingWorkflowSink::new(tx));
+    let llm = Arc::new(RecordingLlm {
+        raw_prompts: Mutex::new(Vec::new()),
+    });
+    let mcp = Arc::new(RealGithubRestMcpBridge {
+        conn: Arc::clone(&conn),
+        http: reqwest::Client::new(),
+        endpoints,
+        rt: tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap(),
+    });
+    let runner = WorkflowRunner {
+        repo: Arc::new(SqliteWorkflowRepo::new(Arc::clone(&conn))),
+        events: Arc::clone(&sink) as Arc<dyn WorkflowEventSink>,
+        log_flusher: None,
+        terminal: Arc::new(NoopTerminalSpawner),
+        llm: Arc::clone(&llm) as Arc<dyn LlmCompleter>,
+        pr_refresh: Arc::new(NoopPrRefresh),
+        mcp,
+        hooks: Arc::new(NoopClaudeHooks),
+        review_queue: Arc::new(ReviewExecutionQueue::new()),
+    };
+
+    // 1. Trigger review sub-workflow
+    assert!(
+        runner
+            .start_pr_review_sub_workflow(
+                task.id,
+                PrReviewStepConfig {
+                    parent_step_key: String::new(),
+                    github_review_id: 700,
+                    review_type: REVIEW_TYPE_REQUEST_CHANGES.to_string(),
+                    reviewer_login: "alice".to_string(),
+                    review_body: "Update readme & app".to_string(),
+                    comments: Vec::new(),
+                    comment_count: 0,
+                    submitted_at: None,
+                    html_url: None,
+                },
+            )
+            .unwrap()
+    );
+    let wait_with_logs = |target_key: &str| {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let mut seen = Vec::new();
+        loop {
+            let now = std::time::Instant::now();
+            if now >= deadline {
+                let guard = conn.lock().unwrap();
+                let steps = list_task_steps(&guard, task.id).unwrap();
+                panic!(
+                    "timed out waiting for '{target_key}'; seen={seen:?}; steps={:#?}",
+                    steps
+                        .iter()
+                        .map(|s| (&s.step_key, &s.status, &s.logs))
+                        .collect::<Vec<_>>()
+                );
+            }
+            match rx.recv_timeout(deadline - now) {
+                Ok((key, status)) => {
+                    seen.push((key.clone(), status.clone()));
+                    if key == target_key && status == "completed" {
+                        return;
+                    }
+                    if status == "failed" {
+                        let guard = conn.lock().unwrap();
+                        let steps = list_task_steps(&guard, task.id).unwrap();
+                        panic!(
+                            "step '{key}' failed while waiting for '{target_key}'; steps={:#?}",
+                            steps
+                                .iter()
+                                .map(|s| (&s.step_key, &s.status, &s.logs))
+                                .collect::<Vec<_>>()
+                        );
+                    }
+                }
+                Err(e) => {
+                    let guard = conn.lock().unwrap();
+                    let steps = list_task_steps(&guard, task.id).unwrap();
+                    panic!(
+                        "channel error waiting for '{target_key}': {e}; seen={seen:?}; steps={:#?}",
+                        steps
+                            .iter()
+                            .map(|s| (&s.step_key, &s.status, &s.logs))
+                            .collect::<Vec<_>>()
+                    );
+                }
+            }
+        }
+    };
+    wait_with_logs("review_700_step_3");
+
+    assert_eq!(
+        *pr_body_state.lock().unwrap(),
+        "## Summary\nUpdated PR description pass #1"
+    );
+    {
+        let prompts = llm.raw_prompts.lock().unwrap();
+        assert_eq!(prompts.len(), 1);
+        assert!(prompts[0].contains("Initial PR description"));
+        assert!(prompts[0].contains("REV-20: apply requested PR changes"));
+        assert!(prompts[0].contains("+review-fix"));
+    }
+
+    // 2. Trigger manual sub-workflow
+    runner
+        .start_manual_sub_workflow(
+            task.id,
+            "workflow_step_1".to_string(),
+            "sync_pr".to_string(),
+            "Add manual edit and refresh PR".to_string(),
+        )
+        .unwrap();
+    wait_with_logs("manual_1_step_3");
+
+    assert_eq!(
+        *pr_body_state.lock().unwrap(),
+        "## Summary\nUpdated PR description pass #2"
+    );
+    {
+        let prompts = llm.raw_prompts.lock().unwrap();
+        assert_eq!(prompts.len(), 2);
+        assert!(prompts[1].contains("Updated PR description pass #1"));
+        assert!(prompts[1].contains("+manual-edit"));
+    }
+    {
+        let reqs = http_requests.lock().unwrap();
+        assert_eq!(reqs.len(), 4);
+        assert_eq!(reqs[0].0, "GET");
+        assert_eq!(reqs[1].0, "PATCH");
+        assert_eq!(reqs[2].0, "GET");
+        assert_eq!(reqs[3].0, "PATCH");
+    }
+    {
+        let guard = conn.lock().unwrap();
+        let review_step = get_task_step(&guard, task.id, "review_700_step_3")
+            .unwrap()
+            .unwrap();
+        assert_eq!(review_step.status, "completed");
+        assert!(
+            review_step
+                .logs
+                .contains("Updated Pull Request description: https://github.com/acme/web/pull/20")
+        );
+        let manual_step = get_task_step(&guard, task.id, "manual_1_step_3")
+            .unwrap()
+            .unwrap();
+        assert_eq!(manual_step.status, "completed");
+        assert!(
+            manual_step
+                .logs
+                .contains("Updated Pull Request description: https://github.com/acme/web/pull/20")
         );
     }
 }

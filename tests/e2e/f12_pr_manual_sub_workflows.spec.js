@@ -31,6 +31,18 @@ test.describe("F12 — PR Manual Sub-Workflows", () => {
       .getByLabel("Prompt")
       .fill("Apply request: {prompt}");
 
+    // Add Commit & Push and Update PR Description to the manual sub-workflow
+    await app.page.getByTestId("workflow-add-node-manual").click();
+    await app.workflows.addDialogOption("step:commit_push").click();
+    await app.workflows.confirmAddButton.click();
+
+    await app.page.getByTestId("workflow-add-node-manual").click();
+    await app.workflows.addDialogOption("step:update_pr_description").click();
+    await app.workflows.confirmAddButton.click();
+    await app.workflows.drawer
+      .getByLabel("Update Instructions Prompt")
+      .fill("Update PR after manual changes: {prompt}");
+
     // Add second manual sub-workflow -> empty names block saving and show validation error
     await app.workflows.attachToStep(0, "attach:manual_sub_workflow");
     await expect(
@@ -73,6 +85,11 @@ test.describe("F12 — PR Manual Sub-Workflows", () => {
     expect(prStep.create_pr_config.manual_sub_workflows[0].name).toBe(
       "Fix Lint",
     );
+    expect(
+      prStep.create_pr_config.manual_sub_workflows[0].steps.map(
+        (s) => s.step_type,
+      ),
+    ).toEqual(["ai_agent", "commit_push", "update_pr_description"]);
     expect(prStep.create_pr_config.manual_sub_workflows[1].name).toBe(
       "Add Tests",
     );

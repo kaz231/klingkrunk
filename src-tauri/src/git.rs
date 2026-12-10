@@ -358,13 +358,8 @@ pub fn get_staged_status_and_diff(
     let raw_diff = run_git_raw(path, &["diff", "--cached"])
         .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
         .unwrap_or_default();
-    let diff = if raw_diff.chars().count() > max_diff_chars {
-        let mut truncated: String = raw_diff.chars().take(max_diff_chars).collect();
-        truncated.push_str("\n... [diff truncated]");
-        truncated
-    } else {
-        raw_diff
-    };
+    let diff =
+        crate::text::truncate_with_notice(&raw_diff, max_diff_chars, "\n... [diff truncated]");
     Ok((status, diff))
 }
 
@@ -569,14 +564,85 @@ pub fn is_branch_pushed_to_origin(folder_path: &str, branch: &str) -> Result<boo
     Ok(!out.trim().is_empty())
 }
 
-/// Resolves the effective base branch (falling back from `main` <-> `master` or `origin/HEAD` when using default)
-/// and returns `(resolved_base_branch, commit_log_since_base)`.
-pub fn get_commit_log_since_base(
+/// Ensures `branch` exists on `origin` and has no unpushed local commits ahead of `origin/{branch}`.
+pub fn ensure_branch_pushed_without_unpushed_commits(
     folder_path: &str,
-    base_branch: &str,
-    max_chars: usize,
-) -> Result<(String, String), String> {
+    branch: &str,
+) -> Result<(), String> {
     let path = Path::new(folder_path);
+    let ref_name = format!("refs/heads/{branch}");
+    let ls_out = run_git_checked(path, &["ls-remote", "--heads", "origin", &ref_name])?;
+    let remote_sha = ls_out
+        .lines()
+        .find_map(|line| line.split_whitespace().next())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            format!(
+                "Branch '{branch}' is not pushed to origin yet. Add or run a Commit & Push step before Update PR Description."
+            )
+        })?;
+
+    let local_sha = run_git_checked(path, &["rev-parse", "HEAD"])?;
+    let local_sha = local_sha.trim();
+    if local_sha == remote_sha {
+        return Ok(());
+    }
+
+    let remote_commit_arg = format!("{remote_sha}^{{commit}}");
+    let remote_known_locally = git_command(Some(path))
+        .args(["cat-file", "-e", &remote_commit_arg])
+        .output()
+        .is_ok_and(|o| o.status.success());
+
+    if remote_known_locally {
+        let is_behind = git_command(Some(path))
+            .args(["merge-base", "--is-ancestor", "HEAD", remote_sha])
+            .output()
+            .is_ok_and(|o| o.status.success());
+        if is_behind {
+            return Ok(());
+        }
+
+        let ahead_range = format!("{remote_sha}..HEAD");
+        if let Ok(count_raw) = run_git_checked(path, &["rev-list", "--count", &ahead_range])
+            && let Ok(count) = count_raw.trim().parse::<usize>()
+            && count > 0
+        {
+            return Err(format!(
+                "Branch '{branch}' has {count} unpushed commit(s). Push your changes before updating the PR description."
+            ));
+        }
+
+        return Err(format!(
+            "Branch '{branch}' has unpushed commits that differ from origin/{branch}. Push your changes before updating the PR description."
+        ));
+    }
+
+    let tracking_ref = format!("refs/remotes/origin/{branch}");
+    let has_tracking_ref = git_command(Some(path))
+        .args(["show-ref", "--verify", "--quiet", &tracking_ref])
+        .output()
+        .is_ok_and(|o| o.status.success());
+
+    if has_tracking_ref {
+        let ahead_range = format!("{tracking_ref}..HEAD");
+        let count_raw = run_git_checked(path, &["rev-list", "--count", &ahead_range])?;
+        let count = count_raw.trim().parse::<usize>().unwrap_or(0);
+        if count == 0 {
+            return Ok(());
+        }
+        return Err(format!(
+            "Branch '{branch}' has {count} unpushed commit(s). Push your changes before updating the PR description."
+        ));
+    }
+
+    Err(format!(
+        "Branch '{branch}' has unpushed commits relative to origin/{branch}. Push your changes before updating the PR description."
+    ))
+}
+
+fn resolve_base_branch_candidates(path: &Path, base_branch: &str) -> Vec<String> {
     let mut candidates = vec![base_branch.to_string()];
 
     if base_branch == "main" || base_branch == "master" {
@@ -602,22 +668,30 @@ pub fn get_commit_log_since_base(
         }
     }
 
+    candidates
+}
+
+/// Resolves the effective base branch (falling back from `main` <-> `master` or `origin/HEAD` when using default)
+/// and returns `(resolved_base_branch, commit_log_since_base)`.
+pub fn get_commit_log_since_base(
+    folder_path: &str,
+    base_branch: &str,
+    max_chars: usize,
+) -> Result<(String, String), String> {
+    let path = Path::new(folder_path);
+    let candidates = resolve_base_branch_candidates(path, base_branch);
+
     let mut last_err = String::new();
     for cand in &candidates {
         for rev in [cand.clone(), format!("origin/{cand}")] {
             let range = format!("{rev}..HEAD");
             match run_git_checked(path, &["log", &range, "--pretty=format:%h %s%n%b"]) {
                 Ok(raw) => {
-                    let trimmed = raw.trim();
-                    let log = if trimmed.is_empty() {
-                        String::new()
-                    } else if trimmed.chars().count() > max_chars {
-                        let mut truncated: String = trimmed.chars().take(max_chars).collect();
-                        truncated.push_str("\n... [commit log truncated]");
-                        truncated
-                    } else {
-                        trimmed.to_string()
-                    };
+                    let log = crate::text::truncate_with_notice(
+                        raw.trim(),
+                        max_chars,
+                        "\n... [commit log truncated]",
+                    );
                     return Ok((cand.clone(), log));
                 }
                 Err(err) => {
@@ -629,6 +703,72 @@ pub fn get_commit_log_since_base(
 
     Err(format!(
         "Failed to read git log against candidate base branches ({}): {last_err}",
+        candidates.join(", ")
+    ))
+}
+
+/// Resolves the effective base branch and returns `(resolved_base_branch, branch_diff_since_base)`.
+/// Includes `git diff --stat` followed by the unified diff (truncated to `max_chars`).
+pub fn get_diff_since_base(
+    folder_path: &str,
+    base_branch: &str,
+    max_chars: usize,
+) -> Result<(String, String), String> {
+    let path = Path::new(folder_path);
+    let candidates = resolve_base_branch_candidates(path, base_branch);
+
+    let mut last_err = String::new();
+    for cand in &candidates {
+        for rev in [cand.clone(), format!("origin/{cand}")] {
+            let triple_dot = format!("{rev}...HEAD");
+            let double_dot = format!("{rev}..HEAD");
+            let range = if git_command(Some(path))
+                .args(["rev-parse", "--verify", "--quiet", &rev])
+                .output()
+                .is_ok_and(|o| o.status.success())
+            {
+                if git_command(Some(path))
+                    .args(["merge-base", &rev, "HEAD"])
+                    .output()
+                    .is_ok_and(|o| o.status.success())
+                {
+                    triple_dot
+                } else {
+                    double_dot
+                }
+            } else {
+                continue;
+            };
+
+            match (
+                run_git_checked(path, &["diff", "--stat", &range]),
+                run_git_checked(path, &["diff", &range]),
+            ) {
+                (Ok(stat), Ok(diff)) => {
+                    let stat_trimmed = stat.trim();
+                    let diff_trimmed = diff.trim();
+                    let combined = match (stat_trimmed.is_empty(), diff_trimmed.is_empty()) {
+                        (true, true) => String::new(),
+                        (false, true) => stat_trimmed.to_string(),
+                        (true, false) => diff_trimmed.to_string(),
+                        (false, false) => format!("{stat_trimmed}\n\n{diff_trimmed}"),
+                    };
+                    let out = crate::text::truncate_with_notice(
+                        &combined,
+                        max_chars,
+                        "\n... [diff truncated]",
+                    );
+                    return Ok((cand.clone(), out));
+                }
+                (Err(err), _) | (_, Err(err)) => {
+                    last_err = err;
+                }
+            }
+        }
+    }
+
+    Err(format!(
+        "Failed to read git diff against candidate base branches ({}): {last_err}",
         candidates.join(", ")
     ))
 }
@@ -1454,6 +1594,66 @@ mod tests {
         // Error case: non-repo / missing dir
         assert!(pull_current_branch(base.to_str().unwrap()).is_err());
         assert!(pull_current_branch(base.join("missing").to_str().unwrap()).is_err());
+    }
+
+    #[test]
+    fn test_ensure_branch_pushed_without_unpushed_commits_and_diff_since_base() {
+        let tmp = crate::test_support::tempdir().unwrap();
+        let bare = tmp.path().join("origin.git");
+        let work = tmp.path().join("work");
+        fs::create_dir_all(&bare).unwrap();
+        fs::create_dir_all(&work).unwrap();
+
+        git(&bare, &["init", "--bare", "-b", "main"]);
+        git(&work, &["init", "-b", "main"]);
+        git(&work, &["config", "user.email", "test@example.com"]);
+        git(&work, &["config", "user.name", "Test User"]);
+        let remote_url = format!("file://{}", bare.display());
+        git(&work, &["remote", "add", "origin", &remote_url]);
+
+        fs::write(work.join("README.md"), "# Init\n").unwrap();
+        git(&work, &["add", "README.md"]);
+        git(&work, &["commit", "-m", "init"]);
+        git(&work, &["push", "-u", "origin", "main"]);
+
+        git(&work, &["checkout", "-b", "feat/pr-update"]);
+        fs::write(work.join("feature.rs"), "pub fn run() {}\n").unwrap();
+        git(&work, &["add", "feature.rs"]);
+        git(&work, &["commit", "-m", "feat: initial feature"]);
+
+        let work_str = work.to_str().unwrap();
+
+        // Not pushed to origin yet -> fails clearly
+        let not_pushed_err =
+            ensure_branch_pushed_without_unpushed_commits(work_str, "feat/pr-update").unwrap_err();
+        assert!(not_pushed_err.contains("not pushed to origin yet"));
+
+        // Push branch -> succeeds
+        git(&work, &["push", "-u", "origin", "feat/pr-update"]);
+        ensure_branch_pushed_without_unpushed_commits(work_str, "feat/pr-update").unwrap();
+
+        // Create local unpushed commit -> fails clearly with count
+        fs::write(work.join("feature.rs"), "pub fn run() -> i32 { 42 }\n").unwrap();
+        git(&work, &["add", "feature.rs"]);
+        git(&work, &["commit", "-m", "fix: return 42"]);
+        let unpushed_err =
+            ensure_branch_pushed_without_unpushed_commits(work_str, "feat/pr-update").unwrap_err();
+        assert!(unpushed_err.contains("1 unpushed commit(s)"));
+
+        // Push again -> succeeds
+        git(&work, &["push", "origin", "feat/pr-update"]);
+        ensure_branch_pushed_without_unpushed_commits(work_str, "feat/pr-update").unwrap();
+
+        // Verify commit log and diff since base
+        let (resolved_base, log) = get_commit_log_since_base(work_str, "main", 4000).unwrap();
+        assert_eq!(resolved_base, "main");
+        assert!(log.contains("feat: initial feature"));
+        assert!(log.contains("fix: return 42"));
+
+        let (diff_base, diff) = get_diff_since_base(work_str, "main", 4000).unwrap();
+        assert_eq!(diff_base, "main");
+        assert!(diff.contains("feature.rs"));
+        assert!(diff.contains("+pub fn run() -> i32 { 42 }"));
     }
 
     #[test]

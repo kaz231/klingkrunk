@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 use std::path::Path;
 
 pub const STEP_TYPE_MAKEFILE: &str = "makefile";
+pub const STEP_TYPE_UPDATE_PR_DESCRIPTION: &str = "update_pr_description";
 pub const STEP_TYPE_PR_REVIEW: &str = "pr_review";
 pub const STEP_TYPE_PR_MANUAL: &str = "pr_manual";
 pub const STEP_TYPE_MANUAL_SUB_WORKFLOW: &str = "manual_sub_workflow";
@@ -161,6 +162,19 @@ pub struct CreatePullRequestStepConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct UpdatePrDescriptionStepConfig {
+    #[serde(default)]
+    pub prompt: String,
+    pub agent: String,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub effort: Option<String>,
+    #[serde(default)]
+    pub base_branch: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SlackNotificationConfig {
     pub channel_id: String,
     pub message_template: String,
@@ -287,6 +301,8 @@ pub struct WorkflowStepInput {
     #[serde(default)]
     pub create_pr_config: Option<CreatePullRequestStepConfig>,
     #[serde(default)]
+    pub update_pr_description_config: Option<UpdatePrDescriptionStepConfig>,
+    #[serde(default)]
     pub js_script_config: Option<JsScriptStepConfig>,
     #[serde(default)]
     pub js_install_config: Option<JsInstallStepConfig>,
@@ -388,27 +404,33 @@ pub fn format_ai_agent_summary(config: &AiAgentConfig) -> String {
     }
 }
 
+fn format_agent_with_meta(
+    prefix: &str,
+    agent: &str,
+    model: Option<&str>,
+    effort: Option<&str>,
+) -> String {
+    let agent_name = crate::coding_agents::format_agent_display_name(agent);
+    let mut meta = vec![agent_name.to_string()];
+    if let Some(m) = model.map(str::trim).filter(|s| !s.is_empty()) {
+        meta.push(m.to_string());
+    }
+    if let Some(e) = effort.map(str::trim).filter(|s| !s.is_empty()) {
+        meta.push(format!("{e} effort"));
+    }
+    format!("{prefix} ({})", meta.join(", "))
+}
+
 pub fn format_commit_push_summary(config: &CommitPushStepConfig) -> String {
     if !config.message_template.contains("{ai_summary}") {
         return "Commit & Push (static message)".to_string();
     }
-    let agent_name = crate::coding_agents::format_agent_display_name(&config.agent);
-    let mut meta = Vec::new();
-    if let Some(ref model) = config.model
-        && !model.trim().is_empty()
-    {
-        meta.push(model.trim().to_string());
-    }
-    if let Some(ref effort) = config.effort
-        && !effort.trim().is_empty()
-    {
-        meta.push(format!("{} effort", effort.trim()));
-    }
-    if meta.is_empty() {
-        format!("Commit & Push ({agent_name})")
-    } else {
-        format!("Commit & Push ({agent_name}, {})", meta.join(", "))
-    }
+    format_agent_with_meta(
+        "Commit & Push",
+        &config.agent,
+        config.model.as_deref(),
+        config.effort.as_deref(),
+    )
 }
 
 pub fn format_create_pr_summary(config: &CreatePullRequestStepConfig) -> String {
@@ -421,6 +443,15 @@ pub fn format_create_pr_summary(config: &CreatePullRequestStepConfig) -> String 
         .filter(|s| !s.is_empty())
         .unwrap_or("main");
     format!("Create PR ({state_label} -> {base}, {agent_name})")
+}
+
+pub fn format_update_pr_description_summary(config: &UpdatePrDescriptionStepConfig) -> String {
+    format_agent_with_meta(
+        "Update PR Description",
+        &config.agent,
+        config.model.as_deref(),
+        config.effort.as_deref(),
+    )
 }
 
 pub fn shell_escape_token(value: &str) -> String {
@@ -672,6 +703,7 @@ pub fn validate_workflow_steps(
                     github_config: None,
                     commit_push_config: None,
                     create_pr_config: None,
+                    update_pr_description_config: None,
                     js_script_config: None,
                     js_install_config: None,
                     makefile_config: None,
@@ -723,6 +755,7 @@ pub fn validate_workflow_steps(
                     github_config: None,
                     commit_push_config: None,
                     create_pr_config: None,
+                    update_pr_description_config: None,
                     js_script_config: None,
                     js_install_config: None,
                     makefile_config: None,
@@ -797,6 +830,7 @@ pub fn validate_workflow_steps(
                     github_config: Some(normalized_cfg),
                     commit_push_config: None,
                     create_pr_config: None,
+                    update_pr_description_config: None,
                     js_script_config: None,
                     js_install_config: None,
                     makefile_config: None,
@@ -848,6 +882,7 @@ pub fn validate_workflow_steps(
                     github_config: None,
                     commit_push_config: Some(normalized_cfg),
                     create_pr_config: None,
+                    update_pr_description_config: None,
                     js_script_config: None,
                     js_install_config: None,
                     makefile_config: None,
@@ -960,6 +995,7 @@ pub fn validate_workflow_steps(
                     github_config: None,
                     commit_push_config: None,
                     create_pr_config: Some(normalized_cfg),
+                    update_pr_description_config: None,
                     js_script_config: None,
                     js_install_config: None,
                     makefile_config: None,
@@ -998,6 +1034,7 @@ pub fn validate_workflow_steps(
                     github_config: None,
                     commit_push_config: None,
                     create_pr_config: None,
+                    update_pr_description_config: None,
                     js_script_config: Some(normalized_cfg),
                     js_install_config: None,
                     makefile_config: None,
@@ -1031,6 +1068,7 @@ pub fn validate_workflow_steps(
                     github_config: None,
                     commit_push_config: None,
                     create_pr_config: None,
+                    update_pr_description_config: None,
                     js_script_config: None,
                     js_install_config: Some(normalized_cfg),
                     makefile_config: None,
@@ -1063,9 +1101,60 @@ pub fn validate_workflow_steps(
                     github_config: None,
                     commit_push_config: None,
                     create_pr_config: None,
+                    update_pr_description_config: None,
                     js_script_config: None,
                     js_install_config: None,
                     makefile_config: Some(normalized_cfg),
+                    slack_notification,
+                    issue_update,
+                });
+            }
+            STEP_TYPE_UPDATE_PR_DESCRIPTION => {
+                if !is_sub_workflow {
+                    return Err(format!(
+                        "Step {} (Update PR Description) can only be used inside a PR sub-workflow",
+                        idx + 1
+                    ));
+                }
+                let cfg = step.update_pr_description_config.as_ref().ok_or_else(|| {
+                    format!(
+                        "Update PR Description step {} configuration is missing",
+                        idx + 1
+                    )
+                })?;
+                let agent = cfg.agent.trim();
+                if agent.is_empty() {
+                    return Err(format!(
+                        "Update PR Description step {} must select an Agent or LLM",
+                        idx + 1
+                    ));
+                }
+                let trim_opt = |v: &Option<String>| {
+                    v.as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(ToString::to_string)
+                };
+                let normalized_cfg = UpdatePrDescriptionStepConfig {
+                    prompt: cfg.prompt.trim().to_string(),
+                    agent: agent.to_string(),
+                    model: trim_opt(&cfg.model),
+                    effort: trim_opt(&cfg.effort),
+                    base_branch: trim_opt(&cfg.base_branch),
+                };
+                let summary = format_update_pr_description_summary(&normalized_cfg);
+                normalized_steps.push(WorkflowStepInput {
+                    step_type: STEP_TYPE_UPDATE_PR_DESCRIPTION.to_string(),
+                    label,
+                    command: summary,
+                    config: None,
+                    github_config: None,
+                    commit_push_config: None,
+                    create_pr_config: None,
+                    update_pr_description_config: Some(normalized_cfg),
+                    js_script_config: None,
+                    js_install_config: None,
+                    makefile_config: None,
                     slack_notification,
                     issue_update,
                 });
@@ -1091,6 +1180,7 @@ mod tests {
             github_config: None,
             commit_push_config: None,
             create_pr_config: None,
+            update_pr_description_config: None,
             js_script_config: None,
             js_install_config: None,
             makefile_config: None,
@@ -2475,6 +2565,150 @@ mod tests {
                 target: "test".to_string(),
                 args: "-v".to_string(),
             })
+        );
+    }
+
+    #[test]
+    fn validate_workflow_inputs_update_pr_description_scope_and_config() {
+        assert_eq!(
+            format_update_pr_description_summary(&UpdatePrDescriptionStepConfig {
+                prompt: String::new(),
+                agent: "claude".to_string(),
+                model: Some("claude-sonnet-4-5".to_string()),
+                effort: Some("high".to_string()),
+                base_branch: None,
+            }),
+            "Update PR Description (Claude Code, claude-sonnet-4-5, high effort)"
+        );
+
+        // Rejected at top level outside PR sub-workflows
+        let mut top_level = make_step_input(STEP_TYPE_UPDATE_PR_DESCRIPTION);
+        top_level.update_pr_description_config = Some(UpdatePrDescriptionStepConfig {
+            prompt: "Update summary".to_string(),
+            agent: "local".to_string(),
+            model: None,
+            effort: None,
+            base_branch: None,
+        });
+        assert_eq!(
+            validate_workflow_inputs("Main WF", "feat/{key}", &[top_level]).unwrap_err(),
+            "Step 1 (Update PR Description) can only be used inside a PR sub-workflow"
+        );
+
+        // Missing config inside sub-workflow
+        let missing_cfg = make_step_input(STEP_TYPE_UPDATE_PR_DESCRIPTION);
+        let mut pr_with_missing = make_step_input("create_pull_request");
+        pr_with_missing.create_pr_config = Some(CreatePullRequestStepConfig {
+            template_path: None,
+            custom_template: "{summary}".to_string(),
+            prompt: "Summarize".to_string(),
+            agent: "local".to_string(),
+            model: None,
+            effort: None,
+            base_branch: Some("main".to_string()),
+            draft: false,
+            review_sub_workflow: vec![missing_cfg],
+            manual_sub_workflows: Vec::new(),
+        });
+        assert!(
+            validate_workflow_inputs("WF", "feat/{key}", &[pr_with_missing])
+                .unwrap_err()
+                .contains("Update PR Description step 1 configuration is missing")
+        );
+
+        // Missing agent inside manual sub-workflow
+        let mut empty_agent = make_step_input(STEP_TYPE_UPDATE_PR_DESCRIPTION);
+        empty_agent.update_pr_description_config = Some(UpdatePrDescriptionStepConfig {
+            prompt: "Update".to_string(),
+            agent: "   ".to_string(),
+            model: None,
+            effort: None,
+            base_branch: None,
+        });
+        let mut pr_with_empty_agent = make_step_input("create_pull_request");
+        pr_with_empty_agent.create_pr_config = Some(CreatePullRequestStepConfig {
+            template_path: None,
+            custom_template: "{summary}".to_string(),
+            prompt: "Summarize".to_string(),
+            agent: "local".to_string(),
+            model: None,
+            effort: None,
+            base_branch: Some("main".to_string()),
+            draft: false,
+            review_sub_workflow: Vec::new(),
+            manual_sub_workflows: vec![ManualSubWorkflowConfig {
+                id: "update_pr".to_string(),
+                name: "Update PR".to_string(),
+                steps: vec![empty_agent],
+            }],
+        });
+        assert!(
+            validate_workflow_inputs("WF", "feat/{key}", &[pr_with_empty_agent])
+                .unwrap_err()
+                .contains("Update PR Description step 1 must select an Agent or LLM")
+        );
+
+        // Valid inside both review_sub_workflow and manual_sub_workflows
+        let mut valid_review_sub = make_step_input(STEP_TYPE_UPDATE_PR_DESCRIPTION);
+        valid_review_sub.label = Some("  Refresh PR body  ".to_string());
+        valid_review_sub.update_pr_description_config = Some(UpdatePrDescriptionStepConfig {
+            prompt: "  Keep template sections and update changes.  ".to_string(),
+            agent: " claude ".to_string(),
+            model: Some(" claude-sonnet-4-5 ".to_string()),
+            effort: Some("  ".to_string()),
+            base_branch: Some("  main  ".to_string()),
+        });
+
+        let mut valid_manual_sub = make_step_input(STEP_TYPE_UPDATE_PR_DESCRIPTION);
+        valid_manual_sub.update_pr_description_config = Some(UpdatePrDescriptionStepConfig {
+            prompt: String::new(),
+            agent: "local".to_string(),
+            model: None,
+            effort: None,
+            base_branch: None,
+        });
+
+        let mut valid_pr = make_step_input("create_pull_request");
+        valid_pr.create_pr_config = Some(CreatePullRequestStepConfig {
+            template_path: None,
+            custom_template: "{summary}".to_string(),
+            prompt: "Summarize".to_string(),
+            agent: "local".to_string(),
+            model: None,
+            effort: None,
+            base_branch: Some("main".to_string()),
+            draft: false,
+            review_sub_workflow: vec![valid_review_sub],
+            manual_sub_workflows: vec![ManualSubWorkflowConfig {
+                id: "sync_pr".to_string(),
+                name: "Sync PR".to_string(),
+                steps: vec![valid_manual_sub],
+            }],
+        });
+
+        let (_, _, normalized) =
+            validate_workflow_inputs("PR WF", "feat/{key}", &[valid_pr]).unwrap();
+        let pr_cfg = normalized[0].create_pr_config.as_ref().unwrap();
+        let rev_step = &pr_cfg.review_sub_workflow[0];
+        assert_eq!(rev_step.step_type, STEP_TYPE_UPDATE_PR_DESCRIPTION);
+        assert_eq!(rev_step.label.as_deref(), Some("Refresh PR body"));
+        assert_eq!(
+            rev_step.command,
+            "Update PR Description (Claude Code, claude-sonnet-4-5)"
+        );
+        assert_eq!(
+            rev_step.update_pr_description_config,
+            Some(UpdatePrDescriptionStepConfig {
+                prompt: "Keep template sections and update changes.".to_string(),
+                agent: "claude".to_string(),
+                model: Some("claude-sonnet-4-5".to_string()),
+                effort: None,
+                base_branch: Some("main".to_string()),
+            })
+        );
+        assert_eq!(
+            pr_cfg.manual_sub_workflows[0].steps[0].command,
+            "Update PR Description (Local LLM)"
         );
     }
 }

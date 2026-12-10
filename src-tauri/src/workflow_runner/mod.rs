@@ -209,6 +209,23 @@ pub trait WorkflowMcpBridge: Send + Sync {
         draft: bool,
     ) -> Result<github_mcp::CreatePrOutcome, String>;
 
+    fn get_pull_request_metadata(
+        &self,
+        project_id: i64,
+        owner: &str,
+        repo: &str,
+        pull_number: u64,
+    ) -> Result<github_mcp::GithubPullRequestMetadata, String>;
+
+    fn update_pull_request_body(
+        &self,
+        project_id: i64,
+        owner: &str,
+        repo: &str,
+        pull_number: u64,
+        body: &str,
+    ) -> Result<String, String>;
+
     fn send_slack_message(
         &self,
         project_id: i64,
@@ -441,13 +458,18 @@ pub(crate) mod test_fixtures {
         pub(crate) assign_to_me: bool,
     }
 
+    pub(crate) type RecordedUpdatePrBodyCall = (i64, String, String, u64, String);
+
     pub(crate) struct FakeMcpBridge {
         pub(crate) github_tool_result: Mutex<Result<serde_json::Value, String>>,
         pub(crate) pr_result: Mutex<Result<github_mcp::CreatePrOutcome, String>>,
+        pub(crate) pr_metadata_result: Mutex<Result<github_mcp::GithubPullRequestMetadata, String>>,
+        pub(crate) update_pr_body_result: Mutex<Result<String, String>>,
         pub(crate) slack_result: Mutex<Result<(String, String), String>>,
         pub(crate) issue_update_result:
             Mutex<Result<crate::issue_update::IssueUpdateOutcome, String>>,
         pub(crate) github_calls: Mutex<Vec<(i64, String, serde_json::Value)>>,
+        pub(crate) update_pr_body_calls: Mutex<Vec<RecordedUpdatePrBodyCall>>,
         pub(crate) slack_calls: Mutex<Vec<(i64, String, String)>>,
         pub(crate) issue_update_calls: Mutex<Vec<RecordedIssueUpdateCall>>,
     }
@@ -461,6 +483,17 @@ pub(crate) mod test_fixtures {
                     created: true,
                     diff: None,
                 })),
+                pr_metadata_result: Mutex::new(Ok(github_mcp::GithubPullRequestMetadata {
+                    html_url: "https://github.com/acme/web/pull/100".to_string(),
+                    title: "feat: initial PR".to_string(),
+                    body: "## Summary\nInitial description".to_string(),
+                    base_ref: "main".to_string(),
+                    head_ref: "feat/pr-step".to_string(),
+                    state: "open".to_string(),
+                })),
+                update_pr_body_result: Mutex::new(Ok(
+                    "https://github.com/acme/web/pull/100".to_string()
+                )),
                 slack_result: Mutex::new(Ok(("Acme".to_string(), "ok".to_string()))),
                 issue_update_result: Mutex::new(Ok(crate::issue_update::IssueUpdateOutcome {
                     provider: "jira".to_string(),
@@ -470,6 +503,7 @@ pub(crate) mod test_fixtures {
                     details: "Updated issue #101 to 'In Progress'".to_string(),
                 })),
                 github_calls: Mutex::new(Vec::new()),
+                update_pr_body_calls: Mutex::new(Vec::new()),
                 slack_calls: Mutex::new(Vec::new()),
                 issue_update_calls: Mutex::new(Vec::new()),
             }
@@ -502,6 +536,34 @@ pub(crate) mod test_fixtures {
             _draft: bool,
         ) -> Result<github_mcp::CreatePrOutcome, String> {
             self.pr_result.lock().unwrap().clone()
+        }
+
+        fn get_pull_request_metadata(
+            &self,
+            _project_id: i64,
+            _owner: &str,
+            _repo: &str,
+            _pull_number: u64,
+        ) -> Result<github_mcp::GithubPullRequestMetadata, String> {
+            self.pr_metadata_result.lock().unwrap().clone()
+        }
+
+        fn update_pull_request_body(
+            &self,
+            project_id: i64,
+            owner: &str,
+            repo: &str,
+            pull_number: u64,
+            body: &str,
+        ) -> Result<String, String> {
+            self.update_pr_body_calls.lock().unwrap().push((
+                project_id,
+                owner.to_string(),
+                repo.to_string(),
+                pull_number,
+                body.to_string(),
+            ));
+            self.update_pr_body_result.lock().unwrap().clone()
         }
 
         fn send_slack_message(

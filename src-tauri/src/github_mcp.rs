@@ -1220,6 +1220,283 @@ pub async fn find_or_create_pull_request_with_endpoints_and_sink(
     .await
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct GithubPullRequestMetadata {
+    pub html_url: String,
+    pub title: String,
+    pub body: String,
+    pub base_ref: String,
+    pub head_ref: String,
+    pub state: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct GithubPrBranchRefDto {
+    #[serde(rename = "ref")]
+    ref_name: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct GithubPullRequestDto {
+    html_url: String,
+    title: String,
+    #[serde(default)]
+    body: Option<String>,
+    state: String,
+    base: GithubPrBranchRefDto,
+    head: GithubPrBranchRefDto,
+}
+
+impl From<GithubPullRequestDto> for GithubPullRequestMetadata {
+    fn from(dto: GithubPullRequestDto) -> Self {
+        Self {
+            html_url: dto.html_url,
+            title: dto.title,
+            body: dto.body.unwrap_or_default(),
+            base_ref: dto.base.ref_name,
+            head_ref: dto.head.ref_name,
+            state: dto.state,
+        }
+    }
+}
+
+async fn resolve_project_github_token_strict(
+    http: &reqwest::Client,
+    conn_mutex: &Mutex<rusqlite::Connection>,
+    project_id: i64,
+    endpoints: &GithubEndpoints,
+    sink: Option<&dyn GithubEventSink>,
+) -> Result<(ConnectorRecord, String), String> {
+    let record = resolve_project_github_connector(conn_mutex, project_id)?;
+    let updated =
+        refresh_github_token_if_needed_with_sink(http, conn_mutex, record, endpoints, sink).await?;
+    let access_token = match updated
+        .access_token
+        .as_deref()
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+    {
+        Some(t) => t.to_string(),
+        None => {
+            let err = "GitHub account has no access token. Please reconnect.".to_string();
+            notify_github_credentials_expired(conn_mutex, &updated, &err, sink);
+            return Err(err);
+        }
+    };
+    Ok((updated, access_token))
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn send_github_pr_rest_request(
+    http: &reqwest::Client,
+    conn_mutex: &Mutex<rusqlite::Connection>,
+    record: &ConnectorRecord,
+    builder: reqwest::RequestBuilder,
+    action: &str,
+    owner: &str,
+    repo: &str,
+    endpoints: &GithubEndpoints,
+    sink: Option<&dyn GithubEventSink>,
+) -> Result<GithubPullRequestMetadata, String> {
+    let resp = send_reqwest(http, builder, endpoints.http_fallback.as_ref())
+        .await
+        .map_err(|err| format!("GitHub API {action} request failed: {err}"))?;
+
+    if !resp.status.is_success() {
+        let body_text = resp.text();
+        let mut err = format!(
+            "GitHub API {action} failed (HTTP {}): {}",
+            resp.status,
+            body_text.trim()
+        );
+        if resp.status == reqwest::StatusCode::NOT_FOUND {
+            err.push_str(&format!(
+                "\nHint: GitHub returned 404 for '{owner}/{repo}'. Check that the linked PR exists and the assigned GitHub account has access."
+            ));
+        }
+        if resp.status == reqwest::StatusCode::UNAUTHORIZED
+            || is_github_credentials_expired_error(&err)
+        {
+            notify_github_credentials_expired(conn_mutex, record, &err, sink);
+        }
+        return Err(err);
+    }
+
+    let raw = resp.text();
+    let dto: GithubPullRequestDto = serde_json::from_str(&raw).map_err(|e| {
+        eprintln!("[github_mcp] unexpected {action} response payload: {raw}");
+        format!("GitHub API {action} returned unexpected JSON payload: {e}")
+    })?;
+    Ok(GithubPullRequestMetadata::from(dto))
+}
+
+pub async fn fetch_pull_request_metadata(
+    http: &reqwest::Client,
+    conn_mutex: &Mutex<rusqlite::Connection>,
+    project_id: i64,
+    owner: &str,
+    repo: &str,
+    pull_number: u64,
+) -> Result<GithubPullRequestMetadata, String> {
+    fetch_pull_request_metadata_with_endpoints_and_sink(
+        http,
+        conn_mutex,
+        project_id,
+        owner,
+        repo,
+        pull_number,
+        &GithubEndpoints::default(),
+        None,
+    )
+    .await
+}
+
+pub async fn fetch_pull_request_metadata_with_sink(
+    http: &reqwest::Client,
+    conn_mutex: &Mutex<rusqlite::Connection>,
+    project_id: i64,
+    owner: &str,
+    repo: &str,
+    pull_number: u64,
+    sink: Option<&dyn GithubEventSink>,
+) -> Result<GithubPullRequestMetadata, String> {
+    fetch_pull_request_metadata_with_endpoints_and_sink(
+        http,
+        conn_mutex,
+        project_id,
+        owner,
+        repo,
+        pull_number,
+        &GithubEndpoints::default(),
+        sink,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn fetch_pull_request_metadata_with_endpoints_and_sink(
+    http: &reqwest::Client,
+    conn_mutex: &Mutex<rusqlite::Connection>,
+    project_id: i64,
+    owner: &str,
+    repo: &str,
+    pull_number: u64,
+    endpoints: &GithubEndpoints,
+    sink: Option<&dyn GithubEventSink>,
+) -> Result<GithubPullRequestMetadata, String> {
+    let (record, access_token) =
+        resolve_project_github_token_strict(http, conn_mutex, project_id, endpoints, sink).await?;
+    let base = endpoints.api_base_url.trim_end_matches('/');
+    let url = format!("{base}/repos/{owner}/{repo}/pulls/{pull_number}");
+    let builder = http
+        .get(&url)
+        .header(AUTHORIZATION, format!("Bearer {access_token}"))
+        .header(ACCEPT, "application/vnd.github+json")
+        .header(USER_AGENT, "KlingKrunk")
+        .header("X-GitHub-Api-Version", "2022-11-28");
+
+    send_github_pr_rest_request(
+        http,
+        conn_mutex,
+        &record,
+        builder,
+        "fetch pull request",
+        owner,
+        repo,
+        endpoints,
+        sink,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn update_pull_request_body(
+    http: &reqwest::Client,
+    conn_mutex: &Mutex<rusqlite::Connection>,
+    project_id: i64,
+    owner: &str,
+    repo: &str,
+    pull_number: u64,
+    body: &str,
+) -> Result<String, String> {
+    update_pull_request_body_with_endpoints_and_sink(
+        http,
+        conn_mutex,
+        project_id,
+        owner,
+        repo,
+        pull_number,
+        body,
+        &GithubEndpoints::default(),
+        None,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn update_pull_request_body_with_sink(
+    http: &reqwest::Client,
+    conn_mutex: &Mutex<rusqlite::Connection>,
+    project_id: i64,
+    owner: &str,
+    repo: &str,
+    pull_number: u64,
+    body: &str,
+    sink: Option<&dyn GithubEventSink>,
+) -> Result<String, String> {
+    update_pull_request_body_with_endpoints_and_sink(
+        http,
+        conn_mutex,
+        project_id,
+        owner,
+        repo,
+        pull_number,
+        body,
+        &GithubEndpoints::default(),
+        sink,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn update_pull_request_body_with_endpoints_and_sink(
+    http: &reqwest::Client,
+    conn_mutex: &Mutex<rusqlite::Connection>,
+    project_id: i64,
+    owner: &str,
+    repo: &str,
+    pull_number: u64,
+    body: &str,
+    endpoints: &GithubEndpoints,
+    sink: Option<&dyn GithubEventSink>,
+) -> Result<String, String> {
+    let (record, access_token) =
+        resolve_project_github_token_strict(http, conn_mutex, project_id, endpoints, sink).await?;
+    let base = endpoints.api_base_url.trim_end_matches('/');
+    let url = format!("{base}/repos/{owner}/{repo}/pulls/{pull_number}");
+    let builder = http
+        .patch(&url)
+        .header(AUTHORIZATION, format!("Bearer {access_token}"))
+        .header(ACCEPT, "application/vnd.github+json")
+        .header(USER_AGENT, "KlingKrunk")
+        .header("X-GitHub-Api-Version", "2022-11-28")
+        .json(&json!({ "body": body }));
+
+    let updated = send_github_pr_rest_request(
+        http,
+        conn_mutex,
+        &record,
+        builder,
+        "update pull request",
+        owner,
+        repo,
+        endpoints,
+        sink,
+    )
+    .await?;
+    Ok(updated.html_url)
+}
+
 fn resolve_project_github_connector(
     conn_mutex: &Mutex<rusqlite::Connection>,
     project_id: i64,
@@ -4623,5 +4900,197 @@ mod tests {
             .unwrap_err();
         assert!(err.contains("valid non-empty login username"));
         assert!(tool_calls.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn fetch_and_update_pull_request_body_via_rest_and_error_paths() {
+        use crate::db::{add_project, init_schema};
+        use crate::mcp_client::HttpResponseData;
+        use std::sync::{Arc, Mutex as StdMutex};
+
+        let base = crate::test_support::tempdir().unwrap();
+        let repo_dir = base.path().join("gh-pr-repo");
+        std::fs::create_dir_all(&repo_dir).unwrap();
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+        let project = add_project(&conn, repo_dir.to_str().unwrap()).unwrap();
+        let conn_mutex = StdMutex::new(conn);
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let http = reqwest::Client::new();
+
+        // Missing connector assigned to project -> clear error
+        let missing_conn_err = rt
+            .block_on(fetch_pull_request_metadata(
+                &http,
+                &conn_mutex,
+                project.id,
+                "acme",
+                "web",
+                12,
+            ))
+            .unwrap_err();
+        assert!(missing_conn_err.contains("no GitHub account assigned"));
+
+        // Assign connected GitHub account
+        {
+            let guard = conn_mutex.lock().unwrap();
+            let conn_rec = ConnectorRecord {
+                id: "github:99".to_string(),
+                provider: "github".to_string(),
+                endpoint: MCP_ENDPOINT.to_string(),
+                status: "connected".to_string(),
+                account_name: Some("octocat".to_string()),
+                account_email: None,
+                account_id: Some("99".to_string()),
+                scope: Some("repo".to_string()),
+                tenant_id: None,
+                tenant_name: None,
+                tenant_url: None,
+                sites_json: None,
+                client_id: Some("cid".to_string()),
+                client_secret: None,
+                access_token: Some("ghu_pr_token".to_string()),
+                refresh_token: None,
+                token_expires_at: Some(9_999_999_999),
+                last_error: None,
+                updated_at: String::new(),
+                created_at: String::new(),
+            };
+            upsert_connector(&guard, &conn_rec).unwrap();
+            set_project_github_connector(&guard, project.id, Some(&conn_rec.id)).unwrap();
+        }
+
+        let requests: Arc<StdMutex<Vec<(String, String, Value)>>> =
+            Arc::new(StdMutex::new(Vec::new()));
+        let next_status: Arc<StdMutex<reqwest::StatusCode>> =
+            Arc::new(StdMutex::new(reqwest::StatusCode::OK));
+        let requests_ref = requests.clone();
+        let status_ref = next_status.clone();
+
+        let transport = HttpFallbackTransport(Arc::new(move |req: reqwest::Request| {
+            let requests_ref = requests_ref.clone();
+            let status_ref = status_ref.clone();
+            Box::pin(async move {
+                let method = req.method().as_str().to_string();
+                let url = req.url().to_string();
+                let body_val: Value = req
+                    .body()
+                    .and_then(|b| b.as_bytes())
+                    .and_then(|bytes| serde_json::from_slice(bytes).ok())
+                    .unwrap_or(Value::Null);
+                requests_ref.lock().unwrap().push((method, url, body_val));
+                let status = *status_ref.lock().unwrap();
+                if !status.is_success() {
+                    return Ok(HttpResponseData {
+                        status,
+                        headers: Default::default(),
+                        body: json!({ "message": "Boom" }).to_string().into_bytes(),
+                    });
+                }
+                let payload = json!({
+                    "html_url": "https://github.com/acme/web/pull/12",
+                    "title": "feat: login",
+                    "body": "## Old Summary",
+                    "state": "open",
+                    "base": { "ref": "main" },
+                    "head": { "ref": "feat/login" }
+                });
+                Ok(HttpResponseData {
+                    status: reqwest::StatusCode::OK,
+                    headers: Default::default(),
+                    body: payload.to_string().into_bytes(),
+                })
+            })
+        }));
+
+        let endpoints = GithubEndpoints::default().with_http_fallback(Some(transport));
+
+        let meta = rt
+            .block_on(fetch_pull_request_metadata_with_endpoints_and_sink(
+                &http,
+                &conn_mutex,
+                project.id,
+                "acme",
+                "web",
+                12,
+                &endpoints,
+                None,
+            ))
+            .unwrap();
+        assert_eq!(meta.html_url, "https://github.com/acme/web/pull/12");
+        assert_eq!(meta.body, "## Old Summary");
+        assert_eq!(meta.base_ref, "main");
+        assert_eq!(meta.head_ref, "feat/login");
+
+        let updated_url = rt
+            .block_on(update_pull_request_body_with_endpoints_and_sink(
+                &http,
+                &conn_mutex,
+                project.id,
+                "acme",
+                "web",
+                12,
+                "## Updated Summary\n- Added tests",
+                &endpoints,
+                None,
+            ))
+            .unwrap();
+        assert_eq!(updated_url, "https://github.com/acme/web/pull/12");
+
+        {
+            let recorded = requests.lock().unwrap();
+            assert_eq!(recorded.len(), 2);
+            assert_eq!(recorded[0].0, "GET");
+            assert!(recorded[0].1.ends_with("/repos/acme/web/pulls/12"));
+            assert_eq!(recorded[1].0, "PATCH");
+            assert!(recorded[1].1.ends_with("/repos/acme/web/pulls/12"));
+            assert_eq!(
+                recorded[1].2,
+                json!({ "body": "## Updated Summary\n- Added tests" })
+            );
+        }
+
+        // HTTP 500 error returns clear error
+        *next_status.lock().unwrap() = reqwest::StatusCode::INTERNAL_SERVER_ERROR;
+        let api_err = rt
+            .block_on(update_pull_request_body_with_endpoints_and_sink(
+                &http,
+                &conn_mutex,
+                project.id,
+                "acme",
+                "web",
+                12,
+                "body",
+                &endpoints,
+                None,
+            ))
+            .unwrap_err();
+        assert!(api_err.contains("GitHub API update pull request failed"));
+        assert!(api_err.contains("500"));
+
+        // HTTP 401 marks connector credentials expired
+        *next_status.lock().unwrap() = reqwest::StatusCode::UNAUTHORIZED;
+        let unauth_err = rt
+            .block_on(fetch_pull_request_metadata_with_endpoints_and_sink(
+                &http,
+                &conn_mutex,
+                project.id,
+                "acme",
+                "web",
+                12,
+                &endpoints,
+                None,
+            ))
+            .unwrap_err();
+        assert!(unauth_err.contains("401"));
+        {
+            let guard = conn_mutex.lock().unwrap();
+            let rec = get_connector(&guard, "github:99").unwrap().unwrap();
+            assert_eq!(rec.status, "error");
+        }
     }
 }

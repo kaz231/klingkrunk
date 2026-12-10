@@ -970,7 +970,7 @@ async fn get_or_load_model(
     Ok((model, cold_load, model_load_ms))
 }
 
-fn strip_think_blocks(raw: &str) -> &str {
+pub(crate) fn strip_think_blocks(raw: &str) -> &str {
     if let Some(end_idx) = raw.find("</think>") {
         &raw[end_idx + "</think>".len()..]
     } else {

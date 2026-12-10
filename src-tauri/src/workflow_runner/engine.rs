@@ -2,7 +2,7 @@ use super::claude::run_ai_agent_step;
 use super::git_step::run_commit_push_step;
 use super::github_step::run_github_mcp_step;
 use super::issue_update_step::run_issue_update_sidekick;
-use super::pr_step::run_create_pr_step;
+use super::pr_step::{run_create_pr_step, run_update_pr_description_step};
 use super::prompts::{
     format_pr_review_comments_markdown, render_agent_prompt, render_manual_prompt_placeholders,
     render_pr_review_placeholders,
@@ -720,6 +720,7 @@ pub struct WorkflowExecutionStep {
     pub github_config: Option<workflow_spec::GithubMcpStepConfig>,
     pub commit_push_config: Option<workflow_spec::CommitPushStepConfig>,
     pub create_pr_config: Option<workflow_spec::CreatePullRequestStepConfig>,
+    pub update_pr_description_config: Option<workflow_spec::UpdatePrDescriptionStepConfig>,
     pub js_script_config: Option<workflow_spec::JsScriptStepConfig>,
     pub js_install_config: Option<workflow_spec::JsInstallStepConfig>,
     pub makefile_config: Option<workflow_spec::MakefileStepConfig>,
@@ -762,6 +763,12 @@ pub(crate) fn serialize_step_config(
             .map_err(|e| e.to_string())
     } else if item.step_type == workflow_spec::STEP_TYPE_MAKEFILE {
         item.makefile_config
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(|e| e.to_string())
+    } else if item.step_type == workflow_spec::STEP_TYPE_UPDATE_PR_DESCRIPTION {
+        item.update_pr_description_config
             .as_ref()
             .map(serde_json::to_string)
             .transpose()
@@ -994,6 +1001,7 @@ fn build_github_mcp_exec_step(
         github_config: Some(cfg),
         commit_push_config: None,
         create_pr_config: None,
+        update_pr_description_config: None,
         js_script_config: None,
         js_install_config: None,
         makefile_config: None,
@@ -1017,6 +1025,7 @@ fn build_commit_push_exec_step(
         github_config: None,
         commit_push_config: Some(cfg),
         create_pr_config: None,
+        update_pr_description_config: None,
         js_script_config: None,
         js_install_config: None,
         makefile_config: None,
@@ -1040,6 +1049,7 @@ fn build_create_pr_exec_step(
         github_config: None,
         commit_push_config: None,
         create_pr_config: Some(cfg),
+        update_pr_description_config: None,
         js_script_config: None,
         js_install_config: None,
         makefile_config: None,
@@ -1063,6 +1073,7 @@ fn build_js_script_exec_step(
         github_config: None,
         commit_push_config: None,
         create_pr_config: None,
+        update_pr_description_config: None,
         js_script_config: Some(cfg),
         js_install_config: None,
         makefile_config: None,
@@ -1086,6 +1097,7 @@ fn build_js_install_exec_step(
         github_config: None,
         commit_push_config: None,
         create_pr_config: None,
+        update_pr_description_config: None,
         js_script_config: None,
         js_install_config: Some(cfg),
         makefile_config: None,
@@ -1109,9 +1121,36 @@ fn build_makefile_exec_step(
         github_config: None,
         commit_push_config: None,
         create_pr_config: None,
+        update_pr_description_config: None,
         js_script_config: None,
         js_install_config: None,
         makefile_config: Some(cfg),
+        slack_notification,
+        issue_update: None,
+    }
+}
+
+fn build_update_pr_description_exec_step(
+    s: &db::TaskStep,
+    cfg: workflow_spec::UpdatePrDescriptionStepConfig,
+    slack_notification: Option<workflow_spec::SlackNotificationConfig>,
+) -> WorkflowExecutionStep {
+    let command = step_command_from_subtitle(s, || {
+        workflow_spec::format_update_pr_description_summary(&cfg)
+    });
+    WorkflowExecutionStep {
+        step_key: s.step_key.clone(),
+        step_type: workflow_spec::STEP_TYPE_UPDATE_PR_DESCRIPTION.to_string(),
+        title: s.title.clone(),
+        command,
+        agent_config: None,
+        github_config: None,
+        commit_push_config: None,
+        create_pr_config: None,
+        update_pr_description_config: Some(cfg),
+        js_script_config: None,
+        js_install_config: None,
+        makefile_config: None,
         slack_notification,
         issue_update: None,
     }
@@ -1132,6 +1171,7 @@ fn build_ai_agent_exec_step(
         github_config: None,
         commit_push_config: None,
         create_pr_config: None,
+        update_pr_description_config: None,
         js_script_config: None,
         js_install_config: None,
         makefile_config: None,
@@ -1181,6 +1221,17 @@ fn reconstruct_workflow_execution_step(
                 workflow_spec::STEP_TYPE_MAKEFILE,
             )?;
             Ok(Some(build_makefile_exec_step(s, cfg, slack_notification)))
+        }
+        workflow_spec::STEP_TYPE_UPDATE_PR_DESCRIPTION => {
+            let cfg = parse_typed_step_config::<workflow_spec::UpdatePrDescriptionStepConfig>(
+                s,
+                workflow_spec::STEP_TYPE_UPDATE_PR_DESCRIPTION,
+            )?;
+            Ok(Some(build_update_pr_description_exec_step(
+                s,
+                cfg,
+                slack_notification,
+            )))
         }
         "ai_agent" => {
             let cfg = parse_typed_step_config::<workflow_spec::AiAgentConfig>(s, "ai_agent")?;
@@ -1235,6 +1286,7 @@ fn reconstruct_workflow_execution_step(
                     github_config: None,
                     commit_push_config: None,
                     create_pr_config: None,
+                    update_pr_description_config: None,
                     js_script_config: None,
                     js_install_config: None,
                     makefile_config: None,
@@ -1479,6 +1531,9 @@ pub fn build_manual_sub_workflow_execution_steps(
                 "js_script" => format!("JS Script {}", idx + 1),
                 "js_install" => format!("JS Install {}", idx + 1),
                 workflow_spec::STEP_TYPE_MAKEFILE => format!("Makefile {}", idx + 1),
+                workflow_spec::STEP_TYPE_UPDATE_PR_DESCRIPTION => {
+                    format!("Update PR Description {}", idx + 1)
+                }
                 _ => format!("Script {}", idx + 1),
             };
             let title = step
@@ -1522,6 +1577,11 @@ pub fn build_manual_sub_workflow_execution_steps(
                 c.args = render_manual_prompt_placeholders(&c.args, prompt);
                 c
             });
+            let update_pr_description_config =
+                step.update_pr_description_config.clone().map(|mut c| {
+                    c.prompt = render_manual_prompt_placeholders(&c.prompt, prompt);
+                    c
+                });
             let slack_notification = step.slack_notification.clone().map(|mut n| {
                 n.message_template = render_manual_prompt_placeholders(&n.message_template, prompt);
                 n
@@ -1541,6 +1601,7 @@ pub fn build_manual_sub_workflow_execution_steps(
                 github_config,
                 commit_push_config,
                 create_pr_config: None,
+                update_pr_description_config,
                 js_script_config,
                 js_install_config,
                 makefile_config,
@@ -1570,6 +1631,9 @@ pub fn build_review_sub_workflow_execution_steps(
                 "js_script" => format!("JS Script {}", idx + 1),
                 "js_install" => format!("JS Install {}", idx + 1),
                 workflow_spec::STEP_TYPE_MAKEFILE => format!("Makefile {}", idx + 1),
+                workflow_spec::STEP_TYPE_UPDATE_PR_DESCRIPTION => {
+                    format!("Update PR Description {}", idx + 1)
+                }
                 _ => format!("Script {}", idx + 1),
             };
             let title = step
@@ -1600,6 +1664,11 @@ pub fn build_review_sub_workflow_execution_steps(
                 n.message_template = render_pr_review_placeholders(&n.message_template, review);
                 n
             });
+            let update_pr_description_config =
+                step.update_pr_description_config.clone().map(|mut c| {
+                    c.prompt = render_pr_review_placeholders(&c.prompt, review);
+                    c
+                });
             let command = if step.step_type == "script" {
                 render_pr_review_placeholders(&step.command, review)
             } else {
@@ -1615,6 +1684,7 @@ pub fn build_review_sub_workflow_execution_steps(
                 github_config,
                 commit_push_config,
                 create_pr_config: None,
+                update_pr_description_config,
                 js_script_config: step.js_script_config.clone(),
                 js_install_config: step.js_install_config.clone(),
                 makefile_config: step.makefile_config.clone(),
@@ -2248,6 +2318,18 @@ impl WorkflowRunner {
                     self.finish_step(task_id, &item.step_key, "failed", Some(&item.command));
                     false
                 }
+            } else if item.step_type == workflow_spec::STEP_TYPE_UPDATE_PR_DESCRIPTION {
+                if let Some(ref cfg) = item.update_pr_description_config {
+                    run_update_pr_description_step(self, task_id, &item, worktree_path, cfg)
+                } else {
+                    self.emit_and_append_log(
+                        task_id,
+                        &item.step_key,
+                        "Missing Update PR Description step configuration.\n",
+                    );
+                    self.finish_step(task_id, &item.step_key, "failed", Some(&item.command));
+                    false
+                }
             } else {
                 run_shell_command_for_step(
                     self,
@@ -2348,6 +2430,7 @@ mod tests {
             github_config: None,
             commit_push_config: None,
             create_pr_config: None,
+            update_pr_description_config: None,
             js_script_config: None,
             js_install_config: None,
             makefile_config: None,
@@ -2466,6 +2549,7 @@ mod tests {
                 github_config: None,
                 commit_push_config: None,
                 create_pr_config: None,
+                update_pr_description_config: None,
                 js_script_config: None,
                 js_install_config: None,
                 makefile_config: None,
@@ -2484,6 +2568,7 @@ mod tests {
                 github_config: None,
                 commit_push_config: None,
                 create_pr_config: None,
+                update_pr_description_config: None,
                 js_script_config: None,
                 js_install_config: None,
                 makefile_config: None,
@@ -2565,6 +2650,7 @@ mod tests {
             github_config: None,
             commit_push_config: None,
             create_pr_config: None,
+            update_pr_description_config: None,
             js_script_config: None,
             js_install_config: None,
             makefile_config: None,
@@ -2992,6 +3078,7 @@ mod tests {
                 github_config: None,
                 commit_push_config: None,
                 create_pr_config: None,
+                update_pr_description_config: None,
                 js_script_config: None,
                 js_install_config: None,
                 makefile_config: None,
@@ -3010,6 +3097,7 @@ mod tests {
                 github_config: None,
                 commit_push_config: None,
                 create_pr_config: Some(pr_cfg.clone()),
+                update_pr_description_config: None,
                 js_script_config: None,
                 js_install_config: None,
                 makefile_config: None,
@@ -3471,6 +3559,7 @@ mod tests {
                 }),
                 commit_push_config: None,
                 create_pr_config: None,
+                update_pr_description_config: None,
                 js_script_config: None,
                 js_install_config: None,
                 makefile_config: None,
@@ -3497,6 +3586,7 @@ mod tests {
                 github_config: None,
                 commit_push_config: None,
                 create_pr_config: None,
+                update_pr_description_config: None,
                 js_script_config: None,
                 js_install_config: None,
                 makefile_config: None,
@@ -3517,6 +3607,7 @@ mod tests {
                 }),
                 commit_push_config: None,
                 create_pr_config: None,
+                update_pr_description_config: None,
                 js_script_config: None,
                 js_install_config: None,
                 makefile_config: None,
@@ -3714,6 +3805,25 @@ mod tests {
             ) -> Result<crate::github_mcp::CreatePrOutcome, String> {
                 unreachable!()
             }
+            fn get_pull_request_metadata(
+                &self,
+                _project_id: i64,
+                _owner: &str,
+                _repo: &str,
+                _pull_number: u64,
+            ) -> Result<crate::github_mcp::GithubPullRequestMetadata, String> {
+                unreachable!()
+            }
+            fn update_pull_request_body(
+                &self,
+                _project_id: i64,
+                _owner: &str,
+                _repo: &str,
+                _pull_number: u64,
+                _body: &str,
+            ) -> Result<String, String> {
+                unreachable!()
+            }
             fn send_slack_message(
                 &self,
                 _project_id: i64,
@@ -3772,6 +3882,7 @@ mod tests {
                 }),
                 commit_push_config: None,
                 create_pr_config: None,
+                update_pr_description_config: None,
                 js_script_config: None,
                 js_install_config: None,
                 makefile_config: None,
@@ -3790,6 +3901,7 @@ mod tests {
                 github_config: None,
                 commit_push_config: None,
                 create_pr_config: None,
+                update_pr_description_config: None,
                 js_script_config: None,
                 js_install_config: None,
                 makefile_config: None,
@@ -3870,6 +3982,7 @@ mod tests {
                 }),
                 commit_push_config: None,
                 create_pr_config: None,
+                update_pr_description_config: None,
                 js_script_config: None,
                 js_install_config: None,
                 makefile_config: None,
@@ -3951,6 +4064,27 @@ mod tests {
                 Err("unused".to_string())
             }
 
+            fn get_pull_request_metadata(
+                &self,
+                _project_id: i64,
+                _owner: &str,
+                _repo: &str,
+                _pull_number: u64,
+            ) -> Result<crate::github_mcp::GithubPullRequestMetadata, String> {
+                Err("unused".to_string())
+            }
+
+            fn update_pull_request_body(
+                &self,
+                _project_id: i64,
+                _owner: &str,
+                _repo: &str,
+                _pull_number: u64,
+                _body: &str,
+            ) -> Result<String, String> {
+                Err("unused".to_string())
+            }
+
             fn send_slack_message(
                 &self,
                 _project_id: i64,
@@ -4010,6 +4144,7 @@ mod tests {
                     }),
                     commit_push_config: None,
                     create_pr_config: None,
+                    update_pr_description_config: None,
                     js_script_config: None,
                     js_install_config: None,
                     makefile_config: None,
@@ -4030,6 +4165,7 @@ mod tests {
                     }),
                     commit_push_config: None,
                     create_pr_config: None,
+                    update_pr_description_config: None,
                     js_script_config: None,
                     js_install_config: None,
                     makefile_config: None,
@@ -4195,6 +4331,7 @@ mod tests {
                 github_config: None,
                 commit_push_config: None,
                 create_pr_config: None,
+                update_pr_description_config: None,
                 js_script_config: None,
                 js_install_config: None,
                 makefile_config: None,
@@ -4215,6 +4352,7 @@ mod tests {
                 github_config: None,
                 commit_push_config: None,
                 create_pr_config: None,
+                update_pr_description_config: None,
                 js_script_config: None,
                 js_install_config: None,
                 makefile_config: None,
@@ -4263,6 +4401,7 @@ mod tests {
                 github_config: None,
                 commit_push_config: None,
                 create_pr_config: None,
+                update_pr_description_config: None,
                 js_script_config: None,
                 js_install_config: None,
                 makefile_config: None,
@@ -4283,6 +4422,7 @@ mod tests {
                 github_config: None,
                 commit_push_config: None,
                 create_pr_config: None,
+                update_pr_description_config: None,
                 js_script_config: None,
                 js_install_config: None,
                 makefile_config: None,
@@ -4360,6 +4500,7 @@ mod tests {
                                 }),
                                 commit_push_config: None,
                                 create_pr_config: None,
+                                update_pr_description_config: None,
                                 js_script_config: None,
                                 js_install_config: None,
                                 makefile_config: None,
@@ -4391,6 +4532,7 @@ mod tests {
                                 }),
                                 commit_push_config: None,
                                 create_pr_config: None,
+                                update_pr_description_config: None,
                                 js_script_config: None,
                                 js_install_config: None,
                                 makefile_config: None,
@@ -4418,6 +4560,7 @@ mod tests {
                             github_config: None,
                             commit_push_config: None,
                             create_pr_config: None,
+                            update_pr_description_config: None,
                             js_script_config: None,
                             js_install_config: None,
                             makefile_config: None,
