@@ -130,4 +130,43 @@ describe("Dialog", () => {
     dialog.close();
     expect(onClose).toHaveBeenCalledTimes(1);
   });
+
+  it("ignores queued async close events after closeDialog or immediate reopen", async () => {
+    const onClose = vi.fn();
+
+    const { rerender } = render(Dialog, {
+      props: {
+        open: true,
+        title: "Async close test",
+        onClose,
+        children: snippet(`<p>Content</p>`),
+      },
+    });
+
+    const dialog = screen.getByRole("dialog", { name: "Async close test" });
+    dialog.close = function asyncClose() {
+      this.open = false;
+    };
+
+    await fireEvent.click(screen.getByRole("button", { name: "Close dialog" }));
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    await rerender({
+      open: false,
+      title: "Async close test",
+      onClose,
+      children: snippet(`<p>Content</p>`),
+    });
+    await rerender({
+      open: true,
+      title: "Async close test",
+      onClose,
+      children: snippet(`<p>Content</p>`),
+    });
+    await tick();
+
+    // Simulate a late native close event arriving after reopen
+    dialog.dispatchEvent(new Event("close"));
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
 });

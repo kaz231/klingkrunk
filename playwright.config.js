@@ -22,20 +22,6 @@ function resolvePort(rawValue, fallback = 4173) {
 }
 
 function findCachedChromiumExecutable() {
-  const envPath = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH?.trim();
-  if (envPath && fs.existsSync(envPath)) {
-    return envPath;
-  }
-
-  try {
-    const defaultExecutable = chromium.executablePath();
-    if (defaultExecutable && fs.existsSync(defaultExecutable)) {
-      return defaultExecutable;
-    }
-  } catch {
-    // Fall back to local cache / system Chrome below.
-  }
-
   const browsersRoot =
     process.env.PLAYWRIGHT_BROWSERS_PATH?.trim() ||
     path.join(os.homedir(), "Library", "Caches", "ms-playwright");
@@ -87,21 +73,40 @@ function findCachedChromiumExecutable() {
   return undefined;
 }
 
+function resolveBrowserLaunchUse() {
+  const envPath = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH?.trim();
+  if (envPath && fs.existsSync(envPath)) {
+    return { launchOptions: { executablePath: envPath } };
+  }
+
+  try {
+    const defaultExecutable = chromium.executablePath();
+    if (defaultExecutable && fs.existsSync(defaultExecutable)) {
+      // Let Playwright launch its matching headless shell natively instead of
+      // forcing the full Chrome for Testing .app via launchOptions.executablePath.
+      return {};
+    }
+  } catch {
+    // Fall back to local cache / system Chrome below.
+  }
+
+  const cachedExecutable = findCachedChromiumExecutable();
+  if (cachedExecutable) {
+    return { launchOptions: { executablePath: cachedExecutable } };
+  }
+
+  const systemChromePath =
+    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
+  return fs.existsSync(systemChromePath) ? { channel: "chrome" } : {};
+}
+
 const port = resolvePort(process.env.PLAYWRIGHT_PORT, 4173);
 const baseURL = `http://127.0.0.1:${port}`;
 const sandboxStaticMode = process.env.PLAYWRIGHT_SANDBOX_STATIC === "1";
 const includePerfSpec =
   process.env.PLAYWRIGHT_PERF === "1" ||
   process.argv.some((arg) => arg.includes("perf.spec.js"));
-const executablePath = findCachedChromiumExecutable();
-const systemChromePath =
-  "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
-
-const browserLaunchUse = executablePath
-  ? { launchOptions: { executablePath } }
-  : fs.existsSync(systemChromePath)
-    ? { channel: "chrome" }
-    : {};
+const browserLaunchUse = resolveBrowserLaunchUse();
 
 export default defineConfig({
   testDir: "./tests/e2e",

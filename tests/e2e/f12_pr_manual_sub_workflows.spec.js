@@ -20,11 +20,9 @@ test.describe("F12 — PR Manual Sub-Workflows", () => {
 
     // Add first manual sub-workflow and an AI agent step using {prompt}
     await app.workflows.attachToStep(0, "attach:manual_sub_workflow");
-    await expect(
-      app.page.getByTestId("workflow-manual-trigger-node"),
-    ).toHaveCount(1);
+    await expect(app.workflows.manualTriggerNodes).toHaveCount(1);
 
-    await app.page.getByTestId("workflow-add-node-manual").click();
+    await app.workflows.openAddManualDialog();
     await app.workflows.addDialogOption("step:ai_agent").click();
     await app.workflows.confirmAddButton.click();
     await app.workflows.drawer
@@ -32,11 +30,11 @@ test.describe("F12 — PR Manual Sub-Workflows", () => {
       .fill("Apply request: {prompt}");
 
     // Add Commit & Push and Update PR Description to the manual sub-workflow
-    await app.page.getByTestId("workflow-add-node-manual").click();
+    await app.workflows.openAddManualDialog();
     await app.workflows.addDialogOption("step:commit_push").click();
     await app.workflows.confirmAddButton.click();
 
-    await app.page.getByTestId("workflow-add-node-manual").click();
+    await app.workflows.openAddManualDialog();
     await app.workflows.addDialogOption("step:update_pr_description").click();
     await app.workflows.confirmAddButton.click();
     await app.workflows.drawer
@@ -45,9 +43,7 @@ test.describe("F12 — PR Manual Sub-Workflows", () => {
 
     // Add second manual sub-workflow -> empty names block saving and show validation error
     await app.workflows.attachToStep(0, "attach:manual_sub_workflow");
-    await expect(
-      app.page.getByTestId("workflow-manual-trigger-node"),
-    ).toHaveCount(2);
+    await expect(app.workflows.manualTriggerNodes).toHaveCount(2);
     const createBtn = app.page.getByRole("button", { name: "Create Workflow" });
     await expect(
       app.page.getByTestId("workflow-validation-error"),
@@ -61,11 +57,7 @@ test.describe("F12 — PR Manual Sub-Workflows", () => {
     await expect(createBtn).toBeDisabled();
 
     // Select first manual sub-workflow and name it
-    await app.page
-      .getByTestId("workflow-manual-trigger-node")
-      .first()
-      .locator('[role="button"][tabindex="0"]')
-      .click();
+    await app.workflows.openManualTriggerConfig(0);
     await app.page
       .getByTestId("manual-sub-workflow-name-input")
       .fill("Fix Lint");

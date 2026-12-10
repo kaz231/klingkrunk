@@ -1,7 +1,10 @@
+import { waitForSideDrawerSettled } from "./drawerSettled.js";
+
 export class TaskTimelineView {
   constructor(page) {
     this.page = page;
     this.main = page.locator("main");
+    this.sideDrawer = page.locator("aside[data-side-drawer]").first();
     this.heading = page.getByRole("heading", { name: "Execution Timeline" });
     this.emptyStateHeading = page.getByRole("heading", {
       level: 2,
@@ -86,6 +89,7 @@ export class TaskTimelineView {
   }
 
   async openReviewBranchDetails(branchIndex) {
+    await this.waitForLayoutSettled();
     await this.reviewBranchStep(branchIndex).click();
   }
 
@@ -112,16 +116,25 @@ export class TaskTimelineView {
   }
 
   async openStepLogs(titlePattern) {
+    await this.waitForLayoutSettled();
     await this.stepButton(titlePattern).click();
   }
 
   async openStepReview(titlePattern) {
+    await this.waitForLayoutSettled();
     await this.stepButton(titlePattern)
       .getByRole("button", { name: "Review", exact: true })
       .click();
   }
 
+  async waitForLayoutSettled() {
+    if ((await this.sideDrawer.count()) > 0) {
+      await waitForSideDrawerSettled(this.sideDrawer);
+    }
+  }
+
   async retryFromHere(titleText) {
+    await this.waitForLayoutSettled();
     if (titleText) {
       await this.stepCard(titleText)
         .getByRole("button", { name: "Retry from here" })
@@ -129,13 +142,16 @@ export class TaskTimelineView {
     } else {
       await this.retryFromHereButton.click();
     }
+    await this.waitForLayoutSettled();
   }
 
   async resumeClaudeSession() {
+    await this.waitForLayoutSettled();
     await this.claudeSessionButton.click();
   }
 
   async archiveAndRemoveWorktree() {
+    await this.waitForLayoutSettled();
     await this.archiveWorktreeButton.click();
   }
 
