@@ -26,6 +26,14 @@ export class TaskHeaderComponent {
     });
   }
 
+  projectLink(name) {
+    return this.root.getByRole("button", { name, exact: true });
+  }
+
+  async openProject(name) {
+    await this.projectLink(name).click();
+  }
+
   async refreshIssue() {
     await this.refreshIssueButton.click();
   }

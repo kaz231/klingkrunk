@@ -26,6 +26,7 @@
     onToggleIssueSidebar,
     onArchive,
     onOpenFolder,
+    onOpenProject,
     onRefreshIssue,
     onDelete,
     onSelectStep,
@@ -68,6 +69,7 @@
     onOpenTerminal={() => terminalsStore.openTerminalTab(task)}
     {onArchive}
     {onOpenFolder}
+    {onOpenProject}
     {onRefreshIssue}
     {onDelete}
   />

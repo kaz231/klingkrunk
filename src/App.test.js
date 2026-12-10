@@ -867,4 +867,80 @@ describe("App.svelte performance & timer guards", () => {
     });
     expect(screen.queryByTestId("pr-code-review-button")).toBeNull();
   });
+
+  it("navigates to ProjectPage when clicking project link in TaskHeader", async () => {
+    const project = {
+      id: 10,
+      name: "KlingKrunk",
+      path: "/Users/dev/Projects/klingkrunk",
+      github_connector_id: null,
+      slack_connector_id: null,
+      issue_source: "jira",
+      updated_at: "2026-11-28T10:00:00Z",
+    };
+    const task = makeTask({
+      project_id: project.id,
+      project_name: project.name,
+    });
+    setupDefaultInvoke({
+      tasks: [task],
+      projects: [project],
+      stepsByTask: { [task.id]: [makeStep()] },
+    });
+
+    render(App);
+
+    const projectBtn = await screen.findByRole("button", {
+      name: "KlingKrunk",
+    });
+    await fireEvent.click(projectBtn);
+
+    const projectPage = await screen.findByTestId("project-page");
+    expect(
+      within(projectPage).getByTestId("project-page-name").textContent?.trim(),
+    ).toBe("KlingKrunk");
+    expect(
+      within(projectPage).getByTestId("project-page-path").textContent?.trim(),
+    ).toBe(project.path);
+  });
+
+  it("falls back to Projects list via resolveProjectNav when target project does not exist", async () => {
+    const existingProject = {
+      id: 10,
+      name: "ExistingRepo",
+      path: "/Users/dev/Projects/existing-repo",
+      github_connector_id: null,
+      slack_connector_id: null,
+      issue_source: "jira",
+      updated_at: "2026-11-28T10:00:00Z",
+    };
+    const task = makeTask({
+      project_id: 999,
+      project_name: "MissingProject",
+    });
+    setupDefaultInvoke({
+      tasks: [task],
+      projects: [existingProject],
+      stepsByTask: { [task.id]: [makeStep()] },
+    });
+
+    render(App);
+
+    const projectBtn = await screen.findByRole("button", {
+      name: "MissingProject",
+    });
+    await fireEvent.click(projectBtn);
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole("heading", { level: 1, name: "Projects" }),
+      ).toBeTruthy();
+    });
+    expect(screen.queryByTestId("project-page")).toBeNull();
+    expect(
+      within(screen.getByRole("main")).getByRole("button", {
+        name: "ExistingRepo",
+      }),
+    ).toBeTruthy();
+  });
 });

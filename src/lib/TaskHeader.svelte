@@ -1,4 +1,12 @@
 <script>
+  import {
+    Badge,
+    BADGE_SIZE,
+    BADGE_VARIANT,
+    Button,
+    BUTTON_SIZE,
+    BUTTON_VARIANT,
+  } from "$lib/ui";
   import GitIcon from "./GitIcon.svelte";
   import { formatExactDate, formatRelativeTime } from "./date.js";
 
@@ -13,70 +21,77 @@
     onOpenTerminal,
     onArchive,
     onOpenFolder,
+    onOpenProject,
     onRefreshIssue,
     onDelete,
   } = $props();
+
+  let canOpenProject = $derived(
+    task?.project_id != null &&
+      task.project_id !== "" &&
+      typeof onOpenProject === "function",
+  );
 </script>
 
-<header class="w-full shrink-0 border-b border-slate-800 px-8 py-6 text-left">
-  <div class="flex flex-wrap items-start justify-between gap-4">
+<header
+  class="w-full shrink-0 border-b border-border-subtle px-ui-8 py-ui-6 text-left"
+>
+  <div class="flex flex-wrap items-start justify-between gap-ui-4">
     <div class="min-w-0 flex-1">
-      <div class="flex flex-wrap items-center gap-2.5">
+      <div class="flex flex-wrap items-center gap-ui-2-5">
         <span
-          class="rounded-md bg-sky-500/15 px-2 py-0.5 font-mono text-xs font-semibold text-sky-400 ring-1 ring-sky-500/30"
+          class="rounded-ui-md bg-accent-subtle px-ui-2 py-0.5 font-ui-mono text-ui-xs font-semibold text-accent-hover ring-1 ring-accent-border"
         >
           {task.issue_key}
         </span>
         {#if task.issue_status}
           <span
-            class="rounded-full border border-slate-700 bg-slate-900 px-2.5 py-0.5 text-xs font-medium text-slate-200"
+            class="rounded-ui-full border border-border-default bg-surface-base px-ui-2-5 py-0.5 text-ui-xs font-medium text-text-primary"
           >
             {task.issue_status}
           </span>
         {/if}
         {#if gitInfo?.is_repo}
           <span
-            class="inline-flex items-center gap-1.5 rounded-full border border-slate-700/80 bg-slate-900 px-2.5 py-0.5 text-xs font-medium text-slate-200"
+            class="inline-flex items-center gap-ui-1-5 rounded-ui-full border border-border-default bg-surface-base px-ui-2-5 py-0.5 text-ui-xs font-medium text-text-primary"
             title={gitInfo.is_detached
               ? `Detached HEAD at ${gitInfo.branch ?? "HEAD"}`
               : `Git branch: ${gitInfo.branch ?? "unknown"}`}
           >
-            <GitIcon class="h-3.5 w-3.5 shrink-0 text-orange-400" />
-            <span class="font-mono">
+            <GitIcon class="size-3.5 shrink-0 text-status-warning" />
+            <span class="font-ui-mono">
               {gitInfo.branch ?? "HEAD"}
             </span>
             {#if gitInfo.is_detached}
-              <span class="text-[10px] text-amber-400">(detached)</span>
+              <span class="text-2xs text-status-warning-hover">(detached)</span>
             {/if}
           </span>
         {/if}
         {#if task.archived_at}
-          <span
-            class="inline-flex items-center gap-1 rounded-full border border-amber-500/40 bg-amber-500/15 px-2.5 py-0.5 text-xs font-medium text-amber-300"
-          >
+          <Badge variant={BADGE_VARIANT.WARNING} size={BADGE_SIZE.SM}>
             Archived
-          </span>
+          </Badge>
         {/if}
       </div>
 
-      <div class="mt-2.5 flex flex-wrap items-center gap-2.5">
-        <h1 class="text-xl font-bold tracking-tight text-white">
+      <div class="mt-ui-2-5 flex flex-wrap items-center gap-ui-2-5">
+        <h1 class="text-ui-xl font-bold tracking-tight text-text-strong">
           {task.issue_summary}
         </h1>
 
-        <div class="flex items-center gap-1.5">
-          <button
-            type="button"
+        <div class="flex items-center gap-ui-1-5">
+          <Button
+            variant={issueSidebarOpen
+              ? BUTTON_VARIANT.SUBTLE
+              : BUTTON_VARIANT.SECONDARY}
+            size={BUTTON_SIZE.SM}
             onclick={() => onToggleIssueSidebar?.()}
             aria-label="Toggle issue description"
             aria-pressed={issueSidebarOpen}
             title="View issue description"
-            class="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md border px-2 text-xs font-medium transition focus-visible:ring-2 focus-visible:ring-sky-500 focus-visible:outline-none {issueSidebarOpen
-              ? 'border-sky-500/50 bg-sky-500/15 text-sky-300'
-              : 'border-slate-700/80 bg-slate-900 text-slate-300 hover:border-slate-600 hover:bg-slate-800 hover:text-white'}"
           >
             <svg
-              class="h-3.5 w-3.5 shrink-0"
+              class="size-3.5 shrink-0"
               viewBox="0 0 20 20"
               fill="currentColor"
               aria-hidden="true"
@@ -90,51 +105,62 @@
             <span>
               {task.issue_provider === "github" ? "GitHub" : "Jira"}
             </span>
-          </button>
+          </Button>
 
           {#if !task.archived_at && task.worktree_path}
-            <button
-              type="button"
+            <Button
+              variant={BUTTON_VARIANT.SECONDARY}
+              size={BUTTON_SIZE.SM}
               onclick={() => onOpenTerminal?.()}
               aria-label="Open Terminal in Worktree"
               title="Open Terminal in Worktree"
-              class="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md border border-slate-700/80 bg-slate-900 px-2 text-xs font-medium text-slate-300 transition hover:border-slate-600 hover:bg-slate-800 hover:text-white focus-visible:ring-2 focus-visible:ring-sky-500 focus-visible:outline-none"
             >
               <span
-                class="font-mono text-[11px] text-sky-400"
+                class="font-ui-mono text-caption text-accent-hover"
                 aria-hidden="true"
               >
                 &gt;_
               </span>
               <span>Terminal</span>
-            </button>
+            </Button>
           {/if}
 
           {#if !task.archived_at}
-            <button
-              type="button"
+            <Button
+              variant={BUTTON_VARIANT.SECONDARY}
+              size={BUTTON_SIZE.SM}
               onclick={() => onArchive?.()}
               disabled={archiving}
               aria-label="Archive task and remove worktree"
               title="Archive task and remove worktree"
-              class="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md border border-slate-700/80 bg-slate-900 px-2 text-xs font-medium text-slate-300 transition hover:border-slate-600 hover:bg-slate-800 hover:text-white focus-visible:ring-2 focus-visible:ring-sky-500 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50"
             >
               <span>
                 {archiving ? "Archiving..." : "Archive"}
               </span>
-            </button>
+            </Button>
           {/if}
         </div>
       </div>
 
       <div
-        class="mt-3 flex flex-wrap items-center gap-x-6 gap-y-2 text-xs text-slate-500"
+        class="mt-ui-3 flex flex-wrap items-center gap-x-ui-6 gap-y-ui-2 text-ui-xs text-text-subtle"
       >
         <span>
           Project:
-          <span class="font-medium text-slate-300">
-            {task.project_name}
-          </span>
+          {#if canOpenProject}
+            <button
+              type="button"
+              onclick={() => onOpenProject(task.project_id)}
+              title={`Open ${task.project_name} project`}
+              class="cursor-pointer rounded-ui-sm font-medium text-accent-hover transition hover:underline focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:outline-none"
+            >
+              {task.project_name}
+            </button>
+          {:else}
+            <span class="font-medium text-text-secondary">
+              {task.project_name}
+            </span>
+          {/if}
         </span>
         {#if !task.archived_at && task.worktree_path}
           <span>
@@ -143,7 +169,7 @@
               type="button"
               onclick={() => onOpenFolder?.(task.worktree_path)}
               title="Open worktree folder in Finder"
-              class="cursor-pointer rounded font-mono text-sky-400 transition hover:text-sky-300 hover:underline focus-visible:ring-2 focus-visible:ring-sky-500 focus-visible:outline-none"
+              class="cursor-pointer rounded-ui-sm font-ui-mono text-accent-hover transition hover:underline focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:outline-none"
             >
               {task.worktree_path}
             </button>
@@ -154,7 +180,7 @@
           <time
             datetime={task.updated_at}
             title={formatExactDate(task.updated_at)}
-            class="text-slate-300"
+            class="text-text-secondary"
           >
             {formatRelativeTime(task.updated_at, now)}
           </time>
@@ -162,22 +188,22 @@
       </div>
     </div>
 
-    <div class="flex shrink-0 items-center gap-2">
-      <button
-        type="button"
+    <div class="flex shrink-0 items-center gap-ui-2">
+      <Button
+        variant={BUTTON_VARIANT.SECONDARY}
+        size={BUTTON_SIZE.SM}
         onclick={() => onRefreshIssue?.()}
         disabled={refreshingIssue}
-        class="cursor-pointer rounded-lg border border-slate-700/80 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-300 transition hover:border-slate-600 hover:bg-slate-800 hover:text-white focus-visible:ring-2 focus-visible:ring-sky-500 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50"
       >
         {refreshingIssue ? "Refreshing..." : "Refresh Issue"}
-      </button>
-      <button
-        type="button"
+      </Button>
+      <Button
+        variant={BUTTON_VARIANT.DANGER}
+        size={BUTTON_SIZE.SM}
         onclick={() => onDelete?.()}
-        class="cursor-pointer rounded-lg border border-slate-800 bg-slate-900/80 px-3 py-1.5 text-xs font-medium text-slate-400 transition hover:border-rose-500/40 hover:bg-rose-500/10 hover:text-rose-300 focus-visible:ring-2 focus-visible:ring-rose-500 focus-visible:outline-none"
       >
         Delete
-      </button>
+      </Button>
     </div>
   </div>
 </header>

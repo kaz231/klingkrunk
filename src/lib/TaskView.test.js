@@ -102,4 +102,22 @@ describe("TaskView.svelte", () => {
     expect(tabs[1].title).toBe("Claude Session");
     expect(tabs[1].initialCommand).toBe("claude --resume 'sess-123'");
   });
+
+  it("forwards onOpenProject from TaskView to TaskHeader", async () => {
+    const terminalsStore = createTerminalsStore();
+    const onOpenProject = vi.fn();
+
+    render(TaskView, {
+      props: {
+        task: sampleTask,
+        steps: sampleSteps,
+        onOpenProject,
+      },
+      context: new Map([[TERMINALS_CONTEXT_KEY, terminalsStore]]),
+    });
+
+    await fireEvent.click(screen.getByRole("button", { name: "KlingKrunk" }));
+    expect(onOpenProject).toHaveBeenCalledTimes(1);
+    expect(onOpenProject).toHaveBeenCalledWith(sampleTask.project_id);
+  });
 });
