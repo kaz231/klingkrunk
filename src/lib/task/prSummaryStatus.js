@@ -1,21 +1,12 @@
 // @ts-check
 import { PR_STATE } from "../prCodeReview.js";
+import { PR_CHECKS_STATUS, PR_REVIEW_STATUS } from "../prStatus.js";
 import { hasResolvedCommentCounts } from "../stepStatus.js";
+
+export { PR_CHECKS_STATUS, PR_REVIEW_STATUS };
 
 const PR_STEP_CONFIG_SUFFIX_RE = /\s*\((?:Draft|Open)\s*(?:->|→)\s*[^)]+\)\s*$/;
 const DEFAULT_PR_STEP_TITLE = "Create PR";
-
-export const PR_CHECKS_STATUS = Object.freeze({
-  FAILED: "failed",
-  RUNNING: "running",
-  PASSED: "passed",
-  NONE: "none",
-});
-
-export const PR_REVIEW_STATUS = Object.freeze({
-  CHANGES_REQUESTED: "changes_requested",
-  APPROVED: "approved",
-});
 
 export const PR_SUMMARY_TONE = Object.freeze({
   PENDING: "pending",

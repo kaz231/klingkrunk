@@ -1,24 +1,10 @@
 <script module>
-  import { BADGE_VARIANT } from "$lib/ui";
-  import { PR_STATE } from "../prCodeReview.js";
-  import { PR_CHECKS_STATUS, PR_REVIEW_STATUS } from "./prSummaryStatus.js";
-
-  const PR_STATE_BADGE_VARIANT = Object.freeze({
-    [PR_STATE.MERGED]: BADGE_VARIANT.HIGHLIGHT,
-    [PR_STATE.CLOSED]: BADGE_VARIANT.DANGER,
-    [PR_STATE.DRAFT]: BADGE_VARIANT.NEUTRAL,
-  });
-
-  const PR_CHECKS_BADGE_VARIANT = Object.freeze({
-    [PR_CHECKS_STATUS.FAILED]: BADGE_VARIANT.DANGER,
-    [PR_CHECKS_STATUS.RUNNING]: BADGE_VARIANT.WARNING,
-    [PR_CHECKS_STATUS.PASSED]: BADGE_VARIANT.SUCCESS,
-  });
-
-  const PR_REVIEW_BADGE_VARIANT = Object.freeze({
-    [PR_REVIEW_STATUS.CHANGES_REQUESTED]: BADGE_VARIANT.WARNING,
-    [PR_REVIEW_STATUS.APPROVED]: BADGE_VARIANT.SUCCESS,
-  });
+  import {
+    PR_CHECKS_BADGE_VARIANT,
+    PR_CHECKS_STATUS,
+    PR_REVIEW_BADGE_VARIANT,
+    PR_STATE_BADGE_VARIANT,
+  } from "../prStatus.js";
 
   const REFRESH_SPIN_MIN_MS = 450;
 </script>
@@ -26,6 +12,7 @@
 <script>
   import {
     BADGE_SIZE,
+    BADGE_VARIANT,
     Badge,
     BUTTON_SIZE,
     BUTTON_VARIANT,

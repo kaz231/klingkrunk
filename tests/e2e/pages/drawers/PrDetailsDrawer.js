@@ -8,6 +8,10 @@ export class PrDetailsDrawer {
     });
     this.refreshButton = this.root.getByRole("button", { name: "Refresh" });
     this.commentsBadge = this.root.getByTestId("pr-drawer-comments-badge");
+    this.reviewItems = this.root.getByTestId("pr-drawer-review-item");
+    this.reviewBodies = this.root.getByTestId("pr-drawer-review-body");
+    this.commentItems = this.root.getByTestId("pr-drawer-comment-item");
+    this.commentBodies = this.root.getByTestId("pr-drawer-comment-body");
   }
 
   sectionHeading(name) {

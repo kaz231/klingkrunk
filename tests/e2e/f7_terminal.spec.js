@@ -222,7 +222,7 @@ test.describe("Tier 1 — F7 Embedded PTY Terminal & Tabs Core Flows", () => {
   }) => {
     await app.boot(createPopulatedSeed());
 
-    await app.taskHeader.openTerminal();
+    await app.taskTabs.openNewTerminalTab();
     await expect
       .poll(async () => (await app.getCalls("spawn_terminal")).length)
       .toBe(1);

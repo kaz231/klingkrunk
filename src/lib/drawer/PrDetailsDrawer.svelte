@@ -1,15 +1,59 @@
+<script module>
+  import { BADGE_VARIANT } from "$lib/ui";
+  import {
+    PR_CHECKS_BADGE_VARIANT,
+    PR_CHECKS_STATUS,
+    PR_REVIEW_BADGE_VARIANT,
+    PR_REVIEW_STATUS,
+    PR_STATE_BADGE_VARIANT,
+  } from "../prStatus.js";
+
+  const PR_CHECKS_LABEL = Object.freeze({
+    [PR_CHECKS_STATUS.FAILED]: "Failed",
+    [PR_CHECKS_STATUS.RUNNING]: "Running",
+    [PR_CHECKS_STATUS.PASSED]: "All passed",
+  });
+
+  const REVIEW_ITEM_STATE = Object.freeze({
+    APPROVED: "APPROVED",
+    CHANGES_REQUESTED: "CHANGES_REQUESTED",
+    DISMISSED: "DISMISSED",
+  });
+
+  const REVIEW_ITEM_BADGE_VARIANT = Object.freeze({
+    [REVIEW_ITEM_STATE.APPROVED]: BADGE_VARIANT.SUCCESS,
+    [REVIEW_ITEM_STATE.CHANGES_REQUESTED]: BADGE_VARIANT.WARNING,
+  });
+
+  const REVIEW_ITEM_LABEL = Object.freeze({
+    [REVIEW_ITEM_STATE.APPROVED]: "Approved",
+    [REVIEW_ITEM_STATE.CHANGES_REQUESTED]: "Changes requested",
+    [REVIEW_ITEM_STATE.DISMISSED]: "Dismissed",
+  });
+
+  const PR_COMMENT_KIND = Object.freeze({
+    REVIEW: "review",
+  });
+</script>
+
 <script>
+  import {
+    Alert,
+    ALERT_SIZE,
+    ALERT_VARIANT,
+    Badge,
+    BADGE_SIZE,
+    Button,
+    BUTTON_SIZE,
+    BUTTON_VARIANT,
+  } from "$lib/ui";
   import { formatExactDate } from "../date.js";
   import { safeHttpUrl } from "../format.js";
+  import MarkdownContent from "../MarkdownContent.svelte";
   import {
     hasResolvedCommentCounts,
-    prChecksBadgeClasses,
-    prCommentResolutionBadgeClasses,
     prCommentResolutionLabel,
-    prCommentsBadgeClasses,
     prCommentsLabel,
-    prReviewBadgeClasses,
-    prStateBadgeClasses,
     prStateLabel,
   } from "../stepStatus.js";
 
@@ -22,65 +66,69 @@
   } = $props();
 
   let safePrDetailsUrl = $derived(safeHttpUrl(prDetails?.url));
+  let allCommentsResolved = $derived(
+    hasResolvedCommentCounts(prDetails) &&
+      prDetails.resolved_comments_count === prDetails.review_threads_count,
+  );
 </script>
 
-<div class="min-h-0 flex-1 overflow-y-auto px-5 py-5">
+<div class="min-h-0 flex-1 overflow-y-auto p-ui-5">
   {#if prError}
-    <div
-      class="mb-4 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-300"
-    >
+    <Alert variant={ALERT_VARIANT.DANGER} size={ALERT_SIZE.SM} class="mb-ui-4">
       {prError}
-    </div>
+    </Alert>
   {/if}
 
   {#if prLoading && !prDetails}
     <div
-      class="flex items-center gap-2 rounded-lg border border-slate-800 bg-slate-950/60 px-4 py-6 text-xs text-slate-400"
+      class="flex items-center gap-ui-2 rounded-ui-lg border border-border-subtle bg-surface-canvas/60 px-ui-4 py-ui-6 text-ui-xs text-text-muted"
     >
-      <span class="h-2 w-2 animate-pulse rounded-full bg-sky-400"></span>
+      <span class="size-2 animate-pulse rounded-ui-full bg-accent-hover"></span>
       <span>Fetching pull request details from GitHub...</span>
     </div>
   {:else if prDetails}
-    <div class="rounded-lg border border-slate-800 bg-slate-950/60 p-4">
-      <div class="flex items-start justify-between gap-3">
+    <div
+      class="rounded-ui-lg border border-border-subtle bg-surface-canvas/60 p-ui-4"
+    >
+      <div class="flex items-start justify-between gap-ui-3">
         <div class="min-w-0">
-          <div class="flex flex-wrap items-center gap-2">
-            <span
-              class="inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-medium {prStateBadgeClasses(
-                prDetails.state,
-              )}"
+          <div class="flex flex-wrap items-center gap-ui-2">
+            <Badge
+              variant={PR_STATE_BADGE_VARIANT[prDetails.state] ??
+                BADGE_VARIANT.SUCCESS}
+              size={BADGE_SIZE.SM}
             >
               {prStateLabel(prDetails.state)}
-            </span>
-            <span class="font-mono text-xs text-slate-400">
+            </Badge>
+            <span class="font-ui-mono text-ui-xs text-text-muted">
               #{prDetails.number}
             </span>
             {#if prDetails.author}
-              <span class="text-xs text-slate-400">
+              <span class="text-ui-xs text-text-muted">
                 by @{prDetails.author}
               </span>
             {/if}
           </div>
-          <h2 class="mt-2 text-sm font-semibold text-white">
+          <h2 class="mt-ui-2 text-ui-sm font-semibold text-text-strong">
             {prDetails.title}
           </h2>
         </div>
 
-        <div class="flex shrink-0 items-center gap-2">
-          <button
-            type="button"
+        <div class="flex shrink-0 items-center gap-ui-2">
+          <Button
+            variant={BUTTON_VARIANT.SECONDARY}
+            size={BUTTON_SIZE.SM}
             onclick={() => onRefreshPr?.()}
             disabled={prLoading}
-            class="cursor-pointer rounded-md border border-slate-700/80 bg-slate-900 px-2.5 py-1 text-xs font-medium text-slate-300 transition hover:border-slate-600 hover:bg-slate-800 hover:text-white disabled:cursor-not-allowed disabled:opacity-50"
           >
             {prLoading ? "Refreshing..." : "Refresh"}
-          </button>
+          </Button>
           {#if safePrDetailsUrl}
             <a
               href={safePrDetailsUrl}
               target="_blank"
               rel="noopener noreferrer"
-              class="shrink-0 text-xs font-medium text-teal-400 transition hover:text-teal-300 hover:underline"
+              class="shrink-0 text-ui-xs font-medium text-accent-info-hover transition hover:text-accent-info-text hover:underline"
             >
               Open &nearr;
             </a>
@@ -90,16 +138,16 @@
 
       {#if prDetails.head_ref && prDetails.base_ref}
         <div
-          class="mt-3 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-400"
+          class="mt-ui-3 flex flex-wrap items-center gap-ui-1-5 text-caption text-text-muted"
         >
           <span
-            class="rounded bg-slate-900 px-1.5 py-0.5 font-mono text-slate-300 ring-1 ring-slate-800"
+            class="rounded-ui-sm bg-surface-base px-ui-1-5 py-0.5 font-ui-mono text-text-secondary ring-1 ring-border-subtle"
           >
             {prDetails.head_ref}
           </span>
           <span>&rarr;</span>
           <span
-            class="rounded bg-slate-900 px-1.5 py-0.5 font-mono text-slate-300 ring-1 ring-slate-800"
+            class="rounded-ui-sm bg-surface-base px-ui-1-5 py-0.5 font-ui-mono text-text-secondary ring-1 ring-border-subtle"
           >
             {prDetails.base_ref}
           </span>
@@ -108,67 +156,63 @@
     </div>
 
     <!-- Checks -->
-    <section class="mt-5">
-      <div class="flex items-center justify-between gap-2">
-        <h3 class="text-xs font-medium tracking-wide text-slate-400 uppercase">
+    <section class="mt-ui-5">
+      <div class="flex items-center justify-between gap-ui-2">
+        <h3
+          class="text-ui-xs font-medium tracking-wide text-text-muted uppercase"
+        >
           Checks ({prDetails.checks.length})
         </h3>
-        <span
-          class="rounded-full border px-2 py-0.5 text-[11px] font-medium {prChecksBadgeClasses(
-            prDetails.checks_status,
-          )}"
+        <Badge
+          variant={PR_CHECKS_BADGE_VARIANT[prDetails.checks_status] ??
+            BADGE_VARIANT.NEUTRAL}
+          size={BADGE_SIZE.SM}
         >
-          {prDetails.checks_status === "failed"
-            ? "Failed"
-            : prDetails.checks_status === "running"
-              ? "Running"
-              : prDetails.checks_status === "passed"
-                ? "All passed"
-                : "None"}
-        </span>
+          {PR_CHECKS_LABEL[prDetails.checks_status] ?? "None"}
+        </Badge>
       </div>
 
       {#if prDetails.checks.length === 0}
-        <p class="mt-2 text-xs text-slate-500 italic">
+        <p class="mt-ui-2 text-ui-xs text-text-subtle italic">
           No check runs reported for this PR.
         </p>
       {:else}
         <ul
-          class="mt-2.5 divide-y divide-slate-800/80 overflow-hidden rounded-lg border border-slate-800 bg-slate-950/50"
+          class="mt-ui-2-5 divide-y divide-border-subtle/80 overflow-hidden rounded-ui-lg border border-border-subtle bg-surface-canvas/50"
         >
           {#each prDetails.checks as check, i (check.id ?? `${check.name}-${i}`)}
             {@const safeCheckUrl = safeHttpUrl(check.details_url)}
             <li
-              class="flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs"
+              class="flex items-center justify-between gap-ui-3 px-ui-3-5 py-ui-2-5 text-ui-xs"
             >
-              <div class="flex min-w-0 items-center gap-2.5">
-                {#if check.status === "passed"}
+              <div class="flex min-w-0 items-center gap-ui-2-5">
+                {#if check.status === PR_CHECKS_STATUS.PASSED}
                   <span
-                    class="h-2 w-2 shrink-0 rounded-full bg-emerald-400"
+                    class="size-2 shrink-0 rounded-ui-full bg-status-success-hover"
                     title="Passed"
                   ></span>
-                {:else if check.status === "failed"}
+                {:else if check.status === PR_CHECKS_STATUS.FAILED}
                   <span
-                    class="h-2 w-2 shrink-0 rounded-full bg-rose-400"
+                    class="size-2 shrink-0 rounded-ui-full bg-status-danger-hover"
                     title="Failed"
                   ></span>
-                {:else if check.status === "running"}
+                {:else if check.status === PR_CHECKS_STATUS.RUNNING}
                   <span
-                    class="h-2 w-2 shrink-0 animate-pulse rounded-full bg-amber-400"
+                    class="size-2 shrink-0 animate-pulse rounded-ui-full bg-status-warning-hover"
                     title="Running"
                   ></span>
                 {:else}
                   <span
-                    class="h-2 w-2 shrink-0 rounded-full bg-slate-500"
+                    class="size-2 shrink-0 rounded-ui-full bg-text-subtle"
                     title={check.raw_status}
                   ></span>
                 {/if}
-                <span class="truncate font-medium text-slate-200">
+                <span class="truncate font-medium text-text-primary">
                   {check.name}
                 </span>
               </div>
-              <div class="flex shrink-0 items-center gap-2.5">
-                <span class="font-mono text-[11px] text-slate-400">
+              <div class="flex shrink-0 items-center gap-ui-2-5">
+                <span class="font-ui-mono text-caption text-text-muted">
                   {check.conclusion ?? check.raw_status}
                 </span>
                 {#if safeCheckUrl}
@@ -176,7 +220,7 @@
                     href={safeCheckUrl}
                     target="_blank"
                     rel="noopener noreferrer"
-                    class="text-[11px] font-medium text-sky-400 hover:text-sky-300 hover:underline"
+                    class="text-caption font-medium text-accent-hover hover:text-accent-primary hover:underline"
                   >
                     Details &nearr;
                   </a>
@@ -189,63 +233,55 @@
     </section>
 
     <!-- Reviews -->
-    <section class="mt-5">
-      <div class="flex items-center justify-between gap-2">
-        <h3 class="text-xs font-medium tracking-wide text-slate-400 uppercase">
+    <section class="mt-ui-5">
+      <div class="flex items-center justify-between gap-ui-2">
+        <h3
+          class="text-ui-xs font-medium tracking-wide text-text-muted uppercase"
+        >
           Reviews ({prDetails.reviews.length})
         </h3>
-        <span
-          class="rounded-full border px-2 py-0.5 text-[11px] font-medium {prReviewBadgeClasses(
-            prDetails.review_status,
-          )}"
+        <Badge
+          variant={PR_REVIEW_BADGE_VARIANT[prDetails.review_status] ??
+            BADGE_VARIANT.NEUTRAL}
+          size={BADGE_SIZE.SM}
         >
-          {prDetails.review_status === "changes_requested"
+          {prDetails.review_status === PR_REVIEW_STATUS.CHANGES_REQUESTED
             ? "Changes requested"
-            : prDetails.review_status === "approved"
+            : prDetails.review_status === PR_REVIEW_STATUS.APPROVED
               ? `${prDetails.approvals_count} approved`
               : "No reviews"}
-        </span>
+        </Badge>
       </div>
 
       {#if prDetails.reviews.length === 0}
-        <p class="mt-2 text-xs text-slate-500 italic">
+        <p class="mt-ui-2 text-ui-xs text-text-subtle italic">
           No reviews submitted yet.
         </p>
       {:else}
-        <ul class="mt-2.5 space-y-2">
+        <ul class="mt-ui-2-5 space-y-ui-2">
           {#each prDetails.reviews as review, i (review.id ?? `${review.author}-${i}`)}
             {@const safeReviewUrl = safeHttpUrl(review.html_url)}
-            {@const revBadge =
-              review.state === "APPROVED"
-                ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-300"
-                : review.state === "CHANGES_REQUESTED"
-                  ? "border-amber-500/35 bg-amber-500/10 text-amber-300"
-                  : "border-slate-700 bg-slate-800/80 text-slate-300"}
-            {@const revLabel =
-              review.state === "APPROVED"
-                ? "Approved"
-                : review.state === "CHANGES_REQUESTED"
-                  ? "Changes requested"
-                  : review.state === "DISMISSED"
-                    ? "Dismissed"
-                    : "Commented"}
             <li
-              class="rounded-lg border border-slate-800 bg-slate-950/50 px-3.5 py-2.5 text-xs"
+              data-testid="pr-drawer-review-item"
+              class="rounded-ui-lg border border-border-subtle bg-surface-canvas/50 px-ui-3-5 py-ui-2-5 text-ui-xs"
             >
-              <div class="flex items-center justify-between gap-2">
-                <div class="flex items-center gap-2">
-                  <span class="font-medium text-slate-200">
+              <div class="flex items-center justify-between gap-ui-2">
+                <div class="flex items-center gap-ui-2">
+                  <span class="font-medium text-text-primary">
                     @{review.author}
                   </span>
-                  <span
-                    class="rounded-full border px-2 py-0.5 text-[10px] font-medium {revBadge}"
+                  <Badge
+                    variant={REVIEW_ITEM_BADGE_VARIANT[review.state] ??
+                      BADGE_VARIANT.NEUTRAL}
+                    size={BADGE_SIZE.SM}
+                    class="text-2xs"
                   >
-                    {revLabel}
-                  </span>
+                    {REVIEW_ITEM_LABEL[review.state] ?? "Commented"}
+                  </Badge>
                 </div>
-                <div class="flex items-center gap-2">
+                <div class="flex items-center gap-ui-2">
                   {#if review.submitted_at}
-                    <span class="text-[11px] text-slate-500">
+                    <span class="text-caption text-text-subtle">
                       {formatExactDate(review.submitted_at)}
                     </span>
                   {/if}
@@ -254,19 +290,17 @@
                       href={safeReviewUrl}
                       target="_blank"
                       rel="noopener noreferrer"
-                      class="text-[11px] font-medium text-sky-400 hover:text-sky-300 hover:underline"
+                      class="text-caption font-medium text-accent-hover hover:text-accent-primary hover:underline"
                     >
                       &nearr;
                     </a>
                   {/if}
                 </div>
               </div>
-              {#if review.body}
-                <p
-                  class="mt-1.5 text-xs leading-relaxed whitespace-pre-wrap text-slate-300"
-                >
-                  {review.body}
-                </p>
+              {#if typeof review.body === "string" && review.body.trim()}
+                <div data-testid="pr-drawer-review-body" class="mt-ui-1-5">
+                  <MarkdownContent content={review.body} />
+                </div>
               {/if}
             </li>
           {/each}
@@ -275,64 +309,71 @@
     </section>
 
     <!-- Comments -->
-    <section class="mt-5">
-      <div class="flex items-center justify-between gap-2">
-        <h3 class="text-xs font-medium tracking-wide text-slate-400 uppercase">
+    <section class="mt-ui-5">
+      <div class="flex items-center justify-between gap-ui-2">
+        <h3
+          class="text-ui-xs font-medium tracking-wide text-text-muted uppercase"
+        >
           Comments ({prDetails.comments_count})
         </h3>
         {#if hasResolvedCommentCounts(prDetails)}
-          <span
+          <Badge
             data-testid="pr-drawer-comments-badge"
-            class="rounded-full border px-2 py-0.5 text-[11px] font-medium {prCommentsBadgeClasses(
-              prDetails.resolved_comments_count,
-              prDetails.review_threads_count,
-            )}"
+            variant={allCommentsResolved
+              ? BADGE_VARIANT.SUCCESS
+              : BADGE_VARIANT.NEUTRAL}
+            size={BADGE_SIZE.SM}
           >
             {prCommentsLabel(prDetails)}
-          </span>
+          </Badge>
         {/if}
       </div>
 
       {#if prDetails.comments.length === 0}
-        <p class="mt-2 text-xs text-slate-500 italic">No comments yet.</p>
+        <p class="mt-ui-2 text-ui-xs text-text-subtle italic">
+          No comments yet.
+        </p>
       {:else}
-        <ul class="mt-2.5 space-y-2.5">
+        <ul class="mt-ui-2-5 space-y-ui-2-5">
           {#each prDetails.comments as comment, i (comment.id ?? `${comment.kind}-${i}`)}
             {@const safeCommentUrl = safeHttpUrl(comment.html_url)}
             <li
-              class="rounded-lg border border-slate-800 bg-slate-950/50 px-3.5 py-3 text-xs"
+              data-testid="pr-drawer-comment-item"
+              class="rounded-ui-lg border border-border-subtle bg-surface-canvas/50 px-ui-3-5 py-ui-3 text-ui-xs"
             >
-              <div class="flex flex-wrap items-center justify-between gap-2">
-                <div class="flex flex-wrap items-center gap-2">
-                  <span class="font-medium text-slate-200">
+              <div class="flex flex-wrap items-center justify-between gap-ui-2">
+                <div class="flex flex-wrap items-center gap-ui-2">
+                  <span class="font-medium text-text-primary">
                     @{comment.author}
                   </span>
-                  {#if comment.kind === "review" && comment.path}
+                  {#if comment.kind === PR_COMMENT_KIND.REVIEW && comment.path}
                     <span
-                      class="rounded bg-slate-900 px-1.5 py-0.5 font-mono text-[10px] text-sky-300 ring-1 ring-slate-800"
+                      class="rounded-ui-sm bg-surface-base px-ui-1-5 py-0.5 font-ui-mono text-2xs text-accent-hover ring-1 ring-border-subtle"
                     >
                       {comment.path}{comment.line ? `:${comment.line}` : ""}
                     </span>
                   {:else}
                     <span
-                      class="rounded bg-slate-900 px-1.5 py-0.5 text-[10px] text-slate-400 ring-1 ring-slate-800"
+                      class="rounded-ui-sm bg-surface-base px-ui-1-5 py-0.5 text-2xs text-text-muted ring-1 ring-border-subtle"
                     >
                       Conversation
                     </span>
                   {/if}
                   {#if typeof comment.is_resolved === "boolean"}
-                    <span
-                      class="rounded-full border px-2 py-0.5 text-[10px] font-medium {prCommentResolutionBadgeClasses(
-                        comment.is_resolved,
-                      )}"
+                    <Badge
+                      variant={comment.is_resolved
+                        ? BADGE_VARIANT.SUCCESS
+                        : BADGE_VARIANT.NEUTRAL}
+                      size={BADGE_SIZE.SM}
+                      class="text-2xs"
                     >
                       {prCommentResolutionLabel(comment.is_resolved)}
-                    </span>
+                    </Badge>
                   {/if}
                 </div>
-                <div class="flex items-center gap-2">
+                <div class="flex items-center gap-ui-2">
                   {#if comment.created_at}
-                    <span class="text-[11px] text-slate-500">
+                    <span class="text-caption text-text-subtle">
                       {formatExactDate(comment.created_at)}
                     </span>
                   {/if}
@@ -341,18 +382,18 @@
                       href={safeCommentUrl}
                       target="_blank"
                       rel="noopener noreferrer"
-                      class="text-[11px] font-medium text-sky-400 hover:text-sky-300 hover:underline"
+                      class="text-caption font-medium text-accent-hover hover:text-accent-primary hover:underline"
                     >
                       &nearr;
                     </a>
                   {/if}
                 </div>
               </div>
-              <p
-                class="mt-2 text-xs leading-relaxed whitespace-pre-wrap text-slate-300"
-              >
-                {comment.body}
-              </p>
+              {#if typeof comment.body === "string" && comment.body.trim()}
+                <div data-testid="pr-drawer-comment-body" class="mt-ui-2">
+                  <MarkdownContent content={comment.body} />
+                </div>
+              {/if}
             </li>
           {/each}
         </ul>
@@ -361,21 +402,23 @@
   {:else if task.pr_url}
     {@const safeFallbackPrUrl = safeHttpUrl(task.pr_url)}
     <div
-      class="rounded-lg border border-slate-800 bg-slate-950/60 p-4 text-xs text-slate-300"
+      class="rounded-ui-lg border border-border-subtle bg-surface-canvas/60 p-ui-4 text-ui-xs text-text-secondary"
     >
-      <p class="text-slate-400">Pull Request</p>
+      <p class="text-text-muted">Pull Request</p>
       {#if safeFallbackPrUrl}
         <a
           href={safeFallbackPrUrl}
           target="_blank"
           rel="noopener noreferrer"
-          class="mt-1 inline-flex items-center gap-1 font-medium break-all text-teal-400 hover:text-teal-300 hover:underline"
+          class="mt-ui-1 inline-flex items-center gap-ui-1 font-medium break-all text-accent-info-hover hover:text-accent-info-text hover:underline"
         >
           <span>{safeFallbackPrUrl}</span>
           <span aria-hidden="true">&nearr;</span>
         </a>
       {:else}
-        <p class="mt-1 font-medium break-all text-slate-300">{task.pr_url}</p>
+        <p class="mt-ui-1 font-medium break-all text-text-secondary">
+          {task.pr_url}
+        </p>
       {/if}
     </div>
   {/if}
