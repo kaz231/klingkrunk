@@ -164,4 +164,26 @@ describe("TitleBar.svelte", () => {
     await fireEvent.keyDown(input, { key: "Escape" });
     expect(screen.queryByTestId("project-search-results")).toBeNull();
   });
+
+  it("updates named shortcut binding when platform changes to non-macOS", async () => {
+    const { rerender } = render(TitleBar, {
+      props: {
+        projects: PROJECTS,
+        isMac: true,
+      },
+    });
+
+    const input = screen.getByTestId("project-search-input");
+    await rerender({
+      projects: PROJECTS,
+      isMac: false,
+    });
+
+    await fireEvent.keyDown(window, { key: "k", metaKey: true });
+    expect(document.activeElement).not.toBe(input);
+
+    await fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+    expect(document.activeElement).toBe(input);
+    expect(screen.getByTestId("project-search-results")).toBeTruthy();
+  });
 });

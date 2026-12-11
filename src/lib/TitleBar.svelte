@@ -9,13 +9,14 @@
     SearchIcon,
   } from "$lib/ui";
   import logoUrl from "../../resources/logo.jpeg";
+  import { isMacPlatform } from "./platform.js";
   import { filterProjects, stepSearchResultIndex } from "./projectSearch.js";
   import {
-    getSearchShortcutLabel,
-    getTitleBarPlatform,
-    isMacPlatform,
-    isSearchShortcutEvent,
-  } from "./titleBarHelpers.js";
+    getShortcutLabel,
+    listenShortcut,
+    SHORTCUT_ID,
+  } from "./shortcuts.js";
+  import { getTitleBarPlatform } from "./titleBarHelpers.js";
 
   let {
     projects = [],
@@ -36,7 +37,9 @@
   let searchContainerEl = $state(null);
   let searchInputEl = $state(null);
 
-  let shortcutLabel = $derived(getSearchShortcutLabel(isMac));
+  let shortcutLabel = $derived(
+    getShortcutLabel(SHORTCUT_ID.PROJECT_SEARCH, isMac),
+  );
   let filteredProjects = $derived(filterProjects(projects, query));
   let activeProject = $derived(
     dropdownOpen && activeIndex >= 0 && activeIndex < filteredProjects.length
@@ -61,28 +64,17 @@
     }
   });
 
-  $effect(() => {
-    function handleGlobalKeydown(event) {
-      if (!isSearchShortcutEvent(event, isMac)) return;
-      if (document.querySelector("dialog[open]")) return;
-      if (
-        !isMac &&
-        event.target instanceof Element &&
-        event.target.closest(".xterm")
-      ) {
-        return;
-      }
-      event.preventDefault();
-      dropdownOpen = true;
-      searchInputEl?.focus();
-      searchInputEl?.select();
-    }
-
-    window.addEventListener("keydown", handleGlobalKeydown);
-    return () => {
-      window.removeEventListener("keydown", handleGlobalKeydown);
-    };
-  });
+  $effect(() =>
+    listenShortcut(
+      SHORTCUT_ID.PROJECT_SEARCH,
+      () => {
+        dropdownOpen = true;
+        searchInputEl?.focus();
+        searchInputEl?.select();
+      },
+      { isMac },
+    ),
+  );
 
   $effect(() => {
     if (!dropdownOpen) return;
