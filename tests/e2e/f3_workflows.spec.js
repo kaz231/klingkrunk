@@ -1246,7 +1246,7 @@ test.describe("Tier 2 — F3 Workflows Boundary & Error Cases", () => {
       status_condition: "completed",
     });
 
-    // 2. GitHub project shows native states and state reasons without calling list_project_issue_statuses.
+    // 2. GitHub project shows planning statuses without calling list_project_issue_statuses.
     const statusCallsBeforeGh = (
       await app.getCalls("list_project_issue_statuses")
     ).length;
@@ -1258,19 +1258,18 @@ test.describe("Tier 2 — F3 Workflows Boundary & Error Cases", () => {
     const ghTargetStatus = app.workflows.drawer.getByLabel("Target Status");
     await expect(ghTargetStatus.locator("option")).toHaveText([
       "Select status...",
-      "Open",
-      "Closed",
-      "Reopened",
-      "Completed",
-      "Not planned",
-      "Duplicate",
+      "Backlog",
+      "Todo",
+      "In progress",
+      "In review",
+      "Done",
     ]);
-    await ghTargetStatus.selectOption("not_planned");
+    await ghTargetStatus.selectOption("In review");
     await app.workflows.createWorkflow();
     await expect(app.page.getByText("Workflow saved.")).toBeVisible();
     const ghCall = (await app.getCalls("create_project_workflow")).at(-1);
     expect(ghCall.args.steps[0].issue_update).toEqual({
-      status: "not_planned",
+      status: "In review",
       assign_to_me: false,
       skip_if_failed: false,
       status_condition: "",

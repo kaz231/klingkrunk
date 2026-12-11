@@ -857,14 +857,7 @@ function tauriMockInitScript(initialSeed) {
     list_project_issue_statuses: (args) => {
       const p = state.projects.find((x) => x.id === args?.projectId);
       if (p?.issue_source === "github") {
-        return [
-          "open",
-          "closed",
-          "reopened",
-          "completed",
-          "not_planned",
-          "duplicate",
-        ];
+        return ["Backlog", "Todo", "In progress", "In review", "Done"];
       }
       return ["To Do", "In Progress", "In Review", "Done"];
     },

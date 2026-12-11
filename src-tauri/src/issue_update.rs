@@ -2,60 +2,18 @@ use serde::Serialize;
 
 pub const ISSUE_SOURCE_JIRA: &str = "jira";
 pub const ISSUE_SOURCE_GITHUB: &str = "github";
-pub const GITHUB_ISSUE_STATE_OPEN: &str = "open";
-pub const GITHUB_ISSUE_STATE_CLOSED: &str = "closed";
-pub const GITHUB_ISSUE_STATE_REASON_REOPENED: &str = "reopened";
-pub const GITHUB_ISSUE_STATE_REASON_COMPLETED: &str = "completed";
-pub const GITHUB_ISSUE_STATE_REASON_NOT_PLANNED: &str = "not_planned";
-pub const GITHUB_ISSUE_STATE_REASON_DUPLICATE: &str = "duplicate";
+pub const GITHUB_ISSUE_STATUS_BACKLOG: &str = "Backlog";
+pub const GITHUB_ISSUE_STATUS_TODO: &str = "Todo";
+pub const GITHUB_ISSUE_STATUS_IN_PROGRESS: &str = "In progress";
+pub const GITHUB_ISSUE_STATUS_IN_REVIEW: &str = "In review";
+pub const GITHUB_ISSUE_STATUS_DONE: &str = "Done";
 
 pub const GITHUB_NATIVE_ISSUE_STATUSES: &[&str] = &[
-    GITHUB_ISSUE_STATE_OPEN,
-    GITHUB_ISSUE_STATE_CLOSED,
-    GITHUB_ISSUE_STATE_REASON_REOPENED,
-    GITHUB_ISSUE_STATE_REASON_COMPLETED,
-    GITHUB_ISSUE_STATE_REASON_NOT_PLANNED,
-    GITHUB_ISSUE_STATE_REASON_DUPLICATE,
-];
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct GitHubIssueStatusMapping {
-    pub status: &'static str,
-    pub state: &'static str,
-    pub state_reason: Option<&'static str>,
-}
-
-pub const GITHUB_ISSUE_STATUS_MAPPINGS: &[GitHubIssueStatusMapping] = &[
-    GitHubIssueStatusMapping {
-        status: GITHUB_ISSUE_STATE_OPEN,
-        state: GITHUB_ISSUE_STATE_OPEN,
-        state_reason: None,
-    },
-    GitHubIssueStatusMapping {
-        status: GITHUB_ISSUE_STATE_CLOSED,
-        state: GITHUB_ISSUE_STATE_CLOSED,
-        state_reason: None,
-    },
-    GitHubIssueStatusMapping {
-        status: GITHUB_ISSUE_STATE_REASON_REOPENED,
-        state: GITHUB_ISSUE_STATE_OPEN,
-        state_reason: Some(GITHUB_ISSUE_STATE_REASON_REOPENED),
-    },
-    GitHubIssueStatusMapping {
-        status: GITHUB_ISSUE_STATE_REASON_COMPLETED,
-        state: GITHUB_ISSUE_STATE_CLOSED,
-        state_reason: Some(GITHUB_ISSUE_STATE_REASON_COMPLETED),
-    },
-    GitHubIssueStatusMapping {
-        status: GITHUB_ISSUE_STATE_REASON_NOT_PLANNED,
-        state: GITHUB_ISSUE_STATE_CLOSED,
-        state_reason: Some(GITHUB_ISSUE_STATE_REASON_NOT_PLANNED),
-    },
-    GitHubIssueStatusMapping {
-        status: GITHUB_ISSUE_STATE_REASON_DUPLICATE,
-        state: GITHUB_ISSUE_STATE_CLOSED,
-        state_reason: Some(GITHUB_ISSUE_STATE_REASON_DUPLICATE),
-    },
+    GITHUB_ISSUE_STATUS_BACKLOG,
+    GITHUB_ISSUE_STATUS_TODO,
+    GITHUB_ISSUE_STATUS_IN_PROGRESS,
+    GITHUB_ISSUE_STATUS_IN_REVIEW,
+    GITHUB_ISSUE_STATUS_DONE,
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -107,29 +65,25 @@ pub fn native_github_statuses() -> Vec<String> {
         .collect()
 }
 
-/// Resolves a GitHub issue status or state reason into its canonical status,
-/// parent issue `state`, and optional `state_reason`.
-pub fn resolve_github_issue_status(status: &str) -> Result<GitHubIssueStatusMapping, String> {
-    let normalized = status.trim().to_ascii_lowercase();
-    GITHUB_ISSUE_STATUS_MAPPINGS
+/// Resolves a GitHub issue status case-insensitively into its canonical planning status.
+pub fn resolve_github_issue_status(status: &str) -> Result<&'static str, String> {
+    let trimmed = status.trim();
+    GITHUB_NATIVE_ISSUE_STATUSES
         .iter()
-        .find(|mapping| mapping.status == normalized)
         .copied()
+        .find(|allowed| allowed.eq_ignore_ascii_case(trimmed))
         .ok_or_else(|| {
             let allowed = GITHUB_NATIVE_ISSUE_STATUSES
                 .iter()
                 .map(|s| format!("'{s}'"))
                 .collect::<Vec<_>>()
                 .join(", ");
-            format!(
-                "GitHub issue status must be one of {allowed} (got '{}')",
-                status.trim()
-            )
+            format!("GitHub issue status must be one of {allowed} (got '{trimmed}')")
         })
 }
 
 pub fn normalize_github_issue_status(status: &str) -> Result<String, String> {
-    resolve_github_issue_status(status).map(|mapping| mapping.status.to_string())
+    resolve_github_issue_status(status).map(ToString::to_string)
 }
 
 /// Shared abstraction for updating issues and listing statuses across providers.
@@ -156,89 +110,44 @@ mod tests {
 
         assert_eq!(
             native_github_statuses(),
-            vec![
-                "open",
-                "closed",
-                "reopened",
-                "completed",
-                "not_planned",
-                "duplicate",
-            ]
+            vec!["Backlog", "Todo", "In progress", "In review", "Done"]
         );
-        let mapped_statuses: Vec<&str> = GITHUB_ISSUE_STATUS_MAPPINGS
-            .iter()
-            .map(|mapping| mapping.status)
-            .collect();
-        assert_eq!(mapped_statuses, GITHUB_NATIVE_ISSUE_STATUSES);
 
         for (raw, expected) in [
-            (" OPEN ", "open"),
-            ("Closed", "closed"),
-            ("REOPENED", "reopened"),
-            ("  completed ", "completed"),
-            ("NOT_PLANNED", "not_planned"),
-            ("Duplicate", "duplicate"),
+            (" BACKLOG ", "Backlog"),
+            ("todo", "Todo"),
+            ("  IN PROGRESS ", "In progress"),
+            ("in review", "In review"),
+            ("Done", "Done"),
         ] {
+            assert_eq!(resolve_github_issue_status(raw).unwrap(), expected);
             assert_eq!(normalize_github_issue_status(raw).unwrap(), expected);
         }
 
-        for invalid in ["", "   ", "In Progress", "not planned", "wontfix"] {
-            let err = normalize_github_issue_status(invalid).unwrap_err();
+        for invalid in [
+            "",
+            "   ",
+            "open",
+            "closed",
+            "reopened",
+            "completed",
+            "not_planned",
+            "duplicate",
+            "in_progress",
+            "wontfix",
+        ] {
+            let err = resolve_github_issue_status(invalid).unwrap_err();
             assert!(err.contains("GitHub issue status must be one of"));
-            assert!(err.contains("'not_planned'"));
-            assert!(err.contains("'duplicate'"));
+            for expected in [
+                "'Backlog'",
+                "'Todo'",
+                "'In progress'",
+                "'In review'",
+                "'Done'",
+            ] {
+                assert!(err.contains(expected), "missing {expected} in {err}");
+            }
+            assert_eq!(normalize_github_issue_status(invalid).unwrap_err(), err);
         }
-    }
-
-    #[test]
-    fn github_status_mapping_resolves_parent_state_and_reason() {
-        assert_eq!(
-            resolve_github_issue_status("open").unwrap(),
-            GitHubIssueStatusMapping {
-                status: "open",
-                state: "open",
-                state_reason: None,
-            }
-        );
-        assert_eq!(
-            resolve_github_issue_status("closed").unwrap(),
-            GitHubIssueStatusMapping {
-                status: "closed",
-                state: "closed",
-                state_reason: None,
-            }
-        );
-        assert_eq!(
-            resolve_github_issue_status("REOPENED").unwrap(),
-            GitHubIssueStatusMapping {
-                status: "reopened",
-                state: "open",
-                state_reason: Some("reopened"),
-            }
-        );
-        assert_eq!(
-            resolve_github_issue_status("Completed").unwrap(),
-            GitHubIssueStatusMapping {
-                status: "completed",
-                state: "closed",
-                state_reason: Some("completed"),
-            }
-        );
-        assert_eq!(
-            resolve_github_issue_status("not_planned").unwrap(),
-            GitHubIssueStatusMapping {
-                status: "not_planned",
-                state: "closed",
-                state_reason: Some("not_planned"),
-            }
-        );
-        assert_eq!(
-            resolve_github_issue_status("DUPLICATE").unwrap(),
-            GitHubIssueStatusMapping {
-                status: "duplicate",
-                state: "closed",
-                state_reason: Some("duplicate"),
-            }
-        );
     }
 }

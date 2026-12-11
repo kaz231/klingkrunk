@@ -45,7 +45,7 @@ afterEach(() => {
 });
 
 describe("IssueUpdateSidekick", () => {
-  it("renders all six GitHub statuses with display labels and emits updates", async () => {
+  it("renders all five GitHub statuses with display labels and emits updates", async () => {
     const onUpdate = vi.fn();
 
     render(IssueUpdateSidekick, {
@@ -80,24 +80,23 @@ describe("IssueUpdateSidekick", () => {
       ...GITHUB_NATIVE_ISSUE_STATUSES,
     ]);
     expect(options.slice(1)).toEqual([
-      { value: "open", label: "Open" },
-      { value: "closed", label: "Closed" },
-      { value: "reopened", label: "Reopened" },
-      { value: "completed", label: "Completed" },
-      { value: "not_planned", label: "Not planned" },
-      { value: "duplicate", label: "Duplicate" },
+      { value: "Backlog", label: "Backlog" },
+      { value: "Todo", label: "Todo" },
+      { value: "In progress", label: "In progress" },
+      { value: "In review", label: "In review" },
+      { value: "Done", label: "Done" },
     ]);
 
-    await fireEvent.change(select, { target: { value: "not_planned" } });
-    expect(onUpdate).toHaveBeenCalledWith({ status: "not_planned" });
+    await fireEvent.change(select, { target: { value: "In review" } });
+    expect(onUpdate).toHaveBeenCalledWith({ status: "In review" });
   });
 
-  it("keeps existing open/closed and uppercase GitHub statuses selected without duplicates", async () => {
+  it("keeps existing and differently-cased GitHub statuses selected without duplicates", async () => {
     const { rerender } = render(IssueUpdateSidekick, {
       props: {
         localKey: 2,
         issueUpdate: {
-          status: "closed",
+          status: "Done",
           assignToMe: false,
           skipIfFailed: false,
           statusCondition: "",
@@ -111,13 +110,13 @@ describe("IssueUpdateSidekick", () => {
     await flushUi();
 
     let select = screen.getByLabelText("Target Status");
-    expect(select.value).toBe("closed");
-    expect(select.querySelectorAll("option")).toHaveLength(7);
+    expect(select.value).toBe("Done");
+    expect(select.querySelectorAll("option")).toHaveLength(6);
 
     await rerender({
       localKey: 2,
       issueUpdate: {
-        status: "REOPENED",
+        status: "IN PROGRESS",
         assignToMe: false,
         skipIfFailed: false,
         statusCondition: "",
@@ -130,8 +129,8 @@ describe("IssueUpdateSidekick", () => {
     await flushUi();
 
     select = screen.getByLabelText("Target Status");
-    expect(select.value).toBe("reopened");
-    expect(select.querySelectorAll("option")).toHaveLength(7);
+    expect(select.value).toBe("In progress");
+    expect(select.querySelectorAll("option")).toHaveLength(6);
   });
 
   it("loads Jira statuses for Jira projects", async () => {
