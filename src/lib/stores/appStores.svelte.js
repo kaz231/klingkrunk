@@ -48,7 +48,10 @@ export function createAppStores({
     onOpenTaskView: () => {
       router.navigate({
         view: APP_VIEW.TASK,
-        params: { taskId: tasksStore.selectedTaskId },
+        params:
+          tasksStore.selectedTaskId != null
+            ? { taskId: tasksStore.selectedTaskId }
+            : {},
       });
     },
     onOpenSidebar,

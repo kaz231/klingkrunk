@@ -100,6 +100,111 @@ test.describe("Tier 1 — F1 App Shell Core Flows", () => {
     await expect(app.settingsDialog.heading).toBeVisible();
   });
 
+  test("T1.2b Sidebar back and forward history navigation across tasks, project subviews, and views", async ({
+    app,
+  }) => {
+    const task1 = createTask({
+      id: 1,
+      issue_key: "SF-101",
+      issue_summary: "Fix authentication redirect",
+    });
+    const task2 = createTask({
+      id: 2,
+      issue_key: "SF-102",
+      issue_summary: "Fix rate limiter",
+      worktree_name: "feat-SF-102-rate-limiter",
+      worktree_path:
+        "/Users/dev/.klingkrunk/worktrees/klingkrunk/feat-SF-102-rate-limiter",
+      pr_url: null,
+      updated_at: "2026-11-28T09:30:00Z",
+    });
+    await app.boot(
+      createPopulatedSeed({
+        tasks: [task1, task2],
+        stepsByTask: {
+          1: createTaskSteps(1),
+          2: createTaskSteps(2),
+        },
+        telemetryByTask: { 1: [], 2: [] },
+      }),
+    );
+
+    await expect(app.pageHeading("Fix authentication redirect")).toBeVisible();
+    await expect(app.sidebar.backButton).toBeVisible();
+    await expect(app.sidebar.forwardButton).toBeVisible();
+    await expect(app.sidebar.backButton).toHaveAttribute("title", "Go back");
+    await expect(app.sidebar.forwardButton).toHaveAttribute(
+      "title",
+      "Go forward",
+    );
+    await expect(app.sidebar.backButton).toBeDisabled();
+    await expect(app.sidebar.forwardButton).toBeDisabled();
+
+    // Task 1 -> Task 2 -> Projects -> Project detail -> Atlassian Issues -> Issue Specs
+    await app.sidebar.selectTask("SF-102");
+    await expect(app.pageHeading("Fix rate limiter")).toBeVisible();
+    await expect(app.sidebar.backButton).toBeEnabled();
+    await expect(app.sidebar.forwardButton).toBeDisabled();
+
+    await app.sidebar.openProjects();
+    await expect(app.projects.heading).toBeVisible();
+
+    await app.projects.openProject("klingkrunk");
+    await expect(app.projectPage.root).toBeVisible();
+    await expect(app.projectPage.nameValue).toHaveText("klingkrunk");
+
+    await app.sidebar.openAtlassianIssues();
+    await expect(app.pageHeading("Atlassian Issues")).toBeVisible();
+
+    await app.sidebar.openIssueSpecs();
+    await expect(app.issueSpecs.heading).toBeVisible();
+
+    // Navigate back step-by-step
+    await app.sidebar.goBack();
+    await expect(app.pageHeading("Atlassian Issues")).toBeVisible();
+    await expect(app.sidebar.forwardButton).toBeEnabled();
+
+    await app.sidebar.goBack();
+    await expect(app.projectPage.root).toBeVisible();
+    await expect(app.projectPage.nameValue).toHaveText("klingkrunk");
+
+    await app.sidebar.goBack();
+    await expect(app.projects.heading).toBeVisible();
+
+    await app.sidebar.goBack();
+    await expect(app.pageHeading("Fix rate limiter")).toBeVisible();
+    await expect(app.sidebar.taskItem("SF-102")).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
+
+    await app.sidebar.goBack();
+    await expect(app.pageHeading("Fix authentication redirect")).toBeVisible();
+    await expect(app.sidebar.taskItem("SF-101")).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
+    await expect(app.sidebar.backButton).toBeDisabled();
+    await expect(app.sidebar.forwardButton).toBeEnabled();
+
+    // Navigate forward twice
+    await app.sidebar.goForward();
+    await expect(app.pageHeading("Fix rate limiter")).toBeVisible();
+
+    await app.sidebar.goForward();
+    await expect(app.projects.heading).toBeVisible();
+    await expect(app.sidebar.forwardButton).toBeEnabled();
+
+    // New navigation truncates forward history
+    await app.sidebar.openGithubIssues();
+    await expect(app.pageHeading("GitHub Issues")).toBeVisible();
+    await expect(app.sidebar.backButton).toBeEnabled();
+    await expect(app.sidebar.forwardButton).toBeDisabled();
+
+    await app.sidebar.goBack();
+    await expect(app.projects.heading).toBeVisible();
+  });
+
   test("T1.3 Active task list items, in-progress pulse indicator, and multi-task selection", async ({
     app,
   }) => {

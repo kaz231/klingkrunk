@@ -844,8 +844,8 @@ export function createTasksStore(deps = {}) {
         if (!taskId) return;
         const targetTask = tasks.find((t) => t.id === taskId);
         if (!targetTask) return;
-        deps.onOpenTaskView?.();
         selectedTaskId = taskId;
+        deps.onOpenTaskView?.();
         deps.onOpenSidebar?.({ type: "pr" });
         loadTaskPrDetails(targetTask);
       }),

@@ -1,7 +1,23 @@
 <script>
+  import {
+    Button,
+    BUTTON_SIZE,
+    BUTTON_VARIANT,
+    ChevronLeftIcon,
+    ChevronRightIcon,
+  } from "$lib/ui";
   import GitIcon from "./GitIcon.svelte";
   import { APP_VIEW } from "./appViews.js";
   import logoUrl from "../../resources/logo.jpeg";
+
+  const NAV_BUTTON_BASE_CLASSES =
+    "flex w-full cursor-pointer items-center justify-between gap-ui-2-5 rounded-ui-lg px-ui-2-5 py-ui-2 text-left text-ui-sm font-medium transition focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:outline-none";
+  const NAV_BUTTON_ACTIVE_CLASSES =
+    "bg-accent-subtle text-text-strong ring-1 ring-accent-border";
+  const NAV_BUTTON_INACTIVE_CLASSES =
+    "text-text-secondary hover:bg-surface-elevated/70 hover:text-text-strong";
+  const COUNT_PILL_CLASSES =
+    "rounded-ui-full bg-surface-elevated px-ui-2 py-0.5 text-caption font-medium text-text-muted";
 
   let {
     tasks = [],
@@ -10,6 +26,8 @@
     issueSpecsCount = 0,
     selectedTaskId = null,
     activeView = APP_VIEW.TASK,
+    canGoBack = false,
+    canGoForward = false,
     atlassianConnected = false,
     githubConnected = false,
     loading = false,
@@ -18,6 +36,8 @@
     onSelectIssueSpecs,
     onSelectIssues,
     onSelectGithubIssues,
+    onBack,
+    onForward,
     onAddTask,
     onOpenSettings,
   } = $props();
@@ -28,29 +48,61 @@
 </script>
 
 <aside
-  class="flex h-full w-64 shrink-0 flex-col border-r border-slate-800 bg-slate-900/60"
+  class="flex h-full w-64 shrink-0 flex-col border-r border-border-subtle bg-surface-base/60"
   aria-label="Task sidebar"
 >
-  <div class="flex items-center gap-2.5 border-b border-slate-800 px-4 py-4">
-    <img
-      src={logoUrl}
-      alt="KlingKrunk logo"
-      class="h-7 w-7 rounded-lg object-cover ring-1 ring-slate-700/80"
-    />
-    <span class="text-sm font-semibold tracking-tight text-slate-100">
-      KlingKrunk
-    </span>
+  <div
+    class="flex items-center justify-between gap-ui-2 border-b border-border-subtle p-ui-4"
+  >
+    <div class="flex min-w-0 items-center gap-ui-2-5">
+      <img
+        src={logoUrl}
+        alt="KlingKrunk logo"
+        class="size-ui-7 shrink-0 rounded-ui-lg object-cover ring-1 ring-border-default/80"
+      />
+      <span
+        class="truncate text-ui-sm font-semibold tracking-tight text-text-primary"
+      >
+        KlingKrunk
+      </span>
+    </div>
+
+    <div
+      class="flex shrink-0 items-center gap-ui-1"
+      role="group"
+      aria-label="Navigation history"
+    >
+      <Button
+        variant={BUTTON_VARIANT.GHOST}
+        size={BUTTON_SIZE.ICON}
+        disabled={!canGoBack}
+        aria-label="Go back"
+        title="Go back"
+        onclick={() => onBack?.()}
+      >
+        <ChevronLeftIcon class="size-4" />
+      </Button>
+      <Button
+        variant={BUTTON_VARIANT.GHOST}
+        size={BUTTON_SIZE.ICON}
+        disabled={!canGoForward}
+        aria-label="Go forward"
+        title="Go forward"
+        onclick={() => onForward?.()}
+      >
+        <ChevronRightIcon class="size-4" />
+      </Button>
+    </div>
   </div>
 
-  <div class="flex items-center justify-between px-4 pt-4 pb-2">
-    <div class="flex items-center gap-2">
-      <h2 class="text-xs font-semibold tracking-wider text-slate-400 uppercase">
+  <div class="flex items-center justify-between px-ui-4 pt-ui-4 pb-ui-2">
+    <div class="flex items-center gap-ui-2">
+      <h2
+        class="text-ui-xs font-semibold tracking-wider text-text-muted uppercase"
+      >
         Tasks
       </h2>
-      <span
-        data-testid="active-tasks-count"
-        class="rounded-full bg-slate-800 px-2 py-0.5 text-[11px] font-medium text-slate-400"
-      >
+      <span data-testid="active-tasks-count" class={COUNT_PILL_CLASSES}>
         {activeTasks.length}
       </span>
     </div>
@@ -60,30 +112,33 @@
       onclick={() => onAddTask?.()}
       aria-label="New task"
       title="New task"
-      class="flex h-6 w-6 cursor-pointer items-center justify-center rounded-md border border-slate-700/80 bg-slate-800/80 text-sm font-medium text-slate-300 transition hover:border-sky-500/50 hover:bg-sky-500/15 hover:text-sky-300 focus-visible:ring-2 focus-visible:ring-sky-500 focus-visible:outline-none"
+      class="flex size-ui-6 cursor-pointer items-center justify-center rounded-ui-md border border-border-default/80 bg-surface-elevated/80 text-ui-sm font-medium text-text-secondary transition hover:border-accent-border hover:bg-accent-subtle hover:text-accent-hover focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:outline-none"
     >
       <span aria-hidden="true">+</span>
       <span class="sr-only">New task</span>
     </button>
   </div>
 
-  <nav class="flex-1 space-y-1 overflow-y-auto px-2 pb-4" aria-label="Tasks">
+  <nav
+    class="flex-1 space-y-ui-1 overflow-y-auto px-ui-2 pb-ui-4"
+    aria-label="Tasks"
+  >
     {#if loading}
-      <p class="px-2.5 py-6 text-center text-xs text-slate-500">
+      <p class="px-ui-2-5 py-ui-6 text-center text-ui-xs text-text-subtle">
         Loading tasks...
       </p>
     {:else if tasks.length === 0}
       <div
-        class="mx-1 mt-2 rounded-lg border border-dashed border-slate-800 bg-slate-950/40 px-3 py-5 text-center"
+        class="mx-ui-1 mt-ui-2 rounded-ui-lg border border-dashed border-border-subtle bg-surface-canvas/40 px-ui-3 py-ui-5 text-center"
       >
-        <p class="text-xs font-medium text-slate-400">No tasks yet</p>
-        <p class="mt-1 text-[11px] text-slate-500">
+        <p class="text-ui-xs font-medium text-text-muted">No tasks yet</p>
+        <p class="mt-ui-1 text-caption text-text-subtle">
           Combine an issue and a project to start a task.
         </p>
         <button
           type="button"
           onclick={() => onAddTask?.()}
-          class="mt-3 inline-flex cursor-pointer items-center gap-1 rounded-md bg-sky-500/15 px-2.5 py-1 text-xs font-medium text-sky-400 ring-1 ring-sky-500/30 transition hover:bg-sky-500/25 focus-visible:ring-2 focus-visible:ring-sky-500 focus-visible:outline-none"
+          class="mt-ui-3 inline-flex cursor-pointer items-center gap-ui-1 rounded-ui-md bg-accent-subtle px-ui-2-5 py-ui-1 text-ui-xs font-medium text-accent-hover ring-1 ring-accent-border transition hover:bg-accent-primary/25 focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:outline-none"
         >
           <span aria-hidden="true">+</span>
           <span>New task</span>
@@ -102,53 +157,53 @@
           data-issue-key={task.issue_key}
           data-in-progress={isInProgress ? "true" : "false"}
           title={`${task.issue_key}: ${task.issue_summary}`}
-          class="group flex w-full cursor-pointer items-start gap-2.5 rounded-lg px-2.5 py-2 text-left transition focus-visible:ring-2 focus-visible:ring-sky-500 focus-visible:outline-none {isSelected
-            ? 'bg-sky-500/15 text-white ring-1 ring-sky-500/30'
-            : 'text-slate-300 hover:bg-slate-800/70 hover:text-white'}"
+          class="group flex w-full cursor-pointer items-start gap-ui-2-5 rounded-ui-lg px-ui-2-5 py-ui-2 text-left transition focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:outline-none {isSelected
+            ? NAV_BUTTON_ACTIVE_CLASSES
+            : NAV_BUTTON_INACTIVE_CLASSES}"
         >
           <span
-            class="mt-1.5 h-2 w-2 shrink-0 rounded-full {isInProgress
-              ? 'animate-pulse bg-sky-400'
+            class="mt-ui-1-5 size-ui-2 shrink-0 rounded-ui-full {isInProgress
+              ? 'animate-pulse bg-accent-hover'
               : isSelected
-                ? 'bg-sky-400'
-                : 'bg-slate-600 group-hover:bg-slate-400'}"
+                ? 'bg-accent-hover'
+                : 'bg-text-subtle group-hover:bg-text-muted'}"
           ></span>
           <span class="min-w-0 flex-1">
             <span
-              class="block truncate font-mono text-xs font-semibold text-sky-400"
+              class="block truncate font-ui-mono text-ui-xs font-semibold text-accent-hover"
             >
               {task.issue_key}
             </span>
-            <span class="mt-0.5 block truncate text-sm font-medium">
+            <span class="mt-0.5 block truncate text-ui-sm font-medium">
               {task.issue_summary}
             </span>
             <span
-              class="mt-0.5 flex items-center gap-1.5 truncate text-[11px] text-slate-400"
+              class="mt-0.5 flex items-center gap-ui-1-5 truncate text-caption text-text-muted"
             >
               <span class="truncate">{task.project_name}</span>
               <span aria-hidden="true">·</span>
-              <GitIcon class="h-3 w-3 shrink-0 text-orange-400" />
-              <span class="truncate font-mono">{task.worktree_name}</span>
+              <GitIcon class="size-3 shrink-0 text-status-warning" />
+              <span class="truncate font-ui-mono">{task.worktree_name}</span>
             </span>
           </span>
         </button>
       {/each}
 
       {#if archivedTasks.length > 0}
-        <div class="pt-3">
+        <div class="pt-ui-3">
           <button
             type="button"
             onclick={() => (showArchived = !showArchived)}
-            class="flex w-full cursor-pointer items-center justify-between rounded-md px-2.5 py-1.5 text-[11px] font-semibold tracking-wider text-slate-500 uppercase transition hover:bg-slate-800/50 hover:text-slate-300"
+            class="flex w-full cursor-pointer items-center justify-between rounded-ui-md px-ui-2-5 py-ui-1-5 text-caption font-semibold tracking-wider text-text-subtle uppercase transition hover:bg-surface-elevated/50 hover:text-text-secondary"
           >
             <span>Archived ({archivedTasks.length})</span>
             <span>{showArchived ? "▾" : "▸"}</span>
           </button>
           {#if showArchived}
-            <div class="mt-1 space-y-1">
+            <div class="mt-ui-1 space-y-ui-1">
               {#each archivedTasks as task (task.id)}
                 {@const isSelected =
-                  activeView === "task" && task.id === selectedTaskId}
+                  activeView === APP_VIEW.TASK && task.id === selectedTaskId}
                 <button
                   type="button"
                   onclick={() => onSelectTask?.(task.id)}
@@ -156,20 +211,20 @@
                   data-testid="archived-task-item"
                   data-issue-key={task.issue_key}
                   title={`${task.issue_key}: ${task.issue_summary} (Archived)`}
-                  class="group flex w-full cursor-pointer items-start gap-2.5 rounded-lg px-2.5 py-2 text-left opacity-75 transition hover:opacity-100 focus-visible:ring-2 focus-visible:ring-sky-500 focus-visible:outline-none {isSelected
-                    ? 'bg-sky-500/15 text-white ring-1 ring-sky-500/30 opacity-100'
-                    : 'text-slate-400 hover:bg-slate-800/70 hover:text-slate-200'}"
+                  class="group flex w-full cursor-pointer items-start gap-ui-2-5 rounded-ui-lg px-ui-2-5 py-ui-2 text-left opacity-75 transition hover:opacity-100 focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:outline-none {isSelected
+                    ? 'bg-accent-subtle text-text-strong opacity-100 ring-1 ring-accent-border'
+                    : 'text-text-muted hover:bg-surface-elevated/70 hover:text-text-primary'}"
                 >
                   <span
-                    class="mt-1.5 h-2 w-2 shrink-0 rounded-full bg-slate-600"
+                    class="mt-ui-1-5 size-ui-2 shrink-0 rounded-ui-full bg-text-subtle"
                   ></span>
                   <span class="min-w-0 flex-1">
                     <span
-                      class="block truncate font-mono text-xs font-semibold text-slate-400"
+                      class="block truncate font-ui-mono text-ui-xs font-semibold text-text-muted"
                     >
                       {task.issue_key}
                     </span>
-                    <span class="mt-0.5 block truncate text-sm font-medium">
+                    <span class="mt-0.5 block truncate text-ui-sm font-medium">
                       {task.issue_summary}
                     </span>
                   </span>
@@ -182,17 +237,16 @@
     {/if}
   </nav>
 
-  <div class="shrink-0 space-y-1 border-t border-slate-800 p-2">
+  <div class="shrink-0 space-y-ui-1 border-t border-border-subtle p-ui-2">
     <button
       type="button"
       onclick={() => onSelectProjects?.()}
       aria-current={activeView === APP_VIEW.PROJECTS ? "page" : undefined}
-      class="flex w-full cursor-pointer items-center justify-between gap-2.5 rounded-lg px-2.5 py-2 text-left text-sm font-medium transition focus-visible:ring-2 focus-visible:ring-sky-500 focus-visible:outline-none {activeView ===
-      APP_VIEW.PROJECTS
-        ? 'bg-sky-500/15 text-white ring-1 ring-sky-500/30'
-        : 'text-slate-300 hover:bg-slate-800/70 hover:text-white'}"
+      class="{NAV_BUTTON_BASE_CLASSES} {activeView === APP_VIEW.PROJECTS
+        ? NAV_BUTTON_ACTIVE_CLASSES
+        : NAV_BUTTON_INACTIVE_CLASSES}"
     >
-      <span class="flex items-center gap-2.5">
+      <span class="flex items-center gap-ui-2-5">
         <svg
           viewBox="0 0 24 24"
           fill="none"
@@ -201,9 +255,9 @@
           stroke-linecap="round"
           stroke-linejoin="round"
           aria-hidden="true"
-          class="h-4 w-4 shrink-0 {activeView === APP_VIEW.PROJECTS
-            ? 'text-sky-400'
-            : 'text-slate-400'}"
+          class="size-4 shrink-0 {activeView === APP_VIEW.PROJECTS
+            ? 'text-accent-hover'
+            : 'text-text-muted'}"
         >
           <path
             d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"
@@ -211,9 +265,7 @@
         </svg>
         <span>Projects</span>
       </span>
-      <span
-        class="rounded-full bg-slate-800 px-2 py-0.5 text-[11px] font-medium text-slate-400"
-      >
+      <span class={COUNT_PILL_CLASSES}>
         {projectsCount}
       </span>
     </button>
@@ -221,12 +273,11 @@
       type="button"
       onclick={() => onSelectIssueSpecs?.()}
       aria-current={activeView === APP_VIEW.ISSUE_SPECS ? "page" : undefined}
-      class="flex w-full cursor-pointer items-center justify-between gap-2.5 rounded-lg px-2.5 py-2 text-left text-sm font-medium transition focus-visible:ring-2 focus-visible:ring-sky-500 focus-visible:outline-none {activeView ===
-      APP_VIEW.ISSUE_SPECS
-        ? 'bg-sky-500/15 text-white ring-1 ring-sky-500/30'
-        : 'text-slate-300 hover:bg-slate-800/70 hover:text-white'}"
+      class="{NAV_BUTTON_BASE_CLASSES} {activeView === APP_VIEW.ISSUE_SPECS
+        ? NAV_BUTTON_ACTIVE_CLASSES
+        : NAV_BUTTON_INACTIVE_CLASSES}"
     >
-      <span class="flex items-center gap-2.5">
+      <span class="flex items-center gap-ui-2-5">
         <svg
           viewBox="0 0 24 24"
           fill="none"
@@ -235,9 +286,9 @@
           stroke-linecap="round"
           stroke-linejoin="round"
           aria-hidden="true"
-          class="h-4 w-4 shrink-0 {activeView === APP_VIEW.ISSUE_SPECS
-            ? 'text-sky-400'
-            : 'text-slate-400'}"
+          class="size-4 shrink-0 {activeView === APP_VIEW.ISSUE_SPECS
+            ? 'text-accent-hover'
+            : 'text-text-muted'}"
         >
           <path
             d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"
@@ -247,9 +298,7 @@
         </svg>
         <span>Issue Specs</span>
       </span>
-      <span
-        class="rounded-full bg-slate-800 px-2 py-0.5 text-[11px] font-medium text-slate-400"
-      >
+      <span class={COUNT_PILL_CLASSES}>
         {issueSpecsCount}
       </span>
     </button>
@@ -257,12 +306,11 @@
       type="button"
       onclick={() => onSelectIssues?.()}
       aria-current={activeView === APP_VIEW.ISSUES ? "page" : undefined}
-      class="flex w-full cursor-pointer items-center justify-between gap-2.5 rounded-lg px-2.5 py-2 text-left text-sm font-medium transition focus-visible:ring-2 focus-visible:ring-sky-500 focus-visible:outline-none {activeView ===
-      APP_VIEW.ISSUES
-        ? 'bg-sky-500/15 text-white ring-1 ring-sky-500/30'
-        : 'text-slate-300 hover:bg-slate-800/70 hover:text-white'}"
+      class="{NAV_BUTTON_BASE_CLASSES} {activeView === APP_VIEW.ISSUES
+        ? NAV_BUTTON_ACTIVE_CLASSES
+        : NAV_BUTTON_INACTIVE_CLASSES}"
     >
-      <span class="flex items-center gap-2.5">
+      <span class="flex items-center gap-ui-2-5">
         <svg
           viewBox="0 0 24 24"
           fill="none"
@@ -271,9 +319,9 @@
           stroke-linecap="round"
           stroke-linejoin="round"
           aria-hidden="true"
-          class="h-4 w-4 shrink-0 {activeView === APP_VIEW.ISSUES
-            ? 'text-sky-400'
-            : 'text-slate-400'}"
+          class="size-4 shrink-0 {activeView === APP_VIEW.ISSUES
+            ? 'text-accent-hover'
+            : 'text-text-muted'}"
         >
           <rect width="18" height="18" x="3" y="3" rx="2" />
           <path d="M8 9h8" />
@@ -285,9 +333,9 @@
       <span
         data-testid="connector-status"
         data-connected={atlassianConnected ? "true" : "false"}
-        class="h-2 w-2 rounded-full {atlassianConnected
-          ? 'bg-emerald-400'
-          : 'bg-slate-600'}"
+        class="size-ui-2 rounded-ui-full {atlassianConnected
+          ? 'bg-status-success-hover'
+          : 'bg-text-subtle'}"
         title={atlassianConnected
           ? "Atlassian MCP v2 connected"
           : "Atlassian MCP v2 disconnected"}
@@ -301,19 +349,18 @@
         aria-current={activeView === APP_VIEW.GITHUB_ISSUES
           ? "page"
           : undefined}
-        class="flex w-full cursor-pointer items-center justify-between gap-2.5 rounded-lg px-2.5 py-2 text-left text-sm font-medium transition focus-visible:ring-2 focus-visible:ring-sky-500 focus-visible:outline-none {activeView ===
-        APP_VIEW.GITHUB_ISSUES
-          ? 'bg-sky-500/15 text-white ring-1 ring-sky-500/30'
-          : 'text-slate-300 hover:bg-slate-800/70 hover:text-white'}"
+        class="{NAV_BUTTON_BASE_CLASSES} {activeView === APP_VIEW.GITHUB_ISSUES
+          ? NAV_BUTTON_ACTIVE_CLASSES
+          : NAV_BUTTON_INACTIVE_CLASSES}"
       >
-        <span class="flex items-center gap-2.5">
+        <span class="flex items-center gap-ui-2-5">
           <svg
             viewBox="0 0 24 24"
             fill="currentColor"
             aria-hidden="true"
-            class="h-4 w-4 shrink-0 {activeView === APP_VIEW.GITHUB_ISSUES
-              ? 'text-sky-400'
-              : 'text-slate-400'}"
+            class="size-4 shrink-0 {activeView === APP_VIEW.GITHUB_ISSUES
+              ? 'text-accent-hover'
+              : 'text-text-muted'}"
           >
             <path
               fill-rule="evenodd"
@@ -326,7 +373,7 @@
         <span
           data-testid="connector-status"
           data-connected="true"
-          class="h-2 w-2 rounded-full bg-emerald-400"
+          class="size-ui-2 rounded-ui-full bg-status-success-hover"
           title="GitHub connected"
         ></span>
       </button>
@@ -335,24 +382,26 @@
     <button
       type="button"
       onclick={() => onOpenSettings?.()}
-      class="flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-sm font-medium text-slate-300 transition hover:bg-slate-800/70 hover:text-white focus-visible:ring-2 focus-visible:ring-sky-500 focus-visible:outline-none"
+      class="{NAV_BUTTON_BASE_CLASSES} {NAV_BUTTON_INACTIVE_CLASSES}"
     >
-      <svg
-        viewBox="0 0 24 24"
-        fill="none"
-        stroke="currentColor"
-        stroke-width="1.75"
-        stroke-linecap="round"
-        stroke-linejoin="round"
-        aria-hidden="true"
-        class="h-4 w-4 shrink-0 text-slate-400"
-      >
-        <path
-          d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"
-        />
-        <circle cx="12" cy="12" r="3" />
-      </svg>
-      <span>Settings</span>
+      <span class="flex items-center gap-ui-2-5">
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.75"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+          class="size-4 shrink-0 text-text-muted"
+        >
+          <path
+            d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"
+          />
+          <circle cx="12" cy="12" r="3" />
+        </svg>
+        <span>Settings</span>
+      </span>
     </button>
   </div>
 </aside>
