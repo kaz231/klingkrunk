@@ -12,7 +12,8 @@ test.describe("F12 — PR Manual Sub-Workflows", () => {
     await app.boot(createPopulatedSeed());
 
     await app.sidebar.openProjects();
-    await app.projects.openWorkflows(0);
+    await app.projects.openProjectByIndex(0);
+    await app.projectPage.openWorkflows();
     await app.workflows.newWorkflowButton.click();
 
     await app.workflows.nameInput.fill("PR Manual Flow");

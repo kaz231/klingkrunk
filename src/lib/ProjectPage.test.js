@@ -398,6 +398,7 @@ describe("ProjectPage.svelte", () => {
     expect(tabs.map((t) => t.textContent?.trim())).toEqual([
       "Overview",
       "Archived",
+      "Settings",
     ]);
 
     await fireEvent.click(
@@ -947,5 +948,222 @@ describe("ProjectPage.svelte", () => {
         within(tablist).queryByRole("tab", { name: "Backend Story Spec" }),
       ).toBeNull();
     });
+  });
+
+  it("renders Settings tab with GitHub and Slack selectors, persists assignments, and shows connector error alerts on failure", async () => {
+    let resolveGh;
+    const pendingGh = new Promise((res) => {
+      resolveGh = res;
+    });
+    const onAssignGithubAccount = vi
+      .fn()
+      .mockReturnValueOnce(pendingGh)
+      .mockResolvedValueOnce({ ok: false, error: "GitHub account disabled" });
+    const onAssignSlackAccount = vi
+      .fn()
+      .mockResolvedValueOnce({ ok: true })
+      .mockRejectedValueOnce(new Error("Slack workspace missing"));
+
+    const githubAccounts = [
+      { id: "gh-1", account_name: "octocat" },
+      { id: "gh-2", account_name: "alice" },
+    ];
+    const slackAccounts = [
+      { id: "sl-1", workspace_name: "Acme", account_name: "ada" },
+      { id: "sl-2", workspace_name: "Platform", account_name: null },
+    ];
+
+    const { rerender } = render(ProjectPage, {
+      props: {
+        project: {
+          ...sampleProject,
+          github_connector_id: "gh-1",
+          slack_connector_id: "sl-1",
+        },
+        gitInfo: { is_repo: true, branch: "main", is_detached: false },
+        githubAccounts,
+        slackAccounts,
+        onAssignGithubAccount,
+        onAssignSlackAccount,
+      },
+    });
+
+    const tablist = screen.getByRole("tablist", { name: "Project tabs" });
+    await fireEvent.click(
+      within(tablist).getByRole("tab", { name: "Settings" }),
+    );
+
+    const panel = screen.getByTestId("project-settings-panel");
+    const ghSelect = within(panel).getByLabelText("GitHub Account");
+    const slSelect = within(panel).getByLabelText("Slack Workspace");
+    expect(ghSelect.value).toBe("gh-1");
+    expect(slSelect.value).toBe("sl-1");
+
+    await fireEvent.change(ghSelect, { target: { value: "gh-2" } });
+    expect(onAssignGithubAccount).toHaveBeenCalledWith(
+      sampleProject.id,
+      "gh-2",
+    );
+    expect(ghSelect.hasAttribute("disabled")).toBe(true);
+
+    resolveGh({ ok: true });
+    await rerender({
+      project: {
+        ...sampleProject,
+        github_connector_id: "gh-2",
+        slack_connector_id: "sl-1",
+      },
+      gitInfo: { is_repo: true, branch: "main", is_detached: false },
+      githubAccounts,
+      slackAccounts,
+      onAssignGithubAccount,
+      onAssignSlackAccount,
+    });
+    expect(ghSelect.hasAttribute("disabled")).toBe(false);
+    expect(ghSelect.value).toBe("gh-2");
+
+    // Store-style { ok: false, error } failure shows alert and reverts select
+    await fireEvent.change(ghSelect, { target: { value: "" } });
+    const ghErr = await within(panel).findByTestId(
+      "project-settings-connector-error",
+    );
+    expect(ghErr.textContent).toContain("GitHub account disabled");
+    expect(ghSelect.value).toBe("gh-2");
+
+    // Slack success clears error, then rejected promise shows alert and reverts
+    await fireEvent.change(slSelect, { target: { value: "sl-2" } });
+    expect(onAssignSlackAccount).toHaveBeenCalledWith(sampleProject.id, "sl-2");
+    await rerender({
+      project: {
+        ...sampleProject,
+        github_connector_id: "gh-2",
+        slack_connector_id: "sl-2",
+      },
+      gitInfo: { is_repo: true, branch: "main", is_detached: false },
+      githubAccounts,
+      slackAccounts,
+      onAssignGithubAccount,
+      onAssignSlackAccount,
+    });
+    expect(
+      within(panel).queryByTestId("project-settings-connector-error"),
+    ).toBeNull();
+
+    await fireEvent.change(slSelect, { target: { value: "" } });
+    const slErr = await within(panel).findByTestId(
+      "project-settings-connector-error",
+    );
+    expect(slErr.textContent).toContain("Slack workspace missing");
+    expect(slSelect.value).toBe("sl-2");
+  });
+
+  it("shows connector settings links in Settings tab when no GitHub or Slack accounts exist", async () => {
+    const onOpenSettings = vi.fn();
+
+    render(ProjectPage, {
+      props: {
+        project: sampleProject,
+        gitInfo: null,
+        githubAccounts: [],
+        slackAccounts: [],
+        onOpenSettings,
+      },
+    });
+
+    const tablist = screen.getByRole("tablist", { name: "Project tabs" });
+    await fireEvent.click(
+      within(tablist).getByRole("tab", { name: "Settings" }),
+    );
+
+    const panel = screen.getByTestId("project-settings-panel");
+    expect(within(panel).queryByRole("combobox")).toBeNull();
+
+    await fireEvent.click(
+      within(panel).getByRole("button", {
+        name: "Connect a GitHub account in Settings",
+      }),
+    );
+    await fireEvent.click(
+      within(panel).getByRole("button", {
+        name: "Connect a Slack workspace in Settings",
+      }),
+    );
+    expect(onOpenSettings).toHaveBeenCalledTimes(2);
+  });
+
+  it("opens header ActionMenu with danger Delete item, deletes project, and shows alert on failure", async () => {
+    const onDeleteProject = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: false,
+        error: "Cannot remove project while 1 task(s) still reference it.",
+      })
+      .mockResolvedValueOnce({ ok: true });
+
+    render(ProjectPage, {
+      props: {
+        project: sampleProject,
+        gitInfo: { is_repo: true, branch: "main", is_detached: false },
+        onDeleteProject,
+      },
+    });
+
+    const header = screen.getByRole("banner");
+    await fireEvent.click(
+      within(header).getByTestId("project-actions-trigger"),
+    );
+
+    const menu = within(header).getByTestId("project-actions-menu");
+    const deleteItem = within(menu).getByRole("menuitem", { name: "Delete" });
+    expect(deleteItem.className).toContain("text-status-danger-text");
+
+    await fireEvent.click(deleteItem);
+    expect(onDeleteProject).toHaveBeenCalledWith(sampleProject.id);
+
+    const errorAlert = await within(header).findByTestId(
+      "project-delete-error",
+    );
+    expect(errorAlert.textContent).toContain(
+      "Cannot remove project while 1 task(s) still reference it.",
+    );
+
+    await fireEvent.click(
+      within(header).getByTestId("project-actions-trigger"),
+    );
+    await fireEvent.click(
+      within(header).getByRole("menuitem", { name: "Delete" }),
+    );
+    expect(onDeleteProject).toHaveBeenCalledTimes(2);
+    expect(within(header).queryByTestId("project-delete-error")).toBeNull();
+  });
+
+  it("ignores stale connector and delete errors after switching to another project", async () => {
+    let rejectDelete;
+    const pendingDelete = new Promise((_, rej) => {
+      rejectDelete = rej;
+    });
+    const onDeleteProject = vi.fn().mockReturnValueOnce(pendingDelete);
+
+    const { rerender } = render(ProjectPage, {
+      props: {
+        project: { ...sampleProject, id: 1 },
+        gitInfo: null,
+        onDeleteProject,
+      },
+    });
+
+    await fireEvent.click(screen.getByTestId("project-actions-trigger"));
+    await fireEvent.click(screen.getByRole("menuitem", { name: "Delete" }));
+
+    await rerender({
+      project: { ...sampleProject, id: 2, name: "other-project" },
+      gitInfo: null,
+      onDeleteProject,
+    });
+
+    rejectDelete(new Error("Stale project 1 delete error"));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(screen.queryByTestId("project-delete-error")).toBeNull();
   });
 });

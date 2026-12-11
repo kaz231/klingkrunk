@@ -88,9 +88,11 @@ test.describe("Tier 3 — Pairwise Cross-Feature Integration (F1–F9)", () => {
       app.projects.main.getByText("main", { exact: true }),
     ).toBeVisible();
 
-    // Assign GitHub & Slack accounts
-    await app.projects.selectGithubAccount("alpha-app", "gh-1");
-    await app.projects.selectSlackWorkspace("alpha-app", "slack-1");
+    // Assign GitHub & Slack accounts in ProjectPage Settings tab
+    await app.projects.openProject("alpha-app");
+    await app.projectPage.selectSettings();
+    await app.projectPage.selectGithubAccount("gh-1");
+    await app.projectPage.selectSlackWorkspace("slack-1");
     await expect
       .poll(
         async () => (await app.getCalls("set_project_github_account")).length,
@@ -119,12 +121,10 @@ test.describe("Tier 3 — Pairwise Cross-Feature Integration (F1–F9)", () => {
     await app.sidebar.openAtlassianIssues();
     await expect(app.issues.atlassianHeading).toBeVisible();
     await app.sidebar.openProjects();
-    await expect(app.projects.githubAccountSelect("alpha-app")).toHaveValue(
-      "gh-1",
-    );
-    await expect(app.projects.slackWorkspaceSelect("alpha-app")).toHaveValue(
-      "slack-1",
-    );
+    await app.projects.openProject("alpha-app");
+    await app.projectPage.selectSettings();
+    await expect(app.projectPage.githubAccountSelect).toHaveValue("gh-1");
+    await expect(app.projectPage.slackWorkspaceSelect).toHaveValue("slack-1");
     await expect(app.sidebar.projectsButton).toContainText("1");
   });
 
@@ -150,7 +150,8 @@ test.describe("Tier 3 — Pairwise Cross-Feature Integration (F1–F9)", () => {
     );
 
     await app.sidebar.openProjects();
-    await app.projects.openWorkflows();
+    await app.projects.openProjectByIndex(0);
+    await app.projectPage.openWorkflows();
 
     await expect(app.workflows.heading("klingkrunk")).toBeVisible();
     await expect(app.page.getByText("Saved Workflows (0)")).toBeVisible();
@@ -236,7 +237,8 @@ test.describe("Tier 3 — Pairwise Cross-Feature Integration (F1–F9)", () => {
       channel_id: "C0123456789",
     });
 
-    await app.workflows.backToProjects();
+    await app.workflows.backTo("klingkrunk");
+    await app.projectPage.backToProjects();
     await expect(app.projects.heading).toBeVisible();
   });
 
@@ -257,7 +259,8 @@ test.describe("Tier 3 — Pairwise Cross-Feature Integration (F1–F9)", () => {
     );
 
     await app.sidebar.openProjects();
-    await app.projects.openWorkflows();
+    await app.projects.openProjectByIndex(0);
+    await app.projectPage.openWorkflows();
 
     await app.workflows.openWorktreeConfig();
     await expect(

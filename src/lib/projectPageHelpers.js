@@ -2,9 +2,10 @@
 import { formatDurationSeconds } from "./date.js";
 import { formatCostUsd, safeHttpUrl } from "./format.js";
 import { ISSUE_HOSTING, normalizeIssueSource } from "./issueHosting.js";
-import { ACTION_MENU_ITEM_TYPE } from "$lib/ui";
+import { ACTION_MENU_ITEM_TYPE, ACTION_MENU_ITEM_VARIANT } from "$lib/ui";
 
 export const PROJECT_ARCHIVED_TAB_ID = "archived";
+export const PROJECT_SETTINGS_TAB_ID = "settings";
 
 export const PROJECT_TAB_KIND = Object.freeze({
   TERMINAL: "terminal",
@@ -446,4 +447,71 @@ export function buildProjectNewTabMenuItems({
       items: issueSubmenuItems,
     },
   ];
+}
+
+/**
+ * Builds the dropdown menu items for the ProjectPage header ActionMenu.
+ *
+ * @param {{
+ *   deletingProject?: boolean,
+ *   onDelete?: () => void,
+ * }} [params]
+ * @returns {Array<Record<string, unknown>>}
+ */
+export function buildProjectActionMenuItems({
+  deletingProject = false,
+  onDelete = undefined,
+} = {}) {
+  return [
+    {
+      id: "delete",
+      label: deletingProject ? "Deleting..." : "Delete",
+      variant: ACTION_MENU_ITEM_VARIANT.DANGER,
+      disabled: deletingProject,
+      testId: "project-action-delete",
+      onSelect: () => onDelete?.(),
+    },
+  ];
+}
+
+/**
+ * Formats a Slack connector option label for project connector assignment selects.
+ *
+ * @param {{ id?: string | null, workspace_name?: string | null, account_name?: string | null } | null | undefined} account
+ * @returns {string}
+ */
+export function formatSlackAccountOptionLabel(account) {
+  const base = account?.workspace_name ?? account?.id ?? "";
+  return account?.account_name ? `${base} (@${account.account_name})` : base;
+}
+
+/**
+ * Extracts a human-readable error message from a thrown value or `{ ok: false, error }` store result.
+ *
+ * @param {unknown} errorOrResult
+ * @param {string} [fallback]
+ * @returns {string}
+ */
+export function resolveActionErrorMessage(
+  errorOrResult,
+  fallback = "Action failed.",
+) {
+  if (errorOrResult instanceof Error) {
+    return errorOrResult.message || fallback;
+  }
+  if (
+    errorOrResult &&
+    typeof errorOrResult === "object" &&
+    "error" in errorOrResult
+  ) {
+    const msg =
+      typeof errorOrResult.error === "string"
+        ? errorOrResult.error
+        : String(errorOrResult.error ?? "");
+    return msg || fallback;
+  }
+  if (typeof errorOrResult === "string") {
+    return errorOrResult || fallback;
+  }
+  return errorOrResult ? String(errorOrResult) : fallback;
 }

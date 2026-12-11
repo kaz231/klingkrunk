@@ -1,24 +1,12 @@
 <script>
   import { untrack } from "svelte";
-  import {
-    Alert,
-    ALERT_SIZE,
-    ALERT_VARIANT,
-    Button,
-    BUTTON_SIZE,
-    BUTTON_VARIANT,
-  } from "$lib/ui";
   import { listProjectArchivedTasks } from "./api/tasks.js";
   import { isConnectorConnected } from "./connectors.js";
-  import GitIcon from "./GitIcon.svelte";
   import IssueSpecRunner from "./issueSpecs/IssueSpecRunner.svelte";
   import ProjectArchivedTab from "./ProjectArchivedTab.svelte";
-  import ProjectGitControls from "./ProjectGitControls.svelte";
+  import ProjectHeader from "./ProjectHeader.svelte";
+  import ProjectSettingsTab from "./ProjectSettingsTab.svelte";
   import TaskTabBar from "./TaskTabBar.svelte";
-  import {
-    ISSUE_SOURCE_OPTIONS,
-    normalizeIssueSource,
-  } from "./issueHosting.js";
   import {
     createTerminalsStore,
     DEFAULT_TAB_ID,
@@ -26,17 +14,18 @@
   import { getTerminalsContext } from "./terminals.js";
   import {
     PROJECT_ARCHIVED_TAB_ID,
-    PROJECT_GIT_STATUS,
+    PROJECT_SETTINGS_TAB_ID,
     PROJECT_TAB_KIND,
     buildProjectNewTabMenuItems,
     buildProjectPageInfo,
     prepareArchivedTasks,
+    resolveActionErrorMessage,
   } from "./projectPageHelpers.js";
 
   const PROJECT_EXTRA_TABS = [
     { id: PROJECT_ARCHIVED_TAB_ID, label: "Archived" },
+    { id: PROJECT_SETTINGS_TAB_ID, label: "Settings" },
   ];
-  const issueSourceSelectId = $props.id();
 
   let {
     project,
@@ -47,10 +36,14 @@
     issueSpecs = [],
     connectorStatus = null,
     githubAccounts = [],
+    slackAccounts = [],
     onBack,
     onOpenWorkflows,
     onOpenFolder,
     onUpdateIssueSource,
+    onAssignGithubAccount,
+    onAssignSlackAccount,
+    onDeleteProject,
     onRefreshGitState,
     onSwitchBranch,
     onPullBranch,
@@ -65,10 +58,14 @@
 
   const terminalsStore = getTerminalsContext() ?? createTerminalsStore();
 
-  let issueSourceSelectEl = $state(null);
-  let gitControlsRef = $state(null);
+  let headerRef = $state(null);
   let savingIssueSource = $state(false);
   let issueSourceError = $state("");
+  let savingGithub = $state(false);
+  let savingSlack = $state(false);
+  let connectorError = $state("");
+  let deletingProject = $state(false);
+  let deleteError = $state("");
   let switchingBranch = $state(false);
   let pullingBranch = $state(false);
   let gitActionError = $state("");
@@ -79,6 +76,9 @@
   let lastProjectId = null;
   let lastGitRefreshProjectId = null;
   let issueSourceSaveSeq = 0;
+  let githubSaveSeq = 0;
+  let slackSaveSeq = 0;
+  let deleteReqSeq = 0;
   let gitActionSeq = 0;
   let archivedReqSeq = 0;
   let issueRunnerRefs = $state({});
@@ -108,6 +108,7 @@
     terminalsStore.getProjectActiveTabId(project?.id ?? null) ?? DEFAULT_TAB_ID,
   );
   let isArchivedActive = $derived(activeTabId === PROJECT_ARCHIVED_TAB_ID);
+  let isSettingsActive = $derived(activeTabId === PROJECT_SETTINGS_TAB_ID);
   let isTerminalTabActive = $derived(
     terminalTabs.some((t) => t.id === activeTabId),
   );
@@ -118,14 +119,19 @@
       ),
   );
   let isOverviewActive = $derived(
-    !isArchivedActive && !isTerminalTabActive && !isIssueTabActive,
+    !isArchivedActive &&
+      !isSettingsActive &&
+      !isTerminalTabActive &&
+      !isIssueTabActive,
   );
   let effectiveActiveTabId = $derived(
     isArchivedActive
       ? PROJECT_ARCHIVED_TAB_ID
-      : isTerminalTabActive || isIssueTabActive
-        ? activeTabId
-        : DEFAULT_TAB_ID,
+      : isSettingsActive
+        ? PROJECT_SETTINGS_TAB_ID
+        : isTerminalTabActive || isIssueTabActive
+          ? activeTabId
+          : DEFAULT_TAB_ID,
   );
   let newTabMenuItems = $derived(
     buildProjectNewTabMenuItems({
@@ -155,7 +161,7 @@
         return;
       }
       archivedTasks = [];
-      archivedError = err instanceof Error ? err.message : String(err);
+      archivedError = resolveActionErrorMessage(err);
     } finally {
       if (reqSeq === archivedReqSeq && project?.id === targetProjectId) {
         archivedLoading = false;
@@ -171,6 +177,14 @@
       issueSourceSaveSeq += 1;
       savingIssueSource = false;
       issueSourceError = "";
+      githubSaveSeq += 1;
+      slackSaveSeq += 1;
+      savingGithub = false;
+      savingSlack = false;
+      connectorError = "";
+      deleteReqSeq += 1;
+      deletingProject = false;
+      deleteError = "";
       gitActionSeq += 1;
       switchingBranch = false;
       pullingBranch = false;
@@ -180,9 +194,6 @@
       archivedLoading = false;
       archivedError = "";
       loadedArchivedProjectId = null;
-    }
-    if (issueSourceSelectEl) {
-      issueSourceSelectEl.value = info.issueSource;
     }
     if (!info.git.isRepo) {
       lastGitRefreshProjectId = null;
@@ -205,10 +216,8 @@
     }
   });
 
-  async function handleIssueSourceChange(event) {
-    const selectEl = event.currentTarget;
+  async function handleIssueSourceChange(nextSource) {
     const targetProjectId = project?.id;
-    const nextSource = normalizeIssueSource(selectEl.value);
     const prevSource = info.issueSource;
     if (!targetProjectId || nextSource === prevSource) return;
 
@@ -219,10 +228,7 @@
       await onUpdateIssueSource?.(targetProjectId, nextSource);
     } catch (err) {
       if (reqSeq === issueSourceSaveSeq && project?.id === targetProjectId) {
-        issueSourceError = err instanceof Error ? err.message : String(err);
-        if (issueSourceSelectEl) {
-          issueSourceSelectEl.value = info.issueSource;
-        }
+        issueSourceError = resolveActionErrorMessage(err);
       }
     } finally {
       if (reqSeq === issueSourceSaveSeq) {
@@ -245,8 +251,8 @@
       await onSwitchBranch?.(targetProject, nextBranch);
     } catch (err) {
       if (reqSeq === gitActionSeq && project?.id === targetProjectId) {
-        gitActionError = err instanceof Error ? err.message : String(err);
-        gitControlsRef?.resetBranchSelect();
+        gitActionError = resolveActionErrorMessage(err);
+        headerRef?.resetBranchSelect();
       }
     } finally {
       if (reqSeq === gitActionSeq) {
@@ -273,11 +279,89 @@
       await onPullBranch?.(targetProject);
     } catch (err) {
       if (reqSeq === gitActionSeq && project?.id === targetProjectId) {
-        gitActionError = err instanceof Error ? err.message : String(err);
+        gitActionError = resolveActionErrorMessage(err);
       }
     } finally {
       if (reqSeq === gitActionSeq) {
         pullingBranch = false;
+      }
+    }
+  }
+
+  async function handleDeleteProject() {
+    const targetProjectId = project?.id;
+    if (!targetProjectId || deletingProject || !onDeleteProject) return;
+
+    const reqSeq = ++deleteReqSeq;
+    deleteError = "";
+    deletingProject = true;
+    try {
+      const result = await onDeleteProject(targetProjectId);
+      if (reqSeq !== deleteReqSeq || project?.id !== targetProjectId) {
+        return;
+      }
+      if (
+        result === false ||
+        (result && typeof result === "object" && result.ok === false)
+      ) {
+        deleteError = resolveActionErrorMessage(
+          result,
+          "Failed to delete project.",
+        );
+      }
+    } catch (err) {
+      if (reqSeq === deleteReqSeq && project?.id === targetProjectId) {
+        deleteError = resolveActionErrorMessage(
+          err,
+          "Failed to delete project.",
+        );
+      }
+    } finally {
+      if (reqSeq === deleteReqSeq) {
+        deletingProject = false;
+      }
+    }
+  }
+
+  async function assignConnector({
+    nextConnectorId,
+    currentConnectorId,
+    handler,
+    nextSeq,
+    isCurrentSeq,
+    setSaving,
+  }) {
+    const targetProjectId = project?.id;
+    const normalizedNext = nextConnectorId || null;
+    const normalizedCurrent = currentConnectorId || null;
+    if (!targetProjectId || normalizedNext === normalizedCurrent || !handler) {
+      return;
+    }
+
+    const reqSeq = nextSeq();
+    connectorError = "";
+    setSaving(true);
+    try {
+      const result = await handler(targetProjectId, normalizedNext);
+      if (!isCurrentSeq(reqSeq) || project?.id !== targetProjectId) {
+        return;
+      }
+      if (result && typeof result === "object" && result.ok === false) {
+        connectorError = resolveActionErrorMessage(
+          result,
+          "Failed to save connector assignment.",
+        );
+      }
+    } catch (err) {
+      if (isCurrentSeq(reqSeq) && project?.id === targetProjectId) {
+        connectorError = resolveActionErrorMessage(
+          err,
+          "Failed to save connector assignment.",
+        );
+      }
+    } finally {
+      if (isCurrentSeq(reqSeq)) {
+        setSaving(false);
       }
     }
   }
@@ -310,182 +394,29 @@
     : "flex shrink-0 flex-col"}
   data-testid="project-page"
 >
-  <header
-    class="w-full shrink-0 border-b border-border-subtle px-ui-8 py-ui-6 text-left"
-  >
-    <div class="flex flex-wrap items-start justify-between gap-ui-4">
-      <div class="min-w-0 flex-1">
-        <div class="flex flex-wrap items-center gap-ui-2-5">
-          <Button
-            variant={BUTTON_VARIANT.SECONDARY}
-            size={BUTTON_SIZE.SM}
-            onclick={() => onBack?.()}
-          >
-            <span aria-hidden="true">←</span>
-            <span>Projects</span>
-          </Button>
-
-          {#if info.git.status === PROJECT_GIT_STATUS.BRANCH}
-            <span
-              data-testid="project-page-branch"
-              title={info.git.title}
-              class="inline-flex items-center gap-ui-1-5 rounded-ui-full border border-border-default bg-surface-base px-ui-2-5 py-0.5 text-ui-xs font-medium text-text-primary"
-            >
-              <GitIcon class="size-3.5 shrink-0 text-status-warning" />
-              <span class="font-ui-mono">{info.git.branch}</span>
-            </span>
-          {:else if info.git.status === PROJECT_GIT_STATUS.DETACHED}
-            <span
-              data-testid="project-page-branch"
-              title={info.git.title}
-              class="inline-flex items-center gap-ui-1-5 rounded-ui-full border border-status-warning-border bg-status-warning-subtle px-ui-2-5 py-0.5 text-ui-xs font-medium text-status-warning-text"
-            >
-              <GitIcon class="size-3.5 shrink-0 text-status-warning-hover" />
-              <span class="font-ui-mono">{info.git.branch}</span>
-              <span class="text-caption text-status-warning-hover">
-                (detached)
-              </span>
-            </span>
-          {:else if info.git.status === PROJECT_GIT_STATUS.NON_REPO}
-            <span
-              data-testid="project-page-branch"
-              title={info.git.title}
-              class="inline-flex items-center rounded-ui-full border border-status-warning-border bg-status-warning-subtle px-ui-2-5 py-0.5 text-ui-xs font-medium text-status-warning-text"
-            >
-              {info.git.label}
-            </span>
-          {:else}
-            <span
-              data-testid="project-page-branch"
-              title={info.git.title}
-              class="text-ui-xs text-text-muted"
-            >
-              {info.git.label}
-            </span>
-          {/if}
-
-          {#if info.git.isRepo}
-            <ProjectGitControls
-              bind:this={gitControlsRef}
-              projectId={project?.id ?? null}
-              formattedGit={info.git}
-              {localBranches}
-              {pullStatus}
-              {switchingBranch}
-              {pullingBranch}
-              onSwitchBranch={handleBranchSwitch}
-              onPullBranch={handlePullClick}
-            />
-          {/if}
-        </div>
-
-        <div class="mt-ui-2-5 flex flex-wrap items-center gap-ui-2-5">
-          <h1
-            data-testid="project-page-name"
-            class="truncate text-ui-xl font-bold tracking-tight text-text-strong"
-          >
-            {info.name}
-          </h1>
-
-          {#if canOpenTerminal}
-            <Button
-              variant={BUTTON_VARIANT.SECONDARY}
-              size={BUTTON_SIZE.SM}
-              onclick={() => terminalsStore.openProjectTerminalTab(project)}
-              aria-label="Open Terminal in Project Directory"
-              title="Open Terminal in Project Directory"
-            >
-              <span
-                class="font-ui-mono text-caption text-accent-hover"
-                aria-hidden="true"
-              >
-                &gt;_
-              </span>
-              <span>Terminal</span>
-            </Button>
-          {/if}
-        </div>
-
-        <div
-          class="mt-ui-3 flex flex-wrap items-center gap-x-ui-6 gap-y-ui-2 text-ui-xs text-text-subtle"
-        >
-          <span class="inline-flex max-w-full min-w-0 items-center gap-ui-1-5">
-            <span class="shrink-0">Directory:</span>
-            {#if onOpenFolder && info.path}
-              <button
-                type="button"
-                data-testid="project-page-path"
-                onclick={() => onOpenFolder(info.path)}
-                title="Open folder in Finder"
-                class="max-w-full cursor-pointer truncate rounded-ui-sm font-ui-mono text-ui-xs text-accent-hover transition hover:underline focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:outline-none"
-              >
-                {info.path}
-              </button>
-            {:else}
-              <span
-                data-testid="project-page-path"
-                class="truncate font-ui-mono text-ui-xs text-text-primary"
-              >
-                {info.path || "—"}
-              </span>
-            {/if}
-          </span>
-
-          <div class="inline-flex items-center gap-ui-2">
-            <label for={issueSourceSelectId} class="shrink-0">
-              Issue source:
-            </label>
-            <select
-              bind:this={issueSourceSelectEl}
-              id={issueSourceSelectId}
-              data-testid="project-page-issue-source"
-              value={info.issueSource}
-              disabled={savingIssueSource || !project?.id}
-              onchange={handleIssueSourceChange}
-              class="cursor-pointer rounded-ui-md border border-border-default bg-surface-base px-ui-2 py-ui-1 text-ui-xs text-text-primary transition focus:border-accent-primary focus:ring-2 focus:ring-focus-ring focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              {#each ISSUE_SOURCE_OPTIONS as option (option.value)}
-                <option value={option.value}>{option.label}</option>
-              {/each}
-            </select>
-          </div>
-        </div>
-      </div>
-
-      <div class="flex shrink-0 items-center gap-ui-2">
-        <Button
-          variant={BUTTON_VARIANT.PRIMARY}
-          size={BUTTON_SIZE.SM}
-          onclick={() => onOpenWorkflows?.(project)}
-        >
-          <span>Open Workflows</span>
-          <span aria-hidden="true">→</span>
-        </Button>
-      </div>
-    </div>
-
-    {#if gitActionError}
-      <Alert
-        variant={ALERT_VARIANT.DANGER}
-        size={ALERT_SIZE.SM}
-        class="mt-ui-3"
-        data-testid="project-git-error"
-      >
-        {gitActionError}
-      </Alert>
-    {/if}
-
-    {#if issueSourceError}
-      <Alert
-        variant={ALERT_VARIANT.DANGER}
-        size={ALERT_SIZE.SM}
-        class="mt-ui-3"
-        data-testid="project-issue-source-error"
-      >
-        {issueSourceError}
-      </Alert>
-    {/if}
-  </header>
+  <ProjectHeader
+    bind:this={headerRef}
+    {project}
+    {info}
+    {localBranches}
+    {pullStatus}
+    {canOpenTerminal}
+    {savingIssueSource}
+    {issueSourceError}
+    {switchingBranch}
+    {pullingBranch}
+    {gitActionError}
+    {deletingProject}
+    {deleteError}
+    {onBack}
+    {onOpenWorkflows}
+    {onOpenFolder}
+    onOpenTerminal={() => terminalsStore.openProjectTerminalTab(project)}
+    onIssueSourceChange={handleIssueSourceChange}
+    onSwitchBranch={handleBranchSwitch}
+    onPullBranch={handlePullClick}
+    onDeleteProject={handleDeleteProject}
+  />
 
   <TaskTabBar
     {tabs}
@@ -513,6 +444,38 @@
       {now}
       {onOpenTask}
       onRetry={() => project?.id && fetchArchivedTasks(project.id)}
+    />
+  {:else if isSettingsActive}
+    <ProjectSettingsTab
+      {project}
+      {githubAccounts}
+      {slackAccounts}
+      {savingGithub}
+      {savingSlack}
+      {connectorError}
+      onAssignGithubAccount={(nextId) =>
+        assignConnector({
+          nextConnectorId: nextId,
+          currentConnectorId: project?.github_connector_id ?? null,
+          handler: onAssignGithubAccount,
+          nextSeq: () => ++githubSaveSeq,
+          isCurrentSeq: (seq) => seq === githubSaveSeq,
+          setSaving: (val) => {
+            savingGithub = val;
+          },
+        })}
+      onAssignSlackAccount={(nextId) =>
+        assignConnector({
+          nextConnectorId: nextId,
+          currentConnectorId: project?.slack_connector_id ?? null,
+          handler: onAssignSlackAccount,
+          nextSeq: () => ++slackSaveSeq,
+          isCurrentSeq: (seq) => seq === slackSaveSeq,
+          setSaving: (val) => {
+            savingSlack = val;
+          },
+        })}
+      {onOpenSettings}
     />
   {:else if isOverviewActive}
     <div

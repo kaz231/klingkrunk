@@ -1,5 +1,8 @@
 <script>
   import {
+    Alert,
+    ALERT_SIZE,
+    ALERT_VARIANT,
     BADGE_SIZE,
     BADGE_VARIANT,
     Badge,
@@ -16,19 +19,12 @@
     projects = [],
     gitInfoByProject = {},
     techInfoByProject = {},
-    githubAccounts = [],
-    slackAccounts = [],
     loading = false,
     errorMsg = "",
     now = Date.now(),
     onAddProject,
-    onRemoveProject,
     onOpenFolder,
-    onAssignGithubAccount,
-    onAssignSlackAccount,
-    onOpenSettings,
     onOpenProject,
-    onSelectProject,
   } = $props();
 </script>
 
@@ -57,11 +53,13 @@
 
   {#if errorMsg}
     <div class="shrink-0 px-ui-8 pt-ui-6">
-      <div
-        class="max-w-4xl rounded-ui-lg border border-status-danger-border bg-status-danger-subtle px-ui-4 py-ui-3 text-ui-sm text-status-danger-text"
+      <Alert
+        variant={ALERT_VARIANT.DANGER}
+        size={ALERT_SIZE.MD}
+        class="mx-auto max-w-6xl"
       >
         {errorMsg}
-      </div>
+      </Alert>
     </div>
   {/if}
 
@@ -96,20 +94,28 @@
         </div>
       </div>
     {:else}
-      <div class="mx-auto max-w-4xl space-y-ui-3">
+      <div
+        class="mx-auto grid max-w-6xl grid-cols-1 gap-ui-4 md:grid-cols-2 xl:grid-cols-3"
+        data-testid="projects-grid"
+      >
         {#each projects as project (project.id)}
           {@const gitInfo = gitInfoByProject[project.id]}
           {@const techInfo = techInfoByProject[project.id]}
-          <div
-            class="flex items-center justify-between gap-ui-4 rounded-ui-xl border border-border-subtle bg-surface-subtle px-ui-5 py-ui-4 transition hover:border-border-default"
+          <article
+            data-testid="project-card"
+            data-project-id={project.id}
+            class="group relative flex flex-col justify-between gap-ui-4 rounded-ui-xl border border-border-subtle bg-surface-subtle p-ui-5 transition hover:border-border-default has-[[data-project-card-trigger]:focus-visible]:border-accent-border has-[[data-project-card-trigger]:focus-visible]:ring-2 has-[[data-project-card-trigger]:focus-visible]:ring-focus-ring"
           >
-            <div class="min-w-0 flex-1">
-              <div class="flex flex-wrap items-center gap-ui-2-5">
-                <h2 class="truncate text-ui-sm font-semibold text-text-strong">
+            <div class="min-w-0">
+              <div class="flex flex-wrap items-center gap-ui-2">
+                <h2
+                  class="min-w-0 truncate text-ui-sm font-semibold text-text-strong"
+                >
                   <button
                     type="button"
+                    data-project-card-trigger
                     onclick={() => onOpenProject?.(project)}
-                    class="max-w-full cursor-pointer truncate rounded-ui-sm text-left text-ui-sm font-semibold text-text-strong transition hover:text-accent-hover focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:outline-none"
+                    class="max-w-full cursor-pointer truncate rounded-ui-sm text-left text-ui-sm font-semibold text-text-strong transition group-hover:text-accent-hover after:absolute after:inset-0 after:content-[''] focus-visible:outline-none"
                   >
                     {project.name}
                   </button>
@@ -130,44 +136,51 @@
                     {/if}
                   </span>
                 {:else if gitInfo && !gitInfo.is_repo}
-                  <span
-                    class="rounded-ui-full border border-status-warning-border bg-status-warning-subtle px-ui-2 py-0.5 text-caption font-medium text-status-warning-text"
-                  >
+                  <Badge variant={BADGE_VARIANT.WARNING} size={BADGE_SIZE.SM}>
                     Not a git repo
-                  </span>
-                {/if}
-                {#if techInfo?.javascript?.detected}
-                  <span
-                    class="inline-flex items-center gap-ui-1-5 rounded-ui-full border border-status-warning-border bg-status-warning-subtle px-ui-2 py-0.5 text-caption font-medium text-status-warning-text"
-                    title="JavaScript project ({techInfo.javascript
-                      .primary_package_manager})"
-                  >
-                    <img
-                      src={javascriptIconUrl}
-                      alt="JavaScript"
-                      class="size-3 shrink-0"
-                    />
-                    <span>{techInfo.javascript.primary_package_manager}</span>
-                  </span>
-                {/if}
-                {#if techInfo?.go?.detected}
-                  <Badge
-                    variant={BADGE_VARIANT.INFO}
-                    size={BADGE_SIZE.SM}
-                    class="gap-ui-1-5"
-                    title="Go project"
-                  >
-                    <img src={goIconUrl} alt="Go" class="size-3 shrink-0" />
-                    <span>go</span>
                   </Badge>
                 {/if}
               </div>
 
+              {#if techInfo?.javascript?.detected || techInfo?.go?.detected}
+                <div class="mt-ui-2-5 flex flex-wrap items-center gap-ui-2">
+                  {#if techInfo?.javascript?.detected}
+                    <Badge
+                      variant={BADGE_VARIANT.WARNING}
+                      size={BADGE_SIZE.SM}
+                      class="gap-ui-1-5"
+                      title="JavaScript project ({techInfo.javascript
+                        .primary_package_manager})"
+                    >
+                      <img
+                        src={javascriptIconUrl}
+                        alt="JavaScript"
+                        class="size-3 shrink-0"
+                      />
+                      <span>{techInfo.javascript.primary_package_manager}</span>
+                    </Badge>
+                  {/if}
+                  {#if techInfo?.go?.detected}
+                    <Badge
+                      variant={BADGE_VARIANT.INFO}
+                      size={BADGE_SIZE.SM}
+                      class="gap-ui-1-5"
+                      title="Go project"
+                    >
+                      <img src={goIconUrl} alt="Go" class="size-3 shrink-0" />
+                      <span>go</span>
+                    </Badge>
+                  {/if}
+                </div>
+              {/if}
+            </div>
+
+            <div class="min-w-0">
               <button
                 type="button"
                 onclick={() => onOpenFolder?.(project.path)}
                 title="Open folder in Finder"
-                class="mt-ui-1-5 block max-w-full cursor-pointer truncate rounded-ui-sm font-ui-mono text-ui-xs text-accent-hover transition hover:underline focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:outline-none"
+                class="relative z-10 inline-block max-w-full cursor-pointer truncate rounded-ui-sm font-ui-mono text-ui-xs text-accent-hover transition hover:underline focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:outline-none"
               >
                 {project.path}
               </button>
@@ -182,125 +195,8 @@
                   {formatRelativeTime(project.created_at, now)}
                 </time>
               </p>
-
-              <div
-                class="mt-ui-2-5 flex flex-wrap items-center gap-ui-2 text-ui-xs"
-              >
-                <span class="text-caption font-medium text-text-muted">
-                  GitHub Account:
-                </span>
-                {#if githubAccounts.length > 0}
-                  <select
-                    aria-label="GitHub account for {project.name}"
-                    value={project.github_connector_id ?? ""}
-                    onchange={(e) =>
-                      onAssignGithubAccount?.(
-                        project.id,
-                        e.currentTarget.value || null,
-                      )}
-                    class="rounded-ui-md border border-border-default bg-surface-base px-ui-2 py-ui-1 text-caption text-text-primary focus:border-accent-primary focus:outline-none"
-                  >
-                    <option value="">None (unassigned)</option>
-                    {#each githubAccounts as acc (acc.id)}
-                      <option value={acc.id}>
-                        {acc.account_name ?? acc.id}
-                      </option>
-                    {/each}
-                  </select>
-                {:else}
-                  <button
-                    type="button"
-                    onclick={() => onOpenSettings?.()}
-                    class="cursor-pointer text-caption text-accent-hover underline"
-                  >
-                    Connect a GitHub account in Settings
-                  </button>
-                {/if}
-              </div>
-
-              <div
-                class="mt-ui-2 flex flex-wrap items-center gap-ui-2 text-ui-xs"
-              >
-                <span class="text-caption font-medium text-text-muted">
-                  Slack Workspace:
-                </span>
-                {#if slackAccounts.length > 0}
-                  <select
-                    aria-label="Slack workspace for {project.name}"
-                    value={project.slack_connector_id ?? ""}
-                    onchange={(e) =>
-                      onAssignSlackAccount?.(
-                        project.id,
-                        e.currentTarget.value || null,
-                      )}
-                    class="rounded-ui-md border border-border-default bg-surface-base px-ui-2 py-ui-1 text-caption text-text-primary focus:border-accent-primary focus:outline-none"
-                  >
-                    <option value="">None (unassigned)</option>
-                    {#each slackAccounts as acc (acc.id)}
-                      <option value={acc.id}>
-                        {acc.workspace_name ?? acc.id}{acc.account_name
-                          ? ` (@${acc.account_name})`
-                          : ""}
-                      </option>
-                    {/each}
-                  </select>
-                {:else}
-                  <button
-                    type="button"
-                    onclick={() => onOpenSettings?.()}
-                    class="cursor-pointer text-caption text-accent-hover underline"
-                  >
-                    Connect a Slack workspace in Settings
-                  </button>
-                {/if}
-              </div>
             </div>
-
-            <div class="flex shrink-0 items-center gap-ui-2">
-              <Button
-                variant={BUTTON_VARIANT.SECONDARY}
-                size={BUTTON_SIZE.SM}
-                onclick={() => onOpenProject?.(project)}
-                aria-label="Open project {project.name}"
-              >
-                <span>Open</span>
-              </Button>
-
-              <Button
-                variant={BUTTON_VARIANT.SECONDARY}
-                size={BUTTON_SIZE.SM}
-                onclick={() => onSelectProject?.(project)}
-              >
-                <span>Workflows</span>
-                <span aria-hidden="true">→</span>
-              </Button>
-
-              <Button
-                variant={BUTTON_VARIANT.DANGER}
-                size={BUTTON_SIZE.ICON}
-                onclick={() => onRemoveProject?.(project.id)}
-                aria-label="Remove project {project.name}"
-                title="Remove project"
-              >
-                <svg
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="1.75"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                  aria-hidden="true"
-                  class="size-4"
-                >
-                  <path d="M3 6h18" />
-                  <path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6" />
-                  <path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2" />
-                  <line x1="10" x2="10" y1="11" y2="17" />
-                  <line x1="14" x2="14" y1="11" y2="17" />
-                </svg>
-              </Button>
-            </div>
-          </div>
+          </article>
         {/each}
       </div>
     {/if}

@@ -15,7 +15,8 @@ import {
 
 async function openProjectWorkflows(app, projectIndex = 0) {
   await app.sidebar.openProjects();
-  await app.projects.openWorkflows(projectIndex);
+  await app.projects.openProjectByIndex(projectIndex);
+  await app.projectPage.openWorkflows();
   await expect(app.workflows.heading()).toBeVisible();
 }
 
@@ -864,9 +865,11 @@ test.describe("Tier 2 — F3 Workflows Boundary & Error Cases", () => {
 
     await app.workflows.nameInput.fill("Dirty Draft A");
     await app.workflows.addStep("script");
-    await app.workflows.backToProjects();
+    await app.workflows.backTo("Project A");
+    await app.projectPage.backToProjects();
 
-    await app.projects.openWorkflows(1);
+    await app.projects.openProject("Project B");
+    await app.projectPage.openWorkflows();
     await expect(app.workflows.heading("Project B")).toBeVisible();
     await expect(app.workflows.nameInput).toHaveValue("Beta WF");
     await expect(app.page.getByText("Workflow saved.")).toHaveCount(0);
@@ -1345,7 +1348,8 @@ test.describe("Tier 2 — F3 Workflows Boundary & Error Cases", () => {
     await expect(app.projects.javascriptBadges).toHaveCount(0);
 
     // 2. Workflow editor detects Go Makefiles and hides JS step options
-    await app.projects.openWorkflows(0);
+    await app.projects.openProject("go-service");
+    await app.projectPage.openWorkflows();
     await expect(app.workflows.heading("go-service")).toBeVisible();
     await app.workflows.openAddMainDialog();
     await expect(app.workflows.addDialogOption("step:makefile")).toBeVisible();
