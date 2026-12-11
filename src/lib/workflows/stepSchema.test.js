@@ -122,18 +122,17 @@ describe("stepSchema constants", () => {
     ]);
     expect(GITHUB_MCP_TOOLS).toHaveLength(9);
     expect(GITHUB_NATIVE_ISSUE_STATUSES).toEqual([
-      { value: "open", label: "Open" },
-      { value: "closed", label: "Closed" },
-      { value: "reopened", label: "Reopened" },
-      { value: "completed", label: "Completed" },
-      { value: "not_planned", label: "Not planned" },
-      { value: "duplicate", label: "Duplicate" },
+      { value: "Backlog", label: "Backlog" },
+      { value: "Todo", label: "Todo" },
+      { value: "In progress", label: "In progress" },
+      { value: "In review", label: "In review" },
+      { value: "Done", label: "Done" },
     ]);
   });
 
   it("builds issue status options and resolves case-insensitive selection", () => {
     expect(
-      buildIssueStatusOptions({ isGithub: true, currentStatus: "REOPENED" }),
+      buildIssueStatusOptions({ isGithub: true, currentStatus: "IN REVIEW" }),
     ).toEqual(GITHUB_NATIVE_ISSUE_STATUSES);
 
     expect(
@@ -166,9 +165,9 @@ describe("stepSchema constants", () => {
     expect(
       resolveSelectedIssueStatus(
         GITHUB_NATIVE_ISSUE_STATUSES,
-        "  NOT_PLANNED ",
+        "  in progress ",
       ),
-    ).toBe("not_planned");
+    ).toBe("In progress");
     expect(
       resolveSelectedIssueStatus(GITHUB_NATIVE_ISSUE_STATUSES, "   "),
     ).toBe("");
@@ -393,7 +392,17 @@ describe("loadWorkflowSteps & serializeWorkflowSteps", () => {
     };
     const steps = loadWorkflowSteps(
       [
-        { step_type: "script", label: "Test", command: "pnpm test" },
+        {
+          step_type: "script",
+          label: "Test",
+          command: "pnpm test",
+          issue_update: {
+            status: "In review",
+            assign_to_me: true,
+            skip_if_failed: false,
+            status_condition: "completed",
+          },
+        },
         {
           step_type: "ai_agent",
           label: null,
@@ -467,6 +476,12 @@ describe("loadWorkflowSteps & serializeWorkflowSteps", () => {
       "js_install",
       "script",
     ]);
+    expect(steps[0].issueUpdate).toEqual({
+      status: "In review",
+      assignToMe: true,
+      skipIfFailed: false,
+      statusCondition: "completed",
+    });
     expect(steps[1].slackNotification).toEqual({
       channelId: "C123",
       messageTemplate: "Done {issue_key}",
@@ -497,6 +512,12 @@ describe("loadWorkflowSteps & serializeWorkflowSteps", () => {
         label: "  ",
         command: "  echo ok  ",
         slackNotification: { channelId: " C1 ", messageTemplate: " hi " },
+        issueUpdate: {
+          status: " In progress ",
+          assignToMe: true,
+          skipIfFailed: false,
+          statusCondition: " COMPLETED ",
+        },
       },
       {
         stepType: "ai_agent",
@@ -606,7 +627,12 @@ describe("loadWorkflowSteps & serializeWorkflowSteps", () => {
       js_install_config: null,
       makefile_config: null,
       slack_notification: { channel_id: "C1", message_template: "hi" },
-      issue_update: null,
+      issue_update: {
+        status: "In progress",
+        assign_to_me: true,
+        skip_if_failed: false,
+        status_condition: "completed",
+      },
     });
 
     expect(serialized[1].config).toEqual({

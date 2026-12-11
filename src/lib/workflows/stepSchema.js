@@ -156,12 +156,11 @@ export function allocLocalKey() {
 }
 
 export const GITHUB_NATIVE_ISSUE_STATUSES = Object.freeze([
-  Object.freeze({ value: "open", label: "Open" }),
-  Object.freeze({ value: "closed", label: "Closed" }),
-  Object.freeze({ value: "reopened", label: "Reopened" }),
-  Object.freeze({ value: "completed", label: "Completed" }),
-  Object.freeze({ value: "not_planned", label: "Not planned" }),
-  Object.freeze({ value: "duplicate", label: "Duplicate" }),
+  Object.freeze({ value: "Backlog", label: "Backlog" }),
+  Object.freeze({ value: "Todo", label: "Todo" }),
+  Object.freeze({ value: "In progress", label: "In progress" }),
+  Object.freeze({ value: "In review", label: "In review" }),
+  Object.freeze({ value: "Done", label: "Done" }),
 ]);
 
 /**
