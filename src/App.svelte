@@ -465,7 +465,6 @@
           telemetryByStep={tasksStore.selectedTaskTelemetryByStep}
           errorMsg={tasksStore.errorMsg}
           {now}
-          issueSidebarOpen={rightSidebar?.type === RIGHT_SIDEBAR_MODE.JIRA}
           selectedStepKey={SIDEBAR_STEP_MODES.has(rightSidebar?.type)
             ? rightSidebar.stepKey
             : null}
@@ -475,11 +474,6 @@
           prDetails={tasksStore.selectedTaskPrDetails}
           prLoading={tasksStore.selectedTaskPrLoading}
           prError={tasksStore.selectedTaskPrError}
-          onToggleIssueSidebar={() =>
-            (rightSidebar =
-              rightSidebar?.type === RIGHT_SIDEBAR_MODE.JIRA
-                ? null
-                : { type: RIGHT_SIDEBAR_MODE.JIRA })}
           onArchive={() => tasksStore.handleArchiveTask(selectedTask)}
           onOpenFolder={projectsStore.openFolder}
           onOpenProject={openProjectDetail}

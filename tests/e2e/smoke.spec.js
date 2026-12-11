@@ -146,19 +146,12 @@ test.describe("Smoke Suite (Built dist/ + Mocked Tauri IPC)", () => {
     expect(gitInfoCalls.length).toBeLessThanOrEqual(1);
   });
 
-  test("5. RightSidebar 4 modes and duplicate PR check names", async ({
+  test("5. RightSidebar drawer modes and duplicate PR check names", async ({
     app,
   }) => {
     await app.boot(createPopulatedSeed());
 
-    // Mode 1: Jira issue detail
-    await app.taskHeader.toggleIssueDescription();
-    await expect(app.drawer.issue.root).toBeVisible();
-    await expect(app.drawer.issue.root).toContainText("Jira Issue · SF-101");
-    await app.drawer.issue.close();
-    await expect(app.drawer.closedIndicator).toHaveCount(1);
-
-    // Mode 2: Step logs
+    // Mode 1: Step logs
     await app.timeline.openStepLogs("Implement ticket");
     await expect(app.drawer.logs.root).toBeVisible();
     await expect(app.drawer.logs.output).toContainText(
@@ -321,7 +314,7 @@ test.describe("Smoke Suite (Built dist/ + Mocked Tauri IPC)", () => {
     await expect(app.settingsDialog.root).toBeHidden();
 
     // Terminal tab spawn -> output -> exit -> close
-    await app.taskHeader.openTerminal();
+    await app.taskTabs.openNewTerminalTab();
 
     await expect
       .poll(async () => (await app.getCalls("spawn_terminal")).length)

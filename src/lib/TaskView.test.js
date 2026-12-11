@@ -66,14 +66,17 @@ describe("TaskView.svelte", () => {
     });
 
     expect(screen.getByText("Execution Timeline")).toBeTruthy();
+    expect(
+      screen.queryByRole("button", { name: "Open Terminal in Worktree" }),
+    ).toBeNull();
 
+    const tablist = screen.getByRole("tablist", { name: "Task tabs" });
     await fireEvent.click(
-      screen.getByRole("button", { name: "Open Terminal in Worktree" }),
+      within(tablist).getByRole("button", { name: "New terminal tab" }),
     );
     expect(terminalsStore.getTaskTabs(sampleTask.id)).toHaveLength(1);
     expect(screen.queryByText("Execution Timeline")).toBeNull();
 
-    const tablist = screen.getByRole("tablist", { name: "Task tabs" });
     await fireEvent.click(
       within(tablist).getByRole("tab", { name: "Overview" }),
     );

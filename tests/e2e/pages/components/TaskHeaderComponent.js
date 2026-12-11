@@ -3,23 +3,35 @@ export class TaskHeaderComponent {
     this.page = page;
     this.root = page.locator("header");
     this.title = page.getByRole("heading", { level: 1 });
+    this.issueBadge = this.root.getByTestId("task-issue-badge");
     this.archivedBadge = this.root.getByText("Archived", { exact: true });
-    this.toggleIssueDescriptionButton = page.getByRole("button", {
+    this.toggleIssueDescriptionButton = this.root.getByRole("button", {
       name: "Toggle issue description",
     });
-    this.openTerminalButton = page.getByRole("button", {
+    this.openTerminalButton = this.root.getByRole("button", {
       name: "Open Terminal in Worktree",
     });
-    this.prDetailsButton = page.getByTestId("timeline-pr-summary");
-    this.archiveButton = page.getByRole("button", {
-      name: "Archive task and remove worktree",
+    this.standaloneArchiveButton = this.root.getByRole("button", {
+      name: /Archive/,
     });
-    this.refreshIssueButton = page.getByRole("button", {
-      name: "Refresh Issue",
-    });
-    this.deleteButton = page.getByRole("button", {
+    this.standaloneDeleteButton = this.root.getByRole("button", {
       name: "Delete",
       exact: true,
+    });
+    this.prDetailsButton = page.getByTestId("timeline-pr-summary");
+    this.refreshIssueButton = this.root.getByRole("button", {
+      name: "Refresh Issue",
+    });
+    this.actionsMenuTrigger = this.root.getByTestId("task-actions-trigger");
+    this.actionsMenu = this.root.getByTestId("task-actions-menu");
+    this.archiveMenuItem = this.actionsMenu.getByRole("menuitem", {
+      name: "Archive",
+    });
+    this.archivingMenuItem = this.actionsMenu.getByRole("menuitem", {
+      name: "Archiving...",
+    });
+    this.deleteMenuItem = this.actionsMenu.getByRole("menuitem", {
+      name: "Delete",
     });
   }
 
@@ -31,16 +43,16 @@ export class TaskHeaderComponent {
     await this.projectLink(name).click();
   }
 
+  async openExternalIssueLink(options) {
+    await this.issueBadge.click(options);
+  }
+
   async refreshIssue() {
     await this.refreshIssueButton.click();
   }
 
-  async toggleIssueDescription() {
-    await this.toggleIssueDescriptionButton.click();
-  }
-
-  async openTerminal() {
-    await this.openTerminalButton.click();
+  async openActionsMenu() {
+    await this.actionsMenuTrigger.click();
   }
 
   async openPrDetails() {
@@ -48,10 +60,12 @@ export class TaskHeaderComponent {
   }
 
   async archiveTask() {
-    await this.archiveButton.click();
+    await this.openActionsMenu();
+    await this.archiveMenuItem.click();
   }
 
   async deleteTask() {
-    await this.deleteButton.click();
+    await this.openActionsMenu();
+    await this.deleteMenuItem.click();
   }
 }

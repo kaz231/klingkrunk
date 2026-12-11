@@ -464,18 +464,18 @@ describe("App.svelte performance & timer guards", () => {
     expect(clearedIds).toContain(oneSecondIntervals[1]);
   });
 
-  it("closes step-scoped logs/review sidebar when switching tasks while preserving jira sidebar", async () => {
+  it("closes step-scoped logs/review sidebar when switching tasks while preserving pr sidebar", async () => {
     const task1 = makeTask({
       id: 1,
       issue_key: "SF-101",
       issue_summary: "First task",
-      pr_url: null,
+      pr_url: "https://github.com/acme/klingkrunk/pull/10",
     });
     const task2 = makeTask({
       id: 2,
       issue_key: "SF-202",
       issue_summary: "Second task",
-      pr_url: null,
+      pr_url: "https://github.com/acme/klingkrunk/pull/20",
     });
     setupDefaultInvoke({
       tasks: [task1, task2],
@@ -511,17 +511,14 @@ describe("App.svelte performance & timer guards", () => {
     await flushMicrotasks();
     expect(logsAside.hasAttribute("data-closed")).toBe(true);
 
-    // Open Jira sidebar on Task 2, then switch back to Task 1 -> Jira drawer stays open
-    await fireEvent.click(
-      screen.getByRole("button", { name: "Toggle issue description" }),
-    );
-    const jiraAside = screen.getByLabelText("Jira description");
-    expect(jiraAside.hasAttribute("data-closed")).toBe(false);
+    // Open PR sidebar on Task 2, then switch back to Task 1 -> PR drawer stays open
+    emitTauriEvent("open-task-pr", { taskId: 2 });
+    const prAside = await screen.findByLabelText("Pull request details");
+    expect(prAside.hasAttribute("data-closed")).toBe(false);
 
     await fireEvent.click(screen.getByRole("button", { name: /SF-101/ }));
     await flushMicrotasks();
-    expect(jiraAside.hasAttribute("data-closed")).toBe(false);
-    expect(jiraAside.textContent).toContain("SF-101");
+    expect(prAside.hasAttribute("data-closed")).toBe(false);
   });
 
   it("guards sidebar view switching from Issue Specs when active work exists and cancels active draft on confirm", async () => {
@@ -845,9 +842,8 @@ describe("App.svelte performance & timer guards", () => {
       expect(screen.getByTestId("pr-code-review-view").open).toBe(true);
     });
 
-    await fireEvent.click(
-      screen.getByRole("button", { name: "Archive task and remove worktree" }),
-    );
+    await fireEvent.click(screen.getByTestId("task-actions-trigger"));
+    await fireEvent.click(screen.getByRole("menuitem", { name: "Archive" }));
     await waitFor(() => {
       expect(screen.getByTestId("pr-code-review-view").open).toBe(false);
       expect(screen.queryByTestId("pr-code-review-button")).toBeNull();

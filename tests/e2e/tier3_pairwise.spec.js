@@ -719,7 +719,7 @@ test.describe("Tier 3 — Pairwise Cross-Feature Integration (F1–F9)", () => {
     await expect(authToggle).toContainText("▶");
 
     // Spawn Terminal on Task 1 -> diff drawer remains open & collapsed state preserved
-    await app.taskHeader.openTerminal();
+    await app.taskTabs.openNewTerminalTab();
     await expect
       .poll(async () => (await app.getCalls("spawn_terminal")).length)
       .toBe(1);
@@ -750,7 +750,7 @@ test.describe("Tier 3 — Pairwise Cross-Feature Integration (F1–F9)", () => {
     await expect(authToggle).toContainText("▼");
 
     // Spawn Terminal on Task 2; route outputs to both term1 and term2 simultaneously
-    await app.taskHeader.openTerminal();
+    await app.taskTabs.openNewTerminalTab();
     await expect
       .poll(async () => (await app.getCalls("spawn_terminal")).length)
       .toBe(2);
@@ -805,17 +805,15 @@ test.describe("Tier 3 — Pairwise Cross-Feature Integration (F1–F9)", () => {
       "Add OAuth retry backoff",
     );
 
-    // Return to Task SF-101, open Jira drawer & Refresh Issue
+    // Return to Task SF-101 & Refresh Issue
     await app.sidebar.selectTask("SF-101");
-    await app.taskHeader.toggleIssueDescription();
-    await expect(app.drawer.issue.root).toBeVisible();
+    await expect(app.taskHeader.issueBadge).toContainText(
+      "SF-101 · In Progress",
+    );
 
     await app.taskHeader.refreshIssue();
     await expect(app.pageHeading("Fix auth redirect v2")).toBeVisible();
-    await expect(app.drawer.issue.metadata).toContainText("Done");
-    await expect(app.drawer.issue.root).toContainText(
-      "Updated remote description",
-    );
+    await expect(app.taskHeader.issueBadge).toContainText("SF-101 · Done");
 
     // Archive blocked by dirty worktree -> Force Archive
     await app.taskHeader.archiveTask();

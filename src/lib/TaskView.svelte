@@ -15,7 +15,6 @@
     telemetryByStep = {},
     errorMsg = "",
     now = Date.now(),
-    issueSidebarOpen = false,
     selectedStepKey = null,
     rerunningSetup = false,
     archiving = false,
@@ -23,7 +22,6 @@
     prDetails = null,
     prLoading = false,
     prError = null,
-    onToggleIssueSidebar,
     onArchive,
     onOpenFolder,
     onOpenProject,
@@ -61,11 +59,8 @@
     {task}
     {gitInfo}
     {now}
-    {issueSidebarOpen}
     {archiving}
     {refreshingIssue}
-    {onToggleIssueSidebar}
-    onOpenTerminal={() => terminalsStore.openTerminalTab(task)}
     {onArchive}
     {onOpenFolder}
     {onOpenProject}

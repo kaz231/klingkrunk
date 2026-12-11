@@ -9,77 +9,7 @@ import {
   test,
 } from "./helpers/fixtures.js";
 
-test.describe("Tier 1 — F6 Right Sidebar 4-Mode Drawer Core Flows", () => {
-  test("T1.1 Mode 1 (jira / GitHub Issue Detail): metadata <dl>, markdown, and external link", async ({
-    app,
-  }) => {
-    const jiraTask = createTask({
-      id: 1,
-      issue_description:
-        "## Context\nRedirect drops **query** params.\n\nSee [Auth Spec](https://docs.example.com/auth).",
-    });
-    const ghTask = createTask({
-      id: 2,
-      issue_provider: "github",
-      issue_repo: "acme/klingkrunk",
-      issue_key: "#42",
-      issue_summary: "Add OAuth retry backoff",
-      issue_status: "open",
-      issue_priority: null,
-      issue_type: "Issue",
-      issue_assignee: null,
-      issue_url: "https://github.com/acme/klingkrunk/issues/42",
-      pr_url: null,
-      updated_at: "2026-11-28T09:30:00Z",
-    });
-
-    await app.boot(
-      createPopulatedSeed({
-        tasks: [jiraTask, ghTask],
-        stepsByTask: { 1: createTaskSteps(1), 2: createTaskSteps(2) },
-      }),
-    );
-
-    const toggleBtn = app.taskHeader.toggleIssueDescriptionButton;
-    await expect(toggleBtn).toHaveAttribute("aria-pressed", "false");
-    await app.taskHeader.toggleIssueDescription();
-    await expect(toggleBtn).toHaveAttribute("aria-pressed", "true");
-
-    const drawer = app.drawer.issue;
-    await expect(drawer.root).toBeVisible();
-    await expect(drawer.root).toHaveText(/Jira Issue · SF-101/);
-    await expect(
-      drawer.root.getByRole("heading", {
-        level: 2,
-        name: "Fix authentication redirect",
-      }),
-    ).toBeVisible();
-    await expect(drawer.metadata).toContainText("In Progress");
-    await expect(drawer.metadata).toContainText("High");
-    await expect(drawer.metadata).toContainText("Bug");
-    await expect(drawer.metadata).toContainText("Ada Lovelace");
-    await expect(drawer.metadata).toContainText(
-      "https://github.com/acme/klingkrunk/pull/88",
-    );
-
-    // Markdown rendered
-    await expect(
-      drawer.root.getByRole("heading", { level: 2, name: "Context" }),
-    ).toBeVisible();
-    await expect(drawer.root.locator("strong")).toHaveText("query");
-
-    await drawer.link("Open ↗").click();
-    await expect
-      .poll(async () => (await app.getCalls("open_external_url")).length)
-      .toBe(1);
-
-    // Switch to GitHub task -> header shows GitHub Issue · #42 and Repository row
-    await app.sidebar.selectTask("#42");
-    await expect(drawer.root).toContainText("GitHub Issue · #42");
-    await expect(drawer.metadata).toContainText("acme/klingkrunk");
-    await expect(drawer.metadata).toContainText("Unassigned");
-  });
-
+test.describe("Tier 1 — F6 Right Sidebar Drawer Core Flows", () => {
   test("T1.2 Mode 2 (logs): step log stream, live append, and Slack notification metadata", async ({
     app,
   }) => {
@@ -182,39 +112,32 @@ test.describe("Tier 1 — F6 Right Sidebar 4-Mode Drawer Core Flows", () => {
       .toBe(1);
   });
 
-  test("T1.5 Switching across all 4 drawer modes seamlessly without stale content", async ({
+  test("T1.5 Switching across drawer modes seamlessly without stale content", async ({
     app,
   }) => {
     await app.boot(createPopulatedSeed());
 
-    // 1. Jira
-    await app.taskHeader.toggleIssueDescription();
-    await expect(app.drawer.issue.root).toContainText("Jira Issue · SF-101");
-
-    // 2. Logs
+    // 1. Logs
     await app.timeline.openStepLogs("Implement ticket");
     await expect(app.drawer.logs.root).toContainText("Updated auth.js");
 
-    // 3. Review
+    // 2. Review
     await app.timeline.openStepReview("Implement ticket");
     await expect(app.drawer.diff.root).toHaveAttribute("data-wide", "true");
     await expect(app.drawer.diff.root).toContainText("4 files changed");
 
-    // 4. PR
+    // 3. PR
     await app.taskHeader.openPrDetails();
     await expect(app.drawer.pr.root).toHaveAttribute("data-wide", "true");
     await expect(app.drawer.pr.root).toContainText("Pull Request · #88");
 
-    // Back to Jira (narrow width restored)
-    await app.taskHeader.toggleIssueDescription();
-    await expect(app.drawer.issue.root).toBeVisible();
-    await expect(app.drawer.issue.root).not.toHaveAttribute(
-      "data-wide",
-      "true",
-    );
+    // Back to Logs (narrow width restored)
+    await app.timeline.openStepLogs("Implement ticket");
+    await expect(app.drawer.logs.root).toBeVisible();
+    await expect(app.drawer.logs.root).not.toHaveAttribute("data-wide", "true");
   });
 
-  test("T1.6 Closing RightSidebar via Close sidebar and Toggle issue description", async ({
+  test("T1.6 Closing RightSidebar via Close sidebar button", async ({
     app,
   }) => {
     await app.boot(createPopulatedSeed());
@@ -226,14 +149,12 @@ test.describe("Tier 1 — F6 Right Sidebar 4-Mode Drawer Core Flows", () => {
     await expect(app.drawer.pr.root).toBeHidden();
     await expect(app.drawer.pr.root).toHaveAttribute("data-closed", "");
 
-    const toggleBtn = app.taskHeader.toggleIssueDescriptionButton;
-    await app.taskHeader.toggleIssueDescription();
-    await expect(app.drawer.issue.root).toBeVisible();
-    await expect(toggleBtn).toHaveAttribute("aria-pressed", "true");
+    await app.timeline.openStepLogs("Implement ticket");
+    await expect(app.drawer.logs.root).toBeVisible();
 
-    await app.taskHeader.toggleIssueDescription();
-    await expect(app.drawer.issue.root).toBeHidden();
-    await expect(toggleBtn).toHaveAttribute("aria-pressed", "false");
+    await app.drawer.logs.close();
+    await expect(app.drawer.logs.root).toBeHidden();
+    await expect(app.drawer.logs.root).toHaveAttribute("data-closed", "");
   });
 
   test("T1.7 Resizing RightSidebar via drag, enforcing bounds on window resize, and resetting on reopen", async ({
@@ -243,8 +164,8 @@ test.describe("Tier 1 — F6 Right Sidebar 4-Mode Drawer Core Flows", () => {
     await app.boot(createPopulatedSeed());
 
     // Narrow mode opens at default 24rem (384px)
-    await app.taskHeader.toggleIssueDescription();
-    await expect(app.drawer.issue.root).toBeVisible();
+    await app.timeline.openStepLogs("Implement ticket");
+    await expect(app.drawer.logs.root).toBeVisible();
     await expect.poll(() => app.drawer.width()).toBe(384);
     await expect.poll(() => app.drawer.mainWidth()).toBe(640);
 
@@ -269,15 +190,15 @@ test.describe("Tier 1 — F6 Right Sidebar 4-Mode Drawer Core Flows", () => {
 
     // Close and reopen narrow mode -> resets to default 384px (resized width not saved)
     await app.page.setViewportSize({ width: 1280, height: 720 });
-    await app.drawer.issue.close();
-    await expect(app.drawer.issue.root).toBeHidden();
-    await app.taskHeader.toggleIssueDescription();
-    await expect(app.drawer.issue.root).toBeVisible();
+    await app.drawer.logs.close();
+    await expect(app.drawer.logs.root).toBeHidden();
+    await app.timeline.openStepLogs("Implement ticket");
+    await expect(app.drawer.logs.root).toBeVisible();
     await expect.poll(() => app.drawer.width()).toBe(384);
 
     // Wide mode ("review") opens at default 38rem (608px), prevents shrinking below 608px, and resets on reopen
-    await app.drawer.issue.close();
-    await expect(app.drawer.issue.root).toBeHidden();
+    await app.drawer.logs.close();
+    await expect(app.drawer.logs.root).toBeHidden();
     await app.timeline.openStepReview("Implement ticket");
     await expect(app.drawer.diff.root).toBeVisible();
     await expect.poll(() => app.drawer.width()).toBe(608);
@@ -360,54 +281,6 @@ test.describe("Tier 2 — F6 Right Sidebar Boundary & Error Cases", () => {
     await drawer.refresh();
     await expect(drawer.sectionHeading("Checks (4)")).toBeVisible();
     await expect(drawer.root.getByText("CI / unit-tests")).toHaveCount(4);
-  });
-
-  test("T2.2 XSS sanitization in IssueDetailDrawer markdown and empty description fallback", async ({
-    app,
-  }) => {
-    const xssTask = createTask({
-      id: 1,
-      issue_description:
-        '<script>globalThis.__xss=1</script>\n<img src=x onerror="globalThis.__xss=2">\n\n[bad](javascript:alert(1)) and [data](data:text/html,hi) and [safe](https://example.com)',
-    });
-    const emptyDescTask = createTask({
-      id: 2,
-      issue_key: "SF-102",
-      issue_summary: "Empty description task",
-      issue_description: "   ",
-      updated_at: "2026-11-28T09:30:00Z",
-    });
-
-    await app.boot(
-      createPopulatedSeed({
-        tasks: [xssTask, emptyDescTask],
-        stepsByTask: { 1: createTaskSteps(1), 2: createTaskSteps(2) },
-      }),
-    );
-
-    await app.taskHeader.toggleIssueDescription();
-    const drawer = app.drawer.issue;
-    await expect(drawer.root).toBeVisible();
-
-    await expect(drawer.root.locator("script")).toHaveCount(0);
-    await expect(drawer.root.locator("img")).toHaveCount(0);
-    await expect(drawer.root.locator("a[href^='javascript:']")).toHaveCount(0);
-    await expect(drawer.root.locator("a[href^='data:']")).toHaveCount(0);
-    await expect(drawer.root).toContainText("<script>");
-    await expect(drawer.root).toContainText("bad");
-
-    const safeLink = drawer.link("safe");
-    await expect(safeLink).toHaveAttribute("href", "https://example.com");
-    await expect(safeLink).toHaveAttribute("rel", "noopener noreferrer");
-
-    const xssFlag = await app.page.evaluate(() => globalThis.__xss);
-    expect(xssFlag).toBeUndefined();
-
-    // Switch to task 2 with whitespace-only description
-    await app.sidebar.selectTask("SF-102");
-    await expect(drawer.root).toContainText(
-      'No description cached. Click "Refresh Issue" to fetch the latest details.',
-    );
   });
 
   test("T2.3 collapsedFiles preserved across logs/mode switch and reset on step or task switch", async ({
@@ -640,8 +513,7 @@ test.describe("Tier 2 — F6 Right Sidebar Boundary & Error Cases", () => {
       last_error: null,
     });
 
-    // Cycle all 4 RightSidebar modes and close
-    await app.taskHeader.toggleIssueDescription();
+    // Cycle RightSidebar modes and close
     await app.timeline.openStepLogs("Implement ticket");
     await app.timeline.openStepReview("Implement ticket");
     await app.taskHeader.openPrDetails();
