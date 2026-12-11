@@ -1,5 +1,5 @@
 // @ts-check
-import { formatDuration } from "./date.js";
+import { formatDuration, parseTimestampMs } from "./date.js";
 
 export const STEP_TYPE_CREATE_PR = "create_pull_request";
 export const STEP_TYPE_PR_REVIEW = "pr_review";
@@ -383,9 +383,8 @@ export function pickBoundaryTimestamp(stepsList, field, mode) {
   let bestMs = null;
   for (const s of stepsList) {
     const value = s?.[field];
-    if (!value) continue;
-    const ms = new Date(value).getTime();
-    if (Number.isNaN(ms)) continue;
+    const ms = parseTimestampMs(value);
+    if (ms === null) continue;
     if (bestMs === null || (mode === "min" ? ms < bestMs : ms > bestMs)) {
       bestMs = ms;
       bestIso = value;

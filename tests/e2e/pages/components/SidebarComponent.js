@@ -3,13 +3,22 @@ export class SidebarComponent {
     this.page = page;
     this.root = page.locator("aside[aria-label='Task sidebar']");
     this.activeTasksCount = this.root.getByTestId("active-tasks-count");
-    this.emptyStateMessage = this.root.getByText("No tasks yet");
+    this.emptyStateMessage = this.root.getByText(
+      "No tasks are executed right now",
+    );
     this.loadingMessage = this.root.getByText("Loading tasks...");
     this.newTaskButton = this.root
       .getByRole("button", { name: "New task", exact: true })
       .first();
 
-    this.projectsButton = this.root.getByRole("button", { name: /^Projects/ });
+    this.projectsCount = this.root.getByTestId("projects-count");
+    this.addProjectButton = this.root.getByRole("button", {
+      name: "Add project",
+      exact: true,
+    });
+    this.seeAllProjectsButton = this.root.getByTestId("projects-see-all");
+    this.projectItems = this.root.getByTestId("sidebar-project-item");
+    this.projectsEmptyMessage = this.root.getByText("No projects yet");
     this.issueSpecsButton = this.root.getByRole("button", {
       name: /^Issue Specs/,
     });
@@ -26,24 +35,14 @@ export class SidebarComponent {
     this.archivedToggle = this.root.getByRole("button", { name: /^Archived/ });
   }
 
-  get atlassianStatusIndicator() {
-    return this.atlassianIssuesButton.getByTestId("connector-status");
-  }
-
-  get githubStatusIndicator() {
-    return this.githubIssuesButton.getByTestId("connector-status");
-  }
-
   taskItem(issueKey) {
     return this.root.locator(
       `[data-testid='task-item'][data-issue-key='${issueKey}']`,
     );
   }
 
-  archivedTaskItem(issueKey) {
-    return this.root.locator(
-      `[data-testid='archived-task-item'][data-issue-key='${issueKey}']`,
-    );
+  projectItem(name) {
+    return this.projectItems.filter({ hasText: name });
   }
 
   async openNewTask() {
@@ -54,28 +53,20 @@ export class SidebarComponent {
     await this.taskItem(issueKey).click();
   }
 
-  async toggleArchivedSection() {
-    await this.archivedToggle.click();
-  }
-
-  async selectArchivedTask(issueKey) {
-    await this.archivedTaskItem(issueKey).click();
-  }
-
   async openProjects() {
-    await this.projectsButton.click();
+    await this.seeAllProjectsButton.click();
+  }
+
+  async openAddProject() {
+    await this.addProjectButton.click();
+  }
+
+  async selectProject(name) {
+    await this.projectItem(name).click();
   }
 
   async openIssueSpecs() {
     await this.issueSpecsButton.click();
-  }
-
-  async openAtlassianIssues() {
-    await this.atlassianIssuesButton.click();
-  }
-
-  async openGithubIssues() {
-    await this.githubIssuesButton.click();
   }
 
   async openSettings() {

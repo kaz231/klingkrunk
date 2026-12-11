@@ -701,6 +701,7 @@ pub(crate) mod test_fixtures {
             updated_at: "2026-01-01T00:00:00Z".to_string(),
             created_at: "2026-01-01T00:00:00Z".to_string(),
             has_in_progress_step: false,
+            latest_execution_at: None,
         }
     }
 

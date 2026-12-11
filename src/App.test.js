@@ -566,17 +566,25 @@ describe("App.svelte performance & timer guards", () => {
 
     // Navigate to Issue Specs
     await fireEvent.click(screen.getByRole("button", { name: /^Issue Specs/ }));
-    await screen.findByLabelText("Describe the task");
+    await waitFor(() => {
+      expect(
+        screen.getByRole("heading", { level: 1, name: "Issue Specs" }),
+      ).toBeTruthy();
+    });
 
     // Clean state -> immediate switch to Projects and back
-    await fireEvent.click(screen.getByRole("button", { name: /^Projects/ }));
+    await fireEvent.click(screen.getByTestId("projects-see-all"));
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(
       screen.getByRole("heading", { level: 1, name: "Projects" }),
     ).toBeTruthy();
 
     await fireEvent.click(screen.getByRole("button", { name: /^Issue Specs/ }));
-    await screen.findByLabelText("Describe the task");
+    await waitFor(() => {
+      expect(
+        screen.getByRole("heading", { level: 1, name: "Issue Specs" }),
+      ).toBeTruthy();
+    });
 
     // Start draft generation
     await fireEvent.input(screen.getByLabelText("Describe the task"), {
@@ -592,7 +600,7 @@ describe("App.svelte performance & timer guards", () => {
     const requestId = generateCall[1].requestId;
 
     // Switching sidebar view opens confirmation dialog; Cancel stays on Issue Specs
-    await fireEvent.click(screen.getByRole("button", { name: /^Projects/ }));
+    await fireEvent.click(screen.getByTestId("projects-see-all"));
     const dialog = screen.getByRole("dialog");
     expect(dialog).toBeTruthy();
     await fireEvent.click(
@@ -607,7 +615,7 @@ describe("App.svelte performance & timer guards", () => {
     ).toBe(false);
 
     // Switching to another view (or task) and confirming cancels generation and navigates
-    await fireEvent.click(screen.getByRole("button", { name: /^Projects/ }));
+    await fireEvent.click(screen.getByTestId("projects-see-all"));
     const confirmDialog = screen.getByRole("dialog");
     expect(confirmDialog).toBeTruthy();
     await fireEvent.click(
@@ -1001,18 +1009,16 @@ describe("App.svelte performance & timer guards", () => {
     expect(forwardBtn.disabled).toBe(true);
 
     // Task 2 -> ProjectPage detail subview
-    await fireEvent.click(screen.getByRole("button", { name: "KlingKrunk" }));
+    await fireEvent.click(screen.getByTitle("Open KlingKrunk project"));
     await waitFor(() => {
       expect(screen.getByTestId("project-page")).toBeTruthy();
     });
 
-    // ProjectPage -> Atlassian Issues
-    await fireEvent.click(
-      screen.getByRole("button", { name: "Atlassian Issues" }),
-    );
+    // ProjectPage -> Issue Specs
+    await fireEvent.click(screen.getByRole("button", { name: /^Issue Specs/ }));
     await waitFor(() => {
       expect(
-        screen.getByRole("heading", { level: 1, name: "Atlassian Issues" }),
+        screen.getByRole("heading", { level: 1, name: "Issue Specs" }),
       ).toBeTruthy();
     });
 
@@ -1052,7 +1058,7 @@ describe("App.svelte performance & timer guards", () => {
     expect(forwardBtn.disabled).toBe(false);
 
     // New navigation clears forward stack
-    await fireEvent.click(screen.getByRole("button", { name: /^Projects/ }));
+    await fireEvent.click(screen.getByTestId("projects-see-all"));
     await waitFor(() => {
       expect(
         screen.getByRole("heading", { level: 1, name: "Projects" }),
@@ -1060,6 +1066,57 @@ describe("App.svelte performance & timer guards", () => {
     });
     expect(backBtn.disabled).toBe(false);
     expect(forwardBtn.disabled).toBe(true);
+  });
+
+  it("opens ProjectPage when clicking a recent project or adding a project from the sidebar", async () => {
+    const project = {
+      id: 10,
+      name: "KlingKrunk",
+      path: "/Users/dev/Projects/klingkrunk",
+      created_at: "2026-11-20T10:00:00Z",
+      updated_at: "2026-11-20T10:00:00Z",
+    };
+    const addedProject = {
+      id: 20,
+      name: "new-repo",
+      path: "/Users/dev/Projects/new-repo",
+      created_at: "2026-11-29T10:00:00Z",
+      updated_at: "2026-11-29T10:00:00Z",
+    };
+
+    setupDefaultInvoke({
+      tasks: [makeTask()],
+      projects: [project],
+    });
+    const baseImpl = invokeMock.getMockImplementation();
+    invokeMock.mockImplementation(async (cmd, args) => {
+      if (cmd === "add_project") {
+        return addedProject;
+      }
+      return baseImpl(cmd, args);
+    });
+    const { open } = await import("@tauri-apps/plugin-dialog");
+    vi.mocked(open).mockResolvedValueOnce("/Users/dev/Projects/new-repo");
+
+    render(App);
+
+    const sidebarProject = await screen.findByTestId("sidebar-project-item");
+    expect(sidebarProject.textContent?.trim()).toBe("KlingKrunk");
+
+    await fireEvent.click(sidebarProject);
+    await waitFor(() => {
+      expect(screen.getByTestId("project-page")).toBeTruthy();
+      expect(
+        screen.getByRole("heading", { level: 1, name: "KlingKrunk" }),
+      ).toBeTruthy();
+    });
+
+    await fireEvent.click(screen.getByRole("button", { name: "Add project" }));
+    await waitFor(() => {
+      expect(
+        screen.getByRole("heading", { level: 1, name: "new-repo" }),
+      ).toBeTruthy();
+    });
   });
 
   it("runs beforeNavigate guard when clicking sidebar Back from Issue Specs with active work", async () => {
@@ -1109,13 +1166,17 @@ describe("App.svelte performance & timer guards", () => {
     const forwardBtn = screen.getByRole("button", { name: "Go forward" });
 
     // Task -> Projects -> Issue Specs
-    await fireEvent.click(screen.getByRole("button", { name: /^Projects/ }));
+    await fireEvent.click(screen.getByTestId("projects-see-all"));
     expect(
       screen.getByRole("heading", { level: 1, name: "Projects" }),
     ).toBeTruthy();
 
     await fireEvent.click(screen.getByRole("button", { name: /^Issue Specs/ }));
-    await screen.findByLabelText("Describe the task");
+    await waitFor(() => {
+      expect(
+        screen.getByRole("heading", { level: 1, name: "Issue Specs" }),
+      ).toBeTruthy();
+    });
 
     // Start draft generation so beforeNavigate guard is active
     await fireEvent.input(screen.getByLabelText("Describe the task"), {

@@ -96,4 +96,24 @@ export class AppPage {
   pageHeading(name) {
     return this.page.getByRole("heading", { level: 1, name });
   }
+
+  async navigateToView(view, params = {}) {
+    await this.page.evaluate(
+      ({ targetView, targetParams }) => {
+        globalThis.__SF_E2E__?.navigate?.({
+          view: targetView,
+          params: targetParams,
+        });
+      },
+      { targetView: view, targetParams: params },
+    );
+  }
+
+  async openAtlassianIssues() {
+    await this.navigateToView("issues");
+  }
+
+  async openGithubIssues() {
+    await this.navigateToView("github-issues");
+  }
 }

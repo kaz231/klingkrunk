@@ -1,5 +1,6 @@
 import { afterEach, describe, it, expect, vi } from "vitest";
 import {
+  parseTimestampMs,
   formatRelativeTime,
   formatExactDate,
   formatDuration,
@@ -9,6 +10,23 @@ import {
 
 const NOW = Date.parse("2026-06-15T12:00:00.000Z");
 const isoOffset = (offsetMs) => new Date(NOW + offsetMs).toISOString();
+
+describe("parseTimestampMs", () => {
+  it("returns null for non-string, empty, whitespace, or invalid date inputs", () => {
+    expect(parseTimestampMs(null)).toBeNull();
+    expect(parseTimestampMs(undefined)).toBeNull();
+    expect(parseTimestampMs("")).toBeNull();
+    expect(parseTimestampMs("   \t\n")).toBeNull();
+    expect(parseTimestampMs("not-a-date")).toBeNull();
+    expect(parseTimestampMs(123456)).toBeNull();
+    expect(parseTimestampMs({})).toBeNull();
+  });
+
+  it("parses valid ISO/date strings into epoch milliseconds", () => {
+    expect(parseTimestampMs("2026-06-15T12:00:00.000Z")).toBe(NOW);
+    expect(parseTimestampMs("1970-01-01T00:00:00.000Z")).toBe(0);
+  });
+});
 
 describe("formatRelativeTime", () => {
   it("returns empty string for null, undefined, empty, or whitespace-only inputs", () => {

@@ -869,9 +869,27 @@ function tauriMockInitScript(initialSeed) {
         const hasInProgress = Array.isArray(steps)
           ? steps.some((s) => s.status === "in_progress")
           : Boolean(task.has_in_progress_step);
+        let latestExecutionAt = task.latest_execution_at ?? null;
+        if (Array.isArray(steps) && steps.length > 0) {
+          let maxMs = Number.NEGATIVE_INFINITY;
+          for (const step of steps) {
+            const raw =
+              step?.completed_at ??
+              step?.started_at ??
+              step?.created_at ??
+              null;
+            if (!raw) continue;
+            const ms = Date.parse(raw);
+            if (Number.isFinite(ms) && ms > maxMs) {
+              maxMs = ms;
+              latestExecutionAt = raw;
+            }
+          }
+        }
         return {
           ...task,
           has_in_progress_step: hasInProgress,
+          latest_execution_at: latestExecutionAt,
         };
       });
     },
@@ -1002,6 +1020,7 @@ function tauriMockInitScript(initialSeed) {
         updated_at: timestamp,
         created_at: timestamp,
         has_in_progress_step: false,
+        latest_execution_at: timestamp,
       };
       state.tasks.unshift(task);
       if (!state.gitInfoByPath[worktreePath]) {

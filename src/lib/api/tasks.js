@@ -25,6 +25,7 @@ import { invoke } from "@tauri-apps/api/core";
  * @property {string} updated_at
  * @property {string} created_at
  * @property {boolean} has_in_progress_step
+ * @property {string | null} [latest_execution_at]
  */
 
 /**
