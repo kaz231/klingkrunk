@@ -14,7 +14,15 @@ export class TerminalView {
 
   async typeCommand(command) {
     await this.focus();
-    await this.page.keyboard.type(command);
-    await this.page.keyboard.press("Enter");
+    await this.typeText(command);
+    await this.pressKey("Enter");
+  }
+
+  async typeText(text) {
+    await this.page.keyboard.type(text);
+  }
+
+  async pressKey(key) {
+    await this.page.keyboard.press(key);
   }
 }
