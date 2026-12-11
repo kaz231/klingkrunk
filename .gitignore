@@ -34,3 +34,7 @@ test-results/
 *.db
 *.db-wal
 *.db-shm
+
+# Agent runtime configs
+.agents/settings.json
+
