@@ -9,7 +9,7 @@
   import "@xyflow/svelte/dist/style.css";
   import { Button, BUTTON_SIZE, BUTTON_VARIANT } from "$lib/ui";
   import WorkflowAddNode from "./WorkflowAddNode.svelte";
-  import WorkflowFlowAutoFit from "./WorkflowFlowAutoFit.svelte";
+  import FlowAutoFit from "../FlowAutoFit.svelte";
   import { WORKFLOW_EDGE_TYPE, WORKFLOW_NODE_TYPE } from "./workflowGraph.js";
   import WorkflowIssueUpdateNode from "./WorkflowIssueUpdateNode.svelte";
   import WorkflowManualTriggerNode from "./WorkflowManualTriggerNode.svelte";
@@ -121,7 +121,7 @@
           showLock={false}
           fitViewOptions={FIT_VIEW_OPTIONS}
         />
-        <WorkflowFlowAutoFit
+        <FlowAutoFit
           containerEl={canvasEl}
           {nodeIdsKey}
           fitViewOptions={FIT_VIEW_OPTIONS}
