@@ -11,6 +11,18 @@ const TIME_UNITS = [
 ];
 
 /**
+ * Parse an ISO/date string into epoch milliseconds, returning `null` if invalid.
+ *
+ * @param {unknown} raw
+ * @returns {number | null}
+ */
+export function parseTimestampMs(raw) {
+  if (typeof raw !== "string" || !raw.trim()) return null;
+  const ms = Date.parse(raw);
+  return Number.isFinite(ms) ? ms : null;
+}
+
+/**
  * Formats an ISO timestamp string as a human-friendly relative time (e.g. "1 hour ago").
  */
 export function formatRelativeTime(dateString, now = Date.now()) {
@@ -75,10 +87,9 @@ export function formatDurationSeconds(totalSeconds) {
  * Formats the elapsed duration between two ISO timestamp strings (e.g. "42s", "2m 15s", "1h 5m").
  */
 export function formatDuration(startDateString, endDateString) {
-  if (!startDateString || !endDateString) return "";
-  const start = new Date(startDateString).getTime();
-  const end = new Date(endDateString).getTime();
-  if (Number.isNaN(start) || Number.isNaN(end)) return "";
+  const start = parseTimestampMs(startDateString);
+  const end = parseTimestampMs(endDateString);
+  if (start === null || end === null) return "";
 
   return formatDurationSeconds((end - start) / 1000);
 }

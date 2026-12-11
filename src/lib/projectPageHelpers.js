@@ -1,5 +1,5 @@
 // @ts-check
-import { formatDurationSeconds } from "./date.js";
+import { formatDurationSeconds, parseTimestampMs } from "./date.js";
 import { formatCostUsd, safeHttpUrl } from "./format.js";
 import { ISSUE_HOSTING, normalizeIssueSource } from "./issueHosting.js";
 import { ACTION_MENU_ITEM_TYPE, ACTION_MENU_ITEM_VARIANT } from "$lib/ui";
@@ -220,15 +220,6 @@ export function filterArchivedTasksForProject(items, projectId) {
 }
 
 /**
- * @param {unknown} raw
- * @returns {number}
- */
-function parseArchivedAtMs(raw) {
-  if (typeof raw !== "string" || !raw.trim()) return Number.NaN;
-  return Date.parse(raw);
-}
-
-/**
  * Sorts archived tasks from newest to oldest by `archived_at` without mutating input.
  *
  * @template {{ id?: number, archived_at?: string | null }} T
@@ -238,10 +229,10 @@ function parseArchivedAtMs(raw) {
 export function sortArchivedTasksNewestFirst(items) {
   if (!Array.isArray(items)) return [];
   return [...items].sort((a, b) => {
-    const aMs = parseArchivedAtMs(a?.archived_at);
-    const bMs = parseArchivedAtMs(b?.archived_at);
-    const aValid = Number.isFinite(aMs);
-    const bValid = Number.isFinite(bMs);
+    const aMs = parseTimestampMs(a?.archived_at);
+    const bMs = parseTimestampMs(b?.archived_at);
+    const aValid = aMs !== null;
+    const bValid = bMs !== null;
     if (aValid && bValid && bMs !== aMs) {
       return bMs - aMs;
     }

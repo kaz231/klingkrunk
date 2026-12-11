@@ -1,18 +1,7 @@
 // @ts-check
+import { parseTimestampMs } from "./date.js";
 
 export const MAX_SIDEBAR_PROJECTS = 5;
-
-/**
- * Parse an ISO/date string into epoch milliseconds, returning `null` if invalid.
- *
- * @param {unknown} raw
- * @returns {number | null}
- */
-function parseTimestampMs(raw) {
-  if (typeof raw !== "string" || !raw.trim()) return null;
-  const ms = Date.parse(raw);
-  return Number.isFinite(ms) ? ms : null;
-}
 
 /**
  * @param {number | null} currentMax
