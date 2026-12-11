@@ -308,11 +308,25 @@ pub(crate) fn run_ai_agent_step_with_binary(
     let path_env = augmented_path_env(binary);
     let (telemetry_port, settings_path) =
         runner.hooks.prepare_claude_hooks(task_id, &item.step_key);
+    let approval_env = runner.hooks.approval_hook_env();
+    let approval_vars =
+        crate::approval::build_approval_env_vars(task_id, &item.step_key, &approval_env);
     let otel_endpoint = format!("http://127.0.0.1:{telemetry_port}");
     let otel_attrs = format!("sf.task_id={task_id},sf.step_key={}", item.step_key);
 
     if config.interactive {
         let args = build_claude_args(config, false, settings_path.as_deref());
+        let mut extra_env = vec![
+            ("PATH", path_env),
+            ("CLAUDE_CODE_ENABLE_TELEMETRY", "1".to_string()),
+            ("OTEL_METRICS_EXPORTER", "otlp".to_string()),
+            ("OTEL_LOGS_EXPORTER", "otlp".to_string()),
+            ("OTEL_EXPORTER_OTLP_PROTOCOL", "http/json".to_string()),
+            ("OTEL_EXPORTER_OTLP_ENDPOINT", otel_endpoint),
+            ("OTEL_METRIC_EXPORT_INTERVAL", "5000".to_string()),
+            ("OTEL_RESOURCE_ATTRIBUTES", otel_attrs),
+        ];
+        extra_env.extend(approval_vars);
         return run_interactive_agent_pty(
             runner,
             task_id,
@@ -321,16 +335,7 @@ pub(crate) fn run_ai_agent_step_with_binary(
             CodingAgentId::Claude.display_name(),
             binary,
             &args,
-            &[
-                ("PATH", path_env),
-                ("CLAUDE_CODE_ENABLE_TELEMETRY", "1".to_string()),
-                ("OTEL_METRICS_EXPORTER", "otlp".to_string()),
-                ("OTEL_LOGS_EXPORTER", "otlp".to_string()),
-                ("OTEL_EXPORTER_OTLP_PROTOCOL", "http/json".to_string()),
-                ("OTEL_EXPORTER_OTLP_ENDPOINT", otel_endpoint),
-                ("OTEL_METRIC_EXPORT_INTERVAL", "5000".to_string()),
-                ("OTEL_RESOURCE_ATTRIBUTES", otel_attrs),
-            ],
+            &extra_env,
         );
     }
 
@@ -350,6 +355,9 @@ pub(crate) fn run_ai_agent_step_with_binary(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    for (k, v) in approval_vars {
+        command.env(k, v);
+    }
 
     stream_command_for_step(runner, task_id, &item.step_key, &item.command, command)
 }

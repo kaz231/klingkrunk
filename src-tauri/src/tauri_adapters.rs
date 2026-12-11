@@ -1062,10 +1062,31 @@ impl TauriClaudeHooksPreparer {
 impl ClaudeHooksPreparer for TauriClaudeHooksPreparer {
     fn prepare_claude_hooks(&self, task_id: i64, step_key: &str) -> (u16, Option<PathBuf>) {
         let telemetry_port = self.app.state::<telemetry::TelemetryServerState>().port;
+        let hook_shim = crate::approval::resolve_hook_shim_binary();
         let settings_path = paths::home_dir(&self.app).ok().and_then(|home| {
-            telemetry::write_claude_hooks_settings(&home, telemetry_port, task_id, step_key).ok()
+            telemetry::write_claude_hooks_settings_with_approval(
+                &home,
+                telemetry_port,
+                task_id,
+                step_key,
+                hook_shim.as_deref(),
+            )
+            .ok()
         });
         (telemetry_port, settings_path)
+    }
+
+    fn approval_hook_env(&self) -> crate::approval::ApprovalHookEnv {
+        let sock_path = self
+            .app
+            .try_state::<ApprovalBrokerState>()
+            .map(|s| s.broker.socket_path().to_path_buf())
+            .or_else(|| Some(crate::approval::default_socket_path()));
+        let hook_shim_path = crate::approval::resolve_hook_shim_binary();
+        crate::approval::ApprovalHookEnv {
+            sock_path,
+            hook_shim_path,
+        }
     }
 
     fn collect_worktree_transcripts(
@@ -1156,4 +1177,62 @@ pub fn retry_slack_notification_step(
 ) -> Result<db::TaskStep, String> {
     let _ipc_guard = crate::diagnostics::ipc_guard("retry_slack_notification_step");
     build_tauri_workflow_runner(app).retry_slack_notification(task_id, step_key)
+}
+
+pub struct TauriApprovalEventSink {
+    app: AppHandle,
+}
+
+impl TauriApprovalEventSink {
+    pub fn new(app: AppHandle) -> Self {
+        Self { app }
+    }
+}
+
+impl crate::approval::ApprovalEventSink for TauriApprovalEventSink {
+    fn emit_approval_required(&self, payload: crate::approval::ApprovalEventPayload) {
+        let _ = self
+            .app
+            .emit(crate::approval::EVENT_APPROVAL_REQUIRED, payload);
+    }
+
+    fn emit_approval_resolved(&self, payload: crate::approval::ApprovalEventPayload) {
+        let _ = self
+            .app
+            .emit(crate::approval::EVENT_APPROVAL_RESOLVED, payload);
+    }
+}
+
+pub struct ApprovalBrokerState {
+    pub broker: Arc<crate::approval::ApprovalBroker>,
+}
+
+pub fn start_approval_broker(app: AppHandle) -> Result<ApprovalBrokerState, String> {
+    let sock_path = std::env::var(crate::approval::ENV_APP_SOCK_PATH)
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(crate::approval::default_socket_path);
+    let sink = Arc::new(TauriApprovalEventSink::new(app));
+    let broker = crate::approval::ApprovalBroker::start(sock_path, sink)?;
+    Ok(ApprovalBrokerState {
+        broker: Arc::new(broker),
+    })
+}
+
+#[tauri::command]
+pub fn resolve_approval(
+    state: State<'_, ApprovalBrokerState>,
+    request_id: String,
+    decision: String,
+    feedback: Option<String>,
+) -> Result<crate::approval::ApprovalEventPayload, String> {
+    let _ipc_guard = crate::diagnostics::ipc_guard("resolve_approval");
+    let parsed_decision = crate::approval::ApprovalDecision::parse(&decision).ok_or_else(|| {
+        format!("Invalid approval decision `{decision}` (expected `allow` or `deny`)")
+    })?;
+    state
+        .broker
+        .resolve_approval(&request_id, parsed_decision, feedback)
 }

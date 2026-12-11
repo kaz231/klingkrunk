@@ -337,3 +337,32 @@ export function onGithubCredentialsExpired(handler, options) {
 export function onTerminalExitWithReady(id, handler) {
   return subscribeWithReady(`terminal-exit-${id}`, handler);
 }
+
+/**
+ * @typedef {Object} AgentApprovalEvent
+ * @property {string} requestId
+ * @property {string} runId
+ * @property {string} agent
+ * @property {string} toolName
+ * @property {string} target
+ * @property {string} preview
+ * @property {string} reason
+ */
+
+/**
+ * @param {EventPayloadHandler<AgentApprovalEvent>} handler
+ * @param {SubscribeOptions} [options]
+ * @returns {() => void}
+ */
+export function onAgentApprovalRequired(handler, options) {
+  return subscribe("agent://approval-required", handler, options);
+}
+
+/**
+ * @param {EventPayloadHandler<AgentApprovalEvent>} handler
+ * @param {SubscribeOptions} [options]
+ * @returns {() => void}
+ */
+export function onAgentApprovalResolved(handler, options) {
+  return subscribe("agent://approval-resolved", handler, options);
+}

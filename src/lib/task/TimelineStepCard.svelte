@@ -14,6 +14,9 @@
 <script>
   import { Handle, Position } from "@xyflow/svelte";
   import {
+    Alert,
+    ALERT_SIZE,
+    ALERT_VARIANT,
     BADGE_SIZE,
     BADGE_VARIANT,
     Badge,
@@ -22,6 +25,7 @@
     Button,
     ClaudeIcon,
   } from "$lib/ui";
+  import { formatStepRunId } from "../stores/approvalsStore.svelte.js";
   import {
     formatDuration,
     formatExactDate,
@@ -52,6 +56,12 @@
     isPrStep ? formatPrStepTitle(step?.title) : step?.title,
   );
   let prUrl = $derived(ctx.task?.pr_url ?? safeHttpUrl(step?.subtitle));
+  let stepRunId = $derived(formatStepRunId(ctx.task?.id, step?.step_key));
+  let pendingApproval = $derived(
+    step?.status === STEP_STATUS.IN_PROGRESS && stepRunId
+      ? (ctx.pendingApprovalsByRunId?.[stepRunId]?.[0] ?? null)
+      : null,
+  );
 </script>
 
 <div
@@ -320,6 +330,35 @@
         prError={ctx.prError}
         onRefreshPr={ctx.onRefreshPr}
       />
+    {/if}
+
+    {#if pendingApproval}
+      <Alert
+        variant={ALERT_VARIANT.WARNING}
+        size={ALERT_SIZE.SM}
+        data-testid="step-approval-notice"
+        class="mt-ui-2-5 flex flex-wrap items-center justify-between gap-ui-2"
+      >
+        <div class="min-w-0 flex-1">
+          <p class="font-semibold text-status-warning-text">
+            Approval required: {pendingApproval.toolName}
+          </p>
+          <p class="truncate font-ui-mono text-caption text-text-muted">
+            {pendingApproval.target}
+          </p>
+        </div>
+        <Button
+          variant={BUTTON_VARIANT.PRIMARY}
+          size={BUTTON_SIZE.SM}
+          data-testid="open-approval-dialog-btn"
+          onclick={(e) => {
+            e.stopPropagation();
+            ctx.onOpenApprovalDialog?.(pendingApproval);
+          }}
+        >
+          Review approval
+        </Button>
+      </Alert>
     {/if}
 
     {#if !isPrStep}

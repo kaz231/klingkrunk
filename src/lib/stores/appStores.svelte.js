@@ -1,4 +1,5 @@
 import { APP_VIEW } from "../appViews.js";
+import { createApprovalsStore } from "./approvalsStore.svelte.js";
 import { createConnectorsStore } from "./connectorsStore.svelte.js";
 import { createIssueSpecsStore } from "./issueSpecsStore.svelte.js";
 import { createProjectsStore } from "./projectsStore.svelte.js";
@@ -23,6 +24,7 @@ export function createAppStores({
   onCloseSidebar,
 }) {
   const terminalsStore = createTerminalsStore();
+  const approvalsStore = createApprovalsStore();
   const issueSpecsStore = createIssueSpecsStore();
   const projectsStore = createProjectsStore({
     onGithubAccountsChanged: () => connectorsStore.loadGithubAccounts(),
@@ -62,18 +64,21 @@ export function createAppStores({
     const disposeProjects = projectsStore.init();
     const disposeConnectors = connectorsStore.init();
     const disposeTasks = tasksStore.init();
+    const disposeApprovals = approvalsStore.init();
     issueSpecsStore.refresh();
 
     return () => {
       disposeProjects();
       disposeConnectors();
       disposeTasks();
+      disposeApprovals();
       issueSpecsStore.destroy();
     };
   }
 
   return {
     terminalsStore,
+    approvalsStore,
     issueSpecsStore,
     projectsStore,
     connectorsStore,

@@ -264,12 +264,24 @@ fn dispatch_telemetry_request_with(
     }
 }
 
-/// Writes a temporary Claude Code `--settings` JSON file with hooks pointing to our local server.
+/// Writes a temporary Claude Code `--settings` JSON file with telemetry hooks pointing to our local server.
 pub fn write_claude_hooks_settings(
     home_dir: &Path,
     port: u16,
     task_id: i64,
     step_key: &str,
+) -> Result<PathBuf, String> {
+    write_claude_hooks_settings_with_approval(home_dir, port, task_id, step_key, None)
+}
+
+/// Writes a temporary Claude Code `--settings` JSON file with telemetry hooks and an optional
+/// static `PreToolUse` approval hook pointing to `hook-shim --agent claude`.
+pub fn write_claude_hooks_settings_with_approval(
+    home_dir: &Path,
+    port: u16,
+    task_id: i64,
+    step_key: &str,
+    hook_shim_path: Option<&Path>,
 ) -> Result<PathBuf, String> {
     let dir = paths::app_dir_from_home(home_dir, "claude-hooks");
     let safe_key: String = step_key
@@ -307,15 +319,33 @@ pub fn write_claude_hooks_settings(
         }]
     }]);
 
+    let mut pre_tool_entries = vec![serde_json::json!({
+        "matcher": "Skill|Read|mcp__.*",
+        "hooks": [{
+            "type": "command",
+            "command": curl_cmd
+        }]
+    })];
+    let mut stop_entries = vec![serde_json::json!({
+        "hooks": [{
+            "type": "command",
+            "command": curl_cmd
+        }]
+    })];
+    if let Some(shim) = hook_shim_path {
+        pre_tool_entries.push(crate::approval::claude_ask_user_hook_entry(shim));
+        stop_entries.push(crate::approval::claude_stop_hook_entry(shim));
+    }
+
     let settings = serde_json::json!({
         "hooks": {
             "SessionStart": hook_entry,
             "UserPromptSubmit": hook_entry,
-            "PreToolUse": tool_hook_entry,
+            "PreToolUse": pre_tool_entries,
             "PostToolUse": tool_hook_entry,
             "PostToolUseFailure": tool_hook_entry,
             "SubagentStart": hook_entry,
-            "Stop": hook_entry,
+            "Stop": stop_entries,
             "SessionEnd": hook_entry
         }
     });

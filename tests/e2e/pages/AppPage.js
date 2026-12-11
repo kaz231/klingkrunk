@@ -14,6 +14,7 @@ import { StatusFooterComponent } from "./components/StatusFooterComponent.js";
 import { TaskHeaderComponent } from "./components/TaskHeaderComponent.js";
 import { TaskTabBarComponent } from "./components/TaskTabBarComponent.js";
 import { ToastBannerComponent } from "./components/ToastBannerComponent.js";
+import { AgentApprovalDialog } from "./dialogs/AgentApprovalDialog.js";
 import { ConfirmDialogs } from "./dialogs/ConfirmDialogs.js";
 import { CreateTaskDialog } from "./dialogs/CreateTaskDialog.js";
 import { GithubReconnectDialog } from "./dialogs/GithubReconnectDialog.js";
@@ -46,6 +47,7 @@ export class AppPage {
     this.issues = new IssuesView(page);
     this.issueSpecs = new IssueSpecsView(page);
     this.drawer = new RightSidebarDrawer(page);
+    this.agentApprovalDialog = new AgentApprovalDialog(page);
     this.createTaskDialog = new CreateTaskDialog(page);
     this.settingsDialog = new SettingsDialog(page);
     this.githubReconnectDialog = new GithubReconnectDialog(page);

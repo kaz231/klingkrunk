@@ -126,6 +126,17 @@ export class TaskTimelineView {
     return stepLocator.getByTestId("step-time");
   }
 
+  stepApprovalNotice(titleText) {
+    return this.stepCard(titleText).getByTestId("step-approval-notice");
+  }
+
+  async openApprovalDialog(titleText) {
+    await this.waitForLayoutSettled();
+    await this.stepCard(titleText)
+      .getByTestId("open-approval-dialog-btn")
+      .click();
+  }
+
   async openStepLogs(titlePattern) {
     await this.waitForLayoutSettled();
     await this.stepButton(titlePattern).click();

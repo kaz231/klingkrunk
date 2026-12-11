@@ -13,6 +13,7 @@
     gitInfo = null,
     steps = [],
     telemetryByStep = {},
+    pendingApprovalsByRunId = {},
     errorMsg = "",
     now = Date.now(),
     selectedStepKey = null,
@@ -33,6 +34,7 @@
     onRetryWorkflow,
     onRetrySlackNotification,
     onTriggerManualSubWorkflow,
+    onResolveApproval,
     onRefreshPr,
   } = $props();
 
@@ -94,6 +96,7 @@
         {task}
         {steps}
         {telemetryByStep}
+        {pendingApprovalsByRunId}
         {selectedStepKey}
         {now}
         {rerunningSetup}
@@ -110,6 +113,7 @@
         {onRetryWorkflow}
         {onRetrySlackNotification}
         {onTriggerManualSubWorkflow}
+        {onResolveApproval}
         {onRefreshPr}
         {archiving}
         onArchiveAndRemoveWorktree={onArchive}
