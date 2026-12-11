@@ -27,6 +27,7 @@ vi.mock("@xterm/xterm", () => {
       this.dispose = vi.fn();
       this.onData = vi.fn(() => ({ dispose: vi.fn() }));
       this.onResize = vi.fn(() => ({ dispose: vi.fn() }));
+      this.attachCustomKeyEventHandler = vi.fn();
     }
   }
   return { Terminal: MockTerminal };

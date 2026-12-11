@@ -45,6 +45,9 @@ vi.mock("@xterm/xterm", () => {
         this._onResizeCb = cb;
         return { dispose: vi.fn() };
       });
+      this.attachCustomKeyEventHandler = vi.fn((cb) => {
+        this._customKeyEventHandler = cb;
+      });
       terminals.push(this);
     }
   }
@@ -62,6 +65,7 @@ vi.mock("@xterm/addon-fit", () => {
 });
 
 import Terminal from "./Terminal.svelte";
+import { SOFT_BREAK_SEQUENCE } from "./terminalKeys.js";
 
 function createDeferred() {
   let resolve;
@@ -350,5 +354,168 @@ describe("Terminal.svelte race & resize fixes", () => {
     await vi.advanceTimersByTimeAsync(200);
     expect(fitAddon.fit).toHaveBeenCalledTimes(0);
     expect(observer.disconnect).toHaveBeenCalledTimes(1);
+  });
+});
+
+function createKeyEvent(overrides = {}) {
+  return {
+    type: "keydown",
+    key: "Enter",
+    shiftKey: false,
+    ctrlKey: false,
+    altKey: false,
+    metaKey: false,
+    isComposing: false,
+    preventDefault: vi.fn(),
+    ...overrides,
+  };
+}
+
+describe("Terminal.svelte Shift+Enter soft break", () => {
+  it("registers attachCustomKeyEventHandler and sends soft break on Shift+Enter when PTY is active", async () => {
+    listenMock.mockResolvedValue(vi.fn());
+    invokeMock.mockResolvedValue(null);
+
+    render(Terminal, {
+      props: { id: "term-soft-break", cwd: "/tmp/wt", active: true },
+    });
+    await flushMicrotasks();
+
+    const termInstance = terminals[0];
+    expect(termInstance.attachCustomKeyEventHandler).toHaveBeenCalledTimes(1);
+    const handler = termInstance._customKeyEventHandler;
+    expect(typeof handler).toBe("function");
+
+    invokeMock.mockClear();
+    const keydownEvent = createKeyEvent({ shiftKey: true });
+    expect(handler(keydownEvent)).toBe(false);
+    expect(keydownEvent.preventDefault).toHaveBeenCalledTimes(1);
+    expect(invokeMock).toHaveBeenCalledTimes(1);
+    expect(invokeMock).toHaveBeenCalledWith("write_terminal", {
+      id: "term-soft-break",
+      data: SOFT_BREAK_SEQUENCE,
+    });
+
+    // Follow-up keypress is suppressed without double-writing; keyup passes through.
+    invokeMock.mockClear();
+    const keypressEvent = createKeyEvent({ type: "keypress", shiftKey: true });
+    expect(handler(keypressEvent)).toBe(false);
+    expect(keypressEvent.preventDefault).toHaveBeenCalledTimes(1);
+    expect(invokeMock).not.toHaveBeenCalled();
+
+    const keyupEvent = createKeyEvent({ type: "keyup", shiftKey: true });
+    expect(handler(keyupEvent)).toBe(true);
+    expect(keyupEvent.preventDefault).not.toHaveBeenCalled();
+    expect(invokeMock).not.toHaveBeenCalled();
+  });
+
+  it("logs a warning when writeTerminal rejects for Shift+Enter", async () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const writeErr = new Error("pty write failed");
+    listenMock.mockResolvedValue(vi.fn());
+    invokeMock.mockImplementation((cmd) => {
+      if (cmd === "write_terminal") return Promise.reject(writeErr);
+      return Promise.resolve(null);
+    });
+
+    render(Terminal, {
+      props: { id: "term-warn", cwd: "/tmp/wt", active: true },
+    });
+    await flushMicrotasks();
+
+    const handler = terminals[0]._customKeyEventHandler;
+    const event = createKeyEvent({ shiftKey: true });
+    expect(handler(event)).toBe(false);
+
+    await flushMicrotasks();
+    expect(warnSpy).toHaveBeenCalledWith(
+      "Failed to write soft break to terminal term-warn:",
+      writeErr,
+    );
+  });
+
+  it("keeps plain Enter and other modifier combinations unchanged", async () => {
+    listenMock.mockResolvedValue(vi.fn());
+    invokeMock.mockResolvedValue(null);
+
+    render(Terminal, {
+      props: { id: "term-modifiers", cwd: "/tmp/wt", active: true },
+    });
+    await flushMicrotasks();
+
+    const handler = terminals[0]._customKeyEventHandler;
+    invokeMock.mockClear();
+
+    const passthroughCases = [
+      createKeyEvent(), // plain Enter
+      createKeyEvent({ ctrlKey: true }), // Ctrl+Enter
+      createKeyEvent({ altKey: true }), // Alt+Enter
+      createKeyEvent({ metaKey: true }), // Meta+Enter
+      createKeyEvent({ shiftKey: true, ctrlKey: true }), // Shift+Ctrl+Enter
+      createKeyEvent({ shiftKey: true, altKey: true }), // Shift+Alt+Enter
+      createKeyEvent({ shiftKey: true, metaKey: true }), // Shift+Meta+Enter
+      createKeyEvent({ shiftKey: true, key: "A" }), // Shift+A
+      createKeyEvent({ shiftKey: true, isComposing: true }), // IME composing
+    ];
+
+    for (const event of passthroughCases) {
+      expect(handler(event)).toBe(true);
+      expect(event.preventDefault).not.toHaveBeenCalled();
+    }
+    expect(invokeMock).not.toHaveBeenCalled();
+  });
+
+  it("ignores Shift+Enter writes when PTY is inactive (before spawn and after exit)", async () => {
+    const deferredSpawn = createDeferred();
+    let exitCallback = null;
+    listenMock.mockImplementation((eventName, cb) => {
+      if (eventName.startsWith("terminal-exit-")) {
+        exitCallback = cb;
+      }
+      return Promise.resolve(vi.fn());
+    });
+    invokeMock.mockImplementation((cmd) => {
+      if (cmd === "spawn_terminal") return deferredSpawn.promise;
+      return Promise.resolve(null);
+    });
+
+    render(Terminal, {
+      props: { id: "term-inactive", cwd: "/tmp/wt", active: true },
+    });
+    await flushMicrotasks();
+
+    const handler = terminals[0]._customKeyEventHandler;
+
+    // Before spawn resolves, ptyActive is false.
+    const beforeSpawnEvent = createKeyEvent({ shiftKey: true });
+    expect(handler(beforeSpawnEvent)).toBe(false);
+    expect(beforeSpawnEvent.preventDefault).toHaveBeenCalledTimes(1);
+    expect(invokeMock).not.toHaveBeenCalledWith(
+      "write_terminal",
+      expect.anything(),
+    );
+
+    // Spawn completes -> ptyActive becomes true.
+    deferredSpawn.resolve(null);
+    await flushMicrotasks();
+
+    const activeEvent = createKeyEvent({ shiftKey: true });
+    expect(handler(activeEvent)).toBe(false);
+    expect(invokeMock).toHaveBeenCalledWith("write_terminal", {
+      id: "term-inactive",
+      data: SOFT_BREAK_SEQUENCE,
+    });
+
+    // PTY exits -> ptyActive becomes false again.
+    invokeMock.mockClear();
+    exitCallback({ payload: null });
+
+    const afterExitEvent = createKeyEvent({ shiftKey: true });
+    expect(handler(afterExitEvent)).toBe(false);
+    expect(afterExitEvent.preventDefault).toHaveBeenCalledTimes(1);
+    expect(invokeMock).not.toHaveBeenCalledWith(
+      "write_terminal",
+      expect.anything(),
+    );
   });
 });

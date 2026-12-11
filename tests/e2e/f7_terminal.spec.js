@@ -6,6 +6,7 @@ import {
   expect,
   test,
 } from "./helpers/fixtures.js";
+import { SOFT_BREAK_SEQUENCE } from "../../src/lib/terminalKeys.js";
 
 test.describe("Tier 1 — F7 Embedded PTY Terminal & Tabs Core Flows", () => {
   test("T1.1 Spawn zsh terminal from TaskHeader, render output, and send interactive input", async ({
@@ -213,6 +214,44 @@ test.describe("Tier 1 — F7 Embedded PTY Terminal & Tabs Core Flows", () => {
     expect(resizeCalls[0].args.id).toBe(termId);
     expect(resizeCalls[0].args.cols).toBeGreaterThan(0);
     expect(resizeCalls[0].args.rows).toBeGreaterThan(0);
+  });
+
+  test("T1.7 Shift+Enter sends soft break sequence while plain Enter and other Enter modifiers remain unchanged", async ({
+    app,
+  }) => {
+    await app.boot(createPopulatedSeed());
+
+    await app.taskHeader.openTerminal();
+    await expect
+      .poll(async () => (await app.getCalls("spawn_terminal")).length)
+      .toBe(1);
+    await expect(app.terminal.activeXterm).toBeVisible();
+
+    await app.clearCalls();
+    await app.terminal.focus();
+    await app.terminal.typeText("line1");
+    await app.terminal.pressKey("Shift+Enter");
+    await app.terminal.typeText("line2");
+    await app.terminal.pressKey("Enter");
+
+    await expect
+      .poll(async () => {
+        const writes = await app.getCalls("write_terminal");
+        return writes.map((w) => w.args.data).join("");
+      })
+      .toBe(`line1${SOFT_BREAK_SEQUENCE}line2\r`);
+
+    await app.clearCalls();
+    await app.terminal.pressKey("Control+Enter");
+    await app.terminal.pressKey("Alt+Enter");
+    await app.terminal.pressKey("Meta+Enter");
+
+    await expect
+      .poll(async () => {
+        const writes = await app.getCalls("write_terminal");
+        return writes.map((w) => w.args.data);
+      })
+      .toEqual(["\r", SOFT_BREAK_SEQUENCE, "\r"]);
   });
 });
 

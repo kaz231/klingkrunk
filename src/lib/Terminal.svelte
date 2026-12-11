@@ -14,6 +14,7 @@
   import { Terminal } from "@xterm/xterm";
   import { FitAddon } from "@xterm/addon-fit";
   import "@xterm/xterm/css/xterm.css";
+  import { createTerminalKeyEventHandler } from "./terminalKeys.js";
 
   let {
     id,
@@ -104,6 +105,16 @@
     term.loadAddon(fitAddon);
     term.open(containerEl);
     syncSize();
+
+    term.attachCustomKeyEventHandler(
+      createTerminalKeyEventHandler((sequence) => {
+        if (!disposed && ptyActive) {
+          writeTerminal(id, sequence).catch((err) => {
+            console.warn(`Failed to write soft break to terminal ${id}:`, err);
+          });
+        }
+      }),
+    );
 
     const dataDisposable = term.onData((data) => {
       if (ptyActive) {
@@ -248,5 +259,5 @@
 
 <div
   bind:this={containerEl}
-  class="h-full w-full overflow-hidden bg-slate-950 p-2"
+  class="size-full overflow-hidden bg-surface-canvas p-2"
 ></div>
