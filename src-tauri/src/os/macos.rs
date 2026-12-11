@@ -1,7 +1,7 @@
 use crate::os::{
     DefaultShellAdapter, NotificationAction, NotificationAdapter, NotificationBoxFuture,
-    PrNotification, ShellSpec, TRAY_ID, TRAY_TOOLTIP, TrayAdapter, TrayIconSpec,
-    WindowFocusAdapter, sanitize_cstr,
+    PrNotification, ShellSpec, TRAY_ID, TRAY_TOOLTIP, TitleBarAdapter, TrayAdapter, TrayIconSpec,
+    WindowFocusAdapter, compute_title_bar_control_layout, sanitize_cstr,
 };
 use std::ffi::{CStr, CString};
 use std::os::raw::c_char;
@@ -44,6 +44,12 @@ unsafe extern "C" {
         error_buf_len: std::os::raw::c_int,
     ) -> bool;
     fn sf_activate_app();
+    fn sf_macos_titlebar_attach(
+        ns_window_ptr: *mut std::ffi::c_void,
+        title_bar_height: f64,
+        layout_cb: TitleBarLayoutCallback,
+    );
+    fn sf_macos_titlebar_refresh(ns_window_ptr: *mut std::ffi::c_void);
 }
 
 pub(crate) fn map_macos_action(task_id: i64, action_id: &str) -> NotificationAction {
@@ -275,6 +281,80 @@ impl DefaultShellAdapter for MacosDefaultShellAdapter {
     }
 }
 
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct CTitleBarControlLayout {
+    pub container_y: f64,
+    pub container_height: f64,
+    pub button_y: f64,
+}
+
+type TitleBarLayoutCallback = extern "C" fn(
+    window_height: f64,
+    title_bar_height: f64,
+    button_height: f64,
+    fullscreen: bool,
+    out_layout: *mut CTitleBarControlLayout,
+) -> bool;
+
+pub(crate) extern "C" fn compute_title_bar_layout_cb(
+    window_height: f64,
+    title_bar_height: f64,
+    button_height: f64,
+    fullscreen: bool,
+    out_layout: *mut CTitleBarControlLayout,
+) -> bool {
+    if out_layout.is_null() {
+        return false;
+    }
+    let Some(layout) = compute_title_bar_control_layout(
+        window_height,
+        title_bar_height,
+        button_height,
+        fullscreen,
+    ) else {
+        return false;
+    };
+    unsafe {
+        *out_layout = CTitleBarControlLayout {
+            container_y: layout.container_y,
+            container_height: layout.container_height,
+            button_y: layout.button_y,
+        };
+    }
+    true
+}
+
+pub struct MacosTitleBarAdapter;
+
+impl TitleBarAdapter for MacosTitleBarAdapter {
+    unsafe fn attach_window(
+        &self,
+        native_window_handle: *mut std::ffi::c_void,
+        title_bar_height: f64,
+    ) {
+        if native_window_handle.is_null() {
+            return;
+        }
+        unsafe {
+            sf_macos_titlebar_attach(
+                native_window_handle,
+                title_bar_height,
+                compute_title_bar_layout_cb,
+            );
+        }
+    }
+
+    unsafe fn refresh_window(&self, native_window_handle: *mut std::ffi::c_void) {
+        if native_window_handle.is_null() {
+            return;
+        }
+        unsafe {
+            sf_macos_titlebar_refresh(native_window_handle);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -352,5 +432,53 @@ mod tests {
         let live = MacosDefaultShellAdapter.default_shell();
         assert_eq!(live.args, vec!["-l".to_string()]);
         assert!(live.program == "/bin/zsh" || live.program == "zsh");
+    }
+
+    #[test]
+    fn macos_title_bar_layout_callback_bridges_pure_layout_and_rejects_invalid_inputs() {
+        let mut out = CTitleBarControlLayout {
+            container_y: 0.0,
+            container_height: 0.0,
+            button_y: 0.0,
+        };
+        assert!(compute_title_bar_layout_cb(
+            600.0,
+            crate::os::TITLE_BAR_HEIGHT_PX,
+            16.0,
+            false,
+            &mut out
+        ));
+        assert_eq!(
+            out,
+            CTitleBarControlLayout {
+                container_y: 555.0,
+                container_height: 45.0,
+                button_y: 14.5,
+            }
+        );
+
+        assert!(!compute_title_bar_layout_cb(
+            600.0,
+            crate::os::TITLE_BAR_HEIGHT_PX,
+            16.0,
+            true,
+            &mut out
+        ));
+        assert!(!compute_title_bar_layout_cb(
+            600.0,
+            crate::os::TITLE_BAR_HEIGHT_PX,
+            16.0,
+            false,
+            std::ptr::null_mut()
+        ));
+    }
+
+    #[test]
+    fn macos_title_bar_adapter_handles_null_window_safely() {
+        let adapter = MacosTitleBarAdapter;
+        unsafe {
+            adapter.attach_window(std::ptr::null_mut(), crate::os::TITLE_BAR_HEIGHT_PX);
+            adapter.refresh_window(std::ptr::null_mut());
+        }
     }
 }

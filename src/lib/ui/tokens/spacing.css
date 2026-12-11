@@ -14,6 +14,7 @@
   --ui-space-8: 2rem;
   --ui-space-10: 2.5rem;
   --ui-space-12: 3rem;
+  --ui-space-title-bar: 45px;
 
   /* Border radius scale */
   --ui-radius-sm: 0.25rem;
@@ -39,6 +40,7 @@
   --spacing-ui-8: var(--ui-space-8);
   --spacing-ui-10: var(--ui-space-10);
   --spacing-ui-12: var(--ui-space-12);
+  --spacing-ui-title-bar: var(--ui-space-title-bar);
 
   --radius-ui-sm: var(--ui-radius-sm);
   --radius-ui-md: var(--ui-radius-md);

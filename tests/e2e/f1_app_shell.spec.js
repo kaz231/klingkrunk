@@ -139,6 +139,43 @@ test.describe("Tier 1 — F1 App Shell Core Flows", () => {
       "data-tauri-drag-region",
       "",
     );
+    const computedHeight = await app.titleBar.root.evaluate(
+      (el) => el.ownerDocument.defaultView.getComputedStyle(el).height,
+    );
+    expect(computedHeight).toBe("45px");
+
+    const assertTitleBarCentered = async () => {
+      const barBox = await app.titleBar.root.boundingBox();
+      expect(barBox).not.toBeNull();
+      expect(barBox.height).toBe(45);
+      const barCenterY = barBox.y + barBox.height / 2;
+
+      const dragCount = await app.titleBar.dragRegions.count();
+      expect(dragCount).toBeGreaterThanOrEqual(3);
+      for (let i = 0; i < dragCount; i += 1) {
+        const dragBox = await app.titleBar.dragRegions.nth(i).boundingBox();
+        expect(dragBox).not.toBeNull();
+        expect(
+          Math.abs(dragBox.y + dragBox.height / 2 - barCenterY),
+        ).toBeLessThanOrEqual(1);
+      }
+
+      for (const control of [
+        app.titleBar.backButton,
+        app.titleBar.forwardButton,
+        app.titleBar.searchInput,
+      ]) {
+        const box = await control.boundingBox();
+        expect(box).not.toBeNull();
+        expect(
+          Math.abs(box.y + box.height / 2 - barCenterY),
+        ).toBeLessThanOrEqual(1);
+      }
+    };
+
+    await assertTitleBarCentered();
+    await app.page.setViewportSize({ width: 960, height: 700 });
+    await assertTitleBarCentered();
     await expect(app.titleBar.backButton).toBeVisible();
     await expect(app.titleBar.forwardButton).toBeVisible();
     await expect(app.titleBar.backButton).toHaveAttribute("title", "Go back");

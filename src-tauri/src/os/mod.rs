@@ -10,6 +10,46 @@ pub mod macos;
 
 pub const TRAY_ID: &str = "main-tray";
 pub const TRAY_TOOLTIP: &str = "KlingKrunk";
+pub const TITLE_BAR_HEIGHT_PX: f64 = 45.0;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TitleBarControlLayout {
+    pub container_y: f64,
+    pub container_height: f64,
+    pub button_y: f64,
+}
+
+/// Compute the AppKit container and standard window button vertical offsets needed
+/// to center window controls inside a custom title bar height.
+///
+/// Returns `None` while the window is in fullscreen or when dimensions are invalid.
+pub fn compute_title_bar_control_layout(
+    window_height: f64,
+    title_bar_height: f64,
+    button_height: f64,
+    fullscreen: bool,
+) -> Option<TitleBarControlLayout> {
+    if fullscreen
+        || !window_height.is_finite()
+        || !title_bar_height.is_finite()
+        || !button_height.is_finite()
+        || window_height <= 0.0
+        || title_bar_height <= 0.0
+        || button_height < 0.0
+    {
+        return None;
+    }
+
+    let container_height = title_bar_height.min(window_height);
+    let container_y = window_height - container_height;
+    let button_y = ((container_height - button_height) / 2.0).max(0.0);
+
+    Some(TitleBarControlLayout {
+        container_y,
+        container_height,
+        button_y,
+    })
+}
 
 pub type NotificationBoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
@@ -69,11 +109,32 @@ pub trait DefaultShellAdapter: Send + Sync + 'static {
     fn default_shell(&self) -> ShellSpec;
 }
 
+pub trait TitleBarAdapter: Send + Sync + 'static {
+    /// Attach native window-control positioning for the given title bar height.
+    ///
+    /// # Safety
+    /// `native_window_handle` must be a valid platform window pointer (such as `NSWindow*` on
+    /// macOS) or null.
+    unsafe fn attach_window(
+        &self,
+        native_window_handle: *mut std::ffi::c_void,
+        title_bar_height: f64,
+    );
+
+    /// Re-apply native window-control positioning after window resize, restore, or fullscreen exit.
+    ///
+    /// # Safety
+    /// `native_window_handle` must be a valid platform window pointer (such as `NSWindow*` on
+    /// macOS) or null.
+    unsafe fn refresh_window(&self, native_window_handle: *mut std::ffi::c_void);
+}
+
 pub struct OsAdapters {
     pub notifications: Arc<dyn NotificationAdapter>,
     pub tray: Arc<dyn TrayAdapter>,
     pub window_focus: Arc<dyn WindowFocusAdapter>,
     pub shell: Arc<dyn DefaultShellAdapter>,
+    pub title_bar: Arc<dyn TitleBarAdapter>,
 }
 
 impl OsAdapters {
@@ -83,6 +144,7 @@ impl OsAdapters {
             tray: native_tray_adapter(),
             window_focus: native_window_focus_adapter(),
             shell: native_default_shell_adapter(),
+            title_bar: native_title_bar_adapter(),
         }
     }
 }
@@ -144,6 +206,21 @@ pub fn native_default_shell_adapter() -> Arc<dyn DefaultShellAdapter> {
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         Arc::new(fallback::FallbackDefaultShellAdapter)
+    }
+}
+
+pub fn native_title_bar_adapter() -> Arc<dyn TitleBarAdapter> {
+    #[cfg(target_os = "macos")]
+    {
+        Arc::new(macos::MacosTitleBarAdapter)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        Arc::new(linux::LinuxTitleBarAdapter)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        Arc::new(fallback::FallbackTitleBarAdapter)
     }
 }
 
@@ -253,6 +330,25 @@ mod tests {
         }
     }
 
+    struct MockTitleBarAdapter {
+        attached_height: Mutex<Option<f64>>,
+        refresh_count: AtomicUsize,
+    }
+
+    impl TitleBarAdapter for MockTitleBarAdapter {
+        unsafe fn attach_window(
+            &self,
+            _native_window_handle: *mut std::ffi::c_void,
+            title_bar_height: f64,
+        ) {
+            *self.attached_height.lock().unwrap() = Some(title_bar_height);
+        }
+
+        unsafe fn refresh_window(&self, _native_window_handle: *mut std::ffi::c_void) {
+            self.refresh_count.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
     #[tokio::test]
     async fn mock_adapters_satisfy_port_contracts() {
         let notifications = Arc::new(MockNotificationAdapter::new(Ok(())));
@@ -275,12 +371,17 @@ mod tests {
                 args: vec!["-l".to_string()],
             },
         });
+        let title_bar = Arc::new(MockTitleBarAdapter {
+            attached_height: Mutex::new(None),
+            refresh_count: AtomicUsize::new(0),
+        });
 
         let adapters = OsAdapters {
             notifications: Arc::clone(&notifications) as Arc<dyn NotificationAdapter>,
             tray: Arc::clone(&tray) as Arc<dyn TrayAdapter>,
             window_focus: Arc::clone(&window_focus) as Arc<dyn WindowFocusAdapter>,
             shell: Arc::clone(&shell) as Arc<dyn DefaultShellAdapter>,
+            title_bar: Arc::clone(&title_bar) as Arc<dyn TitleBarAdapter>,
         };
 
         let (tx, mut rx) = mpsc::unbounded_channel();
@@ -321,6 +422,80 @@ mod tests {
                 program: "/bin/sh".to_string(),
                 args: vec!["-l".to_string()],
             }
+        );
+
+        unsafe {
+            adapters
+                .title_bar
+                .attach_window(std::ptr::null_mut(), TITLE_BAR_HEIGHT_PX);
+            adapters.title_bar.refresh_window(std::ptr::null_mut());
+        }
+        assert_eq!(
+            *title_bar.attached_height.lock().unwrap(),
+            Some(TITLE_BAR_HEIGHT_PX)
+        );
+        assert_eq!(title_bar.refresh_count.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn compute_title_bar_control_layout_centers_controls_in_45px_bar() {
+        let layout = compute_title_bar_control_layout(600.0, TITLE_BAR_HEIGHT_PX, 16.0, false)
+            .expect("valid window dimensions should yield layout");
+        assert_eq!(layout.container_height, 45.0);
+        assert_eq!(layout.container_y, 555.0);
+        assert_eq!(layout.button_y, 14.5);
+
+        // Top and bottom margins inside the 45px title bar match symmetrically.
+        let top_margin = layout.container_height - (layout.button_y + 16.0);
+        assert_eq!(top_margin, layout.button_y);
+    }
+
+    #[test]
+    fn compute_title_bar_control_layout_handles_resize_clamping_and_fullscreen() {
+        // Resized/restored window heights keep controls centered in the 45px title bar.
+        let resized = compute_title_bar_control_layout(920.0, TITLE_BAR_HEIGHT_PX, 16.0, false)
+            .expect("resized window should yield layout");
+        assert_eq!(resized.container_y, 875.0);
+        assert_eq!(resized.button_y, 14.5);
+
+        // Smaller button height (e.g., 12px or 14px) centers accurately.
+        let compact_btn = compute_title_bar_control_layout(600.0, TITLE_BAR_HEIGHT_PX, 12.0, false)
+            .expect("compact button should yield layout");
+        assert_eq!(compact_btn.button_y, 16.5);
+
+        // Window shorter than title bar clamps container height and never yields negative offsets.
+        let tiny_win = compute_title_bar_control_layout(30.0, TITLE_BAR_HEIGHT_PX, 16.0, false)
+            .expect("tiny window should clamp container height");
+        assert_eq!(tiny_win.container_height, 30.0);
+        assert_eq!(tiny_win.container_y, 0.0);
+        assert_eq!(tiny_win.button_y, 7.0);
+
+        let ultra_tiny = compute_title_bar_control_layout(10.0, TITLE_BAR_HEIGHT_PX, 16.0, false)
+            .expect("ultra-tiny window should clamp button_y to 0");
+        assert_eq!(ultra_tiny.button_y, 0.0);
+
+        // Fullscreen mode skips custom title bar adjustments; exiting fullscreen resumes them.
+        assert_eq!(
+            compute_title_bar_control_layout(900.0, TITLE_BAR_HEIGHT_PX, 16.0, true),
+            None
+        );
+
+        // Invalid dimensions return None.
+        assert_eq!(
+            compute_title_bar_control_layout(0.0, TITLE_BAR_HEIGHT_PX, 16.0, false),
+            None
+        );
+        assert_eq!(
+            compute_title_bar_control_layout(600.0, 0.0, 16.0, false),
+            None
+        );
+        assert_eq!(
+            compute_title_bar_control_layout(600.0, TITLE_BAR_HEIGHT_PX, -1.0, false),
+            None
+        );
+        assert_eq!(
+            compute_title_bar_control_layout(f64::NAN, TITLE_BAR_HEIGHT_PX, 16.0, false),
+            None
         );
     }
 

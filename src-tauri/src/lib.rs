@@ -1181,6 +1181,16 @@ pub fn run() {
             app.manage(window_state::WindowStateTracker::new(saved_window_state));
             window_state::restore_main_window(app.handle(), saved_window_state);
             let os_adapters = std::sync::Arc::new(os::OsAdapters::native());
+            #[cfg(target_os = "macos")]
+            if let Some(main_window) = app.get_webview_window("main")
+                && let Ok(ns_window) = main_window.ns_window()
+            {
+                unsafe {
+                    os_adapters
+                        .title_bar
+                        .attach_window(ns_window, os::TITLE_BAR_HEIGHT_PX);
+                }
+            }
             app.manage(std::sync::Arc::clone(&os_adapters));
             app.manage(std::sync::Arc::new(
                 terminal::TerminalState::with_shell_adapter(std::sync::Arc::clone(
@@ -1210,6 +1220,24 @@ pub fn run() {
         })
         .on_window_event(|window, event| {
             window_state::handle_window_event(window, event);
+            #[cfg(target_os = "macos")]
+            if window.label() == "main"
+                && matches!(
+                    event,
+                    tauri::WindowEvent::Resized(_)
+                        | tauri::WindowEvent::Moved(_)
+                        | tauri::WindowEvent::ScaleFactorChanged { .. }
+                        | tauri::WindowEvent::Focused(_)
+                )
+                && let Some(os) = window
+                    .app_handle()
+                    .try_state::<std::sync::Arc<os::OsAdapters>>()
+                && let Ok(ns_window) = window.ns_window()
+            {
+                unsafe {
+                    os.title_bar.refresh_window(ns_window);
+                }
+            }
             if window.label() == "main"
                 && let tauri::WindowEvent::CloseRequested { api, .. } = event
                 && window

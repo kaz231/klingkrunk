@@ -10,6 +10,7 @@
   import { BADGE_SIZE, BADGE_VARIANT, Badge } from "$lib/ui";
   import { formatExactDate, formatRelativeTime } from "./date.js";
   import { formatCostUsd } from "./format.js";
+  import FlowAutoFit from "./FlowAutoFit.svelte";
   import AgentApprovalDialog from "./task/AgentApprovalDialog.svelte";
   import TimelineArchiveStep from "./task/TimelineArchiveStep.svelte";
   import TimelineIssueUpdateNode from "./task/TimelineIssueUpdateNode.svelte";
@@ -143,8 +144,10 @@
 
   let model = $derived(graph.model);
 
+  let canvasEl = $state(null);
   let flowNodes = $state.raw([]);
   let flowEdges = $state.raw([]);
+  let nodeIdsKey = $derived(flowNodes.map((node) => node.id).join("|"));
 
   $effect.pre(() => {
     flowNodes = graph.nodes.map(({ height, ...node }) => ({
@@ -285,6 +288,7 @@
   </div>
 
   <div
+    bind:this={canvasEl}
     data-testid="timeline-flow-canvas"
     class="relative min-h-0 flex-1 bg-surface-canvas"
   >
@@ -296,7 +300,7 @@
         edgeTypes={EDGE_TYPES}
         fitView
         fitViewOptions={FIT_VIEW_OPTIONS}
-        minZoom={0.35}
+        minZoom={0.15}
         maxZoom={1.75}
         nodesDraggable={false}
         nodesConnectable={false}
@@ -313,6 +317,11 @@
         <Controls
           position="bottom-left"
           showLock={false}
+          fitViewOptions={FIT_VIEW_OPTIONS}
+        />
+        <FlowAutoFit
+          containerEl={canvasEl}
+          {nodeIdsKey}
           fitViewOptions={FIT_VIEW_OPTIONS}
         />
       </SvelteFlow>

@@ -1,6 +1,6 @@
 use crate::os::{
     DefaultShellAdapter, NotificationAction, NotificationAdapter, NotificationBoxFuture,
-    PrNotification, ShellSpec, TrayAdapter, TrayIconSpec, WindowFocusAdapter,
+    PrNotification, ShellSpec, TitleBarAdapter, TrayAdapter, TrayIconSpec, WindowFocusAdapter,
 };
 use tokio::sync::mpsc;
 
@@ -68,6 +68,19 @@ impl DefaultShellAdapter for FallbackDefaultShellAdapter {
         let env_comspec = std::env::var("COMSPEC").ok();
         resolve_fallback_shell(env_shell.as_deref(), env_comspec.as_deref())
     }
+}
+
+pub struct FallbackTitleBarAdapter;
+
+impl TitleBarAdapter for FallbackTitleBarAdapter {
+    unsafe fn attach_window(
+        &self,
+        _native_window_handle: *mut std::ffi::c_void,
+        _title_bar_height: f64,
+    ) {
+    }
+
+    unsafe fn refresh_window(&self, _native_window_handle: *mut std::ffi::c_void) {}
 }
 
 #[cfg(test)]

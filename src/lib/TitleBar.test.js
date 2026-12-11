@@ -25,6 +25,9 @@ describe("TitleBar.svelte", () => {
     const header = screen.getByTestId("title-bar");
     expect(header.hasAttribute("data-tauri-drag-region")).toBe(true);
     expect(header.getAttribute("data-platform")).toBe(TITLE_BAR_PLATFORM.MACOS);
+    expect(header.className).toContain("h-ui-title-bar");
+    expect(header.className).not.toContain("h-ui-10");
+    expect(header.className).toContain("items-center");
     expect(header.className).toContain("pl-20");
     expect(screen.getByAltText("KlingKrunk logo")).toBeTruthy();
     expect(screen.getByText("KlingKrunk")).toBeTruthy();

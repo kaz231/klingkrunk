@@ -180,7 +180,7 @@
   data-testid="title-bar"
   data-platform={getTitleBarPlatform(isMac)}
   aria-label="Application title bar"
-  class="grid h-ui-10 shrink-0 grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-ui-4 border-b border-border-subtle bg-surface-base/90 pr-ui-4 select-none {isMac
+  class="grid h-ui-title-bar shrink-0 grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-ui-4 border-b border-border-subtle bg-surface-base/90 pr-ui-4 select-none {isMac
     ? 'pl-20'
     : 'pl-ui-4'}"
 >
