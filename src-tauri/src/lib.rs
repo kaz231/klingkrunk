@@ -1709,19 +1709,7 @@ mod tests {
             pr_url: pr_url.to_string(),
             pr_state: pr_state.to_string(),
             merged,
-            draft: false,
-            mergeable: None,
-            head_sha: None,
-            review_status: None,
-            ci_status: None,
-            requested_reviewers: Vec::new(),
-            pr_etag: None,
-            pr_last_modified: None,
-            checks_etag: None,
-            github_updated_at: None,
-            last_checked_at: None,
-            last_error: None,
-            updated_at: String::new(),
+            ..Default::default()
         };
 
         // Prefers worktree when present
@@ -1944,21 +1932,10 @@ mod tests {
                 &db::PrStatusRecord {
                     task_id: task_with_pr.id,
                     pr_url: "https://github.com/acme/demo/pull/72".to_string(),
+                    pr_number: Some(72),
                     pr_state: PR_STATE_MERGED.to_string(),
                     merged: true,
-                    draft: false,
-                    mergeable: None,
-                    head_sha: None,
-                    review_status: None,
-                    ci_status: None,
-                    requested_reviewers: Vec::new(),
-                    pr_etag: None,
-                    pr_last_modified: None,
-                    checks_etag: None,
-                    github_updated_at: None,
-                    last_checked_at: None,
-                    last_error: None,
-                    updated_at: String::new(),
+                    ..Default::default()
                 },
             )
             .unwrap();

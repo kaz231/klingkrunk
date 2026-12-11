@@ -161,6 +161,30 @@ import { invoke } from "@tauri-apps/api/core";
  */
 
 /**
+ * @typedef {Object} PrStatusRecord
+ * @property {number} task_id
+ * @property {string} pr_url
+ * @property {number | null} pr_number
+ * @property {string} pr_state
+ * @property {boolean} merged
+ * @property {boolean} draft
+ * @property {boolean | null} mergeable
+ * @property {string | null} head_sha
+ * @property {string | null} review_status
+ * @property {number} approvals_count
+ * @property {number} changes_requested_count
+ * @property {string | null} ci_status
+ * @property {number} comments_count
+ * @property {number | null} resolved_comments_count
+ * @property {number | null} review_threads_count
+ * @property {string[]} requested_reviewers
+ * @property {string | null} github_updated_at
+ * @property {string | null} last_checked_at
+ * @property {string | null} last_error
+ * @property {string} updated_at
+ */
+
+/**
  * @returns {Promise<Task[]>}
  */
 export function listTasks() {
@@ -310,4 +334,11 @@ export function getTaskPrDiff(taskId, baseRef = null, headRef = null) {
  */
 export function getPrPollStatus() {
   return invoke("get_pr_poll_status");
+}
+
+/**
+ * @returns {Promise<PrStatusRecord[]>}
+ */
+export function getTrackedPrStatuses() {
+  return invoke("get_tracked_pr_statuses");
 }

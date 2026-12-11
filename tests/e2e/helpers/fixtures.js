@@ -999,6 +999,32 @@ export function createLlmUsageLog(overrides = {}) {
   };
 }
 
+export function createTrackedPrStatus(overrides = {}) {
+  return {
+    task_id: 1,
+    pr_url: "https://github.com/acme/klingkrunk/pull/88",
+    pr_number: 88,
+    pr_state: "open",
+    merged: false,
+    draft: false,
+    mergeable: true,
+    head_sha: "abc123",
+    review_status: "approved",
+    approvals_count: 1,
+    changes_requested_count: 0,
+    ci_status: "success",
+    comments_count: 2,
+    resolved_comments_count: 1,
+    review_threads_count: 2,
+    requested_reviewers: [],
+    github_updated_at: DEFAULT_TIMESTAMP,
+    last_checked_at: DEFAULT_TIMESTAMP,
+    last_error: null,
+    updated_at: DEFAULT_TIMESTAMP,
+    ...overrides,
+  };
+}
+
 export function createTerminalBacklog(text = "KlingKrunk PTY ready\r\n") {
   return Array.from(new globalThis.TextEncoder().encode(text));
 }
@@ -1012,6 +1038,7 @@ export function createEmptySeed(overrides = {}) {
     telemetryByTask: {},
     prDetailsByTask: {},
     prDetailsByUrl: {},
+    trackedPrStatuses: [],
     prPollStatus: {
       status: "idle",
       completed: 0,

@@ -550,15 +550,19 @@
           onRefreshIssue={() => tasksStore.handleRefreshTaskIssue(selectedTask)}
           onDelete={() => (taskToDelete = selectedTask)}
           onSelectStep={(step) => {
+            const nextType =
+              step.step_type === STEP_TYPE_PR_REVIEW
+                ? RIGHT_SIDEBAR_MODE.PR_REVIEW
+                : step.step_type === STEP_TYPE_CREATE_PR
+                  ? RIGHT_SIDEBAR_MODE.PR
+                  : RIGHT_SIDEBAR_MODE.LOGS;
             rightSidebar = {
-              type:
-                step.step_type === STEP_TYPE_PR_REVIEW
-                  ? RIGHT_SIDEBAR_MODE.PR_REVIEW
-                  : step.step_type === STEP_TYPE_CREATE_PR
-                    ? RIGHT_SIDEBAR_MODE.PR
-                    : RIGHT_SIDEBAR_MODE.LOGS,
+              type: nextType,
               stepKey: step.step_key,
             };
+            if (nextType === RIGHT_SIDEBAR_MODE.PR && selectedTask) {
+              tasksStore.ensureTaskPrDetailsLoaded(selectedTask);
+            }
           }}
           onReviewStep={(step) => {
             rightSidebar = {

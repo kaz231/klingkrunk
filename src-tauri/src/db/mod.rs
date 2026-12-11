@@ -264,21 +264,9 @@ mod tests {
             &PrStatusRecord {
                 task_id: task.id,
                 pr_url: "https://github.com/acme/web/pull/77".to_string(),
+                pr_number: Some(77),
                 pr_state: "open".to_string(),
-                merged: false,
-                draft: false,
-                mergeable: None,
-                head_sha: None,
-                review_status: None,
-                ci_status: None,
-                requested_reviewers: Vec::new(),
-                pr_etag: None,
-                pr_last_modified: None,
-                checks_etag: None,
-                github_updated_at: None,
-                last_checked_at: None,
-                last_error: None,
-                updated_at: String::new(),
+                ..Default::default()
             },
         )
         .unwrap();

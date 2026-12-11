@@ -487,21 +487,13 @@ fn file_backed_wal_busy_timeout_foreign_keys_and_cascades() {
         &PrStatusRecord {
             task_id: task.id,
             pr_url: "https://github.com/acme/web/pull/42".to_string(),
+            pr_number: Some(42),
             pr_state: "open".to_string(),
             merged: false,
             draft: false,
             mergeable: Some(true),
             head_sha: Some("abc".to_string()),
-            review_status: None,
-            ci_status: None,
-            requested_reviewers: Vec::new(),
-            pr_etag: None,
-            pr_last_modified: None,
-            checks_etag: None,
-            github_updated_at: None,
-            last_checked_at: None,
-            last_error: None,
-            updated_at: String::new(),
+            ..Default::default()
         },
     )
     .unwrap();
@@ -771,13 +763,19 @@ fn cache_pr(conn: &Connection, task_id: i64, pr_url: &str, pr_state: &str, merge
         &PrStatusRecord {
             task_id,
             pr_url: pr_url.to_string(),
+            pr_number: pr_url.rsplit('/').next().and_then(|s| s.parse().ok()),
             pr_state: pr_state.to_string(),
             merged,
             draft: false,
             mergeable: Some(true),
             head_sha: Some("deadbeef".to_string()),
             review_status: Some("approved".to_string()),
+            approvals_count: 1,
+            changes_requested_count: 0,
             ci_status: Some("success".to_string()),
+            comments_count: 0,
+            resolved_comments_count: None,
+            review_threads_count: None,
             requested_reviewers: vec!["alice".to_string()],
             pr_etag: Some("\"etag-1\"".to_string()),
             pr_last_modified: None,
@@ -1018,4 +1016,53 @@ fn legacy_workflow_steps_migrate_to_universal_tree_idempotently() {
         )
         .unwrap();
     assert_eq!(grandchild_slack, 1);
+}
+
+#[test]
+fn init_schema_migrates_legacy_pr_status_cache_columns() {
+    use klingkrunk_app_lib::db::list_pr_statuses;
+
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(
+        "CREATE TABLE projects (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, path TEXT NOT NULL UNIQUE);
+         CREATE TABLE tasks (id INTEGER PRIMARY KEY AUTOINCREMENT, project_id INTEGER NOT NULL, issue_key TEXT NOT NULL, issue_summary TEXT NOT NULL, issue_description TEXT NOT NULL DEFAULT '', worktree_name TEXT NOT NULL, worktree_path TEXT NOT NULL);
+         CREATE TABLE workflow_steps (id INTEGER PRIMARY KEY AUTOINCREMENT, workflow_id INTEGER NOT NULL, step_order INTEGER NOT NULL, step_type TEXT NOT NULL DEFAULT 'script', label TEXT, command TEXT NOT NULL, config_json TEXT);
+         CREATE TABLE pr_status_cache (
+             task_id INTEGER PRIMARY KEY,
+             pr_url TEXT NOT NULL,
+             pr_state TEXT NOT NULL DEFAULT 'open',
+             merged INTEGER NOT NULL DEFAULT 0,
+             draft INTEGER NOT NULL DEFAULT 0,
+             mergeable INTEGER,
+             head_sha TEXT,
+             review_status TEXT,
+             ci_status TEXT,
+             requested_reviewers_json TEXT NOT NULL DEFAULT '[]',
+             pr_etag TEXT,
+             pr_last_modified TEXT,
+             checks_etag TEXT,
+             github_updated_at TEXT,
+             last_checked_at TEXT,
+             last_error TEXT,
+             updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+         );
+         INSERT INTO projects (id, name, path) VALUES (1, 'demo', '/tmp/demo');
+         INSERT INTO tasks (id, project_id, issue_key, issue_summary, worktree_name, worktree_path) VALUES (1, 1, 'SF-1', 'Demo', 'wt', '/tmp/wt');
+         INSERT INTO pr_status_cache (task_id, pr_url, pr_state, review_status, ci_status)
+         VALUES (1, 'https://github.com/org/repo/pull/5', 'open', 'approved', 'success');",
+    )
+    .unwrap();
+
+    init_schema(&conn).unwrap();
+    init_schema(&conn).unwrap();
+
+    let statuses = list_pr_statuses(&conn).unwrap();
+    assert_eq!(statuses.len(), 1);
+    assert_eq!(statuses[0].task_id, 1);
+    assert_eq!(statuses[0].pr_number, None);
+    assert_eq!(statuses[0].approvals_count, 0);
+    assert_eq!(statuses[0].changes_requested_count, 0);
+    assert_eq!(statuses[0].comments_count, 0);
+    assert_eq!(statuses[0].resolved_comments_count, None);
+    assert_eq!(statuses[0].review_threads_count, None);
 }

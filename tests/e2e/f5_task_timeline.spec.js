@@ -4,6 +4,7 @@ import {
   createTask,
   createTaskSteps,
   createTelemetry,
+  createTrackedPrStatus,
   createUnifiedDiff,
   expect,
   test,
@@ -1145,5 +1146,135 @@ test.describe("Tier 2 — F5 Task Execution Timeline Boundary & Error Cases", ()
     await expect(app.pageHeading("PR ready task")).toBeVisible();
     await expect(app.drawer.pr.root).toBeVisible();
     await expect(app.drawer.pr.root).toContainText("Pull Request · #99");
+  });
+
+  test("T2.7 Polled & hydrated PR status renders immediately across task switches without loader and supports manual refresh", async ({
+    app,
+  }) => {
+    const task1 = createTask({
+      id: 1,
+      issue_key: "SF-101",
+      pr_url: "https://github.com/acme/klingkrunk/pull/88",
+    });
+    const task2 = createTask({
+      id: 2,
+      issue_key: "SF-202",
+      issue_summary: "Cache PR poller status",
+      worktree_name: "feat-SF-202-pr-cache",
+      worktree_path:
+        "/Users/dev/.sfapp/worktrees/klingkrunk/feat-SF-202-pr-cache",
+      pr_url: "https://github.com/acme/klingkrunk/pull/99",
+      updated_at: "2026-11-28T09:30:00Z",
+    });
+
+    const freshTask2Pr = createPrDetails({
+      number: 99,
+      title: "SF-202: Cache PR poller status",
+      url: "https://github.com/acme/klingkrunk/pull/99",
+      state: "open",
+      checks_status: "passed",
+      review_status: "approved",
+      approvals_count: 2,
+      changes_requested_count: 0,
+      comments_count: 4,
+      resolved_comments_count: 3,
+      review_threads_count: 3,
+    });
+
+    await app.boot(
+      createPopulatedSeed({
+        tasks: [task1, task2],
+        stepsByTask: {
+          1: createTaskSteps(1),
+          2: createTaskSteps(2),
+        },
+        prDetailsByTask: {},
+        prDetailsByUrl: {
+          "https://github.com/acme/klingkrunk/pull/99": freshTask2Pr,
+        },
+        trackedPrStatuses: [
+          createTrackedPrStatus({
+            task_id: 1,
+            pr_url: task1.pr_url,
+            pr_number: 88,
+            pr_state: "open",
+            ci_status: "success",
+            review_status: "approved",
+            approvals_count: 1,
+            comments_count: 2,
+            resolved_comments_count: 2,
+            review_threads_count: 2,
+          }),
+          createTrackedPrStatus({
+            task_id: 2,
+            pr_url: task2.pr_url,
+            pr_number: 99,
+            pr_state: "open",
+            draft: true,
+            ci_status: "pending",
+            review_status: "none",
+            approvals_count: 0,
+            comments_count: 1,
+            resolved_comments_count: null,
+            review_threads_count: null,
+          }),
+        ],
+      }),
+      {
+        beforeGoto: () =>
+          app.overrideCommand("get_task_pr_details", {
+            delayMs: 300,
+            result: freshTask2Pr,
+          }),
+      },
+    );
+
+    // Task 1 renders hydrated summary immediately without calling get_task_pr_details
+    await expect(app.timeline.main.getByText("#88 · Open")).toBeVisible();
+    await expect(app.timeline.prChecksBadge).toContainText("Checks passed");
+    await expect(app.timeline.prReviewBadge).toHaveText("1 approved");
+    await expect(app.timeline.prCommentsBadge).toHaveText("2/2 resolved");
+    await expect(
+      app.timeline.main.getByText("Loading PR status..."),
+    ).toHaveCount(0);
+    expect(await app.getCalls("get_task_pr_details")).toHaveLength(0);
+
+    // Unselected Task 2 receives a pr-updated event while user is on Task 1
+    await app.emitEvent("pr-updated", {
+      task_id: 2,
+      pr_url: task2.pr_url,
+      pr_number: 99,
+      pr_state: "open",
+      merged: false,
+      draft: false,
+      ci_status: "failure",
+      review_status: "changes_requested",
+      approvals_count: 0,
+      changes_requested_count: 1,
+      comments_count: 3,
+      resolved_comments_count: 1,
+      review_threads_count: 3,
+      last_error: null,
+    });
+
+    // Switch to Task 2 -> summary updates immediately without loader or get_task_pr_details call
+    await app.sidebar.selectTask("SF-202");
+    await expect(app.timeline.main.getByText("#99 · Open")).toBeVisible();
+    await expect(app.timeline.prChecksBadge).toContainText("Checks failed");
+    await expect(app.timeline.prReviewBadge).toHaveText("1 changes requested");
+    await expect(app.timeline.prCommentsBadge).toHaveText("1/3 resolved");
+    await expect(
+      app.timeline.main.getByText("Loading PR status..."),
+    ).toHaveCount(0);
+    expect(await app.getCalls("get_task_pr_details")).toHaveLength(0);
+
+    // Manual refresh still fetches fresh PR details on demand
+    await app.timeline.prRefreshButton.click();
+    await expect
+      .poll(async () => (await app.getCalls("get_task_pr_details")).length)
+      .toBe(1);
+    await expect(app.timeline.prChecksBadge).toContainText("Checks passed");
+    await expect(app.timeline.prReviewBadge).toHaveText("2 approved");
+    await expect(app.timeline.prCommentsBadge).toHaveText("3/3 resolved");
   });
 });

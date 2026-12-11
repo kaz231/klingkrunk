@@ -78,6 +78,7 @@ export {
   getTaskPrDetails,
   getTaskPrDiff,
   getPrPollStatus,
+  getTrackedPrStatuses,
 } from "./tasks.js";
 
 export {

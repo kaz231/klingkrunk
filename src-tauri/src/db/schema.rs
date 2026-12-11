@@ -170,13 +170,19 @@ pub fn init_schema(conn: &Connection) -> Result<(), rusqlite::Error> {
         CREATE TABLE IF NOT EXISTS pr_status_cache (
             task_id INTEGER PRIMARY KEY,
             pr_url TEXT NOT NULL,
+            pr_number INTEGER,
             pr_state TEXT NOT NULL DEFAULT 'open',
             merged INTEGER NOT NULL DEFAULT 0,
             draft INTEGER NOT NULL DEFAULT 0,
             mergeable INTEGER,
             head_sha TEXT,
             review_status TEXT,
+            approvals_count INTEGER NOT NULL DEFAULT 0,
+            changes_requested_count INTEGER NOT NULL DEFAULT 0,
             ci_status TEXT,
+            comments_count INTEGER NOT NULL DEFAULT 0,
+            resolved_comments_count INTEGER,
+            review_threads_count INTEGER,
             requested_reviewers_json TEXT NOT NULL DEFAULT '[]',
             pr_etag TEXT,
             pr_last_modified TEXT,
@@ -215,6 +221,7 @@ pub fn init_schema(conn: &Connection) -> Result<(), rusqlite::Error> {
     )?;
     migrate_tasks_issue_columns(conn)?;
     migrate_workflow_steps_tree(conn)?;
+    migrate_pr_status_cache_columns(conn)?;
     conn.execute_batch(
         "CREATE INDEX IF NOT EXISTS idx_tasks_project_id ON tasks(project_id);
          CREATE INDEX IF NOT EXISTS idx_tasks_archived_pr_url ON tasks(archived_at, pr_url);
@@ -467,6 +474,36 @@ fn ensure_column_exists(
     Ok(())
 }
 
+fn migrate_pr_status_cache_columns(conn: &Connection) -> Result<(), rusqlite::Error> {
+    ensure_column_exists(conn, "pr_status_cache", "pr_number", "INTEGER")?;
+    ensure_column_exists(
+        conn,
+        "pr_status_cache",
+        "approvals_count",
+        "INTEGER NOT NULL DEFAULT 0",
+    )?;
+    ensure_column_exists(
+        conn,
+        "pr_status_cache",
+        "changes_requested_count",
+        "INTEGER NOT NULL DEFAULT 0",
+    )?;
+    ensure_column_exists(
+        conn,
+        "pr_status_cache",
+        "comments_count",
+        "INTEGER NOT NULL DEFAULT 0",
+    )?;
+    ensure_column_exists(
+        conn,
+        "pr_status_cache",
+        "resolved_comments_count",
+        "INTEGER",
+    )?;
+    ensure_column_exists(conn, "pr_status_cache", "review_threads_count", "INTEGER")?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -632,21 +669,13 @@ mod tests {
             &PrStatusRecord {
                 task_id: task.id,
                 pr_url: "https://github.com/acme/web/pull/1".to_string(),
+                pr_number: Some(1),
                 pr_state: "open".to_string(),
                 merged: false,
                 draft: false,
                 mergeable: Some(true),
                 head_sha: Some("abc".to_string()),
-                review_status: None,
-                ci_status: None,
-                requested_reviewers: Vec::new(),
-                pr_etag: None,
-                pr_last_modified: None,
-                checks_etag: None,
-                github_updated_at: None,
-                last_checked_at: None,
-                last_error: None,
-                updated_at: String::new(),
+                ..Default::default()
             },
         )
         .unwrap();

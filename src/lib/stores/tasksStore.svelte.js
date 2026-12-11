@@ -14,6 +14,7 @@ import {
   archiveTask,
   getPrPollStatus,
   getTaskPrDetails,
+  getTrackedPrStatuses,
   listTasks,
   listTaskSteps,
   listTaskTelemetry,
@@ -23,6 +24,7 @@ import {
   retryTaskWorkflow,
   triggerManualSubWorkflow,
 } from "../api/tasks.js";
+import { hasPollerSummaryData, mergePollerPrStatus } from "../prStatus.js";
 
 /**
  * Create a reactive store managing tasks, workflow steps, telemetry, PR details,
@@ -71,6 +73,7 @@ export function createTasksStore(deps = {}) {
   let initialDataReqSeq = 0;
   let loadedStepsByTask = Object.create(null);
   let activeStepLoadsByTask = Object.create(null);
+  let fullPrDetailsLoadedByTask = Object.create(null);
   const stepsReqSeqByTask = Object.create(null);
   const prReqSeqByTask = Object.create(null);
   const taskActionSeqById = Object.create(null);
@@ -267,6 +270,7 @@ export function createTasksStore(deps = {}) {
       if (disposed || reqEpoch !== epoch || prReqSeqByTask[taskId] !== reqSeq) {
         return;
       }
+      fullPrDetailsLoadedByTask[taskId] = true;
       prDetailsByTask = { ...prDetailsByTask, [taskId]: details };
     } catch (err) {
       if (disposed || reqEpoch !== epoch || prReqSeqByTask[taskId] !== reqSeq) {
@@ -282,6 +286,19 @@ export function createTasksStore(deps = {}) {
         prLoadingByTask = { ...prLoadingByTask, [taskId]: false };
       }
     }
+  }
+
+  function ensureTaskPrDetailsLoaded(task) {
+    if (
+      disposed ||
+      !task?.id ||
+      !task?.pr_url ||
+      fullPrDetailsLoadedByTask[task.id] ||
+      prLoadingByTask[task.id]
+    ) {
+      return;
+    }
+    loadTaskPrDetails(task);
   }
 
   function reconcileExistingLogs(logs, existing) {
@@ -557,12 +574,48 @@ export function createTasksStore(deps = {}) {
     loading = true;
     errorMsg = "";
     try {
-      const [taskList, projectList] = await Promise.all([
+      const [taskList, projectList, trackedStatuses] = await Promise.all([
         listTasks(),
         deps.onLoadProjects ? deps.onLoadProjects() : Promise.resolve([]),
+        getTrackedPrStatuses().catch((err) => {
+          console.warn("Failed to load tracked PR statuses:", err);
+          return [];
+        }),
       ]);
       if (disposed || reqEpoch !== epoch || reqSeq !== initialDataReqSeq) {
         return;
+      }
+      const statusList = Array.isArray(trackedStatuses) ? trackedStatuses : [];
+      const taskById = new SvelteMap(taskList.map((t) => [t.id, t]));
+      let nextPrDetails = null;
+      let nextPrErrors = null;
+      for (const record of statusList) {
+        const task = record?.task_id ? taskById.get(record.task_id) : null;
+        if (
+          !task ||
+          !task.pr_url ||
+          (record.pr_url && record.pr_url !== task.pr_url)
+        ) {
+          continue;
+        }
+        if (record.last_error) {
+          nextPrErrors ??= { ...prErrorByTask };
+          nextPrErrors[task.id] = record.last_error;
+        }
+        if (hasPollerSummaryData(record) && !prDetailsByTask[task.id]) {
+          nextPrDetails ??= { ...prDetailsByTask };
+          nextPrDetails[task.id] = mergePollerPrStatus(
+            null,
+            record,
+            task.pr_url,
+          );
+        }
+      }
+      if (nextPrDetails) {
+        prDetailsByTask = nextPrDetails;
+      }
+      if (nextPrErrors) {
+        prErrorByTask = nextPrErrors;
       }
       tasks = taskList;
 
@@ -632,6 +685,7 @@ export function createTasksStore(deps = {}) {
     prReqSeqByTask[taskId] = (prReqSeqByTask[taskId] ?? 0) + 1;
     delete loadedStepsByTask[taskId];
     delete activeStepLoadsByTask[taskId];
+    delete fullPrDetailsLoadedByTask[taskId];
     clearPendingStepLogs(taskId);
     deps.onClearTaskTabs?.(taskId, { resetActive: false });
     deps.onClearTaskGitInfo?.(taskId);
@@ -688,6 +742,7 @@ export function createTasksStore(deps = {}) {
     const initEpoch = epoch;
     loadedStepsByTask = Object.create(null);
     activeStepLoadsByTask = Object.create(null);
+    fullPrDetailsLoadedByTask = Object.create(null);
     prLoadingByTask = {};
     rerunningSetup = false;
     archivingTaskId = null;
@@ -800,6 +855,12 @@ export function createTasksStore(deps = {}) {
       onTaskPrUpdated((payload) => {
         if (disposed || initEpoch !== epoch) return;
         const { taskId, prUrl } = payload;
+        const prevTask = tasks.find((t) => t.id === taskId);
+        if (prevTask && prevTask.pr_url !== prUrl) {
+          delete fullPrDetailsLoadedByTask[taskId];
+          prDetailsByTask = omitKey(prDetailsByTask, taskId);
+          prErrorByTask = omitKey(prErrorByTask, taskId);
+        }
         tasks = tasks.map((t) =>
           t.id === taskId ? { ...t, pr_url: prUrl } : t,
         );
@@ -812,30 +873,39 @@ export function createTasksStore(deps = {}) {
         if (disposed || initEpoch !== epoch) return;
         if (!payload?.task_id) return;
         const taskId = payload.task_id;
-        const nextState =
-          payload.merged || payload.pr_state === "merged"
-            ? "merged"
-            : payload.pr_state === "closed"
-              ? "closed"
-              : payload.draft
-                ? "draft"
-                : "open";
+        const targetTask = tasks.find((t) => t.id === taskId);
+        if (!targetTask) return;
+        if (
+          targetTask.pr_url &&
+          payload.pr_url &&
+          targetTask.pr_url !== payload.pr_url
+        ) {
+          return;
+        }
         const cached = prDetailsByTask[taskId];
-        if (taskId === selectedTaskId) {
+        if (payload.last_error) {
+          prErrorByTask = { ...prErrorByTask, [taskId]: payload.last_error };
           if (cached) {
             prDetailsByTask = {
               ...prDetailsByTask,
-              [taskId]: { ...cached, state: nextState },
+              [taskId]: mergePollerPrStatus(cached, payload, targetTask.pr_url),
             };
           }
-          const targetTask = tasks.find((t) => t.id === taskId);
-          if (targetTask && !prLoadingByTask[taskId]) {
-            loadTaskPrDetails(targetTask);
+        } else {
+          if (prErrorByTask[taskId]) {
+            prErrorByTask = { ...prErrorByTask, [taskId]: null };
           }
-        } else if (cached) {
-          const next = { ...prDetailsByTask };
-          delete next[taskId];
-          prDetailsByTask = next;
+          prDetailsByTask = {
+            ...prDetailsByTask,
+            [taskId]: mergePollerPrStatus(cached, payload, targetTask.pr_url),
+          };
+        }
+        if (
+          !payload.last_error &&
+          taskId === selectedTaskId &&
+          !prLoadingByTask[taskId]
+        ) {
+          loadTaskPrDetails(targetTask);
         }
       }),
       onOpenTaskPr((payload) => {
@@ -941,6 +1011,7 @@ export function createTasksStore(deps = {}) {
     loadInitialData,
     loadTaskSteps,
     loadTaskPrDetails,
+    ensureTaskPrDetailsLoaded,
     handleArchiveTask,
     handleRerunSetup,
     handleRetryWorkflow,

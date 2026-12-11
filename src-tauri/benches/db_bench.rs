@@ -241,6 +241,7 @@ fn seed_bench_db() -> SeededDb {
                         &PrStatusRecord {
                             task_id: task.id,
                             pr_url,
+                            pr_number: Some((i + 1) as u64),
                             pr_state: "open".to_string(),
                             merged: false,
                             draft: i % 5 == 0,
@@ -250,12 +251,8 @@ fn seed_bench_db() -> SeededDb {
                             ci_status: Some("success".to_string()),
                             requested_reviewers: vec!["alice".to_string()],
                             pr_etag: Some(format!("\"etag-{i}\"")),
-                            pr_last_modified: None,
-                            checks_etag: None,
                             github_updated_at: Some("2026-11-28T10:00:00Z".to_string()),
-                            last_checked_at: None,
-                            last_error: None,
-                            updated_at: String::new(),
+                            ..Default::default()
                         },
                     )
                     .expect("upsert open pr cache");
@@ -267,21 +264,17 @@ fn seed_bench_db() -> SeededDb {
                         &PrStatusRecord {
                             task_id: task.id,
                             pr_url,
+                            pr_number: Some((i + 1) as u64),
                             pr_state: if i % 2 == 0 { "merged" } else { "closed" }.to_string(),
                             merged: i % 2 == 0,
                             draft: false,
                             mergeable: None,
                             head_sha: Some(format!("sha-{i:08x}")),
                             review_status: Some("approved".to_string()),
+                            approvals_count: 1,
                             ci_status: Some("success".to_string()),
-                            requested_reviewers: Vec::new(),
-                            pr_etag: None,
-                            pr_last_modified: None,
-                            checks_etag: None,
                             github_updated_at: Some("2026-11-28T09:00:00Z".to_string()),
-                            last_checked_at: None,
-                            last_error: None,
-                            updated_at: String::new(),
+                            ..Default::default()
                         },
                     )
                     .expect("upsert closed pr cache");

@@ -3109,3 +3109,223 @@ async fn github_mcp_and_poller_emit_credentials_expired_on_refresh_and_401_witho
     assert!(merge_err.contains("HTTP 401"));
     assert!(is_github_credentials_expired_error(&merge_err));
 }
+
+#[tokio::test]
+async fn pr_poller_updates_cache_for_multiple_tasks_and_hydrates_summary_counts() {
+    use klingkrunk_app_lib::db::list_pr_statuses;
+
+    let dir = tempdir().unwrap();
+    let repo_dir = dir.path().join("multi-pr-repo");
+    std::fs::create_dir_all(&repo_dir).unwrap();
+
+    let server = MockHttpServer::start(move |req| {
+        let cap = CapturedRequest::from_http(&req);
+        match (cap.method.as_str(), cap.path.as_str()) {
+            ("GET", "/repos/org/repo/pulls/11") => json_resp(
+                StatusCode::OK,
+                &[],
+                &json!({
+                    "number": 11,
+                    "state": "open",
+                    "merged": false,
+                    "draft": false,
+                    "mergeable": true,
+                    "head": { "sha": "sha-11" },
+                    "comments": 1,
+                    "review_comments": 2,
+                    "requested_reviewers": []
+                }),
+            ),
+            ("GET", "/repos/org/repo/pulls/11/reviews") => json_resp(
+                StatusCode::OK,
+                &[],
+                &json!([
+                    { "user": { "login": "alice" }, "state": "APPROVED" }
+                ]),
+            ),
+            ("GET", "/repos/org/repo/commits/sha-11/check-runs") => json_resp(
+                StatusCode::OK,
+                &[],
+                &json!({ "check_runs": [{ "status": "completed", "conclusion": "success" }] }),
+            ),
+            ("GET", "/repos/org/repo/pulls/22") => json_resp(
+                StatusCode::OK,
+                &[],
+                &json!({
+                    "number": 22,
+                    "state": "open",
+                    "merged": false,
+                    "draft": false,
+                    "mergeable": true,
+                    "head": { "sha": "sha-22" },
+                    "comments": 4,
+                    "review_comments": 0,
+                    "requested_reviewers": []
+                }),
+            ),
+            ("GET", "/repos/org/repo/pulls/22/reviews") => json_resp(
+                StatusCode::OK,
+                &[],
+                &json!([
+                    { "user": { "login": "bob" }, "state": "CHANGES_REQUESTED" },
+                    { "user": { "login": "carol" }, "state": "CHANGES_REQUESTED" }
+                ]),
+            ),
+            ("GET", "/repos/org/repo/commits/sha-22/check-runs") => json_resp(
+                StatusCode::OK,
+                &[],
+                &json!({ "check_runs": [{ "status": "in_progress", "conclusion": null }] }),
+            ),
+            ("POST", "/graphql") => {
+                let parsed: Value = serde_json::from_slice(&cap.body).unwrap();
+                assert_eq!(parsed["variables"]["number"], 11);
+                json_resp(
+                    StatusCode::OK,
+                    &[],
+                    &json!({
+                        "data": {
+                            "repository": {
+                                "pullRequest": {
+                                    "reviewThreads": {
+                                        "nodes": [
+                                            { "isResolved": true },
+                                            { "isResolved": false }
+                                        ]
+                                    }
+                                }
+                            }
+                        }
+                    }),
+                )
+            }
+            other => panic!("unexpected mock request: {other:?}"),
+        }
+    })
+    .await;
+
+    let conn = Connection::open(dir.path().join("multi-pr.db")).unwrap();
+    init_schema(&conn).unwrap();
+    let project = add_project(&conn, repo_dir.to_str().unwrap()).unwrap();
+    upsert_connector(
+        &conn,
+        &ConnectorRecord {
+            id: "gh-int".to_string(),
+            provider: "github".to_string(),
+            endpoint: "https://api.github.com".to_string(),
+            client_id: None,
+            client_secret: None,
+            access_token: Some("tok-int".to_string()),
+            refresh_token: None,
+            token_expires_at: None,
+            scope: Some("repo".to_string()),
+            account_name: Some("octocat".to_string()),
+            account_email: None,
+            account_id: None,
+            tenant_id: None,
+            tenant_name: None,
+            tenant_url: None,
+            sites_json: None,
+            status: "connected".to_string(),
+            last_error: None,
+            updated_at: String::new(),
+            created_at: String::new(),
+        },
+    )
+    .unwrap();
+    set_project_github_connector(&conn, project.id, Some("gh-int")).unwrap();
+
+    let t1 = create_task(
+        &conn,
+        &NewTask {
+            project_id: project.id,
+            issue_provider: "github",
+            issue_repo: Some("org/repo"),
+            issue_key: "#11",
+            issue_summary: "First PR",
+            issue_status: None,
+            issue_priority: None,
+            issue_type: None,
+            issue_assignee: None,
+            issue_description: "",
+            issue_url: None,
+            worktree_name: "wt-11",
+            worktree_path: repo_dir.to_str().unwrap(),
+            additional_context: None,
+        },
+    )
+    .unwrap();
+    update_task_pr_url(&conn, t1.id, "https://github.com/org/repo/pull/11").unwrap();
+
+    let t2 = create_task(
+        &conn,
+        &NewTask {
+            project_id: project.id,
+            issue_provider: "github",
+            issue_repo: Some("org/repo"),
+            issue_key: "#22",
+            issue_summary: "Second PR",
+            issue_status: None,
+            issue_priority: None,
+            issue_type: None,
+            issue_assignee: None,
+            issue_description: "",
+            issue_url: None,
+            worktree_name: "wt-22",
+            worktree_path: repo_dir.to_str().unwrap(),
+            additional_context: None,
+        },
+    )
+    .unwrap();
+    update_task_pr_url(&conn, t2.id, "https://github.com/org/repo/pull/22").unwrap();
+
+    let conn_arc = Arc::new(Mutex::new(conn));
+    let repo = SqlitePrPollerRepo(Arc::clone(&conn_arc));
+    let sink = RecordingPrSink::default();
+    let poller = PrPollerState::new();
+    let http = reqwest::Client::builder().no_proxy().build().unwrap();
+    let config = GithubApiConfig {
+        api_base_url: server.base_url(),
+        ..Default::default()
+    }
+    .with_http_fallback(server.fallback_transport());
+    let mut last_polled_at_ms = None;
+
+    assert!(
+        poll_cycle_with_stagger(
+            &repo,
+            &http,
+            &config,
+            &poller,
+            &sink,
+            &mut last_polled_at_ms,
+            Duration::ZERO,
+        )
+        .await
+        .is_none()
+    );
+
+    let updates = sink.pr_updates.lock().unwrap();
+    assert_eq!(updates.len(), 2);
+    assert_eq!(updates[0].task_id, t1.id);
+    assert_eq!(updates[0].pr_number, Some(11));
+    assert_eq!(updates[0].approvals_count, 1);
+    assert_eq!(updates[0].comments_count, 3);
+    assert_eq!(updates[0].resolved_comments_count, Some(1));
+    assert_eq!(updates[0].review_threads_count, Some(2));
+
+    assert_eq!(updates[1].task_id, t2.id);
+    assert_eq!(updates[1].pr_number, Some(22));
+    assert_eq!(updates[1].changes_requested_count, 2);
+    assert_eq!(updates[1].comments_count, 4);
+    assert_eq!(updates[1].resolved_comments_count, None);
+    assert_eq!(updates[1].review_threads_count, None);
+
+    let cached = list_pr_statuses(&conn_arc.lock().unwrap()).unwrap();
+    assert_eq!(cached.len(), 2);
+    assert_eq!(cached[0].task_id, t1.id);
+    assert_eq!(cached[0].pr_number, Some(11));
+    assert_eq!(cached[0].resolved_comments_count, Some(1));
+    assert_eq!(cached[1].task_id, t2.id);
+    assert_eq!(cached[1].changes_requested_count, 2);
+    assert_eq!(cached[1].comments_count, 4);
+}

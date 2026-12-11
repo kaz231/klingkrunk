@@ -5,6 +5,7 @@ const tasksApiMock = vi.hoisted(() => ({
   archiveTask: vi.fn(),
   getPrPollStatus: vi.fn(),
   getTaskPrDetails: vi.fn(),
+  getTrackedPrStatuses: vi.fn(),
   listTasks: vi.fn(),
   listTaskSteps: vi.fn(),
   listTaskTelemetry: vi.fn(),
@@ -147,6 +148,7 @@ describe("tasksStore", () => {
       number: 1,
       state: "open",
     });
+    tasksApiMock.getTrackedPrStatuses.mockResolvedValue([]);
   });
 
   afterEach(() => {
@@ -421,14 +423,33 @@ describe("tasksStore", () => {
     expect(store.selectedTaskId).toBe(2);
     expect(onOpenSidebar).toHaveBeenCalledWith({ type: "pr" });
 
-    // pr-updated on non-selected task invalidates its cached PR details
+    // pr-updated on non-selected task updates its cached PR details instead of deleting them
     eventsApiMock.emit("pr-updated", {
       task_id: 1,
+      pr_url: "https://github.com/org/repo/pull/99",
+      pr_number: 99,
       pr_state: "closed",
       merged: false,
       draft: false,
+      ci_status: "failure",
+      review_status: "changes_requested",
+      approvals_count: 0,
+      changes_requested_count: 1,
+      comments_count: 4,
+      resolved_comments_count: 1,
+      review_threads_count: 2,
+      last_error: null,
     });
-    expect(store.prDetailsByTask[1]).toBeUndefined();
+    expect(store.prDetailsByTask[1]).toMatchObject({
+      number: 99,
+      state: "closed",
+      checks_status: "failed",
+      review_status: "changes_requested",
+      changes_requested_count: 1,
+      comments_count: 4,
+      resolved_comments_count: 1,
+      review_threads_count: 2,
+    });
 
     // pr-poll-status updates footer status
     eventsApiMock.emit("pr-poll-status", {
@@ -1379,6 +1400,259 @@ describe("tasksStore", () => {
       store.selectedTaskSteps.find((s) => s.step_key === "workflow_step_1")
         ?.logs,
     ).toBe("$ npm test\nPASS suite-a\n");
+
+    store.dispose();
+  });
+
+  it("hydrates PR status from cached poller data on startup and switches tasks without loading PR details", async () => {
+    const task1 = makeTask({
+      id: 1,
+      pr_url: "https://github.com/org/repo/pull/11",
+    });
+    const task2 = makeTask({
+      id: 2,
+      issue_key: "SF-2",
+      pr_url: "https://github.com/org/repo/pull/22",
+    });
+    const task3 = makeTask({
+      id: 3,
+      issue_key: "SF-3",
+      pr_url: "https://github.com/org/repo/pull/33",
+    });
+    tasksApiMock.listTasks.mockResolvedValue([task1, task2, task3]);
+    tasksApiMock.getTrackedPrStatuses.mockResolvedValue([
+      {
+        task_id: 1,
+        pr_url: "https://github.com/org/repo/pull/11",
+        pr_number: 11,
+        pr_state: "open",
+        merged: false,
+        draft: false,
+        review_status: "approved",
+        approvals_count: 2,
+        changes_requested_count: 0,
+        ci_status: "success",
+        comments_count: 5,
+        resolved_comments_count: 2,
+        review_threads_count: 3,
+        last_error: null,
+      },
+      {
+        task_id: 2,
+        pr_url: "https://github.com/org/repo/pull/22",
+        pr_number: 22,
+        pr_state: "open",
+        merged: false,
+        draft: true,
+        review_status: "changes_requested",
+        approvals_count: 0,
+        changes_requested_count: 1,
+        ci_status: "pending",
+        comments_count: 4,
+        resolved_comments_count: null,
+        review_threads_count: null,
+        last_error: null,
+      },
+      {
+        // Initial poll error placeholder: no usable status yet -> sets error without fake prDetails
+        task_id: 3,
+        pr_url: "https://github.com/org/repo/pull/33",
+        pr_number: 33,
+        pr_state: "open",
+        merged: false,
+        draft: false,
+        review_status: null,
+        approvals_count: 0,
+        changes_requested_count: 0,
+        ci_status: null,
+        comments_count: 0,
+        resolved_comments_count: null,
+        review_threads_count: null,
+        last_error: "GitHub 502",
+      },
+      {
+        // Stale URL mismatch -> ignored
+        task_id: 2,
+        pr_url: "https://github.com/org/repo/pull/999",
+        pr_number: 999,
+        pr_state: "merged",
+        merged: true,
+        draft: false,
+        review_status: "approved",
+        ci_status: "success",
+        last_error: null,
+      },
+    ]);
+
+    const store = createTasksStore();
+    store.init();
+
+    await vi.waitFor(() => {
+      flushSync();
+      expect(store.loading).toBe(false);
+    });
+
+    expect(tasksApiMock.getTaskPrDetails).not.toHaveBeenCalled();
+    expect(store.selectedTaskPrDetails).toMatchObject({
+      number: 11,
+      state: "open",
+      checks_status: "passed",
+      review_status: "approved",
+      approvals_count: 2,
+      comments_count: 5,
+      resolved_comments_count: 2,
+      review_threads_count: 3,
+    });
+    expect(store.selectedTaskPrLoading).toBe(false);
+
+    // Switching to task 2 shows cached PR status immediately without calling getTaskPrDetails
+    store.selectTask(2);
+    flushSync();
+    expect(store.selectedTaskPrDetails).toMatchObject({
+      number: 22,
+      state: "draft",
+      checks_status: "running",
+      review_status: "changes_requested",
+      changes_requested_count: 1,
+      comments_count: 4,
+    });
+    expect(store.selectedTaskPrLoading).toBe(false);
+    expect(tasksApiMock.getTaskPrDetails).not.toHaveBeenCalled();
+
+    // Task 3 preserved error state without fake prDetails
+    expect(store.prDetailsByTask[3]).toBeUndefined();
+    expect(store.prErrorByTask[3]).toBe("GitHub 502");
+
+    // pr-updated for unselected task 1 updates its cached status and clears any transient error
+    eventsApiMock.emit("pr-updated", {
+      task_id: 1,
+      pr_url: "https://github.com/org/repo/pull/11",
+      pr_number: 11,
+      pr_state: "merged",
+      merged: true,
+      draft: false,
+      ci_status: "success",
+      review_status: "approved",
+      approvals_count: 2,
+      changes_requested_count: 0,
+      comments_count: 5,
+      resolved_comments_count: 3,
+      review_threads_count: 3,
+      last_error: null,
+    });
+    expect(store.prDetailsByTask[1]).toMatchObject({
+      number: 11,
+      state: "merged",
+      checks_status: "passed",
+      resolved_comments_count: 3,
+      review_threads_count: 3,
+    });
+
+    // ensureTaskPrDetailsLoaded loads full details once for drawer/manual inspection
+    tasksApiMock.getTaskPrDetails.mockResolvedValueOnce({
+      number: 22,
+      title: "Full PR title",
+      url: "https://github.com/org/repo/pull/22",
+      state: "draft",
+      checks_status: "running",
+      checks: [{ name: "ci", status: "running" }],
+      review_status: "changes_requested",
+      approvals_count: 0,
+      changes_requested_count: 1,
+      reviews: [],
+      comments_count: 4,
+      comments: [],
+    });
+    store.ensureTaskPrDetailsLoaded(task2);
+    await vi.waitFor(() => {
+      flushSync();
+      expect(store.prDetailsByTask[2]?.title).toBe("Full PR title");
+    });
+    expect(tasksApiMock.getTaskPrDetails).toHaveBeenCalledTimes(1);
+
+    // Calling ensureTaskPrDetailsLoaded again is a no-op once full details loaded
+    store.ensureTaskPrDetailsLoaded(task2);
+    expect(tasksApiMock.getTaskPrDetails).toHaveBeenCalledTimes(1);
+
+    store.dispose();
+  });
+
+  it("preserves error handling on pr-updated with last_error for uncached vs cached tasks", async () => {
+    const task1 = makeTask({
+      id: 1,
+      pr_url: "https://github.com/org/repo/pull/1",
+    });
+    const task2 = makeTask({
+      id: 2,
+      issue_key: "SF-2",
+      pr_url: "https://github.com/org/repo/pull/2",
+    });
+    tasksApiMock.listTasks.mockResolvedValue([task1, task2]);
+    tasksApiMock.getTrackedPrStatuses.mockResolvedValue([
+      {
+        task_id: 2,
+        pr_url: "https://github.com/org/repo/pull/2",
+        pr_number: 2,
+        pr_state: "open",
+        merged: false,
+        draft: false,
+        review_status: "approved",
+        approvals_count: 1,
+        changes_requested_count: 0,
+        ci_status: "success",
+        comments_count: 0,
+        last_error: null,
+      },
+    ]);
+    tasksApiMock.getTaskPrDetails.mockRejectedValue(
+      new Error("GitHub 502 Bad Gateway"),
+    );
+
+    const store = createTasksStore();
+    store.init();
+
+    await vi.waitFor(() => {
+      flushSync();
+      expect(store.prErrorByTask[1]).toContain("GitHub 502 Bad Gateway");
+    });
+
+    // Uncached task 1 receives pr-updated with last_error -> remains unpopulated so error UI shows
+    eventsApiMock.emit("pr-updated", {
+      task_id: 1,
+      pr_url: "https://github.com/org/repo/pull/1",
+      pr_state: "open",
+      merged: false,
+      draft: false,
+      last_error: "GitHub 502 Bad Gateway",
+    });
+    expect(store.prDetailsByTask[1]).toBeUndefined();
+    expect(store.prErrorByTask[1]).toBe("GitHub 502 Bad Gateway");
+
+    // Cached task 2 receives pr-updated with last_error -> keeps cached summary and records error
+    eventsApiMock.emit("pr-updated", {
+      task_id: 2,
+      pr_url: "https://github.com/org/repo/pull/2",
+      pr_state: "open",
+      merged: false,
+      draft: false,
+      last_error: "Rate limited",
+    });
+    expect(store.prDetailsByTask[2]?.number).toBe(2);
+    expect(store.prErrorByTask[2]).toBe("Rate limited");
+
+    // Subsequent success clears error
+    eventsApiMock.emit("pr-updated", {
+      task_id: 2,
+      pr_url: "https://github.com/org/repo/pull/2",
+      pr_state: "open",
+      merged: false,
+      draft: false,
+      ci_status: "success",
+      review_status: "approved",
+      approvals_count: 1,
+      last_error: null,
+    });
+    expect(store.prErrorByTask[2]).toBeNull();
 
     store.dispose();
   });

@@ -32,13 +32,19 @@ import { listen } from "@tauri-apps/api/event";
  * @typedef {Object} PrUpdatedEvent
  * @property {number} task_id
  * @property {string} pr_url
+ * @property {number | null} [pr_number]
  * @property {string} pr_state
  * @property {boolean} merged
  * @property {boolean} draft
  * @property {boolean | null} mergeable
  * @property {string | null} head_sha
  * @property {string | null} review_status
+ * @property {number} [approvals_count]
+ * @property {number} [changes_requested_count]
  * @property {string | null} ci_status
+ * @property {number} [comments_count]
+ * @property {number | null} [resolved_comments_count]
+ * @property {number | null} [review_threads_count]
  * @property {string[]} requested_reviewers
  * @property {string | null} github_updated_at
  * @property {string | null} last_error

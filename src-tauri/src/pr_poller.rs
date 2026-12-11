@@ -324,13 +324,19 @@ fn system_time_to_ms(t: SystemTime) -> Option<u64> {
 pub struct PrUpdatedPayload {
     pub task_id: i64,
     pub pr_url: String,
+    pub pr_number: Option<u64>,
     pub pr_state: String,
     pub merged: bool,
     pub draft: bool,
     pub mergeable: Option<bool>,
     pub head_sha: Option<String>,
     pub review_status: Option<String>,
+    pub approvals_count: usize,
+    pub changes_requested_count: usize,
     pub ci_status: Option<String>,
+    pub comments_count: usize,
+    pub resolved_comments_count: Option<usize>,
+    pub review_threads_count: Option<usize>,
     pub requested_reviewers: Vec<String>,
     pub github_updated_at: Option<String>,
     pub last_error: Option<String>,
@@ -341,13 +347,19 @@ impl From<&PrStatusRecord> for PrUpdatedPayload {
         Self {
             task_id: r.task_id,
             pr_url: r.pr_url.clone(),
+            pr_number: r.pr_number,
             pr_state: r.pr_state.clone(),
             merged: r.merged,
             draft: r.draft,
             mergeable: r.mergeable,
             head_sha: r.head_sha.clone(),
             review_status: r.review_status.clone(),
+            approvals_count: r.approvals_count,
+            changes_requested_count: r.changes_requested_count,
             ci_status: r.ci_status.clone(),
+            comments_count: r.comments_count,
+            resolved_comments_count: r.resolved_comments_count,
+            review_threads_count: r.review_threads_count,
             requested_reviewers: r.requested_reviewers.clone(),
             github_updated_at: r.github_updated_at.clone(),
             last_error: r.last_error.clone(),
@@ -560,7 +572,9 @@ pub async fn poll_single_pr(
         .header(USER_AGENT, "KlingKrunk")
         .header("X-GitHub-Api-Version", "2022-11-28");
 
-    if let Some(cached) = &target.cached {
+    if let Some(cached) = &target.cached
+        && cached.pr_number.is_some()
+    {
         if let Some(etag) = cached.pr_etag.as_deref().filter(|s| !s.is_empty()) {
             req = req.header(IF_NONE_MATCH, etag);
         }
@@ -709,6 +723,21 @@ pub async fn poll_single_pr(
         .get("updated_at")
         .and_then(|v| v.as_str())
         .map(|s| s.to_string());
+    let pr_number = pr_json
+        .get("number")
+        .and_then(|v| v.as_u64())
+        .or(Some(pull_number));
+    let issue_comments_count = pr_json
+        .get("comments")
+        .and_then(|v| v.as_u64())
+        .and_then(|v| usize::try_from(v).ok())
+        .unwrap_or(0);
+    let review_comments_count = pr_json
+        .get("review_comments")
+        .and_then(|v| v.as_u64())
+        .and_then(|v| usize::try_from(v).ok())
+        .unwrap_or(0);
+    let comments_count = issue_comments_count.saturating_add(review_comments_count);
     let requested_reviewers = pr_json
         .get("requested_reviewers")
         .and_then(|v| v.as_array())
@@ -724,9 +753,44 @@ pub async fn poll_single_pr(
         .unwrap_or_default();
 
     let fetched_reviews = fetch_reviews(http, config, &token, &owner, &repo, pull_number).await;
-    let review_status = match &fetched_reviews {
-        Ok(reviews) => Some(summarize_reviews(reviews, &requested_reviewers)),
-        Err(_) => target.cached.as_ref().and_then(|c| c.review_status.clone()),
+    let (review_status, approvals_count, changes_requested_count) = match &fetched_reviews {
+        Ok(reviews) => {
+            let agg = summarize_reviews(reviews, &requested_reviewers);
+            (
+                Some(agg.status),
+                agg.approvals_count,
+                agg.changes_requested_count,
+            )
+        }
+        Err(_) => (
+            target.cached.as_ref().and_then(|c| c.review_status.clone()),
+            target
+                .cached
+                .as_ref()
+                .map(|c| c.approvals_count)
+                .unwrap_or(0),
+            target
+                .cached
+                .as_ref()
+                .map(|c| c.changes_requested_count)
+                .unwrap_or(0),
+        ),
+    };
+
+    let (resolved_comments_count, review_threads_count) = if review_comments_count > 0 {
+        match fetch_review_thread_counts(http, config, &token, &owner, &repo, pull_number).await {
+            Ok(Some((resolved, total))) => (Some(resolved), Some(total)),
+            Ok(None) | Err(None) => (
+                target
+                    .cached
+                    .as_ref()
+                    .and_then(|c| c.resolved_comments_count),
+                target.cached.as_ref().and_then(|c| c.review_threads_count),
+            ),
+            Err(Some(until)) => return Some(until),
+        }
+    } else {
+        (None, None)
     };
 
     let (ci_status, checks_etag) = if let Some(sha) = head_sha.as_deref() {
@@ -754,13 +818,19 @@ pub async fn poll_single_pr(
     let next_record = PrStatusRecord {
         task_id: target.task_id,
         pr_url: target.pr_url.clone(),
+        pr_number,
         pr_state,
         merged,
         draft,
         mergeable,
         head_sha,
         review_status,
+        approvals_count,
+        changes_requested_count,
         ci_status,
+        comments_count,
+        resolved_comments_count,
+        review_threads_count,
         requested_reviewers,
         pr_etag: pr_etag.or_else(|| target.cached.as_ref().and_then(|c| c.pr_etag.clone())),
         pr_last_modified: pr_last_modified.or_else(|| {
@@ -1106,7 +1176,118 @@ async fn fetch_check_runs(
     Some((summarize_check_runs(&runs), new_etag, None))
 }
 
-fn summarize_reviews(reviews: &[Value], requested_reviewers: &[String]) -> String {
+#[derive(Debug, Deserialize)]
+struct GraphqlReviewThreadsResponseDto {
+    #[serde(default)]
+    data: Option<GraphqlReviewThreadsDataDto>,
+    #[serde(default)]
+    errors: Vec<Value>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GraphqlReviewThreadsDataDto {
+    repository: Option<GraphqlRepositoryDto>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GraphqlRepositoryDto {
+    #[serde(rename = "pullRequest")]
+    pull_request: Option<GraphqlPullRequestThreadsDto>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GraphqlPullRequestThreadsDto {
+    #[serde(rename = "reviewThreads")]
+    review_threads: Option<GraphqlReviewThreadConnectionDto>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GraphqlReviewThreadConnectionDto {
+    #[serde(default)]
+    nodes: Vec<GraphqlReviewThreadNodeDto>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GraphqlReviewThreadNodeDto {
+    #[serde(rename = "isResolved")]
+    is_resolved: bool,
+}
+
+async fn fetch_review_thread_counts(
+    http: &reqwest::Client,
+    config: &GithubApiConfig,
+    token: &str,
+    owner: &str,
+    repo: &str,
+    pull_number: u64,
+) -> Result<Option<(usize, usize)>, Option<SystemTime>> {
+    let url = format!("{}/graphql", config.base_url());
+    let query = "query($owner: String!, $repo: String!, $number: Int!) { repository(owner: $owner, name: $repo) { pullRequest(number: $number) { reviewThreads(first: 100) { nodes { isResolved } } } } }";
+    let req = http
+        .post(&url)
+        .header(AUTHORIZATION, format!("Bearer {token}"))
+        .header(ACCEPT, "application/vnd.github+json")
+        .header(USER_AGENT, "KlingKrunk")
+        .json(&serde_json::json!({
+            "query": query,
+            "variables": {
+                "owner": owner,
+                "repo": repo,
+                "number": pull_number,
+            }
+        }));
+    let resp = send_github_request(http, config, req)
+        .await
+        .map_err(|_| None)?;
+    if let Some(until) = parse_rate_limit_backoff(resp.status, &resp.headers) {
+        return Err(Some(until));
+    }
+    if !resp.status.is_success() {
+        return Ok(None);
+    }
+    let parsed: GraphqlReviewThreadsResponseDto = match serde_json::from_slice(&resp.body) {
+        Ok(v) => v,
+        Err(err) => {
+            let snippet: String = String::from_utf8_lossy(&resp.body)
+                .chars()
+                .take(240)
+                .collect();
+            eprintln!("[pr_poller] unexpected GraphQL reviewThreads payload: {err}; raw={snippet}");
+            return Ok(None);
+        }
+    };
+    if !parsed.errors.is_empty() {
+        let snippet: String = String::from_utf8_lossy(&resp.body)
+            .chars()
+            .take(240)
+            .collect();
+        eprintln!("[pr_poller] GraphQL reviewThreads returned errors; raw={snippet}");
+    }
+    let Some(nodes) = parsed
+        .data
+        .and_then(|d| d.repository)
+        .and_then(|r| r.pull_request)
+        .and_then(|pr| pr.review_threads)
+        .map(|rt| rt.nodes)
+    else {
+        if parsed.errors.is_empty() {
+            let snippet: String = String::from_utf8_lossy(&resp.body)
+                .chars()
+                .take(240)
+                .collect();
+            eprintln!("[pr_poller] GraphQL reviewThreads missing expected data; raw={snippet}");
+        }
+        return Ok(None);
+    };
+    let total = nodes.len();
+    let resolved = nodes.iter().filter(|n| n.is_resolved).count();
+    Ok(Some((resolved, total)))
+}
+
+fn summarize_reviews(
+    reviews: &[Value],
+    requested_reviewers: &[String],
+) -> github_mcp::ReviewAggregation {
     github_mcp::aggregate_review_states(
         reviews.iter().filter_map(|review| {
             let login = review
@@ -1118,7 +1299,6 @@ fn summarize_reviews(reviews: &[Value], requested_reviewers: &[String]) -> Strin
         }),
         requested_reviewers,
     )
-    .status
 }
 
 fn summarize_check_runs(runs: &[Value]) -> String {
@@ -1134,13 +1314,19 @@ fn summarize_check_runs(runs: &[Value]) -> String {
 }
 
 fn snapshot_changed(prev: &PrStatusRecord, next: &PrStatusRecord) -> bool {
-    prev.pr_state != next.pr_state
+    prev.pr_number != next.pr_number
+        || prev.pr_state != next.pr_state
         || prev.merged != next.merged
         || prev.draft != next.draft
         || prev.mergeable != next.mergeable
         || prev.head_sha != next.head_sha
         || prev.review_status != next.review_status
+        || prev.approvals_count != next.approvals_count
+        || prev.changes_requested_count != next.changes_requested_count
         || prev.ci_status != next.ci_status
+        || prev.comments_count != next.comments_count
+        || prev.resolved_comments_count != next.resolved_comments_count
+        || prev.review_threads_count != next.review_threads_count
         || prev.requested_reviewers != next.requested_reviewers
         || prev.github_updated_at != next.github_updated_at
         || prev.last_error != next.last_error
@@ -1361,21 +1547,9 @@ fn save_error_if_changed(
     let mut record = target.cached.clone().unwrap_or_else(|| PrStatusRecord {
         task_id: target.task_id,
         pr_url: target.pr_url.clone(),
+        pr_number: github_mcp::parse_pr_url(&target.pr_url).map(|(_, _, n)| n),
         pr_state: "open".to_string(),
-        merged: false,
-        draft: false,
-        mergeable: None,
-        head_sha: None,
-        review_status: None,
-        ci_status: None,
-        requested_reviewers: Vec::new(),
-        pr_etag: None,
-        pr_last_modified: None,
-        checks_etag: None,
-        github_updated_at: None,
-        last_checked_at: None,
-        last_error: None,
-        updated_at: String::new(),
+        ..Default::default()
     });
     let changed = record.last_error.as_deref() != Some(error.as_str());
     record.last_error = Some(error);
@@ -1450,20 +1624,26 @@ mod tests {
             json!({ "user": { "login": "alice" }, "state": "APPROVED" }),
             json!({ "user": { "login": "alice" }, "state": "COMMENTED" }),
         ];
-        assert_eq!(summarize_reviews(&reviews, &[]), "approved");
+        let agg = summarize_reviews(&reviews, &[]);
+        assert_eq!(agg.status, "approved");
+        assert_eq!(agg.approvals_count, 1);
+        assert_eq!(agg.changes_requested_count, 0);
 
         let reviews = vec![
             json!({ "user": { "login": "alice" }, "state": "APPROVED" }),
             json!({ "user": { "login": "bob" }, "state": "CHANGES_REQUESTED" }),
         ];
-        assert_eq!(summarize_reviews(&reviews, &[]), "changes_requested");
+        let agg = summarize_reviews(&reviews, &[]);
+        assert_eq!(agg.status, "changes_requested");
+        assert_eq!(agg.approvals_count, 1);
+        assert_eq!(agg.changes_requested_count, 1);
 
         let reviews = vec![
             json!({ "user": { "login": "alice" }, "state": "APPROVED" }),
             json!({ "user": { "login": "alice" }, "state": "DISMISSED" }),
         ];
         assert_eq!(
-            summarize_reviews(&reviews, &["alice".to_string()]),
+            summarize_reviews(&reviews, &["alice".to_string()]).status,
             "review_required"
         );
     }
@@ -1499,13 +1679,19 @@ mod tests {
         let base = PrStatusRecord {
             task_id: 1,
             pr_url: "https://github.com/org/repo/pull/1".to_string(),
+            pr_number: Some(1),
             pr_state: "open".to_string(),
             merged: false,
             draft: false,
             mergeable: Some(true),
             head_sha: Some("abc".to_string()),
             review_status: Some("review_required".to_string()),
+            approvals_count: 0,
+            changes_requested_count: 0,
             ci_status: Some("pending".to_string()),
+            comments_count: 0,
+            resolved_comments_count: None,
+            review_threads_count: None,
             requested_reviewers: vec!["alice".to_string()],
             pr_etag: Some("\"etag-1\"".to_string()),
             pr_last_modified: None,
@@ -1522,6 +1708,10 @@ mod tests {
         let mut changed = base.clone();
         changed.ci_status = Some("success".to_string());
         assert!(snapshot_changed(&base, &changed));
+
+        let mut comments_changed = base.clone();
+        comments_changed.comments_count = 3;
+        assert!(snapshot_changed(&base, &comments_changed));
     }
 
     #[test]
@@ -1529,21 +1719,17 @@ mod tests {
         let mut record = PrStatusRecord {
             task_id: 1,
             pr_url: "https://github.com/org/repo/pull/42".to_string(),
+            pr_number: Some(42),
             pr_state: "open".to_string(),
             merged: false,
             draft: false,
             mergeable: Some(true),
             head_sha: Some("abc".to_string()),
             review_status: Some("approved".to_string()),
+            approvals_count: 1,
+            changes_requested_count: 0,
             ci_status: Some("success".to_string()),
-            requested_reviewers: Vec::new(),
-            pr_etag: None,
-            pr_last_modified: None,
-            checks_etag: None,
-            github_updated_at: None,
-            last_checked_at: None,
-            last_error: None,
-            updated_at: String::new(),
+            ..Default::default()
         };
         assert!(is_pr_ready_for_merge(&record));
 
@@ -1586,21 +1772,17 @@ mod tests {
         let open_record = PrStatusRecord {
             task_id: 1,
             pr_url: "https://github.com/org/repo/pull/42".to_string(),
+            pr_number: Some(42),
             pr_state: "open".to_string(),
             merged: false,
             draft: false,
             mergeable: Some(true),
             head_sha: Some("abc".to_string()),
             review_status: Some("approved".to_string()),
+            approvals_count: 1,
+            changes_requested_count: 0,
             ci_status: Some("success".to_string()),
-            requested_reviewers: Vec::new(),
-            pr_etag: None,
-            pr_last_modified: None,
-            checks_etag: None,
-            github_updated_at: None,
-            last_checked_at: None,
-            last_error: None,
-            updated_at: String::new(),
+            ..Default::default()
         };
         let mut merged_record = open_record.clone();
         merged_record.pr_state = "merged".to_string();
@@ -1620,21 +1802,17 @@ mod tests {
         PrStatusRecord {
             task_id: 1,
             pr_url: "https://github.com/org/repo/pull/42".to_string(),
+            pr_number: Some(42),
             pr_state: "open".to_string(),
             merged: false,
             draft: false,
             mergeable: Some(true),
             head_sha: Some("abc".to_string()),
             review_status: Some("approved".to_string()),
+            approvals_count: 1,
+            changes_requested_count: 0,
             ci_status: Some("success".to_string()),
-            requested_reviewers: Vec::new(),
-            pr_etag: None,
-            pr_last_modified: None,
-            checks_etag: None,
-            github_updated_at: None,
-            last_checked_at: None,
-            last_error: None,
-            updated_at: String::new(),
+            ..Default::default()
         }
     }
 
@@ -1833,9 +2011,9 @@ mod tests {
 
     #[test]
     fn summarize_reviews_handles_empty_malformed_case_and_state_overrides() {
-        assert_eq!(summarize_reviews(&[], &[]), "none");
+        assert_eq!(summarize_reviews(&[], &[]).status, "none");
         assert_eq!(
-            summarize_reviews(&[], &["bob".to_string()]),
+            summarize_reviews(&[], &["bob".to_string()]).status,
             "review_required"
         );
 
@@ -1848,20 +2026,26 @@ mod tests {
             json!({ "user": { "login": "alice" }, "state": "approved" }),
             json!({ "user": { "login": "alice" }, "state": "PENDING" }),
         ];
-        assert_eq!(summarize_reviews(&reviews, &[]), "approved");
+        assert_eq!(summarize_reviews(&reviews, &[]).status, "approved");
 
         let override_back = vec![
             json!({ "user": { "login": "alice" }, "state": "APPROVED" }),
             json!({ "user": { "login": "alice" }, "state": "CHANGES_REQUESTED" }),
         ];
-        assert_eq!(summarize_reviews(&override_back, &[]), "changes_requested");
+        assert_eq!(
+            summarize_reviews(&override_back, &[]).status,
+            "changes_requested"
+        );
 
         let dismissed_blocker = vec![
             json!({ "user": { "login": "bob" }, "state": "APPROVED" }),
             json!({ "user": { "login": "alice" }, "state": "CHANGES_REQUESTED" }),
             json!({ "user": { "login": "alice" }, "state": "DISMISSED" }),
         ];
-        assert_eq!(summarize_reviews(&dismissed_blocker, &[]), "approved");
+        assert_eq!(
+            summarize_reviews(&dismissed_blocker, &[]).status,
+            "approved"
+        );
     }
 
     #[test]
@@ -2175,6 +2359,12 @@ mod tests {
         assert!(!status_obj.contains_key("last_polled_at_ms"));
 
         let mut rec = make_record();
+        rec.pr_number = Some(42);
+        rec.approvals_count = 2;
+        rec.changes_requested_count = 1;
+        rec.comments_count = 5;
+        rec.resolved_comments_count = Some(2);
+        rec.review_threads_count = Some(3);
         rec.requested_reviewers = vec!["alice".to_string(), "bob".to_string()];
         rec.github_updated_at = Some("2026-11-28T09:00:00Z".to_string());
         rec.last_error = Some("temporary".to_string());
@@ -2182,13 +2372,19 @@ mod tests {
         let updated_json = serde_json::to_value(&updated).unwrap();
         assert_eq!(updated_json["task_id"], 1);
         assert_eq!(updated_json["pr_url"], rec.pr_url);
+        assert_eq!(updated_json["pr_number"], 42);
         assert_eq!(updated_json["pr_state"], "open");
         assert_eq!(updated_json["merged"], false);
         assert_eq!(updated_json["draft"], false);
         assert_eq!(updated_json["mergeable"], true);
         assert_eq!(updated_json["head_sha"], "abc");
         assert_eq!(updated_json["review_status"], "approved");
+        assert_eq!(updated_json["approvals_count"], 2);
+        assert_eq!(updated_json["changes_requested_count"], 1);
         assert_eq!(updated_json["ci_status"], "success");
+        assert_eq!(updated_json["comments_count"], 5);
+        assert_eq!(updated_json["resolved_comments_count"], 2);
+        assert_eq!(updated_json["review_threads_count"], 3);
         assert_eq!(updated_json["requested_reviewers"], json!(["alice", "bob"]));
         assert_eq!(updated_json["github_updated_at"], "2026-11-28T09:00:00Z");
         assert_eq!(updated_json["last_error"], "temporary");
@@ -3343,5 +3539,374 @@ mod tests {
                 "already processed reviews should not re-fetch comments: {second_fetches:?}"
             );
         });
+    }
+
+    #[test]
+    fn poll_cycle_populates_counts_and_caches_multiple_tasks() {
+        let dir = crate::test_support::tempdir().unwrap();
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        db::init_schema(&conn).unwrap();
+        let project = db::add_project(&conn, dir.path().to_str().unwrap()).unwrap();
+        db::upsert_connector(
+            &conn,
+            &db::ConnectorRecord {
+                id: "gh-multi".to_string(),
+                provider: "github".to_string(),
+                endpoint: "https://api.github.com".to_string(),
+                client_id: None,
+                client_secret: None,
+                access_token: Some("tok-multi".to_string()),
+                refresh_token: None,
+                token_expires_at: None,
+                scope: Some("repo".to_string()),
+                account_name: Some("octocat".to_string()),
+                account_email: None,
+                account_id: None,
+                tenant_id: None,
+                tenant_name: None,
+                tenant_url: None,
+                sites_json: None,
+                status: "connected".to_string(),
+                last_error: None,
+                updated_at: String::new(),
+                created_at: String::new(),
+            },
+        )
+        .unwrap();
+        db::set_project_github_connector(&conn, project.id, Some("gh-multi")).unwrap();
+
+        let make_task = |key: &str, pr_url: &str| {
+            let t = db::create_task(
+                &conn,
+                &db::NewTask {
+                    project_id: project.id,
+                    issue_provider: "github",
+                    issue_repo: Some("org/repo"),
+                    issue_key: key,
+                    issue_summary: "Multi task PR poll",
+                    issue_status: None,
+                    issue_priority: None,
+                    issue_type: None,
+                    issue_assignee: None,
+                    issue_description: "",
+                    issue_url: None,
+                    worktree_name: key,
+                    worktree_path: "/tmp/wt",
+                    additional_context: None,
+                },
+            )
+            .unwrap();
+            db::update_task_pr_url(&conn, t.id, pr_url).unwrap();
+            t
+        };
+
+        let task1 = make_task("#101", "https://github.com/org/repo/pull/101");
+        let task2 = make_task("#102", "https://github.com/org/repo/pull/102");
+
+        let conn_arc = Arc::new(Mutex::new(conn));
+        let repo = SqlitePrPollerRepo(Arc::clone(&conn_arc));
+        let sink = FakePrNotificationSink::default();
+        let poller = PrPollerState::new();
+        let http = reqwest::Client::builder().no_proxy().build().unwrap();
+
+        let config = GithubApiConfig::with_local_sender(
+            "http://mock.github.local",
+            Arc::new(move |req| match req.url().path() {
+                "/repos/org/repo/pulls/101" => Ok(json_response(
+                    StatusCode::OK,
+                    vec![],
+                    json!({
+                        "number": 101,
+                        "state": "open",
+                        "merged": false,
+                        "draft": false,
+                        "mergeable": true,
+                        "head": { "sha": "sha-101" },
+                        "comments": 2,
+                        "review_comments": 3,
+                        "requested_reviewers": []
+                    }),
+                )),
+                "/repos/org/repo/pulls/101/reviews" => Ok(json_response(
+                    StatusCode::OK,
+                    vec![],
+                    json!([
+                        { "user": { "login": "alice" }, "state": "APPROVED" },
+                        { "user": { "login": "bob" }, "state": "APPROVED" }
+                    ]),
+                )),
+                "/repos/org/repo/commits/sha-101/check-runs" => Ok(json_response(
+                    StatusCode::OK,
+                    vec![],
+                    json!({ "check_runs": [{ "status": "completed", "conclusion": "success" }] }),
+                )),
+                "/repos/org/repo/pulls/102" => Ok(json_response(
+                    StatusCode::OK,
+                    vec![],
+                    json!({
+                        "number": 102,
+                        "state": "open",
+                        "merged": false,
+                        "draft": true,
+                        "mergeable": false,
+                        "head": { "sha": "sha-102" },
+                        "comments": 1,
+                        "review_comments": 2,
+                        "requested_reviewers": []
+                    }),
+                )),
+                "/repos/org/repo/pulls/102/reviews" => Ok(json_response(
+                    StatusCode::OK,
+                    vec![],
+                    json!([
+                        { "user": { "login": "carol" }, "state": "CHANGES_REQUESTED" }
+                    ]),
+                )),
+                "/repos/org/repo/commits/sha-102/check-runs" => Ok(json_response(
+                    StatusCode::OK,
+                    vec![],
+                    json!({ "check_runs": [{ "status": "completed", "conclusion": "failure" }] }),
+                )),
+                "/graphql" => {
+                    let body: Value =
+                        serde_json::from_slice(req.body().unwrap().as_bytes().unwrap()).unwrap();
+                    let pr_num = body["variables"]["number"].as_u64().unwrap();
+                    if pr_num == 101 {
+                        Ok(json_response(
+                            StatusCode::OK,
+                            vec![],
+                            json!({
+                                "data": {
+                                    "repository": {
+                                        "pullRequest": {
+                                            "reviewThreads": {
+                                                "nodes": [
+                                                    { "isResolved": true },
+                                                    { "isResolved": true },
+                                                    { "isResolved": false }
+                                                ]
+                                            }
+                                        }
+                                    }
+                                }
+                            }),
+                        ))
+                    } else {
+                        // Simulate GraphQL error on task 2 -> graceful fallback to None thread counts
+                        Ok(empty_response(StatusCode::BAD_GATEWAY, vec![]))
+                    }
+                }
+                other => panic!("unexpected path: {other}"),
+            }),
+        );
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let mut last_polled_at_ms = None;
+
+        rt.block_on(async {
+            assert!(
+                poll_cycle_with_stagger(
+                    &repo,
+                    &http,
+                    &config,
+                    &poller,
+                    &sink,
+                    &mut last_polled_at_ms,
+                    Duration::ZERO,
+                )
+                .await
+                .is_none()
+            );
+        });
+
+        let updates = sink.pr_updates.lock().unwrap();
+        assert_eq!(updates.len(), 2);
+
+        let u1 = updates.iter().find(|u| u.task_id == task1.id).unwrap();
+        assert_eq!(u1.pr_number, Some(101));
+        assert_eq!(u1.pr_state, "open");
+        assert!(!u1.draft);
+        assert_eq!(u1.ci_status.as_deref(), Some("success"));
+        assert_eq!(u1.review_status.as_deref(), Some("approved"));
+        assert_eq!(u1.approvals_count, 2);
+        assert_eq!(u1.changes_requested_count, 0);
+        assert_eq!(u1.comments_count, 5);
+        assert_eq!(u1.resolved_comments_count, Some(2));
+        assert_eq!(u1.review_threads_count, Some(3));
+
+        let u2 = updates.iter().find(|u| u.task_id == task2.id).unwrap();
+        assert_eq!(u2.pr_number, Some(102));
+        assert!(u2.draft);
+        assert_eq!(u2.ci_status.as_deref(), Some("failure"));
+        assert_eq!(u2.review_status.as_deref(), Some("changes_requested"));
+        assert_eq!(u2.approvals_count, 0);
+        assert_eq!(u2.changes_requested_count, 1);
+        assert_eq!(u2.comments_count, 3);
+        assert_eq!(u2.resolved_comments_count, None);
+        assert_eq!(u2.review_threads_count, None);
+
+        let guard = conn_arc.lock().unwrap();
+        let cached_all = db::list_pr_statuses(&guard).unwrap();
+        assert_eq!(cached_all.len(), 2);
+        assert_eq!(cached_all[0].comments_count, 5);
+        assert_eq!(cached_all[0].resolved_comments_count, Some(2));
+        assert_eq!(cached_all[0].review_threads_count, Some(3));
+        assert_eq!(cached_all[1].approvals_count, 0);
+        assert_eq!(cached_all[1].changes_requested_count, 1);
+        assert_eq!(cached_all[1].comments_count, 3);
+    }
+
+    #[test]
+    fn poll_single_pr_skips_conditional_headers_for_legacy_rows_missing_pr_number() {
+        let dir = crate::test_support::tempdir().unwrap();
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        db::init_schema(&conn).unwrap();
+        let project = db::add_project(&conn, dir.path().to_str().unwrap()).unwrap();
+        db::upsert_connector(
+            &conn,
+            &db::ConnectorRecord {
+                id: "gh-legacy".to_string(),
+                provider: "github".to_string(),
+                endpoint: "https://api.github.com".to_string(),
+                client_id: None,
+                client_secret: None,
+                access_token: Some("tok-legacy".to_string()),
+                refresh_token: None,
+                token_expires_at: None,
+                scope: Some("repo".to_string()),
+                account_name: Some("octocat".to_string()),
+                account_email: None,
+                account_id: None,
+                tenant_id: None,
+                tenant_name: None,
+                tenant_url: None,
+                sites_json: None,
+                status: "connected".to_string(),
+                last_error: None,
+                updated_at: String::new(),
+                created_at: String::new(),
+            },
+        )
+        .unwrap();
+        db::set_project_github_connector(&conn, project.id, Some("gh-legacy")).unwrap();
+
+        let task = db::create_task(
+            &conn,
+            &db::NewTask {
+                project_id: project.id,
+                issue_provider: "github",
+                issue_repo: Some("org/repo"),
+                issue_key: "#77",
+                issue_summary: "Legacy cached PR",
+                issue_status: None,
+                issue_priority: None,
+                issue_type: None,
+                issue_assignee: None,
+                issue_description: "",
+                issue_url: None,
+                worktree_name: "wt-77",
+                worktree_path: "/tmp/wt-77",
+                additional_context: None,
+            },
+        )
+        .unwrap();
+        let pr_url = "https://github.com/org/repo/pull/77";
+        db::update_task_pr_url(&conn, task.id, pr_url).unwrap();
+        // Simulate a row migrated from the legacy schema (etag present, pr_number missing).
+        db::upsert_pr_status_cache(
+            &conn,
+            &PrStatusRecord {
+                task_id: task.id,
+                pr_url: pr_url.to_string(),
+                pr_number: None,
+                pr_state: "open".to_string(),
+                pr_etag: Some("\"etag-legacy\"".to_string()),
+                pr_last_modified: Some("Wed, 01 Jan 2025 00:00:00 GMT".to_string()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let conn_arc = Arc::new(Mutex::new(conn));
+        let repo = SqlitePrPollerRepo(Arc::clone(&conn_arc));
+        let sink = FakePrNotificationSink::default();
+        let poller = PrPollerState::new();
+        let http = reqwest::Client::builder().no_proxy().build().unwrap();
+
+        let saw_conditional = Arc::new(Mutex::new(false));
+        let saw_conditional_clone = Arc::clone(&saw_conditional);
+        let config = GithubApiConfig::with_local_sender(
+            "http://mock.github.local",
+            Arc::new(move |req| match req.url().path() {
+                "/repos/org/repo/pulls/77" => {
+                    if req.headers().contains_key(IF_NONE_MATCH)
+                        || req.headers().contains_key(IF_MODIFIED_SINCE)
+                    {
+                        *saw_conditional_clone.lock().unwrap() = true;
+                        return Ok(empty_response(StatusCode::NOT_MODIFIED, vec![]));
+                    }
+                    Ok(json_response(
+                        StatusCode::OK,
+                        vec![],
+                        json!({
+                            "number": 77,
+                            "state": "open",
+                            "merged": false,
+                            "draft": false,
+                            "head": { "sha": "sha-77" },
+                            "comments": 2,
+                            "review_comments": 0,
+                            "requested_reviewers": []
+                        }),
+                    ))
+                }
+                "/repos/org/repo/pulls/77/reviews" => Ok(json_response(
+                    StatusCode::OK,
+                    vec![],
+                    json!([{ "user": { "login": "alice" }, "state": "APPROVED" }]),
+                )),
+                "/repos/org/repo/commits/sha-77/check-runs" => Ok(json_response(
+                    StatusCode::OK,
+                    vec![],
+                    json!({ "check_runs": [{ "status": "completed", "conclusion": "success" }] }),
+                )),
+                other => panic!("unexpected path: {other}"),
+            }),
+        );
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let mut last_polled_at_ms = None;
+        rt.block_on(async {
+            assert!(
+                poll_cycle_with_stagger(
+                    &repo,
+                    &http,
+                    &config,
+                    &poller,
+                    &sink,
+                    &mut last_polled_at_ms,
+                    Duration::ZERO,
+                )
+                .await
+                .is_none()
+            );
+        });
+
+        assert!(
+            !*saw_conditional.lock().unwrap(),
+            "legacy cache rows missing pr_number should bypass conditional headers once to backfill counts"
+        );
+        let cached = db::get_pr_status(&conn_arc.lock().unwrap(), task.id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(cached.pr_number, Some(77));
+        assert_eq!(cached.approvals_count, 1);
+        assert_eq!(cached.comments_count, 2);
     }
 }

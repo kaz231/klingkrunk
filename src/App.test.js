@@ -146,6 +146,8 @@ function setupDefaultInvoke({
         return [];
       case "get_pr_poll_status":
         return prPollStatus;
+      case "get_tracked_pr_statuses":
+        return [];
       case "get_task_pr_details":
         return {
           state: "open",
@@ -1277,5 +1279,67 @@ describe("App.svelte performance & timer guards", () => {
         }),
       ).toBeTruthy();
     });
+  });
+
+  it("hydrates PR summary from get_tracked_pr_statuses on startup without loading spinner or get_task_pr_details", async () => {
+    const task = makeTask({
+      id: 1,
+      pr_url: "https://github.com/org/repo/pull/77",
+    });
+    const prStep = makeStep({
+      id: 2,
+      step_key: "workflow_step_2",
+      step_type: "create_pull_request",
+      title: "Create PR",
+      status: "completed",
+      subtitle: "https://github.com/org/repo/pull/77",
+    });
+    setupDefaultInvoke({
+      tasks: [task],
+      stepsByTask: { [task.id]: [prStep] },
+    });
+    const prevImpl = invokeMock.getMockImplementation();
+    invokeMock.mockImplementation(async (cmd, args) => {
+      if (cmd === "get_tracked_pr_statuses") {
+        return [
+          {
+            task_id: 1,
+            pr_url: "https://github.com/org/repo/pull/77",
+            pr_number: 77,
+            pr_state: "open",
+            merged: false,
+            draft: false,
+            review_status: "approved",
+            approvals_count: 2,
+            changes_requested_count: 0,
+            ci_status: "success",
+            comments_count: 4,
+            resolved_comments_count: 1,
+            review_threads_count: 2,
+            last_error: null,
+          },
+        ];
+      }
+      return prevImpl(cmd, args);
+    });
+
+    render(App);
+
+    await waitFor(() => {
+      expect(screen.getByText("#77 · Open")).toBeTruthy();
+    });
+    expect(screen.queryByText("Loading PR status...")).toBeNull();
+    expect(screen.getByTestId("pr-checks-badge").textContent).toContain(
+      "Checks passed",
+    );
+    expect(screen.getByTestId("pr-review-badge").textContent.trim()).toBe(
+      "2 approved",
+    );
+    expect(screen.getByTestId("pr-comments-badge").textContent.trim()).toBe(
+      "1/2 resolved",
+    );
+    expect(
+      invokeMock.mock.calls.some(([cmd]) => cmd === "get_task_pr_details"),
+    ).toBe(false);
   });
 });
