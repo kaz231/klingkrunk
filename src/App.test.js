@@ -1155,4 +1155,66 @@ describe("App.svelte performance & timer guards", () => {
 
     resolveDraft?.({ title: "Late", description: "Late" });
   });
+
+  it("opens selected project detail from title bar search and records history", async () => {
+    const projectA = {
+      id: 10,
+      name: "KlingKrunk",
+      path: "/tmp/klingkrunk",
+      issue_source: "jira",
+      created_at: "2026-11-28T10:00:00Z",
+    };
+    const projectB = {
+      id: 20,
+      name: "Billing Service",
+      path: "/tmp/billing-service",
+      issue_source: "github",
+      created_at: "2026-11-28T10:00:00Z",
+    };
+
+    setupDefaultInvoke({
+      tasks: [makeTask()],
+      projects: [projectA, projectB],
+    });
+
+    render(App);
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole("heading", {
+          level: 1,
+          name: "Prevent git info storm",
+        }),
+      ).toBeTruthy();
+    });
+
+    const searchInput = screen.getByTestId("project-search-input");
+    await fireEvent.focus(searchInput);
+    await fireEvent.input(searchInput, { target: { value: "billing" } });
+
+    const option = await screen.findByRole("option", {
+      name: /Billing Service/,
+    });
+    await fireEvent.click(option);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("project-page")).toBeTruthy();
+      expect(
+        screen.getByRole("heading", { level: 1, name: "Billing Service" }),
+      ).toBeTruthy();
+    });
+
+    const backBtn = screen.getByRole("button", { name: "Go back" });
+    expect(backBtn.disabled).toBe(false);
+    await fireEvent.click(backBtn);
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole("heading", {
+          level: 1,
+          name: "Prevent git info storm",
+        }),
+      ).toBeTruthy();
+    });
+  });
 });

@@ -15,6 +15,7 @@
     SM: "sm",
     MD: "md",
     ICON: "icon",
+    ICON_SM: "icon_sm",
   });
 
   const BASE_CLASSES =
@@ -45,6 +46,7 @@
     [BUTTON_SIZE.SM]: "gap-ui-1-5 px-ui-3 py-ui-1-5 text-ui-xs",
     [BUTTON_SIZE.MD]: "gap-ui-2 px-ui-4 py-ui-2 text-ui-sm",
     [BUTTON_SIZE.ICON]: "h-ui-7 w-ui-7",
+    [BUTTON_SIZE.ICON_SM]: "h-ui-5 w-ui-5",
   });
 </script>
 

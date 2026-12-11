@@ -74,6 +74,20 @@ describe("Button", () => {
     expect(onclick).not.toHaveBeenCalled();
   });
 
+  it("supports compact icon_sm size", () => {
+    render(Button, {
+      variant: BUTTON_VARIANT.GHOST,
+      size: BUTTON_SIZE.ICON_SM,
+      "aria-label": "Clear search",
+      children: textSnippet("×"),
+    });
+
+    const button = screen.getByRole("button", { name: "Clear search" });
+    expect(button.getAttribute("data-size")).toBe(BUTTON_SIZE.ICON_SM);
+    expect(button.className).toContain("h-ui-5");
+    expect(button.className).toContain("w-ui-5");
+  });
+
   it("falls back to secondary/sm styling for unknown variant or size values", () => {
     render(Button, {
       variant: "unknown",
