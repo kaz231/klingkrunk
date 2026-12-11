@@ -56,7 +56,7 @@ test.describe("Tier 4 — Real-World End-to-End Application Scenarios", () => {
     );
 
     await expect(app.timeline.emptyStateHeading).toBeVisible();
-    await expect(app.sidebar.projectsButton).toContainText("0");
+    await expect(app.sidebar.projectsCount).toHaveText("0");
     await expect(app.sidebar.githubIssuesButton).toHaveCount(0);
 
     // 1. Settings: connect Atlassian, GitHub Device Flow, Slack, and download local LLM
@@ -71,7 +71,7 @@ test.describe("Tier 4 — Real-World End-to-End Application Scenarios", () => {
     await settings.githubCard.getByRole("button", { name: "Connect" }).click();
     await app.page.clock.fastForward(1000);
     await expect(settings.githubCard).toContainText("octocat");
-    await expect(app.sidebar.githubIssuesButton).toBeVisible();
+    await expect(app.sidebar.githubIssuesButton).toHaveCount(0);
 
     await settings.slackCard.getByRole("button", { name: "Connect" }).click();
     await expect(settings.root).toContainText("Acme Eng");
@@ -98,7 +98,7 @@ test.describe("Tier 4 — Real-World End-to-End Application Scenarios", () => {
     await app.sidebar.openProjects();
     await app.projects.addProject();
     await expect(app.projects.projectHeading("acme-web")).toBeVisible();
-    await expect(app.sidebar.projectsButton).toContainText("1");
+    await expect(app.sidebar.projectsCount).toHaveText("1");
     await app.projects.openProject("acme-web");
     await app.projectPage.selectSettings();
     await app.projectPage.selectGithubAccount("gh-1");
@@ -326,7 +326,9 @@ test.describe("Tier 4 — Real-World End-to-End Application Scenarios", () => {
     await expect(app.timeline.prMergedHeading).toBeVisible();
     await app.timeline.archiveAndRemoveWorktree();
     await expect(app.timeline.archivedFinalHeading).toBeVisible();
-    await expect(app.sidebar.archivedToggle).toContainText("Archived (1)");
+    await expect(app.sidebar.activeTasksCount).toHaveText("0");
+    await expect(app.sidebar.emptyStateMessage).toBeVisible();
+    await expect(app.sidebar.archivedToggle).toHaveCount(0);
   });
 
   test("Scenario 3 (F5, F6, F7): Failure recovery & interactive debugging — attach PTY, send commands, inspect failed logs, retry & succeed", async ({
@@ -481,7 +483,7 @@ test.describe("Tier 4 — Real-World End-to-End Application Scenarios", () => {
     // Connect GitHub Device Flow & Slack OAuth
     await settings.githubCard.getByRole("button", { name: "Connect" }).click();
     await app.page.clock.fastForward(1000);
-    await expect(app.sidebar.githubIssuesButton).toBeVisible();
+    await expect(app.sidebar.githubIssuesButton).toHaveCount(0);
 
     await settings.slackCard.getByRole("button", { name: "Connect" }).click();
     await expect(settings.root).toContainText("Acme Eng");
@@ -532,8 +534,8 @@ test.describe("Tier 4 — Real-World End-to-End Application Scenarios", () => {
     );
     await settings.close();
 
-    // Browse standalone GitHub Issues #42
-    await app.sidebar.openGithubIssues();
+    // Browse standalone GitHub Issues #42 (route kept while sidebar link hidden)
+    await app.openGithubIssues();
     await app.issues.searchGithub("#42");
     await app.issues.selectGithubResult("#42");
     await expect(app.issues.githubDetail).toContainText(
@@ -629,12 +631,10 @@ test.describe("Tier 4 — Real-World End-to-End Application Scenarios", () => {
       .toBe(1);
     await expect(app.timeline.archivedFinalHeading).toBeVisible();
 
-    // Expand Archived (1) in Sidebar & delete task -> empty state
-    await app.sidebar.toggleArchivedSection();
-    await expect(app.sidebar.archivedTaskItem("SF-101")).toHaveAttribute(
-      "aria-current",
-      "page",
-    );
+    // Archived task removed from sidebar -> delete currently open task -> empty state
+    await expect(app.sidebar.activeTasksCount).toHaveText("0");
+    await expect(app.sidebar.emptyStateMessage).toBeVisible();
+    await expect(app.sidebar.archivedToggle).toHaveCount(0);
 
     await app.taskHeader.deleteTask();
     await app.confirmDialog.confirm("Delete Task");

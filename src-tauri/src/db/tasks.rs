@@ -25,6 +25,7 @@ pub struct Task {
     pub updated_at: String,
     pub created_at: String,
     pub has_in_progress_step: bool,
+    pub latest_execution_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -83,6 +84,7 @@ fn row_to_task(row: &rusqlite::Row<'_>) -> Result<Task, rusqlite::Error> {
         updated_at: row.get(19)?,
         created_at: row.get(20)?,
         has_in_progress_step: row.get(21)?,
+        latest_execution_at: row.get(22)?,
     })
 }
 
@@ -90,7 +92,8 @@ const TASK_SELECT_SQL: &str = "SELECT t.id, t.project_id, p.name, p.path,
             t.issue_provider, t.issue_repo, t.issue_key, t.issue_summary, t.issue_status, t.issue_priority,
             t.issue_type, t.issue_assignee, t.issue_description, t.issue_url,
             t.worktree_name, t.worktree_path, t.additional_context, t.pr_url, t.archived_at, t.updated_at, t.created_at,
-            EXISTS(SELECT 1 FROM task_steps ts WHERE ts.task_id = t.id AND ts.status = 'in_progress')
+            EXISTS(SELECT 1 FROM task_steps ts WHERE ts.task_id = t.id AND ts.status = 'in_progress'),
+            (SELECT MAX(COALESCE(ts.completed_at, ts.started_at, ts.created_at)) FROM task_steps ts WHERE ts.task_id = t.id)
      FROM tasks t
      JOIN projects p ON p.id = t.project_id";
 
@@ -671,5 +674,52 @@ mod tests {
         let project_b_results = list_project_archived_tasks(&conn, project_b.id).unwrap();
         assert_eq!(project_b_results.len(), 1);
         assert_eq!(project_b_results[0].id, archived_b.id);
+    }
+
+    #[test]
+    fn test_task_latest_execution_at_tracks_steps() {
+        let conn = Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+
+        let base = crate::test_support::tempdir().unwrap();
+        let repo = base.path().join("exec-repo");
+        fs::create_dir_all(&repo).unwrap();
+        let project = add_project(&conn, repo.to_str().unwrap()).unwrap();
+
+        let task = create_task(
+            &conn,
+            &NewTask {
+                project_id: project.id,
+                issue_provider: "jira",
+                issue_repo: None,
+                issue_key: "SF-50",
+                issue_summary: "Track execution timestamp",
+                issue_status: None,
+                issue_priority: None,
+                issue_type: None,
+                issue_assignee: None,
+                issue_description: "",
+                issue_url: None,
+                worktree_name: "feat-sf-50",
+                worktree_path: "/tmp/wt-sf-50",
+                additional_context: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(task.latest_execution_at, None);
+
+        conn.execute(
+            "INSERT INTO task_steps (task_id, step_key, step_type, title, status, started_at, completed_at, created_at)
+             VALUES (?1, 's1', 'script', 'Setup', 'completed', '2026-11-28T10:00:00Z', '2026-11-28T10:01:00Z', '2026-11-28T09:59:00Z'),
+                    (?1, 's2', 'ai_agent', 'Implement', 'in_progress', '2026-11-28T10:05:00Z', NULL, '2026-11-28T10:01:00Z')",
+            params![task.id],
+        )
+        .unwrap();
+
+        let loaded = get_task(&conn, task.id).unwrap().unwrap();
+        assert_eq!(
+            loaded.latest_execution_at.as_deref(),
+            Some("2026-11-28T10:05:00Z")
+        );
     }
 }

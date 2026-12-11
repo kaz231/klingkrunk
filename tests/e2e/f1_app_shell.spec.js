@@ -4,6 +4,7 @@ import {
   createGithubAccount,
   createLlmModel,
   createPopulatedSeed,
+  createProject,
   createTask,
   createTaskSteps,
   expect,
@@ -19,7 +20,10 @@ test.describe("Tier 1 — F1 App Shell Core Flows", () => {
     await expect(app.sidebar.brand).toBeVisible();
     await expect(app.sidebar.activeTasksCount).toHaveText("0");
     await expect(app.sidebar.emptyStateMessage).toBeVisible();
+    await expect(app.sidebar.projectsCount).toHaveText("0");
+    await expect(app.sidebar.projectsEmptyMessage).toBeVisible();
     await expect(app.timeline.emptyStateHeading).toBeVisible();
+    await expect(app.sidebar.atlassianIssuesButton).toHaveCount(0);
     await expect(app.sidebar.githubIssuesButton).toHaveCount(0);
 
     await expect
@@ -43,53 +47,53 @@ test.describe("Tier 1 — F1 App Shell Core Flows", () => {
     await expect(app.createTaskDialog.taskStepHeading).toBeVisible();
   });
 
-  test("T1.2 Sidebar navigation switching, aria-current='page', and GitHub Issues visibility", async ({
+  test("T1.2 Sidebar navigation switching, aria-current='page', and hidden issue links", async ({
     app,
   }) => {
     await app.boot(createPopulatedSeed());
 
     const taskBtn = app.sidebar.taskItem("SF-101");
 
-    await expect(app.sidebar.githubIssuesButton).toBeVisible();
-    await expect(app.sidebar.atlassianStatusIndicator).toHaveAttribute(
-      "data-connected",
-      "true",
-    );
-    await expect(app.sidebar.githubStatusIndicator).toHaveAttribute(
-      "data-connected",
-      "true",
-    );
+    await expect(app.sidebar.atlassianIssuesButton).toHaveCount(0);
+    await expect(app.sidebar.githubIssuesButton).toHaveCount(0);
     await expect(taskBtn).toHaveAttribute("aria-current", "page");
 
-    await app.sidebar.openProjects();
-    await expect(app.projects.heading).toBeVisible();
-    await expect(app.sidebar.projectsButton).toHaveAttribute(
+    await app.sidebar.selectProject("klingkrunk");
+    await expect(app.projectPage.root).toBeVisible();
+    await expect(app.sidebar.projectItem("klingkrunk")).toHaveAttribute(
       "aria-current",
       "page",
     );
     await expect(taskBtn).not.toHaveAttribute("aria-current", "page");
 
-    await app.sidebar.openAtlassianIssues();
-    await expect(app.pageHeading("Atlassian Issues")).toBeVisible();
-    await expect(app.sidebar.atlassianIssuesButton).toHaveAttribute(
+    await app.sidebar.openProjects();
+    await expect(app.projects.heading).toBeVisible();
+    await expect(app.sidebar.seeAllProjectsButton).toHaveAttribute(
       "aria-current",
       "page",
     );
-    await expect(app.sidebar.projectsButton).not.toHaveAttribute(
+    await expect(app.sidebar.projectItem("klingkrunk")).not.toHaveAttribute(
       "aria-current",
       "page",
     );
 
-    await app.sidebar.openGithubIssues();
+    await app.sidebar.openIssueSpecs();
+    await expect(app.issueSpecs.heading).toBeVisible();
+    await expect(app.sidebar.issueSpecsButton).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
+    await expect(app.sidebar.seeAllProjectsButton).not.toHaveAttribute(
+      "aria-current",
+      "page",
+    );
+
+    // Issue routes remain reachable directly even though sidebar links are hidden
+    await app.openAtlassianIssues();
+    await expect(app.pageHeading("Atlassian Issues")).toBeVisible();
+
+    await app.openGithubIssues();
     await expect(app.pageHeading("GitHub Issues")).toBeVisible();
-    await expect(app.sidebar.githubIssuesButton).toHaveAttribute(
-      "aria-current",
-      "page",
-    );
-    await expect(app.sidebar.atlassianIssuesButton).not.toHaveAttribute(
-      "aria-current",
-      "page",
-    );
 
     await app.sidebar.selectTask("SF-101");
     await expect(app.pageHeading("Fix authentication redirect")).toBeVisible();
@@ -140,7 +144,7 @@ test.describe("Tier 1 — F1 App Shell Core Flows", () => {
     await expect(app.sidebar.backButton).toBeDisabled();
     await expect(app.sidebar.forwardButton).toBeDisabled();
 
-    // Task 1 -> Task 2 -> Projects -> Project detail -> Atlassian Issues -> Issue Specs
+    // Task 1 -> Task 2 -> Projects (See all) -> Project detail -> Issue Specs
     await app.sidebar.selectTask("SF-102");
     await expect(app.pageHeading("Fix rate limiter")).toBeVisible();
     await expect(app.sidebar.backButton).toBeEnabled();
@@ -153,20 +157,14 @@ test.describe("Tier 1 — F1 App Shell Core Flows", () => {
     await expect(app.projectPage.root).toBeVisible();
     await expect(app.projectPage.nameValue).toHaveText("klingkrunk");
 
-    await app.sidebar.openAtlassianIssues();
-    await expect(app.pageHeading("Atlassian Issues")).toBeVisible();
-
     await app.sidebar.openIssueSpecs();
     await expect(app.issueSpecs.heading).toBeVisible();
 
     // Navigate back step-by-step
     await app.sidebar.goBack();
-    await expect(app.pageHeading("Atlassian Issues")).toBeVisible();
-    await expect(app.sidebar.forwardButton).toBeEnabled();
-
-    await app.sidebar.goBack();
     await expect(app.projectPage.root).toBeVisible();
     await expect(app.projectPage.nameValue).toHaveText("klingkrunk");
+    await expect(app.sidebar.forwardButton).toBeEnabled();
 
     await app.sidebar.goBack();
     await expect(app.projects.heading).toBeVisible();
@@ -196,8 +194,8 @@ test.describe("Tier 1 — F1 App Shell Core Flows", () => {
     await expect(app.sidebar.forwardButton).toBeEnabled();
 
     // New navigation truncates forward history
-    await app.sidebar.openGithubIssues();
-    await expect(app.pageHeading("GitHub Issues")).toBeVisible();
+    await app.sidebar.openIssueSpecs();
+    await expect(app.issueSpecs.heading).toBeVisible();
     await expect(app.sidebar.backButton).toBeEnabled();
     await expect(app.sidebar.forwardButton).toBeDisabled();
 
@@ -267,61 +265,137 @@ test.describe("Tier 1 — F1 App Shell Core Flows", () => {
       .toBe(true);
   });
 
-  test("T1.4 Collapsed Archived (N) section expand/collapse and archived task selection", async ({
+  test("T1.4 Sidebar omits archived tasks, sorts up to 5 recent projects, and supports + Add project and See all", async ({
     app,
   }) => {
-    const activeTask = createTask({ id: 1, issue_key: "SF-101" });
-    const archived1 = createTask({
+    const newRepoPath = "/Users/dev/Projects/zeta-new";
+    const projects = [
+      createProject({
+        id: 1,
+        name: "alpha-old",
+        path: "/Users/dev/Projects/alpha-old",
+        created_at: "2026-11-01T10:00:00Z",
+        updated_at: "2026-11-01T10:00:00Z",
+      }),
+      createProject({
+        id: 2,
+        name: "beta-exec",
+        path: "/Users/dev/Projects/beta-exec",
+        created_at: "2026-11-02T10:00:00Z",
+        updated_at: "2026-11-02T10:00:00Z",
+      }),
+      createProject({
+        id: 3,
+        name: "gamma-mid",
+        path: "/Users/dev/Projects/gamma-mid",
+        created_at: "2026-11-10T10:00:00Z",
+        updated_at: "2026-11-10T10:00:00Z",
+      }),
+      createProject({
+        id: 4,
+        name: "delta-newer",
+        path: "/Users/dev/Projects/delta-newer",
+        created_at: "2026-11-15T10:00:00Z",
+        updated_at: "2026-11-15T10:00:00Z",
+      }),
+      createProject({
+        id: 5,
+        name: "epsilon-newest",
+        path: "/Users/dev/Projects/epsilon-newest",
+        created_at: "2026-11-20T10:00:00Z",
+        updated_at: "2026-11-20T10:00:00Z",
+      }),
+      createProject({
+        id: 6,
+        name: "eta-excluded",
+        path: "/Users/dev/Projects/eta-excluded",
+        created_at: "2026-11-03T10:00:00Z",
+        updated_at: "2026-11-03T10:00:00Z",
+      }),
+    ];
+
+    const activeTask = createTask({
+      id: 1,
+      project_id: 1,
+      project_name: "alpha-old",
+      issue_key: "SF-101",
+      created_at: "2026-11-25T10:00:00Z",
+    });
+    const archivedTask = createTask({
       id: 2,
+      project_id: 2,
+      project_name: "beta-exec",
       issue_key: "SF-102",
       issue_summary: "Legacy OAuth cleanup",
+      created_at: "2026-11-26T10:00:00Z",
       archived_at: "2026-11-28T09:00:00Z",
       worktree_name: "",
       worktree_path: "",
       pr_url: null,
     });
-    const archived2 = createTask({
-      id: 3,
-      issue_key: "SF-103",
-      issue_summary: "Migrate sqlite pragmas",
-      archived_at: "2026-11-28T08:00:00Z",
-      worktree_name: "",
-      worktree_path: "",
-      pr_url: null,
-    });
     const seed = createPopulatedSeed({
-      tasks: [activeTask, archived1, archived2],
+      projects,
+      tasks: [activeTask, archivedTask],
       stepsByTask: {
-        1: createTaskSteps(1),
-        2: createTaskSteps(2),
-        3: createTaskSteps(3),
+        1: createTaskSteps(1, {
+          workflow_step_1: {
+            started_at: "2026-11-25T10:01:00Z",
+            completed_at: "2026-11-25T10:02:00Z",
+          },
+        }),
+        2: createTaskSteps(2, {
+          workflow_step_1: {
+            started_at: "2026-11-27T11:00:00Z",
+            completed_at: "2026-11-27T11:30:00Z",
+          },
+        }),
       },
+      dialogResult: newRepoPath,
     });
 
     await app.boot(seed);
 
+    // Archived task is excluded from sidebar and no Archived collapsible exists
     await expect(app.sidebar.activeTasksCount).toHaveText("1");
-    await expect(app.sidebar.archivedToggle).toBeVisible();
-    await expect(app.sidebar.archivedToggle).toContainText("Archived (2)");
-    await expect(app.sidebar.archivedToggle).toContainText("▸");
+    await expect(app.sidebar.taskItem("SF-101")).toBeVisible();
+    await expect(app.sidebar.taskItem("SF-102")).toHaveCount(0);
+    await expect(app.sidebar.archivedToggle).toHaveCount(0);
 
-    const archivedItem1 = app.sidebar.archivedTaskItem("SF-102");
-    const archivedItem2 = app.sidebar.archivedTaskItem("SF-103");
-    await expect(archivedItem1).toHaveCount(0);
+    // Projects section shows 6 total in badge and top 5 sorted by latest workflow execution, then created_at
+    await expect(app.sidebar.projectsCount).toHaveText("6");
+    await expect(app.sidebar.projectItems).toHaveCount(5);
+    await expect(app.sidebar.projectItems).toHaveText([
+      "beta-exec",
+      "alpha-old",
+      "epsilon-newest",
+      "delta-newer",
+      "gamma-mid",
+    ]);
+    await expect(app.sidebar.projectItem("eta-excluded")).toHaveCount(0);
 
-    await app.sidebar.toggleArchivedSection();
-    await expect(app.sidebar.archivedToggle).toContainText("▾");
-    await expect(archivedItem1).toBeVisible();
-    await expect(archivedItem2).toBeVisible();
+    // Clicking a project opens its detail view
+    await app.sidebar.selectProject("beta-exec");
+    await expect(app.projectPage.root).toBeVisible();
+    await expect(app.projectPage.nameValue).toHaveText("beta-exec");
+    await expect(app.sidebar.projectItem("beta-exec")).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
 
-    await app.sidebar.selectArchivedTask("SF-102");
-    await expect(app.pageHeading("Legacy OAuth cleanup")).toBeVisible();
-    await expect(archivedItem1).toHaveAttribute("aria-current", "page");
-    await expect(app.taskHeader.archivedBadge).toBeVisible();
+    // Clicking See all opens ProjectsPanel
+    await app.sidebar.openProjects();
+    await expect(app.projects.heading).toBeVisible();
+    await expect(app.projects.projectHeading("eta-excluded")).toBeVisible();
+    await expect(app.sidebar.seeAllProjectsButton).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
 
-    await app.sidebar.toggleArchivedSection();
-    await expect(app.sidebar.archivedToggle).toContainText("▸");
-    await expect(archivedItem1).toHaveCount(0);
+    // Clicking + in Projects header adds a project and opens its detail view
+    await app.sidebar.openAddProject();
+    await expect(app.projectPage.root).toBeVisible();
+    await expect(app.projectPage.nameValue).toHaveText("zeta-new");
+    await expect(app.sidebar.projectsCount).toHaveText("7");
   });
 
   test("T1.5 StatusFooter pr-poll-status transitions and llm-download-progress Cancel", async ({
@@ -437,7 +511,7 @@ test.describe("Tier 1 — F1 App Shell Core Flows", () => {
 });
 
 test.describe("Tier 2 — F1 App Shell Boundary & Error Cases", () => {
-  test("T2.1 Disconnected GitHub hides GitHub Issues, 0 archived omits section, all-archived hides empty state", async ({
+  test("T2.1 Hidden issue links, omitted archived section, and empty text when only archived tasks exist", async ({
     app,
     openAppPage,
   }) => {
@@ -448,10 +522,11 @@ test.describe("Tier 2 — F1 App Shell Boundary & Error Cases", () => {
       }),
     );
 
+    await expect(app.sidebar.atlassianIssuesButton).toHaveCount(0);
     await expect(app.sidebar.githubIssuesButton).toHaveCount(0);
     await expect(app.sidebar.archivedToggle).toHaveCount(0);
 
-    // Sub-case B: only archived tasks present (fresh page)
+    // Sub-case B: only archived tasks present (fresh page) -> shows simple empty text
     const appB = await openAppPage();
     await appB.boot(
       createPopulatedSeed({
@@ -470,9 +545,8 @@ test.describe("Tier 2 — F1 App Shell Boundary & Error Cases", () => {
     );
 
     await expect(appB.sidebar.activeTasksCount).toHaveText("0");
-    await expect(appB.sidebar.emptyStateMessage).toHaveCount(0);
-    await expect(appB.sidebar.archivedToggle).toBeVisible();
-    await expect(appB.sidebar.archivedToggle).toContainText("Archived (1)");
+    await expect(appB.sidebar.emptyStateMessage).toBeVisible();
+    await expect(appB.sidebar.archivedToggle).toHaveCount(0);
     await expect(appB.pageHeading("Archived only task")).toBeVisible();
   });
 

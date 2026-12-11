@@ -9,7 +9,9 @@ export class ProjectsView {
     });
     this.grid = this.main.getByTestId("projects-grid");
     this.cards = this.main.getByTestId("project-card");
-    this.addProjectButtons = page.getByRole("button", { name: "Add Project" });
+    this.addProjectButtons = this.main.getByRole("button", {
+      name: "Add Project",
+    });
     this.addProjectButton = this.addProjectButtons.first();
     this.javascriptBadges = page.locator("img[alt='JavaScript']");
     this.goBadges = page.locator("img[alt='Go']");

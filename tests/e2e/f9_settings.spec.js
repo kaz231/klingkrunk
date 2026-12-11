@@ -90,10 +90,7 @@ test.describe("Tier 1 — F9 Settings Dialog Core Flows", () => {
     await expect(atlassianCard).toContainText("Connected");
     await expect(atlassianCard).toContainText("Ada Lovelace");
     await expect(atlassianCard).toContainText("ada@acme.dev");
-    await expect(app.sidebar.atlassianStatusIndicator).toHaveAttribute(
-      "data-connected",
-      "true",
-    );
+    await expect(app.sidebar.atlassianIssuesButton).toHaveCount(0);
 
     await atlassianCard.getByRole("button", { name: "Disconnect" }).click();
     await expect
@@ -156,7 +153,7 @@ test.describe("Tier 1 — F9 Settings Dialog Core Flows", () => {
     await expect(
       ghCard.getByRole("button", { name: "Add GitHub Account" }),
     ).toBeVisible();
-    await expect(app.sidebar.githubIssuesButton).toBeVisible();
+    await expect(app.sidebar.githubIssuesButton).toHaveCount(0);
 
     // Disconnect unassigned account immediately without confirmation prompt
     await ghCard.getByRole("button", { name: "Disconnect" }).click();
@@ -704,7 +701,7 @@ test.describe("Tier 2 — F9 Settings Dialog Boundary & Error Cases", () => {
       }),
     );
 
-    await expect(app.sidebar.githubIssuesButton).toBeVisible();
+    await expect(app.sidebar.githubIssuesButton).toHaveCount(0);
 
     // 1. Multiple concurrent credential-expired events show a single error toast
     await app.emitEvent("github-mcp-credentials-expired", {

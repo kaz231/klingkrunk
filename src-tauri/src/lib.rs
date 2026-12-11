@@ -1696,6 +1696,7 @@ mod tests {
             updated_at: String::new(),
             created_at: String::new(),
             has_in_progress_step: false,
+            latest_execution_at: None,
         };
 
         let make_pr_status = |pr_url: &str, pr_state: &str, merged: bool| db::PrStatusRecord {

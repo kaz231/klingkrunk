@@ -340,8 +340,9 @@ test.describe("PR Fullscreen Code Review", () => {
     await expect(app.drawer.pr.codeReviewButton).toHaveCount(0);
 
     // 4) Archived workflow hides the code review button
-    await app.sidebar.toggleArchivedSection();
-    await app.sidebar.selectArchivedTask("SF-103");
+    await app.sidebar.selectProject("klingkrunk");
+    await app.projectPage.selectArchived();
+    await app.projectPage.openArchivedWorkflow("SF-103");
     await app.taskHeader.openPrDetails();
     await expect(app.drawer.pr.root).toContainText("Pull Request · #103");
     await expect(app.drawer.pr.codeReviewButton).toHaveCount(0);

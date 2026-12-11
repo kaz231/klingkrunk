@@ -51,7 +51,7 @@ test.describe("Tier 3 — Pairwise Cross-Feature Integration (F1–F9)", () => {
     );
 
     await expect(app.timeline.emptyStateHeading).toBeVisible();
-    await expect(app.sidebar.projectsButton).toContainText("0");
+    await expect(app.sidebar.projectsCount).toHaveText("0");
     await expect(app.sidebar.activeTasksCount).toHaveText("0");
 
     // Onboarding New Task -> inline + Add project inside CreateTaskDialog
@@ -74,9 +74,9 @@ test.describe("Tier 3 — Pairwise Cross-Feature Integration (F1–F9)", () => {
     await expect(createDialog.root).toBeHidden();
 
     // Sidebar badge syncs -> open Projects view & verify git/tech badges
-    await expect(app.sidebar.projectsButton).toContainText("1");
+    await expect(app.sidebar.projectsCount).toHaveText("1");
     await app.sidebar.openProjects();
-    await expect(app.sidebar.projectsButton).toHaveAttribute(
+    await expect(app.sidebar.seeAllProjectsButton).toHaveAttribute(
       "aria-current",
       "page",
     );
@@ -118,14 +118,14 @@ test.describe("Tier 3 — Pairwise Cross-Feature Integration (F1–F9)", () => {
     await app.settingsDialog.close();
 
     // Navigate away and back -> assignments & badge persist
-    await app.sidebar.openAtlassianIssues();
-    await expect(app.issues.atlassianHeading).toBeVisible();
+    await app.sidebar.openIssueSpecs();
+    await expect(app.issueSpecs.heading).toBeVisible();
     await app.sidebar.openProjects();
     await app.projects.openProject("alpha-app");
     await app.projectPage.selectSettings();
     await expect(app.projectPage.githubAccountSelect).toHaveValue("gh-1");
     await expect(app.projectPage.slackWorkspaceSelect).toHaveValue("slack-1");
-    await expect(app.sidebar.projectsButton).toContainText("1");
+    await expect(app.sidebar.projectsCount).toHaveText("1");
   });
 
   test("Pair 2 (F2 + F3): Projects to Workflows Builder using tech scripts, remote branches, PR template, and Slack sidekick", async ({
@@ -795,13 +795,13 @@ test.describe("Tier 3 — Pairwise Cross-Feature Integration (F1–F9)", () => {
       }),
     );
 
-    // Browse Atlassian Issues & GitHub Issues
-    await app.sidebar.openAtlassianIssues();
+    // Browse Atlassian Issues & GitHub Issues routes directly (sidebar links hidden)
+    await app.openAtlassianIssues();
     await app.issues.searchJira("SF-101");
     await app.issues.selectJiraResult("SF-101");
     await expect(app.issues.jiraDetail).toContainText("Fix auth redirect v2");
 
-    await app.sidebar.openGithubIssues();
+    await app.openGithubIssues();
     await app.issues.searchGithub("#42");
     await app.issues.selectGithubResult("#42");
     await expect(app.issues.githubDetail).toContainText(
@@ -829,14 +829,9 @@ test.describe("Tier 3 — Pairwise Cross-Feature Integration (F1–F9)", () => {
 
     await expect(app.taskHeader.archivedBadge).toBeVisible();
     await expect(app.sidebar.activeTasksCount).toHaveText("0");
-    await expect(app.sidebar.archivedToggle).toContainText("Archived (1)");
-    await expect(app.sidebar.archivedToggle).toContainText("▸");
-    await app.sidebar.toggleArchivedSection();
-    await expect(app.sidebar.archivedToggle).toContainText("▾");
-    await expect(app.sidebar.archivedTaskItem("SF-101")).toHaveAttribute(
-      "aria-current",
-      "page",
-    );
+    await expect(app.sidebar.emptyStateMessage).toBeVisible();
+    await expect(app.sidebar.taskItem("SF-101")).toHaveCount(0);
+    await expect(app.sidebar.archivedToggle).toHaveCount(0);
 
     // Delete archived task -> no worktree checkbox -> returns to empty state
     await app.taskHeader.deleteTask();
@@ -895,7 +890,7 @@ test.describe("Tier 3 — Pairwise Cross-Feature Integration (F1–F9)", () => {
     await settings.githubCard.getByRole("button", { name: "Connect" }).click();
     await app.page.clock.fastForward(1000);
     await expect(settings.githubCard).toContainText("octocat");
-    await expect(app.sidebar.githubIssuesButton).toBeVisible();
+    await expect(app.sidebar.githubIssuesButton).toHaveCount(0);
 
     await settings.slackCard.getByRole("button", { name: "Connect" }).click();
     await expect(settings.slackCard).toContainText("Acme Eng");
@@ -958,7 +953,7 @@ test.describe("Tier 3 — Pairwise Cross-Feature Integration (F1–F9)", () => {
     await settings.close();
 
     // Standalone GitHub Issues unlocked -> search #42
-    await app.sidebar.openGithubIssues();
+    await app.openGithubIssues();
     await expect(app.issues.githubHeading).toBeVisible();
     await app.issues.searchGithub("#42");
     await expect(app.issues.githubResults).toContainText("#42");

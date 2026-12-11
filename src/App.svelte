@@ -110,6 +110,15 @@
     });
   }
 
+  async function handleAddProjectFromSidebar() {
+    const project = await projectsStore.handleAddProject();
+    if (project) {
+      openProjectDetail(project.id);
+    } else if (projectsStore.projectErrorMsg) {
+      showToast(projectsStore.projectErrorMsg, TOAST_TYPE.ERROR);
+    }
+  }
+
   function applyTaskSelection(taskId) {
     const resolvedId =
       taskId != null &&
@@ -230,6 +239,13 @@
       ? resolvedProjectNav.project
       : null,
   );
+  let selectedSidebarProjectId = $derived(
+    activeView === APP_VIEW.PROJECTS &&
+      (resolvedProjectNav.view === PROJECT_SUBVIEW.DETAIL ||
+        resolvedProjectNav.view === PROJECT_SUBVIEW.WORKFLOWS)
+      ? (resolvedProjectNav.project?.id ?? null)
+      : null,
+  );
   let selectedTaskGitInfo = $derived(
     tasksStore.selectedTask
       ? projectsStore.getTaskGitInfo(tasksStore.selectedTask.id)
@@ -296,6 +312,13 @@
 
   onMount(() => {
     const disposeStores = initStores();
+    const e2eBridge =
+      /** @type {{ navigate?: (target: unknown) => boolean } | undefined} */ (
+        Reflect.get(globalThis, "__SF_E2E__")
+      );
+    if (e2eBridge && typeof e2eBridge === "object") {
+      e2eBridge.navigate = (target) => router.navigate(target);
+    }
 
     const timeInterval = setInterval(() => {
       now = Date.now();
@@ -322,6 +345,9 @@
 
     document.addEventListener("click", handleExternalLinkClick, true);
     return () => {
+      if (e2eBridge && typeof e2eBridge === "object") {
+        delete e2eBridge.navigate;
+      }
       disposeStores();
       router.destroy();
       clearInterval(timeInterval);
@@ -336,18 +362,20 @@
   <div class="flex min-h-0 flex-1 overflow-hidden">
     <Sidebar
       tasks={tasksStore.tasks}
+      stepsByTask={tasksStore.stepsByTask}
+      projects={projectsStore.projects}
       inProgressTaskIds={tasksStore.inProgressTaskIds}
-      projectsCount={projectsStore.projects.length}
       issueSpecsCount={issueSpecsStore.specs.length}
       selectedTaskId={tasksStore.selectedTaskId}
+      selectedProjectId={selectedSidebarProjectId}
       {activeView}
       canGoBack={router.canGoBack}
       canGoForward={router.canGoForward}
-      atlassianConnected={connectorsStore.atlassianConnected}
-      githubConnected={connectorsStore.githubConnected}
       loading={tasksStore.loading}
       onSelectTask={openTaskView}
+      onSelectProject={openProjectDetail}
       onSelectProjects={openProjectsView}
+      onAddProject={handleAddProjectFromSidebar}
       onSelectIssueSpecs={() => {
         if (router.view === APP_VIEW.ISSUE_SPECS) {
           issueSpecsStore.refresh();
@@ -355,8 +383,6 @@
         }
         router.navigate(APP_VIEW.ISSUE_SPECS);
       }}
-      onSelectIssues={() => router.navigate(APP_VIEW.ISSUES)}
-      onSelectGithubIssues={() => router.navigate(APP_VIEW.GITHUB_ISSUES)}
       onBack={() => router.back()}
       onForward={() => router.forward()}
       onAddTask={() => (createTaskOpen = true)}

@@ -39,7 +39,7 @@ test.describe("Tier 1 — F8 Standalone Issue Browsers & Lifecycle Core Flows", 
       }),
     );
 
-    await app.sidebar.openAtlassianIssues();
+    await app.openAtlassianIssues();
 
     await expect(app.issues.atlassianHeading).toBeVisible();
     await expect(app.page.getByText("Connected as ada@acme.dev")).toBeVisible();
@@ -141,7 +141,7 @@ test.describe("Tier 1 — F8 Standalone Issue Browsers & Lifecycle Core Flows", 
       }),
     );
 
-    await app.sidebar.openGithubIssues();
+    await app.openGithubIssues();
     await expect(app.issues.githubHeading).toBeVisible();
 
     await app.issues.searchGithub("#42");
@@ -316,16 +316,9 @@ test.describe("Tier 1 — F8 Standalone Issue Browsers & Lifecycle Core Flows", 
 
     await expect(app.taskHeader.archivedBadge).toBeVisible();
     await expect(app.sidebar.activeTasksCount).toHaveText("0");
-    await expect(app.sidebar.archivedToggle).toBeVisible();
-    await expect(app.sidebar.archivedToggle).toContainText("Archived (1)");
-    await expect(app.sidebar.archivedToggle).toContainText("▸");
-
-    await app.sidebar.toggleArchivedSection();
-    await expect(app.sidebar.archivedToggle).toContainText("▾");
-    await expect(app.sidebar.archivedTaskItem("SF-101")).toHaveAttribute(
-      "aria-current",
-      "page",
-    );
+    await expect(app.sidebar.emptyStateMessage).toBeVisible();
+    await expect(app.sidebar.taskItem("SF-101")).toHaveCount(0);
+    await expect(app.sidebar.archivedToggle).toHaveCount(0);
   });
 
   test("T1.5 Clean Archive & Remove Worktree from TimelineArchiveStep on merged PR", async ({
@@ -397,7 +390,7 @@ test.describe("Tier 2 — F8 Issue Browsers & Lifecycle Boundary & Error Cases",
       }),
     );
 
-    await app.sidebar.openAtlassianIssues();
+    await app.openAtlassianIssues();
     await expect(
       app.page.getByRole("heading", {
         level: 2,
@@ -411,7 +404,7 @@ test.describe("Tier 2 — F8 Issue Browsers & Lifecycle Boundary & Error Cases",
     const appB = await openAppPage();
     await appB.boot(createPopulatedSeed());
 
-    await appB.sidebar.openAtlassianIssues();
+    await appB.openAtlassianIssues();
 
     await appB.issues.searchJira("nonexistent");
     await expect(
@@ -446,7 +439,7 @@ test.describe("Tier 2 — F8 Issue Browsers & Lifecycle Boundary & Error Cases",
       }),
     );
 
-    await app.sidebar.openGithubIssues();
+    await app.openGithubIssues();
     await expect(
       app.page.getByRole("heading", {
         level: 2,
@@ -476,7 +469,7 @@ test.describe("Tier 2 — F8 Issue Browsers & Lifecycle Boundary & Error Cases",
       }),
     );
 
-    await appB.sidebar.openGithubIssues();
+    await appB.openGithubIssues();
 
     // Open an issue detail pane, trigger a search error, then switch repo -> clears detail, errors & results
     await appB.issues.searchGithub("#42");

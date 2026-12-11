@@ -48,7 +48,7 @@ test.describe("Tier 1 — F2 Projects Management Core Flows", () => {
     await expect(app.projects.main.getByText("npm")).toBeVisible();
     await expect(app.projects.javascriptBadges).toBeVisible();
     await expect(app.projects.pathButton(newPath)).toBeVisible();
-    await expect(app.sidebar.projectsButton).toContainText("1");
+    await expect(app.sidebar.projectsCount).toHaveText("1");
 
     const dialogCalls = await app.getCalls("plugin:dialog|open");
     expect(dialogCalls).toHaveLength(1);
@@ -126,7 +126,7 @@ test.describe("Tier 1 — F2 Projects Management Core Flows", () => {
     await expect(app.projects.heading).toBeVisible();
     await expect(app.projects.projectHeading("beta-lib")).toHaveCount(0);
     await expect(app.projects.projectHeading("klingkrunk")).toBeVisible();
-    await expect(app.sidebar.projectsButton).toContainText("1");
+    await expect(app.sidebar.projectsCount).toHaveText("1");
 
     const removeCalls = await app.getCalls("remove_project");
     expect(removeCalls).toHaveLength(1);
@@ -552,7 +552,7 @@ test.describe("Tier 2 — F2 Projects Boundary & Error Cases", () => {
       app.projects.main.getByText("Path does not exist: /bad/path"),
     ).toHaveCount(0);
     await expect(app.projects.projectHeading("klingkrunk")).toHaveCount(1);
-    await expect(app.sidebar.projectsButton).toContainText("1");
+    await expect(app.sidebar.projectsCount).toHaveText("1");
   });
 
   test("T2.3 Remove project guarded failure when referenced by tasks displays error alert in ProjectPage", async ({
@@ -568,7 +568,7 @@ test.describe("Tier 2 — F2 Projects Boundary & Error Cases", () => {
       "Cannot remove project while 1 task(s) still reference it. Delete those tasks first.",
     );
     await expect(app.projectPage.heading("klingkrunk")).toBeVisible();
-    await expect(app.sidebar.projectsButton).toContainText("1");
+    await expect(app.sidebar.projectsCount).toHaveText("1");
   });
 
   test("T2.4 Missing GitHub/Slack connectors render deep-links in ProjectPage Settings tab opening Settings Connectors tab", async ({
@@ -649,7 +649,7 @@ test.describe("Tier 2 — F2 Projects Boundary & Error Cases", () => {
     expect(state.projects[0].slack_connector_id).toBe("slack-1");
 
     // Remount ProjectPage and verify Settings tab reflects persisted assignments
-    await app.sidebar.openAtlassianIssues();
+    await app.sidebar.openIssueSpecs();
     await app.sidebar.openProjects();
     await app.projects.openProject("klingkrunk");
     await app.projectPage.selectSettings();
@@ -674,7 +674,7 @@ test.describe("Tier 2 — F2 Projects Boundary & Error Cases", () => {
       "Cannot remove project while 1 task(s) still reference it. Delete those tasks first.";
     await expect(app.projectPage.deleteError).toContainText(guardMsg);
 
-    await app.sidebar.openAtlassianIssues();
+    await app.sidebar.openIssueSpecs();
     await app.sidebar.openProjects();
     await expect(app.projects.main.getByText(guardMsg)).toHaveCount(0);
 
@@ -1412,7 +1412,7 @@ test.describe("Tier 2 — F2 Projects Boundary & Error Cases", () => {
     await expect(app.projectPage.pathValue).toHaveText(
       "/Users/dev/Projects/klingkrunk",
     );
-    await expect(app.sidebar.projectsButton).toHaveAttribute(
+    await expect(app.sidebar.projectItem("klingkrunk")).toHaveAttribute(
       "aria-current",
       "page",
     );

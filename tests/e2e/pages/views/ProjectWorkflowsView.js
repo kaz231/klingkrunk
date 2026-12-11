@@ -34,7 +34,7 @@ export class ProjectWorkflowsView {
   constructor(page) {
     this.page = page;
     this.main = page.locator("main");
-    this.backToProjectsButton = page.getByRole("button", {
+    this.backToProjectsButton = this.main.getByRole("button", {
       name: "Projects",
       exact: true,
     });
@@ -223,7 +223,7 @@ export class ProjectWorkflowsView {
   }
 
   backButton(label) {
-    return this.page.getByRole("button", { name: label, exact: true });
+    return this.main.getByRole("button", { name: label, exact: true });
   }
 
   async backTo(label) {

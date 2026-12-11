@@ -1,0 +1,171 @@
+import { cleanup, fireEvent, render, screen } from "@testing-library/svelte";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import Sidebar from "./Sidebar.svelte";
+import { APP_VIEW } from "./appViews.js";
+
+function makeProject(id, overrides = {}) {
+  return {
+    id,
+    name: `project-${id}`,
+    path: `/repos/project-${id}`,
+    created_at: `2026-11-0${id}T10:00:00Z`,
+    updated_at: `2026-11-0${id}T10:00:00Z`,
+    ...overrides,
+  };
+}
+
+function makeTask(id, overrides = {}) {
+  return {
+    id,
+    project_id: 1,
+    project_name: "project-1",
+    issue_key: `SF-${id}`,
+    issue_summary: `Task ${id}`,
+    worktree_name: `feat-sf-${id}`,
+    archived_at: null,
+    created_at: "2026-11-28T10:00:00Z",
+    updated_at: "2026-11-28T10:00:00Z",
+    ...overrides,
+  };
+}
+
+describe("Sidebar", () => {
+  afterEach(() => {
+    cleanup();
+  });
+
+  it("shows simple empty text when no active tasks exist even if archived tasks are present", () => {
+    const archivedTask = makeTask(1, { archived_at: "2026-11-28T12:00:00Z" });
+    render(Sidebar, {
+      props: {
+        tasks: [archivedTask],
+        projects: [],
+      },
+    });
+
+    expect(screen.getByTestId("active-tasks-count").textContent?.trim()).toBe(
+      "0",
+    );
+    expect(screen.getByText("No tasks are executed right now")).toBeTruthy();
+    expect(screen.queryByText("No tasks yet")).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Archived/ })).toBeNull();
+    expect(screen.queryByTestId("archived-task-item")).toBeNull();
+  });
+
+  it("renders only active tasks and hides Atlassian Issues and GitHub Issues links", () => {
+    const active = makeTask(1, {
+      issue_key: "SF-101",
+      issue_summary: "Active",
+    });
+    const archived = makeTask(2, {
+      issue_key: "SF-102",
+      issue_summary: "Archived",
+      archived_at: "2026-11-28T12:00:00Z",
+    });
+
+    render(Sidebar, {
+      props: {
+        tasks: [active, archived],
+        selectedTaskId: 1,
+        activeView: APP_VIEW.TASK,
+      },
+    });
+
+    expect(screen.getByTestId("active-tasks-count").textContent?.trim()).toBe(
+      "1",
+    );
+    expect(screen.getAllByTestId("task-item")).toHaveLength(1);
+    expect(screen.getByText("SF-101")).toBeTruthy();
+    expect(screen.queryByText("SF-102")).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Archived/ })).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Atlassian Issues" }),
+    ).toBeNull();
+    expect(screen.queryByRole("button", { name: "GitHub Issues" })).toBeNull();
+    expect(screen.getByRole("button", { name: /^Issue Specs/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Settings" })).toBeTruthy();
+  });
+
+  it("renders up to 5 recent projects sorted by latest workflow execution then created_at and wires actions", async () => {
+    const projects = [1, 2, 3, 4, 5, 6].map((id) =>
+      makeProject(id, {
+        name: `repo-${id}`,
+        created_at: `2026-11-${10 + id}T10:00:00Z`,
+      }),
+    );
+    const tasks = [
+      makeTask(10, {
+        project_id: 2,
+        project_name: "repo-2",
+        created_at: "2026-11-25T10:00:00Z",
+        latest_execution_at: "2026-11-26T10:00:00Z",
+        archived_at: "2026-11-27T00:00:00Z",
+      }),
+      makeTask(11, {
+        project_id: 1,
+        project_name: "repo-1",
+        created_at: "2026-11-24T10:00:00Z",
+        latest_execution_at: "2026-11-24T12:00:00Z",
+      }),
+    ];
+
+    const onSelectProject = vi.fn();
+    const onSelectProjects = vi.fn();
+    const onAddProject = vi.fn();
+
+    render(Sidebar, {
+      props: {
+        tasks,
+        projects,
+        activeView: APP_VIEW.PROJECTS,
+        selectedProjectId: 2,
+        onSelectProject,
+        onSelectProjects,
+        onAddProject,
+      },
+    });
+
+    expect(screen.getByTestId("projects-count").textContent?.trim()).toBe("6");
+
+    const projectItems = screen.getAllByTestId("sidebar-project-item");
+    expect(projectItems).toHaveLength(5);
+    // Expected order: repo-2 (Nov 26 exec), repo-1 (Nov 24 exec), then repo-6, repo-5, repo-4 by created_at desc
+    expect(projectItems.map((el) => el.textContent?.trim())).toEqual([
+      "repo-2",
+      "repo-1",
+      "repo-6",
+      "repo-5",
+      "repo-4",
+    ]);
+    expect(projectItems[0].getAttribute("aria-current")).toBe("page");
+    expect(
+      screen.getByTestId("projects-see-all").getAttribute("aria-current"),
+    ).toBeNull();
+
+    await fireEvent.click(projectItems[1]);
+    expect(onSelectProject).toHaveBeenCalledWith(1);
+
+    await fireEvent.click(screen.getByTestId("projects-see-all"));
+    expect(onSelectProjects).toHaveBeenCalledTimes(1);
+
+    await fireEvent.click(screen.getByRole("button", { name: "Add project" }));
+    expect(onAddProject).toHaveBeenCalledTimes(1);
+  });
+
+  it("marks See all as current page when ProjectsPanel is active", () => {
+    render(Sidebar, {
+      props: {
+        projects: [makeProject(1, { name: "alpha" })],
+        activeView: APP_VIEW.PROJECTS,
+        selectedProjectId: null,
+      },
+    });
+
+    expect(
+      screen.getByTestId("projects-see-all").getAttribute("aria-current"),
+    ).toBe("page");
+    expect(
+      screen.getByTestId("sidebar-project-item").getAttribute("aria-current"),
+    ).toBeNull();
+  });
+});
