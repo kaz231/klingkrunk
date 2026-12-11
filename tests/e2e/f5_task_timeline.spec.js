@@ -632,7 +632,16 @@ test.describe("Tier 1 — F5 Task Execution Timeline Core Flows", () => {
 
     await app.taskHeader.openPrDetails();
     await expect(app.drawer.pr.commentsBadge).toHaveText("3/5 resolved");
-    await expect(app.drawer.pr.commentsBadge).toHaveClass(/slate/);
+    await expect(app.drawer.pr.commentsBadge).toHaveAttribute(
+      "data-variant",
+      "neutral",
+    );
+    await expect(app.drawer.pr.commentsBadge).toHaveClass(
+      /bg-surface-elevated/,
+    );
+    await expect(app.drawer.pr.commentsBadge).not.toHaveClass(
+      /bg-status-success-subtle/,
+    );
     await expect(
       app.drawer.pr.commentResolutionBadges("Resolved"),
     ).toBeVisible();
@@ -658,7 +667,16 @@ test.describe("Tier 1 — F5 Task Execution Timeline Core Flows", () => {
     await expect(badge).toHaveClass(/bg-status-success-subtle/);
     await expect(badge).not.toHaveClass(/bg-surface-elevated/);
     await expect(app.drawer.pr.commentsBadge).toHaveText("5/5 resolved");
-    await expect(app.drawer.pr.commentsBadge).toHaveClass(/emerald/);
+    await expect(app.drawer.pr.commentsBadge).toHaveAttribute(
+      "data-variant",
+      "success",
+    );
+    await expect(app.drawer.pr.commentsBadge).toHaveClass(
+      /bg-status-success-subtle/,
+    );
+    await expect(app.drawer.pr.commentsBadge).not.toHaveClass(
+      /bg-surface-elevated/,
+    );
     await expect(
       app.drawer.pr.commentResolutionBadges("Unresolved"),
     ).toHaveCount(0);
