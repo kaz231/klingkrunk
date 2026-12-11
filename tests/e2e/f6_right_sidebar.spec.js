@@ -778,4 +778,169 @@ test.describe("Tier 2 — F6 Right Sidebar Boundary & Error Cases", () => {
     );
     await expect(app.drawer.pr.root).toContainText("by @octocat");
   });
+
+  test("T2.8 Mode 4 (pr): renders review and comment bodies as sanitized Markdown and omits empty review body", async ({
+    app,
+  }) => {
+    const prWithMarkdown = createPrDetails({
+      reviews: [
+        {
+          id: 501,
+          author: "reviewer1",
+          state: "CHANGES_REQUESTED",
+          submitted_at: "2026-11-28T10:15:00Z",
+          html_url:
+            "https://github.com/acme/klingkrunk/pull/88#pullrequestreview-501",
+          body: [
+            "## Review Summary",
+            "",
+            "Check **null guards** and *redirect* handling in [Auth Guide](https://docs.example.com/auth).",
+            "",
+            "- Preserve query string",
+            "- Handle empty path",
+            "",
+            "> Do not drop parameters silently.",
+            "",
+            "| Area | State |",
+            "| --- | --- |",
+            "| Redirect | Needs fix |",
+            "",
+            "```js",
+            "const next = req.url;",
+            "```",
+            "",
+            '<script>alert("xss")</script>',
+            "[blocked](javascript:alert(1))",
+          ].join("\n"),
+        },
+        {
+          id: 502,
+          author: "reviewer2",
+          state: "APPROVED",
+          submitted_at: "2026-11-28T10:20:00Z",
+          html_url:
+            "https://github.com/acme/klingkrunk/pull/88#pullrequestreview-502",
+          body: "",
+        },
+      ],
+      comments_count: 1,
+      resolved_comments_count: 0,
+      review_threads_count: 1,
+      comments: [
+        {
+          id: 601,
+          author: "reviewer1",
+          kind: "review",
+          path: "src/auth.js",
+          line: 42,
+          is_resolved: false,
+          created_at: "2026-11-28T10:16:00Z",
+          html_url:
+            "https://github.com/acme/klingkrunk/pull/88#discussion_r601",
+          body: [
+            "### Comment Details",
+            "",
+            "Use `URLSearchParams` per [Spec](https://docs.example.com/spec).",
+            "",
+            "1. Parse URL safely",
+            "2. Return validated destination",
+            "",
+            "> Keep fallback strict.",
+            "",
+            "| Input | Expected |",
+            "| --- | --- |",
+            "| `?next=/home` | `/home` |",
+            "",
+            "```js",
+            "const params = new URLSearchParams(search);",
+            "```",
+            "",
+            '<img src="x" onerror="alert(1)">',
+            "[unsafe](javascript:alert(1))",
+          ].join("\n"),
+        },
+      ],
+    });
+
+    await app.boot(
+      createPopulatedSeed({
+        prDetailsByTask: { 1: prWithMarkdown },
+        prDetailsByUrl: { [prWithMarkdown.url]: prWithMarkdown },
+      }),
+    );
+
+    await app.taskHeader.openPrDetails();
+
+    const drawer = app.drawer.pr;
+    await expect(drawer.root).toBeVisible();
+
+    // Two reviews rendered, but only the non-empty review renders a review body block
+    await expect(drawer.reviewItems).toHaveCount(2);
+    await expect(drawer.reviewBodies).toHaveCount(1);
+
+    const reviewBody = drawer.reviewBodies.first();
+    await expect(
+      reviewBody.getByRole("heading", { level: 2, name: "Review Summary" }),
+    ).toBeVisible();
+    await expect(reviewBody.locator("strong")).toHaveText("null guards");
+    await expect(reviewBody.locator("em")).toHaveText("redirect");
+    await expect(reviewBody.locator("ul li").first()).toContainText(
+      "Preserve query string",
+    );
+    await expect(reviewBody.locator("blockquote")).toContainText(
+      "Do not drop parameters silently.",
+    );
+    await expect(reviewBody.locator("table th").first()).toHaveText("Area");
+    await expect(reviewBody.locator("table td").first()).toHaveText("Redirect");
+    await expect(reviewBody.locator("pre code")).toHaveText(
+      "const next = req.url;",
+    );
+    const reviewLink = reviewBody.getByRole("link", { name: "Auth Guide" });
+    await expect(reviewLink).toHaveAttribute(
+      "href",
+      "https://docs.example.com/auth",
+    );
+    await expect(reviewLink).toHaveAttribute("rel", "noopener noreferrer");
+
+    // Raw HTML escaped and unsafe URL rejected in review body
+    await expect(reviewBody.locator("script")).toHaveCount(0);
+    await expect(reviewBody).toContainText('<script>alert("xss")</script>');
+    await expect(reviewBody.getByRole("link", { name: "blocked" })).toHaveCount(
+      0,
+    );
+    await expect(reviewBody).toContainText("[blocked](javascript:alert(1))");
+
+    // Comment rendered via MarkdownContent with formatting and sanitization
+    await expect(drawer.commentItems).toHaveCount(1);
+    await expect(drawer.commentBodies).toHaveCount(1);
+
+    const commentBody = drawer.commentBodies.first();
+    await expect(
+      commentBody.getByRole("heading", { level: 3, name: "Comment Details" }),
+    ).toBeVisible();
+    await expect(commentBody.locator("p code")).toHaveText("URLSearchParams");
+    await expect(commentBody.locator("ol li").first()).toContainText(
+      "Parse URL safely",
+    );
+    await expect(commentBody.locator("blockquote")).toContainText(
+      "Keep fallback strict.",
+    );
+    await expect(commentBody.locator("table th").first()).toHaveText("Input");
+    await expect(commentBody.locator("pre code")).toHaveText(
+      "const params = new URLSearchParams(search);",
+    );
+    const commentLink = commentBody.getByRole("link", { name: "Spec" });
+    await expect(commentLink).toHaveAttribute(
+      "href",
+      "https://docs.example.com/spec",
+    );
+    await expect(commentLink).toHaveAttribute("rel", "noopener noreferrer");
+
+    await expect(commentBody.locator("img")).toHaveCount(0);
+    await expect(commentBody).toContainText('<img src="x" onerror="alert(1)">');
+    await expect(commentBody.getByRole("link", { name: "unsafe" })).toHaveCount(
+      0,
+    );
+    await expect(commentBody).toContainText("[unsafe](javascript:alert(1))");
+  });
 });
