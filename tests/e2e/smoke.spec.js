@@ -18,7 +18,7 @@ test.describe("Smoke Suite (Built dist/ + Mocked Tauri IPC)", () => {
   }) => {
     await app.boot(createEmptySeed());
 
-    await expect(app.sidebar.brand).toBeVisible();
+    await expect(app.titleBar.brand).toBeVisible();
     await expect(app.timeline.emptyStateHeading).toBeVisible();
     await expect(app.footer.text("GitHub: Idle")).toBeVisible();
     await expect(app.footer.text("· 0 PRs")).toBeVisible();

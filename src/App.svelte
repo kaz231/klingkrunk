@@ -27,6 +27,7 @@
     TOAST_TYPE,
   } from "$lib/ui";
   import Sidebar from "./lib/Sidebar.svelte";
+  import TitleBar from "./lib/TitleBar.svelte";
   import SettingsDialog from "./lib/SettingsDialog.svelte";
   import CreateTaskDialog from "./lib/CreateTaskDialog.svelte";
   import DeleteTaskDialog from "./lib/DeleteTaskDialog.svelte";
@@ -333,6 +334,15 @@
 <div
   class="flex h-screen flex-col overflow-hidden bg-surface-canvas text-text-primary"
 >
+  <TitleBar
+    projects={projectsStore.projects}
+    canGoBack={router.canGoBack}
+    canGoForward={router.canGoForward}
+    onBack={() => router.back()}
+    onForward={() => router.forward()}
+    onSelectProject={(project) => openProjectDetail(project.id)}
+  />
+
   <div class="flex min-h-0 flex-1 overflow-hidden">
     <Sidebar
       tasks={tasksStore.tasks}
@@ -341,8 +351,6 @@
       issueSpecsCount={issueSpecsStore.specs.length}
       selectedTaskId={tasksStore.selectedTaskId}
       {activeView}
-      canGoBack={router.canGoBack}
-      canGoForward={router.canGoForward}
       atlassianConnected={connectorsStore.atlassianConnected}
       githubConnected={connectorsStore.githubConnected}
       loading={tasksStore.loading}
@@ -357,8 +365,6 @@
       }}
       onSelectIssues={() => router.navigate(APP_VIEW.ISSUES)}
       onSelectGithubIssues={() => router.navigate(APP_VIEW.GITHUB_ISSUES)}
-      onBack={() => router.back()}
-      onForward={() => router.forward()}
       onAddTask={() => (createTaskOpen = true)}
       onOpenSettings={() => (settingsOpen = true)}
     />
