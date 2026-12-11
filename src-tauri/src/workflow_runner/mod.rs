@@ -246,6 +246,9 @@ pub trait WorkflowMcpBridge: Send + Sync {
 
 pub trait ClaudeHooksPreparer: Send + Sync {
     fn prepare_claude_hooks(&self, task_id: i64, step_key: &str) -> (u16, Option<PathBuf>);
+    fn approval_hook_env(&self) -> crate::approval::ApprovalHookEnv {
+        crate::approval::ApprovalHookEnv::default()
+    }
     fn collect_worktree_transcripts(
         &self,
         task_id: i64,

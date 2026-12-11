@@ -1,4 +1,5 @@
 pub mod ai_agent;
+pub mod approval;
 pub mod atlassian_mcp;
 pub mod coding_agents;
 pub mod db;
@@ -1194,6 +1195,9 @@ pub fn run() {
             let telemetry_state = tauri_adapters::start_telemetry_server(app.handle().clone())
                 .map_err(std::io::Error::other)?;
             app.manage(telemetry_state);
+            let approval_broker_state = tauri_adapters::start_approval_broker(app.handle().clone())
+                .map_err(std::io::Error::other)?;
+            app.manage(approval_broker_state);
             let pr_poller_state = tauri_adapters::start_pr_poller(app.handle().clone());
             app.manage(pr_poller_state);
             notifications::init(
@@ -1296,6 +1300,7 @@ pub fn run() {
             slack_mcp::disconnect_slack_account,
             slack_mcp::set_project_slack_account,
             tauri_adapters::retry_slack_notification_step,
+            tauri_adapters::resolve_approval,
             tauri_adapters::list_llm_models,
             tauri_adapters::download_llm_model,
             tauri_adapters::cancel_llm_download,

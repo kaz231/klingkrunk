@@ -3,8 +3,8 @@ use super::engine::{WorkflowExecutionStep, WorkflowRunner};
 use super::shell::stream_command_for_step;
 use crate::coding_agents::{
     AgyDeniedAction, CodingAgentId, PERMISSION_MODE_ACCEPT_EDITS, PERMISSION_MODE_ACCEPT_EDITS_CLI,
-    PERMISSION_MODE_BYPASS, PERMISSION_MODE_PLAN, PERMISSION_MODE_SKIP_PERMISSIONS_CLI,
-    augmented_path_env, format_antigravity_denied_actions, resolve_antigravity_binary,
+    PERMISSION_MODE_PLAN, augmented_path_env, format_antigravity_denied_actions,
+    resolve_antigravity_binary,
 };
 use crate::workflow_spec;
 use serde::Deserialize;
@@ -31,9 +31,6 @@ pub(crate) fn build_antigravity_args(
         PERMISSION_MODE_PLAN => {
             args.push("--mode".to_string());
             args.push(PERMISSION_MODE_PLAN.to_string());
-        }
-        PERMISSION_MODE_BYPASS | PERMISSION_MODE_SKIP_PERMISSIONS_CLI => {
-            args.push("--dangerously-skip-permissions".to_string());
         }
         _ => {}
     }
@@ -214,9 +211,18 @@ pub(crate) fn run_antigravity_step_with_binary(
     binary: &Path,
 ) -> bool {
     let path_env = augmented_path_env(binary);
+    let approval_env = runner.hooks.approval_hook_env();
+    let _ = crate::approval::write_agy_workspace_configs(
+        Path::new(worktree_path),
+        approval_env.hook_shim_path.as_deref(),
+    );
+    let approval_vars =
+        crate::approval::build_approval_env_vars(task_id, &item.step_key, &approval_env);
 
     if config.interactive {
         let args = build_antigravity_args(config, false);
+        let mut extra_env = vec![("PATH", path_env)];
+        extra_env.extend(approval_vars);
         return run_interactive_agent_pty(
             runner,
             task_id,
@@ -225,7 +231,7 @@ pub(crate) fn run_antigravity_step_with_binary(
             CodingAgentId::Antigravity.display_name(),
             binary,
             &args,
-            &[("PATH", path_env)],
+            &extra_env,
         );
     }
 
@@ -238,6 +244,9 @@ pub(crate) fn run_antigravity_step_with_binary(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    for (k, v) in approval_vars {
+        command.env(k, v);
+    }
 
     stream_command_for_step(runner, task_id, &item.step_key, &item.command, command)
 }
@@ -319,7 +328,7 @@ mod tests {
         };
         assert_eq!(
             build_antigravity_args(&bypass_cfg, false),
-            vec!["--dangerously-skip-permissions", "-i", "Review PR"]
+            vec!["-i", "Review PR"]
         );
 
         let plan_cfg = workflow_spec::AiAgentConfig {

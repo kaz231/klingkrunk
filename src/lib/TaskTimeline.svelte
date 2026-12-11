@@ -10,6 +10,7 @@
   import { BADGE_SIZE, BADGE_VARIANT, Badge } from "$lib/ui";
   import { formatExactDate, formatRelativeTime } from "./date.js";
   import { formatCostUsd } from "./format.js";
+  import AgentApprovalDialog from "./task/AgentApprovalDialog.svelte";
   import TimelineArchiveStep from "./task/TimelineArchiveStep.svelte";
   import TimelineIssueUpdateNode from "./task/TimelineIssueUpdateNode.svelte";
   import { setTimelineFlowContext } from "./task/timelineFlowContext.js";
@@ -58,6 +59,7 @@
     task,
     steps = [],
     telemetryByStep = {},
+    pendingApprovalsByRunId = {},
     selectedStepKey = null,
     now = Date.now(),
     rerunningSetup = false,
@@ -71,6 +73,7 @@
     onRetryWorkflow,
     onRetrySlackNotification,
     onTriggerManualSubWorkflow,
+    onResolveApproval,
     onRefreshPr,
     archiving = false,
     onArchiveAndRemoveWorktree,
@@ -79,6 +82,35 @@
   let manualDialogTarget = $state(null);
   let manualSubmitting = $state(false);
   let manualSubmitError = $state("");
+
+  let activeApprovalDialog = $state(null);
+  let approvalSubmitting = $state(false);
+  let approvalSubmitError = $state("");
+
+  $effect(() => {
+    if (!activeApprovalDialog) return;
+    const stillPending = Object.values(pendingApprovalsByRunId).some((list) =>
+      list.some((item) => item.requestId === activeApprovalDialog.requestId),
+    );
+    if (!stillPending && !approvalSubmitting) {
+      activeApprovalDialog = null;
+      approvalSubmitError = "";
+    }
+  });
+
+  async function handleResolveApproval({ requestId, decision, feedback }) {
+    if (!onResolveApproval || approvalSubmitting) return;
+    approvalSubmitting = true;
+    approvalSubmitError = "";
+    try {
+      await onResolveApproval(requestId, decision, feedback);
+      activeApprovalDialog = null;
+    } catch (err) {
+      approvalSubmitError = String(err);
+    } finally {
+      approvalSubmitting = false;
+    }
+  }
 
   async function handleSubmitManualSubWorkflow({ subWorkflowId, prompt }) {
     if (!manualDialogTarget || !onTriggerManualSubWorkflow || manualSubmitting)
@@ -181,6 +213,15 @@
     },
     get onArchiveAndRemoveWorktree() {
       return onArchiveAndRemoveWorktree;
+    },
+    get pendingApprovalsByRunId() {
+      return pendingApprovalsByRunId;
+    },
+    get onOpenApprovalDialog() {
+      return (approval) => {
+        approvalSubmitError = "";
+        activeApprovalDialog = approval;
+      };
     },
   });
 </script>
@@ -290,6 +331,20 @@
       }
     }}
     onSubmit={handleSubmitManualSubWorkflow}
+  />
+
+  <AgentApprovalDialog
+    open={Boolean(activeApprovalDialog)}
+    approval={activeApprovalDialog}
+    submitting={approvalSubmitting}
+    submitError={approvalSubmitError}
+    onClose={() => {
+      if (!approvalSubmitting) {
+        activeApprovalDialog = null;
+        approvalSubmitError = "";
+      }
+    }}
+    onResolve={handleResolveApproval}
   />
 </section>
 

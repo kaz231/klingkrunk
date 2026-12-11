@@ -186,6 +186,7 @@
 
   const {
     terminalsStore,
+    approvalsStore,
     issueSpecsStore,
     projectsStore,
     connectorsStore,
@@ -499,6 +500,7 @@
           gitInfo={selectedTaskGitInfo}
           steps={tasksStore.selectedTaskSteps}
           telemetryByStep={tasksStore.selectedTaskTelemetryByStep}
+          pendingApprovalsByRunId={approvalsStore.pendingByRunId}
           errorMsg={tasksStore.errorMsg}
           {now}
           selectedStepKey={SIDEBAR_STEP_MODES.has(rightSidebar?.type)
@@ -543,6 +545,8 @@
             ? undefined
             : (stepKey) =>
                 tasksStore.handleRetrySlackNotification(selectedTask, stepKey)}
+          onResolveApproval={(requestId, decision, feedback) =>
+            approvalsStore.resolve(requestId, decision, feedback)}
           onTriggerManualSubWorkflow={selectedTask.archived_at
             ? undefined
             : (payload) =>

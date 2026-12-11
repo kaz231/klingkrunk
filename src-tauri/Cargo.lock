@@ -3884,6 +3884,7 @@ dependencies = [
  "cc",
  "criterion",
  "getrandom 0.3.4",
+ "glob",
  "http",
  "http-body-util",
  "httparse",
@@ -3891,6 +3892,7 @@ dependencies = [
  "hyper-util",
  "mistralrs",
  "portable-pty",
+ "regex",
  "reqwest 0.12.28",
  "rusqlite",
  "serde",
@@ -3902,6 +3904,7 @@ dependencies = [
  "tauri-plugin-opener",
  "tempfile",
  "tokio",
+ "toml 0.8.2",
  "tower",
  "url",
 ]

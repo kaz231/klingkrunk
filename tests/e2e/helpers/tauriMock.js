@@ -1333,6 +1333,23 @@ function tauriMockInitScript(initialSeed) {
       return step;
     },
 
+    resolve_approval: (args) => {
+      const { requestId, decision, feedback } = args ?? {};
+      const payload = {
+        requestId,
+        runId: "",
+        agent: "",
+        toolName: "",
+        target: "",
+        preview: "",
+        reason: "",
+        decision,
+        feedback: feedback ?? null,
+      };
+      emitEvent("agent://approval-resolved", payload);
+      return payload;
+    },
+
     trigger_manual_sub_workflow: (args) => {
       const taskId = args?.taskId;
       const stepKey = args?.stepKey;

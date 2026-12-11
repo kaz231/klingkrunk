@@ -18,7 +18,15 @@ export {
   onTerminalExitWithReady,
   onIssueDraftProgress,
   onGithubCredentialsExpired,
+  onAgentApprovalRequired,
+  onAgentApprovalResolved,
 } from "./events.js";
+
+export {
+  APPROVAL_AGENT,
+  APPROVAL_DECISION,
+  resolveApproval,
+} from "./approvals.js";
 
 export {
   listIssueSpecs,

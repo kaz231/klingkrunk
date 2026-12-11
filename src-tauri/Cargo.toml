@@ -4,6 +4,7 @@ version = "0.1.0"
 description = "KlingKrunk — AI-assisted software development orchestrator"
 authors = ["you"]
 edition = "2024"
+default-run = "klingkrunk-app"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
@@ -13,6 +14,14 @@ edition = "2024"
 # This seems to be only an issue on Windows, see https://github.com/rust-lang/cargo/issues/8519
 name = "klingkrunk_app_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
+
+[[bin]]
+name = "klingkrunk-app"
+path = "src/main.rs"
+
+[[bin]]
+name = "hook-shim"
+path = "src/bin/hook_shim.rs"
 
 [[bench]]
 name = "db_bench"
@@ -46,7 +55,10 @@ sha2 = "0.10"
 base64 = "0.22"
 getrandom = "0.3"
 url = "2"
-tokio = { version = "1", features = ["sync", "time", "macros", "rt"] }
+toml = "0.8"
+glob = "0.3"
+regex = "1"
+tokio = { version = "1", features = ["sync", "time", "macros", "rt", "net", "io-util", "rt-multi-thread"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 mistralrs = { version = "0.8", features = ["metal"], optional = true }

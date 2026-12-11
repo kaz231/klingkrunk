@@ -29,6 +29,7 @@ import * as notificationsApi from "./notifications.js";
 import * as systemApi from "./system.js";
 import * as eventsApi from "./events.js";
 import * as issueSpecsApi from "./issueSpecs.js";
+import * as approvalsApi from "./approvals.js";
 
 beforeEach(() => {
   invokeMock.mockReset();
@@ -666,7 +667,7 @@ describe("src/lib/api/ command wrappers", () => {
     );
   });
 
-  it("index.js re-exports every runtime function from all 10 api modules identically", () => {
+  it("index.js re-exports every runtime function from all 11 api modules identically", () => {
     const modules = [
       projectsApi,
       tasksApi,
@@ -678,6 +679,7 @@ describe("src/lib/api/ command wrappers", () => {
       systemApi,
       eventsApi,
       issueSpecsApi,
+      approvalsApi,
     ];
 
     const expectedKeys = [];

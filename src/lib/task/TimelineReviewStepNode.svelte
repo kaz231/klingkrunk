@@ -1,6 +1,9 @@
 <script>
   import { Handle, Position } from "@xyflow/svelte";
   import {
+    Alert,
+    ALERT_SIZE,
+    ALERT_VARIANT,
     BADGE_SIZE,
     BADGE_VARIANT,
     Badge,
@@ -8,6 +11,7 @@
     BUTTON_VARIANT,
     Button,
   } from "$lib/ui";
+  import { formatStepRunId } from "../stores/approvalsStore.svelte.js";
   import {
     formatDuration,
     formatExactDate,
@@ -31,6 +35,12 @@
   let stepTelemetry = $derived(data.telemetry ?? null);
   let isSelected = $derived(ctx.selectedStepKey === subStep?.step_key);
   let isFailed = $derived(subStep?.status === STEP_STATUS.FAILED);
+  let stepRunId = $derived(formatStepRunId(ctx.task?.id, subStep?.step_key));
+  let pendingApproval = $derived(
+    subStep?.status === STEP_STATUS.IN_PROGRESS && stepRunId
+      ? (ctx.pendingApprovalsByRunId?.[stepRunId]?.[0] ?? null)
+      : null,
+  );
 </script>
 
 <div class="relative w-full">
@@ -92,6 +102,33 @@
       <p class="mt-ui-1-5 truncate font-ui-mono text-caption text-text-muted">
         {subStep.subtitle ?? subStep.step_type}
       </p>
+
+      {#if pendingApproval}
+        <Alert
+          variant={ALERT_VARIANT.WARNING}
+          size={ALERT_SIZE.SM}
+          data-testid="step-approval-notice"
+          class="mt-ui-2 flex items-center justify-between gap-ui-1-5"
+        >
+          <span
+            class="truncate text-2xs font-semibold text-status-warning-text"
+          >
+            Approval required
+          </span>
+          <Button
+            variant={BUTTON_VARIANT.PRIMARY}
+            size={BUTTON_SIZE.SM}
+            data-testid="open-approval-dialog-btn"
+            class="rounded-ui-sm px-ui-1-5 py-0.5 text-2xs"
+            onclick={(e) => {
+              e.stopPropagation();
+              ctx.onOpenApprovalDialog?.(pendingApproval);
+            }}
+          >
+            Review
+          </Button>
+        </Alert>
+      {/if}
     </div>
 
     <div
