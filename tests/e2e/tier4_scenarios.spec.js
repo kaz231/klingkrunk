@@ -94,16 +94,18 @@ test.describe("Tier 4 — Real-World End-to-End Application Scenarios", () => {
     await expect(app.toast.root).toHaveCount(0);
     await settings.close();
 
-    // 2. Projects: add acme-web and assign GitHub & Slack accounts
+    // 2. Projects: add acme-web and assign GitHub & Slack accounts in ProjectPage Settings tab
     await app.sidebar.openProjects();
     await app.projects.addProject();
     await expect(app.projects.projectHeading("acme-web")).toBeVisible();
     await expect(app.sidebar.projectsButton).toContainText("1");
-    await app.projects.selectGithubAccount("acme-web", "gh-1");
-    await app.projects.selectSlackWorkspace("acme-web", "slack-1");
+    await app.projects.openProject("acme-web");
+    await app.projectPage.selectSettings();
+    await app.projectPage.selectGithubAccount("gh-1");
+    await app.projectPage.selectSlackWorkspace("slack-1");
 
     // 3. Workflows: author multi-step workflow with Slack sidekick
-    await app.projects.openWorkflows();
+    await app.projectPage.openWorkflows();
     await app.workflows.openWorktreeConfig();
     await expect(
       app.workflows.baseBranchSelect.locator("option[value='develop']"),

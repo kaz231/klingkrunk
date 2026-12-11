@@ -332,12 +332,12 @@ export function createProjectsStore(deps = {}) {
   }
 
   async function handleRemoveProject(projectId) {
-    if (disposed) return;
+    if (disposed) return { ok: false, error: "" };
     const reqEpoch = epoch;
     projectErrorMsg = "";
     try {
       await removeProject(projectId);
-      if (disposed || reqEpoch !== epoch) return;
+      if (disposed || reqEpoch !== epoch) return { ok: false, error: "" };
       projectsListReqSeq += 1;
       assignGithubSeqByProjectId[projectId] =
         (assignGithubSeqByProjectId[projectId] ?? 0) + 1;
@@ -355,14 +355,17 @@ export function createProjectsStore(deps = {}) {
       pullStatusByProject = restPullStatus;
       projects = projects.filter((p) => p.id !== projectId);
       deps.onClearProjectTabs?.(projectId, { resetActive: true });
+      return { ok: true };
     } catch (err) {
-      if (disposed || reqEpoch !== epoch) return;
+      if (disposed || reqEpoch !== epoch) return { ok: false, error: "" };
+      const message = err instanceof Error ? err.message : String(err);
       projectErrorMsg = String(err);
+      return { ok: false, error: message };
     }
   }
 
   async function handleAssignGithubAccount(projectId, connectorId) {
-    if (disposed) return;
+    if (disposed) return null;
     const reqEpoch = epoch;
     const reqSeq = (assignGithubSeqByProjectId[projectId] =
       (assignGithubSeqByProjectId[projectId] ?? 0) + 1);
@@ -376,7 +379,7 @@ export function createProjectsStore(deps = {}) {
         reqEpoch !== epoch ||
         assignGithubSeqByProjectId[projectId] !== reqSeq
       ) {
-        return;
+        return null;
       }
       projectsListReqSeq += 1;
       projects = projects.map((p) =>
@@ -396,22 +399,26 @@ export function createProjectsStore(deps = {}) {
         reqEpoch !== epoch ||
         assignGithubSeqByProjectId[projectId] !== reqSeq
       ) {
-        return;
+        return null;
       }
+      projectErrorMsg = "";
+      return { ok: true };
     } catch (err) {
       if (
         disposed ||
         reqEpoch !== epoch ||
         assignGithubSeqByProjectId[projectId] !== reqSeq
       ) {
-        return;
+        return null;
       }
+      const message = err instanceof Error ? err.message : String(err);
       projectErrorMsg = String(err);
+      return { ok: false, error: message };
     }
   }
 
   async function handleAssignSlackAccount(projectId, connectorId) {
-    if (disposed) return;
+    if (disposed) return null;
     const reqEpoch = epoch;
     const reqSeq = (assignSlackSeqByProjectId[projectId] =
       (assignSlackSeqByProjectId[projectId] ?? 0) + 1);
@@ -425,7 +432,7 @@ export function createProjectsStore(deps = {}) {
         reqEpoch !== epoch ||
         assignSlackSeqByProjectId[projectId] !== reqSeq
       ) {
-        return;
+        return null;
       }
       projectsListReqSeq += 1;
       projects = projects.map((p) =>
@@ -445,17 +452,21 @@ export function createProjectsStore(deps = {}) {
         reqEpoch !== epoch ||
         assignSlackSeqByProjectId[projectId] !== reqSeq
       ) {
-        return;
+        return null;
       }
+      projectErrorMsg = "";
+      return { ok: true };
     } catch (err) {
       if (
         disposed ||
         reqEpoch !== epoch ||
         assignSlackSeqByProjectId[projectId] !== reqSeq
       ) {
-        return;
+        return null;
       }
+      const message = err instanceof Error ? err.message : String(err);
       projectErrorMsg = String(err);
+      return { ok: false, error: message };
     }
   }
 

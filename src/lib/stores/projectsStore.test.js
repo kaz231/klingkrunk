@@ -160,13 +160,16 @@ describe("projectsStore", () => {
     ]);
 
     projectsApiMock.removeProject.mockResolvedValueOnce(undefined);
-    await store.handleRemoveProject(1);
+    expect(await store.handleRemoveProject(1)).toEqual({ ok: true });
     expect(store.projects.map((p) => p.id)).toEqual([2]);
     expect(onClearProjectTabs).toHaveBeenCalledTimes(1);
     expect(onClearProjectTabs).toHaveBeenCalledWith(1, { resetActive: true });
 
     projectsApiMock.removeProject.mockRejectedValueOnce(new Error("busy"));
-    await store.handleRemoveProject(2);
+    expect(await store.handleRemoveProject(2)).toEqual({
+      ok: false,
+      error: "busy",
+    });
     expect(store.projectErrorMsg).toContain("busy");
     expect(onClearProjectTabs).toHaveBeenCalledTimes(1);
   });
@@ -197,7 +200,7 @@ describe("projectsStore", () => {
       github_connector_id: null,
       slack_connector_id: "sl-1",
     });
-    await store.handleAssignGithubAccount(5, "");
+    expect(await store.handleAssignGithubAccount(5, "")).toEqual({ ok: true });
     expect(projectsApiMock.setProjectGithubAccount).toHaveBeenCalledWith(
       5,
       null,
@@ -212,13 +215,33 @@ describe("projectsStore", () => {
       github_connector_id: null,
       slack_connector_id: "sl-2",
     });
-    await store.handleAssignSlackAccount(5, "sl-2");
+    expect(await store.handleAssignSlackAccount(5, "sl-2")).toEqual({
+      ok: true,
+    });
     expect(projectsApiMock.setProjectSlackAccount).toHaveBeenCalledWith(
       5,
       "sl-2",
     );
     expect(onSlackAccountsChanged).toHaveBeenCalledTimes(1);
     expect(store.projects[0].slack_connector_id).toBe("sl-2");
+
+    projectsApiMock.setProjectGithubAccount.mockRejectedValueOnce(
+      new Error("GitHub account disabled"),
+    );
+    expect(await store.handleAssignGithubAccount(5, "gh-2")).toEqual({
+      ok: false,
+      error: "GitHub account disabled",
+    });
+    expect(store.projectErrorMsg).toContain("GitHub account disabled");
+
+    projectsApiMock.setProjectSlackAccount.mockRejectedValueOnce(
+      new Error("Slack workspace missing"),
+    );
+    expect(await store.handleAssignSlackAccount(5, "sl-3")).toEqual({
+      ok: false,
+      error: "Slack workspace missing",
+    });
+    expect(store.projectErrorMsg).toContain("Slack workspace missing");
 
     projectsApiMock.openProjectFolder.mockRejectedValueOnce("Missing folder");
     await store.openFolder("/missing");

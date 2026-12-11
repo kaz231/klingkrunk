@@ -389,8 +389,13 @@
             issueSpecs={issueSpecsStore.specs}
             connectorStatus={connectorsStore.connectorStatus}
             githubAccounts={connectorsStore.githubAccounts}
+            slackAccounts={connectorsStore.slackAccounts}
             onBack={() =>
-              router.navigate(toProjectRoute(navigateProjectBack(projectNav)))}
+              router.navigate(toProjectRoute(navigateProjectBack(projectNav)), {
+                onCommit: () => {
+                  projectsStore.setProjectErrorMsg("");
+                },
+              })}
             onOpenWorkflows={(project) =>
               router.navigate(
                 toProjectRoute(
@@ -399,6 +404,16 @@
               )}
             onOpenFolder={projectsStore.openFolder}
             onUpdateIssueSource={projectsStore.handleSetIssueSource}
+            onAssignGithubAccount={projectsStore.handleAssignGithubAccount}
+            onAssignSlackAccount={projectsStore.handleAssignSlackAccount}
+            onDeleteProject={async (id) => {
+              const result = await projectsStore.handleRemoveProject(id);
+              if (result?.ok) {
+                issueSpecsStore.refresh();
+                openProjectsView();
+              }
+              return result;
+            }}
             onRefreshGitState={projectsStore.refreshProjectGitControls}
             onSwitchBranch={projectsStore.switchProjectBranch}
             onPullBranch={projectsStore.pullProjectBranch}
@@ -431,27 +446,12 @@
             projects={projectsStore.projects}
             gitInfoByProject={projectsStore.gitInfoByProject}
             techInfoByProject={projectsStore.techInfoByProject}
-            githubAccounts={connectorsStore.githubAccounts}
-            slackAccounts={connectorsStore.slackAccounts}
             loading={tasksStore.loading}
             errorMsg={projectsStore.projectErrorMsg}
             {now}
             onAddProject={projectsStore.handleAddProject}
-            onRemoveProject={async (id) => {
-              await projectsStore.handleRemoveProject(id);
-              issueSpecsStore.refresh();
-            }}
             onOpenFolder={projectsStore.openFolder}
-            onAssignGithubAccount={projectsStore.handleAssignGithubAccount}
-            onAssignSlackAccount={projectsStore.handleAssignSlackAccount}
-            onOpenSettings={() => openSettings("connectors")}
             onOpenProject={(project) => openProjectDetail(project.id)}
-            onSelectProject={(project) =>
-              router.navigate(
-                toProjectRoute(
-                  openProjectWorkflowsNav(project.id, PROJECT_SUBVIEW.LIST),
-                ),
-              )}
           />
         {/if}
       {:else if activeView === APP_VIEW.ISSUE_SPECS}

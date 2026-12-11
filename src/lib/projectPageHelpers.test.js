@@ -2,7 +2,9 @@ import { describe, expect, it, vi } from "vitest";
 import {
   ARCHIVED_ITEM_FALLBACK,
   PROJECT_GIT_STATUS,
+  PROJECT_SETTINGS_TAB_ID,
   buildLocalBranchOptions,
+  buildProjectActionMenuItems,
   buildProjectNewTabMenuItems,
   buildProjectPageInfo,
   filterArchivedTasksForProject,
@@ -13,10 +15,15 @@ import {
   formatPrLinkLabel,
   formatProjectGitBranch,
   formatPullWarningTooltip,
+  formatSlackAccountOptionLabel,
   prepareArchivedTasks,
+  resolveActionErrorMessage,
   sortArchivedTasksNewestFirst,
 } from "./projectPageHelpers.js";
-import { ACTION_MENU_ITEM_TYPE } from "./ui/patterns/actionMenu.js";
+import {
+  ACTION_MENU_ITEM_TYPE,
+  ACTION_MENU_ITEM_VARIANT,
+} from "./ui/patterns/actionMenu.js";
 
 describe("formatProjectGitBranch", () => {
   it("formats a normal git branch", () => {
@@ -513,5 +520,80 @@ describe("buildProjectNewTabMenuItems", () => {
       id: "new-issue-spec",
       label: "New spec",
     });
+  });
+});
+
+describe("buildProjectActionMenuItems", () => {
+  it("builds a danger Delete menu item and invokes onDelete", () => {
+    const onDelete = vi.fn();
+    const items = buildProjectActionMenuItems({ onDelete });
+
+    expect(PROJECT_SETTINGS_TAB_ID).toBe("settings");
+    expect(items).toHaveLength(1);
+    expect(items[0]).toMatchObject({
+      id: "delete",
+      label: "Delete",
+      variant: ACTION_MENU_ITEM_VARIANT.DANGER,
+      disabled: false,
+      testId: "project-action-delete",
+    });
+
+    items[0].onSelect();
+    expect(onDelete).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows Deleting... and disables Delete while deletion is in flight", () => {
+    const items = buildProjectActionMenuItems({ deletingProject: true });
+    expect(items[0]).toMatchObject({
+      id: "delete",
+      label: "Deleting...",
+      variant: ACTION_MENU_ITEM_VARIANT.DANGER,
+      disabled: true,
+    });
+  });
+});
+
+describe("formatSlackAccountOptionLabel", () => {
+  it("formats workspace name with optional @account_name and falls back to id", () => {
+    expect(
+      formatSlackAccountOptionLabel({
+        id: "sl-1",
+        workspace_name: "Acme Eng",
+        account_name: "ada",
+      }),
+    ).toBe("Acme Eng (@ada)");
+    expect(
+      formatSlackAccountOptionLabel({
+        id: "sl-2",
+        workspace_name: "Platform",
+        account_name: null,
+      }),
+    ).toBe("Platform");
+    expect(
+      formatSlackAccountOptionLabel({
+        id: "sl-3",
+        workspace_name: null,
+        account_name: null,
+      }),
+    ).toBe("sl-3");
+    expect(formatSlackAccountOptionLabel(null)).toBe("");
+  });
+});
+
+describe("resolveActionErrorMessage", () => {
+  it("extracts messages from Error instances, store result objects, and strings", () => {
+    expect(resolveActionErrorMessage(new Error("Boom"))).toBe("Boom");
+    expect(resolveActionErrorMessage({ ok: false, error: "Store error" })).toBe(
+      "Store error",
+    );
+    expect(resolveActionErrorMessage("Raw string error")).toBe(
+      "Raw string error",
+    );
+    expect(resolveActionErrorMessage(false, "Fallback message")).toBe(
+      "Fallback message",
+    );
+    expect(
+      resolveActionErrorMessage({ ok: false, error: "" }, "Fallback message"),
+    ).toBe("Fallback message");
   });
 });

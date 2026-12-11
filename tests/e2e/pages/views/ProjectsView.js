@@ -7,45 +7,38 @@ export class ProjectsView {
       level: 2,
       name: "No projects added yet",
     });
+    this.grid = this.main.getByTestId("projects-grid");
+    this.cards = this.main.getByTestId("project-card");
     this.addProjectButtons = page.getByRole("button", { name: "Add Project" });
     this.addProjectButton = this.addProjectButtons.first();
     this.javascriptBadges = page.locator("img[alt='JavaScript']");
     this.goBadges = page.locator("img[alt='Go']");
     this.connectorSelects = this.main.locator("select");
+    this.workflowButtons = this.main.getByRole("button", {
+      name: /Workflows/i,
+    });
+    this.openButtons = this.main.getByRole("button", {
+      name: /^Open( project)?$/i,
+    });
+    this.removeButtons = this.main.getByRole("button", {
+      name: /Remove project/i,
+    });
   }
 
   projectHeading(name) {
     return this.page.getByRole("heading", { level: 2, name });
   }
 
+  projectCard(name) {
+    return this.cards.filter({ has: this.projectHeading(name) });
+  }
+
+  projectCardTrigger(name) {
+    return this.projectCard(name).getByRole("button", { name, exact: true });
+  }
+
   pathButton(projectPath) {
     return this.page.getByRole("button", { name: projectPath });
-  }
-
-  removeButton(projectName) {
-    return this.page.getByRole("button", {
-      name: `Remove project ${projectName}`,
-    });
-  }
-
-  githubAccountSelect(projectName) {
-    return this.page.getByLabel(`GitHub account for ${projectName}`);
-  }
-
-  slackWorkspaceSelect(projectName) {
-    return this.page.getByLabel(`Slack workspace for ${projectName}`);
-  }
-
-  openProjectButton(projectName) {
-    return this.page.getByRole("button", {
-      name: `Open project ${projectName}`,
-    });
-  }
-
-  workflowsButton(index = 0) {
-    return this.page
-      .getByRole("button", { name: "Workflows", exact: true })
-      .nth(index);
   }
 
   detachedHeadBadge(refName) {
@@ -56,39 +49,15 @@ export class ProjectsView {
     await this.addProjectButton.click();
   }
 
-  async removeProject(projectName) {
-    await this.removeButton(projectName).click();
-  }
-
   async openProjectFolder(projectPath) {
     await this.pathButton(projectPath).click();
   }
 
   async openProject(projectName) {
-    await this.openProjectButton(projectName).click();
+    await this.projectCard(projectName).click();
   }
 
-  async openWorkflows(index = 0) {
-    await this.workflowsButton(index).click();
-  }
-
-  async selectGithubAccount(projectName, value) {
-    await this.githubAccountSelect(projectName).selectOption(value);
-  }
-
-  async selectSlackWorkspace(projectName, value) {
-    await this.slackWorkspaceSelect(projectName).selectOption(value);
-  }
-
-  async clickConnectGithubInSettings() {
-    await this.page
-      .getByRole("button", { name: "Connect a GitHub account in Settings" })
-      .click();
-  }
-
-  async clickConnectSlackInSettings() {
-    await this.page
-      .getByRole("button", { name: "Connect a Slack workspace in Settings" })
-      .click();
+  async openProjectByIndex(index = 0) {
+    await this.cards.nth(index).click();
   }
 }

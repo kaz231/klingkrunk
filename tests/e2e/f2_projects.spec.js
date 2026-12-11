@@ -89,7 +89,7 @@ test.describe("Tier 1 — F2 Projects Management Core Flows", () => {
     await expect(app.projects.emptyStateHeading).toBeVisible();
   });
 
-  test("T1.3 Remove project succeeds when unreferenced by tasks", async ({
+  test("T1.3 Remove project via ProjectPage header ActionMenu succeeds when unreferenced by tasks", async ({
     app,
   }) => {
     const seed = createPopulatedSeed({
@@ -112,8 +112,18 @@ test.describe("Tier 1 — F2 Projects Management Core Flows", () => {
     await app.sidebar.openProjects();
 
     await expect(app.projects.projectHeading("beta-lib")).toBeVisible();
-    await app.projects.removeProject("beta-lib");
+    await app.projects.openProject("beta-lib");
+    await expect(app.projectPage.heading("beta-lib")).toBeVisible();
 
+    await app.projectPage.openActionsMenu();
+    await expect(app.projectPage.deleteActionItem).toBeVisible();
+    await expect(app.projectPage.deleteActionItem).toHaveAttribute(
+      "class",
+      /text-status-danger-text/,
+    );
+    await app.projectPage.deleteActionItem.click();
+
+    await expect(app.projects.heading).toBeVisible();
     await expect(app.projects.projectHeading("beta-lib")).toHaveCount(0);
     await expect(app.projects.projectHeading("klingkrunk")).toBeVisible();
     await expect(app.sidebar.projectsButton).toContainText("1");
@@ -123,7 +133,7 @@ test.describe("Tier 1 — F2 Projects Management Core Flows", () => {
     expect(removeCalls[0].args).toEqual({ id: 2 });
   });
 
-  test("T1.4 Open project folder invokes open_project_folder", async ({
+  test("T1.4 Open project folder invokes open_project_folder without navigating to ProjectPage", async ({
     app,
   }) => {
     await app.boot(createPopulatedSeed());
@@ -140,9 +150,11 @@ test.describe("Tier 1 — F2 Projects Management Core Flows", () => {
     });
     const state = await app.getMockState();
     expect(state.openedFolders).toContain("/Users/dev/Projects/klingkrunk");
+    await expect(app.projectPage.root).toHaveCount(0);
+    await expect(app.projects.heading).toBeVisible();
   });
 
-  test("T1.5 Assign and unassign GitHub account and Slack workspace dropdowns", async ({
+  test("T1.5 Assign and unassign GitHub account and Slack workspace in ProjectPage Settings tab", async ({
     app,
   }) => {
     const seed = createPopulatedSeed({
@@ -173,12 +185,19 @@ test.describe("Tier 1 — F2 Projects Management Core Flows", () => {
     await app.boot(seed);
 
     await app.sidebar.openProjects();
+    await app.projects.openProject("klingkrunk");
+    await app.projectPage.selectSettings();
+    await expect(app.projectPage.settingsTab).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    await expect(app.projectPage.settingsPanel).toBeVisible();
     await app.clearCalls();
 
-    await app.projects.selectGithubAccount("klingkrunk", "gh-2");
-    await app.projects.selectGithubAccount("klingkrunk", "");
-    await app.projects.selectSlackWorkspace("klingkrunk", "slack-2");
-    await app.projects.selectSlackWorkspace("klingkrunk", "");
+    await app.projectPage.selectGithubAccount("gh-2");
+    await app.projectPage.selectGithubAccount("");
+    await app.projectPage.selectSlackWorkspace("slack-2");
+    await app.projectPage.selectSlackWorkspace("");
 
     await expect
       .poll(
@@ -204,22 +223,69 @@ test.describe("Tier 1 — F2 Projects Management Core Flows", () => {
     expect((await app.getCalls("list_slack_accounts")).length).toBe(2);
   });
 
-  test("T1.6 Workflows navigation opens ProjectWorkflowsView and Back returns to Projects", async ({
+  test("T1.6 Projects grid layout omits card action buttons/selects and supports card click and keyboard navigation", async ({
     app,
   }) => {
-    await app.boot(createPopulatedSeed());
+    await app.boot(
+      createPopulatedSeed({
+        projects: [
+          createProject({
+            id: 1,
+            name: "klingkrunk",
+            path: "/Users/dev/Projects/klingkrunk",
+            updated_at: "2026-11-28T10:00:00Z",
+          }),
+          createProject({
+            id: 2,
+            name: "beta-lib",
+            path: "/Users/dev/Projects/beta-lib",
+            updated_at: "2026-11-28T09:00:00Z",
+          }),
+          createProject({
+            id: 3,
+            name: "gamma-cli",
+            path: "/Users/dev/Projects/gamma-cli",
+            updated_at: "2026-11-28T08:00:00Z",
+          }),
+        ],
+      }),
+    );
 
     await app.sidebar.openProjects();
-    await app.projects.openWorkflows();
+    await expect(app.projects.grid).toBeVisible();
+    await expect(app.projects.cards).toHaveCount(3);
+    await expect(app.projects.connectorSelects).toHaveCount(0);
+    await expect(app.projects.workflowButtons).toHaveCount(0);
+    await expect(app.projects.openButtons).toHaveCount(0);
+    await expect(app.projects.removeButtons).toHaveCount(0);
 
-    await expect(app.workflows.heading("klingkrunk")).toBeVisible();
-    await expect(app.workflows.newWorkflowButton).toBeVisible();
-    await expect(app.workflows.backToProjectsButton).toBeVisible();
+    const gridLayout = await app.projects.grid.evaluate((el) => {
+      const style = el.ownerDocument.defaultView.getComputedStyle(el);
+      const cards = Array.from(
+        el.querySelectorAll('[data-testid="project-card"]'),
+      ).map((card) => card.getBoundingClientRect());
+      return {
+        display: style.display,
+        columns: style.gridTemplateColumns.split(" ").filter(Boolean).length,
+        firstTop: cards[0]?.top ?? 0,
+        secondTop: cards[1]?.top ?? 0,
+        firstLeft: cards[0]?.left ?? 0,
+        secondLeft: cards[1]?.left ?? 0,
+      };
+    });
+    expect(gridLayout.display).toBe("grid");
+    expect(gridLayout.columns).toBeGreaterThanOrEqual(2);
+    expect(gridLayout.secondTop).toBe(gridLayout.firstTop);
+    expect(gridLayout.secondLeft).toBeGreaterThan(gridLayout.firstLeft);
 
-    const wfCalls = await app.getCalls("list_project_workflows");
-    expect(wfCalls.some((c) => c.args.projectId === 1)).toBe(true);
+    // Keyboard activation on a card opens ProjectPage
+    const trigger = app.projects.projectCardTrigger("beta-lib");
+    await trigger.focus();
+    await expect(trigger).toBeFocused();
+    await app.page.keyboard.press("Enter");
 
-    await app.workflows.backToProjects();
+    await expect(app.projectPage.heading("beta-lib")).toBeVisible();
+    await app.projectPage.backToProjects();
     await expect(app.projects.heading).toBeVisible();
   });
 
@@ -377,15 +443,15 @@ test.describe("Tier 1 — F2 Projects Management Core Flows", () => {
     );
     await expect(app.projectPage.overviewPanel).toBeVisible();
 
-    // Open a new terminal tab, return to projects list, and remove beta-lib -> cleans up project terminal
+    // Open a new terminal tab and delete beta-lib from ProjectPage ActionMenu -> returns to Projects and cleans up terminal
     await app.projectPage.openTerminal();
     await expect
       .poll(async () => (await app.getCalls("spawn_terminal")).length)
       .toBe(3);
     const thirdId = (await app.getCalls("spawn_terminal"))[2].args.id;
 
-    await app.projectPage.backToProjects();
-    await app.projects.removeProject("beta-lib");
+    await app.projectPage.deleteProject();
+    await expect(app.projects.heading).toBeVisible();
     await expect
       .poll(async () => (await app.getCalls("close_terminal")).length)
       .toBe(3);
@@ -489,24 +555,23 @@ test.describe("Tier 2 — F2 Projects Boundary & Error Cases", () => {
     await expect(app.sidebar.projectsButton).toContainText("1");
   });
 
-  test("T2.3 Remove project guarded failure when referenced by tasks", async ({
+  test("T2.3 Remove project guarded failure when referenced by tasks displays error alert in ProjectPage", async ({
     app,
   }) => {
     await app.boot(createPopulatedSeed());
 
     await app.sidebar.openProjects();
-    await app.projects.removeProject("klingkrunk");
+    await app.projects.openProject("klingkrunk");
+    await app.projectPage.deleteProject();
 
-    await expect(
-      app.projects.main.getByText(
-        "Cannot remove project while 1 task(s) still reference it. Delete those tasks first.",
-      ),
-    ).toBeVisible();
-    await expect(app.projects.projectHeading("klingkrunk")).toBeVisible();
+    await expect(app.projectPage.deleteError).toContainText(
+      "Cannot remove project while 1 task(s) still reference it. Delete those tasks first.",
+    );
+    await expect(app.projectPage.heading("klingkrunk")).toBeVisible();
     await expect(app.sidebar.projectsButton).toContainText("1");
   });
 
-  test("T2.4 Missing GitHub/Slack connectors render deep-links opening Settings Connectors tab", async ({
+  test("T2.4 Missing GitHub/Slack connectors render deep-links in ProjectPage Settings tab opening Settings Connectors tab", async ({
     app,
   }) => {
     await app.boot(
@@ -514,20 +579,22 @@ test.describe("Tier 2 — F2 Projects Boundary & Error Cases", () => {
     );
 
     await app.sidebar.openProjects();
-    await expect(app.projects.connectorSelects).toHaveCount(0);
+    await app.projects.openProject("klingkrunk");
+    await app.projectPage.selectSettings();
+    await expect(app.projectPage.connectorSelects).toHaveCount(0);
 
-    await app.projects.clickConnectGithubInSettings();
+    await app.projectPage.clickConnectGithubInSettings();
     await expect(app.settingsDialog.root).toBeVisible();
     await expect(app.settingsDialog.connectorsHeading).toBeVisible();
     await app.settingsDialog.close();
     await expect(app.settingsDialog.root).toBeHidden();
 
-    await app.projects.clickConnectSlackInSettings();
+    await app.projectPage.clickConnectSlackInSettings();
     await expect(app.settingsDialog.root).toBeVisible();
     await expect(app.settingsDialog.connectorsHeading).toBeVisible();
   });
 
-  test("T2.5 Connector assignment IPC failures display error and preserve persisted assignment", async ({
+  test("T2.5 Connector assignment IPC failures display error in ProjectPage Settings tab and preserve persisted assignment", async ({
     app,
   }) => {
     const seed = createPopulatedSeed({
@@ -551,41 +618,43 @@ test.describe("Tier 2 — F2 Projects Boundary & Error Cases", () => {
     await app.boot(seed);
 
     await app.sidebar.openProjects();
+    await app.projects.openProject("klingkrunk");
+    await app.projectPage.selectSettings();
     await app.clearCalls();
 
     await app.failCommand(
       "set_project_github_account",
       "GitHub account disabled",
     );
-    await app.projects.selectGithubAccount("klingkrunk", "gh-2");
-    await expect(
-      app.projects.main.getByText("GitHub account disabled"),
-    ).toBeVisible();
+    await app.projectPage.selectGithubAccount("gh-2");
+    await expect(app.projectPage.connectorError).toContainText(
+      "GitHub account disabled",
+    );
+    await expect(app.projectPage.githubAccountSelect).toHaveValue("gh-1");
     expect(await app.getCalls("list_github_accounts")).toHaveLength(0);
 
     await app.failCommand(
       "set_project_slack_account",
       "Slack workspace missing",
     );
-    await app.projects.selectSlackWorkspace("klingkrunk", "slack-2");
-    await expect(
-      app.projects.main.getByText("Slack workspace missing"),
-    ).toBeVisible();
+    await app.projectPage.selectSlackWorkspace("slack-2");
+    await expect(app.projectPage.connectorError).toContainText(
+      "Slack workspace missing",
+    );
+    await expect(app.projectPage.slackWorkspaceSelect).toHaveValue("slack-1");
     expect(await app.getCalls("list_slack_accounts")).toHaveLength(0);
 
     const state = await app.getMockState();
     expect(state.projects[0].github_connector_id).toBe("gh-1");
     expect(state.projects[0].slack_connector_id).toBe("slack-1");
 
-    // Remount ProjectsPanel and verify select elements reflect persisted assignments
+    // Remount ProjectPage and verify Settings tab reflects persisted assignments
     await app.sidebar.openAtlassianIssues();
     await app.sidebar.openProjects();
-    await expect(app.projects.githubAccountSelect("klingkrunk")).toHaveValue(
-      "gh-1",
-    );
-    await expect(app.projects.slackWorkspaceSelect("klingkrunk")).toHaveValue(
-      "slack-1",
-    );
+    await app.projects.openProject("klingkrunk");
+    await app.projectPage.selectSettings();
+    await expect(app.projectPage.githubAccountSelect).toHaveValue("gh-1");
+    await expect(app.projectPage.slackWorkspaceSelect).toHaveValue("slack-1");
   });
 
   test("T2.6 projectErrorMsg clears on sidebar navigation and open_project_folder failure routes cleanly", async ({
@@ -598,11 +667,12 @@ test.describe("Tier 2 — F2 Projects Boundary & Error Cases", () => {
     );
 
     await app.sidebar.openProjects();
+    await app.projects.openProject("klingkrunk");
 
-    await app.projects.removeProject("klingkrunk");
+    await app.projectPage.deleteProject();
     const guardMsg =
       "Cannot remove project while 1 task(s) still reference it. Delete those tasks first.";
-    await expect(app.projects.main.getByText(guardMsg)).toBeVisible();
+    await expect(app.projectPage.deleteError).toContainText(guardMsg);
 
     await app.sidebar.openAtlassianIssues();
     await app.sidebar.openProjects();

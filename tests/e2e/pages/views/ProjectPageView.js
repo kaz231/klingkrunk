@@ -33,8 +33,31 @@ export class ProjectPageView {
     this.issueSourceError = this.header.getByTestId(
       "project-issue-source-error",
     );
+    this.actionsTrigger = this.header.getByTestId("project-actions-trigger");
+    this.actionsMenu = this.header.getByTestId("project-actions-menu");
+    this.deleteActionItem = this.actionsMenu.getByTestId(
+      "project-action-delete",
+    );
+    this.deleteError = this.header.getByTestId("project-delete-error");
     this.overviewPanel = this.root.getByTestId("project-overview-panel");
     this.archivedPanel = this.root.getByTestId("project-archived-panel");
+    this.settingsPanel = this.root.getByTestId("project-settings-panel");
+    this.githubAccountSelect = this.settingsPanel.getByTestId(
+      "project-settings-github-select",
+    );
+    this.slackWorkspaceSelect = this.settingsPanel.getByTestId(
+      "project-settings-slack-select",
+    );
+    this.connectorSelects = this.settingsPanel.locator("select");
+    this.connectorError = this.settingsPanel.getByTestId(
+      "project-settings-connector-error",
+    );
+    this.connectGithubButton = this.settingsPanel.getByTestId(
+      "project-settings-connect-github",
+    );
+    this.connectSlackButton = this.settingsPanel.getByTestId(
+      "project-settings-connect-slack",
+    );
     this.archivedList = this.archivedPanel.getByTestId("project-archived-list");
     this.archivedItems = this.archivedPanel.getByTestId(
       "archived-project-item",
@@ -48,6 +71,7 @@ export class ProjectPageView {
     this.tablist = this.root.getByRole("tablist", { name: "Project tabs" });
     this.overviewTab = this.tablist.getByRole("tab", { name: "Overview" });
     this.archivedTab = this.tablist.getByRole("tab", { name: "Archived" });
+    this.settingsTab = this.tablist.getByRole("tab", { name: "Settings" });
     this.newTabButton = this.tablist.getByTestId("project-new-tab-trigger");
     this.newTabMenu = page.getByTestId("project-new-tab-menu");
     this.newTabTerminalMenuItem = this.newTabMenu.getByRole("menuitem", {
@@ -109,6 +133,35 @@ export class ProjectPageView {
 
   async selectArchived() {
     await this.archivedTab.click();
+  }
+
+  async selectSettings() {
+    await this.settingsTab.click();
+  }
+
+  async selectGithubAccount(value) {
+    await this.githubAccountSelect.selectOption(value);
+  }
+
+  async selectSlackWorkspace(value) {
+    await this.slackWorkspaceSelect.selectOption(value);
+  }
+
+  async clickConnectGithubInSettings() {
+    await this.connectGithubButton.click();
+  }
+
+  async clickConnectSlackInSettings() {
+    await this.connectSlackButton.click();
+  }
+
+  async openActionsMenu() {
+    await this.actionsTrigger.click();
+  }
+
+  async deleteProject() {
+    await this.openActionsMenu();
+    await this.deleteActionItem.click();
   }
 
   archivedItem(issueKey) {
