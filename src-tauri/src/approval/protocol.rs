@@ -9,6 +9,7 @@ pub const EVENT_APPROVAL_RESOLVED: &str = "agent://approval-resolved";
 
 pub const APPROVAL_AGENT_CLAUDE: &str = "claude";
 pub const APPROVAL_AGENT_AGY: &str = "agy";
+pub const APPROVAL_TOOL_STOP: &str = "Stop";
 
 pub const DEFAULT_SOCKET_APP_NAME: &str = "klingkrunk";
 pub const DEFAULT_APPROVAL_TIMEOUT_SECS: u64 = 300;
@@ -67,6 +68,8 @@ pub struct ApprovalVerdict {
     pub decision: ApprovalDecision,
     #[serde(default)]
     pub feedback: Option<String>,
+    #[serde(default)]
+    pub system_denial: bool,
 }
 
 /// Event payload emitted for `agent://approval-required` and `agent://approval-resolved`.

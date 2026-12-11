@@ -249,6 +249,10 @@ pub trait ClaudeHooksPreparer: Send + Sync {
     fn approval_hook_env(&self) -> crate::approval::ApprovalHookEnv {
         crate::approval::ApprovalHookEnv::default()
     }
+    fn clear_step_approval_block(&self, _task_id: i64, _step_key: &str) {}
+    fn take_step_approval_block(&self, _task_id: i64, _step_key: &str) -> Option<String> {
+        None
+    }
     fn collect_worktree_transcripts(
         &self,
         task_id: i64,
@@ -610,11 +614,22 @@ pub(crate) mod test_fixtures {
     pub(crate) struct FakeClaudeHooksPreparer {
         pub(crate) port: u16,
         pub(crate) settings_path: Option<PathBuf>,
+        pub(crate) blocked_stops: Mutex<std::collections::HashMap<String, String>>,
     }
 
     impl ClaudeHooksPreparer for FakeClaudeHooksPreparer {
         fn prepare_claude_hooks(&self, _task_id: i64, _step_key: &str) -> (u16, Option<PathBuf>) {
             (self.port, self.settings_path.clone())
+        }
+
+        fn clear_step_approval_block(&self, task_id: i64, step_key: &str) {
+            let run_id = crate::approval::format_run_id(task_id, step_key);
+            self.blocked_stops.lock().unwrap().remove(&run_id);
+        }
+
+        fn take_step_approval_block(&self, task_id: i64, step_key: &str) -> Option<String> {
+            let run_id = crate::approval::format_run_id(task_id, step_key);
+            self.blocked_stops.lock().unwrap().remove(&run_id)
         }
 
         fn collect_worktree_transcripts(
@@ -635,6 +650,7 @@ pub(crate) mod test_fixtures {
         pub(crate) llm: Arc<FakeLlmCompleter>,
         pub(crate) pr_refresh: Arc<FakePrRefreshTrigger>,
         pub(crate) mcp: Arc<FakeMcpBridge>,
+        pub(crate) hooks: Arc<FakeClaudeHooksPreparer>,
         pub(crate) runner: WorkflowRunner,
     }
 
@@ -655,6 +671,7 @@ pub(crate) mod test_fixtures {
         let hooks = Arc::new(FakeClaudeHooksPreparer {
             port: 43123,
             settings_path: None,
+            blocked_stops: Mutex::new(std::collections::HashMap::new()),
         });
 
         let runner = WorkflowRunner {
@@ -665,7 +682,7 @@ pub(crate) mod test_fixtures {
             llm: Arc::clone(&llm) as Arc<dyn LlmCompleter>,
             pr_refresh: Arc::clone(&pr_refresh) as Arc<dyn PrRefreshTrigger>,
             mcp: Arc::clone(&mcp) as Arc<dyn WorkflowMcpBridge>,
-            hooks,
+            hooks: Arc::clone(&hooks) as Arc<dyn ClaudeHooksPreparer>,
             review_queue: Arc::new(super::ReviewExecutionQueue::new()),
         };
 
@@ -676,6 +693,7 @@ pub(crate) mod test_fixtures {
             llm,
             pr_refresh,
             mcp,
+            hooks,
             runner,
         }
     }

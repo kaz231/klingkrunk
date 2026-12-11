@@ -70,7 +70,26 @@ pub(crate) fn run_interactive_agent_pty(
     );
 
     let succeeded = rx.recv().unwrap_or(false);
+    let blocked_reason = runner
+        .hooks
+        .take_step_approval_block(task_id, &item.step_key);
     if succeeded {
+        if let Some(reason) = blocked_reason {
+            runner.emit_and_append_log(
+                task_id,
+                &item.step_key,
+                &format!(
+                    "\nInteractive {agent_display_name} session blocked from completion: {reason}\n"
+                ),
+            );
+            runner.finish_step(
+                task_id,
+                &item.step_key,
+                STEP_STATUS_FAILED,
+                Some(&item.command),
+            );
+            return false;
+        }
         runner.emit_and_append_log(
             task_id,
             &item.step_key,
@@ -306,6 +325,9 @@ pub(crate) fn run_ai_agent_step_with_binary(
     binary: &Path,
 ) -> bool {
     let path_env = augmented_path_env(binary);
+    runner
+        .hooks
+        .clear_step_approval_block(task_id, &item.step_key);
     let (telemetry_port, settings_path) =
         runner.hooks.prepare_claude_hooks(task_id, &item.step_key);
     let approval_env = runner.hooks.approval_hook_env();
@@ -725,5 +747,191 @@ mod tests {
                 .logs
                 .contains("Interactive Claude Code session completed")
         );
+    }
+
+    #[test]
+    fn interactive_ai_agent_step_blocks_completion_when_stop_approval_denied() {
+        let h = build_test_runner_harness();
+        let task_id = {
+            let conn = h.conn.lock().unwrap();
+            let task = seed_setup_test_task(&conn);
+            db::upsert_task_step(
+                &conn,
+                task.id,
+                "workflow_step_1",
+                "Implement",
+                "in_progress",
+                Some("Claude Code"),
+                "",
+                true,
+                false,
+            )
+            .unwrap();
+            task.id
+        };
+
+        let cfg = workflow_spec::AiAgentConfig {
+            agent: "claude".to_string(),
+            model: None,
+            effort: None,
+            permission_mode: "acceptEdits".to_string(),
+            sandbox: false,
+            interactive: true,
+            prompt: "Build feature".to_string(),
+        };
+        let step = WorkflowExecutionStep {
+            step_key: "workflow_step_1".to_string(),
+            step_type: "ai_agent".to_string(),
+            title: "Implement".to_string(),
+            command: "Claude Code".to_string(),
+            agent_config: Some(cfg),
+            github_config: None,
+            commit_push_config: None,
+            create_pr_config: None,
+            update_pr_description_config: None,
+            js_script_config: None,
+            js_install_config: None,
+            makefile_config: None,
+            slack_notification: None,
+            issue_update: None,
+        };
+
+        let run_id = crate::approval::format_run_id(task_id, "workflow_step_1");
+        h.hooks.blocked_stops.lock().unwrap().insert(
+            run_id,
+            "Approval denied by user without alternative instructions.".to_string(),
+        );
+
+        let ok = super::run_interactive_agent_pty(
+            &h.runner,
+            task_id,
+            &step,
+            "/tmp/wt",
+            "Claude Code",
+            Path::new("/usr/local/bin/claude"),
+            &["Build feature".to_string()],
+            &[],
+        );
+        assert!(!ok);
+
+        let conn = h.conn.lock().unwrap();
+        let persisted = db::get_task_step(&conn, task_id, "workflow_step_1")
+            .unwrap()
+            .unwrap();
+        assert_eq!(persisted.status, super::STEP_STATUS_FAILED);
+        assert!(persisted.logs.contains("blocked from completion"));
+        assert!(persisted.logs.contains("Approval denied by user"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn headless_ai_agent_step_waits_and_blocks_completion_when_stop_approval_denied() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = crate::test_support::tempdir().unwrap();
+        let started_flag = dir.path().join("started.flag");
+        let resume_flag = dir.path().join("resume.flag");
+        let fake_claude = dir.path().join("fake-claude.sh");
+        let script = format!(
+            "#!/bin/sh\ntouch '{}'\nwhile [ ! -f '{}' ]; do sleep 0.01; done\necho 'Hard stop: AGENTS.md prohibits modifying schema.rs'\nexit 0\n",
+            started_flag.display(),
+            resume_flag.display(),
+        );
+        std::fs::write(&fake_claude, script).unwrap();
+        std::fs::set_permissions(&fake_claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let h = build_test_runner_harness();
+        let task_id = {
+            let conn = h.conn.lock().unwrap();
+            let task = seed_setup_test_task(&conn);
+            db::upsert_task_step(
+                &conn,
+                task.id,
+                "workflow_step_1",
+                "Implement",
+                "in_progress",
+                Some("Claude Code"),
+                "",
+                true,
+                false,
+            )
+            .unwrap();
+            task.id
+        };
+
+        let cfg = workflow_spec::AiAgentConfig {
+            agent: "claude".to_string(),
+            model: None,
+            effort: None,
+            permission_mode: "acceptEdits".to_string(),
+            sandbox: false,
+            interactive: false,
+            prompt: "Build feature".to_string(),
+        };
+        let step = WorkflowExecutionStep {
+            step_key: "workflow_step_1".to_string(),
+            step_type: "ai_agent".to_string(),
+            title: "Implement".to_string(),
+            command: "Claude Code".to_string(),
+            agent_config: Some(cfg.clone()),
+            github_config: None,
+            commit_push_config: None,
+            create_pr_config: None,
+            update_pr_description_config: None,
+            js_script_config: None,
+            js_install_config: None,
+            makefile_config: None,
+            slack_notification: None,
+            issue_update: None,
+        };
+
+        let hooks = std::sync::Arc::clone(&h.hooks);
+        let conn_check = std::sync::Arc::clone(&h.conn);
+        let run_id = crate::approval::format_run_id(task_id, "workflow_step_1");
+        let controller = std::thread::spawn(move || {
+            for _ in 0..200 {
+                if started_flag.exists() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            assert!(started_flag.exists(), "fake agent did not start");
+
+            // Step must remain in_progress while waiting for approval decision
+            {
+                let conn = conn_check.lock().unwrap();
+                let current = db::get_task_step(&conn, task_id, "workflow_step_1")
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(current.status, "in_progress");
+            }
+
+            hooks.blocked_stops.lock().unwrap().insert(
+                run_id,
+                "Approval denied by user without alternative instructions.".to_string(),
+            );
+            std::fs::write(&resume_flag, "done").unwrap();
+        });
+
+        let ok = run_ai_agent_step_with_binary(
+            &h.runner,
+            task_id,
+            &step,
+            dir.path().to_str().unwrap(),
+            &cfg,
+            &fake_claude,
+        );
+        controller.join().unwrap();
+
+        assert!(
+            !ok,
+            "Headless agent step must not return success when stop approval is denied without instructions"
+        );
+        let conn = h.conn.lock().unwrap();
+        let persisted = db::get_task_step(&conn, task_id, "workflow_step_1")
+            .unwrap()
+            .unwrap();
+        assert_eq!(persisted.status, super::STEP_STATUS_FAILED);
+        assert!(persisted.logs.contains("blocked from completion"));
     }
 }

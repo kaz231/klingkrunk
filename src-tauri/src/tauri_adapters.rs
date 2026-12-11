@@ -1089,6 +1089,19 @@ impl ClaudeHooksPreparer for TauriClaudeHooksPreparer {
         }
     }
 
+    fn clear_step_approval_block(&self, task_id: i64, step_key: &str) {
+        if let Some(state) = self.app.try_state::<ApprovalBrokerState>() {
+            let run_id = crate::approval::format_run_id(task_id, step_key);
+            state.broker.clear_blocked_stop(&run_id);
+        }
+    }
+
+    fn take_step_approval_block(&self, task_id: i64, step_key: &str) -> Option<String> {
+        let state = self.app.try_state::<ApprovalBrokerState>()?;
+        let run_id = crate::approval::format_run_id(task_id, step_key);
+        state.broker.take_blocked_stop_reason(&run_id)
+    }
+
     fn collect_worktree_transcripts(
         &self,
         task_id: i64,

@@ -1,5 +1,6 @@
 use super::protocol::{
-    APPROVAL_AGENT_AGY, APPROVAL_AGENT_CLAUDE, ApprovalDecision, MAX_PREVIEW_CHARS,
+    APPROVAL_AGENT_AGY, APPROVAL_AGENT_CLAUDE, APPROVAL_TOOL_STOP, ApprovalDecision,
+    ApprovalVerdict, MAX_PREVIEW_CHARS,
 };
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -104,6 +105,16 @@ fn first_non_empty_string(obj: &Map<String, Value>, keys: &[&str]) -> Option<Str
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(ToString::to_string)
+}
+
+fn first_non_empty_field(candidates: &[Option<String>]) -> Option<String> {
+    candidates
+        .iter()
+        .flatten()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .next()
 }
 
 fn truncate_preview(raw: &str) -> String {
@@ -219,28 +230,101 @@ pub fn looks_like_approval_or_question_stop(message: &str) -> bool {
         return true;
     }
 
-    let lower = trimmed.to_ascii_lowercase();
+    let lower: String = trimmed
+        .to_ascii_lowercase()
+        .chars()
+        .filter(|&c| c != '`' && c != '*')
+        .collect();
     const APPROVAL_PHRASES: &[&str] = &[
         "requires approval",
         "require approval",
+        "requires your approval",
+        "requires explicit approval",
+        "requires user approval",
+        "requires manual approval",
+        "requires human approval",
+        "requires prior approval",
+        "approval required",
+        "approval is required",
+        "approval needed",
+        "approval is needed",
+        "needs approval",
+        "need approval",
         "need your approval",
         "needs your approval",
         "awaiting approval",
         "awaiting your approval",
         "waiting for approval",
         "waiting for your approval",
+        "waiting for human approval",
+        "waiting for user approval",
+        "waiting for explicit approval",
+        "without approval",
+        "without your approval",
+        "without explicit approval",
+        "without user approval",
+        "without manual approval",
+        "without prior approval",
         "please approve",
         "please confirm",
         "needs confirmation",
         "need confirmation",
+        "needs your confirmation",
+        "awaiting confirmation",
+        "awaiting your confirmation",
+        "waiting for confirmation",
+        "waiting for your confirmation",
+        "without confirmation",
+        "without your confirmation",
+        "without explicit confirmation",
+        "without user confirmation",
         "ask before",
         "stop and ask",
+        "stopping to ask",
+        "stopped to ask",
+        "stop before",
+        "stopped before",
+        "stopping before",
+        "must stop before",
+        "halted before",
+        "pausing before",
+        "paused before",
         "before i proceed",
         "before proceeding",
+        "cannot proceed without",
+        "can't proceed without",
+        "unable to proceed without",
+        "cannot proceed until",
+        "unable to proceed until",
+        "hard stop",
+        "hard-stop",
+        "stop condition",
+        "policy stop",
+        "policy approval",
+        "blocked pending approval",
+        "blocked on approval",
+        "paused for approval",
+        "stopped for approval",
+        "stopping for approval",
         "would you like me to",
+        "would you like to approve",
         "should i proceed",
+        "shall i proceed",
+        "may i proceed",
+        "can i proceed",
         "do you want me to",
+        "do you approve",
         "permission to",
+        "agents.md prohibits",
+        "agents.md forbids",
+        "per agents.md, i must stop",
+        "per agents.md, stopping",
+        "per agents.md, i cannot",
+        "blocked by agents.md",
+        "stopped per agents.md",
+        "stopping per agents.md",
+        "stop per agents.md",
+        "violates agents.md",
     ];
 
     APPROVAL_PHRASES.iter().any(|phrase| lower.contains(phrase))
@@ -309,21 +393,20 @@ pub fn normalize_hook_stdin(
             })
         }
         HookEvent::Stop => {
-            let message = payload
-                .last_assistant_message
-                .or(payload.message)
-                .or(payload.reason)
-                .or(payload.stop_reason)
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-                .or_else(|| {
-                    payload
-                        .transcript_path
-                        .as_deref()
-                        .map(Path::new)
-                        .and_then(read_last_assistant_message_from_transcript)
-                })
-                .unwrap_or_default();
+            let message = first_non_empty_field(&[
+                payload.last_assistant_message,
+                payload.message,
+                payload.reason,
+            ])
+            .or_else(|| {
+                payload
+                    .transcript_path
+                    .as_deref()
+                    .map(Path::new)
+                    .and_then(read_last_assistant_message_from_transcript)
+            })
+            .or_else(|| first_non_empty_field(&[payload.stop_reason]))
+            .unwrap_or_default();
 
             let requires_approval = looks_like_approval_or_question_stop(&message);
             let preview = truncate_preview(&message);
@@ -331,7 +414,7 @@ pub fn normalize_hook_stdin(
             Ok(NormalizedApprovalTrigger {
                 agent,
                 event,
-                tool_name: "Stop".to_string(),
+                tool_name: APPROVAL_TOOL_STOP.to_string(),
                 target: "Agent stopped for approval".to_string(),
                 preview,
                 reason: "Coding agent stopped and requested approval".to_string(),
@@ -411,6 +494,23 @@ pub fn format_hook_output(
     }
 }
 
+/// Formats hook stdout JSON from a broker `ApprovalVerdict`, ensuring system denials
+/// (such as timeouts or broker errors) on `Stop` hooks do not feed error strings back
+/// as alternative instructions to resume the agent.
+pub fn format_hook_verdict_output(
+    agent: HookAgent,
+    event: HookEvent,
+    verdict: &ApprovalVerdict,
+    default_reason: &str,
+) -> HookOutput {
+    let feedback = if event == HookEvent::Stop && verdict.system_denial {
+        None
+    } else {
+        verdict.feedback.as_deref()
+    };
+    format_hook_output(agent, event, verdict.decision, feedback, default_reason)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -430,15 +530,83 @@ mod tests {
     }
 
     #[test]
-    fn stop_with_normal_completion_does_not_require_approval() {
-        let stop_json = r#"{
-            "session_id": "s1",
+    fn stop_with_hard_stop_and_policy_messages_require_approval() {
+        let hard_stop_messages = [
+            "Hard stop: AGENTS.md prohibits modifying src-tauri/src/db/schema.rs.",
+            "Hit a hard-stop rule while preparing the SQLite migration.",
+            "**Approval Required:** Editing src-tauri/src/db/schema.rs cannot proceed without explicit approval.",
+            "Stop condition triggered for src-tauri/capabilities/default.json.",
+            "Blocked by AGENTS.md: cannot modify schema.rs without user confirmation.",
+            "Stopped before modifying Cargo.toml to add a new dependency.",
+            "Policy stop: adding a new npm dependency is gated. Cannot proceed until confirmed.",
+            "Per AGENTS.md, I must stop here and wait for confirmation before editing schema.rs.",
+            "`AGENTS.md` prohibits modifying `src-tauri/src/db/schema.rs`.",
+            "Blocked by `AGENTS.md`: modifying `src-tauri/src/db/schema.rs` is gated.",
+            "Per `AGENTS.md`, I cannot modify `src-tauri/src/db/schema.rs`.",
+            "Stopping per `AGENTS.md` before changing SQLite migrations.",
+            "**Approval** is required before modifying `src-tauri/src/db/schema.rs`.",
+        ];
+
+        for msg in hard_stop_messages {
+            let stop_json = serde_json::json!({
+                "session_id": "s1",
+                "hook_event_name": "Stop",
+                "last_assistant_message": msg,
+            })
+            .to_string();
+            let normalized = normalize_hook_stdin(HookAgent::Claude, None, &stop_json).unwrap();
+            assert_eq!(normalized.event, HookEvent::Stop);
+            assert!(
+                normalized.requires_approval,
+                "Expected hard-stop message to require approval: {msg}"
+            );
+        }
+    }
+
+    #[test]
+    fn stop_reads_transcript_when_primary_fields_blank_even_with_stop_reason() {
+        let dir = tempfile::tempdir().unwrap();
+        let transcript_path = dir.path().join("transcript.jsonl");
+        std::fs::write(
+            &transcript_path,
+            r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"Hard stop: AGENTS.md prohibits modifying src-tauri/src/db/schema.rs without explicit approval."}]}}"#,
+        )
+        .unwrap();
+
+        let stop_json = serde_json::json!({
             "hook_event_name": "Stop",
-            "last_assistant_message": "Implemented the fix and all unit tests pass."
-        }"#;
-        let normalized = normalize_hook_stdin(HookAgent::Claude, None, stop_json).unwrap();
-        assert_eq!(normalized.event, HookEvent::Stop);
-        assert!(!normalized.requires_approval);
+            "last_assistant_message": "   ",
+            "stop_reason": "end_turn",
+            "transcript_path": transcript_path,
+        })
+        .to_string();
+        let normalized = normalize_hook_stdin(HookAgent::Agy, None, &stop_json).unwrap();
+        assert!(normalized.requires_approval);
+        assert!(normalized.preview.contains("Hard stop"));
+    }
+
+    #[test]
+    fn stop_with_normal_completion_does_not_require_approval() {
+        let normal_messages = [
+            "Implemented the fix and all unit tests pass.",
+            "Updated the PR poller caching logic, checked AGENTS.md rules, and ran cargo test.",
+            "Updated the PR poller caching logic, checked `AGENTS.md` rules, and ran `cargo test`.",
+            "Added the approval dialog CTA and verified existing workflow steps complete normally.",
+        ];
+        for msg in normal_messages {
+            let stop_json = serde_json::json!({
+                "session_id": "s1",
+                "hook_event_name": "Stop",
+                "last_assistant_message": msg,
+            })
+            .to_string();
+            let normalized = normalize_hook_stdin(HookAgent::Claude, None, &stop_json).unwrap();
+            assert_eq!(normalized.event, HookEvent::Stop);
+            assert!(
+                !normalized.requires_approval,
+                "Normal completion should not require approval: {msg}"
+            );
+        }
     }
 
     #[test]
@@ -501,5 +669,15 @@ mod tests {
             "",
         );
         assert_eq!(deny_plain.stdout_json, "{}");
+
+        let timeout_verdict = ApprovalVerdict {
+            request_id: "req-timeout".to_string(),
+            decision: ApprovalDecision::Deny,
+            feedback: Some("Approval request timed out".to_string()),
+            system_denial: true,
+        };
+        let timeout_out =
+            format_hook_verdict_output(HookAgent::Claude, HookEvent::Stop, &timeout_verdict, "");
+        assert_eq!(timeout_out.stdout_json, "{}");
     }
 }

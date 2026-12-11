@@ -3862,6 +3862,7 @@ mod tests {
             hooks: Arc::new(FakeClaudeHooksPreparer {
                 port: 0,
                 settings_path: None,
+                blocked_stops: std::sync::Mutex::new(std::collections::HashMap::new()),
             }),
             review_queue: Arc::new(super::ReviewExecutionQueue::new()),
         };
@@ -3947,6 +3948,7 @@ mod tests {
             hooks: Arc::new(FakeClaudeHooksPreparer {
                 port: 0,
                 settings_path: None,
+                blocked_stops: std::sync::Mutex::new(std::collections::HashMap::new()),
             }),
             review_queue: Arc::new(super::ReviewExecutionQueue::new()),
         };

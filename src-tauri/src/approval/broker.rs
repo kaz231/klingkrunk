@@ -1,5 +1,5 @@
 use super::protocol::{
-    ApprovalDecision, ApprovalEventPayload, ApprovalRequest, ApprovalVerdict,
+    APPROVAL_TOOL_STOP, ApprovalDecision, ApprovalEventPayload, ApprovalRequest, ApprovalVerdict,
     DEFAULT_APPROVAL_TIMEOUT_SECS, DEFAULT_SOCKET_APP_NAME,
 };
 use std::collections::HashMap;
@@ -64,6 +64,7 @@ pub fn default_socket_path() -> PathBuf {
 pub struct ApprovalBroker {
     socket_path: PathBuf,
     pending: Arc<Mutex<HashMap<String, PendingApproval>>>,
+    blocked_stops: Arc<Mutex<HashMap<String, String>>>,
     sink: Arc<dyn ApprovalEventSink>,
     shutdown_tx: watch::Sender<bool>,
     _runtime: Option<tokio::runtime::Runtime>,
@@ -92,6 +93,8 @@ impl ApprovalBroker {
             .map_err(|e| format!("Failed to create approval broker runtime: {e}"))?;
 
         let pending: Arc<Mutex<HashMap<String, PendingApproval>>> =
+            Arc::new(Mutex::new(HashMap::new()));
+        let blocked_stops: Arc<Mutex<HashMap<String, String>>> =
             Arc::new(Mutex::new(HashMap::new()));
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
 
@@ -133,12 +136,14 @@ impl ApprovalBroker {
                 .unwrap_or_else(|_| current_uid());
 
             let pending_clone = Arc::clone(&pending);
+            let blocked_stops_clone = Arc::clone(&blocked_stops);
             let sink_clone = Arc::clone(&sink);
             runtime.spawn(async move {
                 run_accept_loop(
                     listener,
                     expected_uid,
                     pending_clone,
+                    blocked_stops_clone,
                     sink_clone,
                     timeout,
                     shutdown_rx,
@@ -155,6 +160,7 @@ impl ApprovalBroker {
         Ok(Self {
             socket_path,
             pending,
+            blocked_stops,
             sink,
             shutdown_tx,
             _runtime: Some(runtime),
@@ -163,6 +169,29 @@ impl ApprovalBroker {
 
     pub fn socket_path(&self) -> &Path {
         &self.socket_path
+    }
+
+    /// Clears any recorded blocked-stop state for `run_id` before starting a step run.
+    pub fn clear_blocked_stop(&self, run_id: &str) {
+        let trimmed = run_id.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        if let Ok(mut guard) = self.blocked_stops.lock() {
+            guard.remove(trimmed);
+        }
+    }
+
+    /// Takes and removes any recorded blocked-stop reason for `run_id` (e.g., deny without instructions or timeout).
+    pub fn take_blocked_stop_reason(&self, run_id: &str) -> Option<String> {
+        let trimmed = run_id.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        self.blocked_stops
+            .lock()
+            .ok()
+            .and_then(|mut guard| guard.remove(trimmed))
     }
 
     /// Resolves a pending approval request, unblocking the waiting `hook-shim` process.
@@ -195,10 +224,23 @@ impl ApprovalBroker {
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty());
 
+        if entry.payload.tool_name == APPROVAL_TOOL_STOP {
+            if decision == ApprovalDecision::Deny && cleaned_feedback.is_none() {
+                record_stop_block(
+                    &self.blocked_stops,
+                    &entry.payload,
+                    "Approval denied by user without alternative instructions.",
+                );
+            } else {
+                self.clear_blocked_stop(&entry.payload.run_id);
+            }
+        }
+
         let verdict = ApprovalVerdict {
             request_id: trimmed_id.to_string(),
             decision,
             feedback: cleaned_feedback,
+            system_denial: false,
         };
 
         let _ = entry.tx.send(verdict);
@@ -221,10 +263,16 @@ impl ApprovalBroker {
             .unwrap_or_default();
 
         for (request_id, entry) in drained {
+            record_stop_block(
+                &self.blocked_stops,
+                &entry.payload,
+                "Approval broker shut down before approval was resolved.",
+            );
             let _ = entry.tx.send(ApprovalVerdict {
                 request_id,
                 decision: ApprovalDecision::Deny,
                 feedback: Some("Approval broker shutting down".to_string()),
+                system_denial: true,
             });
             self.sink.emit_approval_resolved(entry.payload);
         }
@@ -244,6 +292,7 @@ async fn run_accept_loop(
     listener: tokio::net::UnixListener,
     expected_uid: u32,
     pending: Arc<Mutex<HashMap<String, PendingApproval>>>,
+    blocked_stops: Arc<Mutex<HashMap<String, String>>>,
     sink: Arc<dyn ApprovalEventSink>,
     timeout: Duration,
     mut shutdown_rx: watch::Receiver<bool>,
@@ -259,6 +308,7 @@ async fn run_accept_loop(
                 match accepted {
                     Ok((stream, _addr)) => {
                         let pending = Arc::clone(&pending);
+                        let blocked_stops = Arc::clone(&blocked_stops);
                         let sink = Arc::clone(&sink);
                         let shutdown_rx = shutdown_rx.clone();
                         tokio::spawn(async move {
@@ -266,6 +316,7 @@ async fn run_accept_loop(
                                 stream,
                                 expected_uid,
                                 pending,
+                                blocked_stops,
                                 sink,
                                 timeout,
                                 shutdown_rx,
@@ -288,6 +339,7 @@ async fn handle_connection(
     stream: tokio::net::UnixStream,
     expected_uid: u32,
     pending: Arc<Mutex<HashMap<String, PendingApproval>>>,
+    blocked_stops: Arc<Mutex<HashMap<String, String>>>,
     sink: Arc<dyn ApprovalEventSink>,
     timeout: Duration,
     mut shutdown_rx: watch::Receiver<bool>,
@@ -327,6 +379,7 @@ async fn handle_connection(
                 request_id: String::new(),
                 decision: ApprovalDecision::Deny,
                 feedback: Some(format!("Malformed approval request: {err}")),
+                system_denial: true,
             };
             if let Ok(mut encoded) = serde_json::to_string(&verdict) {
                 encoded.push('\n');
@@ -359,33 +412,60 @@ async fn handle_connection(
         res = rx => match res {
             Ok(v) => v,
             Err(_) => {
-                remove_and_resolve(&pending, &sink, &request_id);
+                remove_and_resolve(
+                    &pending,
+                    &blocked_stops,
+                    &sink,
+                    &request_id,
+                    Some("Approval request was cancelled."),
+                );
                 ApprovalVerdict {
                     request_id: request_id.clone(),
                     decision: ApprovalDecision::Deny,
                     feedback: Some("Approval request cancelled".to_string()),
+                    system_denial: true,
                 }
             }
         },
         _ = tokio::time::sleep(timeout) => {
-            remove_and_resolve(&pending, &sink, &request_id);
+            remove_and_resolve(
+                &pending,
+                &blocked_stops,
+                &sink,
+                &request_id,
+                Some("Approval request timed out."),
+            );
             ApprovalVerdict {
                 request_id: request_id.clone(),
                 decision: ApprovalDecision::Deny,
                 feedback: Some("Approval request timed out".to_string()),
+                system_denial: true,
             }
         },
         _ = shutdown_rx.changed() => {
-            remove_and_resolve(&pending, &sink, &request_id);
+            remove_and_resolve(
+                &pending,
+                &blocked_stops,
+                &sink,
+                &request_id,
+                Some("Approval broker shut down before approval was resolved."),
+            );
             ApprovalVerdict {
                 request_id: request_id.clone(),
                 decision: ApprovalDecision::Deny,
                 feedback: Some("Approval broker shutting down".to_string()),
+                system_denial: true,
             }
         },
         // Detect early client disconnect (EOF on read half) and clean up immediately.
         _ = tokio::io::AsyncReadExt::read(&mut reader, &mut disconnect_buf) => {
-            remove_and_resolve(&pending, &sink, &request_id);
+            remove_and_resolve(
+                &pending,
+                &blocked_stops,
+                &sink,
+                &request_id,
+                Some("Approval hook disconnected before resolution."),
+            );
             return;
         }
     };
@@ -397,17 +477,36 @@ async fn handle_connection(
     }
 }
 
+fn record_stop_block(
+    blocked_stops: &Arc<Mutex<HashMap<String, String>>>,
+    payload: &ApprovalEventPayload,
+    reason: &str,
+) {
+    let run_id = payload.run_id.trim();
+    if payload.tool_name != APPROVAL_TOOL_STOP || run_id.is_empty() {
+        return;
+    }
+    if let Ok(mut guard) = blocked_stops.lock() {
+        guard.insert(run_id.to_string(), reason.to_string());
+    }
+}
+
 #[cfg(unix)]
 fn remove_and_resolve(
     pending: &Arc<Mutex<HashMap<String, PendingApproval>>>,
+    blocked_stops: &Arc<Mutex<HashMap<String, String>>>,
     sink: &Arc<dyn ApprovalEventSink>,
     request_id: &str,
+    stop_block_reason: Option<&str>,
 ) {
     let removed = pending
         .lock()
         .ok()
         .and_then(|mut guard| guard.remove(request_id));
     if let Some(entry) = removed {
+        if let Some(reason) = stop_block_reason {
+            record_stop_block(blocked_stops, &entry.payload, reason);
+        }
         sink.emit_approval_resolved(entry.payload);
     }
 }
@@ -610,6 +709,77 @@ mod tests {
             broker
                 .resolve_approval("req-disconnect", ApprovalDecision::Allow, None)
                 .is_err()
+        );
+    }
+
+    #[test]
+    fn records_and_clears_blocked_stops_for_deny_without_feedback_and_timeout() {
+        let dir = tempfile::tempdir().unwrap();
+        let sock_path = dir.path().join("stop-block.sock");
+        let sink = Arc::new(RecordingSink::default());
+        let broker =
+            ApprovalBroker::start_with_timeout(sock_path.clone(), sink, Duration::from_millis(120))
+                .unwrap();
+
+        let send_stop_req = |id: &str| {
+            let mut req = sample_request(id);
+            req.tool_name = APPROVAL_TOOL_STOP.to_string();
+            req.run_id = "8:workflow_step_1".to_string();
+            let mut stream = UnixStream::connect(&sock_path).unwrap();
+            let mut line = serde_json::to_string(&req).unwrap();
+            line.push('\n');
+            stream.write_all(line.as_bytes()).unwrap();
+            stream.flush().unwrap();
+            let mut reader = BufReader::new(stream);
+            let mut resp = String::new();
+            reader.read_line(&mut resp).unwrap();
+            serde_json::from_str::<ApprovalVerdict>(resp.trim()).unwrap()
+        };
+
+        // 1. Timeout on Stop marks run blocked and sets system_denial = true
+        let timeout_verdict = send_stop_req("req-stop-timeout");
+        assert!(timeout_verdict.system_denial);
+        assert!(
+            broker
+                .take_blocked_stop_reason("8:workflow_step_1")
+                .is_some()
+        );
+        // Take consumes the entry
+        assert_eq!(broker.take_blocked_stop_reason("8:workflow_step_1"), None);
+
+        // 2. Deny without feedback on Stop marks run blocked
+        let handle = std::thread::spawn({
+            let sock = sock_path.clone();
+            move || {
+                let mut req = sample_request("req-stop-deny");
+                req.tool_name = APPROVAL_TOOL_STOP.to_string();
+                req.run_id = "8:workflow_step_1".to_string();
+                let mut stream = UnixStream::connect(&sock).unwrap();
+                let mut line = serde_json::to_string(&req).unwrap();
+                line.push('\n');
+                stream.write_all(line.as_bytes()).unwrap();
+                stream.flush().unwrap();
+                let mut reader = BufReader::new(stream);
+                let mut resp = String::new();
+                reader.read_line(&mut resp).unwrap();
+                serde_json::from_str::<ApprovalVerdict>(resp.trim()).unwrap()
+            }
+        });
+        for _ in 0..100 {
+            if broker.pending_count() == 1 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        broker
+            .resolve_approval("req-stop-deny", ApprovalDecision::Deny, None)
+            .unwrap();
+        let deny_verdict = handle.join().unwrap();
+        assert!(!deny_verdict.system_denial);
+        assert!(
+            broker
+                .take_blocked_stop_reason("8:workflow_step_1")
+                .is_some()
         );
     }
 }

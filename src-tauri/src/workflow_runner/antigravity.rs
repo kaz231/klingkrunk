@@ -211,6 +211,9 @@ pub(crate) fn run_antigravity_step_with_binary(
     binary: &Path,
 ) -> bool {
     let path_env = augmented_path_env(binary);
+    runner
+        .hooks
+        .clear_step_approval_block(task_id, &item.step_key);
     let approval_env = runner.hooks.approval_hook_env();
     let _ = crate::approval::write_agy_workspace_configs(
         Path::new(worktree_path),

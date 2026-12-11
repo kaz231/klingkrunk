@@ -1,3 +1,4 @@
+use super::claude::STEP_STATUS_FAILED;
 use super::engine::{WorkflowExecutionStep, WorkflowRunner};
 use crate::workflow_spec;
 use std::io::Read;
@@ -319,8 +320,19 @@ pub(crate) fn stream_command_for_step(
         runner.emit_and_append_log(task_id, step_key, &chunk);
     }
 
-    match child.wait() {
+    let wait_res = child.wait();
+    let blocked_reason = runner.hooks.take_step_approval_block(task_id, step_key);
+    match wait_res {
         Ok(status) if status.success() => {
+            if let Some(reason) = blocked_reason {
+                runner.emit_and_append_log(
+                    task_id,
+                    step_key,
+                    &format!("\n{cmd_label} blocked from completion: {reason}\n"),
+                );
+                runner.finish_step(task_id, step_key, STEP_STATUS_FAILED, Some(cmd_label));
+                return false;
+            }
             runner.emit_and_append_log(
                 task_id,
                 step_key,

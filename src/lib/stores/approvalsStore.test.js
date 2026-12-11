@@ -89,4 +89,34 @@ describe("approvalsStore", () => {
 
     dispose();
   });
+
+  it("tracks Stop hard-stop approvals and resolves plain deny without feedback", async () => {
+    const store = createApprovalsStore();
+    const dispose = store.init();
+
+    const stopPayload = {
+      requestId: "req-stop-1",
+      runId: "11:workflow_step_1",
+      agent: "claude",
+      toolName: "Stop",
+      target: "Agent stopped for approval",
+      preview:
+        "Hard stop: AGENTS.md prohibits modifying src-tauri/src/db/schema.rs.",
+      reason: "Coding agent stopped and requested approval",
+    };
+    mockInvoke.mockResolvedValue(stopPayload);
+
+    listeners.get("agent://approval-required")?.({ payload: stopPayload });
+    expect(store.getPendingForStep(11, "workflow_step_1")).toEqual(stopPayload);
+
+    await store.resolve("req-stop-1", APPROVAL_DECISION.DENY);
+    expect(mockInvoke).toHaveBeenCalledWith("resolve_approval", {
+      requestId: "req-stop-1",
+      decision: "deny",
+      feedback: null,
+    });
+    expect(store.getPendingForStep(11, "workflow_step_1")).toBeNull();
+
+    dispose();
+  });
 });
