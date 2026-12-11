@@ -1,6 +1,6 @@
 use crate::os::{
     DefaultShellAdapter, NotificationAction, NotificationAdapter, NotificationBoxFuture,
-    PrNotification, ShellSpec, TRAY_ID, TRAY_TOOLTIP, TrayAdapter, TrayIconSpec,
+    PrNotification, ShellSpec, TRAY_ID, TRAY_TOOLTIP, TitleBarAdapter, TrayAdapter, TrayIconSpec,
     WindowFocusAdapter, sanitize_cstr,
 };
 use std::path::Path;
@@ -178,6 +178,19 @@ impl DefaultShellAdapter for LinuxDefaultShellAdapter {
         let env_shell = std::env::var("SHELL").ok();
         resolve_linux_shell(env_shell.as_deref(), |p| p.exists())
     }
+}
+
+pub struct LinuxTitleBarAdapter;
+
+impl TitleBarAdapter for LinuxTitleBarAdapter {
+    unsafe fn attach_window(
+        &self,
+        _native_window_handle: *mut std::ffi::c_void,
+        _title_bar_height: f64,
+    ) {
+    }
+
+    unsafe fn refresh_window(&self, _native_window_handle: *mut std::ffi::c_void) {}
 }
 
 #[cfg(test)]
