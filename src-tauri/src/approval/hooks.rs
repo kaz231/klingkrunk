@@ -1,12 +1,11 @@
-use super::policy::GuardrailPolicy;
 use super::protocol::{
-    APPROVAL_AGENT_AGY, APPROVAL_AGENT_CLAUDE, ENV_APP_POLICY_PATH, ENV_APP_RUN_ID,
-    ENV_APP_SOCK_PATH, ENV_HOOK_SHIM_PATH, format_run_id,
+    APPROVAL_AGENT_AGY, APPROVAL_AGENT_CLAUDE, ENV_APP_RUN_ID, ENV_APP_SOCK_PATH,
+    ENV_HOOK_SHIM_PATH, format_run_id,
 };
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
 
-pub const DEFAULT_POLICY_FILENAME: &str = "approval-policy.json";
+const ASK_USER_HOOK_MATCHER: &str = "AskUserQuestion|ask_question";
 
 pub const AGY_SAFE_READ_ONLY_TOOLS: &[&str] = &[
     "read_file",
@@ -25,7 +24,6 @@ pub const AGY_SAFE_READ_ONLY_TOOLS: &[&str] = &[
 #[derive(Debug, Clone, Default)]
 pub struct ApprovalHookEnv {
     pub sock_path: Option<PathBuf>,
-    pub policy_path: Option<PathBuf>,
     pub hook_shim_path: Option<PathBuf>,
 }
 
@@ -68,32 +66,11 @@ pub fn resolve_hook_shim_binary() -> Option<PathBuf> {
     None
 }
 
-/// Ensures a default guardrail policy file exists at `<home>/.sfapp/approval-policy.json`
-/// unless `APP_POLICY_PATH` is explicitly set in the process environment.
-pub fn resolve_or_init_policy_path(home_dir: &Path) -> Option<PathBuf> {
-    if let Ok(raw) = std::env::var(ENV_APP_POLICY_PATH) {
-        let trimmed = raw.trim();
-        if !trimmed.is_empty() {
-            return Some(PathBuf::from(trimmed));
-        }
-    }
-
-    let app_dir = crate::paths::app_dir_from_home(home_dir, "");
-    let policy_path = app_dir.join(DEFAULT_POLICY_FILENAME);
-    if !policy_path.exists() {
-        let _ = std::fs::create_dir_all(&app_dir);
-        if let Ok(serialized) = serde_json::to_string_pretty(&GuardrailPolicy::default()) {
-            let _ = std::fs::write(&policy_path, serialized);
-        }
-    }
-    Some(policy_path)
-}
-
-/// Builds the static shell command string for invoking `hook-shim --agent <claude|agy>`.
-pub fn format_hook_shim_command(hook_shim_path: &Path, agent: &str) -> String {
+/// Builds the static shell command string for invoking `hook-shim --agent <claude|agy> --event <event>`.
+pub fn format_hook_shim_command(hook_shim_path: &Path, agent: &str, event: &str) -> String {
     let raw = hook_shim_path.to_string_lossy();
     let escaped = raw.replace('\'', "'\\''");
-    format!("'{escaped}' --agent {agent}")
+    format!("'{escaped}' --agent {agent} --event {event}")
 }
 
 /// Builds the per-run environment variables injected into Claude Code and `agy` child processes.
@@ -106,19 +83,26 @@ pub fn build_approval_env_vars(
     if let Some(ref sock) = env.sock_path {
         vars.push((ENV_APP_SOCK_PATH, sock.to_string_lossy().into_owned()));
     }
-    if let Some(ref policy) = env.policy_path {
-        vars.push((ENV_APP_POLICY_PATH, policy.to_string_lossy().into_owned()));
-    }
     vars
 }
 
-/// Builds a Claude Code `PreToolUse` hook entry using a static absolute path to `hook-shim`.
-pub fn claude_pre_tool_use_hook_entry(hook_shim_path: &Path) -> Value {
+/// Builds a Claude Code `Stop` hook entry using a static absolute path to `hook-shim`.
+pub fn claude_stop_hook_entry(hook_shim_path: &Path) -> Value {
     json!({
-        "matcher": ".*",
         "hooks": [{
             "type": "command",
-            "command": format_hook_shim_command(hook_shim_path, APPROVAL_AGENT_CLAUDE)
+            "command": format_hook_shim_command(hook_shim_path, APPROVAL_AGENT_CLAUDE, "stop")
+        }]
+    })
+}
+
+/// Builds a Claude Code `PreToolUse` hook entry for ask-user tools using `hook-shim`.
+pub fn claude_ask_user_hook_entry(hook_shim_path: &Path) -> Value {
+    json!({
+        "matcher": ASK_USER_HOOK_MATCHER,
+        "hooks": [{
+            "type": "command",
+            "command": format_hook_shim_command(hook_shim_path, APPROVAL_AGENT_CLAUDE, "pre-tool-use")
         }]
     })
 }
@@ -155,28 +139,44 @@ fn write_agy_hooks_json(path: &Path, hook_shim_path: &Path) -> Result<(), String
     }
     let hooks_map = hooks_obj.as_object_mut().expect("hooks is object");
 
-    let pre_tool_val = hooks_map
-        .entry("PreToolUse")
-        .or_insert_with(|| Value::Array(Vec::new()));
-    if !pre_tool_val.is_array() {
-        *pre_tool_val = Value::Array(Vec::new());
-    }
-    let pre_tool_list = pre_tool_val.as_array_mut().expect("PreToolUse is array");
+    upsert_hook_shim_entry(
+        hooks_map,
+        "Stop",
+        json!({
+            "hooks": [{
+                "type": "command",
+                "command": format_hook_shim_command(hook_shim_path, APPROVAL_AGENT_AGY, "stop")
+            }]
+        }),
+    );
 
-    // Remove any previous hook-shim entry so repeated runs remain idempotent.
-    pre_tool_list.retain(|entry| !entry_mentions_hook_shim(entry));
-
-    pre_tool_list.push(json!({
-        "matcher": ".*",
-        "hooks": [{
-            "type": "command",
-            "command": format_hook_shim_command(hook_shim_path, APPROVAL_AGENT_AGY)
-        }]
-    }));
+    upsert_hook_shim_entry(
+        hooks_map,
+        "PreToolUse",
+        json!({
+            "matcher": ASK_USER_HOOK_MATCHER,
+            "hooks": [{
+                "type": "command",
+                "command": format_hook_shim_command(hook_shim_path, APPROVAL_AGENT_AGY, "pre-tool-use")
+            }]
+        }),
+    );
 
     let serialized = serde_json::to_string_pretty(&Value::Object(root))
         .map_err(|e| format!("Failed to serialize .agents/hooks.json: {e}"))?;
     std::fs::write(path, serialized).map_err(|e| format!("Failed to write {}: {e}", path.display()))
+}
+
+fn upsert_hook_shim_entry(hooks_map: &mut Map<String, Value>, event_key: &str, new_entry: Value) {
+    let list_val = hooks_map
+        .entry(event_key)
+        .or_insert_with(|| Value::Array(Vec::new()));
+    if !list_val.is_array() {
+        *list_val = Value::Array(Vec::new());
+    }
+    let list = list_val.as_array_mut().expect("hook event is array");
+    list.retain(|entry| !entry_mentions_hook_shim(entry));
+    list.push(new_entry);
 }
 
 fn entry_mentions_hook_shim(entry: &Value) -> bool {
@@ -244,14 +244,23 @@ mod tests {
 
         let hooks_raw = std::fs::read_to_string(dir.path().join(".agents/hooks.json")).unwrap();
         let hooks: Value = serde_json::from_str(&hooks_raw).unwrap();
+        let stop_hooks = hooks["hooks"]["Stop"].as_array().unwrap();
+        assert_eq!(stop_hooks.len(), 1);
+        let stop_cmd = stop_hooks[0]["hooks"][0]["command"].as_str().unwrap();
+        assert_eq!(
+            stop_cmd,
+            "'/Applications/KlingKrunk.app/Contents/MacOS/hook-shim' --agent agy --event stop"
+        );
+        assert!(!stop_cmd.contains("APP_RUN_ID"));
+
         let pre_tool = hooks["hooks"]["PreToolUse"].as_array().unwrap();
         assert_eq!(pre_tool.len(), 1);
-        let cmd = pre_tool[0]["hooks"][0]["command"].as_str().unwrap();
+        assert_eq!(pre_tool[0]["matcher"], ASK_USER_HOOK_MATCHER);
+        let pre_cmd = pre_tool[0]["hooks"][0]["command"].as_str().unwrap();
         assert_eq!(
-            cmd,
-            "'/Applications/KlingKrunk.app/Contents/MacOS/hook-shim' --agent agy"
+            pre_cmd,
+            "'/Applications/KlingKrunk.app/Contents/MacOS/hook-shim' --agent agy --event pre-tool-use"
         );
-        assert!(!cmd.contains("APP_RUN_ID"));
 
         let settings_raw =
             std::fs::read_to_string(dir.path().join(".agents/settings.json")).unwrap();
@@ -263,10 +272,9 @@ mod tests {
     }
 
     #[test]
-    fn build_approval_env_vars_injects_run_sock_and_policy() {
+    fn build_approval_env_vars_injects_run_and_sock() {
         let env = ApprovalHookEnv {
             sock_path: Some(PathBuf::from("/tmp/klingkrunk-501.sock")),
-            policy_path: Some(PathBuf::from("/Users/test/.sfapp/approval-policy.json")),
             hook_shim_path: Some(PathBuf::from("/abs/hook-shim")),
         };
         let vars = build_approval_env_vars(12, "workflow_step_2", &env);
@@ -275,10 +283,6 @@ mod tests {
             vec![
                 (ENV_APP_RUN_ID, "12:workflow_step_2".to_string()),
                 (ENV_APP_SOCK_PATH, "/tmp/klingkrunk-501.sock".to_string()),
-                (
-                    ENV_APP_POLICY_PATH,
-                    "/Users/test/.sfapp/approval-policy.json".to_string()
-                ),
             ]
         );
     }

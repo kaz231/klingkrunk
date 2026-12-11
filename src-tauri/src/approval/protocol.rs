@@ -2,7 +2,6 @@ use serde::{Deserialize, Serialize};
 
 pub const ENV_APP_RUN_ID: &str = "APP_RUN_ID";
 pub const ENV_APP_SOCK_PATH: &str = "APP_SOCK_PATH";
-pub const ENV_APP_POLICY_PATH: &str = "APP_POLICY_PATH";
 pub const ENV_HOOK_SHIM_PATH: &str = "KLINGKRUNK_HOOK_SHIM_PATH";
 
 pub const EVENT_APPROVAL_REQUIRED: &str = "agent://approval-required";

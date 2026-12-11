@@ -1082,13 +1082,9 @@ impl ClaudeHooksPreparer for TauriClaudeHooksPreparer {
             .try_state::<ApprovalBrokerState>()
             .map(|s| s.broker.socket_path().to_path_buf())
             .or_else(|| Some(crate::approval::default_socket_path()));
-        let policy_path = paths::home_dir(&self.app)
-            .ok()
-            .and_then(|home| crate::approval::resolve_or_init_policy_path(&home));
         let hook_shim_path = crate::approval::resolve_hook_shim_binary();
         crate::approval::ApprovalHookEnv {
             sock_path,
-            policy_path,
             hook_shim_path,
         }
     }

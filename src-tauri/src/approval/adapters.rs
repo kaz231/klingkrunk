@@ -3,6 +3,9 @@ use super::protocol::{
 };
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
+use std::path::Path;
+
+const ASK_USER_TOOLS: &[&str] = &["askuserquestion", "ask_question"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HookAgent {
@@ -27,14 +30,38 @@ impl HookAgent {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HookEvent {
+    Stop,
+    PreToolUse,
+}
+
+impl HookEvent {
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "stop" => Some(Self::Stop),
+            "pre-tool-use" | "pre_tool_use" | "pretooluse" => Some(Self::PreToolUse),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Stop => "stop",
+            Self::PreToolUse => "pre-tool-use",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct NormalizedToolCall {
+pub struct NormalizedApprovalTrigger {
     pub agent: HookAgent,
+    pub event: HookEvent,
     pub tool_name: String,
     pub target: String,
     pub preview: String,
-    pub file_path: Option<String>,
-    pub command: Option<String>,
+    pub reason: String,
+    pub requires_approval: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -44,15 +71,9 @@ pub struct HookOutput {
 }
 
 #[derive(Debug, Deserialize)]
-struct ClaudePreToolUseStdin {
+struct GenericHookStdin {
     #[serde(default)]
-    tool_name: String,
-    #[serde(default)]
-    tool_input: Value,
-}
-
-#[derive(Debug, Deserialize)]
-struct AgyPreToolUseStdin {
+    hook_event_name: Option<String>,
     #[serde(default)]
     tool_name: Option<String>,
     #[serde(default)]
@@ -65,6 +86,16 @@ struct AgyPreToolUseStdin {
     input: Option<Value>,
     #[serde(default)]
     arguments: Option<Value>,
+    #[serde(default)]
+    last_assistant_message: Option<String>,
+    #[serde(default)]
+    message: Option<String>,
+    #[serde(default)]
+    reason: Option<String>,
+    #[serde(default)]
+    stop_reason: Option<String>,
+    #[serde(default)]
+    transcript_path: Option<String>,
 }
 
 fn first_non_empty_string(obj: &Map<String, Value>, keys: &[&str]) -> Option<String> {
@@ -84,151 +115,294 @@ fn truncate_preview(raw: &str) -> String {
     format!("{prefix}…")
 }
 
-fn extract_fields(tool_name: &str, tool_input: &Value) -> (Option<String>, Option<String>, String) {
+fn is_ask_user_tool(tool_name: &str) -> bool {
+    let lower = tool_name.trim().to_ascii_lowercase();
+    ASK_USER_TOOLS.contains(&lower.as_str())
+}
+
+fn extract_ask_question_preview(tool_name: &str, tool_input: &Value) -> (String, String) {
     let Some(obj) = tool_input.as_object() else {
         let preview = match tool_input {
             Value::Null => String::new(),
             Value::String(s) => truncate_preview(s),
             other => truncate_preview(&other.to_string()),
         };
-        return (None, None, preview);
+        return (tool_name.to_string(), preview);
     };
 
-    let file_path = first_non_empty_string(
-        obj,
-        &[
-            "file_path",
-            "path",
-            "Path",
-            "TargetFile",
-            "target_file",
-            "AbsolutePath",
-            "notebook_path",
-        ],
-    );
-
-    let command = first_non_empty_string(obj, &["command", "CommandLine", "command_line", "cmd"]);
-
-    let preview_candidate = command
-        .clone()
-        .or_else(|| {
-            first_non_empty_string(
-                obj,
-                &[
-                    "new_string",
-                    "ReplacementContent",
-                    "Replacement",
-                    "content",
-                    "Content",
-                    "CodeContent",
-                    "patch",
-                ],
-            )
-        })
-        .or_else(|| {
-            if obj.is_empty() {
-                None
-            } else {
-                serde_json::to_string(obj).ok()
-            }
-        })
-        .unwrap_or_else(|| tool_name.to_string());
-
-    (file_path, command, truncate_preview(&preview_candidate))
-}
-
-/// Normalizes a `PreToolUse` JSON payload from `claude` or `agy` stdin.
-pub fn normalize_pre_tool_use(
-    agent: HookAgent,
-    raw_stdin: &str,
-) -> Result<NormalizedToolCall, String> {
-    let trimmed = raw_stdin.trim();
-    if trimmed.is_empty() {
-        return Err("Empty PreToolUse payload on stdin".to_string());
+    if let Some(question) = first_non_empty_string(obj, &["question", "prompt", "message"]) {
+        return (truncate_preview(&question), truncate_preview(&question));
     }
 
-    let (tool_name, tool_input) = match agent {
-        HookAgent::Claude => {
-            let payload: ClaudePreToolUseStdin = serde_json::from_str(trimmed)
-                .map_err(|e| format!("Invalid Claude PreToolUse JSON payload: {e}"))?;
-            let tool_name = payload.tool_name.trim().to_string();
-            if tool_name.is_empty() {
-                return Err("Claude PreToolUse payload is missing `tool_name`".to_string());
-            }
-            (tool_name, payload.tool_input)
+    if let Some(questions) = obj.get("questions").and_then(Value::as_array) {
+        let joined: Vec<String> = questions
+            .iter()
+            .filter_map(|q| {
+                q.as_object()
+                    .and_then(|m| first_non_empty_string(m, &["question", "header"]))
+            })
+            .collect();
+        if !joined.is_empty() {
+            let text = joined.join("\n");
+            return (truncate_preview(&joined[0]), truncate_preview(&text));
         }
-        HookAgent::Agy => {
-            let payload: AgyPreToolUseStdin = serde_json::from_str(trimmed)
-                .map_err(|e| format!("Invalid Agy PreToolUse JSON payload: {e}"))?;
+    }
+
+    let fallback = serde_json::to_string(obj).unwrap_or_else(|_| tool_name.to_string());
+    (tool_name.to_string(), truncate_preview(&fallback))
+}
+
+fn read_last_assistant_message_from_transcript(path: &Path) -> Option<String> {
+    let raw = std::fs::read_to_string(path).ok()?;
+    for line in raw.lines().rev() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Ok(val) = serde_json::from_str::<Value>(trimmed) else {
+            continue;
+        };
+        let is_assistant = val
+            .get("type")
+            .and_then(Value::as_str)
+            .is_some_and(|t| t.eq_ignore_ascii_case("assistant"))
+            || val
+                .pointer("/message/role")
+                .and_then(Value::as_str)
+                .is_some_and(|r| r.eq_ignore_ascii_case("assistant"));
+        if !is_assistant {
+            continue;
+        }
+        if let Some(text) = val
+            .pointer("/message/content")
+            .and_then(extract_text_from_content)
+        {
+            return Some(text);
+        }
+        if let Some(text) = val.get("content").and_then(extract_text_from_content) {
+            return Some(text);
+        }
+    }
+    None
+}
+
+fn extract_text_from_content(content: &Value) -> Option<String> {
+    match content {
+        Value::String(s) => {
+            let trimmed = s.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_string())
+        }
+        Value::Array(items) => {
+            let parts: Vec<String> = items
+                .iter()
+                .filter_map(|item| {
+                    let text = item.get("text").and_then(Value::as_str)?;
+                    let trimmed = text.trim();
+                    (!trimmed.is_empty()).then(|| trimmed.to_string())
+                })
+                .collect();
+            (!parts.is_empty()).then(|| parts.join("\n"))
+        }
+        _ => None,
+    }
+}
+
+/// Returns `true` when the agent's stop message indicates it paused to ask for
+/// approval, confirmation, permission, or user input (e.g. per `AGENTS.md`).
+pub fn looks_like_approval_or_question_stop(message: &str) -> bool {
+    let trimmed = message.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+
+    if trimmed.ends_with('?') {
+        return true;
+    }
+
+    let lower = trimmed.to_ascii_lowercase();
+    const APPROVAL_PHRASES: &[&str] = &[
+        "requires approval",
+        "require approval",
+        "need your approval",
+        "needs your approval",
+        "awaiting approval",
+        "awaiting your approval",
+        "waiting for approval",
+        "waiting for your approval",
+        "please approve",
+        "please confirm",
+        "needs confirmation",
+        "need confirmation",
+        "ask before",
+        "stop and ask",
+        "before i proceed",
+        "before proceeding",
+        "would you like me to",
+        "should i proceed",
+        "do you want me to",
+        "permission to",
+    ];
+
+    APPROVAL_PHRASES.iter().any(|phrase| lower.contains(phrase))
+}
+
+/// Normalizes a `Stop` or `PreToolUse` JSON payload from `claude` or `agy` stdin.
+///
+/// There is no app-level guardrail policy:
+/// - `PreToolUse` only wakes the broker for ask-user tools (`AskUserQuestion`, `ask_question`).
+/// - `Stop` only wakes the broker when the agent stopped to ask for approval or user input.
+pub fn normalize_hook_stdin(
+    agent: HookAgent,
+    event_hint: Option<HookEvent>,
+    raw_stdin: &str,
+) -> Result<NormalizedApprovalTrigger, String> {
+    let trimmed = raw_stdin.trim();
+    if trimmed.is_empty() {
+        return Err("Empty hook payload on stdin".to_string());
+    }
+
+    let payload: GenericHookStdin =
+        serde_json::from_str(trimmed).map_err(|e| format!("Invalid hook JSON payload: {e}"))?;
+
+    let event = event_hint
+        .or_else(|| {
+            payload
+                .hook_event_name
+                .as_deref()
+                .and_then(HookEvent::parse)
+        })
+        .unwrap_or_else(|| {
+            if payload.tool_name.is_some() || payload.tool.is_some() || payload.name.is_some() {
+                HookEvent::PreToolUse
+            } else {
+                HookEvent::Stop
+            }
+        });
+
+    match event {
+        HookEvent::PreToolUse => {
             let tool_name = payload
                 .tool_name
                 .or(payload.tool)
                 .or(payload.name)
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty())
-                .ok_or_else(|| "Agy PreToolUse payload is missing `tool_name`".to_string())?;
+                .ok_or_else(|| "PreToolUse payload is missing `tool_name`".to_string())?;
+
             let tool_input = payload
                 .tool_input
                 .or(payload.input)
                 .or(payload.arguments)
                 .unwrap_or(Value::Null);
-            (tool_name, tool_input)
+
+            let requires_approval = is_ask_user_tool(&tool_name);
+            let (target, preview) = extract_ask_question_preview(&tool_name, &tool_input);
+
+            Ok(NormalizedApprovalTrigger {
+                agent,
+                event,
+                tool_name,
+                target,
+                preview,
+                reason: "Coding agent requested user approval/input".to_string(),
+                requires_approval,
+            })
         }
-    };
+        HookEvent::Stop => {
+            let message = payload
+                .last_assistant_message
+                .or(payload.message)
+                .or(payload.reason)
+                .or(payload.stop_reason)
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .or_else(|| {
+                    payload
+                        .transcript_path
+                        .as_deref()
+                        .map(Path::new)
+                        .and_then(read_last_assistant_message_from_transcript)
+                })
+                .unwrap_or_default();
 
-    let (file_path, command, preview) = extract_fields(&tool_name, &tool_input);
-    let target = file_path
-        .clone()
-        .or_else(|| command.clone())
-        .unwrap_or_else(|| tool_name.clone());
+            let requires_approval = looks_like_approval_or_question_stop(&message);
+            let preview = truncate_preview(&message);
 
-    Ok(NormalizedToolCall {
-        agent,
-        tool_name,
-        target,
-        preview,
-        file_path,
-        command,
-    })
+            Ok(NormalizedApprovalTrigger {
+                agent,
+                event,
+                tool_name: "Stop".to_string(),
+                target: "Agent stopped for approval".to_string(),
+                preview,
+                reason: "Coding agent stopped and requested approval".to_string(),
+                requires_approval,
+            })
+        }
+    }
 }
 
-/// Formats the required stdout JSON schema and exit code for the given agent and verdict.
+/// Formats the required stdout JSON schema and exit code for the given agent, event, and verdict.
 ///
-/// Both Claude Code and Antigravity (`agy`) exit with code `0` for allow and deny decisions
-/// so that structured deny verdicts with feedback are not treated as hook crashes.
+/// Both Claude Code and Antigravity (`agy`) exit with code `0` so structured verdicts
+/// with feedback are not treated as hook crashes.
 pub fn format_hook_output(
     agent: HookAgent,
+    event: HookEvent,
     decision: ApprovalDecision,
     feedback: Option<&str>,
     default_reason: &str,
 ) -> HookOutput {
-    let reason_text = feedback
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(default_reason);
+    let trimmed_feedback = feedback.map(str::trim).filter(|s| !s.is_empty());
 
-    let value = match (agent, decision) {
-        (HookAgent::Claude, ApprovalDecision::Allow) => json!({
-            "hookSpecificOutput": {
-                "hookEventName": "PreToolUse",
-                "permissionDecision": "allow"
+    let value = match event {
+        HookEvent::PreToolUse => {
+            let reason_text = trimmed_feedback.unwrap_or(default_reason);
+            match (agent, decision) {
+                (HookAgent::Claude, ApprovalDecision::Allow) => json!({
+                    "hookSpecificOutput": {
+                        "hookEventName": "PreToolUse",
+                        "permissionDecision": "allow"
+                    }
+                }),
+                (HookAgent::Claude, ApprovalDecision::Deny) => json!({
+                    "hookSpecificOutput": {
+                        "hookEventName": "PreToolUse",
+                        "permissionDecision": "deny",
+                        "permissionDecisionReason": reason_text
+                    }
+                }),
+                (HookAgent::Agy, ApprovalDecision::Allow) => json!({
+                    "decision": "allow"
+                }),
+                (HookAgent::Agy, ApprovalDecision::Deny) => json!({
+                    "decision": "deny",
+                    "reason": reason_text,
+                    "systemMessage": reason_text
+                }),
             }
-        }),
-        (HookAgent::Claude, ApprovalDecision::Deny) => json!({
-            "hookSpecificOutput": {
-                "hookEventName": "PreToolUse",
-                "permissionDecision": "deny",
-                "permissionDecisionReason": reason_text
+        }
+        HookEvent::Stop => match decision {
+            ApprovalDecision::Allow => {
+                // Returning `decision: "block"` on Stop tells the agent to resume with the approval/feedback.
+                let reason_text = trimmed_feedback.unwrap_or("Approved by user. Please proceed.");
+                json!({
+                    "decision": "block",
+                    "reason": reason_text
+                })
             }
-        }),
-        (HookAgent::Agy, ApprovalDecision::Allow) => json!({
-            "decision": "allow"
-        }),
-        (HookAgent::Agy, ApprovalDecision::Deny) => json!({
-            "decision": "deny",
-            "reason": reason_text,
-            "systemMessage": reason_text
-        }),
+            ApprovalDecision::Deny => {
+                if let Some(alt_instructions) = trimmed_feedback {
+                    // User provided alternative instructions -> feed them back so the agent continues.
+                    json!({
+                        "decision": "block",
+                        "reason": alt_instructions
+                    })
+                } else {
+                    // User rejected without alternative instructions -> let the agent stay stopped.
+                    json!({})
+                }
+            }
+        },
     };
 
     HookOutput {
@@ -242,122 +416,90 @@ mod tests {
     use super::*;
 
     #[test]
-    fn normalize_claude_edit_and_bash_payloads() {
-        let edit_json = r#"{
+    fn stop_with_approval_question_requires_approval() {
+        let stop_json = r#"{
             "session_id": "s1",
-            "hook_event_name": "PreToolUse",
+            "hook_event_name": "Stop",
+            "last_assistant_message": "AGENTS.md requires approval before modifying src-tauri/src/db/schema.rs. Should I proceed with adding the column?"
+        }"#;
+        let normalized = normalize_hook_stdin(HookAgent::Claude, None, stop_json).unwrap();
+        assert_eq!(normalized.event, HookEvent::Stop);
+        assert!(normalized.requires_approval);
+        assert_eq!(normalized.tool_name, "Stop");
+        assert!(normalized.preview.contains("src-tauri/src/db/schema.rs"));
+    }
+
+    #[test]
+    fn stop_with_normal_completion_does_not_require_approval() {
+        let stop_json = r#"{
+            "session_id": "s1",
+            "hook_event_name": "Stop",
+            "last_assistant_message": "Implemented the fix and all unit tests pass."
+        }"#;
+        let normalized = normalize_hook_stdin(HookAgent::Claude, None, stop_json).unwrap();
+        assert_eq!(normalized.event, HookEvent::Stop);
+        assert!(!normalized.requires_approval);
+    }
+
+    #[test]
+    fn pre_tool_use_normal_tools_do_not_require_approval() {
+        let edit_json = r#"{
             "tool_name": "Edit",
-            "tool_input": {
-                "file_path": "/repo/db/migrations/001_init.sql",
-                "old_string": "id INT",
-                "new_string": "id BIGINT"
-            }
+            "tool_input": { "file_path": "src-tauri/src/db/schema.rs" }
         }"#;
-        let normalized = normalize_pre_tool_use(HookAgent::Claude, edit_json).unwrap();
-        assert_eq!(normalized.agent, HookAgent::Claude);
-        assert_eq!(normalized.tool_name, "Edit");
-        assert_eq!(
-            normalized.file_path.as_deref(),
-            Some("/repo/db/migrations/001_init.sql")
-        );
-        assert_eq!(normalized.target, "/repo/db/migrations/001_init.sql");
-        assert_eq!(normalized.preview, "id BIGINT");
-
-        let bash_json = r#"{
-            "tool_name": "Bash",
-            "tool_input": {
-                "command": "psql -c 'DROP TABLE users'"
-            }
-        }"#;
-        let bash = normalize_pre_tool_use(HookAgent::Claude, bash_json).unwrap();
-        assert_eq!(bash.tool_name, "Bash");
-        assert_eq!(bash.command.as_deref(), Some("psql -c 'DROP TABLE users'"));
-        assert_eq!(bash.target, "psql -c 'DROP TABLE users'");
+        let normalized = normalize_hook_stdin(HookAgent::Claude, None, edit_json).unwrap();
+        assert_eq!(normalized.event, HookEvent::PreToolUse);
+        assert!(!normalized.requires_approval);
     }
 
     #[test]
-    fn normalize_agy_payload_variants() {
-        let write_json = r#"{
-            "tool_name": "write_file",
+    fn pre_tool_use_ask_question_requires_approval() {
+        let ask_json = r#"{
+            "tool_name": "AskUserQuestion",
             "tool_input": {
-                "Path": "/repo/prisma/schema.prisma",
-                "Content": "model User { id Int @id }"
+                "question": "Modifying schema.rs requires approval. Proceed?"
             }
         }"#;
-        let normalized = normalize_pre_tool_use(HookAgent::Agy, write_json).unwrap();
-        assert_eq!(normalized.agent, HookAgent::Agy);
-        assert_eq!(normalized.tool_name, "write_file");
+        let normalized = normalize_hook_stdin(HookAgent::Claude, None, ask_json).unwrap();
+        assert_eq!(normalized.event, HookEvent::PreToolUse);
+        assert!(normalized.requires_approval);
         assert_eq!(
-            normalized.file_path.as_deref(),
-            Some("/repo/prisma/schema.prisma")
+            normalized.target,
+            "Modifying schema.rs requires approval. Proceed?"
         );
-        assert_eq!(normalized.preview, "model User { id Int @id }");
-
-        let cmd_json = r#"{
-            "tool": "run_command",
-            "arguments": {
-                "CommandLine": "prisma migrate reset --force"
-            }
-        }"#;
-        let cmd = normalize_pre_tool_use(HookAgent::Agy, cmd_json).unwrap();
-        assert_eq!(cmd.tool_name, "run_command");
-        assert_eq!(cmd.command.as_deref(), Some("prisma migrate reset --force"));
     }
 
     #[test]
-    fn format_claude_and_agy_outputs_and_exit_codes() {
-        let claude_allow = format_hook_output(
+    fn format_stop_outputs() {
+        let allow = format_hook_output(
             HookAgent::Claude,
+            HookEvent::Stop,
             ApprovalDecision::Allow,
             None,
-            "Denied by guardrail",
+            "",
         );
-        assert_eq!(claude_allow.exit_code, 0);
-        let parsed: Value = serde_json::from_str(&claude_allow.stdout_json).unwrap();
-        assert_eq!(parsed["hookSpecificOutput"]["hookEventName"], "PreToolUse");
-        assert_eq!(parsed["hookSpecificOutput"]["permissionDecision"], "allow");
+        let parsed: Value = serde_json::from_str(&allow.stdout_json).unwrap();
+        assert_eq!(parsed["decision"], "block");
+        assert_eq!(parsed["reason"], "Approved by user. Please proceed.");
 
-        let claude_deny = format_hook_output(
+        let deny_with_feedback = format_hook_output(
             HookAgent::Claude,
+            HookEvent::Stop,
             ApprovalDecision::Deny,
-            Some("Use a non-destructive migration instead"),
-            "Denied by guardrail",
+            Some("Use a separate table instead"),
+            "",
         );
-        assert_eq!(claude_deny.exit_code, 0);
-        let parsed: Value = serde_json::from_str(&claude_deny.stdout_json).unwrap();
-        assert_eq!(parsed["hookSpecificOutput"]["permissionDecision"], "deny");
-        assert_eq!(
-            parsed["hookSpecificOutput"]["permissionDecisionReason"],
-            "Use a non-destructive migration instead"
-        );
+        let parsed: Value = serde_json::from_str(&deny_with_feedback.stdout_json).unwrap();
+        assert_eq!(parsed["decision"], "block");
+        assert_eq!(parsed["reason"], "Use a separate table instead");
 
-        let agy_allow = format_hook_output(
-            HookAgent::Agy,
-            ApprovalDecision::Allow,
+        let deny_plain = format_hook_output(
+            HookAgent::Claude,
+            HookEvent::Stop,
+            ApprovalDecision::Deny,
             None,
-            "Denied by guardrail",
+            "",
         );
-        assert_eq!(agy_allow.exit_code, 0);
-        let parsed: Value = serde_json::from_str(&agy_allow.stdout_json).unwrap();
-        assert_eq!(parsed["decision"], "allow");
-
-        let agy_deny = format_hook_output(
-            HookAgent::Agy,
-            ApprovalDecision::Deny,
-            Some("Add a new nullable column instead of dropping"),
-            "Denied by guardrail",
-        );
-        // Critical: agy deny MUST exit 0 so agy does not treat denial as a hook crash.
-        assert_eq!(agy_deny.exit_code, 0);
-        let parsed: Value = serde_json::from_str(&agy_deny.stdout_json).unwrap();
-        assert_eq!(parsed["decision"], "deny");
-        assert_eq!(
-            parsed["reason"],
-            "Add a new nullable column instead of dropping"
-        );
-        assert_eq!(
-            parsed["systemMessage"],
-            "Add a new nullable column instead of dropping"
-        );
+        assert_eq!(deny_plain.stdout_json, "{}");
     }
 }

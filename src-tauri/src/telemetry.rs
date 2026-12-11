@@ -326,8 +326,15 @@ pub fn write_claude_hooks_settings_with_approval(
             "command": curl_cmd
         }]
     })];
+    let mut stop_entries = vec![serde_json::json!({
+        "hooks": [{
+            "type": "command",
+            "command": curl_cmd
+        }]
+    })];
     if let Some(shim) = hook_shim_path {
-        pre_tool_entries.push(crate::approval::claude_pre_tool_use_hook_entry(shim));
+        pre_tool_entries.push(crate::approval::claude_ask_user_hook_entry(shim));
+        stop_entries.push(crate::approval::claude_stop_hook_entry(shim));
     }
 
     let settings = serde_json::json!({
@@ -338,7 +345,7 @@ pub fn write_claude_hooks_settings_with_approval(
             "PostToolUse": tool_hook_entry,
             "PostToolUseFailure": tool_hook_entry,
             "SubagentStart": hook_entry,
-            "Stop": hook_entry,
+            "Stop": stop_entries,
             "SessionEnd": hook_entry
         }
     });
