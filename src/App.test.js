@@ -939,4 +939,220 @@ describe("App.svelte performance & timer guards", () => {
       }),
     ).toBeTruthy();
   });
+
+  it("restores selected task and project subviews when navigating sidebar back and forward history", async () => {
+    const project = {
+      id: 10,
+      name: "KlingKrunk",
+      path: "/Users/dev/Projects/klingkrunk",
+      github_connector_id: null,
+      slack_connector_id: null,
+      issue_source: "jira",
+      updated_at: "2026-11-28T10:00:00Z",
+    };
+    const task1 = makeTask({
+      id: 1,
+      project_id: project.id,
+      project_name: project.name,
+      issue_key: "SF-101",
+      issue_summary: "First task summary",
+    });
+    const task2 = makeTask({
+      id: 2,
+      project_id: project.id,
+      project_name: project.name,
+      issue_key: "SF-102",
+      issue_summary: "Second task summary",
+      worktree_path: "/tmp/wt-2",
+      pr_url: null,
+    });
+    setupDefaultInvoke({
+      tasks: [task1, task2],
+      projects: [project],
+      stepsByTask: {
+        1: [makeStep({ id: 11, task_id: 1 })],
+        2: [makeStep({ id: 21, task_id: 2 })],
+      },
+    });
+
+    render(App);
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole("heading", { level: 1, name: "First task summary" }),
+      ).toBeTruthy();
+    });
+
+    const backBtn = screen.getByRole("button", { name: "Go back" });
+    const forwardBtn = screen.getByRole("button", { name: "Go forward" });
+    expect(backBtn.disabled).toBe(true);
+    expect(forwardBtn.disabled).toBe(true);
+
+    // Task 1 -> Task 2
+    await fireEvent.click(
+      await screen.findByTitle("SF-102: Second task summary"),
+    );
+    await waitFor(() => {
+      expect(
+        screen.getByRole("heading", { level: 1, name: "Second task summary" }),
+      ).toBeTruthy();
+    });
+    expect(backBtn.disabled).toBe(false);
+    expect(forwardBtn.disabled).toBe(true);
+
+    // Task 2 -> ProjectPage detail subview
+    await fireEvent.click(screen.getByRole("button", { name: "KlingKrunk" }));
+    await waitFor(() => {
+      expect(screen.getByTestId("project-page")).toBeTruthy();
+    });
+
+    // ProjectPage -> Atlassian Issues
+    await fireEvent.click(
+      screen.getByRole("button", { name: "Atlassian Issues" }),
+    );
+    await waitFor(() => {
+      expect(
+        screen.getByRole("heading", { level: 1, name: "Atlassian Issues" }),
+      ).toBeTruthy();
+    });
+
+    // Back -> restores ProjectPage
+    await fireEvent.click(backBtn);
+    await waitFor(() => {
+      expect(screen.getByTestId("project-page")).toBeTruthy();
+    });
+    expect(forwardBtn.disabled).toBe(false);
+
+    // Back -> restores Task 2
+    await fireEvent.click(backBtn);
+    await waitFor(() => {
+      expect(
+        screen.getByRole("heading", { level: 1, name: "Second task summary" }),
+      ).toBeTruthy();
+    });
+
+    // Back -> restores Task 1
+    await fireEvent.click(backBtn);
+    await waitFor(() => {
+      expect(
+        screen.getByRole("heading", { level: 1, name: "First task summary" }),
+      ).toBeTruthy();
+    });
+    expect(backBtn.disabled).toBe(true);
+    expect(forwardBtn.disabled).toBe(false);
+
+    // Forward -> restores Task 2
+    await fireEvent.click(forwardBtn);
+    await waitFor(() => {
+      expect(
+        screen.getByRole("heading", { level: 1, name: "Second task summary" }),
+      ).toBeTruthy();
+    });
+    expect(backBtn.disabled).toBe(false);
+    expect(forwardBtn.disabled).toBe(false);
+
+    // New navigation clears forward stack
+    await fireEvent.click(screen.getByRole("button", { name: /^Projects/ }));
+    await waitFor(() => {
+      expect(
+        screen.getByRole("heading", { level: 1, name: "Projects" }),
+      ).toBeTruthy();
+    });
+    expect(backBtn.disabled).toBe(false);
+    expect(forwardBtn.disabled).toBe(true);
+  });
+
+  it("runs beforeNavigate guard when clicking sidebar Back from Issue Specs with active work", async () => {
+    const spec = {
+      id: 1,
+      title: "Backend Story",
+      project_id: 10,
+      project_name: "KlingKrunk",
+      project_path: "/tmp/klingkrunk",
+      issue_hosting: "jira",
+      jira_project_key: "ENG",
+      jira_issue_type: "Story",
+      github_repo: null,
+      labels: [],
+      title_spec: "Imperative",
+      description_spec: "AC",
+      agent_id: "claude",
+      agent_model: null,
+      agent_effort: null,
+    };
+
+    setupDefaultInvoke({
+      tasks: [makeTask()],
+      issueSpecs: [spec],
+    });
+
+    const baseImpl = invokeMock.getMockImplementation();
+    let resolveDraft;
+    invokeMock.mockImplementation(async (cmd, args) => {
+      if (cmd === "generate_issue_draft") {
+        return new Promise((resolve) => {
+          resolveDraft = resolve;
+        });
+      }
+      if (cmd === "cancel_issue_draft") {
+        return true;
+      }
+      return baseImpl(cmd, args);
+    });
+
+    render(App);
+    await waitFor(() => {
+      expect(screen.getByText("Implement feature")).toBeTruthy();
+    });
+
+    const backBtn = screen.getByRole("button", { name: "Go back" });
+    const forwardBtn = screen.getByRole("button", { name: "Go forward" });
+
+    // Task -> Projects -> Issue Specs
+    await fireEvent.click(screen.getByRole("button", { name: /^Projects/ }));
+    expect(
+      screen.getByRole("heading", { level: 1, name: "Projects" }),
+    ).toBeTruthy();
+
+    await fireEvent.click(screen.getByRole("button", { name: /^Issue Specs/ }));
+    await screen.findByLabelText("Describe the task");
+
+    // Start draft generation so beforeNavigate guard is active
+    await fireEvent.input(screen.getByLabelText("Describe the task"), {
+      target: { value: "Guard back navigation" },
+    });
+    await fireEvent.click(
+      screen.getByRole("button", { name: "Generate Draft" }),
+    );
+
+    // Clicking sidebar Back triggers guard; Cancel keeps user on Issue Specs
+    await fireEvent.click(backBtn);
+    const dialog = screen.getByRole("dialog");
+    await fireEvent.click(
+      within(dialog).getByRole("button", { name: "Cancel" }),
+    );
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.getByLabelText("Describe the task").value).toBe(
+      "Guard back navigation",
+    );
+    expect(backBtn.disabled).toBe(false);
+    expect(forwardBtn.disabled).toBe(true);
+
+    // Clicking sidebar Back and confirming navigates back to Projects and enables Forward
+    await fireEvent.click(backBtn);
+    const confirmDialog = screen.getByRole("dialog");
+    await fireEvent.click(
+      within(confirmDialog).getByRole("button", { name: "Discard & Leave" }),
+    );
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole("heading", { level: 1, name: "Projects" }),
+      ).toBeTruthy();
+    });
+    expect(backBtn.disabled).toBe(false);
+    expect(forwardBtn.disabled).toBe(false);
+
+    resolveDraft?.({ title: "Late", description: "Late" });
+  });
 });

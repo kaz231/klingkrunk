@@ -65,13 +65,27 @@ function isSameRoute(a, b) {
 }
 
 /**
- * Create a reactive internal router store with `beforeNavigate` / `afterNavigate`
- * lifecycle hooks.
+ * @param {RouteLocation} route
+ * @returns {RouteLocation}
+ */
+function cloneRoute(route) {
+  return {
+    view: route.view,
+    params: { ...route.params },
+  };
+}
+
+/**
+ * Create a reactive internal router store with history navigation and
+ * `beforeNavigate` / `afterNavigate` lifecycle hooks.
  *
  * @param {string | { view?: string, params?: Record<string, unknown> }} [initialRoute]
  */
 export function createRouterStore(initialRoute = APP_VIEW.TASK) {
-  let current = $state(normalizeRoute(initialRoute));
+  const initial = normalizeRoute(initialRoute);
+  let history = $state([cloneRoute(initial)]);
+  let historyIndex = $state(0);
+  let current = $state(cloneRoute(initial));
   /** @type {BeforeNavigateGuard[]} */
   const beforeGuards = [];
   /** @type {AfterNavigateListener[]} */
@@ -112,6 +126,46 @@ export function createRouterStore(initialRoute = APP_VIEW.TASK) {
   }
 
   /**
+   * @param {RouteLocation} from
+   * @param {RouteLocation} to
+   * @param {() => boolean} proceed
+   * @returns {boolean}
+   */
+  function runBeforeGuards(from, to, proceed) {
+    let cancelled = false;
+    /** @type {BeforeNavigateEvent} */
+    const event = {
+      from,
+      to,
+      cancel: () => {
+        cancelled = true;
+      },
+      proceed,
+    };
+
+    for (const guard of [...beforeGuards]) {
+      const result = guard(event);
+      if (result === false) {
+        cancelled = true;
+      }
+      if (cancelled) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /**
+   * @param {RouteLocation} from
+   * @param {RouteLocation} to
+   */
+  function notifyAfterListeners(from, to) {
+    for (const listener of [...afterListeners]) {
+      listener({ from, to });
+    }
+  }
+
+  /**
    * Navigate to a new internal route, running registered `beforeNavigate`
    * guards unless `force` is true.
    *
@@ -125,7 +179,7 @@ export function createRouterStore(initialRoute = APP_VIEW.TASK) {
   function navigate(target, options = {}) {
     const { force = false, onCommit } = options;
     const to = normalizeRoute(target);
-    const from = { view: current.view, params: { ...current.params } };
+    const from = cloneRoute(current);
 
     if (!force && isSameRoute(from, to)) {
       onCommit?.(to, from);
@@ -133,34 +187,100 @@ export function createRouterStore(initialRoute = APP_VIEW.TASK) {
     }
 
     if (!force) {
-      let cancelled = false;
       const proceed = () => navigate(to, { ...options, force: true });
-      /** @type {BeforeNavigateEvent} */
-      const event = {
-        from,
-        to,
-        cancel: () => {
-          cancelled = true;
-        },
-        proceed,
-      };
-
-      for (const guard of [...beforeGuards]) {
-        const result = guard(event);
-        if (result === false) {
-          cancelled = true;
-        }
-        if (cancelled) {
-          return false;
-        }
+      if (!runBeforeGuards(from, to, proceed)) {
+        return false;
       }
     }
 
-    current = to;
-    onCommit?.(to, from);
-    for (const listener of [...afterListeners]) {
-      listener({ from, to });
+    const currentHistoryEntry = history[historyIndex];
+    if (!currentHistoryEntry || !isSameRoute(currentHistoryEntry, to)) {
+      history = [...history.slice(0, historyIndex + 1), cloneRoute(to)];
+      historyIndex = history.length - 1;
     }
+
+    current = cloneRoute(to);
+    onCommit?.(to, from);
+    notifyAfterListeners(from, to);
+    return true;
+  }
+
+  /**
+   * @param {number} targetIndex
+   * @param {{
+   *   force?: boolean,
+   *   onCommit?: (to: RouteLocation, from: RouteLocation) => void,
+   * }} [options]
+   * @returns {boolean}
+   */
+  function goToHistoryIndex(targetIndex, options = {}) {
+    const { force = false, onCommit } = options;
+    if (targetIndex < 0 || targetIndex >= history.length) {
+      return false;
+    }
+
+    const to = cloneRoute(history[targetIndex]);
+    const from = cloneRoute(current);
+
+    if (!force) {
+      const proceed = () =>
+        history[targetIndex] && isSameRoute(history[targetIndex], to)
+          ? goToHistoryIndex(targetIndex, { ...options, force: true })
+          : navigate(to, { ...options, force: true });
+      if (!runBeforeGuards(from, to, proceed)) {
+        return false;
+      }
+    }
+
+    historyIndex = targetIndex;
+    current = cloneRoute(to);
+    onCommit?.(to, from);
+    notifyAfterListeners(from, to);
+    return true;
+  }
+
+  /**
+   * Navigate backward one entry in the history stack.
+   *
+   * @param {{
+   *   force?: boolean,
+   *   onCommit?: (to: RouteLocation, from: RouteLocation) => void,
+   * }} [options]
+   * @returns {boolean}
+   */
+  function back(options = {}) {
+    if (historyIndex <= 0) return false;
+    return goToHistoryIndex(historyIndex - 1, options);
+  }
+
+  /**
+   * Navigate forward one entry in the history stack.
+   *
+   * @param {{
+   *   force?: boolean,
+   *   onCommit?: (to: RouteLocation, from: RouteLocation) => void,
+   * }} [options]
+   * @returns {boolean}
+   */
+  function forward(options = {}) {
+    if (historyIndex >= history.length - 1) return false;
+    return goToHistoryIndex(historyIndex + 1, options);
+  }
+
+  /**
+   * Replace the current history entry in place without pushing or truncating
+   * history or running navigation guards/listeners.
+   *
+   * @param {string | { view?: string, params?: Record<string, unknown> }} target
+   * @returns {boolean}
+   */
+  function replace(target) {
+    const to = normalizeRoute(target);
+    if (isSameRoute(current, to)) return true;
+    history = history.map((entry, idx) =>
+      idx === historyIndex ? cloneRoute(to) : entry,
+    );
+    current = cloneRoute(to);
     return true;
   }
 
@@ -179,7 +299,16 @@ export function createRouterStore(initialRoute = APP_VIEW.TASK) {
     get params() {
       return current.params;
     },
+    get canGoBack() {
+      return historyIndex > 0;
+    },
+    get canGoForward() {
+      return historyIndex < history.length - 1;
+    },
     navigate,
+    back,
+    forward,
+    replace,
     beforeNavigate,
     afterNavigate,
     destroy,

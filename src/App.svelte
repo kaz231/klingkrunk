@@ -110,22 +110,35 @@
     });
   }
 
+  function applyTaskSelection(taskId) {
+    const resolvedId =
+      taskId != null &&
+      (tasksStore.loading || tasksStore.tasks.some((t) => t.id === taskId))
+        ? taskId
+        : (tasksStore.tasks[0]?.id ?? null);
+
+    if (
+      resolvedId !== tasksStore.selectedTaskId &&
+      (rightSidebar?.type === RIGHT_SIDEBAR_MODE.LOGS ||
+        rightSidebar?.type === RIGHT_SIDEBAR_MODE.REVIEW)
+    ) {
+      rightSidebar = null;
+    }
+    if (resolvedId !== tasksStore.selectedTaskId) {
+      prCodeReviewOpen = false;
+    }
+    if (resolvedId != null || tasksStore.tasks.length === 0) {
+      tasksStore.selectTask(resolvedId);
+    }
+    tasksStore.setErrorMsg("");
+  }
+
   function openTaskView(id) {
     router.navigate(
       { view: APP_VIEW.TASK, params: { taskId: id } },
       {
         onCommit: () => {
-          if (
-            id !== tasksStore.selectedTaskId &&
-            (rightSidebar?.type === "logs" || rightSidebar?.type === "review")
-          ) {
-            rightSidebar = null;
-          }
-          if (id !== tasksStore.selectedTaskId) {
-            prCodeReviewOpen = false;
-          }
-          tasksStore.selectTask(id);
-          tasksStore.setErrorMsg("");
+          applyTaskSelection(id);
         },
       },
     );
@@ -191,6 +204,23 @@
   });
   setTerminalsContext(terminalsStore);
 
+  router.afterNavigate(({ from, to }) => {
+    if (to.view === APP_VIEW.TASK) {
+      applyTaskSelection(to.params.taskId ?? tasksStore.selectedTaskId);
+      return;
+    }
+    if (to.view === APP_VIEW.PROJECTS) {
+      projectsStore.setProjectErrorMsg("");
+      return;
+    }
+    if (
+      to.view === APP_VIEW.ISSUE_SPECS &&
+      from.view !== APP_VIEW.ISSUE_SPECS
+    ) {
+      issueSpecsStore.refresh();
+    }
+  });
+
   let resolvedProjectNav = $derived(
     resolveProjectNav(projectNav, projectsStore.projects),
   );
@@ -244,6 +274,26 @@
     }
   });
 
+  $effect(() => {
+    if (router.view !== APP_VIEW.TASK || tasksStore.loading) return;
+    const routeTaskId = router.params.taskId ?? null;
+    if (tasksStore.selectedTaskId == null) {
+      if (routeTaskId != null) {
+        router.replace(APP_VIEW.TASK);
+      }
+      return;
+    }
+    const routeTaskMissing =
+      routeTaskId != null &&
+      !tasksStore.tasks.some((t) => t.id === routeTaskId);
+    if (routeTaskId == null || routeTaskMissing) {
+      router.replace({
+        view: APP_VIEW.TASK,
+        params: { taskId: tasksStore.selectedTaskId },
+      });
+    }
+  });
+
   onMount(() => {
     const disposeStores = initStores();
 
@@ -291,6 +341,8 @@
       issueSpecsCount={issueSpecsStore.specs.length}
       selectedTaskId={tasksStore.selectedTaskId}
       {activeView}
+      canGoBack={router.canGoBack}
+      canGoForward={router.canGoForward}
       atlassianConnected={connectorsStore.atlassianConnected}
       githubConnected={connectorsStore.githubConnected}
       loading={tasksStore.loading}
@@ -301,14 +353,12 @@
           issueSpecsStore.refresh();
           return;
         }
-        router.navigate(APP_VIEW.ISSUE_SPECS, {
-          onCommit: () => {
-            issueSpecsStore.refresh();
-          },
-        });
+        router.navigate(APP_VIEW.ISSUE_SPECS);
       }}
       onSelectIssues={() => router.navigate(APP_VIEW.ISSUES)}
       onSelectGithubIssues={() => router.navigate(APP_VIEW.GITHUB_ISSUES)}
+      onBack={() => router.back()}
+      onForward={() => router.forward()}
       onAddTask={() => (createTaskOpen = true)}
       onOpenSettings={() => (settingsOpen = true)}
     />
@@ -354,32 +404,18 @@
             onPullBranch={projectsStore.pullProjectBranch}
             onOpenTask={openTaskView}
             onNewIssueSpec={() =>
-              router.navigate(
-                {
-                  view: APP_VIEW.ISSUE_SPECS,
-                  params: { specId: null, mode: ISSUE_SPECS_PANEL_MODE.CREATE },
-                },
-                {
-                  onCommit: () => {
-                    issueSpecsStore.refresh();
-                  },
-                },
-              )}
+              router.navigate({
+                view: APP_VIEW.ISSUE_SPECS,
+                params: { specId: null, mode: ISSUE_SPECS_PANEL_MODE.CREATE },
+              })}
             onEditIssueSpec={(spec) =>
-              router.navigate(
-                {
-                  view: APP_VIEW.ISSUE_SPECS,
-                  params: {
-                    specId: spec.id,
-                    mode: ISSUE_SPECS_PANEL_MODE.EDIT,
-                  },
+              router.navigate({
+                view: APP_VIEW.ISSUE_SPECS,
+                params: {
+                  specId: spec.id,
+                  mode: ISSUE_SPECS_PANEL_MODE.EDIT,
                 },
-                {
-                  onCommit: () => {
-                    issueSpecsStore.refresh();
-                  },
-                },
-              )}
+              })}
             onDeleteIssueSpec={async (id) => {
               const deleted = await issueSpecsStore.remove(id);
               if (deleted) {
