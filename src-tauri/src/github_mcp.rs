@@ -233,6 +233,7 @@ pub const ALLOWED_TOOLS: &[&str] = &[
 
 const TOOL_ISSUE_WRITE: &str = "issue_write";
 const TOOL_CREATE_ISSUE: &str = "create_issue";
+const TOOL_UPDATE_ISSUE_STATUS: &str = "update_issue_status";
 
 /// Internal GitHub MCP tools needed by KlingKrunk's own automation (not exposed in `ALLOWED_TOOLS`).
 const INTERNAL_MCP_TOOLS: &[&str] = &[
@@ -242,6 +243,7 @@ const INTERNAL_MCP_TOOLS: &[&str] = &[
     "issue_read",
     TOOL_ISSUE_WRITE,
     TOOL_CREATE_ISSUE,
+    TOOL_UPDATE_ISSUE_STATUS,
 ];
 
 pub fn is_allowed_tool(name: &str) -> bool {
@@ -2408,6 +2410,104 @@ async fn resolve_github_assignee_login(
     Ok(profile.login)
 }
 
+fn is_missing_mcp_tool_error(err: &str, tool_name: &str) -> bool {
+    let lower = err.to_ascii_lowercase();
+    let tool_lower = tool_name.to_ascii_lowercase();
+    lower.contains("error (-32601)")
+        || lower.contains("unknown tool")
+        || lower.contains("tool not found")
+        || lower.contains("no such tool")
+        || lower.contains("unsupported tool")
+        || lower.contains("method not found")
+        || (lower.contains(&tool_lower)
+            && (lower.contains("not found")
+                || lower.contains("not exposed")
+                || lower.contains("not supported")
+                || lower.contains("not enabled")
+                || lower.contains("not available")
+                || lower.contains("unknown")))
+}
+
+async fn patch_github_issue_via_rest(
+    http: &reqwest::Client,
+    access_token: &str,
+    owner: &str,
+    repo: &str,
+    issue_number: i64,
+    body: &Value,
+    endpoints: &GithubEndpoints,
+) -> Result<(), String> {
+    let base = endpoints.api_base_url.trim_end_matches('/');
+    let url = format!("{base}/repos/{owner}/{repo}/issues/{issue_number}");
+    let resp = send_reqwest(
+        http,
+        http.patch(&url)
+            .header(AUTHORIZATION, format!("Bearer {access_token}"))
+            .header(ACCEPT, "application/vnd.github+json")
+            .header(USER_AGENT, "KlingKrunk")
+            .header("X-GitHub-Api-Version", "2022-11-28")
+            .json(body),
+        endpoints.http_fallback.as_ref(),
+    )
+    .await
+    .map_err(|err| format!("GitHub API update issue request failed: {err}"))?;
+
+    if !resp.status.is_success() {
+        let body_text = resp.text();
+        let mut err = format!(
+            "GitHub API update issue failed (HTTP {}): {}",
+            resp.status,
+            body_text.trim()
+        );
+        if resp.status == reqwest::StatusCode::NOT_FOUND {
+            err.push_str(&format!(
+                "\nHint: GitHub returned 404 for '{owner}/{repo}#{issue_number}'. Check that the issue exists and the assigned GitHub account has access."
+            ));
+        }
+        return Err(err);
+    }
+
+    Ok(())
+}
+
+async fn assign_github_issue_via_mcp_or_rest(
+    session: &mut McpClient,
+    tools: &std::collections::HashSet<String>,
+    owner: &str,
+    repo: &str,
+    issue_number: i64,
+    login: &str,
+    endpoints: &GithubEndpoints,
+) -> Result<(), String> {
+    if tools.is_empty() || tools.contains(TOOL_ISSUE_WRITE) {
+        let assign_args = json!({
+            "method": "update",
+            "owner": owner,
+            "repo": repo,
+            "issue_number": issue_number,
+            "assignees": [login],
+        });
+        match session.call_tool(TOOL_ISSUE_WRITE, assign_args).await {
+            Ok(_) => return Ok(()),
+            Err(err) if is_github_credentials_expired_error(&err) => return Err(err),
+            Err(err) if is_missing_mcp_tool_error(&err, TOOL_ISSUE_WRITE) => {}
+            Err(err) => return Err(err),
+        }
+    }
+
+    let body = json!({ "assignees": [login] });
+    patch_github_issue_via_rest(
+        session.http(),
+        session.access_token(),
+        owner,
+        repo,
+        issue_number,
+        &body,
+        endpoints,
+    )
+    .await
+}
+
 #[allow(clippy::too_many_arguments)]
 pub async fn update_github_issue_with_endpoints_and_sink(
     http: &reqwest::Client,
@@ -2420,8 +2520,8 @@ pub async fn update_github_issue_with_endpoints_and_sink(
     endpoints: &GithubEndpoints,
     sink: Option<&dyn GithubEventSink>,
 ) -> Result<crate::issue_update::IssueUpdateOutcome, String> {
-    let status_mapping = crate::issue_update::resolve_github_issue_status(target_status)?;
-    let normalized_status = status_mapping.status.to_string();
+    let normalized_status =
+        crate::issue_update::resolve_github_issue_status(target_status)?.to_string();
     let repo_path = {
         let conn = crate::diagnostics::lock_db_mutex(
             conn_mutex,
@@ -2444,6 +2544,7 @@ pub async fn update_github_issue_with_endpoints_and_sink(
     let assigned_for_call = assigned_user.clone();
     let owner_for_call = owner.clone();
     let repo_for_call = repo.clone();
+    let status_for_call = normalized_status.clone();
     run_with_github_mcp_session(
         http,
         conn_mutex,
@@ -2451,24 +2552,63 @@ pub async fn update_github_issue_with_endpoints_and_sink(
         endpoints,
         sink,
         |mut session| async move {
-            let mut args = json!({
-                "method": "update",
-                "owner": owner_for_call,
-                "repo": repo_for_call,
-                "issue_number": issue_number,
-                "state": status_mapping.state,
-            });
-            if let Some(reason) = status_mapping.state_reason
-                && let Some(obj) = args.as_object_mut()
-            {
-                obj.insert("state_reason".to_string(), json!(reason));
+            let tools = match session.list_tools().await {
+                Ok(t) => t,
+                Err(err) if is_github_credentials_expired_error(&err) => return Err(err),
+                Err(_) => std::collections::HashSet::new(),
+            };
+            let mcp_has_status_tool = tools.is_empty() || tools.contains(TOOL_UPDATE_ISSUE_STATUS);
+
+            if mcp_has_status_tool {
+                let status_args = json!({
+                    "owner": owner_for_call,
+                    "repo": repo_for_call,
+                    "issue_number": issue_number,
+                    "status": status_for_call,
+                });
+                match session
+                    .call_tool(TOOL_UPDATE_ISSUE_STATUS, status_args)
+                    .await
+                {
+                    Ok(_) => {
+                        if let Some(ref login) = assigned_for_call {
+                            assign_github_issue_via_mcp_or_rest(
+                                &mut session,
+                                &tools,
+                                &owner_for_call,
+                                &repo_for_call,
+                                issue_number,
+                                login,
+                                endpoints,
+                            )
+                            .await?;
+                        }
+                        return Ok(());
+                    }
+                    Err(err) if is_github_credentials_expired_error(&err) => return Err(err),
+                    Err(err) if is_missing_mcp_tool_error(&err, TOOL_UPDATE_ISSUE_STATUS) => {}
+                    Err(err) => return Err(err),
+                }
             }
+
+            let mut rest_body = json!({
+                "status": status_for_call,
+            });
             if let Some(ref login) = assigned_for_call
-                && let Some(obj) = args.as_object_mut()
+                && let Some(obj) = rest_body.as_object_mut()
             {
                 obj.insert("assignees".to_string(), json!([login]));
             }
-            session.call_tool(TOOL_ISSUE_WRITE, args).await
+            patch_github_issue_via_rest(
+                session.http(),
+                session.access_token(),
+                &owner_for_call,
+                &repo_for_call,
+                issue_number,
+                &rest_body,
+                endpoints,
+            )
+            .await
         },
     )
     .await?;
@@ -3911,7 +4051,14 @@ mod tests {
     fn session_tools_header_includes_internal_issue_tools() {
         let header = allowed_tools_header();
         let tools: Vec<&str> = header.split(',').collect();
-        for tool in ["list_issues", "search_issues", "issue_read"] {
+        for tool in [
+            "list_issues",
+            "search_issues",
+            "issue_read",
+            TOOL_ISSUE_WRITE,
+            TOOL_CREATE_ISSUE,
+            TOOL_UPDATE_ISSUE_STATUS,
+        ] {
             assert!(tools.contains(&tool), "missing internal tool {tool}");
             assert!(!is_allowed_tool(tool));
         }
@@ -4498,11 +4645,53 @@ mod tests {
         set_project_github_connector(&conn, project.id, Some(&conn_rec.id)).unwrap();
         let conn_mutex = StdMutex::new(conn);
 
-        let calls: Arc<StdMutex<Vec<(String, Value)>>> = Arc::new(StdMutex::new(Vec::new()));
-        let calls_ref = calls.clone();
+        let mcp_calls: Arc<StdMutex<Vec<(String, Value)>>> = Arc::new(StdMutex::new(Vec::new()));
+        let rest_calls: Arc<StdMutex<Vec<(String, String, Value)>>> =
+            Arc::new(StdMutex::new(Vec::new()));
+        let advertised_tools: Arc<StdMutex<Vec<&'static str>>> = Arc::new(StdMutex::new(vec![
+            TOOL_UPDATE_ISSUE_STATUS,
+            TOOL_ISSUE_WRITE,
+        ]));
+        let mcp_status_error: Arc<StdMutex<Option<Value>>> = Arc::new(StdMutex::new(None));
+        let rest_response_status: Arc<StdMutex<reqwest::StatusCode>> =
+            Arc::new(StdMutex::new(reqwest::StatusCode::OK));
+
+        let mcp_calls_ref = mcp_calls.clone();
+        let rest_calls_ref = rest_calls.clone();
+        let advertised_tools_ref = advertised_tools.clone();
+        let mcp_status_error_ref = mcp_status_error.clone();
+        let rest_response_status_ref = rest_response_status.clone();
+
         let transport = HttpFallbackTransport(Arc::new(move |req: reqwest::Request| {
-            let calls_ref = calls_ref.clone();
+            let mcp_calls_ref = mcp_calls_ref.clone();
+            let rest_calls_ref = rest_calls_ref.clone();
+            let advertised_tools_ref = advertised_tools_ref.clone();
+            let mcp_status_error_ref = mcp_status_error_ref.clone();
+            let rest_response_status_ref = rest_response_status_ref.clone();
             Box::pin(async move {
+                if *req.method() == reqwest::Method::PATCH {
+                    let body_val: Value = req
+                        .body()
+                        .and_then(|b| b.as_bytes())
+                        .and_then(|bytes| serde_json::from_slice(bytes).ok())
+                        .unwrap_or(Value::Null);
+                    rest_calls_ref.lock().unwrap().push((
+                        req.method().as_str().to_string(),
+                        req.url().to_string(),
+                        body_val,
+                    ));
+                    let status = *rest_response_status_ref.lock().unwrap();
+                    let body = if status.is_success() {
+                        json!({ "number": 43, "status": "In progress" })
+                    } else {
+                        json!({ "message": "REST update failed" })
+                    };
+                    return Ok(HttpResponseData {
+                        status,
+                        headers: Default::default(),
+                        body: body.to_string().into_bytes(),
+                    });
+                }
                 if *req.method() != reqwest::Method::POST {
                     return Ok(HttpResponseData {
                         status: reqwest::StatusCode::OK,
@@ -4520,6 +4709,19 @@ mod tests {
                         "id": id,
                         "result": { "protocolVersion": "2024-11-05", "capabilities": {} }
                     }),
+                    "tools/list" => {
+                        let tools: Vec<Value> = advertised_tools_ref
+                            .lock()
+                            .unwrap()
+                            .iter()
+                            .map(|name| json!({ "name": name }))
+                            .collect();
+                        json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": { "tools": tools }
+                        })
+                    }
                     "tools/call" => {
                         let params = rpc.get("params").cloned().unwrap_or(json!({}));
                         let tool = params
@@ -4528,14 +4730,24 @@ mod tests {
                             .unwrap_or("")
                             .to_string();
                         let args = params.get("arguments").cloned().unwrap_or(json!({}));
-                        calls_ref.lock().unwrap().push((tool, args));
-                        json!({
-                            "jsonrpc": "2.0",
-                            "id": id,
-                            "result": {
-                                "content": [{ "type": "text", "text": "{\"id\":1,\"url\":\"https://github.com/acme/web/issues/43\"}" }]
-                            }
-                        })
+                        mcp_calls_ref.lock().unwrap().push((tool.clone(), args));
+                        if tool == TOOL_UPDATE_ISSUE_STATUS
+                            && let Some(err_val) = mcp_status_error_ref.lock().unwrap().clone()
+                        {
+                            json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "error": err_val
+                            })
+                        } else {
+                            json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "result": {
+                                    "content": [{ "type": "text", "text": "{\"id\":1,\"url\":\"https://github.com/acme/web/issues/43\"}" }]
+                                }
+                            })
+                        }
                     }
                     _ => json!({ "jsonrpc": "2.0", "id": id, "result": {} }),
                 };
@@ -4554,6 +4766,7 @@ mod tests {
             .build()
             .unwrap();
 
+        // 1. MCP priority: update_issue_status first, plus issue_write when assign_to_me = true
         let outcome = rt
             .block_on(update_github_issue_with_endpoints_and_sink(
                 &http,
@@ -4561,57 +4774,44 @@ mod tests {
                 project.id,
                 "#43",
                 Some("https://github.com/acme/web/issues/43"),
-                "Closed",
+                "in review",
                 true,
                 &endpoints,
                 None,
             ))
             .unwrap();
         assert_eq!(outcome.provider, "github");
-        assert_eq!(outcome.status, "closed");
+        assert_eq!(outcome.status, "In review");
         assert_eq!(outcome.assigned_user.as_deref(), Some("octocat"));
         {
-            let mut recorded = calls.lock().unwrap();
-            assert_eq!(recorded.len(), 1);
-            assert_eq!(recorded[0].0, TOOL_ISSUE_WRITE);
-            assert_eq!(recorded[0].1["state"], "closed");
-            assert!(recorded[0].1.get("state_reason").is_none());
-            assert_eq!(recorded[0].1["assignees"], json!(["octocat"]));
+            let mut recorded = mcp_calls.lock().unwrap();
+            assert_eq!(recorded.len(), 2);
+            assert_eq!(recorded[0].0, TOOL_UPDATE_ISSUE_STATUS);
+            assert_eq!(
+                recorded[0].1,
+                json!({
+                    "owner": "acme",
+                    "repo": "web",
+                    "issue_number": 43,
+                    "status": "In review",
+                })
+            );
+            assert_eq!(recorded[1].0, TOOL_ISSUE_WRITE);
+            assert_eq!(recorded[1].1["method"], "update");
+            assert_eq!(recorded[1].1["assignees"], json!(["octocat"]));
             recorded.clear();
         }
+        assert!(rest_calls.lock().unwrap().is_empty());
 
-        // assign_to_me = false omits assignees, and 'open' omits state_reason
-        let open_outcome = rt
-            .block_on(update_github_issue_with_endpoints_and_sink(
-                &http,
-                &conn_mutex,
-                project.id,
-                "#43",
-                Some("https://github.com/acme/web/issues/43"),
-                "open",
-                false,
-                &endpoints,
-                None,
-            ))
-            .unwrap();
-        assert_eq!(open_outcome.status, "open");
-        {
-            let mut recorded = calls.lock().unwrap();
-            assert_eq!(recorded.len(), 1);
-            assert_eq!(recorded[0].1["state"], "open");
-            assert!(recorded[0].1.get("state_reason").is_none());
-            assert!(recorded[0].1.get("assignees").is_none());
-            recorded.clear();
-        }
-
-        // State reasons map to parent state and send state_reason
-        for (input_status, expected_status, expected_state, expected_reason) in [
-            ("reopened", "reopened", "open", "reopened"),
-            ("completed", "completed", "closed", "completed"),
-            ("NOT_PLANNED", "not_planned", "closed", "not_planned"),
-            ("Duplicate", "duplicate", "closed", "duplicate"),
+        // 2. assign_to_me = false calls only update_issue_status across all five statuses
+        for (input_status, expected_status) in [
+            (" BACKLOG ", "Backlog"),
+            ("todo", "Todo"),
+            ("In Progress", "In progress"),
+            ("IN REVIEW", "In review"),
+            ("done", "Done"),
         ] {
-            let reason_outcome = rt
+            let status_outcome = rt
                 .block_on(update_github_issue_with_endpoints_and_sink(
                     &http,
                     &conn_mutex,
@@ -4624,31 +4824,175 @@ mod tests {
                     None,
                 ))
                 .unwrap();
-            assert_eq!(reason_outcome.status, expected_status);
-            let mut recorded = calls.lock().unwrap();
+            assert_eq!(status_outcome.status, expected_status);
+            let mut recorded = mcp_calls.lock().unwrap();
             assert_eq!(recorded.len(), 1);
-            assert_eq!(recorded[0].0, TOOL_ISSUE_WRITE);
-            assert_eq!(recorded[0].1["state"], expected_state);
-            assert_eq!(recorded[0].1["state_reason"], expected_reason);
+            assert_eq!(recorded[0].0, TOOL_UPDATE_ISSUE_STATUS);
+            assert_eq!(recorded[0].1["status"], expected_status);
             recorded.clear();
+            assert!(rest_calls.lock().unwrap().is_empty());
         }
 
-        // Invalid GitHub status fails before MCP call
-        let err = rt
+        // 3. Fallback to REST PATCH when tools/list omits update_issue_status (preserving assign_to_me)
+        *advertised_tools.lock().unwrap() = vec![TOOL_ISSUE_WRITE];
+        let rest_outcome = rt
             .block_on(update_github_issue_with_endpoints_and_sink(
                 &http,
                 &conn_mutex,
                 project.id,
                 "#43",
                 Some("https://github.com/acme/web/issues/43"),
-                "In Progress",
+                "in progress",
+                true,
+                &endpoints,
+                None,
+            ))
+            .unwrap();
+        assert_eq!(rest_outcome.status, "In progress");
+        assert_eq!(rest_outcome.assigned_user.as_deref(), Some("octocat"));
+        assert!(mcp_calls.lock().unwrap().is_empty());
+        {
+            let mut recorded_rest = rest_calls.lock().unwrap();
+            assert_eq!(recorded_rest.len(), 1);
+            assert_eq!(recorded_rest[0].0, "PATCH");
+            assert!(recorded_rest[0].1.ends_with("/repos/acme/web/issues/43"));
+            assert_eq!(
+                recorded_rest[0].2,
+                json!({
+                    "status": "In progress",
+                    "assignees": ["octocat"],
+                })
+            );
+            recorded_rest.clear();
+        }
+
+        // 4. Fallback to REST PATCH when update_issue_status call returns unknown/missing tool (-32601)
+        *advertised_tools.lock().unwrap() = vec![TOOL_UPDATE_ISSUE_STATUS, TOOL_ISSUE_WRITE];
+        *mcp_status_error.lock().unwrap() = Some(json!({
+            "code": -32601,
+            "message": "Tool update_issue_status not found"
+        }));
+        let fallback_outcome = rt
+            .block_on(update_github_issue_with_endpoints_and_sink(
+                &http,
+                &conn_mutex,
+                project.id,
+                "#43",
+                Some("https://github.com/acme/web/issues/43"),
+                "Done",
+                false,
+                &endpoints,
+                None,
+            ))
+            .unwrap();
+        assert_eq!(fallback_outcome.status, "Done");
+        {
+            let mut recorded = mcp_calls.lock().unwrap();
+            assert_eq!(recorded.len(), 1);
+            assert_eq!(recorded[0].0, TOOL_UPDATE_ISSUE_STATUS);
+            recorded.clear();
+        }
+        {
+            let mut recorded_rest = rest_calls.lock().unwrap();
+            assert_eq!(recorded_rest.len(), 1);
+            assert_eq!(recorded_rest[0].2, json!({ "status": "Done" }));
+            recorded_rest.clear();
+        }
+
+        // 5. Non-missing MCP errors do NOT fall back to REST
+        *mcp_status_error.lock().unwrap() = Some(json!({
+            "code": -32602,
+            "message": "422 Validation Failed: invalid status transition"
+        }));
+        let mcp_err = rt
+            .block_on(update_github_issue_with_endpoints_and_sink(
+                &http,
+                &conn_mutex,
+                project.id,
+                "#43",
+                Some("https://github.com/acme/web/issues/43"),
+                "Todo",
                 false,
                 &endpoints,
                 None,
             ))
             .unwrap_err();
-        assert!(err.contains("GitHub issue status must be one of"));
-        assert!(calls.lock().unwrap().is_empty());
+        assert!(mcp_err.contains("422 Validation Failed"));
+        mcp_calls.lock().unwrap().clear();
+        assert!(rest_calls.lock().unwrap().is_empty());
+
+        // 6. REST fallback errors propagate clearly and 401 marks connector expired
+        *mcp_status_error.lock().unwrap() = None;
+        *advertised_tools.lock().unwrap() = vec![TOOL_ISSUE_WRITE];
+        *rest_response_status.lock().unwrap() = reqwest::StatusCode::INTERNAL_SERVER_ERROR;
+        let rest_err = rt
+            .block_on(update_github_issue_with_endpoints_and_sink(
+                &http,
+                &conn_mutex,
+                project.id,
+                "#43",
+                Some("https://github.com/acme/web/issues/43"),
+                "Backlog",
+                false,
+                &endpoints,
+                None,
+            ))
+            .unwrap_err();
+        assert!(rest_err.contains("GitHub API update issue failed"));
+        assert!(rest_err.contains("500"));
+        rest_calls.lock().unwrap().clear();
+
+        *rest_response_status.lock().unwrap() = reqwest::StatusCode::UNAUTHORIZED;
+        let unauth_err = rt
+            .block_on(update_github_issue_with_endpoints_and_sink(
+                &http,
+                &conn_mutex,
+                project.id,
+                "#43",
+                Some("https://github.com/acme/web/issues/43"),
+                "Backlog",
+                false,
+                &endpoints,
+                None,
+            ))
+            .unwrap_err();
+        assert!(unauth_err.contains("401"));
+        {
+            let guard = conn_mutex.lock().unwrap();
+            let rec = get_connector(&guard, "github:1").unwrap().unwrap();
+            assert_eq!(rec.status, "error");
+        }
+        rest_calls.lock().unwrap().clear();
+
+        // 7. Invalid or removed GitHub statuses fail before any MCP or REST call
+        for invalid in [
+            "open",
+            "closed",
+            "reopened",
+            "completed",
+            "not_planned",
+            "duplicate",
+            "Unknown",
+        ] {
+            let err = rt
+                .block_on(update_github_issue_with_endpoints_and_sink(
+                    &http,
+                    &conn_mutex,
+                    project.id,
+                    "#43",
+                    Some("https://github.com/acme/web/issues/43"),
+                    invalid,
+                    false,
+                    &endpoints,
+                    None,
+                ))
+                .unwrap_err();
+            assert!(err.contains("GitHub issue status must be one of"));
+            assert!(err.contains("'Backlog'"));
+            assert!(err.contains("'Done'"));
+        }
+        assert!(mcp_calls.lock().unwrap().is_empty());
+        assert!(rest_calls.lock().unwrap().is_empty());
     }
 
     #[test]
@@ -4833,7 +5177,7 @@ mod tests {
                     project.id,
                     "#43",
                     Some("https://github.com/acme/web/issues/43"),
-                    "open",
+                    "In progress",
                     true,
                     &endpoints,
                     None,
@@ -4841,9 +5185,11 @@ mod tests {
                 .unwrap();
             assert_eq!(outcome.assigned_user.as_deref(), Some(expected_login));
             let mut recorded = tool_calls.lock().unwrap();
-            assert_eq!(recorded.len(), 1);
-            assert_eq!(recorded[0].0, TOOL_ISSUE_WRITE);
-            assert_eq!(recorded[0].1["assignees"], json!([expected_login]));
+            assert_eq!(recorded.len(), 2);
+            assert_eq!(recorded[0].0, TOOL_UPDATE_ISSUE_STATUS);
+            assert_eq!(recorded[0].1["status"], "In progress");
+            assert_eq!(recorded[1].0, TOOL_ISSUE_WRITE);
+            assert_eq!(recorded[1].1["assignees"], json!([expected_login]));
             recorded.clear();
             assert_eq!(*user_hits.lock().unwrap(), 0);
         }
@@ -4864,7 +5210,7 @@ mod tests {
                     project.id,
                     "#43",
                     Some("https://github.com/acme/web/issues/43"),
-                    "open",
+                    "In progress",
                     true,
                     &endpoints,
                     None,
@@ -4873,12 +5219,14 @@ mod tests {
             assert_eq!(outcome.assigned_user.as_deref(), Some("fallback-octocat"));
             assert_eq!(*user_hits.lock().unwrap(), 1);
             let mut recorded = tool_calls.lock().unwrap();
-            assert_eq!(recorded.len(), 1);
-            assert_eq!(recorded[0].1["assignees"], json!(["fallback-octocat"]));
+            assert_eq!(recorded.len(), 2);
+            assert_eq!(recorded[0].0, TOOL_UPDATE_ISSUE_STATUS);
+            assert_eq!(recorded[1].0, TOOL_ISSUE_WRITE);
+            assert_eq!(recorded[1].1["assignees"], json!(["fallback-octocat"]));
             recorded.clear();
         }
 
-        // Unresolvable / empty login returns an explicit error before calling issue_write
+        // Unresolvable / empty login returns an explicit error before calling update_issue_status
         *user_response.lock().unwrap() = Some(json!({
             "id": 999999,
             "login": "   ",
@@ -4892,7 +5240,7 @@ mod tests {
                 project.id,
                 "#43",
                 Some("https://github.com/acme/web/issues/43"),
-                "open",
+                "In progress",
                 true,
                 &endpoints,
                 None,

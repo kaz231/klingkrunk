@@ -6,13 +6,11 @@
     Button,
     BUTTON_SIZE,
     BUTTON_VARIANT,
-    ChevronLeftIcon,
     ChevronRightIcon,
   } from "$lib/ui";
   import GitIcon from "./GitIcon.svelte";
   import { APP_VIEW } from "./appViews.js";
   import { getRecentSidebarProjects } from "./sidebarProjects.js";
-  import logoUrl from "../../resources/logo.jpeg";
 
   const NAV_BUTTON_BASE_CLASSES =
     "flex w-full cursor-pointer items-center justify-between gap-ui-2-5 rounded-ui-lg px-ui-2-5 py-ui-2 text-left text-ui-sm font-medium transition focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:outline-none";
@@ -34,16 +32,12 @@
     selectedTaskId = null,
     selectedProjectId = null,
     activeView = APP_VIEW.TASK,
-    canGoBack = false,
-    canGoForward = false,
     loading = false,
     onSelectTask,
     onSelectProject,
     onSelectProjects,
     onAddProject,
     onSelectIssueSpecs,
-    onBack,
-    onForward,
     onAddTask,
     onOpenSettings,
   } = $props();
@@ -61,50 +55,6 @@
   class="flex h-full w-64 shrink-0 flex-col border-r border-border-subtle bg-surface-base/60"
   aria-label="Task sidebar"
 >
-  <div
-    class="flex items-center justify-between gap-ui-2 border-b border-border-subtle p-ui-4"
-  >
-    <div class="flex min-w-0 items-center gap-ui-2-5">
-      <img
-        src={logoUrl}
-        alt="KlingKrunk logo"
-        class="size-ui-7 shrink-0 rounded-ui-lg object-cover ring-1 ring-border-default/80"
-      />
-      <span
-        class="truncate text-ui-sm font-semibold tracking-tight text-text-primary"
-      >
-        KlingKrunk
-      </span>
-    </div>
-
-    <div
-      class="flex shrink-0 items-center gap-ui-1"
-      role="group"
-      aria-label="Navigation history"
-    >
-      <Button
-        variant={BUTTON_VARIANT.GHOST}
-        size={BUTTON_SIZE.ICON}
-        disabled={!canGoBack}
-        aria-label="Go back"
-        title="Go back"
-        onclick={() => onBack?.()}
-      >
-        <ChevronLeftIcon class="size-4" />
-      </Button>
-      <Button
-        variant={BUTTON_VARIANT.GHOST}
-        size={BUTTON_SIZE.ICON}
-        disabled={!canGoForward}
-        aria-label="Go forward"
-        title="Go forward"
-        onclick={() => onForward?.()}
-      >
-        <ChevronRightIcon class="size-4" />
-      </Button>
-    </div>
-  </div>
-
   <div class="flex items-center justify-between px-ui-4 pt-ui-4 pb-ui-2">
     <div class="flex items-center gap-ui-2">
       <h2 class={SECTION_HEADING_CLASSES}>Tasks</h2>

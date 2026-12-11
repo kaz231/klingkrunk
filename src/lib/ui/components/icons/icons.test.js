@@ -8,6 +8,7 @@ import {
   CodeBracketIcon,
   ExternalLinkIcon,
   RefreshIcon,
+  SearchIcon,
 } from "$lib/ui";
 
 describe("UI icons", () => {
@@ -49,11 +50,12 @@ describe("UI icons", () => {
     expect(svg.getAttribute("data-testid")).toBe("code-icon");
   });
 
-  it("renders ChevronLeftIcon, ChevronRightIcon, RefreshIcon, ExternalLinkIcon, and ClaudeIcon with aria-hidden and custom classes", () => {
+  it("renders ChevronLeftIcon, ChevronRightIcon, RefreshIcon, SearchIcon, ExternalLinkIcon, and ClaudeIcon with aria-hidden and custom classes", () => {
     for (const [Icon, expectedViewBox, testId] of [
       [ChevronLeftIcon, "0 0 20 20", "chevron-left-icon"],
       [ChevronRightIcon, "0 0 20 20", "chevron-right-icon"],
       [RefreshIcon, "0 0 20 20", "refresh-icon"],
+      [SearchIcon, "0 0 20 20", "search-icon"],
       [ExternalLinkIcon, "0 0 20 20", "external-link-icon"],
       [ClaudeIcon, "0 0 24 24", "claude-icon"],
     ]) {

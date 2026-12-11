@@ -2,15 +2,6 @@ export class SidebarComponent {
   constructor(page) {
     this.page = page;
     this.root = page.locator("aside[aria-label='Task sidebar']");
-    this.brand = this.root.getByText("KlingKrunk");
-    this.backButton = this.root.getByRole("button", {
-      name: "Go back",
-      exact: true,
-    });
-    this.forwardButton = this.root.getByRole("button", {
-      name: "Go forward",
-      exact: true,
-    });
     this.activeTasksCount = this.root.getByTestId("active-tasks-count");
     this.emptyStateMessage = this.root.getByText(
       "No tasks are executed right now",
@@ -52,14 +43,6 @@ export class SidebarComponent {
 
   projectItem(name) {
     return this.projectItems.filter({ hasText: name });
-  }
-
-  async goBack() {
-    await this.backButton.click();
-  }
-
-  async goForward() {
-    await this.forwardButton.click();
   }
 
   async openNewTask() {

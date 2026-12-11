@@ -27,6 +27,7 @@
     TOAST_TYPE,
   } from "$lib/ui";
   import Sidebar from "./lib/Sidebar.svelte";
+  import TitleBar from "./lib/TitleBar.svelte";
   import SettingsDialog from "./lib/SettingsDialog.svelte";
   import CreateTaskDialog from "./lib/CreateTaskDialog.svelte";
   import DeleteTaskDialog from "./lib/DeleteTaskDialog.svelte";
@@ -359,6 +360,15 @@
 <div
   class="flex h-screen flex-col overflow-hidden bg-surface-canvas text-text-primary"
 >
+  <TitleBar
+    projects={projectsStore.projects}
+    canGoBack={router.canGoBack}
+    canGoForward={router.canGoForward}
+    onBack={() => router.back()}
+    onForward={() => router.forward()}
+    onSelectProject={(project) => openProjectDetail(project.id)}
+  />
+
   <div class="flex min-h-0 flex-1 overflow-hidden">
     <Sidebar
       tasks={tasksStore.tasks}
@@ -369,8 +379,6 @@
       selectedTaskId={tasksStore.selectedTaskId}
       selectedProjectId={selectedSidebarProjectId}
       {activeView}
-      canGoBack={router.canGoBack}
-      canGoForward={router.canGoForward}
       loading={tasksStore.loading}
       onSelectTask={openTaskView}
       onSelectProject={openProjectDetail}
@@ -383,8 +391,6 @@
         }
         router.navigate(APP_VIEW.ISSUE_SPECS);
       }}
-      onBack={() => router.back()}
-      onForward={() => router.forward()}
       onAddTask={() => (createTaskOpen = true)}
       onOpenSettings={() => (settingsOpen = true)}
     />

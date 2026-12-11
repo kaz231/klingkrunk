@@ -17,7 +17,8 @@ test.describe("Tier 1 — F1 App Shell Core Flows", () => {
   }) => {
     await app.boot(createEmptySeed());
 
-    await expect(app.sidebar.brand).toBeVisible();
+    await expect(app.titleBar.brand).toBeVisible();
+    await expect(app.titleBar.logo).toBeVisible();
     await expect(app.sidebar.activeTasksCount).toHaveText("0");
     await expect(app.sidebar.emptyStateMessage).toBeVisible();
     await expect(app.sidebar.projectsCount).toHaveText("0");
@@ -104,7 +105,7 @@ test.describe("Tier 1 — F1 App Shell Core Flows", () => {
     await expect(app.settingsDialog.heading).toBeVisible();
   });
 
-  test("T1.2b Sidebar back and forward history navigation across tasks, project subviews, and views", async ({
+  test("T1.2b Title bar back and forward history navigation across tasks, project subviews, and views", async ({
     app,
   }) => {
     const task1 = createTask({
@@ -134,21 +135,25 @@ test.describe("Tier 1 — F1 App Shell Core Flows", () => {
     );
 
     await expect(app.pageHeading("Fix authentication redirect")).toBeVisible();
-    await expect(app.sidebar.backButton).toBeVisible();
-    await expect(app.sidebar.forwardButton).toBeVisible();
-    await expect(app.sidebar.backButton).toHaveAttribute("title", "Go back");
-    await expect(app.sidebar.forwardButton).toHaveAttribute(
+    await expect(app.titleBar.root).toHaveAttribute(
+      "data-tauri-drag-region",
+      "",
+    );
+    await expect(app.titleBar.backButton).toBeVisible();
+    await expect(app.titleBar.forwardButton).toBeVisible();
+    await expect(app.titleBar.backButton).toHaveAttribute("title", "Go back");
+    await expect(app.titleBar.forwardButton).toHaveAttribute(
       "title",
       "Go forward",
     );
-    await expect(app.sidebar.backButton).toBeDisabled();
-    await expect(app.sidebar.forwardButton).toBeDisabled();
+    await expect(app.titleBar.backButton).toBeDisabled();
+    await expect(app.titleBar.forwardButton).toBeDisabled();
 
     // Task 1 -> Task 2 -> Projects (See all) -> Project detail -> Issue Specs
     await app.sidebar.selectTask("SF-102");
     await expect(app.pageHeading("Fix rate limiter")).toBeVisible();
-    await expect(app.sidebar.backButton).toBeEnabled();
-    await expect(app.sidebar.forwardButton).toBeDisabled();
+    await expect(app.titleBar.backButton).toBeEnabled();
+    await expect(app.titleBar.forwardButton).toBeDisabled();
 
     await app.sidebar.openProjects();
     await expect(app.projects.heading).toBeVisible();
@@ -161,46 +166,104 @@ test.describe("Tier 1 — F1 App Shell Core Flows", () => {
     await expect(app.issueSpecs.heading).toBeVisible();
 
     // Navigate back step-by-step
-    await app.sidebar.goBack();
+    await app.titleBar.goBack();
     await expect(app.projectPage.root).toBeVisible();
     await expect(app.projectPage.nameValue).toHaveText("klingkrunk");
-    await expect(app.sidebar.forwardButton).toBeEnabled();
+    await expect(app.titleBar.forwardButton).toBeEnabled();
 
-    await app.sidebar.goBack();
+    await app.titleBar.goBack();
     await expect(app.projects.heading).toBeVisible();
 
-    await app.sidebar.goBack();
+    await app.titleBar.goBack();
     await expect(app.pageHeading("Fix rate limiter")).toBeVisible();
     await expect(app.sidebar.taskItem("SF-102")).toHaveAttribute(
       "aria-current",
       "page",
     );
 
-    await app.sidebar.goBack();
+    await app.titleBar.goBack();
     await expect(app.pageHeading("Fix authentication redirect")).toBeVisible();
     await expect(app.sidebar.taskItem("SF-101")).toHaveAttribute(
       "aria-current",
       "page",
     );
-    await expect(app.sidebar.backButton).toBeDisabled();
-    await expect(app.sidebar.forwardButton).toBeEnabled();
+    await expect(app.titleBar.backButton).toBeDisabled();
+    await expect(app.titleBar.forwardButton).toBeEnabled();
 
     // Navigate forward twice
-    await app.sidebar.goForward();
+    await app.titleBar.goForward();
     await expect(app.pageHeading("Fix rate limiter")).toBeVisible();
 
-    await app.sidebar.goForward();
+    await app.titleBar.goForward();
     await expect(app.projects.heading).toBeVisible();
-    await expect(app.sidebar.forwardButton).toBeEnabled();
+    await expect(app.titleBar.forwardButton).toBeEnabled();
 
     // New navigation truncates forward history
     await app.sidebar.openIssueSpecs();
     await expect(app.issueSpecs.heading).toBeVisible();
-    await expect(app.sidebar.backButton).toBeEnabled();
-    await expect(app.sidebar.forwardButton).toBeDisabled();
+    await expect(app.titleBar.backButton).toBeEnabled();
+    await expect(app.titleBar.forwardButton).toBeDisabled();
 
-    await app.sidebar.goBack();
+    await app.titleBar.goBack();
     await expect(app.projects.heading).toBeVisible();
+  });
+
+  test("T1.2c Title bar project search filters projects, shows empty state, and opens selected project", async ({
+    app,
+  }) => {
+    const project1 = createProject({
+      id: 1,
+      name: "klingkrunk",
+      path: "/Users/dev/Projects/klingkrunk",
+    });
+    const project2 = createProject({
+      id: 2,
+      name: "payments-api",
+      path: "/Users/dev/Projects/payments-api",
+    });
+    const project3 = createProject({
+      id: 3,
+      name: "web-console",
+      path: "/Users/dev/work/web-console",
+    });
+
+    await app.boot(
+      createPopulatedSeed({
+        projects: [project1, project2, project3],
+      }),
+    );
+
+    await expect(app.pageHeading("Fix authentication redirect")).toBeVisible();
+    await expect(app.titleBar.searchInput).toBeVisible();
+    await expect(app.titleBar.searchShortcutHint).toBeVisible();
+
+    // Focus with keyboard shortcut and inspect all projects
+    await app.titleBar.focusSearchWithShortcut();
+    await expect(app.titleBar.searchInput).toBeFocused();
+    await expect(app.titleBar.searchOptions).toHaveCount(3);
+
+    // Filter to non-matching query -> empty state
+    await app.titleBar.searchProjects("nonexistent-project");
+    await expect(app.titleBar.searchEmpty).toHaveText("No matching projects");
+    await expect(app.titleBar.searchOptions).toHaveCount(0);
+
+    // Clear and filter to a specific project, then open it
+    await app.titleBar.clearSearchButton.click();
+    await expect(app.titleBar.searchOptions).toHaveCount(3);
+
+    await app.titleBar.searchProjects("payments");
+    await expect(app.titleBar.searchOptions).toHaveCount(1);
+    await app.titleBar.selectSearchResult(/payments-api/);
+
+    await expect(app.projectPage.root).toBeVisible();
+    await expect(app.projectPage.nameValue).toHaveText("payments-api");
+    await expect(app.titleBar.searchResults).toHaveCount(0);
+    await expect(app.titleBar.searchInput).toHaveValue("");
+
+    // History back returns to the task view
+    await expect(app.titleBar.backButton).toBeEnabled();
+    await app.titleBar.goBack();
+    await expect(app.pageHeading("Fix authentication redirect")).toBeVisible();
   });
 
   test("T1.3 Active task list items, in-progress pulse indicator, and multi-task selection", async ({

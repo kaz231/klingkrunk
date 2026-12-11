@@ -158,7 +158,7 @@
                 value={issueUpdate.status}
                 oninput={(e) => onUpdate({ status: e.currentTarget.value })}
                 placeholder={isGithub
-                  ? "open, closed, reopened, completed, not_planned, or duplicate"
+                  ? "Backlog, Todo, In progress, In review, or Done"
                   : "e.g. In Progress"}
                 class="mt-ui-1 w-full rounded-ui-lg border border-border-default bg-surface-canvas px-ui-2-5 py-ui-1-5 text-ui-xs text-text-primary placeholder:text-text-muted focus:border-accent-hover focus:outline-none"
               />

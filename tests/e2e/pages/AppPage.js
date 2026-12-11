@@ -9,6 +9,7 @@ import {
   setDialogResult,
 } from "../helpers/tauriMock.js";
 import { SidebarComponent } from "./components/SidebarComponent.js";
+import { TitleBarComponent } from "./components/TitleBarComponent.js";
 import { StatusFooterComponent } from "./components/StatusFooterComponent.js";
 import { TaskHeaderComponent } from "./components/TaskHeaderComponent.js";
 import { TaskTabBarComponent } from "./components/TaskTabBarComponent.js";
@@ -31,6 +32,7 @@ export class AppPage {
   constructor(page) {
     this.page = page;
     this._consoleErrorsAllowed = false;
+    this.titleBar = new TitleBarComponent(page);
     this.sidebar = new SidebarComponent(page);
     this.footer = new StatusFooterComponent(page);
     this.toast = new ToastBannerComponent(page);
