@@ -300,19 +300,25 @@ test.describe("Tier 1 — F1 App Shell Core Flows", () => {
       tasks: [
         createTask({
           id: 1,
+          issue_key: "SF-101",
           issue_url: "https://acme.atlassian.net/browse/SF-101",
-          issue_description:
-            "Logs at [Staging](http://staging.example.com/logs)",
+        }),
+        createTask({
+          id: 2,
+          issue_key: "SF-102",
+          issue_summary: "Staging logs task",
+          issue_url: "http://staging.example.com/logs",
+          updated_at: "2026-11-28T09:30:00Z",
         }),
       ],
+      stepsByTask: { 1: createTaskSteps(1), 2: createTaskSteps(2) },
     });
     await app.boot(seed);
 
-    await app.taskHeader.toggleIssueDescription();
-    await expect(app.drawer.issue.root).toBeVisible();
-
-    await app.drawer.issue.openExternalIssueLink();
-    await app.drawer.issue.link("Staging").click();
+    await app.taskHeader.openExternalIssueLink();
+    await app.sidebar.selectTask("SF-102");
+    await expect(app.pageHeading("Staging logs task")).toBeVisible();
+    await app.taskHeader.openExternalIssueLink();
 
     await expect
       .poll(async () => (await app.getCalls("open_external_url")).length)
@@ -478,11 +484,8 @@ test.describe("Tier 2 — F1 App Shell Boundary & Error Cases", () => {
     });
     await app.boot(seed);
 
-    await app.taskHeader.toggleIssueDescription();
-    await expect(app.drawer.issue.root).toBeVisible();
-
     // Middle-click on https:// link must be ignored
-    await app.drawer.issue.openExternalIssueLink({ button: "middle" });
+    await app.taskHeader.openExternalIssueLink({ button: "middle" });
 
     // Prevent native browser navigation for mailto: in bubble phase after App's capture handler runs
     await app.page.evaluate(() => {
@@ -566,8 +569,7 @@ test.describe("Tier 2 — F1 App Shell Boundary & Error Cases", () => {
     await expect(app.footer.text("GitHub: Idle")).toBeVisible();
     await expect(app.footer.text("· 0 PRs")).toBeVisible();
 
-    await app.taskHeader.toggleIssueDescription();
-    await app.drawer.issue.openExternalIssueLink();
+    await app.taskHeader.openExternalIssueLink();
 
     await expect
       .poll(async () => (await app.getCalls("open_external_url")).length)

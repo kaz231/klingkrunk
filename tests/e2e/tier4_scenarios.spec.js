@@ -605,7 +605,7 @@ test.describe("Tier 4 — Real-World End-to-End Application Scenarios", () => {
     await app.timeline.openStepReview("Implement ticket");
     await expect(app.drawer.diff.root).toContainText("4 files changed");
 
-    await app.taskHeader.openTerminal();
+    await app.taskTabs.openNewTerminalTab();
     await expect
       .poll(async () => (await app.getCalls("spawn_terminal")).length)
       .toBe(1);

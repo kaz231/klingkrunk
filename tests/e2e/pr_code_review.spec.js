@@ -30,12 +30,6 @@ test.describe("PR Fullscreen Code Review", () => {
     await app.boot(seed);
 
     // Other drawer modes must not render the Code review button
-    await app.taskHeader.toggleIssueDescription();
-    await expect(app.drawer.issue.root).toBeVisible();
-    await expect(
-      app.drawer.root.getByRole("button", { name: "Code review" }),
-    ).toHaveCount(0);
-
     await app.timeline.openStepLogs("Implement ticket");
     await expect(app.drawer.logs.root).toBeVisible();
     await expect(

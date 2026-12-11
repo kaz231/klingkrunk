@@ -15,14 +15,13 @@ describe("TaskHeader", () => {
     issue_summary: "Split App shell",
     issue_status: "In Progress",
     issue_provider: "github",
+    issue_url: "https://github.com/acme/klingkrunk/issues/12",
     worktree_path: "/tmp/wt-sf-12",
     archived_at: null,
     updated_at: "2026-11-28T11:59:55.000Z",
   };
 
-  it("renders badges, git branch, actions, and wires all callbacks", async () => {
-    const onToggleIssueSidebar = vi.fn();
-    const onOpenTerminal = vi.fn();
+  it("renders combined clickable issue badge, git branch, Refresh Issue, and ActionMenu callbacks", async () => {
     const onArchive = vi.fn();
     const onOpenFolder = vi.fn();
     const onRefreshIssue = vi.fn();
@@ -32,40 +31,41 @@ describe("TaskHeader", () => {
       task: baseTask,
       gitInfo: { is_repo: true, branch: "feat/sf-12", is_detached: true },
       now: Date.parse("2026-11-28T12:00:00.000Z"),
-      issueSidebarOpen: true,
-      onToggleIssueSidebar,
-      onOpenTerminal,
       onArchive,
       onOpenFolder,
       onRefreshIssue,
       onDelete,
     });
 
-    expect(screen.getByText("SF-12")).toBeTruthy();
-    expect(screen.getByText("In Progress")).toBeTruthy();
+    const issueLink = screen.getByRole("link", { name: "SF-12 · In Progress" });
+    expect(issueLink.getAttribute("href")).toBe(
+      "https://github.com/acme/klingkrunk/issues/12",
+    );
+    expect(issueLink.getAttribute("target")).toBe("_blank");
+    expect(issueLink.getAttribute("rel")).toBe("noopener noreferrer");
+
     expect(screen.getByText("feat/sf-12")).toBeTruthy();
     expect(screen.getByText("(detached)")).toBeTruthy();
     expect(
       screen.getByRole("heading", { name: "Split App shell" }),
     ).toBeTruthy();
 
-    const issueBtn = screen.getByRole("button", {
-      name: "Toggle issue description",
-    });
-    expect(issueBtn.getAttribute("aria-pressed")).toBe("true");
-    expect(issueBtn.textContent).toContain("GitHub");
-    await fireEvent.click(issueBtn);
-    expect(onToggleIssueSidebar).toHaveBeenCalledTimes(1);
-
-    await fireEvent.click(
-      screen.getByRole("button", { name: "Open Terminal in Worktree" }),
-    );
-    expect(onOpenTerminal).toHaveBeenCalledTimes(1);
-
-    await fireEvent.click(
-      screen.getByRole("button", { name: "Archive task and remove worktree" }),
-    );
-    expect(onArchive).toHaveBeenCalledTimes(1);
+    // Removed header buttons are no longer rendered
+    expect(
+      screen.queryByRole("button", { name: "Toggle issue description" }),
+    ).toBeNull();
+    expect(screen.queryByRole("button", { name: /GitHub|Jira/ })).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Open Terminal in Worktree" }),
+    ).toBeNull();
+    expect(screen.queryByRole("button", { name: /Terminal/ })).toBeNull();
+    expect(
+      screen.queryByRole("button", {
+        name: "Archive task and remove worktree",
+      }),
+    ).toBeNull();
+    expect(screen.queryByRole("button", { name: "Archive" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Delete" })).toBeNull();
 
     await fireEvent.click(
       screen.getByRole("button", { name: "/tmp/wt-sf-12" }),
@@ -77,11 +77,79 @@ describe("TaskHeader", () => {
     );
     expect(onRefreshIssue).toHaveBeenCalledTimes(1);
 
-    await fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+    // Three-dots ActionMenu opens Archive and Delete
+    const menuTrigger = screen.getByTestId("task-actions-trigger");
+    await fireEvent.click(menuTrigger);
+    expect(screen.getByRole("menu", { name: "Task actions" })).toBeTruthy();
+
+    await fireEvent.click(screen.getByRole("menuitem", { name: "Archive" }));
+    expect(onArchive).toHaveBeenCalledTimes(1);
+
+    await fireEvent.click(menuTrigger);
+    await fireEvent.click(screen.getByRole("menuitem", { name: "Delete" }));
     expect(onDelete).toHaveBeenCalledTimes(1);
   });
 
-  it("hides worktree/archive actions when archived and reflects busy button states", () => {
+  it("renders only issue_key when issue_status is empty and non-clickable text when issue_url is missing or invalid", () => {
+    const { rerender } = render(TaskHeader, {
+      task: {
+        ...baseTask,
+        issue_status: "",
+        issue_url: null,
+      },
+    });
+
+    expect(screen.queryByRole("link")).toBeNull();
+    const missingUrlBadge = screen.getByTestId("task-issue-badge");
+    expect(missingUrlBadge.tagName).toBe("SPAN");
+    expect(missingUrlBadge.textContent?.trim()).toBe("SF-12");
+
+    rerender({
+      task: {
+        ...baseTask,
+        issue_status: "   ",
+        issue_url: "javascript:alert(1)",
+      },
+    });
+
+    expect(screen.queryByRole("link")).toBeNull();
+    const invalidUrlBadge = screen.getByTestId("task-issue-badge");
+    expect(invalidUrlBadge.tagName).toBe("SPAN");
+    expect(invalidUrlBadge.textContent?.trim()).toBe("SF-12");
+
+    rerender({
+      task: {
+        ...baseTask,
+        issue_status: null,
+        issue_url: "https://acme.atlassian.net/browse/SF-12",
+      },
+    });
+
+    const linkBadge = screen.getByRole("link", { name: "SF-12" });
+    expect(linkBadge.getAttribute("href")).toBe(
+      "https://acme.atlassian.net/browse/SF-12",
+    );
+  });
+
+  it("disables Archive and shows Archiving... while archiving is true", async () => {
+    const onArchive = vi.fn();
+
+    render(TaskHeader, {
+      task: baseTask,
+      archiving: true,
+      onArchive,
+    });
+
+    await fireEvent.click(screen.getByTestId("task-actions-trigger"));
+    const archivingItem = screen.getByRole("menuitem", {
+      name: "Archiving...",
+    });
+    expect(archivingItem.hasAttribute("disabled")).toBe(true);
+    await fireEvent.click(archivingItem);
+    expect(onArchive).not.toHaveBeenCalled();
+  });
+
+  it("hides Archive in menu and worktree link when archived, and reflects Refresh Issue busy state", async () => {
     render(TaskHeader, {
       task: {
         ...baseTask,
@@ -93,24 +161,16 @@ describe("TaskHeader", () => {
     });
 
     expect(screen.getByText("Archived")).toBeTruthy();
-    expect(
-      screen.getByRole("button", { name: "Toggle issue description" })
-        .textContent,
-    ).toContain("Jira");
-    expect(
-      screen.queryByRole("button", { name: "Open Terminal in Worktree" }),
-    ).toBeNull();
-    expect(
-      screen.queryByRole("button", {
-        name: "Archive task and remove worktree",
-      }),
-    ).toBeNull();
     expect(screen.queryByRole("button", { name: "/tmp/wt-sf-12" })).toBeNull();
     expect(
       screen
         .getByRole("button", { name: "Refreshing..." })
         .hasAttribute("disabled"),
     ).toBe(true);
+
+    await fireEvent.click(screen.getByTestId("task-actions-trigger"));
+    expect(screen.queryByRole("menuitem", { name: /Archive/ })).toBeNull();
+    expect(screen.getByRole("menuitem", { name: "Delete" })).toBeTruthy();
   });
 
   it("renders project_name as a focusable button and invokes onOpenProject when project_id and onOpenProject exist", async () => {

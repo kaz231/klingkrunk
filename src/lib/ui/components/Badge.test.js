@@ -85,4 +85,27 @@ describe("Badge", () => {
     badge = screen.getByTestId("badge");
     expect(badge.className).toContain("bg-accent-info-subtle");
   });
+
+  it("renders as an anchor with link interaction styles when href is provided", () => {
+    render(Badge, {
+      props: {
+        variant: BADGE_VARIANT.ACCENT,
+        href: "https://github.com/acme/klingkrunk/issues/12",
+        target: "_blank",
+        rel: "noopener noreferrer",
+        "data-testid": "link-badge",
+        children: textSnippet("SF-12 · In Progress"),
+      },
+    });
+
+    const badge = screen.getByTestId("link-badge");
+    expect(badge.tagName).toBe("A");
+    expect(badge.getAttribute("href")).toBe(
+      "https://github.com/acme/klingkrunk/issues/12",
+    );
+    expect(badge.getAttribute("target")).toBe("_blank");
+    expect(badge.getAttribute("rel")).toBe("noopener noreferrer");
+    expect(badge.className).toContain("hover:underline");
+    expect(badge.className).toContain("focus-visible:ring-focus-ring");
+  });
 });

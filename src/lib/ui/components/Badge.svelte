@@ -16,6 +16,8 @@
   });
 
   const BASE_CLASSES = "inline-flex items-center font-semibold";
+  const LINK_CLASSES =
+    "transition hover:underline focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:outline-none";
 
   const VARIANT_CLASSES = Object.freeze({
     [BADGE_VARIANT.NEUTRAL]: "bg-surface-elevated text-text-secondary",
@@ -44,6 +46,7 @@
   let {
     variant = BADGE_VARIANT.NEUTRAL,
     size = BADGE_SIZE.SM,
+    href = undefined,
     class: className = "",
     children,
     ...rest
@@ -55,11 +58,23 @@
   let sizeClass = $derived(SIZE_CLASSES[size] ?? SIZE_CLASSES[BADGE_SIZE.SM]);
 </script>
 
-<span
-  data-variant={variant}
-  data-size={size}
-  class="{BASE_CLASSES} {variantClass} {sizeClass} {className}"
-  {...rest}
->
-  {@render children?.()}
-</span>
+{#if href}
+  <a
+    {href}
+    data-variant={variant}
+    data-size={size}
+    class="{BASE_CLASSES} {LINK_CLASSES} {variantClass} {sizeClass} {className}"
+    {...rest}
+  >
+    {@render children?.()}
+  </a>
+{:else}
+  <span
+    data-variant={variant}
+    data-size={size}
+    class="{BASE_CLASSES} {variantClass} {sizeClass} {className}"
+    {...rest}
+  >
+    {@render children?.()}
+  </span>
+{/if}

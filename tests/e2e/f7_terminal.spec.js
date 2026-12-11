@@ -8,12 +8,13 @@ import {
 } from "./helpers/fixtures.js";
 
 test.describe("Tier 1 — F7 Embedded PTY Terminal & Tabs Core Flows", () => {
-  test("T1.1 Spawn zsh terminal from TaskHeader, render output, and send interactive input", async ({
+  test("T1.1 Spawn zsh terminal from TaskTabBar, render output, and send interactive input", async ({
     app,
   }) => {
     await app.boot(createPopulatedSeed());
 
-    await app.taskHeader.openTerminal();
+    await expect(app.taskHeader.openTerminalButton).toHaveCount(0);
+    await app.taskTabs.openNewTerminalTab();
 
     await expect
       .poll(async () => (await app.getCalls("spawn_terminal")).length)
@@ -53,7 +54,7 @@ test.describe("Tier 1 — F7 Embedded PTY Terminal & Tabs Core Flows", () => {
   }) => {
     await app.boot(createPopulatedSeed());
 
-    await app.taskHeader.openTerminal();
+    await app.taskTabs.openNewTerminalTab();
     await expect
       .poll(async () => (await app.getCalls("spawn_terminal")).length)
       .toBe(1);
@@ -161,7 +162,7 @@ test.describe("Tier 1 — F7 Embedded PTY Terminal & Tabs Core Flows", () => {
     await app.boot(createPopulatedSeed());
 
     // Open tab 1 and emit exit
-    await app.taskHeader.openTerminal();
+    await app.taskTabs.openNewTerminalTab();
     await expect
       .poll(async () => (await app.getCalls("spawn_terminal")).length)
       .toBe(1);
@@ -176,7 +177,7 @@ test.describe("Tier 1 — F7 Embedded PTY Terminal & Tabs Core Flows", () => {
     await expect(app.timeline.heading).toBeVisible();
 
     // Open active tab 2 and close immediately -> MUST invoke close_terminal
-    await app.taskHeader.openTerminal();
+    await app.taskTabs.openNewTerminalTab();
     await expect
       .poll(async () => (await app.getCalls("spawn_terminal")).length)
       .toBe(2);
@@ -197,7 +198,7 @@ test.describe("Tier 1 — F7 Embedded PTY Terminal & Tabs Core Flows", () => {
   }) => {
     await app.boot(createPopulatedSeed());
 
-    await app.taskHeader.openTerminal();
+    await app.taskTabs.openNewTerminalTab();
     await expect
       .poll(async () => (await app.getCalls("spawn_terminal")).length)
       .toBe(1);
@@ -226,7 +227,7 @@ test.describe("Tier 2 — F7 Embedded PTY Terminal Boundary & Error Cases", () =
         app.failCommand("spawn_terminal", "PTY allocation failed"),
     });
 
-    await app.taskHeader.openTerminal();
+    await app.taskTabs.openNewTerminalTab();
     await expect(app.terminal.activeRows).toContainText(
       "Failed to start zsh: PTY allocation failed",
     );
@@ -291,7 +292,7 @@ test.describe("Tier 2 — F7 Embedded PTY Terminal Boundary & Error Cases", () =
       }),
     );
 
-    await app.taskHeader.openTerminal();
+    await app.taskTabs.openNewTerminalTab();
     await expect
       .poll(async () => (await app.getCalls("spawn_terminal")).length)
       .toBe(1);
@@ -306,7 +307,7 @@ test.describe("Tier 2 — F7 Embedded PTY Terminal Boundary & Error Cases", () =
     await app.sidebar.selectTask("SF-202");
     await expect(app.timeline.heading).toBeVisible();
 
-    await app.taskHeader.openTerminal();
+    await app.taskTabs.openNewTerminalTab();
     await expect
       .poll(async () => (await app.getCalls("spawn_terminal")).length)
       .toBe(2);
@@ -334,7 +335,7 @@ test.describe("Tier 2 — F7 Embedded PTY Terminal Boundary & Error Cases", () =
   }) => {
     await app.boot(createPopulatedSeed());
 
-    await app.taskHeader.openTerminal();
+    await app.taskTabs.openNewTerminalTab();
     await expect
       .poll(async () => (await app.getCalls("spawn_terminal")).length)
       .toBe(1);
@@ -389,7 +390,7 @@ test.describe("Tier 2 — F7 Embedded PTY Terminal Boundary & Error Cases", () =
     );
 
     // Start spawning then close tab before spawn resolves
-    await app.taskHeader.openTerminal();
+    await app.taskTabs.openNewTerminalTab();
     await expect
       .poll(async () =>
         app.page.evaluate(() => Boolean(globalThis.__pendingSpawn)),
@@ -436,7 +437,7 @@ test.describe("Tier 2 — F7 Embedded PTY Terminal Boundary & Error Cases", () =
   }) => {
     await app.boot(createPopulatedSeed());
 
-    await app.taskHeader.openTerminal();
+    await app.taskTabs.openNewTerminalTab();
     await expect
       .poll(async () => (await app.getCalls("spawn_terminal")).length)
       .toBe(1);

@@ -560,7 +560,10 @@ test.describe("Tier 1 — F5 Task Execution Timeline Core Flows", () => {
     // Mutating actions hidden on archived task while Review remains available
     await expect(app.timeline.claudeSessionButton).toHaveCount(0);
     await expect(app.taskHeader.openTerminalButton).toHaveCount(0);
-    await expect(app.taskHeader.archiveButton).toHaveCount(0);
+    await expect(app.taskTabs.newTerminalButton).toHaveCount(0);
+    await app.taskHeader.openActionsMenu();
+    await expect(app.taskHeader.archiveMenuItem).toHaveCount(0);
+    await expect(app.taskHeader.deleteMenuItem).toBeVisible();
     await expect(
       app.timeline.main
         .getByRole("button", { name: "Review", exact: true })

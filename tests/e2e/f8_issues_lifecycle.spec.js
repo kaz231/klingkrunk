@@ -173,9 +173,7 @@ test.describe("Tier 1 — F8 Standalone Issue Browsers & Lifecycle Core Flows", 
     });
   });
 
-  test("T1.3 Refresh Issue updates TaskHeader and IssueDetailDrawer", async ({
-    app,
-  }) => {
+  test("T1.3 Refresh Issue updates TaskHeader", async ({ app }) => {
     await app.boot(
       createPopulatedSeed({
         jiraIssueDetails: {
@@ -189,9 +187,8 @@ test.describe("Tier 1 — F8 Standalone Issue Browsers & Lifecycle Core Flows", 
       }),
     );
 
-    await app.taskHeader.toggleIssueDescription();
-    await expect(app.drawer.issue.root).toContainText(
-      "Redirect drops query params.",
+    await expect(app.taskHeader.issueBadge).toContainText(
+      "SF-101 · In Progress",
     );
 
     await app.taskHeader.refreshIssue();
@@ -205,10 +202,101 @@ test.describe("Tier 1 — F8 Standalone Issue Browsers & Lifecycle Core Flows", 
     await expect(
       app.pageHeading("Fix authentication redirect & PKCE"),
     ).toBeVisible();
-    await expect(app.drawer.issue.root).toContainText(
-      "Updated remote Jira description.",
+    await expect(app.taskHeader.issueBadge).toContainText("SF-101 · Done");
+  });
+
+  test("T1.3b TaskHeader renders combined clickable/non-clickable badge, removes old buttons, and exposes ActionMenu states", async ({
+    app,
+  }) => {
+    const validTask = createTask({
+      id: 1,
+      issue_key: "SF-101",
+      issue_status: "In Progress",
+      issue_url: "https://acme.atlassian.net/browse/SF-101",
+    });
+    const emptyStatusTask = createTask({
+      id: 2,
+      issue_key: "SF-102",
+      issue_summary: "No status or URL task",
+      issue_status: "",
+      issue_url: null,
+      updated_at: "2026-11-28T09:30:00Z",
+    });
+    const invalidUrlTask = createTask({
+      id: 3,
+      issue_key: "#77",
+      issue_provider: "github",
+      issue_summary: "Invalid URL task",
+      issue_status: "Open",
+      issue_url: "javascript:alert(1)",
+      updated_at: "2026-11-28T09:00:00Z",
+    });
+
+    await app.boot(
+      createPopulatedSeed({
+        tasks: [validTask, emptyStatusTask, invalidUrlTask],
+        stepsByTask: {
+          1: createTaskSteps(1),
+          2: createTaskSteps(2),
+          3: createTaskSteps(3),
+        },
+      }),
+      {
+        beforeGoto: () =>
+          app.overrideCommand("archive_task", () => {
+            return new globalThis.Promise((resolve) => {
+              globalThis.__resolveArchive = resolve;
+            });
+          }),
+      },
     );
-    await expect(app.drawer.issue.metadata).toContainText("Done");
+
+    // Removed buttons do not exist in TaskHeader
+    await expect(app.taskHeader.toggleIssueDescriptionButton).toHaveCount(0);
+    await expect(app.taskHeader.openTerminalButton).toHaveCount(0);
+    await expect(app.taskHeader.standaloneArchiveButton).toHaveCount(0);
+    await expect(app.taskHeader.standaloneDeleteButton).toHaveCount(0);
+    await expect(app.taskHeader.refreshIssueButton).toBeVisible();
+    await expect(app.taskHeader.actionsMenuTrigger).toBeVisible();
+
+    // Combined clickable issue badge opens issue_url
+    await expect(app.taskHeader.issueBadge).toHaveText("SF-101 · In Progress");
+    await expect(app.taskHeader.issueBadge).toHaveAttribute(
+      "href",
+      "https://acme.atlassian.net/browse/SF-101",
+    );
+    await app.taskHeader.openExternalIssueLink();
+    await expect
+      .poll(async () => (await app.getCalls("open_external_url")).length)
+      .toBe(1);
+    expect((await app.getCalls("open_external_url"))[0].args.url).toBe(
+      "https://acme.atlassian.net/browse/SF-101",
+    );
+
+    // Archiving shows disabled "Archiving..." item inside ActionMenu while pending
+    await app.taskHeader.archiveTask();
+    await app.taskHeader.openActionsMenu();
+    await expect(app.taskHeader.archivingMenuItem).toBeDisabled();
+    await expect(app.taskHeader.deleteMenuItem).toBeVisible();
+    await app.page.evaluate(() => {
+      globalThis.__resolveArchive({
+        ...globalThis.__seed?.tasks?.[0],
+        id: 1,
+        archived_at: "2026-11-28T12:00:00Z",
+        worktree_path: "",
+      });
+    });
+    await expect(app.taskHeader.archivedBadge).toBeVisible();
+
+    // Empty status + missing issue_url renders non-clickable key-only span
+    await app.sidebar.selectTask("SF-102");
+    await expect(app.taskHeader.issueBadge).toHaveText("SF-102");
+    await expect(app.taskHeader.issueBadge).not.toHaveAttribute("href", /.+/);
+
+    // Invalid issue_url renders non-clickable combined badge
+    await app.sidebar.selectTask("#77");
+    await expect(app.taskHeader.issueBadge).toHaveText("#77 · Open");
+    await expect(app.taskHeader.issueBadge).not.toHaveAttribute("href", /.+/);
   });
 
   test("T1.4 Clean Archive from TaskHeader moves task into collapsed Archived (1)", async ({
@@ -578,10 +666,16 @@ test.describe("Tier 2 — F8 Issue Browsers & Lifecycle Boundary & Error Cases",
 
     await expect(app.taskHeader.archivedBadge).toBeVisible();
     await expect(app.taskHeader.openTerminalButton).toHaveCount(0);
-    await expect(app.taskHeader.archiveButton).toHaveCount(0);
+    await expect(app.taskHeader.standaloneArchiveButton).toHaveCount(0);
     await expect(app.taskTabs.newTerminalButton).toHaveCount(0);
     await expect(app.timeline.claudeSessionButton).toHaveCount(0);
     await expect(app.timeline.retryFromHereButton).toHaveCount(0);
+
+    await app.taskHeader.openActionsMenu();
+    await expect(app.taskHeader.archiveMenuItem).toHaveCount(0);
+    await expect(app.taskHeader.deleteMenuItem).toBeVisible();
+    // Close menu before clicking Refresh Issue
+    await app.page.keyboard.press("Escape");
 
     // Refresh Issue still works on archived tasks
     await app.taskHeader.refreshIssue();
