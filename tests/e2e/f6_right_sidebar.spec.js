@@ -465,6 +465,24 @@ test.describe("Tier 2 — F6 Right Sidebar Boundary & Error Cases", () => {
     await drawer.showNext();
     await expect(drawer.root).toContainText("generatedLine140");
 
+    // Ensure TaskTimeline re-fits nodes into the narrowed canvas after wide drawer opens
+    await expect
+      .poll(async () => {
+        const canvasBox = await app.timeline.flowCanvas.boundingBox();
+        const reviewBox = await app.timeline
+          .stepButton("Empty diff step")
+          .getByRole("button", { name: "Review", exact: true })
+          .boundingBox();
+        if (!canvasBox || !reviewBox) return false;
+        return (
+          reviewBox.x >= canvasBox.x &&
+          reviewBox.x + reviewBox.width <= canvasBox.x + canvasBox.width &&
+          reviewBox.y >= canvasBox.y &&
+          reviewBox.y + reviewBox.height <= canvasBox.y + canvasBox.height
+        );
+      })
+      .toBe(true);
+
     // Reset via empty step then test Show all
     await app.timeline.openStepReview("Empty diff step");
     await expect(drawer.root).toContainText("No code changes recorded");
