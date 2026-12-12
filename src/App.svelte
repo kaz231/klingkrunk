@@ -12,6 +12,7 @@
   } from "./lib/appViews.js";
   import {
     buildCreateTaskPrefillFromCreatedIssue,
+    buildCreateTaskPrefillFromGithubIssue,
     formatIssueCreatedToast,
   } from "./lib/issueHosting.js";
   import { RIGHT_SIDEBAR_MODE } from "./lib/rightSidebarConfig.js";
@@ -160,6 +161,13 @@
 
   function openCreateTaskForCreatedIssue(created) {
     const prefill = buildCreateTaskPrefillFromCreatedIssue(created);
+    if (!prefill) return;
+    createTaskPrefill = prefill;
+    createTaskOpen = true;
+  }
+
+  function openCreateTaskForGithubIssue(project, issue) {
+    const prefill = buildCreateTaskPrefillFromGithubIssue(project?.id, issue);
     if (!prefill) return;
     createTaskPrefill = prefill;
     createTaskOpen = true;
@@ -419,6 +427,7 @@
             pullStatus={projectsStore.pullStatusByProject[selectedProject.id] ??
               null}
             {now}
+            tasks={tasksStore.tasks}
             issueSpecs={issueSpecsStore.specs}
             issueSpecsLoading={issueSpecsStore.loading}
             issueSpecsError={issueSpecsStore.error}
@@ -453,6 +462,7 @@
             onSwitchBranch={projectsStore.switchProjectBranch}
             onPullBranch={projectsStore.pullProjectBranch}
             onOpenTask={openTaskView}
+            onRunWorkflowForIssue={openCreateTaskForGithubIssue}
             onNewIssueSpec={() =>
               router.navigate({
                 view: APP_VIEW.ISSUE_SPECS,

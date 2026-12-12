@@ -2,8 +2,10 @@ import { describe, expect, it, vi } from "vitest";
 import { TOAST_TYPE } from "$lib/ui";
 import {
   buildCreateTaskPrefillFromCreatedIssue,
+  buildCreateTaskPrefillFromGithubIssue,
   formatIssueCreatedToast,
   formatIssueHostingLabel,
+  GithubIssue,
   ISSUE_HOSTING,
   ISSUE_SOURCE_OPTIONS,
   isGithubHosting,
@@ -141,6 +143,92 @@ describe("issueHosting helpers", () => {
         labels: ["bug"],
         url: "https://github.com/acme/web/issues/77",
       },
+    });
+
+    expect(
+      buildCreateTaskPrefillFromGithubIssue(null, { key: "#42" }),
+    ).toBeNull();
+    expect(buildCreateTaskPrefillFromGithubIssue(10, null)).toBeNull();
+    expect(
+      buildCreateTaskPrefillFromGithubIssue(10, {
+        key: "#42",
+        repo: "acme/web",
+        summary: "Add OAuth retry",
+        status: "open",
+        labels: ["enhancement"],
+        url: "https://github.com/acme/web/issues/42",
+      }),
+    ).toEqual({
+      projectId: 10,
+      issueProvider: ISSUE_HOSTING.GITHUB,
+      stepIndex: 1,
+      issue: {
+        key: "#42",
+        number: 42,
+        repo: "acme/web",
+        summary: "Add OAuth retry",
+        status: "open",
+        labels: ["enhancement"],
+        url: "https://github.com/acme/web/issues/42",
+      },
+    });
+  });
+
+  it("constructs validated GithubIssue numbers and models via smart constructors", () => {
+    expect(GithubIssue.parseIssueNumber(42)).toBe(42);
+    expect(GithubIssue.parseIssueNumber("42")).toBe(42);
+    expect(GithubIssue.parseIssueNumber("#42")).toBe(42);
+    expect(GithubIssue.parseIssueNumber("  #42  ")).toBe(42);
+    expect(GithubIssue.parseIssueNumber(0)).toBeNull();
+    expect(GithubIssue.parseIssueNumber(-5)).toBeNull();
+    expect(GithubIssue.parseIssueNumber(1.5)).toBeNull();
+    expect(GithubIssue.parseIssueNumber(Number.NaN)).toBeNull();
+    expect(GithubIssue.parseIssueNumber(Number.POSITIVE_INFINITY)).toBeNull();
+    expect(GithubIssue.parseIssueNumber("0")).toBeNull();
+    expect(GithubIssue.parseIssueNumber("#")).toBeNull();
+    expect(GithubIssue.parseIssueNumber("#12abc")).toBeNull();
+    expect(GithubIssue.parseIssueNumber(null)).toBeNull();
+
+    expect(GithubIssue.fromSummary(null)).toBeNull();
+    expect(GithubIssue.fromSummary({ key: "   " })).toBeNull();
+
+    const sourceLabels = ["bug"];
+    const parsedSummary = GithubIssue.fromSummary({
+      key: " #42 ",
+      number: 0,
+      repo: "acme/web",
+      summary: "Handle retry",
+      labels: sourceLabels,
+    });
+    expect(parsedSummary).toEqual({
+      key: "#42",
+      number: 42,
+      repo: "acme/web",
+      summary: "Handle retry",
+      status: "open",
+      labels: ["bug"],
+      url: null,
+    });
+    sourceLabels.push("mutated");
+    expect(parsedSummary?.labels).toEqual(["bug"]);
+
+    expect(
+      GithubIssue.fromCreated({ hosting: ISSUE_HOSTING.JIRA, key: "ENG-1" }),
+    ).toBeNull();
+    expect(
+      GithubIssue.fromCreated({
+        hosting: ISSUE_HOSTING.GITHUB,
+        key: "#99",
+        title: "Created issue",
+      }),
+    ).toEqual({
+      key: "#99",
+      number: 99,
+      repo: "",
+      summary: "Created issue",
+      status: "open",
+      labels: [],
+      url: null,
     });
   });
 });

@@ -1,10 +1,14 @@
 <script>
   import { untrack } from "svelte";
+  import { searchGithubIssues } from "./api/connectors.js";
+  import { detectProjectGithubRepo } from "./api/projects.js";
   import { listProjectArchivedTasks } from "./api/tasks.js";
   import { isConnectorConnected } from "./connectors.js";
+  import { isGithubHosting } from "./issueHosting.js";
   import IssueSpecRunner from "./issueSpecs/IssueSpecRunner.svelte";
   import ProjectArchivedTab from "./ProjectArchivedTab.svelte";
   import ProjectHeader from "./ProjectHeader.svelte";
+  import ProjectIssuesTab from "./ProjectIssuesTab.svelte";
   import ProjectSettingsTab from "./ProjectSettingsTab.svelte";
   import ProjectSpecsTab from "./ProjectSpecsTab.svelte";
   import TaskTabBar from "./TaskTabBar.svelte";
@@ -15,14 +19,16 @@
   import { getTerminalsContext } from "./terminals.js";
   import {
     PROJECT_ARCHIVED_TAB_ID,
-    PROJECT_EXTRA_TABS,
+    PROJECT_ISSUES_TAB_ID,
     PROJECT_SETTINGS_TAB_ID,
     PROJECT_SPECS_TAB_ID,
     PROJECT_TAB_KIND,
+    buildProjectExtraTabs,
     buildProjectNewTabMenuItems,
     buildProjectPageInfo,
     prepareArchivedTasks,
     resolveActionErrorMessage,
+    resolveProjectGithubConnector,
   } from "./projectPageHelpers.js";
 
   let {
@@ -31,6 +37,7 @@
     localBranches = [],
     pullStatus = null,
     now = Date.now(),
+    tasks = [],
     issueSpecs = [],
     issueSpecsLoading = false,
     issueSpecsError = "",
@@ -48,6 +55,7 @@
     onSwitchBranch,
     onPullBranch,
     onOpenTask,
+    onRunWorkflowForIssue,
     onNewIssueSpec,
     onEditIssueSpec,
     onCreateIssueSpec,
@@ -56,6 +64,8 @@
     onOpenSettings,
     onIssueCreated,
     loadArchivedTasks = listProjectArchivedTasks,
+    detectGithubRepo = detectProjectGithubRepo,
+    loadGithubIssues = searchGithubIssues,
   } = $props();
 
   const terminalsStore = getTerminalsContext() ?? createTerminalsStore();
@@ -86,13 +96,18 @@
   let issueRunnerRefs = $state({});
 
   let info = $derived(buildProjectPageInfo(project, gitInfo));
+  let isGithubProject = $derived(isGithubHosting(info.issueSource));
+  let extraTabs = $derived(buildProjectExtraTabs(info.issueSource));
   let isGitActionRunning = $derived(switchingBranch || pullingBranch);
   let canOpenTerminal = $derived(Boolean(info.path));
   let atlassianConnected = $derived(isConnectorConnected(connectorStatus));
   let atlassianHasWriteScope = $derived(
     Boolean(connectorStatus?.has_jira_write_scope),
   );
-  let githubConnected = $derived(githubAccounts.some(isConnectorConnected));
+  let resolvedGithubAccount = $derived(
+    resolveProjectGithubConnector(project, githubAccounts),
+  );
+  let githubConnected = $derived(resolvedGithubAccount !== null);
   let terminalTabs = $derived(
     terminalsStore.getProjectTabs(project?.id ?? null),
   );
@@ -109,6 +124,9 @@
   let activeTabId = $derived(
     terminalsStore.getProjectActiveTabId(project?.id ?? null) ?? DEFAULT_TAB_ID,
   );
+  let isIssuesActive = $derived(
+    isGithubProject && activeTabId === PROJECT_ISSUES_TAB_ID,
+  );
   let isSpecsActive = $derived(activeTabId === PROJECT_SPECS_TAB_ID);
   let isArchivedActive = $derived(activeTabId === PROJECT_ARCHIVED_TAB_ID);
   let isSettingsActive = $derived(activeTabId === PROJECT_SETTINGS_TAB_ID);
@@ -122,22 +140,25 @@
       ),
   );
   let isOverviewActive = $derived(
-    !isSpecsActive &&
+    !isIssuesActive &&
+      !isSpecsActive &&
       !isArchivedActive &&
       !isSettingsActive &&
       !isTerminalTabActive &&
       !isIssueTabActive,
   );
   let effectiveActiveTabId = $derived(
-    isSpecsActive
-      ? PROJECT_SPECS_TAB_ID
-      : isArchivedActive
-        ? PROJECT_ARCHIVED_TAB_ID
-        : isSettingsActive
-          ? PROJECT_SETTINGS_TAB_ID
-          : isTerminalTabActive || isIssueTabActive
-            ? activeTabId
-            : DEFAULT_TAB_ID,
+    isIssuesActive
+      ? PROJECT_ISSUES_TAB_ID
+      : isSpecsActive
+        ? PROJECT_SPECS_TAB_ID
+        : isArchivedActive
+          ? PROJECT_ARCHIVED_TAB_ID
+          : isSettingsActive
+            ? PROJECT_SETTINGS_TAB_ID
+            : isTerminalTabActive || isIssueTabActive
+              ? activeTabId
+              : DEFAULT_TAB_ID,
   );
   let newTabMenuItems = $derived(
     buildProjectNewTabMenuItems({
@@ -200,6 +221,15 @@
       archivedLoading = false;
       archivedError = "";
       loadedArchivedProjectId = null;
+    }
+    if (
+      projectId !== null &&
+      !isGithubProject &&
+      activeTabId === PROJECT_ISSUES_TAB_ID
+    ) {
+      untrack(() => {
+        terminalsStore.selectProjectTab(projectId, DEFAULT_TAB_ID);
+      });
     }
     if (!info.git.isRepo) {
       lastGitRefreshProjectId = null;
@@ -432,7 +462,7 @@
 
   <TaskTabBar
     {tabs}
-    extraTabs={PROJECT_EXTRA_TABS}
+    {extraTabs}
     activeTabId={effectiveActiveTabId}
     overviewTabId={DEFAULT_TAB_ID}
     {canOpenTerminal}
@@ -448,7 +478,18 @@
     onNewTerminal={() => terminalsStore.openProjectTerminalTab(project)}
   />
 
-  {#if isSpecsActive}
+  {#if isIssuesActive}
+    <ProjectIssuesTab
+      {project}
+      {tasks}
+      {resolvedGithubAccount}
+      {onOpenTask}
+      onRunWorkflow={(issue) => onRunWorkflowForIssue?.(project, issue)}
+      {onOpenSettings}
+      {detectGithubRepo}
+      {loadGithubIssues}
+    />
+  {:else if isSpecsActive}
     <ProjectSpecsTab
       {project}
       specs={issueSpecs}

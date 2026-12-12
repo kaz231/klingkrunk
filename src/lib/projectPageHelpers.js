@@ -1,19 +1,34 @@
 // @ts-check
 import { formatAgentLabel } from "./codingAgents.js";
+import { isConnectorConnected } from "./connectors.js";
 import { formatDurationSeconds, parseTimestampMs } from "./date.js";
 import { formatCostUsd, safeHttpUrl } from "./format.js";
-import { ISSUE_HOSTING, normalizeIssueSource } from "./issueHosting.js";
+import {
+  GITHUB_ISSUE_STATUS,
+  GithubIssue,
+  ISSUE_HOSTING,
+  isGithubHosting,
+  normalizeIssueSource,
+} from "./issueHosting.js";
+import { GH_ASSIGNED_TO_ME } from "./taskPath.js";
 import { ACTION_MENU_ITEM_TYPE, ACTION_MENU_ITEM_VARIANT } from "$lib/ui";
 
+export const PROJECT_ISSUES_TAB_ID = "issues";
 export const PROJECT_SPECS_TAB_ID = "specs";
 export const PROJECT_ARCHIVED_TAB_ID = "archived";
 export const PROJECT_SETTINGS_TAB_ID = "settings";
 
-export const PROJECT_EXTRA_TABS = Object.freeze([
-  Object.freeze({ id: PROJECT_SPECS_TAB_ID, label: "Specs" }),
-  Object.freeze({ id: PROJECT_ARCHIVED_TAB_ID, label: "Archived" }),
-  Object.freeze({ id: PROJECT_SETTINGS_TAB_ID, label: "Settings" }),
-]);
+export const GITHUB_PROJECT_ISSUES_QUERY = Object.freeze({
+  OPEN: "is:open",
+  ASSIGNED_TO_ME: GH_ASSIGNED_TO_ME,
+});
+
+export const GITHUB_ISSUE_FALLBACK = Object.freeze({
+  KEY: "—",
+  SUMMARY: "Untitled issue",
+  STATUS: GITHUB_ISSUE_STATUS.OPEN,
+  LINK: "No link",
+});
 
 export const PROJECT_TAB_KIND = Object.freeze({
   TERMINAL: "terminal",
@@ -583,4 +598,339 @@ export function resolveActionErrorMessage(
     return errorOrResult || fallback;
   }
   return errorOrResult ? String(errorOrResult) : fallback;
+}
+
+/**
+ * Builds the static extra tabs shown after Overview in the ProjectPage tab bar.
+ * Shows the Issues tab only when the project uses the GitHub issue source.
+ *
+ * @param {string | null | undefined} issueSource
+ * @returns {Array<{ id: string, label: string }>}
+ */
+export function buildProjectExtraTabs(issueSource) {
+  const tabs = [];
+  if (isGithubHosting(normalizeIssueSource(issueSource))) {
+    tabs.push({ id: PROJECT_ISSUES_TAB_ID, label: "Issues" });
+  }
+  tabs.push(
+    { id: PROJECT_SPECS_TAB_ID, label: "Specs" },
+    { id: PROJECT_ARCHIVED_TAB_ID, label: "Archived" },
+    { id: PROJECT_SETTINGS_TAB_ID, label: "Settings" },
+  );
+  return tabs;
+}
+
+/**
+ * Resolves the connected GitHub account used for the given project, respecting
+ * an explicit `project.github_connector_id` assignment when present.
+ *
+ * @template {{ id?: string | null, status?: string | null, account_name?: string | null }} T
+ * @param {{ github_connector_id?: string | null } | null | undefined} project
+ * @param {T[] | null | undefined} githubAccounts
+ * @returns {T | null}
+ */
+export function resolveProjectGithubConnector(project, githubAccounts) {
+  const accounts = Array.isArray(githubAccounts) ? githubAccounts : [];
+  const connected = accounts.filter(isConnectorConnected);
+  if (connected.length === 0) return null;
+
+  const assignedId =
+    typeof project?.github_connector_id === "string"
+      ? project.github_connector_id.trim()
+      : "";
+  if (assignedId) {
+    const assigned = accounts.find((acc) => acc?.id === assignedId);
+    if (!assigned) return null;
+    return isConnectorConnected(assigned) ? assigned : null;
+  }
+
+  return connected[0];
+}
+
+/**
+ * @param {string | null | undefined} raw
+ * @returns {string | null}
+ */
+function normalizeGithubLogin(raw) {
+  const trimmed = typeof raw === "string" ? raw.trim().replace(/^@/, "") : "";
+  if (!trimmed || /\s/.test(trimmed) || trimmed.includes("@")) {
+    return null;
+  }
+  return trimmed.toLowerCase();
+}
+
+/**
+ * Extracts a bare lowercase GitHub login username from stored `account_name`
+ * values such as `"Name (@login)"`, `"@login"`, or `"login"`.
+ *
+ * @param {string | null | undefined} accountName
+ * @returns {string | null}
+ */
+export function extractGithubLoginFromAccountName(accountName) {
+  const trimmed = typeof accountName === "string" ? accountName.trim() : "";
+  if (!trimmed) return null;
+  if (trimmed.endsWith(")")) {
+    const markerIdx = trimmed.lastIndexOf("(@");
+    if (markerIdx >= 0) {
+      return normalizeGithubLogin(trimmed.slice(markerIdx + 2, -1));
+    }
+  }
+  return normalizeGithubLogin(trimmed);
+}
+
+/**
+ * Normalizes a GitHub issue key (`"#42"` or `"42"`) to `"#42"`.
+ *
+ * @param {string | number | null | undefined} value
+ * @returns {string}
+ */
+export function normalizeGithubIssueKey(value) {
+  const parsedNumber = GithubIssue.parseIssueNumber(value);
+  if (parsedNumber !== null) {
+    return `#${parsedNumber}`;
+  }
+  const trimmed = typeof value === "string" ? value.trim() : "";
+  return trimmed ? trimmed.toLowerCase() : "";
+}
+
+/**
+ * Returns true when a GitHub issue summary represents an open issue (not closed/completed or a PR).
+ *
+ * @param {{ status?: string | null, pull_request?: unknown } | null | undefined} issue
+ * @returns {boolean}
+ */
+export function isOpenGithubIssue(issue) {
+  if (!issue || typeof issue !== "object") return false;
+  if (issue.pull_request !== undefined && issue.pull_request !== null) {
+    return false;
+  }
+  const status =
+    typeof issue.status === "string" ? issue.status.trim().toLowerCase() : "";
+  return status === "" || status === GITHUB_ISSUE_STATUS.OPEN;
+}
+
+/**
+ * Builds a stable request cache key for loading open GitHub issues in `ProjectIssuesTab`.
+ *
+ * @param {{
+ *   projectId?: number | null,
+ *   projectPath?: string | null,
+ *   connectorId?: string | null,
+ *   assignedToMe?: boolean,
+ * }} params
+ * @returns {string | null}
+ */
+export function buildProjectIssuesRequestKey({
+  projectId = null,
+  projectPath = "",
+  connectorId = null,
+  assignedToMe = false,
+} = {}) {
+  if (projectId == null) return null;
+  const normalizedPath =
+    typeof projectPath === "string" ? projectPath.trim() : "";
+  return `${projectId}:${normalizedPath}:${connectorId ?? ""}:${assignedToMe ? "me" : "all"}`;
+}
+
+/**
+ * Returns true when a GitHub issue's `assignee` string includes the given GitHub login.
+ *
+ * @param {{ assignee?: string | null } | null | undefined} issue
+ * @param {string | null | undefined} login
+ * @returns {boolean}
+ */
+export function isIssueAssignedToLogin(issue, login) {
+  const normalizedLogin = normalizeGithubLogin(login);
+  if (!normalizedLogin) return false;
+  const rawAssignee =
+    typeof issue?.assignee === "string" ? issue.assignee.trim() : "";
+  if (!rawAssignee) return false;
+  return rawAssignee
+    .split(",")
+    .map((part) => normalizeGithubLogin(part))
+    .some((part) => part === normalizedLogin);
+}
+
+/**
+ * Finds the best matching workflow execution (`Task`) for a GitHub issue within a project,
+ * preferring active (non-archived) tasks and most recently updated records.
+ *
+ * @template {{
+ *   id: number,
+ *   project_id?: number | null,
+ *   issue_provider?: string | null,
+ *   issue_repo?: string | null,
+ *   issue_key?: string | null,
+ *   archived_at?: string | null,
+ *   updated_at?: string | null,
+ *   created_at?: string | null,
+ * }} T
+ * @param {T[] | null | undefined} tasks
+ * @param {number | null | undefined} projectId
+ * @param {{ key?: string | null, number?: number | null, repo?: string | null } | null | undefined} issue
+ * @returns {T | null}
+ */
+export function findTaskForGithubIssue(tasks, projectId, issue) {
+  if (!Array.isArray(tasks) || projectId == null || !issue) return null;
+  const issueKey = normalizeGithubIssueKey(
+    issue.key ?? (typeof issue.number === "number" ? `#${issue.number}` : ""),
+  );
+  if (!issueKey) return null;
+  const issueRepo =
+    typeof issue.repo === "string" ? issue.repo.trim().toLowerCase() : "";
+
+  const matches = tasks.filter((task) => {
+    if (!task || typeof task !== "object") return false;
+    if (task.project_id !== projectId) return false;
+    if (!isGithubHosting(task.issue_provider)) return false;
+    if (normalizeGithubIssueKey(task.issue_key) !== issueKey) return false;
+    const taskRepo =
+      typeof task.issue_repo === "string"
+        ? task.issue_repo.trim().toLowerCase()
+        : "";
+    if (issueRepo && taskRepo && taskRepo !== issueRepo) return false;
+    return true;
+  });
+
+  if (matches.length === 0) return null;
+
+  matches.sort((a, b) => {
+    const aArchived = Boolean(a.archived_at);
+    const bArchived = Boolean(b.archived_at);
+    if (aArchived !== bArchived) {
+      return aArchived ? 1 : -1;
+    }
+    const aMs =
+      parseTimestampMs(a.updated_at) ?? parseTimestampMs(a.created_at) ?? 0;
+    const bMs =
+      parseTimestampMs(b.updated_at) ?? parseTimestampMs(b.created_at) ?? 0;
+    if (bMs !== aMs) return bMs - aMs;
+    return Number(b.id ?? 0) - Number(a.id ?? 0);
+  });
+
+  return matches[0];
+}
+
+/**
+ * @typedef {Object} FormattedProjectGithubIssueItem
+ * @property {string} key
+ * @property {number | null} number
+ * @property {string} repo
+ * @property {string} summary
+ * @property {string} status
+ * @property {string | null} url
+ * @property {string | null} issueLinkFallback
+ * @property {string | null} assignee
+ * @property {string[]} labels
+ * @property {number | null} taskId
+ * @property {boolean} taskArchived
+ * @property {import("./api/connectors.js").GithubIssueSummary} issue
+ */
+
+/**
+ * Normalizes a GitHub issue summary for display in the Project Issues tab.
+ *
+ * @param {import("./api/connectors.js").GithubIssueSummary} issue
+ * @param {{
+ *   tasks?: Array<import("./api/tasks.js").Task> | null,
+ *   projectId?: number | null,
+ *   repoPair?: [string, string] | null,
+ * }} [options]
+ * @returns {FormattedProjectGithubIssueItem}
+ */
+export function formatProjectGithubIssueItem(
+  issue,
+  { tasks = [], projectId = null, repoPair = null } = {},
+) {
+  const number =
+    GithubIssue.parseIssueNumber(issue?.number) ??
+    GithubIssue.parseIssueNumber(issue?.key);
+  const rawKey = typeof issue?.key === "string" ? issue.key.trim() : "";
+  const key =
+    rawKey || (number !== null ? `#${number}` : GITHUB_ISSUE_FALLBACK.KEY);
+  const rawRepo = typeof issue?.repo === "string" ? issue.repo.trim() : "";
+  const repo =
+    rawRepo ||
+    (Array.isArray(repoPair) && repoPair.length === 2
+      ? `${repoPair[0]}/${repoPair[1]}`
+      : "");
+  const rawSummary =
+    typeof issue?.summary === "string" ? issue.summary.trim() : "";
+  const summary = rawSummary || GITHUB_ISSUE_FALLBACK.SUMMARY;
+  const rawStatus =
+    typeof issue?.status === "string" ? issue.status.trim() : "";
+  const status = rawStatus || GITHUB_ISSUE_FALLBACK.STATUS;
+  const url = safeHttpUrl(issue?.url);
+  const matchedTask = findTaskForGithubIssue(tasks, projectId, {
+    key,
+    number,
+    repo,
+  });
+
+  const hasResolvedKey = Boolean(rawKey || number !== null);
+  const normalizedIssue = {
+    ...issue,
+    key: hasResolvedKey ? key : "",
+    number: number ?? issue.number,
+    repo,
+    summary,
+    status,
+    url,
+    labels: Array.isArray(issue?.labels) ? issue.labels : [],
+  };
+
+  return {
+    key,
+    number,
+    repo,
+    summary,
+    status,
+    url,
+    issueLinkFallback: url ? null : GITHUB_ISSUE_FALLBACK.LINK,
+    assignee:
+      typeof issue?.assignee === "string" && issue.assignee.trim()
+        ? issue.assignee.trim()
+        : null,
+    labels: normalizedIssue.labels,
+    taskId: matchedTask?.id ?? null,
+    taskArchived: Boolean(matchedTask?.archived_at),
+    issue: normalizedIssue,
+  };
+}
+
+/**
+ * Filters to open GitHub issues (and optionally assigned-to-current-user) and
+ * enriches each item with any matching workflow execution.
+ *
+ * @param {Array<import("./api/connectors.js").GithubIssueSummary> | null | undefined} issues
+ * @param {{
+ *   projectId?: number | null,
+ *   repoPair?: [string, string] | null,
+ *   tasks?: Array<import("./api/tasks.js").Task> | null,
+ *   assignedToMe?: boolean,
+ *   currentLogin?: string | null,
+ * }} [options]
+ * @returns {FormattedProjectGithubIssueItem[]}
+ */
+export function prepareProjectGithubIssues(
+  issues,
+  {
+    projectId = null,
+    repoPair = null,
+    tasks = [],
+    assignedToMe = false,
+    currentLogin = null,
+  } = {},
+) {
+  if (!Array.isArray(issues)) return [];
+  return issues
+    .filter(isOpenGithubIssue)
+    .filter((issue) =>
+      assignedToMe && currentLogin
+        ? isIssueAssignedToLogin(issue, currentLogin)
+        : true,
+    )
+    .map((issue) =>
+      formatProjectGithubIssueItem(issue, { tasks, projectId, repoPair }),
+    );
 }

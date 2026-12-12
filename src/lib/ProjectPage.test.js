@@ -16,7 +16,10 @@ import {
   within,
 } from "@testing-library/svelte";
 import ProjectPage from "./ProjectPage.svelte";
-import { PROJECT_ARCHIVED_TAB_ID } from "./projectPageHelpers.js";
+import {
+  PROJECT_ARCHIVED_TAB_ID,
+  PROJECT_ISSUES_TAB_ID,
+} from "./projectPageHelpers.js";
 import {
   createTerminalsStore,
   DEFAULT_TAB_ID,
@@ -1210,6 +1213,477 @@ describe("ProjectPage.svelte", () => {
     await Promise.resolve();
     await Promise.resolve();
     expect(screen.queryByTestId("project-delete-error")).toBeNull();
+  });
+
+  it("shows Issues tab only for GitHub issue source and falls back to Overview when changed away from GitHub", async () => {
+    const terminalsStore = createTerminalsStore();
+    const detectGithubRepo = vi.fn(async () => ["acme", "klingkrunk"]);
+    const loadGithubIssues = vi.fn(async () => []);
+
+    const { rerender } = render(ProjectPage, {
+      props: {
+        project: { ...sampleProject, issue_source: "jira" },
+        gitInfo: { is_repo: true, branch: "main", is_detached: false },
+        githubAccounts: [
+          { id: "gh-1", status: "connected", account_name: "octocat" },
+        ],
+        detectGithubRepo,
+        loadGithubIssues,
+      },
+      context: new Map([[TERMINALS_CONTEXT_KEY, terminalsStore]]),
+    });
+
+    const tablist = screen.getByRole("tablist", { name: "Project tabs" });
+    expect(within(tablist).queryByRole("tab", { name: "Issues" })).toBeNull();
+    expect(loadGithubIssues).not.toHaveBeenCalled();
+
+    await rerender({
+      project: { ...sampleProject, issue_source: "github" },
+      gitInfo: { is_repo: true, branch: "main", is_detached: false },
+      githubAccounts: [
+        { id: "gh-1", status: "connected", account_name: "octocat" },
+      ],
+      detectGithubRepo,
+      loadGithubIssues,
+    });
+
+    const issuesTab = within(tablist).getByRole("tab", { name: "Issues" });
+    expect(
+      within(tablist)
+        .getAllByRole("tab")
+        .map((t) => t.textContent?.trim()),
+    ).toEqual(["Overview", "Issues", "Specs", "Archived", "Settings"]);
+
+    await fireEvent.click(issuesTab);
+    expect(await screen.findByTestId("project-issues-panel")).toBeTruthy();
+    expect(terminalsStore.getProjectActiveTabId(sampleProject.id)).toBe(
+      PROJECT_ISSUES_TAB_ID,
+    );
+
+    // Changing issue source away from GitHub falls back to Overview
+    await rerender({
+      project: { ...sampleProject, issue_source: "jira" },
+      gitInfo: { is_repo: true, branch: "main", is_detached: false },
+      githubAccounts: [
+        { id: "gh-1", status: "connected", account_name: "octocat" },
+      ],
+      detectGithubRepo,
+      loadGithubIssues,
+    });
+
+    expect(within(tablist).queryByRole("tab", { name: "Issues" })).toBeNull();
+    expect(screen.queryByTestId("project-issues-panel")).toBeNull();
+    expect(screen.getByTestId("project-overview-panel")).toBeTruthy();
+    expect(terminalsStore.getProjectActiveTabId(sampleProject.id)).toBe(
+      DEFAULT_TAB_ID,
+    );
+
+    // Switching back to GitHub keeps Overview active rather than jumping back to Issues
+    await rerender({
+      project: { ...sampleProject, issue_source: "github" },
+      gitInfo: { is_repo: true, branch: "main", is_detached: false },
+      githubAccounts: [
+        { id: "gh-1", status: "connected", account_name: "octocat" },
+      ],
+      detectGithubRepo,
+      loadGithubIssues,
+    });
+    expect(screen.getByTestId("project-overview-panel")).toBeTruthy();
+  });
+
+  it("lists open GitHub issues with clickable links, status, title, workflow actions, and Assigned to me filter", async () => {
+    const onOpenTask = vi.fn();
+    const onRunWorkflowForIssue = vi.fn();
+    const detectGithubRepo = vi.fn(async () => ["acme", "klingkrunk"]);
+    const rawIssues = [
+      {
+        key: "#42",
+        number: 42,
+        repo: "acme/klingkrunk",
+        summary: "Add OAuth retry backoff",
+        status: "open",
+        assignee: "octocat",
+        labels: ["enhancement"],
+        url: "https://github.com/acme/klingkrunk/issues/42",
+      },
+      {
+        key: "#43",
+        number: 43,
+        repo: "acme/klingkrunk",
+        summary: "Fix dark theme border token",
+        status: "open",
+        assignee: "alice",
+        labels: ["bug"],
+        url: "https://github.com/acme/klingkrunk/issues/43",
+      },
+      {
+        key: "#44",
+        number: 44,
+        repo: "acme/klingkrunk",
+        summary: "Already closed issue",
+        status: "closed",
+        assignee: "octocat",
+        labels: [],
+        url: "https://github.com/acme/klingkrunk/issues/44",
+      },
+    ];
+    const loadGithubIssues = vi.fn(async () => rawIssues);
+    const githubProject = {
+      ...sampleProject,
+      issue_source: "github",
+      github_connector_id: "gh-1",
+    };
+
+    render(ProjectPage, {
+      props: {
+        project: githubProject,
+        gitInfo: { is_repo: true, branch: "main", is_detached: false },
+        githubAccounts: [
+          {
+            id: "gh-1",
+            status: "connected",
+            account_name: "The Octocat (@octocat)",
+          },
+        ],
+        tasks: [
+          {
+            id: 77,
+            project_id: githubProject.id,
+            issue_provider: "github",
+            issue_repo: "acme/klingkrunk",
+            issue_key: "#42",
+            archived_at: null,
+            updated_at: "2026-11-28T10:00:00Z",
+          },
+        ],
+        onOpenTask,
+        onRunWorkflowForIssue,
+        detectGithubRepo,
+        loadGithubIssues,
+      },
+    });
+
+    const tablist = screen.getByRole("tablist", { name: "Project tabs" });
+    await fireEvent.click(within(tablist).getByRole("tab", { name: "Issues" }));
+
+    const panel = await screen.findByTestId("project-issues-panel");
+    const checkbox = within(panel).getByRole("checkbox", {
+      name: "Assigned to me",
+    });
+    expect(checkbox.checked).toBe(false);
+
+    const rows = await within(panel).findAllByTestId("project-issue-item");
+    expect(rows).toHaveLength(2);
+    expect(loadGithubIssues).toHaveBeenCalledWith({
+      owner: "acme",
+      repo: "klingkrunk",
+      query: "is:open",
+      connectorId: "gh-1",
+      projectId: githubProject.id,
+      maxResults: 100,
+    });
+
+    // Row 0 (#42) has existing workflow execution
+    const link42 = within(rows[0]).getByTestId("project-issue-link");
+    expect(link42.getAttribute("href")).toBe(
+      "https://github.com/acme/klingkrunk/issues/42",
+    );
+    expect(link42.textContent).toContain("#42");
+    expect(
+      within(rows[0]).getByTestId("project-issue-status").textContent?.trim(),
+    ).toBe("open");
+    expect(
+      within(rows[0]).getByTestId("project-issue-title").textContent?.trim(),
+    ).toBe("Add OAuth retry backoff");
+    await fireEvent.click(
+      within(rows[0]).getByRole("button", { name: "Open Workflow" }),
+    );
+    expect(onOpenTask).toHaveBeenCalledWith(77);
+
+    // Row 1 (#43) has no workflow execution
+    await fireEvent.click(
+      within(rows[1]).getByRole("button", { name: "Run Workflow" }),
+    );
+    expect(onRunWorkflowForIssue).toHaveBeenCalledWith(
+      githubProject,
+      rawIssues[1],
+    );
+
+    // Check Assigned to me -> filters to issues assigned to current user (#42 only)
+    await fireEvent.click(checkbox);
+    expect(checkbox.checked).toBe(true);
+    await waitFor(() => {
+      expect(loadGithubIssues).toHaveBeenCalledWith({
+        owner: "acme",
+        repo: "klingkrunk",
+        query: "is:open assignee:@me",
+        connectorId: "gh-1",
+        projectId: githubProject.id,
+        maxResults: 100,
+      });
+    });
+
+    await waitFor(() => {
+      const filteredRows = within(panel).getAllByTestId("project-issue-item");
+      expect(filteredRows).toHaveLength(1);
+      expect(filteredRows[0].getAttribute("data-issue-key")).toBe("#42");
+    });
+
+    // Uncheck Assigned to me -> restores full open list
+    await fireEvent.click(checkbox);
+    await waitFor(() => {
+      expect(within(panel).getAllByTestId("project-issue-item")).toHaveLength(
+        2,
+      );
+    });
+  });
+
+  it("renders loading, error with Retry, empty, disconnected account, and no-repo states in Issues tab", async () => {
+    let resolvePending;
+    const pendingPromise = new Promise((res) => {
+      resolvePending = res;
+    });
+    const onOpenSettings = vi.fn();
+    const detectGithubRepo = vi
+      .fn()
+      .mockResolvedValueOnce(["acme", "klingkrunk"])
+      .mockResolvedValueOnce(["acme", "klingkrunk"])
+      .mockResolvedValueOnce(null);
+    const loadGithubIssues = vi
+      .fn()
+      .mockReturnValueOnce(pendingPromise)
+      .mockResolvedValueOnce([]);
+
+    const { rerender } = render(ProjectPage, {
+      props: {
+        project: { ...sampleProject, issue_source: "github" },
+        gitInfo: { is_repo: true, branch: "main", is_detached: false },
+        githubAccounts: [],
+        onOpenSettings,
+        detectGithubRepo,
+        loadGithubIssues,
+      },
+    });
+
+    const tablist = screen.getByRole("tablist", { name: "Project tabs" });
+    await fireEvent.click(within(tablist).getByRole("tab", { name: "Issues" }));
+
+    // Disconnected account state
+    const disconnected = await screen.findByTestId(
+      "project-issues-disconnected",
+    );
+    expect(disconnected.textContent).toContain("GitHub account not connected");
+    await fireEvent.click(
+      within(disconnected).getByRole("button", {
+        name: "Open Connector Settings",
+      }),
+    );
+    expect(onOpenSettings).toHaveBeenCalledTimes(1);
+    expect(loadGithubIssues).not.toHaveBeenCalled();
+
+    // Connected -> loading state -> error state -> retry -> empty state
+    await rerender({
+      project: { ...sampleProject, issue_source: "github" },
+      gitInfo: { is_repo: true, branch: "main", is_detached: false },
+      githubAccounts: [
+        { id: "gh-1", status: "connected", account_name: "octocat" },
+      ],
+      onOpenSettings,
+      detectGithubRepo,
+      loadGithubIssues,
+    });
+
+    expect(await screen.findByTestId("project-issues-loading")).toBeTruthy();
+    resolvePending(Promise.reject(new Error("GitHub rate limit exceeded")));
+
+    const errorAlert = await screen.findByTestId("project-issues-error");
+    expect(errorAlert.textContent).toContain("GitHub rate limit exceeded");
+
+    await fireEvent.click(
+      within(errorAlert).getByRole("button", { name: "Retry" }),
+    );
+    const emptyState = await screen.findByTestId("project-issues-empty");
+    expect(emptyState.textContent).toContain("No open issues");
+
+    // No GitHub repo state when switching to project without origin remote
+    await rerender({
+      project: {
+        ...sampleProject,
+        id: 2,
+        name: "local-only",
+        path: "/Users/dev/Projects/local-only",
+        issue_source: "github",
+      },
+      gitInfo: null,
+      githubAccounts: [
+        { id: "gh-1", status: "connected", account_name: "octocat" },
+      ],
+      onOpenSettings,
+      detectGithubRepo,
+      loadGithubIssues,
+    });
+
+    await fireEvent.click(
+      within(screen.getByRole("tablist", { name: "Project tabs" })).getByRole(
+        "tab",
+        { name: "Issues" },
+      ),
+    );
+    expect(await screen.findByTestId("project-issues-no-repo")).toBeTruthy();
+  });
+
+  it("ignores stale GitHub issues responses after switching projects", async () => {
+    let resolveFirst;
+    const firstIssues = new Promise((res) => {
+      resolveFirst = res;
+    });
+    const detectGithubRepo = vi.fn(async (path) =>
+      path.endsWith("project-two")
+        ? ["acme", "project-two"]
+        : ["acme", "project-one"],
+    );
+    const loadGithubIssues = vi
+      .fn()
+      .mockReturnValueOnce(firstIssues)
+      .mockResolvedValueOnce([
+        {
+          key: "#99",
+          number: 99,
+          repo: "acme/project-two",
+          summary: "Project 2 fresh issue",
+          status: "open",
+          assignee: "octocat",
+          labels: [],
+          url: "https://github.com/acme/project-two/issues/99",
+        },
+      ]);
+
+    const terminalsStore = createTerminalsStore();
+    terminalsStore.selectProjectTab(1, PROJECT_ISSUES_TAB_ID);
+    terminalsStore.selectProjectTab(2, PROJECT_ISSUES_TAB_ID);
+
+    const { rerender } = render(ProjectPage, {
+      props: {
+        project: {
+          ...sampleProject,
+          id: 1,
+          path: "/Users/dev/Projects/project-one",
+          issue_source: "github",
+        },
+        gitInfo: null,
+        githubAccounts: [
+          { id: "gh-1", status: "connected", account_name: "octocat" },
+        ],
+        detectGithubRepo,
+        loadGithubIssues,
+      },
+      context: new Map([[TERMINALS_CONTEXT_KEY, terminalsStore]]),
+    });
+
+    await waitFor(() => {
+      expect(loadGithubIssues).toHaveBeenCalledTimes(1);
+    });
+
+    await rerender({
+      project: {
+        ...sampleProject,
+        id: 2,
+        name: "project-two",
+        path: "/Users/dev/Projects/project-two",
+        issue_source: "github",
+      },
+      gitInfo: null,
+      githubAccounts: [
+        { id: "gh-1", status: "connected", account_name: "octocat" },
+      ],
+      detectGithubRepo,
+      loadGithubIssues,
+    });
+
+    const items = await screen.findAllByTestId("project-issue-item");
+    expect(items).toHaveLength(1);
+    expect(items[0].getAttribute("data-issue-key")).toBe("#99");
+
+    resolveFirst([
+      {
+        key: "#1",
+        number: 1,
+        repo: "acme/project-one",
+        summary: "Stale project 1 issue",
+        status: "open",
+        assignee: "octocat",
+        labels: [],
+        url: "https://github.com/acme/project-one/issues/1",
+      },
+    ]);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    const currentItems = screen.getAllByTestId("project-issue-item");
+    expect(currentItems).toHaveLength(1);
+    expect(currentItems[0].getAttribute("data-issue-key")).toBe("#99");
+  });
+
+  it("auto-refetches GitHub issues when the assigned connector changes after a load error", async () => {
+    const detectGithubRepo = vi.fn(async () => ["acme", "klingkrunk"]);
+    const loadGithubIssues = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("Bad credentials on gh-1"))
+      .mockResolvedValueOnce([
+        {
+          key: "#77",
+          number: 77,
+          repo: "acme/klingkrunk",
+          summary: "Recovered with gh-2",
+          status: "open",
+          assignee: "alice",
+          labels: [],
+          url: "https://github.com/acme/klingkrunk/issues/77",
+        },
+      ]);
+
+    const terminalsStore = createTerminalsStore();
+    terminalsStore.selectProjectTab(sampleProject.id, PROJECT_ISSUES_TAB_ID);
+
+    const accounts = [
+      { id: "gh-1", status: "connected", account_name: "octocat" },
+      { id: "gh-2", status: "connected", account_name: "alice" },
+    ];
+
+    const { rerender } = render(ProjectPage, {
+      props: {
+        project: {
+          ...sampleProject,
+          issue_source: "github",
+          github_connector_id: "gh-1",
+        },
+        gitInfo: null,
+        githubAccounts: accounts,
+        detectGithubRepo,
+        loadGithubIssues,
+      },
+      context: new Map([[TERMINALS_CONTEXT_KEY, terminalsStore]]),
+    });
+
+    const errAlert = await screen.findByTestId("project-issues-error");
+    expect(errAlert.textContent).toContain("Bad credentials on gh-1");
+
+    await rerender({
+      project: {
+        ...sampleProject,
+        issue_source: "github",
+        github_connector_id: "gh-2",
+      },
+      gitInfo: null,
+      githubAccounts: accounts,
+      detectGithubRepo,
+      loadGithubIssues,
+    });
+
+    const items = await screen.findAllByTestId("project-issue-item");
+    expect(items).toHaveLength(1);
+    expect(items[0].getAttribute("data-issue-key")).toBe("#77");
+    expect(screen.queryByTestId("project-issues-error")).toBeNull();
   });
 
   it("opens New task issue tab from Specs tab options menu and closes open tabs on confirmed delete", async () => {

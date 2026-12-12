@@ -2736,12 +2736,6 @@ fn extract_labels(item: &Value) -> Vec<String> {
 }
 
 fn extract_assignee(item: &Value) -> Option<String> {
-    if let Some(login) = item
-        .get("assignee")
-        .and_then(|a| non_empty_str(a.get("login")).or_else(|| non_empty_str(a.get("name"))))
-    {
-        return Some(login);
-    }
     if let Some(arr) = item.get("assignees").and_then(|v| v.as_array()) {
         let names: Vec<String> = arr
             .iter()
@@ -2750,6 +2744,12 @@ fn extract_assignee(item: &Value) -> Option<String> {
         if !names.is_empty() {
             return Some(names.join(", "));
         }
+    }
+    if let Some(login) = item
+        .get("assignee")
+        .and_then(|a| non_empty_str(a.get("login")).or_else(|| non_empty_str(a.get("name"))))
+    {
+        return Some(login);
     }
     None
 }
@@ -4058,6 +4058,22 @@ mod tests {
         assert_eq!(parsed[0].assignee.as_deref(), Some("alice"));
         assert_eq!(parsed[0].labels, vec!["bug", "auth"]);
         assert_eq!(parsed[0].issue_type.as_deref(), Some("bug"));
+
+        let multi_assignee_payload = json!({
+            "items": [
+                {
+                    "number": 55,
+                    "title": "Shared issue",
+                    "state": "open",
+                    "assignee": { "login": "alice" },
+                    "assignees": [{ "login": "alice" }, { "login": "octocat" }],
+                    "html_url": "https://github.com/acme/app/issues/55"
+                }
+            ]
+        });
+        let multi = parse_github_issue_list(&multi_assignee_payload, "acme/app");
+        assert_eq!(multi.len(), 1);
+        assert_eq!(multi[0].assignee.as_deref(), Some("alice, octocat"));
     }
 
     #[test]

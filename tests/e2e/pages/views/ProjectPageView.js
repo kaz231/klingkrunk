@@ -40,6 +40,19 @@ export class ProjectPageView {
     );
     this.deleteError = this.header.getByTestId("project-delete-error");
     this.overviewPanel = this.root.getByTestId("project-overview-panel");
+    this.issuesPanel = this.root.getByTestId("project-issues-panel");
+    this.issuesList = this.issuesPanel.getByTestId("project-issues-list");
+    this.issueItems = this.issuesPanel.getByTestId("project-issue-item");
+    this.issuesAssignedToMeCheckbox = this.issuesPanel.getByRole("checkbox", {
+      name: "Assigned to me",
+    });
+    this.issuesLoading = this.issuesPanel.getByTestId("project-issues-loading");
+    this.issuesEmpty = this.issuesPanel.getByTestId("project-issues-empty");
+    this.issuesDisconnected = this.issuesPanel.getByTestId(
+      "project-issues-disconnected",
+    );
+    this.issuesNoRepo = this.issuesPanel.getByTestId("project-issues-no-repo");
+    this.issuesError = this.issuesPanel.getByTestId("project-issues-error");
     this.specsPanel = this.root.getByTestId("project-specs-panel");
     this.specsList = this.specsPanel.getByTestId("project-specs-list");
     this.specsItems = this.specsPanel.getByTestId("project-spec-item");
@@ -108,6 +121,7 @@ export class ProjectPageView {
     );
     this.tablist = this.root.getByRole("tablist", { name: "Project tabs" });
     this.overviewTab = this.tablist.getByRole("tab", { name: "Overview" });
+    this.issuesTab = this.tablist.getByRole("tab", { name: "Issues" });
     this.specsTab = this.tablist.getByRole("tab", { name: "Specs" });
     this.archivedTab = this.tablist.getByRole("tab", { name: "Archived" });
     this.settingsTab = this.tablist.getByRole("tab", { name: "Settings" });
@@ -168,6 +182,10 @@ export class ProjectPageView {
 
   async selectOverview() {
     await this.overviewTab.click();
+  }
+
+  async selectIssues() {
+    await this.issuesTab.click();
   }
 
   async selectSpecs() {
@@ -254,6 +272,32 @@ export class ProjectPageView {
 
   async retryArchivedLoad() {
     await this.archivedError.getByRole("button", { name: "Retry" }).click();
+  }
+
+  issueItem(issueKey) {
+    return this.issuesPanel.locator(
+      `[data-testid="project-issue-item"][data-issue-key="${issueKey}"]`,
+    );
+  }
+
+  issueLink(issueKey) {
+    return this.issueItem(issueKey).getByTestId("project-issue-link");
+  }
+
+  async openIssueWorkflow(issueKey) {
+    await this.issueItem(issueKey)
+      .getByRole("button", { name: "Open Workflow" })
+      .click();
+  }
+
+  async runIssueWorkflow(issueKey) {
+    await this.issueItem(issueKey)
+      .getByRole("button", { name: "Run Workflow" })
+      .click();
+  }
+
+  async retryIssuesLoad() {
+    await this.issuesError.getByRole("button", { name: "Retry" }).click();
   }
 
   async openNewTabMenu() {
