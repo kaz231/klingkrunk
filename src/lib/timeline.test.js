@@ -160,7 +160,49 @@ describe("timeline", () => {
         step_type: "ai_agent",
         status: "completed",
       }),
+    ).toBe(false);
+    expect(
+      isReviewableStep({
+        step_key: "review_501_step_1",
+        step_type: "ai_agent",
+        status: "completed",
+      }),
+    ).toBe(false);
+    expect(
+      isReviewableStep({
+        step_key: "manual_1_step_1",
+        step_type: "ai_agent",
+        status: "completed",
+      }),
+    ).toBe(false);
+    expect(
+      isReviewableStep({
+        step_key: "workflow_step_2",
+        step_type: "commit_push",
+        status: "completed",
+      }),
     ).toBe(true);
+    expect(
+      isReviewableStep({
+        step_key: "review_501_step_2",
+        step_type: "commit_push",
+        status: "completed",
+      }),
+    ).toBe(true);
+    expect(
+      isReviewableStep({
+        step_key: "manual_1_step_2",
+        step_type: "commit_push",
+        status: "completed",
+      }),
+    ).toBe(true);
+    expect(
+      isReviewableStep({
+        step_key: "workflow_step_2",
+        step_type: "commit_push",
+        status: "failed",
+      }),
+    ).toBe(false);
     expect(
       isReviewableStep({
         step_key: "workflow_step_2",

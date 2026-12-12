@@ -10,7 +10,7 @@ export const REVIEW_TYPE = {
   REQUEST_CHANGES: "request_changes",
 };
 
-export const REVIEWABLE_STEP_TYPES = new Set(["ai_agent", "commit_push"]);
+export const REVIEWABLE_STEP_TYPES = new Set(["commit_push"]);
 
 const REVIEW_STEP_KEY_RE = /^review_(\d+)_step_(\d+)$/;
 const MANUAL_STEP_KEY_RE = /^manual_(\d+)_step_(\d+)$/;

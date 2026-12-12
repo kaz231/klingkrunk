@@ -47,6 +47,16 @@ describe("TaskTimeline", () => {
       completed_at: "2026-11-28T10:01:00Z",
     };
 
+    const commitStep = {
+      step_key: "workflow_step_2",
+      step_type: "commit_push",
+      title: "Commit & push",
+      status: "completed",
+      subtitle: "Pushed branch",
+      started_at: "2026-11-28T10:01:00Z",
+      completed_at: "2026-11-28T10:01:30Z",
+    };
+
     const slackStep = {
       step_key: "workflow_step_1_notify",
       step_type: "slack_notification",
@@ -54,10 +64,10 @@ describe("TaskTimeline", () => {
       status: "failed",
     };
 
-    render(TaskTimeline, {
+    const { container } = render(TaskTimeline, {
       props: {
         task: makeTask(),
-        steps: [mainStep, slackStep],
+        steps: [mainStep, commitStep, slackStep],
         telemetryByStep: {
           workflow_step_1: {
             skills: [
@@ -75,9 +85,17 @@ describe("TaskTimeline", () => {
     // Duplicate (name, trigger) skills render without each_key_duplicate
     expect(screen.getByText("2 skills used")).toBeTruthy();
 
+    // Completed ai_agent step does not render Review button
+    const aiCard = container.querySelector(
+      '[data-testid="timeline-step"][data-step-key="workflow_step_1"] [role="button"][tabindex="0"]',
+    );
+    expect(aiCard).toBeTruthy();
+    expect(aiCard.querySelector("button")).toBeNull();
+
+    // Completed commit_push step renders Review button
     const reviewBtn = screen.getByRole("button", { name: "Review" });
-    const mainCard = reviewBtn.closest('[role="button"][tabindex="0"]');
-    expect(mainCard).toBeTruthy();
+    const commitCard = reviewBtn.closest('[role="button"][tabindex="0"]');
+    expect(commitCard).toBeTruthy();
 
     // Enter / Space on nested Review button must NOT invoke onSelectStep
     await fireEvent.keyDown(reviewBtn, { key: "Enter" });
@@ -85,8 +103,16 @@ describe("TaskTimeline", () => {
     expect(onSelectStep).not.toHaveBeenCalled();
 
     // Enter / Space directly on the step card invokes onSelectStep
-    await fireEvent.keyDown(mainCard, { key: "Enter" });
-    await fireEvent.keyDown(mainCard, { key: " " });
+    await fireEvent.keyDown(commitCard, { key: "Enter" });
+    await fireEvent.keyDown(commitCard, { key: " " });
+    expect(onSelectStep).toHaveBeenCalledTimes(2);
+    expect(onSelectStep).toHaveBeenNthCalledWith(1, commitStep);
+    expect(onSelectStep).toHaveBeenNthCalledWith(2, commitStep);
+
+    onSelectStep.mockClear();
+
+    await fireEvent.keyDown(aiCard, { key: "Enter" });
+    await fireEvent.keyDown(aiCard, { key: " " });
     expect(onSelectStep).toHaveBeenCalledTimes(2);
     expect(onSelectStep).toHaveBeenNthCalledWith(1, mainStep);
     expect(onSelectStep).toHaveBeenNthCalledWith(2, mainStep);
@@ -155,8 +181,18 @@ describe("TaskTimeline", () => {
       started_at: "2026-12-01T10:05:05Z",
       completed_at: "2026-12-01T10:06:05Z",
     };
+    const commitSubStep = {
+      step_key: "review_701_step_2",
+      step_type: "commit_push",
+      title: "Commit & Push Fix",
+      status: "completed",
+      subtitle: "git push",
+      started_at: "2026-12-01T10:06:05Z",
+      completed_at: "2026-12-01T10:06:25Z",
+    };
+    const onReviewStep = vi.fn();
 
-    render(TaskTimeline, {
+    const { container } = render(TaskTimeline, {
       props: {
         task: {
           id: 1,
@@ -164,11 +200,12 @@ describe("TaskTimeline", () => {
           worktree_path: "/tmp/wt-1",
           pr_url: "https://github.com/acme/web/pull/9",
         },
-        steps: [prStep, reviewStep, subStep],
+        steps: [prStep, reviewStep, subStep, commitSubStep],
         telemetryByStep: {
           review_701_step_1: { cost_usd: 0.42 },
         },
         onSelectStep,
+        onReviewStep,
       },
     });
 
@@ -180,14 +217,86 @@ describe("TaskTimeline", () => {
       screen.getByTestId("review-step-comment-count").textContent.trim(),
     ).toBe("2 comments");
     expect(screen.getByTestId("sub-workflow-duration").textContent.trim()).toBe(
-      "1m",
+      "1m 20s",
     );
     expect(screen.getByTestId("sub-workflow-cost").textContent.trim()).toBe(
       "$0.42",
     );
 
+    const aiSubNode = container.querySelector(
+      '[data-testid="timeline-sub-workflow-step"][data-step-key="review_701_step_1"]',
+    );
+    expect(aiSubNode).toBeTruthy();
+    expect(aiSubNode.querySelector("button")).toBeNull();
+
+    const commitSubNode = container.querySelector(
+      '[data-testid="timeline-sub-workflow-step"][data-step-key="review_701_step_2"]',
+    );
+    expect(commitSubNode).toBeTruthy();
+    const diffBtns = screen.getAllByRole("button", { name: "Diff" });
+    expect(diffBtns).toHaveLength(1);
+    expect(commitSubNode.contains(diffBtns[0])).toBe(true);
+    await fireEvent.click(diffBtns[0]);
+    expect(onReviewStep).toHaveBeenCalledWith(commitSubStep);
+
     await fireEvent.click(screen.getByTestId("timeline-review-step"));
     expect(onSelectStep).toHaveBeenCalledWith(reviewStep);
+  });
+
+  it("keeps approval Review button on in-progress ai_agent sub-steps with pending approvals", () => {
+    const onResolveApproval = vi.fn();
+    const prStep = {
+      step_key: "workflow_step_1",
+      step_type: "create_pull_request",
+      title: "Create Pull Request",
+      status: "completed",
+      subtitle: "https://github.com/acme/web/pull/9",
+    };
+    const reviewStep = {
+      step_key: "review_702_step_0",
+      step_type: "pr_review",
+      title: "PR Review · @bob",
+      status: "completed",
+      config_json: JSON.stringify({
+        parent_step_key: "workflow_step_1",
+        github_review_id: 702,
+        review_type: "comments",
+        reviewer_login: "bob",
+        comment_count: 1,
+      }),
+    };
+    const subStep = {
+      step_key: "review_702_step_1",
+      step_type: "ai_agent",
+      title: "Address Review",
+      status: "in_progress",
+      subtitle: "Claude Code",
+      started_at: "2026-12-01T10:05:05Z",
+    };
+
+    render(TaskTimeline, {
+      props: {
+        task: {
+          id: 1,
+          worktree_name: "wt-1",
+          worktree_path: "/tmp/wt-1",
+        },
+        steps: [prStep, reviewStep, subStep],
+        pendingApprovalsByRunId: {
+          "1:review_702_step_1": [
+            {
+              requestId: "req-sub-1",
+              toolName: "Bash",
+              target: "pnpm test",
+            },
+          ],
+        },
+        onResolveApproval,
+      },
+    });
+
+    expect(screen.getByTestId("open-approval-dialog-btn")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Diff" })).toBeNull();
   });
 
   it("hides manual trigger node when PR step has no manual sub-workflows", () => {

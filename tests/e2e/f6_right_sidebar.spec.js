@@ -1,4 +1,5 @@
 import {
+  createCommitPushStep,
   createPopulatedSeed,
   createPrDetails,
   createTask,
@@ -41,16 +42,30 @@ test.describe("Tier 1 — F6 Right Sidebar Drawer Core Flows", () => {
   test("T1.3 Mode 3 (review): summary bar, file status pills, hunks, and collapse/expand", async ({
     app,
   }) => {
-    await app.boot(createPopulatedSeed());
+    await app.boot(
+      createPopulatedSeed({
+        stepsByTask: {
+          1: [...createTaskSteps(1), createCommitPushStep()],
+        },
+        telemetryByTask: {
+          1: [
+            createTelemetry({ task_id: 1 }),
+            createTelemetry({
+              id: 22,
+              task_id: 1,
+              step_key: "workflow_step_3",
+            }),
+          ],
+        },
+      }),
+    );
 
-    await app.timeline.openStepReview("Implement ticket");
+    await app.timeline.openStepReview("Commit changes");
 
     const drawer = app.drawer.diff;
     await expect(drawer.root).toBeVisible();
     await expect(drawer.root).toHaveAttribute("data-wide", "true");
-    await expect(drawer.root).toContainText(
-      "Review Changes · Implement ticket",
-    );
+    await expect(drawer.root).toContainText("Review Changes · Commit changes");
     await expect(drawer.root).toContainText("4 files changed");
     await expect(drawer.root).toContainText("+9");
     await expect(drawer.root).toContainText("-5");
@@ -115,14 +130,30 @@ test.describe("Tier 1 — F6 Right Sidebar Drawer Core Flows", () => {
   test("T1.5 Switching across drawer modes seamlessly without stale content", async ({
     app,
   }) => {
-    await app.boot(createPopulatedSeed());
+    await app.boot(
+      createPopulatedSeed({
+        stepsByTask: {
+          1: [...createTaskSteps(1), createCommitPushStep()],
+        },
+        telemetryByTask: {
+          1: [
+            createTelemetry({ task_id: 1 }),
+            createTelemetry({
+              id: 22,
+              task_id: 1,
+              step_key: "workflow_step_3",
+            }),
+          ],
+        },
+      }),
+    );
 
     // 1. Logs
     await app.timeline.openStepLogs("Implement ticket");
     await expect(app.drawer.logs.root).toContainText("Updated auth.js");
 
     // 2. Review
-    await app.timeline.openStepReview("Implement ticket");
+    await app.timeline.openStepReview("Commit changes");
     await expect(app.drawer.diff.root).toHaveAttribute("data-wide", "true");
     await expect(app.drawer.diff.root).toContainText("4 files changed");
 
@@ -161,7 +192,23 @@ test.describe("Tier 1 — F6 Right Sidebar Drawer Core Flows", () => {
     app,
   }) => {
     await app.page.setViewportSize({ width: 1280, height: 720 });
-    await app.boot(createPopulatedSeed());
+    await app.boot(
+      createPopulatedSeed({
+        stepsByTask: {
+          1: [...createTaskSteps(1), createCommitPushStep()],
+        },
+        telemetryByTask: {
+          1: [
+            createTelemetry({ task_id: 1 }),
+            createTelemetry({
+              id: 22,
+              task_id: 1,
+              step_key: "workflow_step_3",
+            }),
+          ],
+        },
+      }),
+    );
 
     // Narrow mode opens at default 24rem (384px)
     await app.timeline.openStepLogs("Implement ticket");
@@ -199,7 +246,7 @@ test.describe("Tier 1 — F6 Right Sidebar Drawer Core Flows", () => {
     // Wide mode ("review") opens at default 38rem (608px), prevents shrinking below 608px, and resets on reopen
     await app.drawer.logs.close();
     await expect(app.drawer.logs.root).toBeHidden();
-    await app.timeline.openStepReview("Implement ticket");
+    await app.timeline.openStepReview("Commit changes");
     await expect(app.drawer.diff.root).toBeVisible();
     await expect.poll(() => app.drawer.width()).toBe(608);
 
@@ -211,7 +258,7 @@ test.describe("Tier 1 — F6 Right Sidebar Drawer Core Flows", () => {
 
     await app.drawer.diff.close();
     await expect(app.drawer.diff.root).toBeHidden();
-    await app.timeline.openStepReview("Implement ticket");
+    await app.timeline.openStepReview("Commit changes");
     await expect(app.drawer.diff.root).toBeVisible();
     await expect.poll(() => app.drawer.width()).toBe(608);
   });
@@ -296,26 +343,36 @@ test.describe("Tier 2 — F6 Right Sidebar Boundary & Error Cases", () => {
     });
     const steps1 = [
       ...createTaskSteps(1).slice(0, 2),
-      {
-        id: 14,
-        task_id: 1,
+      createCommitPushStep({
         step_key: "workflow_step_2",
-        step_type: "commit_push",
         title: "Commit changes",
-        status: "completed",
         subtitle: "git commit",
         logs: "Committed",
-        config_json: null,
-        started_at: "2026-11-28T10:02:35Z",
-        completed_at: "2026-11-28T10:02:45Z",
-        created_at: "2026-11-28T10:00:05Z",
-      },
+      }),
+      createCommitPushStep({
+        id: 15,
+        step_key: "workflow_step_3",
+        title: "Push changes",
+        subtitle: "git push",
+        logs: "Pushed",
+      }),
+    ];
+    const steps2 = [
+      ...createTaskSteps(2).slice(0, 2),
+      createCommitPushStep({
+        id: 16,
+        task_id: 2,
+        step_key: "workflow_step_2",
+        title: "Commit changes",
+        subtitle: "git commit",
+        logs: "Committed",
+      }),
     ];
 
     await app.boot(
       createPopulatedSeed({
         tasks: [task1, task2],
-        stepsByTask: { 1: steps1, 2: createTaskSteps(2) },
+        stepsByTask: { 1: steps1, 2: steps2 },
         telemetryByTask: {
           1: [
             createTelemetry({ step_key: "workflow_step_1" }),
@@ -324,12 +381,23 @@ test.describe("Tier 2 — F6 Right Sidebar Boundary & Error Cases", () => {
               step_key: "workflow_step_2",
               diff_snapshot: createUnifiedDiff(),
             }),
+            createTelemetry({
+              id: 23,
+              step_key: "workflow_step_3",
+              diff_snapshot: createUnifiedDiff(),
+            }),
           ],
           2: [
             createTelemetry({
-              id: 23,
+              id: 24,
               task_id: 2,
               step_key: "workflow_step_1",
+              diff_snapshot: createUnifiedDiff(),
+            }),
+            createTelemetry({
+              id: 25,
+              task_id: 2,
+              step_key: "workflow_step_2",
               diff_snapshot: createUnifiedDiff(),
             }),
           ],
@@ -337,36 +405,36 @@ test.describe("Tier 2 — F6 Right Sidebar Boundary & Error Cases", () => {
       }),
     );
 
-    // Open review on (task 1, workflow_step_1) and collapse src/auth.js
-    await app.timeline.openStepReview("Implement ticket");
+    // Open review on (task 1, workflow_step_2) and collapse src/auth.js
+    await app.timeline.openStepReview("Commit changes");
 
     const drawer = app.drawer.diff;
     const authBtn = drawer.fileToggle("src/auth.js");
     await drawer.toggleFile("src/auth.js");
     await expect(authBtn).toContainText("▶");
 
-    // Emit task-step-log and switch modes (review -> logs -> review) on same (task 1, workflow_step_1)
+    // Emit task-step-log and switch modes (review -> logs -> review) on same (task 1, workflow_step_2)
     await app.emitEvent("task-step-log", {
       task_id: 1,
       step_key: "workflow_step_1",
       chunk: "extra log\n",
     });
     await app.timeline
-      .stepCard("Implement ticket")
-      .getByText("Implement ticket")
+      .stepCard("Commit changes")
+      .getByText("Commit changes")
       .click();
     await expect(app.drawer.logs.root).toBeVisible();
-    await app.timeline.openStepReview("Implement ticket");
+    await app.timeline.openStepReview("Commit changes");
     await expect(authBtn).toContainText("▶");
 
-    // Switch step to workflow_step_2 -> collapsedFiles resets to expanded
-    await app.timeline.openStepReview("Commit changes");
+    // Switch step to workflow_step_3 -> collapsedFiles resets to expanded
+    await app.timeline.openStepReview("Push changes");
     await expect(authBtn).toContainText("▼");
 
-    // Re-open (task 1, workflow_step_1) and collapse src/auth.js, close sidebar before switching
+    // Re-open (task 1, workflow_step_2) and collapse src/auth.js, close sidebar before switching
     // to Task 2 so selectedSidebarStep never flashes null, then open Review on Task 2's
-    // IDENTICAL stepKey (workflow_step_1) -> isolates nextTaskId !== activeTargetTaskId
-    await app.timeline.openStepReview("Implement ticket");
+    // IDENTICAL stepKey (workflow_step_2) -> isolates nextTaskId !== activeTargetTaskId
+    await app.timeline.openStepReview("Commit changes");
     await drawer.toggleFile("src/auth.js");
     await expect(authBtn).toContainText("▶");
     await drawer.close();
@@ -374,7 +442,7 @@ test.describe("Tier 2 — F6 Right Sidebar Boundary & Error Cases", () => {
 
     await app.sidebar.selectTask("SF-202");
     await expect(app.timeline.main).toContainText("SF-202");
-    await app.timeline.openStepReview("Implement ticket");
+    await app.timeline.openStepReview("Commit changes");
     await expect(drawer.root).toBeVisible();
     await expect(authBtn).toContainText("▼");
   });
@@ -429,6 +497,11 @@ test.describe("Tier 2 — F6 Right Sidebar Boundary & Error Cases", () => {
         completed_at: "2026-11-28T10:03:10Z",
         created_at: "2026-11-28T10:00:05Z",
       },
+      createCommitPushStep({
+        id: 16,
+        step_key: "workflow_step_4",
+        title: "Large diff step",
+      }),
     ];
 
     await app.boot(
@@ -450,6 +523,11 @@ test.describe("Tier 2 — F6 Right Sidebar Boundary & Error Cases", () => {
               step_key: "workflow_step_3",
               diff_snapshot: "",
             }),
+            createTelemetry({
+              id: 24,
+              step_key: "workflow_step_4",
+              diff_snapshot: largeDiff,
+            }),
           ],
         },
       }),
@@ -458,7 +536,7 @@ test.describe("Tier 2 — F6 Right Sidebar Boundary & Error Cases", () => {
     const drawer = app.drawer.diff;
 
     // Sub-case A: Large diff pagination
-    await app.timeline.openStepReview("Implement ticket");
+    await app.timeline.openStepReview("Large diff step");
     await expect(drawer.root).toContainText(/Showing 100 of \d+\s+diff lines/);
     await expect(drawer.root).not.toContainText("generatedLine140");
 
@@ -474,8 +552,8 @@ test.describe("Tier 2 — F6 Right Sidebar Boundary & Error Cases", () => {
     await expect(drawer.root).toContainText("Binary file");
     await expect(drawer.root).toContainText("\\ No newline at end of file");
 
-    // Back to step 1 and click Show all
-    await app.timeline.openStepReview("Implement ticket");
+    // Back to Large diff step and click Show all
+    await app.timeline.openStepReview("Large diff step");
     await drawer.showAll();
     await expect(drawer.root).toContainText("generatedLine140");
     await expect(drawer.showAllButton).toHaveCount(0);
@@ -485,7 +563,24 @@ test.describe("Tier 2 — F6 Right Sidebar Boundary & Error Cases", () => {
     app,
   }) => {
     const task = createTask({ id: 1 });
-    await app.boot(createPopulatedSeed({ tasks: [task] }));
+    await app.boot(
+      createPopulatedSeed({
+        tasks: [task],
+        stepsByTask: {
+          1: [...createTaskSteps(1), createCommitPushStep()],
+        },
+        telemetryByTask: {
+          1: [
+            createTelemetry({ task_id: 1 }),
+            createTelemetry({
+              id: 22,
+              task_id: 1,
+              step_key: "workflow_step_3",
+            }),
+          ],
+        },
+      }),
+    );
 
     await expect
       .poll(async () => {
@@ -515,7 +610,7 @@ test.describe("Tier 2 — F6 Right Sidebar Boundary & Error Cases", () => {
 
     // Cycle RightSidebar modes and close
     await app.timeline.openStepLogs("Implement ticket");
-    await app.timeline.openStepReview("Implement ticket");
+    await app.timeline.openStepReview("Commit changes");
     await app.taskHeader.openPrDetails();
     await app.drawer.pr.close();
 
@@ -994,7 +1089,7 @@ test.describe("Tier 2 — F6 Right Sidebar Boundary & Error Cases", () => {
       }),
     );
 
-    await app.timeline.openStepReview("Implement ticket");
+    await app.timeline.openStepReview("Commit changes");
     await expect(app.drawer.diff.root).toHaveAttribute("data-wide", "true");
 
     const canvasBox = await app.timeline.flowCanvas.boundingBox();
@@ -1018,7 +1113,7 @@ test.describe("Tier 2 — F6 Right Sidebar Boundary & Error Cases", () => {
     await expect(app.drawer.diff.root).toContainText("Final step");
   });
 
-  test("T2.10 ai_agent segmented control shows Summary and complete Logs in logs and review modes", async ({
+  test("T2.10 ai_agent segmented control shows Summary and complete Logs while hiding Review button", async ({
     app,
   }) => {
     const seed = createPopulatedSeed();
@@ -1041,6 +1136,12 @@ test.describe("Tier 2 — F6 Right Sidebar Boundary & Error Cases", () => {
     };
 
     await app.boot(seed);
+
+    await expect(
+      app.timeline
+        .stepCard("Implement ticket")
+        .getByRole("button", { name: "Review", exact: true }),
+    ).toHaveCount(0);
 
     await app.timeline.openStepLogs("Implement ticket");
     await expect(app.drawer.agentSegmentedControl).toBeVisible();
@@ -1065,23 +1166,6 @@ test.describe("Tier 2 — F6 Right Sidebar Boundary & Error Cases", () => {
     );
     await expect(app.drawer.logs.output).toContainText(
       "Completed Claude Code (exit 0).",
-    );
-
-    await app.timeline.openStepReview("Implement ticket");
-    await expect(app.drawer.reviewSegmentedControl).toBeVisible();
-    await expect(app.drawer.reviewTab("Changes")).toHaveAttribute(
-      "aria-selected",
-      "true",
-    );
-    await expect(app.drawer.diff.root).toContainText("4 files changed");
-
-    await app.drawer.selectReviewTab("Logs");
-    await expect(app.drawer.reviewTab("Logs")).toHaveAttribute(
-      "aria-selected",
-      "true",
-    );
-    await expect(app.drawer.stepLogsOutput).toContainText(
-      "[Tool: Read (src-tauri/src/workflow_runner/claude.rs)]",
     );
   });
 });

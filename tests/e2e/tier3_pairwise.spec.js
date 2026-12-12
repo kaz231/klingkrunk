@@ -1,4 +1,5 @@
 import {
+  createCommitPushStep,
   createEmptySeed,
   createGithubAccount,
   createGithubIssue,
@@ -518,6 +519,19 @@ test.describe("Tier 3 — Pairwise Cross-Feature Integration (F1–F9)", () => {
 
     await app.boot(
       createPopulatedSeed({
+        stepsByTask: {
+          1: [...createTaskSteps(1), createCommitPushStep()],
+        },
+        telemetryByTask: {
+          1: [
+            createTelemetry({ task_id: 1 }),
+            createTelemetry({
+              id: 22,
+              task_id: 1,
+              step_key: "workflow_step_3",
+            }),
+          ],
+        },
         prDetailsByTask: { 1: prDup },
         prDetailsByUrl: { [prDup.url]: prDup },
       }),
@@ -552,11 +566,11 @@ test.describe("Tier 3 — Pairwise Cross-Feature Integration (F1–F9)", () => {
     await expect(app.drawer.logs.output).toContainText("Storm log line 55");
 
     // Switch to Review mode
-    await app.timeline.openStepReview("Implement ticket");
+    await app.timeline.openStepReview("Commit changes");
     const diffDrawer = app.drawer.diff;
     await expect(diffDrawer.root).toHaveAttribute("data-wide", "true");
     await expect(diffDrawer.root).toContainText(
-      "Review Changes · Implement ticket",
+      "Review Changes · Commit changes",
     );
     await expect(diffDrawer.root).toContainText("4 files changed");
     const authToggle = diffDrawer.fileToggle("src/auth.js");
@@ -690,8 +704,11 @@ test.describe("Tier 3 — Pairwise Cross-Feature Integration (F1–F9)", () => {
       createPopulatedSeed({
         tasks: [task1, task2],
         stepsByTask: {
-          1: createTaskSteps(1),
-          2: createTaskSteps(2),
+          1: [...createTaskSteps(1), createCommitPushStep()],
+          2: [
+            ...createTaskSteps(2),
+            createCommitPushStep({ id: 15, task_id: 2 }),
+          ],
         },
         telemetryByTask: {
           1: [
@@ -699,6 +716,12 @@ test.describe("Tier 3 — Pairwise Cross-Feature Integration (F1–F9)", () => {
               id: 21,
               task_id: 1,
               step_key: "workflow_step_1",
+              diff_snapshot: createUnifiedDiff(),
+            }),
+            createTelemetry({
+              id: 23,
+              task_id: 1,
+              step_key: "workflow_step_3",
               diff_snapshot: createUnifiedDiff(),
             }),
           ],
@@ -709,13 +732,19 @@ test.describe("Tier 3 — Pairwise Cross-Feature Integration (F1–F9)", () => {
               step_key: "workflow_step_1",
               diff_snapshot: createUnifiedDiff(),
             }),
+            createTelemetry({
+              id: 24,
+              task_id: 2,
+              step_key: "workflow_step_3",
+              diff_snapshot: createUnifiedDiff(),
+            }),
           ],
         },
       }),
     );
 
     // Open Review on Task 1 and collapse src/auth.js
-    await app.timeline.openStepReview("Implement ticket");
+    await app.timeline.openStepReview("Commit changes");
     const diffDrawer = app.drawer.diff;
     const authToggle = diffDrawer.fileToggle("src/auth.js");
     await diffDrawer.toggleFile("src/auth.js");
@@ -749,7 +778,7 @@ test.describe("Tier 3 — Pairwise Cross-Feature Integration (F1–F9)", () => {
     await expect(app.pageHeading("Second isolated task")).toBeVisible();
     await expect(app.terminal.activeXterm).toHaveCount(0);
 
-    await app.timeline.openStepReview("Implement ticket");
+    await app.timeline.openStepReview("Commit changes");
     await expect(authToggle).toContainText("▼");
 
     // Spawn Terminal on Task 2; route outputs to both term1 and term2 simultaneously

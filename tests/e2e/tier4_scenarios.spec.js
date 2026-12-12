@@ -1,5 +1,6 @@
 import {
   createCodingAgents,
+  createCommitPushStep,
   createEmptySeed,
   createGithubIssue,
   createGithubIssueDetail,
@@ -14,6 +15,7 @@ import {
   createProjectTechnologies,
   createTask,
   createTaskSteps,
+  createTelemetry,
   createTerminalBacklog,
   createUnifiedDiff,
   createWorkflow,
@@ -162,20 +164,28 @@ test.describe("Tier 4 — Real-World End-to-End Application Scenarios", () => {
     const prUrl = "https://github.com/acme/klingkrunk/pull/88";
     const worktreePath =
       "/Users/dev/.sfapp/worktrees/klingkrunk/feat-SF-101-fix-auth-redirect";
-    const steps = createTaskSteps(1, {
-      workflow_step_1: {
+    const steps = [
+      ...createTaskSteps(1, {
+        workflow_step_1: {
+          status: "pending",
+          started_at: null,
+          completed_at: null,
+          logs: "",
+        },
+        workflow_step_2: {
+          status: "pending",
+          started_at: null,
+          completed_at: null,
+          logs: "",
+        },
+      }).filter((s) => s.step_key !== "workflow_step_1_notify"),
+      createCommitPushStep({
         status: "pending",
         started_at: null,
         completed_at: null,
         logs: "",
-      },
-      workflow_step_2: {
-        status: "pending",
-        started_at: null,
-        completed_at: null,
-        logs: "",
-      },
-    }).filter((s) => s.step_key !== "workflow_step_1_notify");
+      }),
+    ];
 
     const openPrDup = createPrDetails({
       url: prUrl,
@@ -269,7 +279,7 @@ test.describe("Tier 4 — Real-World End-to-End Application Scenarios", () => {
     await expect(app.timeline.main.getByText("2 skills used")).toBeVisible();
     await expect(app.timeline.main.getByText("MCP used")).toBeVisible();
 
-    // Complete step 1 -> Review diff -> complete step 2 -> open PR
+    // Complete step 1 & commit_push step -> Review diff -> complete step 2 -> open PR
     await app.emitEvent("task-step-updated", {
       task_id: 1,
       step: {
@@ -279,7 +289,29 @@ test.describe("Tier 4 — Real-World End-to-End Application Scenarios", () => {
         completed_at: "2026-11-28T10:02:00Z",
       },
     });
-    await app.timeline.openStepReview("Implement ticket");
+    await app.emitEvent("task-telemetry-updated", {
+      id: 32,
+      task_id: 1,
+      step_key: "workflow_step_3",
+      claude_session_id: null,
+      cost_usd: null,
+      skills: [],
+      mcp_used: false,
+      base_commit: "b1c2d3e4",
+      diff_snapshot: createUnifiedDiff(),
+      updated_at: "2026-11-28T10:02:15Z",
+      created_at: "2026-11-28T10:02:00Z",
+    });
+    await app.emitEvent("task-step-updated", {
+      task_id: 1,
+      step: {
+        ...steps[3],
+        status: "completed",
+        started_at: "2026-11-28T10:02:00Z",
+        completed_at: "2026-11-28T10:02:15Z",
+      },
+    });
+    await app.timeline.openStepReview("Commit changes");
     await expect(app.drawer.diff.root).toContainText("4 files changed");
     const authToggle = app.drawer.diff.fileToggle("src/auth.js");
     await app.drawer.diff.toggleFile("src/auth.js");
@@ -577,6 +609,19 @@ test.describe("Tier 4 — Real-World End-to-End Application Scenarios", () => {
     await app.boot(
       createPopulatedSeed({
         dirtyTaskIds: [1],
+        stepsByTask: {
+          1: [...createTaskSteps(1), createCommitPushStep()],
+        },
+        telemetryByTask: {
+          1: [
+            createTelemetry({ task_id: 1 }),
+            createTelemetry({
+              id: 22,
+              task_id: 1,
+              step_key: "workflow_step_3",
+            }),
+          ],
+        },
         prDetailsByTask: { 1: openPr },
         prDetailsByUrl: { [prUrl]: openPr },
       }),
@@ -606,7 +651,7 @@ test.describe("Tier 4 — Real-World End-to-End Application Scenarios", () => {
     await expect(forceDialog).toBeHidden();
 
     // Inspect diff drawer & open terminal to verify dirty state
-    await app.timeline.openStepReview("Implement ticket");
+    await app.timeline.openStepReview("Commit changes");
     await expect(app.drawer.diff.root).toContainText("4 files changed");
 
     await app.taskTabs.openNewTerminalTab();

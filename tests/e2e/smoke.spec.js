@@ -1,4 +1,5 @@
 import {
+  createCommitPushStep,
   createEmptySeed,
   createGitInfo,
   createJiraIssue,
@@ -7,6 +8,7 @@ import {
   createPopulatedSeed,
   createProjectTechnologies,
   createTaskSteps,
+  createTelemetry,
   createTerminalBacklog,
   expect,
   test,
@@ -149,7 +151,23 @@ test.describe("Smoke Suite (Built dist/ + Mocked Tauri IPC)", () => {
   test("5. RightSidebar drawer modes and duplicate PR check names", async ({
     app,
   }) => {
-    await app.boot(createPopulatedSeed());
+    await app.boot(
+      createPopulatedSeed({
+        stepsByTask: {
+          1: [...createTaskSteps(1), createCommitPushStep()],
+        },
+        telemetryByTask: {
+          1: [
+            createTelemetry({ task_id: 1 }),
+            createTelemetry({
+              id: 22,
+              task_id: 1,
+              step_key: "workflow_step_3",
+            }),
+          ],
+        },
+      }),
+    );
 
     // Mode 1: Step logs
     await app.timeline.openStepLogs("Implement ticket");
@@ -159,10 +177,10 @@ test.describe("Smoke Suite (Built dist/ + Mocked Tauri IPC)", () => {
     );
 
     // Mode 3: Code changes review
-    await app.timeline.openStepReview("Implement ticket");
+    await app.timeline.openStepReview("Commit changes");
     await expect(app.drawer.diff.root).toBeVisible();
     await expect(app.drawer.diff.root).toContainText(
-      "Review Changes · Implement ticket",
+      "Review Changes · Commit changes",
     );
     await expect(app.drawer.diff.root).toContainText("4 files changed");
     await expect(app.drawer.diff.root).toContainText("src/lib/authRedirect.js");

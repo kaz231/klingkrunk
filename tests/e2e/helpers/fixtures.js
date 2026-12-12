@@ -810,6 +810,24 @@ export function createTaskSteps(taskId = 1, overrides = {}) {
   ];
 }
 
+export function createCommitPushStep(overrides = {}) {
+  return {
+    id: 14,
+    task_id: 1,
+    step_key: "workflow_step_3",
+    step_type: "commit_push",
+    title: "Commit changes",
+    status: "completed",
+    subtitle: "git commit & push",
+    logs: "Committed and pushed changes.\n",
+    config_json: null,
+    started_at: "2026-11-28T10:02:35Z",
+    completed_at: "2026-11-28T10:02:45Z",
+    created_at: "2026-11-28T10:00:05Z",
+    ...overrides,
+  };
+}
+
 export function createTelemetry(overrides = {}) {
   return {
     id: 21,

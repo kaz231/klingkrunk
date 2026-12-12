@@ -1,8 +1,10 @@
 import {
+  createCommitPushStep,
   createPopulatedSeed,
   createPrDetails,
   createTask,
   createTaskSteps,
+  createTelemetry,
   createUnifiedDiff,
   expect,
   test,
@@ -13,6 +15,15 @@ test.describe("PR Fullscreen Code Review", () => {
     app,
   }) => {
     const seed = createPopulatedSeed({
+      stepsByTask: {
+        1: [...createTaskSteps(1), createCommitPushStep()],
+      },
+      telemetryByTask: {
+        1: [
+          createTelemetry({ task_id: 1 }),
+          createTelemetry({ id: 22, task_id: 1, step_key: "workflow_step_3" }),
+        ],
+      },
       prDetailsByUrl: {
         "https://github.com/acme/klingkrunk/pull/88": createPrDetails({
           number: 88,
@@ -36,7 +47,7 @@ test.describe("PR Fullscreen Code Review", () => {
       app.drawer.root.getByRole("button", { name: "Code review" }),
     ).toHaveCount(0);
 
-    await app.timeline.openStepReview("Implement ticket");
+    await app.timeline.openStepReview("Commit changes");
     await expect(app.drawer.diff.root).toBeVisible();
     await expect(
       app.drawer.root.getByRole("button", { name: "Code review" }),
@@ -163,6 +174,15 @@ test.describe("PR Fullscreen Code Review", () => {
     app,
   }) => {
     const seed = createPopulatedSeed({
+      stepsByTask: {
+        1: [...createTaskSteps(1), createCommitPushStep()],
+      },
+      telemetryByTask: {
+        1: [
+          createTelemetry({ task_id: 1 }),
+          createTelemetry({ id: 22, task_id: 1, step_key: "workflow_step_3" }),
+        ],
+      },
       prDetailsByUrl: {
         "https://github.com/acme/klingkrunk/pull/88": createPrDetails({
           number: 88,
