@@ -222,14 +222,16 @@ fn build_harness(step_label: &str) -> IntegrationHarness {
         },
     )
     .unwrap();
-    db::upsert_task_step(
+    db::upsert_task_step_with_config(
         &conn,
         task.id,
         "workflow_step_1",
+        "ai_agent",
         "Implement",
         "in_progress",
         Some(step_label),
         "",
+        None,
         true,
         false,
     )
@@ -337,12 +339,12 @@ fi
 TURN=$((TURN + 1))
 echo "$TURN" > "{turn_file}"
 if [ "$TURN" -eq 1 ]; then
-  echo '{{"type":"system","subtype":"init","session_id":"claude-sess-1"}}'
-  echo '{{"type":"assistant","message":{{"content":[{{"type":"text","text":"Need approval before editing schema.rs"}}]}}}}'
-  echo '{{"type":"result","is_error":false,"session_id":"claude-sess-1","result":"{{\"requires_approval\":\"yes\",\"approval_request\":\"Approve editing schema.rs\",\"summary\":\"Stopped at AGENTS.md rule\",\"code_was_modified\":\"no\"}}"}}'
+  printf '%s\n' '{{"type":"system","subtype":"init","session_id":"claude-sess-1"}}'
+  printf '%s\n' '{{"type":"assistant","message":{{"content":[{{"type":"text","text":"Need approval before editing schema.rs"}}]}}}}'
+  printf '%s\n' '{{"type":"result","is_error":false,"session_id":"claude-sess-1","result":"<EXIT_ENVELOPE>\n{{\"requires_approval\":\"yes\",\"approval_request\":\"Approve editing schema.rs\",\"summary\":\"Stopped at AGENTS.md rule\",\"code_was_modified\":\"no\"}}\n</EXIT_ENVELOPE>"}}'
 else
-  echo '{{"type":"system","subtype":"init","session_id":"claude-sess-1"}}'
-  echo '{{"type":"result","is_error":false,"session_id":"claude-sess-1","result":"{{\"requires_approval\":\"no\",\"approval_request\":\"\",\"summary\":\"Schema updated after approval\",\"code_was_modified\":\"yes\"}}"}}'
+  printf '%s\n' '{{"type":"system","subtype":"init","session_id":"claude-sess-1"}}'
+  printf '%s\n' '{{"type":"result","is_error":false,"session_id":"claude-sess-1","result":"<EXIT_ENVELOPE>\n{{\"requires_approval\":\"no\",\"approval_request\":\"\",\"summary\":\"Schema updated after approval\",\"code_was_modified\":\"yes\"}}\n</EXIT_ENVELOPE>"}}'
 fi
 "#,
         args_log = args_log.display(),
@@ -388,6 +390,12 @@ fi
     assert!(persisted.logs.contains("Approve editing schema.rs"));
     assert!(persisted.logs.contains("Schema updated after approval"));
     assert!(persisted.logs.contains("User approved request"));
+    let envelope = persisted
+        .exit_envelope
+        .expect("exit_envelope should be populated");
+    assert_eq!(envelope.summary, "Schema updated after approval");
+    assert!(!envelope.requires_approval.is_yes());
+    assert!(envelope.code_was_modified.is_yes());
 }
 
 #[test]
@@ -407,9 +415,9 @@ fi
 TURN=$((TURN + 1))
 echo "$TURN" > "{turn_file}"
 if [ "$TURN" -eq 1 ]; then
-  echo '{{"type":"result","is_error":false,"session_id":"claude-sess-custom","result":"{{\"requires_approval\":\"yes\",\"approval_request\":\"Add new npm dependency?\",\"summary\":\"Needs dependency approval\",\"code_was_modified\":\"no\"}}"}}'
+  printf '%s\n' '{{"type":"result","is_error":false,"session_id":"claude-sess-custom","result":"<EXIT_ENVELOPE>\n{{\"requires_approval\":\"yes\",\"approval_request\":\"Add new npm dependency?\",\"summary\":\"Needs dependency approval\",\"code_was_modified\":\"no\"}}\n</EXIT_ENVELOPE>"}}'
 else
-  echo '{{"type":"result","is_error":false,"session_id":"claude-sess-custom","result":"{{\"requires_approval\":\"no\",\"approval_request\":\"\",\"summary\":\"Implemented without dependency\",\"code_was_modified\":\"yes\"}}"}}'
+  printf '%s\n' '{{"type":"result","is_error":false,"session_id":"claude-sess-custom","result":"<EXIT_ENVELOPE>\n{{\"requires_approval\":\"no\",\"approval_request\":\"\",\"summary\":\"Implemented without dependency\",\"code_was_modified\":\"yes\"}}\n</EXIT_ENVELOPE>"}}'
 fi
 "#,
         args_log = args_log.display(),
@@ -490,12 +498,12 @@ fi
 TURN=$((TURN + 1))
 echo "$TURN" > "{turn_file}"
 if [ "$TURN" -eq 1 ]; then
-  echo '{{"event":"init","conversation_id":"agy-conv-1"}}'
-  echo '{{"event":"step_update","step_update":{{"step_type":"agent_response","text_delta":"Checking AGENTS.md stop conditions...\n"}}}}'
-  echo '{{"event":"result","conversation_id":"agy-conv-1","result":{{"status":"SUCCESS","response":"{{\"requires_approval\":\"yes\",\"approval_request\":\"Approve editing capabilities\",\"summary\":\"Needs Tauri capability approval\",\"code_was_modified\":\"no\"}}"}}}}'
+  printf '%s\n' '{{"event":"init","conversation_id":"agy-conv-1"}}'
+  printf '%s\n' '{{"event":"step_update","step_update":{{"step_type":"agent_response","text_delta":"Checking AGENTS.md stop conditions...\n"}}}}'
+  printf '%s\n' '{{"event":"result","conversation_id":"agy-conv-1","result":{{"status":"SUCCESS","response":"<EXIT_ENVELOPE>\n{{\"requires_approval\":\"yes\",\"approval_request\":\"Approve editing capabilities\",\"summary\":\"Needs Tauri capability approval\",\"code_was_modified\":\"no\"}}\n</EXIT_ENVELOPE>"}}}}'
 else
-  echo '{{"event":"init","conversation_id":"agy-conv-1"}}'
-  echo '{{"event":"result","conversation_id":"agy-conv-1","result":{{"status":"SUCCESS","response":"{{\"requires_approval\":\"no\",\"approval_request\":\"\",\"summary\":\"Capabilities updated\",\"code_was_modified\":\"yes\"}}"}}}}'
+  printf '%s\n' '{{"event":"init","conversation_id":"agy-conv-1"}}'
+  printf '%s\n' '{{"event":"result","conversation_id":"agy-conv-1","result":{{"status":"SUCCESS","response":"<EXIT_ENVELOPE>\n{{\"requires_approval\":\"no\",\"approval_request\":\"\",\"summary\":\"Capabilities updated\",\"code_was_modified\":\"yes\"}}\n</EXIT_ENVELOPE>"}}}}'
 fi
 "#,
         args_log = args_log.display(),
@@ -540,6 +548,12 @@ fi
     assert!(persisted.logs.contains("Approve editing capabilities"));
     assert!(persisted.logs.contains("Capabilities updated"));
     assert!(persisted.logs.contains("User approved request"));
+    let envelope = persisted
+        .exit_envelope
+        .expect("exit_envelope should be populated");
+    assert_eq!(envelope.summary, "Capabilities updated");
+    assert!(!envelope.requires_approval.is_yes());
+    assert!(envelope.code_was_modified.is_yes());
 }
 
 #[test]
@@ -559,11 +573,11 @@ fi
 TURN=$((TURN + 1))
 echo "$TURN" > "{turn_file}"
 if [ "$TURN" -eq 1 ]; then
-  echo '{{"event":"init","conversation_id":"agy-conv-custom"}}'
-  echo '{{"event":"result","conversation_id":"agy-conv-custom","result":{{"status":"SUCCESS","response":"{{\"requires_approval\":\"yes\",\"approval_request\":\"Add crate foo?\",\"summary\":\"Dependency check\",\"code_was_modified\":\"no\"}}"}}}}'
+  printf '%s\n' '{{"event":"init","conversation_id":"agy-conv-custom"}}'
+  printf '%s\n' '{{"event":"result","conversation_id":"agy-conv-custom","result":{{"status":"SUCCESS","response":"<EXIT_ENVELOPE>\n{{\"requires_approval\":\"yes\",\"approval_request\":\"Add crate foo?\",\"summary\":\"Dependency check\",\"code_was_modified\":\"no\"}}\n</EXIT_ENVELOPE>"}}}}'
 else
-  echo '{{"event":"init","conversation_id":"agy-conv-custom"}}'
-  echo '{{"event":"result","conversation_id":"agy-conv-custom","result":{{"status":"SUCCESS","response":"{{\"requires_approval\":\"no\",\"approval_request\":\"\",\"summary\":\"Used stdlib instead\",\"code_was_modified\":\"yes\"}}"}}}}'
+  printf '%s\n' '{{"event":"init","conversation_id":"agy-conv-custom"}}'
+  printf '%s\n' '{{"event":"result","conversation_id":"agy-conv-custom","result":{{"status":"SUCCESS","response":"<EXIT_ENVELOPE>\n{{\"requires_approval\":\"no\",\"approval_request\":\"\",\"summary\":\"Used stdlib instead\",\"code_was_modified\":\"yes\"}}\n</EXIT_ENVELOPE>"}}}}'
 fi
 "#,
         args_log = args_log.display(),

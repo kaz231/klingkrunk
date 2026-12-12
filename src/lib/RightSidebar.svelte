@@ -13,7 +13,6 @@
   import PrDetailsDrawer from "./drawer/PrDetailsDrawer.svelte";
   import PrReviewDetailDrawer from "./drawer/PrReviewDetailDrawer.svelte";
   import StepLogsDrawer, { STEP_TYPE } from "./drawer/StepLogsDrawer.svelte";
-  import { parseLatestAgentExitEnvelope } from "./drawer/agentExitEnvelope.js";
   import { canOpenPrCodeReview } from "./prCodeReview.js";
   import {
     AGENT_SIDEBAR_TAB,
@@ -72,7 +71,7 @@
   );
   let isAiAgentStep = $derived(renderedStep?.step_type === STEP_TYPE.AI_AGENT);
   let agentExitEnvelope = $derived(
-    isAiAgentStep ? parseLatestAgentExitEnvelope(renderedStep?.logs) : null,
+    isAiAgentStep ? (renderedStep?.exit_envelope ?? null) : null,
   );
   let hasAgentLogsTabs = $derived(
     renderedMode === RIGHT_SIDEBAR_MODE.LOGS && isAiAgentStep,
@@ -112,8 +111,7 @@
       prTab = PR_SIDEBAR_TAB.DETAILS;
       reviewTab = REVIEW_SIDEBAR_TAB.CHANGES;
       const hasEnvelope =
-        step?.step_type === STEP_TYPE.AI_AGENT &&
-        Boolean(parseLatestAgentExitEnvelope(step?.logs));
+        step?.step_type === STEP_TYPE.AI_AGENT && Boolean(step?.exit_envelope);
       agentTab = hasEnvelope
         ? AGENT_SIDEBAR_TAB.SUMMARY
         : AGENT_SIDEBAR_TAB.LOGS;

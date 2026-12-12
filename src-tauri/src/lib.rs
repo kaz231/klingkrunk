@@ -4,6 +4,7 @@ pub mod atlassian_mcp;
 pub mod coding_agents;
 pub mod db;
 pub mod diagnostics;
+pub mod exit_envelope;
 pub mod git;
 pub mod github_mcp;
 pub mod issue_draft;

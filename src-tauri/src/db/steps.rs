@@ -1,4 +1,5 @@
-use crate::workflow_spec::infer_step_type_from_config;
+use crate::exit_envelope::{AgentExitEnvelope, parse_latest_exit_envelope};
+use crate::workflow_spec::{STEP_TYPE_AI_AGENT, infer_step_type_from_config};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 
@@ -13,6 +14,8 @@ pub struct TaskStep {
     pub subtitle: Option<String>,
     pub logs: String,
     pub config_json: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_envelope: Option<AgentExitEnvelope>,
     pub started_at: Option<String>,
     pub completed_at: Option<String>,
     pub created_at: String,
@@ -25,6 +28,12 @@ fn map_task_step_row(row: &rusqlite::Row<'_>) -> Result<TaskStep, rusqlite::Erro
         Some(st) if !st.trim().is_empty() && (st != "script" || config_json.is_none()) => st,
         _ => infer_step_type_from_config(config_json.as_deref()),
     };
+    let logs: String = row.get(6)?;
+    let exit_envelope = if step_type == STEP_TYPE_AI_AGENT {
+        parse_latest_exit_envelope(&logs)
+    } else {
+        None
+    };
 
     Ok(TaskStep {
         id: row.get(0)?,
@@ -34,8 +43,9 @@ fn map_task_step_row(row: &rusqlite::Row<'_>) -> Result<TaskStep, rusqlite::Erro
         title: row.get(3)?,
         status: row.get(4)?,
         subtitle: row.get(5)?,
-        logs: row.get(6)?,
+        logs,
         config_json,
+        exit_envelope,
         started_at: row.get(8)?,
         completed_at: row.get(9)?,
         created_at: row.get(10)?,

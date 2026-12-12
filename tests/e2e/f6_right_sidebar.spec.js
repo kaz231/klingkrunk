@@ -1028,9 +1028,17 @@ test.describe("Tier 2 — F6 Right Sidebar Boundary & Error Cases", () => {
     aiStep.logs = [
       "[Tool: Read (src-tauri/src/workflow_runner/claude.rs)]",
       "Verified AGENTS.md stop conditions.",
+      "<EXIT_ENVELOPE>",
       '{"requires_approval":"no","approval_request":"","summary":"Added JSON exit envelope parsing and tests.","code_was_modified":"yes"}',
+      "</EXIT_ENVELOPE>",
       "Completed Claude Code (exit 0).",
     ].join("\n");
+    aiStep.exit_envelope = {
+      requires_approval: "no",
+      approval_request: "",
+      summary: "Added JSON exit envelope parsing and tests.",
+      code_was_modified: "yes",
+    };
 
     await app.boot(seed);
 

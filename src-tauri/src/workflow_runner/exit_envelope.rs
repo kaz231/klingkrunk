@@ -2,7 +2,7 @@ use super::claude::{STEP_STATUS_COMPLETED, STEP_STATUS_FAILED};
 use super::engine::{WorkflowExecutionStep, WorkflowRunner};
 use super::shell::spawn_stream_reader;
 use crate::approval::{ApprovalDecision, ApprovalRequest, format_run_id, generate_request_id};
-use serde::{Deserialize, Deserializer, Serialize};
+use crate::exit_envelope::parse_exit_envelope;
 use std::io::{BufRead, BufReader};
 use std::process::Command;
 use std::sync::mpsc;
@@ -15,54 +15,28 @@ pub(crate) const EXIT_ENVELOPE_INSTRUCTION: &str = r#"
 
 ---
 MANDATORY EXIT ENVELOPE:
-Follow all stop conditions in AGENTS.md. If any stop condition or user confirmation is required before proceeding, stop and request approval instead of continuing.
-You MUST end your final response with a raw JSON object containing exactly these keys:
+You MUST end your final response with an <EXIT_ENVELOPE> block containing a valid JSON object with exactly these keys:
+<EXIT_ENVELOPE>
 {
   "requires_approval": "yes" or "no",
   "approval_request": "Clear explanation of what needs user approval, or empty string if requires_approval is \"no\"",
   "summary": "Concise summary of what was done or why approval is needed",
   "code_was_modified": "yes" or "no"
 }
+</EXIT_ENVELOPE>
 The values for "requires_approval" and "code_was_modified" MUST be the lowercase string "yes" or "no"."#;
 
-pub(crate) const EXIT_ENVELOPE_RETRY_PROMPT: &str = r#"Your previous response did not end with a valid JSON exit envelope.
-Reply now with ONLY a single valid JSON object (no surrounding commentary) with these required fields:
+pub(crate) const EXIT_ENVELOPE_RETRY_PROMPT: &str = r#"Your previous response did not end with a valid <EXIT_ENVELOPE> JSON exit envelope.
+Reply now with ONLY a single <EXIT_ENVELOPE> block (no surrounding commentary) containing a valid JSON object with these required fields:
+<EXIT_ENVELOPE>
 {
   "requires_approval": "yes" or "no",
   "approval_request": "Clear explanation of what needs user approval, or empty string if requires_approval is \"no\"",
   "summary": "Concise summary of what was done or why approval is needed",
   "code_was_modified": "yes" or "no"
 }
+</EXIT_ENVELOPE>
 Use lowercase "yes" or "no" for "requires_approval" and "code_was_modified"."#;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum YesNo {
-    Yes,
-    No,
-}
-
-impl YesNo {
-    pub fn is_yes(self) -> bool {
-        matches!(self, Self::Yes)
-    }
-}
-
-fn deserialize_required_string<'de, D>(deserializer: D) -> Result<String, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    Option::<String>::deserialize(deserializer).map(|opt| opt.unwrap_or_default())
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
-pub struct AgentExitEnvelope {
-    pub requires_approval: YesNo,
-    #[serde(deserialize_with = "deserialize_required_string")]
-    pub approval_request: String,
-    pub summary: String,
-    pub code_was_modified: YesNo,
-}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct AgentTurnOutput {
@@ -83,82 +57,6 @@ pub fn append_exit_envelope_instruction(prompt: &str) -> String {
     } else {
         format!("{trimmed}{EXIT_ENVELOPE_INSTRUCTION}")
     }
-}
-
-/// Extracts the trailing balanced JSON object `{ ... }` from `text`, respecting JSON string
-/// literals and escape sequences.
-fn extract_trailing_json_object(text: &str) -> Option<&str> {
-    let trimmed = text.trim_end();
-    let without_fence = trimmed
-        .strip_suffix("```")
-        .map(str::trim_end)
-        .unwrap_or(trimmed);
-
-    let bytes = without_fence.as_bytes();
-    let end = without_fence.rfind('}')?;
-
-    let mut depth = 0i32;
-    let mut in_string = false;
-    let mut i = end;
-
-    loop {
-        let b = bytes[i];
-        if in_string {
-            if b == b'"' {
-                let mut backslashes = 0usize;
-                let mut k = i;
-                while k > 0 && bytes[k - 1] == b'\\' {
-                    backslashes += 1;
-                    k -= 1;
-                }
-                if backslashes.is_multiple_of(2) {
-                    in_string = false;
-                }
-            }
-        } else {
-            match b {
-                b'"' => in_string = true,
-                b'}' => depth += 1,
-                b'{' => {
-                    depth -= 1;
-                    if depth == 0 {
-                        return Some(&without_fence[i..=end]);
-                    }
-                }
-                _ => {}
-            }
-        }
-
-        if i == 0 {
-            break;
-        }
-        i -= 1;
-    }
-
-    None
-}
-
-/// Parses and validates the trailing JSON exit envelope from an agent response.
-pub fn parse_exit_envelope(raw_output: &str) -> Result<AgentExitEnvelope, String> {
-    let trimmed = raw_output.trim();
-    if trimmed.is_empty() {
-        return Err("Agent response was empty; missing JSON exit envelope".to_string());
-    }
-
-    let candidate = extract_trailing_json_object(trimmed)
-        .ok_or_else(|| "Agent response did not end with a JSON exit envelope object".to_string())?;
-
-    let envelope: AgentExitEnvelope = serde_json::from_str(candidate)
-        .map_err(|err| format!("Invalid JSON exit envelope: {err}"))?;
-
-    if envelope.requires_approval.is_yes() && envelope.approval_request.trim().is_empty() {
-        return Err(
-            "Invalid JSON exit envelope: approval_request must be non-empty when requires_approval is \"yes\""
-                .to_string(),
-        );
-    }
-
-    Ok(envelope)
 }
 
 enum StreamChunk {
@@ -366,6 +264,14 @@ where
                 envelope.approval_request.trim()
             ),
         );
+        if let Some(ref flusher) = runner.log_flusher {
+            let _ = flusher.flush_step(task_id, &item.step_key);
+        }
+        if let Ok(steps) = runner.repo.list_task_steps(task_id)
+            && let Some(step) = steps.into_iter().find(|s| s.step_key == item.step_key)
+        {
+            runner.emit_step_updated(task_id, step);
+        }
 
         let request = ApprovalRequest {
             request_id: generate_request_id(),
@@ -442,11 +348,12 @@ mod tests {
     use super::super::engine::WorkflowExecutionStep;
     use super::super::test_fixtures::{build_test_runner_harness, seed_setup_test_task};
     use super::{
-        APPROVAL_CONTINUE_PROMPT, AgentExitEnvelope, AgentTurnOutput, EXIT_ENVELOPE_RETRY_PROMPT,
-        YesNo, append_exit_envelope_instruction, parse_exit_envelope, run_agent_session_loop,
+        APPROVAL_CONTINUE_PROMPT, AgentTurnOutput, EXIT_ENVELOPE_RETRY_PROMPT,
+        append_exit_envelope_instruction, run_agent_session_loop,
     };
     use crate::approval::APPROVAL_AGENT_CLAUDE;
     use crate::db;
+    use crate::exit_envelope::{EXIT_ENVELOPE_CLOSE_TAG, EXIT_ENVELOPE_OPEN_TAG};
 
     fn seed_step(
         h: &super::super::test_fixtures::TestRunnerHarness,
@@ -491,81 +398,15 @@ mod tests {
     fn append_exit_envelope_instruction_appends_once_and_mentions_all_fields() {
         let augmented = append_exit_envelope_instruction("Implement feature X");
         assert!(augmented.starts_with("Implement feature X"));
+        assert!(augmented.contains(EXIT_ENVELOPE_OPEN_TAG));
+        assert!(augmented.contains(EXIT_ENVELOPE_CLOSE_TAG));
         assert!(augmented.contains("requires_approval"));
         assert!(augmented.contains("approval_request"));
         assert!(augmented.contains("summary"));
         assert!(augmented.contains("code_was_modified"));
-        assert!(augmented.contains("AGENTS.md"));
+        assert!(!augmented.contains("AGENTS.md"));
 
         assert_eq!(append_exit_envelope_instruction(&augmented), augmented);
-    }
-
-    #[test]
-    fn parse_exit_envelope_parses_raw_json_and_fenced_trailing_json() {
-        let raw = r#"{"requires_approval":"no","approval_request":"","summary":"Done","code_was_modified":"yes"}"#;
-        let parsed = parse_exit_envelope(raw).unwrap();
-        assert_eq!(
-            parsed,
-            AgentExitEnvelope {
-                requires_approval: YesNo::No,
-                approval_request: String::new(),
-                summary: "Done".to_string(),
-                code_was_modified: YesNo::Yes,
-            }
-        );
-
-        let with_prose_and_fence = r#"
-Implemented the changes and ran all unit tests.
-
-```json
-{
-  "requires_approval": "yes",
-  "approval_request": "Need approval to modify src-tauri/src/db/schema.rs",
-  "summary": "Paused before editing SQLite schema migration",
-  "code_was_modified": "no"
-}
-```
-"#;
-        let parsed_fenced = parse_exit_envelope(with_prose_and_fence).unwrap();
-        assert_eq!(parsed_fenced.requires_approval, YesNo::Yes);
-        assert_eq!(
-            parsed_fenced.approval_request,
-            "Need approval to modify src-tauri/src/db/schema.rs"
-        );
-        assert_eq!(
-            parsed_fenced.summary,
-            "Paused before editing SQLite schema migration"
-        );
-        assert_eq!(parsed_fenced.code_was_modified, YesNo::No);
-    }
-
-    #[test]
-    fn parse_exit_envelope_handles_braces_inside_json_strings_and_null_approval_request() {
-        let raw = r#"Done editing `fn main() { println!("ok"); }`.
-{"requires_approval":"no","approval_request":null,"summary":"Updated {braces} and \"quotes\"","code_was_modified":"yes"}"#;
-        let parsed = parse_exit_envelope(raw).unwrap();
-        assert_eq!(parsed.requires_approval, YesNo::No);
-        assert_eq!(parsed.approval_request, "");
-        assert_eq!(parsed.summary, r#"Updated {braces} and "quotes""#);
-        assert_eq!(parsed.code_was_modified, YesNo::Yes);
-    }
-
-    #[test]
-    fn parse_exit_envelope_rejects_missing_or_invalid_envelopes() {
-        assert!(parse_exit_envelope("").is_err());
-        assert!(parse_exit_envelope("Just plain text without JSON").is_err());
-
-        let bool_fields = r#"{"requires_approval":false,"approval_request":"","summary":"ok","code_was_modified":true}"#;
-        assert!(parse_exit_envelope(bool_fields).is_err());
-
-        let bad_value = r#"{"requires_approval":"maybe","approval_request":"","summary":"ok","code_was_modified":"no"}"#;
-        assert!(parse_exit_envelope(bad_value).is_err());
-
-        let missing_key = r#"{"requires_approval":"no","summary":"ok","code_was_modified":"no"}"#;
-        assert!(parse_exit_envelope(missing_key).is_err());
-
-        let blank_req = r#"{"requires_approval":"yes","approval_request":"   ","summary":"stopped","code_was_modified":"no"}"#;
-        assert!(parse_exit_envelope(blank_req).is_err());
     }
 
     #[test]
@@ -593,9 +434,10 @@ Implemented the changes and ran all unit tests.
                         session_id: Some("sess-42".to_string()),
                     })
                 } else {
+                    let payload = "<EXIT_ENVELOPE>\n{\"requires_approval\":\"no\",\"approval_request\":\"\",\"summary\":\"Recovered\",\"code_was_modified\":\"yes\"}\n</EXIT_ENVELOPE>";
                     Ok(AgentTurnOutput {
-                        response_text: r#"{"requires_approval":"no","approval_request":"","summary":"Recovered","code_was_modified":"yes"}"#.to_string(),
-                        raw_output: r#"{"requires_approval":"no","approval_request":"","summary":"Recovered","code_was_modified":"yes"}"#.to_string(),
+                        response_text: payload.to_string(),
+                        raw_output: payload.to_string(),
                         session_id: Some("sess-42".to_string()),
                     })
                 }

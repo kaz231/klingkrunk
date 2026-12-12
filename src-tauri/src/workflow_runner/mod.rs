@@ -271,6 +271,8 @@ pub use crate::coding_agents::{
     resolve_antigravity_binary, resolve_claude_binary,
 };
 #[allow(unused_imports)]
+pub use crate::exit_envelope::{AgentExitEnvelope, YesNo, parse_exit_envelope};
+#[allow(unused_imports)]
 pub use crate::github_mcp::CreatePrOutcome;
 #[allow(unused_imports)]
 pub use crate::techs::{PackageManager, detect_package_manager};
@@ -293,9 +295,7 @@ pub(crate) use engine::{
     sqlite_record_step_telemetry_and_diff, start_workflow_steps_tx,
 };
 #[allow(unused_imports)]
-pub use exit_envelope::{
-    AgentExitEnvelope, YesNo, append_exit_envelope_instruction, parse_exit_envelope,
-};
+pub use exit_envelope::append_exit_envelope_instruction;
 #[allow(unused_imports)]
 pub use prompts::{render_agent_prompt, render_manual_prompt_placeholders};
 
@@ -795,6 +795,7 @@ pub(crate) mod test_fixtures {
             subtitle: subtitle.map(str::to_string),
             logs: String::new(),
             config_json,
+            exit_envelope: None,
             started_at: None,
             completed_at: None,
             created_at: "2026-01-01T00:00:00Z".to_string(),

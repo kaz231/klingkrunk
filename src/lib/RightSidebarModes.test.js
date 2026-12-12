@@ -662,7 +662,9 @@ describe("RightSidebar 4-mode coverage", () => {
     const fullLogs = [
       "[Tool: Read (src/lib.rs)]",
       "Checked AGENTS.md rules.",
+      "<EXIT_ENVELOPE>",
       '{"requires_approval":"no","approval_request":"","summary":"Implemented exit envelope cleanly","code_was_modified":"yes"}',
+      "</EXIT_ENVELOPE>",
       "Completed Claude Code (exit 0).",
     ].join("\n");
     const agentStep = {
@@ -672,6 +674,12 @@ describe("RightSidebar 4-mode coverage", () => {
       status: "completed",
       subtitle: "Claude Code",
       logs: fullLogs,
+      exit_envelope: {
+        requires_approval: "no",
+        approval_request: "",
+        summary: "Implemented exit envelope cleanly",
+        code_was_modified: "yes",
+      },
     };
 
     const { rerender } = render(RightSidebar, {

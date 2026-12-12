@@ -1,3 +1,10 @@
+<script module>
+  export const EXIT_ENVELOPE_YES_NO = Object.freeze({
+    YES: "yes",
+    NO: "no",
+  });
+</script>
+
 <script>
   import {
     ALERT_SIZE,
@@ -9,7 +16,6 @@
   } from "$lib/ui";
   import MarkdownContent from "../MarkdownContent.svelte";
   import { statusLabel, stepStatusBadgeVariant } from "../stepStatus.js";
-  import { EXIT_ENVELOPE_YES_NO } from "./agentExitEnvelope.js";
 
   let { step, envelope = null } = $props();
 </script>
