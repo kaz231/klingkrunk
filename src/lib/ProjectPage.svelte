@@ -443,8 +443,6 @@
     {localBranches}
     {pullStatus}
     {canOpenTerminal}
-    {savingIssueSource}
-    {issueSourceError}
     {switchingBranch}
     {pullingBranch}
     {gitActionError}
@@ -454,7 +452,6 @@
     {onOpenWorkflows}
     {onOpenFolder}
     onOpenTerminal={() => terminalsStore.openProjectTerminalTab(project)}
-    onIssueSourceChange={handleIssueSourceChange}
     onSwitchBranch={handleBranchSwitch}
     onPullBranch={handlePullClick}
     onDeleteProject={handleDeleteProject}
@@ -515,11 +512,15 @@
   {:else if isSettingsActive}
     <ProjectSettingsTab
       {project}
+      issueSource={info.issueSource}
       {githubAccounts}
       {slackAccounts}
+      {savingIssueSource}
+      {issueSourceError}
       {savingGithub}
       {savingSlack}
       {connectorError}
+      onIssueSourceChange={handleIssueSourceChange}
       onAssignGithubAccount={(nextId) =>
         assignConnector({
           nextConnectorId: nextId,

@@ -11,15 +11,9 @@
   import GitIcon from "./GitIcon.svelte";
   import ProjectGitControls from "./ProjectGitControls.svelte";
   import {
-    ISSUE_SOURCE_OPTIONS,
-    normalizeIssueSource,
-  } from "./issueHosting.js";
-  import {
     PROJECT_GIT_STATUS,
     buildProjectActionMenuItems,
   } from "./projectPageHelpers.js";
-
-  const issueSourceSelectId = $props.id();
 
   let {
     project = null,
@@ -27,8 +21,6 @@
     localBranches = [],
     pullStatus = null,
     canOpenTerminal = false,
-    savingIssueSource = false,
-    issueSourceError = "",
     switchingBranch = false,
     pullingBranch = false,
     gitActionError = "",
@@ -38,13 +30,11 @@
     onOpenWorkflows,
     onOpenFolder,
     onOpenTerminal,
-    onIssueSourceChange,
     onSwitchBranch,
     onPullBranch,
     onDeleteProject,
   } = $props();
 
-  let issueSourceSelectEl = $state(null);
   let gitControlsRef = $state(null);
 
   let actionMenuItems = $derived(
@@ -53,13 +43,6 @@
       onDelete: onDeleteProject,
     }),
   );
-
-  $effect(() => {
-    void issueSourceError;
-    if (issueSourceSelectEl && !savingIssueSource) {
-      issueSourceSelectEl.value = info.issueSource;
-    }
-  });
 
   export function resetBranchSelect() {
     gitControlsRef?.resetBranchSelect();
@@ -186,28 +169,6 @@
             </span>
           {/if}
         </span>
-
-        <div class="inline-flex items-center gap-ui-2">
-          <label for={issueSourceSelectId} class="shrink-0">
-            Issue source:
-          </label>
-          <select
-            bind:this={issueSourceSelectEl}
-            id={issueSourceSelectId}
-            data-testid="project-page-issue-source"
-            value={info.issueSource}
-            disabled={savingIssueSource || !project?.id}
-            onchange={(event) =>
-              onIssueSourceChange?.(
-                normalizeIssueSource(event.currentTarget.value),
-              )}
-            class="cursor-pointer rounded-ui-md border border-border-default bg-surface-base px-ui-2 py-ui-1 text-ui-xs text-text-primary transition focus:border-accent-primary focus:ring-2 focus:ring-focus-ring focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            {#each ISSUE_SOURCE_OPTIONS as option (option.value)}
-              <option value={option.value}>{option.label}</option>
-            {/each}
-          </select>
-        </div>
       </div>
     </div>
 
@@ -239,17 +200,6 @@
       data-testid="project-git-error"
     >
       {gitActionError}
-    </Alert>
-  {/if}
-
-  {#if issueSourceError}
-    <Alert
-      variant={ALERT_VARIANT.DANGER}
-      size={ALERT_SIZE.SM}
-      class="mt-ui-3"
-      data-testid="project-issue-source-error"
-    >
-      {issueSourceError}
     </Alert>
   {/if}
 

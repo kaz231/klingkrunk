@@ -27,12 +27,6 @@ export class ProjectPageView {
       "project-page-pull-warning",
     );
     this.gitError = this.header.getByTestId("project-git-error");
-    this.issueSourceSelect = this.header.getByTestId(
-      "project-page-issue-source",
-    );
-    this.issueSourceError = this.header.getByTestId(
-      "project-issue-source-error",
-    );
     this.actionsTrigger = this.header.getByTestId("project-actions-trigger");
     this.actionsMenu = this.header.getByTestId("project-actions-menu");
     this.deleteActionItem = this.actionsMenu.getByTestId(
@@ -93,13 +87,21 @@ export class ProjectPageView {
     });
     this.archivedPanel = this.root.getByTestId("project-archived-panel");
     this.settingsPanel = this.root.getByTestId("project-settings-panel");
+    this.issueSourceSelect = this.settingsPanel.getByTestId(
+      "project-page-issue-source",
+    );
+    this.issueSourceError = this.settingsPanel.getByTestId(
+      "project-issue-source-error",
+    );
     this.githubAccountSelect = this.settingsPanel.getByTestId(
       "project-settings-github-select",
     );
     this.slackWorkspaceSelect = this.settingsPanel.getByTestId(
       "project-settings-slack-select",
     );
-    this.connectorSelects = this.settingsPanel.locator("select");
+    this.connectorSelects = this.settingsPanel.locator(
+      '[data-testid="project-settings-github-select"], [data-testid="project-settings-slack-select"]',
+    );
     this.connectorError = this.settingsPanel.getByTestId(
       "project-settings-connector-error",
     );

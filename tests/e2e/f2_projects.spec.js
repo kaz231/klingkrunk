@@ -897,6 +897,10 @@ test.describe("Tier 2 — F2 Projects Boundary & Error Cases", () => {
 
     await app.sidebar.openProjects();
     await app.projects.openProject("klingkrunk");
+    await expect(
+      app.projectPage.header.getByTestId("project-page-issue-source"),
+    ).toHaveCount(0);
+    await app.projectPage.selectSettings();
     await expect(app.projectPage.issueSourceSelect).toHaveValue("jira");
 
     await app.projectPage.selectIssueSource("github");
@@ -908,10 +912,12 @@ test.describe("Tier 2 — F2 Projects Boundary & Error Cases", () => {
       issueSource: "github",
     });
     await expect(app.projectPage.issueSourceSelect).toHaveValue("github");
+    await expect(app.projectPage.issuesTab).toBeVisible();
 
     // Remount ProjectPage and confirm persisted value remains displayed
     await app.projectPage.backToProjects();
     await app.projects.openProject("klingkrunk");
+    await app.projectPage.selectSettings();
     await expect(app.projectPage.issueSourceSelect).toHaveValue("github");
 
     // Open New Task dialog -> Step 1 only shows GitHub Issues and hides Jira
@@ -943,6 +949,7 @@ test.describe("Tier 2 — F2 Projects Boundary & Error Cases", () => {
     );
     await appReloaded.sidebar.openProjects();
     await appReloaded.projects.openProject("klingkrunk");
+    await appReloaded.projectPage.selectSettings();
     await expect(appReloaded.projectPage.issueSourceSelect).toHaveValue(
       "github",
     );
@@ -1792,20 +1799,22 @@ test.describe("Tier 2 — F2 Projects Boundary & Error Cases", () => {
     // Hidden when Jira issue source
     await expect(app.projectPage.issuesTab).toHaveCount(0);
 
-    // Switching to GitHub shows Issues tab; disconnected state renders when no GitHub account connected
+    // Switching to GitHub in Settings shows Issues tab; disconnected state renders when no GitHub account connected
+    await app.projectPage.selectSettings();
     await app.projectPage.selectIssueSource("github");
     await expect(app.projectPage.issuesTab).toBeVisible();
     await app.projectPage.selectIssues();
     await expect(app.projectPage.issuesDisconnected).toBeVisible();
 
-    // Switching issue source away from GitHub while on Issues tab falls back to Overview
+    // Switching issue source away from GitHub in Settings hides Issues tab
+    await app.projectPage.selectSettings();
     await app.projectPage.selectIssueSource("jira");
     await expect(app.projectPage.issuesTab).toHaveCount(0);
-    await expect(app.projectPage.overviewTab).toHaveAttribute(
+    await expect(app.projectPage.settingsTab).toHaveAttribute(
       "aria-selected",
       "true",
     );
-    await expect(app.projectPage.overviewPanel).toBeVisible();
+    await expect(app.projectPage.settingsPanel).toBeVisible();
 
     // Switch back to GitHub, open Issues tab, click Open Connector Settings to connect GitHub
     await app.projectPage.selectIssueSource("github");
