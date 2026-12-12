@@ -1,4 +1,5 @@
 import {
+  createCommitPushStep,
   createPopulatedSeed,
   createTaskSteps,
   createTelemetry,
@@ -18,15 +19,26 @@ test.describe("Layer 3 UI performance guardrails", () => {
     await app.boot(
       createPopulatedSeed({
         stepsByTask: {
-          1: createTaskSteps(1, {
-            workflow_step_1: {
-              status: "in_progress",
-              logs: "",
-            },
-          }),
+          1: [
+            ...createTaskSteps(1, {
+              workflow_step_1: {
+                status: "in_progress",
+                logs: "",
+              },
+            }),
+            createCommitPushStep(),
+          ],
         },
         telemetryByTask: {
-          1: [createTelemetry({ task_id: 1, diff_snapshot: largeDiff })],
+          1: [
+            createTelemetry({ task_id: 1, diff_snapshot: largeDiff }),
+            createTelemetry({
+              id: 22,
+              task_id: 1,
+              step_key: "workflow_step_3",
+              diff_snapshot: largeDiff,
+            }),
+          ],
         },
       }),
     );
@@ -110,7 +122,7 @@ test.describe("Layer 3 UI performance guardrails", () => {
     await expect(app.drawer.logs.root).toBeVisible();
     await expect(app.drawer.logs.output).toContainText("Perf log line 500");
 
-    // Transition step to completed so the Review button becomes available.
+    // Transition ai_agent step to completed (no Review button rendered on ai_agent).
     await app.page.evaluate(
       () =>
         new Promise((resolve) => {
@@ -137,8 +149,8 @@ test.describe("Layer 3 UI performance guardrails", () => {
         }),
     );
 
-    // Open Review drawer with 2,000-line diff (windowed rendering).
-    await app.timeline.openStepReview("Implement ticket");
+    // Open Review drawer from commit_push step with 2,000-line diff (windowed rendering).
+    await app.timeline.openStepReview("Commit changes");
     await expect(app.drawer.diff.root).toBeVisible();
     await expect(app.drawer.diff.root).toContainText("Showing 100 of");
     await expect(app.drawer.diff.root).toContainText("diff lines");

@@ -1,4 +1,5 @@
 import {
+  createCommitPushStep,
   createPopulatedSeed,
   createPrDetails,
   createTask,
@@ -269,9 +270,28 @@ test.describe("Tier 1 — F5 Task Execution Timeline Core Flows", () => {
   test("T1.3 Step card click/keyboard selection opens Logs drawer and Review button opens Diff Review", async ({
     app,
   }) => {
-    await app.boot(createPopulatedSeed());
+    await app.boot(
+      createPopulatedSeed({
+        stepsByTask: {
+          1: [...createTaskSteps(1), createCommitPushStep()],
+        },
+        telemetryByTask: {
+          1: [
+            createTelemetry({ task_id: 1 }),
+            createTelemetry({
+              id: 22,
+              task_id: 1,
+              step_key: "workflow_step_3",
+            }),
+          ],
+        },
+      }),
+    );
 
     const step1Card = app.timeline.stepCard("Implement ticket");
+    await expect(
+      step1Card.getByRole("button", { name: "Review", exact: true }),
+    ).toHaveCount(0);
 
     // Keyboard Enter directly on card opens Logs drawer
     await step1Card.focus();
@@ -281,13 +301,14 @@ test.describe("Tier 1 — F5 Task Execution Timeline Core Flows", () => {
     await expect(step1Card).toContainText("Viewing logs");
     await expect(app.drawer.logs.output).toContainText("Updated auth.js");
 
-    // Keyboard Enter on nested Review button opens Diff Review without switching back to logs
-    const reviewBtn = step1Card.getByRole("button", { name: "Review" });
+    // Keyboard Enter on nested Review button of commit_push step opens Diff Review without switching back to logs
+    const commitCard = app.timeline.stepCard("Commit changes");
+    const reviewBtn = commitCard.getByRole("button", { name: "Review" });
     await reviewBtn.focus();
     await app.page.keyboard.press("Enter");
     await expect(app.drawer.diff.root).toBeVisible();
     await expect(app.drawer.diff.root).toContainText(
-      "Review Changes · Implement ticket",
+      "Review Changes · Commit changes",
     );
 
     // Space on Worktree created card switches back to logs
@@ -523,10 +544,27 @@ test.describe("Tier 1 — F5 Task Execution Timeline Core Flows", () => {
     app,
   }) => {
     const mergedPr = createPrDetails({ state: "merged" });
-    await app.boot(createPopulatedSeed(), {
-      beforeGoto: () =>
-        app.overrideCommand("get_task_pr_details", { result: mergedPr }),
-    });
+    await app.boot(
+      createPopulatedSeed({
+        stepsByTask: {
+          1: [...createTaskSteps(1), createCommitPushStep()],
+        },
+        telemetryByTask: {
+          1: [
+            createTelemetry({ task_id: 1 }),
+            createTelemetry({
+              id: 22,
+              task_id: 1,
+              step_key: "workflow_step_3",
+            }),
+          ],
+        },
+      }),
+      {
+        beforeGoto: () =>
+          app.overrideCommand("get_task_pr_details", { result: mergedPr }),
+      },
+    );
 
     await app.emitEvent("pr-updated", {
       task_id: 1,
