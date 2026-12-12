@@ -609,6 +609,10 @@
             ? undefined
             : (stepKey) =>
                 tasksStore.handleRetrySlackNotification(selectedTask, stepKey)}
+          onRetryIssueUpdate={selectedTask.archived_at
+            ? undefined
+            : (stepKey) =>
+                tasksStore.handleRetryIssueUpdate(selectedTask, stepKey)}
           onResolveApproval={(requestId, decision, feedback) =>
             approvalsStore.resolve(requestId, decision, feedback)}
           onTriggerManualSubWorkflow={selectedTask.archived_at
@@ -693,6 +697,11 @@
               tasksStore.selectedTask,
               stepKey,
             )}
+      onRetryIssueUpdate={tasksStore.selectedTask?.archived_at
+        ? undefined
+        : (stepKey) =>
+            tasksStore.selectedTask &&
+            tasksStore.handleRetryIssueUpdate(tasksStore.selectedTask, stepKey)}
       onRefreshPr={() =>
         tasksStore.selectedTask &&
         tasksStore.loadTaskPrDetails(tasksStore.selectedTask, {

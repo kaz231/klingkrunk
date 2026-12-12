@@ -2,6 +2,7 @@
 import { describe, expect, it } from "vitest";
 import {
   hasResolvedCommentCounts,
+  isRetryableFailureStatus,
   prChecksBadgeClasses,
   prCommentResolutionBadgeClasses,
   prCommentResolutionLabel,
@@ -13,6 +14,7 @@ import {
   slackStatusLabel,
   statusBadgeClasses,
   statusLabel,
+  STEP_STATUS,
   stepStatusBadgeVariant,
   timelineNodeClasses,
 } from "./stepStatus.js";
@@ -30,6 +32,7 @@ describe("stepStatus", () => {
     expect(statusLabel("completed")).toBe("Completed");
     expect(statusLabel("in_progress")).toBe("In progress");
     expect(statusLabel("failed")).toBe("Failed");
+    expect(statusLabel(STEP_STATUS.INTERRUPTED)).toBe("Interrupted");
     expect(statusLabel("skipped")).toBe("Skipped");
     expect(statusLabel("pending")).toBe("Pending");
     expect(statusLabel(undefined)).toBe("Pending");
@@ -37,14 +40,22 @@ describe("stepStatus", () => {
     expect(stepStatusBadgeVariant("completed")).toBe("success");
     expect(stepStatusBadgeVariant("in_progress")).toBe("accent");
     expect(stepStatusBadgeVariant("failed")).toBe("danger");
+    expect(stepStatusBadgeVariant(STEP_STATUS.INTERRUPTED)).toBe("warning");
     expect(stepStatusBadgeVariant("skipped")).toBe("neutral");
     expect(stepStatusBadgeVariant("pending")).toBe("neutral");
     expect(stepStatusBadgeVariant(null)).toBe("neutral");
+
+    expect(isRetryableFailureStatus(STEP_STATUS.FAILED)).toBe(true);
+    expect(isRetryableFailureStatus(STEP_STATUS.INTERRUPTED)).toBe(true);
+    expect(isRetryableFailureStatus(STEP_STATUS.COMPLETED)).toBe(false);
+    expect(isRetryableFailureStatus(STEP_STATUS.IN_PROGRESS)).toBe(false);
+    expect(isRetryableFailureStatus(null)).toBe(false);
   });
 
   it("maps slackStatusLabel to Sent for completed and delegates others", () => {
     expect(slackStatusLabel("completed")).toBe("Sent");
     expect(slackStatusLabel("failed")).toBe("Failed");
+    expect(slackStatusLabel(STEP_STATUS.INTERRUPTED)).toBe("Interrupted");
     expect(slackStatusLabel("in_progress")).toBe("In progress");
     expect(slackStatusLabel(null)).toBe("Pending");
   });

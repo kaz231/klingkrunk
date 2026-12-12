@@ -164,7 +164,49 @@ describe("timeline", () => {
         step_type: "ai_agent",
         status: "completed",
       }),
+    ).toBe(false);
+    expect(
+      isReviewableStep({
+        step_key: "review_501_step_1",
+        step_type: "ai_agent",
+        status: "completed",
+      }),
+    ).toBe(false);
+    expect(
+      isReviewableStep({
+        step_key: "manual_1_step_1",
+        step_type: "ai_agent",
+        status: "completed",
+      }),
+    ).toBe(false);
+    expect(
+      isReviewableStep({
+        step_key: "workflow_step_2",
+        step_type: "commit_push",
+        status: "completed",
+      }),
     ).toBe(true);
+    expect(
+      isReviewableStep({
+        step_key: "review_501_step_2",
+        step_type: "commit_push",
+        status: "completed",
+      }),
+    ).toBe(true);
+    expect(
+      isReviewableStep({
+        step_key: "manual_1_step_2",
+        step_type: "commit_push",
+        status: "completed",
+      }),
+    ).toBe(true);
+    expect(
+      isReviewableStep({
+        step_key: "workflow_step_2",
+        step_type: "commit_push",
+        status: "failed",
+      }),
+    ).toBe(false);
     expect(
       isReviewableStep({
         step_key: "workflow_step_2",
@@ -390,5 +432,69 @@ describe("timeline", () => {
       title: "Claude Session",
       initialCommand: "claude --resume 'sess'\\''456'",
     });
+  });
+
+  it("treats interrupted workflow and review branches as finished failure states and allows session resume", () => {
+    const steps = [
+      {
+        step_key: "workflow_step_1",
+        step_type: "ai_agent",
+        title: "Implement feature",
+        status: "interrupted",
+        started_at: "2026-12-01T10:00:00Z",
+        completed_at: "2026-12-01T10:02:00Z",
+      },
+      {
+        step_key: "workflow_step_2",
+        step_type: "script",
+        title: "Test",
+        status: "pending",
+      },
+      {
+        step_key: "review_601_step_0",
+        step_type: "pr_review",
+        title: "PR Review · @carol",
+        status: "completed",
+        config_json: JSON.stringify({
+          parent_step_key: "workflow_step_1",
+          github_review_id: 601,
+          review_type: "comments",
+          reviewer_login: "carol",
+          review_body: "Check edge case",
+          comments: [],
+          comment_count: 1,
+        }),
+      },
+      {
+        step_key: "review_601_step_1",
+        step_type: "script",
+        title: "Run checks",
+        status: "interrupted",
+        started_at: "2026-12-01T10:03:00Z",
+        completed_at: "2026-12-01T10:03:30Z",
+      },
+    ];
+
+    const model = deriveTimelineModel({ steps });
+    expect(model.hasWorkflowFailed).toBe(true);
+    expect(model.isWorkflowFinished).toBe(true);
+    expect(model.workflowDuration).toBe("2m");
+
+    const [branch] = model.reviewBranchesByParent.workflow_step_1;
+    expect(branch.hasFailed).toBe(true);
+    expect(branch.isFinished).toBe(true);
+    expect(branch.duration).toBe("30s");
+
+    expect(
+      canResumeSession(
+        steps[0],
+        { claude_session_id: "sess-interrupted-1" },
+        {
+          isArchived: false,
+          worktreePath: "/tmp/wt",
+          hasResumeHandler: true,
+        },
+      ),
+    ).toBe(true);
   });
 });

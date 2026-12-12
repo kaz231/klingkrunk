@@ -212,6 +212,42 @@ pub(crate) fn run_issue_update_sidekick(
     }
 }
 
+pub(crate) fn prepare_issue_update_retry(
+    runner: &WorkflowRunner,
+    task_id: i64,
+    step_key: &str,
+) -> Result<
+    (
+        crate::db::TaskStep,
+        crate::db::TaskStep,
+        workflow_spec::IssueUpdateConfig,
+    ),
+    String,
+> {
+    let steps = runner.repo.list_task_steps(task_id)?;
+    let issue_update = steps
+        .iter()
+        .find(|s| s.step_key == step_key && s.step_type == "issue_update")
+        .cloned()
+        .ok_or_else(|| format!("Issue update step '{step_key}' not found."))?;
+    let cfg: workflow_spec::IssueUpdateTaskConfig = issue_update
+        .config_json
+        .as_deref()
+        .and_then(|raw| serde_json::from_str(raw).ok())
+        .ok_or_else(|| "Issue update step configuration missing.".to_string())?;
+    let parent = steps
+        .into_iter()
+        .find(|s| s.step_key == cfg.parent_step_key)
+        .ok_or_else(|| format!("Parent step '{}' not found.", cfg.parent_step_key))?;
+    let retry_cfg = workflow_spec::IssueUpdateConfig {
+        status: cfg.status,
+        assign_to_me: cfg.assign_to_me,
+        skip_if_failed: cfg.skip_if_failed,
+        status_condition: cfg.status_condition,
+    };
+    Ok((issue_update, parent, retry_cfg))
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::test_fixtures::{build_test_runner_harness, seed_setup_test_task};

@@ -33,6 +33,7 @@
     onRerunSetup,
     onRetryWorkflow,
     onRetrySlackNotification,
+    onRetryIssueUpdate,
     onTriggerManualSubWorkflow,
     onResolveApproval,
     onRefreshPr,
@@ -112,6 +113,7 @@
         {onRerunSetup}
         {onRetryWorkflow}
         {onRetrySlackNotification}
+        {onRetryIssueUpdate}
         {onTriggerManualSubWorkflow}
         {onResolveApproval}
         {onRefreshPr}

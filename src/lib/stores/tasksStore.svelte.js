@@ -21,6 +21,7 @@ import {
   refreshTaskIssue,
   rerunTaskSetup,
   retrySlackNotificationStep,
+  retryIssueUpdateStep,
   retryTaskWorkflow,
   triggerManualSubWorkflow,
 } from "../api/tasks.js";
@@ -558,6 +559,19 @@ export function createTasksStore(deps = {}) {
     }
   }
 
+  async function handleRetryIssueUpdate(task = selectedTask, stepKey) {
+    if (disposed || !task || !stepKey) return;
+    const reqEpoch = epoch;
+    const reqActionSeq = taskActionSeqById[task.id] ?? 0;
+    try {
+      await retryIssueUpdateStep(task.id, stepKey);
+      if (!isTaskActionCurrent(task.id, reqEpoch, reqActionSeq)) return;
+    } catch (err) {
+      if (!isTaskActionCurrent(task.id, reqEpoch, reqActionSeq)) return;
+      errorMsg = String(err);
+    }
+  }
+
   function applyPollerPrStatus(
     payload,
     targetTask,
@@ -1006,6 +1020,7 @@ export function createTasksStore(deps = {}) {
     handleRerunSetup,
     handleRetryWorkflow,
     handleRetrySlackNotification,
+    handleRetryIssueUpdate,
     handleTriggerManualSubWorkflow,
     handleRefreshTaskIssue,
     handleTaskCreated,

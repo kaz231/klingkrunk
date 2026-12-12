@@ -19,6 +19,7 @@
   } from "../date.js";
   import { formatCostUsd } from "../format.js";
   import {
+    isRetryableFailureStatus,
     statusLabel,
     STEP_STATUS,
     stepStatusBadgeVariant,
@@ -42,6 +43,8 @@
   );
   let isSelected = $derived(ctx.selectedStepKey === subStep?.step_key);
   let isFailed = $derived(subStep?.status === STEP_STATUS.FAILED);
+  let isInterrupted = $derived(subStep?.status === STEP_STATUS.INTERRUPTED);
+  let isRetryable = $derived(isRetryableFailureStatus(subStep?.status));
   let stepRunId = $derived(formatStepRunId(ctx.task?.id, subStep?.step_key));
   let pendingApproval = $derived(
     subStep?.status === STEP_STATUS.IN_PROGRESS && stepRunId
@@ -86,7 +89,9 @@
       ? 'border-accent-primary/60 bg-surface-base/95 ring-1 ring-accent-primary/30'
       : isFailed
         ? 'border-status-danger/50 bg-status-danger/5 hover:border-status-danger-hover/70 hover:bg-status-danger-subtle'
-        : 'border-border-subtle bg-surface-base/60 hover:border-border-default hover:bg-surface-base/90'}"
+        : isInterrupted
+          ? 'border-status-warning-border bg-status-warning-subtle hover:border-status-warning-hover/70'
+          : 'border-border-subtle bg-surface-base/60 hover:border-border-default hover:bg-surface-base/90'}"
   >
     <div>
       <div class="flex items-start justify-between gap-ui-1-5">
@@ -106,7 +111,11 @@
         </Badge>
       </div>
 
-      <p class="mt-ui-1-5 truncate font-ui-mono text-caption text-text-muted">
+      <p
+        class="mt-ui-1-5 truncate font-ui-mono text-caption {isInterrupted
+          ? 'text-status-warning-text'
+          : 'text-text-muted'}"
+      >
         {subStep.subtitle ?? subStep.step_type}
       </p>
 
@@ -162,7 +171,7 @@
           >
             {formatRelativeTime(subStep.started_at, ctx.now)}
           </time>
-        {:else if (subStep.status === STEP_STATUS.COMPLETED || subStep.status === STEP_STATUS.FAILED) && subStep.started_at && subStep.completed_at}
+        {:else if (subStep.status === STEP_STATUS.COMPLETED || isRetryable) && subStep.started_at && subStep.completed_at}
           <time
             data-testid="sub-step-time"
             datetime={subStep.completed_at}
@@ -175,7 +184,7 @@
       </div>
 
       <div class="flex items-center gap-ui-1-5">
-        {#if isFailed && ctx.onRetryWorkflow}
+        {#if isRetryable && ctx.onRetryWorkflow}
           <Button
             variant={BUTTON_VARIANT.DANGER}
             size={BUTTON_SIZE.SM}

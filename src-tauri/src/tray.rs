@@ -39,7 +39,7 @@ fn init_with_spec(app: &AppHandle, spec: Option<TrayIconSpec>) -> tauri::Result<
                 }
             }
             MENU_QUIT_ID => {
-                crate::tauri_adapters::shutdown_step_logs(app);
+                crate::tauri_adapters::shutdown_app_resources(app);
                 crate::window_state::flush(app);
                 app.exit(0);
             }

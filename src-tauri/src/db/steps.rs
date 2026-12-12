@@ -1,7 +1,28 @@
 use crate::exit_envelope::{AgentExitEnvelope, parse_latest_exit_envelope};
-use crate::workflow_spec::{STEP_TYPE_AI_AGENT, infer_step_type_from_config};
+use crate::workflow_spec::{
+    STEP_TYPE_AI_AGENT, STEP_TYPE_PR_MANUAL, STEP_TYPE_PR_REVIEW, infer_step_type_from_config,
+};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
+use std::collections::BTreeMap;
+
+pub const STEP_STATUS_PENDING: &str = "pending";
+pub const STEP_STATUS_IN_PROGRESS: &str = "in_progress";
+pub const STEP_STATUS_COMPLETED: &str = "completed";
+pub const STEP_STATUS_FAILED: &str = "failed";
+pub const STEP_STATUS_INTERRUPTED: &str = "interrupted";
+pub const STEP_STATUS_SKIPPED: &str = "skipped";
+
+pub const INTERRUPTED_STEP_SUBTITLE: &str = "Interrupted by app restart";
+pub const INTERRUPTED_QUEUED_SUBTITLE: &str = "Queued execution interrupted by app restart";
+pub const INTERRUPTED_STEP_LOG_LINE: &str = "\n[System] Step was interrupted because the application restarted or exited unexpectedly. Click Retry to run it again.\n";
+pub const INTERRUPTED_QUEUED_LOG_LINE: &str = "\n[System] Queued sub-workflow did not start before the application restarted or exited. Click Retry to run it again.\n";
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StartupReconciliationSummary {
+    pub in_progress_reconciled: usize,
+    pub queued_sub_workflows_reconciled: usize,
+}
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct TaskStep {
@@ -276,6 +297,173 @@ pub fn try_insert_pr_review_step(
     get_task_step(conn, task_id, step_key).map_err(|e| e.to_string())
 }
 
+fn parse_sub_workflow_child_step<'a>(
+    step_key: &'a str,
+    step_type: &str,
+) -> Option<(&'a str, usize)> {
+    if matches!(
+        step_type,
+        "slack_notification" | "issue_update" | STEP_TYPE_PR_REVIEW | STEP_TYPE_PR_MANUAL
+    ) {
+        return None;
+    }
+    if !(step_key.starts_with("review_") || step_key.starts_with("manual_")) {
+        return None;
+    }
+    let marker = "_step_";
+    let pos = step_key.find(marker)?;
+    let prefix_end = pos + marker.len();
+    let index_str = &step_key[prefix_end..];
+    let step_index = index_str.parse::<usize>().ok()?;
+    if step_index == 0 {
+        return None;
+    }
+    Some((&step_key[..prefix_end], step_index))
+}
+
+/// Reconciles orphaned workflow execution rows left behind by an app restart or crash.
+///
+/// Runs inside a single SQLite transaction:
+/// 1. Marks every `in_progress` row in `task_steps` as `interrupted`, sets `completed_at`,
+///    records an interruption subtitle, and appends an interruption log line.
+/// 2. For PR review (`review_<id>_step_*`) and manual sub-workflow (`manual_<id>_step_*`)
+///    branches whose child steps are all still `pending`, marks the first pending child step
+///    (`*_step_1`) as `interrupted` so the user can retry the queued execution.
+///
+/// This operation is idempotent and never auto-resumes any workflow step.
+pub fn reconcile_interrupted_task_steps(
+    conn: &mut Connection,
+) -> Result<StartupReconciliationSummary, String> {
+    let tx = conn.transaction().map_err(|e| e.to_string())?;
+
+    let in_progress_reconciled = tx
+        .execute(
+            "UPDATE task_steps
+             SET status = ?1,
+                 config_json = CASE
+                     WHEN step_type = 'script'
+                      AND (config_json IS NULL OR trim(config_json) = '')
+                      AND subtitle IS NOT NULL
+                      AND trim(subtitle) != ''
+                     THEN json_object('command', subtitle)
+                     ELSE config_json
+                 END,
+                 subtitle = ?2,
+                 logs = CASE
+                     WHEN logs = '' THEN ltrim(?3, char(10))
+                     WHEN substr(logs, -1) = char(10) THEN logs || ltrim(?3, char(10))
+                     ELSE logs || ?3
+                 END,
+                 completed_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+             WHERE status = ?4",
+            params![
+                STEP_STATUS_INTERRUPTED,
+                INTERRUPTED_STEP_SUBTITLE,
+                INTERRUPTED_STEP_LOG_LINE,
+                STEP_STATUS_IN_PROGRESS,
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+
+    let sub_workflow_rows: Vec<(i64, i64, String, String, String)> = {
+        let mut stmt = tx
+            .prepare(
+                "SELECT id, task_id, step_key, step_type, status
+                 FROM task_steps
+                 WHERE step_key LIKE 'review_%_step_%' OR step_key LIKE 'manual_%_step_%'
+                 ORDER BY task_id ASC, id ASC",
+            )
+            .map_err(|e| e.to_string())?;
+        let mapped = stmt
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, String>(4)?,
+                ))
+            })
+            .map_err(|e| e.to_string())?;
+        mapped
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?
+    };
+
+    struct SubWorkflowChildRow {
+        id: i64,
+        step_index: usize,
+        status: String,
+    }
+
+    let mut groups: BTreeMap<(i64, String), Vec<SubWorkflowChildRow>> = BTreeMap::new();
+    for (id, task_id, step_key, step_type, status) in &sub_workflow_rows {
+        if let Some((prefix, step_index)) = parse_sub_workflow_child_step(step_key, step_type) {
+            groups
+                .entry((*task_id, prefix.to_string()))
+                .or_default()
+                .push(SubWorkflowChildRow {
+                    id: *id,
+                    step_index,
+                    status: status.clone(),
+                });
+        }
+    }
+
+    let mut first_pending_ids: Vec<i64> = Vec::new();
+    for members in groups.values() {
+        if !members.is_empty()
+            && members.iter().all(|row| row.status == STEP_STATUS_PENDING)
+            && let Some(first) = members.iter().min_by_key(|row| row.step_index)
+        {
+            first_pending_ids.push(first.id);
+        }
+    }
+
+    let mut queued_sub_workflows_reconciled = 0usize;
+    if !first_pending_ids.is_empty() {
+        let mut update_stmt = tx
+            .prepare(
+                "UPDATE task_steps
+                 SET status = ?1,
+                     config_json = CASE
+                         WHEN step_type = 'script'
+                          AND (config_json IS NULL OR trim(config_json) = '')
+                          AND subtitle IS NOT NULL
+                          AND trim(subtitle) != ''
+                         THEN json_object('command', subtitle)
+                         ELSE config_json
+                     END,
+                     subtitle = ?2,
+                     logs = CASE
+                         WHEN logs = '' THEN ltrim(?3, char(10))
+                         WHEN substr(logs, -1) = char(10) THEN logs || ltrim(?3, char(10))
+                         ELSE logs || ?3
+                     END,
+                     completed_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+                 WHERE id = ?4",
+            )
+            .map_err(|e| e.to_string())?;
+        for row_id in first_pending_ids {
+            queued_sub_workflows_reconciled += update_stmt
+                .execute(params![
+                    STEP_STATUS_INTERRUPTED,
+                    INTERRUPTED_QUEUED_SUBTITLE,
+                    INTERRUPTED_QUEUED_LOG_LINE,
+                    row_id,
+                ])
+                .map_err(|e| e.to_string())?;
+        }
+    }
+
+    tx.commit().map_err(|e| e.to_string())?;
+
+    Ok(StartupReconciliationSummary {
+        in_progress_reconciled,
+        queued_sub_workflows_reconciled,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -474,6 +662,356 @@ mod tests {
         assert_eq!(
             get_task_step(&conn, task.id, "s2").unwrap().unwrap().logs,
             "x"
+        );
+    }
+
+    #[test]
+    fn reconcile_interrupted_task_steps_marks_in_progress_and_queued_sub_workflows_idempotently() {
+        let base = crate::test_support::tempdir().unwrap();
+        let mut conn = Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+        let proj = add_project(&conn, base.path().to_str().unwrap()).unwrap();
+        let task = create_task(
+            &conn,
+            &NewTask {
+                project_id: proj.id,
+                issue_provider: "github",
+                issue_repo: Some("org/repo"),
+                issue_key: "#128",
+                issue_summary: "Startup reconciliation",
+                issue_status: None,
+                issue_priority: None,
+                issue_type: None,
+                issue_assignee: None,
+                issue_description: "",
+                issue_url: None,
+                worktree_name: "gh-128",
+                worktree_path: "/tmp/wt",
+                additional_context: None,
+            },
+        )
+        .unwrap();
+
+        // Main workflow + project_setup + slack_notification + issue_update in_progress
+        upsert_task_step_with_config(
+            &conn,
+            task.id,
+            "project_setup",
+            "script",
+            "Project setup",
+            STEP_STATUS_IN_PROGRESS,
+            Some("pnpm install"),
+            "Installing deps",
+            None,
+            true,
+            false,
+        )
+        .unwrap();
+        upsert_task_step_with_config(
+            &conn,
+            task.id,
+            "workflow_step_1",
+            "script",
+            "Build",
+            STEP_STATUS_COMPLETED,
+            Some("pnpm build"),
+            "done\n",
+            None,
+            true,
+            true,
+        )
+        .unwrap();
+        upsert_task_step_with_config(
+            &conn,
+            task.id,
+            "workflow_step_2",
+            "ai_agent",
+            "Implement",
+            STEP_STATUS_IN_PROGRESS,
+            Some("Claude Code"),
+            "Working...\n",
+            Some(r#"{"agent":"claude"}"#),
+            true,
+            false,
+        )
+        .unwrap();
+        upsert_task_step_with_config(
+            &conn,
+            task.id,
+            "workflow_step_3",
+            "script",
+            "Test",
+            STEP_STATUS_PENDING,
+            Some("pnpm test"),
+            "",
+            None,
+            false,
+            false,
+        )
+        .unwrap();
+        upsert_task_step_with_config(
+            &conn,
+            task.id,
+            "workflow_step_1_notify",
+            "slack_notification",
+            "Slack → #dev",
+            STEP_STATUS_IN_PROGRESS,
+            Some("#dev"),
+            "Sending...\n",
+            Some(r##"{"channel_id":"#dev","message_template":"hi","parent_step_key":"workflow_step_1"}"##),
+            true,
+            false,
+        )
+        .unwrap();
+        upsert_task_step_with_config(
+            &conn,
+            task.id,
+            "workflow_step_1_issue_update",
+            "issue_update",
+            "Issue → In Review",
+            STEP_STATUS_IN_PROGRESS,
+            Some("Updating"),
+            "",
+            Some(r#"{"status":"In Review","assign_to_me":false,"skip_if_failed":true,"status_condition":"","parent_step_key":"workflow_step_1"}"#),
+            true,
+            false,
+        )
+        .unwrap();
+
+        // Active PR review sub-workflow (step 1 in_progress, step 2 pending)
+        upsert_task_step_with_config(
+            &conn,
+            task.id,
+            "review_10_step_0",
+            STEP_TYPE_PR_REVIEW,
+            "PR Review",
+            STEP_STATUS_COMPLETED,
+            Some("@alice"),
+            "Please fix",
+            None,
+            true,
+            true,
+        )
+        .unwrap();
+        upsert_task_step_with_config(
+            &conn,
+            task.id,
+            "review_10_step_1",
+            "ai_agent",
+            "Fix review",
+            STEP_STATUS_IN_PROGRESS,
+            Some("Claude Code"),
+            "Fixing...\n",
+            None,
+            true,
+            false,
+        )
+        .unwrap();
+        upsert_task_step_with_config(
+            &conn,
+            task.id,
+            "review_10_step_2",
+            "commit_push",
+            "Push fixes",
+            STEP_STATUS_PENDING,
+            None,
+            "",
+            None,
+            false,
+            false,
+        )
+        .unwrap();
+
+        // Queued PR review sub-workflow (all child steps pending)
+        upsert_task_step_with_config(
+            &conn,
+            task.id,
+            "review_20_step_0",
+            STEP_TYPE_PR_REVIEW,
+            "PR Review 2",
+            STEP_STATUS_COMPLETED,
+            Some("@bob"),
+            "Another comment",
+            None,
+            true,
+            true,
+        )
+        .unwrap();
+        upsert_task_step_with_config(
+            &conn,
+            task.id,
+            "review_20_step_1",
+            "ai_agent",
+            "Fix review 2",
+            STEP_STATUS_PENDING,
+            None,
+            "",
+            None,
+            false,
+            false,
+        )
+        .unwrap();
+        upsert_task_step_with_config(
+            &conn,
+            task.id,
+            "review_20_step_2",
+            "commit_push",
+            "Push fixes 2",
+            STEP_STATUS_PENDING,
+            None,
+            "",
+            None,
+            false,
+            false,
+        )
+        .unwrap();
+
+        // Queued manual sub-workflow (all child steps pending)
+        upsert_task_step_with_config(
+            &conn,
+            task.id,
+            "manual_1_step_0",
+            STEP_TYPE_PR_MANUAL,
+            "Manual Run",
+            STEP_STATUS_COMPLETED,
+            Some("Run lint"),
+            "",
+            None,
+            true,
+            true,
+        )
+        .unwrap();
+        upsert_task_step_with_config(
+            &conn,
+            task.id,
+            "manual_1_step_1",
+            "script",
+            "Lint",
+            STEP_STATUS_PENDING,
+            None,
+            "",
+            None,
+            false,
+            false,
+        )
+        .unwrap();
+        upsert_task_step_with_config(
+            &conn,
+            task.id,
+            "manual_1_step_2",
+            "script",
+            "Format",
+            STEP_STATUS_PENDING,
+            None,
+            "",
+            None,
+            false,
+            false,
+        )
+        .unwrap();
+
+        // Before reconciliation, task has_in_progress_step is true.
+        assert!(
+            crate::db::get_task(&conn, task.id)
+                .unwrap()
+                .unwrap()
+                .has_in_progress_step
+        );
+
+        let summary = reconcile_interrupted_task_steps(&mut conn).unwrap();
+        assert_eq!(summary.in_progress_reconciled, 5);
+        assert_eq!(summary.queued_sub_workflows_reconciled, 2);
+
+        // After reconciliation, task has_in_progress_step is false.
+        assert!(
+            !crate::db::get_task(&conn, task.id)
+                .unwrap()
+                .unwrap()
+                .has_in_progress_step
+        );
+
+        for key in [
+            "project_setup",
+            "workflow_step_2",
+            "workflow_step_1_notify",
+            "workflow_step_1_issue_update",
+            "review_10_step_1",
+        ] {
+            let step = get_task_step(&conn, task.id, key).unwrap().unwrap();
+            assert_eq!(step.status, STEP_STATUS_INTERRUPTED, "step {key}");
+            assert_eq!(
+                step.subtitle.as_deref(),
+                Some(INTERRUPTED_STEP_SUBTITLE),
+                "step {key}"
+            );
+            assert!(step.completed_at.is_some(), "step {key}");
+            assert!(
+                step.logs.contains("restarted or exited unexpectedly"),
+                "step {key} logs: {:?}",
+                step.logs
+            );
+        }
+
+        // Downstream pending steps of active workflows remain pending.
+        assert_eq!(
+            get_task_step(&conn, task.id, "workflow_step_3")
+                .unwrap()
+                .unwrap()
+                .status,
+            STEP_STATUS_PENDING
+        );
+        assert_eq!(
+            get_task_step(&conn, task.id, "review_10_step_2")
+                .unwrap()
+                .unwrap()
+                .status,
+            STEP_STATUS_PENDING
+        );
+
+        // First pending step of each queued sub-workflow is marked interrupted; second remains pending.
+        for key in ["review_20_step_1", "manual_1_step_1"] {
+            let step = get_task_step(&conn, task.id, key).unwrap().unwrap();
+            assert_eq!(step.status, STEP_STATUS_INTERRUPTED, "queued step {key}");
+            assert_eq!(
+                step.subtitle.as_deref(),
+                Some(INTERRUPTED_QUEUED_SUBTITLE),
+                "queued step {key}"
+            );
+            assert!(step.completed_at.is_some(), "queued step {key}");
+            assert!(
+                step.logs.contains("Queued sub-workflow did not start"),
+                "queued step {key} logs: {:?}",
+                step.logs
+            );
+        }
+        assert_eq!(
+            get_task_step(&conn, task.id, "review_20_step_2")
+                .unwrap()
+                .unwrap()
+                .status,
+            STEP_STATUS_PENDING
+        );
+        assert_eq!(
+            get_task_step(&conn, task.id, "manual_1_step_2")
+                .unwrap()
+                .unwrap()
+                .status,
+            STEP_STATUS_PENDING
+        );
+
+        // Idempotency: running reconciliation again changes nothing.
+        let logs_before = get_task_step(&conn, task.id, "workflow_step_2")
+            .unwrap()
+            .unwrap()
+            .logs;
+        let second = reconcile_interrupted_task_steps(&mut conn).unwrap();
+        assert_eq!(second, StartupReconciliationSummary::default());
+        assert_eq!(
+            get_task_step(&conn, task.id, "workflow_step_2")
+                .unwrap()
+                .unwrap()
+                .logs,
+            logs_before
         );
     }
 }

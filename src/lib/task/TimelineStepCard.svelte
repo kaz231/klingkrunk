@@ -5,6 +5,8 @@
     [STEP_STATUS.COMPLETED]: "border-status-success-border text-status-success",
     [STEP_STATUS.IN_PROGRESS]: "border-accent-primary/50 text-accent-hover",
     [STEP_STATUS.FAILED]: "border-status-danger-border text-status-danger",
+    [STEP_STATUS.INTERRUPTED]:
+      "border-status-warning-border text-status-warning",
   });
 
   const DEFAULT_TIMELINE_NODE_CLASSES =
@@ -34,7 +36,11 @@
     formatRelativeTime,
   } from "../date.js";
   import { formatCostUsd, safeHttpUrl } from "../format.js";
-  import { statusLabel, stepStatusBadgeVariant } from "../stepStatus.js";
+  import {
+    isRetryableFailureStatus,
+    statusLabel,
+    stepStatusBadgeVariant,
+  } from "../stepStatus.js";
   import {
     canResumeSession,
     formatSkillsTooltip,
@@ -157,6 +163,14 @@
                 d="M6.28 5.22a.75.75 0 0 0-1.06 1.06L8.94 10l-3.72 3.72a.75.75 0 1 0 1.06 1.06L10 11.06l3.72 3.72a.75.75 0 1 0 1.06-1.06L11.06 10l3.72-3.72a.75.75 0 0 0-1.06-1.06L10 8.94 6.28 5.22Z"
               />
             </svg>
+          {:else if step.status === STEP_STATUS.INTERRUPTED}
+            <svg class="size-ui-3-5" viewBox="0 0 20 20" fill="currentColor">
+              <path
+                fill-rule="evenodd"
+                d="M8.485 2.495c.673-1.167 2.357-1.167 3.03 0l6.28 10.875c.673 1.167-.17 2.625-1.516 2.625H3.72c-1.347 0-2.189-1.458-1.515-2.625L8.485 2.495ZM10 6a.75.75 0 0 1 .75.75v3.5a.75.75 0 0 1-1.5 0v-3.5A.75.75 0 0 1 10 6Zm0 9a1 1 0 1 0 0-2 1 1 0 0 0 0 2Z"
+                clip-rule="evenodd"
+              />
+            </svg>
           {:else if step.status === STEP_STATUS.SKIPPED}
             <span class="h-0.5 w-ui-3 rounded-ui-full bg-text-subtle"></span>
           {:else}
@@ -195,11 +209,11 @@
           >
             {step.status === STEP_STATUS.PENDING
               ? "Run setup"
-              : step.status === STEP_STATUS.FAILED
+              : isRetryableFailureStatus(step.status)
                 ? "Retry"
                 : "Re-run"}
           </Button>
-        {:else if step.step_key.startsWith("workflow_step_") && step.status === STEP_STATUS.FAILED && ctx.onRetryWorkflow}
+        {:else if step.step_key.startsWith("workflow_step_") && isRetryableFailureStatus(step.status) && ctx.onRetryWorkflow}
           <Button
             variant={BUTTON_VARIANT.DANGER}
             size={BUTTON_SIZE.SM}
@@ -264,7 +278,7 @@
           >
             {formatRelativeTime(step.started_at, ctx.now)}
           </time>
-        {:else if (step.status === STEP_STATUS.COMPLETED || step.status === STEP_STATUS.FAILED) && step.started_at && step.completed_at}
+        {:else if (step.status === STEP_STATUS.COMPLETED || isRetryableFailureStatus(step.status)) && step.started_at && step.completed_at}
           <time
             data-testid="step-time"
             datetime={step.completed_at}
@@ -370,11 +384,16 @@
       </Alert>
     {/if}
 
-    {#if !isPrStep}
+    {#if !isPrStep || step.status === STEP_STATUS.INTERRUPTED}
       <div
         class="mt-ui-2 flex items-center justify-between gap-ui-3 text-ui-xs"
       >
-        <p class="min-w-0 truncate font-ui-mono text-text-muted">
+        <p
+          class="min-w-0 truncate font-ui-mono {step.status ===
+          STEP_STATUS.INTERRUPTED
+            ? 'text-status-warning-text'
+            : 'text-text-muted'}"
+        >
           {#if step.step_key === "worktree_created"}
             {#if ctx.isArchived || !ctx.task?.worktree_path}
               {step.subtitle || "Worktree removed"}
