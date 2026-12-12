@@ -296,6 +296,15 @@ export function retrySlackNotificationStep(taskId, stepKey) {
 }
 
 /**
+ * @param {number} taskId
+ * @param {string} stepKey
+ * @returns {Promise<TaskStep>}
+ */
+export function retryIssueUpdateStep(taskId, stepKey) {
+  return invoke("retry_issue_update_step", { taskId, stepKey });
+}
+
+/**
  * @param {number} projectId
  * @param {string} prUrl
  * @param {{ forceRefresh?: boolean }} [options]

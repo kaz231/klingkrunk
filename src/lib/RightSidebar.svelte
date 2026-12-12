@@ -41,6 +41,7 @@
     onClose,
     onRerunSetup,
     onRetrySlackNotification,
+    onRetryIssueUpdate,
     onRefreshPr,
     onOpenPrCodeReview = undefined,
     rerunningSetup = false,
@@ -199,6 +200,7 @@
           {rerunningSetup}
           {onRerunSetup}
           {onRetrySlackNotification}
+          {onRetryIssueUpdate}
         />
       {:else}
         <PrDetailsDrawer
@@ -248,6 +250,7 @@
             {rerunningSetup}
             {onRerunSetup}
             {onRetrySlackNotification}
+            {onRetryIssueUpdate}
           />
         {/if}
       {:else}
@@ -281,6 +284,7 @@
             {rerunningSetup}
             {onRerunSetup}
             {onRetrySlackNotification}
+            {onRetryIssueUpdate}
           />
         {:else}
           <DiffReviewDrawer

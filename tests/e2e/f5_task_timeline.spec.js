@@ -1297,4 +1297,48 @@ test.describe("Tier 2 — F5 Task Execution Timeline Boundary & Error Cases", ()
       forceRefresh: true,
     });
   });
+
+  test("User can see interruption reason and retry an interrupted workflow step from the timeline", async ({
+    app,
+  }) => {
+    const seed = createPopulatedSeed({
+      tasks: [createTask({ id: 1, has_in_progress_step: false })],
+      stepsByTask: {
+        1: createTaskSteps(1, {
+          workflow_step_1: {
+            title: "Implement feature",
+            status: "interrupted",
+            subtitle: "Interrupted by app restart",
+            logs: "Working...\n[System] Step was interrupted because the application restarted or exited unexpectedly. Click Retry to run it again.\n",
+          },
+          workflow_step_2: {
+            status: "pending",
+            started_at: null,
+            completed_at: null,
+          },
+        }),
+      },
+    });
+
+    await app.boot(seed);
+
+    const step1Card = app.timeline.stepCard("Implement feature");
+    await expect(step1Card).toContainText("Interrupted");
+    await expect(step1Card).toContainText("Interrupted by app restart");
+    await expect(app.timeline.retryFromHereButton).toBeVisible();
+
+    await app.timeline.retryFromHere();
+
+    await expect
+      .poll(async () => (await app.getCalls("retry_task_workflow")).length)
+      .toBe(1);
+    const retryCalls = await app.getCalls("retry_task_workflow");
+    expect(retryCalls[0].args).toEqual({
+      taskId: 1,
+      stepKey: "workflow_step_1",
+    });
+
+    // Step resets to pending/re-running after retry_task_workflow returns
+    await expect(step1Card).toContainText("Pending");
+  });
 });

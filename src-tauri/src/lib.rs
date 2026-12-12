@@ -16,6 +16,7 @@ pub mod oauth_callback;
 pub mod os;
 mod paths;
 pub mod pr_poller;
+pub mod process_registry;
 pub mod slack_mcp;
 mod tauri_adapters;
 mod techs;
@@ -1186,9 +1187,10 @@ pub fn run() {
             let data_dir = resolve_data_dir(app)?;
             std::fs::create_dir_all(&data_dir)?;
             let db_path = resolve_and_migrate_db_path(&data_dir)?;
-            let conn = Connection::open(db_path)?;
+            let mut conn = Connection::open(db_path)?;
             db::configure_connection(&conn)?;
             db::init_schema(&conn)?;
+            db::reconcile_interrupted_task_steps(&mut conn).map_err(std::io::Error::other)?;
             let saved_window_state = window_state::load_window_state(&conn);
             app.manage(DbState(Mutex::new(conn)));
             app.manage(window_state::WindowStateTracker::new(saved_window_state));
@@ -1210,6 +1212,7 @@ pub fn run() {
                     &os_adapters.shell,
                 )),
             ));
+            app.manage(std::sync::Arc::new(process_registry::ProcessRegistry::new()));
             app.manage(std::sync::Arc::new(llm::LlmState::new()));
             app.manage(std::sync::Arc::new(ai_agent::AiAgentJobRegistry::default()));
             app.manage(HttpClientState::new().map_err(std::io::Error::other)?);
@@ -1341,6 +1344,7 @@ pub fn run() {
             slack_mcp::disconnect_slack_account,
             slack_mcp::set_project_slack_account,
             tauri_adapters::retry_slack_notification_step,
+            tauri_adapters::retry_issue_update_step,
             tauri_adapters::resolve_approval,
             tauri_adapters::list_llm_models,
             tauri_adapters::download_llm_model,
@@ -1359,7 +1363,7 @@ pub fn run() {
         .expect("error while building tauri application")
         .run(|app_handle, event| {
             if let tauri::RunEvent::Exit = event {
-                tauri_adapters::shutdown_step_logs(app_handle);
+                tauri_adapters::shutdown_app_resources(app_handle);
                 window_state::flush(app_handle);
             }
         });

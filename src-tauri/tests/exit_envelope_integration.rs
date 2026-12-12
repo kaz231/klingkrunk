@@ -250,6 +250,7 @@ fn build_harness(step_label: &str) -> IntegrationHarness {
             broker: Arc::clone(&broker),
         }),
         review_queue: Arc::new(ReviewExecutionQueue::new()),
+        process_registry: Arc::new(klingkrunk_app_lib::process_registry::ProcessRegistry::new()),
     });
 
     IntegrationHarness {

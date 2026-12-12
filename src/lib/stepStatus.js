@@ -6,6 +6,7 @@ export const STEP_STATUS = Object.freeze({
   IN_PROGRESS: "in_progress",
   COMPLETED: "completed",
   FAILED: "failed",
+  INTERRUPTED: "interrupted",
   SKIPPED: "skipped",
 });
 
@@ -14,7 +15,17 @@ const STEP_STATUS_BADGE_VARIANTS = Object.freeze({
   [STEP_STATUS.COMPLETED]: BADGE_VARIANT.SUCCESS,
   [STEP_STATUS.IN_PROGRESS]: BADGE_VARIANT.ACCENT,
   [STEP_STATUS.FAILED]: BADGE_VARIANT.DANGER,
+  [STEP_STATUS.INTERRUPTED]: BADGE_VARIANT.WARNING,
 });
+
+/**
+ * Returns true when a step terminated with a failure or restart interruption that can be retried.
+ * @param {string | null | undefined} status
+ * @returns {boolean}
+ */
+export function isRetryableFailureStatus(status) {
+  return status === STEP_STATUS.FAILED || status === STEP_STATUS.INTERRUPTED;
+}
 
 /**
  * Maps a task/step status to its `$lib/ui` Badge variant.
@@ -58,6 +69,8 @@ export function statusLabel(status) {
       return "Completed";
     case STEP_STATUS.FAILED:
       return "Failed";
+    case STEP_STATUS.INTERRUPTED:
+      return "Interrupted";
     case STEP_STATUS.SKIPPED:
       return "Skipped";
     default:

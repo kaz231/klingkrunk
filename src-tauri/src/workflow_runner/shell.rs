@@ -293,6 +293,7 @@ pub(crate) fn stream_command_for_step(
     cmd_label: &str,
     mut command: Command,
 ) -> bool {
+    crate::process_registry::configure_process_group(&mut command);
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(err) => {
@@ -305,6 +306,7 @@ pub(crate) fn stream_command_for_step(
             return false;
         }
     };
+    let _process_guard = runner.process_registry.register(child.id());
 
     let (tx, rx) = mpsc::channel::<String>();
     if let Some(stdout) = child.stdout.take() {

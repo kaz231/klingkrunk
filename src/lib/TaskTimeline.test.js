@@ -1,5 +1,11 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/svelte";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@testing-library/svelte";
 import TaskTimeline from "./TaskTimeline.svelte";
 
 beforeAll(() => {
@@ -295,5 +301,141 @@ describe("TaskTimeline", () => {
       subWorkflowId: "add_tests",
       prompt: "Add edge-case tests for empty prompts",
     });
+  });
+
+  it("displays interruption status, reason, and retry actions on interrupted workflow, review, Slack, and issue update steps", async () => {
+    const onRetryWorkflow = vi.fn();
+    const onRetrySlackNotification = vi.fn();
+    const onRetryIssueUpdate = vi.fn();
+
+    const { container } = render(TaskTimeline, {
+      props: {
+        task: {
+          id: 4,
+          worktree_name: "wt-4",
+          worktree_path: "/tmp/wt-4",
+          pr_url: "https://github.com/acme/web/pull/12",
+        },
+        steps: [
+          {
+            step_key: "workflow_step_1",
+            step_type: "ai_agent",
+            title: "Implement feature",
+            status: "interrupted",
+            subtitle: "Interrupted by app restart",
+            started_at: "2026-12-01T10:00:00Z",
+            completed_at: "2026-12-01T10:01:00Z",
+          },
+          {
+            step_key: "workflow_step_1_notify",
+            step_type: "slack_notification",
+            title: "Slack → #dev",
+            status: "interrupted",
+            subtitle: "Interrupted by app restart",
+            config_json: JSON.stringify({
+              channel_id: "#dev",
+              message_template: "Done",
+              parent_step_key: "workflow_step_1",
+            }),
+          },
+          {
+            step_key: "workflow_step_1_issue_update",
+            step_type: "issue_update",
+            title: "Issue → In Review",
+            status: "interrupted",
+            subtitle: "Interrupted by app restart",
+            config_json: JSON.stringify({
+              status: "In Review",
+              parent_step_key: "workflow_step_1",
+            }),
+          },
+          {
+            step_key: "workflow_step_2",
+            step_type: "create_pull_request",
+            title: "Create PR",
+            status: "completed",
+            subtitle: "https://github.com/acme/web/pull/12",
+          },
+          {
+            step_key: "review_801_step_0",
+            step_type: "pr_review",
+            title: "PR Review",
+            status: "completed",
+            config_json: JSON.stringify({
+              github_review_id: 801,
+              reviewer: "alice",
+              review_state: "CHANGES_REQUESTED",
+              comment_count: 1,
+            }),
+          },
+          {
+            step_key: "review_801_step_1",
+            step_type: "ai_agent",
+            title: "Fix review comments",
+            status: "interrupted",
+            subtitle: "Queued execution interrupted by app restart",
+          },
+        ],
+        onRetryWorkflow,
+        onRetrySlackNotification,
+        onRetryIssueUpdate,
+      },
+    });
+
+    const wfStep = container.querySelector(
+      '[data-testid="timeline-step"][data-step-key="workflow_step_1"]',
+    );
+    expect(wfStep).toBeTruthy();
+    expect(within(wfStep).getByText("Interrupted")).toBeTruthy();
+    expect(within(wfStep).getByText("Interrupted by app restart")).toBeTruthy();
+    await fireEvent.click(
+      within(wfStep).getByRole("button", { name: "Retry from here" }),
+    );
+    expect(onRetryWorkflow).toHaveBeenCalledWith("workflow_step_1");
+
+    const slackNode = container.querySelector(
+      '[data-testid="timeline-slack-node"]',
+    );
+    expect(slackNode).toBeTruthy();
+    expect(within(slackNode).getByText("Interrupted")).toBeTruthy();
+    expect(
+      within(slackNode).getByText("Interrupted by app restart"),
+    ).toBeTruthy();
+    await fireEvent.click(
+      within(slackNode).getByRole("button", { name: "Retry" }),
+    );
+    expect(onRetrySlackNotification).toHaveBeenCalledWith(
+      "workflow_step_1_notify",
+    );
+
+    const issueNode = container.querySelector(
+      '[data-testid="timeline-issue-update-node"]',
+    );
+    expect(issueNode).toBeTruthy();
+    expect(within(issueNode).getByText("Interrupted")).toBeTruthy();
+    expect(
+      within(issueNode).getByText("Interrupted by app restart"),
+    ).toBeTruthy();
+    await fireEvent.click(
+      within(issueNode).getByRole("button", { name: "Retry" }),
+    );
+    expect(onRetryIssueUpdate).toHaveBeenCalledWith(
+      "workflow_step_1_issue_update",
+    );
+
+    const reviewStep = container.querySelector(
+      '[data-testid="timeline-sub-workflow-step"][data-step-key="review_801_step_1"]',
+    );
+    expect(reviewStep).toBeTruthy();
+    expect(within(reviewStep).getByText("Interrupted")).toBeTruthy();
+    expect(
+      within(reviewStep).getByText(
+        "Queued execution interrupted by app restart",
+      ),
+    ).toBeTruthy();
+    await fireEvent.click(
+      within(reviewStep).getByRole("button", { name: "Retry" }),
+    );
+    expect(onRetryWorkflow).toHaveBeenCalledWith("review_801_step_1");
   });
 });
