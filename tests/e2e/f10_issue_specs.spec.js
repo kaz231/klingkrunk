@@ -690,4 +690,143 @@ test.describe("Tier 1 — F10 Issue Specs Happy Paths", () => {
     await app.page.keyboard.press("Escape");
     await expect(app.issueSpecs.specTitleTooltip).toHaveCount(0);
   });
+
+  test("T1.7 hides task form during draft generation and preview, preserves input on cancel/error/discard, and submits multi-line feedback", async ({
+    app,
+  }) => {
+    const project = createProject({
+      id: 1,
+      name: "klingkrunk",
+      path: "/Users/dev/klingkrunk",
+    });
+
+    const jiraSpec = {
+      id: 1,
+      title: "Backend Story Spec",
+      project_id: 1,
+      project_name: "klingkrunk",
+      project_path: "/Users/dev/klingkrunk",
+      issue_hosting: "jira",
+      jira_project_key: "ENG",
+      jira_issue_type: "Story",
+      github_repo: null,
+      labels: ["backend"],
+      title_spec: "Use imperative mood",
+      description_spec: "Include AC",
+      agent_id: "claude",
+      agent_model: null,
+      agent_effort: null,
+      updated_at: "2026-11-28T10:00:00Z",
+      created_at: "2026-11-28T10:00:00Z",
+    };
+
+    await app.boot(
+      createPopulatedSeed({
+        projects: [project],
+        tasks: [],
+        issueSpecs: [jiraSpec],
+        atlassianStatus: createAtlassianStatus({
+          status: "connected",
+          has_jira_write_scope: true,
+        }),
+        codingAgents: [
+          { id: "claude", name: "Claude Code", path: "/usr/local/bin/claude" },
+        ],
+      }),
+    );
+
+    await app.sidebar.openIssueSpecs();
+    await expect(
+      app.issueSpecs.runnerHeading("Backend Story Spec"),
+    ).toBeVisible();
+
+    const taskText = "Add rate limiting to login endpoint";
+    await app.issueSpecs.taskDescriptionInput.fill(taskText);
+
+    // 1. Clicking Generate Draft hides the task form while generation runs
+    await app.overrideCommand(
+      "generate_issue_draft",
+      () => new Promise(() => {}),
+    );
+    await app.issueSpecs.generateDraftButton.click();
+
+    await expect(app.issueSpecs.generationProgressBanner).toBeVisible();
+    await expect(app.issueSpecs.taskDescriptionInput).toHaveCount(0);
+    await expect(app.issueSpecs.reviewDraftCheckbox).toHaveCount(0);
+    await expect(app.issueSpecs.generateDraftButton).toHaveCount(0);
+
+    // 2. Cancelling generation without a draft restores task form with preserved text
+    await app.issueSpecs.cancelGenerationButton.click();
+    await expect
+      .poll(async () => (await app.getCalls("cancel_issue_draft")).length)
+      .toBe(1);
+    await expect(app.issueSpecs.generationProgressBanner).toHaveCount(0);
+    await expect(app.issueSpecs.taskDescriptionInput).toBeVisible();
+    await expect(app.issueSpecs.taskDescriptionInput).toHaveValue(taskText);
+    await expect(app.issueSpecs.reviewDraftCheckbox).toBeVisible();
+    await expect(app.issueSpecs.generateDraftButton).toBeVisible();
+
+    // 3. Error without a draft restores task form with preserved text
+    await app.failCommand(
+      "generate_issue_draft",
+      "Draft generation timed out",
+      { once: true },
+    );
+    await app.issueSpecs.generateDraftButton.click();
+    await expect(app.issueSpecs.runnerErrorAlert).toContainText(
+      "Draft generation timed out",
+    );
+    await expect(app.issueSpecs.taskDescriptionInput).toBeVisible();
+    await expect(app.issueSpecs.taskDescriptionInput).toHaveValue(taskText);
+
+    // 4. Generated draft keeps the task form hidden while preview is shown
+    await app.issueSpecs.generateDraftButton.click();
+    await expect(app.issueSpecs.draftPreview).toBeVisible();
+    await expect(app.issueSpecs.taskDescriptionInput).toHaveCount(0);
+    await expect(app.issueSpecs.reviewDraftCheckbox).toHaveCount(0);
+    await expect(app.issueSpecs.generateDraftButton).toHaveCount(0);
+
+    // 5. Discarding draft restores task form with preserved text
+    await app.issueSpecs.discardDraftButton.click();
+    await expect(app.issueSpecs.draftPreview).toHaveCount(0);
+    await expect(app.issueSpecs.taskDescriptionInput).toBeVisible();
+    await expect(app.issueSpecs.taskDescriptionInput).toHaveValue(taskText);
+
+    // 6. Regenerating with multi-line feedback via <textarea> keeps task form hidden
+    await app.issueSpecs.generateDraftButton.click();
+    await expect(app.issueSpecs.draftPreview).toBeVisible();
+    await expect(app.issueSpecs.regenFeedbackInput).toHaveAttribute(
+      "placeholder",
+      "Optional feedback to regenerate (e.g. 'add edge cases', 'make shorter')...",
+    );
+    const tagName = await app.issueSpecs.regenFeedbackInput.evaluate(
+      (el) => el.tagName,
+    );
+    expect(tagName).toBe("TEXTAREA");
+
+    const multiLineFeedback =
+      "Add edge cases for 429 responses\nInclude Redis fallback plan";
+    await app.issueSpecs.regenFeedbackInput.fill(multiLineFeedback);
+    await app.issueSpecs.regenerateButton.click();
+
+    await expect
+      .poll(async () => (await app.getCalls("generate_issue_draft")).length)
+      .toBe(4);
+    const calls = await app.getCalls("generate_issue_draft");
+    expect(calls[3].args.feedback).toBe(multiLineFeedback);
+    expect(calls[3].args.previousDraft).toEqual({
+      title: `Draft: ${taskText}`,
+      description: expect.stringContaining(taskText),
+    });
+    await expect(app.issueSpecs.draftPreview).toBeVisible();
+    await expect(app.issueSpecs.regenFeedbackInput).toHaveValue("");
+    await expect(app.issueSpecs.taskDescriptionInput).toHaveCount(0);
+
+    // 7. Approving and creating the issue restores empty task form
+    await app.issueSpecs.approveAndCreateButton.click();
+    await expect(app.toast.root).toContainText("Created Jira issue ENG-101.");
+    await expect(app.issueSpecs.draftPreview).toHaveCount(0);
+    await expect(app.issueSpecs.taskDescriptionInput).toBeVisible();
+    await expect(app.issueSpecs.taskDescriptionInput).toHaveValue("");
+  });
 });

@@ -695,4 +695,209 @@ describe("IssueSpecsPanel", () => {
     await fireEvent.focusOut(specButton, { relatedTarget: document.body });
     expect(screen.queryByRole("tooltip")).toBeNull();
   });
+
+  it("hides task form during generation and draft preview, and restores preserved text on cancel, error, discard, or creation", async () => {
+    let resolveDraft;
+    let rejectDraft;
+    mockGenerateIssueDraft.mockImplementation(
+      () =>
+        new Promise((resolve, reject) => {
+          resolveDraft = resolve;
+          rejectDraft = reject;
+        }),
+    );
+    mockCancelIssueDraft.mockResolvedValue(true);
+    mockCreateAtlassianIssue.mockResolvedValue({
+      key: "ENG-88",
+      id: "10088",
+      summary: "Protect login",
+      url: "https://acme.atlassian.net/browse/ENG-88",
+    });
+
+    render(IssueSpecsPanel, {
+      specs: [JIRA_SPEC],
+      projects: PROJECTS,
+      connectorStatus: { status: "connected", has_jira_write_scope: true },
+      githubAccounts: [],
+    });
+
+    const taskText = "Protect login endpoint with rate limiting";
+    await fireEvent.input(screen.getByLabelText("Describe the task"), {
+      target: { value: taskText },
+    });
+
+    // 1. Click Generate Draft -> task form is hidden while generation runs
+    await fireEvent.click(
+      screen.getByRole("button", { name: "Generate Draft" }),
+    );
+    expect(screen.queryByLabelText("Describe the task")).toBeNull();
+    expect(
+      screen.queryByLabelText("See a draft first before creating the issue"),
+    ).toBeNull();
+    expect(screen.queryByRole("button", { name: "Generate Draft" })).toBeNull();
+    expect(screen.getByText("Generating issue draft...")).toBeTruthy();
+
+    // 2. Cancel generation without a draft -> task form returns with preserved text
+    await fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await waitFor(() => {
+      expect(mockCancelIssueDraft).toHaveBeenCalledTimes(1);
+    });
+    expect(screen.getByLabelText("Describe the task").value).toBe(taskText);
+    expect(
+      screen.getByLabelText("See a draft first before creating the issue"),
+    ).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Generate Draft" })).toBeTruthy();
+
+    // 3. Generation fails without a draft -> error shown, task form returns with preserved text
+    await fireEvent.click(
+      screen.getByRole("button", { name: "Generate Draft" }),
+    );
+    expect(screen.queryByLabelText("Describe the task")).toBeNull();
+    rejectDraft(new Error("Agent failed"));
+    await waitFor(() => {
+      expect(screen.getByRole("alert").textContent).toContain("Agent failed");
+      expect(screen.getByLabelText("Describe the task").value).toBe(taskText);
+    });
+
+    // 4. Generation succeeds -> task form stays hidden while draft preview is shown
+    await fireEvent.click(
+      screen.getByRole("button", { name: "Generate Draft" }),
+    );
+    resolveDraft({ title: "Draft title", description: "Draft body" });
+    await screen.findByLabelText("Issue Title");
+    expect(screen.queryByLabelText("Describe the task")).toBeNull();
+    expect(
+      screen.queryByLabelText("See a draft first before creating the issue"),
+    ).toBeNull();
+
+    // 5. Discard draft -> task form returns with preserved text
+    await fireEvent.click(screen.getByRole("button", { name: "Discard" }));
+    expect(screen.queryByLabelText("Issue Title")).toBeNull();
+    expect(screen.getByLabelText("Describe the task").value).toBe(taskText);
+
+    // 6. Generate and approve draft -> task form returns cleared after creation
+    await fireEvent.click(
+      screen.getByRole("button", { name: "Generate Draft" }),
+    );
+    resolveDraft({ title: "Protect login", description: "Details" });
+    await screen.findByLabelText("Issue Title");
+    await fireEvent.click(
+      screen.getByRole("button", { name: "Approve & Create Issue" }),
+    );
+    await waitFor(() => {
+      expect(screen.getByLabelText("Describe the task").value).toBe("");
+    });
+  });
+
+  it("renders regeneration feedback as a multi-line textarea, preserves disabled state while creating, and submits multi-line feedback", async () => {
+    let resolveRegen;
+    let rejectRegen;
+    mockGenerateIssueDraft
+      .mockResolvedValueOnce({
+        title: "Initial draft",
+        description: "Initial body",
+      })
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve, reject) => {
+            resolveRegen = resolve;
+            rejectRegen = reject;
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveRegen = resolve;
+          }),
+      );
+
+    let resolveCreate;
+    mockCreateAtlassianIssue.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveCreate = resolve;
+        }),
+    );
+
+    render(IssueSpecsPanel, {
+      specs: [JIRA_SPEC],
+      projects: PROJECTS,
+      connectorStatus: { status: "connected", has_jira_write_scope: true },
+      githubAccounts: [],
+    });
+
+    await fireEvent.input(screen.getByLabelText("Describe the task"), {
+      target: { value: "Add rate limiting" },
+    });
+    await fireEvent.click(
+      screen.getByRole("button", { name: "Generate Draft" }),
+    );
+
+    await screen.findByLabelText("Issue Title");
+    const feedbackEl = screen.getByPlaceholderText(
+      "Optional feedback to regenerate (e.g. 'add edge cases', 'make shorter')...",
+    );
+    expect(feedbackEl.tagName).toBe("TEXTAREA");
+    expect(feedbackEl.disabled).toBe(false);
+
+    const multiLineFeedback =
+      "Add edge cases for 429 responses\nInclude Redis fallback details";
+    await fireEvent.input(feedbackEl, {
+      target: { value: multiLineFeedback },
+    });
+
+    // Failed regeneration keeps draft preview visible and task form hidden
+    await fireEvent.click(screen.getByRole("button", { name: "Regenerate" }));
+    expect(screen.queryByLabelText("Describe the task")).toBeNull();
+    rejectRegen(new Error("Temporary failure"));
+    await waitFor(() => {
+      expect(screen.getByRole("alert").textContent).toContain(
+        "Temporary failure",
+      );
+      expect(screen.getByLabelText("Issue Title").value).toBe("Initial draft");
+    });
+    expect(screen.queryByLabelText("Describe the task")).toBeNull();
+
+    // Successful regeneration sends multi-line feedback and clears textarea
+    await fireEvent.click(screen.getByRole("button", { name: "Regenerate" }));
+    expect(mockGenerateIssueDraft).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        previousDraft: {
+          title: "Initial draft",
+          description: "Initial body",
+        },
+        feedback: multiLineFeedback,
+      }),
+    );
+    resolveRegen({
+      title: "Updated draft",
+      description: "Updated body with 429 and Redis",
+    });
+    await waitFor(() => {
+      expect(screen.getByLabelText("Issue Title").value).toBe("Updated draft");
+    });
+    const updatedFeedbackEl = screen.getByPlaceholderText(
+      "Optional feedback to regenerate (e.g. 'add edge cases', 'make shorter')...",
+    );
+    expect(updatedFeedbackEl.value).toBe("");
+
+    // Feedback textarea and Regenerate button disable while creating
+    await fireEvent.click(
+      screen.getByRole("button", { name: "Approve & Create Issue" }),
+    );
+    expect(updatedFeedbackEl.disabled).toBe(true);
+    expect(screen.getByRole("button", { name: "Regenerate" }).disabled).toBe(
+      true,
+    );
+
+    resolveCreate({
+      key: "ENG-90",
+      id: "10090",
+      summary: "Updated draft",
+      url: "https://acme.atlassian.net/browse/ENG-90",
+    });
+    await waitFor(() => {
+      expect(screen.getByLabelText("Describe the task").value).toBe("");
+    });
+  });
 });

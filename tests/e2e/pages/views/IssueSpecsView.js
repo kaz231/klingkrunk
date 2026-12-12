@@ -48,6 +48,12 @@ export class IssueSpecsView {
     this.generateAndCreateButton = page.getByRole("button", {
       name: "Generate & Create Issue",
     });
+    this.generationProgressBanner = page.getByText("Generating issue draft...");
+    this.cancelGenerationButton = page.getByRole("button", {
+      name: "Cancel",
+      exact: true,
+    });
+    this.runnerErrorAlert = page.getByRole("alert");
     this.draftPreview = page.locator(
       "section[aria-label='Issue Draft Preview']",
     );
@@ -55,6 +61,15 @@ export class IssueSpecsView {
     this.draftDescriptionInput = page.getByLabel(
       "Issue Description (Markdown)",
     );
+    this.regenFeedbackInput = this.draftPreview.getByLabel(
+      "Feedback to regenerate",
+    );
+    this.regenerateButton = this.draftPreview.getByRole("button", {
+      name: "Regenerate",
+    });
+    this.discardDraftButton = this.draftPreview.getByRole("button", {
+      name: "Discard",
+    });
     this.approveAndCreateButton = page.getByRole("button", {
       name: "Approve & Create Issue",
     });
