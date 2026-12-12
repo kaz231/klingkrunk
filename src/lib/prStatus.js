@@ -44,27 +44,6 @@ const POLLER_CI_TO_CHECKS_STATUS = Object.freeze({
 });
 
 /**
- * Parses a GitHub pull request number from a PR URL path (`/pull/<number>`).
- * @param {string | null | undefined} prUrl
- * @returns {number | null}
- */
-export function parsePrNumberFromUrl(prUrl) {
-  if (!prUrl || typeof prUrl !== "string") return null;
-  try {
-    const parsed = new URL(prUrl);
-    const parts = parsed.pathname.split("/").filter(Boolean);
-    const pullIdx = parts.lastIndexOf("pull");
-    if (pullIdx >= 0 && pullIdx + 1 < parts.length) {
-      const num = Number(parts[pullIdx + 1]);
-      if (Number.isInteger(num) && num > 0) return num;
-    }
-  } catch {
-    return null;
-  }
-  return null;
-}
-
-/**
  * Normalizes a poller `ci_status` or `checks_status` string to `PR_CHECKS_STATUS`.
  * @param {string | null | undefined} status
  * @returns {string}
@@ -118,8 +97,7 @@ export function mergePrDetailsWithPollerPayload(
 
   const url = payload.pr_url ?? existing?.url ?? fallbackPrUrl ?? "";
   const nextState = derivePrStateFromPollerPayload(payload);
-  const number =
-    payload.pr_number ?? existing?.number ?? parsePrNumberFromUrl(url) ?? 0;
+  const number = payload.pr_number ?? existing?.number ?? 0;
 
   let checksStatus = existing?.checks_status ?? PR_CHECKS_STATUS.NONE;
   if (payload.checks_status != null) {

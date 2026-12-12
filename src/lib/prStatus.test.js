@@ -3,25 +3,10 @@ import {
   derivePrStateFromPollerPayload,
   mapPollerCiStatus,
   mergePrDetailsWithPollerPayload,
-  parsePrNumberFromUrl,
   PR_CHECKS_STATUS,
 } from "./prStatus.js";
 
 describe("prStatus helpers", () => {
-  it("parses PR numbers from valid GitHub pull URLs and rejects invalid ones", () => {
-    expect(parsePrNumberFromUrl("https://github.com/org/repo/pull/42")).toBe(
-      42,
-    );
-    expect(
-      parsePrNumberFromUrl("https://github.com/org/repo/pull/108/files"),
-    ).toBe(108);
-    expect(parsePrNumberFromUrl("https://github.com/org/repo/issues/5")).toBe(
-      null,
-    );
-    expect(parsePrNumberFromUrl("not-a-url")).toBe(null);
-    expect(parsePrNumberFromUrl(null)).toBe(null);
-  });
-
   it("maps poller ci_status and checks_status strings to PR_CHECKS_STATUS", () => {
     expect(mapPollerCiStatus("failure")).toBe(PR_CHECKS_STATUS.FAILED);
     expect(mapPollerCiStatus("failed")).toBe(PR_CHECKS_STATUS.FAILED);
@@ -97,12 +82,13 @@ describe("prStatus helpers", () => {
       }),
     ).toBeNull();
 
-    // Summary hydration from poller payload without full details
+    // Summary hydration from poller payload without full details uses poller-provided pr_number
     const summary = mergePrDetailsWithPollerPayload(
       null,
       {
         task_id: 2,
         pr_url: "https://github.com/org/repo/pull/88",
+        pr_number: 88,
         pr_state: "open",
         merged: false,
         draft: false,
@@ -121,5 +107,29 @@ describe("prStatus helpers", () => {
       approvals_count: 1,
       comments_count: 3,
     });
+
+    // Preserves existing number when payload omits pr_number, and defaults to 0 instead of parsing URL
+    expect(
+      mergePrDetailsWithPollerPayload(
+        { ...fullDetails, number: 77 },
+        {
+          task_id: 1,
+          pr_url: "https://github.com/org/repo/pull/999",
+          pr_state: "closed",
+          merged: false,
+          draft: false,
+        },
+      ),
+    ).toMatchObject({ number: 77, state: "closed" });
+
+    expect(
+      mergePrDetailsWithPollerPayload(null, {
+        task_id: 3,
+        pr_url: "https://github.com/org/repo/pull/123",
+        pr_state: "open",
+        merged: false,
+        draft: false,
+      }),
+    ).toMatchObject({ number: 0, state: "open" });
   });
 });
