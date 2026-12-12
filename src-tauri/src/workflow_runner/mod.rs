@@ -183,6 +183,17 @@ pub trait LlmCompleter: Send + Sync {
         system_prompt: &str,
         user_prompt: &str,
     ) -> Result<String, String>;
+
+    fn generate_json_completion(
+        &self,
+        model_id: Option<&str>,
+        task_type: &str,
+        system_prompt: &str,
+        user_prompt: &str,
+        _json_schema: &serde_json::Value,
+    ) -> Result<String, String> {
+        self.generate_raw_completion(model_id, task_type, system_prompt, user_prompt)
+    }
 }
 
 pub trait PrRefreshTrigger: Send + Sync {
@@ -407,6 +418,8 @@ pub(crate) mod test_fixtures {
     pub(crate) struct FakeLlmCompleter {
         pub(crate) commit_result: Mutex<Result<String, String>>,
         pub(crate) raw_result: Mutex<Result<String, String>>,
+        pub(crate) raw_queue: Mutex<std::collections::VecDeque<Result<String, String>>>,
+        pub(crate) recorded_raw_requests: Mutex<Vec<(String, String, Option<serde_json::Value>)>>,
         pub(crate) commit_calls: AtomicUsize,
         pub(crate) raw_calls: AtomicUsize,
     }
@@ -419,8 +432,19 @@ pub(crate) mod test_fixtures {
             Self {
                 commit_result: Mutex::new(commit_result),
                 raw_result: Mutex::new(raw_result),
+                raw_queue: Mutex::new(std::collections::VecDeque::new()),
+                recorded_raw_requests: Mutex::new(Vec::new()),
                 commit_calls: AtomicUsize::new(0),
                 raw_calls: AtomicUsize::new(0),
+            }
+        }
+
+        fn next_raw_response(&self) -> Result<String, String> {
+            let mut queue = self.raw_queue.lock().unwrap();
+            if let Some(next) = queue.pop_front() {
+                next
+            } else {
+                self.raw_result.lock().unwrap().clone()
             }
         }
     }
@@ -440,11 +464,33 @@ pub(crate) mod test_fixtures {
             &self,
             _model_id: Option<&str>,
             _task_type: &str,
-            _system_prompt: &str,
-            _user_prompt: &str,
+            system_prompt: &str,
+            user_prompt: &str,
         ) -> Result<String, String> {
             self.raw_calls.fetch_add(1, Ordering::SeqCst);
-            self.raw_result.lock().unwrap().clone()
+            self.recorded_raw_requests.lock().unwrap().push((
+                system_prompt.to_string(),
+                user_prompt.to_string(),
+                None,
+            ));
+            self.next_raw_response()
+        }
+
+        fn generate_json_completion(
+            &self,
+            _model_id: Option<&str>,
+            _task_type: &str,
+            system_prompt: &str,
+            user_prompt: &str,
+            json_schema: &serde_json::Value,
+        ) -> Result<String, String> {
+            self.raw_calls.fetch_add(1, Ordering::SeqCst);
+            self.recorded_raw_requests.lock().unwrap().push((
+                system_prompt.to_string(),
+                user_prompt.to_string(),
+                Some(json_schema.clone()),
+            ));
+            self.next_raw_response()
         }
     }
 
@@ -487,6 +533,7 @@ pub(crate) mod test_fixtures {
         pub(crate) issue_update_result:
             Mutex<Result<crate::issue_update::IssueUpdateOutcome, String>>,
         pub(crate) github_calls: Mutex<Vec<(i64, String, serde_json::Value)>>,
+        pub(crate) create_pr_calls: Mutex<Vec<(String, String)>>,
         pub(crate) update_pr_body_calls: Mutex<Vec<RecordedUpdatePrBodyCall>>,
         pub(crate) slack_calls: Mutex<Vec<(i64, String, String)>>,
         pub(crate) issue_update_calls: Mutex<Vec<RecordedIssueUpdateCall>>,
@@ -521,6 +568,7 @@ pub(crate) mod test_fixtures {
                     details: "Updated issue #101 to 'In Progress'".to_string(),
                 })),
                 github_calls: Mutex::new(Vec::new()),
+                create_pr_calls: Mutex::new(Vec::new()),
                 update_pr_body_calls: Mutex::new(Vec::new()),
                 slack_calls: Mutex::new(Vec::new()),
                 issue_update_calls: Mutex::new(Vec::new()),
@@ -549,10 +597,14 @@ pub(crate) mod test_fixtures {
             _repo: &str,
             _head: &str,
             _base: &str,
-            _title: &str,
-            _body: &str,
+            title: &str,
+            body: &str,
             _draft: bool,
         ) -> Result<github_mcp::CreatePrOutcome, String> {
+            self.create_pr_calls
+                .lock()
+                .unwrap()
+                .push((title.to_string(), body.to_string()));
             self.pr_result.lock().unwrap().clone()
         }
 
