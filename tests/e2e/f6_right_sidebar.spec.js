@@ -944,7 +944,81 @@ test.describe("Tier 2 — F6 Right Sidebar Boundary & Error Cases", () => {
     await expect(commentBody).toContainText("[unsafe](javascript:alert(1))");
   });
 
-  test("T2.9 ai_agent segmented control shows Summary and complete Logs in logs and review modes", async ({
+  test("T2.9 TaskTimeline re-fits nodes when wide RightSidebar shrinks a short viewport", async ({
+    app,
+  }) => {
+    await app.page.setViewportSize({ width: 1280, height: 640 });
+
+    const steps = [
+      ...createTaskSteps(1).slice(0, 2),
+      {
+        id: 14,
+        task_id: 1,
+        step_key: "workflow_step_2",
+        step_type: "commit_push",
+        title: "Commit changes",
+        status: "completed",
+        subtitle: "git commit",
+        logs: "Done",
+        config_json: null,
+        started_at: "2026-11-28T10:02:35Z",
+        completed_at: "2026-11-28T10:02:45Z",
+        created_at: "2026-11-28T10:00:05Z",
+      },
+      {
+        id: 15,
+        task_id: 1,
+        step_key: "workflow_step_3",
+        step_type: "commit_push",
+        title: "Final step",
+        status: "completed",
+        subtitle: "PR",
+        logs: "Done",
+        config_json: null,
+        started_at: "2026-11-28T10:03:00Z",
+        completed_at: "2026-11-28T10:03:10Z",
+        created_at: "2026-11-28T10:00:05Z",
+      },
+    ];
+
+    await app.boot(
+      createPopulatedSeed({
+        stepsByTask: { 1: steps },
+        telemetryByTask: {
+          1: [
+            createTelemetry({ step_key: "workflow_step_1" }),
+            createTelemetry({ id: 22, step_key: "workflow_step_2" }),
+            createTelemetry({ id: 23, step_key: "workflow_step_3" }),
+          ],
+        },
+      }),
+    );
+
+    await app.timeline.openStepReview("Implement ticket");
+    await expect(app.drawer.diff.root).toHaveAttribute("data-wide", "true");
+
+    const canvasBox = await app.timeline.flowCanvas.boundingBox();
+    const finalReviewBtn = app.timeline
+      .stepButton("Final step")
+      .getByRole("button", { name: "Review", exact: true });
+    await expect
+      .poll(async () => {
+        const btnBox = await finalReviewBtn.boundingBox();
+        if (!btnBox || !canvasBox) return false;
+        return (
+          btnBox.y >= canvasBox.y &&
+          btnBox.y + btnBox.height <= canvasBox.y + canvasBox.height &&
+          btnBox.x >= canvasBox.x &&
+          btnBox.x + btnBox.width <= canvasBox.x + canvasBox.width
+        );
+      })
+      .toBe(true);
+
+    await app.timeline.openStepReview("Final step");
+    await expect(app.drawer.diff.root).toContainText("Final step");
+  });
+
+  test("T2.10 ai_agent segmented control shows Summary and complete Logs in logs and review modes", async ({
     app,
   }) => {
     const seed = createPopulatedSeed();

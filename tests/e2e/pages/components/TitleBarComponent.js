@@ -2,6 +2,9 @@ export class TitleBarComponent {
   constructor(page) {
     this.page = page;
     this.root = page.getByTestId("title-bar");
+    this.dragRegions = this.root.locator(
+      '[data-tauri-drag-region]:not([data-tauri-drag-region="false"])',
+    );
     this.brand = this.root.getByText("KlingKrunk");
     this.logo = this.root.getByAltText("KlingKrunk logo");
     this.backButton = this.root.getByRole("button", {
