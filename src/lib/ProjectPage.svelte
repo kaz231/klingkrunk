@@ -6,6 +6,7 @@
   import ProjectArchivedTab from "./ProjectArchivedTab.svelte";
   import ProjectHeader from "./ProjectHeader.svelte";
   import ProjectSettingsTab from "./ProjectSettingsTab.svelte";
+  import ProjectSpecsTab from "./ProjectSpecsTab.svelte";
   import TaskTabBar from "./TaskTabBar.svelte";
   import {
     createTerminalsStore,
@@ -14,18 +15,15 @@
   import { getTerminalsContext } from "./terminals.js";
   import {
     PROJECT_ARCHIVED_TAB_ID,
+    PROJECT_EXTRA_TABS,
     PROJECT_SETTINGS_TAB_ID,
+    PROJECT_SPECS_TAB_ID,
     PROJECT_TAB_KIND,
     buildProjectNewTabMenuItems,
     buildProjectPageInfo,
     prepareArchivedTasks,
     resolveActionErrorMessage,
   } from "./projectPageHelpers.js";
-
-  const PROJECT_EXTRA_TABS = [
-    { id: PROJECT_ARCHIVED_TAB_ID, label: "Archived" },
-    { id: PROJECT_SETTINGS_TAB_ID, label: "Settings" },
-  ];
 
   let {
     project,
@@ -34,6 +32,8 @@
     pullStatus = null,
     now = Date.now(),
     issueSpecs = [],
+    issueSpecsLoading = false,
+    issueSpecsError = "",
     connectorStatus = null,
     githubAccounts = [],
     slackAccounts = [],
@@ -50,6 +50,8 @@
     onOpenTask,
     onNewIssueSpec,
     onEditIssueSpec,
+    onCreateIssueSpec,
+    onUpdateIssueSpec,
     onDeleteIssueSpec,
     onOpenSettings,
     onIssueCreated,
@@ -107,6 +109,7 @@
   let activeTabId = $derived(
     terminalsStore.getProjectActiveTabId(project?.id ?? null) ?? DEFAULT_TAB_ID,
   );
+  let isSpecsActive = $derived(activeTabId === PROJECT_SPECS_TAB_ID);
   let isArchivedActive = $derived(activeTabId === PROJECT_ARCHIVED_TAB_ID);
   let isSettingsActive = $derived(activeTabId === PROJECT_SETTINGS_TAB_ID);
   let isTerminalTabActive = $derived(
@@ -119,19 +122,22 @@
       ),
   );
   let isOverviewActive = $derived(
-    !isArchivedActive &&
+    !isSpecsActive &&
+      !isArchivedActive &&
       !isSettingsActive &&
       !isTerminalTabActive &&
       !isIssueTabActive,
   );
   let effectiveActiveTabId = $derived(
-    isArchivedActive
-      ? PROJECT_ARCHIVED_TAB_ID
-      : isSettingsActive
-        ? PROJECT_SETTINGS_TAB_ID
-        : isTerminalTabActive || isIssueTabActive
-          ? activeTabId
-          : DEFAULT_TAB_ID,
+    isSpecsActive
+      ? PROJECT_SPECS_TAB_ID
+      : isArchivedActive
+        ? PROJECT_ARCHIVED_TAB_ID
+        : isSettingsActive
+          ? PROJECT_SETTINGS_TAB_ID
+          : isTerminalTabActive || isIssueTabActive
+            ? activeTabId
+            : DEFAULT_TAB_ID,
   );
   let newTabMenuItems = $derived(
     buildProjectNewTabMenuItems({
@@ -374,17 +380,23 @@
     await cancelPromise;
   }
 
-  async function handleDeleteSpecFromTab(specId) {
+  async function handleDeleteSpec(specId) {
     const matchingTabs = issueTabs.filter((tab) => tab.specId === specId);
     for (const tab of matchingTabs) {
       await issueRunnerRefs[tab.id]?.cancelActiveGeneration?.();
     }
     const deleted = await onDeleteIssueSpec?.(specId);
-    if (deleted === false) return;
+    if (
+      deleted === false ||
+      (deleted && typeof deleted === "object" && deleted.ok === false)
+    ) {
+      return deleted;
+    }
     for (const tab of matchingTabs) {
       delete issueRunnerRefs[tab.id];
     }
     terminalsStore.removeProjectIssueTabsForSpec(specId);
+    return deleted ?? true;
   }
 </script>
 
@@ -436,7 +448,21 @@
     onNewTerminal={() => terminalsStore.openProjectTerminalTab(project)}
   />
 
-  {#if isArchivedActive}
+  {#if isSpecsActive}
+    <ProjectSpecsTab
+      {project}
+      specs={issueSpecs}
+      loading={issueSpecsLoading}
+      error={issueSpecsError}
+      {connectorStatus}
+      {githubAccounts}
+      onNewTask={(spec) => terminalsStore.openProjectIssueTab(project, spec)}
+      onCreateSpec={onCreateIssueSpec}
+      onUpdateSpec={onUpdateIssueSpec}
+      onDeleteSpec={handleDeleteSpec}
+      {onOpenSettings}
+    />
+  {:else if isArchivedActive}
     <ProjectArchivedTab
       items={archivedTasks}
       loading={archivedLoading}
@@ -522,7 +548,7 @@
             ? () => onEditIssueSpec(resolvedSpec)
             : undefined}
           onDelete={onDeleteIssueSpec
-            ? () => handleDeleteSpecFromTab(resolvedSpec.id)
+            ? () => handleDeleteSpec(resolvedSpec.id)
             : undefined}
           {onOpenSettings}
           {onIssueCreated}

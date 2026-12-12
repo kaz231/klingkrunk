@@ -1,0 +1,392 @@
+<script>
+  import { onDestroy, onMount } from "svelte";
+  import {
+    ActionMenu,
+    Alert,
+    ALERT_SIZE,
+    ALERT_VARIANT,
+    Badge,
+    BADGE_SIZE,
+    BADGE_VARIANT,
+    Button,
+    BUTTON_SIZE,
+    BUTTON_VARIANT,
+    Dialog,
+  } from "$lib/ui";
+  import {
+    detectCodingAgents,
+    listCodingAgentModels,
+  } from "./api/workflows.js";
+  import { loadDynamicAgentModels } from "./codingAgents.js";
+  import { isConnectorConnected } from "./connectors.js";
+  import { isGithubHosting, isJiraHosting } from "./issueHosting.js";
+  import IssueSpecEditor from "./issueSpecs/IssueSpecEditor.svelte";
+  import {
+    buildProjectSpecItemMenuItems,
+    filterIssueSpecsForProject,
+    formatProjectSpecAgentLabel,
+    formatProjectSpecTitle,
+    resolveActionErrorMessage,
+  } from "./projectPageHelpers.js";
+
+  const EDITOR_MODE = Object.freeze({
+    CREATE: "create",
+    EDIT: "edit",
+  });
+
+  let {
+    project = null,
+    specs = [],
+    loading = false,
+    error = "",
+    connectorStatus = null,
+    githubAccounts = [],
+    onNewTask,
+    onCreateSpec,
+    onUpdateSpec,
+    onDeleteSpec,
+    onOpenSettings,
+  } = $props();
+
+  let editorMode = $state(null);
+  let editingSpecId = $state(null);
+  let saving = $state(false);
+  let detectedAgents = $state([]);
+  let agentModels = $state({});
+  let pendingDeleteSpec = $state(null);
+  let deletingSpec = $state(false);
+  let actionError = $state("");
+  let lastProjectId = null;
+  let disposed = false;
+
+  onDestroy(() => {
+    disposed = true;
+  });
+
+  onMount(async () => {
+    try {
+      const agents = await detectCodingAgents();
+      if (disposed) return;
+      detectedAgents = Array.isArray(agents) ? agents : [];
+      loadDynamicAgentModels(
+        detectedAgents,
+        listCodingAgentModels,
+        (id, list) => {
+          agentModels = { ...agentModels, [id]: list };
+        },
+        () => disposed,
+      );
+    } catch {
+      if (!disposed) detectedAgents = [];
+    }
+  });
+
+  let editorProjects = $derived(project ? [project] : []);
+  let projectSpecs = $derived(
+    filterIssueSpecsForProject(specs, project?.id ?? null),
+  );
+  let editingSpec = $derived(
+    editingSpecId != null
+      ? (projectSpecs.find((s) => s.id === editingSpecId) ?? null)
+      : null,
+  );
+  let isEditorOpen = $derived(
+    editorMode === EDITOR_MODE.CREATE ||
+      (editorMode === EDITOR_MODE.EDIT && Boolean(editingSpec)),
+  );
+  let displayedError = $derived(actionError || error);
+  let atlassianConnected = $derived(isConnectorConnected(connectorStatus));
+  let atlassianHasWriteScope = $derived(
+    Boolean(connectorStatus?.has_jira_write_scope),
+  );
+  let githubConnected = $derived(githubAccounts.some(isConnectorConnected));
+
+  $effect(() => {
+    const projectId = project?.id ?? null;
+    if (projectId !== lastProjectId) {
+      lastProjectId = projectId;
+      editorMode = null;
+      editingSpecId = null;
+      saving = false;
+      pendingDeleteSpec = null;
+      deletingSpec = false;
+      actionError = "";
+    }
+  });
+
+  function openCreateEditor() {
+    actionError = "";
+    editingSpecId = null;
+    editorMode = EDITOR_MODE.CREATE;
+  }
+
+  function openEditEditor(spec) {
+    if (!spec) return;
+    actionError = "";
+    editingSpecId = spec.id;
+    editorMode = EDITOR_MODE.EDIT;
+  }
+
+  function closeEditor() {
+    editorMode = null;
+    editingSpecId = null;
+  }
+
+  function handleNewTask(spec) {
+    if (!spec) return;
+    actionError = "";
+    onNewTask?.(spec);
+  }
+
+  function requestDeleteSpec(spec) {
+    if (!spec || deletingSpec) return;
+    actionError = "";
+    pendingDeleteSpec = spec;
+  }
+
+  async function handleSaveSpec(input) {
+    actionError = "";
+    saving = true;
+    try {
+      if (editorMode === EDITOR_MODE.EDIT && editingSpec) {
+        await onUpdateSpec?.(editingSpec.id, input);
+      } else {
+        await onCreateSpec?.(input);
+      }
+      closeEditor();
+    } finally {
+      if (!disposed) {
+        saving = false;
+      }
+    }
+  }
+
+  async function handleConfirmDelete() {
+    if (!pendingDeleteSpec || deletingSpec) return;
+    const targetSpec = pendingDeleteSpec;
+    deletingSpec = true;
+    actionError = "";
+    try {
+      const result = await onDeleteSpec?.(targetSpec.id);
+      if (
+        result === false ||
+        (result && typeof result === "object" && result.ok === false)
+      ) {
+        actionError = resolveActionErrorMessage(
+          result,
+          "Failed to delete spec.",
+        );
+      }
+    } catch (err) {
+      actionError = resolveActionErrorMessage(err, "Failed to delete spec.");
+    } finally {
+      if (!disposed) {
+        deletingSpec = false;
+        pendingDeleteSpec = null;
+      }
+    }
+  }
+</script>
+
+{#if isEditorOpen}
+  <div
+    class="min-h-0 flex-1 overflow-hidden"
+    role="tabpanel"
+    data-testid="project-specs-panel"
+  >
+    <IssueSpecEditor
+      spec={editorMode === EDITOR_MODE.EDIT ? editingSpec : null}
+      projects={editorProjects}
+      lockedProject={project}
+      showBackButton={true}
+      {detectedAgents}
+      {agentModels}
+      {atlassianConnected}
+      {atlassianHasWriteScope}
+      {githubConnected}
+      {saving}
+      onSave={handleSaveSpec}
+      onCancel={closeEditor}
+      {onOpenSettings}
+    />
+  </div>
+{:else}
+  <div
+    class="min-h-0 flex-1 overflow-y-auto px-ui-8 py-ui-6"
+    role="tabpanel"
+    data-testid="project-specs-panel"
+  >
+    <div class="mx-auto max-w-5xl space-y-ui-4">
+      <div class="flex flex-wrap items-center justify-between gap-ui-3">
+        <div class="flex items-center gap-ui-2">
+          <h2 class="text-ui-sm font-semibold text-text-strong">
+            Project Specs
+          </h2>
+          {#if !loading && !displayedError}
+            <Badge variant={BADGE_VARIANT.NEUTRAL} size={BADGE_SIZE.XS}>
+              {projectSpecs.length}
+            </Badge>
+          {/if}
+        </div>
+        <Button
+          variant={BUTTON_VARIANT.PRIMARY}
+          size={BUTTON_SIZE.SM}
+          data-testid="project-specs-new-button"
+          onclick={openCreateEditor}
+        >
+          <span aria-hidden="true">+</span>
+          <span>New spec</span>
+        </Button>
+      </div>
+
+      {#if displayedError}
+        <Alert
+          variant={ALERT_VARIANT.DANGER}
+          size={ALERT_SIZE.MD}
+          data-testid="project-specs-error"
+        >
+          {displayedError}
+        </Alert>
+      {/if}
+
+      {#if loading && projectSpecs.length === 0}
+        <div
+          class="rounded-ui-xl border border-border-subtle bg-surface-subtle p-ui-8 text-center text-ui-xs text-text-muted"
+          data-testid="project-specs-loading"
+        >
+          Loading project specs...
+        </div>
+      {:else if projectSpecs.length === 0}
+        <div
+          class="rounded-ui-xl border border-dashed border-border-default bg-surface-subtle p-ui-8 text-center"
+          data-testid="project-specs-empty"
+        >
+          <h3 class="text-ui-sm font-semibold text-text-primary">
+            No specs yet
+          </h3>
+          <p class="mt-ui-1 text-ui-xs text-text-muted">
+            Create an issue spec for this project to generate issues with an AI
+            agent.
+          </p>
+          <Button
+            variant={BUTTON_VARIANT.SUBTLE}
+            size={BUTTON_SIZE.SM}
+            class="mt-ui-4"
+            data-testid="project-specs-empty-new-button"
+            onclick={openCreateEditor}
+          >
+            <span aria-hidden="true">+</span>
+            <span>Add a new spec</span>
+          </Button>
+        </div>
+      {:else}
+        <ul class="space-y-ui-2-5" data-testid="project-specs-list">
+          {#each projectSpecs as spec (spec.id)}
+            {@const specTitle = formatProjectSpecTitle(spec)}
+            {@const agentLabel = formatProjectSpecAgentLabel(spec)}
+            <li
+              data-testid="project-spec-item"
+              data-spec-id={spec.id}
+              data-spec-title={specTitle}
+              class="flex items-center justify-between gap-ui-4 rounded-ui-xl border border-border-subtle bg-surface-subtle px-ui-4 py-ui-3-5 transition hover:border-border-default"
+            >
+              <div class="min-w-0 flex-1">
+                <div class="flex flex-wrap items-center gap-ui-2">
+                  <span
+                    data-testid="project-spec-title"
+                    class="truncate text-ui-sm font-medium text-text-strong"
+                    title={specTitle}
+                  >
+                    {specTitle}
+                  </span>
+                  <Badge
+                    variant={isJiraHosting(spec.issue_hosting)
+                      ? BADGE_VARIANT.ACCENT
+                      : BADGE_VARIANT.NEUTRAL}
+                    size={BADGE_SIZE.XS}
+                    class="shrink-0 uppercase"
+                  >
+                    {spec.issue_hosting}
+                  </Badge>
+                </div>
+
+                <div
+                  class="mt-ui-1 flex flex-wrap items-center gap-ui-2 text-ui-xs text-text-muted"
+                >
+                  <span data-testid="project-spec-agent">{agentLabel}</span>
+                  {#if isJiraHosting(spec.issue_hosting) && spec.jira_project_key}
+                    <span aria-hidden="true">&middot;</span>
+                    <span class="font-ui-mono text-caption text-text-subtle">
+                      {spec.jira_project_key}
+                    </span>
+                  {:else if isGithubHosting(spec.issue_hosting) && spec.github_repo}
+                    <span aria-hidden="true">&middot;</span>
+                    <span class="font-ui-mono text-caption text-text-subtle">
+                      {spec.github_repo}
+                    </span>
+                  {/if}
+                </div>
+              </div>
+
+              <div class="shrink-0">
+                <ActionMenu
+                  label={`Options for ${specTitle}`}
+                  menuId={`project-spec-actions-menu-${spec.id}`}
+                  triggerTestId="project-spec-actions-trigger"
+                  menuTestId="project-spec-actions-menu"
+                  floating={true}
+                  disabled={deletingSpec}
+                  items={buildProjectSpecItemMenuItems({
+                    spec,
+                    disabled: deletingSpec,
+                    onNewTask: handleNewTask,
+                    onEdit: openEditEditor,
+                    onDelete: requestDeleteSpec,
+                  })}
+                />
+              </div>
+            </li>
+          {/each}
+        </ul>
+      {/if}
+    </div>
+  </div>
+{/if}
+
+<Dialog
+  open={pendingDeleteSpec !== null}
+  title="Delete spec?"
+  preventClose={deletingSpec}
+  onClose={() => {
+    if (!deletingSpec) pendingDeleteSpec = null;
+  }}
+  class="max-w-md"
+  data-testid="project-spec-delete-dialog"
+>
+  <p class="text-ui-sm text-text-secondary">
+    Are you sure you want to delete
+    <span class="font-semibold text-text-strong">
+      {formatProjectSpecTitle(pendingDeleteSpec)}
+    </span>? Any open issue tabs for this spec will be closed.
+  </p>
+
+  {#snippet footer({ close })}
+    <Button
+      variant={BUTTON_VARIANT.SECONDARY}
+      size={BUTTON_SIZE.MD}
+      onclick={close}
+      disabled={deletingSpec}
+    >
+      Cancel
+    </Button>
+    <Button
+      variant={BUTTON_VARIANT.DANGER}
+      size={BUTTON_SIZE.MD}
+      onclick={handleConfirmDelete}
+      disabled={deletingSpec}
+      data-testid="project-spec-delete-confirm"
+    >
+      {deletingSpec ? "Deleting..." : "Delete"}
+    </Button>
+  {/snippet}
+</Dialog>

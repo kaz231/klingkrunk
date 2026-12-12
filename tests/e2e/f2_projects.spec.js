@@ -1428,4 +1428,200 @@ test.describe("Tier 2 — F2 Projects Boundary & Error Cases", () => {
     await expect(app.projectPage.root).toBeVisible();
     await expect(app.projectPage.nameValue).toHaveText("klingkrunk");
   });
+
+  test("T2.14 Project Specs tab lists, creates, edits, runs, and deletes project specs with locked project context", async ({
+    app,
+  }) => {
+    const githubProject = createProject({
+      id: 1,
+      name: "web-app",
+      path: "/Users/dev/Projects/web-app",
+      issue_source: "github",
+      updated_at: "2026-11-28T10:02:00Z",
+    });
+    const jiraProject = createProject({
+      id: 2,
+      name: "core-api",
+      path: "/Users/dev/Projects/core-api",
+      issue_source: "jira",
+      updated_at: "2026-11-28T10:01:00Z",
+    });
+    const existingJiraSpec = {
+      id: 201,
+      title: "Backend Feature Spec",
+      project_id: jiraProject.id,
+      project_name: jiraProject.name,
+      project_path: jiraProject.path,
+      issue_hosting: "jira",
+      jira_project_key: "ENG",
+      jira_issue_type: "Story",
+      github_repo: null,
+      labels: ["backend"],
+      title_spec: "Use imperative mood",
+      description_spec: "Include AC",
+      agent_id: "claude",
+      agent_model: "sonnet",
+      agent_effort: "medium",
+      updated_at: "2026-11-28T10:00:00Z",
+      created_at: "2026-11-28T10:00:00Z",
+    };
+
+    await app.boot(
+      createEmptySeed({
+        projects: [githubProject, jiraProject],
+        issueSpecs: [existingJiraSpec],
+        atlassianStatus: createAtlassianStatus({
+          status: "connected",
+          has_jira_write_scope: true,
+        }),
+        githubAccounts: [createGithubAccount({ id: "github-1" })],
+        codingAgents: [
+          { id: "claude", name: "Claude Code", path: "/usr/local/bin/claude" },
+        ],
+        gitInfoByPath: {
+          [githubProject.path]: createGitInfo({ branch: "main" }),
+          [jiraProject.path]: createGitInfo({ branch: "main" }),
+        },
+        githubRepoByPath: {
+          [githubProject.path]: ["acme", "web-app"],
+        },
+        jiraProjects: [{ id: "1", key: "ENG", name: "Engineering" }],
+        jiraIssueTypesByProject: {
+          ENG: [{ id: "10", name: "Story", description: null }],
+        },
+      }),
+    );
+
+    // 1. Open GitHub project with no specs -> empty state + New spec CTA
+    await app.sidebar.openProjects();
+    await app.projects.openProject("web-app");
+    await expect(app.projectPage.specsTab).toBeVisible();
+    await app.projectPage.selectSpecs();
+
+    await expect(app.projectPage.specsNewButton).toBeVisible();
+    await expect(app.projectPage.specsEmpty).toBeVisible();
+    await expect(app.projectPage.specsEmptyNewButton).toBeVisible();
+
+    // 2. Open editor from empty state -> inherited fields pre-filled and read-only, Back returns to list
+    await app.projectPage.specsEmptyNewButton.click();
+    await expect(app.projectPage.specEditorBackButton).toBeVisible();
+    await expect(app.projectPage.specProjectSelect).toHaveValue(
+      String(githubProject.id),
+    );
+    await expect(app.projectPage.specProjectSelect).toBeDisabled();
+    await expect(app.projectPage.specJiraHostingButton).toBeDisabled();
+    await expect(app.projectPage.specGithubHostingButton).toBeDisabled();
+    await expect(app.projectPage.specGithubRepoInput).toHaveValue(
+      "acme/web-app",
+    );
+    await expect(app.projectPage.specGithubRepoInput).toHaveAttribute(
+      "readonly",
+      "",
+    );
+
+    await app.projectPage.specEditorBackButton.click();
+    await expect(app.projectPage.specsEmpty).toBeVisible();
+
+    // 3. Create spec via New spec CTA -> saves and returns to list showing title & agent
+    await app.projectPage.specsNewButton.click();
+    await expect(app.projectPage.specGithubRepoInput).toHaveValue(
+      "acme/web-app",
+    );
+    await app.projectPage.specTitleInput.fill("Frontend Bug Spec");
+    await app.projectPage.specCreateButton.click();
+
+    await expect(app.projectPage.specsList).toBeVisible();
+    await expect(app.projectPage.specsItems).toHaveCount(1);
+    await expect(
+      app.projectPage.specItemTitle("Frontend Bug Spec"),
+    ).toBeVisible();
+    await expect(
+      app.projectPage.specItemAgent("Frontend Bug Spec"),
+    ).toContainText("Claude Code");
+    await expect(app.projectPage.specItem("Backend Feature Spec")).toHaveCount(
+      0,
+    );
+
+    // 4. Options menu lists New task, Edit, Delete -> Edit updates spec and returns to list
+    await app.projectPage.openSpecOptions("Frontend Bug Spec");
+    await expect(
+      app.projectPage.specOptionMenuItem("Frontend Bug Spec", "New task"),
+    ).toBeVisible();
+    await expect(
+      app.projectPage.specOptionMenuItem("Frontend Bug Spec", "Edit"),
+    ).toBeVisible();
+    await expect(
+      app.projectPage.specOptionMenuItem("Frontend Bug Spec", "Delete"),
+    ).toBeVisible();
+
+    await app.projectPage
+      .specOptionMenuItem("Frontend Bug Spec", "Edit")
+      .click();
+    await expect(app.projectPage.specEditorBackButton).toBeVisible();
+    await expect(app.projectPage.specProjectSelect).toBeDisabled();
+    await expect(app.projectPage.specGithubHostingButton).toBeDisabled();
+    await expect(app.projectPage.specGithubRepoInput).toHaveAttribute(
+      "readonly",
+      "",
+    );
+    await app.projectPage.specTitleInput.fill("Frontend Bug Spec v2");
+    await app.projectPage.specSaveChangesButton.click();
+
+    await expect(app.projectPage.specsList).toBeVisible();
+    await expect(
+      app.projectPage.specItemTitle("Frontend Bug Spec v2"),
+    ).toBeVisible();
+
+    // 5. Select New task from options menu -> opens issue tab and runs spec
+    await app.projectPage.clickSpecOption("Frontend Bug Spec v2", "New task");
+    await expect(app.projectPage.tab("Frontend Bug Spec v2")).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    const runnerPanel = app.projectPage.activeIssueSpecPanel();
+    await runnerPanel
+      .getByLabel("Describe the task")
+      .fill("Fix button alignment");
+    await runnerPanel.getByRole("button", { name: "Generate Draft" }).click();
+    await expect(runnerPanel.getByLabel("Issue Title")).toHaveValue(
+      "Draft: Fix button alignment",
+    );
+
+    // 6. Delete spec -> requires confirmation, shows error on failure without closing tab, closes tab on success
+    await app.projectPage.selectSpecs();
+    await app.projectPage.clickSpecOption("Frontend Bug Spec v2", "Delete");
+    await expect(app.projectPage.specDeleteDialog).toBeVisible();
+    await app.projectPage.specDeleteCancelButton.click();
+    await expect(app.projectPage.specDeleteDialog).toBeHidden();
+    await expect(app.projectPage.specItem("Frontend Bug Spec v2")).toHaveCount(
+      1,
+    );
+
+    await app.failCommand("delete_issue_spec", "Cannot delete spec right now", {
+      once: true,
+    });
+    await app.projectPage.clickSpecOption("Frontend Bug Spec v2", "Delete");
+    await app.projectPage.specDeleteConfirmButton.click();
+    await expect(app.projectPage.specsError).toContainText(
+      "Cannot delete spec right now",
+    );
+    await expect(app.projectPage.tab("Frontend Bug Spec v2")).toHaveCount(1);
+
+    await app.projectPage.clickSpecOption("Frontend Bug Spec v2", "Delete");
+    await app.projectPage.specDeleteConfirmButton.click();
+    await expect(app.projectPage.specsEmpty).toBeVisible();
+    await expect(app.projectPage.tab("Frontend Bug Spec v2")).toHaveCount(0);
+
+    // 7. Switching to Jira project filters Specs tab to only that project's specs
+    await app.projectPage.backToProjects();
+    await app.projects.openProject("core-api");
+    await app.projectPage.selectSpecs();
+    await expect(app.projectPage.specsItems).toHaveCount(1);
+    await expect(
+      app.projectPage.specItemTitle("Backend Feature Spec"),
+    ).toBeVisible();
+    await expect(
+      app.projectPage.specItemAgent("Backend Feature Spec"),
+    ).toHaveText("Claude Code (sonnet)");
+  });
 });

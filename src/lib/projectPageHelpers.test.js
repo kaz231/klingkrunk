@@ -1,12 +1,16 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   ARCHIVED_ITEM_FALLBACK,
+  PROJECT_ARCHIVED_TAB_ID,
+  PROJECT_EXTRA_TABS,
   PROJECT_GIT_STATUS,
   PROJECT_SETTINGS_TAB_ID,
+  PROJECT_SPECS_TAB_ID,
   buildLocalBranchOptions,
   buildProjectActionMenuItems,
   buildProjectNewTabMenuItems,
   buildProjectPageInfo,
+  buildProjectSpecItemMenuItems,
   filterArchivedTasksForProject,
   filterIssueSpecsForProject,
   formatArchivedCost,
@@ -14,6 +18,8 @@ import {
   formatArchivedTaskItem,
   formatPrLinkLabel,
   formatProjectGitBranch,
+  formatProjectSpecAgentLabel,
+  formatProjectSpecTitle,
   formatPullWarningTooltip,
   formatSlackAccountOptionLabel,
   prepareArchivedTasks,
@@ -595,5 +601,98 @@ describe("resolveActionErrorMessage", () => {
     expect(
       resolveActionErrorMessage({ ok: false, error: "" }, "Fallback message"),
     ).toBe("Fallback message");
+  });
+});
+
+describe("Project Specs tab helpers", () => {
+  it("exports PROJECT_EXTRA_TABS including Specs, Archived, and Settings", () => {
+    expect(PROJECT_SPECS_TAB_ID).toBe("specs");
+    expect(PROJECT_EXTRA_TABS).toEqual([
+      { id: PROJECT_SPECS_TAB_ID, label: "Specs" },
+      { id: PROJECT_ARCHIVED_TAB_ID, label: "Archived" },
+      { id: PROJECT_SETTINGS_TAB_ID, label: "Settings" },
+    ]);
+  });
+
+  it("formats spec titles and configured agent labels with safe fallbacks", () => {
+    expect(formatProjectSpecTitle({ title: "  Backend Story  " })).toBe(
+      "Backend Story",
+    );
+    expect(formatProjectSpecTitle({ title: "   " })).toBe("Untitled Spec");
+    expect(formatProjectSpecTitle(null)).toBe("Untitled Spec");
+
+    expect(
+      formatProjectSpecAgentLabel({
+        agent_id: "claude",
+        agent_model: "sonnet",
+      }),
+    ).toBe("Claude Code (sonnet)");
+    expect(
+      formatProjectSpecAgentLabel({
+        agent_id: "antigravity",
+        agent_model: "gemini-4",
+      }),
+    ).toBe("Antigravity (gemini-4)");
+    expect(
+      formatProjectSpecAgentLabel({ agent_id: "claude", agent_model: "" }),
+    ).toBe("Claude Code");
+    expect(formatProjectSpecAgentLabel({ agent_id: "custom-agent" })).toBe(
+      "custom-agent",
+    );
+    expect(formatProjectSpecAgentLabel({ agent_id: "" })).toBe("—");
+    expect(formatProjectSpecAgentLabel(null)).toBe("—");
+  });
+
+  it("builds spec item options menu with New task, Edit, and Delete actions", () => {
+    const spec = { id: 101, title: "Backend Story" };
+    const onNewTask = vi.fn();
+    const onEdit = vi.fn();
+    const onDelete = vi.fn();
+
+    const items = buildProjectSpecItemMenuItems({
+      spec,
+      onNewTask,
+      onEdit,
+      onDelete,
+    });
+
+    expect(items).toHaveLength(4);
+    expect(items[0]).toMatchObject({
+      id: "new-task",
+      label: "New task",
+      disabled: false,
+      testId: "project-spec-action-new-task",
+    });
+    expect(items[1]).toMatchObject({
+      id: "edit",
+      label: "Edit",
+      disabled: false,
+      testId: "project-spec-action-edit",
+    });
+    expect(items[2]).toMatchObject({
+      type: ACTION_MENU_ITEM_TYPE.SEPARATOR,
+    });
+    expect(items[3]).toMatchObject({
+      id: "delete",
+      label: "Delete",
+      variant: ACTION_MENU_ITEM_VARIANT.DANGER,
+      disabled: false,
+      testId: "project-spec-action-delete",
+    });
+
+    items[0].onSelect();
+    items[1].onSelect();
+    items[3].onSelect();
+    expect(onNewTask).toHaveBeenCalledWith(spec);
+    expect(onEdit).toHaveBeenCalledWith(spec);
+    expect(onDelete).toHaveBeenCalledWith(spec);
+
+    const disabledItems = buildProjectSpecItemMenuItems({
+      spec,
+      disabled: true,
+    });
+    expect(disabledItems[0].disabled).toBe(true);
+    expect(disabledItems[1].disabled).toBe(true);
+    expect(disabledItems[3].disabled).toBe(true);
   });
 });
