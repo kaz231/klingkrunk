@@ -16,9 +16,11 @@ import {
   within,
 } from "@testing-library/svelte";
 import ProjectPage from "./ProjectPage.svelte";
+import ProjectSettingsTab from "./ProjectSettingsTab.svelte";
 import {
   PROJECT_ARCHIVED_TAB_ID,
   PROJECT_ISSUES_TAB_ID,
+  PROJECT_SETTINGS_TAB_ID,
 } from "./projectPageHelpers.js";
 import {
   createTerminalsStore,
@@ -175,7 +177,12 @@ describe("ProjectPage.svelte", () => {
     expect(
       within(header).getByTestId("project-page-branch").textContent?.trim(),
     ).toBe("main");
-    expect(within(header).getByLabelText("Issue source:").value).toBe("jira");
+    expect(
+      within(header).queryByTestId("project-page-issue-source"),
+    ).toBeNull();
+    expect(
+      within(header).queryByTestId("project-issue-source-error"),
+    ).toBeNull();
     expect(
       within(header).getByRole("button", { name: "Open Workflows" }),
     ).toBeTruthy();
@@ -318,7 +325,7 @@ describe("ProjectPage.svelte", () => {
     ).toBe(false);
   });
 
-  it("displays saved issue source, calls onUpdateIssueSource, and shows error with rollback on failure", async () => {
+  it("displays saved issue source in Settings tab, updates Issues tab, calls onUpdateIssueSource, and shows error with rollback on failure", async () => {
     let resolveSave;
     const pendingSave = new Promise((res) => {
       resolveSave = res;
@@ -336,7 +343,14 @@ describe("ProjectPage.svelte", () => {
       },
     });
 
-    const select = screen.getByLabelText("Issue source:");
+    const tablist = screen.getByRole("tablist", { name: "Project tabs" });
+    expect(within(tablist).getByRole("tab", { name: "Issues" })).toBeTruthy();
+    await fireEvent.click(
+      within(tablist).getByRole("tab", { name: "Settings" }),
+    );
+
+    const panel = screen.getByTestId("project-settings-panel");
+    const select = within(panel).getByLabelText("Issue source");
     expect(select.value).toBe("github");
 
     await fireEvent.change(select, { target: { value: "jira" } });
@@ -351,14 +365,30 @@ describe("ProjectPage.svelte", () => {
     });
     expect(select.hasAttribute("disabled")).toBe(false);
     expect(select.value).toBe("jira");
+    expect(within(tablist).queryByRole("tab", { name: "Issues" })).toBeNull();
 
     await fireEvent.change(select, { target: { value: "github" } });
     await vi.waitFor(() => {
       expect(
-        screen.getByTestId("project-issue-source-error").textContent,
+        within(panel).getByTestId("project-issue-source-error").textContent,
       ).toContain("Invalid issue source");
     });
     expect(select.value).toBe("jira");
+  });
+
+  it("disables issue source selector in Settings tab when project ID is missing", async () => {
+    const { rerender } = render(ProjectSettingsTab, {
+      props: {
+        project: { ...sampleProject, id: null },
+      },
+    });
+
+    const panel = screen.getByTestId("project-settings-panel");
+    const select = within(panel).getByLabelText("Issue source");
+    expect(select.hasAttribute("disabled")).toBe(true);
+
+    await rerender({ project: null });
+    expect(select.hasAttribute("disabled")).toBe(true);
   });
 
   it("ignores stale issue source save failure after switching to another project", async () => {
@@ -367,6 +397,9 @@ describe("ProjectPage.svelte", () => {
       rejectSave = rej;
     });
     const onUpdateIssueSource = vi.fn().mockReturnValueOnce(pendingSave);
+    const terminalsStore = createTerminalsStore();
+    terminalsStore.selectProjectTab(1, PROJECT_SETTINGS_TAB_ID);
+    terminalsStore.selectProjectTab(2, PROJECT_SETTINGS_TAB_ID);
 
     const { rerender } = render(ProjectPage, {
       props: {
@@ -374,9 +407,11 @@ describe("ProjectPage.svelte", () => {
         gitInfo: { is_repo: true, branch: "main", is_detached: false },
         onUpdateIssueSource,
       },
+      context: new Map([[TERMINALS_CONTEXT_KEY, terminalsStore]]),
     });
 
-    const select = screen.getByLabelText("Issue source:");
+    const panel = screen.getByTestId("project-settings-panel");
+    const select = within(panel).getByLabelText("Issue source");
     await fireEvent.change(select, { target: { value: "github" } });
     expect(select.hasAttribute("disabled")).toBe(true);
 
@@ -391,15 +426,22 @@ describe("ProjectPage.svelte", () => {
       gitInfo: { is_repo: true, branch: "main", is_detached: false },
       onUpdateIssueSource,
     });
-    expect(select.hasAttribute("disabled")).toBe(false);
-    expect(select.value).toBe("github");
+    const nextSelect = within(
+      screen.getByTestId("project-settings-panel"),
+    ).getByLabelText("Issue source");
+    expect(nextSelect.hasAttribute("disabled")).toBe(false);
+    expect(nextSelect.value).toBe("github");
 
     // Stale rejection from project 1 must not show error or overwrite project 2's value
     rejectSave(new Error("Stale project 1 error"));
     await Promise.resolve();
     await Promise.resolve();
-    expect(screen.queryByTestId("project-issue-source-error")).toBeNull();
-    expect(select.value).toBe("github");
+    expect(
+      within(screen.getByTestId("project-settings-panel")).queryByTestId(
+        "project-issue-source-error",
+      ),
+    ).toBeNull();
+    expect(nextSelect.value).toBe("github");
   });
 
   it("renders Archived tab next to Overview, displays sorted archived items, handles missing optionals, and opens TaskView", async () => {
@@ -1124,7 +1166,9 @@ describe("ProjectPage.svelte", () => {
     );
 
     const panel = screen.getByTestId("project-settings-panel");
-    expect(within(panel).queryByRole("combobox")).toBeNull();
+    expect(within(panel).queryByLabelText("GitHub Account")).toBeNull();
+    expect(within(panel).queryByLabelText("Slack Workspace")).toBeNull();
+    expect(within(panel).getByLabelText("Issue source")).toBeTruthy();
 
     await fireEvent.click(
       within(panel).getByRole("button", {

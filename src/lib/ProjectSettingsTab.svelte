@@ -1,28 +1,45 @@
 <script>
   import { Alert, ALERT_SIZE, ALERT_VARIANT } from "$lib/ui";
+  import {
+    ISSUE_SOURCE_OPTIONS,
+    normalizeIssueSource,
+  } from "./issueHosting.js";
   import { formatSlackAccountOptionLabel } from "./projectPageHelpers.js";
 
   const baseId = $props.id();
+  const issueSourceSelectId = `${baseId}-issue-source`;
   const githubSelectId = `${baseId}-github`;
   const slackSelectId = `${baseId}-slack`;
 
   let {
     project = null,
+    issueSource = normalizeIssueSource(project?.issue_source),
     githubAccounts = [],
     slackAccounts = [],
+    savingIssueSource = false,
+    issueSourceError = "",
     savingGithub = false,
     savingSlack = false,
     connectorError = "",
+    onIssueSourceChange,
     onAssignGithubAccount,
     onAssignSlackAccount,
     onOpenSettings,
   } = $props();
 
+  let issueSourceSelectEl = $state(null);
   let githubSelectEl = $state(null);
   let slackSelectEl = $state(null);
 
   let selectedGithubId = $derived(project?.github_connector_id ?? "");
   let selectedSlackId = $derived(project?.slack_connector_id ?? "");
+
+  $effect(() => {
+    void issueSourceError;
+    if (issueSourceSelectEl && !savingIssueSource) {
+      issueSourceSelectEl.value = issueSource;
+    }
+  });
 
   $effect(() => {
     void connectorError;
@@ -45,6 +62,51 @@
   data-testid="project-settings-panel"
 >
   <div class="mx-auto max-w-4xl space-y-ui-4">
+    <section
+      class="rounded-ui-xl border border-border-subtle bg-surface-subtle p-ui-6"
+    >
+      <h2 class="text-ui-sm font-semibold text-text-strong">Issue Source</h2>
+      <p class="mt-ui-1 text-ui-xs text-text-muted">
+        Choose whether issues and tasks for this project use Jira or GitHub.
+      </p>
+
+      {#if issueSourceError}
+        <Alert
+          variant={ALERT_VARIANT.DANGER}
+          size={ALERT_SIZE.SM}
+          class="mt-ui-4"
+          data-testid="project-issue-source-error"
+        >
+          {issueSourceError}
+        </Alert>
+      {/if}
+
+      <div class="mt-ui-5 flex flex-wrap items-center justify-between gap-ui-3">
+        <label
+          for={issueSourceSelectId}
+          class="text-ui-xs font-medium text-text-primary"
+        >
+          Issue source
+        </label>
+        <select
+          bind:this={issueSourceSelectEl}
+          id={issueSourceSelectId}
+          data-testid="project-page-issue-source"
+          value={issueSource}
+          disabled={savingIssueSource || !project?.id}
+          onchange={(event) =>
+            onIssueSourceChange?.(
+              normalizeIssueSource(event.currentTarget.value),
+            )}
+          class="min-w-56 cursor-pointer rounded-ui-md border border-border-default bg-surface-base px-ui-2-5 py-ui-1-5 text-ui-xs text-text-primary transition focus:border-accent-primary focus:ring-2 focus:ring-focus-ring focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          {#each ISSUE_SOURCE_OPTIONS as option (option.value)}
+            <option value={option.value}>{option.label}</option>
+          {/each}
+        </select>
+      </div>
+    </section>
+
     <section
       class="rounded-ui-xl border border-border-subtle bg-surface-subtle p-ui-6"
     >
