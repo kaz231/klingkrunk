@@ -115,6 +115,19 @@ impl TerminalState {
         Ok(())
     }
 
+    /// Terminates and removes all active PTY sessions (used on application exit).
+    pub fn close_all(&self) {
+        let drained: Vec<TerminalSession> = self
+            .sessions
+            .lock()
+            .map(|mut sessions| sessions.drain().map(|(_, session)| session).collect())
+            .unwrap_or_default();
+        for mut session in drained {
+            let _ = session.child.kill();
+            let _ = session.child.wait();
+        }
+    }
+
     pub fn spawn_shell(
         &self,
         id: String,
@@ -824,5 +837,33 @@ mod tests {
             "expected output from mock shell adapter, got: {}",
             String::from_utf8_lossy(&sink.output.lock().unwrap())
         );
+    }
+
+    #[test]
+    fn test_close_all_terminates_and_clears_all_sessions() {
+        let state = TerminalState::new();
+        let sink = Arc::new(RecordingSink::new()) as Arc<dyn TerminalEventSink>;
+
+        for id in ["exit-cleanup-1", "exit-cleanup-2"] {
+            state
+                .spawn_pty(
+                    id.to_string(),
+                    None,
+                    "/bin/sh",
+                    &["-c".to_string(), "sleep 30".to_string()],
+                    &[],
+                    80,
+                    24,
+                    None,
+                    Arc::clone(&sink),
+                )
+                .unwrap();
+            assert!(state.has_session(id));
+        }
+
+        state.close_all();
+
+        assert!(!state.has_session("exit-cleanup-1"));
+        assert!(!state.has_session("exit-cleanup-2"));
     }
 }

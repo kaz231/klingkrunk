@@ -1,10 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render, screen } from "@testing-library/svelte";
 import { tick } from "svelte";
-import StepLogsDrawer, {
-  STEP_STATUS,
-  STEP_TYPE,
-} from "./StepLogsDrawer.svelte";
+import StepLogsDrawer, { STEP_TYPE } from "./StepLogsDrawer.svelte";
+import { STEP_STATUS } from "../stepStatus.js";
 
 function makeStep(overrides = {}) {
   return {

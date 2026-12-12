@@ -682,6 +682,7 @@ pub(crate) mod test_fixtures {
             mcp: Arc::clone(&mcp) as Arc<dyn WorkflowMcpBridge>,
             hooks,
             review_queue: Arc::new(super::ReviewExecutionQueue::new()),
+            process_registry: Arc::new(crate::process_registry::ProcessRegistry::new()),
         };
 
         TestRunnerHarness {

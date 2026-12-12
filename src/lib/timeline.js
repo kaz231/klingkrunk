@@ -1,5 +1,6 @@
 // @ts-check
 import { formatDuration, parseTimestampMs } from "./date.js";
+import { isRetryableFailureStatus, STEP_STATUS } from "./stepStatus.js";
 
 export const STEP_TYPE_CREATE_PR = "create_pull_request";
 export const STEP_TYPE_PR_REVIEW = "pr_review";
@@ -135,8 +136,10 @@ export function groupReviewSubWorkflows(steps, telemetryByStep = {}) {
       pickBoundaryTimestamp(subSteps, "started_at", "min") ??
       bucket.reviewStep.started_at ??
       null;
-    const isInProgress = subSteps.some((s) => s?.status === "in_progress");
-    const hasFailed = subSteps.some((s) => s?.status === "failed");
+    const isInProgress = subSteps.some(
+      (s) => s?.status === STEP_STATUS.IN_PROGRESS,
+    );
+    const hasFailed = subSteps.some((s) => isRetryableFailureStatus(s?.status));
     const isFinished =
       !isInProgress &&
       subSteps.length > 0 &&
@@ -317,8 +320,10 @@ export function groupManualSubWorkflows(steps, telemetryByStep = {}) {
       pickBoundaryTimestamp(subSteps, "started_at", "min") ??
       bucket.entryStep.started_at ??
       null;
-    const isInProgress = subSteps.some((s) => s?.status === "in_progress");
-    const hasFailed = subSteps.some((s) => s?.status === "failed");
+    const isInProgress = subSteps.some(
+      (s) => s?.status === STEP_STATUS.IN_PROGRESS,
+    );
+    const hasFailed = subSteps.some((s) => isRetryableFailureStatus(s?.status));
     const isFinished =
       !isInProgress &&
       subSteps.length > 0 &&
@@ -543,9 +548,11 @@ export function deriveTimelineModel({
     "min",
   );
   const isWorkflowInProgress = executionSteps.some(
-    (s) => s?.status === "in_progress",
+    (s) => s?.status === STEP_STATUS.IN_PROGRESS,
   );
-  const hasWorkflowFailed = executionSteps.some((s) => s?.status === "failed");
+  const hasWorkflowFailed = executionSteps.some((s) =>
+    isRetryableFailureStatus(s?.status),
+  );
   const isWorkflowFinished =
     !isWorkflowInProgress &&
     executionSteps.length > 0 &&
@@ -623,8 +630,8 @@ export function canResumeSession(
     Boolean(worktreePath) &&
     Boolean(hasResumeHandler) &&
     Boolean(stepTelemetry?.claude_session_id?.trim()) &&
-    (step?.status === "completed" ||
-      step?.status === "failed" ||
+    (step?.status === STEP_STATUS.COMPLETED ||
+      isRetryableFailureStatus(step?.status) ||
       step?.status === "stopped")
   );
 }

@@ -1271,6 +1271,30 @@ fn reconstruct_workflow_execution_step(
                 if let Ok(cfg) = serde_json::from_str::<workflow_spec::MakefileStepConfig>(raw) {
                     return Ok(Some(build_makefile_exec_step(s, cfg, slack_notification)));
                 }
+                if let Ok(val) = serde_json::from_str::<serde_json::Value>(raw)
+                    && let Some(cmd) = val
+                        .get("command")
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .filter(|c| !c.is_empty())
+                {
+                    return Ok(Some(WorkflowExecutionStep {
+                        step_key: s.step_key.clone(),
+                        step_type: "script".to_string(),
+                        title: s.title.clone(),
+                        command: cmd.to_string(),
+                        agent_config: None,
+                        github_config: None,
+                        commit_push_config: None,
+                        create_pr_config: None,
+                        update_pr_description_config: None,
+                        js_script_config: None,
+                        js_install_config: None,
+                        makefile_config: None,
+                        slack_notification,
+                        issue_update: None,
+                    }));
+                }
             }
 
             let cmd = s.subtitle.as_deref().unwrap_or("").trim();
@@ -1706,6 +1730,7 @@ pub struct WorkflowRunner {
     pub mcp: Arc<dyn WorkflowMcpBridge>,
     pub hooks: Arc<dyn ClaudeHooksPreparer>,
     pub review_queue: Arc<ReviewExecutionQueue>,
+    pub process_registry: Arc<crate::process_registry::ProcessRegistry>,
 }
 
 impl WorkflowRunner {
@@ -1946,6 +1971,28 @@ impl WorkflowRunner {
         });
 
         Ok(notify_step)
+    }
+
+    pub fn retry_issue_update(
+        &self,
+        task_id: i64,
+        step_key: String,
+    ) -> Result<db::TaskStep, String> {
+        let (issue_update_step, parent_step, cfg) =
+            super::issue_update_step::prepare_issue_update_retry(self, task_id, &step_key)?;
+
+        let runner = self.clone();
+        std::thread::spawn(move || {
+            let _ = super::issue_update_step::run_issue_update_sidekick(
+                &runner,
+                task_id,
+                &parent_step.step_key,
+                &parent_step.status,
+                &cfg,
+            );
+        });
+
+        Ok(issue_update_step)
     }
 
     /// Starts a PR review sub-workflow execution for a detected GitHub review.
@@ -3864,6 +3911,7 @@ mod tests {
                 settings_path: None,
             }),
             review_queue: Arc::new(super::ReviewExecutionQueue::new()),
+            process_registry: Arc::new(crate::process_registry::ProcessRegistry::new()),
         };
 
         let marker = tmp.path().join("step2_must_not_run.txt");
@@ -3949,6 +3997,7 @@ mod tests {
                 settings_path: None,
             }),
             review_queue: Arc::new(super::ReviewExecutionQueue::new()),
+            process_registry: Arc::new(crate::process_registry::ProcessRegistry::new()),
         };
         poisoned_runner.execute_workflow_sequence(999, wt_str, vec![steps[1].clone()]);
         assert!(
@@ -4838,5 +4887,226 @@ mod tests {
         assert_eq!(step2.status, "pending");
         assert!(step2.started_at.is_none());
         assert!(step2.completed_at.is_none());
+    }
+
+    #[test]
+    fn reconstruct_retry_workflow_steps_recovers_reconciled_interrupted_steps_and_sidekicks() {
+        let h = build_test_runner_harness();
+        let task_id = {
+            let mut conn = h.conn.lock().unwrap();
+            let task = seed_setup_test_task(&conn);
+
+            // Seed main workflow (plain script in_progress + ai_agent pending + sidekicks in_progress)
+            db::upsert_task_step_with_config(
+                &conn,
+                task.id,
+                "workflow_step_1",
+                "script",
+                "Build",
+                db::STEP_STATUS_IN_PROGRESS,
+                Some("pnpm build"),
+                "Building...\n",
+                None,
+                true,
+                false,
+            )
+            .unwrap();
+            db::upsert_task_step_with_config(
+                &conn,
+                task.id,
+                "workflow_step_2",
+                "ai_agent",
+                "Implement",
+                db::STEP_STATUS_PENDING,
+                Some("Claude Code"),
+                "",
+                Some(
+                    &serde_json::to_string(&workflow_spec::AiAgentConfig {
+                        agent: "claude".to_string(),
+                        prompt: "Implement feature".to_string(),
+                        model: Some("sonnet".to_string()),
+                        effort: None,
+                        permission_mode: String::new(),
+                        sandbox: false,
+                        interactive: false,
+                    })
+                    .unwrap(),
+                ),
+                false,
+                false,
+            )
+            .unwrap();
+            db::upsert_task_step_with_config(
+                &conn,
+                task.id,
+                "workflow_step_1_notify",
+                "slack_notification",
+                "Slack → C123",
+                db::STEP_STATUS_IN_PROGRESS,
+                Some("C123"),
+                "Sending...\n",
+                Some(
+                    &serde_json::to_string(&workflow_spec::SlackNotificationTaskConfig {
+                        channel_id: "C123".to_string(),
+                        message_template: "Build done".to_string(),
+                        parent_step_key: "workflow_step_1".to_string(),
+                        sent_message: None,
+                        workspace_name: None,
+                    })
+                    .unwrap(),
+                ),
+                true,
+                false,
+            )
+            .unwrap();
+            db::upsert_task_step_with_config(
+                &conn,
+                task.id,
+                "workflow_step_1_issue_update",
+                "issue_update",
+                "Issue → In Review",
+                db::STEP_STATUS_IN_PROGRESS,
+                Some("Updating"),
+                "",
+                Some(
+                    &serde_json::to_string(&workflow_spec::IssueUpdateTaskConfig {
+                        status: "In Review".to_string(),
+                        assign_to_me: true,
+                        skip_if_failed: true,
+                        status_condition: String::new(),
+                        parent_step_key: "workflow_step_1".to_string(),
+                        provider: Some("github".to_string()),
+                        issue_key: Some("#128".to_string()),
+                        assigned_user: None,
+                        error: None,
+                    })
+                    .unwrap(),
+                ),
+                true,
+                false,
+            )
+            .unwrap();
+
+            // Seed queued PR review sub-workflow (all child steps pending)
+            db::upsert_task_step_with_config(
+                &conn,
+                task.id,
+                "review_55_step_0",
+                workflow_spec::STEP_TYPE_PR_REVIEW,
+                "PR Review",
+                db::STEP_STATUS_COMPLETED,
+                Some("@reviewer"),
+                "Fix tests",
+                None,
+                true,
+                true,
+            )
+            .unwrap();
+            db::upsert_task_step_with_config(
+                &conn,
+                task.id,
+                "review_55_step_1",
+                "script",
+                "Fix tests",
+                db::STEP_STATUS_PENDING,
+                Some("pnpm test"),
+                "",
+                None,
+                false,
+                false,
+            )
+            .unwrap();
+
+            // Seed queued manual sub-workflow (all child steps pending)
+            db::upsert_task_step_with_config(
+                &conn,
+                task.id,
+                "manual_3_step_0",
+                workflow_spec::STEP_TYPE_PR_MANUAL,
+                "Manual Run",
+                db::STEP_STATUS_COMPLETED,
+                Some("Lint"),
+                "",
+                None,
+                true,
+                true,
+            )
+            .unwrap();
+            db::upsert_task_step_with_config(
+                &conn,
+                task.id,
+                "manual_3_step_1",
+                "script",
+                "Run lint",
+                db::STEP_STATUS_PENDING,
+                Some("pnpm lint"),
+                "",
+                None,
+                false,
+                false,
+            )
+            .unwrap();
+
+            let summary = db::reconcile_interrupted_task_steps(&mut conn).unwrap();
+            assert_eq!(summary.in_progress_reconciled, 3);
+            assert_eq!(summary.queued_sub_workflows_reconciled, 2);
+
+            task.id
+        };
+
+        let steps = {
+            let conn = h.conn.lock().unwrap();
+            db::list_task_steps(&conn, task_id).unwrap()
+        };
+
+        // Main workflow retry recovers preserved script command from config_json + downstream ai_agent + sidekicks
+        let main_retry = reconstruct_retry_workflow_steps(&steps, None).unwrap();
+        assert_eq!(main_retry.len(), 2);
+        assert_eq!(main_retry[0].step_key, "workflow_step_1");
+        assert_eq!(main_retry[0].command, "pnpm build");
+        assert!(main_retry[0].slack_notification.is_some());
+        assert!(main_retry[0].issue_update.is_some());
+        assert_eq!(main_retry[1].step_key, "workflow_step_2");
+        assert_eq!(
+            main_retry[1].agent_config.as_ref().unwrap().prompt,
+            "Implement feature"
+        );
+
+        // Reconciled queued review sub-workflow retry recovers preserved script command
+        let review_retry =
+            reconstruct_retry_workflow_steps(&steps, Some("review_55_step_1")).unwrap();
+        assert_eq!(review_retry.len(), 1);
+        assert_eq!(review_retry[0].step_key, "review_55_step_1");
+        assert_eq!(review_retry[0].command, "pnpm test");
+
+        // Reconciled queued manual sub-workflow retry recovers preserved script command
+        let manual_retry =
+            reconstruct_retry_workflow_steps(&steps, Some("manual_3_step_1")).unwrap();
+        assert_eq!(manual_retry.len(), 1);
+        assert_eq!(manual_retry[0].step_key, "manual_3_step_1");
+        assert_eq!(manual_retry[0].command, "pnpm lint");
+
+        // Slack & issue_update sidekick retry preparation succeeds on reconciled steps
+        let (slack_step, slack_parent, slack_cfg) =
+            super::super::slack_step::prepare_slack_notification_retry(
+                &h.runner,
+                task_id,
+                "workflow_step_1_notify",
+            )
+            .unwrap();
+        assert_eq!(slack_step.status, db::STEP_STATUS_INTERRUPTED);
+        assert_eq!(slack_parent.step_key, "workflow_step_1");
+        assert_eq!(slack_cfg.channel_id, "C123");
+
+        let (upd_step, upd_parent, upd_cfg) =
+            super::super::issue_update_step::prepare_issue_update_retry(
+                &h.runner,
+                task_id,
+                "workflow_step_1_issue_update",
+            )
+            .unwrap();
+        assert_eq!(upd_step.status, db::STEP_STATUS_INTERRUPTED);
+        assert_eq!(upd_parent.step_key, "workflow_step_1");
+        assert_eq!(upd_cfg.status, "In Review");
     }
 }

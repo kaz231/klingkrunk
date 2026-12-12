@@ -179,13 +179,19 @@ impl WorkflowMcpBridge for FailingSlackMcpBridge {
     fn update_issue(
         &self,
         _project_id: i64,
-        _issue_source: &str,
-        _issue_key: &str,
+        issue_source: &str,
+        issue_key: &str,
         _issue_url: Option<&str>,
-        _target_status: &str,
+        target_status: &str,
         _assign_to_me: bool,
     ) -> Result<klingkrunk_app_lib::issue_update::IssueUpdateOutcome, String> {
-        unreachable!()
+        Ok(klingkrunk_app_lib::issue_update::IssueUpdateOutcome {
+            provider: issue_source.to_string(),
+            issue_key: issue_key.to_string(),
+            status: target_status.to_string(),
+            assigned_user: None,
+            details: format!("Issue transitioned to {target_status}"),
+        })
     }
 }
 
@@ -327,6 +333,7 @@ fn workflow_multi_step_fail_fast_retry_and_slack_sidekick() {
         mcp: Arc::clone(&mcp) as Arc<dyn WorkflowMcpBridge>,
         hooks: Arc::new(NoopClaudeHooks),
         review_queue: Arc::new(klingkrunk_app_lib::workflow_runner::ReviewExecutionQueue::new()),
+        process_registry: Arc::new(klingkrunk_app_lib::process_registry::ProcessRegistry::new()),
     };
 
     let steps = vec![
@@ -1194,6 +1201,7 @@ fn pr_review_sub_workflow_execution_fifo_isolation_and_telemetry_tracking() {
         mcp: Arc::new(FailingSlackMcpBridge::new()),
         hooks: Arc::new(NoopClaudeHooks),
         review_queue: Arc::new(ReviewExecutionQueue::new()),
+        process_registry: Arc::new(klingkrunk_app_lib::process_registry::ProcessRegistry::new()),
     };
 
     let make_review = |id: i64, author: &str, review_type: &str, count: usize| PrReviewStepConfig {
@@ -1823,6 +1831,7 @@ fn pr_sub_workflows_commit_push_and_update_github_pr_description_via_connector()
         mcp,
         hooks: Arc::new(NoopClaudeHooks),
         review_queue: Arc::new(ReviewExecutionQueue::new()),
+        process_registry: Arc::new(klingkrunk_app_lib::process_registry::ProcessRegistry::new()),
     };
 
     // 1. Trigger review sub-workflow
@@ -1956,4 +1965,332 @@ fn pr_sub_workflows_commit_push_and_update_github_pr_description_via_connector()
                 .contains("Updated Pull Request description: https://github.com/acme/web/pull/20")
         );
     }
+}
+
+#[test]
+fn reconciled_interrupted_steps_reconstruct_and_retry_end_to_end() {
+    let dir = tempdir().unwrap();
+    let repo_dir = dir.path().join("repo");
+    fs::create_dir_all(&repo_dir).unwrap();
+
+    let db_path = dir.path().join("reconcile_retry.db");
+    let mut raw_conn = Connection::open(&db_path).unwrap();
+    init_schema(&raw_conn).unwrap();
+
+    let proj = add_project(&raw_conn, repo_dir.to_str().unwrap()).unwrap();
+    let task = create_task(
+        &raw_conn,
+        &NewTask {
+            project_id: proj.id,
+            issue_provider: "github",
+            issue_repo: Some("acme/web"),
+            issue_key: "#128",
+            issue_summary: "Retry reconciled steps",
+            issue_status: Some("open"),
+            issue_priority: None,
+            issue_type: None,
+            issue_assignee: None,
+            issue_description: "desc",
+            issue_url: None,
+            worktree_name: "gh-128",
+            worktree_path: repo_dir.to_str().unwrap(),
+            additional_context: None,
+        },
+    )
+    .unwrap();
+
+    // Seed interrupted project_setup, main workflow, sidekicks, and queued review/manual branches.
+    upsert_task_step_with_config(
+        &raw_conn,
+        task.id,
+        "project_setup",
+        "script",
+        "Project setup",
+        klingkrunk_app_lib::db::STEP_STATUS_IN_PROGRESS,
+        Some("pnpm install"),
+        "Installing...\n",
+        None,
+        true,
+        false,
+    )
+    .unwrap();
+    upsert_task_step_with_config(
+        &raw_conn,
+        task.id,
+        "workflow_step_1",
+        "script",
+        "Step 1",
+        klingkrunk_app_lib::db::STEP_STATUS_COMPLETED,
+        Some("echo step1"),
+        "step1\n",
+        None,
+        true,
+        true,
+    )
+    .unwrap();
+    let slack_cfg = serde_json::json!({
+        "channel_id": "C_DEV",
+        "message_template": "Completed {{step_title}}",
+        "parent_step_key": "workflow_step_1"
+    })
+    .to_string();
+    upsert_task_step_with_config(
+        &raw_conn,
+        task.id,
+        "workflow_step_1_notify",
+        "slack_notification",
+        "Slack -> #dev",
+        klingkrunk_app_lib::db::STEP_STATUS_IN_PROGRESS,
+        Some("C_DEV"),
+        "",
+        Some(&slack_cfg),
+        true,
+        false,
+    )
+    .unwrap();
+    let issue_cfg = serde_json::json!({
+        "status": "In Review",
+        "assign_to_me": false,
+        "skip_if_failed": false,
+        "status_condition": "",
+        "parent_step_key": "workflow_step_1"
+    })
+    .to_string();
+    upsert_task_step_with_config(
+        &raw_conn,
+        task.id,
+        "workflow_step_1_issue_update",
+        "issue_update",
+        "Update issue -> In Review",
+        klingkrunk_app_lib::db::STEP_STATUS_IN_PROGRESS,
+        Some("In Review"),
+        "",
+        Some(&issue_cfg),
+        true,
+        false,
+    )
+    .unwrap();
+    upsert_task_step_with_config(
+        &raw_conn,
+        task.id,
+        "workflow_step_2",
+        "script",
+        "Step 2",
+        klingkrunk_app_lib::db::STEP_STATUS_IN_PROGRESS,
+        Some("echo recovered_main"),
+        "partial\n",
+        None,
+        true,
+        false,
+    )
+    .unwrap();
+    upsert_task_step_with_config(
+        &raw_conn,
+        task.id,
+        "workflow_step_3",
+        "script",
+        "Step 3",
+        klingkrunk_app_lib::db::STEP_STATUS_PENDING,
+        Some("echo downstream_main"),
+        "",
+        None,
+        false,
+        false,
+    )
+    .unwrap();
+    upsert_task_step_with_config(
+        &raw_conn,
+        task.id,
+        "review_99_step_0",
+        klingkrunk_app_lib::workflow_spec::STEP_TYPE_PR_REVIEW,
+        "PR Review",
+        klingkrunk_app_lib::db::STEP_STATUS_COMPLETED,
+        Some("Review"),
+        "",
+        None,
+        true,
+        true,
+    )
+    .unwrap();
+    upsert_task_step_with_config(
+        &raw_conn,
+        task.id,
+        "review_99_step_1",
+        "script",
+        "Review check",
+        klingkrunk_app_lib::db::STEP_STATUS_PENDING,
+        Some("echo recovered_review"),
+        "",
+        None,
+        false,
+        false,
+    )
+    .unwrap();
+    upsert_task_step_with_config(
+        &raw_conn,
+        task.id,
+        "manual_5_step_0",
+        klingkrunk_app_lib::workflow_spec::STEP_TYPE_PR_MANUAL,
+        "Manual run",
+        klingkrunk_app_lib::db::STEP_STATUS_COMPLETED,
+        Some("Manual"),
+        "",
+        None,
+        true,
+        true,
+    )
+    .unwrap();
+    upsert_task_step_with_config(
+        &raw_conn,
+        task.id,
+        "manual_5_step_1",
+        "script",
+        "Manual check",
+        klingkrunk_app_lib::db::STEP_STATUS_PENDING,
+        Some("echo recovered_manual"),
+        "",
+        None,
+        false,
+        false,
+    )
+    .unwrap();
+
+    // Run startup reconciliation as app restart does.
+    let summary = klingkrunk_app_lib::db::reconcile_interrupted_task_steps(&mut raw_conn).unwrap();
+    assert_eq!(summary.in_progress_reconciled, 4);
+    assert_eq!(summary.queued_sub_workflows_reconciled, 2);
+    assert!(
+        !klingkrunk_app_lib::db::get_task(&raw_conn, task.id)
+            .unwrap()
+            .unwrap()
+            .has_in_progress_step
+    );
+
+    // Verify retry reconstruction from reconciled SQLite rows.
+    let reconciled_steps = list_task_steps(&raw_conn, task.id).unwrap();
+    let main_reconstructed =
+        reconstruct_retry_workflow_steps(&reconciled_steps, Some("workflow_step_2")).unwrap();
+    assert_eq!(main_reconstructed.len(), 2);
+    assert_eq!(main_reconstructed[0].command, "echo recovered_main");
+    assert_eq!(main_reconstructed[1].command, "echo downstream_main");
+
+    let review_reconstructed =
+        reconstruct_retry_workflow_steps(&reconciled_steps, Some("review_99_step_1")).unwrap();
+    assert_eq!(review_reconstructed.len(), 1);
+    assert_eq!(review_reconstructed[0].command, "echo recovered_review");
+
+    let manual_reconstructed =
+        reconstruct_retry_workflow_steps(&reconciled_steps, Some("manual_5_step_1")).unwrap();
+    assert_eq!(manual_reconstructed.len(), 1);
+    assert_eq!(manual_reconstructed[0].command, "echo recovered_manual");
+
+    // Wire WorkflowRunner to execute retries end-to-end.
+    let conn = Arc::new(Mutex::new(raw_conn));
+    let (notify_tx, notify_rx) = mpsc::channel();
+    let events = Arc::new(RecordingWorkflowSink::new(notify_tx));
+    let repo: Arc<dyn WorkflowRepo> = Arc::new(SqliteWorkflowRepo::new(Arc::clone(&conn)));
+    let flusher = Arc::new(StepLogFlusher::new(Arc::clone(&repo)));
+    let mcp = Arc::new(FailingSlackMcpBridge::new());
+
+    let runner = WorkflowRunner {
+        repo: Arc::clone(&repo),
+        events: Arc::clone(&events) as Arc<dyn WorkflowEventSink>,
+        log_flusher: Some(Arc::clone(&flusher)),
+        terminal: Arc::new(NoopTerminalSpawner),
+        llm: Arc::new(NoopLlmCompleter),
+        pr_refresh: Arc::new(NoopPrRefresh),
+        mcp: Arc::clone(&mcp) as Arc<dyn WorkflowMcpBridge>,
+        hooks: Arc::new(NoopClaudeHooks),
+        review_queue: Arc::new(klingkrunk_app_lib::workflow_runner::ReviewExecutionQueue::new()),
+        process_registry: Arc::new(klingkrunk_app_lib::process_registry::ProcessRegistry::new()),
+    };
+
+    let wait_for_status = |target_key: &str, target_status: &str| {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while std::time::Instant::now() < deadline {
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            match notify_rx.recv_timeout(remaining) {
+                Ok((k, s)) if k == target_key && s == target_status => return,
+                Ok(_) => continue,
+                Err(e) => panic!("timed out waiting for {target_key} -> {target_status}: {e}"),
+            }
+        }
+        panic!("timed out waiting for {target_key} -> {target_status}");
+    };
+
+    // 1. Retry reconciled main workflow from workflow_step_2.
+    runner
+        .retry_workflow_steps(
+            task.id,
+            repo_dir.to_str().unwrap().to_string(),
+            Some("workflow_step_2".to_string()),
+        )
+        .unwrap();
+    wait_for_status("workflow_step_3", "completed");
+
+    // 2. Retry reconciled queued PR review branch.
+    runner
+        .retry_workflow_steps(
+            task.id,
+            repo_dir.to_str().unwrap().to_string(),
+            Some("review_99_step_1".to_string()),
+        )
+        .unwrap();
+    wait_for_status("review_99_step_1", "completed");
+
+    // 3. Retry reconciled queued manual sub-workflow branch.
+    runner
+        .retry_workflow_steps(
+            task.id,
+            repo_dir.to_str().unwrap().to_string(),
+            Some("manual_5_step_1".to_string()),
+        )
+        .unwrap();
+    wait_for_status("manual_5_step_1", "completed");
+
+    // 4. Rerun reconciled project_setup (skips cleanly without package.json).
+    let setup_step = runner
+        .start_project_setup(task.id, repo_dir.to_str().unwrap().to_string())
+        .unwrap();
+    assert_eq!(setup_step.status, "skipped");
+
+    // 5. Retry reconciled Slack notification sidekick using persisted config_json.
+    runner
+        .retry_slack_notification(task.id, "workflow_step_1_notify".to_string())
+        .unwrap();
+    wait_for_status("workflow_step_1_notify", "failed");
+    assert_eq!(mcp.slack_calls.lock().unwrap().len(), 1);
+
+    // 6. Retry reconciled issue_update sidekick using persisted config_json.
+    runner
+        .retry_issue_update(task.id, "workflow_step_1_issue_update".to_string())
+        .unwrap();
+    wait_for_status("workflow_step_1_issue_update", "completed");
+
+    flusher.shutdown();
+
+    let guard = conn.lock().unwrap();
+    let step2 = get_task_step(&guard, task.id, "workflow_step_2")
+        .unwrap()
+        .unwrap();
+    assert_eq!(step2.status, "completed");
+    assert!(step2.logs.contains("recovered_main"));
+
+    let step3 = get_task_step(&guard, task.id, "workflow_step_3")
+        .unwrap()
+        .unwrap();
+    assert_eq!(step3.status, "completed");
+    assert!(step3.logs.contains("downstream_main"));
+
+    let review1 = get_task_step(&guard, task.id, "review_99_step_1")
+        .unwrap()
+        .unwrap();
+    assert_eq!(review1.status, "completed");
+    assert!(review1.logs.contains("recovered_review"));
+
+    let manual1 = get_task_step(&guard, task.id, "manual_5_step_1")
+        .unwrap()
+        .unwrap();
+    assert_eq!(manual1.status, "completed");
+    assert!(manual1.logs.contains("recovered_manual"));
 }

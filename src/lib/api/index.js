@@ -76,6 +76,7 @@ export {
   retryTaskWorkflow,
   triggerManualSubWorkflow,
   retrySlackNotificationStep,
+  retryIssueUpdateStep,
   getTaskPrDetails,
   getTaskPrDiff,
   getTrackedPrStatuses,

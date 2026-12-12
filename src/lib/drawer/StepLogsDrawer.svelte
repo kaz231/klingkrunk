@@ -1,34 +1,24 @@
 <script module>
-  import { BADGE_VARIANT } from "$lib/ui";
-
   export const STEP_TYPE = Object.freeze({
     AI_AGENT: "ai_agent",
     SLACK_NOTIFICATION: "slack_notification",
     ISSUE_UPDATE: "issue_update",
   });
 
-  export const STEP_STATUS = Object.freeze({
-    COMPLETED: "completed",
-    IN_PROGRESS: "in_progress",
-    FAILED: "failed",
-    SKIPPED: "skipped",
-  });
-
   const STEP_KEY = Object.freeze({
     PROJECT_SETUP: "project_setup",
-  });
-
-  const STEP_STATUS_BADGE_VARIANT = Object.freeze({
-    [STEP_STATUS.COMPLETED]: BADGE_VARIANT.SUCCESS,
-    [STEP_STATUS.IN_PROGRESS]: BADGE_VARIANT.ACCENT,
-    [STEP_STATUS.FAILED]: BADGE_VARIANT.DANGER,
   });
 </script>
 
 <script>
   import { formatExactDate } from "../date.js";
   import MarkdownContent from "../MarkdownContent.svelte";
-  import { statusLabel } from "../stepStatus.js";
+  import {
+    isRetryableFailureStatus,
+    statusLabel,
+    STEP_STATUS,
+    stepStatusBadgeVariant,
+  } from "../stepStatus.js";
   import {
     ALERT_SIZE,
     ALERT_VARIANT,
@@ -46,14 +36,13 @@
     rerunningSetup = false,
     onRerunSetup,
     onRetrySlackNotification,
+    onRetryIssueUpdate,
   } = $props();
 
   let logContainer = $state(null);
   let scrollRafId = null;
 
-  let statusBadgeVariant = $derived(
-    STEP_STATUS_BADGE_VARIANT[step?.status] ?? BADGE_VARIANT.NEUTRAL,
-  );
+  let statusBadgeVariant = $derived(stepStatusBadgeVariant(step?.status));
 
   let slackNotificationMeta = $derived.by(() => {
     if (
@@ -126,7 +115,12 @@
       {statusLabel(step.status)}
     </Badge>
     {#if step.subtitle}
-      <span class="truncate font-ui-mono text-ui-xs text-text-muted">
+      <span
+        class="truncate font-ui-mono text-ui-xs {step.status ===
+        STEP_STATUS.INTERRUPTED
+          ? 'text-status-warning-text'
+          : 'text-text-muted'}"
+      >
         {step.subtitle}
       </span>
     {/if}
@@ -142,7 +136,7 @@
     >
       {rerunningSetup
         ? "Starting..."
-        : step.status === STEP_STATUS.FAILED
+        : isRetryableFailureStatus(step.status)
           ? "Retry"
           : "Re-run"}
     </Button>
@@ -154,6 +148,15 @@
       class="px-ui-2-5 py-ui-1 text-caption"
     >
       Retry notification
+    </Button>
+  {:else if step.step_type === STEP_TYPE.ISSUE_UPDATE && step.status !== STEP_STATUS.IN_PROGRESS && onRetryIssueUpdate}
+    <Button
+      variant={BUTTON_VARIANT.SUBTLE}
+      size={BUTTON_SIZE.SM}
+      onclick={() => onRetryIssueUpdate(step.step_key)}
+      class="px-ui-2-5 py-ui-1 text-caption"
+    >
+      Retry issue update
     </Button>
   {/if}
 </div>

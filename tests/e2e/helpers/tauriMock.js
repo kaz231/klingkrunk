@@ -1348,6 +1348,21 @@ function tauriMockInitScript(initialSeed) {
       return step;
     },
 
+    retry_issue_update_step: (args) => {
+      const { taskId, stepKey } = args ?? {};
+      const steps = state.stepsByTask[taskId] ?? [];
+      const step = steps.find((s) => s.step_key === stepKey);
+      if (!step) {
+        throw new Error(`Issue update step '${stepKey}' not found.`);
+      }
+      if (!step.config_json) {
+        throw new Error("Issue update step configuration missing.");
+      }
+      step.status = "completed";
+      step.completed_at = nowIso();
+      return step;
+    },
+
     resolve_approval: (args) => {
       const { requestId, decision, feedback } = args ?? {};
       const payload = {

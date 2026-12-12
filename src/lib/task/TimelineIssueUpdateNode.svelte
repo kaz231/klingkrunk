@@ -1,7 +1,15 @@
 <script>
   import { Handle, Position } from "@xyflow/svelte";
-  import { BADGE_SIZE, BADGE_VARIANT, Badge } from "$lib/ui";
   import {
+    BADGE_SIZE,
+    BADGE_VARIANT,
+    Badge,
+    BUTTON_SIZE,
+    BUTTON_VARIANT,
+    Button,
+  } from "$lib/ui";
+  import {
+    isRetryableFailureStatus,
     statusLabel,
     STEP_STATUS,
     stepStatusBadgeVariant,
@@ -15,6 +23,9 @@
 
   let issueUpdateStep = $derived(data.step);
   let isSelected = $derived(ctx.selectedStepKey === issueUpdateStep?.step_key);
+  let isInterrupted = $derived(
+    issueUpdateStep?.status === STEP_STATUS.INTERRUPTED,
+  );
 </script>
 
 <div class="relative w-full" data-testid="timeline-issue-update-node">
@@ -65,10 +76,35 @@
       </Badge>
     </div>
 
-    <span
-      class="text-caption font-medium text-accent-hover opacity-80 transition group-hover/issue:opacity-100"
-    >
-      {isSelected ? "Viewing details" : "View details →"}
-    </span>
+    <div class="flex shrink-0 items-center gap-ui-2">
+      {#if issueUpdateStep.status !== STEP_STATUS.IN_PROGRESS && ctx.onRetryIssueUpdate}
+        <Button
+          variant={isRetryableFailureStatus(issueUpdateStep.status)
+            ? BUTTON_VARIANT.DANGER
+            : BUTTON_VARIANT.SECONDARY}
+          size={BUTTON_SIZE.SM}
+          onclick={(e) => {
+            e.stopPropagation();
+            ctx.onRetryIssueUpdate(issueUpdateStep.step_key);
+          }}
+          class="rounded-ui-sm px-ui-2 py-0.5 text-caption"
+        >
+          Retry
+        </Button>
+      {/if}
+      <span
+        class="text-caption font-medium text-accent-hover opacity-80 transition group-hover/issue:opacity-100"
+      >
+        {isSelected ? "Viewing details" : "View details →"}
+      </span>
+    </div>
+
+    {#if isInterrupted && issueUpdateStep.subtitle}
+      <p
+        class="w-full truncate font-ui-mono text-caption text-status-warning-text"
+      >
+        {issueUpdateStep.subtitle}
+      </p>
+    {/if}
   </div>
 </div>

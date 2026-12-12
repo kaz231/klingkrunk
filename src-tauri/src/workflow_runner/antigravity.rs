@@ -221,8 +221,14 @@ pub(crate) fn run_antigravity_oneshot_prompt(
         }
     }
 
-    let output = cmd
-        .output()
+    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+    crate::process_registry::configure_process_group(&mut cmd);
+    let child = cmd
+        .spawn()
+        .map_err(|e| format!("Failed to execute Antigravity CLI: {e}"))?;
+    let _process_guard = runner.process_registry.register(child.id());
+    let output = child
+        .wait_with_output()
         .map_err(|e| format!("Failed to execute Antigravity CLI: {e}"))?;
     let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
     let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();

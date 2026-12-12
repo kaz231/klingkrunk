@@ -77,9 +77,11 @@ pub(crate) fn stream_agent_command<F>(
 where
     F: FnMut(&str),
 {
+    crate::process_registry::configure_process_group(&mut command);
     let mut child = command
         .spawn()
         .map_err(|err| format!("Failed to start {cmd_label}: {err}"))?;
+    let _process_guard = runner.process_registry.register(child.id());
 
     let (tx, rx) = mpsc::channel::<StreamChunk>();
 

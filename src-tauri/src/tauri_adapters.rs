@@ -82,6 +82,17 @@ pub fn shutdown_step_logs(app: &AppHandle) {
     }
 }
 
+/// Stops tracked workflow child processes and active PTY sessions, then flushes step logs.
+pub fn shutdown_app_resources(app: &AppHandle) {
+    if let Some(registry) = app.try_state::<Arc<crate::process_registry::ProcessRegistry>>() {
+        registry.terminate_all();
+    }
+    if let Some(terminal_state) = app.try_state::<Arc<terminal::TerminalState>>() {
+        terminal_state.close_all();
+    }
+    shutdown_step_logs(app);
+}
+
 pub struct TauriWorkflowEventSink {
     app: AppHandle,
 }
@@ -1152,6 +1163,10 @@ pub fn build_tauri_workflow_runner(app: AppHandle) -> WorkflowRunner {
         .try_state::<ReviewQueueState>()
         .map(|s| s.queue())
         .unwrap_or_else(|| Arc::new(ReviewExecutionQueue::new()));
+    let process_registry = app
+        .try_state::<Arc<crate::process_registry::ProcessRegistry>>()
+        .map(|s| Arc::clone(&s))
+        .unwrap_or_else(|| Arc::new(crate::process_registry::ProcessRegistry::new()));
     WorkflowRunner {
         repo: Arc::new(TauriWorkflowRepo::new(app.clone())),
         events: Arc::new(TauriWorkflowEventSink::new(app.clone())),
@@ -1162,6 +1177,7 @@ pub fn build_tauri_workflow_runner(app: AppHandle) -> WorkflowRunner {
         mcp: Arc::new(TauriWorkflowMcpBridge::new(app.clone())),
         hooks: Arc::new(TauriClaudeHooksPreparer::new(app)),
         review_queue,
+        process_registry,
     }
 }
 
@@ -1214,6 +1230,16 @@ pub fn retry_slack_notification_step(
 ) -> Result<db::TaskStep, String> {
     let _ipc_guard = crate::diagnostics::ipc_guard("retry_slack_notification_step");
     build_tauri_workflow_runner(app).retry_slack_notification(task_id, step_key)
+}
+
+#[tauri::command]
+pub fn retry_issue_update_step(
+    app: AppHandle,
+    task_id: i64,
+    step_key: String,
+) -> Result<db::TaskStep, String> {
+    let _ipc_guard = crate::diagnostics::ipc_guard("retry_issue_update_step");
+    build_tauri_workflow_runner(app).retry_issue_update(task_id, step_key)
 }
 
 pub struct TauriApprovalEventSink {

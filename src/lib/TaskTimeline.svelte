@@ -73,6 +73,7 @@
     onRerunSetup,
     onRetryWorkflow,
     onRetrySlackNotification,
+    onRetryIssueUpdate,
     onTriggerManualSubWorkflow,
     onResolveApproval,
     onRefreshPr,
@@ -202,6 +203,9 @@
     },
     get onRetrySlackNotification() {
       return onRetrySlackNotification;
+    },
+    get onRetryIssueUpdate() {
+      return onRetryIssueUpdate;
     },
     get onOpenManualSubWorkflowDialog() {
       return onTriggerManualSubWorkflow

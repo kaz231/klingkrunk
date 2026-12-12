@@ -9,6 +9,7 @@
     Button,
   } from "$lib/ui";
   import {
+    isRetryableFailureStatus,
     slackStatusLabel,
     STEP_STATUS,
     stepStatusBadgeVariant,
@@ -22,6 +23,7 @@
 
   let notifyStep = $derived(data.step);
   let isNotifySelected = $derived(ctx.selectedStepKey === notifyStep?.step_key);
+  let isInterrupted = $derived(notifyStep?.status === STEP_STATUS.INTERRUPTED);
 </script>
 
 <div class="relative w-full" data-testid="timeline-slack-node">
@@ -75,7 +77,7 @@
     <div class="flex shrink-0 items-center gap-ui-2">
       {#if notifyStep.status !== STEP_STATUS.IN_PROGRESS && ctx.onRetrySlackNotification}
         <Button
-          variant={notifyStep.status === STEP_STATUS.FAILED
+          variant={isRetryableFailureStatus(notifyStep.status)
             ? BUTTON_VARIANT.DANGER
             : BUTTON_VARIANT.SECONDARY}
           size={BUTTON_SIZE.SM}
@@ -94,5 +96,13 @@
         {isNotifySelected ? "Viewing message" : "View message →"}
       </span>
     </div>
+
+    {#if isInterrupted && notifyStep.subtitle}
+      <p
+        class="w-full truncate font-ui-mono text-caption text-status-warning-text"
+      >
+        {notifyStep.subtitle}
+      </p>
+    {/if}
   </div>
 </div>

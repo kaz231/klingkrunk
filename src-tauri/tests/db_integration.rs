@@ -1019,3 +1019,93 @@ fn legacy_workflow_steps_migrate_to_universal_tree_idempotently() {
         .unwrap();
     assert_eq!(grandchild_slack, 1);
 }
+
+#[test]
+fn startup_reconciliation_clears_in_progress_and_is_idempotent_on_clean_db() {
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join("reconcile.db");
+    let proj_dir = dir.path().join("proj");
+    std::fs::create_dir_all(&proj_dir).unwrap();
+
+    let mut conn = Connection::open(&db_path).unwrap();
+    init_schema(&conn).unwrap();
+
+    // Clean DB with no steps is a no-op.
+    let empty_summary =
+        klingkrunk_app_lib::db::reconcile_interrupted_task_steps(&mut conn).unwrap();
+    assert_eq!(
+        empty_summary,
+        klingkrunk_app_lib::db::StartupReconciliationSummary::default()
+    );
+
+    let proj = add_project(&conn, proj_dir.to_str().unwrap()).unwrap();
+    let task = create_task(
+        &conn,
+        &NewTask {
+            project_id: proj.id,
+            issue_provider: "github",
+            issue_repo: Some("org/repo"),
+            issue_key: "#128",
+            issue_summary: "Restart recovery integration",
+            issue_status: None,
+            issue_priority: None,
+            issue_type: None,
+            issue_assignee: None,
+            issue_description: "",
+            issue_url: None,
+            worktree_name: "gh-128",
+            worktree_path: proj_dir.to_str().unwrap(),
+            additional_context: None,
+        },
+    )
+    .unwrap();
+
+    klingkrunk_app_lib::db::upsert_task_step_with_config(
+        &conn,
+        task.id,
+        "workflow_step_1",
+        "script",
+        "Run tests",
+        klingkrunk_app_lib::db::STEP_STATUS_IN_PROGRESS,
+        Some("pnpm test"),
+        "Running...\n",
+        None,
+        true,
+        false,
+    )
+    .unwrap();
+
+    assert!(klingkrunk_app_lib::db::list_tasks(&conn).unwrap()[0].has_in_progress_step);
+
+    // Simulate app restart by reopening SQLite file and reconciling.
+    drop(conn);
+    let mut reopened = Connection::open(&db_path).unwrap();
+    init_schema(&reopened).unwrap();
+    let summary = klingkrunk_app_lib::db::reconcile_interrupted_task_steps(&mut reopened).unwrap();
+    assert_eq!(summary.in_progress_reconciled, 1);
+    assert_eq!(summary.queued_sub_workflows_reconciled, 0);
+
+    assert!(!klingkrunk_app_lib::db::list_tasks(&reopened).unwrap()[0].has_in_progress_step);
+
+    let step = klingkrunk_app_lib::db::get_task_step(&reopened, task.id, "workflow_step_1")
+        .unwrap()
+        .unwrap();
+    assert_eq!(step.status, klingkrunk_app_lib::db::STEP_STATUS_INTERRUPTED);
+    assert_eq!(
+        step.subtitle.as_deref(),
+        Some(klingkrunk_app_lib::db::INTERRUPTED_STEP_SUBTITLE)
+    );
+    assert!(step.completed_at.is_some());
+    assert!(step.logs.contains("restarted or exited unexpectedly"));
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(step.config_json.as_deref().unwrap()).unwrap(),
+        serde_json::json!({ "command": "pnpm test" })
+    );
+
+    // Re-running reconciliation is idempotent.
+    let second = klingkrunk_app_lib::db::reconcile_interrupted_task_steps(&mut reopened).unwrap();
+    assert_eq!(
+        second,
+        klingkrunk_app_lib::db::StartupReconciliationSummary::default()
+    );
+}
