@@ -25,6 +25,7 @@ export {
 export {
   APPROVAL_AGENT,
   APPROVAL_DECISION,
+  APPROVAL_TOOL,
   resolveApproval,
 } from "./approvals.js";
 

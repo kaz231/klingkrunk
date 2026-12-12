@@ -16,6 +16,26 @@ export const PR_SIDEBAR_TAB_OPTIONS = Object.freeze([
   Object.freeze({ value: PR_SIDEBAR_TAB.LOGS, label: "Logs" }),
 ]);
 
+export const AGENT_SIDEBAR_TAB = Object.freeze({
+  SUMMARY: "summary",
+  LOGS: "logs",
+});
+
+export const AGENT_SIDEBAR_TAB_OPTIONS = Object.freeze([
+  Object.freeze({ value: AGENT_SIDEBAR_TAB.SUMMARY, label: "Summary" }),
+  Object.freeze({ value: AGENT_SIDEBAR_TAB.LOGS, label: "Logs" }),
+]);
+
+export const REVIEW_SIDEBAR_TAB = Object.freeze({
+  CHANGES: "changes",
+  LOGS: "logs",
+});
+
+export const REVIEW_SIDEBAR_TAB_OPTIONS = Object.freeze([
+  Object.freeze({ value: REVIEW_SIDEBAR_TAB.CHANGES, label: "Changes" }),
+  Object.freeze({ value: REVIEW_SIDEBAR_TAB.LOGS, label: "Logs" }),
+]);
+
 export const RIGHT_SIDEBAR_NARROW_WIDTH_REM = 24;
 export const RIGHT_SIDEBAR_WIDE_WIDTH_REM = 38;
 

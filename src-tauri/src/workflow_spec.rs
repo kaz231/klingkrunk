@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
+pub const STEP_TYPE_AI_AGENT: &str = "ai_agent";
 pub const STEP_TYPE_MAKEFILE: &str = "makefile";
 pub const STEP_TYPE_UPDATE_PR_DESCRIPTION: &str = "update_pr_description";
 pub const STEP_TYPE_PR_REVIEW: &str = "pr_review";

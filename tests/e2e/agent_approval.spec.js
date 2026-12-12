@@ -88,4 +88,74 @@ test.describe("Agent PreToolUse Approval Flow", () => {
       feedback: "Rename the table instead of dropping it",
     });
   });
+
+  test("handles JSON exit envelope approval request, approval continuation, and custom prompt", async ({
+    app,
+  }) => {
+    const seed = createPopulatedSeed();
+    const taskId = seed.tasks[0].id;
+    const steps = seed.stepsByTask[taskId];
+    const aiStep = steps.find((s) => s.step_key === "workflow_step_1");
+    aiStep.status = "in_progress";
+    aiStep.completed_at = null;
+
+    await app.boot(seed);
+
+    const notice = app.timeline.stepApprovalNotice("Implement ticket");
+    const dialog = app.agentApprovalDialog;
+
+    await app.emitEvent("agent://approval-required", {
+      requestId: "req-env-approve",
+      runId: `${taskId}:workflow_step_1`,
+      agent: "agy",
+      toolName: "Agent Approval",
+      target: "Implement ticket",
+      preview: "Approve modifying src-tauri/src/db/schema.rs",
+      reason: "Paused at AGENTS.md stop condition",
+    });
+
+    await expect(notice).toBeVisible();
+    await app.timeline.openApprovalDialog("Implement ticket");
+    await expect(dialog.root).toBeVisible();
+    await expect(dialog.root).toContainText("Agent Approval Required");
+    await expect(dialog.root).toContainText("Approval Request");
+    await expect(dialog.preview).toContainText(
+      "Approve modifying src-tauri/src/db/schema.rs",
+    );
+
+    await dialog.approve();
+    await expect(dialog.root).not.toBeVisible();
+
+    await app.emitEvent("agent://approval-required", {
+      requestId: "req-env-custom",
+      runId: `${taskId}:workflow_step_1`,
+      agent: "claude",
+      toolName: "Agent Approval",
+      target: "Implement ticket",
+      preview: "Approve adding a new dependency?",
+      reason: "Paused before updating Cargo.toml",
+    });
+
+    await app.timeline.openApprovalDialog("Implement ticket");
+    await expect(dialog.root).toBeVisible();
+    await dialog.alternativePrompt.fill(
+      "Use stdlib instead of adding a new dependency",
+    );
+    await expect(dialog.rejectButton).toContainText("Send Custom Prompt");
+    await dialog.rejectButton.click();
+    await expect(dialog.root).not.toBeVisible();
+
+    const calls = await app.getCalls("resolve_approval");
+    expect(calls).toHaveLength(2);
+    expect(calls[0].args).toEqual({
+      requestId: "req-env-approve",
+      decision: "allow",
+      feedback: null,
+    });
+    expect(calls[1].args).toEqual({
+      requestId: "req-env-custom",
+      decision: "deny",
+      feedback: "Use stdlib instead of adding a new dependency",
+    });
+  });
 });

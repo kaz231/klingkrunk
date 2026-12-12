@@ -11,6 +11,10 @@ export const APPROVAL_AGENT = Object.freeze({
   AGY: "agy",
 });
 
+export const APPROVAL_TOOL = Object.freeze({
+  EXIT_ENVELOPE: "Agent Approval",
+});
+
 /**
  * Resolve a pending PreToolUse approval request in the Rust UDS broker.
  *

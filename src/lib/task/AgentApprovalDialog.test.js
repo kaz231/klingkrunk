@@ -1,6 +1,6 @@
 import { fireEvent, render } from "@testing-library/svelte";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { APPROVAL_DECISION } from "../api/index.js";
+import { APPROVAL_DECISION, APPROVAL_TOOL } from "../api/index.js";
 import AgentApprovalDialog from "./AgentApprovalDialog.svelte";
 
 const SAMPLE_APPROVAL = {
@@ -81,6 +81,46 @@ describe("AgentApprovalDialog", () => {
       requestId: "req-abc",
       decision: APPROVAL_DECISION.DENY,
       feedback: "Keep old_col and add a new nullable column instead",
+    });
+  });
+
+  it("displays Agent Approval request copy and sends custom prompt for exit envelope approvals", async () => {
+    const onResolve = vi.fn();
+    const { getByTestId, getByText } = render(AgentApprovalDialog, {
+      props: {
+        open: true,
+        approval: {
+          requestId: "req-env-1",
+          runId: "9:workflow_step_1",
+          agent: "claude",
+          toolName: APPROVAL_TOOL.EXIT_ENVELOPE,
+          target: "Implement",
+          preview: "Approve modifying src-tauri/src/db/schema.rs",
+          reason: "Paused at AGENTS.md stop condition",
+        },
+        onResolve,
+      },
+    });
+
+    expect(getByText("Agent Approval Required")).toBeTruthy();
+    expect(getByText("Approval Request")).toBeTruthy();
+    expect(getByTestId("approval-dialog-preview").textContent).toContain(
+      "Approve modifying src-tauri/src/db/schema.rs",
+    );
+
+    const textarea = getByTestId("approval-alternative-prompt");
+    await fireEvent.input(textarea, {
+      target: { value: "Skip schema migration and document it instead" },
+    });
+    expect(getByTestId("approval-reject-btn").textContent).toContain(
+      "Send Custom Prompt",
+    );
+
+    await fireEvent.click(getByTestId("approval-reject-btn"));
+    expect(onResolve).toHaveBeenCalledWith({
+      requestId: "req-env-1",
+      decision: APPROVAL_DECISION.DENY,
+      feedback: "Skip schema migration and document it instead",
     });
   });
 });

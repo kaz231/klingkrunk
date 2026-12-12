@@ -61,6 +61,14 @@ import { invoke } from "@tauri-apps/api/core";
  */
 
 /**
+ * @typedef {Object} AgentExitEnvelope
+ * @property {"yes" | "no"} requires_approval
+ * @property {string} approval_request
+ * @property {string} summary
+ * @property {"yes" | "no"} code_was_modified
+ */
+
+/**
  * @typedef {Object} TaskStep
  * @property {number} id
  * @property {number} task_id
@@ -71,6 +79,7 @@ import { invoke } from "@tauri-apps/api/core";
  * @property {string | null} subtitle
  * @property {string} logs
  * @property {string | null} config_json
+ * @property {AgentExitEnvelope | null} [exit_envelope]
  * @property {string | null} started_at
  * @property {string | null} completed_at
  * @property {string} created_at

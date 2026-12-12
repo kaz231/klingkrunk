@@ -6,3 +6,4 @@ src-tauri/gen/
 playwright-report/
 test-results/
 pnpm-lock.yaml
+.agents/

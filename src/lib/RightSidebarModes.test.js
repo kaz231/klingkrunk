@@ -651,4 +651,82 @@ describe("RightSidebar 4-mode coverage", () => {
     });
     expect(screen.queryByTestId("pr-sidebar-segmented-control")).toBeNull();
   });
+
+  it("renders segmented control for ai_agent steps showing Summary and complete Logs, and Logs tab in review mode", async () => {
+    const task = {
+      id: 106,
+      issue_key: "GH-106",
+      issue_summary: "Exit envelope",
+      archived_at: null,
+    };
+    const fullLogs = [
+      "[Tool: Read (src/lib.rs)]",
+      "Checked AGENTS.md rules.",
+      "<EXIT_ENVELOPE>",
+      '{"requires_approval":"no","approval_request":"","summary":"Implemented exit envelope cleanly","code_was_modified":"yes"}',
+      "</EXIT_ENVELOPE>",
+      "Completed Claude Code (exit 0).",
+    ].join("\n");
+    const agentStep = {
+      step_key: "workflow_step_1",
+      step_type: "ai_agent",
+      title: "Implement",
+      status: "completed",
+      subtitle: "Claude Code",
+      logs: fullLogs,
+      exit_envelope: {
+        requires_approval: "no",
+        approval_request: "",
+        summary: "Implemented exit envelope cleanly",
+        code_was_modified: "yes",
+      },
+    };
+
+    const { rerender } = render(RightSidebar, {
+      props: {
+        open: true,
+        mode: RIGHT_SIDEBAR_MODE.LOGS,
+        task,
+        step: agentStep,
+      },
+    });
+
+    expect(screen.getByTestId("agent-sidebar-segmented-control")).toBeTruthy();
+    expect(
+      screen
+        .getByRole("tab", { name: "Summary" })
+        .getAttribute("aria-selected"),
+    ).toBe("true");
+    expect(screen.getByText("Implemented exit envelope cleanly")).toBeTruthy();
+    expect(
+      screen.getByTestId("agent-summary-code-modified").textContent,
+    ).toContain("Yes");
+
+    await fireEvent.click(screen.getByRole("tab", { name: "Logs" }));
+    expect(
+      screen.getByRole("tab", { name: "Logs" }).getAttribute("aria-selected"),
+    ).toBe("true");
+    expect(screen.getByTestId("step-logs-output").textContent).toContain(
+      "[Tool: Read (src/lib.rs)]",
+    );
+    expect(screen.getByTestId("step-logs-output").textContent).toContain(
+      "Completed Claude Code (exit 0).",
+    );
+
+    // In review mode for ai_agent steps, segmented control switches between Changes and complete Logs
+    await rerender({
+      open: true,
+      mode: RIGHT_SIDEBAR_MODE.REVIEW,
+      task,
+      step: agentStep,
+      telemetry: { diff_snapshot: "" },
+    });
+    expect(screen.getByTestId("review-sidebar-segmented-control")).toBeTruthy();
+    expect(screen.getByText("No code changes recorded")).toBeTruthy();
+
+    await fireEvent.click(screen.getByRole("tab", { name: "Logs" }));
+    expect(screen.getByTestId("step-logs-output").textContent).toContain(
+      "[Tool: Read (src/lib.rs)]",
+    );
+  });
 });
