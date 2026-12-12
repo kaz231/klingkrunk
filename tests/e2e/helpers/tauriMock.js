@@ -113,6 +113,9 @@ function tauriMockInitScript(initialSeed) {
       telemetryByTask,
       prDetailsByTask: s.prDetailsByTask ?? {},
       prDetailsByUrl: s.prDetailsByUrl ?? {},
+      trackedPrStatuses: Array.isArray(s.trackedPrStatuses)
+        ? s.trackedPrStatuses
+        : [],
       prDiffByTask: s.prDiffByTask ?? {},
       prPollStatus: s.prPollStatus ?? {
         status: "idle",
@@ -1503,6 +1506,8 @@ function tauriMockInitScript(initialSeed) {
     },
 
     get_pr_poll_status: () => state.prPollStatus,
+
+    get_tracked_pr_statuses: () => state.trackedPrStatuses ?? [],
 
     // --- C. Workflows (5) ---
     list_project_workflows: (args) => {

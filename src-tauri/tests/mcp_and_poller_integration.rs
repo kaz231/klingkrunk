@@ -3109,3 +3109,268 @@ async fn github_mcp_and_poller_emit_credentials_expired_on_refresh_and_401_witho
     assert!(merge_err.contains("HTTP 401"));
     assert!(is_github_credentials_expired_error(&merge_err));
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pr_poller_memory_cache_serves_get_task_pr_details_falls_back_on_refresh_and_purges_on_merge()
+ {
+    let mcp_calls = Arc::new(Mutex::new(0usize));
+    let mcp_calls_c = Arc::clone(&mcp_calls);
+    let pr_merged = Arc::new(Mutex::new(false));
+    let pr_merged_c = Arc::clone(&pr_merged);
+
+    let server = MockHttpServer::start(move |req| {
+        let cap = CapturedRequest::from_http(&req);
+        match (cap.method.as_str(), cap.path.as_str()) {
+            ("GET", "/api/repos/org/repo/pulls/88") => {
+                let merged = *pr_merged_c.lock().unwrap();
+                json_resp(
+                    StatusCode::OK,
+                    &[("etag", if merged { "\"v2\"" } else { "\"v1\"" })],
+                    &json!({
+                        "state": if merged { "closed" } else { "open" },
+                        "merged": merged,
+                        "title": "Polled PR 88",
+                        "draft": false,
+                        "mergeable": true,
+                        "user": { "login": "octocat" },
+                        "head": { "sha": "sha-88", "ref": "feat/88" },
+                        "base": { "ref": "main" },
+                        "comments": 2,
+                        "review_comments": 1,
+                        "updated_at": if merged { "2026-12-02T10:05:00Z" } else { "2026-12-02T10:00:00Z" },
+                        "requested_reviewers": []
+                    }),
+                )
+            }
+            ("GET", "/api/repos/org/repo/pulls/88/reviews") => json_resp(
+                StatusCode::OK,
+                &[],
+                &json!([{ "id": 10, "user": { "login": "alice" }, "state": "APPROVED" }]),
+            ),
+            ("GET", "/api/repos/org/repo/commits/sha-88/check-runs") => json_resp(
+                StatusCode::OK,
+                &[],
+                &json!({ "check_runs": [{ "name": "CI", "status": "completed", "conclusion": "success" }] }),
+            ),
+            ("POST", "/mcp") => {
+                *mcp_calls_c.lock().unwrap() += 1;
+                let req_json = cap.json_body();
+                let id = req_json.get("id").cloned().unwrap_or(json!(1));
+                let method = req_json
+                    .get("method")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                match method {
+                    "initialize" => json_resp(
+                        StatusCode::OK,
+                        &[],
+                        &json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": { "protocolVersion": "2025-03-26", "capabilities": {} }
+                        }),
+                    ),
+                    "notifications/initialized" => empty_resp(StatusCode::ACCEPTED, &[]),
+                    "tools/list" => json_resp(
+                        StatusCode::OK,
+                        &[],
+                        &json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": { "tools": [{ "name": "pull_request_read" }] }
+                        }),
+                    ),
+                    "tools/call" => {
+                        let sub = req_json["params"]["arguments"]["method"]
+                            .as_str()
+                            .unwrap_or("");
+                        let tool_payload = match sub {
+                            "get" => json!({
+                                "title": "Refreshed MCP PR 88",
+                                "html_url": "https://github.com/org/repo/pull/88",
+                                "state": "open",
+                                "merged": false,
+                                "draft": false,
+                                "user": { "login": "octocat" },
+                                "head": { "ref": "feat/88", "sha": "sha-88" },
+                                "base": { "ref": "main" }
+                            }),
+                            "get_status" => json!({
+                                "check_runs": [{ "name": "CI", "status": "completed", "conclusion": "success" }]
+                            }),
+                            "get_reviews" => json!([
+                                { "id": 10, "user": { "login": "alice" }, "state": "APPROVED" }
+                            ]),
+                            "get_comments" => json!([
+                                { "id": 1, "body": "LGTM", "user": { "login": "alice" }, "created_at": "2026-12-02T10:01:00Z" }
+                            ]),
+                            "get_review_comments" => json!({
+                                "review_threads": [
+                                    {
+                                        "is_resolved": true,
+                                        "comments": [{ "id": 2, "body": "Fixed", "author": "bob", "created_at": "2026-12-02T10:02:00Z" }]
+                                    }
+                                ]
+                            }),
+                            other => panic!("unexpected MCP pull_request_read method: {other}"),
+                        };
+                        json_resp(
+                            StatusCode::OK,
+                            &[],
+                            &json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "result": { "content": [{ "type": "text", "text": tool_payload.to_string() }] }
+                            }),
+                        )
+                    }
+                    other => panic!("unexpected MCP method: {other}"),
+                }
+            }
+            other => panic!("unexpected request: {other:?}"),
+        }
+    })
+    .await;
+
+    let tmp = tempdir().unwrap();
+    let repo_dir = tmp.path().join("poller-cache-repo");
+    std::fs::create_dir_all(&repo_dir).unwrap();
+    let conn = Connection::open_in_memory().unwrap();
+    init_schema(&conn).unwrap();
+    let proj = add_project(&conn, repo_dir.to_str().unwrap()).unwrap();
+    let base = server.base_url();
+    klingkrunk_app_lib::db::upsert_connector(
+        &conn,
+        &klingkrunk_app_lib::db::ConnectorRecord {
+            id: "gh-cache-1".to_string(),
+            provider: "github".to_string(),
+            endpoint: format!("{base}/mcp"),
+            client_id: Some("gh-cid".to_string()),
+            client_secret: None,
+            access_token: Some("gho_cache".to_string()),
+            refresh_token: None,
+            token_expires_at: None,
+            scope: Some("repo".to_string()),
+            account_name: Some("Tester".to_string()),
+            account_email: None,
+            account_id: Some("1".to_string()),
+            tenant_id: None,
+            tenant_name: None,
+            tenant_url: None,
+            sites_json: None,
+            status: "connected".to_string(),
+            last_error: None,
+            updated_at: String::new(),
+            created_at: String::new(),
+        },
+    )
+    .unwrap();
+    set_project_github_connector(&conn, proj.id, Some("gh-cache-1")).unwrap();
+    let task = create_task(
+        &conn,
+        &NewTask {
+            project_id: proj.id,
+            issue_provider: "github",
+            issue_repo: Some("org/repo"),
+            issue_key: "GH-88",
+            issue_summary: "Cache test",
+            issue_status: None,
+            issue_priority: None,
+            issue_type: None,
+            issue_assignee: None,
+            issue_description: "",
+            issue_url: None,
+            worktree_name: "gh-88",
+            worktree_path: repo_dir.to_str().unwrap(),
+            additional_context: None,
+        },
+    )
+    .unwrap();
+    let pr_url = "https://github.com/org/repo/pull/88";
+    update_task_pr_url(&conn, task.id, pr_url).unwrap();
+
+    let conn_mutex = Arc::new(Mutex::new(conn));
+    let repo = SqlitePrPollerRepo(Arc::clone(&conn_mutex));
+    let sink = RecordingPrSink::default();
+    let poller = PrPollerState::new();
+    let http = reqwest::Client::builder().no_proxy().build().unwrap();
+    let config = GithubApiConfig {
+        api_base_url: format!("{base}/api"),
+        ..Default::default()
+    }
+    .with_http_fallback(server.fallback_transport());
+    let endpoints = GithubEndpoints {
+        mcp_endpoint: format!("{base}/mcp"),
+        api_base_url: format!("{base}/api"),
+        http_fallback: server.fallback_transport(),
+        ..Default::default()
+    };
+    let mut last_polled_at_ms = None;
+
+    // 1. Poll populates in-memory cache without hitting MCP
+    poll_cycle_with_stagger(
+        &repo,
+        &http,
+        &config,
+        &poller,
+        &sink,
+        &mut last_polled_at_ms,
+        Duration::ZERO,
+    )
+    .await;
+    assert_eq!(*mcp_calls.lock().unwrap(), 0);
+
+    // 2. get_or_fetch_task_pr_details_with_cache (force_refresh=false) serves from memory with 0 MCP calls
+    let cached = klingkrunk_app_lib::github_mcp::get_or_fetch_task_pr_details_with_cache(
+        &http,
+        &conn_mutex,
+        &poller,
+        proj.id,
+        pr_url,
+        false,
+        &endpoints,
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(cached.title, "Polled PR 88");
+    assert_eq!(cached.comments_count, 3);
+    assert_eq!(*mcp_calls.lock().unwrap(), 0);
+
+    // 3. Manual force_refresh=true fetches fresh MCP details and updates memory cache
+    let refreshed = klingkrunk_app_lib::github_mcp::get_or_fetch_task_pr_details_with_cache(
+        &http,
+        &conn_mutex,
+        &poller,
+        proj.id,
+        pr_url,
+        true,
+        &endpoints,
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(refreshed.title, "Refreshed MCP PR 88");
+    assert_eq!(refreshed.resolved_comments_count, Some(1));
+    assert_eq!(refreshed.review_threads_count, Some(1));
+    assert!(*mcp_calls.lock().unwrap() > 0);
+    assert_eq!(
+        poller.get_pr_details(task.id, pr_url).unwrap().title,
+        "Refreshed MCP PR 88"
+    );
+
+    // 4. Merging the PR purges it from memory immediately
+    *pr_merged.lock().unwrap() = true;
+    poll_cycle_with_stagger(
+        &repo,
+        &http,
+        &config,
+        &poller,
+        &sink,
+        &mut last_polled_at_ms,
+        Duration::ZERO,
+    )
+    .await;
+    assert!(poller.get_pr_details(task.id, pr_url).is_none());
+    assert!(poller.get_pr_details_by_url(proj.id, pr_url).is_none());
+}

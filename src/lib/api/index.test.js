@@ -275,6 +275,25 @@ describe("src/lib/api/ command wrappers", () => {
       { projectId: 1, prUrl: "https://github.com/org/repo/pull/5" },
     ],
     [
+      "getTaskPrDetails (forceRefresh)",
+      () =>
+        tasksApi.getTaskPrDetails(1, "https://github.com/org/repo/pull/5", {
+          forceRefresh: true,
+        }),
+      "get_task_pr_details",
+      {
+        projectId: 1,
+        prUrl: "https://github.com/org/repo/pull/5",
+        forceRefresh: true,
+      },
+    ],
+    [
+      "getTrackedPrStatuses",
+      () => tasksApi.getTrackedPrStatuses(),
+      "get_tracked_pr_statuses",
+      undefined,
+    ],
+    [
       "getTaskPrDiff",
       () => tasksApi.getTaskPrDiff(4, "main", "feat/x"),
       "get_task_pr_diff",

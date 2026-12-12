@@ -1012,6 +1012,7 @@ export function createEmptySeed(overrides = {}) {
     telemetryByTask: {},
     prDetailsByTask: {},
     prDetailsByUrl: {},
+    trackedPrStatuses: [],
     prPollStatus: {
       status: "idle",
       completed: 0,

@@ -1146,4 +1146,155 @@ test.describe("Tier 2 — F5 Task Execution Timeline Boundary & Error Cases", ()
     await expect(app.drawer.pr.root).toBeVisible();
     await expect(app.drawer.pr.root).toContainText("Pull Request · #99");
   });
+
+  test("T2.7 Startup hydration and multi-task pr-updated show PR status immediately without loader while manual refresh still fetches", async ({
+    app,
+  }) => {
+    const task1 = createTask({
+      id: 1,
+      issue_key: "SF-101",
+      issue_summary: "Hydrated PR task",
+      pr_url: "https://github.com/acme/klingkrunk/pull/88",
+    });
+    const task2 = createTask({
+      id: 2,
+      issue_key: "SF-202",
+      issue_summary: "Polled background PR task",
+      worktree_name: "feat-SF-202-polled-pr",
+      worktree_path:
+        "/Users/dev/.sfapp/worktrees/klingkrunk/feat-SF-202-polled-pr",
+      pr_url: "https://github.com/acme/klingkrunk/pull/99",
+      updated_at: "2026-11-28T09:30:00Z",
+    });
+
+    const pr88 = createPrDetails({
+      number: 88,
+      title: "Hydrated PR 88",
+      url: task1.pr_url,
+      state: "open",
+      checks_status: "passed",
+      review_status: "approved",
+      approvals_count: 1,
+      comments_count: 2,
+      resolved_comments_count: 2,
+      review_threads_count: 2,
+    });
+    const pr99Initial = createPrDetails({
+      number: 99,
+      title: "Polled PR 99",
+      url: task2.pr_url,
+      state: "open",
+      checks_status: "running",
+      review_status: "none",
+      approvals_count: 0,
+      comments_count: 1,
+      resolved_comments_count: 0,
+      review_threads_count: 1,
+    });
+    const pr99Updated = createPrDetails({
+      number: 99,
+      title: "Polled PR 99",
+      url: task2.pr_url,
+      state: "open",
+      checks_status: "passed",
+      review_status: "approved",
+      approvals_count: 2,
+      comments_count: 4,
+      resolved_comments_count: 3,
+      review_threads_count: 3,
+    });
+    const pr99Refreshed = createPrDetails({
+      ...pr99Updated,
+      comments_count: 6,
+      resolved_comments_count: 4,
+      review_threads_count: 4,
+    });
+
+    await app.boot(
+      createPopulatedSeed({
+        tasks: [task1, task2],
+        stepsByTask: {
+          1: createTaskSteps(1),
+          2: createTaskSteps(2),
+        },
+        trackedPrStatuses: [
+          {
+            task_id: 1,
+            pr_url: task1.pr_url,
+            pr_number: 88,
+            pr_state: "open",
+            merged: false,
+            draft: false,
+            ci_status: "success",
+            checks_status: "passed",
+            review_status: "approved",
+            last_error: null,
+            details: pr88,
+          },
+          {
+            task_id: 2,
+            pr_url: task2.pr_url,
+            pr_number: 99,
+            pr_state: "open",
+            merged: false,
+            draft: false,
+            ci_status: "pending",
+            checks_status: "running",
+            review_status: "none",
+            last_error: null,
+            details: pr99Initial,
+          },
+        ],
+        prDetailsByTask: { 1: pr88, 2: pr99Updated },
+        prDetailsByUrl: {
+          [task1.pr_url]: pr88,
+          [task2.pr_url]: pr99Refreshed,
+        },
+      }),
+    );
+
+    // Startup hydrated Task 1 immediately without calling get_task_pr_details or showing a loader
+    await expect(app.timeline.main.getByText("#88 · Open")).toBeVisible();
+    await expect(
+      app.timeline.main.getByText("Loading PR status..."),
+    ).toHaveCount(0);
+    expect(await app.getCalls("get_task_pr_details")).toHaveLength(0);
+
+    // Background pr-updated arrives for unselected Task 2
+    await app.emitEvent("pr-updated", {
+      task_id: 2,
+      pr_url: task2.pr_url,
+      pr_number: 99,
+      pr_state: "open",
+      merged: false,
+      draft: false,
+      ci_status: "success",
+      checks_status: "passed",
+      review_status: "approved",
+      last_error: null,
+      details: pr99Updated,
+    });
+
+    // Switch to Task 2 -> PR status renders immediately with no loader and no extra fetch
+    await app.sidebar.selectTask("SF-202");
+    await expect(app.timeline.main.getByText("#99 · Open")).toBeVisible();
+    await expect(app.timeline.prChecksBadge).toContainText("Checks passed");
+    await expect(app.timeline.prReviewBadge).toHaveText("2 approved");
+    await expect(app.timeline.prCommentsBadge).toHaveText("3/3 resolved");
+    await expect(
+      app.timeline.main.getByText("Loading PR status..."),
+    ).toHaveCount(0);
+    expect(await app.getCalls("get_task_pr_details")).toHaveLength(0);
+
+    // Manual refresh triggers get_task_pr_details with forceRefresh: true
+    await app.timeline.prRefreshButton.click();
+    await expect(app.timeline.prCommentsBadge).toHaveText("4/4 resolved");
+    const prCalls = await app.getCalls("get_task_pr_details");
+    expect(prCalls).toHaveLength(1);
+    expect(prCalls[0].args).toEqual({
+      projectId: task2.project_id,
+      prUrl: task2.pr_url,
+      forceRefresh: true,
+    });
+  });
 });
