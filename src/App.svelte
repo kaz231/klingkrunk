@@ -15,6 +15,7 @@
     buildCreateTaskPrefillFromGithubIssue,
     formatIssueCreatedToast,
   } from "./lib/issueHosting.js";
+  import { buildPendingSpecTasks } from "./lib/issueSpecDrafts.js";
   import { RIGHT_SIDEBAR_MODE } from "./lib/rightSidebarConfig.js";
   import { setRouterContext } from "./lib/router.js";
   import { setTerminalsContext } from "./lib/terminals.js";
@@ -110,6 +111,12 @@
         projectsStore.setProjectErrorMsg("");
       },
     });
+  }
+
+  function openPendingSpecTask(task) {
+    if (!task || task.projectId == null || !task.tabId) return;
+    terminalsStore.selectProjectTab(task.projectId, task.tabId);
+    openProjectDetail(task.projectId);
   }
 
   async function handleAddProjectFromSidebar() {
@@ -213,6 +220,7 @@
   } = createAppStores({
     router,
     onToast: showToast,
+    onIssueCreated: handleIssueCreated,
     onGithubCredentialsExpired: handleGithubCredentialsExpired,
     onOpenSidebar: (sidebar) => {
       rightSidebar = sidebar;
@@ -240,6 +248,14 @@
     }
   });
 
+  let pendingSpecTasks = $derived(
+    buildPendingSpecTasks({
+      issueTabs: terminalsStore.issueTabs,
+      issueTabDrafts: terminalsStore.issueTabDrafts,
+      projects: projectsStore.projects,
+      issueSpecs: issueSpecsStore.specs,
+    }),
+  );
   let resolvedProjectNav = $derived(
     resolveProjectNav(projectNav, projectsStore.projects),
   );
@@ -371,11 +387,13 @@
 >
   <TitleBar
     projects={projectsStore.projects}
+    {pendingSpecTasks}
     canGoBack={router.canGoBack}
     canGoForward={router.canGoForward}
     onBack={() => router.back()}
     onForward={() => router.forward()}
     onSelectProject={(project) => openProjectDetail(project.id)}
+    onSelectPendingSpecTask={openPendingSpecTask}
   />
 
   <div class="flex min-h-0 flex-1 overflow-hidden">

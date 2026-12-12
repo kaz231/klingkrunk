@@ -9,6 +9,7 @@
     SearchIcon,
   } from "$lib/ui";
   import logoUrl from "../../resources/logo.jpeg";
+  import PendingSpecTasksMenu from "./PendingSpecTasksMenu.svelte";
   import { isMacPlatform } from "./platform.js";
   import { filterProjects, stepSearchResultIndex } from "./projectSearch.js";
   import {
@@ -20,12 +21,14 @@
 
   let {
     projects = [],
+    pendingSpecTasks = [],
     canGoBack = false,
     canGoForward = false,
     isMac = isMacPlatform(),
     onBack,
     onForward,
     onSelectProject,
+    onSelectPendingSpecTask,
   } = $props();
 
   const baseId = $props.id();
@@ -328,5 +331,16 @@
     </div>
   </div>
 
-  <div data-tauri-drag-region class="h-full min-w-0"></div>
+  <div
+    data-tauri-drag-region
+    class="flex h-full min-w-0 items-center justify-end"
+  >
+    <PendingSpecTasksMenu
+      {pendingSpecTasks}
+      onOpen={() => {
+        dropdownOpen = false;
+      }}
+      {onSelectPendingSpecTask}
+    />
+  </div>
 </header>

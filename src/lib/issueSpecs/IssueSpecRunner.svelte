@@ -4,6 +4,7 @@
   import { cancelIssueDraft, generateIssueDraft } from "../api/issueSpecs.js";
   import { formatAgentLabel } from "../codingAgents.js";
   import { isJiraHosting } from "../issueHosting.js";
+  import { createSpecTabDraftState } from "../issueSpecDrafts.js";
   import {
     Alert,
     ALERT_SIZE,
@@ -27,6 +28,9 @@
 
   let {
     spec,
+    project = null,
+    tabId = null,
+    tabStore = null,
     atlassianConnected = false,
     atlassianHasWriteScope = false,
     githubConnected = false,
@@ -36,25 +40,37 @@
     onIssueCreated,
   } = $props();
 
-  let userDescription = $state("");
-  let reviewDraftFirst = $state(true);
-
-  let generating = $state(false);
-  let activeRequestId = $state(null);
-  let progressLog = $state([]);
-  let showProgressDetails = $state(true);
-
-  let draft = $state(null);
-  let draftTitle = $state("");
-  let draftDescription = $state("");
-  let regenFeedback = $state("");
-
-  let creating = $state(false);
-  let errorMsg = $state("");
+  let localDraft = $state(createSpecTabDraftState());
   let confirmDelete = $state(false);
 
   let disposed = false;
   let specEpoch = 0;
+
+  let isTabMode = $derived(Boolean(tabId && tabStore));
+  let draftState = $derived(
+    isTabMode
+      ? (tabStore.getIssueTabDraft(tabId) ?? createSpecTabDraftState())
+      : localDraft,
+  );
+  let userDescription = $derived(draftState.userDescription);
+  let reviewDraftFirst = $derived(draftState.reviewDraftFirst);
+  let generating = $derived(draftState.generating);
+  let progressLog = $derived(draftState.progressLog);
+  let showProgressDetails = $derived(draftState.showProgressDetails);
+  let draft = $derived(draftState.draft);
+  let draftTitle = $derived(draftState.draftTitle);
+  let draftDescription = $derived(draftState.draftDescription);
+  let regenFeedback = $derived(draftState.regenFeedback);
+  let creating = $derived(draftState.creating);
+  let errorMsg = $derived(draftState.errorMsg);
+
+  function updateDraft(patch) {
+    if (isTabMode) {
+      tabStore.updateIssueTabDraft(tabId, patch);
+    } else {
+      localDraft = { ...localDraft, ...patch };
+    }
+  }
 
   /**
    * Returns whether this runner holds active input, a draft, or an in-flight request.
@@ -74,10 +90,13 @@
    * Cancels any in-flight draft generation before exiting, switching specs, or on user cancel.
    */
   export async function cancelActiveGeneration() {
+    if (isTabMode) {
+      await tabStore.cancelIssueTabGeneration(tabId);
+      return;
+    }
     specEpoch += 1;
-    generating = false;
-    const reqId = activeRequestId;
-    activeRequestId = null;
+    const reqId = localDraft.activeRequestId;
+    updateDraft({ generating: false, activeRequestId: null });
     await sendCancelDraft(reqId);
   }
 
@@ -90,38 +109,37 @@
     }
   }
 
-  const unlistenProgress = onIssueDraftProgress((payload) => {
-    if (
-      disposed ||
-      !activeRequestId ||
-      payload.request_id !== activeRequestId
-    ) {
-      return;
-    }
-    progressLog = [...progressLog.slice(-49), payload];
+  $effect(() => {
+    if (isTabMode) return;
+    return onIssueDraftProgress((payload) => {
+      if (
+        disposed ||
+        !localDraft.activeRequestId ||
+        payload.request_id !== localDraft.activeRequestId
+      ) {
+        return;
+      }
+      updateDraft({
+        progressLog: [...localDraft.progressLog.slice(-49), payload],
+      });
+    });
   });
 
   onDestroy(() => {
     disposed = true;
-    unlistenProgress();
   });
 
   let lastSpecId = null;
   $effect(() => {
     const id = spec?.id ?? null;
+    if (isTabMode) {
+      lastSpecId = id;
+      return;
+    }
     if (id !== lastSpecId) {
       lastSpecId = id;
       specEpoch += 1;
-      generating = false;
-      creating = false;
-      activeRequestId = null;
-      userDescription = "";
-      draft = null;
-      draftTitle = "";
-      draftDescription = "";
-      regenFeedback = "";
-      errorMsg = "";
-      progressLog = [];
+      localDraft = createSpecTabDraftState();
       confirmDelete = false;
     }
   });
@@ -140,8 +158,7 @@
       throw new Error(mcpBlockedReason);
     }
     const epoch = specEpoch;
-    creating = true;
-    errorMsg = "";
+    updateDraft({ creating: true, errorMsg: "" });
     try {
       const created = await createIssueForSpec({
         spec,
@@ -150,30 +167,45 @@
       });
       if (disposed || epoch !== specEpoch) return;
       onIssueCreated?.(created);
-      draft = null;
-      draftTitle = "";
-      draftDescription = "";
-      regenFeedback = "";
-      userDescription = "";
-      progressLog = [];
+      updateDraft({
+        draft: null,
+        draftTitle: "",
+        draftDescription: "",
+        regenFeedback: "",
+        userDescription: "",
+        progressLog: [],
+      });
     } finally {
       if (!disposed && epoch === specEpoch) {
-        creating = false;
+        updateDraft({ creating: false });
       }
     }
   }
 
   async function runGeneration({ isRegenerate = false } = {}) {
+    if (isTabMode) {
+      await tabStore.generateIssueTabDraft({
+        tabId,
+        spec,
+        project,
+        isRegenerate,
+        mcpBlockedReason,
+        onIssueCreated,
+      });
+      return;
+    }
     if (!userDescription.trim()) {
-      errorMsg = "Please describe the task before generating.";
+      updateDraft({ errorMsg: "Please describe the task before generating." });
       return;
     }
     const epoch = specEpoch;
     const reqId = makeDraftRequestId();
-    activeRequestId = reqId;
-    generating = true;
-    errorMsg = "";
-    progressLog = [];
+    updateDraft({
+      activeRequestId: reqId,
+      generating: true,
+      errorMsg: "",
+      progressLog: [],
+    });
 
     try {
       const result = await generateIssueDraft({
@@ -188,21 +220,22 @@
       if (disposed || epoch !== specEpoch) return;
 
       if (reviewDraftFirst || isRegenerate) {
-        draft = result;
-        draftTitle = result.title;
-        draftDescription = result.description;
-        regenFeedback = "";
+        updateDraft({
+          draft: result,
+          draftTitle: result.title,
+          draftDescription: result.description,
+          regenFeedback: "",
+        });
       } else {
         await submitIssueToHosting(result.title, result.description);
       }
     } catch (err) {
       if (!disposed && epoch === specEpoch) {
-        errorMsg = String(err);
+        updateDraft({ errorMsg: String(err) });
       }
     } finally {
       if (!disposed && epoch === specEpoch) {
-        generating = false;
-        activeRequestId = null;
+        updateDraft({ generating: false, activeRequestId: null });
       }
     }
   }
@@ -212,8 +245,18 @@
   }
 
   async function handleApproveDraft() {
+    if (isTabMode) {
+      await tabStore.approveIssueTabDraft({
+        tabId,
+        spec,
+        project,
+        mcpBlockedReason,
+        onIssueCreated,
+      });
+      return;
+    }
     if (!draftTitle.trim()) {
-      errorMsg = "Issue title cannot be empty.";
+      updateDraft({ errorMsg: "Issue title cannot be empty." });
       return;
     }
     const epoch = specEpoch;
@@ -221,7 +264,7 @@
       await submitIssueToHosting(draftTitle.trim(), draftDescription);
     } catch (err) {
       if (!disposed && epoch === specEpoch) {
-        errorMsg = String(err);
+        updateDraft({ errorMsg: String(err) });
       }
     }
   }
@@ -379,7 +422,9 @@
           <textarea
             id={taskDescId}
             rows="5"
-            bind:value={userDescription}
+            value={userDescription}
+            oninput={(e) =>
+              updateDraft({ userDescription: e.currentTarget.value })}
             disabled={generating || creating}
             placeholder="Describe what needs to be built, fixed, or changed..."
             class="mt-ui-1-5 w-full rounded-ui-xl border border-border-default bg-surface-canvas px-ui-3-5 py-ui-2-5 text-ui-sm text-text-primary placeholder-text-subtle focus:border-accent-primary focus:ring-1 focus:ring-focus-ring focus:outline-none disabled:opacity-60"
@@ -392,7 +437,9 @@
           >
             <input
               type="checkbox"
-              bind:checked={reviewDraftFirst}
+              checked={reviewDraftFirst}
+              onchange={(e) =>
+                updateDraft({ reviewDraftFirst: e.currentTarget.checked })}
               disabled={generating || creating}
               class="size-3.5 rounded-ui-sm border-border-default bg-surface-canvas text-accent-primary focus:ring-focus-ring"
             />
@@ -438,7 +485,8 @@
             {#if progressLog.length > 0}
               <button
                 type="button"
-                onclick={() => (showProgressDetails = !showProgressDetails)}
+                onclick={() =>
+                  updateDraft({ showProgressDetails: !showProgressDetails })}
                 class="cursor-pointer text-caption text-text-muted hover:text-text-primary"
               >
                 {showProgressDetails ? "Hide activity" : "Show activity"}
@@ -471,18 +519,30 @@
 
     {#if draft && !generating}
       <IssueSpecDraftPreview
-        bind:draftTitle
-        bind:draftDescription
-        bind:regenFeedback
+        bind:draftTitle={
+          () => draftTitle, (v) => updateDraft({ draftTitle: v })
+        }
+        bind:draftDescription={
+          () => draftDescription, (v) => updateDraft({ draftDescription: v })
+        }
+        bind:regenFeedback={
+          () => regenFeedback, (v) => updateDraft({ regenFeedback: v })
+        }
         {creating}
         mcpBlocked={Boolean(mcpBlockedReason)}
         onRegenerate={() => runGeneration({ isRegenerate: true })}
         onDiscard={() => {
-          draft = null;
-          draftTitle = "";
-          draftDescription = "";
-          regenFeedback = "";
-          errorMsg = "";
+          if (isTabMode) {
+            tabStore.discardIssueTabDraft(tabId);
+          } else {
+            updateDraft({
+              draft: null,
+              draftTitle: "",
+              draftDescription: "",
+              regenFeedback: "",
+              errorMsg: "",
+            });
+          }
         }}
         onApprove={handleApproveDraft}
       />

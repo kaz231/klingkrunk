@@ -919,7 +919,8 @@ describe("ProjectPage.svelte", () => {
       "Draft: Rate limit login",
     );
 
-    // Approve and create issue from first tab -> uses same onIssueCreated flow
+    // Approve and create issue from first tab -> uses same onIssueCreated flow,
+    // closes the spec tab, and redirects to Overview when Issues tab is unavailable
     await fireEvent.click(
       within(firstPanel).getByRole("button", {
         name: "Approve & Create Issue",
@@ -934,6 +935,10 @@ describe("ProjectPage.svelte", () => {
         }),
       );
     });
+    expect(
+      within(tablist).queryByRole("tab", { name: "Backend Story Spec" }),
+    ).toBeNull();
+    expect(screen.getByTestId("project-overview-panel")).toBeTruthy();
 
     // Close second tab while generation is active -> cancels active draft generation and removes tab
     await fireEvent.click(
@@ -947,9 +952,95 @@ describe("ProjectPage.svelte", () => {
     expect(
       within(tablist).queryByRole("tab", { name: "GitHub Bug Spec" }),
     ).toBeNull();
-    expect(screen.getAllByTestId("project-issue-spec-panel")).toHaveLength(1);
+    expect(screen.queryAllByTestId("project-issue-spec-panel")).toHaveLength(0);
 
     resolvePendingDraft?.({ title: "Late", description: "Late" });
+  });
+
+  it("preserves spec tab draft state across ProjectPage unmount/remount and redirects to Issues tab for GitHub projects", async () => {
+    mockGenerateIssueDraft.mockResolvedValue({
+      title: "Draft: Fix mobile header",
+      description: "Repro steps",
+    });
+    mockCreateGithubIssue.mockResolvedValue({
+      number: 88,
+      key: "#88",
+      repo: "acme/klingkrunk",
+      title: "Draft: Fix mobile header",
+      url: "https://github.com/acme/klingkrunk/issues/88",
+    });
+
+    const githubProject = { ...sampleProject, issue_source: "github" };
+    const terminalsStore = createTerminalsStore();
+    const tab = terminalsStore.openProjectIssueTab(
+      githubProject,
+      sampleSpecs[1],
+    );
+    const onIssueCreated = vi.fn();
+
+    const firstRender = render(ProjectPage, {
+      props: {
+        project: githubProject,
+        gitInfo: { is_repo: true, branch: "main", is_detached: false },
+        issueSpecs: sampleSpecs,
+        githubAccounts: [{ id: "gh-1", status: "connected" }],
+        onIssueCreated,
+      },
+      context: new Map([[TERMINALS_CONTEXT_KEY, terminalsStore]]),
+    });
+
+    const panel = screen.getByTestId("project-issue-spec-panel");
+    await fireEvent.input(within(panel).getByLabelText("Describe the task"), {
+      target: { value: "Fix mobile header" },
+    });
+    await fireEvent.click(
+      within(panel).getByRole("button", { name: "Generate Draft" }),
+    );
+    await waitFor(() => {
+      expect(within(panel).getByLabelText("Issue Title").value).toBe(
+        "Draft: Fix mobile header",
+      );
+    });
+
+    // Unmount ProjectPage (simulates navigating away), then remount
+    firstRender.unmount();
+
+    render(ProjectPage, {
+      props: {
+        project: githubProject,
+        gitInfo: { is_repo: true, branch: "main", is_detached: false },
+        issueSpecs: sampleSpecs,
+        githubAccounts: [{ id: "gh-1", status: "connected" }],
+        onIssueCreated,
+      },
+      context: new Map([[TERMINALS_CONTEXT_KEY, terminalsStore]]),
+    });
+
+    const restoredPanel = screen.getByTestId("project-issue-spec-panel");
+    expect(within(restoredPanel).getByLabelText("Issue Title").value).toBe(
+      "Draft: Fix mobile header",
+    );
+
+    // Approving and creating issue closes the tab and redirects to Issues tab
+    await fireEvent.click(
+      within(restoredPanel).getByRole("button", {
+        name: "Approve & Create Issue",
+      }),
+    );
+    await waitFor(() => {
+      expect(onIssueCreated).toHaveBeenCalledWith(
+        expect.objectContaining({
+          hosting: "github",
+          key: "#88",
+          projectId: 1,
+        }),
+      );
+    });
+    expect(terminalsStore.getIssueTabDraft(tab.id)).toBeNull();
+    expect(terminalsStore.getProjectActiveTabId(githubProject.id)).toBe(
+      PROJECT_ISSUES_TAB_ID,
+    );
+    expect(screen.getByTestId("project-issues-panel")).toBeTruthy();
   });
 
   it("keeps issue spec tab open when spec deletion fails and closes it when deletion succeeds", async () => {

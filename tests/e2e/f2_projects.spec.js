@@ -1833,4 +1833,278 @@ test.describe("Tier 2 — F2 Projects Boundary & Error Cases", () => {
     await expect(app.projectPage.issuesEmpty).toBeVisible();
     await expect(app.projectPage.issuesEmpty).toContainText("No open issues");
   });
+
+  test("T2.16 Title bar pending spec tasks menu tracks statuses across projects, preserves drafts across navigation, and redirects on issue creation", async ({
+    app,
+  }) => {
+    const githubProject = createProject({
+      id: 1,
+      name: "web-app",
+      path: "/Users/dev/Projects/web-app",
+      issue_source: "github",
+      github_connector_id: "github-1",
+      updated_at: "2026-11-28T10:02:00Z",
+    });
+    const jiraProject = createProject({
+      id: 2,
+      name: "core-api",
+      path: "/Users/dev/Projects/core-api",
+      issue_source: "jira",
+      updated_at: "2026-11-28T10:01:00Z",
+    });
+
+    const githubSpec = {
+      id: 101,
+      title: "Frontend Bug Spec",
+      project_id: githubProject.id,
+      project_name: githubProject.name,
+      project_path: githubProject.path,
+      issue_hosting: "github",
+      jira_project_key: null,
+      jira_issue_type: null,
+      github_repo: "acme/web-app",
+      labels: ["bug"],
+      title_spec: "Prefix with [Bug]",
+      description_spec: "Include repro",
+      agent_id: "claude",
+      agent_model: null,
+      agent_effort: null,
+      updated_at: "2026-11-28T10:00:00Z",
+      created_at: "2026-11-28T10:00:00Z",
+    };
+
+    const jiraSpec = {
+      id: 102,
+      title: "Backend Story Spec",
+      project_id: jiraProject.id,
+      project_name: jiraProject.name,
+      project_path: jiraProject.path,
+      issue_hosting: "jira",
+      jira_project_key: "ENG",
+      jira_issue_type: "Story",
+      github_repo: null,
+      labels: ["backend"],
+      title_spec: "Use imperative mood",
+      description_spec: "Include AC",
+      agent_id: "claude",
+      agent_model: null,
+      agent_effort: null,
+      updated_at: "2026-11-28T09:00:00Z",
+      created_at: "2026-11-28T09:00:00Z",
+    };
+
+    const extraJiraSpec = {
+      ...jiraSpec,
+      id: 103,
+      title: "Ops Task Spec",
+    };
+
+    await app.boot(
+      createPopulatedSeed({
+        projects: [githubProject, jiraProject],
+        issueSpecs: [githubSpec, jiraSpec, extraJiraSpec],
+        atlassianStatus: createAtlassianStatus({
+          status: "connected",
+          has_jira_write_scope: true,
+        }),
+        githubAccounts: [createGithubAccount({ id: "github-1" })],
+        githubRepoByPath: {
+          [githubProject.path]: ["acme", "web-app"],
+        },
+        githubIssues: [
+          createGithubIssue({
+            number: 50,
+            key: "#50",
+            repo: "acme/web-app",
+            summary: "Existing open issue",
+          }),
+        ],
+        codingAgents: [
+          { id: "claude", name: "Claude Code", path: "/usr/local/bin/claude" },
+        ],
+      }),
+    );
+
+    // 1. Empty state when no pending spec tasks exist
+    await expect(app.titleBar.pendingSpecTasksCount).toHaveCount(0);
+    await app.titleBar.openPendingSpecTasksMenu();
+    await expect(app.titleBar.pendingSpecTasksMenu).toBeVisible();
+    await expect(app.titleBar.pendingSpecTasksEmpty).toHaveText(
+      "No pending spec tasks",
+    );
+    await app.page.keyboard.press("Escape");
+    await expect(app.titleBar.pendingSpecTasksMenu).toHaveCount(0);
+
+    // 2. Open GitHub project spec tab -> status is Describing, preserves text across navigation
+    await app.sidebar.selectProject("web-app");
+    await app.projectPage.openIssueSpecTab("Frontend Bug Spec");
+    await app.projectPage
+      .activeIssueSpecPanel()
+      .getByLabel("Describe the task")
+      .fill("Fix navbar alignment");
+
+    await app.titleBar.openPendingSpecTasksMenu();
+    await expect(app.titleBar.pendingSpecTasksCount).toHaveText("1");
+    await expect(
+      app.titleBar.pendingSpecTaskStatus("Frontend Bug Spec"),
+    ).toHaveText("Describing");
+    await app.page.keyboard.press("Escape");
+
+    // 3. Open Jira project spec tab, start slow generation -> Generating status, navigates via menu
+    await app.sidebar.selectProject("core-api");
+    await app.projectPage.openIssueSpecTab("Backend Story Spec");
+    await app.projectPage
+      .activeIssueSpecPanel()
+      .getByLabel("Describe the task")
+      .fill("Add health check endpoint");
+
+    await app.overrideCommand(
+      "generate_issue_draft",
+      () =>
+        new globalThis.Promise((resolve) => {
+          globalThis.__resolvePendingDraft = resolve;
+        }),
+    );
+    await app.projectPage
+      .activeIssueSpecPanel()
+      .getByRole("button", { name: "Generate Draft" })
+      .click();
+
+    // Open a third spec tab (Ops Task Spec) so we can verify closing a tab removes it
+    await app.projectPage.openIssueSpecTab("Ops Task Spec");
+    await app.projectPage
+      .activeIssueSpecPanel()
+      .getByLabel("Describe the task")
+      .fill("Rotate keys");
+
+    // Navigate away to TaskView while drafts are active
+    await app.sidebar.selectTask("SF-101");
+    await expect(app.taskHeader.title).toBeVisible();
+
+    await app.titleBar.openPendingSpecTasksMenu();
+    await expect(app.titleBar.pendingSpecTasksCount).toHaveText("3");
+    await expect(
+      app.titleBar.pendingSpecTaskStatus("Frontend Bug Spec"),
+    ).toHaveText("Describing");
+    await expect(
+      app.titleBar.pendingSpecTaskStatus("Backend Story Spec"),
+    ).toHaveText("Generating");
+    await expect(
+      app.titleBar.pendingSpecTaskStatus("Ops Task Spec"),
+    ).toHaveText("Describing");
+
+    // Resolve slow draft while still on TaskView -> updates to Waiting for approval
+    await app.page.evaluate(() => {
+      globalThis.__resolvePendingDraft?.({
+        title: "Draft: Add health check endpoint",
+        description: "## Context\nAdd /healthz.",
+      });
+    });
+    await expect(
+      app.titleBar.pendingSpecTaskStatus("Backend Story Spec"),
+    ).toHaveText("Waiting for approval");
+
+    // 4. Click Frontend Bug Spec from menu -> opens web-app and restores Describing input
+    await app.titleBar.selectPendingSpecTask("Frontend Bug Spec");
+    await expect(app.projectPage.heading("web-app")).toBeVisible();
+    await expect(app.projectPage.tab("Frontend Bug Spec")).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    await expect(
+      app.projectPage.activeIssueSpecPanel().getByLabel("Describe the task"),
+    ).toHaveValue("Fix navbar alignment");
+
+    // Generate & edit draft on GitHub project, then approve -> removes task & redirects to Issues tab
+    await app.overrideCommand("generate_issue_draft", {
+      result: {
+        title: "Draft: Fix navbar alignment",
+        description: "## Context\nFix navbar alignment.",
+      },
+    });
+    await app.projectPage
+      .activeIssueSpecPanel()
+      .getByRole("button", { name: "Generate Draft" })
+      .click();
+    await expect(
+      app.projectPage.activeIssueSpecPanel().getByLabel("Issue Title"),
+    ).toHaveValue("Draft: Fix navbar alignment");
+    await app.projectPage
+      .activeIssueSpecPanel()
+      .getByRole("button", { name: "Approve & Create Issue" })
+      .click();
+
+    await expect(app.projectPage.issuesTab).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    await expect(app.projectPage.issuesPanel).toBeVisible();
+    await expect(app.toast.root).toContainText("Created GitHub issue");
+    await app.toast.dismiss();
+    await expect(app.titleBar.pendingSpecTasksCount).toHaveText("2");
+
+    // 5. Click Backend Story Spec from menu -> opens core-api with draft intact, test Regenerating status
+    await app.titleBar.openPendingSpecTasksMenu();
+    await expect(
+      app.titleBar.pendingSpecTaskItem("Frontend Bug Spec"),
+    ).toHaveCount(0);
+    await app.titleBar.selectPendingSpecTask("Backend Story Spec");
+    await expect(app.projectPage.heading("core-api")).toBeVisible();
+    await expect(app.projectPage.tab("Backend Story Spec")).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    await expect(
+      app.projectPage.activeIssueSpecPanel().getByLabel("Issue Title"),
+    ).toHaveValue("Draft: Add health check endpoint");
+
+    await app.overrideCommand(
+      "generate_issue_draft",
+      () =>
+        new globalThis.Promise((resolve) => {
+          globalThis.__resolveRegenDraft = resolve;
+        }),
+    );
+    await app.projectPage
+      .activeIssueSpecPanel()
+      .getByRole("button", { name: "Regenerate" })
+      .click();
+
+    await app.titleBar.openPendingSpecTasksMenu();
+    await expect(
+      app.titleBar.pendingSpecTaskStatus("Backend Story Spec"),
+    ).toHaveText("Regenerating");
+    await app.page.keyboard.press("Escape");
+
+    await app.page.evaluate(() => {
+      globalThis.__resolveRegenDraft?.({
+        title: "Add /healthz endpoint",
+        description: "## Context\nRegenerated details.",
+      });
+    });
+    await expect(
+      app.projectPage.activeIssueSpecPanel().getByLabel("Issue Title"),
+    ).toHaveValue("Add /healthz endpoint");
+
+    // Approve on Jira project (Issues tab unavailable) -> removes task & redirects to Overview tab
+    await app.projectPage
+      .activeIssueSpecPanel()
+      .getByRole("button", { name: "Approve & Create Issue" })
+      .click();
+
+    await expect(app.projectPage.overviewTab).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    await expect(app.projectPage.overviewPanel).toBeVisible();
+    await expect(app.titleBar.pendingSpecTasksCount).toHaveText("1");
+
+    // 6. Close remaining Ops Task Spec tab -> removes from pending list and shows empty state
+    await app.projectPage.closeTerminalTab("Ops Task Spec");
+    await expect(app.titleBar.pendingSpecTasksCount).toHaveCount(0);
+    await app.titleBar.openPendingSpecTasksMenu();
+    await expect(app.titleBar.pendingSpecTasksEmpty).toHaveText(
+      "No pending spec tasks",
+    );
+  });
 });

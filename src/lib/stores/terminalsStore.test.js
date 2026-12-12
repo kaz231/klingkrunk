@@ -1,5 +1,12 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { PROJECT_TAB_KIND } from "../projectPageHelpers.js";
+import {
+  PENDING_SPEC_TASK_STATUS,
+  resolvePendingSpecTaskStatus,
+} from "../issueSpecDrafts.js";
+import {
+  PROJECT_ISSUES_TAB_ID,
+  PROJECT_TAB_KIND,
+} from "../projectPageHelpers.js";
 import {
   createTerminalsStore,
   DEFAULT_TAB_ID,
@@ -270,5 +277,153 @@ describe("terminalsStore", () => {
     store.clearProjectTabs(2, { resetActive: true });
     expect(store.getProjectIssueTabs(2)).toEqual([]);
     expect(store.getProjectActiveTabId(2)).toBe(DEFAULT_TAB_ID);
+  });
+
+  it("tracks issue spec tab draft lifecycle, streams progress, cancels generation, and redirects on issue creation", async () => {
+    let seq = 0;
+    vi.spyOn(crypto, "randomUUID").mockImplementation(() => `id-${++seq}`);
+
+    let progressHandler = null;
+    let resolveDraft = null;
+    const generateIssueDraft = vi.fn(
+      () =>
+        new Promise((resolve) => {
+          resolveDraft = resolve;
+        }),
+    );
+    const cancelIssueDraft = vi.fn().mockResolvedValue(true);
+    const createIssueForSpec = vi.fn().mockResolvedValue({
+      hosting: "github",
+      projectId: 1,
+      key: "#42",
+      title: "Fix login",
+      url: "https://github.com/acme/alpha/issues/42",
+    });
+    const onIssueDraftProgress = vi.fn((cb) => {
+      progressHandler = cb;
+      return () => {
+        progressHandler = null;
+      };
+    });
+
+    const projectGithub = {
+      id: 1,
+      name: "alpha",
+      path: "/Users/dev/alpha",
+      issue_source: "github",
+    };
+    const projectJira = {
+      id: 2,
+      name: "beta",
+      path: "/Users/dev/beta",
+      issue_source: "jira",
+    };
+    const specGh = { id: 11, project_id: 1, title: "Bug Spec" };
+    const specJira = { id: 12, project_id: 2, title: "Story Spec" };
+
+    const store = createTerminalsStore({
+      getProjectById: (id) =>
+        id === 1 ? projectGithub : id === 2 ? projectJira : null,
+      deps: {
+        generateIssueDraft,
+        cancelIssueDraft,
+        createIssueForSpec,
+        onIssueDraftProgress,
+      },
+    });
+
+    const ghTab = store.openProjectIssueTab(projectGithub, specGh);
+    const jiraTab = store.openProjectIssueTab(projectJira, specJira);
+
+    // Initial state is describing
+    expect(resolvePendingSpecTaskStatus(store.getIssueTabDraft(ghTab.id))).toBe(
+      PENDING_SPEC_TASK_STATUS.DESCRIBING,
+    );
+
+    store.updateIssueTabDraft(ghTab.id, { userDescription: "Fix login bug" });
+    expect(store.getIssueTabDraft(ghTab.id).userDescription).toBe(
+      "Fix login bug",
+    );
+
+    // Generate draft -> generating status + streamed progress
+    const onIssueCreated = vi.fn();
+    const genPromise = store.generateIssueTabDraft({
+      tabId: ghTab.id,
+      spec: specGh,
+      onIssueCreated,
+    });
+    expect(resolvePendingSpecTaskStatus(store.getIssueTabDraft(ghTab.id))).toBe(
+      PENDING_SPEC_TASK_STATUS.GENERATING,
+    );
+
+    const activeReqId = store.getIssueTabDraft(ghTab.id).activeRequestId;
+    progressHandler?.({
+      request_id: activeReqId,
+      message: "Analyzing codebase...",
+      kind: "info",
+    });
+    expect(store.getIssueTabDraft(ghTab.id).progressLog).toHaveLength(1);
+
+    resolveDraft({ title: "Draft: Fix login", description: "Details" });
+    await genPromise;
+    expect(resolvePendingSpecTaskStatus(store.getIssueTabDraft(ghTab.id))).toBe(
+      PENDING_SPEC_TASK_STATUS.WAITING_FOR_APPROVAL,
+    );
+
+    // Regenerating -> regenerating status, then cancel returns to waiting_for_approval
+    const regenPromise = store.generateIssueTabDraft({
+      tabId: ghTab.id,
+      spec: specGh,
+      isRegenerate: true,
+    });
+    expect(resolvePendingSpecTaskStatus(store.getIssueTabDraft(ghTab.id))).toBe(
+      PENDING_SPEC_TASK_STATUS.REGENERATING,
+    );
+    const regenReqId = store.getIssueTabDraft(ghTab.id).activeRequestId;
+
+    await store.cancelIssueTabGeneration(ghTab.id);
+    expect(cancelIssueDraft).toHaveBeenCalledWith(regenReqId);
+    resolveDraft({ title: "Late", description: "Late" });
+    await regenPromise;
+    expect(store.getIssueTabDraft(ghTab.id).draftTitle).toBe(
+      "Draft: Fix login",
+    );
+    expect(resolvePendingSpecTaskStatus(store.getIssueTabDraft(ghTab.id))).toBe(
+      PENDING_SPEC_TASK_STATUS.WAITING_FOR_APPROVAL,
+    );
+
+    // Approve & create on GitHub project -> removes tab/draft and redirects to Issues tab
+    await store.approveIssueTabDraft({
+      tabId: ghTab.id,
+      spec: specGh,
+      onIssueCreated,
+    });
+    expect(onIssueCreated).toHaveBeenCalledTimes(1);
+    expect(store.getIssueTabDraft(ghTab.id)).toBeNull();
+    expect(store.getProjectIssueTabs(1)).toEqual([]);
+    expect(store.getProjectActiveTabId(1)).toBe(PROJECT_ISSUES_TAB_ID);
+
+    // Direct generate & create on Jira project -> removes tab/draft, redirects to Overview tab,
+    // and does not send a spurious cancel_issue_draft call after generation has already completed
+    cancelIssueDraft.mockClear();
+    store.updateIssueTabDraft(jiraTab.id, {
+      userDescription: "Add audit log",
+      reviewDraftFirst: false,
+    });
+    const directPromise = store.generateIssueTabDraft({
+      tabId: jiraTab.id,
+      spec: specJira,
+      onIssueCreated,
+    });
+    resolveDraft({ title: "Add audit log", description: "AC" });
+    await directPromise;
+
+    expect(onIssueCreated).toHaveBeenCalledTimes(2);
+    expect(cancelIssueDraft).not.toHaveBeenCalled();
+    expect(store.getIssueTabDraft(jiraTab.id)).toBeNull();
+    expect(store.getProjectActiveTabId(2)).toBe(DEFAULT_TAB_ID);
+
+    store.destroy();
+    expect(progressHandler).toBeNull();
   });
 });

@@ -1,18 +1,69 @@
-import { PROJECT_TAB_KIND } from "../projectPageHelpers.js";
+import { onIssueDraftProgress } from "../api/events.js";
+import { cancelIssueDraft, generateIssueDraft } from "../api/issueSpecs.js";
+import { createSpecTabDraftState } from "../issueSpecDrafts.js";
+import {
+  createIssueForSpec,
+  makeDraftRequestId,
+} from "../issueSpecs/specRunner.js";
+import {
+  PROJECT_OVERVIEW_TAB_ID,
+  PROJECT_TAB_KIND,
+  resolveIssueCreatedRedirectTabId,
+} from "../projectPageHelpers.js";
 
-export const DEFAULT_TAB_ID = "overview";
+export const DEFAULT_TAB_ID = PROJECT_OVERVIEW_TAB_ID;
 
 /**
  * Create a reactive store managing per-task and per-project terminal tabs,
- * per-project issue spec tabs, active tab selection, Claude agent terminal attachment,
- * and session resume commands.
+ * per-project issue spec tabs and their preserved draft state, active tab
+ * selection, Claude agent terminal attachment, and session resume commands.
+ *
+ * @param {{
+ *   getProjectById?: (projectId: number) => ({ id: number, issue_source?: string | null } | null | undefined),
+ *   onIssueCreated?: (created: unknown) => void,
+ *   deps?: {
+ *     generateIssueDraft?: typeof generateIssueDraft,
+ *     cancelIssueDraft?: typeof cancelIssueDraft,
+ *     onIssueDraftProgress?: typeof onIssueDraftProgress,
+ *     createIssueForSpec?: typeof createIssueForSpec,
+ *   },
+ * }} [options]
  */
-export function createTerminalsStore() {
+export function createTerminalsStore(options = {}) {
+  const {
+    getProjectById = undefined,
+    onIssueCreated: defaultOnIssueCreated = undefined,
+    deps = {},
+  } = options;
+  const generateDraftFn = deps.generateIssueDraft ?? generateIssueDraft;
+  const cancelDraftFn = deps.cancelIssueDraft ?? cancelIssueDraft;
+  const listenDraftProgressFn =
+    deps.onIssueDraftProgress ?? onIssueDraftProgress;
+  const createIssueFn = deps.createIssueForSpec ?? createIssueForSpec;
+
   let tabs = $state([]);
   let issueTabs = $state([]);
+  let issueTabDrafts = $state({});
   let projectTabOrder = $state({});
   let activeTabByTask = $state({});
   let activeTabByProject = $state({});
+  let unlistenDraftProgress = null;
+  let disposed = false;
+
+  function ensureDraftProgressListener() {
+    if (disposed || unlistenDraftProgress) return;
+    unlistenDraftProgress = listenDraftProgressFn((payload) => {
+      if (disposed || !payload?.request_id) return;
+      for (const [tabId, draftState] of Object.entries(issueTabDrafts)) {
+        if (draftState?.activeRequestId === payload.request_id) {
+          updateIssueTabDraft(tabId, {
+            progressLog: [...draftState.progressLog.slice(-49), payload],
+          });
+          break;
+        }
+      }
+    });
+  }
 
   function appendProjectTabOrder(projectId, tabId) {
     const existing = projectTabOrder[projectId] ?? [];
@@ -135,12 +186,219 @@ export function createTerminalsStore() {
       kind: PROJECT_TAB_KIND.ISSUE_SPEC,
     };
     issueTabs = [...issueTabs, tab];
+    issueTabDrafts = {
+      ...issueTabDrafts,
+      [id]: createSpecTabDraftState(),
+    };
     appendProjectTabOrder(project.id, id);
     activeTabByProject = {
       ...activeTabByProject,
       [project.id]: id,
     };
     return tab;
+  }
+
+  function getIssueTabDraft(tabId) {
+    return tabId ? (issueTabDrafts[tabId] ?? null) : null;
+  }
+
+  function updateIssueTabDraft(tabId, patch) {
+    if (!tabId || !patch || !issueTabDrafts[tabId]) return;
+    issueTabDrafts = {
+      ...issueTabDrafts,
+      [tabId]: {
+        ...issueTabDrafts[tabId],
+        ...patch,
+      },
+    };
+  }
+
+  function discardIssueTabDraft(tabId) {
+    updateIssueTabDraft(tabId, {
+      draft: null,
+      draftTitle: "",
+      draftDescription: "",
+      regenFeedback: "",
+      errorMsg: "",
+    });
+  }
+
+  async function cancelIssueTabGeneration(tabId) {
+    const draftState = tabId ? issueTabDrafts[tabId] : null;
+    if (!draftState) return;
+    const nextEpoch = (draftState.epoch ?? 0) + 1;
+    const reqId = draftState.activeRequestId;
+    updateIssueTabDraft(tabId, {
+      epoch: nextEpoch,
+      generating: false,
+      activeRequestId: null,
+    });
+    if (!reqId) return;
+    try {
+      await cancelDraftFn(reqId);
+    } catch {
+      // Ignore cancellation errors
+    }
+  }
+
+  async function submitIssueTabToHosting({
+    tabId,
+    spec,
+    project = null,
+    title,
+    description,
+    mcpBlockedReason = null,
+    onIssueCreated = undefined,
+  }) {
+    if (mcpBlockedReason) {
+      throw new Error(mcpBlockedReason);
+    }
+    const draftState = tabId ? issueTabDrafts[tabId] : null;
+    if (!draftState || !spec) return null;
+    const epoch = draftState.epoch ?? 0;
+    updateIssueTabDraft(tabId, { creating: true, errorMsg: "" });
+    try {
+      const created = await createIssueFn({
+        spec,
+        title,
+        description,
+      });
+      const latest = issueTabDrafts[tabId];
+      if (disposed || !latest || latest.epoch !== epoch) return null;
+
+      const tab = issueTabs.find((t) => t.id === tabId);
+      const targetProjectId =
+        tab?.projectId ?? spec.project_id ?? project?.id ?? null;
+      const resolvedProject =
+        (targetProjectId != null ? getProjectById?.(targetProjectId) : null) ??
+        project;
+      const redirectTabId = resolveIssueCreatedRedirectTabId(resolvedProject);
+
+      closeTab(tabId);
+      if (targetProjectId != null) {
+        selectProjectTab(targetProjectId, redirectTabId);
+      }
+      (onIssueCreated ?? defaultOnIssueCreated)?.(created);
+      return created;
+    } finally {
+      const latest = issueTabDrafts[tabId];
+      if (!disposed && latest && latest.epoch === epoch) {
+        updateIssueTabDraft(tabId, { creating: false });
+      }
+    }
+  }
+
+  async function generateIssueTabDraft({
+    tabId,
+    spec,
+    project = null,
+    isRegenerate = false,
+    mcpBlockedReason = null,
+    onIssueCreated = undefined,
+  }) {
+    const draftState = tabId ? issueTabDrafts[tabId] : null;
+    if (!draftState || !spec) return;
+    if (!draftState.userDescription.trim()) {
+      updateIssueTabDraft(tabId, {
+        errorMsg: "Please describe the task before generating.",
+      });
+      return;
+    }
+
+    ensureDraftProgressListener();
+    const epoch = draftState.epoch ?? 0;
+    const reqId = makeDraftRequestId();
+    updateIssueTabDraft(tabId, {
+      activeRequestId: reqId,
+      generating: true,
+      errorMsg: "",
+      progressLog: [],
+    });
+
+    try {
+      const result = await generateDraftFn({
+        requestId: reqId,
+        specId: spec.id,
+        userDescription: draftState.userDescription.trim(),
+        previousDraft: isRegenerate
+          ? {
+              title: draftState.draftTitle,
+              description: draftState.draftDescription,
+            }
+          : null,
+        feedback: isRegenerate ? draftState.regenFeedback.trim() || null : null,
+      });
+      const latest = issueTabDrafts[tabId];
+      if (disposed || !latest || latest.epoch !== epoch) return;
+
+      updateIssueTabDraft(tabId, { activeRequestId: null });
+
+      if (latest.reviewDraftFirst || isRegenerate) {
+        updateIssueTabDraft(tabId, {
+          draft: result,
+          draftTitle: result.title,
+          draftDescription: result.description,
+          regenFeedback: "",
+        });
+      } else {
+        await submitIssueTabToHosting({
+          tabId,
+          spec,
+          project,
+          title: result.title,
+          description: result.description,
+          mcpBlockedReason,
+          onIssueCreated,
+        });
+      }
+    } catch (err) {
+      const latest = issueTabDrafts[tabId];
+      if (!disposed && latest && latest.epoch === epoch) {
+        updateIssueTabDraft(tabId, { errorMsg: String(err) });
+      }
+    } finally {
+      const latest = issueTabDrafts[tabId];
+      if (!disposed && latest && latest.epoch === epoch) {
+        updateIssueTabDraft(tabId, {
+          generating: false,
+          activeRequestId: null,
+        });
+      }
+    }
+  }
+
+  async function approveIssueTabDraft({
+    tabId,
+    spec,
+    project = null,
+    mcpBlockedReason = null,
+    onIssueCreated = undefined,
+  }) {
+    const draftState = tabId ? issueTabDrafts[tabId] : null;
+    if (!draftState || !spec) return;
+    if (!draftState.draftTitle.trim()) {
+      updateIssueTabDraft(tabId, {
+        errorMsg: "Issue title cannot be empty.",
+      });
+      return;
+    }
+    const epoch = draftState.epoch ?? 0;
+    try {
+      await submitIssueTabToHosting({
+        tabId,
+        spec,
+        project,
+        title: draftState.draftTitle.trim(),
+        description: draftState.draftDescription,
+        mcpBlockedReason,
+        onIssueCreated,
+      });
+    } catch (err) {
+      const latest = issueTabDrafts[tabId];
+      if (!disposed && latest && latest.epoch === epoch) {
+        updateIssueTabDraft(tabId, { errorMsg: String(err) });
+      }
+    }
   }
 
   function resumeAgentSession(task, _step, telemetry) {
@@ -209,6 +467,12 @@ export function createTerminalsStore() {
 
     const issueTarget = issueTabs.find((t) => t.id === tabId);
     if (!issueTarget) return;
+    void cancelIssueTabGeneration(tabId);
+    if (tabId in issueTabDrafts) {
+      const nextDrafts = { ...issueTabDrafts };
+      delete nextDrafts[tabId];
+      issueTabDrafts = nextDrafts;
+    }
     issueTabs = issueTabs.filter((t) => t.id !== tabId);
     const remainingOrder = removeFromProjectTabOrder(
       issueTarget.projectId,
@@ -271,6 +535,17 @@ export function createTerminalsStore() {
 
   function clearProjectTabs(projectId, { resetActive = false } = {}) {
     tabs = tabs.filter((t) => t.projectId !== projectId);
+    const matchingIssueTabs = issueTabs.filter(
+      (t) => t.projectId === projectId,
+    );
+    if (matchingIssueTabs.length > 0) {
+      const nextDrafts = { ...issueTabDrafts };
+      for (const tab of matchingIssueTabs) {
+        void cancelIssueTabGeneration(tab.id);
+        delete nextDrafts[tab.id];
+      }
+      issueTabDrafts = nextDrafts;
+    }
     issueTabs = issueTabs.filter((t) => t.projectId !== projectId);
     if (projectId != null && projectTabOrder[projectId]) {
       const nextOrder = { ...projectTabOrder };
@@ -289,12 +564,21 @@ export function createTerminalsStore() {
     }
   }
 
+  function destroy() {
+    disposed = true;
+    unlistenDraftProgress?.();
+    unlistenDraftProgress = null;
+  }
+
   return {
     get tabs() {
       return tabs;
     },
     get issueTabs() {
       return issueTabs;
+    },
+    get issueTabDrafts() {
+      return issueTabDrafts;
     },
     get activeTabByTask() {
       return activeTabByTask;
@@ -308,6 +592,12 @@ export function createTerminalsStore() {
     getProjectIssueTabs,
     getProjectAllTabs,
     getProjectActiveTabId,
+    getIssueTabDraft,
+    updateIssueTabDraft,
+    discardIssueTabDraft,
+    cancelIssueTabGeneration,
+    generateIssueTabDraft,
+    approveIssueTabDraft,
     openTerminalTab,
     openProjectTerminalTab,
     openProjectIssueTab,
@@ -319,5 +609,6 @@ export function createTerminalsStore() {
     handleTaskAgentTerminal,
     clearTaskTabs,
     clearProjectTabs,
+    destroy,
   };
 }

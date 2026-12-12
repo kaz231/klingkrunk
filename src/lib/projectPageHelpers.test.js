@@ -6,6 +6,7 @@ import {
   PROJECT_ARCHIVED_TAB_ID,
   PROJECT_GIT_STATUS,
   PROJECT_ISSUES_TAB_ID,
+  PROJECT_OVERVIEW_TAB_ID,
   PROJECT_SETTINGS_TAB_ID,
   PROJECT_SPECS_TAB_ID,
   buildLocalBranchOptions,
@@ -33,6 +34,7 @@ import {
   isOpenGithubIssue,
   normalizeGithubIssueKey,
   prepareArchivedTasks,
+  resolveIssueCreatedRedirectTabId,
   prepareProjectGithubIssues,
   resolveActionErrorMessage,
   resolveProjectGithubConnector,
@@ -635,6 +637,26 @@ describe("buildProjectExtraTabs", () => {
       { id: PROJECT_ARCHIVED_TAB_ID, label: "Archived" },
       { id: PROJECT_SETTINGS_TAB_ID, label: "Settings" },
     ]);
+  });
+});
+
+describe("resolveIssueCreatedRedirectTabId", () => {
+  it("redirects to Issues tab when GitHub issue source is enabled and Overview otherwise", () => {
+    expect(resolveIssueCreatedRedirectTabId({ issue_source: "github" })).toBe(
+      PROJECT_ISSUES_TAB_ID,
+    );
+    expect(resolveIssueCreatedRedirectTabId({ issue_source: "jira" })).toBe(
+      PROJECT_OVERVIEW_TAB_ID,
+    );
+    expect(resolveIssueCreatedRedirectTabId({ issue_source: "unknown" })).toBe(
+      PROJECT_OVERVIEW_TAB_ID,
+    );
+    expect(resolveIssueCreatedRedirectTabId({ issue_source: null })).toBe(
+      PROJECT_OVERVIEW_TAB_ID,
+    );
+    expect(resolveIssueCreatedRedirectTabId(null)).toBe(
+      PROJECT_OVERVIEW_TAB_ID,
+    );
   });
 });
 
