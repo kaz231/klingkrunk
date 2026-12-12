@@ -150,6 +150,10 @@ export class ProjectPageView {
     return this.tablist.getByRole("tab", { name });
   }
 
+  issueSpecTabIcon(name) {
+    return this.tab(name).getByTestId("issue-spec-tab-icon");
+  }
+
   closeTabButton(tabName) {
     return this.tablist.getByRole("button", { name: `Close ${tabName} tab` });
   }

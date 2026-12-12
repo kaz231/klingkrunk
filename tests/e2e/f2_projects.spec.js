@@ -2116,4 +2116,185 @@ test.describe("Tier 2 — F2 Projects Boundary & Error Cases", () => {
       "No pending spec tasks",
     );
   });
+
+  test("T2.17 Issue Spec tabs pulse during draft generation and regeneration across tab switches, isolate multiple tabs, and stop on completion, failure, cancel, or close", async ({
+    app,
+  }) => {
+    const project = createProject({
+      id: 1,
+      name: "klingkrunk",
+      path: "/Users/dev/klingkrunk",
+      issue_source: "github",
+      github_connector_id: "github-1",
+    });
+
+    const jiraSpec = {
+      id: 1,
+      title: "Backend Story Spec",
+      project_id: 1,
+      project_name: "klingkrunk",
+      project_path: "/Users/dev/klingkrunk",
+      issue_hosting: "jira",
+      jira_project_key: "ENG",
+      jira_issue_type: "Story",
+      github_repo: null,
+      labels: ["backend"],
+      title_spec: "Use imperative mood",
+      description_spec: "Include AC",
+      agent_id: "claude",
+      agent_model: null,
+      agent_effort: null,
+      updated_at: "2026-11-28T10:00:00Z",
+      created_at: "2026-11-28T10:00:00Z",
+    };
+
+    const githubSpec = {
+      id: 2,
+      title: "GitHub Bug Spec",
+      project_id: 1,
+      project_name: "klingkrunk",
+      project_path: "/Users/dev/klingkrunk",
+      issue_hosting: "github",
+      jira_project_key: null,
+      jira_issue_type: null,
+      github_repo: "acme/klingkrunk",
+      labels: ["bug"],
+      title_spec: "Prefix with [Bug]",
+      description_spec: "Include repro",
+      agent_id: "claude",
+      agent_model: null,
+      agent_effort: null,
+      updated_at: "2026-11-28T09:00:00Z",
+      created_at: "2026-11-28T09:00:00Z",
+    };
+
+    await app.boot(
+      createPopulatedSeed({
+        projects: [project],
+        tasks: [],
+        issueSpecs: [jiraSpec, githubSpec],
+        atlassianStatus: createAtlassianStatus({
+          status: "connected",
+          has_jira_write_scope: true,
+        }),
+        githubAccounts: [createGithubAccount({ id: "github-1" })],
+        codingAgents: [
+          { id: "claude", name: "Claude Code", path: "/usr/local/bin/claude" },
+        ],
+      }),
+    );
+
+    await app.sidebar.openProjects();
+    await app.projects.openProject("klingkrunk");
+
+    // 1. Open first Issue Spec tab -> icon is static initially
+    await app.projectPage.openIssueSpecTab("Backend Story Spec");
+    const backendIcon = app.projectPage.issueSpecTabIcon("Backend Story Spec");
+    await expect(backendIcon).toBeVisible();
+    await expect(backendIcon).not.toHaveClass(/animate-pulse/);
+    await expect(backendIcon).toHaveAttribute("data-generating", "false");
+
+    await app.overrideCommand("generate_issue_draft", () => {
+      globalThis.__draftRequests ??= [];
+      return new globalThis.Promise((resolve, reject) => {
+        globalThis.__draftRequests.push({ resolve, reject });
+      });
+    });
+
+    // 2. Start draft generation -> icon pulses
+    await app.projectPage
+      .activeIssueSpecPanel()
+      .getByLabel("Describe the task")
+      .fill("Add login rate limiting");
+    await app.projectPage
+      .activeIssueSpecPanel()
+      .getByRole("button", { name: "Generate Draft" })
+      .click();
+    await expect(backendIcon).toHaveClass(/animate-pulse/);
+    await expect(backendIcon).toHaveAttribute("data-generating", "true");
+
+    // 3. Switch to Overview tab -> pulsing icon stays visible on background Issue Spec tab
+    await app.projectPage.selectOverview();
+    await expect(app.projectPage.overviewPanel).toBeVisible();
+    await expect(backendIcon).toHaveClass(/animate-pulse/);
+
+    // 4. Open second Issue Spec tab -> isolated state; first pulses while second stays static
+    await app.projectPage.openIssueSpecTab("GitHub Bug Spec");
+    const githubIcon = app.projectPage.issueSpecTabIcon("GitHub Bug Spec");
+    await expect(backendIcon).toHaveClass(/animate-pulse/);
+    await expect(githubIcon).not.toHaveClass(/animate-pulse/);
+    await expect(githubIcon).toHaveAttribute("data-generating", "false");
+
+    // 5. Start generation on second tab -> both icons pulse independently
+    await app.projectPage
+      .activeIssueSpecPanel()
+      .getByLabel("Describe the task")
+      .fill("Fix empty form crash");
+    await app.projectPage
+      .activeIssueSpecPanel()
+      .getByRole("button", { name: "Generate Draft" })
+      .click();
+    await expect(githubIcon).toHaveClass(/animate-pulse/);
+
+    // 6. Complete first tab's generation while viewing second tab -> only first stops pulsing
+    await app.page.evaluate(() => {
+      globalThis.__draftRequests[0]?.resolve({
+        title: "Draft: Add login rate limiting",
+        description: "## Context\nRate limit login.",
+      });
+    });
+    await expect(backendIcon).not.toHaveClass(/animate-pulse/);
+    await expect(backendIcon).toHaveAttribute("data-generating", "false");
+    await expect(githubIcon).toHaveClass(/animate-pulse/);
+
+    // 7. Fail second tab's generation -> second tab stops pulsing and displays error
+    await app.page.evaluate(() => {
+      globalThis.__draftRequests[1]?.reject(new Error("Draft timeout"));
+    });
+    await expect(githubIcon).not.toHaveClass(/animate-pulse/);
+    await expect(githubIcon).toHaveAttribute("data-generating", "false");
+    await expect(app.projectPage.activeIssueSpecPanel()).toContainText(
+      "Draft timeout",
+    );
+
+    // 8. Switch back to first tab, regenerate -> pulses across tab switch, then Cancel stops pulsing
+    await app.projectPage.tab("Backend Story Spec").click();
+    await expect(
+      app.projectPage.activeIssueSpecPanel().getByLabel("Issue Title"),
+    ).toHaveValue("Draft: Add login rate limiting");
+    await app.projectPage
+      .activeIssueSpecPanel()
+      .getByRole("button", { name: "Regenerate" })
+      .click();
+    await expect(backendIcon).toHaveClass(/animate-pulse/);
+
+    await app.projectPage.selectSpecs();
+    await expect(backendIcon).toHaveClass(/animate-pulse/);
+
+    await app.projectPage.tab("Backend Story Spec").click();
+    await app.projectPage
+      .activeIssueSpecPanel()
+      .getByRole("button", { name: "Cancel" })
+      .click();
+    await expect(backendIcon).not.toHaveClass(/animate-pulse/);
+    await expect(backendIcon).toHaveAttribute("data-generating", "false");
+
+    // 9. Start regeneration again, close tab while generating -> clears state & cancels; reopening is static
+    await app.projectPage
+      .activeIssueSpecPanel()
+      .getByRole("button", { name: "Regenerate" })
+      .click();
+    await expect(backendIcon).toHaveClass(/animate-pulse/);
+    await app.projectPage.selectOverview();
+    await app.projectPage.closeTerminalTab("Backend Story Spec");
+    await expect(app.projectPage.tab("Backend Story Spec")).toHaveCount(0);
+    await expect
+      .poll(async () => (await app.getCalls("cancel_issue_draft")).length)
+      .toBe(2);
+
+    await app.projectPage.openIssueSpecTab("Backend Story Spec");
+    await expect(
+      app.projectPage.issueSpecTabIcon("Backend Story Spec"),
+    ).not.toHaveClass(/animate-pulse/);
+  });
 });

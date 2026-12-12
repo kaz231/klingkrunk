@@ -946,3 +946,73 @@ export function prepareProjectGithubIssues(
       formatProjectGithubIssueItem(issue, { tasks, projectId, repoPair }),
     );
 }
+
+/**
+ * Updates the tracked draft-generation map for an Issue Spec tab.
+ *
+ * @param {Record<string, boolean> | null | undefined} generatingByTabId
+ * @param {string | null | undefined} tabId
+ * @param {boolean} isGenerating
+ * @returns {Record<string, boolean>}
+ */
+export function setIssueTabGenerating(generatingByTabId, tabId, isGenerating) {
+  const current =
+    generatingByTabId && typeof generatingByTabId === "object"
+      ? generatingByTabId
+      : {};
+  if (!tabId) return current;
+  if (isGenerating) {
+    if (current[tabId] === true) return current;
+    return { ...current, [tabId]: true };
+  }
+  if (!(tabId in current)) return current;
+  const next = { ...current };
+  delete next[tabId];
+  return next;
+}
+
+/**
+ * Removes tracked draft-generation state for a closed Issue Spec tab.
+ *
+ * @param {Record<string, boolean> | null | undefined} generatingByTabId
+ * @param {string | null | undefined} tabId
+ * @returns {Record<string, boolean>}
+ */
+export function clearIssueTabGenerating(generatingByTabId, tabId) {
+  return setIssueTabGenerating(generatingByTabId, tabId, false);
+}
+
+/**
+ * Enriches project tabs with resolved Issue Spec titles and per-tab draft
+ * generation flags.
+ *
+ * @template {{ id: string, kind?: string, specId?: number, title?: string | null }} T
+ * @param {{
+ *   tabs?: T[] | null,
+ *   issueSpecs?: Array<{ id: number, title?: string | null }> | null,
+ *   generatingByTabId?: Record<string, boolean> | null,
+ *   draftsByTabId?: Record<string, { generating?: boolean } | null | undefined> | null,
+ * }} [params]
+ * @returns {Array<T & { generating?: boolean }>}
+ */
+export function enrichProjectTabs({
+  tabs = [],
+  issueSpecs = [],
+  generatingByTabId = null,
+  draftsByTabId = null,
+} = {}) {
+  if (!Array.isArray(tabs)) return [];
+  const specs = Array.isArray(issueSpecs) ? issueSpecs : [];
+  return tabs.map((tab) => {
+    if (tab.kind !== PROJECT_TAB_KIND.ISSUE_SPEC) return tab;
+    const resolved = specs.find((s) => s.id === tab.specId);
+    const generating = Boolean(
+      generatingByTabId?.[tab.id] ?? draftsByTabId?.[tab.id]?.generating,
+    );
+    return {
+      ...tab,
+      title: resolved ? resolved.title : tab.title,
+      generating,
+    };
+  });
+}
