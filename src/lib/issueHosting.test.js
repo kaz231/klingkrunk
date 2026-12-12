@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { TOAST_TYPE } from "$lib/ui";
 import {
   buildCreateTaskPrefillFromCreatedIssue,
+  buildCreateTaskPrefillFromGithubIssue,
   formatIssueCreatedToast,
   formatIssueHostingLabel,
   ISSUE_HOSTING,
@@ -140,6 +141,34 @@ describe("issueHosting helpers", () => {
         status: "open",
         labels: ["bug"],
         url: "https://github.com/acme/web/issues/77",
+      },
+    });
+
+    expect(
+      buildCreateTaskPrefillFromGithubIssue(null, { key: "#42" }),
+    ).toBeNull();
+    expect(buildCreateTaskPrefillFromGithubIssue(10, null)).toBeNull();
+    expect(
+      buildCreateTaskPrefillFromGithubIssue(10, {
+        key: "#42",
+        repo: "acme/web",
+        summary: "Add OAuth retry",
+        status: "open",
+        labels: ["enhancement"],
+        url: "https://github.com/acme/web/issues/42",
+      }),
+    ).toEqual({
+      projectId: 10,
+      issueProvider: ISSUE_HOSTING.GITHUB,
+      stepIndex: 1,
+      issue: {
+        key: "#42",
+        number: 42,
+        repo: "acme/web",
+        summary: "Add OAuth retry",
+        status: "open",
+        labels: ["enhancement"],
+        url: "https://github.com/acme/web/issues/42",
       },
     });
   });

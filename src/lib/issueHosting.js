@@ -6,6 +6,10 @@ export const ISSUE_HOSTING = Object.freeze({
   GITHUB: "github",
 });
 
+export const GITHUB_ISSUE_STATUS = Object.freeze({
+  OPEN: "open",
+});
+
 export const ISSUE_SOURCE_OPTIONS = Object.freeze([
   Object.freeze({ value: ISSUE_HOSTING.JIRA, label: "Jira" }),
   Object.freeze({ value: ISSUE_HOSTING.GITHUB, label: "GitHub" }),
@@ -116,18 +120,18 @@ export function parseGithubOwnerRepo(repoString) {
 }
 
 /**
- * Builds a `CreateTaskDialog` step-2 prefill descriptor from a created GitHub issue payload.
+ * Builds a `CreateTaskDialog` step-2 prefill descriptor from an existing GitHub issue summary.
  *
+ * @param {number | null | undefined} projectId
  * @param {{
- *   hosting?: string | null,
- *   projectId?: number | null,
  *   key?: string | null,
  *   number?: number | null,
  *   repo?: string | null,
+ *   summary?: string | null,
+ *   status?: string | null,
  *   labels?: string[] | null,
  *   url?: string | null,
- *   title?: string | null,
- * } | null | undefined} created
+ * } | null | undefined} issue
  * @returns {{
  *   projectId: number,
  *   issueProvider: "github",
@@ -143,31 +147,57 @@ export function parseGithubOwnerRepo(repoString) {
  *   },
  * } | null}
  */
-export function buildCreateTaskPrefillFromCreatedIssue(created) {
-  if (
-    !created ||
-    !isGithubHosting(created.hosting) ||
-    created.projectId == null ||
-    !created.key
-  ) {
+export function buildCreateTaskPrefillFromGithubIssue(projectId, issue) {
+  if (projectId == null || !issue?.key) {
     return null;
   }
 
   return {
-    projectId: created.projectId,
+    projectId,
     issueProvider: ISSUE_HOSTING.GITHUB,
     stepIndex: 1,
     issue: {
-      key: created.key,
+      key: issue.key,
       number:
-        typeof created.number === "number"
-          ? created.number
-          : Number(String(created.key).replace(/^#/, "")) || null,
-      repo: created.repo ?? "",
-      summary: created.title ?? "",
-      status: "open",
-      labels: Array.isArray(created.labels) ? [...created.labels] : [],
-      url: created.url ?? null,
+        typeof issue.number === "number"
+          ? issue.number
+          : Number(String(issue.key).replace(/^#/, "")) || null,
+      repo: issue.repo ?? "",
+      summary: issue.summary ?? "",
+      status: issue.status ?? GITHUB_ISSUE_STATUS.OPEN,
+      labels: Array.isArray(issue.labels) ? [...issue.labels] : [],
+      url: issue.url ?? null,
     },
   };
+}
+
+/**
+ * Builds a `CreateTaskDialog` step-2 prefill descriptor from a created GitHub issue payload.
+ *
+ * @param {{
+ *   hosting?: string | null,
+ *   projectId?: number | null,
+ *   key?: string | null,
+ *   number?: number | null,
+ *   repo?: string | null,
+ *   labels?: string[] | null,
+ *   url?: string | null,
+ *   title?: string | null,
+ * } | null | undefined} created
+ * @returns {ReturnType<typeof buildCreateTaskPrefillFromGithubIssue>}
+ */
+export function buildCreateTaskPrefillFromCreatedIssue(created) {
+  if (!created || !isGithubHosting(created.hosting)) {
+    return null;
+  }
+
+  return buildCreateTaskPrefillFromGithubIssue(created.projectId, {
+    key: created.key,
+    number: created.number,
+    repo: created.repo,
+    summary: created.title,
+    status: GITHUB_ISSUE_STATUS.OPEN,
+    labels: created.labels,
+    url: created.url,
+  });
 }

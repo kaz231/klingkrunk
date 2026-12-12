@@ -1,23 +1,37 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   ARCHIVED_ITEM_FALLBACK,
+  GITHUB_ISSUE_FALLBACK,
+  GITHUB_PROJECT_ISSUES_QUERY,
+  PROJECT_ARCHIVED_TAB_ID,
   PROJECT_GIT_STATUS,
+  PROJECT_ISSUES_TAB_ID,
   PROJECT_SETTINGS_TAB_ID,
   buildLocalBranchOptions,
   buildProjectActionMenuItems,
+  buildProjectExtraTabs,
+  buildProjectIssuesRequestKey,
   buildProjectNewTabMenuItems,
   buildProjectPageInfo,
+  extractGithubLoginFromAccountName,
   filterArchivedTasksForProject,
   filterIssueSpecsForProject,
+  findTaskForGithubIssue,
   formatArchivedCost,
   formatArchivedElapsed,
   formatArchivedTaskItem,
   formatPrLinkLabel,
   formatProjectGitBranch,
+  formatProjectGithubIssueItem,
   formatPullWarningTooltip,
   formatSlackAccountOptionLabel,
+  isIssueAssignedToLogin,
+  isOpenGithubIssue,
+  normalizeGithubIssueKey,
   prepareArchivedTasks,
+  prepareProjectGithubIssues,
   resolveActionErrorMessage,
+  resolveProjectGithubConnector,
   sortArchivedTasksNewestFirst,
 } from "./projectPageHelpers.js";
 import {
@@ -595,5 +609,305 @@ describe("resolveActionErrorMessage", () => {
     expect(
       resolveActionErrorMessage({ ok: false, error: "" }, "Fallback message"),
     ).toBe("Fallback message");
+  });
+});
+
+describe("buildProjectExtraTabs", () => {
+  it("includes Issues tab before Archived and Settings only when issueSource is github", () => {
+    expect(buildProjectExtraTabs("github")).toEqual([
+      { id: PROJECT_ISSUES_TAB_ID, label: "Issues" },
+      { id: PROJECT_ARCHIVED_TAB_ID, label: "Archived" },
+      { id: PROJECT_SETTINGS_TAB_ID, label: "Settings" },
+    ]);
+    expect(buildProjectExtraTabs("jira")).toEqual([
+      { id: PROJECT_ARCHIVED_TAB_ID, label: "Archived" },
+      { id: PROJECT_SETTINGS_TAB_ID, label: "Settings" },
+    ]);
+    expect(buildProjectExtraTabs(null)).toEqual([
+      { id: PROJECT_ARCHIVED_TAB_ID, label: "Archived" },
+      { id: PROJECT_SETTINGS_TAB_ID, label: "Settings" },
+    ]);
+  });
+});
+
+describe("GitHub project connector & login helpers", () => {
+  it("resolves assigned or fallback connected GitHub accounts", () => {
+    const acc1 = { id: "gh-1", status: "connected", account_name: "octocat" };
+    const acc2 = {
+      id: "gh-2",
+      status: "disconnected",
+      account_name: "work-bot",
+    };
+
+    expect(
+      resolveProjectGithubConnector({ github_connector_id: null }, []),
+    ).toBeNull();
+    expect(
+      resolveProjectGithubConnector({ github_connector_id: null }, [acc2]),
+    ).toBeNull();
+    expect(
+      resolveProjectGithubConnector({ github_connector_id: null }, [
+        acc2,
+        acc1,
+      ]),
+    ).toEqual(acc1);
+    expect(
+      resolveProjectGithubConnector({ github_connector_id: "gh-1" }, [
+        acc1,
+        acc2,
+      ]),
+    ).toEqual(acc1);
+    expect(
+      resolveProjectGithubConnector({ github_connector_id: "gh-2" }, [
+        acc1,
+        acc2,
+      ]),
+    ).toBeNull();
+    expect(
+      resolveProjectGithubConnector({ github_connector_id: "missing" }, [acc1]),
+    ).toBeNull();
+  });
+
+  it("extracts bare GitHub logins from account_name formats", () => {
+    expect(
+      extractGithubLoginFromAccountName("Ada (Admin) (@ada-lovelace)"),
+    ).toBe("ada-lovelace");
+    expect(extractGithubLoginFromAccountName("@Octocat")).toBe("octocat");
+    expect(extractGithubLoginFromAccountName("  octocat  ")).toBe("octocat");
+    expect(extractGithubLoginFromAccountName("The Octocat")).toBeNull();
+    expect(extractGithubLoginFromAccountName("Name (@)")).toBeNull();
+    expect(extractGithubLoginFromAccountName(null)).toBeNull();
+  });
+});
+
+describe("GitHub issues filtering, task matching, and formatting", () => {
+  it("normalizes GitHub issue keys and identifies open issues", () => {
+    expect(GITHUB_PROJECT_ISSUES_QUERY).toEqual({
+      OPEN: "is:open",
+      ASSIGNED_TO_ME: "is:open assignee:@me",
+    });
+    expect(normalizeGithubIssueKey("#42")).toBe("#42");
+    expect(normalizeGithubIssueKey("42")).toBe("#42");
+    expect(normalizeGithubIssueKey(42)).toBe("#42");
+    expect(normalizeGithubIssueKey("")).toBe("");
+
+    expect(isOpenGithubIssue({ status: "open" })).toBe(true);
+    expect(isOpenGithubIssue({ status: "OPEN" })).toBe(true);
+    expect(isOpenGithubIssue({ status: null })).toBe(true);
+    expect(isOpenGithubIssue({ status: "closed" })).toBe(false);
+    expect(isOpenGithubIssue({ status: "completed" })).toBe(false);
+    expect(
+      isOpenGithubIssue({ status: "open", pull_request: { url: "..." } }),
+    ).toBe(false);
+    expect(isOpenGithubIssue(null)).toBe(false);
+  });
+
+  it("matches single and multi-assignee GitHub issues case-insensitively", () => {
+    expect(isIssueAssignedToLogin({ assignee: "octocat" }, "Octocat")).toBe(
+      true,
+    );
+    expect(
+      isIssueAssignedToLogin({ assignee: "alice, octocat" }, "octocat"),
+    ).toBe(true);
+    expect(isIssueAssignedToLogin({ assignee: "alice" }, "octocat")).toBe(
+      false,
+    );
+    expect(isIssueAssignedToLogin({ assignee: null }, "octocat")).toBe(false);
+    expect(isIssueAssignedToLogin({ assignee: "octocat" }, null)).toBe(false);
+  });
+
+  it("matches workflow tasks for an issue, preferring active over archived and newest first", () => {
+    const tasks = [
+      {
+        id: 1,
+        project_id: 10,
+        issue_provider: "github",
+        issue_repo: "acme/web",
+        issue_key: "#42",
+        archived_at: "2026-11-28T10:00:00Z",
+        updated_at: "2026-11-28T12:00:00Z",
+      },
+      {
+        id: 2,
+        project_id: 10,
+        issue_provider: "github",
+        issue_repo: null,
+        issue_key: "#42",
+        archived_at: null,
+        updated_at: "2026-11-28T09:00:00Z",
+      },
+      {
+        id: 3,
+        project_id: 10,
+        issue_provider: "jira",
+        issue_key: "#42",
+        archived_at: null,
+        updated_at: "2026-11-28T13:00:00Z",
+      },
+      {
+        id: 4,
+        project_id: 10,
+        issue_provider: "github",
+        issue_repo: "other/repo",
+        issue_key: "#42",
+        archived_at: null,
+        updated_at: "2026-11-28T14:00:00Z",
+      },
+      {
+        id: 5,
+        project_id: 20,
+        issue_provider: "github",
+        issue_repo: "acme/web",
+        issue_key: "#42",
+        archived_at: null,
+        updated_at: "2026-11-28T15:00:00Z",
+      },
+    ];
+
+    expect(
+      findTaskForGithubIssue(tasks, 10, {
+        key: "#42",
+        number: 42,
+        repo: "acme/web",
+      })?.id,
+    ).toBe(2);
+    expect(
+      findTaskForGithubIssue([tasks[0]], 10, {
+        key: "#42",
+        number: 42,
+        repo: "acme/web",
+      })?.id,
+    ).toBe(1);
+    expect(
+      findTaskForGithubIssue(tasks, 10, {
+        key: "#99",
+        number: 99,
+        repo: "acme/web",
+      }),
+    ).toBeNull();
+  });
+
+  it("prepares open GitHub issues, filters Assigned to me, sanitizes unsafe URLs, and attaches task links", () => {
+    const issues = [
+      {
+        key: "#42",
+        number: 42,
+        repo: "acme/web",
+        summary: "Add OAuth retry",
+        status: "open",
+        assignee: "octocat",
+        labels: ["enhancement"],
+        url: "https://github.com/acme/web/issues/42",
+      },
+      {
+        key: "#43",
+        number: 43,
+        repo: "acme/web",
+        summary: "Unsafe link issue",
+        status: "open",
+        assignee: "alice",
+        labels: [],
+        url: "javascript:alert(1)",
+      },
+      {
+        key: "#44",
+        number: 44,
+        repo: "acme/web",
+        summary: "Closed issue",
+        status: "closed",
+        assignee: "octocat",
+        labels: [],
+        url: "https://github.com/acme/web/issues/44",
+      },
+    ];
+    const tasks = [
+      {
+        id: 7,
+        project_id: 1,
+        issue_provider: "github",
+        issue_repo: "acme/web",
+        issue_key: "#42",
+        archived_at: null,
+        updated_at: "2026-11-28T10:00:00Z",
+      },
+    ];
+
+    const allOpen = prepareProjectGithubIssues(issues, {
+      projectId: 1,
+      repoPair: ["acme", "web"],
+      tasks,
+      assignedToMe: false,
+      currentLogin: "octocat",
+    });
+    expect(allOpen).toHaveLength(2);
+    expect(allOpen[0]).toMatchObject({
+      key: "#42",
+      summary: "Add OAuth retry",
+      status: "open",
+      url: "https://github.com/acme/web/issues/42",
+      issueLinkFallback: null,
+      taskId: 7,
+      taskArchived: false,
+    });
+    expect(allOpen[1]).toMatchObject({
+      key: "#43",
+      summary: "Unsafe link issue",
+      status: "open",
+      url: null,
+      issueLinkFallback: GITHUB_ISSUE_FALLBACK.LINK,
+      taskId: null,
+    });
+
+    const assigned = prepareProjectGithubIssues(issues, {
+      projectId: 1,
+      repoPair: ["acme", "web"],
+      tasks,
+      assignedToMe: true,
+      currentLogin: "octocat",
+    });
+    expect(assigned.map((item) => item.key)).toEqual(["#42"]);
+
+    expect(
+      formatProjectGithubIssueItem(
+        { number: 9, summary: "  ", status: null, url: null },
+        { repoPair: ["acme", "web"] },
+      ),
+    ).toMatchObject({
+      key: "#9",
+      repo: "acme/web",
+      summary: GITHUB_ISSUE_FALLBACK.SUMMARY,
+      status: GITHUB_ISSUE_FALLBACK.STATUS,
+      url: null,
+      issueLinkFallback: GITHUB_ISSUE_FALLBACK.LINK,
+      issue: {
+        key: "#9",
+        number: 9,
+        repo: "acme/web",
+        summary: GITHUB_ISSUE_FALLBACK.SUMMARY,
+        status: GITHUB_ISSUE_FALLBACK.STATUS,
+        url: null,
+        labels: [],
+      },
+    });
+  });
+
+  it("builds stable request keys for ProjectIssuesTab", () => {
+    expect(
+      buildProjectIssuesRequestKey({
+        projectId: 1,
+        projectPath: " /Users/dev/app ",
+        connectorId: "gh-1",
+        assignedToMe: false,
+      }),
+    ).toBe("1:/Users/dev/app:gh-1:all");
+    expect(
+      buildProjectIssuesRequestKey({
+        projectId: 1,
+        projectPath: "/Users/dev/app",
+        connectorId: "gh-2",
+        assignedToMe: true,
+      }),
+    ).toBe("1:/Users/dev/app:gh-2:me");
+    expect(buildProjectIssuesRequestKey({ projectId: null })).toBeNull();
   });
 });

@@ -12,6 +12,7 @@ import {
   createTaskSteps,
   createTelemetry,
   createTerminalBacklog,
+  createWorkflow,
   expect,
   test,
 } from "./helpers/fixtures.js";
@@ -458,6 +459,143 @@ test.describe("Tier 1 — F2 Projects Management Core Flows", () => {
     expect((await app.getCalls("close_terminal"))[2].args).toEqual({
       id: thirdId,
     });
+  });
+
+  test("T1.9 Project Issues tab lists open GitHub issues, filters Assigned to me, opens issue links, and opens or starts workflows", async ({
+    app,
+  }) => {
+    const project = createProject({
+      id: 1,
+      name: "klingkrunk",
+      path: "/Users/dev/Projects/klingkrunk",
+      issue_source: "github",
+      github_connector_id: "gh-1",
+    });
+    const existingTask = createTask({
+      id: 10,
+      project_id: 1,
+      project_name: "klingkrunk",
+      project_path: "/Users/dev/Projects/klingkrunk",
+      issue_provider: "github",
+      issue_repo: "acme/klingkrunk",
+      issue_key: "#42",
+      issue_summary: "Add OAuth retry backoff",
+      issue_status: "open",
+      issue_url: "https://github.com/acme/klingkrunk/issues/42",
+    });
+    const myOpenIssue = createGithubIssue({
+      key: "#42",
+      number: 42,
+      repo: "acme/klingkrunk",
+      summary: "Add OAuth retry backoff",
+      status: "open",
+      assignee: "octocat",
+      url: "https://github.com/acme/klingkrunk/issues/42",
+    });
+    const otherOpenIssue = createGithubIssue({
+      key: "#55",
+      number: 55,
+      repo: "acme/klingkrunk",
+      summary: "Improve branch selector keyboard nav",
+      status: "open",
+      assignee: "alice",
+      url: "https://github.com/acme/klingkrunk/issues/55",
+    });
+    const closedIssue = createGithubIssue({
+      key: "#12",
+      number: 12,
+      repo: "acme/klingkrunk",
+      summary: "Completed historical issue",
+      status: "closed",
+      assignee: "octocat",
+      url: "https://github.com/acme/klingkrunk/issues/12",
+    });
+
+    await app.boot(
+      createPopulatedSeed({
+        projects: [project],
+        workflows: [
+          createWorkflow({
+            id: 1,
+            project_id: 1,
+            branch_template: "fix/{key}-{title}",
+          }),
+        ],
+        tasks: [existingTask],
+        stepsByTask: { 10: createTaskSteps(10) },
+        githubAccounts: [
+          createGithubAccount({ id: "gh-1", account_name: "octocat" }),
+        ],
+        githubIssues: [myOpenIssue, otherOpenIssue, closedIssue],
+      }),
+    );
+
+    await app.sidebar.openProjects();
+    await app.projects.openProject("klingkrunk");
+
+    await expect(app.projectPage.issuesTab).toBeVisible();
+    await app.projectPage.selectIssues();
+    await expect(app.projectPage.issuesPanel).toBeVisible();
+    await expect(app.projectPage.issuesAssignedToMeCheckbox).not.toBeChecked();
+
+    await expect(app.projectPage.issueItems).toHaveCount(2);
+    await expect(app.projectPage.issueItem("#12")).toHaveCount(0);
+
+    const row42 = app.projectPage.issueItem("#42");
+    await expect(app.projectPage.issueLink("#42")).toHaveAttribute(
+      "href",
+      "https://github.com/acme/klingkrunk/issues/42",
+    );
+    await expect(row42.getByTestId("project-issue-status")).toHaveText("open");
+    await expect(row42.getByTestId("project-issue-title")).toHaveText(
+      "Add OAuth retry backoff",
+    );
+
+    // Click issue number link opens GitHub issue URL externally
+    await app.projectPage.issueLink("#42").click();
+    await expect
+      .poll(async () => (await app.getCalls("open_external_url")).length)
+      .toBe(1);
+    expect((await app.getCalls("open_external_url"))[0].args.url).toBe(
+      "https://github.com/acme/klingkrunk/issues/42",
+    );
+
+    // Assigned to me filters to issues assigned to current GitHub user
+    await app.projectPage.issuesAssignedToMeCheckbox.check();
+    await expect(app.projectPage.issueItems).toHaveCount(1);
+    await expect(app.projectPage.issueItem("#42")).toBeVisible();
+    await expect(app.projectPage.issueItem("#55")).toHaveCount(0);
+
+    // Unchecking restores all open issues
+    await app.projectPage.issuesAssignedToMeCheckbox.uncheck();
+    await expect(app.projectPage.issueItems).toHaveCount(2);
+
+    // Issue with existing execution opens its workflow task view
+    await app.projectPage.openIssueWorkflow("#42");
+    await expect(app.pageHeading("Add OAuth retry backoff")).toBeVisible();
+
+    // Return to Project Issues tab and start a workflow for an issue without execution
+    await app.taskHeader.openProject("klingkrunk");
+    await app.projectPage.selectIssues();
+    await app.projectPage.runIssueWorkflow("#55");
+
+    const dialog = app.createTaskDialog;
+    await expect(dialog.root).toBeVisible();
+    await expect(dialog.branchInput).toHaveValue(/^fix\/gh-55-/);
+    await dialog.submit();
+    await expect(dialog.root).toBeHidden();
+    await expect(
+      app.pageHeading("Improve branch selector keyboard nav"),
+    ).toBeVisible();
+
+    // Returning to Issues tab now shows Open Workflow for #55 too
+    await app.taskHeader.openProject("klingkrunk");
+    await app.projectPage.selectIssues();
+    await expect(
+      app.projectPage.issueItem("#55").getByRole("button", {
+        name: "Open Workflow",
+      }),
+    ).toBeVisible();
   });
 });
 
@@ -1427,5 +1565,76 @@ test.describe("Tier 2 — F2 Projects Boundary & Error Cases", () => {
 
     await expect(app.projectPage.root).toBeVisible();
     await expect(app.projectPage.nameValue).toHaveText("klingkrunk");
+  });
+
+  test("T2.14 Project Issues tab hides for Jira, falls back to Overview on source switch, and handles disconnected, loading, error+retry, and empty states", async ({
+    app,
+  }) => {
+    await app.boot(
+      createPopulatedSeed({
+        projects: [createProject({ id: 1, issue_source: "jira" })],
+        githubAccounts: [],
+        githubIssues: [],
+      }),
+      {
+        beforeGoto: () =>
+          app.overrideCommand("search_github_issues", () => {
+            if (!globalThis.__ghOnceFailed) {
+              globalThis.__ghOnceFailed = true;
+              return new globalThis.Promise((_, reject) => {
+                globalThis.__rejectGhIssues = reject;
+              });
+            }
+            return [];
+          }),
+      },
+    );
+
+    await app.sidebar.openProjects();
+    await app.projects.openProject("klingkrunk");
+
+    // Hidden when Jira issue source
+    await expect(app.projectPage.issuesTab).toHaveCount(0);
+
+    // Switching to GitHub shows Issues tab; disconnected state renders when no GitHub account connected
+    await app.projectPage.selectIssueSource("github");
+    await expect(app.projectPage.issuesTab).toBeVisible();
+    await app.projectPage.selectIssues();
+    await expect(app.projectPage.issuesDisconnected).toBeVisible();
+
+    // Switching issue source away from GitHub while on Issues tab falls back to Overview
+    await app.projectPage.selectIssueSource("jira");
+    await expect(app.projectPage.issuesTab).toHaveCount(0);
+    await expect(app.projectPage.overviewTab).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    await expect(app.projectPage.overviewPanel).toBeVisible();
+
+    // Switch back to GitHub, open Issues tab, click Open Connector Settings to connect GitHub
+    await app.projectPage.selectIssueSource("github");
+    await app.projectPage.selectIssues();
+    await app.projectPage.issuesDisconnected
+      .getByRole("button", { name: "Open Connector Settings" })
+      .click();
+    await expect(app.settingsDialog.root).toBeVisible();
+    await app.settingsDialog.githubCard
+      .getByRole("button", { name: "Connect" })
+      .click();
+    await expect(app.settingsDialog.githubCard).toContainText("octocat");
+    await app.settingsDialog.close();
+
+    // Connecting GitHub triggers loading -> error -> retry -> empty
+    await expect(app.projectPage.issuesLoading).toBeVisible();
+    await app.page.evaluate(() => {
+      globalThis.__rejectGhIssues("GitHub API unavailable");
+    });
+
+    await expect(app.projectPage.issuesError).toContainText(
+      "GitHub API unavailable",
+    );
+    await app.projectPage.retryIssuesLoad();
+    await expect(app.projectPage.issuesEmpty).toBeVisible();
+    await expect(app.projectPage.issuesEmpty).toContainText("No open issues");
   });
 });
