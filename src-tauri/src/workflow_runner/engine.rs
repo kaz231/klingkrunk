@@ -4732,4 +4732,111 @@ mod tests {
         assert_eq!(retry_steps.len(), 1);
         assert_eq!(retry_steps[0].step_key, "manual_1_step_2");
     }
+
+    #[test]
+    fn commit_push_with_no_changes_stops_workflow_sequence_and_skips_later_steps() {
+        let tmp = crate::test_support::tempdir().unwrap();
+        let work = tmp.path().join("work");
+        std::fs::create_dir_all(&work).unwrap();
+
+        let run_git = |args: &[&str]| {
+            let out = crate::git::git_command(Some(&work))
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "git {:?} failed: {}",
+                args,
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        run_git(&["init", "-b", "main"]);
+        run_git(&["config", "user.email", "test@example.com"]);
+        run_git(&["config", "user.name", "Test User"]);
+        std::fs::write(work.join("README.md"), "# Init\n").unwrap();
+        run_git(&["add", "README.md"]);
+        run_git(&["commit", "-m", "init"]);
+
+        let wt = work.to_str().unwrap();
+        let h = build_test_runner_harness();
+        let task_id = {
+            let conn = h.conn.lock().unwrap();
+            seed_setup_test_task_with_path(&conn, wt).id
+        };
+
+        let sentinel = work.join("later_step_ran.txt");
+        let steps = vec![
+            WorkflowExecutionStep {
+                step_key: "workflow_step_1".to_string(),
+                step_type: "commit_push".to_string(),
+                title: "Commit & Push".to_string(),
+                command: "commit_push".to_string(),
+                agent_config: None,
+                github_config: None,
+                commit_push_config: Some(workflow_spec::CommitPushStepConfig {
+                    message_template: "{issue_key}: {ai_summary}".to_string(),
+                    summary_prompt: None,
+                    agent: crate::coding_agents::AGENT_ID_LOCAL.to_string(),
+                    model: Some("qwen".to_string()),
+                    effort: None,
+                }),
+                create_pr_config: None,
+                update_pr_description_config: None,
+                js_script_config: None,
+                js_install_config: None,
+                makefile_config: None,
+                slack_notification: None,
+                issue_update: None,
+            },
+            WorkflowExecutionStep {
+                step_key: "workflow_step_2".to_string(),
+                step_type: "script".to_string(),
+                title: "Later Step".to_string(),
+                command: "touch later_step_ran.txt".to_string(),
+                agent_config: None,
+                github_config: None,
+                commit_push_config: None,
+                create_pr_config: None,
+                update_pr_description_config: None,
+                js_script_config: None,
+                js_install_config: None,
+                makefile_config: None,
+                slack_notification: None,
+                issue_update: None,
+            },
+        ];
+
+        let prepared = prepare_workflow_steps(&steps).unwrap();
+        {
+            let mut conn = h.conn.lock().unwrap();
+            start_workflow_steps_tx(&mut conn, task_id, &prepared).unwrap();
+        }
+
+        h.runner.execute_workflow_sequence(task_id, wt, steps);
+
+        assert_eq!(
+            h.llm.commit_calls.load(std::sync::atomic::Ordering::SeqCst),
+            0
+        );
+        assert!(
+            !sentinel.exists(),
+            "later workflow step must not execute after empty commit_push"
+        );
+
+        let conn = h.conn.lock().unwrap();
+        let step1 = db::get_task_step(&conn, task_id, "workflow_step_1")
+            .unwrap()
+            .unwrap();
+        assert_eq!(step1.status, super::super::claude::STEP_STATUS_FAILED);
+        assert!(step1.completed_at.is_some());
+        assert!(step1.logs.contains("No file changes found in worktree"));
+
+        let step2 = db::get_task_step(&conn, task_id, "workflow_step_2")
+            .unwrap()
+            .unwrap();
+        assert_eq!(step2.status, "pending");
+        assert!(step2.started_at.is_none());
+        assert!(step2.completed_at.is_none());
+    }
 }

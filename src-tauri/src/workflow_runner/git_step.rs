@@ -1,5 +1,5 @@
 use super::antigravity::run_antigravity_oneshot_prompt;
-use super::claude::run_claude_oneshot_prompt;
+use super::claude::{STEP_STATUS_COMPLETED, STEP_STATUS_FAILED, run_claude_oneshot_prompt};
 use super::engine::{WorkflowExecutionStep, WorkflowRunner};
 use super::prompts::{
     MAX_COMMIT_DIFF_CHARS, build_commit_summary_user_prompt, render_commit_message,
@@ -105,7 +105,12 @@ pub(crate) fn run_commit_push_step(
     );
     if let Err(err) = git::stage_all(worktree_path) {
         runner.emit_and_append_log(task_id, &item.step_key, &format!("{err}\n"));
-        runner.finish_step(task_id, &item.step_key, "failed", Some(&item.command));
+        runner.finish_step(
+            task_id,
+            &item.step_key,
+            STEP_STATUS_FAILED,
+            Some(&item.command),
+        );
         return false;
     }
 
@@ -113,42 +118,33 @@ pub(crate) fn run_commit_push_step(
         Ok(changed) => changed,
         Err(err) => {
             runner.emit_and_append_log(task_id, &item.step_key, &format!("{err}\n"));
-            runner.finish_step(task_id, &item.step_key, "failed", Some(&item.command));
+            runner.finish_step(
+                task_id,
+                &item.step_key,
+                STEP_STATUS_FAILED,
+                Some(&item.command),
+            );
             return false;
         }
     };
 
-    if let Some(husky_msg) = git::ensure_husky_worktree_support(worktree_path) {
-        runner.emit_and_append_log(task_id, &item.step_key, &husky_msg);
-    }
-
     if !has_changes {
-        if let Err(err) =
-            ensure_ssh_agent_ready_for_remote(runner, task_id, &item.step_key, worktree_path)
-        {
-            runner.emit_and_append_log(task_id, &item.step_key, &format!("{err}\n"));
-            runner.finish_step(task_id, &item.step_key, "failed", Some(&item.command));
-            return false;
-        }
         runner.emit_and_append_log(
             task_id,
             &item.step_key,
-            "No changes to commit. Pushing branch if ahead (git push -u origin HEAD)...\n",
+            "No file changes found in worktree (no added, modified, or removed files). Stopping workflow without pushing.\n",
         );
-        match git::push_head_with_upstream(worktree_path) {
-            Ok(out) => {
-                if !out.is_empty() {
-                    runner.emit_and_append_log(task_id, &item.step_key, &format!("{out}\n"));
-                }
-                runner.finish_step(task_id, &item.step_key, "completed", Some(&item.command));
-                return true;
-            }
-            Err(err) => {
-                runner.emit_and_append_log(task_id, &item.step_key, &format!("{err}\n"));
-                runner.finish_step(task_id, &item.step_key, "failed", Some(&item.command));
-                return false;
-            }
-        }
+        runner.finish_step(
+            task_id,
+            &item.step_key,
+            STEP_STATUS_FAILED,
+            Some(&item.command),
+        );
+        return false;
+    }
+
+    if let Some(husky_msg) = git::ensure_husky_worktree_support(worktree_path) {
+        runner.emit_and_append_log(task_id, &item.step_key, &husky_msg);
     }
 
     let task = match runner.repo.get_task(task_id) {
@@ -159,7 +155,12 @@ pub(crate) fn run_commit_push_step(
                 &item.step_key,
                 &format!("Task {task_id} not found.\n"),
             );
-            runner.finish_step(task_id, &item.step_key, "failed", Some(&item.command));
+            runner.finish_step(
+                task_id,
+                &item.step_key,
+                STEP_STATUS_FAILED,
+                Some(&item.command),
+            );
             return false;
         }
         Err(err) => {
@@ -168,7 +169,12 @@ pub(crate) fn run_commit_push_step(
                 &item.step_key,
                 &format!("Failed to load task {task_id}: {err}\n"),
             );
-            runner.finish_step(task_id, &item.step_key, "failed", Some(&item.command));
+            runner.finish_step(
+                task_id,
+                &item.step_key,
+                STEP_STATUS_FAILED,
+                Some(&item.command),
+            );
             return false;
         }
     };
@@ -179,7 +185,12 @@ pub(crate) fn run_commit_push_step(
                 Ok(pair) => pair,
                 Err(err) => {
                     runner.emit_and_append_log(task_id, &item.step_key, &format!("{err}\n"));
-                    runner.finish_step(task_id, &item.step_key, "failed", Some(&item.command));
+                    runner.finish_step(
+                        task_id,
+                        &item.step_key,
+                        STEP_STATUS_FAILED,
+                        Some(&item.command),
+                    );
                     return false;
                 }
             };
@@ -240,7 +251,12 @@ pub(crate) fn run_commit_push_step(
                     &item.step_key,
                     &format!("Failed to generate commit summary: {err}\n"),
                 );
-                runner.finish_step(task_id, &item.step_key, "failed", Some(&item.command));
+                runner.finish_step(
+                    task_id,
+                    &item.step_key,
+                    STEP_STATUS_FAILED,
+                    Some(&item.command),
+                );
                 return false;
             }
         }
@@ -257,7 +273,12 @@ pub(crate) fn run_commit_push_step(
             &item.step_key,
             "Rendered commit message is empty.\n",
         );
-        runner.finish_step(task_id, &item.step_key, "failed", Some(&item.command));
+        runner.finish_step(
+            task_id,
+            &item.step_key,
+            STEP_STATUS_FAILED,
+            Some(&item.command),
+        );
         return false;
     }
 
@@ -274,7 +295,12 @@ pub(crate) fn run_commit_push_step(
         }
         Err(err) => {
             runner.emit_and_append_log(task_id, &item.step_key, &format!("{err}\n"));
-            runner.finish_step(task_id, &item.step_key, "failed", Some(&item.command));
+            runner.finish_step(
+                task_id,
+                &item.step_key,
+                STEP_STATUS_FAILED,
+                Some(&item.command),
+            );
             return false;
         }
     }
@@ -283,7 +309,12 @@ pub(crate) fn run_commit_push_step(
         ensure_ssh_agent_ready_for_remote(runner, task_id, &item.step_key, worktree_path)
     {
         runner.emit_and_append_log(task_id, &item.step_key, &format!("{err}\n"));
-        runner.finish_step(task_id, &item.step_key, "failed", Some(&item.command));
+        runner.finish_step(
+            task_id,
+            &item.step_key,
+            STEP_STATUS_FAILED,
+            Some(&item.command),
+        );
         return false;
     }
 
@@ -297,12 +328,22 @@ pub(crate) fn run_commit_push_step(
             if !out.is_empty() {
                 runner.emit_and_append_log(task_id, &item.step_key, &format!("{out}\n"));
             }
-            runner.finish_step(task_id, &item.step_key, "completed", Some(&item.command));
+            runner.finish_step(
+                task_id,
+                &item.step_key,
+                STEP_STATUS_COMPLETED,
+                Some(&item.command),
+            );
             true
         }
         Err(err) => {
             runner.emit_and_append_log(task_id, &item.step_key, &format!("{err}\n"));
-            runner.finish_step(task_id, &item.step_key, "failed", Some(&item.command));
+            runner.finish_step(
+                task_id,
+                &item.step_key,
+                STEP_STATUS_FAILED,
+                Some(&item.command),
+            );
             false
         }
     }
@@ -310,11 +351,15 @@ pub(crate) fn run_commit_push_step(
 
 #[cfg(test)]
 mod tests {
+    use super::super::claude::{STEP_STATUS_COMPLETED, STEP_STATUS_FAILED};
     use super::super::engine::WorkflowExecutionStep;
-    use super::super::test_fixtures::{build_test_runner_harness, seed_setup_test_task_with_path};
+    use super::super::test_fixtures::{
+        TestRunnerHarness, build_test_runner_harness, seed_setup_test_task_with_path,
+    };
     use super::run_commit_push_step;
+    use crate::coding_agents::AGENT_ID_LOCAL;
     use crate::{db, git, workflow_spec};
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
     use std::sync::atomic::Ordering;
 
     fn run_git(dir: &Path, args: &[&str]) {
@@ -327,8 +372,16 @@ mod tests {
         );
     }
 
-    #[test]
-    fn commit_push_step_uses_llm_completer_commits_and_pushes_to_bare_remote() {
+    struct CommitPushTestFixture {
+        _tmp: crate::test_support::TempDir,
+        work: PathBuf,
+        harness: TestRunnerHarness,
+        task_id: i64,
+        cfg: workflow_spec::CommitPushStepConfig,
+        item: WorkflowExecutionStep,
+    }
+
+    fn setup_commit_push_fixture(push_init: bool) -> CommitPushTestFixture {
         let tmp = crate::test_support::tempdir().unwrap();
         let bare = tmp.path().join("origin.git");
         let work = tmp.path().join("work");
@@ -345,15 +398,13 @@ mod tests {
         std::fs::write(work.join("README.md"), "# Init\n").unwrap();
         run_git(&work, &["add", "README.md"]);
         run_git(&work, &["commit", "-m", "init"]);
-        run_git(&work, &["push", "-u", "origin", "main"]);
+        if push_init {
+            run_git(&work, &["push", "-u", "origin", "main"]);
+        }
 
-        // Create uncommitted change to trigger LLM summary + commit + push.
-        std::fs::write(work.join("change.txt"), "hello\n").unwrap();
-
-        let h = build_test_runner_harness();
-        *h.llm.commit_result.lock().unwrap() = Ok("add change file".to_string());
+        let harness = build_test_runner_harness();
         let task_id = {
-            let conn = h.conn.lock().unwrap();
+            let conn = harness.conn.lock().unwrap();
             let task = seed_setup_test_task_with_path(&conn, work.to_str().unwrap());
             db::upsert_task_step(
                 &conn,
@@ -373,7 +424,7 @@ mod tests {
         let cfg = workflow_spec::CommitPushStepConfig {
             message_template: "{issue_key}: {ai_summary}".to_string(),
             summary_prompt: None,
-            agent: "local".to_string(),
+            agent: AGENT_ID_LOCAL.to_string(),
             model: Some("qwen".to_string()),
             effort: None,
         };
@@ -394,16 +445,40 @@ mod tests {
             issue_update: None,
         };
 
-        assert!(run_commit_push_step(
-            &h.runner,
+        CommitPushTestFixture {
+            _tmp: tmp,
+            work,
+            harness,
             task_id,
-            &item,
-            work.to_str().unwrap(),
-            &cfg
-        ));
-        assert_eq!(h.llm.commit_calls.load(Ordering::SeqCst), 1);
+            cfg,
+            item,
+        }
+    }
 
-        let log_out = git::git_command(Some(&work))
+    #[test]
+    fn commit_push_step_uses_llm_completer_commits_and_pushes_to_bare_remote() {
+        let fx = setup_commit_push_fixture(true);
+        // Create uncommitted change to trigger LLM summary + commit + push.
+        std::fs::write(fx.work.join("change.txt"), "hello\n").unwrap();
+        *fx.harness.llm.commit_result.lock().unwrap() = Ok("add change file".to_string());
+
+        assert!(run_commit_push_step(
+            &fx.harness.runner,
+            fx.task_id,
+            &fx.item,
+            fx.work.to_str().unwrap(),
+            &fx.cfg
+        ));
+        assert_eq!(fx.harness.llm.commit_calls.load(Ordering::SeqCst), 1);
+
+        let conn = fx.harness.conn.lock().unwrap();
+        let step = db::get_task_step(&conn, fx.task_id, "workflow_step_1")
+            .unwrap()
+            .unwrap();
+        assert_eq!(step.status, STEP_STATUS_COMPLETED);
+        drop(conn);
+
+        let log_out = git::git_command(Some(&fx.work))
             .args(["log", "-1", "--pretty=%s"])
             .output()
             .unwrap();
@@ -412,8 +487,38 @@ mod tests {
             "#101: add change file"
         );
         assert!(
-            git::is_branch_pushed_to_origin(work.to_str().unwrap(), "main").unwrap(),
+            git::is_branch_pushed_to_origin(fx.work.to_str().unwrap(), "main").unwrap(),
             "branch should be pushed to bare file:// remote"
+        );
+    }
+
+    #[test]
+    fn commit_push_step_fails_without_pushing_when_worktree_has_no_changes() {
+        let fx = setup_commit_push_fixture(false);
+
+        assert!(!run_commit_push_step(
+            &fx.harness.runner,
+            fx.task_id,
+            &fx.item,
+            fx.work.to_str().unwrap(),
+            &fx.cfg
+        ));
+        assert_eq!(fx.harness.llm.commit_calls.load(Ordering::SeqCst), 0);
+
+        let conn = fx.harness.conn.lock().unwrap();
+        let step = db::get_task_step(&conn, fx.task_id, "workflow_step_1")
+            .unwrap()
+            .unwrap();
+        assert_eq!(step.status, STEP_STATUS_FAILED);
+        assert!(step.completed_at.is_some());
+        assert!(step.logs.contains("No file changes found in worktree"));
+        assert!(!step.logs.contains("Pushing"));
+        assert!(!step.logs.contains("SSH agent"));
+        drop(conn);
+
+        assert!(
+            !git::is_branch_pushed_to_origin(fx.work.to_str().unwrap(), "main").unwrap(),
+            "push_head_with_upstream must be skipped when no file changes exist"
         );
     }
 
