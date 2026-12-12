@@ -10,6 +10,7 @@
   import ProjectHeader from "./ProjectHeader.svelte";
   import ProjectIssuesTab from "./ProjectIssuesTab.svelte";
   import ProjectSettingsTab from "./ProjectSettingsTab.svelte";
+  import ProjectSpecsTab from "./ProjectSpecsTab.svelte";
   import TaskTabBar from "./TaskTabBar.svelte";
   import {
     createTerminalsStore,
@@ -20,6 +21,7 @@
     PROJECT_ARCHIVED_TAB_ID,
     PROJECT_ISSUES_TAB_ID,
     PROJECT_SETTINGS_TAB_ID,
+    PROJECT_SPECS_TAB_ID,
     PROJECT_TAB_KIND,
     buildProjectExtraTabs,
     buildProjectNewTabMenuItems,
@@ -37,6 +39,8 @@
     now = Date.now(),
     tasks = [],
     issueSpecs = [],
+    issueSpecsLoading = false,
+    issueSpecsError = "",
     connectorStatus = null,
     githubAccounts = [],
     slackAccounts = [],
@@ -54,6 +58,8 @@
     onRunWorkflowForIssue,
     onNewIssueSpec,
     onEditIssueSpec,
+    onCreateIssueSpec,
+    onUpdateIssueSpec,
     onDeleteIssueSpec,
     onOpenSettings,
     onIssueCreated,
@@ -121,6 +127,7 @@
   let isIssuesActive = $derived(
     isGithubProject && activeTabId === PROJECT_ISSUES_TAB_ID,
   );
+  let isSpecsActive = $derived(activeTabId === PROJECT_SPECS_TAB_ID);
   let isArchivedActive = $derived(activeTabId === PROJECT_ARCHIVED_TAB_ID);
   let isSettingsActive = $derived(activeTabId === PROJECT_SETTINGS_TAB_ID);
   let isTerminalTabActive = $derived(
@@ -134,6 +141,7 @@
   );
   let isOverviewActive = $derived(
     !isIssuesActive &&
+      !isSpecsActive &&
       !isArchivedActive &&
       !isSettingsActive &&
       !isTerminalTabActive &&
@@ -142,13 +150,15 @@
   let effectiveActiveTabId = $derived(
     isIssuesActive
       ? PROJECT_ISSUES_TAB_ID
-      : isArchivedActive
-        ? PROJECT_ARCHIVED_TAB_ID
-        : isSettingsActive
-          ? PROJECT_SETTINGS_TAB_ID
-          : isTerminalTabActive || isIssueTabActive
-            ? activeTabId
-            : DEFAULT_TAB_ID,
+      : isSpecsActive
+        ? PROJECT_SPECS_TAB_ID
+        : isArchivedActive
+          ? PROJECT_ARCHIVED_TAB_ID
+          : isSettingsActive
+            ? PROJECT_SETTINGS_TAB_ID
+            : isTerminalTabActive || isIssueTabActive
+              ? activeTabId
+              : DEFAULT_TAB_ID,
   );
   let newTabMenuItems = $derived(
     buildProjectNewTabMenuItems({
@@ -400,17 +410,23 @@
     await cancelPromise;
   }
 
-  async function handleDeleteSpecFromTab(specId) {
+  async function handleDeleteSpec(specId) {
     const matchingTabs = issueTabs.filter((tab) => tab.specId === specId);
     for (const tab of matchingTabs) {
       await issueRunnerRefs[tab.id]?.cancelActiveGeneration?.();
     }
     const deleted = await onDeleteIssueSpec?.(specId);
-    if (deleted === false) return;
+    if (
+      deleted === false ||
+      (deleted && typeof deleted === "object" && deleted.ok === false)
+    ) {
+      return deleted;
+    }
     for (const tab of matchingTabs) {
       delete issueRunnerRefs[tab.id];
     }
     terminalsStore.removeProjectIssueTabsForSpec(specId);
+    return deleted ?? true;
   }
 </script>
 
@@ -472,6 +488,20 @@
       {onOpenSettings}
       {detectGithubRepo}
       {loadGithubIssues}
+    />
+  {:else if isSpecsActive}
+    <ProjectSpecsTab
+      {project}
+      specs={issueSpecs}
+      loading={issueSpecsLoading}
+      error={issueSpecsError}
+      {connectorStatus}
+      {githubAccounts}
+      onNewTask={(spec) => terminalsStore.openProjectIssueTab(project, spec)}
+      onCreateSpec={onCreateIssueSpec}
+      onUpdateSpec={onUpdateIssueSpec}
+      onDeleteSpec={handleDeleteSpec}
+      {onOpenSettings}
     />
   {:else if isArchivedActive}
     <ProjectArchivedTab
@@ -559,7 +589,7 @@
             ? () => onEditIssueSpec(resolvedSpec)
             : undefined}
           onDelete={onDeleteIssueSpec
-            ? () => handleDeleteSpecFromTab(resolvedSpec.id)
+            ? () => handleDeleteSpec(resolvedSpec.id)
             : undefined}
           {onOpenSettings}
           {onIssueCreated}

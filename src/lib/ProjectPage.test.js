@@ -1,4 +1,12 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 import {
   cleanup,
   fireEvent,
@@ -22,6 +30,11 @@ const mockGenerateIssueDraft = vi.fn();
 const mockCancelIssueDraft = vi.fn();
 const mockCreateAtlassianIssue = vi.fn();
 const mockCreateGithubIssue = vi.fn();
+const mockListAtlassianProjects = vi.fn();
+const mockListAtlassianIssueTypes = vi.fn();
+const mockDetectCodingAgents = vi.fn();
+const mockListCodingAgentModels = vi.fn();
+const mockDetectProjectGithubRepo = vi.fn();
 const mockOnIssueDraftProgress = vi.fn();
 
 vi.mock("./api/issueSpecs.js", () => ({
@@ -29,11 +42,35 @@ vi.mock("./api/issueSpecs.js", () => ({
   cancelIssueDraft: (...args) => mockCancelIssueDraft(...args),
   createAtlassianIssue: (...args) => mockCreateAtlassianIssue(...args),
   createGithubIssue: (...args) => mockCreateGithubIssue(...args),
+  listAtlassianProjects: (...args) => mockListAtlassianProjects(...args),
+  listAtlassianIssueTypes: (...args) => mockListAtlassianIssueTypes(...args),
+}));
+
+vi.mock("./api/workflows.js", () => ({
+  detectCodingAgents: (...args) => mockDetectCodingAgents(...args),
+  listCodingAgentModels: (...args) => mockListCodingAgentModels(...args),
+}));
+
+vi.mock("./api/projects.js", () => ({
+  detectProjectGithubRepo: (...args) => mockDetectProjectGithubRepo(...args),
 }));
 
 vi.mock("./api/events.js", () => ({
   onIssueDraftProgress: (...args) => mockOnIssueDraftProgress(...args),
 }));
+
+beforeAll(() => {
+  Element.prototype.getAnimations ??= () => [];
+  if (typeof HTMLDialogElement !== "undefined") {
+    HTMLDialogElement.prototype.showModal ??= function showModal() {
+      this.open = true;
+    };
+    HTMLDialogElement.prototype.close ??= function close() {
+      this.open = false;
+      this.dispatchEvent(new Event("close"));
+    };
+  }
+});
 
 const sampleProject = {
   id: 1,
@@ -103,6 +140,13 @@ beforeEach(() => {
   vi.clearAllMocks();
   mockOnIssueDraftProgress.mockReturnValue(() => {});
   mockCancelIssueDraft.mockResolvedValue(true);
+  mockDetectCodingAgents.mockResolvedValue([
+    { id: "claude", name: "Claude Code", path: "/usr/local/bin/claude" },
+  ]);
+  mockListCodingAgentModels.mockResolvedValue([]);
+  mockDetectProjectGithubRepo.mockResolvedValue(["acme", "klingkrunk"]);
+  mockListAtlassianProjects.mockResolvedValue([]);
+  mockListAtlassianIssueTypes.mockResolvedValue([]);
 });
 
 afterEach(() => {
@@ -400,6 +444,7 @@ describe("ProjectPage.svelte", () => {
     const tabs = within(tablist).getAllByRole("tab");
     expect(tabs.map((t) => t.textContent?.trim())).toEqual([
       "Overview",
+      "Specs",
       "Archived",
       "Settings",
     ]);
@@ -1207,7 +1252,7 @@ describe("ProjectPage.svelte", () => {
       within(tablist)
         .getAllByRole("tab")
         .map((t) => t.textContent?.trim()),
-    ).toEqual(["Overview", "Issues", "Archived", "Settings"]);
+    ).toEqual(["Overview", "Issues", "Specs", "Archived", "Settings"]);
 
     await fireEvent.click(issuesTab);
     expect(await screen.findByTestId("project-issues-panel")).toBeTruthy();
@@ -1639,5 +1684,76 @@ describe("ProjectPage.svelte", () => {
     expect(items).toHaveLength(1);
     expect(items[0].getAttribute("data-issue-key")).toBe("#77");
     expect(screen.queryByTestId("project-issues-error")).toBeNull();
+  });
+
+  it("opens New task issue tab from Specs tab options menu and closes open tabs on confirmed delete", async () => {
+    const onDeleteIssueSpec = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("Cannot delete spec"))
+      .mockResolvedValueOnce(true);
+    const terminalsStore = createTerminalsStore();
+
+    render(ProjectPage, {
+      props: {
+        project: sampleProject,
+        gitInfo: { is_repo: true, branch: "main", is_detached: false },
+        issueSpecs: sampleSpecs,
+        onDeleteIssueSpec,
+      },
+      context: new Map([[TERMINALS_CONTEXT_KEY, terminalsStore]]),
+    });
+
+    const tablist = screen.getByRole("tablist", { name: "Project tabs" });
+    await fireEvent.click(within(tablist).getByRole("tab", { name: "Specs" }));
+
+    const specsPanel = screen.getByTestId("project-specs-panel");
+    const items = within(specsPanel).getAllByTestId("project-spec-item");
+    expect(items).toHaveLength(2);
+
+    // Open New task from first spec options menu -> opens issue tab
+    await fireEvent.click(
+      within(items[0]).getByTestId("project-spec-actions-trigger"),
+    );
+    await fireEvent.click(
+      within(items[0]).getByRole("menuitem", { name: "New task" }),
+    );
+    const issueTab = within(tablist).getByRole("tab", {
+      name: "Backend Story Spec",
+    });
+    expect(issueTab.getAttribute("aria-selected")).toBe("true");
+
+    // Return to Specs tab and attempt delete -> failure keeps issue tab open and shows error
+    await fireEvent.click(within(tablist).getByRole("tab", { name: "Specs" }));
+    const specsPanelAfter = screen.getByTestId("project-specs-panel");
+    const itemAfter =
+      within(specsPanelAfter).getAllByTestId("project-spec-item")[0];
+    await fireEvent.click(
+      within(itemAfter).getByTestId("project-spec-actions-trigger"),
+    );
+    await fireEvent.click(
+      within(itemAfter).getByRole("menuitem", { name: "Delete" }),
+    );
+    await fireEvent.click(screen.getByTestId("project-spec-delete-confirm"));
+
+    const errorAlert = await screen.findByTestId("project-specs-error");
+    expect(errorAlert.textContent).toContain("Cannot delete spec");
+    expect(
+      within(tablist).getByRole("tab", { name: "Backend Story Spec" }),
+    ).toBeTruthy();
+
+    // Retry delete -> success closes open issue tab for the deleted spec
+    await fireEvent.click(
+      within(itemAfter).getByTestId("project-spec-actions-trigger"),
+    );
+    await fireEvent.click(
+      within(itemAfter).getByRole("menuitem", { name: "Delete" }),
+    );
+    await fireEvent.click(screen.getByTestId("project-spec-delete-confirm"));
+
+    await waitFor(() => {
+      expect(
+        within(tablist).queryByRole("tab", { name: "Backend Story Spec" }),
+      ).toBeNull();
+    });
   });
 });

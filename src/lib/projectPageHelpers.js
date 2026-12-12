@@ -1,4 +1,5 @@
 // @ts-check
+import { formatAgentLabel } from "./codingAgents.js";
 import { isConnectorConnected } from "./connectors.js";
 import { formatDurationSeconds, parseTimestampMs } from "./date.js";
 import { formatCostUsd, safeHttpUrl } from "./format.js";
@@ -13,6 +14,7 @@ import { GH_ASSIGNED_TO_ME } from "./taskPath.js";
 import { ACTION_MENU_ITEM_TYPE, ACTION_MENU_ITEM_VARIANT } from "$lib/ui";
 
 export const PROJECT_ISSUES_TAB_ID = "issues";
+export const PROJECT_SPECS_TAB_ID = "specs";
 export const PROJECT_ARCHIVED_TAB_ID = "archived";
 export const PROJECT_SETTINGS_TAB_ID = "settings";
 
@@ -398,6 +400,79 @@ export function filterIssueSpecsForProject(specs, projectId) {
 }
 
 /**
+ * Formats an issue spec title with a readable fallback when blank/missing.
+ *
+ * @param {{ title?: string | null } | null | undefined} spec
+ * @returns {string}
+ */
+export function formatProjectSpecTitle(spec) {
+  return typeof spec?.title === "string" && spec.title.trim()
+    ? spec.title.trim()
+    : "Untitled Spec";
+}
+
+/**
+ * Formats the configured agent label (with optional model) for a spec row.
+ *
+ * @param {{ agent_id?: string | null, agent_model?: string | null } | null | undefined} spec
+ * @returns {string}
+ */
+export function formatProjectSpecAgentLabel(spec) {
+  const baseLabel = formatAgentLabel(spec?.agent_id).trim();
+  if (!baseLabel) return "—";
+  const model =
+    typeof spec?.agent_model === "string" ? spec.agent_model.trim() : "";
+  return model ? `${baseLabel} (${model})` : baseLabel;
+}
+
+/**
+ * Builds the three-dot options menu items for a spec row in the Project Specs tab.
+ *
+ * @template T
+ * @param {{
+ *   spec: T,
+ *   disabled?: boolean,
+ *   onNewTask?: (spec: T) => void,
+ *   onEdit?: (spec: T) => void,
+ *   onDelete?: (spec: T) => void,
+ * }} params
+ * @returns {Array<Record<string, unknown>>}
+ */
+export function buildProjectSpecItemMenuItems({
+  spec,
+  disabled = false,
+  onNewTask = undefined,
+  onEdit = undefined,
+  onDelete = undefined,
+}) {
+  return [
+    {
+      id: "new-task",
+      label: "New task",
+      testId: "project-spec-action-new-task",
+      disabled,
+      onSelect: () => onNewTask?.(spec),
+    },
+    {
+      id: "edit",
+      label: "Edit",
+      testId: "project-spec-action-edit",
+      disabled,
+      onSelect: () => onEdit?.(spec),
+    },
+    { id: "spec-actions-sep", type: ACTION_MENU_ITEM_TYPE.SEPARATOR },
+    {
+      id: "delete",
+      label: "Delete",
+      variant: ACTION_MENU_ITEM_VARIANT.DANGER,
+      testId: "project-spec-action-delete",
+      disabled,
+      onSelect: () => onDelete?.(spec),
+    },
+  ];
+}
+
+/**
  * Builds the dropdown menu structure for the ProjectPage `+` new tab menu.
  *
  * @template {{ id: number, title?: string | null, project_id?: number | null }} T
@@ -422,10 +497,7 @@ export function buildProjectNewTabMenuItems({
   const projectSpecs = filterIssueSpecsForProject(specs, projectId);
   const specItems = projectSpecs.map((spec) => ({
     id: `issue-spec-${spec.id}`,
-    label:
-      typeof spec.title === "string" && spec.title.trim()
-        ? spec.title.trim()
-        : "Untitled Spec",
+    label: formatProjectSpecTitle(spec),
     spec,
     onSelect: () => onSelectSpec?.(spec),
   }));
@@ -541,6 +613,7 @@ export function buildProjectExtraTabs(issueSource) {
     tabs.push({ id: PROJECT_ISSUES_TAB_ID, label: "Issues" });
   }
   tabs.push(
+    { id: PROJECT_SPECS_TAB_ID, label: "Specs" },
     { id: PROJECT_ARCHIVED_TAB_ID, label: "Archived" },
     { id: PROJECT_SETTINGS_TAB_ID, label: "Settings" },
   );

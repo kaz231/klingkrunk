@@ -429,6 +429,8 @@
             {now}
             tasks={tasksStore.tasks}
             issueSpecs={issueSpecsStore.specs}
+            issueSpecsLoading={issueSpecsStore.loading}
+            issueSpecsError={issueSpecsStore.error}
             connectorStatus={connectorsStore.connectorStatus}
             githubAccounts={connectorsStore.githubAccounts}
             slackAccounts={connectorsStore.slackAccounts}
@@ -474,6 +476,8 @@
                   mode: ISSUE_SPECS_PANEL_MODE.EDIT,
                 },
               })}
+            onCreateIssueSpec={(input) => issueSpecsStore.create(input)}
+            onUpdateIssueSpec={(id, input) => issueSpecsStore.update(id, input)}
             onDeleteIssueSpec={async (id) => {
               const deleted = await issueSpecsStore.remove(id);
               if (deleted) {

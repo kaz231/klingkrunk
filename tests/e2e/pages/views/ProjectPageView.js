@@ -53,6 +53,44 @@ export class ProjectPageView {
     );
     this.issuesNoRepo = this.issuesPanel.getByTestId("project-issues-no-repo");
     this.issuesError = this.issuesPanel.getByTestId("project-issues-error");
+    this.specsPanel = this.root.getByTestId("project-specs-panel");
+    this.specsList = this.specsPanel.getByTestId("project-specs-list");
+    this.specsItems = this.specsPanel.getByTestId("project-spec-item");
+    this.specsEmpty = this.specsPanel.getByTestId("project-specs-empty");
+    this.specsError = this.specsPanel.getByTestId("project-specs-error");
+    this.specsNewButton = this.specsPanel.getByTestId(
+      "project-specs-new-button",
+    );
+    this.specsEmptyNewButton = this.specsPanel.getByTestId(
+      "project-specs-empty-new-button",
+    );
+    this.specEditorBackButton = this.specsPanel.getByTestId(
+      "project-spec-editor-back",
+    );
+    this.specTitleInput = this.specsPanel.getByLabel("Spec Title");
+    this.specProjectSelect = this.specsPanel.getByLabel("KlingKrunk Project");
+    this.specJiraHostingButton = this.specsPanel.getByRole("button", {
+      name: /Jira \(Atlassian MCP\)/,
+    });
+    this.specGithubHostingButton = this.specsPanel.getByRole("button", {
+      name: /GitHub \(GitHub MCP\)/,
+    });
+    this.specGithubRepoInput = this.specsPanel.getByLabel(/GitHub Repository/);
+    this.specJiraProjectField = this.specsPanel.getByLabel("Jira Project");
+    this.specJiraIssueTypeField = this.specsPanel.getByLabel(/Issue Type/);
+    this.specCreateButton = this.specsPanel.getByRole("button", {
+      name: "Create Spec",
+    });
+    this.specSaveChangesButton = this.specsPanel.getByRole("button", {
+      name: "Save Changes",
+    });
+    this.specDeleteDialog = page.getByTestId("project-spec-delete-dialog");
+    this.specDeleteConfirmButton = this.specDeleteDialog.getByTestId(
+      "project-spec-delete-confirm",
+    );
+    this.specDeleteCancelButton = this.specDeleteDialog.getByRole("button", {
+      name: "Cancel",
+    });
     this.archivedPanel = this.root.getByTestId("project-archived-panel");
     this.settingsPanel = this.root.getByTestId("project-settings-panel");
     this.githubAccountSelect = this.settingsPanel.getByTestId(
@@ -84,6 +122,7 @@ export class ProjectPageView {
     this.tablist = this.root.getByRole("tablist", { name: "Project tabs" });
     this.overviewTab = this.tablist.getByRole("tab", { name: "Overview" });
     this.issuesTab = this.tablist.getByRole("tab", { name: "Issues" });
+    this.specsTab = this.tablist.getByRole("tab", { name: "Specs" });
     this.archivedTab = this.tablist.getByRole("tab", { name: "Archived" });
     this.settingsTab = this.tablist.getByRole("tab", { name: "Settings" });
     this.newTabButton = this.tablist.getByTestId("project-new-tab-trigger");
@@ -149,6 +188,10 @@ export class ProjectPageView {
     await this.issuesTab.click();
   }
 
+  async selectSpecs() {
+    await this.specsTab.click();
+  }
+
   async selectArchived() {
     await this.archivedTab.click();
   }
@@ -180,6 +223,39 @@ export class ProjectPageView {
   async deleteProject() {
     await this.openActionsMenu();
     await this.deleteActionItem.click();
+  }
+
+  specItem(title) {
+    return this.specsPanel.getByTestId("project-spec-item").filter({
+      has: this.page.getByTestId("project-spec-title").getByText(title, {
+        exact: true,
+      }),
+    });
+  }
+
+  specItemTitle(title) {
+    return this.specItem(title).getByTestId("project-spec-title");
+  }
+
+  specItemAgent(title) {
+    return this.specItem(title).getByTestId("project-spec-agent");
+  }
+
+  async openSpecOptions(title) {
+    await this.specItem(title)
+      .getByTestId("project-spec-actions-trigger")
+      .click();
+  }
+
+  specOptionMenuItem(title, actionName) {
+    return this.specItem(title)
+      .getByTestId("project-spec-actions-menu")
+      .getByRole("menuitem", { name: actionName, exact: true });
+  }
+
+  async clickSpecOption(title, actionName) {
+    await this.openSpecOptions(title);
+    await this.specOptionMenuItem(title, actionName).click();
   }
 
   archivedItem(issueKey) {
