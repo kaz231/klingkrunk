@@ -146,6 +146,8 @@ function setupDefaultInvoke({
         return [];
       case "get_pr_poll_status":
         return prPollStatus;
+      case "get_tracked_pr_statuses":
+        return [];
       case "get_task_pr_details":
         return {
           state: "open",

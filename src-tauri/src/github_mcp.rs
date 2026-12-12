@@ -3153,7 +3153,7 @@ fn aggregate_checks_status(checks: &[PrCheckItem]) -> String {
     .to_string()
 }
 
-fn parse_checks_from_value(value: &Value) -> Vec<PrCheckItem> {
+pub(crate) fn parse_checks_from_value(value: &Value) -> Vec<PrCheckItem> {
     let mut items = Vec::new();
     let check_runs = extract_json_array(value, &["check_runs", "items", "runs"]);
     for run in check_runs {
@@ -3214,7 +3214,7 @@ fn parse_checks_from_value(value: &Value) -> Vec<PrCheckItem> {
     items
 }
 
-fn parse_reviews_from_value(value: &Value) -> Vec<PrReviewItem> {
+pub(crate) fn parse_reviews_from_value(value: &Value) -> Vec<PrReviewItem> {
     let arr = extract_json_array(value, &["reviews", "items"]);
     let mut reviews = Vec::new();
     for item in arr {
@@ -3732,21 +3732,72 @@ async fn fetch_task_pr_details_with_session(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
+pub async fn get_or_fetch_task_pr_details_with_cache(
+    http: &reqwest::Client,
+    conn_mutex: &Mutex<rusqlite::Connection>,
+    poller: &crate::pr_poller::PrPollerState,
+    project_id: i64,
+    pr_url: &str,
+    force_refresh: bool,
+    endpoints: &GithubEndpoints,
+    sink: Option<&dyn GithubEventSink>,
+) -> Result<PullRequestDetails, String> {
+    if !force_refresh && let Some(cached) = poller.get_pr_details_by_url(project_id, pr_url) {
+        return Ok(cached);
+    }
+
+    let details = get_task_pr_details_with_endpoints_and_sink(
+        http, conn_mutex, project_id, pr_url, endpoints, sink,
+    )
+    .await?;
+
+    if details.state == "merged" {
+        poller.purge_pr_details_by_url(project_id, pr_url);
+    } else {
+        let matching_task_ids: Vec<i64> = conn_mutex
+            .lock()
+            .ok()
+            .and_then(|conn| crate::db::list_tasks(&conn).ok())
+            .map(|tasks| {
+                tasks
+                    .into_iter()
+                    .filter(|task| {
+                        task.project_id == project_id
+                            && task.archived_at.is_none()
+                            && task.pr_url.as_deref() == Some(pr_url)
+                    })
+                    .map(|task| task.id)
+                    .collect()
+            })
+            .unwrap_or_default();
+        for task_id in matching_task_ids {
+            poller.set_pr_details(task_id, project_id, pr_url, details.clone());
+        }
+    }
+
+    Ok(details)
+}
+
 #[tauri::command]
 pub async fn get_task_pr_details(
     project_id: i64,
     pr_url: String,
+    force_refresh: Option<bool>,
     app: AppHandle,
     state: State<'_, DbState>,
     http_state: State<'_, crate::HttpClientState>,
+    poller: State<'_, crate::pr_poller::PrPollerState>,
 ) -> Result<PullRequestDetails, String> {
     let _ipc_guard = crate::diagnostics::ipc_guard("get_task_pr_details");
     let sink = crate::tauri_adapters::TauriGithubEventSink::new(app);
-    get_task_pr_details_with_endpoints_and_sink(
+    get_or_fetch_task_pr_details_with_cache(
         &http_state.api,
         &state.0,
+        &poller,
         project_id,
         &pr_url,
+        force_refresh.unwrap_or(false),
         &GithubEndpoints::default(),
         Some(&sink),
     )

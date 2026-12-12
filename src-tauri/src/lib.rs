@@ -523,10 +523,16 @@ async fn delete_task(
         remove_task_worktree_if_present(&app, &task, force_worktree.unwrap_or(false)).await?;
     }
 
-    log_state.discard_steps_and_run(id, None, || {
+    let res = log_state.discard_steps_and_run(id, None, || {
         let conn = state.lock("delete_task::delete")?;
         db::delete_task(&conn, id)
-    })
+    });
+    if res.is_ok()
+        && let Some(poller) = app.try_state::<pr_poller::PrPollerState>()
+    {
+        poller.purge_pr_details(id);
+    }
+    res
 }
 
 #[tauri::command]
@@ -907,8 +913,14 @@ async fn archive_task(
 
     remove_task_worktree_if_present(&app, &task, force_worktree.unwrap_or(false)).await?;
 
-    let conn = state.lock("archive_task::archive")?;
-    db::archive_task(&conn, task_id)
+    let archived = {
+        let conn = state.lock("archive_task::archive")?;
+        db::archive_task(&conn, task_id)?
+    };
+    if let Some(poller) = app.try_state::<pr_poller::PrPollerState>() {
+        poller.purge_pr_details(task_id);
+    }
+    Ok(archived)
 }
 
 #[tauri::command]

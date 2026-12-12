@@ -588,7 +588,9 @@
                 )}
           onRefreshPr={() =>
             tasksStore.selectedTask &&
-            tasksStore.loadTaskPrDetails(tasksStore.selectedTask)}
+            tasksStore.loadTaskPrDetails(tasksStore.selectedTask, {
+              forceRefresh: true,
+            })}
         />
       {:else}
         <div class="flex h-full flex-col p-ui-8">
@@ -661,7 +663,9 @@
             )}
       onRefreshPr={() =>
         tasksStore.selectedTask &&
-        tasksStore.loadTaskPrDetails(tasksStore.selectedTask)}
+        tasksStore.loadTaskPrDetails(tasksStore.selectedTask, {
+          forceRefresh: true,
+        })}
       onOpenPrCodeReview={() => {
         if (canOpenSelectedPrCodeReview) {
           prCodeReviewOpen = true;

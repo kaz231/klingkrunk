@@ -11,6 +11,7 @@ use reqwest::header::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
@@ -143,6 +144,15 @@ pub trait PrPollerRepo: Send + Sync {
     ) -> Option<github_mcp::GithubCredentialsExpiredPayload> {
         None
     }
+    fn fetch_full_pr_details<'a>(
+        &'a self,
+        _http: &'a reqwest::Client,
+        _project_id: i64,
+        _pr_url: &'a str,
+        _config: &'a GithubApiConfig,
+    ) -> PollerBoxFuture<'a, Option<github_mcp::PullRequestDetails>> {
+        Box::pin(async { None })
+    }
 }
 
 pub fn get_notification_context_with_conn(
@@ -271,10 +281,19 @@ impl Default for PrPollStatusPayload {
     }
 }
 
+#[derive(Debug, Clone)]
+pub struct CachedPrDetails {
+    pub task_id: i64,
+    pub project_id: i64,
+    pub pr_url: String,
+    pub details: github_mcp::PullRequestDetails,
+}
+
 #[derive(Clone)]
 pub struct PrPollerState {
     notify: Arc<Notify>,
     status: Arc<Mutex<PrPollStatusPayload>>,
+    details_cache: Arc<Mutex<HashMap<i64, CachedPrDetails>>>,
 }
 
 impl Default for PrPollerState {
@@ -288,6 +307,7 @@ impl PrPollerState {
         Self {
             notify: Arc::new(Notify::new()),
             status: Arc::new(Mutex::new(PrPollStatusPayload::default())),
+            details_cache: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
@@ -306,12 +326,145 @@ impl PrPollerState {
             .unwrap_or_default()
     }
 
+    pub fn get_pr_details(
+        &self,
+        task_id: i64,
+        pr_url: &str,
+    ) -> Option<github_mcp::PullRequestDetails> {
+        let guard = self.details_cache.lock().ok()?;
+        let entry = guard.get(&task_id)?;
+        if entry.pr_url == pr_url && entry.details.state != "merged" {
+            Some(entry.details.clone())
+        } else {
+            None
+        }
+    }
+
+    pub fn get_pr_details_by_url(
+        &self,
+        project_id: i64,
+        pr_url: &str,
+    ) -> Option<github_mcp::PullRequestDetails> {
+        let guard = self.details_cache.lock().ok()?;
+        guard
+            .values()
+            .find(|entry| {
+                entry.project_id == project_id
+                    && entry.pr_url == pr_url
+                    && entry.details.state != "merged"
+            })
+            .map(|entry| entry.details.clone())
+    }
+
+    pub fn has_pr_details(&self, task_id: i64, pr_url: &str) -> bool {
+        self.get_pr_details(task_id, pr_url).is_some()
+    }
+
+    pub fn set_pr_details(
+        &self,
+        task_id: i64,
+        project_id: i64,
+        pr_url: &str,
+        details: github_mcp::PullRequestDetails,
+    ) {
+        if details.state == "merged" {
+            self.purge_pr_details(task_id);
+            return;
+        }
+        if let Ok(mut guard) = self.details_cache.lock() {
+            guard.insert(
+                task_id,
+                CachedPrDetails {
+                    task_id,
+                    project_id,
+                    pr_url: pr_url.to_string(),
+                    details,
+                },
+            );
+        }
+    }
+
+    pub fn purge_pr_details(&self, task_id: i64) {
+        if let Ok(mut guard) = self.details_cache.lock() {
+            guard.remove(&task_id);
+        }
+    }
+
+    pub fn purge_pr_details_by_url(&self, project_id: i64, pr_url: &str) {
+        if let Ok(mut guard) = self.details_cache.lock() {
+            guard.retain(|_, entry| !(entry.project_id == project_id && entry.pr_url == pr_url));
+        }
+    }
+
+    pub fn list_cached_pr_details(&self) -> Vec<CachedPrDetails> {
+        self.details_cache
+            .lock()
+            .map(|guard| guard.values().cloned().collect())
+            .unwrap_or_default()
+    }
+
     fn update_and_emit(&self, sink: &dyn PrNotificationSink, payload: PrPollStatusPayload) {
         if let Ok(mut guard) = self.status.lock() {
             *guard = payload.clone();
         }
         sink.emit_poll_status(&payload);
     }
+}
+
+pub fn hydrate_tracked_pr_statuses(
+    records: &[PrStatusRecord],
+    poller: &PrPollerState,
+) -> Vec<PrUpdatedPayload> {
+    let mut seen_tasks = std::collections::HashSet::with_capacity(records.len());
+    let mut out = Vec::with_capacity(records.len());
+    for rec in records {
+        seen_tasks.insert(rec.task_id);
+        let mut payload = PrUpdatedPayload::from(rec);
+        let is_merged = rec.merged || rec.pr_state.eq_ignore_ascii_case("merged");
+        if !is_merged && let Some(details) = poller.get_pr_details(rec.task_id, &rec.pr_url) {
+            payload = payload.with_details(details);
+        }
+        out.push(payload);
+    }
+    for entry in poller.list_cached_pr_details() {
+        if seen_tasks.contains(&entry.task_id) || entry.details.state == "merged" {
+            continue;
+        }
+        let d = entry.details;
+        out.push(PrUpdatedPayload {
+            task_id: entry.task_id,
+            pr_url: entry.pr_url,
+            pr_number: Some(d.number),
+            pr_state: d.state.clone(),
+            merged: false,
+            draft: d.state == "draft",
+            mergeable: None,
+            head_sha: None,
+            review_status: Some(d.review_status.clone()),
+            approvals_count: Some(d.approvals_count),
+            changes_requested_count: Some(d.changes_requested_count),
+            ci_status: None,
+            checks_status: Some(d.checks_status.clone()),
+            comments_count: Some(d.comments_count),
+            resolved_comments_count: d.resolved_comments_count,
+            review_threads_count: d.review_threads_count,
+            requested_reviewers: Vec::new(),
+            github_updated_at: None,
+            last_error: None,
+            details: Some(d),
+        });
+    }
+    out
+}
+
+pub(crate) fn poller_ci_to_mcp_checks_status(ci_status: Option<&str>) -> String {
+    match ci_status.map(str::trim).unwrap_or("") {
+        "failure" | "failed" => github_mcp::AggregateChecksOutcome::Failed.as_mcp_str(),
+        "pending" | "running" => github_mcp::AggregateChecksOutcome::Running.as_mcp_str(),
+        "success" | "passed" => github_mcp::AggregateChecksOutcome::Passed.as_mcp_str(),
+        _ => github_mcp::AggregateChecksOutcome::None.as_mcp_str(),
+    }
+    .to_string()
 }
 
 fn system_time_to_ms(t: SystemTime) -> Option<u64> {
@@ -324,16 +477,39 @@ fn system_time_to_ms(t: SystemTime) -> Option<u64> {
 pub struct PrUpdatedPayload {
     pub task_id: i64,
     pub pr_url: String,
+    pub pr_number: Option<u64>,
     pub pr_state: String,
     pub merged: bool,
     pub draft: bool,
     pub mergeable: Option<bool>,
     pub head_sha: Option<String>,
     pub review_status: Option<String>,
+    pub approvals_count: Option<usize>,
+    pub changes_requested_count: Option<usize>,
     pub ci_status: Option<String>,
+    pub checks_status: Option<String>,
+    pub comments_count: Option<usize>,
+    pub resolved_comments_count: Option<usize>,
+    pub review_threads_count: Option<usize>,
     pub requested_reviewers: Vec<String>,
     pub github_updated_at: Option<String>,
     pub last_error: Option<String>,
+    pub details: Option<github_mcp::PullRequestDetails>,
+}
+
+impl PrUpdatedPayload {
+    pub fn with_details(mut self, details: github_mcp::PullRequestDetails) -> Self {
+        self.pr_number = Some(details.number);
+        self.review_status = Some(details.review_status.clone());
+        self.approvals_count = Some(details.approvals_count);
+        self.changes_requested_count = Some(details.changes_requested_count);
+        self.checks_status = Some(details.checks_status.clone());
+        self.comments_count = Some(details.comments_count);
+        self.resolved_comments_count = details.resolved_comments_count;
+        self.review_threads_count = details.review_threads_count;
+        self.details = Some(details);
+        self
+    }
 }
 
 impl From<&PrStatusRecord> for PrUpdatedPayload {
@@ -341,16 +517,27 @@ impl From<&PrStatusRecord> for PrUpdatedPayload {
         Self {
             task_id: r.task_id,
             pr_url: r.pr_url.clone(),
+            pr_number: github_mcp::parse_pr_url(&r.pr_url).map(|(_, _, n)| n),
             pr_state: r.pr_state.clone(),
             merged: r.merged,
             draft: r.draft,
             mergeable: r.mergeable,
             head_sha: r.head_sha.clone(),
             review_status: r.review_status.clone(),
+            approvals_count: None,
+            changes_requested_count: None,
             ci_status: r.ci_status.clone(),
+            checks_status: r
+                .ci_status
+                .as_deref()
+                .map(|s| poller_ci_to_mcp_checks_status(Some(s))),
+            comments_count: None,
+            resolved_comments_count: None,
+            review_threads_count: None,
             requested_reviewers: r.requested_reviewers.clone(),
             github_updated_at: r.github_updated_at.clone(),
             last_error: r.last_error.clone(),
+            details: None,
         }
     }
 }
@@ -480,7 +667,7 @@ pub async fn poll_cycle_with_stagger(
         if idx > 0 && !stagger.is_zero() {
             tokio::time::sleep(stagger).await;
         }
-        if let Some(until) = poll_single_pr(repo, http, config, sink, target).await {
+        if let Some(until) = poll_single_pr(repo, http, config, poller_state, sink, target).await {
             return Some(until);
         }
         poller_state.update_and_emit(
@@ -514,6 +701,7 @@ pub async fn poll_single_pr(
     repo_store: &dyn PrPollerRepo,
     http: &reqwest::Client,
     config: &GithubApiConfig,
+    poller_state: &PrPollerState,
     sink: &dyn PrNotificationSink,
     target: TrackedPrTarget,
 ) -> Option<SystemTime> {
@@ -588,7 +776,7 @@ pub async fn poll_single_pr(
             let had_error = cached.last_error.is_some();
             if cached.ci_status.as_deref() == Some("pending")
                 && let Some(sha) = cached.head_sha.clone()
-                && let Some((new_ci, new_checks_etag, backoff)) = fetch_check_runs(
+                && let Some((new_ci, checks_json, new_checks_etag, backoff)) = fetch_check_runs(
                     http,
                     config,
                     &token,
@@ -602,18 +790,70 @@ pub async fn poll_single_pr(
                 if let Some(until) = backoff {
                     return Some(until);
                 }
-                let changed = cached.ci_status != Some(new_ci.clone()) || had_error;
+                let ci_changed = cached.ci_status != Some(new_ci.clone());
+                let changed = ci_changed || had_error;
                 cached.ci_status = Some(new_ci);
                 if new_checks_etag.is_some() {
                     cached.checks_etag = new_checks_etag;
                 }
                 cached.last_error = None;
-                persist_and_maybe_emit(repo_store, sink, &cached, changed);
+                let details_for_event = if cached.merged || cached.pr_state == "merged" {
+                    poller_state.purge_pr_details(target.task_id);
+                    None
+                } else if ci_changed {
+                    let details = match repo_store
+                        .fetch_full_pr_details(http, target.project_id, &target.pr_url, config)
+                        .await
+                    {
+                        Some(full) => full,
+                        None => update_or_build_pr_details_on_check_change(
+                            poller_state.get_pr_details(target.task_id, &target.pr_url),
+                            &cached,
+                            pull_number,
+                            &checks_json,
+                        ),
+                    };
+                    if details.state == "merged" {
+                        poller_state.purge_pr_details(target.task_id);
+                        None
+                    } else {
+                        poller_state.set_pr_details(
+                            target.task_id,
+                            target.project_id,
+                            &target.pr_url,
+                            details.clone(),
+                        );
+                        Some(details)
+                    }
+                } else {
+                    poller_state.get_pr_details(target.task_id, &target.pr_url)
+                };
+                persist_and_maybe_emit_with_details(
+                    repo_store,
+                    sink,
+                    &cached,
+                    changed,
+                    details_for_event,
+                );
                 maybe_notify_pr_ready(repo_store, sink, target.cached.as_ref(), &cached, None);
             } else {
                 // Touch last_checked_at; emit if clearing a prior error.
                 cached.last_error = None;
-                persist_and_maybe_emit(repo_store, sink, &cached, had_error);
+                let details_for_event = if cached.merged || cached.pr_state == "merged" {
+                    poller_state.purge_pr_details(target.task_id);
+                    None
+                } else if had_error {
+                    poller_state.get_pr_details(target.task_id, &target.pr_url)
+                } else {
+                    None
+                };
+                persist_and_maybe_emit_with_details(
+                    repo_store,
+                    sink,
+                    &cached,
+                    had_error,
+                    details_for_event,
+                );
             }
 
             if cached.pr_state == "open"
@@ -729,26 +969,31 @@ pub async fn poll_single_pr(
         Err(_) => target.cached.as_ref().and_then(|c| c.review_status.clone()),
     };
 
-    let (ci_status, checks_etag) = if let Some(sha) = head_sha.as_deref() {
+    let (ci_status, check_runs_json, checks_etag) = if let Some(sha) = head_sha.as_deref() {
         let prev_etag = target
             .cached
             .as_ref()
             .filter(|c| c.head_sha.as_deref() == Some(sha))
             .and_then(|c| c.checks_etag.as_deref());
         match fetch_check_runs(http, config, &token, &owner, &repo, sha, prev_etag).await {
-            Some((ci, etag, backoff)) => {
+            Some((ci, runs_json, etag, backoff)) => {
                 if let Some(until) = backoff {
                     return Some(until);
                 }
-                (Some(ci), etag.or_else(|| prev_etag.map(|s| s.to_string())))
+                (
+                    Some(ci),
+                    Some(runs_json),
+                    etag.or_else(|| prev_etag.map(|s| s.to_string())),
+                )
             }
             None => (
                 target.cached.as_ref().and_then(|c| c.ci_status.clone()),
+                None,
                 prev_etag.map(|s| s.to_string()),
             ),
         }
     } else {
-        (None, None)
+        (None, None, None)
     };
 
     let next_record = PrStatusRecord {
@@ -782,7 +1027,45 @@ pub async fn poll_single_pr(
         .map(|prev| snapshot_changed(prev, &next_record))
         .unwrap_or(true);
 
-    persist_and_maybe_emit(repo_store, sink, &next_record, changed);
+    let is_merged = next_record.merged || next_record.pr_state.eq_ignore_ascii_case("merged");
+    let details_for_event = if is_merged {
+        poller_state.purge_pr_details(target.task_id);
+        None
+    } else if changed || !poller_state.has_pr_details(target.task_id, &target.pr_url) {
+        let fetched_full = if changed {
+            repo_store
+                .fetch_full_pr_details(http, target.project_id, &target.pr_url, config)
+                .await
+        } else {
+            None
+        };
+        let details = fetched_full.unwrap_or_else(|| {
+            build_rest_pr_details(
+                &pr_json,
+                fetched_reviews.as_deref().ok(),
+                check_runs_json.as_ref(),
+                pull_number,
+                &next_record,
+                poller_state.get_pr_details(target.task_id, &target.pr_url),
+            )
+        });
+        if details.state == "merged" {
+            poller_state.purge_pr_details(target.task_id);
+            None
+        } else {
+            poller_state.set_pr_details(
+                target.task_id,
+                target.project_id,
+                &target.pr_url,
+                details.clone(),
+            );
+            Some(details)
+        }
+    } else {
+        poller_state.get_pr_details(target.task_id, &target.pr_url)
+    };
+
+    persist_and_maybe_emit_with_details(repo_store, sink, &next_record, changed, details_for_event);
     maybe_notify_pr_ready(
         repo_store,
         sink,
@@ -1072,7 +1355,7 @@ async fn fetch_check_runs(
     repo: &str,
     sha: &str,
     prev_etag: Option<&str>,
-) -> Option<(String, Option<String>, Option<SystemTime>)> {
+) -> Option<(String, Value, Option<String>, Option<SystemTime>)> {
     let url = format!(
         "{}/repos/{owner}/{repo}/commits/{sha}/check-runs?per_page=100",
         config.base_url()
@@ -1090,7 +1373,7 @@ async fn fetch_check_runs(
 
     let resp = send_github_request(http, config, req).await.ok()?;
     if let Some(until) = parse_rate_limit_backoff(resp.status, &resp.headers) {
-        return Some(("pending".to_string(), None, Some(until)));
+        return Some(("pending".to_string(), Value::Null, None, Some(until)));
     }
     if resp.status == StatusCode::NOT_MODIFIED || !resp.status.is_success() {
         return None;
@@ -1103,7 +1386,174 @@ async fn fetch_check_runs(
         .and_then(|v| v.as_array())
         .cloned()
         .unwrap_or_default();
-    Some((summarize_check_runs(&runs), new_etag, None))
+    Some((summarize_check_runs(&runs), json, new_etag, None))
+}
+
+fn canonical_pr_state_for_details(record: &PrStatusRecord) -> String {
+    if record.merged || record.pr_state.eq_ignore_ascii_case("merged") {
+        "merged".to_string()
+    } else if record.pr_state.eq_ignore_ascii_case("closed") {
+        "closed".to_string()
+    } else if record.draft {
+        "draft".to_string()
+    } else {
+        "open".to_string()
+    }
+}
+
+fn update_or_build_pr_details_on_check_change(
+    existing: Option<github_mcp::PullRequestDetails>,
+    record: &PrStatusRecord,
+    pull_number: u64,
+    checks_json: &Value,
+) -> github_mcp::PullRequestDetails {
+    let checks_status = poller_ci_to_mcp_checks_status(record.ci_status.as_deref());
+    let checks = github_mcp::parse_checks_from_value(checks_json);
+    if let Some(mut prev) = existing {
+        prev.state = canonical_pr_state_for_details(record);
+        prev.checks_status = checks_status;
+        if !checks.is_empty() || prev.checks.is_empty() {
+            prev.checks = checks;
+        }
+        return prev;
+    }
+    github_mcp::PullRequestDetails {
+        number: pull_number,
+        title: "Pull Request".to_string(),
+        url: record.pr_url.clone(),
+        state: canonical_pr_state_for_details(record),
+        author: None,
+        head_ref: None,
+        base_ref: None,
+        checks_status,
+        checks,
+        review_status: record
+            .review_status
+            .clone()
+            .unwrap_or_else(|| "none".to_string()),
+        approvals_count: 0,
+        changes_requested_count: 0,
+        reviews: Vec::new(),
+        comments_count: 0,
+        resolved_comments_count: None,
+        review_threads_count: None,
+        comments: Vec::new(),
+    }
+}
+
+fn build_rest_pr_details(
+    pr_json: &Value,
+    reviews_raw: Option<&[Value]>,
+    check_runs_json: Option<&Value>,
+    pull_number: u64,
+    record: &PrStatusRecord,
+    prev_details: Option<github_mcp::PullRequestDetails>,
+) -> github_mcp::PullRequestDetails {
+    let title = pr_json
+        .get("title")
+        .and_then(|v| v.as_str())
+        .map(str::to_string)
+        .or_else(|| prev_details.as_ref().map(|d| d.title.clone()))
+        .unwrap_or_else(|| "Pull Request".to_string());
+    let url = pr_json
+        .get("html_url")
+        .and_then(|v| v.as_str())
+        .unwrap_or(&record.pr_url)
+        .to_string();
+    let author = pr_json
+        .get("user")
+        .and_then(|u| u.get("login"))
+        .and_then(|v| v.as_str())
+        .map(str::to_string)
+        .or_else(|| prev_details.as_ref().and_then(|d| d.author.clone()));
+    let head_ref = pr_json
+        .get("head")
+        .and_then(|h| h.get("ref"))
+        .and_then(|v| v.as_str())
+        .map(str::to_string)
+        .or_else(|| prev_details.as_ref().and_then(|d| d.head_ref.clone()));
+    let base_ref = pr_json
+        .get("base")
+        .and_then(|b| b.get("ref"))
+        .and_then(|v| v.as_str())
+        .map(str::to_string)
+        .or_else(|| prev_details.as_ref().and_then(|d| d.base_ref.clone()));
+
+    let checks = match check_runs_json {
+        Some(json) => github_mcp::parse_checks_from_value(json),
+        None => prev_details
+            .as_ref()
+            .map(|d| d.checks.clone())
+            .unwrap_or_default(),
+    };
+    let checks_status = poller_ci_to_mcp_checks_status(record.ci_status.as_deref());
+
+    let (reviews, review_status, approvals_count, changes_requested_count) = match reviews_raw {
+        Some(raw) => {
+            let parsed_reviews = github_mcp::parse_reviews_from_value(&Value::Array(raw.to_vec()));
+            let agg = github_mcp::aggregate_review_states(
+                parsed_reviews
+                    .iter()
+                    .map(|r| (r.author.as_str(), r.state.as_str())),
+                &record.requested_reviewers,
+            );
+            (
+                parsed_reviews,
+                agg.status,
+                agg.approvals_count,
+                agg.changes_requested_count,
+            )
+        }
+        None => (
+            prev_details
+                .as_ref()
+                .map(|d| d.reviews.clone())
+                .unwrap_or_default(),
+            record
+                .review_status
+                .clone()
+                .unwrap_or_else(|| "none".to_string()),
+            prev_details
+                .as_ref()
+                .map(|d| d.approvals_count)
+                .unwrap_or(0),
+            prev_details
+                .as_ref()
+                .map(|d| d.changes_requested_count)
+                .unwrap_or(0),
+        ),
+    };
+
+    let issue_comments = pr_json.get("comments").and_then(|v| v.as_u64());
+    let review_comments = pr_json.get("review_comments").and_then(|v| v.as_u64());
+    let comments_count = match (issue_comments, review_comments) {
+        (Some(a), Some(b)) => (a + b) as usize,
+        (Some(a), None) => a as usize,
+        (None, Some(b)) => b as usize,
+        (None, None) => prev_details.as_ref().map(|d| d.comments_count).unwrap_or(0),
+    };
+
+    github_mcp::PullRequestDetails {
+        number: pull_number,
+        title,
+        url,
+        state: canonical_pr_state_for_details(record),
+        author,
+        head_ref,
+        base_ref,
+        checks_status,
+        checks,
+        review_status,
+        approvals_count,
+        changes_requested_count,
+        reviews,
+        comments_count,
+        resolved_comments_count: prev_details
+            .as_ref()
+            .and_then(|d| d.resolved_comments_count),
+        review_threads_count: prev_details.as_ref().and_then(|d| d.review_threads_count),
+        comments: prev_details.map(|d| d.comments).unwrap_or_default(),
+    }
 }
 
 fn summarize_reviews(reviews: &[Value], requested_reviewers: &[String]) -> String {
@@ -1152,6 +1602,16 @@ fn persist_and_maybe_emit(
     record: &PrStatusRecord,
     emit: bool,
 ) {
+    persist_and_maybe_emit_with_details(repo_store, sink, record, emit, None);
+}
+
+fn persist_and_maybe_emit_with_details(
+    repo_store: &dyn PrPollerRepo,
+    sink: &dyn PrNotificationSink,
+    record: &PrStatusRecord,
+    emit: bool,
+    details: Option<github_mcp::PullRequestDetails>,
+) {
     let saved = match repo_store.upsert_pr_status_cache(record) {
         Ok(s) => s,
         Err(err) => {
@@ -1164,7 +1624,10 @@ fn persist_and_maybe_emit(
     };
 
     if emit {
-        let payload = PrUpdatedPayload::from(&saved);
+        let mut payload = PrUpdatedPayload::from(&saved);
+        if let Some(d) = details {
+            payload = payload.with_details(d);
+        }
         sink.emit_pr_updated(&payload);
     }
 }
@@ -1348,6 +1811,7 @@ pub async fn squash_merge_task_pr(
         return Err(format!("PR #{pull_number}: {msg}"));
     }
 
+    poller.purge_pr_details(task_id);
     poller.trigger_refresh();
     Ok(())
 }
@@ -3343,5 +3807,346 @@ mod tests {
                 "already processed reviews should not re-fetch comments: {second_fetches:?}"
             );
         });
+    }
+
+    #[test]
+    fn poller_caches_multi_task_pr_details_on_change_hydrates_and_purges_on_merge() {
+        let tmp = crate::test_support::tempdir().unwrap();
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        db::init_schema(&conn).unwrap();
+        let project = db::add_project(&conn, tmp.path().to_str().unwrap()).unwrap();
+        db::upsert_connector(
+            &conn,
+            &db::ConnectorRecord {
+                id: "gh-1".to_string(),
+                provider: "github".to_string(),
+                endpoint: "https://api.githubcopilot.com/mcp/".to_string(),
+                client_id: Some("cid".to_string()),
+                client_secret: None,
+                access_token: Some("gho_test_token".to_string()),
+                refresh_token: None,
+                token_expires_at: None,
+                scope: Some("repo".to_string()),
+                account_name: Some("Tester".to_string()),
+                account_email: None,
+                account_id: Some("1".to_string()),
+                tenant_id: None,
+                tenant_name: None,
+                tenant_url: None,
+                sites_json: None,
+                status: "connected".to_string(),
+                last_error: None,
+                updated_at: String::new(),
+                created_at: String::new(),
+            },
+        )
+        .unwrap();
+        db::set_project_github_connector(&conn, project.id, Some("gh-1")).unwrap();
+
+        let make_task = |key: &str, pr_url: &str| {
+            let t = db::create_task(
+                &conn,
+                &db::NewTask {
+                    project_id: project.id,
+                    issue_provider: "github",
+                    issue_repo: Some("org/repo"),
+                    issue_key: key,
+                    issue_summary: key,
+                    issue_status: None,
+                    issue_priority: None,
+                    issue_type: None,
+                    issue_assignee: None,
+                    issue_description: "",
+                    issue_url: None,
+                    worktree_name: key,
+                    worktree_path: tmp.path().to_str().unwrap(),
+                    additional_context: None,
+                },
+            )
+            .unwrap();
+            db::update_task_pr_url(&conn, t.id, pr_url).unwrap();
+            t
+        };
+
+        let pr_url_1 = "https://github.com/org/repo/pull/11";
+        let pr_url_2 = "https://github.com/org/repo/pull/22";
+        let t1 = make_task("GH-11", pr_url_1);
+        let t2 = make_task("GH-22", pr_url_2);
+
+        let conn_arc = Arc::new(Mutex::new(conn));
+        let repo = SqlitePrPollerRepo(Arc::clone(&conn_arc));
+        let sink = FakePrNotificationSink::default();
+        let poller = PrPollerState::new();
+        let http = reqwest::Client::builder().no_proxy().build().unwrap();
+        let cycle = Arc::new(Mutex::new(1u8));
+        let cycle_c = Arc::clone(&cycle);
+
+        let config = GithubApiConfig::with_local_sender(
+            "http://mock.github.local",
+            Arc::new(move |req| {
+                let c = *cycle_c.lock().unwrap();
+                match (c, req.url().path()) {
+                    (1, "/repos/org/repo/pulls/11") => Ok(json_response(
+                        StatusCode::OK,
+                        vec![("etag", "\"p1-v1\"")],
+                        json!({
+                            "state": "open",
+                            "merged": false,
+                            "title": "PR Eleven",
+                            "draft": false,
+                            "mergeable": true,
+                            "user": { "login": "dev1" },
+                            "head": { "sha": "sha-11", "ref": "feat/11" },
+                            "base": { "ref": "main" },
+                            "comments": 2,
+                            "review_comments": 3,
+                            "updated_at": "2026-12-01T10:00:00Z",
+                            "requested_reviewers": []
+                        }),
+                    )),
+                    (1, "/repos/org/repo/pulls/11/reviews") => Ok(json_response(
+                        StatusCode::OK,
+                        vec![],
+                        json!([{ "id": 1, "user": { "login": "alice" }, "state": "APPROVED" }]),
+                    )),
+                    (1, "/repos/org/repo/commits/sha-11/check-runs") => Ok(json_response(
+                        StatusCode::OK,
+                        vec![],
+                        json!({ "check_runs": [{ "name": "CI", "status": "completed", "conclusion": "success" }] }),
+                    )),
+                    (1, "/repos/org/repo/pulls/22") => Ok(json_response(
+                        StatusCode::OK,
+                        vec![("etag", "\"p2-v1\"")],
+                        json!({
+                            "state": "open",
+                            "merged": false,
+                            "title": "PR Twenty Two",
+                            "draft": true,
+                            "mergeable": true,
+                            "user": { "login": "dev2" },
+                            "head": { "sha": "sha-22", "ref": "feat/22" },
+                            "base": { "ref": "main" },
+                            "comments": 1,
+                            "review_comments": 0,
+                            "updated_at": "2026-12-01T10:00:00Z",
+                            "requested_reviewers": []
+                        }),
+                    )),
+                    (1, "/repos/org/repo/pulls/22/reviews") => Ok(json_response(
+                        StatusCode::OK,
+                        vec![],
+                        json!([{ "id": 2, "user": { "login": "bob" }, "state": "CHANGES_REQUESTED" }]),
+                    )),
+                    (1, "/repos/org/repo/commits/sha-22/check-runs") => Ok(json_response(
+                        StatusCode::OK,
+                        vec![],
+                        json!({ "check_runs": [{ "name": "Lint", "status": "completed", "conclusion": "failure" }] }),
+                    )),
+                    (2, "/repos/org/repo/pulls/11") | (2, "/repos/org/repo/pulls/22") => {
+                        Ok(empty_response(StatusCode::NOT_MODIFIED, vec![]))
+                    }
+                    (3, "/repos/org/repo/pulls/11") => Ok(json_response(
+                        StatusCode::OK,
+                        vec![("etag", "\"p1-v2\"")],
+                        json!({
+                            "state": "closed",
+                            "merged": true,
+                            "title": "PR Eleven",
+                            "draft": false,
+                            "mergeable": null,
+                            "head": { "sha": "sha-11", "ref": "feat/11" },
+                            "base": { "ref": "main" },
+                            "updated_at": "2026-12-01T10:05:00Z",
+                            "requested_reviewers": []
+                        }),
+                    )),
+                    (3, "/repos/org/repo/pulls/11/reviews") => {
+                        Ok(json_response(StatusCode::OK, vec![], json!([])))
+                    }
+                    (3, "/repos/org/repo/commits/sha-11/check-runs") => {
+                        Ok(empty_response(StatusCode::NOT_MODIFIED, vec![]))
+                    }
+                    (3, "/repos/org/repo/pulls/22") => {
+                        Ok(empty_response(StatusCode::NOT_MODIFIED, vec![]))
+                    }
+                    other => panic!(
+                        "unexpected mock request: cycle={} path={}",
+                        other.0, other.1
+                    ),
+                }
+            }),
+        );
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let mut last_polled_at_ms = None;
+
+        rt.block_on(async {
+            // Cycle 1: both PRs populate in-memory cache and emit enriched pr-updated events
+            poll_cycle_with_stagger(
+                &repo,
+                &http,
+                &config,
+                &poller,
+                &sink,
+                &mut last_polled_at_ms,
+                Duration::ZERO,
+            )
+            .await;
+
+            let d1 = poller.get_pr_details(t1.id, pr_url_1).unwrap();
+            assert_eq!(d1.number, 11);
+            assert_eq!(d1.state, "open");
+            assert_eq!(d1.checks_status, "passed");
+            assert_eq!(d1.review_status, "approved");
+            assert_eq!(d1.approvals_count, 1);
+            assert_eq!(d1.comments_count, 5);
+
+            let d2 = poller.get_pr_details(t2.id, pr_url_2).unwrap();
+            assert_eq!(d2.number, 22);
+            assert_eq!(d2.state, "draft");
+            assert_eq!(d2.checks_status, "failed");
+            assert_eq!(d2.review_status, "changes_requested");
+            assert_eq!(d2.changes_requested_count, 1);
+            assert_eq!(d2.comments_count, 1);
+
+            let updates = sink.pr_updates.lock().unwrap().clone();
+            assert_eq!(updates.len(), 2);
+            assert_eq!(updates[0].pr_number, Some(11));
+            assert_eq!(updates[0].comments_count, Some(5));
+            assert_eq!(updates[0].approvals_count, Some(1));
+            assert!(updates[0].details.is_some());
+            assert_eq!(updates[1].pr_number, Some(22));
+            assert_eq!(updates[1].checks_status.as_deref(), Some("failed"));
+            assert!(updates[1].details.is_some());
+
+            // Hydrate tracked PR statuses from DB + memory
+            let db_records = {
+                let guard = conn_arc.lock().unwrap();
+                db::list_pr_statuses(&guard).unwrap()
+            };
+            let hydrated = hydrate_tracked_pr_statuses(&db_records, &poller);
+            assert_eq!(hydrated.len(), 2);
+            assert!(hydrated[0].details.is_some());
+            assert!(hydrated[1].details.is_some());
+
+            // Cycle 2: 304 retains memory cache and emits no duplicates
+            *cycle.lock().unwrap() = 2;
+            poll_cycle_with_stagger(
+                &repo,
+                &http,
+                &config,
+                &poller,
+                &sink,
+                &mut last_polled_at_ms,
+                Duration::ZERO,
+            )
+            .await;
+            assert_eq!(sink.pr_updates.lock().unwrap().len(), 2);
+            assert!(poller.get_pr_details(t1.id, pr_url_1).is_some());
+            assert!(poller.get_pr_details(t2.id, pr_url_2).is_some());
+
+            // Cycle 3: PR 11 merges -> immediately purged from memory while PR 22 stays cached
+            *cycle.lock().unwrap() = 3;
+            poll_cycle_with_stagger(
+                &repo,
+                &http,
+                &config,
+                &poller,
+                &sink,
+                &mut last_polled_at_ms,
+                Duration::ZERO,
+            )
+            .await;
+            assert!(poller.get_pr_details(t1.id, pr_url_1).is_none());
+            assert!(poller.get_pr_details_by_url(project.id, pr_url_1).is_none());
+            assert!(poller.get_pr_details(t2.id, pr_url_2).is_some());
+
+            let updates_after = sink.pr_updates.lock().unwrap().clone();
+            assert_eq!(updates_after.len(), 3);
+            assert!(updates_after[2].merged);
+            assert!(updates_after[2].details.is_none());
+
+            let db_records_after = {
+                let guard = conn_arc.lock().unwrap();
+                db::list_pr_statuses(&guard).unwrap()
+            };
+            let hydrated_after = hydrate_tracked_pr_statuses(&db_records_after, &poller);
+            assert_eq!(hydrated_after.len(), 2);
+            assert!(hydrated_after[0].merged);
+            assert!(hydrated_after[0].details.is_none());
+            assert!(hydrated_after[1].details.is_some());
+        });
+    }
+
+    #[test]
+    fn squash_merge_immediately_purges_cached_pr_details() {
+        let (_tmp, conn, task_id) =
+            seed_poller_repo_with_task("https://github.com/org/repo/pull/42");
+        let project_id = {
+            let guard = conn.lock().unwrap();
+            db::get_task(&guard, task_id).unwrap().unwrap().project_id
+        };
+        let repo = SqlitePrPollerRepo(Arc::clone(&conn));
+        let poller = PrPollerState::new();
+        poller.set_pr_details(
+            task_id,
+            project_id,
+            "https://github.com/org/repo/pull/42",
+            github_mcp::PullRequestDetails {
+                number: 42,
+                title: "Cached".to_string(),
+                url: "https://github.com/org/repo/pull/42".to_string(),
+                state: "open".to_string(),
+                author: None,
+                head_ref: None,
+                base_ref: None,
+                checks_status: "passed".to_string(),
+                checks: vec![],
+                review_status: "approved".to_string(),
+                approvals_count: 1,
+                changes_requested_count: 0,
+                reviews: vec![],
+                comments_count: 0,
+                resolved_comments_count: None,
+                review_threads_count: None,
+                comments: vec![],
+            },
+        );
+        assert!(
+            poller
+                .get_pr_details(task_id, "https://github.com/org/repo/pull/42")
+                .is_some()
+        );
+
+        let http = reqwest::Client::builder().no_proxy().build().unwrap();
+        let config = GithubApiConfig::with_local_sender(
+            "http://mock.github.local",
+            Arc::new(|_req| {
+                Ok(json_response(
+                    StatusCode::OK,
+                    vec![],
+                    json!({ "merged": true }),
+                ))
+            }),
+        );
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            squash_merge_task_pr(&repo, &http, &config, &poller, task_id)
+                .await
+                .unwrap();
+        });
+
+        assert!(
+            poller
+                .get_pr_details(task_id, "https://github.com/org/repo/pull/42")
+                .is_none()
+        );
     }
 }

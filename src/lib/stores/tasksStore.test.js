@@ -5,6 +5,7 @@ const tasksApiMock = vi.hoisted(() => ({
   archiveTask: vi.fn(),
   getPrPollStatus: vi.fn(),
   getTaskPrDetails: vi.fn(),
+  getTrackedPrStatuses: vi.fn(),
   listTasks: vi.fn(),
   listTaskSteps: vi.fn(),
   listTaskTelemetry: vi.fn(),
@@ -147,6 +148,7 @@ describe("tasksStore", () => {
       number: 1,
       state: "open",
     });
+    tasksApiMock.getTrackedPrStatuses.mockResolvedValue([]);
   });
 
   afterEach(() => {
@@ -421,14 +423,14 @@ describe("tasksStore", () => {
     expect(store.selectedTaskId).toBe(2);
     expect(onOpenSidebar).toHaveBeenCalledWith({ type: "pr" });
 
-    // pr-updated on non-selected task invalidates its cached PR details
+    // pr-updated on non-selected task updates its cached PR details without deleting them
     eventsApiMock.emit("pr-updated", {
       task_id: 1,
       pr_state: "closed",
       merged: false,
       draft: false,
     });
-    expect(store.prDetailsByTask[1]).toBeUndefined();
+    expect(store.prDetailsByTask[1]?.state).toBe("closed");
 
     // pr-poll-status updates footer status
     eventsApiMock.emit("pr-poll-status", {
@@ -1379,6 +1381,176 @@ describe("tasksStore", () => {
       store.selectedTaskSteps.find((s) => s.step_key === "workflow_step_1")
         ?.logs,
     ).toBe("$ npm test\nPASS suite-a\n");
+
+    store.dispose();
+  });
+
+  it("hydrates PR details for all tasks on startup and keeps unselected task PR status updated across pr-updated events", async () => {
+    installManualRaf();
+    const task1 = makeTask({
+      id: 1,
+      project_id: 10,
+      pr_url: "https://github.com/org/repo/pull/101",
+    });
+    const task2 = makeTask({
+      id: 2,
+      project_id: 10,
+      pr_url: "https://github.com/org/repo/pull/102",
+    });
+    const task3 = makeTask({
+      id: 3,
+      project_id: 10,
+      pr_url: "https://github.com/org/repo/pull/103",
+    });
+
+    const fullDetails1 = {
+      number: 101,
+      title: "Task 1 PR",
+      url: task1.pr_url,
+      state: "open",
+      author: "alice",
+      head_ref: "feat/101",
+      base_ref: "main",
+      checks_status: "passed",
+      checks: [{ name: "CI", status: "passed" }],
+      review_status: "approved",
+      approvals_count: 1,
+      changes_requested_count: 0,
+      reviews: [],
+      comments_count: 2,
+      resolved_comments_count: 1,
+      review_threads_count: 1,
+      comments: [],
+    };
+
+    tasksApiMock.listTasks.mockResolvedValue([task1, task2, task3]);
+    tasksApiMock.listTaskSteps.mockResolvedValue([]);
+    tasksApiMock.listTaskTelemetry.mockResolvedValue([]);
+    tasksApiMock.getTrackedPrStatuses.mockResolvedValue([
+      {
+        task_id: 1,
+        pr_url: task1.pr_url,
+        pr_number: 101,
+        pr_state: "open",
+        merged: false,
+        draft: false,
+        ci_status: "success",
+        checks_status: "passed",
+        review_status: "approved",
+        last_error: null,
+        details: fullDetails1,
+      },
+      {
+        task_id: 2,
+        pr_url: task2.pr_url,
+        pr_number: 102,
+        pr_state: "open",
+        merged: false,
+        draft: true,
+        ci_status: "pending",
+        checks_status: "running",
+        review_status: "none",
+        comments_count: 4,
+        last_error: null,
+        details: null,
+      },
+      {
+        task_id: 3,
+        pr_url: task3.pr_url,
+        pr_number: 103,
+        pr_state: "open",
+        merged: false,
+        draft: false,
+        last_error: "GitHub 502 Bad Gateway",
+        details: null,
+      },
+    ]);
+
+    const store = createTasksStore();
+    store.init();
+
+    await vi.waitFor(() => {
+      flushSync();
+      expect(store.selectedTaskId).toBe(1);
+      expect(store.prDetailsByTask[1]).toEqual(fullDetails1);
+      expect(store.prDetailsByTask[2]).toMatchObject({
+        number: 102,
+        state: "draft",
+        checks_status: "running",
+        comments_count: 4,
+      });
+      expect(store.prDetailsByTask[3]).toBeUndefined();
+      expect(store.prErrorByTask[3]).toBe("GitHub 502 Bad Gateway");
+    });
+
+    // Full cached details for selected task 1 should avoid redundant getTaskPrDetails IPC call on startup
+    expect(tasksApiMock.getTaskPrDetails).not.toHaveBeenCalled();
+    expect(store.selectedTaskPrLoading).toBe(false);
+
+    // Unselected task 2 receives pr-updated with full details -> updates prDetailsByTask[2] without deleting it
+    const updatedDetails2 = {
+      ...fullDetails1,
+      number: 102,
+      title: "Task 2 PR",
+      url: task2.pr_url,
+      state: "open",
+      checks_status: "passed",
+      review_status: "approved",
+      approvals_count: 2,
+      comments_count: 5,
+    };
+    eventsApiMock.emit("pr-updated", {
+      task_id: 2,
+      pr_url: task2.pr_url,
+      pr_number: 102,
+      pr_state: "open",
+      merged: false,
+      draft: false,
+      details: updatedDetails2,
+      last_error: null,
+    });
+    flushSync();
+    expect(store.prDetailsByTask[2]).toEqual(updatedDetails2);
+
+    // Switching to task 2 shows cached details immediately with no loader or extra IPC call
+    store.selectTask(2);
+    flushSync();
+    expect(store.selectedTaskPrDetails).toEqual(updatedDetails2);
+    expect(store.selectedTaskPrLoading).toBe(false);
+    expect(tasksApiMock.getTaskPrDetails).not.toHaveBeenCalled();
+
+    // Switching to task 3 preserves startup error state without flashing loader
+    store.selectTask(3);
+    flushSync();
+    expect(store.selectedTaskPrDetails).toBeNull();
+    expect(store.selectedTaskPrError).toBe("GitHub 502 Bad Gateway");
+    expect(store.selectedTaskPrLoading).toBe(false);
+
+    // Selected task receiving a pr-updated error preserves error state without triggering redundant fetch
+    eventsApiMock.emit("pr-updated", {
+      task_id: 3,
+      pr_url: task3.pr_url,
+      pr_state: "open",
+      merged: false,
+      draft: false,
+      last_error: "GitHub 503 Service Unavailable",
+      details: null,
+    });
+    flushSync();
+    expect(store.selectedTaskPrError).toBe("GitHub 503 Service Unavailable");
+    expect(store.selectedTaskPrLoading).toBe(false);
+    expect(tasksApiMock.getTaskPrDetails).not.toHaveBeenCalled();
+
+    // Manual refresh forces fresh fetch on demand
+    const freshTask2 = { ...updatedDetails2, comments_count: 9 };
+    tasksApiMock.getTaskPrDetails.mockResolvedValueOnce(freshTask2);
+    await store.loadTaskPrDetails(task2, { forceRefresh: true });
+    expect(tasksApiMock.getTaskPrDetails).toHaveBeenCalledWith(
+      10,
+      task2.pr_url,
+      { forceRefresh: true },
+    );
+    expect(store.prDetailsByTask[2]).toEqual(freshTask2);
 
     store.dispose();
   });

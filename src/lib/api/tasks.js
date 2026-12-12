@@ -298,10 +298,25 @@ export function retrySlackNotificationStep(taskId, stepKey) {
 /**
  * @param {number} projectId
  * @param {string} prUrl
+ * @param {{ forceRefresh?: boolean }} [options]
  * @returns {Promise<PullRequestDetails>}
  */
-export function getTaskPrDetails(projectId, prUrl) {
-  return invoke("get_task_pr_details", { projectId, prUrl });
+export function getTaskPrDetails(
+  projectId,
+  prUrl,
+  { forceRefresh = false } = {},
+) {
+  const payload = forceRefresh
+    ? { projectId, prUrl, forceRefresh: true }
+    : { projectId, prUrl };
+  return invoke("get_task_pr_details", payload);
+}
+
+/**
+ * @returns {Promise<import("./events.js").PrUpdatedEvent[]>}
+ */
+export function getTrackedPrStatuses() {
+  return invoke("get_tracked_pr_statuses");
 }
 
 /**

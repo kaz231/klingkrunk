@@ -976,6 +976,29 @@ impl pr_poller::PrPollerRepo for TauriPrPollerRepo {
         let db_state = self.app.state::<DbState>();
         github_mcp::mark_project_github_credentials_expired(&db_state.0, project_id, err)
     }
+
+    fn fetch_full_pr_details<'a>(
+        &'a self,
+        http: &'a reqwest::Client,
+        project_id: i64,
+        pr_url: &'a str,
+        config: &'a pr_poller::GithubApiConfig,
+    ) -> pr_poller::PollerBoxFuture<'a, Option<github_mcp::PullRequestDetails>> {
+        let endpoints = pr_poller::github_endpoints_from_config(config);
+        let pr_url_owned = pr_url.to_string();
+        Box::pin(async move {
+            let db_state = self.app.state::<DbState>();
+            github_mcp::get_task_pr_details_with_endpoints(
+                http,
+                &db_state.0,
+                project_id,
+                &pr_url_owned,
+                &endpoints,
+            )
+            .await
+            .ok()
+        })
+    }
 }
 
 pub fn start_pr_poller(app: AppHandle) -> pr_poller::PrPollerState {
@@ -1028,10 +1051,14 @@ pub async fn squash_merge_task_pr(app: &AppHandle, task_id: i64) -> Result<(), S
 #[tauri::command]
 pub fn get_tracked_pr_statuses(
     state: State<'_, DbState>,
-) -> Result<Vec<db::PrStatusRecord>, String> {
+    poller: State<'_, pr_poller::PrPollerState>,
+) -> Result<Vec<pr_poller::PrUpdatedPayload>, String> {
     let _ipc_guard = crate::diagnostics::ipc_guard("get_tracked_pr_statuses");
-    let conn = state.lock("get_tracked_pr_statuses")?;
-    db::list_pr_statuses(&conn).map_err(|e| e.to_string())
+    let records = {
+        let conn = state.lock("get_tracked_pr_statuses")?;
+        db::list_pr_statuses(&conn).map_err(|e| e.to_string())?
+    };
+    Ok(pr_poller::hydrate_tracked_pr_statuses(&records, &poller))
 }
 
 #[tauri::command]
