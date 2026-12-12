@@ -1,7 +1,9 @@
 use crate::db::{self, LlmUsageLog, NewLlmUsageLog};
 use crate::paths;
 #[cfg(feature = "local-llm")]
-use mistralrs::{DeviceMapSetting, GgufModelBuilder, Model, TextMessageRole, TextMessages};
+use mistralrs::{
+    Constraint, DeviceMapSetting, GgufModelBuilder, Model, RequestBuilder, TextMessageRole,
+};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
@@ -120,6 +122,7 @@ pub trait LlmInferenceBackend: Send + Sync {
         spec: &'static LlmModelSpec,
         system_prompt: &'a str,
         user_prompt: &'a str,
+        json_schema: Option<&'a serde_json::Value>,
     ) -> LlmBoxFuture<'a, Result<LlmCompletionOutput, LlmCompletionError>>;
 
     fn invalidate_model(&self) -> LlmBoxFuture<'_, ()>;
@@ -161,6 +164,7 @@ impl LlmInferenceBackend for MistralRsBackend {
         spec: &'static LlmModelSpec,
         system_prompt: &'a str,
         user_prompt: &'a str,
+        json_schema: Option<&'a serde_json::Value>,
     ) -> LlmBoxFuture<'a, Result<LlmCompletionOutput, LlmCompletionError>> {
         Box::pin(async move {
             let load_start = Instant::now();
@@ -182,12 +186,21 @@ impl LlmInferenceBackend for MistralRsBackend {
                     }
                 };
 
-            let messages = TextMessages::new()
-                .add_message(TextMessageRole::System, system_prompt)
-                .add_message(TextMessageRole::User, user_prompt);
+            let request = {
+                let builder = RequestBuilder::new()
+                    .add_message(TextMessageRole::System, system_prompt)
+                    .add_message(TextMessageRole::User, user_prompt);
+                if let Some(schema) = json_schema {
+                    builder
+                        .enable_thinking(false)
+                        .set_constraint(Constraint::JsonSchema(schema.clone()))
+                } else {
+                    builder
+                }
+            };
 
             let inference_start = Instant::now();
-            let response = match model.send_chat_request(messages).await {
+            let response = match model.send_chat_request(request).await {
                 Ok(resp) => resp,
                 Err(err) => {
                     return Err(LlmCompletionError {
@@ -251,6 +264,7 @@ impl LlmInferenceBackend for DisabledLlmBackend {
         _spec: &'static LlmModelSpec,
         _system_prompt: &'a str,
         _user_prompt: &'a str,
+        _json_schema: Option<&'a serde_json::Value>,
     ) -> LlmBoxFuture<'a, Result<LlmCompletionOutput, LlmCompletionError>> {
         Box::pin(async {
             Err(LlmCompletionError {
@@ -1040,6 +1054,7 @@ async fn run_completion_with_state<F>(
     empty_output_error: &str,
     system_prompt: &str,
     user_prompt: String,
+    json_schema: Option<&serde_json::Value>,
     model_dir: &Path,
     state: &LlmState,
     db_conn: &Mutex<rusqlite::Connection>,
@@ -1068,7 +1083,7 @@ where
     let prompt_chars = user_prompt.chars().count() as i64;
     let output = match state
         .backend
-        .complete(model_dir, spec, system_prompt, &user_prompt)
+        .complete(model_dir, spec, system_prompt, &user_prompt, json_schema)
         .await
     {
         Ok(out) => out,
@@ -1178,6 +1193,7 @@ pub async fn generate_branch_title(
         "Model returned an empty branch title",
         "You generate concise git branch slugs from task titles and descriptions. Output ONLY 3 to 8 lowercase words separated by hyphens (for example: fix-oauth-token-refresh-timeout). Do not include quotes, backticks, explanations, or branch prefixes.",
         user_prompt,
+        None,
         model_dir,
         state,
         db_conn,
@@ -1204,13 +1220,13 @@ pub fn sanitize_commit_summary(raw: &str) -> String {
         .join(" ")
 }
 
-/// Runs a single-turn chat completion against a downloaded local LLM and logs usage.
 #[allow(clippy::too_many_arguments)]
-pub async fn generate_raw_completion(
+async fn generate_prompt_completion(
     model_id: Option<&str>,
     task_type: &str,
     system_prompt: &str,
     user_prompt: &str,
+    json_schema: Option<&serde_json::Value>,
     model_dir: &Path,
     state: &LlmState,
     db_conn: &Mutex<rusqlite::Connection>,
@@ -1235,11 +1251,65 @@ pub async fn generate_raw_completion(
         &empty_err,
         system_prompt,
         formatted_user_prompt,
+        json_schema,
         model_dir,
         state,
         db_conn,
         sink,
         |raw| raw.trim().to_string(),
+    )
+    .await
+}
+
+/// Runs a single-turn chat completion against a downloaded local LLM and logs usage.
+#[allow(clippy::too_many_arguments)]
+pub async fn generate_raw_completion(
+    model_id: Option<&str>,
+    task_type: &str,
+    system_prompt: &str,
+    user_prompt: &str,
+    model_dir: &Path,
+    state: &LlmState,
+    db_conn: &Mutex<rusqlite::Connection>,
+    sink: &dyn LlmEventSink,
+) -> Result<String, String> {
+    generate_prompt_completion(
+        model_id,
+        task_type,
+        system_prompt,
+        user_prompt,
+        None,
+        model_dir,
+        state,
+        db_conn,
+        sink,
+    )
+    .await
+}
+
+/// Runs a single-turn chat completion constrained by a JSON schema against a downloaded local LLM.
+#[allow(clippy::too_many_arguments)]
+pub async fn generate_json_completion(
+    model_id: Option<&str>,
+    task_type: &str,
+    system_prompt: &str,
+    user_prompt: &str,
+    json_schema: &serde_json::Value,
+    model_dir: &Path,
+    state: &LlmState,
+    db_conn: &Mutex<rusqlite::Connection>,
+    sink: &dyn LlmEventSink,
+) -> Result<String, String> {
+    generate_prompt_completion(
+        model_id,
+        task_type,
+        system_prompt,
+        user_prompt,
+        Some(json_schema),
+        model_dir,
+        state,
+        db_conn,
+        sink,
     )
     .await
 }
@@ -1547,6 +1617,7 @@ mod tests {
 
     struct MockLlmBackend {
         calls: Mutex<Vec<(String, String, String)>>,
+        schemas: Mutex<Vec<Option<serde_json::Value>>>,
         invalidate_count: std::sync::atomic::AtomicUsize,
         next_result: Mutex<Result<LlmCompletionOutput, LlmCompletionError>>,
     }
@@ -1555,6 +1626,7 @@ mod tests {
         fn returning(res: Result<LlmCompletionOutput, LlmCompletionError>) -> Self {
             Self {
                 calls: Mutex::new(Vec::new()),
+                schemas: Mutex::new(Vec::new()),
                 invalidate_count: std::sync::atomic::AtomicUsize::new(0),
                 next_result: Mutex::new(res),
             }
@@ -1568,12 +1640,14 @@ mod tests {
             spec: &'static LlmModelSpec,
             system_prompt: &'a str,
             user_prompt: &'a str,
+            json_schema: Option<&'a serde_json::Value>,
         ) -> LlmBoxFuture<'a, Result<LlmCompletionOutput, LlmCompletionError>> {
             self.calls.lock().unwrap().push((
                 spec.id.to_string(),
                 system_prompt.to_string(),
                 user_prompt.to_string(),
             ));
+            self.schemas.lock().unwrap().push(json_schema.cloned());
             let res = self.next_result.lock().unwrap().clone();
             Box::pin(async move { res })
         }
@@ -1713,6 +1787,41 @@ mod tests {
         assert_eq!(summary, "feat: add decoupling");
         assert_eq!(sink.usage_count.load(Ordering::SeqCst), 2);
         assert_eq!(backend.calls.lock().unwrap()[0].2, "/no_think\ndiff here");
+        assert_eq!(backend.schemas.lock().unwrap()[0], None);
+
+        let schema = serde_json::json!({
+            "type": "object",
+            "properties": {
+                "title": { "type": "string" },
+                "summary": { "type": "string" }
+            },
+            "required": ["title", "summary"]
+        });
+        *backend.next_result.lock().unwrap() = Ok(LlmCompletionOutput {
+            text: r#"{"title":"feat: json","summary":"ok"}"#.to_string(),
+            metrics: LlmCompletionMetrics {
+                cold_load: false,
+                model_load_ms: 0,
+                inference_ms: 8,
+                prompt_tokens: Some(25),
+                completion_tokens: Some(12),
+            },
+        });
+        let structured = rt
+            .block_on(generate_json_completion(
+                None,
+                "create_pr",
+                "sys-pr",
+                "prompt here",
+                &schema,
+                &dir,
+                &state,
+                &db_conn,
+                &sink,
+            ))
+            .unwrap();
+        assert_eq!(structured, r#"{"title":"feat: json","summary":"ok"}"#);
+        assert_eq!(backend.schemas.lock().unwrap()[2].as_ref(), Some(&schema));
     }
 
     #[test]

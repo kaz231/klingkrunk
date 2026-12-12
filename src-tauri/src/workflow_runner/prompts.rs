@@ -76,39 +76,223 @@ pub(crate) fn build_commit_summary_user_prompt(
     out
 }
 
-pub(crate) fn extract_json_object_from_ai_response(raw: &str) -> Result<serde_json::Value, String> {
-    let trimmed = raw.trim();
-    let without_fences = if trimmed.starts_with("```") {
-        let mut lines = trimmed.lines();
-        let _first = lines.next();
-        let collected: Vec<&str> = lines.collect();
-        let body = if collected.last().is_some_and(|l| l.trim() == "```") {
-            &collected[..collected.len() - 1]
+const MAX_JSON_ERROR_PREVIEW_CHARS: usize = 1000;
+const THINK_OPEN_TAG: &str = "<think>";
+const THINK_CLOSE_TAG: &str = "</think>";
+
+fn strip_think_sections(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut rest = raw;
+    while let Some(start) = rest.find(THINK_OPEN_TAG) {
+        out.push_str(&rest[..start]);
+        let after_open = &rest[start + THINK_OPEN_TAG.len()..];
+        if let Some(end) = after_open.find(THINK_CLOSE_TAG) {
+            rest = &after_open[end + THINK_CLOSE_TAG.len()..];
         } else {
-            &collected[..]
-        };
-        body.join("\n")
+            rest = &rest[start..];
+            break;
+        }
+    }
+    out.push_str(rest);
+
+    // Handle responses where the chat template prefilled `<think>` so only `</think>` appears before JSON.
+    let first_brace = out.find('{');
+    if let Some(close_idx) = out.find(THINK_CLOSE_TAG) {
+        let after_close = &out[close_idx + THINK_CLOSE_TAG.len()..];
+        if first_brace.is_none_or(|brace_idx| close_idx < brace_idx) || after_close.contains('{') {
+            return crate::llm::strip_think_blocks(&out).to_string();
+        }
+    }
+    out
+}
+
+fn strip_markdown_fences(trimmed: &str) -> String {
+    if !trimmed.starts_with("```") {
+        return trimmed.to_string();
+    }
+    let mut lines = trimmed.lines();
+    let _first = lines.next();
+    let collected: Vec<&str> = lines.collect();
+    let body = if collected.last().is_some_and(|l| l.trim() == "```") {
+        &collected[..collected.len() - 1]
     } else {
-        trimmed.to_string()
+        &collected[..]
+    };
+    body.join("\n")
+}
+
+fn escape_control_chars_in_json_strings(input: &str) -> String {
+    let mut out = String::with_capacity(input.len() + 16);
+    let mut chars = input.chars().peekable();
+    let mut in_string = false;
+    let mut escaped = false;
+
+    while let Some(ch) = chars.next() {
+        if !in_string {
+            if ch == '"' {
+                in_string = true;
+            }
+            out.push(ch);
+            continue;
+        }
+
+        if escaped {
+            out.push(ch);
+            escaped = false;
+            continue;
+        }
+
+        match ch {
+            '\\' => {
+                out.push(ch);
+                escaped = true;
+            }
+            '"' => {
+                in_string = false;
+                out.push(ch);
+            }
+            '\n' => out.push_str("\\n"),
+            '\r' => {
+                if chars.peek() == Some(&'\n') {
+                    chars.next();
+                    out.push_str("\\n");
+                } else {
+                    out.push_str("\\r");
+                }
+            }
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => {
+                out.push_str(&format!("\\u{:04x}", c as u32));
+            }
+            c => out.push(c),
+        }
+    }
+
+    out
+}
+
+fn find_balanced_json_object_end(slice_from_open_brace: &str) -> Option<usize> {
+    let mut depth = 0usize;
+    let mut in_string = false;
+    let mut escaped = false;
+
+    for (idx, ch) in slice_from_open_brace.char_indices() {
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_string = false;
+            }
+            continue;
+        }
+
+        match ch {
+            '"' => in_string = true,
+            '{' => depth += 1,
+            '}' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return Some(idx);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    None
+}
+
+fn try_parse_json_object(candidate: &str) -> Result<serde_json::Value, serde_json::Error> {
+    match serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(candidate) {
+        Ok(map) => Ok(serde_json::Value::Object(map)),
+        Err(first_err) => {
+            let repaired = escape_control_chars_in_json_strings(candidate);
+            if repaired != candidate {
+                serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&repaired)
+                    .map(serde_json::Value::Object)
+            } else {
+                Err(first_err)
+            }
+        }
+    }
+}
+
+fn format_response_preview(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let total_chars = trimmed.chars().count();
+    if total_chars <= MAX_JSON_ERROR_PREVIEW_CHARS {
+        return trimmed.to_string();
+    }
+    let head_len = MAX_JSON_ERROR_PREVIEW_CHARS / 2;
+    let tail_len = MAX_JSON_ERROR_PREVIEW_CHARS - head_len;
+    let head: String = trimmed.chars().take(head_len).collect();
+    let tail: String = trimmed
+        .chars()
+        .rev()
+        .take(tail_len)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    format!(
+        "{head}\n...[truncated {} chars]...\n{tail}",
+        total_chars - MAX_JSON_ERROR_PREVIEW_CHARS
+    )
+}
+
+pub(crate) fn extract_json_object_from_ai_response(raw: &str) -> Result<serde_json::Value, String> {
+    let response_len = raw.chars().count();
+
+    // Try parsing the response before stripping `<think>` tags so valid JSON strings that
+    // legitimately mention `<think>...</think>` are preserved intact.
+    let raw_without_fences = strip_markdown_fences(raw.trim());
+    if let Ok(val) = try_parse_json_object(raw_without_fences.trim()) {
+        return Ok(val);
+    }
+
+    let without_think = strip_think_sections(raw);
+    let trimmed = without_think.trim();
+    let without_fences = strip_markdown_fences(trimmed);
+    let candidate_whole = without_fences.trim();
+
+    let whole_err = match try_parse_json_object(candidate_whole) {
+        Ok(val) => return Ok(val),
+        Err(err) => err,
     };
 
-    if let Ok(val) = serde_json::from_str::<serde_json::Value>(without_fences.trim())
-        && val.is_object()
-    {
-        return Ok(val);
-    }
+    let parse_err = if let Some(start) = without_fences.find('{') {
+        let from_brace = &without_fences[start..];
+        if let Some(end_offset) = find_balanced_json_object_end(from_brace) {
+            let balanced = &from_brace[..=end_offset];
+            let trailing = from_brace[end_offset + 1..].trim();
+            let prefix = without_fences[..start].trim();
+            let has_multiple_objects =
+                trailing.starts_with('{') || (prefix.ends_with('[') && trailing.starts_with(','));
 
-    if let (Some(start), Some(end)) = (without_fences.find('{'), without_fences.rfind('}'))
-        && start < end
-        && let Ok(val) = serde_json::from_str::<serde_json::Value>(&without_fences[start..=end])
-        && val.is_object()
-    {
-        return Ok(val);
-    }
+            if has_multiple_objects {
+                try_parse_json_object(from_brace.trim())
+                    .err()
+                    .unwrap_or(whole_err)
+            } else {
+                match try_parse_json_object(balanced) {
+                    Ok(val) => return Ok(val),
+                    Err(err) => err,
+                }
+            }
+        } else {
+            try_parse_json_object(from_brace.trim())
+                .err()
+                .unwrap_or(whole_err)
+        }
+    } else {
+        whole_err
+    };
 
     Err(format!(
-        "AI response was not a valid JSON object: {}",
-        trimmed.chars().take(240).collect::<String>()
+        "AI response was not a valid JSON object: {parse_err} (response length: {response_len} chars): {}",
+        format_response_preview(raw)
     ))
 }
 
@@ -398,7 +582,82 @@ Hope this helps!"#;
                 err.starts_with("AI response was not a valid JSON object:"),
                 "unexpected err for {case:?}: {err}"
             );
+            assert!(
+                err.contains(&format!("response length: {} chars", case.chars().count())),
+                "missing response length for {case:?}: {err}"
+            );
         }
+    }
+
+    #[test]
+    fn test_extract_json_object_strips_think_blocks_and_handles_multiline_and_trailing_prose() {
+        let with_think_and_braces = "<think>\nDrafting {not: valid json}\n</think>\n{\"title\":\"feat: strip think\",\"summary\":\"ok\"}";
+        let parsed = extract_json_object_from_ai_response(with_think_and_braces).unwrap();
+        assert_eq!(parsed["title"], "feat: strip think");
+        assert_eq!(parsed["summary"], "ok");
+
+        let prefilled_think = "internal reasoning\n</think>\n```json\n{\"title\":\"feat: prefilled\",\"body\":\"done\"}\n```";
+        let parsed = extract_json_object_from_ai_response(prefilled_think).unwrap();
+        assert_eq!(parsed["title"], "feat: prefilled");
+        assert_eq!(parsed["body"], "done");
+
+        let unescaped_multiline = concat!(
+            "Here is the PR JSON:\n```json\n{\n",
+            "  \"title\": \"feat: handle multiline markdown\",\n",
+            "  \"summary\": \"## Summary\n- Item 1\n- Item 2\tindented\r\n\n```rust\nlet x = { 1 };\n```\"\n",
+            "}\n```\nHope this {helps}!"
+        );
+        let parsed = extract_json_object_from_ai_response(unescaped_multiline).unwrap();
+        assert_eq!(parsed["title"], "feat: handle multiline markdown");
+        assert_eq!(
+            parsed["summary"],
+            "## Summary\n- Item 1\n- Item 2\tindented\n\n```rust\nlet x = { 1 };\n```"
+        );
+
+        let raw_with_trailing_fence_and_prose =
+            "```json\n{\"title\":\"feat: x\",\"body\":\"## Body\nLine 2\"}\n```\nDone! {extra}";
+        let parsed =
+            extract_json_object_from_ai_response(raw_with_trailing_fence_and_prose).unwrap();
+        assert_eq!(parsed["title"], "feat: x");
+        assert_eq!(parsed["body"], "## Body\nLine 2");
+
+        let mentions_think_close = r#"{"title":"fix: handle </think> literal","summary":"ok"}"#;
+        let parsed = extract_json_object_from_ai_response(mentions_think_close).unwrap();
+        assert_eq!(parsed["title"], "fix: handle </think> literal");
+
+        let mentions_think_pair = r#"{"title":"fix: strip <think>...</think> blocks","summary":"preserves <think>tag</think> in valid JSON"}"#;
+        let parsed = extract_json_object_from_ai_response(mentions_think_pair).unwrap();
+        assert_eq!(parsed["title"], "fix: strip <think>...</think> blocks");
+        assert_eq!(
+            parsed["summary"],
+            "preserves <think>tag</think> in valid JSON"
+        );
+
+        let prefilled_think_with_braces = "Drafting {not: valid json}\n</think>\n{\"title\":\"feat: prefilled braces\",\"summary\":\"ok\"}";
+        let parsed = extract_json_object_from_ai_response(prefilled_think_with_braces).unwrap();
+        assert_eq!(parsed["title"], "feat: prefilled braces");
+        assert_eq!(parsed["summary"], "ok");
+    }
+
+    #[test]
+    fn test_extract_json_object_error_includes_parse_error_length_and_tail_preview() {
+        let long_body = "x".repeat(1200);
+        let truncated = format!(r#"{{"title":"feat: long","summary":"{long_body}"#);
+        let err = extract_json_object_from_ai_response(&truncated).unwrap_err();
+        assert!(err.starts_with("AI response was not a valid JSON object:"));
+        assert!(err.contains("EOF while parsing"));
+        assert!(err.contains(&format!(
+            "response length: {} chars",
+            truncated.chars().count()
+        )));
+        assert!(err.contains("...[truncated "));
+        assert!(err.ends_with(&"x".repeat(500)));
+
+        let bad_syntax = r#"{"title": unquoted}"#;
+        let syntax_err = extract_json_object_from_ai_response(bad_syntax).unwrap_err();
+        assert!(syntax_err.contains("expected value"));
+        assert!(syntax_err.contains("response length: 19 chars"));
+        assert!(syntax_err.contains(bad_syntax));
     }
 
     #[test]

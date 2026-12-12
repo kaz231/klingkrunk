@@ -428,6 +428,46 @@ impl TauriLlmCompleter {
     pub fn new(app: AppHandle) -> Self {
         Self { app }
     }
+
+    fn complete_prompt(
+        &self,
+        model_id: Option<&str>,
+        task_type: &str,
+        system_prompt: &str,
+        user_prompt: &str,
+        json_schema: Option<&serde_json::Value>,
+    ) -> Result<String, String> {
+        let state = self.app.state::<Arc<llm::LlmState>>();
+        if !state.is_enabled() {
+            return Err(llm::local_llm_disabled_error());
+        }
+        let dir = llm_model_dir(&self.app)?;
+        let db_state = self.app.state::<DbState>();
+        let sink = TauriLlmEventSink::new(self.app.clone());
+        match json_schema {
+            Some(schema) => tauri::async_runtime::block_on(llm::generate_json_completion(
+                model_id,
+                task_type,
+                system_prompt,
+                user_prompt,
+                schema,
+                &dir,
+                &state,
+                &db_state.0,
+                &sink,
+            )),
+            None => tauri::async_runtime::block_on(llm::generate_raw_completion(
+                model_id,
+                task_type,
+                system_prompt,
+                user_prompt,
+                &dir,
+                &state,
+                &db_state.0,
+                &sink,
+            )),
+        }
+    }
 }
 
 impl LlmCompleter for TauriLlmCompleter {
@@ -462,23 +502,24 @@ impl LlmCompleter for TauriLlmCompleter {
         system_prompt: &str,
         user_prompt: &str,
     ) -> Result<String, String> {
-        let state = self.app.state::<Arc<llm::LlmState>>();
-        if !state.is_enabled() {
-            return Err(llm::local_llm_disabled_error());
-        }
-        let dir = llm_model_dir(&self.app)?;
-        let db_state = self.app.state::<DbState>();
-        let sink = TauriLlmEventSink::new(self.app.clone());
-        tauri::async_runtime::block_on(llm::generate_raw_completion(
+        self.complete_prompt(model_id, task_type, system_prompt, user_prompt, None)
+    }
+
+    fn generate_json_completion(
+        &self,
+        model_id: Option<&str>,
+        task_type: &str,
+        system_prompt: &str,
+        user_prompt: &str,
+        json_schema: &serde_json::Value,
+    ) -> Result<String, String> {
+        self.complete_prompt(
             model_id,
             task_type,
             system_prompt,
             user_prompt,
-            &dir,
-            &state,
-            &db_state.0,
-            &sink,
-        ))
+            Some(json_schema),
+        )
     }
 }
 
