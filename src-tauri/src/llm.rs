@@ -2,7 +2,8 @@ use crate::db::{self, LlmUsageLog, NewLlmUsageLog};
 use crate::paths;
 #[cfg(feature = "local-llm")]
 use mistralrs::{
-    Constraint, DeviceMapSetting, GgufModelBuilder, Model, RequestBuilder, TextMessageRole,
+    Constraint, DeviceMapSetting, GgufModelBuilder, Model, RequestBuilder, StopTokens,
+    TextMessageRole,
 };
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -20,11 +21,24 @@ pub const LLM_DOWNLOAD_PROGRESS_EVENT: &str = "llm-download-progress";
 pub const LLM_USAGE_RECORDED_EVENT: &str = "llm-usage-recorded";
 pub const LLMS_SUBDIR: &str = "llms";
 const PROGRESS_EMIT_INTERVAL: Duration = Duration::from_millis(120);
-#[cfg(feature = "local-llm")]
+#[cfg_attr(not(any(feature = "local-llm", test)), allow(dead_code))]
 const IDLE_UNLOAD_DURATION: Duration = Duration::from_secs(300);
 const DEFAULT_MODEL_ID: &str = "qwen3-4b-instruct-2507";
 const MAX_AI_SLUG_LENGTH: usize = 80;
 const MAX_DESCRIPTION_CHARS: usize = 1500;
+const QWEN3_LLGUIDANCE_EOS_STOP_TOKEN: &str = "<|endoftext|>";
+
+pub const LLM_TASK_BRANCH_TITLE: &str = "branch_title";
+pub const LLM_TASK_COMMIT_SUMMARY: &str = "commit_summary";
+pub const LLM_TASK_CREATE_PR: &str = "create_pr";
+pub const LLM_TASK_UPDATE_PR_DESCRIPTION: &str = "update_pr_description";
+
+const MAX_TOKENS_BRANCH_TITLE: usize = 64;
+const MAX_TOKENS_COMMIT_SUMMARY: usize = 128;
+const MAX_TOKENS_CREATE_PR: usize = 2048;
+const MAX_TOKENS_UPDATE_PR_DESCRIPTION: usize = 2048;
+const MAX_TOKENS_DEFAULT: usize = 1024;
+const INFERENCE_TIMEOUT: Duration = Duration::from_secs(120);
 
 #[derive(Debug, Clone, Copy)]
 pub struct LlmModelSpec {
@@ -35,16 +49,18 @@ pub struct LlmModelSpec {
     pub download_url: &'static str,
     pub expected_size_bytes: u64,
     pub sha256: &'static str,
+    pub json_schema_stop_tokens: &'static [&'static str],
 }
 
 pub const SUPPORTED_MODELS: &[LlmModelSpec] = &[LlmModelSpec {
-    id: "qwen3-4b-instruct-2507",
+    id: DEFAULT_MODEL_ID,
     name: "Qwen3-4B-Instruct-2507",
     description: "Fast 4B local model (Q4_K_M GGUF) for short tasks like branch naming and summarization.",
     filename: "Qwen3-4B-Instruct-2507-Q4_K_M.gguf",
     download_url: "https://huggingface.co/unsloth/Qwen3-4B-Instruct-2507-GGUF/resolve/main/Qwen3-4B-Instruct-2507-Q4_K_M.gguf",
     expected_size_bytes: 2_497_281_120,
     sha256: "3605803b982cb64aead44f6c1b2ae36e3acdb41d8e46c8a94c6533bc4c67e597",
+    json_schema_stop_tokens: &[QWEN3_LLGUIDANCE_EOS_STOP_TOKEN],
 }];
 
 #[derive(Debug, Clone, Serialize)]
@@ -101,6 +117,7 @@ pub struct LlmCompletionOutput {
 pub enum LlmCompletionErrorKind {
     Load,
     Inference,
+    Timeout,
     Disabled,
 }
 
@@ -109,6 +126,107 @@ pub struct LlmCompletionError {
     pub kind: LlmCompletionErrorKind,
     pub message: String,
     pub metrics: LlmCompletionMetrics,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LlmRequestConfig {
+    pub max_tokens: usize,
+    pub timeout: Duration,
+    pub enable_thinking: Option<bool>,
+    pub stop_tokens: Vec<String>,
+}
+
+impl LlmRequestConfig {
+    pub fn for_task(spec: &LlmModelSpec, task_type: &str, has_json_schema: bool) -> Self {
+        let max_tokens = match task_type {
+            LLM_TASK_BRANCH_TITLE => MAX_TOKENS_BRANCH_TITLE,
+            LLM_TASK_COMMIT_SUMMARY => MAX_TOKENS_COMMIT_SUMMARY,
+            LLM_TASK_CREATE_PR => MAX_TOKENS_CREATE_PR,
+            LLM_TASK_UPDATE_PR_DESCRIPTION => MAX_TOKENS_UPDATE_PR_DESCRIPTION,
+            _ => MAX_TOKENS_DEFAULT,
+        };
+        let (enable_thinking, stop_tokens) = if has_json_schema {
+            (
+                Some(false),
+                spec.json_schema_stop_tokens
+                    .iter()
+                    .map(|tok| (*tok).to_string())
+                    .collect(),
+            )
+        } else {
+            (None, Vec::new())
+        };
+        Self {
+            max_tokens,
+            timeout: INFERENCE_TIMEOUT,
+            enable_thinking,
+            stop_tokens,
+        }
+    }
+}
+
+#[cfg_attr(not(any(feature = "local-llm", test)), allow(dead_code))]
+async fn run_with_inference_timeout<T, E, Fut>(
+    timeout: Duration,
+    cold_load: bool,
+    model_load_ms: i64,
+    fut: Fut,
+) -> Result<(T, i64), LlmCompletionError>
+where
+    Fut: Future<Output = Result<T, E>>,
+    E: std::fmt::Display,
+{
+    let inference_start = Instant::now();
+    match tokio::time::timeout(timeout, fut).await {
+        Ok(Ok(value)) => Ok((value, inference_start.elapsed().as_millis() as i64)),
+        Ok(Err(err)) => Err(LlmCompletionError {
+            kind: LlmCompletionErrorKind::Inference,
+            message: err.to_string(),
+            metrics: LlmCompletionMetrics {
+                cold_load,
+                model_load_ms,
+                inference_ms: inference_start.elapsed().as_millis() as i64,
+                prompt_tokens: None,
+                completion_tokens: None,
+            },
+        }),
+        Err(_) => Err(LlmCompletionError {
+            kind: LlmCompletionErrorKind::Timeout,
+            message: format!("Local LLM inference timed out after {}s", timeout.as_secs()),
+            metrics: LlmCompletionMetrics {
+                cold_load,
+                model_load_ms,
+                inference_ms: inference_start.elapsed().as_millis() as i64,
+                prompt_tokens: None,
+                completion_tokens: None,
+            },
+        }),
+    }
+}
+
+#[cfg(feature = "local-llm")]
+fn build_mistral_request(
+    system_prompt: &str,
+    user_prompt: &str,
+    json_schema: Option<&serde_json::Value>,
+    config: &LlmRequestConfig,
+) -> RequestBuilder {
+    let mut builder = RequestBuilder::new()
+        .add_message(TextMessageRole::System, system_prompt)
+        .add_message(TextMessageRole::User, user_prompt)
+        .set_sampler_max_len(config.max_tokens);
+
+    if let Some(enable_thinking) = config.enable_thinking {
+        builder = builder.enable_thinking(enable_thinking);
+    }
+    if !config.stop_tokens.is_empty() {
+        builder = builder.set_sampler_stop_toks(StopTokens::Seqs(config.stop_tokens.clone()));
+    }
+    if let Some(schema) = json_schema {
+        builder = builder.set_constraint(Constraint::JsonSchema(schema.clone()));
+    }
+
+    builder
 }
 
 pub trait LlmInferenceBackend: Send + Sync {
@@ -123,28 +241,171 @@ pub trait LlmInferenceBackend: Send + Sync {
         system_prompt: &'a str,
         user_prompt: &'a str,
         json_schema: Option<&'a serde_json::Value>,
+        request_config: &'a LlmRequestConfig,
     ) -> LlmBoxFuture<'a, Result<LlmCompletionOutput, LlmCompletionError>>;
 
     fn invalidate_model(&self) -> LlmBoxFuture<'_, ()>;
 }
 
-#[cfg(feature = "local-llm")]
-#[derive(Default)]
-struct LoadedEngine {
-    model: Option<Arc<Model>>,
+#[cfg_attr(not(any(feature = "local-llm", test)), allow(dead_code))]
+struct LoadedEngineState<M> {
+    model: Option<Arc<M>>,
+    active_requests: usize,
     generation: u64,
+}
+
+impl<M> Default for LoadedEngineState<M> {
+    fn default() -> Self {
+        Self {
+            model: None,
+            active_requests: 0,
+            generation: 0,
+        }
+    }
+}
+
+#[cfg_attr(not(any(feature = "local-llm", test)), allow(dead_code))]
+struct ActiveRequestGuard<M: Send + Sync + 'static> {
+    model: Arc<M>,
+    state: Arc<Mutex<LoadedEngineState<M>>>,
+    idle_unload_duration: Duration,
+}
+
+#[cfg_attr(not(any(feature = "local-llm", test)), allow(dead_code))]
+impl<M: Send + Sync + 'static> ActiveRequestGuard<M> {
+    fn model(&self) -> &Arc<M> {
+        &self.model
+    }
+}
+
+impl<M: Send + Sync + 'static> Drop for ActiveRequestGuard<M> {
+    fn drop(&mut self) {
+        let schedule_gen = {
+            let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            guard.active_requests = guard.active_requests.saturating_sub(1);
+            if guard.active_requests == 0 && guard.model.is_some() {
+                guard.generation = guard.generation.wrapping_add(1);
+                Some(guard.generation)
+            } else {
+                None
+            }
+        };
+
+        if let Some(expected_gen) = schedule_gen
+            && let Ok(handle) = tokio::runtime::Handle::try_current()
+        {
+            let state_for_timer = Arc::clone(&self.state);
+            let delay = self.idle_unload_duration;
+            handle.spawn(async move {
+                tokio::time::sleep(delay).await;
+                let mut guard = state_for_timer.lock().unwrap_or_else(|e| e.into_inner());
+                if guard.active_requests == 0 && guard.generation == expected_gen {
+                    guard.model = None;
+                }
+            });
+        }
+    }
+}
+
+#[cfg_attr(not(any(feature = "local-llm", test)), allow(dead_code))]
+struct LoadedEngine<M> {
+    state: Arc<Mutex<LoadedEngineState<M>>>,
+    load_lock: tokio::sync::Mutex<()>,
+    idle_unload_duration: Duration,
+}
+
+#[cfg_attr(not(any(feature = "local-llm", test)), allow(dead_code))]
+impl<M: Send + Sync + 'static> LoadedEngine<M> {
+    fn new(idle_unload_duration: Duration) -> Self {
+        Self {
+            state: Arc::new(Mutex::new(LoadedEngineState::default())),
+            load_lock: tokio::sync::Mutex::new(()),
+            idle_unload_duration,
+        }
+    }
+
+    fn try_acquire_existing(&self) -> Option<ActiveRequestGuard<M>> {
+        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let model = Arc::clone(guard.model.as_ref()?);
+        guard.active_requests += 1;
+        guard.generation = guard.generation.wrapping_add(1);
+        Some(ActiveRequestGuard {
+            model,
+            state: Arc::clone(&self.state),
+            idle_unload_duration: self.idle_unload_duration,
+        })
+    }
+
+    async fn get_or_load<F, Fut>(
+        &self,
+        loader: F,
+    ) -> Result<(ActiveRequestGuard<M>, bool, i64), String>
+    where
+        F: FnOnce() -> Fut,
+        Fut: Future<Output = Result<M, String>>,
+    {
+        let load_start = Instant::now();
+        if let Some(lease) = self.try_acquire_existing() {
+            return Ok((lease, false, load_start.elapsed().as_millis() as i64));
+        }
+
+        let _load_guard = self.load_lock.lock().await;
+        if let Some(lease) = self.try_acquire_existing() {
+            return Ok((lease, false, load_start.elapsed().as_millis() as i64));
+        }
+
+        let built = loader().await?;
+        let arc_model = Arc::new(built);
+        let lease = {
+            let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            guard.model = Some(Arc::clone(&arc_model));
+            guard.active_requests += 1;
+            guard.generation = guard.generation.wrapping_add(1);
+            ActiveRequestGuard {
+                model: arc_model,
+                state: Arc::clone(&self.state),
+                idle_unload_duration: self.idle_unload_duration,
+            }
+        };
+
+        Ok((lease, true, load_start.elapsed().as_millis() as i64))
+    }
+
+    async fn invalidate(&self) {
+        let _load_guard = self.load_lock.lock().await;
+        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        guard.model = None;
+        guard.generation = guard.generation.wrapping_add(1);
+    }
+
+    #[cfg(test)]
+    fn is_loaded(&self) -> bool {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .model
+            .is_some()
+    }
+
+    #[cfg(test)]
+    fn active_requests(&self) -> usize {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .active_requests
+    }
 }
 
 #[cfg(feature = "local-llm")]
 pub struct MistralRsBackend {
-    engine: Arc<tokio::sync::Mutex<LoadedEngine>>,
+    engine: Arc<LoadedEngine<Model>>,
 }
 
 #[cfg(feature = "local-llm")]
 impl MistralRsBackend {
     pub fn new() -> Self {
         Self {
-            engine: Arc::new(tokio::sync::Mutex::new(LoadedEngine::default())),
+            engine: Arc::new(LoadedEngine::new(IDLE_UNLOAD_DURATION)),
         }
     }
 }
@@ -165,10 +426,11 @@ impl LlmInferenceBackend for MistralRsBackend {
         system_prompt: &'a str,
         user_prompt: &'a str,
         json_schema: Option<&'a serde_json::Value>,
+        request_config: &'a LlmRequestConfig,
     ) -> LlmBoxFuture<'a, Result<LlmCompletionOutput, LlmCompletionError>> {
         Box::pin(async move {
             let load_start = Instant::now();
-            let (model, cold_load, model_load_ms) =
+            let (active_request, cold_load, model_load_ms) =
                 match get_or_load_model(model_dir, spec, &self.engine).await {
                     Ok(loaded) => loaded,
                     Err(err) => {
@@ -186,38 +448,17 @@ impl LlmInferenceBackend for MistralRsBackend {
                     }
                 };
 
-            let request = {
-                let builder = RequestBuilder::new()
-                    .add_message(TextMessageRole::System, system_prompt)
-                    .add_message(TextMessageRole::User, user_prompt);
-                if let Some(schema) = json_schema {
-                    builder
-                        .enable_thinking(false)
-                        .set_constraint(Constraint::JsonSchema(schema.clone()))
-                } else {
-                    builder
-                }
-            };
+            let request =
+                build_mistral_request(system_prompt, user_prompt, json_schema, request_config);
 
-            let inference_start = Instant::now();
-            let response = match model.send_chat_request(request).await {
-                Ok(resp) => resp,
-                Err(err) => {
-                    return Err(LlmCompletionError {
-                        kind: LlmCompletionErrorKind::Inference,
-                        message: err.to_string(),
-                        metrics: LlmCompletionMetrics {
-                            cold_load,
-                            model_load_ms,
-                            inference_ms: inference_start.elapsed().as_millis() as i64,
-                            prompt_tokens: None,
-                            completion_tokens: None,
-                        },
-                    });
-                }
-            };
+            let (response, inference_ms) = run_with_inference_timeout(
+                request_config.timeout,
+                cold_load,
+                model_load_ms,
+                active_request.model().send_chat_request(request),
+            )
+            .await?;
 
-            let inference_ms = inference_start.elapsed().as_millis() as i64;
             let prompt_tokens = Some(response.usage.prompt_tokens as i64);
             let completion_tokens = Some(response.usage.completion_tokens as i64);
             let text = response
@@ -242,9 +483,7 @@ impl LlmInferenceBackend for MistralRsBackend {
 
     fn invalidate_model(&self) -> LlmBoxFuture<'_, ()> {
         Box::pin(async move {
-            let mut engine = self.engine.lock().await;
-            engine.model = None;
-            engine.generation = engine.generation.wrapping_add(1);
+            self.engine.invalidate().await;
         })
     }
 }
@@ -265,6 +504,7 @@ impl LlmInferenceBackend for DisabledLlmBackend {
         _system_prompt: &'a str,
         _user_prompt: &'a str,
         _json_schema: Option<&'a serde_json::Value>,
+        _request_config: &'a LlmRequestConfig,
     ) -> LlmBoxFuture<'a, Result<LlmCompletionOutput, LlmCompletionError>> {
         Box::pin(async {
             Err(LlmCompletionError {
@@ -947,41 +1187,20 @@ fn delete_model_files(part_path: &Path, final_path: &Path) -> Result<(), String>
 async fn get_or_load_model(
     dir: &Path,
     spec: &LlmModelSpec,
-    engine_lock: &Arc<tokio::sync::Mutex<LoadedEngine>>,
-) -> Result<(Arc<Model>, bool, i64), String> {
-    let load_start = Instant::now();
-    let (model, cold_load, expected_gen) = {
-        let mut guard = engine_lock.lock().await;
-        let (model, cold_load) = if let Some(existing) = &guard.model {
-            (Arc::clone(existing), false)
-        } else {
-            let built = GgufModelBuilder::new(
-                dir.to_string_lossy().into_owned(),
-                vec![spec.filename.to_string()],
-            )
-            .with_device_mapping(DeviceMapSetting::Map(Default::default()))
-            .build()
-            .await
-            .map_err(|e| format!("Failed to load {} with mistral.rs: {e}", spec.name))?;
-            let arc_model = Arc::new(built);
-            guard.model = Some(Arc::clone(&arc_model));
-            (arc_model, true)
-        };
-        guard.generation = guard.generation.wrapping_add(1);
-        (model, cold_load, guard.generation)
-    };
-    let model_load_ms = load_start.elapsed().as_millis() as i64;
-
-    let engine_for_timer = Arc::clone(engine_lock);
-    tokio::spawn(async move {
-        tokio::time::sleep(IDLE_UNLOAD_DURATION).await;
-        let mut guard = engine_for_timer.lock().await;
-        if guard.generation == expected_gen {
-            guard.model = None;
-        }
-    });
-
-    Ok((model, cold_load, model_load_ms))
+    engine: &LoadedEngine<Model>,
+) -> Result<(ActiveRequestGuard<Model>, bool, i64), String> {
+    let dir_str = dir.to_string_lossy().into_owned();
+    let filename = spec.filename.to_string();
+    let model_name = spec.name;
+    engine
+        .get_or_load(move || async move {
+            GgufModelBuilder::new(dir_str, vec![filename])
+                .with_device_mapping(DeviceMapSetting::Map(Default::default()))
+                .build()
+                .await
+                .map_err(|e| format!("Failed to load {model_name} with mistral.rs: {e}"))
+        })
+        .await
 }
 
 pub(crate) fn strip_think_blocks(raw: &str) -> &str {
@@ -1081,9 +1300,17 @@ where
     }
 
     let prompt_chars = user_prompt.chars().count() as i64;
+    let request_config = LlmRequestConfig::for_task(spec, task_type, json_schema.is_some());
     let output = match state
         .backend
-        .complete(model_dir, spec, system_prompt, &user_prompt, json_schema)
+        .complete(
+            model_dir,
+            spec,
+            system_prompt,
+            &user_prompt,
+            json_schema,
+            &request_config,
+        )
         .await
     {
         Ok(out) => out,
@@ -1094,7 +1321,7 @@ where
             let total_ms = total_start.elapsed().as_millis() as i64;
             let formatted_err = match err.kind {
                 LlmCompletionErrorKind::Load => err.message,
-                LlmCompletionErrorKind::Inference => {
+                LlmCompletionErrorKind::Inference | LlmCompletionErrorKind::Timeout => {
                     format!(
                         "Failed to generate {inference_error_label}: {}",
                         err.message
@@ -1188,7 +1415,7 @@ pub async fn generate_branch_title(
 
     run_completion_with_state(
         spec,
-        "branch_title",
+        LLM_TASK_BRANCH_TITLE,
         "branch title",
         "Model returned an empty branch title",
         "You generate concise git branch slugs from task titles and descriptions. Output ONLY 3 to 8 lowercase words separated by hyphens (for example: fix-oauth-token-refresh-timeout). Do not include quotes, backticks, explanations, or branch prefixes.",
@@ -1326,7 +1553,7 @@ pub async fn generate_commit_summary(
 ) -> Result<String, String> {
     let raw = generate_raw_completion(
         model_id,
-        "commit_summary",
+        LLM_TASK_COMMIT_SUMMARY,
         system_prompt,
         user_prompt,
         model_dir,
@@ -1398,7 +1625,7 @@ mod tests {
 
     #[test]
     fn test_model_registry_contains_qwen3_4b() {
-        let spec = find_model_spec("qwen3-4b-instruct-2507").expect("Qwen3-4B spec should exist");
+        let spec = find_model_spec(DEFAULT_MODEL_ID).expect("Qwen3-4B spec should exist");
         assert_eq!(spec.name, "Qwen3-4B-Instruct-2507");
         assert!(spec.filename.ends_with(".gguf"));
         assert_eq!(spec.sha256.len(), 64);
@@ -1408,7 +1635,7 @@ mod tests {
     fn test_model_paths_under_llms_dir() {
         let home = Path::new("/Users/test");
         let dir = paths::app_dir_from_home(home, LLMS_SUBDIR);
-        let spec = find_model_spec("qwen3-4b-instruct-2507").unwrap();
+        let spec = find_model_spec(DEFAULT_MODEL_ID).unwrap();
         assert_eq!(
             model_path_in_dir(&dir, spec),
             PathBuf::from("/Users/test/.sfapp/llms/Qwen3-4B-Instruct-2507-Q4_K_M.gguf")
@@ -1492,7 +1719,7 @@ mod tests {
 
             let e2 = generate_raw_completion(
                 None,
-                "create_pr",
+                LLM_TASK_CREATE_PR,
                 "sys",
                 "usr",
                 Path::new("/nonexistent"),
@@ -1618,6 +1845,7 @@ mod tests {
     struct MockLlmBackend {
         calls: Mutex<Vec<(String, String, String)>>,
         schemas: Mutex<Vec<Option<serde_json::Value>>>,
+        configs: Mutex<Vec<LlmRequestConfig>>,
         invalidate_count: std::sync::atomic::AtomicUsize,
         next_result: Mutex<Result<LlmCompletionOutput, LlmCompletionError>>,
     }
@@ -1627,6 +1855,7 @@ mod tests {
             Self {
                 calls: Mutex::new(Vec::new()),
                 schemas: Mutex::new(Vec::new()),
+                configs: Mutex::new(Vec::new()),
                 invalidate_count: std::sync::atomic::AtomicUsize::new(0),
                 next_result: Mutex::new(res),
             }
@@ -1641,6 +1870,7 @@ mod tests {
             system_prompt: &'a str,
             user_prompt: &'a str,
             json_schema: Option<&'a serde_json::Value>,
+            request_config: &'a LlmRequestConfig,
         ) -> LlmBoxFuture<'a, Result<LlmCompletionOutput, LlmCompletionError>> {
             self.calls.lock().unwrap().push((
                 spec.id.to_string(),
@@ -1648,6 +1878,7 @@ mod tests {
                 user_prompt.to_string(),
             ));
             self.schemas.lock().unwrap().push(json_schema.cloned());
+            self.configs.lock().unwrap().push(request_config.clone());
             let res = self.next_result.lock().unwrap().clone();
             Box::pin(async move { res })
         }
@@ -1721,7 +1952,7 @@ mod tests {
 
         let logs = list_llm_usage_logs(&db_conn, None).unwrap();
         assert_eq!(logs.len(), 1);
-        assert_eq!(logs[0].task_type, "branch_title");
+        assert_eq!(logs[0].task_type, LLM_TASK_BRANCH_TITLE);
         assert!(logs[0].cold_load);
         assert_eq!(logs[0].prompt_tokens, Some(42));
         assert_eq!(logs[0].completion_tokens, Some(9));
@@ -1752,7 +1983,7 @@ mod tests {
         let raw = rt
             .block_on(generate_raw_completion(
                 None,
-                "create_pr",
+                LLM_TASK_CREATE_PR,
                 "sys-pr",
                 "diff here",
                 &dir,
@@ -1810,7 +2041,7 @@ mod tests {
         let structured = rt
             .block_on(generate_json_completion(
                 None,
-                "create_pr",
+                LLM_TASK_CREATE_PR,
                 "sys-pr",
                 "prompt here",
                 &schema,
@@ -1848,7 +2079,7 @@ mod tests {
             // 1. Unknown model_id
             let err_unknown = generate_raw_completion(
                 Some("unknown-model"),
-                "create_pr",
+                LLM_TASK_CREATE_PR,
                 "sys",
                 "usr",
                 &dir,
@@ -1903,7 +2134,7 @@ mod tests {
             });
             let err_inf = generate_raw_completion(
                 None,
-                "create_pr",
+                LLM_TASK_CREATE_PR,
                 "sys",
                 "usr",
                 &dir,
@@ -2022,7 +2253,7 @@ mod tests {
                 &db_conn,
                 &sink,
                 DEFAULT_MODEL_ID,
-                "branch_title",
+                LLM_TASK_BRANCH_TITLE,
                 false,
                 0,
                 i,
@@ -2255,6 +2486,381 @@ mod tests {
             assert!(!final_path.exists());
             assert!(!part_path.exists());
             assert!(state.downloads.lock().unwrap().is_empty());
+        });
+    }
+
+    #[test]
+    fn test_request_config_sets_bounded_max_tokens_and_qwen3_json_stop_tokens() {
+        let spec = find_model_spec(DEFAULT_MODEL_ID).unwrap();
+
+        let branch_cfg = LlmRequestConfig::for_task(spec, LLM_TASK_BRANCH_TITLE, false);
+        assert_eq!(branch_cfg.max_tokens, MAX_TOKENS_BRANCH_TITLE);
+        assert_eq!(branch_cfg.timeout, INFERENCE_TIMEOUT);
+        assert_eq!(branch_cfg.enable_thinking, None);
+        assert!(branch_cfg.stop_tokens.is_empty());
+
+        let commit_cfg = LlmRequestConfig::for_task(spec, LLM_TASK_COMMIT_SUMMARY, false);
+        assert_eq!(commit_cfg.max_tokens, MAX_TOKENS_COMMIT_SUMMARY);
+        assert!(commit_cfg.stop_tokens.is_empty());
+
+        let create_pr_cfg = LlmRequestConfig::for_task(spec, LLM_TASK_CREATE_PR, true);
+        assert_eq!(create_pr_cfg.max_tokens, MAX_TOKENS_CREATE_PR);
+        assert_eq!(create_pr_cfg.enable_thinking, Some(false));
+        assert_eq!(
+            create_pr_cfg.stop_tokens,
+            vec![QWEN3_LLGUIDANCE_EOS_STOP_TOKEN.to_string()]
+        );
+
+        let update_pr_cfg = LlmRequestConfig::for_task(spec, LLM_TASK_UPDATE_PR_DESCRIPTION, false);
+        assert_eq!(update_pr_cfg.max_tokens, MAX_TOKENS_UPDATE_PR_DESCRIPTION);
+        assert_eq!(update_pr_cfg.enable_thinking, None);
+        assert!(update_pr_cfg.stop_tokens.is_empty());
+
+        let fallback_cfg = LlmRequestConfig::for_task(spec, "custom_task", false);
+        assert_eq!(fallback_cfg.max_tokens, MAX_TOKENS_DEFAULT);
+        assert!(fallback_cfg.max_tokens < 4096);
+    }
+
+    #[test]
+    fn test_run_with_inference_timeout_and_usage_log_recording() {
+        let (_tmp, dir, db_conn) = setup_llm_test_env(true);
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+
+        let timeout_err = rt.block_on(async {
+            let (ok_val, _) =
+                run_with_inference_timeout(Duration::from_millis(200), false, 0, async {
+                    Ok::<_, &str>("done")
+                })
+                .await
+                .expect("fast future should succeed");
+            assert_eq!(ok_val, "done");
+
+            let inf_err = run_with_inference_timeout(Duration::from_millis(200), true, 12, async {
+                Err::<String, _>("cuda oom")
+            })
+            .await
+            .expect_err("failed future should return Inference error");
+            assert_eq!(inf_err.kind, LlmCompletionErrorKind::Inference);
+            assert_eq!(inf_err.message, "cuda oom");
+            assert!(inf_err.metrics.cold_load);
+            assert_eq!(inf_err.metrics.model_load_ms, 12);
+
+            run_with_inference_timeout(
+                Duration::from_millis(25),
+                false,
+                0,
+                std::future::pending::<Result<String, String>>(),
+            )
+            .await
+            .expect_err("stalled future should time out")
+        });
+
+        assert_eq!(timeout_err.kind, LlmCompletionErrorKind::Timeout);
+        assert!(timeout_err.message.contains("timed out"));
+
+        let backend = Arc::new(MockLlmBackend::returning(Err(timeout_err)));
+        let state = LlmState::with_backend(Arc::clone(&backend) as Arc<dyn LlmInferenceBackend>);
+        let sink = MockLlmEventSink::default();
+        let schema = serde_json::json!({
+            "type": "object",
+            "properties": { "title": { "type": "string" } },
+            "required": ["title"]
+        });
+
+        let err_msg = rt
+            .block_on(generate_json_completion(
+                None,
+                LLM_TASK_CREATE_PR,
+                "sys",
+                "usr",
+                &schema,
+                &dir,
+                &state,
+                &db_conn,
+                &sink,
+            ))
+            .unwrap_err();
+        assert!(err_msg.contains("Failed to generate create_pr"));
+        assert!(err_msg.contains("timed out"));
+
+        let configs = backend.configs.lock().unwrap();
+        assert_eq!(configs.len(), 1);
+        assert_eq!(configs[0].max_tokens, MAX_TOKENS_CREATE_PR);
+        assert_eq!(configs[0].enable_thinking, Some(false));
+        assert_eq!(
+            configs[0].stop_tokens,
+            vec![QWEN3_LLGUIDANCE_EOS_STOP_TOKEN.to_string()]
+        );
+
+        let logs = list_llm_usage_logs(&db_conn, None).unwrap();
+        assert_eq!(logs.len(), 1);
+        assert_eq!(logs[0].task_type, LLM_TASK_CREATE_PR);
+        assert!(logs[0].error.as_deref().unwrap().contains("timed out"));
+        assert_eq!(sink.usage_count.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn test_loaded_engine_keeps_model_while_active_and_unloads_after_idle() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+
+        rt.block_on(async {
+            let idle_delay = Duration::from_millis(40);
+            assert!(IDLE_UNLOAD_DURATION >= Duration::from_secs(60));
+            let engine = LoadedEngine::<usize>::new(idle_delay);
+            let load_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+
+            let load_model = || {
+                let counter = Arc::clone(&load_count);
+                async move {
+                    let id = counter.fetch_add(1, Ordering::SeqCst) + 1;
+                    Ok::<usize, String>(id)
+                }
+            };
+
+            let (guard1, cold1, _) = engine.get_or_load(load_model).await.unwrap();
+            assert!(cold1);
+            assert_eq!(*guard1.model().as_ref(), 1);
+            assert_eq!(engine.active_requests(), 1);
+            assert!(engine.is_loaded());
+
+            // Staying active longer than idle_delay must NOT unload the model.
+            tokio::time::sleep(idle_delay * 2).await;
+            assert!(engine.is_loaded());
+            assert_eq!(engine.active_requests(), 1);
+
+            // A concurrent request reuses the exact same loaded model (no duplicate load).
+            let (guard2, cold2, _) = engine.get_or_load(load_model).await.unwrap();
+            assert!(!cold2);
+            assert!(Arc::ptr_eq(guard1.model(), guard2.model()));
+            assert_eq!(load_count.load(Ordering::SeqCst), 1);
+            assert_eq!(engine.active_requests(), 2);
+
+            // Dropping one of two active guards must NOT schedule unload.
+            drop(guard1);
+            assert_eq!(engine.active_requests(), 1);
+            tokio::time::sleep(idle_delay * 2).await;
+            assert!(engine.is_loaded());
+
+            // Dropping the last guard schedules idle unload; a new request before the deadline cancels it.
+            drop(guard2);
+            assert_eq!(engine.active_requests(), 0);
+            tokio::time::sleep(idle_delay / 2).await;
+            assert!(engine.is_loaded());
+
+            let (guard3, cold3, _) = engine.get_or_load(load_model).await.unwrap();
+            assert!(!cold3);
+            assert_eq!(load_count.load(Ordering::SeqCst), 1);
+            // Wait past guard2's original deadline while guard3 is active.
+            tokio::time::sleep(idle_delay * 2).await;
+            assert!(engine.is_loaded());
+
+            // Now drop guard3 and wait for the idle unload to complete.
+            drop(guard3);
+            assert_eq!(engine.active_requests(), 0);
+            tokio::time::sleep(idle_delay * 2).await;
+            assert!(!engine.is_loaded());
+
+            // Next request cold-loads a new instance.
+            let (guard4, cold4, _) = engine.get_or_load(load_model).await.unwrap();
+            assert!(cold4);
+            assert_eq!(*guard4.model().as_ref(), 2);
+            assert_eq!(load_count.load(Ordering::SeqCst), 2);
+
+            // Invalidate clears cache without affecting the in-flight guard.
+            engine.invalidate().await;
+            assert!(!engine.is_loaded());
+            drop(guard4);
+            assert_eq!(engine.active_requests(), 0);
+        });
+    }
+
+    #[test]
+    fn test_loaded_engine_raii_guard_decrements_on_panic_and_timeout() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+
+        rt.block_on(async {
+            let idle_delay = Duration::from_millis(30);
+            let engine = LoadedEngine::<usize>::new(idle_delay);
+
+            // 1. Panic unwind drops the guard and decrements active_requests to 0.
+            let (guard, cold, _) = engine
+                .get_or_load(|| async { Ok::<usize, String>(7) })
+                .await
+                .unwrap();
+            assert!(cold);
+            assert_eq!(engine.active_requests(), 1);
+
+            let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+                let _held = guard;
+                panic!("simulated inference panic");
+            }));
+            assert!(panicked.is_err());
+            assert_eq!(engine.active_requests(), 0);
+
+            tokio::time::sleep(idle_delay * 2).await;
+            assert!(!engine.is_loaded());
+
+            // 2. Inference error path drops the guard and decrements active_requests to 0.
+            let (guard_err, _, _) = engine
+                .get_or_load(|| async { Ok::<usize, String>(8) })
+                .await
+                .unwrap();
+            assert_eq!(engine.active_requests(), 1);
+            let failed = async {
+                let _held = guard_err;
+                run_with_inference_timeout(Duration::from_millis(50), false, 0, async {
+                    Err::<String, _>("simulated inference error")
+                })
+                .await
+            }
+            .await;
+            assert_eq!(failed.unwrap_err().kind, LlmCompletionErrorKind::Inference);
+            assert_eq!(engine.active_requests(), 0);
+
+            tokio::time::sleep(idle_delay * 2).await;
+            assert!(!engine.is_loaded());
+
+            // 3. Timeout error path drops the guard and decrements active_requests to 0.
+            let (guard_timeout, _, _) = engine
+                .get_or_load(|| async { Ok::<usize, String>(9) })
+                .await
+                .unwrap();
+            assert_eq!(engine.active_requests(), 1);
+            let timed_out = async {
+                let _held = guard_timeout;
+                run_with_inference_timeout(
+                    Duration::from_millis(15),
+                    false,
+                    0,
+                    std::future::pending::<Result<String, String>>(),
+                )
+                .await
+            }
+            .await;
+            assert_eq!(timed_out.unwrap_err().kind, LlmCompletionErrorKind::Timeout);
+            assert_eq!(engine.active_requests(), 0);
+
+            tokio::time::sleep(idle_delay * 2).await;
+            assert!(!engine.is_loaded());
+        });
+    }
+
+    #[cfg(feature = "local-llm")]
+    #[test]
+    #[ignore = "Requires locally downloaded Qwen3-4B-Instruct-2507-Q4_K_M.gguf in ~/.sfapp/llms"]
+    fn test_live_qwen3_create_pr_json_completion_terminates_promptly() {
+        let home = PathBuf::from(std::env::var("HOME").expect("HOME env var should be set"));
+        let model_dir = model_dir_from_home(&home);
+        let spec = find_model_spec(DEFAULT_MODEL_ID).unwrap();
+        let model_path = model_path_in_dir(&model_dir, spec);
+        assert!(
+            model_path.is_file(),
+            "Expected local model at {}",
+            model_path.display()
+        );
+
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        db::init_schema(&conn).unwrap();
+        let db_conn = Mutex::new(conn);
+        let backend = Arc::new(MistralRsBackend::new());
+        let state = LlmState::with_backend(Arc::clone(&backend) as Arc<dyn LlmInferenceBackend>);
+        let sink = MockLlmEventSink::default();
+
+        let schema = serde_json::json!({
+            "type": "object",
+            "properties": {
+                "title": { "type": "string", "minLength": 1 },
+                "summary": { "type": "string", "minLength": 1 }
+            },
+            "required": ["title", "summary"],
+            "additionalProperties": false
+        });
+        let system_prompt = "You generate GitHub Pull Request titles and concise summaries. Respond ONLY with a valid JSON object containing keys \"title\" (string) and \"summary\" (string). Do not include any commentary outside the JSON.";
+        let user_prompt = "Instructions: Generate a clear, concise pull request title and description based on the commits and issue context.\n\nIssue Key: #130\nIssue Title: Fix local LLM hang, bound generation, and track active requests\n\nCommits (main..HEAD):\n- fix(llm): configure <|endoftext|> stop token for Qwen3 JSON schema completions\n- fix(llm): bound max_len per completion type and add inference timeout\n- fix(llm): track active requests with RAII guard before idle unload\n\nReturn JSON: {\"title\": \"...\", \"summary\": \"...\"}";
+
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+
+        rt.block_on(async {
+            let start1 = Instant::now();
+            let raw1 = generate_json_completion(
+                Some(DEFAULT_MODEL_ID),
+                LLM_TASK_CREATE_PR,
+                system_prompt,
+                user_prompt,
+                &schema,
+                &model_dir,
+                &state,
+                &db_conn,
+                &sink,
+            )
+            .await
+            .expect("First Create PR JSON completion should succeed");
+            let elapsed1 = start1.elapsed();
+            let parsed1: serde_json::Value =
+                serde_json::from_str(&raw1).expect("First output should be valid JSON");
+            assert!(!parsed1["title"].as_str().unwrap_or("").trim().is_empty());
+            assert!(!parsed1["summary"].as_str().unwrap_or("").trim().is_empty());
+            assert_eq!(backend.engine.active_requests(), 0);
+            assert!(backend.engine.is_loaded());
+
+            let start2 = Instant::now();
+            let raw2 = generate_json_completion(
+                Some(DEFAULT_MODEL_ID),
+                LLM_TASK_CREATE_PR,
+                system_prompt,
+                user_prompt,
+                &schema,
+                &model_dir,
+                &state,
+                &db_conn,
+                &sink,
+            )
+            .await
+            .expect("Second Create PR JSON completion should reuse loaded engine");
+            let elapsed2 = start2.elapsed();
+            let parsed2: serde_json::Value =
+                serde_json::from_str(&raw2).expect("Second output should be valid JSON");
+            assert!(!parsed2["title"].as_str().unwrap_or("").trim().is_empty());
+            assert!(!parsed2["summary"].as_str().unwrap_or("").trim().is_empty());
+            assert_eq!(backend.engine.active_requests(), 0);
+
+            let logs = list_llm_usage_logs(&db_conn, None).unwrap();
+            assert_eq!(logs.len(), 2);
+            // logs[0] is newest (call 2), logs[1] is call 1
+            assert!(logs[1].cold_load, "First call should cold-load model");
+            assert!(
+                !logs[0].cold_load,
+                "Second call should reuse cached model without duplicate load"
+            );
+            assert!(
+                logs[1].completion_tokens.unwrap_or(0) < MAX_TOKENS_CREATE_PR as i64,
+                "First call should stop promptly after JSON ends, not hit max_tokens"
+            );
+            assert!(
+                logs[0].completion_tokens.unwrap_or(0) < MAX_TOKENS_CREATE_PR as i64,
+                "Second call should stop promptly after JSON ends, not hit max_tokens"
+            );
+
+            eprintln!(
+                "Call 1 (cold): {:?}, tokens={:?}, output={}",
+                elapsed1, logs[1].completion_tokens, raw1
+            );
+            eprintln!(
+                "Call 2 (warm): {:?}, tokens={:?}, output={}",
+                elapsed2, logs[0].completion_tokens, raw2
+            );
         });
     }
 }

@@ -9,6 +9,7 @@ use super::prompts::{
     extract_json_object_from_ai_response, render_pr_placeholders, sanitize_pr_description_response,
 };
 use crate::coding_agents::{AGENT_ID_ANTIGRAVITY, AGENT_ID_CLAUDE, AGENT_ID_LOCAL};
+use crate::llm::{LLM_TASK_CREATE_PR, LLM_TASK_UPDATE_PR_DESCRIPTION};
 use crate::{git, workflow_spec};
 
 const MAX_LOCAL_LLM_PR_JSON_ATTEMPTS: usize = 2;
@@ -306,7 +307,7 @@ where
             &item.step_key,
             worktree_path,
             "Create Pull Request",
-            "create_pr",
+            LLM_TASK_CREATE_PR,
             cfg.agent.as_str(),
             cfg.model.as_deref(),
             cfg.effort.as_deref(),
@@ -535,7 +536,7 @@ pub(crate) fn run_update_pr_description_step(
         &item.step_key,
         worktree_path,
         "Update PR Description",
-        "update_pr_description",
+        LLM_TASK_UPDATE_PR_DESCRIPTION,
         cfg.agent.as_str(),
         cfg.model.as_deref(),
         cfg.effort.as_deref(),
