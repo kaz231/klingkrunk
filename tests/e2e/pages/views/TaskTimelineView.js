@@ -19,6 +19,10 @@ export class TaskTimelineView {
       name: "Claude Session",
       exact: true,
     });
+    this.antigravitySessionButton = this.main.getByRole("button", {
+      name: "Antigravity Session",
+      exact: true,
+    });
     this.workflowDurationPill = this.main.locator('[title^="Started:"]');
     this.workflowCostPill = this.main.locator(
       '[title="Combined API cost for all Claude Code sessions in this workflow"]',
@@ -170,6 +174,11 @@ export class TaskTimelineView {
   async resumeClaudeSession() {
     await this.waitForLayoutSettled();
     await this.claudeSessionButton.click();
+  }
+
+  async resumeAntigravitySession() {
+    await this.waitForLayoutSettled();
+    await this.antigravitySessionButton.click();
   }
 
   async archiveAndRemoveWorktree() {

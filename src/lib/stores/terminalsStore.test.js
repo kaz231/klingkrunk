@@ -92,6 +92,64 @@ describe("terminalsStore", () => {
     expect(store.getActiveTabId(7)).toBe("resume-1");
   });
 
+  it("resumes Antigravity sessions with agy, escapes quotes, and falls back to Claude when agent is missing or invalid", () => {
+    let seq = 0;
+    vi.spyOn(crypto, "randomUUID").mockImplementation(() => `resume-${++seq}`);
+    const store = createTerminalsStore();
+    const task = { id: 8, archived_at: null, worktree_path: "/wt/8" };
+    const antigravityStep = {
+      config_json: JSON.stringify({ agent: "antigravity" }),
+    };
+
+    // Empty / non-string session IDs are ignored for Antigravity too
+    store.resumeAgentSession(task, antigravityStep, {
+      claude_session_id: "   ",
+    });
+    store.resumeAgentSession(task, antigravityStep, {
+      claude_session_id: null,
+    });
+    expect(store.tabs).toEqual([]);
+
+    store.resumeAgentSession(task, antigravityStep, {
+      claude_session_id: "conv'agy'1",
+    });
+    store.resumeAgentSession(
+      task,
+      { config_json: "{invalid" },
+      { claude_session_id: "sess-fallback" },
+    );
+    store.resumeAgentSession(
+      task,
+      { config_json: JSON.stringify({ agent: "local" }) },
+      { claude_session_id: "sess-invalid-agent" },
+    );
+
+    expect(store.tabs).toEqual([
+      {
+        id: "resume-1",
+        taskId: 8,
+        title: "Antigravity Session",
+        cwd: "/wt/8",
+        initialCommand: "agy --conversation 'conv'\\''agy'\\''1'",
+      },
+      {
+        id: "resume-2",
+        taskId: 8,
+        title: "Claude Session",
+        cwd: "/wt/8",
+        initialCommand: "claude --resume 'sess-fallback'",
+      },
+      {
+        id: "resume-3",
+        taskId: 8,
+        title: "Claude Session",
+        cwd: "/wt/8",
+        initialCommand: "claude --resume 'sess-invalid-agent'",
+      },
+    ]);
+    expect(store.getActiveTabId(8)).toBe("resume-3");
+  });
+
   it("attaches agent terminals idempotently and clears task tabs", () => {
     const store = createTerminalsStore();
     const task = { id: 10, archived_at: null, worktree_path: "/wt/10" };

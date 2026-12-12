@@ -10,6 +10,7 @@ import {
   PROJECT_TAB_KIND,
   resolveIssueCreatedRedirectTabId,
 } from "../projectPageHelpers.js";
+import { buildResumeSessionLaunch } from "../timeline.js";
 
 export const DEFAULT_TAB_ID = PROJECT_OVERVIEW_TAB_ID;
 
@@ -401,17 +402,11 @@ export function createTerminalsStore(options = {}) {
     }
   }
 
-  function resumeAgentSession(task, _step, telemetry) {
-    const sessionId =
-      typeof telemetry?.claude_session_id === "string"
-        ? telemetry.claude_session_id.trim()
-        : "";
-    if (!task || task.archived_at || !task.worktree_path || !sessionId) return;
-    const escapedId = `'${sessionId.replace(/'/g, "'\\''")}'`;
-    openTerminalTab(task, {
-      title: "Claude Session",
-      initialCommand: `claude --resume ${escapedId}`,
-    });
+  function resumeAgentSession(task, step, telemetry) {
+    if (!task || task.archived_at || !task.worktree_path) return;
+    const launch = buildResumeSessionLaunch(step, telemetry);
+    if (!launch) return;
+    openTerminalTab(task, launch);
   }
 
   function selectTab(taskId, tabId) {

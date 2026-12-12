@@ -123,4 +123,36 @@ describe("TaskView.svelte", () => {
     expect(onOpenProject).toHaveBeenCalledTimes(1);
     expect(onOpenProject).toHaveBeenCalledWith(sampleTask.project_id);
   });
+
+  it("resumes an Antigravity step session in an Antigravity Session terminal tab", async () => {
+    const terminalsStore = createTerminalsStore();
+    const antigravityStep = {
+      ...sampleSteps[0],
+      config_json: JSON.stringify({ agent: "antigravity" }),
+    };
+
+    render(TaskView, {
+      props: {
+        task: sampleTask,
+        steps: [antigravityStep],
+        telemetryByStep: {
+          workflow_step_1: { claude_session_id: "conv-agy-42" },
+        },
+      },
+      context: new Map([[TERMINALS_CONTEXT_KEY, terminalsStore]]),
+    });
+
+    const agyButton = screen.getByRole("button", {
+      name: "Antigravity Session",
+    });
+    expect(agyButton.getAttribute("title")).toBe(
+      "Resume Antigravity session (conv-agy-42)",
+    );
+
+    await fireEvent.click(agyButton);
+    const tabs = terminalsStore.getTaskTabs(sampleTask.id);
+    expect(tabs).toHaveLength(1);
+    expect(tabs[0].title).toBe("Antigravity Session");
+    expect(tabs[0].initialCommand).toBe("agy --conversation 'conv-agy-42'");
+  });
 });

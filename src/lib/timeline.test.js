@@ -1,6 +1,8 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
+import { CODING_AGENT } from "./codingAgents.js";
 import {
+  buildResumeSessionLaunch,
   buildWorktreeStep,
   canResumeSession,
   computeTotalWorkflowCost,
@@ -8,9 +10,11 @@ import {
   formatReviewCommentCount,
   formatReviewTypeLabel,
   formatSkillsTooltip,
+  getResumeSessionMeta,
   groupSlackNotificationsByParent,
   isReviewableStep,
   pickBoundaryTimestamp,
+  resolveStepAgent,
   REVIEW_TYPE,
 } from "./timeline.js";
 
@@ -313,5 +317,78 @@ describe("timeline", () => {
     expect(formatReviewCommentCount(1)).toBe("1 comment");
     expect(formatReviewCommentCount(3)).toBe("3 comments");
     expect(formatReviewCommentCount(null)).toBe("0 comments");
+  });
+
+  it("resolves step agent from config_json and builds resume session metadata/commands", () => {
+    expect(resolveStepAgent(null)).toBe(CODING_AGENT.CLAUDE);
+    expect(resolveStepAgent(undefined)).toBe(CODING_AGENT.CLAUDE);
+    expect(resolveStepAgent({})).toBe(CODING_AGENT.CLAUDE);
+    expect(resolveStepAgent({ config_json: null })).toBe(CODING_AGENT.CLAUDE);
+    expect(resolveStepAgent({ config_json: "" })).toBe(CODING_AGENT.CLAUDE);
+    expect(resolveStepAgent({ config_json: "{invalid json" })).toBe(
+      CODING_AGENT.CLAUDE,
+    );
+    expect(resolveStepAgent({ config_json: "[]" })).toBe(CODING_AGENT.CLAUDE);
+    expect(resolveStepAgent({ config_json: JSON.stringify({}) })).toBe(
+      CODING_AGENT.CLAUDE,
+    );
+    expect(
+      resolveStepAgent({ config_json: JSON.stringify({ agent: "local" }) }),
+    ).toBe(CODING_AGENT.CLAUDE);
+    expect(
+      resolveStepAgent({ config_json: JSON.stringify({ agent: 123 }) }),
+    ).toBe(CODING_AGENT.CLAUDE);
+    expect(
+      resolveStepAgent({ config_json: JSON.stringify({ agent: "claude" }) }),
+    ).toBe(CODING_AGENT.CLAUDE);
+    expect(
+      resolveStepAgent({
+        config_json: JSON.stringify({ agent: "antigravity" }),
+      }),
+    ).toBe(CODING_AGENT.ANTIGRAVITY);
+    expect(
+      resolveStepAgent({
+        config_json: JSON.stringify({ agent: " antigravity " }),
+      }),
+    ).toBe(CODING_AGENT.ANTIGRAVITY);
+
+    expect(getResumeSessionMeta(null, "sess-1")).toEqual({
+      agent: CODING_AGENT.CLAUDE,
+      label: "Claude Session",
+      tooltip: "Resume Claude Code session (sess-1)",
+    });
+    expect(
+      getResumeSessionMeta(
+        { config_json: JSON.stringify({ agent: "antigravity" }) },
+        "conv-9",
+      ),
+    ).toEqual({
+      agent: CODING_AGENT.ANTIGRAVITY,
+      label: "Antigravity Session",
+      tooltip: "Resume Antigravity session (conv-9)",
+    });
+
+    expect(buildResumeSessionLaunch(null, null)).toBeNull();
+    expect(
+      buildResumeSessionLaunch(
+        { config_json: JSON.stringify({ agent: "antigravity" }) },
+        { claude_session_id: "   " },
+      ),
+    ).toBeNull();
+    expect(
+      buildResumeSessionLaunch(
+        { config_json: JSON.stringify({ agent: "antigravity" }) },
+        { claude_session_id: "conv'123" },
+      ),
+    ).toEqual({
+      title: "Antigravity Session",
+      initialCommand: "agy --conversation 'conv'\\''123'",
+    });
+    expect(
+      buildResumeSessionLaunch(null, { claude_session_id: "sess'456" }),
+    ).toEqual({
+      title: "Claude Session",
+      initialCommand: "claude --resume 'sess'\\''456'",
+    });
   });
 });

@@ -1,4 +1,5 @@
 // @ts-check
+import { CODING_AGENT, isAntigravityAgent } from "./codingAgents.js";
 import { formatDuration, parseTimestampMs } from "./date.js";
 
 export const STEP_TYPE_CREATE_PR = "create_pull_request";
@@ -602,8 +603,85 @@ export function isReviewableStep(step) {
   );
 }
 
+const RESUME_SESSION_SPEC = Object.freeze({
+  [CODING_AGENT.CLAUDE]: Object.freeze({
+    label: "Claude Session",
+    tooltipPrefix: "Resume Claude Code session",
+    commandPrefix: "claude --resume",
+  }),
+  [CODING_AGENT.ANTIGRAVITY]: Object.freeze({
+    label: "Antigravity Session",
+    tooltipPrefix: "Resume Antigravity session",
+    commandPrefix: "agy --conversation",
+  }),
+});
+
+/** @typedef {typeof CODING_AGENT[keyof typeof CODING_AGENT]} ResumableCodingAgent */
+
 /**
- * Checks whether a step has a resumable Claude Code session.
+ * Resolves the coding agent configured for a timeline step from `step.config_json`,
+ * falling back to `CODING_AGENT.CLAUDE` when missing or invalid.
+ * @param {Record<string, any> | null | undefined} step
+ * @returns {ResumableCodingAgent}
+ */
+export function resolveStepAgent(step) {
+  const raw = step?.config_json;
+  if (typeof raw !== "string" || !raw.trim()) return CODING_AGENT.CLAUDE;
+  try {
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return CODING_AGENT.CLAUDE;
+    }
+    const agent = typeof parsed.agent === "string" ? parsed.agent.trim() : "";
+    return isAntigravityAgent(agent)
+      ? CODING_AGENT.ANTIGRAVITY
+      : CODING_AGENT.CLAUDE;
+  } catch {
+    return CODING_AGENT.CLAUDE;
+  }
+}
+
+/**
+ * Returns agent-specific button label and tooltip metadata for a resumable step.
+ * @param {Record<string, any> | null | undefined} step
+ * @param {string | null | undefined} sessionId
+ * @returns {{ agent: ResumableCodingAgent, label: string, tooltip: string }}
+ */
+export function getResumeSessionMeta(step, sessionId) {
+  const agent = resolveStepAgent(step);
+  const spec = RESUME_SESSION_SPEC[agent];
+  const id = typeof sessionId === "string" ? sessionId.trim() : "";
+  return {
+    agent,
+    label: spec.label,
+    tooltip: id ? `${spec.tooltipPrefix} (${id})` : spec.tooltipPrefix,
+  };
+}
+
+/**
+ * Builds the terminal tab title and shell command for resuming an AI agent session,
+ * or `null` when `telemetry.claude_session_id` is missing or empty.
+ * @param {Record<string, any> | null | undefined} step
+ * @param {Record<string, any> | null | undefined} telemetry
+ * @returns {{ title: string, initialCommand: string } | null}
+ */
+export function buildResumeSessionLaunch(step, telemetry) {
+  const sessionId =
+    typeof telemetry?.claude_session_id === "string"
+      ? telemetry.claude_session_id.trim()
+      : "";
+  if (!sessionId) return null;
+  const agent = resolveStepAgent(step);
+  const spec = RESUME_SESSION_SPEC[agent];
+  const escapedId = `'${sessionId.replace(/'/g, "'\\''")}'`;
+  return {
+    title: spec.label,
+    initialCommand: `${spec.commandPrefix} ${escapedId}`,
+  };
+}
+
+/**
+ * Checks whether a step has a resumable coding agent session.
  * @param {Record<string, any> | null | undefined} step
  * @param {Record<string, any> | null | undefined} stepTelemetry
  * @param {{

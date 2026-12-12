@@ -185,4 +185,129 @@ describe("TimelineStepCard PR step UX", () => {
       within(prStepCard).queryByText(/Draft -> master, Claude Code/),
     ).toBeNull();
   });
+
+  it("renders AntigravityIcon, label, and tooltip for Antigravity steps and review sub-steps", async () => {
+    const onResumeSession = vi.fn();
+    const antigravitySteps = [
+      {
+        id: 1,
+        task_id: 1,
+        step_key: "workflow_step_1",
+        step_type: "ai_agent",
+        title: "Implement with Antigravity",
+        subtitle: "Antigravity",
+        status: "completed",
+        config_json: JSON.stringify({ agent: "antigravity" }),
+        started_at: "2026-12-01T10:00:00Z",
+        completed_at: "2026-12-01T10:02:00Z",
+      },
+      {
+        id: 2,
+        task_id: 1,
+        step_key: "workflow_step_2",
+        step_type: "create_pull_request",
+        title: "Create Pull Request",
+        subtitle: "Create PR (Draft -> master, Claude Code)",
+        status: "completed",
+        config_json: null,
+        started_at: "2026-12-01T10:02:00Z",
+        completed_at: "2026-12-01T10:03:00Z",
+      },
+      {
+        id: 3,
+        task_id: 1,
+        step_key: "review_501_step_0",
+        step_type: "pr_review",
+        title: "PR Review · @alice",
+        status: "completed",
+        config_json: JSON.stringify({
+          parent_step_key: "workflow_step_2",
+          github_review_id: 501,
+          review_type: "request_changes",
+          reviewer_login: "alice",
+          review_body: "Fix edge case",
+          comments: [],
+          comment_count: 1,
+          submitted_at: "2026-12-01T10:05:00Z",
+        }),
+      },
+      {
+        id: 4,
+        task_id: 1,
+        step_key: "review_501_step_1",
+        step_type: "ai_agent",
+        title: "Address review",
+        subtitle: "Antigravity",
+        status: "completed",
+        config_json: JSON.stringify({ agent: "antigravity" }),
+        started_at: "2026-12-01T10:05:05Z",
+        completed_at: "2026-12-01T10:06:05Z",
+      },
+    ];
+    const telemetryByStep = {
+      workflow_step_1: { claude_session_id: "conv-agy-1", cost_usd: 0.1 },
+      workflow_step_2: { claude_session_id: "sess-pr-2", cost_usd: 0.05 },
+      review_501_step_1: { claude_session_id: "conv-agy-rev", cost_usd: 0.2 },
+    };
+
+    const { container } = render(TaskTimeline, {
+      props: {
+        task: baseTask,
+        steps: antigravitySteps,
+        telemetryByStep,
+        prDetails: samplePrDetails,
+        onResumeSession,
+      },
+    });
+
+    const agyStepCard = container.querySelector(
+      '[data-testid="timeline-step"][data-step-key="workflow_step_1"]',
+    );
+    const agyBtn = within(agyStepCard).getByRole("button", {
+      name: "Antigravity Session",
+    });
+    expect(agyBtn.getAttribute("title")).toBe(
+      "Resume Antigravity session (conv-agy-1)",
+    );
+    expect(agyBtn.querySelector("svg")?.getAttribute("viewBox")).toBe(
+      "0 0 24 24",
+    );
+    await fireEvent.click(agyBtn);
+    expect(onResumeSession).toHaveBeenNthCalledWith(
+      1,
+      antigravitySteps[0],
+      telemetryByStep.workflow_step_1,
+    );
+
+    // Step without config_json falls back to Claude Code
+    const prStepCard = container.querySelector(
+      '[data-testid="timeline-step"][data-step-key="workflow_step_2"]',
+    );
+    const claudeBtn = within(prStepCard).getByRole("button", {
+      name: "Claude Session",
+    });
+    expect(claudeBtn.getAttribute("title")).toBe(
+      "Resume Claude Code session (sess-pr-2)",
+    );
+    expect(agyBtn.querySelector("svg path")?.getAttribute("d")).not.toBe(
+      claudeBtn.querySelector("svg path")?.getAttribute("d"),
+    );
+
+    // Review sub-step uses agent-specific tooltip and passes subStep to onResumeSession
+    const subStepCard = container.querySelector(
+      '[data-testid="timeline-sub-workflow-step"][data-step-key="review_501_step_1"]',
+    );
+    const subResumeBtn = within(subStepCard).getByRole("button", {
+      name: "Resume",
+    });
+    expect(subResumeBtn.getAttribute("title")).toBe(
+      "Resume Antigravity session (conv-agy-rev)",
+    );
+    await fireEvent.click(subResumeBtn);
+    expect(onResumeSession).toHaveBeenNthCalledWith(
+      2,
+      antigravitySteps[3],
+      telemetryByStep.review_501_step_1,
+    );
+  });
 });

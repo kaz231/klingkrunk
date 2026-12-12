@@ -1,3 +1,4 @@
+export { default as AntigravityIcon } from "./AntigravityIcon.svelte";
 export { default as ChevronLeftIcon } from "./ChevronLeftIcon.svelte";
 export { default as ChevronRightIcon } from "./ChevronRightIcon.svelte";
 export { default as ClaudeIcon } from "./ClaudeIcon.svelte";
