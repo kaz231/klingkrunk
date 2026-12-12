@@ -1,4 +1,5 @@
 <script>
+  import { Alert, ALERT_SIZE, ALERT_VARIANT } from "$lib/ui";
   import {
     ISSUE_HOSTING,
     isGithubHosting,
@@ -11,6 +12,7 @@
     jiraIssueType = $bindable(""),
     githubRepo = $bindable(""),
     labelsText = $bindable(""),
+    lockProjectContext = false,
     atlassianConnected = false,
     atlassianHasWriteScope = false,
     githubConnected = false,
@@ -27,45 +29,55 @@
 </script>
 
 <div>
-  <span class="block text-xs font-medium text-slate-300">Issue Hosting</span>
-  <div class="mt-1.5 flex gap-2">
+  <span class="block text-ui-xs font-medium text-text-secondary">
+    Issue Hosting
+  </span>
+  <div class="mt-ui-1-5 flex gap-ui-2">
     <button
       type="button"
-      onclick={() => (issueHosting = ISSUE_HOSTING.JIRA)}
-      class="flex flex-1 cursor-pointer items-center justify-center gap-2 rounded-lg border px-3 py-2 text-xs font-medium transition {isJiraHosting(
+      disabled={lockProjectContext}
+      onclick={() => {
+        if (!lockProjectContext) issueHosting = ISSUE_HOSTING.JIRA;
+      }}
+      class="flex flex-1 cursor-pointer items-center justify-center gap-ui-2 rounded-ui-lg border px-ui-3 py-ui-2 text-ui-xs font-medium transition disabled:cursor-not-allowed {isJiraHosting(
         issueHosting,
       )
-        ? 'border-sky-500/60 bg-sky-500/15 text-sky-200'
-        : 'border-slate-700 bg-slate-950 text-slate-400 hover:border-slate-600 hover:text-slate-200'}"
+        ? 'border-accent-border bg-accent-subtle text-accent-hover'
+        : 'border-border-default bg-surface-canvas text-text-muted hover:border-border-strong hover:text-text-primary disabled:opacity-50'}"
     >
       <span>Jira (Atlassian MCP)</span>
       <span
-        class="h-2 w-2 rounded-full {atlassianConnected
-          ? 'bg-emerald-400'
-          : 'bg-slate-600'}"
+        class="size-2 rounded-ui-full {atlassianConnected
+          ? 'bg-status-success-hover'
+          : 'bg-border-strong'}"
       ></span>
     </button>
     <button
       type="button"
-      onclick={() => (issueHosting = ISSUE_HOSTING.GITHUB)}
-      class="flex flex-1 cursor-pointer items-center justify-center gap-2 rounded-lg border px-3 py-2 text-xs font-medium transition {isGithubHosting(
+      disabled={lockProjectContext}
+      onclick={() => {
+        if (!lockProjectContext) issueHosting = ISSUE_HOSTING.GITHUB;
+      }}
+      class="flex flex-1 cursor-pointer items-center justify-center gap-ui-2 rounded-ui-lg border px-ui-3 py-ui-2 text-ui-xs font-medium transition disabled:cursor-not-allowed {isGithubHosting(
         issueHosting,
       )
-        ? 'border-sky-500/60 bg-sky-500/15 text-sky-200'
-        : 'border-slate-700 bg-slate-950 text-slate-400 hover:border-slate-600 hover:text-slate-200'}"
+        ? 'border-accent-border bg-accent-subtle text-accent-hover'
+        : 'border-border-default bg-surface-canvas text-text-muted hover:border-border-strong hover:text-text-primary disabled:opacity-50'}"
     >
       <span>GitHub (GitHub MCP)</span>
       <span
-        class="h-2 w-2 rounded-full {githubConnected
-          ? 'bg-emerald-400'
-          : 'bg-slate-600'}"
+        class="size-2 rounded-ui-full {githubConnected
+          ? 'bg-status-success-hover'
+          : 'bg-border-strong'}"
       ></span>
     </button>
   </div>
 
   {#if isJiraHosting(issueHosting) && !atlassianConnected}
-    <div
-      class="mt-2 flex items-center justify-between gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200"
+    <Alert
+      variant={ALERT_VARIANT.WARNING}
+      size={ALERT_SIZE.SM}
+      class="mt-ui-2 flex items-center justify-between gap-ui-2"
     >
       <span>
         Connect Atlassian MCP in Settings to fetch projects and create Jira
@@ -74,14 +86,16 @@
       <button
         type="button"
         onclick={() => onOpenSettings?.()}
-        class="shrink-0 cursor-pointer font-semibold text-amber-300 underline hover:text-amber-100"
+        class="shrink-0 cursor-pointer font-semibold text-status-warning-text underline hover:text-text-strong"
       >
         Connector Settings
       </button>
-    </div>
+    </Alert>
   {:else if isJiraHosting(issueHosting) && atlassianConnected && !atlassianHasWriteScope}
-    <div
-      class="mt-2 flex items-center justify-between gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200"
+    <Alert
+      variant={ALERT_VARIANT.WARNING}
+      size={ALERT_SIZE.SM}
+      class="mt-ui-2 flex items-center justify-between gap-ui-2"
     >
       <span>
         Atlassian MCP needs write access to create issues. Reconnect Atlassian
@@ -90,14 +104,16 @@
       <button
         type="button"
         onclick={() => onOpenSettings?.()}
-        class="shrink-0 cursor-pointer font-semibold text-amber-300 underline hover:text-amber-100"
+        class="shrink-0 cursor-pointer font-semibold text-status-warning-text underline hover:text-text-strong"
       >
         Reconnect
       </button>
-    </div>
+    </Alert>
   {:else if isGithubHosting(issueHosting) && !githubConnected}
-    <div
-      class="mt-2 flex items-center justify-between gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200"
+    <Alert
+      variant={ALERT_VARIANT.WARNING}
+      size={ALERT_SIZE.SM}
+      class="mt-ui-2 flex items-center justify-between gap-ui-2"
     >
       <span>
         Connect a GitHub account in Settings to create GitHub issues.
@@ -105,22 +121,24 @@
       <button
         type="button"
         onclick={() => onOpenSettings?.()}
-        class="shrink-0 cursor-pointer font-semibold text-amber-300 underline hover:text-amber-100"
+        class="shrink-0 cursor-pointer font-semibold text-status-warning-text underline hover:text-text-strong"
       >
         Connector Settings
       </button>
-    </div>
+    </Alert>
   {/if}
 </div>
 
 {#if isJiraHosting(issueHosting)}
-  <div class="space-y-3 rounded-xl border border-slate-800 bg-slate-900/40 p-4">
-    <div class="grid gap-3 sm:grid-cols-2">
+  <div
+    class="space-y-ui-3 rounded-ui-xl border border-border-subtle bg-surface-subtle p-ui-4"
+  >
+    <div class="grid gap-ui-3 sm:grid-cols-2">
       <div>
         <div class="flex items-center justify-between">
           <label
             for="issue-spec-jira-project"
-            class="block text-xs font-medium text-slate-300"
+            class="block text-ui-xs font-medium text-text-secondary"
           >
             Jira Project
           </label>
@@ -129,7 +147,7 @@
               type="button"
               onclick={() => onRefreshJiraProjects?.()}
               disabled={loadingJiraProjects}
-              class="cursor-pointer text-[11px] text-sky-400 hover:text-sky-300 disabled:opacity-50"
+              class="cursor-pointer text-caption text-accent-hover hover:text-accent-primary disabled:opacity-50"
             >
               {loadingJiraProjects ? "Loading..." : "Refresh"}
             </button>
@@ -139,7 +157,7 @@
           <select
             id="issue-spec-jira-project"
             bind:value={jiraProjectKey}
-            class="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-100 focus:border-sky-500 focus:ring-1 focus:ring-sky-500 focus:outline-none"
+            class="mt-ui-1 w-full rounded-ui-lg border border-border-default bg-surface-canvas px-ui-3 py-ui-2 text-ui-xs text-text-primary focus:border-accent-primary focus:ring-1 focus:ring-focus-ring focus:outline-none"
           >
             <option value="">Select Jira project...</option>
             {#each jiraProjects as jp (jp.key)}
@@ -155,11 +173,11 @@
             type="text"
             bind:value={jiraProjectKey}
             placeholder="e.g. ENG"
-            class="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-100 placeholder-slate-500 focus:border-sky-500 focus:ring-1 focus:ring-sky-500 focus:outline-none"
+            class="mt-ui-1 w-full rounded-ui-lg border border-border-default bg-surface-canvas px-ui-3 py-ui-2 text-ui-xs text-text-primary placeholder:text-text-subtle focus:border-accent-primary focus:ring-1 focus:ring-focus-ring focus:outline-none"
           />
         {/if}
         {#if jiraProjectsError}
-          <p class="mt-1 text-[11px] text-amber-400">
+          <p class="mt-ui-1 text-caption text-status-warning-hover">
             Using manual input ({jiraProjectsError})
           </p>
         {/if}
@@ -168,18 +186,20 @@
       <div>
         <label
           for="issue-spec-jira-type"
-          class="block text-xs font-medium text-slate-300"
+          class="block text-ui-xs font-medium text-text-secondary"
         >
           Issue Type
           {#if loadingJiraTypes}
-            <span class="ml-1 text-[11px] text-slate-500">(loading...)</span>
+            <span class="ml-ui-1 text-caption text-text-subtle">
+              (loading...)
+            </span>
           {/if}
         </label>
         {#if jiraIssueTypes.length > 0}
           <select
             id="issue-spec-jira-type"
             bind:value={jiraIssueType}
-            class="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-100 focus:border-sky-500 focus:ring-1 focus:ring-sky-500 focus:outline-none"
+            class="mt-ui-1 w-full rounded-ui-lg border border-border-default bg-surface-canvas px-ui-3 py-ui-2 text-ui-xs text-text-primary focus:border-accent-primary focus:ring-1 focus:ring-focus-ring focus:outline-none"
           >
             <option value="">Select issue type...</option>
             {#each jiraIssueTypes as jt (jt.id)}
@@ -195,11 +215,11 @@
             type="text"
             bind:value={jiraIssueType}
             placeholder="e.g. Story, Bug, Task"
-            class="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-100 placeholder-slate-500 focus:border-sky-500 focus:ring-1 focus:ring-sky-500 focus:outline-none"
+            class="mt-ui-1 w-full rounded-ui-lg border border-border-default bg-surface-canvas px-ui-3 py-ui-2 text-ui-xs text-text-primary placeholder:text-text-subtle focus:border-accent-primary focus:ring-1 focus:ring-focus-ring focus:outline-none"
           />
         {/if}
         {#if jiraTypesError}
-          <p class="mt-1 text-[11px] text-amber-400">
+          <p class="mt-ui-1 text-caption text-status-warning-hover">
             Using manual input ({jiraTypesError})
           </p>
         {/if}
@@ -209,55 +229,62 @@
     <div>
       <label
         for="issue-spec-labels"
-        class="block text-xs font-medium text-slate-300"
+        class="block text-ui-xs font-medium text-text-secondary"
       >
-        Labels <span class="text-slate-500">(comma-separated, optional)</span>
+        Labels <span class="text-text-subtle">(comma-separated, optional)</span>
       </label>
       <input
         id="issue-spec-labels"
         type="text"
         bind:value={labelsText}
         placeholder="e.g. backend, api, q4"
-        class="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-100 placeholder-slate-500 focus:border-sky-500 focus:ring-1 focus:ring-sky-500 focus:outline-none"
+        class="mt-ui-1 w-full rounded-ui-lg border border-border-default bg-surface-canvas px-ui-3 py-ui-2 text-ui-xs text-text-primary placeholder:text-text-subtle focus:border-accent-primary focus:ring-1 focus:ring-focus-ring focus:outline-none"
       />
     </div>
   </div>
 {:else}
   <div
-    class="grid gap-3 rounded-xl border border-slate-800 bg-slate-900/40 p-4 sm:grid-cols-2"
+    class="grid gap-ui-3 rounded-ui-xl border border-border-subtle bg-surface-subtle p-ui-4 sm:grid-cols-2"
   >
     <div>
       <label
         for="issue-spec-github-repo"
-        class="block text-xs font-medium text-slate-300"
+        class="block text-ui-xs font-medium text-text-secondary"
       >
         GitHub Repository
         {#if detectingRepo}
-          <span class="ml-1 text-[11px] text-slate-500">(detecting...)</span>
+          <span class="ml-ui-1 text-caption text-text-subtle">
+            (detecting...)
+          </span>
         {/if}
       </label>
       <input
         id="issue-spec-github-repo"
         type="text"
         bind:value={githubRepo}
-        placeholder="owner/repo (auto-detected from project)"
-        class="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs text-slate-100 placeholder-slate-500 focus:border-sky-500 focus:ring-1 focus:ring-sky-500 focus:outline-none"
+        readonly={lockProjectContext}
+        placeholder={lockProjectContext
+          ? detectingRepo
+            ? "Detecting repository..."
+            : "Not detected"
+          : "owner/repo (auto-detected from project)"}
+        class="mt-ui-1 w-full rounded-ui-lg border border-border-default bg-surface-canvas px-ui-3 py-ui-2 font-ui-mono text-ui-xs text-text-primary placeholder:text-text-subtle read-only:cursor-default read-only:bg-surface-subtle read-only:text-text-secondary focus:border-accent-primary focus:ring-1 focus:ring-focus-ring focus:outline-none"
       />
     </div>
 
     <div>
       <label
         for="issue-spec-gh-labels"
-        class="block text-xs font-medium text-slate-300"
+        class="block text-ui-xs font-medium text-text-secondary"
       >
-        Labels <span class="text-slate-500">(comma-separated, optional)</span>
+        Labels <span class="text-text-subtle">(comma-separated, optional)</span>
       </label>
       <input
         id="issue-spec-gh-labels"
         type="text"
         bind:value={labelsText}
         placeholder="e.g. enhancement, frontend"
-        class="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-100 placeholder-slate-500 focus:border-sky-500 focus:ring-1 focus:ring-sky-500 focus:outline-none"
+        class="mt-ui-1 w-full rounded-ui-lg border border-border-default bg-surface-canvas px-ui-3 py-ui-2 text-ui-xs text-text-primary placeholder:text-text-subtle focus:border-accent-primary focus:ring-1 focus:ring-focus-ring focus:outline-none"
       />
     </div>
   </div>
