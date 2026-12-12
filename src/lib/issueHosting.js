@@ -105,25 +105,18 @@ export function formatIssueCreatedToast(
 }
 
 /**
- * Parses an `"owner/repo"` string into `{ owner, repo }` if valid.
- *
- * @param {string | null | undefined} repoString
- * @returns {{ owner: string, repo: string } | null}
+ * Branded `{ owner, repo }` GitHub repository pair.
+ * @typedef {{ owner: string, repo: string } & { readonly __brand: "GithubOwnerRepo" }} GithubOwnerRepo
  */
-export function parseGithubOwnerRepo(repoString) {
-  const parts = String(repoString ?? "")
-    .split("/")
-    .map((part) => part.trim())
-    .filter(Boolean);
-  if (parts.length !== 2) return null;
-  return { owner: parts[0], repo: parts[1] };
-}
 
 /**
- * Builds a `CreateTaskDialog` step-2 prefill descriptor from an existing GitHub issue summary.
- *
- * @param {number | null | undefined} projectId
- * @param {{
+ * Branded positive integer GitHub issue number (e.g., `42`).
+ * @typedef {number & { readonly __brand: "GithubIssueNumber" }} GithubIssueNumber
+ */
+
+/**
+ * Raw GitHub issue summary shape accepted by `GithubIssue.fromSummary`.
+ * @typedef {{
  *   key?: string | null,
  *   number?: number | null,
  *   repo?: string | null,
@@ -131,50 +124,12 @@ export function parseGithubOwnerRepo(repoString) {
  *   status?: string | null,
  *   labels?: string[] | null,
  *   url?: string | null,
- * } | null | undefined} issue
- * @returns {{
- *   projectId: number,
- *   issueProvider: "github",
- *   stepIndex: number,
- *   issue: {
- *     key: string,
- *     number: number | null,
- *     repo: string,
- *     summary: string,
- *     status: string,
- *     labels: string[],
- *     url: string | null,
- *   },
- * } | null}
+ * }} GithubIssueInput
  */
-export function buildCreateTaskPrefillFromGithubIssue(projectId, issue) {
-  if (projectId == null || !issue?.key) {
-    return null;
-  }
-
-  return {
-    projectId,
-    issueProvider: ISSUE_HOSTING.GITHUB,
-    stepIndex: 1,
-    issue: {
-      key: issue.key,
-      number:
-        typeof issue.number === "number"
-          ? issue.number
-          : Number(String(issue.key).replace(/^#/, "")) || null,
-      repo: issue.repo ?? "",
-      summary: issue.summary ?? "",
-      status: issue.status ?? GITHUB_ISSUE_STATUS.OPEN,
-      labels: Array.isArray(issue.labels) ? [...issue.labels] : [],
-      url: issue.url ?? null,
-    },
-  };
-}
 
 /**
- * Builds a `CreateTaskDialog` step-2 prefill descriptor from a created GitHub issue payload.
- *
- * @param {{
+ * Raw created-issue payload accepted by `GithubIssue.fromCreated`.
+ * @typedef {{
  *   hosting?: string | null,
  *   projectId?: number | null,
  *   key?: string | null,
@@ -183,21 +138,165 @@ export function buildCreateTaskPrefillFromGithubIssue(projectId, issue) {
  *   labels?: string[] | null,
  *   url?: string | null,
  *   title?: string | null,
- * } | null | undefined} created
- * @returns {ReturnType<typeof buildCreateTaskPrefillFromGithubIssue>}
+ * }} CreatedGithubIssueInput
  */
-export function buildCreateTaskPrefillFromCreatedIssue(created) {
-  if (!created || !isGithubHosting(created.hosting)) {
+
+/**
+ * Validated and normalized GitHub issue model for prefill and workflow handoff.
+ * @typedef {{
+ *   key: string,
+ *   number: GithubIssueNumber | null,
+ *   repo: string,
+ *   summary: string,
+ *   status: string,
+ *   labels: string[],
+ *   url: string | null,
+ * } & { readonly __brand: "GithubIssue" }} GithubIssue
+ */
+
+/**
+ * Step-2 prefill descriptor consumed by `CreateTaskDialog`.
+ * @typedef {{
+ *   projectId: number,
+ *   issueProvider: "github",
+ *   stepIndex: number,
+ *   issue: GithubIssue,
+ * }} CreateTaskGithubPrefill
+ */
+
+/**
+ * Smart constructor that parses an `"owner/repo"` string into a `GithubOwnerRepo` if valid.
+ *
+ * @param {string | null | undefined} repoString
+ * @returns {GithubOwnerRepo | null}
+ */
+export function parseGithubOwnerRepo(repoString) {
+  const parts = String(repoString ?? "")
+    .split("/")
+    .map((part) => part.trim())
+    .filter(Boolean);
+  if (parts.length !== 2) return null;
+  return /** @type {GithubOwnerRepo} */ ({
+    owner: parts[0],
+    repo: parts[1],
+  });
+}
+
+export const GithubIssue = Object.freeze({
+  /**
+   * Smart constructor for a `GithubIssueNumber` from a numeric value or issue key
+   * (e.g., `42`, `"#42"`, `"42"`). Returns `null` when not a positive safe integer.
+   *
+   * @param {number | string | null | undefined} value
+   * @returns {GithubIssueNumber | null}
+   */
+  parseIssueNumber(value) {
+    if (typeof value === "number") {
+      return Number.isSafeInteger(value) && value > 0
+        ? /** @type {GithubIssueNumber} */ (value)
+        : null;
+    }
+    if (typeof value === "string") {
+      const normalized = value.trim().replace(/^#/, "").trim();
+      if (!/^\d+$/.test(normalized)) return null;
+      const parsed = Number(normalized);
+      return Number.isSafeInteger(parsed) && parsed > 0
+        ? /** @type {GithubIssueNumber} */ (parsed)
+        : null;
+    }
+    return null;
+  },
+
+  /**
+   * Smart constructor that validates and normalizes a GitHub issue summary into a `GithubIssue`.
+   * Returns `null` when `issue` is missing or lacks a non-empty `key`.
+   *
+   * @param {GithubIssueInput | null | undefined} issue
+   * @returns {GithubIssue | null}
+   */
+  fromSummary(issue) {
+    const key = typeof issue?.key === "string" ? issue.key.trim() : "";
+    if (!key) {
+      return null;
+    }
+
+    const number =
+      GithubIssue.parseIssueNumber(issue?.number) ??
+      GithubIssue.parseIssueNumber(key);
+
+    return /** @type {GithubIssue} */ ({
+      key,
+      number,
+      repo: issue?.repo ?? "",
+      summary: issue?.summary ?? "",
+      status: issue?.status ?? GITHUB_ISSUE_STATUS.OPEN,
+      labels: Array.isArray(issue?.labels) ? [...issue.labels] : [],
+      url: issue?.url ?? null,
+    });
+  },
+
+  /**
+   * Smart constructor that adapts a newly created GitHub issue payload into a `GithubIssue`.
+   * Returns `null` when `created` is not a GitHub issue or lacks a valid `key`.
+   *
+   * @param {CreatedGithubIssueInput | null | undefined} created
+   * @returns {GithubIssue | null}
+   */
+  fromCreated(created) {
+    if (!created || !isGithubHosting(created.hosting)) {
+      return null;
+    }
+
+    return GithubIssue.fromSummary({
+      key: created.key,
+      number: created.number,
+      repo: created.repo,
+      summary: created.title,
+      status: GITHUB_ISSUE_STATUS.OPEN,
+      labels: created.labels,
+      url: created.url,
+    });
+  },
+});
+
+/**
+ * @param {number | null | undefined} projectId
+ * @param {GithubIssue | null} normalizedIssue
+ * @returns {CreateTaskGithubPrefill | null}
+ */
+function toCreateTaskPrefill(projectId, normalizedIssue) {
+  if (projectId == null || !normalizedIssue) {
     return null;
   }
 
-  return buildCreateTaskPrefillFromGithubIssue(created.projectId, {
-    key: created.key,
-    number: created.number,
-    repo: created.repo,
-    summary: created.title,
-    status: GITHUB_ISSUE_STATUS.OPEN,
-    labels: created.labels,
-    url: created.url,
-  });
+  return {
+    projectId,
+    issueProvider: ISSUE_HOSTING.GITHUB,
+    stepIndex: 1,
+    issue: normalizedIssue,
+  };
+}
+
+/**
+ * Builds a `CreateTaskDialog` step-2 prefill descriptor from an existing GitHub issue summary.
+ *
+ * @param {number | null | undefined} projectId
+ * @param {GithubIssueInput | null | undefined} issue
+ * @returns {CreateTaskGithubPrefill | null}
+ */
+export function buildCreateTaskPrefillFromGithubIssue(projectId, issue) {
+  return toCreateTaskPrefill(projectId, GithubIssue.fromSummary(issue));
+}
+
+/**
+ * Builds a `CreateTaskDialog` step-2 prefill descriptor from a created GitHub issue payload.
+ *
+ * @param {CreatedGithubIssueInput | null | undefined} created
+ * @returns {CreateTaskGithubPrefill | null}
+ */
+export function buildCreateTaskPrefillFromCreatedIssue(created) {
+  return toCreateTaskPrefill(
+    created?.projectId,
+    GithubIssue.fromCreated(created),
+  );
 }

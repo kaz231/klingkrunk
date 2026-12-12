@@ -4,6 +4,7 @@ import { formatDurationSeconds, parseTimestampMs } from "./date.js";
 import { formatCostUsd, safeHttpUrl } from "./format.js";
 import {
   GITHUB_ISSUE_STATUS,
+  GithubIssue,
   ISSUE_HOSTING,
   isGithubHosting,
   normalizeIssueSource,
@@ -611,16 +612,12 @@ export function extractGithubLoginFromAccountName(accountName) {
  * @returns {string}
  */
 export function normalizeGithubIssueKey(value) {
-  if (typeof value === "number" && Number.isFinite(value)) {
-    return `#${value}`;
+  const parsedNumber = GithubIssue.parseIssueNumber(value);
+  if (parsedNumber !== null) {
+    return `#${parsedNumber}`;
   }
   const trimmed = typeof value === "string" ? value.trim() : "";
-  if (!trimmed) return "";
-  const bare = trimmed.startsWith("#") ? trimmed.slice(1).trim() : trimmed;
-  if (bare && /^\d+$/.test(bare)) {
-    return `#${bare}`;
-  }
-  return trimmed.toLowerCase();
+  return trimmed ? trimmed.toLowerCase() : "";
 }
 
 /**
@@ -773,9 +770,8 @@ export function formatProjectGithubIssueItem(
   { tasks = [], projectId = null, repoPair = null } = {},
 ) {
   const number =
-    typeof issue?.number === "number" && Number.isFinite(issue.number)
-      ? issue.number
-      : Number(String(issue?.key ?? "").replace(/^#/, "")) || null;
+    GithubIssue.parseIssueNumber(issue?.number) ??
+    GithubIssue.parseIssueNumber(issue?.key);
   const rawKey = typeof issue?.key === "string" ? issue.key.trim() : "";
   const key =
     rawKey || (number !== null ? `#${number}` : GITHUB_ISSUE_FALLBACK.KEY);
