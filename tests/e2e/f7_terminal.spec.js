@@ -2,6 +2,7 @@ import {
   createPopulatedSeed,
   createTask,
   createTaskSteps,
+  createTelemetry,
   createTerminalBacklog,
   expect,
   test,
@@ -108,6 +109,57 @@ test.describe("Tier 1 — F7 Embedded PTY Terminal & Tabs Core Flows", () => {
     const writeCalls = await app.getCalls("write_terminal");
     expect(writeCalls[0].args.data).toBe(
       "claude --resume 'sess-claude-abc123'\n",
+    );
+  });
+
+  test("T1.3b Resume Antigravity Session from completed AI step shows Antigravity icon and runs agy --conversation", async ({
+    app,
+  }) => {
+    const seed = createPopulatedSeed({
+      stepsByTask: {
+        1: createTaskSteps(1, {
+          workflow_step_1: {
+            subtitle: "Antigravity",
+            config_json: JSON.stringify({ agent: "antigravity" }),
+          },
+        }),
+      },
+      telemetryByTask: {
+        1: [createTelemetry({ claude_session_id: "conv-agy-xyz789" })],
+      },
+    });
+    await app.boot(seed);
+
+    await expect(app.timeline.antigravitySessionButton).toBeVisible();
+    await expect(app.timeline.antigravitySessionButton).toHaveAttribute(
+      "aria-label",
+      "Antigravity Session",
+    );
+    await expect(app.timeline.antigravitySessionButton).toHaveAttribute(
+      "title",
+      "Resume Antigravity session (conv-agy-xyz789)",
+    );
+    await expect(
+      app.timeline.antigravitySessionButton.locator("svg path"),
+    ).toBeVisible();
+
+    await app.timeline.resumeAntigravitySession();
+
+    await expect(app.taskTabs.tab(/Antigravity Session/)).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+
+    await expect
+      .poll(async () => (await app.getCalls("write_terminal")).length)
+      .toBe(1);
+    const spawnCalls = await app.getCalls("spawn_terminal");
+    expect(spawnCalls[0].args.cwd).toBe(
+      "/Users/dev/.sfapp/worktrees/klingkrunk/feat-SF-101-fix-auth-redirect",
+    );
+    const writeCalls = await app.getCalls("write_terminal");
+    expect(writeCalls[0].args.data).toBe(
+      "agy --conversation 'conv-agy-xyz789'\n",
     );
   });
 

@@ -24,7 +24,11 @@
     STEP_STATUS,
     stepStatusBadgeVariant,
   } from "../stepStatus.js";
-  import { canResumeSession, isReviewableStep } from "../timeline.js";
+  import {
+    canResumeSession,
+    getResumeSessionMeta,
+    isReviewableStep,
+  } from "../timeline.js";
   import { TIMELINE_HANDLE } from "../timelineGraph.js";
   import { getTimelineFlowContext } from "./timelineFlowContext.js";
 
@@ -34,6 +38,9 @@
 
   let subStep = $derived(data.step);
   let stepTelemetry = $derived(data.telemetry ?? null);
+  let resumeMeta = $derived(
+    getResumeSessionMeta(subStep, stepTelemetry?.claude_session_id),
+  );
   let isSelected = $derived(ctx.selectedStepKey === subStep?.step_key);
   let isFailed = $derived(subStep?.status === STEP_STATUS.FAILED);
   let isInterrupted = $derived(subStep?.status === STEP_STATUS.INTERRUPTED);
@@ -213,6 +220,7 @@
               e.stopPropagation();
               ctx.onResumeSession(subStep, stepTelemetry);
             }}
+            title={resumeMeta.tooltip}
             class="rounded-ui-sm px-ui-1-5 py-0.5 text-2xs"
           >
             Resume

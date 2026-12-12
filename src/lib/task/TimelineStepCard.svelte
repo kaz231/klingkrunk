@@ -19,6 +19,7 @@
     Alert,
     ALERT_SIZE,
     ALERT_VARIANT,
+    AntigravityIcon,
     BADGE_SIZE,
     BADGE_VARIANT,
     Badge,
@@ -28,6 +29,7 @@
     ClaudeIcon,
   } from "$lib/ui";
   import { formatStepRunId } from "../stores/approvalsStore.svelte.js";
+  import { isAntigravityAgent } from "../codingAgents.js";
   import {
     formatDuration,
     formatExactDate,
@@ -42,6 +44,7 @@
   import {
     canResumeSession,
     formatSkillsTooltip,
+    getResumeSessionMeta,
     isReviewableStep,
     STEP_TYPE_CREATE_PR,
   } from "../timeline.js";
@@ -56,6 +59,12 @@
 
   let step = $derived(data.step);
   let stepTelemetry = $derived(data.telemetry ?? null);
+  let resumeMeta = $derived(
+    getResumeSessionMeta(step, stepTelemetry?.claude_session_id),
+  );
+  let ResumeAgentIcon = $derived(
+    isAntigravityAgent(resumeMeta.agent) ? AntigravityIcon : ClaudeIcon,
+  );
   let isSelected = $derived(ctx.selectedStepKey === step?.step_key);
   let isPrStep = $derived(step?.step_type === STEP_TYPE_CREATE_PR);
   let displayTitle = $derived(
@@ -242,10 +251,10 @@
               e.stopPropagation();
               ctx.onResumeSession(step, stepTelemetry);
             }}
-            aria-label="Claude Session"
-            title={`Resume Claude Code session (${stepTelemetry.claude_session_id})`}
+            aria-label={resumeMeta.label}
+            title={resumeMeta.tooltip}
           >
-            <ClaudeIcon class="size-ui-3-5" />
+            <ResumeAgentIcon class="size-ui-3-5" />
           </Button>
         {/if}
 
