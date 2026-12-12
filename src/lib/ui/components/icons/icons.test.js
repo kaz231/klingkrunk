@@ -7,6 +7,7 @@ import {
   CloseIcon,
   CodeBracketIcon,
   ExternalLinkIcon,
+  IssueSpecIcon,
   RefreshIcon,
   SearchIcon,
 } from "$lib/ui";
@@ -57,6 +58,7 @@ describe("UI icons", () => {
       [RefreshIcon, "0 0 20 20", "refresh-icon"],
       [SearchIcon, "0 0 20 20", "search-icon"],
       [ExternalLinkIcon, "0 0 20 20", "external-link-icon"],
+      [IssueSpecIcon, "0 0 20 20", "issue-spec-icon"],
       [ClaudeIcon, "0 0 24 24", "claude-icon"],
     ]) {
       const { container } = render(Icon, {

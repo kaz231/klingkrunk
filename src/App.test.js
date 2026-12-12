@@ -1278,4 +1278,160 @@ describe("App.svelte performance & timer guards", () => {
       ).toBeTruthy();
     });
   });
+
+  it("preserves spec tab draft state across navigation, updates TitleBar pending spec tasks menu, and redirects after issue creation", async () => {
+    const projectA = {
+      id: 10,
+      name: "KlingKrunk",
+      path: "/tmp/klingkrunk",
+      issue_source: "github",
+      created_at: "2026-11-28T10:00:00Z",
+    };
+    const projectB = {
+      id: 20,
+      name: "Billing Service",
+      path: "/tmp/billing-service",
+      issue_source: "jira",
+      created_at: "2026-11-28T10:00:00Z",
+    };
+    const specA = {
+      id: 1,
+      title: "GitHub Bug Spec",
+      project_id: 10,
+      project_name: "KlingKrunk",
+      project_path: "/tmp/klingkrunk",
+      issue_hosting: "github",
+      jira_project_key: null,
+      jira_issue_type: null,
+      github_repo: "acme/klingkrunk",
+      labels: ["bug"],
+      title_spec: "Prefix [Bug]",
+      description_spec: "Repro",
+      agent_id: "claude",
+      agent_model: null,
+      agent_effort: null,
+    };
+
+    setupDefaultInvoke({
+      tasks: [makeTask()],
+      projects: [projectA, projectB],
+      issueSpecs: [specA],
+    });
+
+    const baseImpl = invokeMock.getMockImplementation();
+    let resolveDraft;
+    invokeMock.mockImplementation(async (cmd, args) => {
+      if (cmd === "list_github_accounts") {
+        return [{ id: "gh-1", status: "connected", account_name: "octocat" }];
+      }
+      if (cmd === "detect_project_github_repo") {
+        return ["acme", "klingkrunk"];
+      }
+      if (cmd === "search_github_issues") {
+        return [];
+      }
+      if (cmd === "generate_issue_draft") {
+        return new Promise((resolve) => {
+          resolveDraft = resolve;
+        });
+      }
+      if (cmd === "create_github_issue") {
+        return {
+          number: 105,
+          key: "#105",
+          repo: "acme/klingkrunk",
+          title: args.title,
+          url: "https://github.com/acme/klingkrunk/issues/105",
+        };
+      }
+      return baseImpl(cmd, args);
+    });
+
+    render(App);
+    await waitFor(() => {
+      expect(
+        screen.getByRole("heading", {
+          level: 1,
+          name: "Prevent git info storm",
+        }),
+      ).toBeTruthy();
+    });
+
+    // Empty pending spec tasks initially
+    const pendingTrigger = screen.getByTestId("pending-spec-tasks-trigger");
+    await fireEvent.click(pendingTrigger);
+    expect(screen.getByTestId("pending-spec-tasks-empty")).toBeTruthy();
+    await fireEvent.click(pendingTrigger);
+
+    // Open KlingKrunk project and open a GitHub Bug Spec tab
+    await fireEvent.click(
+      within(screen.getByLabelText("Projects")).getByRole("button", {
+        name: "KlingKrunk",
+      }),
+    );
+    const projectPage = await screen.findByTestId("project-page");
+    await fireEvent.click(
+      within(projectPage).getByTestId("project-new-tab-trigger"),
+    );
+    await fireEvent.click(screen.getByRole("menuitem", { name: /Issue/ }));
+    await fireEvent.click(
+      screen.getByRole("menuitem", { name: "GitHub Bug Spec" }),
+    );
+
+    const specPanel = screen.getByTestId("project-issue-spec-panel");
+    await fireEvent.input(
+      within(specPanel).getByLabelText("Describe the task"),
+      {
+        target: { value: "Fix titlebar overflow" },
+      },
+    );
+    await fireEvent.click(
+      within(specPanel).getByRole("button", { name: "Generate Draft" }),
+    );
+
+    // Navigate away to TaskView while generating
+    await fireEvent.click(screen.getByRole("button", { name: /SF-101/ }));
+    await waitFor(() => {
+      expect(
+        screen.getByRole("heading", {
+          level: 1,
+          name: "Prevent git info storm",
+        }),
+      ).toBeTruthy();
+    });
+
+    // TitleBar shows Generating status
+    await fireEvent.click(pendingTrigger);
+    let items = screen.getAllByTestId("pending-spec-task-item");
+    expect(items).toHaveLength(1);
+    expect(items[0].textContent).toContain("Generating");
+
+    // Draft resolves while still on TaskView -> status updates to Waiting for approval
+    resolveDraft({
+      title: "Draft: Fix titlebar overflow",
+      description: "## Details",
+    });
+    await flushMicrotasks();
+
+    items = screen.getAllByTestId("pending-spec-task-item");
+    expect(items[0].textContent).toContain("Waiting for approval");
+
+    // Click item in TitleBar -> navigates to KlingKrunk and selects the spec tab with draft intact
+    await fireEvent.click(items[0]);
+    await waitFor(() => {
+      expect(screen.getByTestId("project-issue-spec-panel")).toBeTruthy();
+      expect(screen.getByLabelText("Issue Title").value).toBe(
+        "Draft: Fix titlebar overflow",
+      );
+    });
+
+    // Approve & create issue -> removes pending task and redirects to Issues tab
+    await fireEvent.click(
+      screen.getByRole("button", { name: "Approve & Create Issue" }),
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId("project-issues-panel")).toBeTruthy();
+      expect(screen.queryByTestId("pending-spec-tasks-count")).toBeNull();
+    });
+  });
 });

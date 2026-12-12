@@ -13,6 +13,7 @@ import {
 import { GH_ASSIGNED_TO_ME } from "./taskPath.js";
 import { ACTION_MENU_ITEM_TYPE, ACTION_MENU_ITEM_VARIANT } from "$lib/ui";
 
+export const PROJECT_OVERVIEW_TAB_ID = "overview";
 export const PROJECT_ISSUES_TAB_ID = "issues";
 export const PROJECT_SPECS_TAB_ID = "specs";
 export const PROJECT_ARCHIVED_TAB_ID = "archived";
@@ -618,6 +619,19 @@ export function buildProjectExtraTabs(issueSource) {
     { id: PROJECT_SETTINGS_TAB_ID, label: "Settings" },
   );
   return tabs;
+}
+
+/**
+ * Resolves the project tab ID to redirect to after creating an issue from a
+ * project spec tab: `Issues` when available, otherwise `Overview`.
+ *
+ * @param {{ issue_source?: string | null } | null | undefined} project
+ * @returns {string}
+ */
+export function resolveIssueCreatedRedirectTabId(project) {
+  return isGithubHosting(normalizeIssueSource(project?.issue_source))
+    ? PROJECT_ISSUES_TAB_ID
+    : PROJECT_OVERVIEW_TAB_ID;
 }
 
 /**

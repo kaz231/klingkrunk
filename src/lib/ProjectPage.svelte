@@ -1,5 +1,5 @@
 <script>
-  import { untrack } from "svelte";
+  import { onDestroy, untrack } from "svelte";
   import { searchGithubIssues } from "./api/connectors.js";
   import { detectProjectGithubRepo } from "./api/projects.js";
   import { listProjectArchivedTasks } from "./api/tasks.js";
@@ -68,7 +68,13 @@
     loadGithubIssues = searchGithubIssues,
   } = $props();
 
-  const terminalsStore = getTerminalsContext() ?? createTerminalsStore();
+  const contextTerminalsStore = getTerminalsContext();
+  const terminalsStore = contextTerminalsStore ?? createTerminalsStore();
+  if (!contextTerminalsStore) {
+    onDestroy(() => {
+      terminalsStore.destroy();
+    });
+  }
 
   let headerRef = $state(null);
   let savingIssueSource = $state(false);
@@ -93,7 +99,6 @@
   let deleteReqSeq = 0;
   let gitActionSeq = 0;
   let archivedReqSeq = 0;
-  let issueRunnerRefs = $state({});
 
   let info = $derived(buildProjectPageInfo(project, gitInfo));
   let isGithubProject = $derived(isGithubHosting(info.issueSource));
@@ -403,17 +408,13 @@
   }
 
   async function handleCloseTab(tabId) {
-    const runner = issueRunnerRefs[tabId];
-    delete issueRunnerRefs[tabId];
-    const cancelPromise = runner?.cancelActiveGeneration?.();
     terminalsStore.closeTab(tabId);
-    await cancelPromise;
   }
 
   async function handleDeleteSpec(specId) {
     const matchingTabs = issueTabs.filter((tab) => tab.specId === specId);
     for (const tab of matchingTabs) {
-      await issueRunnerRefs[tab.id]?.cancelActiveGeneration?.();
+      await terminalsStore.cancelIssueTabGeneration(tab.id);
     }
     const deleted = await onDeleteIssueSpec?.(specId);
     if (
@@ -421,9 +422,6 @@
       (deleted && typeof deleted === "object" && deleted.ok === false)
     ) {
       return deleted;
-    }
-    for (const tab of matchingTabs) {
-      delete issueRunnerRefs[tab.id];
     }
     terminalsStore.removeProjectIssueTabsForSpec(specId);
     return deleted ?? true;
@@ -581,8 +579,10 @@
         data-spec-id={resolvedSpec.id}
       >
         <IssueSpecRunner
-          bind:this={issueRunnerRefs[issueTab.id]}
           spec={resolvedSpec}
+          {project}
+          tabId={issueTab.id}
+          tabStore={terminalsStore}
           {atlassianConnected}
           {atlassianHasWriteScope}
           {githubConnected}

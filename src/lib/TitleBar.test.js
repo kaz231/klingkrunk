@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/svelte";
+import { PENDING_SPEC_TASK_STATUS } from "./issueSpecDrafts.js";
 import TitleBar from "./TitleBar.svelte";
 import { TITLE_BAR_PLATFORM } from "./titleBarHelpers.js";
 
@@ -188,5 +189,103 @@ describe("TitleBar.svelte", () => {
     await fireEvent.keyDown(window, { key: "k", ctrlKey: true });
     expect(document.activeElement).toBe(input);
     expect(screen.getByTestId("project-search-results")).toBeTruthy();
+  });
+
+  it("opens pending spec tasks menu with empty state, renders all statuses, selects task, and closes on Escape or outside click", async () => {
+    const onSelectPendingSpecTask = vi.fn();
+    const pendingSpecTasks = [
+      {
+        tabId: "tab-1",
+        projectId: 1,
+        specId: 10,
+        specTitle: "Backend Story Spec",
+        projectName: "klingkrunk",
+        status: PENDING_SPEC_TASK_STATUS.DESCRIBING,
+        statusLabel: "Describing",
+      },
+      {
+        tabId: "tab-2",
+        projectId: 2,
+        specId: 20,
+        specTitle: "Billing Bug Spec",
+        projectName: "payments-api",
+        status: PENDING_SPEC_TASK_STATUS.GENERATING,
+        statusLabel: "Generating",
+      },
+      {
+        tabId: "tab-3",
+        projectId: 1,
+        specId: 11,
+        specTitle: "Auth Spec",
+        projectName: "klingkrunk",
+        status: PENDING_SPEC_TASK_STATUS.WAITING_FOR_APPROVAL,
+        statusLabel: "Waiting for approval",
+      },
+      {
+        tabId: "tab-4",
+        projectId: 3,
+        specId: 30,
+        specTitle: "Dashboard Spec",
+        projectName: "web-dashboard",
+        status: PENDING_SPEC_TASK_STATUS.REGENERATING,
+        statusLabel: "Regenerating",
+      },
+    ];
+
+    const { rerender } = render(TitleBar, {
+      props: {
+        projects: PROJECTS,
+        pendingSpecTasks: [],
+        onSelectPendingSpecTask,
+      },
+    });
+
+    const trigger = screen.getByTestId("pending-spec-tasks-trigger");
+    expect(screen.queryByTestId("pending-spec-tasks-count")).toBeNull();
+    expect(screen.queryByTestId("pending-spec-tasks-menu")).toBeNull();
+
+    // Open menu when empty -> displays empty state
+    await fireEvent.click(trigger);
+    expect(screen.getByTestId("pending-spec-tasks-menu")).toBeTruthy();
+    expect(
+      screen.getByTestId("pending-spec-tasks-empty").textContent,
+    ).toContain("No pending spec tasks");
+
+    // Escape closes menu and restores focus
+    await fireEvent.keyDown(trigger, { key: "Escape" });
+    expect(screen.queryByTestId("pending-spec-tasks-menu")).toBeNull();
+
+    // Rerender with pending tasks across projects
+    await rerender({
+      projects: PROJECTS,
+      pendingSpecTasks,
+      onSelectPendingSpecTask,
+    });
+
+    expect(
+      screen.getByTestId("pending-spec-tasks-count").textContent?.trim(),
+    ).toBe("4");
+
+    await fireEvent.click(trigger);
+    const items = screen.getAllByTestId("pending-spec-task-item");
+    expect(items).toHaveLength(4);
+    expect(items[0].textContent).toContain("Backend Story Spec");
+    expect(items[0].textContent).toContain("klingkrunk");
+    expect(items[0].textContent).toContain("Describing");
+    expect(items[1].textContent).toContain("Generating");
+    expect(items[2].textContent).toContain("Waiting for approval");
+    expect(items[3].textContent).toContain("Regenerating");
+
+    // Clicking an item closes menu and invokes callback with task
+    await fireEvent.click(items[2]);
+    expect(onSelectPendingSpecTask).toHaveBeenCalledTimes(1);
+    expect(onSelectPendingSpecTask).toHaveBeenCalledWith(pendingSpecTasks[2]);
+    expect(screen.queryByTestId("pending-spec-tasks-menu")).toBeNull();
+
+    // Outside click closes menu
+    await fireEvent.click(trigger);
+    expect(screen.getByTestId("pending-spec-tasks-menu")).toBeTruthy();
+    await fireEvent.pointerDown(document.body);
+    expect(screen.queryByTestId("pending-spec-tasks-menu")).toBeNull();
   });
 });

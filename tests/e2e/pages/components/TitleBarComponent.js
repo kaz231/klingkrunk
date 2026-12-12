@@ -23,6 +23,19 @@ export class TitleBarComponent {
     });
     this.searchResults = this.root.getByTestId("project-search-results");
     this.searchEmpty = this.root.getByTestId("project-search-empty");
+    this.pendingSpecTasksButton = this.root.getByTestId(
+      "pending-spec-tasks-trigger",
+    );
+    this.pendingSpecTasksCount = this.root.getByTestId(
+      "pending-spec-tasks-count",
+    );
+    this.pendingSpecTasksMenu = this.root.getByTestId(
+      "pending-spec-tasks-menu",
+    );
+    this.pendingSpecTasksEmpty = this.root.getByTestId(
+      "pending-spec-tasks-empty",
+    );
+    this.pendingSpecTaskItems = this.root.getByTestId("pending-spec-task-item");
   }
 
   searchOption(name) {
@@ -55,5 +68,23 @@ export class TitleBarComponent {
 
   async selectSearchResult(name) {
     await this.searchOption(name).click();
+  }
+
+  pendingSpecTaskItem(specTitle) {
+    return this.pendingSpecTaskItems.filter({ hasText: specTitle });
+  }
+
+  pendingSpecTaskStatus(specTitle) {
+    return this.pendingSpecTaskItem(specTitle).getByTestId(
+      "pending-spec-task-status",
+    );
+  }
+
+  async openPendingSpecTasksMenu() {
+    await this.pendingSpecTasksButton.click();
+  }
+
+  async selectPendingSpecTask(specTitle) {
+    await this.pendingSpecTaskItem(specTitle).click();
   }
 }
