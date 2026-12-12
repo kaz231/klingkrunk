@@ -7,19 +7,25 @@
     SegmentedControl,
     SideDrawer,
   } from "$lib/ui";
+  import AgentSummaryDrawer from "./drawer/AgentSummaryDrawer.svelte";
   import DiffReviewDrawer from "./drawer/DiffReviewDrawer.svelte";
   import IssueDetailDrawer from "./drawer/IssueDetailDrawer.svelte";
   import PrDetailsDrawer from "./drawer/PrDetailsDrawer.svelte";
   import PrReviewDetailDrawer from "./drawer/PrReviewDetailDrawer.svelte";
-  import StepLogsDrawer from "./drawer/StepLogsDrawer.svelte";
+  import StepLogsDrawer, { STEP_TYPE } from "./drawer/StepLogsDrawer.svelte";
+  import { parseLatestAgentExitEnvelope } from "./drawer/agentExitEnvelope.js";
   import { canOpenPrCodeReview } from "./prCodeReview.js";
   import {
+    AGENT_SIDEBAR_TAB,
+    AGENT_SIDEBAR_TAB_OPTIONS,
     getRightSidebarAriaLabel,
     getRightSidebarTitle,
     getRightSidebarWidthRem,
     isWideRightSidebarMode,
     PR_SIDEBAR_TAB,
     PR_SIDEBAR_TAB_OPTIONS,
+    REVIEW_SIDEBAR_TAB,
+    REVIEW_SIDEBAR_TAB_OPTIONS,
     RIGHT_SIDEBAR_MODE,
   } from "./rightSidebarConfig.js";
   import { STEP_TYPE_CREATE_PR } from "./timeline.js";
@@ -49,6 +55,8 @@
   let renderedTelemetry = $state(null);
   let collapsedFiles = $state({});
   let prTab = $state(PR_SIDEBAR_TAB.DETAILS);
+  let agentTab = $state(AGENT_SIDEBAR_TAB.LOGS);
+  let reviewTab = $state(REVIEW_SIDEBAR_TAB.CHANGES);
   let activeTargetTaskId = null;
   let activeTargetStepKey = null;
   let activeTargetMode = null;
@@ -61,6 +69,16 @@
   let hasPrStepTabs = $derived(
     renderedMode === RIGHT_SIDEBAR_MODE.PR &&
       renderedStep?.step_type === STEP_TYPE_CREATE_PR,
+  );
+  let isAiAgentStep = $derived(renderedStep?.step_type === STEP_TYPE.AI_AGENT);
+  let agentExitEnvelope = $derived(
+    isAiAgentStep ? parseLatestAgentExitEnvelope(renderedStep?.logs) : null,
+  );
+  let hasAgentLogsTabs = $derived(
+    renderedMode === RIGHT_SIDEBAR_MODE.LOGS && isAiAgentStep,
+  );
+  let hasReviewTabs = $derived(
+    renderedMode === RIGHT_SIDEBAR_MODE.REVIEW && isAiAgentStep,
   );
   let canShowPrCodeReview = $derived(
     renderedMode === RIGHT_SIDEBAR_MODE.PR &&
@@ -92,6 +110,13 @@
     }
     if (!wasShown || targetChanged || mode !== activeTargetMode) {
       prTab = PR_SIDEBAR_TAB.DETAILS;
+      reviewTab = REVIEW_SIDEBAR_TAB.CHANGES;
+      const hasEnvelope =
+        step?.step_type === STEP_TYPE.AI_AGENT &&
+        Boolean(parseLatestAgentExitEnvelope(step?.logs));
+      agentTab = hasEnvelope
+        ? AGENT_SIDEBAR_TAB.SUMMARY
+        : AGENT_SIDEBAR_TAB.LOGS;
     }
     wasShown = true;
     activeTargetTaskId = nextTaskId;
@@ -109,6 +134,8 @@
     renderedStep = null;
     renderedTelemetry = null;
     prTab = PR_SIDEBAR_TAB.DETAILS;
+    agentTab = AGENT_SIDEBAR_TAB.LOGS;
+    reviewTab = REVIEW_SIDEBAR_TAB.CHANGES;
   }
 
   function toggleFileCollapse(path) {
@@ -196,13 +223,35 @@
       {/if}
     {:else if renderedMode === RIGHT_SIDEBAR_MODE.LOGS}
       {#if renderedStep}
-        <StepLogsDrawer
-          open={shouldShow}
-          step={renderedStep}
-          {rerunningSetup}
-          {onRerunSetup}
-          {onRetrySlackNotification}
-        />
+        {#if hasAgentLogsTabs}
+          <div
+            class="flex shrink-0 items-center border-b border-border-subtle px-ui-5 py-ui-2-5"
+          >
+            <SegmentedControl
+              options={AGENT_SIDEBAR_TAB_OPTIONS}
+              value={agentTab}
+              onChange={(nextTab) => {
+                agentTab = nextTab;
+              }}
+              ariaLabel="Agent step sidebar view"
+              data-testid="agent-sidebar-segmented-control"
+            />
+          </div>
+        {/if}
+        {#if hasAgentLogsTabs && agentTab === AGENT_SIDEBAR_TAB.SUMMARY}
+          <AgentSummaryDrawer
+            step={renderedStep}
+            envelope={agentExitEnvelope}
+          />
+        {:else}
+          <StepLogsDrawer
+            open={shouldShow}
+            step={renderedStep}
+            {rerunningSetup}
+            {onRerunSetup}
+            {onRetrySlackNotification}
+          />
+        {/if}
       {:else}
         <div
           class="flex min-h-0 flex-1 items-center justify-center p-ui-6 text-center text-ui-xs text-text-muted"
@@ -212,13 +261,38 @@
       {/if}
     {:else if renderedMode === RIGHT_SIDEBAR_MODE.REVIEW}
       {#if renderedStep}
-        <DiffReviewDrawer
-          task={renderedTask}
-          step={renderedStep}
-          telemetry={renderedTelemetry}
-          {collapsedFiles}
-          onToggleFileCollapse={toggleFileCollapse}
-        />
+        {#if hasReviewTabs}
+          <div
+            class="flex shrink-0 items-center border-b border-border-subtle px-ui-5 py-ui-2-5"
+          >
+            <SegmentedControl
+              options={REVIEW_SIDEBAR_TAB_OPTIONS}
+              value={reviewTab}
+              onChange={(nextTab) => {
+                reviewTab = nextTab;
+              }}
+              ariaLabel="Agent review sidebar view"
+              data-testid="review-sidebar-segmented-control"
+            />
+          </div>
+        {/if}
+        {#if hasReviewTabs && reviewTab === REVIEW_SIDEBAR_TAB.LOGS}
+          <StepLogsDrawer
+            open={shouldShow}
+            step={renderedStep}
+            {rerunningSetup}
+            {onRerunSetup}
+            {onRetrySlackNotification}
+          />
+        {:else}
+          <DiffReviewDrawer
+            task={renderedTask}
+            step={renderedStep}
+            telemetry={renderedTelemetry}
+            {collapsedFiles}
+            onToggleFileCollapse={toggleFileCollapse}
+          />
+        {/if}
       {:else}
         <div
           class="flex min-h-0 flex-1 items-center justify-center p-ui-6 text-center text-ui-xs text-text-muted"

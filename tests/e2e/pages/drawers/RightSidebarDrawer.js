@@ -19,6 +19,17 @@ export class RightSidebarDrawer {
     this.prSegmentedControl = this.root.getByTestId(
       "pr-sidebar-segmented-control",
     );
+    this.agentSegmentedControl = this.root.getByTestId(
+      "agent-sidebar-segmented-control",
+    );
+    this.reviewSegmentedControl = this.root.getByTestId(
+      "review-sidebar-segmented-control",
+    );
+    this.agentSummaryContent = this.root.getByTestId("agent-summary-content");
+    this.agentSummaryCodeModified = this.root.getByTestId(
+      "agent-summary-code-modified",
+    );
+    this.stepLogsOutput = this.root.getByTestId("step-logs-output");
   }
 
   prTab(name) {
@@ -27,6 +38,22 @@ export class RightSidebarDrawer {
 
   async selectPrTab(name) {
     await this.prTab(name).click();
+  }
+
+  agentTab(name) {
+    return this.agentSegmentedControl.getByRole("tab", { name, exact: true });
+  }
+
+  async selectAgentTab(name) {
+    await this.agentTab(name).click();
+  }
+
+  reviewTab(name) {
+    return this.reviewSegmentedControl.getByRole("tab", { name, exact: true });
+  }
+
+  async selectReviewTab(name) {
+    await this.reviewTab(name).click();
   }
 
   async width() {

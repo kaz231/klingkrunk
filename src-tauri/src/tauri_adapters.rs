@@ -1089,6 +1089,16 @@ impl ClaudeHooksPreparer for TauriClaudeHooksPreparer {
         }
     }
 
+    fn request_approval(
+        &self,
+        request: crate::approval::ApprovalRequest,
+    ) -> Result<crate::approval::ApprovalVerdict, String> {
+        let Some(state) = self.app.try_state::<ApprovalBrokerState>() else {
+            return Err("Approval broker is not running".to_string());
+        };
+        state.broker.request_approval_blocking(request)
+    }
+
     fn collect_worktree_transcripts(
         &self,
         task_id: i64,

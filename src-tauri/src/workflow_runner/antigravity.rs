@@ -1,6 +1,9 @@
 use super::claude::{STEP_STATUS_FAILED, run_interactive_agent_pty};
 use super::engine::{WorkflowExecutionStep, WorkflowRunner};
-use super::shell::stream_command_for_step;
+use super::exit_envelope::{
+    AgentTurnOutput, append_exit_envelope_instruction, run_agent_session_loop, stream_agent_command,
+};
+use crate::approval::APPROVAL_AGENT_AGY;
 use crate::coding_agents::{
     AgyDeniedAction, CodingAgentId, PERMISSION_MODE_ACCEPT_EDITS, PERMISSION_MODE_ACCEPT_EDITS_CLI,
     PERMISSION_MODE_PLAN, augmented_path_env, format_antigravity_denied_actions,
@@ -11,9 +14,11 @@ use serde::Deserialize;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-pub(crate) fn build_antigravity_args(
+pub(crate) fn build_antigravity_turn_args(
     config: &workflow_spec::AiAgentConfig,
-    headless: bool,
+    prompt: &str,
+    conversation_id: Option<&str>,
+    is_followup: bool,
 ) -> Vec<String> {
     let mut args = Vec::new();
     if let Some(ref model) = config.model {
@@ -37,10 +42,50 @@ pub(crate) fn build_antigravity_args(
     if config.sandbox {
         args.push("--sandbox".to_string());
     }
+    args.push("--output-format".to_string());
+    args.push("stream-json".to_string());
+    if let Some(cid) = conversation_id.map(str::trim).filter(|s| !s.is_empty()) {
+        args.push("--conversation".to_string());
+        args.push(cid.to_string());
+    } else if is_followup {
+        args.push("--continue".to_string());
+    }
+    args.push("-p".to_string());
+    args.push(prompt.to_string());
+    args
+}
+
+pub(crate) fn build_antigravity_args(
+    config: &workflow_spec::AiAgentConfig,
+    headless: bool,
+) -> Vec<String> {
     if headless {
-        args.push("-p".to_string());
-        args.push(config.prompt.clone());
-    } else if !config.prompt.trim().is_empty() {
+        let prompt = append_exit_envelope_instruction(&config.prompt);
+        return build_antigravity_turn_args(config, &prompt, None, false);
+    }
+    let mut args = Vec::new();
+    if let Some(ref model) = config.model {
+        let m = model.trim();
+        if !m.is_empty() {
+            args.push("--model".to_string());
+            args.push(m.to_string());
+        }
+    }
+    match config.permission_mode.trim() {
+        PERMISSION_MODE_ACCEPT_EDITS_CLI | PERMISSION_MODE_ACCEPT_EDITS => {
+            args.push("--mode".to_string());
+            args.push(PERMISSION_MODE_ACCEPT_EDITS_CLI.to_string());
+        }
+        PERMISSION_MODE_PLAN => {
+            args.push("--mode".to_string());
+            args.push(PERMISSION_MODE_PLAN.to_string());
+        }
+        _ => {}
+    }
+    if config.sandbox {
+        args.push("--sandbox".to_string());
+    }
+    if !config.prompt.trim().is_empty() {
         args.push("-i".to_string());
         args.push(config.prompt.clone());
     }
@@ -202,7 +247,238 @@ pub(crate) fn run_antigravity_oneshot_prompt(
     Ok(parsed.text)
 }
 
-pub(crate) fn run_antigravity_step_with_binary(
+#[derive(Debug, Deserialize)]
+struct AgyStreamLine {
+    #[serde(default)]
+    event: String,
+    #[serde(default)]
+    conversation_id: Option<String>,
+    #[serde(default)]
+    step_update: Option<AgyStreamStepUpdate>,
+    #[serde(default)]
+    result: Option<AgyStreamResult>,
+}
+
+#[derive(Debug, Deserialize)]
+struct AgyStreamStepUpdate {
+    #[serde(default)]
+    step_type: String,
+    #[serde(default)]
+    text_delta: Option<String>,
+    #[serde(default)]
+    tool_name: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct AgyStreamResult {
+    #[serde(default)]
+    conversation_id: Option<String>,
+    #[serde(default)]
+    status: Option<String>,
+    #[serde(default)]
+    response: Option<String>,
+    #[serde(default)]
+    error: Option<String>,
+    #[serde(default)]
+    denied_actions: Vec<AgyDeniedAction>,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_antigravity_headless_turn(
+    runner: &WorkflowRunner,
+    task_id: i64,
+    item: &WorkflowExecutionStep,
+    worktree_path: &str,
+    config: &workflow_spec::AiAgentConfig,
+    binary: &Path,
+    path_env: &str,
+    approval_vars: &[(&str, String)],
+    prompt: &str,
+    conversation_id: Option<&str>,
+    is_followup: bool,
+) -> Result<AgentTurnOutput, String> {
+    let args = build_antigravity_turn_args(config, prompt, conversation_id, is_followup);
+    let mut command = Command::new(binary);
+    command
+        .args(&args)
+        .current_dir(worktree_path)
+        .env("PATH", path_env)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    for (k, v) in approval_vars {
+        command.env(k, v);
+    }
+
+    let mut captured_conv_id = conversation_id.map(ToString::to_string);
+    let mut streamed_response = String::new();
+    let mut final_result_text: Option<String> = None;
+    let mut plain_text_output = String::new();
+    let mut cli_error: Option<String> = None;
+
+    let raw_output = stream_agent_command(
+        runner,
+        task_id,
+        &item.step_key,
+        &item.command,
+        command,
+        |line| {
+            let trimmed = line.trim();
+            if trimmed.starts_with('{')
+                && let Ok(env) = serde_json::from_str::<AgyStreamLine>(trimmed)
+                && !env.event.is_empty()
+            {
+                if let Some(cid) = env
+                    .conversation_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    captured_conv_id = Some(cid.to_string());
+                }
+
+                match env.event.as_str() {
+                    "step_update" => {
+                        if let Some(update) = env.step_update {
+                            match update.step_type.as_str() {
+                                "agent_response" => {
+                                    if let Some(delta) = update.text_delta
+                                        && !delta.is_empty()
+                                    {
+                                        streamed_response.push_str(&delta);
+                                        runner.emit_and_append_log(task_id, &item.step_key, &delta);
+                                    }
+                                }
+                                "" | "user_input" => {}
+                                other => {
+                                    let label = update
+                                        .tool_name
+                                        .as_deref()
+                                        .map(str::trim)
+                                        .filter(|s| !s.is_empty())
+                                        .unwrap_or(other);
+                                    runner.emit_and_append_log(
+                                        task_id,
+                                        &item.step_key,
+                                        &format!("\n[Tool: {label}]\n"),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    "result" => {
+                        if let Some(res) = env.result {
+                            if let Some(cid) = res
+                                .conversation_id
+                                .as_deref()
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                            {
+                                captured_conv_id = Some(cid.to_string());
+                            }
+                            if let Some(ref cid) = captured_conv_id
+                                && let Ok(Some(telemetry)) =
+                                    runner.repo.record_claude_oneshot_telemetry(
+                                        task_id,
+                                        &item.step_key,
+                                        Some(cid),
+                                        None,
+                                    )
+                            {
+                                runner.events.emit_telemetry_updated(telemetry);
+                            }
+
+                            let is_error = res
+                                .status
+                                .as_deref()
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .is_some_and(|s| !s.eq_ignore_ascii_case("SUCCESS"));
+
+                            let response_text = res
+                                .response
+                                .as_deref()
+                                .map(str::trim)
+                                .unwrap_or("")
+                                .to_string();
+
+                            if is_error {
+                                let detail = res
+                                    .error
+                                    .as_deref()
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty())
+                                    .map(ToString::to_string)
+                                    .or(if response_text.is_empty() {
+                                        None
+                                    } else {
+                                        Some(response_text)
+                                    })
+                                    .unwrap_or_else(|| {
+                                        res.status
+                                            .clone()
+                                            .unwrap_or_else(|| "unknown error".to_string())
+                                    });
+                                cli_error =
+                                    Some(format!("Antigravity CLI returned an error: {detail}"));
+                            } else if !response_text.is_empty() {
+                                if !streamed_response.trim().ends_with(&response_text) {
+                                    if !streamed_response.is_empty()
+                                        && !streamed_response.ends_with('\n')
+                                    {
+                                        runner.emit_and_append_log(task_id, &item.step_key, "\n");
+                                    }
+                                    runner.emit_and_append_log(
+                                        task_id,
+                                        &item.step_key,
+                                        &format!("{response_text}\n"),
+                                    );
+                                }
+                                final_result_text = Some(response_text);
+                            } else if let Some(denied) =
+                                format_antigravity_denied_actions(&res.denied_actions)
+                            {
+                                cli_error = Some(format!(
+                                    "Antigravity CLI stopped because required actions were denied in non-interactive mode: {denied}"
+                                ));
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                return;
+            }
+
+            if !plain_text_output.is_empty() {
+                plain_text_output.push('\n');
+            }
+            plain_text_output.push_str(line);
+            runner.emit_and_append_log(task_id, &item.step_key, &format!("{line}\n"));
+        },
+    )?;
+
+    if let Some(err) = cli_error {
+        return Err(err);
+    }
+
+    let response_text = final_result_text
+        .or_else(|| {
+            if streamed_response.trim().is_empty() {
+                None
+            } else {
+                Some(streamed_response)
+            }
+        })
+        .unwrap_or(plain_text_output);
+
+    Ok(AgentTurnOutput {
+        response_text,
+        raw_output,
+        session_id: captured_conv_id,
+    })
+}
+
+pub fn run_antigravity_step_with_binary(
     runner: &WorkflowRunner,
     task_id: i64,
     item: &WorkflowExecutionStep,
@@ -235,20 +511,28 @@ pub(crate) fn run_antigravity_step_with_binary(
         );
     }
 
-    let args = build_antigravity_args(config, true);
-    let mut command = Command::new(binary);
-    command
-        .args(&args)
-        .current_dir(worktree_path)
-        .env("PATH", path_env)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    for (k, v) in approval_vars {
-        command.env(k, v);
-    }
-
-    stream_command_for_step(runner, task_id, &item.step_key, &item.command, command)
+    run_agent_session_loop(
+        runner,
+        task_id,
+        item,
+        APPROVAL_AGENT_AGY,
+        &config.prompt,
+        |prompt, conv_id, is_followup| {
+            run_antigravity_headless_turn(
+                runner,
+                task_id,
+                item,
+                worktree_path,
+                config,
+                binary,
+                &path_env,
+                &approval_vars,
+                prompt,
+                conv_id,
+                is_followup,
+            )
+        },
+    )
 }
 
 pub(crate) fn run_antigravity_step(
@@ -301,18 +585,25 @@ mod tests {
             interactive: false,
             prompt: "Fix bug".to_string(),
         };
+        let args = build_antigravity_args(&cfg, true);
         assert_eq!(
-            build_antigravity_args(&cfg, true),
-            vec![
+            &args[..args.len() - 1],
+            &[
                 "--model",
                 "gemini-4-neon-high",
                 "--mode",
                 "accept-edits",
                 "--sandbox",
+                "--output-format",
+                "stream-json",
                 "-p",
-                "Fix bug",
             ]
         );
+        let prompt_arg = args.last().unwrap();
+        assert!(prompt_arg.starts_with("Fix bug"));
+        assert!(prompt_arg.contains("MANDATORY EXIT ENVELOPE:"));
+        assert!(prompt_arg.contains("requires_approval"));
+        assert!(prompt_arg.contains("code_was_modified"));
     }
 
     #[test]

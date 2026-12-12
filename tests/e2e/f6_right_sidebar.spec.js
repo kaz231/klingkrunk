@@ -943,4 +943,63 @@ test.describe("Tier 2 — F6 Right Sidebar Boundary & Error Cases", () => {
     );
     await expect(commentBody).toContainText("[unsafe](javascript:alert(1))");
   });
+
+  test("T2.9 ai_agent segmented control shows Summary and complete Logs in logs and review modes", async ({
+    app,
+  }) => {
+    const seed = createPopulatedSeed();
+    const aiStep = seed.stepsByTask[1].find(
+      (s) => s.step_key === "workflow_step_1",
+    );
+    aiStep.logs = [
+      "[Tool: Read (src-tauri/src/workflow_runner/claude.rs)]",
+      "Verified AGENTS.md stop conditions.",
+      '{"requires_approval":"no","approval_request":"","summary":"Added JSON exit envelope parsing and tests.","code_was_modified":"yes"}',
+      "Completed Claude Code (exit 0).",
+    ].join("\n");
+
+    await app.boot(seed);
+
+    await app.timeline.openStepLogs("Implement ticket");
+    await expect(app.drawer.agentSegmentedControl).toBeVisible();
+    await expect(app.drawer.agentTab("Summary")).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    await expect(app.drawer.agentSummaryContent).toContainText(
+      "Added JSON exit envelope parsing and tests.",
+    );
+    await expect(app.drawer.agentSummaryCodeModified).toContainText(
+      "Code modified: Yes",
+    );
+
+    await app.drawer.selectAgentTab("Logs");
+    await expect(app.drawer.agentTab("Logs")).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    await expect(app.drawer.logs.output).toContainText(
+      "[Tool: Read (src-tauri/src/workflow_runner/claude.rs)]",
+    );
+    await expect(app.drawer.logs.output).toContainText(
+      "Completed Claude Code (exit 0).",
+    );
+
+    await app.timeline.openStepReview("Implement ticket");
+    await expect(app.drawer.reviewSegmentedControl).toBeVisible();
+    await expect(app.drawer.reviewTab("Changes")).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    await expect(app.drawer.diff.root).toContainText("4 files changed");
+
+    await app.drawer.selectReviewTab("Logs");
+    await expect(app.drawer.reviewTab("Logs")).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    await expect(app.drawer.stepLogsOutput).toContainText(
+      "[Tool: Read (src-tauri/src/workflow_runner/claude.rs)]",
+    );
+  });
 });

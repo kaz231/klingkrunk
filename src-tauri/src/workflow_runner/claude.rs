@@ -1,10 +1,14 @@
 use super::TaskAgentTerminalEvent;
 use super::engine::{WorkflowExecutionStep, WorkflowRunner};
-use super::shell::stream_command_for_step;
+use super::exit_envelope::{
+    AgentTurnOutput, append_exit_envelope_instruction, run_agent_session_loop, stream_agent_command,
+};
+use crate::approval::APPROVAL_AGENT_CLAUDE;
 use crate::coding_agents::{
     CodingAgentId, PERMISSION_MODE_DEFAULT, augmented_path_env, resolve_claude_binary,
 };
 use crate::workflow_spec;
+use serde::Deserialize;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
@@ -98,15 +102,62 @@ pub(crate) fn run_interactive_agent_pty(
     succeeded
 }
 
+pub(crate) fn build_claude_turn_args(
+    config: &workflow_spec::AiAgentConfig,
+    prompt: &str,
+    session_id: Option<&str>,
+    is_followup: bool,
+    settings_path: Option<&Path>,
+) -> Vec<String> {
+    let mut args = vec![
+        "-p".to_string(),
+        "--output-format".to_string(),
+        "stream-json".to_string(),
+        "--verbose".to_string(),
+    ];
+    if let Some(sid) = session_id.map(str::trim).filter(|s| !s.is_empty()) {
+        args.push("--resume".to_string());
+        args.push(sid.to_string());
+    } else if is_followup {
+        args.push("--continue".to_string());
+    }
+    if let Some(path) = settings_path {
+        args.push("--settings".to_string());
+        args.push(path.to_string_lossy().into_owned());
+    }
+    if let Some(ref model) = config.model {
+        let m = model.trim();
+        if !m.is_empty() {
+            args.push("--model".to_string());
+            args.push(m.to_string());
+        }
+    }
+    if let Some(ref effort) = config.effort {
+        let e = effort.trim();
+        if !e.is_empty() {
+            args.push("--effort".to_string());
+            args.push(e.to_string());
+        }
+    }
+    let perm = config.permission_mode.trim();
+    if !perm.is_empty() && perm != PERMISSION_MODE_DEFAULT {
+        args.push("--permission-mode".to_string());
+        args.push(perm.to_string());
+    }
+    args.push(prompt.to_string());
+    args
+}
+
 pub(crate) fn build_claude_args(
     config: &workflow_spec::AiAgentConfig,
     headless: bool,
     settings_path: Option<&Path>,
 ) -> Vec<String> {
-    let mut args = Vec::new();
     if headless {
-        args.push("-p".to_string());
+        let prompt = append_exit_envelope_instruction(&config.prompt);
+        return build_claude_turn_args(config, &prompt, None, false, settings_path);
     }
+    let mut args = Vec::new();
     if let Some(path) = settings_path {
         args.push("--settings".to_string());
         args.push(path.to_string_lossy().into_owned());
@@ -297,7 +348,229 @@ pub(crate) fn run_claude_oneshot_prompt(
     Ok(parsed.text)
 }
 
-pub(crate) fn run_ai_agent_step_with_binary(
+#[derive(Debug, Deserialize)]
+struct ClaudeStreamEvent {
+    #[serde(rename = "type", default)]
+    event_type: String,
+    #[serde(default)]
+    session_id: Option<String>,
+    #[serde(default)]
+    is_error: bool,
+    #[serde(default)]
+    result: Option<String>,
+    #[serde(default)]
+    error: Option<String>,
+    #[serde(default)]
+    total_cost_usd: Option<f64>,
+    #[serde(default)]
+    cost_usd: Option<f64>,
+    #[serde(default)]
+    message: Option<ClaudeStreamMessage>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ClaudeStreamMessage {
+    #[serde(default)]
+    content: Vec<ClaudeStreamContentBlock>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ClaudeStreamContentBlock {
+    #[serde(rename = "type", default)]
+    block_type: String,
+    #[serde(default)]
+    text: Option<String>,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    input: Option<serde_json::Value>,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_claude_headless_turn(
+    runner: &WorkflowRunner,
+    task_id: i64,
+    item: &WorkflowExecutionStep,
+    worktree_path: &str,
+    config: &workflow_spec::AiAgentConfig,
+    binary: &Path,
+    path_env: &str,
+    settings_path: Option<&Path>,
+    otel_endpoint: &str,
+    otel_attrs: &str,
+    approval_vars: &[(&str, String)],
+    prompt: &str,
+    session_id: Option<&str>,
+    is_followup: bool,
+) -> Result<AgentTurnOutput, String> {
+    let args = build_claude_turn_args(config, prompt, session_id, is_followup, settings_path);
+    let mut command = Command::new(binary);
+    command
+        .args(&args)
+        .current_dir(worktree_path)
+        .env("PATH", path_env)
+        .env("CLAUDE_CODE_ENABLE_TELEMETRY", "1")
+        .env("OTEL_METRICS_EXPORTER", "otlp")
+        .env("OTEL_LOGS_EXPORTER", "otlp")
+        .env("OTEL_EXPORTER_OTLP_PROTOCOL", "http/json")
+        .env("OTEL_EXPORTER_OTLP_ENDPOINT", otel_endpoint)
+        .env("OTEL_METRIC_EXPORT_INTERVAL", "5000")
+        .env("OTEL_RESOURCE_ATTRIBUTES", otel_attrs)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    for (k, v) in approval_vars {
+        command.env(k, v);
+    }
+
+    let mut captured_session_id = session_id.map(ToString::to_string);
+    let mut final_result_text: Option<String> = None;
+    let mut last_assistant_text: Option<String> = None;
+    let mut plain_text_output = String::new();
+    let mut cli_error: Option<String> = None;
+
+    let raw_output = stream_agent_command(
+        runner,
+        task_id,
+        &item.step_key,
+        &item.command,
+        command,
+        |line| {
+            let trimmed = line.trim();
+            if trimmed.starts_with('{')
+                && let Ok(event) = serde_json::from_str::<ClaudeStreamEvent>(trimmed)
+                && !event.event_type.is_empty()
+            {
+                if let Some(sid) = event
+                    .session_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    captured_session_id = Some(sid.to_string());
+                }
+
+                match event.event_type.as_str() {
+                    "assistant" => {
+                        if let Some(msg) = event.message {
+                            let mut text_parts = Vec::new();
+                            for block in msg.content {
+                                match block.block_type.as_str() {
+                                    "tool_use" => {
+                                        let name = block.name.as_deref().unwrap_or("tool");
+                                        let detail = block
+                                            .input
+                                            .as_ref()
+                                            .and_then(|inp| {
+                                                inp.get("file_path")
+                                                    .or_else(|| inp.get("path"))
+                                                    .or_else(|| inp.get("command"))
+                                                    .and_then(|v| v.as_str())
+                                            })
+                                            .map(|d| format!(" ({d})"))
+                                            .unwrap_or_default();
+                                        runner.emit_and_append_log(
+                                            task_id,
+                                            &item.step_key,
+                                            &format!("\n[Tool: {name}{detail}]\n"),
+                                        );
+                                    }
+                                    "text" => {
+                                        if let Some(text) = block.text
+                                            && !text.is_empty()
+                                        {
+                                            runner.emit_and_append_log(
+                                                task_id,
+                                                &item.step_key,
+                                                &format!("{text}\n"),
+                                            );
+                                            text_parts.push(text);
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                            }
+                            if !text_parts.is_empty() {
+                                last_assistant_text = Some(text_parts.join("\n"));
+                            }
+                        }
+                    }
+                    "result" => {
+                        let cost_usd = event
+                            .total_cost_usd
+                            .or(event.cost_usd)
+                            .filter(|c| *c > 0.0 && c.is_finite());
+                        if captured_session_id.is_some() || cost_usd.is_some() {
+                            record_claude_oneshot_telemetry(
+                                runner,
+                                task_id,
+                                &item.step_key,
+                                &ClaudeOneshotResponse {
+                                    text: String::new(),
+                                    cost_usd,
+                                    session_id: captured_session_id.clone(),
+                                },
+                            );
+                        }
+                        if event.is_error {
+                            let detail = event
+                                .result
+                                .as_deref()
+                                .or(event.error.as_deref())
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .unwrap_or("unknown error");
+                            cli_error =
+                                Some(format!("Claude Code CLI returned an error: {detail}"));
+                        } else if let Some(res) = event
+                            .result
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                        {
+                            let already_logged = last_assistant_text
+                                .as_deref()
+                                .map(str::trim)
+                                .is_some_and(|t| t.ends_with(res));
+                            if !already_logged {
+                                runner.emit_and_append_log(
+                                    task_id,
+                                    &item.step_key,
+                                    &format!("{res}\n"),
+                                );
+                            }
+                            final_result_text = Some(res.to_string());
+                        }
+                    }
+                    _ => {}
+                }
+                return;
+            }
+
+            if !plain_text_output.is_empty() {
+                plain_text_output.push('\n');
+            }
+            plain_text_output.push_str(line);
+            runner.emit_and_append_log(task_id, &item.step_key, &format!("{line}\n"));
+        },
+    )?;
+
+    if let Some(err) = cli_error {
+        return Err(err);
+    }
+
+    let response_text = final_result_text
+        .or(last_assistant_text)
+        .unwrap_or(plain_text_output);
+
+    Ok(AgentTurnOutput {
+        response_text,
+        raw_output,
+        session_id: captured_session_id,
+    })
+}
+
+pub fn run_ai_agent_step_with_binary(
     runner: &WorkflowRunner,
     task_id: i64,
     item: &WorkflowExecutionStep,
@@ -339,27 +612,31 @@ pub(crate) fn run_ai_agent_step_with_binary(
         );
     }
 
-    let args = build_claude_args(config, true, settings_path.as_deref());
-    let mut command = Command::new(binary);
-    command
-        .args(&args)
-        .current_dir(worktree_path)
-        .env("PATH", path_env)
-        .env("CLAUDE_CODE_ENABLE_TELEMETRY", "1")
-        .env("OTEL_METRICS_EXPORTER", "otlp")
-        .env("OTEL_LOGS_EXPORTER", "otlp")
-        .env("OTEL_EXPORTER_OTLP_PROTOCOL", "http/json")
-        .env("OTEL_EXPORTER_OTLP_ENDPOINT", otel_endpoint)
-        .env("OTEL_METRIC_EXPORT_INTERVAL", "5000")
-        .env("OTEL_RESOURCE_ATTRIBUTES", otel_attrs)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    for (k, v) in approval_vars {
-        command.env(k, v);
-    }
-
-    stream_command_for_step(runner, task_id, &item.step_key, &item.command, command)
+    run_agent_session_loop(
+        runner,
+        task_id,
+        item,
+        APPROVAL_AGENT_CLAUDE,
+        &config.prompt,
+        |prompt, session_id, is_followup| {
+            run_claude_headless_turn(
+                runner,
+                task_id,
+                item,
+                worktree_path,
+                config,
+                binary,
+                &path_env,
+                settings_path.as_deref(),
+                &otel_endpoint,
+                &otel_attrs,
+                &approval_vars,
+                prompt,
+                session_id,
+                is_followup,
+            )
+        },
+    )
 }
 
 pub(crate) fn run_ai_agent_step(
@@ -462,9 +739,12 @@ mod tests {
         };
         let args = build_claude_args(&cfg, true, Some(Path::new("/tmp/settings.json")));
         assert_eq!(
-            args,
-            vec![
+            &args[..args.len() - 1],
+            &[
                 "-p",
+                "--output-format",
+                "stream-json",
+                "--verbose",
                 "--settings",
                 "/tmp/settings.json",
                 "--model",
@@ -473,9 +753,13 @@ mod tests {
                 "high",
                 "--permission-mode",
                 "acceptEdits",
-                "Fix bug",
             ]
         );
+        let prompt_arg = args.last().unwrap();
+        assert!(prompt_arg.starts_with("Fix bug"));
+        assert!(prompt_arg.contains("MANDATORY EXIT ENVELOPE:"));
+        assert!(prompt_arg.contains("requires_approval"));
+        assert!(prompt_arg.contains("code_was_modified"));
     }
 
     #[test]

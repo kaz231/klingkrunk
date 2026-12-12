@@ -165,6 +165,55 @@ impl ApprovalBroker {
         &self.socket_path
     }
 
+    /// Registers an in-process approval request, emits `agent://approval-required`, and blocks
+    /// the calling non-async thread until `resolve_approval` or `shutdown` delivers a verdict.
+    pub fn request_approval_blocking(
+        &self,
+        request: ApprovalRequest,
+    ) -> Result<ApprovalVerdict, String> {
+        let request_id = request.request_id.trim().to_string();
+        if request_id.is_empty() {
+            return Err("request_id cannot be empty".to_string());
+        }
+        if *self.shutdown_tx.borrow() {
+            return Err("Approval broker is shutting down".to_string());
+        }
+
+        let payload = ApprovalEventPayload::from(&request);
+        let (tx, rx) = oneshot::channel::<ApprovalVerdict>();
+
+        {
+            let mut guard = self
+                .pending
+                .lock()
+                .map_err(|_| "Approval broker state lock poisoned".to_string())?;
+            guard.insert(
+                request_id.clone(),
+                PendingApproval {
+                    payload: payload.clone(),
+                    tx,
+                },
+            );
+        }
+
+        self.sink.emit_approval_required(payload);
+
+        match rx.blocking_recv() {
+            Ok(verdict) => {
+                if *self.shutdown_tx.borrow() {
+                    return Err("Approval broker shutting down".to_string());
+                }
+                Ok(verdict)
+            }
+            Err(_) => {
+                if let Ok(mut guard) = self.pending.lock() {
+                    guard.remove(&request_id);
+                }
+                Err("Approval request was cancelled before a verdict was received".to_string())
+            }
+        }
+    }
+
     /// Resolves a pending approval request, unblocking the waiting `hook-shim` process.
     pub fn resolve_approval(
         &self,
@@ -611,5 +660,66 @@ mod tests {
                 .resolve_approval("req-disconnect", ApprovalDecision::Allow, None)
                 .is_err()
         );
+    }
+
+    #[test]
+    fn request_approval_blocking_emits_and_returns_verdict() {
+        let dir = tempfile::tempdir().unwrap();
+        let sock_path = dir.path().join("blocking.sock");
+        let sink = Arc::new(RecordingSink::default());
+        let broker = Arc::new(ApprovalBroker::start(sock_path, sink.clone()).unwrap());
+
+        let broker_for_thread = Arc::clone(&broker);
+        let req = sample_request("req-blocking");
+        let handle = std::thread::spawn(move || broker_for_thread.request_approval_blocking(req));
+
+        for _ in 0..100 {
+            if broker.pending_count() == 1 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(broker.pending_count(), 1);
+        assert_eq!(sink.required.lock().unwrap().len(), 1);
+
+        broker
+            .resolve_approval(
+                "req-blocking",
+                ApprovalDecision::Deny,
+                Some("Use safer migration".to_string()),
+            )
+            .unwrap();
+
+        let verdict = handle.join().unwrap().unwrap();
+        assert_eq!(verdict.request_id, "req-blocking");
+        assert_eq!(verdict.decision, ApprovalDecision::Deny);
+        assert_eq!(verdict.feedback.as_deref(), Some("Use safer migration"));
+        assert_eq!(sink.resolved.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn request_approval_blocking_returns_err_on_shutdown() {
+        let dir = tempfile::tempdir().unwrap();
+        let sock_path = dir.path().join("blocking-shutdown.sock");
+        let sink = Arc::new(RecordingSink::default());
+        let broker = Arc::new(ApprovalBroker::start(sock_path, sink.clone()).unwrap());
+
+        let broker_for_thread = Arc::clone(&broker);
+        let req = sample_request("req-blocking-shutdown");
+        let handle = std::thread::spawn(move || broker_for_thread.request_approval_blocking(req));
+
+        for _ in 0..100 {
+            if broker.pending_count() == 1 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(broker.pending_count(), 1);
+
+        broker.shutdown();
+
+        let err = handle.join().unwrap().unwrap_err();
+        assert!(err.contains("shutting down"));
+        assert_eq!(sink.resolved.lock().unwrap().len(), 1);
     }
 }

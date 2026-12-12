@@ -11,7 +11,11 @@
     BUTTON_VARIANT,
     Dialog,
   } from "$lib/ui";
-  import { APPROVAL_AGENT, APPROVAL_DECISION } from "../api/index.js";
+  import {
+    APPROVAL_AGENT,
+    APPROVAL_DECISION,
+    APPROVAL_TOOL,
+  } from "../api/index.js";
 
   const AGENT_LABELS = Object.freeze({
     [APPROVAL_AGENT.CLAUDE]: "Claude Code",
@@ -38,6 +42,9 @@
   let agentLabel = $derived(
     AGENT_LABELS[approval?.agent] ?? approval?.agent ?? "Coding Agent",
   );
+  let isExitEnvelopeApproval = $derived(
+    approval?.toolName === APPROVAL_TOOL.EXIT_ENVELOPE,
+  );
 
   function handleApprove() {
     if (!approval || submitting) return;
@@ -61,7 +68,9 @@
 
 <Dialog
   {open}
-  title="Tool Approval Required"
+  title={isExitEnvelopeApproval
+    ? "Agent Approval Required"
+    : "Tool Approval Required"}
   preventClose={submitting}
   class="max-w-xl"
   data-testid="agent-approval-dialog"
@@ -116,7 +125,7 @@
           <div
             class="text-caption font-semibold tracking-wide text-text-muted uppercase"
           >
-            Preview
+            {isExitEnvelopeApproval ? "Approval Request" : "Preview"}
           </div>
           <pre
             data-testid="approval-dialog-preview"
@@ -129,7 +138,9 @@
           for="approval-alternative-prompt"
           class="block text-ui-xs font-medium text-text-secondary"
         >
-          Alternative instructions (reject &amp; redirect)
+          {isExitEnvelopeApproval
+            ? "Custom prompt (continue session with custom instructions)"
+            : "Alternative instructions (reject & redirect)"}
         </label>
         <textarea
           id="approval-alternative-prompt"
@@ -137,7 +148,9 @@
           bind:value={alternativePrompt}
           rows="3"
           disabled={submitting}
-          placeholder="Optional instructions to redirect the agent instead of running this tool..."
+          placeholder={isExitEnvelopeApproval
+            ? "Optional custom prompt to send in the same coding session instead of approving..."
+            : "Optional instructions to redirect the agent instead of running this tool..."}
           class="w-full rounded-ui-lg border border-border-default bg-surface-canvas px-ui-3 py-ui-2 text-ui-xs text-text-primary placeholder:text-text-subtle focus:border-accent-primary focus:ring-1 focus:ring-focus-ring focus:outline-none"
         ></textarea>
       </div>
@@ -159,7 +172,11 @@
         disabled={submitting}
         onclick={handleReject}
       >
-        {alternativePrompt.trim() ? "Reject & Redirect" : "Reject"}
+        {alternativePrompt.trim()
+          ? isExitEnvelopeApproval
+            ? "Send Custom Prompt"
+            : "Reject & Redirect"
+          : "Reject"}
       </Button>
       <Button
         variant={BUTTON_VARIANT.PRIMARY}

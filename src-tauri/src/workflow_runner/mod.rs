@@ -1,6 +1,7 @@
 mod antigravity;
 mod claude;
 mod engine;
+mod exit_envelope;
 mod git_step;
 mod github_step;
 mod issue_update_step;
@@ -249,6 +250,12 @@ pub trait ClaudeHooksPreparer: Send + Sync {
     fn approval_hook_env(&self) -> crate::approval::ApprovalHookEnv {
         crate::approval::ApprovalHookEnv::default()
     }
+    fn request_approval(
+        &self,
+        _request: crate::approval::ApprovalRequest,
+    ) -> Result<crate::approval::ApprovalVerdict, String> {
+        Err("Approval broker is not configured for this workflow runner".to_string())
+    }
     fn collect_worktree_transcripts(
         &self,
         task_id: i64,
@@ -268,6 +275,10 @@ pub use crate::github_mcp::CreatePrOutcome;
 #[allow(unused_imports)]
 pub use crate::techs::{PackageManager, detect_package_manager};
 #[allow(unused_imports)]
+pub use antigravity::run_antigravity_step_with_binary;
+#[allow(unused_imports)]
+pub use claude::run_ai_agent_step_with_binary;
+#[allow(unused_imports)]
 pub use engine::{
     LOG_BATCH_MAX_AGE, LOG_BATCH_MAX_BYTES, PreparedWorkflowStep, PushOutcome,
     ReviewExecutionQueue, SqliteWorkflowRepo, StepLogBuffer, StepLogFlusher, WorkflowExecutionStep,
@@ -280,6 +291,10 @@ pub(crate) use engine::{
     PreparedSlackNotification, StepLogFlushFn, retry_workflow_steps_tx,
     sqlite_finish_task_step_with_pending_log, sqlite_record_claude_oneshot_telemetry,
     sqlite_record_step_telemetry_and_diff, start_workflow_steps_tx,
+};
+#[allow(unused_imports)]
+pub use exit_envelope::{
+    AgentExitEnvelope, YesNo, append_exit_envelope_instruction, parse_exit_envelope,
 };
 #[allow(unused_imports)]
 pub use prompts::{render_agent_prompt, render_manual_prompt_placeholders};
