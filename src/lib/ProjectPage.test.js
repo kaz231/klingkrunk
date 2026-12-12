@@ -1409,19 +1409,10 @@ describe("ProjectPage.svelte", () => {
       rawIssues[1],
     );
 
-    // Check Assigned to me -> filters to issues assigned to current user (#42 only)
+    // Check Assigned to me -> filters client-side to issues assigned to current user (#42 only) without semantic search
     await fireEvent.click(checkbox);
     expect(checkbox.checked).toBe(true);
-    await waitFor(() => {
-      expect(loadGithubIssues).toHaveBeenCalledWith({
-        owner: "acme",
-        repo: "klingkrunk",
-        query: "is:open assignee:@me",
-        connectorId: "gh-1",
-        projectId: githubProject.id,
-        maxResults: 100,
-      });
-    });
+    expect(loadGithubIssues).toHaveBeenCalledTimes(1);
 
     await waitFor(() => {
       const filteredRows = within(panel).getAllByTestId("project-issue-item");
@@ -1431,6 +1422,7 @@ describe("ProjectPage.svelte", () => {
 
     // Uncheck Assigned to me -> restores full open list
     await fireEvent.click(checkbox);
+    expect(loadGithubIssues).toHaveBeenCalledTimes(1);
     await waitFor(() => {
       expect(within(panel).getAllByTestId("project-issue-item")).toHaveLength(
         2,

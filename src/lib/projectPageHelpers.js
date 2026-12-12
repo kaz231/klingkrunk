@@ -926,9 +926,7 @@ export function prepareProjectGithubIssues(
   return issues
     .filter(isOpenGithubIssue)
     .filter((issue) =>
-      assignedToMe && currentLogin
-        ? isIssueAssignedToLogin(issue, currentLogin)
-        : true,
+      assignedToMe ? isIssueAssignedToLogin(issue, currentLogin) : true,
     )
     .map((issue) =>
       formatProjectGithubIssueItem(issue, { tasks, projectId, repoPair }),
