@@ -9,6 +9,7 @@ import {
   PROJECT_OVERVIEW_TAB_ID,
   PROJECT_SETTINGS_TAB_ID,
   PROJECT_SPECS_TAB_ID,
+  PROJECT_TAB_KIND,
   buildLocalBranchOptions,
   buildProjectActionMenuItems,
   buildProjectExtraTabs,
@@ -16,6 +17,8 @@ import {
   buildProjectNewTabMenuItems,
   buildProjectPageInfo,
   buildProjectSpecItemMenuItems,
+  clearIssueTabGenerating,
+  enrichProjectTabs,
   extractGithubLoginFromAccountName,
   filterArchivedTasksForProject,
   filterIssueSpecsForProject,
@@ -38,6 +41,7 @@ import {
   prepareProjectGithubIssues,
   resolveActionErrorMessage,
   resolveProjectGithubConnector,
+  setIssueTabGenerating,
   sortArchivedTasksNewestFirst,
 } from "./projectPageHelpers.js";
 import {
@@ -1032,5 +1036,95 @@ describe("Project Specs tab helpers", () => {
     expect(disabledItems[0].disabled).toBe(true);
     expect(disabledItems[1].disabled).toBe(true);
     expect(disabledItems[3].disabled).toBe(true);
+  });
+});
+
+describe("Issue Spec tab generation state helpers", () => {
+  it("tracks, isolates, and clears per-tab generation state across transitions", () => {
+    let state = {};
+
+    // Guards invalid tab ids and preserves reference on no-op transitions
+    expect(setIssueTabGenerating(state, null, true)).toBe(state);
+    expect(setIssueTabGenerating(state, "", false)).toBe(state);
+    expect(clearIssueTabGenerating(state, "tab-1")).toBe(state);
+
+    // Start generation on tab-1
+    state = setIssueTabGenerating(state, "tab-1", true);
+    expect(state).toEqual({ "tab-1": true });
+    expect(setIssueTabGenerating(state, "tab-1", true)).toBe(state);
+
+    // Start generation on tab-2 independently
+    state = setIssueTabGenerating(state, "tab-2", true);
+    expect(state).toEqual({ "tab-1": true, "tab-2": true });
+
+    // Finish/fail/cancel generation on tab-1 stops only tab-1
+    state = setIssueTabGenerating(state, "tab-1", false);
+    expect(state).toEqual({ "tab-2": true });
+
+    // Closing tab-2 clears its tracked generation state
+    state = clearIssueTabGenerating(state, "tab-2");
+    expect(state).toEqual({});
+  });
+
+  it("enriches issue spec tabs with resolved titles and per-tab generating flags", () => {
+    expect(enrichProjectTabs()).toEqual([]);
+
+    const tabs = [
+      { id: "term-1", title: "zsh", kind: PROJECT_TAB_KIND.TERMINAL },
+      {
+        id: "spec-tab-1",
+        specId: 101,
+        title: "Old Title",
+        kind: PROJECT_TAB_KIND.ISSUE_SPEC,
+      },
+      {
+        id: "spec-tab-2",
+        specId: 101,
+        title: "Old Title",
+        kind: PROJECT_TAB_KIND.ISSUE_SPEC,
+      },
+      {
+        id: "spec-tab-3",
+        specId: 999,
+        title: "Missing Spec",
+        kind: PROJECT_TAB_KIND.ISSUE_SPEC,
+      },
+    ];
+
+    const enriched = enrichProjectTabs({
+      tabs,
+      issueSpecs: [{ id: 101, title: "Updated Spec Title" }],
+      generatingByTabId: { "spec-tab-1": true },
+      draftsByTabId: {
+        "spec-tab-1": { generating: false },
+        "spec-tab-2": { generating: false },
+        "spec-tab-3": { generating: true },
+      },
+    });
+
+    expect(enriched).toEqual([
+      { id: "term-1", title: "zsh", kind: PROJECT_TAB_KIND.TERMINAL },
+      {
+        id: "spec-tab-1",
+        specId: 101,
+        title: "Updated Spec Title",
+        kind: PROJECT_TAB_KIND.ISSUE_SPEC,
+        generating: true,
+      },
+      {
+        id: "spec-tab-2",
+        specId: 101,
+        title: "Updated Spec Title",
+        kind: PROJECT_TAB_KIND.ISSUE_SPEC,
+        generating: false,
+      },
+      {
+        id: "spec-tab-3",
+        specId: 999,
+        title: "Missing Spec",
+        kind: PROJECT_TAB_KIND.ISSUE_SPEC,
+        generating: true,
+      },
+    ]);
   });
 });

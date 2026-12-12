@@ -1,5 +1,5 @@
 <script>
-  import { onDestroy } from "svelte";
+  import { onDestroy, untrack } from "svelte";
   import { onIssueDraftProgress } from "../api/events.js";
   import { cancelIssueDraft, generateIssueDraft } from "../api/issueSpecs.js";
   import { formatAgentLabel } from "../codingAgents.js";
@@ -38,6 +38,7 @@
     onDelete,
     onOpenSettings,
     onIssueCreated,
+    onGeneratingChange,
   } = $props();
 
   let localDraft = $state(createSpecTabDraftState());
@@ -45,6 +46,7 @@
 
   let disposed = false;
   let specEpoch = 0;
+  let lastReportedGenerating = false;
 
   let isTabMode = $derived(Boolean(tabId && tabStore));
   let draftState = $derived(
@@ -125,8 +127,22 @@
     });
   });
 
+  $effect(() => {
+    const isGenerating = generating;
+    if (isGenerating !== lastReportedGenerating) {
+      lastReportedGenerating = isGenerating;
+      untrack(() => {
+        onGeneratingChange?.(isGenerating);
+      });
+    }
+  });
+
   onDestroy(() => {
     disposed = true;
+    if (lastReportedGenerating) {
+      lastReportedGenerating = false;
+      onGeneratingChange?.(false);
+    }
   });
 
   let lastSpecId = null;

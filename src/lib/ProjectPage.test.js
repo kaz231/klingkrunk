@@ -1883,4 +1883,207 @@ describe("ProjectPage.svelte", () => {
       ).toBeNull();
     });
   });
+
+  it("pulses issue spec tab icons during draft generation/regeneration, isolates multiple tabs, persists across tab switches, and clears on stop/close", async () => {
+    const pendingDrafts = [];
+    mockGenerateIssueDraft.mockImplementation(
+      () =>
+        new Promise((resolve, reject) => {
+          pendingDrafts.push({ resolve, reject });
+        }),
+    );
+
+    const terminalsStore = createTerminalsStore();
+    render(ProjectPage, {
+      props: {
+        project: { ...sampleProject, issue_source: "github" },
+        gitInfo: { is_repo: true, branch: "main", is_detached: false },
+        issueSpecs: sampleSpecs,
+        atlassianStatus: { status: "connected", has_jira_write_scope: true },
+        githubAccounts: [
+          { id: "gh-1", status: "connected", account_name: "octocat" },
+        ],
+      },
+      context: new Map([[TERMINALS_CONTEXT_KEY, terminalsStore]]),
+    });
+
+    const tablist = screen.getByRole("tablist", { name: "Project tabs" });
+    const getTabIcon = (name) =>
+      within(within(tablist).getByRole("tab", { name })).getByTestId(
+        "issue-spec-tab-icon",
+      );
+    const activePanel = () => {
+      const panels = screen
+        .getAllByTestId("project-issue-spec-panel")
+        .filter((el) => !el.classList.contains("hidden"));
+      expect(panels).toHaveLength(1);
+      return panels[0];
+    };
+
+    // Open two issue spec tabs in the same project
+    const tab1 = terminalsStore.openProjectIssueTab(
+      sampleProject,
+      sampleSpecs[0],
+    );
+    const tab2 = terminalsStore.openProjectIssueTab(
+      sampleProject,
+      sampleSpecs[1],
+    );
+    expect(tab1).toBeTruthy();
+    expect(tab2).toBeTruthy();
+
+    await waitFor(() => {
+      expect(
+        within(tablist).getByRole("tab", { name: "Backend Story Spec" }),
+      ).toBeTruthy();
+      expect(
+        within(tablist).getByRole("tab", { name: "GitHub Bug Spec" }),
+      ).toBeTruthy();
+    });
+
+    // Initially neither tab icon is pulsing
+    expect(
+      getTabIcon("Backend Story Spec").classList.contains("animate-pulse"),
+    ).toBe(false);
+    expect(
+      getTabIcon("GitHub Bug Spec").classList.contains("animate-pulse"),
+    ).toBe(false);
+
+    // Start generation on tab1 (Backend Story Spec)
+    terminalsStore.selectProjectTab(sampleProject.id, tab1.id);
+    await waitFor(() => {
+      expect(activePanel().getAttribute("data-tab-id")).toBe(tab1.id);
+    });
+    await fireEvent.input(
+      within(activePanel()).getByLabelText("Describe the task"),
+      {
+        target: { value: "Add login rate limit" },
+      },
+    );
+    await fireEvent.click(
+      within(activePanel()).getByRole("button", { name: "Generate Draft" }),
+    );
+
+    await waitFor(() => {
+      expect(
+        getTabIcon("Backend Story Spec").classList.contains("animate-pulse"),
+      ).toBe(true);
+    });
+    expect(
+      getTabIcon("GitHub Bug Spec").classList.contains("animate-pulse"),
+    ).toBe(false);
+
+    // Switch to Overview and then to tab2 -> tab1 keeps pulsing while tab2 stays static
+    await fireEvent.click(
+      within(tablist).getByRole("tab", { name: "Overview" }),
+    );
+    expect(
+      getTabIcon("Backend Story Spec").classList.contains("animate-pulse"),
+    ).toBe(true);
+
+    await fireEvent.click(
+      within(tablist).getByRole("tab", { name: "GitHub Bug Spec" }),
+    );
+    expect(
+      getTabIcon("Backend Story Spec").classList.contains("animate-pulse"),
+    ).toBe(true);
+    expect(
+      getTabIcon("GitHub Bug Spec").classList.contains("animate-pulse"),
+    ).toBe(false);
+
+    // Start generation on tab2 as well -> both pulse independently
+    await fireEvent.input(
+      within(activePanel()).getByLabelText("Describe the task"),
+      {
+        target: { value: "Fix empty submit crash" },
+      },
+    );
+    await fireEvent.click(
+      within(activePanel()).getByRole("button", { name: "Generate Draft" }),
+    );
+    await waitFor(() => {
+      expect(
+        getTabIcon("GitHub Bug Spec").classList.contains("animate-pulse"),
+      ).toBe(true);
+    });
+
+    // Resolve tab1 generation -> tab1 stops pulsing while tab2 keeps pulsing
+    pendingDrafts[0].resolve({
+      title: "Draft: Add login rate limit",
+      description: "Details",
+    });
+    await waitFor(() => {
+      expect(
+        getTabIcon("Backend Story Spec").classList.contains("animate-pulse"),
+      ).toBe(false);
+    });
+    expect(
+      getTabIcon("GitHub Bug Spec").classList.contains("animate-pulse"),
+    ).toBe(true);
+
+    // Fail tab2 generation -> tab2 stops pulsing
+    pendingDrafts[1].reject(new Error("Agent failed"));
+    await waitFor(() => {
+      expect(
+        getTabIcon("GitHub Bug Spec").classList.contains("animate-pulse"),
+      ).toBe(false);
+    });
+
+    // Regenerate on tab1 -> pulses again, then Cancel stops pulsing
+    await fireEvent.click(
+      within(tablist).getByRole("tab", { name: "Backend Story Spec" }),
+    );
+    await fireEvent.click(
+      within(activePanel()).getByRole("button", { name: "Regenerate" }),
+    );
+    await waitFor(() => {
+      expect(
+        getTabIcon("Backend Story Spec").classList.contains("animate-pulse"),
+      ).toBe(true);
+    });
+    await fireEvent.click(
+      within(activePanel()).getByRole("button", { name: "Cancel" }),
+    );
+    await waitFor(() => {
+      expect(
+        getTabIcon("Backend Story Spec").classList.contains("animate-pulse"),
+      ).toBe(false);
+    });
+
+    // Start generation on tab2 and close tab2 while generating -> clears state & cancels
+    await fireEvent.click(
+      within(tablist).getByRole("tab", { name: "GitHub Bug Spec" }),
+    );
+    await fireEvent.click(
+      within(activePanel()).getByRole("button", { name: "Generate Draft" }),
+    );
+    await waitFor(() => {
+      expect(
+        getTabIcon("GitHub Bug Spec").classList.contains("animate-pulse"),
+      ).toBe(true);
+    });
+
+    await fireEvent.click(
+      within(tablist).getByRole("button", {
+        name: "Close GitHub Bug Spec tab",
+      }),
+    );
+    await waitFor(() => {
+      expect(
+        within(tablist).queryByRole("tab", { name: "GitHub Bug Spec" }),
+      ).toBeNull();
+    });
+    expect(mockCancelIssueDraft).toHaveBeenCalledTimes(2);
+
+    // Reopening the closed spec starts clean (not pulsing)
+    terminalsStore.openProjectIssueTab(sampleProject, sampleSpecs[1]);
+    await waitFor(() => {
+      expect(
+        within(tablist).getByRole("tab", { name: "GitHub Bug Spec" }),
+      ).toBeTruthy();
+    });
+    expect(
+      getTabIcon("GitHub Bug Spec").classList.contains("animate-pulse"),
+    ).toBe(false);
+  });
 });

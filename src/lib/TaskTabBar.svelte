@@ -76,12 +76,17 @@
         class="flex cursor-pointer items-center gap-ui-1-5 focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:outline-none"
       >
         {#if tab.kind === PROJECT_TAB_KIND.ISSUE_SPEC}
+          {@const isGenerating = Boolean(tab.generating)}
           <svg
             viewBox="0 0 16 16"
             fill="none"
             stroke="currentColor"
             stroke-width="1.5"
-            class="size-3.5 shrink-0 text-accent-secondary-hover"
+            data-testid="issue-spec-tab-icon"
+            data-generating={isGenerating ? "true" : "false"}
+            class="size-ui-3-5 shrink-0 text-accent-secondary-hover {isGenerating
+              ? 'animate-pulse'
+              : ''}"
             aria-hidden="true"
           >
             <circle cx="8" cy="8" r="5.5" />

@@ -1,5 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/svelte";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@testing-library/svelte";
 import TaskTabBar from "./TaskTabBar.svelte";
 import { PROJECT_TAB_KIND } from "./projectPageHelpers.js";
 import { DEFAULT_TAB_ID } from "./stores/terminalsStore.svelte.js";
@@ -138,5 +144,86 @@ describe("TaskTabBar", () => {
     await fireEvent.click(screen.getByTestId("project-new-tab-trigger"));
     await fireEvent.click(screen.getByRole("menuitem", { name: "Terminal" }));
     expect(onSelectTerminal).toHaveBeenCalledTimes(1);
+  });
+
+  it("pulses only generating issue spec tab icons, persists across tab switches, and stops when finished", async () => {
+    const { rerender } = render(TaskTabBar, {
+      tabs: [
+        {
+          id: "i1",
+          title: "Bug Spec",
+          kind: PROJECT_TAB_KIND.ISSUE_SPEC,
+          generating: true,
+        },
+        {
+          id: "i2",
+          title: "Story Spec",
+          kind: PROJECT_TAB_KIND.ISSUE_SPEC,
+          generating: false,
+        },
+      ],
+      activeTabId: "i1",
+      ariaLabel: "Project tabs",
+    });
+
+    const getIcon = (tabName) =>
+      within(screen.getByRole("tab", { name: tabName })).getByTestId(
+        "issue-spec-tab-icon",
+      );
+
+    expect(getIcon("Bug Spec").getAttribute("data-generating")).toBe("true");
+    expect(getIcon("Bug Spec").classList.contains("animate-pulse")).toBe(true);
+    expect(getIcon("Story Spec").getAttribute("data-generating")).toBe("false");
+    expect(getIcon("Story Spec").classList.contains("animate-pulse")).toBe(
+      false,
+    );
+
+    // Switching activeTabId to Overview keeps the generating issue spec tab pulsing
+    await rerender({
+      tabs: [
+        {
+          id: "i1",
+          title: "Bug Spec",
+          kind: PROJECT_TAB_KIND.ISSUE_SPEC,
+          generating: true,
+        },
+        {
+          id: "i2",
+          title: "Story Spec",
+          kind: PROJECT_TAB_KIND.ISSUE_SPEC,
+          generating: false,
+        },
+      ],
+      activeTabId: DEFAULT_TAB_ID,
+      ariaLabel: "Project tabs",
+    });
+
+    expect(getIcon("Bug Spec").classList.contains("animate-pulse")).toBe(true);
+    expect(getIcon("Story Spec").classList.contains("animate-pulse")).toBe(
+      false,
+    );
+
+    // Stopping generation removes animate-pulse
+    await rerender({
+      tabs: [
+        {
+          id: "i1",
+          title: "Bug Spec",
+          kind: PROJECT_TAB_KIND.ISSUE_SPEC,
+          generating: false,
+        },
+        {
+          id: "i2",
+          title: "Story Spec",
+          kind: PROJECT_TAB_KIND.ISSUE_SPEC,
+          generating: false,
+        },
+      ],
+      activeTabId: DEFAULT_TAB_ID,
+      ariaLabel: "Project tabs",
+    });
+
+    expect(getIcon("Bug Spec").getAttribute("data-generating")).toBe("false");
+    expect(getIcon("Bug Spec").classList.contains("animate-pulse")).toBe(false);
   });
 });

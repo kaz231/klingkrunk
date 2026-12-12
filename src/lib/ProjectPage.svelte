@@ -22,13 +22,15 @@
     PROJECT_ISSUES_TAB_ID,
     PROJECT_SETTINGS_TAB_ID,
     PROJECT_SPECS_TAB_ID,
-    PROJECT_TAB_KIND,
     buildProjectExtraTabs,
     buildProjectNewTabMenuItems,
     buildProjectPageInfo,
+    clearIssueTabGenerating,
+    enrichProjectTabs,
     prepareArchivedTasks,
     resolveActionErrorMessage,
     resolveProjectGithubConnector,
+    setIssueTabGenerating,
   } from "./projectPageHelpers.js";
 
   let {
@@ -91,6 +93,7 @@
   let archivedLoading = $state(false);
   let archivedError = $state("");
   let loadedArchivedProjectId = $state(null);
+  let generatingIssueTabs = $state({});
   let lastProjectId = null;
   let lastGitRefreshProjectId = null;
   let issueSourceSaveSeq = 0;
@@ -120,10 +123,11 @@
     terminalsStore.getProjectIssueTabs(project?.id ?? null),
   );
   let tabs = $derived(
-    terminalsStore.getProjectAllTabs(project?.id ?? null).map((tab) => {
-      if (tab.kind !== PROJECT_TAB_KIND.ISSUE_SPEC) return tab;
-      const resolved = issueSpecs.find((s) => s.id === tab.specId);
-      return resolved ? { ...tab, title: resolved.title } : tab;
+    enrichProjectTabs({
+      tabs: terminalsStore.getProjectAllTabs(project?.id ?? null),
+      issueSpecs,
+      generatingByTabId: generatingIssueTabs,
+      draftsByTabId: terminalsStore.issueTabDrafts,
     }),
   );
   let activeTabId = $derived(
@@ -226,6 +230,7 @@
       archivedLoading = false;
       archivedError = "";
       loadedArchivedProjectId = null;
+      generatingIssueTabs = {};
     }
     if (
       projectId !== null &&
@@ -407,13 +412,26 @@
     }
   }
 
+  function handleIssueTabGeneratingChange(tabId, isGenerating) {
+    generatingIssueTabs = setIssueTabGenerating(
+      generatingIssueTabs,
+      tabId,
+      isGenerating,
+    );
+  }
+
   async function handleCloseTab(tabId) {
+    generatingIssueTabs = clearIssueTabGenerating(generatingIssueTabs, tabId);
     terminalsStore.closeTab(tabId);
   }
 
   async function handleDeleteSpec(specId) {
     const matchingTabs = issueTabs.filter((tab) => tab.specId === specId);
     for (const tab of matchingTabs) {
+      generatingIssueTabs = clearIssueTabGenerating(
+        generatingIssueTabs,
+        tab.id,
+      );
       await terminalsStore.cancelIssueTabGeneration(tab.id);
     }
     const deleted = await onDeleteIssueSpec?.(specId);
@@ -586,6 +604,8 @@
           {atlassianConnected}
           {atlassianHasWriteScope}
           {githubConnected}
+          onGeneratingChange={(isGenerating) =>
+            handleIssueTabGeneratingChange(issueTab.id, isGenerating)}
           onEdit={onEditIssueSpec
             ? () => onEditIssueSpec(resolvedSpec)
             : undefined}
