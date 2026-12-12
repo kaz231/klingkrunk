@@ -63,7 +63,6 @@
           projectId: project?.id ?? null,
           projectPath,
           connectorId: resolvedGithubAccount?.id ?? null,
-          assignedToMe,
         })
       : null,
   );
@@ -85,7 +84,6 @@
 
   async function fetchProjectIssues({
     targetProject = project,
-    filterAssignedToMe = assignedToMe,
     connector = resolvedGithubAccount,
     targetKey = desiredIssuesKey,
   } = {}) {
@@ -112,13 +110,10 @@
         loadedIssuesKey = targetKey;
         return;
       }
-      const query = filterAssignedToMe
-        ? GITHUB_PROJECT_ISSUES_QUERY.ASSIGNED_TO_ME
-        : GITHUB_PROJECT_ISSUES_QUERY.OPEN;
       const results = await loadGithubIssues({
         owner: pair[0],
         repo: pair[1],
-        query,
+        query: GITHUB_PROJECT_ISSUES_QUERY.OPEN,
         connectorId: connector.id ?? null,
         projectId: targetProjectId,
         maxResults: 100,
@@ -158,19 +153,18 @@
     const normalized = Boolean(nextChecked);
     if (normalized === assignedToMe) return;
     assignedToMe = normalized;
-    error = "";
-    if (githubConnected && project?.id != null) {
-      const nextKey = buildProjectIssuesRequestKey({
-        projectId: project.id,
-        projectPath,
-        connectorId: resolvedGithubAccount?.id ?? null,
-        assignedToMe: normalized,
-      });
+    if (
+      error &&
+      githubConnected &&
+      project?.id != null &&
+      desiredIssuesKey !== null &&
+      !loading
+    ) {
+      error = "";
       fetchProjectIssues({
         targetProject: project,
-        filterAssignedToMe: normalized,
         connector: resolvedGithubAccount,
-        targetKey: nextKey,
+        targetKey: desiredIssuesKey,
       });
     }
   }
@@ -207,7 +201,6 @@
       untrack(() => {
         fetchProjectIssues({
           targetProject: project,
-          filterAssignedToMe: assignedToMe,
           connector: resolvedGithubAccount,
           targetKey: desiredIssuesKey,
         });

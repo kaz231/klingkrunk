@@ -231,15 +231,19 @@ pub const ALLOWED_TOOLS: &[&str] = &[
     "actions_run_trigger",
 ];
 
+const TOOL_LIST_ISSUES: &str = "list_issues";
+const TOOL_SEARCH_ISSUES: &str = "search_issues";
 const TOOL_ISSUE_WRITE: &str = "issue_write";
 const TOOL_CREATE_ISSUE: &str = "create_issue";
 const TOOL_UPDATE_ISSUE_STATUS: &str = "update_issue_status";
+const DEFAULT_OPEN_ISSUES_QUERY: &str = "is:open";
+const GITHUB_ISSUE_STATE_OPEN: &str = "OPEN";
 
 /// Internal GitHub MCP tools needed by KlingKrunk's own automation (not exposed in `ALLOWED_TOOLS`).
 const INTERNAL_MCP_TOOLS: &[&str] = &[
     "list_pull_requests",
-    "list_issues",
-    "search_issues",
+    TOOL_LIST_ISSUES,
+    TOOL_SEARCH_ISSUES,
     "issue_read",
     TOOL_ISSUE_WRITE,
     TOOL_CREATE_ISSUE,
@@ -1990,6 +1994,10 @@ pub async fn list_project_github_repos(
     .map_err(|e| e.to_string())
 }
 
+fn is_default_open_issues_query(trimmed_query: &str) -> bool {
+    trimmed_query.is_empty() || trimmed_query.eq_ignore_ascii_case(DEFAULT_OPEN_ISSUES_QUERY)
+}
+
 pub async fn search_github_issues_with_endpoints(
     http: &reqwest::Client,
     conn_mutex: &Mutex<rusqlite::Connection>,
@@ -2044,25 +2052,36 @@ pub async fn search_github_issues_with_endpoints_and_sink(
                 }]);
             }
 
-            if trimmed.is_empty() {
+            if is_default_open_issues_query(&trimmed) {
                 let list_args = json!({
                     "owner": owner,
                     "repo": repo,
-                    "state": "OPEN",
+                    "state": GITHUB_ISSUE_STATE_OPEN,
                     "perPage": per_page,
                 });
-                match session.call_tool("list_issues", list_args).await {
+                match session.call_tool(TOOL_LIST_ISSUES, list_args).await {
                     Ok(val) => return Ok(parse_github_issue_list(&val, &repo_full)),
                     Err(err) if is_github_credentials_expired_error(&err) => return Err(err),
-                    Err(_) => {
+                    Err(list_err) => {
                         // Fall back to search_issues if list_issues isn't supported or errors
                         let search_args = json!({
-                            "query": format!("repo:{repo_full} is:issue is:open"),
+                            "query": format!("repo:{repo_full} is:issue {DEFAULT_OPEN_ISSUES_QUERY}"),
                             "perPage": per_page,
                             "page": 1,
                         });
-                        let val = session.call_tool("search_issues", search_args).await?;
-                        return Ok(parse_github_issue_list(&val, &repo_full));
+                        match session.call_tool(TOOL_SEARCH_ISSUES, search_args).await {
+                            Ok(val) => return Ok(parse_github_issue_list(&val, &repo_full)),
+                            Err(search_err)
+                                if is_github_credentials_expired_error(&search_err) =>
+                            {
+                                return Err(search_err);
+                            }
+                            Err(search_err) => {
+                                return Err(format!(
+                                    "Failed to load open GitHub issues via {TOOL_LIST_ISSUES} ({list_err}); fallback {TOOL_SEARCH_ISSUES} failed ({search_err})"
+                                ));
+                            }
+                        }
                     }
                 }
             }
@@ -2084,7 +2103,7 @@ pub async fn search_github_issues_with_endpoints_and_sink(
                 "perPage": per_page,
                 "page": 1,
             });
-            let val = session.call_tool("search_issues", search_args).await?;
+            let val = session.call_tool(TOOL_SEARCH_ISSUES, search_args).await?;
             Ok(parse_github_issue_list(&val, &repo_full))
         }
     })
@@ -5505,6 +5524,383 @@ mod tests {
         {
             let guard = conn_mutex.lock().unwrap();
             let rec = get_connector(&guard, "github:99").unwrap().unwrap();
+            assert_eq!(rec.status, "error");
+        }
+    }
+
+    #[test]
+    fn search_github_issues_routes_open_queries_to_list_issues_and_preserves_errors() {
+        use crate::db::{add_project, init_schema};
+        use crate::mcp_client::HttpResponseData;
+        use std::sync::{Arc, Mutex as StdMutex};
+
+        let base = crate::test_support::tempdir().unwrap();
+        let repo_dir = base.path().join("gh-issues-repo");
+        std::fs::create_dir_all(&repo_dir).unwrap();
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+        let project = add_project(&conn, repo_dir.to_str().unwrap()).unwrap();
+        let conn_mutex = StdMutex::new(conn);
+
+        let seed_connected = || {
+            let guard = conn_mutex.lock().unwrap();
+            let rec = ConnectorRecord {
+                id: "github:1".to_string(),
+                provider: PROVIDER_ID.to_string(),
+                endpoint: MCP_ENDPOINT.to_string(),
+                status: "connected".to_string(),
+                account_name: Some("octocat".to_string()),
+                account_email: None,
+                account_id: Some("1".to_string()),
+                scope: Some("repo".to_string()),
+                tenant_id: None,
+                tenant_name: None,
+                tenant_url: None,
+                sites_json: None,
+                client_id: Some("cid".to_string()),
+                client_secret: None,
+                access_token: Some("ghu_valid".to_string()),
+                refresh_token: None,
+                token_expires_at: Some(9_999_999_999),
+                last_error: None,
+                updated_at: String::new(),
+                created_at: String::new(),
+            };
+            upsert_connector(&guard, &rec).unwrap();
+            set_project_github_connector(&guard, project.id, Some(&rec.id)).unwrap();
+        };
+        seed_connected();
+
+        type ToolOutcome = Result<Value, (reqwest::StatusCode, String)>;
+        let tool_calls: Arc<StdMutex<Vec<(String, Value)>>> = Arc::new(StdMutex::new(Vec::new()));
+        let list_outcome: Arc<StdMutex<ToolOutcome>> = Arc::new(StdMutex::new(Ok(json!([
+            {
+                "number": 101,
+                "title": "Listed open issue",
+                "state": "open",
+                "assignee": { "login": "octocat" },
+                "labels": [{ "name": "bug" }],
+                "html_url": "https://github.com/acme/app/issues/101"
+            }
+        ]))));
+        let search_outcome: Arc<StdMutex<ToolOutcome>> =
+            Arc::new(StdMutex::new(Ok(json!({ "items": [] }))));
+
+        let tool_calls_ref = tool_calls.clone();
+        let list_outcome_ref = list_outcome.clone();
+        let search_outcome_ref = search_outcome.clone();
+
+        let transport = HttpFallbackTransport(Arc::new(move |req: reqwest::Request| {
+            let tool_calls_ref = tool_calls_ref.clone();
+            let list_outcome_ref = list_outcome_ref.clone();
+            let search_outcome_ref = search_outcome_ref.clone();
+            Box::pin(async move {
+                if *req.method() != reqwest::Method::POST {
+                    return Ok(HttpResponseData {
+                        status: reqwest::StatusCode::OK,
+                        headers: Default::default(),
+                        body: Vec::new(),
+                    });
+                }
+                let body_bytes = req.body().and_then(|b| b.as_bytes()).unwrap_or(b"{}");
+                let rpc: Value = serde_json::from_slice(body_bytes).unwrap();
+                let rpc_method = rpc.get("method").and_then(|v| v.as_str()).unwrap_or("");
+                let id = rpc.get("id").cloned().unwrap_or(json!(1));
+                match rpc_method {
+                    "initialize" => Ok(HttpResponseData {
+                        status: reqwest::StatusCode::OK,
+                        headers: Default::default(),
+                        body: json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": { "protocolVersion": "2024-11-05", "capabilities": {} }
+                        })
+                        .to_string()
+                        .into_bytes(),
+                    }),
+                    "tools/call" => {
+                        let params = rpc.get("params").cloned().unwrap_or(json!({}));
+                        let tool = params
+                            .get("name")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string();
+                        let args = params.get("arguments").cloned().unwrap_or(json!({}));
+                        tool_calls_ref.lock().unwrap().push((tool.clone(), args));
+
+                        let outcome = if tool == "list_issues" {
+                            list_outcome_ref.lock().unwrap().clone()
+                        } else {
+                            search_outcome_ref.lock().unwrap().clone()
+                        };
+
+                        match outcome {
+                            Ok(payload) => Ok(HttpResponseData {
+                                status: reqwest::StatusCode::OK,
+                                headers: Default::default(),
+                                body: json!({
+                                    "jsonrpc": "2.0",
+                                    "id": id,
+                                    "result": {
+                                        "content": [{ "type": "text", "text": payload.to_string() }]
+                                    }
+                                })
+                                .to_string()
+                                .into_bytes(),
+                            }),
+                            Err((status, message)) => {
+                                if status == reqwest::StatusCode::OK {
+                                    Ok(HttpResponseData {
+                                        status,
+                                        headers: Default::default(),
+                                        body: json!({
+                                            "jsonrpc": "2.0",
+                                            "id": id,
+                                            "result": {
+                                                "isError": true,
+                                                "content": [{ "type": "text", "text": message }]
+                                            }
+                                        })
+                                        .to_string()
+                                        .into_bytes(),
+                                    })
+                                } else {
+                                    Ok(HttpResponseData {
+                                        status,
+                                        headers: Default::default(),
+                                        body: message.into_bytes(),
+                                    })
+                                }
+                            }
+                        }
+                    }
+                    _ => Ok(HttpResponseData {
+                        status: reqwest::StatusCode::OK,
+                        headers: Default::default(),
+                        body: json!({ "jsonrpc": "2.0", "id": id, "result": {} })
+                            .to_string()
+                            .into_bytes(),
+                    }),
+                }
+            })
+        }));
+
+        let endpoints = GithubEndpoints::default().with_http_fallback(Some(transport));
+        let http = reqwest::Client::new();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+
+        // 1. Both empty query and "is:open" route to list_issues and never call search_issues
+        for query in ["", "is:open", "  IS:OPEN  "] {
+            tool_calls.lock().unwrap().clear();
+            let issues = rt
+                .block_on(search_github_issues_with_endpoints(
+                    &http,
+                    &conn_mutex,
+                    GithubIssueSearchParams {
+                        owner: "acme",
+                        repo: "app",
+                        query,
+                        connector_id: Some("github:1"),
+                        project_id: Some(project.id),
+                        max_results: Some(100),
+                    },
+                    &endpoints,
+                ))
+                .unwrap();
+            assert_eq!(issues.len(), 1);
+            assert_eq!(issues[0].key, "#101");
+            assert_eq!(issues[0].summary, "Listed open issue");
+
+            let recorded = tool_calls.lock().unwrap();
+            assert_eq!(
+                recorded.len(),
+                1,
+                "query {query:?} must only call list_issues"
+            );
+            assert_eq!(recorded[0].0, "list_issues");
+            assert_eq!(
+                recorded[0].1,
+                json!({
+                    "owner": "acme",
+                    "repo": "app",
+                    "state": "OPEN",
+                    "perPage": 100,
+                })
+            );
+        }
+
+        // 2. When list_issues fails (non-auth) and fallback search_issues succeeds, returns fallback issues
+        tool_calls.lock().unwrap().clear();
+        *list_outcome.lock().unwrap() = Err((
+            reqwest::StatusCode::OK,
+            "unknown tool list_issues".to_string(),
+        ));
+        *search_outcome.lock().unwrap() = Ok(json!({
+            "items": [
+                {
+                    "number": 202,
+                    "title": "Fallback search issue",
+                    "state": "open",
+                    "html_url": "https://github.com/acme/app/issues/202"
+                }
+            ]
+        }));
+        let fallback_issues = rt
+            .block_on(search_github_issues_with_endpoints(
+                &http,
+                &conn_mutex,
+                GithubIssueSearchParams {
+                    owner: "acme",
+                    repo: "app",
+                    query: "is:open",
+                    connector_id: Some("github:1"),
+                    project_id: Some(project.id),
+                    max_results: Some(50),
+                },
+                &endpoints,
+            ))
+            .unwrap();
+        assert_eq!(fallback_issues.len(), 1);
+        assert_eq!(fallback_issues[0].key, "#202");
+        {
+            let recorded = tool_calls.lock().unwrap();
+            assert_eq!(recorded.len(), 2);
+            assert_eq!(recorded[0].0, "list_issues");
+            assert_eq!(recorded[1].0, "search_issues");
+            assert_eq!(
+                recorded[1].1,
+                json!({
+                    "query": "repo:acme/app is:issue is:open",
+                    "perPage": 50,
+                    "page": 1,
+                })
+            );
+        }
+
+        // 3. When both list_issues and fallback search_issues fail, preserves primary list_issues error
+        tool_calls.lock().unwrap().clear();
+        *list_outcome.lock().unwrap() = Err((
+            reqwest::StatusCode::INTERNAL_SERVER_ERROR,
+            "list_issues upstream 500".to_string(),
+        ));
+        *search_outcome.lock().unwrap() = Err((
+            reqwest::StatusCode::UNPROCESSABLE_ENTITY,
+            "422 Validation Failed".to_string(),
+        ));
+        let both_err = rt
+            .block_on(search_github_issues_with_endpoints(
+                &http,
+                &conn_mutex,
+                GithubIssueSearchParams {
+                    owner: "acme",
+                    repo: "app",
+                    query: "is:open",
+                    connector_id: Some("github:1"),
+                    project_id: Some(project.id),
+                    max_results: Some(25),
+                },
+                &endpoints,
+            ))
+            .unwrap_err();
+        assert!(both_err.contains("list_issues"));
+        assert!(both_err.contains("list_issues upstream 500"));
+        assert!(both_err.contains("search_issues"));
+        assert!(both_err.contains("422 Validation Failed"));
+
+        // 4. Non-default query routes directly to search_issues and surfaces its failure clearly
+        tool_calls.lock().unwrap().clear();
+        let search_only_err = rt
+            .block_on(search_github_issues_with_endpoints(
+                &http,
+                &conn_mutex,
+                GithubIssueSearchParams {
+                    owner: "acme",
+                    repo: "app",
+                    query: "oauth bug",
+                    connector_id: Some("github:1"),
+                    project_id: Some(project.id),
+                    max_results: Some(25),
+                },
+                &endpoints,
+            ))
+            .unwrap_err();
+        assert!(search_only_err.contains("422 Validation Failed"));
+        {
+            let recorded = tool_calls.lock().unwrap();
+            assert_eq!(recorded.len(), 1);
+            assert_eq!(recorded[0].0, "search_issues");
+            assert_eq!(
+                recorded[0].1,
+                json!({
+                    "query": "repo:acme/app is:issue oauth bug",
+                    "perPage": 25,
+                    "page": 1,
+                })
+            );
+        }
+
+        // 5. Fallback search_issues 401 after list_issues HTTP 500 still marks credentials expired
+        tool_calls.lock().unwrap().clear();
+        *search_outcome.lock().unwrap() = Err((
+            reqwest::StatusCode::UNAUTHORIZED,
+            "401 Unauthorized".to_string(),
+        ));
+        let fallback_401 = rt
+            .block_on(search_github_issues_with_endpoints(
+                &http,
+                &conn_mutex,
+                GithubIssueSearchParams {
+                    owner: "acme",
+                    repo: "app",
+                    query: "is:open",
+                    connector_id: Some("github:1"),
+                    project_id: Some(project.id),
+                    max_results: Some(25),
+                },
+                &endpoints,
+            ))
+            .unwrap_err();
+        assert!(fallback_401.contains("401 Unauthorized"));
+        {
+            let guard = conn_mutex.lock().unwrap();
+            let rec = get_connector(&guard, "github:1").unwrap().unwrap();
+            assert_eq!(rec.status, "error");
+        }
+
+        // 6. Credentials expired on list_issues returns immediately without calling search_issues
+        seed_connected();
+        tool_calls.lock().unwrap().clear();
+        *list_outcome.lock().unwrap() = Err((
+            reqwest::StatusCode::UNAUTHORIZED,
+            "401 Unauthorized".to_string(),
+        ));
+        let list_401 = rt
+            .block_on(search_github_issues_with_endpoints(
+                &http,
+                &conn_mutex,
+                GithubIssueSearchParams {
+                    owner: "acme",
+                    repo: "app",
+                    query: "is:open",
+                    connector_id: Some("github:1"),
+                    project_id: Some(project.id),
+                    max_results: Some(25),
+                },
+                &endpoints,
+            ))
+            .unwrap_err();
+        assert!(list_401.contains("401 Unauthorized"));
+        {
+            let recorded = tool_calls.lock().unwrap();
+            assert_eq!(recorded.len(), 1);
+            assert_eq!(recorded[0].0, "list_issues");
+        }
+        {
+            let guard = conn_mutex.lock().unwrap();
+            let rec = get_connector(&guard, "github:1").unwrap().unwrap();
             assert_eq!(rec.status, "error");
         }
     }

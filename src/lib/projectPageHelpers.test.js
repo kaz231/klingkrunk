@@ -875,6 +875,15 @@ describe("GitHub issues filtering, task matching, and formatting", () => {
     });
     expect(assigned.map((item) => item.key)).toEqual(["#42"]);
 
+    const assignedWithoutLogin = prepareProjectGithubIssues(issues, {
+      projectId: 1,
+      repoPair: ["acme", "web"],
+      tasks,
+      assignedToMe: true,
+      currentLogin: null,
+    });
+    expect(assignedWithoutLogin).toEqual([]);
+
     expect(
       formatProjectGithubIssueItem(
         { number: 9, summary: "  ", status: null, url: null },
