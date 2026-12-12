@@ -4,6 +4,7 @@
   const uid = $props.id();
   const draftTitleId = `${uid}-title`;
   const draftDescriptionId = `${uid}-description`;
+  const regenFeedbackId = `${uid}-regen-feedback`;
 
   let {
     draftTitle = $bindable(""),
@@ -60,24 +61,31 @@
     ></textarea>
   </div>
 
-  <div
-    class="flex flex-wrap items-center gap-ui-2 border-t border-border-subtle pt-ui-3"
-  >
-    <input
-      type="text"
-      bind:value={regenFeedback}
-      disabled={creating}
-      placeholder="Optional feedback to regenerate (e.g. 'add edge cases', 'make shorter')..."
-      class="min-w-0 flex-1 rounded-ui-lg border border-border-default bg-surface-canvas px-ui-3 py-ui-1-5 text-ui-xs text-text-primary placeholder-text-subtle focus:border-accent-primary focus:ring-1 focus:ring-focus-ring focus:outline-none"
-    />
-    <Button
-      variant={BUTTON_VARIANT.SECONDARY}
-      size={BUTTON_SIZE.SM}
-      onclick={() => onRegenerate?.()}
-      disabled={creating}
+  <div class="space-y-ui-1-5 border-t border-border-subtle pt-ui-3">
+    <label
+      for={regenFeedbackId}
+      class="block text-ui-xs font-medium text-text-secondary"
     >
-      Regenerate
-    </Button>
+      Feedback to regenerate
+    </label>
+    <div class="flex flex-wrap items-end gap-ui-2">
+      <textarea
+        id={regenFeedbackId}
+        rows="3"
+        bind:value={regenFeedback}
+        disabled={creating}
+        placeholder="Optional feedback to regenerate (e.g. 'add edge cases', 'make shorter')..."
+        class="min-w-0 flex-1 rounded-ui-lg border border-border-default bg-surface-canvas px-ui-3 py-ui-2 text-ui-xs text-text-primary placeholder-text-subtle focus:border-accent-primary focus:ring-1 focus:ring-focus-ring focus:outline-none disabled:opacity-60"
+      ></textarea>
+      <Button
+        variant={BUTTON_VARIANT.SECONDARY}
+        size={BUTTON_SIZE.SM}
+        onclick={() => onRegenerate?.()}
+        disabled={creating}
+      >
+        Regenerate
+      </Button>
+    </div>
   </div>
 
   <div class="flex items-center justify-end gap-ui-2 pt-ui-1">

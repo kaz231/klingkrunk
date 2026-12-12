@@ -609,9 +609,8 @@ describe("App.svelte performance & timer guards", () => {
       within(dialog).getByRole("button", { name: "Cancel" }),
     );
     expect(screen.queryByRole("dialog")).toBeNull();
-    expect(screen.getByLabelText("Describe the task").value).toBe(
-      "Protect API endpoints",
-    );
+    expect(screen.queryByLabelText("Describe the task")).toBeNull();
+    expect(screen.getByText("Generating issue draft...")).toBeTruthy();
     expect(
       invokeMock.mock.calls.some(([cmd]) => cmd === "cancel_issue_draft"),
     ).toBe(false);
@@ -1195,9 +1194,8 @@ describe("App.svelte performance & timer guards", () => {
       within(dialog).getByRole("button", { name: "Cancel" }),
     );
     expect(screen.queryByRole("dialog")).toBeNull();
-    expect(screen.getByLabelText("Describe the task").value).toBe(
-      "Guard back navigation",
-    );
+    expect(screen.queryByLabelText("Describe the task")).toBeNull();
+    expect(screen.getByText("Generating issue draft...")).toBeTruthy();
     expect(backBtn.disabled).toBe(false);
     expect(forwardBtn.disabled).toBe(true);
 

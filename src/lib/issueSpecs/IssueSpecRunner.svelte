@@ -71,7 +71,7 @@
   }
 
   /**
-   * Cancels any in-flight draft generation before exiting or switching specs.
+   * Cancels any in-flight draft generation before exiting, switching specs, or on user cancel.
    */
   export async function cancelActiveGeneration() {
     specEpoch += 1;
@@ -208,7 +208,7 @@
   }
 
   async function handleCancelGeneration() {
-    await sendCancelDraft(activeRequestId);
+    await cancelActiveGeneration();
   }
 
   async function handleApproveDraft() {
@@ -367,58 +367,60 @@
       </Alert>
     {/if}
 
-    <form onsubmit={handleFormSubmit} class="space-y-ui-3">
-      <div>
-        <label
-          for={taskDescId}
-          class="block text-ui-xs font-medium text-text-secondary"
-        >
-          Describe the task
-        </label>
-        <textarea
-          id={taskDescId}
-          rows="5"
-          bind:value={userDescription}
-          disabled={generating || creating}
-          placeholder="Describe what needs to be built, fixed, or changed..."
-          class="mt-ui-1-5 w-full rounded-ui-xl border border-border-default bg-surface-canvas px-ui-3-5 py-ui-2-5 text-ui-sm text-text-primary placeholder-text-subtle focus:border-accent-primary focus:ring-1 focus:ring-focus-ring focus:outline-none disabled:opacity-60"
-        ></textarea>
-      </div>
-
-      <div class="flex flex-wrap items-center justify-between gap-ui-3">
-        <label
-          class="flex cursor-pointer items-center gap-ui-2 text-ui-xs text-text-secondary"
-        >
-          <input
-            type="checkbox"
-            bind:checked={reviewDraftFirst}
+    {#if !generating && !draft}
+      <form onsubmit={handleFormSubmit} class="space-y-ui-3">
+        <div>
+          <label
+            for={taskDescId}
+            class="block text-ui-xs font-medium text-text-secondary"
+          >
+            Describe the task
+          </label>
+          <textarea
+            id={taskDescId}
+            rows="5"
+            bind:value={userDescription}
             disabled={generating || creating}
-            class="size-3.5 rounded-ui-sm border-border-default bg-surface-canvas text-accent-primary focus:ring-focus-ring"
-          />
-          <span>See a draft first before creating the issue</span>
-        </label>
+            placeholder="Describe what needs to be built, fixed, or changed..."
+            class="mt-ui-1-5 w-full rounded-ui-xl border border-border-default bg-surface-canvas px-ui-3-5 py-ui-2-5 text-ui-sm text-text-primary placeholder-text-subtle focus:border-accent-primary focus:ring-1 focus:ring-focus-ring focus:outline-none disabled:opacity-60"
+          ></textarea>
+        </div>
 
-        <Button
-          type="submit"
-          variant={BUTTON_VARIANT.PRIMARY}
-          size={BUTTON_SIZE.MD}
-          disabled={generating ||
-            creating ||
-            !userDescription.trim() ||
-            (!reviewDraftFirst && Boolean(mcpBlockedReason))}
-        >
-          {#if generating}
-            Generating...
-          {:else if creating}
-            Creating Issue...
-          {:else if reviewDraftFirst}
-            Generate Draft
-          {:else}
-            Generate & Create Issue
-          {/if}
-        </Button>
-      </div>
-    </form>
+        <div class="flex flex-wrap items-center justify-between gap-ui-3">
+          <label
+            class="flex cursor-pointer items-center gap-ui-2 text-ui-xs text-text-secondary"
+          >
+            <input
+              type="checkbox"
+              bind:checked={reviewDraftFirst}
+              disabled={generating || creating}
+              class="size-3.5 rounded-ui-sm border-border-default bg-surface-canvas text-accent-primary focus:ring-focus-ring"
+            />
+            <span>See a draft first before creating the issue</span>
+          </label>
+
+          <Button
+            type="submit"
+            variant={BUTTON_VARIANT.PRIMARY}
+            size={BUTTON_SIZE.MD}
+            disabled={generating ||
+              creating ||
+              !userDescription.trim() ||
+              (!reviewDraftFirst && Boolean(mcpBlockedReason))}
+          >
+            {#if generating}
+              Generating...
+            {:else if creating}
+              Creating Issue...
+            {:else if reviewDraftFirst}
+              Generate Draft
+            {:else}
+              Generate & Create Issue
+            {/if}
+          </Button>
+        </div>
+      </form>
+    {/if}
 
     {#if generating}
       <div
