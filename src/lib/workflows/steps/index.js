@@ -4,6 +4,7 @@ import { aiAgentStep } from "./aiAgent.js";
 import { commitPushStep } from "./commitPush.js";
 import {
   createPullRequestStep,
+  hasVisibleConflictSubWorkflow,
   hasVisibleReviewSubWorkflow,
 } from "./createPullRequest.js";
 import { githubMcpStep } from "./githubMcp.js";
@@ -19,6 +20,7 @@ import {
 import { updatePrDescriptionStep } from "./updatePrDescription.js";
 
 export {
+  hasVisibleConflictSubWorkflow,
   hasVisibleReviewSubWorkflow,
   isScriptStepType,
   SCRIPT_STEP_TYPES,

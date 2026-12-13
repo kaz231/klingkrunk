@@ -430,4 +430,59 @@ describe("duplicateWorkflowRequest", () => {
       "Fix:\n{script_output}",
     );
   });
+
+  it("deep-clones create_pr_config.conflict_sub_workflow independently of the original step", () => {
+    const originalStep = {
+      id: 42,
+      workflow_id: 9,
+      step_order: 0,
+      step_type: "create_pull_request",
+      label: "Open PR",
+      command: "",
+      create_pr_config: {
+        template_path: null,
+        custom_template: null,
+        prompt: "Open PR",
+        agent: "claude",
+        model: "claude-sonnet-4-5",
+        effort: "medium",
+        base_branch: "main",
+        draft: false,
+        review_sub_workflow: null,
+        conflict_sub_workflow: [
+          {
+            id: 43,
+            workflow_id: 9,
+            step_order: 0,
+            step_type: "ai_agent",
+            label: "Resolve Conflicts",
+            command: "",
+            config: {
+              agent: "claude",
+              model: "claude-sonnet-4-5",
+              effort: "high",
+              permission_mode: "acceptEdits",
+              sandbox: false,
+              interactive: false,
+              prompt: "Resolve merge conflicts.\n{conflict_context}",
+            },
+          },
+        ],
+      },
+    };
+
+    const cloned = cloneWorkflowStepForInput(originalStep);
+    expect(cloned.create_pr_config.conflict_sub_workflow).toHaveLength(1);
+    expect(cloned.create_pr_config.conflict_sub_workflow[0]).not.toHaveProperty(
+      "id",
+    );
+    expect(cloned.create_pr_config.conflict_sub_workflow[0].config.prompt).toBe(
+      "Resolve merge conflicts.\n{conflict_context}",
+    );
+
+    cloned.create_pr_config.conflict_sub_workflow[0].config.prompt = "Mutated";
+    expect(
+      originalStep.create_pr_config.conflict_sub_workflow[0].config.prompt,
+    ).toBe("Resolve merge conflicts.\n{conflict_context}");
+  });
 });

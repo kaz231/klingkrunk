@@ -424,6 +424,7 @@ mod tests {
                     draft: true,
                     review_sub_workflow: Vec::new(),
                     manual_sub_workflows: Vec::new(),
+                    conflict_sub_workflow: Vec::new(),
                 }),
                 update_pr_description_config: None,
                 js_script_config: None,

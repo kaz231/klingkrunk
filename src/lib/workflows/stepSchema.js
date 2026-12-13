@@ -81,6 +81,12 @@ export const SCRIPT_OUTPUT_PLACEHOLDER = "{script_output}";
 
 export const FAILURE_SUB_WORKFLOW_PLACEHOLDERS = [SCRIPT_OUTPUT_PLACEHOLDER];
 
+export const CONFLICT_CONTEXT_PLACEHOLDER = "{conflict_context}";
+
+export const CONFLICT_SUB_WORKFLOW_PLACEHOLDERS = [
+  CONFLICT_CONTEXT_PLACEHOLDER,
+];
+
 const MAX_U32 = 0xffffffff;
 
 /**
@@ -453,6 +459,10 @@ export function makeCreatePrStep(label = "", cfg = null, context = {}) {
     manualSubWorkflows: (cfg?.manual_sub_workflows ?? []).map((mw) =>
       makeManualSubWorkflow(mw, context),
     ),
+    conflictSubWorkflow: loadWorkflowSteps(
+      cfg?.conflict_sub_workflow ?? [],
+      context,
+    ),
     slackNotification: null,
   };
 }
@@ -761,6 +771,11 @@ function isStepValid(s) {
               sub.stepType !== "create_pull_request" &&
               isStepAndNotificationValid(sub),
           ),
+        ) &&
+        (s.conflictSubWorkflow ?? []).every(
+          (sub) =>
+            sub.stepType !== "create_pull_request" &&
+            isStepAndNotificationValid(sub),
         )
       );
     }
@@ -954,6 +969,9 @@ export function serializeWorkflowSteps(steps = []) {
             name: String(mw?.name ?? "").trim(),
             steps: serializeWorkflowSteps(mw?.steps ?? []),
           })),
+          conflict_sub_workflow: serializeWorkflowSteps(
+            s.conflictSubWorkflow ?? [],
+          ),
         },
       };
     }

@@ -687,4 +687,79 @@ describe("timelineGraph", () => {
       }
     }
   });
+
+  it("lays out conflict sub-workflow branches with conflict entry, sub-steps, and mergeability check edges", () => {
+    const task = {
+      id: 21,
+      worktree_name: "feat/conflict",
+      worktree_path: "/tmp/wt/21",
+      pr_url: "https://github.com/acme/app/pull/21",
+    };
+
+    const steps = [
+      {
+        step_key: "workflow_step_1",
+        step_type: "create_pull_request",
+        title: "Create PR",
+        status: "completed",
+      },
+      {
+        step_key: "conflict_1_step_0",
+        step_type: "pr_conflict",
+        title: "Merge Conflict · deadbee",
+        status: "completed",
+        config_json: JSON.stringify({
+          parent_step_key: "workflow_step_1",
+          conflict_run_id: 1,
+          head_sha: "deadbeef1234",
+          base_branch: "main",
+          pr_number: 21,
+        }),
+      },
+      {
+        step_key: "conflict_1_step_1",
+        step_type: "ai_agent",
+        title: "Resolve Conflicts",
+        status: "completed",
+      },
+      {
+        step_key: "conflict_1_step_2",
+        step_type: "mergeability_check",
+        title: "Check Mergeability",
+        status: "completed",
+      },
+    ];
+
+    const { nodes, edges } = buildTimelineGraph({
+      task,
+      steps,
+      telemetryByStep: { conflict_1_step_1: { cost_usd: 0.15 } },
+    });
+    const nodeById = new Map(nodes.map((n) => [n.id, n]));
+
+    expect(nodeById.get("conflict_1_step_0")?.type).toBe(
+      TIMELINE_NODE_TYPE.CONFLICT_ENTRY,
+    );
+    expect(nodeById.get("conflict_1_step_1")?.type).toBe(
+      TIMELINE_NODE_TYPE.REVIEW_STEP,
+    );
+    expect(nodeById.get("conflict_1_step_2")?.type).toBe(
+      TIMELINE_NODE_TYPE.REVIEW_STEP,
+    );
+    expect(nodeById.get("conflict_1_step_2")?.data.step.step_type).toBe(
+      "mergeability_check",
+    );
+
+    const branchEdge = edges.find((e) => e.target === "conflict_1_step_0");
+    expect(branchEdge?.source).toBe("workflow_step_1");
+    expect(branchEdge?.type).toBe(TIMELINE_EDGE_TYPE.CONFLICT_BRANCH);
+
+    const seqEdge1 = edges.find((e) => e.target === "conflict_1_step_1");
+    expect(seqEdge1?.source).toBe("conflict_1_step_0");
+    expect(seqEdge1?.type).toBe(TIMELINE_EDGE_TYPE.CONFLICT_SEQUENCE);
+
+    const seqEdge2 = edges.find((e) => e.target === "conflict_1_step_2");
+    expect(seqEdge2?.source).toBe("conflict_1_step_1");
+    expect(seqEdge2?.type).toBe(TIMELINE_EDGE_TYPE.CONFLICT_SEQUENCE);
+  });
 });

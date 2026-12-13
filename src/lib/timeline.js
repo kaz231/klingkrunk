@@ -7,6 +7,8 @@ export const STEP_TYPE_CREATE_PR = "create_pull_request";
 export const STEP_TYPE_PR_REVIEW = "pr_review";
 export const STEP_TYPE_PR_MANUAL = "pr_manual";
 export const STEP_TYPE_FAILURE_SUB_WORKFLOW = "failure_sub_workflow";
+export const STEP_TYPE_PR_CONFLICT = "pr_conflict";
+export const STEP_TYPE_MERGEABILITY_CHECK = "mergeability_check";
 
 export const REVIEW_TYPE = {
   COMMENTS: "comments",
@@ -18,6 +20,7 @@ export const REVIEWABLE_STEP_TYPES = new Set(["commit_push"]);
 const REVIEW_STEP_KEY_RE = /^review_(\d+)_step_(\d+)$/;
 const MANUAL_STEP_KEY_RE = /^manual_(\d+)_step_(\d+)$/;
 const FAILURE_STEP_KEY_RE = /^failure_(.+)_step_(\d+)$/;
+const CONFLICT_STEP_KEY_RE = /^conflict_(\d+)_step_(\d+)$/;
 
 /**
  * Safely parses `PrReviewStepConfig` from a `pr_review` task step's `config_json`.
@@ -94,7 +97,7 @@ export function groupReviewSubWorkflows(steps, telemetryByStep = {}) {
   const fallbackPrStepKey =
     steps.find(
       (s) =>
-        s?.step_type === "create_pull_request" &&
+        s?.step_type === STEP_TYPE_CREATE_PR &&
         typeof s?.step_key === "string" &&
         s.step_key.startsWith("workflow_step_"),
     )?.step_key ?? null;
@@ -277,7 +280,7 @@ export function groupManualSubWorkflows(steps, telemetryByStep = {}) {
   const fallbackPrStepKey =
     steps.find(
       (s) =>
-        s?.step_type === "create_pull_request" &&
+        s?.step_type === STEP_TYPE_CREATE_PR &&
         typeof s?.step_key === "string" &&
         s.step_key.startsWith("workflow_step_"),
     )?.step_key ?? null;
@@ -410,6 +413,39 @@ export function parseFailureStepConfig(step) {
 }
 
 /**
+ * Safely parses `PrConflictStepConfig` from a `pr_conflict` task step's `config_json`.
+ * @param {Record<string, any> | null | undefined} step
+ */
+export function parseConflictStepConfig(step) {
+  const raw = step?.config_json;
+  if (typeof raw !== "string" || !raw.trim()) return null;
+  try {
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object") return null;
+    return {
+      parent_step_key:
+        typeof parsed.parent_step_key === "string"
+          ? parsed.parent_step_key
+          : "",
+      conflict_run_id: Number(parsed.conflict_run_id) || 0,
+      head_sha: typeof parsed.head_sha === "string" ? parsed.head_sha : "",
+      base_branch:
+        typeof parsed.base_branch === "string" ? parsed.base_branch : "",
+      head_branch:
+        typeof parsed.head_branch === "string" ? parsed.head_branch : "",
+      pr_url: typeof parsed.pr_url === "string" ? parsed.pr_url : "",
+      pr_number: Number(parsed.pr_number) || 0,
+      pr_title: typeof parsed.pr_title === "string" ? parsed.pr_title : "",
+      pr_body: typeof parsed.pr_body === "string" ? parsed.pr_body : "",
+      detected_at:
+        typeof parsed.detected_at === "string" ? parsed.detected_at : null,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Groups `failure_{parent_step_key}_step_{n}` task steps keyed by parent script step key.
  * @param {Array<Record<string, any>>} steps
  * @param {Record<string, any> | null | undefined} telemetryByStep
@@ -512,6 +548,140 @@ export function groupFailureSubWorkflows(steps, telemetryByStep = {}) {
       hasFailed,
       isFinished,
     };
+  }
+
+  return byParent;
+}
+
+/**
+ * Summarizes execution timing, status flags, and cost across a branch's sub-steps.
+ * @param {Array<Record<string, any>>} subSteps
+ * @param {Record<string, any>} entryStep
+ * @param {Record<string, any> | null | undefined} telemetryByStep
+ */
+function summarizeSubWorkflowBranch(subSteps, entryStep, telemetryByStep) {
+  const startedAt =
+    pickBoundaryTimestamp(subSteps, "started_at", "min") ??
+    entryStep?.started_at ??
+    null;
+  const isInProgress = subSteps.some(
+    (s) => s?.status === STEP_STATUS.IN_PROGRESS,
+  );
+  const hasFailed = subSteps.some((s) => isRetryableFailureStatus(s?.status));
+  const isFinished =
+    !isInProgress &&
+    subSteps.length > 0 &&
+    (hasFailed ||
+      subSteps.every(
+        (s) =>
+          s?.status === STEP_STATUS.COMPLETED ||
+          s?.status === STEP_STATUS.SKIPPED,
+      ));
+  const completedAt = isFinished
+    ? pickBoundaryTimestamp(subSteps, "completed_at", "max")
+    : null;
+  const duration =
+    startedAt && completedAt ? formatDuration(startedAt, completedAt) : "";
+
+  let totalCost = 0;
+  if (telemetryByStep && typeof telemetryByStep === "object") {
+    for (const s of subSteps) {
+      const cost = Number(telemetryByStep[s.step_key]?.cost_usd);
+      if (Number.isFinite(cost) && cost > 0) {
+        totalCost += cost;
+      }
+    }
+  }
+
+  return {
+    startedAt,
+    completedAt,
+    duration,
+    totalCost,
+    isInProgress,
+    hasFailed,
+    isFinished,
+  };
+}
+
+/**
+ * Groups `conflict_{id}_step_{n}` task steps into horizontal sub-workflow branches keyed by parent PR step key.
+ * @param {Array<Record<string, any>>} steps
+ * @param {Record<string, any> | null | undefined} telemetryByStep
+ * @returns {Record<string, Array<Record<string, any>>>}
+ */
+export function groupConflictSubWorkflows(steps, telemetryByStep = {}) {
+  /** @type {Record<string, Array<Record<string, any>>>} */
+  const byParent = {};
+  if (!Array.isArray(steps) || steps.length === 0) return byParent;
+
+  const fallbackPrStepKey =
+    steps.find(
+      (s) =>
+        s?.step_type === STEP_TYPE_CREATE_PR &&
+        typeof s?.step_key === "string" &&
+        s.step_key.startsWith("workflow_step_"),
+    )?.step_key ?? null;
+
+  /** @type {Map<number, { conflictRunId: number, entryStep: Record<string, any> | null, entries: Array<{ idx: number, step: Record<string, any> }> }>} */
+  const grouped = new Map();
+
+  for (const step of steps) {
+    if (
+      !step ||
+      typeof step.step_key !== "string" ||
+      step.step_type === "slack_notification" ||
+      step.step_type === "issue_update"
+    ) {
+      continue;
+    }
+    const match = CONFLICT_STEP_KEY_RE.exec(step.step_key);
+    if (!match) continue;
+    const conflictRunId = Number(match[1]);
+    const stepIdx = Number(match[2]);
+    let bucket = grouped.get(conflictRunId);
+    if (!bucket) {
+      bucket = { conflictRunId, entryStep: null, entries: [] };
+      grouped.set(conflictRunId, bucket);
+    }
+    if (stepIdx === 0 || step.step_type === STEP_TYPE_PR_CONFLICT) {
+      bucket.entryStep = step;
+    } else {
+      bucket.entries.push({ idx: stepIdx, step });
+    }
+  }
+
+  const branches = [];
+  for (const bucket of grouped.values()) {
+    if (!bucket.entryStep) continue;
+    bucket.entries.sort((a, b) => a.idx - b.idx);
+    const subSteps = bucket.entries.map((e) => e.step);
+    const conflictConfig = parseConflictStepConfig(bucket.entryStep);
+    const parentStepKey =
+      conflictConfig?.parent_step_key || fallbackPrStepKey || "workflow_step_1";
+    const summary = summarizeSubWorkflowBranch(
+      subSteps,
+      bucket.entryStep,
+      telemetryByStep,
+    );
+
+    branches.push({
+      conflictRunId: bucket.conflictRunId,
+      parentStepKey,
+      entryStep: bucket.entryStep,
+      conflictConfig,
+      steps: subSteps,
+      ...summary,
+    });
+  }
+
+  branches.sort((a, b) => a.conflictRunId - b.conflictRunId);
+
+  for (const branch of branches) {
+    if (!byParent[branch.parentStepKey]) {
+      byParent[branch.parentStepKey] = [];
+    }
+    byParent[branch.parentStepKey].push(branch);
   }
 
   return byParent;
@@ -662,6 +832,10 @@ export function deriveTimelineModel({
     stepsList,
     telemetryByStep,
   );
+  const conflictBranchesByParent = groupConflictSubWorkflows(
+    stepsList,
+    telemetryByStep,
+  );
   /** @type {Record<string, Array<{ id: string, name: string, steps: Array<Record<string, any>> }>>} */
   const manualSubWorkflowsByParent = {};
   for (const s of workflowScriptSteps) {
@@ -724,6 +898,7 @@ export function deriveTimelineModel({
     slackNotifyByParent,
     issueUpdateByParent,
     reviewBranchesByParent,
+    conflictBranchesByParent,
     manualBranchesByParent,
     failureBranchesByParent,
     manualSubWorkflowsByParent,
@@ -751,6 +926,7 @@ export function isReviewableStep(step) {
     (step.step_key.startsWith("workflow_step_") ||
       REVIEW_STEP_KEY_RE.test(step.step_key) ||
       MANUAL_STEP_KEY_RE.test(step.step_key) ||
+      CONFLICT_STEP_KEY_RE.test(step.step_key) ||
       FAILURE_STEP_KEY_RE.test(step.step_key)) &&
     step.status === "completed" &&
     REVIEWABLE_STEP_TYPES.has(step.step_type),

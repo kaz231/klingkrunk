@@ -231,6 +231,7 @@ fn make_shell_step(
         js_script_config: None,
         js_install_config: None,
         makefile_config: None,
+        mergeability_check_config: None,
         slack_notification,
         issue_update: None,
         retry_limit: klingkrunk_app_lib::workflow_spec::DEFAULT_SCRIPT_RETRY_LIMIT,
@@ -1175,6 +1176,7 @@ fn pr_review_sub_workflow_execution_fifo_isolation_and_telemetry_tracking() {
             },
         ],
         manual_sub_workflows: Vec::new(),
+        conflict_sub_workflow: Vec::new(),
     };
     {
         let guard = conn.lock().unwrap();
@@ -1796,6 +1798,7 @@ fn pr_sub_workflows_commit_push_and_update_github_pr_description_via_connector()
                 update_pr_step,
             ],
         }],
+        conflict_sub_workflow: Vec::new(),
     };
     {
         let guard = conn.lock().unwrap();
@@ -2436,6 +2439,7 @@ fn runtime_failure_sub_workflow_retries_script_exposes_output_and_enforces_limit
             js_script_config: None,
             js_install_config: None,
             makefile_config: None,
+            mergeability_check_config: None,
             slack_notification: None,
             issue_update: None,
             retry_limit: 3,
@@ -2607,6 +2611,7 @@ fn runtime_failure_sub_workflow_retries_script_exposes_output_and_enforces_limit
             js_script_config: None,
             js_install_config: None,
             makefile_config: None,
+            mergeability_check_config: None,
             slack_notification: None,
             issue_update: None,
             retry_limit: 3,
@@ -2712,6 +2717,7 @@ fn runtime_failure_sub_workflow_retries_script_exposes_output_and_enforces_limit
                 target: "check".to_string(),
                 args: String::new(),
             }),
+            mergeability_check_config: None,
             slack_notification: None,
             issue_update: None,
             retry_limit: 2,

@@ -77,7 +77,9 @@
       : "timeline-sub-workflow-step"}
     data-review-id={data.reviewId}
     data-review-branch-index={data.branchIndex}
+    data-conflict-run-id={data.conflictRunId}
     data-step-key={subStep.step_key}
+    data-step-type={subStep.step_type}
     data-step-status={subStep.status}
     onclick={() => ctx.onSelectStep?.(subStep)}
     onkeydown={(e) => {

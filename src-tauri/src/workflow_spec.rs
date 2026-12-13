@@ -6,9 +6,12 @@ pub const STEP_TYPE_MAKEFILE: &str = "makefile";
 pub const STEP_TYPE_UPDATE_PR_DESCRIPTION: &str = "update_pr_description";
 pub const STEP_TYPE_PR_REVIEW: &str = "pr_review";
 pub const STEP_TYPE_PR_MANUAL: &str = "pr_manual";
+pub const STEP_TYPE_PR_CONFLICT: &str = "pr_conflict";
 pub const STEP_TYPE_MANUAL_SUB_WORKFLOW: &str = "manual_sub_workflow";
 pub const STEP_TYPE_FAILURE_SUB_WORKFLOW: &str = "failure_sub_workflow";
 pub const DEFAULT_SCRIPT_RETRY_LIMIT: u32 = 3;
+pub const STEP_TYPE_CONFLICT_SUB_WORKFLOW: &str = "conflict_sub_workflow";
+pub const STEP_TYPE_MERGEABILITY_CHECK: &str = "mergeability_check";
 pub const REVIEW_TYPE_COMMENTS: &str = "comments";
 pub const REVIEW_TYPE_REQUEST_CHANGES: &str = "request_changes";
 
@@ -83,6 +86,37 @@ pub struct FailureSubWorkflowStepConfig {
     pub retry_limit: u32,
     #[serde(default)]
     pub script_output: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PrConflictStepConfig {
+    pub parent_step_key: String,
+    pub conflict_run_id: i64,
+    pub head_sha: String,
+    #[serde(default)]
+    pub base_branch: String,
+    #[serde(default)]
+    pub head_branch: String,
+    #[serde(default)]
+    pub pr_url: String,
+    #[serde(default)]
+    pub pr_number: u64,
+    #[serde(default)]
+    pub pr_title: String,
+    #[serde(default)]
+    pub pr_body: String,
+    #[serde(default)]
+    pub detected_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MergeabilityCheckStepConfig {
+    #[serde(default)]
+    pub base_branch: String,
+    #[serde(default)]
+    pub head_branch: String,
+    #[serde(default)]
+    pub pr_url: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -179,6 +213,8 @@ pub struct CreatePullRequestStepConfig {
     pub review_sub_workflow: Vec<WorkflowStepInput>,
     #[serde(default)]
     pub manual_sub_workflows: Vec<ManualSubWorkflowConfig>,
+    #[serde(default)]
+    pub conflict_sub_workflow: Vec<WorkflowStepInput>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -350,6 +386,9 @@ pub fn infer_step_type_from_config(config_json: Option<&str>) -> String {
     }
     if serde_json::from_str::<FailureSubWorkflowStepConfig>(raw).is_ok() {
         return STEP_TYPE_FAILURE_SUB_WORKFLOW.to_string();
+    }
+    if serde_json::from_str::<PrConflictStepConfig>(raw).is_ok() {
+        return STEP_TYPE_PR_CONFLICT.to_string();
     }
     if serde_json::from_str::<GithubMcpStepConfig>(raw).is_ok() {
         return "github_mcp".to_string();
@@ -915,7 +954,9 @@ pub fn validate_workflow_steps_with_kind(
                     step_type,
                 )?;
                 if step.create_pr_config.as_ref().is_some_and(|c| {
-                    !c.review_sub_workflow.is_empty() || !c.manual_sub_workflows.is_empty()
+                    !c.review_sub_workflow.is_empty()
+                        || !c.manual_sub_workflows.is_empty()
+                        || !c.conflict_sub_workflow.is_empty()
                 }) {
                     return Err(format!(
                         "GitHub MCP step {} does not support sub-workflows",
@@ -1098,6 +1139,13 @@ pub fn validate_workflow_steps_with_kind(
                         idx + 1
                     )
                 })?;
+                let conflict_sub_workflow =
+                    validate_workflow_steps(&cfg.conflict_sub_workflow, true).map_err(|err| {
+                        format!(
+                            "Create Pull Request step {} conflict sub-workflow: {err}",
+                            idx + 1
+                        )
+                    })?;
                 let require_manual_names = cfg.manual_sub_workflows.len() > 1;
                 let mut used_manual_ids = std::collections::HashSet::new();
                 let mut manual_sub_workflows = Vec::with_capacity(cfg.manual_sub_workflows.len());
@@ -1153,6 +1201,7 @@ pub fn validate_workflow_steps_with_kind(
                     draft: cfg.draft,
                     review_sub_workflow,
                     manual_sub_workflows,
+                    conflict_sub_workflow,
                 };
                 let summary = format_create_pr_summary(&normalized_cfg);
                 normalized_steps.push(WorkflowStepInput {
@@ -1675,6 +1724,7 @@ mod tests {
             draft: false,
             review_sub_workflow: Vec::new(),
             manual_sub_workflows: Vec::new(),
+            conflict_sub_workflow: Vec::new(),
         });
         assert_eq!(
             validate_workflow_inputs("WF", "b/{key}", &[pr_no_agent]).unwrap_err(),
@@ -1693,6 +1743,7 @@ mod tests {
             draft: false,
             review_sub_workflow: Vec::new(),
             manual_sub_workflows: Vec::new(),
+            conflict_sub_workflow: Vec::new(),
         });
         assert_eq!(
             validate_workflow_inputs("WF", "b/{key}", &[pr_empty_tpl]).unwrap_err(),
@@ -1711,6 +1762,7 @@ mod tests {
             draft: true,
             review_sub_workflow: Vec::new(),
             manual_sub_workflows: Vec::new(),
+            conflict_sub_workflow: Vec::new(),
         });
         let (_, _, steps) = validate_workflow_inputs("WF", "b/{key}", &[pr_with_path]).unwrap();
         let pr_cfg = steps[0].create_pr_config.as_ref().unwrap();
@@ -2181,6 +2233,7 @@ mod tests {
                 draft: true,
                 review_sub_workflow: Vec::new(),
                 manual_sub_workflows: Vec::new(),
+                conflict_sub_workflow: Vec::new(),
             }),
             "Create PR (Draft -> develop, Antigravity)"
         );
@@ -2258,6 +2311,7 @@ mod tests {
                 draft: true,
                 review_sub_workflow: Vec::new(),
                 manual_sub_workflows: Vec::new(),
+                conflict_sub_workflow: Vec::new(),
             }),
             "Create PR (Draft -> main, Local LLM)"
         );
@@ -2273,6 +2327,7 @@ mod tests {
                 draft: false,
                 review_sub_workflow: Vec::new(),
                 manual_sub_workflows: Vec::new(),
+                conflict_sub_workflow: Vec::new(),
             }),
             "Create PR (Open -> develop, Claude Code)"
         );
@@ -2412,6 +2467,7 @@ mod tests {
             draft: false,
             review_sub_workflow: vec![sub_script],
             manual_sub_workflows: Vec::new(),
+            conflict_sub_workflow: Vec::new(),
         });
 
         let (_, _, normalized) =
@@ -2561,6 +2617,7 @@ mod tests {
                 name: "   ".to_string(),
                 steps: vec![sub_script.clone()],
             }],
+            conflict_sub_workflow: Vec::new(),
         });
 
         let (_, _, normalized) =
@@ -2811,6 +2868,7 @@ mod tests {
             draft: false,
             review_sub_workflow: vec![missing_cfg],
             manual_sub_workflows: Vec::new(),
+            conflict_sub_workflow: Vec::new(),
         });
         assert!(
             validate_workflow_inputs("WF", "feat/{key}", &[pr_with_missing])
@@ -2843,6 +2901,7 @@ mod tests {
                 name: "Update PR".to_string(),
                 steps: vec![empty_agent],
             }],
+            conflict_sub_workflow: Vec::new(),
         });
         assert!(
             validate_workflow_inputs("WF", "feat/{key}", &[pr_with_empty_agent])
@@ -2886,6 +2945,7 @@ mod tests {
                 name: "Sync PR".to_string(),
                 steps: vec![valid_manual_sub],
             }],
+            conflict_sub_workflow: Vec::new(),
         });
 
         let (_, _, normalized) =
@@ -3121,11 +3181,146 @@ mod tests {
             draft: false,
             review_sub_workflow: vec![nested_pr_script],
             manual_sub_workflows: vec![],
+            conflict_sub_workflow: vec![],
         });
         assert!(
             validate_workflow_inputs("WF", "b/{key}", &[pr_step])
                 .unwrap_err()
                 .contains("cannot have its own failure sub-workflow")
+        );
+    }
+
+    #[test]
+    fn validate_workflow_inputs_validates_conflict_sub_workflow_and_rejects_invalid_definitions() {
+        let mut resolve_ai = make_step_input("ai_agent");
+        resolve_ai.label = Some("  Resolve conflicts  ".to_string());
+        resolve_ai.config = Some(AiAgentConfig {
+            agent: " claude ".to_string(),
+            model: Some(" sonnet ".to_string()),
+            effort: None,
+            permission_mode: "  ".to_string(),
+            sandbox: false,
+            interactive: false,
+            prompt: "  Resolve conflicts using {conflict_context}  ".to_string(),
+        });
+
+        let mut push_step = make_step_input("commit_push");
+        push_step.commit_push_config = Some(CommitPushStepConfig {
+            message_template: "chore: resolve merge conflicts".to_string(),
+            summary_prompt: None,
+            agent: "local".to_string(),
+            model: None,
+            effort: None,
+        });
+
+        let mut pr_step = make_step_input("create_pull_request");
+        pr_step.create_pr_config = Some(CreatePullRequestStepConfig {
+            template_path: Some(".github/PR.md".to_string()),
+            custom_template: String::new(),
+            prompt: "Summarize".to_string(),
+            agent: "claude".to_string(),
+            model: None,
+            effort: None,
+            base_branch: Some("main".to_string()),
+            draft: false,
+            review_sub_workflow: Vec::new(),
+            manual_sub_workflows: Vec::new(),
+            conflict_sub_workflow: vec![resolve_ai, push_step],
+        });
+
+        let (_, _, normalized) =
+            validate_workflow_inputs("Conflict WF", "feat/{key}", &[pr_step.clone()]).unwrap();
+        let pr_cfg = normalized[0].create_pr_config.as_ref().unwrap();
+        assert_eq!(pr_cfg.conflict_sub_workflow.len(), 2);
+        assert_eq!(
+            pr_cfg.conflict_sub_workflow[0].label.as_deref(),
+            Some("Resolve conflicts")
+        );
+        assert_eq!(
+            pr_cfg.conflict_sub_workflow[0]
+                .config
+                .as_ref()
+                .unwrap()
+                .prompt,
+            "Resolve conflicts using {conflict_context}"
+        );
+        assert_eq!(pr_cfg.conflict_sub_workflow[1].step_type, "commit_push");
+
+        // Nested create_pull_request inside conflict_sub_workflow is rejected.
+        let mut nested_pr = pr_step.clone();
+        nested_pr
+            .create_pr_config
+            .as_mut()
+            .unwrap()
+            .conflict_sub_workflow = vec![pr_step.clone()];
+        let nested_err =
+            validate_workflow_inputs("Conflict WF", "feat/{key}", &[nested_pr]).unwrap_err();
+        assert!(
+            nested_err.contains("conflict sub-workflow")
+                && nested_err.contains("cannot be a Create Pull Request step"),
+            "unexpected err: {nested_err}"
+        );
+
+        // Empty script command inside conflict_sub_workflow is rejected with same rules as review_sub_workflow.
+        let mut empty_script = make_step_input("script");
+        empty_script.command = "   ".to_string();
+        let mut invalid_sub = pr_step.clone();
+        invalid_sub
+            .create_pr_config
+            .as_mut()
+            .unwrap()
+            .conflict_sub_workflow = vec![empty_script];
+        let invalid_err =
+            validate_workflow_inputs("Conflict WF", "feat/{key}", &[invalid_sub]).unwrap_err();
+        assert!(
+            invalid_err.contains("conflict sub-workflow")
+                && invalid_err.contains("Script step 1 command cannot be empty"),
+            "unexpected err: {invalid_err}"
+        );
+
+        // github_mcp step with conflict_sub_workflow is rejected.
+        let mut gh_step = make_step_input("github_mcp");
+        gh_step.github_config = Some(GithubMcpStepConfig {
+            tool: "create_pull_request".to_string(),
+            owner: None,
+            repo: None,
+            title: None,
+            body: None,
+            head: None,
+            base: None,
+            draft: None,
+            pull_number: None,
+            issue_number: None,
+            event: None,
+            workflow_id: None,
+            ref_name: None,
+            run_id: None,
+            job_id: None,
+            extra_args_json: None,
+        });
+        gh_step.create_pr_config = pr_step.create_pr_config;
+        assert_eq!(
+            validate_workflow_inputs("GH WF", "feat/{key}", &[gh_step]).unwrap_err(),
+            "GitHub MCP step 1 does not support sub-workflows"
+        );
+
+        // PrConflictStepConfig infers STEP_TYPE_PR_CONFLICT.
+        let conflict_cfg = PrConflictStepConfig {
+            parent_step_key: "workflow_step_1".to_string(),
+            conflict_run_id: 1,
+            head_sha: "deadbeef".to_string(),
+            base_branch: "main".to_string(),
+            head_branch: "feat/x".to_string(),
+            pr_url: "https://github.com/acme/web/pull/1".to_string(),
+            pr_number: 1,
+            pr_title: "Fix bug".to_string(),
+            pr_body: String::new(),
+            detected_at: None,
+        };
+        let raw = serde_json::to_string(&conflict_cfg).unwrap();
+        assert_eq!(
+            infer_step_type_from_config(Some(&raw)),
+            STEP_TYPE_PR_CONFLICT
         );
     }
 }

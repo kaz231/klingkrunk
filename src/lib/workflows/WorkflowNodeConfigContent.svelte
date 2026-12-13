@@ -1,4 +1,5 @@
 <script>
+  import ConflictTriggerNodeConfig from "./ConflictTriggerNodeConfig.svelte";
   import FailureTriggerNodeConfig from "./FailureTriggerNodeConfig.svelte";
   import IssueUpdateSidekick from "./IssueUpdateSidekick.svelte";
   import ManualTriggerNodeConfig from "./ManualTriggerNodeConfig.svelte";
@@ -20,6 +21,8 @@
     onRemoveStep,
     onRemoveReviewSubWorkflow,
     onOpenAddReviewStep,
+    onRemoveConflictSubWorkflow,
+    onOpenAddConflictStep,
     onUpdateManualSubWorkflow,
     onRemoveManualSubWorkflow,
     onOpenAddManualStep,
@@ -36,7 +39,7 @@
     remoteBranches={context.remoteBranches ?? []}
     onUpdate={onUpdateWorktree}
   />
-{:else if selected?.kind === SELECTED_NODE_KIND.STEP || selected?.kind === SELECTED_NODE_KIND.REVIEW_STEP || selected?.kind === SELECTED_NODE_KIND.MANUAL_STEP || selected?.kind === SELECTED_NODE_KIND.FAILURE_STEP}
+{:else if selected?.kind === SELECTED_NODE_KIND.STEP || selected?.kind === SELECTED_NODE_KIND.REVIEW_STEP || selected?.kind === SELECTED_NODE_KIND.CONFLICT_STEP || selected?.kind === SELECTED_NODE_KIND.MANUAL_STEP || selected?.kind === SELECTED_NODE_KIND.FAILURE_STEP}
   {@const totalSteps =
     selected.kind === SELECTED_NODE_KIND.STEP
       ? form.steps.length
@@ -44,7 +47,13 @@
         ? (selected.manualSubWorkflow?.steps ?? []).length
         : selected.kind === SELECTED_NODE_KIND.FAILURE_STEP
           ? (selected.parentStep.failureSubWorkflow ?? []).length
-          : (selected.parentStep.reviewSubWorkflow ?? []).length}
+          : selected.kind === SELECTED_NODE_KIND.CONFLICT_STEP
+            ? (selected.parentStep.conflictSubWorkflow ?? []).length
+            : (selected.parentStep.reviewSubWorkflow ?? []).length}
+  {@const subWorkflowPlaceholders =
+    selected.kind === SELECTED_NODE_KIND.CONFLICT_STEP
+      ? schema.CONFLICT_SUB_WORKFLOW_PLACEHOLDERS
+      : []}
   <WorkflowStepConfig
     step={selected.step}
     index={selected.index}
@@ -53,6 +62,7 @@
     isFailureSubWorkflow={selected.kind === SELECTED_NODE_KIND.FAILURE_STEP}
     {project}
     {context}
+    {subWorkflowPlaceholders}
     onUpdate={(patch) => onUpdateStep?.(selected, patch)}
     onMove={(delta) => onMoveStep?.(selected, delta)}
     onRemove={() => onRemoveStep?.(selected)}
@@ -89,6 +99,12 @@
     subStepCount={(selected.step.reviewSubWorkflow ?? []).length}
     onRemoveSubWorkflow={() => onRemoveReviewSubWorkflow?.(selected.index)}
     onAddReviewStep={() => onOpenAddReviewStep?.(selected.step.localKey)}
+  />
+{:else if selected?.kind === SELECTED_NODE_KIND.CONFLICT_TRIGGER}
+  <ConflictTriggerNodeConfig
+    subStepCount={(selected.step.conflictSubWorkflow ?? []).length}
+    onRemoveSubWorkflow={() => onRemoveConflictSubWorkflow?.(selected.index)}
+    onAddConflictStep={() => onOpenAddConflictStep?.(selected.step.localKey)}
   />
 {:else if selected?.kind === SELECTED_NODE_KIND.MANUAL_TRIGGER}
   <ManualTriggerNodeConfig

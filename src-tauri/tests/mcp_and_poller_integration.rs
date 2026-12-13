@@ -2703,6 +2703,7 @@ async fn pr_poller_review_sub_workflow_detection_304_and_deduplication() {
             failure_sub_workflow: Vec::new(),
         }],
         manual_sub_workflows: Vec::new(),
+        conflict_sub_workflow: Vec::new(),
     };
     upsert_task_step_with_config(
         &conn,
@@ -3375,4 +3376,453 @@ async fn pr_poller_memory_cache_serves_get_task_pr_details_falls_back_on_refresh
     .await;
     assert!(poller.get_pr_details(task.id, pr_url).is_none());
     assert!(poller.get_pr_details_by_url(proj.id, pr_url).is_none());
+}
+
+#[tokio::test]
+async fn poller_triggers_conflict_sub_workflow_once_per_head_sha_with_mergeability_check() {
+    use klingkrunk_app_lib::db::{get_task_step, upsert_task_step_with_config};
+    use klingkrunk_app_lib::git;
+    use klingkrunk_app_lib::workflow_runner::{
+        ReviewExecutionQueue, SqliteWorkflowRepo, StepLogFlusher, WorkflowRunner,
+    };
+    use klingkrunk_app_lib::workflow_spec::{
+        CreatePullRequestStepConfig, PrConflictStepConfig, STEP_TYPE_MERGEABILITY_CHECK,
+        STEP_TYPE_PR_CONFLICT, WorkflowStepInput,
+    };
+
+    let tmp = tempdir().unwrap();
+    git::enable_hermetic_git_for_process();
+    let bare = tmp.path().join("origin.git");
+    let maint = tmp.path().join("maint");
+    let work = tmp.path().join("work");
+    std::fs::create_dir_all(&bare).unwrap();
+    std::fs::create_dir_all(&maint).unwrap();
+    std::fs::create_dir_all(&work).unwrap();
+
+    let git_ok = |cwd: &std::path::Path, args: &[&str]| {
+        let out = git::git_command_hermetic(Some(cwd))
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    git_ok(&bare, &["init", "--bare", "-b", "main"]);
+    git_ok(&maint, &["init", "-b", "main"]);
+    git_ok(&maint, &["config", "user.email", "test@example.com"]);
+    git_ok(&maint, &["config", "user.name", "Test User"]);
+    let remote_url = format!("file://{}", bare.display());
+    git_ok(&maint, &["remote", "add", "origin", &remote_url]);
+    std::fs::write(maint.join("file.txt"), "base\n").unwrap();
+    git_ok(&maint, &["add", "file.txt"]);
+    git_ok(&maint, &["commit", "-m", "base"]);
+    git_ok(&maint, &["push", "-u", "origin", "main"]);
+
+    git_ok(&work, &["clone", &remote_url, "."]);
+    git_ok(&work, &["config", "user.email", "test@example.com"]);
+    git_ok(&work, &["config", "user.name", "Test User"]);
+    git_ok(&work, &["checkout", "-b", "feat/conflict-int"]);
+    std::fs::write(work.join("file.txt"), "feature\n").unwrap();
+    git_ok(&work, &["add", "file.txt"]);
+    git_ok(&work, &["commit", "-m", "feature"]);
+
+    std::fs::write(maint.join("file.txt"), "main\n").unwrap();
+    git_ok(&maint, &["add", "file.txt"]);
+    git_ok(&maint, &["commit", "-m", "main"]);
+    git_ok(&maint, &["push", "origin", "main"]);
+
+    let conn = Connection::open_in_memory().unwrap();
+    init_schema(&conn).unwrap();
+    let proj = add_project(&conn, work.to_str().unwrap()).unwrap();
+    upsert_connector(
+        &conn,
+        &ConnectorRecord {
+            id: "gh-conflict-int".to_string(),
+            provider: "github".to_string(),
+            endpoint: "https://api.github.com".to_string(),
+            client_id: None,
+            client_secret: None,
+            access_token: Some("tok-conflict".to_string()),
+            refresh_token: None,
+            token_expires_at: None,
+            scope: Some("repo".to_string()),
+            account_name: Some("octocat".to_string()),
+            account_email: None,
+            account_id: None,
+            tenant_id: None,
+            tenant_name: None,
+            tenant_url: None,
+            sites_json: None,
+            status: "connected".to_string(),
+            last_error: None,
+            updated_at: String::new(),
+            created_at: String::new(),
+        },
+    )
+    .unwrap();
+    set_project_github_connector(&conn, proj.id, Some("gh-conflict-int")).unwrap();
+    let task = create_task(
+        &conn,
+        &NewTask {
+            project_id: proj.id,
+            issue_provider: "github",
+            issue_repo: Some("org/repo"),
+            issue_key: "#135",
+            issue_summary: "Resolve conflict integration",
+            issue_status: None,
+            issue_priority: None,
+            issue_type: None,
+            issue_assignee: None,
+            issue_description: "",
+            issue_url: None,
+            worktree_name: "feat/conflict-int",
+            worktree_path: work.to_str().unwrap(),
+            additional_context: None,
+        },
+    )
+    .unwrap();
+    update_task_pr_url(&conn, task.id, "https://github.com/org/repo/pull/135").unwrap();
+
+    // Configure conflict sub-workflow that checks conflict_context and resolves on sha-2 only.
+    let pr_cfg = CreatePullRequestStepConfig {
+        template_path: None,
+        custom_template: "## Summary".to_string(),
+        prompt: "Write PR".to_string(),
+        agent: "local".to_string(),
+        model: None,
+        effort: None,
+        base_branch: Some("main".to_string()),
+        draft: false,
+        review_sub_workflow: Vec::new(),
+        manual_sub_workflows: Vec::new(),
+        conflict_sub_workflow: vec![WorkflowStepInput {
+            step_type: "script".to_string(),
+            label: Some("Handle Conflict".to_string()),
+            command: "printf '%s' '{conflict_context}' > last_conflict.txt; if grep -q 'sha-2' last_conflict.txt; then GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null git fetch origin main && GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null git merge -X theirs origin/main -m 'resolve'; fi".to_string(),
+            config: None,
+            github_config: None,
+            commit_push_config: None,
+            create_pr_config: None,
+            update_pr_description_config: None,
+            js_script_config: None,
+            js_install_config: None,
+            makefile_config: None,
+            slack_notification: None,
+            issue_update: None,
+            retry_limit: None,
+            failure_sub_workflow: Vec::new(),
+        }],
+    };
+    upsert_task_step_with_config(
+        &conn,
+        task.id,
+        "workflow_step_1",
+        "create_pull_request",
+        "Create PR",
+        "completed",
+        None,
+        "",
+        Some(&serde_json::to_string(&pr_cfg).unwrap()),
+        true,
+        true,
+    )
+    .unwrap();
+
+    let conn_mutex = Arc::new(Mutex::new(conn));
+    let wf_repo = Arc::new(SqliteWorkflowRepo::new(Arc::clone(&conn_mutex)));
+    let flusher = Arc::new(StepLogFlusher::new(Arc::clone(&wf_repo) as _));
+
+    // Reuse existing test harness stub implementations for non-shell traits via minimal local stubs.
+    struct NoopEvents;
+    impl klingkrunk_app_lib::workflow_runner::WorkflowEventSink for NoopEvents {
+        fn emit_step_updated(&self, _e: klingkrunk_app_lib::workflow_runner::TaskStepUpdatedEvent) {
+        }
+        fn emit_step_log(&self, _e: klingkrunk_app_lib::workflow_runner::TaskStepLogEvent) {}
+        fn emit_telemetry_updated(&self, _t: klingkrunk_app_lib::db::StepTelemetry) {}
+        fn emit_task_pr_updated(
+            &self,
+            _e: klingkrunk_app_lib::workflow_runner::TaskPrUpdatedEvent,
+        ) {
+        }
+        fn emit_agent_terminal(
+            &self,
+            _e: klingkrunk_app_lib::workflow_runner::TaskAgentTerminalEvent,
+        ) {
+        }
+    }
+    struct NoopTerminal;
+    impl klingkrunk_app_lib::workflow_runner::TerminalSpawner for NoopTerminal {
+        fn spawn_pty(
+            &self,
+            _id: String,
+            _cwd: Option<String>,
+            _p: &str,
+            _a: &[String],
+            _e: &[(&str, String)],
+            _c: u16,
+            _r: u16,
+            _tx: Option<std::sync::mpsc::Sender<bool>>,
+        ) -> Result<(), String> {
+            Ok(())
+        }
+    }
+    struct NoopLlm;
+    impl klingkrunk_app_lib::workflow_runner::LlmCompleter for NoopLlm {
+        fn generate_commit_summary(
+            &self,
+            _m: Option<&str>,
+            _s: &str,
+            _u: &str,
+        ) -> Result<String, String> {
+            Ok(String::new())
+        }
+        fn generate_raw_completion(
+            &self,
+            _m: Option<&str>,
+            _t: &str,
+            _s: &str,
+            _u: &str,
+        ) -> Result<String, String> {
+            Ok(String::new())
+        }
+    }
+    struct NoopPrRefresh;
+    impl klingkrunk_app_lib::workflow_runner::PrRefreshTrigger for NoopPrRefresh {
+        fn trigger_refresh(&self) {}
+    }
+    struct NoopMcp;
+    impl klingkrunk_app_lib::workflow_runner::WorkflowMcpBridge for NoopMcp {
+        fn call_github_tool(&self, _p: i64, _t: &str, _a: Value) -> Result<Value, String> {
+            Ok(Value::Null)
+        }
+        fn find_or_create_pull_request(
+            &self,
+            _p: i64,
+            _o: &str,
+            _r: &str,
+            _h: &str,
+            _b: &str,
+            _t: &str,
+            _body: &str,
+            _d: bool,
+        ) -> Result<klingkrunk_app_lib::github_mcp::CreatePrOutcome, String> {
+            Err("unused".into())
+        }
+        fn get_pull_request_metadata(
+            &self,
+            _p: i64,
+            _o: &str,
+            _r: &str,
+            _n: u64,
+        ) -> Result<klingkrunk_app_lib::github_mcp::GithubPullRequestMetadata, String> {
+            Err("unused".into())
+        }
+        fn update_pull_request_body(
+            &self,
+            _p: i64,
+            _o: &str,
+            _r: &str,
+            _n: u64,
+            _b: &str,
+        ) -> Result<String, String> {
+            Err("unused".into())
+        }
+        fn send_slack_message(
+            &self,
+            _p: i64,
+            _c: &str,
+            _m: &str,
+        ) -> Result<(String, String), String> {
+            Err("unused".into())
+        }
+        fn update_issue(
+            &self,
+            _p: i64,
+            _s: &str,
+            _k: &str,
+            _u: Option<&str>,
+            _t: &str,
+            _a: bool,
+        ) -> Result<klingkrunk_app_lib::issue_update::IssueUpdateOutcome, String> {
+            Err("unused".into())
+        }
+    }
+    struct NoopHooks;
+    impl klingkrunk_app_lib::workflow_runner::ClaudeHooksPreparer for NoopHooks {
+        fn prepare_claude_hooks(&self, _t: i64, _s: &str) -> (u16, Option<std::path::PathBuf>) {
+            (0, None)
+        }
+        fn collect_worktree_transcripts(
+            &self,
+            _t: i64,
+            _s: &str,
+            _w: &str,
+            _since: SystemTime,
+        ) -> Vec<klingkrunk_app_lib::telemetry::CollectedWorktreeTranscript> {
+            Vec::new()
+        }
+    }
+
+    let runner = WorkflowRunner {
+        repo: wf_repo,
+        events: Arc::new(NoopEvents),
+        log_flusher: Some(Arc::clone(&flusher)),
+        terminal: Arc::new(NoopTerminal),
+        llm: Arc::new(NoopLlm),
+        pr_refresh: Arc::new(NoopPrRefresh),
+        mcp: Arc::new(NoopMcp),
+        hooks: Arc::new(NoopHooks),
+        review_queue: Arc::new(ReviewExecutionQueue::new()),
+        process_registry: Arc::new(klingkrunk_app_lib::process_registry::ProcessRegistry::new()),
+    };
+
+    struct PollerConflictSink {
+        runner: WorkflowRunner,
+    }
+    impl PrNotificationSink for PollerConflictSink {
+        fn emit_poll_status(&self, _payload: &PrPollStatusPayload) {}
+        fn emit_pr_updated(&self, _payload: &PrUpdatedPayload) {}
+        fn notify_pr_ready(&self, _t: i64, _ti: &str, _su: &str, _b: &str, _u: &str) {}
+        fn notify_pr_merged(&self, _t: i64, _ti: &str, _su: &str, _b: &str, _u: &str) {}
+        fn trigger_pr_conflict_sub_workflow(
+            &self,
+            task_id: i64,
+            conflict: PrConflictStepConfig,
+        ) -> Result<bool, String> {
+            self.runner
+                .start_pr_conflict_sub_workflow(task_id, conflict)
+        }
+    }
+
+    let head_sha_state = Arc::new(Mutex::new("sha-1".to_string()));
+    let head_sha_c = Arc::clone(&head_sha_state);
+    let server = MockHttpServer::start(move |cap| {
+        let sha = head_sha_c.lock().unwrap().clone();
+        match (cap.method().as_str(), cap.uri().path()) {
+            ("GET", "/repos/org/repo/pulls/135") => json_resp(
+                StatusCode::OK,
+                &[],
+                &json!({
+                    "state": "open",
+                    "merged": false,
+                    "title": "PR 135",
+                    "draft": false,
+                    "mergeable": false,
+                    "base": { "ref": "main" },
+                    "head": { "sha": sha, "ref": "feat/conflict-int" },
+                    "updated_at": format!("2026-12-01T10:00:00Z-{sha}"),
+                    "requested_reviewers": []
+                }),
+            ),
+            ("GET", "/repos/org/repo/pulls/135/reviews") => {
+                json_resp(StatusCode::OK, &[], &json!([]))
+            }
+            _ => json_resp(StatusCode::OK, &[], &json!({ "check_runs": [] })),
+        }
+    })
+    .await;
+
+    let repo = SqlitePrPollerRepo(Arc::clone(&conn_mutex));
+    let poller = PrPollerState::new();
+    let sink = PollerConflictSink { runner };
+    let http = reqwest::Client::builder().no_proxy().build().unwrap();
+    let config = GithubApiConfig {
+        api_base_url: server.base_url(),
+        ..Default::default()
+    }
+    .with_http_fallback(server.fallback_transport());
+    let mut last_polled = None;
+
+    // Poll 1: sha-1 -> triggers conflict_1, leaves conflict unresolved -> mergeability check fails.
+    poll_cycle_with_stagger(
+        &repo,
+        &http,
+        &config,
+        &poller,
+        &sink,
+        &mut last_polled,
+        Duration::ZERO,
+    )
+    .await;
+    let deadline1 = std::time::Instant::now() + Duration::from_secs(5);
+    while std::time::Instant::now() < deadline1 {
+        let done = {
+            let g = conn_mutex.lock().unwrap();
+            get_task_step(&g, task.id, "conflict_1_step_2")
+                .unwrap()
+                .is_some_and(|s| s.status == "failed")
+        };
+        if done {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    // Poll 2: still sha-1 -> deduplicated, no conflict_2 created.
+    poll_cycle_with_stagger(
+        &repo,
+        &http,
+        &config,
+        &poller,
+        &sink,
+        &mut last_polled,
+        Duration::ZERO,
+    )
+    .await;
+    {
+        let g = conn_mutex.lock().unwrap();
+        assert!(
+            get_task_step(&g, task.id, "conflict_2_step_0")
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    // Poll 3: new head_sha sha-2 -> triggers conflict_2, script resolves conflict -> mergeability check completes.
+    *head_sha_state.lock().unwrap() = "sha-2".to_string();
+    poll_cycle_with_stagger(
+        &repo,
+        &http,
+        &config,
+        &poller,
+        &sink,
+        &mut last_polled,
+        Duration::ZERO,
+    )
+    .await;
+    let deadline2 = std::time::Instant::now() + Duration::from_secs(5);
+    while std::time::Instant::now() < deadline2 {
+        let done = {
+            let g = conn_mutex.lock().unwrap();
+            get_task_step(&g, task.id, "conflict_2_step_2")
+                .unwrap()
+                .is_some_and(|s| s.status == "completed")
+        };
+        if done {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    flusher.shutdown();
+    let g = conn_mutex.lock().unwrap();
+    let c1_0 = get_task_step(&g, task.id, "conflict_1_step_0")
+        .unwrap()
+        .unwrap();
+    assert_eq!(c1_0.step_type, STEP_TYPE_PR_CONFLICT);
+    let c1_2 = get_task_step(&g, task.id, "conflict_1_step_2")
+        .unwrap()
+        .unwrap();
+    assert_eq!(c1_2.step_type, STEP_TYPE_MERGEABILITY_CHECK);
+    assert_eq!(c1_2.status, "failed");
+
+    let c2_2 = get_task_step(&g, task.id, "conflict_2_step_2")
+        .unwrap()
+        .unwrap();
+    assert_eq!(c2_2.step_type, STEP_TYPE_MERGEABILITY_CHECK);
+    assert_eq!(c2_2.status, "completed");
 }

@@ -331,6 +331,7 @@ async fn create_task(
                     js_script_config: step.js_script_config,
                     js_install_config: step.js_install_config,
                     makefile_config: step.makefile_config,
+                    mergeability_check_config: None,
                     slack_notification: step.slack_notification,
                     issue_update: step.issue_update,
                     retry_limit: step
