@@ -1247,6 +1247,22 @@ pub struct MergeabilityCheckOutcome {
     pub mergeable: bool,
     pub target_ref: String,
     pub detail: String,
+    pub conflicting_files: Vec<String>,
+}
+
+/// Extracts unique conflicted file paths from `git ls-files --unmerged` or `git merge-tree --write-tree`
+/// lines formatted as `<mode> <oid> <stage>\t<path>`.
+fn parse_conflicting_files(output: &str) -> Vec<String> {
+    let mut files = Vec::new();
+    for line in output.lines() {
+        if let Some((_, path)) = line.split_once('\t') {
+            let trimmed = path.trim();
+            if !trimmed.is_empty() && !files.iter().any(|existing| existing == trimmed) {
+                files.push(trimmed.to_string());
+            }
+        }
+    }
+    files
 }
 
 /// Checks whether `HEAD` in `folder_path` merges cleanly into `base_branch` without conflicts.
@@ -1270,20 +1286,30 @@ pub fn check_mergeability(
             .output()
             .is_ok_and(|o| o.status.success());
         if in_progress {
+            let unmerged = run_git_checked(
+                path,
+                &["-c", "core.quotePath=false", "ls-files", "--unmerged"],
+            )
+            .unwrap_or_default();
             return Ok(MergeabilityCheckOutcome {
                 mergeable: false,
                 target_ref: target_label,
                 detail: format!("Worktree still has an unfinished {state_ref} operation."),
+                conflicting_files: parse_conflicting_files(&unmerged),
             });
         }
     }
 
-    let unmerged = run_git_checked(path, &["ls-files", "--unmerged"])?;
+    let unmerged = run_git_checked(
+        path,
+        &["-c", "core.quotePath=false", "ls-files", "--unmerged"],
+    )?;
     if !unmerged.trim().is_empty() {
         return Ok(MergeabilityCheckOutcome {
             mergeable: false,
             target_ref: target_label,
             detail: format!("Unmerged files remain in worktree:\n{}", unmerged.trim()),
+            conflicting_files: parse_conflicting_files(&unmerged),
         });
     }
 
@@ -1315,7 +1341,14 @@ pub fn check_mergeability(
         .unwrap_or_else(|| target_label.clone());
 
     let output = git_command(Some(path))
-        .args(["merge-tree", "--write-tree", "HEAD", &target_commit])
+        .args([
+            "-c",
+            "core.quotePath=false",
+            "merge-tree",
+            "--write-tree",
+            "HEAD",
+            &target_commit,
+        ])
         .output()
         .map_err(|e| format!("Failed to execute `git merge-tree` in `{folder_path}`: {e}"))?;
 
@@ -1324,12 +1357,14 @@ pub fn check_mergeability(
             mergeable: true,
             target_ref: target_ref.clone(),
             detail: format!("Clean merge verified against '{target_ref}' with no conflicts."),
+            conflicting_files: Vec::new(),
         });
     }
 
     let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
     let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
     if output.status.code() == Some(1) {
+        let conflicting_files = parse_conflicting_files(&stdout);
         let conflict_lines: Vec<&str> = stdout
             .lines()
             .filter(|l| l.contains("CONFLICT") || l.contains('\t'))
@@ -1347,6 +1382,7 @@ pub fn check_mergeability(
             mergeable: false,
             target_ref: target_ref.clone(),
             detail: format!("Merge conflicts persist against '{target_ref}':\n{summary}"),
+            conflicting_files,
         });
     }
 
@@ -2266,6 +2302,7 @@ mod tests {
         assert!(!conflicted.mergeable);
         assert_eq!(conflicted.target_ref, "origin/main");
         assert!(conflicted.detail.contains("CONFLICT") || conflicted.detail.contains("shared.txt"));
+        assert_eq!(conflicted.conflicting_files, vec!["shared.txt".to_string()]);
 
         // 2. Unfinished merge in progress fails mergeability check.
         let merge_out = git_command(Some(&work))
@@ -2276,6 +2313,10 @@ mod tests {
         let in_progress = check_mergeability(work_str, Some("main")).unwrap();
         assert!(!in_progress.mergeable);
         assert!(in_progress.detail.contains("MERGE_HEAD"));
+        assert_eq!(
+            in_progress.conflicting_files,
+            vec!["shared.txt".to_string()]
+        );
 
         // 3. Resolve conflict and commit -> mergeability check succeeds.
         fs::write(work.join("shared.txt"), "main line + feature line\n").unwrap();
@@ -2289,5 +2330,6 @@ mod tests {
             resolved
         );
         assert_eq!(resolved.target_ref, "origin/main");
+        assert!(resolved.conflicting_files.is_empty());
     }
 }

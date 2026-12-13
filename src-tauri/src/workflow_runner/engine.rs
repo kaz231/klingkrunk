@@ -1,4 +1,7 @@
-use super::blackboard::{Blackboard, WorkflowContext};
+use super::blackboard::{
+    Blackboard, CODE_REVIEW_EVENT_KEY_PREFIX, PR_CONFLICT_EVENT_KEY_PREFIX,
+    PR_MERGED_EVENT_KEY_PREFIX, WorkflowContext,
+};
 use super::claude::run_ai_agent_step;
 use super::git_step::run_commit_push_step;
 use super::github_step::run_github_mcp_step;
@@ -10,8 +13,8 @@ use super::pr_step::{
     run_create_pr_step, run_mergeability_check_step, run_update_pr_description_step,
 };
 use super::prompts::{
-    BlackboardScope, format_pr_conflict_context, format_pr_merged_context,
-    format_pr_review_comments_markdown, render_blackboard_placeholders,
+    BlackboardScope, format_pr_conflict_context, format_pr_conflict_status,
+    format_pr_merged_context, format_pr_review_comments_markdown, render_blackboard_placeholders,
     render_manual_prompt_placeholders, render_pr_conflict_placeholders,
     render_pr_merged_placeholders, render_pr_review_placeholders,
     render_script_output_placeholders,
@@ -2162,6 +2165,29 @@ pub fn build_merged_sub_workflow_execution_steps(
         .collect()
 }
 
+fn sub_workflow_event_descriptor(step_key: &str) -> Option<(&'static str, &'static str, String)> {
+    let (step_type, event_prefix) = if step_key.starts_with(STEP_REVIEW_PREFIX) {
+        (
+            workflow_spec::STEP_TYPE_PR_REVIEW,
+            CODE_REVIEW_EVENT_KEY_PREFIX,
+        )
+    } else if step_key.starts_with(STEP_CONFLICT_PREFIX) {
+        (
+            workflow_spec::STEP_TYPE_PR_CONFLICT,
+            PR_CONFLICT_EVENT_KEY_PREFIX,
+        )
+    } else if step_key.starts_with(STEP_MERGED_PREFIX) {
+        (
+            workflow_spec::STEP_TYPE_PR_MERGED,
+            PR_MERGED_EVENT_KEY_PREFIX,
+        )
+    } else {
+        return None;
+    };
+    let (prefix, _) = step_key.split_once("_step_")?;
+    Some((step_type, event_prefix, format!("{prefix}_step_0")))
+}
+
 #[derive(Clone)]
 pub struct WorkflowRunner {
     pub repo: Arc<dyn WorkflowRepo>,
@@ -2532,6 +2558,7 @@ impl WorkflowRunner {
         };
 
         self.emit_step_updated(task_id, review_step);
+        self.record_pr_review_event_on_blackboard(task_id, &task.worktree_path, &logs);
 
         let sub_steps = build_review_sub_workflow_execution_steps(
             review.github_review_id,
@@ -2622,6 +2649,18 @@ impl WorkflowRunner {
 
         conflict.conflict_run_id = run_id;
         self.emit_step_updated(task_id, conflict_step);
+        let conflicting_files =
+            match git::check_mergeability(&task.worktree_path, Some(&conflict.base_branch)) {
+                Ok(outcome) if !outcome.mergeable => outcome.conflicting_files,
+                _ => Vec::new(),
+            };
+        let conflict_status = format_pr_conflict_status(&conflict, &conflicting_files);
+        self.record_pr_conflict_event_on_blackboard(
+            task_id,
+            &task.worktree_path,
+            conflict.base_branch.trim(),
+            &conflict_status,
+        );
 
         let sub_steps =
             build_conflict_sub_workflow_execution_steps(run_id, &task, &conflict, &sub_step_inputs);
@@ -2711,6 +2750,7 @@ impl WorkflowRunner {
 
         merged.merged_run_id = run_id;
         self.emit_step_updated(task_id, merged_step);
+        self.record_pr_merged_event_on_blackboard(task_id, &task.worktree_path);
 
         let sub_steps =
             build_merged_sub_workflow_execution_steps(run_id, &task, &merged, &sub_step_inputs);
@@ -2890,11 +2930,53 @@ impl WorkflowRunner {
         self.repo.upsert_task_blackboard(task_id, &json)
     }
 
-    pub(crate) fn update_blackboard_pr_url(&self, task_id: i64, worktree_path: &str, pr_url: &str) {
-        if let Ok(mut blackboard) = self.load_or_init_blackboard(task_id, worktree_path) {
-            blackboard.set_pr_url(pr_url);
+    fn update_blackboard<F>(&self, task_id: i64, worktree_path: &str, update: F)
+    where
+        F: FnOnce(&mut Blackboard) -> bool,
+    {
+        if let Ok(mut blackboard) = self.load_or_init_blackboard(task_id, worktree_path)
+            && update(&mut blackboard)
+        {
             let _ = self.save_blackboard(task_id, &blackboard);
         }
+    }
+
+    pub(crate) fn update_blackboard_pr_url(&self, task_id: i64, worktree_path: &str, pr_url: &str) {
+        self.update_blackboard(task_id, worktree_path, |blackboard| {
+            blackboard.set_pr_url(pr_url);
+            true
+        });
+    }
+
+    fn record_pr_review_event_on_blackboard(
+        &self,
+        task_id: i64,
+        worktree_path: &str,
+        output: &str,
+    ) {
+        self.update_blackboard(task_id, worktree_path, |blackboard| {
+            blackboard.record_pr_review_event(output).is_ok()
+        });
+    }
+
+    fn record_pr_conflict_event_on_blackboard(
+        &self,
+        task_id: i64,
+        worktree_path: &str,
+        target_branch: &str,
+        status: &str,
+    ) {
+        self.update_blackboard(task_id, worktree_path, |blackboard| {
+            blackboard
+                .record_pr_conflict_event(target_branch, status)
+                .is_ok()
+        });
+    }
+
+    fn record_pr_merged_event_on_blackboard(&self, task_id: i64, worktree_path: &str) {
+        self.update_blackboard(task_id, worktree_path, |blackboard| {
+            blackboard.record_pr_merged_event().is_ok()
+        });
     }
 
     pub(crate) fn resolve_step_blackboard_scope(
@@ -2903,42 +2985,62 @@ impl WorkflowRunner {
         step_key: &str,
         blackboard: &Blackboard,
     ) -> BlackboardScope {
-        let parent_step_key = if let Some(rest) = step_key.strip_prefix(STEP_FAILURE_PREFIX) {
-            rest.rsplit_once("_step_")
-                .map(|(parent, _)| parent.to_string())
-        } else if step_key.starts_with(STEP_REVIEW_PREFIX)
+        let is_pr_sub_workflow = step_key.starts_with(STEP_REVIEW_PREFIX)
             || step_key.starts_with(STEP_MANUAL_PREFIX)
             || step_key.starts_with(STEP_CONFLICT_PREFIX)
-            || step_key.starts_with(STEP_MERGED_PREFIX)
-        {
-            self.repo.list_task_steps(task_id).ok().and_then(|steps| {
-                steps
-                    .into_iter()
-                    .find(|s| s.step_type == "create_pull_request")
-                    .map(|s| s.step_key)
-            })
-        } else {
+            || step_key.starts_with(STEP_MERGED_PREFIX);
+
+        let failure_parent_key = step_key.strip_prefix(STEP_FAILURE_PREFIX).and_then(|rest| {
+            rest.rsplit_once("_step_")
+                .map(|(parent, _)| parent.to_string())
+        });
+
+        if failure_parent_key.is_none() && !is_pr_sub_workflow {
             return BlackboardScope::Full;
+        }
+
+        let task_steps = self.repo.list_task_steps(task_id).ok().unwrap_or_default();
+        let parent_step_key = if let Some(parent) = failure_parent_key {
+            Some(parent)
+        } else {
+            task_steps
+                .iter()
+                .find(|s| s.step_type == "create_pull_request")
+                .map(|s| s.step_key.clone())
         };
 
         let parent_title = parent_step_key.and_then(|parent_key| {
-            self.repo
-                .list_task_steps(task_id)
-                .ok()?
-                .into_iter()
+            task_steps
+                .iter()
                 .find(|s| s.step_key == parent_key)
-                .map(|s| s.title)
+                .map(|s| s.title.clone())
         });
 
-        let parent_step_keys: Vec<String> = match parent_title {
+        let mut parent_step_keys: Vec<String> = match parent_title {
             Some(title) => blackboard
                 .steps
                 .iter()
-                .filter(|(_, record)| record.name == title)
+                .filter(|(_, record)| record.as_step().is_some_and(|step| step.name == title))
                 .map(|(key, _)| key.clone())
                 .collect(),
             None => Vec::new(),
         };
+
+        if let Some((event_step_type, event_prefix, entry_step_key)) =
+            sub_workflow_event_descriptor(step_key)
+            && let Some(ordinal) = task_steps
+                .iter()
+                .filter(|s| s.step_type == event_step_type)
+                .position(|s| s.step_key == entry_step_key)
+                .map(|idx| idx + 1)
+        {
+            let event_key = format!("{event_prefix}_{ordinal}");
+            if blackboard.steps.contains_key(&event_key)
+                && !parent_step_keys.iter().any(|k| k == &event_key)
+            {
+                parent_step_keys.push(event_key);
+            }
+        }
 
         BlackboardScope::SubWorkflow { parent_step_keys }
     }
@@ -2968,13 +3070,11 @@ impl WorkflowRunner {
         let Ok(Some(task)) = self.repo.get_task(task_id) else {
             return;
         };
-        if let Ok(mut blackboard) = self.load_or_init_blackboard(task_id, &task.worktree_path)
-            && blackboard
+        self.update_blackboard(task_id, &task.worktree_path, |blackboard| {
+            blackboard
                 .record_step_output(&step.title, &step.logs)
                 .is_ok()
-        {
-            let _ = self.save_blackboard(task_id, &blackboard);
-        }
+        });
     }
 
     pub(crate) fn execute_workflow_sequence(
@@ -3614,10 +3714,10 @@ mod tests {
     };
     use super::build_conflict_sub_workflow_execution_steps;
     use super::{
-        LOG_BATCH_MAX_AGE, LOG_BATCH_MAX_BYTES, PushOutcome, SqliteWorkflowRepo, StepLogBuffer,
-        StepLogFlushFn, StepLogFlusher, WorkflowExecutionStep, WorkflowRepo,
-        prepare_workflow_steps, reconstruct_retry_workflow_steps, retry_workflow_steps_tx,
-        serialize_step_config, start_workflow_steps_tx,
+        BlackboardScope, LOG_BATCH_MAX_AGE, LOG_BATCH_MAX_BYTES, PushOutcome, SqliteWorkflowRepo,
+        StepLogBuffer, StepLogFlushFn, StepLogFlusher, WorkflowExecutionStep, WorkflowRepo,
+        prepare_workflow_steps, reconstruct_retry_workflow_steps, render_blackboard_placeholders,
+        retry_workflow_steps_tx, serialize_step_config, start_workflow_steps_tx,
     };
     use crate::{db, git, workflow_spec};
     use std::sync::{Arc, Mutex};
@@ -7342,5 +7442,509 @@ mod tests {
 
         let written = std::fs::read_to_string(dir.path().join("merged_url.txt")).unwrap();
         assert_eq!(written, "https://github.com/acme/web/pull/149");
+    }
+
+    #[test]
+    fn pr_review_events_record_blackboard_steps_skip_duplicates_and_scope_sub_workflows() {
+        let tmp = crate::test_support::tempdir().unwrap();
+        let wt_str = tmp.path().to_str().unwrap();
+        let h = build_test_runner_harness();
+        let task_id = {
+            let conn = h.conn.lock().unwrap();
+            seed_setup_test_task_with_path(&conn, wt_str).id
+        };
+
+        // Pre-populate blackboard with an unrelated prior step and a parent create_pull_request step.
+        let mut initial_bb = h.runner.load_or_init_blackboard(task_id, wt_str).unwrap();
+        initial_bb
+            .record_step_output("Implement", "impl logs")
+            .unwrap();
+        initial_bb
+            .record_step_output("Create Pull Request", "https://github.com/acme/web/pull/7")
+            .unwrap();
+        h.runner.save_blackboard(task_id, &initial_bb).unwrap();
+
+        // When no review_sub_workflow is configured, event is skipped and blackboard is untouched.
+        let pr_cfg_no_review = workflow_spec::CreatePullRequestStepConfig {
+            template_path: None,
+            custom_template: "Body".to_string(),
+            prompt: "Write PR".to_string(),
+            agent: "local".to_string(),
+            model: None,
+            effort: None,
+            base_branch: Some("main".to_string()),
+            draft: false,
+            review_sub_workflow: Vec::new(),
+            manual_sub_workflows: Vec::new(),
+            conflict_sub_workflow: Vec::new(),
+            merged_sub_workflow: Vec::new(),
+        };
+        {
+            let conn = h.conn.lock().unwrap();
+            db::upsert_task_step_with_config(
+                &conn,
+                task_id,
+                "workflow_step_1",
+                "create_pull_request",
+                "Create Pull Request",
+                "completed",
+                Some("https://github.com/acme/web/pull/7"),
+                "",
+                Some(&serde_json::to_string(&pr_cfg_no_review).unwrap()),
+                true,
+                true,
+            )
+            .unwrap();
+        }
+
+        let make_review = |id: i64, author: &str, body: &str| workflow_spec::PrReviewStepConfig {
+            parent_step_key: String::new(),
+            github_review_id: id,
+            review_type: workflow_spec::REVIEW_TYPE_REQUEST_CHANGES.to_string(),
+            reviewer_login: author.to_string(),
+            review_body: body.to_string(),
+            comments: vec![workflow_spec::PrReviewComment {
+                id: id * 10,
+                author: author.to_string(),
+                body: format!("Fix issue from {author}"),
+                path: Some("src/lib.rs".to_string()),
+                line: Some(12),
+                diff_hunk: None,
+                created_at: None,
+                html_url: None,
+            }],
+            comment_count: 1,
+            submitted_at: Some("2026-12-01T12:00:00Z".to_string()),
+            html_url: None,
+        };
+
+        assert!(
+            !h.runner
+                .start_pr_review_sub_workflow(task_id, make_review(101, "alice", "Needs tests"))
+                .unwrap()
+        );
+        let bb_after_skip = h.runner.load_or_init_blackboard(task_id, wt_str).unwrap();
+        assert_eq!(bb_after_skip.steps.len(), 2);
+
+        // Configure a review_sub_workflow step and trigger two distinct reviews + one duplicate.
+        let mut pr_cfg = pr_cfg_no_review;
+        pr_cfg.review_sub_workflow = vec![workflow_spec::WorkflowStepInput {
+            step_type: "script".to_string(),
+            label: Some("Echo".to_string()),
+            command: "true".to_string(),
+            config: None,
+            github_config: None,
+            commit_push_config: None,
+            create_pr_config: None,
+            update_pr_description_config: None,
+            js_script_config: None,
+            js_install_config: None,
+            makefile_config: None,
+            slack_notification: None,
+            issue_update: None,
+            retry_limit: None,
+            failure_sub_workflow: Vec::new(),
+        }];
+        {
+            let conn = h.conn.lock().unwrap();
+            db::upsert_task_step_with_config(
+                &conn,
+                task_id,
+                "workflow_step_1",
+                "create_pull_request",
+                "Create Pull Request",
+                "completed",
+                Some("https://github.com/acme/web/pull/7"),
+                "",
+                Some(&serde_json::to_string(&pr_cfg).unwrap()),
+                true,
+                true,
+            )
+            .unwrap();
+        }
+
+        assert!(
+            h.runner
+                .start_pr_review_sub_workflow(task_id, make_review(101, "alice", "Needs tests"))
+                .unwrap()
+        );
+        // Duplicate review 101 must not write a second event record.
+        assert!(
+            !h.runner
+                .start_pr_review_sub_workflow(task_id, make_review(101, "alice", "Needs tests"))
+                .unwrap()
+        );
+        assert!(
+            h.runner
+                .start_pr_review_sub_workflow(task_id, make_review(102, "bob", "Check edge case"))
+                .unwrap()
+        );
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            let conn = h.conn.lock().unwrap();
+            let s2 = db::get_task_step(&conn, task_id, "review_102_step_1").unwrap();
+            if s2.as_ref().is_some_and(|s| s.status == "completed") {
+                break;
+            }
+            drop(conn);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
+        let bb = h.runner.load_or_init_blackboard(task_id, wt_str).unwrap();
+        let ev1 = bb.steps["code_review_event_1"].as_code_review().unwrap();
+        assert!(
+            ev1.output
+                .contains("Review summary by @alice:\nNeeds tests")
+        );
+        assert!(
+            ev1.output
+                .contains("- [src/lib.rs:12] @alice: Fix issue from alice")
+        );
+
+        let ev2 = bb.steps["code_review_event_2"].as_code_review().unwrap();
+        assert!(
+            ev2.output
+                .contains("Review summary by @bob:\nCheck edge case")
+        );
+        assert!(!bb.steps.contains_key("code_review_event_3"));
+
+        let scope1 = h
+            .runner
+            .resolve_step_blackboard_scope(task_id, "review_101_step_1", &bb);
+        assert_eq!(
+            scope1,
+            BlackboardScope::sub_workflow(["create_pull_request_1", "code_review_event_1"])
+        );
+
+        let scope2 = h
+            .runner
+            .resolve_step_blackboard_scope(task_id, "review_102_step_1", &bb);
+        assert_eq!(
+            scope2,
+            BlackboardScope::sub_workflow(["create_pull_request_1", "code_review_event_2"])
+        );
+
+        let rendered1 = render_blackboard_placeholders(
+            "{workflow.project}|{task.key}|{steps.create_pull_request_1.output}|{steps.code_review_event_1.output}|{steps.code_review_event_2.output}|{steps.implement_1.output}",
+            &bb,
+            &scope1,
+        );
+        assert!(rendered1.contains("https://github.com/acme/web/pull/7"));
+        assert!(rendered1.contains("Review summary by @alice:\nNeeds tests"));
+        assert!(rendered1.contains("{steps.code_review_event_2.output}"));
+        assert!(rendered1.contains("{steps.implement_1.output}"));
+    }
+
+    #[test]
+    fn pr_conflict_events_record_conflicting_files_skip_duplicates_and_scope_sub_workflow() {
+        let tmp = crate::test_support::tempdir().unwrap();
+        let bare = tmp.path().join("origin.git");
+        let maint = tmp.path().join("maint");
+        let work = tmp.path().join("work");
+        std::fs::create_dir_all(&bare).unwrap();
+        std::fs::create_dir_all(&maint).unwrap();
+        std::fs::create_dir_all(&work).unwrap();
+
+        let git_ok = |cwd: &std::path::Path, args: &[&str]| {
+            let out = git::git_command(Some(cwd)).args(args).output().unwrap();
+            assert!(
+                out.status.success(),
+                "git {:?} failed: {}",
+                args,
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        git_ok(&bare, &["init", "--bare", "-b", "main"]);
+        git_ok(&maint, &["init", "-b", "main"]);
+        git_ok(&maint, &["config", "user.email", "test@example.com"]);
+        git_ok(&maint, &["config", "user.name", "Test User"]);
+        let remote_url = format!("file://{}", bare.display());
+        git_ok(&maint, &["remote", "add", "origin", &remote_url]);
+        std::fs::write(maint.join("shared.txt"), "base\n").unwrap();
+        git_ok(&maint, &["add", "shared.txt"]);
+        git_ok(&maint, &["commit", "-m", "base"]);
+        git_ok(&maint, &["push", "-u", "origin", "main"]);
+
+        git_ok(&work, &["clone", &remote_url, "."]);
+        git_ok(&work, &["config", "user.email", "test@example.com"]);
+        git_ok(&work, &["config", "user.name", "Test User"]);
+        git_ok(&work, &["checkout", "-b", "feat/conflict"]);
+        std::fs::write(work.join("shared.txt"), "feature change\n").unwrap();
+        git_ok(&work, &["add", "shared.txt"]);
+        git_ok(&work, &["commit", "-m", "feature"]);
+
+        std::fs::write(maint.join("shared.txt"), "main change\n").unwrap();
+        git_ok(&maint, &["add", "shared.txt"]);
+        git_ok(&maint, &["commit", "-m", "main"]);
+        git_ok(&maint, &["push", "origin", "main"]);
+
+        let wt_str = work.to_str().unwrap();
+        let h = build_test_runner_harness();
+        let task_id = {
+            let conn = h.conn.lock().unwrap();
+            let task = seed_setup_test_task_with_path(&conn, wt_str);
+            let pr_cfg = workflow_spec::CreatePullRequestStepConfig {
+                template_path: None,
+                custom_template: "Body".to_string(),
+                prompt: "Write PR".to_string(),
+                agent: "local".to_string(),
+                model: None,
+                effort: None,
+                base_branch: Some("main".to_string()),
+                draft: false,
+                review_sub_workflow: Vec::new(),
+                manual_sub_workflows: Vec::new(),
+                conflict_sub_workflow: vec![workflow_spec::WorkflowStepInput {
+                    step_type: "script".to_string(),
+                    label: Some("Resolve".to_string()),
+                    command: "true".to_string(),
+                    config: None,
+                    github_config: None,
+                    commit_push_config: None,
+                    create_pr_config: None,
+                    update_pr_description_config: None,
+                    js_script_config: None,
+                    js_install_config: None,
+                    makefile_config: None,
+                    slack_notification: None,
+                    issue_update: None,
+                    retry_limit: None,
+                    failure_sub_workflow: Vec::new(),
+                }],
+                merged_sub_workflow: Vec::new(),
+            };
+            db::upsert_task_step_with_config(
+                &conn,
+                task.id,
+                "workflow_step_1",
+                "create_pull_request",
+                "Create PR",
+                "completed",
+                Some("https://github.com/acme/web/pull/55"),
+                "",
+                Some(&serde_json::to_string(&pr_cfg).unwrap()),
+                true,
+                true,
+            )
+            .unwrap();
+            task.id
+        };
+
+        let mut initial_bb = h.runner.load_or_init_blackboard(task_id, wt_str).unwrap();
+        initial_bb
+            .record_step_output("Create PR", "https://github.com/acme/web/pull/55")
+            .unwrap();
+        h.runner.save_blackboard(task_id, &initial_bb).unwrap();
+
+        let conflict_1 = workflow_spec::PrConflictStepConfig {
+            parent_step_key: String::new(),
+            conflict_run_id: 0,
+            head_sha: "sha-conflict-1".to_string(),
+            base_branch: "main".to_string(),
+            head_branch: "feat/conflict".to_string(),
+            pr_url: "https://github.com/acme/web/pull/55".to_string(),
+            pr_number: 55,
+            pr_title: "Add feature".to_string(),
+            pr_body: "PR body".to_string(),
+            detected_at: None,
+        };
+        let conflict_2 = workflow_spec::PrConflictStepConfig {
+            head_sha: "sha-conflict-2".to_string(),
+            ..conflict_1.clone()
+        };
+
+        assert!(
+            h.runner
+                .start_pr_conflict_sub_workflow(task_id, conflict_1.clone())
+                .unwrap()
+        );
+        // Duplicate head_sha must be skipped without writing to blackboard.
+        assert!(
+            !h.runner
+                .start_pr_conflict_sub_workflow(task_id, conflict_1)
+                .unwrap()
+        );
+        // Empty head_sha is skipped without writing to blackboard.
+        assert!(
+            !h.runner
+                .start_pr_conflict_sub_workflow(
+                    task_id,
+                    workflow_spec::PrConflictStepConfig {
+                        head_sha: String::new(),
+                        ..conflict_2.clone()
+                    }
+                )
+                .unwrap()
+        );
+        assert!(
+            h.runner
+                .start_pr_conflict_sub_workflow(task_id, conflict_2)
+                .unwrap()
+        );
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            let conn = h.conn.lock().unwrap();
+            let chk = db::get_task_step(&conn, task_id, "conflict_2_step_2").unwrap();
+            if chk.as_ref().is_some_and(|s| s.status == "failed") {
+                break;
+            }
+            drop(conn);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
+        let bb = h.runner.load_or_init_blackboard(task_id, wt_str).unwrap();
+        let ev1 = bb.steps["pr_conflict_event_1"].as_pr_conflict().unwrap();
+        assert_eq!(ev1.target_branch, "main");
+        assert!(ev1.status.contains("Target branch: main"));
+        assert!(ev1.status.contains("Conflicting files:\n- shared.txt"));
+
+        assert!(bb.steps.contains_key("pr_conflict_event_2"));
+        assert!(!bb.steps.contains_key("pr_conflict_event_3"));
+
+        let scope1 = h
+            .runner
+            .resolve_step_blackboard_scope(task_id, "conflict_1_step_1", &bb);
+        assert_eq!(
+            scope1,
+            BlackboardScope::sub_workflow(["create_pr_1", "pr_conflict_event_1"])
+        );
+        let rendered = render_blackboard_placeholders(
+            "Target={steps.pr_conflict_event_1.target_branch}|PR={steps.create_pr_1.output}|Other={steps.pr_conflict_event_2.target_branch}",
+            &bb,
+            &scope1,
+        );
+        assert_eq!(
+            rendered,
+            "Target=main|PR=https://github.com/acme/web/pull/55|Other={steps.pr_conflict_event_2.target_branch}"
+        );
+    }
+
+    #[test]
+    fn pr_merged_events_record_empty_object_skip_duplicates_and_scope_sub_workflow() {
+        let dir = crate::test_support::tempdir().unwrap();
+        let wt_str = dir.path().to_str().unwrap();
+        let h = build_test_runner_harness();
+        let task_id = {
+            let conn = h.conn.lock().unwrap();
+            let task = seed_setup_test_task_with_path(&conn, wt_str);
+            let pr_cfg = workflow_spec::CreatePullRequestStepConfig {
+                template_path: None,
+                custom_template: "PR template".to_string(),
+                prompt: "Create PR".to_string(),
+                agent: "local".to_string(),
+                model: None,
+                effort: None,
+                base_branch: Some("main".to_string()),
+                draft: false,
+                review_sub_workflow: Vec::new(),
+                manual_sub_workflows: Vec::new(),
+                conflict_sub_workflow: Vec::new(),
+                merged_sub_workflow: vec![workflow_spec::WorkflowStepInput {
+                    step_type: "script".to_string(),
+                    label: Some("Cleanup".to_string()),
+                    command: "true".to_string(),
+                    config: None,
+                    github_config: None,
+                    commit_push_config: None,
+                    create_pr_config: None,
+                    update_pr_description_config: None,
+                    js_script_config: None,
+                    js_install_config: None,
+                    makefile_config: None,
+                    slack_notification: None,
+                    issue_update: None,
+                    retry_limit: None,
+                    failure_sub_workflow: Vec::new(),
+                }],
+            };
+            db::upsert_task_step_with_config(
+                &conn,
+                task.id,
+                "workflow_step_1",
+                "create_pull_request",
+                "Create PR",
+                "completed",
+                None,
+                "",
+                Some(&serde_json::to_string(&pr_cfg).unwrap()),
+                true,
+                true,
+            )
+            .unwrap();
+            task.id
+        };
+
+        let mut initial_bb = h.runner.load_or_init_blackboard(task_id, wt_str).unwrap();
+        initial_bb
+            .record_step_output("Create PR", "https://github.com/acme/web/pull/149")
+            .unwrap();
+        h.runner.save_blackboard(task_id, &initial_bb).unwrap();
+
+        let merged_1 = workflow_spec::PrMergedStepConfig {
+            parent_step_key: "workflow_step_1".to_string(),
+            merged_run_id: 0,
+            pr_url: "https://github.com/acme/web/pull/149".to_string(),
+            pr_number: 149,
+            pr_title: "Add merged sub-workflow".to_string(),
+            pr_body: String::new(),
+            base_branch: "main".to_string(),
+            head_branch: "gh-149".to_string(),
+            merged_at: Some("2026-12-13T12:00:00Z".to_string()),
+        };
+        let merged_2 = workflow_spec::PrMergedStepConfig {
+            pr_url: "https://github.com/acme/web/pull/150".to_string(),
+            pr_number: 150,
+            ..merged_1.clone()
+        };
+
+        assert!(
+            h.runner
+                .start_pr_merged_sub_workflow(task_id, merged_1.clone())
+                .unwrap()
+        );
+        // Duplicate PR URL must not record pr_merged_event_2.
+        assert!(
+            !h.runner
+                .start_pr_merged_sub_workflow(task_id, merged_1)
+                .unwrap()
+        );
+        assert!(
+            h.runner
+                .start_pr_merged_sub_workflow(task_id, merged_2)
+                .unwrap()
+        );
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            let conn = h.conn.lock().unwrap();
+            let s1 = db::get_task_step(&conn, task_id, "merged_2_step_1").unwrap();
+            if s1.as_ref().is_some_and(|s| s.status == "completed") {
+                break;
+            }
+            drop(conn);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
+        let bb = h.runner.load_or_init_blackboard(task_id, wt_str).unwrap();
+        let json_val: serde_json::Value = serde_json::from_str(&bb.to_json().unwrap()).unwrap();
+        assert_eq!(
+            json_val["steps"]["pr_merged_event_1"],
+            serde_json::json!({})
+        );
+        assert_eq!(
+            json_val["steps"]["pr_merged_event_2"],
+            serde_json::json!({})
+        );
+        assert!(!bb.steps.contains_key("pr_merged_event_3"));
+
+        let scope1 = h
+            .runner
+            .resolve_step_blackboard_scope(task_id, "merged_1_step_1", &bb);
+        assert_eq!(
+            scope1,
+            BlackboardScope::sub_workflow(["create_pr_1", "pr_merged_event_1"])
+        );
     }
 }
