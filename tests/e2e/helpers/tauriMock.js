@@ -80,7 +80,7 @@ function tauriMockInitScript(initialSeed) {
   function buildInitialState(seed = {}) {
     const s = clone(seed) ?? {};
     const projects = Array.isArray(s.projects)
-      ? s.projects.map((p) => ({ issue_source: "jira", ...p }))
+      ? s.projects.map((p) => ({ issue_source: "jira", jira_jql: null, ...p }))
       : [];
     const workflows = Array.isArray(s.workflows) ? s.workflows : [];
     const tasks = Array.isArray(s.tasks) ? s.tasks : [];
@@ -725,6 +725,7 @@ function tauriMockInitScript(initialSeed) {
         name,
         path: rawPath,
         issue_source: "jira",
+        jira_jql: null,
         github_connector_id: null,
         slack_connector_id: null,
         updated_at: timestamp,
@@ -941,6 +942,19 @@ function tauriMockInitScript(initialSeed) {
         throw new Error(`Project ${projectId} not found`);
       }
       project.issue_source = issueSource;
+      project.updated_at = nowIso();
+      return project;
+    },
+
+    set_project_jira_jql: (args) => {
+      const { projectId, jiraJql } = args ?? {};
+      const project = state.projects.find((p) => p.id === projectId);
+      if (!project) {
+        throw new Error(`Project ${projectId} not found`);
+      }
+      const normalized =
+        typeof jiraJql === "string" && jiraJql.trim() ? jiraJql.trim() : null;
+      project.jira_jql = normalized;
       project.updated_at = nowIso();
       return project;
     },

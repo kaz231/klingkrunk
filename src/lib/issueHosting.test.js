@@ -3,6 +3,8 @@ import { TOAST_TYPE } from "$lib/ui";
 import {
   buildCreateTaskPrefillFromCreatedIssue,
   buildCreateTaskPrefillFromGithubIssue,
+  buildCreateTaskPrefillFromJiraIssue,
+  buildCreateTaskPrefillFromProjectIssue,
   formatIssueCreatedToast,
   formatIssueHostingLabel,
   GithubIssue,
@@ -10,6 +12,7 @@ import {
   ISSUE_SOURCE_OPTIONS,
   isGithubHosting,
   isJiraHosting,
+  JiraIssue,
   normalizeIssueSource,
   parseGithubOwnerRepo,
   RUN_WORKFLOW_ACTION_LABEL,
@@ -229,6 +232,73 @@ describe("issueHosting helpers", () => {
       status: "open",
       labels: [],
       url: null,
+    });
+  });
+
+  it("constructs JiraIssue models and builds step-2 CreateTaskDialog prefill for Jira issues", () => {
+    expect(JiraIssue.fromSummary(null)).toBeNull();
+    expect(JiraIssue.fromSummary({ key: "   " })).toBeNull();
+
+    const jiraIssue = JiraIssue.fromSummary({
+      key: " SF-42 ",
+      summary: " Add JQL config ",
+      status: " In Progress ",
+      priority: " High ",
+      issue_type: " Story ",
+      assignee: " Ada Lovelace ",
+      updated: " 2026-12-01T10:00:00Z ",
+      url: " https://acme.atlassian.net/browse/SF-42 ",
+    });
+    expect(jiraIssue).toEqual({
+      key: "SF-42",
+      summary: "Add JQL config",
+      status: "In Progress",
+      priority: "High",
+      issue_type: "Story",
+      assignee: "Ada Lovelace",
+      updated: "2026-12-01T10:00:00Z",
+      url: "https://acme.atlassian.net/browse/SF-42",
+    });
+
+    expect(buildCreateTaskPrefillFromJiraIssue(null, jiraIssue)).toBeNull();
+    expect(buildCreateTaskPrefillFromJiraIssue(10, null)).toBeNull();
+    expect(buildCreateTaskPrefillFromJiraIssue(10, jiraIssue)).toEqual({
+      projectId: 10,
+      issueProvider: ISSUE_HOSTING.JIRA,
+      stepIndex: 1,
+      issue: jiraIssue,
+    });
+
+    expect(
+      buildCreateTaskPrefillFromProjectIssue(
+        { id: 10, issue_source: "jira" },
+        jiraIssue,
+      ),
+    ).toEqual({
+      projectId: 10,
+      issueProvider: ISSUE_HOSTING.JIRA,
+      stepIndex: 1,
+      issue: jiraIssue,
+    });
+
+    expect(
+      buildCreateTaskPrefillFromProjectIssue(
+        { id: 10, issue_source: "github" },
+        { key: "#42", repo: "acme/web", summary: "Fix bug" },
+      ),
+    ).toEqual({
+      projectId: 10,
+      issueProvider: ISSUE_HOSTING.GITHUB,
+      stepIndex: 1,
+      issue: {
+        key: "#42",
+        number: 42,
+        repo: "acme/web",
+        summary: "Fix bug",
+        status: "open",
+        labels: [],
+        url: null,
+      },
     });
   });
 });

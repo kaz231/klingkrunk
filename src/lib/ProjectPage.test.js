@@ -365,7 +365,8 @@ describe("ProjectPage.svelte", () => {
     });
     expect(select.hasAttribute("disabled")).toBe(false);
     expect(select.value).toBe("jira");
-    expect(within(tablist).queryByRole("tab", { name: "Issues" })).toBeNull();
+    expect(within(tablist).getByRole("tab", { name: "Issues" })).toBeTruthy();
+    expect(within(panel).getByTestId("project-settings-jira-jql")).toBeTruthy();
 
     await fireEvent.change(select, { target: { value: "github" } });
     await vi.waitFor(() => {
@@ -486,6 +487,7 @@ describe("ProjectPage.svelte", () => {
     const tabs = within(tablist).getAllByRole("tab");
     expect(tabs.map((t) => t.textContent?.trim())).toEqual([
       "Overview",
+      "Issues",
       "Specs",
       "Archived",
       "Settings",
@@ -1234,7 +1236,7 @@ describe("ProjectPage.svelte", () => {
     );
 
     // Approve and create issue from first tab -> uses same onIssueCreated flow,
-    // closes the spec tab, and redirects to Overview when Issues tab is unavailable
+    // closes the spec tab, and redirects to Issues tab for Jira projects
     await fireEvent.click(
       within(firstPanel).getByRole("button", {
         name: "Approve & Create Issue",
@@ -1252,7 +1254,7 @@ describe("ProjectPage.svelte", () => {
     expect(
       within(tablist).queryByRole("tab", { name: "Backend Story Spec" }),
     ).toBeNull();
-    expect(screen.getByTestId("project-overview-panel")).toBeTruthy();
+    expect(screen.getByTestId("project-issues-panel")).toBeTruthy();
 
     // Close second tab while generation is active -> cancels active draft generation and removes tab
     await fireEvent.click(
@@ -1635,80 +1637,85 @@ describe("ProjectPage.svelte", () => {
     expect(screen.queryByTestId("project-delete-error")).toBeNull();
   });
 
-  it("shows Issues tab only for GitHub issue source and falls back to Overview when changed away from GitHub", async () => {
+  it("shows Issues tab for both Jira and GitHub projects and switches loaded issues cleanly", async () => {
     const terminalsStore = createTerminalsStore();
     const detectGithubRepo = vi.fn(async () => ["acme", "klingkrunk"]);
     const loadGithubIssues = vi.fn(async () => []);
+    const loadJiraIssues = vi.fn(async () => []);
 
     const { rerender } = render(ProjectPage, {
       props: {
         project: { ...sampleProject, issue_source: "jira" },
         gitInfo: { is_repo: true, branch: "main", is_detached: false },
+        connectorStatus: { status: "connected", tenant_id: "cloud-1" },
         githubAccounts: [
           { id: "gh-1", status: "connected", account_name: "octocat" },
         ],
         detectGithubRepo,
         loadGithubIssues,
+        loadJiraIssues,
       },
       context: new Map([[TERMINALS_CONTEXT_KEY, terminalsStore]]),
     });
 
     const tablist = screen.getByRole("tablist", { name: "Project tabs" });
-    expect(within(tablist).queryByRole("tab", { name: "Issues" })).toBeNull();
-    expect(loadGithubIssues).not.toHaveBeenCalled();
-
-    await rerender({
-      project: { ...sampleProject, issue_source: "github" },
-      gitInfo: { is_repo: true, branch: "main", is_detached: false },
-      githubAccounts: [
-        { id: "gh-1", status: "connected", account_name: "octocat" },
-      ],
-      detectGithubRepo,
-      loadGithubIssues,
-    });
-
-    const issuesTab = within(tablist).getByRole("tab", { name: "Issues" });
+    const jiraIssuesTab = within(tablist).getByRole("tab", { name: "Issues" });
     expect(
       within(tablist)
         .getAllByRole("tab")
         .map((t) => t.textContent?.trim()),
     ).toEqual(["Overview", "Issues", "Specs", "Archived", "Settings"]);
+    expect(loadGithubIssues).not.toHaveBeenCalled();
 
-    await fireEvent.click(issuesTab);
+    await fireEvent.click(jiraIssuesTab);
     expect(await screen.findByTestId("project-issues-panel")).toBeTruthy();
+    await waitFor(() => {
+      expect(loadJiraIssues).toHaveBeenCalledWith("ORDER BY updated DESC", 50);
+    });
     expect(terminalsStore.getProjectActiveTabId(sampleProject.id)).toBe(
       PROJECT_ISSUES_TAB_ID,
     );
 
-    // Changing issue source away from GitHub falls back to Overview
-    await rerender({
-      project: { ...sampleProject, issue_source: "jira" },
-      gitInfo: { is_repo: true, branch: "main", is_detached: false },
-      githubAccounts: [
-        { id: "gh-1", status: "connected", account_name: "octocat" },
-      ],
-      detectGithubRepo,
-      loadGithubIssues,
-    });
-
-    expect(within(tablist).queryByRole("tab", { name: "Issues" })).toBeNull();
-    expect(screen.queryByTestId("project-issues-panel")).toBeNull();
-    expect(screen.getByTestId("project-overview-panel")).toBeTruthy();
-    expect(terminalsStore.getProjectActiveTabId(sampleProject.id)).toBe(
-      DEFAULT_TAB_ID,
-    );
-
-    // Switching back to GitHub keeps Overview active rather than jumping back to Issues
+    // Switching to GitHub keeps Issues tab active and loads GitHub issues
     await rerender({
       project: { ...sampleProject, issue_source: "github" },
       gitInfo: { is_repo: true, branch: "main", is_detached: false },
+      connectorStatus: { status: "connected", tenant_id: "cloud-1" },
       githubAccounts: [
         { id: "gh-1", status: "connected", account_name: "octocat" },
       ],
       detectGithubRepo,
       loadGithubIssues,
+      loadJiraIssues,
     });
-    expect(screen.getByTestId("project-overview-panel")).toBeTruthy();
+
+    await waitFor(() => {
+      expect(loadGithubIssues).toHaveBeenCalledTimes(1);
+    });
+    expect(screen.getByTestId("project-issues-panel")).toBeTruthy();
+    expect(terminalsStore.getProjectActiveTabId(sampleProject.id)).toBe(
+      PROJECT_ISSUES_TAB_ID,
+    );
+
+    // Switching back to Jira reloads Jira issues
+    await rerender({
+      project: {
+        ...sampleProject,
+        issue_source: "jira",
+        jira_jql: "project = SF",
+      },
+      gitInfo: { is_repo: true, branch: "main", is_detached: false },
+      connectorStatus: { status: "connected", tenant_id: "cloud-1" },
+      githubAccounts: [
+        { id: "gh-1", status: "connected", account_name: "octocat" },
+      ],
+      detectGithubRepo,
+      loadGithubIssues,
+      loadJiraIssues,
+    });
+    await waitFor(() => {
+      expect(loadJiraIssues).toHaveBeenLastCalledWith("project = SF", 50);
+    });
   });
 
   it("lists open GitHub issues with clickable links, status, title, workflow actions, and Assigned to me filter", async () => {
@@ -2370,5 +2377,83 @@ describe("ProjectPage.svelte", () => {
     expect(
       getTabIcon("GitHub Bug Spec").classList.contains("animate-pulse"),
     ).toBe(false);
+  });
+
+  it("configures base JQL query in ProjectSettingsTab for Jira projects only and preserves draft on error", async () => {
+    const onUpdateJiraJql = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ...sampleProject,
+        issue_source: "jira",
+        jira_jql: "project = SF AND status != Done",
+      })
+      .mockRejectedValueOnce(new Error("Failed to save JQL"));
+
+    const { rerender } = render(ProjectPage, {
+      props: {
+        project: {
+          ...sampleProject,
+          issue_source: "jira",
+          jira_jql: "project = CORE",
+        },
+        gitInfo: { is_repo: true, branch: "main", is_detached: false },
+        onUpdateJiraJql,
+      },
+    });
+
+    const tablist = screen.getByRole("tablist", { name: "Project tabs" });
+    await fireEvent.click(
+      within(tablist).getByRole("tab", { name: "Settings" }),
+    );
+
+    const panel = screen.getByTestId("project-settings-panel");
+    const jqlInput = within(panel).getByTestId("project-settings-jira-jql");
+    const saveBtn = within(panel).getByTestId("project-settings-jira-jql-save");
+    expect(jqlInput.value).toBe("project = CORE");
+    expect(saveBtn.hasAttribute("disabled")).toBe(true);
+
+    await fireEvent.input(jqlInput, {
+      target: { value: "  project = SF AND status != Done  " },
+    });
+    expect(saveBtn.hasAttribute("disabled")).toBe(false);
+
+    await fireEvent.click(saveBtn);
+    expect(onUpdateJiraJql).toHaveBeenCalledWith(
+      sampleProject.id,
+      "project = SF AND status != Done",
+    );
+
+    await rerender({
+      project: {
+        ...sampleProject,
+        issue_source: "jira",
+        jira_jql: "project = SF AND status != Done",
+      },
+      gitInfo: { is_repo: true, branch: "main", is_detached: false },
+      onUpdateJiraJql,
+    });
+    expect(jqlInput.value).toBe("project = SF AND status != Done");
+    expect(saveBtn.hasAttribute("disabled")).toBe(true);
+
+    // Failed save shows error and keeps user's draft intact
+    await fireEvent.input(jqlInput, {
+      target: { value: "project = BROKEN" },
+    });
+    await fireEvent.click(saveBtn);
+    await waitFor(() => {
+      expect(
+        within(panel).getByTestId("project-settings-jira-jql-error")
+          .textContent,
+      ).toContain("Failed to save JQL");
+    });
+    expect(jqlInput.value).toBe("project = BROKEN");
+
+    // Hidden when project uses GitHub issue source
+    await rerender({
+      project: { ...sampleProject, issue_source: "github" },
+      gitInfo: { is_repo: true, branch: "main", is_detached: false },
+      onUpdateJiraJql,
+    });
+    expect(within(panel).queryByTestId("project-settings-jira-jql")).toBeNull();
   });
 });

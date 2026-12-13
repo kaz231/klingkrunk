@@ -11,6 +11,7 @@ import {
   removeProject,
   setProjectGithubAccount,
   setProjectIssueSource,
+  setProjectJiraJql,
   setProjectSlackAccount,
   switchProjectBranch as switchProjectBranchApi,
 } from "../api/projects.js";
@@ -48,6 +49,7 @@ export function createProjectsStore(deps = {}) {
   const assignGithubSeqByProjectId = Object.create(null);
   const assignSlackSeqByProjectId = Object.create(null);
   const assignIssueSourceSeqByProjectId = Object.create(null);
+  const assignJiraJqlSeqByProjectId = Object.create(null);
 
   function setProjects(list) {
     if (disposed) return;
@@ -372,6 +374,8 @@ export function createProjectsStore(deps = {}) {
         (assignSlackSeqByProjectId[projectId] ?? 0) + 1;
       assignIssueSourceSeqByProjectId[projectId] =
         (assignIssueSourceSeqByProjectId[projectId] ?? 0) + 1;
+      assignJiraJqlSeqByProjectId[projectId] =
+        (assignJiraJqlSeqByProjectId[projectId] ?? 0) + 1;
       projectBranchesSeqById[projectId] =
         (projectBranchesSeqById[projectId] ?? 0) + 1;
       projectPullStatusSeqById[projectId] =
@@ -538,6 +542,47 @@ export function createProjectsStore(deps = {}) {
     }
   }
 
+  async function handleSetJiraJql(projectId, jiraJql) {
+    if (disposed) return null;
+    const reqEpoch = epoch;
+    const reqSeq = (assignJiraJqlSeqByProjectId[projectId] =
+      (assignJiraJqlSeqByProjectId[projectId] ?? 0) + 1);
+    const normalizedFallback =
+      typeof jiraJql === "string" && jiraJql.trim() ? jiraJql.trim() : null;
+    try {
+      const updated = await setProjectJiraJql(projectId, jiraJql);
+      if (
+        disposed ||
+        reqEpoch !== epoch ||
+        assignJiraJqlSeqByProjectId[projectId] !== reqSeq
+      ) {
+        return null;
+      }
+      projectsListReqSeq += 1;
+      projects = projects.map((p) =>
+        p.id === projectId
+          ? {
+              ...p,
+              jira_jql:
+                updated?.jira_jql !== undefined
+                  ? updated.jira_jql
+                  : normalizedFallback,
+            }
+          : p,
+      );
+      return updated ?? null;
+    } catch (err) {
+      if (
+        disposed ||
+        reqEpoch !== epoch ||
+        assignJiraJqlSeqByProjectId[projectId] !== reqSeq
+      ) {
+        return null;
+      }
+      throw err;
+    }
+  }
+
   async function openFolder(path) {
     if (disposed) return;
     const reqEpoch = epoch;
@@ -608,6 +653,7 @@ export function createProjectsStore(deps = {}) {
     handleAssignGithubAccount,
     handleAssignSlackAccount,
     handleSetIssueSource,
+    handleSetJiraJql,
     openFolder,
     init,
     dispose,

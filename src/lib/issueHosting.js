@@ -173,13 +173,41 @@ export function formatIssueCreatedToast(
  */
 
 /**
+ * Raw Jira issue summary shape accepted by `JiraIssue.fromSummary`.
+ * @typedef {{
+ *   key?: string | null,
+ *   summary?: string | null,
+ *   status?: string | null,
+ *   priority?: string | null,
+ *   issue_type?: string | null,
+ *   assignee?: string | null,
+ *   updated?: string | null,
+ *   url?: string | null,
+ * }} JiraIssueInput
+ */
+
+/**
+ * Validated and normalized Jira issue model for prefill and workflow handoff.
+ * @typedef {{
+ *   key: string,
+ *   summary: string,
+ *   status: string | null,
+ *   priority: string | null,
+ *   issue_type: string | null,
+ *   assignee: string | null,
+ *   updated: string | null,
+ *   url: string | null,
+ * } & { readonly __brand: "JiraIssue" }} JiraIssue
+ */
+
+/**
  * Step-2 prefill descriptor consumed by `CreateTaskDialog`.
  * @typedef {{
  *   projectId: number,
- *   issueProvider: "github",
+ *   issueProvider: "jira" | "github",
  *   stepIndex: number,
- *   issue: GithubIssue,
- * }} CreateTaskGithubPrefill
+ *   issue: GithubIssue | JiraIssue,
+ * }} CreateTaskPrefill
  */
 
 /**
@@ -278,18 +306,56 @@ export const GithubIssue = Object.freeze({
 });
 
 /**
- * @param {number | null | undefined} projectId
- * @param {GithubIssue | null} normalizedIssue
- * @returns {CreateTaskGithubPrefill | null}
+ * @param {string | null | undefined} value
+ * @returns {string | null}
  */
-function toCreateTaskPrefill(projectId, normalizedIssue) {
+function trimOptionalString(value) {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  return trimmed ? trimmed : null;
+}
+
+export const JiraIssue = Object.freeze({
+  /**
+   * Smart constructor that validates and normalizes a Jira issue summary into a `JiraIssue`.
+   * Returns `null` when `issue` is missing or lacks a non-empty `key`.
+   *
+   * @param {JiraIssueInput | null | undefined} issue
+   * @returns {JiraIssue | null}
+   */
+  fromSummary(issue) {
+    const key = trimOptionalString(issue?.key);
+    if (!key) {
+      return null;
+    }
+
+    return /** @type {JiraIssue} */ ({
+      key,
+      summary: typeof issue?.summary === "string" ? issue.summary.trim() : "",
+      status: trimOptionalString(issue?.status),
+      priority: trimOptionalString(issue?.priority),
+      issue_type: trimOptionalString(issue?.issue_type),
+      assignee: trimOptionalString(issue?.assignee),
+      updated: trimOptionalString(issue?.updated),
+      url: trimOptionalString(issue?.url),
+    });
+  },
+});
+
+/**
+ * @param {number | null | undefined} projectId
+ * @param {"jira" | "github"} issueProvider
+ * @param {GithubIssue | JiraIssue | null} normalizedIssue
+ * @returns {CreateTaskPrefill | null}
+ */
+function toCreateTaskPrefill(projectId, issueProvider, normalizedIssue) {
   if (projectId == null || !normalizedIssue) {
     return null;
   }
 
   return {
     projectId,
-    issueProvider: ISSUE_HOSTING.GITHUB,
+    issueProvider,
     stepIndex: 1,
     issue: normalizedIssue,
   };
@@ -300,21 +366,55 @@ function toCreateTaskPrefill(projectId, normalizedIssue) {
  *
  * @param {number | null | undefined} projectId
  * @param {GithubIssueInput | null | undefined} issue
- * @returns {CreateTaskGithubPrefill | null}
+ * @returns {CreateTaskPrefill | null}
  */
 export function buildCreateTaskPrefillFromGithubIssue(projectId, issue) {
-  return toCreateTaskPrefill(projectId, GithubIssue.fromSummary(issue));
+  return toCreateTaskPrefill(
+    projectId,
+    ISSUE_HOSTING.GITHUB,
+    GithubIssue.fromSummary(issue),
+  );
+}
+
+/**
+ * Builds a `CreateTaskDialog` step-2 prefill descriptor from an existing Jira issue summary.
+ *
+ * @param {number | null | undefined} projectId
+ * @param {JiraIssueInput | null | undefined} issue
+ * @returns {CreateTaskPrefill | null}
+ */
+export function buildCreateTaskPrefillFromJiraIssue(projectId, issue) {
+  return toCreateTaskPrefill(
+    projectId,
+    ISSUE_HOSTING.JIRA,
+    JiraIssue.fromSummary(issue),
+  );
+}
+
+/**
+ * Builds a `CreateTaskDialog` step-2 prefill descriptor for either a Jira or GitHub project issue.
+ *
+ * @param {{ id?: number | null, issue_source?: string | null } | null | undefined} project
+ * @param {GithubIssueInput | JiraIssueInput | null | undefined} issue
+ * @returns {CreateTaskPrefill | null}
+ */
+export function buildCreateTaskPrefillFromProjectIssue(project, issue) {
+  const source = normalizeIssueSource(project?.issue_source);
+  return isGithubHosting(source)
+    ? buildCreateTaskPrefillFromGithubIssue(project?.id, issue)
+    : buildCreateTaskPrefillFromJiraIssue(project?.id, issue);
 }
 
 /**
  * Builds a `CreateTaskDialog` step-2 prefill descriptor from a created GitHub issue payload.
  *
  * @param {CreatedGithubIssueInput | null | undefined} created
- * @returns {CreateTaskGithubPrefill | null}
+ * @returns {CreateTaskPrefill | null}
  */
 export function buildCreateTaskPrefillFromCreatedIssue(created) {
   return toCreateTaskPrefill(
     created?.projectId,
+    ISSUE_HOSTING.GITHUB,
     GithubIssue.fromCreated(created),
   );
 }

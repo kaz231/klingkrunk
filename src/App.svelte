@@ -12,7 +12,7 @@
   } from "./lib/appViews.js";
   import {
     buildCreateTaskPrefillFromCreatedIssue,
-    buildCreateTaskPrefillFromGithubIssue,
+    buildCreateTaskPrefillFromProjectIssue,
     formatIssueCreatedToast,
   } from "./lib/issueHosting.js";
   import { buildPendingSpecTasks } from "./lib/issueSpecDrafts.js";
@@ -173,8 +173,8 @@
     createTaskOpen = true;
   }
 
-  function openCreateTaskForGithubIssue(project, issue) {
-    const prefill = buildCreateTaskPrefillFromGithubIssue(project?.id, issue);
+  function openCreateTaskForProjectIssue(project, issue) {
+    const prefill = buildCreateTaskPrefillFromProjectIssue(project, issue);
     if (!prefill) return;
     createTaskPrefill = prefill;
     createTaskOpen = true;
@@ -469,6 +469,7 @@
               )}
             onOpenFolder={projectsStore.openFolder}
             onUpdateIssueSource={projectsStore.handleSetIssueSource}
+            onUpdateJiraJql={projectsStore.handleSetJiraJql}
             onAssignGithubAccount={projectsStore.handleAssignGithubAccount}
             onAssignSlackAccount={projectsStore.handleAssignSlackAccount}
             onDeleteProject={async (id) => {
@@ -483,7 +484,7 @@
             onSwitchBranch={projectsStore.switchProjectBranch}
             onPullBranch={projectsStore.pullProjectBranch}
             onOpenTask={openTaskView}
-            onRunWorkflowForIssue={openCreateTaskForGithubIssue}
+            onRunWorkflowForIssue={openCreateTaskForProjectIssue}
             onNewIssueSpec={() =>
               router.navigate({
                 view: APP_VIEW.ISSUE_SPECS,

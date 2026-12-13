@@ -1434,4 +1434,111 @@ describe("App.svelte performance & timer guards", () => {
       expect(screen.queryByTestId("pending-spec-tasks-count")).toBeNull();
     });
   });
+
+  it("saves base JQL in Jira project settings, loads Jira issues, and prefills CreateTaskDialog on Run Workflow", async () => {
+    const project = {
+      id: 10,
+      name: "KlingKrunk",
+      path: "/tmp/klingkrunk",
+      issue_source: "jira",
+      jira_jql: null,
+      created_at: "2026-11-28T10:00:00Z",
+    };
+    const jiraIssues = [
+      {
+        key: "SF-202",
+        summary: "Configure Jira base JQL",
+        status: "To Do",
+        priority: "High",
+        issue_type: "Story",
+        assignee: "Ada Lovelace",
+        updated: "2026-12-01T10:00:00Z",
+        url: "https://acme.atlassian.net/browse/SF-202",
+      },
+    ];
+
+    setupDefaultInvoke({
+      tasks: [],
+      projects: [project],
+    });
+
+    const baseImpl = invokeMock.getMockImplementation();
+    invokeMock.mockImplementation(async (cmd, args) => {
+      if (cmd === "get_atlassian_connector_status") {
+        return {
+          id: "atlassian-mcp-v2",
+          provider: "atlassian",
+          status: "connected",
+          tenant_id: "cloud-1",
+          sites: [
+            { id: "cloud-1", name: "Acme", url: "https://acme.atlassian.net" },
+          ],
+        };
+      }
+      if (cmd === "set_project_jira_jql") {
+        return {
+          ...project,
+          jira_jql: args?.jiraJql ?? null,
+        };
+      }
+      if (cmd === "search_atlassian_issues") {
+        return jiraIssues;
+      }
+      if (cmd === "list_project_workflows") {
+        return [];
+      }
+      return baseImpl(cmd, args);
+    });
+
+    render(App);
+
+    const projectBtn = await screen.findByRole("button", {
+      name: "KlingKrunk",
+    });
+    await fireEvent.click(projectBtn);
+
+    const projectPage = await screen.findByTestId("project-page");
+    await fireEvent.click(
+      within(projectPage).getByRole("tab", { name: "Settings" }),
+    );
+    const jqlInput = within(projectPage).getByTestId(
+      "project-settings-jira-jql",
+    );
+    await fireEvent.input(jqlInput, {
+      target: { value: "project = SF ORDER BY updated DESC" },
+    });
+    await fireEvent.click(
+      within(projectPage).getByTestId("project-settings-jira-jql-save"),
+    );
+
+    await waitFor(() => {
+      expect(invokeMock).toHaveBeenCalledWith("set_project_jira_jql", {
+        projectId: 10,
+        jiraJql: "project = SF ORDER BY updated DESC",
+      });
+    });
+
+    await fireEvent.click(
+      within(projectPage).getByRole("tab", { name: "Issues" }),
+    );
+
+    await waitFor(() => {
+      expect(invokeMock).toHaveBeenCalledWith("search_atlassian_issues", {
+        query: "project = SF ORDER BY updated DESC",
+        maxResults: 50,
+      });
+    });
+
+    const row = await within(projectPage).findByTestId("project-issue-item");
+    expect(row.getAttribute("data-issue-key")).toBe("SF-202");
+
+    await fireEvent.click(
+      within(row).getByRole("button", { name: "Run Workflow" }),
+    );
+
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText("SF-202")).toBeTruthy();
+    expect(within(dialog).getByText("Configure Jira base JQL")).toBeTruthy();
+    expect(within(dialog).getByText("jira")).toBeTruthy();
+  });
 });

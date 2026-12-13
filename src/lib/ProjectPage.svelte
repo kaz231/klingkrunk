@@ -1,10 +1,12 @@
 <script>
   import { onDestroy, untrack } from "svelte";
-  import { searchGithubIssues } from "./api/connectors.js";
+  import {
+    searchAtlassianIssues,
+    searchGithubIssues,
+  } from "./api/connectors.js";
   import { detectProjectGithubRepo } from "./api/projects.js";
   import { listProjectArchivedTasks } from "./api/tasks.js";
   import { isConnectorConnected } from "./connectors.js";
-  import { isGithubHosting } from "./issueHosting.js";
   import IssueSpecRunner from "./issueSpecs/IssueSpecRunner.svelte";
   import ProjectArchivedTab from "./ProjectArchivedTab.svelte";
   import ProjectHeader from "./ProjectHeader.svelte";
@@ -52,6 +54,7 @@
     onOpenWorkflows,
     onOpenFolder,
     onUpdateIssueSource,
+    onUpdateJiraJql,
     onAssignGithubAccount,
     onAssignSlackAccount,
     onDeleteProject,
@@ -69,6 +72,7 @@
     loadArchivedTasks = listProjectArchivedTasks,
     detectGithubRepo = detectProjectGithubRepo,
     loadGithubIssues = searchGithubIssues,
+    loadJiraIssues = searchAtlassianIssues,
   } = $props();
 
   const contextTerminalsStore = getTerminalsContext();
@@ -81,6 +85,8 @@
 
   let savingIssueSource = $state(false);
   let issueSourceError = $state("");
+  let savingJiraJql = $state(false);
+  let jiraJqlError = $state("");
   let savingGithub = $state(false);
   let savingSlack = $state(false);
   let connectorError = $state("");
@@ -97,6 +103,7 @@
   let lastProjectId = null;
   let lastGitRefreshProjectId = null;
   let issueSourceSaveSeq = 0;
+  let jiraJqlSaveSeq = 0;
   let githubSaveSeq = 0;
   let slackSaveSeq = 0;
   let deleteReqSeq = 0;
@@ -104,7 +111,6 @@
   let archivedReqSeq = 0;
 
   let info = $derived(buildProjectPageInfo(project, gitInfo));
-  let isGithubProject = $derived(isGithubHosting(info.issueSource));
   let extraTabs = $derived(buildProjectExtraTabs(info.issueSource));
   let isGitActionRunning = $derived(switchingBranch || pullingBranch);
   let canOpenTerminal = $derived(Boolean(info.path));
@@ -133,9 +139,7 @@
   let activeTabId = $derived(
     terminalsStore.getProjectActiveTabId(project?.id ?? null) ?? DEFAULT_TAB_ID,
   );
-  let isIssuesActive = $derived(
-    isGithubProject && activeTabId === PROJECT_ISSUES_TAB_ID,
-  );
+  let isIssuesActive = $derived(activeTabId === PROJECT_ISSUES_TAB_ID);
   let isSpecsActive = $derived(activeTabId === PROJECT_SPECS_TAB_ID);
   let isArchivedActive = $derived(activeTabId === PROJECT_ARCHIVED_TAB_ID);
   let isSettingsActive = $derived(activeTabId === PROJECT_SETTINGS_TAB_ID);
@@ -213,6 +217,9 @@
       issueSourceSaveSeq += 1;
       savingIssueSource = false;
       issueSourceError = "";
+      jiraJqlSaveSeq += 1;
+      savingJiraJql = false;
+      jiraJqlError = "";
       githubSaveSeq += 1;
       slackSaveSeq += 1;
       savingGithub = false;
@@ -231,15 +238,6 @@
       archivedError = "";
       loadedArchivedProjectId = null;
       generatingIssueTabs = {};
-    }
-    if (
-      projectId !== null &&
-      !isGithubProject &&
-      activeTabId === PROJECT_ISSUES_TAB_ID
-    ) {
-      untrack(() => {
-        terminalsStore.selectProjectTab(projectId, DEFAULT_TAB_ID);
-      });
     }
     if (!info.git.isRepo) {
       lastGitRefreshProjectId = null;
@@ -279,6 +277,30 @@
     } finally {
       if (reqSeq === issueSourceSaveSeq) {
         savingIssueSource = false;
+      }
+    }
+  }
+
+  async function handleJiraJqlSave(nextJql) {
+    const targetProjectId = project?.id;
+    const normalizedNext = typeof nextJql === "string" ? nextJql.trim() : "";
+    if (!targetProjectId || normalizedNext === info.jiraJql) return;
+
+    const reqSeq = ++jiraJqlSaveSeq;
+    jiraJqlError = "";
+    savingJiraJql = true;
+    try {
+      await onUpdateJiraJql?.(targetProjectId, normalizedNext);
+    } catch (err) {
+      if (reqSeq === jiraJqlSaveSeq && project?.id === targetProjectId) {
+        jiraJqlError = resolveActionErrorMessage(
+          err,
+          "Failed to save Jira JQL query.",
+        );
+      }
+    } finally {
+      if (reqSeq === jiraJqlSaveSeq) {
+        savingJiraJql = false;
       }
     }
   }
@@ -494,12 +516,14 @@
     <ProjectIssuesTab
       {project}
       {tasks}
+      {connectorStatus}
       {resolvedGithubAccount}
       {onOpenTask}
       onRunWorkflow={(issue) => onRunWorkflowForIssue?.(project, issue)}
       {onOpenSettings}
       {detectGithubRepo}
       {loadGithubIssues}
+      {loadJiraIssues}
     />
   {:else if isSpecsActive}
     <ProjectSpecsTab
@@ -528,14 +552,18 @@
     <ProjectSettingsTab
       {project}
       issueSource={info.issueSource}
+      jiraJql={info.jiraJql}
       {githubAccounts}
       {slackAccounts}
       {savingIssueSource}
       {issueSourceError}
+      {savingJiraJql}
+      {jiraJqlError}
       {savingGithub}
       {savingSlack}
       {connectorError}
       onIssueSourceChange={handleIssueSourceChange}
+      onJiraJqlSave={handleJiraJqlSave}
       onAssignGithubAccount={(nextId) =>
         assignConnector({
           nextConnectorId: nextId,

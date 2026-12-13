@@ -130,6 +130,17 @@ fn set_project_issue_source(
 }
 
 #[tauri::command]
+fn set_project_jira_jql(
+    project_id: i64,
+    jira_jql: Option<String>,
+    state: State<'_, DbState>,
+) -> Result<Project, String> {
+    let _ipc_guard = crate::diagnostics::ipc_guard("set_project_jira_jql");
+    let conn = state.lock("set_project_jira_jql")?;
+    db::set_project_jira_jql(&conn, project_id, jira_jql.as_deref())
+}
+
+#[tauri::command]
 fn list_tasks(state: State<'_, DbState>) -> Result<Vec<Task>, String> {
     let _ipc_guard = crate::diagnostics::ipc_guard("list_tasks");
     let conn = state.lock("list_tasks")?;
@@ -1275,6 +1286,7 @@ pub fn run() {
             add_project,
             remove_project,
             set_project_issue_source,
+            set_project_jira_jql,
             list_tasks,
             list_project_archived_tasks,
             create_task,

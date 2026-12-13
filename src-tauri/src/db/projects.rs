@@ -10,6 +10,7 @@ pub struct Project {
     pub name: String,
     pub path: String,
     pub issue_source: String,
+    pub jira_jql: Option<String>,
     pub github_connector_id: Option<String>,
     pub slack_connector_id: Option<String>,
     pub updated_at: String,
@@ -22,10 +23,11 @@ fn row_to_project(row: &rusqlite::Row<'_>) -> Result<Project, rusqlite::Error> {
         name: row.get(1)?,
         path: row.get(2)?,
         issue_source: row.get(3)?,
-        github_connector_id: row.get(4)?,
-        slack_connector_id: row.get(5)?,
-        updated_at: row.get(6)?,
-        created_at: row.get(7)?,
+        jira_jql: row.get(4)?,
+        github_connector_id: row.get(5)?,
+        slack_connector_id: row.get(6)?,
+        updated_at: row.get(7)?,
+        created_at: row.get(8)?,
     })
 }
 
@@ -43,7 +45,7 @@ pub fn validate_issue_source(issue_source: &str) -> Result<IssueHosting, String>
 /// Returns all projects ordered by most recently updated first.
 pub fn list_projects(conn: &Connection) -> Result<Vec<Project>, rusqlite::Error> {
     let mut stmt = conn.prepare(
-        "SELECT id, name, path, issue_source, github_connector_id, slack_connector_id, updated_at, created_at
+        "SELECT id, name, path, issue_source, jira_jql, github_connector_id, slack_connector_id, updated_at, created_at
          FROM projects
          ORDER BY updated_at DESC, id DESC",
     )?;
@@ -78,7 +80,7 @@ pub fn insert_or_update_project(conn: &Connection, folder_path: &str) -> Result<
          ON CONFLICT(path) DO UPDATE SET
              name = excluded.name,
              updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
-         RETURNING id, name, path, issue_source, github_connector_id, slack_connector_id, updated_at, created_at",
+         RETURNING id, name, path, issue_source, jira_jql, github_connector_id, slack_connector_id, updated_at, created_at",
         params![name, folder_path],
         row_to_project,
     )
@@ -95,7 +97,7 @@ pub fn add_project(conn: &Connection, folder_path: &str) -> Result<Project, Stri
 /// Fetches a project by ID.
 pub fn get_project(conn: &Connection, id: i64) -> Result<Option<Project>, rusqlite::Error> {
     conn.query_row(
-        "SELECT id, name, path, issue_source, github_connector_id, slack_connector_id, updated_at, created_at FROM projects WHERE id = ?1",
+        "SELECT id, name, path, issue_source, jira_jql, github_connector_id, slack_connector_id, updated_at, created_at FROM projects WHERE id = ?1",
         params![id],
         row_to_project,
     )
@@ -116,6 +118,30 @@ pub fn set_project_issue_source(
                  updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
              WHERE id = ?1",
             params![project_id, validated.as_str()],
+        )
+        .map_err(|e| e.to_string())?;
+    if changed == 0 {
+        return Err(format!("Project {project_id} not found"));
+    }
+    get_project(conn, project_id)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("Project {project_id} not found"))
+}
+
+/// Normalizes and updates the configured base Jira JQL query for a project.
+pub fn set_project_jira_jql(
+    conn: &Connection,
+    project_id: i64,
+    jira_jql: Option<&str>,
+) -> Result<Project, String> {
+    let normalized = crate::text::trim_non_empty(jira_jql);
+    let changed = conn
+        .execute(
+            "UPDATE projects
+             SET jira_jql = ?2,
+                 updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+             WHERE id = ?1",
+            params![project_id, normalized],
         )
         .map_err(|e| e.to_string())?;
     if changed == 0 {
@@ -587,6 +613,57 @@ mod tests {
         );
 
         let missing_err = set_project_issue_source(&conn, 9999, ISSUE_HOSTING_GITHUB).unwrap_err();
+        assert!(missing_err.contains("not found"));
+    }
+
+    #[test]
+    fn set_project_jira_jql_persists_trims_and_clears() {
+        let base = crate::test_support::tempdir().unwrap();
+        let proj_dir = base.path().join("jira-jql-proj");
+        fs::create_dir_all(&proj_dir).unwrap();
+
+        let conn = Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+
+        let proj = add_project(&conn, proj_dir.to_str().unwrap()).unwrap();
+        assert_eq!(proj.jira_jql, None);
+
+        let updated = set_project_jira_jql(
+            &conn,
+            proj.id,
+            Some("  project = SF AND status != Done ORDER BY updated DESC  "),
+        )
+        .unwrap();
+        assert_eq!(
+            updated.jira_jql.as_deref(),
+            Some("project = SF AND status != Done ORDER BY updated DESC")
+        );
+        assert_eq!(
+            get_project(&conn, proj.id)
+                .unwrap()
+                .unwrap()
+                .jira_jql
+                .as_deref(),
+            Some("project = SF AND status != Done ORDER BY updated DESC")
+        );
+
+        // Re-adding the same path preserves the saved jira_jql.
+        let readded = add_project(&conn, proj_dir.to_str().unwrap()).unwrap();
+        assert_eq!(
+            readded.jira_jql.as_deref(),
+            Some("project = SF AND status != Done ORDER BY updated DESC")
+        );
+
+        // Whitespace-only or None clears jira_jql back to None.
+        let cleared_ws = set_project_jira_jql(&conn, proj.id, Some("   ")).unwrap();
+        assert_eq!(cleared_ws.jira_jql, None);
+        assert_eq!(get_project(&conn, proj.id).unwrap().unwrap().jira_jql, None);
+
+        set_project_jira_jql(&conn, proj.id, Some("project = CORE")).unwrap();
+        let cleared_none = set_project_jira_jql(&conn, proj.id, None).unwrap();
+        assert_eq!(cleared_none.jira_jql, None);
+
+        let missing_err = set_project_jira_jql(&conn, 9999, Some("project = SF")).unwrap_err();
         assert!(missing_err.contains("not found"));
     }
 }

@@ -7,6 +7,7 @@ import { invoke } from "@tauri-apps/api/core";
  * @property {string} name
  * @property {string} path
  * @property {"jira" | "github"} [issue_source]
+ * @property {string | null} [jira_jql]
  * @property {string | null} github_connector_id
  * @property {string | null} slack_connector_id
  * @property {string} updated_at
@@ -235,6 +236,19 @@ export function setProjectIssueSource(projectId, issueSource) {
   return invoke("set_project_issue_source", {
     projectId,
     issueSource,
+  });
+}
+
+/**
+ * @param {number} projectId
+ * @param {string | null} [jiraJql=null]
+ * @returns {Promise<Project>}
+ */
+export function setProjectJiraJql(projectId, jiraJql = null) {
+  const normalized = typeof jiraJql === "string" ? jiraJql.trim() : "";
+  return invoke("set_project_jira_jql", {
+    projectId,
+    jiraJql: normalized || null,
   });
 }
 
