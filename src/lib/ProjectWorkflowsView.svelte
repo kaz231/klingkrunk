@@ -26,6 +26,7 @@
     getAddableOptionsForTarget,
     getSelectedNodeTitle,
     moveSelectedNodeStepInList,
+    removeConflictSubWorkflowInList,
     removeManualSubWorkflowInList,
     removeReviewSubWorkflowInList,
     removeSelectedNodeStepFromList,
@@ -252,6 +253,11 @@
 
   function handleRemoveReviewSubWorkflow(parentIndex) {
     form.steps = removeReviewSubWorkflowInList(form.steps, parentIndex);
+    selectedNodeId = null;
+  }
+
+  function handleRemoveConflictSubWorkflow(parentIndex) {
+    form.steps = removeConflictSubWorkflowInList(form.steps, parentIndex);
     selectedNodeId = null;
   }
 
@@ -520,6 +526,12 @@
           onOpenAddReviewStep={(parentLocalKey) =>
             (addDialogTarget = {
               kind: ADD_TARGET_KIND.REVIEW_END,
+              parentLocalKey,
+            })}
+          onRemoveConflictSubWorkflow={handleRemoveConflictSubWorkflow}
+          onOpenAddConflictStep={(parentLocalKey) =>
+            (addDialogTarget = {
+              kind: ADD_TARGET_KIND.CONFLICT_END,
               parentLocalKey,
             })}
           onUpdateManualSubWorkflow={handleUpdateManualSubWorkflow}

@@ -66,10 +66,15 @@ export class ProjectWorkflowsView {
     this.issueUpdateNodes = page.getByTestId("workflow-issue-update-node");
     this.reviewTriggerNodes = page.getByTestId("workflow-review-trigger-node");
     this.reviewStepNodes = page.getByTestId("workflow-review-step-node");
+    this.conflictTriggerNodes = page.getByTestId(
+      "workflow-conflict-trigger-node",
+    );
+    this.conflictStepNodes = page.getByTestId("workflow-conflict-step-node");
     this.manualTriggerNodes = page.getByTestId("workflow-manual-trigger-node");
     this.addMainButton = page.getByTestId("workflow-add-node-main");
     this.addStepButtons = page.getByTestId("workflow-add-node-step");
     this.addReviewButtons = page.getByTestId("workflow-add-node-review");
+    this.addConflictButtons = page.getByTestId("workflow-add-node-conflict");
     this.addManualButtons = page.getByTestId("workflow-add-node-manual");
     this.drawer = page.getByTestId("workflow-config-drawer");
     this.closeDrawerButton = page.getByRole("button", {
@@ -173,6 +178,27 @@ export class ProjectWorkflowsView {
   async openAddStepDialog(stepIndex = 0) {
     await this.waitForCanvasSettled();
     await this.addStepButtons.nth(stepIndex).click();
+  }
+
+  async openConflictTriggerConfig(index = 0) {
+    await this.waitForCanvasSettled();
+    await this.nodeButton(this.conflictTriggerNodes.nth(index)).click();
+  }
+
+  async openConflictStepConfig(index = 0) {
+    await this.waitForCanvasSettled();
+    await this.nodeButton(this.conflictStepNodes.nth(index)).click();
+  }
+
+  async openAddConflictDialog(index = 0) {
+    await this.waitForCanvasSettled();
+    await this.addConflictButtons.nth(index).click();
+  }
+
+  async addConflictStep(stepType, index = 0) {
+    await this.openAddConflictDialog(index);
+    await this.addDialogOption(`step:${stepType}`).click();
+    await this.confirmAddButton.click();
   }
 
   async openAddReviewDialog(index = 0) {

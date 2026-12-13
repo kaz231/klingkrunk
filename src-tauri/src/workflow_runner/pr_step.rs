@@ -586,6 +586,48 @@ pub(crate) fn run_update_pr_description_step(
     true
 }
 
+pub(crate) fn run_mergeability_check_step(
+    runner: &WorkflowRunner,
+    task_id: i64,
+    item: &WorkflowExecutionStep,
+    worktree_path: &str,
+    cfg: &workflow_spec::MergeabilityCheckStepConfig,
+) -> bool {
+    let trimmed = cfg.base_branch.trim();
+    let base_branch = (!trimmed.is_empty()).then_some(trimmed);
+    let target_desc = base_branch.unwrap_or("main");
+    runner.emit_and_append_log(
+        task_id,
+        &item.step_key,
+        &format!("Checking mergeability against '{target_desc}'...\n"),
+    );
+
+    match git::check_mergeability(worktree_path, base_branch) {
+        Ok(outcome) if outcome.mergeable => {
+            runner.emit_and_append_log(task_id, &item.step_key, &format!("{}\n", outcome.detail));
+            let subtitle = format!("No conflicts with {}", outcome.target_ref);
+            runner.finish_step(task_id, &item.step_key, "completed", Some(&subtitle));
+            runner.pr_refresh.trigger_refresh();
+            true
+        }
+        Ok(outcome) => {
+            runner.emit_and_append_log(task_id, &item.step_key, &format!("{}\n", outcome.detail));
+            let subtitle = format!("Conflicts remain with {}", outcome.target_ref);
+            runner.finish_step(task_id, &item.step_key, "failed", Some(&subtitle));
+            false
+        }
+        Err(err) => {
+            runner.emit_and_append_log(
+                task_id,
+                &item.step_key,
+                &format!("Mergeability check error: {err}\n"),
+            );
+            runner.finish_step(task_id, &item.step_key, "failed", Some(&item.command));
+            false
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::TaskPrUpdatedEvent;
@@ -676,6 +718,7 @@ mod tests {
             draft: false,
             review_sub_workflow: Vec::new(),
             manual_sub_workflows: Vec::new(),
+            conflict_sub_workflow: Vec::new(),
         };
         let item = WorkflowExecutionStep {
             step_key: "workflow_step_1".to_string(),
@@ -690,6 +733,7 @@ mod tests {
             js_script_config: None,
             js_install_config: None,
             makefile_config: None,
+            mergeability_check_config: None,
             slack_notification: None,
             issue_update: None,
         };
@@ -783,6 +827,7 @@ mod tests {
             draft: false,
             review_sub_workflow: Vec::new(),
             manual_sub_workflows: Vec::new(),
+            conflict_sub_workflow: Vec::new(),
         };
         let item = WorkflowExecutionStep {
             step_key: "workflow_step_1".to_string(),
@@ -797,6 +842,7 @@ mod tests {
             js_script_config: None,
             js_install_config: None,
             makefile_config: None,
+            mergeability_check_config: None,
             slack_notification: None,
             issue_update: None,
         };
@@ -889,6 +935,7 @@ mod tests {
             draft: false,
             review_sub_workflow: Vec::new(),
             manual_sub_workflows: Vec::new(),
+            conflict_sub_workflow: Vec::new(),
         };
         let item = WorkflowExecutionStep {
             step_key: "workflow_step_1".to_string(),
@@ -903,6 +950,7 @@ mod tests {
             js_script_config: None,
             js_install_config: None,
             makefile_config: None,
+            mergeability_check_config: None,
             slack_notification: None,
             issue_update: None,
         };
@@ -1172,6 +1220,7 @@ mod tests {
                 js_script_config: None,
                 js_install_config: None,
                 makefile_config: None,
+                mergeability_check_config: None,
                 slack_notification: None,
                 issue_update: None,
             };

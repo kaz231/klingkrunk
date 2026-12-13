@@ -48,8 +48,9 @@ pub use steps::{
     INTERRUPTED_STEP_SUBTITLE, STEP_STATUS_COMPLETED, STEP_STATUS_FAILED, STEP_STATUS_IN_PROGRESS,
     STEP_STATUS_INTERRUPTED, STEP_STATUS_PENDING, STEP_STATUS_SKIPPED,
     StartupReconciliationSummary, TaskStep, append_task_step_log, append_task_step_logs_batch,
-    finish_task_step, list_task_steps, reconcile_interrupted_task_steps, try_insert_pr_review_step,
-    upsert_task_step, upsert_task_step_with_config,
+    finish_task_step, list_task_steps, reconcile_interrupted_task_steps,
+    try_insert_pr_conflict_step, try_insert_pr_review_step, upsert_task_step,
+    upsert_task_step_with_config,
 };
 pub use tasks::{
     ArchivedProjectTask, NewTask, Task, archive_task, create_task, delete_task, get_task,

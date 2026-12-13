@@ -3,6 +3,7 @@ use crate::db;
 pub(crate) const DEFAULT_COMMIT_SUMMARY_PROMPT: &str = "Write a concise, single-line conventional commit summary describing the changes below. Output only the summary line, without quotes or markdown.";
 pub(crate) const ADDITIONAL_CONTEXT_PLACEHOLDER: &str = "{additional_context}";
 pub const MANUAL_PROMPT_PLACEHOLDER: &str = "{prompt}";
+pub const CONFLICT_CONTEXT_PLACEHOLDER: &str = "{conflict_context}";
 pub(crate) const DEFAULT_ADDITIONAL_CONTEXT: &str = "None";
 pub(crate) const MAX_COMMIT_DIFF_CHARS: usize = 8000;
 pub(crate) const MAX_PR_UPDATE_DIFF_CHARS: usize = 12000;
@@ -406,6 +407,57 @@ pub fn render_pr_review_placeholders(
 /// Renders the manual sub-workflow `{prompt}` placeholder into a template string.
 pub fn render_manual_prompt_placeholders(template: &str, prompt: &str) -> String {
     template.replace(MANUAL_PROMPT_PLACEHOLDER, prompt)
+}
+
+/// Formats target branch and PR metadata as readable context for logs and `{conflict_context}`.
+pub fn format_pr_conflict_context(conflict: &crate::workflow_spec::PrConflictStepConfig) -> String {
+    let target_branch = if conflict.base_branch.trim().is_empty() {
+        "main"
+    } else {
+        conflict.base_branch.trim()
+    };
+    let mut lines = vec![format!("Target branch: {target_branch}")];
+    if !conflict.head_branch.trim().is_empty() {
+        lines.push(format!("Source branch: {}", conflict.head_branch.trim()));
+    }
+    if !conflict.head_sha.trim().is_empty() {
+        lines.push(format!("Head commit: {}", conflict.head_sha.trim()));
+    }
+    if conflict.pr_number > 0 {
+        if !conflict.pr_title.trim().is_empty() {
+            lines.push(format!(
+                "Pull request: #{} - {}",
+                conflict.pr_number,
+                conflict.pr_title.trim()
+            ));
+        } else {
+            lines.push(format!("Pull request: #{}", conflict.pr_number));
+        }
+    } else if !conflict.pr_title.trim().is_empty() {
+        lines.push(format!("Pull request: {}", conflict.pr_title.trim()));
+    }
+    if !conflict.pr_url.trim().is_empty() {
+        lines.push(format!("PR URL: {}", conflict.pr_url.trim()));
+    }
+    let body = conflict.pr_body.trim();
+    if !body.is_empty() {
+        let truncated =
+            crate::text::truncate_with_notice(body, 2000, "\n... [PR description truncated]");
+        lines.push(format!("PR description:\n{truncated}"));
+    }
+    lines.join("\n")
+}
+
+/// Renders the conflict sub-workflow `{conflict_context}` placeholder into a template string.
+pub fn render_pr_conflict_placeholders(
+    template: &str,
+    conflict: &crate::workflow_spec::PrConflictStepConfig,
+) -> String {
+    if !template.contains(CONFLICT_CONTEXT_PLACEHOLDER) {
+        return template.to_string();
+    }
+    let context = format_pr_conflict_context(conflict);
+    template.replace(CONFLICT_CONTEXT_PLACEHOLDER, &context)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -977,6 +1029,38 @@ Hope this helps!"#;
             super::sanitize_pr_description_response("<think>only thinking</think>   \n")
                 .unwrap_err(),
             "AI returned an empty PR description."
+        );
+    }
+
+    #[test]
+    fn test_render_pr_conflict_placeholders_formats_target_branch_and_pr_metadata() {
+        let conflict = crate::workflow_spec::PrConflictStepConfig {
+            parent_step_key: "workflow_step_1".to_string(),
+            conflict_run_id: 2,
+            head_sha: "abc123def456".to_string(),
+            base_branch: "release/v2".to_string(),
+            head_branch: "feat/login".to_string(),
+            pr_url: "https://github.com/acme/web/pull/42".to_string(),
+            pr_number: 42,
+            pr_title: "Add SSO login".to_string(),
+            pr_body: "Implements OAuth2 SSO flow.".to_string(),
+            detected_at: None,
+        };
+
+        let rendered = super::render_pr_conflict_placeholders(
+            "Resolve conflicts:\n{conflict_context}",
+            &conflict,
+        );
+        assert!(rendered.contains("Target branch: release/v2"));
+        assert!(rendered.contains("Source branch: feat/login"));
+        assert!(rendered.contains("Head commit: abc123def456"));
+        assert!(rendered.contains("Pull request: #42 - Add SSO login"));
+        assert!(rendered.contains("PR URL: https://github.com/acme/web/pull/42"));
+        assert!(rendered.contains("PR description:\nImplements OAuth2 SSO flow."));
+
+        assert_eq!(
+            super::render_pr_conflict_placeholders("No placeholder", &conflict),
+            "No placeholder"
         );
     }
 }

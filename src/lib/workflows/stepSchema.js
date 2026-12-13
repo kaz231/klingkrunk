@@ -75,6 +75,12 @@ export const MANUAL_PROMPT_PLACEHOLDER = "{prompt}";
 
 export const MANUAL_SUB_WORKFLOW_PLACEHOLDERS = [MANUAL_PROMPT_PLACEHOLDER];
 
+export const CONFLICT_CONTEXT_PLACEHOLDER = "{conflict_context}";
+
+export const CONFLICT_SUB_WORKFLOW_PLACEHOLDERS = [
+  CONFLICT_CONTEXT_PLACEHOLDER,
+];
+
 export const ADD_STEP_BUTTONS = [
   {
     type: "script",
@@ -360,6 +366,10 @@ export function makeCreatePrStep(label = "", cfg = null, context = {}) {
     manualSubWorkflows: (cfg?.manual_sub_workflows ?? []).map((mw) =>
       makeManualSubWorkflow(mw, context),
     ),
+    conflictSubWorkflow: loadWorkflowSteps(
+      cfg?.conflict_sub_workflow ?? [],
+      context,
+    ),
     slackNotification: null,
   };
 }
@@ -614,6 +624,11 @@ function isStepValid(s) {
               sub.stepType !== "create_pull_request" &&
               isStepAndNotificationValid(sub),
           ),
+        ) &&
+        (s.conflictSubWorkflow ?? []).every(
+          (sub) =>
+            sub.stepType !== "create_pull_request" &&
+            isStepAndNotificationValid(sub),
         )
       );
     }
@@ -794,6 +809,9 @@ export function serializeWorkflowSteps(steps = []) {
             name: String(mw?.name ?? "").trim(),
             steps: serializeWorkflowSteps(mw?.steps ?? []),
           })),
+          conflict_sub_workflow: serializeWorkflowSteps(
+            s.conflictSubWorkflow ?? [],
+          ),
         },
       };
     }

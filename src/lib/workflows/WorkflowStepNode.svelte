@@ -17,9 +17,11 @@
   class="relative w-full"
   data-testid={data.isManualSubWorkflow
     ? "workflow-manual-step-node"
-    : data.isSubWorkflow
-      ? "workflow-review-step-node"
-      : "workflow-step-node"}
+    : data.isConflictSubWorkflow
+      ? "workflow-conflict-step-node"
+      : data.isSubWorkflow
+        ? "workflow-review-step-node"
+        : "workflow-step-node"}
   data-step-index={data.index}
   data-step-type={data.step.stepType}
   data-step-local-key={data.step.localKey}

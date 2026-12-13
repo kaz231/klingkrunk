@@ -15,6 +15,7 @@
     total = 0,
     project = null,
     context = {},
+    subWorkflowPlaceholders = [],
     onUpdate,
     onMove,
     onRemove,
@@ -75,6 +76,22 @@
   </div>
 
   <div class="space-y-ui-3">
+    {#if subWorkflowPlaceholders.length > 0}
+      <div
+        class="flex flex-wrap items-center gap-ui-1-5 rounded-ui-lg border border-status-warning-border bg-status-warning-subtle px-ui-3 py-ui-2"
+      >
+        <span class="text-caption font-medium text-status-warning-text">
+          Conflict placeholders:
+        </span>
+        {#each subWorkflowPlaceholders as token (token)}
+          <code
+            class="rounded-ui-sm bg-surface-canvas px-ui-1-5 py-0.5 font-ui-mono text-caption text-status-warning-text"
+          >
+            {token}
+          </code>
+        {/each}
+      </div>
+    {/if}
     {#key step.localKey}
       <StepFields
         {step}
