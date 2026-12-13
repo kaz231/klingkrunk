@@ -301,6 +301,10 @@ function tauriMockInitScript(initialSeed) {
         const cfg = step.update_pr_description_config ?? {};
         return `Update PR Description (${cfg.agent || "local"})`;
       }
+      case "issue_update": {
+        const cfg = step.issue_update ?? {};
+        return `Issue → ${String(cfg.status ?? "").trim()}`;
+      }
       default:
         return String(step.command || "");
     }
@@ -319,6 +323,7 @@ function tauriMockInitScript(initialSeed) {
       "commit_push",
       "create_pull_request",
       "update_pr_description",
+      "issue_update",
       "js_script",
       "js_install",
       "makefile",
@@ -339,6 +344,21 @@ function tauriMockInitScript(initialSeed) {
         throw new Error(
           `Sub-workflow step ${stepNum} cannot be a Create Pull Request step`,
         );
+      }
+      if (stepType === "issue_update") {
+        if (isSubWorkflow) {
+          throw new Error(
+            `Sub-workflow step ${stepNum} cannot be an Issue Update step`,
+          );
+        }
+        if (
+          !raw.issue_update ||
+          !String(raw.issue_update.status ?? "").trim()
+        ) {
+          throw new Error(
+            `Issue Update step ${stepNum} issue update target status cannot be empty`,
+          );
+        }
       }
       if (
         stepType === "github_mcp" &&

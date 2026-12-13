@@ -637,6 +637,49 @@ describe("timeline", () => {
     expect(failed.workflow_step_1.isFinished).toBe(true);
   });
 
+  it("keeps standalone issue_update steps in main workflowScriptSteps while grouping sidekick issue_update attachments", () => {
+    const steps = [
+      {
+        step_key: "workflow_step_1",
+        step_type: "script",
+        title: "Build",
+        status: "completed",
+      },
+      {
+        step_key: "workflow_step_1_issue_update",
+        step_type: "issue_update",
+        title: "Issue → In Progress",
+        status: "completed",
+        config_json: JSON.stringify({
+          status: "In Progress",
+          parent_step_key: "workflow_step_1",
+        }),
+      },
+      {
+        step_key: "workflow_step_2",
+        step_type: "issue_update",
+        title: "Move to Done",
+        status: "failed",
+        subtitle: "Jira 503",
+        config_json: JSON.stringify({
+          status: "Done",
+          parent_step_key: "",
+        }),
+      },
+    ];
+
+    const model = deriveTimelineModel({ steps });
+    expect(model.workflowScriptSteps.map((s) => s.step_key)).toEqual([
+      "workflow_step_1",
+      "workflow_step_2",
+    ]);
+    expect(Object.keys(model.issueUpdateByParent)).toEqual(["workflow_step_1"]);
+    expect(model.issueUpdateByParent.workflow_step_1.step_key).toBe(
+      "workflow_step_1_issue_update",
+    );
+    expect(model.hasWorkflowFailed).toBe(true);
+  });
+
   it("groups conflict sub-workflow runs under parent PR steps, parses conflict config, and exposes mergeability check state", () => {
     const steps = [
       {

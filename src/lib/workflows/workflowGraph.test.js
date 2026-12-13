@@ -6,6 +6,7 @@ import {
   makeCreatePrStep,
   makeGithubMcpStep,
   makeIssueUpdate,
+  makeIssueUpdateStep,
   makeJsInstallStep,
   makeJsScriptStep,
   makeScriptStep,
@@ -227,7 +228,7 @@ describe("workflowGraph", () => {
     });
     const form = { steps: [scriptStep, prStep] };
 
-    // Main end: all 5 core steps + 2 JS steps, no attachments
+    // Main end: all core steps (including issue_update for Jira/GitHub) + 2 JS steps, no attachments
     const mainOpts = getAddableOptionsForTarget({
       target: { kind: ADD_TARGET_KIND.MAIN_END },
       form,
@@ -241,8 +242,34 @@ describe("workflowGraph", () => {
       "github_mcp",
       "commit_push",
       "create_pull_request",
+      "issue_update",
       "js_install",
       "js_script",
+    ]);
+
+    const unsupportedMainOpts = getAddableOptionsForTarget({
+      target: { kind: ADD_TARGET_KIND.MAIN_END },
+      form,
+      project: { ...baseProject, issue_source: "unsupported" },
+      context: baseContext,
+    });
+    expect(
+      unsupportedMainOpts.stepOptions.map((o) => o.stepType),
+    ).not.toContain("issue_update");
+
+    const standaloneIssueStep = makeIssueUpdateStep(
+      "Mark In Review",
+      { status: "In Review" },
+      { localKey: 3 },
+    );
+    const standaloneIssueOpts = getAddableOptionsForTarget({
+      target: { kind: ADD_TARGET_KIND.STEP, stepLocalKey: 3 },
+      form: { steps: [standaloneIssueStep] },
+      project: baseProject,
+      context: baseContext,
+    });
+    expect(standaloneIssueOpts.attachmentOptions.map((o) => o.kind)).toEqual([
+      ADD_ELEMENT_KIND.SLACK_NOTIFICATION,
     ]);
 
     // Script step: Slack + Jira Issue Update, NO PR Review Sub-Workflow
@@ -299,6 +326,9 @@ describe("workflowGraph", () => {
     expect(reviewOpts.stepOptions.map((o) => o.stepType)).not.toContain(
       "create_pull_request",
     );
+    expect(reviewOpts.stepOptions.map((o) => o.stepType)).not.toContain(
+      "issue_update",
+    );
     expect(reviewOpts.stepOptions.map((o) => o.stepType)).toContain("ai_agent");
     expect(reviewOpts.stepOptions.map((o) => o.stepType)).toContain(
       "commit_push",
@@ -329,6 +359,9 @@ describe("workflowGraph", () => {
     );
     expect(manualOpts.stepOptions.map((o) => o.stepType)).not.toContain(
       "create_pull_request",
+    );
+    expect(manualOpts.stepOptions.map((o) => o.stepType)).not.toContain(
+      "issue_update",
     );
   });
 
@@ -390,7 +423,7 @@ describe("workflowGraph", () => {
     const subKey = afterSubStep.steps[2].reviewSubWorkflow[0].localKey;
     expect(afterSubStep.selectedNodeId).toBe(reviewStepNodeId(200, subKey));
 
-    // 6. Reject create_pull_request inside review sub-workflow
+    // 6. Reject create_pull_request and issue_update inside review/manual sub-workflows
     const rejected = applyAddOption({
       steps: afterSubStep.steps,
       target: { kind: ADD_TARGET_KIND.REVIEW_END, parentLocalKey: 200 },
@@ -402,6 +435,64 @@ describe("workflowGraph", () => {
     });
     expect(rejected.selectedNodeId).toBeNull();
     expect(rejected.steps[2].reviewSubWorkflow).toHaveLength(1);
+
+    const rejectedReviewIssue = applyAddOption({
+      steps: afterSubStep.steps,
+      target: { kind: ADD_TARGET_KIND.REVIEW_END, parentLocalKey: 200 },
+      option: {
+        kind: ADD_ELEMENT_KIND.REVIEW_STEP,
+        stepType: "issue_update",
+      },
+      context: baseContext,
+    });
+    expect(rejectedReviewIssue.selectedNodeId).toBeNull();
+
+    const afterStandaloneIssue = applyAddOption({
+      steps: afterSubStep.steps,
+      target: { kind: ADD_TARGET_KIND.MAIN_END },
+      option: {
+        kind: ADD_ELEMENT_KIND.STEP,
+        stepType: "issue_update",
+      },
+      context: baseContext,
+    });
+    expect(afterStandaloneIssue.steps).toHaveLength(4);
+    expect(afterStandaloneIssue.steps[3].stepType).toBe("issue_update");
+    expect(afterStandaloneIssue.selectedNodeId).toBe(
+      stepNodeId(afterStandaloneIssue.steps[3].localKey),
+    );
+    const graphWithStandalone = buildWorkflowGraph({
+      form: {
+        branchTemplate: "feat/{key}",
+        steps: afterStandaloneIssue.steps,
+      },
+      project: baseProject,
+      context: baseContext,
+    });
+    expect(
+      graphWithStandalone.nodes.find(
+        (n) => n.id === stepNodeId(afterStandaloneIssue.steps[3].localKey),
+      )?.type,
+    ).toBe(WORKFLOW_NODE_TYPE.STEP);
+    expect(
+      graphWithStandalone.nodes.find(
+        (n) =>
+          n.id === issueUpdateNodeId(afterStandaloneIssue.steps[3].localKey),
+      ),
+    ).toBeUndefined();
+
+    // Reject attaching an issue_update sidekick onto a standalone issue_update step
+    const rejectedAttachOnStandalone = applyAddOption({
+      steps: afterStandaloneIssue.steps,
+      target: {
+        kind: ADD_TARGET_KIND.STEP,
+        stepLocalKey: afterStandaloneIssue.steps[3].localKey,
+      },
+      option: { kind: ADD_ELEMENT_KIND.ISSUE_UPDATE },
+      context: baseContext,
+    });
+    expect(rejectedAttachOnStandalone.selectedNodeId).toBeNull();
+    expect(rejectedAttachOnStandalone.steps[3].issueUpdate).toBeUndefined();
   });
 
   it("resolves selected nodes across worktree, steps, attachments, and review sub-steps", () => {
@@ -719,6 +810,9 @@ describe("workflowGraph", () => {
     expect(conflictOpts.stepOptions.map((o) => o.stepType)).not.toContain(
       "create_pull_request",
     );
+    expect(conflictOpts.stepOptions.map((o) => o.stepType)).not.toContain(
+      "issue_update",
+    );
     expect(conflictOpts.stepOptions.map((o) => o.stepType)).toContain(
       "ai_agent",
     );
@@ -741,6 +835,17 @@ describe("workflowGraph", () => {
       context: baseContext,
     });
     expect(rejected.steps[0].conflictSubWorkflow).toHaveLength(1);
+
+    const rejectedIssueUpdate = applyAddOption({
+      steps: added.steps,
+      target: { kind: ADD_TARGET_KIND.CONFLICT_END, parentLocalKey: 60 },
+      option: {
+        kind: ADD_ELEMENT_KIND.CONFLICT_STEP,
+        stepType: "issue_update",
+      },
+      context: baseContext,
+    });
+    expect(rejectedIssueUpdate.steps[0].conflictSubWorkflow).toHaveLength(1);
 
     const graph = buildWorkflowGraph({
       form: { branchTemplate: "{key}", steps: added.steps },

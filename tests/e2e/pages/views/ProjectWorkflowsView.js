@@ -7,6 +7,7 @@ const STEP_LABEL_TO_TYPE = Object.freeze({
   "Add Commit & Push Step": "commit_push",
   "Add Create Pull Request Step": "create_pull_request",
   "Update PR Description": "update_pr_description",
+  "Issue Update": "issue_update",
   "Install pnpm dependencies": "js_install",
   "Install npm dependencies": "js_install",
   "Run pnpm script": "js_script",
@@ -22,6 +23,7 @@ function resolveStepType(stepTypeOrLabel) {
   if (src.includes("GitHub MCP")) return "github_mcp";
   if (src.includes("Create Pull Request")) return "create_pull_request";
   if (src.includes("Update PR Description")) return "update_pr_description";
+  if (src.includes("Issue Update")) return "issue_update";
   if (src.includes("AI Agent")) return "ai_agent";
   if (src.includes("Commit")) return "commit_push";
   if (src.includes("Install")) return "js_install";

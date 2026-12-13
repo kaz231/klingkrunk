@@ -8,6 +8,7 @@ import {
   hasVisibleReviewSubWorkflow,
 } from "./createPullRequest.js";
 import { githubMcpStep } from "./githubMcp.js";
+import { issueUpdateStep } from "./issueUpdate.js";
 import { jsInstallStep } from "./jsInstall.js";
 import { jsScriptStep } from "./jsScript.js";
 import { makefileStep } from "./makefile.js";
@@ -53,6 +54,7 @@ const STEP_DEFINITIONS = Object.freeze([
   commitPushStep,
   createPullRequestStep,
   updatePrDescriptionStep,
+  issueUpdateStep,
   jsInstallStep,
   jsScriptStep,
   makefileStep,
@@ -100,6 +102,7 @@ export function summarizeWorkflowStep(step, opts = {}) {
  * @param {{
  *   includeCreatePr: boolean,
  *   includePrSubWorkflowSteps?: boolean,
+ *   project?: Record<string, any> | null,
  *   context?: Record<string, any>,
  *   kind: string,
  * }} params
@@ -107,23 +110,25 @@ export function summarizeWorkflowStep(step, opts = {}) {
 export function buildStepAddOptions({
   includeCreatePr,
   includePrSubWorkflowSteps = !includeCreatePr,
+  project = null,
   context = {},
   kind,
 }) {
   const base = CATALOG_STEPS.filter((def) => {
-    if (includeCreatePr) {
-      return def.allowInMainWorkflow !== false;
-    }
-    if (!def.allowInReviewSubWorkflow) {
-      return false;
-    }
+    const allowedInScope = includeCreatePr
+      ? def.allowInMainWorkflow !== false
+      : def.allowInReviewSubWorkflow;
+    if (!allowedInScope) return false;
     if (
+      !includeCreatePr &&
       !includePrSubWorkflowSteps &&
       def.stepType === WORKFLOW_STEP_TYPE.UPDATE_PR_DESCRIPTION
     ) {
       return false;
     }
-    return true;
+    return def.isSupportedForProject
+      ? def.isSupportedForProject(project)
+      : true;
   }).map((def) => {
     const catalog = /** @type {NonNullable<StepDefinition["catalog"]>} */ (
       def.catalog

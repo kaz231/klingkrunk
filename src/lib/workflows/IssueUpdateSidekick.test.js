@@ -11,7 +11,11 @@ vi.mock("../api/index.js", () => ({
 }));
 
 import IssueUpdateSidekick from "./IssueUpdateSidekick.svelte";
-import { GITHUB_NATIVE_ISSUE_STATUSES } from "./stepSchema.js";
+import IssueUpdateStepFields from "./IssueUpdateStepFields.svelte";
+import {
+  GITHUB_NATIVE_ISSUE_STATUSES,
+  makeIssueUpdateStep,
+} from "./stepSchema.js";
 
 const githubProject = {
   id: 1,
@@ -166,5 +170,40 @@ describe("IssueUpdateSidekick", () => {
       { value: "Done", label: "Done" },
     ]);
     expect(select.value).toBe("In Progress");
+  });
+
+  it("renders standalone IssueUpdateStepFields with label, GitHub statuses, and previous-step condition", async () => {
+    const onUpdate = vi.fn();
+    const step = makeIssueUpdateStep(
+      "Move issue",
+      {
+        status: "In review",
+        assign_to_me: false,
+        skip_if_failed: true,
+        status_condition: "completed",
+      },
+      { localKey: 9 },
+    );
+
+    render(IssueUpdateStepFields, {
+      props: {
+        step,
+        project: githubProject,
+        onUpdate,
+      },
+    });
+    await flushUi();
+
+    const labelInput = screen.getByLabelText(/Label/);
+    await fireEvent.input(labelInput, { target: { value: "Update status" } });
+    expect(onUpdate).toHaveBeenCalledWith({ label: "Update status" });
+
+    const statusSelect = screen.getByLabelText("Target Status");
+    expect(statusSelect.value).toBe("In review");
+    await fireEvent.change(statusSelect, { target: { value: "Done" } });
+    expect(onUpdate).toHaveBeenCalledWith({ status: "Done" });
+
+    const condSelect = screen.getByLabelText("Previous Step Status Condition");
+    expect(condSelect.value).toBe("completed");
   });
 });

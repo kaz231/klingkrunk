@@ -1,8 +1,7 @@
 // @ts-check
 import {
-  ISSUE_HOSTING,
-  isGithubHosting,
-  isJiraHosting,
+  isProjectGithubHosting,
+  projectSupportsIssueUpdate,
 } from "../issueHosting.js";
 import { BADGE_VARIANT } from "../ui/components/Badge.svelte";
 import {
@@ -29,8 +28,10 @@ export {
   hasVisibleConflictSubWorkflow,
   hasVisibleFailureSubWorkflow,
   hasVisibleReviewSubWorkflow,
+  isProjectGithubHosting,
   isScriptStepType,
   isStepConfigValid,
+  projectSupportsIssueUpdate,
   summarizeWorkflowStep,
   WORKFLOW_STEP_TYPE,
 };
@@ -250,22 +251,6 @@ export function failureStepNodeId(parentLocalKey, subLocalKey) {
 /** @param {string | number} parentLocalKey */
 export function addFailureNodeId(parentLocalKey) {
   return `add:failure:${parentLocalKey}`;
-}
-
-/**
- * Checks if a project supports Jira or GitHub issue updates.
- * @param {Record<string, any> | null | undefined} project
- */
-export function projectSupportsIssueUpdate(project) {
-  const source = project?.issue_source ?? ISSUE_HOSTING.JIRA;
-  return isJiraHosting(source) || isGithubHosting(source);
-}
-
-/**
- * @param {Record<string, any> | null | undefined} project
- */
-export function isProjectGithubHosting(project) {
-  return isGithubHosting(project?.issue_source ?? ISSUE_HOSTING.JIRA);
 }
 
 /**
@@ -1126,17 +1111,25 @@ export function buildWorkflowGraph({
 
 /**
  * Builds the list of valid workflow step options (including detected JS steps).
- * @param {{ includeCreatePr: boolean, includePrSubWorkflowSteps?: boolean, context?: Record<string, any>, kind?: string }} params
+ * @param {{
+ *   includeCreatePr: boolean,
+ *   includePrSubWorkflowSteps?: boolean,
+ *   project?: Record<string, any> | null,
+ *   context?: Record<string, any>,
+ *   kind?: string,
+ * }} params
  */
 function buildStepOptions({
   includeCreatePr,
   includePrSubWorkflowSteps = true,
+  project = null,
   context = {},
   kind = includeCreatePr ? ADD_ELEMENT_KIND.STEP : ADD_ELEMENT_KIND.REVIEW_STEP,
 }) {
   return buildStepAddOptions({
     includeCreatePr,
     includePrSubWorkflowSteps,
+    project,
     context,
     kind,
   });
@@ -1172,7 +1165,11 @@ export function getAddableOptionsForTarget({
     return {
       title: "Add Workflow Step",
       description: "Choose a step to append to the end of the pipeline.",
-      stepOptions: buildStepOptions({ includeCreatePr: true, context }),
+      stepOptions: buildStepOptions({
+        includeCreatePr: true,
+        project,
+        context,
+      }),
       attachmentOptions: [],
     };
   }
@@ -1187,6 +1184,7 @@ export function getAddableOptionsForTarget({
       description: `Choose a step to run when a PR review is received on "${parentTitle}".`,
       stepOptions: buildStepOptions({
         includeCreatePr: false,
+        project,
         context,
         kind: ADD_ELEMENT_KIND.REVIEW_STEP,
       }),
@@ -1204,6 +1202,7 @@ export function getAddableOptionsForTarget({
       description: `Choose a step to run when merge conflicts are detected on "${parentTitle}".`,
       stepOptions: buildStepOptions({
         includeCreatePr: false,
+        project,
         context,
         kind: ADD_ELEMENT_KIND.CONFLICT_STEP,
       }),
@@ -1227,6 +1226,7 @@ export function getAddableOptionsForTarget({
       description: `Choose a step to run when "${manualLabel}" is triggered manually.`,
       stepOptions: buildStepOptions({
         includeCreatePr: false,
+        project,
         context,
         kind: ADD_ELEMENT_KIND.MANUAL_STEP,
       }),
@@ -1245,6 +1245,7 @@ export function getAddableOptionsForTarget({
       stepOptions: buildStepOptions({
         includeCreatePr: false,
         includePrSubWorkflowSteps: false,
+        project,
         context,
         kind: ADD_ELEMENT_KIND.FAILURE_STEP,
       }),
@@ -1276,7 +1277,11 @@ export function getAddableOptionsForTarget({
       });
     }
 
-    if (projectSupportsIssueUpdate(project) && !step.issueUpdate) {
+    if (
+      step.stepType !== WORKFLOW_STEP_TYPE.ISSUE_UPDATE &&
+      projectSupportsIssueUpdate(project) &&
+      !step.issueUpdate
+    ) {
       const isGithub = isProjectGithubHosting(project);
       attachmentOptions.push({
         id: "attach:issue_update",
@@ -1344,7 +1349,11 @@ export function getAddableOptionsForTarget({
       title: `Add to ${summary.title}`,
       description:
         "Attach a side node to this step or insert a new workflow step after it.",
-      stepOptions: buildStepOptions({ includeCreatePr: true, context }),
+      stepOptions: buildStepOptions({
+        includeCreatePr: true,
+        project,
+        context,
+      }),
       attachmentOptions,
     };
   }
@@ -1393,7 +1402,10 @@ export function applyAddOption({ steps = [], target, option, context = {} }) {
   }
 
   if (option.kind === ADD_ELEMENT_KIND.REVIEW_STEP) {
-    if (option.stepType === WORKFLOW_STEP_TYPE.CREATE_PULL_REQUEST) {
+    if (
+      option.stepType === WORKFLOW_STEP_TYPE.CREATE_PULL_REQUEST ||
+      option.stepType === WORKFLOW_STEP_TYPE.ISSUE_UPDATE
+    ) {
       return { steps: safeSteps, selectedNodeId: null };
     }
     const parentIdx = safeSteps.findIndex(
@@ -1414,7 +1426,10 @@ export function applyAddOption({ steps = [], target, option, context = {} }) {
   }
 
   if (option.kind === ADD_ELEMENT_KIND.CONFLICT_STEP) {
-    if (option.stepType === WORKFLOW_STEP_TYPE.CREATE_PULL_REQUEST) {
+    if (
+      option.stepType === WORKFLOW_STEP_TYPE.CREATE_PULL_REQUEST ||
+      option.stepType === WORKFLOW_STEP_TYPE.ISSUE_UPDATE
+    ) {
       return { steps: safeSteps, selectedNodeId: null };
     }
     const parentIdx = safeSteps.findIndex(
@@ -1435,7 +1450,10 @@ export function applyAddOption({ steps = [], target, option, context = {} }) {
   }
 
   if (option.kind === ADD_ELEMENT_KIND.MANUAL_STEP) {
-    if (option.stepType === WORKFLOW_STEP_TYPE.CREATE_PULL_REQUEST) {
+    if (
+      option.stepType === WORKFLOW_STEP_TYPE.CREATE_PULL_REQUEST ||
+      option.stepType === WORKFLOW_STEP_TYPE.ISSUE_UPDATE
+    ) {
       return { steps: safeSteps, selectedNodeId: null };
     }
     const parentIdx = safeSteps.findIndex(
@@ -1510,7 +1528,10 @@ export function applyAddOption({ steps = [], target, option, context = {} }) {
       return { steps: safeSteps, selectedNodeId: slackNodeId(step.localKey) };
     }
 
-    if (option.kind === ADD_ELEMENT_KIND.ISSUE_UPDATE) {
+    if (
+      option.kind === ADD_ELEMENT_KIND.ISSUE_UPDATE &&
+      step.stepType !== WORKFLOW_STEP_TYPE.ISSUE_UPDATE
+    ) {
       safeSteps[idx] = {
         ...step,
         issueUpdate: makeIssueUpdate(),
