@@ -131,7 +131,7 @@ describe("IssueSpecRunner onGeneratingChange", () => {
   });
 });
 
-describe("IssueSpecRunner header visibility by mode", () => {
+describe("IssueSpecRunner header omission and mode behavior", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockOnIssueDraftProgress.mockReturnValue(() => {});
@@ -142,28 +142,20 @@ describe("IssueSpecRunner header visibility by mode", () => {
     cleanup();
   });
 
-  it("renders the spec header with metadata, labels, and action buttons outside tab mode", () => {
+  it("does not render a spec header even when used standalone", () => {
     const { container } = render(IssueSpecRunner, {
       props: {
         spec: sampleSpec,
         atlassianConnected: true,
         atlassianHasWriteScope: true,
-        onEdit: vi.fn(),
-        onDelete: vi.fn(),
       },
     });
 
-    const header = container.querySelector("header");
-    expect(header).toBeTruthy();
+    expect(container.querySelector("header")).toBeNull();
     expect(
-      screen.getByRole("heading", { level: 2, name: "Backend Story Spec" }),
-    ).toBeTruthy();
-    expect(header.textContent).toContain("jira");
-    expect(header.textContent).toContain("klingkrunk");
-    expect(header.textContent).toContain("ENG");
-    expect(header.textContent).toContain("backend");
-    expect(screen.getByRole("button", { name: "Edit" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Delete" })).toBeTruthy();
+      screen.queryByRole("heading", { level: 2, name: "Backend Story Spec" }),
+    ).toBeNull();
+    expect(screen.getByLabelText("Describe the task")).toBeTruthy();
   });
 
   it("omits the spec header in tab mode while keeping alerts, form, generation progress, and draft preview", async () => {
@@ -191,8 +183,6 @@ describe("IssueSpecRunner header visibility by mode", () => {
         tabStore,
         atlassianConnected: false,
         atlassianHasWriteScope: false,
-        onEdit: vi.fn(),
-        onDelete: vi.fn(),
       },
     });
 

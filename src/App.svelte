@@ -486,14 +486,6 @@
                 view: APP_VIEW.ISSUE_SPECS,
                 params: { specId: null, mode: ISSUE_SPECS_PANEL_MODE.CREATE },
               })}
-            onEditIssueSpec={(spec) =>
-              router.navigate({
-                view: APP_VIEW.ISSUE_SPECS,
-                params: {
-                  specId: spec.id,
-                  mode: ISSUE_SPECS_PANEL_MODE.EDIT,
-                },
-              })}
             onCreateIssueSpec={(input) => issueSpecsStore.create(input)}
             onUpdateIssueSpec={(id, input) => issueSpecsStore.update(id, input)}
             onDeleteIssueSpec={async (id) => {

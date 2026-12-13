@@ -20,7 +20,7 @@
   import ConfirmExitDialog from "./issueSpecs/ConfirmExitDialog.svelte";
   import IssueSpecEditor from "./issueSpecs/IssueSpecEditor.svelte";
   import IssueSpecListSidebar from "./issueSpecs/IssueSpecListSidebar.svelte";
-  import IssueSpecRunner from "./issueSpecs/IssueSpecRunner.svelte";
+  import IssueSpecRunnerPage from "./issueSpecs/IssueSpecRunnerPage.svelte";
   import { duplicateIssueSpecRequest } from "./issueSpecs/specDuplication.js";
   import { BUTTON_SIZE, BUTTON_VARIANT, Button } from "./ui";
 
@@ -247,7 +247,7 @@
         {onOpenSettings}
       />
     {:else if selectedSpec}
-      <IssueSpecRunner
+      <IssueSpecRunnerPage
         bind:this={runnerRef}
         spec={selectedSpec}
         {atlassianConnected}

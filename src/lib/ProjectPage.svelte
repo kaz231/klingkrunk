@@ -59,7 +59,6 @@
     onOpenTask,
     onRunWorkflowForIssue,
     onNewIssueSpec,
-    onEditIssueSpec,
     onCreateIssueSpec,
     onUpdateIssueSpec,
     onDeleteIssueSpec,
@@ -603,12 +602,6 @@
           {githubConnected}
           onGeneratingChange={(isGenerating) =>
             handleIssueTabGeneratingChange(issueTab.id, isGenerating)}
-          onEdit={onEditIssueSpec
-            ? () => onEditIssueSpec(resolvedSpec)
-            : undefined}
-          onDelete={onDeleteIssueSpec
-            ? () => handleDeleteSpec(resolvedSpec.id)
-            : undefined}
           {onOpenSettings}
           {onIssueCreated}
         />
