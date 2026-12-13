@@ -61,6 +61,7 @@ import { invoke } from "@tauri-apps/api/core";
  * @property {WorkflowStepInput[]} [review_sub_workflow]
  * @property {ManualSubWorkflowConfig[]} [manual_sub_workflows]
  * @property {WorkflowStepInput[]} [conflict_sub_workflow]
+ * @property {WorkflowStepInput[]} [merged_sub_workflow]
  */
 
 /**

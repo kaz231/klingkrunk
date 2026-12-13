@@ -15,6 +15,7 @@ function isValid(step) {
 export const aiAgentStep = Object.freeze({
   stepType: WORKFLOW_STEP_TYPE.AI_AGENT,
   allowInReviewSubWorkflow: true,
+  allowInMergedSubWorkflow: true,
   catalog: Object.freeze({
     label: "AI Agent",
     description: "Run a coding agent prompt against the repository.",

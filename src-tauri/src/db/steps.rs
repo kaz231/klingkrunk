@@ -1,7 +1,8 @@
 use crate::exit_envelope::{AgentExitEnvelope, parse_latest_exit_envelope};
 use crate::workflow_spec::{
-    PrConflictStepConfig, STEP_TYPE_AI_AGENT, STEP_TYPE_FAILURE_SUB_WORKFLOW,
-    STEP_TYPE_PR_CONFLICT, STEP_TYPE_PR_MANUAL, STEP_TYPE_PR_REVIEW, infer_step_type_from_config,
+    PrConflictStepConfig, PrMergedStepConfig, STEP_TYPE_AI_AGENT, STEP_TYPE_FAILURE_SUB_WORKFLOW,
+    STEP_TYPE_PR_CONFLICT, STEP_TYPE_PR_MANUAL, STEP_TYPE_PR_MERGED, STEP_TYPE_PR_REVIEW,
+    infer_step_type_from_config,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
@@ -298,22 +299,87 @@ pub fn try_insert_pr_review_step(
     get_task_step(conn, task_id, step_key).map_err(|e| e.to_string())
 }
 
-/// Atomically records a PR conflict sub-workflow entry step (`conflict_<run_id>_step_0`)
-/// if no `pr_conflict` step already exists for `(task_id, head_sha)`.
-/// Returns `Ok(Some((run_id, step)))` when newly inserted, or `Ok(None)` if already handled.
-pub fn try_insert_pr_conflict_step(
+trait PrSubWorkflowEntryConfig: Serialize + serde::de::DeserializeOwned {
+    const STEP_TYPE: &'static str;
+    const KEY_PREFIX: &'static str;
+    const LABEL: &'static str;
+
+    fn normalize(&mut self) -> Result<(), String>;
+    fn is_duplicate(&self, existing: Option<&Self>) -> bool;
+    fn set_run_id(&mut self, run_id: i64);
+    fn timestamp(&self) -> Option<&str>;
+}
+
+impl PrSubWorkflowEntryConfig for PrConflictStepConfig {
+    const STEP_TYPE: &'static str = STEP_TYPE_PR_CONFLICT;
+    const KEY_PREFIX: &'static str = "conflict_";
+    const LABEL: &'static str = "conflict";
+
+    fn normalize(&mut self) -> Result<(), String> {
+        let target_sha = self.head_sha.trim().to_string();
+        if target_sha.is_empty() {
+            return Err("PR conflict head_sha cannot be empty".to_string());
+        }
+        self.head_sha = target_sha;
+        Ok(())
+    }
+
+    fn is_duplicate(&self, existing: Option<&Self>) -> bool {
+        existing.is_some_and(|parsed| parsed.head_sha.trim() == self.head_sha)
+    }
+
+    fn set_run_id(&mut self, run_id: i64) {
+        self.conflict_run_id = run_id;
+    }
+
+    fn timestamp(&self) -> Option<&str> {
+        self.detected_at.as_deref()
+    }
+}
+
+impl PrSubWorkflowEntryConfig for PrMergedStepConfig {
+    const STEP_TYPE: &'static str = STEP_TYPE_PR_MERGED;
+    const KEY_PREFIX: &'static str = "merged_";
+    const LABEL: &'static str = "merged";
+
+    fn normalize(&mut self) -> Result<(), String> {
+        self.pr_url = self.pr_url.trim().to_string();
+        Ok(())
+    }
+
+    fn is_duplicate(&self, existing: Option<&Self>) -> bool {
+        if self.pr_url.is_empty() {
+            return true;
+        }
+        match existing {
+            Some(parsed) => {
+                let existing_url = parsed.pr_url.trim();
+                existing_url.is_empty() || existing_url.eq_ignore_ascii_case(&self.pr_url)
+            }
+            None => true,
+        }
+    }
+
+    fn set_run_id(&mut self, run_id: i64) {
+        self.merged_run_id = run_id;
+    }
+
+    fn timestamp(&self) -> Option<&str> {
+        self.merged_at.as_deref()
+    }
+}
+
+/// Atomically allocates the next `<prefix><run_id>_step_0` entry row for a PR sub-workflow
+/// (`pr_conflict` or `pr_merged`) inside a transaction unless an existing row matches `is_duplicate`.
+fn try_insert_pr_sub_workflow_step<C: PrSubWorkflowEntryConfig>(
     conn: &Connection,
     task_id: i64,
-    mut conflict: PrConflictStepConfig,
+    mut config: C,
     title: &str,
     subtitle: Option<&str>,
     logs: &str,
 ) -> Result<Option<(i64, TaskStep)>, String> {
-    let target_sha = conflict.head_sha.trim().to_string();
-    if target_sha.is_empty() {
-        return Err("PR conflict head_sha cannot be empty".to_string());
-    }
-    conflict.head_sha = target_sha.clone();
+    config.normalize()?;
 
     let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
     let existing_rows: Vec<(String, Option<String>)> = {
@@ -325,7 +391,7 @@ pub fn try_insert_pr_conflict_step(
             )
             .map_err(|e| e.to_string())?;
         let mapped = stmt
-            .query_map(params![task_id, STEP_TYPE_PR_CONFLICT], |row| {
+            .query_map(params![task_id, C::STEP_TYPE], |row| {
                 Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
             })
             .map_err(|e| e.to_string())?;
@@ -337,30 +403,26 @@ pub fn try_insert_pr_conflict_step(
     let mut max_run_id = 0i64;
     for (step_key, config_json) in existing_rows {
         if let Some(run_id) = step_key
-            .strip_prefix("conflict_")
+            .strip_prefix(C::KEY_PREFIX)
             .and_then(|rest| rest.split("_step_").next())
             .and_then(|s| s.parse::<i64>().ok())
         {
             max_run_id = max_run_id.max(run_id);
         }
-        if let Some(raw) = config_json.as_deref()
-            && let Ok(parsed) = serde_json::from_str::<PrConflictStepConfig>(raw)
-            && parsed.head_sha.trim() == target_sha
-        {
+        let existing = config_json
+            .as_deref()
+            .and_then(|raw| serde_json::from_str::<C>(raw).ok());
+        if config.is_duplicate(existing.as_ref()) {
             tx.commit().map_err(|e| e.to_string())?;
             return Ok(None);
         }
     }
 
     let run_id = max_run_id + 1;
-    conflict.conflict_run_id = run_id;
-    let step_key = format!("conflict_{run_id}_step_0");
-    let config_json = serde_json::to_string(&conflict).map_err(|e| e.to_string())?;
-    let ts = conflict
-        .detected_at
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
+    config.set_run_id(run_id);
+    let step_key = format!("{}{run_id}_step_0", C::KEY_PREFIX);
+    let config_json = serde_json::to_string(&config).map_err(|e| e.to_string())?;
+    let ts = config.timestamp().map(str::trim).filter(|s| !s.is_empty());
 
     tx.execute(
         "INSERT INTO task_steps (
@@ -374,7 +436,7 @@ pub fn try_insert_pr_conflict_step(
         params![
             task_id,
             step_key,
-            STEP_TYPE_PR_CONFLICT,
+            C::STEP_TYPE,
             title,
             subtitle,
             logs,
@@ -386,9 +448,37 @@ pub fn try_insert_pr_conflict_step(
 
     let step = get_task_step(&tx, task_id, &step_key)
         .map_err(|e| e.to_string())?
-        .ok_or_else(|| format!("Failed to load inserted conflict step {step_key}"))?;
+        .ok_or_else(|| format!("Failed to load inserted {} step {step_key}", C::LABEL))?;
     tx.commit().map_err(|e| e.to_string())?;
     Ok(Some((run_id, step)))
+}
+
+/// Atomically records a PR conflict sub-workflow entry step (`conflict_<run_id>_step_0`)
+/// if no `pr_conflict` step already exists for `(task_id, head_sha)`.
+/// Returns `Ok(Some((run_id, step)))` when newly inserted, or `Ok(None)` if already handled.
+pub fn try_insert_pr_conflict_step(
+    conn: &Connection,
+    task_id: i64,
+    conflict: PrConflictStepConfig,
+    title: &str,
+    subtitle: Option<&str>,
+    logs: &str,
+) -> Result<Option<(i64, TaskStep)>, String> {
+    try_insert_pr_sub_workflow_step(conn, task_id, conflict, title, subtitle, logs)
+}
+
+/// Atomically records a PR merged sub-workflow entry step (`merged_<run_id>_step_0`)
+/// if no `pr_merged` step already exists for `(task_id, pr_url)`.
+/// Returns `Ok(Some((run_id, step)))` when newly inserted, or `Ok(None)` if already handled.
+pub fn try_insert_pr_merged_step(
+    conn: &Connection,
+    task_id: i64,
+    merged: PrMergedStepConfig,
+    title: &str,
+    subtitle: Option<&str>,
+    logs: &str,
+) -> Result<Option<(i64, TaskStep)>, String> {
+    try_insert_pr_sub_workflow_step(conn, task_id, merged, title, subtitle, logs)
 }
 
 fn parse_sub_workflow_child_step<'a>(
@@ -397,18 +487,21 @@ fn parse_sub_workflow_child_step<'a>(
 ) -> Option<(&'a str, usize)> {
     if matches!(
         step_type,
-        "slack_notification"
-            | "issue_update"
-            | STEP_TYPE_PR_REVIEW
+        STEP_TYPE_PR_REVIEW
             | STEP_TYPE_PR_MANUAL
             | STEP_TYPE_FAILURE_SUB_WORKFLOW
             | STEP_TYPE_PR_CONFLICT
+            | STEP_TYPE_PR_MERGED
     ) {
+        return None;
+    }
+    if step_key.ends_with("_notify") || step_key.ends_with("_issue_update") {
         return None;
     }
     if !(step_key.starts_with("review_")
         || step_key.starts_with("manual_")
-        || step_key.starts_with("conflict_"))
+        || step_key.starts_with("conflict_")
+        || step_key.starts_with("merged_"))
     {
         return None;
     }
@@ -475,6 +568,7 @@ pub fn reconcile_interrupted_task_steps(
                  WHERE step_key LIKE 'review_%_step_%'
                     OR step_key LIKE 'manual_%_step_%'
                     OR step_key LIKE 'conflict_%_step_%'
+                    OR step_key LIKE 'merged_%_step_%'
                  ORDER BY task_id ASC, id ASC",
             )
             .map_err(|e| e.to_string())?;
@@ -1198,5 +1292,71 @@ mod tests {
         let (run_id_2, step_2) = second.expect("second sha-2 should insert");
         assert_eq!(run_id_2, 2);
         assert_eq!(step_2.step_key, "conflict_2_step_0");
+    }
+
+    #[test]
+    fn try_insert_pr_merged_step_deduplicates_per_pr_url() {
+        let base = crate::test_support::tempdir().unwrap();
+        let conn = Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+        let proj = add_project(&conn, base.path().to_str().unwrap()).unwrap();
+        let task = create_task(
+            &conn,
+            &NewTask {
+                project_id: proj.id,
+                issue_provider: "github",
+                issue_repo: Some("acme/web"),
+                issue_key: "GH-2",
+                issue_summary: "Ship feature",
+                issue_status: Some("In Review"),
+                issue_priority: None,
+                issue_type: None,
+                issue_assignee: None,
+                issue_description: "",
+                issue_url: None,
+                worktree_name: "gh-2",
+                worktree_path: "/tmp/wt2",
+                additional_context: None,
+            },
+        )
+        .unwrap();
+
+        let mk_cfg = |url: &str| PrMergedStepConfig {
+            parent_step_key: "workflow_step_1".to_string(),
+            merged_run_id: 0,
+            pr_url: url.to_string(),
+            pr_number: 42,
+            pr_title: "Ship feature".to_string(),
+            pr_body: String::new(),
+            base_branch: "main".to_string(),
+            head_branch: "gh-2".to_string(),
+            merged_at: Some("2026-12-13T12:00:00Z".to_string()),
+        };
+
+        let first = try_insert_pr_merged_step(
+            &conn,
+            task.id,
+            mk_cfg("https://github.com/acme/web/pull/42"),
+            "PR Merged · #42",
+            Some("main"),
+            "PR merged",
+        )
+        .unwrap();
+        let (run_id_1, step_1) = first.expect("first merge should insert");
+        assert_eq!(run_id_1, 1);
+        assert_eq!(step_1.step_key, "merged_1_step_0");
+        assert_eq!(step_1.step_type, STEP_TYPE_PR_MERGED);
+
+        // Duplicate merge for same PR URL is skipped atomically (case-insensitive).
+        let dup = try_insert_pr_merged_step(
+            &conn,
+            task.id,
+            mk_cfg("HTTPS://GITHUB.COM/ACME/WEB/PULL/42"),
+            "PR Merged · #42",
+            Some("main"),
+            "PR merged",
+        )
+        .unwrap();
+        assert!(dup.is_none());
     }
 }

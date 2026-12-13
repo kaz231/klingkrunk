@@ -72,6 +72,8 @@ export class ProjectWorkflowsView {
       "workflow-conflict-trigger-node",
     );
     this.conflictStepNodes = page.getByTestId("workflow-conflict-step-node");
+    this.mergedTriggerNodes = page.getByTestId("workflow-merged-trigger-node");
+    this.mergedStepNodes = page.getByTestId("workflow-merged-step-node");
     this.manualTriggerNodes = page.getByTestId("workflow-manual-trigger-node");
     this.failureTriggerNodes = page.getByTestId(
       "workflow-failure-trigger-node",
@@ -81,6 +83,7 @@ export class ProjectWorkflowsView {
     this.addStepButtons = page.getByTestId("workflow-add-node-step");
     this.addReviewButtons = page.getByTestId("workflow-add-node-review");
     this.addConflictButtons = page.getByTestId("workflow-add-node-conflict");
+    this.addMergedButtons = page.getByTestId("workflow-add-node-merged");
     this.addManualButtons = page.getByTestId("workflow-add-node-manual");
     this.addFailureButtons = page.getByTestId("workflow-add-node-failure");
     this.drawer = page.getByTestId("workflow-config-drawer");
@@ -234,6 +237,27 @@ export class ProjectWorkflowsView {
 
   async addConflictStep(stepType, index = 0) {
     await this.openAddConflictDialog(index);
+    await this.addDialogOption(`step:${stepType}`).click();
+    await this.confirmAddButton.click();
+  }
+
+  async openMergedTriggerConfig(index = 0) {
+    await this.waitForCanvasSettled();
+    await this.nodeButton(this.mergedTriggerNodes.nth(index)).click();
+  }
+
+  async openMergedStepConfig(index = 0) {
+    await this.waitForCanvasSettled();
+    await this.nodeButton(this.mergedStepNodes.nth(index)).click();
+  }
+
+  async openAddMergedDialog(index = 0) {
+    await this.waitForCanvasSettled();
+    await this.addMergedButtons.nth(index).click();
+  }
+
+  async addMergedStep(stepType, index = 0) {
+    await this.openAddMergedDialog(index);
     await this.addDialogOption(`step:${stepType}`).click();
     await this.confirmAddButton.click();
   }

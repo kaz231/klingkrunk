@@ -4,6 +4,7 @@
   import FailureTriggerNodeConfig from "./FailureTriggerNodeConfig.svelte";
   import IssueUpdateSidekick from "./IssueUpdateSidekick.svelte";
   import ManualTriggerNodeConfig from "./ManualTriggerNodeConfig.svelte";
+  import MergedTriggerNodeConfig from "./MergedTriggerNodeConfig.svelte";
   import ReviewTriggerNodeConfig from "./ReviewTriggerNodeConfig.svelte";
   import SlackNodeConfig from "./SlackNodeConfig.svelte";
   import * as schema from "./stepSchema.js";
@@ -24,6 +25,8 @@
     onOpenAddReviewStep,
     onRemoveConflictSubWorkflow,
     onOpenAddConflictStep,
+    onRemoveMergedSubWorkflow,
+    onOpenAddMergedStep,
     onUpdateManualSubWorkflow,
     onRemoveManualSubWorkflow,
     onOpenAddManualStep,
@@ -42,7 +45,7 @@
     blackboardTree={worktreeTree}
     onUpdate={onUpdateWorktree}
   />
-{:else if selected?.kind === SELECTED_NODE_KIND.STEP || selected?.kind === SELECTED_NODE_KIND.REVIEW_STEP || selected?.kind === SELECTED_NODE_KIND.CONFLICT_STEP || selected?.kind === SELECTED_NODE_KIND.MANUAL_STEP || selected?.kind === SELECTED_NODE_KIND.FAILURE_STEP}
+{:else if selected?.kind === SELECTED_NODE_KIND.STEP || selected?.kind === SELECTED_NODE_KIND.REVIEW_STEP || selected?.kind === SELECTED_NODE_KIND.CONFLICT_STEP || selected?.kind === SELECTED_NODE_KIND.MERGED_STEP || selected?.kind === SELECTED_NODE_KIND.MANUAL_STEP || selected?.kind === SELECTED_NODE_KIND.FAILURE_STEP}
   {@const totalSteps =
     selected.kind === SELECTED_NODE_KIND.STEP
       ? form.steps.length
@@ -52,7 +55,9 @@
           ? (selected.parentStep.failureSubWorkflow ?? []).length
           : selected.kind === SELECTED_NODE_KIND.CONFLICT_STEP
             ? (selected.parentStep.conflictSubWorkflow ?? []).length
-            : (selected.parentStep.reviewSubWorkflow ?? []).length}
+            : selected.kind === SELECTED_NODE_KIND.MERGED_STEP
+              ? (selected.parentStep.mergedSubWorkflow ?? []).length
+              : (selected.parentStep.reviewSubWorkflow ?? []).length}
   {@const isSubWorkflow = selected.kind !== SELECTED_NODE_KIND.STEP}
   {@const parentStepIndex = isSubWorkflow
     ? form.steps.findIndex((s) => s.localKey === selected.parentStep?.localKey)
@@ -119,6 +124,12 @@
     subStepCount={(selected.step.conflictSubWorkflow ?? []).length}
     onRemoveSubWorkflow={() => onRemoveConflictSubWorkflow?.(selected.index)}
     onAddConflictStep={() => onOpenAddConflictStep?.(selected.step.localKey)}
+  />
+{:else if selected?.kind === SELECTED_NODE_KIND.MERGED_TRIGGER}
+  <MergedTriggerNodeConfig
+    subStepCount={(selected.step.mergedSubWorkflow ?? []).length}
+    onRemoveSubWorkflow={() => onRemoveMergedSubWorkflow?.(selected.index)}
+    onAddMergedStep={() => onOpenAddMergedStep?.(selected.step.localKey)}
   />
 {:else if selected?.kind === SELECTED_NODE_KIND.MANUAL_TRIGGER}
   <ManualTriggerNodeConfig

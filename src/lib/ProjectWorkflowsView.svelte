@@ -29,6 +29,7 @@
     removeConflictSubWorkflowInList,
     removeFailureSubWorkflowInList,
     removeManualSubWorkflowInList,
+    removeMergedSubWorkflowInList,
     removeReviewSubWorkflowInList,
     removeSelectedNodeStepFromList,
     resolveSelectedNode,
@@ -264,6 +265,11 @@
 
   function handleRemoveConflictSubWorkflow(parentIndex) {
     form.steps = removeConflictSubWorkflowInList(form.steps, parentIndex);
+    selectedNodeId = null;
+  }
+
+  function handleRemoveMergedSubWorkflow(parentIndex) {
+    form.steps = removeMergedSubWorkflowInList(form.steps, parentIndex);
     selectedNodeId = null;
   }
 
@@ -538,6 +544,12 @@
           onOpenAddConflictStep={(parentLocalKey) =>
             (addDialogTarget = {
               kind: ADD_TARGET_KIND.CONFLICT_END,
+              parentLocalKey,
+            })}
+          onRemoveMergedSubWorkflow={handleRemoveMergedSubWorkflow}
+          onOpenAddMergedStep={(parentLocalKey) =>
+            (addDialogTarget = {
+              kind: ADD_TARGET_KIND.MERGED_END,
               parentLocalKey,
             })}
           onUpdateManualSubWorkflow={handleUpdateManualSubWorkflow}

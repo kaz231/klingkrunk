@@ -819,4 +819,84 @@ describe("timelineGraph", () => {
     expect(seqEdge2?.source).toBe("conflict_1_step_1");
     expect(seqEdge2?.type).toBe(TIMELINE_EDGE_TYPE.CONFLICT_SEQUENCE);
   });
+
+  it("lays out PR merged sub-workflow entry nodes and allowed child steps in order", () => {
+    const task = {
+      id: 49,
+      worktree_name: "gh-149",
+      pr_url: "https://github.com/acme/web/pull/149",
+    };
+    const steps = [
+      {
+        step_key: "workflow_step_1",
+        step_type: "create_pull_request",
+        title: "Create PR",
+        status: "completed",
+      },
+      {
+        step_key: "merged_1_step_0",
+        step_type: "pr_merged",
+        title: "PR Merged · #149",
+        status: "completed",
+        config_json: JSON.stringify({
+          parent_step_key: "workflow_step_1",
+          merged_run_id: 1,
+          pr_url: "https://github.com/acme/web/pull/149",
+          pr_number: 149,
+          pr_title: "Add merged sub-workflow",
+          base_branch: "main",
+          head_branch: "gh-149",
+          merged_at: "2026-12-13T12:00:00Z",
+        }),
+      },
+      {
+        step_key: "merged_1_step_1",
+        step_type: "issue_update",
+        title: "Close Issue",
+        status: "completed",
+        logs: "Updated #149 to Done",
+      },
+      {
+        step_key: "merged_1_step_2",
+        step_type: "slack_notification",
+        title: "Notify Slack",
+        status: "in_progress",
+        logs: "Sending Slack notification...",
+      },
+      {
+        step_key: "merged_1_step_3",
+        step_type: "script",
+        title: "Post-merge script",
+        status: "pending",
+      },
+    ];
+
+    const { nodes, edges } = buildTimelineGraph({ task, steps });
+    const nodeById = new Map(nodes.map((n) => [n.id, n]));
+
+    expect(nodeById.get("merged_1_step_0")?.type).toBe(
+      TIMELINE_NODE_TYPE.MERGED_ENTRY,
+    );
+    expect(nodeById.get("merged_1_step_0")?.data.isInProgress).toBe(true);
+    expect(nodeById.get("merged_1_step_1")?.data.step.step_type).toBe(
+      "issue_update",
+    );
+    expect(nodeById.get("merged_1_step_2")?.data.step.step_type).toBe(
+      "slack_notification",
+    );
+    expect(nodeById.get("merged_1_step_3")?.data.step.step_type).toBe("script");
+
+    const branchEdge = edges.find((e) => e.target === "merged_1_step_0");
+    expect(branchEdge?.source).toBe("workflow_step_1");
+    expect(branchEdge?.type).toBe(TIMELINE_EDGE_TYPE.MERGED_BRANCH);
+    expect(branchEdge?.animated).toBe(true);
+
+    const seqEdge1 = edges.find((e) => e.target === "merged_1_step_1");
+    expect(seqEdge1?.source).toBe("merged_1_step_0");
+    expect(seqEdge1?.type).toBe(TIMELINE_EDGE_TYPE.MERGED_SEQUENCE);
+
+    const seqEdge2 = edges.find((e) => e.target === "merged_1_step_2");
+    expect(seqEdge2?.source).toBe("merged_1_step_1");
+    expect(seqEdge2?.animated).toBe(true);
+  });
 });

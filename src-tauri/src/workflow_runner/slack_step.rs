@@ -91,6 +91,93 @@ pub(crate) fn run_slack_notification_sidekick(
     }
 }
 
+pub(crate) fn run_standalone_slack_notification_step(
+    runner: &WorkflowRunner,
+    task_id: i64,
+    step_key: &str,
+    step_title: &str,
+    notif: &workflow_spec::SlackNotificationConfig,
+) -> bool {
+    let Ok(Some(task)) = runner.repo.get_task(task_id) else {
+        return false;
+    };
+
+    let (blackboard, scope) =
+        runner.load_blackboard_and_scope(task_id, &task.worktree_path, step_key);
+    let rendered_message =
+        render_slack_notification_message(&notif.message_template, &blackboard, &scope);
+
+    let initial_cfg = workflow_spec::SlackNotificationTaskConfig {
+        channel_id: notif.channel_id.clone(),
+        message_template: notif.message_template.clone(),
+        parent_step_key: String::new(),
+        sent_message: Some(rendered_message.clone()),
+        workspace_name: None,
+    };
+    let initial_cfg_json = serde_json::to_string(&initial_cfg).ok();
+
+    let step_discard = [step_key.to_string()];
+    if let Ok(step) = runner.discard_steps(task_id, Some(&step_discard), || {
+        runner.repo.upsert_task_step_with_config(
+            task_id,
+            step_key,
+            workflow_spec::STEP_TYPE_SLACK_NOTIFICATION,
+            step_title,
+            "in_progress",
+            Some(&notif.channel_id),
+            &format!("Sending Slack notification to {}...\n", notif.channel_id),
+            initial_cfg_json.as_deref(),
+            true,
+            false,
+        )
+    }) {
+        runner.emit_step_updated(task_id, step);
+    }
+
+    let send_result =
+        runner
+            .mcp
+            .send_slack_message(task.project_id, &notif.channel_id, &rendered_message);
+
+    match send_result {
+        Ok((workspace_name, mcp_output)) => {
+            let final_cfg = workflow_spec::SlackNotificationTaskConfig {
+                channel_id: notif.channel_id.clone(),
+                message_template: notif.message_template.clone(),
+                parent_step_key: String::new(),
+                sent_message: Some(rendered_message),
+                workspace_name: Some(workspace_name.clone()),
+            };
+            let final_cfg_json = serde_json::to_string(&final_cfg).ok();
+            let subtitle = format!("{} · {}", workspace_name, notif.channel_id);
+            runner.discard_steps(task_id, Some(&step_discard), || {
+                let _ = runner.repo.upsert_task_step_with_config(
+                    task_id,
+                    step_key,
+                    workflow_spec::STEP_TYPE_SLACK_NOTIFICATION,
+                    step_title,
+                    "completed",
+                    Some(&subtitle),
+                    &format!(
+                        "Sent to {} ({})\n{}\n",
+                        notif.channel_id, workspace_name, mcp_output
+                    ),
+                    final_cfg_json.as_deref(),
+                    false,
+                    true,
+                );
+            });
+            runner.finish_step(task_id, step_key, "completed", Some(&subtitle));
+            true
+        }
+        Err(err) => {
+            runner.emit_and_append_log(task_id, step_key, &format!("Failed: {err}\n"));
+            runner.finish_step(task_id, step_key, "failed", Some(&notif.channel_id));
+            false
+        }
+    }
+}
+
 pub(crate) fn prepare_slack_notification_retry(
     runner: &WorkflowRunner,
     task_id: i64,

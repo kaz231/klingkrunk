@@ -24,6 +24,12 @@ export const DEFAULT_LOCAL_MODEL_ID = "qwen3-4b-instruct-2507";
 
 export const DEFAULT_SCRIPT_RETRY_LIMIT = 3;
 
+export const MERGED_SUB_WORKFLOW_ALLOWED_STEP_TYPES = new Set([
+  WORKFLOW_STEP_TYPE.ISSUE_UPDATE,
+  WORKFLOW_STEP_TYPE.SLACK_NOTIFICATION,
+  WORKFLOW_STEP_TYPE.SCRIPT,
+  WORKFLOW_STEP_TYPE.AI_AGENT,
+]);
 const MAX_U32 = 0xffffffff;
 
 /**
@@ -420,6 +426,10 @@ export function makeCreatePrStep(label = "", cfg = null, context = {}) {
       cfg?.conflict_sub_workflow ?? [],
       context,
     ),
+    mergedSubWorkflow: loadWorkflowSteps(
+      cfg?.merged_sub_workflow ?? [],
+      context,
+    ),
     slackNotification: null,
   };
 }
@@ -524,6 +534,22 @@ export function makeMakefileStep(label = "", cfg = null, context = {}) {
   };
 }
 
+export function makeSlackNotificationStep(
+  label = "",
+  cfg = null,
+  context = {},
+) {
+  return {
+    localKey: context.localKey ?? allocLocalKey(),
+    stepType: WORKFLOW_STEP_TYPE.SLACK_NOTIFICATION,
+    label,
+    command: "",
+    channelId: cfg?.channel_id ?? "",
+    messageTemplate: cfg?.message_template ?? DEFAULT_SLACK_TEMPLATE,
+    slackNotification: null,
+  };
+}
+
 export function createWorkflowStep(type, context = {}) {
   switch (type) {
     case "ai_agent":
@@ -538,6 +564,8 @@ export function createWorkflowStep(type, context = {}) {
       return makeUpdatePrDescriptionStep("", null, context);
     case WORKFLOW_STEP_TYPE.ISSUE_UPDATE:
       return makeIssueUpdateStep("", null, context);
+    case WORKFLOW_STEP_TYPE.SLACK_NOTIFICATION:
+      return makeSlackNotificationStep("", null, context);
     case "js_script":
       return makeJsScriptStep("", null, context);
     case "js_install":
@@ -576,6 +604,13 @@ export function loadWorkflowSteps(rawSteps = [], context = {}) {
       case WORKFLOW_STEP_TYPE.ISSUE_UPDATE:
         base = makeIssueUpdateStep(label, s.issue_update ?? null, context);
         break;
+      case WORKFLOW_STEP_TYPE.SLACK_NOTIFICATION:
+        base = makeSlackNotificationStep(
+          label,
+          s.slack_notification ?? null,
+          context,
+        );
+        break;
       case "js_script":
         base = makeJsScriptStep(label, s.js_script_config ?? null, context);
         break;
@@ -595,7 +630,10 @@ export function loadWorkflowSteps(rawSteps = [], context = {}) {
         ? loadWorkflowSteps(s.failure_sub_workflow, context)
         : [];
     }
-    if (s.slack_notification) {
+    if (
+      s.slack_notification &&
+      s.step_type !== WORKFLOW_STEP_TYPE.SLACK_NOTIFICATION
+    ) {
       base.slackNotification = makeSlackNotification(s.slack_notification);
     }
     if (s.issue_update && s.step_type !== WORKFLOW_STEP_TYPE.ISSUE_UPDATE) {
@@ -682,6 +720,12 @@ export function getWorkflowValidationError(form) {
       }
       const manualErr = validateManualSubWorkflows(step.manualSubWorkflows);
       if (manualErr) return manualErr;
+      const disallowedMerged = (step.mergedSubWorkflow ?? []).find(
+        (sub) => !MERGED_SUB_WORKFLOW_ALLOWED_STEP_TYPES.has(sub?.stepType),
+      );
+      if (disallowedMerged) {
+        return `Merged sub-workflow does not support "${disallowedMerged.stepType}" steps.`;
+      }
     }
   }
   return null;
@@ -756,6 +800,11 @@ function isStepValid(s) {
             sub.stepType !== "create_pull_request" &&
             sub.stepType !== WORKFLOW_STEP_TYPE.ISSUE_UPDATE &&
             isStepAndNotificationValid(sub),
+        ) &&
+        (s.mergedSubWorkflow ?? []).every(
+          (sub) =>
+            MERGED_SUB_WORKFLOW_ALLOWED_STEP_TYPES.has(sub.stepType) &&
+            isStepAndNotificationValid(sub),
         )
       );
     }
@@ -763,6 +812,11 @@ function isStepValid(s) {
       return String(s.agent ?? "").trim().length > 0;
     case WORKFLOW_STEP_TYPE.ISSUE_UPDATE:
       return validateIssueUpdate(s) === null;
+    case WORKFLOW_STEP_TYPE.SLACK_NOTIFICATION:
+      return (
+        String(s.channelId ?? "").trim().length > 0 &&
+        String(s.messageTemplate ?? "").trim().length > 0
+      );
     case "js_script":
       return (
         String(s.packageManager ?? "").trim().length > 0 &&
@@ -954,6 +1008,9 @@ export function serializeWorkflowSteps(steps = []) {
           conflict_sub_workflow: serializeWorkflowSteps(
             s.conflictSubWorkflow ?? [],
           ),
+          merged_sub_workflow: serializeWorkflowSteps(
+            s.mergedSubWorkflow ?? [],
+          ),
         },
       };
     }
@@ -984,6 +1041,17 @@ export function serializeWorkflowSteps(steps = []) {
           status_condition: String(s.statusCondition ?? "")
             .trim()
             .toLowerCase(),
+        },
+      };
+    }
+
+    if (s.stepType === WORKFLOW_STEP_TYPE.SLACK_NOTIFICATION) {
+      return {
+        ...base,
+        step_type: WORKFLOW_STEP_TYPE.SLACK_NOTIFICATION,
+        slack_notification: {
+          channel_id: String(s.channelId ?? "").trim(),
+          message_template: String(s.messageTemplate ?? "").trim(),
         },
       };
     }

@@ -1177,6 +1177,7 @@ fn pr_review_sub_workflow_execution_fifo_isolation_and_telemetry_tracking() {
         ],
         manual_sub_workflows: Vec::new(),
         conflict_sub_workflow: Vec::new(),
+        merged_sub_workflow: Vec::new(),
     };
     {
         let guard = conn.lock().unwrap();
@@ -1754,7 +1755,7 @@ fn pr_sub_workflows_commit_push_and_update_github_pr_description_via_connector()
 
     let mut commit_push_step = make_step("commit_push", "Commit & Push", "");
     commit_push_step.commit_push_config = Some(CommitPushStepConfig {
-        message_template: "{issue_key}: {ai_summary}".to_string(),
+        message_template: "{task.key}: {ai_summary}".to_string(),
         summary_prompt: None,
         agent: "local".to_string(),
         model: None,
@@ -1799,6 +1800,7 @@ fn pr_sub_workflows_commit_push_and_update_github_pr_description_via_connector()
             ],
         }],
         conflict_sub_workflow: Vec::new(),
+        merged_sub_workflow: Vec::new(),
     };
     {
         let guard = conn.lock().unwrap();
@@ -2497,7 +2499,7 @@ fn runtime_failure_sub_workflow_retries_script_exposes_output_and_enforces_limit
         permission_mode: "default".to_string(),
         sandbox: false,
         interactive: false,
-        prompt: "Fix {key} failure:\n{script_output}".to_string(),
+        prompt: "Fix {task.key} failure:\n{script_output}".to_string(),
     });
     let built_sub = build_failure_sub_workflow_execution_steps(
         "workflow_step_1",
@@ -2533,7 +2535,7 @@ fn runtime_failure_sub_workflow_retries_script_exposes_output_and_enforces_limit
         &fake_claude,
     ));
     let cli_args = fs::read_to_string(&captured_prompt_file).unwrap();
-    assert!(cli_args.contains("Fix #138 failure:\nerror[E0425]: missing symbol"));
+    assert!(cli_args.contains("Fix {task.key} failure:\nerror[E0425]: missing symbol"));
 
     // Scenario 2: Failure sub-workflow fails -> marks script step as failed and stops workflow.
     let conn2 = Arc::new(Mutex::new(Connection::open_in_memory().unwrap()));

@@ -23,6 +23,7 @@ pub const STEP_REVIEW_PREFIX: &str = "review_";
 pub const STEP_MANUAL_PREFIX: &str = "manual_";
 pub const STEP_FAILURE_PREFIX: &str = "failure_";
 pub const STEP_CONFLICT_PREFIX: &str = "conflict_";
+pub const STEP_MERGED_PREFIX: &str = "merged_";
 
 pub fn review_step_prefix(github_review_id: i64) -> String {
     format!("{STEP_REVIEW_PREFIX}{github_review_id}_step_")
@@ -46,6 +47,10 @@ pub fn failure_sub_step_key(parent_step_key: &str, step_index: usize) -> String 
 
 pub fn conflict_step_key(conflict_run_id: i64, step_index: usize) -> String {
     format!("{STEP_CONFLICT_PREFIX}{conflict_run_id}_step_{step_index}")
+}
+
+pub fn merged_step_key(merged_run_id: i64, step_index: usize) -> String {
+    format!("{STEP_MERGED_PREFIX}{merged_run_id}_step_{step_index}")
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -122,6 +127,15 @@ pub trait WorkflowRepo: Send + Sync {
         &self,
         task_id: i64,
         conflict: crate::workflow_spec::PrConflictStepConfig,
+        title: &str,
+        subtitle: Option<&str>,
+        logs: &str,
+    ) -> Result<Option<(i64, db::TaskStep)>, String>;
+
+    fn try_insert_pr_merged_step(
+        &self,
+        task_id: i64,
+        merged: crate::workflow_spec::PrMergedStepConfig,
         title: &str,
         subtitle: Option<&str>,
         logs: &str,
@@ -328,8 +342,9 @@ pub use engine::{
     ReviewExecutionQueue, SqliteWorkflowRepo, StepLogBuffer, StepLogFlusher, WorkflowExecutionStep,
     WorkflowRunner, build_conflict_sub_workflow_execution_steps,
     build_failure_sub_workflow_execution_steps, build_manual_sub_workflow_execution_steps,
-    build_review_sub_workflow_execution_steps, find_task_pr_step_conflict_sub_workflow,
-    find_task_pr_step_manual_sub_workflows, find_task_pr_step_sub_workflow, prepare_workflow_steps,
+    build_merged_sub_workflow_execution_steps, build_review_sub_workflow_execution_steps,
+    find_task_pr_step_conflict_sub_workflow, find_task_pr_step_manual_sub_workflows,
+    find_task_pr_step_merged_sub_workflow, find_task_pr_step_sub_workflow, prepare_workflow_steps,
     reconstruct_retry_workflow_steps,
 };
 #[allow(unused_imports)]
@@ -342,9 +357,10 @@ pub(crate) use engine::{
 pub use exit_envelope::append_exit_envelope_instruction;
 #[allow(unused_imports)]
 pub use prompts::{
-    BlackboardScope, format_pr_conflict_context, render_agent_prompt,
+    BlackboardScope, format_pr_conflict_context, format_pr_merged_context, render_agent_prompt,
     render_blackboard_placeholders, render_manual_prompt_placeholders,
-    render_pr_conflict_placeholders, render_script_output_placeholders,
+    render_pr_conflict_placeholders, render_pr_merged_placeholders,
+    render_script_output_placeholders,
 };
 
 #[cfg(test)]
