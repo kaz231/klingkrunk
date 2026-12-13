@@ -1,4 +1,5 @@
 import {
+  PULL_SYNC_ERROR_KIND,
   addProject,
   detectProjectTechnologies,
   getGitInfo,
@@ -31,6 +32,7 @@ export function createProjectsStore(deps = {}) {
   let gitInfoByProject = $state({});
   let localBranchesByProject = $state({});
   let pullStatusByProject = $state({});
+  let checkingPullStatusByProject = $state({});
   let techInfoByProject = $state({});
   let gitInfoByTask = $state({});
 
@@ -143,6 +145,10 @@ export function createProjectsStore(deps = {}) {
     const reqEpoch = epoch;
     const reqSeq = (projectPullStatusSeqById[project.id] ?? 0) + 1;
     projectPullStatusSeqById[project.id] = reqSeq;
+    checkingPullStatusByProject = {
+      ...checkingPullStatusByProject,
+      [project.id]: true,
+    };
     try {
       const status = await getProjectPullStatus(project.id);
       if (
@@ -169,7 +175,28 @@ export function createProjectsStore(deps = {}) {
         `Failed to check pull status for project ${project.id}:`,
         err,
       );
+      const message = err instanceof Error ? err.message : String(err);
+      pullStatusByProject = {
+        ...pullStatusByProject,
+        [project.id]: {
+          has_uncommitted_changes: false,
+          uncommitted_files: [],
+          behind_count: 0,
+          sync_error_kind: PULL_SYNC_ERROR_KIND.FETCH_ERROR,
+          sync_error: message || "Failed to check branch sync status.",
+        },
+      };
       return null;
+    } finally {
+      if (
+        !disposed &&
+        reqEpoch === epoch &&
+        projectPullStatusSeqById[project.id] === reqSeq
+      ) {
+        const { [project.id]: _, ...restChecking } =
+          checkingPullStatusByProject;
+        checkingPullStatusByProject = restChecking;
+      }
     }
   }
 
@@ -353,6 +380,8 @@ export function createProjectsStore(deps = {}) {
       localBranchesByProject = restBranches;
       const { [projectId]: _p, ...restPullStatus } = pullStatusByProject;
       pullStatusByProject = restPullStatus;
+      const { [projectId]: _c, ...restChecking } = checkingPullStatusByProject;
+      checkingPullStatusByProject = restChecking;
       projects = projects.filter((p) => p.id !== projectId);
       deps.onClearProjectTabs?.(projectId, { resetActive: true });
       return { ok: true };
@@ -550,6 +579,9 @@ export function createProjectsStore(deps = {}) {
     },
     get pullStatusByProject() {
       return pullStatusByProject;
+    },
+    get checkingPullStatusByProject() {
+      return checkingPullStatusByProject;
     },
     get techInfoByProject() {
       return techInfoByProject;

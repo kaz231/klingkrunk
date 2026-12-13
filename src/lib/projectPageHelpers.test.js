@@ -9,7 +9,9 @@ import {
   PROJECT_OVERVIEW_TAB_ID,
   PROJECT_SETTINGS_TAB_ID,
   PROJECT_SPECS_TAB_ID,
+  PROJECT_SYNC_STATUS,
   PROJECT_TAB_KIND,
+  PULL_SYNC_ERROR_KIND,
   buildLocalBranchMenuItems,
   buildLocalBranchOptions,
   buildProjectActionMenuItems,
@@ -18,6 +20,7 @@ import {
   buildProjectNewTabMenuItems,
   buildProjectPageInfo,
   buildProjectSpecItemMenuItems,
+  canPullProjectBranch,
   clearIssueTabGenerating,
   enrichProjectTabs,
   extractGithubLoginFromAccountName,
@@ -42,6 +45,7 @@ import {
   prepareProjectGithubIssues,
   resolveActionErrorMessage,
   resolveProjectGithubConnector,
+  resolveProjectSyncButtonState,
   setIssueTabGenerating,
   sortArchivedTasksNewestFirst,
 } from "./projectPageHelpers.js";
@@ -49,6 +53,7 @@ import {
   ACTION_MENU_ITEM_TYPE,
   ACTION_MENU_ITEM_VARIANT,
 } from "./ui/patterns/actionMenu.js";
+import { BUTTON_VARIANT, TOOLTIP_VARIANT } from "$lib/ui";
 
 describe("formatProjectGitBranch", () => {
   it("formats a normal git branch", () => {
@@ -514,6 +519,200 @@ describe("formatPullWarningTooltip", () => {
     ).toBe(
       "Uncommitted changes can interrupt git pull (a.js, b.js, c.js +1 more). Commit or stash your changes first.",
     );
+  });
+});
+
+describe("canPullProjectBranch and resolveProjectSyncButtonState", () => {
+  it("disables sync when up to date (0 behind)", () => {
+    const pullStatus = {
+      has_uncommitted_changes: false,
+      uncommitted_files: [],
+      behind_count: 0,
+      sync_error_kind: null,
+      sync_error: null,
+    };
+    expect(canPullProjectBranch(pullStatus)).toBe(false);
+    expect(
+      resolveProjectSyncButtonState({
+        projectId: 1,
+        pullStatus,
+      }),
+    ).toEqual({
+      status: PROJECT_SYNC_STATUS.UP_TO_DATE,
+      behindCount: 0,
+      disabled: true,
+      spinning: false,
+      buttonVariant: BUTTON_VARIANT.SECONDARY,
+      tooltipVariant: TOOLTIP_VARIANT.DEFAULT,
+      tooltipText: "Local branch is up to date with origin.",
+      ariaLabel: "Sync branch with origin",
+    });
+  });
+
+  it("enables sync and shows commit count tooltip when behind origin", () => {
+    const oneBehind = {
+      has_uncommitted_changes: false,
+      uncommitted_files: [],
+      behind_count: 1,
+      sync_error_kind: null,
+      sync_error: null,
+    };
+    expect(canPullProjectBranch(oneBehind)).toBe(true);
+    expect(
+      resolveProjectSyncButtonState({
+        projectId: 1,
+        pullStatus: oneBehind,
+      }),
+    ).toEqual({
+      status: PROJECT_SYNC_STATUS.BEHIND,
+      behindCount: 1,
+      disabled: false,
+      spinning: false,
+      buttonVariant: BUTTON_VARIANT.SUBTLE,
+      tooltipVariant: TOOLTIP_VARIANT.DEFAULT,
+      tooltipText: "1 commit behind origin. Click to sync.",
+      ariaLabel: "Sync branch with origin (1 commit behind)",
+    });
+
+    const multiBehind = {
+      ...oneBehind,
+      behind_count: 4,
+    };
+    expect(canPullProjectBranch(multiBehind)).toBe(true);
+    expect(
+      resolveProjectSyncButtonState({
+        projectId: 1,
+        pullStatus: multiBehind,
+      }).tooltipText,
+    ).toBe("4 commits behind origin. Click to sync.");
+  });
+
+  it("keeps sync disabled with warning tooltip when uncommitted changes exist", () => {
+    const dirtyBehind = {
+      has_uncommitted_changes: true,
+      uncommitted_files: ["src/App.svelte"],
+      behind_count: 3,
+      sync_error_kind: null,
+      sync_error: null,
+    };
+    expect(canPullProjectBranch(dirtyBehind)).toBe(false);
+    expect(
+      resolveProjectSyncButtonState({
+        projectId: 1,
+        pullStatus: dirtyBehind,
+      }),
+    ).toEqual({
+      status: PROJECT_SYNC_STATUS.UNCOMMITTED_CHANGES,
+      behindCount: 3,
+      disabled: true,
+      spinning: false,
+      buttonVariant: BUTTON_VARIANT.SECONDARY,
+      tooltipVariant: TOOLTIP_VARIANT.WARNING,
+      tooltipText:
+        "Uncommitted changes can interrupt git pull (src/App.svelte). Commit or stash your changes first.",
+      ariaLabel: "Sync branch with origin",
+    });
+  });
+
+  it("uses red danger styling and specific tooltips on detached HEAD, missing upstream, and fetch errors", () => {
+    const detached = {
+      has_uncommitted_changes: false,
+      uncommitted_files: [],
+      behind_count: 0,
+      sync_error_kind: PULL_SYNC_ERROR_KIND.DETACHED_HEAD,
+      sync_error:
+        "HEAD is detached. Switch to a local branch to sync with origin.",
+    };
+    expect(canPullProjectBranch(detached)).toBe(false);
+    expect(
+      resolveProjectSyncButtonState({ projectId: 1, pullStatus: detached }),
+    ).toEqual({
+      status: PROJECT_SYNC_STATUS.ERROR,
+      behindCount: 0,
+      disabled: true,
+      spinning: false,
+      buttonVariant: BUTTON_VARIANT.DANGER,
+      tooltipVariant: TOOLTIP_VARIANT.DANGER,
+      tooltipText:
+        "HEAD is detached. Switch to a local branch to sync with origin.",
+      ariaLabel: "Sync branch with origin",
+    });
+
+    const missingUpstream = {
+      has_uncommitted_changes: false,
+      uncommitted_files: [],
+      behind_count: 0,
+      sync_error_kind: PULL_SYNC_ERROR_KIND.MISSING_UPSTREAM,
+      sync_error: "",
+    };
+    expect(
+      resolveProjectSyncButtonState({
+        projectId: 1,
+        pullStatus: missingUpstream,
+      }).tooltipText,
+    ).toBe("Current branch has no upstream tracking branch.");
+
+    const fetchError = {
+      has_uncommitted_changes: false,
+      uncommitted_files: [],
+      behind_count: 0,
+      sync_error_kind: PULL_SYNC_ERROR_KIND.FETCH_ERROR,
+      sync_error: "Failed to fetch from 'origin': Connection refused",
+    };
+    const fetchState = resolveProjectSyncButtonState({
+      projectId: 1,
+      pullStatus: fetchError,
+    });
+    expect(fetchState.disabled).toBe(true);
+    expect(fetchState.buttonVariant).toBe(BUTTON_VARIANT.DANGER);
+    expect(fetchState.tooltipVariant).toBe(TOOLTIP_VARIANT.DANGER);
+    expect(fetchState.tooltipText).toBe(
+      "Failed to fetch from 'origin': Connection refused",
+    );
+  });
+
+  it("handles checking, pulling, switching, and missing pullStatus states", () => {
+    expect(canPullProjectBranch(null)).toBe(false);
+    expect(
+      canPullProjectBranch(
+        {
+          has_uncommitted_changes: false,
+          uncommitted_files: [],
+          behind_count: 2,
+        },
+        { checkingSync: true },
+      ),
+    ).toBe(false);
+
+    const checkingState = resolveProjectSyncButtonState({
+      projectId: 1,
+      pullStatus: null,
+      checkingSync: true,
+    });
+    expect(checkingState.status).toBe(PROJECT_SYNC_STATUS.CHECKING);
+    expect(checkingState.disabled).toBe(true);
+    expect(checkingState.spinning).toBe(true);
+
+    const pullingState = resolveProjectSyncButtonState({
+      projectId: 1,
+      pullStatus: {
+        has_uncommitted_changes: false,
+        uncommitted_files: [],
+        behind_count: 2,
+      },
+      pullingBranch: true,
+    });
+    expect(pullingState.status).toBe(PROJECT_SYNC_STATUS.PULLING);
+    expect(pullingState.disabled).toBe(true);
+    expect(pullingState.spinning).toBe(true);
+
+    const switchingState = resolveProjectSyncButtonState({
+      projectId: 1,
+      pullStatus: null,
+      switchingBranch: true,
+    });
+    expect(switchingState.status).toBe(PROJECT_SYNC_STATUS.SWITCHING);
+    expect(switchingState.disabled).toBe(true);
   });
 });
 

@@ -20,13 +20,11 @@ export class ProjectPageView {
     this.branchMenu = this.header.getByTestId("project-page-branch-menu");
     this.branchOptions = this.branchMenu.getByRole("menuitemradio");
     this.pullButton = this.header.getByTestId("project-page-pull-branch");
+    this.syncButton = this.pullButton;
+    this.syncIcon = this.header.getByTestId("project-page-sync-icon");
     this.pullWrapper = this.header.getByTestId("project-page-pull-wrapper");
-    this.pullWarningTrigger = this.header.getByTestId(
-      "project-page-pull-warning-trigger",
-    );
-    this.pullWarningTooltip = this.header.getByTestId(
-      "project-page-pull-warning",
-    );
+    this.syncTooltip = this.header.getByTestId("project-page-sync-tooltip");
+    this.pullWarningTooltip = this.syncTooltip;
     this.gitError = this.header.getByTestId("project-git-error");
     this.actionsTrigger = this.header.getByTestId("project-actions-trigger");
     this.actionsMenu = this.header.getByTestId("project-actions-menu");

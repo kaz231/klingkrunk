@@ -43,6 +43,7 @@ export {
 } from "./issueSpecs.js";
 
 export {
+  PULL_SYNC_ERROR_KIND,
   listProjects,
   addProject,
   removeProject,

@@ -1,4 +1,5 @@
 // @ts-check
+import { PULL_SYNC_ERROR_KIND } from "./api/projects.js";
 import { formatAgentLabel } from "./codingAgents.js";
 import { isConnectorConnected } from "./connectors.js";
 import { formatDurationSeconds, parseTimestampMs } from "./date.js";
@@ -11,7 +12,12 @@ import {
   normalizeIssueSource,
 } from "./issueHosting.js";
 import { GH_ASSIGNED_TO_ME } from "./taskPath.js";
-import { ACTION_MENU_ITEM_TYPE, ACTION_MENU_ITEM_VARIANT } from "$lib/ui";
+import {
+  ACTION_MENU_ITEM_TYPE,
+  ACTION_MENU_ITEM_VARIANT,
+  BUTTON_VARIANT,
+  TOOLTIP_VARIANT,
+} from "$lib/ui";
 
 export const PROJECT_OVERVIEW_TAB_ID = "overview";
 export const PROJECT_ISSUES_TAB_ID = "issues";
@@ -219,6 +225,18 @@ export function buildLocalBranchMenuItems({
   };
 }
 
+export { PULL_SYNC_ERROR_KIND };
+
+export const PROJECT_SYNC_STATUS = Object.freeze({
+  CHECKING: "checking",
+  PULLING: "pulling",
+  SWITCHING: "switching",
+  UNCOMMITTED_CHANGES: "uncommitted_changes",
+  ERROR: "error",
+  BEHIND: "behind",
+  UP_TO_DATE: "up_to_date",
+});
+
 /**
  * Builds a concise warning tooltip message explaining why `git pull` is disabled.
  *
@@ -241,6 +259,183 @@ export function formatPullWarningTooltip(pullStatus) {
   const extraCount = files.length - 3;
   const suffix = extraCount > 0 ? ` +${extraCount} more` : "";
   return `Uncommitted changes can interrupt git pull (${preview}${suffix}). Commit or stash your changes first.`;
+}
+
+/**
+ * @param {unknown} raw
+ * @returns {number}
+ */
+function parseBehindCount(raw) {
+  return typeof raw === "number" && Number.isFinite(raw) && raw > 0
+    ? Math.floor(raw)
+    : 0;
+}
+
+/**
+ * @param {import("./api/projects.js").PullStatus | null | undefined} pullStatus
+ * @returns {string}
+ */
+function formatSyncErrorTooltip(pullStatus) {
+  const rawMessage =
+    typeof pullStatus?.sync_error === "string"
+      ? pullStatus.sync_error.trim()
+      : "";
+  if (rawMessage) {
+    return rawMessage;
+  }
+  switch (pullStatus?.sync_error_kind) {
+    case PULL_SYNC_ERROR_KIND.DETACHED_HEAD:
+      return "HEAD is detached. Switch to a local branch to sync with origin.";
+    case PULL_SYNC_ERROR_KIND.MISSING_UPSTREAM:
+      return "Current branch has no upstream tracking branch.";
+    case PULL_SYNC_ERROR_KIND.FETCH_ERROR:
+      return "Failed to fetch updates from origin.";
+    default:
+      return "Unable to check branch sync status.";
+  }
+}
+
+/**
+ * @param {import("./api/projects.js").PullStatus | null | undefined} pullStatus
+ * @returns {boolean}
+ */
+function hasSyncError(pullStatus) {
+  return Boolean(
+    pullStatus?.sync_error_kind ||
+    (typeof pullStatus?.sync_error === "string" &&
+      pullStatus.sync_error.trim()),
+  );
+}
+
+/**
+ * Returns true only when `pullStatus` indicates the local branch is behind origin
+ * with no uncommitted changes or sync errors.
+ *
+ * @param {import("./api/projects.js").PullStatus | null | undefined} pullStatus
+ * @param {{ checkingSync?: boolean }} [options]
+ * @returns {boolean}
+ */
+export function canPullProjectBranch(
+  pullStatus,
+  { checkingSync = false } = {},
+) {
+  if (checkingSync || !pullStatus || typeof pullStatus !== "object") {
+    return false;
+  }
+  if (pullStatus.has_uncommitted_changes || hasSyncError(pullStatus)) {
+    return false;
+  }
+  return parseBehindCount(pullStatus.behind_count) > 0;
+}
+
+/**
+ * Resolves the presentation, disabled state, and tooltip metadata for the
+ * project header sync icon button.
+ *
+ * @param {{
+ *   projectId?: number | null,
+ *   pullStatus?: import("./api/projects.js").PullStatus | null,
+ *   checkingSync?: boolean,
+ *   switchingBranch?: boolean,
+ *   pullingBranch?: boolean,
+ * }} [params]
+ */
+export function resolveProjectSyncButtonState({
+  projectId = null,
+  pullStatus = null,
+  checkingSync = false,
+  switchingBranch = false,
+  pullingBranch = false,
+} = {}) {
+  if (pullingBranch) {
+    return {
+      status: PROJECT_SYNC_STATUS.PULLING,
+      behindCount: parseBehindCount(pullStatus?.behind_count),
+      disabled: true,
+      spinning: true,
+      buttonVariant: BUTTON_VARIANT.SUBTLE,
+      tooltipVariant: TOOLTIP_VARIANT.DEFAULT,
+      tooltipText: "Syncing branch with origin...",
+      ariaLabel: "Syncing branch with origin",
+    };
+  }
+  if (switchingBranch) {
+    return {
+      status: PROJECT_SYNC_STATUS.SWITCHING,
+      behindCount: 0,
+      disabled: true,
+      spinning: false,
+      buttonVariant: BUTTON_VARIANT.SECONDARY,
+      tooltipVariant: TOOLTIP_VARIANT.DEFAULT,
+      tooltipText: "Switching branch...",
+      ariaLabel: "Sync branch with origin",
+    };
+  }
+  if (checkingSync || !projectId || !pullStatus) {
+    return {
+      status: PROJECT_SYNC_STATUS.CHECKING,
+      behindCount: 0,
+      disabled: true,
+      spinning: Boolean(checkingSync),
+      buttonVariant: BUTTON_VARIANT.SECONDARY,
+      tooltipVariant: TOOLTIP_VARIANT.DEFAULT,
+      tooltipText: checkingSync
+        ? "Checking branch sync status..."
+        : "Sync status unavailable.",
+      ariaLabel: "Sync branch with origin",
+    };
+  }
+  if (pullStatus.has_uncommitted_changes) {
+    return {
+      status: PROJECT_SYNC_STATUS.UNCOMMITTED_CHANGES,
+      behindCount: parseBehindCount(pullStatus.behind_count),
+      disabled: true,
+      spinning: false,
+      buttonVariant: BUTTON_VARIANT.SECONDARY,
+      tooltipVariant: TOOLTIP_VARIANT.WARNING,
+      tooltipText: formatPullWarningTooltip(pullStatus),
+      ariaLabel: "Sync branch with origin",
+    };
+  }
+  if (hasSyncError(pullStatus)) {
+    return {
+      status: PROJECT_SYNC_STATUS.ERROR,
+      behindCount: 0,
+      disabled: true,
+      spinning: false,
+      buttonVariant: BUTTON_VARIANT.DANGER,
+      tooltipVariant: TOOLTIP_VARIANT.DANGER,
+      tooltipText: formatSyncErrorTooltip(pullStatus),
+      ariaLabel: "Sync branch with origin",
+    };
+  }
+
+  const behindCount = parseBehindCount(pullStatus.behind_count);
+  if (behindCount > 0) {
+    const commitLabel =
+      behindCount === 1 ? "1 commit" : `${behindCount} commits`;
+    return {
+      status: PROJECT_SYNC_STATUS.BEHIND,
+      behindCount,
+      disabled: false,
+      spinning: false,
+      buttonVariant: BUTTON_VARIANT.SUBTLE,
+      tooltipVariant: TOOLTIP_VARIANT.DEFAULT,
+      tooltipText: `${commitLabel} behind origin. Click to sync.`,
+      ariaLabel: `Sync branch with origin (${commitLabel} behind)`,
+    };
+  }
+
+  return {
+    status: PROJECT_SYNC_STATUS.UP_TO_DATE,
+    behindCount: 0,
+    disabled: true,
+    spinning: false,
+    buttonVariant: BUTTON_VARIANT.SECONDARY,
+    tooltipVariant: TOOLTIP_VARIANT.DEFAULT,
+    tooltipText: "Local branch is up to date with origin.",
+    ariaLabel: "Sync branch with origin",
+  };
 }
 
 /**

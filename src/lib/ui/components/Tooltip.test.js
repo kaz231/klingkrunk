@@ -54,6 +54,14 @@ describe("Tooltip", () => {
     expect(screen.getByRole("tooltip")).toBeTruthy();
     await fireEvent.mouseLeave(wrapper);
     expect(screen.queryByRole("tooltip")).toBeNull();
+
+    // Focusout does not dismiss while pointer remains hovered; mouseleave dismisses once unfocused
+    await fireEvent.mouseEnter(wrapper);
+    await fireEvent.focusIn(wrapper);
+    await fireEvent.focusOut(wrapper, { relatedTarget: document.body });
+    expect(screen.getByRole("tooltip")).toBeTruthy();
+    await fireEvent.mouseLeave(wrapper);
+    expect(screen.queryByRole("tooltip")).toBeNull();
   });
 
   it("does not render tooltip when disabled or text is empty", async () => {

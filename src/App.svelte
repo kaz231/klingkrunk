@@ -444,6 +444,9 @@
             ] ?? []}
             pullStatus={projectsStore.pullStatusByProject[selectedProject.id] ??
               null}
+            checkingSync={Boolean(
+              projectsStore.checkingPullStatusByProject[selectedProject.id],
+            )}
             {now}
             tasks={tasksStore.tasks}
             issueSpecs={issueSpecsStore.specs}

@@ -804,10 +804,46 @@ fn ensure_git_work_tree(repo_path: &str) -> Result<&Path, String> {
     Ok(path)
 }
 
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum PullSyncErrorKind {
+    DetachedHead,
+    MissingUpstream,
+    FetchError,
+}
+
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct PullStatus {
     pub has_uncommitted_changes: bool,
     pub uncommitted_files: Vec<String>,
+    pub behind_count: usize,
+    pub sync_error_kind: Option<PullSyncErrorKind>,
+    pub sync_error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct BranchSyncStatus {
+    behind_count: usize,
+    sync_error_kind: Option<PullSyncErrorKind>,
+    sync_error: Option<String>,
+}
+
+impl BranchSyncStatus {
+    fn synced(behind_count: usize) -> Self {
+        Self {
+            behind_count,
+            sync_error_kind: None,
+            sync_error: None,
+        }
+    }
+
+    fn error(kind: PullSyncErrorKind, message: impl Into<String>) -> Self {
+        Self {
+            behind_count: 0,
+            sync_error_kind: Some(kind),
+            sync_error: Some(message.into()),
+        }
+    }
 }
 
 fn parse_porcelain_z_paths(raw: &[u8]) -> Vec<String> {
@@ -855,9 +891,7 @@ pub fn list_local_branches(repo_path: &str) -> Result<Vec<String>, String> {
     Ok(branches)
 }
 
-/// Detects uncommitted tracked, staged, or unmerged changes that can interrupt `git pull`.
-pub fn get_pull_status(repo_path: &str) -> Result<PullStatus, String> {
-    let path = ensure_git_work_tree(repo_path)?;
+fn get_uncommitted_files(path: &Path) -> Result<Vec<String>, String> {
     let output = git_command(Some(path))
         .args(["status", "--porcelain=v1", "-z", "--untracked-files=no"])
         .output()
@@ -867,10 +901,135 @@ pub fn get_pull_status(repo_path: &str) -> Result<PullStatus, String> {
         return Err(format!("`git status` failed: {stderr}"));
     }
 
-    let uncommitted_files = parse_porcelain_z_paths(&output.stdout);
+    Ok(parse_porcelain_z_paths(&output.stdout))
+}
+
+fn format_git_fetch_error(remote: &str, output: &std::process::Output) -> String {
+    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    let detail = if !stderr.is_empty() {
+        stderr
+    } else if !stdout.is_empty() {
+        stdout
+    } else {
+        let code = output
+            .status
+            .code()
+            .map(|c| c.to_string())
+            .unwrap_or_else(|| "signal".to_string());
+        format!("git fetch exited with {code}")
+    };
+    let compact = detail
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let summary = crate::text::truncate_with_notice(&compact, 220, "...");
+    format!("Failed to fetch from '{remote}': {summary}")
+}
+
+fn check_branch_sync_status(path: &Path) -> BranchSyncStatus {
+    let Some(branch) = run_git(path, &["symbolic-ref", "--short", "HEAD"]) else {
+        return BranchSyncStatus::error(
+            PullSyncErrorKind::DetachedHead,
+            "HEAD is detached. Switch to a local branch to sync with origin.",
+        );
+    };
+
+    let remote = run_git(
+        path,
+        &["config", "--get", &format!("branch.{branch}.remote")],
+    );
+    let merge_ref = run_git(
+        path,
+        &["config", "--get", &format!("branch.{branch}.merge")],
+    );
+    let (Some(remote), Some(merge_ref)) = (remote, merge_ref) else {
+        return BranchSyncStatus::error(
+            PullSyncErrorKind::MissingUpstream,
+            format!("Branch '{branch}' has no upstream tracking branch."),
+        );
+    };
+
+    if remote != "." {
+        let mut fetch_args = vec!["fetch", "--no-tags", &remote];
+        if let Some(remote_branch) = merge_ref.strip_prefix("refs/heads/") {
+            fetch_args.push(remote_branch);
+        }
+        let mut cmd = git_command(Some(path));
+        cmd.args(&fetch_args).env("GIT_TERMINAL_PROMPT", "0");
+        if !is_hermetic_git_enabled()
+            && let Some(sock) = resolve_ssh_auth_sock()
+        {
+            cmd.env("SSH_AUTH_SOCK", sock);
+        }
+        match cmd.output() {
+            Ok(output) if output.status.success() => {}
+            Ok(output) => {
+                return BranchSyncStatus::error(
+                    PullSyncErrorKind::FetchError,
+                    format_git_fetch_error(&remote, &output),
+                );
+            }
+            Err(e) => {
+                return BranchSyncStatus::error(
+                    PullSyncErrorKind::FetchError,
+                    format!("Failed to fetch from '{remote}': {e}"),
+                );
+            }
+        }
+    }
+
+    let Some(upstream) = run_git(
+        path,
+        &[
+            "rev-parse",
+            "--abbrev-ref",
+            "--symbolic-full-name",
+            "@{upstream}",
+        ],
+    ) else {
+        return BranchSyncStatus::error(
+            PullSyncErrorKind::MissingUpstream,
+            format!("Branch '{branch}' has no upstream tracking branch."),
+        );
+    };
+
+    let range = if resolve_git_commit(path, "HEAD").is_some() {
+        format!("HEAD..{upstream}")
+    } else {
+        upstream.clone()
+    };
+
+    match run_git_checked(path, &["rev-list", "--count", &range]) {
+        Ok(raw) => match raw.trim().parse::<usize>() {
+            Ok(count) => BranchSyncStatus::synced(count),
+            Err(e) => BranchSyncStatus::error(
+                PullSyncErrorKind::FetchError,
+                format!("Failed to parse behind commit count for '{branch}': {e}"),
+            ),
+        },
+        Err(err) => BranchSyncStatus::error(
+            PullSyncErrorKind::FetchError,
+            format!("Failed to compare '{branch}' with '{upstream}': {err}"),
+        ),
+    }
+}
+
+/// Detects uncommitted tracked, staged, or unmerged changes that can interrupt `git pull`,
+/// and compares the current branch with its upstream remote to report behind count and sync errors.
+pub fn get_pull_status(repo_path: &str) -> Result<PullStatus, String> {
+    let path = ensure_git_work_tree(repo_path)?;
+    let uncommitted_files = get_uncommitted_files(path)?;
+    let sync_status = check_branch_sync_status(path);
+
     Ok(PullStatus {
         has_uncommitted_changes: !uncommitted_files.is_empty(),
         uncommitted_files,
+        behind_count: sync_status.behind_count,
+        sync_error_kind: sync_status.sync_error_kind,
+        sync_error: sync_status.sync_error,
     })
 }
 
@@ -900,11 +1059,11 @@ pub fn switch_local_branch(repo_path: &str, branch: &str) -> Result<(), String> 
 /// Runs `git pull` in `repo_path` after verifying no uncommitted changes block pulling.
 pub fn pull_current_branch(repo_path: &str) -> Result<String, String> {
     let path = ensure_git_work_tree(repo_path)?;
-    let pull_status = get_pull_status(repo_path)?;
-    if pull_status.has_uncommitted_changes {
+    let uncommitted_files = get_uncommitted_files(path)?;
+    if !uncommitted_files.is_empty() {
         return Err(format!(
             "Cannot pull while there are uncommitted changes ({}). Commit or stash your changes first.",
-            pull_status.uncommitted_files.join(", ")
+            uncommitted_files.join(", ")
         ));
     }
 
@@ -1562,24 +1721,27 @@ mod tests {
         init_repo_with_commit(&repo, "main");
         let repo_str = repo.to_str().unwrap();
 
-        // Clean worktree
+        // Clean worktree (local repo without upstream reports missing_upstream)
+        let clean = get_pull_status(repo_str).unwrap();
+        assert!(!clean.has_uncommitted_changes);
+        assert!(clean.uncommitted_files.is_empty());
+        assert_eq!(clean.behind_count, 0);
         assert_eq!(
-            get_pull_status(repo_str).unwrap(),
-            PullStatus {
-                has_uncommitted_changes: false,
-                uncommitted_files: Vec::new(),
-            }
+            clean.sync_error_kind,
+            Some(PullSyncErrorKind::MissingUpstream)
+        );
+        assert!(
+            clean
+                .sync_error
+                .as_deref()
+                .is_some_and(|msg| msg.contains("no upstream"))
         );
 
         // Untracked file alone should not block pull
         fs::write(repo.join("scratch.txt"), "untracked\n").unwrap();
-        assert_eq!(
-            get_pull_status(repo_str).unwrap(),
-            PullStatus {
-                has_uncommitted_changes: false,
-                uncommitted_files: Vec::new(),
-            }
-        );
+        let untracked = get_pull_status(repo_str).unwrap();
+        assert!(!untracked.has_uncommitted_changes);
+        assert!(untracked.uncommitted_files.is_empty());
 
         // Staged file blocks pull
         git(&repo, &["add", "scratch.txt"]);
@@ -1602,6 +1764,121 @@ mod tests {
         let renamed = get_pull_status(repo_str).unwrap();
         assert!(renamed.has_uncommitted_changes);
         assert_eq!(renamed.uncommitted_files, vec!["renamed.txt"]);
+    }
+
+    #[test]
+    fn test_get_pull_status_remote_sync_states() {
+        let tmp = crate::test_support::tempdir().unwrap();
+        let base = tmp.path();
+
+        let bare = base.join("origin.git");
+        let seed = base.join("seed");
+        let clone = base.join("clone");
+        fs::create_dir_all(&bare).unwrap();
+        fs::create_dir_all(&seed).unwrap();
+
+        git(&bare, &["init", "--bare", "-b", "main"]);
+        init_repo_with_commit(&seed, "main");
+        let remote_url = format!("file://{}", bare.display());
+        git(&seed, &["remote", "add", "origin", &remote_url]);
+        git(&seed, &["push", "-u", "origin", "main"]);
+
+        let clone_out = git_command(None)
+            .args(["clone", "-b", "main", &remote_url, clone.to_str().unwrap()])
+            .output()
+            .unwrap();
+        assert!(clone_out.status.success());
+        git(&clone, &["config", "user.email", "test@example.com"]);
+        git(&clone, &["config", "user.name", "Test User"]);
+        let clone_str = clone.to_str().unwrap();
+
+        // 1. Up-to-date with origin (0 commits behind, no errors)
+        let up_to_date = get_pull_status(clone_str).unwrap();
+        assert_eq!(
+            up_to_date,
+            PullStatus {
+                has_uncommitted_changes: false,
+                uncommitted_files: Vec::new(),
+                behind_count: 0,
+                sync_error_kind: None,
+                sync_error: None,
+            }
+        );
+
+        // 2. Behind origin by 2 commits
+        for idx in 1..=2 {
+            fs::write(seed.join("README.md"), format!("# Remote update {idx}\n")).unwrap();
+            git(&seed, &["add", "README.md"]);
+            git(&seed, &["commit", "-m", &format!("remote update {idx}")]);
+        }
+        git(&seed, &["push", "origin", "main"]);
+
+        let behind = get_pull_status(clone_str).unwrap();
+        assert_eq!(
+            behind,
+            PullStatus {
+                has_uncommitted_changes: false,
+                uncommitted_files: Vec::new(),
+                behind_count: 2,
+                sync_error_kind: None,
+                sync_error: None,
+            }
+        );
+
+        // Pulling brings local back up to date
+        pull_current_branch(clone_str).unwrap();
+        let after_pull = get_pull_status(clone_str).unwrap();
+        assert_eq!(after_pull.behind_count, 0);
+        assert_eq!(after_pull.sync_error_kind, None);
+        assert_eq!(after_pull.sync_error, None);
+
+        // 3. Missing upstream on local-only branch
+        git(&clone, &["checkout", "-b", "local-no-upstream"]);
+        let no_upstream = get_pull_status(clone_str).unwrap();
+        assert_eq!(no_upstream.behind_count, 0);
+        assert_eq!(
+            no_upstream.sync_error_kind,
+            Some(PullSyncErrorKind::MissingUpstream)
+        );
+        assert!(
+            no_upstream
+                .sync_error
+                .as_deref()
+                .is_some_and(|msg| msg.contains("local-no-upstream") && msg.contains("upstream"))
+        );
+
+        // 4. Detached HEAD
+        git(&clone, &["checkout", "--detach", "HEAD"]);
+        let detached = get_pull_status(clone_str).unwrap();
+        assert_eq!(detached.behind_count, 0);
+        assert_eq!(
+            detached.sync_error_kind,
+            Some(PullSyncErrorKind::DetachedHead)
+        );
+        assert!(
+            detached
+                .sync_error
+                .as_deref()
+                .is_some_and(|msg| msg.to_lowercase().contains("detached"))
+        );
+
+        // 5. Fetch error when origin remote is broken/unreachable
+        git(&clone, &["checkout", "main"]);
+        let missing_remote = base.join("missing-origin.git");
+        let missing_url = format!("file://{}", missing_remote.display());
+        git(&clone, &["remote", "set-url", "origin", &missing_url]);
+        let fetch_err = get_pull_status(clone_str).unwrap();
+        assert_eq!(fetch_err.behind_count, 0);
+        assert_eq!(
+            fetch_err.sync_error_kind,
+            Some(PullSyncErrorKind::FetchError)
+        );
+        assert!(
+            fetch_err
+                .sync_error
+                .as_deref()
+                .is_some_and(|msg| msg.contains("Failed to fetch from 'origin'"))
+        );
     }
 
     #[test]

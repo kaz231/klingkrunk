@@ -36,6 +36,7 @@
     info,
     localBranches = [],
     pullStatus = null,
+    checkingSync = false,
     canOpenTerminal = false,
     switchingBranch = false,
     pullingBranch = false,
@@ -142,6 +143,7 @@
           <ProjectGitControls
             {projectId}
             {pullStatus}
+            {checkingSync}
             {switchingBranch}
             {pullingBranch}
             {onPullBranch}

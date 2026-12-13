@@ -52,6 +52,8 @@
   } = $props();
 
   let open = $state(false);
+  let hovered = $state(false);
+  let focused = $state(false);
   let containerEl = $state(null);
   let tooltipEl = $state(null);
   let floatingPlacement = $state(null);
@@ -86,6 +88,8 @@
     }
     function handleWindowKeydown(event) {
       if (event.key === "Escape") {
+        hovered = false;
+        focused = false;
         open = false;
       }
     }
@@ -125,12 +129,32 @@
     open = !open;
   }
 
+  function handleMouseEnter() {
+    hovered = true;
+    show();
+  }
+
+  function handleMouseLeave() {
+    hovered = false;
+    if (!focused) {
+      hide();
+    }
+  }
+
+  function handleFocusIn() {
+    focused = true;
+    show();
+  }
+
   function handleFocusOut(event) {
     const next = event.relatedTarget;
     if (next instanceof Node && containerEl?.contains(next)) {
       return;
     }
-    open = false;
+    focused = false;
+    if (!hovered) {
+      hide();
+    }
   }
 </script>
 
@@ -139,9 +163,9 @@
   class="relative {fullWidth
     ? 'flex w-full min-w-0'
     : 'inline-flex items-center'} {className}"
-  onmouseenter={show}
-  onmouseleave={hide}
-  onfocusin={show}
+  onmouseenter={handleMouseEnter}
+  onmouseleave={handleMouseLeave}
+  onfocusin={handleFocusIn}
   onfocusout={handleFocusOut}
   {...rest}
 >

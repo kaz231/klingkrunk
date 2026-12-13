@@ -25,6 +25,7 @@
     buildProjectExtraTabs,
     buildProjectNewTabMenuItems,
     buildProjectPageInfo,
+    canPullProjectBranch,
     clearIssueTabGenerating,
     enrichProjectTabs,
     prepareArchivedTasks,
@@ -38,6 +39,7 @@
     gitInfo = null,
     localBranches = [],
     pullStatus = null,
+    checkingSync = false,
     now = Date.now(),
     tasks = [],
     issueSpecs = [],
@@ -311,7 +313,7 @@
     if (
       !targetProjectId ||
       isGitActionRunning ||
-      pullStatus?.has_uncommitted_changes
+      !canPullProjectBranch(pullStatus, { checkingSync })
     ) {
       return;
     }
@@ -455,6 +457,7 @@
     {info}
     {localBranches}
     {pullStatus}
+    {checkingSync}
     {canOpenTerminal}
     {switchingBranch}
     {pullingBranch}
