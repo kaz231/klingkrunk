@@ -115,6 +115,7 @@ pub fn init_schema(conn: &Connection) -> Result<(), rusqlite::Error> {
         "issue_source",
         "TEXT NOT NULL DEFAULT 'jira' CHECK(issue_source IN ('jira', 'github'))",
     )?;
+    ensure_column_exists(conn, "projects", "jira_jql", "TEXT")?;
     ensure_column_exists(conn, "workflow_steps", "config_json", "TEXT")?;
     ensure_column_exists(conn, "workflow_steps", "slack_notification_json", "TEXT")?;
     ensure_column_exists(
@@ -533,6 +534,7 @@ mod tests {
         assert_eq!(project.name, "legacy");
         assert_eq!(project.path, "/tmp/legacy");
         assert_eq!(project.issue_source, "jira");
+        assert_eq!(project.jira_jql, None);
 
         let task = get_task(&conn, 7).unwrap().unwrap();
         assert_eq!(task.issue_provider, "jira");

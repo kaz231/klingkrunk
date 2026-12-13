@@ -12,6 +12,7 @@ const projectsApiMock = vi.hoisted(() => ({
   removeProject: vi.fn(),
   setProjectGithubAccount: vi.fn(),
   setProjectIssueSource: vi.fn(),
+  setProjectJiraJql: vi.fn(),
   setProjectSlackAccount: vi.fn(),
   switchProjectBranch: vi.fn(),
 }));
@@ -969,6 +970,46 @@ describe("projectsStore", () => {
     await store.handleRemoveProject(1);
     expect(store.localBranchesByProject[1]).toBeUndefined();
     expect(store.pullStatusByProject[1]).toBeUndefined();
+
+    store.dispose();
+  });
+
+  it("updates and clears project jira_jql while ignoring stale responses", async () => {
+    const store = createProjectsStore();
+    store.init();
+    const p1 = { id: 1, name: "P1", path: "/repos/p1", jira_jql: null };
+    store.setProjects([p1]);
+
+    const first = deferred();
+    const second = deferred();
+    projectsApiMock.setProjectJiraJql
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise)
+      .mockRejectedValueOnce(new Error("Save JQL failed"));
+
+    const req1 = store.handleSetJiraJql(1, "project = OLD");
+    const req2 = store.handleSetJiraJql(
+      1,
+      "project = SF ORDER BY updated DESC",
+    );
+    second.resolve({
+      ...p1,
+      jira_jql: "project = SF ORDER BY updated DESC",
+    });
+    await req2;
+    first.resolve({ ...p1, jira_jql: "project = OLD" });
+    await req1;
+
+    expect(store.projects[0].jira_jql).toBe(
+      "project = SF ORDER BY updated DESC",
+    );
+
+    await expect(store.handleSetJiraJql(1, "bad")).rejects.toThrow(
+      "Save JQL failed",
+    );
+    expect(store.projects[0].jira_jql).toBe(
+      "project = SF ORDER BY updated DESC",
+    );
 
     store.dispose();
   });

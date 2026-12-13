@@ -167,6 +167,18 @@ describe("src/lib/api/ command wrappers", () => {
       { projectId: 4, issueSource: "github" },
     ],
     [
+      "setProjectJiraJql",
+      () => projectsApi.setProjectJiraJql(4, "  project = SF  "),
+      "set_project_jira_jql",
+      { projectId: 4, jiraJql: "project = SF" },
+    ],
+    [
+      "setProjectJiraJql (empty)",
+      () => projectsApi.setProjectJiraJql(4, "   "),
+      "set_project_jira_jql",
+      { projectId: 4, jiraJql: null },
+    ],
+    [
       "setProjectSlackAccount",
       () => projectsApi.setProjectSlackAccount(4, "sl-1"),
       "set_project_slack_account",

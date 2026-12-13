@@ -94,6 +94,15 @@ export class ProjectPageView {
     this.issueSourceError = this.settingsPanel.getByTestId(
       "project-issue-source-error",
     );
+    this.jiraJqlInput = this.settingsPanel.getByTestId(
+      "project-settings-jira-jql",
+    );
+    this.jiraJqlSaveButton = this.settingsPanel.getByTestId(
+      "project-settings-jira-jql-save",
+    );
+    this.jiraJqlError = this.settingsPanel.getByTestId(
+      "project-settings-jira-jql-error",
+    );
     this.githubAccountSelect = this.settingsPanel.getByTestId(
       "project-settings-github-select",
     );
@@ -221,6 +230,11 @@ export class ProjectPageView {
 
   async selectGithubAccount(value) {
     await this.githubAccountSelect.selectOption(value);
+  }
+
+  async saveJiraJql(jql) {
+    await this.jiraJqlInput.fill(jql);
+    await this.jiraJqlSaveButton.click();
   }
 
   async selectSlackWorkspace(value) {

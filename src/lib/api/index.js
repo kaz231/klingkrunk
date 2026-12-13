@@ -59,6 +59,7 @@ export {
   pullProjectBranch,
   setProjectGithubAccount,
   setProjectIssueSource,
+  setProjectJiraJql,
   setProjectSlackAccount,
   listProjectIssueStatuses,
 } from "./projects.js";

@@ -3,6 +3,8 @@ import {
   ARCHIVED_ITEM_FALLBACK,
   GITHUB_ISSUE_FALLBACK,
   GITHUB_PROJECT_ISSUES_QUERY,
+  JIRA_ISSUE_FALLBACK,
+  JIRA_PROJECT_ISSUES_DEFAULT_ORDER,
   PROJECT_ARCHIVED_TAB_ID,
   PROJECT_GIT_STATUS,
   PROJECT_ISSUES_TAB_ID,
@@ -15,21 +17,25 @@ import {
   buildProjectActionMenuItems,
   buildProjectExtraTabs,
   buildProjectIssuesRequestKey,
+  buildProjectJiraIssuesRequestKey,
   buildProjectNewTabMenuItems,
   buildProjectPageInfo,
   buildProjectSpecItemMenuItems,
   clearIssueTabGenerating,
+  composeJiraProjectJql,
   enrichProjectTabs,
   extractGithubLoginFromAccountName,
   filterArchivedTasksForProject,
   filterIssueSpecsForProject,
   findTaskForGithubIssue,
+  findTaskForJiraIssue,
   formatArchivedCost,
   formatArchivedElapsed,
   formatArchivedTaskItem,
   formatPrLinkLabel,
   formatProjectGitBranch,
   formatProjectGithubIssueItem,
+  formatProjectJiraIssueItem,
   formatProjectSpecAgentLabel,
   formatProjectSpecTitle,
   formatPullWarningTooltip,
@@ -37,10 +43,12 @@ import {
   isIssueAssignedToLogin,
   isOpenGithubIssue,
   normalizeGithubIssueKey,
+  normalizeJiraIssueKey,
   prepareArchivedTasks,
-  resolveIssueCreatedRedirectTabId,
   prepareProjectGithubIssues,
+  prepareProjectJiraIssues,
   resolveActionErrorMessage,
+  resolveIssueCreatedRedirectTabId,
   resolveProjectGithubConnector,
   setIssueTabGenerating,
   sortArchivedTasksNewestFirst,
@@ -184,26 +192,30 @@ describe("buildProjectPageInfo", () => {
     expect(info.name).toBe("klingkrunk");
     expect(info.path).toBe("/Users/dev/Projects/klingkrunk");
     expect(info.issueSource).toBe("jira");
+    expect(info.jiraJql).toBe("");
     expect(info.git.status).toBe(PROJECT_GIT_STATUS.BRANCH);
     expect(info.git.branch).toBe("feat/project-page");
   });
 
-  it("uses saved github issue_source when present and falls back safely when fields are missing", () => {
+  it("uses saved github issue_source and jira_jql when present and falls back safely when fields are missing", () => {
     const ghInfo = buildProjectPageInfo(
       {
         id: 2,
         name: "gh-proj",
         path: "/tmp/gh",
         issue_source: "github",
+        jira_jql: "  project = SF  ",
       },
       null,
     );
     expect(ghInfo.issueSource).toBe("github");
+    expect(ghInfo.jiraJql).toBe("project = SF");
 
     const info = buildProjectPageInfo(null, null);
     expect(info.name).toBe("Untitled project");
     expect(info.path).toBe("");
     expect(info.issueSource).toBe("jira");
+    expect(info.jiraJql).toBe("");
     expect(info.git.status).toBe(PROJECT_GIT_STATUS.UNAVAILABLE);
   });
 });
@@ -683,40 +695,33 @@ describe("resolveActionErrorMessage", () => {
 });
 
 describe("buildProjectExtraTabs", () => {
-  it("includes Issues tab before Specs, Archived, and Settings only when issueSource is github", () => {
+  it("includes Issues tab before Specs, Archived, and Settings for both Jira and GitHub projects", () => {
     expect(PROJECT_SPECS_TAB_ID).toBe("specs");
-    expect(buildProjectExtraTabs("github")).toEqual([
+    const expectedTabs = [
       { id: PROJECT_ISSUES_TAB_ID, label: "Issues" },
       { id: PROJECT_SPECS_TAB_ID, label: "Specs" },
       { id: PROJECT_ARCHIVED_TAB_ID, label: "Archived" },
       { id: PROJECT_SETTINGS_TAB_ID, label: "Settings" },
-    ]);
-    expect(buildProjectExtraTabs("jira")).toEqual([
-      { id: PROJECT_SPECS_TAB_ID, label: "Specs" },
-      { id: PROJECT_ARCHIVED_TAB_ID, label: "Archived" },
-      { id: PROJECT_SETTINGS_TAB_ID, label: "Settings" },
-    ]);
-    expect(buildProjectExtraTabs(null)).toEqual([
-      { id: PROJECT_SPECS_TAB_ID, label: "Specs" },
-      { id: PROJECT_ARCHIVED_TAB_ID, label: "Archived" },
-      { id: PROJECT_SETTINGS_TAB_ID, label: "Settings" },
-    ]);
+    ];
+    expect(buildProjectExtraTabs("github")).toEqual(expectedTabs);
+    expect(buildProjectExtraTabs("jira")).toEqual(expectedTabs);
+    expect(buildProjectExtraTabs(null)).toEqual(expectedTabs);
   });
 });
 
 describe("resolveIssueCreatedRedirectTabId", () => {
-  it("redirects to Issues tab when GitHub issue source is enabled and Overview otherwise", () => {
+  it("redirects to Issues tab for Jira and GitHub projects and Overview when project is missing", () => {
     expect(resolveIssueCreatedRedirectTabId({ issue_source: "github" })).toBe(
       PROJECT_ISSUES_TAB_ID,
     );
     expect(resolveIssueCreatedRedirectTabId({ issue_source: "jira" })).toBe(
-      PROJECT_OVERVIEW_TAB_ID,
+      PROJECT_ISSUES_TAB_ID,
     );
     expect(resolveIssueCreatedRedirectTabId({ issue_source: "unknown" })).toBe(
-      PROJECT_OVERVIEW_TAB_ID,
+      PROJECT_ISSUES_TAB_ID,
     );
     expect(resolveIssueCreatedRedirectTabId({ issue_source: null })).toBe(
-      PROJECT_OVERVIEW_TAB_ID,
+      PROJECT_ISSUES_TAB_ID,
     );
     expect(resolveIssueCreatedRedirectTabId(null)).toBe(
       PROJECT_OVERVIEW_TAB_ID,
@@ -1012,6 +1017,209 @@ describe("GitHub issues filtering, task matching, and formatting", () => {
       }),
     ).toBe("1:/Users/dev/app:gh-2:me");
     expect(buildProjectIssuesRequestKey({ projectId: null })).toBeNull();
+  });
+});
+
+describe("Jira project JQL composition and issue formatting helpers", () => {
+  it("composes JQL without breaking empty queries, OR precedence, or ORDER BY clauses", () => {
+    expect(composeJiraProjectJql("", { assignedToMe: false })).toBe(
+      JIRA_PROJECT_ISSUES_DEFAULT_ORDER,
+    );
+    expect(composeJiraProjectJql("   ", { assignedToMe: false })).toBe(
+      JIRA_PROJECT_ISSUES_DEFAULT_ORDER,
+    );
+    expect(composeJiraProjectJql(null, { assignedToMe: true })).toBe(
+      `assignee = currentUser() ${JIRA_PROJECT_ISSUES_DEFAULT_ORDER}`,
+    );
+
+    expect(
+      composeJiraProjectJql("  ORDER BY priority DESC  ", {
+        assignedToMe: false,
+      }),
+    ).toBe("ORDER BY priority DESC");
+    expect(
+      composeJiraProjectJql("ORDER BY priority DESC, updated DESC", {
+        assignedToMe: true,
+      }),
+    ).toBe("assignee = currentUser() ORDER BY priority DESC, updated DESC");
+
+    expect(
+      composeJiraProjectJql("project = SF AND status != Done", {
+        assignedToMe: false,
+      }),
+    ).toBe("project = SF AND status != Done");
+    expect(
+      composeJiraProjectJql("project = SF AND status != Done", {
+        assignedToMe: true,
+      }),
+    ).toBe("(project = SF AND status != Done) AND assignee = currentUser()");
+
+    expect(
+      composeJiraProjectJql(
+        "project = SF OR project = CORE ORDER BY created DESC",
+        { assignedToMe: true },
+      ),
+    ).toBe(
+      "(project = SF OR project = CORE) AND assignee = currentUser() ORDER BY created DESC",
+    );
+
+    expect(
+      composeJiraProjectJql("(project = SF OR project = CORE)", {
+        assignedToMe: true,
+      }),
+    ).toBe("(project = SF OR project = CORE) AND assignee = currentUser()");
+
+    expect(
+      composeJiraProjectJql("(a = 1) OR (b = 2) order by key asc", {
+        assignedToMe: true,
+      }),
+    ).toBe(
+      "((a = 1) OR (b = 2)) AND assignee = currentUser() order by key asc",
+    );
+
+    // Quoted "order by" text is not treated as a JQL ORDER BY clause
+    expect(
+      composeJiraProjectJql('summary ~ "sort order by date"', {
+        assignedToMe: true,
+      }),
+    ).toBe('(summary ~ "sort order by date") AND assignee = currentUser()');
+  });
+
+  it("builds stable Jira request keys including tenant, assignedToMe, and JQL", () => {
+    expect(
+      buildProjectJiraIssuesRequestKey({
+        projectId: 1,
+        jiraJql: " project = SF ",
+        assignedToMe: false,
+        tenantId: " cloud-1 ",
+      }),
+    ).toBe("jira:1:cloud-1:all:project = SF");
+    expect(
+      buildProjectJiraIssuesRequestKey({
+        projectId: 1,
+        jiraJql: "",
+        assignedToMe: true,
+        tenantId: "cloud-1",
+      }),
+    ).toBe("jira:1:cloud-1:me:");
+    expect(buildProjectJiraIssuesRequestKey({ projectId: null })).toBeNull();
+  });
+
+  it("normalizes Jira issue keys, matches active/archived tasks, and formats Jira issues with safe fallbacks", () => {
+    expect(normalizeJiraIssueKey(" sf-42 ")).toBe("SF-42");
+    expect(normalizeJiraIssueKey(null)).toBe("");
+
+    const tasks = [
+      {
+        id: 10,
+        project_id: 1,
+        issue_provider: "jira",
+        issue_key: "SF-1",
+        archived_at: "2026-11-01T10:00:00Z",
+        updated_at: "2026-11-29T10:00:00Z",
+      },
+      {
+        id: 11,
+        project_id: 1,
+        issue_provider: "jira",
+        issue_key: "sf-1",
+        archived_at: null,
+        updated_at: "2026-11-28T10:00:00Z",
+      },
+      {
+        id: 12,
+        project_id: 1,
+        issue_provider: "github",
+        issue_key: "SF-1",
+        archived_at: null,
+        updated_at: "2026-11-30T10:00:00Z",
+      },
+      {
+        id: 13,
+        project_id: 2,
+        issue_provider: "jira",
+        issue_key: "SF-1",
+        archived_at: null,
+        updated_at: "2026-11-30T10:00:00Z",
+      },
+    ];
+
+    expect(findTaskForJiraIssue(tasks, 1, { key: "SF-1" })?.id).toBe(11);
+    expect(findTaskForJiraIssue(tasks, 1, { key: "SF-99" })).toBeNull();
+
+    const formatted = prepareProjectJiraIssues(
+      [
+        {
+          key: " SF-1 ",
+          summary: " Implement Jira Issues tab ",
+          status: " In Progress ",
+          assignee: " Ada Lovelace ",
+          url: "https://acme.atlassian.net/browse/SF-1",
+        },
+        {
+          key: "SF-2",
+          summary: "   ",
+          status: null,
+          assignee: " ",
+          url: "javascript:alert(1)",
+        },
+        null,
+      ],
+      { projectId: 1, tasks },
+    );
+
+    expect(formatted).toEqual([
+      {
+        key: "SF-1",
+        summary: "Implement Jira Issues tab",
+        status: "In Progress",
+        url: "https://acme.atlassian.net/browse/SF-1",
+        issueLinkFallback: null,
+        assignee: "Ada Lovelace",
+        taskId: 11,
+        taskArchived: false,
+        issue: {
+          key: "SF-1",
+          summary: "Implement Jira Issues tab",
+          status: "In Progress",
+          priority: null,
+          issue_type: null,
+          assignee: "Ada Lovelace",
+          updated: null,
+          url: "https://acme.atlassian.net/browse/SF-1",
+        },
+      },
+      {
+        key: "SF-2",
+        summary: JIRA_ISSUE_FALLBACK.SUMMARY,
+        status: JIRA_ISSUE_FALLBACK.STATUS,
+        url: null,
+        issueLinkFallback: JIRA_ISSUE_FALLBACK.LINK,
+        assignee: null,
+        taskId: null,
+        taskArchived: false,
+        issue: {
+          key: "SF-2",
+          summary: JIRA_ISSUE_FALLBACK.SUMMARY,
+          status: null,
+          priority: null,
+          issue_type: null,
+          assignee: null,
+          updated: null,
+          url: null,
+        },
+      },
+    ]);
+
+    expect(formatProjectJiraIssueItem(null)).toMatchObject({
+      key: JIRA_ISSUE_FALLBACK.KEY,
+      summary: JIRA_ISSUE_FALLBACK.SUMMARY,
+      status: JIRA_ISSUE_FALLBACK.STATUS,
+      url: null,
+      issueLinkFallback: JIRA_ISSUE_FALLBACK.LINK,
+      assignee: null,
+      taskId: null,
+    });
   });
 });
 

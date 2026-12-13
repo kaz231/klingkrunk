@@ -7,7 +7,9 @@ import {
   GITHUB_ISSUE_STATUS,
   GithubIssue,
   ISSUE_HOSTING,
+  JiraIssue,
   isGithubHosting,
+  isJiraHosting,
   normalizeIssueSource,
 } from "./issueHosting.js";
 import { GH_ASSIGNED_TO_ME } from "./taskPath.js";
@@ -24,11 +26,28 @@ export const GITHUB_PROJECT_ISSUES_QUERY = Object.freeze({
   ASSIGNED_TO_ME: GH_ASSIGNED_TO_ME,
 });
 
-export const GITHUB_ISSUE_FALLBACK = Object.freeze({
+export const JIRA_PROJECT_ISSUES_DEFAULT_ORDER = "ORDER BY updated DESC";
+export const JIRA_ASSIGNED_TO_ME_CLAUSE = "assignee = currentUser()";
+export const JIRA_PROJECT_ISSUES_MAX_RESULTS = 50;
+
+export const ISSUE_ITEM_FALLBACK = Object.freeze({
   KEY: "—",
   SUMMARY: "Untitled issue",
-  STATUS: GITHUB_ISSUE_STATUS.OPEN,
   LINK: "No link",
+});
+
+export const GITHUB_ISSUE_FALLBACK = Object.freeze({
+  KEY: ISSUE_ITEM_FALLBACK.KEY,
+  SUMMARY: ISSUE_ITEM_FALLBACK.SUMMARY,
+  STATUS: GITHUB_ISSUE_STATUS.OPEN,
+  LINK: ISSUE_ITEM_FALLBACK.LINK,
+});
+
+export const JIRA_ISSUE_FALLBACK = Object.freeze({
+  KEY: ISSUE_ITEM_FALLBACK.KEY,
+  SUMMARY: ISSUE_ITEM_FALLBACK.SUMMARY,
+  STATUS: "Unknown",
+  LINK: ISSUE_ITEM_FALLBACK.LINK,
 });
 
 export const PROJECT_TAB_KIND = Object.freeze({
@@ -123,7 +142,7 @@ export function formatProjectGitBranch(gitInfo) {
  *
  * @param {import("./api/projects.js").Project | null | undefined} project
  * @param {import("./api/projects.js").GitInfo | null | undefined} gitInfo
- * @returns {{ name: string, path: string, issueSource: "jira" | "github", git: FormattedProjectGitBranch }}
+ * @returns {{ name: string, path: string, issueSource: "jira" | "github", jiraJql: string, git: FormattedProjectGitBranch }}
  */
 export function buildProjectPageInfo(project, gitInfo) {
   const name =
@@ -131,11 +150,14 @@ export function buildProjectPageInfo(project, gitInfo) {
       ? project.name.trim()
       : "Untitled project";
   const path = typeof project?.path === "string" ? project.path.trim() : "";
+  const jiraJql =
+    typeof project?.jira_jql === "string" ? project.jira_jql.trim() : "";
 
   return {
     name,
     path,
     issueSource: normalizeIssueSource(project?.issue_source),
+    jiraJql,
     git: formatProjectGitBranch(gitInfo),
   };
 }
@@ -642,14 +664,15 @@ export function resolveActionErrorMessage(
 
 /**
  * Builds the static extra tabs shown after Overview in the ProjectPage tab bar.
- * Shows the Issues tab only when the project uses the GitHub issue source.
+ * Shows the Issues tab when the project uses Jira or GitHub as its issue source.
  *
  * @param {string | null | undefined} issueSource
  * @returns {Array<{ id: string, label: string }>}
  */
 export function buildProjectExtraTabs(issueSource) {
+  const normalized = normalizeIssueSource(issueSource);
   const tabs = [];
-  if (isGithubHosting(normalizeIssueSource(issueSource))) {
+  if (isGithubHosting(normalized) || isJiraHosting(normalized)) {
     tabs.push({ id: PROJECT_ISSUES_TAB_ID, label: "Issues" });
   }
   tabs.push(
@@ -668,7 +691,11 @@ export function buildProjectExtraTabs(issueSource) {
  * @returns {string}
  */
 export function resolveIssueCreatedRedirectTabId(project) {
-  return isGithubHosting(normalizeIssueSource(project?.issue_source))
+  if (!project || typeof project !== "object") {
+    return PROJECT_OVERVIEW_TAB_ID;
+  }
+  const source = normalizeIssueSource(project.issue_source);
+  return isGithubHosting(source) || isJiraHosting(source)
     ? PROJECT_ISSUES_TAB_ID
     : PROJECT_OVERVIEW_TAB_ID;
 }
@@ -786,6 +813,157 @@ export function buildProjectIssuesRequestKey({
 }
 
 /**
+ * Builds a stable request cache key for loading Jira issues in `ProjectIssuesTab`.
+ *
+ * @param {{
+ *   projectId?: number | null,
+ *   jiraJql?: string | null,
+ *   assignedToMe?: boolean,
+ *   tenantId?: string | null,
+ * }} [params]
+ * @returns {string | null}
+ */
+export function buildProjectJiraIssuesRequestKey({
+  projectId = null,
+  jiraJql = "",
+  assignedToMe = false,
+  tenantId = null,
+} = {}) {
+  if (projectId == null) return null;
+  const normalizedJql = typeof jiraJql === "string" ? jiraJql.trim() : "";
+  const normalizedTenant = typeof tenantId === "string" ? tenantId.trim() : "";
+  return `jira:${projectId}:${normalizedTenant}:${assignedToMe ? "me" : "all"}:${normalizedJql}`;
+}
+
+/**
+ * Splits a JQL string into its filter predicate and trailing top-level `ORDER BY` clause,
+ * ignoring `ORDER BY` inside quoted strings or parenthesized groups.
+ *
+ * @param {string} jql
+ * @returns {{ filterPart: string, orderByPart: string }}
+ */
+function splitJqlOrderBy(jql) {
+  let inSingle = false;
+  let inDouble = false;
+  let escaped = false;
+  let parenDepth = 0;
+
+  for (let i = 0; i < jql.length; i += 1) {
+    const ch = jql[i];
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if ((inSingle || inDouble) && ch === "\\") {
+      escaped = true;
+      continue;
+    }
+    if (!inDouble && ch === "'") {
+      inSingle = !inSingle;
+      continue;
+    }
+    if (!inSingle && ch === '"') {
+      inDouble = !inDouble;
+      continue;
+    }
+    if (inSingle || inDouble) continue;
+
+    if (ch === "(") {
+      parenDepth += 1;
+      continue;
+    }
+    if (ch === ")") {
+      parenDepth = Math.max(0, parenDepth - 1);
+      continue;
+    }
+    if (parenDepth === 0 && (i === 0 || /[\s)]/.test(jql[i - 1]))) {
+      const rest = jql.slice(i);
+      if (/^ORDER\s+BY(?=\s|$)/i.test(rest)) {
+        return {
+          filterPart: jql.slice(0, i).trim(),
+          orderByPart: rest.trim(),
+        };
+      }
+    }
+  }
+
+  return { filterPart: jql, orderByPart: "" };
+}
+
+/**
+ * Returns true when `text` is enclosed by a single matching pair of outer parentheses.
+ *
+ * @param {string} text
+ * @returns {boolean}
+ */
+function isWrappedInParentheses(text) {
+  if (!text.startsWith("(") || !text.endsWith(")")) return false;
+  let inSingle = false;
+  let inDouble = false;
+  let escaped = false;
+  let depth = 0;
+
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if ((inSingle || inDouble) && ch === "\\") {
+      escaped = true;
+      continue;
+    }
+    if (!inDouble && ch === "'") {
+      inSingle = !inSingle;
+      continue;
+    }
+    if (!inSingle && ch === '"') {
+      inDouble = !inDouble;
+      continue;
+    }
+    if (inSingle || inDouble) continue;
+    if (ch === "(") depth += 1;
+    else if (ch === ")") {
+      depth -= 1;
+      if (depth === 0 && i < text.length - 1) return false;
+    }
+  }
+  return depth === 0;
+}
+
+/**
+ * Composes the effective Jira JQL query from a project's configured base JQL and
+ * the `Assigned to me` filter without breaking empty queries or `ORDER BY` clauses.
+ *
+ * @param {string | null | undefined} baseJql
+ * @param {{ assignedToMe?: boolean }} [options]
+ * @returns {string}
+ */
+export function composeJiraProjectJql(baseJql, { assignedToMe = false } = {}) {
+  const trimmed = typeof baseJql === "string" ? baseJql.trim() : "";
+  if (!trimmed) {
+    return assignedToMe
+      ? `${JIRA_ASSIGNED_TO_ME_CLAUSE} ${JIRA_PROJECT_ISSUES_DEFAULT_ORDER}`
+      : JIRA_PROJECT_ISSUES_DEFAULT_ORDER;
+  }
+
+  if (!assignedToMe) {
+    return trimmed;
+  }
+
+  const { filterPart, orderByPart } = splitJqlOrderBy(trimmed);
+  if (!filterPart) {
+    return `${JIRA_ASSIGNED_TO_ME_CLAUSE} ${orderByPart || JIRA_PROJECT_ISSUES_DEFAULT_ORDER}`;
+  }
+
+  const groupedFilter = isWrappedInParentheses(filterPart)
+    ? filterPart
+    : `(${filterPart})`;
+  const combinedFilter = `${groupedFilter} AND ${JIRA_ASSIGNED_TO_ME_CLAUSE}`;
+  return orderByPart ? `${combinedFilter} ${orderByPart}` : combinedFilter;
+}
+
+/**
  * Returns true when a GitHub issue's `assignee` string includes the given GitHub login.
  *
  * @param {{ assignee?: string | null } | null | undefined} issue
@@ -802,6 +980,37 @@ export function isIssueAssignedToLogin(issue, login) {
     .split(",")
     .map((part) => normalizeGithubLogin(part))
     .some((part) => part === normalizedLogin);
+}
+
+/**
+ * Ranks matching workflow executions (`Task`), preferring active (non-archived) tasks
+ * and most recently updated records.
+ *
+ * @template {{
+ *   id: number,
+ *   archived_at?: string | null,
+ *   updated_at?: string | null,
+ *   created_at?: string | null,
+ * }} T
+ * @param {T[]} matches
+ * @returns {T | null}
+ */
+function pickBestMatchingTask(matches) {
+  if (!Array.isArray(matches) || matches.length === 0) return null;
+  const sorted = [...matches].sort((a, b) => {
+    const aArchived = Boolean(a.archived_at);
+    const bArchived = Boolean(b.archived_at);
+    if (aArchived !== bArchived) {
+      return aArchived ? 1 : -1;
+    }
+    const aMs =
+      parseTimestampMs(a.updated_at) ?? parseTimestampMs(a.created_at) ?? 0;
+    const bMs =
+      parseTimestampMs(b.updated_at) ?? parseTimestampMs(b.created_at) ?? 0;
+    if (bMs !== aMs) return bMs - aMs;
+    return Number(b.id ?? 0) - Number(a.id ?? 0);
+  });
+  return sorted[0];
 }
 
 /**
@@ -845,23 +1054,50 @@ export function findTaskForGithubIssue(tasks, projectId, issue) {
     return true;
   });
 
-  if (matches.length === 0) return null;
+  return pickBestMatchingTask(matches);
+}
 
-  matches.sort((a, b) => {
-    const aArchived = Boolean(a.archived_at);
-    const bArchived = Boolean(b.archived_at);
-    if (aArchived !== bArchived) {
-      return aArchived ? 1 : -1;
-    }
-    const aMs =
-      parseTimestampMs(a.updated_at) ?? parseTimestampMs(a.created_at) ?? 0;
-    const bMs =
-      parseTimestampMs(b.updated_at) ?? parseTimestampMs(b.created_at) ?? 0;
-    if (bMs !== aMs) return bMs - aMs;
-    return Number(b.id ?? 0) - Number(a.id ?? 0);
+/**
+ * Normalizes a Jira issue key (e.g. `" sf-42 "`) to uppercase `"SF-42"`.
+ *
+ * @param {string | null | undefined} value
+ * @returns {string}
+ */
+export function normalizeJiraIssueKey(value) {
+  return typeof value === "string" ? value.trim().toUpperCase() : "";
+}
+
+/**
+ * Finds the best matching workflow execution (`Task`) for a Jira issue within a project,
+ * preferring active (non-archived) tasks and most recently updated records.
+ *
+ * @template {{
+ *   id: number,
+ *   project_id?: number | null,
+ *   issue_provider?: string | null,
+ *   issue_key?: string | null,
+ *   archived_at?: string | null,
+ *   updated_at?: string | null,
+ *   created_at?: string | null,
+ * }} T
+ * @param {T[] | null | undefined} tasks
+ * @param {number | null | undefined} projectId
+ * @param {{ key?: string | null } | null | undefined} issue
+ * @returns {T | null}
+ */
+export function findTaskForJiraIssue(tasks, projectId, issue) {
+  if (!Array.isArray(tasks) || projectId == null || !issue) return null;
+  const issueKey = normalizeJiraIssueKey(issue.key);
+  if (!issueKey) return null;
+
+  const matches = tasks.filter((task) => {
+    if (!task || typeof task !== "object") return false;
+    if (task.project_id !== projectId) return false;
+    if (!isJiraHosting(normalizeIssueSource(task.issue_provider))) return false;
+    return normalizeJiraIssueKey(task.issue_key) === issueKey;
   });
 
-  return matches[0];
+  return pickBestMatchingTask(matches);
 }
 
 /**
@@ -984,6 +1220,101 @@ export function prepareProjectGithubIssues(
     .map((issue) =>
       formatProjectGithubIssueItem(issue, { tasks, projectId, repoPair }),
     );
+}
+
+/**
+ * @typedef {Object} FormattedProjectJiraIssueItem
+ * @property {string} key
+ * @property {string} summary
+ * @property {string} status
+ * @property {string | null} url
+ * @property {string | null} issueLinkFallback
+ * @property {string | null} assignee
+ * @property {number | null} taskId
+ * @property {boolean} taskArchived
+ * @property {import("./issueHosting.js").JiraIssue | Record<string, unknown>} issue
+ */
+
+/**
+ * Normalizes a Jira issue summary for display in the Project Issues tab.
+ *
+ * @param {import("./api/connectors.js").JiraIssueSummary | null | undefined} issue
+ * @param {{
+ *   tasks?: Array<import("./api/tasks.js").Task> | null,
+ *   projectId?: number | null,
+ * }} [options]
+ * @returns {FormattedProjectJiraIssueItem}
+ */
+export function formatProjectJiraIssueItem(
+  issue,
+  { tasks = [], projectId = null } = {},
+) {
+  const rawKey = typeof issue?.key === "string" ? issue.key.trim() : "";
+  const key = rawKey || JIRA_ISSUE_FALLBACK.KEY;
+  const rawSummary =
+    typeof issue?.summary === "string" ? issue.summary.trim() : "";
+  const summary = rawSummary || JIRA_ISSUE_FALLBACK.SUMMARY;
+  const rawStatus =
+    typeof issue?.status === "string" ? issue.status.trim() : "";
+  const status = rawStatus || JIRA_ISSUE_FALLBACK.STATUS;
+  const url = safeHttpUrl(issue?.url);
+  const assignee =
+    typeof issue?.assignee === "string" && issue.assignee.trim()
+      ? issue.assignee.trim()
+      : null;
+  const matchedTask = rawKey
+    ? findTaskForJiraIssue(tasks, projectId, { key: rawKey })
+    : null;
+
+  const normalizedIssue = JiraIssue.fromSummary({
+    ...issue,
+    key: rawKey,
+    summary,
+    status: rawStatus || null,
+    assignee,
+    url,
+  }) ?? {
+    key: "",
+    summary,
+    status: rawStatus || null,
+    priority: issue?.priority ?? null,
+    issue_type: issue?.issue_type ?? null,
+    assignee,
+    updated: issue?.updated ?? null,
+    url,
+  };
+
+  return {
+    key,
+    summary,
+    status,
+    url,
+    issueLinkFallback: url ? null : JIRA_ISSUE_FALLBACK.LINK,
+    assignee,
+    taskId: matchedTask?.id ?? null,
+    taskArchived: Boolean(matchedTask?.archived_at),
+    issue: normalizedIssue,
+  };
+}
+
+/**
+ * Formats Jira issue summaries and enriches each item with any matching workflow execution.
+ *
+ * @param {Array<import("./api/connectors.js").JiraIssueSummary> | null | undefined} issues
+ * @param {{
+ *   projectId?: number | null,
+ *   tasks?: Array<import("./api/tasks.js").Task> | null,
+ * }} [options]
+ * @returns {FormattedProjectJiraIssueItem[]}
+ */
+export function prepareProjectJiraIssues(
+  issues,
+  { projectId = null, tasks = [] } = {},
+) {
+  if (!Array.isArray(issues)) return [];
+  return issues
+    .filter((issue) => issue && typeof issue === "object")
+    .map((issue) => formatProjectJiraIssueItem(issue, { tasks, projectId }));
 }
 
 /**

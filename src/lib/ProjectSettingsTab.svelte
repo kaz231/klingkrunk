@@ -1,27 +1,40 @@
 <script>
-  import { Alert, ALERT_SIZE, ALERT_VARIANT } from "$lib/ui";
+  import {
+    Alert,
+    ALERT_SIZE,
+    ALERT_VARIANT,
+    Button,
+    BUTTON_SIZE,
+    BUTTON_VARIANT,
+  } from "$lib/ui";
   import {
     ISSUE_SOURCE_OPTIONS,
+    isJiraHosting,
     normalizeIssueSource,
   } from "./issueHosting.js";
   import { formatSlackAccountOptionLabel } from "./projectPageHelpers.js";
 
   const baseId = $props.id();
   const issueSourceSelectId = `${baseId}-issue-source`;
+  const jiraJqlInputId = `${baseId}-jira-jql`;
   const githubSelectId = `${baseId}-github`;
   const slackSelectId = `${baseId}-slack`;
 
   let {
     project = null,
     issueSource = normalizeIssueSource(project?.issue_source),
+    jiraJql = typeof project?.jira_jql === "string" ? project.jira_jql : "",
     githubAccounts = [],
     slackAccounts = [],
     savingIssueSource = false,
     issueSourceError = "",
+    savingJiraJql = false,
+    jiraJqlError = "",
     savingGithub = false,
     savingSlack = false,
     connectorError = "",
     onIssueSourceChange,
+    onJiraJqlSave,
     onAssignGithubAccount,
     onAssignSlackAccount,
     onOpenSettings,
@@ -30,9 +43,30 @@
   let issueSourceSelectEl = $state(null);
   let githubSelectEl = $state(null);
   let slackSelectEl = $state(null);
+  let jiraJqlDraft = $state("");
+  let lastSyncedProjectId = null;
+  let lastSyncedSavedJql = "";
 
   let selectedGithubId = $derived(project?.github_connector_id ?? "");
   let selectedSlackId = $derived(project?.slack_connector_id ?? "");
+  let isJiraProject = $derived(isJiraHosting(issueSource));
+  let normalizedSavedJiraJql = $derived(
+    typeof jiraJql === "string" ? jiraJql.trim() : "",
+  );
+  let jiraJqlDirty = $derived(jiraJqlDraft.trim() !== normalizedSavedJiraJql);
+
+  $effect(() => {
+    const projectId = project?.id ?? null;
+    const saved = normalizedSavedJiraJql;
+    if (
+      projectId !== lastSyncedProjectId ||
+      (saved !== lastSyncedSavedJql && !savingJiraJql)
+    ) {
+      lastSyncedProjectId = projectId;
+      lastSyncedSavedJql = saved;
+      jiraJqlDraft = saved;
+    }
+  });
 
   $effect(() => {
     void issueSourceError;
@@ -105,6 +139,61 @@
           {/each}
         </select>
       </div>
+
+      {#if isJiraProject}
+        <div class="mt-ui-5 border-t border-border-subtle pt-ui-5">
+          {#if jiraJqlError}
+            <Alert
+              variant={ALERT_VARIANT.DANGER}
+              size={ALERT_SIZE.SM}
+              class="mb-ui-4"
+              data-testid="project-settings-jira-jql-error"
+            >
+              {jiraJqlError}
+            </Alert>
+          {/if}
+
+          <form
+            onsubmit={(event) => {
+              event.preventDefault();
+              onJiraJqlSave?.(jiraJqlDraft.trim());
+            }}
+            class="space-y-ui-2"
+          >
+            <div class="flex flex-wrap items-baseline justify-between gap-ui-2">
+              <label
+                for={jiraJqlInputId}
+                class="text-ui-xs font-medium text-text-primary"
+              >
+                Base JQL query
+              </label>
+              <span class="text-caption text-text-muted">
+                Leave empty to show all Jira issues.
+              </span>
+            </div>
+            <div class="flex flex-wrap items-center gap-ui-2">
+              <input
+                id={jiraJqlInputId}
+                type="text"
+                bind:value={jiraJqlDraft}
+                data-testid="project-settings-jira-jql"
+                placeholder="e.g. project = ENG AND status != Done ORDER BY updated DESC"
+                disabled={savingJiraJql || !project?.id}
+                class="min-w-0 flex-1 rounded-ui-md border border-border-default bg-surface-base px-ui-2-5 py-ui-1-5 font-ui-mono text-ui-xs text-text-primary transition placeholder:text-text-subtle focus:border-accent-primary focus:ring-2 focus:ring-focus-ring focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
+              />
+              <Button
+                type="submit"
+                variant={BUTTON_VARIANT.SECONDARY}
+                size={BUTTON_SIZE.SM}
+                data-testid="project-settings-jira-jql-save"
+                disabled={savingJiraJql || !project?.id || !jiraJqlDirty}
+              >
+                {savingJiraJql ? "Saving..." : "Save"}
+              </Button>
+            </div>
+          </form>
+        </div>
+      {/if}
     </section>
 
     <section

@@ -4,6 +4,7 @@ import {
   createGitInfo,
   createGithubAccount,
   createGithubIssue,
+  createJiraIssue,
   createPopulatedSeed,
   createProject,
   createProjectTechnologies,
@@ -593,6 +594,234 @@ test.describe("Tier 1 — F2 Projects Management Core Flows", () => {
     await app.projectPage.selectIssues();
     await expect(
       app.projectPage.issueItem("#55").getByRole("button", {
+        name: "Open Workflow",
+      }),
+    ).toBeVisible();
+  });
+
+  test("T1.10 Project Settings saves base JQL and Jira Issues tab loads, filters Assigned to me, opens links, and opens or starts workflows", async ({
+    app,
+  }) => {
+    const project = createProject({
+      id: 1,
+      name: "klingkrunk",
+      path: "/Users/dev/Projects/klingkrunk",
+      issue_source: "jira",
+      jira_jql: null,
+    });
+    const existingTask = createTask({
+      id: 10,
+      project_id: 1,
+      project_name: "klingkrunk",
+      project_path: "/Users/dev/Projects/klingkrunk",
+      issue_provider: "jira",
+      issue_repo: null,
+      issue_key: "SF-101",
+      issue_summary: "Add Jira JQL config",
+      issue_status: "In Progress",
+      issue_url: "https://acme.atlassian.net/browse/SF-101",
+    });
+    const myJiraIssue = createJiraIssue({
+      key: "SF-101",
+      summary: "Add Jira JQL config",
+      status: "In Progress",
+      assignee: "Ada Lovelace",
+      url: "https://acme.atlassian.net/browse/SF-101",
+    });
+    const otherJiraIssue = createJiraIssue({
+      key: "SF-202",
+      summary: "Improve JQL empty state",
+      status: "To Do",
+      assignee: "Grace Hopper",
+      url: null,
+    });
+    const coreProjectIssue = createJiraIssue({
+      key: "CORE-7",
+      summary: "Core infra migration",
+      status: "Open",
+      assignee: "Ada Lovelace",
+      url: "https://acme.atlassian.net/browse/CORE-7",
+    });
+
+    await app.boot(
+      createPopulatedSeed({
+        projects: [project],
+        workflows: [
+          createWorkflow({
+            id: 1,
+            project_id: 1,
+            branch_template: "feat/{key}-{title}",
+          }),
+        ],
+        tasks: [existingTask],
+        stepsByTask: { 10: createTaskSteps(10) },
+        atlassianStatus: createAtlassianStatus({ status: "connected" }),
+        jiraIssues: [myJiraIssue, otherJiraIssue, coreProjectIssue],
+      }),
+      {
+        beforeGoto: () =>
+          app.overrideCommand("search_atlassian_issues", (args) => {
+            const q = String(args?.query ?? "");
+            let items = [
+              {
+                key: "SF-101",
+                summary: "Add Jira JQL config",
+                status: "In Progress",
+                priority: "High",
+                issue_type: "Story",
+                assignee: "Ada Lovelace",
+                updated: "2026-11-28T10:00:00Z",
+                url: "https://acme.atlassian.net/browse/SF-101",
+              },
+              {
+                key: "SF-202",
+                summary: "Improve JQL empty state",
+                status: "To Do",
+                priority: "Medium",
+                issue_type: "Story",
+                assignee: "Grace Hopper",
+                updated: "2026-11-28T10:00:00Z",
+                url: null,
+              },
+              {
+                key: "CORE-7",
+                summary: "Core infra migration",
+                status: "Open",
+                priority: "Medium",
+                issue_type: "Task",
+                assignee: "Ada Lovelace",
+                updated: "2026-11-28T10:00:00Z",
+                url: "https://acme.atlassian.net/browse/CORE-7",
+              },
+            ];
+            if (q.includes("project = SF")) {
+              items = items.filter((i) => i.key.startsWith("SF-"));
+            }
+            if (q.includes("assignee = currentUser()")) {
+              items = items.filter((i) => i.assignee === "Ada Lovelace");
+            }
+            return items;
+          }),
+      },
+    );
+
+    await app.sidebar.openProjects();
+    await app.projects.openProject("klingkrunk");
+
+    // 1. Jira project shows Issues tab immediately; empty base JQL queries all issues with ORDER BY updated DESC
+    await expect(app.projectPage.issuesTab).toBeVisible();
+    await app.projectPage.selectIssues();
+    await expect(app.projectPage.issuesPanel).toBeVisible();
+    await expect(app.projectPage.issueItems).toHaveCount(3);
+    await expect
+      .poll(async () => (await app.getCalls("search_atlassian_issues")).length)
+      .toBe(1);
+    expect((await app.getCalls("search_atlassian_issues"))[0].args).toEqual({
+      query: "ORDER BY updated DESC",
+      maxResults: 50,
+    });
+
+    // Verify key, link or fallback, status, assignee, and summary
+    const row101 = app.projectPage.issueItem("SF-101");
+    await expect(app.projectPage.issueLink("SF-101")).toHaveAttribute(
+      "href",
+      "https://acme.atlassian.net/browse/SF-101",
+    );
+    await expect(row101.getByTestId("project-issue-status")).toHaveText(
+      "In Progress",
+    );
+    await expect(row101.getByTestId("project-issue-assignee")).toContainText(
+      "Ada Lovelace",
+    );
+    await expect(row101.getByTestId("project-issue-title")).toHaveText(
+      "Add Jira JQL config",
+    );
+
+    const row202 = app.projectPage.issueItem("SF-202");
+    await expect(row202.getByTestId("project-issue-fallback")).toContainText(
+      "No link",
+    );
+
+    // Clicking external link calls open_external_url
+    await app.projectPage.issueLink("SF-101").click();
+    await expect
+      .poll(async () => (await app.getCalls("open_external_url")).length)
+      .toBe(1);
+    expect((await app.getCalls("open_external_url"))[0].args.url).toBe(
+      "https://acme.atlassian.net/browse/SF-101",
+    );
+
+    // 2. Configure base JQL query in Project Settings tab and verify persistence across navigation
+    await app.projectPage.selectSettings();
+    await app.projectPage.saveJiraJql("project = SF ORDER BY created DESC");
+    await expect
+      .poll(async () => (await app.getCalls("set_project_jira_jql")).length)
+      .toBe(1);
+    expect((await app.getCalls("set_project_jira_jql"))[0].args).toEqual({
+      projectId: 1,
+      jiraJql: "project = SF ORDER BY created DESC",
+    });
+
+    await app.projectPage.backToProjects();
+    await app.projects.openProject("klingkrunk");
+    await app.projectPage.selectSettings();
+    await expect(app.projectPage.jiraJqlInput).toHaveValue(
+      "project = SF ORDER BY created DESC",
+    );
+
+    // 3. Reopen Issues tab -> loads issues matching configured base JQL
+    await app.projectPage.selectIssues();
+    await expect(app.projectPage.issueItems).toHaveCount(2);
+    await expect(app.projectPage.issueItem("CORE-7")).toHaveCount(0);
+    await expect
+      .poll(async () => (await app.getCalls("search_atlassian_issues")).length)
+      .toBe(2);
+    expect((await app.getCalls("search_atlassian_issues"))[1].args.query).toBe(
+      "project = SF ORDER BY created DESC",
+    );
+
+    // 4. Assigned to me composes JQL without breaking ORDER BY
+    await app.projectPage.issuesAssignedToMeCheckbox.check();
+    await expect(app.projectPage.issueItems).toHaveCount(1);
+    await expect(app.projectPage.issueItem("SF-101")).toBeVisible();
+    await expect
+      .poll(async () => (await app.getCalls("search_atlassian_issues")).length)
+      .toBe(3);
+    expect((await app.getCalls("search_atlassian_issues"))[2].args.query).toBe(
+      "(project = SF) AND assignee = currentUser() ORDER BY created DESC",
+    );
+
+    await app.projectPage.issuesAssignedToMeCheckbox.uncheck();
+    await expect(app.projectPage.issueItems).toHaveCount(2);
+
+    // 5. Open Workflow opens existing task
+    await app.projectPage.openIssueWorkflow("SF-101");
+    await expect(app.pageHeading("Add Jira JQL config")).toBeVisible();
+
+    // 6. Run Workflow prefills CreateTaskDialog with Jira issue and creates task
+    await app.taskHeader.openProject("klingkrunk");
+    await app.projectPage.selectIssues();
+    await app.projectPage.runIssueWorkflow("SF-202");
+
+    const dialog = app.createTaskDialog;
+    await expect(dialog.root).toBeVisible();
+    await expect(
+      dialog.root.getByText("SF-202", { exact: true }),
+    ).toBeVisible();
+    await expect(
+      dialog.root.getByText("Improve JQL empty state"),
+    ).toBeVisible();
+    await expect(dialog.branchInput).toHaveValue(
+      /^feat\/SF-202-improve-jql-empty-state/,
+    );
+    await dialog.submit();
+    await expect(dialog.root).toBeHidden();
+    await expect(app.pageHeading("Improve JQL empty state")).toBeVisible();
+
+    await app.taskHeader.openProject("klingkrunk");
+    await app.projectPage.selectIssues();
+    await expect(
+      app.projectPage.issueItem("SF-202").getByRole("button", {
         name: "Open Workflow",
       }),
     ).toBeVisible();
@@ -1828,18 +2057,28 @@ test.describe("Tier 2 — F2 Projects Boundary & Error Cases", () => {
     ).toHaveText("Claude Code (sonnet)");
   });
 
-  test("T2.15 Project Issues tab hides for Jira, falls back to Overview on source switch, and handles disconnected, loading, error+retry, and empty states", async ({
+  test("T2.15 Project Issues tab shows for Jira and GitHub and handles disconnected, loading, error+retry, and empty states", async ({
     app,
   }) => {
     await app.boot(
       createPopulatedSeed({
         projects: [createProject({ id: 1, issue_source: "jira" })],
+        atlassianStatus: createAtlassianStatus({ status: "disconnected" }),
         githubAccounts: [],
         githubIssues: [],
       }),
       {
-        beforeGoto: () =>
-          app.overrideCommand("search_github_issues", () => {
+        beforeGoto: async () => {
+          await app.overrideCommand("search_atlassian_issues", () => {
+            if (!globalThis.__jiraOnceFailed) {
+              globalThis.__jiraOnceFailed = true;
+              return new globalThis.Promise((_, reject) => {
+                globalThis.__rejectJiraIssues = reject;
+              });
+            }
+            return [];
+          });
+          await app.overrideCommand("search_github_issues", () => {
             if (!globalThis.__ghOnceFailed) {
               globalThis.__ghOnceFailed = true;
               return new globalThis.Promise((_, reject) => {
@@ -1847,36 +2086,56 @@ test.describe("Tier 2 — F2 Projects Boundary & Error Cases", () => {
               });
             }
             return [];
-          }),
+          });
+        },
       },
     );
 
     await app.sidebar.openProjects();
     await app.projects.openProject("klingkrunk");
 
-    // Hidden when Jira issue source
-    await expect(app.projectPage.issuesTab).toHaveCount(0);
+    // Shown for Jira issue source; disconnected state renders when Atlassian MCP is disconnected
+    await expect(app.projectPage.issuesTab).toBeVisible();
+    await app.projectPage.selectIssues();
+    await expect(app.projectPage.issuesDisconnected).toBeVisible();
+    await expect(app.projectPage.issuesDisconnected).toContainText(
+      "Atlassian MCP v2 not connected",
+    );
 
-    // Switching to GitHub in Settings shows Issues tab; disconnected state renders when no GitHub account connected
+    // Connect Atlassian in Settings -> loading -> error -> retry -> empty
+    await app.projectPage.issuesDisconnected
+      .getByRole("button", { name: "Open Connector Settings" })
+      .click();
+    await expect(app.settingsDialog.root).toBeVisible();
+    await app.settingsDialog.atlassianCard
+      .getByRole("button", { name: "Connect" })
+      .click();
+    await expect(app.settingsDialog.atlassianCard).toContainText(
+      "Ada Lovelace",
+    );
+    await app.settingsDialog.close();
+
+    await expect(app.projectPage.issuesLoading).toBeVisible();
+    await app.page.evaluate(() => {
+      globalThis.__rejectJiraIssues("Jira API unavailable");
+    });
+    await expect(app.projectPage.issuesError).toContainText(
+      "Jira API unavailable",
+    );
+    await app.projectPage.retryIssuesLoad();
+    await expect(app.projectPage.issuesEmpty).toBeVisible();
+    await expect(app.projectPage.issuesEmpty).toContainText(
+      "No Jira issues found",
+    );
+
+    // Switching to GitHub in Settings keeps Issues tab; disconnected state renders when no GitHub account connected
     await app.projectPage.selectSettings();
     await app.projectPage.selectIssueSource("github");
     await expect(app.projectPage.issuesTab).toBeVisible();
     await app.projectPage.selectIssues();
     await expect(app.projectPage.issuesDisconnected).toBeVisible();
 
-    // Switching issue source away from GitHub in Settings hides Issues tab
-    await app.projectPage.selectSettings();
-    await app.projectPage.selectIssueSource("jira");
-    await expect(app.projectPage.issuesTab).toHaveCount(0);
-    await expect(app.projectPage.settingsTab).toHaveAttribute(
-      "aria-selected",
-      "true",
-    );
-    await expect(app.projectPage.settingsPanel).toBeVisible();
-
-    // Switch back to GitHub, open Issues tab, click Open Connector Settings to connect GitHub
-    await app.projectPage.selectIssueSource("github");
-    await app.projectPage.selectIssues();
+    // Open Connector Settings to connect GitHub -> loading -> error -> retry -> empty
     await app.projectPage.issuesDisconnected
       .getByRole("button", { name: "Open Connector Settings" })
       .click();
@@ -1887,7 +2146,6 @@ test.describe("Tier 2 — F2 Projects Boundary & Error Cases", () => {
     await expect(app.settingsDialog.githubCard).toContainText("octocat");
     await app.settingsDialog.close();
 
-    // Connecting GitHub triggers loading -> error -> retry -> empty
     await expect(app.projectPage.issuesLoading).toBeVisible();
     await app.page.evaluate(() => {
       globalThis.__rejectGhIssues("GitHub API unavailable");
@@ -2153,17 +2411,17 @@ test.describe("Tier 2 — F2 Projects Boundary & Error Cases", () => {
       app.projectPage.activeIssueSpecPanel().getByLabel("Issue Title"),
     ).toHaveValue("Add /healthz endpoint");
 
-    // Approve on Jira project (Issues tab unavailable) -> removes task & redirects to Overview tab
+    // Approve on Jira project -> removes task & redirects to Issues tab
     await app.projectPage
       .activeIssueSpecPanel()
       .getByRole("button", { name: "Approve & Create Issue" })
       .click();
 
-    await expect(app.projectPage.overviewTab).toHaveAttribute(
+    await expect(app.projectPage.issuesTab).toHaveAttribute(
       "aria-selected",
       "true",
     );
-    await expect(app.projectPage.overviewPanel).toBeVisible();
+    await expect(app.projectPage.issuesPanel).toBeVisible();
     await expect(app.titleBar.pendingSpecTasksCount).toHaveText("1");
 
     // 6. Close remaining Ops Task Spec tab -> removes from pending list and shows empty state

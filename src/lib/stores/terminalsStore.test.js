@@ -461,7 +461,7 @@ describe("terminalsStore", () => {
     expect(store.getProjectIssueTabs(1)).toEqual([]);
     expect(store.getProjectActiveTabId(1)).toBe(PROJECT_ISSUES_TAB_ID);
 
-    // Direct generate & create on Jira project -> removes tab/draft, redirects to Overview tab,
+    // Direct generate & create on Jira project -> removes tab/draft, redirects to Issues tab,
     // and does not send a spurious cancel_issue_draft call after generation has already completed
     cancelIssueDraft.mockClear();
     store.updateIssueTabDraft(jiraTab.id, {
@@ -479,7 +479,7 @@ describe("terminalsStore", () => {
     expect(onIssueCreated).toHaveBeenCalledTimes(2);
     expect(cancelIssueDraft).not.toHaveBeenCalled();
     expect(store.getIssueTabDraft(jiraTab.id)).toBeNull();
-    expect(store.getProjectActiveTabId(2)).toBe(DEFAULT_TAB_ID);
+    expect(store.getProjectActiveTabId(2)).toBe(PROJECT_ISSUES_TAB_ID);
 
     store.destroy();
     expect(progressHandler).toBeNull();
