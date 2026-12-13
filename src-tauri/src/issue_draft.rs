@@ -37,7 +37,7 @@ pub fn build_issue_draft_prompt(req: &IssueDraftRequest) -> String {
         spec.project_name
     ));
     lines.push(
-        "You have read-only access to the project repository in the current working directory. Inspect relevant files if helpful to make the issue accurate and concrete using built-in file read/search tools only — DO NOT run shell/terminal commands, modify any files, or perform write operations."
+        "You have read-only access to the project repository in the current working directory. Inspect relevant files and run read-only scripts or commands (such as version checks or inspection tools) if helpful to make the issue accurate and concrete — DO NOT modify any files or perform write operations."
             .to_string(),
     );
     lines.push(String::new());
@@ -295,6 +295,9 @@ mod tests {
         };
 
         let prompt = build_issue_draft_prompt(&req);
+        assert!(prompt.contains("Inspect relevant files and run read-only scripts or commands"));
+        assert!(prompt.contains("DO NOT modify any files or perform write operations"));
+        assert!(!prompt.contains("DO NOT run shell/terminal commands"));
         assert!(prompt.contains("Jira Project: ENG"));
         assert!(prompt.contains("Jira Issue Type: Story"));
         assert!(prompt.contains("Labels: backend, api"));

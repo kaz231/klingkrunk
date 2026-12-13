@@ -4,6 +4,23 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::{Mutex, OnceLock};
 
+/// Session-only `agy --settings` JSON allowing file reads and sandboxed scripts while denying writes.
+const AGY_READ_ONLY_WITH_SCRIPTS_SETTINGS: &str = r#"{"agentMode":"","toolPermission":"proceed-in-sandbox","permissions":{"allow":["read_file(*)"],"deny":["write_file(*)"]}}"#;
+
+/// Session-only `agy --settings` JSON allowing file reads while denying writes and keeping commands gated.
+const AGY_READ_ONLY_NO_SCRIPTS_SETTINGS: &str = r#"{"agentMode":"","toolPermission":"request-review","permissions":{"allow":["read_file(*)"],"deny":["write_file(*)"]}}"#;
+
+/// Returns the `agy` CLI flags that enforce read-only access (allowing `read_file(*)` and
+/// denying `write_file(*)`), optionally permitting sandboxed script execution.
+pub fn antigravity_read_only_args(allow_sandboxed_scripts: bool) -> [&'static str; 3] {
+    let settings = if allow_sandboxed_scripts {
+        AGY_READ_ONLY_WITH_SCRIPTS_SETTINGS
+    } else {
+        AGY_READ_ONLY_NO_SCRIPTS_SETTINGS
+    };
+    ["--sandbox", "--settings", settings]
+}
+
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 pub struct AgyDeniedAction {
     #[serde(default)]
@@ -185,5 +202,27 @@ mod tests {
             format_antigravity_denied_actions(&denied).as_deref(),
             Some("Bash, write_file")
         );
+    }
+
+    #[test]
+    fn antigravity_read_only_args_produces_valid_sandboxed_settings() {
+        for (allow_scripts, expected_perm) in
+            [(true, "proceed-in-sandbox"), (false, "request-review")]
+        {
+            let args = antigravity_read_only_args(allow_scripts);
+            assert_eq!(args[0], "--sandbox");
+            assert_eq!(args[1], "--settings");
+            let parsed: serde_json::Value = serde_json::from_str(args[2]).unwrap();
+            assert_eq!(parsed["agentMode"], "");
+            assert_eq!(parsed["toolPermission"], expected_perm);
+            assert_eq!(
+                parsed["permissions"]["allow"],
+                serde_json::json!(["read_file(*)"])
+            );
+            assert_eq!(
+                parsed["permissions"]["deny"],
+                serde_json::json!(["write_file(*)"])
+            );
+        }
     }
 }
