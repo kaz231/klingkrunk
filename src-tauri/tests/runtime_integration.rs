@@ -2294,3 +2294,315 @@ fn reconciled_interrupted_steps_reconstruct_and_retry_end_to_end() {
     assert_eq!(manual1.status, "completed");
     assert!(manual1.logs.contains("recovered_manual"));
 }
+
+#[test]
+fn standalone_issue_update_workflow_execution_and_retry_end_to_end() {
+    use klingkrunk_app_lib::db::{
+        STEP_STATUS_COMPLETED, STEP_STATUS_FAILED, STEP_STATUS_PENDING, STEP_STATUS_SKIPPED,
+        add_project, create_task, create_workflow, get_task_step, init_schema,
+    };
+    use klingkrunk_app_lib::workflow_runner::{
+        SqliteWorkflowRepo, StepLogFlusher, WorkflowExecutionStep, WorkflowRepo, WorkflowRunner,
+    };
+    use klingkrunk_app_lib::workflow_spec::{
+        IssueUpdateConfig, STEP_TYPE_ISSUE_UPDATE, WorkflowStepInput,
+    };
+
+    let tmp = tempdir().unwrap();
+    let repo_dir = tmp.path().join("repo");
+    fs::create_dir_all(&repo_dir).unwrap();
+
+    let raw_conn = Connection::open_in_memory().unwrap();
+    init_schema(&raw_conn).unwrap();
+    let project = add_project(&raw_conn, repo_dir.to_str().unwrap()).unwrap();
+
+    let workflow = create_workflow(
+        &raw_conn,
+        project.id,
+        "Standalone Issue Update Flow",
+        true,
+        "feat/{key}",
+        None,
+        &[
+            WorkflowStepInput {
+                step_type: "script".to_string(),
+                label: Some("Run checks".to_string()),
+                command: "echo ok".to_string(),
+                config: None,
+                github_config: None,
+                commit_push_config: None,
+                create_pr_config: None,
+                update_pr_description_config: None,
+                js_script_config: None,
+                js_install_config: None,
+                makefile_config: None,
+                slack_notification: None,
+                issue_update: None,
+            },
+            WorkflowStepInput {
+                step_type: STEP_TYPE_ISSUE_UPDATE.to_string(),
+                label: Some("Skip when failed".to_string()),
+                command: String::new(),
+                config: None,
+                github_config: None,
+                commit_push_config: None,
+                create_pr_config: None,
+                update_pr_description_config: None,
+                js_script_config: None,
+                js_install_config: None,
+                makefile_config: None,
+                slack_notification: None,
+                issue_update: Some(IssueUpdateConfig {
+                    status: "Todo".to_string(),
+                    assign_to_me: false,
+                    skip_if_failed: false,
+                    status_condition: "failed".to_string(),
+                }),
+            },
+            WorkflowStepInput {
+                step_type: STEP_TYPE_ISSUE_UPDATE.to_string(),
+                label: Some("Move to In Review".to_string()),
+                command: String::new(),
+                config: None,
+                github_config: None,
+                commit_push_config: None,
+                create_pr_config: None,
+                update_pr_description_config: None,
+                js_script_config: None,
+                js_install_config: None,
+                makefile_config: None,
+                slack_notification: None,
+                issue_update: Some(IssueUpdateConfig {
+                    status: "In Review".to_string(),
+                    assign_to_me: true,
+                    skip_if_failed: false,
+                    status_condition: String::new(),
+                }),
+            },
+            WorkflowStepInput {
+                step_type: "script".to_string(),
+                label: Some("Final step".to_string()),
+                command: "echo done".to_string(),
+                config: None,
+                github_config: None,
+                commit_push_config: None,
+                create_pr_config: None,
+                update_pr_description_config: None,
+                js_script_config: None,
+                js_install_config: None,
+                makefile_config: None,
+                slack_notification: None,
+                issue_update: None,
+            },
+        ],
+    )
+    .unwrap();
+
+    let task = create_task(
+        &raw_conn,
+        &NewTask {
+            project_id: project.id,
+            issue_provider: "jira",
+            issue_repo: None,
+            issue_key: "SF-137",
+            issue_summary: "Standalone issue update",
+            issue_status: Some("To Do"),
+            issue_priority: None,
+            issue_type: None,
+            issue_assignee: None,
+            issue_description: "",
+            issue_url: None,
+            worktree_name: "wt-137",
+            worktree_path: repo_dir.to_str().unwrap(),
+            additional_context: None,
+        },
+    )
+    .unwrap();
+
+    let exec_steps: Vec<WorkflowExecutionStep> = workflow
+        .steps
+        .into_iter()
+        .enumerate()
+        .map(|(idx, step)| WorkflowExecutionStep {
+            step_key: format!("workflow_step_{}", idx + 1),
+            step_type: step.step_type,
+            title: step.label.unwrap_or_else(|| step.command.clone()),
+            command: step.command,
+            agent_config: step.config,
+            github_config: step.github_config,
+            commit_push_config: step.commit_push_config,
+            create_pr_config: step.create_pr_config,
+            update_pr_description_config: step.update_pr_description_config,
+            js_script_config: step.js_script_config,
+            js_install_config: step.js_install_config,
+            makefile_config: step.makefile_config,
+            slack_notification: step.slack_notification,
+            issue_update: step.issue_update,
+        })
+        .collect();
+
+    struct ToggleIssueMcp {
+        should_fail: Mutex<bool>,
+    }
+    impl WorkflowMcpBridge for ToggleIssueMcp {
+        fn call_github_tool(
+            &self,
+            _project_id: i64,
+            _tool_name: &str,
+            _arguments: serde_json::Value,
+        ) -> Result<serde_json::Value, String> {
+            unreachable!()
+        }
+        fn find_or_create_pull_request(
+            &self,
+            _project_id: i64,
+            _owner: &str,
+            _repo: &str,
+            _head: &str,
+            _base: &str,
+            _title: &str,
+            _body: &str,
+            _draft: bool,
+        ) -> Result<CreatePrOutcome, String> {
+            unreachable!()
+        }
+        fn get_pull_request_metadata(
+            &self,
+            _project_id: i64,
+            _owner: &str,
+            _repo: &str,
+            _pull_number: u64,
+        ) -> Result<klingkrunk_app_lib::github_mcp::GithubPullRequestMetadata, String> {
+            unreachable!()
+        }
+        fn update_pull_request_body(
+            &self,
+            _project_id: i64,
+            _owner: &str,
+            _repo: &str,
+            _pull_number: u64,
+            _body: &str,
+        ) -> Result<String, String> {
+            unreachable!()
+        }
+        fn send_slack_message(
+            &self,
+            _project_id: i64,
+            _channel_id: &str,
+            _message: &str,
+        ) -> Result<(String, String), String> {
+            unreachable!()
+        }
+        fn update_issue(
+            &self,
+            _project_id: i64,
+            issue_source: &str,
+            issue_key: &str,
+            _issue_url: Option<&str>,
+            target_status: &str,
+            assign_to_me: bool,
+        ) -> Result<klingkrunk_app_lib::issue_update::IssueUpdateOutcome, String> {
+            if *self.should_fail.lock().unwrap() {
+                return Err("Jira 503 Unavailable".to_string());
+            }
+            Ok(klingkrunk_app_lib::issue_update::IssueUpdateOutcome {
+                provider: issue_source.to_string(),
+                issue_key: issue_key.to_string(),
+                status: target_status.to_string(),
+                assigned_user: if assign_to_me {
+                    Some("alice".to_string())
+                } else {
+                    None
+                },
+                details: format!("Updated {issue_key} to {target_status}"),
+            })
+        }
+    }
+
+    let conn = Arc::new(Mutex::new(raw_conn));
+    let (notify_tx, notify_rx) = mpsc::channel();
+    let events = Arc::new(RecordingWorkflowSink::new(notify_tx));
+    let repo: Arc<dyn WorkflowRepo> = Arc::new(SqliteWorkflowRepo::new(Arc::clone(&conn)));
+    let flusher = Arc::new(StepLogFlusher::new(Arc::clone(&repo)));
+    let mcp = Arc::new(ToggleIssueMcp {
+        should_fail: Mutex::new(true),
+    });
+
+    let runner = WorkflowRunner {
+        repo: Arc::clone(&repo),
+        events: Arc::clone(&events) as Arc<dyn WorkflowEventSink>,
+        log_flusher: Some(Arc::clone(&flusher)),
+        terminal: Arc::new(NoopTerminalSpawner),
+        llm: Arc::new(NoopLlmCompleter),
+        pr_refresh: Arc::new(NoopPrRefresh),
+        mcp: Arc::clone(&mcp) as Arc<dyn WorkflowMcpBridge>,
+        hooks: Arc::new(NoopClaudeHooks),
+        review_queue: Arc::new(klingkrunk_app_lib::workflow_runner::ReviewExecutionQueue::new()),
+        process_registry: Arc::new(klingkrunk_app_lib::process_registry::ProcessRegistry::new()),
+    };
+
+    let wait_for_status = |target_key: &str, target_status: &str| {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while std::time::Instant::now() < deadline {
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            match notify_rx.recv_timeout(remaining) {
+                Ok((k, s)) if k == target_key && s == target_status => return,
+                Ok(_) => continue,
+                Err(e) => panic!("timed out waiting for {target_key} -> {target_status}: {e}"),
+            }
+        }
+        panic!("timed out waiting for {target_key} -> {target_status}");
+    };
+
+    runner
+        .start_workflow_steps(task.id, repo_dir.to_str().unwrap().to_string(), exec_steps)
+        .unwrap();
+    wait_for_status("workflow_step_3", STEP_STATUS_FAILED);
+
+    {
+        let guard = conn.lock().unwrap();
+        assert_eq!(
+            get_task_step(&guard, task.id, "workflow_step_2")
+                .unwrap()
+                .unwrap()
+                .status,
+            STEP_STATUS_SKIPPED
+        );
+        assert_eq!(
+            get_task_step(&guard, task.id, "workflow_step_4")
+                .unwrap()
+                .unwrap()
+                .status,
+            STEP_STATUS_PENDING
+        );
+    }
+
+    // Retry standalone step via retry_issue_update and verify it completes.
+    *mcp.should_fail.lock().unwrap() = false;
+    runner
+        .retry_issue_update(task.id, "workflow_step_3".to_string())
+        .unwrap();
+    wait_for_status("workflow_step_3", STEP_STATUS_COMPLETED);
+
+    // Retry workflow from workflow_step_3 and verify downstream step 4 completes.
+    runner
+        .retry_workflow_steps(
+            task.id,
+            repo_dir.to_str().unwrap().to_string(),
+            Some("workflow_step_3".to_string()),
+        )
+        .unwrap();
+    wait_for_status("workflow_step_4", STEP_STATUS_COMPLETED);
+
+    flusher.shutdown();
+
+    let guard = conn.lock().unwrap();
+    assert_eq!(
+        get_task_step(&guard, task.id, "workflow_step_3")
+            .unwrap()
+            .unwrap()
+            .subtitle
+            .as_deref(),
+        Some("In Review · alice")
+    );
+}

@@ -45,6 +45,24 @@ export function isGithubHosting(hosting) {
 }
 
 /**
+ * Checks if a project supports Jira or GitHub issue updates.
+ * @param {Record<string, any> | null | undefined} project
+ * @returns {boolean}
+ */
+export function projectSupportsIssueUpdate(project) {
+  const source = project?.issue_source ?? ISSUE_HOSTING.JIRA;
+  return isJiraHosting(source) || isGithubHosting(source);
+}
+
+/**
+ * @param {Record<string, any> | null | undefined} project
+ * @returns {boolean}
+ */
+export function isProjectGithubHosting(project) {
+  return isGithubHosting(project?.issue_source ?? ISSUE_HOSTING.JIRA);
+}
+
+/**
  * @param {string | null | undefined} hosting
  * @returns {string}
  */

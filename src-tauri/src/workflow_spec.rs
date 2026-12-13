@@ -3,6 +3,7 @@ use std::path::Path;
 
 pub const STEP_TYPE_AI_AGENT: &str = "ai_agent";
 pub const STEP_TYPE_MAKEFILE: &str = "makefile";
+pub const STEP_TYPE_ISSUE_UPDATE: &str = "issue_update";
 pub const STEP_TYPE_UPDATE_PR_DESCRIPTION: &str = "update_pr_description";
 pub const STEP_TYPE_PR_REVIEW: &str = "pr_review";
 pub const STEP_TYPE_PR_MANUAL: &str = "pr_manual";
@@ -201,6 +202,7 @@ pub struct IssueUpdateTaskConfig {
     pub skip_if_failed: bool,
     #[serde(default)]
     pub status_condition: String,
+    #[serde(default)]
     pub parent_step_key: String,
     #[serde(default)]
     pub provider: Option<String>,
@@ -346,6 +348,11 @@ pub fn infer_step_type_from_config(config_json: Option<&str>) -> String {
     if serde_json::from_str::<MakefileStepConfig>(raw).is_ok() {
         return STEP_TYPE_MAKEFILE.to_string();
     }
+    if serde_json::from_str::<IssueUpdateTaskConfig>(raw).is_ok()
+        || serde_json::from_str::<IssueUpdateConfig>(raw).is_ok()
+    {
+        return STEP_TYPE_ISSUE_UPDATE.to_string();
+    }
     "script".to_string()
 }
 
@@ -453,6 +460,10 @@ pub fn format_update_pr_description_summary(config: &UpdatePrDescriptionStepConf
         config.model.as_deref(),
         config.effort.as_deref(),
     )
+}
+
+pub fn format_issue_update_summary(config: &IssueUpdateConfig) -> String {
+    format!("Issue → {}", config.status.trim())
 }
 
 pub fn shell_escape_token(value: &str) -> String {
@@ -681,11 +692,15 @@ pub fn validate_workflow_steps(
             None
         };
 
-        let issue_update = if let Some(ref cfg) = step.issue_update {
-            Some(validate_issue_update_config(
-                cfg,
-                &format!("Step {}", idx + 1),
-            )?)
+        let issue_update = if step_type != STEP_TYPE_ISSUE_UPDATE {
+            if let Some(ref cfg) = step.issue_update {
+                Some(validate_issue_update_config(
+                    cfg,
+                    &format!("Step {}", idx + 1),
+                )?)
+            } else {
+                None
+            }
         } else {
             None
         };
@@ -1158,6 +1173,35 @@ pub fn validate_workflow_steps(
                     makefile_config: None,
                     slack_notification,
                     issue_update,
+                });
+            }
+            STEP_TYPE_ISSUE_UPDATE => {
+                if is_sub_workflow {
+                    return Err(format!(
+                        "Sub-workflow step {} cannot be an Issue Update step",
+                        idx + 1
+                    ));
+                }
+                let cfg = step.issue_update.as_ref().ok_or_else(|| {
+                    format!("Issue Update step {} configuration is missing", idx + 1)
+                })?;
+                let normalized_cfg =
+                    validate_issue_update_config(cfg, &format!("Issue Update step {}", idx + 1))?;
+                let summary = format_issue_update_summary(&normalized_cfg);
+                normalized_steps.push(WorkflowStepInput {
+                    step_type: STEP_TYPE_ISSUE_UPDATE.to_string(),
+                    label,
+                    command: summary,
+                    config: None,
+                    github_config: None,
+                    commit_push_config: None,
+                    create_pr_config: None,
+                    update_pr_description_config: None,
+                    js_script_config: None,
+                    js_install_config: None,
+                    makefile_config: None,
+                    slack_notification,
+                    issue_update: Some(normalized_cfg),
                 });
             }
             other => {
@@ -2334,6 +2378,113 @@ mod tests {
             validate_workflow_inputs("WF", "feat/{key}", &[bad_cond])
                 .unwrap_err()
                 .contains("issue update status condition must be empty, 'completed', or 'failed'")
+        );
+    }
+
+    #[test]
+    fn validate_workflow_inputs_supports_standalone_issue_update_and_rejects_in_sub_workflows() {
+        let mut step = make_step_input(STEP_TYPE_ISSUE_UPDATE);
+        step.label = Some("  Move to In Review  ".to_string());
+        step.issue_update = Some(IssueUpdateConfig {
+            status: "  In Review  ".to_string(),
+            assign_to_me: true,
+            skip_if_failed: true,
+            status_condition: " COMPLETED ".to_string(),
+        });
+
+        let (_, _, normalized) = validate_workflow_inputs("WF", "feat/{key}", &[step]).unwrap();
+        assert_eq!(normalized[0].step_type, STEP_TYPE_ISSUE_UPDATE);
+        assert_eq!(normalized[0].label.as_deref(), Some("Move to In Review"));
+        assert_eq!(normalized[0].command, "Issue → In Review");
+        assert_eq!(
+            normalized[0].issue_update,
+            Some(IssueUpdateConfig {
+                status: "In Review".to_string(),
+                assign_to_me: true,
+                skip_if_failed: true,
+                status_condition: "completed".to_string(),
+            })
+        );
+
+        let missing_cfg = make_step_input(STEP_TYPE_ISSUE_UPDATE);
+        assert_eq!(
+            validate_workflow_inputs("WF", "feat/{key}", &[missing_cfg]).unwrap_err(),
+            "Issue Update step 1 configuration is missing"
+        );
+
+        let mut bad_status = make_step_input(STEP_TYPE_ISSUE_UPDATE);
+        bad_status.issue_update = Some(IssueUpdateConfig {
+            status: "   ".to_string(),
+            assign_to_me: false,
+            skip_if_failed: false,
+            status_condition: String::new(),
+        });
+        assert_eq!(
+            validate_workflow_inputs("WF", "feat/{key}", &[bad_status]).unwrap_err(),
+            "Issue Update step 1 issue update target status cannot be empty"
+        );
+
+        let mut bad_cond = make_step_input(STEP_TYPE_ISSUE_UPDATE);
+        bad_cond.issue_update = Some(IssueUpdateConfig {
+            status: "Done".to_string(),
+            assign_to_me: false,
+            skip_if_failed: false,
+            status_condition: "pending".to_string(),
+        });
+        assert!(
+            validate_workflow_inputs("WF", "feat/{key}", &[bad_cond])
+                .unwrap_err()
+                .contains("issue update status condition must be empty, 'completed', or 'failed'")
+        );
+
+        // Reject standalone issue_update in review sub-workflow
+        let mut standalone_in_sub = make_step_input(STEP_TYPE_ISSUE_UPDATE);
+        standalone_in_sub.issue_update = Some(IssueUpdateConfig {
+            status: "Done".to_string(),
+            assign_to_me: false,
+            skip_if_failed: false,
+            status_condition: String::new(),
+        });
+
+        let mut pr_review = make_step_input("create_pull_request");
+        pr_review.create_pr_config = Some(CreatePullRequestStepConfig {
+            template_path: Some(".github/PR.md".to_string()),
+            custom_template: String::new(),
+            prompt: "Summarize".to_string(),
+            agent: "claude".to_string(),
+            model: None,
+            effort: None,
+            base_branch: Some("main".to_string()),
+            draft: false,
+            review_sub_workflow: vec![standalone_in_sub.clone()],
+            manual_sub_workflows: Vec::new(),
+        });
+        assert_eq!(
+            validate_workflow_inputs("WF", "feat/{key}", &[pr_review]).unwrap_err(),
+            "Create Pull Request step 1 review sub-workflow: Sub-workflow step 1 cannot be an Issue Update step"
+        );
+
+        // Reject standalone issue_update in manual sub-workflow
+        let mut pr_manual = make_step_input("create_pull_request");
+        pr_manual.create_pr_config = Some(CreatePullRequestStepConfig {
+            template_path: Some(".github/PR.md".to_string()),
+            custom_template: String::new(),
+            prompt: "Summarize".to_string(),
+            agent: "claude".to_string(),
+            model: None,
+            effort: None,
+            base_branch: Some("main".to_string()),
+            draft: false,
+            review_sub_workflow: Vec::new(),
+            manual_sub_workflows: vec![ManualSubWorkflowConfig {
+                id: "sync".to_string(),
+                name: "Sync".to_string(),
+                steps: vec![standalone_in_sub],
+            }],
+        });
+        assert_eq!(
+            validate_workflow_inputs("WF", "feat/{key}", &[pr_manual]).unwrap_err(),
+            "Create Pull Request step 1 manual sub-workflow 1: Sub-workflow step 1 cannot be an Issue Update step"
         );
     }
 

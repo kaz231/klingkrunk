@@ -614,4 +614,61 @@ describe("timelineGraph", () => {
     expect(graphWith.nodes.some((n) => n.id === "manual_1_step_0")).toBe(true);
     expect(graphWith.nodes.some((n) => n.id === "manual_1_step_1")).toBe(true);
   });
+
+  it("renders standalone issue_update steps as main timeline nodes while preserving side-step issue_update nodes", () => {
+    const task = {
+      id: 15,
+      worktree_name: "feat/issue",
+      worktree_path: "/tmp/wt/15",
+    };
+    const steps = [
+      {
+        step_key: "workflow_step_1",
+        step_type: "script",
+        title: "Test",
+        status: "completed",
+      },
+      {
+        step_key: "workflow_step_1_issue_update",
+        step_type: "issue_update",
+        title: "Issue → In Progress",
+        status: "completed",
+        config_json: JSON.stringify({
+          status: "In Progress",
+          parent_step_key: "workflow_step_1",
+        }),
+      },
+      {
+        step_key: "workflow_step_2",
+        step_type: "issue_update",
+        title: "Issue → Done",
+        status: "completed",
+        subtitle: "Done",
+        config_json: JSON.stringify({
+          status: "Done",
+          parent_step_key: "",
+        }),
+      },
+    ];
+
+    const graph = buildTimelineGraph({ task, steps });
+    const mainStepNode = graph.nodes.find((n) => n.id === "workflow_step_2");
+    expect(mainStepNode).toBeTruthy();
+    expect(mainStepNode?.type).toBe(TIMELINE_NODE_TYPE.STEP);
+    expect(mainStepNode?.position.x).toBe(TIMELINE_GRAPH_LAYOUT.mainX);
+
+    const sidekickNode = graph.nodes.find(
+      (n) => n.id === "workflow_step_1_issue_update",
+    );
+    expect(sidekickNode).toBeTruthy();
+    expect(sidekickNode?.type).toBe(TIMELINE_NODE_TYPE.ISSUE_UPDATE);
+
+    const seqEdge = graph.edges.find(
+      (e) =>
+        e.source === "workflow_step_1" &&
+        e.target === "workflow_step_2" &&
+        e.type === TIMELINE_EDGE_TYPE.SEQUENCE,
+    );
+    expect(seqEdge).toBeTruthy();
+  });
 });

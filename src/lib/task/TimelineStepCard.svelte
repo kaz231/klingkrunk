@@ -47,6 +47,7 @@
     getResumeSessionMeta,
     isReviewableStep,
     STEP_TYPE_CREATE_PR,
+    STEP_TYPE_ISSUE_UPDATE,
   } from "../timeline.js";
   import { TIMELINE_HANDLE } from "../timelineGraph.js";
   import { formatPrStepTitle } from "./prSummaryStatus.js";
@@ -402,7 +403,10 @@
                 .worktree_path}
             {/if}
           {:else}
-            {step.subtitle ?? "Script command"}
+            {step.subtitle ??
+              (step.step_type === STEP_TYPE_ISSUE_UPDATE
+                ? "Issue update"
+                : "Script command")}
           {/if}
         </p>
         <span
