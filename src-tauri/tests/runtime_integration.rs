@@ -2320,26 +2320,12 @@ fn runtime_failure_sub_workflow_retries_script_exposes_output_and_enforces_limit
     let base = tempdir().unwrap();
     let repo_dir = base.path().join("failure-loop-repo");
     fs::create_dir_all(&repo_dir).unwrap();
-    let init_status = git_command_hermetic(Some(&repo_dir))
-        .args(["init", "-b", "main"])
-        .status()
-        .unwrap();
-    assert!(init_status.success());
+    git_hermetic(&repo_dir, &["init", "-b", "main"]);
+    git_hermetic(&repo_dir, &["config", "user.name", "Tester"]);
+    git_hermetic(&repo_dir, &["config", "user.email", "tester@example.com"]);
     fs::write(repo_dir.join("README.md"), "# Failure Loop Test\n").unwrap();
-    assert!(
-        git_command_hermetic(Some(&repo_dir))
-            .args(["add", "."])
-            .status()
-            .unwrap()
-            .success()
-    );
-    assert!(
-        git_command_hermetic(Some(&repo_dir))
-            .args(["commit", "-m", "init"])
-            .status()
-            .unwrap()
-            .success()
-    );
+    git_hermetic(&repo_dir, &["add", "."]);
+    git_hermetic(&repo_dir, &["commit", "-m", "init"]);
 
     let make_input = |step_type: &str, label: &str, command: &str| WorkflowStepInput {
         step_type: step_type.to_string(),
