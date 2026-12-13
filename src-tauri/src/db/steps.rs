@@ -299,22 +299,87 @@ pub fn try_insert_pr_review_step(
     get_task_step(conn, task_id, step_key).map_err(|e| e.to_string())
 }
 
-/// Atomically records a PR conflict sub-workflow entry step (`conflict_<run_id>_step_0`)
-/// if no `pr_conflict` step already exists for `(task_id, head_sha)`.
-/// Returns `Ok(Some((run_id, step)))` when newly inserted, or `Ok(None)` if already handled.
-pub fn try_insert_pr_conflict_step(
+trait PrSubWorkflowEntryConfig: Serialize + serde::de::DeserializeOwned {
+    const STEP_TYPE: &'static str;
+    const KEY_PREFIX: &'static str;
+    const LABEL: &'static str;
+
+    fn normalize(&mut self) -> Result<(), String>;
+    fn is_duplicate(&self, existing: Option<&Self>) -> bool;
+    fn set_run_id(&mut self, run_id: i64);
+    fn timestamp(&self) -> Option<&str>;
+}
+
+impl PrSubWorkflowEntryConfig for PrConflictStepConfig {
+    const STEP_TYPE: &'static str = STEP_TYPE_PR_CONFLICT;
+    const KEY_PREFIX: &'static str = "conflict_";
+    const LABEL: &'static str = "conflict";
+
+    fn normalize(&mut self) -> Result<(), String> {
+        let target_sha = self.head_sha.trim().to_string();
+        if target_sha.is_empty() {
+            return Err("PR conflict head_sha cannot be empty".to_string());
+        }
+        self.head_sha = target_sha;
+        Ok(())
+    }
+
+    fn is_duplicate(&self, existing: Option<&Self>) -> bool {
+        existing.is_some_and(|parsed| parsed.head_sha.trim() == self.head_sha)
+    }
+
+    fn set_run_id(&mut self, run_id: i64) {
+        self.conflict_run_id = run_id;
+    }
+
+    fn timestamp(&self) -> Option<&str> {
+        self.detected_at.as_deref()
+    }
+}
+
+impl PrSubWorkflowEntryConfig for PrMergedStepConfig {
+    const STEP_TYPE: &'static str = STEP_TYPE_PR_MERGED;
+    const KEY_PREFIX: &'static str = "merged_";
+    const LABEL: &'static str = "merged";
+
+    fn normalize(&mut self) -> Result<(), String> {
+        self.pr_url = self.pr_url.trim().to_string();
+        Ok(())
+    }
+
+    fn is_duplicate(&self, existing: Option<&Self>) -> bool {
+        if self.pr_url.is_empty() {
+            return true;
+        }
+        match existing {
+            Some(parsed) => {
+                let existing_url = parsed.pr_url.trim();
+                existing_url.is_empty() || existing_url.eq_ignore_ascii_case(&self.pr_url)
+            }
+            None => true,
+        }
+    }
+
+    fn set_run_id(&mut self, run_id: i64) {
+        self.merged_run_id = run_id;
+    }
+
+    fn timestamp(&self) -> Option<&str> {
+        self.merged_at.as_deref()
+    }
+}
+
+/// Atomically allocates the next `<prefix><run_id>_step_0` entry row for a PR sub-workflow
+/// (`pr_conflict` or `pr_merged`) inside a transaction unless an existing row matches `is_duplicate`.
+fn try_insert_pr_sub_workflow_step<C: PrSubWorkflowEntryConfig>(
     conn: &Connection,
     task_id: i64,
-    mut conflict: PrConflictStepConfig,
+    mut config: C,
     title: &str,
     subtitle: Option<&str>,
     logs: &str,
 ) -> Result<Option<(i64, TaskStep)>, String> {
-    let target_sha = conflict.head_sha.trim().to_string();
-    if target_sha.is_empty() {
-        return Err("PR conflict head_sha cannot be empty".to_string());
-    }
-    conflict.head_sha = target_sha.clone();
+    config.normalize()?;
 
     let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
     let existing_rows: Vec<(String, Option<String>)> = {
@@ -326,7 +391,7 @@ pub fn try_insert_pr_conflict_step(
             )
             .map_err(|e| e.to_string())?;
         let mapped = stmt
-            .query_map(params![task_id, STEP_TYPE_PR_CONFLICT], |row| {
+            .query_map(params![task_id, C::STEP_TYPE], |row| {
                 Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
             })
             .map_err(|e| e.to_string())?;
@@ -338,30 +403,26 @@ pub fn try_insert_pr_conflict_step(
     let mut max_run_id = 0i64;
     for (step_key, config_json) in existing_rows {
         if let Some(run_id) = step_key
-            .strip_prefix("conflict_")
+            .strip_prefix(C::KEY_PREFIX)
             .and_then(|rest| rest.split("_step_").next())
             .and_then(|s| s.parse::<i64>().ok())
         {
             max_run_id = max_run_id.max(run_id);
         }
-        if let Some(raw) = config_json.as_deref()
-            && let Ok(parsed) = serde_json::from_str::<PrConflictStepConfig>(raw)
-            && parsed.head_sha.trim() == target_sha
-        {
+        let existing = config_json
+            .as_deref()
+            .and_then(|raw| serde_json::from_str::<C>(raw).ok());
+        if config.is_duplicate(existing.as_ref()) {
             tx.commit().map_err(|e| e.to_string())?;
             return Ok(None);
         }
     }
 
     let run_id = max_run_id + 1;
-    conflict.conflict_run_id = run_id;
-    let step_key = format!("conflict_{run_id}_step_0");
-    let config_json = serde_json::to_string(&conflict).map_err(|e| e.to_string())?;
-    let ts = conflict
-        .detected_at
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
+    config.set_run_id(run_id);
+    let step_key = format!("{}{run_id}_step_0", C::KEY_PREFIX);
+    let config_json = serde_json::to_string(&config).map_err(|e| e.to_string())?;
+    let ts = config.timestamp().map(str::trim).filter(|s| !s.is_empty());
 
     tx.execute(
         "INSERT INTO task_steps (
@@ -375,7 +436,7 @@ pub fn try_insert_pr_conflict_step(
         params![
             task_id,
             step_key,
-            STEP_TYPE_PR_CONFLICT,
+            C::STEP_TYPE,
             title,
             subtitle,
             logs,
@@ -387,9 +448,23 @@ pub fn try_insert_pr_conflict_step(
 
     let step = get_task_step(&tx, task_id, &step_key)
         .map_err(|e| e.to_string())?
-        .ok_or_else(|| format!("Failed to load inserted conflict step {step_key}"))?;
+        .ok_or_else(|| format!("Failed to load inserted {} step {step_key}", C::LABEL))?;
     tx.commit().map_err(|e| e.to_string())?;
     Ok(Some((run_id, step)))
+}
+
+/// Atomically records a PR conflict sub-workflow entry step (`conflict_<run_id>_step_0`)
+/// if no `pr_conflict` step already exists for `(task_id, head_sha)`.
+/// Returns `Ok(Some((run_id, step)))` when newly inserted, or `Ok(None)` if already handled.
+pub fn try_insert_pr_conflict_step(
+    conn: &Connection,
+    task_id: i64,
+    conflict: PrConflictStepConfig,
+    title: &str,
+    subtitle: Option<&str>,
+    logs: &str,
+) -> Result<Option<(i64, TaskStep)>, String> {
+    try_insert_pr_sub_workflow_step(conn, task_id, conflict, title, subtitle, logs)
 }
 
 /// Atomically records a PR merged sub-workflow entry step (`merged_<run_id>_step_0`)
@@ -398,95 +473,12 @@ pub fn try_insert_pr_conflict_step(
 pub fn try_insert_pr_merged_step(
     conn: &Connection,
     task_id: i64,
-    mut merged: PrMergedStepConfig,
+    merged: PrMergedStepConfig,
     title: &str,
     subtitle: Option<&str>,
     logs: &str,
 ) -> Result<Option<(i64, TaskStep)>, String> {
-    let target_url = merged.pr_url.trim().to_string();
-    merged.pr_url = target_url.clone();
-
-    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
-    let existing_rows: Vec<(String, Option<String>)> = {
-        let mut stmt = tx
-            .prepare(
-                "SELECT step_key, config_json
-                 FROM task_steps
-                 WHERE task_id = ?1 AND step_type = ?2",
-            )
-            .map_err(|e| e.to_string())?;
-        let mapped = stmt
-            .query_map(params![task_id, STEP_TYPE_PR_MERGED], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
-            })
-            .map_err(|e| e.to_string())?;
-        mapped
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|e| e.to_string())?
-    };
-
-    let mut max_run_id = 0i64;
-    for (step_key, config_json) in existing_rows {
-        if let Some(run_id) = step_key
-            .strip_prefix("merged_")
-            .and_then(|rest| rest.split("_step_").next())
-            .and_then(|s| s.parse::<i64>().ok())
-        {
-            max_run_id = max_run_id.max(run_id);
-        }
-        let matches_existing = if target_url.is_empty() {
-            true
-        } else if let Some(raw) = config_json.as_deref()
-            && let Ok(parsed) = serde_json::from_str::<PrMergedStepConfig>(raw)
-        {
-            parsed.pr_url.trim().is_empty()
-                || parsed.pr_url.trim().eq_ignore_ascii_case(&target_url)
-        } else {
-            true
-        };
-        if matches_existing {
-            tx.commit().map_err(|e| e.to_string())?;
-            return Ok(None);
-        }
-    }
-
-    let run_id = max_run_id + 1;
-    merged.merged_run_id = run_id;
-    let step_key = format!("merged_{run_id}_step_0");
-    let config_json = serde_json::to_string(&merged).map_err(|e| e.to_string())?;
-    let ts = merged
-        .merged_at
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-
-    tx.execute(
-        "INSERT INTO task_steps (
-             task_id, step_key, step_type, title, status, subtitle, logs, config_json, started_at, completed_at
-         )
-         VALUES (
-             ?1, ?2, ?3, ?4, 'completed', ?5, ?6, ?7,
-             COALESCE(?8, strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
-             COALESCE(?8, strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
-         )",
-        params![
-            task_id,
-            step_key,
-            STEP_TYPE_PR_MERGED,
-            title,
-            subtitle,
-            logs,
-            config_json,
-            ts,
-        ],
-    )
-    .map_err(|e| e.to_string())?;
-
-    let step = get_task_step(&tx, task_id, &step_key)
-        .map_err(|e| e.to_string())?
-        .ok_or_else(|| format!("Failed to load inserted merged step {step_key}"))?;
-    tx.commit().map_err(|e| e.to_string())?;
-    Ok(Some((run_id, step)))
+    try_insert_pr_sub_workflow_step(conn, task_id, merged, title, subtitle, logs)
 }
 
 fn parse_sub_workflow_child_step<'a>(
