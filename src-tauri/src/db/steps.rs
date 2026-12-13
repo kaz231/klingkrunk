@@ -1,7 +1,7 @@
 use crate::exit_envelope::{AgentExitEnvelope, parse_latest_exit_envelope};
 use crate::workflow_spec::{
-    PrConflictStepConfig, STEP_TYPE_AI_AGENT, STEP_TYPE_PR_CONFLICT, STEP_TYPE_PR_MANUAL,
-    STEP_TYPE_PR_REVIEW, infer_step_type_from_config,
+    PrConflictStepConfig, STEP_TYPE_AI_AGENT, STEP_TYPE_FAILURE_SUB_WORKFLOW,
+    STEP_TYPE_PR_CONFLICT, STEP_TYPE_PR_MANUAL, STEP_TYPE_PR_REVIEW, infer_step_type_from_config,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
@@ -401,6 +401,7 @@ fn parse_sub_workflow_child_step<'a>(
             | "issue_update"
             | STEP_TYPE_PR_REVIEW
             | STEP_TYPE_PR_MANUAL
+            | STEP_TYPE_FAILURE_SUB_WORKFLOW
             | STEP_TYPE_PR_CONFLICT
     ) {
         return None;

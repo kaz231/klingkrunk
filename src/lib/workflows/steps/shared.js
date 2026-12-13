@@ -54,6 +54,23 @@ export const WORKFLOW_STEP_TYPE = Object.freeze({
   MAKEFILE: "makefile",
 });
 
+/** @type {Set<string>} */
+export const SCRIPT_STEP_TYPES = new Set([
+  WORKFLOW_STEP_TYPE.SCRIPT,
+  WORKFLOW_STEP_TYPE.JS_SCRIPT,
+  WORKFLOW_STEP_TYPE.MAKEFILE,
+]);
+
+/**
+ * Checks whether a workflow step type is one of the script step types
+ * (`script`, `js_script`, `makefile`) that support failure sub-workflows and retry limits.
+ * @param {string | null | undefined} stepType
+ * @returns {boolean}
+ */
+export function isScriptStepType(stepType) {
+  return Boolean(stepType && SCRIPT_STEP_TYPES.has(stepType));
+}
+
 /**
  * @param {string} value
  * @param {number} [maxLen]

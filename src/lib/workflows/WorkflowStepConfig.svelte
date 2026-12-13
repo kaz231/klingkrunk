@@ -7,12 +7,21 @@
     BUTTON_VARIANT,
     Button,
   } from "$lib/ui";
-  import { getStepDefinition, summarizeWorkflowStep } from "./steps/index.js";
+  import ScriptRetryLimitField from "./ScriptRetryLimitField.svelte";
+  import * as schema from "./stepSchema.js";
+  import {
+    getStepDefinition,
+    isScriptStepType,
+    summarizeWorkflowStep,
+    WORKFLOW_STEP_TYPE,
+  } from "./steps/index.js";
 
   let {
     step,
     index = 0,
     total = 0,
+    isSubWorkflow = false,
+    isFailureSubWorkflow = false,
     project = null,
     context = {},
     subWorkflowPlaceholders = [],
@@ -99,5 +108,28 @@
         onUpdate={(patch) => onUpdate?.(patch)}
       />
     {/key}
+
+    {#if !isSubWorkflow && isScriptStepType(step?.stepType)}
+      <ScriptRetryLimitField {step} {onUpdate} />
+    {/if}
+
+    {#if isFailureSubWorkflow && step?.stepType === WORKFLOW_STEP_TYPE.AI_AGENT}
+      <div
+        class="space-y-ui-2 rounded-ui-lg border border-border-subtle bg-surface-subtle p-ui-3"
+        data-testid="failure-script-output-placeholder-hint"
+      >
+        <p class="text-caption font-medium text-text-secondary">
+          Failure output placeholder
+        </p>
+        <p class="text-caption text-text-muted">
+          Include <code
+            class="rounded-ui-sm bg-surface-canvas px-ui-1 py-0.5 font-ui-mono text-status-danger-text"
+          >
+            {schema.SCRIPT_OUTPUT_PLACEHOLDER}
+          </code> in your prompt to receive stdout and stderr from the failed script
+          attempt.
+        </p>
+      </div>
+    {/if}
   </div>
 </div>

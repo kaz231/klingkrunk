@@ -10,12 +10,15 @@ import {
   makeManualSubWorkflow,
   makeSlackNotification,
   moveStepInList,
+  parseScriptRetryLimit,
   validateIssueUpdate,
 } from "./stepSchema.js";
 import {
   buildStepAddOptions,
   hasVisibleConflictSubWorkflow,
+  hasVisibleFailureSubWorkflow,
   hasVisibleReviewSubWorkflow,
+  isScriptStepType,
   isStepConfigValid,
   summarizeWorkflowStep,
   WORKFLOW_STEP_TYPE,
@@ -23,8 +26,10 @@ import {
 
 export {
   hasVisibleConflictSubWorkflow,
+  hasVisibleFailureSubWorkflow,
   hasVisibleReviewSubWorkflow,
   isProjectGithubHosting,
+  isScriptStepType,
   isStepConfigValid,
   projectSupportsIssueUpdate,
   summarizeWorkflowStep,
@@ -42,6 +47,7 @@ export const WORKFLOW_NODE_TYPE = Object.freeze({
   REVIEW_TRIGGER: "workflow_review_trigger",
   CONFLICT_TRIGGER: "workflow_conflict_trigger",
   MANUAL_TRIGGER: "workflow_manual_trigger",
+  FAILURE_TRIGGER: "workflow_failure_trigger",
   ADD_NODE: "workflow_add",
 });
 
@@ -54,6 +60,8 @@ export const WORKFLOW_EDGE_TYPE = Object.freeze({
   CONFLICT_SEQUENCE: "conflict_sequence",
   MANUAL_BRANCH: "manual_branch",
   MANUAL_SEQUENCE: "manual_sequence",
+  FAILURE_BRANCH: "failure_branch",
+  FAILURE_SEQUENCE: "failure_sequence",
   ADD: "add",
 });
 
@@ -81,6 +89,8 @@ export const SELECTED_NODE_KIND = Object.freeze({
   CONFLICT_STEP: "conflict_step",
   MANUAL_TRIGGER: "manual_trigger",
   MANUAL_STEP: "manual_step",
+  FAILURE_TRIGGER: "failure_trigger",
+  FAILURE_STEP: "failure_step",
 });
 
 export const WORKFLOW_ADD_ORIENTATION = Object.freeze({
@@ -94,6 +104,7 @@ export const ADD_TARGET_KIND = Object.freeze({
   REVIEW_END: "review_end",
   CONFLICT_END: "conflict_end",
   MANUAL_END: "manual_end",
+  FAILURE_END: "failure_end",
 });
 
 export const ADD_ELEMENT_KIND = Object.freeze({
@@ -101,11 +112,13 @@ export const ADD_ELEMENT_KIND = Object.freeze({
   REVIEW_STEP: "review_step",
   CONFLICT_STEP: "conflict_step",
   MANUAL_STEP: "manual_step",
+  FAILURE_STEP: "failure_step",
   SLACK_NOTIFICATION: "slack_notification",
   ISSUE_UPDATE: "issue_update",
   REVIEW_SUB_WORKFLOW: "review_sub_workflow",
   CONFLICT_SUB_WORKFLOW: "conflict_sub_workflow",
   MANUAL_SUB_WORKFLOW: "manual_sub_workflow",
+  FAILURE_SUB_WORKFLOW: "failure_sub_workflow",
 });
 
 export const WORKFLOW_GRAPH_LAYOUT = Object.freeze({
@@ -137,6 +150,8 @@ const HORIZONTAL_EDGE_TYPES = new Set([
   WORKFLOW_EDGE_TYPE.CONFLICT_SEQUENCE,
   WORKFLOW_EDGE_TYPE.MANUAL_BRANCH,
   WORKFLOW_EDGE_TYPE.MANUAL_SEQUENCE,
+  WORKFLOW_EDGE_TYPE.FAILURE_BRANCH,
+  WORKFLOW_EDGE_TYPE.FAILURE_SEQUENCE,
 ]);
 
 /** @param {string | number} localKey */
@@ -220,6 +235,24 @@ export function addManualNodeId(parentLocalKey, manualLocalKey) {
   return `add:manual:${parentLocalKey}:${manualLocalKey}`;
 }
 
+/** @param {string | number} localKey */
+export function failureTriggerNodeId(localKey) {
+  return `failure_trigger:${localKey}`;
+}
+
+/**
+ * @param {string | number} parentLocalKey
+ * @param {string | number} subLocalKey
+ */
+export function failureStepNodeId(parentLocalKey, subLocalKey) {
+  return `failure_step:${parentLocalKey}:${subLocalKey}`;
+}
+
+/** @param {string | number} parentLocalKey */
+export function addFailureNodeId(parentLocalKey) {
+  return `add:failure:${parentLocalKey}`;
+}
+
 /**
  * Checks whether a Slack notification attachment is valid.
  * @param {Record<string, any> | null | undefined} slack
@@ -265,6 +298,97 @@ function createEdge({
     markerEnd: dashed ? undefined : { ...WORKFLOW_EDGE_MARKER },
     class: `workflow-edge workflow-edge--${type}${dashed ? " workflow-edge--dashed" : ""}`,
   };
+}
+
+/**
+ * Renders Slack notification and issue update attachment nodes beneath a sub-workflow step.
+ * @param {{
+ *   nodes: Array<Record<string, any>>,
+ *   edges: Array<Record<string, any>>,
+ *   subId: string,
+ *   subStep: Record<string, any>,
+ *   parentLocalKey: string | number,
+ *   parentStepIndex: number,
+ *   cursorX: number,
+ *   topY: number,
+ *   isGithub: boolean,
+ *   layout: typeof WORKFLOW_GRAPH_LAYOUT,
+ * }} params
+ */
+function appendSubStepAttachmentNodes({
+  nodes,
+  edges,
+  subId,
+  subStep,
+  parentLocalKey,
+  parentStepIndex,
+  cursorX,
+  topY,
+  isGithub,
+  layout,
+}) {
+  let subBottomY = topY + layout.reviewStepHeight;
+  let subAttachY = subBottomY + layout.branchVerticalGap;
+
+  if (subStep.slackNotification) {
+    const subSlackId = slackNodeId(subStep.localKey);
+    nodes.push({
+      id: subSlackId,
+      type: WORKFLOW_NODE_TYPE.SLACK_NOTIFICATION,
+      position: { x: cursorX, y: subAttachY },
+      width: layout.reviewStepWidth,
+      height: layout.attachmentHeight,
+      data: {
+        parentLocalKey,
+        parentStepIndex,
+        subStepLocalKey: subStep.localKey,
+        slackNotification: subStep.slackNotification,
+        isValid: isSlackConfigValid(subStep.slackNotification),
+      },
+    });
+    edges.push(
+      createEdge({
+        source: subId,
+        target: subSlackId,
+        type: WORKFLOW_EDGE_TYPE.ATTACHMENT,
+        sourceHandle: WORKFLOW_HANDLE.BOTTOM,
+        targetHandle: WORKFLOW_HANDLE.TOP,
+      }),
+    );
+    subBottomY = subAttachY + layout.attachmentHeight;
+    subAttachY = subBottomY + layout.branchVerticalGap;
+  }
+
+  if (subStep.issueUpdate) {
+    const subIssueId = issueUpdateNodeId(subStep.localKey);
+    nodes.push({
+      id: subIssueId,
+      type: WORKFLOW_NODE_TYPE.ISSUE_UPDATE,
+      position: { x: cursorX, y: subAttachY },
+      width: layout.reviewStepWidth,
+      height: layout.attachmentHeight,
+      data: {
+        parentLocalKey,
+        parentStepIndex,
+        subStepLocalKey: subStep.localKey,
+        issueUpdate: subStep.issueUpdate,
+        isGithub,
+        isValid: validateIssueUpdate(subStep.issueUpdate) === null,
+      },
+    });
+    edges.push(
+      createEdge({
+        source: subId,
+        target: subIssueId,
+        type: WORKFLOW_EDGE_TYPE.ATTACHMENT,
+        sourceHandle: WORKFLOW_HANDLE.BOTTOM,
+        targetHandle: WORKFLOW_HANDLE.TOP,
+      }),
+    );
+    subBottomY = subAttachY + layout.attachmentHeight;
+  }
+
+  return subBottomY;
 }
 
 /**
@@ -790,6 +914,127 @@ export function buildWorkflowGraph({
       sideCursorY = manualRowBottomY + layout.branchVerticalGap;
     }
 
+    // 2c-ter. Script Failure Sub-Workflow branch
+    if (hasVisibleFailureSubWorkflow(step)) {
+      const failureSteps = Array.isArray(step.failureSubWorkflow)
+        ? step.failureSubWorkflow
+        : [];
+      const triggerId = failureTriggerNodeId(step.localKey);
+      const { value: retryLimit, error: retryError } = parseScriptRetryLimit(
+        step.retryLimit,
+      );
+      nodes.push({
+        id: triggerId,
+        type: WORKFLOW_NODE_TYPE.FAILURE_TRIGGER,
+        position: { x: sideStartX, y: sideCursorY },
+        width: layout.reviewTriggerWidth,
+        height: layout.reviewTriggerHeight,
+        data: {
+          parentLocalKey: step.localKey,
+          parentStepIndex: i,
+          step,
+          subStepCount: failureSteps.length,
+          retryLimit,
+          isValid: retryError === null,
+        },
+      });
+      edges.push(
+        createEdge({
+          source: nodeId,
+          target: triggerId,
+          type: WORKFLOW_EDGE_TYPE.FAILURE_BRANCH,
+        }),
+      );
+
+      let prevFailureNodeId = triggerId;
+      let failureCursorX =
+        sideStartX + layout.reviewTriggerWidth + layout.branchHorizontalGap;
+      let failureRowBottomY = sideCursorY + layout.reviewTriggerHeight;
+
+      for (let j = 0; j < failureSteps.length; j += 1) {
+        const subStep = failureSteps[j];
+        const subId = failureStepNodeId(step.localKey, subStep.localKey);
+        const subSummary = summarizeWorkflowStep(subStep, { project, context });
+
+        nodes.push({
+          id: subId,
+          type: WORKFLOW_NODE_TYPE.STEP,
+          position: { x: failureCursorX, y: sideCursorY },
+          width: layout.reviewStepWidth,
+          height: layout.reviewStepHeight,
+          data: {
+            step: subStep,
+            index: j,
+            totalSteps: failureSteps.length,
+            badge: `F${j + 1}`,
+            isSubWorkflow: true,
+            isFailureSubWorkflow: true,
+            parentLocalKey: step.localKey,
+            summary: subSummary,
+          },
+        });
+
+        edges.push(
+          createEdge({
+            source: prevFailureNodeId,
+            target: subId,
+            type: WORKFLOW_EDGE_TYPE.FAILURE_SEQUENCE,
+          }),
+        );
+
+        const subBottomY = appendSubStepAttachmentNodes({
+          nodes,
+          edges,
+          subId,
+          subStep,
+          parentLocalKey: step.localKey,
+          parentStepIndex: i,
+          cursorX: failureCursorX,
+          topY: sideCursorY,
+          isGithub,
+          layout,
+        });
+
+        failureRowBottomY = Math.max(failureRowBottomY, subBottomY);
+        prevFailureNodeId = subId;
+        failureCursorX += layout.reviewStepWidth + layout.branchHorizontalGap;
+      }
+
+      const failureAddId = addFailureNodeId(step.localKey);
+      const failureAddY =
+        sideCursorY +
+        Math.round((layout.reviewTriggerHeight - layout.addNodeSize) / 2);
+      nodes.push({
+        id: failureAddId,
+        type: WORKFLOW_NODE_TYPE.ADD_NODE,
+        position: { x: failureCursorX, y: failureAddY },
+        width: layout.addNodeSize,
+        height: layout.addNodeSize,
+        data: {
+          target: {
+            kind: ADD_TARGET_KIND.FAILURE_END,
+            parentLocalKey: step.localKey,
+          },
+          ariaLabel: `Add failure sub-workflow step to ${summary.title}`,
+          testId: "workflow-add-node-failure",
+          orientation: WORKFLOW_ADD_ORIENTATION.HORIZONTAL,
+        },
+      });
+      edges.push(
+        createEdge({
+          source: prevFailureNodeId,
+          target: failureAddId,
+          type: WORKFLOW_EDGE_TYPE.ADD,
+          sourceHandle: WORKFLOW_HANDLE.RIGHT,
+          targetHandle: WORKFLOW_HANDLE.LEFT,
+          dashed: true,
+        }),
+      );
+
+      rowBottomY = Math.max(rowBottomY, failureRowBottomY);
+      sideCursorY = failureRowBottomY + layout.branchVerticalGap;
+    }
+
     // 2d. Round plus-button node connected to this step (for attachments & insert-after)
     const stepAddId = addStepNodeId(step.localKey);
     const stepAddY =
@@ -868,6 +1113,7 @@ export function buildWorkflowGraph({
  * Builds the list of valid workflow step options (including detected JS steps).
  * @param {{
  *   includeCreatePr: boolean,
+ *   includePrSubWorkflowSteps?: boolean,
  *   project?: Record<string, any> | null,
  *   context?: Record<string, any>,
  *   kind?: string,
@@ -875,12 +1121,14 @@ export function buildWorkflowGraph({
  */
 function buildStepOptions({
   includeCreatePr,
+  includePrSubWorkflowSteps = true,
   project = null,
   context = {},
   kind = includeCreatePr ? ADD_ELEMENT_KIND.STEP : ADD_ELEMENT_KIND.REVIEW_STEP,
 }) {
   return buildStepAddOptions({
     includeCreatePr,
+    includePrSubWorkflowSteps,
     project,
     context,
     kind,
@@ -986,6 +1234,25 @@ export function getAddableOptionsForTarget({
     };
   }
 
+  if (target.kind === ADD_TARGET_KIND.FAILURE_END) {
+    const parentStep = steps.find((s) => s.localKey === target.parentLocalKey);
+    const parentTitle = parentStep
+      ? summarizeWorkflowStep(parentStep, { project, context }).title
+      : "Script Step";
+    return {
+      title: "Add Failure Sub-Workflow Step",
+      description: `Choose a step to run when "${parentTitle}" fails before retrying.`,
+      stepOptions: buildStepOptions({
+        includeCreatePr: false,
+        includePrSubWorkflowSteps: false,
+        project,
+        context,
+        kind: ADD_ELEMENT_KIND.FAILURE_STEP,
+      }),
+      attachmentOptions: [],
+    };
+  }
+
   if (target.kind === ADD_TARGET_KIND.STEP) {
     const step = steps.find((s) => s.localKey === target.stepLocalKey);
     if (!step) {
@@ -1061,6 +1328,20 @@ export function getAddableOptionsForTarget({
         description:
           "Add a custom sub-workflow triggered manually from the task timeline with a prompt.",
         badgeVariant: BADGE_VARIANT.ACCENT,
+      });
+    }
+
+    if (
+      isScriptStepType(step.stepType) &&
+      !hasVisibleFailureSubWorkflow(step)
+    ) {
+      attachmentOptions.push({
+        id: "attach:failure_sub_workflow",
+        kind: ADD_ELEMENT_KIND.FAILURE_SUB_WORKFLOW,
+        label: "Failure Sub-Workflow",
+        description:
+          "Run recovery steps on failure and automatically retry this script step.",
+        badgeVariant: BADGE_VARIANT.DANGER,
       });
     }
 
@@ -1207,6 +1488,33 @@ export function applyAddOption({ steps = [], target, option, context = {} }) {
     };
   }
 
+  if (option.kind === ADD_ELEMENT_KIND.FAILURE_STEP) {
+    if (
+      option.stepType === WORKFLOW_STEP_TYPE.CREATE_PULL_REQUEST ||
+      option.stepType === WORKFLOW_STEP_TYPE.UPDATE_PR_DESCRIPTION
+    ) {
+      return { steps: safeSteps, selectedNodeId: null };
+    }
+    const parentIdx = safeSteps.findIndex(
+      (s) => s.localKey === target.parentLocalKey,
+    );
+    if (parentIdx < 0) return { steps: safeSteps, selectedNodeId: null };
+    const parent = safeSteps[parentIdx];
+    if (!isScriptStepType(parent.stepType)) {
+      return { steps: safeSteps, selectedNodeId: null };
+    }
+    const newSubStep = createWorkflowStep(option.stepType, context);
+    safeSteps[parentIdx] = {
+      ...parent,
+      failureSubWorkflowEnabled: true,
+      failureSubWorkflow: [...(parent.failureSubWorkflow ?? []), newSubStep],
+    };
+    return {
+      steps: safeSteps,
+      selectedNodeId: failureStepNodeId(parent.localKey, newSubStep.localKey),
+    };
+  }
+
   if (target.kind === ADD_TARGET_KIND.STEP) {
     const idx = safeSteps.findIndex((s) => s.localKey === target.stepLocalKey);
     if (idx < 0) return { steps: safeSteps, selectedNodeId: null };
@@ -1274,6 +1582,20 @@ export function applyAddOption({ steps = [], target, option, context = {} }) {
       return {
         steps: safeSteps,
         selectedNodeId: manualTriggerNodeId(step.localKey, newManual.localKey),
+      };
+    }
+
+    if (
+      option.kind === ADD_ELEMENT_KIND.FAILURE_SUB_WORKFLOW &&
+      isScriptStepType(step.stepType)
+    ) {
+      safeSteps[idx] = {
+        ...step,
+        failureSubWorkflowEnabled: true,
+      };
+      return {
+        steps: safeSteps,
+        selectedNodeId: failureTriggerNodeId(step.localKey),
       };
     }
   }
@@ -1516,6 +1838,65 @@ export function resolveSelectedNode(form, selectedNodeId) {
         }
       }
     }
+    if (
+      hasVisibleFailureSubWorkflow(step) &&
+      selectedNodeId === failureTriggerNodeId(step.localKey)
+    ) {
+      return {
+        kind: SELECTED_NODE_KIND.FAILURE_TRIGGER,
+        nodeId: selectedNodeId,
+        step,
+        index: i,
+      };
+    }
+    const failureSteps = Array.isArray(step.failureSubWorkflow)
+      ? step.failureSubWorkflow
+      : [];
+    for (let j = 0; j < failureSteps.length; j += 1) {
+      const subStep = failureSteps[j];
+      if (
+        selectedNodeId === failureStepNodeId(step.localKey, subStep.localKey)
+      ) {
+        return {
+          kind: SELECTED_NODE_KIND.FAILURE_STEP,
+          nodeId: selectedNodeId,
+          parentStep: step,
+          parentIndex: i,
+          step: subStep,
+          index: j,
+        };
+      }
+      if (
+        subStep.slackNotification &&
+        selectedNodeId === slackNodeId(subStep.localKey)
+      ) {
+        return {
+          kind: SELECTED_NODE_KIND.SLACK,
+          nodeId: selectedNodeId,
+          parentStep: step,
+          parentIndex: i,
+          step: subStep,
+          index: j,
+          subStepIndex: j,
+          isFailureSubWorkflow: true,
+        };
+      }
+      if (
+        subStep.issueUpdate &&
+        selectedNodeId === issueUpdateNodeId(subStep.localKey)
+      ) {
+        return {
+          kind: SELECTED_NODE_KIND.ISSUE_UPDATE,
+          nodeId: selectedNodeId,
+          parentStep: step,
+          parentIndex: i,
+          step: subStep,
+          index: j,
+          subStepIndex: j,
+          isFailureSubWorkflow: true,
+        };
+      }
+    }
   }
 
   return null;
@@ -1538,6 +1919,7 @@ export function getSelectedNodeTitle(
     case SELECTED_NODE_KIND.REVIEW_STEP:
     case SELECTED_NODE_KIND.CONFLICT_STEP:
     case SELECTED_NODE_KIND.MANUAL_STEP:
+    case SELECTED_NODE_KIND.FAILURE_STEP:
       return summarizeWorkflowStep(selected.step, { project, context }).title;
     case SELECTED_NODE_KIND.SLACK:
       return "Slack Notification";
@@ -1545,6 +1927,8 @@ export function getSelectedNodeTitle(
       return "Issue Update";
     case SELECTED_NODE_KIND.REVIEW_TRIGGER:
       return "PR Review Sub-Workflow";
+    case SELECTED_NODE_KIND.FAILURE_TRIGGER:
+      return "Failure Sub-Workflow";
     case SELECTED_NODE_KIND.CONFLICT_TRIGGER:
       return "Merge Conflict Sub-Workflow";
     case SELECTED_NODE_KIND.MANUAL_TRIGGER:
@@ -1871,7 +2255,81 @@ export function removeManualStepFromList(
 }
 
 /**
- * Applies a patch to whichever main, review, or manual step a resolved selected node targets.
+ * @param {Array<Record<string, any>>} steps
+ * @param {number} parentIndex
+ * @param {number} subIndex
+ * @param {Record<string, any>} patch
+ */
+export function updateFailureStepInList(steps, parentIndex, subIndex, patch) {
+  return steps.map((s, i) => {
+    if (i !== parentIndex) return s;
+    /** @type {Array<Record<string, any>>} */
+    const subSteps = Array.isArray(s.failureSubWorkflow)
+      ? s.failureSubWorkflow
+      : [];
+    const nextSub = subSteps.map((sub, j) =>
+      j === subIndex ? { ...sub, ...patch } : sub,
+    );
+    return { ...s, failureSubWorkflow: nextSub };
+  });
+}
+
+/**
+ * @param {Array<Record<string, any>>} steps
+ * @param {number} parentIndex
+ * @param {number} subIndex
+ * @param {number} delta
+ */
+export function moveFailureStepInList(steps, parentIndex, subIndex, delta) {
+  return steps.map((s, i) => {
+    if (i !== parentIndex) return s;
+    return {
+      ...s,
+      failureSubWorkflow: moveStepInList(
+        s.failureSubWorkflow ?? [],
+        subIndex,
+        delta,
+      ),
+    };
+  });
+}
+
+/**
+ * @param {Array<Record<string, any>>} steps
+ * @param {number} parentIndex
+ * @param {number} subIndex
+ */
+export function removeFailureStepFromList(steps, parentIndex, subIndex) {
+  return steps.map((s, i) => {
+    if (i !== parentIndex) return s;
+    /** @type {Array<Record<string, any>>} */
+    const subSteps = Array.isArray(s.failureSubWorkflow)
+      ? s.failureSubWorkflow
+      : [];
+    return {
+      ...s,
+      failureSubWorkflow: subSteps.filter((_, j) => j !== subIndex),
+    };
+  });
+}
+
+/**
+ * @param {Array<Record<string, any>>} steps
+ * @param {number} parentIndex
+ */
+export function removeFailureSubWorkflowInList(steps, parentIndex) {
+  return steps.map((s, i) => {
+    if (i !== parentIndex) return s;
+    return {
+      ...s,
+      failureSubWorkflow: [],
+      failureSubWorkflowEnabled: false,
+    };
+  });
+}
+
+/**
+ * Applies a patch to whichever main, review, manual, or failure step a resolved selected node targets.
  * @param {Array<Record<string, any>>} steps
  * @param {Record<string, any> | null | undefined} selected
  * @param {Record<string, any>} patch
@@ -1889,6 +2347,14 @@ export function updateSelectedNodeStepInList(steps, selected, patch) {
   }
   if (selected.kind === SELECTED_NODE_KIND.REVIEW_STEP) {
     return updateReviewStepInList(
+      steps,
+      selected.parentIndex,
+      selected.index,
+      patch,
+    );
+  }
+  if (selected.kind === SELECTED_NODE_KIND.FAILURE_STEP) {
+    return updateFailureStepInList(
       steps,
       selected.parentIndex,
       selected.index,
@@ -1913,6 +2379,14 @@ export function updateSelectedNodeStepInList(steps, selected, patch) {
         patch,
       );
     }
+    if (selected.isFailureSubWorkflow) {
+      return updateFailureStepInList(
+        steps,
+        selected.parentIndex,
+        selected.subStepIndex,
+        patch,
+      );
+    }
     if (selected.isConflictSubWorkflow) {
       return updateConflictStepInList(
         steps,
@@ -1932,7 +2406,7 @@ export function updateSelectedNodeStepInList(steps, selected, patch) {
 }
 
 /**
- * Moves whichever main, review, conflict, or manual step a resolved selected node targets.
+ * Moves whichever main, review, conflict, manual, or failure sub-workflow step a resolved selected node targets.
  * @param {Array<Record<string, any>>} steps
  * @param {Record<string, any> | null | undefined} selected
  * @param {number} delta
@@ -1956,6 +2430,14 @@ export function moveSelectedNodeStepInList(steps, selected, delta) {
       delta,
     );
   }
+  if (selected.kind === SELECTED_NODE_KIND.FAILURE_STEP) {
+    return moveFailureStepInList(
+      steps,
+      selected.parentIndex,
+      selected.index,
+      delta,
+    );
+  }
   if (selected.kind === SELECTED_NODE_KIND.CONFLICT_STEP) {
     return moveConflictStepInList(
       steps,
@@ -1968,7 +2450,7 @@ export function moveSelectedNodeStepInList(steps, selected, delta) {
 }
 
 /**
- * Removes whichever main, review, conflict, or manual step a resolved selected node targets.
+ * Removes whichever main, review, conflict, manual, or failure sub-workflow step a resolved selected node targets.
  * @param {Array<Record<string, any>>} steps
  * @param {Record<string, any> | null | undefined} selected
  */
@@ -1984,6 +2466,13 @@ export function removeSelectedNodeStepFromList(steps, selected) {
   }
   if (selected.kind === SELECTED_NODE_KIND.REVIEW_STEP) {
     return removeReviewStepFromList(
+      steps,
+      selected.parentIndex,
+      selected.index,
+    );
+  }
+  if (selected.kind === SELECTED_NODE_KIND.FAILURE_STEP) {
+    return removeFailureStepFromList(
       steps,
       selected.parentIndex,
       selected.index,

@@ -13,14 +13,36 @@ import { jsInstallStep } from "./jsInstall.js";
 import { jsScriptStep } from "./jsScript.js";
 import { makefileStep } from "./makefile.js";
 import { scriptStep } from "./script.js";
-import { WORKFLOW_STEP_TYPE } from "./shared.js";
+import {
+  isScriptStepType,
+  SCRIPT_STEP_TYPES,
+  WORKFLOW_STEP_TYPE,
+} from "./shared.js";
 import { updatePrDescriptionStep } from "./updatePrDescription.js";
 
 export {
   hasVisibleConflictSubWorkflow,
   hasVisibleReviewSubWorkflow,
+  isScriptStepType,
+  SCRIPT_STEP_TYPES,
   WORKFLOW_STEP_TYPE,
 };
+
+/**
+ * Returns whether a script step (`script`, `js_script`, `makefile`) should show its failure sub-workflow branch.
+ * @param {Record<string, any> | null | undefined} step
+ * @returns {boolean}
+ */
+export function hasVisibleFailureSubWorkflow(step) {
+  if (!step || !isScriptStepType(step.stepType)) {
+    return false;
+  }
+  return (
+    Boolean(step.failureSubWorkflowEnabled) ||
+    (Array.isArray(step.failureSubWorkflow) &&
+      step.failureSubWorkflow.length > 0)
+  );
+}
 
 /** @typedef {import("./shared.js").StepDefinition} StepDefinition */
 
@@ -79,6 +101,7 @@ export function summarizeWorkflowStep(step, opts = {}) {
  * Builds the list of valid workflow step options (including detected JS steps).
  * @param {{
  *   includeCreatePr: boolean,
+ *   includePrSubWorkflowSteps?: boolean,
  *   project?: Record<string, any> | null,
  *   context?: Record<string, any>,
  *   kind: string,
@@ -86,6 +109,7 @@ export function summarizeWorkflowStep(step, opts = {}) {
  */
 export function buildStepAddOptions({
   includeCreatePr,
+  includePrSubWorkflowSteps = !includeCreatePr,
   project = null,
   context = {},
   kind,
@@ -95,6 +119,13 @@ export function buildStepAddOptions({
       ? def.allowInMainWorkflow !== false
       : def.allowInReviewSubWorkflow;
     if (!allowedInScope) return false;
+    if (
+      !includeCreatePr &&
+      !includePrSubWorkflowSteps &&
+      def.stepType === WORKFLOW_STEP_TYPE.UPDATE_PR_DESCRIPTION
+    ) {
+      return false;
+    }
     return def.isSupportedForProject
       ? def.isSupportedForProject(project)
       : true;

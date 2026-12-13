@@ -37,6 +37,43 @@ pub(crate) fn resolve_worktree_cwd_path(
     Ok(target_dir.to_string_lossy().to_string())
 }
 
+const MAX_CAPTURED_SCRIPT_OUTPUT_BYTES: usize = 64 * 1024;
+
+fn append_captured_output(buf: &mut String, chunk: &str) {
+    if chunk.is_empty() {
+        return;
+    }
+    buf.push_str(chunk);
+    if buf.len() > MAX_CAPTURED_SCRIPT_OUTPUT_BYTES {
+        let mut trim_from = buf.len() - MAX_CAPTURED_SCRIPT_OUTPUT_BYTES;
+        while trim_from < buf.len() && !buf.is_char_boundary(trim_from) {
+            trim_from += 1;
+        }
+        buf.drain(..trim_from);
+    }
+}
+
+pub(crate) fn resolve_worktree_cwd_attempt(
+    runner: &WorkflowRunner,
+    task_id: i64,
+    item: &WorkflowExecutionStep,
+    worktree_path: &str,
+    raw_cwd: &str,
+    finish_on_failure: bool,
+) -> Result<String, String> {
+    match resolve_worktree_cwd_path(worktree_path, raw_cwd) {
+        Ok(path) => Ok(path),
+        Err(msg) => {
+            let log_line = format!("{msg}\n");
+            runner.emit_and_append_log(task_id, &item.step_key, &log_line);
+            if finish_on_failure {
+                runner.finish_step(task_id, &item.step_key, "failed", Some(&item.command));
+            }
+            Err(log_line)
+        }
+    }
+}
+
 pub(crate) fn resolve_worktree_cwd(
     runner: &WorkflowRunner,
     task_id: i64,
@@ -44,29 +81,37 @@ pub(crate) fn resolve_worktree_cwd(
     worktree_path: &str,
     raw_cwd: &str,
 ) -> Option<String> {
-    match resolve_worktree_cwd_path(worktree_path, raw_cwd) {
-        Ok(path) => Some(path),
-        Err(msg) => {
-            runner.emit_and_append_log(task_id, &item.step_key, &format!("{msg}\n"));
-            runner.finish_step(task_id, &item.step_key, "failed", Some(&item.command));
-            None
-        }
-    }
+    resolve_worktree_cwd_attempt(runner, task_id, item, worktree_path, raw_cwd, true).ok()
 }
 
-pub(crate) fn run_js_script_step(
+pub(crate) fn run_js_script_step_attempt(
     runner: &WorkflowRunner,
     task_id: i64,
     item: &WorkflowExecutionStep,
     worktree_path: &str,
     cfg: &workflow_spec::JsScriptStepConfig,
-) -> bool {
-    let Some(target_cwd) = resolve_worktree_cwd(runner, task_id, item, worktree_path, &cfg.cwd)
-    else {
-        return false;
+    finish_on_failure: bool,
+) -> (bool, String) {
+    let target_cwd = match resolve_worktree_cwd_attempt(
+        runner,
+        task_id,
+        item,
+        worktree_path,
+        &cfg.cwd,
+        finish_on_failure,
+    ) {
+        Ok(cwd) => cwd,
+        Err(err_output) => return (false, err_output),
     };
     let cmd = workflow_spec::build_js_script_shell_command(cfg);
-    run_shell_command_for_step(runner, task_id, &item.step_key, &target_cwd, &cmd)
+    run_shell_command_for_step_attempt(
+        runner,
+        task_id,
+        &item.step_key,
+        &target_cwd,
+        &cmd,
+        finish_on_failure,
+    )
 }
 
 pub(crate) fn run_js_install_step(
@@ -97,17 +142,42 @@ pub(crate) fn resolve_make_binary() -> Option<PathBuf> {
     })
 }
 
-fn fail_makefile_step(
+fn fail_makefile_step_attempt(
     runner: &WorkflowRunner,
     task_id: i64,
     item: &WorkflowExecutionStep,
     msg: &str,
-) -> bool {
-    runner.emit_and_append_log(task_id, &item.step_key, &format!("{msg}\n"));
-    runner.finish_step(task_id, &item.step_key, "failed", Some(&item.command));
-    false
+    finish_on_failure: bool,
+) -> (bool, String) {
+    let log_line = format!("{msg}\n");
+    runner.emit_and_append_log(task_id, &item.step_key, &log_line);
+    if finish_on_failure {
+        runner.finish_step(task_id, &item.step_key, "failed", Some(&item.command));
+    }
+    (false, log_line)
 }
 
+pub(crate) fn run_makefile_step_attempt(
+    runner: &WorkflowRunner,
+    task_id: i64,
+    item: &WorkflowExecutionStep,
+    worktree_path: &str,
+    cfg: &workflow_spec::MakefileStepConfig,
+    finish_on_failure: bool,
+) -> (bool, String) {
+    let make_bin = resolve_make_binary();
+    run_makefile_step_with_bin_attempt(
+        runner,
+        task_id,
+        item,
+        worktree_path,
+        cfg,
+        make_bin.as_deref(),
+        finish_on_failure,
+    )
+}
+
+#[cfg(test)]
 pub(crate) fn run_makefile_step(
     runner: &WorkflowRunner,
     task_id: i64,
@@ -115,17 +185,10 @@ pub(crate) fn run_makefile_step(
     worktree_path: &str,
     cfg: &workflow_spec::MakefileStepConfig,
 ) -> bool {
-    let make_bin = resolve_make_binary();
-    run_makefile_step_with_bin(
-        runner,
-        task_id,
-        item,
-        worktree_path,
-        cfg,
-        make_bin.as_deref(),
-    )
+    run_makefile_step_attempt(runner, task_id, item, worktree_path, cfg, true).0
 }
 
+#[cfg(test)]
 pub(crate) fn run_makefile_step_with_bin(
     runner: &WorkflowRunner,
     task_id: i64,
@@ -134,42 +197,66 @@ pub(crate) fn run_makefile_step_with_bin(
     cfg: &workflow_spec::MakefileStepConfig,
     make_bin: Option<&Path>,
 ) -> bool {
+    run_makefile_step_with_bin_attempt(runner, task_id, item, worktree_path, cfg, make_bin, true).0
+}
+
+pub(crate) fn run_makefile_step_with_bin_attempt(
+    runner: &WorkflowRunner,
+    task_id: i64,
+    item: &WorkflowExecutionStep,
+    worktree_path: &str,
+    cfg: &workflow_spec::MakefileStepConfig,
+    make_bin: Option<&Path>,
+    finish_on_failure: bool,
+) -> (bool, String) {
     let makefile_path = match workflow_spec::normalize_relative_makefile_path(
         &cfg.makefile_path,
         "Makefile step",
         0,
     ) {
         Ok(p) => p,
-        Err(err) => return fail_makefile_step(runner, task_id, item, &err),
+        Err(err) => {
+            return fail_makefile_step_attempt(runner, task_id, item, &err, finish_on_failure);
+        }
     };
 
     let target = cfg.target.trim();
     if target.is_empty() {
-        return fail_makefile_step(runner, task_id, item, "Makefile target cannot be empty.");
+        return fail_makefile_step_attempt(
+            runner,
+            task_id,
+            item,
+            "Makefile target cannot be empty.",
+            finish_on_failure,
+        );
     }
 
     let (rel_dir, filename) = workflow_spec::split_makefile_path(&makefile_path);
     let target_cwd = match resolve_worktree_cwd_path(worktree_path, rel_dir) {
         Ok(dir) => dir,
-        Err(err) => return fail_makefile_step(runner, task_id, item, &err),
+        Err(err) => {
+            return fail_makefile_step_attempt(runner, task_id, item, &err, finish_on_failure);
+        }
     };
 
     let makefile_full = Path::new(&target_cwd).join(filename);
     if !makefile_full.is_file() {
-        return fail_makefile_step(
+        return fail_makefile_step_attempt(
             runner,
             task_id,
             item,
             &format!("Makefile not found in worktree: {makefile_path}"),
+            finish_on_failure,
         );
     }
 
     let Some(bin) = make_bin.filter(|p| crate::coding_agents::is_executable_file(p)) else {
-        return fail_makefile_step(
+        return fail_makefile_step_attempt(
             runner,
             task_id,
             item,
             "GNU Make (`make`) is not available on the host system. Please install `make` and ensure it is in your PATH.",
+            finish_on_failure,
         );
     };
 
@@ -186,7 +273,14 @@ pub(crate) fn run_makefile_step_with_bin(
     };
     let cmd_label = workflow_spec::build_makefile_shell_command(&normalized_cfg);
     let command = build_login_shell_command(&target_cwd, &shell_cmd);
-    stream_command_for_step(runner, task_id, &item.step_key, &cmd_label, command)
+    stream_command_for_step_attempt(
+        runner,
+        task_id,
+        &item.step_key,
+        &cmd_label,
+        command,
+        finish_on_failure,
+    )
 }
 
 fn drain_utf8_prefix(pending: &mut Vec<u8>, flush_eof: bool) -> String {
@@ -282,28 +376,48 @@ pub(crate) fn run_shell_command_for_step(
     worktree_path: &str,
     cmd_label: &str,
 ) -> bool {
-    let command = build_login_shell_command(worktree_path, cmd_label);
-    stream_command_for_step(runner, task_id, step_key, cmd_label, command)
+    run_shell_command_for_step_attempt(runner, task_id, step_key, worktree_path, cmd_label, true).0
 }
 
-pub(crate) fn stream_command_for_step(
+pub(crate) fn run_shell_command_for_step_attempt(
+    runner: &WorkflowRunner,
+    task_id: i64,
+    step_key: &str,
+    worktree_path: &str,
+    cmd_label: &str,
+    finish_on_failure: bool,
+) -> (bool, String) {
+    let command = build_login_shell_command(worktree_path, cmd_label);
+    stream_command_for_step_attempt(
+        runner,
+        task_id,
+        step_key,
+        cmd_label,
+        command,
+        finish_on_failure,
+    )
+}
+
+pub(crate) fn stream_command_for_step_attempt(
     runner: &WorkflowRunner,
     task_id: i64,
     step_key: &str,
     cmd_label: &str,
     mut command: Command,
-) -> bool {
+    finish_on_failure: bool,
+) -> (bool, String) {
+    let mut captured_output = String::new();
     crate::process_registry::configure_process_group(&mut command);
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(err) => {
-            runner.emit_and_append_log(
-                task_id,
-                step_key,
-                &format!("\nFailed to start {cmd_label}: {err}\n"),
-            );
-            runner.finish_step(task_id, step_key, "failed", Some(cmd_label));
-            return false;
+            let line = format!("\nFailed to start {cmd_label}: {err}\n");
+            append_captured_output(&mut captured_output, &line);
+            runner.emit_and_append_log(task_id, step_key, &line);
+            if finish_on_failure {
+                runner.finish_step(task_id, step_key, "failed", Some(cmd_label));
+            }
+            return (false, captured_output);
         }
     };
     let _process_guard = runner.process_registry.register(child.id());
@@ -318,40 +432,39 @@ pub(crate) fn stream_command_for_step(
     drop(tx);
 
     while let Ok(chunk) = rx.recv() {
+        append_captured_output(&mut captured_output, &chunk);
         runner.emit_and_append_log(task_id, step_key, &chunk);
     }
 
     match child.wait() {
         Ok(status) if status.success() => {
-            runner.emit_and_append_log(
-                task_id,
-                step_key,
-                &format!("\nCompleted {cmd_label} (exit 0).\n"),
-            );
+            let line = format!("\nCompleted {cmd_label} (exit 0).\n");
+            append_captured_output(&mut captured_output, &line);
+            runner.emit_and_append_log(task_id, step_key, &line);
             runner.finish_step(task_id, step_key, "completed", Some(cmd_label));
-            true
+            (true, captured_output)
         }
         Ok(status) => {
             let code = status
                 .code()
                 .map(|c| c.to_string())
                 .unwrap_or_else(|| "signal".to_string());
-            runner.emit_and_append_log(
-                task_id,
-                step_key,
-                &format!("\n{cmd_label} failed with exit code {code}.\n"),
-            );
-            runner.finish_step(task_id, step_key, "failed", Some(cmd_label));
-            false
+            let line = format!("\n{cmd_label} failed with exit code {code}.\n");
+            append_captured_output(&mut captured_output, &line);
+            runner.emit_and_append_log(task_id, step_key, &line);
+            if finish_on_failure {
+                runner.finish_step(task_id, step_key, "failed", Some(cmd_label));
+            }
+            (false, captured_output)
         }
         Err(err) => {
-            runner.emit_and_append_log(
-                task_id,
-                step_key,
-                &format!("\nFailed waiting for {cmd_label}: {err}\n"),
-            );
-            runner.finish_step(task_id, step_key, "failed", Some(cmd_label));
-            false
+            let line = format!("\nFailed waiting for {cmd_label}: {err}\n");
+            append_captured_output(&mut captured_output, &line);
+            runner.emit_and_append_log(task_id, step_key, &line);
+            if finish_on_failure {
+                runner.finish_step(task_id, step_key, "failed", Some(cmd_label));
+            }
+            (false, captured_output)
         }
     }
 }
@@ -556,6 +669,8 @@ mod tests {
             mergeability_check_config: None,
             slack_notification: None,
             issue_update: None,
+            retry_limit: workflow_spec::DEFAULT_SCRIPT_RETRY_LIMIT,
+            failure_sub_workflow: Vec::new(),
         };
         (h, task_id, item)
     }
@@ -745,5 +860,20 @@ mod tests {
                 .logs
                 .contains("Makefile path must be a relative path inside the project")
         );
+    }
+
+    #[test]
+    fn test_append_captured_output_truncates_on_utf8_char_boundary() {
+        let mut buf = String::new();
+        // Fill past MAX_CAPTURED_SCRIPT_OUTPUT_BYTES with 4-byte emoji characters so naive byte slicing would panic
+        let chunk = "🚨".repeat(super::MAX_CAPTURED_SCRIPT_OUTPUT_BYTES / 4 + 100);
+        super::append_captured_output(&mut buf, &chunk);
+        assert!(buf.len() <= super::MAX_CAPTURED_SCRIPT_OUTPUT_BYTES);
+        assert!(buf.ends_with("🚨"));
+
+        // Appending a trailing ASCII marker preserves the latest output
+        super::append_captured_output(&mut buf, "TAIL_ERROR");
+        assert!(buf.len() <= super::MAX_CAPTURED_SCRIPT_OUTPUT_BYTES);
+        assert!(buf.ends_with("TAIL_ERROR"));
     }
 }

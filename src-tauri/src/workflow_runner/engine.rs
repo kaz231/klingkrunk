@@ -11,17 +11,19 @@ use super::pr_step::{
 use super::prompts::{
     format_pr_conflict_context, format_pr_review_comments_markdown, render_agent_prompt,
     render_manual_prompt_placeholders, render_pr_conflict_placeholders,
-    render_pr_review_placeholders,
+    render_pr_review_placeholders, render_script_output_placeholders,
 };
 use super::shell::{
-    run_js_install_step, run_js_script_step, run_makefile_step, run_shell_command_for_step,
+    run_js_install_step, run_js_script_step_attempt, run_makefile_step_attempt,
+    run_shell_command_for_step, run_shell_command_for_step_attempt,
 };
 use super::slack_step::{prepare_slack_notification_retry, run_slack_notification_sidekick};
 use super::{
     ClaudeHooksPreparer, LlmCompleter, PrRefreshTrigger, STEP_CONFLICT_PREFIX, STEP_MANUAL_PREFIX,
     STEP_PROJECT_SETUP, STEP_REVIEW_PREFIX, STEP_WORKFLOW_PREFIX, TaskStepLogEvent,
     TaskStepUpdatedEvent, TerminalSpawner, WorkflowEventSink, WorkflowMcpBridge, WorkflowRepo,
-    conflict_step_key, manual_step_key, review_step_key,
+    conflict_step_key, failure_entry_step_key, failure_sub_step_key, manual_step_key,
+    review_step_key,
 };
 use crate::{db, git, techs, telemetry, workflow_spec};
 use std::collections::{HashMap, VecDeque};
@@ -745,6 +747,43 @@ pub struct WorkflowExecutionStep {
     pub mergeability_check_config: Option<workflow_spec::MergeabilityCheckStepConfig>,
     pub slack_notification: Option<workflow_spec::SlackNotificationConfig>,
     pub issue_update: Option<workflow_spec::IssueUpdateConfig>,
+    pub retry_limit: u32,
+    pub failure_sub_workflow: Vec<workflow_spec::WorkflowStepInput>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+struct FailureLoopTaskMeta {
+    #[serde(default = "workflow_spec::default_script_retry_limit")]
+    retry_limit: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    failure_sub_workflow: Vec<workflow_spec::WorkflowStepInput>,
+}
+
+fn serialize_script_config_with_failure_loop<T: serde::Serialize>(
+    base: &T,
+    item: &WorkflowExecutionStep,
+) -> Result<Option<String>, String> {
+    let mut val = serde_json::to_value(base).map_err(|e| e.to_string())?;
+    if let Some(obj) = val.as_object_mut() {
+        obj.insert(
+            "retry_limit".to_string(),
+            serde_json::Value::Number(item.retry_limit.into()),
+        );
+        if !item.failure_sub_workflow.is_empty() {
+            let sub_val =
+                serde_json::to_value(&item.failure_sub_workflow).map_err(|e| e.to_string())?;
+            obj.insert("failure_sub_workflow".to_string(), sub_val);
+        }
+    }
+    serde_json::to_string(&val)
+        .map(Some)
+        .map_err(|e| e.to_string())
+}
+
+fn parse_failure_loop_meta(raw: Option<&str>) -> (u32, Vec<workflow_spec::WorkflowStepInput>) {
+    raw.and_then(|r| serde_json::from_str::<FailureLoopTaskMeta>(r).ok())
+        .map(|meta| (meta.retry_limit, meta.failure_sub_workflow))
+        .unwrap_or((workflow_spec::DEFAULT_SCRIPT_RETRY_LIMIT, Vec::new()))
 }
 
 pub(crate) fn serialize_step_config(
@@ -769,11 +808,10 @@ pub(crate) fn serialize_step_config(
             .transpose()
             .map_err(|e| e.to_string())
     } else if item.step_type == "js_script" {
-        item.js_script_config
-            .as_ref()
-            .map(serde_json::to_string)
-            .transpose()
-            .map_err(|e| e.to_string())
+        let Some(ref cfg) = item.js_script_config else {
+            return Ok(None);
+        };
+        serialize_script_config_with_failure_loop(cfg, item)
     } else if item.step_type == "js_install" {
         item.js_install_config
             .as_ref()
@@ -781,11 +819,10 @@ pub(crate) fn serialize_step_config(
             .transpose()
             .map_err(|e| e.to_string())
     } else if item.step_type == workflow_spec::STEP_TYPE_MAKEFILE {
-        item.makefile_config
-            .as_ref()
-            .map(serde_json::to_string)
-            .transpose()
-            .map_err(|e| e.to_string())
+        let Some(ref cfg) = item.makefile_config else {
+            return Ok(None);
+        };
+        serialize_script_config_with_failure_loop(cfg, item)
     } else if item.step_type == workflow_spec::STEP_TYPE_UPDATE_PR_DESCRIPTION {
         item.update_pr_description_config
             .as_ref()
@@ -816,12 +853,22 @@ pub(crate) fn serialize_step_config(
             .map(serde_json::to_string)
             .transpose()
             .map_err(|e| e.to_string())
-    } else {
+    } else if item.step_type == "ai_agent" {
         item.agent_config
             .as_ref()
             .map(serde_json::to_string)
             .transpose()
             .map_err(|e| e.to_string())
+    } else if item.step_type == "script"
+        && (!item.failure_sub_workflow.is_empty()
+            || item.retry_limit != workflow_spec::DEFAULT_SCRIPT_RETRY_LIMIT)
+    {
+        serialize_script_config_with_failure_loop(
+            &serde_json::json!({ "command": item.command }),
+            item,
+        )
+    } else {
+        Ok(None)
     }
 }
 
@@ -1053,6 +1100,8 @@ fn build_github_mcp_exec_step(
         mergeability_check_config: None,
         slack_notification,
         issue_update: None,
+        retry_limit: workflow_spec::DEFAULT_SCRIPT_RETRY_LIMIT,
+        failure_sub_workflow: Vec::new(),
     }
 }
 
@@ -1078,6 +1127,8 @@ fn build_commit_push_exec_step(
         mergeability_check_config: None,
         slack_notification,
         issue_update: None,
+        retry_limit: workflow_spec::DEFAULT_SCRIPT_RETRY_LIMIT,
+        failure_sub_workflow: Vec::new(),
     }
 }
 
@@ -1103,6 +1154,8 @@ fn build_create_pr_exec_step(
         mergeability_check_config: None,
         slack_notification,
         issue_update: None,
+        retry_limit: workflow_spec::DEFAULT_SCRIPT_RETRY_LIMIT,
+        failure_sub_workflow: Vec::new(),
     }
 }
 
@@ -1112,6 +1165,7 @@ fn build_js_script_exec_step(
     slack_notification: Option<workflow_spec::SlackNotificationConfig>,
 ) -> WorkflowExecutionStep {
     let command = step_command_from_subtitle(s, || workflow_spec::format_js_script_summary(&cfg));
+    let (retry_limit, failure_sub_workflow) = parse_failure_loop_meta(s.config_json.as_deref());
     WorkflowExecutionStep {
         step_key: s.step_key.clone(),
         step_type: "js_script".to_string(),
@@ -1128,6 +1182,8 @@ fn build_js_script_exec_step(
         mergeability_check_config: None,
         slack_notification,
         issue_update: None,
+        retry_limit,
+        failure_sub_workflow,
     }
 }
 
@@ -1153,6 +1209,8 @@ fn build_js_install_exec_step(
         mergeability_check_config: None,
         slack_notification,
         issue_update: None,
+        retry_limit: workflow_spec::DEFAULT_SCRIPT_RETRY_LIMIT,
+        failure_sub_workflow: Vec::new(),
     }
 }
 
@@ -1162,6 +1220,7 @@ fn build_makefile_exec_step(
     slack_notification: Option<workflow_spec::SlackNotificationConfig>,
 ) -> WorkflowExecutionStep {
     let command = step_command_from_subtitle(s, || workflow_spec::format_makefile_summary(&cfg));
+    let (retry_limit, failure_sub_workflow) = parse_failure_loop_meta(s.config_json.as_deref());
     WorkflowExecutionStep {
         step_key: s.step_key.clone(),
         step_type: workflow_spec::STEP_TYPE_MAKEFILE.to_string(),
@@ -1178,6 +1237,8 @@ fn build_makefile_exec_step(
         mergeability_check_config: None,
         slack_notification,
         issue_update: None,
+        retry_limit,
+        failure_sub_workflow,
     }
 }
 
@@ -1205,6 +1266,8 @@ fn build_update_pr_description_exec_step(
         mergeability_check_config: None,
         slack_notification,
         issue_update: None,
+        retry_limit: workflow_spec::DEFAULT_SCRIPT_RETRY_LIMIT,
+        failure_sub_workflow: Vec::new(),
     }
 }
 
@@ -1235,6 +1298,8 @@ fn build_mergeability_check_exec_step(
         mergeability_check_config: Some(cfg),
         slack_notification,
         issue_update: None,
+        retry_limit: workflow_spec::DEFAULT_SCRIPT_RETRY_LIMIT,
+        failure_sub_workflow: Vec::new(),
     }
 }
 
@@ -1260,6 +1325,8 @@ fn build_ai_agent_exec_step(
         mergeability_check_config: None,
         slack_notification,
         issue_update: None,
+        retry_limit: workflow_spec::DEFAULT_SCRIPT_RETRY_LIMIT,
+        failure_sub_workflow: Vec::new(),
     }
 }
 
@@ -1286,6 +1353,8 @@ fn build_issue_update_exec_step(
         mergeability_check_config: None,
         slack_notification,
         issue_update: Some(cfg),
+        retry_limit: workflow_spec::DEFAULT_SCRIPT_RETRY_LIMIT,
+        failure_sub_workflow: Vec::new(),
     }
 }
 
@@ -1422,6 +1491,7 @@ fn reconstruct_workflow_execution_step(
                         .map(str::trim)
                         .filter(|c| !c.is_empty())
                 {
+                    let (retry_limit, failure_sub_workflow) = parse_failure_loop_meta(Some(raw));
                     return Ok(Some(WorkflowExecutionStep {
                         step_key: s.step_key.clone(),
                         step_type: "script".to_string(),
@@ -1438,6 +1508,8 @@ fn reconstruct_workflow_execution_step(
                         mergeability_check_config: None,
                         slack_notification,
                         issue_update: None,
+                        retry_limit,
+                        failure_sub_workflow,
                     }));
                 }
             }
@@ -1462,6 +1534,8 @@ fn reconstruct_workflow_execution_step(
                     mergeability_check_config: None,
                     slack_notification,
                     issue_update: None,
+                    retry_limit: workflow_spec::DEFAULT_SCRIPT_RETRY_LIMIT,
+                    failure_sub_workflow: Vec::new(),
                 }))
             }
         }
@@ -1804,7 +1878,37 @@ where
         mergeability_check_config: None,
         slack_notification,
         issue_update: step.issue_update.clone(),
+        retry_limit: workflow_spec::DEFAULT_SCRIPT_RETRY_LIMIT,
+        failure_sub_workflow: Vec::new(),
     }
+}
+
+/// Converts configured `failure_sub_workflow` step inputs into execution steps for a failed script attempt,
+/// rendering task placeholders and `{script_output}` into AI Agent step prompts.
+pub fn build_failure_sub_workflow_execution_steps(
+    parent_step_key: &str,
+    task: &db::Task,
+    script_output: &str,
+    sub_steps: &[workflow_spec::WorkflowStepInput],
+) -> Vec<WorkflowExecutionStep> {
+    let render = |tpl: &str| tpl.to_string();
+    let render_ai = |tpl: &str| {
+        let with_task = render_agent_prompt(tpl, task);
+        render_script_output_placeholders(&with_task, script_output)
+    };
+    sub_steps
+        .iter()
+        .enumerate()
+        .map(|(idx, step)| {
+            build_sub_workflow_execution_step(
+                failure_sub_step_key(parent_step_key, idx + 1),
+                idx,
+                step,
+                &render,
+                &render_ai,
+            )
+        })
+        .collect()
 }
 
 /// Converts configured manual sub-workflow step inputs into execution steps for a triggered run,
@@ -1911,6 +2015,8 @@ pub fn build_conflict_sub_workflow_execution_steps(
         }),
         slack_notification: None,
         issue_update: None,
+        retry_limit: workflow_spec::DEFAULT_SCRIPT_RETRY_LIMIT,
+        failure_sub_workflow: Vec::new(),
     });
     steps
 }
@@ -2522,7 +2628,262 @@ impl WorkflowRunner {
         task_id: i64,
         worktree_path: &str,
         steps: Vec<WorkflowExecutionStep>,
-    ) {
+    ) -> bool {
+        self.execute_workflow_sequence_inner(task_id, worktree_path, steps)
+    }
+
+    fn run_script_attempt(
+        &self,
+        task_id: i64,
+        item: &WorkflowExecutionStep,
+        worktree_path: &str,
+        finish_on_failure: bool,
+    ) -> (bool, String) {
+        if item.step_type == "js_script" {
+            if let Some(ref cfg) = item.js_script_config {
+                run_js_script_step_attempt(
+                    self,
+                    task_id,
+                    item,
+                    worktree_path,
+                    cfg,
+                    finish_on_failure,
+                )
+            } else {
+                let msg = "Missing JS script step configuration.\n";
+                self.emit_and_append_log(task_id, &item.step_key, msg);
+                if finish_on_failure {
+                    self.finish_step(task_id, &item.step_key, "failed", Some(&item.command));
+                }
+                (false, msg.to_string())
+            }
+        } else if item.step_type == workflow_spec::STEP_TYPE_MAKEFILE {
+            if let Some(ref cfg) = item.makefile_config {
+                run_makefile_step_attempt(
+                    self,
+                    task_id,
+                    item,
+                    worktree_path,
+                    cfg,
+                    finish_on_failure,
+                )
+            } else {
+                let msg = "Missing Makefile step configuration.\n";
+                self.emit_and_append_log(task_id, &item.step_key, msg);
+                if finish_on_failure {
+                    self.finish_step(task_id, &item.step_key, "failed", Some(&item.command));
+                }
+                (false, msg.to_string())
+            }
+        } else {
+            run_shell_command_for_step_attempt(
+                self,
+                task_id,
+                &item.step_key,
+                worktree_path,
+                &item.command,
+                finish_on_failure,
+            )
+        }
+    }
+
+    fn run_failure_sub_workflow_try(
+        &self,
+        task_id: i64,
+        worktree_path: &str,
+        parent_item: &WorkflowExecutionStep,
+        try_number: u32,
+        script_output: &str,
+    ) -> bool {
+        let Ok(Some(task)) = self.repo.get_task(task_id) else {
+            return false;
+        };
+
+        let entry_key = failure_entry_step_key(&parent_item.step_key);
+        let subtitle = format!("Try {try_number} of {}", parent_item.retry_limit);
+        let entry_cfg = workflow_spec::FailureSubWorkflowStepConfig {
+            parent_step_key: parent_item.step_key.clone(),
+            try_count: try_number,
+            retry_limit: parent_item.retry_limit,
+            script_output: script_output.to_string(),
+        };
+        let Ok(entry_cfg_json) = serde_json::to_string(&entry_cfg) else {
+            return false;
+        };
+
+        let try_header = format!(
+            "[Try {try_number}/{}] '{}' failed; executing failure sub-workflow.\n",
+            parent_item.retry_limit, parent_item.title
+        );
+        let entry_logs = if try_number == 1 {
+            try_header
+        } else {
+            let existing = self
+                .repo
+                .list_task_steps(task_id)
+                .ok()
+                .and_then(|steps| steps.into_iter().find(|s| s.step_key == entry_key))
+                .map(|s| s.logs)
+                .unwrap_or_default();
+            if existing.is_empty() {
+                try_header
+            } else if existing.ends_with('\n') {
+                format!("{existing}\n{try_header}")
+            } else {
+                format!("{existing}\n\n{try_header}")
+            }
+        };
+
+        let entry_discard = [entry_key.clone()];
+        let entry_step = match self.discard_steps(task_id, Some(&entry_discard), || {
+            self.repo.upsert_task_step_with_config(
+                task_id,
+                &entry_key,
+                workflow_spec::STEP_TYPE_FAILURE_SUB_WORKFLOW,
+                "Failure Sub-Workflow",
+                db::STEP_STATUS_IN_PROGRESS,
+                Some(&subtitle),
+                &entry_logs,
+                Some(&entry_cfg_json),
+                try_number == 1,
+                false,
+            )
+        }) {
+            Ok(step) => step,
+            Err(_) => return false,
+        };
+        self.emit_step_updated(task_id, entry_step);
+
+        let sub_steps = build_failure_sub_workflow_execution_steps(
+            &parent_item.step_key,
+            &task,
+            script_output,
+            &parent_item.failure_sub_workflow,
+        );
+        let Ok(prepared) = prepare_workflow_steps(&sub_steps) else {
+            self.finish_step(task_id, &entry_key, db::STEP_STATUS_FAILED, Some(&subtitle));
+            return false;
+        };
+        let sub_keys: Vec<String> = sub_steps.iter().map(|s| s.step_key.clone()).collect();
+        let mut discard_keys: Vec<String> = Vec::with_capacity(prepared.len() * 2);
+        for prep in &prepared {
+            discard_keys.push(prep.step_key.clone());
+            if let Some(ref notify) = prep.slack_notify {
+                discard_keys.push(notify.notify_key.clone());
+            }
+            if let Some(ref upd) = prep.issue_update {
+                discard_keys.push(upd.step_key.clone());
+            }
+        }
+        let initialized_steps = match self.discard_steps(task_id, Some(&discard_keys), || {
+            self.repo
+                .retry_workflow_steps_tx(task_id, &prepared, &sub_keys)
+        }) {
+            Ok(steps) => steps,
+            Err(_) => {
+                self.finish_step(task_id, &entry_key, db::STEP_STATUS_FAILED, Some(&subtitle));
+                return false;
+            }
+        };
+        for s in &initialized_steps {
+            self.emit_step_updated(task_id, s.clone());
+        }
+
+        let sub_ok = self.execute_workflow_sequence_inner(task_id, worktree_path, sub_steps);
+        let final_status = if sub_ok {
+            db::STEP_STATUS_COMPLETED
+        } else {
+            db::STEP_STATUS_FAILED
+        };
+        self.finish_step(task_id, &entry_key, final_status, Some(&subtitle));
+        sub_ok
+    }
+
+    fn execute_script_step_with_retry_loop(
+        &self,
+        task_id: i64,
+        worktree_path: &str,
+        item: &WorkflowExecutionStep,
+    ) -> bool {
+        let has_failure_sub = !item.failure_sub_workflow.is_empty();
+        let mut retries_used: u32 = 0;
+
+        loop {
+            let can_retry_on_fail = has_failure_sub && retries_used < item.retry_limit;
+            let (attempt_ok, attempt_output) =
+                self.run_script_attempt(task_id, item, worktree_path, false);
+            if attempt_ok {
+                return true;
+            }
+            if !can_retry_on_fail {
+                if has_failure_sub && item.retry_limit > 0 {
+                    self.emit_and_append_log(
+                        task_id,
+                        &item.step_key,
+                        &format!(
+                            "\nRetry loop limit ({}) reached; marking step as failed.\n",
+                            item.retry_limit
+                        ),
+                    );
+                }
+                self.finish_step(
+                    task_id,
+                    &item.step_key,
+                    db::STEP_STATUS_FAILED,
+                    Some(&item.command),
+                );
+                return false;
+            }
+
+            retries_used += 1;
+            self.emit_and_append_log(
+                task_id,
+                &item.step_key,
+                &format!(
+                    "\n[Failure sub-workflow] Script failed; running failure sub-workflow (try {retries_used}/{})...\n",
+                    item.retry_limit
+                ),
+            );
+
+            let sub_ok = self.run_failure_sub_workflow_try(
+                task_id,
+                worktree_path,
+                item,
+                retries_used,
+                &attempt_output,
+            );
+            if !sub_ok {
+                self.emit_and_append_log(
+                    task_id,
+                    &item.step_key,
+                    "\nFailure sub-workflow failed; marking step as failed and stopping workflow.\n",
+                );
+                self.finish_step(
+                    task_id,
+                    &item.step_key,
+                    db::STEP_STATUS_FAILED,
+                    Some(&item.command),
+                );
+                return false;
+            }
+
+            self.emit_and_append_log(
+                task_id,
+                &item.step_key,
+                &format!(
+                    "\n--- Retrying {} (retry {retries_used}/{}) ---\n\n",
+                    item.command, item.retry_limit
+                ),
+            );
+        }
+    }
+
+    pub(crate) fn execute_workflow_sequence_inner(
+        &self,
+        task_id: i64,
+        worktree_path: &str,
+        steps: Vec<WorkflowExecutionStep>,
+    ) -> bool {
         let recorded_base_commit = self
             .repo
             .get_earliest_task_base_commit(task_id)
@@ -2536,7 +2897,7 @@ impl WorkflowRunner {
         for item in steps {
             match self.repo.get_task(task_id) {
                 Ok(Some(_)) => {}
-                Ok(None) | Err(_) => return,
+                Ok(None) | Err(_) => return false,
             }
 
             if item.step_type == workflow_spec::STEP_TYPE_ISSUE_UPDATE {
@@ -2585,14 +2946,14 @@ impl WorkflowRunner {
                 }
 
                 if !outcome.should_continue {
-                    break;
+                    return false;
                 }
 
                 if outcome.succeeded
                     && let Some(ref notif) = item.slack_notification
                 {
                     if !matches!(self.repo.get_task(task_id), Ok(Some(_))) {
-                        return;
+                        return false;
                     }
                     run_slack_notification_sidekick(
                         self,
@@ -2620,10 +2981,7 @@ impl WorkflowRunner {
                 format!("$ {}  (cwd: {})\n\n", item.command, worktree_path)
             };
 
-            let config_json = item
-                .agent_config
-                .as_ref()
-                .and_then(|c| serde_json::to_string(c).ok());
+            let config_json = serialize_step_config(&item).ok().flatten();
 
             let step_key_discard = [item.step_key.clone()];
             let updated = self.discard_steps(task_id, Some(&step_key_discard), || {
@@ -2642,7 +3000,7 @@ impl WorkflowRunner {
             });
             let step = match updated {
                 Ok(step) => step,
-                Err(_) => return,
+                Err(_) => return false,
             };
             self.emit_step_updated(task_id, step);
 
@@ -2710,18 +3068,6 @@ impl WorkflowRunner {
                     self.finish_step(task_id, &item.step_key, "failed", Some(&item.command));
                     false
                 }
-            } else if item.step_type == "js_script" {
-                if let Some(ref cfg) = item.js_script_config {
-                    run_js_script_step(self, task_id, &item, worktree_path, cfg)
-                } else {
-                    self.emit_and_append_log(
-                        task_id,
-                        &item.step_key,
-                        "Missing JS script step configuration.\n",
-                    );
-                    self.finish_step(task_id, &item.step_key, "failed", Some(&item.command));
-                    false
-                }
             } else if item.step_type == "js_install" {
                 if let Some(ref cfg) = item.js_install_config {
                     run_js_install_step(self, task_id, &item, worktree_path, cfg)
@@ -2730,18 +3076,6 @@ impl WorkflowRunner {
                         task_id,
                         &item.step_key,
                         "Missing JS install step configuration.\n",
-                    );
-                    self.finish_step(task_id, &item.step_key, "failed", Some(&item.command));
-                    false
-                }
-            } else if item.step_type == workflow_spec::STEP_TYPE_MAKEFILE {
-                if let Some(ref cfg) = item.makefile_config {
-                    run_makefile_step(self, task_id, &item, worktree_path, cfg)
-                } else {
-                    self.emit_and_append_log(
-                        task_id,
-                        &item.step_key,
-                        "Missing Makefile step configuration.\n",
                     );
                     self.finish_step(task_id, &item.step_key, "failed", Some(&item.command));
                     false
@@ -2770,6 +3104,8 @@ impl WorkflowRunner {
                     self.finish_step(task_id, &item.step_key, "failed", Some(&item.command));
                     false
                 }
+            } else if workflow_spec::is_script_step_type(&item.step_type) {
+                self.execute_script_step_with_retry_loop(task_id, worktree_path, &item)
             } else {
                 run_shell_command_for_step(
                     self,
@@ -2804,7 +3140,7 @@ impl WorkflowRunner {
 
             if let Some(ref issue_upd) = item.issue_update {
                 if !matches!(self.repo.get_task(task_id), Ok(Some(_))) {
-                    return;
+                    return false;
                 }
                 let parent_status = if ok { "completed" } else { "failed" };
                 let should_continue = run_issue_update_sidekick(
@@ -2815,19 +3151,19 @@ impl WorkflowRunner {
                     issue_upd,
                 );
                 if !should_continue {
-                    break;
+                    return false;
                 }
             }
 
             prev_step_status = Some(if ok { "completed" } else { "failed" }.to_string());
 
             if !ok {
-                break;
+                return false;
             }
 
             if let Some(ref notif) = item.slack_notification {
                 if !matches!(self.repo.get_task(task_id), Ok(Some(_))) {
-                    return;
+                    return false;
                 }
                 // Side-kick notification failures mark the notification step failed,
                 // but intentionally do NOT fail or halt the parent workflow.
@@ -2841,6 +3177,7 @@ impl WorkflowRunner {
                 );
             }
         }
+        true
     }
 }
 
@@ -2880,6 +3217,8 @@ mod tests {
             mergeability_check_config: None,
             slack_notification: None,
             issue_update: None,
+            retry_limit: workflow_spec::DEFAULT_SCRIPT_RETRY_LIMIT,
+            failure_sub_workflow: Vec::new(),
         };
 
         let mut gh = make_exec_step("github_mcp");
@@ -3018,6 +3357,8 @@ mod tests {
                     message_template: "Built {key}".to_string(),
                 }),
                 issue_update: None,
+                retry_limit: workflow_spec::DEFAULT_SCRIPT_RETRY_LIMIT,
+                failure_sub_workflow: Vec::new(),
             },
             WorkflowExecutionStep {
                 step_key: "workflow_step_2".to_string(),
@@ -3035,6 +3376,8 @@ mod tests {
                 mergeability_check_config: None,
                 slack_notification: None,
                 issue_update: None,
+                retry_limit: workflow_spec::DEFAULT_SCRIPT_RETRY_LIMIT,
+                failure_sub_workflow: Vec::new(),
             },
         ];
 
@@ -3118,6 +3461,8 @@ mod tests {
             mergeability_check_config: None,
             slack_notification: None,
             issue_update: None,
+            retry_limit: workflow_spec::DEFAULT_SCRIPT_RETRY_LIMIT,
+            failure_sub_workflow: Vec::new(),
         }];
         let prepared = prepare_workflow_steps(&retry_steps).unwrap();
         let step_keys = vec!["workflow_step_2".to_string()];
@@ -3422,6 +3767,8 @@ mod tests {
                 mergeability_check_config: None,
                 slack_notification: None,
                 issue_update: None,
+                retry_limit: workflow_spec::DEFAULT_SCRIPT_RETRY_LIMIT,
+                failure_sub_workflow: Vec::new(),
             },
             WorkflowExecutionStep {
                 step_key: "workflow_step_2".to_string(),
@@ -3444,6 +3791,8 @@ mod tests {
                     skip_if_failed: false,
                     status_condition: "completed".to_string(),
                 }),
+                retry_limit: workflow_spec::DEFAULT_SCRIPT_RETRY_LIMIT,
+                failure_sub_workflow: Vec::new(),
             },
         ];
 
@@ -3509,6 +3858,8 @@ mod tests {
                 mergeability_check_config: None,
                 slack_notification: None,
                 issue_update: None,
+                retry_limit: workflow_spec::DEFAULT_SCRIPT_RETRY_LIMIT,
+                failure_sub_workflow: Vec::new(),
             },
             WorkflowExecutionStep {
                 step_key: "workflow_step_2".to_string(),
@@ -3531,6 +3882,8 @@ mod tests {
                     skip_if_failed: false,
                     status_condition: "failed".to_string(),
                 }),
+                retry_limit: workflow_spec::DEFAULT_SCRIPT_RETRY_LIMIT,
+                failure_sub_workflow: Vec::new(),
             },
             WorkflowExecutionStep {
                 step_key: "workflow_step_3".to_string(),
@@ -3553,6 +3906,8 @@ mod tests {
                     skip_if_failed: false,
                     status_condition: String::new(),
                 }),
+                retry_limit: workflow_spec::DEFAULT_SCRIPT_RETRY_LIMIT,
+                failure_sub_workflow: Vec::new(),
             },
             WorkflowExecutionStep {
                 step_key: "workflow_step_4".to_string(),
@@ -3570,6 +3925,8 @@ mod tests {
                 mergeability_check_config: None,
                 slack_notification: None,
                 issue_update: None,
+                retry_limit: workflow_spec::DEFAULT_SCRIPT_RETRY_LIMIT,
+                failure_sub_workflow: Vec::new(),
             },
         ];
 
@@ -3811,6 +4168,8 @@ mod tests {
                     message_template: "Done {key}".to_string(),
                 }),
                 issue_update: None,
+                retry_limit: workflow_spec::DEFAULT_SCRIPT_RETRY_LIMIT,
+                failure_sub_workflow: Vec::new(),
             },
             WorkflowExecutionStep {
                 step_key: "workflow_step_2".to_string(),
@@ -3828,6 +4187,8 @@ mod tests {
                 mergeability_check_config: None,
                 slack_notification: None,
                 issue_update: None,
+                retry_limit: workflow_spec::DEFAULT_SCRIPT_RETRY_LIMIT,
+                failure_sub_workflow: Vec::new(),
             },
         ];
 
@@ -4294,6 +4655,8 @@ mod tests {
                     message_template: "Finished {step_label}".to_string(),
                 }),
                 issue_update: None,
+                retry_limit: workflow_spec::DEFAULT_SCRIPT_RETRY_LIMIT,
+                failure_sub_workflow: Vec::new(),
             },
             WorkflowExecutionStep {
                 step_key: "workflow_step_2".to_string(),
@@ -4319,6 +4682,8 @@ mod tests {
                 mergeability_check_config: None,
                 slack_notification: None,
                 issue_update: None,
+                retry_limit: workflow_spec::DEFAULT_SCRIPT_RETRY_LIMIT,
+                failure_sub_workflow: Vec::new(),
             },
             WorkflowExecutionStep {
                 step_key: "workflow_step_3".to_string(),
@@ -4341,6 +4706,8 @@ mod tests {
                 mergeability_check_config: None,
                 slack_notification: None,
                 issue_update: None,
+                retry_limit: workflow_spec::DEFAULT_SCRIPT_RETRY_LIMIT,
+                failure_sub_workflow: Vec::new(),
             },
         ];
 
@@ -4621,6 +4988,8 @@ mod tests {
                     message_template: "Should not send after delete".to_string(),
                 }),
                 issue_update: None,
+                retry_limit: workflow_spec::DEFAULT_SCRIPT_RETRY_LIMIT,
+                failure_sub_workflow: Vec::new(),
             },
             WorkflowExecutionStep {
                 step_key: "workflow_step_2".to_string(),
@@ -4638,6 +5007,8 @@ mod tests {
                 mergeability_check_config: None,
                 slack_notification: None,
                 issue_update: None,
+                retry_limit: workflow_spec::DEFAULT_SCRIPT_RETRY_LIMIT,
+                failure_sub_workflow: Vec::new(),
             },
         ];
 
@@ -4721,6 +5092,8 @@ mod tests {
                 mergeability_check_config: None,
                 slack_notification: None,
                 issue_update: None,
+                retry_limit: workflow_spec::DEFAULT_SCRIPT_RETRY_LIMIT,
+                failure_sub_workflow: Vec::new(),
             }]
         };
 
@@ -4883,6 +5256,8 @@ mod tests {
                     makefile_config: None,
                     slack_notification: None,
                     issue_update: None,
+                    retry_limit: None,
+                    failure_sub_workflow: Vec::new(),
                 },
                 workflow_spec::WorkflowStepInput {
                     step_type: "github_mcp".to_string(),
@@ -4904,6 +5279,8 @@ mod tests {
                     makefile_config: None,
                     slack_notification: None,
                     issue_update: None,
+                    retry_limit: None,
+                    failure_sub_workflow: Vec::new(),
                 },
             ],
             manual_sub_workflows: Vec::new(),
@@ -5077,6 +5454,8 @@ mod tests {
                     skip_if_failed: false,
                     status_condition: String::new(),
                 }),
+                retry_limit: workflow_spec::DEFAULT_SCRIPT_RETRY_LIMIT,
+                failure_sub_workflow: Vec::new(),
             },
             WorkflowExecutionStep {
                 step_key: "workflow_step_2".to_string(),
@@ -5094,6 +5473,8 @@ mod tests {
                 mergeability_check_config: None,
                 slack_notification: None,
                 issue_update: None,
+                retry_limit: workflow_spec::DEFAULT_SCRIPT_RETRY_LIMIT,
+                failure_sub_workflow: Vec::new(),
             },
         ];
         let prep1 = prepare_workflow_steps(&steps_stop).unwrap();
@@ -5149,6 +5530,8 @@ mod tests {
                     skip_if_failed: true,
                     status_condition: String::new(),
                 }),
+                retry_limit: workflow_spec::DEFAULT_SCRIPT_RETRY_LIMIT,
+                failure_sub_workflow: Vec::new(),
             },
             WorkflowExecutionStep {
                 step_key: "workflow_step_2".to_string(),
@@ -5166,6 +5549,8 @@ mod tests {
                 mergeability_check_config: None,
                 slack_notification: None,
                 issue_update: None,
+                retry_limit: workflow_spec::DEFAULT_SCRIPT_RETRY_LIMIT,
+                failure_sub_workflow: Vec::new(),
             },
         ];
         let prep2 = prepare_workflow_steps(&steps_continue).unwrap();
@@ -5244,6 +5629,8 @@ mod tests {
                                 makefile_config: None,
                                 slack_notification: None,
                                 issue_update: None,
+                                retry_limit: None,
+                                failure_sub_workflow: Vec::new(),
                             },
                             workflow_spec::WorkflowStepInput {
                                 step_type: "github_mcp".to_string(),
@@ -5276,6 +5663,8 @@ mod tests {
                                 makefile_config: None,
                                 slack_notification: None,
                                 issue_update: None,
+                                retry_limit: None,
+                                failure_sub_workflow: Vec::new(),
                             },
                         ],
                     },
@@ -5304,6 +5693,8 @@ mod tests {
                             makefile_config: None,
                             slack_notification: None,
                             issue_update: None,
+                            retry_limit: None,
+                            failure_sub_workflow: Vec::new(),
                         }],
                     },
                 ],
@@ -5528,6 +5919,8 @@ mod tests {
                 mergeability_check_config: None,
                 slack_notification: None,
                 issue_update: None,
+                retry_limit: workflow_spec::DEFAULT_SCRIPT_RETRY_LIMIT,
+                failure_sub_workflow: Vec::new(),
             },
             WorkflowExecutionStep {
                 step_key: "workflow_step_2".to_string(),
@@ -5545,6 +5938,8 @@ mod tests {
                 mergeability_check_config: None,
                 slack_notification: None,
                 issue_update: None,
+                retry_limit: workflow_spec::DEFAULT_SCRIPT_RETRY_LIMIT,
+                failure_sub_workflow: Vec::new(),
             },
         ];
 
@@ -5813,6 +6208,289 @@ mod tests {
     }
 
     #[test]
+    fn failure_sub_workflow_round_trips_config_and_renders_script_output() {
+        let task = super::super::test_fixtures::make_test_task();
+        let sub_steps = vec![workflow_spec::WorkflowStepInput {
+            step_type: "ai_agent".to_string(),
+            label: Some("Diagnose & Fix".to_string()),
+            command: String::new(),
+            config: Some(workflow_spec::AiAgentConfig {
+                agent: "claude".to_string(),
+                model: Some("sonnet".to_string()),
+                effort: None,
+                permission_mode: "default".to_string(),
+                sandbox: false,
+                interactive: false,
+                prompt: "Issue {key}: {title}\nFailure:\n{script_output}".to_string(),
+            }),
+            github_config: None,
+            commit_push_config: None,
+            create_pr_config: None,
+            update_pr_description_config: None,
+            js_script_config: None,
+            js_install_config: None,
+            makefile_config: None,
+            slack_notification: None,
+            issue_update: None,
+            retry_limit: None,
+            failure_sub_workflow: Vec::new(),
+        }];
+
+        // Script output containing `{key}` must NOT be expanded by task placeholder substitution.
+        let built = super::build_failure_sub_workflow_execution_steps(
+            "workflow_step_2",
+            &task,
+            "error in {key}: exit 1",
+            &sub_steps,
+        );
+        assert_eq!(built.len(), 1);
+        assert_eq!(built[0].step_key, "failure_workflow_step_2_step_1");
+        assert_eq!(built[0].title, "Diagnose & Fix");
+        assert_eq!(
+            built[0].agent_config.as_ref().unwrap().prompt,
+            "Issue SF-42: Fix login timeout\nFailure:\nerror in {key}: exit 1"
+        );
+
+        // Round-trip `retry_limit` and `failure_sub_workflow` through prepare_workflow_steps + reconstruct_retry_workflow_steps.
+        let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+        db::init_schema(&conn).unwrap();
+        let seeded = seed_setup_test_task(&conn);
+
+        let steps = vec![
+            WorkflowExecutionStep {
+                step_key: "workflow_step_1".to_string(),
+                step_type: "script".to_string(),
+                title: "Check".to_string(),
+                command: "cargo check".to_string(),
+                agent_config: None,
+                github_config: None,
+                commit_push_config: None,
+                create_pr_config: None,
+                update_pr_description_config: None,
+                js_script_config: None,
+                js_install_config: None,
+                makefile_config: None,
+                mergeability_check_config: None,
+                slack_notification: None,
+                issue_update: None,
+                retry_limit: 2,
+                failure_sub_workflow: sub_steps.clone(),
+            },
+            WorkflowExecutionStep {
+                step_key: "workflow_step_2".to_string(),
+                step_type: "makefile".to_string(),
+                title: "Make Test".to_string(),
+                command: "make test".to_string(),
+                agent_config: None,
+                github_config: None,
+                commit_push_config: None,
+                create_pr_config: None,
+                update_pr_description_config: None,
+                js_script_config: None,
+                js_install_config: None,
+                makefile_config: Some(workflow_spec::MakefileStepConfig {
+                    makefile_path: "Makefile".to_string(),
+                    target: "test".to_string(),
+                    args: String::new(),
+                }),
+                mergeability_check_config: None,
+                slack_notification: None,
+                issue_update: None,
+                retry_limit: 4,
+                failure_sub_workflow: sub_steps,
+            },
+        ];
+
+        let prepared = prepare_workflow_steps(&steps).unwrap();
+        start_workflow_steps_tx(&mut conn, seeded.id, &prepared).unwrap();
+        let persisted = db::list_task_steps(&conn, seeded.id).unwrap();
+        let reconstructed =
+            reconstruct_retry_workflow_steps(&persisted, Some("workflow_step_1")).unwrap();
+        assert_eq!(reconstructed.len(), 2);
+        assert_eq!(reconstructed[0].retry_limit, 2);
+        assert_eq!(reconstructed[0].failure_sub_workflow.len(), 1);
+        assert_eq!(reconstructed[1].retry_limit, 4);
+        assert_eq!(reconstructed[1].failure_sub_workflow.len(), 1);
+    }
+
+    #[test]
+    fn failure_sub_workflow_enforces_loop_limit_and_zero_retries() {
+        let tmp = crate::test_support::tempdir().unwrap();
+        let wt = tmp.path();
+        let wt_str = wt.to_str().unwrap();
+
+        // Case 1: retry_limit = 0 must not run failure sub-workflow and marks failed immediately.
+        let h0 = build_test_runner_harness();
+        let t0 = {
+            let conn = h0.conn.lock().unwrap();
+            seed_setup_test_task_with_path(&conn, wt_str).id
+        };
+        let sub_marker = wt.join("sub_ran.txt");
+        let zero_steps = vec![WorkflowExecutionStep {
+            step_key: "workflow_step_1".to_string(),
+            step_type: "script".to_string(),
+            title: "Always Fail".to_string(),
+            command: "echo fail_zero >&2; exit 1".to_string(),
+            agent_config: None,
+            github_config: None,
+            commit_push_config: None,
+            create_pr_config: None,
+            update_pr_description_config: None,
+            js_script_config: None,
+            js_install_config: None,
+            makefile_config: None,
+            mergeability_check_config: None,
+            slack_notification: None,
+            issue_update: None,
+            retry_limit: 0,
+            failure_sub_workflow: vec![workflow_spec::WorkflowStepInput {
+                step_type: "script".to_string(),
+                label: Some("Sub".to_string()),
+                command: format!("touch '{}'", sub_marker.display()),
+                config: None,
+                github_config: None,
+                commit_push_config: None,
+                create_pr_config: None,
+                update_pr_description_config: None,
+                js_script_config: None,
+                js_install_config: None,
+                makefile_config: None,
+                slack_notification: None,
+                issue_update: None,
+                retry_limit: None,
+                failure_sub_workflow: Vec::new(),
+            }],
+        }];
+        let prep0 = prepare_workflow_steps(&zero_steps).unwrap();
+        {
+            let mut conn = h0.conn.lock().unwrap();
+            start_workflow_steps_tx(&mut conn, t0, &prep0).unwrap();
+        }
+        assert!(!h0.runner.execute_workflow_sequence(t0, wt_str, zero_steps));
+        assert!(!sub_marker.exists());
+        {
+            let conn = h0.conn.lock().unwrap();
+            let steps = db::list_task_steps(&conn, t0).unwrap();
+            assert_eq!(steps.len(), 1);
+            assert_eq!(steps[0].status, "failed");
+        }
+
+        // Case 2: retry_limit = 2 runs script 3 times (1 initial + 2 retries) and failure sub-workflow 2 tries.
+        let h2 = build_test_runner_harness();
+        let t2 = {
+            let conn = h2.conn.lock().unwrap();
+            seed_setup_test_task_with_path(&conn, wt_str).id
+        };
+        let count_file = wt.join("script_runs.txt");
+        let sub_count_file = wt.join("sub_runs.txt");
+        let next_marker = wt.join("next_step_must_not_run.txt");
+        let limited_steps = vec![
+            WorkflowExecutionStep {
+                step_key: "workflow_step_1".to_string(),
+                step_type: "script".to_string(),
+                title: "Fail Always".to_string(),
+                command: format!(
+                    "echo run >> '{}'; echo broken >&2; exit 2",
+                    count_file.display()
+                ),
+                agent_config: None,
+                github_config: None,
+                commit_push_config: None,
+                create_pr_config: None,
+                update_pr_description_config: None,
+                js_script_config: None,
+                js_install_config: None,
+                makefile_config: None,
+                mergeability_check_config: None,
+                slack_notification: None,
+                issue_update: None,
+                retry_limit: 2,
+                failure_sub_workflow: vec![workflow_spec::WorkflowStepInput {
+                    step_type: "script".to_string(),
+                    label: Some("Attempt Fix".to_string()),
+                    command: format!("echo sub >> '{}'", sub_count_file.display()),
+                    config: None,
+                    github_config: None,
+                    commit_push_config: None,
+                    create_pr_config: None,
+                    update_pr_description_config: None,
+                    js_script_config: None,
+                    js_install_config: None,
+                    makefile_config: None,
+                    slack_notification: None,
+                    issue_update: None,
+                    retry_limit: None,
+                    failure_sub_workflow: Vec::new(),
+                }],
+            },
+            WorkflowExecutionStep {
+                step_key: "workflow_step_2".to_string(),
+                step_type: "script".to_string(),
+                title: "After".to_string(),
+                command: format!("touch '{}'", next_marker.display()),
+                agent_config: None,
+                github_config: None,
+                commit_push_config: None,
+                create_pr_config: None,
+                update_pr_description_config: None,
+                js_script_config: None,
+                js_install_config: None,
+                makefile_config: None,
+                mergeability_check_config: None,
+                slack_notification: None,
+                issue_update: None,
+                retry_limit: 3,
+                failure_sub_workflow: Vec::new(),
+            },
+        ];
+        let prep2 = prepare_workflow_steps(&limited_steps).unwrap();
+        {
+            let mut conn = h2.conn.lock().unwrap();
+            start_workflow_steps_tx(&mut conn, t2, &prep2).unwrap();
+        }
+        assert!(
+            !h2.runner
+                .execute_workflow_sequence(t2, wt_str, limited_steps)
+        );
+        assert!(!next_marker.exists());
+        assert_eq!(
+            std::fs::read_to_string(&count_file)
+                .unwrap()
+                .lines()
+                .count(),
+            3
+        );
+        assert_eq!(
+            std::fs::read_to_string(&sub_count_file)
+                .unwrap()
+                .lines()
+                .count(),
+            2
+        );
+
+        let conn = h2.conn.lock().unwrap();
+        let step1 = db::get_task_step(&conn, t2, "workflow_step_1")
+            .unwrap()
+            .unwrap();
+        assert_eq!(step1.status, "failed");
+        assert!(step1.logs.contains("Retry loop limit (2) reached"));
+        let entry = db::get_task_step(&conn, t2, "failure_workflow_step_1_step_0")
+            .unwrap()
+            .unwrap();
+        assert_eq!(entry.status, "completed");
+        assert_eq!(entry.subtitle.as_deref(), Some("Try 2 of 2"));
+        let parsed_entry: workflow_spec::FailureSubWorkflowStepConfig =
+            serde_json::from_str(entry.config_json.as_deref().unwrap()).unwrap();
+        assert_eq!(parsed_entry.try_count, 2);
+        assert_eq!(parsed_entry.retry_limit, 2);
+        assert!(parsed_entry.script_output.contains("broken"));
+        let step2 = db::get_task_step(&conn, t2, "workflow_step_2")
+            .unwrap()
+            .unwrap();
+        assert_eq!(step2.status, "pending");
+    }
+
+    #[test]
     fn conflict_sub_workflow_deduplicates_head_sha_renders_placeholder_and_checks_mergeability() {
         let tmp = crate::test_support::tempdir().unwrap();
         let bare = tmp.path().join("origin.git");
@@ -5885,6 +6563,8 @@ mod tests {
                     makefile_config: None,
                     slack_notification: None,
                     issue_update: None,
+                    retry_limit: None,
+                    failure_sub_workflow: Vec::new(),
                 }],
             };
             db::upsert_task_step_with_config(
@@ -5995,6 +6675,8 @@ mod tests {
                 makefile_config: None,
                 slack_notification: None,
                 issue_update: None,
+                retry_limit: None,
+                failure_sub_workflow: Vec::new(),
             }],
         );
         assert_eq!(built.len(), 2);

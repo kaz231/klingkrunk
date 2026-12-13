@@ -73,6 +73,10 @@ export function cloneWorkflowStepForInput(step) {
     makefile_config: cloneConfig(step?.makefile_config),
     slack_notification: cloneConfig(step?.slack_notification),
     issue_update: cloneConfig(step?.issue_update),
+    retry_limit: step?.retry_limit ?? null,
+    failure_sub_workflow: Array.isArray(step?.failure_sub_workflow)
+      ? step.failure_sub_workflow.map(cloneWorkflowStepForInput)
+      : [],
   };
 }
 

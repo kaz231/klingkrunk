@@ -13,7 +13,9 @@ import {
   DEFAULT_CUSTOM_PR_TEMPLATE,
   DEFAULT_LOCAL_MODEL_ID,
   DEFAULT_PR_PROMPT,
+  DEFAULT_SCRIPT_RETRY_LIMIT,
   DEFAULT_SLACK_TEMPLATE,
+  FAILURE_SUB_WORKFLOW_PLACEHOLDERS,
   GITHUB_MCP_TOOLS,
   GITHUB_NATIVE_ISSUE_STATUSES,
   GITHUB_REVIEW_EVENTS,
@@ -21,6 +23,7 @@ import {
   PROMPT_PLACEHOLDERS,
   SAMPLE_AI_BRANCH_TITLE,
   SAMPLE_ISSUE,
+  SCRIPT_OUTPUT_PLACEHOLDER,
   SLACK_PLACEHOLDERS,
   appendBranchPlaceholder,
   applyJsInstallCwdChange,
@@ -58,11 +61,13 @@ import {
   makeScriptStep,
   makeSlackNotification,
   moveStepInList,
+  parseScriptRetryLimit,
   resolveSelectedIssueStatus,
   resolveSelectedWorkflow,
   saveWorkflowRequest,
   serializeWorkflowSteps,
   toIntOrNull,
+  validateScriptRetryLimit,
 } from "./stepSchema.js";
 
 describe("stepSchema constants", () => {
@@ -628,6 +633,8 @@ describe("loadWorkflowSteps & serializeWorkflowSteps", () => {
       js_script_config: null,
       js_install_config: null,
       makefile_config: null,
+      retry_limit: 3,
+      failure_sub_workflow: [],
       slack_notification: { channel_id: "C1", message_template: "hi" },
       issue_update: {
         status: "In progress",
@@ -1515,6 +1522,8 @@ describe("CWD helpers, previews, and form utilities", () => {
         target: "run",
         args: "-j2",
       },
+      retry_limit: 3,
+      failure_sub_workflow: [],
       slack_notification: null,
       issue_update: null,
     });
@@ -1651,6 +1660,179 @@ describe("CWD helpers, previews, and form utilities", () => {
         base_branch: null,
       },
     });
+  });
+
+  it("supports failure_sub_workflow attachment, {script_output} constant, and retry limit validation", () => {
+    expect(DEFAULT_SCRIPT_RETRY_LIMIT).toBe(3);
+    expect(SCRIPT_OUTPUT_PLACEHOLDER).toBe("{script_output}");
+    expect(FAILURE_SUB_WORKFLOW_PLACEHOLDERS).toEqual(["{script_output}"]);
+
+    expect(parseScriptRetryLimit(undefined)).toEqual({ value: 3, error: null });
+    expect(parseScriptRetryLimit("")).toEqual({ value: 3, error: null });
+    expect(parseScriptRetryLimit("0")).toEqual({ value: 0, error: null });
+    expect(parseScriptRetryLimit(5)).toEqual({ value: 5, error: null });
+    expect(validateScriptRetryLimit(-1)).toBe(
+      "Retry limit cannot be negative.",
+    );
+    expect(validateScriptRetryLimit("-2")).toBe(
+      "Retry limit cannot be negative.",
+    );
+    expect(validateScriptRetryLimit(1.5)).toBe(
+      "Retry limit must be a non-negative whole number.",
+    );
+    expect(validateScriptRetryLimit("1.5")).toBe(
+      "Retry limit must be a non-negative whole number.",
+    );
+    expect(validateScriptRetryLimit("abc")).toBe(
+      "Retry limit must be a non-negative whole number.",
+    );
+
+    const hydrated = loadWorkflowSteps([
+      {
+        step_type: "script",
+        label: "Run tests",
+        command: "cargo test",
+        retry_limit: 4,
+        failure_sub_workflow: [
+          {
+            step_type: "ai_agent",
+            label: "Auto-fix",
+            config: {
+              agent: "claude",
+              model: "sonnet",
+              effort: "high",
+              permission_mode: "acceptEdits",
+              sandbox: false,
+              interactive: false,
+              prompt: "Fix error:\n{script_output}",
+            },
+          },
+        ],
+      },
+      {
+        step_type: "js_script",
+        label: "Unit tests",
+        js_script_config: {
+          package_manager: "pnpm",
+          script: "test",
+          cwd: ".",
+          args: "",
+        },
+        retry_limit: null,
+        failure_sub_workflow: [],
+      },
+      {
+        step_type: "makefile",
+        label: "Check",
+        makefile_config: {
+          makefile_path: "Makefile",
+          target: "check",
+          args: "",
+        },
+        retry_limit: 2,
+        failure_sub_workflow: [],
+      },
+    ]);
+
+    expect(hydrated[0].retryLimit).toBe(4);
+    expect(hydrated[0].failureSubWorkflow).toHaveLength(1);
+    expect(hydrated[1].retryLimit).toBe(3);
+    expect(hydrated[2].retryLimit).toBe(2);
+
+    expect(
+      getWorkflowValidationError({
+        name: "Recovery Flow",
+        branchTemplate: "{key}",
+        steps: hydrated,
+      }),
+    ).toBeNull();
+    expect(
+      canSaveWorkflow({
+        name: "Recovery Flow",
+        branchTemplate: "{key}",
+        steps: hydrated,
+      }),
+    ).toBe(true);
+
+    // Reject negative / non-integer retry limits on script steps
+    const negativeForm = {
+      name: "Recovery Flow",
+      branchTemplate: "{key}",
+      steps: [{ ...hydrated[0], retryLimit: "-1" }],
+    };
+    expect(getWorkflowValidationError(negativeForm)).toBe(
+      "Retry limit cannot be negative.",
+    );
+    expect(canSaveWorkflow(negativeForm)).toBe(false);
+
+    const nonIntegerForm = {
+      name: "Recovery Flow",
+      branchTemplate: "{key}",
+      steps: [{ ...hydrated[1], retryLimit: "2.5" }],
+    };
+    expect(getWorkflowValidationError(nonIntegerForm)).toBe(
+      "Retry limit must be a non-negative whole number.",
+    );
+    expect(canSaveWorkflow(nonIntegerForm)).toBe(false);
+
+    // Reject create_pull_request and update_pr_description inside failure_sub_workflow
+    const badPrSubStepForm = {
+      name: "Recovery Flow",
+      branchTemplate: "{key}",
+      steps: [
+        {
+          ...hydrated[2],
+          failureSubWorkflow: [makeCreatePrStep("PR", {}, {})],
+        },
+      ],
+    };
+    expect(getWorkflowValidationError(badPrSubStepForm)).toBe(
+      "Failure sub-workflows cannot include Create PR or Update PR Description steps.",
+    );
+    expect(canSaveWorkflow(badPrSubStepForm)).toBe(false);
+
+    // Reject attaching failureSubWorkflow onto non-script steps
+    const nonScriptAttached = {
+      name: "Bad Flow",
+      branchTemplate: "{key}",
+      steps: [
+        {
+          ...makeAiAgentStep("Impl", { prompt: "x" }),
+          failureSubWorkflow: [makeScriptStep("Fix", "echo fix")],
+        },
+      ],
+    };
+    expect(getWorkflowValidationError(nonScriptAttached)).toBe(
+      "Only script, npm/pnpm script, and Makefile steps support failure sub-workflows.",
+    );
+
+    const serialized = serializeWorkflowSteps(hydrated);
+    expect(serialized[0]).toMatchObject({
+      step_type: "script",
+      retry_limit: 4,
+    });
+    expect(serialized[0].failure_sub_workflow).toHaveLength(1);
+    expect(serialized[0].failure_sub_workflow[0].config.prompt).toBe(
+      "Fix error:\n{script_output}",
+    );
+    expect(serialized[1].retry_limit).toBe(3);
+    expect(serialized[2].retry_limit).toBe(2);
+  });
+
+  it("handles parseScriptRetryLimit edge cases (null, whitespace, -0, NaN, Infinity, > u32::MAX)", () => {
+    expect(parseScriptRetryLimit(null)).toEqual({ value: 3, error: null });
+    expect(parseScriptRetryLimit("   ")).toEqual({ value: 3, error: null });
+    expect(Object.is(parseScriptRetryLimit("-0").value, 0)).toBe(true);
+    expect(parseScriptRetryLimit("-0").error).toBeNull();
+    expect(parseScriptRetryLimit(Number.NaN).error).toBe(
+      "Retry limit must be a non-negative whole number.",
+    );
+    expect(parseScriptRetryLimit(Number.POSITIVE_INFINITY).error).toBe(
+      "Retry limit must be a non-negative whole number.",
+    );
+    expect(parseScriptRetryLimit(4294967296).error).toBe(
+      "Retry limit must fit within a 32-bit unsigned integer.",
+    );
   });
 
   it("creates, loads, validates, and serializes standalone issue_update steps and rejects them in sub-workflows", () => {

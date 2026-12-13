@@ -123,6 +123,8 @@ import { invoke } from "@tauri-apps/api/core";
  * @property {MakefileStepConfig | null} [makefile_config]
  * @property {SlackNotificationConfig | null} [slack_notification]
  * @property {IssueUpdateConfig | null} [issue_update]
+ * @property {number | null} [retry_limit]
+ * @property {WorkflowStepInput[]} [failure_sub_workflow]
  */
 
 /**
@@ -143,6 +145,8 @@ import { invoke } from "@tauri-apps/api/core";
  * @property {MakefileStepConfig | null} [makefile_config]
  * @property {SlackNotificationConfig | null} slack_notification
  * @property {IssueUpdateConfig | null} [issue_update]
+ * @property {number | null} [retry_limit]
+ * @property {WorkflowStepInput[]} [failure_sub_workflow]
  */
 
 /**

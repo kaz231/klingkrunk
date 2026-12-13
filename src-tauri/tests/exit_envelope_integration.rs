@@ -300,6 +300,8 @@ fn make_step(
         mergeability_check_config: None,
         slack_notification: None,
         issue_update: None,
+        retry_limit: klingkrunk_app_lib::workflow_spec::DEFAULT_SCRIPT_RETRY_LIMIT,
+        failure_sub_workflow: Vec::new(),
     };
     (step, cfg)
 }

@@ -16,15 +16,21 @@ import {
   ADD_ELEMENT_KIND,
   ADD_MAIN_NODE_ID,
   ADD_TARGET_KIND,
+  addFailureNodeId,
   addReviewNodeId,
   addStepNodeId,
   applyAddOption,
   buildWorkflowGraph,
+  failureStepNodeId,
+  failureTriggerNodeId,
   getAddableOptionsForTarget,
   getSelectedNodeTitle,
   issueUpdateNodeId,
+  moveFailureStepInList,
   moveReviewStepInList,
   moveSelectedNodeStepInList,
+  removeFailureStepFromList,
+  removeFailureSubWorkflowInList,
   removeReviewStepFromList,
   removeReviewSubWorkflowInList,
   removeSelectedNodeStepFromList,
@@ -276,6 +282,7 @@ describe("workflowGraph", () => {
     expect(scriptOpts.attachmentOptions.map((o) => o.kind)).toEqual([
       ADD_ELEMENT_KIND.SLACK_NOTIFICATION,
       ADD_ELEMENT_KIND.ISSUE_UPDATE,
+      ADD_ELEMENT_KIND.FAILURE_SUB_WORKFLOW,
     ]);
     expect(scriptOpts.attachmentOptions[1].label).toBe("Jira Issue Update");
 
@@ -687,6 +694,96 @@ describe("workflowGraph", () => {
     expect(triggers[0].data.isValid).toBe(false);
     expect(triggers[1].data.nameRequired).toBe(true);
     expect(triggers[1].data.isValid).toBe(false);
+  });
+
+  it("supports attaching, extending, configuring, and removing failure sub-workflows on script steps", () => {
+    const scriptStep = makeScriptStep("Tests", "cargo test", { localKey: 70 });
+    const afterTrigger = applyAddOption({
+      steps: [scriptStep],
+      target: { kind: ADD_TARGET_KIND.STEP, stepLocalKey: 70 },
+      option: { kind: ADD_ELEMENT_KIND.FAILURE_SUB_WORKFLOW },
+      context: baseContext,
+    });
+    expect(afterTrigger.selectedNodeId).toBe(failureTriggerNodeId(70));
+    expect(afterTrigger.steps[0].failureSubWorkflowEnabled).toBe(true);
+
+    // Filter out create_pull_request and update_pr_description inside failure sub-workflows
+    const addFailureOpts = getAddableOptionsForTarget({
+      target: { kind: ADD_TARGET_KIND.FAILURE_END, parentLocalKey: 70 },
+      form: { branchTemplate: "{key}", steps: afterTrigger.steps },
+      project: baseProject,
+      context: baseContext,
+    });
+    const addTypes = addFailureOpts.stepOptions.map((o) => o.stepType);
+    expect(addTypes).not.toContain(WORKFLOW_STEP_TYPE.CREATE_PULL_REQUEST);
+    expect(addTypes).not.toContain(WORKFLOW_STEP_TYPE.UPDATE_PR_DESCRIPTION);
+    expect(addTypes).toContain("ai_agent");
+
+    const afterFirst = applyAddOption({
+      steps: afterTrigger.steps,
+      target: { kind: ADD_TARGET_KIND.FAILURE_END, parentLocalKey: 70 },
+      option: { kind: ADD_ELEMENT_KIND.FAILURE_STEP, stepType: "ai_agent" },
+      context: baseContext,
+    });
+    const afterSecond = applyAddOption({
+      steps: afterFirst.steps,
+      target: { kind: ADD_TARGET_KIND.FAILURE_END, parentLocalKey: 70 },
+      option: { kind: ADD_ELEMENT_KIND.FAILURE_STEP, stepType: "script" },
+      context: baseContext,
+    });
+
+    const subSteps = afterSecond.steps[0].failureSubWorkflow;
+    expect(subSteps).toHaveLength(2);
+
+    const graph = buildWorkflowGraph({
+      form: { branchTemplate: "{key}", steps: afterSecond.steps },
+      project: baseProject,
+      context: baseContext,
+    });
+    expect(
+      graph.nodes.find((n) => n.id === failureTriggerNodeId(70))?.data,
+    ).toMatchObject({ retryLimit: 3, subStepCount: 2, isValid: true });
+    expect(
+      graph.nodes.find(
+        (n) => n.id === failureStepNodeId(70, subSteps[0].localKey),
+      )?.data,
+    ).toMatchObject({ badge: "F1", isFailureSubWorkflow: true });
+    expect(
+      graph.nodes.find((n) => n.id === addFailureNodeId(70))?.data.testId,
+    ).toBe("workflow-add-node-failure");
+    expect(
+      graph.edges.some((e) => e.type === WORKFLOW_EDGE_TYPE.FAILURE_BRANCH),
+    ).toBe(true);
+    expect(
+      graph.edges.some((e) => e.type === WORKFLOW_EDGE_TYPE.FAILURE_SEQUENCE),
+    ).toBe(true);
+
+    // Resolve and mutate selected trigger & failure step
+    const form = { branchTemplate: "{key}", steps: afterSecond.steps };
+    const selectedTrigger = resolveSelectedNode(form, failureTriggerNodeId(70));
+    expect(selectedTrigger?.kind).toBe(SELECTED_NODE_KIND.FAILURE_TRIGGER);
+    expect(getSelectedNodeTitle(selectedTrigger)).toBe("Failure Sub-Workflow");
+
+    const selectedSub = resolveSelectedNode(
+      form,
+      failureStepNodeId(70, subSteps[0].localKey),
+    );
+    expect(selectedSub?.kind).toBe(SELECTED_NODE_KIND.FAILURE_STEP);
+
+    const updated = updateSelectedNodeStepInList(form.steps, selectedSub, {
+      label: "Fix failures",
+    });
+    expect(updated[0].failureSubWorkflow[0].label).toBe("Fix failures");
+
+    const moved = moveFailureStepInList(updated, 0, 0, 1);
+    expect(moved[0].failureSubWorkflow[1].label).toBe("Fix failures");
+
+    const removedStep = removeFailureStepFromList(moved, 0, 1);
+    expect(removedStep[0].failureSubWorkflow).toHaveLength(1);
+
+    const removedSubWf = removeFailureSubWorkflowInList(removedStep, 0);
+    expect(removedSubWf[0].failureSubWorkflowEnabled).toBe(false);
+    expect(removedSubWf[0].failureSubWorkflow).toEqual([]);
   });
 
   it("supports adding, laying out, and removing conflict sub-workflow branches while blocking nested PR steps", () => {

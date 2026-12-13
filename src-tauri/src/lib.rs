@@ -334,6 +334,10 @@ async fn create_task(
                     mergeability_check_config: None,
                     slack_notification: step.slack_notification,
                     issue_update: step.issue_update,
+                    retry_limit: step
+                        .retry_limit
+                        .unwrap_or(workflow_spec::DEFAULT_SCRIPT_RETRY_LIMIT),
+                    failure_sub_workflow: step.failure_sub_workflow,
                 }
             })
             .collect();

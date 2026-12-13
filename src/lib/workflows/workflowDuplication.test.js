@@ -129,6 +129,8 @@ describe("cloneWorkflowStepForInput", () => {
             message_template: "Reviewed {pr_url}",
           },
           issue_update: null,
+          retry_limit: null,
+          failure_sub_workflow: [],
         },
       ],
     });
@@ -255,6 +257,8 @@ describe("buildDuplicateWorkflowPayload", () => {
           makefile_config: null,
           slack_notification: null,
           issue_update: null,
+          retry_limit: null,
+          failure_sub_workflow: [],
         },
         {
           step_type: "script",
@@ -270,6 +274,8 @@ describe("buildDuplicateWorkflowPayload", () => {
           makefile_config: null,
           slack_notification: null,
           issue_update: null,
+          retry_limit: null,
+          failure_sub_workflow: [],
         },
         {
           step_type: "js_script",
@@ -290,6 +296,8 @@ describe("buildDuplicateWorkflowPayload", () => {
           makefile_config: null,
           slack_notification: null,
           issue_update: null,
+          retry_limit: null,
+          failure_sub_workflow: [],
         },
       ],
     });
@@ -371,9 +379,56 @@ describe("duplicateWorkflowRequest", () => {
           makefile_config: null,
           slack_notification: null,
           issue_update: null,
+          retry_limit: null,
+          failure_sub_workflow: [],
         },
       ],
     });
+  });
+
+  it("deep-clones script retry_limit and failure_sub_workflow without sharing references", () => {
+    const original = {
+      id: 40,
+      workflow_id: 10,
+      step_order: 0,
+      step_type: "script",
+      label: "Run tests",
+      command: "cargo test",
+      retry_limit: 4,
+      failure_sub_workflow: [
+        {
+          id: 41,
+          workflow_id: 10,
+          step_order: 0,
+          parent_step_id: 40,
+          step_type: "ai_agent",
+          label: "Repair",
+          command: "",
+          config: {
+            agent: "claude",
+            model: "sonnet",
+            effort: "high",
+            permission_mode: "acceptEdits",
+            sandbox: false,
+            interactive: false,
+            prompt: "Fix:\n{script_output}",
+          },
+        },
+      ],
+    };
+
+    const cloned = cloneWorkflowStepForInput(original);
+    expect(cloned.retry_limit).toBe(4);
+    expect(cloned.failure_sub_workflow).toHaveLength(1);
+    expect(cloned.failure_sub_workflow[0]).not.toHaveProperty("id");
+    expect(cloned.failure_sub_workflow[0].config.prompt).toBe(
+      "Fix:\n{script_output}",
+    );
+
+    cloned.failure_sub_workflow[0].config.prompt = "Mutated";
+    expect(original.failure_sub_workflow[0].config.prompt).toBe(
+      "Fix:\n{script_output}",
+    );
   });
 
   it("deep-clones create_pr_config.conflict_sub_workflow independently of the original step", () => {

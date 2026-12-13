@@ -12,6 +12,7 @@
   import FlowAutoFit from "../FlowAutoFit.svelte";
   import { WORKFLOW_EDGE_TYPE, WORKFLOW_NODE_TYPE } from "./workflowGraph.js";
   import WorkflowConflictTriggerNode from "./WorkflowConflictTriggerNode.svelte";
+  import WorkflowFailureTriggerNode from "./WorkflowFailureTriggerNode.svelte";
   import WorkflowIssueUpdateNode from "./WorkflowIssueUpdateNode.svelte";
   import WorkflowManualTriggerNode from "./WorkflowManualTriggerNode.svelte";
   import WorkflowReviewTriggerNode from "./WorkflowReviewTriggerNode.svelte";
@@ -27,6 +28,7 @@
     [WORKFLOW_NODE_TYPE.REVIEW_TRIGGER]: WorkflowReviewTriggerNode,
     [WORKFLOW_NODE_TYPE.CONFLICT_TRIGGER]: WorkflowConflictTriggerNode,
     [WORKFLOW_NODE_TYPE.MANUAL_TRIGGER]: WorkflowManualTriggerNode,
+    [WORKFLOW_NODE_TYPE.FAILURE_TRIGGER]: WorkflowFailureTriggerNode,
     [WORKFLOW_NODE_TYPE.ADD_NODE]: WorkflowAddNode,
   };
 
@@ -39,6 +41,8 @@
     [WORKFLOW_EDGE_TYPE.CONFLICT_SEQUENCE]: SmoothStepEdge,
     [WORKFLOW_EDGE_TYPE.MANUAL_BRANCH]: SmoothStepEdge,
     [WORKFLOW_EDGE_TYPE.MANUAL_SEQUENCE]: SmoothStepEdge,
+    [WORKFLOW_EDGE_TYPE.FAILURE_BRANCH]: SmoothStepEdge,
+    [WORKFLOW_EDGE_TYPE.FAILURE_SEQUENCE]: SmoothStepEdge,
     [WORKFLOW_EDGE_TYPE.ADD]: SmoothStepEdge,
   };
 
@@ -178,6 +182,12 @@
   [data-testid="workflow-flow-canvas"]
     :global(.workflow-edge--manual_sequence) {
     --xy-edge-stroke: var(--ui-accent-border);
+  }
+
+  [data-testid="workflow-flow-canvas"] :global(.workflow-edge--failure_branch),
+  [data-testid="workflow-flow-canvas"]
+    :global(.workflow-edge--failure_sequence) {
+    --xy-edge-stroke: var(--ui-status-danger-border);
   }
 
   [data-testid="workflow-flow-canvas"] :global(.workflow-edge--add path) {

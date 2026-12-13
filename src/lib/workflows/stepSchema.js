@@ -11,7 +11,7 @@ import {
   CLAUDE_PERMISSION_MODES,
   LOCAL_LLM_AGENT,
 } from "../codingAgents.js";
-import { WORKFLOW_STEP_TYPE } from "./steps/shared.js";
+import { isScriptStepType, WORKFLOW_STEP_TYPE } from "./steps/shared.js";
 
 export { CLAUDE_EFFORTS, CLAUDE_MODELS };
 export const PERMISSION_MODES = CLAUDE_PERMISSION_MODES;
@@ -75,11 +75,102 @@ export const MANUAL_PROMPT_PLACEHOLDER = "{prompt}";
 
 export const MANUAL_SUB_WORKFLOW_PLACEHOLDERS = [MANUAL_PROMPT_PLACEHOLDER];
 
+export const DEFAULT_SCRIPT_RETRY_LIMIT = 3;
+
+export const SCRIPT_OUTPUT_PLACEHOLDER = "{script_output}";
+
+export const FAILURE_SUB_WORKFLOW_PLACEHOLDERS = [SCRIPT_OUTPUT_PLACEHOLDER];
+
 export const CONFLICT_CONTEXT_PLACEHOLDER = "{conflict_context}";
 
 export const CONFLICT_SUB_WORKFLOW_PLACEHOLDERS = [
   CONFLICT_CONTEXT_PLACEHOLDER,
 ];
+
+const MAX_U32 = 0xffffffff;
+
+/**
+ * Parse and validate a script step retry limit.
+ * Empty/nullish values default to {@link DEFAULT_SCRIPT_RETRY_LIMIT}.
+ * @param {unknown} raw
+ * @param {number} [defaultValue]
+ * @returns {{ value: number, error: string | null }}
+ */
+export function parseScriptRetryLimit(
+  raw,
+  defaultValue = DEFAULT_SCRIPT_RETRY_LIMIT,
+) {
+  if (raw === undefined || raw === null) {
+    return { value: defaultValue, error: null };
+  }
+  if (typeof raw === "number") {
+    if (!Number.isFinite(raw) || !Number.isInteger(raw)) {
+      return {
+        value: defaultValue,
+        error: "Retry limit must be a non-negative whole number.",
+      };
+    }
+    if (raw < 0) {
+      return { value: defaultValue, error: "Retry limit cannot be negative." };
+    }
+    if (raw > MAX_U32) {
+      return {
+        value: defaultValue,
+        error: "Retry limit must fit within a 32-bit unsigned integer.",
+      };
+    }
+    return { value: raw, error: null };
+  }
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (!trimmed) {
+      return { value: defaultValue, error: null };
+    }
+    if (!/^-?\d+$/.test(trimmed)) {
+      return {
+        value: defaultValue,
+        error: "Retry limit must be a non-negative whole number.",
+      };
+    }
+    const parsed = Number(trimmed);
+    if (!Number.isSafeInteger(parsed)) {
+      return {
+        value: defaultValue,
+        error: "Retry limit must fit within a 32-bit unsigned integer.",
+      };
+    }
+    if (parsed < 0) {
+      return { value: defaultValue, error: "Retry limit cannot be negative." };
+    }
+    if (parsed > MAX_U32) {
+      return {
+        value: defaultValue,
+        error: "Retry limit must fit within a 32-bit unsigned integer.",
+      };
+    }
+    return { value: parsed === 0 ? 0 : parsed, error: null };
+  }
+  return {
+    value: defaultValue,
+    error: "Retry limit must be a non-negative whole number.",
+  };
+}
+
+/**
+ * @param {unknown} raw
+ * @returns {string | null}
+ */
+export function validateScriptRetryLimit(raw) {
+  return parseScriptRetryLimit(raw).error;
+}
+
+function normalizeLoadedRetryLimit(raw) {
+  if (raw === undefined || raw === null) {
+    return DEFAULT_SCRIPT_RETRY_LIMIT;
+  }
+  const { value, error } = parseScriptRetryLimit(raw);
+  return error === null ? value : raw;
+}
 
 export const ADD_STEP_BUTTONS = [
   {
@@ -275,6 +366,8 @@ export function makeScriptStep(label = "", command = "", options = {}) {
     stepType: "script",
     label,
     command,
+    retryLimit: options.retryLimit ?? DEFAULT_SCRIPT_RETRY_LIMIT,
+    failureSubWorkflow: options.failureSubWorkflow ?? [],
     slackNotification: null,
   };
 }
@@ -434,6 +527,8 @@ export function makeJsScriptStep(label = "", cfg = null, context = {}) {
     cwd,
     script,
     args: cfg?.args ?? "",
+    retryLimit: context.retryLimit ?? DEFAULT_SCRIPT_RETRY_LIMIT,
+    failureSubWorkflow: context.failureSubWorkflow ?? [],
     slackNotification: null,
   };
 }
@@ -486,6 +581,8 @@ export function makeMakefileStep(label = "", cfg = null, context = {}) {
     makefilePath,
     target,
     args: cfg?.args ?? "",
+    retryLimit: context.retryLimit ?? DEFAULT_SCRIPT_RETRY_LIMIT,
+    failureSubWorkflow: context.failureSubWorkflow ?? [],
     slackNotification: null,
   };
 }
@@ -555,6 +652,12 @@ export function loadWorkflowSteps(rawSteps = [], context = {}) {
         base = makeScriptStep(label, s.command ?? "", context);
         break;
     }
+    if (isScriptStepType(base.stepType)) {
+      base.retryLimit = normalizeLoadedRetryLimit(s.retry_limit);
+      base.failureSubWorkflow = Array.isArray(s.failure_sub_workflow)
+        ? loadWorkflowSteps(s.failure_sub_workflow, context)
+        : [];
+    }
     if (s.slack_notification) {
       base.slackNotification = makeSlackNotification(s.slack_notification);
     }
@@ -588,13 +691,43 @@ export function validateManualSubWorkflows(manualSubWorkflows) {
  * @param {Record<string, any> | null | undefined} form
  * @returns {string | null}
  */
+function validateFailureSubWorkflow(steps) {
+  if (!Array.isArray(steps) || steps.length === 0) return null;
+  for (const sub of steps) {
+    if (
+      sub?.stepType === WORKFLOW_STEP_TYPE.CREATE_PULL_REQUEST ||
+      sub?.stepType === WORKFLOW_STEP_TYPE.UPDATE_PR_DESCRIPTION
+    ) {
+      return "Failure sub-workflows cannot include Create PR or Update PR Description steps.";
+    }
+    if (
+      Array.isArray(sub?.failureSubWorkflow) &&
+      sub.failureSubWorkflow.length > 0
+    ) {
+      return "Steps inside a failure sub-workflow cannot have their own failure sub-workflow.";
+    }
+  }
+  return null;
+}
+
 export function getWorkflowValidationError(form) {
   const steps = Array.isArray(form?.steps) ? form.steps : [];
   for (const step of steps) {
     if (step?.stepType === WORKFLOW_STEP_TYPE.UPDATE_PR_DESCRIPTION) {
       return "Update PR Description steps can only be used inside PR sub-workflows.";
     }
-    if (step?.stepType === "create_pull_request") {
+    if (isScriptStepType(step?.stepType)) {
+      const retryErr = validateScriptRetryLimit(step.retryLimit);
+      if (retryErr) return retryErr;
+      const failureErr = validateFailureSubWorkflow(step.failureSubWorkflow);
+      if (failureErr) return failureErr;
+    } else if (
+      Array.isArray(step?.failureSubWorkflow) &&
+      step.failureSubWorkflow.length > 0
+    ) {
+      return "Only script, npm/pnpm script, and Makefile steps support failure sub-workflows.";
+    }
+    if (step?.stepType === WORKFLOW_STEP_TYPE.CREATE_PULL_REQUEST) {
       const hasDisallowedSubIssueUpdate =
         (step.reviewSubWorkflow ?? []).some(
           (sub) => sub?.stepType === WORKFLOW_STEP_TYPE.ISSUE_UPDATE,
@@ -624,6 +757,20 @@ function isStepAndNotificationValid(s) {
       (String(s.slackNotification.channelId ?? "").trim().length > 0 &&
         String(s.slackNotification.messageTemplate ?? "").trim().length > 0)) &&
     validateIssueUpdate(s.issueUpdate) === null
+  );
+}
+
+function isScriptRetryAndFailureValid(s) {
+  if (validateScriptRetryLimit(s.retryLimit) !== null) return false;
+  return (s.failureSubWorkflow ?? []).every(
+    (sub) =>
+      sub.stepType !== WORKFLOW_STEP_TYPE.CREATE_PULL_REQUEST &&
+      sub.stepType !== WORKFLOW_STEP_TYPE.UPDATE_PR_DESCRIPTION &&
+      !(
+        Array.isArray(sub.failureSubWorkflow) &&
+        sub.failureSubWorkflow.length > 0
+      ) &&
+      isStepAndNotificationValid(sub),
   );
 }
 
@@ -682,17 +829,22 @@ function isStepValid(s) {
     case "js_script":
       return (
         String(s.packageManager ?? "").trim().length > 0 &&
-        String(s.script ?? "").trim().length > 0
+        String(s.script ?? "").trim().length > 0 &&
+        isScriptRetryAndFailureValid(s)
       );
     case "js_install":
       return String(s.packageManager ?? "").trim().length > 0;
     case WORKFLOW_STEP_TYPE.MAKEFILE:
       return (
         String(s.makefilePath ?? "").trim().length > 0 &&
-        String(s.target ?? "").trim().length > 0
+        String(s.target ?? "").trim().length > 0 &&
+        isScriptRetryAndFailureValid(s)
       );
     default:
-      return String(s.command ?? "").trim().length > 0;
+      return (
+        String(s.command ?? "").trim().length > 0 &&
+        isScriptRetryAndFailureValid(s)
+      );
   }
 }
 
@@ -734,6 +886,14 @@ export function toIntOrNull(val) {
 
 function trimOrNull(val) {
   return String(val ?? "").trim() || null;
+}
+
+function serializeScriptRetryAndFailure(s) {
+  const { value, error } = parseScriptRetryLimit(s.retryLimit);
+  return {
+    retry_limit: error === null ? value : DEFAULT_SCRIPT_RETRY_LIMIT,
+    failure_sub_workflow: serializeWorkflowSteps(s.failureSubWorkflow ?? []),
+  };
 }
 
 export function serializeWorkflowSteps(steps = []) {
@@ -894,6 +1054,7 @@ export function serializeWorkflowSteps(steps = []) {
     if (s.stepType === "js_script") {
       return {
         ...base,
+        ...serializeScriptRetryAndFailure(s),
         step_type: "js_script",
         js_script_config: {
           package_manager: String(s.packageManager ?? "").trim() || "npm",
@@ -919,6 +1080,7 @@ export function serializeWorkflowSteps(steps = []) {
     if (s.stepType === WORKFLOW_STEP_TYPE.MAKEFILE) {
       return {
         ...base,
+        ...serializeScriptRetryAndFailure(s),
         step_type: WORKFLOW_STEP_TYPE.MAKEFILE,
         makefile_config: {
           makefile_path: String(s.makefilePath ?? "").trim() || "Makefile",
@@ -930,6 +1092,7 @@ export function serializeWorkflowSteps(steps = []) {
 
     return {
       ...base,
+      ...serializeScriptRetryAndFailure(s),
       command: String(s.command ?? "").trim(),
     };
   });

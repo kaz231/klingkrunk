@@ -43,6 +43,8 @@ export class TaskTimelineView {
       exact: true,
     });
     this.reviewBranches = this.main.getByTestId("review-sub-workflow-branch");
+    this.failureBranches = this.main.getByTestId("failure-sub-workflow-branch");
+    this.failureSubSteps = this.main.getByTestId("timeline-failure-sub-step");
     this.prSummary = this.main.getByTestId("timeline-pr-summary");
     this.prChecksBadge = this.main.getByTestId("pr-checks-badge");
     this.prReviewBadge = this.main.getByTestId("pr-review-badge");
@@ -101,6 +103,20 @@ export class TaskTimelineView {
 
   reviewBranchCost(branchIndex) {
     return this.reviewBranch(branchIndex).getByTestId("sub-workflow-cost");
+  }
+
+  failureBranch(index = 0) {
+    return this.failureBranches.nth(index);
+  }
+
+  failureBranchTryCount(index = 0) {
+    return this.failureBranch(index).getByTestId(
+      "failure-sub-workflow-try-count",
+    );
+  }
+
+  failureBranchStep(index = 0) {
+    return this.failureBranch(index).getByTestId("timeline-failure-step");
   }
 
   async openReviewBranchDetails(branchIndex) {

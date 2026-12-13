@@ -105,6 +105,8 @@ mod tests {
             makefile_config: None,
             slack_notification: None,
             issue_update: None,
+            retry_limit: None,
+            failure_sub_workflow: Vec::new(),
         }
     }
 

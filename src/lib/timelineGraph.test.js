@@ -615,6 +615,79 @@ describe("timelineGraph", () => {
     expect(graphWith.nodes.some((n) => n.id === "manual_1_step_1")).toBe(true);
   });
 
+  it("lays out failure sub-workflow entry nodes with try counts and child steps", () => {
+    const task = {
+      id: 44,
+      worktree_name: "feat/failure-loop",
+      worktree_path: "/tmp/wt/44",
+    };
+    const steps = [
+      {
+        step_key: "workflow_step_1",
+        step_type: "script",
+        title: "Cargo test",
+        status: "completed",
+      },
+      {
+        step_key: "failure_workflow_step_1_step_0",
+        step_type: "failure_sub_workflow",
+        title: "Failure Sub-Workflow",
+        status: "completed",
+        config_json: JSON.stringify({
+          parent_step_key: "workflow_step_1",
+          try_count: 2,
+          retry_limit: 3,
+          script_output: "assertion failed at test_foo",
+        }),
+      },
+      {
+        step_key: "failure_workflow_step_1_step_1",
+        step_type: "ai_agent",
+        title: "Fix test_foo",
+        status: "completed",
+      },
+    ];
+
+    const graph = buildTimelineGraph({ task, steps });
+    const entryNode = graph.nodes.find(
+      (n) => n.type === TIMELINE_NODE_TYPE.FAILURE_ENTRY,
+    );
+    expect(entryNode).toBeTruthy();
+    expect(entryNode?.id).toBe("failure_workflow_step_1_step_0");
+    expect(entryNode?.data.tryCount).toBe(2);
+    expect(entryNode?.data.retryLimit).toBe(3);
+
+    const subNode = graph.nodes.find(
+      (n) => n.id === "failure_workflow_step_1_step_1",
+    );
+    expect(subNode?.type).toBe(TIMELINE_NODE_TYPE.REVIEW_STEP);
+    expect(subNode?.data.isFailureSubWorkflow).toBe(true);
+
+    expect(
+      graph.edges.some(
+        (e) =>
+          e.source === "workflow_step_1" &&
+          e.target === "failure_workflow_step_1_step_0" &&
+          e.type === TIMELINE_EDGE_TYPE.FAILURE_BRANCH,
+      ),
+    ).toBe(true);
+    expect(
+      graph.edges.some(
+        (e) =>
+          e.source === "failure_workflow_step_1_step_0" &&
+          e.target === "failure_workflow_step_1_step_1" &&
+          e.type === TIMELINE_EDGE_TYPE.FAILURE_SEQUENCE,
+      ),
+    ).toBe(true);
+
+    // No overlapping nodes
+    for (let i = 0; i < graph.nodes.length; i += 1) {
+      for (let j = i + 1; j < graph.nodes.length; j += 1) {
+        expect(rectsOverlap(graph.nodes[i], graph.nodes[j])).toBe(false);
+      }
+    }
+  });
+
   it("renders standalone issue_update steps as main timeline nodes while preserving side-step issue_update nodes", () => {
     const task = {
       id: 15,

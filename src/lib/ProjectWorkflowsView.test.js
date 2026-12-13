@@ -1320,6 +1320,8 @@ describe("ProjectWorkflowsView", () => {
           makefile_config: null,
           slack_notification: null,
           issue_update: null,
+          retry_limit: null,
+          failure_sub_workflow: [],
         },
       ],
     });

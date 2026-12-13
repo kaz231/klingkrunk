@@ -12,8 +12,10 @@ import {
   formatSkillsTooltip,
   getResumeSessionMeta,
   groupSlackNotificationsByParent,
+  groupFailureSubWorkflows,
   isReviewableStep,
   parseConflictStepConfig,
+  parseFailureStepConfig,
   pickBoundaryTimestamp,
   resolveStepAgent,
   REVIEW_TYPE,
@@ -497,6 +499,142 @@ describe("timeline", () => {
         },
       ),
     ).toBe(true);
+  });
+
+  it("groups failure sub-workflow steps by parent step key and computes try count and cost", () => {
+    const steps = [
+      {
+        step_key: "workflow_step_1",
+        step_type: "script",
+        title: "Run tests",
+        status: "completed",
+      },
+      {
+        step_key: "failure_workflow_step_1_step_0",
+        step_type: "failure_sub_workflow",
+        title: "Failure Sub-Workflow",
+        status: "completed",
+        started_at: "2026-12-01T10:01:00Z",
+        completed_at: "2026-12-01T10:01:01Z",
+        config_json: JSON.stringify({
+          parent_step_key: "workflow_step_1",
+          try_count: 2,
+          retry_limit: 3,
+          script_output: "Error: assertion failed",
+        }),
+      },
+      {
+        step_key: "failure_workflow_step_1_step_1",
+        step_type: "ai_agent",
+        title: "Fix tests",
+        status: "completed",
+        started_at: "2026-12-01T10:01:02Z",
+        completed_at: "2026-12-01T10:01:32Z",
+      },
+      {
+        step_key: "failure_workflow_step_1_step_2",
+        step_type: "commit_push",
+        title: "Commit fix",
+        status: "completed",
+        started_at: "2026-12-01T10:01:33Z",
+        completed_at: "2026-12-01T10:01:35Z",
+      },
+    ];
+
+    expect(parseFailureStepConfig(steps[1])).toEqual({
+      parent_step_key: "workflow_step_1",
+      try_count: 2,
+      retry_limit: 3,
+      script_output: "Error: assertion failed",
+    });
+
+    const byParent = groupFailureSubWorkflows(steps, {
+      failure_workflow_step_1_step_1: { cost_usd: 0.045 },
+    });
+    const branch = byParent.workflow_step_1;
+    expect(branch).toBeTruthy();
+    expect(branch.tryCount).toBe(2);
+    expect(branch.retryLimit).toBe(3);
+    expect(branch.totalCost).toBeCloseTo(0.045);
+    expect(branch.duration).toBe("33s");
+    expect(branch.steps.map((s) => s.step_key)).toEqual([
+      "failure_workflow_step_1_step_1",
+      "failure_workflow_step_1_step_2",
+    ]);
+
+    const model = deriveTimelineModel({
+      steps,
+      telemetryByStep: { failure_workflow_step_1_step_1: { cost_usd: 0.045 } },
+    });
+    expect(model.failureBranchesByParent.workflow_step_1).toBeTruthy();
+    expect(model.workflowScriptSteps).toHaveLength(1);
+    expect(isReviewableStep(steps[3])).toBe(true);
+  });
+
+  it("derives in_progress, failed, and pending-empty states accurately in groupFailureSubWorkflows", () => {
+    const pendingEmpty = groupFailureSubWorkflows([
+      {
+        step_key: "failure_workflow_step_1_step_0",
+        step_type: "failure_sub_workflow",
+        title: "Failure Sub-Workflow",
+        status: "pending",
+        config_json: JSON.stringify({
+          parent_step_key: "workflow_step_1",
+          try_count: 1,
+          retry_limit: 3,
+          script_output: "",
+        }),
+      },
+    ]);
+    expect(pendingEmpty.workflow_step_1.isFinished).toBe(false);
+    expect(pendingEmpty.workflow_step_1.isInProgress).toBe(false);
+    expect(pendingEmpty.workflow_step_1.hasFailed).toBe(false);
+
+    const running = groupFailureSubWorkflows([
+      {
+        step_key: "failure_workflow_step_1_step_0",
+        step_type: "failure_sub_workflow",
+        title: "Failure Sub-Workflow",
+        status: "in_progress",
+        config_json: JSON.stringify({
+          parent_step_key: "workflow_step_1",
+          try_count: 1,
+          retry_limit: 3,
+          script_output: "err",
+        }),
+      },
+      {
+        step_key: "failure_workflow_step_1_step_1",
+        step_type: "ai_agent",
+        title: "Fix",
+        status: "in_progress",
+      },
+    ]);
+    expect(running.workflow_step_1.isInProgress).toBe(true);
+    expect(running.workflow_step_1.isFinished).toBe(false);
+
+    const failed = groupFailureSubWorkflows([
+      {
+        step_key: "failure_workflow_step_1_step_0",
+        step_type: "failure_sub_workflow",
+        title: "Failure Sub-Workflow",
+        status: "failed",
+        config_json: JSON.stringify({
+          parent_step_key: "workflow_step_1",
+          try_count: 2,
+          retry_limit: 3,
+          script_output: "err",
+        }),
+      },
+      {
+        step_key: "failure_workflow_step_1_step_1",
+        step_type: "ai_agent",
+        title: "Fix",
+        status: "failed",
+      },
+    ]);
+    expect(failed.workflow_step_1.hasFailed).toBe(true);
+    expect(failed.workflow_step_1.isFinished).toBe(true);
   });
 
   it("keeps standalone issue_update steps in main workflowScriptSteps while grouping sidekick issue_update attachments", () => {

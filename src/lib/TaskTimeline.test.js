@@ -548,6 +548,80 @@ describe("TaskTimeline", () => {
     expect(onRetryWorkflow).toHaveBeenCalledWith("review_801_step_1");
   });
 
+  it("renders horizontal failure sub-workflow branch with try count badge and sub-step card", async () => {
+    const onSelectStep = vi.fn();
+
+    const scriptStep = {
+      step_key: "workflow_step_1",
+      step_type: "script",
+      title: "Cargo test",
+      status: "completed",
+      started_at: "2026-11-28T10:00:00Z",
+      completed_at: "2026-11-28T10:02:00Z",
+    };
+
+    const failureEntry = {
+      step_key: "failure_workflow_step_1_step_0",
+      step_type: "failure_sub_workflow",
+      title: "Failure Sub-Workflow",
+      status: "completed",
+      started_at: "2026-11-28T10:00:20Z",
+      completed_at: "2026-11-28T10:00:25Z",
+      config_json: JSON.stringify({
+        parent_step_key: "workflow_step_1",
+        try_count: 2,
+        retry_limit: 3,
+        script_output: "Assertion failed at test_foo",
+      }),
+    };
+
+    const failureSubStep = {
+      step_key: "failure_workflow_step_1_step_1",
+      step_type: "ai_agent",
+      title: "Repair failing test",
+      status: "completed",
+      started_at: "2026-11-28T10:00:25Z",
+      completed_at: "2026-11-28T10:01:05Z",
+    };
+
+    const { container } = render(TaskTimeline, {
+      props: {
+        task: makeTask(),
+        steps: [scriptStep, failureEntry, failureSubStep],
+        telemetryByStep: {
+          failure_workflow_step_1_step_1: { cost_usd: 0.03 },
+        },
+        onSelectStep,
+      },
+    });
+
+    const failureBranch = container.querySelector(
+      '[data-testid="failure-sub-workflow-branch"]',
+    );
+    expect(failureBranch).toBeTruthy();
+    expect(failureBranch.getAttribute("data-try-count")).toBe("2");
+    expect(
+      within(failureBranch).getByTestId("failure-sub-workflow-try-count")
+        .textContent,
+    ).toContain("Tries: 2 / 3");
+    expect(
+      within(failureBranch).getByTestId("failure-sub-workflow-duration")
+        .textContent,
+    ).toContain("40s");
+
+    const entryButton = within(failureBranch).getByTestId(
+      "timeline-failure-step",
+    );
+    await fireEvent.click(entryButton);
+    expect(onSelectStep).toHaveBeenCalledWith(failureEntry);
+
+    const subCard = container.querySelector(
+      '[data-testid="timeline-failure-sub-step"]',
+    );
+    expect(subCard).toBeTruthy();
+    expect(within(subCard).getByText("Repair failing test")).toBeTruthy();
+  });
+
   it("renders standalone issue_update step as a main timeline card with Retry from here", async () => {
     const onRetryWorkflow = vi.fn();
     const { container } = render(TaskTimeline, {

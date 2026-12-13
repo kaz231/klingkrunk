@@ -72,7 +72,9 @@
   <div
     role="button"
     tabindex="0"
-    data-testid="timeline-sub-workflow-step"
+    data-testid={data.isFailureSubWorkflow
+      ? "timeline-failure-sub-step"
+      : "timeline-sub-workflow-step"}
     data-review-id={data.reviewId}
     data-review-branch-index={data.branchIndex}
     data-conflict-run-id={data.conflictRunId}
@@ -186,7 +188,7 @@
       </div>
 
       <div class="flex items-center gap-ui-1-5">
-        {#if isRetryable && ctx.onRetryWorkflow}
+        {#if isRetryable && !data.isFailureSubWorkflow && ctx.onRetryWorkflow}
           <Button
             variant={BUTTON_VARIANT.DANGER}
             size={BUTTON_SIZE.SM}

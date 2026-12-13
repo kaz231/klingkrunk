@@ -9,10 +9,20 @@ pub const STEP_TYPE_PR_REVIEW: &str = "pr_review";
 pub const STEP_TYPE_PR_MANUAL: &str = "pr_manual";
 pub const STEP_TYPE_PR_CONFLICT: &str = "pr_conflict";
 pub const STEP_TYPE_MANUAL_SUB_WORKFLOW: &str = "manual_sub_workflow";
+pub const STEP_TYPE_FAILURE_SUB_WORKFLOW: &str = "failure_sub_workflow";
+pub const DEFAULT_SCRIPT_RETRY_LIMIT: u32 = 3;
 pub const STEP_TYPE_CONFLICT_SUB_WORKFLOW: &str = "conflict_sub_workflow";
 pub const STEP_TYPE_MERGEABILITY_CHECK: &str = "mergeability_check";
 pub const REVIEW_TYPE_COMMENTS: &str = "comments";
 pub const REVIEW_TYPE_REQUEST_CHANGES: &str = "request_changes";
+
+pub fn default_script_retry_limit() -> u32 {
+    DEFAULT_SCRIPT_RETRY_LIMIT
+}
+
+pub fn is_script_step_type(step_type: &str) -> bool {
+    matches!(step_type, "script" | "js_script" | STEP_TYPE_MAKEFILE)
+}
 
 pub fn format_review_type_label(review_type: &str) -> &'static str {
     if review_type == REVIEW_TYPE_REQUEST_CHANGES {
@@ -68,6 +78,15 @@ pub struct PrManualStepConfig {
     pub prompt: String,
     #[serde(default)]
     pub triggered_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct FailureSubWorkflowStepConfig {
+    pub parent_step_key: String,
+    pub try_count: u32,
+    pub retry_limit: u32,
+    #[serde(default)]
+    pub script_output: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -351,6 +370,10 @@ pub struct WorkflowStepInput {
     pub slack_notification: Option<SlackNotificationConfig>,
     #[serde(default)]
     pub issue_update: Option<IssueUpdateConfig>,
+    #[serde(default)]
+    pub retry_limit: Option<serde_json::Value>,
+    #[serde(default)]
+    pub failure_sub_workflow: Vec<WorkflowStepInput>,
 }
 
 pub fn infer_step_type_from_config(config_json: Option<&str>) -> String {
@@ -362,6 +385,9 @@ pub fn infer_step_type_from_config(config_json: Option<&str>) -> String {
     }
     if serde_json::from_str::<PrManualStepConfig>(raw).is_ok() {
         return STEP_TYPE_PR_MANUAL.to_string();
+    }
+    if serde_json::from_str::<FailureSubWorkflowStepConfig>(raw).is_ok() {
+        return STEP_TYPE_FAILURE_SUB_WORKFLOW.to_string();
     }
     if serde_json::from_str::<PrConflictStepConfig>(raw).is_ok() {
         return STEP_TYPE_PR_CONFLICT.to_string();
@@ -694,9 +720,112 @@ pub fn validate_workflow_inputs(
     ))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SubWorkflowKind {
+    None,
+    PrReview,
+    PrManual,
+    Failure,
+}
+
+/// Validated retry loop limit for a script step (default: `DEFAULT_SCRIPT_RETRY_LIMIT`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ScriptRetryLimit(u32);
+
+impl ScriptRetryLimit {
+    pub fn parse(raw: Option<&serde_json::Value>, step_prefix: &str) -> Result<Self, String> {
+        let Some(val) = raw else {
+            return Ok(Self(DEFAULT_SCRIPT_RETRY_LIMIT));
+        };
+        if val.is_null() {
+            return Ok(Self(DEFAULT_SCRIPT_RETRY_LIMIT));
+        }
+        if let Some(num) = val.as_number() {
+            if let Some(i) = num.as_i64() {
+                if i < 0 {
+                    return Err(format!(
+                        "{step_prefix} retry limit cannot be negative (got {i})"
+                    ));
+                }
+                return u32::try_from(i)
+                    .map(Self)
+                    .map_err(|_| format!("{step_prefix} retry limit is too large"));
+            }
+            if let Some(u) = num.as_u64() {
+                return u32::try_from(u)
+                    .map(Self)
+                    .map_err(|_| format!("{step_prefix} retry limit is too large"));
+            }
+        }
+        Err(format!(
+            "{step_prefix} retry limit must be a non-negative integer"
+        ))
+    }
+
+    pub fn value(self) -> u32 {
+        self.0
+    }
+}
+
+/// Parses and validates a script step's retry loop limit, defaulting to `DEFAULT_SCRIPT_RETRY_LIMIT` (3).
+/// Rejects negative or non-integer values with a clear validation error.
+pub fn parse_script_retry_limit(
+    raw: Option<&serde_json::Value>,
+    step_prefix: &str,
+) -> Result<u32, String> {
+    ScriptRetryLimit::parse(raw, step_prefix).map(ScriptRetryLimit::value)
+}
+
+fn validate_script_retry_and_failure_sub_workflow(
+    step: &WorkflowStepInput,
+    step_prefix: &str,
+    kind: SubWorkflowKind,
+) -> Result<(u32, Vec<WorkflowStepInput>), String> {
+    let retry_limit = ScriptRetryLimit::parse(step.retry_limit.as_ref(), step_prefix)?.value();
+    if kind != SubWorkflowKind::None && !step.failure_sub_workflow.is_empty() {
+        return Err(format!(
+            "{step_prefix} inside a sub-workflow cannot have its own failure sub-workflow"
+        ));
+    }
+    let failure_sub_workflow =
+        validate_workflow_steps_with_kind(&step.failure_sub_workflow, SubWorkflowKind::Failure)
+            .map_err(|err| format!("{step_prefix} failure sub-workflow: {err}"))?;
+    Ok((retry_limit, failure_sub_workflow))
+}
+
+fn reject_failure_sub_workflow_on_non_script(
+    step: &WorkflowStepInput,
+    step_prefix: &str,
+    step_type: &str,
+) -> Result<(), String> {
+    if !step.failure_sub_workflow.is_empty() {
+        return Err(format!(
+            "{step_prefix} ({step_type}) does not support failure sub-workflows"
+        ));
+    }
+    if step.retry_limit.as_ref().is_some_and(|v| !v.is_null()) {
+        return Err(format!(
+            "{step_prefix} ({step_type}) does not support retry limits"
+        ));
+    }
+    Ok(())
+}
+
 pub fn validate_workflow_steps(
     steps: &[WorkflowStepInput],
     is_sub_workflow: bool,
+) -> Result<Vec<WorkflowStepInput>, String> {
+    let kind = if is_sub_workflow {
+        SubWorkflowKind::PrReview
+    } else {
+        SubWorkflowKind::None
+    };
+    validate_workflow_steps_with_kind(steps, kind)
+}
+
+pub fn validate_workflow_steps_with_kind(
+    steps: &[WorkflowStepInput],
+    kind: SubWorkflowKind,
 ) -> Result<Vec<WorkflowStepInput>, String> {
     let mut normalized_steps = Vec::with_capacity(steps.len());
     for (idx, step) in steps.iter().enumerate() {
@@ -750,6 +879,12 @@ pub fn validate_workflow_steps(
                 if cmd.is_empty() {
                     return Err(format!("Script step {} command cannot be empty", idx + 1));
                 }
+                let (retry_limit, failure_sub_workflow) =
+                    validate_script_retry_and_failure_sub_workflow(
+                        step,
+                        &format!("Script step {}", idx + 1),
+                        kind,
+                    )?;
                 normalized_steps.push(WorkflowStepInput {
                     step_type: "script".to_string(),
                     label,
@@ -764,9 +899,16 @@ pub fn validate_workflow_steps(
                     makefile_config: None,
                     slack_notification,
                     issue_update,
+                    retry_limit: Some(serde_json::Value::Number(retry_limit.into())),
+                    failure_sub_workflow,
                 });
             }
             "ai_agent" => {
+                reject_failure_sub_workflow_on_non_script(
+                    step,
+                    &format!("AI Agent step {}", idx + 1),
+                    step_type,
+                )?;
                 let cfg = step
                     .config
                     .as_ref()
@@ -816,9 +958,16 @@ pub fn validate_workflow_steps(
                     makefile_config: None,
                     slack_notification,
                     issue_update,
+                    retry_limit: None,
+                    failure_sub_workflow: Vec::new(),
                 });
             }
             "github_mcp" => {
+                reject_failure_sub_workflow_on_non_script(
+                    step,
+                    &format!("GitHub MCP step {}", idx + 1),
+                    step_type,
+                )?;
                 if step.create_pr_config.as_ref().is_some_and(|c| {
                     !c.review_sub_workflow.is_empty()
                         || !c.manual_sub_workflows.is_empty()
@@ -893,9 +1042,16 @@ pub fn validate_workflow_steps(
                     makefile_config: None,
                     slack_notification,
                     issue_update,
+                    retry_limit: None,
+                    failure_sub_workflow: Vec::new(),
                 });
             }
             "commit_push" => {
+                reject_failure_sub_workflow_on_non_script(
+                    step,
+                    &format!("Commit & Push step {}", idx + 1),
+                    step_type,
+                )?;
                 let cfg = step.commit_push_config.as_ref().ok_or_else(|| {
                     format!("Commit & Push step {} configuration is missing", idx + 1)
                 })?;
@@ -945,15 +1101,22 @@ pub fn validate_workflow_steps(
                     makefile_config: None,
                     slack_notification,
                     issue_update,
+                    retry_limit: None,
+                    failure_sub_workflow: Vec::new(),
                 });
             }
             "create_pull_request" => {
-                if is_sub_workflow {
+                if kind != SubWorkflowKind::None {
                     return Err(format!(
                         "Sub-workflow step {} cannot be a Create Pull Request step",
                         idx + 1
                     ));
                 }
+                reject_failure_sub_workflow_on_non_script(
+                    step,
+                    &format!("Create Pull Request step {}", idx + 1),
+                    step_type,
+                )?;
                 let cfg = step.create_pr_config.as_ref().ok_or_else(|| {
                     format!(
                         "Create Pull Request step {} configuration is missing",
@@ -981,8 +1144,11 @@ pub fn validate_workflow_steps(
                         idx + 1
                     ));
                 }
-                let review_sub_workflow = validate_workflow_steps(&cfg.review_sub_workflow, true)
-                    .map_err(|err| {
+                let review_sub_workflow = validate_workflow_steps_with_kind(
+                    &cfg.review_sub_workflow,
+                    SubWorkflowKind::PrReview,
+                )
+                .map_err(|err| {
                     format!(
                         "Create Pull Request step {} review sub-workflow: {err}",
                         idx + 1
@@ -1025,13 +1191,14 @@ pub fn validate_workflow_steps(
                         }
                     }
                     let manual_steps =
-                        validate_workflow_steps(&manual.steps, true).map_err(|err| {
-                            format!(
-                                "Create Pull Request step {} manual sub-workflow {}: {err}",
-                                idx + 1,
-                                manual_idx + 1
-                            )
-                        })?;
+                        validate_workflow_steps_with_kind(&manual.steps, SubWorkflowKind::PrManual)
+                            .map_err(|err| {
+                                format!(
+                                    "Create Pull Request step {} manual sub-workflow {}: {err}",
+                                    idx + 1,
+                                    manual_idx + 1
+                                )
+                            })?;
                     manual_sub_workflows.push(ManualSubWorkflowConfig {
                         id: normalized_id,
                         name: trimmed_name,
@@ -1066,6 +1233,8 @@ pub fn validate_workflow_steps(
                     makefile_config: None,
                     slack_notification,
                     issue_update,
+                    retry_limit: None,
+                    failure_sub_workflow: Vec::new(),
                 });
             }
             "js_script" => {
@@ -1084,6 +1253,12 @@ pub fn validate_workflow_steps(
                     return Err(format!("JS script step {} must select a script", idx + 1));
                 }
                 let cwd = normalize_relative_cwd(&cfg.cwd, "JS script step", idx)?;
+                let (retry_limit, failure_sub_workflow) =
+                    validate_script_retry_and_failure_sub_workflow(
+                        step,
+                        &format!("JS script step {}", idx + 1),
+                        kind,
+                    )?;
                 let normalized_cfg = JsScriptStepConfig {
                     package_manager: pm.to_string(),
                     script: script.to_string(),
@@ -1105,9 +1280,16 @@ pub fn validate_workflow_steps(
                     makefile_config: None,
                     slack_notification,
                     issue_update,
+                    retry_limit: Some(serde_json::Value::Number(retry_limit.into())),
+                    failure_sub_workflow,
                 });
             }
             "js_install" => {
+                reject_failure_sub_workflow_on_non_script(
+                    step,
+                    &format!("JS install step {}", idx + 1),
+                    step_type,
+                )?;
                 let cfg = step.js_install_config.as_ref().ok_or_else(|| {
                     format!("JS install step {} configuration is missing", idx + 1)
                 })?;
@@ -1139,6 +1321,8 @@ pub fn validate_workflow_steps(
                     makefile_config: None,
                     slack_notification,
                     issue_update,
+                    retry_limit: None,
+                    failure_sub_workflow: Vec::new(),
                 });
             }
             STEP_TYPE_MAKEFILE => {
@@ -1152,6 +1336,12 @@ pub fn validate_workflow_steps(
                 if target.is_empty() {
                     return Err(format!("Makefile step {} must select a target", idx + 1));
                 }
+                let (retry_limit, failure_sub_workflow) =
+                    validate_script_retry_and_failure_sub_workflow(
+                        step,
+                        &format!("Makefile step {}", idx + 1),
+                        kind,
+                    )?;
                 let normalized_cfg = MakefileStepConfig {
                     makefile_path,
                     target: target.to_string(),
@@ -1172,15 +1362,22 @@ pub fn validate_workflow_steps(
                     makefile_config: Some(normalized_cfg),
                     slack_notification,
                     issue_update,
+                    retry_limit: Some(serde_json::Value::Number(retry_limit.into())),
+                    failure_sub_workflow,
                 });
             }
             STEP_TYPE_UPDATE_PR_DESCRIPTION => {
-                if !is_sub_workflow {
+                if !matches!(kind, SubWorkflowKind::PrReview | SubWorkflowKind::PrManual) {
                     return Err(format!(
                         "Step {} (Update PR Description) can only be used inside a PR sub-workflow",
                         idx + 1
                     ));
                 }
+                reject_failure_sub_workflow_on_non_script(
+                    step,
+                    &format!("Update PR Description step {}", idx + 1),
+                    step_type,
+                )?;
                 let cfg = step.update_pr_description_config.as_ref().ok_or_else(|| {
                     format!(
                         "Update PR Description step {} configuration is missing",
@@ -1222,15 +1419,22 @@ pub fn validate_workflow_steps(
                     makefile_config: None,
                     slack_notification,
                     issue_update,
+                    retry_limit: None,
+                    failure_sub_workflow: Vec::new(),
                 });
             }
             STEP_TYPE_ISSUE_UPDATE => {
-                if is_sub_workflow {
+                if kind != SubWorkflowKind::None {
                     return Err(format!(
                         "Sub-workflow step {} cannot be an Issue Update step",
                         idx + 1
                     ));
                 }
+                reject_failure_sub_workflow_on_non_script(
+                    step,
+                    &format!("Issue Update step {}", idx + 1),
+                    step_type,
+                )?;
                 let cfg = step.issue_update.as_ref().ok_or_else(|| {
                     format!("Issue Update step {} configuration is missing", idx + 1)
                 })?;
@@ -1251,6 +1455,8 @@ pub fn validate_workflow_steps(
                     makefile_config: None,
                     slack_notification,
                     issue_update: Some(normalized_cfg),
+                    retry_limit: None,
+                    failure_sub_workflow: Vec::new(),
                 });
             }
             other => {
@@ -1280,6 +1486,8 @@ mod tests {
             makefile_config: None,
             slack_notification: None,
             issue_update: None,
+            retry_limit: None,
+            failure_sub_workflow: Vec::new(),
         }
     }
 
@@ -2943,6 +3151,222 @@ mod tests {
         assert_eq!(
             pr_cfg.manual_sub_workflows[0].steps[0].command,
             "Update PR Description (Local LLM)"
+        );
+    }
+
+    #[test]
+    fn validate_workflow_inputs_retry_limit_defaults_and_validation() {
+        let mut script_default = make_step_input("script");
+        script_default.command = "cargo test".to_string();
+
+        let mut js_custom = make_step_input("js_script");
+        js_custom.js_script_config = Some(JsScriptStepConfig {
+            package_manager: "pnpm".to_string(),
+            script: "test".to_string(),
+            cwd: ".".to_string(),
+            args: String::new(),
+        });
+        js_custom.retry_limit = Some(serde_json::json!(5));
+
+        let mut mk_zero = make_step_input("makefile");
+        mk_zero.makefile_config = Some(MakefileStepConfig {
+            makefile_path: "Makefile".to_string(),
+            target: "test".to_string(),
+            args: String::new(),
+        });
+        mk_zero.retry_limit = Some(serde_json::json!(0));
+
+        let (_, _, normalized) = validate_workflow_inputs(
+            "Retry WF",
+            "feat/{key}",
+            &[script_default, js_custom, mk_zero],
+        )
+        .unwrap();
+        assert_eq!(normalized[0].retry_limit, Some(serde_json::json!(3)));
+        assert_eq!(normalized[1].retry_limit, Some(serde_json::json!(5)));
+        assert_eq!(normalized[2].retry_limit, Some(serde_json::json!(0)));
+
+        // Reject negative retry limits
+        let mut negative = make_step_input("script");
+        negative.command = "echo test".to_string();
+        negative.retry_limit = Some(serde_json::json!(-1));
+        let err = validate_workflow_inputs("WF", "b/{key}", &[negative]).unwrap_err();
+        assert!(err.contains("cannot be negative"), "got: {err}");
+
+        // Reject non-integer retry limits (float, string, bool, object)
+        for bad_val in [
+            serde_json::json!(1.5),
+            serde_json::json!("3"),
+            serde_json::json!(true),
+            serde_json::json!({"limit": 2}),
+        ] {
+            let mut bad = make_step_input("js_script");
+            bad.js_script_config = Some(JsScriptStepConfig {
+                package_manager: "npm".to_string(),
+                script: "lint".to_string(),
+                cwd: ".".to_string(),
+                args: String::new(),
+            });
+            bad.retry_limit = Some(bad_val.clone());
+            let err = validate_workflow_inputs("WF", "b/{key}", &[bad]).unwrap_err();
+            assert!(
+                err.contains("must be a non-negative integer"),
+                "unexpected error for {bad_val}: {err}"
+            );
+        }
+
+        // Null defaults to 3, and overflow (> u32::MAX) is rejected
+        let mut null_limit = make_step_input("script");
+        null_limit.command = "echo ok".to_string();
+        null_limit.retry_limit = Some(serde_json::Value::Null);
+        let (_, _, normalized_null) =
+            validate_workflow_inputs("WF", "b/{key}", &[null_limit]).unwrap();
+        assert_eq!(normalized_null[0].retry_limit, Some(serde_json::json!(3)));
+
+        let mut overflow = make_step_input("script");
+        overflow.command = "echo ok".to_string();
+        overflow.retry_limit = Some(serde_json::json!(u64::from(u32::MAX) + 1));
+        let err = validate_workflow_inputs("WF", "b/{key}", &[overflow]).unwrap_err();
+        assert!(err.contains("too large"), "got: {err}");
+    }
+
+    #[test]
+    fn validate_workflow_inputs_failure_sub_workflow_attachment_and_scope() {
+        let mut fix_agent = make_step_input("ai_agent");
+        fix_agent.label = Some("Fix failure".to_string());
+        fix_agent.config = Some(AiAgentConfig {
+            agent: "claude".to_string(),
+            model: None,
+            effort: None,
+            permission_mode: "default".to_string(),
+            sandbox: false,
+            interactive: false,
+            prompt: "Fix error:\n{script_output}".to_string(),
+        });
+
+        let mut script_step = make_step_input("script");
+        script_step.command = "cargo test".to_string();
+        script_step.retry_limit = Some(serde_json::json!(2));
+        script_step.failure_sub_workflow = vec![fix_agent.clone()];
+
+        let mut js_step = make_step_input("js_script");
+        js_step.js_script_config = Some(JsScriptStepConfig {
+            package_manager: "pnpm".to_string(),
+            script: "test".to_string(),
+            cwd: ".".to_string(),
+            args: String::new(),
+        });
+        js_step.failure_sub_workflow = vec![fix_agent.clone()];
+
+        let mut mk_step = make_step_input("makefile");
+        mk_step.makefile_config = Some(MakefileStepConfig {
+            makefile_path: "Makefile".to_string(),
+            target: "check".to_string(),
+            args: String::new(),
+        });
+        mk_step.failure_sub_workflow = vec![fix_agent.clone()];
+
+        let (_, _, normalized) =
+            validate_workflow_inputs("WF", "b/{key}", &[script_step, js_step, mk_step]).unwrap();
+        assert_eq!(normalized[0].failure_sub_workflow.len(), 1);
+        assert_eq!(normalized[1].failure_sub_workflow.len(), 1);
+        assert_eq!(normalized[2].failure_sub_workflow.len(), 1);
+
+        // Reject failure_sub_workflow on non-script steps
+        let mut bad_ai = fix_agent.clone();
+        bad_ai.failure_sub_workflow = vec![fix_agent.clone()];
+        assert!(
+            validate_workflow_inputs("WF", "b/{key}", &[bad_ai])
+                .unwrap_err()
+                .contains("does not support failure sub-workflows")
+        );
+
+        let mut bad_install = make_step_input("js_install");
+        bad_install.js_install_config = Some(JsInstallStepConfig {
+            package_manager: "pnpm".to_string(),
+            cwd: ".".to_string(),
+            args: String::new(),
+        });
+        bad_install.failure_sub_workflow = vec![fix_agent.clone()];
+        assert!(
+            validate_workflow_inputs("WF", "b/{key}", &[bad_install])
+                .unwrap_err()
+                .contains("does not support failure sub-workflows")
+        );
+
+        // Reject nested failure_sub_workflow inside failure_sub_workflow
+        let mut inner_script = make_step_input("script");
+        inner_script.command = "echo fix".to_string();
+        inner_script.failure_sub_workflow = vec![fix_agent];
+        let mut outer_script = make_step_input("script");
+        outer_script.command = "cargo test".to_string();
+        outer_script.failure_sub_workflow = vec![inner_script];
+        assert!(
+            validate_workflow_inputs("WF", "b/{key}", &[outer_script])
+                .unwrap_err()
+                .contains("cannot have its own failure sub-workflow")
+        );
+
+        // Reject create_pull_request and update_pr_description inside failure_sub_workflow
+        let mut bad_update_pr = make_step_input(STEP_TYPE_UPDATE_PR_DESCRIPTION);
+        bad_update_pr.update_pr_description_config = Some(UpdatePrDescriptionStepConfig {
+            prompt: String::new(),
+            agent: "local".to_string(),
+            model: None,
+            effort: None,
+            base_branch: None,
+        });
+        let mut script_with_pr_update = make_step_input("script");
+        script_with_pr_update.command = "cargo test".to_string();
+        script_with_pr_update.failure_sub_workflow = vec![bad_update_pr];
+        assert!(
+            validate_workflow_inputs("WF", "b/{key}", &[script_with_pr_update])
+                .unwrap_err()
+                .contains("can only be used inside a PR sub-workflow")
+        );
+
+        // Infer failure_sub_workflow step type from config, and do not misclassify other configs with parent_step_key
+        let failure_cfg = serde_json::to_string(&FailureSubWorkflowStepConfig {
+            parent_step_key: "workflow_step_1".to_string(),
+            try_count: 1,
+            retry_limit: 3,
+            script_output: "error".to_string(),
+        })
+        .unwrap();
+        assert_eq!(
+            infer_step_type_from_config(Some(&failure_cfg)),
+            STEP_TYPE_FAILURE_SUB_WORKFLOW
+        );
+        let slack_like_cfg = r#"{"parent_step_key":"workflow_step_1","channel_id":"C123"}"#;
+        assert_ne!(
+            infer_step_type_from_config(Some(slack_like_cfg)),
+            STEP_TYPE_FAILURE_SUB_WORKFLOW
+        );
+
+        // Reject failure_sub_workflow on script step nested inside PR review sub-workflow
+        let mut nested_pr_script = make_step_input("script");
+        nested_pr_script.command = "cargo test".to_string();
+        let mut nested_fix = make_step_input("script");
+        nested_fix.command = "echo fix".to_string();
+        nested_pr_script.failure_sub_workflow = vec![nested_fix];
+        let mut pr_step = make_step_input("create_pull_request");
+        pr_step.create_pr_config = Some(CreatePullRequestStepConfig {
+            agent: "local".to_string(),
+            model: None,
+            effort: None,
+            template_path: None,
+            custom_template: "## Summary".to_string(),
+            prompt: String::new(),
+            base_branch: None,
+            draft: false,
+            review_sub_workflow: vec![nested_pr_script],
+            manual_sub_workflows: vec![],
+            conflict_sub_workflow: vec![],
+        });
+        assert!(
+            validate_workflow_inputs("WF", "b/{key}", &[pr_step])
+                .unwrap_err()
+                .contains("cannot have its own failure sub-workflow")
         );
     }
 
