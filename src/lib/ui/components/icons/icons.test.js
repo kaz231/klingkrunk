@@ -2,6 +2,8 @@ import { afterEach, describe, expect, it } from "vitest";
 import { cleanup, render } from "@testing-library/svelte";
 import {
   AntigravityIcon,
+  CheckIcon,
+  ChevronDownIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
   ClaudeIcon,
@@ -52,8 +54,10 @@ describe("UI icons", () => {
     expect(svg.getAttribute("data-testid")).toBe("code-icon");
   });
 
-  it("renders ChevronLeftIcon, ChevronRightIcon, RefreshIcon, SearchIcon, ExternalLinkIcon, ClaudeIcon, and AntigravityIcon with aria-hidden and custom classes", () => {
+  it("renders CheckIcon, ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon, RefreshIcon, SearchIcon, ExternalLinkIcon, ClaudeIcon, and AntigravityIcon with aria-hidden and custom classes", () => {
     for (const [Icon, expectedViewBox, testId] of [
+      [CheckIcon, "0 0 20 20", "check-icon"],
+      [ChevronDownIcon, "0 0 20 20", "chevron-down-icon"],
       [ChevronLeftIcon, "0 0 20 20", "chevron-left-icon"],
       [ChevronRightIcon, "0 0 20 20", "chevron-right-icon"],
       [RefreshIcon, "0 0 20 20", "refresh-icon"],

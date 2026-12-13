@@ -239,4 +239,64 @@ describe("ActionMenu", () => {
       ),
     ).toEqual({ left: 716, top: 200 });
   });
+
+  it("supports bare trigger, menuClass, and radio items with active highlight and keyboard navigation", async () => {
+    const onSelect = vi.fn();
+
+    render(ActionMenu, {
+      label: "Switch branch",
+      align: ACTION_MENU_ALIGN.LEFT,
+      triggerBare: true,
+      triggerTestId: "bare-trigger",
+      menuTestId: "radio-menu",
+      triggerClass: "rounded-ui-full px-ui-2",
+      menuClass: "max-h-64 overflow-y-auto",
+      items: [
+        {
+          id: "main",
+          label: "main",
+          type: ACTION_MENU_ITEM_TYPE.RADIO,
+          active: true,
+        },
+        {
+          id: "feature",
+          label: "feature/ui",
+          type: ACTION_MENU_ITEM_TYPE.RADIO,
+          active: false,
+        },
+      ],
+      onSelect,
+    });
+
+    const trigger = screen.getByTestId("bare-trigger");
+    expect(trigger.className).toContain("rounded-ui-full");
+    expect(trigger.className).not.toContain("h-ui-7");
+
+    await fireEvent.keyDown(trigger, { key: "ArrowDown" });
+    const menu = screen.getByTestId("radio-menu");
+    expect(menu.className).toContain("max-h-64");
+
+    const mainItem = screen.getByRole("menuitemradio", { name: "main" });
+    const featureItem = screen.getByRole("menuitemradio", {
+      name: "feature/ui",
+    });
+
+    expect(mainItem.getAttribute("aria-checked")).toBe("true");
+    expect(mainItem.getAttribute("data-active")).toBe("true");
+    expect(mainItem.className).toContain("bg-accent-subtle");
+    expect(featureItem.getAttribute("aria-checked")).toBe("false");
+    expect(featureItem.getAttribute("data-active")).toBe("false");
+
+    await waitFor(() => {
+      expect(document.activeElement).toBe(mainItem);
+    });
+    await fireEvent.keyDown(menu, { key: "ArrowDown" });
+    expect(document.activeElement).toBe(featureItem);
+
+    await fireEvent.click(featureItem);
+    expect(onSelect).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "feature", label: "feature/ui" }),
+    );
+    expect(screen.queryByRole("menu")).toBeNull();
+  });
 });

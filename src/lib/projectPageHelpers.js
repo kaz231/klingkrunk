@@ -144,7 +144,7 @@ export function buildProjectPageInfo(project, gitInfo) {
  * Builds local branch select options and active value for a git repository project.
  *
  * @param {string[] | null | undefined} localBranches
- * @param {FormattedProjectGitBranch} formattedGit
+ * @param {FormattedProjectGitBranch | null | undefined} formattedGit
  * @returns {{ options: string[], selectedBranch: string }}
  */
 export function buildLocalBranchOptions(localBranches, formattedGit) {
@@ -177,6 +177,45 @@ export function buildLocalBranchOptions(localBranches, formattedGit) {
   return {
     options,
     selectedBranch: currentBranch,
+  };
+}
+
+/**
+ * Builds ActionMenu radio items for local branch switching from `buildLocalBranchOptions`.
+ *
+ * @param {{
+ *   localBranches?: string[] | null,
+ *   formattedGit?: FormattedProjectGitBranch | null,
+ *   onSelectBranch?: (branch: string) => void,
+ * }} [params]
+ * @returns {{
+ *   options: string[],
+ *   selectedBranch: string,
+ *   items: Array<Record<string, unknown>>,
+ * }}
+ */
+export function buildLocalBranchMenuItems({
+  localBranches = [],
+  formattedGit = null,
+  onSelectBranch = undefined,
+} = {}) {
+  const { options, selectedBranch } = buildLocalBranchOptions(
+    localBranches,
+    formattedGit,
+  );
+  const items = options.map((branch) => ({
+    id: branch,
+    label: branch,
+    type: ACTION_MENU_ITEM_TYPE.RADIO,
+    active: branch === selectedBranch,
+    class: "font-ui-mono",
+    testId: "project-page-branch-option",
+    onSelect: () => onSelectBranch?.(branch),
+  }));
+  return {
+    options,
+    selectedBranch,
+    items,
   };
 }
 

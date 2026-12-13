@@ -78,7 +78,6 @@
     });
   }
 
-  let headerRef = $state(null);
   let savingIssueSource = $state(false);
   let issueSourceError = $state("");
   let savingGithub = $state(false);
@@ -298,7 +297,6 @@
     } catch (err) {
       if (reqSeq === gitActionSeq && project?.id === targetProjectId) {
         gitActionError = resolveActionErrorMessage(err);
-        headerRef?.resetBranchSelect();
       }
     } finally {
       if (reqSeq === gitActionSeq) {
@@ -453,7 +451,6 @@
   data-testid="project-page"
 >
   <ProjectHeader
-    bind:this={headerRef}
     {project}
     {info}
     {localBranches}

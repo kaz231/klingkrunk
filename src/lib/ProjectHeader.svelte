@@ -1,5 +1,20 @@
+<script module>
+  import { PROJECT_GIT_STATUS } from "./projectPageHelpers.js";
+
+  const BRANCH_TRIGGER_BASE_CLASSES =
+    "gap-ui-1-5 rounded-ui-full border px-ui-2-5 py-0.5 text-ui-xs font-medium";
+
+  const BRANCH_TRIGGER_VARIANT_CLASSES = Object.freeze({
+    [PROJECT_GIT_STATUS.BRANCH]:
+      "border-border-default bg-surface-base text-text-primary enabled:hover:border-border-strong enabled:hover:bg-surface-elevated aria-expanded:border-border-strong aria-expanded:bg-surface-elevated",
+    [PROJECT_GIT_STATUS.DETACHED]:
+      "border-status-warning-border bg-status-warning-subtle text-status-warning-text enabled:hover:bg-status-warning/20 aria-expanded:bg-status-warning/20",
+  });
+</script>
+
 <script>
   import {
+    ACTION_MENU_ALIGN,
     ActionMenu,
     Alert,
     ALERT_SIZE,
@@ -7,11 +22,12 @@
     Button,
     BUTTON_SIZE,
     BUTTON_VARIANT,
+    ChevronDownIcon,
   } from "$lib/ui";
   import GitIcon from "./GitIcon.svelte";
   import ProjectGitControls from "./ProjectGitControls.svelte";
   import {
-    PROJECT_GIT_STATUS,
+    buildLocalBranchMenuItems,
     buildProjectActionMenuItems,
   } from "./projectPageHelpers.js";
 
@@ -35,7 +51,20 @@
     onDeleteProject,
   } = $props();
 
-  let gitControlsRef = $state(null);
+  let projectId = $derived(project?.id ?? null);
+  let isGitActionRunning = $derived(switchingBranch || pullingBranch);
+
+  let branchMenuState = $derived(
+    buildLocalBranchMenuItems({
+      localBranches,
+      formattedGit: info.git,
+      onSelectBranch: handleBranchSelect,
+    }),
+  );
+
+  let isBranchSwitchDisabled = $derived(
+    isGitActionRunning || !projectId || branchMenuState.options.length === 0,
+  );
 
   let actionMenuItems = $derived(
     buildProjectActionMenuItems({
@@ -44,8 +73,16 @@
     }),
   );
 
-  export function resetBranchSelect() {
-    gitControlsRef?.resetBranchSelect();
+  function handleBranchSelect(nextBranch) {
+    if (
+      !projectId ||
+      !nextBranch ||
+      nextBranch === branchMenuState.selectedBranch ||
+      isGitActionRunning
+    ) {
+      return;
+    }
+    onSwitchBranch?.(nextBranch);
   }
 </script>
 
@@ -64,27 +101,51 @@
           <span>Projects</span>
         </Button>
 
-        {#if info.git.status === PROJECT_GIT_STATUS.BRANCH}
-          <span
-            data-testid="project-page-branch"
-            title={info.git.title}
-            class="inline-flex items-center gap-ui-1-5 rounded-ui-full border border-border-default bg-surface-base px-ui-2-5 py-0.5 text-ui-xs font-medium text-text-primary"
+        {#if info.git.isRepo}
+          {@const isDetached = info.git.status === PROJECT_GIT_STATUS.DETACHED}
+          {@const branchVariantClass =
+            BRANCH_TRIGGER_VARIANT_CLASSES[info.git.status] ??
+            BRANCH_TRIGGER_VARIANT_CLASSES[PROJECT_GIT_STATUS.BRANCH]}
+          <ActionMenu
+            label="Local branch"
+            menuId={projectId ? `project-branch-menu-${projectId}` : undefined}
+            align={ACTION_MENU_ALIGN.LEFT}
+            triggerBare={true}
+            disabled={isBranchSwitchDisabled}
+            triggerTestId="project-page-branch"
+            menuTestId="project-page-branch-menu"
+            triggerTitle={info.git.title}
+            triggerClass="{BRANCH_TRIGGER_BASE_CLASSES} {branchVariantClass}"
+            menuClass="max-h-64 min-w-44 overflow-y-auto"
+            items={branchMenuState.items}
           >
-            <GitIcon class="size-3.5 shrink-0 text-status-warning" />
-            <span class="font-ui-mono">{info.git.branch}</span>
-          </span>
-        {:else if info.git.status === PROJECT_GIT_STATUS.DETACHED}
-          <span
-            data-testid="project-page-branch"
-            title={info.git.title}
-            class="inline-flex items-center gap-ui-1-5 rounded-ui-full border border-status-warning-border bg-status-warning-subtle px-ui-2-5 py-0.5 text-ui-xs font-medium text-status-warning-text"
-          >
-            <GitIcon class="size-3.5 shrink-0 text-status-warning-hover" />
-            <span class="font-ui-mono">{info.git.branch}</span>
-            <span class="text-caption text-status-warning-hover">
-              (detached)
-            </span>
-          </span>
+            {#snippet triggerContent({ open })}
+              <GitIcon
+                class="size-3.5 shrink-0 {isDetached
+                  ? 'text-status-warning-hover'
+                  : 'text-status-warning'}"
+              />
+              <span class="font-ui-mono">{info.git.branch}</span>
+              {#if isDetached}
+                <span class="text-caption text-status-warning-hover">
+                  (detached)
+                </span>
+              {/if}
+              <ChevronDownIcon
+                class="size-3 shrink-0 transition-transform {isDetached
+                  ? 'text-status-warning-hover'
+                  : 'text-text-muted'} {open ? 'rotate-180' : ''}"
+              />
+            {/snippet}
+          </ActionMenu>
+
+          <ProjectGitControls
+            {projectId}
+            {pullStatus}
+            {switchingBranch}
+            {pullingBranch}
+            {onPullBranch}
+          />
         {:else if info.git.status === PROJECT_GIT_STATUS.NON_REPO}
           <span
             data-testid="project-page-branch"
@@ -101,20 +162,6 @@
           >
             {info.git.label}
           </span>
-        {/if}
-
-        {#if info.git.isRepo}
-          <ProjectGitControls
-            bind:this={gitControlsRef}
-            projectId={project?.id ?? null}
-            formattedGit={info.git}
-            {localBranches}
-            {pullStatus}
-            {switchingBranch}
-            {pullingBranch}
-            {onSwitchBranch}
-            {onPullBranch}
-          />
         {/if}
       </div>
 
