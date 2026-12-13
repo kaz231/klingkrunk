@@ -179,6 +179,9 @@ pub(crate) fn run_commit_push_step(
         }
     };
 
+    let (blackboard, scope) =
+        runner.load_blackboard_and_scope(task_id, worktree_path, &item.step_key);
+
     let ai_summary = if cfg.message_template.contains("{ai_summary}") {
         let (git_status, git_diff) =
             match git::get_staged_status_and_diff(worktree_path, MAX_COMMIT_DIFF_CHARS) {
@@ -198,6 +201,8 @@ pub(crate) fn run_commit_push_step(
         let user_prompt = build_commit_summary_user_prompt(
             cfg.summary_prompt.as_deref(),
             &task,
+            &blackboard,
+            &scope,
             &git_status,
             &git_diff,
         );
@@ -264,9 +269,10 @@ pub(crate) fn run_commit_push_step(
         String::new()
     };
 
-    let commit_message = render_commit_message(&cfg.message_template, &task, &ai_summary)
-        .trim()
-        .to_string();
+    let commit_message =
+        render_commit_message(&cfg.message_template, &blackboard, &scope, &ai_summary)
+            .trim()
+            .to_string();
     if commit_message.is_empty() {
         runner.emit_and_append_log(
             task_id,
@@ -422,7 +428,7 @@ mod tests {
         };
 
         let cfg = workflow_spec::CommitPushStepConfig {
-            message_template: "{issue_key}: {ai_summary}".to_string(),
+            message_template: "{task.key}: {ai_summary}".to_string(),
             summary_prompt: None,
             agent: AGENT_ID_LOCAL.to_string(),
             model: Some("qwen".to_string()),

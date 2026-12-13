@@ -60,10 +60,12 @@ export function formatBranchFromTemplate(template, issue, aiTitle = null) {
   const placeholders = {
     "{key}": key,
     "{title}": titleSlug,
+    "{task.key}": key,
+    "{task.title}": titleSlug,
     "{ai-title}": aiTitleSlug,
   };
   let result = rawTemplate.replace(
-    /\{(?:key|title|ai-title)\}/g,
+    /\{(?:task\.key|task\.title|key|title|ai-title)\}/g,
     (match) => placeholders[match],
   );
 

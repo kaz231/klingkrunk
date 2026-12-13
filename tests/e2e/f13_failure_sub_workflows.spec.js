@@ -103,10 +103,8 @@ test.describe("F13 — Script Failure Sub-Workflows & Retry Loop", () => {
 
     await expect(app.workflows.failureStepNodes).toHaveCount(1);
     await expect(
-      app.workflows.drawer.getByTestId(
-        "failure-script-output-placeholder-hint",
-      ),
-    ).toContainText("{script_output}");
+      app.workflows.drawer.getByTestId("add-context-button"),
+    ).toBeVisible();
     await app.workflows.drawer
       .getByLabel("Prompt")
       .fill("Fix the failure:\n{script_output}");

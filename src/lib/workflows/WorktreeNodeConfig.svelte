@@ -1,11 +1,14 @@
 <script>
   import { BADGE_SIZE, BADGE_VARIANT, Badge } from "$lib/ui";
+  import AddContextButton from "./AddContextButton.svelte";
+  import PlaceholderWarning from "./PlaceholderWarning.svelte";
   import * as schema from "./stepSchema.js";
 
   let {
     branchTemplate = "",
     baseBranch = "",
     remoteBranches = [],
+    blackboardTree = [],
     onUpdate,
   } = $props();
 
@@ -32,27 +35,11 @@
       >
         Branch Naming Template
       </label>
-      <div class="flex flex-wrap items-center gap-ui-1-5">
-        <span class="text-caption text-text-subtle">Placeholders:</span>
-        {#each schema.BRANCH_PLACEHOLDERS as token (token)}
-          <button
-            type="button"
-            onclick={() =>
-              onUpdate?.({
-                branchTemplate: schema.appendBranchPlaceholder(
-                  branchTemplate,
-                  token,
-                ),
-              })}
-            title={token === "{ai-title}"
-              ? "Generate a short branch title using the optional local LLM"
-              : undefined}
-            class="cursor-pointer rounded-ui-sm border border-border-default bg-surface-canvas px-ui-1-5 py-0.5 font-ui-mono text-caption text-accent-hover transition hover:border-accent-border hover:bg-surface-base"
-          >
-            {token}
-          </button>
-        {/each}
-      </div>
+      <AddContextButton
+        tree={blackboardTree}
+        value={branchTemplate}
+        onAppend={(next) => onUpdate?.({ branchTemplate: next })}
+      />
     </div>
 
     <input
@@ -60,8 +47,13 @@
       type="text"
       value={branchTemplate}
       oninput={(e) => onUpdate?.({ branchTemplate: e.currentTarget.value })}
-      placeholder={"e.g. feat/{key}-{title}"}
+      placeholder={"e.g. feat/{task.key}-{task.title}"}
       class="mt-ui-1-5 w-full rounded-ui-lg border border-border-default bg-surface-canvas px-ui-3 py-ui-2 font-ui-mono text-ui-sm text-text-primary placeholder:text-text-subtle focus:border-accent-primary focus:ring-1 focus:ring-focus-ring focus:outline-none"
+    />
+    <PlaceholderWarning
+      value={branchTemplate}
+      tree={blackboardTree}
+      extraValidTokens={["ai-title"]}
     />
 
     <p class="mt-ui-1-5 text-caption text-text-muted">

@@ -397,9 +397,13 @@ describe("ProjectWorkflowsView", () => {
       target: { value: "Hotfix" },
     });
     await openWorktreeDrawer();
-    await fireEvent.click(screen.getByRole("button", { name: "{ai-title}" }));
+    await fireEvent.click(screen.getByTestId("add-context-button"));
+    await flushUi();
+    await fireEvent.click(screen.getByTestId("blackboard-leaf-task.key"));
+    await fireEvent.click(screen.getByTestId("blackboard-add-confirm"));
+    await flushUi();
     expect(screen.getByLabelText("Branch Naming Template").value).toBe(
-      "{key}-{title}-{ai-title}",
+      "{key}-{title} {task.key}",
     );
 
     await addMainStep("script");
@@ -455,18 +459,19 @@ describe("ProjectWorkflowsView", () => {
     });
     expect(saveBtn.disabled).toBe(false);
 
-    // 1. Add AI Agent Step + test prompt placeholder insertion
+    // 1. Add AI Agent Step + test prompt blackboard placeholder insertion
     await addMainStep("ai_agent");
     expect(saveBtn.disabled).toBe(true);
     const promptTextarea = screen.getByLabelText("Prompt");
     await fireEvent.input(promptTextarea, { target: { value: "Fix " } });
-    promptTextarea.selectionStart = 4;
-    promptTextarea.selectionEnd = 4;
-    await fireEvent.click(
-      screen.getByRole("button", { name: "{description}" }),
-    );
+    await fireEvent.click(screen.getByTestId("add-context-button"));
     await flushUi();
-    expect(promptTextarea.value).toBe("Fix {description}");
+    await fireEvent.click(
+      screen.getByTestId("blackboard-leaf-task.description"),
+    );
+    await fireEvent.click(screen.getByTestId("blackboard-add-confirm"));
+    await flushUi();
+    expect(promptTextarea.value).toBe("Fix {task.description}");
     expect(saveBtn.disabled).toBe(false);
 
     // 2. Add GitHub MCP Step + switch tool + test number input
@@ -481,20 +486,21 @@ describe("ProjectWorkflowsView", () => {
     await fireEvent.input(prNumInput, { target: { value: "42" } });
     expect(prNumInput.value).toBe("42");
 
-    // 3. Add Commit & Push Step + toggle {ai_summary} + placeholder
+    // 3. Add Commit & Push Step + toggle {ai_summary} + blackboard placeholder
     await addMainStep("commit_push");
     const cpMsgInput = screen.getByLabelText("Commit Message Format");
     await fireEvent.input(cpMsgInput, { target: { value: "chore:" } });
-    cpMsgInput.selectionStart = 6;
-    cpMsgInput.selectionEnd = 6;
-    await fireEvent.click(screen.getByRole("button", { name: "{issue_key}" }));
+    await fireEvent.click(screen.getByTestId("add-context-commit-message"));
     await flushUi();
-    expect(cpMsgInput.value).toBe("chore:{issue_key}");
+    await fireEvent.click(screen.getByTestId("blackboard-leaf-task.key"));
+    await fireEvent.click(screen.getByTestId("blackboard-add-confirm"));
+    await flushUi();
+    expect(cpMsgInput.value).toBe("chore: {task.key}");
     expect(
       screen.getByText(/AI summary generation will be skipped/),
     ).toBeTruthy();
 
-    // 4. Add Create Pull Request Step + switch to custom template + insert placeholder
+    // 4. Add Create Pull Request Step + switch to custom template + blackboard placeholder
     await addMainStep("create_pull_request");
     await fireEvent.change(screen.getByLabelText("PR Template"), {
       target: { value: "" },
@@ -503,11 +509,12 @@ describe("ProjectWorkflowsView", () => {
     await fireEvent.input(customPrEl, { target: { value: "   " } });
     expect(saveBtn.disabled).toBe(true);
     await fireEvent.input(customPrEl, { target: { value: "Body" } });
-    customPrEl.selectionStart = 4;
-    customPrEl.selectionEnd = 4;
-    await fireEvent.click(screen.getByRole("button", { name: "{summary}" }));
+    await fireEvent.click(screen.getByTestId("add-context-pr-template"));
     await flushUi();
-    expect(customPrEl.value).toBe("Body{summary}");
+    await fireEvent.click(screen.getByTestId("blackboard-leaf-task.title"));
+    await fireEvent.click(screen.getByTestId("blackboard-add-confirm"));
+    await flushUi();
+    expect(customPrEl.value).toBe("Body {task.title}");
     expect(saveBtn.disabled).toBe(false);
 
     // 5. Add JS Install & JS Script steps + CWD switch
@@ -528,11 +535,14 @@ describe("ProjectWorkflowsView", () => {
     });
     const slackMsg = screen.getByLabelText("Message Template");
     await fireEvent.input(slackMsg, { target: { value: "Done " } });
-    slackMsg.selectionStart = 5;
-    slackMsg.selectionEnd = 5;
-    await fireEvent.click(screen.getByRole("button", { name: "{pr_url}" }));
+    await fireEvent.click(screen.getByTestId("add-context-button"));
     await flushUi();
-    expect(slackMsg.value).toBe("Done {pr_url}");
+    await fireEvent.click(
+      screen.getByTestId("blackboard-leaf-workflow.pr_url"),
+    );
+    await fireEvent.click(screen.getByTestId("blackboard-add-confirm"));
+    await flushUi();
+    expect(slackMsg.value).toBe("Done {workflow.pr_url}");
     expect(saveBtn.disabled).toBe(false);
 
     // 7. Reorder and remove steps via SideDrawer
@@ -1568,10 +1578,6 @@ describe("ProjectWorkflowsView", () => {
     await addElementToStep(1, "attach:conflict_sub_workflow");
     expect(screen.getByTestId("workflow-conflict-trigger-node")).toBeTruthy();
 
-    // Conflict trigger config drawer documents {conflict_context}
-    const drawer = screen.getByTestId("workflow-config-drawer");
-    expect(drawer.textContent).toContain("{conflict_context}");
-
     // Conflict branch add dialog must NOT allow nested create_pull_request
     await fireEvent.click(screen.getByTestId("workflow-add-node-conflict"));
     await flushUi();
@@ -1584,9 +1590,7 @@ describe("ProjectWorkflowsView", () => {
     // Add AI Agent step inside the conflict sub-workflow
     await addConflictSubStep("ai_agent");
     expect(screen.getByTestId("workflow-conflict-step-node")).toBeTruthy();
-    expect(screen.getByTestId("workflow-config-drawer").textContent).toContain(
-      "{conflict_context}",
-    );
+    expect(screen.getByTestId("add-context-button")).toBeTruthy();
     await fireEvent.input(screen.getByLabelText("Prompt"), {
       target: { value: "Resolve conflicts against base.\n{conflict_context}" },
     });

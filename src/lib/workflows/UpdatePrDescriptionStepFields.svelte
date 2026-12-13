@@ -8,6 +8,8 @@
     isCodingAgentWithModels,
     LOCAL_LLM_AGENT,
   } from "../codingAgents.js";
+  import AddContextButton from "./AddContextButton.svelte";
+  import PlaceholderWarning from "./PlaceholderWarning.svelte";
   import {
     DEFAULT_LOCAL_MODEL_ID,
     DEFAULT_UPDATE_PR_DESCRIPTION_PROMPT,
@@ -15,6 +17,7 @@
 
   let {
     step,
+    blackboardTree = [],
     detectedAgents = [],
     llmModels = [],
     agentModels = {},
@@ -193,14 +196,22 @@
     >
       Update Instructions Prompt
     </label>
-    <Button
-      variant={BUTTON_VARIANT.GHOST}
-      size={BUTTON_SIZE.SM}
-      onclick={() => onUpdate({ prompt: DEFAULT_UPDATE_PR_DESCRIPTION_PROMPT })}
-      class="px-ui-1-5 py-ui-1 text-caption text-accent-hover hover:underline"
-    >
-      Reset to default
-    </Button>
+    <div class="flex items-center gap-ui-1">
+      <AddContextButton
+        tree={blackboardTree}
+        value={step.prompt}
+        onAppend={(prompt) => onUpdate({ prompt })}
+      />
+      <Button
+        variant={BUTTON_VARIANT.GHOST}
+        size={BUTTON_SIZE.SM}
+        onclick={() =>
+          onUpdate({ prompt: DEFAULT_UPDATE_PR_DESCRIPTION_PROMPT })}
+        class="px-ui-1-5 py-ui-1 text-caption text-accent-hover hover:underline"
+      >
+        Reset to default
+      </Button>
+    </div>
   </div>
   <textarea
     id="wf-upd-pr-prompt-{step.localKey}"
@@ -208,8 +219,9 @@
     value={step.prompt}
     oninput={(e) => onUpdate({ prompt: e.currentTarget.value })}
     placeholder={DEFAULT_UPDATE_PR_DESCRIPTION_PROMPT}
-    class="mt-ui-1-5 w-full rounded-ui-lg border border-border-default bg-surface-canvas px-ui-3 py-ui-2 font-ui-mono text-ui-xs text-text-primary placeholder-text-subtle focus:border-accent-primary focus:ring-1 focus:ring-focus-ring focus:outline-none"
+    class="mt-ui-1-5 w-full rounded-ui-lg border border-border-default bg-surface-canvas px-ui-3 py-ui-2 font-ui-mono text-ui-xs text-text-primary placeholder:text-text-subtle focus:border-accent-primary focus:ring-1 focus:ring-focus-ring focus:outline-none"
   ></textarea>
+  <PlaceholderWarning value={step.prompt} tree={blackboardTree} />
   <p class="mt-ui-1 text-caption text-text-muted">
     Automatically collects the current PR description, recent commits, and
     branch diff, then updates the linked GitHub PR description without

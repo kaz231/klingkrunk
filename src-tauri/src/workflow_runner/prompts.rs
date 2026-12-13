@@ -1,51 +1,165 @@
+use super::blackboard::Blackboard;
 use crate::db;
 
 pub(crate) const DEFAULT_COMMIT_SUMMARY_PROMPT: &str = "Write a concise, single-line conventional commit summary describing the changes below. Output only the summary line, without quotes or markdown.";
-pub(crate) const ADDITIONAL_CONTEXT_PLACEHOLDER: &str = "{additional_context}";
 pub const MANUAL_PROMPT_PLACEHOLDER: &str = "{prompt}";
 pub const SCRIPT_OUTPUT_PLACEHOLDER: &str = "{script_output}";
 pub const CONFLICT_CONTEXT_PLACEHOLDER: &str = "{conflict_context}";
-pub(crate) const DEFAULT_ADDITIONAL_CONTEXT: &str = "None";
 pub(crate) const MAX_COMMIT_DIFF_CHARS: usize = 8000;
 pub(crate) const MAX_PR_UPDATE_DIFF_CHARS: usize = 12000;
 pub(crate) const MAX_COMMIT_DESC_CHARS: usize = 1500;
 pub(crate) const DEFAULT_UPDATE_PR_DESCRIPTION_PROMPT: &str = "Update the existing pull request description to accurately reflect all recent commits and code changes on this branch while preserving existing structure, issue links, and relevant sections.";
 
-fn resolve_additional_context(task: &db::Task) -> &str {
-    crate::text::trim_non_empty_str(task.additional_context.as_deref())
-        .unwrap_or(DEFAULT_ADDITIONAL_CONTEXT)
+/// Controls which blackboard namespaces are accessible during placeholder resolution.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BlackboardScope {
+    /// Main workflow: `workflow`, `task`, and all recorded `steps.*` entries.
+    Full,
+    /// Sub-workflow: `workflow`, `task`, and only the specified parent step namespaces under `steps.*`.
+    SubWorkflow { parent_step_keys: Vec<String> },
 }
 
-/// Renders task placeholders (`{key}`, `{title}`, `{description}`, `{url}`, `{additional_context}`) into a prompt.
-pub fn render_agent_prompt(template: &str, task: &db::Task) -> String {
-    template
-        .replace("{key}", &task.issue_key)
-        .replace("{title}", &task.issue_summary)
-        .replace("{description}", &task.issue_description)
-        .replace("{url}", task.issue_url.as_deref().unwrap_or(""))
-        .replace(
-            ADDITIONAL_CONTEXT_PLACEHOLDER,
-            resolve_additional_context(task),
-        )
+impl BlackboardScope {
+    pub fn sub_workflow<I, S>(parent_step_keys: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        Self::SubWorkflow {
+            parent_step_keys: parent_step_keys.into_iter().map(Into::into).collect(),
+        }
+    }
 }
 
-pub(crate) fn render_commit_message(template: &str, task: &db::Task, ai_summary: &str) -> String {
-    template
-        .replace("{issue_key}", &task.issue_key)
-        .replace("{key}", &task.issue_key)
-        .replace("{ai_summary}", ai_summary)
-        .replace("{title}", &task.issue_summary)
-        .replace("{description}", &task.issue_description)
-        .replace("{url}", task.issue_url.as_deref().unwrap_or(""))
-        .replace(
-            ADDITIONAL_CONTEXT_PLACEHOLDER,
-            resolve_additional_context(task),
-        )
+fn resolve_blackboard_path<'a>(
+    blackboard: &'a Blackboard,
+    path: &str,
+    scope: &BlackboardScope,
+) -> Option<&'a str> {
+    let mut parts = path.split('.');
+    let root = parts.next()?;
+    match root {
+        "workflow" => {
+            let field = parts.next()?;
+            if parts.next().is_some() {
+                return None;
+            }
+            match field {
+                "project" => Some(blackboard.workflow.project.as_str()),
+                "repository" => Some(blackboard.workflow.repository.as_str()),
+                "branch" => Some(blackboard.workflow.branch.as_str()),
+                "pr_url" => Some(blackboard.workflow.pr_url.as_str()),
+                _ => None,
+            }
+        }
+        "task" => {
+            let field = parts.next()?;
+            if parts.next().is_some() {
+                return None;
+            }
+            match field {
+                "key" => Some(blackboard.task.key.as_str()),
+                "title" => Some(blackboard.task.title.as_str()),
+                "description" => Some(blackboard.task.description.as_str()),
+                "url" => Some(blackboard.task.url.as_str()),
+                "additional_context" => Some(blackboard.task.additional_context.as_str()),
+                _ => None,
+            }
+        }
+        "steps" => {
+            let step_key = parts.next()?;
+            let field = parts.next()?;
+            if step_key.is_empty() || parts.next().is_some() {
+                return None;
+            }
+            if let BlackboardScope::SubWorkflow { parent_step_keys } = scope
+                && !parent_step_keys.iter().any(|key| key == step_key)
+            {
+                return None;
+            }
+            let record = blackboard.steps.get(step_key)?;
+            match field {
+                "name" => Some(record.name.as_str()),
+                "output" => Some(record.output.as_str()),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+fn render_template_with_extras(
+    template: &str,
+    blackboard: &Blackboard,
+    scope: &BlackboardScope,
+    extras: &[(&str, &str)],
+) -> String {
+    let mut out = String::with_capacity(template.len());
+    let mut rest = template;
+
+    while let Some(open_idx) = rest.find('{') {
+        out.push_str(&rest[..open_idx]);
+        let after_open = &rest[open_idx + 1..];
+        if let Some(close_idx) = after_open.find('}') {
+            let candidate = &after_open[..close_idx];
+            if !candidate.is_empty()
+                && !candidate.contains('{')
+                && !candidate.chars().any(char::is_whitespace)
+            {
+                if let Some(value) = resolve_blackboard_path(blackboard, candidate, scope) {
+                    out.push_str(value);
+                    rest = &after_open[close_idx + 1..];
+                    continue;
+                }
+                if let Some((_, value)) = extras.iter().find(|(k, _)| *k == candidate) {
+                    out.push_str(value);
+                    rest = &after_open[close_idx + 1..];
+                    continue;
+                }
+            }
+        }
+        out.push('{');
+        rest = after_open;
+    }
+
+    out.push_str(rest);
+    out
+}
+
+/// Resolves single-brace dot-separated blackboard placeholders (`{workflow.*}`, `{task.*}`,
+/// `{steps.<step_key>.*}`) against `blackboard` within `scope`.
+/// Missing, unresolved, or out-of-scope placeholders are skipped and left unchanged.
+pub fn render_blackboard_placeholders(
+    template: &str,
+    blackboard: &Blackboard,
+    scope: &BlackboardScope,
+) -> String {
+    render_template_with_extras(template, blackboard, scope, &[])
+}
+
+/// Renders blackboard placeholders into an agent prompt.
+pub fn render_agent_prompt(
+    template: &str,
+    blackboard: &Blackboard,
+    scope: &BlackboardScope,
+) -> String {
+    render_blackboard_placeholders(template, blackboard, scope)
+}
+
+pub(crate) fn render_commit_message(
+    template: &str,
+    blackboard: &Blackboard,
+    scope: &BlackboardScope,
+    ai_summary: &str,
+) -> String {
+    render_template_with_extras(template, blackboard, scope, &[("ai_summary", ai_summary)])
 }
 
 pub(crate) fn build_commit_summary_user_prompt(
     custom_prompt: Option<&str>,
     task: &db::Task,
+    blackboard: &Blackboard,
+    scope: &BlackboardScope,
     git_status: &str,
     git_diff: &str,
 ) -> String {
@@ -53,8 +167,7 @@ pub(crate) fn build_commit_summary_user_prompt(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or(DEFAULT_COMMIT_SUMMARY_PROMPT);
-    let rendered_instruction =
-        render_agent_prompt(base_prompt, task).replace("{issue_key}", &task.issue_key);
+    let rendered_instruction = render_blackboard_placeholders(base_prompt, blackboard, scope);
     let trimmed_desc: String = task
         .issue_description
         .trim()
@@ -300,64 +413,25 @@ pub(crate) fn extract_json_object_from_ai_response(raw: &str) -> Result<serde_js
 
 pub(crate) fn render_pr_placeholders(
     template: &str,
-    task: &db::Task,
+    blackboard: &Blackboard,
+    scope: &BlackboardScope,
     title: &str,
     summary: &str,
 ) -> String {
-    let issue_url = task.issue_url.as_deref().unwrap_or("");
-    template
-        .replace("{issue_key}", &task.issue_key)
-        .replace("{issue_url}", issue_url)
-        .replace("{issue_title}", &task.issue_summary)
-        .replace("{issue_description}", &task.issue_description)
-        .replace("{key}", &task.issue_key)
-        .replace("{url}", issue_url)
-        .replace("{description}", &task.issue_description)
-        .replace(
-            ADDITIONAL_CONTEXT_PLACEHOLDER,
-            resolve_additional_context(task),
-        )
-        .replace("{title}", title)
-        .replace("{summary}", summary)
+    render_template_with_extras(
+        template,
+        blackboard,
+        scope,
+        &[("title", title), ("summary", summary)],
+    )
 }
 
 pub(crate) fn render_slack_notification_message(
     template: &str,
-    task: &db::Task,
-    step_label: &str,
-    step_type: &str,
-    step_status: &str,
-    step_output: &str,
+    blackboard: &Blackboard,
+    scope: &BlackboardScope,
 ) -> String {
-    let trimmed_output = step_output.trim();
-    let output_excerpt = if trimmed_output.chars().count() > 800 {
-        let tail: String = trimmed_output
-            .chars()
-            .rev()
-            .take(800)
-            .collect::<Vec<_>>()
-            .into_iter()
-            .rev()
-            .collect();
-        format!("…{tail}")
-    } else {
-        trimmed_output.to_string()
-    };
-
-    template
-        .replace("{task_title}", &task.issue_summary)
-        .replace("{issue_key}", &task.issue_key)
-        .replace("{branch}", &task.worktree_name)
-        .replace("{project_name}", &task.project_name)
-        .replace("{pr_url}", task.pr_url.as_deref().unwrap_or(""))
-        .replace(
-            ADDITIONAL_CONTEXT_PLACEHOLDER,
-            resolve_additional_context(task),
-        )
-        .replace("{step_label}", step_label)
-        .replace("{step_type}", step_type)
-        .replace("{step_status}", step_status)
-        .replace("{step_output}", &output_excerpt)
+    render_blackboard_placeholders(template, blackboard, scope)
 }
 
 /// Formats a PR review and its inline comments as readable markdown for logs and prompt placeholders.
@@ -526,6 +600,8 @@ pub fn render_pr_merged_placeholders(
 pub(crate) fn build_update_pr_description_prompts(
     custom_prompt: &str,
     task: &db::Task,
+    blackboard: &Blackboard,
+    scope: &BlackboardScope,
     pr_title: &str,
     existing_body: &str,
     base_branch: &str,
@@ -538,8 +614,7 @@ pub(crate) fn build_update_pr_description_prompts(
     } else {
         custom_prompt.trim()
     };
-    let rendered_instruction =
-        render_agent_prompt(base_instruction, task).replace("{issue_key}", &task.issue_key);
+    let rendered_instruction = render_blackboard_placeholders(base_instruction, blackboard, scope);
     let issue_url = task.issue_url.as_deref().unwrap_or("");
     let existing = if existing_body.trim().is_empty() {
         "(empty)"
@@ -591,48 +666,136 @@ pub(crate) fn sanitize_pr_description_response(raw: &str) -> Result<String, Stri
 
 #[cfg(test)]
 mod tests {
+    use super::super::blackboard::{Blackboard, StepRecord, TaskContext, WorkflowContext};
     use super::super::test_fixtures::make_test_task;
     use super::{
-        DEFAULT_COMMIT_SUMMARY_PROMPT, MAX_COMMIT_DESC_CHARS, build_commit_summary_user_prompt,
-        extract_json_object_from_ai_response, render_agent_prompt, render_commit_message,
+        BlackboardScope, DEFAULT_COMMIT_SUMMARY_PROMPT, MAX_COMMIT_DESC_CHARS,
+        build_commit_summary_user_prompt, extract_json_object_from_ai_response,
+        render_agent_prompt, render_blackboard_placeholders, render_commit_message,
         render_pr_placeholders, render_slack_notification_message,
     };
 
+    fn make_test_blackboard() -> Blackboard {
+        let mut bb = Blackboard::new(
+            WorkflowContext {
+                project: "klingkrunk".to_string(),
+                repository: "acme/web".to_string(),
+                branch: "feat/SF-42-fix-login".to_string(),
+                pr_url: "https://github.com/acme/web/pull/99".to_string(),
+            },
+            TaskContext {
+                key: "SF-42".to_string(),
+                title: "Fix login timeout".to_string(),
+                description: "Detailed issue description".to_string(),
+                url: "https://acme.atlassian.net/browse/SF-42".to_string(),
+                additional_context: "Focus on OAuth retry edge cases.".to_string(),
+            },
+        );
+        bb.write_path(
+            "steps.implement_1",
+            StepRecord {
+                name: "Implement".to_string(),
+                output: "Implemented retry logic".to_string(),
+            },
+        )
+        .unwrap();
+        bb.write_path(
+            "steps.run_tests_1",
+            StepRecord {
+                name: "Run Tests".to_string(),
+                output: "42 passed".to_string(),
+            },
+        )
+        .unwrap();
+        bb
+    }
+
     #[test]
-    fn test_render_agent_prompt_replaces_all_placeholders_and_repeats() {
-        let task = make_test_task();
-        let tpl = "Key={key} again={key} | Title={title} | Desc={description} | URL={url} | Unknown={issue_key}:{unknown}";
-        let out = render_agent_prompt(tpl, &task);
+    fn test_render_blackboard_placeholders_resolves_workflow_task_and_steps() {
+        let bb = make_test_blackboard();
+        let tpl = concat!(
+            "P={workflow.project}|R={workflow.repository}|B={workflow.branch}|PR={workflow.pr_url}\n",
+            "K={task.key}|T={task.title}|D={task.description}|U={task.url}|C={task.additional_context}\n",
+            "S1={steps.implement_1.name}:{steps.implement_1.output}\n",
+            "S2={steps.run_tests_1.name}:{steps.run_tests_1.output}"
+        );
+        let out = render_blackboard_placeholders(tpl, &bb, &BlackboardScope::Full);
         assert_eq!(
             out,
-            "Key=SF-42 again=SF-42 | Title=Fix login timeout | Desc=Detailed issue description | URL=https://acme.atlassian.net/browse/SF-42 | Unknown={issue_key}:{unknown}"
+            concat!(
+                "P=klingkrunk|R=acme/web|B=feat/SF-42-fix-login|PR=https://github.com/acme/web/pull/99\n",
+                "K=SF-42|T=Fix login timeout|D=Detailed issue description|U=https://acme.atlassian.net/browse/SF-42|C=Focus on OAuth retry edge cases.\n",
+                "S1=Implement:Implemented retry logic\n",
+                "S2=Run Tests:42 passed"
+            )
         );
     }
 
     #[test]
-    fn test_render_agent_prompt_missing_url_and_empty_fields() {
-        let mut task = make_test_task();
-        task.issue_url = None;
-        task.issue_description = String::new();
-
-        assert_eq!(render_agent_prompt("", &task), "");
+    fn test_render_blackboard_placeholders_restricts_sub_workflow_to_workflow_task_and_parent_steps()
+     {
+        let bb = make_test_blackboard();
+        let scope = BlackboardScope::sub_workflow(["run_tests_1"]);
+        let tpl = "Proj={workflow.project}|Key={task.key}|Parent={steps.run_tests_1.output}|Other={steps.implement_1.output}";
+        let out = render_blackboard_placeholders(tpl, &bb, &scope);
         assert_eq!(
-            render_agent_prompt("{key}:{description}:{url}", &task),
-            "SF-42::"
+            out,
+            "Proj=klingkrunk|Key=SF-42|Parent=42 passed|Other={steps.implement_1.output}"
+        );
+
+        let empty_parent_scope = BlackboardScope::sub_workflow(Vec::<String>::new());
+        let out_empty = render_blackboard_placeholders(tpl, &bb, &empty_parent_scope);
+        assert_eq!(
+            out_empty,
+            "Proj=klingkrunk|Key=SF-42|Parent={steps.run_tests_1.output}|Other={steps.implement_1.output}"
         );
     }
 
     #[test]
-    fn test_render_agent_prompt_preserves_special_chars_and_unicode() {
-        let mut task = make_test_task();
-        task.issue_summary = "Fix $1 \"quoted\" `cmd` 🚀 — café".to_string();
-        task.issue_description = "Line1\nLine2 {unmatched}".to_string();
-
-        let out = render_agent_prompt("[{key}] {title}\n{description}", &task);
+    fn test_render_blackboard_placeholders_skips_missing_legacy_and_malformed_paths() {
+        let bb = make_test_blackboard();
+        let tpl = concat!(
+            "legacy={key}:{title} ",
+            "missing={steps.missing_1.output}:{workflow.unknown}:{task.nope}:{other.field} ",
+            "nonleaf={task}:{workflow}:{steps}:{steps.implement_1} ",
+            "extra={task.key.extra}:{steps.implement_1.output.extra} ",
+            "json={\"a\": 1} ",
+            "nested={{task.key}} ",
+            "unclosed={bad {task.key} ",
+            "empty={}"
+        );
+        let out = render_blackboard_placeholders(tpl, &bb, &BlackboardScope::Full);
         assert_eq!(
             out,
-            "[SF-42] Fix $1 \"quoted\" `cmd` 🚀 — café\nLine1\nLine2 {unmatched}"
+            concat!(
+                "legacy={key}:{title} ",
+                "missing={steps.missing_1.output}:{workflow.unknown}:{task.nope}:{other.field} ",
+                "nonleaf={task}:{workflow}:{steps}:{steps.implement_1} ",
+                "extra={task.key.extra}:{steps.implement_1.output.extra} ",
+                "json={\"a\": 1} ",
+                "nested={SF-42} ",
+                "unclosed={bad SF-42 ",
+                "empty={}"
+            )
         );
+    }
+
+    #[test]
+    fn test_render_blackboard_placeholders_single_pass_no_double_expansion_and_unicode() {
+        let mut bb = make_test_blackboard();
+        bb.task.title = "Fix $1 \"quoted\" `cmd` 🚀 — café {task.key}".to_string();
+        bb.task.description = "Line1\nLine2 {steps.implement_1.output}".to_string();
+
+        let out = render_agent_prompt(
+            "[{task.key}] {task.title}\n{task.description}",
+            &bb,
+            &BlackboardScope::Full,
+        );
+        assert_eq!(
+            out,
+            "[SF-42] Fix $1 \"quoted\" `cmd` 🚀 — café {task.key}\nLine1\nLine2 {steps.implement_1.output}"
+        );
+        assert_eq!(render_agent_prompt("", &bb, &BlackboardScope::Full), "");
     }
 
     #[test]
@@ -775,30 +938,36 @@ Hope this helps!"#;
     }
 
     #[test]
-    fn test_render_commit_message_substitutes_all_tokens_and_none_url() {
-        let mut task = make_test_task();
-        let tpl = "{issue_key} ({key}): {ai_summary}\n\n{title}\n{description}\n{url}";
-        let rendered = render_commit_message(tpl, &task, "add unit tests");
+    fn test_render_commit_message_substitutes_blackboard_and_ai_summary() {
+        let mut bb = make_test_blackboard();
+        let tpl = "{task.key}: {ai_summary}\n\n{task.title}\n{task.description}\n{task.url}\n{steps.implement_1.output}\nlegacy={key}";
+        let rendered = render_commit_message(tpl, &bb, &BlackboardScope::Full, "add unit tests");
         assert_eq!(
             rendered,
-            "SF-42 (SF-42): add unit tests\n\nFix login timeout\nDetailed issue description\nhttps://acme.atlassian.net/browse/SF-42"
+            "SF-42: add unit tests\n\nFix login timeout\nDetailed issue description\nhttps://acme.atlassian.net/browse/SF-42\nImplemented retry logic\nlegacy={key}"
         );
 
-        task.issue_url = None;
-        let rendered_no_url = render_commit_message(tpl, &task, "add unit tests");
-        assert_eq!(
-            rendered_no_url,
-            "SF-42 (SF-42): add unit tests\n\nFix login timeout\nDetailed issue description\n"
-        );
+        bb.task.url = String::new();
+        let rendered_no_url =
+            render_commit_message("{task.key}:{task.url}", &bb, &BlackboardScope::Full, "s");
+        assert_eq!(rendered_no_url, "SF-42:");
     }
 
     #[test]
     fn test_build_commit_summary_user_prompt_default_and_truncation() {
         let mut task = make_test_task();
         task.issue_description = "é".repeat(1600);
+        let bb = make_test_blackboard();
 
         for custom in [None, Some("   ")] {
-            let out = build_commit_summary_user_prompt(custom, &task, "  ", "\n\t");
+            let out = build_commit_summary_user_prompt(
+                custom,
+                &task,
+                &bb,
+                &BlackboardScope::Full,
+                "  ",
+                "\n\t",
+            );
             assert!(out.starts_with(DEFAULT_COMMIT_SUMMARY_PROMPT));
             assert!(out.contains("Issue: SF-42 - Fix login timeout"));
             assert!(!out.contains("Git Status:"));
@@ -812,245 +981,57 @@ Hope this helps!"#;
     #[test]
     fn test_build_commit_summary_user_prompt_custom_template_and_git_sections() {
         let task = make_test_task();
+        let bb = make_test_blackboard();
         let out = build_commit_summary_user_prompt(
-            Some("  Summarize {issue_key} / {key}: {title}  "),
+            Some("  Summarize {task.key} / {workflow.branch}: {task.title}  "),
             &task,
+            &bb,
+            &BlackboardScope::Full,
             "  M src/main.rs\n ",
             " \n+let x = 1;\n ",
         );
-        assert!(out.starts_with("Summarize SF-42 / SF-42: Fix login timeout"));
+        assert!(out.starts_with("Summarize SF-42 / feat/SF-42-fix-login: Fix login timeout"));
         assert!(out.contains("\n\nGit Status:\nM src/main.rs"));
         assert!(out.contains("\n\nGit Diff:\n+let x = 1;"));
     }
 
     #[test]
-    fn test_render_pr_placeholders_substitutes_all_nine_tokens() {
-        let task = make_test_task();
-        let tpl = "IK={issue_key};K={key};IU={issue_url};U={url};IT={issue_title};ID={issue_description};D={description};T={title};S={summary}";
-        let out = render_pr_placeholders(tpl, &task, "feat: add PR", "Summary body");
-        assert_eq!(
-            out,
-            "IK=SF-42;K=SF-42;IU=https://acme.atlassian.net/browse/SF-42;U=https://acme.atlassian.net/browse/SF-42;IT=Fix login timeout;ID=Detailed issue description;D=Detailed issue description;T=feat: add PR;S=Summary body"
-        );
-    }
-
-    #[test]
-    fn test_render_pr_placeholders_handles_none_url_empty_summary_and_unknown_tokens() {
-        let mut task = make_test_task();
-        task.issue_url = None;
-        let tpl =
-            "url={issue_url}|{url};sum={summary};unk={branch},{commits},{diff};special=$1 %s \"q\"";
-        let out = render_pr_placeholders(tpl, &task, "PR title", "");
-        assert_eq!(
-            out,
-            "url=|;sum=;unk={branch},{commits},{diff};special=$1 %s \"q\""
-        );
-    }
-
-    #[test]
-    fn test_render_pr_placeholders_sequential_order_expands_embedded_tokens() {
-        let mut task = make_test_task();
-        task.issue_description = "See {title} and {summary}".to_string();
-        let out = render_pr_placeholders("{issue_description}", &task, "My PR", "Details");
-        assert_eq!(out, "See My PR and Details");
-    }
-
-    #[test]
-    fn test_render_slack_notification_message_renders_all_nine_placeholders() {
-        let mut task = make_test_task();
-        let tpl = "{task_title}|{issue_key}|{branch}|{project_name}|{pr_url}|{step_label}|{step_type}|{step_status}|{step_output}";
-        let out = render_slack_notification_message(
+    fn test_render_pr_placeholders_substitutes_blackboard_and_generated_pr_fields() {
+        let bb = make_test_blackboard();
+        let tpl = "K={task.key};U={task.url};IT={task.title};ID={task.description};B={workflow.branch};S1={steps.implement_1.output};T={title};S={summary};L={issue_key}";
+        let out = render_pr_placeholders(
             tpl,
-            &task,
-            "Run Tests",
-            "js_script",
-            "completed",
-            "All passed",
+            &bb,
+            &BlackboardScope::Full,
+            "feat: add PR",
+            "Summary body",
         );
         assert_eq!(
             out,
-            "Fix login timeout|SF-42|feat/SF-42-fix-login|klingkrunk|https://github.com/acme/web/pull/99|Run Tests|js_script|completed|All passed"
-        );
-
-        task.pr_url = None;
-        let out_no_pr =
-            render_slack_notification_message("{pr_url}", &task, "L", "script", "ok", "out");
-        assert_eq!(out_no_pr, "");
-    }
-
-    #[test]
-    fn test_render_slack_notification_message_trimming_and_exact_800_char_boundary() {
-        let task = make_test_task();
-        let exact_800 = format!("  \n{}\t\n", "a".repeat(800));
-        let out_800 = render_slack_notification_message(
-            "{step_output}",
-            &task,
-            "L",
-            "script",
-            "ok",
-            &exact_800,
-        );
-        assert_eq!(out_800, "a".repeat(800));
-        assert!(!out_800.starts_with('…'));
-
-        let over_800 = format!("x{}", "y".repeat(800));
-        let out_801 = render_slack_notification_message(
-            "{step_output}",
-            &task,
-            "L",
-            "script",
-            "ok",
-            &over_800,
-        );
-        assert_eq!(out_801.chars().count(), 801);
-        assert!(out_801.starts_with('…'));
-        assert_eq!(&out_801['…'.len_utf8()..], "y".repeat(800));
-    }
-
-    #[test]
-    fn test_render_slack_notification_message_utf8_multibyte_boundary_no_panic() {
-        let task = make_test_task();
-        let prefix = "🚀中é—🚀";
-        let tail: String = (0..800)
-            .map(|i| match i % 3 {
-                0 => '🚀',
-                1 => '中',
-                _ => 'é',
-            })
-            .collect();
-        let input = format!("{prefix}{tail}");
-        assert_eq!(input.chars().count(), 805);
-
-        let out =
-            render_slack_notification_message("{step_output}", &task, "L", "script", "ok", &input);
-        assert_eq!(out.chars().count(), 801);
-        assert_eq!(out, format!("…{tail}"));
-    }
-
-    #[test]
-    fn test_render_slack_notification_message_mixed_ascii_and_multibyte_tail_boundary() {
-        let task = make_test_task();
-        let input = format!("{}🚀{}", "a".repeat(10), "b".repeat(799));
-        assert_eq!(input.chars().count(), 810);
-
-        let out =
-            render_slack_notification_message("{step_output}", &task, "L", "script", "ok", &input);
-        assert_eq!(out.chars().count(), 801);
-        assert_eq!(out, format!("…🚀{}", "b".repeat(799)));
-    }
-
-    #[test]
-    fn test_render_agent_prompt_additional_context_custom_empty_and_none() {
-        let mut task = make_test_task();
-        let tpl = "Key={key}\nAdditional context:\n{additional_context}";
-
-        task.additional_context = None;
-        assert_eq!(
-            render_agent_prompt(tpl, &task),
-            "Key=SF-42\nAdditional context:\nNone"
-        );
-
-        task.additional_context = Some(String::new());
-        assert_eq!(
-            render_agent_prompt(tpl, &task),
-            "Key=SF-42\nAdditional context:\nNone"
-        );
-
-        task.additional_context = Some("   \n\t  ".to_string());
-        assert_eq!(
-            render_agent_prompt(tpl, &task),
-            "Key=SF-42\nAdditional context:\nNone"
-        );
-
-        task.additional_context =
-            Some("  Focus on OAuth retry edge cases.\nKeep API stable.  ".to_string());
-        assert_eq!(
-            render_agent_prompt(tpl, &task),
-            "Key=SF-42\nAdditional context:\nFocus on OAuth retry edge cases.\nKeep API stable."
+            "K=SF-42;U=https://acme.atlassian.net/browse/SF-42;IT=Fix login timeout;ID=Detailed issue description;B=feat/SF-42-fix-login;S1=Implemented retry logic;T=feat: add PR;S=Summary body;L={issue_key}"
         );
     }
 
     #[test]
-    fn test_other_task_prompt_templates_render_additional_context() {
-        let mut task = make_test_task();
-
-        task.additional_context = Some("Use feature flag v2".to_string());
+    fn test_render_slack_notification_message_renders_blackboard_placeholders() {
+        let bb = make_test_blackboard();
+        let tpl = "{task.title}|{task.key}|{workflow.branch}|{workflow.project}|{workflow.pr_url}|{steps.run_tests_1.name}|{steps.run_tests_1.output}|legacy={issue_key}";
+        let out = render_slack_notification_message(tpl, &bb, &BlackboardScope::Full);
         assert_eq!(
-            render_commit_message(
-                "{key}: {ai_summary}\nCtx: {additional_context}",
-                &task,
-                "add flag"
-            ),
-            "SF-42: add flag\nCtx: Use feature flag v2"
+            out,
+            "Fix login timeout|SF-42|feat/SF-42-fix-login|klingkrunk|https://github.com/acme/web/pull/99|Run Tests|42 passed|legacy={issue_key}"
         );
-        assert_eq!(
-            render_pr_placeholders(
-                "## {title}\nContext: {additional_context}\n{summary}",
-                &task,
-                "PR",
-                "Body"
-            ),
-            "## PR\nContext: Use feature flag v2\nBody"
-        );
-        assert_eq!(
-            render_slack_notification_message(
-                "{issue_key} ({additional_context}): {step_status}",
-                &task,
-                "Build",
-                "script",
-                "completed",
-                "ok"
-            ),
-            "SF-42 (Use feature flag v2): completed"
-        );
-        let summary_prompt = build_commit_summary_user_prompt(
-            Some("Summarize {key} (context: {additional_context})"),
-            &task,
-            "",
-            "",
-        );
-        assert!(summary_prompt.starts_with("Summarize SF-42 (context: Use feature flag v2)"));
-
-        for empty_ctx in [None, Some(String::new()), Some("  \t ".to_string())] {
-            task.additional_context = empty_ctx;
-            assert_eq!(
-                render_commit_message("{additional_context}", &task, "s"),
-                "None"
-            );
-            assert_eq!(
-                render_pr_placeholders("{additional_context}", &task, "t", "s"),
-                "None"
-            );
-            assert_eq!(
-                render_slack_notification_message(
-                    "{additional_context}",
-                    &task,
-                    "L",
-                    "script",
-                    "ok",
-                    "out"
-                ),
-                "None"
-            );
-            let fallback_summary = build_commit_summary_user_prompt(
-                Some("Context={additional_context}"),
-                &task,
-                "",
-                "",
-            );
-            assert!(fallback_summary.starts_with("Context=None"));
-        }
     }
 
     #[test]
     fn test_render_manual_prompt_placeholders_replaces_all_occurrences_and_preserves_others() {
         let out = super::render_manual_prompt_placeholders(
-            "Task {key}: {prompt}\nRepeat: {prompt}",
-            "Add unit tests for {title} edge cases",
+            "Task {task.key}: {prompt}\nRepeat: {prompt}",
+            "Add unit tests for {task.title} edge cases",
         );
         assert_eq!(
             out,
-            "Task {key}: Add unit tests for {title} edge cases\nRepeat: Add unit tests for {title} edge cases"
+            "Task {task.key}: Add unit tests for {task.title} edge cases\nRepeat: Add unit tests for {task.title} edge cases"
         );
         assert_eq!(super::render_manual_prompt_placeholders("", "hello"), "");
         assert_eq!(
@@ -1062,9 +1043,12 @@ Hope this helps!"#;
     #[test]
     fn test_build_and_sanitize_update_pr_description_prompts() {
         let task = make_test_task();
+        let bb = make_test_blackboard();
         let (sys, user) = super::build_update_pr_description_prompts(
             "",
             &task,
+            &bb,
+            &BlackboardScope::Full,
             "Fix login timeout",
             "## Summary\nInitial PR",
             "main",

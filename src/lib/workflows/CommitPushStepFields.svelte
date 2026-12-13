@@ -1,4 +1,5 @@
 <script>
+  import { Button, BUTTON_SIZE, BUTTON_VARIANT } from "$lib/ui";
   import {
     agentSupportsEffort,
     buildAgentModelOptions,
@@ -7,9 +8,9 @@
     isCodingAgentWithModels,
     LOCAL_LLM_AGENT,
   } from "../codingAgents.js";
-  import { insertAtCursor } from "./insertAtCursor.js";
+  import AddContextButton from "./AddContextButton.svelte";
+  import PlaceholderWarning from "./PlaceholderWarning.svelte";
   import {
-    COMMIT_MESSAGE_PLACEHOLDERS,
     DEFAULT_COMMIT_SUMMARY_PROMPT,
     DEFAULT_LOCAL_MODEL_ID,
     formatCommitPreview,
@@ -17,6 +18,7 @@
 
   let {
     step,
+    blackboardTree = [],
     detectedAgents = [],
     llmModels = [],
     agentModels = {},
@@ -34,7 +36,6 @@
   let codingModelOptions = $derived(
     buildAgentModelOptions(step.agent, agentModels, step.model),
   );
-  let messageInputEl = $state(null);
 
   function handleAgentChange(agent) {
     if (agent === LOCAL_LLM_AGENT) {
@@ -49,13 +50,13 @@
   }
 </script>
 
-<div class="grid gap-3 sm:grid-cols-2">
+<div class="grid gap-ui-3 sm:grid-cols-2">
   <div>
     <label
       for="wf-step-label-{step.localKey}"
-      class="block text-xs font-medium text-slate-300"
+      class="block text-ui-xs font-medium text-text-secondary"
     >
-      Label <span class="text-slate-500">(optional)</span>
+      Label <span class="text-text-subtle">(optional)</span>
     </label>
     <input
       id="wf-step-label-{step.localKey}"
@@ -63,14 +64,14 @@
       value={step.label}
       oninput={(e) => onUpdate({ label: e.currentTarget.value })}
       placeholder="e.g. Commit & Push changes"
-      class="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-100 placeholder-slate-500 focus:border-sky-500 focus:ring-1 focus:ring-sky-500 focus:outline-none"
+      class="mt-ui-1 w-full rounded-ui-lg border border-border-default bg-surface-canvas px-ui-3 py-ui-2 text-ui-xs text-text-primary placeholder:text-text-subtle focus:border-accent-primary focus:ring-1 focus:ring-focus-ring focus:outline-none"
     />
   </div>
 
   <div>
     <label
       for="wf-cp-agent-{step.localKey}"
-      class="block text-xs font-medium text-slate-300"
+      class="block text-ui-xs font-medium text-text-secondary"
     >
       AI Agent for Summary
     </label>
@@ -78,7 +79,7 @@
       id="wf-cp-agent-{step.localKey}"
       value={step.agent}
       onchange={(e) => handleAgentChange(e.currentTarget.value)}
-      class="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-100 focus:border-sky-500 focus:ring-1 focus:ring-sky-500 focus:outline-none"
+      class="mt-ui-1 w-full rounded-ui-lg border border-border-default bg-surface-canvas px-ui-3 py-ui-2 text-ui-xs text-text-primary focus:border-accent-primary focus:ring-1 focus:ring-focus-ring focus:outline-none"
     >
       <option value={LOCAL_LLM_AGENT}>Local LLM</option>
       {#each detectedAgents as ag (ag.id)}
@@ -94,46 +95,38 @@
 </div>
 
 <div>
-  <div class="flex flex-wrap items-center justify-between gap-2">
+  <div class="flex flex-wrap items-center justify-between gap-ui-2">
     <label
       for="wf-cp-msg-{step.localKey}"
-      class="block text-xs font-medium text-slate-300"
+      class="block text-ui-xs font-medium text-text-secondary"
     >
       Commit Message Format
     </label>
-    <div class="flex flex-wrap items-center gap-1">
-      <span class="text-[11px] text-slate-500">Insert:</span>
-      {#each COMMIT_MESSAGE_PLACEHOLDERS as token (token)}
-        <button
-          type="button"
-          onclick={() =>
-            insertAtCursor(
-              messageInputEl,
-              step.messageTemplate,
-              token,
-              (messageTemplate) => onUpdate({ messageTemplate }),
-              { fallbackSeparator: " " },
-            )}
-          class="cursor-pointer rounded border border-slate-700 bg-slate-950 px-1.5 py-0.5 font-mono text-[11px] text-amber-300 transition hover:border-amber-500/50 hover:bg-slate-900"
-        >
-          {token}
-        </button>
-      {/each}
-    </div>
+    <AddContextButton
+      tree={blackboardTree}
+      value={step.messageTemplate}
+      testId="add-context-commit-message"
+      onAppend={(messageTemplate) => onUpdate({ messageTemplate })}
+    />
   </div>
   <input
-    bind:this={messageInputEl}
     id="wf-cp-msg-{step.localKey}"
     type="text"
     value={step.messageTemplate}
     oninput={(e) => onUpdate({ messageTemplate: e.currentTarget.value })}
-    placeholder={"{issue_key}: {ai_summary}"}
-    class="mt-1.5 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs text-slate-100 placeholder-slate-500 focus:border-sky-500 focus:ring-1 focus:ring-sky-500 focus:outline-none"
+    placeholder={"{task.key}: {ai_summary}"}
+    class="mt-ui-1-5 w-full rounded-ui-lg border border-border-default bg-surface-canvas px-ui-3 py-ui-2 font-ui-mono text-ui-xs text-text-primary placeholder:text-text-subtle focus:border-accent-primary focus:ring-1 focus:ring-focus-ring focus:outline-none"
   />
-  <p class="mt-1 text-[11px] text-slate-400">
+  <PlaceholderWarning
+    value={step.messageTemplate}
+    tree={blackboardTree}
+    extraValidTokens={["ai_summary"]}
+    testId="unresolved-placeholder-commit-message"
+  />
+  <p class="mt-ui-1 text-caption text-text-muted">
     Preview:
     <span
-      class="ml-1 rounded bg-slate-950 px-1.5 py-0.5 font-mono text-amber-300"
+      class="ml-ui-1 rounded-ui-sm bg-surface-canvas px-ui-1-5 py-0.5 font-ui-mono text-status-warning-text"
     >
       {formatCommitPreview(step.messageTemplate) || "—"}
     </span>
@@ -142,11 +135,11 @@
 
 {#if usesAiSummary}
   {#if step.agent === LOCAL_LLM_AGENT}
-    <div class="grid gap-3 sm:grid-cols-2">
+    <div class="grid gap-ui-3 sm:grid-cols-2">
       <div>
         <label
           for="wf-cp-local-model-{step.localKey}"
-          class="block text-xs font-medium text-slate-300"
+          class="block text-ui-xs font-medium text-text-secondary"
         >
           Local Model
         </label>
@@ -154,7 +147,7 @@
           id="wf-cp-local-model-{step.localKey}"
           value={step.model}
           onchange={(e) => onUpdate({ model: e.currentTarget.value })}
-          class="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-100 focus:border-sky-500 focus:ring-1 focus:ring-sky-500 focus:outline-none"
+          class="mt-ui-1 w-full rounded-ui-lg border border-border-default bg-surface-canvas px-ui-3 py-ui-2 text-ui-xs text-text-primary focus:border-accent-primary focus:ring-1 focus:ring-focus-ring focus:outline-none"
         >
           {#each llmModels as m (m.id)}
             <option value={m.id}>
@@ -164,7 +157,7 @@
           {/each}
         </select>
         {#if selectedLocalModel && selectedLocalModel.status !== "installed"}
-          <p class="mt-1 text-[11px] text-amber-300">
+          <p class="mt-ui-1 text-caption text-status-warning-text">
             Model not downloaded yet. Download it in Settings &gt; LLMs before
             running.
           </p>
@@ -172,11 +165,11 @@
       </div>
     </div>
   {:else if showCodingAgentModels}
-    <div class="grid gap-3 sm:grid-cols-2">
+    <div class="grid gap-ui-3 sm:grid-cols-2">
       <div>
         <label
           for="wf-cp-claude-model-{step.localKey}"
-          class="block text-xs font-medium text-slate-300"
+          class="block text-ui-xs font-medium text-text-secondary"
         >
           Model
         </label>
@@ -184,7 +177,7 @@
           id="wf-cp-claude-model-{step.localKey}"
           value={step.model}
           onchange={(e) => onUpdate({ model: e.currentTarget.value })}
-          class="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-100 focus:border-sky-500 focus:ring-1 focus:ring-sky-500 focus:outline-none"
+          class="mt-ui-1 w-full rounded-ui-lg border border-border-default bg-surface-canvas px-ui-3 py-ui-2 text-ui-xs text-text-primary focus:border-accent-primary focus:ring-1 focus:ring-focus-ring focus:outline-none"
         >
           {#each codingModelOptions as opt (opt.value)}
             <option value={opt.value}>{opt.label}</option>
@@ -196,7 +189,7 @@
         <div>
           <label
             for="wf-cp-claude-effort-{step.localKey}"
-            class="block text-xs font-medium text-slate-300"
+            class="block text-ui-xs font-medium text-text-secondary"
           >
             Effort
           </label>
@@ -204,7 +197,7 @@
             id="wf-cp-claude-effort-{step.localKey}"
             value={step.effort}
             onchange={(e) => onUpdate({ effort: e.currentTarget.value })}
-            class="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-100 focus:border-sky-500 focus:ring-1 focus:ring-sky-500 focus:outline-none"
+            class="mt-ui-1 w-full rounded-ui-lg border border-border-default bg-surface-canvas px-ui-3 py-ui-2 text-ui-xs text-text-primary focus:border-accent-primary focus:ring-1 focus:ring-focus-ring focus:outline-none"
           >
             {#each CLAUDE_EFFORTS as opt (opt.value)}
               <option value={opt.value}>{opt.label}</option>
@@ -216,21 +209,30 @@
   {/if}
 
   <div>
-    <div class="flex items-center justify-between gap-2">
+    <div class="flex items-center justify-between gap-ui-2">
       <label
         for="wf-cp-prompt-{step.localKey}"
-        class="block text-xs font-medium text-slate-300"
+        class="block text-ui-xs font-medium text-text-secondary"
       >
         AI Summary Prompt
       </label>
-      <button
-        type="button"
-        onclick={() =>
-          onUpdate({ summaryPrompt: DEFAULT_COMMIT_SUMMARY_PROMPT })}
-        class="cursor-pointer text-[11px] text-sky-400 hover:underline"
-      >
-        Reset to default
-      </button>
+      <div class="flex items-center gap-ui-1">
+        <AddContextButton
+          tree={blackboardTree}
+          value={step.summaryPrompt}
+          testId="add-context-commit-summary-prompt"
+          onAppend={(summaryPrompt) => onUpdate({ summaryPrompt })}
+        />
+        <Button
+          variant={BUTTON_VARIANT.GHOST}
+          size={BUTTON_SIZE.SM}
+          onclick={() =>
+            onUpdate({ summaryPrompt: DEFAULT_COMMIT_SUMMARY_PROMPT })}
+          class="px-ui-1-5 py-ui-1 text-caption text-accent-hover hover:underline"
+        >
+          Reset to default
+        </Button>
+      </div>
     </div>
     <textarea
       id="wf-cp-prompt-{step.localKey}"
@@ -238,22 +240,27 @@
       value={step.summaryPrompt}
       oninput={(e) => onUpdate({ summaryPrompt: e.currentTarget.value })}
       placeholder={DEFAULT_COMMIT_SUMMARY_PROMPT}
-      class="mt-1.5 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs text-slate-100 placeholder-slate-500 focus:border-sky-500 focus:ring-1 focus:ring-sky-500 focus:outline-none"
+      class="mt-ui-1-5 w-full rounded-ui-lg border border-border-default bg-surface-canvas px-ui-3 py-ui-2 font-ui-mono text-ui-xs text-text-primary placeholder:text-text-subtle focus:border-accent-primary focus:ring-1 focus:ring-focus-ring focus:outline-none"
     ></textarea>
-    <p class="mt-1 text-[11px] text-slate-400">
-      Automatically includes <span class="font-mono text-slate-300">
+    <PlaceholderWarning
+      value={step.summaryPrompt}
+      tree={blackboardTree}
+      testId="unresolved-placeholder-commit-summary-prompt"
+    />
+    <p class="mt-ui-1 text-caption text-text-muted">
+      Automatically includes <span class="font-ui-mono text-text-secondary">
         git status
       </span>, truncated
-      <span class="font-mono text-slate-300">git diff</span>, and issue title
-      &amp; description.
+      <span class="font-ui-mono text-text-secondary">git diff</span>, and issue
+      title &amp; description.
     </p>
   </div>
 {:else}
   <p
-    class="rounded-lg border border-slate-800 bg-slate-950/60 px-3 py-2 text-[11px] text-slate-400"
+    class="rounded-ui-lg border border-border-subtle bg-surface-subtle px-ui-3 py-ui-2 text-caption text-text-muted"
   >
     AI summary generation will be skipped because <span
-      class="font-mono text-slate-300"
+      class="font-ui-mono text-text-secondary"
     >
       {"{ai_summary}"}
     </span> is not in the commit message format.

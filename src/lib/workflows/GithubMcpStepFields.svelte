@@ -1,24 +1,22 @@
 <script>
-  import {
-    GITHUB_MCP_TOOLS,
-    GITHUB_REVIEW_EVENTS,
-    PROMPT_PLACEHOLDERS,
-  } from "./stepSchema.js";
+  import AddContextButton from "./AddContextButton.svelte";
+  import PlaceholderWarning from "./PlaceholderWarning.svelte";
+  import { GITHUB_MCP_TOOLS, GITHUB_REVIEW_EVENTS } from "./stepSchema.js";
 
-  let { step, onUpdate } = $props();
+  let { step, blackboardTree = [], onUpdate } = $props();
 
   function handleNumberInput(field, rawValue) {
     onUpdate({ [field]: rawValue === "" ? "" : Number(rawValue) });
   }
 </script>
 
-<div class="grid gap-3 sm:grid-cols-2">
+<div class="grid gap-ui-3 sm:grid-cols-2">
   <div>
     <label
       for="wf-step-label-{step.localKey}"
-      class="block text-xs font-medium text-slate-300"
+      class="block text-ui-xs font-medium text-text-secondary"
     >
-      Label <span class="text-slate-500">(optional)</span>
+      Label <span class="text-text-subtle">(optional)</span>
     </label>
     <input
       id="wf-step-label-{step.localKey}"
@@ -26,14 +24,14 @@
       value={step.label}
       oninput={(e) => onUpdate({ label: e.currentTarget.value })}
       placeholder="e.g. Open Pull Request"
-      class="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-100 placeholder-slate-500 focus:border-sky-500 focus:ring-1 focus:ring-sky-500 focus:outline-none"
+      class="mt-ui-1 w-full rounded-ui-lg border border-border-default bg-surface-canvas px-ui-3 py-ui-2 text-ui-xs text-text-primary placeholder:text-text-subtle focus:border-accent-primary focus:ring-1 focus:ring-focus-ring focus:outline-none"
     />
   </div>
 
   <div>
     <label
       for="wf-gh-tool-{step.localKey}"
-      class="block text-xs font-medium text-slate-300"
+      class="block text-ui-xs font-medium text-text-secondary"
     >
       GitHub MCP Tool
     </label>
@@ -41,7 +39,7 @@
       id="wf-gh-tool-{step.localKey}"
       value={step.tool}
       onchange={(e) => onUpdate({ tool: e.currentTarget.value })}
-      class="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-100 focus:border-sky-500 focus:ring-1 focus:ring-sky-500 focus:outline-none"
+      class="mt-ui-1 w-full rounded-ui-lg border border-border-default bg-surface-canvas px-ui-3 py-ui-2 text-ui-xs text-text-primary focus:border-accent-primary focus:ring-1 focus:ring-focus-ring focus:outline-none"
     >
       {#each GITHUB_MCP_TOOLS as t (t.id)}
         <option value={t.id}>{t.label} ({t.id})</option>
@@ -50,98 +48,117 @@
   </div>
 </div>
 
-<div class="grid gap-3 sm:grid-cols-2">
+<div class="grid gap-ui-3 sm:grid-cols-2">
   <div>
-    <label class="block text-xs font-medium text-slate-300">
-      Owner <span class="text-slate-500">(auto-detected if blank)</span>
+    <label class="block text-ui-xs font-medium text-text-secondary">
+      Owner <span class="text-text-subtle">(auto-detected if blank)</span>
       <input
         type="text"
         value={step.owner}
         oninput={(e) => onUpdate({ owner: e.currentTarget.value })}
         placeholder="auto from git origin"
-        class="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs text-slate-100 placeholder-slate-500 focus:border-sky-500 focus:ring-1 focus:ring-sky-500 focus:outline-none"
+        class="mt-ui-1 w-full rounded-ui-lg border border-border-default bg-surface-canvas px-ui-3 py-ui-2 font-ui-mono text-ui-xs text-text-primary placeholder:text-text-subtle focus:border-accent-primary focus:ring-1 focus:ring-focus-ring focus:outline-none"
       />
     </label>
   </div>
   <div>
-    <label class="block text-xs font-medium text-slate-300">
-      Repo <span class="text-slate-500">(auto-detected if blank)</span>
+    <label class="block text-ui-xs font-medium text-text-secondary">
+      Repo <span class="text-text-subtle">(auto-detected if blank)</span>
       <input
         type="text"
         value={step.repo}
         oninput={(e) => onUpdate({ repo: e.currentTarget.value })}
         placeholder="auto from git origin"
-        class="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs text-slate-100 placeholder-slate-500 focus:border-sky-500 focus:ring-1 focus:ring-sky-500 focus:outline-none"
+        class="mt-ui-1 w-full rounded-ui-lg border border-border-default bg-surface-canvas px-ui-3 py-ui-2 font-ui-mono text-ui-xs text-text-primary placeholder:text-text-subtle focus:border-accent-primary focus:ring-1 focus:ring-focus-ring focus:outline-none"
       />
     </label>
   </div>
 </div>
 
 {#if step.tool === "create_pull_request"}
-  <div class="grid gap-3 sm:grid-cols-2">
+  <div class="grid gap-ui-3 sm:grid-cols-2">
     <div>
-      <label class="block text-xs font-medium text-slate-300">
-        PR Title <span class="text-slate-500">({"{key}"}, {"{title}"})</span>
-        <input
-          type="text"
+      <div class="flex items-center justify-between gap-ui-2">
+        <label
+          for="wf-gh-pr-title-{step.localKey}"
+          class="block text-ui-xs font-medium text-text-secondary"
+        >
+          PR Title
+        </label>
+        <AddContextButton
+          tree={blackboardTree}
           value={step.title}
-          oninput={(e) => onUpdate({ title: e.currentTarget.value })}
-          placeholder={"{key}: {title}"}
-          class="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-100 placeholder-slate-500 focus:border-sky-500 focus:ring-1 focus:ring-sky-500 focus:outline-none"
+          testId="add-context-gh-title"
+          onAppend={(title) => onUpdate({ title })}
         />
-      </label>
+      </div>
+      <input
+        id="wf-gh-pr-title-{step.localKey}"
+        type="text"
+        value={step.title}
+        oninput={(e) => onUpdate({ title: e.currentTarget.value })}
+        placeholder={"{task.key}: {task.title}"}
+        class="mt-ui-1 w-full rounded-ui-lg border border-border-default bg-surface-canvas px-ui-3 py-ui-2 text-ui-xs text-text-primary placeholder:text-text-subtle focus:border-accent-primary focus:ring-1 focus:ring-focus-ring focus:outline-none"
+      />
+      <PlaceholderWarning
+        value={step.title}
+        tree={blackboardTree}
+        testId="unresolved-placeholder-gh-title"
+      />
     </div>
-    <div class="grid grid-cols-2 gap-2">
-      <label class="block text-xs font-medium text-slate-300">
-        Head <span class="text-slate-500">(auto)</span>
+    <div class="grid grid-cols-2 gap-ui-2">
+      <label class="block text-ui-xs font-medium text-text-secondary">
+        Head <span class="text-text-subtle">(auto)</span>
         <input
           type="text"
           value={step.head}
           oninput={(e) => onUpdate({ head: e.currentTarget.value })}
           placeholder="current branch"
-          class="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-2 font-mono text-xs text-slate-100 placeholder-slate-500 focus:border-sky-500 focus:outline-none"
+          class="mt-ui-1 w-full rounded-ui-lg border border-border-default bg-surface-canvas px-ui-2-5 py-ui-2 font-ui-mono text-ui-xs text-text-primary placeholder:text-text-subtle focus:border-accent-primary focus:outline-none"
         />
       </label>
-      <label class="block text-xs font-medium text-slate-300">
+      <label class="block text-ui-xs font-medium text-text-secondary">
         Base
         <input
           type="text"
           value={step.base}
           oninput={(e) => onUpdate({ base: e.currentTarget.value })}
           placeholder="main"
-          class="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-2 font-mono text-xs text-slate-100 placeholder-slate-500 focus:border-sky-500 focus:outline-none"
+          class="mt-ui-1 w-full rounded-ui-lg border border-border-default bg-surface-canvas px-ui-2-5 py-ui-2 font-ui-mono text-ui-xs text-text-primary placeholder:text-text-subtle focus:border-accent-primary focus:outline-none"
         />
       </label>
     </div>
   </div>
-  <label class="inline-flex items-center gap-2 text-xs text-slate-300">
+  <label
+    class="inline-flex items-center gap-ui-2 text-ui-xs text-text-secondary"
+  >
     <input
       type="checkbox"
       checked={step.draft}
       onchange={(e) => onUpdate({ draft: e.currentTarget.checked })}
-      class="rounded border-slate-700 bg-slate-950"
+      class="rounded-ui-sm border-border-default bg-surface-canvas"
     />
     <span>Create as Draft Pull Request</span>
   </label>
 {:else if step.tool === "pull_request_read" || step.tool === "pull_request_review_write" || step.tool === "add_comment_to_pending_review"}
-  <div class="grid gap-3 sm:grid-cols-2">
-    <label class="block text-xs font-medium text-slate-300">
+  <div class="grid gap-ui-3 sm:grid-cols-2">
+    <label class="block text-ui-xs font-medium text-text-secondary">
       Pull Request #
       <input
         type="number"
         value={step.pullNumber ?? ""}
         oninput={(e) => handleNumberInput("pullNumber", e.currentTarget.value)}
         placeholder="e.g. 42"
-        class="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs text-slate-100 placeholder-slate-500 focus:border-sky-500 focus:outline-none"
+        class="mt-ui-1 w-full rounded-ui-lg border border-border-default bg-surface-canvas px-ui-3 py-ui-2 font-ui-mono text-ui-xs text-text-primary placeholder:text-text-subtle focus:border-accent-primary focus:outline-none"
       />
     </label>
     {#if step.tool === "pull_request_review_write"}
-      <label class="block text-xs font-medium text-slate-300">
+      <label class="block text-ui-xs font-medium text-text-secondary">
         Review Event
         <select
           value={step.event}
           onchange={(e) => onUpdate({ event: e.currentTarget.value })}
-          class="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-100 focus:border-sky-500 focus:outline-none"
+          class="mt-ui-1 w-full rounded-ui-lg border border-border-default bg-surface-canvas px-ui-3 py-ui-2 text-ui-xs text-text-primary focus:border-accent-primary focus:outline-none"
         >
           {#each GITHUB_REVIEW_EVENTS as ev (ev)}
             <option value={ev}>{ev}</option>
@@ -151,62 +168,62 @@
     {/if}
   </div>
 {:else if step.tool === "add_issue_comment"}
-  <label class="block text-xs font-medium text-slate-300">
+  <label class="block text-ui-xs font-medium text-text-secondary">
     Issue / PR #
     <input
       type="number"
       value={step.issueNumber ?? ""}
       oninput={(e) => handleNumberInput("issueNumber", e.currentTarget.value)}
       placeholder="e.g. 42"
-      class="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs text-slate-100 placeholder-slate-500 focus:border-sky-500 focus:outline-none"
+      class="mt-ui-1 w-full rounded-ui-lg border border-border-default bg-surface-canvas px-ui-3 py-ui-2 font-ui-mono text-ui-xs text-text-primary placeholder:text-text-subtle focus:border-accent-primary focus:outline-none"
     />
   </label>
 {:else if step.tool === "actions_list" || step.tool === "actions_run_trigger"}
-  <div class="grid gap-3 sm:grid-cols-2">
-    <label class="block text-xs font-medium text-slate-300">
+  <div class="grid gap-ui-3 sm:grid-cols-2">
+    <label class="block text-ui-xs font-medium text-text-secondary">
       Workflow ID / Filename
       <input
         type="text"
         value={step.workflowId}
         oninput={(e) => onUpdate({ workflowId: e.currentTarget.value })}
         placeholder="e.g. ci.yml"
-        class="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs text-slate-100 placeholder-slate-500 focus:border-sky-500 focus:outline-none"
+        class="mt-ui-1 w-full rounded-ui-lg border border-border-default bg-surface-canvas px-ui-3 py-ui-2 font-ui-mono text-ui-xs text-text-primary placeholder:text-text-subtle focus:border-accent-primary focus:outline-none"
       />
     </label>
     {#if step.tool === "actions_run_trigger"}
-      <label class="block text-xs font-medium text-slate-300">
-        Git Ref <span class="text-slate-500">(auto branch if blank)</span>
+      <label class="block text-ui-xs font-medium text-text-secondary">
+        Git Ref <span class="text-text-subtle">(auto branch if blank)</span>
         <input
           type="text"
           value={step.refName}
           oninput={(e) => onUpdate({ refName: e.currentTarget.value })}
           placeholder="current branch"
-          class="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs text-slate-100 placeholder-slate-500 focus:border-sky-500 focus:outline-none"
+          class="mt-ui-1 w-full rounded-ui-lg border border-border-default bg-surface-canvas px-ui-3 py-ui-2 font-ui-mono text-ui-xs text-text-primary placeholder:text-text-subtle focus:border-accent-primary focus:outline-none"
         />
       </label>
     {/if}
   </div>
 {:else if step.tool === "actions_get" || step.tool === "get_job_logs"}
-  <div class="grid gap-3 sm:grid-cols-2">
-    <label class="block text-xs font-medium text-slate-300">
+  <div class="grid gap-ui-3 sm:grid-cols-2">
+    <label class="block text-ui-xs font-medium text-text-secondary">
       Run ID
       <input
         type="number"
         value={step.runId ?? ""}
         oninput={(e) => handleNumberInput("runId", e.currentTarget.value)}
         placeholder="e.g. 123456789"
-        class="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs text-slate-100 placeholder-slate-500 focus:border-sky-500 focus:outline-none"
+        class="mt-ui-1 w-full rounded-ui-lg border border-border-default bg-surface-canvas px-ui-3 py-ui-2 font-ui-mono text-ui-xs text-text-primary placeholder:text-text-subtle focus:border-accent-primary focus:outline-none"
       />
     </label>
     {#if step.tool === "get_job_logs"}
-      <label class="block text-xs font-medium text-slate-300">
-        Job ID <span class="text-slate-500">(optional)</span>
+      <label class="block text-ui-xs font-medium text-text-secondary">
+        Job ID <span class="text-text-subtle">(optional)</span>
         <input
           type="number"
           value={step.jobId ?? ""}
           oninput={(e) => handleNumberInput("jobId", e.currentTarget.value)}
           placeholder="e.g. 987654321"
-          class="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs text-slate-100 placeholder-slate-500 focus:border-sky-500 focus:outline-none"
+          class="mt-ui-1 w-full rounded-ui-lg border border-border-default bg-surface-canvas px-ui-3 py-ui-2 font-ui-mono text-ui-xs text-text-primary placeholder:text-text-subtle focus:border-accent-primary focus:outline-none"
         />
       </label>
     {/if}
@@ -214,27 +231,44 @@
 {/if}
 
 {#if step.tool === "create_pull_request" || step.tool === "add_issue_comment" || step.tool === "pull_request_review_write" || step.tool === "add_comment_to_pending_review"}
-  <label class="block text-xs font-medium text-slate-300">
-    Body <span class="text-slate-500">
-      (supports {PROMPT_PLACEHOLDERS.join(", ")})
-    </span>
+  <div>
+    <div class="flex items-center justify-between gap-ui-2">
+      <label
+        for="wf-gh-body-{step.localKey}"
+        class="block text-ui-xs font-medium text-text-secondary"
+      >
+        Body
+      </label>
+      <AddContextButton
+        tree={blackboardTree}
+        value={step.body}
+        testId="add-context-gh-body"
+        onAppend={(body) => onUpdate({ body })}
+      />
+    </div>
     <textarea
+      id="wf-gh-body-{step.localKey}"
       rows="3"
       value={step.body}
       oninput={(e) => onUpdate({ body: e.currentTarget.value })}
       placeholder="Optional description or comment text..."
-      class="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs text-slate-100 placeholder-slate-500 focus:border-sky-500 focus:ring-1 focus:ring-sky-500 focus:outline-none"
+      class="mt-ui-1 w-full rounded-ui-lg border border-border-default bg-surface-canvas px-ui-3 py-ui-2 font-ui-mono text-ui-xs text-text-primary placeholder:text-text-subtle focus:border-accent-primary focus:ring-1 focus:ring-focus-ring focus:outline-none"
     ></textarea>
-  </label>
+    <PlaceholderWarning
+      value={step.body}
+      tree={blackboardTree}
+      testId="unresolved-placeholder-gh-body"
+    />
+  </div>
 {/if}
 
-<label class="block text-xs font-medium text-slate-300">
-  Extra JSON Arguments <span class="text-slate-500">(optional override)</span>
+<label class="block text-ui-xs font-medium text-text-secondary">
+  Extra JSON Arguments <span class="text-text-subtle">(optional override)</span>
   <input
     type="text"
     value={step.extraArgsJson}
     oninput={(e) => onUpdate({ extraArgsJson: e.currentTarget.value })}
     placeholder={'e.g. {"method": "get_diff"}'}
-    class="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs text-slate-100 placeholder-slate-500 focus:border-sky-500 focus:outline-none"
+    class="mt-ui-1 w-full rounded-ui-lg border border-border-default bg-surface-canvas px-ui-3 py-ui-2 font-ui-mono text-ui-xs text-text-primary placeholder:text-text-subtle focus:border-accent-primary focus:outline-none"
   />
 </label>

@@ -7,7 +7,6 @@
     BUTTON_VARIANT,
     Button,
   } from "$lib/ui";
-  import * as schema from "./stepSchema.js";
 
   let { subStepCount = 0, onRemoveSubWorkflow, onAddMergedStep } = $props();
 </script>
@@ -32,27 +31,6 @@
     Runs once when the tracked pull request merges. Supports Issue Update, Slack
     Notification, Script, and AI Agent steps.
   </p>
-
-  <div
-    class="space-y-ui-2 rounded-ui-lg border border-border-subtle bg-surface-subtle p-ui-3"
-  >
-    <p class="text-caption font-medium text-text-secondary">
-      Merged PR placeholders
-    </p>
-    <div class="flex flex-wrap gap-ui-1-5">
-      {#each schema.MERGED_SUB_WORKFLOW_PLACEHOLDERS as token (token)}
-        <code
-          class="rounded-ui-sm bg-surface-canvas px-ui-1-5 py-0.5 font-ui-mono text-caption text-status-success-text"
-        >
-          {token}
-        </code>
-      {/each}
-    </div>
-    <p class="text-caption text-text-muted">
-      Use these placeholders in Slack messages, scripts, or AI Agent prompts to
-      reference the merged pull request.
-    </p>
-  </div>
 
   <div class="flex items-center justify-between gap-ui-2">
     <span class="text-ui-xs text-text-secondary">

@@ -53,16 +53,14 @@ test.describe("Tier 1 — F3 Workflows Builder Core Flows", () => {
     ).toHaveCount(1);
 
     await app.workflows.nameInput.fill("Feature Flow");
-    await app.workflows.branchTemplateInput.fill("feat/{key}");
-    await app.workflows.drawer
-      .getByRole("button", { name: "{ai-title}", exact: true })
-      .click();
+    await app.workflows.branchTemplateInput.fill("feat/");
+    await app.workflows.openAddContext();
+    await app.workflows.blackboardLeaf("task.key").click();
+    await app.workflows.blackboardAddButton.click();
     await expect(app.workflows.branchTemplateInput).toHaveValue(
-      "feat/{key}-{ai-title}",
+      "feat/{task.key}",
     );
-    await expect(app.workflows.branchPreview).toHaveText(
-      "feat/PROJ-123-implement-user-login-flow",
-    );
+    await expect(app.workflows.branchPreview).toHaveText("feat/PROJ-123");
 
     await app.workflows.baseBranchSelect.selectOption("develop");
     await app.workflows.addStep("script");
@@ -83,7 +81,7 @@ test.describe("Tier 1 — F3 Workflows Builder Core Flows", () => {
       projectId: 1,
       name: "Feature Flow",
       isDefault: true,
-      branchTemplate: "feat/{key}-{ai-title}",
+      branchTemplate: "feat/{task.key}",
       baseBranch: "develop",
     });
     expect(createCalls[0].args.steps).toHaveLength(1);
@@ -449,32 +447,20 @@ test.describe("Tier 1 — F3 Workflows Builder Core Flows", () => {
     ).toBeVisible();
     const channelInput = app.workflows.drawer.getByLabel("Channel ID");
     const msgInput = app.workflows.drawer.getByLabel("Message Template");
-    await expect(msgInput).toHaveValue(/\{step_label\}/);
-
-    for (const token of [
-      "{task_title}",
-      "{issue_key}",
-      "{branch}",
-      "{project_name}",
-      "{pr_url}",
-      "{step_label}",
-      "{step_status}",
-      "{step_output}",
-    ]) {
-      await expect(
-        app.workflows.drawer.getByRole("button", { name: token, exact: true }),
-      ).toBeVisible();
-    }
+    await expect(msgInput).toHaveValue(/\{task\.key\}/);
+    await expect(
+      app.workflows.drawer.getByTestId("add-context-button"),
+    ).toBeVisible();
 
     await channelInput.fill("C0123456789");
     await msgInput.fill("");
-    await app.workflows.drawer
-      .getByRole("button", { name: "{pr_url}", exact: true })
-      .click();
-    await app.workflows.drawer
-      .getByRole("button", { name: "{step_status}", exact: true })
-      .click();
-    await expect(msgInput).toHaveValue("{pr_url}{step_status}");
+    await app.workflows.openAddContext();
+    await app.workflows.blackboardLeaf("workflow.pr_url").click();
+    await app.workflows.blackboardAddButton.click();
+    await app.workflows.openAddContext();
+    await app.workflows.blackboardLeaf("task.key").click();
+    await app.workflows.blackboardAddButton.click();
+    await expect(msgInput).toHaveValue("{workflow.pr_url} {task.key}");
 
     await app.workflows.saveChanges();
     await expect(app.page.getByText("Workflow saved.")).toBeVisible();
@@ -482,7 +468,7 @@ test.describe("Tier 1 — F3 Workflows Builder Core Flows", () => {
     let updateCalls = await app.getCalls("update_project_workflow");
     expect(updateCalls[0].args.steps[0].slack_notification).toEqual({
       channel_id: "C0123456789",
-      message_template: "{pr_url}{step_status}",
+      message_template: "{workflow.pr_url} {task.key}",
     });
 
     await app.clearCalls();
@@ -960,31 +946,56 @@ test.describe("Tier 2 — F3 Workflows Boundary & Error Cases", () => {
     const previewText = (await app.workflows.branchPreview.innerText()).trim();
     expect(previewText.length).toBeLessThanOrEqual(240);
 
-    // insertAtCursor on AI Agent Prompt
+    // Blackboard context dialog on AI Agent Prompt (textarea) + unresolved warning
     await app.workflows.addStep("ai_agent");
+    await app.workflows.drawer.getByLabel(/Label/).fill("Implement");
     const promptEl = app.workflows.drawer.getByLabel("Prompt");
-    await promptEl.fill("Hello world");
-    await promptEl.evaluate((el) => {
-      el.focus();
-      el.setSelectionRange(6, 6);
-    });
-    await app.workflows.drawer
-      .getByRole("button", { name: "{key}", exact: true })
-      .click();
-    await expect(promptEl).toHaveValue("Hello {key}world");
+    await promptEl.fill("Legacy {key}");
+    await expect(
+      app.workflows.drawer.getByTestId("unresolved-placeholder-warning"),
+    ).toContainText("{key}");
 
-    // insertAtCursor on Slack Message Template
+    await promptEl.fill("Hello");
+    await app.workflows.openAddContext();
+    await expect(app.workflows.blackboardAddButton).toBeDisabled();
+    await app.workflows.blackboardLeaf("task.key").click();
+    await expect(app.workflows.blackboardAddButton).toBeEnabled();
+    await app.workflows.blackboardAddButton.click();
+    await expect(app.workflows.blackboardDialog).toBeHidden();
+    await expect(promptEl).toHaveValue("Hello {task.key}");
+    await expect(
+      app.workflows.drawer.getByTestId("unresolved-placeholder-warning"),
+    ).toHaveCount(0);
+
+    // Blackboard context dialog on Commit & Push single-line input with prior step output
+    await app.workflows.addStep("commit_push");
+    const msgFormatEl = app.workflows.drawer.getByLabel(
+      "Commit Message Format",
+    );
+    await msgFormatEl.fill("fix: {missing.path}");
+    await expect(
+      app.workflows.drawer.getByTestId("unresolved-placeholder-commit-message"),
+    ).toContainText("{missing.path}");
+
+    await msgFormatEl.fill("feat:");
+    await app.workflows.openAddContext("add-context-commit-message");
+    await app.workflows.blackboardBranch("steps.implement_1").click();
+    await app.workflows.blackboardLeaf("steps.implement_1.output").click();
+    await app.workflows.blackboardAddButton.click();
+    await expect(msgFormatEl).toHaveValue("feat: {steps.implement_1.output}");
+    await expect(
+      app.workflows.drawer.getByTestId("unresolved-placeholder-commit-message"),
+    ).toHaveCount(0);
+
+    // Blackboard context dialog on Slack Message Template (includes current step)
     await app.workflows.attachToStep(0, "attach:slack_notification");
     const slackMsg = app.workflows.drawer.getByLabel("Message Template");
-    await slackMsg.fill("Status:  done");
-    await slackMsg.evaluate((el) => {
-      el.focus();
-      el.setSelectionRange(8, 8);
-    });
-    await app.workflows.drawer
-      .getByRole("button", { name: "{step_status}", exact: true })
-      .click();
-    await expect(slackMsg).toHaveValue("Status: {step_status} done");
+    await slackMsg.fill("Done:");
+    await app.workflows.openAddContext();
+    await app.workflows.blackboardBranch("steps.implement_1").click();
+    await app.workflows.blackboardLeaf("steps.implement_1.name").click();
+    await app.workflows.blackboardAddButton.click();
+    await expect(slackMsg).toHaveValue("Done: {steps.implement_1.name}");
   });
 
   test("T2.5 Graceful fallbacks when codingAgents, remoteBranches, and prTemplates are empty", async ({

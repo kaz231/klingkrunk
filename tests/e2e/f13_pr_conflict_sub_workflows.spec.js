@@ -31,9 +31,6 @@ test.describe("F13 — PR Merge Conflict Sub-Workflows", () => {
     await app.workflows.attachToStep(1, "attach:conflict_sub_workflow");
     await expect(app.workflows.conflictTriggerNodes).toHaveCount(1);
 
-    // Conflict trigger config drawer documents {conflict_context}
-    await expect(app.workflows.drawer).toContainText("{conflict_context}");
-
     // Nested create_pull_request is disallowed inside the conflict sub-workflow
     await app.workflows.openAddConflictDialog();
     await expect(
@@ -41,10 +38,16 @@ test.describe("F13 — PR Merge Conflict Sub-Workflows", () => {
     ).toHaveCount(0);
     await app.page.getByRole("button", { name: "Cancel" }).click();
 
-    // Add AI agent step using {conflict_context}
+    // Add AI agent step and verify sub-workflow blackboard limits to workflow, task, and parent step
     await app.workflows.addConflictStep("ai_agent");
     await expect(app.workflows.conflictStepNodes).toHaveCount(1);
-    await expect(app.workflows.drawer).toContainText("{conflict_context}");
+    await app.workflows.openAddContext();
+    await expect(app.workflows.blackboardBranch("workflow")).toBeVisible();
+    await expect(app.workflows.blackboardBranch("task")).toBeVisible();
+    await expect(
+      app.workflows.blackboardBranch("steps.create_pull_request_1"),
+    ).toBeVisible();
+    await app.workflows.blackboardCancelButton.click();
     await app.workflows.drawer
       .getByLabel("Prompt")
       .fill("Resolve conflicts with target branch.\n{conflict_context}");

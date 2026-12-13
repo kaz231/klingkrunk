@@ -33,7 +33,6 @@
  *   getFieldProps: (
  *     context?: Record<string, any>,
  *     project?: Record<string, any> | null,
- *     options?: { subWorkflowPlaceholders?: string[] },
  *   ) => Record<string, any>,
  *   isValid: (step: Record<string, any>) => boolean,
  *   summarize: (

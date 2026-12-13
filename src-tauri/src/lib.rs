@@ -322,10 +322,7 @@ async fn create_task(
                     .filter(|l| !l.trim().is_empty())
                     .unwrap_or_else(|| step.command.clone());
                 let agent_config = if step.step_type == "ai_agent" {
-                    step.config.map(|mut cfg| {
-                        cfg.prompt = workflow_runner::render_agent_prompt(&cfg.prompt, &task);
-                        cfg
-                    })
+                    step.config
                 } else {
                     None
                 };

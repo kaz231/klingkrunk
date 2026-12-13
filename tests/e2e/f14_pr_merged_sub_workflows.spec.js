@@ -31,9 +31,6 @@ test.describe("F14 — PR Merged Sub-Workflows", () => {
     await app.workflows.attachToStep(1, "attach:merged_sub_workflow");
     await expect(app.workflows.mergedTriggerNodes).toHaveCount(1);
 
-    // Merged trigger config drawer documents {pr_url} placeholder
-    await expect(app.workflows.drawer).toContainText("{pr_url}");
-
     // Merged sub-workflow dialog limits steps to issue_update, slack_notification, script, ai_agent
     await app.workflows.openAddMergedDialog();
     await expect(
@@ -55,16 +52,16 @@ test.describe("F14 — PR Merged Sub-Workflows", () => {
     );
     await app.page.getByRole("button", { name: "Cancel" }).click();
 
-    // Add Slack Notification step
+    // Add Slack Notification step and verify sub-workflow blackboard limits to workflow, task, and parent step
     await app.workflows.addMergedStep("slack_notification");
     await expect(app.workflows.mergedStepNodes).toHaveCount(1);
-    await expect(app.workflows.drawer).toContainText("Merged PR placeholders:");
-    await expect(app.workflows.drawer).not.toContainText(
-      "Conflict placeholders:",
-    );
+    await app.workflows.openAddContext();
+    await expect(app.workflows.blackboardBranch("workflow")).toBeVisible();
+    await expect(app.workflows.blackboardBranch("task")).toBeVisible();
     await expect(
-      app.workflows.drawer.getByRole("button", { name: "{pr_url}" }),
+      app.workflows.blackboardBranch("steps.create_pull_request_1"),
     ).toBeVisible();
+    await app.workflows.blackboardCancelButton.click();
     await app.workflows.drawer.getByLabel("Channel ID").fill("C-RELEASES");
     await app.workflows.drawer
       .getByLabel("Message Template")

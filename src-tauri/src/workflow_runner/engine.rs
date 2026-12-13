@@ -10,8 +10,9 @@ use super::pr_step::{
     run_create_pr_step, run_mergeability_check_step, run_update_pr_description_step,
 };
 use super::prompts::{
-    format_pr_conflict_context, format_pr_merged_context, format_pr_review_comments_markdown,
-    render_agent_prompt, render_manual_prompt_placeholders, render_pr_conflict_placeholders,
+    BlackboardScope, format_pr_conflict_context, format_pr_merged_context,
+    format_pr_review_comments_markdown, render_blackboard_placeholders,
+    render_manual_prompt_placeholders, render_pr_conflict_placeholders,
     render_pr_merged_placeholders, render_pr_review_placeholders,
     render_script_output_placeholders,
 };
@@ -24,11 +25,11 @@ use super::slack_step::{
     run_standalone_slack_notification_step,
 };
 use super::{
-    ClaudeHooksPreparer, LlmCompleter, PrRefreshTrigger, STEP_CONFLICT_PREFIX, STEP_MANUAL_PREFIX,
-    STEP_MERGED_PREFIX, STEP_PROJECT_SETUP, STEP_REVIEW_PREFIX, STEP_WORKFLOW_PREFIX,
-    TaskStepLogEvent, TaskStepUpdatedEvent, TerminalSpawner, WorkflowEventSink, WorkflowMcpBridge,
-    WorkflowRepo, conflict_step_key, failure_entry_step_key, failure_sub_step_key, manual_step_key,
-    merged_step_key, review_step_key,
+    ClaudeHooksPreparer, LlmCompleter, PrRefreshTrigger, STEP_CONFLICT_PREFIX, STEP_FAILURE_PREFIX,
+    STEP_MANUAL_PREFIX, STEP_MERGED_PREFIX, STEP_PROJECT_SETUP, STEP_REVIEW_PREFIX,
+    STEP_WORKFLOW_PREFIX, TaskStepLogEvent, TaskStepUpdatedEvent, TerminalSpawner,
+    WorkflowEventSink, WorkflowMcpBridge, WorkflowRepo, conflict_step_key, failure_entry_step_key,
+    failure_sub_step_key, manual_step_key, merged_step_key, review_step_key,
 };
 use crate::{db, git, techs, telemetry, workflow_spec};
 use std::collections::{HashMap, VecDeque};
@@ -2011,18 +2012,15 @@ where
 }
 
 /// Converts configured `failure_sub_workflow` step inputs into execution steps for a failed script attempt,
-/// rendering task placeholders and `{script_output}` into AI Agent step prompts.
+/// rendering `{script_output}` into AI Agent step prompts.
 pub fn build_failure_sub_workflow_execution_steps(
     parent_step_key: &str,
-    task: &db::Task,
+    _task: &db::Task,
     script_output: &str,
     sub_steps: &[workflow_spec::WorkflowStepInput],
 ) -> Vec<WorkflowExecutionStep> {
     let render = |tpl: &str| tpl.to_string();
-    let render_ai = |tpl: &str| {
-        let with_task = render_agent_prompt(tpl, task);
-        render_script_output_placeholders(&with_task, script_output)
-    };
+    let render_ai = |tpl: &str| render_script_output_placeholders(tpl, script_output);
     sub_steps
         .iter()
         .enumerate()
@@ -2039,19 +2037,14 @@ pub fn build_failure_sub_workflow_execution_steps(
 }
 
 /// Converts configured manual sub-workflow step inputs into execution steps for a triggered run,
-/// passing the submitted `prompt` as `{prompt}` context to every step (and rendering task
-/// placeholders on AI Agent prompts).
+/// passing the submitted `prompt` as `{prompt}` context to every step.
 pub fn build_manual_sub_workflow_execution_steps(
     manual_run_id: i64,
-    task: &db::Task,
+    _task: &db::Task,
     prompt: &str,
     sub_steps: &[workflow_spec::WorkflowStepInput],
 ) -> Vec<WorkflowExecutionStep> {
     let render = |tpl: &str| render_manual_prompt_placeholders(tpl, prompt);
-    let render_ai = |tpl: &str| {
-        let with_task = render_agent_prompt(tpl, task);
-        render_manual_prompt_placeholders(&with_task, prompt)
-    };
     sub_steps
         .iter()
         .enumerate()
@@ -2061,7 +2054,7 @@ pub fn build_manual_sub_workflow_execution_steps(
                 idx,
                 step,
                 &render,
-                &render_ai,
+                &render,
             )
         })
         .collect()
@@ -2091,18 +2084,14 @@ pub fn build_review_sub_workflow_execution_steps(
 }
 
 /// Converts configured `conflict_sub_workflow` step inputs into execution steps for a PR conflict run,
-/// rendering `{conflict_context}` and task placeholders, and appends an automatic mergeability check step.
+/// rendering `{conflict_context}`, and appends an automatic mergeability check step.
 pub fn build_conflict_sub_workflow_execution_steps(
     conflict_run_id: i64,
-    task: &db::Task,
+    _task: &db::Task,
     conflict: &workflow_spec::PrConflictStepConfig,
     sub_steps: &[workflow_spec::WorkflowStepInput],
 ) -> Vec<WorkflowExecutionStep> {
     let render = |tpl: &str| render_pr_conflict_placeholders(tpl, conflict);
-    let render_ai = |tpl: &str| {
-        let with_task = render_agent_prompt(tpl, task);
-        render_pr_conflict_placeholders(&with_task, conflict)
-    };
     let mut steps: Vec<WorkflowExecutionStep> = sub_steps
         .iter()
         .enumerate()
@@ -2112,7 +2101,7 @@ pub fn build_conflict_sub_workflow_execution_steps(
                 idx,
                 step,
                 &render,
-                &render_ai,
+                &render,
             )
         })
         .collect();
@@ -2150,18 +2139,14 @@ pub fn build_conflict_sub_workflow_execution_steps(
 
 /// Converts configured `merged_sub_workflow` step inputs into execution steps for a merged PR run,
 /// rendering PR merge placeholders (`{pr_url}`, `{pr_number}`, `{pr_title}`, `{base_branch}`,
-/// `{head_branch}`) and task placeholders.
+/// `{head_branch}`).
 pub fn build_merged_sub_workflow_execution_steps(
     merged_run_id: i64,
-    task: &db::Task,
+    _task: &db::Task,
     merged: &workflow_spec::PrMergedStepConfig,
     sub_steps: &[workflow_spec::WorkflowStepInput],
 ) -> Vec<WorkflowExecutionStep> {
     let render = |tpl: &str| render_pr_merged_placeholders(tpl, merged);
-    let render_ai = |tpl: &str| {
-        let with_task = render_agent_prompt(tpl, task);
-        render_pr_merged_placeholders(&with_task, merged)
-    };
     sub_steps
         .iter()
         .enumerate()
@@ -2171,7 +2156,7 @@ pub fn build_merged_sub_workflow_execution_steps(
                 idx,
                 step,
                 &render,
-                &render_ai,
+                &render,
             )
         })
         .collect()
@@ -2912,6 +2897,65 @@ impl WorkflowRunner {
         }
     }
 
+    pub(crate) fn resolve_step_blackboard_scope(
+        &self,
+        task_id: i64,
+        step_key: &str,
+        blackboard: &Blackboard,
+    ) -> BlackboardScope {
+        let parent_step_key = if let Some(rest) = step_key.strip_prefix(STEP_FAILURE_PREFIX) {
+            rest.rsplit_once("_step_")
+                .map(|(parent, _)| parent.to_string())
+        } else if step_key.starts_with(STEP_REVIEW_PREFIX)
+            || step_key.starts_with(STEP_MANUAL_PREFIX)
+            || step_key.starts_with(STEP_CONFLICT_PREFIX)
+            || step_key.starts_with(STEP_MERGED_PREFIX)
+        {
+            self.repo.list_task_steps(task_id).ok().and_then(|steps| {
+                steps
+                    .into_iter()
+                    .find(|s| s.step_type == "create_pull_request")
+                    .map(|s| s.step_key)
+            })
+        } else {
+            return BlackboardScope::Full;
+        };
+
+        let parent_title = parent_step_key.and_then(|parent_key| {
+            self.repo
+                .list_task_steps(task_id)
+                .ok()?
+                .into_iter()
+                .find(|s| s.step_key == parent_key)
+                .map(|s| s.title)
+        });
+
+        let parent_step_keys: Vec<String> = match parent_title {
+            Some(title) => blackboard
+                .steps
+                .iter()
+                .filter(|(_, record)| record.name == title)
+                .map(|(key, _)| key.clone())
+                .collect(),
+            None => Vec::new(),
+        };
+
+        BlackboardScope::SubWorkflow { parent_step_keys }
+    }
+
+    pub(crate) fn load_blackboard_and_scope(
+        &self,
+        task_id: i64,
+        worktree_path: &str,
+        step_key: &str,
+    ) -> (Blackboard, BlackboardScope) {
+        let blackboard = self
+            .load_or_init_blackboard(task_id, worktree_path)
+            .unwrap_or_default();
+        let scope = self.resolve_step_blackboard_scope(task_id, step_key, &blackboard);
+        (blackboard, scope)
+    }
+
     fn should_record_step_on_blackboard(step: &db::TaskStep) -> bool {
         step.status == db::STEP_STATUS_COMPLETED
             && step.step_key != STEP_PROJECT_SETUP
@@ -3336,6 +3380,15 @@ impl WorkflowRunner {
                     );
                 }
                 continue;
+            }
+
+            let mut item = item;
+            if item.step_type == "ai_agent"
+                && let Some(ref mut cfg) = item.agent_config
+            {
+                let (blackboard, scope) =
+                    self.load_blackboard_and_scope(task_id, worktree_path, &item.step_key);
+                cfg.prompt = render_blackboard_placeholders(&cfg.prompt, &blackboard, &scope);
             }
 
             let header_log = if item.step_type == "ai_agent" {
@@ -5983,7 +6036,7 @@ mod tests {
                                     owner: Some("acme".to_string()),
                                     repo: Some("web".to_string()),
                                     title: None,
-                                    body: Some("Issue {key}: {prompt}".to_string()),
+                                    body: Some("Issue {task.key}: {prompt}".to_string()),
                                     head: None,
                                     base: None,
                                     draft: None,
@@ -6141,7 +6194,7 @@ mod tests {
         assert_eq!(built[0].step_key, "manual_1_step_1");
         assert_eq!(
             built[0].github_config.as_ref().unwrap().body.as_deref(),
-            Some("Issue {key}: Fix the {title} flaky test")
+            Some("Issue {task.key}: Fix the {title} flaky test")
         );
         assert_eq!(built[1].step_key, "manual_1_step_2");
         assert_eq!(
@@ -6159,7 +6212,7 @@ mod tests {
         assert_eq!(built_ai[0].step_key, "manual_2_step_1");
         assert_eq!(
             built_ai[0].agent_config.as_ref().unwrap().prompt,
-            "Issue #101: Fix the {title} flaky test"
+            "Issue {key}: Fix the {title} flaky test"
         );
 
         // Trigger the manual sub-workflow and verify entry + child steps and retry reconstruction.
@@ -6624,7 +6677,7 @@ mod tests {
         assert_eq!(built[0].title, "Diagnose & Fix");
         assert_eq!(
             built[0].agent_config.as_ref().unwrap().prompt,
-            "Issue SF-42: Fix login timeout\nFailure:\nerror in {key}: exit 1"
+            "Issue {key}: {title}\nFailure:\nerror in {key}: exit 1"
         );
 
         // Round-trip `retry_limit` and `failure_sub_workflow` through prepare_workflow_steps + reconstruct_retry_workflow_steps.
@@ -7058,7 +7111,7 @@ mod tests {
         );
         assert_eq!(built.len(), 2);
         let ai_prompt = &built[0].agent_config.as_ref().unwrap().prompt;
-        assert!(ai_prompt.contains("Fix #101 conflicts:"));
+        assert!(ai_prompt.contains("Fix {key} conflicts:"));
         assert!(ai_prompt.contains("Target branch: main"));
         assert_eq!(
             built[1].step_type,

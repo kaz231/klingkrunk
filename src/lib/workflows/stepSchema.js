@@ -1,8 +1,5 @@
 import { formatBranchFromTemplate } from "../branchTemplate.js";
-import {
-  ADDITIONAL_CONTEXT_PLACEHOLDER,
-  DEFAULT_ADDITIONAL_CONTEXT,
-} from "../taskPath.js";
+import { DEFAULT_ADDITIONAL_CONTEXT } from "../taskPath.js";
 import {
   agentSupportsEffort,
   agentSupportsSandbox,
@@ -25,75 +22,7 @@ export const SAMPLE_AI_BRANCH_TITLE = "implement-user-login-flow";
 export const DEFAULT_BRANCH_TEMPLATE = "{key}-{title}";
 export const DEFAULT_LOCAL_MODEL_ID = "qwen3-4b-instruct-2507";
 
-export const PROMPT_PLACEHOLDERS = [
-  "{key}",
-  "{title}",
-  "{description}",
-  "{url}",
-  ADDITIONAL_CONTEXT_PLACEHOLDER,
-];
-
-export const COMMIT_MESSAGE_PLACEHOLDERS = [
-  "{issue_key}",
-  "{ai_summary}",
-  "{title}",
-  "{key}",
-];
-
-export const CREATE_PR_PLACEHOLDERS = [
-  "{title}",
-  "{summary}",
-  "{issue_key}",
-  "{issue_url}",
-  "{issue_title}",
-  "{issue_description}",
-];
-
-export const SLACK_PLACEHOLDERS = [
-  "{task_title}",
-  "{issue_key}",
-  "{branch}",
-  "{project_name}",
-  "{pr_url}",
-  "{step_label}",
-  "{step_status}",
-  "{step_output}",
-];
-
-export const BRANCH_PLACEHOLDERS = ["{key}", "{title}", "{ai-title}"];
-
-export const REVIEW_SUB_WORKFLOW_PLACEHOLDERS = [
-  "{review_type}",
-  "{review_author}",
-  "{review_body}",
-  "{review_comments}",
-  "{review_comment_count}",
-  "{review_url}",
-];
-
-export const MANUAL_PROMPT_PLACEHOLDER = "{prompt}";
-
-export const MANUAL_SUB_WORKFLOW_PLACEHOLDERS = [MANUAL_PROMPT_PLACEHOLDER];
-
 export const DEFAULT_SCRIPT_RETRY_LIMIT = 3;
-
-export const SCRIPT_OUTPUT_PLACEHOLDER = "{script_output}";
-
-export const FAILURE_SUB_WORKFLOW_PLACEHOLDERS = [SCRIPT_OUTPUT_PLACEHOLDER];
-
-export const CONFLICT_CONTEXT_PLACEHOLDER = "{conflict_context}";
-
-export const CONFLICT_SUB_WORKFLOW_PLACEHOLDERS = [
-  CONFLICT_CONTEXT_PLACEHOLDER,
-];
-
-export const MERGED_SUB_WORKFLOW_PLACEHOLDERS = [
-  "{pr_url}",
-  "{pr_number}",
-  "{pr_title}",
-  "{base_branch}",
-  "{head_branch}",
-];
 
 export const MERGED_SUB_WORKFLOW_ALLOWED_STEP_TYPES = new Set([
   WORKFLOW_STEP_TYPE.ISSUE_UPDATE,
@@ -101,7 +30,6 @@ export const MERGED_SUB_WORKFLOW_ALLOWED_STEP_TYPES = new Set([
   WORKFLOW_STEP_TYPE.SCRIPT,
   WORKFLOW_STEP_TYPE.AI_AGENT,
 ]);
-
 const MAX_U32 = 0xffffffff;
 
 /**
@@ -225,7 +153,7 @@ export const SUB_WORKFLOW_ADD_STEP_BUTTONS = ADD_STEP_BUTTONS.filter(
 );
 
 export const DEFAULT_SLACK_TEMPLATE =
-  "✅ *{step_label}* completed for `{issue_key}` ({task_title}) on `{branch}`";
+  "✅ Step completed for `{task.key}` ({task.title}) on `{workflow.branch}`";
 
 export const DEFAULT_COMMIT_SUMMARY_PROMPT =
   "Write a concise, single-line conventional commit summary describing the changes below. Output only the summary line, without quotes or markdown.";
@@ -237,7 +165,7 @@ export const DEFAULT_UPDATE_PR_DESCRIPTION_PROMPT =
   "Update the existing pull request description to accurately reflect all recent commits and code changes on this branch while preserving existing structure, issue links, and relevant sections.";
 
 export const DEFAULT_CUSTOM_PR_TEMPLATE =
-  "## Summary\n{summary}\n\n## Issue\n[{issue_key}]({issue_url}) - {issue_title}";
+  "## Summary\n{summary}\n\n## Issue\n[{task.key}]({task.url}) - {task.title}";
 
 export const GITHUB_MCP_TOOLS = [
   { id: "create_pull_request", label: "Create Pull Request" },
@@ -440,7 +368,7 @@ export function makeCommitPushStep(label = "", cfg = null, context = {}) {
     stepType: "commit_push",
     label,
     command: "",
-    messageTemplate: cfg?.message_template ?? "{issue_key}: {ai_summary}",
+    messageTemplate: cfg?.message_template ?? "{task.key}: {ai_summary}",
     summaryPrompt: cfg?.summary_prompt ?? DEFAULT_COMMIT_SUMMARY_PROMPT,
     agent,
     model: cfg?.model ?? (agent === "local" ? defaultLocalModel : ""),
@@ -1256,13 +1184,19 @@ export function formatSampleBranchPreview(branchTemplate) {
 
 export function formatCommitPreview(template) {
   return String(template ?? "")
-    .replaceAll("{issue_key}", SAMPLE_ISSUE.key)
-    .replaceAll("{key}", SAMPLE_ISSUE.key)
+    .replaceAll("{task.key}", SAMPLE_ISSUE.key)
     .replaceAll("{ai_summary}", "feat: add user login flow")
-    .replaceAll("{title}", SAMPLE_ISSUE.summary)
-    .replaceAll("{description}", "Implement user login flow")
-    .replaceAll("{url}", "https://example.atlassian.net/browse/PROJ-123")
-    .replaceAll(ADDITIONAL_CONTEXT_PLACEHOLDER, DEFAULT_ADDITIONAL_CONTEXT);
+    .replaceAll("{task.title}", SAMPLE_ISSUE.summary)
+    .replaceAll("{task.description}", "Implement user login flow")
+    .replaceAll("{task.url}", "https://example.atlassian.net/browse/PROJ-123")
+    .replaceAll("{task.additional_context}", DEFAULT_ADDITIONAL_CONTEXT)
+    .replaceAll("{workflow.project}", "example-project")
+    .replaceAll("{workflow.repository}", "acme/example-project")
+    .replaceAll("{workflow.branch}", "feat/PROJ-123-add-user-login-flow")
+    .replaceAll(
+      "{workflow.pr_url}",
+      "https://github.com/acme/example-project/pull/42",
+    );
 }
 
 export function moveStepInList(steps, idx, delta) {

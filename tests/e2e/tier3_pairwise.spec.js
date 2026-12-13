@@ -204,12 +204,12 @@ test.describe("Tier 3 — Pairwise Cross-Feature Integration (F1–F9)", () => {
     await app.workflows.drawer.getByLabel("Channel ID").fill("C0123456789");
     const msgInput = app.workflows.drawer.getByLabel("Message Template");
     await msgInput.fill("");
-    await app.workflows.drawer
-      .getByRole("button", { name: "{issue_key}", exact: true })
-      .click();
-    await app.workflows.drawer
-      .getByRole("button", { name: "{pr_url}", exact: true })
-      .click();
+    await app.workflows.openAddContext();
+    await app.workflows.blackboardLeaf("task.key").click();
+    await app.workflows.blackboardAddButton.click();
+    await app.workflows.openAddContext();
+    await app.workflows.blackboardLeaf("workflow.pr_url").click();
+    await app.workflows.blackboardAddButton.click();
 
     await app.workflows.createWorkflow();
     await expect(app.page.getByText("Workflow saved.")).toBeVisible();

@@ -8,7 +8,6 @@
     Button,
   } from "$lib/ui";
   import ScriptRetryLimitField from "./ScriptRetryLimitField.svelte";
-  import * as schema from "./stepSchema.js";
 
   let {
     step,
@@ -41,23 +40,6 @@
   </p>
 
   <ScriptRetryLimitField {step} onUpdate={onUpdateStep} />
-
-  <div
-    class="space-y-ui-2 rounded-ui-lg border border-border-subtle bg-surface-subtle p-ui-3"
-  >
-    <p class="text-caption font-medium text-text-secondary">
-      Failure placeholders for AI Agent steps
-    </p>
-    <div class="flex flex-wrap gap-ui-1-5">
-      {#each schema.FAILURE_SUB_WORKFLOW_PLACEHOLDERS as token (token)}
-        <code
-          class="rounded-ui-sm bg-surface-canvas px-ui-1-5 py-0.5 font-ui-mono text-caption text-status-danger-text"
-        >
-          {token}
-        </code>
-      {/each}
-    </div>
-  </div>
 
   <div class="flex items-center justify-between gap-ui-2">
     <span class="text-ui-xs text-text-secondary">

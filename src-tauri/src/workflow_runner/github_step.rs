@@ -1,5 +1,6 @@
+use super::blackboard::Blackboard;
 use super::engine::{WorkflowExecutionStep, WorkflowRunner};
-use super::prompts::render_agent_prompt;
+use super::prompts::{BlackboardScope, render_agent_prompt};
 use crate::{db, git, workflow_spec};
 use std::path::Path;
 
@@ -25,6 +26,8 @@ pub(crate) fn build_github_mcp_arguments(
     repo: &str,
     worktree_path: &str,
     task: &db::Task,
+    blackboard: &Blackboard,
+    scope: &BlackboardScope,
 ) -> Result<serde_json::Value, String> {
     let mut map = serde_json::Map::new();
     map.insert(
@@ -36,7 +39,7 @@ pub(crate) fn build_github_mcp_arguments(
         serde_json::Value::String(repo.to_string()),
     );
 
-    let render = |s: &str| render_agent_prompt(s, task);
+    let render = |s: &str| render_agent_prompt(s, blackboard, scope);
     let current_branch = || detect_current_git_branch(worktree_path);
 
     match cfg.tool.as_str() {
@@ -213,7 +216,18 @@ pub(crate) fn run_github_mcp_step(
         return false;
     };
 
-    let args = match build_github_mcp_arguments(cfg, &owner, &repo, worktree_path, &task) {
+    let (blackboard, scope) =
+        runner.load_blackboard_and_scope(task_id, worktree_path, &item.step_key);
+
+    let args = match build_github_mcp_arguments(
+        cfg,
+        &owner,
+        &repo,
+        worktree_path,
+        &task,
+        &blackboard,
+        &scope,
+    ) {
         Ok(a) => a,
         Err(err) => {
             runner.emit_and_append_log(task_id, &item.step_key, &format!("{err}\n"));
@@ -257,7 +271,9 @@ pub(crate) fn run_github_mcp_step(
 
 #[cfg(test)]
 mod tests {
+    use super::super::blackboard::{Blackboard, WorkflowContext};
     use super::super::engine::WorkflowExecutionStep;
+    use super::super::prompts::BlackboardScope;
     use super::super::test_fixtures::{
         build_test_runner_harness, make_base_gh_cfg, make_test_task, seed_setup_test_task,
     };
@@ -267,20 +283,30 @@ mod tests {
     #[test]
     fn test_build_github_mcp_arguments_tools_extra_args_and_errors() {
         let task = make_test_task();
+        let bb = Blackboard::from_task(&task, WorkflowContext::default());
+        let scope = BlackboardScope::Full;
         let non_git = crate::test_support::tempdir().unwrap();
         let non_git_path = non_git.path().to_str().unwrap();
 
         let create_pr_cfg = workflow_spec::GithubMcpStepConfig {
             title: Some("   ".to_string()),
-            body: Some("Closes {key}: {url}".to_string()),
+            body: Some("Closes {task.key}: {task.url}".to_string()),
             head: Some("  feat/sf-42  ".to_string()),
             base: None,
             draft: Some(true),
             extra_args_json: Some(r#"{"base":"release","maintainer_can_modify":true}"#.to_string()),
             ..make_base_gh_cfg("create_pull_request")
         };
-        let args =
-            build_github_mcp_arguments(&create_pr_cfg, "acme", "web", non_git_path, &task).unwrap();
+        let args = build_github_mcp_arguments(
+            &create_pr_cfg,
+            "acme",
+            "web",
+            non_git_path,
+            &task,
+            &bb,
+            &scope,
+        )
+        .unwrap();
         assert_eq!(args["owner"], "acme");
         assert_eq!(args["repo"], "web");
         assert_eq!(args["title"], "SF-42: Fix login timeout");
@@ -297,8 +323,16 @@ mod tests {
             head: None,
             ..make_base_gh_cfg("create_pull_request")
         };
-        let err = build_github_mcp_arguments(&missing_head, "acme", "web", non_git_path, &task)
-            .unwrap_err();
+        let err = build_github_mcp_arguments(
+            &missing_head,
+            "acme",
+            "web",
+            non_git_path,
+            &task,
+            &bb,
+            &scope,
+        )
+        .unwrap_err();
         assert!(err.contains("Could not detect current git branch"));
 
         let bad_extra = workflow_spec::GithubMcpStepConfig {
@@ -307,7 +341,8 @@ mod tests {
             ..make_base_gh_cfg("pull_request_read")
         };
         let err_json =
-            build_github_mcp_arguments(&bad_extra, "acme", "web", non_git_path, &task).unwrap_err();
+            build_github_mcp_arguments(&bad_extra, "acme", "web", non_git_path, &task, &bb, &scope)
+                .unwrap_err();
         assert!(err_json.starts_with("Invalid extra JSON args:"));
 
         let pr_read = build_github_mcp_arguments(
@@ -320,6 +355,8 @@ mod tests {
             "web",
             non_git_path,
             &task,
+            &bb,
+            &scope,
         )
         .unwrap();
         assert_eq!(pr_read["pullNumber"], 77);
@@ -327,13 +364,15 @@ mod tests {
         let issue_comment = build_github_mcp_arguments(
             &workflow_spec::GithubMcpStepConfig {
                 issue_number: Some(55),
-                body: Some("Note for {key}".to_string()),
+                body: Some("Note for {task.key}".to_string()),
                 ..make_base_gh_cfg("add_issue_comment")
             },
             "acme",
             "web",
             non_git_path,
             &task,
+            &bb,
+            &scope,
         )
         .unwrap();
         assert_eq!(issue_comment["issue_number"], 55);
@@ -343,13 +382,15 @@ mod tests {
             &workflow_spec::GithubMcpStepConfig {
                 pull_number: Some(88),
                 event: Some("APPROVE".to_string()),
-                body: Some("LGTM for {title}".to_string()),
+                body: Some("LGTM for {task.title}".to_string()),
                 ..make_base_gh_cfg("pull_request_review_write")
             },
             "acme",
             "web",
             non_git_path,
             &task,
+            &bb,
+            &scope,
         )
         .unwrap();
         assert_eq!(pr_review["pullNumber"], 88);
@@ -366,6 +407,8 @@ mod tests {
             "web",
             non_git_path,
             &task,
+            &bb,
+            &scope,
         )
         .unwrap();
         assert_eq!(job_logs["run_id"], 1001);
@@ -381,6 +424,8 @@ mod tests {
             "web",
             non_git_path,
             &task,
+            &bb,
+            &scope,
         )
         .unwrap();
         assert_eq!(trigger["workflow_id"], "ci.yml");
@@ -434,12 +479,16 @@ mod tests {
         );
 
         let task = make_test_task();
+        let bb = Blackboard::from_task(&task, WorkflowContext::default());
+        let scope = BlackboardScope::Full;
         let pr_args = build_github_mcp_arguments(
             &make_base_gh_cfg("create_pull_request"),
             "acme",
             "web",
             repo_str,
             &task,
+            &bb,
+            &scope,
         )
         .unwrap();
         assert_eq!(pr_args["head"], "feat/demo");
@@ -455,6 +504,8 @@ mod tests {
             "web",
             repo_str,
             &task,
+            &bb,
+            &scope,
         )
         .unwrap();
         assert_eq!(trigger_args["ref"], "feat/demo");
