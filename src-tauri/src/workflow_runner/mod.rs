@@ -342,7 +342,8 @@ pub(crate) use engine::{
 pub use exit_envelope::append_exit_envelope_instruction;
 #[allow(unused_imports)]
 pub use prompts::{
-    format_pr_conflict_context, render_agent_prompt, render_manual_prompt_placeholders,
+    BlackboardScope, format_pr_conflict_context, render_agent_prompt,
+    render_blackboard_placeholders, render_manual_prompt_placeholders,
     render_pr_conflict_placeholders, render_script_output_placeholders,
 };
 

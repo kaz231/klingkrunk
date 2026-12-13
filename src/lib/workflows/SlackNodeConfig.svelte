@@ -7,12 +7,17 @@
     BUTTON_VARIANT,
     Button,
   } from "$lib/ui";
-  import { insertAtCursor } from "./insertAtCursor.js";
+  import AddContextButton from "./AddContextButton.svelte";
+  import PlaceholderWarning from "./PlaceholderWarning.svelte";
   import * as schema from "./stepSchema.js";
 
-  let { localKey, slackNotification, onUpdate, onRemove } = $props();
-
-  let slackMessageEl = $state(null);
+  let {
+    localKey,
+    slackNotification,
+    blackboardTree = [],
+    onUpdate,
+    onRemove,
+  } = $props();
 </script>
 
 <div class="space-y-ui-4">
@@ -56,14 +61,24 @@
   </div>
 
   <div>
-    <label
-      for="wf-slack-msg-{localKey}"
-      class="block text-ui-xs font-medium text-text-secondary"
-    >
-      Message Template
-    </label>
+    <div class="flex items-center justify-between gap-ui-2">
+      <label
+        for="wf-slack-msg-{localKey}"
+        class="block text-ui-xs font-medium text-text-secondary"
+      >
+        Message Template
+      </label>
+      <AddContextButton
+        tree={blackboardTree}
+        value={slackNotification.messageTemplate}
+        onAppend={(messageTemplate) =>
+          onUpdate?.({
+            ...slackNotification,
+            messageTemplate,
+          })}
+      />
+    </div>
     <textarea
-      bind:this={slackMessageEl}
       id="wf-slack-msg-{localKey}"
       rows="4"
       value={slackNotification.messageTemplate}
@@ -75,31 +90,9 @@
       placeholder={schema.DEFAULT_SLACK_TEMPLATE}
       class="mt-ui-1-5 w-full rounded-ui-lg border border-border-default bg-surface-canvas px-ui-3 py-ui-2 font-ui-mono text-ui-xs text-text-primary placeholder:text-text-subtle focus:border-accent-notify focus:ring-1 focus:ring-accent-notify focus:outline-none"
     ></textarea>
-  </div>
-
-  <div class="flex flex-wrap items-center gap-ui-1-5">
-    <span class="text-caption font-medium text-text-subtle uppercase">
-      Placeholders:
-    </span>
-    {#each schema.SLACK_PLACEHOLDERS as token (token)}
-      <button
-        type="button"
-        onclick={() =>
-          insertAtCursor(
-            slackMessageEl,
-            slackNotification.messageTemplate,
-            token,
-            (messageTemplate) =>
-              onUpdate?.({
-                ...slackNotification,
-                messageTemplate,
-              }),
-            { fallbackSeparator: " " },
-          )}
-        class="cursor-pointer rounded-ui-sm border border-border-default bg-surface-canvas px-ui-1-5 py-0.5 font-ui-mono text-caption text-accent-notify-text transition hover:border-accent-notify-border hover:bg-accent-notify-subtle"
-      >
-        {token}
-      </button>
-    {/each}
+    <PlaceholderWarning
+      value={slackNotification.messageTemplate}
+      tree={blackboardTree}
+    />
   </div>
 </div>

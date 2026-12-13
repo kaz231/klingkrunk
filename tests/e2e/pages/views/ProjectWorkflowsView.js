@@ -92,6 +92,26 @@ export class ProjectWorkflowsView {
     this.cancelAddButton = this.addDialog.getByRole("button", {
       name: "Cancel",
     });
+    this.blackboardDialog = page.getByTestId("blackboard-context-dialog");
+    this.blackboardAddButton = this.blackboardDialog.getByTestId(
+      "blackboard-add-confirm",
+    );
+    this.blackboardCancelButton = this.blackboardDialog.getByRole("button", {
+      name: "Cancel",
+    });
+  }
+
+  blackboardBranch(id) {
+    return this.blackboardDialog.getByTestId(`blackboard-branch-${id}`);
+  }
+
+  blackboardLeaf(path) {
+    return this.blackboardDialog.getByTestId(`blackboard-leaf-${path}`);
+  }
+
+  async openAddContext(testId = "add-context-button") {
+    await this.drawer.getByTestId(testId).click();
+    await this.blackboardDialog.waitFor({ state: "visible" });
   }
 
   heading(projectName) {

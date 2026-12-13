@@ -6,8 +6,8 @@ pub(crate) fn run_slack_notification_sidekick(
     runner: &WorkflowRunner,
     task_id: i64,
     parent_step_key: &str,
-    parent_step_type: &str,
-    parent_step_title: &str,
+    _parent_step_type: &str,
+    _parent_step_title: &str,
     notif: &workflow_spec::SlackNotificationConfig,
 ) {
     let notify_key = format!("{parent_step_key}_notify");
@@ -16,22 +16,11 @@ pub(crate) fn run_slack_notification_sidekick(
     let Ok(Some(task)) = runner.repo.get_task(task_id) else {
         return;
     };
-    let steps = runner.repo.list_task_steps(task_id).unwrap_or_default();
-    let parent = steps.into_iter().find(|s| s.step_key == parent_step_key);
-    let parent_logs = parent.as_ref().map(|s| s.logs.clone()).unwrap_or_default();
-    let parent_status = parent
-        .as_ref()
-        .map(|s| s.status.clone())
-        .unwrap_or_else(|| "completed".to_string());
+    let (blackboard, scope) =
+        runner.load_blackboard_and_scope(task_id, &task.worktree_path, parent_step_key);
 
-    let rendered_message = render_slack_notification_message(
-        &notif.message_template,
-        &task,
-        parent_step_title,
-        parent_step_type,
-        &parent_status,
-        &parent_logs,
-    );
+    let rendered_message =
+        render_slack_notification_message(&notif.message_template, &blackboard, &scope);
 
     let initial_cfg = workflow_spec::SlackNotificationTaskConfig {
         channel_id: notif.channel_id.clone(),
@@ -164,10 +153,25 @@ mod tests {
             .unwrap();
             task.id
         };
+        let mut bb = h
+            .runner
+            .load_or_init_blackboard(
+                task_id,
+                &h.runner
+                    .repo
+                    .get_task(task_id)
+                    .unwrap()
+                    .unwrap()
+                    .worktree_path,
+            )
+            .unwrap();
+        bb.record_step_output("Build", "Build succeeded").unwrap();
+        h.runner.save_blackboard(task_id, &bb).unwrap();
 
         let notif = workflow_spec::SlackNotificationConfig {
             channel_id: "C123".to_string(),
-            message_template: "{issue_key}: {step_status} -> {step_output}".to_string(),
+            message_template: "{task.key}: {steps.build_1.name} -> {steps.build_1.output}"
+                .to_string(),
         };
 
         run_slack_notification_sidekick(
@@ -183,7 +187,7 @@ mod tests {
             let calls = h.mcp.slack_calls.lock().unwrap();
             assert_eq!(calls.len(), 1);
             assert_eq!(calls[0].1, "C123");
-            assert_eq!(calls[0].2, "#101: completed -> Build succeeded");
+            assert_eq!(calls[0].2, "#101: Build -> Build succeeded");
         }
         {
             let conn = h.conn.lock().unwrap();
@@ -197,7 +201,7 @@ mod tests {
             assert_eq!(cfg.workspace_name.as_deref(), Some("Acme"));
             assert_eq!(
                 cfg.sent_message.as_deref(),
-                Some("#101: completed -> Build succeeded")
+                Some("#101: Build -> Build succeeded")
             );
         }
 

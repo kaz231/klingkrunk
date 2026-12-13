@@ -1,4 +1,5 @@
 <script>
+  import { buildBlackboardTree } from "./blackboardContext.js";
   import ConflictTriggerNodeConfig from "./ConflictTriggerNodeConfig.svelte";
   import FailureTriggerNodeConfig from "./FailureTriggerNodeConfig.svelte";
   import IssueUpdateSidekick from "./IssueUpdateSidekick.svelte";
@@ -33,10 +34,12 @@
 </script>
 
 {#if selected?.kind === SELECTED_NODE_KIND.WORKTREE}
+  {@const worktreeTree = buildBlackboardTree({ steps: [], stepIndex: 0 })}
   <WorktreeNodeConfig
     branchTemplate={form.branchTemplate}
     baseBranch={form.baseBranch}
     remoteBranches={context.remoteBranches ?? []}
+    blackboardTree={worktreeTree}
     onUpdate={onUpdateWorktree}
   />
 {:else if selected?.kind === SELECTED_NODE_KIND.STEP || selected?.kind === SELECTED_NODE_KIND.REVIEW_STEP || selected?.kind === SELECTED_NODE_KIND.CONFLICT_STEP || selected?.kind === SELECTED_NODE_KIND.MANUAL_STEP || selected?.kind === SELECTED_NODE_KIND.FAILURE_STEP}
@@ -50,27 +53,38 @@
           : selected.kind === SELECTED_NODE_KIND.CONFLICT_STEP
             ? (selected.parentStep.conflictSubWorkflow ?? []).length
             : (selected.parentStep.reviewSubWorkflow ?? []).length}
-  {@const subWorkflowPlaceholders =
-    selected.kind === SELECTED_NODE_KIND.CONFLICT_STEP
-      ? schema.CONFLICT_SUB_WORKFLOW_PLACEHOLDERS
-      : []}
+  {@const isSubWorkflow = selected.kind !== SELECTED_NODE_KIND.STEP}
+  {@const parentStepIndex = isSubWorkflow
+    ? form.steps.findIndex((s) => s.localKey === selected.parentStep?.localKey)
+    : null}
+  {@const stepBlackboardTree = buildBlackboardTree({
+    steps: form.steps,
+    stepIndex: selected.index,
+    isSubWorkflow,
+    parentStepIndex,
+  })}
   <WorkflowStepConfig
     step={selected.step}
     index={selected.index}
     total={totalSteps}
-    isSubWorkflow={selected.kind !== SELECTED_NODE_KIND.STEP}
-    isFailureSubWorkflow={selected.kind === SELECTED_NODE_KIND.FAILURE_STEP}
+    {isSubWorkflow}
+    blackboardTree={stepBlackboardTree}
     {project}
     {context}
-    {subWorkflowPlaceholders}
     onUpdate={(patch) => onUpdateStep?.(selected, patch)}
     onMove={(delta) => onMoveStep?.(selected, delta)}
     onRemove={() => onRemoveStep?.(selected)}
   />
 {:else if selected?.kind === SELECTED_NODE_KIND.SLACK}
+  {@const slackBlackboardTree = buildBlackboardTree({
+    steps: form.steps,
+    stepIndex: selected.index,
+    includeCurrentStep: true,
+  })}
   <SlackNodeConfig
     localKey={selected.step.localKey}
     slackNotification={selected.step.slackNotification}
+    blackboardTree={slackBlackboardTree}
     onUpdate={(slackNotification) =>
       onUpdateStep?.(selected, { slackNotification })}
     onRemove={() => {

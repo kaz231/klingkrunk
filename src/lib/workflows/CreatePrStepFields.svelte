@@ -1,4 +1,5 @@
 <script>
+  import { Button, BUTTON_SIZE, BUTTON_VARIANT } from "$lib/ui";
   import {
     agentSupportsEffort,
     buildAgentModelOptions,
@@ -7,9 +8,9 @@
     isCodingAgentWithModels,
     LOCAL_LLM_AGENT,
   } from "../codingAgents.js";
-  import { insertAtCursor } from "./insertAtCursor.js";
+  import AddContextButton from "./AddContextButton.svelte";
+  import PlaceholderWarning from "./PlaceholderWarning.svelte";
   import {
-    CREATE_PR_PLACEHOLDERS,
     DEFAULT_CUSTOM_PR_TEMPLATE,
     DEFAULT_LOCAL_MODEL_ID,
     DEFAULT_PR_PROMPT,
@@ -17,6 +18,7 @@
 
   let {
     step,
+    blackboardTree = [],
     detectedAgents = [],
     llmModels = [],
     agentModels = {},
@@ -33,7 +35,6 @@
   let codingModelOptions = $derived(
     buildAgentModelOptions(step.agent, agentModels, step.model),
   );
-  let customTemplateEl = $state(null);
 
   function handleAgentChange(agent) {
     if (agent === LOCAL_LLM_AGENT) {
@@ -48,13 +49,13 @@
   }
 </script>
 
-<div class="grid gap-3 sm:grid-cols-3">
+<div class="grid gap-ui-3 sm:grid-cols-3">
   <div>
     <label
       for="wf-pr-label-{step.localKey}"
-      class="block text-xs font-medium text-slate-300"
+      class="block text-ui-xs font-medium text-text-secondary"
     >
-      Step Label <span class="text-slate-500">(optional)</span>
+      Step Label <span class="text-text-subtle">(optional)</span>
     </label>
     <input
       id="wf-pr-label-{step.localKey}"
@@ -62,14 +63,14 @@
       value={step.label}
       oninput={(e) => onUpdate({ label: e.currentTarget.value })}
       placeholder="e.g. Open Pull Request"
-      class="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-100 placeholder-slate-500 focus:border-sky-500 focus:ring-1 focus:ring-sky-500 focus:outline-none"
+      class="mt-ui-1 w-full rounded-ui-lg border border-border-default bg-surface-canvas px-ui-3 py-ui-2 text-ui-xs text-text-primary placeholder:text-text-subtle focus:border-accent-primary focus:ring-1 focus:ring-focus-ring focus:outline-none"
     />
   </div>
 
   <div>
     <label
       for="wf-pr-base-{step.localKey}"
-      class="block text-xs font-medium text-slate-300"
+      class="block text-ui-xs font-medium text-text-secondary"
     >
       Base Branch
     </label>
@@ -77,7 +78,7 @@
       id="wf-pr-base-{step.localKey}"
       value={step.baseBranch}
       onchange={(e) => onUpdate({ baseBranch: e.currentTarget.value })}
-      class="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs text-slate-100 focus:border-sky-500 focus:ring-1 focus:ring-sky-500 focus:outline-none"
+      class="mt-ui-1 w-full rounded-ui-lg border border-border-default bg-surface-canvas px-ui-3 py-ui-2 font-ui-mono text-ui-xs text-text-primary focus:border-accent-primary focus:ring-1 focus:ring-focus-ring focus:outline-none"
     >
       {#if step.baseBranch && !remoteBranches.includes(step.baseBranch)}
         <option value={step.baseBranch}>{step.baseBranch}</option>
@@ -95,7 +96,7 @@
   <div>
     <label
       for="wf-pr-state-{step.localKey}"
-      class="block text-xs font-medium text-slate-300"
+      class="block text-ui-xs font-medium text-text-secondary"
     >
       PR State
     </label>
@@ -103,7 +104,7 @@
       id="wf-pr-state-{step.localKey}"
       value={step.draft ? "draft" : "open"}
       onchange={(e) => onUpdate({ draft: e.currentTarget.value === "draft" })}
-      class="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-100 focus:border-sky-500 focus:ring-1 focus:ring-sky-500 focus:outline-none"
+      class="mt-ui-1 w-full rounded-ui-lg border border-border-default bg-surface-canvas px-ui-3 py-ui-2 text-ui-xs text-text-primary focus:border-accent-primary focus:ring-1 focus:ring-focus-ring focus:outline-none"
     >
       <option value="open">Open</option>
       <option value="draft">Draft</option>
@@ -112,16 +113,16 @@
 </div>
 
 <div>
-  <div class="flex items-center justify-between gap-2">
+  <div class="flex items-center justify-between gap-ui-2">
     <label
       for="wf-pr-template-select-{step.localKey}"
-      class="block text-xs font-medium text-slate-300"
+      class="block text-ui-xs font-medium text-text-secondary"
     >
       PR Template
     </label>
     {#if prTemplates.length === 0}
       <span
-        class="rounded border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-[10px] font-medium text-amber-300"
+        class="rounded-ui-sm border border-status-warning-border bg-status-warning-subtle px-ui-2 py-0.5 text-caption font-medium text-status-warning-text"
       >
         No PR template found in repository
       </span>
@@ -131,7 +132,7 @@
     id="wf-pr-template-select-{step.localKey}"
     value={step.templatePath}
     onchange={(e) => onUpdate({ templatePath: e.currentTarget.value })}
-    class="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-100 focus:border-sky-500 focus:ring-1 focus:ring-sky-500 focus:outline-none"
+    class="mt-ui-1 w-full rounded-ui-lg border border-border-default bg-surface-canvas px-ui-3 py-ui-2 text-ui-xs text-text-primary focus:border-accent-primary focus:ring-1 focus:ring-focus-ring focus:outline-none"
   >
     {#each prTemplates as tmpl (tmpl.relative_path)}
       <option value={tmpl.relative_path}>Repo template: {tmpl.name}</option>
@@ -139,55 +140,49 @@
     <option value="">Custom template (with placeholders)</option>
   </select>
   {#if step.templatePath}
-    <p class="mt-1 text-[11px] text-slate-400">
+    <p class="mt-ui-1 text-caption text-text-muted">
       AI will generate both the PR title and full description by filling out
-      <span class="font-mono text-slate-300">{step.templatePath}</span>.
+      <span class="font-ui-mono text-text-secondary">{step.templatePath}</span>.
     </p>
   {/if}
 </div>
 
 {#if !step.templatePath}
   <div>
-    <div class="flex flex-wrap items-center justify-between gap-2">
+    <div class="flex flex-wrap items-center justify-between gap-ui-2">
       <label
         for="wf-pr-tmpl-{step.localKey}"
-        class="block text-xs font-medium text-slate-300"
+        class="block text-ui-xs font-medium text-text-secondary"
       >
         Custom PR Description Template
       </label>
-      <div class="flex flex-wrap items-center gap-1">
-        {#each CREATE_PR_PLACEHOLDERS as token (token)}
-          <button
-            type="button"
-            onclick={() =>
-              insertAtCursor(
-                customTemplateEl,
-                step.customTemplate,
-                token,
-                (customTemplate) => onUpdate({ customTemplate }),
-                { fallbackSeparator: "\n" },
-              )}
-            class="cursor-pointer rounded border border-slate-700 bg-slate-950 px-1.5 py-0.5 font-mono text-[10px] text-sky-300 transition hover:border-sky-500/60 hover:bg-slate-900"
-          >
-            {token}
-          </button>
-        {/each}
-      </div>
+      <AddContextButton
+        tree={blackboardTree}
+        value={step.customTemplate}
+        testId="add-context-pr-template"
+        onAppend={(customTemplate) => onUpdate({ customTemplate })}
+      />
     </div>
     <textarea
-      bind:this={customTemplateEl}
       id="wf-pr-tmpl-{step.localKey}"
       rows="4"
       value={step.customTemplate}
       oninput={(e) => onUpdate({ customTemplate: e.currentTarget.value })}
       placeholder={DEFAULT_CUSTOM_PR_TEMPLATE}
-      class="mt-1.5 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs text-slate-100 placeholder-slate-500 focus:border-sky-500 focus:ring-1 focus:ring-sky-500 focus:outline-none"
+      class="mt-ui-1-5 w-full rounded-ui-lg border border-border-default bg-surface-canvas px-ui-3 py-ui-2 font-ui-mono text-ui-xs text-text-primary placeholder:text-text-subtle focus:border-accent-primary focus:ring-1 focus:ring-focus-ring focus:outline-none"
     ></textarea>
-    <p class="mt-1 text-[11px] text-slate-400">
-      AI generates <span class="font-mono text-slate-300">{"{title}"}</span>
+    <PlaceholderWarning
+      value={step.customTemplate}
+      tree={blackboardTree}
+      extraValidTokens={["title", "summary"]}
+      testId="unresolved-placeholder-pr-template"
+    />
+    <p class="mt-ui-1 text-caption text-text-muted">
+      AI generates <span class="font-ui-mono text-text-secondary">
+        {"{title}"}
+      </span>
       and
-      <span class="font-mono text-slate-300">{"{summary}"}</span>; issue
-      placeholders are filled from the task.
+      <span class="font-ui-mono text-text-secondary">{"{summary}"}</span>.
     </p>
   </div>
 {/if}
@@ -195,7 +190,7 @@
 <div>
   <label
     for="wf-pr-agent-{step.localKey}"
-    class="block text-xs font-medium text-slate-300"
+    class="block text-ui-xs font-medium text-text-secondary"
   >
     Agent / LLM
   </label>
@@ -203,7 +198,7 @@
     id="wf-pr-agent-{step.localKey}"
     value={step.agent}
     onchange={(e) => handleAgentChange(e.currentTarget.value)}
-    class="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-100 focus:border-sky-500 focus:ring-1 focus:ring-sky-500 focus:outline-none"
+    class="mt-ui-1 w-full rounded-ui-lg border border-border-default bg-surface-canvas px-ui-3 py-ui-2 text-ui-xs text-text-primary focus:border-accent-primary focus:ring-1 focus:ring-focus-ring focus:outline-none"
   >
     <option value={LOCAL_LLM_AGENT}>Local LLM (in-app)</option>
     {#each detectedAgents as ag (ag.id)}
@@ -218,11 +213,11 @@
 </div>
 
 {#if step.agent === LOCAL_LLM_AGENT}
-  <div class="grid gap-3 sm:grid-cols-2">
+  <div class="grid gap-ui-3 sm:grid-cols-2">
     <div>
       <label
         for="wf-pr-local-model-{step.localKey}"
-        class="block text-xs font-medium text-slate-300"
+        class="block text-ui-xs font-medium text-text-secondary"
       >
         Local Model
       </label>
@@ -230,7 +225,7 @@
         id="wf-pr-local-model-{step.localKey}"
         value={step.model}
         onchange={(e) => onUpdate({ model: e.currentTarget.value })}
-        class="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-100 focus:border-sky-500 focus:ring-1 focus:ring-sky-500 focus:outline-none"
+        class="mt-ui-1 w-full rounded-ui-lg border border-border-default bg-surface-canvas px-ui-3 py-ui-2 text-ui-xs text-text-primary focus:border-accent-primary focus:ring-1 focus:ring-focus-ring focus:outline-none"
       >
         {#each llmModels as m (m.id)}
           <option value={m.id}>
@@ -240,7 +235,7 @@
         {/each}
       </select>
       {#if selectedLocalModel && selectedLocalModel.status !== "installed"}
-        <p class="mt-1 text-[11px] text-amber-300">
+        <p class="mt-ui-1 text-caption text-status-warning-text">
           Model not downloaded yet. Download it in Settings &gt; LLMs before
           running.
         </p>
@@ -248,11 +243,11 @@
     </div>
   </div>
 {:else if showCodingAgentModels}
-  <div class="grid gap-3 sm:grid-cols-2">
+  <div class="grid gap-ui-3 sm:grid-cols-2">
     <div>
       <label
         for="wf-pr-claude-model-{step.localKey}"
-        class="block text-xs font-medium text-slate-300"
+        class="block text-ui-xs font-medium text-text-secondary"
       >
         Model
       </label>
@@ -260,7 +255,7 @@
         id="wf-pr-claude-model-{step.localKey}"
         value={step.model}
         onchange={(e) => onUpdate({ model: e.currentTarget.value })}
-        class="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-100 focus:border-sky-500 focus:ring-1 focus:ring-sky-500 focus:outline-none"
+        class="mt-ui-1 w-full rounded-ui-lg border border-border-default bg-surface-canvas px-ui-3 py-ui-2 text-ui-xs text-text-primary focus:border-accent-primary focus:ring-1 focus:ring-focus-ring focus:outline-none"
       >
         {#each codingModelOptions as opt (opt.value)}
           <option value={opt.value}>{opt.label}</option>
@@ -272,7 +267,7 @@
       <div>
         <label
           for="wf-pr-claude-effort-{step.localKey}"
-          class="block text-xs font-medium text-slate-300"
+          class="block text-ui-xs font-medium text-text-secondary"
         >
           Effort
         </label>
@@ -280,7 +275,7 @@
           id="wf-pr-claude-effort-{step.localKey}"
           value={step.effort}
           onchange={(e) => onUpdate({ effort: e.currentTarget.value })}
-          class="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-100 focus:border-sky-500 focus:ring-1 focus:ring-sky-500 focus:outline-none"
+          class="mt-ui-1 w-full rounded-ui-lg border border-border-default bg-surface-canvas px-ui-3 py-ui-2 text-ui-xs text-text-primary focus:border-accent-primary focus:ring-1 focus:ring-focus-ring focus:outline-none"
         >
           {#each CLAUDE_EFFORTS as opt (opt.value)}
             <option value={opt.value}>{opt.label}</option>
@@ -292,20 +287,29 @@
 {/if}
 
 <div>
-  <div class="flex items-center justify-between gap-2">
+  <div class="flex items-center justify-between gap-ui-2">
     <label
       for="wf-pr-prompt-{step.localKey}"
-      class="block text-xs font-medium text-slate-300"
+      class="block text-ui-xs font-medium text-text-secondary"
     >
       PR Generation Prompt
     </label>
-    <button
-      type="button"
-      onclick={() => onUpdate({ prompt: DEFAULT_PR_PROMPT })}
-      class="cursor-pointer text-[11px] text-sky-400 hover:underline"
-    >
-      Reset to default
-    </button>
+    <div class="flex items-center gap-ui-1">
+      <AddContextButton
+        tree={blackboardTree}
+        value={step.prompt}
+        testId="add-context-pr-prompt"
+        onAppend={(prompt) => onUpdate({ prompt })}
+      />
+      <Button
+        variant={BUTTON_VARIANT.GHOST}
+        size={BUTTON_SIZE.SM}
+        onclick={() => onUpdate({ prompt: DEFAULT_PR_PROMPT })}
+        class="px-ui-1-5 py-ui-1 text-caption text-accent-hover hover:underline"
+      >
+        Reset to default
+      </Button>
+    </div>
   </div>
   <textarea
     id="wf-pr-prompt-{step.localKey}"
@@ -313,10 +317,17 @@
     value={step.prompt}
     oninput={(e) => onUpdate({ prompt: e.currentTarget.value })}
     placeholder={DEFAULT_PR_PROMPT}
-    class="mt-1.5 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs text-slate-100 placeholder-slate-500 focus:border-sky-500 focus:ring-1 focus:ring-sky-500 focus:outline-none"
+    class="mt-ui-1-5 w-full rounded-ui-lg border border-border-default bg-surface-canvas px-ui-3 py-ui-2 font-ui-mono text-ui-xs text-text-primary placeholder:text-text-subtle focus:border-accent-primary focus:ring-1 focus:ring-focus-ring focus:outline-none"
   ></textarea>
-  <p class="mt-1 text-[11px] text-slate-400">
-    Automatically includes <span class="font-mono text-slate-300">git log</span>
+  <PlaceholderWarning
+    value={step.prompt}
+    tree={blackboardTree}
+    testId="unresolved-placeholder-pr-prompt"
+  />
+  <p class="mt-ui-1 text-caption text-text-muted">
+    Automatically includes <span class="font-ui-mono text-text-secondary">
+      git log
+    </span>
     against base branch and issue title &amp; description.
   </p>
 </div>

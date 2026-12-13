@@ -194,7 +194,7 @@ describe("workflowGraph", () => {
       },
     );
     expect(cp.typeLabel).toBe("Commit & Push");
-    expect(cp.subtitle).toContain("{issue_key}");
+    expect(cp.subtitle).toContain("{task.key}");
 
     const pr = summarizeWorkflowStep(
       makeCreatePrStep(

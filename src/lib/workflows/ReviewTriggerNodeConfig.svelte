@@ -7,7 +7,6 @@
     BUTTON_VARIANT,
     Button,
   } from "$lib/ui";
-  import * as schema from "./stepSchema.js";
 
   let { subStepCount = 0, onRemoveSubWorkflow, onAddReviewStep } = $props();
 </script>
@@ -32,23 +31,6 @@
     Runs a new horizontal branch whenever a reviewer submits comments or
     requests changes on the open PR.
   </p>
-
-  <div
-    class="space-y-ui-2 rounded-ui-lg border border-border-subtle bg-surface-subtle p-ui-3"
-  >
-    <p class="text-caption font-medium text-text-secondary">
-      Review placeholders
-    </p>
-    <div class="flex flex-wrap gap-ui-1-5">
-      {#each schema.REVIEW_SUB_WORKFLOW_PLACEHOLDERS as token (token)}
-        <code
-          class="rounded-ui-sm bg-surface-canvas px-ui-1-5 py-0.5 font-ui-mono text-caption text-accent-info-text"
-        >
-          {token}
-        </code>
-      {/each}
-    </div>
-  </div>
 
   <div class="flex items-center justify-between gap-ui-2">
     <span class="text-ui-xs text-text-secondary">

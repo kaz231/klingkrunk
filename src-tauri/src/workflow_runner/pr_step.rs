@@ -1,12 +1,14 @@
 use super::TaskPrUpdatedEvent;
 use super::antigravity::run_antigravity_oneshot_prompt;
+use super::blackboard::Blackboard;
 use super::claude::run_claude_oneshot_prompt;
 use super::engine::{WorkflowExecutionStep, WorkflowRunner};
 use super::git_step::ensure_ssh_agent_ready_for_remote;
 use super::github_step::detect_current_git_branch;
 use super::prompts::{
-    MAX_COMMIT_DIFF_CHARS, MAX_PR_UPDATE_DIFF_CHARS, build_update_pr_description_prompts,
-    extract_json_object_from_ai_response, render_pr_placeholders, sanitize_pr_description_response,
+    BlackboardScope, MAX_COMMIT_DIFF_CHARS, MAX_PR_UPDATE_DIFF_CHARS,
+    build_update_pr_description_prompts, extract_json_object_from_ai_response,
+    render_blackboard_placeholders, render_pr_placeholders, sanitize_pr_description_response,
 };
 use crate::coding_agents::{AGENT_ID_ANTIGRAVITY, AGENT_ID_CLAUDE, AGENT_ID_LOCAL};
 use crate::llm::{LLM_TASK_CREATE_PR, LLM_TASK_UPDATE_PR_DESCRIPTION};
@@ -51,7 +53,8 @@ fn parse_create_pr_payload(
     raw_ai: &str,
     using_repo_template: bool,
     custom_template: &str,
-    task: &crate::db::Task,
+    blackboard: &Blackboard,
+    scope: &BlackboardScope,
 ) -> Result<(String, String), String> {
     let parsed = extract_json_object_from_ai_response(raw_ai)?;
 
@@ -63,14 +66,14 @@ fn parse_create_pr_payload(
         let body = non_empty_string_field(&parsed, PR_FIELD_BODY).ok_or_else(|| {
             format!("AI response JSON is missing a non-empty \"{PR_FIELD_BODY}\" field.")
         })?;
-        render_pr_placeholders(&body, task, &pr_title, "")
+        render_pr_placeholders(&body, blackboard, scope, &pr_title, "")
     } else {
         let summary = non_empty_string_field(&parsed, PR_FIELD_SUMMARY)
             .or_else(|| non_empty_string_field(&parsed, PR_FIELD_BODY))
             .ok_or_else(|| {
                 format!("AI response JSON is missing a non-empty \"{PR_FIELD_SUMMARY}\" field.")
             })?;
-        render_pr_placeholders(custom_template, task, &pr_title, &summary)
+        render_pr_placeholders(custom_template, blackboard, scope, &pr_title, &summary)
     };
 
     Ok((pr_title, pr_body))
@@ -240,11 +243,16 @@ where
         None
     };
 
-    let custom_instructions = if cfg.prompt.trim().is_empty() {
+    let (blackboard, scope) =
+        runner.load_blackboard_and_scope(task_id, worktree_path, &item.step_key);
+
+    let base_instructions = if cfg.prompt.trim().is_empty() {
         "Generate a clear, concise pull request title and description based on the commits and issue context."
     } else {
         cfg.prompt.trim()
     };
+    let custom_instructions =
+        render_blackboard_placeholders(base_instructions, &blackboard, &scope);
 
     let issue_url = task.issue_url.as_deref().unwrap_or("");
     let (system_prompt, user_prompt) = if let Some(ref tmpl) = repo_template_content {
@@ -319,7 +327,13 @@ where
             Err(err) => return fail(&format!("Failed to generate PR content: {err}")),
         };
 
-        match parse_create_pr_payload(&raw_ai, using_repo_template, &cfg.custom_template, &task) {
+        match parse_create_pr_payload(
+            &raw_ai,
+            using_repo_template,
+            &cfg.custom_template,
+            &blackboard,
+            &scope,
+        ) {
             Ok(pair) => {
                 parsed_pr = Some(pair);
                 break;
@@ -515,9 +529,13 @@ pub(crate) fn run_update_pr_description_step(
             Err(err) => return fail(&err),
         };
 
+    let (blackboard, scope) =
+        runner.load_blackboard_and_scope(task_id, worktree_path, &item.step_key);
     let (system_prompt, user_prompt) = build_update_pr_description_prompts(
         &cfg.prompt,
         &task,
+        &blackboard,
+        &scope,
         &pr_meta.title,
         &pr_meta.body,
         &resolved_base,

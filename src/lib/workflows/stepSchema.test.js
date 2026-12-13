@@ -1,13 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   ADD_STEP_BUTTONS,
-  BRANCH_PLACEHOLDERS,
   CLAUDE_EFFORTS,
   CLAUDE_MODELS,
-  COMMIT_MESSAGE_PLACEHOLDERS,
-  CONFLICT_CONTEXT_PLACEHOLDER,
-  CONFLICT_SUB_WORKFLOW_PLACEHOLDERS,
-  CREATE_PR_PLACEHOLDERS,
   DEFAULT_BRANCH_TEMPLATE,
   DEFAULT_COMMIT_SUMMARY_PROMPT,
   DEFAULT_CUSTOM_PR_TEMPLATE,
@@ -15,16 +10,12 @@ import {
   DEFAULT_PR_PROMPT,
   DEFAULT_SCRIPT_RETRY_LIMIT,
   DEFAULT_SLACK_TEMPLATE,
-  FAILURE_SUB_WORKFLOW_PLACEHOLDERS,
   GITHUB_MCP_TOOLS,
   GITHUB_NATIVE_ISSUE_STATUSES,
   GITHUB_REVIEW_EVENTS,
   PERMISSION_MODES,
-  PROMPT_PLACEHOLDERS,
   SAMPLE_AI_BRANCH_TITLE,
   SAMPLE_ISSUE,
-  SCRIPT_OUTPUT_PLACEHOLDER,
-  SLACK_PLACEHOLDERS,
   appendBranchPlaceholder,
   applyJsInstallCwdChange,
   applyJsScriptCwdChange,
@@ -97,29 +88,6 @@ describe("stepSchema constants", () => {
       "acceptEdits",
       "bypassPermissions",
     ]);
-    expect(PROMPT_PLACEHOLDERS).toEqual([
-      "{key}",
-      "{title}",
-      "{description}",
-      "{url}",
-      "{additional_context}",
-    ]);
-    expect(COMMIT_MESSAGE_PLACEHOLDERS).toEqual([
-      "{issue_key}",
-      "{ai_summary}",
-      "{title}",
-      "{key}",
-    ]);
-    expect(CREATE_PR_PLACEHOLDERS).toEqual([
-      "{title}",
-      "{summary}",
-      "{issue_key}",
-      "{issue_url}",
-      "{issue_title}",
-      "{issue_description}",
-    ]);
-    expect(SLACK_PLACEHOLDERS).toHaveLength(8);
-    expect(BRANCH_PLACEHOLDERS).toEqual(["{key}", "{title}", "{ai-title}"]);
     expect(ADD_STEP_BUTTONS.map((b) => b.type)).toEqual([
       "script",
       "ai_agent",
@@ -190,7 +158,7 @@ describe("stepSchema constants", () => {
       "REQUEST_CHANGES",
       "PENDING",
     ]);
-    expect(DEFAULT_SLACK_TEMPLATE).toContain("{step_label}");
+    expect(DEFAULT_SLACK_TEMPLATE).toContain("{task.key}");
     expect(DEFAULT_COMMIT_SUMMARY_PROMPT).toContain("conventional commit");
     expect(DEFAULT_PR_PROMPT).toContain("pull request title");
     expect(DEFAULT_CUSTOM_PR_TEMPLATE).toContain("{summary}");
@@ -297,7 +265,7 @@ describe("step factories & defaultPrBaseBranch", () => {
       stepType: "commit_push",
       agent: "local",
       model: "custom-gguf",
-      messageTemplate: "{issue_key}: {ai_summary}",
+      messageTemplate: "{task.key}: {ai_summary}",
       summaryPrompt: DEFAULT_COMMIT_SUMMARY_PROMPT,
     });
 
@@ -806,7 +774,7 @@ describe("canSaveWorkflow", () => {
         steps: [
           {
             stepType: "commit_push",
-            messageTemplate: "{issue_key}: {ai_summary}",
+            messageTemplate: "{task.key}: {ai_summary}",
             agent: "",
           },
         ],
@@ -985,10 +953,10 @@ describe("CWD helpers, previews, and form utilities", () => {
 
     expect(
       formatCommitPreview(
-        "{issue_key}/{key}: {ai_summary} - {title} ({description}) {url} [{additional_context}]",
+        "{task.key}: {ai_summary} - {task.title} ({task.description}) {task.url} [{task.additional_context}]",
       ),
     ).toBe(
-      "PROJ-123/PROJ-123: feat: add user login flow - Add user login flow (Implement user login flow) https://example.atlassian.net/browse/PROJ-123 [None]",
+      "PROJ-123: feat: add user login flow - Add user login flow (Implement user login flow) https://example.atlassian.net/browse/PROJ-123 [None]",
     );
     expect(formatCommitPreview(null)).toBe("");
   });
@@ -1662,10 +1630,8 @@ describe("CWD helpers, previews, and form utilities", () => {
     });
   });
 
-  it("supports failure_sub_workflow attachment, {script_output} constant, and retry limit validation", () => {
+  it("supports failure_sub_workflow attachment and retry limit validation", () => {
     expect(DEFAULT_SCRIPT_RETRY_LIMIT).toBe(3);
-    expect(SCRIPT_OUTPUT_PLACEHOLDER).toBe("{script_output}");
-    expect(FAILURE_SUB_WORKFLOW_PLACEHOLDERS).toEqual(["{script_output}"]);
 
     expect(parseScriptRetryLimit(undefined)).toEqual({ value: 3, error: null });
     expect(parseScriptRetryLimit("")).toEqual({ value: 3, error: null });
@@ -1951,9 +1917,6 @@ describe("CWD helpers, previews, and form utilities", () => {
   });
 
   it("loads, validates, and serializes conflict_sub_workflow on create_pull_request steps", () => {
-    expect(CONFLICT_CONTEXT_PLACEHOLDER).toBe("{conflict_context}");
-    expect(CONFLICT_SUB_WORKFLOW_PLACEHOLDERS).toContain("{conflict_context}");
-
     const validHydrated = loadWorkflowSteps([
       {
         step_type: "create_pull_request",
