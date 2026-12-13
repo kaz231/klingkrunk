@@ -156,7 +156,7 @@ afterEach(() => {
 });
 
 describe("ProjectPage.svelte", () => {
-  it("renders project name, directory path, current git branch, workflows, and terminal button in the header", () => {
+  it("renders project name, directory path, current git branch, back button, and workflows without a Terminal button in the header", () => {
     render(ProjectPage, {
       props: {
         project: sampleProject,
@@ -165,6 +165,12 @@ describe("ProjectPage.svelte", () => {
     });
 
     const header = screen.getByRole("banner");
+    expect(
+      within(header).getByRole("button", { name: "Back to projects" }),
+    ).toBeTruthy();
+    expect(
+      within(header).queryByRole("button", { name: "Projects" }),
+    ).toBeNull();
     expect(
       within(header).getByRole("heading", { level: 1, name: "klingkrunk" }),
     ).toBeTruthy();
@@ -187,11 +193,18 @@ describe("ProjectPage.svelte", () => {
       within(header).getByRole("button", { name: "Open Workflows" }),
     ).toBeTruthy();
     expect(
-      within(header).getByRole("button", {
+      within(header).queryByRole("button", {
         name: "Open Terminal in Project Directory",
       }),
-    ).toBeTruthy();
-    expect(screen.getByTestId("project-overview-panel")).toBeTruthy();
+    ).toBeNull();
+    expect(
+      within(header).queryByRole("button", { name: /Terminal/ }),
+    ).toBeNull();
+
+    const overviewPanel = screen.getByTestId("project-overview-panel");
+    expect(overviewPanel).toBeTruthy();
+    expect(overviewPanel.textContent).toContain("from the tab bar.");
+    expect(overviewPanel.textContent).not.toContain("header or tab bar");
   });
 
   it("renders detached HEAD state in the header without errors", () => {
@@ -236,7 +249,7 @@ describe("ProjectPage.svelte", () => {
     ).toBe("Unavailable");
   });
 
-  it("hides terminal triggers when project has no directory path", () => {
+  it("disables terminal creation in new tab menu when project has no directory path", async () => {
     render(ProjectPage, {
       props: {
         project: { ...sampleProject, path: "" },
@@ -249,9 +262,13 @@ describe("ProjectPage.svelte", () => {
         name: "Open Terminal in Project Directory",
       }),
     ).toBeNull();
-    expect(
-      screen.queryByRole("button", { name: "New terminal tab" }),
-    ).toBeNull();
+
+    const tablist = screen.getByRole("tablist", { name: "Project tabs" });
+    await fireEvent.click(
+      within(tablist).getByTestId("project-new-tab-trigger"),
+    );
+    const terminalItem = screen.getByRole("menuitem", { name: "Terminal" });
+    expect(terminalItem.hasAttribute("disabled")).toBe(true);
   });
 
   it("opens, switches, and closes project terminal tabs via terminals context while keeping header callbacks", async () => {
@@ -279,7 +296,9 @@ describe("ProjectPage.svelte", () => {
       sampleProject.path,
     );
 
-    await fireEvent.click(screen.getByRole("button", { name: "Projects" }));
+    await fireEvent.click(
+      screen.getByRole("button", { name: "Back to projects" }),
+    );
     expect(onBack).toHaveBeenCalledTimes(1);
 
     await fireEvent.click(
@@ -300,10 +319,9 @@ describe("ProjectPage.svelte", () => {
     expect(screen.getByTestId("project-overview-panel")).toBeTruthy();
 
     await fireEvent.click(
-      screen.getByRole("button", {
-        name: "Open Terminal in Project Directory",
-      }),
+      within(tablist).getByTestId("project-new-tab-trigger"),
     );
+    await fireEvent.click(screen.getByRole("menuitem", { name: "Terminal" }));
     expect(terminalsStore.getProjectTabs(sampleProject.id)).toHaveLength(2);
     expect(screen.queryByTestId("project-overview-panel")).toBeNull();
 

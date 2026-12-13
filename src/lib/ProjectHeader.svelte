@@ -23,6 +23,7 @@
     BUTTON_SIZE,
     BUTTON_VARIANT,
     ChevronDownIcon,
+    ListBulletIcon,
   } from "$lib/ui";
   import GitIcon from "./GitIcon.svelte";
   import ProjectGitControls from "./ProjectGitControls.svelte";
@@ -37,7 +38,6 @@
     localBranches = [],
     pullStatus = null,
     checkingSync = false,
-    canOpenTerminal = false,
     switchingBranch = false,
     pullingBranch = false,
     gitActionError = "",
@@ -46,7 +46,6 @@
     onBack,
     onOpenWorkflows,
     onOpenFolder,
-    onOpenTerminal,
     onSwitchBranch,
     onPullBranch,
     onDeleteProject,
@@ -93,14 +92,28 @@
   <div class="flex flex-wrap items-start justify-between gap-ui-4">
     <div class="min-w-0 flex-1">
       <div class="flex flex-wrap items-center gap-ui-2-5">
-        <Button
-          variant={BUTTON_VARIANT.SECONDARY}
-          size={BUTTON_SIZE.SM}
-          onclick={() => onBack?.()}
-        >
-          <span aria-hidden="true">←</span>
-          <span>Projects</span>
-        </Button>
+        <div class="flex min-w-0 items-center gap-ui-2">
+          <Button
+            variant={BUTTON_VARIANT.GHOST}
+            size={BUTTON_SIZE.ICON}
+            data-testid="project-page-back"
+            aria-label="Back to projects"
+            title="Back to projects"
+            class="shrink-0"
+            onclick={() => onBack?.()}
+          >
+            <ListBulletIcon class="size-4" />
+          </Button>
+          <span aria-hidden="true" class="shrink-0 text-ui-lg text-text-subtle">
+            /
+          </span>
+          <h1
+            data-testid="project-page-name"
+            class="truncate text-ui-xl font-bold tracking-tight text-text-strong"
+          >
+            {info.name}
+          </h1>
+        </div>
 
         {#if info.git.isRepo}
           {@const isDetached = info.git.status === PROJECT_GIT_STATUS.DETACHED}
@@ -164,33 +177,6 @@
           >
             {info.git.label}
           </span>
-        {/if}
-      </div>
-
-      <div class="mt-ui-2-5 flex flex-wrap items-center gap-ui-2-5">
-        <h1
-          data-testid="project-page-name"
-          class="truncate text-ui-xl font-bold tracking-tight text-text-strong"
-        >
-          {info.name}
-        </h1>
-
-        {#if canOpenTerminal}
-          <Button
-            variant={BUTTON_VARIANT.SECONDARY}
-            size={BUTTON_SIZE.SM}
-            onclick={() => onOpenTerminal?.()}
-            aria-label="Open Terminal in Project Directory"
-            title="Open Terminal in Project Directory"
-          >
-            <span
-              class="font-ui-mono text-caption text-accent-hover"
-              aria-hidden="true"
-            >
-              &gt;_
-            </span>
-            <span>Terminal</span>
-          </Button>
         {/if}
       </div>
 

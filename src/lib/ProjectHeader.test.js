@@ -1,0 +1,159 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@testing-library/svelte";
+import ProjectHeader from "./ProjectHeader.svelte";
+import { buildProjectPageInfo } from "./projectPageHelpers.js";
+
+describe("ProjectHeader", () => {
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+  });
+
+  const sampleProject = {
+    id: 1,
+    name: "klingkrunk",
+    path: "/Users/dev/Projects/klingkrunk",
+  };
+
+  function makeInfo(
+    gitInfo = { is_repo: true, branch: "main", is_detached: false },
+  ) {
+    return buildProjectPageInfo(sampleProject, gitInfo);
+  }
+
+  it("renders list icon back button, slash separator, project title, branch selector, and sync button in one row without a Terminal button", async () => {
+    const onBack = vi.fn();
+    const onOpenWorkflows = vi.fn();
+    const onOpenFolder = vi.fn();
+    const onSwitchBranch = vi.fn();
+    const onPullBranch = vi.fn();
+
+    render(ProjectHeader, {
+      project: sampleProject,
+      info: makeInfo(),
+      localBranches: ["main", "develop"],
+      pullStatus: {
+        behind_count: 2,
+        has_uncommitted_changes: false,
+        uncommitted_files: [],
+      },
+      onBack,
+      onOpenWorkflows,
+      onOpenFolder,
+      onSwitchBranch,
+      onPullBranch,
+    });
+
+    const header = screen.getByRole("banner");
+    const backButton = within(header).getByRole("button", {
+      name: "Back to projects",
+    });
+    expect(backButton.getAttribute("data-testid")).toBe("project-page-back");
+    expect(backButton.getAttribute("title")).toBe("Back to projects");
+    expect(backButton.querySelector("svg")).toBeTruthy();
+
+    const heading = within(header).getByRole("heading", {
+      level: 1,
+      name: "klingkrunk",
+    });
+    const branchButton = within(header).getByTestId("project-page-branch");
+    const syncButton = within(header).getByTestId("project-page-pull-branch");
+
+    // Verify <button> / <project name> order and that branch + sync sit in the same header row
+    const titleGroup = backButton.parentElement;
+    expect(titleGroup).toBe(heading.parentElement);
+    expect(titleGroup?.textContent).toContain("/");
+    expect(
+      backButton.compareDocumentPosition(heading) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+
+    const titleRow = titleGroup?.parentElement;
+    expect(titleRow?.contains(branchButton)).toBe(true);
+    expect(titleRow?.contains(syncButton)).toBe(true);
+    expect(
+      heading.compareDocumentPosition(branchButton) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      branchButton.compareDocumentPosition(syncButton) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+
+    // Removed controls must not render
+    expect(
+      within(header).queryByRole("button", { name: /Projects$/ }),
+    ).toBeNull();
+    expect(
+      within(header).queryByRole("button", {
+        name: "Open Terminal in Project Directory",
+      }),
+    ).toBeNull();
+    expect(
+      within(header).queryByRole("button", { name: /Terminal/ }),
+    ).toBeNull();
+
+    await fireEvent.click(backButton);
+    expect(onBack).toHaveBeenCalledTimes(1);
+
+    await fireEvent.click(
+      within(header).getByRole("button", { name: "Open Workflows" }),
+    );
+    expect(onOpenWorkflows).toHaveBeenCalledWith(sampleProject);
+
+    await fireEvent.click(within(header).getByTestId("project-page-path"));
+    expect(onOpenFolder).toHaveBeenCalledWith("/Users/dev/Projects/klingkrunk");
+
+    await fireEvent.click(branchButton);
+    await fireEvent.click(
+      within(header).getByRole("menuitemradio", { name: "develop" }),
+    );
+    expect(onSwitchBranch).toHaveBeenCalledWith("develop");
+
+    await fireEvent.click(syncButton);
+    expect(onPullBranch).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps non-repository and unavailable branch states next to the project title when isRepo is false", () => {
+    const { rerender } = render(ProjectHeader, {
+      project: sampleProject,
+      info: makeInfo({ is_repo: false, branch: null, is_detached: false }),
+    });
+
+    const header = screen.getByRole("banner");
+    let heading = within(header).getByTestId("project-page-name");
+    let branchBadge = within(header).getByTestId("project-page-branch");
+    expect(branchBadge.textContent?.trim()).toBe("Not a git repository");
+    expect(heading.parentElement?.parentElement?.contains(branchBadge)).toBe(
+      true,
+    );
+    expect(
+      heading.compareDocumentPosition(branchBadge) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(within(header).queryByTestId("project-page-pull-branch")).toBeNull();
+
+    rerender({
+      project: sampleProject,
+      info: makeInfo(null),
+    });
+
+    heading = within(header).getByTestId("project-page-name");
+    branchBadge = within(header).getByTestId("project-page-branch");
+    expect(branchBadge.textContent?.trim()).toBe("Unavailable");
+    expect(heading.parentElement?.parentElement?.contains(branchBadge)).toBe(
+      true,
+    );
+    expect(
+      heading.compareDocumentPosition(branchBadge) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(within(header).queryByTestId("project-page-pull-branch")).toBeNull();
+  });
+});
