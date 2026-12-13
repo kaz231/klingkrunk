@@ -842,6 +842,9 @@ function tauriMockInitScript(initialSeed) {
         state.pullStatusByProject[projectId] ?? {
           has_uncommitted_changes: false,
           uncommitted_files: [],
+          behind_count: 0,
+          sync_error_kind: null,
+          sync_error: null,
         }
       );
     },
@@ -875,6 +878,14 @@ function tauriMockInitScript(initialSeed) {
         throw new Error(
           `Cannot pull while there are uncommitted changes (${(pullStatus.uncommitted_files ?? []).join(", ")})`,
         );
+      }
+      if (pullStatus) {
+        state.pullStatusByProject[projectId] = {
+          ...pullStatus,
+          behind_count: 0,
+          sync_error_kind: null,
+          sync_error: null,
+        };
       }
       return "Already up to date.";
     },

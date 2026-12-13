@@ -20,10 +20,23 @@ import { invoke } from "@tauri-apps/api/core";
  * @property {boolean} is_detached
  */
 
+export const PULL_SYNC_ERROR_KIND = Object.freeze({
+  DETACHED_HEAD: "detached_head",
+  MISSING_UPSTREAM: "missing_upstream",
+  FETCH_ERROR: "fetch_error",
+});
+
+/**
+ * @typedef {"detached_head" | "missing_upstream" | "fetch_error"} PullSyncErrorKind
+ */
+
 /**
  * @typedef {Object} PullStatus
  * @property {boolean} has_uncommitted_changes
  * @property {string[]} uncommitted_files
+ * @property {number} [behind_count]
+ * @property {PullSyncErrorKind | null} [sync_error_kind]
+ * @property {string | null} [sync_error]
  */
 
 /**

@@ -651,13 +651,19 @@ describe("ProjectPage.svelte", () => {
     expect(currentItems[0].getAttribute("data-issue-key")).toBe("#99");
   });
 
-  it("renders interactive branch badge menu and pull button only when gitInfo.is_repo is true", async () => {
+  it("renders interactive branch badge menu and sync icon button only when gitInfo.is_repo is true", async () => {
     const { rerender } = render(ProjectPage, {
       props: {
         project: sampleProject,
         gitInfo: { is_repo: true, branch: "main", is_detached: false },
         localBranches: ["main", "feature/ui"],
-        pullStatus: { has_uncommitted_changes: false, uncommitted_files: [] },
+        pullStatus: {
+          has_uncommitted_changes: false,
+          uncommitted_files: [],
+          behind_count: 2,
+          sync_error_kind: null,
+          sync_error: null,
+        },
       },
     });
 
@@ -683,6 +689,8 @@ describe("ProjectPage.svelte", () => {
 
     const pullBtn = screen.getByTestId("project-page-pull-branch");
     expect(pullBtn.hasAttribute("disabled")).toBe(false);
+    expect(pullBtn.getAttribute("data-size")).toBe("icon");
+    expect(screen.getByTestId("project-page-sync-icon")).toBeTruthy();
 
     // Close menu, then rerender as detached HEAD (still interactive when local branches exist)
     await fireEvent.keyDown(window, { key: "Escape" });
@@ -759,7 +767,11 @@ describe("ProjectPage.svelte", () => {
         project: sampleProject,
         gitInfo: { is_repo: true, branch: "main", is_detached: false },
         localBranches: ["main", "feature/ui"],
-        pullStatus: { has_uncommitted_changes: false, uncommitted_files: [] },
+        pullStatus: {
+          has_uncommitted_changes: false,
+          uncommitted_files: [],
+          behind_count: 1,
+        },
         onRefreshGitState,
         onSwitchBranch,
       },
@@ -792,7 +804,11 @@ describe("ProjectPage.svelte", () => {
       project: sampleProject,
       gitInfo: { is_repo: true, branch: "feature/ui", is_detached: false },
       localBranches: ["main", "feature/ui"],
-      pullStatus: { has_uncommitted_changes: false, uncommitted_files: [] },
+      pullStatus: {
+        has_uncommitted_changes: false,
+        uncommitted_files: [],
+        behind_count: 1,
+      },
       onRefreshGitState,
       onSwitchBranch,
     });
@@ -860,7 +876,7 @@ describe("ProjectPage.svelte", () => {
     expect(screen.queryByTestId("project-page-branch-menu")).toBeNull();
   });
 
-  it("pulls updates, disables controls while pulling, and shows error alert on failure", async () => {
+  it("syncs updates when behind origin, disables controls while pulling, and shows error alert on failure", async () => {
     let resolvePull;
     const pendingPull = new Promise((res) => {
       resolvePull = res;
@@ -875,30 +891,153 @@ describe("ProjectPage.svelte", () => {
         project: sampleProject,
         gitInfo: { is_repo: true, branch: "main", is_detached: false },
         localBranches: ["main", "develop"],
-        pullStatus: { has_uncommitted_changes: false, uncommitted_files: [] },
+        pullStatus: {
+          has_uncommitted_changes: false,
+          uncommitted_files: [],
+          behind_count: 3,
+          sync_error_kind: null,
+          sync_error: null,
+        },
         onPullBranch,
       },
     });
 
     const branchTrigger = screen.getByTestId("project-page-branch");
     const pullBtn = screen.getByTestId("project-page-pull-branch");
+    const wrapper = screen.getByTestId("project-page-pull-wrapper");
+    const syncIcon = screen.getByTestId("project-page-sync-icon");
+
+    expect(pullBtn.hasAttribute("disabled")).toBe(false);
+    await fireEvent.mouseEnter(wrapper);
+    expect(screen.getByRole("tooltip").textContent).toContain(
+      "3 commits behind origin",
+    );
+    await fireEvent.mouseLeave(wrapper);
 
     await fireEvent.click(pullBtn);
     expect(onPullBranch).toHaveBeenCalledWith(sampleProject);
     expect(branchTrigger.hasAttribute("disabled")).toBe(true);
     expect(pullBtn.hasAttribute("disabled")).toBe(true);
-    expect(pullBtn.textContent?.trim()).toBe("Pulling...");
+    expect(syncIcon.getAttribute("class")).toContain("animate-spin");
 
     resolvePull("Already up to date.");
     await vi.waitFor(() => {
       expect(pullBtn.hasAttribute("disabled")).toBe(false);
     });
     expect(branchTrigger.hasAttribute("disabled")).toBe(false);
-    expect(pullBtn.textContent?.trim()).toBe("Pull");
+    expect(syncIcon.getAttribute("class")).not.toContain("animate-spin");
 
     await fireEvent.click(pullBtn);
     const errAlert = await screen.findByTestId("project-git-error");
     expect(errAlert.textContent).toContain("No tracking information");
+  });
+
+  it("disables sync button with up-to-date tooltip when local branch matches origin (0 behind)", async () => {
+    const onPullBranch = vi.fn();
+
+    render(ProjectPage, {
+      props: {
+        project: sampleProject,
+        gitInfo: { is_repo: true, branch: "main", is_detached: false },
+        localBranches: ["main"],
+        pullStatus: {
+          has_uncommitted_changes: false,
+          uncommitted_files: [],
+          behind_count: 0,
+          sync_error_kind: null,
+          sync_error: null,
+        },
+        onPullBranch,
+      },
+    });
+
+    const pullBtn = screen.getByTestId("project-page-pull-branch");
+    expect(pullBtn.hasAttribute("disabled")).toBe(true);
+    expect(pullBtn.getAttribute("data-variant")).toBe("secondary");
+
+    await fireEvent.click(pullBtn);
+    expect(onPullBranch).not.toHaveBeenCalled();
+
+    await fireEvent.mouseEnter(screen.getByTestId("project-page-pull-wrapper"));
+    const tooltip = screen.getByRole("tooltip");
+    expect(tooltip.getAttribute("data-testid")).toBe(
+      "project-page-sync-tooltip",
+    );
+    expect(tooltip.getAttribute("data-variant")).toBe("default");
+    expect(tooltip.textContent).toContain("up to date");
+  });
+
+  it("disables sync button with red danger styling and clear tooltip on detached HEAD, missing upstream, and fetch error", async () => {
+    const onPullBranch = vi.fn();
+    const { rerender } = render(ProjectPage, {
+      props: {
+        project: sampleProject,
+        gitInfo: { is_repo: true, branch: "abc1234", is_detached: true },
+        localBranches: ["main"],
+        pullStatus: {
+          has_uncommitted_changes: false,
+          uncommitted_files: [],
+          behind_count: 0,
+          sync_error_kind: "detached_head",
+          sync_error:
+            "HEAD is detached. Switch to a local branch to sync with origin.",
+        },
+        onPullBranch,
+      },
+    });
+
+    const pullBtn = screen.getByTestId("project-page-pull-branch");
+    const wrapper = screen.getByTestId("project-page-pull-wrapper");
+    expect(pullBtn.hasAttribute("disabled")).toBe(true);
+    expect(pullBtn.getAttribute("data-variant")).toBe("danger");
+
+    await fireEvent.mouseEnter(wrapper);
+    let tooltip = screen.getByRole("tooltip");
+    expect(tooltip.getAttribute("data-variant")).toBe("danger");
+    expect(tooltip.textContent).toContain("HEAD is detached");
+    await fireEvent.mouseLeave(wrapper);
+
+    await rerender({
+      project: sampleProject,
+      gitInfo: { is_repo: true, branch: "feat/local", is_detached: false },
+      localBranches: ["main", "feat/local"],
+      pullStatus: {
+        has_uncommitted_changes: false,
+        uncommitted_files: [],
+        behind_count: 0,
+        sync_error_kind: "missing_upstream",
+        sync_error: "Branch 'feat/local' has no upstream tracking branch.",
+      },
+      onPullBranch,
+    });
+    expect(pullBtn.hasAttribute("disabled")).toBe(true);
+    expect(pullBtn.getAttribute("data-variant")).toBe("danger");
+    await fireEvent.mouseEnter(wrapper);
+    tooltip = screen.getByRole("tooltip");
+    expect(tooltip.getAttribute("data-variant")).toBe("danger");
+    expect(tooltip.textContent).toContain("no upstream tracking branch");
+    await fireEvent.mouseLeave(wrapper);
+
+    await rerender({
+      project: sampleProject,
+      gitInfo: { is_repo: true, branch: "main", is_detached: false },
+      localBranches: ["main"],
+      pullStatus: {
+        has_uncommitted_changes: false,
+        uncommitted_files: [],
+        behind_count: 0,
+        sync_error_kind: "fetch_error",
+        sync_error: "Failed to fetch from 'origin': Could not resolve host",
+      },
+      onPullBranch,
+    });
+    expect(pullBtn.hasAttribute("disabled")).toBe(true);
+    expect(pullBtn.getAttribute("data-variant")).toBe("danger");
+    await fireEvent.mouseEnter(wrapper);
+    tooltip = screen.getByRole("tooltip");
+    expect(tooltip.getAttribute("data-variant")).toBe("danger");
+    expect(tooltip.textContent).toContain("Failed to fetch from 'origin'");
+    expect(onPullBranch).not.toHaveBeenCalled();
   });
 
   it("disables pull button and shows warning tooltip when uncommitted changes block git pull", async () => {
@@ -912,6 +1051,9 @@ describe("ProjectPage.svelte", () => {
         pullStatus: {
           has_uncommitted_changes: true,
           uncommitted_files: ["README.md"],
+          behind_count: 2,
+          sync_error_kind: null,
+          sync_error: null,
         },
         onPullBranch,
       },
@@ -930,8 +1072,9 @@ describe("ProjectPage.svelte", () => {
 
     const tooltip = screen.getByRole("tooltip");
     expect(tooltip.getAttribute("data-testid")).toBe(
-      "project-page-pull-warning",
+      "project-page-sync-tooltip",
     );
+    expect(tooltip.getAttribute("data-variant")).toBe("warning");
     expect(pullBtn.getAttribute("aria-describedby")).toBe(tooltip.id);
     expect(tooltip.textContent).toContain("Uncommitted changes");
     expect(tooltip.textContent).toContain("README.md");

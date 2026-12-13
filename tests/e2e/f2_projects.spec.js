@@ -1464,14 +1464,24 @@ test.describe("Tier 2 — F2 Projects Boundary & Error Cases", () => {
           [cleanRepo.id]: {
             has_uncommitted_changes: false,
             uncommitted_files: [],
+            behind_count: 2,
+            sync_error_kind: null,
+            sync_error: null,
           },
           [dirtyRepo.id]: {
             has_uncommitted_changes: true,
             uncommitted_files: ["src/App.svelte"],
+            behind_count: 1,
+            sync_error_kind: null,
+            sync_error: null,
           },
           [detachedEmptyRepo.id]: {
             has_uncommitted_changes: false,
             uncommitted_files: [],
+            behind_count: 0,
+            sync_error_kind: "detached_head",
+            sync_error:
+              "HEAD is detached. Switch to a local branch to sync with origin.",
           },
         },
       }),
@@ -1539,14 +1549,6 @@ test.describe("Tier 2 — F2 Projects Boundary & Error Cases", () => {
     ).toHaveAttribute("aria-checked", "true");
     await app.page.keyboard.press("Escape");
 
-    await app.projectPage.pullBranch();
-    await expect
-      .poll(async () => (await app.getCalls("pull_project_branch")).length)
-      .toBe(1);
-    expect((await app.getCalls("pull_project_branch"))[0].args).toEqual({
-      projectId: cleanRepo.id,
-    });
-
     // Switch failure shows error alert and keeps current branch label
     await app.failCommand("switch_project_branch", "Checkout blocked", {
       once: true,
@@ -1555,12 +1557,26 @@ test.describe("Tier 2 — F2 Projects Boundary & Error Cases", () => {
     await expect(app.projectPage.gitError).toContainText("Checkout blocked");
     await expect(app.projectPage.branchValue).toHaveText("feature/branch-ui");
 
-    // Pull failure shows error alert
+    // Pull failure shows error alert and keeps sync button enabled
     await app.failCommand("pull_project_branch", "Merge conflict", {
       once: true,
     });
     await app.projectPage.pullBranch();
     await expect(app.projectPage.gitError).toContainText("Merge conflict");
+    await expect(app.projectPage.syncButton).toBeEnabled();
+
+    // Successful sync runs pull_project_branch and refreshes status to up-to-date
+    await app.projectPage.pullBranch();
+    await expect
+      .poll(async () => (await app.getCalls("pull_project_branch")).length)
+      .toBe(2);
+    expect((await app.getCalls("pull_project_branch"))[1].args).toEqual({
+      projectId: cleanRepo.id,
+    });
+    await expect(app.projectPage.syncButton).toBeDisabled();
+    await app.projectPage.pullWrapper.hover();
+    await expect(app.projectPage.syncTooltip).toBeVisible();
+    await expect(app.projectPage.syncTooltip).toContainText("up to date");
 
     // 2. Dirty Git repository: pull button disabled with warning tooltip
     await app.projectPage.backToProjects();
@@ -1569,6 +1585,10 @@ test.describe("Tier 2 — F2 Projects Boundary & Error Cases", () => {
     await expect(app.projectPage.pullButton).toBeDisabled();
     await app.projectPage.pullWrapper.hover();
     await expect(app.projectPage.pullWarningTooltip).toBeVisible();
+    await expect(app.projectPage.pullWarningTooltip).toHaveAttribute(
+      "data-variant",
+      "warning",
+    );
     await expect(app.projectPage.pullWarningTooltip).toContainText(
       "Uncommitted changes",
     );
@@ -1576,12 +1596,24 @@ test.describe("Tier 2 — F2 Projects Boundary & Error Cases", () => {
       "src/App.svelte",
     );
 
-    // 3. Detached HEAD with no local branches: branch badge trigger disabled
+    // 3. Detached HEAD with no local branches: branch badge trigger disabled and sync button shows red danger state
     await app.projectPage.backToProjects();
     await app.projects.openProject("detached-empty-repo");
     await expect(app.projectPage.branchValue).toContainText("abc1234");
     await expect(app.projectPage.branchValue).toContainText("(detached)");
     await expect(app.projectPage.branchValue).toBeDisabled();
+    await expect(app.projectPage.syncButton).toBeDisabled();
+    await expect(app.projectPage.syncButton).toHaveAttribute(
+      "data-variant",
+      "danger",
+    );
+    await app.projectPage.pullWrapper.hover();
+    await expect(app.projectPage.syncTooltip).toBeVisible();
+    await expect(app.projectPage.syncTooltip).toHaveAttribute(
+      "data-variant",
+      "danger",
+    );
+    await expect(app.projectPage.syncTooltip).toContainText("HEAD is detached");
 
     // 4. Non-Git project: non-interactive branch badge and pull button hidden
     await app.projectPage.backToProjects();
@@ -1595,6 +1627,166 @@ test.describe("Tier 2 — F2 Projects Boundary & Error Cases", () => {
     );
     await expect(app.projectPage.branchMenu).toHaveCount(0);
     await expect(app.projectPage.pullButton).toHaveCount(0);
+  });
+
+  test("T2.12b Sync icon button reflects up-to-date, behind-origin, missing upstream, and fetch error states with tooltips", async ({
+    app,
+  }) => {
+    const upToDateRepo = createProject({
+      id: 11,
+      name: "up-to-date-repo",
+      path: "/Users/dev/Projects/up-to-date-repo",
+      updated_at: "2026-11-28T10:05:00Z",
+    });
+    const behindRepo = createProject({
+      id: 12,
+      name: "behind-repo",
+      path: "/Users/dev/Projects/behind-repo",
+      updated_at: "2026-11-28T10:04:00Z",
+    });
+    const noUpstreamRepo = createProject({
+      id: 13,
+      name: "no-upstream-repo",
+      path: "/Users/dev/Projects/no-upstream-repo",
+      updated_at: "2026-11-28T10:03:00Z",
+    });
+    const fetchErrRepo = createProject({
+      id: 14,
+      name: "fetch-err-repo",
+      path: "/Users/dev/Projects/fetch-err-repo",
+      updated_at: "2026-11-28T10:02:00Z",
+    });
+
+    await app.boot(
+      createEmptySeed({
+        projects: [upToDateRepo, behindRepo, noUpstreamRepo, fetchErrRepo],
+        gitInfoByPath: {
+          [upToDateRepo.path]: createGitInfo({
+            is_repo: true,
+            branch: "main",
+            is_detached: false,
+          }),
+          [behindRepo.path]: createGitInfo({
+            is_repo: true,
+            branch: "main",
+            is_detached: false,
+          }),
+          [noUpstreamRepo.path]: createGitInfo({
+            is_repo: true,
+            branch: "feat/local",
+            is_detached: false,
+          }),
+          [fetchErrRepo.path]: createGitInfo({
+            is_repo: true,
+            branch: "main",
+            is_detached: false,
+          }),
+        },
+        pullStatusByProject: {
+          [upToDateRepo.id]: {
+            has_uncommitted_changes: false,
+            uncommitted_files: [],
+            behind_count: 0,
+            sync_error_kind: null,
+            sync_error: null,
+          },
+          [behindRepo.id]: {
+            has_uncommitted_changes: false,
+            uncommitted_files: [],
+            behind_count: 3,
+            sync_error_kind: null,
+            sync_error: null,
+          },
+          [noUpstreamRepo.id]: {
+            has_uncommitted_changes: false,
+            uncommitted_files: [],
+            behind_count: 0,
+            sync_error_kind: "missing_upstream",
+            sync_error: "Branch 'feat/local' has no upstream tracking branch.",
+          },
+          [fetchErrRepo.id]: {
+            has_uncommitted_changes: false,
+            uncommitted_files: [],
+            behind_count: 0,
+            sync_error_kind: "fetch_error",
+            sync_error: "Failed to fetch from 'origin': Could not resolve host",
+          },
+        },
+      }),
+    );
+
+    await app.sidebar.openProjects();
+
+    // 1. Up-to-date: disabled icon button + up-to-date tooltip
+    await app.projects.openProject("up-to-date-repo");
+    await expect
+      .poll(async () => (await app.getCalls("get_project_pull_status")).length)
+      .toBe(1);
+    await expect(app.projectPage.syncButton).toBeDisabled();
+    await expect(app.projectPage.syncIcon).toBeVisible();
+    await app.projectPage.pullWrapper.hover();
+    await expect(app.projectPage.syncTooltip).toBeVisible();
+    await expect(app.projectPage.syncTooltip).toContainText("up to date");
+
+    // 2. Behind origin: enabled icon button + commit count tooltip + sync click refreshes status
+    await app.projectPage.backToProjects();
+    await app.projects.openProject("behind-repo");
+    await expect(app.projectPage.syncButton).toBeEnabled();
+    await app.projectPage.pullWrapper.hover();
+    await expect(app.projectPage.syncTooltip).toBeVisible();
+    await expect(app.projectPage.syncTooltip).toContainText(
+      "3 commits behind origin",
+    );
+
+    const pullStatusCallsBefore = (
+      await app.getCalls("get_project_pull_status")
+    ).length;
+    await app.projectPage.pullBranch();
+    await expect
+      .poll(async () => (await app.getCalls("pull_project_branch")).length)
+      .toBe(1);
+    await expect
+      .poll(async () => (await app.getCalls("get_project_pull_status")).length)
+      .toBeGreaterThan(pullStatusCallsBefore);
+    await expect(app.projectPage.syncButton).toBeDisabled();
+    await app.projectPage.pullWrapper.hover();
+    await expect(app.projectPage.syncTooltip).toContainText("up to date");
+
+    // 3. Missing upstream: disabled red danger button + specific tooltip
+    await app.projectPage.backToProjects();
+    await app.projects.openProject("no-upstream-repo");
+    await expect(app.projectPage.syncButton).toBeDisabled();
+    await expect(app.projectPage.syncButton).toHaveAttribute(
+      "data-variant",
+      "danger",
+    );
+    await app.projectPage.pullWrapper.hover();
+    await expect(app.projectPage.syncTooltip).toBeVisible();
+    await expect(app.projectPage.syncTooltip).toHaveAttribute(
+      "data-variant",
+      "danger",
+    );
+    await expect(app.projectPage.syncTooltip).toContainText(
+      "no upstream tracking branch",
+    );
+
+    // 4. Fetch error: disabled red danger button + specific tooltip
+    await app.projectPage.backToProjects();
+    await app.projects.openProject("fetch-err-repo");
+    await expect(app.projectPage.syncButton).toBeDisabled();
+    await expect(app.projectPage.syncButton).toHaveAttribute(
+      "data-variant",
+      "danger",
+    );
+    await app.projectPage.pullWrapper.hover();
+    await expect(app.projectPage.syncTooltip).toBeVisible();
+    await expect(app.projectPage.syncTooltip).toHaveAttribute(
+      "data-variant",
+      "danger",
+    );
+    await expect(app.projectPage.syncTooltip).toContainText(
+      "Failed to fetch from 'origin'",
+    );
   });
 
   test("T2.13 Clicking or keyboard-activating project link in TaskHeader opens ProjectPage", async ({

@@ -20,7 +20,13 @@ const systemApiMock = vi.hoisted(() => ({
   openDirectoryDialog: vi.fn(),
 }));
 
-vi.mock("../api/projects.js", () => projectsApiMock);
+vi.mock("../api/projects.js", async (importOriginal) => {
+  const actual = await importOriginal();
+  return {
+    ...actual,
+    ...projectsApiMock,
+  };
+});
 vi.mock("../api/system.js", () => systemApiMock);
 
 import { createProjectsStore } from "./projectsStore.svelte.js";
@@ -969,6 +975,46 @@ describe("projectsStore", () => {
     await store.handleRemoveProject(1);
     expect(store.localBranchesByProject[1]).toBeUndefined();
     expect(store.pullStatusByProject[1]).toBeUndefined();
+    expect(store.checkingPullStatusByProject[1]).toBeUndefined();
+
+    store.dispose();
+  });
+
+  it("tracks checkingPullStatusByProject while refreshing and surfaces IPC errors as fetch_error status", async () => {
+    const store = createProjectsStore();
+    store.init();
+    const p1 = { id: 1, name: "P1", path: "/repos/p1" };
+    store.setProjects([p1]);
+
+    const pending = deferred();
+    projectsApiMock.getProjectPullStatus.mockReturnValueOnce(pending.promise);
+
+    const req = store.refreshProjectPullStatus(p1);
+    expect(store.checkingPullStatusByProject[1]).toBe(true);
+
+    pending.resolve({
+      has_uncommitted_changes: false,
+      uncommitted_files: [],
+      behind_count: 2,
+      sync_error_kind: null,
+      sync_error: null,
+    });
+    await req;
+    expect(store.checkingPullStatusByProject[1]).toBeUndefined();
+    expect(store.pullStatusByProject[1]?.behind_count).toBe(2);
+
+    projectsApiMock.getProjectPullStatus.mockRejectedValueOnce(
+      new Error("Repository unavailable"),
+    );
+    await store.refreshProjectPullStatus(p1);
+    expect(store.checkingPullStatusByProject[1]).toBeUndefined();
+    expect(store.pullStatusByProject[1]).toEqual({
+      has_uncommitted_changes: false,
+      uncommitted_files: [],
+      behind_count: 0,
+      sync_error_kind: "fetch_error",
+      sync_error: "Repository unavailable",
+    });
 
     store.dispose();
   });
