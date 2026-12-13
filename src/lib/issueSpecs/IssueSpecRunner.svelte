@@ -2,16 +2,11 @@
   import { onDestroy, untrack } from "svelte";
   import { onIssueDraftProgress } from "../api/events.js";
   import { cancelIssueDraft, generateIssueDraft } from "../api/issueSpecs.js";
-  import { formatAgentLabel } from "../codingAgents.js";
-  import { isJiraHosting } from "../issueHosting.js";
   import { createSpecTabDraftState } from "../issueSpecDrafts.js";
   import {
     Alert,
     ALERT_SIZE,
     ALERT_VARIANT,
-    Badge,
-    BADGE_SIZE,
-    BADGE_VARIANT,
     Button,
     BUTTON_SIZE,
     BUTTON_VARIANT,
@@ -34,19 +29,18 @@
     atlassianConnected = false,
     atlassianHasWriteScope = false,
     githubConnected = false,
-    onEdit,
-    onDelete,
     onOpenSettings,
     onIssueCreated,
     onGeneratingChange,
+    onBusyChange,
   } = $props();
 
   let localDraft = $state(createSpecTabDraftState());
-  let confirmDelete = $state(false);
 
   let disposed = false;
   let specEpoch = 0;
   let lastReportedGenerating = false;
+  let lastReportedBusy = false;
 
   let isTabMode = $derived(Boolean(tabId && tabStore));
   let draftState = $derived(
@@ -64,6 +58,7 @@
   let draftDescription = $derived(draftState.draftDescription);
   let regenFeedback = $derived(draftState.regenFeedback);
   let creating = $derived(draftState.creating);
+  let busy = $derived(generating || creating);
   let errorMsg = $derived(draftState.errorMsg);
 
   function updateDraft(patch) {
@@ -137,11 +132,25 @@
     }
   });
 
+  $effect(() => {
+    const isBusy = busy;
+    if (isBusy !== lastReportedBusy) {
+      lastReportedBusy = isBusy;
+      untrack(() => {
+        onBusyChange?.(isBusy);
+      });
+    }
+  });
+
   onDestroy(() => {
     disposed = true;
     if (lastReportedGenerating) {
       lastReportedGenerating = false;
       onGeneratingChange?.(false);
+    }
+    if (lastReportedBusy) {
+      lastReportedBusy = false;
+      onBusyChange?.(false);
     }
   });
 
@@ -156,7 +165,6 @@
       lastSpecId = id;
       specEpoch += 1;
       localDraft = createSpecTabDraftState();
-      confirmDelete = false;
     }
   });
 
@@ -292,115 +300,6 @@
 </script>
 
 <div class="flex h-full flex-col overflow-hidden">
-  <header
-    class="flex shrink-0 flex-wrap items-start justify-between gap-ui-4 border-b border-border-subtle px-ui-6 py-ui-4"
-  >
-    <div class="min-w-0 flex-1">
-      <div class="flex flex-wrap items-center gap-ui-2">
-        <h2 class="truncate text-ui-lg font-semibold text-text-strong">
-          {spec.title}
-        </h2>
-        <Badge
-          variant={isJiraHosting(spec.issue_hosting)
-            ? BADGE_VARIANT.ACCENT
-            : BADGE_VARIANT.HIGHLIGHT}
-          size={BADGE_SIZE.SM}
-          class="uppercase"
-        >
-          {spec.issue_hosting}
-        </Badge>
-      </div>
-      <div
-        class="mt-ui-1-5 flex flex-wrap items-center gap-ui-2 text-ui-xs text-text-muted"
-      >
-        <span>
-          Project:
-          <strong class="font-medium text-text-primary">
-            {spec.project_name}
-          </strong>
-        </span>
-        <span aria-hidden="true">·</span>
-        {#if isJiraHosting(spec.issue_hosting)}
-          <span>
-            Target:
-            <strong class="font-ui-mono font-medium text-text-primary">
-              {spec.jira_project_key}
-            </strong>
-            ({spec.jira_issue_type})
-          </span>
-        {:else}
-          <span>
-            Repo:
-            <strong class="font-ui-mono font-medium text-text-primary">
-              {spec.github_repo || "auto-detect"}
-            </strong>
-          </span>
-        {/if}
-        <span aria-hidden="true">·</span>
-        <span>
-          Agent:
-          <strong class="font-medium text-text-primary">
-            {formatAgentLabel(spec.agent_id)}
-            {#if spec.agent_model}
-              ({spec.agent_model})
-            {/if}
-          </strong>
-        </span>
-      </div>
-      {#if spec.labels?.length > 0}
-        <div class="mt-ui-2 flex flex-wrap gap-ui-1-5">
-          {#each spec.labels as label (label)}
-            <Badge variant={BADGE_VARIANT.NEUTRAL} size={BADGE_SIZE.SM}>
-              {label}
-            </Badge>
-          {/each}
-        </div>
-      {/if}
-    </div>
-
-    {#if onEdit || onDelete}
-      <div class="flex shrink-0 items-center gap-ui-2">
-        {#if onEdit}
-          <Button
-            variant={BUTTON_VARIANT.SECONDARY}
-            size={BUTTON_SIZE.SM}
-            onclick={() => onEdit?.(spec)}
-            disabled={generating || creating}
-          >
-            Edit
-          </Button>
-        {/if}
-        {#if onDelete}
-          {#if confirmDelete}
-            <Button
-              variant={BUTTON_VARIANT.DANGER}
-              size={BUTTON_SIZE.SM}
-              onclick={() => onDelete?.(spec.id)}
-            >
-              Confirm Delete
-            </Button>
-            <Button
-              variant={BUTTON_VARIANT.GHOST}
-              size={BUTTON_SIZE.SM}
-              onclick={() => (confirmDelete = false)}
-            >
-              Cancel
-            </Button>
-          {:else}
-            <Button
-              variant={BUTTON_VARIANT.DANGER}
-              size={BUTTON_SIZE.SM}
-              onclick={() => (confirmDelete = true)}
-              disabled={generating || creating}
-            >
-              Delete
-            </Button>
-          {/if}
-        {/if}
-      </div>
-    {/if}
-  </header>
-
   <div class="flex-1 space-y-ui-5 overflow-y-auto px-ui-6 py-ui-5">
     {#if mcpBlockedReason}
       <Alert

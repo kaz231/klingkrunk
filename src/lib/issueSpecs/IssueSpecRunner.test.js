@@ -6,6 +6,7 @@ import {
   screen,
   waitFor,
 } from "@testing-library/svelte";
+import { createTerminalsStore } from "../stores/terminalsStore.svelte.js";
 import IssueSpecRunner from "./IssueSpecRunner.svelte";
 
 const mockGenerateIssueDraft = vi.fn();
@@ -127,5 +128,95 @@ describe("IssueSpecRunner onGeneratingChange", () => {
     unmount();
     expect(onGeneratingChange).toHaveBeenCalledTimes(1);
     expect(onGeneratingChange).toHaveBeenCalledWith(false);
+  });
+});
+
+describe("IssueSpecRunner header omission and mode behavior", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockOnIssueDraftProgress.mockReturnValue(() => {});
+    mockCancelIssueDraft.mockResolvedValue(true);
+  });
+
+  afterEach(() => {
+    cleanup();
+  });
+
+  it("does not render a spec header even when used standalone", () => {
+    const { container } = render(IssueSpecRunner, {
+      props: {
+        spec: sampleSpec,
+        atlassianConnected: true,
+        atlassianHasWriteScope: true,
+      },
+    });
+
+    expect(container.querySelector("header")).toBeNull();
+    expect(
+      screen.queryByRole("heading", { level: 2, name: "Backend Story Spec" }),
+    ).toBeNull();
+    expect(screen.getByLabelText("Describe the task")).toBeTruthy();
+  });
+
+  it("omits the spec header in tab mode while keeping alerts, form, generation progress, and draft preview", async () => {
+    let resolveDraft;
+    mockGenerateIssueDraft.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveDraft = resolve;
+        }),
+    );
+
+    const tabStore = createTerminalsStore();
+    const project = {
+      id: sampleSpec.project_id,
+      name: sampleSpec.project_name,
+      path: sampleSpec.project_path,
+    };
+    const tab = tabStore.openProjectIssueTab(project, sampleSpec);
+
+    const { container } = render(IssueSpecRunner, {
+      props: {
+        spec: sampleSpec,
+        project,
+        tabId: tab.id,
+        tabStore,
+        atlassianConnected: false,
+        atlassianHasWriteScope: false,
+      },
+    });
+
+    expect(container.querySelector("header")).toBeNull();
+    expect(
+      screen.queryByRole("heading", { level: 2, name: "Backend Story Spec" }),
+    ).toBeNull();
+    expect(screen.queryByRole("button", { name: "Edit" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Delete" })).toBeNull();
+
+    // MCP alert and task description form still render
+    expect(screen.getByRole("alert").textContent).toContain(
+      "Atlassian MCP is not connected",
+    );
+    await fireEvent.input(screen.getByLabelText("Describe the task"), {
+      target: { value: "Add rate limiting" },
+    });
+    await fireEvent.click(
+      screen.getByRole("button", { name: "Generate Draft" }),
+    );
+
+    // Generation progress renders in tab mode
+    expect(screen.getByText("Generating issue draft...")).toBeTruthy();
+
+    resolveDraft({
+      title: "Draft: Add rate limiting",
+      description: "AC",
+    });
+
+    await waitFor(() => {
+      expect(screen.getByLabelText("Issue Title").value).toBe(
+        "Draft: Add rate limiting",
+      );
+    });
+    tabStore.destroy();
   });
 });
