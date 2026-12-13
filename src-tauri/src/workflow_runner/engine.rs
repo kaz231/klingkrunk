@@ -1,3 +1,4 @@
+use super::blackboard::{Blackboard, WorkflowContext};
 use super::claude::run_ai_agent_step;
 use super::git_step::run_commit_push_step;
 use super::github_step::run_github_mcp_step;
@@ -583,6 +584,16 @@ impl WorkflowRepo for SqliteWorkflowRepo {
     fn update_task_pr_url(&self, task_id: i64, pr_url: &str) -> Result<(), String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         db::update_task_pr_url(&conn, task_id, pr_url).map(|_| ())
+    }
+
+    fn get_task_blackboard(&self, task_id: i64) -> Result<Option<String>, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        db::get_task_blackboard(&conn, task_id).map_err(|e| e.to_string())
+    }
+
+    fn upsert_task_blackboard(&self, task_id: i64, blackboard_json: &str) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        db::upsert_task_blackboard(&conn, task_id, blackboard_json).map_err(|e| e.to_string())
     }
 
     fn upsert_task_step_with_config(
@@ -2097,6 +2108,9 @@ impl WorkflowRunner {
                 .finish_task_step_with_pending_log(task_id, step_key, None, status, subtitle)
         };
         if let Ok(step) = result {
+            if Self::should_record_step_on_blackboard(&step) {
+                self.record_completed_step_on_blackboard(task_id, &step);
+            }
             self.emit_step_updated(task_id, step);
         }
     }
@@ -2189,6 +2203,8 @@ impl WorkflowRunner {
         for step in &created_steps {
             self.emit_step_updated(task_id, step.clone());
         }
+
+        let _ = self.load_or_init_blackboard(task_id, &worktree_path);
 
         let runner = self.clone();
         std::thread::spawn(move || {
@@ -2623,6 +2639,63 @@ impl WorkflowRunner {
         }
     }
 
+    /// Loads the persisted blackboard for `task_id` from SQLite, or initializes and persists
+    /// a new blackboard populated from the task and worktree when none exists yet.
+    pub fn load_or_init_blackboard(
+        &self,
+        task_id: i64,
+        worktree_path: &str,
+    ) -> Result<Blackboard, String> {
+        let task = self
+            .repo
+            .get_task(task_id)?
+            .ok_or_else(|| format!("Task {task_id} not found"))?;
+        let fresh_workflow = WorkflowContext::from_task_and_worktree(&task, worktree_path);
+
+        if let Some(raw_json) = self.repo.get_task_blackboard(task_id)? {
+            let mut blackboard = Blackboard::from_json(&raw_json).map_err(|e| e.to_string())?;
+            blackboard.merge_workflow_defaults(&fresh_workflow);
+            return Ok(blackboard);
+        }
+
+        let blackboard = Blackboard::from_task(&task, fresh_workflow);
+        self.save_blackboard(task_id, &blackboard)?;
+        Ok(blackboard)
+    }
+
+    pub fn save_blackboard(&self, task_id: i64, blackboard: &Blackboard) -> Result<(), String> {
+        let json = blackboard.to_json().map_err(|e| e.to_string())?;
+        self.repo.upsert_task_blackboard(task_id, &json)
+    }
+
+    pub(crate) fn update_blackboard_pr_url(&self, task_id: i64, worktree_path: &str, pr_url: &str) {
+        if let Ok(mut blackboard) = self.load_or_init_blackboard(task_id, worktree_path) {
+            blackboard.set_pr_url(pr_url);
+            let _ = self.save_blackboard(task_id, &blackboard);
+        }
+    }
+
+    fn should_record_step_on_blackboard(step: &db::TaskStep) -> bool {
+        step.status == db::STEP_STATUS_COMPLETED
+            && step.step_key != STEP_PROJECT_SETUP
+            && step.step_type != "slack_notification"
+            && step.step_type != workflow_spec::STEP_TYPE_FAILURE_SUB_WORKFLOW
+            && !is_sidekick_issue_update_step(step)
+    }
+
+    fn record_completed_step_on_blackboard(&self, task_id: i64, step: &db::TaskStep) {
+        let Ok(Some(task)) = self.repo.get_task(task_id) else {
+            return;
+        };
+        if let Ok(mut blackboard) = self.load_or_init_blackboard(task_id, &task.worktree_path)
+            && blackboard
+                .record_step_output(&step.title, &step.logs)
+                .is_ok()
+        {
+            let _ = self.save_blackboard(task_id, &blackboard);
+        }
+    }
+
     pub(crate) fn execute_workflow_sequence(
         &self,
         task_id: i64,
@@ -2891,6 +2964,8 @@ impl WorkflowRunner {
             .flatten();
         let workflow_base_commit =
             recorded_base_commit.or_else(|| git::get_head_commit(worktree_path));
+
+        let _ = self.load_or_init_blackboard(task_id, worktree_path);
 
         let mut prev_step_status: Option<String> = None;
 
