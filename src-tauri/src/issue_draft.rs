@@ -1,9 +1,9 @@
-use crate::ai_agent::{AiAgentProgressEvent, AiAgentRunRequest, AiAgentService};
+use crate::ai_agent::{AiAgentProgressEvent, AiAgentRunRequest, AiAgentService, CANCELLED_ERROR};
 use crate::db::{IssueHosting, IssueSpec};
 use crate::text::{trim_non_empty, truncate_preview};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 pub const ISSUE_DRAFT_PROGRESS_EVENT: &str = "issue-draft-progress";
 
@@ -102,6 +102,74 @@ pub fn build_issue_draft_prompt(req: &IssueDraftRequest) -> String {
     lines.join("\n")
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MissingDraftField {
+    Title,
+    Description,
+    TitleAndDescription,
+}
+
+impl MissingDraftField {
+    fn merge(existing: Option<Self>, candidate: Self) -> Self {
+        match existing {
+            Some(prev @ (Self::Title | Self::Description)) => prev,
+            _ => candidate,
+        }
+    }
+
+    fn format_error(self, preview_src: &str) -> String {
+        let preview = truncate_preview(preview_src, 240);
+        match self {
+            Self::Title => {
+                format!("AI agent draft output is missing a valid \"title\" field: {preview}")
+            }
+            Self::Description => {
+                format!("AI agent draft output is missing a valid \"description\" field: {preview}")
+            }
+            Self::TitleAndDescription => format!(
+                "Could not parse JSON draft with \"title\" and \"description\" from agent output: {preview}"
+            ),
+        }
+    }
+}
+
+fn validate_draft_value(val: &Value) -> Option<Result<GeneratedIssueDraft, MissingDraftField>> {
+    let obj = val.as_object()?;
+    let title = obj
+        .get("title")
+        .or_else(|| obj.get("summary"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let description = obj
+        .get("description")
+        .or_else(|| obj.get("body"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    match (title, description) {
+        (Some(t), Some(d)) => Some(Ok(GeneratedIssueDraft {
+            title: t.to_string(),
+            description: d.to_string(),
+        })),
+        (None, Some(_)) => Some(Err(MissingDraftField::Title)),
+        (Some(_), None) => Some(Err(MissingDraftField::Description)),
+        (None, None) => Some(Err(MissingDraftField::TitleAndDescription)),
+    }
+}
+
+fn strip_fence_language_tag(block: &str) -> &str {
+    let trimmed = block.trim_start();
+    if let Some(newline_idx) = trimmed.find('\n') {
+        let first_line = trimmed[..newline_idx].trim();
+        if !first_line.is_empty() && !first_line.starts_with('{') {
+            return trimmed[newline_idx + 1..].trim();
+        }
+    }
+    block.trim()
+}
+
 /// Extracts `{ "title", "description" }` from raw model text (handles fenced JSON or embedded JSON).
 pub fn parse_issue_draft_json(raw: &str) -> Result<GeneratedIssueDraft, String> {
     let trimmed = raw.trim();
@@ -109,53 +177,53 @@ pub fn parse_issue_draft_json(raw: &str) -> Result<GeneratedIssueDraft, String> 
         return Err("AI agent returned an empty response.".to_string());
     }
 
-    if let Some(draft) = try_parse_draft_value(trimmed) {
-        return Ok(draft);
+    let mut last_validation_issue: Option<MissingDraftField> = None;
+
+    if let Ok(val) = serde_json::from_str::<Value>(trimmed)
+        && let Some(res) = validate_draft_value(&val)
+    {
+        match res {
+            Ok(draft) => return Ok(draft),
+            Err(issue) => last_validation_issue = Some(issue),
+        }
     }
 
-    for fence in ["```json", "```JSON", "```"] {
-        if let Some(start_idx) = trimmed.find(fence) {
-            let after_fence = &trimmed[start_idx + fence.len()..];
-            if let Some(end_idx) = after_fence.find("```") {
-                let candidate = after_fence[..end_idx].trim();
-                if let Some(draft) = try_parse_draft_value(candidate) {
-                    return Ok(draft);
+    let mut search_from = 0;
+    while let Some(rel_start) = trimmed[search_from..].find("```") {
+        let content_start = search_from + rel_start + 3;
+        let Some(rel_end) = trimmed[content_start..].find("```") else {
+            break;
+        };
+        let content_end = content_start + rel_end;
+        let candidate = strip_fence_language_tag(&trimmed[content_start..content_end]);
+        if let Ok(val) = serde_json::from_str::<Value>(candidate)
+            && let Some(res) = validate_draft_value(&val)
+        {
+            match res {
+                Ok(draft) => return Ok(draft),
+                Err(issue) => last_validation_issue = Some(issue),
+            }
+        }
+        search_from = content_end + 3;
+    }
+
+    for (idx, _) in trimmed.rmatch_indices('{') {
+        let mut de = serde_json::Deserializer::from_str(&trimmed[idx..]).into_iter::<Value>();
+        if let Some(Ok(val)) = de.next()
+            && let Some(res) = validate_draft_value(&val)
+        {
+            match res {
+                Ok(draft) => return Ok(draft),
+                Err(issue) => {
+                    last_validation_issue =
+                        Some(MissingDraftField::merge(last_validation_issue, issue));
                 }
             }
         }
     }
 
-    if let (Some(start), Some(end)) = (trimmed.find('{'), trimmed.rfind('}'))
-        && start < end
-        && let Some(draft) = try_parse_draft_value(&trimmed[start..=end])
-    {
-        return Ok(draft);
-    }
-
-    Err(format!(
-        "Could not parse JSON draft with \"title\" and \"description\" from agent output: {}",
-        truncate_preview(trimmed, 240)
-    ))
-}
-
-fn try_parse_draft_value(candidate: &str) -> Option<GeneratedIssueDraft> {
-    let val = serde_json::from_str::<Value>(candidate).ok()?;
-    let obj = val.as_object()?;
-    let title = obj
-        .get("title")
-        .or_else(|| obj.get("summary"))
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())?
-        .to_string();
-    let description = obj
-        .get("description")
-        .or_else(|| obj.get("body"))
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .trim()
-        .to_string();
-    Some(GeneratedIssueDraft { title, description })
+    let issue = last_validation_issue.unwrap_or(MissingDraftField::TitleAndDescription);
+    Err(issue.format_error(trimmed))
 }
 
 /// Runs the given [`AiAgentService`] in read-only mode to produce a structured [`GeneratedIssueDraft`].
@@ -165,6 +233,10 @@ pub fn generate_issue_draft(
     cancel_flag: &AtomicBool,
     on_progress: &(dyn Fn(AiAgentProgressEvent) + Send + Sync),
 ) -> Result<GeneratedIssueDraft, String> {
+    if cancel_flag.load(Ordering::SeqCst) {
+        return Err(CANCELLED_ERROR.to_string());
+    }
+
     let run_req = AiAgentRunRequest {
         request_id: req.request_id.clone(),
         working_dir: req.spec.project_path.clone(),
@@ -176,6 +248,9 @@ pub fn generate_issue_draft(
     };
 
     let raw_output = agent.run_prompt(&run_req, cancel_flag, on_progress)?;
+    if cancel_flag.load(Ordering::SeqCst) {
+        return Err(CANCELLED_ERROR.to_string());
+    }
     parse_issue_draft_json(&raw_output)
 }
 
@@ -281,5 +356,175 @@ mod tests {
         let draft = generate_issue_draft(&MockAgent, &req, &cancel, &|_| {}).unwrap();
         assert_eq!(draft.title, "Add rate limiting");
         assert_eq!(draft.description, "Details");
+    }
+
+    #[test]
+    fn parse_issue_draft_json_rejects_missing_or_blank_title_or_description() {
+        let missing_desc = parse_issue_draft_json(r#"{"title":"Only title"}"#).unwrap_err();
+        assert!(missing_desc.contains("description"));
+
+        let blank_desc =
+            parse_issue_draft_json(r#"{"title":"Only title","description":"   "}"#).unwrap_err();
+        assert!(blank_desc.contains("description"));
+
+        let missing_title = parse_issue_draft_json(r#"{"description":"Only body"}"#).unwrap_err();
+        assert!(missing_title.contains("title"));
+
+        let blank_title =
+            parse_issue_draft_json(r#"{"title":"  ","description":"Only body"}"#).unwrap_err();
+        assert!(blank_title.contains("title"));
+
+        let empty_err = parse_issue_draft_json("   ").unwrap_err();
+        assert!(empty_err.contains("empty"));
+
+        let trailing_braces_err =
+            parse_issue_draft_json(r#"{"title":"Only title"} Note: {}"#).unwrap_err();
+        assert!(trailing_braces_err.contains("description"));
+
+        let non_string_title_err =
+            parse_issue_draft_json(r#"{"title":123,"description":"Valid body"}"#).unwrap_err();
+        assert!(non_string_title_err.contains("title"));
+    }
+
+    #[test]
+    fn parse_issue_draft_json_handles_multiple_fences_and_extra_braces_in_prose() {
+        let multi_fenced = "Example `{old}`:\n```json\n{\"foo\":1}\n```\nFinal:\n```json\n{\"title\":\"Final\",\"description\":\"Body\"}\n```";
+        let parsed = parse_issue_draft_json(multi_fenced).unwrap();
+        assert_eq!(parsed.title, "Final");
+        assert_eq!(parsed.description, "Body");
+
+        let prose_with_braces =
+            "Checked src/{app}.rs.\n{\"title\":\"Embedded\",\"description\":\"Works\"}\nDone.";
+        let parsed2 = parse_issue_draft_json(prose_with_braces).unwrap();
+        assert_eq!(parsed2.title, "Embedded");
+        assert_eq!(parsed2.description, "Works");
+    }
+
+    fn sample_request(request_id: &str) -> IssueDraftRequest {
+        IssueDraftRequest {
+            request_id: request_id.to_string(),
+            spec: sample_spec(),
+            user_description: "Protect login".to_string(),
+            previous_draft: None,
+            feedback: None,
+        }
+    }
+
+    #[test]
+    fn generate_issue_draft_waits_for_delayed_agent_completion_before_parsing() {
+        use std::sync::{Arc, Mutex};
+        use std::time::Duration;
+
+        struct DelayedAgent {
+            completed: Arc<AtomicBool>,
+            result: Result<String, String>,
+        }
+
+        impl AiAgentService for DelayedAgent {
+            fn id(&self) -> &'static str {
+                "delayed-mock"
+            }
+
+            fn run_prompt(
+                &self,
+                req: &AiAgentRunRequest,
+                _cancel_flag: &AtomicBool,
+                on_progress: &(dyn Fn(AiAgentProgressEvent) + Send + Sync),
+            ) -> Result<String, String> {
+                on_progress(AiAgentProgressEvent {
+                    request_id: req.request_id.clone(),
+                    message: "Inspecting repository...".to_string(),
+                    kind: crate::ai_agent::PROGRESS_KIND_STATUS.to_string(),
+                });
+                std::thread::sleep(Duration::from_millis(80));
+                self.completed.store(true, Ordering::SeqCst);
+                self.result.clone()
+            }
+        }
+
+        let completed = Arc::new(AtomicBool::new(false));
+        let agent = DelayedAgent {
+            completed: Arc::clone(&completed),
+            result: Ok(r#"{"title":"Delayed title","description":"Delayed body"}"#.to_string()),
+        };
+        let cancel = AtomicBool::new(false);
+        let progress_messages = Mutex::new(Vec::new());
+
+        let draft = generate_issue_draft(&agent, &sample_request("req-delay"), &cancel, &|ev| {
+            progress_messages.lock().unwrap().push(ev.message);
+        })
+        .unwrap();
+
+        assert!(completed.load(Ordering::SeqCst));
+        assert_eq!(draft.title, "Delayed title");
+        assert_eq!(draft.description, "Delayed body");
+        assert_eq!(
+            progress_messages.lock().unwrap().as_slice(),
+            &["Inspecting repository..."]
+        );
+
+        let invalid_completed = Arc::new(AtomicBool::new(false));
+        let invalid_agent = DelayedAgent {
+            completed: Arc::clone(&invalid_completed),
+            result: Ok(r#"{"title":"Missing body only"}"#.to_string()),
+        };
+        let err = generate_issue_draft(
+            &invalid_agent,
+            &sample_request("req-invalid"),
+            &cancel,
+            &|_| {},
+        )
+        .unwrap_err();
+        assert!(invalid_completed.load(Ordering::SeqCst));
+        assert!(err.contains("description"));
+    }
+
+    #[test]
+    fn generate_issue_draft_preserves_cancellation_while_waiting() {
+        use crate::ai_agent::AiAgentJobRegistry;
+        use std::sync::Arc;
+        use std::time::Duration;
+
+        struct CancellableDelayedAgent;
+
+        impl AiAgentService for CancellableDelayedAgent {
+            fn id(&self) -> &'static str {
+                "cancellable-mock"
+            }
+
+            fn run_prompt(
+                &self,
+                _req: &AiAgentRunRequest,
+                cancel_flag: &AtomicBool,
+                _on_progress: &(dyn Fn(AiAgentProgressEvent) + Send + Sync),
+            ) -> Result<String, String> {
+                for _ in 0..50 {
+                    if cancel_flag.load(Ordering::SeqCst) {
+                        return Err(CANCELLED_ERROR.to_string());
+                    }
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                Ok(r#"{"title":"Late","description":"Late"}"#.to_string())
+            }
+        }
+
+        let registry = Arc::new(AiAgentJobRegistry::default());
+        let cancel_flag = registry.register("req-cancel-draft");
+        let reg_for_thread = Arc::clone(&registry);
+        let canceller = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            assert!(reg_for_thread.cancel("req-cancel-draft"));
+        });
+
+        let res = generate_issue_draft(
+            &CancellableDelayedAgent,
+            &sample_request("req-cancel-draft"),
+            &cancel_flag,
+            &|_| {},
+        );
+        canceller.join().unwrap();
+        registry.unregister("req-cancel-draft");
+
+        assert_eq!(res.unwrap_err(), CANCELLED_ERROR);
     }
 }

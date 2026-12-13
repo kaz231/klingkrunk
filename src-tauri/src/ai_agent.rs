@@ -5,7 +5,6 @@ use crate::coding_agents::{
 };
 use crate::text::{trim_non_empty, truncate_preview};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader};
 use std::process::{Command, Stdio};
@@ -16,6 +15,10 @@ use std::time::Duration;
 
 pub const PROGRESS_KIND_STATUS: &str = "status";
 pub const PROGRESS_KIND_TOOL: &str = "tool";
+pub(crate) const CANCELLED_ERROR: &str = "AI agent run cancelled.";
+const OUTPUT_FORMAT_STREAM_JSON: &str = "stream-json";
+const PROGRESS_GENERATING_RESPONSE: &str = "Generating response...";
+const PROGRESS_FINISHED_RESPONSE: &str = "Finished generating response";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AiAgentProgressEvent {
@@ -94,6 +97,26 @@ pub fn resolve_ai_agent(agent_id: &str) -> Result<Box<dyn AiAgentService>, Strin
     }
 }
 
+fn read_lossy_lines(stream: impl std::io::Read, mut on_line: impl FnMut(String) -> bool) {
+    let mut reader = BufReader::new(stream);
+    let mut buf = Vec::new();
+    loop {
+        buf.clear();
+        match reader.read_until(b'\n', &mut buf) {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {
+                while matches!(buf.last(), Some(b'\n' | b'\r')) {
+                    buf.pop();
+                }
+                let line = String::from_utf8_lossy(&buf).into_owned();
+                if !on_line(line) {
+                    break;
+                }
+            }
+        }
+    }
+}
+
 /// Spawns a CLI subprocess with piped stdout/stderr, streams each stdout line to `on_stdout_line`,
 /// polls `cancel_flag` every 100ms, and checks the final exit status.
 fn run_streaming_cli_command(
@@ -102,6 +125,10 @@ fn run_streaming_cli_command(
     cancel_flag: &AtomicBool,
     mut on_stdout_line: impl FnMut(&str),
 ) -> Result<(), String> {
+    if cancel_flag.load(Ordering::SeqCst) {
+        return Err(CANCELLED_ERROR.to_string());
+    }
+
     let mut child = cmd
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -118,32 +145,27 @@ fn run_streaming_cli_command(
     let stderr_handle = thread::spawn(move || {
         let mut buf = String::new();
         if let Some(err_stream) = stderr {
-            let reader = BufReader::new(err_stream);
-            for line in reader.lines().map_while(Result::ok) {
+            read_lossy_lines(err_stream, |line| {
                 if !buf.is_empty() {
                     buf.push('\n');
                 }
                 buf.push_str(&line);
-            }
+                true
+            });
         }
         buf
     });
 
     let (tx, rx) = std::sync::mpsc::channel::<String>();
     let stdout_handle = thread::spawn(move || {
-        let reader = BufReader::new(stdout);
-        for line in reader.lines().map_while(Result::ok) {
-            if tx.send(line).is_err() {
-                break;
-            }
-        }
+        read_lossy_lines(stdout, |line| tx.send(line).is_ok());
     });
 
     loop {
         if cancel_flag.load(Ordering::SeqCst) {
             let _ = child.kill();
             let _ = child.wait();
-            return Err("AI agent run cancelled.".to_string());
+            return Err(CANCELLED_ERROR.to_string());
         }
 
         match rx.recv_timeout(Duration::from_millis(100)) {
@@ -154,13 +176,24 @@ fn run_streaming_cli_command(
     }
 
     let _ = stdout_handle.join();
-    let status = child
-        .wait()
-        .map_err(|e| format!("Failed waiting for {agent_label} CLI: {e}"))?;
+    let status = loop {
+        if cancel_flag.load(Ordering::SeqCst) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(CANCELLED_ERROR.to_string());
+        }
+        match child
+            .try_wait()
+            .map_err(|e| format!("Failed waiting for {agent_label} CLI: {e}"))?
+        {
+            Some(status) => break status,
+            None => thread::sleep(Duration::from_millis(50)),
+        }
+    };
     let stderr_text = stderr_handle.join().unwrap_or_default();
 
     if cancel_flag.load(Ordering::SeqCst) {
-        return Err("AI agent run cancelled.".to_string());
+        return Err(CANCELLED_ERROR.to_string());
     }
 
     if !status.success() {
@@ -177,103 +210,248 @@ fn run_streaming_cli_command(
     Ok(())
 }
 
-/// Parses one line of Claude CLI `stream-json` stdout, returning an optional `(kind, message)`
-/// progress update and/or assistant/result text.
-pub(crate) fn parse_claude_stream_line(line: &str) -> (Option<(String, String)>, Option<String>) {
-    let trimmed = line.trim();
-    if trimmed.is_empty() {
-        return (None, None);
-    }
-    let Ok(val) = serde_json::from_str::<Value>(trimmed) else {
-        return (None, None);
-    };
-    let Some(obj) = val.as_object() else {
-        return (None, None);
-    };
-    let event_type = obj.get("type").and_then(|v| v.as_str()).unwrap_or("");
+#[derive(Debug, Deserialize)]
+struct ClaudeStreamEnvelope {
+    #[serde(rename = "type", default)]
+    event_type: String,
+    #[serde(default)]
+    subtype: Option<String>,
+    #[serde(default)]
+    message: Option<ClaudeAssistantMessage>,
+    #[serde(default)]
+    is_error: bool,
+    #[serde(default)]
+    result: Option<String>,
+    #[serde(default)]
+    error: Option<String>,
+}
 
-    match event_type {
+#[derive(Debug, Deserialize)]
+struct ClaudeAssistantMessage {
+    #[serde(default)]
+    content: Vec<ClaudeContentBlock>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ClaudeContentBlock {
+    #[serde(rename = "type", default)]
+    block_type: String,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    input: Option<ClaudeToolInput>,
+    #[serde(default)]
+    text: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ClaudeToolInput {
+    #[serde(default)]
+    file_path: Option<String>,
+    #[serde(default)]
+    path: Option<String>,
+    #[serde(default)]
+    pattern: Option<String>,
+}
+
+impl ClaudeToolInput {
+    fn detail_target(&self) -> Option<&str> {
+        self.file_path
+            .as_deref()
+            .or(self.path.as_deref())
+            .or(self.pattern.as_deref())
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct ParsedClaudeStreamLine {
+    pub(crate) progress: Option<(String, String)>,
+    pub(crate) assistant_text: Option<String>,
+    pub(crate) final_result: Option<Result<String, String>>,
+}
+
+/// Parses one line of Claude CLI (`claude --output-format stream-json`) stdout.
+pub(crate) fn parse_claude_stream_line(line: &str) -> ParsedClaudeStreamLine {
+    let empty = ParsedClaudeStreamLine {
+        progress: None,
+        assistant_text: None,
+        final_result: None,
+    };
+    let trimmed = line.trim();
+    if trimmed.is_empty() || !trimmed.starts_with('{') {
+        return empty;
+    }
+    let envelope = match serde_json::from_str::<ClaudeStreamEnvelope>(trimmed) {
+        Ok(env) => env,
+        Err(err) => {
+            eprintln!("[claude] Malformed stream-json line ({err}): {trimmed}");
+            return empty;
+        }
+    };
+
+    match envelope.event_type.as_str() {
         "system" => {
-            let subtype = obj.get("subtype").and_then(|v| v.as_str()).unwrap_or("");
-            if subtype == "init" {
-                return (
-                    Some((
+            if envelope.subtype.as_deref() == Some("init") {
+                return ParsedClaudeStreamLine {
+                    progress: Some((
                         PROGRESS_KIND_STATUS.to_string(),
                         "Claude Code session started".to_string(),
                     )),
-                    None,
-                );
+                    assistant_text: None,
+                    final_result: None,
+                };
             }
-            (None, None)
+            empty
         }
         "assistant" => {
-            if let Some(contents) = obj
-                .get("message")
-                .and_then(|m| m.get("content"))
-                .and_then(|c| c.as_array())
-            {
-                let mut progress = None;
-                let mut text_parts = Vec::new();
-                for block in contents {
-                    let btype = block.get("type").and_then(|v| v.as_str()).unwrap_or("");
-                    if btype == "tool_use" {
-                        let name = block
-                            .get("name")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or(PROGRESS_KIND_TOOL);
+            let Some(message) = envelope.message else {
+                return empty;
+            };
+            let mut progress = None;
+            let mut text_parts = Vec::new();
+            for block in &message.content {
+                match block.block_type.as_str() {
+                    "tool_use" => {
+                        let name = block.name.as_deref().unwrap_or(PROGRESS_KIND_TOOL);
                         let detail = block
-                            .get("input")
-                            .and_then(|inp| {
-                                inp.get("file_path")
-                                    .or_else(|| inp.get("path"))
-                                    .or_else(|| inp.get("pattern"))
-                                    .and_then(|v| v.as_str())
-                            })
+                            .input
+                            .as_ref()
+                            .and_then(ClaudeToolInput::detail_target)
                             .map(|d| format!(" ({})", truncate_preview(d, 80)))
                             .unwrap_or_default();
                         progress = Some((
                             PROGRESS_KIND_TOOL.to_string(),
                             format!("Using {name}{detail}"),
                         ));
-                    } else if btype == "text"
-                        && let Some(t) = block.get("text").and_then(|v| v.as_str())
-                        && !t.trim().is_empty()
-                    {
-                        text_parts.push(t.trim().to_string());
                     }
+                    "text" => {
+                        if let Some(t) = trim_non_empty(block.text.as_deref()) {
+                            text_parts.push(t);
+                        }
+                    }
+                    _ => {}
                 }
-                let combined_text = if text_parts.is_empty() {
-                    None
-                } else {
-                    Some(text_parts.join("\n"))
-                };
-                if progress.is_none() && combined_text.is_some() {
-                    progress = Some((
-                        PROGRESS_KIND_STATUS.to_string(),
-                        "Generating response...".to_string(),
-                    ));
-                }
-                return (progress, combined_text);
             }
-            (None, None)
+            let combined_text = if text_parts.is_empty() {
+                None
+            } else {
+                Some(text_parts.join("\n"))
+            };
+            if progress.is_none() && combined_text.is_some() {
+                progress = Some((
+                    PROGRESS_KIND_STATUS.to_string(),
+                    PROGRESS_GENERATING_RESPONSE.to_string(),
+                ));
+            }
+            ParsedClaudeStreamLine {
+                progress,
+                assistant_text: combined_text,
+                final_result: None,
+            }
         }
         "result" => {
-            let result_text = obj
-                .get("result")
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(ToString::to_string);
-            (
-                Some((
+            let result_text = trim_non_empty(envelope.result.as_deref());
+            let final_result = if envelope.is_error {
+                let detail = result_text
+                    .or_else(|| trim_non_empty(envelope.error.as_deref()))
+                    .unwrap_or_else(|| "unknown error".to_string());
+                Some(Err(format!("Claude Code returned an error: {detail}")))
+            } else {
+                result_text.map(Ok)
+            };
+            ParsedClaudeStreamLine {
+                progress: Some((
                     PROGRESS_KIND_STATUS.to_string(),
-                    "Finished generating response".to_string(),
+                    PROGRESS_FINISHED_RESPONSE.to_string(),
                 )),
-                result_text,
-            )
+                assistant_text: None,
+                final_result,
+            }
         }
-        _ => (None, None),
+        _ => empty,
     }
+}
+
+pub(crate) fn run_claude_prompt_with_binary(
+    binary: &std::path::Path,
+    req: &AiAgentRunRequest,
+    cancel_flag: &AtomicBool,
+    on_progress: &(dyn Fn(AiAgentProgressEvent) + Send + Sync),
+) -> Result<String, String> {
+    let path_env = augmented_path_env(binary);
+
+    on_progress(AiAgentProgressEvent {
+        request_id: req.request_id.clone(),
+        message: format!("Starting Claude Code in {}...", req.working_label),
+        kind: PROGRESS_KIND_STATUS.to_string(),
+    });
+
+    let mut cmd = Command::new(binary);
+    cmd.current_dir(&req.working_dir)
+        .env("PATH", path_env)
+        .arg("-p")
+        .arg(&req.prompt)
+        .arg("--output-format")
+        .arg(OUTPUT_FORMAT_STREAM_JSON)
+        .arg("--verbose")
+        .arg("--no-session-persistence");
+
+    if req.read_only {
+        cmd.arg("--permission-mode")
+            .arg(PERMISSION_MODE_PLAN)
+            .arg("--allowedTools")
+            .arg("Read,Glob,Grep");
+    }
+    if let Some(model) = trim_non_empty(req.model.as_deref()) {
+        cmd.arg("--model").arg(model);
+    }
+    if let Some(effort) = trim_non_empty(req.effort.as_deref()) {
+        cmd.arg("--effort").arg(effort);
+    }
+
+    let mut final_result: Option<Result<String, String>> = None;
+    let mut last_assistant_text: Option<String> = None;
+    let mut raw_stdout = String::new();
+
+    let run_res = run_streaming_cli_command("Claude Code", cmd, cancel_flag, |line| {
+        if !raw_stdout.is_empty() {
+            raw_stdout.push('\n');
+        }
+        raw_stdout.push_str(line);
+
+        let parsed = parse_claude_stream_line(line);
+        if let Some((kind, message)) = parsed.progress {
+            on_progress(AiAgentProgressEvent {
+                request_id: req.request_id.clone(),
+                message,
+                kind,
+            });
+        }
+        if let Some(text) = parsed.assistant_text {
+            last_assistant_text = Some(text);
+        }
+        if let Some(res) = parsed.final_result {
+            final_result = Some(res);
+        }
+    });
+
+    if cancel_flag.load(Ordering::SeqCst) {
+        return Err(CANCELLED_ERROR.to_string());
+    }
+    if let Some(Err(err)) = final_result {
+        return Err(err);
+    }
+    run_res?;
+
+    if let Some(Ok(text)) = final_result {
+        return Ok(text);
+    }
+    if let Some(text) = last_assistant_text {
+        return Ok(text);
+    }
+
+    eprintln!("[claude] Unexpected stream-json stdout without result: {raw_stdout}");
+    Err("Claude Code CLI returned an unexpected or empty stream response.".to_string())
 }
 
 pub struct ClaudeAgentService;
@@ -293,76 +471,7 @@ impl AiAgentService for ClaudeAgentService {
             "Claude Code CLI (`claude`) was not found in PATH or standard install directories."
                 .to_string()
         })?;
-        let path_env = augmented_path_env(&binary);
-
-        on_progress(AiAgentProgressEvent {
-            request_id: req.request_id.clone(),
-            message: format!("Starting Claude Code in {}...", req.working_label),
-            kind: PROGRESS_KIND_STATUS.to_string(),
-        });
-
-        let mut cmd = Command::new(&binary);
-        cmd.current_dir(&req.working_dir)
-            .env("PATH", path_env)
-            .arg("-p")
-            .arg(&req.prompt)
-            .arg("--output-format")
-            .arg("stream-json")
-            .arg("--verbose")
-            .arg("--no-session-persistence");
-
-        if req.read_only {
-            cmd.arg("--permission-mode")
-                .arg(PERMISSION_MODE_PLAN)
-                .arg("--allowedTools")
-                .arg("Read,Glob,Grep");
-        }
-        if let Some(model) = trim_non_empty(req.model.as_deref()) {
-            cmd.arg("--model").arg(model);
-        }
-        if let Some(effort) = trim_non_empty(req.effort.as_deref()) {
-            cmd.arg("--effort").arg(effort);
-        }
-
-        let mut final_result_text: Option<String> = None;
-        let mut last_assistant_text: Option<String> = None;
-        let mut raw_fallback = String::new();
-
-        run_streaming_cli_command("Claude Code", cmd, cancel_flag, |line| {
-            if !raw_fallback.is_empty() {
-                raw_fallback.push('\n');
-            }
-            raw_fallback.push_str(line);
-
-            let is_result_line = serde_json::from_str::<Value>(line.trim())
-                .ok()
-                .and_then(|v| {
-                    v.get("type")
-                        .and_then(|t| t.as_str())
-                        .map(|s| s == "result")
-                })
-                .unwrap_or(false);
-
-            let (progress, text) = parse_claude_stream_line(line);
-            if let Some((kind, message)) = progress {
-                on_progress(AiAgentProgressEvent {
-                    request_id: req.request_id.clone(),
-                    message,
-                    kind,
-                });
-            }
-            if let Some(t) = text {
-                if is_result_line {
-                    final_result_text = Some(t);
-                } else {
-                    last_assistant_text = Some(t);
-                }
-            }
-        })?;
-
-        Ok(final_result_text
-            .or(last_assistant_text)
-            .unwrap_or(raw_fallback))
+        run_claude_prompt_with_binary(&binary, req, cancel_flag, on_progress)
     }
 }
 
@@ -443,7 +552,7 @@ pub(crate) fn parse_antigravity_stream_line(line: &str) -> ParsedAntigravityStre
                     let progress = delta.as_ref().map(|_| {
                         (
                             PROGRESS_KIND_STATUS.to_string(),
-                            "Generating response...".to_string(),
+                            PROGRESS_GENERATING_RESPONSE.to_string(),
                         )
                     });
                     ParsedAntigravityStreamLine {
@@ -506,7 +615,7 @@ pub(crate) fn parse_antigravity_stream_line(line: &str) -> ParsedAntigravityStre
             ParsedAntigravityStreamLine {
                 progress: Some((
                     PROGRESS_KIND_STATUS.to_string(),
-                    "Finished generating response".to_string(),
+                    PROGRESS_FINISHED_RESPONSE.to_string(),
                 )),
                 text_delta: None,
                 final_result,
@@ -521,7 +630,7 @@ pub(crate) fn build_antigravity_prompt_args(req: &AiAgentRunRequest) -> Vec<Stri
         "-p".to_string(),
         req.prompt.clone(),
         "--output-format".to_string(),
-        "stream-json".to_string(),
+        OUTPUT_FORMAT_STREAM_JSON.to_string(),
     ];
     if req.read_only {
         args.push("--mode".to_string());
@@ -533,6 +642,78 @@ pub(crate) fn build_antigravity_prompt_args(req: &AiAgentRunRequest) -> Vec<Stri
         args.push(model);
     }
     args
+}
+
+pub(crate) fn run_antigravity_prompt_with_binary(
+    binary: &std::path::Path,
+    req: &AiAgentRunRequest,
+    cancel_flag: &AtomicBool,
+    on_progress: &(dyn Fn(AiAgentProgressEvent) + Send + Sync),
+) -> Result<String, String> {
+    let path_env = augmented_path_env(binary);
+
+    on_progress(AiAgentProgressEvent {
+        request_id: req.request_id.clone(),
+        message: format!("Starting Antigravity in {}...", req.working_label),
+        kind: PROGRESS_KIND_STATUS.to_string(),
+    });
+
+    let mut cmd = Command::new(binary);
+    cmd.current_dir(&req.working_dir)
+        .env("PATH", path_env)
+        .args(build_antigravity_prompt_args(req));
+
+    let mut final_result: Option<Result<String, String>> = None;
+    let mut accumulated_delta = String::new();
+    let mut raw_stdout = String::new();
+    let mut emitted_generating = false;
+
+    let run_res = run_streaming_cli_command("Antigravity", cmd, cancel_flag, |line| {
+        if !raw_stdout.is_empty() {
+            raw_stdout.push('\n');
+        }
+        raw_stdout.push_str(line);
+
+        let parsed = parse_antigravity_stream_line(line);
+        if let Some((kind, message)) = parsed.progress {
+            let is_gen = kind == PROGRESS_KIND_STATUS && message == PROGRESS_GENERATING_RESPONSE;
+            if !is_gen || !emitted_generating {
+                if is_gen {
+                    emitted_generating = true;
+                }
+                on_progress(AiAgentProgressEvent {
+                    request_id: req.request_id.clone(),
+                    message,
+                    kind,
+                });
+            }
+        }
+        if let Some(delta) = parsed.text_delta {
+            accumulated_delta.push_str(&delta);
+        }
+        if let Some(res) = parsed.final_result {
+            final_result = Some(res);
+        }
+    });
+
+    if cancel_flag.load(Ordering::SeqCst) {
+        return Err(CANCELLED_ERROR.to_string());
+    }
+    if let Some(Err(err)) = final_result {
+        return Err(err);
+    }
+    run_res?;
+
+    if let Some(Ok(text)) = final_result {
+        return Ok(text);
+    }
+    let delta_trimmed = accumulated_delta.trim();
+    if !delta_trimmed.is_empty() {
+        return Ok(delta_trimmed.to_string());
+    }
+
+    eprintln!("[antigravity] Unexpected stream-json stdout without result: {raw_stdout}");
+    Err("Antigravity CLI returned an unexpected or empty stream response.".to_string())
 }
 
 pub struct AntigravityAgentService;
@@ -552,67 +733,7 @@ impl AiAgentService for AntigravityAgentService {
             "Antigravity CLI (`agy`) was not found in PATH or standard install directories."
                 .to_string()
         })?;
-        let path_env = augmented_path_env(&binary);
-
-        on_progress(AiAgentProgressEvent {
-            request_id: req.request_id.clone(),
-            message: format!("Starting Antigravity in {}...", req.working_label),
-            kind: PROGRESS_KIND_STATUS.to_string(),
-        });
-
-        let mut cmd = Command::new(&binary);
-        cmd.current_dir(&req.working_dir)
-            .env("PATH", path_env)
-            .args(build_antigravity_prompt_args(req));
-
-        let mut final_result: Option<Result<String, String>> = None;
-        let mut accumulated_delta = String::new();
-        let mut raw_stdout = String::new();
-        let mut emitted_generating = false;
-
-        let run_res = run_streaming_cli_command("Antigravity", cmd, cancel_flag, |line| {
-            if !raw_stdout.is_empty() {
-                raw_stdout.push('\n');
-            }
-            raw_stdout.push_str(line);
-
-            let parsed = parse_antigravity_stream_line(line);
-            if let Some((kind, message)) = parsed.progress {
-                let is_gen = kind == PROGRESS_KIND_STATUS && message == "Generating response...";
-                if !is_gen || !emitted_generating {
-                    if is_gen {
-                        emitted_generating = true;
-                    }
-                    on_progress(AiAgentProgressEvent {
-                        request_id: req.request_id.clone(),
-                        message,
-                        kind,
-                    });
-                }
-            }
-            if let Some(delta) = parsed.text_delta {
-                accumulated_delta.push_str(&delta);
-            }
-            if let Some(res) = parsed.final_result {
-                final_result = Some(res);
-            }
-        });
-
-        if let Some(Err(err)) = final_result {
-            return Err(err);
-        }
-        run_res?;
-
-        if let Some(Ok(text)) = final_result {
-            return Ok(text);
-        }
-        let delta_trimmed = accumulated_delta.trim();
-        if !delta_trimmed.is_empty() {
-            return Ok(delta_trimmed.to_string());
-        }
-
-        eprintln!("[antigravity] Unexpected stream-json stdout without result: {raw_stdout}");
-        Err("Antigravity CLI returned an unexpected or empty stream response.".to_string())
+        run_antigravity_prompt_with_binary(&binary, req, cancel_flag, on_progress)
     }
 }
 
@@ -623,29 +744,30 @@ mod tests {
     #[test]
     fn parse_claude_stream_line_extracts_tool_progress_and_result() {
         let tool_line = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Read","input":{"file_path":"src/App.svelte"}}]}}"#;
-        let (progress, text) = parse_claude_stream_line(tool_line);
+        let parsed = parse_claude_stream_line(tool_line);
         assert_eq!(
-            progress,
+            parsed.progress,
             Some((
                 PROGRESS_KIND_TOOL.to_string(),
                 "Using Read (src/App.svelte)".to_string()
             ))
         );
-        assert!(text.is_none());
+        assert!(parsed.assistant_text.is_none());
+        assert!(parsed.final_result.is_none());
 
         let result_line =
             r#"{"type":"result","result":"{\"title\":\"Hi\",\"description\":\"Body\"}"}"#;
-        let (progress2, text2) = parse_claude_stream_line(result_line);
+        let parsed2 = parse_claude_stream_line(result_line);
         assert_eq!(
-            progress2,
+            parsed2.progress,
             Some((
                 PROGRESS_KIND_STATUS.to_string(),
-                "Finished generating response".to_string()
+                PROGRESS_FINISHED_RESPONSE.to_string()
             ))
         );
         assert_eq!(
-            text2.as_deref(),
-            Some("{\"title\":\"Hi\",\"description\":\"Body\"}")
+            parsed2.final_result,
+            Some(Ok("{\"title\":\"Hi\",\"description\":\"Body\"}".to_string()))
         );
     }
 
@@ -786,5 +908,175 @@ mod tests {
                 "gemini-4-neon-medium",
             ]
         );
+    }
+
+    #[test]
+    fn parse_claude_stream_line_reports_is_error_results() {
+        let err_line = r#"{"type":"result","is_error":true,"result":"API rate limit reached"}"#;
+        let parsed = parse_claude_stream_line(err_line);
+        assert_eq!(
+            parsed.final_result,
+            Some(Err(
+                "Claude Code returned an error: API rate limit reached".to_string()
+            ))
+        );
+    }
+
+    #[cfg(unix)]
+    fn write_mock_cli_script(dir: &std::path::Path, name: &str, body: &str) -> std::path::PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let script_path = dir.join(name);
+        std::fs::write(&script_path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        let mut perms = std::fs::metadata(&script_path).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&script_path, perms).unwrap();
+        script_path
+    }
+
+    #[cfg(unix)]
+    fn sample_run_request(working_dir: &std::path::Path) -> AiAgentRunRequest {
+        AiAgentRunRequest {
+            request_id: "req-test".to_string(),
+            working_dir: working_dir.to_string_lossy().into_owned(),
+            working_label: "repo".to_string(),
+            prompt: "Draft an issue".to_string(),
+            model: None,
+            effort: None,
+            read_only: true,
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn claude_waits_for_delayed_completion_and_rejects_empty_stream_output() {
+        let dir = tempfile::tempdir().unwrap();
+        let done_marker = dir.path().join("claude-exited");
+        let script = write_mock_cli_script(
+            dir.path(),
+            "mock-claude.sh",
+            &format!(
+                r#"
+printf '%s\n' '{{"type":"system","subtype":"init"}}'
+printf '%s\n' '{{"type":"assistant","message":{{"content":[{{"type":"text","text":"Checking repo..."}}]}}}}'
+sleep 0.2
+printf '%s\n' '{{"type":"result","result":"{{\"title\":\"Final title\",\"description\":\"Final body\"}}"}}'
+sleep 0.1
+touch '{}'
+"#,
+                done_marker.display()
+            ),
+        );
+        let req = sample_run_request(dir.path());
+        let cancel = AtomicBool::new(false);
+        let events = Mutex::new(Vec::new());
+
+        let output = run_claude_prompt_with_binary(&script, &req, &cancel, &|ev| {
+            events.lock().unwrap().push(ev);
+        })
+        .unwrap();
+
+        assert!(done_marker.exists());
+        assert_eq!(
+            output,
+            r#"{"title":"Final title","description":"Final body"}"#
+        );
+        let recorded = events.lock().unwrap();
+        assert!(
+            recorded
+                .iter()
+                .any(|e| e.message == PROGRESS_FINISHED_RESPONSE)
+        );
+
+        let empty_script = write_mock_cli_script(
+            dir.path(),
+            "mock-claude-empty.sh",
+            r#"
+printf '%s\n' '{"type":"system","subtype":"init"}'
+printf '%s\n' '{"type":"result","result":""}'
+"#,
+        );
+        let err = run_claude_prompt_with_binary(&empty_script, &req, &cancel, &|_| {}).unwrap_err();
+        assert!(err.contains("unexpected or empty stream response"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn antigravity_waits_for_delayed_completion_and_rejects_invalid_stream_output() {
+        let dir = tempfile::tempdir().unwrap();
+        let delayed_script = write_mock_cli_script(
+            dir.path(),
+            "mock-agy-ok.sh",
+            r#"
+printf '%s\n' '{"event":"init"}'
+printf '%s\n' '{"event":"step_update","step_update":{"step_type":"agent_response","text_delta":"Working..."}}'
+sleep 0.25
+printf '%s\n' '{"event":"result","result":{"status":"SUCCESS","response":"{\"title\":\"Delayed AGY\",\"description\":\"Full body\"}"}}'
+"#,
+        );
+        let req = sample_run_request(dir.path());
+        let cancel = AtomicBool::new(false);
+        let output =
+            run_antigravity_prompt_with_binary(&delayed_script, &req, &cancel, &|_| {}).unwrap();
+        assert_eq!(
+            output,
+            r#"{"title":"Delayed AGY","description":"Full body"}"#
+        );
+
+        let empty_script = write_mock_cli_script(
+            dir.path(),
+            "mock-agy-empty.sh",
+            r#"
+printf '%s\n' '{"event":"init"}'
+printf '%s\n' '{"event":"result","result":{"status":"SUCCESS","response":""}}'
+"#,
+        );
+        let err =
+            run_antigravity_prompt_with_binary(&empty_script, &req, &cancel, &|_| {}).unwrap_err();
+        assert!(err.contains("unexpected or empty stream response"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn claude_and_antigravity_cancel_while_waiting_on_delayed_process() {
+        let dir = tempfile::tempdir().unwrap();
+        let claude_script = write_mock_cli_script(
+            dir.path(),
+            "mock-claude-slow.sh",
+            r#"
+printf '%s\n' '{"type":"system","subtype":"init"}'
+exec sleep 5
+"#,
+        );
+        let agy_script = write_mock_cli_script(
+            dir.path(),
+            "mock-agy-slow.sh",
+            r#"
+printf '%s\n' '{"event":"init"}'
+exec sleep 5
+"#,
+        );
+
+        for (is_claude, script) in [(true, claude_script), (false, agy_script)] {
+            let registry = Arc::new(AiAgentJobRegistry::default());
+            let cancel_flag = registry.register("req-cancel");
+            let reg_for_thread = Arc::clone(&registry);
+            let canceller = thread::spawn(move || {
+                thread::sleep(Duration::from_millis(80));
+                assert!(reg_for_thread.cancel("req-cancel"));
+            });
+
+            let req = AiAgentRunRequest {
+                request_id: "req-cancel".to_string(),
+                ..sample_run_request(dir.path())
+            };
+            let res = if is_claude {
+                run_claude_prompt_with_binary(&script, &req, &cancel_flag, &|_| {})
+            } else {
+                run_antigravity_prompt_with_binary(&script, &req, &cancel_flag, &|_| {})
+            };
+            canceller.join().unwrap();
+            registry.unregister("req-cancel");
+            assert_eq!(res.unwrap_err(), CANCELLED_ERROR);
+        }
     }
 }
