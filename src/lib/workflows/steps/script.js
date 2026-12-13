@@ -15,6 +15,7 @@ function isValid(step) {
 export const scriptStep = Object.freeze({
   stepType: WORKFLOW_STEP_TYPE.SCRIPT,
   allowInReviewSubWorkflow: true,
+  allowInMergedSubWorkflow: true,
   catalog: Object.freeze({
     label: "Script",
     description: "Run a shell command in the task worktree.",

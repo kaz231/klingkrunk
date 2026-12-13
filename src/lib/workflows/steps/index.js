@@ -5,6 +5,7 @@ import { commitPushStep } from "./commitPush.js";
 import {
   createPullRequestStep,
   hasVisibleConflictSubWorkflow,
+  hasVisibleMergedSubWorkflow,
   hasVisibleReviewSubWorkflow,
 } from "./createPullRequest.js";
 import { githubMcpStep } from "./githubMcp.js";
@@ -13,6 +14,7 @@ import { jsInstallStep } from "./jsInstall.js";
 import { jsScriptStep } from "./jsScript.js";
 import { makefileStep } from "./makefile.js";
 import { scriptStep } from "./script.js";
+import { slackNotificationStep } from "./slackNotification.js";
 import {
   isScriptStepType,
   SCRIPT_STEP_TYPES,
@@ -22,6 +24,7 @@ import { updatePrDescriptionStep } from "./updatePrDescription.js";
 
 export {
   hasVisibleConflictSubWorkflow,
+  hasVisibleMergedSubWorkflow,
   hasVisibleReviewSubWorkflow,
   isScriptStepType,
   SCRIPT_STEP_TYPES,
@@ -55,6 +58,7 @@ const STEP_DEFINITIONS = Object.freeze([
   createPullRequestStep,
   updatePrDescriptionStep,
   issueUpdateStep,
+  slackNotificationStep,
   jsInstallStep,
   jsScriptStep,
   makefileStep,
@@ -102,6 +106,7 @@ export function summarizeWorkflowStep(step, opts = {}) {
  * @param {{
  *   includeCreatePr: boolean,
  *   includePrSubWorkflowSteps?: boolean,
+ *   mergedOnly?: boolean,
  *   project?: Record<string, any> | null,
  *   context?: Record<string, any>,
  *   kind: string,
@@ -110,16 +115,20 @@ export function summarizeWorkflowStep(step, opts = {}) {
 export function buildStepAddOptions({
   includeCreatePr,
   includePrSubWorkflowSteps = !includeCreatePr,
+  mergedOnly = false,
   project = null,
   context = {},
   kind,
 }) {
   const base = CATALOG_STEPS.filter((def) => {
-    const allowedInScope = includeCreatePr
-      ? def.allowInMainWorkflow !== false
-      : def.allowInReviewSubWorkflow;
+    const allowedInScope = mergedOnly
+      ? Boolean(def.allowInMergedSubWorkflow)
+      : includeCreatePr
+        ? def.allowInMainWorkflow !== false
+        : def.allowInReviewSubWorkflow;
     if (!allowedInScope) return false;
     if (
+      !mergedOnly &&
       !includeCreatePr &&
       !includePrSubWorkflowSteps &&
       def.stepType === WORKFLOW_STEP_TYPE.UPDATE_PR_DESCRIPTION
@@ -143,6 +152,10 @@ export function buildStepAddOptions({
       isJs: false,
     };
   });
+
+  if (mergedOnly) {
+    return base;
+  }
 
   const jsTech = context?.techInfo?.javascript ?? {
     detected: (context?.jsInstallTargets?.length ?? 0) > 0,

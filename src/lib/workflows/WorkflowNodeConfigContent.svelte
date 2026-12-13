@@ -3,6 +3,7 @@
   import FailureTriggerNodeConfig from "./FailureTriggerNodeConfig.svelte";
   import IssueUpdateSidekick from "./IssueUpdateSidekick.svelte";
   import ManualTriggerNodeConfig from "./ManualTriggerNodeConfig.svelte";
+  import MergedTriggerNodeConfig from "./MergedTriggerNodeConfig.svelte";
   import ReviewTriggerNodeConfig from "./ReviewTriggerNodeConfig.svelte";
   import SlackNodeConfig from "./SlackNodeConfig.svelte";
   import * as schema from "./stepSchema.js";
@@ -23,6 +24,8 @@
     onOpenAddReviewStep,
     onRemoveConflictSubWorkflow,
     onOpenAddConflictStep,
+    onRemoveMergedSubWorkflow,
+    onOpenAddMergedStep,
     onUpdateManualSubWorkflow,
     onRemoveManualSubWorkflow,
     onOpenAddManualStep,
@@ -39,7 +42,7 @@
     remoteBranches={context.remoteBranches ?? []}
     onUpdate={onUpdateWorktree}
   />
-{:else if selected?.kind === SELECTED_NODE_KIND.STEP || selected?.kind === SELECTED_NODE_KIND.REVIEW_STEP || selected?.kind === SELECTED_NODE_KIND.CONFLICT_STEP || selected?.kind === SELECTED_NODE_KIND.MANUAL_STEP || selected?.kind === SELECTED_NODE_KIND.FAILURE_STEP}
+{:else if selected?.kind === SELECTED_NODE_KIND.STEP || selected?.kind === SELECTED_NODE_KIND.REVIEW_STEP || selected?.kind === SELECTED_NODE_KIND.CONFLICT_STEP || selected?.kind === SELECTED_NODE_KIND.MERGED_STEP || selected?.kind === SELECTED_NODE_KIND.MANUAL_STEP || selected?.kind === SELECTED_NODE_KIND.FAILURE_STEP}
   {@const totalSteps =
     selected.kind === SELECTED_NODE_KIND.STEP
       ? form.steps.length
@@ -49,17 +52,22 @@
           ? (selected.parentStep.failureSubWorkflow ?? []).length
           : selected.kind === SELECTED_NODE_KIND.CONFLICT_STEP
             ? (selected.parentStep.conflictSubWorkflow ?? []).length
-            : (selected.parentStep.reviewSubWorkflow ?? []).length}
+            : selected.kind === SELECTED_NODE_KIND.MERGED_STEP
+              ? (selected.parentStep.mergedSubWorkflow ?? []).length
+              : (selected.parentStep.reviewSubWorkflow ?? []).length}
   {@const subWorkflowPlaceholders =
     selected.kind === SELECTED_NODE_KIND.CONFLICT_STEP
       ? schema.CONFLICT_SUB_WORKFLOW_PLACEHOLDERS
-      : []}
+      : selected.kind === SELECTED_NODE_KIND.MERGED_STEP
+        ? schema.MERGED_SUB_WORKFLOW_PLACEHOLDERS
+        : []}
   <WorkflowStepConfig
     step={selected.step}
     index={selected.index}
     total={totalSteps}
     isSubWorkflow={selected.kind !== SELECTED_NODE_KIND.STEP}
     isFailureSubWorkflow={selected.kind === SELECTED_NODE_KIND.FAILURE_STEP}
+    isMergedSubWorkflow={selected.kind === SELECTED_NODE_KIND.MERGED_STEP}
     {project}
     {context}
     {subWorkflowPlaceholders}
@@ -105,6 +113,12 @@
     subStepCount={(selected.step.conflictSubWorkflow ?? []).length}
     onRemoveSubWorkflow={() => onRemoveConflictSubWorkflow?.(selected.index)}
     onAddConflictStep={() => onOpenAddConflictStep?.(selected.step.localKey)}
+  />
+{:else if selected?.kind === SELECTED_NODE_KIND.MERGED_TRIGGER}
+  <MergedTriggerNodeConfig
+    subStepCount={(selected.step.mergedSubWorkflow ?? []).length}
+    onRemoveSubWorkflow={() => onRemoveMergedSubWorkflow?.(selected.index)}
+    onAddMergedStep={() => onOpenAddMergedStep?.(selected.step.localKey)}
   />
 {:else if selected?.kind === SELECTED_NODE_KIND.MANUAL_TRIGGER}
   <ManualTriggerNodeConfig

@@ -239,6 +239,19 @@ impl WorkflowRepo for TauriWorkflowRepo {
         db::try_insert_pr_conflict_step(&conn, task_id, conflict, title, subtitle, logs)
     }
 
+    fn try_insert_pr_merged_step(
+        &self,
+        task_id: i64,
+        merged: crate::workflow_spec::PrMergedStepConfig,
+        title: &str,
+        subtitle: Option<&str>,
+        logs: &str,
+    ) -> Result<Option<(i64, db::TaskStep)>, String> {
+        let state = self.app.state::<DbState>();
+        let conn = state.lock("TauriWorkflowRepo::try_insert_pr_merged_step")?;
+        db::try_insert_pr_merged_step(&conn, task_id, merged, title, subtitle, logs)
+    }
+
     fn append_task_step_logs_batch(&self, entries: &[(i64, String, String)]) -> Result<(), String> {
         let state = self.app.state::<DbState>();
         let conn = state.lock("TauriWorkflowRepo::append_task_step_logs_batch")?;
@@ -966,6 +979,14 @@ impl pr_poller::PrNotificationSink for TauriPrNotificationSink {
     ) -> Result<bool, String> {
         build_tauri_workflow_runner(self.app.clone())
             .start_pr_conflict_sub_workflow(task_id, conflict)
+    }
+
+    fn trigger_pr_merged_sub_workflow(
+        &self,
+        task_id: i64,
+        merged: crate::workflow_spec::PrMergedStepConfig,
+    ) -> Result<bool, String> {
+        build_tauri_workflow_runner(self.app.clone()).start_pr_merged_sub_workflow(task_id, merged)
     }
 
     fn emit_github_credentials_expired(

@@ -22,6 +22,7 @@
     total = 0,
     isSubWorkflow = false,
     isFailureSubWorkflow = false,
+    isMergedSubWorkflow = false,
     project = null,
     context = {},
     subWorkflowPlaceholders = [],
@@ -33,7 +34,10 @@
   let stepDef = $derived(getStepDefinition(step?.stepType));
   let summary = $derived(summarizeWorkflowStep(step, { project, context }));
   let StepFields = $derived(stepDef.FieldsComponent);
-  let fieldProps = $derived(stepDef.getFieldProps?.(context, project) ?? {});
+  let fieldProps = $derived(
+    stepDef.getFieldProps?.(context, project, { subWorkflowPlaceholders }) ??
+      {},
+  );
 </script>
 
 <div class="space-y-ui-4">
@@ -87,14 +91,24 @@
   <div class="space-y-ui-3">
     {#if subWorkflowPlaceholders.length > 0}
       <div
-        class="flex flex-wrap items-center gap-ui-1-5 rounded-ui-lg border border-status-warning-border bg-status-warning-subtle px-ui-3 py-ui-2"
+        class="flex flex-wrap items-center gap-ui-1-5 rounded-ui-lg border px-ui-3 py-ui-2 {isMergedSubWorkflow
+          ? 'border-status-success-border bg-status-success-subtle'
+          : 'border-status-warning-border bg-status-warning-subtle'}"
       >
-        <span class="text-caption font-medium text-status-warning-text">
-          Conflict placeholders:
+        <span
+          class="text-caption font-medium {isMergedSubWorkflow
+            ? 'text-status-success-text'
+            : 'text-status-warning-text'}"
+        >
+          {isMergedSubWorkflow
+            ? "Merged PR placeholders:"
+            : "Conflict placeholders:"}
         </span>
         {#each subWorkflowPlaceholders as token (token)}
           <code
-            class="rounded-ui-sm bg-surface-canvas px-ui-1-5 py-0.5 font-ui-mono text-caption text-status-warning-text"
+            class="rounded-ui-sm bg-surface-canvas px-ui-1-5 py-0.5 font-ui-mono text-caption {isMergedSubWorkflow
+              ? 'text-status-success-text'
+              : 'text-status-warning-text'}"
           >
             {token}
           </code>

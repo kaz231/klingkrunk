@@ -485,4 +485,58 @@ describe("duplicateWorkflowRequest", () => {
       originalStep.create_pr_config.conflict_sub_workflow[0].config.prompt,
     ).toBe("Resolve merge conflicts.\n{conflict_context}");
   });
+
+  it("deep-clones create_pr_config.merged_sub_workflow independently of the original step", () => {
+    const originalStep = {
+      id: 50,
+      workflow_id: 9,
+      step_order: 0,
+      step_type: "create_pull_request",
+      label: "Open PR",
+      command: "",
+      create_pr_config: {
+        template_path: null,
+        custom_template: null,
+        prompt: "Open PR",
+        agent: "claude",
+        model: "claude-sonnet-4-5",
+        effort: "medium",
+        base_branch: "main",
+        draft: false,
+        review_sub_workflow: null,
+        conflict_sub_workflow: [],
+        merged_sub_workflow: [
+          {
+            id: 51,
+            workflow_id: 9,
+            step_order: 0,
+            step_type: "slack_notification",
+            label: "Notify Release",
+            command: "",
+            slack_notification: {
+              channel_id: "C-REL",
+              message_template: "Merged {pr_url}",
+            },
+          },
+        ],
+      },
+    };
+
+    const cloned = cloneWorkflowStepForInput(originalStep);
+    expect(cloned.create_pr_config.merged_sub_workflow).toHaveLength(1);
+    expect(cloned.create_pr_config.merged_sub_workflow[0]).not.toHaveProperty(
+      "id",
+    );
+    expect(
+      cloned.create_pr_config.merged_sub_workflow[0].slack_notification
+        .message_template,
+    ).toBe("Merged {pr_url}");
+
+    cloned.create_pr_config.merged_sub_workflow[0].slack_notification.message_template =
+      "Mutated";
+    expect(
+      originalStep.create_pr_config.merged_sub_workflow[0].slack_notification
+        .message_template,
+    ).toBe("Merged {pr_url}");
+  });
 });

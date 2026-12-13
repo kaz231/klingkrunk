@@ -466,6 +466,62 @@ pub fn render_pr_conflict_placeholders(
     template.replace(CONFLICT_CONTEXT_PLACEHOLDER, &context)
 }
 
+/// Formats PR merge metadata into a readable log summary for the `pr_merged` timeline entry step.
+pub fn format_pr_merged_context(merged: &crate::workflow_spec::PrMergedStepConfig) -> String {
+    let mut lines = Vec::new();
+    if merged.pr_number > 0 {
+        if !merged.pr_title.trim().is_empty() {
+            lines.push(format!(
+                "Pull request: #{} - {}",
+                merged.pr_number,
+                merged.pr_title.trim()
+            ));
+        } else {
+            lines.push(format!("Pull request: #{}", merged.pr_number));
+        }
+    } else if !merged.pr_title.trim().is_empty() {
+        lines.push(format!("Pull request: {}", merged.pr_title.trim()));
+    }
+    if !merged.pr_url.trim().is_empty() {
+        lines.push(format!("PR URL: {}", merged.pr_url.trim()));
+    }
+    if !merged.base_branch.trim().is_empty() {
+        lines.push(format!("Target branch: {}", merged.base_branch.trim()));
+    }
+    if !merged.head_branch.trim().is_empty() {
+        lines.push(format!("Source branch: {}", merged.head_branch.trim()));
+    }
+    if let Some(ref merged_at) = merged.merged_at
+        && !merged_at.trim().is_empty()
+    {
+        lines.push(format!("Merged at: {}", merged_at.trim()));
+    }
+    if lines.is_empty() {
+        "Pull request merged.".to_string()
+    } else {
+        lines.join("\n")
+    }
+}
+
+/// Renders PR merge placeholders into a merged sub-workflow template string.
+pub fn render_pr_merged_placeholders(
+    template: &str,
+    merged: &crate::workflow_spec::PrMergedStepConfig,
+) -> String {
+    let pr_number = if merged.pr_number > 0 {
+        merged.pr_number.to_string()
+    } else {
+        String::new()
+    };
+    template
+        .replace("{pr_url}", merged.pr_url.trim())
+        .replace("{pr_number}", &pr_number)
+        .replace("{pr_title}", merged.pr_title.trim())
+        .replace("{pr_body}", merged.pr_body.trim())
+        .replace("{base_branch}", merged.base_branch.trim())
+        .replace("{head_branch}", merged.head_branch.trim())
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn build_update_pr_description_prompts(
     custom_prompt: &str,

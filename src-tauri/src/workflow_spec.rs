@@ -4,14 +4,17 @@ use std::path::Path;
 pub const STEP_TYPE_AI_AGENT: &str = "ai_agent";
 pub const STEP_TYPE_MAKEFILE: &str = "makefile";
 pub const STEP_TYPE_ISSUE_UPDATE: &str = "issue_update";
+pub const STEP_TYPE_SLACK_NOTIFICATION: &str = "slack_notification";
 pub const STEP_TYPE_UPDATE_PR_DESCRIPTION: &str = "update_pr_description";
 pub const STEP_TYPE_PR_REVIEW: &str = "pr_review";
 pub const STEP_TYPE_PR_MANUAL: &str = "pr_manual";
 pub const STEP_TYPE_PR_CONFLICT: &str = "pr_conflict";
+pub const STEP_TYPE_PR_MERGED: &str = "pr_merged";
 pub const STEP_TYPE_MANUAL_SUB_WORKFLOW: &str = "manual_sub_workflow";
 pub const STEP_TYPE_FAILURE_SUB_WORKFLOW: &str = "failure_sub_workflow";
 pub const DEFAULT_SCRIPT_RETRY_LIMIT: u32 = 3;
 pub const STEP_TYPE_CONFLICT_SUB_WORKFLOW: &str = "conflict_sub_workflow";
+pub const STEP_TYPE_MERGED_SUB_WORKFLOW: &str = "merged_sub_workflow";
 pub const STEP_TYPE_MERGEABILITY_CHECK: &str = "mergeability_check";
 pub const REVIEW_TYPE_COMMENTS: &str = "comments";
 pub const REVIEW_TYPE_REQUEST_CHANGES: &str = "request_changes";
@@ -108,6 +111,26 @@ pub struct PrConflictStepConfig {
     pub pr_body: String,
     #[serde(default)]
     pub detected_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PrMergedStepConfig {
+    pub parent_step_key: String,
+    pub merged_run_id: i64,
+    #[serde(default)]
+    pub pr_url: String,
+    #[serde(default)]
+    pub pr_number: u64,
+    #[serde(default)]
+    pub pr_title: String,
+    #[serde(default)]
+    pub pr_body: String,
+    #[serde(default)]
+    pub base_branch: String,
+    #[serde(default)]
+    pub head_branch: String,
+    #[serde(default)]
+    pub merged_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -216,6 +239,8 @@ pub struct CreatePullRequestStepConfig {
     pub manual_sub_workflows: Vec<ManualSubWorkflowConfig>,
     #[serde(default)]
     pub conflict_sub_workflow: Vec<WorkflowStepInput>,
+    #[serde(default)]
+    pub merged_sub_workflow: Vec<WorkflowStepInput>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -392,6 +417,9 @@ pub fn infer_step_type_from_config(config_json: Option<&str>) -> String {
     if serde_json::from_str::<PrConflictStepConfig>(raw).is_ok() {
         return STEP_TYPE_PR_CONFLICT.to_string();
     }
+    if serde_json::from_str::<PrMergedStepConfig>(raw).is_ok() {
+        return STEP_TYPE_PR_MERGED.to_string();
+    }
     if serde_json::from_str::<GithubMcpStepConfig>(raw).is_ok() {
         return "github_mcp".to_string();
     }
@@ -417,6 +445,11 @@ pub fn infer_step_type_from_config(config_json: Option<&str>) -> String {
         || serde_json::from_str::<IssueUpdateConfig>(raw).is_ok()
     {
         return STEP_TYPE_ISSUE_UPDATE.to_string();
+    }
+    if serde_json::from_str::<SlackNotificationTaskConfig>(raw).is_ok()
+        || serde_json::from_str::<SlackNotificationConfig>(raw).is_ok()
+    {
+        return STEP_TYPE_SLACK_NOTIFICATION.to_string();
     }
     "script".to_string()
 }
@@ -725,7 +758,15 @@ pub enum SubWorkflowKind {
     None,
     PrReview,
     PrManual,
+    PrMerged,
     Failure,
+}
+
+pub fn is_allowed_in_merged_sub_workflow(step_type: &str) -> bool {
+    matches!(
+        step_type,
+        STEP_TYPE_ISSUE_UPDATE | STEP_TYPE_SLACK_NOTIFICATION | "script" | STEP_TYPE_AI_AGENT
+    )
 }
 
 /// Validated retry loop limit for a script step (default: `DEFAULT_SCRIPT_RETRY_LIMIT`).
@@ -830,6 +871,12 @@ pub fn validate_workflow_steps_with_kind(
     let mut normalized_steps = Vec::with_capacity(steps.len());
     for (idx, step) in steps.iter().enumerate() {
         let step_type = step.step_type.trim();
+        if kind == SubWorkflowKind::PrMerged && !is_allowed_in_merged_sub_workflow(step_type) {
+            return Err(format!(
+                "Merged sub-workflow step {} has unsupported step type '{step_type}' (allowed: issue_update, slack_notification, script, ai_agent)",
+                idx + 1
+            ));
+        }
         let label = step
             .label
             .as_deref()
@@ -837,25 +884,29 @@ pub fn validate_workflow_steps_with_kind(
             .filter(|s| !s.is_empty())
             .map(ToString::to_string);
 
-        let slack_notification = if let Some(ref notif) = step.slack_notification {
-            let channel_id = notif.channel_id.trim();
-            if channel_id.is_empty() {
-                return Err(format!(
-                    "Step {} Slack notification channel ID cannot be empty",
-                    idx + 1
-                ));
+        let slack_notification = if step_type != STEP_TYPE_SLACK_NOTIFICATION {
+            if let Some(ref notif) = step.slack_notification {
+                let channel_id = notif.channel_id.trim();
+                if channel_id.is_empty() {
+                    return Err(format!(
+                        "Step {} Slack notification channel ID cannot be empty",
+                        idx + 1
+                    ));
+                }
+                let message_template = notif.message_template.trim();
+                if message_template.is_empty() {
+                    return Err(format!(
+                        "Step {} Slack notification message cannot be empty",
+                        idx + 1
+                    ));
+                }
+                Some(SlackNotificationConfig {
+                    channel_id: channel_id.to_string(),
+                    message_template: message_template.to_string(),
+                })
+            } else {
+                None
             }
-            let message_template = notif.message_template.trim();
-            if message_template.is_empty() {
-                return Err(format!(
-                    "Step {} Slack notification message cannot be empty",
-                    idx + 1
-                ));
-            }
-            Some(SlackNotificationConfig {
-                channel_id: channel_id.to_string(),
-                message_template: message_template.to_string(),
-            })
         } else {
             None
         };
@@ -972,6 +1023,7 @@ pub fn validate_workflow_steps_with_kind(
                     !c.review_sub_workflow.is_empty()
                         || !c.manual_sub_workflows.is_empty()
                         || !c.conflict_sub_workflow.is_empty()
+                        || !c.merged_sub_workflow.is_empty()
                 }) {
                     return Err(format!(
                         "GitHub MCP step {} does not support sub-workflows",
@@ -1161,6 +1213,16 @@ pub fn validate_workflow_steps_with_kind(
                             idx + 1
                         )
                     })?;
+                let merged_sub_workflow = validate_workflow_steps_with_kind(
+                    &cfg.merged_sub_workflow,
+                    SubWorkflowKind::PrMerged,
+                )
+                .map_err(|err| {
+                    format!(
+                        "Create Pull Request step {} merged sub-workflow: {err}",
+                        idx + 1
+                    )
+                })?;
                 let require_manual_names = cfg.manual_sub_workflows.len() > 1;
                 let mut used_manual_ids = std::collections::HashSet::new();
                 let mut manual_sub_workflows = Vec::with_capacity(cfg.manual_sub_workflows.len());
@@ -1217,6 +1279,7 @@ pub fn validate_workflow_steps_with_kind(
                     review_sub_workflow,
                     manual_sub_workflows,
                     conflict_sub_workflow,
+                    merged_sub_workflow,
                 };
                 let summary = format_create_pr_summary(&normalized_cfg);
                 normalized_steps.push(WorkflowStepInput {
@@ -1424,7 +1487,7 @@ pub fn validate_workflow_steps_with_kind(
                 });
             }
             STEP_TYPE_ISSUE_UPDATE => {
-                if kind != SubWorkflowKind::None {
+                if !matches!(kind, SubWorkflowKind::None | SubWorkflowKind::PrMerged) {
                     return Err(format!(
                         "Sub-workflow step {} cannot be an Issue Update step",
                         idx + 1
@@ -1455,6 +1518,61 @@ pub fn validate_workflow_steps_with_kind(
                     makefile_config: None,
                     slack_notification,
                     issue_update: Some(normalized_cfg),
+                    retry_limit: None,
+                    failure_sub_workflow: Vec::new(),
+                });
+            }
+            STEP_TYPE_SLACK_NOTIFICATION => {
+                if kind != SubWorkflowKind::PrMerged {
+                    return Err(format!(
+                        "Slack Notification step {} is only supported inside a merged sub-workflow",
+                        idx + 1
+                    ));
+                }
+                reject_failure_sub_workflow_on_non_script(
+                    step,
+                    &format!("Slack Notification step {}", idx + 1),
+                    step_type,
+                )?;
+                let notif = step.slack_notification.as_ref().ok_or_else(|| {
+                    format!(
+                        "Slack Notification step {} configuration is missing",
+                        idx + 1
+                    )
+                })?;
+                let channel_id = notif.channel_id.trim();
+                if channel_id.is_empty() {
+                    return Err(format!(
+                        "Slack Notification step {} channel ID cannot be empty",
+                        idx + 1
+                    ));
+                }
+                let message_template = notif.message_template.trim();
+                if message_template.is_empty() {
+                    return Err(format!(
+                        "Slack Notification step {} message cannot be empty",
+                        idx + 1
+                    ));
+                }
+                let normalized_notif = SlackNotificationConfig {
+                    channel_id: channel_id.to_string(),
+                    message_template: message_template.to_string(),
+                };
+                let summary = format!("Slack → {channel_id}");
+                normalized_steps.push(WorkflowStepInput {
+                    step_type: STEP_TYPE_SLACK_NOTIFICATION.to_string(),
+                    label,
+                    command: summary,
+                    config: None,
+                    github_config: None,
+                    commit_push_config: None,
+                    create_pr_config: None,
+                    update_pr_description_config: None,
+                    js_script_config: None,
+                    js_install_config: None,
+                    makefile_config: None,
+                    slack_notification: Some(normalized_notif),
+                    issue_update,
                     retry_limit: None,
                     failure_sub_workflow: Vec::new(),
                 });
@@ -1776,6 +1894,7 @@ mod tests {
             review_sub_workflow: Vec::new(),
             manual_sub_workflows: Vec::new(),
             conflict_sub_workflow: Vec::new(),
+            merged_sub_workflow: Vec::new(),
         });
         assert_eq!(
             validate_workflow_inputs("WF", "b/{key}", &[pr_no_agent]).unwrap_err(),
@@ -1795,6 +1914,7 @@ mod tests {
             review_sub_workflow: Vec::new(),
             manual_sub_workflows: Vec::new(),
             conflict_sub_workflow: Vec::new(),
+            merged_sub_workflow: Vec::new(),
         });
         assert_eq!(
             validate_workflow_inputs("WF", "b/{key}", &[pr_empty_tpl]).unwrap_err(),
@@ -1814,6 +1934,7 @@ mod tests {
             review_sub_workflow: Vec::new(),
             manual_sub_workflows: Vec::new(),
             conflict_sub_workflow: Vec::new(),
+            merged_sub_workflow: Vec::new(),
         });
         let (_, _, steps) = validate_workflow_inputs("WF", "b/{key}", &[pr_with_path]).unwrap();
         let pr_cfg = steps[0].create_pr_config.as_ref().unwrap();
@@ -2285,6 +2406,7 @@ mod tests {
                 review_sub_workflow: Vec::new(),
                 manual_sub_workflows: Vec::new(),
                 conflict_sub_workflow: Vec::new(),
+                merged_sub_workflow: Vec::new(),
             }),
             "Create PR (Draft -> develop, Antigravity)"
         );
@@ -2363,6 +2485,7 @@ mod tests {
                 review_sub_workflow: Vec::new(),
                 manual_sub_workflows: Vec::new(),
                 conflict_sub_workflow: Vec::new(),
+                merged_sub_workflow: Vec::new(),
             }),
             "Create PR (Draft -> main, Local LLM)"
         );
@@ -2379,6 +2502,7 @@ mod tests {
                 review_sub_workflow: Vec::new(),
                 manual_sub_workflows: Vec::new(),
                 conflict_sub_workflow: Vec::new(),
+                merged_sub_workflow: Vec::new(),
             }),
             "Create PR (Open -> develop, Claude Code)"
         );
@@ -2519,6 +2643,7 @@ mod tests {
             review_sub_workflow: vec![sub_script],
             manual_sub_workflows: Vec::new(),
             conflict_sub_workflow: Vec::new(),
+            merged_sub_workflow: Vec::new(),
         });
 
         let (_, _, normalized) =
@@ -2723,6 +2848,7 @@ mod tests {
             review_sub_workflow: vec![standalone_in_sub.clone()],
             manual_sub_workflows: Vec::new(),
             conflict_sub_workflow: Vec::new(),
+            merged_sub_workflow: Vec::new(),
         });
         assert_eq!(
             validate_workflow_inputs("WF", "feat/{key}", &[pr_review]).unwrap_err(),
@@ -2743,6 +2869,7 @@ mod tests {
             review_sub_workflow: Vec::new(),
             manual_sub_workflows: Vec::new(),
             conflict_sub_workflow: vec![standalone_in_sub.clone()],
+            merged_sub_workflow: Vec::new(),
         });
         assert_eq!(
             validate_workflow_inputs("WF", "feat/{key}", &[pr_conflict]).unwrap_err(),
@@ -2767,6 +2894,7 @@ mod tests {
                 steps: vec![standalone_in_sub],
             }],
             conflict_sub_workflow: Vec::new(),
+            merged_sub_workflow: Vec::new(),
         });
         assert_eq!(
             validate_workflow_inputs("WF", "feat/{key}", &[pr_manual]).unwrap_err(),
@@ -2798,6 +2926,7 @@ mod tests {
                 steps: vec![sub_script.clone()],
             }],
             conflict_sub_workflow: Vec::new(),
+            merged_sub_workflow: Vec::new(),
         });
 
         let (_, _, normalized) =
@@ -3049,6 +3178,7 @@ mod tests {
             review_sub_workflow: vec![missing_cfg],
             manual_sub_workflows: Vec::new(),
             conflict_sub_workflow: Vec::new(),
+            merged_sub_workflow: Vec::new(),
         });
         assert!(
             validate_workflow_inputs("WF", "feat/{key}", &[pr_with_missing])
@@ -3082,6 +3212,7 @@ mod tests {
                 steps: vec![empty_agent],
             }],
             conflict_sub_workflow: Vec::new(),
+            merged_sub_workflow: Vec::new(),
         });
         assert!(
             validate_workflow_inputs("WF", "feat/{key}", &[pr_with_empty_agent])
@@ -3126,6 +3257,7 @@ mod tests {
                 steps: vec![valid_manual_sub],
             }],
             conflict_sub_workflow: Vec::new(),
+            merged_sub_workflow: Vec::new(),
         });
 
         let (_, _, normalized) =
@@ -3362,6 +3494,7 @@ mod tests {
             review_sub_workflow: vec![nested_pr_script],
             manual_sub_workflows: vec![],
             conflict_sub_workflow: vec![],
+            merged_sub_workflow: vec![],
         });
         assert!(
             validate_workflow_inputs("WF", "b/{key}", &[pr_step])
@@ -3406,6 +3539,7 @@ mod tests {
             review_sub_workflow: Vec::new(),
             manual_sub_workflows: Vec::new(),
             conflict_sub_workflow: vec![resolve_ai, push_step],
+            merged_sub_workflow: Vec::new(),
         });
 
         let (_, _, normalized) =
@@ -3502,5 +3636,220 @@ mod tests {
             infer_step_type_from_config(Some(&raw)),
             STEP_TYPE_PR_CONFLICT
         );
+    }
+
+    #[test]
+    fn validate_workflow_inputs_validates_merged_sub_workflow_allowed_steps_and_rejects_invalid() {
+        let mut issue_step = make_step_input(STEP_TYPE_ISSUE_UPDATE);
+        issue_step.label = Some("  Close issue  ".to_string());
+        issue_step.issue_update = Some(IssueUpdateConfig {
+            status: "  Done  ".to_string(),
+            assign_to_me: false,
+            skip_if_failed: false,
+            status_condition: String::new(),
+        });
+
+        let mut slack_step = make_step_input(STEP_TYPE_SLACK_NOTIFICATION);
+        slack_step.label = Some("  Announce merge  ".to_string());
+        slack_step.slack_notification = Some(SlackNotificationConfig {
+            channel_id: "  C12345  ".to_string(),
+            message_template: "  PR {pr_url} merged!  ".to_string(),
+        });
+
+        let mut script_step = make_step_input("script");
+        script_step.label = Some("  Cleanup  ".to_string());
+        script_step.command = "  echo merged  ".to_string();
+
+        let mut ai_step = make_step_input(STEP_TYPE_AI_AGENT);
+        ai_step.label = Some("  Post-merge notes  ".to_string());
+        ai_step.config = Some(AiAgentConfig {
+            agent: " claude ".to_string(),
+            model: None,
+            effort: None,
+            permission_mode: String::new(),
+            sandbox: false,
+            interactive: false,
+            prompt: "  Summarize merged PR {pr_url}  ".to_string(),
+        });
+
+        let mut pr_step = make_step_input("create_pull_request");
+        pr_step.create_pr_config = Some(CreatePullRequestStepConfig {
+            template_path: Some(".github/PR.md".to_string()),
+            custom_template: String::new(),
+            prompt: "Summarize".to_string(),
+            agent: "claude".to_string(),
+            model: None,
+            effort: None,
+            base_branch: Some("main".to_string()),
+            draft: false,
+            review_sub_workflow: Vec::new(),
+            manual_sub_workflows: Vec::new(),
+            conflict_sub_workflow: Vec::new(),
+            merged_sub_workflow: vec![issue_step, slack_step.clone(), script_step, ai_step],
+        });
+
+        let (_, _, normalized) =
+            validate_workflow_inputs("Merged WF", "feat/{key}", &[pr_step.clone()]).unwrap();
+        let pr_cfg = normalized[0].create_pr_config.as_ref().unwrap();
+        assert_eq!(pr_cfg.merged_sub_workflow.len(), 4);
+        assert_eq!(
+            pr_cfg.merged_sub_workflow[0].step_type,
+            STEP_TYPE_ISSUE_UPDATE
+        );
+        assert_eq!(
+            pr_cfg.merged_sub_workflow[0]
+                .issue_update
+                .as_ref()
+                .unwrap()
+                .status,
+            "Done"
+        );
+        assert_eq!(
+            pr_cfg.merged_sub_workflow[1].step_type,
+            STEP_TYPE_SLACK_NOTIFICATION
+        );
+        assert_eq!(
+            pr_cfg.merged_sub_workflow[1]
+                .slack_notification
+                .as_ref()
+                .unwrap()
+                .channel_id,
+            "C12345"
+        );
+        assert_eq!(
+            pr_cfg.merged_sub_workflow[1]
+                .slack_notification
+                .as_ref()
+                .unwrap()
+                .message_template,
+            "PR {pr_url} merged!"
+        );
+        assert_eq!(pr_cfg.merged_sub_workflow[2].step_type, "script");
+        assert_eq!(pr_cfg.merged_sub_workflow[2].command, "echo merged");
+        assert_eq!(pr_cfg.merged_sub_workflow[3].step_type, STEP_TYPE_AI_AGENT);
+
+        // Unsupported step types in merged_sub_workflow are rejected with clear error.
+        for unsupported_type in [
+            "commit_push",
+            "github_mcp",
+            "create_pull_request",
+            "js_script",
+            "js_install",
+            STEP_TYPE_MAKEFILE,
+            STEP_TYPE_UPDATE_PR_DESCRIPTION,
+            "unknown_step",
+        ] {
+            let mut bad_pr = pr_step.clone();
+            bad_pr
+                .create_pr_config
+                .as_mut()
+                .unwrap()
+                .merged_sub_workflow = vec![make_step_input(unsupported_type)];
+            let err = validate_workflow_inputs("Merged WF", "feat/{key}", &[bad_pr]).unwrap_err();
+            assert!(
+                err.contains("merged sub-workflow")
+                    && err.contains("unsupported step type")
+                    && err.contains(unsupported_type),
+                "expected clear error for {unsupported_type}, got: {err}"
+            );
+        }
+
+        // Invalid configurations in merged_sub_workflow are rejected.
+        let mut bad_issue = make_step_input(STEP_TYPE_ISSUE_UPDATE);
+        bad_issue.issue_update = Some(IssueUpdateConfig {
+            status: "   ".to_string(),
+            assign_to_me: false,
+            skip_if_failed: false,
+            status_condition: String::new(),
+        });
+        let mut bad_pr = pr_step.clone();
+        bad_pr
+            .create_pr_config
+            .as_mut()
+            .unwrap()
+            .merged_sub_workflow = vec![bad_issue];
+        assert!(
+            validate_workflow_inputs("Merged WF", "feat/{key}", &[bad_pr])
+                .unwrap_err()
+                .contains("merged sub-workflow")
+        );
+
+        let mut bad_slack = make_step_input(STEP_TYPE_SLACK_NOTIFICATION);
+        bad_slack.slack_notification = Some(SlackNotificationConfig {
+            channel_id: "   ".to_string(),
+            message_template: "Hi".to_string(),
+        });
+        let mut bad_pr = pr_step.clone();
+        bad_pr
+            .create_pr_config
+            .as_mut()
+            .unwrap()
+            .merged_sub_workflow = vec![bad_slack];
+        let slack_err = validate_workflow_inputs("Merged WF", "feat/{key}", &[bad_pr]).unwrap_err();
+        assert!(
+            slack_err.contains("merged sub-workflow") && slack_err.contains("channel ID"),
+            "unexpected err: {slack_err}"
+        );
+
+        let mut bad_script = make_step_input("script");
+        bad_script.command = "   ".to_string();
+        let mut bad_pr = pr_step.clone();
+        bad_pr
+            .create_pr_config
+            .as_mut()
+            .unwrap()
+            .merged_sub_workflow = vec![bad_script];
+        let script_err =
+            validate_workflow_inputs("Merged WF", "feat/{key}", &[bad_pr]).unwrap_err();
+        assert!(
+            script_err.contains("merged sub-workflow")
+                && script_err.contains("command cannot be empty"),
+            "unexpected err: {script_err}"
+        );
+
+        let mut bad_ai = make_step_input(STEP_TYPE_AI_AGENT);
+        bad_ai.config = Some(AiAgentConfig {
+            agent: "claude".to_string(),
+            model: None,
+            effort: None,
+            permission_mode: String::new(),
+            sandbox: false,
+            interactive: false,
+            prompt: "   ".to_string(),
+        });
+        let mut bad_pr = pr_step;
+        bad_pr
+            .create_pr_config
+            .as_mut()
+            .unwrap()
+            .merged_sub_workflow = vec![bad_ai];
+        let ai_err = validate_workflow_inputs("Merged WF", "feat/{key}", &[bad_pr]).unwrap_err();
+        assert!(
+            ai_err.contains("merged sub-workflow") && ai_err.contains("prompt cannot be empty"),
+            "unexpected err: {ai_err}"
+        );
+
+        // Standalone slack_notification is rejected outside merged_sub_workflow.
+        let standalone_slack_err =
+            validate_workflow_inputs("WF", "feat/{key}", &[slack_step]).unwrap_err();
+        assert!(
+            standalone_slack_err.contains("only supported inside a merged sub-workflow"),
+            "unexpected err: {standalone_slack_err}"
+        );
+
+        // PrMergedStepConfig infers STEP_TYPE_PR_MERGED.
+        let merged_cfg = PrMergedStepConfig {
+            parent_step_key: "workflow_step_1".to_string(),
+            merged_run_id: 1,
+            pr_url: "https://github.com/acme/web/pull/1".to_string(),
+            pr_number: 1,
+            pr_title: "Fix bug".to_string(),
+            pr_body: String::new(),
+            base_branch: "main".to_string(),
+            head_branch: "feat/x".to_string(),
+            merged_at: None,
+        };
+        let raw = serde_json::to_string(&merged_cfg).unwrap();
+        assert_eq!(infer_step_type_from_config(Some(&raw)), STEP_TYPE_PR_MERGED);
     }
 }

@@ -315,6 +315,7 @@ function tauriMockInitScript(initialSeed) {
     workflowId,
     rawSteps,
     isSubWorkflow = false,
+    isMergedSubWorkflow = false,
   ) {
     const allowedTypes = new Set([
       "script",
@@ -324,14 +325,26 @@ function tauriMockInitScript(initialSeed) {
       "create_pull_request",
       "update_pr_description",
       "issue_update",
+      "slack_notification",
       "js_script",
       "js_install",
       "makefile",
+    ]);
+    const allowedMergedTypes = new Set([
+      "issue_update",
+      "slack_notification",
+      "script",
+      "ai_agent",
     ]);
     const list = Array.isArray(rawSteps) ? rawSteps : [];
     return list.map((raw, index) => {
       const stepNum = index + 1;
       const stepType = raw?.step_type;
+      if (isMergedSubWorkflow && !allowedMergedTypes.has(stepType)) {
+        throw new Error(
+          `Merged sub-workflow step ${stepNum} has unsupported step type '${stepType}'`,
+        );
+      }
       if (!allowedTypes.has(stepType)) {
         throw new Error(`Unsupported workflow step type: ${stepType}`);
       }
@@ -346,7 +359,7 @@ function tauriMockInitScript(initialSeed) {
         );
       }
       if (stepType === "issue_update") {
-        if (isSubWorkflow) {
+        if (isSubWorkflow && !isMergedSubWorkflow) {
           throw new Error(
             `Sub-workflow step ${stepNum} cannot be an Issue Update step`,
           );
@@ -357,6 +370,22 @@ function tauriMockInitScript(initialSeed) {
         ) {
           throw new Error(
             `Issue Update step ${stepNum} issue update target status cannot be empty`,
+          );
+        }
+      }
+      if (stepType === "slack_notification") {
+        if (!isMergedSubWorkflow) {
+          throw new Error(
+            `Slack Notification step ${stepNum} is only supported inside a merged sub-workflow`,
+          );
+        }
+        if (
+          !raw.slack_notification ||
+          !String(raw.slack_notification.channel_id ?? "").trim() ||
+          !String(raw.slack_notification.message_template ?? "").trim()
+        ) {
+          throw new Error(
+            `Slack Notification step ${stepNum} configuration is invalid`,
           );
         }
       }
@@ -480,6 +509,15 @@ function tauriMockInitScript(initialSeed) {
                   state,
                   workflowId,
                   prCfg.conflict_sub_workflow,
+                  true,
+                );
+              }
+              if (Array.isArray(prCfg.merged_sub_workflow)) {
+                prCfg.merged_sub_workflow = validateAndNormalizeSteps(
+                  state,
+                  workflowId,
+                  prCfg.merged_sub_workflow,
+                  true,
                   true,
                 );
               }

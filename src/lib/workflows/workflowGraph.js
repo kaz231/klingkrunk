@@ -9,6 +9,7 @@ import {
   makeIssueUpdate,
   makeManualSubWorkflow,
   makeSlackNotification,
+  MERGED_SUB_WORKFLOW_ALLOWED_STEP_TYPES,
   moveStepInList,
   parseScriptRetryLimit,
   validateIssueUpdate,
@@ -17,6 +18,7 @@ import {
   buildStepAddOptions,
   hasVisibleConflictSubWorkflow,
   hasVisibleFailureSubWorkflow,
+  hasVisibleMergedSubWorkflow,
   hasVisibleReviewSubWorkflow,
   isScriptStepType,
   isStepConfigValid,
@@ -27,6 +29,7 @@ import {
 export {
   hasVisibleConflictSubWorkflow,
   hasVisibleFailureSubWorkflow,
+  hasVisibleMergedSubWorkflow,
   hasVisibleReviewSubWorkflow,
   isProjectGithubHosting,
   isScriptStepType,
@@ -46,6 +49,7 @@ export const WORKFLOW_NODE_TYPE = Object.freeze({
   ISSUE_UPDATE: "workflow_issue_update",
   REVIEW_TRIGGER: "workflow_review_trigger",
   CONFLICT_TRIGGER: "workflow_conflict_trigger",
+  MERGED_TRIGGER: "workflow_merged_trigger",
   MANUAL_TRIGGER: "workflow_manual_trigger",
   FAILURE_TRIGGER: "workflow_failure_trigger",
   ADD_NODE: "workflow_add",
@@ -58,6 +62,8 @@ export const WORKFLOW_EDGE_TYPE = Object.freeze({
   REVIEW_SEQUENCE: "review_sequence",
   CONFLICT_BRANCH: "conflict_branch",
   CONFLICT_SEQUENCE: "conflict_sequence",
+  MERGED_BRANCH: "merged_branch",
+  MERGED_SEQUENCE: "merged_sequence",
   MANUAL_BRANCH: "manual_branch",
   MANUAL_SEQUENCE: "manual_sequence",
   FAILURE_BRANCH: "failure_branch",
@@ -87,6 +93,8 @@ export const SELECTED_NODE_KIND = Object.freeze({
   REVIEW_STEP: "review_step",
   CONFLICT_TRIGGER: "conflict_trigger",
   CONFLICT_STEP: "conflict_step",
+  MERGED_TRIGGER: "merged_trigger",
+  MERGED_STEP: "merged_step",
   MANUAL_TRIGGER: "manual_trigger",
   MANUAL_STEP: "manual_step",
   FAILURE_TRIGGER: "failure_trigger",
@@ -103,6 +111,7 @@ export const ADD_TARGET_KIND = Object.freeze({
   STEP: "step",
   REVIEW_END: "review_end",
   CONFLICT_END: "conflict_end",
+  MERGED_END: "merged_end",
   MANUAL_END: "manual_end",
   FAILURE_END: "failure_end",
 });
@@ -111,12 +120,14 @@ export const ADD_ELEMENT_KIND = Object.freeze({
   STEP: "step",
   REVIEW_STEP: "review_step",
   CONFLICT_STEP: "conflict_step",
+  MERGED_STEP: "merged_step",
   MANUAL_STEP: "manual_step",
   FAILURE_STEP: "failure_step",
   SLACK_NOTIFICATION: "slack_notification",
   ISSUE_UPDATE: "issue_update",
   REVIEW_SUB_WORKFLOW: "review_sub_workflow",
   CONFLICT_SUB_WORKFLOW: "conflict_sub_workflow",
+  MERGED_SUB_WORKFLOW: "merged_sub_workflow",
   MANUAL_SUB_WORKFLOW: "manual_sub_workflow",
   FAILURE_SUB_WORKFLOW: "failure_sub_workflow",
 });
@@ -148,6 +159,8 @@ const HORIZONTAL_EDGE_TYPES = new Set([
   WORKFLOW_EDGE_TYPE.REVIEW_SEQUENCE,
   WORKFLOW_EDGE_TYPE.CONFLICT_BRANCH,
   WORKFLOW_EDGE_TYPE.CONFLICT_SEQUENCE,
+  WORKFLOW_EDGE_TYPE.MERGED_BRANCH,
+  WORKFLOW_EDGE_TYPE.MERGED_SEQUENCE,
   WORKFLOW_EDGE_TYPE.MANUAL_BRANCH,
   WORKFLOW_EDGE_TYPE.MANUAL_SEQUENCE,
   WORKFLOW_EDGE_TYPE.FAILURE_BRANCH,
@@ -208,6 +221,24 @@ export function conflictStepNodeId(parentLocalKey, subLocalKey) {
 /** @param {string | number} parentLocalKey */
 export function addConflictNodeId(parentLocalKey) {
   return `add:conflict:${parentLocalKey}`;
+}
+
+/** @param {string | number} localKey */
+export function mergedTriggerNodeId(localKey) {
+  return `merged_trigger:${localKey}`;
+}
+
+/**
+ * @param {string | number} parentLocalKey
+ * @param {string | number} subLocalKey
+ */
+export function mergedStepNodeId(parentLocalKey, subLocalKey) {
+  return `merged_step:${parentLocalKey}:${subLocalKey}`;
+}
+
+/** @param {string | number} parentLocalKey */
+export function addMergedNodeId(parentLocalKey) {
+  return `add:merged:${parentLocalKey}`;
 }
 
 /**
@@ -563,10 +594,33 @@ export function buildWorkflowGraph({
                 conflictStepNodeId(step.localKey, subKey),
               badgePrefix: "C",
               isConflictSubWorkflow: true,
+              isMergedSubWorkflow: false,
               addId: addConflictNodeId(step.localKey),
               addTargetKind: ADD_TARGET_KIND.CONFLICT_END,
               addAriaLabel: `Add conflict sub-workflow step to ${summary.title}`,
               addTestId: "workflow-add-node-conflict",
+            },
+          ]
+        : []),
+      ...(hasVisibleMergedSubWorkflow(step)
+        ? [
+            {
+              subSteps: Array.isArray(step.mergedSubWorkflow)
+                ? step.mergedSubWorkflow
+                : [],
+              triggerId: mergedTriggerNodeId(step.localKey),
+              triggerType: WORKFLOW_NODE_TYPE.MERGED_TRIGGER,
+              branchEdgeType: WORKFLOW_EDGE_TYPE.MERGED_BRANCH,
+              sequenceEdgeType: WORKFLOW_EDGE_TYPE.MERGED_SEQUENCE,
+              stepIdFn: /** @param {string} subKey */ (subKey) =>
+                mergedStepNodeId(step.localKey, subKey),
+              badgePrefix: "G",
+              isConflictSubWorkflow: false,
+              isMergedSubWorkflow: true,
+              addId: addMergedNodeId(step.localKey),
+              addTargetKind: ADD_TARGET_KIND.MERGED_END,
+              addAriaLabel: `Add merged sub-workflow step to ${summary.title}`,
+              addTestId: "workflow-add-node-merged",
             },
           ]
         : []),
@@ -616,7 +670,8 @@ export function buildWorkflowGraph({
             totalSteps: subSteps.length,
             badge: `${spec.badgePrefix}${j + 1}`,
             isSubWorkflow: true,
-            isConflictSubWorkflow: spec.isConflictSubWorkflow,
+            isConflictSubWorkflow: Boolean(spec.isConflictSubWorkflow),
+            isMergedSubWorkflow: Boolean(spec.isMergedSubWorkflow),
             parentLocalKey: step.localKey,
             summary: subSummary,
           },
@@ -1114,6 +1169,7 @@ export function buildWorkflowGraph({
  * @param {{
  *   includeCreatePr: boolean,
  *   includePrSubWorkflowSteps?: boolean,
+ *   mergedOnly?: boolean,
  *   project?: Record<string, any> | null,
  *   context?: Record<string, any>,
  *   kind?: string,
@@ -1122,6 +1178,7 @@ export function buildWorkflowGraph({
 function buildStepOptions({
   includeCreatePr,
   includePrSubWorkflowSteps = true,
+  mergedOnly = false,
   project = null,
   context = {},
   kind = includeCreatePr ? ADD_ELEMENT_KIND.STEP : ADD_ELEMENT_KIND.REVIEW_STEP,
@@ -1129,6 +1186,7 @@ function buildStepOptions({
   return buildStepAddOptions({
     includeCreatePr,
     includePrSubWorkflowSteps,
+    mergedOnly,
     project,
     context,
     kind,
@@ -1205,6 +1263,25 @@ export function getAddableOptionsForTarget({
         project,
         context,
         kind: ADD_ELEMENT_KIND.CONFLICT_STEP,
+      }),
+      attachmentOptions: [],
+    };
+  }
+
+  if (target.kind === ADD_TARGET_KIND.MERGED_END) {
+    const parentStep = steps.find((s) => s.localKey === target.parentLocalKey);
+    const parentTitle = parentStep
+      ? summarizeWorkflowStep(parentStep, { project, context }).title
+      : "Pull Request";
+    return {
+      title: "Add Merged Sub-Workflow Step",
+      description: `Choose a step to run once "${parentTitle}" is merged.`,
+      stepOptions: buildStepOptions({
+        includeCreatePr: false,
+        mergedOnly: true,
+        project,
+        context,
+        kind: ADD_ELEMENT_KIND.MERGED_STEP,
       }),
       attachmentOptions: [],
     };
@@ -1317,6 +1394,20 @@ export function getAddableOptionsForTarget({
         description:
           "Run a sub-workflow branch when merge conflicts are detected on the open PR.",
         badgeVariant: BADGE_VARIANT.WARNING,
+      });
+    }
+
+    if (
+      step.stepType === WORKFLOW_STEP_TYPE.CREATE_PULL_REQUEST &&
+      !hasVisibleMergedSubWorkflow(step)
+    ) {
+      attachmentOptions.push({
+        id: "attach:merged_sub_workflow",
+        kind: ADD_ELEMENT_KIND.MERGED_SUB_WORKFLOW,
+        label: "PR Merged Sub-Workflow",
+        description:
+          "Run a sub-workflow branch once when the pull request is merged.",
+        badgeVariant: BADGE_VARIANT.SUCCESS,
       });
     }
 
@@ -1449,6 +1540,27 @@ export function applyAddOption({ steps = [], target, option, context = {} }) {
     };
   }
 
+  if (option.kind === ADD_ELEMENT_KIND.MERGED_STEP) {
+    if (!MERGED_SUB_WORKFLOW_ALLOWED_STEP_TYPES.has(option.stepType)) {
+      return { steps: safeSteps, selectedNodeId: null };
+    }
+    const parentIdx = safeSteps.findIndex(
+      (s) => s.localKey === target.parentLocalKey,
+    );
+    if (parentIdx < 0) return { steps: safeSteps, selectedNodeId: null };
+    const parent = safeSteps[parentIdx];
+    const newSubStep = createWorkflowStep(option.stepType, context);
+    safeSteps[parentIdx] = {
+      ...parent,
+      mergedSubWorkflowEnabled: true,
+      mergedSubWorkflow: [...(parent.mergedSubWorkflow ?? []), newSubStep],
+    };
+    return {
+      steps: safeSteps,
+      selectedNodeId: mergedStepNodeId(parent.localKey, newSubStep.localKey),
+    };
+  }
+
   if (option.kind === ADD_ELEMENT_KIND.MANUAL_STEP) {
     if (
       option.stepType === WORKFLOW_STEP_TYPE.CREATE_PULL_REQUEST ||
@@ -1567,6 +1679,20 @@ export function applyAddOption({ steps = [], target, option, context = {} }) {
       return {
         steps: safeSteps,
         selectedNodeId: conflictTriggerNodeId(step.localKey),
+      };
+    }
+
+    if (
+      option.kind === ADD_ELEMENT_KIND.MERGED_SUB_WORKFLOW &&
+      step.stepType === WORKFLOW_STEP_TYPE.CREATE_PULL_REQUEST
+    ) {
+      safeSteps[idx] = {
+        ...step,
+        mergedSubWorkflowEnabled: true,
+      };
+      return {
+        steps: safeSteps,
+        selectedNodeId: mergedTriggerNodeId(step.localKey),
       };
     }
 
@@ -1768,6 +1894,66 @@ export function resolveSelectedNode(form, selectedNodeId) {
       }
     }
 
+    if (
+      hasVisibleMergedSubWorkflow(step) &&
+      selectedNodeId === mergedTriggerNodeId(step.localKey)
+    ) {
+      return {
+        kind: SELECTED_NODE_KIND.MERGED_TRIGGER,
+        nodeId: selectedNodeId,
+        step,
+        index: i,
+      };
+    }
+    const mergedSteps = Array.isArray(step.mergedSubWorkflow)
+      ? step.mergedSubWorkflow
+      : [];
+    for (let j = 0; j < mergedSteps.length; j += 1) {
+      const subStep = mergedSteps[j];
+      if (
+        selectedNodeId === mergedStepNodeId(step.localKey, subStep.localKey)
+      ) {
+        return {
+          kind: SELECTED_NODE_KIND.MERGED_STEP,
+          nodeId: selectedNodeId,
+          parentStep: step,
+          parentIndex: i,
+          step: subStep,
+          index: j,
+        };
+      }
+      if (
+        subStep.slackNotification &&
+        selectedNodeId === slackNodeId(subStep.localKey)
+      ) {
+        return {
+          kind: SELECTED_NODE_KIND.SLACK,
+          nodeId: selectedNodeId,
+          parentStep: step,
+          parentIndex: i,
+          isMergedSubWorkflow: true,
+          step: subStep,
+          index: j,
+          subStepIndex: j,
+        };
+      }
+      if (
+        subStep.issueUpdate &&
+        selectedNodeId === issueUpdateNodeId(subStep.localKey)
+      ) {
+        return {
+          kind: SELECTED_NODE_KIND.ISSUE_UPDATE,
+          nodeId: selectedNodeId,
+          parentStep: step,
+          parentIndex: i,
+          isMergedSubWorkflow: true,
+          step: subStep,
+          index: j,
+          subStepIndex: j,
+        };
+      }
+    }
+
     const manualSubWorkflows = Array.isArray(step.manualSubWorkflows)
       ? step.manualSubWorkflows
       : [];
@@ -1918,6 +2104,7 @@ export function getSelectedNodeTitle(
     case SELECTED_NODE_KIND.STEP:
     case SELECTED_NODE_KIND.REVIEW_STEP:
     case SELECTED_NODE_KIND.CONFLICT_STEP:
+    case SELECTED_NODE_KIND.MERGED_STEP:
     case SELECTED_NODE_KIND.MANUAL_STEP:
     case SELECTED_NODE_KIND.FAILURE_STEP:
       return summarizeWorkflowStep(selected.step, { project, context }).title;
@@ -1931,6 +2118,8 @@ export function getSelectedNodeTitle(
       return "Failure Sub-Workflow";
     case SELECTED_NODE_KIND.CONFLICT_TRIGGER:
       return "Merge Conflict Sub-Workflow";
+    case SELECTED_NODE_KIND.MERGED_TRIGGER:
+      return "PR Merged Sub-Workflow";
     case SELECTED_NODE_KIND.MANUAL_TRIGGER:
       return (
         String(selected.manualSubWorkflow?.name ?? "").trim() ||
@@ -2103,6 +2292,80 @@ export function removeConflictSubWorkflowInList(steps, parentIndex) {
       ...s,
       conflictSubWorkflow: [],
       conflictSubWorkflowEnabled: false,
+    };
+  });
+}
+
+/**
+ * @param {Array<Record<string, any>>} steps
+ * @param {number} parentIndex
+ * @param {number} subIndex
+ * @param {Record<string, any>} patch
+ */
+export function updateMergedStepInList(steps, parentIndex, subIndex, patch) {
+  return steps.map((s, i) => {
+    if (i !== parentIndex) return s;
+    /** @type {Array<Record<string, any>>} */
+    const subSteps = Array.isArray(s.mergedSubWorkflow)
+      ? s.mergedSubWorkflow
+      : [];
+    const nextSub = subSteps.map((sub, j) =>
+      j === subIndex ? { ...sub, ...patch } : sub,
+    );
+    return { ...s, mergedSubWorkflow: nextSub };
+  });
+}
+
+/**
+ * @param {Array<Record<string, any>>} steps
+ * @param {number} parentIndex
+ * @param {number} subIndex
+ * @param {number} delta
+ */
+export function moveMergedStepInList(steps, parentIndex, subIndex, delta) {
+  return steps.map((s, i) => {
+    if (i !== parentIndex) return s;
+    return {
+      ...s,
+      mergedSubWorkflow: moveStepInList(
+        s.mergedSubWorkflow ?? [],
+        subIndex,
+        delta,
+      ),
+    };
+  });
+}
+
+/**
+ * @param {Array<Record<string, any>>} steps
+ * @param {number} parentIndex
+ * @param {number} subIndex
+ */
+export function removeMergedStepFromList(steps, parentIndex, subIndex) {
+  return steps.map((s, i) => {
+    if (i !== parentIndex) return s;
+    /** @type {Array<Record<string, any>>} */
+    const subSteps = Array.isArray(s.mergedSubWorkflow)
+      ? s.mergedSubWorkflow
+      : [];
+    return {
+      ...s,
+      mergedSubWorkflow: subSteps.filter((_, j) => j !== subIndex),
+    };
+  });
+}
+
+/**
+ * @param {Array<Record<string, any>>} steps
+ * @param {number} parentIndex
+ */
+export function removeMergedSubWorkflowInList(steps, parentIndex) {
+  return steps.map((s, i) => {
+    if (i !== parentIndex) return s;
+    return {
+      ...s,
+      mergedSubWorkflow: [],
+      mergedSubWorkflowEnabled: false,
     };
   });
 }
@@ -2369,6 +2632,14 @@ export function updateSelectedNodeStepInList(steps, selected, patch) {
       patch,
     );
   }
+  if (selected.kind === SELECTED_NODE_KIND.MERGED_STEP) {
+    return updateMergedStepInList(
+      steps,
+      selected.parentIndex,
+      selected.index,
+      patch,
+    );
+  }
   if (selected.subStepIndex !== null && selected.subStepIndex !== undefined) {
     if (selected.manualIndex !== null && selected.manualIndex !== undefined) {
       return updateManualStepInList(
@@ -2389,6 +2660,14 @@ export function updateSelectedNodeStepInList(steps, selected, patch) {
     }
     if (selected.isConflictSubWorkflow) {
       return updateConflictStepInList(
+        steps,
+        selected.parentIndex,
+        selected.subStepIndex,
+        patch,
+      );
+    }
+    if (selected.isMergedSubWorkflow) {
+      return updateMergedStepInList(
         steps,
         selected.parentIndex,
         selected.subStepIndex,
@@ -2446,6 +2725,14 @@ export function moveSelectedNodeStepInList(steps, selected, delta) {
       delta,
     );
   }
+  if (selected.kind === SELECTED_NODE_KIND.MERGED_STEP) {
+    return moveMergedStepInList(
+      steps,
+      selected.parentIndex,
+      selected.index,
+      delta,
+    );
+  }
   return moveStepInList(steps, selected.index, delta);
 }
 
@@ -2480,6 +2767,13 @@ export function removeSelectedNodeStepFromList(steps, selected) {
   }
   if (selected.kind === SELECTED_NODE_KIND.CONFLICT_STEP) {
     return removeConflictStepFromList(
+      steps,
+      selected.parentIndex,
+      selected.index,
+    );
+  }
+  if (selected.kind === SELECTED_NODE_KIND.MERGED_STEP) {
+    return removeMergedStepFromList(
       steps,
       selected.parentIndex,
       selected.index,

@@ -2084,4 +2084,106 @@ describe("CWD helpers, previews, and form utilities", () => {
       }),
     ).toBe(false);
   });
+
+  it("loads, validates, and serializes merged_sub_workflow on create_pull_request steps", () => {
+    const validHydrated = loadWorkflowSteps([
+      {
+        step_type: "create_pull_request",
+        label: "Open PR",
+        create_pr_config: {
+          prompt: "Open PR",
+          agent: "claude",
+          model: "claude-sonnet-4-5",
+          merged_sub_workflow: [
+            {
+              step_type: "issue_update",
+              label: "Close Issue",
+              issue_update: {
+                status: "Done",
+                assign_to_me: false,
+                skip_if_failed: false,
+                status_condition: "",
+              },
+            },
+            {
+              step_type: "slack_notification",
+              label: "Announce Merge",
+              slack_notification: {
+                channel_id: "C-RELEASE",
+                message_template: "PR {pr_url} merged!",
+              },
+            },
+            {
+              step_type: "script",
+              label: "Cleanup",
+              command: "echo cleaned",
+            },
+            {
+              step_type: "ai_agent",
+              label: "Release notes",
+              config: {
+                agent: "claude",
+                model: "claude-sonnet-4-5",
+                permission_mode: "default",
+                sandbox: false,
+                interactive: false,
+                prompt: "Summarize {pr_title}",
+              },
+            },
+          ],
+        },
+      },
+    ]);
+
+    expect(
+      canSaveWorkflow({
+        name: "Merged Flow",
+        branchTemplate: "{key}",
+        steps: validHydrated,
+      }),
+    ).toBe(true);
+
+    const serialized = serializeWorkflowSteps(validHydrated);
+    expect(serialized[0].create_pr_config.merged_sub_workflow).toHaveLength(4);
+    expect(
+      serialized[0].create_pr_config.merged_sub_workflow.map(
+        (s) => s.step_type,
+      ),
+    ).toEqual(["issue_update", "slack_notification", "script", "ai_agent"]);
+    expect(
+      serialized[0].create_pr_config.merged_sub_workflow[1].slack_notification,
+    ).toEqual({
+      channel_id: "C-RELEASE",
+      message_template: "PR {pr_url} merged!",
+    });
+
+    const invalidTypeHydrated = loadWorkflowSteps([
+      {
+        step_type: "create_pull_request",
+        label: "Open PR",
+        create_pr_config: {
+          prompt: "Open PR",
+          agent: "claude",
+          model: "claude-sonnet-4-5",
+          merged_sub_workflow: [
+            {
+              step_type: "commit_push",
+              label: "Push",
+              commit_push_config: {
+                message_template: "msg",
+                agent: "local",
+              },
+            },
+          ],
+        },
+      },
+    ]);
+    expect(
+      canSaveWorkflow({
+        name: "Merged Flow",
+        branchTemplate: "{key}",
+        steps: invalidTypeHydrated,
+      }),
+    ).toBe(false);
+  });
 });

@@ -1,11 +1,12 @@
 use crate::db::{self, PrStatusRecord, TrackedPrTarget};
 use crate::github_mcp;
 use crate::workflow_runner::{
-    find_task_pr_step_conflict_sub_workflow, find_task_pr_step_sub_workflow, review_step_key,
+    find_task_pr_step_conflict_sub_workflow, find_task_pr_step_merged_sub_workflow,
+    find_task_pr_step_sub_workflow, review_step_key,
 };
 use crate::workflow_spec::{
-    PrConflictStepConfig, PrReviewComment, PrReviewStepConfig, REVIEW_TYPE_COMMENTS,
-    REVIEW_TYPE_REQUEST_CHANGES, STEP_TYPE_PR_CONFLICT,
+    PrConflictStepConfig, PrMergedStepConfig, PrReviewComment, PrReviewStepConfig,
+    REVIEW_TYPE_COMMENTS, REVIEW_TYPE_REQUEST_CHANGES, STEP_TYPE_PR_CONFLICT, STEP_TYPE_PR_MERGED,
 };
 use reqwest::StatusCode;
 use reqwest::header::{
@@ -117,6 +118,13 @@ pub trait PrNotificationSink: Send + Sync {
         &self,
         _task_id: i64,
         _conflict: PrConflictStepConfig,
+    ) -> Result<bool, String> {
+        Ok(false)
+    }
+    fn trigger_pr_merged_sub_workflow(
+        &self,
+        _task_id: i64,
+        _merged: PrMergedStepConfig,
     ) -> Result<bool, String> {
         Ok(false)
     }
@@ -306,6 +314,7 @@ pub struct PrPollerState {
     details_cache: Arc<Mutex<HashMap<i64, CachedPrDetails>>>,
     latest_head_sha_by_task: Arc<Mutex<HashMap<i64, String>>>,
     triggered_conflict_sha_by_task: Arc<Mutex<HashMap<i64, String>>>,
+    triggered_merged_pr_by_task: Arc<Mutex<HashMap<i64, String>>>,
 }
 
 impl Default for PrPollerState {
@@ -322,6 +331,23 @@ impl PrPollerState {
             details_cache: Arc::new(Mutex::new(HashMap::new())),
             latest_head_sha_by_task: Arc::new(Mutex::new(HashMap::new())),
             triggered_conflict_sha_by_task: Arc::new(Mutex::new(HashMap::new())),
+            triggered_merged_pr_by_task: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+
+    pub fn has_triggered_merged_pr(&self, task_id: i64, pr_url: &str) -> bool {
+        let trimmed = pr_url.trim();
+        self.triggered_merged_pr_by_task
+            .lock()
+            .ok()
+            .and_then(|guard| guard.get(&task_id).cloned())
+            .is_some_and(|recorded| recorded.eq_ignore_ascii_case(trimmed))
+    }
+
+    pub fn record_triggered_merged_pr(&self, task_id: i64, pr_url: &str) {
+        let trimmed = pr_url.trim();
+        if let Ok(mut guard) = self.triggered_merged_pr_by_task.lock() {
+            guard.insert(task_id, trimmed.to_string());
         }
     }
 
@@ -979,14 +1005,17 @@ pub async fn poll_single_pr(
         }
     };
 
+    let merged_at = pr_json
+        .get("merged_at")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
     let merged = pr_json
         .get("merged")
         .and_then(|v| v.as_bool())
         .unwrap_or(false)
-        || pr_json
-            .get("merged_at")
-            .map(|v| !v.is_null())
-            .unwrap_or(false);
+        || merged_at.is_some();
     let raw_state = pr_json
         .get("state")
         .and_then(|v| v.as_str())
@@ -1166,6 +1195,22 @@ pub async fn poll_single_pr(
         &next_record,
         pr_title.as_deref(),
     );
+
+    if is_merged {
+        detect_and_trigger_pr_merged_sub_workflow(
+            repo_store,
+            poller_state,
+            sink,
+            target.task_id,
+            &target.pr_url,
+            pull_number,
+            base_branch.as_deref(),
+            head_branch.as_deref(),
+            pr_title.as_deref(),
+            pr_body.as_deref(),
+            merged_at.as_deref(),
+        );
+    }
 
     if next_record.pr_state == "open" && !next_record.merged {
         if let Some(sha) = next_record.head_sha.as_deref() {
@@ -1506,6 +1551,97 @@ fn detect_and_trigger_pr_conflict_sub_workflow(
         Err(err) => {
             eprintln!(
                 "[pr_poller] failed to trigger conflict sub-workflow for task {task_id} sha {trimmed_sha}: {err}"
+            );
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn detect_and_trigger_pr_merged_sub_workflow(
+    repo_store: &dyn PrPollerRepo,
+    poller_state: &PrPollerState,
+    sink: &dyn PrNotificationSink,
+    task_id: i64,
+    pr_url: &str,
+    pull_number: u64,
+    base_branch: Option<&str>,
+    head_branch: Option<&str>,
+    pr_title: Option<&str>,
+    pr_body: Option<&str>,
+    merged_at: Option<&str>,
+) {
+    let trimmed_url = pr_url.trim();
+    if poller_state.has_triggered_merged_pr(task_id, trimmed_url) {
+        return;
+    }
+
+    let existing_steps = match repo_store.list_task_steps(task_id) {
+        Ok(steps) => steps,
+        Err(err) => {
+            eprintln!("[pr_poller] failed to list task steps for task {task_id}: {err}");
+            return;
+        }
+    };
+    let Some((parent_step_key, configured_base, _sub_steps)) =
+        find_task_pr_step_merged_sub_workflow(&existing_steps)
+    else {
+        return;
+    };
+
+    let already_recorded = existing_steps.iter().any(|step| {
+        if step.step_type != STEP_TYPE_PR_MERGED {
+            return false;
+        }
+        if trimmed_url.is_empty() {
+            return true;
+        }
+        step.config_json
+            .as_deref()
+            .and_then(|raw| serde_json::from_str::<PrMergedStepConfig>(raw).ok())
+            .is_none_or(|cfg| {
+                cfg.pr_url.trim().is_empty() || cfg.pr_url.trim().eq_ignore_ascii_case(trimmed_url)
+            })
+    });
+    if already_recorded {
+        poller_state.record_triggered_merged_pr(task_id, trimmed_url);
+        return;
+    }
+
+    let resolved_base = base_branch
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            configured_base
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        })
+        .unwrap_or("main")
+        .to_string();
+
+    let merged_cfg = PrMergedStepConfig {
+        parent_step_key,
+        merged_run_id: 0,
+        pr_url: trimmed_url.to_string(),
+        pr_number: pull_number,
+        pr_title: pr_title.unwrap_or("").trim().to_string(),
+        pr_body: pr_body.unwrap_or("").to_string(),
+        base_branch: resolved_base,
+        head_branch: head_branch.unwrap_or("").trim().to_string(),
+        merged_at: merged_at
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string),
+    };
+
+    match sink.trigger_pr_merged_sub_workflow(task_id, merged_cfg) {
+        Ok(true) => {
+            poller_state.record_triggered_merged_pr(task_id, trimmed_url);
+        }
+        Ok(false) => {}
+        Err(err) => {
+            eprintln!(
+                "[pr_poller] failed to trigger merged sub-workflow for task {task_id} pr {trimmed_url}: {err}"
             );
         }
     }
@@ -3791,6 +3927,7 @@ mod tests {
             }],
             manual_sub_workflows: Vec::new(),
             conflict_sub_workflow: Vec::new(),
+            merged_sub_workflow: Vec::new(),
         };
         db::upsert_task_step_with_config(
             &conn,
@@ -4474,6 +4611,7 @@ mod tests {
                 retry_limit: None,
                 failure_sub_workflow: Vec::new(),
             }],
+            merged_sub_workflow: Vec::new(),
         };
         db::upsert_task_step_with_config(
             &conn,
