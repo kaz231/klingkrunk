@@ -479,7 +479,6 @@
     {localBranches}
     {pullStatus}
     {checkingSync}
-    {canOpenTerminal}
     {switchingBranch}
     {pullingBranch}
     {gitActionError}
@@ -488,7 +487,6 @@
     {onBack}
     {onOpenWorkflows}
     {onOpenFolder}
-    onOpenTerminal={() => terminalsStore.openProjectTerminalTab(project)}
     onSwitchBranch={handleBranchSwitch}
     onPullBranch={handlePullClick}
     onDeleteProject={handleDeleteProject}
@@ -603,7 +601,7 @@
           </h2>
           <p class="mt-ui-1 text-ui-xs text-text-muted">
             Open workflows to configure task automation, or launch terminal
-            sessions in this project directory from the header or tab bar.
+            sessions in this project directory from the tab bar.
           </p>
         </section>
       </div>

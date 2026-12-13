@@ -4,15 +4,12 @@ export class ProjectPageView {
     this.root = page.getByTestId("project-page");
     this.header = this.root.locator("header");
     this.backToProjectsButton = this.header.getByRole("button", {
-      name: "Projects",
+      name: "Back to projects",
       exact: true,
     });
     this.openWorkflowsButton = this.header.getByRole("button", {
       name: "Open Workflows",
       exact: true,
-    });
-    this.openTerminalButton = this.header.getByRole("button", {
-      name: "Open Terminal in Project Directory",
     });
     this.nameValue = this.header.getByTestId("project-page-name");
     this.pathValue = this.header.getByTestId("project-page-path");
@@ -172,10 +169,6 @@ export class ProjectPageView {
 
   async openWorkflows() {
     await this.openWorkflowsButton.click();
-  }
-
-  async openTerminal() {
-    await this.openTerminalButton.click();
   }
 
   async openFolder() {

@@ -11,6 +11,7 @@ import {
   CodeBracketIcon,
   ExternalLinkIcon,
   IssueSpecIcon,
+  ListBulletIcon,
   RefreshIcon,
   SearchIcon,
 } from "$lib/ui";
@@ -64,6 +65,7 @@ describe("UI icons", () => {
       [SearchIcon, "0 0 20 20", "search-icon"],
       [ExternalLinkIcon, "0 0 20 20", "external-link-icon"],
       [IssueSpecIcon, "0 0 20 20", "issue-spec-icon"],
+      [ListBulletIcon, "0 0 20 20", "list-bullet-icon"],
       [ClaudeIcon, "0 0 24 24", "claude-icon"],
       [AntigravityIcon, "0 0 24 24", "antigravity-icon"],
     ]) {

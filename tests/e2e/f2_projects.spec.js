@@ -300,17 +300,73 @@ test.describe("Tier 1 — F2 Projects Management Core Flows", () => {
     await app.projects.openProject("klingkrunk");
 
     await expect(app.projectPage.heading("klingkrunk")).toBeVisible();
+    await expect(app.projectPage.backToProjectsButton).toBeVisible();
+    await expect(
+      app.projectPage.header.getByRole("button", {
+        name: "Projects",
+        exact: true,
+      }),
+    ).toHaveCount(0);
+    await expect(
+      app.projectPage.header.getByRole("button", { name: /Terminal/ }),
+    ).toHaveCount(0);
     await expect(app.projectPage.nameValue).toHaveText("klingkrunk");
     await expect(app.projectPage.pathValue).toHaveText(
       "/Users/dev/Projects/klingkrunk",
     );
     await expect(app.projectPage.branchValue).toHaveText("main");
-    await expect(app.projectPage.openTerminalButton).toBeVisible();
+    await expect(app.projectPage.syncButton).toBeVisible();
+
+    const headerGeometry = await app.projectPage.header.evaluate((header) => {
+      const back = header.querySelector('[data-testid="project-page-back"]');
+      const name = header.querySelector('[data-testid="project-page-name"]');
+      const branch = header.querySelector(
+        '[data-testid="project-page-branch"]',
+      );
+      const sync = header.querySelector(
+        '[data-testid="project-page-pull-branch"]',
+      );
+      const backRect = back.getBoundingClientRect();
+      const nameRect = name.getBoundingClientRect();
+      const branchRect = branch.getBoundingClientRect();
+      const syncRect = sync.getBoundingClientRect();
+      const breadcrumbText = back.parentElement?.textContent ?? "";
+      return {
+        breadcrumbHasSlash: breadcrumbText.includes("/"),
+        backLeftOfName: backRect.right <= nameRect.left,
+        nameLeftOfBranch: nameRect.right <= branchRect.left,
+        branchLeftOfSync: branchRect.right <= syncRect.left,
+        backCenterY: (backRect.top + backRect.bottom) / 2,
+        nameCenterY: (nameRect.top + nameRect.bottom) / 2,
+        branchCenterY: (branchRect.top + branchRect.bottom) / 2,
+        syncCenterY: (syncRect.top + syncRect.bottom) / 2,
+      };
+    });
+    expect(headerGeometry.breadcrumbHasSlash).toBe(true);
+    expect(headerGeometry.backLeftOfName).toBe(true);
+    expect(headerGeometry.nameLeftOfBranch).toBe(true);
+    expect(headerGeometry.branchLeftOfSync).toBe(true);
+    expect(
+      Math.abs(headerGeometry.backCenterY - headerGeometry.nameCenterY),
+    ).toBeLessThan(12);
+    expect(
+      Math.abs(headerGeometry.branchCenterY - headerGeometry.nameCenterY),
+    ).toBeLessThan(12);
+    expect(
+      Math.abs(headerGeometry.syncCenterY - headerGeometry.nameCenterY),
+    ).toBeLessThan(12);
+
     await expect(app.projectPage.overviewTab).toHaveAttribute(
       "aria-selected",
       "true",
     );
     await expect(app.projectPage.overviewPanel).toBeVisible();
+    await expect(app.projectPage.overviewPanel).toContainText(
+      "from the tab bar.",
+    );
+    await expect(app.projectPage.overviewPanel).not.toContainText(
+      "header or tab bar",
+    );
 
     await app.projectPage.openFolder();
     await expect
@@ -363,8 +419,8 @@ test.describe("Tier 1 — F2 Projects Management Core Flows", () => {
     await app.sidebar.openProjects();
     await app.projects.openProject("beta-lib");
 
-    // Open first terminal from the project header
-    await app.projectPage.openTerminal();
+    // Open first terminal from the tab bar + menu
+    await app.projectPage.openNewTerminalTab();
     await expect
       .poll(async () => (await app.getCalls("spawn_terminal")).length)
       .toBe(1);
@@ -445,8 +501,8 @@ test.describe("Tier 1 — F2 Projects Management Core Flows", () => {
     );
     await expect(app.projectPage.overviewPanel).toBeVisible();
 
-    // Open a new terminal tab and delete beta-lib from ProjectPage ActionMenu -> returns to Projects and cleans up terminal
-    await app.projectPage.openTerminal();
+    // Open a new terminal tab from the tab bar + menu and delete beta-lib from ProjectPage ActionMenu -> returns to Projects and cleans up terminal
+    await app.projectPage.openNewTerminalTab();
     await expect
       .poll(async () => (await app.getCalls("spawn_terminal")).length)
       .toBe(3);
@@ -1107,6 +1163,23 @@ test.describe("Tier 2 — F2 Projects Boundary & Error Cases", () => {
     await expect(app.projectPage.branchValue).toHaveText(
       "Not a git repository",
     );
+    const nonRepoGeometry = await app.projectPage.header.evaluate((header) => {
+      const name = header.querySelector('[data-testid="project-page-name"]');
+      const branch = header.querySelector(
+        '[data-testid="project-page-branch"]',
+      );
+      const nameRect = name.getBoundingClientRect();
+      const branchRect = branch.getBoundingClientRect();
+      return {
+        nameLeftOfBranch: nameRect.right <= branchRect.left,
+        verticalDiff: Math.abs(
+          (nameRect.top + nameRect.bottom) / 2 -
+            (branchRect.top + branchRect.bottom) / 2,
+        ),
+      };
+    });
+    expect(nonRepoGeometry.nameLeftOfBranch).toBe(true);
+    expect(nonRepoGeometry.verticalDiff).toBeLessThan(12);
   });
 
   test("T2.8 Project issue source selector persists, filters New Task dialog, and handles save errors", async ({
