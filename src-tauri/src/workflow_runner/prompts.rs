@@ -15,7 +15,7 @@ pub(crate) const DEFAULT_UPDATE_PR_DESCRIPTION_PROMPT: &str = "Update the existi
 pub enum BlackboardScope {
     /// Main workflow: `workflow`, `task`, and all recorded `steps.*` entries.
     Full,
-    /// Sub-workflow: `workflow`, `task`, and only the specified parent step namespaces under `steps.*`.
+    /// Sub-workflow: `workflow`, `task`, and only the specified parent/triggering step namespaces under `steps.*`.
     SubWorkflow { parent_step_keys: Vec<String> },
 }
 
@@ -78,11 +78,7 @@ fn resolve_blackboard_path<'a>(
                 return None;
             }
             let record = blackboard.steps.get(step_key)?;
-            match field {
-                "name" => Some(record.name.as_str()),
-                "output" => Some(record.output.as_str()),
-                _ => None,
-            }
+            record.resolve_field(field)
         }
         _ => None,
     }
@@ -528,6 +524,23 @@ pub fn format_pr_conflict_context(conflict: &crate::workflow_spec::PrConflictSte
     lines.join("\n")
 }
 
+/// Formats PR conflict context together with any detected conflicting file paths.
+pub fn format_pr_conflict_status(
+    conflict: &crate::workflow_spec::PrConflictStepConfig,
+    conflicting_files: &[String],
+) -> String {
+    let context = format_pr_conflict_context(conflict);
+    if conflicting_files.is_empty() {
+        return context;
+    }
+    let files_list = conflicting_files
+        .iter()
+        .map(|file| format!("- {file}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    format!("{context}\n\nConflicting files:\n{files_list}")
+}
+
 /// Renders the conflict sub-workflow `{conflict_context}` placeholder into a template string.
 pub fn render_pr_conflict_placeholders(
     template: &str,
@@ -666,7 +679,10 @@ pub(crate) fn sanitize_pr_description_response(raw: &str) -> Result<String, Stri
 
 #[cfg(test)]
 mod tests {
-    use super::super::blackboard::{Blackboard, StepRecord, TaskContext, WorkflowContext};
+    use super::super::blackboard::{
+        Blackboard, CodeReviewEventRecord, PrConflictEventRecord, PrMergedEventRecord, StepRecord,
+        TaskContext, WorkflowContext,
+    };
     use super::super::test_fixtures::make_test_task;
     use super::{
         BlackboardScope, DEFAULT_COMMIT_SUMMARY_PROMPT, MAX_COMMIT_DESC_CHARS,
@@ -1128,6 +1144,81 @@ Hope this helps!"#;
         assert_eq!(
             super::render_pr_conflict_placeholders("No placeholder", &conflict),
             "No placeholder"
+        );
+    }
+
+    #[test]
+    fn test_render_blackboard_placeholders_resolves_pr_event_fields_and_respects_sub_workflow_scope()
+     {
+        let mut bb = make_test_blackboard();
+        bb.write_path(
+            "steps.create_pull_request_1",
+            StepRecord {
+                name: "Create Pull Request".to_string(),
+                output: "https://github.com/acme/web/pull/99".to_string(),
+            },
+        )
+        .unwrap();
+        bb.write_path(
+            "steps.pr_conflict_event_1",
+            PrConflictEventRecord {
+                target_branch: "main".to_string(),
+                status: "Target branch: main\n\nConflicting files:\n- src/auth.rs".to_string(),
+            },
+        )
+        .unwrap();
+        bb.write_path("steps.pr_merged_event_1", PrMergedEventRecord {})
+            .unwrap();
+        bb.write_path(
+            "steps.code_review_event_1",
+            CodeReviewEventRecord {
+                output: "Review summary by @alice:\nPlease add tests".to_string(),
+            },
+        )
+        .unwrap();
+        bb.write_path(
+            "steps.code_review_event_2",
+            CodeReviewEventRecord {
+                output: "Review summary by @bob:\nLGTM".to_string(),
+            },
+        )
+        .unwrap();
+
+        let full_tpl = concat!(
+            "Target={steps.pr_conflict_event_1.target_branch}\n",
+            "Status={steps.pr_conflict_event_1.status}\n",
+            "Review={steps.code_review_event_1.output}\n",
+            "MergedMissing={steps.pr_merged_event_1.output}\n",
+            "ConflictMissing={steps.pr_conflict_event_1.output}\n",
+            "ReviewMissingName={steps.code_review_event_1.name}"
+        );
+        let full_out = render_blackboard_placeholders(full_tpl, &bb, &BlackboardScope::Full);
+        assert_eq!(
+            full_out,
+            concat!(
+                "Target=main\n",
+                "Status=Target branch: main\n\nConflicting files:\n- src/auth.rs\n",
+                "Review=Review summary by @alice:\nPlease add tests\n",
+                "MergedMissing={steps.pr_merged_event_1.output}\n",
+                "ConflictMissing={steps.pr_conflict_event_1.output}\n",
+                "ReviewMissingName={steps.code_review_event_1.name}"
+            )
+        );
+
+        let conflict_scope =
+            BlackboardScope::sub_workflow(["create_pull_request_1", "pr_conflict_event_1"]);
+        let conflict_tpl = "{workflow.pr_url}|{task.key}|{steps.create_pull_request_1.output}|{steps.pr_conflict_event_1.target_branch}|{steps.pr_conflict_event_1.status}|{steps.code_review_event_1.output}|{steps.implement_1.output}";
+        assert_eq!(
+            render_blackboard_placeholders(conflict_tpl, &bb, &conflict_scope),
+            "https://github.com/acme/web/pull/99|SF-42|https://github.com/acme/web/pull/99|main|Target branch: main\n\nConflicting files:\n- src/auth.rs|{steps.code_review_event_1.output}|{steps.implement_1.output}"
+        );
+
+        let review_scope =
+            BlackboardScope::sub_workflow(["create_pull_request_1", "code_review_event_1"]);
+        let review_tpl = "{steps.create_pull_request_1.name}|{steps.code_review_event_1.output}|{steps.code_review_event_2.output}";
+        assert_eq!(
+            render_blackboard_placeholders(review_tpl, &bb, &review_scope),
+            "Create Pull Request|Review summary by @alice:\nPlease add tests|{steps.code_review_event_2.output}"
         );
     }
 }

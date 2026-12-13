@@ -3198,6 +3198,8 @@ fn workflow_blackboard_persists_multi_step_outputs_and_reloads_across_restart() 
         assert!(bb.steps.contains_key("create_workflow_1"));
         assert!(
             bb.steps["create_workflow_1"]
+                .as_step()
+                .unwrap()
                 .output
                 .contains("first output")
         );
@@ -3260,18 +3262,34 @@ fn workflow_blackboard_persists_multi_step_outputs_and_reloads_across_restart() 
     assert_eq!(bb.task.additional_context, "Check auth middleware");
 
     assert_eq!(bb.steps.len(), 3);
-    assert_eq!(bb.steps["create_workflow_1"].name, "Create workflow");
+    assert_eq!(
+        bb.steps["create_workflow_1"].as_step().unwrap().name,
+        "Create workflow"
+    );
     assert!(
         bb.steps["create_workflow_1"]
+            .as_step()
+            .unwrap()
             .output
             .contains("first output")
     );
-    assert_eq!(bb.steps["create_workflow_2"].name, "Create workflow");
+    assert_eq!(
+        bb.steps["create_workflow_2"].as_step().unwrap().name,
+        "Create workflow"
+    );
     assert!(
         bb.steps["create_workflow_2"]
+            .as_step()
+            .unwrap()
             .output
             .contains("second pass ok")
     );
-    assert_eq!(bb.steps["step_1"].name, "!!!");
-    assert!(bb.steps["step_1"].output.contains("fallback step output"));
+    assert_eq!(bb.steps["step_1"].as_step().unwrap().name, "!!!");
+    assert!(
+        bb.steps["step_1"]
+            .as_step()
+            .unwrap()
+            .output
+            .contains("fallback step output")
+    );
 }

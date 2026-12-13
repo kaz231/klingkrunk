@@ -5,6 +5,9 @@ use std::fmt;
 
 pub const DEFAULT_STEP_KEY_PREFIX: &str = "step";
 pub const STEPS_NAMESPACE_PREFIX: &str = "steps.";
+pub const PR_CONFLICT_EVENT_KEY_PREFIX: &str = "pr_conflict_event";
+pub const PR_MERGED_EVENT_KEY_PREFIX: &str = "pr_merged_event";
+pub const CODE_REVIEW_EVENT_KEY_PREFIX: &str = "code_review_event";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BlackboardError {
@@ -102,16 +105,141 @@ impl TaskContext {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct StepRecord {
     pub name: String,
     pub output: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct PrConflictEventRecord {
+    pub target_branch: String,
+    pub status: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
+pub struct PrMergedEventRecord {}
+
+impl<'de> Deserialize<'de> for PrMergedEventRecord {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct EmptyObjectVisitor;
+
+        impl<'de> serde::de::Visitor<'de> for EmptyObjectVisitor {
+            type Value = PrMergedEventRecord;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("an empty JSON object")
+            }
+
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                if let Some(key) = map.next_key::<String>()? {
+                    return Err(serde::de::Error::unknown_field(&key, &[]));
+                }
+                Ok(PrMergedEventRecord {})
+            }
+        }
+
+        deserializer.deserialize_map(EmptyObjectVisitor)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct CodeReviewEventRecord {
+    pub output: String,
+}
+
+/// Polymorphic entry stored under `Blackboard::steps`.
+/// Variant declaration order + `deny_unknown_fields` on each struct ensures `{}` (`PrMerged`),
+/// `{"output"}` (`CodeReview`), `{"target_branch", "status"}` (`PrConflict`), and
+/// `{"name", "output"}` (`Step`) round-trip unambiguously.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(untagged)]
+pub enum BlackboardStepRecord {
+    Step(StepRecord),
+    PrConflict(PrConflictEventRecord),
+    CodeReview(CodeReviewEventRecord),
+    PrMerged(PrMergedEventRecord),
+}
+
+impl BlackboardStepRecord {
+    pub fn as_step(&self) -> Option<&StepRecord> {
+        match self {
+            Self::Step(rec) => Some(rec),
+            _ => None,
+        }
+    }
+
+    pub fn as_pr_conflict(&self) -> Option<&PrConflictEventRecord> {
+        match self {
+            Self::PrConflict(rec) => Some(rec),
+            _ => None,
+        }
+    }
+
+    pub fn as_pr_merged(&self) -> Option<&PrMergedEventRecord> {
+        match self {
+            Self::PrMerged(rec) => Some(rec),
+            _ => None,
+        }
+    }
+
+    pub fn as_code_review(&self) -> Option<&CodeReviewEventRecord> {
+        match self {
+            Self::CodeReview(rec) => Some(rec),
+            _ => None,
+        }
+    }
+
+    /// Resolves a dot-path leaf field name on this step/event record.
+    pub fn resolve_field(&self, field: &str) -> Option<&str> {
+        match (self, field) {
+            (Self::Step(rec), "name") => Some(rec.name.as_str()),
+            (Self::Step(rec), "output") => Some(rec.output.as_str()),
+            (Self::PrConflict(rec), "target_branch") => Some(rec.target_branch.as_str()),
+            (Self::PrConflict(rec), "status") => Some(rec.status.as_str()),
+            (Self::CodeReview(rec), "output") => Some(rec.output.as_str()),
+            _ => None,
+        }
+    }
+}
+
+impl From<StepRecord> for BlackboardStepRecord {
+    fn from(value: StepRecord) -> Self {
+        Self::Step(value)
+    }
+}
+
+impl From<PrConflictEventRecord> for BlackboardStepRecord {
+    fn from(value: PrConflictEventRecord) -> Self {
+        Self::PrConflict(value)
+    }
+}
+
+impl From<PrMergedEventRecord> for BlackboardStepRecord {
+    fn from(value: PrMergedEventRecord) -> Self {
+        Self::PrMerged(value)
+    }
+}
+
+impl From<CodeReviewEventRecord> for BlackboardStepRecord {
+    fn from(value: CodeReviewEventRecord) -> Self {
+        Self::CodeReview(value)
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Blackboard {
     pub workflow: WorkflowContext,
     pub task: TaskContext,
-    pub steps: BTreeMap<String, StepRecord>,
+    pub steps: BTreeMap<String, BlackboardStepRecord>,
 }
 
 /// Sanitizes a step name to lowercase snake_case:
@@ -176,12 +304,28 @@ impl Blackboard {
         }
     }
 
-    /// Writes a step record at a validated `steps.<step_key>` path.
+    /// Writes a step or event record at a validated `steps.<step_key>` path.
     /// Returns an error for any write outside `steps.<step_key>`.
-    pub fn write_path(&mut self, path: &str, record: StepRecord) -> Result<(), BlackboardError> {
+    pub fn write_path(
+        &mut self,
+        path: &str,
+        record: impl Into<BlackboardStepRecord>,
+    ) -> Result<(), BlackboardError> {
         let validated = StepBlackboardPath::parse(path)?;
-        self.steps.insert(validated.step_key().to_string(), record);
+        self.steps
+            .insert(validated.step_key().to_string(), record.into());
         Ok(())
+    }
+
+    fn record_entry(
+        &mut self,
+        key_prefix: &str,
+        record: impl Into<BlackboardStepRecord>,
+    ) -> Result<String, BlackboardError> {
+        let key = self.next_step_key(key_prefix);
+        let path = format!("{STEPS_NAMESPACE_PREFIX}{key}");
+        self.write_path(&path, record)?;
+        Ok(key)
     }
 
     /// Allocates the next 1-based step key for `step_name`, writes the step record under
@@ -191,16 +335,49 @@ impl Blackboard {
         step_name: &str,
         output: impl Into<String>,
     ) -> Result<String, BlackboardError> {
-        let key = self.next_step_key(step_name);
-        let path = format!("{STEPS_NAMESPACE_PREFIX}{key}");
-        self.write_path(
-            &path,
+        self.record_entry(
+            step_name,
             StepRecord {
                 name: step_name.to_string(),
                 output: output.into(),
             },
-        )?;
-        Ok(key)
+        )
+    }
+
+    /// Allocates the next 1-based `pr_conflict_event_<number>` key under `steps`,
+    /// writes the conflict event record, and returns the allocated key.
+    pub fn record_pr_conflict_event(
+        &mut self,
+        target_branch: impl Into<String>,
+        status: impl Into<String>,
+    ) -> Result<String, BlackboardError> {
+        self.record_entry(
+            PR_CONFLICT_EVENT_KEY_PREFIX,
+            PrConflictEventRecord {
+                target_branch: target_branch.into(),
+                status: status.into(),
+            },
+        )
+    }
+
+    /// Allocates the next 1-based `pr_merged_event_<number>` key under `steps`,
+    /// writes an empty `{}` event record, and returns the allocated key.
+    pub fn record_pr_merged_event(&mut self) -> Result<String, BlackboardError> {
+        self.record_entry(PR_MERGED_EVENT_KEY_PREFIX, PrMergedEventRecord {})
+    }
+
+    /// Allocates the next 1-based `code_review_event_<number>` key under `steps`,
+    /// writes the review output record, and returns the allocated key.
+    pub fn record_pr_review_event(
+        &mut self,
+        output: impl Into<String>,
+    ) -> Result<String, BlackboardError> {
+        self.record_entry(
+            CODE_REVIEW_EVENT_KEY_PREFIX,
+            CodeReviewEventRecord {
+                output: output.into(),
+            },
+        )
     }
 
     /// Updates `workflow.pr_url` (internal workflow-runner transition when a PR is created/updated).
@@ -325,16 +502,34 @@ mod tests {
         assert_eq!(k4, "step_1");
         assert_eq!(k5, "step_2");
 
-        assert_eq!(bb.steps["create_workflow_1"].name, "Create workflow");
-        assert_eq!(bb.steps["create_workflow_1"].output, "out1");
-        assert_eq!(bb.steps["create_workflow_2"].name, "Create-Workflow!");
-        assert_eq!(bb.steps["create_workflow_2"].output, "out2");
-        assert_eq!(bb.steps["create_workflow_3"].name, "  CREATE   WORKFLOW ");
-        assert_eq!(bb.steps["create_workflow_3"].output, "out3");
-        assert_eq!(bb.steps["step_1"].name, "!!!");
-        assert_eq!(bb.steps["step_1"].output, "fallback1");
-        assert_eq!(bb.steps["step_2"].name, "   ");
-        assert_eq!(bb.steps["step_2"].output, "fallback2");
+        assert_eq!(
+            bb.steps["create_workflow_1"].as_step().unwrap().name,
+            "Create workflow"
+        );
+        assert_eq!(
+            bb.steps["create_workflow_1"].as_step().unwrap().output,
+            "out1"
+        );
+        assert_eq!(
+            bb.steps["create_workflow_2"].as_step().unwrap().name,
+            "Create-Workflow!"
+        );
+        assert_eq!(
+            bb.steps["create_workflow_2"].as_step().unwrap().output,
+            "out2"
+        );
+        assert_eq!(
+            bb.steps["create_workflow_3"].as_step().unwrap().name,
+            "  CREATE   WORKFLOW "
+        );
+        assert_eq!(
+            bb.steps["create_workflow_3"].as_step().unwrap().output,
+            "out3"
+        );
+        assert_eq!(bb.steps["step_1"].as_step().unwrap().name, "!!!");
+        assert_eq!(bb.steps["step_1"].as_step().unwrap().output, "fallback1");
+        assert_eq!(bb.steps["step_2"].as_step().unwrap().name, "   ");
+        assert_eq!(bb.steps["step_2"].as_step().unwrap().output, "fallback2");
     }
 
     #[test]
@@ -368,12 +563,109 @@ mod tests {
         assert!(bb.steps.is_empty());
 
         bb.write_path("steps.custom_1", rec.clone()).unwrap();
-        assert_eq!(bb.steps.get("custom_1"), Some(&rec));
+        assert_eq!(
+            bb.steps.get("custom_1"),
+            Some(&BlackboardStepRecord::Step(rec))
+        );
     }
 
     #[test]
     fn from_json_returns_deserialization_error_on_invalid_payload() {
         let err = Blackboard::from_json("{not valid json").unwrap_err();
         assert!(matches!(err, BlackboardError::Deserialization(_)));
+    }
+
+    #[test]
+    fn pr_event_records_increment_counters_serialize_expected_shapes_and_round_trip() {
+        let mut bb = Blackboard::default();
+
+        let s1 = bb
+            .record_step_output("Create Pull Request", "https://github.com/acme/web/pull/1")
+            .unwrap();
+        let c1 = bb
+            .record_pr_conflict_event(
+                "main",
+                "Target branch: main\n\nConflicting files:\n- src/lib.rs",
+            )
+            .unwrap();
+        let c2 = bb
+            .record_pr_conflict_event("release/v2", "Target branch: release/v2")
+            .unwrap();
+        let m1 = bb.record_pr_merged_event().unwrap();
+        let m2 = bb.record_pr_merged_event().unwrap();
+        let r1 = bb
+            .record_pr_review_event("Review summary by @alice:\nPlease add tests")
+            .unwrap();
+        let r2 = bb
+            .record_pr_review_event("Review summary by @bob:\nLooks good")
+            .unwrap();
+
+        assert_eq!(s1, "create_pull_request_1");
+        assert_eq!(c1, "pr_conflict_event_1");
+        assert_eq!(c2, "pr_conflict_event_2");
+        assert_eq!(m1, "pr_merged_event_1");
+        assert_eq!(m2, "pr_merged_event_2");
+        assert_eq!(r1, "code_review_event_1");
+        assert_eq!(r2, "code_review_event_2");
+
+        let json = bb.to_json().unwrap();
+        let val: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(
+            val["steps"],
+            serde_json::json!({
+                "create_pull_request_1": {
+                    "name": "Create Pull Request",
+                    "output": "https://github.com/acme/web/pull/1"
+                },
+                "pr_conflict_event_1": {
+                    "target_branch": "main",
+                    "status": "Target branch: main\n\nConflicting files:\n- src/lib.rs"
+                },
+                "pr_conflict_event_2": {
+                    "target_branch": "release/v2",
+                    "status": "Target branch: release/v2"
+                },
+                "pr_merged_event_1": {},
+                "pr_merged_event_2": {},
+                "code_review_event_1": {
+                    "output": "Review summary by @alice:\nPlease add tests"
+                },
+                "code_review_event_2": {
+                    "output": "Review summary by @bob:\nLooks good"
+                }
+            })
+        );
+
+        let round_tripped = Blackboard::from_json(&json).unwrap();
+        assert_eq!(round_tripped, bb);
+
+        assert_eq!(
+            round_tripped.steps["pr_conflict_event_1"].resolve_field("target_branch"),
+            Some("main")
+        );
+        assert_eq!(
+            round_tripped.steps["pr_conflict_event_1"].resolve_field("status"),
+            Some("Target branch: main\n\nConflicting files:\n- src/lib.rs")
+        );
+        assert_eq!(
+            round_tripped.steps["pr_conflict_event_1"].resolve_field("output"),
+            None
+        );
+        assert_eq!(
+            round_tripped.steps["pr_merged_event_1"].as_pr_merged(),
+            Some(&PrMergedEventRecord {})
+        );
+        assert_eq!(
+            round_tripped.steps["pr_merged_event_1"].resolve_field("output"),
+            None
+        );
+        assert_eq!(
+            round_tripped.steps["code_review_event_1"].resolve_field("output"),
+            Some("Review summary by @alice:\nPlease add tests")
+        );
+        assert_eq!(
+            round_tripped.steps["code_review_event_1"].resolve_field("name"),
+            None
+        );
     }
 }

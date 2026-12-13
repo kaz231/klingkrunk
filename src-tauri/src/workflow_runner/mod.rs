@@ -331,7 +331,9 @@ pub use crate::techs::{PackageManager, detect_package_manager};
 pub use antigravity::run_antigravity_step_with_binary;
 #[allow(unused_imports)]
 pub use blackboard::{
-    Blackboard, BlackboardError, DEFAULT_STEP_KEY_PREFIX, STEPS_NAMESPACE_PREFIX,
+    Blackboard, BlackboardError, BlackboardStepRecord, CODE_REVIEW_EVENT_KEY_PREFIX,
+    CodeReviewEventRecord, DEFAULT_STEP_KEY_PREFIX, PR_CONFLICT_EVENT_KEY_PREFIX,
+    PR_MERGED_EVENT_KEY_PREFIX, PrConflictEventRecord, PrMergedEventRecord, STEPS_NAMESPACE_PREFIX,
     StepBlackboardPath, StepRecord, TaskContext, WorkflowContext, sanitize_step_name,
 };
 #[allow(unused_imports)]
@@ -357,10 +359,10 @@ pub(crate) use engine::{
 pub use exit_envelope::append_exit_envelope_instruction;
 #[allow(unused_imports)]
 pub use prompts::{
-    BlackboardScope, format_pr_conflict_context, format_pr_merged_context, render_agent_prompt,
-    render_blackboard_placeholders, render_manual_prompt_placeholders,
-    render_pr_conflict_placeholders, render_pr_merged_placeholders,
-    render_script_output_placeholders,
+    BlackboardScope, format_pr_conflict_context, format_pr_conflict_status,
+    format_pr_merged_context, render_agent_prompt, render_blackboard_placeholders,
+    render_manual_prompt_placeholders, render_pr_conflict_placeholders,
+    render_pr_merged_placeholders, render_script_output_placeholders,
 };
 
 #[cfg(test)]
