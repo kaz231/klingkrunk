@@ -1177,6 +1177,7 @@ fn pr_review_sub_workflow_execution_fifo_isolation_and_telemetry_tracking() {
         ],
         manual_sub_workflows: Vec::new(),
         conflict_sub_workflow: Vec::new(),
+        merged_sub_workflow: Vec::new(),
     };
     {
         let guard = conn.lock().unwrap();
@@ -1799,6 +1800,7 @@ fn pr_sub_workflows_commit_push_and_update_github_pr_description_via_connector()
             ],
         }],
         conflict_sub_workflow: Vec::new(),
+        merged_sub_workflow: Vec::new(),
     };
     {
         let guard = conn.lock().unwrap();

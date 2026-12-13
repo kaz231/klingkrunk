@@ -10,21 +10,25 @@ use super::pr_step::{
     run_create_pr_step, run_mergeability_check_step, run_update_pr_description_step,
 };
 use super::prompts::{
-    format_pr_conflict_context, format_pr_review_comments_markdown, render_agent_prompt,
-    render_manual_prompt_placeholders, render_pr_conflict_placeholders,
-    render_pr_review_placeholders, render_script_output_placeholders,
+    format_pr_conflict_context, format_pr_merged_context, format_pr_review_comments_markdown,
+    render_agent_prompt, render_manual_prompt_placeholders, render_pr_conflict_placeholders,
+    render_pr_merged_placeholders, render_pr_review_placeholders,
+    render_script_output_placeholders,
 };
 use super::shell::{
     run_js_install_step, run_js_script_step_attempt, run_makefile_step_attempt,
     run_shell_command_for_step, run_shell_command_for_step_attempt,
 };
-use super::slack_step::{prepare_slack_notification_retry, run_slack_notification_sidekick};
+use super::slack_step::{
+    prepare_slack_notification_retry, run_slack_notification_sidekick,
+    run_standalone_slack_notification_step,
+};
 use super::{
     ClaudeHooksPreparer, LlmCompleter, PrRefreshTrigger, STEP_CONFLICT_PREFIX, STEP_MANUAL_PREFIX,
-    STEP_PROJECT_SETUP, STEP_REVIEW_PREFIX, STEP_WORKFLOW_PREFIX, TaskStepLogEvent,
-    TaskStepUpdatedEvent, TerminalSpawner, WorkflowEventSink, WorkflowMcpBridge, WorkflowRepo,
-    conflict_step_key, failure_entry_step_key, failure_sub_step_key, manual_step_key,
-    review_step_key,
+    STEP_MERGED_PREFIX, STEP_PROJECT_SETUP, STEP_REVIEW_PREFIX, STEP_WORKFLOW_PREFIX,
+    TaskStepLogEvent, TaskStepUpdatedEvent, TerminalSpawner, WorkflowEventSink, WorkflowMcpBridge,
+    WorkflowRepo, conflict_step_key, failure_entry_step_key, failure_sub_step_key, manual_step_key,
+    merged_step_key, review_step_key,
 };
 use crate::{db, git, techs, telemetry, workflow_spec};
 use std::collections::{HashMap, VecDeque};
@@ -660,6 +664,18 @@ impl WorkflowRepo for SqliteWorkflowRepo {
         db::try_insert_pr_conflict_step(&conn, task_id, conflict, title, subtitle, logs)
     }
 
+    fn try_insert_pr_merged_step(
+        &self,
+        task_id: i64,
+        merged: workflow_spec::PrMergedStepConfig,
+        title: &str,
+        subtitle: Option<&str>,
+        logs: &str,
+    ) -> Result<Option<(i64, db::TaskStep)>, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        db::try_insert_pr_merged_step(&conn, task_id, merged, title, subtitle, logs)
+    }
+
     fn append_task_step_logs_batch(&self, entries: &[(i64, String, String)]) -> Result<(), String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         db::append_task_step_logs_batch(&conn, entries)
@@ -858,6 +874,20 @@ pub(crate) fn serialize_step_config(
             })
             .transpose()
             .map_err(|e| e.to_string())
+    } else if item.step_type == workflow_spec::STEP_TYPE_SLACK_NOTIFICATION {
+        item.slack_notification
+            .as_ref()
+            .map(|notif| {
+                serde_json::to_string(&workflow_spec::SlackNotificationTaskConfig {
+                    channel_id: notif.channel_id.clone(),
+                    message_template: notif.message_template.clone(),
+                    parent_step_key: String::new(),
+                    sent_message: None,
+                    workspace_name: None,
+                })
+            })
+            .transpose()
+            .map_err(|e| e.to_string())
     } else if item.step_type == workflow_spec::STEP_TYPE_MERGEABILITY_CHECK {
         item.mergeability_check_config
             .as_ref()
@@ -916,7 +946,9 @@ pub fn prepare_workflow_steps(
     let mut prepared = Vec::with_capacity(steps.len());
     for item in steps {
         let config_json = serialize_step_config(item)?;
-        let slack_notify = if let Some(ref notif) = item.slack_notification {
+        let slack_notify = if item.step_type != workflow_spec::STEP_TYPE_SLACK_NOTIFICATION
+            && let Some(ref notif) = item.slack_notification
+        {
             let notify_key = format!("{}_notify", item.step_key);
             let notify_cfg = workflow_spec::SlackNotificationTaskConfig {
                 channel_id: notif.channel_id.clone(),
@@ -1382,6 +1414,47 @@ pub(crate) fn is_sidekick_issue_update_step(s: &db::TaskStep) -> bool {
         .is_some_and(|cfg| !cfg.parent_step_key.trim().is_empty())
 }
 
+pub(crate) fn is_sidekick_slack_notification_step(s: &db::TaskStep) -> bool {
+    if s.step_type != workflow_spec::STEP_TYPE_SLACK_NOTIFICATION {
+        return false;
+    }
+    if s.step_key.ends_with("_notify") {
+        return true;
+    }
+    s.config_json
+        .as_deref()
+        .and_then(|raw| {
+            serde_json::from_str::<workflow_spec::SlackNotificationTaskConfig>(raw).ok()
+        })
+        .is_some_and(|cfg| !cfg.parent_step_key.trim().is_empty())
+}
+
+fn build_slack_notification_exec_step(
+    s: &db::TaskStep,
+    cfg: workflow_spec::SlackNotificationConfig,
+) -> WorkflowExecutionStep {
+    let command = step_command_from_subtitle(s, || format!("Slack → {}", cfg.channel_id));
+    WorkflowExecutionStep {
+        step_key: s.step_key.clone(),
+        step_type: workflow_spec::STEP_TYPE_SLACK_NOTIFICATION.to_string(),
+        title: s.title.clone(),
+        command,
+        agent_config: None,
+        github_config: None,
+        commit_push_config: None,
+        create_pr_config: None,
+        update_pr_description_config: None,
+        js_script_config: None,
+        js_install_config: None,
+        makefile_config: None,
+        mergeability_check_config: None,
+        slack_notification: Some(cfg),
+        issue_update: None,
+        retry_limit: workflow_spec::DEFAULT_SCRIPT_RETRY_LIMIT,
+        failure_sub_workflow: Vec::new(),
+    }
+}
+
 fn reconstruct_workflow_execution_step(
     s: &db::TaskStep,
     slack_notification: Option<workflow_spec::SlackNotificationConfig>,
@@ -1460,6 +1533,13 @@ fn reconstruct_workflow_execution_step(
                 cfg,
                 slack_notification,
             )))
+        }
+        workflow_spec::STEP_TYPE_SLACK_NOTIFICATION => {
+            let cfg = parse_typed_step_config::<workflow_spec::SlackNotificationConfig>(
+                s,
+                workflow_spec::STEP_TYPE_SLACK_NOTIFICATION,
+            )?;
+            Ok(Some(build_slack_notification_exec_step(s, cfg)))
         }
         "script" | "" => {
             if let Some(raw) = s
@@ -1566,10 +1646,11 @@ pub fn reconstruct_retry_workflow_steps(
     let mut issue_update_by_parent: HashMap<String, workflow_spec::IssueUpdateConfig> =
         HashMap::new();
     for s in existing_steps {
-        if s.step_type == "slack_notification"
+        if is_sidekick_slack_notification_step(s)
             && let Some(cfg) = s.config_json.as_deref().and_then(|raw| {
                 serde_json::from_str::<workflow_spec::SlackNotificationTaskConfig>(raw).ok()
             })
+            && !cfg.parent_step_key.trim().is_empty()
         {
             notify_by_parent.insert(
                 cfg.parent_step_key,
@@ -1599,7 +1680,8 @@ pub fn reconstruct_retry_workflow_steps(
     let branch_prefix = from_step_key.and_then(|key| {
         if (key.starts_with(STEP_REVIEW_PREFIX)
             || key.starts_with(STEP_MANUAL_PREFIX)
-            || key.starts_with(STEP_CONFLICT_PREFIX))
+            || key.starts_with(STEP_CONFLICT_PREFIX)
+            || key.starts_with(STEP_MERGED_PREFIX))
             && let Some(pos) = key.find("_step_")
         {
             Some(&key[..pos + "_step_".len()])
@@ -1613,14 +1695,15 @@ pub fn reconstruct_retry_workflow_steps(
         .filter(|s| {
             if let Some(prefix) = branch_prefix {
                 s.step_key.starts_with(prefix)
-                    && s.step_type != "slack_notification"
-                    && s.step_type != "issue_update"
+                    && !is_sidekick_slack_notification_step(s)
+                    && !is_sidekick_issue_update_step(s)
                     && s.step_type != workflow_spec::STEP_TYPE_PR_REVIEW
                     && s.step_type != workflow_spec::STEP_TYPE_PR_MANUAL
                     && s.step_type != workflow_spec::STEP_TYPE_PR_CONFLICT
+                    && s.step_type != workflow_spec::STEP_TYPE_PR_MERGED
             } else {
                 s.step_key.starts_with(STEP_WORKFLOW_PREFIX)
-                    && s.step_type != "slack_notification"
+                    && !is_sidekick_slack_notification_step(s)
                     && !is_sidekick_issue_update_step(s)
             }
         })
@@ -1791,6 +1874,37 @@ pub fn find_task_pr_step_conflict_sub_workflow(
     None
 }
 
+/// Finds the task's `create_pull_request` step and its configured merged sub-workflow steps
+/// along with its configured `base_branch`.
+pub fn find_task_pr_step_merged_sub_workflow(
+    steps: &[db::TaskStep],
+) -> Option<(
+    String,
+    Option<String>,
+    Vec<workflow_spec::WorkflowStepInput>,
+)> {
+    for step in steps {
+        if step.step_type != "create_pull_request"
+            || !step.step_key.starts_with(STEP_WORKFLOW_PREFIX)
+        {
+            continue;
+        }
+        let Some(raw) = step.config_json.as_deref() else {
+            continue;
+        };
+        if let Ok(cfg) = serde_json::from_str::<workflow_spec::CreatePullRequestStepConfig>(raw)
+            && !cfg.merged_sub_workflow.is_empty()
+        {
+            return Some((
+                step.step_key.clone(),
+                cfg.base_branch,
+                cfg.merged_sub_workflow,
+            ));
+        }
+    }
+    None
+}
+
 fn next_manual_run_id(existing_steps: &[db::TaskStep]) -> i64 {
     let max_id = existing_steps
         .iter()
@@ -1823,6 +1937,8 @@ where
         workflow_spec::STEP_TYPE_UPDATE_PR_DESCRIPTION => {
             format!("Update PR Description {}", idx + 1)
         }
+        workflow_spec::STEP_TYPE_ISSUE_UPDATE => format!("Issue Update {}", idx + 1),
+        workflow_spec::STEP_TYPE_SLACK_NOTIFICATION => format!("Slack Notification {}", idx + 1),
         _ => format!("Script {}", idx + 1),
     };
     let title = step
@@ -2030,6 +2146,35 @@ pub fn build_conflict_sub_workflow_execution_steps(
         failure_sub_workflow: Vec::new(),
     });
     steps
+}
+
+/// Converts configured `merged_sub_workflow` step inputs into execution steps for a merged PR run,
+/// rendering PR merge placeholders (`{pr_url}`, `{pr_number}`, `{pr_title}`, `{base_branch}`,
+/// `{head_branch}`) and task placeholders.
+pub fn build_merged_sub_workflow_execution_steps(
+    merged_run_id: i64,
+    task: &db::Task,
+    merged: &workflow_spec::PrMergedStepConfig,
+    sub_steps: &[workflow_spec::WorkflowStepInput],
+) -> Vec<WorkflowExecutionStep> {
+    let render = |tpl: &str| render_pr_merged_placeholders(tpl, merged);
+    let render_ai = |tpl: &str| {
+        let with_task = render_agent_prompt(tpl, task);
+        render_pr_merged_placeholders(&with_task, merged)
+    };
+    sub_steps
+        .iter()
+        .enumerate()
+        .map(|(idx, step)| {
+            build_sub_workflow_execution_step(
+                merged_step_key(merged_run_id, idx + 1),
+                idx,
+                step,
+                &render,
+                &render_ai,
+            )
+        })
+        .collect()
 }
 
 #[derive(Clone)]
@@ -2515,6 +2660,98 @@ impl WorkflowRunner {
         Ok(true)
     }
 
+    /// Starts a PR merged sub-workflow execution when a tracked pull request enters the merged state.
+    ///
+    /// - Deduplicates atomically per `(task_id, pr_url)` using `try_insert_pr_merged_step`.
+    /// - Auto-generates the merged entry step (`merged_<run_id>_step_0`, `step_type = "pr_merged"`)
+    ///   and initializes configured sub-steps (`merged_<run_id>_step_1..N`).
+    /// - Enqueues execution into the per-task FIFO queue so sub-workflows execute sequentially.
+    pub fn start_pr_merged_sub_workflow(
+        &self,
+        task_id: i64,
+        mut merged: workflow_spec::PrMergedStepConfig,
+    ) -> Result<bool, String> {
+        let Some(task) = self.repo.get_task(task_id)? else {
+            return Ok(false);
+        };
+        if task.archived_at.is_some() || task.worktree_path.trim().is_empty() {
+            return Ok(false);
+        }
+
+        let existing_steps = self.repo.list_task_steps(task_id)?;
+        let Some((parent_step_key, pr_base_branch, sub_step_inputs)) =
+            find_task_pr_step_merged_sub_workflow(&existing_steps)
+        else {
+            return Ok(false);
+        };
+
+        merged.parent_step_key = parent_step_key;
+        if merged.base_branch.trim().is_empty() {
+            merged.base_branch = pr_base_branch
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("main")
+                .to_string();
+        }
+        if merged.head_branch.trim().is_empty() {
+            merged.head_branch = task.worktree_name.clone();
+        }
+        if merged.pr_url.trim().is_empty() {
+            merged.pr_url = task.pr_url.clone().unwrap_or_default();
+        }
+
+        let title = if merged.pr_number > 0 {
+            format!("PR Merged · #{}", merged.pr_number)
+        } else {
+            "PR Merged".to_string()
+        };
+        let subtitle = if !merged.pr_title.trim().is_empty() {
+            merged.pr_title.trim().to_string()
+        } else {
+            merged.base_branch.trim().to_string()
+        };
+        let logs = format_pr_merged_context(&merged);
+
+        let Some((run_id, merged_step)) = self.repo.try_insert_pr_merged_step(
+            task_id,
+            merged.clone(),
+            &title,
+            Some(&subtitle),
+            &logs,
+        )?
+        else {
+            return Ok(false);
+        };
+
+        merged.merged_run_id = run_id;
+        self.emit_step_updated(task_id, merged_step);
+
+        let sub_steps =
+            build_merged_sub_workflow_execution_steps(run_id, &task, &merged, &sub_step_inputs);
+        let prepared = prepare_workflow_steps(&sub_steps)?;
+        let mut discard_keys: Vec<String> = Vec::with_capacity(prepared.len() * 2);
+        for item in &prepared {
+            discard_keys.push(item.step_key.clone());
+            if let Some(ref notify) = item.slack_notify {
+                discard_keys.push(notify.notify_key.clone());
+            }
+            if let Some(ref upd) = item.issue_update {
+                discard_keys.push(upd.step_key.clone());
+            }
+        }
+        let created_steps = self.discard_steps(task_id, Some(&discard_keys), || {
+            self.repo.start_workflow_steps_tx(task_id, &prepared)
+        })?;
+        for step in &created_steps {
+            self.emit_step_updated(task_id, step.clone());
+        }
+
+        self.enqueue_review_execution(task_id, task.worktree_path, sub_steps);
+
+        Ok(true)
+    }
+
     /// Triggers a configured manual sub-workflow on a task's `create_pull_request` step
     /// with a user-supplied prompt passed as `{prompt}` context to every step.
     pub fn start_manual_sub_workflow(
@@ -2975,6 +3212,65 @@ impl WorkflowRunner {
                 Ok(None) | Err(_) => return false,
             }
 
+            if item.step_type == workflow_spec::STEP_TYPE_SLACK_NOTIFICATION {
+                let _ = self.repo.set_step_base_commit(
+                    task_id,
+                    &item.step_key,
+                    workflow_base_commit.as_deref(),
+                );
+                let succeeded = if let Some(ref notif) = item.slack_notification {
+                    run_standalone_slack_notification_step(
+                        self,
+                        task_id,
+                        &item.step_key,
+                        &item.title,
+                        notif,
+                    )
+                } else {
+                    self.emit_and_append_log(
+                        task_id,
+                        &item.step_key,
+                        "Missing Slack Notification step configuration.\n",
+                    );
+                    self.finish_step(task_id, &item.step_key, "failed", Some(&item.command));
+                    false
+                };
+                prev_step_status = Some(if succeeded { "completed" } else { "failed" }.to_string());
+
+                let diff_snapshot =
+                    git::capture_worktree_diff(worktree_path, workflow_base_commit.as_deref());
+                if let Ok(Some(telemetry)) = self.repo.record_step_telemetry_and_diff(
+                    task_id,
+                    &item.step_key,
+                    &[],
+                    &diff_snapshot,
+                ) {
+                    self.events.emit_telemetry_updated(telemetry);
+                }
+
+                if let Some(ref issue_upd) = item.issue_update {
+                    if !matches!(self.repo.get_task(task_id), Ok(Some(_))) {
+                        return false;
+                    }
+                    let parent_status = if succeeded { "completed" } else { "failed" };
+                    let should_continue = run_issue_update_sidekick(
+                        self,
+                        task_id,
+                        &item.step_key,
+                        parent_status,
+                        issue_upd,
+                    );
+                    if !should_continue {
+                        return false;
+                    }
+                }
+
+                if !succeeded {
+                    return false;
+                }
+                continue;
+            }
+
             if item.step_type == workflow_spec::STEP_TYPE_ISSUE_UPDATE {
                 let reference_status = prev_step_status.clone().unwrap_or_else(|| {
                     let existing = self.repo.list_task_steps(task_id).unwrap_or_default();
@@ -3327,6 +3623,7 @@ mod tests {
             review_sub_workflow: Vec::new(),
             manual_sub_workflows: Vec::new(),
             conflict_sub_workflow: Vec::new(),
+            merged_sub_workflow: Vec::new(),
         });
         assert!(serialize_step_config(&pr).unwrap().unwrap().contains("tpl"));
 
@@ -3610,6 +3907,7 @@ mod tests {
             review_sub_workflow: Vec::new(),
             manual_sub_workflows: Vec::new(),
             conflict_sub_workflow: Vec::new(),
+            merged_sub_workflow: Vec::new(),
         };
         let gh_cfg = make_base_gh_cfg("create_pull_request");
         let commit_cfg = workflow_spec::CommitPushStepConfig {
@@ -4221,6 +4519,7 @@ mod tests {
             review_sub_workflow: Vec::new(),
             manual_sub_workflows: Vec::new(),
             conflict_sub_workflow: Vec::new(),
+            merged_sub_workflow: Vec::new(),
         };
 
         let initial_steps = vec![
@@ -5360,6 +5659,7 @@ mod tests {
             ],
             manual_sub_workflows: Vec::new(),
             conflict_sub_workflow: Vec::new(),
+            merged_sub_workflow: Vec::new(),
         };
         {
             let conn = h.conn.lock().unwrap();
@@ -5774,6 +6074,7 @@ mod tests {
                     },
                 ],
                 conflict_sub_workflow: Vec::new(),
+                merged_sub_workflow: Vec::new(),
             };
             let pr_cfg_json = serde_json::to_string(&pr_cfg).unwrap();
             db::upsert_task_step_with_config(
@@ -6641,6 +6942,7 @@ mod tests {
                     retry_limit: None,
                     failure_sub_workflow: Vec::new(),
                 }],
+                merged_sub_workflow: Vec::new(),
             };
             db::upsert_task_step_with_config(
                 &conn,
@@ -6804,5 +7106,188 @@ mod tests {
                 .as_deref()
                 .is_some_and(|sub| sub.contains("No conflicts"))
         );
+    }
+
+    #[test]
+    fn merged_sub_workflow_executes_allowed_steps_and_deduplicates() {
+        let dir = crate::test_support::tempdir().unwrap();
+        let h = build_test_runner_harness();
+        let task_id = {
+            let conn = h.conn.lock().unwrap();
+            let proj = db::add_project(&conn, dir.path().to_str().unwrap()).unwrap();
+            let task = db::create_task(
+                &conn,
+                &db::NewTask {
+                    project_id: proj.id,
+                    issue_provider: "github",
+                    issue_repo: Some("acme/web"),
+                    issue_key: "#149",
+                    issue_summary: "Add merged sub-workflow",
+                    issue_status: Some("In Review"),
+                    issue_priority: None,
+                    issue_type: None,
+                    issue_assignee: None,
+                    issue_description: "",
+                    issue_url: Some("https://github.com/acme/web/issues/149"),
+                    worktree_name: "gh-149",
+                    worktree_path: dir.path().to_str().unwrap(),
+                    additional_context: None,
+                },
+            )
+            .unwrap();
+            let pr_cfg = workflow_spec::CreatePullRequestStepConfig {
+                template_path: None,
+                custom_template: "PR template".to_string(),
+                prompt: "Create PR".to_string(),
+                agent: "local".to_string(),
+                model: None,
+                effort: None,
+                base_branch: Some("main".to_string()),
+                draft: false,
+                review_sub_workflow: Vec::new(),
+                manual_sub_workflows: Vec::new(),
+                conflict_sub_workflow: Vec::new(),
+                merged_sub_workflow: vec![
+                    workflow_spec::WorkflowStepInput {
+                        step_type: workflow_spec::STEP_TYPE_ISSUE_UPDATE.to_string(),
+                        label: Some("Close Issue".to_string()),
+                        command: String::new(),
+                        config: None,
+                        github_config: None,
+                        commit_push_config: None,
+                        create_pr_config: None,
+                        update_pr_description_config: None,
+                        js_script_config: None,
+                        js_install_config: None,
+                        makefile_config: None,
+                        slack_notification: None,
+                        issue_update: Some(workflow_spec::IssueUpdateConfig {
+                            status: "Done".to_string(),
+                            assign_to_me: false,
+                            skip_if_failed: false,
+                            status_condition: String::new(),
+                        }),
+                        retry_limit: None,
+                        failure_sub_workflow: Vec::new(),
+                    },
+                    workflow_spec::WorkflowStepInput {
+                        step_type: workflow_spec::STEP_TYPE_SLACK_NOTIFICATION.to_string(),
+                        label: Some("Announce Merge".to_string()),
+                        command: String::new(),
+                        config: None,
+                        github_config: None,
+                        commit_push_config: None,
+                        create_pr_config: None,
+                        update_pr_description_config: None,
+                        js_script_config: None,
+                        js_install_config: None,
+                        makefile_config: None,
+                        slack_notification: Some(workflow_spec::SlackNotificationConfig {
+                            channel_id: "C-MERGED".to_string(),
+                            message_template: "Merged #{pr_number}: {pr_title} ({pr_url})"
+                                .to_string(),
+                        }),
+                        issue_update: None,
+                        retry_limit: None,
+                        failure_sub_workflow: Vec::new(),
+                    },
+                    workflow_spec::WorkflowStepInput {
+                        step_type: "script".to_string(),
+                        label: Some("Record Merge".to_string()),
+                        command: "printf '%s' '{pr_url}' > merged_url.txt".to_string(),
+                        config: None,
+                        github_config: None,
+                        commit_push_config: None,
+                        create_pr_config: None,
+                        update_pr_description_config: None,
+                        js_script_config: None,
+                        js_install_config: None,
+                        makefile_config: None,
+                        slack_notification: None,
+                        issue_update: None,
+                        retry_limit: None,
+                        failure_sub_workflow: Vec::new(),
+                    },
+                ],
+            };
+            db::upsert_task_step_with_config(
+                &conn,
+                task.id,
+                "workflow_step_1",
+                "create_pull_request",
+                "Create PR",
+                "completed",
+                None,
+                "",
+                Some(&serde_json::to_string(&pr_cfg).unwrap()),
+                true,
+                true,
+            )
+            .unwrap();
+            task.id
+        };
+
+        let merged_cfg = workflow_spec::PrMergedStepConfig {
+            parent_step_key: "workflow_step_1".to_string(),
+            merged_run_id: 0,
+            pr_url: "https://github.com/acme/web/pull/149".to_string(),
+            pr_number: 149,
+            pr_title: "Add merged sub-workflow".to_string(),
+            pr_body: String::new(),
+            base_branch: "main".to_string(),
+            head_branch: "gh-149".to_string(),
+            merged_at: Some("2026-12-13T12:00:00Z".to_string()),
+        };
+
+        assert!(
+            h.runner
+                .start_pr_merged_sub_workflow(task_id, merged_cfg.clone())
+                .unwrap()
+        );
+        // Second call for same PR is deduplicated atomically.
+        assert!(
+            !h.runner
+                .start_pr_merged_sub_workflow(task_id, merged_cfg)
+                .unwrap()
+        );
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            let conn = h.conn.lock().unwrap();
+            let s3 = db::get_task_step(&conn, task_id, "merged_1_step_3").unwrap();
+            if s3.as_ref().is_some_and(|s| s.status == "completed") {
+                break;
+            }
+            drop(conn);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
+        let conn = h.conn.lock().unwrap();
+        let entry = db::get_task_step(&conn, task_id, "merged_1_step_0")
+            .unwrap()
+            .unwrap();
+        assert_eq!(entry.step_type, workflow_spec::STEP_TYPE_PR_MERGED);
+        assert_eq!(entry.status, "completed");
+
+        let s1 = db::get_task_step(&conn, task_id, "merged_1_step_1")
+            .unwrap()
+            .unwrap();
+        assert_eq!(s1.step_type, workflow_spec::STEP_TYPE_ISSUE_UPDATE);
+        assert_eq!(s1.status, "completed");
+
+        let s2 = db::get_task_step(&conn, task_id, "merged_1_step_2")
+            .unwrap()
+            .unwrap();
+        assert_eq!(s2.step_type, workflow_spec::STEP_TYPE_SLACK_NOTIFICATION);
+        assert_eq!(s2.status, "completed");
+
+        let s3 = db::get_task_step(&conn, task_id, "merged_1_step_3")
+            .unwrap()
+            .unwrap();
+        assert_eq!(s3.step_type, "script");
+        assert_eq!(s3.status, "completed");
+
+        let written = std::fs::read_to_string(dir.path().join("merged_url.txt")).unwrap();
+        assert_eq!(written, "https://github.com/acme/web/pull/149");
     }
 }

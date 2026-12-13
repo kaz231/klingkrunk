@@ -9,6 +9,7 @@ export const STEP_TYPE_PR_REVIEW = "pr_review";
 export const STEP_TYPE_PR_MANUAL = "pr_manual";
 export const STEP_TYPE_FAILURE_SUB_WORKFLOW = "failure_sub_workflow";
 export const STEP_TYPE_PR_CONFLICT = "pr_conflict";
+export const STEP_TYPE_PR_MERGED = "pr_merged";
 export const STEP_TYPE_MERGEABILITY_CHECK = "mergeability_check";
 
 export const REVIEW_TYPE = {
@@ -22,6 +23,7 @@ const REVIEW_STEP_KEY_RE = /^review_(\d+)_step_(\d+)$/;
 const MANUAL_STEP_KEY_RE = /^manual_(\d+)_step_(\d+)$/;
 const FAILURE_STEP_KEY_RE = /^failure_(.+)_step_(\d+)$/;
 const CONFLICT_STEP_KEY_RE = /^conflict_(\d+)_step_(\d+)$/;
+const MERGED_STEP_KEY_RE = /^merged_(\d+)_step_(\d+)$/;
 
 /**
  * Safely parses `PrReviewStepConfig` from a `pr_review` task step's `config_json`.
@@ -448,6 +450,37 @@ export function parseConflictStepConfig(step) {
 }
 
 /**
+ * Safely parses `PrMergedStepConfig` from a `pr_merged` task step's `config_json`.
+ * @param {Record<string, any> | null | undefined} step
+ */
+export function parseMergedStepConfig(step) {
+  const raw = step?.config_json;
+  if (typeof raw !== "string" || !raw.trim()) return null;
+  try {
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object") return null;
+    return {
+      parent_step_key:
+        typeof parsed.parent_step_key === "string"
+          ? parsed.parent_step_key
+          : "",
+      merged_run_id: Number(parsed.merged_run_id) || 0,
+      pr_url: typeof parsed.pr_url === "string" ? parsed.pr_url : "",
+      pr_number: Number(parsed.pr_number) || 0,
+      pr_title: typeof parsed.pr_title === "string" ? parsed.pr_title : "",
+      pr_body: typeof parsed.pr_body === "string" ? parsed.pr_body : "",
+      base_branch:
+        typeof parsed.base_branch === "string" ? parsed.base_branch : "",
+      head_branch:
+        typeof parsed.head_branch === "string" ? parsed.head_branch : "",
+      merged_at: typeof parsed.merged_at === "string" ? parsed.merged_at : null,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Groups `failure_{parent_step_key}_step_{n}` task steps keyed by parent script step key.
  * @param {Array<Record<string, any>>} steps
  * @param {Record<string, any> | null | undefined} telemetryByStep
@@ -690,6 +723,84 @@ export function groupConflictSubWorkflows(steps, telemetryByStep = {}) {
 }
 
 /**
+ * Groups `merged_{id}_step_{n}` task steps into horizontal sub-workflow branches keyed by parent PR step key.
+ * @param {Array<Record<string, any>>} steps
+ * @param {Record<string, any> | null | undefined} telemetryByStep
+ * @returns {Record<string, Array<Record<string, any>>>}
+ */
+export function groupMergedSubWorkflows(steps, telemetryByStep = {}) {
+  /** @type {Record<string, Array<Record<string, any>>>} */
+  const byParent = {};
+  if (!Array.isArray(steps) || steps.length === 0) return byParent;
+
+  const fallbackPrStepKey =
+    steps.find(
+      (s) =>
+        s?.step_type === STEP_TYPE_CREATE_PR &&
+        typeof s?.step_key === "string" &&
+        s.step_key.startsWith("workflow_step_"),
+    )?.step_key ?? null;
+
+  /** @type {Map<number, { mergedRunId: number, entryStep: Record<string, any> | null, entries: Array<{ idx: number, step: Record<string, any> }> }>} */
+  const grouped = new Map();
+
+  for (const step of steps) {
+    if (!step || typeof step.step_key !== "string") {
+      continue;
+    }
+    const match = MERGED_STEP_KEY_RE.exec(step.step_key);
+    if (!match) continue;
+    const mergedRunId = Number(match[1]);
+    const stepIdx = Number(match[2]);
+    let bucket = grouped.get(mergedRunId);
+    if (!bucket) {
+      bucket = { mergedRunId, entryStep: null, entries: [] };
+      grouped.set(mergedRunId, bucket);
+    }
+    if (stepIdx === 0 || step.step_type === STEP_TYPE_PR_MERGED) {
+      bucket.entryStep = step;
+    } else {
+      bucket.entries.push({ idx: stepIdx, step });
+    }
+  }
+
+  const branches = [];
+  for (const bucket of grouped.values()) {
+    if (!bucket.entryStep) continue;
+    bucket.entries.sort((a, b) => a.idx - b.idx);
+    const subSteps = bucket.entries.map((e) => e.step);
+    const mergedConfig = parseMergedStepConfig(bucket.entryStep);
+    const parentStepKey =
+      mergedConfig?.parent_step_key || fallbackPrStepKey || "workflow_step_1";
+    const summary = summarizeSubWorkflowBranch(
+      subSteps,
+      bucket.entryStep,
+      telemetryByStep,
+    );
+
+    branches.push({
+      mergedRunId: bucket.mergedRunId,
+      parentStepKey,
+      entryStep: bucket.entryStep,
+      mergedConfig,
+      steps: subSteps,
+      ...summary,
+    });
+  }
+
+  branches.sort((a, b) => a.mergedRunId - b.mergedRunId);
+
+  for (const branch of branches) {
+    if (!byParent[branch.parentStepKey]) {
+      byParent[branch.parentStepKey] = [];
+    }
+    byParent[branch.parentStepKey].push(branch);
+  }
+
+  return byParent;
+}
+
+/**
  * Picks the earliest ("min") or latest ("max") valid ISO timestamp across steps.
  * @param {Array<Record<string, any>>} stepsList
  * @param {string} field
@@ -875,6 +986,10 @@ export function deriveTimelineModel({
     stepsList,
     telemetryByStep,
   );
+  const mergedBranchesByParent = groupMergedSubWorkflows(
+    stepsList,
+    telemetryByStep,
+  );
   /** @type {Record<string, Array<{ id: string, name: string, steps: Array<Record<string, any>> }>>} */
   const manualSubWorkflowsByParent = {};
   for (const s of workflowScriptSteps) {
@@ -938,6 +1053,7 @@ export function deriveTimelineModel({
     issueUpdateByParent,
     reviewBranchesByParent,
     conflictBranchesByParent,
+    mergedBranchesByParent,
     manualBranchesByParent,
     failureBranchesByParent,
     manualSubWorkflowsByParent,
@@ -966,6 +1082,7 @@ export function isReviewableStep(step) {
       REVIEW_STEP_KEY_RE.test(step.step_key) ||
       MANUAL_STEP_KEY_RE.test(step.step_key) ||
       CONFLICT_STEP_KEY_RE.test(step.step_key) ||
+      MERGED_STEP_KEY_RE.test(step.step_key) ||
       FAILURE_STEP_KEY_RE.test(step.step_key)) &&
     step.status === "completed" &&
     REVIEWABLE_STEP_TYPES.has(step.step_type),

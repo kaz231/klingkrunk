@@ -26,11 +26,16 @@ import {
   getAddableOptionsForTarget,
   getSelectedNodeTitle,
   issueUpdateNodeId,
+  mergedStepNodeId,
+  mergedTriggerNodeId,
   moveFailureStepInList,
+  moveMergedStepInList,
   moveReviewStepInList,
   moveSelectedNodeStepInList,
   removeFailureStepFromList,
   removeFailureSubWorkflowInList,
+  removeMergedStepFromList,
+  removeMergedSubWorkflowInList,
   removeReviewStepFromList,
   removeReviewSubWorkflowInList,
   removeSelectedNodeStepFromList,
@@ -298,14 +303,16 @@ describe("workflowGraph", () => {
       ADD_ELEMENT_KIND.ISSUE_UPDATE,
       ADD_ELEMENT_KIND.REVIEW_SUB_WORKFLOW,
       ADD_ELEMENT_KIND.CONFLICT_SUB_WORKFLOW,
+      ADD_ELEMENT_KIND.MERGED_SUB_WORKFLOW,
       ADD_ELEMENT_KIND.MANUAL_SUB_WORKFLOW,
     ]);
     expect(prOpts.attachmentOptions[1].label).toBe("GitHub Issue Update");
 
-    // Once Slack, review, and conflict sub-workflows are enabled, manual sub-workflow remains available (multiple allowed)
+    // Once Slack, review, conflict, and merged sub-workflows are enabled, manual sub-workflow remains available (multiple allowed)
     prStep.slackNotification = makeSlackNotification();
     prStep.reviewSubWorkflowEnabled = true;
     prStep.conflictSubWorkflowEnabled = true;
+    prStep.mergedSubWorkflowEnabled = true;
     const prOptsAfter = getAddableOptionsForTarget({
       target: { kind: ADD_TARGET_KIND.STEP, stepLocalKey: 2 },
       form,
@@ -865,5 +872,142 @@ describe("workflowGraph", () => {
           e.type === WORKFLOW_EDGE_TYPE.CONFLICT_BRANCH,
       ),
     ).toBe(true);
+  });
+
+  it("limits merged sub-workflow step options to issue_update, slack_notification, script, and ai_agent", () => {
+    const prStep = {
+      localKey: 70,
+      stepType: "create_pull_request",
+      label: "Open PR",
+      agent: "claude",
+      model: "claude-sonnet-4-5",
+      customTemplate: "Body",
+      mergedSubWorkflow: [],
+      mergedSubWorkflowEnabled: true,
+    };
+
+    const dialog = getAddableOptionsForTarget({
+      target: { kind: ADD_TARGET_KIND.MERGED_END, parentLocalKey: 70 },
+      form: { branchTemplate: "{key}", steps: [prStep] },
+      project: { ...baseProject, issue_source: "github" },
+      context: baseContext,
+    });
+    expect(dialog.stepOptions.map((o) => o.stepType).sort()).toEqual([
+      "ai_agent",
+      "issue_update",
+      "script",
+      "slack_notification",
+    ]);
+
+    const addedSlack = applyAddOption({
+      steps: [prStep],
+      target: { kind: ADD_TARGET_KIND.MERGED_END, parentLocalKey: 70 },
+      option: {
+        kind: ADD_ELEMENT_KIND.MERGED_STEP,
+        stepType: "slack_notification",
+      },
+      context: baseContext,
+    });
+    expect(addedSlack.steps[0].mergedSubWorkflow).toHaveLength(1);
+    expect(addedSlack.steps[0].mergedSubWorkflow[0].stepType).toBe(
+      "slack_notification",
+    );
+
+    const rejectedCommitPush = applyAddOption({
+      steps: addedSlack.steps,
+      target: { kind: ADD_TARGET_KIND.MERGED_END, parentLocalKey: 70 },
+      option: {
+        kind: ADD_ELEMENT_KIND.MERGED_STEP,
+        stepType: "commit_push",
+      },
+      context: baseContext,
+    });
+    expect(rejectedCommitPush.steps[0].mergedSubWorkflow).toHaveLength(1);
+
+    const graph = buildWorkflowGraph({
+      form: { branchTemplate: "{key}", steps: addedSlack.steps },
+      project: baseProject,
+      context: baseContext,
+    });
+    expect(graph.nodes.some((n) => n.id === "merged_trigger:70")).toBe(true);
+    const mergedStepNode = graph.nodes.find((n) =>
+      n.id.startsWith("merged_step:70:"),
+    );
+    expect(mergedStepNode?.data.badge).toBe("G1");
+    expect(
+      graph.edges.some(
+        (e) =>
+          e.source === "step:70" &&
+          e.target === "merged_trigger:70" &&
+          e.type === WORKFLOW_EDGE_TYPE.MERGED_BRANCH,
+      ),
+    ).toBe(true);
+  });
+
+  it("updates, reorders, resolves, and removes merged sub-workflow steps and trigger", () => {
+    const prStep = {
+      localKey: 71,
+      stepType: "create_pull_request",
+      label: "Open PR",
+      agent: "claude",
+      model: "claude-sonnet-4-5",
+      customTemplate: "Body",
+      mergedSubWorkflow: [],
+      mergedSubWorkflowEnabled: true,
+    };
+
+    const withSlack = applyAddOption({
+      steps: [prStep],
+      target: { kind: ADD_TARGET_KIND.MERGED_END, parentLocalKey: 71 },
+      option: {
+        kind: ADD_ELEMENT_KIND.MERGED_STEP,
+        stepType: "slack_notification",
+      },
+      context: baseContext,
+    });
+    const withScript = applyAddOption({
+      steps: withSlack.steps,
+      target: { kind: ADD_TARGET_KIND.MERGED_END, parentLocalKey: 71 },
+      option: {
+        kind: ADD_ELEMENT_KIND.MERGED_STEP,
+        stepType: "script",
+      },
+      context: baseContext,
+    });
+
+    const [slackSub, scriptSub] = withScript.steps[0].mergedSubWorkflow;
+    const triggerSelected = resolveSelectedNode(
+      { branchTemplate: "{key}", steps: withScript.steps },
+      mergedTriggerNodeId(71),
+    );
+    expect(triggerSelected?.kind).toBe(SELECTED_NODE_KIND.MERGED_TRIGGER);
+    expect(
+      getSelectedNodeTitle(triggerSelected, {
+        project: baseProject,
+        context: baseContext,
+      }),
+    ).toBe("PR Merged Sub-Workflow");
+
+    const scriptSelected = resolveSelectedNode(
+      { branchTemplate: "{key}", steps: withScript.steps },
+      mergedStepNodeId(71, scriptSub.localKey),
+    );
+    expect(scriptSelected?.kind).toBe(SELECTED_NODE_KIND.MERGED_STEP);
+
+    const moved = moveMergedStepInList(withScript.steps, 0, 1, -1);
+    expect(moved[0].mergedSubWorkflow.map((s) => s.localKey)).toEqual([
+      scriptSub.localKey,
+      slackSub.localKey,
+    ]);
+
+    const afterRemoveOne = removeMergedStepFromList(moved, 0, 0);
+    expect(afterRemoveOne[0].mergedSubWorkflow.map((s) => s.localKey)).toEqual([
+      slackSub.localKey,
+    ]);
+    expect(afterRemoveOne[0].mergedSubWorkflowEnabled).toBe(true);
+
+    const afterRemoveAll = removeMergedSubWorkflowInList(afterRemoveOne, 0);
+    expect(afterRemoveAll[0].mergedSubWorkflow).toEqual([]);
+    expect(afterRemoveAll[0].mergedSubWorkflowEnabled).toBe(false);
   });
 });

@@ -2704,6 +2704,7 @@ async fn pr_poller_review_sub_workflow_detection_304_and_deduplication() {
         }],
         manual_sub_workflows: Vec::new(),
         conflict_sub_workflow: Vec::new(),
+        merged_sub_workflow: Vec::new(),
     };
     upsert_task_step_with_config(
         &conn,
@@ -3516,6 +3517,7 @@ async fn poller_triggers_conflict_sub_workflow_once_per_head_sha_with_mergeabili
             retry_limit: None,
             failure_sub_workflow: Vec::new(),
         }],
+        merged_sub_workflow: Vec::new(),
     };
     upsert_task_step_with_config(
         &conn,
@@ -3825,4 +3827,506 @@ async fn poller_triggers_conflict_sub_workflow_once_per_head_sha_with_mergeabili
         .unwrap();
     assert_eq!(c2_2.step_type, STEP_TYPE_MERGEABILITY_CHECK);
     assert_eq!(c2_2.status, "completed");
+}
+
+#[tokio::test]
+async fn poller_triggers_merged_sub_workflow_once_and_executes_steps() {
+    use klingkrunk_app_lib::db::{
+        ConnectorRecord, NewTask, SlackNotificationConfig, WorkflowStepInput, add_project,
+        create_task, get_task_step, init_schema, list_task_steps, set_project_github_connector,
+        update_task_pr_url, upsert_connector, upsert_task_step_with_config,
+    };
+    use klingkrunk_app_lib::pr_poller::{
+        GithubApiConfig, PrNotificationSink, PrPollStatusPayload, PrPollerState, PrUpdatedPayload,
+        SqlitePrPollerRepo, poll_cycle_with_stagger,
+    };
+    use klingkrunk_app_lib::workflow_runner::{
+        ClaudeHooksPreparer, LlmCompleter, PrRefreshTrigger, ReviewExecutionQueue,
+        SqliteWorkflowRepo, StepLogFlusher, TaskAgentTerminalEvent, TaskPrUpdatedEvent,
+        TaskStepLogEvent, TaskStepUpdatedEvent, TerminalSpawner, WorkflowEventSink,
+        WorkflowMcpBridge, WorkflowRunner,
+    };
+    use klingkrunk_app_lib::workflow_spec::{
+        CreatePullRequestStepConfig, IssueUpdateConfig, PrMergedStepConfig, STEP_TYPE_ISSUE_UPDATE,
+        STEP_TYPE_PR_MERGED, STEP_TYPE_SLACK_NOTIFICATION,
+    };
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let work = tmp.path().join("work");
+    std::fs::create_dir_all(&work).unwrap();
+
+    let conn = Connection::open_in_memory().unwrap();
+    init_schema(&conn).unwrap();
+    let project = add_project(&conn, work.to_str().unwrap()).unwrap();
+    upsert_connector(
+        &conn,
+        &ConnectorRecord {
+            id: "gh-merged-test".to_string(),
+            provider: "github".to_string(),
+            endpoint: "https://api.github.com".to_string(),
+            client_id: None,
+            client_secret: None,
+            access_token: Some("tok-merged".to_string()),
+            refresh_token: None,
+            token_expires_at: None,
+            scope: Some("repo".to_string()),
+            account_name: Some("octocat".to_string()),
+            account_email: None,
+            account_id: None,
+            tenant_id: None,
+            tenant_name: None,
+            tenant_url: None,
+            sites_json: None,
+            status: "connected".to_string(),
+            last_error: None,
+            updated_at: String::new(),
+            created_at: String::new(),
+        },
+    )
+    .unwrap();
+    set_project_github_connector(&conn, project.id, Some("gh-merged-test")).unwrap();
+
+    let task = create_task(
+        &conn,
+        &NewTask {
+            project_id: project.id,
+            issue_provider: "github",
+            issue_repo: Some("org/repo"),
+            issue_key: "#149",
+            issue_summary: "Merged sub-workflow integration",
+            issue_status: Some("In Review"),
+            issue_priority: None,
+            issue_type: None,
+            issue_assignee: None,
+            issue_description: "",
+            issue_url: Some("https://github.com/org/repo/issues/149"),
+            worktree_name: "feat/merged-int",
+            worktree_path: work.to_str().unwrap(),
+            additional_context: None,
+        },
+    )
+    .unwrap();
+    update_task_pr_url(&conn, task.id, "https://github.com/org/repo/pull/149").unwrap();
+
+    let pr_cfg = CreatePullRequestStepConfig {
+        template_path: None,
+        custom_template: "Body".to_string(),
+        prompt: "Create PR".to_string(),
+        agent: "local".to_string(),
+        model: None,
+        effort: None,
+        base_branch: Some("main".to_string()),
+        draft: false,
+        review_sub_workflow: Vec::new(),
+        manual_sub_workflows: Vec::new(),
+        conflict_sub_workflow: Vec::new(),
+        merged_sub_workflow: vec![
+            WorkflowStepInput {
+                step_type: STEP_TYPE_ISSUE_UPDATE.to_string(),
+                label: Some("Move Issue Done".to_string()),
+                command: String::new(),
+                config: None,
+                github_config: None,
+                commit_push_config: None,
+                create_pr_config: None,
+                update_pr_description_config: None,
+                js_script_config: None,
+                js_install_config: None,
+                makefile_config: None,
+                slack_notification: None,
+                issue_update: Some(IssueUpdateConfig {
+                    status: "Done".to_string(),
+                    assign_to_me: false,
+                    skip_if_failed: false,
+                    status_condition: String::new(),
+                }),
+                retry_limit: None,
+                failure_sub_workflow: Vec::new(),
+            },
+            WorkflowStepInput {
+                step_type: STEP_TYPE_SLACK_NOTIFICATION.to_string(),
+                label: Some("Notify Slack".to_string()),
+                command: String::new(),
+                config: None,
+                github_config: None,
+                commit_push_config: None,
+                create_pr_config: None,
+                update_pr_description_config: None,
+                js_script_config: None,
+                js_install_config: None,
+                makefile_config: None,
+                slack_notification: Some(SlackNotificationConfig {
+                    channel_id: "C-MERGED".to_string(),
+                    message_template: "PR #{pr_number} merged: {pr_title}".to_string(),
+                }),
+                issue_update: None,
+                retry_limit: None,
+                failure_sub_workflow: Vec::new(),
+            },
+            WorkflowStepInput {
+                step_type: "script".to_string(),
+                label: Some("Post-merge script".to_string()),
+                command: "printf '%s' '{pr_url}' > merged_marker.txt".to_string(),
+                config: None,
+                github_config: None,
+                commit_push_config: None,
+                create_pr_config: None,
+                update_pr_description_config: None,
+                js_script_config: None,
+                js_install_config: None,
+                makefile_config: None,
+                slack_notification: None,
+                issue_update: None,
+                retry_limit: None,
+                failure_sub_workflow: Vec::new(),
+            },
+        ],
+    };
+    upsert_task_step_with_config(
+        &conn,
+        task.id,
+        "workflow_step_1",
+        "create_pull_request",
+        "Create PR",
+        "completed",
+        None,
+        "",
+        Some(&serde_json::to_string(&pr_cfg).unwrap()),
+        true,
+        true,
+    )
+    .unwrap();
+
+    let conn_mutex = Arc::new(Mutex::new(conn));
+    let wf_repo = Arc::new(SqliteWorkflowRepo::new(Arc::clone(&conn_mutex)));
+    let flusher = Arc::new(StepLogFlusher::new(
+        Arc::clone(&wf_repo) as Arc<dyn klingkrunk_app_lib::workflow_runner::WorkflowRepo>
+    ));
+
+    struct NoopEvents;
+    impl WorkflowEventSink for NoopEvents {
+        fn emit_step_updated(&self, _e: TaskStepUpdatedEvent) {}
+        fn emit_step_log(&self, _e: TaskStepLogEvent) {}
+        fn emit_agent_terminal(&self, _e: TaskAgentTerminalEvent) {}
+        fn emit_task_pr_updated(&self, _e: TaskPrUpdatedEvent) {}
+        fn emit_telemetry_updated(&self, _t: klingkrunk_app_lib::db::StepTelemetry) {}
+    }
+    struct NoopTerm;
+    impl TerminalSpawner for NoopTerm {
+        fn spawn_pty(
+            &self,
+            _id: String,
+            _cwd: Option<String>,
+            _p: &str,
+            _a: &[String],
+            _e: &[(&str, String)],
+            _c: u16,
+            _r: u16,
+            _tx: Option<std::sync::mpsc::Sender<bool>>,
+        ) -> Result<(), String> {
+            Ok(())
+        }
+    }
+    struct NoopLlm;
+    impl LlmCompleter for NoopLlm {
+        fn generate_commit_summary(
+            &self,
+            _m: Option<&str>,
+            _s: &str,
+            _u: &str,
+        ) -> Result<String, String> {
+            Ok(String::new())
+        }
+        fn generate_raw_completion(
+            &self,
+            _m: Option<&str>,
+            _t: &str,
+            _s: &str,
+            _u: &str,
+        ) -> Result<String, String> {
+            Ok(String::new())
+        }
+    }
+    struct NoopRefresh;
+    impl PrRefreshTrigger for NoopRefresh {
+        fn trigger_refresh(&self) {}
+    }
+    struct RecordingMcp {
+        slack_messages: Mutex<Vec<(String, String)>>,
+        issue_updates: Mutex<Vec<String>>,
+    }
+    impl WorkflowMcpBridge for RecordingMcp {
+        fn call_github_tool(
+            &self,
+            _p: i64,
+            _t: &str,
+            _a: serde_json::Value,
+        ) -> Result<serde_json::Value, String> {
+            Err("unused".to_string())
+        }
+        fn find_or_create_pull_request(
+            &self,
+            _p: i64,
+            _o: &str,
+            _r: &str,
+            _h: &str,
+            _b: &str,
+            _ti: &str,
+            _bo: &str,
+            _d: bool,
+        ) -> Result<klingkrunk_app_lib::workflow_runner::CreatePrOutcome, String> {
+            Err("unused".to_string())
+        }
+        fn get_pull_request_metadata(
+            &self,
+            _p: i64,
+            _o: &str,
+            _r: &str,
+            _n: u64,
+        ) -> Result<klingkrunk_app_lib::github_mcp::GithubPullRequestMetadata, String> {
+            Err("unused".to_string())
+        }
+        fn update_pull_request_body(
+            &self,
+            _p: i64,
+            _o: &str,
+            _r: &str,
+            _n: u64,
+            _bo: &str,
+        ) -> Result<String, String> {
+            Err("unused".to_string())
+        }
+        fn send_slack_message(
+            &self,
+            _p: i64,
+            channel_id: &str,
+            message: &str,
+        ) -> Result<(String, String), String> {
+            self.slack_messages
+                .lock()
+                .unwrap()
+                .push((channel_id.to_string(), message.to_string()));
+            Ok(("TestWS".to_string(), "ok".to_string()))
+        }
+        fn update_issue(
+            &self,
+            _p: i64,
+            _is: &str,
+            issue_key: &str,
+            _iu: Option<&str>,
+            target_status: &str,
+            _a: bool,
+        ) -> Result<klingkrunk_app_lib::issue_update::IssueUpdateOutcome, String> {
+            self.issue_updates
+                .lock()
+                .unwrap()
+                .push(format!("{issue_key}:{target_status}"));
+            Ok(klingkrunk_app_lib::issue_update::IssueUpdateOutcome {
+                provider: "github".to_string(),
+                issue_key: issue_key.to_string(),
+                status: target_status.to_string(),
+                assigned_user: None,
+                details: format!("Updated {issue_key} to {target_status}"),
+            })
+        }
+    }
+    struct NoopHooks;
+    impl ClaudeHooksPreparer for NoopHooks {
+        fn prepare_claude_hooks(&self, _t: i64, _s: &str) -> (u16, Option<PathBuf>) {
+            (0, None)
+        }
+        fn collect_worktree_transcripts(
+            &self,
+            _t: i64,
+            _s: &str,
+            _w: &str,
+            _si: std::time::SystemTime,
+        ) -> Vec<klingkrunk_app_lib::telemetry::CollectedWorktreeTranscript> {
+            Vec::new()
+        }
+    }
+
+    let mcp = Arc::new(RecordingMcp {
+        slack_messages: Mutex::new(Vec::new()),
+        issue_updates: Mutex::new(Vec::new()),
+    });
+    let runner = WorkflowRunner {
+        repo: wf_repo,
+        events: Arc::new(NoopEvents),
+        log_flusher: Some(Arc::clone(&flusher)),
+        terminal: Arc::new(NoopTerm),
+        llm: Arc::new(NoopLlm),
+        pr_refresh: Arc::new(NoopRefresh),
+        mcp: Arc::clone(&mcp) as Arc<dyn WorkflowMcpBridge>,
+        hooks: Arc::new(NoopHooks),
+        review_queue: Arc::new(ReviewExecutionQueue::new()),
+        process_registry: Arc::new(klingkrunk_app_lib::process_registry::ProcessRegistry::new()),
+    };
+
+    let trigger_calls = Arc::new(AtomicUsize::new(0));
+    struct PollerMergedSink {
+        runner: WorkflowRunner,
+        trigger_calls: Arc<AtomicUsize>,
+    }
+    impl PrNotificationSink for PollerMergedSink {
+        fn emit_poll_status(&self, _payload: &PrPollStatusPayload) {}
+        fn emit_pr_updated(&self, _payload: &PrUpdatedPayload) {}
+        fn notify_pr_ready(&self, _t: i64, _ti: &str, _su: &str, _b: &str, _u: &str) {}
+        fn notify_pr_merged(&self, _t: i64, _ti: &str, _su: &str, _b: &str, _u: &str) {}
+        fn trigger_pr_merged_sub_workflow(
+            &self,
+            task_id: i64,
+            merged: PrMergedStepConfig,
+        ) -> Result<bool, String> {
+            self.trigger_calls.fetch_add(1, Ordering::SeqCst);
+            self.runner.start_pr_merged_sub_workflow(task_id, merged)
+        }
+    }
+
+    let is_merged_flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let is_merged_c = Arc::clone(&is_merged_flag);
+    let server = MockHttpServer::start(move |cap| {
+        let merged = is_merged_c.load(Ordering::SeqCst);
+        match (cap.method().as_str(), cap.uri().path()) {
+            ("GET", "/repos/org/repo/pulls/149") => json_resp(
+                StatusCode::OK,
+                &[],
+                &json!({
+                    "state": if merged { "closed" } else { "open" },
+                    "merged": merged,
+                    "merged_at": if merged { json!("2026-12-13T12:00:00Z") } else { json!(null) },
+                    "title": "Add merged sub-workflow",
+                    "draft": false,
+                    "mergeable": !merged,
+                    "base": { "ref": "main" },
+                    "head": { "sha": "abc123", "ref": "feat/merged-int" },
+                    "updated_at": if merged { "2026-12-13T12:00:00Z" } else { "2026-12-13T11:00:00Z" },
+                    "requested_reviewers": []
+                }),
+            ),
+            ("GET", "/repos/org/repo/pulls/149/reviews") => {
+                json_resp(StatusCode::OK, &[], &json!([]))
+            }
+            _ => json_resp(StatusCode::OK, &[], &json!({ "check_runs": [] })),
+        }
+    })
+    .await;
+
+    let repo = SqlitePrPollerRepo(Arc::clone(&conn_mutex));
+    let poller = PrPollerState::new();
+    let sink = PollerMergedSink {
+        runner: runner.clone(),
+        trigger_calls: Arc::clone(&trigger_calls),
+    };
+    let http = reqwest::Client::builder().no_proxy().build().unwrap();
+    let config = GithubApiConfig {
+        api_base_url: server.base_url(),
+        ..Default::default()
+    }
+    .with_http_fallback(server.fallback_transport());
+    let mut last_polled = None;
+
+    // Poll 1: PR is open -> merged sub-workflow must NOT trigger.
+    poll_cycle_with_stagger(
+        &repo,
+        &http,
+        &config,
+        &poller,
+        &sink,
+        &mut last_polled,
+        Duration::ZERO,
+    )
+    .await;
+    assert_eq!(trigger_calls.load(Ordering::SeqCst), 0);
+
+    // Poll 2: PR transitions to merged -> merged sub-workflow triggers once and runs all 3 steps.
+    is_merged_flag.store(true, Ordering::SeqCst);
+    poll_cycle_with_stagger(
+        &repo,
+        &http,
+        &config,
+        &poller,
+        &sink,
+        &mut last_polled,
+        Duration::ZERO,
+    )
+    .await;
+    assert_eq!(trigger_calls.load(Ordering::SeqCst), 1);
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while std::time::Instant::now() < deadline {
+        let done = {
+            let g = conn_mutex.lock().unwrap();
+            get_task_step(&g, task.id, "merged_1_step_3")
+                .unwrap()
+                .is_some_and(|s| s.status == "completed")
+        };
+        if done {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    // Poll 3: Subsequent poll cycle (even with fresh poller state simulating restart) does NOT re-trigger.
+    let fresh_poller = PrPollerState::new();
+    poll_cycle_with_stagger(
+        &repo,
+        &http,
+        &config,
+        &fresh_poller,
+        &sink,
+        &mut last_polled,
+        Duration::ZERO,
+    )
+    .await;
+    assert_eq!(trigger_calls.load(Ordering::SeqCst), 1);
+
+    flusher.shutdown();
+    let g = conn_mutex.lock().unwrap();
+    let all_steps = list_task_steps(&g, task.id).unwrap();
+    assert_eq!(
+        all_steps
+            .iter()
+            .filter(|s| s.step_type == STEP_TYPE_PR_MERGED)
+            .count(),
+        1
+    );
+    assert_eq!(
+        get_task_step(&g, task.id, "merged_1_step_1")
+            .unwrap()
+            .unwrap()
+            .status,
+        "completed"
+    );
+    assert_eq!(
+        get_task_step(&g, task.id, "merged_1_step_2")
+            .unwrap()
+            .unwrap()
+            .status,
+        "completed"
+    );
+    assert_eq!(
+        get_task_step(&g, task.id, "merged_1_step_3")
+            .unwrap()
+            .unwrap()
+            .status,
+        "completed"
+    );
+    assert_eq!(
+        mcp.issue_updates.lock().unwrap().as_slice(),
+        &["#149:Done".to_string()]
+    );
+    assert_eq!(
+        mcp.slack_messages.lock().unwrap().as_slice(),
+        &[(
+            "C-MERGED".to_string(),
+            "PR #149 merged: Add merged sub-workflow".to_string()
+        )]
+    );
+    assert_eq!(
+        std::fs::read_to_string(work.join("merged_marker.txt")).unwrap(),
+        "https://github.com/org/repo/pull/149"
+    );
 }

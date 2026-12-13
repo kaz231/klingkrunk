@@ -21,9 +21,11 @@
       ? "workflow-manual-step-node"
       : data.isConflictSubWorkflow
         ? "workflow-conflict-step-node"
-        : data.isSubWorkflow
-          ? "workflow-review-step-node"
-          : "workflow-step-node"}
+        : data.isMergedSubWorkflow
+          ? "workflow-merged-step-node"
+          : data.isSubWorkflow
+            ? "workflow-review-step-node"
+            : "workflow-step-node"}
   data-step-index={data.index}
   data-step-type={data.step.stepType}
   data-step-local-key={data.step.localKey}

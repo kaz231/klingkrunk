@@ -721,6 +721,7 @@ mod tests {
             review_sub_workflow: Vec::new(),
             manual_sub_workflows: Vec::new(),
             conflict_sub_workflow: Vec::new(),
+            merged_sub_workflow: Vec::new(),
         };
         let item = WorkflowExecutionStep {
             step_key: "workflow_step_1".to_string(),
@@ -835,6 +836,7 @@ mod tests {
             review_sub_workflow: Vec::new(),
             manual_sub_workflows: Vec::new(),
             conflict_sub_workflow: Vec::new(),
+            merged_sub_workflow: Vec::new(),
         };
         let item = WorkflowExecutionStep {
             step_key: "workflow_step_1".to_string(),
@@ -945,6 +947,7 @@ mod tests {
             review_sub_workflow: Vec::new(),
             manual_sub_workflows: Vec::new(),
             conflict_sub_workflow: Vec::new(),
+            merged_sub_workflow: Vec::new(),
         };
         let item = WorkflowExecutionStep {
             step_key: "workflow_step_1".to_string(),

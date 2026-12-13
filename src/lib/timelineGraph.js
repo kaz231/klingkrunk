@@ -14,6 +14,7 @@ export const TIMELINE_NODE_TYPE = Object.freeze({
   REVIEW_ENTRY: "pr_review",
   REVIEW_STEP: "review_sub_step",
   CONFLICT_ENTRY: "pr_conflict",
+  MERGED_ENTRY: "pr_merged",
   MANUAL_TRIGGER: "manual_trigger",
   MANUAL_ENTRY: "pr_manual",
   FAILURE_ENTRY: STEP_TYPE_FAILURE_SUB_WORKFLOW,
@@ -27,6 +28,8 @@ export const TIMELINE_EDGE_TYPE = Object.freeze({
   REVIEW_SEQUENCE: "review_sequence",
   CONFLICT_BRANCH: "conflict_branch",
   CONFLICT_SEQUENCE: "conflict_sequence",
+  MERGED_BRANCH: "merged_branch",
+  MERGED_SEQUENCE: "merged_sequence",
   MANUAL_TRIGGER: "manual_trigger",
   MANUAL_BRANCH: "manual_branch",
   MANUAL_SEQUENCE: "manual_sequence",
@@ -241,6 +244,8 @@ const HORIZONTAL_EDGE_TYPES = new Set([
   TIMELINE_EDGE_TYPE.REVIEW_SEQUENCE,
   TIMELINE_EDGE_TYPE.CONFLICT_BRANCH,
   TIMELINE_EDGE_TYPE.CONFLICT_SEQUENCE,
+  TIMELINE_EDGE_TYPE.MERGED_BRANCH,
+  TIMELINE_EDGE_TYPE.MERGED_SEQUENCE,
   TIMELINE_EDGE_TYPE.MANUAL_TRIGGER,
   TIMELINE_EDGE_TYPE.MANUAL_BRANCH,
   TIMELINE_EDGE_TYPE.MANUAL_SEQUENCE,
@@ -790,6 +795,130 @@ function layoutConflictBranch({
 }
 
 /**
+ * Lays out a single PR merged sub-workflow branch horizontally from its parent PR step.
+ * @param {{
+ *   branch: Record<string, any>,
+ *   branchIndex: number,
+ *   parentId: string | null,
+ *   startX: number,
+ *   startY: number,
+ *   layout: typeof TIMELINE_GRAPH_LAYOUT,
+ *   telemetryByStep: Record<string, any>,
+ *   usedIds: Set<string>,
+ * }} params
+ */
+function layoutMergedBranch({
+  branch,
+  branchIndex,
+  parentId,
+  startX,
+  startY,
+  layout,
+  telemetryByStep,
+  usedIds,
+}) {
+  if (!isRecord(branch) || !isRecord(branch.entryStep)) {
+    return { nodes: [], edges: [], bottomY: startY };
+  }
+
+  const nodes = [];
+  const edges = [];
+  const entryStep = branch.entryStep;
+  const entryFallbackId = `merged_${branch.mergedRunId ?? "run"}_step_0`;
+  const entryNodeId = reserveNodeId(
+    entryStep.step_key,
+    entryFallbackId,
+    usedIds,
+  );
+
+  nodes.push({
+    id: entryNodeId,
+    type: TIMELINE_NODE_TYPE.MERGED_ENTRY,
+    position: { x: startX, y: startY },
+    width: layout.reviewStepWidth,
+    height: layout.reviewStepHeight,
+    data: {
+      step: entryStep,
+      stepKey: entryNodeId,
+      mergedRunId: branch.mergedRunId ?? null,
+      branchIndex,
+      parentStepKey: parentId,
+      mergedConfig: branch.mergedConfig ?? null,
+      startedAt: branch.startedAt ?? null,
+      completedAt: branch.completedAt ?? null,
+      duration: branch.duration ?? "",
+      totalCost: Number(branch.totalCost) || 0,
+      isInProgress: Boolean(branch.isInProgress),
+      hasFailed: Boolean(branch.hasFailed),
+      isFinished: Boolean(branch.isFinished),
+    },
+  });
+
+  if (parentId) {
+    edges.push(
+      createEdge({
+        source: parentId,
+        target: entryNodeId,
+        type: TIMELINE_EDGE_TYPE.MERGED_BRANCH,
+        animated: Boolean(branch.isInProgress),
+        data: { mergedRunId: branch.mergedRunId ?? null },
+      }),
+    );
+  }
+
+  const subSteps = Array.isArray(branch.steps)
+    ? branch.steps.filter(isRecord)
+    : [];
+  const colStride = layout.reviewStepWidth + layout.branchHorizontalGap;
+  let prevNodeId = entryNodeId;
+
+  for (let i = 0; i < subSteps.length; i += 1) {
+    const subStep = subSteps[i];
+    const subFallbackId = `merged_${branch.mergedRunId ?? "run"}_step_${i + 1}`;
+    const subStepKey =
+      typeof subStep.step_key === "string" && subStep.step_key.trim()
+        ? subStep.step_key.trim()
+        : subFallbackId;
+    const subNodeId = reserveNodeId(subStep.step_key, subFallbackId, usedIds);
+    const x = startX + (i + 1) * colStride;
+
+    nodes.push({
+      id: subNodeId,
+      type: TIMELINE_NODE_TYPE.REVIEW_STEP,
+      position: { x, y: startY },
+      width: layout.reviewStepWidth,
+      height: layout.reviewStepHeight,
+      data: {
+        step: subStep,
+        stepKey: subNodeId,
+        mergedRunId: branch.mergedRunId ?? null,
+        branchIndex,
+        parentStepKey: parentId,
+        telemetry: telemetryByStep[subStepKey] ?? null,
+      },
+    });
+
+    edges.push(
+      createEdge({
+        source: prevNodeId,
+        target: subNodeId,
+        type: TIMELINE_EDGE_TYPE.MERGED_SEQUENCE,
+        animated: subStep.status === STEP_STATUS.IN_PROGRESS,
+        data: { mergedRunId: branch.mergedRunId ?? null },
+      }),
+    );
+
+    prevNodeId = subNodeId;
+  }
+
+  return {
+    nodes,
+    edges,
+    bottomY: startY + layout.reviewStepHeight,
+  };
+}
+
+/**
  * Maps `deriveTimelineModel` output into positioned graph nodes and wired edges.
  * @param {ReturnType<typeof deriveTimelineModel> | Record<string, any> | null | undefined} model
  * @param {{
@@ -826,6 +955,9 @@ export function layoutTimelineGraph(model, options = {}) {
   const conflictBranchesByParent = isRecord(model.conflictBranchesByParent)
     ? model.conflictBranchesByParent
     : {};
+  const mergedBranchesByParent = isRecord(model.mergedBranchesByParent)
+    ? model.mergedBranchesByParent
+    : {};
   const manualBranchesByParent = isRecord(model.manualBranchesByParent)
     ? model.manualBranchesByParent
     : {};
@@ -844,6 +976,7 @@ export function layoutTimelineGraph(model, options = {}) {
   const usedIds = new Set();
   const attachedBranchParents = new Set();
   const attachedConflictBranchParents = new Set();
+  const attachedMergedBranchParents = new Set();
   const attachedManualBranchParents = new Set();
   const attachedFailureBranchParents = new Set();
   const sideStartX = layout.mainX + layout.stepWidth + layout.horizontalGap;
@@ -853,6 +986,7 @@ export function layoutTimelineGraph(model, options = {}) {
   let prevMainNodeId = null;
   let nextBranchIndex = 0;
   let nextConflictBranchIndex = 0;
+  let nextMergedBranchIndex = 0;
   let nextManualBranchIndex = 0;
 
   for (let i = 0; i < timelineSteps.length; i += 1) {
@@ -1022,6 +1156,34 @@ export function layoutTimelineGraph(model, options = {}) {
       }
     }
 
+    const attachedMergedBranches = Array.isArray(
+      mergedBranchesByParent[stepKey],
+    )
+      ? mergedBranchesByParent[stepKey]
+      : [];
+    if (attachedMergedBranches.length > 0) {
+      attachedMergedBranchParents.add(stepKey);
+      for (const branch of attachedMergedBranches) {
+        const result = layoutMergedBranch({
+          branch,
+          branchIndex: nextMergedBranchIndex,
+          parentId: stepNodeId,
+          startX: sideStartX,
+          startY: sideCursorY,
+          layout,
+          telemetryByStep: safeTelemetry,
+          usedIds,
+        });
+        if (result.nodes.length > 0) {
+          nextMergedBranchIndex += 1;
+          nodes.push(...result.nodes);
+          edges.push(...result.edges);
+          rowBottomY = Math.max(rowBottomY, result.bottomY);
+          sideCursorY = result.bottomY + layout.branchVerticalGap;
+        }
+      }
+    }
+
     const attachedManualBranches = Array.isArray(
       manualBranchesByParent[stepKey],
     )
@@ -1180,6 +1342,33 @@ export function layoutTimelineGraph(model, options = {}) {
       });
       if (result.nodes.length > 0) {
         nextConflictBranchIndex += 1;
+        nodes.push(...result.nodes);
+        edges.push(...result.edges);
+        currentY = result.bottomY + layout.verticalGap;
+      }
+    }
+  }
+
+  for (const [parentKey, branches] of Object.entries(mergedBranchesByParent)) {
+    if (
+      attachedMergedBranchParents.has(parentKey) ||
+      !Array.isArray(branches)
+    ) {
+      continue;
+    }
+    for (const branch of branches) {
+      const result = layoutMergedBranch({
+        branch,
+        branchIndex: nextMergedBranchIndex,
+        parentId: null,
+        startX: sideStartX,
+        startY: currentY,
+        layout,
+        telemetryByStep: safeTelemetry,
+        usedIds,
+      });
+      if (result.nodes.length > 0) {
+        nextMergedBranchIndex += 1;
         nodes.push(...result.nodes);
         edges.push(...result.edges);
         currentY = result.bottomY + layout.verticalGap;

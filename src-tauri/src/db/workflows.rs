@@ -3,11 +3,13 @@ use crate::workflow_spec::{
     GithubMcpStepConfig, IssueUpdateConfig, JsInstallStepConfig, JsScriptStepConfig,
     MakefileStepConfig, ManualSubWorkflowConfig, STEP_TYPE_CONFLICT_SUB_WORKFLOW,
     STEP_TYPE_ISSUE_UPDATE, STEP_TYPE_MAKEFILE, STEP_TYPE_MANUAL_SUB_WORKFLOW,
-    STEP_TYPE_UPDATE_PR_DESCRIPTION, SlackNotificationConfig, UpdatePrDescriptionStepConfig,
-    WorkflowStepInput, is_script_step_type, parse_script_retry_limit, validate_workflow_inputs,
+    STEP_TYPE_MERGED_SUB_WORKFLOW, STEP_TYPE_SLACK_NOTIFICATION, STEP_TYPE_UPDATE_PR_DESCRIPTION,
+    SlackNotificationConfig, UpdatePrDescriptionStepConfig, WorkflowStepInput, is_script_step_type,
+    parse_script_retry_limit, validate_workflow_inputs,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct WorkflowStep {
@@ -232,18 +234,25 @@ fn assemble_workflow_steps(raw_steps: Vec<RawWorkflowStep>) -> Vec<WorkflowStep>
         }
     }
 
-    // Separate sidekick leaf nodes (`slack_notification`, `issue_update`), manual/conflict
+    // Separate sidekick leaf nodes (`slack_notification`, `issue_update`), manual/conflict/merged
     // sub-workflow containers, and nested step nodes so deepest children attach first.
+    let merged_container_ids: HashSet<i64> = child_nodes
+        .iter()
+        .filter(|raw| raw.step.step_type == STEP_TYPE_MERGED_SUB_WORKFLOW)
+        .map(|raw| raw.step.id)
+        .collect();
     let mut sidekicks: Vec<(i64, WorkflowStep)> = Vec::new();
     let mut manual_containers: Vec<(i64, i64, ManualSubWorkflowConfig)> = Vec::new();
     let mut conflict_containers: Vec<(i64, i64, Vec<WorkflowStepInput>)> = Vec::new();
+    let mut merged_containers: Vec<(i64, i64, Vec<WorkflowStepInput>)> = Vec::new();
     let mut nested_steps: Vec<(i64, WorkflowStep)> = Vec::new();
     for raw in child_nodes {
         let Some(pid) = raw.parent_step_id else {
             continue;
         };
-        if raw.step.step_type == "slack_notification"
-            || raw.step.step_type == STEP_TYPE_ISSUE_UPDATE
+        if (raw.step.step_type == STEP_TYPE_SLACK_NOTIFICATION
+            || raw.step.step_type == STEP_TYPE_ISSUE_UPDATE)
+            && !merged_container_ids.contains(&pid)
         {
             sidekicks.push((pid, raw.step));
         } else if raw.step.step_type == STEP_TYPE_MANUAL_SUB_WORKFLOW {
@@ -262,6 +271,8 @@ fn assemble_workflow_steps(raw_steps: Vec<RawWorkflowStep>) -> Vec<WorkflowStep>
             ));
         } else if raw.step.step_type == STEP_TYPE_CONFLICT_SUB_WORKFLOW {
             conflict_containers.push((pid, raw.step.id, Vec::new()));
+        } else if raw.step.step_type == STEP_TYPE_MERGED_SUB_WORKFLOW {
+            merged_containers.push((pid, raw.step.id, Vec::new()));
         } else {
             nested_steps.push((pid, raw.step));
         }
@@ -286,6 +297,11 @@ fn assemble_workflow_steps(raw_steps: Vec<RawWorkflowStep>) -> Vec<WorkflowStep>
             .find(|(_, node_id, _)| *node_id == pid)
         {
             conflict_steps.push(workflow_step_to_input(&nested));
+        } else if let Some((_, _, merged_steps)) = merged_containers
+            .iter_mut()
+            .find(|(_, node_id, _)| *node_id == pid)
+        {
+            merged_steps.push(workflow_step_to_input(&nested));
         } else if let Some(parent) = parents.iter_mut().find(|p| p.id == pid) {
             if parent.step_type == "create_pull_request"
                 && let Some(ref mut pr_cfg) = parent.create_pr_config
@@ -316,6 +332,15 @@ fn assemble_workflow_steps(raw_steps: Vec<RawWorkflowStep>) -> Vec<WorkflowStep>
             && let Some(ref mut pr_cfg) = parent.create_pr_config
         {
             pr_cfg.conflict_sub_workflow.extend(conflict_steps);
+        }
+    }
+
+    for (pid, _, merged_steps) in merged_containers {
+        if let Some(parent) = parents.iter_mut().find(|p| p.id == pid)
+            && parent.step_type == "create_pull_request"
+            && let Some(ref mut pr_cfg) = parent.create_pr_config
+        {
+            pr_cfg.merged_sub_workflow.extend(merged_steps);
         }
     }
 
@@ -357,7 +382,7 @@ fn build_raw_workflow_step_from_row(
             manual_meta: None,
         });
     }
-    if step_type == "slack_notification" && parent_step_id.is_some() {
+    if step_type == STEP_TYPE_SLACK_NOTIFICATION && parent_step_id.is_some() {
         let slack_notification = config_json
             .as_deref()
             .and_then(|raw| serde_json::from_str::<SlackNotificationConfig>(raw).ok());
@@ -562,6 +587,7 @@ fn serialize_step_node_config(step: &WorkflowStepInput) -> Result<Option<String>
             stripped.review_sub_workflow.clear();
             stripped.manual_sub_workflows.clear();
             stripped.conflict_sub_workflow.clear();
+            stripped.merged_sub_workflow.clear();
             serde_json::to_string(&stripped)
                 .map(Some)
                 .map_err(|e| e.to_string())
@@ -592,6 +618,12 @@ fn serialize_step_node_config(step: &WorkflowStepInput) -> Result<Option<String>
             .map_err(|e| e.to_string()),
         STEP_TYPE_ISSUE_UPDATE => step
             .issue_update
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(|e| e.to_string()),
+        STEP_TYPE_SLACK_NOTIFICATION => step
+            .slack_notification
             .as_ref()
             .map(serde_json::to_string)
             .transpose()
@@ -629,7 +661,8 @@ fn insert_workflow_step_node(
     .map_err(|e| e.to_string())?;
     let node_id = conn.last_insert_rowid();
 
-    if let Some(ref notif) = step.slack_notification
+    if step.step_type != STEP_TYPE_SLACK_NOTIFICATION
+        && let Some(ref notif) = step.slack_notification
         && !notif.channel_id.trim().is_empty()
     {
         let slack_cfg_json = serde_json::to_string(notif).map_err(|e| e.to_string())?;
@@ -725,6 +758,24 @@ fn insert_workflow_step_node(
                     conn,
                     workflow_id,
                     Some(conflict_node_id),
+                    (sub_idx + 1) as i32,
+                    sub_step,
+                )?;
+            }
+        }
+        if !pr_cfg.merged_sub_workflow.is_empty() {
+            conn.execute(
+                "INSERT INTO workflow_steps (workflow_id, step_order, step_type, label, command, config_json, slack_notification_json, parent_step_id)
+                 VALUES (?1, 1, ?2, NULL, '', NULL, NULL, ?3)",
+                params![workflow_id, STEP_TYPE_MERGED_SUB_WORKFLOW, node_id],
+            )
+            .map_err(|e| e.to_string())?;
+            let merged_node_id = conn.last_insert_rowid();
+            for (sub_idx, sub_step) in pr_cfg.merged_sub_workflow.iter().enumerate() {
+                insert_workflow_step_node(
+                    conn,
+                    workflow_id,
+                    Some(merged_node_id),
                     (sub_idx + 1) as i32,
                     sub_step,
                 )?;
@@ -1300,6 +1351,7 @@ mod tests {
                     Some("Resolve Conflicts"),
                     "git status",
                 )],
+                merged_sub_workflow: Vec::new(),
             }),
             update_pr_description_config: None,
             js_script_config: None,
@@ -1495,6 +1547,7 @@ mod tests {
                     steps: vec![manual_update_step],
                 }],
                 conflict_sub_workflow: Vec::new(),
+                merged_sub_workflow: Vec::new(),
             }),
             update_pr_description_config: None,
             js_script_config: None,
@@ -1811,6 +1864,183 @@ mod tests {
         assert_eq!(
             updated.steps[0].issue_update.as_ref().unwrap().status,
             "In review"
+        );
+    }
+
+    #[test]
+    fn merged_sub_workflow_round_trips_all_allowed_step_types_in_order() {
+        let base = crate::test_support::tempdir().unwrap();
+        let conn = Connection::open_in_memory().unwrap();
+        crate::db::init_schema(&conn).unwrap();
+        let proj = crate::db::add_project(&conn, base.path().to_str().unwrap()).unwrap();
+
+        let issue_step = WorkflowStepInput {
+            step_type: STEP_TYPE_ISSUE_UPDATE.to_string(),
+            label: Some("Move to Done".to_string()),
+            command: String::new(),
+            config: None,
+            github_config: None,
+            commit_push_config: None,
+            create_pr_config: None,
+            update_pr_description_config: None,
+            js_script_config: None,
+            js_install_config: None,
+            makefile_config: None,
+            slack_notification: None,
+            issue_update: Some(IssueUpdateConfig {
+                status: "Done".to_string(),
+                assign_to_me: false,
+                skip_if_failed: false,
+                status_condition: String::new(),
+            }),
+            retry_limit: None,
+            failure_sub_workflow: Vec::new(),
+        };
+        let slack_step = WorkflowStepInput {
+            step_type: STEP_TYPE_SLACK_NOTIFICATION.to_string(),
+            label: Some("Notify Release".to_string()),
+            command: String::new(),
+            config: None,
+            github_config: None,
+            commit_push_config: None,
+            create_pr_config: None,
+            update_pr_description_config: None,
+            js_script_config: None,
+            js_install_config: None,
+            makefile_config: None,
+            slack_notification: Some(SlackNotificationConfig {
+                channel_id: "C-RELEASES".to_string(),
+                message_template: "Merged {pr_url}".to_string(),
+            }),
+            issue_update: None,
+            retry_limit: None,
+            failure_sub_workflow: Vec::new(),
+        };
+        let mut script_step = make_script_step_input(Some("Post-merge cleanup"), "echo cleaned");
+        script_step.slack_notification = Some(SlackNotificationConfig {
+            channel_id: "C-OPS".to_string(),
+            message_template: "Cleanup finished".to_string(),
+        });
+        let ai_step = WorkflowStepInput {
+            step_type: "ai_agent".to_string(),
+            label: Some("Draft changelog".to_string()),
+            command: String::new(),
+            config: Some(AiAgentConfig {
+                agent: "claude".to_string(),
+                model: None,
+                effort: None,
+                permission_mode: "default".to_string(),
+                sandbox: false,
+                interactive: false,
+                prompt: "Write release note for {pr_title}".to_string(),
+            }),
+            github_config: None,
+            commit_push_config: None,
+            create_pr_config: None,
+            update_pr_description_config: None,
+            js_script_config: None,
+            js_install_config: None,
+            makefile_config: None,
+            slack_notification: None,
+            issue_update: None,
+            retry_limit: None,
+            failure_sub_workflow: Vec::new(),
+        };
+
+        let pr_step = WorkflowStepInput {
+            step_type: "create_pull_request".to_string(),
+            label: Some("Open PR".to_string()),
+            command: String::new(),
+            config: None,
+            github_config: None,
+            commit_push_config: None,
+            create_pr_config: Some(CreatePullRequestStepConfig {
+                template_path: None,
+                custom_template: "PR template".to_string(),
+                prompt: "Describe changes".to_string(),
+                agent: "claude".to_string(),
+                model: None,
+                effort: None,
+                base_branch: Some("main".to_string()),
+                draft: false,
+                review_sub_workflow: Vec::new(),
+                manual_sub_workflows: Vec::new(),
+                conflict_sub_workflow: Vec::new(),
+                merged_sub_workflow: vec![issue_step, slack_step, script_step, ai_step],
+            }),
+            update_pr_description_config: None,
+            js_script_config: None,
+            js_install_config: None,
+            makefile_config: None,
+            slack_notification: None,
+            issue_update: None,
+            retry_limit: None,
+            failure_sub_workflow: Vec::new(),
+        };
+
+        let created = create_workflow(
+            &conn,
+            proj.id,
+            "Merged Flow",
+            true,
+            "feat/{key}",
+            None,
+            &[pr_step],
+        )
+        .unwrap();
+        let reloaded = get_workflow(&conn, created.id).unwrap().unwrap();
+        let pr_cfg = reloaded.steps[0].create_pr_config.as_ref().unwrap();
+        assert_eq!(pr_cfg.merged_sub_workflow.len(), 4);
+        assert_eq!(
+            pr_cfg.merged_sub_workflow[0].step_type,
+            STEP_TYPE_ISSUE_UPDATE
+        );
+        assert_eq!(
+            pr_cfg.merged_sub_workflow[0].label.as_deref(),
+            Some("Move to Done")
+        );
+        assert_eq!(
+            pr_cfg.merged_sub_workflow[0]
+                .issue_update
+                .as_ref()
+                .unwrap()
+                .status,
+            "Done"
+        );
+        assert_eq!(
+            pr_cfg.merged_sub_workflow[1].step_type,
+            STEP_TYPE_SLACK_NOTIFICATION
+        );
+        assert_eq!(
+            pr_cfg.merged_sub_workflow[1].label.as_deref(),
+            Some("Notify Release")
+        );
+        assert_eq!(
+            pr_cfg.merged_sub_workflow[1]
+                .slack_notification
+                .as_ref()
+                .unwrap()
+                .channel_id,
+            "C-RELEASES"
+        );
+        assert_eq!(pr_cfg.merged_sub_workflow[2].step_type, "script");
+        assert_eq!(pr_cfg.merged_sub_workflow[2].command, "echo cleaned");
+        assert_eq!(
+            pr_cfg.merged_sub_workflow[2]
+                .slack_notification
+                .as_ref()
+                .unwrap()
+                .channel_id,
+            "C-OPS"
+        );
+        assert_eq!(pr_cfg.merged_sub_workflow[3].step_type, "ai_agent");
+        assert_eq!(
+            pr_cfg.merged_sub_workflow[3]
+                .config
+                .as_ref()
+                .unwrap()
+                .prompt,
+            "Write release note for {pr_title}"
         );
     }
 }
