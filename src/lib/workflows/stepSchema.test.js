@@ -5,6 +5,8 @@ import {
   CLAUDE_EFFORTS,
   CLAUDE_MODELS,
   COMMIT_MESSAGE_PLACEHOLDERS,
+  CONFLICT_CONTEXT_PLACEHOLDER,
+  CONFLICT_SUB_WORKFLOW_PLACEHOLDERS,
   CREATE_PR_PLACEHOLDERS,
   DEFAULT_BRANCH_TEMPLATE,
   DEFAULT_COMMIT_SUMMARY_PROMPT,
@@ -1741,6 +1743,162 @@ describe("CWD helpers, previews, and form utilities", () => {
         name: "Bad Sub",
         branchTemplate: "{key}",
         steps: withInvalidReviewSub,
+      }),
+    ).toBe(false);
+
+    const withInvalidConflictSub = [
+      {
+        ...createWorkflowStep("create_pull_request"),
+        conflictSubWorkflow: loaded,
+      },
+    ];
+    expect(
+      getWorkflowValidationError({
+        name: "Bad Conflict Sub",
+        branchTemplate: "{key}",
+        steps: withInvalidConflictSub,
+      }),
+    ).toBe("Issue Update steps cannot be used inside PR sub-workflows.");
+    expect(
+      canSaveWorkflow({
+        name: "Bad Conflict Sub",
+        branchTemplate: "{key}",
+        steps: withInvalidConflictSub,
+      }),
+    ).toBe(false);
+  });
+
+  it("loads, validates, and serializes conflict_sub_workflow on create_pull_request steps", () => {
+    expect(CONFLICT_CONTEXT_PLACEHOLDER).toBe("{conflict_context}");
+    expect(CONFLICT_SUB_WORKFLOW_PLACEHOLDERS).toContain("{conflict_context}");
+
+    const validHydrated = loadWorkflowSteps([
+      {
+        step_type: "create_pull_request",
+        label: "Open PR",
+        create_pr_config: {
+          template_path: null,
+          custom_template: null,
+          prompt: "Open PR",
+          agent: "claude",
+          model: "claude-sonnet-4-5",
+          effort: "medium",
+          base_branch: "main",
+          draft: false,
+          review_sub_workflow: null,
+          conflict_sub_workflow: [
+            {
+              step_type: "ai_agent",
+              label: "Resolve Conflicts",
+              config: {
+                agent: "claude",
+                model: "claude-sonnet-4-5",
+                effort: "high",
+                permission_mode: "acceptEdits",
+                sandbox: false,
+                interactive: false,
+                prompt: "Resolve conflicts cleanly.\n{conflict_context}",
+              },
+            },
+            {
+              step_type: "script",
+              label: "Run Tests",
+              command: "pnpm test",
+            },
+          ],
+          manual_sub_workflows: null,
+        },
+      },
+    ]);
+
+    expect(
+      getWorkflowValidationError({
+        name: "Conflict Flow",
+        branchTemplate: "{key}",
+        steps: validHydrated,
+      }),
+    ).toBeNull();
+    expect(
+      canSaveWorkflow({
+        name: "Conflict Flow",
+        branchTemplate: "{key}",
+        steps: validHydrated,
+      }),
+    ).toBe(true);
+
+    const serialized = serializeWorkflowSteps(validHydrated);
+    expect(serialized[0].create_pr_config.conflict_sub_workflow).toHaveLength(
+      2,
+    );
+    expect(
+      serialized[0].create_pr_config.conflict_sub_workflow[0],
+    ).toMatchObject({
+      step_type: "ai_agent",
+      label: "Resolve Conflicts",
+      config: expect.objectContaining({
+        prompt: "Resolve conflicts cleanly.\n{conflict_context}",
+      }),
+    });
+    expect(
+      serialized[0].create_pr_config.conflict_sub_workflow[1],
+    ).toMatchObject({
+      step_type: "script",
+      command: "pnpm test",
+    });
+
+    const invalidScriptHydrated = loadWorkflowSteps([
+      {
+        step_type: "create_pull_request",
+        label: "Open PR",
+        create_pr_config: {
+          prompt: "Open PR",
+          agent: "claude",
+          model: "claude-sonnet-4-5",
+          conflict_sub_workflow: [
+            {
+              step_type: "script",
+              label: "Broken Script",
+              command: "   ",
+            },
+          ],
+        },
+      },
+    ]);
+    expect(
+      canSaveWorkflow({
+        name: "Conflict Flow",
+        branchTemplate: "{key}",
+        steps: invalidScriptHydrated,
+      }),
+    ).toBe(false);
+
+    const nestedPrHydrated = loadWorkflowSteps([
+      {
+        step_type: "create_pull_request",
+        label: "Open PR",
+        create_pr_config: {
+          prompt: "Open PR",
+          agent: "claude",
+          model: "claude-sonnet-4-5",
+          conflict_sub_workflow: [
+            {
+              step_type: "create_pull_request",
+              label: "Nested PR",
+              create_pr_config: {
+                prompt: "Nested",
+                agent: "claude",
+                model: "claude-sonnet-4-5",
+              },
+            },
+          ],
+        },
+      },
+    ]);
+    expect(
+      canSaveWorkflow({
+        name: "Conflict Flow",
+        branchTemplate: "{key}",
+        steps: nestedPrHydrated,
       }),
     ).toBe(false);
   });

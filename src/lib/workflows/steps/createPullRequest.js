@@ -26,6 +26,21 @@ export function hasVisibleReviewSubWorkflow(step) {
   );
 }
 
+/**
+ * Returns whether a create_pull_request step should show its merge conflict sub-workflow branch.
+ * @param {Record<string, any>} step
+ */
+export function hasVisibleConflictSubWorkflow(step) {
+  if (!step || step.stepType !== WORKFLOW_STEP_TYPE.CREATE_PULL_REQUEST) {
+    return false;
+  }
+  return (
+    Boolean(step.conflictSubWorkflowEnabled) ||
+    (Array.isArray(step.conflictSubWorkflow) &&
+      step.conflictSubWorkflow.length > 0)
+  );
+}
+
 export const createPullRequestStep = Object.freeze({
   stepType: WORKFLOW_STEP_TYPE.CREATE_PULL_REQUEST,
   allowInReviewSubWorkflow: false,

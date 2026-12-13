@@ -443,6 +443,14 @@ function tauriMockInitScript(initialSeed) {
                   true,
                 );
               }
+              if (Array.isArray(prCfg.conflict_sub_workflow)) {
+                prCfg.conflict_sub_workflow = validateAndNormalizeSteps(
+                  state,
+                  workflowId,
+                  prCfg.conflict_sub_workflow,
+                  true,
+                );
+              }
               if (Array.isArray(prCfg.manual_sub_workflows)) {
                 prCfg.manual_sub_workflows = prCfg.manual_sub_workflows.map(
                   (mw) => ({

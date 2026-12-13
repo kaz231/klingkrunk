@@ -290,13 +290,15 @@ describe("workflowGraph", () => {
       ADD_ELEMENT_KIND.SLACK_NOTIFICATION,
       ADD_ELEMENT_KIND.ISSUE_UPDATE,
       ADD_ELEMENT_KIND.REVIEW_SUB_WORKFLOW,
+      ADD_ELEMENT_KIND.CONFLICT_SUB_WORKFLOW,
       ADD_ELEMENT_KIND.MANUAL_SUB_WORKFLOW,
     ]);
     expect(prOpts.attachmentOptions[1].label).toBe("GitHub Issue Update");
 
-    // Once Slack is attached and review sub-workflow is enabled, manual sub-workflow remains available (multiple allowed)
+    // Once Slack, review, and conflict sub-workflows are enabled, manual sub-workflow remains available (multiple allowed)
     prStep.slackNotification = makeSlackNotification();
     prStep.reviewSubWorkflowEnabled = true;
+    prStep.conflictSubWorkflowEnabled = true;
     const prOptsAfter = getAddableOptionsForTarget({
       target: { kind: ADD_TARGET_KIND.STEP, stepLocalKey: 2 },
       form,
@@ -685,5 +687,86 @@ describe("workflowGraph", () => {
     expect(triggers[0].data.isValid).toBe(false);
     expect(triggers[1].data.nameRequired).toBe(true);
     expect(triggers[1].data.isValid).toBe(false);
+  });
+
+  it("supports adding, laying out, and removing conflict sub-workflow branches while blocking nested PR steps", () => {
+    const prStep = {
+      ...makeCreatePrStep("Create PR", null, baseContext),
+      localKey: 60,
+    };
+
+    const enabled = applyAddOption({
+      steps: [prStep],
+      target: { kind: ADD_TARGET_KIND.STEP, stepLocalKey: 60 },
+      option: { kind: ADD_ELEMENT_KIND.CONFLICT_SUB_WORKFLOW },
+      context: baseContext,
+    });
+    expect(enabled.steps[0].conflictSubWorkflowEnabled).toBe(true);
+    expect(enabled.selectedNodeId).toBe("conflict_trigger:60");
+
+    const conflictOpts = getAddableOptionsForTarget({
+      target: { kind: ADD_TARGET_KIND.CONFLICT_END, parentLocalKey: 60 },
+      form: { branchTemplate: "{key}", steps: enabled.steps },
+      project: baseProject,
+      context: baseContext,
+    });
+    expect(conflictOpts.stepOptions.map((o) => o.stepType)).not.toContain(
+      "create_pull_request",
+    );
+    expect(conflictOpts.stepOptions.map((o) => o.stepType)).not.toContain(
+      "issue_update",
+    );
+    expect(conflictOpts.stepOptions.map((o) => o.stepType)).toContain(
+      "ai_agent",
+    );
+
+    const added = applyAddOption({
+      steps: enabled.steps,
+      target: { kind: ADD_TARGET_KIND.CONFLICT_END, parentLocalKey: 60 },
+      option: { kind: ADD_ELEMENT_KIND.CONFLICT_STEP, stepType: "ai_agent" },
+      context: baseContext,
+    });
+    expect(added.steps[0].conflictSubWorkflow).toHaveLength(1);
+
+    const rejected = applyAddOption({
+      steps: added.steps,
+      target: { kind: ADD_TARGET_KIND.CONFLICT_END, parentLocalKey: 60 },
+      option: {
+        kind: ADD_ELEMENT_KIND.CONFLICT_STEP,
+        stepType: "create_pull_request",
+      },
+      context: baseContext,
+    });
+    expect(rejected.steps[0].conflictSubWorkflow).toHaveLength(1);
+
+    const rejectedIssueUpdate = applyAddOption({
+      steps: added.steps,
+      target: { kind: ADD_TARGET_KIND.CONFLICT_END, parentLocalKey: 60 },
+      option: {
+        kind: ADD_ELEMENT_KIND.CONFLICT_STEP,
+        stepType: "issue_update",
+      },
+      context: baseContext,
+    });
+    expect(rejectedIssueUpdate.steps[0].conflictSubWorkflow).toHaveLength(1);
+
+    const graph = buildWorkflowGraph({
+      form: { branchTemplate: "{key}", steps: added.steps },
+      project: baseProject,
+      context: baseContext,
+    });
+    expect(graph.nodes.some((n) => n.id === "conflict_trigger:60")).toBe(true);
+    const conflictStepNode = graph.nodes.find((n) =>
+      n.id.startsWith("conflict_step:60:"),
+    );
+    expect(conflictStepNode?.data.badge).toBe("C1");
+    expect(
+      graph.edges.some(
+        (e) =>
+          e.source === "step:60" &&
+          e.target === "conflict_trigger:60" &&
+          e.type === WORKFLOW_EDGE_TYPE.CONFLICT_BRANCH,
+      ),
+    ).toBe(true);
   });
 });

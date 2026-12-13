@@ -13,6 +13,7 @@ import {
   getResumeSessionMeta,
   groupSlackNotificationsByParent,
   isReviewableStep,
+  parseConflictStepConfig,
   pickBoundaryTimestamp,
   resolveStepAgent,
   REVIEW_TYPE,
@@ -539,5 +540,86 @@ describe("timeline", () => {
       "workflow_step_1_issue_update",
     );
     expect(model.hasWorkflowFailed).toBe(true);
+  });
+
+  it("groups conflict sub-workflow runs under parent PR steps, parses conflict config, and exposes mergeability check state", () => {
+    const steps = [
+      {
+        step_key: "workflow_step_1",
+        step_type: "create_pull_request",
+        title: "Create PR",
+        status: "completed",
+      },
+      {
+        step_key: "conflict_1_step_0",
+        step_type: "pr_conflict",
+        title: "Merge Conflict · abc1234",
+        status: "completed",
+        config_json: JSON.stringify({
+          parent_step_key: "workflow_step_1",
+          conflict_run_id: 1,
+          head_sha: "abc1234def5678",
+          base_branch: "main",
+          head_branch: "feat/conflict",
+          pr_url: "https://github.com/acme/app/pull/15",
+          pr_number: 15,
+          pr_title: "Add feature",
+          pr_body: "Body",
+          detected_at: "2026-12-01T10:05:00Z",
+        }),
+      },
+      {
+        step_key: "conflict_1_step_1",
+        step_type: "ai_agent",
+        title: "Resolve Conflicts",
+        status: "completed",
+        started_at: "2026-12-01T10:05:05Z",
+        completed_at: "2026-12-01T10:06:05Z",
+      },
+      {
+        step_key: "conflict_1_step_2",
+        step_type: "mergeability_check",
+        title: "Check Mergeability",
+        status: "failed",
+        started_at: "2026-12-01T10:06:06Z",
+        completed_at: "2026-12-01T10:06:10Z",
+      },
+    ];
+
+    expect(parseConflictStepConfig(steps[1])).toMatchObject({
+      parent_step_key: "workflow_step_1",
+      conflict_run_id: 1,
+      head_sha: "abc1234def5678",
+      base_branch: "main",
+      pr_number: 15,
+    });
+    expect(isReviewableStep(steps[2])).toBe(false);
+    expect(isReviewableStep(steps[3])).toBe(false);
+    expect(
+      isReviewableStep({
+        step_key: "conflict_1_step_3",
+        step_type: "commit_push",
+        status: "completed",
+      }),
+    ).toBe(true);
+
+    const model = deriveTimelineModel({
+      steps,
+      telemetryByStep: {
+        conflict_1_step_1: { cost_usd: 0.25 },
+      },
+    });
+    expect(model.executionSteps).toHaveLength(1);
+    const [branch] = model.conflictBranchesByParent.workflow_step_1;
+    expect(branch).toBeTruthy();
+    expect(branch.conflictRunId).toBe(1);
+    expect(branch.steps.map((s) => s.step_key)).toEqual([
+      "conflict_1_step_1",
+      "conflict_1_step_2",
+    ]);
+    expect(branch.hasFailed).toBe(true);
+    expect(branch.isFinished).toBe(true);
+    expect(branch.totalCost).toBeCloseTo(0.25);
+    expect(branch.duration).toBe("1m 5s");
   });
 });

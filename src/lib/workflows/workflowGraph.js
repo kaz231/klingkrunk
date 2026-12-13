@@ -14,6 +14,7 @@ import {
 } from "./stepSchema.js";
 import {
   buildStepAddOptions,
+  hasVisibleConflictSubWorkflow,
   hasVisibleReviewSubWorkflow,
   isStepConfigValid,
   summarizeWorkflowStep,
@@ -21,6 +22,7 @@ import {
 } from "./steps/index.js";
 
 export {
+  hasVisibleConflictSubWorkflow,
   hasVisibleReviewSubWorkflow,
   isProjectGithubHosting,
   isStepConfigValid,
@@ -38,6 +40,7 @@ export const WORKFLOW_NODE_TYPE = Object.freeze({
   SLACK_NOTIFICATION: "workflow_slack",
   ISSUE_UPDATE: "workflow_issue_update",
   REVIEW_TRIGGER: "workflow_review_trigger",
+  CONFLICT_TRIGGER: "workflow_conflict_trigger",
   MANUAL_TRIGGER: "workflow_manual_trigger",
   ADD_NODE: "workflow_add",
 });
@@ -47,6 +50,8 @@ export const WORKFLOW_EDGE_TYPE = Object.freeze({
   ATTACHMENT: "attachment",
   REVIEW_BRANCH: "review_branch",
   REVIEW_SEQUENCE: "review_sequence",
+  CONFLICT_BRANCH: "conflict_branch",
+  CONFLICT_SEQUENCE: "conflict_sequence",
   MANUAL_BRANCH: "manual_branch",
   MANUAL_SEQUENCE: "manual_sequence",
   ADD: "add",
@@ -72,6 +77,8 @@ export const SELECTED_NODE_KIND = Object.freeze({
   ISSUE_UPDATE: "issue_update",
   REVIEW_TRIGGER: "review_trigger",
   REVIEW_STEP: "review_step",
+  CONFLICT_TRIGGER: "conflict_trigger",
+  CONFLICT_STEP: "conflict_step",
   MANUAL_TRIGGER: "manual_trigger",
   MANUAL_STEP: "manual_step",
 });
@@ -85,16 +92,19 @@ export const ADD_TARGET_KIND = Object.freeze({
   MAIN_END: "main_end",
   STEP: "step",
   REVIEW_END: "review_end",
+  CONFLICT_END: "conflict_end",
   MANUAL_END: "manual_end",
 });
 
 export const ADD_ELEMENT_KIND = Object.freeze({
   STEP: "step",
   REVIEW_STEP: "review_step",
+  CONFLICT_STEP: "conflict_step",
   MANUAL_STEP: "manual_step",
   SLACK_NOTIFICATION: "slack_notification",
   ISSUE_UPDATE: "issue_update",
   REVIEW_SUB_WORKFLOW: "review_sub_workflow",
+  CONFLICT_SUB_WORKFLOW: "conflict_sub_workflow",
   MANUAL_SUB_WORKFLOW: "manual_sub_workflow",
 });
 
@@ -123,6 +133,8 @@ const HORIZONTAL_EDGE_TYPES = new Set([
   WORKFLOW_EDGE_TYPE.ATTACHMENT,
   WORKFLOW_EDGE_TYPE.REVIEW_BRANCH,
   WORKFLOW_EDGE_TYPE.REVIEW_SEQUENCE,
+  WORKFLOW_EDGE_TYPE.CONFLICT_BRANCH,
+  WORKFLOW_EDGE_TYPE.CONFLICT_SEQUENCE,
   WORKFLOW_EDGE_TYPE.MANUAL_BRANCH,
   WORKFLOW_EDGE_TYPE.MANUAL_SEQUENCE,
 ]);
@@ -163,6 +175,24 @@ export function addStepNodeId(localKey) {
 /** @param {string | number} parentLocalKey */
 export function addReviewNodeId(parentLocalKey) {
   return `add:review:${parentLocalKey}`;
+}
+
+/** @param {string | number} localKey */
+export function conflictTriggerNodeId(localKey) {
+  return `conflict_trigger:${localKey}`;
+}
+
+/**
+ * @param {string | number} parentLocalKey
+ * @param {string | number} subLocalKey
+ */
+export function conflictStepNodeId(parentLocalKey, subLocalKey) {
+  return `conflict_step:${parentLocalKey}:${subLocalKey}`;
+}
+
+/** @param {string | number} parentLocalKey */
+export function addConflictNodeId(parentLocalKey) {
+  return `add:conflict:${parentLocalKey}`;
 }
 
 /**
@@ -372,15 +402,57 @@ export function buildWorkflowGraph({
       sideCursorY = bottomY + layout.branchVerticalGap;
     }
 
-    // 2c. PR Review Sub-Workflow branch
-    if (hasVisibleReviewSubWorkflow(step)) {
-      const subSteps = Array.isArray(step.reviewSubWorkflow)
-        ? step.reviewSubWorkflow
-        : [];
-      const triggerId = reviewTriggerNodeId(step.localKey);
+    // 2c. PR Review & Merge Conflict Sub-Workflow branches
+    const branchSpecs = [
+      ...(hasVisibleReviewSubWorkflow(step)
+        ? [
+            {
+              subSteps: Array.isArray(step.reviewSubWorkflow)
+                ? step.reviewSubWorkflow
+                : [],
+              triggerId: reviewTriggerNodeId(step.localKey),
+              triggerType: WORKFLOW_NODE_TYPE.REVIEW_TRIGGER,
+              branchEdgeType: WORKFLOW_EDGE_TYPE.REVIEW_BRANCH,
+              sequenceEdgeType: WORKFLOW_EDGE_TYPE.REVIEW_SEQUENCE,
+              stepIdFn: /** @param {string} subKey */ (subKey) =>
+                reviewStepNodeId(step.localKey, subKey),
+              badgePrefix: "R",
+              isConflictSubWorkflow: false,
+              addId: addReviewNodeId(step.localKey),
+              addTargetKind: ADD_TARGET_KIND.REVIEW_END,
+              addAriaLabel: `Add review sub-workflow step to ${summary.title}`,
+              addTestId: "workflow-add-node-review",
+            },
+          ]
+        : []),
+      ...(hasVisibleConflictSubWorkflow(step)
+        ? [
+            {
+              subSteps: Array.isArray(step.conflictSubWorkflow)
+                ? step.conflictSubWorkflow
+                : [],
+              triggerId: conflictTriggerNodeId(step.localKey),
+              triggerType: WORKFLOW_NODE_TYPE.CONFLICT_TRIGGER,
+              branchEdgeType: WORKFLOW_EDGE_TYPE.CONFLICT_BRANCH,
+              sequenceEdgeType: WORKFLOW_EDGE_TYPE.CONFLICT_SEQUENCE,
+              stepIdFn: /** @param {string} subKey */ (subKey) =>
+                conflictStepNodeId(step.localKey, subKey),
+              badgePrefix: "C",
+              isConflictSubWorkflow: true,
+              addId: addConflictNodeId(step.localKey),
+              addTargetKind: ADD_TARGET_KIND.CONFLICT_END,
+              addAriaLabel: `Add conflict sub-workflow step to ${summary.title}`,
+              addTestId: "workflow-add-node-conflict",
+            },
+          ]
+        : []),
+    ];
+
+    for (const spec of branchSpecs) {
+      const subSteps = spec.subSteps;
       nodes.push({
-        id: triggerId,
-        type: WORKFLOW_NODE_TYPE.REVIEW_TRIGGER,
+        id: spec.triggerId,
+        type: spec.triggerType,
         position: { x: sideStartX, y: sideCursorY },
         width: layout.reviewTriggerWidth,
         height: layout.reviewTriggerHeight,
@@ -393,33 +465,34 @@ export function buildWorkflowGraph({
       edges.push(
         createEdge({
           source: nodeId,
-          target: triggerId,
-          type: WORKFLOW_EDGE_TYPE.REVIEW_BRANCH,
+          target: spec.triggerId,
+          type: spec.branchEdgeType,
         }),
       );
 
-      let prevReviewNodeId = triggerId;
-      let reviewCursorX =
+      let prevBranchNodeId = spec.triggerId;
+      let branchCursorX =
         sideStartX + layout.reviewTriggerWidth + layout.branchHorizontalGap;
-      let reviewRowBottomY = sideCursorY + layout.reviewTriggerHeight;
+      let branchRowBottomY = sideCursorY + layout.reviewTriggerHeight;
 
       for (let j = 0; j < subSteps.length; j += 1) {
         const subStep = subSteps[j];
-        const subId = reviewStepNodeId(step.localKey, subStep.localKey);
+        const subId = spec.stepIdFn(subStep.localKey);
         const subSummary = summarizeWorkflowStep(subStep, { project, context });
 
         nodes.push({
           id: subId,
           type: WORKFLOW_NODE_TYPE.STEP,
-          position: { x: reviewCursorX, y: sideCursorY },
+          position: { x: branchCursorX, y: sideCursorY },
           width: layout.reviewStepWidth,
           height: layout.reviewStepHeight,
           data: {
             step: subStep,
             index: j,
             totalSteps: subSteps.length,
-            badge: `R${j + 1}`,
+            badge: `${spec.badgePrefix}${j + 1}`,
             isSubWorkflow: true,
+            isConflictSubWorkflow: spec.isConflictSubWorkflow,
             parentLocalKey: step.localKey,
             summary: subSummary,
           },
@@ -427,9 +500,9 @@ export function buildWorkflowGraph({
 
         edges.push(
           createEdge({
-            source: prevReviewNodeId,
+            source: prevBranchNodeId,
             target: subId,
-            type: WORKFLOW_EDGE_TYPE.REVIEW_SEQUENCE,
+            type: spec.sequenceEdgeType,
           }),
         );
 
@@ -441,7 +514,7 @@ export function buildWorkflowGraph({
           nodes.push({
             id: subSlackId,
             type: WORKFLOW_NODE_TYPE.SLACK_NOTIFICATION,
-            position: { x: reviewCursorX, y: subAttachY },
+            position: { x: branchCursorX, y: subAttachY },
             width: layout.reviewStepWidth,
             height: layout.attachmentHeight,
             data: {
@@ -470,7 +543,7 @@ export function buildWorkflowGraph({
           nodes.push({
             id: subIssueId,
             type: WORKFLOW_NODE_TYPE.ISSUE_UPDATE,
-            position: { x: reviewCursorX, y: subAttachY },
+            position: { x: branchCursorX, y: subAttachY },
             width: layout.reviewStepWidth,
             height: layout.attachmentHeight,
             data: {
@@ -494,36 +567,34 @@ export function buildWorkflowGraph({
           subBottomY = subAttachY + layout.attachmentHeight;
         }
 
-        reviewRowBottomY = Math.max(reviewRowBottomY, subBottomY);
-        prevReviewNodeId = subId;
-        reviewCursorX += layout.reviewStepWidth + layout.branchHorizontalGap;
+        branchRowBottomY = Math.max(branchRowBottomY, subBottomY);
+        prevBranchNodeId = subId;
+        branchCursorX += layout.reviewStepWidth + layout.branchHorizontalGap;
       }
 
-      // Trailing round plus-button node for the review sub-workflow branch
-      const reviewAddId = addReviewNodeId(step.localKey);
-      const reviewAddY =
+      const branchAddY =
         sideCursorY +
         Math.round((layout.reviewTriggerHeight - layout.addNodeSize) / 2);
       nodes.push({
-        id: reviewAddId,
+        id: spec.addId,
         type: WORKFLOW_NODE_TYPE.ADD_NODE,
-        position: { x: reviewCursorX, y: reviewAddY },
+        position: { x: branchCursorX, y: branchAddY },
         width: layout.addNodeSize,
         height: layout.addNodeSize,
         data: {
           target: {
-            kind: ADD_TARGET_KIND.REVIEW_END,
+            kind: spec.addTargetKind,
             parentLocalKey: step.localKey,
           },
-          ariaLabel: `Add review sub-workflow step to ${summary.title}`,
-          testId: "workflow-add-node-review",
+          ariaLabel: spec.addAriaLabel,
+          testId: spec.addTestId,
           orientation: WORKFLOW_ADD_ORIENTATION.HORIZONTAL,
         },
       });
       edges.push(
         createEdge({
-          source: prevReviewNodeId,
-          target: reviewAddId,
+          source: prevBranchNodeId,
+          target: spec.addId,
           type: WORKFLOW_EDGE_TYPE.ADD,
           sourceHandle: WORKFLOW_HANDLE.RIGHT,
           targetHandle: WORKFLOW_HANDLE.LEFT,
@@ -531,8 +602,8 @@ export function buildWorkflowGraph({
         }),
       );
 
-      rowBottomY = Math.max(rowBottomY, reviewRowBottomY);
-      sideCursorY = reviewRowBottomY + layout.branchVerticalGap;
+      rowBottomY = Math.max(rowBottomY, branchRowBottomY);
+      sideCursorY = branchRowBottomY + layout.branchVerticalGap;
     }
 
     // 2c-bis. PR Manual Sub-Workflow branches
@@ -873,6 +944,24 @@ export function getAddableOptionsForTarget({
     };
   }
 
+  if (target.kind === ADD_TARGET_KIND.CONFLICT_END) {
+    const parentStep = steps.find((s) => s.localKey === target.parentLocalKey);
+    const parentTitle = parentStep
+      ? summarizeWorkflowStep(parentStep, { project, context }).title
+      : "Pull Request";
+    return {
+      title: "Add Conflict Sub-Workflow Step",
+      description: `Choose a step to run when merge conflicts are detected on "${parentTitle}".`,
+      stepOptions: buildStepOptions({
+        includeCreatePr: false,
+        project,
+        context,
+        kind: ADD_ELEMENT_KIND.CONFLICT_STEP,
+      }),
+      attachmentOptions: [],
+    };
+  }
+
   if (target.kind === ADD_TARGET_KIND.MANUAL_END) {
     const parentStep = steps.find((s) => s.localKey === target.parentLocalKey);
     /** @type {Array<Record<string, any>>} */
@@ -947,6 +1036,20 @@ export function getAddableOptionsForTarget({
         description:
           "Run a sub-workflow branch when reviewers comment or request changes.",
         badgeVariant: BADGE_VARIANT.INFO,
+      });
+    }
+
+    if (
+      step.stepType === WORKFLOW_STEP_TYPE.CREATE_PULL_REQUEST &&
+      !hasVisibleConflictSubWorkflow(step)
+    ) {
+      attachmentOptions.push({
+        id: "attach:conflict_sub_workflow",
+        kind: ADD_ELEMENT_KIND.CONFLICT_SUB_WORKFLOW,
+        label: "Merge Conflict Sub-Workflow",
+        description:
+          "Run a sub-workflow branch when merge conflicts are detected on the open PR.",
+        badgeVariant: BADGE_VARIANT.WARNING,
       });
     }
 
@@ -1041,6 +1144,30 @@ export function applyAddOption({ steps = [], target, option, context = {} }) {
     };
   }
 
+  if (option.kind === ADD_ELEMENT_KIND.CONFLICT_STEP) {
+    if (
+      option.stepType === WORKFLOW_STEP_TYPE.CREATE_PULL_REQUEST ||
+      option.stepType === WORKFLOW_STEP_TYPE.ISSUE_UPDATE
+    ) {
+      return { steps: safeSteps, selectedNodeId: null };
+    }
+    const parentIdx = safeSteps.findIndex(
+      (s) => s.localKey === target.parentLocalKey,
+    );
+    if (parentIdx < 0) return { steps: safeSteps, selectedNodeId: null };
+    const parent = safeSteps[parentIdx];
+    const newSubStep = createWorkflowStep(option.stepType, context);
+    safeSteps[parentIdx] = {
+      ...parent,
+      conflictSubWorkflowEnabled: true,
+      conflictSubWorkflow: [...(parent.conflictSubWorkflow ?? []), newSubStep],
+    };
+    return {
+      steps: safeSteps,
+      selectedNodeId: conflictStepNodeId(parent.localKey, newSubStep.localKey),
+    };
+  }
+
   if (option.kind === ADD_ELEMENT_KIND.MANUAL_STEP) {
     if (
       option.stepType === WORKFLOW_STEP_TYPE.CREATE_PULL_REQUEST ||
@@ -1118,6 +1245,20 @@ export function applyAddOption({ steps = [], target, option, context = {} }) {
       return {
         steps: safeSteps,
         selectedNodeId: reviewTriggerNodeId(step.localKey),
+      };
+    }
+
+    if (
+      option.kind === ADD_ELEMENT_KIND.CONFLICT_SUB_WORKFLOW &&
+      step.stepType === WORKFLOW_STEP_TYPE.CREATE_PULL_REQUEST
+    ) {
+      safeSteps[idx] = {
+        ...step,
+        conflictSubWorkflowEnabled: true,
+      };
+      return {
+        steps: safeSteps,
+        selectedNodeId: conflictTriggerNodeId(step.localKey),
       };
     }
 
@@ -1245,6 +1386,66 @@ export function resolveSelectedNode(form, selectedNodeId) {
       }
     }
 
+    if (
+      hasVisibleConflictSubWorkflow(step) &&
+      selectedNodeId === conflictTriggerNodeId(step.localKey)
+    ) {
+      return {
+        kind: SELECTED_NODE_KIND.CONFLICT_TRIGGER,
+        nodeId: selectedNodeId,
+        step,
+        index: i,
+      };
+    }
+    const conflictSteps = Array.isArray(step.conflictSubWorkflow)
+      ? step.conflictSubWorkflow
+      : [];
+    for (let j = 0; j < conflictSteps.length; j += 1) {
+      const subStep = conflictSteps[j];
+      if (
+        selectedNodeId === conflictStepNodeId(step.localKey, subStep.localKey)
+      ) {
+        return {
+          kind: SELECTED_NODE_KIND.CONFLICT_STEP,
+          nodeId: selectedNodeId,
+          parentStep: step,
+          parentIndex: i,
+          step: subStep,
+          index: j,
+        };
+      }
+      if (
+        subStep.slackNotification &&
+        selectedNodeId === slackNodeId(subStep.localKey)
+      ) {
+        return {
+          kind: SELECTED_NODE_KIND.SLACK,
+          nodeId: selectedNodeId,
+          parentStep: step,
+          parentIndex: i,
+          isConflictSubWorkflow: true,
+          step: subStep,
+          index: j,
+          subStepIndex: j,
+        };
+      }
+      if (
+        subStep.issueUpdate &&
+        selectedNodeId === issueUpdateNodeId(subStep.localKey)
+      ) {
+        return {
+          kind: SELECTED_NODE_KIND.ISSUE_UPDATE,
+          nodeId: selectedNodeId,
+          parentStep: step,
+          parentIndex: i,
+          isConflictSubWorkflow: true,
+          step: subStep,
+          index: j,
+          subStepIndex: j,
+        };
+      }
+    }
+
     const manualSubWorkflows = Array.isArray(step.manualSubWorkflows)
       ? step.manualSubWorkflows
       : [];
@@ -1335,6 +1536,7 @@ export function getSelectedNodeTitle(
       return "Create Worktree";
     case SELECTED_NODE_KIND.STEP:
     case SELECTED_NODE_KIND.REVIEW_STEP:
+    case SELECTED_NODE_KIND.CONFLICT_STEP:
     case SELECTED_NODE_KIND.MANUAL_STEP:
       return summarizeWorkflowStep(selected.step, { project, context }).title;
     case SELECTED_NODE_KIND.SLACK:
@@ -1343,6 +1545,8 @@ export function getSelectedNodeTitle(
       return "Issue Update";
     case SELECTED_NODE_KIND.REVIEW_TRIGGER:
       return "PR Review Sub-Workflow";
+    case SELECTED_NODE_KIND.CONFLICT_TRIGGER:
+      return "Merge Conflict Sub-Workflow";
     case SELECTED_NODE_KIND.MANUAL_TRIGGER:
       return (
         String(selected.manualSubWorkflow?.name ?? "").trim() ||
@@ -1441,6 +1645,80 @@ export function removeReviewSubWorkflowInList(steps, parentIndex) {
       ...s,
       reviewSubWorkflow: [],
       reviewSubWorkflowEnabled: false,
+    };
+  });
+}
+
+/**
+ * @param {Array<Record<string, any>>} steps
+ * @param {number} parentIndex
+ * @param {number} subIndex
+ * @param {Record<string, any>} patch
+ */
+export function updateConflictStepInList(steps, parentIndex, subIndex, patch) {
+  return steps.map((s, i) => {
+    if (i !== parentIndex) return s;
+    /** @type {Array<Record<string, any>>} */
+    const subSteps = Array.isArray(s.conflictSubWorkflow)
+      ? s.conflictSubWorkflow
+      : [];
+    const nextSub = subSteps.map((sub, j) =>
+      j === subIndex ? { ...sub, ...patch } : sub,
+    );
+    return { ...s, conflictSubWorkflow: nextSub };
+  });
+}
+
+/**
+ * @param {Array<Record<string, any>>} steps
+ * @param {number} parentIndex
+ * @param {number} subIndex
+ * @param {number} delta
+ */
+export function moveConflictStepInList(steps, parentIndex, subIndex, delta) {
+  return steps.map((s, i) => {
+    if (i !== parentIndex) return s;
+    return {
+      ...s,
+      conflictSubWorkflow: moveStepInList(
+        s.conflictSubWorkflow ?? [],
+        subIndex,
+        delta,
+      ),
+    };
+  });
+}
+
+/**
+ * @param {Array<Record<string, any>>} steps
+ * @param {number} parentIndex
+ * @param {number} subIndex
+ */
+export function removeConflictStepFromList(steps, parentIndex, subIndex) {
+  return steps.map((s, i) => {
+    if (i !== parentIndex) return s;
+    /** @type {Array<Record<string, any>>} */
+    const subSteps = Array.isArray(s.conflictSubWorkflow)
+      ? s.conflictSubWorkflow
+      : [];
+    return {
+      ...s,
+      conflictSubWorkflow: subSteps.filter((_, j) => j !== subIndex),
+    };
+  });
+}
+
+/**
+ * @param {Array<Record<string, any>>} steps
+ * @param {number} parentIndex
+ */
+export function removeConflictSubWorkflowInList(steps, parentIndex) {
+  return steps.map((s, i) => {
+    if (i !== parentIndex) return s;
+    return {
+      ...s,
+      conflictSubWorkflow: [],
+      conflictSubWorkflowEnabled: false,
     };
   });
 }
@@ -1617,12 +1895,28 @@ export function updateSelectedNodeStepInList(steps, selected, patch) {
       patch,
     );
   }
+  if (selected.kind === SELECTED_NODE_KIND.CONFLICT_STEP) {
+    return updateConflictStepInList(
+      steps,
+      selected.parentIndex,
+      selected.index,
+      patch,
+    );
+  }
   if (selected.subStepIndex !== null && selected.subStepIndex !== undefined) {
     if (selected.manualIndex !== null && selected.manualIndex !== undefined) {
       return updateManualStepInList(
         steps,
         selected.parentIndex,
         selected.manualIndex,
+        selected.subStepIndex,
+        patch,
+      );
+    }
+    if (selected.isConflictSubWorkflow) {
+      return updateConflictStepInList(
+        steps,
+        selected.parentIndex,
         selected.subStepIndex,
         patch,
       );
@@ -1638,7 +1932,7 @@ export function updateSelectedNodeStepInList(steps, selected, patch) {
 }
 
 /**
- * Moves whichever main, review, or manual step a resolved selected node targets.
+ * Moves whichever main, review, conflict, or manual step a resolved selected node targets.
  * @param {Array<Record<string, any>>} steps
  * @param {Record<string, any> | null | undefined} selected
  * @param {number} delta
@@ -1662,11 +1956,19 @@ export function moveSelectedNodeStepInList(steps, selected, delta) {
       delta,
     );
   }
+  if (selected.kind === SELECTED_NODE_KIND.CONFLICT_STEP) {
+    return moveConflictStepInList(
+      steps,
+      selected.parentIndex,
+      selected.index,
+      delta,
+    );
+  }
   return moveStepInList(steps, selected.index, delta);
 }
 
 /**
- * Removes whichever main, review, or manual step a resolved selected node targets.
+ * Removes whichever main, review, conflict, or manual step a resolved selected node targets.
  * @param {Array<Record<string, any>>} steps
  * @param {Record<string, any> | null | undefined} selected
  */
@@ -1682,6 +1984,13 @@ export function removeSelectedNodeStepFromList(steps, selected) {
   }
   if (selected.kind === SELECTED_NODE_KIND.REVIEW_STEP) {
     return removeReviewStepFromList(
+      steps,
+      selected.parentIndex,
+      selected.index,
+    );
+  }
+  if (selected.kind === SELECTED_NODE_KIND.CONFLICT_STEP) {
+    return removeConflictStepFromList(
       steps,
       selected.parentIndex,
       selected.index,

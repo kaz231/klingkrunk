@@ -107,6 +107,14 @@ async function addReviewSubStep(stepType) {
   await flushUi();
 }
 
+async function addConflictSubStep(stepType) {
+  await fireEvent.click(screen.getByTestId("workflow-add-node-conflict"));
+  await flushUi();
+  await fireEvent.click(screen.getByTestId(`add-node-option-step:${stepType}`));
+  await fireEvent.click(screen.getByTestId("confirm-add-workflow-node"));
+  await flushUi();
+}
+
 const baseProject = {
   id: 1,
   name: "KlingKrunk",
@@ -1490,6 +1498,147 @@ describe("ProjectWorkflowsView", () => {
               target: "run",
               args: "PORT=8080",
             },
+          }),
+        ],
+      }),
+    );
+  });
+
+  it("configures, saves, and removes conflict_sub_workflow only on create_pull_request steps", async () => {
+    let savedWorkflow = null;
+    apiMocks.listProjectWorkflows.mockImplementation(async () =>
+      savedWorkflow ? [savedWorkflow] : [],
+    );
+    apiMocks.createProjectWorkflow.mockImplementationOnce(async (input) => {
+      savedWorkflow = {
+        id: 95,
+        name: input.name,
+        is_default: input.isDefault,
+        branch_template: input.branchTemplate,
+        base_branch: input.baseBranch,
+        steps: input.steps.map((s, idx) => ({
+          ...s,
+          id: 200 + idx,
+          workflow_id: 95,
+          step_order: idx,
+        })),
+      };
+      return savedWorkflow;
+    });
+    apiMocks.updateProjectWorkflow.mockImplementationOnce(async (input) => {
+      savedWorkflow = {
+        id: input.workflowId,
+        name: input.name,
+        is_default: input.isDefault,
+        branch_template: input.branchTemplate,
+        base_branch: input.baseBranch,
+        steps: input.steps.map((s, idx) => ({
+          ...s,
+          id: 300 + idx,
+          workflow_id: input.workflowId,
+          step_order: idx,
+        })),
+      };
+      return savedWorkflow;
+    });
+
+    render(ProjectWorkflowsView, {
+      props: { project: baseProject, gitInfo: null, onBack: vi.fn() },
+    });
+    await flushUi();
+
+    await fireEvent.input(screen.getByLabelText("Workflow Name"), {
+      target: { value: "PR Conflict Flow" },
+    });
+
+    // github_mcp must NOT offer conflict_sub_workflow
+    await addMainStep("github_mcp");
+    await fireEvent.click(screen.getAllByTestId("workflow-add-node-step")[0]);
+    await flushUi();
+    expect(
+      screen.queryByTestId("add-node-option-attach:conflict_sub_workflow"),
+    ).toBeNull();
+    await fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await flushUi();
+
+    // create_pull_request MUST offer conflict_sub_workflow
+    await addMainStep("create_pull_request");
+    await addElementToStep(1, "attach:conflict_sub_workflow");
+    expect(screen.getByTestId("workflow-conflict-trigger-node")).toBeTruthy();
+
+    // Conflict trigger config drawer documents {conflict_context}
+    const drawer = screen.getByTestId("workflow-config-drawer");
+    expect(drawer.textContent).toContain("{conflict_context}");
+
+    // Conflict branch add dialog must NOT allow nested create_pull_request
+    await fireEvent.click(screen.getByTestId("workflow-add-node-conflict"));
+    await flushUi();
+    expect(
+      screen.queryByTestId("add-node-option-step:create_pull_request"),
+    ).toBeNull();
+    await fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await flushUi();
+
+    // Add AI Agent step inside the conflict sub-workflow
+    await addConflictSubStep("ai_agent");
+    expect(screen.getByTestId("workflow-conflict-step-node")).toBeTruthy();
+    expect(screen.getByTestId("workflow-config-drawer").textContent).toContain(
+      "{conflict_context}",
+    );
+    await fireEvent.input(screen.getByLabelText("Prompt"), {
+      target: { value: "Resolve conflicts against base.\n{conflict_context}" },
+    });
+
+    // Save workflow with conflict_sub_workflow
+    await fireEvent.click(
+      screen.getByRole("button", { name: "Create Workflow" }),
+    );
+    await flushUi();
+
+    expect(apiMocks.createProjectWorkflow).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: "PR Conflict Flow",
+        steps: [
+          expect.objectContaining({ step_type: "github_mcp" }),
+          expect.objectContaining({
+            step_type: "create_pull_request",
+            create_pr_config: expect.objectContaining({
+              conflict_sub_workflow: [
+                expect.objectContaining({
+                  step_type: "ai_agent",
+                  config: expect.objectContaining({
+                    prompt:
+                      "Resolve conflicts against base.\n{conflict_context}",
+                  }),
+                }),
+              ],
+            }),
+          }),
+        ],
+      }),
+    );
+
+    // Removing the conflict sub-workflow clears the trigger and step nodes and updates cleanly
+    await clickNode(screen.getByTestId("workflow-conflict-trigger-node"));
+    await fireEvent.click(
+      screen.getByRole("button", { name: "Remove Sub-Workflow" }),
+    );
+    await flushUi();
+    expect(screen.queryByTestId("workflow-conflict-trigger-node")).toBeNull();
+    expect(screen.queryByTestId("workflow-conflict-step-node")).toBeNull();
+
+    await fireEvent.click(screen.getByRole("button", { name: "Save Changes" }));
+    await flushUi();
+    expect(apiMocks.updateProjectWorkflow).toHaveBeenCalledWith(
+      expect.objectContaining({
+        workflowId: 95,
+        steps: [
+          expect.objectContaining({ step_type: "github_mcp" }),
+          expect.objectContaining({
+            step_type: "create_pull_request",
+            create_pr_config: expect.objectContaining({
+              conflict_sub_workflow: [],
+            }),
           }),
         ],
       }),

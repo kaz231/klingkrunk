@@ -4,6 +4,7 @@ import { aiAgentStep } from "./aiAgent.js";
 import { commitPushStep } from "./commitPush.js";
 import {
   createPullRequestStep,
+  hasVisibleConflictSubWorkflow,
   hasVisibleReviewSubWorkflow,
 } from "./createPullRequest.js";
 import { githubMcpStep } from "./githubMcp.js";
@@ -15,7 +16,11 @@ import { scriptStep } from "./script.js";
 import { WORKFLOW_STEP_TYPE } from "./shared.js";
 import { updatePrDescriptionStep } from "./updatePrDescription.js";
 
-export { hasVisibleReviewSubWorkflow, WORKFLOW_STEP_TYPE };
+export {
+  hasVisibleConflictSubWorkflow,
+  hasVisibleReviewSubWorkflow,
+  WORKFLOW_STEP_TYPE,
+};
 
 /** @typedef {import("./shared.js").StepDefinition} StepDefinition */
 

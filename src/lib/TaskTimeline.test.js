@@ -596,4 +596,129 @@ describe("TaskTimeline", () => {
       container.querySelector('[data-testid="timeline-issue-update-node"]'),
     ).toBeNull();
   });
+
+  it("renders conflict sub-workflow branch, conflict entry metadata, sub-steps, and mergeability check status", async () => {
+    const onSelectStep = vi.fn();
+    const prStep = {
+      step_key: "workflow_step_1",
+      step_type: "create_pull_request",
+      title: "Create PR",
+      status: "completed",
+      subtitle: "https://github.com/acme/web/pull/42",
+    };
+    const conflictEntry = {
+      step_key: "conflict_1_step_0",
+      step_type: "pr_conflict",
+      title: "Merge Conflict · abc1234",
+      status: "completed",
+      started_at: "2026-12-01T11:00:00Z",
+      config_json: JSON.stringify({
+        parent_step_key: "workflow_step_1",
+        conflict_run_id: 1,
+        head_sha: "abc1234567890",
+        base_branch: "main",
+        pr_number: 42,
+        pr_title: "Fix conflict handling",
+        detected_at: "2026-12-01T11:00:00Z",
+      }),
+    };
+    const resolveStep = {
+      step_key: "conflict_1_step_1",
+      step_type: "ai_agent",
+      title: "Resolve Conflicts",
+      status: "completed",
+      started_at: "2026-12-01T11:00:01Z",
+      completed_at: "2026-12-01T11:00:41Z",
+    };
+    const mergeCheckSuccess = {
+      step_key: "conflict_1_step_2",
+      step_type: "mergeability_check",
+      title: "Check Mergeability",
+      status: "completed",
+      subtitle: "Branch merges cleanly into main",
+      started_at: "2026-12-01T11:00:42Z",
+      completed_at: "2026-12-01T11:00:45Z",
+    };
+    const conflictEntryFailed = {
+      step_key: "conflict_2_step_0",
+      step_type: "pr_conflict",
+      title: "Merge Conflict · fff9999",
+      status: "completed",
+      config_json: JSON.stringify({
+        parent_step_key: "workflow_step_1",
+        conflict_run_id: 2,
+        head_sha: "fff99990000",
+        base_branch: "main",
+        pr_number: 42,
+      }),
+    };
+    const mergeCheckFailed = {
+      step_key: "conflict_2_step_1",
+      step_type: "mergeability_check",
+      title: "Check Mergeability",
+      status: "failed",
+      subtitle: "Merge conflicts still present against main",
+    };
+
+    const { container } = render(TaskTimeline, {
+      props: {
+        task: {
+          id: 42,
+          worktree_name: "feat/conflict",
+          worktree_path: "/tmp/wt-42",
+          pr_url: "https://github.com/acme/web/pull/42",
+        },
+        steps: [
+          prStep,
+          conflictEntry,
+          resolveStep,
+          mergeCheckSuccess,
+          conflictEntryFailed,
+          mergeCheckFailed,
+        ],
+        telemetryByStep: { conflict_1_step_1: { cost_usd: 0.33 } },
+        onSelectStep,
+      },
+    });
+
+    const branches = screen.getAllByTestId("conflict-sub-workflow-branch");
+    expect(branches).toHaveLength(2);
+    expect(within(branches[0]).getByText("PR #42")).toBeTruthy();
+    expect(within(branches[0]).getByText("abc1234")).toBeTruthy();
+    expect(within(branches[0]).getByText("Target: main")).toBeTruthy();
+    expect(within(branches[0]).getByText("$0.33")).toBeTruthy();
+    expect(within(branches[0]).getByText("Completed")).toBeTruthy();
+    expect(within(branches[1]).getByText("Failed")).toBeTruthy();
+
+    const successCheck = container.querySelector(
+      '[data-testid="timeline-sub-workflow-step"][data-step-key="conflict_1_step_2"]',
+    );
+    expect(successCheck).toBeTruthy();
+    expect(successCheck.getAttribute("data-step-type")).toBe(
+      "mergeability_check",
+    );
+    expect(successCheck.getAttribute("data-step-status")).toBe("completed");
+    expect(within(successCheck).getByText("Check Mergeability")).toBeTruthy();
+
+    const failedCheck = container.querySelector(
+      '[data-testid="timeline-sub-workflow-step"][data-step-key="conflict_2_step_1"]',
+    );
+    expect(failedCheck).toBeTruthy();
+    expect(failedCheck.getAttribute("data-step-status")).toBe("failed");
+
+    await fireEvent.click(
+      screen.getAllByTestId("timeline-conflict-entry-step")[0],
+    );
+    expect(onSelectStep).toHaveBeenCalledWith(conflictEntry);
+
+    await fireEvent.click(
+      container.querySelector(
+        '[data-testid="timeline-sub-workflow-step"][data-step-key="conflict_1_step_1"]',
+      ),
+    );
+    expect(onSelectStep).toHaveBeenCalledWith(resolveStep);
+
+    await fireEvent.click(successCheck);
+    expect(onSelectStep).toHaveBeenCalledWith(mergeCheckSuccess);
+  });
 });
