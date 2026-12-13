@@ -1429,4 +1429,84 @@ test.describe("Tier 2 — F3 Workflows Boundary & Error Cases", () => {
     await expect(app.drawer.logs.root).toBeVisible();
     await expect(app.drawer.logs.output).toContainText("Listening on :8080");
   });
+
+  test("T2.10 Adding, configuring, and saving a standalone issue_update step in the main workflow", async ({
+    app,
+  }) => {
+    const jiraProject = createProject({
+      id: 1,
+      name: "jira-standalone",
+      path: "/Users/dev/Projects/jira-standalone",
+      issue_source: "jira",
+    });
+
+    await app.boot(
+      createEmptySeed({
+        projects: [jiraProject],
+        gitInfoByPath: {
+          [jiraProject.path]: createGitInfo({ branch: "main" }),
+        },
+        issueStatusesByProject: {
+          [jiraProject.id]: ["To Do", "In Progress", "In Review", "Done"],
+        },
+        atlassianStatus: createAtlassianStatus(),
+      }),
+    );
+
+    await openProjectWorkflows(app, 0);
+    await app.workflows.nameInput.fill("Standalone Issue Flow");
+
+    // 1. Add Create PR step and verify standalone issue_update is excluded from review & manual sub-workflows.
+    await app.workflows.addStep("create_pull_request");
+    await app.workflows.attachToStep(0, "attach:review_sub_workflow");
+    await app.workflows.openAddReviewDialog(0);
+    await expect(
+      app.workflows.addDialogOption("step:issue_update"),
+    ).toHaveCount(0);
+    await app.workflows.cancelAddButton.click();
+
+    await app.workflows.attachToStep(0, "attach:manual_sub_workflow");
+    await app.workflows.openAddManualDialog(0);
+    await expect(
+      app.workflows.addDialogOption("step:issue_update"),
+    ).toHaveCount(0);
+    await app.workflows.cancelAddButton.click();
+
+    // 2. Add standalone issue_update step to the main workflow, configure it, and save.
+    await app.workflows.addStep("issue_update");
+    await expect(app.workflows.stepNodes).toHaveCount(2);
+    await expect(app.workflows.issueUpdateNodes).toHaveCount(0);
+
+    const drawer = app.workflows.drawer;
+    await drawer.getByLabel(/Label/).fill("Move Jira to In Review");
+    await drawer.getByLabel("Target Status").selectOption("In Review");
+    await drawer
+      .getByLabel("Previous Step Status Condition")
+      .selectOption("completed");
+    await drawer.getByLabel("Assign to me").check();
+    await drawer.getByLabel("Skip if failed").check();
+
+    // Standalone issue_update step does not offer attach:issue_update.
+    await app.workflows.openAddStepDialog(1);
+    await expect(
+      app.workflows.addDialogOption("attach:issue_update"),
+    ).toHaveCount(0);
+    await app.workflows.cancelAddButton.click();
+
+    await app.workflows.createWorkflow();
+    await expect(app.workflows.savedBanner).toBeVisible();
+
+    const saveCall = (await app.getCalls("create_project_workflow")).at(-1);
+    expect(saveCall.args.steps).toHaveLength(2);
+    expect(saveCall.args.steps[1]).toMatchObject({
+      step_type: "issue_update",
+      label: "Move Jira to In Review",
+      issue_update: {
+        status: "In Review",
+        assign_to_me: true,
+        skip_if_failed: true,
+        status_condition: "completed",
+      },
+    });
+  });
 });

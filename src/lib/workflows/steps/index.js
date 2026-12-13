@@ -8,6 +8,7 @@ import {
   hasVisibleReviewSubWorkflow,
 } from "./createPullRequest.js";
 import { githubMcpStep } from "./githubMcp.js";
+import { issueUpdateStep } from "./issueUpdate.js";
 import { jsInstallStep } from "./jsInstall.js";
 import { jsScriptStep } from "./jsScript.js";
 import { makefileStep } from "./makefile.js";
@@ -31,6 +32,7 @@ const STEP_DEFINITIONS = Object.freeze([
   commitPushStep,
   createPullRequestStep,
   updatePrDescriptionStep,
+  issueUpdateStep,
   jsInstallStep,
   jsScriptStep,
   makefileStep,
@@ -77,16 +79,26 @@ export function summarizeWorkflowStep(step, opts = {}) {
  * Builds the list of valid workflow step options (including detected JS steps).
  * @param {{
  *   includeCreatePr: boolean,
+ *   project?: Record<string, any> | null,
  *   context?: Record<string, any>,
  *   kind: string,
  * }} params
  */
-export function buildStepAddOptions({ includeCreatePr, context = {}, kind }) {
-  const base = CATALOG_STEPS.filter((def) =>
-    includeCreatePr
+export function buildStepAddOptions({
+  includeCreatePr,
+  project = null,
+  context = {},
+  kind,
+}) {
+  const base = CATALOG_STEPS.filter((def) => {
+    const allowedInScope = includeCreatePr
       ? def.allowInMainWorkflow !== false
-      : def.allowInReviewSubWorkflow,
-  ).map((def) => {
+      : def.allowInReviewSubWorkflow;
+    if (!allowedInScope) return false;
+    return def.isSupportedForProject
+      ? def.isSupportedForProject(project)
+      : true;
+  }).map((def) => {
     const catalog = /** @type {NonNullable<StepDefinition["catalog"]>} */ (
       def.catalog
     );

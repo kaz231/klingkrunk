@@ -1653,6 +1653,121 @@ describe("CWD helpers, previews, and form utilities", () => {
     });
   });
 
+  it("creates, loads, validates, and serializes standalone issue_update steps and rejects them in sub-workflows", () => {
+    const created = createWorkflowStep("issue_update");
+    expect(created).toMatchObject({
+      stepType: "issue_update",
+      status: "",
+      assignToMe: false,
+      skipIfFailed: false,
+      statusCondition: "",
+      slackNotification: null,
+    });
+    expect(created.issueUpdate).toBeUndefined();
+
+    const loaded = loadWorkflowSteps([
+      {
+        step_type: "issue_update",
+        label: "Move to In Review",
+        issue_update: {
+          status: "In Review",
+          assign_to_me: true,
+          skip_if_failed: true,
+          status_condition: "completed",
+        },
+      },
+    ]);
+    expect(loaded).toHaveLength(1);
+    expect(loaded[0]).toMatchObject({
+      stepType: "issue_update",
+      label: "Move to In Review",
+      status: "In Review",
+      assignToMe: true,
+      skipIfFailed: true,
+      statusCondition: "completed",
+    });
+    expect(loaded[0].issueUpdate).toBeUndefined();
+
+    expect(
+      canSaveWorkflow({
+        name: "Issue Flow",
+        branchTemplate: "{key}",
+        steps: loaded,
+      }),
+    ).toBe(true);
+    expect(
+      canSaveWorkflow({
+        name: "Issue Flow",
+        branchTemplate: "{key}",
+        steps: [{ ...loaded[0], status: "   " }],
+      }),
+    ).toBe(false);
+
+    const serialized = serializeWorkflowSteps(loaded);
+    expect(serialized[0]).toEqual({
+      step_type: "issue_update",
+      label: "Move to In Review",
+      command: "",
+      config: null,
+      github_config: null,
+      commit_push_config: null,
+      create_pr_config: null,
+      update_pr_description_config: null,
+      js_script_config: null,
+      js_install_config: null,
+      makefile_config: null,
+      slack_notification: null,
+      issue_update: {
+        status: "In Review",
+        assign_to_me: true,
+        skip_if_failed: true,
+        status_condition: "completed",
+      },
+    });
+
+    const withInvalidReviewSub = [
+      {
+        ...createWorkflowStep("create_pull_request"),
+        reviewSubWorkflow: loaded,
+      },
+    ];
+    expect(
+      getWorkflowValidationError({
+        name: "Bad Sub",
+        branchTemplate: "{key}",
+        steps: withInvalidReviewSub,
+      }),
+    ).toBe("Issue Update steps cannot be used inside PR sub-workflows.");
+    expect(
+      canSaveWorkflow({
+        name: "Bad Sub",
+        branchTemplate: "{key}",
+        steps: withInvalidReviewSub,
+      }),
+    ).toBe(false);
+
+    const withInvalidConflictSub = [
+      {
+        ...createWorkflowStep("create_pull_request"),
+        conflictSubWorkflow: loaded,
+      },
+    ];
+    expect(
+      getWorkflowValidationError({
+        name: "Bad Conflict Sub",
+        branchTemplate: "{key}",
+        steps: withInvalidConflictSub,
+      }),
+    ).toBe("Issue Update steps cannot be used inside PR sub-workflows.");
+    expect(
+      canSaveWorkflow({
+        name: "Bad Conflict Sub",
+        branchTemplate: "{key}",
+        steps: withInvalidConflictSub,
+      }),
+    ).toBe(false);
+  });
+
   it("loads, validates, and serializes conflict_sub_workflow on create_pull_request steps", () => {
     expect(CONFLICT_CONTEXT_PLACEHOLDER).toBe("{conflict_context}");
     expect(CONFLICT_SUB_WORKFLOW_PLACEHOLDERS).toContain("{conflict_context}");

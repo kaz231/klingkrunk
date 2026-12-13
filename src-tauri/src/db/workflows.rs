@@ -1,9 +1,10 @@
 use crate::workflow_spec::{
     AiAgentConfig, CommitPushStepConfig, CreatePullRequestStepConfig, GithubMcpStepConfig,
     IssueUpdateConfig, JsInstallStepConfig, JsScriptStepConfig, MakefileStepConfig,
-    ManualSubWorkflowConfig, STEP_TYPE_CONFLICT_SUB_WORKFLOW, STEP_TYPE_MAKEFILE,
-    STEP_TYPE_MANUAL_SUB_WORKFLOW, STEP_TYPE_UPDATE_PR_DESCRIPTION, SlackNotificationConfig,
-    UpdatePrDescriptionStepConfig, WorkflowStepInput, validate_workflow_inputs,
+    ManualSubWorkflowConfig, STEP_TYPE_CONFLICT_SUB_WORKFLOW, STEP_TYPE_ISSUE_UPDATE,
+    STEP_TYPE_MAKEFILE, STEP_TYPE_MANUAL_SUB_WORKFLOW, STEP_TYPE_UPDATE_PR_DESCRIPTION,
+    SlackNotificationConfig, UpdatePrDescriptionStepConfig, WorkflowStepInput,
+    validate_workflow_inputs,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -125,6 +126,13 @@ fn build_workflow_step(
     } else {
         None
     };
+    let issue_update = if step_type == STEP_TYPE_ISSUE_UPDATE {
+        config_json
+            .as_deref()
+            .and_then(|raw| serde_json::from_str::<IssueUpdateConfig>(raw).ok())
+    } else {
+        None
+    };
     WorkflowStep {
         id,
         workflow_id,
@@ -141,7 +149,7 @@ fn build_workflow_step(
         js_install_config,
         makefile_config,
         slack_notification,
-        issue_update: None,
+        issue_update,
     }
 }
 
@@ -178,7 +186,7 @@ fn workflow_step_to_input(step: &WorkflowStep) -> WorkflowStepInput {
 }
 
 fn attach_sidekick_child(target: &mut WorkflowStep, child: &WorkflowStep) -> bool {
-    if child.step_type == "issue_update" {
+    if child.step_type == STEP_TYPE_ISSUE_UPDATE {
         if let Some(ref cfg) = child.issue_update {
             target.issue_update = Some(cfg.clone());
         }
@@ -214,7 +222,9 @@ fn assemble_workflow_steps(raw_steps: Vec<RawWorkflowStep>) -> Vec<WorkflowStep>
         let Some(pid) = raw.parent_step_id else {
             continue;
         };
-        if raw.step.step_type == "slack_notification" || raw.step.step_type == "issue_update" {
+        if raw.step.step_type == "slack_notification"
+            || raw.step.step_type == STEP_TYPE_ISSUE_UPDATE
+        {
             sidekicks.push((pid, raw.step));
         } else if raw.step.step_type == STEP_TYPE_MANUAL_SUB_WORKFLOW {
             let meta = raw.manual_meta.unwrap_or(ManualSubWorkflowNodeMeta {
@@ -301,7 +311,7 @@ fn build_raw_workflow_step_from_row(
     let slack_notification_json: Option<String> = row.get(offset + 5)?;
     let parent_step_id: Option<i64> = row.get(offset + 6)?;
 
-    if step_type == "issue_update" && parent_step_id.is_some() {
+    if step_type == STEP_TYPE_ISSUE_UPDATE && parent_step_id.is_some() {
         let issue_update = config_json
             .as_deref()
             .and_then(|raw| serde_json::from_str::<IssueUpdateConfig>(raw).ok());
@@ -541,6 +551,12 @@ fn serialize_step_node_config(step: &WorkflowStepInput) -> Result<Option<String>
             .map(serde_json::to_string)
             .transpose()
             .map_err(|e| e.to_string()),
+        STEP_TYPE_ISSUE_UPDATE => step
+            .issue_update
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(|e| e.to_string()),
         _ => Ok(Some(
             serde_json::json!({ "command": step.command }).to_string(),
         )),
@@ -583,7 +599,9 @@ fn insert_workflow_step_node(
         .map_err(|e| e.to_string())?;
     }
 
-    if let Some(ref issue_update) = step.issue_update {
+    if step.step_type != STEP_TYPE_ISSUE_UPDATE
+        && let Some(ref issue_update) = step.issue_update
+    {
         let upd_cfg_json = serde_json::to_string(issue_update).map_err(|e| e.to_string())?;
         conn.execute(
             "INSERT INTO workflow_steps (workflow_id, step_order, step_type, label, command, config_json, slack_notification_json, parent_step_id)
@@ -1441,6 +1459,145 @@ mod tests {
                 .unwrap()
                 .agent,
             "claude"
+        );
+    }
+
+    #[test]
+    fn create_and_list_workflow_round_trips_standalone_and_sidekick_issue_update_steps() {
+        let conn = Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+        let dir = crate::test_support::tempdir().unwrap();
+        let proj = add_project(&conn, dir.path().to_str().unwrap()).unwrap();
+
+        let mut script_with_sidekick = make_script_step_input(Some("Run tests"), "pnpm test");
+        script_with_sidekick.issue_update = Some(IssueUpdateConfig {
+            status: "In Progress".to_string(),
+            assign_to_me: false,
+            skip_if_failed: true,
+            status_condition: String::new(),
+        });
+
+        let standalone_issue_step = WorkflowStepInput {
+            step_type: STEP_TYPE_ISSUE_UPDATE.to_string(),
+            label: Some("Mark Done".to_string()),
+            command: String::new(),
+            config: None,
+            github_config: None,
+            commit_push_config: None,
+            create_pr_config: None,
+            update_pr_description_config: None,
+            js_script_config: None,
+            js_install_config: None,
+            makefile_config: None,
+            slack_notification: Some(SlackNotificationConfig {
+                channel_id: "C777".to_string(),
+                message_template: "Issue updated".to_string(),
+            }),
+            issue_update: Some(IssueUpdateConfig {
+                status: "  Done  ".to_string(),
+                assign_to_me: true,
+                skip_if_failed: false,
+                status_condition: "COMPLETED".to_string(),
+            }),
+        };
+
+        let created = create_workflow(
+            &conn,
+            proj.id,
+            "Standalone Issue Flow",
+            true,
+            "feat/{key}",
+            None,
+            &[script_with_sidekick, standalone_issue_step],
+        )
+        .unwrap();
+
+        let top_level_issue_rows: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM workflow_steps WHERE workflow_id = ?1 AND parent_step_id IS NULL AND step_type = 'issue_update'",
+                params![created.id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(top_level_issue_rows, 1);
+
+        let sidekick_issue_rows: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM workflow_steps WHERE workflow_id = ?1 AND parent_step_id IS NOT NULL AND step_type = 'issue_update'",
+                params![created.id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(sidekick_issue_rows, 1);
+
+        let listed = list_workflows_for_project(&conn, proj.id).unwrap();
+        assert_eq!(listed, vec![created.clone()]);
+        assert_eq!(created.steps.len(), 2);
+        assert_eq!(created.steps[0].step_type, "script");
+        assert_eq!(
+            created.steps[0].issue_update,
+            Some(IssueUpdateConfig {
+                status: "In Progress".to_string(),
+                assign_to_me: false,
+                skip_if_failed: true,
+                status_condition: String::new(),
+            })
+        );
+        assert_eq!(created.steps[1].step_type, STEP_TYPE_ISSUE_UPDATE);
+        assert_eq!(created.steps[1].label.as_deref(), Some("Mark Done"));
+        assert_eq!(created.steps[1].command, "Issue → Done");
+        assert_eq!(
+            created.steps[1].issue_update,
+            Some(IssueUpdateConfig {
+                status: "Done".to_string(),
+                assign_to_me: true,
+                skip_if_failed: false,
+                status_condition: "completed".to_string(),
+            })
+        );
+        assert_eq!(
+            created.steps[1].slack_notification,
+            Some(SlackNotificationConfig {
+                channel_id: "C777".to_string(),
+                message_template: "Issue updated".to_string(),
+            })
+        );
+
+        let updated = update_workflow(
+            &conn,
+            created.id,
+            "Standalone Issue Flow",
+            true,
+            "feat/{key}",
+            None,
+            &[WorkflowStepInput {
+                step_type: STEP_TYPE_ISSUE_UPDATE.to_string(),
+                label: None,
+                command: String::new(),
+                config: None,
+                github_config: None,
+                commit_push_config: None,
+                create_pr_config: None,
+                update_pr_description_config: None,
+                js_script_config: None,
+                js_install_config: None,
+                makefile_config: None,
+                slack_notification: None,
+                issue_update: Some(IssueUpdateConfig {
+                    status: "In review".to_string(),
+                    assign_to_me: false,
+                    skip_if_failed: true,
+                    status_condition: String::new(),
+                }),
+            }],
+        )
+        .unwrap();
+        assert_eq!(updated.steps.len(), 1);
+        assert_eq!(updated.steps[0].step_type, STEP_TYPE_ISSUE_UPDATE);
+        assert_eq!(updated.steps[0].command, "Issue → In review");
+        assert_eq!(
+            updated.steps[0].issue_update.as_ref().unwrap().status,
+            "In review"
         );
     }
 }

@@ -24,7 +24,7 @@
   let stepDef = $derived(getStepDefinition(step?.stepType));
   let summary = $derived(summarizeWorkflowStep(step, { project, context }));
   let StepFields = $derived(stepDef.FieldsComponent);
-  let fieldProps = $derived(stepDef.getFieldProps?.(context) ?? {});
+  let fieldProps = $derived(stepDef.getFieldProps?.(context, project) ?? {});
 </script>
 
 <div class="space-y-ui-4">

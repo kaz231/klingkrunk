@@ -548,6 +548,55 @@ describe("TaskTimeline", () => {
     expect(onRetryWorkflow).toHaveBeenCalledWith("review_801_step_1");
   });
 
+  it("renders standalone issue_update step as a main timeline card with Retry from here", async () => {
+    const onRetryWorkflow = vi.fn();
+    const { container } = render(TaskTimeline, {
+      props: {
+        task: {
+          id: 9,
+          worktree_name: "wt-9",
+          worktree_path: "/tmp/wt-9",
+        },
+        steps: [
+          {
+            step_key: "workflow_step_1",
+            step_type: "script",
+            title: "Run tests",
+            status: "completed",
+            subtitle: "pnpm test",
+          },
+          {
+            step_key: "workflow_step_2",
+            step_type: "issue_update",
+            title: "Move issue to Done",
+            status: "failed",
+            subtitle: "Jira 503",
+            config_json: JSON.stringify({
+              status: "Done",
+              parent_step_key: "",
+            }),
+          },
+        ],
+        onRetryWorkflow,
+      },
+    });
+
+    const standaloneCard = container.querySelector(
+      '[data-testid="timeline-step"][data-step-key="workflow_step_2"]',
+    );
+    expect(standaloneCard).toBeTruthy();
+    expect(within(standaloneCard).getByText("Move issue to Done")).toBeTruthy();
+    expect(within(standaloneCard).getByText("Failed")).toBeTruthy();
+    await fireEvent.click(
+      within(standaloneCard).getByRole("button", { name: "Retry from here" }),
+    );
+    expect(onRetryWorkflow).toHaveBeenCalledWith("workflow_step_2");
+
+    expect(
+      container.querySelector('[data-testid="timeline-issue-update-node"]'),
+    ).toBeNull();
+  });
+
   it("renders conflict sub-workflow branch, conflict entry metadata, sub-steps, and mergeability check status", async () => {
     const onSelectStep = vi.fn();
     const prStep = {

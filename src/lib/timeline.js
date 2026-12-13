@@ -4,6 +4,7 @@ import { formatDuration, parseTimestampMs } from "./date.js";
 import { isRetryableFailureStatus, STEP_STATUS } from "./stepStatus.js";
 
 export const STEP_TYPE_CREATE_PR = "create_pull_request";
+export const STEP_TYPE_ISSUE_UPDATE = "issue_update";
 export const STEP_TYPE_PR_REVIEW = "pr_review";
 export const STEP_TYPE_PR_MANUAL = "pr_manual";
 export const STEP_TYPE_PR_CONFLICT = "pr_conflict";
@@ -107,7 +108,8 @@ export function groupReviewSubWorkflows(steps, telemetryByStep = {}) {
     if (
       !step ||
       typeof step.step_key !== "string" ||
-      step.step_type === "slack_notification"
+      step.step_type === "slack_notification" ||
+      step.step_type === STEP_TYPE_ISSUE_UPDATE
     ) {
       continue;
     }
@@ -291,7 +293,7 @@ export function groupManualSubWorkflows(steps, telemetryByStep = {}) {
       !step ||
       typeof step.step_key !== "string" ||
       step.step_type === "slack_notification" ||
-      step.step_type === "issue_update"
+      step.step_type === STEP_TYPE_ISSUE_UPDATE
     ) {
       continue;
     }
@@ -622,12 +624,45 @@ function groupSidekicksByParent(steps, stepType, suffixRe) {
   const map = {};
   if (!Array.isArray(steps)) return map;
   for (const s of steps) {
-    if (s?.step_type === stepType && typeof s.step_key === "string") {
+    if (
+      s?.step_type === stepType &&
+      typeof s.step_key === "string" &&
+      suffixRe.test(s.step_key)
+    ) {
       const parentKey = s.step_key.replace(suffixRe, "");
       map[parentKey] = s;
     }
   }
   return map;
+}
+
+/**
+ * Checks whether a task step is an attached `issue_update` sidekick rather than a standalone step.
+ * @param {Record<string, any> | null | undefined} step
+ * @returns {boolean}
+ */
+export function isSidekickIssueUpdateStep(step) {
+  if (step?.step_type !== STEP_TYPE_ISSUE_UPDATE) return false;
+  if (
+    typeof step.step_key === "string" &&
+    step.step_key.endsWith("_issue_update")
+  ) {
+    return true;
+  }
+  if (typeof step.config_json === "string" && step.config_json.trim()) {
+    try {
+      const parsed = JSON.parse(step.config_json);
+      if (
+        typeof parsed?.parent_step_key === "string" &&
+        parsed.parent_step_key.trim().length > 0
+      ) {
+        return true;
+      }
+    } catch {
+      return false;
+    }
+  }
+  return false;
 }
 
 /**
@@ -645,7 +680,11 @@ export function groupSlackNotificationsByParent(steps) {
  * @returns {Record<string, Record<string, any>>}
  */
 export function groupIssueUpdatesByParent(steps) {
-  return groupSidekicksByParent(steps, "issue_update", /_issue_update$/);
+  return groupSidekicksByParent(
+    steps,
+    STEP_TYPE_ISSUE_UPDATE,
+    /_issue_update$/,
+  );
 }
 
 /**
@@ -675,7 +714,7 @@ export function deriveTimelineModel({
       typeof s?.step_key === "string" &&
       s.step_key.startsWith("workflow_step_") &&
       s.step_type !== "slack_notification" &&
-      s.step_type !== "issue_update",
+      !isSidekickIssueUpdateStep(s),
   );
   const slackNotifyByParent = groupSlackNotificationsByParent(stepsList);
   const issueUpdateByParent = groupIssueUpdatesByParent(stepsList);

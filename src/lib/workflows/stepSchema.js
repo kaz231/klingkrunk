@@ -219,12 +219,32 @@ export const ISSUE_UPDATE_STATUS_CONDITIONS = Object.freeze([
   { value: "failed", label: "When parent step fails (failed)" },
 ]);
 
+export const STANDALONE_ISSUE_UPDATE_STATUS_CONDITIONS = Object.freeze([
+  { value: "", label: "Always (any previous step status)" },
+  { value: "completed", label: "When previous step succeeds (completed)" },
+  { value: "failed", label: "When previous step fails (failed)" },
+]);
+
 export function makeIssueUpdate(cfg = null) {
   return {
     status: cfg?.status ?? "",
     assignToMe: Boolean(cfg?.assign_to_me),
     skipIfFailed: Boolean(cfg?.skip_if_failed),
     statusCondition: cfg?.status_condition ?? "",
+  };
+}
+
+export function makeIssueUpdateStep(label = "", cfg = null, options = {}) {
+  return {
+    localKey: options.localKey ?? allocLocalKey(),
+    stepType: WORKFLOW_STEP_TYPE.ISSUE_UPDATE,
+    label,
+    command: "",
+    status: cfg?.status ?? "",
+    assignToMe: Boolean(cfg?.assign_to_me),
+    skipIfFailed: Boolean(cfg?.skip_if_failed),
+    statusCondition: cfg?.status_condition ?? "",
+    slackNotification: null,
   };
 }
 
@@ -482,6 +502,8 @@ export function createWorkflowStep(type, context = {}) {
       return makeCreatePrStep("", null, context);
     case WORKFLOW_STEP_TYPE.UPDATE_PR_DESCRIPTION:
       return makeUpdatePrDescriptionStep("", null, context);
+    case WORKFLOW_STEP_TYPE.ISSUE_UPDATE:
+      return makeIssueUpdateStep("", null, context);
     case "js_script":
       return makeJsScriptStep("", null, context);
     case "js_install":
@@ -517,6 +539,9 @@ export function loadWorkflowSteps(rawSteps = [], context = {}) {
           context,
         );
         break;
+      case WORKFLOW_STEP_TYPE.ISSUE_UPDATE:
+        base = makeIssueUpdateStep(label, s.issue_update ?? null, context);
+        break;
       case "js_script":
         base = makeJsScriptStep(label, s.js_script_config ?? null, context);
         break;
@@ -533,7 +558,7 @@ export function loadWorkflowSteps(rawSteps = [], context = {}) {
     if (s.slack_notification) {
       base.slackNotification = makeSlackNotification(s.slack_notification);
     }
-    if (s.issue_update) {
+    if (s.issue_update && s.step_type !== WORKFLOW_STEP_TYPE.ISSUE_UPDATE) {
       base.issueUpdate = makeIssueUpdate(s.issue_update);
     }
     return base;
@@ -570,6 +595,21 @@ export function getWorkflowValidationError(form) {
       return "Update PR Description steps can only be used inside PR sub-workflows.";
     }
     if (step?.stepType === "create_pull_request") {
+      const hasDisallowedSubIssueUpdate =
+        (step.reviewSubWorkflow ?? []).some(
+          (sub) => sub?.stepType === WORKFLOW_STEP_TYPE.ISSUE_UPDATE,
+        ) ||
+        (step.conflictSubWorkflow ?? []).some(
+          (sub) => sub?.stepType === WORKFLOW_STEP_TYPE.ISSUE_UPDATE,
+        ) ||
+        (step.manualSubWorkflows ?? []).some((mw) =>
+          (mw?.steps ?? []).some(
+            (sub) => sub?.stepType === WORKFLOW_STEP_TYPE.ISSUE_UPDATE,
+          ),
+        );
+      if (hasDisallowedSubIssueUpdate) {
+        return "Issue Update steps cannot be used inside PR sub-workflows.";
+      }
       const manualErr = validateManualSubWorkflows(step.manualSubWorkflows);
       if (manualErr) return manualErr;
     }
@@ -615,6 +655,7 @@ function isStepValid(s) {
         (s.reviewSubWorkflow ?? []).every(
           (sub) =>
             sub.stepType !== "create_pull_request" &&
+            sub.stepType !== WORKFLOW_STEP_TYPE.ISSUE_UPDATE &&
             isStepAndNotificationValid(sub),
         ) &&
         validateManualSubWorkflows(manualList) === null &&
@@ -622,18 +663,22 @@ function isStepValid(s) {
           (mw?.steps ?? []).every(
             (sub) =>
               sub.stepType !== "create_pull_request" &&
+              sub.stepType !== WORKFLOW_STEP_TYPE.ISSUE_UPDATE &&
               isStepAndNotificationValid(sub),
           ),
         ) &&
         (s.conflictSubWorkflow ?? []).every(
           (sub) =>
             sub.stepType !== "create_pull_request" &&
+            sub.stepType !== WORKFLOW_STEP_TYPE.ISSUE_UPDATE &&
             isStepAndNotificationValid(sub),
         )
       );
     }
     case WORKFLOW_STEP_TYPE.UPDATE_PR_DESCRIPTION:
       return String(s.agent ?? "").trim().length > 0;
+    case WORKFLOW_STEP_TYPE.ISSUE_UPDATE:
+      return validateIssueUpdate(s) === null;
     case "js_script":
       return (
         String(s.packageManager ?? "").trim().length > 0 &&
@@ -827,6 +872,21 @@ export function serializeWorkflowSteps(steps = []) {
           model: trimOrNull(s.model),
           effort: agentSupportsEffort(agent) ? trimOrNull(s.effort) : null,
           base_branch: trimOrNull(s.baseBranch),
+        },
+      };
+    }
+
+    if (s.stepType === WORKFLOW_STEP_TYPE.ISSUE_UPDATE) {
+      return {
+        ...base,
+        step_type: WORKFLOW_STEP_TYPE.ISSUE_UPDATE,
+        issue_update: {
+          status: String(s.status ?? "").trim(),
+          assign_to_me: Boolean(s.assignToMe),
+          skip_if_failed: Boolean(s.skipIfFailed),
+          status_condition: String(s.statusCondition ?? "")
+            .trim()
+            .toLowerCase(),
         },
       };
     }

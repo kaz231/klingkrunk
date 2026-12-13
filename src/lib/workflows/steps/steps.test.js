@@ -4,6 +4,7 @@ import {
   makeCommitPushStep,
   makeCreatePrStep,
   makeGithubMcpStep,
+  makeIssueUpdateStep,
   makeJsInstallStep,
   makeJsScriptStep,
   makeMakefileStep,
@@ -126,28 +127,75 @@ describe("workflows/steps", () => {
         context,
       }).warning,
     ).toBe("No GitHub account assigned to project");
+
+    expect(
+      isStepConfigValid(makeIssueUpdateStep("", { status: "" }, context)),
+    ).toBe(false);
+    expect(
+      isStepConfigValid(
+        makeIssueUpdateStep(
+          "Move to Done",
+          { status: "Done", assign_to_me: true },
+          context,
+        ),
+      ),
+    ).toBe(true);
+    expect(
+      summarizeWorkflowStep(
+        makeIssueUpdateStep(
+          "Shipped",
+          { status: "Done", assign_to_me: true },
+          context,
+        ),
+        { project: { issue_source: "github" }, context },
+      ),
+    ).toMatchObject({
+      typeLabel: "GitHub Issue Update",
+      title: "Shipped",
+      subtitle: "Status: Done · Assign to me",
+      warning: "",
+      isValid: true,
+    });
   });
 
-  it("excludes create_pull_request from review step options, restricts update_pr_description to sub-workflows, and detects review sub-workflows", () => {
+  it("excludes create_pull_request from review step options, restricts update_pr_description to sub-workflows, and scopes issue_update to supported main workflows", () => {
     const mainOptions = buildStepAddOptions({
       includeCreatePr: true,
+      project: { issue_source: "jira" },
       context,
       kind: "step",
     });
     expect(mainOptions.map((o) => o.stepType)).toContain(
       WORKFLOW_STEP_TYPE.CREATE_PULL_REQUEST,
     );
+    expect(mainOptions.map((o) => o.stepType)).toContain(
+      WORKFLOW_STEP_TYPE.ISSUE_UPDATE,
+    );
     expect(mainOptions.map((o) => o.stepType)).not.toContain(
       WORKFLOW_STEP_TYPE.UPDATE_PR_DESCRIPTION,
     );
 
+    const unsupportedMainOptions = buildStepAddOptions({
+      includeCreatePr: true,
+      project: { issue_source: "unsupported" },
+      context,
+      kind: "step",
+    });
+    expect(unsupportedMainOptions.map((o) => o.stepType)).not.toContain(
+      WORKFLOW_STEP_TYPE.ISSUE_UPDATE,
+    );
+
     const reviewOptions = buildStepAddOptions({
       includeCreatePr: false,
+      project: { issue_source: "jira" },
       context,
       kind: "review_step",
     });
     expect(reviewOptions.map((o) => o.stepType)).not.toContain(
       WORKFLOW_STEP_TYPE.CREATE_PULL_REQUEST,
+    );
+    expect(reviewOptions.map((o) => o.stepType)).not.toContain(
+      WORKFLOW_STEP_TYPE.ISSUE_UPDATE,
     );
     expect(reviewOptions.map((o) => o.stepType)).toContain(
       WORKFLOW_STEP_TYPE.UPDATE_PR_DESCRIPTION,
@@ -155,11 +203,15 @@ describe("workflows/steps", () => {
 
     const manualOptions = buildStepAddOptions({
       includeCreatePr: false,
+      project: { issue_source: "github" },
       context,
       kind: "manual_step",
     });
     expect(manualOptions.map((o) => o.stepType)).toContain(
       WORKFLOW_STEP_TYPE.UPDATE_PR_DESCRIPTION,
+    );
+    expect(manualOptions.map((o) => o.stepType)).not.toContain(
+      WORKFLOW_STEP_TYPE.ISSUE_UPDATE,
     );
 
     const pr = makeCreatePrStep("PR", null, context);
