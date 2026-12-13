@@ -1083,6 +1083,120 @@ pub fn get_pr_diff(
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MergeabilityCheckOutcome {
+    pub mergeable: bool,
+    pub target_ref: String,
+    pub detail: String,
+}
+
+/// Checks whether `HEAD` in `folder_path` merges cleanly into `base_branch` without conflicts.
+/// Fetches the latest `base_branch` from `origin` when an `origin` remote is configured,
+/// verifies no unmerged index entries or in-progress merge/rebase remain, and runs `git merge-tree`.
+pub fn check_mergeability(
+    folder_path: &str,
+    base_branch: Option<&str>,
+) -> Result<MergeabilityCheckOutcome, String> {
+    let path = ensure_git_work_tree(folder_path)?;
+    let requested_branch = base_branch
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|raw| validate_git_ref_input(raw, "base branch"))
+        .transpose()?;
+    let target_label = requested_branch.as_deref().unwrap_or("main").to_string();
+
+    for state_ref in ["MERGE_HEAD", "REBASE_HEAD", "CHERRY_PICK_HEAD"] {
+        let in_progress = git_command(Some(path))
+            .args(["rev-parse", "--verify", "--quiet", state_ref])
+            .output()
+            .is_ok_and(|o| o.status.success());
+        if in_progress {
+            return Ok(MergeabilityCheckOutcome {
+                mergeable: false,
+                target_ref: target_label,
+                detail: format!("Worktree still has an unfinished {state_ref} operation."),
+            });
+        }
+    }
+
+    let unmerged = run_git_checked(path, &["ls-files", "--unmerged"])?;
+    if !unmerged.trim().is_empty() {
+        return Ok(MergeabilityCheckOutcome {
+            mergeable: false,
+            target_ref: target_label,
+            detail: format!("Unmerged files remain in worktree:\n{}", unmerged.trim()),
+        });
+    }
+
+    if run_git(path, &["remote", "get-url", "origin"]).is_some() {
+        if let Some(ref branch) = requested_branch {
+            let remote_branch = branch.strip_prefix("origin/").unwrap_or(branch.as_str());
+            run_git_checked_with_env(
+                path,
+                &["fetch", "origin", remote_branch],
+                &[("GIT_TERMINAL_PROMPT", "0")],
+            )?;
+        } else {
+            run_git_checked_with_env(path, &["fetch", "origin"], &[("GIT_TERMINAL_PROMPT", "0")])?;
+        }
+    }
+
+    let target_commit = resolve_pr_base_commit(path, requested_branch.as_deref())?;
+    let target_ref = requested_branch
+        .as_deref()
+        .map(|b| {
+            if b.starts_with("origin/") {
+                b.to_string()
+            } else if resolve_git_commit(path, &format!("origin/{b}")).is_some() {
+                format!("origin/{b}")
+            } else {
+                b.to_string()
+            }
+        })
+        .unwrap_or_else(|| target_label.clone());
+
+    let output = git_command(Some(path))
+        .args(["merge-tree", "--write-tree", "HEAD", &target_commit])
+        .output()
+        .map_err(|e| format!("Failed to execute `git merge-tree` in `{folder_path}`: {e}"))?;
+
+    if output.status.success() {
+        return Ok(MergeabilityCheckOutcome {
+            mergeable: true,
+            target_ref: target_ref.clone(),
+            detail: format!("Clean merge verified against '{target_ref}' with no conflicts."),
+        });
+    }
+
+    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+    if output.status.code() == Some(1) {
+        let conflict_lines: Vec<&str> = stdout
+            .lines()
+            .filter(|l| l.contains("CONFLICT") || l.contains('\t'))
+            .collect();
+        let summary = if !conflict_lines.is_empty() {
+            conflict_lines.join("\n")
+        } else if !stdout.is_empty() {
+            stdout
+        } else if !stderr.is_empty() {
+            stderr
+        } else {
+            "Merge conflicts remain.".to_string()
+        };
+        return Ok(MergeabilityCheckOutcome {
+            mergeable: false,
+            target_ref: target_ref.clone(),
+            detail: format!("Merge conflicts persist against '{target_ref}':\n{summary}"),
+        });
+    }
+
+    let err_detail = if !stderr.is_empty() { stderr } else { stdout };
+    Err(format!(
+        "`git merge-tree --write-tree` failed against '{target_ref}': {err_detail}"
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1828,5 +1942,75 @@ mod tests {
         git(&repo, &["commit", "-m", "orphan init"]);
         let orphan_err = get_pr_diff(repo_str, Some("main"), Some("orphan")).unwrap_err();
         assert!(orphan_err.contains("git diff"));
+    }
+
+    #[test]
+    fn test_check_mergeability_detects_conflicts_unmerged_and_clean_resolution() {
+        let tmp = crate::test_support::tempdir().unwrap();
+        let bare = tmp.path().join("origin.git");
+        let maint = tmp.path().join("maint");
+        let work = tmp.path().join("work");
+        fs::create_dir_all(&bare).unwrap();
+        fs::create_dir_all(&maint).unwrap();
+        fs::create_dir_all(&work).unwrap();
+
+        git(&bare, &["init", "--bare", "-b", "main"]);
+
+        // Seed initial main commit via maint clone.
+        git(&maint, &["init", "-b", "main"]);
+        git(&maint, &["config", "user.email", "test@example.com"]);
+        git(&maint, &["config", "user.name", "Test User"]);
+        let remote_url = format!("file://{}", bare.display());
+        git(&maint, &["remote", "add", "origin", &remote_url]);
+        fs::write(maint.join("shared.txt"), "base line\n").unwrap();
+        git(&maint, &["add", "shared.txt"]);
+        git(&maint, &["commit", "-m", "base"]);
+        git(&maint, &["push", "-u", "origin", "main"]);
+
+        // Feature branch in work modifies shared.txt differently.
+        git(&work, &["clone", &remote_url, "."]);
+        git(&work, &["config", "user.email", "test@example.com"]);
+        git(&work, &["config", "user.name", "Test User"]);
+        git(&work, &["checkout", "-b", "feat/conflict"]);
+        fs::write(work.join("shared.txt"), "feature line\n").unwrap();
+        git(&work, &["add", "shared.txt"]);
+        git(&work, &["commit", "-m", "feature edit"]);
+
+        // Advance origin/main with a conflicting edit on shared.txt.
+        fs::write(maint.join("shared.txt"), "main line\n").unwrap();
+        git(&maint, &["add", "shared.txt"]);
+        git(&maint, &["commit", "-m", "main edit"]);
+        git(&maint, &["push", "origin", "main"]);
+
+        let work_str = work.to_str().unwrap();
+
+        // 1. Before resolution: check_mergeability fetches origin/main and reports conflict.
+        let conflicted = check_mergeability(work_str, Some("main")).unwrap();
+        assert!(!conflicted.mergeable);
+        assert_eq!(conflicted.target_ref, "origin/main");
+        assert!(conflicted.detail.contains("CONFLICT") || conflicted.detail.contains("shared.txt"));
+
+        // 2. Unfinished merge in progress fails mergeability check.
+        let merge_out = git_command(Some(&work))
+            .args(["merge", "origin/main"])
+            .output()
+            .unwrap();
+        assert!(!merge_out.status.success());
+        let in_progress = check_mergeability(work_str, Some("main")).unwrap();
+        assert!(!in_progress.mergeable);
+        assert!(in_progress.detail.contains("MERGE_HEAD"));
+
+        // 3. Resolve conflict and commit -> mergeability check succeeds.
+        fs::write(work.join("shared.txt"), "main line + feature line\n").unwrap();
+        git(&work, &["add", "shared.txt"]);
+        git(&work, &["commit", "-m", "resolve conflict"]);
+
+        let resolved = check_mergeability(work_str, Some("main")).unwrap();
+        assert!(
+            resolved.mergeable,
+            "expected mergeable, got: {:?}",
+            resolved
+        );
+        assert_eq!(resolved.target_ref, "origin/main");
     }
 }

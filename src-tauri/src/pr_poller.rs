@@ -1,8 +1,11 @@
 use crate::db::{self, PrStatusRecord, TrackedPrTarget};
 use crate::github_mcp;
-use crate::workflow_runner::{find_task_pr_step_sub_workflow, review_step_key};
+use crate::workflow_runner::{
+    find_task_pr_step_conflict_sub_workflow, find_task_pr_step_sub_workflow, review_step_key,
+};
 use crate::workflow_spec::{
-    PrReviewComment, PrReviewStepConfig, REVIEW_TYPE_COMMENTS, REVIEW_TYPE_REQUEST_CHANGES,
+    PrConflictStepConfig, PrReviewComment, PrReviewStepConfig, REVIEW_TYPE_COMMENTS,
+    REVIEW_TYPE_REQUEST_CHANGES, STEP_TYPE_PR_CONFLICT,
 };
 use reqwest::StatusCode;
 use reqwest::header::{
@@ -107,6 +110,13 @@ pub trait PrNotificationSink: Send + Sync {
         &self,
         _task_id: i64,
         _review: PrReviewStepConfig,
+    ) -> Result<bool, String> {
+        Ok(false)
+    }
+    fn trigger_pr_conflict_sub_workflow(
+        &self,
+        _task_id: i64,
+        _conflict: PrConflictStepConfig,
     ) -> Result<bool, String> {
         Ok(false)
     }
@@ -294,6 +304,8 @@ pub struct PrPollerState {
     notify: Arc<Notify>,
     status: Arc<Mutex<PrPollStatusPayload>>,
     details_cache: Arc<Mutex<HashMap<i64, CachedPrDetails>>>,
+    latest_head_sha_by_task: Arc<Mutex<HashMap<i64, String>>>,
+    triggered_conflict_sha_by_task: Arc<Mutex<HashMap<i64, String>>>,
 }
 
 impl Default for PrPollerState {
@@ -308,6 +320,42 @@ impl PrPollerState {
             notify: Arc::new(Notify::new()),
             status: Arc::new(Mutex::new(PrPollStatusPayload::default())),
             details_cache: Arc::new(Mutex::new(HashMap::new())),
+            latest_head_sha_by_task: Arc::new(Mutex::new(HashMap::new())),
+            triggered_conflict_sha_by_task: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+
+    pub fn record_latest_head_sha(&self, task_id: i64, head_sha: &str) {
+        let trimmed = head_sha.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        if let Ok(mut guard) = self.latest_head_sha_by_task.lock() {
+            guard.insert(task_id, trimmed.to_string());
+        }
+    }
+
+    pub fn latest_head_sha(&self, task_id: i64) -> Option<String> {
+        self.latest_head_sha_by_task
+            .lock()
+            .ok()
+            .and_then(|guard| guard.get(&task_id).cloned())
+    }
+
+    pub fn triggered_conflict_head_sha(&self, task_id: i64) -> Option<String> {
+        self.triggered_conflict_sha_by_task
+            .lock()
+            .ok()
+            .and_then(|guard| guard.get(&task_id).cloned())
+    }
+
+    pub fn record_triggered_conflict_head_sha(&self, task_id: i64, head_sha: &str) {
+        let trimmed = head_sha.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        if let Ok(mut guard) = self.triggered_conflict_sha_by_task.lock() {
+            guard.insert(task_id, trimmed.to_string());
         }
     }
 
@@ -856,29 +904,49 @@ pub async fn poll_single_pr(
                 );
             }
 
-            if cached.pr_state == "open"
-                && !cached.merged
-                && repo_store
+            if cached.pr_state == "open" && !cached.merged {
+                if let Some(sha) = cached.head_sha.as_deref() {
+                    poller_state.record_latest_head_sha(target.task_id, sha);
+                    if cached.mergeable == Some(false) {
+                        let cached_details =
+                            poller_state.get_pr_details(target.task_id, &target.pr_url);
+                        detect_and_trigger_pr_conflict_sub_workflow(
+                            repo_store,
+                            poller_state,
+                            sink,
+                            target.task_id,
+                            &target.pr_url,
+                            pull_number,
+                            sha,
+                            cached_details.as_ref().and_then(|d| d.base_ref.as_deref()),
+                            cached_details.as_ref().and_then(|d| d.head_ref.as_deref()),
+                            cached_details.as_ref().map(|d| d.title.as_str()),
+                            None,
+                        );
+                    }
+                }
+                if repo_store
                     .list_task_steps(target.task_id)
                     .ok()
                     .and_then(|steps| find_task_pr_step_sub_workflow(&steps))
                     .is_some()
-                && let Ok(reviews_raw) =
-                    fetch_reviews(http, config, &token, &owner, &repo, pull_number).await
-            {
-                detect_and_trigger_pr_review_sub_workflows(
-                    repo_store,
-                    http,
-                    config,
-                    sink,
-                    &token,
-                    target.task_id,
-                    &owner,
-                    &repo,
-                    pull_number,
-                    &reviews_raw,
-                )
-                .await;
+                    && let Ok(reviews_raw) =
+                        fetch_reviews(http, config, &token, &owner, &repo, pull_number).await
+                {
+                    detect_and_trigger_pr_review_sub_workflows(
+                        repo_store,
+                        http,
+                        config,
+                        sink,
+                        &token,
+                        target.task_id,
+                        &owner,
+                        &repo,
+                        pull_number,
+                        &reviews_raw,
+                    )
+                    .await;
+                }
             }
         }
         return None;
@@ -943,6 +1011,24 @@ pub async fn poll_single_pr(
     let head_sha = pr_json
         .get("head")
         .and_then(|h| h.get("sha"))
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
+    let base_branch = pr_json
+        .get("base")
+        .and_then(|b| b.get("ref"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string());
+    let head_branch = pr_json
+        .get("head")
+        .and_then(|h| h.get("ref"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string());
+    let pr_body = pr_json
+        .get("body")
         .and_then(|v| v.as_str())
         .map(|s| s.to_string());
     let github_updated_at = pr_json
@@ -1081,23 +1167,40 @@ pub async fn poll_single_pr(
         pr_title.as_deref(),
     );
 
-    if next_record.pr_state == "open"
-        && !next_record.merged
-        && let Ok(reviews_raw) = fetched_reviews
-    {
-        detect_and_trigger_pr_review_sub_workflows(
-            repo_store,
-            http,
-            config,
-            sink,
-            &token,
-            target.task_id,
-            &owner,
-            &repo,
-            pull_number,
-            &reviews_raw,
-        )
-        .await;
+    if next_record.pr_state == "open" && !next_record.merged {
+        if let Some(sha) = next_record.head_sha.as_deref() {
+            poller_state.record_latest_head_sha(target.task_id, sha);
+            if next_record.mergeable == Some(false) {
+                detect_and_trigger_pr_conflict_sub_workflow(
+                    repo_store,
+                    poller_state,
+                    sink,
+                    target.task_id,
+                    &target.pr_url,
+                    pull_number,
+                    sha,
+                    base_branch.as_deref(),
+                    head_branch.as_deref(),
+                    pr_title.as_deref(),
+                    pr_body.as_deref(),
+                );
+            }
+        }
+        if let Ok(reviews_raw) = fetched_reviews {
+            detect_and_trigger_pr_review_sub_workflows(
+                repo_store,
+                http,
+                config,
+                sink,
+                &token,
+                target.task_id,
+                &owner,
+                &repo,
+                pull_number,
+                &reviews_raw,
+            )
+            .await;
+        }
     }
 
     None
@@ -1317,6 +1420,92 @@ async fn detect_and_trigger_pr_review_sub_workflows(
             eprintln!(
                 "[pr_poller] failed to trigger review sub-workflow for task {task_id} review {}: {err}",
                 dto.id
+            );
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn detect_and_trigger_pr_conflict_sub_workflow(
+    repo_store: &dyn PrPollerRepo,
+    poller_state: &PrPollerState,
+    sink: &dyn PrNotificationSink,
+    task_id: i64,
+    pr_url: &str,
+    pull_number: u64,
+    head_sha: &str,
+    base_branch: Option<&str>,
+    head_branch: Option<&str>,
+    pr_title: Option<&str>,
+    pr_body: Option<&str>,
+) {
+    let trimmed_sha = head_sha.trim();
+    if trimmed_sha.is_empty() {
+        return;
+    }
+    if poller_state.triggered_conflict_head_sha(task_id).as_deref() == Some(trimmed_sha) {
+        return;
+    }
+
+    let existing_steps = match repo_store.list_task_steps(task_id) {
+        Ok(steps) => steps,
+        Err(err) => {
+            eprintln!("[pr_poller] failed to list task steps for task {task_id}: {err}");
+            return;
+        }
+    };
+    let Some((parent_step_key, configured_base, _sub_steps)) =
+        find_task_pr_step_conflict_sub_workflow(&existing_steps)
+    else {
+        return;
+    };
+
+    let already_recorded = existing_steps.iter().any(|step| {
+        step.step_type == STEP_TYPE_PR_CONFLICT
+            && step
+                .config_json
+                .as_deref()
+                .and_then(|raw| serde_json::from_str::<PrConflictStepConfig>(raw).ok())
+                .is_some_and(|cfg| cfg.head_sha.trim() == trimmed_sha)
+    });
+    if already_recorded {
+        poller_state.record_triggered_conflict_head_sha(task_id, trimmed_sha);
+        return;
+    }
+
+    let resolved_base = base_branch
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            configured_base
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        })
+        .unwrap_or("main")
+        .to_string();
+
+    let conflict_cfg = PrConflictStepConfig {
+        parent_step_key,
+        conflict_run_id: 0,
+        head_sha: trimmed_sha.to_string(),
+        base_branch: resolved_base,
+        head_branch: head_branch.unwrap_or("").trim().to_string(),
+        pr_url: pr_url.to_string(),
+        pr_number: pull_number,
+        pr_title: pr_title.unwrap_or("").trim().to_string(),
+        pr_body: pr_body.unwrap_or("").to_string(),
+        detected_at: None,
+    };
+
+    match sink.trigger_pr_conflict_sub_workflow(task_id, conflict_cfg) {
+        Ok(true) => {
+            poller_state.record_triggered_conflict_head_sha(task_id, trimmed_sha);
+        }
+        Ok(false) => {}
+        Err(err) => {
+            eprintln!(
+                "[pr_poller] failed to trigger conflict sub-workflow for task {task_id} sha {trimmed_sha}: {err}"
             );
         }
     }
@@ -3599,6 +3788,7 @@ mod tests {
                 issue_update: None,
             }],
             manual_sub_workflows: Vec::new(),
+            conflict_sub_workflow: Vec::new(),
         };
         db::upsert_task_step_with_config(
             &conn,
@@ -4148,5 +4338,394 @@ mod tests {
                 .get_pr_details(task_id, "https://github.com/org/repo/pull/42")
                 .is_none()
         );
+    }
+
+    #[test]
+    fn poll_cycle_detects_merge_conflicts_deduplicates_head_sha_and_skips_closed_or_merged() {
+        struct ConflictRecordingSink {
+            triggered: Mutex<Vec<(i64, PrConflictStepConfig)>>,
+            conn: Arc<Mutex<rusqlite::Connection>>,
+        }
+
+        impl PrNotificationSink for ConflictRecordingSink {
+            fn emit_poll_status(&self, _payload: &PrPollStatusPayload) {}
+            fn emit_pr_updated(&self, _payload: &PrUpdatedPayload) {}
+            fn notify_pr_ready(
+                &self,
+                _task_id: i64,
+                _title: &str,
+                _subtitle: &str,
+                _body: &str,
+                _pr_url: &str,
+            ) {
+            }
+            fn notify_pr_merged(
+                &self,
+                _task_id: i64,
+                _title: &str,
+                _subtitle: &str,
+                _body: &str,
+                _pr_url: &str,
+            ) {
+            }
+            fn trigger_pr_conflict_sub_workflow(
+                &self,
+                task_id: i64,
+                conflict: PrConflictStepConfig,
+            ) -> Result<bool, String> {
+                let guard = self.conn.lock().unwrap();
+                let inserted = db::try_insert_pr_conflict_step(
+                    &guard,
+                    task_id,
+                    conflict.clone(),
+                    "Merge Conflict",
+                    None,
+                    "",
+                )?;
+                if inserted.is_some() {
+                    self.triggered.lock().unwrap().push((task_id, conflict));
+                    Ok(true)
+                } else {
+                    Ok(false)
+                }
+            }
+        }
+
+        let dir = crate::test_support::tempdir().unwrap();
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        db::init_schema(&conn).unwrap();
+        let project = db::add_project(&conn, dir.path().to_str().unwrap()).unwrap();
+        db::upsert_connector(
+            &conn,
+            &db::ConnectorRecord {
+                id: "gh-1".to_string(),
+                provider: "github".to_string(),
+                endpoint: "https://api.github.com".to_string(),
+                client_id: None,
+                client_secret: None,
+                access_token: Some("tok-conflict".to_string()),
+                refresh_token: None,
+                token_expires_at: None,
+                scope: Some("repo".to_string()),
+                account_name: Some("octocat".to_string()),
+                account_email: None,
+                account_id: None,
+                tenant_id: None,
+                tenant_name: None,
+                tenant_url: None,
+                sites_json: None,
+                status: "connected".to_string(),
+                last_error: None,
+                updated_at: String::new(),
+                created_at: String::new(),
+            },
+        )
+        .unwrap();
+        db::set_project_github_connector(&conn, project.id, Some("gh-1")).unwrap();
+        let task = db::create_task(
+            &conn,
+            &db::NewTask {
+                project_id: project.id,
+                issue_provider: "github",
+                issue_repo: Some("acme/web"),
+                issue_key: "#88",
+                issue_summary: "Resolve merge conflicts",
+                issue_status: None,
+                issue_priority: None,
+                issue_type: None,
+                issue_assignee: None,
+                issue_description: "",
+                issue_url: None,
+                worktree_name: "feat/conflict",
+                worktree_path: dir.path().to_str().unwrap(),
+                additional_context: None,
+            },
+        )
+        .unwrap();
+        db::update_task_pr_url(&conn, task.id, "https://github.com/acme/web/pull/88").unwrap();
+
+        let pr_cfg = crate::workflow_spec::CreatePullRequestStepConfig {
+            template_path: None,
+            custom_template: "Body".to_string(),
+            prompt: "Write PR".to_string(),
+            agent: "local".to_string(),
+            model: None,
+            effort: None,
+            base_branch: Some("main".to_string()),
+            draft: false,
+            review_sub_workflow: Vec::new(),
+            manual_sub_workflows: Vec::new(),
+            conflict_sub_workflow: vec![crate::workflow_spec::WorkflowStepInput {
+                step_type: "script".to_string(),
+                label: Some("Resolve".to_string()),
+                command: "echo resolve".to_string(),
+                config: None,
+                github_config: None,
+                commit_push_config: None,
+                create_pr_config: None,
+                update_pr_description_config: None,
+                js_script_config: None,
+                js_install_config: None,
+                makefile_config: None,
+                slack_notification: None,
+                issue_update: None,
+            }],
+        };
+        db::upsert_task_step_with_config(
+            &conn,
+            task.id,
+            "workflow_step_1",
+            "create_pull_request",
+            "Create PR",
+            "completed",
+            Some("https://github.com/acme/web/pull/88"),
+            "",
+            Some(&serde_json::to_string(&pr_cfg).unwrap()),
+            true,
+            true,
+        )
+        .unwrap();
+
+        let shared_conn = Arc::new(Mutex::new(conn));
+        let repo = SqlitePrPollerRepo(Arc::clone(&shared_conn));
+        let sink = ConflictRecordingSink {
+            triggered: Mutex::new(Vec::new()),
+            conn: Arc::clone(&shared_conn),
+        };
+        let poller = PrPollerState::new();
+
+        #[derive(Clone, Copy)]
+        enum Phase {
+            OpenNullMergeable,
+            OpenConflictSha1,
+            OpenConflictSha1NotModified,
+            OpenConflictSha2,
+            ClosedConflictSha3,
+            MergedConflictSha4,
+        }
+        let phase = Arc::new(Mutex::new(Phase::OpenNullMergeable));
+        let phase_c = Arc::clone(&phase);
+
+        let sender: LocalHttpSender = Arc::new(move |req: reqwest::Request| {
+            let path = req.url().path().to_string();
+            if path.ends_with("/pulls/88") {
+                let p = *phase_c.lock().unwrap();
+                return match p {
+                    Phase::OpenNullMergeable => Ok(json_response(
+                        StatusCode::OK,
+                        vec![("etag", "\"v1\"")],
+                        json!({
+                            "state": "open",
+                            "merged": false,
+                            "draft": false,
+                            "mergeable": null,
+                            "title": "PR 88",
+                            "body": "PR description",
+                            "base": { "ref": "release/v1" },
+                            "head": { "sha": "sha-1", "ref": "feat/conflict" },
+                            "updated_at": "2026-12-01T12:00:00Z",
+                            "requested_reviewers": []
+                        }),
+                    )),
+                    Phase::OpenConflictSha1 => Ok(json_response(
+                        StatusCode::OK,
+                        vec![("etag", "\"v2\"")],
+                        json!({
+                            "state": "open",
+                            "merged": false,
+                            "draft": false,
+                            "mergeable": false,
+                            "title": "PR 88",
+                            "body": "PR description",
+                            "base": { "ref": "release/v1" },
+                            "head": { "sha": "sha-1", "ref": "feat/conflict" },
+                            "updated_at": "2026-12-01T12:01:00Z",
+                            "requested_reviewers": []
+                        }),
+                    )),
+                    Phase::OpenConflictSha1NotModified => Ok(LocalHttpResponse {
+                        status: StatusCode::NOT_MODIFIED,
+                        headers: HeaderMap::new(),
+                        body: Vec::new(),
+                    }),
+                    Phase::OpenConflictSha2 => Ok(json_response(
+                        StatusCode::OK,
+                        vec![("etag", "\"v3\"")],
+                        json!({
+                            "state": "open",
+                            "merged": false,
+                            "draft": false,
+                            "mergeable": false,
+                            "title": "PR 88 updated",
+                            "body": "PR description",
+                            "base": { "ref": "release/v1" },
+                            "head": { "sha": "sha-2", "ref": "feat/conflict" },
+                            "updated_at": "2026-12-01T12:02:00Z",
+                            "requested_reviewers": []
+                        }),
+                    )),
+                    Phase::ClosedConflictSha3 => Ok(json_response(
+                        StatusCode::OK,
+                        vec![],
+                        json!({
+                            "state": "closed",
+                            "merged": false,
+                            "draft": false,
+                            "mergeable": false,
+                            "title": "PR 88 closed",
+                            "base": { "ref": "release/v1" },
+                            "head": { "sha": "sha-3", "ref": "feat/conflict" },
+                            "updated_at": "2026-12-01T12:03:00Z",
+                            "requested_reviewers": []
+                        }),
+                    )),
+                    Phase::MergedConflictSha4 => Ok(json_response(
+                        StatusCode::OK,
+                        vec![],
+                        json!({
+                            "state": "closed",
+                            "merged": true,
+                            "draft": false,
+                            "mergeable": false,
+                            "title": "PR 88 merged",
+                            "base": { "ref": "release/v1" },
+                            "head": { "sha": "sha-4", "ref": "feat/conflict" },
+                            "updated_at": "2026-12-01T12:04:00Z",
+                            "requested_reviewers": []
+                        }),
+                    )),
+                };
+            }
+            if path.ends_with("/reviews") {
+                return Ok(json_response(StatusCode::OK, vec![], json!([])));
+            }
+            Ok(json_response(
+                StatusCode::OK,
+                vec![],
+                json!({ "check_runs": [] }),
+            ))
+        });
+
+        let http = reqwest::Client::builder().no_proxy().build().unwrap();
+        let config = GithubApiConfig::with_local_sender("http://mock.github.local", sender);
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+
+        let mut last_polled = None;
+        rt.block_on(async {
+            // 1. mergeable: null -> no trigger, head_sha tracked.
+            poll_cycle_with_stagger(
+                &repo,
+                &http,
+                &config,
+                &poller,
+                &sink,
+                &mut last_polled,
+                Duration::ZERO,
+            )
+            .await;
+            assert_eq!(poller.latest_head_sha(task.id).as_deref(), Some("sha-1"));
+            assert_eq!(sink.triggered.lock().unwrap().len(), 0);
+
+            // 2. mergeable: false on sha-1 -> triggers once.
+            *phase.lock().unwrap() = Phase::OpenConflictSha1;
+            poll_cycle_with_stagger(
+                &repo,
+                &http,
+                &config,
+                &poller,
+                &sink,
+                &mut last_polled,
+                Duration::ZERO,
+            )
+            .await;
+            assert_eq!(sink.triggered.lock().unwrap().len(), 1);
+            assert_eq!(sink.triggered.lock().unwrap()[0].1.head_sha, "sha-1");
+            assert_eq!(
+                sink.triggered.lock().unwrap()[0].1.base_branch,
+                "release/v1"
+            );
+            assert_eq!(sink.triggered.lock().unwrap()[0].1.pr_number, 88);
+
+            // 3. 304 Not Modified on sha-1 -> deduplicated.
+            *phase.lock().unwrap() = Phase::OpenConflictSha1NotModified;
+            poll_cycle_with_stagger(
+                &repo,
+                &http,
+                &config,
+                &poller,
+                &sink,
+                &mut last_polled,
+                Duration::ZERO,
+            )
+            .await;
+            assert_eq!(sink.triggered.lock().unwrap().len(), 1);
+
+            // 4. Fresh PrPollerState (restart) + 304 Not Modified on sha-1 -> still deduplicated via DB.
+            let fresh_poller = PrPollerState::new();
+            poll_cycle_with_stagger(
+                &repo,
+                &http,
+                &config,
+                &fresh_poller,
+                &sink,
+                &mut last_polled,
+                Duration::ZERO,
+            )
+            .await;
+            assert_eq!(sink.triggered.lock().unwrap().len(), 1);
+
+            // 5. New head_sha sha-2 with mergeable: false -> triggers second run.
+            *phase.lock().unwrap() = Phase::OpenConflictSha2;
+            poll_cycle_with_stagger(
+                &repo,
+                &http,
+                &config,
+                &poller,
+                &sink,
+                &mut last_polled,
+                Duration::ZERO,
+            )
+            .await;
+            assert_eq!(sink.triggered.lock().unwrap().len(), 2);
+            assert_eq!(sink.triggered.lock().unwrap()[1].1.head_sha, "sha-2");
+            assert_eq!(poller.latest_head_sha(task.id).as_deref(), Some("sha-2"));
+
+            // 6. Closed PR with mergeable: false -> skipped.
+            *phase.lock().unwrap() = Phase::ClosedConflictSha3;
+            poll_cycle_with_stagger(
+                &repo,
+                &http,
+                &config,
+                &poller,
+                &sink,
+                &mut last_polled,
+                Duration::ZERO,
+            )
+            .await;
+            assert_eq!(sink.triggered.lock().unwrap().len(), 2);
+        });
+
+        // 7. Merged PR with mergeable: false (even if polled directly) -> skipped.
+        *phase.lock().unwrap() = Phase::MergedConflictSha4;
+        rt.block_on(async {
+            poll_single_pr(
+                &repo,
+                &http,
+                &config,
+                &poller,
+                &sink,
+                TrackedPrTarget {
+                    task_id: task.id,
+                    project_id: project.id,
+                    pr_url: "https://github.com/acme/web/pull/88".to_string(),
+                    cached: None,
+                },
+            )
+            .await;
+        });
+        assert_eq!(sink.triggered.lock().unwrap().len(), 2);
     }
 }

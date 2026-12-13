@@ -231,6 +231,7 @@ fn make_shell_step(
         js_script_config: None,
         js_install_config: None,
         makefile_config: None,
+        mergeability_check_config: None,
         slack_notification,
         issue_update: None,
     }
@@ -1169,6 +1170,7 @@ fn pr_review_sub_workflow_execution_fifo_isolation_and_telemetry_tracking() {
             },
         ],
         manual_sub_workflows: Vec::new(),
+        conflict_sub_workflow: Vec::new(),
     };
     {
         let guard = conn.lock().unwrap();
@@ -1788,6 +1790,7 @@ fn pr_sub_workflows_commit_push_and_update_github_pr_description_via_connector()
                 update_pr_step,
             ],
         }],
+        conflict_sub_workflow: Vec::new(),
     };
     {
         let guard = conn.lock().unwrap();

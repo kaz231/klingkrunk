@@ -214,6 +214,19 @@ impl WorkflowRepo for TauriWorkflowRepo {
         )
     }
 
+    fn try_insert_pr_conflict_step(
+        &self,
+        task_id: i64,
+        conflict: crate::workflow_spec::PrConflictStepConfig,
+        title: &str,
+        subtitle: Option<&str>,
+        logs: &str,
+    ) -> Result<Option<(i64, db::TaskStep)>, String> {
+        let state = self.app.state::<DbState>();
+        let conn = state.lock("TauriWorkflowRepo::try_insert_pr_conflict_step")?;
+        db::try_insert_pr_conflict_step(&conn, task_id, conflict, title, subtitle, logs)
+    }
+
     fn append_task_step_logs_batch(&self, entries: &[(i64, String, String)]) -> Result<(), String> {
         let state = self.app.state::<DbState>();
         let conn = state.lock("TauriWorkflowRepo::append_task_step_logs_batch")?;
@@ -932,6 +945,15 @@ impl pr_poller::PrNotificationSink for TauriPrNotificationSink {
         review: crate::workflow_spec::PrReviewStepConfig,
     ) -> Result<bool, String> {
         build_tauri_workflow_runner(self.app.clone()).start_pr_review_sub_workflow(task_id, review)
+    }
+
+    fn trigger_pr_conflict_sub_workflow(
+        &self,
+        task_id: i64,
+        conflict: crate::workflow_spec::PrConflictStepConfig,
+    ) -> Result<bool, String> {
+        build_tauri_workflow_runner(self.app.clone())
+            .start_pr_conflict_sub_workflow(task_id, conflict)
     }
 
     fn emit_github_credentials_expired(

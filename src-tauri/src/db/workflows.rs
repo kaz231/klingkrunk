@@ -1,9 +1,9 @@
 use crate::workflow_spec::{
     AiAgentConfig, CommitPushStepConfig, CreatePullRequestStepConfig, GithubMcpStepConfig,
     IssueUpdateConfig, JsInstallStepConfig, JsScriptStepConfig, MakefileStepConfig,
-    ManualSubWorkflowConfig, STEP_TYPE_MAKEFILE, STEP_TYPE_MANUAL_SUB_WORKFLOW,
-    STEP_TYPE_UPDATE_PR_DESCRIPTION, SlackNotificationConfig, UpdatePrDescriptionStepConfig,
-    WorkflowStepInput, validate_workflow_inputs,
+    ManualSubWorkflowConfig, STEP_TYPE_CONFLICT_SUB_WORKFLOW, STEP_TYPE_MAKEFILE,
+    STEP_TYPE_MANUAL_SUB_WORKFLOW, STEP_TYPE_UPDATE_PR_DESCRIPTION, SlackNotificationConfig,
+    UpdatePrDescriptionStepConfig, WorkflowStepInput, validate_workflow_inputs,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -204,10 +204,11 @@ fn assemble_workflow_steps(raw_steps: Vec<RawWorkflowStep>) -> Vec<WorkflowStep>
         }
     }
 
-    // Separate sidekick leaf nodes (`slack_notification`, `issue_update`), manual sub-workflow
-    // containers (`manual_sub_workflow`), and nested step nodes so deepest children attach first.
+    // Separate sidekick leaf nodes (`slack_notification`, `issue_update`), manual/conflict
+    // sub-workflow containers, and nested step nodes so deepest children attach first.
     let mut sidekicks: Vec<(i64, WorkflowStep)> = Vec::new();
     let mut manual_containers: Vec<(i64, i64, ManualSubWorkflowConfig)> = Vec::new();
+    let mut conflict_containers: Vec<(i64, i64, Vec<WorkflowStepInput>)> = Vec::new();
     let mut nested_steps: Vec<(i64, WorkflowStep)> = Vec::new();
     for raw in child_nodes {
         let Some(pid) = raw.parent_step_id else {
@@ -229,6 +230,8 @@ fn assemble_workflow_steps(raw_steps: Vec<RawWorkflowStep>) -> Vec<WorkflowStep>
                     steps: Vec::new(),
                 },
             ));
+        } else if raw.step.step_type == STEP_TYPE_CONFLICT_SUB_WORKFLOW {
+            conflict_containers.push((pid, raw.step.id, Vec::new()));
         } else {
             nested_steps.push((pid, raw.step));
         }
@@ -248,6 +251,11 @@ fn assemble_workflow_steps(raw_steps: Vec<RawWorkflowStep>) -> Vec<WorkflowStep>
             .find(|(_, node_id, _)| *node_id == pid)
         {
             manual_cfg.steps.push(workflow_step_to_input(&nested));
+        } else if let Some((_, _, conflict_steps)) = conflict_containers
+            .iter_mut()
+            .find(|(_, node_id, _)| *node_id == pid)
+        {
+            conflict_steps.push(workflow_step_to_input(&nested));
         } else if let Some(parent) = parents.iter_mut().find(|p| p.id == pid)
             && parent.step_type == "create_pull_request"
             && let Some(ref mut pr_cfg) = parent.create_pr_config
@@ -264,6 +272,15 @@ fn assemble_workflow_steps(raw_steps: Vec<RawWorkflowStep>) -> Vec<WorkflowStep>
             && let Some(ref mut pr_cfg) = parent.create_pr_config
         {
             pr_cfg.manual_sub_workflows.push(manual_cfg);
+        }
+    }
+
+    for (pid, _, conflict_steps) in conflict_containers {
+        if let Some(parent) = parents.iter_mut().find(|p| p.id == pid)
+            && parent.step_type == "create_pull_request"
+            && let Some(ref mut pr_cfg) = parent.create_pr_config
+        {
+            pr_cfg.conflict_sub_workflow.extend(conflict_steps);
         }
     }
 
@@ -489,6 +506,7 @@ fn serialize_step_node_config(step: &WorkflowStepInput) -> Result<Option<String>
             let mut stripped = cfg.clone();
             stripped.review_sub_workflow.clear();
             stripped.manual_sub_workflows.clear();
+            stripped.conflict_sub_workflow.clear();
             serde_json::to_string(&stripped)
                 .map(Some)
                 .map_err(|e| e.to_string())
@@ -617,6 +635,24 @@ fn insert_workflow_step_node(
                     conn,
                     workflow_id,
                     Some(manual_node_id),
+                    (sub_idx + 1) as i32,
+                    sub_step,
+                )?;
+            }
+        }
+        if !pr_cfg.conflict_sub_workflow.is_empty() {
+            conn.execute(
+                "INSERT INTO workflow_steps (workflow_id, step_order, step_type, label, command, config_json, slack_notification_json, parent_step_id)
+                 VALUES (?1, 1, ?2, NULL, '', NULL, NULL, ?3)",
+                params![workflow_id, STEP_TYPE_CONFLICT_SUB_WORKFLOW, node_id],
+            )
+            .map_err(|e| e.to_string())?;
+            let conflict_node_id = conn.last_insert_rowid();
+            for (sub_idx, sub_step) in pr_cfg.conflict_sub_workflow.iter().enumerate() {
+                insert_workflow_step_node(
+                    conn,
+                    workflow_id,
+                    Some(conflict_node_id),
                     (sub_idx + 1) as i32,
                     sub_step,
                 )?;
@@ -1172,6 +1208,10 @@ mod tests {
                         )],
                     },
                 ],
+                conflict_sub_workflow: vec![make_script_step_input(
+                    Some("Resolve Conflicts"),
+                    "git status",
+                )],
             }),
             update_pr_description_config: None,
             js_script_config: None,
@@ -1220,6 +1260,12 @@ mod tests {
         );
         assert_eq!(pr_cfg.manual_sub_workflows[1].id, "rebase");
         assert_eq!(pr_cfg.manual_sub_workflows[1].name, "Rebase");
+        assert_eq!(pr_cfg.conflict_sub_workflow.len(), 1);
+        assert_eq!(
+            pr_cfg.conflict_sub_workflow[0].label.as_deref(),
+            Some("Resolve Conflicts")
+        );
+        assert_eq!(pr_cfg.conflict_sub_workflow[0].command, "git status");
     }
 
     #[test]
@@ -1352,6 +1398,7 @@ mod tests {
                     name: "Sync PR".to_string(),
                     steps: vec![manual_update_step],
                 }],
+                conflict_sub_workflow: Vec::new(),
             }),
             update_pr_description_config: None,
             js_script_config: None,

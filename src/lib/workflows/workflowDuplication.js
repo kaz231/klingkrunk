@@ -52,6 +52,10 @@ export function cloneWorkflowStepForInput(step) {
           : [],
       }));
   }
+  if (createPrConfig && Array.isArray(createPrConfig.conflict_sub_workflow)) {
+    createPrConfig.conflict_sub_workflow =
+      createPrConfig.conflict_sub_workflow.map(cloneWorkflowStepForInput);
+  }
 
   return {
     step_type: step?.step_type ?? "script",

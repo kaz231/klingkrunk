@@ -13,6 +13,7 @@
   import FlowAutoFit from "./FlowAutoFit.svelte";
   import AgentApprovalDialog from "./task/AgentApprovalDialog.svelte";
   import TimelineArchiveStep from "./task/TimelineArchiveStep.svelte";
+  import TimelineConflictEntryNode from "./task/TimelineConflictEntryNode.svelte";
   import TimelineIssueUpdateNode from "./task/TimelineIssueUpdateNode.svelte";
   import { setTimelineFlowContext } from "./task/timelineFlowContext.js";
   import TimelineManualEntryNode from "./task/TimelineManualEntryNode.svelte";
@@ -35,6 +36,7 @@
     [TIMELINE_NODE_TYPE.ISSUE_UPDATE]: TimelineIssueUpdateNode,
     [TIMELINE_NODE_TYPE.REVIEW_ENTRY]: TimelineReviewEntryNode,
     [TIMELINE_NODE_TYPE.REVIEW_STEP]: TimelineReviewStepNode,
+    [TIMELINE_NODE_TYPE.CONFLICT_ENTRY]: TimelineConflictEntryNode,
     [TIMELINE_NODE_TYPE.MANUAL_TRIGGER]: TimelineManualTriggerNode,
     [TIMELINE_NODE_TYPE.MANUAL_ENTRY]: TimelineManualEntryNode,
     [TIMELINE_NODE_TYPE.ARCHIVE]: TimelineArchiveStep,
@@ -45,6 +47,8 @@
     [TIMELINE_EDGE_TYPE.NOTIFICATION]: SmoothStepEdge,
     [TIMELINE_EDGE_TYPE.REVIEW_BRANCH]: SmoothStepEdge,
     [TIMELINE_EDGE_TYPE.REVIEW_SEQUENCE]: SmoothStepEdge,
+    [TIMELINE_EDGE_TYPE.CONFLICT_BRANCH]: SmoothStepEdge,
+    [TIMELINE_EDGE_TYPE.CONFLICT_SEQUENCE]: SmoothStepEdge,
     [TIMELINE_EDGE_TYPE.MANUAL_TRIGGER]: SmoothStepEdge,
     [TIMELINE_EDGE_TYPE.MANUAL_BRANCH]: SmoothStepEdge,
     [TIMELINE_EDGE_TYPE.MANUAL_SEQUENCE]: SmoothStepEdge,
@@ -392,6 +396,12 @@
   [data-testid="timeline-flow-canvas"]
     :global(.timeline-edge--review_sequence) {
     --xy-edge-stroke: var(--ui-accent-info-border);
+  }
+
+  [data-testid="timeline-flow-canvas"] :global(.timeline-edge--conflict_branch),
+  [data-testid="timeline-flow-canvas"]
+    :global(.timeline-edge--conflict_sequence) {
+    --xy-edge-stroke: var(--ui-status-warning-border);
   }
 
   [data-testid="timeline-flow-canvas"] :global(.timeline-edge--archive) {
