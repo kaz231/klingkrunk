@@ -17,6 +17,12 @@
   const ITEM_BASE_CLASSES =
     "flex w-full cursor-pointer items-center gap-ui-2 px-ui-3 py-ui-1-5 text-left text-ui-xs font-medium transition focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50";
 
+  const ITEM_ACTIVE_CLASSES =
+    "bg-accent-subtle text-text-strong hover:bg-accent-subtle focus-visible:bg-accent-subtle";
+
+  const TRIGGER_BARE_BASE_CLASSES =
+    "inline-flex cursor-pointer items-center transition focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50";
+
   const ITEM_VARIANT_CLASSES = Object.freeze({
     [ACTION_MENU_ITEM_VARIANT.DEFAULT]:
       "text-text-secondary hover:bg-surface-elevated hover:text-text-strong focus-visible:bg-surface-elevated focus-visible:text-text-strong",
@@ -31,11 +37,13 @@
     BUTTON_SIZE,
     BUTTON_VARIANT,
   } from "../components/Button.svelte";
+  import CheckIcon from "../components/icons/CheckIcon.svelte";
   import {
     createSubmenuHoverController,
     findSubmenuItem,
     FLOATING_PLACEMENT,
     getOwnMenuItems,
+    isRadioItem,
     isSeparatorItem,
     isSubmenuItem,
     MENU_NAV_KEYS,
@@ -56,7 +64,9 @@
     disabled = false,
     triggerTestId = undefined,
     menuTestId = undefined,
+    triggerBare = false,
     triggerClass = "",
+    menuClass = "",
     triggerTitle = undefined,
     triggerContent = undefined,
     class: className = "",
@@ -72,6 +82,17 @@
     SUBMENU_ALIGN_CLASSES[align] ??
       SUBMENU_ALIGN_CLASSES[ACTION_MENU_ALIGN.RIGHT],
   );
+  let triggerAttrs = $derived({
+    "data-testid": triggerTestId,
+    "aria-label": label,
+    title: triggerTitle ?? label,
+    "aria-haspopup": "menu",
+    "aria-expanded": open,
+    "aria-controls": open ? resolvedMenuId : undefined,
+    disabled,
+    onclick: toggleMenu,
+    onkeydown: handleTriggerKeydown,
+  });
 
   let open = $state(false);
   let openSubmenuId = $state(null);
@@ -317,37 +338,39 @@
 
 <div bind:this={containerEl} class="relative inline-flex {className}">
   <span bind:this={triggerEl} class="inline-flex">
-    <Button
-      variant={BUTTON_VARIANT.GHOST}
-      size={BUTTON_SIZE.ICON}
-      data-testid={triggerTestId}
-      aria-label={label}
-      title={triggerTitle ?? label}
-      aria-haspopup="menu"
-      aria-expanded={open}
-      aria-controls={open ? resolvedMenuId : undefined}
-      {disabled}
-      onclick={toggleMenu}
-      onkeydown={handleTriggerKeydown}
-      class="{open
-        ? 'bg-surface-elevated text-text-strong'
-        : ''} {triggerClass}"
-    >
-      {#if triggerContent}
-        {@render triggerContent({ open })}
-      {:else}
-        <svg
-          viewBox="0 0 16 16"
-          fill="currentColor"
-          class="size-3.5"
-          aria-hidden="true"
-        >
-          <circle cx="8" cy="3" r="1.25" />
-          <circle cx="8" cy="8" r="1.25" />
-          <circle cx="8" cy="13" r="1.25" />
-        </svg>
-      {/if}
-    </Button>
+    {#if triggerBare}
+      <button
+        type="button"
+        {...triggerAttrs}
+        class="{TRIGGER_BARE_BASE_CLASSES} {triggerClass}"
+      >
+        {@render triggerContent?.({ open })}
+      </button>
+    {:else}
+      <Button
+        variant={BUTTON_VARIANT.GHOST}
+        size={BUTTON_SIZE.ICON}
+        {...triggerAttrs}
+        class="{open
+          ? 'bg-surface-elevated text-text-strong'
+          : ''} {triggerClass}"
+      >
+        {#if triggerContent}
+          {@render triggerContent({ open })}
+        {:else}
+          <svg
+            viewBox="0 0 16 16"
+            fill="currentColor"
+            class="size-3.5"
+            aria-hidden="true"
+          >
+            <circle cx="8" cy="3" r="1.25" />
+            <circle cx="8" cy="8" r="1.25" />
+            <circle cx="8" cy="13" r="1.25" />
+          </svg>
+        {/if}
+      </Button>
+    {/if}
   </span>
 
   {#if open}
@@ -364,7 +387,7 @@
       onkeydown={handleMenuKeydown}
       class="{floating
         ? 'fixed inset-auto z-50 m-0'
-        : `absolute top-full z-20 mt-ui-1 ${alignClass}`} {MENU_SURFACE_CLASSES}"
+        : `absolute top-full z-20 mt-ui-1 ${alignClass}`} {MENU_SURFACE_CLASSES} {menuClass}"
     >
       {#each items as item, idx (item.id ?? idx)}
         {#if isSeparatorItem(item)}
@@ -455,16 +478,25 @@
           {@const itemVariantClass =
             ITEM_VARIANT_CLASSES[item.variant] ??
             ITEM_VARIANT_CLASSES[ACTION_MENU_ITEM_VARIANT.DEFAULT]}
+          {@const isRadio = isRadioItem(item)}
+          {@const isActive = Boolean(item.active)}
           <button
             type="button"
-            role="menuitem"
+            role={isRadio ? "menuitemradio" : "menuitem"}
+            aria-checked={isRadio ? (isActive ? "true" : "false") : undefined}
+            data-active={isRadio ? (isActive ? "true" : "false") : undefined}
             data-testid={item.testId}
             disabled={disabled || Boolean(item.disabled)}
             onpointerenter={submenuHover.cancelOpen}
             onclick={() => handleItemClick(item)}
-            class="{ITEM_BASE_CLASSES} {itemVariantClass}"
+            class="{ITEM_BASE_CLASSES} {isActive
+              ? ITEM_ACTIVE_CLASSES
+              : itemVariantClass} {item.class ?? ''}"
           >
-            {item.label}
+            <span class="truncate">{item.label}</span>
+            {#if isRadio && isActive}
+              <CheckIcon class="ml-auto size-3.5 shrink-0 text-accent-hover" />
+            {/if}
           </button>
         {/if}
       {/each}

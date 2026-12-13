@@ -5,6 +5,7 @@ export const ACTION_MENU_ALIGN = Object.freeze({
 
 export const ACTION_MENU_ITEM_TYPE = Object.freeze({
   ITEM: "item",
+  RADIO: "radio",
   SEPARATOR: "separator",
 });
 
@@ -28,6 +29,10 @@ export function isSeparatorItem(item) {
   return item?.type === ACTION_MENU_ITEM_TYPE.SEPARATOR;
 }
 
+export function isRadioItem(item) {
+  return item?.type === ACTION_MENU_ITEM_TYPE.RADIO;
+}
+
 export function findSubmenuItem(items, submenuId) {
   if (!submenuId || !Array.isArray(items)) return null;
   return (
@@ -45,7 +50,11 @@ export function findSubmenuItem(items, submenuId) {
  */
 export function getOwnMenuItems(menuEl) {
   if (!(menuEl instanceof HTMLElement)) return [];
-  return [...menuEl.querySelectorAll('[role="menuitem"]')].filter(
+  return [
+    ...menuEl.querySelectorAll(
+      '[role="menuitem"], [role="menuitemradio"], [role="menuitemcheckbox"]',
+    ),
+  ].filter(
     (el) =>
       el instanceof HTMLElement &&
       el.closest('[role="menu"]') === menuEl &&

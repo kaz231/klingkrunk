@@ -17,7 +17,8 @@ export class ProjectPageView {
     this.nameValue = this.header.getByTestId("project-page-name");
     this.pathValue = this.header.getByTestId("project-page-path");
     this.branchValue = this.header.getByTestId("project-page-branch");
-    this.branchSelect = this.header.getByTestId("project-page-branch-select");
+    this.branchMenu = this.header.getByTestId("project-page-branch-menu");
+    this.branchOptions = this.branchMenu.getByRole("menuitemradio");
     this.pullButton = this.header.getByTestId("project-page-pull-branch");
     this.pullWrapper = this.header.getByTestId("project-page-pull-wrapper");
     this.pullWarningTrigger = this.header.getByTestId(
@@ -178,8 +179,20 @@ export class ProjectPageView {
     await this.issueSourceSelect.selectOption(source);
   }
 
+  branchOption(branch) {
+    return this.branchMenu.getByRole("menuitemradio", {
+      name: branch,
+      exact: true,
+    });
+  }
+
+  async openBranchMenu() {
+    await this.branchValue.click();
+  }
+
   async selectBranch(branch) {
-    await this.branchSelect.selectOption(branch);
+    await this.openBranchMenu();
+    await this.branchOption(branch).click();
   }
 
   async pullBranch() {

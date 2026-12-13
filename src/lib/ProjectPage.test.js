@@ -651,7 +651,7 @@ describe("ProjectPage.svelte", () => {
     expect(currentItems[0].getAttribute("data-issue-key")).toBe("#99");
   });
 
-  it("shows local branch selector and pull button only when gitInfo.is_repo is true", () => {
+  it("renders interactive branch badge menu and pull button only when gitInfo.is_repo is true", async () => {
     const { rerender } = render(ProjectPage, {
       props: {
         project: sampleProject,
@@ -661,34 +661,89 @@ describe("ProjectPage.svelte", () => {
       },
     });
 
-    const branchSelect = screen.getByTestId("project-page-branch-select");
-    expect(branchSelect.value).toBe("main");
-    expect(
-      Array.from(branchSelect.querySelectorAll("option")).map((o) => o.value),
-    ).toEqual(["main", "feature/ui"]);
+    expect(screen.queryByTestId("project-page-branch-select")).toBeNull();
+    const branchTrigger = screen.getByTestId("project-page-branch");
+    expect(branchTrigger.tagName).toBe("BUTTON");
+    expect(branchTrigger.getAttribute("aria-haspopup")).toBe("menu");
+    expect(branchTrigger.getAttribute("aria-expanded")).toBe("false");
+
+    await fireEvent.click(branchTrigger);
+    expect(branchTrigger.getAttribute("aria-expanded")).toBe("true");
+    const menu = screen.getByTestId("project-page-branch-menu");
+    const options = within(menu).getAllByRole("menuitemradio");
+    expect(options.map((o) => o.textContent?.trim())).toEqual([
+      "main",
+      "feature/ui",
+    ]);
+    expect(options[0].getAttribute("aria-checked")).toBe("true");
+    expect(options[0].getAttribute("data-active")).toBe("true");
+    expect(options[0].className).toContain("bg-accent-subtle");
+    expect(options[1].getAttribute("aria-checked")).toBe("false");
+    expect(options[1].getAttribute("data-active")).toBe("false");
+
     const pullBtn = screen.getByTestId("project-page-pull-branch");
     expect(pullBtn.hasAttribute("disabled")).toBe(false);
 
-    rerender({
+    // Close menu, then rerender as detached HEAD (still interactive when local branches exist)
+    await fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByTestId("project-page-branch-menu")).toBeNull();
+
+    const onDetachedSwitch = vi.fn();
+    await rerender({
+      project: sampleProject,
+      gitInfo: { is_repo: true, branch: "abc1234", is_detached: true },
+      localBranches: ["main", "feature/ui"],
+      pullStatus: { has_uncommitted_changes: false, uncommitted_files: [] },
+      onSwitchBranch: onDetachedSwitch,
+    });
+    const detachedTrigger = screen.getByTestId("project-page-branch");
+    expect(detachedTrigger.tagName).toBe("BUTTON");
+    expect(detachedTrigger.textContent).toContain("abc1234");
+    expect(detachedTrigger.textContent).toContain("(detached)");
+    await fireEvent.click(detachedTrigger);
+    const detachedOptions = within(
+      screen.getByTestId("project-page-branch-menu"),
+    ).getAllByRole("menuitemradio");
+    expect(detachedOptions.map((o) => o.getAttribute("aria-checked"))).toEqual([
+      "false",
+      "false",
+    ]);
+    await fireEvent.click(detachedOptions[0]);
+    expect(screen.queryByTestId("project-page-branch-menu")).toBeNull();
+    expect(onDetachedSwitch).toHaveBeenCalledWith(sampleProject, "main");
+
+    // NON_REPO keeps badge non-interactive and hides pull controls
+    await rerender({
       project: sampleProject,
       gitInfo: { is_repo: false, branch: null, is_detached: false },
       localBranches: [],
       pullStatus: null,
     });
+    const nonRepoBadge = screen.getByTestId("project-page-branch");
+    expect(nonRepoBadge.tagName).toBe("SPAN");
+    expect(nonRepoBadge.getAttribute("aria-haspopup")).toBeNull();
+    await fireEvent.click(nonRepoBadge);
+    expect(screen.queryByTestId("project-page-branch-menu")).toBeNull();
     expect(screen.queryByTestId("project-page-branch-select")).toBeNull();
     expect(screen.queryByTestId("project-page-pull-branch")).toBeNull();
 
-    rerender({
+    // UNAVAILABLE keeps badge non-interactive and hides pull controls
+    await rerender({
       project: sampleProject,
       gitInfo: null,
       localBranches: [],
       pullStatus: null,
     });
+    const unavailableBadge = screen.getByTestId("project-page-branch");
+    expect(unavailableBadge.tagName).toBe("SPAN");
+    expect(unavailableBadge.getAttribute("aria-haspopup")).toBeNull();
+    await fireEvent.click(unavailableBadge);
+    expect(screen.queryByTestId("project-page-branch-menu")).toBeNull();
     expect(screen.queryByTestId("project-page-branch-select")).toBeNull();
     expect(screen.queryByTestId("project-page-pull-branch")).toBeNull();
   });
 
-  it("switches branches, disables controls while running, and shows error alert + reverts on failure", async () => {
+  it("switches branches from badge menu, disables controls while running, and shows error alert + keeps current branch on failure", async () => {
     let resolveSwitch;
     const pendingSwitch = new Promise((res) => {
       resolveSwitch = res;
@@ -713,12 +768,23 @@ describe("ProjectPage.svelte", () => {
     expect(onRefreshGitState).toHaveBeenCalledTimes(1);
     expect(onRefreshGitState).toHaveBeenCalledWith(sampleProject);
 
-    const branchSelect = screen.getByTestId("project-page-branch-select");
+    const branchTrigger = screen.getByTestId("project-page-branch");
     const pullBtn = screen.getByTestId("project-page-pull-branch");
 
-    await fireEvent.change(branchSelect, { target: { value: "feature/ui" } });
+    // Clicking the already active branch closes the menu without invoking onSwitchBranch
+    await fireEvent.click(branchTrigger);
+    await fireEvent.click(screen.getByRole("menuitemradio", { name: "main" }));
+    expect(screen.queryByTestId("project-page-branch-menu")).toBeNull();
+    expect(onSwitchBranch).not.toHaveBeenCalled();
+
+    // Selecting a different branch closes menu, calls onSwitchBranch, and disables controls
+    await fireEvent.click(branchTrigger);
+    await fireEvent.click(
+      screen.getByRole("menuitemradio", { name: "feature/ui" }),
+    );
+    expect(screen.queryByTestId("project-page-branch-menu")).toBeNull();
     expect(onSwitchBranch).toHaveBeenCalledWith(sampleProject, "feature/ui");
-    expect(branchSelect.hasAttribute("disabled")).toBe(true);
+    expect(branchTrigger.hasAttribute("disabled")).toBe(true);
     expect(pullBtn.hasAttribute("disabled")).toBe(true);
 
     resolveSwitch();
@@ -731,17 +797,67 @@ describe("ProjectPage.svelte", () => {
       onSwitchBranch,
     });
 
-    expect(branchSelect.hasAttribute("disabled")).toBe(false);
+    expect(branchTrigger.hasAttribute("disabled")).toBe(false);
     expect(pullBtn.hasAttribute("disabled")).toBe(false);
-    expect(branchSelect.value).toBe("feature/ui");
+    expect(branchTrigger.textContent?.trim()).toBe("feature/ui");
 
-    // Failed branch switch shows error alert and reverts select to current branch
-    await fireEvent.change(branchSelect, { target: { value: "main" } });
+    // Failed branch switch shows error alert and keeps current branch label
+    await fireEvent.click(branchTrigger);
+    await fireEvent.click(screen.getByRole("menuitemradio", { name: "main" }));
     const errAlert = await screen.findByTestId("project-git-error");
     expect(errAlert.textContent).toContain(
       "Local changes would be overwritten",
     );
-    expect(branchSelect.value).toBe("feature/ui");
+    expect(branchTrigger.textContent?.trim()).toBe("feature/ui");
+  });
+
+  it("closes the branch list on Escape and outside click, and disables trigger when projectId or branches are missing", async () => {
+    const { rerender } = render(ProjectPage, {
+      props: {
+        project: sampleProject,
+        gitInfo: { is_repo: true, branch: "main", is_detached: false },
+        localBranches: ["main", "feature/ui"],
+        pullStatus: { has_uncommitted_changes: false, uncommitted_files: [] },
+      },
+    });
+
+    const branchTrigger = screen.getByTestId("project-page-branch");
+
+    // Closes on Escape and restores focus
+    await fireEvent.click(branchTrigger);
+    expect(screen.getByTestId("project-page-branch-menu")).toBeTruthy();
+    await fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByTestId("project-page-branch-menu")).toBeNull();
+    expect(document.activeElement).toBe(branchTrigger);
+
+    // Closes on outside click
+    await fireEvent.click(branchTrigger);
+    expect(screen.getByTestId("project-page-branch-menu")).toBeTruthy();
+    await fireEvent.click(document.body);
+    expect(screen.queryByTestId("project-page-branch-menu")).toBeNull();
+
+    // Disabled when projectId is missing
+    await rerender({
+      project: { ...sampleProject, id: null },
+      gitInfo: { is_repo: true, branch: "main", is_detached: false },
+      localBranches: ["main", "feature/ui"],
+      pullStatus: null,
+    });
+    expect(
+      screen.getByTestId("project-page-branch").hasAttribute("disabled"),
+    ).toBe(true);
+
+    // Disabled when no local branches exist (detached HEAD with empty localBranches)
+    await rerender({
+      project: sampleProject,
+      gitInfo: { is_repo: true, branch: "abc1234", is_detached: true },
+      localBranches: [],
+      pullStatus: null,
+    });
+    const emptyBranchTrigger = screen.getByTestId("project-page-branch");
+    expect(emptyBranchTrigger.hasAttribute("disabled")).toBe(true);
+    await fireEvent.click(emptyBranchTrigger);
+    expect(screen.queryByTestId("project-page-branch-menu")).toBeNull();
   });
 
   it("pulls updates, disables controls while pulling, and shows error alert on failure", async () => {
@@ -764,12 +880,12 @@ describe("ProjectPage.svelte", () => {
       },
     });
 
-    const branchSelect = screen.getByTestId("project-page-branch-select");
+    const branchTrigger = screen.getByTestId("project-page-branch");
     const pullBtn = screen.getByTestId("project-page-pull-branch");
 
     await fireEvent.click(pullBtn);
     expect(onPullBranch).toHaveBeenCalledWith(sampleProject);
-    expect(branchSelect.hasAttribute("disabled")).toBe(true);
+    expect(branchTrigger.hasAttribute("disabled")).toBe(true);
     expect(pullBtn.hasAttribute("disabled")).toBe(true);
     expect(pullBtn.textContent?.trim()).toBe("Pulling...");
 
@@ -777,7 +893,7 @@ describe("ProjectPage.svelte", () => {
     await vi.waitFor(() => {
       expect(pullBtn.hasAttribute("disabled")).toBe(false);
     });
-    expect(branchSelect.hasAttribute("disabled")).toBe(false);
+    expect(branchTrigger.hasAttribute("disabled")).toBe(false);
     expect(pullBtn.textContent?.trim()).toBe("Pull");
 
     await fireEvent.click(pullBtn);

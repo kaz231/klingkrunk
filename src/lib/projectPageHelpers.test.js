@@ -10,6 +10,7 @@ import {
   PROJECT_SETTINGS_TAB_ID,
   PROJECT_SPECS_TAB_ID,
   PROJECT_TAB_KIND,
+  buildLocalBranchMenuItems,
   buildLocalBranchOptions,
   buildProjectActionMenuItems,
   buildProjectExtraTabs,
@@ -422,6 +423,65 @@ describe("buildLocalBranchOptions", () => {
       options: ["main", "develop"],
       selectedBranch: "",
     });
+  });
+});
+
+describe("buildLocalBranchMenuItems", () => {
+  it("maps local branches to radio menu items with active state and selection callback", () => {
+    const onSelectBranch = vi.fn();
+    const result = buildLocalBranchMenuItems({
+      localBranches: ["main", "feature/ui"],
+      formattedGit: formatProjectGitBranch({
+        is_repo: true,
+        branch: "main",
+        is_detached: false,
+      }),
+      onSelectBranch,
+    });
+
+    expect(result.selectedBranch).toBe("main");
+    expect(result.options).toEqual(["main", "feature/ui"]);
+    expect(result.items).toHaveLength(2);
+    expect(result.items[0]).toMatchObject({
+      id: "main",
+      label: "main",
+      type: ACTION_MENU_ITEM_TYPE.RADIO,
+      active: true,
+      testId: "project-page-branch-option",
+    });
+    expect(result.items[1]).toMatchObject({
+      id: "feature/ui",
+      label: "feature/ui",
+      type: ACTION_MENU_ITEM_TYPE.RADIO,
+      active: false,
+      testId: "project-page-branch-option",
+    });
+
+    result.items[1].onSelect();
+    expect(onSelectBranch).toHaveBeenCalledWith("feature/ui");
+  });
+
+  it("leaves all items inactive for detached HEAD and returns empty items for non-repo", () => {
+    const detached = buildLocalBranchMenuItems({
+      localBranches: ["main", "develop"],
+      formattedGit: formatProjectGitBranch({
+        is_repo: true,
+        branch: "abc1234",
+        is_detached: true,
+      }),
+    });
+    expect(detached.selectedBranch).toBe("");
+    expect(detached.items.map((item) => item.active)).toEqual([false, false]);
+
+    const nonRepo = buildLocalBranchMenuItems({
+      localBranches: ["main"],
+      formattedGit: formatProjectGitBranch({
+        is_repo: false,
+        branch: null,
+        is_detached: false,
+      }),
+    });
+    expect(nonRepo).toEqual({ options: [], selectedBranch: "", items: [] });
   });
 });
 
