@@ -292,114 +292,116 @@
 </script>
 
 <div class="flex h-full flex-col overflow-hidden">
-  <header
-    class="flex shrink-0 flex-wrap items-start justify-between gap-ui-4 border-b border-border-subtle px-ui-6 py-ui-4"
-  >
-    <div class="min-w-0 flex-1">
-      <div class="flex flex-wrap items-center gap-ui-2">
-        <h2 class="truncate text-ui-lg font-semibold text-text-strong">
-          {spec.title}
-        </h2>
-        <Badge
-          variant={isJiraHosting(spec.issue_hosting)
-            ? BADGE_VARIANT.ACCENT
-            : BADGE_VARIANT.HIGHLIGHT}
-          size={BADGE_SIZE.SM}
-          class="uppercase"
-        >
-          {spec.issue_hosting}
-        </Badge>
-      </div>
-      <div
-        class="mt-ui-1-5 flex flex-wrap items-center gap-ui-2 text-ui-xs text-text-muted"
-      >
-        <span>
-          Project:
-          <strong class="font-medium text-text-primary">
-            {spec.project_name}
-          </strong>
-        </span>
-        <span aria-hidden="true">·</span>
-        {#if isJiraHosting(spec.issue_hosting)}
-          <span>
-            Target:
-            <strong class="font-ui-mono font-medium text-text-primary">
-              {spec.jira_project_key}
-            </strong>
-            ({spec.jira_issue_type})
-          </span>
-        {:else}
-          <span>
-            Repo:
-            <strong class="font-ui-mono font-medium text-text-primary">
-              {spec.github_repo || "auto-detect"}
-            </strong>
-          </span>
-        {/if}
-        <span aria-hidden="true">·</span>
-        <span>
-          Agent:
-          <strong class="font-medium text-text-primary">
-            {formatAgentLabel(spec.agent_id)}
-            {#if spec.agent_model}
-              ({spec.agent_model})
-            {/if}
-          </strong>
-        </span>
-      </div>
-      {#if spec.labels?.length > 0}
-        <div class="mt-ui-2 flex flex-wrap gap-ui-1-5">
-          {#each spec.labels as label (label)}
-            <Badge variant={BADGE_VARIANT.NEUTRAL} size={BADGE_SIZE.SM}>
-              {label}
-            </Badge>
-          {/each}
-        </div>
-      {/if}
-    </div>
-
-    {#if onEdit || onDelete}
-      <div class="flex shrink-0 items-center gap-ui-2">
-        {#if onEdit}
-          <Button
-            variant={BUTTON_VARIANT.SECONDARY}
-            size={BUTTON_SIZE.SM}
-            onclick={() => onEdit?.(spec)}
-            disabled={generating || creating}
+  {#if !isTabMode}
+    <header
+      class="flex shrink-0 flex-wrap items-start justify-between gap-ui-4 border-b border-border-subtle px-ui-6 py-ui-4"
+    >
+      <div class="min-w-0 flex-1">
+        <div class="flex flex-wrap items-center gap-ui-2">
+          <h2 class="truncate text-ui-lg font-semibold text-text-strong">
+            {spec.title}
+          </h2>
+          <Badge
+            variant={isJiraHosting(spec.issue_hosting)
+              ? BADGE_VARIANT.ACCENT
+              : BADGE_VARIANT.HIGHLIGHT}
+            size={BADGE_SIZE.SM}
+            class="uppercase"
           >
-            Edit
-          </Button>
-        {/if}
-        {#if onDelete}
-          {#if confirmDelete}
-            <Button
-              variant={BUTTON_VARIANT.DANGER}
-              size={BUTTON_SIZE.SM}
-              onclick={() => onDelete?.(spec.id)}
-            >
-              Confirm Delete
-            </Button>
-            <Button
-              variant={BUTTON_VARIANT.GHOST}
-              size={BUTTON_SIZE.SM}
-              onclick={() => (confirmDelete = false)}
-            >
-              Cancel
-            </Button>
+            {spec.issue_hosting}
+          </Badge>
+        </div>
+        <div
+          class="mt-ui-1-5 flex flex-wrap items-center gap-ui-2 text-ui-xs text-text-muted"
+        >
+          <span>
+            Project:
+            <strong class="font-medium text-text-primary">
+              {spec.project_name}
+            </strong>
+          </span>
+          <span aria-hidden="true">·</span>
+          {#if isJiraHosting(spec.issue_hosting)}
+            <span>
+              Target:
+              <strong class="font-ui-mono font-medium text-text-primary">
+                {spec.jira_project_key}
+              </strong>
+              ({spec.jira_issue_type})
+            </span>
           {:else}
+            <span>
+              Repo:
+              <strong class="font-ui-mono font-medium text-text-primary">
+                {spec.github_repo || "auto-detect"}
+              </strong>
+            </span>
+          {/if}
+          <span aria-hidden="true">·</span>
+          <span>
+            Agent:
+            <strong class="font-medium text-text-primary">
+              {formatAgentLabel(spec.agent_id)}
+              {#if spec.agent_model}
+                ({spec.agent_model})
+              {/if}
+            </strong>
+          </span>
+        </div>
+        {#if spec.labels?.length > 0}
+          <div class="mt-ui-2 flex flex-wrap gap-ui-1-5">
+            {#each spec.labels as label (label)}
+              <Badge variant={BADGE_VARIANT.NEUTRAL} size={BADGE_SIZE.SM}>
+                {label}
+              </Badge>
+            {/each}
+          </div>
+        {/if}
+      </div>
+
+      {#if onEdit || onDelete}
+        <div class="flex shrink-0 items-center gap-ui-2">
+          {#if onEdit}
             <Button
-              variant={BUTTON_VARIANT.DANGER}
+              variant={BUTTON_VARIANT.SECONDARY}
               size={BUTTON_SIZE.SM}
-              onclick={() => (confirmDelete = true)}
+              onclick={() => onEdit?.(spec)}
               disabled={generating || creating}
             >
-              Delete
+              Edit
             </Button>
           {/if}
-        {/if}
-      </div>
-    {/if}
-  </header>
+          {#if onDelete}
+            {#if confirmDelete}
+              <Button
+                variant={BUTTON_VARIANT.DANGER}
+                size={BUTTON_SIZE.SM}
+                onclick={() => onDelete?.(spec.id)}
+              >
+                Confirm Delete
+              </Button>
+              <Button
+                variant={BUTTON_VARIANT.GHOST}
+                size={BUTTON_SIZE.SM}
+                onclick={() => (confirmDelete = false)}
+              >
+                Cancel
+              </Button>
+            {:else}
+              <Button
+                variant={BUTTON_VARIANT.DANGER}
+                size={BUTTON_SIZE.SM}
+                onclick={() => (confirmDelete = true)}
+                disabled={generating || creating}
+              >
+                Delete
+              </Button>
+            {/if}
+          {/if}
+        </div>
+      {/if}
+    </header>
+  {/if}
 
   <div class="flex-1 space-y-ui-5 overflow-y-auto px-ui-6 py-ui-5">
     {#if mcpBlockedReason}

@@ -1345,6 +1345,7 @@ test.describe("Tier 2 — F2 Projects Boundary & Error Cases", () => {
       "true",
     );
     const tab1Panel = app.projectPage.activeIssueSpecPanel();
+    await expect(tab1Panel.locator("header")).toHaveCount(0);
     await tab1Panel
       .getByLabel("Describe the task")
       .fill("Add login rate limiting");

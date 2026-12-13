@@ -900,4 +900,25 @@ describe("IssueSpecsPanel", () => {
       expect(screen.getByLabelText("Describe the task").value).toBe("");
     });
   });
+
+  it("renders the IssueSpecRunner header with spec metadata, labels, and action buttons", () => {
+    const { container } = render(IssueSpecsPanel, {
+      specs: [JIRA_SPEC],
+      projects: PROJECTS,
+      connectorStatus: { status: "connected", has_jira_write_scope: true },
+      githubAccounts: [],
+    });
+
+    const header = container.querySelector("header");
+    expect(header).toBeTruthy();
+    expect(
+      screen.getByRole("heading", { level: 2, name: "Backend Story" }),
+    ).toBeTruthy();
+    expect(header.textContent).toContain("jira");
+    expect(header.textContent).toContain("demo-app");
+    expect(header.textContent).toContain("ENG");
+    expect(header.textContent).toContain("backend");
+    expect(screen.getByRole("button", { name: "Edit" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Delete" })).toBeTruthy();
+  });
 });

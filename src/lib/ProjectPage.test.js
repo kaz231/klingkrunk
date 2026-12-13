@@ -1028,6 +1028,19 @@ describe("ProjectPage.svelte", () => {
     const panels = screen.getAllByTestId("project-issue-spec-panel");
     expect(panels).toHaveLength(1);
     const firstPanel = panels[0];
+    expect(firstPanel.querySelector("header")).toBeNull();
+    expect(
+      within(firstPanel).queryByRole("heading", {
+        level: 2,
+        name: "Backend Story Spec",
+      }),
+    ).toBeNull();
+    expect(
+      within(firstPanel).queryByRole("button", { name: "Edit" }),
+    ).toBeNull();
+    expect(
+      within(firstPanel).queryByRole("button", { name: "Delete" }),
+    ).toBeNull();
     await fireEvent.input(
       within(firstPanel).getByLabelText("Describe the task"),
       {
@@ -1221,14 +1234,20 @@ describe("ProjectPage.svelte", () => {
 
     const tablist = screen.getByRole("tablist", { name: "Project tabs" });
     const panel = screen.getByTestId("project-issue-spec-panel");
+    expect(panel.querySelector("header")).toBeNull();
+    expect(within(panel).queryByRole("button", { name: "Delete" })).toBeNull();
 
-    // Failed delete keeps the tab open
+    // Failed delete via Specs tab keeps the open issue spec tab
+    await fireEvent.click(within(tablist).getByRole("tab", { name: "Specs" }));
+    const specsPanel = screen.getByTestId("project-specs-panel");
+    const item = within(specsPanel).getAllByTestId("project-spec-item")[0];
     await fireEvent.click(
-      within(panel).getByRole("button", { name: "Delete" }),
+      within(item).getByTestId("project-spec-actions-trigger"),
     );
     await fireEvent.click(
-      within(panel).getByRole("button", { name: "Confirm Delete" }),
+      within(item).getByRole("menuitem", { name: "Delete" }),
     );
+    await fireEvent.click(screen.getByTestId("project-spec-delete-confirm"));
     await waitFor(() => {
       expect(onDeleteIssueSpec).toHaveBeenCalledTimes(1);
     });
@@ -1236,10 +1255,17 @@ describe("ProjectPage.svelte", () => {
       within(tablist).getByRole("tab", { name: "Backend Story Spec" }),
     ).toBeTruthy();
 
-    // Successful delete removes the tab
+    // Successful delete via Specs tab removes the open issue spec tab
+    const itemAfter = within(
+      screen.getByTestId("project-specs-panel"),
+    ).getAllByTestId("project-spec-item")[0];
     await fireEvent.click(
-      within(panel).getByRole("button", { name: "Confirm Delete" }),
+      within(itemAfter).getByTestId("project-spec-actions-trigger"),
     );
+    await fireEvent.click(
+      within(itemAfter).getByRole("menuitem", { name: "Delete" }),
+    );
+    await fireEvent.click(screen.getByTestId("project-spec-delete-confirm"));
     await waitFor(() => {
       expect(
         within(tablist).queryByRole("tab", { name: "Backend Story Spec" }),
