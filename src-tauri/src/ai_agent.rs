@@ -1,7 +1,7 @@
 use crate::coding_agents::{
     AGENT_ID_ANTIGRAVITY, AGENT_ID_CLAUDE, AgyDeniedAction, CodingAgentId, PERMISSION_MODE_PLAN,
-    augmented_path_env, format_antigravity_denied_actions, resolve_antigravity_binary,
-    resolve_claude_binary,
+    antigravity_read_only_args, augmented_path_env, format_antigravity_denied_actions,
+    resolve_antigravity_binary, resolve_claude_binary,
 };
 use crate::text::{trim_non_empty, truncate_preview};
 use serde::{Deserialize, Serialize};
@@ -19,6 +19,8 @@ pub(crate) const CANCELLED_ERROR: &str = "AI agent run cancelled.";
 const OUTPUT_FORMAT_STREAM_JSON: &str = "stream-json";
 const PROGRESS_GENERATING_RESPONSE: &str = "Generating response...";
 const PROGRESS_FINISHED_RESPONSE: &str = "Finished generating response";
+const CLAUDE_READ_ONLY_ALLOWED_TOOLS: &str = "Read,Glob,Grep,Bash";
+const CLAUDE_READ_ONLY_DISALLOWED_TOOLS: &str = "Edit,Write,NotebookEdit";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AiAgentProgressEvent {
@@ -372,6 +374,34 @@ pub(crate) fn parse_claude_stream_line(line: &str) -> ParsedClaudeStreamLine {
     }
 }
 
+pub(crate) fn build_claude_prompt_args(req: &AiAgentRunRequest) -> Vec<String> {
+    let mut args = vec![
+        "-p".to_string(),
+        req.prompt.clone(),
+        "--output-format".to_string(),
+        OUTPUT_FORMAT_STREAM_JSON.to_string(),
+        "--verbose".to_string(),
+        "--no-session-persistence".to_string(),
+    ];
+    if req.read_only {
+        args.push("--permission-mode".to_string());
+        args.push(PERMISSION_MODE_PLAN.to_string());
+        args.push("--allowedTools".to_string());
+        args.push(CLAUDE_READ_ONLY_ALLOWED_TOOLS.to_string());
+        args.push("--disallowedTools".to_string());
+        args.push(CLAUDE_READ_ONLY_DISALLOWED_TOOLS.to_string());
+    }
+    if let Some(model) = trim_non_empty(req.model.as_deref()) {
+        args.push("--model".to_string());
+        args.push(model);
+    }
+    if let Some(effort) = trim_non_empty(req.effort.as_deref()) {
+        args.push("--effort".to_string());
+        args.push(effort);
+    }
+    args
+}
+
 pub(crate) fn run_claude_prompt_with_binary(
     binary: &std::path::Path,
     req: &AiAgentRunRequest,
@@ -389,25 +419,7 @@ pub(crate) fn run_claude_prompt_with_binary(
     let mut cmd = Command::new(binary);
     cmd.current_dir(&req.working_dir)
         .env("PATH", path_env)
-        .arg("-p")
-        .arg(&req.prompt)
-        .arg("--output-format")
-        .arg(OUTPUT_FORMAT_STREAM_JSON)
-        .arg("--verbose")
-        .arg("--no-session-persistence");
-
-    if req.read_only {
-        cmd.arg("--permission-mode")
-            .arg(PERMISSION_MODE_PLAN)
-            .arg("--allowedTools")
-            .arg("Read,Glob,Grep");
-    }
-    if let Some(model) = trim_non_empty(req.model.as_deref()) {
-        cmd.arg("--model").arg(model);
-    }
-    if let Some(effort) = trim_non_empty(req.effort.as_deref()) {
-        cmd.arg("--effort").arg(effort);
-    }
+        .args(build_claude_prompt_args(req));
 
     let mut final_result: Option<Result<String, String>> = None;
     let mut last_assistant_text: Option<String> = None;
@@ -633,9 +645,11 @@ pub(crate) fn build_antigravity_prompt_args(req: &AiAgentRunRequest) -> Vec<Stri
         OUTPUT_FORMAT_STREAM_JSON.to_string(),
     ];
     if req.read_only {
-        args.push("--mode".to_string());
-        args.push(PERMISSION_MODE_PLAN.to_string());
-        args.push("--sandbox".to_string());
+        args.extend(
+            antigravity_read_only_args(true)
+                .into_iter()
+                .map(str::to_string),
+        );
     }
     if let Some(model) = trim_non_empty(req.model.as_deref()) {
         args.push("--model".to_string());
@@ -884,7 +898,7 @@ mod tests {
     }
 
     #[test]
-    fn build_antigravity_prompt_args_enables_plan_and_sandbox_for_read_only() {
+    fn build_antigravity_prompt_args_enables_sandbox_and_read_only_settings() {
         let req = AiAgentRunRequest {
             request_id: "req-1".to_string(),
             working_dir: "/tmp/repo".to_string(),
@@ -894,18 +908,83 @@ mod tests {
             effort: None,
             read_only: true,
         };
+        let args = build_antigravity_prompt_args(&req);
+        let expected_ro = antigravity_read_only_args(true);
         assert_eq!(
-            build_antigravity_prompt_args(&req),
+            args,
             vec![
                 "-p",
                 "Draft an issue",
                 "--output-format",
                 "stream-json",
-                "--mode",
-                "plan",
-                "--sandbox",
+                expected_ro[0],
+                expected_ro[1],
+                expected_ro[2],
                 "--model",
                 "gemini-4-neon-medium",
+            ]
+        );
+        assert!(!args.iter().any(|arg| arg == "--mode" || arg == "plan"));
+
+        let rw_req = AiAgentRunRequest {
+            read_only: false,
+            model: None,
+            ..req
+        };
+        assert_eq!(
+            build_antigravity_prompt_args(&rw_req),
+            vec!["-p", "Draft an issue", "--output-format", "stream-json"]
+        );
+    }
+
+    #[test]
+    fn build_claude_prompt_args_permits_bash_and_blocks_edits_in_read_only() {
+        let req = AiAgentRunRequest {
+            request_id: "req-2".to_string(),
+            working_dir: "/tmp/repo".to_string(),
+            working_label: "repo".to_string(),
+            prompt: "Draft an issue".to_string(),
+            model: Some("sonnet".to_string()),
+            effort: Some("medium".to_string()),
+            read_only: true,
+        };
+        assert_eq!(
+            build_claude_prompt_args(&req),
+            vec![
+                "-p",
+                "Draft an issue",
+                "--output-format",
+                "stream-json",
+                "--verbose",
+                "--no-session-persistence",
+                "--permission-mode",
+                "plan",
+                "--allowedTools",
+                "Read,Glob,Grep,Bash",
+                "--disallowedTools",
+                "Edit,Write,NotebookEdit",
+                "--model",
+                "sonnet",
+                "--effort",
+                "medium",
+            ]
+        );
+
+        let rw_req = AiAgentRunRequest {
+            read_only: false,
+            model: None,
+            effort: None,
+            ..req
+        };
+        assert_eq!(
+            build_claude_prompt_args(&rw_req),
+            vec![
+                "-p",
+                "Draft an issue",
+                "--output-format",
+                "stream-json",
+                "--verbose",
+                "--no-session-persistence",
             ]
         );
     }

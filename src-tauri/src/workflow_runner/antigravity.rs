@@ -6,8 +6,8 @@ use super::exit_envelope::{
 use crate::approval::APPROVAL_AGENT_AGY;
 use crate::coding_agents::{
     AgyDeniedAction, CodingAgentId, PERMISSION_MODE_ACCEPT_EDITS, PERMISSION_MODE_ACCEPT_EDITS_CLI,
-    PERMISSION_MODE_PLAN, augmented_path_env, format_antigravity_denied_actions,
-    resolve_antigravity_binary,
+    PERMISSION_MODE_PLAN, antigravity_read_only_args, augmented_path_env,
+    format_antigravity_denied_actions, resolve_antigravity_binary,
 };
 use crate::workflow_spec;
 use serde::Deserialize;
@@ -189,6 +189,27 @@ pub(crate) fn parse_antigravity_oneshot_output(
     })
 }
 
+pub(crate) fn build_antigravity_oneshot_args(prompt: &str, model: Option<&str>) -> Vec<String> {
+    let mut args = vec![
+        "-p".to_string(),
+        prompt.to_string(),
+        "--output-format".to_string(),
+        "json".to_string(),
+    ];
+    // Commit-summary and PR-description oneshot prompts do not need script execution,
+    // so keep commands gated while allowing file reads and blocking writes/plan mode.
+    args.extend(
+        antigravity_read_only_args(false)
+            .into_iter()
+            .map(str::to_string),
+    );
+    if let Some(trimmed) = model.map(str::trim).filter(|s| !s.is_empty()) {
+        args.push("--model".to_string());
+        args.push(trimmed.to_string());
+    }
+    args
+}
+
 pub(crate) fn run_antigravity_oneshot_prompt(
     runner: &WorkflowRunner,
     task_id: i64,
@@ -205,21 +226,8 @@ pub(crate) fn run_antigravity_oneshot_prompt(
     let mut cmd = Command::new(&binary);
     cmd.current_dir(worktree_path)
         .env("PATH", path_env)
-        .arg("-p")
-        .arg(prompt)
-        .arg("--output-format")
-        .arg("json")
-        .arg("--mode")
-        .arg(PERMISSION_MODE_PLAN)
-        .arg("--sandbox")
+        .args(build_antigravity_oneshot_args(prompt, model))
         .stdin(Stdio::null());
-
-    if let Some(model) = model {
-        let trimmed = model.trim();
-        if !trimmed.is_empty() {
-            cmd.arg("--model").arg(trimmed);
-        }
-    }
 
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
     crate::process_registry::configure_process_group(&mut cmd);
@@ -571,11 +579,12 @@ mod tests {
     use super::super::engine::WorkflowExecutionStep;
     use super::super::test_fixtures::{build_test_runner_harness, seed_setup_test_task};
     use super::{
-        build_antigravity_args, parse_antigravity_oneshot_output, run_antigravity_step_with_binary,
+        build_antigravity_args, build_antigravity_oneshot_args, parse_antigravity_oneshot_output,
+        run_antigravity_step_with_binary,
     };
     use crate::coding_agents::{
         AGENT_ID_ANTIGRAVITY, PERMISSION_MODE_ACCEPT_EDITS_CLI, PERMISSION_MODE_BYPASS,
-        PERMISSION_MODE_PLAN,
+        PERMISSION_MODE_PLAN, antigravity_read_only_args,
     };
     use crate::{db, workflow_spec};
     use std::path::Path;
@@ -640,6 +649,37 @@ mod tests {
         assert_eq!(
             build_antigravity_args(&plan_cfg, false),
             vec!["--mode", "plan"]
+        );
+    }
+
+    #[test]
+    fn build_antigravity_oneshot_args_uses_read_only_without_scripts() {
+        let expected_ro = antigravity_read_only_args(false);
+        assert_eq!(
+            build_antigravity_oneshot_args("Summarize diff", Some("gemini-4-neon-medium")),
+            vec![
+                "-p",
+                "Summarize diff",
+                "--output-format",
+                "json",
+                expected_ro[0],
+                expected_ro[1],
+                expected_ro[2],
+                "--model",
+                "gemini-4-neon-medium",
+            ]
+        );
+        assert_eq!(
+            build_antigravity_oneshot_args("Summarize diff", Some("   ")),
+            vec![
+                "-p",
+                "Summarize diff",
+                "--output-format",
+                "json",
+                expected_ro[0],
+                expected_ro[1],
+                expected_ro[2],
+            ]
         );
     }
 
