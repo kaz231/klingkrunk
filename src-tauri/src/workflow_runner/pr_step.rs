@@ -372,6 +372,7 @@ where
     };
 
     let _ = runner.repo.update_task_pr_url(task_id, &outcome.url);
+    runner.update_blackboard_pr_url(task_id, worktree_path, &outcome.url);
     runner.pr_refresh.trigger_refresh();
     runner.events.emit_task_pr_updated(TaskPrUpdatedEvent {
         task_id,
@@ -576,6 +577,7 @@ pub(crate) fn run_update_pr_description_step(
         }
     };
 
+    runner.update_blackboard_pr_url(task_id, worktree_path, &updated_url);
     runner.pr_refresh.trigger_refresh();
     runner.emit_and_append_log(
         task_id,
@@ -766,6 +768,9 @@ mod tests {
             task.pr_url.as_deref(),
             Some("https://github.com/acme/web/pull/100")
         );
+        let raw_bb = db::get_task_blackboard(&conn, task_id).unwrap().unwrap();
+        let bb = crate::workflow_runner::Blackboard::from_json(&raw_bb).unwrap();
+        assert_eq!(bb.workflow.pr_url, "https://github.com/acme/web/pull/100");
         let step = db::get_task_step(&conn, task_id, "workflow_step_1")
             .unwrap()
             .unwrap();
@@ -1447,5 +1452,8 @@ mod tests {
             step.logs
                 .contains("Updated Pull Request description: https://github.com/acme/web/pull/42")
         );
+        let raw_bb = db::get_task_blackboard(&conn, task_id).unwrap().unwrap();
+        let bb = crate::workflow_runner::Blackboard::from_json(&raw_bb).unwrap();
+        assert_eq!(bb.workflow.pr_url, "https://github.com/acme/web/pull/42");
     }
 }

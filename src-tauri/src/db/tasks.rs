@@ -301,9 +301,14 @@ pub fn archive_task(conn: &Connection, id: i64) -> Result<Task, String> {
         .ok_or_else(|| format!("Task {id} not found"))
 }
 
-/// Deletes a task by ID (including its execution steps, telemetry, and PR status cache).
+/// Deletes a task by ID (including its blackboard, execution steps, telemetry, and PR status cache).
 pub fn delete_task(conn: &Connection, id: i64) -> Result<(), String> {
     let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+    tx.execute(
+        "DELETE FROM task_blackboards WHERE task_id = ?1",
+        params![id],
+    )
+    .map_err(|e| e.to_string())?;
     tx.execute(
         "DELETE FROM pr_status_cache WHERE task_id = ?1",
         params![id],

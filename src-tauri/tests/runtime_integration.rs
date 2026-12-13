@@ -3063,3 +3063,213 @@ fn standalone_issue_update_workflow_execution_and_retry_end_to_end() {
         Some("In Review · alice")
     );
 }
+
+#[test]
+fn workflow_blackboard_persists_multi_step_outputs_and_reloads_across_restart() {
+    use klingkrunk_app_lib::db::{
+        NewTask, STEP_STATUS_COMPLETED, STEP_STATUS_FAILED, add_project, create_task,
+        get_task_blackboard, init_schema,
+    };
+    use klingkrunk_app_lib::workflow_runner::{
+        Blackboard, ReviewExecutionQueue, SqliteWorkflowRepo, StepLogFlusher,
+        WorkflowExecutionStep, WorkflowRepo, WorkflowRunner,
+    };
+
+    enable_hermetic_git_for_process();
+    let tmp = tempdir().unwrap();
+    let db_path = tmp.path().join("blackboard-runtime.db");
+    let repo_dir = tmp.path().join("xyz");
+    fs::create_dir_all(&repo_dir).unwrap();
+
+    // Initialize a hermetic git repo with an origin remote and feature branch.
+    git_hermetic(&repo_dir, &["init", "-b", "feat/SF-42"]);
+    git_hermetic(&repo_dir, &["config", "user.email", "test@example.com"]);
+    git_hermetic(&repo_dir, &["config", "user.name", "Test User"]);
+    git_hermetic(
+        &repo_dir,
+        &[
+            "remote",
+            "add",
+            "origin",
+            "https://github.com/owner/repo.git",
+        ],
+    );
+    fs::write(repo_dir.join("README.md"), "hello\n").unwrap();
+    git_hermetic(&repo_dir, &["add", "."]);
+    git_hermetic(&repo_dir, &["commit", "-m", "init"]);
+
+    let make_script_step = |step_key: &str, title: &str, command: &str| WorkflowExecutionStep {
+        step_key: step_key.to_string(),
+        step_type: "script".to_string(),
+        title: title.to_string(),
+        command: command.to_string(),
+        agent_config: None,
+        github_config: None,
+        commit_push_config: None,
+        create_pr_config: None,
+        update_pr_description_config: None,
+        mergeability_check_config: None,
+        js_script_config: None,
+        js_install_config: None,
+        makefile_config: None,
+        slack_notification: None,
+        issue_update: None,
+        retry_limit: 0,
+        failure_sub_workflow: Vec::new(),
+    };
+
+    let task_id = {
+        let raw_conn = Connection::open(&db_path).unwrap();
+        init_schema(&raw_conn).unwrap();
+        let project = add_project(&raw_conn, repo_dir.to_str().unwrap()).unwrap();
+        let task = create_task(
+            &raw_conn,
+            &NewTask {
+                project_id: project.id,
+                issue_provider: "jira",
+                issue_repo: None,
+                issue_key: "SF-42",
+                issue_summary: "Fix login timeout",
+                issue_status: Some("In Progress"),
+                issue_priority: Some("High"),
+                issue_type: Some("Bug"),
+                issue_assignee: Some("Ada"),
+                issue_description: "Detailed issue description",
+                issue_url: Some("https://acme.atlassian.net/browse/SF-42"),
+                worktree_name: "feat/SF-42",
+                worktree_path: repo_dir.to_str().unwrap(),
+                additional_context: Some("Check auth middleware"),
+            },
+        )
+        .unwrap();
+
+        let conn = Arc::new(Mutex::new(raw_conn));
+        let (notify_tx, notify_rx) = mpsc::channel();
+        let events = Arc::new(RecordingWorkflowSink::new(notify_tx));
+        let repo: Arc<dyn WorkflowRepo> = Arc::new(SqliteWorkflowRepo::new(Arc::clone(&conn)));
+        let flusher = Arc::new(StepLogFlusher::new(Arc::clone(&repo)));
+        let runner = WorkflowRunner {
+            repo: Arc::clone(&repo),
+            events: Arc::clone(&events) as Arc<dyn WorkflowEventSink>,
+            log_flusher: Some(Arc::clone(&flusher)),
+            terminal: Arc::new(NoopTerminalSpawner),
+            llm: Arc::new(NoopLlmCompleter),
+            pr_refresh: Arc::new(NoopPrRefresh),
+            mcp: Arc::new(FailingSlackMcpBridge::new()),
+            hooks: Arc::new(NoopClaudeHooks),
+            review_queue: Arc::new(ReviewExecutionQueue::new()),
+            process_registry: Arc::new(klingkrunk_app_lib::process_registry::ProcessRegistry::new()),
+        };
+
+        // Run first two steps (step 1 succeeds, step 2 fails to simulate interruption before restart).
+        let marker = repo_dir.join("resume_ok");
+        let step2_cmd = format!(
+            "if [ -f '{}' ]; then echo 'second pass ok'; else echo 'boom' && exit 1; fi",
+            marker.display()
+        );
+        let steps = vec![
+            make_script_step("workflow_step_1", "Create workflow", "echo 'first output'"),
+            make_script_step("workflow_step_2", "Create workflow", &step2_cmd),
+            make_script_step("workflow_step_3", "!!!", "echo 'fallback step output'"),
+        ];
+
+        runner
+            .start_workflow_steps(task.id, repo_dir.to_str().unwrap().to_string(), steps)
+            .unwrap();
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while std::time::Instant::now() < deadline {
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            match notify_rx.recv_timeout(remaining) {
+                Ok((k, s)) if k == "workflow_step_2" && s == STEP_STATUS_FAILED => break,
+                Ok(_) => continue,
+                Err(e) => panic!("timed out waiting for workflow_step_2 failure: {e}"),
+            }
+        }
+        flusher.shutdown();
+
+        // Verify blackboard persisted after step 1 before the simulated restart.
+        let guard = conn.lock().unwrap();
+        let raw_bb = get_task_blackboard(&guard, task.id).unwrap().unwrap();
+        let bb = Blackboard::from_json(&raw_bb).unwrap();
+        assert_eq!(bb.steps.len(), 1);
+        assert!(bb.steps.contains_key("create_workflow_1"));
+        assert!(
+            bb.steps["create_workflow_1"]
+                .output
+                .contains("first output")
+        );
+
+        task.id
+    };
+
+    // Simulate app restart: create a marker so step 2 succeeds, open a brand-new SQLite connection
+    // and WorkflowRunner, and resume from the first non-completed step.
+    fs::write(repo_dir.join("resume_ok"), "1").unwrap();
+    let reopened = Connection::open(&db_path).unwrap();
+    init_schema(&reopened).unwrap();
+    let conn2 = Arc::new(Mutex::new(reopened));
+    let (notify_tx2, notify_rx2) = mpsc::channel();
+    let events2 = Arc::new(RecordingWorkflowSink::new(notify_tx2));
+    let repo2: Arc<dyn WorkflowRepo> = Arc::new(SqliteWorkflowRepo::new(Arc::clone(&conn2)));
+    let flusher2 = Arc::new(StepLogFlusher::new(Arc::clone(&repo2)));
+    let runner2 = WorkflowRunner {
+        repo: Arc::clone(&repo2),
+        events: Arc::clone(&events2) as Arc<dyn WorkflowEventSink>,
+        log_flusher: Some(Arc::clone(&flusher2)),
+        terminal: Arc::new(NoopTerminalSpawner),
+        llm: Arc::new(NoopLlmCompleter),
+        pr_refresh: Arc::new(NoopPrRefresh),
+        mcp: Arc::new(FailingSlackMcpBridge::new()),
+        hooks: Arc::new(NoopClaudeHooks),
+        review_queue: Arc::new(ReviewExecutionQueue::new()),
+        process_registry: Arc::new(klingkrunk_app_lib::process_registry::ProcessRegistry::new()),
+    };
+
+    runner2
+        .retry_workflow_steps(task_id, repo_dir.to_str().unwrap().to_string(), None)
+        .unwrap();
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while std::time::Instant::now() < deadline {
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        match notify_rx2.recv_timeout(remaining) {
+            Ok((k, s)) if k == "workflow_step_3" && s == STEP_STATUS_COMPLETED => break,
+            Ok(_) => continue,
+            Err(e) => panic!("timed out waiting for workflow_step_3 completion: {e}"),
+        }
+    }
+    flusher2.shutdown();
+
+    // Reload directly from SQLite and verify workflow, task, and all accumulated steps.
+    let guard = conn2.lock().unwrap();
+    let raw_bb = get_task_blackboard(&guard, task_id).unwrap().unwrap();
+    let bb = Blackboard::from_json(&raw_bb).unwrap();
+
+    assert_eq!(bb.workflow.project, "xyz");
+    assert_eq!(bb.workflow.repository, "owner/repo");
+    assert_eq!(bb.workflow.branch, "feat/SF-42");
+    assert_eq!(bb.workflow.pr_url, "");
+
+    assert_eq!(bb.task.key, "SF-42");
+    assert_eq!(bb.task.title, "Fix login timeout");
+    assert_eq!(bb.task.description, "Detailed issue description");
+    assert_eq!(bb.task.url, "https://acme.atlassian.net/browse/SF-42");
+    assert_eq!(bb.task.additional_context, "Check auth middleware");
+
+    assert_eq!(bb.steps.len(), 3);
+    assert_eq!(bb.steps["create_workflow_1"].name, "Create workflow");
+    assert!(
+        bb.steps["create_workflow_1"]
+            .output
+            .contains("first output")
+    );
+    assert_eq!(bb.steps["create_workflow_2"].name, "Create workflow");
+    assert!(
+        bb.steps["create_workflow_2"]
+            .output
+            .contains("second pass ok")
+    );
+    assert_eq!(bb.steps["step_1"].name, "!!!");
+    assert!(bb.steps["step_1"].output.contains("fallback step output"));
+}

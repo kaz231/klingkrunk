@@ -188,6 +188,14 @@ pub fn init_schema(conn: &Connection) -> Result<(), rusqlite::Error> {
             FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE CASCADE
         );
 
+        CREATE TABLE IF NOT EXISTS task_blackboards (
+            task_id INTEGER PRIMARY KEY,
+            blackboard_json TEXT NOT NULL,
+            updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+            created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+            FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE CASCADE
+        );
+
         CREATE TABLE IF NOT EXISTS app_settings (
             key TEXT PRIMARY KEY,
             value TEXT NOT NULL,
@@ -472,8 +480,8 @@ mod tests {
     use super::*;
     use crate::db::{
         NewTask, PrStatusRecord, add_project, create_task, create_workflow, get_pr_status,
-        get_project, get_task, list_task_steps, list_task_telemetry, upsert_pr_status_cache,
-        upsert_step_session, upsert_task_step,
+        get_project, get_task, get_task_blackboard, list_task_steps, list_task_telemetry,
+        upsert_pr_status_cache, upsert_step_session, upsert_task_blackboard, upsert_task_step,
     };
     use rusqlite::params;
     use std::fs;
@@ -650,12 +658,15 @@ mod tests {
             },
         )
         .unwrap();
+        upsert_task_blackboard(&mem, task.id, r#"{"workflow":{},"task":{},"steps":{}}"#).unwrap();
+        assert!(get_task_blackboard(&mem, task.id).unwrap().is_some());
 
         mem.execute("DELETE FROM tasks WHERE id = ?1", params![task.id])
             .unwrap();
         assert!(list_task_steps(&mem, task.id).unwrap().is_empty());
         assert!(list_task_telemetry(&mem, task.id).unwrap().is_empty());
         assert!(get_pr_status(&mem, task.id).unwrap().is_none());
+        assert!(get_task_blackboard(&mem, task.id).unwrap().is_none());
     }
 
     #[test]

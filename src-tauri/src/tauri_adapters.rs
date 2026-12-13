@@ -160,6 +160,18 @@ impl WorkflowRepo for TauriWorkflowRepo {
         db::update_task_pr_url(&conn, task_id, pr_url).map(|_| ())
     }
 
+    fn get_task_blackboard(&self, task_id: i64) -> Result<Option<String>, String> {
+        let state = self.app.state::<DbState>();
+        let conn = state.lock("TauriWorkflowRepo::get_task_blackboard")?;
+        db::get_task_blackboard(&conn, task_id).map_err(|e| e.to_string())
+    }
+
+    fn upsert_task_blackboard(&self, task_id: i64, blackboard_json: &str) -> Result<(), String> {
+        let state = self.app.state::<DbState>();
+        let conn = state.lock("TauriWorkflowRepo::upsert_task_blackboard")?;
+        db::upsert_task_blackboard(&conn, task_id, blackboard_json).map_err(|e| e.to_string())
+    }
+
     fn upsert_task_step_with_config(
         &self,
         task_id: i64,

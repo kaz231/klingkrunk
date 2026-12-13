@@ -1,4 +1,5 @@
 mod antigravity;
+mod blackboard;
 mod claude;
 mod engine;
 mod exit_envelope;
@@ -87,6 +88,8 @@ pub trait WorkflowRepo: Send + Sync {
     fn get_task(&self, task_id: i64) -> Result<Option<db::Task>, String>;
     fn list_task_steps(&self, task_id: i64) -> Result<Vec<db::TaskStep>, String>;
     fn update_task_pr_url(&self, task_id: i64, pr_url: &str) -> Result<(), String>;
+    fn get_task_blackboard(&self, task_id: i64) -> Result<Option<String>, String>;
+    fn upsert_task_blackboard(&self, task_id: i64, blackboard_json: &str) -> Result<(), String>;
 
     #[allow(clippy::too_many_arguments)]
     fn upsert_task_step_with_config(
@@ -312,6 +315,11 @@ pub use crate::github_mcp::CreatePrOutcome;
 pub use crate::techs::{PackageManager, detect_package_manager};
 #[allow(unused_imports)]
 pub use antigravity::run_antigravity_step_with_binary;
+#[allow(unused_imports)]
+pub use blackboard::{
+    Blackboard, BlackboardError, DEFAULT_STEP_KEY_PREFIX, STEPS_NAMESPACE_PREFIX,
+    StepBlackboardPath, StepRecord, TaskContext, WorkflowContext, sanitize_step_name,
+};
 #[allow(unused_imports)]
 pub use claude::run_ai_agent_step_with_binary;
 #[allow(unused_imports)]
