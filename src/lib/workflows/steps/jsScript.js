@@ -1,14 +1,18 @@
 // @ts-check
 import { BADGE_VARIANT } from "../../ui/components/Badge.svelte";
 import JsStepFields from "../JsStepFields.svelte";
-import { formatJsCommandPreview } from "../stepSchema.js";
+import {
+  formatJsCommandPreview,
+  validateScriptRetryLimit,
+} from "../stepSchema.js";
 import { WORKFLOW_STEP_TYPE } from "./shared.js";
 
 /** @param {Record<string, any>} step */
 function isValid(step) {
   return (
     String(step?.packageManager ?? "").trim().length > 0 &&
-    String(step?.script ?? "").trim().length > 0
+    String(step?.script ?? "").trim().length > 0 &&
+    validateScriptRetryLimit(step?.retryLimit) === null
   );
 }
 

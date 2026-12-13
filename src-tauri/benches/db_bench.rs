@@ -37,6 +37,8 @@ fn build_workflow_steps() -> Vec<WorkflowStepInput> {
                 message_template: "Step finished for {key}".to_string(),
             }),
             issue_update: None,
+            retry_limit: None,
+            failure_sub_workflow: vec![],
         },
         WorkflowStepInput {
             step_type: "js_script".to_string(),
@@ -57,6 +59,8 @@ fn build_workflow_steps() -> Vec<WorkflowStepInput> {
             makefile_config: None,
             slack_notification: None,
             issue_update: None,
+            retry_limit: None,
+            failure_sub_workflow: vec![],
         },
         WorkflowStepInput {
             step_type: "script".to_string(),
@@ -72,6 +76,8 @@ fn build_workflow_steps() -> Vec<WorkflowStepInput> {
             makefile_config: None,
             slack_notification: None,
             issue_update: None,
+            retry_limit: None,
+            failure_sub_workflow: vec![],
         },
         WorkflowStepInput {
             step_type: "script".to_string(),
@@ -87,6 +93,8 @@ fn build_workflow_steps() -> Vec<WorkflowStepInput> {
             makefile_config: None,
             slack_notification: None,
             issue_update: None,
+            retry_limit: None,
+            failure_sub_workflow: vec![],
         },
         WorkflowStepInput {
             step_type: "script".to_string(),
@@ -102,6 +110,8 @@ fn build_workflow_steps() -> Vec<WorkflowStepInput> {
             makefile_config: None,
             slack_notification: None,
             issue_update: None,
+            retry_limit: None,
+            failure_sub_workflow: vec![],
         },
         WorkflowStepInput {
             step_type: "script".to_string(),
@@ -117,6 +127,8 @@ fn build_workflow_steps() -> Vec<WorkflowStepInput> {
             makefile_config: None,
             slack_notification: None,
             issue_update: None,
+            retry_limit: None,
+            failure_sub_workflow: vec![],
         },
         WorkflowStepInput {
             step_type: "script".to_string(),
@@ -132,6 +144,8 @@ fn build_workflow_steps() -> Vec<WorkflowStepInput> {
             makefile_config: None,
             slack_notification: None,
             issue_update: None,
+            retry_limit: None,
+            failure_sub_workflow: vec![],
         },
         WorkflowStepInput {
             step_type: "script".to_string(),
@@ -147,6 +161,8 @@ fn build_workflow_steps() -> Vec<WorkflowStepInput> {
             makefile_config: None,
             slack_notification: None,
             issue_update: None,
+            retry_limit: None,
+            failure_sub_workflow: vec![],
         },
     ]
 }

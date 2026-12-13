@@ -1,6 +1,9 @@
 // @ts-check
 import { STEP_STATUS } from "./stepStatus.js";
-import { deriveTimelineModel } from "./timeline.js";
+import {
+  deriveTimelineModel,
+  STEP_TYPE_FAILURE_SUB_WORKFLOW,
+} from "./timeline.js";
 
 export const ARCHIVE_NODE_ID = "archive_step";
 
@@ -12,6 +15,7 @@ export const TIMELINE_NODE_TYPE = Object.freeze({
   REVIEW_STEP: "review_sub_step",
   MANUAL_TRIGGER: "manual_trigger",
   MANUAL_ENTRY: "pr_manual",
+  FAILURE_ENTRY: STEP_TYPE_FAILURE_SUB_WORKFLOW,
   ARCHIVE: "archive_step",
 });
 
@@ -23,6 +27,8 @@ export const TIMELINE_EDGE_TYPE = Object.freeze({
   MANUAL_TRIGGER: "manual_trigger",
   MANUAL_BRANCH: "manual_branch",
   MANUAL_SEQUENCE: "manual_sequence",
+  FAILURE_BRANCH: "failure_branch",
+  FAILURE_SEQUENCE: "failure_sequence",
   ARCHIVE: "archive",
 });
 
@@ -233,6 +239,8 @@ const HORIZONTAL_EDGE_TYPES = new Set([
   TIMELINE_EDGE_TYPE.MANUAL_TRIGGER,
   TIMELINE_EDGE_TYPE.MANUAL_BRANCH,
   TIMELINE_EDGE_TYPE.MANUAL_SEQUENCE,
+  TIMELINE_EDGE_TYPE.FAILURE_BRANCH,
+  TIMELINE_EDGE_TYPE.FAILURE_SEQUENCE,
 ]);
 
 /**
@@ -281,6 +289,126 @@ function computeGraphBounds(nodes) {
   return {
     width: Math.max(0, maxX - minX),
     height: Math.max(0, maxY - minY),
+  };
+}
+
+/**
+ * Lays out a script step's executed failure sub-workflow branch horizontally.
+ * @param {{
+ *   branch: Record<string, any> | null | undefined,
+ *   parentId: string | null,
+ *   startX: number,
+ *   startY: number,
+ *   layout: TimelineGraphLayout,
+ *   telemetryByStep: Record<string, any>,
+ *   usedIds: Set<string>,
+ * }} params
+ */
+function layoutFailureBranch({
+  branch,
+  parentId,
+  startX,
+  startY,
+  layout,
+  telemetryByStep,
+  usedIds,
+}) {
+  if (!isRecord(branch) || !isRecord(branch.entryStep)) {
+    return { nodes: [], edges: [], bottomY: startY };
+  }
+
+  const nodes = [];
+  const edges = [];
+  const entryStep = branch.entryStep;
+  const parentStepKey = branch.parentStepKey ?? parentId ?? "workflow_step_1";
+  const entryFallbackId = `failure_${parentStepKey}_step_0`;
+  const entryNodeId = reserveNodeId(
+    entryStep.step_key,
+    entryFallbackId,
+    usedIds,
+  );
+
+  nodes.push({
+    id: entryNodeId,
+    type: TIMELINE_NODE_TYPE.FAILURE_ENTRY,
+    position: { x: startX, y: startY },
+    width: layout.reviewStepWidth,
+    height: layout.reviewStepHeight,
+    data: {
+      step: entryStep,
+      stepKey: entryNodeId,
+      parentStepKey,
+      tryCount: Number(branch.tryCount) || 1,
+      retryLimit: Number(branch.retryLimit) || 0,
+      failureConfig: branch.failureConfig ?? null,
+      startedAt: branch.startedAt ?? null,
+      completedAt: branch.completedAt ?? null,
+      duration: branch.duration ?? "",
+      totalCost: Number(branch.totalCost) || 0,
+      isInProgress: Boolean(branch.isInProgress),
+      hasFailed: Boolean(branch.hasFailed),
+      isFinished: Boolean(branch.isFinished),
+    },
+  });
+
+  if (parentId) {
+    edges.push(
+      createEdge({
+        source: parentId,
+        target: entryNodeId,
+        type: TIMELINE_EDGE_TYPE.FAILURE_BRANCH,
+        animated: Boolean(branch.isInProgress),
+      }),
+    );
+  }
+
+  const subSteps = Array.isArray(branch.steps)
+    ? branch.steps.filter(isRecord)
+    : [];
+  const colStride = layout.reviewStepWidth + layout.branchHorizontalGap;
+  let prevNodeId = entryNodeId;
+
+  for (let i = 0; i < subSteps.length; i += 1) {
+    const subStep = subSteps[i];
+    const subFallbackId = `failure_${parentStepKey}_step_${i + 1}`;
+    const subStepKey =
+      typeof subStep.step_key === "string" && subStep.step_key.trim()
+        ? subStep.step_key.trim()
+        : subFallbackId;
+    const subNodeId = reserveNodeId(subStep.step_key, subFallbackId, usedIds);
+    const x = startX + (i + 1) * colStride;
+
+    nodes.push({
+      id: subNodeId,
+      type: TIMELINE_NODE_TYPE.REVIEW_STEP,
+      position: { x, y: startY },
+      width: layout.reviewStepWidth,
+      height: layout.reviewStepHeight,
+      data: {
+        step: subStep,
+        stepKey: subNodeId,
+        isFailureSubWorkflow: true,
+        parentStepKey: parentId,
+        telemetry: telemetryByStep[subStepKey] ?? null,
+      },
+    });
+
+    edges.push(
+      createEdge({
+        source: prevNodeId,
+        target: subNodeId,
+        type: TIMELINE_EDGE_TYPE.FAILURE_SEQUENCE,
+        animated: subStep.status === STEP_STATUS.IN_PROGRESS,
+      }),
+    );
+
+    prevNodeId = subNodeId;
+  }
+
+  return {
+    nodes,
+    edges,
+    bottomY: startY + layout.reviewStepHeight,
   };
 }
 
@@ -569,6 +697,9 @@ export function layoutTimelineGraph(model, options = {}) {
   const manualBranchesByParent = isRecord(model.manualBranchesByParent)
     ? model.manualBranchesByParent
     : {};
+  const failureBranchesByParent = isRecord(model.failureBranchesByParent)
+    ? model.failureBranchesByParent
+    : {};
   const manualSubWorkflowsByParent = isRecord(model.manualSubWorkflowsByParent)
     ? model.manualSubWorkflowsByParent
     : {};
@@ -581,6 +712,7 @@ export function layoutTimelineGraph(model, options = {}) {
   const usedIds = new Set();
   const attachedBranchParents = new Set();
   const attachedManualBranchParents = new Set();
+  const attachedFailureBranchParents = new Set();
   const sideStartX = layout.mainX + layout.stepWidth + layout.horizontalGap;
 
   let currentY = layout.startY;
@@ -756,6 +888,28 @@ export function layoutTimelineGraph(model, options = {}) {
       }
     }
 
+    const attachedFailureBranch = isRecord(failureBranchesByParent[stepKey])
+      ? failureBranchesByParent[stepKey]
+      : null;
+    if (attachedFailureBranch) {
+      attachedFailureBranchParents.add(stepKey);
+      const result = layoutFailureBranch({
+        branch: attachedFailureBranch,
+        parentId: stepNodeId,
+        startX: sideStartX,
+        startY: sideCursorY,
+        layout,
+        telemetryByStep: safeTelemetry,
+        usedIds,
+      });
+      if (result.nodes.length > 0) {
+        nodes.push(...result.nodes);
+        edges.push(...result.edges);
+        rowBottomY = Math.max(rowBottomY, result.bottomY);
+        sideCursorY = result.bottomY + layout.branchVerticalGap;
+      }
+    }
+
     const configuredManualSubWorkflows = Array.isArray(
       manualSubWorkflowsByParent[stepKey],
     )
@@ -819,6 +973,26 @@ export function layoutTimelineGraph(model, options = {}) {
         edges.push(...result.edges);
         currentY = result.bottomY + layout.verticalGap;
       }
+    }
+  }
+
+  for (const [parentKey, branch] of Object.entries(failureBranchesByParent)) {
+    if (attachedFailureBranchParents.has(parentKey) || !isRecord(branch)) {
+      continue;
+    }
+    const result = layoutFailureBranch({
+      branch,
+      parentId: null,
+      startX: sideStartX,
+      startY: currentY,
+      layout,
+      telemetryByStep: safeTelemetry,
+      usedIds,
+    });
+    if (result.nodes.length > 0) {
+      nodes.push(...result.nodes);
+      edges.push(...result.edges);
+      currentY = result.bottomY + layout.verticalGap;
     }
   }
 

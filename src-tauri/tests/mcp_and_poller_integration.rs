@@ -2699,6 +2699,8 @@ async fn pr_poller_review_sub_workflow_detection_304_and_deduplication() {
             makefile_config: None,
             slack_notification: None,
             issue_update: None,
+            retry_limit: None,
+            failure_sub_workflow: Vec::new(),
         }],
         manual_sub_workflows: Vec::new(),
     };

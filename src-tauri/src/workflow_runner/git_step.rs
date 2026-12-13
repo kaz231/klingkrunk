@@ -443,6 +443,8 @@ mod tests {
             makefile_config: None,
             slack_notification: None,
             issue_update: None,
+            retry_limit: workflow_spec::DEFAULT_SCRIPT_RETRY_LIMIT,
+            failure_sub_workflow: Vec::new(),
         };
 
         CommitPushTestFixture {

@@ -6,6 +6,7 @@ import { isRetryableFailureStatus, STEP_STATUS } from "./stepStatus.js";
 export const STEP_TYPE_CREATE_PR = "create_pull_request";
 export const STEP_TYPE_PR_REVIEW = "pr_review";
 export const STEP_TYPE_PR_MANUAL = "pr_manual";
+export const STEP_TYPE_FAILURE_SUB_WORKFLOW = "failure_sub_workflow";
 
 export const REVIEW_TYPE = {
   COMMENTS: "comments",
@@ -16,6 +17,7 @@ export const REVIEWABLE_STEP_TYPES = new Set(["commit_push"]);
 
 const REVIEW_STEP_KEY_RE = /^review_(\d+)_step_(\d+)$/;
 const MANUAL_STEP_KEY_RE = /^manual_(\d+)_step_(\d+)$/;
+const FAILURE_STEP_KEY_RE = /^failure_(.+)_step_(\d+)$/;
 
 /**
  * Safely parses `PrReviewStepConfig` from a `pr_review` task step's `config_json`.
@@ -377,6 +379,145 @@ export function groupManualSubWorkflows(steps, telemetryByStep = {}) {
 }
 
 /**
+ * Safely parses `FailureSubWorkflowStepConfig` from a `failure_sub_workflow` task step's `config_json`.
+ * @param {Record<string, any> | null | undefined} step
+ */
+export function parseFailureStepConfig(step) {
+  const raw = step?.config_json;
+  if (typeof raw !== "string" || !raw.trim()) return null;
+  try {
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object") return null;
+    const rawTryCount = Number(parsed.try_count);
+    const rawRetryLimit = Number(parsed.retry_limit);
+    return {
+      parent_step_key:
+        typeof parsed.parent_step_key === "string"
+          ? parsed.parent_step_key
+          : "",
+      try_count:
+        Number.isFinite(rawTryCount) && rawTryCount >= 0 ? rawTryCount : 1,
+      retry_limit:
+        Number.isFinite(rawRetryLimit) && rawRetryLimit >= 0
+          ? rawRetryLimit
+          : 0,
+      script_output:
+        typeof parsed.script_output === "string" ? parsed.script_output : "",
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Groups `failure_{parent_step_key}_step_{n}` task steps keyed by parent script step key.
+ * @param {Array<Record<string, any>>} steps
+ * @param {Record<string, any> | null | undefined} telemetryByStep
+ * @returns {Record<string, Record<string, any>>}
+ */
+export function groupFailureSubWorkflows(steps, telemetryByStep = {}) {
+  /** @type {Record<string, Record<string, any>>} */
+  const byParent = {};
+  if (!Array.isArray(steps) || steps.length === 0) return byParent;
+
+  /** @type {Map<string, { parentStepKey: string, entryStep: Record<string, any> | null, entries: Array<{ idx: number, step: Record<string, any> }> }>} */
+  const grouped = new Map();
+
+  for (const step of steps) {
+    if (
+      !step ||
+      typeof step.step_key !== "string" ||
+      step.step_type === "slack_notification" ||
+      step.step_type === "issue_update"
+    ) {
+      continue;
+    }
+    const match = FAILURE_STEP_KEY_RE.exec(step.step_key);
+    if (!match) continue;
+    const parentStepKey = match[1];
+    const stepIdx = Number(match[2]);
+    let bucket = grouped.get(parentStepKey);
+    if (!bucket) {
+      bucket = { parentStepKey, entryStep: null, entries: [] };
+      grouped.set(parentStepKey, bucket);
+    }
+    if (stepIdx === 0 || step.step_type === STEP_TYPE_FAILURE_SUB_WORKFLOW) {
+      bucket.entryStep = step;
+    } else {
+      bucket.entries.push({ idx: stepIdx, step });
+    }
+  }
+
+  for (const bucket of grouped.values()) {
+    if (!bucket.entryStep) continue;
+    bucket.entries.sort((a, b) => a.idx - b.idx);
+    const subSteps = bucket.entries.map((e) => e.step);
+    const failureConfig = parseFailureStepConfig(bucket.entryStep);
+    const parentStepKey =
+      failureConfig?.parent_step_key || bucket.parentStepKey;
+    const tryCount = Math.max(failureConfig?.try_count ?? 1, 1);
+    const retryLimit = failureConfig?.retry_limit ?? 0;
+
+    const startedAt =
+      pickBoundaryTimestamp(subSteps, "started_at", "min") ??
+      bucket.entryStep.started_at ??
+      null;
+    const isInProgress =
+      bucket.entryStep.status === STEP_STATUS.IN_PROGRESS ||
+      subSteps.some((s) => s?.status === STEP_STATUS.IN_PROGRESS);
+    const hasFailed =
+      isRetryableFailureStatus(bucket.entryStep.status) ||
+      subSteps.some((s) => isRetryableFailureStatus(s?.status));
+    const isFinished =
+      !isInProgress &&
+      (hasFailed ||
+        (subSteps.length > 0
+          ? subSteps.every(
+              (s) =>
+                s?.status === STEP_STATUS.COMPLETED ||
+                s?.status === STEP_STATUS.SKIPPED,
+            )
+          : bucket.entryStep.status === STEP_STATUS.COMPLETED ||
+            bucket.entryStep.status === STEP_STATUS.SKIPPED));
+    const completedAt = isFinished
+      ? (pickBoundaryTimestamp(subSteps, "completed_at", "max") ??
+        bucket.entryStep.completed_at ??
+        null)
+      : null;
+    const duration =
+      startedAt && completedAt ? formatDuration(startedAt, completedAt) : "";
+
+    let totalCost = 0;
+    if (telemetryByStep && typeof telemetryByStep === "object") {
+      for (const s of subSteps) {
+        const cost = Number(telemetryByStep[s.step_key]?.cost_usd);
+        if (Number.isFinite(cost) && cost > 0) {
+          totalCost += cost;
+        }
+      }
+    }
+
+    byParent[parentStepKey] = {
+      parentStepKey,
+      entryStep: bucket.entryStep,
+      failureConfig,
+      tryCount,
+      retryLimit,
+      steps: subSteps,
+      startedAt,
+      completedAt,
+      duration,
+      totalCost,
+      isInProgress,
+      hasFailed,
+      isFinished,
+    };
+  }
+
+  return byParent;
+}
+
+/**
  * Picks the earliest ("min") or latest ("max") valid ISO timestamp across steps.
  * @param {Array<Record<string, any>>} stepsList
  * @param {string} field
@@ -517,6 +658,10 @@ export function deriveTimelineModel({
     stepsList,
     telemetryByStep,
   );
+  const failureBranchesByParent = groupFailureSubWorkflows(
+    stepsList,
+    telemetryByStep,
+  );
   /** @type {Record<string, Array<{ id: string, name: string, steps: Array<Record<string, any>> }>>} */
   const manualSubWorkflowsByParent = {};
   for (const s of workflowScriptSteps) {
@@ -580,6 +725,7 @@ export function deriveTimelineModel({
     issueUpdateByParent,
     reviewBranchesByParent,
     manualBranchesByParent,
+    failureBranchesByParent,
     manualSubWorkflowsByParent,
     hasReviewBranches,
     legacySetupStep,
@@ -604,7 +750,8 @@ export function isReviewableStep(step) {
     typeof step?.step_key === "string" &&
     (step.step_key.startsWith("workflow_step_") ||
       REVIEW_STEP_KEY_RE.test(step.step_key) ||
-      MANUAL_STEP_KEY_RE.test(step.step_key)) &&
+      MANUAL_STEP_KEY_RE.test(step.step_key) ||
+      FAILURE_STEP_KEY_RE.test(step.step_key)) &&
     step.status === "completed" &&
     REVIEWABLE_STEP_TYPES.has(step.step_type),
   );

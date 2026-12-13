@@ -1,14 +1,18 @@
 // @ts-check
 import { BADGE_VARIANT } from "../../ui/components/Badge.svelte";
 import MakefileStepFields from "../MakefileStepFields.svelte";
-import { formatMakefileCommandPreview } from "../stepSchema.js";
+import {
+  formatMakefileCommandPreview,
+  validateScriptRetryLimit,
+} from "../stepSchema.js";
 import { WORKFLOW_STEP_TYPE } from "./shared.js";
 
 /** @param {Record<string, any>} step */
 function isValid(step) {
   return (
     String(step?.makefilePath ?? "").trim().length > 0 &&
-    String(step?.target ?? "").trim().length > 0
+    String(step?.target ?? "").trim().length > 0 &&
+    validateScriptRetryLimit(step?.retryLimit) === null
   );
 }
 

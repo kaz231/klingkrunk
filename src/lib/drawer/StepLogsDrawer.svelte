@@ -1,8 +1,14 @@
 <script module>
+  import {
+    parseFailureStepConfig,
+    STEP_TYPE_FAILURE_SUB_WORKFLOW,
+  } from "../timeline.js";
+
   export const STEP_TYPE = Object.freeze({
     AI_AGENT: "ai_agent",
     SLACK_NOTIFICATION: "slack_notification",
     ISSUE_UPDATE: "issue_update",
+    FAILURE_SUB_WORKFLOW: STEP_TYPE_FAILURE_SUB_WORKFLOW,
   });
 
   const STEP_KEY = Object.freeze({
@@ -57,6 +63,13 @@
       console.warn("Invalid slack_notification config_json:", err);
       return null;
     }
+  });
+
+  let failureSubWorkflowMeta = $derived.by(() => {
+    if (step?.step_type !== STEP_TYPE.FAILURE_SUB_WORKFLOW) {
+      return null;
+    }
+    return parseFailureStepConfig(step);
   });
 
   let issueUpdateMeta = $derived.by(() => {
@@ -194,6 +207,43 @@
           slackNotificationMeta.message_template}
       </div>
     </div>
+  </div>
+{/if}
+
+{#if failureSubWorkflowMeta}
+  <div
+    data-testid="failure-sub-workflow-drawer-meta"
+    class="shrink-0 space-y-ui-2-5 border-b border-border-subtle/80 bg-surface-subtle px-ui-5 py-ui-3-5 text-ui-xs"
+  >
+    <div
+      class="flex flex-wrap items-center gap-ui-3 text-caption text-text-muted"
+    >
+      <span>
+        Tries used: <span class="font-ui-mono font-medium text-text-primary">
+          {failureSubWorkflowMeta.try_count ?? 1} / {failureSubWorkflowMeta.retry_limit ??
+            0}
+        </span>
+      </span>
+      {#if failureSubWorkflowMeta.parent_step_key}
+        <span>
+          Parent step: <span class="font-ui-mono text-text-secondary">
+            {failureSubWorkflowMeta.parent_step_key}
+          </span>
+        </span>
+      {/if}
+    </div>
+    {#if failureSubWorkflowMeta.script_output}
+      <div>
+        <p class="mb-ui-1 text-caption font-medium text-text-muted">
+          Latest Script Failure Output
+        </p>
+        <div
+          class="max-h-48 overflow-auto rounded-ui-lg border border-border-subtle bg-surface-canvas p-ui-3 font-ui-mono text-ui-xs wrap-break-word whitespace-pre-wrap text-text-primary"
+        >
+          {failureSubWorkflowMeta.script_output}
+        </div>
+      </div>
+    {/if}
   </div>
 {/if}
 

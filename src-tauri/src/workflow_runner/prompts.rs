@@ -3,6 +3,7 @@ use crate::db;
 pub(crate) const DEFAULT_COMMIT_SUMMARY_PROMPT: &str = "Write a concise, single-line conventional commit summary describing the changes below. Output only the summary line, without quotes or markdown.";
 pub(crate) const ADDITIONAL_CONTEXT_PLACEHOLDER: &str = "{additional_context}";
 pub const MANUAL_PROMPT_PLACEHOLDER: &str = "{prompt}";
+pub const SCRIPT_OUTPUT_PLACEHOLDER: &str = "{script_output}";
 pub(crate) const DEFAULT_ADDITIONAL_CONTEXT: &str = "None";
 pub(crate) const MAX_COMMIT_DIFF_CHARS: usize = 8000;
 pub(crate) const MAX_PR_UPDATE_DIFF_CHARS: usize = 12000;
@@ -406,6 +407,11 @@ pub fn render_pr_review_placeholders(
 /// Renders the manual sub-workflow `{prompt}` placeholder into a template string.
 pub fn render_manual_prompt_placeholders(template: &str, prompt: &str) -> String {
     template.replace(MANUAL_PROMPT_PLACEHOLDER, prompt)
+}
+
+/// Renders the failure sub-workflow `{script_output}` placeholder into a template string.
+pub fn render_script_output_placeholders(template: &str, script_output: &str) -> String {
+    template.replace(SCRIPT_OUTPUT_PLACEHOLDER, script_output)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -977,6 +983,27 @@ Hope this helps!"#;
             super::sanitize_pr_description_response("<think>only thinking</think>   \n")
                 .unwrap_err(),
             "AI returned an empty PR description."
+        );
+    }
+
+    #[test]
+    fn test_render_script_output_placeholders_replaces_output_and_preserves_other_tokens() {
+        let out = super::render_script_output_placeholders(
+            "Error in {key}:\n{script_output}\nAgain:\n{script_output}",
+            "error[E0308]: mismatched types\nexpected `{title}`, found `()`",
+        );
+        assert_eq!(
+            out,
+            "Error in {key}:\nerror[E0308]: mismatched types\nexpected `{title}`, found `()`\nAgain:\nerror[E0308]: mismatched types\nexpected `{title}`, found `()`"
+        );
+        assert_eq!(super::render_script_output_placeholders("", "err"), "");
+        assert_eq!(
+            super::render_script_output_placeholders("Fix {script_output}", ""),
+            "Fix "
+        );
+        assert_eq!(
+            super::render_script_output_placeholders("Static prompt", "err"),
+            "Static prompt"
         );
     }
 }

@@ -400,6 +400,38 @@ function tauriMockInitScript(initialSeed) {
         }
       }
 
+      if (
+        raw.failure_sub_workflow &&
+        Array.isArray(raw.failure_sub_workflow) &&
+        raw.failure_sub_workflow.length > 0
+      ) {
+        if (isSubWorkflow) {
+          throw new Error(
+            `Sub-workflow step ${stepNum} cannot have its own failure sub-workflow`,
+          );
+        }
+        if (
+          stepType !== "script" &&
+          stepType !== "js_script" &&
+          stepType !== "makefile"
+        ) {
+          throw new Error(
+            `Step ${stepNum} (${stepType}) does not support failure sub-workflows`,
+          );
+        }
+      }
+      if (raw.retry_limit !== undefined && raw.retry_limit !== null) {
+        if (
+          typeof raw.retry_limit !== "number" ||
+          !Number.isInteger(raw.retry_limit) ||
+          raw.retry_limit < 0
+        ) {
+          throw new Error(
+            `Step ${stepNum} retry limit must be a non-negative integer`,
+          );
+        }
+      }
+
       const normalized = {
         id: state.nextIds.workflowStep++,
         workflow_id: workflowId,
@@ -456,6 +488,23 @@ function tauriMockInitScript(initialSeed) {
         slack_notification: raw.slack_notification
           ? clone(raw.slack_notification)
           : null,
+        issue_update: raw.issue_update ? clone(raw.issue_update) : null,
+        retry_limit:
+          raw.retry_limit !== undefined && raw.retry_limit !== null
+            ? Number(raw.retry_limit)
+            : stepType === "script" ||
+                stepType === "js_script" ||
+                stepType === "makefile"
+              ? 3
+              : null,
+        failure_sub_workflow: Array.isArray(raw.failure_sub_workflow)
+          ? validateAndNormalizeSteps(
+              state,
+              workflowId,
+              raw.failure_sub_workflow,
+              true,
+            )
+          : [],
       };
       normalized.command = summarizeStepCommand(normalized);
       return normalized;

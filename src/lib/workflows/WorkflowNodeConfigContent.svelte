@@ -1,4 +1,5 @@
 <script>
+  import FailureTriggerNodeConfig from "./FailureTriggerNodeConfig.svelte";
   import IssueUpdateSidekick from "./IssueUpdateSidekick.svelte";
   import ManualTriggerNodeConfig from "./ManualTriggerNodeConfig.svelte";
   import ReviewTriggerNodeConfig from "./ReviewTriggerNodeConfig.svelte";
@@ -22,6 +23,8 @@
     onUpdateManualSubWorkflow,
     onRemoveManualSubWorkflow,
     onOpenAddManualStep,
+    onRemoveFailureSubWorkflow,
+    onOpenAddFailureStep,
     onClose,
   } = $props();
 </script>
@@ -33,17 +36,21 @@
     remoteBranches={context.remoteBranches ?? []}
     onUpdate={onUpdateWorktree}
   />
-{:else if selected?.kind === SELECTED_NODE_KIND.STEP || selected?.kind === SELECTED_NODE_KIND.REVIEW_STEP || selected?.kind === SELECTED_NODE_KIND.MANUAL_STEP}
+{:else if selected?.kind === SELECTED_NODE_KIND.STEP || selected?.kind === SELECTED_NODE_KIND.REVIEW_STEP || selected?.kind === SELECTED_NODE_KIND.MANUAL_STEP || selected?.kind === SELECTED_NODE_KIND.FAILURE_STEP}
   {@const totalSteps =
     selected.kind === SELECTED_NODE_KIND.STEP
       ? form.steps.length
       : selected.kind === SELECTED_NODE_KIND.MANUAL_STEP
         ? (selected.manualSubWorkflow?.steps ?? []).length
-        : (selected.parentStep.reviewSubWorkflow ?? []).length}
+        : selected.kind === SELECTED_NODE_KIND.FAILURE_STEP
+          ? (selected.parentStep.failureSubWorkflow ?? []).length
+          : (selected.parentStep.reviewSubWorkflow ?? []).length}
   <WorkflowStepConfig
     step={selected.step}
     index={selected.index}
     total={totalSteps}
+    isSubWorkflow={selected.kind !== SELECTED_NODE_KIND.STEP}
+    isFailureSubWorkflow={selected.kind === SELECTED_NODE_KIND.FAILURE_STEP}
     {project}
     {context}
     onUpdate={(patch) => onUpdateStep?.(selected, patch)}
@@ -100,5 +107,13 @@
         selected.parentStep.localKey,
         selected.manualSubWorkflow.localKey,
       )}
+  />
+{:else if selected?.kind === SELECTED_NODE_KIND.FAILURE_TRIGGER}
+  <FailureTriggerNodeConfig
+    step={selected.step}
+    subStepCount={(selected.step.failureSubWorkflow ?? []).length}
+    onUpdateStep={(patch) => onUpdateStep?.(selected, patch)}
+    onRemoveSubWorkflow={() => onRemoveFailureSubWorkflow?.(selected.index)}
+    onAddFailureStep={() => onOpenAddFailureStep?.(selected.step.localKey)}
   />
 {/if}

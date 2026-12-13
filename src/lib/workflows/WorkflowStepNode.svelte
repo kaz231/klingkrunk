@@ -15,11 +15,13 @@
 
 <div
   class="relative w-full"
-  data-testid={data.isManualSubWorkflow
-    ? "workflow-manual-step-node"
-    : data.isSubWorkflow
-      ? "workflow-review-step-node"
-      : "workflow-step-node"}
+  data-testid={data.isFailureSubWorkflow
+    ? "workflow-failure-step-node"
+    : data.isManualSubWorkflow
+      ? "workflow-manual-step-node"
+      : data.isSubWorkflow
+        ? "workflow-review-step-node"
+        : "workflow-step-node"}
   data-step-index={data.index}
   data-step-type={data.step.stepType}
   data-step-local-key={data.step.localKey}
@@ -85,16 +87,20 @@
       ? 'border-accent-primary/60 bg-surface-base/95 ring-1 ring-accent-primary/35'
       : !summary.isValid
         ? 'border-status-danger-border bg-status-danger-subtle hover:bg-surface-base/80'
-        : data.isSubWorkflow
-          ? 'border-accent-info-border/70 bg-surface-subtle hover:border-accent-info-hover/70 hover:bg-surface-base/80'
-          : 'border-border-subtle bg-surface-subtle hover:border-border-default hover:bg-surface-base/80'}"
+        : data.isFailureSubWorkflow
+          ? 'border-status-danger-border/70 bg-surface-subtle hover:border-status-danger-border hover:bg-surface-base/80'
+          : data.isSubWorkflow
+            ? 'border-accent-info-border/70 bg-surface-subtle hover:border-accent-info-hover/70 hover:bg-surface-base/80'
+            : 'border-border-subtle bg-surface-subtle hover:border-border-default hover:bg-surface-base/80'}"
   >
     <div class="flex items-center justify-between gap-ui-2">
       <div class="flex min-w-0 items-center gap-ui-2">
         <span
-          class="flex size-ui-6 shrink-0 items-center justify-center rounded-ui-full border bg-surface-canvas text-caption font-semibold {data.isSubWorkflow
-            ? 'border-accent-info-border text-accent-info-text'
-            : 'border-border-default text-text-secondary'}"
+          class="flex size-ui-6 shrink-0 items-center justify-center rounded-ui-full border bg-surface-canvas text-caption font-semibold {data.isFailureSubWorkflow
+            ? 'border-status-danger-border text-status-danger-text'
+            : data.isSubWorkflow
+              ? 'border-accent-info-border text-accent-info-text'
+              : 'border-border-default text-text-secondary'}"
           aria-hidden="true"
         >
           {data.badge}

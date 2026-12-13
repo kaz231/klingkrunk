@@ -26,6 +26,7 @@
     getAddableOptionsForTarget,
     getSelectedNodeTitle,
     moveSelectedNodeStepInList,
+    removeFailureSubWorkflowInList,
     removeManualSubWorkflowInList,
     removeReviewSubWorkflowInList,
     removeSelectedNodeStepFromList,
@@ -252,6 +253,11 @@
 
   function handleRemoveReviewSubWorkflow(parentIndex) {
     form.steps = removeReviewSubWorkflowInList(form.steps, parentIndex);
+    selectedNodeId = null;
+  }
+
+  function handleRemoveFailureSubWorkflow(parentIndex) {
+    form.steps = removeFailureSubWorkflowInList(form.steps, parentIndex);
     selectedNodeId = null;
   }
 
@@ -529,6 +535,12 @@
               kind: ADD_TARGET_KIND.MANUAL_END,
               parentLocalKey,
               manualLocalKey,
+            })}
+          onRemoveFailureSubWorkflow={handleRemoveFailureSubWorkflow}
+          onOpenAddFailureStep={(parentLocalKey) =>
+            (addDialogTarget = {
+              kind: ADD_TARGET_KIND.FAILURE_END,
+              parentLocalKey,
             })}
           onClose={() => (selectedNodeId = null)}
         />

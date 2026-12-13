@@ -1,11 +1,15 @@
 // @ts-check
 import { BADGE_VARIANT } from "../../ui/components/Badge.svelte";
 import ScriptStepFields from "../ScriptStepFields.svelte";
+import { validateScriptRetryLimit } from "../stepSchema.js";
 import { truncateStepText, WORKFLOW_STEP_TYPE } from "./shared.js";
 
 /** @param {Record<string, any>} step */
 function isValid(step) {
-  return String(step?.command ?? "").trim().length > 0;
+  return (
+    String(step?.command ?? "").trim().length > 0 &&
+    validateScriptRetryLimit(step?.retryLimit) === null
+  );
 }
 
 export const scriptStep = Object.freeze({

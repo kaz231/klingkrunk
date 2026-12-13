@@ -233,6 +233,8 @@ fn make_shell_step(
         makefile_config: None,
         slack_notification,
         issue_update: None,
+        retry_limit: klingkrunk_app_lib::workflow_spec::DEFAULT_SCRIPT_RETRY_LIMIT,
+        failure_sub_workflow: Vec::new(),
     }
 }
 
@@ -1149,6 +1151,8 @@ fn pr_review_sub_workflow_execution_fifo_isolation_and_telemetry_tracking() {
                 makefile_config: None,
                 slack_notification: None,
                 issue_update: None,
+                retry_limit: None,
+                failure_sub_workflow: Vec::new(),
             },
             WorkflowStepInput {
                 step_type: "script".to_string(),
@@ -1166,6 +1170,8 @@ fn pr_review_sub_workflow_execution_fifo_isolation_and_telemetry_tracking() {
                 makefile_config: None,
                 slack_notification: None,
                 issue_update: None,
+                retry_limit: None,
+                failure_sub_workflow: Vec::new(),
             },
         ],
         manual_sub_workflows: Vec::new(),
@@ -1740,6 +1746,8 @@ fn pr_sub_workflows_commit_push_and_update_github_pr_description_via_connector()
         makefile_config: None,
         slack_notification: None,
         issue_update: None,
+        retry_limit: None,
+        failure_sub_workflow: Vec::new(),
     };
 
     let mut commit_push_step = make_step("commit_push", "Commit & Push", "");
@@ -2293,4 +2301,448 @@ fn reconciled_interrupted_steps_reconstruct_and_retry_end_to_end() {
         .unwrap();
     assert_eq!(manual1.status, "completed");
     assert!(manual1.logs.contains("recovered_manual"));
+}
+
+#[test]
+fn runtime_failure_sub_workflow_retries_script_exposes_output_and_enforces_limits() {
+    use klingkrunk_app_lib::workflow_runner::{
+        build_failure_sub_workflow_execution_steps, run_ai_agent_step_with_binary,
+    };
+    use klingkrunk_app_lib::workflow_spec::{
+        AiAgentConfig, FailureSubWorkflowStepConfig, MakefileStepConfig, WorkflowStepInput,
+    };
+    use std::os::unix::fs::PermissionsExt;
+
+    enable_hermetic_git_for_process();
+    let base = tempdir().unwrap();
+    let repo_dir = base.path().join("failure-loop-repo");
+    fs::create_dir_all(&repo_dir).unwrap();
+    let init_status = git_command_hermetic(Some(&repo_dir))
+        .args(["init", "-b", "main"])
+        .status()
+        .unwrap();
+    assert!(init_status.success());
+    fs::write(repo_dir.join("README.md"), "# Failure Loop Test\n").unwrap();
+    assert!(
+        git_command_hermetic(Some(&repo_dir))
+            .args(["add", "."])
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert!(
+        git_command_hermetic(Some(&repo_dir))
+            .args(["commit", "-m", "init"])
+            .status()
+            .unwrap()
+            .success()
+    );
+
+    let make_input = |step_type: &str, label: &str, command: &str| WorkflowStepInput {
+        step_type: step_type.to_string(),
+        label: Some(label.to_string()),
+        command: command.to_string(),
+        config: None,
+        github_config: None,
+        commit_push_config: None,
+        create_pr_config: None,
+        update_pr_description_config: None,
+        js_script_config: None,
+        js_install_config: None,
+        makefile_config: None,
+        slack_notification: None,
+        issue_update: None,
+        retry_limit: None,
+        failure_sub_workflow: Vec::new(),
+    };
+
+    // Scenario 1: Script fails twice, failure sub-workflow fixes on try 2, try count displays 2,
+    // automatic retry #2 succeeds, and downstream step runs.
+    let conn1 = Arc::new(Mutex::new(Connection::open_in_memory().unwrap()));
+    {
+        let guard = conn1.lock().unwrap();
+        init_schema(&guard).unwrap();
+    }
+    let repo1: Arc<dyn WorkflowRepo> = Arc::new(SqliteWorkflowRepo::new(Arc::clone(&conn1)));
+    let (tx1, rx1) = mpsc::channel::<(String, String)>();
+    let sink1 = Arc::new(RecordingWorkflowSink::new(tx1));
+    let flusher1 = Arc::new(StepLogFlusher::new(Arc::clone(&repo1)));
+    let fix_flag = repo_dir.join("fixed.flag");
+    let try_counter = repo_dir.join("try_counter.txt");
+
+    let runner1 = WorkflowRunner {
+        repo: repo1,
+        events: sink1,
+        log_flusher: Some(Arc::clone(&flusher1)),
+        terminal: Arc::new(NoopTerminalSpawner),
+        llm: Arc::new(NoopLlmCompleter),
+        pr_refresh: Arc::new(NoopPrRefresh),
+        mcp: Arc::new(FailingSlackMcpBridge::new()),
+        hooks: Arc::new(NoopClaudeHooks),
+        review_queue: Arc::new(klingkrunk_app_lib::workflow_runner::ReviewExecutionQueue::new()),
+        process_registry: Arc::new(klingkrunk_app_lib::process_registry::ProcessRegistry::new()),
+    };
+
+    let task1 = {
+        let guard = conn1.lock().unwrap();
+        let proj = add_project(&guard, repo_dir.to_str().unwrap()).unwrap();
+        create_task(
+            &guard,
+            &NewTask {
+                project_id: proj.id,
+                issue_provider: "github",
+                issue_repo: Some("acme/web"),
+                issue_key: "#138",
+                issue_summary: "Fix failing build",
+                issue_status: None,
+                issue_priority: None,
+                issue_type: None,
+                issue_assignee: None,
+                issue_description: "Build fails until flag exists",
+                issue_url: None,
+                worktree_name: "feat/gh-138",
+                worktree_path: repo_dir.to_str().unwrap(),
+                additional_context: None,
+            },
+        )
+        .unwrap()
+    };
+
+    let fix_script = make_input(
+        "script",
+        "Auto Fix Script",
+        &format!(
+            "echo try >> '{}'; if [ \"$(wc -l < '{}')\" -ge 2 ]; then touch '{}'; fi",
+            try_counter.display(),
+            try_counter.display(),
+            fix_flag.display()
+        ),
+    );
+
+    let steps1 = vec![
+        WorkflowExecutionStep {
+            step_key: "workflow_step_1".to_string(),
+            step_type: "script".to_string(),
+            title: "Build Check".to_string(),
+            command: format!(
+                "if [ ! -f '{}' ]; then echo 'MISSING_FIX_FLAG' >&2; exit 3; fi; echo 'BUILD_OK'",
+                fix_flag.display()
+            ),
+            agent_config: None,
+            github_config: None,
+            commit_push_config: None,
+            create_pr_config: None,
+            update_pr_description_config: None,
+            js_script_config: None,
+            js_install_config: None,
+            makefile_config: None,
+            slack_notification: None,
+            issue_update: None,
+            retry_limit: 3,
+            failure_sub_workflow: vec![fix_script],
+        },
+        make_shell_step(
+            "workflow_step_2",
+            "After Fix",
+            "echo 'AFTER_FIX_DONE'",
+            None,
+        ),
+    ];
+
+    runner1
+        .start_workflow_steps(task1.id, repo_dir.to_str().unwrap().to_string(), steps1)
+        .unwrap();
+    wait_for_step_terminal_status(&rx1, "workflow_step_2", "completed");
+    flusher1.shutdown();
+
+    {
+        let guard = conn1.lock().unwrap();
+        let s1 = get_task_step(&guard, task1.id, "workflow_step_1")
+            .unwrap()
+            .unwrap();
+        assert_eq!(s1.status, "completed");
+        assert!(s1.logs.contains("BUILD_OK"));
+
+        let entry = get_task_step(&guard, task1.id, "failure_workflow_step_1_step_0")
+            .unwrap()
+            .unwrap();
+        assert_eq!(entry.status, "completed");
+        assert_eq!(entry.subtitle.as_deref(), Some("Try 2 of 3"));
+        let entry_cfg: FailureSubWorkflowStepConfig =
+            serde_json::from_str(entry.config_json.as_deref().unwrap()).unwrap();
+        assert_eq!(entry_cfg.try_count, 2);
+        assert_eq!(entry_cfg.retry_limit, 3);
+        assert!(entry_cfg.script_output.contains("MISSING_FIX_FLAG"));
+
+        let sub1 = get_task_step(&guard, task1.id, "failure_workflow_step_1_step_1")
+            .unwrap()
+            .unwrap();
+        assert_eq!(sub1.status, "completed");
+
+        let s2 = get_task_step(&guard, task1.id, "workflow_step_2")
+            .unwrap()
+            .unwrap();
+        assert_eq!(s2.status, "completed");
+        assert!(s2.logs.contains("AFTER_FIX_DONE"));
+    }
+
+    // Scenario 1b: Verify AI Agent step inside failure sub-workflow receives rendered {script_output}.
+    let fake_claude = base.path().join("fake_claude");
+    let captured_prompt_file = base.path().join("captured_prompt.txt");
+    fs::write(
+        &fake_claude,
+        format!(
+            "#!/bin/sh\nprintf '%s' \"$*\" > '{}'\nprintf '%s\\n' '{{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"Fixed\\n<EXIT_ENVELOPE>{{\\\"requires_approval\\\":\\\"no\\\",\\\"approval_request\\\":\\\"\\\",\\\"summary\\\":\\\"Fixed\\\",\\\"code_was_modified\\\":\\\"yes\\\"}}</EXIT_ENVELOPE>\"}}'\n",
+            captured_prompt_file.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&fake_claude, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let mut ai_fix = make_input("ai_agent", "AI Fix Failure", "");
+    ai_fix.config = Some(AiAgentConfig {
+        agent: "claude".to_string(),
+        model: None,
+        effort: None,
+        permission_mode: "default".to_string(),
+        sandbox: false,
+        interactive: false,
+        prompt: "Fix {key} failure:\n{script_output}".to_string(),
+    });
+    let built_sub = build_failure_sub_workflow_execution_steps(
+        "workflow_step_1",
+        &task1,
+        "error[E0425]: missing symbol",
+        &[ai_fix],
+    );
+    assert_eq!(built_sub.len(), 1);
+    {
+        let guard = conn1.lock().unwrap();
+        upsert_task_step_with_config(
+            &guard,
+            task1.id,
+            &built_sub[0].step_key,
+            &built_sub[0].step_type,
+            &built_sub[0].title,
+            "in_progress",
+            Some(&built_sub[0].command),
+            "",
+            None,
+            true,
+            false,
+        )
+        .unwrap();
+    }
+    let ai_cfg = built_sub[0].agent_config.as_ref().unwrap();
+    assert!(run_ai_agent_step_with_binary(
+        &runner1,
+        task1.id,
+        &built_sub[0],
+        repo_dir.to_str().unwrap(),
+        ai_cfg,
+        &fake_claude,
+    ));
+    let cli_args = fs::read_to_string(&captured_prompt_file).unwrap();
+    assert!(cli_args.contains("Fix #138 failure:\nerror[E0425]: missing symbol"));
+
+    // Scenario 2: Failure sub-workflow fails -> marks script step as failed and stops workflow.
+    let conn2 = Arc::new(Mutex::new(Connection::open_in_memory().unwrap()));
+    {
+        let guard = conn2.lock().unwrap();
+        init_schema(&guard).unwrap();
+    }
+    let repo2: Arc<dyn WorkflowRepo> = Arc::new(SqliteWorkflowRepo::new(Arc::clone(&conn2)));
+    let (tx2, rx2) = mpsc::channel::<(String, String)>();
+    let sink2 = Arc::new(RecordingWorkflowSink::new(tx2));
+    let flusher2 = Arc::new(StepLogFlusher::new(Arc::clone(&repo2)));
+    let runner2 = WorkflowRunner {
+        repo: repo2,
+        events: sink2,
+        log_flusher: Some(Arc::clone(&flusher2)),
+        terminal: Arc::new(NoopTerminalSpawner),
+        llm: Arc::new(NoopLlmCompleter),
+        pr_refresh: Arc::new(NoopPrRefresh),
+        mcp: Arc::new(FailingSlackMcpBridge::new()),
+        hooks: Arc::new(NoopClaudeHooks),
+        review_queue: Arc::new(klingkrunk_app_lib::workflow_runner::ReviewExecutionQueue::new()),
+        process_registry: Arc::new(klingkrunk_app_lib::process_registry::ProcessRegistry::new()),
+    };
+    let task2 = {
+        let guard = conn2.lock().unwrap();
+        let proj = add_project(&guard, repo_dir.to_str().unwrap()).unwrap();
+        create_task(
+            &guard,
+            &NewTask {
+                project_id: proj.id,
+                issue_provider: "github",
+                issue_repo: Some("acme/web"),
+                issue_key: "#139",
+                issue_summary: "Sub-workflow fails",
+                issue_status: None,
+                issue_priority: None,
+                issue_type: None,
+                issue_assignee: None,
+                issue_description: "",
+                issue_url: None,
+                worktree_name: "feat/gh-139",
+                worktree_path: repo_dir.to_str().unwrap(),
+                additional_context: None,
+            },
+        )
+        .unwrap()
+    };
+
+    let failing_sub = make_input("script", "Failing Sub Step", "echo sub_boom >&2; exit 4");
+    let steps2 = vec![
+        WorkflowExecutionStep {
+            step_key: "workflow_step_1".to_string(),
+            step_type: "script".to_string(),
+            title: "Main Script".to_string(),
+            command: "echo main_fail >&2; exit 1".to_string(),
+            agent_config: None,
+            github_config: None,
+            commit_push_config: None,
+            create_pr_config: None,
+            update_pr_description_config: None,
+            js_script_config: None,
+            js_install_config: None,
+            makefile_config: None,
+            slack_notification: None,
+            issue_update: None,
+            retry_limit: 3,
+            failure_sub_workflow: vec![failing_sub],
+        },
+        make_shell_step("workflow_step_2", "Must Stay Pending", "echo nope", None),
+    ];
+    runner2
+        .start_workflow_steps(task2.id, repo_dir.to_str().unwrap().to_string(), steps2)
+        .unwrap();
+    wait_for_step_terminal_status(&rx2, "workflow_step_1", "failed");
+    flusher2.shutdown();
+
+    {
+        let guard = conn2.lock().unwrap();
+        let s1 = get_task_step(&guard, task2.id, "workflow_step_1")
+            .unwrap()
+            .unwrap();
+        assert_eq!(s1.status, "failed");
+        let entry = get_task_step(&guard, task2.id, "failure_workflow_step_1_step_0")
+            .unwrap()
+            .unwrap();
+        assert_eq!(entry.status, "failed");
+        assert_eq!(entry.subtitle.as_deref(), Some("Try 1 of 3"));
+        let sub1 = get_task_step(&guard, task2.id, "failure_workflow_step_1_step_1")
+            .unwrap()
+            .unwrap();
+        assert_eq!(sub1.status, "failed");
+        let s2 = get_task_step(&guard, task2.id, "workflow_step_2")
+            .unwrap()
+            .unwrap();
+        assert_eq!(s2.status, "pending");
+    }
+
+    // Scenario 3: Makefile step reaches configured loop limit (2), marks failed, and stops workflow.
+    fs::write(
+        repo_dir.join("Makefile"),
+        "check:\n\t@echo \"make_err\" >&2\n\t@exit 2\n",
+    )
+    .unwrap();
+    let conn3 = Arc::new(Mutex::new(Connection::open_in_memory().unwrap()));
+    {
+        let guard = conn3.lock().unwrap();
+        init_schema(&guard).unwrap();
+    }
+    let repo3: Arc<dyn WorkflowRepo> = Arc::new(SqliteWorkflowRepo::new(Arc::clone(&conn3)));
+    let (tx3, rx3) = mpsc::channel::<(String, String)>();
+    let sink3 = Arc::new(RecordingWorkflowSink::new(tx3));
+    let flusher3 = Arc::new(StepLogFlusher::new(Arc::clone(&repo3)));
+    let runner3 = WorkflowRunner {
+        repo: repo3,
+        events: sink3,
+        log_flusher: Some(Arc::clone(&flusher3)),
+        terminal: Arc::new(NoopTerminalSpawner),
+        llm: Arc::new(NoopLlmCompleter),
+        pr_refresh: Arc::new(NoopPrRefresh),
+        mcp: Arc::new(FailingSlackMcpBridge::new()),
+        hooks: Arc::new(NoopClaudeHooks),
+        review_queue: Arc::new(klingkrunk_app_lib::workflow_runner::ReviewExecutionQueue::new()),
+        process_registry: Arc::new(klingkrunk_app_lib::process_registry::ProcessRegistry::new()),
+    };
+    let task3 = {
+        let guard = conn3.lock().unwrap();
+        let proj = add_project(&guard, repo_dir.to_str().unwrap()).unwrap();
+        create_task(
+            &guard,
+            &NewTask {
+                project_id: proj.id,
+                issue_provider: "github",
+                issue_repo: Some("acme/web"),
+                issue_key: "#140",
+                issue_summary: "Makefile limit",
+                issue_status: None,
+                issue_priority: None,
+                issue_type: None,
+                issue_assignee: None,
+                issue_description: "",
+                issue_url: None,
+                worktree_name: "feat/gh-140",
+                worktree_path: repo_dir.to_str().unwrap(),
+                additional_context: None,
+            },
+        )
+        .unwrap()
+    };
+
+    let sub_ok_step = make_input("script", "Fix Attempt", "echo trying_fix");
+    let steps3 = vec![
+        WorkflowExecutionStep {
+            step_key: "workflow_step_1".to_string(),
+            step_type: "makefile".to_string(),
+            title: "Make Check".to_string(),
+            command: "make check".to_string(),
+            agent_config: None,
+            github_config: None,
+            commit_push_config: None,
+            create_pr_config: None,
+            update_pr_description_config: None,
+            js_script_config: None,
+            js_install_config: None,
+            makefile_config: Some(MakefileStepConfig {
+                makefile_path: "Makefile".to_string(),
+                target: "check".to_string(),
+                args: String::new(),
+            }),
+            slack_notification: None,
+            issue_update: None,
+            retry_limit: 2,
+            failure_sub_workflow: vec![sub_ok_step],
+        },
+        make_shell_step("workflow_step_2", "Must Not Run", "echo nope", None),
+    ];
+    runner3
+        .start_workflow_steps(task3.id, repo_dir.to_str().unwrap().to_string(), steps3)
+        .unwrap();
+    wait_for_step_terminal_status(&rx3, "workflow_step_1", "failed");
+    flusher3.shutdown();
+
+    {
+        let guard = conn3.lock().unwrap();
+        let s1 = get_task_step(&guard, task3.id, "workflow_step_1")
+            .unwrap()
+            .unwrap();
+        assert_eq!(s1.status, "failed");
+        let entry = get_task_step(&guard, task3.id, "failure_workflow_step_1_step_0")
+            .unwrap()
+            .unwrap();
+        assert_eq!(entry.status, "completed");
+        assert_eq!(entry.subtitle.as_deref(), Some("Try 2 of 2"));
+        let entry_cfg: FailureSubWorkflowStepConfig =
+            serde_json::from_str(entry.config_json.as_deref().unwrap()).unwrap();
+        assert_eq!(entry_cfg.try_count, 2);
+        assert!(entry_cfg.script_output.contains("make_err"));
+        let s2 = get_task_step(&guard, task3.id, "workflow_step_2")
+            .unwrap()
+            .unwrap();
+        assert_eq!(s2.status, "pending");
+    }
 }

@@ -1,9 +1,9 @@
 use crate::workflow_spec::{
-    AiAgentConfig, CommitPushStepConfig, CreatePullRequestStepConfig, GithubMcpStepConfig,
-    IssueUpdateConfig, JsInstallStepConfig, JsScriptStepConfig, MakefileStepConfig,
-    ManualSubWorkflowConfig, STEP_TYPE_MAKEFILE, STEP_TYPE_MANUAL_SUB_WORKFLOW,
+    AiAgentConfig, CommitPushStepConfig, CreatePullRequestStepConfig, DEFAULT_SCRIPT_RETRY_LIMIT,
+    GithubMcpStepConfig, IssueUpdateConfig, JsInstallStepConfig, JsScriptStepConfig,
+    MakefileStepConfig, ManualSubWorkflowConfig, STEP_TYPE_MAKEFILE, STEP_TYPE_MANUAL_SUB_WORKFLOW,
     STEP_TYPE_UPDATE_PR_DESCRIPTION, SlackNotificationConfig, UpdatePrDescriptionStepConfig,
-    WorkflowStepInput, validate_workflow_inputs,
+    WorkflowStepInput, is_script_step_type, parse_script_retry_limit, validate_workflow_inputs,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -26,6 +26,8 @@ pub struct WorkflowStep {
     pub makefile_config: Option<MakefileStepConfig>,
     pub slack_notification: Option<SlackNotificationConfig>,
     pub issue_update: Option<IssueUpdateConfig>,
+    pub retry_limit: Option<u32>,
+    pub failure_sub_workflow: Vec<WorkflowStepInput>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -125,6 +127,18 @@ fn build_workflow_step(
     } else {
         None
     };
+    let retry_limit = if is_script_step_type(&step_type) {
+        let parsed = config_json
+            .as_deref()
+            .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
+            .and_then(|v| v.get("retry_limit").cloned());
+        Some(
+            parse_script_retry_limit(parsed.as_ref(), "Stored step")
+                .unwrap_or(DEFAULT_SCRIPT_RETRY_LIMIT),
+        )
+    } else {
+        None
+    };
     WorkflowStep {
         id,
         workflow_id,
@@ -142,6 +156,8 @@ fn build_workflow_step(
         makefile_config,
         slack_notification,
         issue_update: None,
+        retry_limit,
+        failure_sub_workflow: Vec::new(),
     }
 }
 
@@ -174,6 +190,10 @@ fn workflow_step_to_input(step: &WorkflowStep) -> WorkflowStepInput {
         makefile_config: step.makefile_config.clone(),
         slack_notification: step.slack_notification.clone(),
         issue_update: step.issue_update.clone(),
+        retry_limit: step
+            .retry_limit
+            .map(|limit| serde_json::Value::Number(limit.into())),
+        failure_sub_workflow: step.failure_sub_workflow.clone(),
     }
 }
 
@@ -248,13 +268,18 @@ fn assemble_workflow_steps(raw_steps: Vec<RawWorkflowStep>) -> Vec<WorkflowStep>
             .find(|(_, node_id, _)| *node_id == pid)
         {
             manual_cfg.steps.push(workflow_step_to_input(&nested));
-        } else if let Some(parent) = parents.iter_mut().find(|p| p.id == pid)
-            && parent.step_type == "create_pull_request"
-            && let Some(ref mut pr_cfg) = parent.create_pr_config
-        {
-            pr_cfg
-                .review_sub_workflow
-                .push(workflow_step_to_input(&nested));
+        } else if let Some(parent) = parents.iter_mut().find(|p| p.id == pid) {
+            if parent.step_type == "create_pull_request"
+                && let Some(ref mut pr_cfg) = parent.create_pr_config
+            {
+                pr_cfg
+                    .review_sub_workflow
+                    .push(workflow_step_to_input(&nested));
+            } else if is_script_step_type(&parent.step_type) {
+                parent
+                    .failure_sub_workflow
+                    .push(workflow_step_to_input(&nested));
+            }
         }
     }
 
@@ -468,6 +493,26 @@ pub fn list_workflows_for_project(
         .collect())
 }
 
+fn serialize_with_retry_limit<T: Serialize>(
+    cfg: Option<&T>,
+    retry_limit: Option<&serde_json::Value>,
+) -> Result<Option<String>, String> {
+    let Some(cfg) = cfg else {
+        return Ok(None);
+    };
+    let mut val = serde_json::to_value(cfg).map_err(|e| e.to_string())?;
+    let limit = parse_script_retry_limit(retry_limit, "Script step")?;
+    if let Some(obj) = val.as_object_mut() {
+        obj.insert(
+            "retry_limit".to_string(),
+            serde_json::Value::Number(limit.into()),
+        );
+    }
+    serde_json::to_string(&val)
+        .map(Some)
+        .map_err(|e| e.to_string())
+}
+
 fn serialize_step_node_config(step: &WorkflowStepInput) -> Result<Option<String>, String> {
     match step.step_type.as_str() {
         "github_mcp" => step
@@ -493,24 +538,18 @@ fn serialize_step_node_config(step: &WorkflowStepInput) -> Result<Option<String>
                 .map(Some)
                 .map_err(|e| e.to_string())
         }
-        "js_script" => step
-            .js_script_config
-            .as_ref()
-            .map(serde_json::to_string)
-            .transpose()
-            .map_err(|e| e.to_string()),
+        "js_script" => {
+            serialize_with_retry_limit(step.js_script_config.as_ref(), step.retry_limit.as_ref())
+        }
         "js_install" => step
             .js_install_config
             .as_ref()
             .map(serde_json::to_string)
             .transpose()
             .map_err(|e| e.to_string()),
-        STEP_TYPE_MAKEFILE => step
-            .makefile_config
-            .as_ref()
-            .map(serde_json::to_string)
-            .transpose()
-            .map_err(|e| e.to_string()),
+        STEP_TYPE_MAKEFILE => {
+            serialize_with_retry_limit(step.makefile_config.as_ref(), step.retry_limit.as_ref())
+        }
         STEP_TYPE_UPDATE_PR_DESCRIPTION => step
             .update_pr_description_config
             .as_ref()
@@ -523,9 +562,12 @@ fn serialize_step_node_config(step: &WorkflowStepInput) -> Result<Option<String>
             .map(serde_json::to_string)
             .transpose()
             .map_err(|e| e.to_string()),
-        _ => Ok(Some(
-            serde_json::json!({ "command": step.command }).to_string(),
-        )),
+        _ => {
+            let limit = parse_script_retry_limit(step.retry_limit.as_ref(), "Script step")?;
+            Ok(Some(
+                serde_json::json!({ "command": step.command, "retry_limit": limit }).to_string(),
+            ))
+        }
     }
 }
 
@@ -573,6 +615,18 @@ fn insert_workflow_step_node(
             params![workflow_id, upd_cfg_json, node_id],
         )
         .map_err(|e| e.to_string())?;
+    }
+
+    if is_script_step_type(&step.step_type) {
+        for (sub_idx, sub_step) in step.failure_sub_workflow.iter().enumerate() {
+            insert_workflow_step_node(
+                conn,
+                workflow_id,
+                Some(node_id),
+                (sub_idx + 1) as i32,
+                sub_step,
+            )?;
+        }
     }
 
     if step.step_type == "create_pull_request"
@@ -787,6 +841,8 @@ mod tests {
             makefile_config: None,
             slack_notification: None,
             issue_update: None,
+            retry_limit: None,
+            failure_sub_workflow: Vec::new(),
         }
     }
 
@@ -822,6 +878,8 @@ mod tests {
                     makefile_config: None,
                     slack_notification: None,
                     issue_update: None,
+                    retry_limit: None,
+                    failure_sub_workflow: Vec::new(),
                 },
                 WorkflowStepInput {
                     step_type: "script".to_string(),
@@ -837,6 +895,8 @@ mod tests {
                     makefile_config: None,
                     slack_notification: None,
                     issue_update: None,
+                    retry_limit: None,
+                    failure_sub_workflow: Vec::new(),
                 },
             ],
         )
@@ -887,6 +947,8 @@ mod tests {
                     makefile_config: None,
                     slack_notification: None,
                     issue_update: None,
+                    retry_limit: None,
+                    failure_sub_workflow: Vec::new(),
                 },
                 WorkflowStepInput {
                     step_type: "ai_agent".to_string(),
@@ -910,6 +972,8 @@ mod tests {
                     makefile_config: None,
                     slack_notification: None,
                     issue_update: None,
+                    retry_limit: None,
+                    failure_sub_workflow: Vec::new(),
                 },
             ],
         )
@@ -1015,6 +1079,8 @@ mod tests {
                         skip_if_failed: false,
                         status_condition: "completed".to_string(),
                     }),
+                    retry_limit: None,
+                    failure_sub_workflow: Vec::new(),
                 },
                 WorkflowStepInput {
                     step_type: "js_script".to_string(),
@@ -1035,6 +1101,8 @@ mod tests {
                     makefile_config: None,
                     slack_notification: None,
                     issue_update: None,
+                    retry_limit: None,
+                    failure_sub_workflow: Vec::new(),
                 },
             ],
         )
@@ -1159,6 +1227,8 @@ mod tests {
                                     message_template: "Done: {prompt}".to_string(),
                                 }),
                                 issue_update: None,
+                                retry_limit: None,
+                                failure_sub_workflow: Vec::new(),
                             },
                             make_script_step_input(Some("Run Tests"), "pnpm test"),
                         ],
@@ -1179,6 +1249,8 @@ mod tests {
             makefile_config: None,
             slack_notification: None,
             issue_update: None,
+            retry_limit: None,
+            failure_sub_workflow: Vec::new(),
         };
 
         let created = create_workflow(
@@ -1257,6 +1329,8 @@ mod tests {
                 }),
                 slack_notification: None,
                 issue_update: None,
+                retry_limit: None,
+                failure_sub_workflow: Vec::new(),
             }],
         )
         .unwrap();
@@ -1306,6 +1380,8 @@ mod tests {
             makefile_config: None,
             slack_notification: None,
             issue_update: None,
+            retry_limit: None,
+            failure_sub_workflow: Vec::new(),
         };
 
         let manual_update_step = WorkflowStepInput {
@@ -1328,6 +1404,8 @@ mod tests {
             makefile_config: None,
             slack_notification: None,
             issue_update: None,
+            retry_limit: None,
+            failure_sub_workflow: Vec::new(),
         };
 
         let pr_step = WorkflowStepInput {
@@ -1359,6 +1437,8 @@ mod tests {
             makefile_config: None,
             slack_notification: None,
             issue_update: None,
+            retry_limit: None,
+            failure_sub_workflow: Vec::new(),
         };
 
         let created = create_workflow(
@@ -1395,5 +1475,134 @@ mod tests {
                 .agent,
             "claude"
         );
+    }
+
+    #[test]
+    fn create_and_list_workflow_round_trips_failure_sub_workflows_and_retry_limits() {
+        let base = crate::test_support::tempdir().unwrap();
+        let proj_dir = base.path().join("proj-failure-sub");
+        fs::create_dir_all(&proj_dir).unwrap();
+        let conn = Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+        let proj = add_project(&conn, proj_dir.to_str().unwrap()).unwrap();
+
+        let fix_step = WorkflowStepInput {
+            step_type: "ai_agent".to_string(),
+            label: Some("AI Fix".to_string()),
+            command: String::new(),
+            config: Some(AiAgentConfig {
+                agent: "claude".to_string(),
+                model: None,
+                effort: None,
+                permission_mode: "default".to_string(),
+                sandbox: false,
+                interactive: false,
+                prompt: "Fix failure:\n{script_output}".to_string(),
+            }),
+            github_config: None,
+            commit_push_config: None,
+            create_pr_config: None,
+            update_pr_description_config: None,
+            js_script_config: None,
+            js_install_config: None,
+            makefile_config: None,
+            slack_notification: Some(SlackNotificationConfig {
+                channel_id: "C999".to_string(),
+                message_template: "Fixed".to_string(),
+            }),
+            issue_update: None,
+            retry_limit: None,
+            failure_sub_workflow: Vec::new(),
+        };
+
+        let mut script_step = make_script_step_input(Some("Run Tests"), "cargo test");
+        script_step.retry_limit = Some(serde_json::json!(2));
+        script_step.failure_sub_workflow = vec![fix_step.clone()];
+
+        let js_step = WorkflowStepInput {
+            step_type: "js_script".to_string(),
+            label: Some("JS Lint".to_string()),
+            command: String::new(),
+            config: None,
+            github_config: None,
+            commit_push_config: None,
+            create_pr_config: None,
+            update_pr_description_config: None,
+            js_script_config: Some(JsScriptStepConfig {
+                package_manager: "pnpm".to_string(),
+                script: "lint".to_string(),
+                cwd: ".".to_string(),
+                args: String::new(),
+            }),
+            js_install_config: None,
+            makefile_config: None,
+            slack_notification: None,
+            issue_update: None,
+            retry_limit: None,
+            failure_sub_workflow: vec![fix_step.clone()],
+        };
+
+        let mk_step = WorkflowStepInput {
+            step_type: "makefile".to_string(),
+            label: Some("Make Check".to_string()),
+            command: String::new(),
+            config: None,
+            github_config: None,
+            commit_push_config: None,
+            create_pr_config: None,
+            update_pr_description_config: None,
+            js_script_config: None,
+            js_install_config: None,
+            makefile_config: Some(MakefileStepConfig {
+                makefile_path: "Makefile".to_string(),
+                target: "check".to_string(),
+                args: String::new(),
+            }),
+            slack_notification: None,
+            issue_update: None,
+            retry_limit: Some(serde_json::json!(4)),
+            failure_sub_workflow: vec![fix_step],
+        };
+
+        let created = create_workflow(
+            &conn,
+            proj.id,
+            "Failure Loop WF",
+            true,
+            "feat/{key}",
+            None,
+            &[script_step, js_step, mk_step],
+        )
+        .unwrap();
+
+        let listed = list_workflows_for_project(&conn, proj.id).unwrap();
+        assert_eq!(listed, vec![created.clone()]);
+
+        assert_eq!(created.steps[0].retry_limit, Some(2));
+        assert_eq!(created.steps[0].failure_sub_workflow.len(), 1);
+        assert_eq!(
+            created.steps[0].failure_sub_workflow[0]
+                .config
+                .as_ref()
+                .unwrap()
+                .prompt,
+            "Fix failure:\n{script_output}"
+        );
+        assert_eq!(
+            created.steps[0].failure_sub_workflow[0]
+                .slack_notification
+                .as_ref()
+                .unwrap()
+                .channel_id,
+            "C999"
+        );
+
+        // js_script defaulted to 3
+        assert_eq!(created.steps[1].retry_limit, Some(3));
+        assert_eq!(created.steps[1].failure_sub_workflow.len(), 1);
+
+        // makefile kept 4
+        assert_eq!(created.steps[2].retry_limit, Some(4));
+        assert_eq!(created.steps[2].failure_sub_workflow.len(), 1);
     }
 }

@@ -67,10 +67,15 @@ export class ProjectWorkflowsView {
     this.reviewTriggerNodes = page.getByTestId("workflow-review-trigger-node");
     this.reviewStepNodes = page.getByTestId("workflow-review-step-node");
     this.manualTriggerNodes = page.getByTestId("workflow-manual-trigger-node");
+    this.failureTriggerNodes = page.getByTestId(
+      "workflow-failure-trigger-node",
+    );
+    this.failureStepNodes = page.getByTestId("workflow-failure-step-node");
     this.addMainButton = page.getByTestId("workflow-add-node-main");
     this.addStepButtons = page.getByTestId("workflow-add-node-step");
     this.addReviewButtons = page.getByTestId("workflow-add-node-review");
     this.addManualButtons = page.getByTestId("workflow-add-node-manual");
+    this.addFailureButtons = page.getByTestId("workflow-add-node-failure");
     this.drawer = page.getByTestId("workflow-config-drawer");
     this.closeDrawerButton = page.getByRole("button", {
       name: "Close configuration drawer",
@@ -157,6 +162,16 @@ export class ProjectWorkflowsView {
     await this.nodeButton(this.manualTriggerNodes.nth(index)).click();
   }
 
+  async openFailureTriggerConfig(index = 0) {
+    await this.waitForCanvasSettled();
+    await this.nodeButton(this.failureTriggerNodes.nth(index)).click();
+  }
+
+  async openFailureStepConfig(index = 0) {
+    await this.waitForCanvasSettled();
+    await this.nodeButton(this.failureStepNodes.nth(index)).click();
+  }
+
   async closeDrawer() {
     await this.closeDrawerButton.click();
   }
@@ -185,6 +200,11 @@ export class ProjectWorkflowsView {
     await this.addManualButtons.nth(index).click();
   }
 
+  async openAddFailureDialog(index = 0) {
+    await this.waitForCanvasSettled();
+    await this.addFailureButtons.nth(index).click();
+  }
+
   async confirmAddOption(optionId) {
     await this.addDialogOption(optionId).click();
     await this.confirmAddButton.click();
@@ -203,6 +223,11 @@ export class ProjectWorkflowsView {
 
   async addSubWorkflowStep(stepType, index = 0) {
     await this.openAddReviewDialog(index);
+    await this.confirmAddOption(`step:${stepType}`);
+  }
+
+  async addFailureSubWorkflowStep(stepType, index = 0) {
+    await this.openAddFailureDialog(index);
     await this.confirmAddOption(`step:${stepType}`);
   }
 
