@@ -22,7 +22,13 @@ export const slackNotificationStep = Object.freeze({
     badgeVariant: BADGE_VARIANT.NOTIFY,
   }),
   FieldsComponent: SlackNotificationStepFields,
-  getFieldProps: () => ({}),
+  /**
+   * @param {Record<string, any>} [_context]
+   * @param {Record<string, any> | null} [project]
+   */
+  getFieldProps: (_context = {}, project = null) => ({
+    projectId: project?.id ?? null,
+  }),
   isValid,
   /** @param {Record<string, any>} step */
   summarize(step) {

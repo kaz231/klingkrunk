@@ -3,7 +3,7 @@
   import PlaceholderWarning from "./PlaceholderWarning.svelte";
   import { GITHUB_MCP_TOOLS, GITHUB_REVIEW_EVENTS } from "./stepSchema.js";
 
-  let { step, blackboardTree = [], onUpdate } = $props();
+  let { step, blackboardTree = [], projectId = null, onUpdate } = $props();
 
   function handleNumberInput(field, rawValue) {
     onUpdate({ [field]: rawValue === "" ? "" : Number(rawValue) });
@@ -87,6 +87,7 @@
         </label>
         <AddContextButton
           tree={blackboardTree}
+          {projectId}
           value={step.title}
           testId="add-context-gh-title"
           onAppend={(title) => onUpdate({ title })}
@@ -241,6 +242,7 @@
       </label>
       <AddContextButton
         tree={blackboardTree}
+        {projectId}
         value={step.body}
         testId="add-context-gh-body"
         onAppend={(body) => onUpdate({ body })}

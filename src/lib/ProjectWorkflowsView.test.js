@@ -23,6 +23,7 @@ const apiMocks = vi.hoisted(() => ({
   deleteProjectWorkflow: vi.fn(),
   detectCodingAgents: vi.fn(),
   listCodingAgentModels: vi.fn(),
+  listProjectBlackboardExamples: vi.fn(),
   listProjectPrTemplates: vi.fn(),
   listProjectRemoteBranches: vi.fn(),
   detectProjectTechnologies: vi.fn(),
@@ -36,6 +37,7 @@ vi.mock("./api/workflows.js", () => ({
   deleteProjectWorkflow: apiMocks.deleteProjectWorkflow,
   detectCodingAgents: apiMocks.detectCodingAgents,
   listCodingAgentModels: apiMocks.listCodingAgentModels,
+  listProjectBlackboardExamples: apiMocks.listProjectBlackboardExamples,
 }));
 
 vi.mock("./api/projects.js", () => ({
@@ -184,6 +186,7 @@ beforeEach(() => {
     steps: [],
   }));
   apiMocks.deleteProjectWorkflow.mockResolvedValue(undefined);
+  apiMocks.listProjectBlackboardExamples.mockResolvedValue({});
   apiMocks.detectCodingAgents.mockResolvedValue([
     { id: "claude", name: "Claude Code", path: "/usr/local/bin/claude" },
   ]);

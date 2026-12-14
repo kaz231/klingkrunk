@@ -20,12 +20,16 @@ export const updatePrDescriptionStep = Object.freeze({
     badgeVariant: BADGE_VARIANT.INFO,
   }),
   FieldsComponent: UpdatePrDescriptionStepFields,
-  /** @param {Record<string, any>} [context] */
-  getFieldProps: (context = {}) => ({
+  /**
+   * @param {Record<string, any>} [context]
+   * @param {Record<string, any> | null} [project]
+   */
+  getFieldProps: (context = {}, project = null) => ({
     detectedAgents: context.detectedAgents ?? [],
     llmModels: context.llmModels ?? [],
     agentModels: context.agentModels ?? {},
     remoteBranches: context.remoteBranches ?? [],
+    projectId: project?.id ?? null,
   }),
   isValid,
   /**

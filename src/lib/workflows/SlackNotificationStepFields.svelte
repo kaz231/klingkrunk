@@ -3,7 +3,7 @@
   import PlaceholderWarning from "./PlaceholderWarning.svelte";
   import * as schema from "./stepSchema.js";
 
-  let { step, blackboardTree = [], onUpdate } = $props();
+  let { step, blackboardTree = [], projectId = null, onUpdate } = $props();
 </script>
 
 <div class="space-y-ui-3">
@@ -34,6 +34,7 @@
       </label>
       <AddContextButton
         tree={blackboardTree}
+        {projectId}
         value={step.messageTemplate ?? ""}
         onAppend={(messageTemplate) => onUpdate?.({ messageTemplate })}
       />

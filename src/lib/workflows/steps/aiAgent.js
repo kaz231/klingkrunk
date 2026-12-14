@@ -22,10 +22,14 @@ export const aiAgentStep = Object.freeze({
     badgeVariant: BADGE_VARIANT.HIGHLIGHT,
   }),
   FieldsComponent: AiAgentStepFields,
-  /** @param {Record<string, any>} [context] */
-  getFieldProps: (context = {}) => ({
+  /**
+   * @param {Record<string, any>} [context]
+   * @param {Record<string, any> | null} [project]
+   */
+  getFieldProps: (context = {}, project = null) => ({
     detectedAgents: context.detectedAgents ?? [],
     agentModels: context.agentModels ?? {},
+    projectId: project?.id ?? null,
   }),
   isValid,
   /**

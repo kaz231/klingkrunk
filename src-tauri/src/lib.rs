@@ -714,6 +714,16 @@ fn list_project_workflows(
     db::list_workflows_for_project(&conn, project_id).map_err(|e| e.to_string())
 }
 
+#[tauri::command]
+fn list_project_blackboard_examples(
+    project_id: i64,
+    state: State<'_, DbState>,
+) -> Result<std::collections::BTreeMap<String, Vec<String>>, String> {
+    let _ipc_guard = crate::diagnostics::ipc_guard("list_project_blackboard_examples");
+    let conn = state.lock("list_project_blackboard_examples")?;
+    db::list_project_blackboard_examples(&conn, project_id).map_err(|e| e.to_string())
+}
+
 fn resolve_project_path(
     state: &State<'_, DbState>,
     project_id: i64,
@@ -1296,6 +1306,7 @@ pub fn run() {
             retry_task_workflow,
             trigger_manual_sub_workflow,
             list_project_workflows,
+            list_project_blackboard_examples,
             list_project_pr_templates,
             list_project_remote_branches,
             list_project_local_branches,

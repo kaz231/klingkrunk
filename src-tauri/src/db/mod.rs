@@ -11,7 +11,9 @@ mod telemetry;
 mod text;
 mod workflows;
 
-pub use blackboard::{get_task_blackboard, upsert_task_blackboard};
+pub use blackboard::{
+    get_task_blackboard, list_project_blackboard_examples, upsert_task_blackboard,
+};
 pub use connectors::{
     ConnectorRecord, delete_connector, get_connector, list_connectors_by_provider,
     list_github_connectors_with_project_counts, list_slack_connectors_with_project_counts,

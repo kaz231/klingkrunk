@@ -43,6 +43,7 @@
     baseBranch={form.baseBranch}
     remoteBranches={context.remoteBranches ?? []}
     blackboardTree={worktreeTree}
+    projectId={project?.id ?? null}
     onUpdate={onUpdateWorktree}
   />
 {:else if selected?.kind === SELECTED_NODE_KIND.STEP || selected?.kind === SELECTED_NODE_KIND.REVIEW_STEP || selected?.kind === SELECTED_NODE_KIND.CONFLICT_STEP || selected?.kind === SELECTED_NODE_KIND.MERGED_STEP || selected?.kind === SELECTED_NODE_KIND.MANUAL_STEP || selected?.kind === SELECTED_NODE_KIND.FAILURE_STEP}
@@ -90,6 +91,7 @@
     localKey={selected.step.localKey}
     slackNotification={selected.step.slackNotification}
     blackboardTree={slackBlackboardTree}
+    projectId={project?.id ?? null}
     onUpdate={(slackNotification) =>
       onUpdateStep?.(selected, { slackNotification })}
     onRemove={() => {

@@ -12,6 +12,7 @@
 
   let {
     tree = /** @type {BlackboardTreeNode[]} */ ([]),
+    projectId = /** @type {number | null} */ (null),
     value = "",
     ariaLabel = "Add context",
     testId = "add-context-button",
@@ -41,6 +42,7 @@
   <BlackboardContextDialog
     open={dialogOpen}
     {tree}
+    {projectId}
     onAdd={handleAdd}
     onClose={() => (dialogOpen = false)}
   />

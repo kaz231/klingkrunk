@@ -22,11 +22,15 @@ export const commitPushStep = Object.freeze({
     badgeVariant: BADGE_VARIANT.WARNING,
   }),
   FieldsComponent: CommitPushStepFields,
-  /** @param {Record<string, any>} [context] */
-  getFieldProps: (context = {}) => ({
+  /**
+   * @param {Record<string, any>} [context]
+   * @param {Record<string, any> | null} [project]
+   */
+  getFieldProps: (context = {}, project = null) => ({
     detectedAgents: context.detectedAgents ?? [],
     llmModels: context.llmModels ?? [],
     agentModels: context.agentModels ?? {},
+    projectId: project?.id ?? null,
   }),
   isValid,
   /** @param {Record<string, any>} step */

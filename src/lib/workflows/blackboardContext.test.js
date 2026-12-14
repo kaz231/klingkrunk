@@ -7,6 +7,8 @@ import {
   collectLeafPaths,
   findUnresolvedPlaceholders,
   formatBlackboardPlaceholder,
+  getBlackboardExamplesForPath,
+  normalizeBlackboardExamples,
   sanitizeStepName,
 } from "./blackboardContext.js";
 
@@ -188,5 +190,28 @@ describe("blackboardContext", () => {
         subTree,
       ),
     ).toEqual(["{steps.implement_1.output}"]);
+  });
+
+  it("normalizes blackboard example maps and filters non-empty examples up to limit", () => {
+    expect(normalizeBlackboardExamples(null)).toEqual({});
+    expect(normalizeBlackboardExamples(["not-a-map"])).toEqual({});
+    expect(normalizeBlackboardExamples("invalid")).toEqual({});
+
+    const validMap = {
+      "task.key": ["SF-1", "  ", "", 42, "SF-2", "SF-3", "SF-4"],
+      "workflow.pr_url": [],
+    };
+    expect(normalizeBlackboardExamples(validMap)).toBe(validMap);
+
+    expect(getBlackboardExamplesForPath(validMap, "task.key")).toEqual([
+      "SF-1",
+      "SF-2",
+      "SF-3",
+    ]);
+    expect(getBlackboardExamplesForPath(validMap, "workflow.pr_url")).toEqual(
+      [],
+    );
+    expect(getBlackboardExamplesForPath(validMap, "missing.key")).toEqual([]);
+    expect(getBlackboardExamplesForPath(null, "task.key")).toEqual([]);
   });
 });

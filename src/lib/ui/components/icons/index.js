@@ -11,3 +11,4 @@ export { default as IssueSpecIcon } from "./IssueSpecIcon.svelte";
 export { default as ListBulletIcon } from "./ListBulletIcon.svelte";
 export { default as RefreshIcon } from "./RefreshIcon.svelte";
 export { default as SearchIcon } from "./SearchIcon.svelte";
+export { default as SpectacleIcon } from "./SpectacleIcon.svelte";

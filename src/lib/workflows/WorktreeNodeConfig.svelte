@@ -9,6 +9,7 @@
     baseBranch = "",
     remoteBranches = [],
     blackboardTree = [],
+    projectId = null,
     onUpdate,
   } = $props();
 
@@ -37,6 +38,7 @@
       </label>
       <AddContextButton
         tree={blackboardTree}
+        {projectId}
         value={branchTemplate}
         onAppend={(next) => onUpdate?.({ branchTemplate: next })}
       />

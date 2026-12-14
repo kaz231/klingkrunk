@@ -15,6 +15,7 @@
     localKey,
     slackNotification,
     blackboardTree = [],
+    projectId = null,
     onUpdate,
     onRemove,
   } = $props();
@@ -70,6 +71,7 @@
       </label>
       <AddContextButton
         tree={blackboardTree}
+        {projectId}
         value={slackNotification.messageTemplate}
         onAppend={(messageTemplate) =>
           onUpdate?.({
