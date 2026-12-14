@@ -206,23 +206,35 @@ mod tests {
 
     #[test]
     fn antigravity_read_only_args_produces_valid_sandboxed_settings() {
-        for (allow_scripts, expected_perm) in
-            [(true, "proceed-in-sandbox"), (false, "request-review")]
-        {
-            let args = antigravity_read_only_args(allow_scripts);
-            assert_eq!(args[0], "--sandbox");
-            assert_eq!(args[1], "--settings");
-            let parsed: serde_json::Value = serde_json::from_str(args[2]).unwrap();
-            assert_eq!(parsed["agentMode"], "");
-            assert_eq!(parsed["toolPermission"], expected_perm);
-            assert_eq!(
-                parsed["permissions"]["allow"],
-                serde_json::json!(["read_file(*)"])
-            );
-            assert_eq!(
-                parsed["permissions"]["deny"],
-                serde_json::json!(["write_file(*)"])
-            );
-        }
+        let with_scripts = antigravity_read_only_args(true);
+        assert_eq!(with_scripts[0], "--sandbox");
+        assert_eq!(with_scripts[1], "--settings");
+        let parsed_with_scripts: serde_json::Value = serde_json::from_str(with_scripts[2]).unwrap();
+        assert_eq!(parsed_with_scripts["agentMode"], "");
+        assert_eq!(parsed_with_scripts["toolPermission"], "proceed-in-sandbox");
+        assert_eq!(
+            parsed_with_scripts["permissions"]["allow"],
+            serde_json::json!(["read_file(*)"])
+        );
+        assert_eq!(
+            parsed_with_scripts["permissions"]["deny"],
+            serde_json::json!(["write_file(*)"])
+        );
+
+        let without_scripts = antigravity_read_only_args(false);
+        assert_eq!(without_scripts[0], "--sandbox");
+        assert_eq!(without_scripts[1], "--settings");
+        let parsed_without_scripts: serde_json::Value =
+            serde_json::from_str(without_scripts[2]).unwrap();
+        assert_eq!(parsed_without_scripts["agentMode"], "");
+        assert_eq!(parsed_without_scripts["toolPermission"], "request-review");
+        assert_eq!(
+            parsed_without_scripts["permissions"]["allow"],
+            serde_json::json!(["read_file(*)"])
+        );
+        assert_eq!(
+            parsed_without_scripts["permissions"]["deny"],
+            serde_json::json!(["write_file(*)"])
+        );
     }
 }

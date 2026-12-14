@@ -196,10 +196,11 @@ pub(crate) fn build_antigravity_oneshot_args(prompt: &str, model: Option<&str>) 
         "--output-format".to_string(),
         "json".to_string(),
     ];
-    // Commit-summary and PR-description oneshot prompts do not need script execution,
-    // so keep commands gated while allowing file reads and blocking writes/plan mode.
+    // Non-interactive `-p` oneshot runs fail with `denied_actions: [Bash]` when
+    // `toolPermission` is `"request-review"`, so run inside `--sandbox` with
+    // `"proceed-in-sandbox"` while keeping `write_file(*)` denied.
     args.extend(
-        antigravity_read_only_args(false)
+        antigravity_read_only_args(true)
             .into_iter()
             .map(str::to_string),
     );
@@ -210,20 +211,18 @@ pub(crate) fn build_antigravity_oneshot_args(prompt: &str, model: Option<&str>) 
     args
 }
 
-pub(crate) fn run_antigravity_oneshot_prompt(
+pub(crate) fn run_antigravity_oneshot_prompt_with_binary(
     runner: &WorkflowRunner,
     task_id: i64,
     step_key: &str,
     worktree_path: &str,
     model: Option<&str>,
     prompt: &str,
+    binary: &Path,
 ) -> Result<String, String> {
-    let binary = resolve_antigravity_binary().ok_or_else(|| {
-        "Antigravity CLI (`agy`) was not found in PATH or standard install directories.".to_string()
-    })?;
-    let path_env = augmented_path_env(&binary);
+    let path_env = augmented_path_env(binary);
 
-    let mut cmd = Command::new(&binary);
+    let mut cmd = Command::new(binary);
     cmd.current_dir(worktree_path)
         .env("PATH", path_env)
         .args(build_antigravity_oneshot_args(prompt, model))
@@ -259,6 +258,28 @@ pub(crate) fn run_antigravity_oneshot_prompt(
         runner.events.emit_telemetry_updated(telemetry);
     }
     Ok(parsed.text)
+}
+
+pub(crate) fn run_antigravity_oneshot_prompt(
+    runner: &WorkflowRunner,
+    task_id: i64,
+    step_key: &str,
+    worktree_path: &str,
+    model: Option<&str>,
+    prompt: &str,
+) -> Result<String, String> {
+    let binary = resolve_antigravity_binary().ok_or_else(|| {
+        "Antigravity CLI (`agy`) was not found in PATH or standard install directories.".to_string()
+    })?;
+    run_antigravity_oneshot_prompt_with_binary(
+        runner,
+        task_id,
+        step_key,
+        worktree_path,
+        model,
+        prompt,
+        &binary,
+    )
 }
 
 #[derive(Debug, Deserialize)]
@@ -653,10 +674,11 @@ mod tests {
     }
 
     #[test]
-    fn build_antigravity_oneshot_args_uses_read_only_without_scripts() {
-        let expected_ro = antigravity_read_only_args(false);
+    fn build_antigravity_oneshot_args_allows_sandboxed_scripts_and_denies_writes() {
+        let expected_ro = antigravity_read_only_args(true);
+        let args = build_antigravity_oneshot_args("Summarize diff", Some("gemini-4-neon-medium"));
         assert_eq!(
-            build_antigravity_oneshot_args("Summarize diff", Some("gemini-4-neon-medium")),
+            args,
             vec![
                 "-p",
                 "Summarize diff",
@@ -669,6 +691,19 @@ mod tests {
                 "gemini-4-neon-medium",
             ]
         );
+        assert!(args.iter().any(|a| a == "--sandbox"));
+        let settings_idx = args.iter().position(|a| a == "--settings").unwrap();
+        let settings: serde_json::Value = serde_json::from_str(&args[settings_idx + 1]).unwrap();
+        assert_eq!(settings["toolPermission"], "proceed-in-sandbox");
+        assert_eq!(
+            settings["permissions"]["allow"],
+            serde_json::json!(["read_file(*)"])
+        );
+        assert_eq!(
+            settings["permissions"]["deny"],
+            serde_json::json!(["write_file(*)"])
+        );
+
         assert_eq!(
             build_antigravity_oneshot_args("Summarize diff", Some("   ")),
             vec![
@@ -681,6 +716,84 @@ mod tests {
                 expected_ro[2],
             ]
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn run_antigravity_oneshot_prompt_passes_sandboxed_args_and_reports_denied_actions() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = crate::test_support::tempdir().unwrap();
+        let script_path = dir.path().join("mock-agy.sh");
+        let args_log = dir.path().join("args.txt");
+        let script = format!(
+            r#"#!/bin/sh
+printf '%s\n' "$@" > "{args_log}"
+printf '%s\n' '{{"conversation_id":"conv-ok","status":"SUCCESS","response":"feat: ok"}}'
+"#,
+            args_log = args_log.display()
+        );
+        std::fs::write(&script_path, script).unwrap();
+        let mut perms = std::fs::metadata(&script_path).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&script_path, perms).unwrap();
+
+        let h = build_test_runner_harness();
+        let task_id = {
+            let conn = h.conn.lock().unwrap();
+            seed_setup_test_task(&conn).id
+        };
+
+        let result = super::run_antigravity_oneshot_prompt_with_binary(
+            &h.runner,
+            task_id,
+            "workflow_step_1",
+            dir.path().to_str().unwrap(),
+            Some("gemini-4-neon-medium"),
+            "Summarize PR",
+            &script_path,
+        )
+        .unwrap();
+        assert_eq!(result, "feat: ok");
+
+        let recorded = std::fs::read_to_string(&args_log).unwrap();
+        let lines: Vec<&str> = recorded.lines().collect();
+        assert_eq!(
+            lines[0..4],
+            ["-p", "Summarize PR", "--output-format", "json"]
+        );
+        assert_eq!(lines[4], "--sandbox");
+        assert_eq!(lines[5], "--settings");
+        let settings: serde_json::Value = serde_json::from_str(lines[6]).unwrap();
+        assert_eq!(settings["toolPermission"], "proceed-in-sandbox");
+        assert_eq!(
+            settings["permissions"]["deny"],
+            serde_json::json!(["write_file(*)"])
+        );
+        assert_eq!(lines[7..9], ["--model", "gemini-4-neon-medium"]);
+
+        let denied_script_path = dir.path().join("mock-agy-denied.sh");
+        let denied_script = r#"#!/bin/sh
+printf '%s\n' '{"conversation_id":"conv-denied","status":"SUCCESS","response":"","denied_actions":[{"action":"write_file","display_name":"Write File"}]}'
+"#;
+        std::fs::write(&denied_script_path, denied_script).unwrap();
+        let mut denied_perms = std::fs::metadata(&denied_script_path)
+            .unwrap()
+            .permissions();
+        denied_perms.set_mode(0o755);
+        std::fs::set_permissions(&denied_script_path, denied_perms).unwrap();
+
+        let err = super::run_antigravity_oneshot_prompt_with_binary(
+            &h.runner,
+            task_id,
+            "workflow_step_1",
+            dir.path().to_str().unwrap(),
+            Some("gemini-4-neon-medium"),
+            "Summarize PR",
+            &denied_script_path,
+        )
+        .unwrap_err();
+        assert!(err.contains("denied in non-interactive mode: Write File"));
     }
 
     #[test]

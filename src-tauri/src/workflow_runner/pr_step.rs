@@ -1,5 +1,7 @@
 use super::TaskPrUpdatedEvent;
-use super::antigravity::run_antigravity_oneshot_prompt;
+use super::antigravity::{
+    run_antigravity_oneshot_prompt, run_antigravity_oneshot_prompt_with_binary,
+};
 use super::blackboard::Blackboard;
 use super::claude::run_claude_oneshot_prompt;
 use super::engine::{WorkflowExecutionStep, WorkflowRunner};
@@ -93,6 +95,7 @@ fn run_oneshot_ai_prompt(
     system_prompt: &str,
     user_prompt: &str,
     json_schema: Option<&serde_json::Value>,
+    antigravity_binary: Option<&std::path::Path>,
 ) -> Result<String, String> {
     match agent {
         AGENT_ID_LOCAL => match json_schema {
@@ -124,14 +127,25 @@ fn run_oneshot_ai_prompt(
         }
         AGENT_ID_ANTIGRAVITY => {
             let combined = format!("{system_prompt}\n\n{user_prompt}");
-            run_antigravity_oneshot_prompt(
-                runner,
-                task_id,
-                step_key,
-                worktree_path,
-                model,
-                &combined,
-            )
+            match antigravity_binary {
+                Some(binary) => run_antigravity_oneshot_prompt_with_binary(
+                    runner,
+                    task_id,
+                    step_key,
+                    worktree_path,
+                    model,
+                    &combined,
+                    binary,
+                ),
+                None => run_antigravity_oneshot_prompt(
+                    runner,
+                    task_id,
+                    step_key,
+                    worktree_path,
+                    model,
+                    &combined,
+                ),
+            }
         }
         other => Err(format!("Unsupported AI agent for {step_label}: {other}")),
     }
@@ -164,6 +178,32 @@ pub(crate) fn run_create_pr_step_with_repo_detector<F>(
     cfg: &workflow_spec::CreatePullRequestStepConfig,
     imported_diff_snapshot: &mut Option<String>,
     detect_owner_repo: F,
+) -> bool
+where
+    F: FnOnce(&str) -> Option<(String, String)>,
+{
+    run_create_pr_step_inner(
+        runner,
+        task_id,
+        item,
+        worktree_path,
+        cfg,
+        imported_diff_snapshot,
+        detect_owner_repo,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_create_pr_step_inner<F>(
+    runner: &WorkflowRunner,
+    task_id: i64,
+    item: &WorkflowExecutionStep,
+    worktree_path: &str,
+    cfg: &workflow_spec::CreatePullRequestStepConfig,
+    imported_diff_snapshot: &mut Option<String>,
+    detect_owner_repo: F,
+    antigravity_binary: Option<&std::path::Path>,
 ) -> bool
 where
     F: FnOnce(&str) -> Option<(String, String)>,
@@ -322,6 +362,7 @@ where
             system_prompt,
             &active_user_prompt,
             Some(&pr_schema),
+            antigravity_binary,
         ) {
             Ok(text) => text,
             Err(err) => return fail(&format!("Failed to generate PR content: {err}")),
@@ -419,6 +460,17 @@ pub(crate) fn run_update_pr_description_step(
     item: &WorkflowExecutionStep,
     worktree_path: &str,
     cfg: &workflow_spec::UpdatePrDescriptionStepConfig,
+) -> bool {
+    run_update_pr_description_step_inner(runner, task_id, item, worktree_path, cfg, None)
+}
+
+fn run_update_pr_description_step_inner(
+    runner: &WorkflowRunner,
+    task_id: i64,
+    item: &WorkflowExecutionStep,
+    worktree_path: &str,
+    cfg: &workflow_spec::UpdatePrDescriptionStepConfig,
+    antigravity_binary: Option<&std::path::Path>,
 ) -> bool {
     let fail = |msg: &str| {
         runner.emit_and_append_log(task_id, &item.step_key, &format!("{msg}\n"));
@@ -562,6 +614,7 @@ pub(crate) fn run_update_pr_description_step(
         system_prompt,
         &user_prompt,
         None,
+        antigravity_binary,
     ) {
         Ok(text) => text,
         Err(err) => return fail(&format!("Failed to generate updated PR description: {err}")),
@@ -653,7 +706,10 @@ mod tests {
     use super::super::TaskPrUpdatedEvent;
     use super::super::engine::WorkflowExecutionStep;
     use super::super::test_fixtures::{build_test_runner_harness, seed_setup_test_task_with_path};
-    use super::{AGENT_ID_LOCAL, run_create_pr_step_with_repo_detector};
+    use super::{
+        AGENT_ID_ANTIGRAVITY, AGENT_ID_LOCAL, run_create_pr_step_inner,
+        run_create_pr_step_with_repo_detector, run_update_pr_description_step_inner,
+    };
     use crate::{db, git, workflow_spec};
     use std::path::Path;
     use std::sync::atomic::Ordering;
@@ -1476,5 +1532,195 @@ mod tests {
         let raw_bb = db::get_task_blackboard(&conn, task_id).unwrap().unwrap();
         let bb = crate::workflow_runner::Blackboard::from_json(&raw_bb).unwrap();
         assert_eq!(bb.workflow.pr_url, "https://github.com/acme/web/pull/42");
+    }
+
+    #[cfg(unix)]
+    fn write_mock_agy_oneshot_script(
+        dir: &Path,
+        name: &str,
+        response_json_escaped: &str,
+    ) -> (std::path::PathBuf, std::path::PathBuf) {
+        use std::os::unix::fs::PermissionsExt;
+
+        let script_path = dir.join(name);
+        let args_log = dir.join(format!("{name}.args.txt"));
+        let script = format!(
+            r#"#!/bin/sh
+printf '%s\n' "$@" > "{args_log}"
+has_sandbox=0
+has_proceed=0
+has_deny_write=0
+has_request_review=0
+for arg in "$@"; do
+  case "$arg" in
+    --sandbox) has_sandbox=1 ;;
+    *request-review*) has_request_review=1 ;;
+    *proceed-in-sandbox*) has_proceed=1 ;;
+  esac
+  case "$arg" in
+    *'write_file(*)'*) has_deny_write=1 ;;
+  esac
+done
+if [ "$has_request_review" -eq 1 ]; then
+  printf '%s\n' '{{"conversation_id":"conv-denied","status":"SUCCESS","response":"","denied_actions":[{{"action":"command","display_name":"Bash"}}]}}'
+  exit 0
+fi
+if [ "$has_sandbox" -eq 1 ] && [ "$has_proceed" -eq 1 ] && [ "$has_deny_write" -eq 1 ]; then
+  printf '%s\n' '{{"conversation_id":"conv-agy-pr","status":"SUCCESS","response":"{response}"}}'
+  exit 0
+fi
+printf '%s\n' '{{"status":"ERROR","error":"missing expected sandbox/settings flags"}}'
+"#,
+            args_log = args_log.display(),
+            response = response_json_escaped,
+        );
+        std::fs::write(&script_path, script).unwrap();
+        let mut perms = std::fs::metadata(&script_path).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&script_path, perms).unwrap();
+        (script_path, args_log)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn create_pr_and_update_pr_description_with_antigravity_succeed_without_bash_denial() {
+        let h = build_test_runner_harness();
+        let (tmp, work, task_id) = setup_create_pr_test_repo(&h);
+
+        // 1. Create Pull Request with Antigravity
+        let (mut create_cfg, mut create_item) = make_create_pr_step_config(None);
+        create_cfg.agent = AGENT_ID_ANTIGRAVITY.to_string();
+        create_cfg.model = Some("gemini-4-neon-medium".to_string());
+        create_item.create_pr_config = Some(create_cfg.clone());
+
+        let (create_bin, create_args_log) = write_mock_agy_oneshot_script(
+            tmp.path(),
+            "mock-agy-create-pr.sh",
+            r#"{\"title\":\"feat: antigravity pr\",\"summary\":\"Generated without bash denial\"}"#,
+        );
+        let mut imported_diff = None;
+        let ok = run_create_pr_step_inner(
+            &h.runner,
+            task_id,
+            &create_item,
+            work.to_str().unwrap(),
+            &create_cfg,
+            &mut imported_diff,
+            |_| Some(("acme".to_string(), "web".to_string())),
+            Some(&create_bin),
+        );
+        assert!(ok);
+
+        let create_calls = h.mcp.create_pr_calls.lock().unwrap();
+        assert_eq!(create_calls.len(), 1);
+        assert_eq!(create_calls[0].0, "feat: antigravity pr");
+        assert_eq!(
+            create_calls[0].1,
+            "# feat: antigravity pr\n\nGenerated without bash denial"
+        );
+        drop(create_calls);
+
+        let create_args = std::fs::read_to_string(&create_args_log).unwrap();
+        assert!(create_args.contains("--sandbox"));
+        assert!(create_args.contains("proceed-in-sandbox"));
+        assert!(create_args.contains("write_file(*)"));
+        assert!(!create_args.contains("request-review"));
+
+        // 2. Update PR Description with Antigravity
+        {
+            let conn = h.conn.lock().unwrap();
+            db::update_task_pr_url(&conn, task_id, "https://github.com/acme/web/pull/100").unwrap();
+            db::upsert_task_step_with_config(
+                &conn,
+                task_id,
+                "review_1_step_2",
+                workflow_spec::STEP_TYPE_UPDATE_PR_DESCRIPTION,
+                "Update PR Description",
+                "in_progress",
+                Some("Update PR Description (Antigravity)"),
+                "",
+                None,
+                true,
+                false,
+            )
+            .unwrap();
+        }
+        *h.mcp.pr_metadata_result.lock().unwrap() =
+            Ok(crate::github_mcp::GithubPullRequestMetadata {
+                html_url: "https://github.com/acme/web/pull/100".to_string(),
+                title: "feat: antigravity pr".to_string(),
+                body: "Old body".to_string(),
+                base_ref: "main".to_string(),
+                head_ref: "feat/pr-step".to_string(),
+                state: "open".to_string(),
+            });
+        *h.mcp.update_pr_body_result.lock().unwrap() =
+            Ok("https://github.com/acme/web/pull/100".to_string());
+
+        let update_cfg = workflow_spec::UpdatePrDescriptionStepConfig {
+            prompt: "Refresh PR body".to_string(),
+            agent: AGENT_ID_ANTIGRAVITY.to_string(),
+            model: Some("gemini-4-neon-medium".to_string()),
+            effort: None,
+            base_branch: Some("main".to_string()),
+        };
+        let update_item = WorkflowExecutionStep {
+            step_key: "review_1_step_2".to_string(),
+            step_type: workflow_spec::STEP_TYPE_UPDATE_PR_DESCRIPTION.to_string(),
+            title: "Update PR Description".to_string(),
+            command: "Update PR Description (Antigravity)".to_string(),
+            agent_config: None,
+            github_config: None,
+            commit_push_config: None,
+            create_pr_config: None,
+            update_pr_description_config: Some(update_cfg.clone()),
+            js_script_config: None,
+            js_install_config: None,
+            makefile_config: None,
+            mergeability_check_config: None,
+            slack_notification: None,
+            issue_update: None,
+            retry_limit: workflow_spec::DEFAULT_SCRIPT_RETRY_LIMIT,
+            failure_sub_workflow: Vec::new(),
+        };
+
+        let (update_bin, update_args_log) = write_mock_agy_oneshot_script(
+            tmp.path(),
+            "mock-agy-update-pr.sh",
+            "## Summary\\nUpdated by Antigravity without bash denial",
+        );
+        let ok_update = run_update_pr_description_step_inner(
+            &h.runner,
+            task_id,
+            &update_item,
+            work.to_str().unwrap(),
+            &update_cfg,
+            Some(&update_bin),
+        );
+        assert!(ok_update);
+
+        let update_calls = h.mcp.update_pr_body_calls.lock().unwrap();
+        assert_eq!(update_calls.len(), 1);
+        assert_eq!(
+            update_calls[0].4,
+            "## Summary\nUpdated by Antigravity without bash denial"
+        );
+        drop(update_calls);
+
+        let update_args = std::fs::read_to_string(&update_args_log).unwrap();
+        assert!(update_args.contains("--sandbox"));
+        assert!(update_args.contains("proceed-in-sandbox"));
+        assert!(update_args.contains("write_file(*)"));
+        assert!(!update_args.contains("request-review"));
+
+        let conn = h.conn.lock().unwrap();
+        let create_step = db::get_task_step(&conn, task_id, "workflow_step_1")
+            .unwrap()
+            .unwrap();
+        assert_eq!(create_step.status, "completed");
+        let update_step = db::get_task_step(&conn, task_id, "review_1_step_2")
+            .unwrap()
+            .unwrap();
+        assert_eq!(update_step.status, "completed");
     }
 }
