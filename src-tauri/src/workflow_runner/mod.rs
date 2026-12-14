@@ -332,7 +332,8 @@ pub use antigravity::run_antigravity_step_with_binary;
 #[allow(unused_imports)]
 pub use blackboard::{
     Blackboard, BlackboardError, BlackboardStepRecord, CODE_REVIEW_EVENT_KEY_PREFIX,
-    CodeReviewEventRecord, DEFAULT_STEP_KEY_PREFIX, PR_CONFLICT_EVENT_KEY_PREFIX,
+    CodeReviewEventRecord, DEFAULT_STEP_KEY_PREFIX, FAILURE_EVENT_KEY_PREFIX, FailureEventRecord,
+    MANUAL_EVENT_KEY_PREFIX, ManualEventRecord, PR_CONFLICT_EVENT_KEY_PREFIX,
     PR_MERGED_EVENT_KEY_PREFIX, PrConflictEventRecord, PrMergedEventRecord, STEPS_NAMESPACE_PREFIX,
     StepBlackboardPath, StepRecord, TaskContext, WorkflowContext, sanitize_step_name,
 };

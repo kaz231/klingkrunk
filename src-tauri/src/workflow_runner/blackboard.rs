@@ -8,6 +8,36 @@ pub const STEPS_NAMESPACE_PREFIX: &str = "steps.";
 pub const PR_CONFLICT_EVENT_KEY_PREFIX: &str = "pr_conflict_event";
 pub const PR_MERGED_EVENT_KEY_PREFIX: &str = "pr_merged_event";
 pub const CODE_REVIEW_EVENT_KEY_PREFIX: &str = "code_review_event";
+pub const MANUAL_EVENT_KEY_PREFIX: &str = "manual_event";
+pub const FAILURE_EVENT_KEY_PREFIX: &str = "failure_event";
+
+pub const EVENT_KEY_PREFIXES: [&str; 5] = [
+    PR_CONFLICT_EVENT_KEY_PREFIX,
+    PR_MERGED_EVENT_KEY_PREFIX,
+    CODE_REVIEW_EVENT_KEY_PREFIX,
+    MANUAL_EVENT_KEY_PREFIX,
+    FAILURE_EVENT_KEY_PREFIX,
+];
+
+/// Returns `true` when `key` is one of the canonical unnumbered sub-workflow event key prefixes.
+pub fn is_event_key_prefix(key: &str) -> bool {
+    EVENT_KEY_PREFIXES.contains(&key)
+}
+
+/// Parses the 1-based numeric ordinal from a `<prefix>_<digits>` event key.
+pub fn parse_numbered_event_ordinal(key: &str, prefix: &str) -> Option<usize> {
+    let suffix = key.strip_prefix(prefix)?.strip_prefix('_')?;
+    if suffix.is_empty() || !suffix.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let ordinal = suffix.parse::<usize>().ok()?;
+    (ordinal >= 1).then_some(ordinal)
+}
+
+/// Returns `true` when `key` matches `<prefix>_<digits>` (1-based numbered event key).
+pub fn is_numbered_event_key_for_prefix(key: &str, prefix: &str) -> bool {
+    parse_numbered_event_ordinal(key, prefix).is_some()
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BlackboardError {
@@ -118,36 +148,15 @@ pub struct PrConflictEventRecord {
     pub status: String,
 }
 
-#[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
-pub struct PrMergedEventRecord {}
-
-impl<'de> Deserialize<'de> for PrMergedEventRecord {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        struct EmptyObjectVisitor;
-
-        impl<'de> serde::de::Visitor<'de> for EmptyObjectVisitor {
-            type Value = PrMergedEventRecord;
-
-            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-                formatter.write_str("an empty JSON object")
-            }
-
-            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
-            where
-                A: serde::de::MapAccess<'de>,
-            {
-                if let Some(key) = map.next_key::<String>()? {
-                    return Err(serde::de::Error::unknown_field(&key, &[]));
-                }
-                Ok(PrMergedEventRecord {})
-            }
-        }
-
-        deserializer.deserialize_map(EmptyObjectVisitor)
-    }
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct PrMergedEventRecord {
+    #[serde(default)]
+    pub source_branch: String,
+    #[serde(default)]
+    pub target_branch: String,
+    #[serde(default)]
+    pub pr_title: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -156,16 +165,33 @@ pub struct CodeReviewEventRecord {
     pub output: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ManualEventRecord {
+    pub prompt: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct FailureEventRecord {
+    pub output: String,
+}
+
 /// Polymorphic entry stored under `Blackboard::steps`.
-/// Variant declaration order + `deny_unknown_fields` on each struct ensures `{}` (`PrMerged`),
-/// `{"output"}` (`CodeReview`), `{"target_branch", "status"}` (`PrConflict`), and
-/// `{"name", "output"}` (`Step`) round-trip unambiguously.
+/// Variant declaration order + `deny_unknown_fields` on each struct ensures
+/// `{"name", "output"}` (`Step`), `{"target_branch", "status"}` (`PrConflict`),
+/// `{"output"}` (`CodeReview`), `{"prompt"}` (`Manual`), and
+/// `{"source_branch", "target_branch", "pr_title"}` or legacy `{}` (`PrMerged`)
+/// deserialize unambiguously. `Blackboard::steps` additionally uses key-prefix
+/// disambiguation so `failure_event_<n>` (`{"output"}`) round-trips as `Failure`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(untagged)]
 pub enum BlackboardStepRecord {
     Step(StepRecord),
     PrConflict(PrConflictEventRecord),
     CodeReview(CodeReviewEventRecord),
+    Manual(ManualEventRecord),
+    Failure(FailureEventRecord),
     PrMerged(PrMergedEventRecord),
 }
 
@@ -198,6 +224,20 @@ impl BlackboardStepRecord {
         }
     }
 
+    pub fn as_manual(&self) -> Option<&ManualEventRecord> {
+        match self {
+            Self::Manual(rec) => Some(rec),
+            _ => None,
+        }
+    }
+
+    pub fn as_failure(&self) -> Option<&FailureEventRecord> {
+        match self {
+            Self::Failure(rec) => Some(rec),
+            _ => None,
+        }
+    }
+
     /// Resolves a dot-path leaf field name on this step/event record.
     pub fn resolve_field(&self, field: &str) -> Option<&str> {
         match (self, field) {
@@ -205,7 +245,12 @@ impl BlackboardStepRecord {
             (Self::Step(rec), "output") => Some(rec.output.as_str()),
             (Self::PrConflict(rec), "target_branch") => Some(rec.target_branch.as_str()),
             (Self::PrConflict(rec), "status") => Some(rec.status.as_str()),
+            (Self::PrMerged(rec), "source_branch") => Some(rec.source_branch.as_str()),
+            (Self::PrMerged(rec), "target_branch") => Some(rec.target_branch.as_str()),
+            (Self::PrMerged(rec), "pr_title") => Some(rec.pr_title.as_str()),
             (Self::CodeReview(rec), "output") => Some(rec.output.as_str()),
+            (Self::Manual(rec), "prompt") => Some(rec.prompt.as_str()),
+            (Self::Failure(rec), "output") => Some(rec.output.as_str()),
             _ => None,
         }
     }
@@ -235,10 +280,45 @@ impl From<CodeReviewEventRecord> for BlackboardStepRecord {
     }
 }
 
+impl From<ManualEventRecord> for BlackboardStepRecord {
+    fn from(value: ManualEventRecord) -> Self {
+        Self::Manual(value)
+    }
+}
+
+impl From<FailureEventRecord> for BlackboardStepRecord {
+    fn from(value: FailureEventRecord) -> Self {
+        Self::Failure(value)
+    }
+}
+
+fn deserialize_steps_map<'de, D>(
+    deserializer: D,
+) -> Result<BTreeMap<String, BlackboardStepRecord>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw: BTreeMap<String, serde_json::Value> = BTreeMap::deserialize(deserializer)?;
+    let mut out = BTreeMap::new();
+    for (key, value) in raw {
+        let record = if is_numbered_event_key_for_prefix(&key, FAILURE_EVENT_KEY_PREFIX)
+            && let Ok(failure) = serde_json::from_value::<FailureEventRecord>(value.clone())
+        {
+            BlackboardStepRecord::Failure(failure)
+        } else {
+            serde_json::from_value::<BlackboardStepRecord>(value)
+                .map_err(serde::de::Error::custom)?
+        };
+        out.insert(key, record);
+    }
+    Ok(out)
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Blackboard {
     pub workflow: WorkflowContext,
     pub task: TaskContext,
+    #[serde(deserialize_with = "deserialize_steps_map")]
     pub steps: BTreeMap<String, BlackboardStepRecord>,
 }
 
@@ -361,9 +441,21 @@ impl Blackboard {
     }
 
     /// Allocates the next 1-based `pr_merged_event_<number>` key under `steps`,
-    /// writes an empty `{}` event record, and returns the allocated key.
-    pub fn record_pr_merged_event(&mut self) -> Result<String, BlackboardError> {
-        self.record_entry(PR_MERGED_EVENT_KEY_PREFIX, PrMergedEventRecord {})
+    /// writes the merged PR event record, and returns the allocated key.
+    pub fn record_pr_merged_event(
+        &mut self,
+        source_branch: impl Into<String>,
+        target_branch: impl Into<String>,
+        pr_title: impl Into<String>,
+    ) -> Result<String, BlackboardError> {
+        self.record_entry(
+            PR_MERGED_EVENT_KEY_PREFIX,
+            PrMergedEventRecord {
+                source_branch: source_branch.into(),
+                target_branch: target_branch.into(),
+                pr_title: pr_title.into(),
+            },
+        )
     }
 
     /// Allocates the next 1-based `code_review_event_<number>` key under `steps`,
@@ -378,6 +470,45 @@ impl Blackboard {
                 output: output.into(),
             },
         )
+    }
+
+    /// Allocates the next 1-based `manual_event_<number>` key under `steps`,
+    /// writes the manual input prompt record, and returns the allocated key.
+    pub fn record_manual_event(
+        &mut self,
+        prompt: impl Into<String>,
+    ) -> Result<String, BlackboardError> {
+        self.record_entry(
+            MANUAL_EVENT_KEY_PREFIX,
+            ManualEventRecord {
+                prompt: prompt.into(),
+            },
+        )
+    }
+
+    /// Allocates the next 1-based `failure_event_<number>` key under `steps`,
+    /// writes the complete failure output record, and returns the allocated key.
+    pub fn record_failure_event(
+        &mut self,
+        output: impl Into<String>,
+    ) -> Result<String, BlackboardError> {
+        self.record_entry(
+            FAILURE_EVENT_KEY_PREFIX,
+            FailureEventRecord {
+                output: output.into(),
+            },
+        )
+    }
+
+    /// Returns the highest-numbered `<prefix>_<n>` event key recorded under `steps`.
+    pub fn latest_event_key(&self, prefix: &str) -> Option<&str> {
+        self.steps
+            .keys()
+            .filter_map(|key| {
+                parse_numbered_event_ordinal(key, prefix).map(|ordinal| (key.as_str(), ordinal))
+            })
+            .max_by_key(|(_, ordinal)| *ordinal)
+            .map(|(key, _)| key)
     }
 
     /// Updates `workflow.pr_url` (internal workflow-runner transition when a PR is created/updated).
@@ -591,13 +722,21 @@ mod tests {
         let c2 = bb
             .record_pr_conflict_event("release/v2", "Target branch: release/v2")
             .unwrap();
-        let m1 = bb.record_pr_merged_event().unwrap();
-        let m2 = bb.record_pr_merged_event().unwrap();
+        let m1 = bb
+            .record_pr_merged_event("feat/gh-149", "main", "Add merged sub-workflow")
+            .unwrap();
+        let m2 = bb
+            .record_pr_merged_event("feat/gh-150", "release/v2", "Fix release script")
+            .unwrap();
         let r1 = bb
             .record_pr_review_event("Review summary by @alice:\nPlease add tests")
             .unwrap();
         let r2 = bb
             .record_pr_review_event("Review summary by @bob:\nLooks good")
+            .unwrap();
+        let man1 = bb.record_manual_event("Add edge-case unit tests").unwrap();
+        let fail1 = bb
+            .record_failure_event("error[E0308]: mismatched types\nexit 1")
             .unwrap();
 
         assert_eq!(s1, "create_pull_request_1");
@@ -607,6 +746,8 @@ mod tests {
         assert_eq!(m2, "pr_merged_event_2");
         assert_eq!(r1, "code_review_event_1");
         assert_eq!(r2, "code_review_event_2");
+        assert_eq!(man1, "manual_event_1");
+        assert_eq!(fail1, "failure_event_1");
 
         let json = bb.to_json().unwrap();
         let val: serde_json::Value = serde_json::from_str(&json).unwrap();
@@ -625,13 +766,27 @@ mod tests {
                     "target_branch": "release/v2",
                     "status": "Target branch: release/v2"
                 },
-                "pr_merged_event_1": {},
-                "pr_merged_event_2": {},
+                "pr_merged_event_1": {
+                    "source_branch": "feat/gh-149",
+                    "target_branch": "main",
+                    "pr_title": "Add merged sub-workflow"
+                },
+                "pr_merged_event_2": {
+                    "source_branch": "feat/gh-150",
+                    "target_branch": "release/v2",
+                    "pr_title": "Fix release script"
+                },
                 "code_review_event_1": {
                     "output": "Review summary by @alice:\nPlease add tests"
                 },
                 "code_review_event_2": {
                     "output": "Review summary by @bob:\nLooks good"
+                },
+                "manual_event_1": {
+                    "prompt": "Add edge-case unit tests"
+                },
+                "failure_event_1": {
+                    "output": "error[E0308]: mismatched types\nexit 1"
                 }
             })
         );
@@ -653,7 +808,23 @@ mod tests {
         );
         assert_eq!(
             round_tripped.steps["pr_merged_event_1"].as_pr_merged(),
-            Some(&PrMergedEventRecord {})
+            Some(&PrMergedEventRecord {
+                source_branch: "feat/gh-149".to_string(),
+                target_branch: "main".to_string(),
+                pr_title: "Add merged sub-workflow".to_string(),
+            })
+        );
+        assert_eq!(
+            round_tripped.steps["pr_merged_event_1"].resolve_field("source_branch"),
+            Some("feat/gh-149")
+        );
+        assert_eq!(
+            round_tripped.steps["pr_merged_event_1"].resolve_field("target_branch"),
+            Some("main")
+        );
+        assert_eq!(
+            round_tripped.steps["pr_merged_event_1"].resolve_field("pr_title"),
+            Some("Add merged sub-workflow")
         );
         assert_eq!(
             round_tripped.steps["pr_merged_event_1"].resolve_field("output"),
@@ -666,6 +837,88 @@ mod tests {
         assert_eq!(
             round_tripped.steps["code_review_event_1"].resolve_field("name"),
             None
+        );
+        assert_eq!(
+            round_tripped.steps["manual_event_1"].as_manual(),
+            Some(&ManualEventRecord {
+                prompt: "Add edge-case unit tests".to_string(),
+            })
+        );
+        assert_eq!(
+            round_tripped.steps["manual_event_1"].resolve_field("prompt"),
+            Some("Add edge-case unit tests")
+        );
+        assert_eq!(
+            round_tripped.steps["failure_event_1"].as_failure(),
+            Some(&FailureEventRecord {
+                output: "error[E0308]: mismatched types\nexit 1".to_string(),
+            })
+        );
+        assert_eq!(
+            round_tripped.steps["failure_event_1"].resolve_field("output"),
+            Some("error[E0308]: mismatched types\nexit 1")
+        );
+    }
+
+    #[test]
+    fn deserializes_legacy_empty_pr_merged_event_record() {
+        let legacy_json = serde_json::json!({
+            "workflow": {
+                "project": "p",
+                "repository": "acme/web",
+                "branch": "feat/x",
+                "pr_url": "https://github.com/acme/web/pull/1"
+            },
+            "task": {
+                "key": "SF-1",
+                "title": "Legacy merged",
+                "description": "",
+                "url": "",
+                "additional_context": ""
+            },
+            "steps": {
+                "pr_merged_event_1": {}
+            }
+        })
+        .to_string();
+
+        let bb = Blackboard::from_json(&legacy_json).unwrap();
+        let rec = bb.steps["pr_merged_event_1"].as_pr_merged().unwrap();
+        assert_eq!(rec, &PrMergedEventRecord::default());
+        assert_eq!(
+            bb.steps["pr_merged_event_1"].resolve_field("source_branch"),
+            Some("")
+        );
+        assert_eq!(
+            bb.steps["pr_merged_event_1"].resolve_field("target_branch"),
+            Some("")
+        );
+        assert_eq!(
+            bb.steps["pr_merged_event_1"].resolve_field("pr_title"),
+            Some("")
+        );
+        assert_eq!(bb.steps["pr_merged_event_1"].resolve_field("output"), None);
+    }
+
+    #[test]
+    fn latest_event_key_selects_highest_numeric_ordinal() {
+        let mut bb = Blackboard::default();
+        assert_eq!(bb.latest_event_key(FAILURE_EVENT_KEY_PREFIX), None);
+        assert_eq!(
+            parse_numbered_event_ordinal("failure_event_0", FAILURE_EVENT_KEY_PREFIX),
+            None
+        );
+        assert_eq!(
+            parse_numbered_event_ordinal("failure_event_+1", FAILURE_EVENT_KEY_PREFIX),
+            None
+        );
+
+        for i in 1..=10 {
+            bb.record_failure_event(format!("failure {i}")).unwrap();
+        }
+        assert_eq!(
+            bb.latest_event_key(FAILURE_EVENT_KEY_PREFIX),
+            Some("failure_event_10")
         );
     }
 }

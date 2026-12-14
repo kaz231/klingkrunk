@@ -9,6 +9,80 @@ export const BLACKBOARD_NAMESPACE = Object.freeze({
   STEPS: "steps",
 });
 
+export const SUB_WORKFLOW_TRIGGER_KIND = Object.freeze({
+  REVIEW: "review",
+  CONFLICT: "conflict",
+  MERGED: "merged",
+  MANUAL: "manual",
+  FAILURE: "failure",
+});
+
+/** @type {Record<string, { key: string, description: string, fields: readonly { key: string, description: string }[] }>} */
+const SUB_WORKFLOW_EVENT_CONFIGS = Object.freeze({
+  [SUB_WORKFLOW_TRIGGER_KIND.REVIEW]: Object.freeze({
+    key: "code_review_event",
+    description: "PR review event",
+    fields: Object.freeze([
+      Object.freeze({
+        key: "output",
+        description: "Formatted review comments",
+      }),
+    ]),
+  }),
+  [SUB_WORKFLOW_TRIGGER_KIND.CONFLICT]: Object.freeze({
+    key: "pr_conflict_event",
+    description: "PR conflict event",
+    fields: Object.freeze([
+      Object.freeze({
+        key: "target_branch",
+        description: "Target base branch",
+      }),
+      Object.freeze({
+        key: "status",
+        description: "Conflict details and files",
+      }),
+    ]),
+  }),
+  [SUB_WORKFLOW_TRIGGER_KIND.MERGED]: Object.freeze({
+    key: "pr_merged_event",
+    description: "PR merged event",
+    fields: Object.freeze([
+      Object.freeze({
+        key: "source_branch",
+        description: "Source head branch",
+      }),
+      Object.freeze({
+        key: "target_branch",
+        description: "Target base branch",
+      }),
+      Object.freeze({
+        key: "pr_title",
+        description: "Pull request title",
+      }),
+    ]),
+  }),
+  [SUB_WORKFLOW_TRIGGER_KIND.MANUAL]: Object.freeze({
+    key: "manual_event",
+    description: "Manual trigger event",
+    fields: Object.freeze([
+      Object.freeze({
+        key: "prompt",
+        description: "Manual input prompt",
+      }),
+    ]),
+  }),
+  [SUB_WORKFLOW_TRIGGER_KIND.FAILURE]: Object.freeze({
+    key: "failure_event",
+    description: "Failure trigger event",
+    fields: Object.freeze([
+      Object.freeze({
+        key: "output",
+        description: "Failure output log",
+      }),
+    ]),
+  }),
+});
+
 /**
  * @typedef {{
  *   id: string,
@@ -124,12 +198,36 @@ export function allocateStepBlackboardKeys(steps) {
 }
 
 /**
+ * Builds a branch node under `steps` for either a workflow step or a triggering event.
+ * @param {string} key
+ * @param {string} description
+ * @param {readonly { key: string, description: string }[]} fields
+ * @returns {BlackboardTreeNode}
+ */
+function buildStepsChildNode(key, description, fields) {
+  return {
+    id: `steps.${key}`,
+    label: key,
+    path: `steps.${key}`,
+    description,
+    isLeaf: false,
+    children: fields.map(({ key: fieldKey, description: fieldDesc }) => ({
+      id: `steps.${key}.${fieldKey}`,
+      label: fieldKey,
+      path: `steps.${key}.${fieldKey}`,
+      description: fieldDesc,
+      isLeaf: true,
+    })),
+  };
+}
+
+/**
  * Builds the expandable blackboard tree for a workflow step editor.
  *
  * - Main workflow steps receive `workflow`, `task`, and all prior `steps` (before `stepIndex`).
  * - Sidekick nodes (e.g. Slack) with `includeCurrentStep: true` also include `stepIndex`.
  * - Sub-workflow steps (`isSubWorkflow: true`) are restricted to `workflow`, `task`,
- *   and the parent step namespace (`parentStepIndex`) only.
+ *   the parent step namespace (`parentStepIndex`), and the triggering event (`triggerKind`).
  *
  * @param {{
  *   steps?: Array<Record<string, any>>,
@@ -137,6 +235,7 @@ export function allocateStepBlackboardKeys(steps) {
  *   includeCurrentStep?: boolean,
  *   isSubWorkflow?: boolean,
  *   parentStepIndex?: number | null,
+ *   triggerKind?: string | null,
  *   namespaces?: readonly string[],
  * }} [options]
  * @returns {BlackboardTreeNode[]}
@@ -148,6 +247,7 @@ export function buildBlackboardTree(options = {}) {
     includeCurrentStep = false,
     isSubWorkflow = false,
     parentStepIndex = null,
+    triggerKind = null,
     namespaces = [
       BLACKBOARD_NAMESPACE.WORKFLOW,
       BLACKBOARD_NAMESPACE.TASK,
@@ -213,29 +313,35 @@ export function buildBlackboardTree(options = {}) {
       visibleSteps = allocated.slice(0, endIndex);
     }
 
-    if (visibleSteps.length > 0) {
+    const eventConfig =
+      isSubWorkflow && triggerKind
+        ? (SUB_WORKFLOW_EVENT_CONFIGS[triggerKind] ?? null)
+        : null;
+
+    /** @type {BlackboardTreeNode[]} */
+    const stepChildren = visibleSteps.map(({ key, name }) =>
+      buildStepsChildNode(key, name, STEP_FIELDS),
+    );
+    if (eventConfig) {
+      stepChildren.push(
+        buildStepsChildNode(
+          eventConfig.key,
+          eventConfig.description,
+          eventConfig.fields,
+        ),
+      );
+    }
+
+    if (stepChildren.length > 0) {
       roots.push({
         id: BLACKBOARD_NAMESPACE.STEPS,
         label: "steps",
         path: BLACKBOARD_NAMESPACE.STEPS,
         description: isSubWorkflow
-          ? "Parent step outputs"
+          ? "Parent step and event context"
           : "Previous step outputs",
         isLeaf: false,
-        children: visibleSteps.map(({ key, name }) => ({
-          id: `steps.${key}`,
-          label: key,
-          path: `steps.${key}`,
-          description: name,
-          isLeaf: false,
-          children: STEP_FIELDS.map(({ key: fieldKey, description }) => ({
-            id: `steps.${key}.${fieldKey}`,
-            label: fieldKey,
-            path: `steps.${key}.${fieldKey}`,
-            description,
-            isLeaf: true,
-          })),
-        })),
+        children: stepChildren,
       });
     }
   }

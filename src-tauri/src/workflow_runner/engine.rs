@@ -1,6 +1,6 @@
 use super::blackboard::{
-    Blackboard, CODE_REVIEW_EVENT_KEY_PREFIX, PR_CONFLICT_EVENT_KEY_PREFIX,
-    PR_MERGED_EVENT_KEY_PREFIX, WorkflowContext,
+    Blackboard, CODE_REVIEW_EVENT_KEY_PREFIX, FAILURE_EVENT_KEY_PREFIX, MANUAL_EVENT_KEY_PREFIX,
+    PR_CONFLICT_EVENT_KEY_PREFIX, PR_MERGED_EVENT_KEY_PREFIX, WorkflowContext,
 };
 use super::claude::run_ai_agent_step;
 use super::git_step::run_commit_push_step;
@@ -2181,6 +2181,8 @@ fn sub_workflow_event_descriptor(step_key: &str) -> Option<(&'static str, &'stat
             workflow_spec::STEP_TYPE_PR_MERGED,
             PR_MERGED_EVENT_KEY_PREFIX,
         )
+    } else if step_key.starts_with(STEP_MANUAL_PREFIX) {
+        (workflow_spec::STEP_TYPE_PR_MANUAL, MANUAL_EVENT_KEY_PREFIX)
     } else {
         return None;
     };
@@ -2750,7 +2752,13 @@ impl WorkflowRunner {
 
         merged.merged_run_id = run_id;
         self.emit_step_updated(task_id, merged_step);
-        self.record_pr_merged_event_on_blackboard(task_id, &task.worktree_path);
+        self.record_pr_merged_event_on_blackboard(
+            task_id,
+            &task.worktree_path,
+            merged.head_branch.trim(),
+            merged.base_branch.trim(),
+            merged.pr_title.trim(),
+        );
 
         let sub_steps =
             build_merged_sub_workflow_execution_steps(run_id, &task, &merged, &sub_step_inputs);
@@ -2848,6 +2856,7 @@ impl WorkflowRunner {
             true,
         )?;
         self.emit_step_updated(task_id, entry_step.clone());
+        self.record_manual_event_on_blackboard(task_id, &task.worktree_path, trimmed_prompt);
 
         let sub_steps = build_manual_sub_workflow_execution_steps(
             run_id,
@@ -2973,9 +2982,30 @@ impl WorkflowRunner {
         });
     }
 
-    fn record_pr_merged_event_on_blackboard(&self, task_id: i64, worktree_path: &str) {
+    fn record_pr_merged_event_on_blackboard(
+        &self,
+        task_id: i64,
+        worktree_path: &str,
+        source_branch: &str,
+        target_branch: &str,
+        pr_title: &str,
+    ) {
         self.update_blackboard(task_id, worktree_path, |blackboard| {
-            blackboard.record_pr_merged_event().is_ok()
+            blackboard
+                .record_pr_merged_event(source_branch, target_branch, pr_title)
+                .is_ok()
+        });
+    }
+
+    fn record_manual_event_on_blackboard(&self, task_id: i64, worktree_path: &str, prompt: &str) {
+        self.update_blackboard(task_id, worktree_path, |blackboard| {
+            blackboard.record_manual_event(prompt).is_ok()
+        });
+    }
+
+    fn record_failure_event_on_blackboard(&self, task_id: i64, worktree_path: &str, output: &str) {
+        self.update_blackboard(task_id, worktree_path, |blackboard| {
+            blackboard.record_failure_event(output).is_ok()
         });
     }
 
@@ -3000,8 +3030,8 @@ impl WorkflowRunner {
         }
 
         let task_steps = self.repo.list_task_steps(task_id).ok().unwrap_or_default();
-        let parent_step_key = if let Some(parent) = failure_parent_key {
-            Some(parent)
+        let parent_step_key = if let Some(ref parent) = failure_parent_key {
+            Some(parent.clone())
         } else {
             task_steps
                 .iter()
@@ -3040,6 +3070,11 @@ impl WorkflowRunner {
             {
                 parent_step_keys.push(event_key);
             }
+        } else if failure_parent_key.is_some()
+            && let Some(latest_failure_key) = blackboard.latest_event_key(FAILURE_EVENT_KEY_PREFIX)
+            && !parent_step_keys.iter().any(|k| k == latest_failure_key)
+        {
+            parent_step_keys.push(latest_failure_key.to_string());
         }
 
         BlackboardScope::SubWorkflow { parent_step_keys }
@@ -3207,6 +3242,7 @@ impl WorkflowRunner {
             Err(_) => return false,
         };
         self.emit_step_updated(task_id, entry_step);
+        self.record_failure_event_on_blackboard(task_id, worktree_path, script_output);
 
         let sub_steps = build_failure_sub_workflow_execution_steps(
             &parent_item.step_key,
@@ -7626,12 +7662,13 @@ mod tests {
         );
 
         let rendered1 = render_blackboard_placeholders(
-            "{workflow.project}|{task.key}|{steps.create_pull_request_1.output}|{steps.code_review_event_1.output}|{steps.code_review_event_2.output}|{steps.implement_1.output}",
+            "{workflow.project}|{task.key}|{steps.create_pull_request_1.output}|{steps.code_review_event_1.output}|{steps.code_review_event.output}|{steps.code_review_event_2.output}|{steps.implement_1.output}",
             &bb,
             &scope1,
         );
         assert!(rendered1.contains("https://github.com/acme/web/pull/7"));
         assert!(rendered1.contains("Review summary by @alice:\nNeeds tests"));
+        assert!(!rendered1.contains("{steps.code_review_event.output}"));
         assert!(rendered1.contains("{steps.code_review_event_2.output}"));
         assert!(rendered1.contains("{steps.implement_1.output}"));
     }
@@ -7811,18 +7848,18 @@ mod tests {
             BlackboardScope::sub_workflow(["create_pr_1", "pr_conflict_event_1"])
         );
         let rendered = render_blackboard_placeholders(
-            "Target={steps.pr_conflict_event_1.target_branch}|PR={steps.create_pr_1.output}|Other={steps.pr_conflict_event_2.target_branch}",
+            "Target={steps.pr_conflict_event_1.target_branch}|Unnum={steps.pr_conflict_event.target_branch}|PR={steps.create_pr_1.output}|Other={steps.pr_conflict_event_2.target_branch}",
             &bb,
             &scope1,
         );
         assert_eq!(
             rendered,
-            "Target=main|PR=https://github.com/acme/web/pull/55|Other={steps.pr_conflict_event_2.target_branch}"
+            "Target=main|Unnum=main|PR=https://github.com/acme/web/pull/55|Other={steps.pr_conflict_event_2.target_branch}"
         );
     }
 
     #[test]
-    fn pr_merged_events_record_empty_object_skip_duplicates_and_scope_sub_workflow() {
+    fn pr_merged_events_record_metadata_skip_duplicates_and_scope_sub_workflow() {
         let dir = crate::test_support::tempdir().unwrap();
         let wt_str = dir.path().to_str().unwrap();
         let h = build_test_runner_harness();
@@ -7931,11 +7968,19 @@ mod tests {
         let json_val: serde_json::Value = serde_json::from_str(&bb.to_json().unwrap()).unwrap();
         assert_eq!(
             json_val["steps"]["pr_merged_event_1"],
-            serde_json::json!({})
+            serde_json::json!({
+                "source_branch": "gh-149",
+                "target_branch": "main",
+                "pr_title": "Add merged sub-workflow"
+            })
         );
         assert_eq!(
             json_val["steps"]["pr_merged_event_2"],
-            serde_json::json!({})
+            serde_json::json!({
+                "source_branch": "gh-149",
+                "target_branch": "main",
+                "pr_title": "Add merged sub-workflow"
+            })
         );
         assert!(!bb.steps.contains_key("pr_merged_event_3"));
 
@@ -7945,6 +7990,212 @@ mod tests {
         assert_eq!(
             scope1,
             BlackboardScope::sub_workflow(["create_pr_1", "pr_merged_event_1"])
+        );
+        let rendered = render_blackboard_placeholders(
+            "{steps.pr_merged_event.source_branch}|{steps.pr_merged_event.target_branch}|{steps.pr_merged_event.pr_title}|{steps.pr_merged_event_1.pr_title}",
+            &bb,
+            &scope1,
+        );
+        assert_eq!(
+            rendered,
+            "gh-149|main|Add merged sub-workflow|Add merged sub-workflow"
+        );
+    }
+
+    #[test]
+    fn manual_and_failure_events_record_on_blackboard_and_resolve_unnumbered_placeholders() {
+        let dir = crate::test_support::tempdir().unwrap();
+        let wt_str = dir.path().to_str().unwrap();
+        let h = build_test_runner_harness();
+        let task_id = {
+            let conn = h.conn.lock().unwrap();
+            let task = seed_setup_test_task_with_path(&conn, wt_str);
+            let pr_cfg = workflow_spec::CreatePullRequestStepConfig {
+                template_path: None,
+                custom_template: "PR template".to_string(),
+                prompt: "Create PR".to_string(),
+                agent: "local".to_string(),
+                model: None,
+                effort: None,
+                base_branch: Some("main".to_string()),
+                draft: false,
+                review_sub_workflow: Vec::new(),
+                manual_sub_workflows: vec![workflow_spec::ManualSubWorkflowConfig {
+                    id: "fix_lint".to_string(),
+                    name: "Fix Lint".to_string(),
+                    steps: vec![workflow_spec::WorkflowStepInput {
+                        step_type: "script".to_string(),
+                        label: Some("Run Fix".to_string()),
+                        command: "true".to_string(),
+                        config: None,
+                        github_config: None,
+                        commit_push_config: None,
+                        create_pr_config: None,
+                        update_pr_description_config: None,
+                        js_script_config: None,
+                        js_install_config: None,
+                        makefile_config: None,
+                        slack_notification: None,
+                        issue_update: None,
+                        retry_limit: None,
+                        failure_sub_workflow: Vec::new(),
+                    }],
+                }],
+                conflict_sub_workflow: Vec::new(),
+                merged_sub_workflow: Vec::new(),
+            };
+            db::upsert_task_step_with_config(
+                &conn,
+                task.id,
+                "workflow_step_1",
+                "create_pull_request",
+                "Create PR",
+                "completed",
+                None,
+                "",
+                Some(&serde_json::to_string(&pr_cfg).unwrap()),
+                true,
+                true,
+            )
+            .unwrap();
+            task.id
+        };
+
+        let mut initial_bb = h.runner.load_or_init_blackboard(task_id, wt_str).unwrap();
+        initial_bb
+            .record_step_output("Create PR", "https://github.com/acme/web/pull/200")
+            .unwrap();
+        h.runner.save_blackboard(task_id, &initial_bb).unwrap();
+
+        h.runner
+            .start_manual_sub_workflow(
+                task_id,
+                "workflow_step_1".to_string(),
+                "fix_lint".to_string(),
+                "  Fix clippy warnings in engine.rs  ".to_string(),
+            )
+            .unwrap();
+        h.runner
+            .start_manual_sub_workflow(
+                task_id,
+                "workflow_step_1".to_string(),
+                "fix_lint".to_string(),
+                "Second manual request".to_string(),
+            )
+            .unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            let conn = h.conn.lock().unwrap();
+            let s2 = db::get_task_step(&conn, task_id, "manual_2_step_1").unwrap();
+            if s2.as_ref().is_some_and(|s| s.status == "completed") {
+                break;
+            }
+            drop(conn);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
+        let bb_manual = h.runner.load_or_init_blackboard(task_id, wt_str).unwrap();
+        assert_eq!(
+            bb_manual.steps["manual_event_1"].resolve_field("prompt"),
+            Some("Fix clippy warnings in engine.rs")
+        );
+        assert_eq!(
+            bb_manual.steps["manual_event_2"].resolve_field("prompt"),
+            Some("Second manual request")
+        );
+
+        let manual_scope_1 =
+            h.runner
+                .resolve_step_blackboard_scope(task_id, "manual_1_step_1", &bb_manual);
+        assert_eq!(
+            manual_scope_1,
+            BlackboardScope::sub_workflow(["create_pr_1", "manual_event_1"])
+        );
+        assert_eq!(
+            render_blackboard_placeholders(
+                "{steps.manual_event.prompt}|{steps.manual_event_1.prompt}|{steps.manual_event_2.prompt}",
+                &bb_manual,
+                &manual_scope_1,
+            ),
+            "Fix clippy warnings in engine.rs|Fix clippy warnings in engine.rs|{steps.manual_event_2.prompt}"
+        );
+
+        // Failure sub-workflow records complete failure log under failure_event_<n>.
+        let marker = dir.path().join("fail_once");
+        let cmd = format!(
+            "if [ ! -f '{}' ]; then echo 'compile error line 1'; echo 'compile error line 2' >&2; touch '{}'; exit 1; fi; echo 'ok'",
+            marker.display(),
+            marker.display()
+        );
+        let fail_steps = vec![WorkflowExecutionStep {
+            step_key: "workflow_step_2".to_string(),
+            step_type: "script".to_string(),
+            title: "Build".to_string(),
+            command: cmd,
+            agent_config: None,
+            github_config: None,
+            commit_push_config: None,
+            create_pr_config: None,
+            update_pr_description_config: None,
+            js_script_config: None,
+            js_install_config: None,
+            makefile_config: None,
+            mergeability_check_config: None,
+            slack_notification: None,
+            issue_update: None,
+            retry_limit: 2,
+            failure_sub_workflow: vec![workflow_spec::WorkflowStepInput {
+                step_type: "script".to_string(),
+                label: Some("Repair".to_string()),
+                command: "true".to_string(),
+                config: None,
+                github_config: None,
+                commit_push_config: None,
+                create_pr_config: None,
+                update_pr_description_config: None,
+                js_script_config: None,
+                js_install_config: None,
+                makefile_config: None,
+                slack_notification: None,
+                issue_update: None,
+                retry_limit: None,
+                failure_sub_workflow: Vec::new(),
+            }],
+        }];
+        let prepared = prepare_workflow_steps(&fail_steps).unwrap();
+        {
+            let mut conn = h.conn.lock().unwrap();
+            start_workflow_steps_tx(&mut conn, task_id, &prepared).unwrap();
+        }
+        assert!(
+            h.runner
+                .execute_workflow_sequence(task_id, wt_str, fail_steps)
+        );
+
+        let bb_after_fail = h.runner.load_or_init_blackboard(task_id, wt_str).unwrap();
+        let failure_output = bb_after_fail.steps["failure_event_1"]
+            .resolve_field("output")
+            .unwrap();
+        assert!(failure_output.contains("compile error line 1"));
+        assert!(failure_output.contains("compile error line 2"));
+
+        let failure_scope = h.runner.resolve_step_blackboard_scope(
+            task_id,
+            "failure_workflow_step_2_step_1",
+            &bb_after_fail,
+        );
+        assert!(
+            failure_scope == BlackboardScope::sub_workflow(["build_1", "failure_event_1"])
+                || failure_scope == BlackboardScope::sub_workflow(["failure_event_1"])
+        );
+        assert_eq!(
+            render_blackboard_placeholders(
+                "{steps.failure_event.output}|{steps.failure_event_1.output}",
+                &bb_after_fail,
+                &failure_scope,
+            ),
+            format!("{failure_output}|{failure_output}")
         );
     }
 }

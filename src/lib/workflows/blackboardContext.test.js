@@ -8,6 +8,7 @@ import {
   findUnresolvedPlaceholders,
   formatBlackboardPlaceholder,
   sanitizeStepName,
+  SUB_WORKFLOW_TRIGGER_KIND,
 } from "./blackboardContext.js";
 
 describe("blackboardContext", () => {
@@ -102,6 +103,114 @@ describe("blackboardContext", () => {
       parentStepIndex: null,
     });
     expect(withoutParent.map((n) => n.id)).toEqual(["workflow", "task"]);
+  });
+
+  it("adds triggering event nodes under steps for all five sub-workflow trigger kinds", () => {
+    const steps = [
+      { stepType: "script", label: "Run Tests" },
+      { stepType: "create_pull_request", label: "Open PR" },
+    ];
+
+    const cases = [
+      {
+        triggerKind: SUB_WORKFLOW_TRIGGER_KIND.REVIEW,
+        parentStepIndex: 1,
+        parentKey: "open_pr_1",
+        eventKey: "code_review_event",
+        expectedFields: ["steps.code_review_event.output"],
+        invalidOther: "{steps.pr_conflict_event.status}",
+      },
+      {
+        triggerKind: SUB_WORKFLOW_TRIGGER_KIND.CONFLICT,
+        parentStepIndex: 1,
+        parentKey: "open_pr_1",
+        eventKey: "pr_conflict_event",
+        expectedFields: [
+          "steps.pr_conflict_event.target_branch",
+          "steps.pr_conflict_event.status",
+        ],
+        invalidOther: "{steps.code_review_event.output}",
+      },
+      {
+        triggerKind: SUB_WORKFLOW_TRIGGER_KIND.MERGED,
+        parentStepIndex: 1,
+        parentKey: "open_pr_1",
+        eventKey: "pr_merged_event",
+        expectedFields: [
+          "steps.pr_merged_event.source_branch",
+          "steps.pr_merged_event.target_branch",
+          "steps.pr_merged_event.pr_title",
+        ],
+        invalidOther: "{steps.pr_merged_event.output}",
+      },
+      {
+        triggerKind: SUB_WORKFLOW_TRIGGER_KIND.MANUAL,
+        parentStepIndex: 1,
+        parentKey: "open_pr_1",
+        eventKey: "manual_event",
+        expectedFields: ["steps.manual_event.prompt"],
+        invalidOther: "{steps.failure_event.output}",
+      },
+      {
+        triggerKind: SUB_WORKFLOW_TRIGGER_KIND.FAILURE,
+        parentStepIndex: 0,
+        parentKey: "run_tests_1",
+        eventKey: "failure_event",
+        expectedFields: ["steps.failure_event.output"],
+        invalidOther: "{steps.manual_event.prompt}",
+      },
+    ];
+
+    for (const c of cases) {
+      const tree = buildBlackboardTree({
+        steps,
+        isSubWorkflow: true,
+        parentStepIndex: c.parentStepIndex,
+        triggerKind: c.triggerKind,
+      });
+      const stepNodes = tree.find((n) => n.id === "steps")?.children ?? [];
+      expect(stepNodes.map((n) => n.id)).toEqual([
+        `steps.${c.parentKey}`,
+        `steps.${c.eventKey}`,
+      ]);
+      const eventNode = stepNodes[1];
+      expect(eventNode.children?.map((leaf) => leaf.path)).toEqual(
+        c.expectedFields,
+      );
+
+      const validText = c.expectedFields.map((p) => `{${p}}`).join(" ");
+      expect(findUnresolvedPlaceholders(validText, tree)).toEqual([]);
+      expect(findUnresolvedPlaceholders(c.invalidOther, tree)).toEqual([
+        c.invalidOther,
+      ]);
+    }
+
+    // Event node is still included under steps even when parentStepIndex is null.
+    const eventOnlyTree = buildBlackboardTree({
+      steps: [],
+      isSubWorkflow: true,
+      parentStepIndex: null,
+      triggerKind: SUB_WORKFLOW_TRIGGER_KIND.MANUAL,
+    });
+    expect(eventOnlyTree.map((n) => n.id)).toEqual([
+      "workflow",
+      "task",
+      "steps",
+    ]);
+    expect(eventOnlyTree[2].children?.map((n) => n.id)).toEqual([
+      "steps.manual_event",
+    ]);
+
+    // Main workflow ignores triggerKind even if supplied.
+    const mainTree = buildBlackboardTree({
+      steps,
+      stepIndex: 1,
+      isSubWorkflow: false,
+      triggerKind: SUB_WORKFLOW_TRIGGER_KIND.REVIEW,
+    });
+    expect(
+      findUnresolvedPlaceholders("{steps.code_review_event.output}", mainTree),
+    ).toEqual(["{steps.code_review_event.output}"]);
   });
 
   it("returns empty tree when no namespaces apply", () => {

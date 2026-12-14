@@ -26,9 +26,19 @@ test.describe("F12 — PR Manual Sub-Workflows", () => {
     await app.workflows.openAddManualDialog();
     await app.workflows.addDialogOption("step:ai_agent").click();
     await app.workflows.confirmAddButton.click();
+    await app.workflows.openAddContext();
+    await app.workflows.blackboardBranch("steps.manual_event").click();
+    await app.workflows.blackboardLeaf("steps.manual_event.prompt").click();
+    await app.workflows.blackboardAddButton.click();
+    await expect(app.workflows.drawer.getByLabel("Prompt")).toHaveValue(
+      "{steps.manual_event.prompt}",
+    );
+    await expect(
+      app.workflows.drawer.getByTestId("unresolved-placeholder-warning"),
+    ).toHaveCount(0);
     await app.workflows.drawer
       .getByLabel("Prompt")
-      .fill("Apply request: {prompt}");
+      .fill("Apply request: {steps.manual_event.prompt}");
 
     // Add Commit & Push and Update PR Description to the manual sub-workflow
     await app.workflows.openAddManualDialog();

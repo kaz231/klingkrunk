@@ -52,7 +52,7 @@ test.describe("F14 — PR Merged Sub-Workflows", () => {
     );
     await app.page.getByRole("button", { name: "Cancel" }).click();
 
-    // Add Slack Notification step and verify sub-workflow blackboard limits to workflow, task, and parent step
+    // Add Slack Notification step and verify sub-workflow blackboard includes workflow, task, parent step, and merged event
     await app.workflows.addMergedStep("slack_notification");
     await expect(app.workflows.mergedStepNodes).toHaveCount(1);
     await app.workflows.openAddContext();
@@ -61,11 +61,35 @@ test.describe("F14 — PR Merged Sub-Workflows", () => {
     await expect(
       app.workflows.blackboardBranch("steps.create_pull_request_1"),
     ).toBeVisible();
-    await app.workflows.blackboardCancelButton.click();
+    await expect(
+      app.workflows.blackboardBranch("steps.pr_merged_event"),
+    ).toBeVisible();
+    await app.workflows.blackboardBranch("steps.pr_merged_event").click();
+    await expect(
+      app.workflows.blackboardLeaf("steps.pr_merged_event.source_branch"),
+    ).toBeVisible();
+    await expect(
+      app.workflows.blackboardLeaf("steps.pr_merged_event.target_branch"),
+    ).toBeVisible();
+    await app.workflows
+      .blackboardLeaf("steps.pr_merged_event.pr_title")
+      .click();
+    await app.workflows.blackboardAddButton.click();
+    await expect(
+      app.workflows.drawer.getByLabel("Message Template"),
+    ).toHaveValue(/\{steps\.pr_merged_event\.pr_title\}$/);
+    await expect(
+      app.workflows.drawer.getByTestId("unresolved-placeholder-warning"),
+    ).toHaveCount(0);
     await app.workflows.drawer.getByLabel("Channel ID").fill("C-RELEASES");
     await app.workflows.drawer
       .getByLabel("Message Template")
-      .fill("PR #{pr_number} merged: {pr_url}");
+      .fill(
+        "PR {steps.pr_merged_event.pr_title} merged ({steps.pr_merged_event.source_branch} -> {steps.pr_merged_event.target_branch})",
+      );
+    await expect(
+      app.workflows.drawer.getByTestId("unresolved-placeholder-warning"),
+    ).toHaveCount(0);
 
     // Add Script step and reorder it above Slack Notification
     await app.workflows.addMergedStep("script");
@@ -92,7 +116,8 @@ test.describe("F14 — PR Merged Sub-Workflows", () => {
       step_type: "slack_notification",
       slack_notification: {
         channel_id: "C-RELEASES",
-        message_template: "PR #{pr_number} merged: {pr_url}",
+        message_template:
+          "PR {steps.pr_merged_event.pr_title} merged ({steps.pr_merged_event.source_branch} -> {steps.pr_merged_event.target_branch})",
       },
     });
 
