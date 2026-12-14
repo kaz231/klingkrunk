@@ -105,6 +105,16 @@ test.describe("F13 — Script Failure Sub-Workflows & Retry Loop", () => {
     await expect(
       app.workflows.drawer.getByTestId("add-context-button"),
     ).toBeVisible();
+    await app.workflows.openAddContext();
+    await app.workflows.blackboardBranch("steps.failure_event").click();
+    await app.workflows.blackboardLeaf("steps.failure_event.output").click();
+    await app.workflows.blackboardAddButton.click();
+    await expect(app.workflows.drawer.getByLabel("Prompt")).toHaveValue(
+      "{steps.failure_event.output}",
+    );
+    await expect(
+      app.workflows.drawer.getByTestId("unresolved-placeholder-warning"),
+    ).toHaveCount(0);
     await app.workflows.drawer
       .getByLabel("Prompt")
       .fill("Fix the failure:\n{script_output}");

@@ -1,7 +1,10 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/svelte";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import AddContextButton from "./AddContextButton.svelte";
-import { buildBlackboardTree } from "./blackboardContext.js";
+import {
+  buildBlackboardTree,
+  SUB_WORKFLOW_TRIGGER_KIND,
+} from "./blackboardContext.js";
 import BlackboardContextDialog from "./BlackboardContextDialog.svelte";
 import PlaceholderWarning from "./PlaceholderWarning.svelte";
 
@@ -122,5 +125,31 @@ describe("PlaceholderWarning", () => {
 
     await rerender({ value: "Fix {task.key} on {workflow.branch}", tree });
     expect(screen.queryByTestId("unresolved-placeholder-warning")).toBeNull();
+  });
+
+  it("accepts valid sub-workflow event placeholders without warnings", async () => {
+    const subTree = buildBlackboardTree({
+      steps: [{ stepType: "create_pull_request", label: "Open PR" }],
+      isSubWorkflow: true,
+      parentStepIndex: 0,
+      triggerKind: SUB_WORKFLOW_TRIGGER_KIND.MERGED,
+    });
+
+    const { rerender } = render(PlaceholderWarning, {
+      props: {
+        value:
+          "Merged {steps.pr_merged_event.pr_title}: {steps.pr_merged_event.source_branch} -> {steps.pr_merged_event.target_branch}",
+        tree: subTree,
+      },
+    });
+    expect(screen.queryByTestId("unresolved-placeholder-warning")).toBeNull();
+
+    await rerender({
+      value: "Bad {steps.code_review_event.output}",
+      tree: subTree,
+    });
+    expect(
+      screen.getByTestId("unresolved-placeholder-warning").textContent,
+    ).toContain("{steps.code_review_event.output}");
   });
 });

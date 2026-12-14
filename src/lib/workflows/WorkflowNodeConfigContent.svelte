@@ -1,5 +1,8 @@
 <script>
-  import { buildBlackboardTree } from "./blackboardContext.js";
+  import {
+    buildBlackboardTree,
+    SUB_WORKFLOW_TRIGGER_KIND,
+  } from "./blackboardContext.js";
   import ConflictTriggerNodeConfig from "./ConflictTriggerNodeConfig.svelte";
   import FailureTriggerNodeConfig from "./FailureTriggerNodeConfig.svelte";
   import IssueUpdateSidekick from "./IssueUpdateSidekick.svelte";
@@ -11,6 +14,14 @@
   import { SELECTED_NODE_KIND } from "./workflowGraph.js";
   import WorkflowStepConfig from "./WorkflowStepConfig.svelte";
   import WorktreeNodeConfig from "./WorktreeNodeConfig.svelte";
+
+  const SELECTED_KIND_TO_TRIGGER_KIND = Object.freeze({
+    [SELECTED_NODE_KIND.REVIEW_STEP]: SUB_WORKFLOW_TRIGGER_KIND.REVIEW,
+    [SELECTED_NODE_KIND.CONFLICT_STEP]: SUB_WORKFLOW_TRIGGER_KIND.CONFLICT,
+    [SELECTED_NODE_KIND.MERGED_STEP]: SUB_WORKFLOW_TRIGGER_KIND.MERGED,
+    [SELECTED_NODE_KIND.MANUAL_STEP]: SUB_WORKFLOW_TRIGGER_KIND.MANUAL,
+    [SELECTED_NODE_KIND.FAILURE_STEP]: SUB_WORKFLOW_TRIGGER_KIND.FAILURE,
+  });
 
   let {
     selected = null,
@@ -62,11 +73,13 @@
   {@const parentStepIndex = isSubWorkflow
     ? form.steps.findIndex((s) => s.localKey === selected.parentStep?.localKey)
     : null}
+  {@const triggerKind = SELECTED_KIND_TO_TRIGGER_KIND[selected.kind] ?? null}
   {@const stepBlackboardTree = buildBlackboardTree({
     steps: form.steps,
     stepIndex: selected.index,
     isSubWorkflow,
     parentStepIndex,
+    triggerKind,
   })}
   <WorkflowStepConfig
     step={selected.step}

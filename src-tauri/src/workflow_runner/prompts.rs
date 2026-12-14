@@ -1,4 +1,4 @@
-use super::blackboard::Blackboard;
+use super::blackboard::{Blackboard, is_event_key_prefix, is_numbered_event_key_for_prefix};
 use crate::db;
 
 pub(crate) const DEFAULT_COMMIT_SUMMARY_PROMPT: &str = "Write a concise, single-line conventional commit summary describing the changes below. Output only the summary line, without quotes or markdown.";
@@ -72,12 +72,22 @@ fn resolve_blackboard_path<'a>(
             if step_key.is_empty() || parts.next().is_some() {
                 return None;
             }
-            if let BlackboardScope::SubWorkflow { parent_step_keys } = scope
-                && !parent_step_keys.iter().any(|key| key == step_key)
-            {
-                return None;
-            }
-            let record = blackboard.steps.get(step_key)?;
+            let resolved_key = match scope {
+                BlackboardScope::Full => step_key,
+                BlackboardScope::SubWorkflow { parent_step_keys } => {
+                    if parent_step_keys.iter().any(|key| key == step_key) {
+                        step_key
+                    } else if is_event_key_prefix(step_key) {
+                        parent_step_keys
+                            .iter()
+                            .rfind(|key| is_numbered_event_key_for_prefix(key, step_key))
+                            .map(String::as_str)?
+                    } else {
+                        return None;
+                    }
+                }
+            };
+            let record = blackboard.steps.get(resolved_key)?;
             record.resolve_field(field)
         }
         _ => None,
@@ -680,8 +690,8 @@ pub(crate) fn sanitize_pr_description_response(raw: &str) -> Result<String, Stri
 #[cfg(test)]
 mod tests {
     use super::super::blackboard::{
-        Blackboard, CodeReviewEventRecord, PrConflictEventRecord, PrMergedEventRecord, StepRecord,
-        TaskContext, WorkflowContext,
+        Blackboard, CodeReviewEventRecord, FailureEventRecord, ManualEventRecord,
+        PrConflictEventRecord, PrMergedEventRecord, StepRecord, TaskContext, WorkflowContext,
     };
     use super::super::test_fixtures::make_test_task;
     use super::{
@@ -1167,7 +1177,7 @@ Hope this helps!"#;
             },
         )
         .unwrap();
-        bb.write_path("steps.pr_merged_event_1", PrMergedEventRecord {})
+        bb.write_path("steps.pr_merged_event_1", PrMergedEventRecord::default())
             .unwrap();
         bb.write_path(
             "steps.code_review_event_1",
@@ -1219,6 +1229,121 @@ Hope this helps!"#;
         assert_eq!(
             render_blackboard_placeholders(review_tpl, &bb, &review_scope),
             "Create Pull Request|Review summary by @alice:\nPlease add tests|{steps.code_review_event_2.output}"
+        );
+    }
+
+    #[test]
+    fn test_render_blackboard_placeholders_resolves_unnumbered_event_paths_in_sub_workflow_scope() {
+        let mut bb = make_test_blackboard();
+        bb.write_path(
+            "steps.create_pull_request_1",
+            StepRecord {
+                name: "Create Pull Request".to_string(),
+                output: "https://github.com/acme/web/pull/99".to_string(),
+            },
+        )
+        .unwrap();
+        bb.write_path(
+            "steps.code_review_event_1",
+            CodeReviewEventRecord {
+                output: "Review 1".to_string(),
+            },
+        )
+        .unwrap();
+        bb.write_path(
+            "steps.code_review_event_2",
+            CodeReviewEventRecord {
+                output: "Review 2".to_string(),
+            },
+        )
+        .unwrap();
+        bb.write_path(
+            "steps.pr_conflict_event_1",
+            PrConflictEventRecord {
+                target_branch: "main".to_string(),
+                status: "Conflict on src/lib.rs".to_string(),
+            },
+        )
+        .unwrap();
+        bb.write_path(
+            "steps.pr_merged_event_1",
+            PrMergedEventRecord {
+                source_branch: "feat/SF-42-fix-login".to_string(),
+                target_branch: "main".to_string(),
+                pr_title: "Fix login timeout".to_string(),
+            },
+        )
+        .unwrap();
+        bb.write_path(
+            "steps.manual_event_1",
+            ManualEventRecord {
+                prompt: "Add regression test".to_string(),
+            },
+        )
+        .unwrap();
+        bb.write_path(
+            "steps.failure_event_1",
+            FailureEventRecord {
+                output: "cargo test failed: exit 101".to_string(),
+            },
+        )
+        .unwrap();
+
+        // Main workflow scope does NOT alias unnumbered event keys, while numbered keys resolve.
+        assert_eq!(
+            render_blackboard_placeholders(
+                "{steps.code_review_event.output}|{steps.code_review_event_2.output}",
+                &bb,
+                &BlackboardScope::Full
+            ),
+            "{steps.code_review_event.output}|Review 2"
+        );
+
+        // Review sub-workflow resolves unnumbered + matching numbered, rejects wrong event & regular unnumbered step.
+        let review_scope =
+            BlackboardScope::sub_workflow(["create_pull_request_1", "code_review_event_2"]);
+        assert_eq!(
+            render_blackboard_placeholders(
+                "{steps.code_review_event.output}|{steps.code_review_event_2.output}|{steps.code_review_event_1.output}|{steps.pr_conflict_event.status}|{steps.implement.output}",
+                &bb,
+                &review_scope
+            ),
+            "Review 2|Review 2|{steps.code_review_event_1.output}|{steps.pr_conflict_event.status}|{steps.implement.output}"
+        );
+
+        let conflict_scope =
+            BlackboardScope::sub_workflow(["create_pull_request_1", "pr_conflict_event_1"]);
+        assert_eq!(
+            render_blackboard_placeholders(
+                "{steps.pr_conflict_event.target_branch}|{steps.pr_conflict_event.status}",
+                &bb,
+                &conflict_scope
+            ),
+            "main|Conflict on src/lib.rs"
+        );
+
+        let merged_scope =
+            BlackboardScope::sub_workflow(["create_pull_request_1", "pr_merged_event_1"]);
+        assert_eq!(
+            render_blackboard_placeholders(
+                "{steps.pr_merged_event.source_branch}|{steps.pr_merged_event.target_branch}|{steps.pr_merged_event.pr_title}",
+                &bb,
+                &merged_scope
+            ),
+            "feat/SF-42-fix-login|main|Fix login timeout"
+        );
+
+        let manual_scope =
+            BlackboardScope::sub_workflow(["create_pull_request_1", "manual_event_1"]);
+        assert_eq!(
+            render_blackboard_placeholders("{steps.manual_event.prompt}", &bb, &manual_scope),
+            "Add regression test"
+        );
+
+        let failure_scope = BlackboardScope::sub_workflow(["run_tests_1", "failure_event_1"]);
+        assert_eq!(
+            render_blackboard_placeholders("{steps.failure_event.output}", &bb, &failure_scope),
+            "cargo test failed: exit 101"
         );
     }
 }

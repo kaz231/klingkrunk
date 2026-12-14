@@ -76,9 +76,21 @@ test.describe("F11 — PR Review Sub-Workflows", () => {
     await app.workflows.drawer
       .getByLabel(/Step Label/)
       .fill("Sync PR Description");
+    await app.workflows.openAddContext();
+    await app.workflows.blackboardBranch("steps.code_review_event").click();
+    await app.workflows
+      .blackboardLeaf("steps.code_review_event.output")
+      .click();
+    await app.workflows.blackboardAddButton.click();
+    await expect(
+      app.workflows.drawer.getByLabel("Update Instructions Prompt"),
+    ).toHaveValue(/\{steps\.code_review_event\.output\}$/);
+    await expect(
+      app.workflows.drawer.getByTestId("unresolved-placeholder-warning"),
+    ).toHaveCount(0);
     await app.workflows.drawer
       .getByLabel("Update Instructions Prompt")
-      .fill("Summarize review changes");
+      .fill("Summarize review changes: {steps.code_review_event.output}");
 
     await app.workflows.createWorkflow();
     await expect(app.workflows.savedBanner).toBeVisible();
@@ -95,7 +107,7 @@ test.describe("F11 — PR Review Sub-Workflows", () => {
       step_type: "update_pr_description",
       label: "Sync PR Description",
       update_pr_description_config: {
-        prompt: "Summarize review changes",
+        prompt: "Summarize review changes: {steps.code_review_event.output}",
         agent: "local",
       },
     });

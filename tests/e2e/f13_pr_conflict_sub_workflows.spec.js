@@ -38,7 +38,7 @@ test.describe("F13 — PR Merge Conflict Sub-Workflows", () => {
     ).toHaveCount(0);
     await app.page.getByRole("button", { name: "Cancel" }).click();
 
-    // Add AI agent step and verify sub-workflow blackboard limits to workflow, task, and parent step
+    // Add AI agent step and verify sub-workflow blackboard includes workflow, task, parent step, and conflict event
     await app.workflows.addConflictStep("ai_agent");
     await expect(app.workflows.conflictStepNodes).toHaveCount(1);
     await app.workflows.openAddContext();
@@ -47,10 +47,31 @@ test.describe("F13 — PR Merge Conflict Sub-Workflows", () => {
     await expect(
       app.workflows.blackboardBranch("steps.create_pull_request_1"),
     ).toBeVisible();
-    await app.workflows.blackboardCancelButton.click();
+    await expect(
+      app.workflows.blackboardBranch("steps.pr_conflict_event"),
+    ).toBeVisible();
+    await app.workflows.blackboardBranch("steps.pr_conflict_event").click();
+    await expect(
+      app.workflows.blackboardLeaf("steps.pr_conflict_event.target_branch"),
+    ).toBeVisible();
+    await app.workflows
+      .blackboardLeaf("steps.pr_conflict_event.status")
+      .click();
+    await app.workflows.blackboardAddButton.click();
+    await expect(app.workflows.drawer.getByLabel("Prompt")).toHaveValue(
+      "{steps.pr_conflict_event.status}",
+    );
+    await expect(
+      app.workflows.drawer.getByTestId("unresolved-placeholder-warning"),
+    ).toHaveCount(0);
     await app.workflows.drawer
       .getByLabel("Prompt")
-      .fill("Resolve conflicts with target branch.\n{conflict_context}");
+      .fill(
+        "Resolve conflicts with {steps.pr_conflict_event.target_branch}.\n{steps.pr_conflict_event.status}",
+      );
+    await expect(
+      app.workflows.drawer.getByTestId("unresolved-placeholder-warning"),
+    ).toHaveCount(0);
 
     await app.workflows.createWorkflow();
     await expect(app.workflows.savedBanner).toBeVisible();
@@ -62,7 +83,8 @@ test.describe("F13 — PR Merge Conflict Sub-Workflows", () => {
     expect(prStep.create_pr_config.conflict_sub_workflow[0]).toMatchObject({
       step_type: "ai_agent",
       config: expect.objectContaining({
-        prompt: "Resolve conflicts with target branch.\n{conflict_context}",
+        prompt:
+          "Resolve conflicts with {steps.pr_conflict_event.target_branch}.\n{steps.pr_conflict_event.status}",
       }),
     });
 
