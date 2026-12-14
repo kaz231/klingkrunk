@@ -18,6 +18,7 @@
   let {
     step,
     blackboardTree = [],
+    projectId = null,
     detectedAgents = [],
     llmModels = [],
     agentModels = {},
@@ -199,6 +200,7 @@
     <div class="flex items-center gap-ui-1">
       <AddContextButton
         tree={blackboardTree}
+        {projectId}
         value={step.prompt}
         onAppend={(prompt) => onUpdate({ prompt })}
       />

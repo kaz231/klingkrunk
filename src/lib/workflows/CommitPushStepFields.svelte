@@ -19,6 +19,7 @@
   let {
     step,
     blackboardTree = [],
+    projectId = null,
     detectedAgents = [],
     llmModels = [],
     agentModels = {},
@@ -104,6 +105,7 @@
     </label>
     <AddContextButton
       tree={blackboardTree}
+      {projectId}
       value={step.messageTemplate}
       testId="add-context-commit-message"
       onAppend={(messageTemplate) => onUpdate({ messageTemplate })}
@@ -219,6 +221,7 @@
       <div class="flex items-center gap-ui-1">
         <AddContextButton
           tree={blackboardTree}
+          {projectId}
           value={step.summaryPrompt}
           testId="add-context-commit-summary-prompt"
           onAppend={(summaryPrompt) => onUpdate({ summaryPrompt })}

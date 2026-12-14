@@ -385,6 +385,12 @@ describe("src/lib/api/ command wrappers", () => {
       "list_coding_agent_models",
       { agentId: "antigravity" },
     ],
+    [
+      "listProjectBlackboardExamples",
+      () => workflowsApi.listProjectBlackboardExamples(1),
+      "list_project_blackboard_examples",
+      { projectId: 1 },
+    ],
 
     // connectors.js (14 commands)
     [

@@ -102,6 +102,11 @@ export class ProjectWorkflowsView {
     this.blackboardCancelButton = this.blackboardDialog.getByRole("button", {
       name: "Cancel",
     });
+    this.blackboardExamplesDialog = page.getByTestId(
+      "blackboard-examples-dialog",
+    );
+    this.blackboardExamplesCloseButton =
+      this.blackboardExamplesDialog.getByTestId("blackboard-examples-close");
   }
 
   blackboardBranch(id) {
@@ -110,6 +115,26 @@ export class ProjectWorkflowsView {
 
   blackboardLeaf(path) {
     return this.blackboardDialog.getByTestId(`blackboard-leaf-${path}`);
+  }
+
+  blackboardPreviewButton(path) {
+    return this.blackboardDialog.getByTestId(`blackboard-preview-${path}`);
+  }
+
+  blackboardPreviewTooltipWrapper(path) {
+    return this.blackboardDialog.getByTestId(
+      `blackboard-preview-tooltip-wrapper-${path}`,
+    );
+  }
+
+  blackboardPreviewTooltip(path) {
+    return this.page.getByTestId(`blackboard-preview-tooltip-${path}`);
+  }
+
+  blackboardExampleItem(index) {
+    return this.blackboardExamplesDialog.getByTestId(
+      `blackboard-example-item-${index}`,
+    );
   }
 
   async openAddContext(testId = "add-context-button") {

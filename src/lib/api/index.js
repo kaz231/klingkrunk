@@ -92,6 +92,7 @@ export {
   deleteProjectWorkflow,
   detectCodingAgents,
   listCodingAgentModels,
+  listProjectBlackboardExamples,
 } from "./workflows.js";
 
 export {

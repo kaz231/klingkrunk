@@ -117,6 +117,7 @@ function tauriMockInitScript(initialSeed) {
         ? s.trackedPrStatuses
         : [],
       prDiffByTask: s.prDiffByTask ?? {},
+      blackboardExamplesByProject: s.blackboardExamplesByProject ?? {},
       prPollStatus: s.prPollStatus ?? {
         status: "idle",
         completed: 0,
@@ -1685,6 +1686,15 @@ function tauriMockInitScript(initialSeed) {
             (a, b) => (a.step_order ?? 0) - (b.step_order ?? 0),
           ),
         }));
+    },
+
+    list_project_blackboard_examples: (args) => {
+      const projectId = args?.projectId;
+      return (
+        state.blackboardExamplesByProject?.[projectId] ??
+        state.blackboardExamplesByProject?.[String(projectId)] ??
+        {}
+      );
     },
 
     create_project_workflow: (args) => {

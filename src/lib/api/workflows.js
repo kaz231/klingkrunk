@@ -250,3 +250,11 @@ export function detectCodingAgents() {
 export function listCodingAgentModels(agentId) {
   return invoke("list_coding_agent_models", { agentId });
 }
+
+/**
+ * @param {number} projectId
+ * @returns {Promise<Record<string, string[]>>}
+ */
+export function listProjectBlackboardExamples(projectId) {
+  return invoke("list_project_blackboard_examples", { projectId });
+}

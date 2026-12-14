@@ -1520,4 +1520,87 @@ test.describe("Tier 2 — F3 Workflows Boundary & Error Cases", () => {
       },
     });
   });
+
+  test("T2.11 Blackboard example preview dialog renders Markdown examples and disables empty keys with tooltip", async ({
+    app,
+  }) => {
+    const project = createProject({ id: 1, name: "klingkrunk" });
+    await app.boot(
+      createEmptySeed({
+        projects: [project],
+        codingAgents: createCodingAgents(),
+        gitInfoByPath: {
+          [project.path]: createGitInfo({ branch: "main" }),
+        },
+        blackboardExamplesByProject: {
+          1: {
+            "task.key": ["SF-101", "SF-100"],
+            "task.description": [
+              "### Fix timeout\n\nHandle **retry** in `client.rs`",
+              "- Add E2E check\n- Update docs",
+              "Third recent description",
+            ],
+          },
+        },
+      }),
+    );
+
+    await openProjectWorkflows(app);
+    await app.workflows.addStep("ai_agent");
+    await app.workflows.openAddContext();
+
+    const calls = await app.getCalls("list_project_blackboard_examples");
+    expect(calls).toHaveLength(1);
+    expect(calls[0].args).toEqual({ projectId: 1 });
+
+    // Key with no examples has a disabled spectacle button and shows an explanatory tooltip
+    const missingPreviewBtn =
+      app.workflows.blackboardPreviewButton("workflow.pr_url");
+    await expect(missingPreviewBtn).toBeDisabled();
+    await app.workflows
+      .blackboardPreviewTooltipWrapper("workflow.pr_url")
+      .hover();
+    await expect(
+      app.workflows.blackboardPreviewTooltip("workflow.pr_url"),
+    ).toContainText("No example exists from recent workflow executions.");
+
+    // Key with examples opens the secondary Markdown preview dialog
+    const descPreviewBtn =
+      app.workflows.blackboardPreviewButton("task.description");
+    await expect(descPreviewBtn).toBeEnabled();
+    await descPreviewBtn.click();
+
+    await expect(app.workflows.blackboardExamplesDialog).toBeVisible();
+    await expect(
+      app.workflows.blackboardExamplesDialog.getByTestId(
+        "blackboard-examples-key",
+      ),
+    ).toContainText("{task.description}");
+    await expect(
+      app.workflows.blackboardExampleItem(0).locator("h3"),
+    ).toHaveText("Fix timeout");
+    await expect(
+      app.workflows.blackboardExampleItem(0).locator("strong"),
+    ).toHaveText("retry");
+    await expect(
+      app.workflows.blackboardExampleItem(0).locator("code"),
+    ).toHaveText("client.rs");
+    await expect(
+      app.workflows.blackboardExampleItem(1).locator("ul li"),
+    ).toHaveCount(2);
+    await expect(app.workflows.blackboardExampleItem(2)).toContainText(
+      "Third recent description",
+    );
+
+    await app.workflows.blackboardExamplesCloseButton.click();
+    await expect(app.workflows.blackboardExamplesDialog).toBeHidden();
+    await expect(app.workflows.blackboardDialog).toBeVisible();
+
+    // Placeholder selection remains functional
+    await app.workflows.blackboardLeaf("task.key").click();
+    await app.workflows.blackboardAddButton.click();
+    await expect(app.workflows.drawer.getByLabel("Prompt")).toHaveValue(
+      "{task.key}",
+    );
+  });
 });

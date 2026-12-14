@@ -18,7 +18,13 @@ export const githubMcpStep = Object.freeze({
     badgeVariant: BADGE_VARIANT.SUCCESS,
   }),
   FieldsComponent: GithubMcpStepFields,
-  getFieldProps: () => ({}),
+  /**
+   * @param {Record<string, any>} [_context]
+   * @param {Record<string, any> | null} [project]
+   */
+  getFieldProps: (_context = {}, project = null) => ({
+    projectId: project?.id ?? null,
+  }),
   isValid,
   /**
    * @param {Record<string, any>} step

@@ -15,6 +15,7 @@
   let {
     step,
     blackboardTree = [],
+    projectId = null,
     detectedAgents = [],
     agentModels = {},
     onUpdate,
@@ -196,6 +197,7 @@
     </label>
     <AddContextButton
       tree={blackboardTree}
+      {projectId}
       value={step.prompt}
       onAppend={(prompt) => onUpdate({ prompt })}
     />

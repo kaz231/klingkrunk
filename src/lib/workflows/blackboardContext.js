@@ -438,3 +438,37 @@ export function findUnresolvedPlaceholders(text, tree, extraValidTokens = []) {
 
   return unresolved;
 }
+
+export const MAX_BLACKBOARD_EXAMPLES_PER_KEY = 3;
+
+/**
+ * Normalizes a raw blackboard examples payload returned by the backend into a
+ * plain record mapping dot-separated keys to string arrays.
+ * @param {unknown} raw
+ * @returns {Record<string, string[]>}
+ */
+export function normalizeBlackboardExamples(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return {};
+  }
+  return /** @type {Record<string, string[]>} */ (raw);
+}
+
+/**
+ * Extracts up to `limit` non-empty string example values for a blackboard path.
+ * @param {Record<string, unknown> | null | undefined} examplesByKey
+ * @param {string} path
+ * @param {number} [limit]
+ * @returns {string[]}
+ */
+export function getBlackboardExamplesForPath(
+  examplesByKey,
+  path,
+  limit = MAX_BLACKBOARD_EXAMPLES_PER_KEY,
+) {
+  const raw = examplesByKey?.[path];
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter((value) => typeof value === "string" && value.trim().length > 0)
+    .slice(0, limit);
+}
