@@ -21,6 +21,10 @@ export class SettingsDialog {
       level: 3,
       name: "LLMs",
     });
+    this.osHeading = this.root.getByRole("heading", {
+      level: 3,
+      name: "OS",
+    });
     this.closeButton = this.root.getByRole("button", {
       name: "Close settings",
     });
@@ -51,6 +55,10 @@ export class SettingsDialog {
   }
 
   notificationSwitch(name) {
+    return this.root.getByRole("switch", { name });
+  }
+
+  osSwitch(name) {
     return this.root.getByRole("switch", { name });
   }
 

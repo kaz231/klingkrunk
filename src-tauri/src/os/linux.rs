@@ -1,7 +1,7 @@
 use crate::os::{
     DefaultShellAdapter, NotificationAction, NotificationAdapter, NotificationBoxFuture,
-    PrNotification, ShellSpec, TRAY_ID, TRAY_TOOLTIP, TitleBarAdapter, TrayAdapter, TrayIconSpec,
-    WindowFocusAdapter, sanitize_cstr,
+    PrNotification, ShellSpec, SleepLockAdapter, SleepLockHandle, SleepLockKind, TRAY_ID,
+    TRAY_TOOLTIP, TitleBarAdapter, TrayAdapter, TrayIconSpec, WindowFocusAdapter, sanitize_cstr,
 };
 use std::path::Path;
 use tokio::sync::mpsc;
@@ -193,6 +193,18 @@ impl TitleBarAdapter for LinuxTitleBarAdapter {
     unsafe fn refresh_window(&self, _native_window_handle: *mut std::ffi::c_void) {}
 }
 
+pub struct LinuxSleepLockAdapter;
+
+impl SleepLockAdapter for LinuxSleepLockAdapter {
+    fn acquire(&self, _kind: SleepLockKind, _reason: &str) -> Result<SleepLockHandle, String> {
+        Ok(SleepLockHandle::NOOP)
+    }
+
+    fn release(&self, _kind: SleepLockKind, _handle: SleepLockHandle) -> Result<(), String> {
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -281,5 +293,15 @@ mod tests {
                 args: vec!["-l".to_string()],
             }
         );
+    }
+
+    #[test]
+    fn linux_sleep_lock_adapter_is_safe_noop() {
+        let adapter = LinuxSleepLockAdapter;
+        for kind in [SleepLockKind::SystemIdle, SleepLockKind::Display] {
+            let handle = adapter.acquire(kind, "test").unwrap();
+            assert_eq!(handle, SleepLockHandle::NOOP);
+            adapter.release(kind, handle).unwrap();
+        }
     }
 }

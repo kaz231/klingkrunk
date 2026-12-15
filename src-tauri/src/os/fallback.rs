@@ -1,6 +1,7 @@
 use crate::os::{
     DefaultShellAdapter, NotificationAction, NotificationAdapter, NotificationBoxFuture,
-    PrNotification, ShellSpec, TitleBarAdapter, TrayAdapter, TrayIconSpec, WindowFocusAdapter,
+    PrNotification, ShellSpec, SleepLockAdapter, SleepLockHandle, SleepLockKind, TitleBarAdapter,
+    TrayAdapter, TrayIconSpec, WindowFocusAdapter,
 };
 use tokio::sync::mpsc;
 
@@ -83,6 +84,18 @@ impl TitleBarAdapter for FallbackTitleBarAdapter {
     unsafe fn refresh_window(&self, _native_window_handle: *mut std::ffi::c_void) {}
 }
 
+pub struct FallbackSleepLockAdapter;
+
+impl SleepLockAdapter for FallbackSleepLockAdapter {
+    fn acquire(&self, _kind: SleepLockKind, _reason: &str) -> Result<SleepLockHandle, String> {
+        Ok(SleepLockHandle::NOOP)
+    }
+
+    fn release(&self, _kind: SleepLockKind, _handle: SleepLockHandle) -> Result<(), String> {
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -140,5 +153,15 @@ mod tests {
                 args: Vec::new(),
             }
         );
+    }
+
+    #[test]
+    fn fallback_sleep_lock_adapter_is_safe_noop() {
+        let adapter = FallbackSleepLockAdapter;
+        for kind in [SleepLockKind::SystemIdle, SleepLockKind::Display] {
+            let handle = adapter.acquire(kind, "test").unwrap();
+            assert_eq!(handle, SleepLockHandle::NOOP);
+            adapter.release(kind, handle).unwrap();
+        }
     }
 }

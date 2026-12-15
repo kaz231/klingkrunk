@@ -791,6 +791,7 @@ pub(crate) mod test_fixtures {
             hooks,
             review_queue: Arc::new(super::ReviewExecutionQueue::new()),
             process_registry: Arc::new(crate::process_registry::ProcessRegistry::new()),
+            sleep_inhibitor: None,
         };
 
         TestRunnerHarness {

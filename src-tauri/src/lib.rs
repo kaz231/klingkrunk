@@ -1017,6 +1017,50 @@ async fn send_test_notification(
 }
 
 #[tauri::command]
+fn get_prevent_system_sleep_enabled(state: State<'_, DbState>) -> Result<bool, String> {
+    let _ipc_guard = crate::diagnostics::ipc_guard("get_prevent_system_sleep_enabled");
+    let conn = state.lock("get_prevent_system_sleep_enabled")?;
+    db::is_prevent_system_sleep_enabled(&conn).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn set_prevent_system_sleep_enabled(
+    enabled: bool,
+    state: State<'_, DbState>,
+    sleep_inhibitor: State<'_, std::sync::Arc<os::SleepInhibitor>>,
+) -> Result<(), String> {
+    let _ipc_guard = crate::diagnostics::ipc_guard("set_prevent_system_sleep_enabled");
+    {
+        let conn = state.lock("set_prevent_system_sleep_enabled")?;
+        db::set_prevent_system_sleep_enabled(&conn, enabled).map_err(|e| e.to_string())?;
+    }
+    sleep_inhibitor.set_prevent_system_sleep(enabled);
+    Ok(())
+}
+
+#[tauri::command]
+fn get_prevent_display_sleep_enabled(state: State<'_, DbState>) -> Result<bool, String> {
+    let _ipc_guard = crate::diagnostics::ipc_guard("get_prevent_display_sleep_enabled");
+    let conn = state.lock("get_prevent_display_sleep_enabled")?;
+    db::is_prevent_display_sleep_enabled(&conn).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn set_prevent_display_sleep_enabled(
+    enabled: bool,
+    state: State<'_, DbState>,
+    sleep_inhibitor: State<'_, std::sync::Arc<os::SleepInhibitor>>,
+) -> Result<(), String> {
+    let _ipc_guard = crate::diagnostics::ipc_guard("set_prevent_display_sleep_enabled");
+    {
+        let conn = state.lock("set_prevent_display_sleep_enabled")?;
+        db::set_prevent_display_sleep_enabled(&conn, enabled).map_err(|e| e.to_string())?;
+    }
+    sleep_inhibitor.set_prevent_display_sleep(enabled);
+    Ok(())
+}
+
+#[tauri::command]
 async fn list_project_issue_statuses(
     project_id: i64,
     state: State<'_, DbState>,
@@ -1215,10 +1259,18 @@ pub fn run() {
             db::init_schema(&conn)?;
             db::reconcile_interrupted_task_steps(&mut conn).map_err(std::io::Error::other)?;
             let saved_window_state = window_state::load_window_state(&conn);
+            let initial_sleep_settings = os::SleepSettings {
+                prevent_system_sleep: db::is_prevent_system_sleep_enabled(&conn).unwrap_or(false),
+                prevent_display_sleep: db::is_prevent_display_sleep_enabled(&conn).unwrap_or(false),
+            };
             app.manage(DbState(Mutex::new(conn)));
             app.manage(window_state::WindowStateTracker::new(saved_window_state));
             window_state::restore_main_window(app.handle(), saved_window_state);
             let os_adapters = std::sync::Arc::new(os::OsAdapters::native());
+            let sleep_inhibitor = std::sync::Arc::new(os::SleepInhibitor::new(
+                std::sync::Arc::clone(&os_adapters.sleep_lock),
+                initial_sleep_settings,
+            ));
             #[cfg(target_os = "macos")]
             if let Some(main_window) = app.get_webview_window("main")
                 && let Ok(ns_window) = main_window.ns_window()
@@ -1230,6 +1282,7 @@ pub fn run() {
                 }
             }
             app.manage(std::sync::Arc::clone(&os_adapters));
+            app.manage(sleep_inhibitor);
             app.manage(std::sync::Arc::new(
                 terminal::TerminalState::with_shell_adapter(std::sync::Arc::clone(
                     &os_adapters.shell,
@@ -1382,7 +1435,11 @@ pub fn run() {
             set_pr_ready_notifications_enabled,
             get_pr_merged_notifications_enabled,
             set_pr_merged_notifications_enabled,
-            send_test_notification
+            send_test_notification,
+            get_prevent_system_sleep_enabled,
+            set_prevent_system_sleep_enabled,
+            get_prevent_display_sleep_enabled,
+            set_prevent_display_sleep_enabled
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

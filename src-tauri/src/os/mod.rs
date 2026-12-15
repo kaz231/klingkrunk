@@ -7,6 +7,12 @@ pub mod fallback;
 pub mod linux;
 #[cfg(target_os = "macos")]
 pub mod macos;
+pub mod sleep;
+
+pub use sleep::{
+    SleepInhibitor, SleepInhibitorSnapshot, SleepLockAdapter, SleepLockHandle, SleepLockKind,
+    SleepSettings, WorkflowSleepGuard,
+};
 
 pub const TRAY_ID: &str = "main-tray";
 pub const TRAY_TOOLTIP: &str = "KlingKrunk";
@@ -135,6 +141,7 @@ pub struct OsAdapters {
     pub window_focus: Arc<dyn WindowFocusAdapter>,
     pub shell: Arc<dyn DefaultShellAdapter>,
     pub title_bar: Arc<dyn TitleBarAdapter>,
+    pub sleep_lock: Arc<dyn SleepLockAdapter>,
 }
 
 impl OsAdapters {
@@ -145,6 +152,7 @@ impl OsAdapters {
             window_focus: native_window_focus_adapter(),
             shell: native_default_shell_adapter(),
             title_bar: native_title_bar_adapter(),
+            sleep_lock: native_sleep_lock_adapter(),
         }
     }
 }
@@ -221,6 +229,21 @@ pub fn native_title_bar_adapter() -> Arc<dyn TitleBarAdapter> {
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         Arc::new(fallback::FallbackTitleBarAdapter)
+    }
+}
+
+pub fn native_sleep_lock_adapter() -> Arc<dyn SleepLockAdapter> {
+    #[cfg(target_os = "macos")]
+    {
+        Arc::new(macos::MacosSleepLockAdapter)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        Arc::new(linux::LinuxSleepLockAdapter)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        Arc::new(fallback::FallbackSleepLockAdapter)
     }
 }
 
@@ -349,6 +372,26 @@ mod tests {
         }
     }
 
+    struct MockSleepLockAdapter {
+        acquires: Mutex<Vec<(SleepLockKind, String)>>,
+        releases: Mutex<Vec<(SleepLockKind, SleepLockHandle)>>,
+    }
+
+    impl SleepLockAdapter for MockSleepLockAdapter {
+        fn acquire(&self, kind: SleepLockKind, reason: &str) -> Result<SleepLockHandle, String> {
+            self.acquires
+                .lock()
+                .unwrap()
+                .push((kind, reason.to_string()));
+            Ok(SleepLockHandle::new(1))
+        }
+
+        fn release(&self, kind: SleepLockKind, handle: SleepLockHandle) -> Result<(), String> {
+            self.releases.lock().unwrap().push((kind, handle));
+            Ok(())
+        }
+    }
+
     #[tokio::test]
     async fn mock_adapters_satisfy_port_contracts() {
         let notifications = Arc::new(MockNotificationAdapter::new(Ok(())));
@@ -375,6 +418,10 @@ mod tests {
             attached_height: Mutex::new(None),
             refresh_count: AtomicUsize::new(0),
         });
+        let sleep_lock = Arc::new(MockSleepLockAdapter {
+            acquires: Mutex::new(Vec::new()),
+            releases: Mutex::new(Vec::new()),
+        });
 
         let adapters = OsAdapters {
             notifications: Arc::clone(&notifications) as Arc<dyn NotificationAdapter>,
@@ -382,6 +429,7 @@ mod tests {
             window_focus: Arc::clone(&window_focus) as Arc<dyn WindowFocusAdapter>,
             shell: Arc::clone(&shell) as Arc<dyn DefaultShellAdapter>,
             title_bar: Arc::clone(&title_bar) as Arc<dyn TitleBarAdapter>,
+            sleep_lock: Arc::clone(&sleep_lock) as Arc<dyn SleepLockAdapter>,
         };
 
         let (tx, mut rx) = mpsc::unbounded_channel();

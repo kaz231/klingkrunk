@@ -2,6 +2,8 @@ use rusqlite::{Connection, OptionalExtension};
 
 pub const PR_READY_NOTIFICATIONS_SETTING_KEY: &str = "pr_ready_notifications_enabled";
 pub const PR_MERGED_NOTIFICATIONS_SETTING_KEY: &str = "pr_merged_notifications_enabled";
+pub const PREVENT_SYSTEM_SLEEP_SETTING_KEY: &str = "prevent_system_sleep_during_workflows";
+pub const PREVENT_DISPLAY_SLEEP_SETTING_KEY: &str = "prevent_display_sleep_during_workflows";
 
 pub fn get_app_setting(conn: &Connection, key: &str) -> Result<Option<String>, rusqlite::Error> {
     conn.query_row(
@@ -65,6 +67,28 @@ pub fn set_pr_merged_notifications_enabled(
     set_bool_app_setting_enabled(conn, PR_MERGED_NOTIFICATIONS_SETTING_KEY, enabled)
 }
 
+pub fn is_prevent_system_sleep_enabled(conn: &Connection) -> Result<bool, rusqlite::Error> {
+    is_bool_app_setting_enabled(conn, PREVENT_SYSTEM_SLEEP_SETTING_KEY, false)
+}
+
+pub fn set_prevent_system_sleep_enabled(
+    conn: &Connection,
+    enabled: bool,
+) -> Result<(), rusqlite::Error> {
+    set_bool_app_setting_enabled(conn, PREVENT_SYSTEM_SLEEP_SETTING_KEY, enabled)
+}
+
+pub fn is_prevent_display_sleep_enabled(conn: &Connection) -> Result<bool, rusqlite::Error> {
+    is_bool_app_setting_enabled(conn, PREVENT_DISPLAY_SLEEP_SETTING_KEY, false)
+}
+
+pub fn set_prevent_display_sleep_enabled(
+    conn: &Connection,
+    enabled: bool,
+) -> Result<(), rusqlite::Error> {
+    set_bool_app_setting_enabled(conn, PREVENT_DISPLAY_SLEEP_SETTING_KEY, enabled)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -124,5 +148,39 @@ mod tests {
             set_app_setting(&conn, PR_MERGED_NOTIFICATIONS_SETTING_KEY, falsy_raw).unwrap();
             assert!(!is_pr_merged_notifications_enabled(&conn).unwrap());
         }
+    }
+
+    #[test]
+    fn os_sleep_settings_default_to_false_and_roundtrip() {
+        let conn = Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+
+        assert!(!is_prevent_system_sleep_enabled(&conn).unwrap());
+        assert!(!is_prevent_display_sleep_enabled(&conn).unwrap());
+        assert_eq!(
+            get_app_setting(&conn, PREVENT_SYSTEM_SLEEP_SETTING_KEY).unwrap(),
+            None
+        );
+        assert_eq!(
+            get_app_setting(&conn, PREVENT_DISPLAY_SLEEP_SETTING_KEY).unwrap(),
+            None
+        );
+
+        set_prevent_system_sleep_enabled(&conn, true).unwrap();
+        assert!(is_prevent_system_sleep_enabled(&conn).unwrap());
+        assert!(!is_prevent_display_sleep_enabled(&conn).unwrap());
+
+        set_prevent_display_sleep_enabled(&conn, true).unwrap();
+        assert!(is_prevent_display_sleep_enabled(&conn).unwrap());
+
+        set_prevent_system_sleep_enabled(&conn, false).unwrap();
+        set_prevent_display_sleep_enabled(&conn, false).unwrap();
+        assert!(!is_prevent_system_sleep_enabled(&conn).unwrap());
+        assert!(!is_prevent_display_sleep_enabled(&conn).unwrap());
+
+        set_app_setting(&conn, PREVENT_SYSTEM_SLEEP_SETTING_KEY, "1").unwrap();
+        assert!(is_prevent_system_sleep_enabled(&conn).unwrap());
+        set_app_setting(&conn, PREVENT_SYSTEM_SLEEP_SETTING_KEY, "0").unwrap();
+        assert!(!is_prevent_system_sleep_enabled(&conn).unwrap());
     }
 }

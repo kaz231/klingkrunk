@@ -26,6 +26,7 @@ import * as connectorsApi from "./connectors.js";
 import * as llmApi from "./llm.js";
 import * as terminalApi from "./terminal.js";
 import * as notificationsApi from "./notifications.js";
+import * as osApi from "./os.js";
 import * as systemApi from "./system.js";
 import * as eventsApi from "./events.js";
 import * as issueSpecsApi from "./issueSpecs.js";
@@ -641,6 +642,32 @@ describe("src/lib/api/ command wrappers", () => {
       undefined,
     ],
 
+    // os.js (4 commands)
+    [
+      "getPreventSystemSleepEnabled",
+      () => osApi.getPreventSystemSleepEnabled(),
+      "get_prevent_system_sleep_enabled",
+      undefined,
+    ],
+    [
+      "setPreventSystemSleepEnabled",
+      () => osApi.setPreventSystemSleepEnabled(true),
+      "set_prevent_system_sleep_enabled",
+      { enabled: true },
+    ],
+    [
+      "getPreventDisplaySleepEnabled",
+      () => osApi.getPreventDisplaySleepEnabled(),
+      "get_prevent_display_sleep_enabled",
+      undefined,
+    ],
+    [
+      "setPreventDisplaySleepEnabled",
+      () => osApi.setPreventDisplaySleepEnabled(false),
+      "set_prevent_display_sleep_enabled",
+      { enabled: false },
+    ],
+
     // system.js (1 command)
     [
       "openExternalUrl",
@@ -704,7 +731,7 @@ describe("src/lib/api/ command wrappers", () => {
     );
   });
 
-  it("index.js re-exports every runtime function from all 11 api modules identically", () => {
+  it("index.js re-exports every runtime function from all 12 api modules identically", () => {
     const modules = [
       projectsApi,
       tasksApi,
@@ -713,6 +740,7 @@ describe("src/lib/api/ command wrappers", () => {
       llmApi,
       terminalApi,
       notificationsApi,
+      osApi,
       systemApi,
       eventsApi,
       issueSpecsApi,

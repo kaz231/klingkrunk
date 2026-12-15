@@ -18,6 +18,7 @@ export {
   COPY_STATUS,
 } from "./components/CopyButton.svelte";
 export { default as SegmentedControl } from "./components/SegmentedControl.svelte";
+export { default as Switch } from "./components/Switch.svelte";
 export {
   default as Tooltip,
   TOOLTIP_VARIANT,

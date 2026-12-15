@@ -51,6 +51,13 @@ test.describe("Tier 1 — F9 Settings Dialog Core Flows", () => {
     );
     await expect(settings.llmsHeading).toBeVisible();
 
+    await settings.openTab("OS");
+    await expect(settings.tabButton("OS")).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
+    await expect(settings.osHeading).toBeVisible();
+
     await settings.close();
     await expect(settings.root).toBeHidden();
 
@@ -348,6 +355,44 @@ test.describe("Tier 1 — F9 Settings Dialog Core Flows", () => {
     // Delete installed model
     await settings.deleteModelButton.click();
     await expect(settings.root).toContainText("Not installed");
+  });
+
+  test("T1.7 OS tab defaults off, toggles idle system and display sleep, and persists", async ({
+    app,
+  }) => {
+    await app.boot(createEmptySeed());
+
+    await app.sidebar.openSettings();
+    const settings = app.settingsDialog;
+    await settings.openTab("OS");
+    await expect(settings.osHeading).toBeVisible();
+
+    const systemSwitch = settings.osSwitch("Toggle prevent idle system sleep");
+    const displaySwitch = settings.osSwitch("Toggle prevent display sleep");
+
+    await expect(systemSwitch).toHaveAttribute("aria-checked", "false");
+    await expect(displaySwitch).toHaveAttribute("aria-checked", "false");
+
+    await systemSwitch.click();
+    await expect(systemSwitch).toHaveAttribute("aria-checked", "true");
+    expect(
+      (await app.getCalls("set_prevent_system_sleep_enabled"))[0].args,
+    ).toEqual({ enabled: true });
+
+    await displaySwitch.click();
+    await expect(displaySwitch).toHaveAttribute("aria-checked", "true");
+    expect(
+      (await app.getCalls("set_prevent_display_sleep_enabled"))[0].args,
+    ).toEqual({ enabled: true });
+
+    // Close and reopen Settings -> OS tab preserves persisted state
+    await settings.close();
+    await expect(settings.root).toBeHidden();
+
+    await app.sidebar.openSettings();
+    await settings.openTab("OS");
+    await expect(systemSwitch).toHaveAttribute("aria-checked", "true");
+    await expect(displaySwitch).toHaveAttribute("aria-checked", "true");
   });
 });
 
@@ -801,5 +846,49 @@ test.describe("Tier 2 — F9 Settings Dialog Boundary & Error Cases", () => {
 
     await app.page.clock.fastForward(10000);
     expect(await app.getCalls("poll_github_device_flow")).toHaveLength(0);
+  });
+
+  test("T2.9 OS settings IPC failure shows inline error and preserves switch state", async ({
+    app,
+  }) => {
+    await app.boot(
+      createEmptySeed({
+        osSettings: { preventSystemSleep: false, preventDisplaySleep: true },
+      }),
+      {
+        beforeGoto: async () => {
+          await app.failCommand(
+            "set_prevent_system_sleep_enabled",
+            "Failed to persist system sleep setting",
+          );
+          await app.failCommand(
+            "set_prevent_display_sleep_enabled",
+            "Failed to persist display sleep setting",
+          );
+        },
+      },
+    );
+
+    await app.sidebar.openSettings();
+    const settings = app.settingsDialog;
+    await settings.openTab("OS");
+
+    const systemSwitch = settings.osSwitch("Toggle prevent idle system sleep");
+    const displaySwitch = settings.osSwitch("Toggle prevent display sleep");
+
+    await expect(systemSwitch).toHaveAttribute("aria-checked", "false");
+    await expect(displaySwitch).toHaveAttribute("aria-checked", "true");
+
+    await systemSwitch.click();
+    await expect(settings.root.getByRole("alert")).toContainText(
+      "Failed to persist system sleep setting",
+    );
+    await expect(systemSwitch).toHaveAttribute("aria-checked", "false");
+
+    await displaySwitch.click();
+    await expect(settings.root.getByRole("alert")).toContainText(
+      "Failed to persist display sleep setting",
+    );
+    await expect(displaySwitch).toHaveAttribute("aria-checked", "true");
   });
 });
