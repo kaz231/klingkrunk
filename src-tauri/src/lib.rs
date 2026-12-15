@@ -24,6 +24,7 @@ pub mod telemetry;
 pub mod terminal;
 pub mod text;
 mod tray;
+pub mod vscode;
 mod window_state;
 pub mod workflow_runner;
 pub mod workflow_spec;
@@ -973,6 +974,20 @@ fn open_project_folder(path: String, app: tauri::AppHandle) -> Result<(), String
 }
 
 #[tauri::command]
+fn is_vscode_available() -> bool {
+    let _ipc_guard = crate::diagnostics::ipc_guard("is_vscode_available");
+    vscode::is_vscode_available()
+}
+
+#[tauri::command]
+async fn open_project_in_vscode(path: String) -> Result<(), String> {
+    let _ipc_guard = crate::diagnostics::ipc_guard("open_project_in_vscode");
+    tauri::async_runtime::spawn_blocking(move || vscode::open_project_in_vscode(&path))
+        .await
+        .map_err(|e| format!("Failed to launch VS Code: {e}"))?
+}
+
+#[tauri::command]
 fn open_external_url(url: String, app: tauri::AppHandle) -> Result<(), String> {
     let _ipc_guard = crate::diagnostics::ipc_guard("open_external_url");
     let trimmed = url.trim();
@@ -1390,6 +1405,8 @@ pub fn run() {
             create_worktree,
             remove_worktree,
             open_project_folder,
+            is_vscode_available,
+            open_project_in_vscode,
             open_external_url,
             tauri_adapters::spawn_terminal,
             tauri_adapters::attach_terminal,

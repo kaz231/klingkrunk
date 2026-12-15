@@ -37,6 +37,8 @@ const mockListAtlassianIssueTypes = vi.fn();
 const mockDetectCodingAgents = vi.fn();
 const mockListCodingAgentModels = vi.fn();
 const mockDetectProjectGithubRepo = vi.fn();
+const mockOpenProjectInVscode = vi.fn();
+const mockIsVscodeAvailable = vi.fn();
 const mockOnIssueDraftProgress = vi.fn();
 
 vi.mock("./api/issueSpecs.js", () => ({
@@ -55,6 +57,11 @@ vi.mock("./api/workflows.js", () => ({
 
 vi.mock("./api/projects.js", () => ({
   detectProjectGithubRepo: (...args) => mockDetectProjectGithubRepo(...args),
+  openProjectInVscode: (...args) => mockOpenProjectInVscode(...args),
+}));
+
+vi.mock("./api/system.js", () => ({
+  isVscodeAvailable: (...args) => mockIsVscodeAvailable(...args),
 }));
 
 vi.mock("./api/events.js", () => ({
@@ -147,6 +154,8 @@ beforeEach(() => {
   ]);
   mockListCodingAgentModels.mockResolvedValue([]);
   mockDetectProjectGithubRepo.mockResolvedValue(["acme", "klingkrunk"]);
+  mockOpenProjectInVscode.mockResolvedValue(undefined);
+  mockIsVscodeAvailable.mockResolvedValue(false);
   mockListAtlassianProjects.mockResolvedValue([]);
   mockListAtlassianIssueTypes.mockResolvedValue([]);
 });
@@ -2626,5 +2635,55 @@ describe("ProjectPage.svelte", () => {
       onUpdateJiraJql,
     });
     expect(within(panel).queryByTestId("project-settings-jira-jql")).toBeNull();
+  });
+
+  it("shows Open in VS Code button when available, launches code for project directory, and displays launch errors", async () => {
+    mockIsVscodeAvailable.mockResolvedValue(true);
+    mockOpenProjectInVscode
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(
+        "Folder does not exist: /Users/dev/Projects/klingkrunk",
+      );
+
+    render(ProjectPage, {
+      props: {
+        project: sampleProject,
+        gitInfo: { is_repo: true, branch: "main", is_detached: false },
+      },
+    });
+
+    const vscodeButton = await screen.findByRole("button", {
+      name: "Open in VS Code",
+    });
+    expect(mockIsVscodeAvailable).toHaveBeenCalledTimes(1);
+
+    await fireEvent.click(vscodeButton);
+    expect(mockOpenProjectInVscode).toHaveBeenCalledWith(sampleProject.path);
+    expect(screen.queryByTestId("project-vscode-error")).toBeNull();
+
+    await fireEvent.click(vscodeButton);
+    await waitFor(() => {
+      expect(screen.getByTestId("project-vscode-error").textContent).toContain(
+        "Folder does not exist: /Users/dev/Projects/klingkrunk",
+      );
+    });
+  });
+
+  it("hides Open in VS Code button when code CLI is unavailable", async () => {
+    mockIsVscodeAvailable.mockResolvedValue(false);
+
+    render(ProjectPage, {
+      props: {
+        project: sampleProject,
+        gitInfo: { is_repo: true, branch: "main", is_detached: false },
+      },
+    });
+
+    await waitFor(() => {
+      expect(mockIsVscodeAvailable).toHaveBeenCalledTimes(1);
+    });
+    expect(
+      screen.queryByRole("button", { name: "Open in VS Code" }),
+    ).toBeNull();
   });
 });

@@ -172,10 +172,14 @@ pub fn is_executable_file(path: &Path) -> bool {
     true
 }
 
-/// Resolves a coding agent CLI binary from PATH or standard macOS install directories.
-pub fn resolve_cli_binary(binary_name: &str) -> Option<PathBuf> {
-    if let Ok(path_var) = std::env::var("PATH") {
-        for dir in std::env::split_paths(&path_var) {
+/// Resolves a CLI binary from the given `PATH` value or fallback directories.
+pub fn resolve_cli_binary_with(
+    binary_name: &str,
+    path_var: Option<&std::ffi::OsStr>,
+    fallback_dirs: &[PathBuf],
+) -> Option<PathBuf> {
+    if let Some(path_var) = path_var {
+        for dir in std::env::split_paths(path_var) {
             let candidate = dir.join(binary_name);
             if is_executable_file(&candidate) {
                 return Some(candidate);
@@ -183,16 +187,23 @@ pub fn resolve_cli_binary(binary_name: &str) -> Option<PathBuf> {
         }
     }
 
-    let mut fallback_candidates = Vec::new();
-    if let Ok(home) = std::env::var("HOME") {
-        fallback_candidates.push(PathBuf::from(home).join(".local/bin").join(binary_name));
-    }
-    fallback_candidates.push(PathBuf::from("/opt/homebrew/bin").join(binary_name));
-    fallback_candidates.push(PathBuf::from("/usr/local/bin").join(binary_name));
-
-    fallback_candidates
-        .into_iter()
+    fallback_dirs
+        .iter()
+        .map(|dir| dir.join(binary_name))
         .find(|p| is_executable_file(p))
+}
+
+/// Resolves a coding agent CLI binary from PATH or standard macOS install directories.
+pub fn resolve_cli_binary(binary_name: &str) -> Option<PathBuf> {
+    let mut fallback_dirs = Vec::new();
+    if let Ok(home) = std::env::var("HOME") {
+        fallback_dirs.push(PathBuf::from(home).join(".local/bin"));
+    }
+    fallback_dirs.push(PathBuf::from("/opt/homebrew/bin"));
+    fallback_dirs.push(PathBuf::from("/usr/local/bin"));
+
+    let path_var = std::env::var_os("PATH");
+    resolve_cli_binary_with(binary_name, path_var.as_deref(), &fallback_dirs)
 }
 
 pub fn augmented_path_env(binary_path: &Path) -> String {

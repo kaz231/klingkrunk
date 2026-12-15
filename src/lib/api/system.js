@@ -13,6 +13,13 @@ import { open } from "@tauri-apps/plugin-dialog";
  */
 
 /**
+ * @returns {Promise<boolean>}
+ */
+export function isVscodeAvailable() {
+  return invoke("is_vscode_available");
+}
+
+/**
  * @param {string} url
  * @returns {Promise<void>}
  */

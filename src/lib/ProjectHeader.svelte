@@ -24,6 +24,7 @@
     BUTTON_VARIANT,
     ChevronDownIcon,
     ListBulletIcon,
+    VsCodeIcon,
   } from "$lib/ui";
   import GitIcon from "./GitIcon.svelte";
   import ProjectGitControls from "./ProjectGitControls.svelte";
@@ -43,9 +44,13 @@
     gitActionError = "",
     deletingProject = false,
     deleteError = "",
+    vscodeAvailable = false,
+    openingInVscode = false,
+    vscodeError = "",
     onBack,
     onOpenWorkflows,
     onOpenFolder,
+    onOpenInVscode,
     onSwitchBranch,
     onPullBranch,
     onDeleteProject,
@@ -203,6 +208,20 @@
               {info.path || "—"}
             </span>
           {/if}
+          {#if vscodeAvailable && info.path}
+            <Button
+              variant={BUTTON_VARIANT.GHOST}
+              size={BUTTON_SIZE.ICON_SM}
+              data-testid="project-page-open-vscode"
+              aria-label="Open in VS Code"
+              title="Open in VS Code"
+              disabled={openingInVscode}
+              class="shrink-0"
+              onclick={() => onOpenInVscode?.(info.path)}
+            >
+              <VsCodeIcon class="size-3.5" />
+            </Button>
+          {/if}
         </span>
       </div>
     </div>
@@ -246,6 +265,17 @@
       data-testid="project-delete-error"
     >
       {deleteError}
+    </Alert>
+  {/if}
+
+  {#if vscodeError}
+    <Alert
+      variant={ALERT_VARIANT.DANGER}
+      size={ALERT_SIZE.SM}
+      class="mt-ui-3"
+      data-testid="project-vscode-error"
+    >
+      {vscodeError}
     </Alert>
   {/if}
 </header>

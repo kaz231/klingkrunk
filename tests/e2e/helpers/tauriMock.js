@@ -198,7 +198,9 @@ function tauriMockInitScript(initialSeed) {
       nonDirPaths: Array.isArray(s.nonDirPaths) ? s.nonDirPaths : [],
       worktreeRoot: s.worktreeRoot ?? "/Users/dev/.sfapp/worktrees",
       dialogResult: s.dialogResult !== undefined ? s.dialogResult : null,
+      vscodeAvailable: Boolean(s.vscodeAvailable),
       openedFolders: [],
+      openedVscodePaths: [],
       openedExternalUrls: [],
       nextIds: {
         project: maxId(projects, 0) + 1,
@@ -799,6 +801,22 @@ function tauriMockInitScript(initialSeed) {
         throw new Error(`Folder does not exist: ${p}`);
       }
       state.openedFolders.push(p);
+      return null;
+    },
+
+    is_vscode_available: () => Boolean(state.vscodeAvailable),
+
+    open_project_in_vscode: (args) => {
+      const p = String(args?.path ?? "").trim();
+      if (!p || state.invalidPaths.includes(p)) {
+        throw new Error(`Folder does not exist: ${p}`);
+      }
+      if (!state.vscodeAvailable) {
+        throw new Error(
+          "VS Code CLI (`code`) was not found on PATH or standard install directories.",
+        );
+      }
+      state.openedVscodePaths.push(p);
       return null;
     },
 

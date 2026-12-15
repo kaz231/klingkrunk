@@ -90,6 +90,12 @@ describe("src/lib/api/ command wrappers", () => {
       { path: "/tmp/proj" },
     ],
     [
+      "openProjectInVscode",
+      () => projectsApi.openProjectInVscode("/tmp/proj"),
+      "open_project_in_vscode",
+      { path: "/tmp/proj" },
+    ],
+    [
       "getGitInfo",
       () => projectsApi.getGitInfo("/tmp/wt"),
       "get_git_info",
@@ -674,7 +680,13 @@ describe("src/lib/api/ command wrappers", () => {
       { enabled: false },
     ],
 
-    // system.js (1 command)
+    // system.js (2 commands)
+    [
+      "isVscodeAvailable",
+      () => systemApi.isVscodeAvailable(),
+      "is_vscode_available",
+      undefined,
+    ],
     [
       "openExternalUrl",
       () => systemApi.openExternalUrl("https://example.com"),

@@ -4,7 +4,11 @@
     searchAtlassianIssues,
     searchGithubIssues,
   } from "./api/connectors.js";
-  import { detectProjectGithubRepo } from "./api/projects.js";
+  import {
+    detectProjectGithubRepo,
+    openProjectInVscode,
+  } from "./api/projects.js";
+  import { isVscodeAvailable } from "./api/system.js";
   import { listProjectArchivedTasks } from "./api/tasks.js";
   import {
     detectCodingAgents,
@@ -79,6 +83,8 @@
     detectGithubRepo = detectProjectGithubRepo,
     loadGithubIssues = searchGithubIssues,
     loadJiraIssues = searchAtlassianIssues,
+    checkVscodeAvailable = isVscodeAvailable,
+    openInVscode = openProjectInVscode,
   } = $props();
 
   const contextTerminalsStore = getTerminalsContext();
@@ -111,9 +117,25 @@
   let detectedAgents = $state([]);
   let agentModels = $state({});
   let savingNewSpec = $state(false);
+  let vscodeAvailable = $state(false);
+  let openingInVscode = $state(false);
+  let vscodeError = $state("");
 
-  onMount(async () => {
-    await loadCodingAgentsAndModels({
+  onMount(() => {
+    void (async () => {
+      try {
+        const available = await checkVscodeAvailable();
+        if (!disposed) {
+          vscodeAvailable = Boolean(available);
+        }
+      } catch {
+        if (!disposed) {
+          vscodeAvailable = false;
+        }
+      }
+    })();
+
+    void loadCodingAgentsAndModels({
       detectCodingAgents,
       listCodingAgentModels,
       onAgentsLoaded: (agents) => {
@@ -133,6 +155,7 @@
   let slackSaveSeq = 0;
   let deleteReqSeq = 0;
   let gitActionSeq = 0;
+  let vscodeActionSeq = 0;
   let archivedReqSeq = 0;
 
   let info = $derived(buildProjectPageInfo(project, gitInfo));
@@ -232,6 +255,9 @@
       switchingBranch = false;
       pullingBranch = false;
       gitActionError = "";
+      vscodeActionSeq += 1;
+      openingInVscode = false;
+      vscodeError = "";
       archivedReqSeq += 1;
       archivedTasks = [];
       archivedLoading = false;
@@ -352,6 +378,34 @@
     } finally {
       if (reqSeq === gitActionSeq) {
         pullingBranch = false;
+      }
+    }
+  }
+
+  async function handleOpenInVscode(targetPath) {
+    const trimmedPath = typeof targetPath === "string" ? targetPath.trim() : "";
+    const targetProjectId = project?.id ?? null;
+    if (!trimmedPath || openingInVscode) return;
+
+    const reqSeq = ++vscodeActionSeq;
+    vscodeError = "";
+    openingInVscode = true;
+    try {
+      await openInVscode(trimmedPath);
+    } catch (err) {
+      if (
+        !disposed &&
+        reqSeq === vscodeActionSeq &&
+        project?.id === targetProjectId
+      ) {
+        vscodeError = resolveActionErrorMessage(
+          err,
+          "Failed to open project in VS Code.",
+        );
+      }
+    } finally {
+      if (!disposed && reqSeq === vscodeActionSeq) {
+        openingInVscode = false;
       }
     }
   }
@@ -502,9 +556,13 @@
     {gitActionError}
     {deletingProject}
     {deleteError}
+    {vscodeAvailable}
+    {openingInVscode}
+    {vscodeError}
     {onBack}
     {onOpenWorkflows}
     {onOpenFolder}
+    onOpenInVscode={handleOpenInVscode}
     onSwitchBranch={handleBranchSwitch}
     onPullBranch={handlePullClick}
     onDeleteProject={handleDeleteProject}

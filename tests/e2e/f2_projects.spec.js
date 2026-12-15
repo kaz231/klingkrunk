@@ -3000,4 +3000,61 @@ test.describe("Tier 2 — F2 Projects Boundary & Error Cases", () => {
     await app.projectPage.newSpecCancelButton.click();
     await expect(app.projectPage.tab("New Spec")).toHaveCount(0);
   });
+
+  test("Open in VS Code icon button launches code CLI when available, surfaces errors, and hides when unavailable", async ({
+    app,
+  }) => {
+    await app.boot(
+      createPopulatedSeed({
+        vscodeAvailable: true,
+      }),
+    );
+
+    await app.sidebar.openProjects();
+    await app.projects.openProject("klingkrunk");
+
+    await expect(app.projectPage.openVscodeButton).toBeVisible();
+    await expect(app.projectPage.openVscodeButton).toHaveAttribute(
+      "title",
+      "Open in VS Code",
+    );
+    await expect(app.projectPage.openVscodeButton).toHaveAttribute(
+      "aria-label",
+      "Open in VS Code",
+    );
+
+    await app.projectPage.openInVscode();
+    await expect
+      .poll(async () => (await app.getCalls("open_project_in_vscode")).length)
+      .toBe(1);
+    expect((await app.getCalls("open_project_in_vscode"))[0].args).toEqual({
+      path: "/Users/dev/Projects/klingkrunk",
+    });
+    const stateAfterOpen = await app.getMockState();
+    expect(stateAfterOpen.openedVscodePaths).toContain(
+      "/Users/dev/Projects/klingkrunk",
+    );
+    await expect(app.projectPage.vscodeError).toHaveCount(0);
+
+    await app.failCommand(
+      "open_project_in_vscode",
+      "Folder does not exist: /Users/dev/Projects/klingkrunk",
+      { once: true },
+    );
+    await app.projectPage.openInVscode();
+    await expect(app.projectPage.vscodeError).toContainText(
+      "Folder does not exist: /Users/dev/Projects/klingkrunk",
+    );
+
+    // When code CLI is unavailable, the button is hidden
+    await app.boot(
+      createPopulatedSeed({
+        vscodeAvailable: false,
+      }),
+    );
+    await app.sidebar.openProjects();
+    await app.projects.openProject("klingkrunk");
+    await expect(app.projectPage.pathValue).toBeVisible();
+    await expect(app.projectPage.openVscodeButton).toHaveCount(0);
+  });
 });
