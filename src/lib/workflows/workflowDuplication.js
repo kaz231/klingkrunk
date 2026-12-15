@@ -61,6 +61,22 @@ export function cloneWorkflowStepForInput(step) {
       cloneWorkflowStepForInput,
     );
   }
+  if (
+    createPrConfig &&
+    createPrConfig.action_failure_sub_workflow &&
+    typeof createPrConfig.action_failure_sub_workflow === "object"
+  ) {
+    const af = createPrConfig.action_failure_sub_workflow;
+    createPrConfig.action_failure_sub_workflow = {
+      watched_workflows: Array.isArray(af.watched_workflows)
+        ? [...af.watched_workflows]
+        : [],
+      auto_retry: Boolean(af.auto_retry),
+      steps: Array.isArray(af.steps)
+        ? af.steps.map(cloneWorkflowStepForInput)
+        : [],
+    };
+  }
 
   return {
     step_type: step?.step_type ?? "script",

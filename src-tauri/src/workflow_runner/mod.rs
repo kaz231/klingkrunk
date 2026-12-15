@@ -24,6 +24,7 @@ pub const STEP_MANUAL_PREFIX: &str = "manual_";
 pub const STEP_FAILURE_PREFIX: &str = "failure_";
 pub const STEP_CONFLICT_PREFIX: &str = "conflict_";
 pub const STEP_MERGED_PREFIX: &str = "merged_";
+pub const STEP_ACTION_FAILURE_PREFIX: &str = "action_failure_";
 
 pub fn review_step_prefix(github_review_id: i64) -> String {
     format!("{STEP_REVIEW_PREFIX}{github_review_id}_step_")
@@ -51,6 +52,10 @@ pub fn conflict_step_key(conflict_run_id: i64, step_index: usize) -> String {
 
 pub fn merged_step_key(merged_run_id: i64, step_index: usize) -> String {
     format!("{STEP_MERGED_PREFIX}{merged_run_id}_step_{step_index}")
+}
+
+pub fn action_failure_step_key(action_failure_run_id: i64, step_index: usize) -> String {
+    format!("{STEP_ACTION_FAILURE_PREFIX}{action_failure_run_id}_step_{step_index}")
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -136,6 +141,15 @@ pub trait WorkflowRepo: Send + Sync {
         &self,
         task_id: i64,
         merged: crate::workflow_spec::PrMergedStepConfig,
+        title: &str,
+        subtitle: Option<&str>,
+        logs: &str,
+    ) -> Result<Option<(i64, db::TaskStep)>, String>;
+
+    fn try_insert_pr_action_failure_step(
+        &self,
+        task_id: i64,
+        action_failure: crate::workflow_spec::PrActionFailureStepConfig,
         title: &str,
         subtitle: Option<&str>,
         logs: &str,
@@ -333,9 +347,10 @@ pub use antigravity::run_antigravity_step_with_binary;
 pub use blackboard::{
     Blackboard, BlackboardError, BlackboardStepRecord, CODE_REVIEW_EVENT_KEY_PREFIX,
     CodeReviewEventRecord, DEFAULT_STEP_KEY_PREFIX, FAILURE_EVENT_KEY_PREFIX, FailureEventRecord,
-    MANUAL_EVENT_KEY_PREFIX, ManualEventRecord, PR_CONFLICT_EVENT_KEY_PREFIX,
-    PR_MERGED_EVENT_KEY_PREFIX, PrConflictEventRecord, PrMergedEventRecord, STEPS_NAMESPACE_PREFIX,
-    StepBlackboardPath, StepRecord, TaskContext, WorkflowContext, sanitize_step_name,
+    MANUAL_EVENT_KEY_PREFIX, ManualEventRecord, PR_ACTION_FAILURE_EVENT_KEY_PREFIX,
+    PR_CONFLICT_EVENT_KEY_PREFIX, PR_MERGED_EVENT_KEY_PREFIX, PrActionFailureEventRecord,
+    PrConflictEventRecord, PrMergedEventRecord, STEPS_NAMESPACE_PREFIX, StepBlackboardPath,
+    StepRecord, TaskContext, WorkflowContext, sanitize_step_name,
 };
 #[allow(unused_imports)]
 pub use claude::run_ai_agent_step_with_binary;
@@ -343,9 +358,10 @@ pub use claude::run_ai_agent_step_with_binary;
 pub use engine::{
     LOG_BATCH_MAX_AGE, LOG_BATCH_MAX_BYTES, PreparedWorkflowStep, PushOutcome,
     ReviewExecutionQueue, SqliteWorkflowRepo, StepLogBuffer, StepLogFlusher, WorkflowExecutionStep,
-    WorkflowRunner, build_conflict_sub_workflow_execution_steps,
-    build_failure_sub_workflow_execution_steps, build_manual_sub_workflow_execution_steps,
-    build_merged_sub_workflow_execution_steps, build_review_sub_workflow_execution_steps,
+    WorkflowRunner, build_action_failure_sub_workflow_execution_steps,
+    build_conflict_sub_workflow_execution_steps, build_failure_sub_workflow_execution_steps,
+    build_manual_sub_workflow_execution_steps, build_merged_sub_workflow_execution_steps,
+    build_review_sub_workflow_execution_steps, find_task_pr_step_action_failure_sub_workflow,
     find_task_pr_step_conflict_sub_workflow, find_task_pr_step_manual_sub_workflows,
     find_task_pr_step_merged_sub_workflow, find_task_pr_step_sub_workflow, prepare_workflow_steps,
     reconstruct_retry_workflow_steps,
@@ -360,9 +376,10 @@ pub(crate) use engine::{
 pub use exit_envelope::append_exit_envelope_instruction;
 #[allow(unused_imports)]
 pub use prompts::{
-    BlackboardScope, format_pr_conflict_context, format_pr_conflict_status,
-    format_pr_merged_context, render_agent_prompt, render_blackboard_placeholders,
-    render_manual_prompt_placeholders, render_pr_conflict_placeholders,
+    BlackboardScope, format_pr_action_failure_context, format_pr_conflict_context,
+    format_pr_conflict_status, format_pr_merged_context, render_agent_prompt,
+    render_blackboard_placeholders, render_manual_prompt_placeholders,
+    render_pr_action_failure_placeholders, render_pr_conflict_placeholders,
     render_pr_merged_placeholders, render_script_output_placeholders,
 };
 

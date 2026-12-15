@@ -25,6 +25,7 @@ const apiMocks = vi.hoisted(() => ({
   listCodingAgentModels: vi.fn(),
   listProjectBlackboardExamples: vi.fn(),
   listProjectPrTemplates: vi.fn(),
+  listProjectGithubWorkflows: vi.fn(),
   listProjectRemoteBranches: vi.fn(),
   detectProjectTechnologies: vi.fn(),
   listLlmModels: vi.fn(),
@@ -42,6 +43,7 @@ vi.mock("./api/workflows.js", () => ({
 
 vi.mock("./api/projects.js", () => ({
   listProjectPrTemplates: apiMocks.listProjectPrTemplates,
+  listProjectGithubWorkflows: apiMocks.listProjectGithubWorkflows,
   listProjectRemoteBranches: apiMocks.listProjectRemoteBranches,
   detectProjectTechnologies: apiMocks.detectProjectTechnologies,
 }));
@@ -196,6 +198,18 @@ beforeEach(() => {
   ]);
   apiMocks.listProjectPrTemplates.mockResolvedValue([
     { name: "Default", relative_path: ".github/pull_request_template.md" },
+  ]);
+  apiMocks.listProjectGithubWorkflows.mockResolvedValue([
+    {
+      name: "CI",
+      filename: "ci.yml",
+      relative_path: ".github/workflows/ci.yml",
+    },
+    {
+      name: "Deploy",
+      filename: "deploy.yaml",
+      relative_path: ".github/workflows/deploy.yaml",
+    },
   ]);
   apiMocks.listProjectRemoteBranches.mockResolvedValue(["main", "develop"]);
   apiMocks.detectProjectTechnologies.mockResolvedValue({
@@ -1647,6 +1661,145 @@ describe("ProjectWorkflowsView", () => {
             step_type: "create_pull_request",
             create_pr_config: expect.objectContaining({
               conflict_sub_workflow: [],
+            }),
+          }),
+        ],
+      }),
+    );
+  });
+
+  it("configures watched workflows, auto-retry, saves, and removes action_failure_sub_workflow on create_pull_request steps", async () => {
+    let savedWorkflow = null;
+    apiMocks.listProjectWorkflows.mockImplementation(async () =>
+      savedWorkflow ? [savedWorkflow] : [],
+    );
+    apiMocks.createProjectWorkflow.mockImplementationOnce(async (args) => {
+      savedWorkflow = {
+        id: 96,
+        project_id: args.projectId,
+        name: args.name,
+        is_default: args.isDefault,
+        branch_template: args.branchTemplate,
+        base_branch: args.baseBranch,
+        steps: args.steps.map((s, idx) => ({
+          ...s,
+          id: 200 + idx,
+          workflow_id: 96,
+          step_order: idx,
+        })),
+      };
+      return savedWorkflow;
+    });
+    apiMocks.updateProjectWorkflow.mockImplementationOnce(async (args) => {
+      savedWorkflow = {
+        id: args.workflowId,
+        project_id: 1,
+        name: args.name,
+        is_default: args.isDefault,
+        branch_template: args.branchTemplate,
+        base_branch: args.baseBranch,
+        steps: args.steps.map((s, idx) => ({
+          ...s,
+          id: 300 + idx,
+          workflow_id: args.workflowId,
+          step_order: idx,
+        })),
+      };
+      return savedWorkflow;
+    });
+
+    render(ProjectWorkflowsView, {
+      props: { project: baseProject, gitInfo: null, onBack: vi.fn() },
+    });
+    await flushUi();
+
+    await fireEvent.input(screen.getByLabelText("Workflow Name"), {
+      target: { value: "PR Action Failure Flow" },
+    });
+
+    await addMainStep("create_pull_request");
+    await addElementToStep(0, "attach:action_failure_sub_workflow");
+    expect(
+      screen.getByTestId("workflow-action-failure-trigger-node"),
+    ).toBeTruthy();
+
+    const ciCheckbox = /** @type {HTMLInputElement} */ (
+      screen.getByRole("checkbox", { name: /CI/i })
+    );
+    expect(ciCheckbox.checked).toBe(false);
+    await fireEvent.click(ciCheckbox);
+    await flushUi();
+
+    const autoRetry = screen.getByTestId("action-failure-auto-retry-toggle");
+    expect(autoRetry.getAttribute("aria-checked")).toBe("false");
+    await fireEvent.click(autoRetry);
+    await flushUi();
+
+    await fireEvent.click(
+      screen.getByTestId("workflow-add-node-action-failure"),
+    );
+    await flushUi();
+    await fireEvent.click(screen.getByTestId("add-node-option-step:ai_agent"));
+    await fireEvent.click(screen.getByTestId("confirm-add-workflow-node"));
+    await flushUi();
+
+    await fireEvent.input(screen.getByLabelText("Prompt"), {
+      target: {
+        value:
+          "Fix {steps.pr_action_failure_event.workflow} ({steps.pr_action_failure_event.status}): {steps.pr_action_failure_event.logs}",
+      },
+    });
+
+    await fireEvent.click(
+      screen.getByRole("button", { name: "Create Workflow" }),
+    );
+    await flushUi();
+
+    expect(apiMocks.createProjectWorkflow).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: "PR Action Failure Flow",
+        steps: [
+          expect.objectContaining({
+            step_type: "create_pull_request",
+            create_pr_config: expect.objectContaining({
+              action_failure_sub_workflow: {
+                watched_workflows: [".github/workflows/ci.yml"],
+                auto_retry: true,
+                steps: [
+                  expect.objectContaining({
+                    step_type: "ai_agent",
+                    config: expect.objectContaining({
+                      prompt:
+                        "Fix {steps.pr_action_failure_event.workflow} ({steps.pr_action_failure_event.status}): {steps.pr_action_failure_event.logs}",
+                    }),
+                  }),
+                ],
+              },
+            }),
+          }),
+        ],
+      }),
+    );
+
+    await clickNode(screen.getByTestId("workflow-action-failure-trigger-node"));
+    await fireEvent.click(
+      screen.getByRole("button", { name: "Remove Sub-Workflow" }),
+    );
+    await flushUi();
+    expect(
+      screen.queryByTestId("workflow-action-failure-trigger-node"),
+    ).toBeNull();
+
+    await fireEvent.click(screen.getByRole("button", { name: "Save Changes" }));
+    await flushUi();
+    expect(apiMocks.updateProjectWorkflow).toHaveBeenCalledWith(
+      expect.objectContaining({
+        workflowId: 96,
+        steps: [
+          expect.objectContaining({
+            step_type: "create_pull_request",
+            create_pr_config: expect.objectContaining({
+              action_failure_sub_workflow: null,
             }),
           }),
         ],

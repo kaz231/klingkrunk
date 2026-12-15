@@ -175,6 +175,22 @@ export function listProjectPrTemplates(projectId) {
 }
 
 /**
+ * @typedef {{
+ *   name: string,
+ *   relative_path: string,
+ *   filename: string,
+ * }} GithubWorkflowInfo
+ */
+
+/**
+ * @param {number} projectId
+ * @returns {Promise<GithubWorkflowInfo[]>}
+ */
+export function listProjectGithubWorkflows(projectId) {
+  return invoke("list_project_github_workflows", { projectId });
+}
+
+/**
  * @param {number} projectId
  * @returns {Promise<string[]>}
  */

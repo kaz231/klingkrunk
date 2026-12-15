@@ -1,6 +1,7 @@
 use super::blackboard::{
     Blackboard, CODE_REVIEW_EVENT_KEY_PREFIX, FAILURE_EVENT_KEY_PREFIX, MANUAL_EVENT_KEY_PREFIX,
-    PR_CONFLICT_EVENT_KEY_PREFIX, PR_MERGED_EVENT_KEY_PREFIX, WorkflowContext,
+    PR_ACTION_FAILURE_EVENT_KEY_PREFIX, PR_CONFLICT_EVENT_KEY_PREFIX, PR_MERGED_EVENT_KEY_PREFIX,
+    WorkflowContext,
 };
 use super::claude::run_ai_agent_step;
 use super::git_step::run_commit_push_step;
@@ -13,9 +14,10 @@ use super::pr_step::{
     run_create_pr_step, run_mergeability_check_step, run_update_pr_description_step,
 };
 use super::prompts::{
-    BlackboardScope, format_pr_conflict_context, format_pr_conflict_status,
-    format_pr_merged_context, format_pr_review_comments_markdown, render_blackboard_placeholders,
-    render_manual_prompt_placeholders, render_pr_conflict_placeholders,
+    BlackboardScope, format_pr_action_failure_context, format_pr_conflict_context,
+    format_pr_conflict_status, format_pr_merged_context, format_pr_review_comments_markdown,
+    render_blackboard_placeholders, render_manual_prompt_placeholders,
+    render_pr_action_failure_placeholders, render_pr_conflict_placeholders,
     render_pr_merged_placeholders, render_pr_review_placeholders,
     render_script_output_placeholders,
 };
@@ -28,11 +30,12 @@ use super::slack_step::{
     run_standalone_slack_notification_step,
 };
 use super::{
-    ClaudeHooksPreparer, LlmCompleter, PrRefreshTrigger, STEP_CONFLICT_PREFIX, STEP_FAILURE_PREFIX,
-    STEP_MANUAL_PREFIX, STEP_MERGED_PREFIX, STEP_PROJECT_SETUP, STEP_REVIEW_PREFIX,
-    STEP_WORKFLOW_PREFIX, TaskStepLogEvent, TaskStepUpdatedEvent, TerminalSpawner,
-    WorkflowEventSink, WorkflowMcpBridge, WorkflowRepo, conflict_step_key, failure_entry_step_key,
-    failure_sub_step_key, manual_step_key, merged_step_key, review_step_key,
+    ClaudeHooksPreparer, LlmCompleter, PrRefreshTrigger, STEP_ACTION_FAILURE_PREFIX,
+    STEP_CONFLICT_PREFIX, STEP_FAILURE_PREFIX, STEP_MANUAL_PREFIX, STEP_MERGED_PREFIX,
+    STEP_PROJECT_SETUP, STEP_REVIEW_PREFIX, STEP_WORKFLOW_PREFIX, TaskStepLogEvent,
+    TaskStepUpdatedEvent, TerminalSpawner, WorkflowEventSink, WorkflowMcpBridge, WorkflowRepo,
+    action_failure_step_key, conflict_step_key, failure_entry_step_key, failure_sub_step_key,
+    manual_step_key, merged_step_key, review_step_key,
 };
 use crate::{db, git, techs, telemetry, workflow_spec};
 use std::collections::{HashMap, VecDeque};
@@ -678,6 +681,18 @@ impl WorkflowRepo for SqliteWorkflowRepo {
     ) -> Result<Option<(i64, db::TaskStep)>, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         db::try_insert_pr_merged_step(&conn, task_id, merged, title, subtitle, logs)
+    }
+
+    fn try_insert_pr_action_failure_step(
+        &self,
+        task_id: i64,
+        action_failure: workflow_spec::PrActionFailureStepConfig,
+        title: &str,
+        subtitle: Option<&str>,
+        logs: &str,
+    ) -> Result<Option<(i64, db::TaskStep)>, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        db::try_insert_pr_action_failure_step(&conn, task_id, action_failure, title, subtitle, logs)
     }
 
     fn append_task_step_logs_batch(&self, entries: &[(i64, String, String)]) -> Result<(), String> {
@@ -1685,7 +1700,8 @@ pub fn reconstruct_retry_workflow_steps(
         if (key.starts_with(STEP_REVIEW_PREFIX)
             || key.starts_with(STEP_MANUAL_PREFIX)
             || key.starts_with(STEP_CONFLICT_PREFIX)
-            || key.starts_with(STEP_MERGED_PREFIX))
+            || key.starts_with(STEP_MERGED_PREFIX)
+            || key.starts_with(STEP_ACTION_FAILURE_PREFIX))
             && let Some(pos) = key.find("_step_")
         {
             Some(&key[..pos + "_step_".len()])
@@ -1705,6 +1721,7 @@ pub fn reconstruct_retry_workflow_steps(
                     && s.step_type != workflow_spec::STEP_TYPE_PR_MANUAL
                     && s.step_type != workflow_spec::STEP_TYPE_PR_CONFLICT
                     && s.step_type != workflow_spec::STEP_TYPE_PR_MERGED
+                    && s.step_type != workflow_spec::STEP_TYPE_PR_ACTION_FAILURE
             } else {
                 s.step_key.starts_with(STEP_WORKFLOW_PREFIX)
                     && !is_sidekick_slack_notification_step(s)
@@ -1904,6 +1921,30 @@ pub fn find_task_pr_step_merged_sub_workflow(
                 cfg.base_branch,
                 cfg.merged_sub_workflow,
             ));
+        }
+    }
+    None
+}
+
+/// Finds the task's `create_pull_request` step and its configured GitHub Action failure sub-workflow.
+pub fn find_task_pr_step_action_failure_sub_workflow(
+    steps: &[db::TaskStep],
+) -> Option<(String, workflow_spec::ActionFailureSubWorkflowConfig)> {
+    for step in steps {
+        if step.step_type != "create_pull_request"
+            || !step.step_key.starts_with(STEP_WORKFLOW_PREFIX)
+        {
+            continue;
+        }
+        let Some(raw) = step.config_json.as_deref() else {
+            continue;
+        };
+        if let Ok(cfg) = serde_json::from_str::<workflow_spec::CreatePullRequestStepConfig>(raw)
+            && let Some(af) = cfg.action_failure_sub_workflow
+            && !af.watched_workflows.is_empty()
+            && !af.steps.is_empty()
+        {
+            return Some((step.step_key.clone(), af));
         }
     }
     None
@@ -2165,6 +2206,30 @@ pub fn build_merged_sub_workflow_execution_steps(
         .collect()
 }
 
+/// Converts configured `action_failure_sub_workflow` step inputs into execution steps for a
+/// failed or cancelled GitHub Action run.
+pub fn build_action_failure_sub_workflow_execution_steps(
+    action_failure_run_id: i64,
+    _task: &db::Task,
+    action_failure: &workflow_spec::PrActionFailureStepConfig,
+    sub_steps: &[workflow_spec::WorkflowStepInput],
+) -> Vec<WorkflowExecutionStep> {
+    let render = |tpl: &str| render_pr_action_failure_placeholders(tpl, action_failure);
+    sub_steps
+        .iter()
+        .enumerate()
+        .map(|(idx, step)| {
+            build_sub_workflow_execution_step(
+                action_failure_step_key(action_failure_run_id, idx + 1),
+                idx,
+                step,
+                &render,
+                &render,
+            )
+        })
+        .collect()
+}
+
 fn sub_workflow_event_descriptor(step_key: &str) -> Option<(&'static str, &'static str, String)> {
     let (step_type, event_prefix) = if step_key.starts_with(STEP_REVIEW_PREFIX) {
         (
@@ -2180,6 +2245,11 @@ fn sub_workflow_event_descriptor(step_key: &str) -> Option<(&'static str, &'stat
         (
             workflow_spec::STEP_TYPE_PR_MERGED,
             PR_MERGED_EVENT_KEY_PREFIX,
+        )
+    } else if step_key.starts_with(STEP_ACTION_FAILURE_PREFIX) {
+        (
+            workflow_spec::STEP_TYPE_PR_ACTION_FAILURE,
+            PR_ACTION_FAILURE_EVENT_KEY_PREFIX,
         )
     } else if step_key.starts_with(STEP_MANUAL_PREFIX) {
         (workflow_spec::STEP_TYPE_PR_MANUAL, MANUAL_EVENT_KEY_PREFIX)
@@ -2798,6 +2868,113 @@ impl WorkflowRunner {
         Ok(true)
     }
 
+    /// Starts a PR GitHub Action failure sub-workflow execution when a watched GitHub Action
+    /// run finishes with `failed` or `cancelled` status.
+    ///
+    /// - Deduplicates atomically per `(task_id, github_run_id)` using `try_insert_pr_action_failure_step`.
+    /// - Records `pr_action_failure_event_<n>` on the blackboard (`workflow`, `status`, `step`, `logs`).
+    /// - Enqueues execution into the per-task FIFO queue so sub-workflows execute sequentially.
+    pub fn start_pr_action_failure_sub_workflow(
+        &self,
+        task_id: i64,
+        mut action_failure: workflow_spec::PrActionFailureStepConfig,
+    ) -> Result<bool, String> {
+        let Some(task) = self.repo.get_task(task_id)? else {
+            return Ok(false);
+        };
+        if task.archived_at.is_some() || task.worktree_path.trim().is_empty() {
+            return Ok(false);
+        }
+        if action_failure.github_run_id <= 0 {
+            return Ok(false);
+        }
+
+        let existing_steps = self.repo.list_task_steps(task_id)?;
+        let Some((parent_step_key, af_cfg)) =
+            find_task_pr_step_action_failure_sub_workflow(&existing_steps)
+        else {
+            return Ok(false);
+        };
+
+        action_failure.parent_step_key = parent_step_key;
+        let wf_label = if action_failure.workflow.trim().is_empty() {
+            action_failure.workflow_path.trim()
+        } else {
+            action_failure.workflow.trim()
+        };
+        let status_label = if action_failure
+            .status
+            .eq_ignore_ascii_case(workflow_spec::ACTION_FAILURE_STATUS_CANCELLED)
+        {
+            "Action Cancelled"
+        } else {
+            "Action Failed"
+        };
+        let title = if wf_label.is_empty() {
+            status_label.to_string()
+        } else {
+            format!("{status_label} · {wf_label}")
+        };
+        let subtitle = if !action_failure.step.trim().is_empty() {
+            Some(action_failure.step.trim().to_string())
+        } else if !action_failure.workflow_path.trim().is_empty() {
+            Some(action_failure.workflow_path.trim().to_string())
+        } else {
+            None
+        };
+        let logs = format_pr_action_failure_context(&action_failure);
+
+        let Some((run_id, entry_step)) = self.repo.try_insert_pr_action_failure_step(
+            task_id,
+            action_failure.clone(),
+            &title,
+            subtitle.as_deref(),
+            &logs,
+        )?
+        else {
+            return Ok(false);
+        };
+
+        action_failure.action_failure_run_id = run_id;
+        self.emit_step_updated(task_id, entry_step);
+        self.record_pr_action_failure_event_on_blackboard(
+            task_id,
+            &task.worktree_path,
+            action_failure.workflow.trim(),
+            action_failure.status.trim(),
+            action_failure.step.trim(),
+            action_failure.logs.trim(),
+        );
+
+        let sub_steps = build_action_failure_sub_workflow_execution_steps(
+            run_id,
+            &task,
+            &action_failure,
+            &af_cfg.steps,
+        );
+        let prepared = prepare_workflow_steps(&sub_steps)?;
+        let mut discard_keys: Vec<String> = Vec::with_capacity(prepared.len() * 2);
+        for item in &prepared {
+            discard_keys.push(item.step_key.clone());
+            if let Some(ref notify) = item.slack_notify {
+                discard_keys.push(notify.notify_key.clone());
+            }
+            if let Some(ref upd) = item.issue_update {
+                discard_keys.push(upd.step_key.clone());
+            }
+        }
+        let created_steps = self.discard_steps(task_id, Some(&discard_keys), || {
+            self.repo.start_workflow_steps_tx(task_id, &prepared)
+        })?;
+        for step in &created_steps {
+            self.emit_step_updated(task_id, step.clone());
+        }
+
+        self.enqueue_review_execution(task_id, task.worktree_path, sub_steps);
+
+        Ok(true)
+    }
+
     /// Triggers a configured manual sub-workflow on a task's `create_pull_request` step
     /// with a user-supplied prompt passed as `{prompt}` context to every step.
     pub fn start_manual_sub_workflow(
@@ -3028,6 +3205,22 @@ impl WorkflowRunner {
         });
     }
 
+    fn record_pr_action_failure_event_on_blackboard(
+        &self,
+        task_id: i64,
+        worktree_path: &str,
+        workflow: &str,
+        status: &str,
+        step: &str,
+        logs: &str,
+    ) {
+        self.update_blackboard(task_id, worktree_path, |blackboard| {
+            blackboard
+                .record_pr_action_failure_event(workflow, status, step, logs)
+                .is_ok()
+        });
+    }
+
     pub(crate) fn resolve_step_blackboard_scope(
         &self,
         task_id: i64,
@@ -3037,7 +3230,8 @@ impl WorkflowRunner {
         let is_pr_sub_workflow = step_key.starts_with(STEP_REVIEW_PREFIX)
             || step_key.starts_with(STEP_MANUAL_PREFIX)
             || step_key.starts_with(STEP_CONFLICT_PREFIX)
-            || step_key.starts_with(STEP_MERGED_PREFIX);
+            || step_key.starts_with(STEP_MERGED_PREFIX)
+            || step_key.starts_with(STEP_ACTION_FAILURE_PREFIX);
 
         let failure_parent_key = step_key.strip_prefix(STEP_FAILURE_PREFIX).and_then(|rest| {
             rest.rsplit_once("_step_")
@@ -3834,6 +4028,7 @@ mod tests {
             manual_sub_workflows: Vec::new(),
             conflict_sub_workflow: Vec::new(),
             merged_sub_workflow: Vec::new(),
+            action_failure_sub_workflow: None,
         });
         assert!(serialize_step_config(&pr).unwrap().unwrap().contains("tpl"));
 
@@ -4118,6 +4313,7 @@ mod tests {
             manual_sub_workflows: Vec::new(),
             conflict_sub_workflow: Vec::new(),
             merged_sub_workflow: Vec::new(),
+            action_failure_sub_workflow: None,
         };
         let gh_cfg = make_base_gh_cfg("create_pull_request");
         let commit_cfg = workflow_spec::CommitPushStepConfig {
@@ -4730,6 +4926,7 @@ mod tests {
             manual_sub_workflows: Vec::new(),
             conflict_sub_workflow: Vec::new(),
             merged_sub_workflow: Vec::new(),
+            action_failure_sub_workflow: None,
         };
 
         let initial_steps = vec![
@@ -5872,6 +6069,7 @@ mod tests {
             manual_sub_workflows: Vec::new(),
             conflict_sub_workflow: Vec::new(),
             merged_sub_workflow: Vec::new(),
+            action_failure_sub_workflow: None,
         };
         {
             let conn = h.conn.lock().unwrap();
@@ -6287,6 +6485,7 @@ mod tests {
                 ],
                 conflict_sub_workflow: Vec::new(),
                 merged_sub_workflow: Vec::new(),
+                action_failure_sub_workflow: None,
             };
             let pr_cfg_json = serde_json::to_string(&pr_cfg).unwrap();
             db::upsert_task_step_with_config(
@@ -7155,6 +7354,7 @@ mod tests {
                     failure_sub_workflow: Vec::new(),
                 }],
                 merged_sub_workflow: Vec::new(),
+                action_failure_sub_workflow: None,
             };
             db::upsert_task_step_with_config(
                 &conn,
@@ -7421,6 +7621,7 @@ mod tests {
                         failure_sub_workflow: Vec::new(),
                     },
                 ],
+                action_failure_sub_workflow: None,
             };
             db::upsert_task_step_with_config(
                 &conn,
@@ -7537,6 +7738,7 @@ mod tests {
             manual_sub_workflows: Vec::new(),
             conflict_sub_workflow: Vec::new(),
             merged_sub_workflow: Vec::new(),
+            action_failure_sub_workflow: None,
         };
         {
             let conn = h.conn.lock().unwrap();
@@ -7773,6 +7975,7 @@ mod tests {
                     failure_sub_workflow: Vec::new(),
                 }],
                 merged_sub_workflow: Vec::new(),
+                action_failure_sub_workflow: None,
             };
             db::upsert_task_step_with_config(
                 &conn,
@@ -7918,6 +8121,7 @@ mod tests {
                     retry_limit: None,
                     failure_sub_workflow: Vec::new(),
                 }],
+                action_failure_sub_workflow: None,
             };
             db::upsert_task_step_with_config(
                 &conn,
@@ -8066,6 +8270,7 @@ mod tests {
                 }],
                 conflict_sub_workflow: Vec::new(),
                 merged_sub_workflow: Vec::new(),
+                action_failure_sub_workflow: None,
             };
             db::upsert_task_step_with_config(
                 &conn,
@@ -8364,5 +8569,151 @@ mod tests {
         assert_eq!(adapter.releases.lock().unwrap().len(), 2);
         assert!(!inhibitor.snapshot().holding_system_lock);
         assert_eq!(inhibitor.snapshot().active_runs, 0);
+    }
+
+    #[test]
+    fn pr_action_failure_sub_workflow_records_blackboard_and_runs_steps() {
+        let h = build_test_runner_harness();
+        let wt = crate::test_support::tempdir().unwrap();
+        let wt_str = wt.path().to_str().unwrap();
+
+        let task_id = {
+            let conn = h.conn.lock().unwrap();
+            let task = seed_setup_test_task_with_path(&conn, wt_str);
+            let pr_cfg = workflow_spec::CreatePullRequestStepConfig {
+                template_path: None,
+                custom_template: "Body".to_string(),
+                prompt: "Write PR".to_string(),
+                agent: "local".to_string(),
+                model: None,
+                effort: None,
+                base_branch: Some("main".to_string()),
+                draft: false,
+                review_sub_workflow: Vec::new(),
+                manual_sub_workflows: Vec::new(),
+                conflict_sub_workflow: Vec::new(),
+                merged_sub_workflow: Vec::new(),
+                action_failure_sub_workflow: Some(workflow_spec::ActionFailureSubWorkflowConfig {
+                    watched_workflows: vec![".github/workflows/ci.yml".to_string()],
+                    auto_retry: false,
+                    steps: vec![workflow_spec::WorkflowStepInput {
+                        step_type: "script".to_string(),
+                        label: Some("Record Failure".to_string()),
+                        command: "printf '%s|%s|%s' '{workflow}' '{status}' '{step}' > af.txt"
+                            .to_string(),
+                        config: None,
+                        github_config: None,
+                        commit_push_config: None,
+                        create_pr_config: None,
+                        update_pr_description_config: None,
+                        js_script_config: None,
+                        js_install_config: None,
+                        makefile_config: None,
+                        slack_notification: None,
+                        issue_update: None,
+                        retry_limit: None,
+                        failure_sub_workflow: Vec::new(),
+                    }],
+                }),
+            };
+            db::upsert_task_step_with_config(
+                &conn,
+                task.id,
+                "workflow_step_1",
+                "create_pull_request",
+                "Create PR",
+                "completed",
+                None,
+                "",
+                Some(&serde_json::to_string(&pr_cfg).unwrap()),
+                true,
+                true,
+            )
+            .unwrap();
+            task.id
+        };
+
+        let started = h
+            .runner
+            .start_pr_action_failure_sub_workflow(
+                task_id,
+                workflow_spec::PrActionFailureStepConfig {
+                    parent_step_key: String::new(),
+                    action_failure_run_id: 0,
+                    github_run_id: 777,
+                    run_attempt: 1,
+                    workflow: "CI".to_string(),
+                    workflow_path: ".github/workflows/ci.yml".to_string(),
+                    status: "failed".to_string(),
+                    step: "Run tests".to_string(),
+                    logs: "test failed".to_string(),
+                    html_url: Some("https://github.com/acme/web/actions/runs/777".to_string()),
+                    completed_at: None,
+                },
+            )
+            .unwrap();
+        assert!(started);
+
+        // Wait for review_queue thread to complete the script step.
+        for _ in 0..250 {
+            let conn = h.conn.lock().unwrap();
+            if let Some(step) =
+                db::get_task_step(&conn, task_id, "action_failure_1_step_1").unwrap()
+                && step.status == "completed"
+            {
+                break;
+            }
+            drop(conn);
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+
+        let conn = h.conn.lock().unwrap();
+        let entry = db::get_task_step(&conn, task_id, "action_failure_1_step_0")
+            .unwrap()
+            .unwrap();
+        assert_eq!(entry.title, "Action Failed · CI");
+        assert_eq!(entry.subtitle.as_deref(), Some("Run tests"));
+
+        let sub = db::get_task_step(&conn, task_id, "action_failure_1_step_1")
+            .unwrap()
+            .unwrap();
+        assert_eq!(sub.status, "completed");
+        assert_eq!(
+            std::fs::read_to_string(wt.path().join("af.txt")).unwrap(),
+            "CI|failed|Run tests"
+        );
+
+        let raw_bb = db::get_task_blackboard(&conn, task_id).unwrap().unwrap();
+        let bb = crate::workflow_runner::Blackboard::from_json(&raw_bb).unwrap();
+        let rec = bb.steps["pr_action_failure_event_1"]
+            .as_pr_action_failure()
+            .unwrap();
+        assert_eq!(rec.workflow, "CI");
+        assert_eq!(rec.status, "failed");
+        assert_eq!(rec.step, "Run tests");
+        assert_eq!(rec.logs, "test failed");
+
+        // Duplicate github_run_id is skipped.
+        drop(conn);
+        let dup = h
+            .runner
+            .start_pr_action_failure_sub_workflow(
+                task_id,
+                workflow_spec::PrActionFailureStepConfig {
+                    parent_step_key: String::new(),
+                    action_failure_run_id: 0,
+                    github_run_id: 777,
+                    run_attempt: 1,
+                    workflow: "CI".to_string(),
+                    workflow_path: ".github/workflows/ci.yml".to_string(),
+                    status: "failed".to_string(),
+                    step: "Run tests".to_string(),
+                    logs: "test failed".to_string(),
+                    html_url: None,
+                    completed_at: None,
+                },
+            )
+            .unwrap();
+        assert!(!dup);
     }
 }

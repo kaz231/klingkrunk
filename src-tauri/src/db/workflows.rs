@@ -1,11 +1,12 @@
 use crate::workflow_spec::{
-    AiAgentConfig, CommitPushStepConfig, CreatePullRequestStepConfig, DEFAULT_SCRIPT_RETRY_LIMIT,
-    GithubMcpStepConfig, IssueUpdateConfig, JsInstallStepConfig, JsScriptStepConfig,
-    MakefileStepConfig, ManualSubWorkflowConfig, STEP_TYPE_CONFLICT_SUB_WORKFLOW,
-    STEP_TYPE_ISSUE_UPDATE, STEP_TYPE_MAKEFILE, STEP_TYPE_MANUAL_SUB_WORKFLOW,
-    STEP_TYPE_MERGED_SUB_WORKFLOW, STEP_TYPE_SLACK_NOTIFICATION, STEP_TYPE_UPDATE_PR_DESCRIPTION,
-    SlackNotificationConfig, UpdatePrDescriptionStepConfig, WorkflowStepInput, is_script_step_type,
-    parse_script_retry_limit, validate_workflow_inputs,
+    ActionFailureSubWorkflowConfig, AiAgentConfig, CommitPushStepConfig,
+    CreatePullRequestStepConfig, DEFAULT_SCRIPT_RETRY_LIMIT, GithubMcpStepConfig,
+    IssueUpdateConfig, JsInstallStepConfig, JsScriptStepConfig, MakefileStepConfig,
+    ManualSubWorkflowConfig, STEP_TYPE_ACTION_FAILURE_SUB_WORKFLOW,
+    STEP_TYPE_CONFLICT_SUB_WORKFLOW, STEP_TYPE_ISSUE_UPDATE, STEP_TYPE_MAKEFILE,
+    STEP_TYPE_MANUAL_SUB_WORKFLOW, STEP_TYPE_MERGED_SUB_WORKFLOW, STEP_TYPE_SLACK_NOTIFICATION,
+    STEP_TYPE_UPDATE_PR_DESCRIPTION, SlackNotificationConfig, UpdatePrDescriptionStepConfig,
+    WorkflowStepInput, is_script_step_type, parse_script_retry_limit, validate_workflow_inputs,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -179,10 +180,19 @@ struct ManualSubWorkflowNodeMeta {
     name: String,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct ActionFailureSubWorkflowNodeMeta {
+    #[serde(default)]
+    watched_workflows: Vec<String>,
+    #[serde(default)]
+    auto_retry: bool,
+}
+
 struct RawWorkflowStep {
     step: WorkflowStep,
     parent_step_id: Option<i64>,
     manual_meta: Option<ManualSubWorkflowNodeMeta>,
+    action_failure_meta: Option<ActionFailureSubWorkflowNodeMeta>,
 }
 
 fn workflow_step_to_input(step: &WorkflowStep) -> WorkflowStepInput {
@@ -245,6 +255,7 @@ fn assemble_workflow_steps(raw_steps: Vec<RawWorkflowStep>) -> Vec<WorkflowStep>
     let mut manual_containers: Vec<(i64, i64, ManualSubWorkflowConfig)> = Vec::new();
     let mut conflict_containers: Vec<(i64, i64, Vec<WorkflowStepInput>)> = Vec::new();
     let mut merged_containers: Vec<(i64, i64, Vec<WorkflowStepInput>)> = Vec::new();
+    let mut action_failure_containers: Vec<(i64, i64, ActionFailureSubWorkflowConfig)> = Vec::new();
     let mut nested_steps: Vec<(i64, WorkflowStep)> = Vec::new();
     for raw in child_nodes {
         let Some(pid) = raw.parent_step_id else {
@@ -273,6 +284,17 @@ fn assemble_workflow_steps(raw_steps: Vec<RawWorkflowStep>) -> Vec<WorkflowStep>
             conflict_containers.push((pid, raw.step.id, Vec::new()));
         } else if raw.step.step_type == STEP_TYPE_MERGED_SUB_WORKFLOW {
             merged_containers.push((pid, raw.step.id, Vec::new()));
+        } else if raw.step.step_type == STEP_TYPE_ACTION_FAILURE_SUB_WORKFLOW {
+            let meta = raw.action_failure_meta.unwrap_or_default();
+            action_failure_containers.push((
+                pid,
+                raw.step.id,
+                ActionFailureSubWorkflowConfig {
+                    watched_workflows: meta.watched_workflows,
+                    auto_retry: meta.auto_retry,
+                    steps: Vec::new(),
+                },
+            ));
         } else {
             nested_steps.push((pid, raw.step));
         }
@@ -302,6 +324,11 @@ fn assemble_workflow_steps(raw_steps: Vec<RawWorkflowStep>) -> Vec<WorkflowStep>
             .find(|(_, node_id, _)| *node_id == pid)
         {
             merged_steps.push(workflow_step_to_input(&nested));
+        } else if let Some((_, _, af_cfg)) = action_failure_containers
+            .iter_mut()
+            .find(|(_, node_id, _)| *node_id == pid)
+        {
+            af_cfg.steps.push(workflow_step_to_input(&nested));
         } else if let Some(parent) = parents.iter_mut().find(|p| p.id == pid) {
             if parent.step_type == "create_pull_request"
                 && let Some(ref mut pr_cfg) = parent.create_pr_config
@@ -344,6 +371,15 @@ fn assemble_workflow_steps(raw_steps: Vec<RawWorkflowStep>) -> Vec<WorkflowStep>
         }
     }
 
+    for (pid, _, af_cfg) in action_failure_containers {
+        if let Some(parent) = parents.iter_mut().find(|p| p.id == pid)
+            && parent.step_type == "create_pull_request"
+            && let Some(ref mut pr_cfg) = parent.create_pr_config
+        {
+            pr_cfg.action_failure_sub_workflow = Some(af_cfg);
+        }
+    }
+
     parents
 }
 
@@ -380,6 +416,7 @@ fn build_raw_workflow_step_from_row(
             step,
             parent_step_id,
             manual_meta: None,
+            action_failure_meta: None,
         });
     }
     if step_type == STEP_TYPE_SLACK_NOTIFICATION && parent_step_id.is_some() {
@@ -401,6 +438,7 @@ fn build_raw_workflow_step_from_row(
             step,
             parent_step_id,
             manual_meta: None,
+            action_failure_meta: None,
         });
     }
     if step_type == STEP_TYPE_MANUAL_SUB_WORKFLOW && parent_step_id.is_some() {
@@ -421,6 +459,28 @@ fn build_raw_workflow_step_from_row(
             step,
             parent_step_id,
             manual_meta,
+            action_failure_meta: None,
+        });
+    }
+    if step_type == STEP_TYPE_ACTION_FAILURE_SUB_WORKFLOW && parent_step_id.is_some() {
+        let action_failure_meta = config_json
+            .as_deref()
+            .and_then(|raw| serde_json::from_str::<ActionFailureSubWorkflowNodeMeta>(raw).ok());
+        let step = build_workflow_step(
+            id,
+            workflow_id,
+            step_order,
+            step_type,
+            label,
+            command,
+            None,
+            None,
+        );
+        return Ok(RawWorkflowStep {
+            step,
+            parent_step_id,
+            manual_meta: None,
+            action_failure_meta,
         });
     }
     Ok(RawWorkflowStep {
@@ -436,6 +496,7 @@ fn build_raw_workflow_step_from_row(
         ),
         parent_step_id,
         manual_meta: None,
+        action_failure_meta: None,
     })
 }
 
@@ -588,6 +649,7 @@ fn serialize_step_node_config(step: &WorkflowStepInput) -> Result<Option<String>
             stripped.manual_sub_workflows.clear();
             stripped.conflict_sub_workflow.clear();
             stripped.merged_sub_workflow.clear();
+            stripped.action_failure_sub_workflow = None;
             serde_json::to_string(&stripped)
                 .map(Some)
                 .map_err(|e| e.to_string())
@@ -776,6 +838,34 @@ fn insert_workflow_step_node(
                     conn,
                     workflow_id,
                     Some(merged_node_id),
+                    (sub_idx + 1) as i32,
+                    sub_step,
+                )?;
+            }
+        }
+        if let Some(ref af_cfg) = pr_cfg.action_failure_sub_workflow {
+            let meta_json = serde_json::to_string(&ActionFailureSubWorkflowNodeMeta {
+                watched_workflows: af_cfg.watched_workflows.clone(),
+                auto_retry: af_cfg.auto_retry,
+            })
+            .map_err(|e| e.to_string())?;
+            conn.execute(
+                "INSERT INTO workflow_steps (workflow_id, step_order, step_type, label, command, config_json, slack_notification_json, parent_step_id)
+                 VALUES (?1, 1, ?2, NULL, '', ?3, NULL, ?4)",
+                params![
+                    workflow_id,
+                    STEP_TYPE_ACTION_FAILURE_SUB_WORKFLOW,
+                    meta_json,
+                    node_id
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+            let af_node_id = conn.last_insert_rowid();
+            for (sub_idx, sub_step) in af_cfg.steps.iter().enumerate() {
+                insert_workflow_step_node(
+                    conn,
+                    workflow_id,
+                    Some(af_node_id),
                     (sub_idx + 1) as i32,
                     sub_step,
                 )?;
@@ -1352,6 +1442,7 @@ mod tests {
                     "git status",
                 )],
                 merged_sub_workflow: Vec::new(),
+                action_failure_sub_workflow: None,
             }),
             update_pr_description_config: None,
             js_script_config: None,
@@ -1548,6 +1639,7 @@ mod tests {
                 }],
                 conflict_sub_workflow: Vec::new(),
                 merged_sub_workflow: Vec::new(),
+                action_failure_sub_workflow: None,
             }),
             update_pr_description_config: None,
             js_script_config: None,
@@ -1967,6 +2059,7 @@ mod tests {
                 manual_sub_workflows: Vec::new(),
                 conflict_sub_workflow: Vec::new(),
                 merged_sub_workflow: vec![issue_step, slack_step, script_step, ai_step],
+                action_failure_sub_workflow: None,
             }),
             update_pr_description_config: None,
             js_script_config: None,
@@ -2042,5 +2135,110 @@ mod tests {
                 .prompt,
             "Write release note for {pr_title}"
         );
+    }
+
+    #[test]
+    fn action_failure_sub_workflow_round_trips_watched_workflows_auto_retry_and_steps() {
+        let base = crate::test_support::tempdir().unwrap();
+        let proj_dir = base.path().join("proj-af");
+        std::fs::create_dir_all(&proj_dir).unwrap();
+        let conn = Connection::open_in_memory().unwrap();
+        crate::db::init_schema(&conn).unwrap();
+        let proj = crate::db::add_project(&conn, proj_dir.to_str().unwrap()).unwrap();
+
+        let ai_step = WorkflowStepInput {
+            step_type: "ai_agent".to_string(),
+            label: Some("Fix CI Failure".to_string()),
+            command: String::new(),
+            config: Some(AiAgentConfig {
+                agent: "claude".to_string(),
+                model: None,
+                effort: None,
+                permission_mode: "default".to_string(),
+                sandbox: false,
+                interactive: false,
+                prompt: "Fix {steps.pr_action_failure_event.workflow} step {steps.pr_action_failure_event.step}".to_string(),
+            }),
+            github_config: None,
+            commit_push_config: None,
+            create_pr_config: None,
+            update_pr_description_config: None,
+            js_script_config: None,
+            js_install_config: None,
+            makefile_config: None,
+            slack_notification: None,
+            issue_update: None,
+            retry_limit: None,
+            failure_sub_workflow: Vec::new(),
+        };
+
+        let pr_step = WorkflowStepInput {
+            step_type: "create_pull_request".to_string(),
+            label: Some("Open PR".to_string()),
+            command: String::new(),
+            config: None,
+            github_config: None,
+            commit_push_config: None,
+            create_pr_config: Some(CreatePullRequestStepConfig {
+                template_path: None,
+                custom_template: "{summary}".to_string(),
+                prompt: "Summarize".to_string(),
+                agent: "claude".to_string(),
+                model: None,
+                effort: None,
+                base_branch: Some("main".to_string()),
+                draft: false,
+                review_sub_workflow: Vec::new(),
+                manual_sub_workflows: Vec::new(),
+                conflict_sub_workflow: Vec::new(),
+                merged_sub_workflow: Vec::new(),
+                action_failure_sub_workflow: Some(ActionFailureSubWorkflowConfig {
+                    watched_workflows: vec![
+                        ".github/workflows/ci.yml".to_string(),
+                        ".github/workflows/lint.yml".to_string(),
+                    ],
+                    auto_retry: true,
+                    steps: vec![ai_step],
+                }),
+            }),
+            update_pr_description_config: None,
+            js_script_config: None,
+            js_install_config: None,
+            makefile_config: None,
+            slack_notification: None,
+            issue_update: None,
+            retry_limit: None,
+            failure_sub_workflow: Vec::new(),
+        };
+
+        let created = create_workflow(
+            &conn,
+            proj.id,
+            "Action Failure Flow",
+            true,
+            "feat/{key}",
+            None,
+            &[pr_step],
+        )
+        .unwrap();
+        let listed = list_workflows_for_project(&conn, proj.id).unwrap();
+        assert_eq!(listed, vec![created.clone()]);
+        let af = created.steps[0]
+            .create_pr_config
+            .as_ref()
+            .unwrap()
+            .action_failure_sub_workflow
+            .as_ref()
+            .unwrap();
+        assert_eq!(
+            af.watched_workflows,
+            vec![
+                ".github/workflows/ci.yml".to_string(),
+                ".github/workflows/lint.yml".to_string(),
+            ]
+        );
+        assert!(af.auto_retry);
+        assert_eq!(af.steps.len(), 1);
+        assert_eq!(af.steps[0].step_type, "ai_agent");
     }
 }

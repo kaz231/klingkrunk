@@ -393,6 +393,34 @@ export function makeManualSubWorkflow(cfg = null, context = {}) {
   };
 }
 
+/**
+ * Trims and case-insensitively deduplicates watched workflow identifiers.
+ * @param {unknown} rawList
+ * @returns {string[]}
+ */
+function normalizeWatchedWorkflows(rawList) {
+  if (!Array.isArray(rawList)) return [];
+  const seen = new Set();
+  const result = [];
+  for (const raw of rawList) {
+    const trimmed = String(raw ?? "").trim();
+    if (!trimmed) continue;
+    const key = trimmed.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    result.push(trimmed);
+  }
+  return result;
+}
+
+export function makeActionFailureSubWorkflow(cfg = null, context = {}) {
+  return {
+    watchedWorkflows: normalizeWatchedWorkflows(cfg?.watched_workflows),
+    autoRetry: Boolean(cfg?.auto_retry),
+    steps: loadWorkflowSteps(cfg?.steps ?? [], context),
+  };
+}
+
 export function makeCreatePrStep(label = "", cfg = null, context = {}) {
   const defaultLocalModel =
     context.llmModels?.[0]?.id ?? DEFAULT_LOCAL_MODEL_ID;
@@ -430,6 +458,9 @@ export function makeCreatePrStep(label = "", cfg = null, context = {}) {
       cfg?.merged_sub_workflow ?? [],
       context,
     ),
+    actionFailureSubWorkflow: cfg?.action_failure_sub_workflow
+      ? makeActionFailureSubWorkflow(cfg.action_failure_sub_workflow, context)
+      : null,
     slackNotification: null,
   };
 }
@@ -710,6 +741,9 @@ export function getWorkflowValidationError(form) {
         (step.conflictSubWorkflow ?? []).some(
           (sub) => sub?.stepType === WORKFLOW_STEP_TYPE.ISSUE_UPDATE,
         ) ||
+        (step.actionFailureSubWorkflow?.steps ?? []).some(
+          (sub) => sub?.stepType === WORKFLOW_STEP_TYPE.ISSUE_UPDATE,
+        ) ||
         (step.manualSubWorkflows ?? []).some((mw) =>
           (mw?.steps ?? []).some(
             (sub) => sub?.stepType === WORKFLOW_STEP_TYPE.ISSUE_UPDATE,
@@ -805,7 +839,14 @@ function isStepValid(s) {
           (sub) =>
             MERGED_SUB_WORKFLOW_ALLOWED_STEP_TYPES.has(sub.stepType) &&
             isStepAndNotificationValid(sub),
-        )
+        ) &&
+        (!s.actionFailureSubWorkflow ||
+          (s.actionFailureSubWorkflow.steps ?? []).every(
+            (sub) =>
+              sub.stepType !== WORKFLOW_STEP_TYPE.CREATE_PULL_REQUEST &&
+              sub.stepType !== WORKFLOW_STEP_TYPE.ISSUE_UPDATE &&
+              isStepAndNotificationValid(sub),
+          ))
       );
     }
     case WORKFLOW_STEP_TYPE.UPDATE_PR_DESCRIPTION:
@@ -1011,6 +1052,17 @@ export function serializeWorkflowSteps(steps = []) {
           merged_sub_workflow: serializeWorkflowSteps(
             s.mergedSubWorkflow ?? [],
           ),
+          action_failure_sub_workflow: s.actionFailureSubWorkflow
+            ? {
+                watched_workflows: normalizeWatchedWorkflows(
+                  s.actionFailureSubWorkflow.watchedWorkflows,
+                ),
+                auto_retry: Boolean(s.actionFailureSubWorkflow.autoRetry),
+                steps: serializeWorkflowSteps(
+                  s.actionFailureSubWorkflow.steps ?? [],
+                ),
+              }
+            : null,
         },
       };
     }
@@ -1272,6 +1324,7 @@ export function createDefaultWorkflowForm() {
 
 export const EMPTY_PROJECT_CONTEXT = {
   prTemplates: [],
+  githubWorkflows: [],
   remoteBranches: [],
   techInfo: null,
 };
@@ -1289,6 +1342,7 @@ export function buildStepContext(
     llmModels,
     agentModels,
     prTemplates: projectCtx?.prTemplates ?? [],
+    githubWorkflows: projectCtx?.githubWorkflows ?? [],
     remoteBranches: projectCtx?.remoteBranches ?? [],
     jsPackages: jsTech?.packages ?? [],
     jsInstallTargets: jsTech?.install_targets ?? [],
@@ -1360,6 +1414,7 @@ export function loadProjectWorkflowContext(
   project,
   {
     listProjectPrTemplates,
+    listProjectGithubWorkflows,
     listProjectRemoteBranches,
     detectProjectTechnologies,
   },
@@ -1382,5 +1437,12 @@ export function loadProjectWorkflowContext(
           "Failed to detect project technologies:",
         )
       : Promise.resolve(null),
+    typeof listProjectGithubWorkflows === "function"
+      ? loadQuietly(
+          listProjectGithubWorkflows(project.id),
+          [],
+          "Failed to list project GitHub workflows:",
+        )
+      : Promise.resolve([]),
   ]);
 }

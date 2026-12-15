@@ -1043,6 +1043,7 @@ export function createEmptySeed(overrides = {}) {
     techInfoByPath: {},
     githubRepoByPath: {},
     prTemplatesByProject: {},
+    githubWorkflowsByProject: {},
     remoteBranchesByProject: {},
     localBranchesByProject: {},
     pullStatusByProject: {},
@@ -1117,6 +1118,20 @@ export function createPopulatedSeed(overrides = {}) {
         {
           name: "pull_request_template.md",
           relative_path: ".github/pull_request_template.md",
+        },
+      ],
+    },
+    githubWorkflowsByProject: {
+      [project.id]: [
+        {
+          name: "CI",
+          filename: "ci.yml",
+          relative_path: ".github/workflows/ci.yml",
+        },
+        {
+          name: "Lint & Typecheck",
+          filename: "lint.yaml",
+          relative_path: ".github/workflows/lint.yaml",
         },
       ],
     },

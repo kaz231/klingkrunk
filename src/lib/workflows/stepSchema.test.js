@@ -1028,9 +1028,10 @@ describe("CWD helpers, previews, and form utilities", () => {
         listProjectPrTemplates: () => Promise.resolve([]),
         listProjectRemoteBranches: () => Promise.resolve(["main"]),
         detectProjectTechnologies: vi.fn(),
+        listProjectGithubWorkflows: () => Promise.resolve([]),
       },
     );
-    expect(projCtx).toEqual([[], ["main"], null]);
+    expect(projCtx).toEqual([[], ["main"], null, []]);
     warnSpy.mockRestore();
   });
 
@@ -2148,5 +2149,170 @@ describe("CWD helpers, previews, and form utilities", () => {
         steps: invalidTypeHydrated,
       }),
     ).toBe(false);
+  });
+
+  it("loads, validates, and serializes action_failure_sub_workflow on create_pull_request steps and loads githubWorkflows context", async () => {
+    const validHydrated = loadWorkflowSteps([
+      {
+        step_type: "create_pull_request",
+        label: "Open PR",
+        create_pr_config: {
+          prompt: "Open PR",
+          agent: "claude",
+          model: "claude-sonnet-4-5",
+          action_failure_sub_workflow: {
+            watched_workflows: [
+              ".github/workflows/ci.yml",
+              "  .github/workflows/ci.yml ",
+              "deploy.yaml",
+            ],
+            auto_retry: true,
+            steps: [
+              {
+                step_type: "ai_agent",
+                label: "Fix CI",
+                config: {
+                  agent: "claude",
+                  model: "claude-sonnet-4-5",
+                  permission_mode: "default",
+                  sandbox: false,
+                  interactive: false,
+                  prompt:
+                    "Fix {steps.pr_action_failure_event.workflow} ({steps.pr_action_failure_event.status}) at {steps.pr_action_failure_event.step}:\n{steps.pr_action_failure_event.logs}",
+                },
+              },
+              {
+                step_type: "commit_push",
+                label: "Push Fix",
+                commit_push_config: {
+                  message_template: "fix ci",
+                  agent: "local",
+                },
+              },
+            ],
+          },
+        },
+      },
+    ]);
+
+    expect(validHydrated[0].actionFailureSubWorkflow).toMatchObject({
+      watchedWorkflows: [".github/workflows/ci.yml", "deploy.yaml"],
+      autoRetry: true,
+    });
+    expect(validHydrated[0].actionFailureSubWorkflow.steps).toHaveLength(2);
+    expect(
+      canSaveWorkflow({
+        name: "Action Failure Flow",
+        branchTemplate: "{key}",
+        steps: validHydrated,
+      }),
+    ).toBe(true);
+
+    const serialized = serializeWorkflowSteps(validHydrated);
+    expect(serialized[0].create_pr_config.action_failure_sub_workflow).toEqual({
+      watched_workflows: [".github/workflows/ci.yml", "deploy.yaml"],
+      auto_retry: true,
+      steps: [
+        expect.objectContaining({
+          step_type: "ai_agent",
+          label: "Fix CI",
+        }),
+        expect.objectContaining({
+          step_type: "commit_push",
+          label: "Push Fix",
+        }),
+      ],
+    });
+
+    // Empty watched workflows fails validation when actionFailureSubWorkflow is attached
+    const emptyWatchedHydrated = loadWorkflowSteps([
+      {
+        step_type: "create_pull_request",
+        label: "Open PR",
+        create_pr_config: {
+          prompt: "Open PR",
+          agent: "claude",
+          model: "claude-sonnet-4-5",
+          action_failure_sub_workflow: {
+            watched_workflows: ["   "],
+            steps: [
+              {
+                step_type: "script",
+                label: "Check",
+                command: "echo hi",
+              },
+            ],
+          },
+        },
+      },
+    ]);
+    expect(emptyWatchedHydrated[0].actionFailureSubWorkflow.autoRetry).toBe(
+      false,
+    );
+    expect(
+      serializeWorkflowSteps(emptyWatchedHydrated)[0].create_pr_config
+        .action_failure_sub_workflow.watched_workflows,
+    ).toEqual([]);
+    expect(
+      canSaveWorkflow({
+        name: "Action Failure Flow",
+        branchTemplate: "{key}",
+        steps: emptyWatchedHydrated,
+      }),
+    ).toBe(true);
+
+    // Rejects nested create_pull_request inside action_failure_sub_workflow
+    const nestedPrHydrated = loadWorkflowSteps([
+      {
+        step_type: "create_pull_request",
+        label: "Open PR",
+        create_pr_config: {
+          prompt: "Open PR",
+          agent: "claude",
+          model: "claude-sonnet-4-5",
+          action_failure_sub_workflow: {
+            watched_workflows: [".github/workflows/ci.yml"],
+            auto_retry: false,
+            steps: [
+              {
+                step_type: "create_pull_request",
+                label: "Nested PR",
+                create_pr_config: {
+                  prompt: "Nested",
+                  agent: "claude",
+                  model: "claude-sonnet-4-5",
+                },
+              },
+            ],
+          },
+        },
+      },
+    ]);
+    expect(
+      canSaveWorkflow({
+        name: "Action Failure Flow",
+        branchTemplate: "{key}",
+        steps: nestedPrHydrated,
+      }),
+    ).toBe(false);
+
+    // loadProjectWorkflowContext returns githubWorkflows as 4th tuple item
+    const workflows = [
+      {
+        name: "CI",
+        filename: "ci.yml",
+        relative_path: ".github/workflows/ci.yml",
+      },
+    ];
+    const [, , , loadedWorkflows] = await loadProjectWorkflowContext(
+      { id: 9, path: "" },
+      {
+        listProjectPrTemplates: () => Promise.resolve([]),
+        listProjectRemoteBranches: () => Promise.resolve(["main"]),
+        detectProjectTechnologies: vi.fn(),
+        listProjectGithubWorkflows: () => Promise.resolve(workflows),
+      },
+    );
+    expect(loadedWorkflows).toEqual(workflows);
   });
 });

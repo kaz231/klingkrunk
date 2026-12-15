@@ -539,4 +539,99 @@ describe("duplicateWorkflowRequest", () => {
         .message_template,
     ).toBe("Merged {pr_url}");
   });
+
+  it("deep-clones create_pr_config.action_failure_sub_workflow independently of the original step", () => {
+    const originalStep = {
+      id: 60,
+      workflow_id: 9,
+      step_order: 0,
+      step_type: "create_pull_request",
+      label: "Open PR",
+      command: "",
+      create_pr_config: {
+        template_path: null,
+        custom_template: null,
+        prompt: "Open PR",
+        agent: "claude",
+        model: "claude-sonnet-4-5",
+        effort: "medium",
+        base_branch: "main",
+        draft: false,
+        review_sub_workflow: null,
+        conflict_sub_workflow: [],
+        merged_sub_workflow: [],
+        action_failure_sub_workflow: {
+          watched_workflows: [".github/workflows/ci.yml"],
+          auto_retry: true,
+          steps: [
+            {
+              id: 61,
+              workflow_id: 9,
+              step_order: 0,
+              step_type: "ai_agent",
+              label: "Fix CI",
+              command: "",
+              config: {
+                agent: "claude",
+                model: "claude-sonnet-4-5",
+                permission_mode: "default",
+                sandbox: false,
+                interactive: false,
+                prompt: "Fix {steps.pr_action_failure_event.workflow}",
+              },
+            },
+          ],
+        },
+      },
+    };
+
+    const cloned = cloneWorkflowStepForInput(originalStep);
+    expect(cloned.create_pr_config.action_failure_sub_workflow).toEqual({
+      watched_workflows: [".github/workflows/ci.yml"],
+      auto_retry: true,
+      steps: [
+        {
+          step_type: "ai_agent",
+          label: "Fix CI",
+          command: "",
+          config: {
+            agent: "claude",
+            model: "claude-sonnet-4-5",
+            permission_mode: "default",
+            sandbox: false,
+            interactive: false,
+            prompt: "Fix {steps.pr_action_failure_event.workflow}",
+          },
+          github_config: null,
+          commit_push_config: null,
+          create_pr_config: null,
+          update_pr_description_config: null,
+          js_script_config: null,
+          js_install_config: null,
+          makefile_config: null,
+          slack_notification: null,
+          issue_update: null,
+          retry_limit: null,
+          failure_sub_workflow: [],
+        },
+      ],
+    });
+    expect(
+      cloned.create_pr_config.action_failure_sub_workflow.steps[0],
+    ).not.toHaveProperty("id");
+
+    cloned.create_pr_config.action_failure_sub_workflow.watched_workflows.push(
+      ".github/workflows/lint.yml",
+    );
+    cloned.create_pr_config.action_failure_sub_workflow.steps[0].config.prompt =
+      "Mutated";
+    expect(
+      originalStep.create_pr_config.action_failure_sub_workflow
+        .watched_workflows,
+    ).toEqual([".github/workflows/ci.yml"]);
+    expect(
+      originalStep.create_pr_config.action_failure_sub_workflow.steps[0].config
+        .prompt,
+    ).toBe("Fix {steps.pr_action_failure_event.workflow}");
+  });
 });

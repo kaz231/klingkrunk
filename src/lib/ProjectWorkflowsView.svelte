@@ -26,6 +26,7 @@
     getAddableOptionsForTarget,
     getSelectedNodeTitle,
     moveSelectedNodeStepInList,
+    removeActionFailureSubWorkflowInList,
     removeConflictSubWorkflowInList,
     removeFailureSubWorkflowInList,
     removeManualSubWorkflowInList,
@@ -33,6 +34,7 @@
     removeReviewSubWorkflowInList,
     removeSelectedNodeStepFromList,
     resolveSelectedNode,
+    updateActionFailureSubWorkflowInList,
     updateManualSubWorkflowInList,
     updateSelectedNodeStepInList,
   } from "./workflows/workflowGraph.js";
@@ -204,9 +206,14 @@
       const ctxSeq = ++reqSeq.ctx;
       schema
         .loadProjectWorkflowContext(activeProject, projectsApi)
-        .then(([prTemplates, remoteBranches, techInfo]) => {
+        .then(([prTemplates, remoteBranches, techInfo, githubWorkflows]) => {
           if (disposed || projectId !== pid || ctxSeq !== reqSeq.ctx) return;
-          projectCtx = { prTemplates, remoteBranches, techInfo };
+          projectCtx = {
+            prTemplates,
+            remoteBranches,
+            techInfo,
+            githubWorkflows,
+          };
         });
     });
   });
@@ -270,6 +277,19 @@
 
   function handleRemoveMergedSubWorkflow(parentIndex) {
     form.steps = removeMergedSubWorkflowInList(form.steps, parentIndex);
+    selectedNodeId = null;
+  }
+
+  function handleUpdateActionFailureSubWorkflow(parentIndex, patch) {
+    form.steps = updateActionFailureSubWorkflowInList(
+      form.steps,
+      parentIndex,
+      patch,
+    );
+  }
+
+  function handleRemoveActionFailureSubWorkflow(parentIndex) {
+    form.steps = removeActionFailureSubWorkflowInList(form.steps, parentIndex);
     selectedNodeId = null;
   }
 
@@ -550,6 +570,13 @@
           onOpenAddMergedStep={(parentLocalKey) =>
             (addDialogTarget = {
               kind: ADD_TARGET_KIND.MERGED_END,
+              parentLocalKey,
+            })}
+          onUpdateActionFailureSubWorkflow={handleUpdateActionFailureSubWorkflow}
+          onRemoveActionFailureSubWorkflow={handleRemoveActionFailureSubWorkflow}
+          onOpenAddActionFailureStep={(parentLocalKey) =>
+            (addDialogTarget = {
+              kind: ADD_TARGET_KIND.ACTION_FAILURE_END,
               parentLocalKey,
             })}
           onUpdateManualSubWorkflow={handleUpdateManualSubWorkflow}

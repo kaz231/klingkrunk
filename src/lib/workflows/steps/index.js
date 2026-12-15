@@ -4,6 +4,7 @@ import { aiAgentStep } from "./aiAgent.js";
 import { commitPushStep } from "./commitPush.js";
 import {
   createPullRequestStep,
+  hasVisibleActionFailureSubWorkflow,
   hasVisibleConflictSubWorkflow,
   hasVisibleMergedSubWorkflow,
   hasVisibleReviewSubWorkflow,
@@ -23,6 +24,7 @@ import {
 import { updatePrDescriptionStep } from "./updatePrDescription.js";
 
 export {
+  hasVisibleActionFailureSubWorkflow,
   hasVisibleConflictSubWorkflow,
   hasVisibleMergedSubWorkflow,
   hasVisibleReviewSubWorkflow,

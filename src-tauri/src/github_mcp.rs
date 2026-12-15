@@ -3798,6 +3798,275 @@ pub async fn get_or_fetch_task_pr_details_with_cache(
     Ok(details)
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActionRunFailureSummary {
+    pub step: String,
+    pub logs: String,
+}
+
+const MAX_ACTION_FAILURE_LOG_CHARS: usize = 16_000;
+
+#[derive(Debug, Deserialize)]
+struct GithubMcpWorkflowStepDto {
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    conclusion: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GithubMcpWorkflowJobDto {
+    #[serde(default)]
+    id: Option<i64>,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    conclusion: Option<String>,
+    #[serde(default)]
+    steps: Vec<GithubMcpWorkflowStepDto>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum GithubMcpWorkflowJobsPayload {
+    Wrapped { jobs: Vec<GithubMcpWorkflowJobDto> },
+    Array(Vec<GithubMcpWorkflowJobDto>),
+}
+
+#[derive(Debug, Deserialize)]
+struct GithubMcpJobLogEntryDto {
+    #[serde(default)]
+    logs: Option<String>,
+    #[serde(default)]
+    content: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum GithubMcpJobLogsPayload {
+    Text(String),
+    Object(GithubMcpJobLogEntryDto),
+    Array(Vec<GithubMcpJobLogEntryDto>),
+}
+
+fn truncate_tail_chars(input: &str, max_chars: usize) -> String {
+    let total = input.chars().count();
+    if total <= max_chars {
+        return input.to_string();
+    }
+    let skip = total - max_chars;
+    let byte_idx = input
+        .char_indices()
+        .nth(skip)
+        .map(|(idx, _)| idx)
+        .unwrap_or(0);
+    format!("...[truncated]\n{}", &input[byte_idx..])
+}
+
+fn parse_mcp_workflow_jobs(value: &Value) -> Result<Vec<GithubMcpWorkflowJobDto>, String> {
+    let parsed: GithubMcpWorkflowJobsPayload =
+        serde_json::from_value(value.clone()).map_err(|err| {
+            let snippet: String = value.to_string().chars().take(240).collect();
+            eprintln!(
+                "[github_mcp] unexpected actions_list(list_workflow_jobs) payload: {err}; raw={snippet}"
+            );
+            format!("Invalid GitHub MCP workflow jobs payload: {err}")
+        })?;
+    Ok(match parsed {
+        GithubMcpWorkflowJobsPayload::Wrapped { jobs } => jobs,
+        GithubMcpWorkflowJobsPayload::Array(jobs) => jobs,
+    })
+}
+
+fn parse_mcp_job_logs(value: &Value) -> Result<String, String> {
+    let parsed: GithubMcpJobLogsPayload = serde_json::from_value(value.clone()).map_err(|err| {
+        let snippet: String = value.to_string().chars().take(240).collect();
+        eprintln!("[github_mcp] unexpected get_job_logs payload: {err}; raw={snippet}");
+        format!("Invalid GitHub MCP job logs payload: {err}")
+    })?;
+    let raw_logs = match parsed {
+        GithubMcpJobLogsPayload::Text(text) => text,
+        GithubMcpJobLogsPayload::Object(obj) => obj.logs.or(obj.content).unwrap_or_default(),
+        GithubMcpJobLogsPayload::Array(items) => items
+            .into_iter()
+            .filter_map(|item| item.logs.or(item.content))
+            .map(|s| s.trim_end().to_string())
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n\n"),
+    };
+    Ok(truncate_tail_chars(
+        raw_logs.trim(),
+        MAX_ACTION_FAILURE_LOG_CHARS,
+    ))
+}
+
+fn select_failed_job_and_step(
+    jobs: &[GithubMcpWorkflowJobDto],
+    target_status: &str,
+) -> (Option<i64>, String) {
+    let preferred_conclusion = if target_status
+        .eq_ignore_ascii_case(crate::workflow_spec::ACTION_FAILURE_STATUS_CANCELLED)
+    {
+        "cancelled"
+    } else {
+        "failure"
+    };
+    let is_failure_conclusion = |c: Option<&str>| {
+        c.is_some_and(|val| {
+            val.eq_ignore_ascii_case("failure") || val.eq_ignore_ascii_case("cancelled")
+        })
+    };
+
+    let matched_job = jobs
+        .iter()
+        .find(|job| {
+            job.conclusion
+                .as_deref()
+                .is_some_and(|c| c.eq_ignore_ascii_case(preferred_conclusion))
+        })
+        .or_else(|| {
+            jobs.iter()
+                .find(|job| is_failure_conclusion(job.conclusion.as_deref()))
+        })
+        .or_else(|| {
+            jobs.iter().find(|job| {
+                job.steps
+                    .iter()
+                    .any(|step| is_failure_conclusion(step.conclusion.as_deref()))
+            })
+        });
+
+    let Some(job) = matched_job else {
+        return (None, String::new());
+    };
+
+    let matched_step = job
+        .steps
+        .iter()
+        .find(|step| {
+            step.conclusion
+                .as_deref()
+                .is_some_and(|c| c.eq_ignore_ascii_case(preferred_conclusion))
+        })
+        .or_else(|| {
+            job.steps
+                .iter()
+                .find(|step| is_failure_conclusion(step.conclusion.as_deref()))
+        });
+
+    let step_name = matched_step
+        .map(|s| s.name.trim())
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            let job_name = job.name.trim();
+            (!job_name.is_empty()).then_some(job_name)
+        })
+        .unwrap_or("")
+        .to_string();
+
+    (job.id, step_name)
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct ActionRunSummaryRequest<'a> {
+    pub owner: &'a str,
+    pub repo: &'a str,
+    pub run_id: i64,
+    pub run_status: &'a str,
+}
+
+pub async fn fetch_action_run_failure_summary_with_endpoints(
+    http: &reqwest::Client,
+    conn_mutex: &Mutex<rusqlite::Connection>,
+    project_id: i64,
+    request: ActionRunSummaryRequest<'_>,
+    endpoints: &GithubEndpoints,
+) -> Result<ActionRunFailureSummary, String> {
+    let record = resolve_project_github_connector(conn_mutex, project_id)?;
+    let owner = request.owner.to_string();
+    let repo = request.repo.to_string();
+    let run_id = request.run_id;
+    let run_status = request.run_status.to_string();
+    run_with_github_mcp_session(
+        http,
+        conn_mutex,
+        record,
+        endpoints,
+        None,
+        |mut session| async move {
+            fetch_action_run_failure_summary_with_session(
+                &mut session,
+                &owner,
+                &repo,
+                run_id,
+                &run_status,
+            )
+            .await
+        },
+    )
+    .await
+}
+
+async fn fetch_action_run_failure_summary_with_session(
+    session: &mut McpClient,
+    owner: &str,
+    repo: &str,
+    run_id: i64,
+    run_status: &str,
+) -> Result<ActionRunFailureSummary, String> {
+    let jobs_raw = call_github_tool_checked(
+        session,
+        "actions_list",
+        json!({
+            "method": "list_workflow_jobs",
+            "owner": owner,
+            "repo": repo,
+            "resource_id": run_id.to_string(),
+        }),
+    )
+    .await?;
+    let jobs_val = unwrap_json_value(jobs_raw);
+    let jobs = parse_mcp_workflow_jobs(&jobs_val)?;
+    let (failed_job_id, step) = select_failed_job_and_step(&jobs, run_status);
+
+    let log_args =
+        if run_status.eq_ignore_ascii_case(crate::workflow_spec::ACTION_FAILURE_STATUS_CANCELLED) {
+            if let Some(job_id) = failed_job_id {
+                json!({
+                    "owner": owner,
+                    "repo": repo,
+                    "job_id": job_id,
+                    "return_content": true,
+                    "tail_lines": 200,
+                })
+            } else {
+                json!({
+                    "owner": owner,
+                    "repo": repo,
+                    "run_id": run_id,
+                    "return_content": true,
+                    "tail_lines": 200,
+                })
+            }
+        } else {
+            json!({
+                "owner": owner,
+                "repo": repo,
+                "run_id": run_id,
+                "failed_only": true,
+                "return_content": true,
+                "tail_lines": 200,
+            })
+        };
+
+    let logs_raw = call_github_tool_checked(session, "get_job_logs", log_args).await?;
+    let logs_val = unwrap_json_value(logs_raw);
+    let logs = parse_mcp_job_logs(&logs_val)?;
+
+    Ok(ActionRunFailureSummary { step, logs })
+}
+
 #[tauri::command]
 pub async fn get_task_pr_details(
     project_id: i64,
@@ -5903,5 +6172,156 @@ mod tests {
             let rec = get_connector(&guard, "github:1").unwrap().unwrap();
             assert_eq!(rec.status, "error");
         }
+    }
+
+    #[test]
+    fn fetch_action_run_failure_summary_queries_github_mcp_jobs_and_logs() {
+        use crate::db::{add_project, init_schema};
+        use crate::mcp_client::HttpResponseData;
+        use rusqlite::Connection;
+        use std::sync::{Arc, Mutex as StdMutex};
+
+        let tmp = crate::test_support::tempdir().unwrap();
+        let conn = Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+        let proj = add_project(&conn, tmp.path().to_str().unwrap()).unwrap();
+        let rec = ConnectorRecord {
+            id: "github:1".to_string(),
+            provider: "github".to_string(),
+            endpoint: MCP_ENDPOINT.to_string(),
+            status: "connected".to_string(),
+            account_name: Some("octocat".to_string()),
+            account_email: None,
+            account_id: Some("1".to_string()),
+            scope: Some("repo".to_string()),
+            tenant_id: None,
+            tenant_name: None,
+            tenant_url: None,
+            sites_json: None,
+            client_id: Some("cid".to_string()),
+            client_secret: None,
+            access_token: Some("ghu_valid".to_string()),
+            refresh_token: None,
+            token_expires_at: Some(9_999_999_999),
+            last_error: None,
+            updated_at: String::new(),
+            created_at: String::new(),
+        };
+        upsert_connector(&conn, &rec).unwrap();
+        set_project_github_connector(&conn, proj.id, Some(&rec.id)).unwrap();
+        let conn_mutex = Mutex::new(conn);
+
+        let tool_calls: Arc<StdMutex<Vec<(String, Value)>>> = Arc::new(StdMutex::new(Vec::new()));
+        let tool_calls_ref = tool_calls.clone();
+
+        let transport = HttpFallbackTransport(Arc::new(move |req: reqwest::Request| {
+            let tool_calls_ref = tool_calls_ref.clone();
+            Box::pin(async move {
+                if *req.method() != reqwest::Method::POST {
+                    return Ok(HttpResponseData {
+                        status: reqwest::StatusCode::OK,
+                        headers: Default::default(),
+                        body: Vec::new(),
+                    });
+                }
+                let body_bytes = req.body().and_then(|b| b.as_bytes()).unwrap_or(b"{}");
+                let rpc: Value = serde_json::from_slice(body_bytes).unwrap();
+                let rpc_method = rpc.get("method").and_then(|v| v.as_str()).unwrap_or("");
+                let id = rpc.get("id").cloned().unwrap_or(json!(1));
+                match rpc_method {
+                    "initialize" => Ok(HttpResponseData {
+                        status: reqwest::StatusCode::OK,
+                        headers: Default::default(),
+                        body: json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": { "protocolVersion": "2024-11-05", "capabilities": {} }
+                        })
+                        .to_string()
+                        .into_bytes(),
+                    }),
+                    "tools/call" => {
+                        let params = rpc.get("params").cloned().unwrap_or(json!({}));
+                        let tool = params
+                            .get("name")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string();
+                        let args = params.get("arguments").cloned().unwrap_or(json!({}));
+                        tool_calls_ref.lock().unwrap().push((tool.clone(), args));
+                        let text = match tool.as_str() {
+                            "actions_list" => json!({
+                                "jobs": [{
+                                    "id": 701,
+                                    "name": "test",
+                                    "conclusion": "failure",
+                                    "steps": [
+                                        { "name": "Checkout", "conclusion": "success" },
+                                        { "name": "Run vitest", "conclusion": "failure" }
+                                    ]
+                                }]
+                            })
+                            .to_string(),
+                            "get_job_logs" => {
+                                "FAIL src/app.test.js\nAssertionError: expected true".to_string()
+                            }
+                            other => panic!("unexpected MCP tool: {other}"),
+                        };
+                        Ok(HttpResponseData {
+                            status: reqwest::StatusCode::OK,
+                            headers: Default::default(),
+                            body: json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "result": {
+                                    "content": [{ "type": "text", "text": text }]
+                                }
+                            })
+                            .to_string()
+                            .into_bytes(),
+                        })
+                    }
+                    _ => Ok(HttpResponseData {
+                        status: reqwest::StatusCode::OK,
+                        headers: Default::default(),
+                        body: json!({ "jsonrpc": "2.0", "id": id, "result": {} })
+                            .to_string()
+                            .into_bytes(),
+                    }),
+                }
+            })
+        }));
+
+        let endpoints = GithubEndpoints::default().with_http_fallback(Some(transport));
+        let http = reqwest::Client::new();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let summary = rt
+            .block_on(fetch_action_run_failure_summary_with_endpoints(
+                &http,
+                &conn_mutex,
+                proj.id,
+                ActionRunSummaryRequest {
+                    owner: "acme",
+                    repo: "web",
+                    run_id: 555,
+                    run_status: "failed",
+                },
+                &endpoints,
+            ))
+            .unwrap();
+        assert_eq!(summary.step, "Run vitest");
+        assert_eq!(
+            summary.logs,
+            "FAIL src/app.test.js\nAssertionError: expected true"
+        );
+
+        let recorded = tool_calls.lock().unwrap();
+        assert_eq!(recorded.len(), 2);
+        assert_eq!(recorded[0].0, "actions_list");
+        assert_eq!(recorded[0].1["method"], "list_workflow_jobs");
+        assert_eq!(recorded[0].1["resource_id"], "555");
+        assert_eq!(recorded[1].0, "get_job_logs");
+        assert_eq!(recorded[1].1["run_id"], 555);
+        assert_eq!(recorded[1].1["failed_only"], true);
     }
 }

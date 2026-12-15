@@ -1,8 +1,8 @@
 use crate::exit_envelope::{AgentExitEnvelope, parse_latest_exit_envelope};
 use crate::workflow_spec::{
-    PrConflictStepConfig, PrMergedStepConfig, STEP_TYPE_AI_AGENT, STEP_TYPE_FAILURE_SUB_WORKFLOW,
-    STEP_TYPE_PR_CONFLICT, STEP_TYPE_PR_MANUAL, STEP_TYPE_PR_MERGED, STEP_TYPE_PR_REVIEW,
-    infer_step_type_from_config,
+    PrActionFailureStepConfig, PrConflictStepConfig, PrMergedStepConfig, STEP_TYPE_AI_AGENT,
+    STEP_TYPE_FAILURE_SUB_WORKFLOW, STEP_TYPE_PR_ACTION_FAILURE, STEP_TYPE_PR_CONFLICT,
+    STEP_TYPE_PR_MANUAL, STEP_TYPE_PR_MERGED, STEP_TYPE_PR_REVIEW, infer_step_type_from_config,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
@@ -369,6 +369,35 @@ impl PrSubWorkflowEntryConfig for PrMergedStepConfig {
     }
 }
 
+impl PrSubWorkflowEntryConfig for PrActionFailureStepConfig {
+    const STEP_TYPE: &'static str = STEP_TYPE_PR_ACTION_FAILURE;
+    const KEY_PREFIX: &'static str = "action_failure_";
+    const LABEL: &'static str = "action failure";
+
+    fn normalize(&mut self) -> Result<(), String> {
+        if self.github_run_id <= 0 {
+            return Err("GitHub workflow run ID must be positive".to_string());
+        }
+        self.workflow = self.workflow.trim().to_string();
+        self.workflow_path = self.workflow_path.trim().to_string();
+        self.status = self.status.trim().to_string();
+        self.step = self.step.trim().to_string();
+        Ok(())
+    }
+
+    fn is_duplicate(&self, existing: Option<&Self>) -> bool {
+        existing.is_some_and(|parsed| parsed.github_run_id == self.github_run_id)
+    }
+
+    fn set_run_id(&mut self, run_id: i64) {
+        self.action_failure_run_id = run_id;
+    }
+
+    fn timestamp(&self) -> Option<&str> {
+        self.completed_at.as_deref()
+    }
+}
+
 /// Atomically allocates the next `<prefix><run_id>_step_0` entry row for a PR sub-workflow
 /// (`pr_conflict` or `pr_merged`) inside a transaction unless an existing row matches `is_duplicate`.
 fn try_insert_pr_sub_workflow_step<C: PrSubWorkflowEntryConfig>(
@@ -481,6 +510,20 @@ pub fn try_insert_pr_merged_step(
     try_insert_pr_sub_workflow_step(conn, task_id, merged, title, subtitle, logs)
 }
 
+/// Atomically records a PR GitHub Action failure sub-workflow entry step (`action_failure_<run_id>_step_0`)
+/// if no `pr_action_failure` step already exists for `(task_id, github_run_id)`.
+/// Returns `Ok(Some((run_id, step)))` when newly inserted, or `Ok(None)` if already handled.
+pub fn try_insert_pr_action_failure_step(
+    conn: &Connection,
+    task_id: i64,
+    action_failure: PrActionFailureStepConfig,
+    title: &str,
+    subtitle: Option<&str>,
+    logs: &str,
+) -> Result<Option<(i64, TaskStep)>, String> {
+    try_insert_pr_sub_workflow_step(conn, task_id, action_failure, title, subtitle, logs)
+}
+
 fn parse_sub_workflow_child_step<'a>(
     step_key: &'a str,
     step_type: &str,
@@ -492,6 +535,7 @@ fn parse_sub_workflow_child_step<'a>(
             | STEP_TYPE_FAILURE_SUB_WORKFLOW
             | STEP_TYPE_PR_CONFLICT
             | STEP_TYPE_PR_MERGED
+            | STEP_TYPE_PR_ACTION_FAILURE
     ) {
         return None;
     }
@@ -501,7 +545,8 @@ fn parse_sub_workflow_child_step<'a>(
     if !(step_key.starts_with("review_")
         || step_key.starts_with("manual_")
         || step_key.starts_with("conflict_")
-        || step_key.starts_with("merged_"))
+        || step_key.starts_with("merged_")
+        || step_key.starts_with("action_failure_"))
     {
         return None;
     }
@@ -1358,5 +1403,85 @@ mod tests {
         )
         .unwrap();
         assert!(dup.is_none());
+    }
+
+    #[test]
+    fn try_insert_pr_action_failure_step_deduplicates_per_github_run_id() {
+        let base = crate::test_support::tempdir().unwrap();
+        let conn = Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+        let proj = add_project(&conn, base.path().to_str().unwrap()).unwrap();
+        let task = create_task(
+            &conn,
+            &NewTask {
+                project_id: proj.id,
+                issue_provider: "github",
+                issue_repo: Some("acme/web"),
+                issue_key: "GH-3",
+                issue_summary: "Fix CI",
+                issue_status: None,
+                issue_priority: None,
+                issue_type: None,
+                issue_assignee: None,
+                issue_description: "",
+                issue_url: None,
+                worktree_name: "gh-3",
+                worktree_path: "/tmp/wt3",
+                additional_context: None,
+            },
+        )
+        .unwrap();
+
+        let mk_cfg = |run_id: i64| PrActionFailureStepConfig {
+            parent_step_key: "workflow_step_1".to_string(),
+            action_failure_run_id: 0,
+            github_run_id: run_id,
+            run_attempt: 1,
+            workflow: "CI".to_string(),
+            workflow_path: ".github/workflows/ci.yml".to_string(),
+            status: "failed".to_string(),
+            step: "Run tests".to_string(),
+            logs: "exit 1".to_string(),
+            html_url: None,
+            completed_at: Some("2026-12-15T12:00:00Z".to_string()),
+        };
+
+        let first = try_insert_pr_action_failure_step(
+            &conn,
+            task.id,
+            mk_cfg(1001),
+            "Action Failed · CI",
+            Some("Run tests"),
+            "exit 1",
+        )
+        .unwrap();
+        let (run_id_1, step_1) = first.expect("first action failure should insert");
+        assert_eq!(run_id_1, 1);
+        assert_eq!(step_1.step_key, "action_failure_1_step_0");
+        assert_eq!(step_1.step_type, STEP_TYPE_PR_ACTION_FAILURE);
+
+        let dup = try_insert_pr_action_failure_step(
+            &conn,
+            task.id,
+            mk_cfg(1001),
+            "Action Failed · CI",
+            Some("Run tests"),
+            "exit 1",
+        )
+        .unwrap();
+        assert!(dup.is_none());
+
+        let second = try_insert_pr_action_failure_step(
+            &conn,
+            task.id,
+            mk_cfg(1002),
+            "Action Cancelled · CI",
+            Some("Wait"),
+            "",
+        )
+        .unwrap();
+        let (run_id_2, step_2) = second.expect("distinct github_run_id should insert");
+        assert_eq!(run_id_2, 2);
+        assert_eq!(step_2.step_key, "action_failure_2_step_0");
     }
 }
