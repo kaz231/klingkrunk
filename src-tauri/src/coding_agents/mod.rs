@@ -2,7 +2,11 @@ mod antigravity;
 mod claude;
 
 use serde::{Deserialize, Serialize};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
+
+pub use crate::cli::{
+    augmented_path_env, is_executable_file, resolve_cli_binary, resolve_cli_binary_with,
+};
 
 pub use antigravity::{
     AgyDeniedAction, AntigravityAgent, antigravity_read_only_args,
@@ -156,66 +160,6 @@ impl CodingAgentsDetector {
 
 pub fn detect_coding_agents() -> Vec<DetectedCodingAgent> {
     CodingAgentsDetector::new().detect_available()
-}
-
-pub fn is_executable_file(path: &Path) -> bool {
-    if !path.is_file() {
-        return false;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if let Ok(meta) = std::fs::metadata(path) {
-            return meta.permissions().mode() & 0o111 != 0;
-        }
-    }
-    true
-}
-
-/// Resolves a coding agent CLI binary from PATH or standard macOS install directories.
-pub fn resolve_cli_binary(binary_name: &str) -> Option<PathBuf> {
-    if let Ok(path_var) = std::env::var("PATH") {
-        for dir in std::env::split_paths(&path_var) {
-            let candidate = dir.join(binary_name);
-            if is_executable_file(&candidate) {
-                return Some(candidate);
-            }
-        }
-    }
-
-    let mut fallback_candidates = Vec::new();
-    if let Ok(home) = std::env::var("HOME") {
-        fallback_candidates.push(PathBuf::from(home).join(".local/bin").join(binary_name));
-    }
-    fallback_candidates.push(PathBuf::from("/opt/homebrew/bin").join(binary_name));
-    fallback_candidates.push(PathBuf::from("/usr/local/bin").join(binary_name));
-
-    fallback_candidates
-        .into_iter()
-        .find(|p| is_executable_file(p))
-}
-
-pub fn augmented_path_env(binary_path: &Path) -> String {
-    let mut dirs: Vec<PathBuf> = Vec::new();
-    if let Some(parent) = binary_path.parent() {
-        dirs.push(parent.to_path_buf());
-    }
-    if let Ok(existing) = std::env::var("PATH") {
-        for d in std::env::split_paths(&existing) {
-            if !dirs.contains(&d) {
-                dirs.push(d);
-            }
-        }
-    }
-    for extra in ["/opt/homebrew/bin", "/usr/local/bin"] {
-        let p = PathBuf::from(extra);
-        if !dirs.contains(&p) {
-            dirs.push(p);
-        }
-    }
-    std::env::join_paths(dirs)
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_default()
 }
 
 #[cfg(test)]

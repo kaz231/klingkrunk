@@ -16,6 +16,7 @@ import {
   RefreshIcon,
   SearchIcon,
   SpectacleIcon,
+  VsCodeIcon,
 } from "$lib/ui";
 
 describe("UI icons", () => {
@@ -72,6 +73,7 @@ describe("UI icons", () => {
       [SpectacleIcon, "0 0 20 20", "spectacle-icon"],
       [ClaudeIcon, "0 0 24 24", "claude-icon"],
       [AntigravityIcon, "0 0 24 24", "antigravity-icon"],
+      [VsCodeIcon, "0 0 24 24", "vscode-icon"],
     ]) {
       const { container } = render(Icon, {
         props: { class: "size-ui-3-5", "data-testid": testId },

@@ -137,6 +137,14 @@ export function openProjectFolder(path) {
 
 /**
  * @param {string} path
+ * @returns {Promise<void>}
+ */
+export function openProjectInVscode(path) {
+  return invoke("open_project_in_vscode", { path });
+}
+
+/**
+ * @param {string} path
  * @returns {Promise<GitInfo>}
  */
 export function getGitInfo(path) {

@@ -1,7 +1,7 @@
-use super::{CodingAgent, CodingAgentId, CodingAgentModel, augmented_path_env, resolve_cli_binary};
+use super::{CodingAgent, CodingAgentId, CodingAgentModel, resolve_cli_binary};
+use crate::cli::{Bin, BinError};
 use serde::Deserialize;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
 use std::sync::{Mutex, OnceLock};
 
 /// Session-only `agy --settings` JSON allowing file reads and sandboxed scripts while denying writes.
@@ -126,28 +126,20 @@ pub fn list_antigravity_models() -> Result<Vec<CodingAgentModel>, String> {
         return Ok(cached.clone());
     }
 
-    let binary = resolve_antigravity_binary().ok_or_else(|| {
-        "Antigravity CLI (`agy`) was not found in PATH or standard install directories.".to_string()
-    })?;
-    let path_env = augmented_path_env(&binary);
-
-    let output = Command::new(&binary)
-        .arg("models")
-        .env("PATH", path_env)
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|e| format!("Failed to execute `agy models`: {e}"))?;
+    let output = Bin::new(CodingAgentId::Antigravity.binary_name())
+        .run(["models"])
+        .map_err(|err| match err {
+            BinError::NotFound { .. } => {
+                "Antigravity CLI (`agy`) was not found in PATH or standard install directories."
+                    .to_string()
+            }
+            BinError::Spawn { source, .. } => format!("Failed to execute `agy models`: {source}"),
+            other @ BinError::NonZeroExit { .. } => {
+                format!("`agy models` failed: {}", other.detail())
+            }
+        })?;
 
     let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
-    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-    if !output.status.success() {
-        let detail = if !stderr.is_empty() {
-            stderr
-        } else {
-            format!("exit code {:?}", output.status.code())
-        };
-        return Err(format!("`agy models` failed: {detail}"));
-    }
 
     let parsed = parse_antigravity_models_output(&stdout);
     if !parsed.is_empty()

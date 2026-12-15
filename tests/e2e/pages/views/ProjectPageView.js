@@ -13,6 +13,11 @@ export class ProjectPageView {
     });
     this.nameValue = this.header.getByTestId("project-page-name");
     this.pathValue = this.header.getByTestId("project-page-path");
+    this.openVscodeButton = this.header.getByRole("button", {
+      name: "Open in VS Code",
+      exact: true,
+    });
+    this.vscodeError = this.header.getByTestId("project-vscode-error");
     this.branchValue = this.header.getByTestId("project-page-branch");
     this.branchMenu = this.header.getByTestId("project-page-branch-menu");
     this.branchOptions = this.branchMenu.getByRole("menuitemradio");
@@ -193,6 +198,10 @@ export class ProjectPageView {
 
   async openFolder() {
     await this.pathValue.click();
+  }
+
+  async openInVscode() {
+    await this.openVscodeButton.click();
   }
 
   async selectIssueSource(source) {

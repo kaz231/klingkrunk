@@ -13,3 +13,4 @@ export { default as PlusCircleIcon } from "./PlusCircleIcon.svelte";
 export { default as RefreshIcon } from "./RefreshIcon.svelte";
 export { default as SearchIcon } from "./SearchIcon.svelte";
 export { default as SpectacleIcon } from "./SpectacleIcon.svelte";
+export { default as VsCodeIcon } from "./VsCodeIcon.svelte";

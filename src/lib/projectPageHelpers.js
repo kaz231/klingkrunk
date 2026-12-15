@@ -1,5 +1,6 @@
 // @ts-check
 import { PULL_SYNC_ERROR_KIND } from "./api/projects.js";
+import { resolveActionErrorMessage } from "./asyncAction.js";
 import { formatAgentLabel } from "./codingAgents.js";
 import { isConnectorConnected } from "./connectors.js";
 import { formatDurationSeconds, parseTimestampMs } from "./date.js";
@@ -834,36 +835,7 @@ export function formatSlackAccountOptionLabel(account) {
   return account?.account_name ? `${base} (@${account.account_name})` : base;
 }
 
-/**
- * Extracts a human-readable error message from a thrown value or `{ ok: false, error }` store result.
- *
- * @param {unknown} errorOrResult
- * @param {string} [fallback]
- * @returns {string}
- */
-export function resolveActionErrorMessage(
-  errorOrResult,
-  fallback = "Action failed.",
-) {
-  if (errorOrResult instanceof Error) {
-    return errorOrResult.message || fallback;
-  }
-  if (
-    errorOrResult &&
-    typeof errorOrResult === "object" &&
-    "error" in errorOrResult
-  ) {
-    const msg =
-      typeof errorOrResult.error === "string"
-        ? errorOrResult.error
-        : String(errorOrResult.error ?? "");
-    return msg || fallback;
-  }
-  if (typeof errorOrResult === "string") {
-    return errorOrResult || fallback;
-  }
-  return errorOrResult ? String(errorOrResult) : fallback;
-}
+export { resolveActionErrorMessage };
 
 /**
  * Builds the static extra tabs shown after Overview in the ProjectPage tab bar.

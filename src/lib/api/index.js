@@ -48,6 +48,7 @@ export {
   addProject,
   removeProject,
   openProjectFolder,
+  openProjectInVscode,
   getGitInfo,
   detectProjectTechnologies,
   detectProjectGithubRepo,
@@ -146,4 +147,8 @@ export {
   setPreventDisplaySleepEnabled,
 } from "./os.js";
 
-export { openExternalUrl, openDirectoryDialog } from "./system.js";
+export {
+  isVscodeAvailable,
+  openExternalUrl,
+  openDirectoryDialog,
+} from "./system.js";

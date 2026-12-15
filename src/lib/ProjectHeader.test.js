@@ -156,4 +156,73 @@ describe("ProjectHeader", () => {
     ).toBeTruthy();
     expect(within(header).queryByTestId("project-page-pull-branch")).toBeNull();
   });
+
+  it("renders Open in VS Code icon button next to the directory path when code CLI is available and triggers callback on click", async () => {
+    const onOpenInVscode = vi.fn();
+
+    render(ProjectHeader, {
+      project: sampleProject,
+      info: makeInfo(),
+      vscodeAvailable: true,
+      onOpenInVscode,
+    });
+
+    const header = screen.getByRole("banner");
+    const pathEl = within(header).getByTestId("project-page-path");
+    const vscodeButton = within(header).getByRole("button", {
+      name: "Open in VS Code",
+    });
+
+    expect(vscodeButton.getAttribute("data-testid")).toBe(
+      "project-page-open-vscode",
+    );
+    expect(vscodeButton.getAttribute("title")).toBe("Open in VS Code");
+    expect(vscodeButton.getAttribute("aria-label")).toBe("Open in VS Code");
+    expect(vscodeButton.querySelector("svg")).toBeTruthy();
+    expect(vscodeButton.parentElement).toBe(pathEl.parentElement);
+    expect(
+      pathEl.compareDocumentPosition(vscodeButton) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+
+    await fireEvent.click(vscodeButton);
+    expect(onOpenInVscode).toHaveBeenCalledTimes(1);
+    expect(onOpenInVscode).toHaveBeenCalledWith(sampleProject.path);
+  });
+
+  it("hides the Open in VS Code icon button when code CLI is unavailable or project has no directory path", () => {
+    const { rerender } = render(ProjectHeader, {
+      project: sampleProject,
+      info: makeInfo(),
+      vscodeAvailable: false,
+    });
+
+    const header = screen.getByRole("banner");
+    expect(
+      within(header).queryByRole("button", { name: "Open in VS Code" }),
+    ).toBeNull();
+
+    rerender({
+      project: { ...sampleProject, path: "" },
+      info: buildProjectPageInfo({ ...sampleProject, path: "" }, null),
+      vscodeAvailable: true,
+    });
+    expect(
+      within(header).queryByRole("button", { name: "Open in VS Code" }),
+    ).toBeNull();
+  });
+
+  it("displays an error alert when vscodeError is provided", () => {
+    render(ProjectHeader, {
+      project: sampleProject,
+      info: makeInfo(),
+      vscodeAvailable: true,
+      vscodeError: "Folder does not exist: /Users/dev/Projects/klingkrunk",
+    });
+
+    const errorAlert = screen.getByTestId("project-vscode-error");
+    expect(errorAlert.textContent).toContain(
+      "Folder does not exist: /Users/dev/Projects/klingkrunk",
+    );
+  });
 });
