@@ -337,6 +337,7 @@ fn workflow_multi_step_fail_fast_retry_and_slack_sidekick() {
         hooks: Arc::new(NoopClaudeHooks),
         review_queue: Arc::new(klingkrunk_app_lib::workflow_runner::ReviewExecutionQueue::new()),
         process_registry: Arc::new(klingkrunk_app_lib::process_registry::ProcessRegistry::new()),
+        sleep_inhibitor: None,
     };
 
     let steps = vec![
@@ -1211,6 +1212,7 @@ fn pr_review_sub_workflow_execution_fifo_isolation_and_telemetry_tracking() {
         hooks: Arc::new(NoopClaudeHooks),
         review_queue: Arc::new(ReviewExecutionQueue::new()),
         process_registry: Arc::new(klingkrunk_app_lib::process_registry::ProcessRegistry::new()),
+        sleep_inhibitor: None,
     };
 
     let make_review = |id: i64, author: &str, review_type: &str, count: usize| PrReviewStepConfig {
@@ -1845,6 +1847,7 @@ fn pr_sub_workflows_commit_push_and_update_github_pr_description_via_connector()
         hooks: Arc::new(NoopClaudeHooks),
         review_queue: Arc::new(ReviewExecutionQueue::new()),
         process_registry: Arc::new(klingkrunk_app_lib::process_registry::ProcessRegistry::new()),
+        sleep_inhibitor: None,
     };
 
     // 1. Trigger review sub-workflow
@@ -2216,6 +2219,7 @@ fn reconciled_interrupted_steps_reconstruct_and_retry_end_to_end() {
         hooks: Arc::new(NoopClaudeHooks),
         review_queue: Arc::new(klingkrunk_app_lib::workflow_runner::ReviewExecutionQueue::new()),
         process_registry: Arc::new(klingkrunk_app_lib::process_registry::ProcessRegistry::new()),
+        sleep_inhibitor: None,
     };
 
     let wait_for_status = |target_key: &str, target_status: &str| {
@@ -2372,6 +2376,7 @@ fn runtime_failure_sub_workflow_retries_script_exposes_output_and_enforces_limit
         hooks: Arc::new(NoopClaudeHooks),
         review_queue: Arc::new(klingkrunk_app_lib::workflow_runner::ReviewExecutionQueue::new()),
         process_registry: Arc::new(klingkrunk_app_lib::process_registry::ProcessRegistry::new()),
+        sleep_inhibitor: None,
     };
 
     let task1 = {
@@ -2558,6 +2563,7 @@ fn runtime_failure_sub_workflow_retries_script_exposes_output_and_enforces_limit
         hooks: Arc::new(NoopClaudeHooks),
         review_queue: Arc::new(klingkrunk_app_lib::workflow_runner::ReviewExecutionQueue::new()),
         process_registry: Arc::new(klingkrunk_app_lib::process_registry::ProcessRegistry::new()),
+        sleep_inhibitor: None,
     };
     let task2 = {
         let guard = conn2.lock().unwrap();
@@ -2660,6 +2666,7 @@ fn runtime_failure_sub_workflow_retries_script_exposes_output_and_enforces_limit
         hooks: Arc::new(NoopClaudeHooks),
         review_queue: Arc::new(klingkrunk_app_lib::workflow_runner::ReviewExecutionQueue::new()),
         process_registry: Arc::new(klingkrunk_app_lib::process_registry::ProcessRegistry::new()),
+        sleep_inhibitor: None,
     };
     let task3 = {
         let guard = conn3.lock().unwrap();
@@ -2998,6 +3005,7 @@ fn standalone_issue_update_workflow_execution_and_retry_end_to_end() {
         hooks: Arc::new(NoopClaudeHooks),
         review_queue: Arc::new(klingkrunk_app_lib::workflow_runner::ReviewExecutionQueue::new()),
         process_registry: Arc::new(klingkrunk_app_lib::process_registry::ProcessRegistry::new()),
+        sleep_inhibitor: None,
     };
 
     let wait_for_status = |target_key: &str, target_status: &str| {
@@ -3161,6 +3169,7 @@ fn workflow_blackboard_persists_multi_step_outputs_and_reloads_across_restart() 
             hooks: Arc::new(NoopClaudeHooks),
             review_queue: Arc::new(ReviewExecutionQueue::new()),
             process_registry: Arc::new(klingkrunk_app_lib::process_registry::ProcessRegistry::new()),
+            sleep_inhibitor: None,
         };
 
         // Run first two steps (step 1 succeeds, step 2 fails to simulate interruption before restart).
@@ -3228,6 +3237,7 @@ fn workflow_blackboard_persists_multi_step_outputs_and_reloads_across_restart() 
         hooks: Arc::new(NoopClaudeHooks),
         review_queue: Arc::new(ReviewExecutionQueue::new()),
         process_registry: Arc::new(klingkrunk_app_lib::process_registry::ProcessRegistry::new()),
+        sleep_inhibitor: None,
     };
 
     runner2

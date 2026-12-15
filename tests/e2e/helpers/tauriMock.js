@@ -187,6 +187,10 @@ function tauriMockInitScript(initialSeed) {
         prReady: s.notifications?.prReady ?? true,
         prMerged: s.notifications?.prMerged ?? true,
       },
+      osSettings: {
+        preventSystemSleep: s.osSettings?.preventSystemSleep ?? false,
+        preventDisplaySleep: s.osSettings?.preventDisplaySleep ?? false,
+      },
       terminals: s.terminals ?? {},
       dirtyTaskIds: Array.isArray(s.dirtyTaskIds) ? s.dirtyTaskIds : [],
       invalidPaths: Array.isArray(s.invalidPaths) ? s.invalidPaths : [],
@@ -2336,6 +2340,20 @@ function tauriMockInitScript(initialSeed) {
       return null;
     },
     send_test_notification: () => null,
+
+    // --- G2. OS Sleep Settings (4) ---
+    get_prevent_system_sleep_enabled: () =>
+      Boolean(state.osSettings.preventSystemSleep),
+    set_prevent_system_sleep_enabled: (args) => {
+      state.osSettings.preventSystemSleep = Boolean(args?.enabled);
+      return null;
+    },
+    get_prevent_display_sleep_enabled: () =>
+      Boolean(state.osSettings.preventDisplaySleep),
+    set_prevent_display_sleep_enabled: (args) => {
+      state.osSettings.preventDisplaySleep = Boolean(args?.enabled);
+      return null;
+    },
 
     // --- H. System (1) ---
     open_external_url: (args) => {

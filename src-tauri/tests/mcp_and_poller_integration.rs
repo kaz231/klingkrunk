@@ -3680,6 +3680,7 @@ async fn poller_triggers_conflict_sub_workflow_once_per_head_sha_with_mergeabili
         hooks: Arc::new(NoopHooks),
         review_queue: Arc::new(ReviewExecutionQueue::new()),
         process_registry: Arc::new(klingkrunk_app_lib::process_registry::ProcessRegistry::new()),
+        sleep_inhibitor: None,
     };
 
     struct PollerConflictSink {
@@ -4163,6 +4164,7 @@ async fn poller_triggers_merged_sub_workflow_once_and_executes_steps() {
         hooks: Arc::new(NoopHooks),
         review_queue: Arc::new(ReviewExecutionQueue::new()),
         process_registry: Arc::new(klingkrunk_app_lib::process_registry::ProcessRegistry::new()),
+        sleep_inhibitor: None,
     };
 
     let trigger_calls = Arc::new(AtomicUsize::new(0));

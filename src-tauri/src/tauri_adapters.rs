@@ -82,7 +82,8 @@ pub fn shutdown_step_logs(app: &AppHandle) {
     }
 }
 
-/// Stops tracked workflow child processes and active PTY sessions, then flushes step logs.
+/// Stops tracked workflow child processes and active PTY sessions, flushes step logs,
+/// and releases all active OS sleep locks.
 pub fn shutdown_app_resources(app: &AppHandle) {
     if let Some(registry) = app.try_state::<Arc<crate::process_registry::ProcessRegistry>>() {
         registry.terminate_all();
@@ -91,6 +92,9 @@ pub fn shutdown_app_resources(app: &AppHandle) {
         terminal_state.close_all();
     }
     shutdown_step_logs(app);
+    if let Some(sleep_inhibitor) = app.try_state::<Arc<crate::os::SleepInhibitor>>() {
+        sleep_inhibitor.shutdown();
+    }
 }
 
 pub struct TauriWorkflowEventSink {
@@ -1263,6 +1267,9 @@ pub fn build_tauri_workflow_runner(app: AppHandle) -> WorkflowRunner {
         .try_state::<Arc<crate::process_registry::ProcessRegistry>>()
         .map(|s| Arc::clone(&s))
         .unwrap_or_else(|| Arc::new(crate::process_registry::ProcessRegistry::new()));
+    let sleep_inhibitor = app
+        .try_state::<Arc<crate::os::SleepInhibitor>>()
+        .map(|s| Arc::clone(&s));
     WorkflowRunner {
         repo: Arc::new(TauriWorkflowRepo::new(app.clone())),
         events: Arc::new(TauriWorkflowEventSink::new(app.clone())),
@@ -1274,6 +1281,7 @@ pub fn build_tauri_workflow_runner(app: AppHandle) -> WorkflowRunner {
         hooks: Arc::new(TauriClaudeHooksPreparer::new(app)),
         review_queue,
         process_registry,
+        sleep_inhibitor,
     }
 }
 

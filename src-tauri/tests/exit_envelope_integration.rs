@@ -251,6 +251,7 @@ fn build_harness(step_label: &str) -> IntegrationHarness {
         }),
         review_queue: Arc::new(ReviewExecutionQueue::new()),
         process_registry: Arc::new(klingkrunk_app_lib::process_registry::ProcessRegistry::new()),
+        sleep_inhibitor: None,
     });
 
     IntegrationHarness {

@@ -28,6 +28,10 @@ const apiMocks = vi.hoisted(() => ({
   getPrMergedNotificationsEnabled: vi.fn(),
   setPrMergedNotificationsEnabled: vi.fn(),
   sendTestNotification: vi.fn(),
+  getPreventSystemSleepEnabled: vi.fn(),
+  setPreventSystemSleepEnabled: vi.fn(),
+  getPreventDisplaySleepEnabled: vi.fn(),
+  setPreventDisplaySleepEnabled: vi.fn(),
   onLlmUsageRecorded: vi.fn(),
 }));
 
@@ -55,6 +59,13 @@ vi.mock("./api/notifications.js", () => ({
   getPrMergedNotificationsEnabled: apiMocks.getPrMergedNotificationsEnabled,
   setPrMergedNotificationsEnabled: apiMocks.setPrMergedNotificationsEnabled,
   sendTestNotification: apiMocks.sendTestNotification,
+}));
+
+vi.mock("./api/os.js", () => ({
+  getPreventSystemSleepEnabled: apiMocks.getPreventSystemSleepEnabled,
+  setPreventSystemSleepEnabled: apiMocks.setPreventSystemSleepEnabled,
+  getPreventDisplaySleepEnabled: apiMocks.getPreventDisplaySleepEnabled,
+  setPreventDisplaySleepEnabled: apiMocks.setPreventDisplaySleepEnabled,
 }));
 
 vi.mock("./api/events.js", () => ({
@@ -98,6 +109,10 @@ beforeEach(() => {
   apiMocks.setPrReadyNotificationsEnabled.mockResolvedValue(undefined);
   apiMocks.setPrMergedNotificationsEnabled.mockResolvedValue(undefined);
   apiMocks.sendTestNotification.mockResolvedValue(undefined);
+  apiMocks.getPreventSystemSleepEnabled.mockResolvedValue(false);
+  apiMocks.getPreventDisplaySleepEnabled.mockResolvedValue(false);
+  apiMocks.setPreventSystemSleepEnabled.mockResolvedValue(undefined);
+  apiMocks.setPreventDisplaySleepEnabled.mockResolvedValue(undefined);
   apiMocks.listLlmUsageLogs.mockResolvedValue([]);
   apiMocks.clearLlmUsageLogs.mockResolvedValue(undefined);
   apiMocks.onLlmUsageRecorded.mockImplementation(() => () => {});
@@ -145,6 +160,13 @@ describe("SettingsDialog", () => {
       screen.getByRole("button", { name: "LLMs" }).getAttribute("aria-current"),
     ).toBe("page");
     expect(screen.getByRole("heading", { name: "LLMs" })).toBeTruthy();
+
+    await fireEvent.click(screen.getByRole("button", { name: "OS" }));
+    await flushUi();
+    expect(
+      screen.getByRole("button", { name: "OS" }).getAttribute("aria-current"),
+    ).toBe("page");
+    expect(screen.getByRole("heading", { name: "OS" })).toBeTruthy();
 
     await fireEvent.click(
       screen.getByRole("button", { name: "Close settings" }),
@@ -513,6 +535,37 @@ describe("SettingsDialog", () => {
     );
     await flushUi();
     expect(apiMocks.sendTestNotification).toHaveBeenCalledTimes(1);
+  });
+
+  it("loads and toggles OS sleep settings and surfaces errors inline", async () => {
+    render(SettingsDialog, {
+      props: baseProps({ initialSection: "os" }),
+    });
+    await flushUi();
+
+    const systemSwitch = screen.getByRole("switch", {
+      name: "Toggle prevent idle system sleep",
+    });
+    const displaySwitch = screen.getByRole("switch", {
+      name: "Toggle prevent display sleep",
+    });
+    expect(systemSwitch.getAttribute("aria-checked")).toBe("false");
+    expect(displaySwitch.getAttribute("aria-checked")).toBe("false");
+
+    await fireEvent.click(systemSwitch);
+    await flushUi();
+    expect(apiMocks.setPreventSystemSleepEnabled).toHaveBeenCalledWith(true);
+    expect(systemSwitch.getAttribute("aria-checked")).toBe("true");
+
+    apiMocks.setPreventDisplaySleepEnabled.mockRejectedValueOnce(
+      "Save display sleep failed",
+    );
+    await fireEvent.click(displaySwitch);
+    await flushUi();
+    expect(screen.getByRole("alert").textContent).toContain(
+      "Save display sleep failed",
+    );
+    expect(displaySwitch.getAttribute("aria-checked")).toBe("false");
   });
 
   it("unblocks Refresh when Clear runs during in-flight load and preserves fresh logs on slow Clear", async () => {

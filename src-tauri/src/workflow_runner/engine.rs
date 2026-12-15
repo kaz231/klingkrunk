@@ -2202,9 +2202,16 @@ pub struct WorkflowRunner {
     pub hooks: Arc<dyn ClaudeHooksPreparer>,
     pub review_queue: Arc<ReviewExecutionQueue>,
     pub process_registry: Arc<crate::process_registry::ProcessRegistry>,
+    pub sleep_inhibitor: Option<Arc<crate::os::SleepInhibitor>>,
 }
 
 impl WorkflowRunner {
+    pub(crate) fn acquire_sleep_guard(&self) -> Option<crate::os::WorkflowSleepGuard> {
+        self.sleep_inhibitor
+            .as_ref()
+            .map(crate::os::SleepInhibitor::acquire_run)
+    }
+
     pub(crate) fn emit_step_updated(&self, task_id: i64, step: db::TaskStep) {
         self.events
             .emit_step_updated(TaskStepUpdatedEvent { task_id, step });
@@ -2322,7 +2329,9 @@ impl WorkflowRunner {
         self.emit_step_updated(task_id, step.clone());
 
         let runner = self.clone();
+        let sleep_guard = self.acquire_sleep_guard();
         std::thread::spawn(move || {
+            let _sleep_guard = sleep_guard;
             run_shell_command_for_step(
                 &runner,
                 task_id,
@@ -2365,8 +2374,10 @@ impl WorkflowRunner {
         let _ = self.load_or_init_blackboard(task_id, &worktree_path);
 
         let runner = self.clone();
+        let sleep_guard = self.acquire_sleep_guard();
         std::thread::spawn(move || {
-            runner.execute_workflow_sequence(task_id, &worktree_path, steps);
+            let _sleep_guard = sleep_guard;
+            runner.execute_workflow_sequence_inner(task_id, &worktree_path, steps);
         });
 
         Ok(created_steps)
@@ -2422,8 +2433,10 @@ impl WorkflowRunner {
             self.enqueue_review_execution(task_id, worktree_path, to_run);
         } else {
             let runner = self.clone();
+            let sleep_guard = self.acquire_sleep_guard();
             std::thread::spawn(move || {
-                runner.execute_workflow_sequence(task_id, &worktree_path, to_run);
+                let _sleep_guard = sleep_guard;
+                runner.execute_workflow_sequence_inner(task_id, &worktree_path, to_run);
             });
         }
 
@@ -2902,9 +2915,15 @@ impl WorkflowRunner {
         );
         if should_spawn {
             let runner = self.clone();
+            let sleep_guard = self.acquire_sleep_guard();
             std::thread::spawn(move || {
+                let _sleep_guard = sleep_guard;
                 while let Some(next) = runner.review_queue.pop_next(task_id) {
-                    runner.execute_workflow_sequence(task_id, &next.worktree_path, next.steps);
+                    runner.execute_workflow_sequence_inner(
+                        task_id,
+                        &next.worktree_path,
+                        next.steps,
+                    );
                 }
             });
         }
@@ -3112,12 +3131,14 @@ impl WorkflowRunner {
         });
     }
 
+    #[cfg(test)]
     pub(crate) fn execute_workflow_sequence(
         &self,
         task_id: i64,
         worktree_path: &str,
         steps: Vec<WorkflowExecutionStep>,
     ) -> bool {
+        let _sleep_guard = self.acquire_sleep_guard();
         self.execute_workflow_sequence_inner(task_id, worktree_path, steps)
     }
 
@@ -5523,6 +5544,7 @@ mod tests {
             }),
             review_queue: Arc::new(super::ReviewExecutionQueue::new()),
             process_registry: Arc::new(crate::process_registry::ProcessRegistry::new()),
+            sleep_inhibitor: None,
         };
 
         let marker = tmp.path().join("step2_must_not_run.txt");
@@ -5615,6 +5637,7 @@ mod tests {
             }),
             review_queue: Arc::new(super::ReviewExecutionQueue::new()),
             process_registry: Arc::new(crate::process_registry::ProcessRegistry::new()),
+            sleep_inhibitor: None,
         };
         poisoned_runner.execute_workflow_sequence(999, wt_str, vec![steps[1].clone()]);
         assert!(
@@ -8197,5 +8220,149 @@ mod tests {
             ),
             format!("{failure_output}|{failure_output}")
         );
+    }
+
+    #[test]
+    fn workflow_runner_acquires_and_releases_sleep_locks_across_success_failure_and_concurrency() {
+        struct RecordingSleepAdapter {
+            next_id: Mutex<u64>,
+            acquires: Mutex<Vec<crate::os::SleepLockKind>>,
+            releases: Mutex<Vec<(crate::os::SleepLockKind, crate::os::SleepLockHandle)>>,
+        }
+
+        impl crate::os::SleepLockAdapter for RecordingSleepAdapter {
+            fn acquire(
+                &self,
+                kind: crate::os::SleepLockKind,
+                _reason: &str,
+            ) -> Result<crate::os::SleepLockHandle, String> {
+                let mut id = self.next_id.lock().unwrap();
+                let handle = crate::os::SleepLockHandle::new(*id);
+                *id += 1;
+                self.acquires.lock().unwrap().push(kind);
+                Ok(handle)
+            }
+
+            fn release(
+                &self,
+                kind: crate::os::SleepLockKind,
+                handle: crate::os::SleepLockHandle,
+            ) -> Result<(), String> {
+                self.releases.lock().unwrap().push((kind, handle));
+                Ok(())
+            }
+        }
+
+        let tmp = crate::test_support::tempdir().unwrap();
+        let wt_str = tmp.path().to_str().unwrap();
+        let mut h = build_test_runner_harness();
+        let adapter = Arc::new(RecordingSleepAdapter {
+            next_id: Mutex::new(1),
+            acquires: Mutex::new(Vec::new()),
+            releases: Mutex::new(Vec::new()),
+        });
+        let inhibitor = Arc::new(crate::os::SleepInhibitor::new(
+            Arc::clone(&adapter) as Arc<dyn crate::os::SleepLockAdapter>,
+            crate::os::SleepSettings {
+                prevent_system_sleep: true,
+                prevent_display_sleep: false,
+            },
+        ));
+        h.runner.sleep_inhibitor = Some(Arc::clone(&inhibitor));
+
+        let task_id = {
+            let conn = h.conn.lock().unwrap();
+            let proj = db::add_project(&conn, wt_str).unwrap();
+            db::create_task(
+                &conn,
+                &db::NewTask {
+                    project_id: proj.id,
+                    issue_provider: "github",
+                    issue_repo: Some("acme/web"),
+                    issue_key: "#70",
+                    issue_summary: "Sleep lock runner test",
+                    issue_status: None,
+                    issue_priority: None,
+                    issue_type: None,
+                    issue_assignee: None,
+                    issue_description: "",
+                    issue_url: None,
+                    worktree_name: "wt-70",
+                    worktree_path: wt_str,
+                    additional_context: None,
+                },
+            )
+            .unwrap()
+            .id
+        };
+
+        let ok_steps = vec![WorkflowExecutionStep {
+            step_key: "workflow_step_1".to_string(),
+            step_type: "script".to_string(),
+            title: "Succeed".to_string(),
+            command: "true".to_string(),
+            agent_config: None,
+            github_config: None,
+            commit_push_config: None,
+            create_pr_config: None,
+            update_pr_description_config: None,
+            js_script_config: None,
+            js_install_config: None,
+            makefile_config: None,
+            mergeability_check_config: None,
+            slack_notification: None,
+            issue_update: None,
+            retry_limit: 0,
+            failure_sub_workflow: Vec::new(),
+        }];
+        let prepared_ok = prepare_workflow_steps(&ok_steps).unwrap();
+        {
+            let mut conn = h.conn.lock().unwrap();
+            start_workflow_steps_tx(&mut conn, task_id, &prepared_ok).unwrap();
+        }
+        assert!(
+            h.runner
+                .execute_workflow_sequence(task_id, wt_str, ok_steps)
+        );
+        assert_eq!(
+            *adapter.acquires.lock().unwrap(),
+            vec![crate::os::SleepLockKind::SystemIdle]
+        );
+        assert_eq!(adapter.releases.lock().unwrap().len(), 1);
+        assert_eq!(inhibitor.snapshot().active_runs, 0);
+
+        // Failing workflow also releases the lock.
+        let fail_steps = vec![WorkflowExecutionStep {
+            step_key: "workflow_step_1".to_string(),
+            step_type: "script".to_string(),
+            title: "Fail".to_string(),
+            command: "false".to_string(),
+            agent_config: None,
+            github_config: None,
+            commit_push_config: None,
+            create_pr_config: None,
+            update_pr_description_config: None,
+            js_script_config: None,
+            js_install_config: None,
+            makefile_config: None,
+            mergeability_check_config: None,
+            slack_notification: None,
+            issue_update: None,
+            retry_limit: 0,
+            failure_sub_workflow: Vec::new(),
+        }];
+        let prepared_fail = prepare_workflow_steps(&fail_steps).unwrap();
+        {
+            let mut conn = h.conn.lock().unwrap();
+            start_workflow_steps_tx(&mut conn, task_id, &prepared_fail).unwrap();
+        }
+        assert!(
+            !h.runner
+                .execute_workflow_sequence(task_id, wt_str, fail_steps)
+        );
+        assert_eq!(adapter.acquires.lock().unwrap().len(), 2);
+        assert_eq!(adapter.releases.lock().unwrap().len(), 2);
+        assert!(!inhibitor.snapshot().holding_system_lock);
+        assert_eq!(inhibitor.snapshot().active_runs, 0);
     }
 }

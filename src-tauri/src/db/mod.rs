@@ -41,10 +41,15 @@ pub use projects::{
 };
 pub use schema::{configure_connection, init_schema};
 #[allow(unused_imports)]
-pub use settings::{PR_MERGED_NOTIFICATIONS_SETTING_KEY, PR_READY_NOTIFICATIONS_SETTING_KEY};
+pub use settings::{
+    PR_MERGED_NOTIFICATIONS_SETTING_KEY, PR_READY_NOTIFICATIONS_SETTING_KEY,
+    PREVENT_DISPLAY_SLEEP_SETTING_KEY, PREVENT_SYSTEM_SLEEP_SETTING_KEY,
+};
 pub use settings::{
     get_app_setting, is_pr_merged_notifications_enabled, is_pr_ready_notifications_enabled,
-    set_app_setting, set_pr_merged_notifications_enabled, set_pr_ready_notifications_enabled,
+    is_prevent_display_sleep_enabled, is_prevent_system_sleep_enabled, set_app_setting,
+    set_pr_merged_notifications_enabled, set_pr_ready_notifications_enabled,
+    set_prevent_display_sleep_enabled, set_prevent_system_sleep_enabled,
 };
 #[cfg_attr(not(test), allow(unused_imports))]
 pub use steps::get_task_step;

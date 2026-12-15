@@ -138,4 +138,11 @@ export {
   sendTestNotification,
 } from "./notifications.js";
 
+export {
+  getPreventSystemSleepEnabled,
+  setPreventSystemSleepEnabled,
+  getPreventDisplaySleepEnabled,
+  setPreventDisplaySleepEnabled,
+} from "./os.js";
+
 export { openExternalUrl, openDirectoryDialog } from "./system.js";

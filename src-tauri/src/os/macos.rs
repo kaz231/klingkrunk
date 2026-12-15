@@ -1,7 +1,8 @@
 use crate::os::{
     DefaultShellAdapter, NotificationAction, NotificationAdapter, NotificationBoxFuture,
-    PrNotification, ShellSpec, TRAY_ID, TRAY_TOOLTIP, TitleBarAdapter, TrayAdapter, TrayIconSpec,
-    WindowFocusAdapter, compute_title_bar_control_layout, sanitize_cstr,
+    PrNotification, ShellSpec, SleepLockAdapter, SleepLockHandle, SleepLockKind, TRAY_ID,
+    TRAY_TOOLTIP, TitleBarAdapter, TrayAdapter, TrayIconSpec, WindowFocusAdapter,
+    compute_title_bar_control_layout, sanitize_cstr,
 };
 use std::ffi::{CStr, CString};
 use std::os::raw::c_char;
@@ -50,6 +51,23 @@ unsafe extern "C" {
         layout_cb: TitleBarLayoutCallback,
     );
     fn sf_macos_titlebar_refresh(ns_window_ptr: *mut std::ffi::c_void);
+    fn sf_macos_sleep_acquire(
+        kind: i32,
+        reason: *const c_char,
+        out_assertion_id: *mut u32,
+        error_buf: *mut c_char,
+        error_buf_len: std::os::raw::c_int,
+    ) -> bool;
+    fn sf_macos_sleep_release(
+        assertion_id: u32,
+        error_buf: *mut c_char,
+        error_buf_len: std::os::raw::c_int,
+    ) -> bool;
+}
+
+fn read_c_error_buf(buf: &[u8]) -> String {
+    let len = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+    String::from_utf8_lossy(&buf[..len]).trim().to_string()
 }
 
 pub(crate) fn map_macos_action(task_id: i64, action_id: &str) -> NotificationAction {
@@ -219,8 +237,7 @@ impl NotificationAdapter for MacosNotificationAdapter {
                 if ok {
                     Ok(())
                 } else {
-                    let len = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
-                    let msg = String::from_utf8_lossy(&buf[..len]).trim().to_string();
+                    let msg = read_c_error_buf(&buf);
                     Err(if msg.is_empty() {
                         "Failed to send macOS notification.".to_string()
                     } else {
@@ -355,6 +372,66 @@ impl TitleBarAdapter for MacosTitleBarAdapter {
     }
 }
 
+const MACOS_SLEEP_LOCK_KIND_SYSTEM_IDLE: i32 = 0;
+const MACOS_SLEEP_LOCK_KIND_DISPLAY: i32 = 1;
+
+pub struct MacosSleepLockAdapter;
+
+impl SleepLockAdapter for MacosSleepLockAdapter {
+    fn acquire(&self, kind: SleepLockKind, reason: &str) -> Result<SleepLockHandle, String> {
+        let kind_code = match kind {
+            SleepLockKind::SystemIdle => MACOS_SLEEP_LOCK_KIND_SYSTEM_IDLE,
+            SleepLockKind::Display => MACOS_SLEEP_LOCK_KIND_DISPLAY,
+        };
+        let c_reason = CString::new(sanitize_cstr(reason))
+            .map_err(|e| format!("Invalid sleep lock reason: {e}"))?;
+        let mut assertion_id: u32 = 0;
+        let mut error_buf = [0u8; 256];
+        let ok = unsafe {
+            sf_macos_sleep_acquire(
+                kind_code,
+                c_reason.as_ptr(),
+                &mut assertion_id,
+                error_buf.as_mut_ptr() as *mut c_char,
+                error_buf.len() as std::os::raw::c_int,
+            )
+        };
+        if ok {
+            Ok(SleepLockHandle::new(u64::from(assertion_id)))
+        } else {
+            let msg = read_c_error_buf(&error_buf);
+            Err(if msg.is_empty() {
+                format!("Failed to acquire macOS {} lock", kind.label())
+            } else {
+                msg
+            })
+        }
+    }
+
+    fn release(&self, kind: SleepLockKind, handle: SleepLockHandle) -> Result<(), String> {
+        let assertion_id = u32::try_from(handle.as_raw())
+            .map_err(|_| format!("Invalid macOS sleep assertion handle: {}", handle.as_raw()))?;
+        let mut error_buf = [0u8; 256];
+        let ok = unsafe {
+            sf_macos_sleep_release(
+                assertion_id,
+                error_buf.as_mut_ptr() as *mut c_char,
+                error_buf.len() as std::os::raw::c_int,
+            )
+        };
+        if ok {
+            Ok(())
+        } else {
+            let msg = read_c_error_buf(&error_buf);
+            Err(if msg.is_empty() {
+                format!("Failed to release macOS {} lock", kind.label())
+            } else {
+                msg
+            })
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -480,5 +557,43 @@ mod tests {
             adapter.attach_window(std::ptr::null_mut(), crate::os::TITLE_BAR_HEIGHT_PX);
             adapter.refresh_window(std::ptr::null_mut());
         }
+    }
+
+    #[test]
+    fn macos_sleep_lock_adapter_acquires_and_releases_both_lock_types() {
+        let adapter = MacosSleepLockAdapter;
+        for kind in [SleepLockKind::SystemIdle, SleepLockKind::Display] {
+            match adapter.acquire(kind, "KlingKrunk unit test") {
+                Ok(handle) => {
+                    assert_ne!(handle.as_raw(), 0);
+                    adapter
+                        .release(kind, handle)
+                        .expect("IOKit sleep assertion release should succeed on macOS");
+                }
+                Err(err)
+                    if err.contains("0xe00002c9")
+                        || err.contains("0xe00002c1")
+                        || err.contains("0xe00002e2") =>
+                {
+                    // Sandboxed test runners deny Mach IPC to powerd; verified unsandboxed.
+                }
+                Err(err) => {
+                    panic!("Unexpected IOKit sleep assertion error for {kind:?}: {err}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn macos_sleep_lock_adapter_rejects_invalid_release_handles() {
+        let adapter = MacosSleepLockAdapter;
+        let overflow_err = adapter
+            .release(SleepLockKind::SystemIdle, SleepLockHandle::new(u64::MAX))
+            .unwrap_err();
+        assert!(overflow_err.contains("Invalid macOS sleep assertion handle"));
+        // Handle 0 (kIOPMNullAssertionID) is a safe no-op.
+        adapter
+            .release(SleepLockKind::Display, SleepLockHandle::NOOP)
+            .unwrap();
     }
 }
