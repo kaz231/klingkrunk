@@ -29,6 +29,7 @@
     projects = [],
     inProgressTaskIds = new Set(),
     issueSpecsCount = 0,
+    personasCount = 0,
     selectedTaskId = null,
     selectedProjectId = null,
     activeView = APP_VIEW.TASK,
@@ -38,6 +39,7 @@
     onSelectProjects,
     onAddProject,
     onSelectIssueSpecs,
+    onSelectPersonas,
     onAddTask,
     onOpenSettings,
   } = $props();
@@ -259,6 +261,37 @@
       </span>
       <Badge variant={BADGE_VARIANT.NEUTRAL} size={BADGE_SIZE.SM}>
         {issueSpecsCount}
+      </Badge>
+    </button>
+
+    <button
+      type="button"
+      onclick={() => onSelectPersonas?.()}
+      aria-current={activeView === APP_VIEW.PERSONAS ? "page" : undefined}
+      class="{NAV_BUTTON_BASE_CLASSES} {activeView === APP_VIEW.PERSONAS
+        ? NAV_BUTTON_ACTIVE_CLASSES
+        : NAV_BUTTON_INACTIVE_CLASSES}"
+    >
+      <span class="flex items-center gap-ui-2-5">
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.75"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+          class="size-4 shrink-0 {activeView === APP_VIEW.PERSONAS
+            ? 'text-accent-hover'
+            : 'text-text-muted'}"
+        >
+          <path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2" />
+          <circle cx="12" cy="7" r="4" />
+        </svg>
+        <span>Personas</span>
+      </span>
+      <Badge variant={BADGE_VARIANT.NEUTRAL} size={BADGE_SIZE.SM}>
+        {personasCount}
       </Badge>
     </button>
 

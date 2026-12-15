@@ -83,7 +83,43 @@ describe("Sidebar", () => {
     ).toBeNull();
     expect(screen.queryByRole("button", { name: "GitHub Issues" })).toBeNull();
     expect(screen.getByRole("button", { name: /^Issue Specs/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /^Personas/ })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Settings" })).toBeTruthy();
+  });
+
+  it("renders Personas between Issue Specs and Settings, highlights it when active, and fires onSelectPersonas", async () => {
+    const onSelectPersonas = vi.fn();
+
+    render(Sidebar, {
+      props: {
+        activeView: APP_VIEW.PERSONAS,
+        personasCount: 3,
+        onSelectPersonas,
+      },
+    });
+
+    const buttons = screen.getAllByRole("button");
+    const labels = buttons.map((b) => b.textContent?.trim() ?? "");
+    const issueSpecsIdx = labels.findIndex((t) => t.startsWith("Issue Specs"));
+    const personasIdx = labels.findIndex((t) => t.startsWith("Personas"));
+    const settingsIdx = labels.findIndex((t) => t === "Settings");
+
+    expect(issueSpecsIdx).toBeGreaterThanOrEqual(0);
+    expect(personasIdx).toBe(issueSpecsIdx + 1);
+    expect(settingsIdx).toBe(personasIdx + 1);
+
+    const personasBtn = screen.getByRole("button", { name: /^Personas/ });
+    expect(personasBtn.getAttribute("aria-current")).toBe("page");
+    expect(personasBtn.className).toContain("bg-accent-subtle");
+    expect(personasBtn.textContent).toContain("3");
+    expect(
+      screen
+        .getByRole("button", { name: /^Issue Specs/ })
+        .getAttribute("aria-current"),
+    ).toBeNull();
+
+    await fireEvent.click(personasBtn);
+    expect(onSelectPersonas).toHaveBeenCalledTimes(1);
   });
 
   it("renders up to 5 recent projects sorted by latest workflow execution then created_at and wires actions", async () => {

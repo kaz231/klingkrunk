@@ -22,6 +22,9 @@ export class SidebarComponent {
     this.issueSpecsButton = this.root.getByRole("button", {
       name: /^Issue Specs/,
     });
+    this.personasButton = this.root.getByRole("button", {
+      name: /^Personas/,
+    });
     this.atlassianIssuesButton = this.root.getByRole("button", {
       name: "Atlassian Issues",
     });
@@ -67,6 +70,10 @@ export class SidebarComponent {
 
   async openIssueSpecs() {
     await this.issueSpecsButton.click();
+  }
+
+  async openPersonas() {
+    await this.personasButton.click();
   }
 
   async openSettings() {

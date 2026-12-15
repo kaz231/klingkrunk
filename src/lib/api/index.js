@@ -42,6 +42,8 @@ export {
   createGithubIssue,
 } from "./issueSpecs.js";
 
+export { listPersonas, createPersona, updatePersona } from "./personas.js";
+
 export {
   PULL_SYNC_ERROR_KIND,
   listProjects,

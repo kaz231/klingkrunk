@@ -1,6 +1,7 @@
 mod blackboard;
 mod connectors;
 mod issue_specs;
+mod personas;
 mod pr_cache;
 mod projects;
 mod schema;
@@ -23,6 +24,11 @@ pub use issue_specs::{
     AGENT_ID_ANTIGRAVITY, AGENT_ID_CLAUDE, ISSUE_HOSTING_GITHUB, ISSUE_HOSTING_JIRA, IssueHosting,
     IssueSpec, IssueSpecInput, create_issue_spec, delete_issue_spec, get_issue_spec,
     list_issue_specs, update_issue_spec,
+};
+#[allow(unused_imports)]
+pub use personas::{
+    Persona, PersonaInput, PersonaName, PersonaPrompt, create_persona, get_persona, list_personas,
+    update_persona,
 };
 #[cfg_attr(not(test), allow(unused_imports))]
 pub use pr_cache::get_pr_status;

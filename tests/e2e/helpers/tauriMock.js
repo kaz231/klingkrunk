@@ -152,6 +152,7 @@ function tauriMockInitScript(initialSeed) {
         WEB: [{ id: "3", name: "Task", description: "Task" }],
       },
       issueSpecs: Array.isArray(s.issueSpecs) ? s.issueSpecs : [],
+      personas: Array.isArray(s.personas) ? s.personas : [],
       githubAccounts,
       githubDeviceFlow: s.githubDeviceFlow ?? {
         device_code: "dev-code-e2e-1",
@@ -214,6 +215,7 @@ function tauriMockInitScript(initialSeed) {
         slackAccount: maxNumericSuffix(slackAccounts, 0) + 1,
         issueSpec:
           maxId(Array.isArray(s.issueSpecs) ? s.issueSpecs : [], 0) + 1,
+        persona: maxId(Array.isArray(s.personas) ? s.personas : [], 0) + 1,
         createdIssue: 101,
       },
     };
@@ -2501,6 +2503,56 @@ function tauriMockInitScript(initialSeed) {
       const before = state.issueSpecs.length;
       state.issueSpecs = state.issueSpecs.filter((s) => s.id !== id);
       return state.issueSpecs.length < before;
+    },
+
+    // --- J. Personas (3) ---
+    list_personas: () => sortByUpdatedDesc(state.personas),
+
+    create_persona: (args) => {
+      const input = args?.input ?? {};
+      const name = String(input.name ?? "").trim();
+      const prompt = String(input.prompt ?? "").trim();
+      if (!name) {
+        throw new Error("Persona name cannot be empty");
+      }
+      if (!prompt) {
+        throw new Error("Persona prompt cannot be empty");
+      }
+      const timestamp = nowIso();
+      const persona = {
+        id: state.nextIds.persona++,
+        name,
+        prompt,
+        updated_at: timestamp,
+        created_at: timestamp,
+      };
+      state.personas.unshift(persona);
+      return persona;
+    },
+
+    update_persona: (args) => {
+      const id = args?.id;
+      const input = args?.input ?? {};
+      const name = String(input.name ?? "").trim();
+      const prompt = String(input.prompt ?? "").trim();
+      if (!name) {
+        throw new Error("Persona name cannot be empty");
+      }
+      if (!prompt) {
+        throw new Error("Persona prompt cannot be empty");
+      }
+      const idx = state.personas.findIndex((p) => p.id === id);
+      if (idx === -1) {
+        throw new Error(`Persona ${id} not found`);
+      }
+      const updated = {
+        ...state.personas[idx],
+        name,
+        prompt,
+        updated_at: nowIso(),
+      };
+      state.personas[idx] = updated;
+      return updated;
     },
 
     list_atlassian_projects: () => state.jiraProjects,

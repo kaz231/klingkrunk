@@ -4,6 +4,7 @@ export const APP_VIEW = Object.freeze({
   TASK: "task",
   PROJECTS: "projects",
   ISSUE_SPECS: "issue-specs",
+  PERSONAS: "personas",
   ISSUES: "issues",
   GITHUB_ISSUES: "github-issues",
 });
