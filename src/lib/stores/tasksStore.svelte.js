@@ -27,6 +27,7 @@ import {
 } from "../api/tasks.js";
 import { PR_STATE } from "../prCodeReview.js";
 import { mergePrDetailsWithPollerPayload } from "../prStatus.js";
+import { ProjectName } from "../projectName.js";
 
 /**
  * Create a reactive store managing tasks, workflow steps, telemetry, PR details,
@@ -729,6 +730,14 @@ export function createTasksStore(deps = {}) {
     }
   }
 
+  function syncProjectName(project) {
+    if (disposed) return;
+    const nextTasks = ProjectName.syncItems(tasks, project);
+    if (nextTasks !== tasks) {
+      tasks = nextTasks;
+    }
+  }
+
   function dispose() {
     disposed = true;
     epoch += 1;
@@ -1025,6 +1034,7 @@ export function createTasksStore(deps = {}) {
     handleRefreshTaskIssue,
     handleTaskCreated,
     handleTaskDeleted,
+    syncProjectName,
     init,
     dispose,
   };

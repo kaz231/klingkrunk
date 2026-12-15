@@ -31,6 +31,23 @@ fn row_to_project(row: &rusqlite::Row<'_>) -> Result<Project, rusqlite::Error> {
     })
 }
 
+/// Validated, trimmed non-empty project display name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectName(String);
+
+impl ProjectName {
+    /// Trims surrounding whitespace and rejects empty or whitespace-only values.
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        crate::text::trim_non_empty(Some(raw))
+            .map(Self)
+            .ok_or_else(|| "Project name cannot be empty".to_string())
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
 /// Validates that `issue_source` is either `"jira"` or `"github"`.
 pub fn validate_issue_source(issue_source: &str) -> Result<IssueHosting, String> {
     match issue_source {
@@ -102,6 +119,26 @@ pub fn get_project(conn: &Connection, id: i64) -> Result<Option<Project>, rusqli
         row_to_project,
     )
     .optional()
+}
+
+/// Trims and updates `projects.name` and `updated_at` for `project_id` without modifying disk paths.
+pub fn rename_project(conn: &Connection, project_id: i64, name: &str) -> Result<Project, String> {
+    let validated = ProjectName::parse(name)?;
+    let changed = conn
+        .execute(
+            "UPDATE projects
+             SET name = ?2,
+                 updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+             WHERE id = ?1",
+            params![project_id, validated.as_str()],
+        )
+        .map_err(|e| e.to_string())?;
+    if changed == 0 {
+        return Err(format!("Project {project_id} not found"));
+    }
+    get_project(conn, project_id)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("Project {project_id} not found"))
 }
 
 /// Validates and updates the configured issue source (`"jira"` or `"github"`) for a project.
@@ -664,6 +701,53 @@ mod tests {
         assert_eq!(cleared_none.jira_jql, None);
 
         let missing_err = set_project_jira_jql(&conn, 9999, Some("project = SF")).unwrap_err();
+        assert!(missing_err.contains("not found"));
+    }
+
+    #[test]
+    fn rename_project_updates_name_trims_whitespace_and_rejects_invalid_inputs() {
+        let base = crate::test_support::tempdir().unwrap();
+        let proj_dir = base.path().join("original-folder");
+        fs::create_dir_all(&proj_dir).unwrap();
+        let proj_path = proj_dir.to_str().unwrap().to_string();
+
+        let conn = Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+
+        let proj = add_project(&conn, &proj_path).unwrap();
+        assert_eq!(proj.name, "original-folder");
+        assert_eq!(proj.path, proj_path);
+
+        conn.execute(
+            "UPDATE projects SET updated_at = '2020-01-01T00:00:00Z' WHERE id = ?1",
+            params![proj.id],
+        )
+        .unwrap();
+
+        let renamed = rename_project(&conn, proj.id, "  Custom Project Name \n").unwrap();
+        assert_eq!(renamed.id, proj.id);
+        assert_eq!(renamed.name, "Custom Project Name");
+        assert_eq!(renamed.path, proj_path);
+        assert_ne!(renamed.updated_at, "2020-01-01T00:00:00Z");
+        assert!(proj_dir.is_dir());
+
+        let persisted = get_project(&conn, proj.id).unwrap().unwrap();
+        assert_eq!(persisted.name, "Custom Project Name");
+        assert_eq!(persisted.path, proj_path);
+
+        for empty in ["", "   ", "\t\n  "] {
+            let err = rename_project(&conn, proj.id, empty).unwrap_err();
+            assert!(
+                err.contains("cannot be empty"),
+                "unexpected error for '{empty:?}': {err}"
+            );
+        }
+        assert_eq!(
+            get_project(&conn, proj.id).unwrap().unwrap().name,
+            "Custom Project Name"
+        );
+
+        let missing_err = rename_project(&conn, 9999, "Valid Name").unwrap_err();
         assert!(missing_err.contains("not found"));
     }
 }

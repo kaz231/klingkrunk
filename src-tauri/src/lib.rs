@@ -121,6 +121,17 @@ fn remove_project(id: i64, state: State<'_, DbState>) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn rename_project(
+    project_id: i64,
+    name: String,
+    state: State<'_, DbState>,
+) -> Result<Project, String> {
+    let _ipc_guard = crate::diagnostics::ipc_guard("rename_project");
+    let conn = state.lock("rename_project")?;
+    db::rename_project(&conn, project_id, &name)
+}
+
+#[tauri::command]
 fn set_project_issue_source(
     project_id: i64,
     issue_source: String,
@@ -1373,6 +1384,7 @@ pub fn run() {
             list_projects,
             add_project,
             remove_project,
+            rename_project,
             set_project_issue_source,
             set_project_jira_jql,
             list_tasks,

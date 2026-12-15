@@ -1030,6 +1030,31 @@ function tauriMockInitScript(initialSeed) {
       return project;
     },
 
+    rename_project: (args) => {
+      const { projectId, name } = args ?? {};
+      const trimmed = typeof name === "string" ? name.trim() : "";
+      if (!trimmed) {
+        throw new Error("Project name cannot be empty");
+      }
+      const project = state.projects.find((p) => p.id === projectId);
+      if (!project) {
+        throw new Error(`Project ${projectId} not found`);
+      }
+      project.name = trimmed;
+      project.updated_at = nowIso();
+      for (const task of state.tasks) {
+        if (task.project_id === projectId) {
+          task.project_name = trimmed;
+        }
+      }
+      for (const spec of state.issueSpecs) {
+        if (spec.project_id === projectId) {
+          spec.project_name = trimmed;
+        }
+      }
+      return { ...project };
+    },
+
     list_project_issue_statuses: (args) => {
       const p = state.projects.find((x) => x.id === args?.projectId);
       if (p?.issue_source === "github") {

@@ -13,8 +13,10 @@
     normalizeIssueSource,
   } from "./issueHosting.js";
   import { formatSlackAccountOptionLabel } from "./projectPageHelpers.js";
+  import { ProjectName } from "./projectName.js";
 
   const baseId = $props.id();
+  const projectNameInputId = `${baseId}-project-name`;
   const issueSourceSelectId = `${baseId}-issue-source`;
   const jiraJqlInputId = `${baseId}-jira-jql`;
   const githubSelectId = `${baseId}-github`;
@@ -22,10 +24,13 @@
 
   let {
     project = null,
+    projectName = ProjectName.normalize(project?.name),
     issueSource = normalizeIssueSource(project?.issue_source),
     jiraJql = typeof project?.jira_jql === "string" ? project.jira_jql : "",
     githubAccounts = [],
     slackAccounts = [],
+    savingProjectName = false,
+    projectNameError = "",
     savingIssueSource = false,
     issueSourceError = "",
     savingJiraJql = false,
@@ -33,6 +38,7 @@
     savingGithub = false,
     savingSlack = false,
     connectorError = "",
+    onProjectNameSave,
     onIssueSourceChange,
     onJiraJqlSave,
     onAssignGithubAccount,
@@ -43,6 +49,9 @@
   let issueSourceSelectEl = $state(null);
   let githubSelectEl = $state(null);
   let slackSelectEl = $state(null);
+  let projectNameDraft = $state("");
+  let lastSyncedNameProjectId = null;
+  let lastSyncedSavedName = "";
   let jiraJqlDraft = $state("");
   let lastSyncedProjectId = null;
   let lastSyncedSavedJql = "";
@@ -50,10 +59,31 @@
   let selectedGithubId = $derived(project?.github_connector_id ?? "");
   let selectedSlackId = $derived(project?.slack_connector_id ?? "");
   let isJiraProject = $derived(isJiraHosting(issueSource));
+  let normalizedSavedProjectName = $derived(ProjectName.normalize(projectName));
+  let trimmedProjectNameDraft = $derived(ProjectName.parse(projectNameDraft));
+  let canSaveProjectName = $derived(
+    Boolean(project?.id) &&
+      !savingProjectName &&
+      trimmedProjectNameDraft !== null &&
+      trimmedProjectNameDraft !== normalizedSavedProjectName,
+  );
   let normalizedSavedJiraJql = $derived(
     typeof jiraJql === "string" ? jiraJql.trim() : "",
   );
   let jiraJqlDirty = $derived(jiraJqlDraft.trim() !== normalizedSavedJiraJql);
+
+  $effect(() => {
+    const projectId = project?.id ?? null;
+    const saved = normalizedSavedProjectName;
+    if (
+      projectId !== lastSyncedNameProjectId ||
+      (saved !== lastSyncedSavedName && !savingProjectName)
+    ) {
+      lastSyncedNameProjectId = projectId;
+      lastSyncedSavedName = saved;
+      projectNameDraft = saved;
+    }
+  });
 
   $effect(() => {
     const projectId = project?.id ?? null;
@@ -96,6 +126,63 @@
   data-testid="project-settings-panel"
 >
   <div class="mx-auto max-w-4xl space-y-ui-4">
+    <section
+      class="rounded-ui-xl border border-border-subtle bg-surface-subtle p-ui-6"
+    >
+      <h2 class="text-ui-sm font-semibold text-text-strong">Project Name</h2>
+      <p class="mt-ui-1 text-ui-xs text-text-muted">
+        Customize the display name for this project without changing its
+        directory path.
+      </p>
+
+      {#if projectNameError}
+        <Alert
+          variant={ALERT_VARIANT.DANGER}
+          size={ALERT_SIZE.SM}
+          class="mt-ui-4"
+          data-testid="project-settings-name-error"
+        >
+          {projectNameError}
+        </Alert>
+      {/if}
+
+      <form
+        onsubmit={(event) => {
+          event.preventDefault();
+          if (!canSaveProjectName || !trimmedProjectNameDraft) return;
+          onProjectNameSave?.(trimmedProjectNameDraft);
+        }}
+        class="mt-ui-5 space-y-ui-2"
+      >
+        <label
+          for={projectNameInputId}
+          class="block text-ui-xs font-medium text-text-primary"
+        >
+          Project name
+        </label>
+        <div class="flex flex-wrap items-center gap-ui-2">
+          <input
+            id={projectNameInputId}
+            type="text"
+            bind:value={projectNameDraft}
+            data-testid="project-settings-name-input"
+            placeholder="Enter project name"
+            disabled={savingProjectName || !project?.id}
+            class="min-w-0 flex-1 rounded-ui-md border border-border-default bg-surface-base px-ui-2-5 py-ui-1-5 text-ui-xs text-text-primary transition placeholder:text-text-subtle focus:border-accent-primary focus:ring-2 focus:ring-focus-ring focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
+          />
+          <Button
+            type="submit"
+            variant={BUTTON_VARIANT.SECONDARY}
+            size={BUTTON_SIZE.SM}
+            data-testid="project-settings-name-save"
+            disabled={!canSaveProjectName}
+          >
+            {savingProjectName ? "Saving..." : "Save"}
+          </Button>
+        </div>
+      </form>
+    </section>
+
     <section
       class="rounded-ui-xl border border-border-subtle bg-surface-subtle p-ui-6"
     >

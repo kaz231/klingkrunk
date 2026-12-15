@@ -20,6 +20,7 @@
   } from "./asyncAction.js";
   import { loadCodingAgentsAndModels } from "./codingAgents.js";
   import { isConnectorConnected } from "./connectors.js";
+  import { ProjectName } from "./projectName.js";
   import IssueSpecEditor from "./issueSpecs/IssueSpecEditor.svelte";
   import IssueSpecRunner from "./issueSpecs/IssueSpecRunner.svelte";
   import ProjectArchivedTab from "./ProjectArchivedTab.svelte";
@@ -67,6 +68,7 @@
     onBack,
     onOpenWorkflows,
     onOpenFolder,
+    onRenameProject,
     onUpdateIssueSource,
     onUpdateJiraJql,
     onAssignGithubAccount,
@@ -100,6 +102,8 @@
     }
   });
 
+  let savingProjectName = $state(false);
+  let projectNameError = $state("");
   let savingIssueSource = $state(false);
   let issueSourceError = $state("");
   let savingJiraJql = $state(false);
@@ -158,6 +162,16 @@
     isDisposed: () => disposed,
     getScopeKey: () => project?.id ?? null,
   };
+  const projectNameAction = createGuardedAction({
+    ...projectActionBase,
+    setBusy: (val) => {
+      savingProjectName = val;
+    },
+    setError: (msg) => {
+      projectNameError = msg;
+    },
+    fallbackError: "Failed to rename project.",
+  });
   const issueSourceAction = createGuardedAction({
     ...projectActionBase,
     setBusy: (val) => {
@@ -312,6 +326,7 @@
     if (projectId !== lastProjectId) {
       lastProjectId = projectId;
       lastGitRefreshProjectId = null;
+      projectNameAction.reset();
       issueSourceAction.reset();
       jiraJqlAction.reset();
       githubConnectorAction.reset();
@@ -347,6 +362,18 @@
       });
     }
   });
+
+  async function handleProjectNameSave(nextName) {
+    const targetProjectId = project?.id;
+    const normalizedNext = ProjectName.parse(nextName);
+    const currentName = ProjectName.normalize(project?.name);
+    if (!targetProjectId || !normalizedNext || normalizedNext === currentName) {
+      return;
+    }
+    await projectNameAction.run(() =>
+      onRenameProject?.(targetProjectId, normalizedNext),
+    );
+  }
 
   async function handleIssueSourceChange(nextSource) {
     const targetProjectId = project?.id;
@@ -557,10 +584,13 @@
   {:else if activeTabById[PROJECT_SETTINGS_TAB_ID]}
     <ProjectSettingsTab
       {project}
+      projectName={ProjectName.normalize(project?.name)}
       issueSource={info.issueSource}
       jiraJql={info.jiraJql}
       {githubAccounts}
       {slackAccounts}
+      {savingProjectName}
+      {projectNameError}
       {savingIssueSource}
       {issueSourceError}
       {savingJiraJql}
@@ -568,6 +598,7 @@
       {savingGithub}
       {savingSlack}
       {connectorError}
+      onProjectNameSave={handleProjectNameSave}
       onIssueSourceChange={handleIssueSourceChange}
       onJiraJqlSave={handleJiraJqlSave}
       onAssignGithubAccount={(nextId) =>

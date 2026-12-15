@@ -88,6 +88,15 @@ export class ProjectPageView {
     });
     this.archivedPanel = this.root.getByTestId("project-archived-panel");
     this.settingsPanel = this.root.getByTestId("project-settings-panel");
+    this.projectNameInput = this.settingsPanel.getByTestId(
+      "project-settings-name-input",
+    );
+    this.projectNameSaveButton = this.settingsPanel.getByTestId(
+      "project-settings-name-save",
+    );
+    this.projectNameError = this.settingsPanel.getByTestId(
+      "project-settings-name-error",
+    );
     this.issueSourceSelect = this.settingsPanel.getByTestId(
       "project-page-issue-source",
     );
@@ -255,6 +264,11 @@ export class ProjectPageView {
   async saveJiraJql(jql) {
     await this.jiraJqlInput.fill(jql);
     await this.jiraJqlSaveButton.click();
+  }
+
+  async renameProject(name) {
+    await this.projectNameInput.fill(name);
+    await this.projectNameSaveButton.click();
   }
 
   async selectSlackWorkspace(value) {

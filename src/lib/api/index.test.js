@@ -84,6 +84,18 @@ describe("src/lib/api/ command wrappers", () => {
       { id: 7 },
     ],
     [
+      "renameProject",
+      () => projectsApi.renameProject(7, "  Custom Name  "),
+      "rename_project",
+      { projectId: 7, name: "Custom Name" },
+    ],
+    [
+      "renameProject (whitespace)",
+      () => projectsApi.renameProject(7, "   "),
+      "rename_project",
+      { projectId: 7, name: "" },
+    ],
+    [
       "openProjectFolder",
       () => projectsApi.openProjectFolder("/tmp/proj"),
       "open_project_folder",
