@@ -44,6 +44,7 @@ export function createTerminalsStore(options = {}) {
 
   let tabs = $state([]);
   let issueTabs = $state([]);
+  let newSpecTabs = $state([]);
   let issueTabDrafts = $state({});
   let projectTabOrder = $state({});
   let activeTabByTask = $state({});
@@ -100,6 +101,12 @@ export function createTerminalsStore(options = {}) {
     return projectId ? issueTabs.filter((t) => t.projectId === projectId) : [];
   }
 
+  function getProjectNewSpecTabs(projectId) {
+    return projectId
+      ? newSpecTabs.filter((t) => t.projectId === projectId)
+      : [];
+  }
+
   function getProjectAllTabs(projectId) {
     if (!projectId) return [];
     const terminalItems = getProjectTabs(projectId).map((t) => ({
@@ -107,8 +114,9 @@ export function createTerminalsStore(options = {}) {
       kind: PROJECT_TAB_KIND.TERMINAL,
     }));
     const issueItems = getProjectIssueTabs(projectId);
+    const newSpecItems = getProjectNewSpecTabs(projectId);
     const byId = Object.create(null);
-    for (const item of [...terminalItems, ...issueItems]) {
+    for (const item of [...terminalItems, ...issueItems, ...newSpecItems]) {
       byId[item.id] = item;
     }
     const orderedIds = projectTabOrder[projectId] ?? [];
@@ -191,6 +199,32 @@ export function createTerminalsStore(options = {}) {
       ...issueTabDrafts,
       [id]: createSpecTabDraftState(),
     };
+    appendProjectTabOrder(project.id, id);
+    activeTabByProject = {
+      ...activeTabByProject,
+      [project.id]: id,
+    };
+    return tab;
+  }
+
+  function openProjectNewSpecTab(project) {
+    if (!project || !project.id) return null;
+    const existing = newSpecTabs.find((t) => t.projectId === project.id);
+    if (existing) {
+      activeTabByProject = {
+        ...activeTabByProject,
+        [project.id]: existing.id,
+      };
+      return existing;
+    }
+    const id = crypto.randomUUID();
+    const tab = {
+      id,
+      projectId: project.id,
+      title: "New Spec",
+      kind: PROJECT_TAB_KIND.NEW_ISSUE_SPEC,
+    };
+    newSpecTabs = [...newSpecTabs, tab];
     appendProjectTabOrder(project.id, id);
     activeTabByProject = {
       ...activeTabByProject,
@@ -424,24 +458,24 @@ export function createTerminalsStore(options = {}) {
     };
   }
 
+  function closeProjectTabAndFallback(projectId, tabId) {
+    const remainingOrder = removeFromProjectTabOrder(projectId, tabId);
+    if (activeTabByProject[projectId] === tabId) {
+      const nextTabId =
+        remainingOrder[remainingOrder.length - 1] ?? DEFAULT_TAB_ID;
+      activeTabByProject = {
+        ...activeTabByProject,
+        [projectId]: nextTabId,
+      };
+    }
+  }
+
   function closeTab(tabId) {
     const target = tabs.find((t) => t.id === tabId);
     if (target) {
       if (target.projectId != null) {
         tabs = tabs.filter((t) => t.id !== tabId);
-        const remainingOrder = removeFromProjectTabOrder(
-          target.projectId,
-          tabId,
-        );
-
-        if (activeTabByProject[target.projectId] === tabId) {
-          const nextTabId =
-            remainingOrder[remainingOrder.length - 1] ?? DEFAULT_TAB_ID;
-          activeTabByProject = {
-            ...activeTabByProject,
-            [target.projectId]: nextTabId,
-          };
-        }
+        closeProjectTabAndFallback(target.projectId, tabId);
         return;
       }
 
@@ -461,27 +495,22 @@ export function createTerminalsStore(options = {}) {
     }
 
     const issueTarget = issueTabs.find((t) => t.id === tabId);
-    if (!issueTarget) return;
-    void cancelIssueTabGeneration(tabId);
-    if (tabId in issueTabDrafts) {
-      const nextDrafts = { ...issueTabDrafts };
-      delete nextDrafts[tabId];
-      issueTabDrafts = nextDrafts;
+    if (issueTarget) {
+      void cancelIssueTabGeneration(tabId);
+      if (tabId in issueTabDrafts) {
+        const nextDrafts = { ...issueTabDrafts };
+        delete nextDrafts[tabId];
+        issueTabDrafts = nextDrafts;
+      }
+      issueTabs = issueTabs.filter((t) => t.id !== tabId);
+      closeProjectTabAndFallback(issueTarget.projectId, tabId);
+      return;
     }
-    issueTabs = issueTabs.filter((t) => t.id !== tabId);
-    const remainingOrder = removeFromProjectTabOrder(
-      issueTarget.projectId,
-      tabId,
-    );
 
-    if (activeTabByProject[issueTarget.projectId] === tabId) {
-      const nextTabId =
-        remainingOrder[remainingOrder.length - 1] ?? DEFAULT_TAB_ID;
-      activeTabByProject = {
-        ...activeTabByProject,
-        [issueTarget.projectId]: nextTabId,
-      };
-    }
+    const newSpecTarget = newSpecTabs.find((t) => t.id === tabId);
+    if (!newSpecTarget) return;
+    newSpecTabs = newSpecTabs.filter((t) => t.id !== tabId);
+    closeProjectTabAndFallback(newSpecTarget.projectId, tabId);
   }
 
   function removeProjectIssueTabsForSpec(specId) {
@@ -542,6 +571,7 @@ export function createTerminalsStore(options = {}) {
       issueTabDrafts = nextDrafts;
     }
     issueTabs = issueTabs.filter((t) => t.projectId !== projectId);
+    newSpecTabs = newSpecTabs.filter((t) => t.projectId !== projectId);
     if (projectId != null && projectTabOrder[projectId]) {
       const nextOrder = { ...projectTabOrder };
       delete nextOrder[projectId];
@@ -572,6 +602,9 @@ export function createTerminalsStore(options = {}) {
     get issueTabs() {
       return issueTabs;
     },
+    get newSpecTabs() {
+      return newSpecTabs;
+    },
     get issueTabDrafts() {
       return issueTabDrafts;
     },
@@ -585,6 +618,7 @@ export function createTerminalsStore(options = {}) {
     getActiveTabId,
     getProjectTabs,
     getProjectIssueTabs,
+    getProjectNewSpecTabs,
     getProjectAllTabs,
     getProjectActiveTabId,
     getIssueTabDraft,
@@ -596,6 +630,7 @@ export function createTerminalsStore(options = {}) {
     openTerminalTab,
     openProjectTerminalTab,
     openProjectIssueTab,
+    openProjectNewSpecTab,
     resumeAgentSession,
     selectTab,
     selectProjectTab,

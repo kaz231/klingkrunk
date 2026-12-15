@@ -26,108 +26,117 @@
     onRefreshJiraProjects,
     onOpenSettings,
   } = $props();
+
+  let showHostingWarning = $derived(
+    (isJiraHosting(issueHosting) &&
+      (!atlassianConnected || !atlassianHasWriteScope)) ||
+      (isGithubHosting(issueHosting) && !githubConnected),
+  );
+  let alertSpacingClass = $derived(lockProjectContext ? "" : "mt-ui-2");
 </script>
 
-<div>
-  <span class="block text-ui-xs font-medium text-text-secondary">
-    Issue Hosting
-  </span>
-  <div class="mt-ui-1-5 flex gap-ui-2">
-    <button
-      type="button"
-      disabled={lockProjectContext}
-      onclick={() => {
-        if (!lockProjectContext) issueHosting = ISSUE_HOSTING.JIRA;
-      }}
-      class="flex flex-1 cursor-pointer items-center justify-center gap-ui-2 rounded-ui-lg border px-ui-3 py-ui-2 text-ui-xs font-medium transition disabled:cursor-not-allowed {isJiraHosting(
-        issueHosting,
-      )
-        ? 'border-accent-border bg-accent-subtle text-accent-hover'
-        : 'border-border-default bg-surface-canvas text-text-muted hover:border-border-strong hover:text-text-primary disabled:opacity-50'}"
-    >
-      <span>Jira (Atlassian MCP)</span>
-      <span
-        class="size-2 rounded-ui-full {atlassianConnected
-          ? 'bg-status-success-hover'
-          : 'bg-border-strong'}"
-      ></span>
-    </button>
-    <button
-      type="button"
-      disabled={lockProjectContext}
-      onclick={() => {
-        if (!lockProjectContext) issueHosting = ISSUE_HOSTING.GITHUB;
-      }}
-      class="flex flex-1 cursor-pointer items-center justify-center gap-ui-2 rounded-ui-lg border px-ui-3 py-ui-2 text-ui-xs font-medium transition disabled:cursor-not-allowed {isGithubHosting(
-        issueHosting,
-      )
-        ? 'border-accent-border bg-accent-subtle text-accent-hover'
-        : 'border-border-default bg-surface-canvas text-text-muted hover:border-border-strong hover:text-text-primary disabled:opacity-50'}"
-    >
-      <span>GitHub (GitHub MCP)</span>
-      <span
-        class="size-2 rounded-ui-full {githubConnected
-          ? 'bg-status-success-hover'
-          : 'bg-border-strong'}"
-      ></span>
-    </button>
-  </div>
+{#if !lockProjectContext || showHostingWarning}
+  <div>
+    {#if !lockProjectContext}
+      <span class="block text-ui-xs font-medium text-text-secondary">
+        Issue Hosting
+      </span>
+      <div class="mt-ui-1-5 flex gap-ui-2">
+        <button
+          type="button"
+          onclick={() => {
+            issueHosting = ISSUE_HOSTING.JIRA;
+          }}
+          class="flex flex-1 cursor-pointer items-center justify-center gap-ui-2 rounded-ui-lg border px-ui-3 py-ui-2 text-ui-xs font-medium transition {isJiraHosting(
+            issueHosting,
+          )
+            ? 'border-accent-border bg-accent-subtle text-accent-hover'
+            : 'border-border-default bg-surface-canvas text-text-muted hover:border-border-strong hover:text-text-primary'}"
+        >
+          <span>Jira (Atlassian MCP)</span>
+          <span
+            class="size-2 rounded-ui-full {atlassianConnected
+              ? 'bg-status-success-hover'
+              : 'bg-border-strong'}"
+          ></span>
+        </button>
+        <button
+          type="button"
+          onclick={() => {
+            issueHosting = ISSUE_HOSTING.GITHUB;
+          }}
+          class="flex flex-1 cursor-pointer items-center justify-center gap-ui-2 rounded-ui-lg border px-ui-3 py-ui-2 text-ui-xs font-medium transition {isGithubHosting(
+            issueHosting,
+          )
+            ? 'border-accent-border bg-accent-subtle text-accent-hover'
+            : 'border-border-default bg-surface-canvas text-text-muted hover:border-border-strong hover:text-text-primary'}"
+        >
+          <span>GitHub (GitHub MCP)</span>
+          <span
+            class="size-2 rounded-ui-full {githubConnected
+              ? 'bg-status-success-hover'
+              : 'bg-border-strong'}"
+          ></span>
+        </button>
+      </div>
+    {/if}
 
-  {#if isJiraHosting(issueHosting) && !atlassianConnected}
-    <Alert
-      variant={ALERT_VARIANT.WARNING}
-      size={ALERT_SIZE.SM}
-      class="mt-ui-2 flex items-center justify-between gap-ui-2"
-    >
-      <span>
-        Connect Atlassian MCP in Settings to fetch projects and create Jira
-        issues.
-      </span>
-      <button
-        type="button"
-        onclick={() => onOpenSettings?.()}
-        class="shrink-0 cursor-pointer font-semibold text-status-warning-text underline hover:text-text-strong"
+    {#if isJiraHosting(issueHosting) && !atlassianConnected}
+      <Alert
+        variant={ALERT_VARIANT.WARNING}
+        size={ALERT_SIZE.SM}
+        class="flex items-center justify-between gap-ui-2 {alertSpacingClass}"
       >
-        Connector Settings
-      </button>
-    </Alert>
-  {:else if isJiraHosting(issueHosting) && atlassianConnected && !atlassianHasWriteScope}
-    <Alert
-      variant={ALERT_VARIANT.WARNING}
-      size={ALERT_SIZE.SM}
-      class="mt-ui-2 flex items-center justify-between gap-ui-2"
-    >
-      <span>
-        Atlassian MCP needs write access to create issues. Reconnect Atlassian
-        in Settings.
-      </span>
-      <button
-        type="button"
-        onclick={() => onOpenSettings?.()}
-        class="shrink-0 cursor-pointer font-semibold text-status-warning-text underline hover:text-text-strong"
+        <span>
+          Connect Atlassian MCP in Settings to fetch projects and create Jira
+          issues.
+        </span>
+        <button
+          type="button"
+          onclick={() => onOpenSettings?.()}
+          class="shrink-0 cursor-pointer font-semibold text-status-warning-text underline hover:text-text-strong"
+        >
+          Connector Settings
+        </button>
+      </Alert>
+    {:else if isJiraHosting(issueHosting) && atlassianConnected && !atlassianHasWriteScope}
+      <Alert
+        variant={ALERT_VARIANT.WARNING}
+        size={ALERT_SIZE.SM}
+        class="flex items-center justify-between gap-ui-2 {alertSpacingClass}"
       >
-        Reconnect
-      </button>
-    </Alert>
-  {:else if isGithubHosting(issueHosting) && !githubConnected}
-    <Alert
-      variant={ALERT_VARIANT.WARNING}
-      size={ALERT_SIZE.SM}
-      class="mt-ui-2 flex items-center justify-between gap-ui-2"
-    >
-      <span>
-        Connect a GitHub account in Settings to create GitHub issues.
-      </span>
-      <button
-        type="button"
-        onclick={() => onOpenSettings?.()}
-        class="shrink-0 cursor-pointer font-semibold text-status-warning-text underline hover:text-text-strong"
+        <span>
+          Atlassian MCP needs write access to create issues. Reconnect Atlassian
+          in Settings.
+        </span>
+        <button
+          type="button"
+          onclick={() => onOpenSettings?.()}
+          class="shrink-0 cursor-pointer font-semibold text-status-warning-text underline hover:text-text-strong"
+        >
+          Reconnect
+        </button>
+      </Alert>
+    {:else if isGithubHosting(issueHosting) && !githubConnected}
+      <Alert
+        variant={ALERT_VARIANT.WARNING}
+        size={ALERT_SIZE.SM}
+        class="flex items-center justify-between gap-ui-2 {alertSpacingClass}"
       >
-        Connector Settings
-      </button>
-    </Alert>
-  {/if}
-</div>
+        <span>
+          Connect a GitHub account in Settings to create GitHub issues.
+        </span>
+        <button
+          type="button"
+          onclick={() => onOpenSettings?.()}
+          class="shrink-0 cursor-pointer font-semibold text-status-warning-text underline hover:text-text-strong"
+        >
+          Connector Settings
+        </button>
+      </Alert>
+    {/if}
+  </div>
+{/if}
 
 {#if isJiraHosting(issueHosting)}
   <div
@@ -244,33 +253,32 @@
   </div>
 {:else}
   <div
-    class="grid gap-ui-3 rounded-ui-xl border border-border-subtle bg-surface-subtle p-ui-4 sm:grid-cols-2"
+    class="rounded-ui-xl border border-border-subtle bg-surface-subtle p-ui-4 {lockProjectContext
+      ? ''
+      : 'grid gap-ui-3 sm:grid-cols-2'}"
   >
-    <div>
-      <label
-        for="issue-spec-github-repo"
-        class="block text-ui-xs font-medium text-text-secondary"
-      >
-        GitHub Repository
-        {#if detectingRepo}
-          <span class="ml-ui-1 text-caption text-text-subtle">
-            (detecting...)
-          </span>
-        {/if}
-      </label>
-      <input
-        id="issue-spec-github-repo"
-        type="text"
-        bind:value={githubRepo}
-        readonly={lockProjectContext}
-        placeholder={lockProjectContext
-          ? detectingRepo
-            ? "Detecting repository..."
-            : "Not detected"
-          : "owner/repo (auto-detected from project)"}
-        class="mt-ui-1 w-full rounded-ui-lg border border-border-default bg-surface-canvas px-ui-3 py-ui-2 font-ui-mono text-ui-xs text-text-primary placeholder:text-text-subtle read-only:cursor-default read-only:bg-surface-subtle read-only:text-text-secondary focus:border-accent-primary focus:ring-1 focus:ring-focus-ring focus:outline-none"
-      />
-    </div>
+    {#if !lockProjectContext}
+      <div>
+        <label
+          for="issue-spec-github-repo"
+          class="block text-ui-xs font-medium text-text-secondary"
+        >
+          GitHub Repository
+          {#if detectingRepo}
+            <span class="ml-ui-1 text-caption text-text-subtle">
+              (detecting...)
+            </span>
+          {/if}
+        </label>
+        <input
+          id="issue-spec-github-repo"
+          type="text"
+          bind:value={githubRepo}
+          placeholder="owner/repo (auto-detected from project)"
+          class="mt-ui-1 w-full rounded-ui-lg border border-border-default bg-surface-canvas px-ui-3 py-ui-2 font-ui-mono text-ui-xs text-text-primary placeholder:text-text-subtle focus:border-accent-primary focus:ring-1 focus:ring-focus-ring focus:outline-none"
+        />
+      </div>
+    {/if}
 
     <div>
       <label

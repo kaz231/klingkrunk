@@ -156,6 +156,42 @@ export function loadDynamicAgentModels(
 }
 
 /**
+ * Detects available coding agents and loads dynamic model lists for supported agents.
+ *
+ * @param {{
+ *   detectCodingAgents: () => Promise<{ id: string, name?: string, path?: string }[]>,
+ *   listCodingAgentModels: (agentId: string) => Promise<{ id: string, label: string }[]>,
+ *   onAgentsLoaded: (agents: { id: string, name?: string, path?: string }[]) => void,
+ *   onModelsLoaded: (agentId: string, models: { id: string, label: string }[]) => void,
+ *   isCancelled?: () => boolean,
+ * }} params
+ */
+export async function loadCodingAgentsAndModels({
+  detectCodingAgents,
+  listCodingAgentModels,
+  onAgentsLoaded,
+  onModelsLoaded,
+  isCancelled = () => false,
+}) {
+  try {
+    const agents = await detectCodingAgents();
+    if (isCancelled()) return;
+    const normalized = Array.isArray(agents) ? agents : [];
+    onAgentsLoaded(normalized);
+    loadDynamicAgentModels(
+      normalized,
+      listCodingAgentModels,
+      onModelsLoaded,
+      isCancelled,
+    );
+  } catch {
+    if (!isCancelled()) {
+      onAgentsLoaded([]);
+    }
+  }
+}
+
+/**
  * @param {string | null | undefined} agentId
  * @returns {string}
  */

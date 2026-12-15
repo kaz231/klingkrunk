@@ -38,9 +38,7 @@
   import ProjectWorkflowsView from "./lib/ProjectWorkflowsView.svelte";
   import IssuesPanel from "./lib/IssuesPanel.svelte";
   import GithubIssuesPanel from "./lib/GithubIssuesPanel.svelte";
-  import IssueSpecsPanel, {
-    ISSUE_SPECS_PANEL_MODE,
-  } from "./lib/IssueSpecsPanel.svelte";
+  import IssueSpecsPanel from "./lib/IssueSpecsPanel.svelte";
   import TerminalViewport from "./lib/TerminalViewport.svelte";
   import TaskView from "./lib/TaskView.svelte";
   import RightSidebar from "./lib/RightSidebar.svelte";
@@ -485,11 +483,6 @@
             onPullBranch={projectsStore.pullProjectBranch}
             onOpenTask={openTaskView}
             onRunWorkflowForIssue={openCreateTaskForProjectIssue}
-            onNewIssueSpec={() =>
-              router.navigate({
-                view: APP_VIEW.ISSUE_SPECS,
-                params: { specId: null, mode: ISSUE_SPECS_PANEL_MODE.CREATE },
-              })}
             onCreateIssueSpec={(input) => issueSpecsStore.create(input)}
             onUpdateIssueSpec={(id, input) => issueSpecsStore.update(id, input)}
             onDeleteIssueSpec={async (id) => {

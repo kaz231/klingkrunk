@@ -179,7 +179,7 @@ describe("ProjectSpecsTab", () => {
     ).toBeTruthy();
   });
 
-  it("opens create editor with Back button, pre-fills locked project, issue_source, and detected GitHub repo, and saves back to list", async () => {
+  it("opens create editor with Back button, hides locked project inputs while hydrating repo, and saves back to list", async () => {
     const onCreateSpec = vi.fn().mockResolvedValue({
       id: 201,
       title: "New GitHub Spec",
@@ -203,24 +203,20 @@ describe("ProjectSpecsTab", () => {
     const backBtn = screen.getByTestId("project-spec-editor-back");
     expect(backBtn.textContent).toContain("Back");
 
-    const projectSelect = screen.getByLabelText("KlingKrunk Project");
-    expect(projectSelect.value).toBe("2");
-    expect(projectSelect.disabled).toBe(true);
+    expect(screen.queryByLabelText("KlingKrunk Project")).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: /Jira \(Atlassian MCP\)/ }),
+    ).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: /GitHub \(GitHub MCP\)/ }),
+    ).toBeNull();
+    expect(screen.queryByLabelText(/GitHub Repository/)).toBeNull();
 
-    const jiraBtn = screen.getByRole("button", {
-      name: /Jira \(Atlassian MCP\)/,
-    });
-    const githubBtn = screen.getByRole("button", {
-      name: /GitHub \(GitHub MCP\)/,
-    });
-    expect(jiraBtn.disabled).toBe(true);
-    expect(githubBtn.disabled).toBe(true);
-
-    const repoInput = await screen.findByLabelText(/GitHub Repository/);
     await waitFor(() => {
-      expect(repoInput.value).toBe("acme/web-app");
+      expect(mockDetectProjectGithubRepo).toHaveBeenCalledWith(
+        githubProject.path,
+      );
     });
-    expect(repoInput.readOnly).toBe(true);
 
     // Clicking Back returns to the list without saving
     await fireEvent.click(backBtn);
@@ -230,9 +226,7 @@ describe("ProjectSpecsTab", () => {
     // Reopen via header New spec CTA and save
     await fireEvent.click(screen.getByTestId("project-specs-new-button"));
     await waitFor(() => {
-      expect(screen.getByLabelText(/GitHub Repository/).value).toBe(
-        "acme/web-app",
-      );
+      expect(mockDetectProjectGithubRepo).toHaveBeenCalledTimes(2);
     });
     await fireEvent.input(screen.getByLabelText("Spec Title"), {
       target: { value: "New GitHub Spec" },
@@ -254,7 +248,7 @@ describe("ProjectSpecsTab", () => {
     });
   });
 
-  it("opens edit editor over the list, locks inherited fields, and returns to list on save", async () => {
+  it("opens edit editor over the list, hides locked inherited fields, and returns to list on save", async () => {
     const onUpdateSpec = vi.fn().mockResolvedValue({
       ...sampleSpecs[0],
       title: "Updated Story Spec",
@@ -278,10 +272,10 @@ describe("ProjectSpecsTab", () => {
     expect(screen.getByLabelText("Spec Title").value).toBe(
       "Backend Story Spec",
     );
-    expect(screen.getByLabelText("KlingKrunk Project").disabled).toBe(true);
+    expect(screen.queryByLabelText("KlingKrunk Project")).toBeNull();
     expect(
-      screen.getByRole("button", { name: /Jira \(Atlassian MCP\)/ }).disabled,
-    ).toBe(true);
+      screen.queryByRole("button", { name: /Jira \(Atlassian MCP\)/ }),
+    ).toBeNull();
 
     await fireEvent.input(screen.getByLabelText("Spec Title"), {
       target: { value: "Updated Story Spec" },
@@ -376,11 +370,9 @@ describe("ProjectSpecsTab", () => {
 
     await fireEvent.click(screen.getByTestId("project-specs-new-button"));
     await waitFor(() => {
-      expect(screen.getByLabelText(/GitHub Repository/).value).toBe(
-        "acme/web-app",
-      );
+      expect(mockDetectProjectGithubRepo).toHaveBeenCalledTimes(1);
     });
-    expect(mockDetectProjectGithubRepo).toHaveBeenCalledTimes(1);
+    expect(screen.queryByLabelText(/GitHub Repository/)).toBeNull();
 
     const titleInput = screen.getByLabelText("Spec Title");
     await fireEvent.input(titleInput, {

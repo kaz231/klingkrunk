@@ -52,6 +52,7 @@ import {
   prepareProjectJiraIssues,
   resolveActionErrorMessage,
   resolveIssueCreatedRedirectTabId,
+  resolveProjectActiveTabs,
   resolveProjectGithubConnector,
   resolveProjectSyncButtonState,
   setIssueTabGenerating,
@@ -1593,5 +1594,65 @@ describe("Issue Spec tab generation state helpers", () => {
         generating: true,
       },
     ]);
+  });
+
+  it("resolves activeTabById map and effectiveActiveTabId across static, dynamic, and fallback overview tabs", () => {
+    const tabs = [
+      { id: "term-1", kind: PROJECT_TAB_KIND.TERMINAL },
+      { id: "spec-1", kind: PROJECT_TAB_KIND.ISSUE_SPEC, specId: 101 },
+      { id: "spec-missing", kind: PROJECT_TAB_KIND.ISSUE_SPEC, specId: 999 },
+      { id: "new-spec-1", kind: PROJECT_TAB_KIND.NEW_ISSUE_SPEC },
+    ];
+    const issueSpecs = [{ id: 101 }];
+
+    expect(
+      resolveProjectActiveTabs({
+        activeTabId: PROJECT_SPECS_TAB_ID,
+        tabs,
+        issueSpecs,
+      }),
+    ).toEqual({
+      effectiveActiveTabId: PROJECT_SPECS_TAB_ID,
+      activeTabById: {
+        [PROJECT_OVERVIEW_TAB_ID]: false,
+        [PROJECT_ISSUES_TAB_ID]: false,
+        [PROJECT_SPECS_TAB_ID]: true,
+        [PROJECT_ARCHIVED_TAB_ID]: false,
+        [PROJECT_SETTINGS_TAB_ID]: false,
+        "term-1": false,
+        "spec-1": false,
+        "new-spec-1": false,
+      },
+    });
+
+    const newSpecActive = resolveProjectActiveTabs({
+      activeTabId: "new-spec-1",
+      tabs,
+      issueSpecs,
+    });
+    expect(newSpecActive.effectiveActiveTabId).toBe("new-spec-1");
+    expect(newSpecActive.activeTabById["new-spec-1"]).toBe(true);
+    expect(newSpecActive.activeTabById[PROJECT_OVERVIEW_TAB_ID]).toBe(false);
+
+    const missingSpecFallback = resolveProjectActiveTabs({
+      activeTabId: "spec-missing",
+      tabs,
+      issueSpecs,
+    });
+    expect(missingSpecFallback.effectiveActiveTabId).toBe(
+      PROJECT_OVERVIEW_TAB_ID,
+    );
+    expect(missingSpecFallback.activeTabById[PROJECT_OVERVIEW_TAB_ID]).toBe(
+      true,
+    );
+    expect(missingSpecFallback.activeTabById["spec-missing"]).toBeUndefined();
+
+    const unknownFallback = resolveProjectActiveTabs({
+      activeTabId: "non-existent",
+      tabs,
+      issueSpecs,
+    });
+    expect(unknownFallback.effectiveActiveTabId).toBe(PROJECT_OVERVIEW_TAB_ID);
+    expect(unknownFallback.activeTabById[PROJECT_OVERVIEW_TAB_ID]).toBe(true);
   });
 });

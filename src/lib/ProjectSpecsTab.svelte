@@ -17,7 +17,7 @@
     detectCodingAgents,
     listCodingAgentModels,
   } from "./api/workflows.js";
-  import { loadDynamicAgentModels } from "./codingAgents.js";
+  import { loadCodingAgentsAndModels } from "./codingAgents.js";
   import { isConnectorConnected } from "./connectors.js";
   import { isGithubHosting, isJiraHosting } from "./issueHosting.js";
   import IssueSpecEditor from "./issueSpecs/IssueSpecEditor.svelte";
@@ -41,6 +41,8 @@
     error = "",
     connectorStatus = null,
     githubAccounts = [],
+    detectedAgents: externalDetectedAgents = null,
+    agentModels: externalAgentModels = null,
     onNewTask,
     onCreateSpec,
     onUpdateSpec,
@@ -51,8 +53,8 @@
   let editorMode = $state(null);
   let editingSpecId = $state(null);
   let saving = $state(false);
-  let detectedAgents = $state([]);
-  let agentModels = $state({});
+  let ownDetectedAgents = $state([]);
+  let ownAgentModels = $state({});
   let pendingDeleteSpec = $state(null);
   let deletingSpec = $state(false);
   let actionError = $state("");
@@ -64,22 +66,22 @@
   });
 
   onMount(async () => {
-    try {
-      const agents = await detectCodingAgents();
-      if (disposed) return;
-      detectedAgents = Array.isArray(agents) ? agents : [];
-      loadDynamicAgentModels(
-        detectedAgents,
-        listCodingAgentModels,
-        (id, list) => {
-          agentModels = { ...agentModels, [id]: list };
-        },
-        () => disposed,
-      );
-    } catch {
-      if (!disposed) detectedAgents = [];
-    }
+    if (externalDetectedAgents !== null) return;
+    await loadCodingAgentsAndModels({
+      detectCodingAgents,
+      listCodingAgentModels,
+      onAgentsLoaded: (agents) => {
+        ownDetectedAgents = agents;
+      },
+      onModelsLoaded: (id, list) => {
+        ownAgentModels = { ...ownAgentModels, [id]: list };
+      },
+      isCancelled: () => disposed,
+    });
   });
+
+  let detectedAgents = $derived(externalDetectedAgents ?? ownDetectedAgents);
+  let agentModels = $derived(externalAgentModels ?? ownAgentModels);
 
   let editorProjects = $derived(project ? [project] : []);
   let projectSpecs = $derived(

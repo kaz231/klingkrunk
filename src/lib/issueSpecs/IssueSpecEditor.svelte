@@ -41,6 +41,7 @@
     atlassianHasWriteScope = false,
     githubConnected = false,
     saving = false,
+    detectGithubRepo = detectProjectGithubRepo,
     onSave,
     onCancel,
     onOpenSettings,
@@ -195,7 +196,7 @@
     const seq = ++repoReqSeq;
     detectingRepo = true;
     try {
-      const pair = await detectProjectGithubRepo(projectPath);
+      const pair = await detectGithubRepo(projectPath);
       if (disposed || seq !== repoReqSeq) return;
       if (pair && pair.length === 2) {
         githubRepo = `${pair[0]}/${pair[1]}`;
@@ -300,7 +301,7 @@
       </Alert>
     {/if}
 
-    <div class="grid gap-ui-4 sm:grid-cols-2">
+    <div class="grid gap-ui-4 {lockProjectContext ? '' : 'sm:grid-cols-2'}">
       <div>
         <label
           for="issue-spec-title"
@@ -317,34 +318,35 @@
         />
       </div>
 
-      <div>
-        <label
-          for="issue-spec-project"
-          class="block text-ui-xs font-medium text-text-secondary"
-        >
-          KlingKrunk Project
-        </label>
-        {#if availableProjects.length === 0}
-          <Alert
-            variant={ALERT_VARIANT.WARNING}
-            size={ALERT_SIZE.SM}
-            class="mt-ui-1"
+      {#if !lockProjectContext}
+        <div>
+          <label
+            for="issue-spec-project"
+            class="block text-ui-xs font-medium text-text-secondary"
           >
-            Add a project in Projects first.
-          </Alert>
-        {:else}
-          <select
-            id="issue-spec-project"
-            bind:value={projectId}
-            disabled={lockProjectContext}
-            class="mt-ui-1 w-full rounded-ui-lg border border-border-default bg-surface-canvas px-ui-3 py-ui-2 text-ui-xs text-text-primary focus:border-accent-primary focus:ring-1 focus:ring-focus-ring focus:outline-none disabled:cursor-not-allowed disabled:bg-surface-subtle disabled:text-text-secondary"
-          >
-            {#each availableProjects as p (p.id)}
-              <option value={String(p.id)}>{p.name}</option>
-            {/each}
-          </select>
-        {/if}
-      </div>
+            KlingKrunk Project
+          </label>
+          {#if availableProjects.length === 0}
+            <Alert
+              variant={ALERT_VARIANT.WARNING}
+              size={ALERT_SIZE.SM}
+              class="mt-ui-1"
+            >
+              Add a project in Projects first.
+            </Alert>
+          {:else}
+            <select
+              id="issue-spec-project"
+              bind:value={projectId}
+              class="mt-ui-1 w-full rounded-ui-lg border border-border-default bg-surface-canvas px-ui-3 py-ui-2 text-ui-xs text-text-primary focus:border-accent-primary focus:ring-1 focus:ring-focus-ring focus:outline-none"
+            >
+              {#each availableProjects as p (p.id)}
+                <option value={String(p.id)}>{p.name}</option>
+              {/each}
+            </select>
+          {/if}
+        </div>
+      {/if}
     </div>
 
     <IssueSpecHostingFields

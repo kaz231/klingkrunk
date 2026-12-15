@@ -1,5 +1,5 @@
 <script>
-  import { ACTION_MENU_ALIGN, ActionMenu } from "$lib/ui";
+  import { ACTION_MENU_ALIGN, ActionMenu, PlusCircleIcon } from "$lib/ui";
   import { PROJECT_TAB_KIND } from "./projectPageHelpers.js";
   import { DEFAULT_TAB_ID } from "./stores/terminalsStore.svelte.js";
 
@@ -92,6 +92,11 @@
             <circle cx="8" cy="8" r="5.5" />
             <circle cx="8" cy="8" r="1.5" fill="currentColor" stroke="none" />
           </svg>
+        {:else if tab.kind === PROJECT_TAB_KIND.NEW_ISSUE_SPEC}
+          <PlusCircleIcon
+            data-testid="new-issue-spec-tab-icon"
+            class="size-ui-3-5 shrink-0 text-accent-secondary-hover"
+          />
         {:else}
           <span
             class="font-ui-mono text-caption text-accent-hover"
