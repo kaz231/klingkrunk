@@ -9,6 +9,7 @@ export { default as CodeBracketIcon } from "./CodeBracketIcon.svelte";
 export { default as ExternalLinkIcon } from "./ExternalLinkIcon.svelte";
 export { default as IssueSpecIcon } from "./IssueSpecIcon.svelte";
 export { default as ListBulletIcon } from "./ListBulletIcon.svelte";
+export { default as PlusCircleIcon } from "./PlusCircleIcon.svelte";
 export { default as RefreshIcon } from "./RefreshIcon.svelte";
 export { default as SearchIcon } from "./SearchIcon.svelte";
 export { default as SpectacleIcon } from "./SpectacleIcon.svelte";

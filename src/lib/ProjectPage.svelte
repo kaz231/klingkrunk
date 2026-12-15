@@ -38,6 +38,7 @@
     enrichProjectTabs,
     prepareArchivedTasks,
     resolveActionErrorMessage,
+    resolveProjectActiveTabs,
     resolveProjectGithubConnector,
     setIssueTabGenerating,
   } from "./projectPageHelpers.js";
@@ -166,43 +167,11 @@
   let activeTabId = $derived(
     terminalsStore.getProjectActiveTabId(project?.id ?? null) ?? DEFAULT_TAB_ID,
   );
-  let isIssuesActive = $derived(activeTabId === PROJECT_ISSUES_TAB_ID);
-  let isSpecsActive = $derived(activeTabId === PROJECT_SPECS_TAB_ID);
-  let isArchivedActive = $derived(activeTabId === PROJECT_ARCHIVED_TAB_ID);
-  let isSettingsActive = $derived(activeTabId === PROJECT_SETTINGS_TAB_ID);
+  let { effectiveActiveTabId, activeTabById } = $derived(
+    resolveProjectActiveTabs({ activeTabId, tabs, issueSpecs }),
+  );
   let isTerminalTabActive = $derived(
-    terminalTabs.some((t) => t.id === activeTabId),
-  );
-  let isIssueTabActive = $derived(
-    issueTabs.some((t) => t.id === activeTabId) &&
-      issueSpecs.some(
-        (s) => s.id === issueTabs.find((t) => t.id === activeTabId)?.specId,
-      ),
-  );
-  let isNewSpecTabActive = $derived(
-    newSpecTabs.some((t) => t.id === activeTabId),
-  );
-  let isOverviewActive = $derived(
-    !isIssuesActive &&
-      !isSpecsActive &&
-      !isArchivedActive &&
-      !isSettingsActive &&
-      !isTerminalTabActive &&
-      !isIssueTabActive &&
-      !isNewSpecTabActive,
-  );
-  let effectiveActiveTabId = $derived(
-    isIssuesActive
-      ? PROJECT_ISSUES_TAB_ID
-      : isSpecsActive
-        ? PROJECT_SPECS_TAB_ID
-        : isArchivedActive
-          ? PROJECT_ARCHIVED_TAB_ID
-          : isSettingsActive
-            ? PROJECT_SETTINGS_TAB_ID
-            : isTerminalTabActive || isIssueTabActive || isNewSpecTabActive
-              ? activeTabId
-              : DEFAULT_TAB_ID,
+    terminalTabs.some((t) => activeTabById[t.id]),
   );
   let newTabMenuItems = $derived(
     buildProjectNewTabMenuItems({
@@ -280,7 +249,7 @@
       });
     }
     if (
-      isArchivedActive &&
+      activeTabById[PROJECT_ARCHIVED_TAB_ID] &&
       projectId !== null &&
       loadedArchivedProjectId !== projectId &&
       !untrack(() => archivedLoading) &&
@@ -559,7 +528,7 @@
     onNewTerminal={() => terminalsStore.openProjectTerminalTab(project)}
   />
 
-  {#if isIssuesActive}
+  {#if activeTabById[PROJECT_ISSUES_TAB_ID]}
     <ProjectIssuesTab
       {project}
       {tasks}
@@ -572,7 +541,7 @@
       {loadGithubIssues}
       {loadJiraIssues}
     />
-  {:else if isSpecsActive}
+  {:else if activeTabById[PROJECT_SPECS_TAB_ID]}
     <ProjectSpecsTab
       {project}
       specs={issueSpecs}
@@ -588,7 +557,7 @@
       onDeleteSpec={handleDeleteSpec}
       {onOpenSettings}
     />
-  {:else if isArchivedActive}
+  {:else if activeTabById[PROJECT_ARCHIVED_TAB_ID]}
     <ProjectArchivedTab
       items={archivedTasks}
       loading={archivedLoading}
@@ -597,7 +566,7 @@
       {onOpenTask}
       onRetry={() => project?.id && fetchArchivedTasks(project.id)}
     />
-  {:else if isSettingsActive}
+  {:else if activeTabById[PROJECT_SETTINGS_TAB_ID]}
     <ProjectSettingsTab
       {project}
       issueSource={info.issueSource}
@@ -637,7 +606,7 @@
         })}
       {onOpenSettings}
     />
-  {:else if isOverviewActive}
+  {:else if activeTabById[DEFAULT_TAB_ID]}
     <div
       class="min-h-0 flex-1 overflow-y-auto px-ui-8 py-ui-6"
       role="tabpanel"
@@ -663,7 +632,7 @@
     {@const resolvedSpec =
       issueSpecs.find((s) => s.id === issueTab.specId) ?? null}
     {#if resolvedSpec}
-      {@const isTabActive = issueTab.id === effectiveActiveTabId}
+      {@const isTabActive = Boolean(activeTabById[issueTab.id])}
       <div
         class="min-h-0 flex-1 overflow-hidden"
         class:hidden={!isTabActive}
@@ -690,7 +659,7 @@
   {/each}
 
   {#each newSpecTabs as newSpecTab (newSpecTab.id)}
-    {@const isTabActive = newSpecTab.id === effectiveActiveTabId}
+    {@const isTabActive = Boolean(activeTabById[newSpecTab.id])}
     <div
       class="min-h-0 flex-1 overflow-hidden"
       class:hidden={!isTabActive}

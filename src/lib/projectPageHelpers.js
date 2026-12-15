@@ -27,6 +27,13 @@ export const PROJECT_SPECS_TAB_ID = "specs";
 export const PROJECT_ARCHIVED_TAB_ID = "archived";
 export const PROJECT_SETTINGS_TAB_ID = "settings";
 
+const PROJECT_NON_OVERVIEW_STATIC_TAB_IDS = [
+  PROJECT_ISSUES_TAB_ID,
+  PROJECT_SPECS_TAB_ID,
+  PROJECT_ARCHIVED_TAB_ID,
+  PROJECT_SETTINGS_TAB_ID,
+];
+
 export const GITHUB_PROJECT_ISSUES_QUERY = Object.freeze({
   OPEN: "is:open",
   ASSIGNED_TO_ME: GH_ASSIGNED_TO_ME,
@@ -1581,4 +1588,55 @@ export function enrichProjectTabs({
       generating,
     };
   });
+}
+
+/**
+ * Resolves the effective active tab ID and `[TAB_ID] => boolean` map for a
+ * project page, falling back to `PROJECT_OVERVIEW_TAB_ID` when the active tab
+ * ID is unknown or references an unavailable issue spec.
+ *
+ * @param {{
+ *   activeTabId?: string | null,
+ *   tabs?: Array<{ id: string, kind?: string, specId?: number }>,
+ *   issueSpecs?: Array<{ id: number }>,
+ * }} [params]
+ * @returns {{
+ *   effectiveActiveTabId: string,
+ *   activeTabById: Record<string, boolean>,
+ * }}
+ */
+export function resolveProjectActiveTabs({
+  activeTabId = PROJECT_OVERVIEW_TAB_ID,
+  tabs = [],
+  issueSpecs = [],
+} = {}) {
+  const validSpecIds = new Set(
+    Array.isArray(issueSpecs) ? issueSpecs.map((s) => s.id) : [],
+  );
+  const dynamicTabIds = (Array.isArray(tabs) ? tabs : [])
+    .filter(
+      (t) =>
+        t &&
+        typeof t.id === "string" &&
+        (t.kind !== PROJECT_TAB_KIND.ISSUE_SPEC ||
+          (t.specId != null && validSpecIds.has(t.specId))),
+    )
+    .map((t) => t.id);
+
+  const nonOverviewTabIds = [
+    ...PROJECT_NON_OVERVIEW_STATIC_TAB_IDS,
+    ...dynamicTabIds,
+  ];
+  const effectiveActiveTabId =
+    typeof activeTabId === "string" && nonOverviewTabIds.includes(activeTabId)
+      ? activeTabId
+      : PROJECT_OVERVIEW_TAB_ID;
+
+  /** @type {Record<string, boolean>} */
+  const activeTabById = Object.fromEntries([
+    [PROJECT_OVERVIEW_TAB_ID, effectiveActiveTabId === PROJECT_OVERVIEW_TAB_ID],
+    ...nonOverviewTabIds.map((id) => [id, id === effectiveActiveTabId]),
+  ]);
+
+  return { effectiveActiveTabId, activeTabById };
 }
