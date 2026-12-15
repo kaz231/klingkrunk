@@ -14,6 +14,10 @@
     detectCodingAgents,
     listCodingAgentModels,
   } from "./api/workflows.js";
+  import {
+    createGuardedAction,
+    resolveActionErrorMessage,
+  } from "./asyncAction.js";
   import { loadCodingAgentsAndModels } from "./codingAgents.js";
   import { isConnectorConnected } from "./connectors.js";
   import IssueSpecEditor from "./issueSpecs/IssueSpecEditor.svelte";
@@ -41,7 +45,6 @@
     clearIssueTabGenerating,
     enrichProjectTabs,
     prepareArchivedTasks,
-    resolveActionErrorMessage,
     resolveProjectActiveTabs,
     resolveProjectGithubConnector,
     setIssueTabGenerating,
@@ -149,14 +152,86 @@
   });
   let lastProjectId = null;
   let lastGitRefreshProjectId = null;
-  let issueSourceSaveSeq = 0;
-  let jiraJqlSaveSeq = 0;
-  let githubSaveSeq = 0;
-  let slackSaveSeq = 0;
-  let deleteReqSeq = 0;
-  let gitActionSeq = 0;
-  let vscodeActionSeq = 0;
   let archivedReqSeq = 0;
+
+  const projectActionBase = {
+    isDisposed: () => disposed,
+    getScopeKey: () => project?.id ?? null,
+  };
+  const issueSourceAction = createGuardedAction({
+    ...projectActionBase,
+    setBusy: (val) => {
+      savingIssueSource = val;
+    },
+    setError: (msg) => {
+      issueSourceError = msg;
+    },
+  });
+  const jiraJqlAction = createGuardedAction({
+    ...projectActionBase,
+    setBusy: (val) => {
+      savingJiraJql = val;
+    },
+    setError: (msg) => {
+      jiraJqlError = msg;
+    },
+    fallbackError: "Failed to save Jira JQL query.",
+  });
+  const githubConnectorAction = createGuardedAction({
+    ...projectActionBase,
+    setBusy: (val) => {
+      savingGithub = val;
+    },
+    setError: (msg) => {
+      connectorError = msg;
+    },
+    fallbackError: "Failed to save connector assignment.",
+    checkResultFailure: true,
+  });
+  const slackConnectorAction = createGuardedAction({
+    ...projectActionBase,
+    setBusy: (val) => {
+      savingSlack = val;
+    },
+    setError: (msg) => {
+      connectorError = msg;
+    },
+    fallbackError: "Failed to save connector assignment.",
+    checkResultFailure: true,
+  });
+  const deleteAction = createGuardedAction({
+    ...projectActionBase,
+    setBusy: (val) => {
+      deletingProject = val;
+    },
+    setError: (msg) => {
+      deleteError = msg;
+    },
+    fallbackError: "Failed to delete project.",
+    checkResultFailure: true,
+  });
+  const gitAction = createGuardedAction({
+    ...projectActionBase,
+    setBusy: (val) => {
+      if (!val) {
+        switchingBranch = false;
+        pullingBranch = false;
+      }
+    },
+    setError: (msg) => {
+      gitActionError = msg;
+    },
+  });
+  const vscodeAction = createGuardedAction({
+    ...projectActionBase,
+    setBusy: (val) => {
+      openingInVscode = val;
+    },
+    setError: (msg) => {
+      vscodeError = msg;
+    },
+    fallbackError: "Failed to open project in VS Code.",
+  });
 
   let info = $derived(buildProjectPageInfo(project, gitInfo));
   let extraTabs = $derived(buildProjectExtraTabs(info.issueSource));
@@ -237,27 +312,13 @@
     if (projectId !== lastProjectId) {
       lastProjectId = projectId;
       lastGitRefreshProjectId = null;
-      issueSourceSaveSeq += 1;
-      savingIssueSource = false;
-      issueSourceError = "";
-      jiraJqlSaveSeq += 1;
-      savingJiraJql = false;
-      jiraJqlError = "";
-      githubSaveSeq += 1;
-      slackSaveSeq += 1;
-      savingGithub = false;
-      savingSlack = false;
-      connectorError = "";
-      deleteReqSeq += 1;
-      deletingProject = false;
-      deleteError = "";
-      gitActionSeq += 1;
-      switchingBranch = false;
-      pullingBranch = false;
-      gitActionError = "";
-      vscodeActionSeq += 1;
-      openingInVscode = false;
-      vscodeError = "";
+      issueSourceAction.reset();
+      jiraJqlAction.reset();
+      githubConnectorAction.reset();
+      slackConnectorAction.reset();
+      deleteAction.reset();
+      gitAction.reset();
+      vscodeAction.reset();
       archivedReqSeq += 1;
       archivedTasks = [];
       archivedLoading = false;
@@ -289,169 +350,64 @@
 
   async function handleIssueSourceChange(nextSource) {
     const targetProjectId = project?.id;
-    const prevSource = info.issueSource;
-    if (!targetProjectId || nextSource === prevSource) return;
-
-    const reqSeq = ++issueSourceSaveSeq;
-    issueSourceError = "";
-    savingIssueSource = true;
-    try {
-      await onUpdateIssueSource?.(targetProjectId, nextSource);
-    } catch (err) {
-      if (reqSeq === issueSourceSaveSeq && project?.id === targetProjectId) {
-        issueSourceError = resolveActionErrorMessage(err);
-      }
-    } finally {
-      if (reqSeq === issueSourceSaveSeq) {
-        savingIssueSource = false;
-      }
-    }
+    if (!targetProjectId || nextSource === info.issueSource) return;
+    await issueSourceAction.run(() =>
+      onUpdateIssueSource?.(targetProjectId, nextSource),
+    );
   }
 
   async function handleJiraJqlSave(nextJql) {
     const targetProjectId = project?.id;
     const normalizedNext = typeof nextJql === "string" ? nextJql.trim() : "";
     if (!targetProjectId || normalizedNext === info.jiraJql) return;
-
-    const reqSeq = ++jiraJqlSaveSeq;
-    jiraJqlError = "";
-    savingJiraJql = true;
-    try {
-      await onUpdateJiraJql?.(targetProjectId, normalizedNext);
-    } catch (err) {
-      if (reqSeq === jiraJqlSaveSeq && project?.id === targetProjectId) {
-        jiraJqlError = resolveActionErrorMessage(
-          err,
-          "Failed to save Jira JQL query.",
-        );
-      }
-    } finally {
-      if (reqSeq === jiraJqlSaveSeq) {
-        savingJiraJql = false;
-      }
-    }
+    await jiraJqlAction.run(() =>
+      onUpdateJiraJql?.(targetProjectId, normalizedNext),
+    );
   }
 
   async function handleBranchSwitch(nextBranch) {
     const targetProject = project;
-    const targetProjectId = targetProject?.id;
-    if (!targetProjectId || !nextBranch || isGitActionRunning) {
-      return;
-    }
-
-    const reqSeq = ++gitActionSeq;
-    gitActionError = "";
-    switchingBranch = true;
-    try {
-      await onSwitchBranch?.(targetProject, nextBranch);
-    } catch (err) {
-      if (reqSeq === gitActionSeq && project?.id === targetProjectId) {
-        gitActionError = resolveActionErrorMessage(err);
-      }
-    } finally {
-      if (reqSeq === gitActionSeq) {
-        switchingBranch = false;
-      }
-    }
+    if (!targetProject?.id || !nextBranch || isGitActionRunning) return;
+    await gitAction.run(() => onSwitchBranch?.(targetProject, nextBranch), {
+      setBusy: (val) => {
+        switchingBranch = val;
+      },
+    });
   }
 
   async function handlePullClick() {
     const targetProject = project;
-    const targetProjectId = targetProject?.id;
     if (
-      !targetProjectId ||
+      !targetProject?.id ||
       isGitActionRunning ||
       !canPullProjectBranch(pullStatus, { checkingSync })
     ) {
       return;
     }
-
-    const reqSeq = ++gitActionSeq;
-    gitActionError = "";
-    pullingBranch = true;
-    try {
-      await onPullBranch?.(targetProject);
-    } catch (err) {
-      if (reqSeq === gitActionSeq && project?.id === targetProjectId) {
-        gitActionError = resolveActionErrorMessage(err);
-      }
-    } finally {
-      if (reqSeq === gitActionSeq) {
-        pullingBranch = false;
-      }
-    }
+    await gitAction.run(() => onPullBranch?.(targetProject), {
+      setBusy: (val) => {
+        pullingBranch = val;
+      },
+    });
   }
 
   async function handleOpenInVscode(targetPath) {
     const trimmedPath = typeof targetPath === "string" ? targetPath.trim() : "";
-    const targetProjectId = project?.id ?? null;
     if (!trimmedPath || openingInVscode) return;
-
-    const reqSeq = ++vscodeActionSeq;
-    vscodeError = "";
-    openingInVscode = true;
-    try {
-      await openInVscode(trimmedPath);
-    } catch (err) {
-      if (
-        !disposed &&
-        reqSeq === vscodeActionSeq &&
-        project?.id === targetProjectId
-      ) {
-        vscodeError = resolveActionErrorMessage(
-          err,
-          "Failed to open project in VS Code.",
-        );
-      }
-    } finally {
-      if (!disposed && reqSeq === vscodeActionSeq) {
-        openingInVscode = false;
-      }
-    }
+    await vscodeAction.run(() => openInVscode(trimmedPath));
   }
 
   async function handleDeleteProject() {
     const targetProjectId = project?.id;
     if (!targetProjectId || deletingProject || !onDeleteProject) return;
-
-    const reqSeq = ++deleteReqSeq;
-    deleteError = "";
-    deletingProject = true;
-    try {
-      const result = await onDeleteProject(targetProjectId);
-      if (reqSeq !== deleteReqSeq || project?.id !== targetProjectId) {
-        return;
-      }
-      if (
-        result === false ||
-        (result && typeof result === "object" && result.ok === false)
-      ) {
-        deleteError = resolveActionErrorMessage(
-          result,
-          "Failed to delete project.",
-        );
-      }
-    } catch (err) {
-      if (reqSeq === deleteReqSeq && project?.id === targetProjectId) {
-        deleteError = resolveActionErrorMessage(
-          err,
-          "Failed to delete project.",
-        );
-      }
-    } finally {
-      if (reqSeq === deleteReqSeq) {
-        deletingProject = false;
-      }
-    }
+    await deleteAction.run(() => onDeleteProject(targetProjectId));
   }
 
   async function assignConnector({
+    action,
     nextConnectorId,
     currentConnectorId,
     handler,
-    nextSeq,
-    isCurrentSeq,
-    setSaving,
   }) {
     const targetProjectId = project?.id;
     const normalizedNext = nextConnectorId || null;
@@ -459,33 +415,7 @@
     if (!targetProjectId || normalizedNext === normalizedCurrent || !handler) {
       return;
     }
-
-    const reqSeq = nextSeq();
-    connectorError = "";
-    setSaving(true);
-    try {
-      const result = await handler(targetProjectId, normalizedNext);
-      if (!isCurrentSeq(reqSeq) || project?.id !== targetProjectId) {
-        return;
-      }
-      if (result && typeof result === "object" && result.ok === false) {
-        connectorError = resolveActionErrorMessage(
-          result,
-          "Failed to save connector assignment.",
-        );
-      }
-    } catch (err) {
-      if (isCurrentSeq(reqSeq) && project?.id === targetProjectId) {
-        connectorError = resolveActionErrorMessage(
-          err,
-          "Failed to save connector assignment.",
-        );
-      }
-    } finally {
-      if (isCurrentSeq(reqSeq)) {
-        setSaving(false);
-      }
-    }
+    await action.run(() => handler(targetProjectId, normalizedNext));
   }
 
   function handleIssueTabGeneratingChange(tabId, isGenerating) {
@@ -642,25 +572,17 @@
       onJiraJqlSave={handleJiraJqlSave}
       onAssignGithubAccount={(nextId) =>
         assignConnector({
+          action: githubConnectorAction,
           nextConnectorId: nextId,
           currentConnectorId: project?.github_connector_id ?? null,
           handler: onAssignGithubAccount,
-          nextSeq: () => ++githubSaveSeq,
-          isCurrentSeq: (seq) => seq === githubSaveSeq,
-          setSaving: (val) => {
-            savingGithub = val;
-          },
         })}
       onAssignSlackAccount={(nextId) =>
         assignConnector({
+          action: slackConnectorAction,
           nextConnectorId: nextId,
           currentConnectorId: project?.slack_connector_id ?? null,
           handler: onAssignSlackAccount,
-          nextSeq: () => ++slackSaveSeq,
-          isCurrentSeq: (seq) => seq === slackSaveSeq,
-          setSaving: (val) => {
-            savingSlack = val;
-          },
         })}
       {onOpenSettings}
     />

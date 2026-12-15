@@ -1,25 +1,33 @@
-use crate::coding_agents::{augmented_path_env, resolve_cli_binary_with};
+use crate::cli::{Bin, BinError};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 
 pub const VSCODE_CLI_BINARY: &str = "code";
 
-fn default_fallback_dirs() -> Vec<PathBuf> {
-    let mut dirs = Vec::new();
-    if let Ok(home) = std::env::var("HOME") {
-        let home_dir = PathBuf::from(home);
-        dirs.push(home_dir.join(".local/bin"));
-        #[cfg(target_os = "macos")]
-        dirs.push(home_dir.join("Applications/Visual Studio Code.app/Contents/Resources/app/bin"));
+fn vscode_extra_fallback_dirs_for(target_os: &str, home: Option<&OsStr>) -> Vec<PathBuf> {
+    if target_os != "macos" {
+        return Vec::new();
     }
-    dirs.push(PathBuf::from("/opt/homebrew/bin"));
-    dirs.push(PathBuf::from("/usr/local/bin"));
-    #[cfg(target_os = "macos")]
+    let mut dirs = Vec::new();
+    if let Some(home) = home.filter(|h| !h.is_empty()) {
+        dirs.push(
+            PathBuf::from(home)
+                .join("Applications/Visual Studio Code.app/Contents/Resources/app/bin"),
+        );
+    }
     dirs.push(PathBuf::from(
         "/Applications/Visual Studio Code.app/Contents/Resources/app/bin",
     ));
     dirs
+}
+
+/// Returns the [`Bin`] handle configured to resolve and run the VS Code `code` CLI.
+pub fn vscode_bin() -> Bin {
+    let home = std::env::var_os("HOME");
+    Bin::new(VSCODE_CLI_BINARY).with_extra_fallback_dirs(vscode_extra_fallback_dirs_for(
+        std::env::consts::OS,
+        home.as_deref(),
+    ))
 }
 
 /// Resolves the VS Code `code` CLI binary from the provided `PATH` and fallback directories.
@@ -27,19 +35,32 @@ pub fn resolve_vscode_binary_with(
     path_var: Option<&OsStr>,
     fallback_dirs: &[PathBuf],
 ) -> Option<PathBuf> {
-    resolve_cli_binary_with(VSCODE_CLI_BINARY, path_var, fallback_dirs)
+    Bin::new(VSCODE_CLI_BINARY)
+        .with_fallback_dirs(fallback_dirs.iter().cloned())
+        .resolve_with(path_var)
 }
 
 /// Resolves the VS Code `code` CLI binary on the host system.
 pub fn resolve_vscode_binary() -> Option<PathBuf> {
-    let path_var = std::env::var_os("PATH");
-    let fallback_dirs = default_fallback_dirs();
-    resolve_vscode_binary_with(path_var.as_deref(), &fallback_dirs)
+    vscode_bin().resolve()
 }
 
 /// Returns `true` when the VS Code `code` CLI binary is available on the host system.
 pub fn is_vscode_available() -> bool {
-    resolve_vscode_binary().is_some()
+    vscode_bin().exists()
+}
+
+fn format_vscode_error(err: BinError) -> String {
+    match err {
+        BinError::NotFound { .. } => {
+            "VS Code CLI (`code`) was not found on PATH or standard install directories."
+                .to_string()
+        }
+        BinError::Spawn { source, .. } => format!("Failed to launch VS Code: {source}"),
+        other @ BinError::NonZeroExit { .. } => {
+            format!("Failed to open directory in VS Code: {}", other.detail())
+        }
+    }
 }
 
 /// Validates that `path` points to an existing directory and opens it using `binary`.
@@ -55,30 +76,14 @@ pub fn open_project_in_vscode_with(path: &str, binary: Option<&Path>) -> Result<
     }
 
     let binary = binary.ok_or_else(|| {
-        "VS Code CLI (`code`) was not found on PATH or standard install directories.".to_string()
+        format_vscode_error(BinError::NotFound {
+            binary: VSCODE_CLI_BINARY.to_string(),
+        })
     })?;
 
-    let output = Command::new(binary)
-        .arg(dir)
-        .env("PATH", augmented_path_env(binary))
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|e| format!("Failed to launch VS Code: {e}"))?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
-        let detail = if !stderr.is_empty() {
-            stderr
-        } else if !stdout.is_empty() {
-            stdout
-        } else {
-            format!("exit code {:?}", output.status.code())
-        };
-        return Err(format!("Failed to open directory in VS Code: {detail}"));
-    }
-
-    Ok(())
+    Bin::run_binary(VSCODE_CLI_BINARY, binary, [dir])
+        .map(|_| ())
+        .map_err(format_vscode_error)
 }
 
 /// Validates that `path` points to an existing directory and runs `code <dir>`.
