@@ -1,12 +1,18 @@
 <script>
-  import { onDestroy, untrack } from "svelte";
+  import { onDestroy, onMount, untrack } from "svelte";
   import {
     searchAtlassianIssues,
     searchGithubIssues,
   } from "./api/connectors.js";
   import { detectProjectGithubRepo } from "./api/projects.js";
   import { listProjectArchivedTasks } from "./api/tasks.js";
+  import {
+    detectCodingAgents,
+    listCodingAgentModels,
+  } from "./api/workflows.js";
+  import { loadCodingAgentsAndModels } from "./codingAgents.js";
   import { isConnectorConnected } from "./connectors.js";
+  import IssueSpecEditor from "./issueSpecs/IssueSpecEditor.svelte";
   import IssueSpecRunner from "./issueSpecs/IssueSpecRunner.svelte";
   import ProjectArchivedTab from "./ProjectArchivedTab.svelte";
   import ProjectHeader from "./ProjectHeader.svelte";
@@ -63,7 +69,6 @@
     onPullBranch,
     onOpenTask,
     onRunWorkflowForIssue,
-    onNewIssueSpec,
     onCreateIssueSpec,
     onUpdateIssueSpec,
     onDeleteIssueSpec,
@@ -77,11 +82,13 @@
 
   const contextTerminalsStore = getTerminalsContext();
   const terminalsStore = contextTerminalsStore ?? createTerminalsStore();
-  if (!contextTerminalsStore) {
-    onDestroy(() => {
+  let disposed = false;
+  onDestroy(() => {
+    disposed = true;
+    if (!contextTerminalsStore) {
       terminalsStore.destroy();
-    });
-  }
+    }
+  });
 
   let savingIssueSource = $state(false);
   let issueSourceError = $state("");
@@ -100,6 +107,23 @@
   let archivedError = $state("");
   let loadedArchivedProjectId = $state(null);
   let generatingIssueTabs = $state({});
+  let detectedAgents = $state([]);
+  let agentModels = $state({});
+  let savingNewSpec = $state(false);
+
+  onMount(async () => {
+    await loadCodingAgentsAndModels({
+      detectCodingAgents,
+      listCodingAgentModels,
+      onAgentsLoaded: (agents) => {
+        detectedAgents = agents;
+      },
+      onModelsLoaded: (id, list) => {
+        agentModels = { ...agentModels, [id]: list };
+      },
+      isCancelled: () => disposed,
+    });
+  });
   let lastProjectId = null;
   let lastGitRefreshProjectId = null;
   let issueSourceSaveSeq = 0;
@@ -128,6 +152,9 @@
   let issueTabs = $derived(
     terminalsStore.getProjectIssueTabs(project?.id ?? null),
   );
+  let newSpecTabs = $derived(
+    terminalsStore.getProjectNewSpecTabs(project?.id ?? null),
+  );
   let tabs = $derived(
     enrichProjectTabs({
       tabs: terminalsStore.getProjectAllTabs(project?.id ?? null),
@@ -152,13 +179,17 @@
         (s) => s.id === issueTabs.find((t) => t.id === activeTabId)?.specId,
       ),
   );
+  let isNewSpecTabActive = $derived(
+    newSpecTabs.some((t) => t.id === activeTabId),
+  );
   let isOverviewActive = $derived(
     !isIssuesActive &&
       !isSpecsActive &&
       !isArchivedActive &&
       !isSettingsActive &&
       !isTerminalTabActive &&
-      !isIssueTabActive,
+      !isIssueTabActive &&
+      !isNewSpecTabActive,
   );
   let effectiveActiveTabId = $derived(
     isIssuesActive
@@ -169,7 +200,7 @@
           ? PROJECT_ARCHIVED_TAB_ID
           : isSettingsActive
             ? PROJECT_SETTINGS_TAB_ID
-            : isTerminalTabActive || isIssueTabActive
+            : isTerminalTabActive || isIssueTabActive || isNewSpecTabActive
               ? activeTabId
               : DEFAULT_TAB_ID,
   );
@@ -180,7 +211,7 @@
       canOpenTerminal,
       onNewTerminal: () => terminalsStore.openProjectTerminalTab(project),
       onSelectSpec: (spec) => terminalsStore.openProjectIssueTab(project, spec),
-      onNewSpec: () => onNewIssueSpec?.(project),
+      onNewSpec: () => terminalsStore.openProjectNewSpecTab(project),
     }),
   );
 
@@ -238,6 +269,7 @@
       archivedError = "";
       loadedArchivedProjectId = null;
       generatingIssueTabs = {};
+      savingNewSpec = false;
     }
     if (!info.git.isRepo) {
       lastGitRefreshProjectId = null;
@@ -446,6 +478,23 @@
     terminalsStore.closeTab(tabId);
   }
 
+  async function handleCreateNewSpec(tabId, input) {
+    const targetProjectId = project?.id ?? null;
+    savingNewSpec = true;
+    try {
+      await onCreateIssueSpec?.(input);
+      if (disposed) return;
+      terminalsStore.closeTab(tabId);
+      if (targetProjectId != null) {
+        terminalsStore.selectProjectTab(targetProjectId, PROJECT_SPECS_TAB_ID);
+      }
+    } finally {
+      if (!disposed) {
+        savingNewSpec = false;
+      }
+    }
+  }
+
   async function handleDeleteSpec(specId) {
     const matchingTabs = issueTabs.filter((tab) => tab.specId === specId);
     for (const tab of matchingTabs) {
@@ -531,6 +580,8 @@
       error={issueSpecsError}
       {connectorStatus}
       {githubAccounts}
+      {detectedAgents}
+      {agentModels}
       onNewTask={(spec) => terminalsStore.openProjectIssueTab(project, spec)}
       onCreateSpec={onCreateIssueSpec}
       onUpdateSpec={onUpdateIssueSpec}
@@ -636,5 +687,31 @@
         />
       </div>
     {/if}
+  {/each}
+
+  {#each newSpecTabs as newSpecTab (newSpecTab.id)}
+    {@const isTabActive = newSpecTab.id === effectiveActiveTabId}
+    <div
+      class="min-h-0 flex-1 overflow-hidden"
+      class:hidden={!isTabActive}
+      role="tabpanel"
+      data-testid="project-new-spec-panel"
+      data-tab-id={newSpecTab.id}
+    >
+      <IssueSpecEditor
+        projects={project ? [project] : []}
+        lockedProject={project}
+        {detectedAgents}
+        {agentModels}
+        {atlassianConnected}
+        {atlassianHasWriteScope}
+        {githubConnected}
+        saving={savingNewSpec}
+        {detectGithubRepo}
+        onSave={(input) => handleCreateNewSpec(newSpecTab.id, input)}
+        onCancel={() => handleCloseTab(newSpecTab.id)}
+        {onOpenSettings}
+      />
+    </div>
   {/each}
 </div>

@@ -1,0 +1,252 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/svelte";
+import IssueSpecEditor from "./IssueSpecEditor.svelte";
+
+const mockListAtlassianProjects = vi.fn();
+const mockListAtlassianIssueTypes = vi.fn();
+const mockDetectProjectGithubRepo = vi.fn();
+
+vi.mock("../api/issueSpecs.js", () => ({
+  listAtlassianProjects: (...args) => mockListAtlassianProjects(...args),
+  listAtlassianIssueTypes: (...args) => mockListAtlassianIssueTypes(...args),
+}));
+
+vi.mock("../api/projects.js", () => ({
+  detectProjectGithubRepo: (...args) => mockDetectProjectGithubRepo(...args),
+}));
+
+const jiraProject = {
+  id: 1,
+  name: "core-api",
+  path: "/Users/dev/Projects/core-api",
+  issue_source: "jira",
+};
+
+const githubProject = {
+  id: 2,
+  name: "web-app",
+  path: "/Users/dev/Projects/web-app",
+  issue_source: "github",
+};
+
+const detectedAgents = [
+  { id: "claude", name: "Claude Code", path: "/usr/local/bin/claude" },
+];
+
+describe("IssueSpecEditor", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockListAtlassianProjects.mockResolvedValue([
+      { id: "1", key: "ENG", name: "Engineering" },
+    ]);
+    mockListAtlassianIssueTypes.mockResolvedValue([
+      { id: "10", name: "Story", description: null },
+    ]);
+    mockDetectProjectGithubRepo.mockResolvedValue(["acme", "web-app"]);
+  });
+
+  afterEach(() => {
+    cleanup();
+  });
+
+  it("keeps KlingKrunk Project, Issue Hosting, and GitHub Repository visible outside project context", async () => {
+    const onSave = vi.fn().mockResolvedValue({});
+
+    render(IssueSpecEditor, {
+      props: {
+        projects: [jiraProject, githubProject],
+        detectedAgents,
+        atlassianConnected: true,
+        atlassianHasWriteScope: true,
+        githubConnected: true,
+        onSave,
+      },
+    });
+
+    const projectSelect = screen.getByLabelText("KlingKrunk Project");
+    expect(projectSelect.disabled).toBe(false);
+    expect(
+      screen.getByRole("button", { name: /Jira \(Atlassian MCP\)/ }),
+    ).toBeTruthy();
+    const githubBtn = screen.getByRole("button", {
+      name: /GitHub \(GitHub MCP\)/,
+    });
+    expect(githubBtn).toBeTruthy();
+
+    await fireEvent.change(projectSelect, { target: { value: "2" } });
+    await fireEvent.click(githubBtn);
+
+    const repoInput = await screen.findByLabelText(/GitHub Repository/);
+    await waitFor(() => {
+      expect(repoInput.value).toBe("acme/web-app");
+    });
+
+    await fireEvent.input(screen.getByLabelText("Spec Title"), {
+      target: { value: "Standalone GitHub Spec" },
+    });
+    await fireEvent.click(screen.getByRole("button", { name: "Create Spec" }));
+
+    await waitFor(() => {
+      expect(onSave).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: "Standalone GitHub Spec",
+          project_id: 2,
+          issue_hosting: "github",
+          github_repo: "acme/web-app",
+        }),
+      );
+    });
+  });
+
+  it("hydrates project, GitHub hosting, and detected repo from lockedProject while hiding inherited inputs", async () => {
+    const detectGithubRepo = vi.fn().mockResolvedValue(["acme", "web-app"]);
+    const onSave = vi.fn().mockResolvedValue({});
+
+    render(IssueSpecEditor, {
+      props: {
+        projects: [jiraProject, githubProject],
+        lockedProject: githubProject,
+        detectedAgents,
+        githubConnected: true,
+        detectGithubRepo,
+        onSave,
+      },
+    });
+
+    expect(screen.queryByLabelText("KlingKrunk Project")).toBeNull();
+    expect(screen.queryByText("Issue Hosting")).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: /Jira \(Atlassian MCP\)/ }),
+    ).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: /GitHub \(GitHub MCP\)/ }),
+    ).toBeNull();
+    expect(screen.queryByLabelText(/GitHub Repository/)).toBeNull();
+
+    await waitFor(() => {
+      expect(detectGithubRepo).toHaveBeenCalledWith(githubProject.path);
+    });
+
+    await fireEvent.input(screen.getByLabelText("Spec Title"), {
+      target: { value: "Locked GitHub Spec" },
+    });
+    await fireEvent.input(screen.getByLabelText(/Labels/), {
+      target: { value: "bug, ui" },
+    });
+    await fireEvent.click(screen.getByRole("button", { name: "Create Spec" }));
+
+    await waitFor(() => {
+      expect(onSave).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: "Locked GitHub Spec",
+          project_id: 2,
+          issue_hosting: "github",
+          github_repo: "acme/web-app",
+          labels: ["bug", "ui"],
+        }),
+      );
+    });
+  });
+
+  it("hydrates Jira hosting from lockedProject and shows Jira project and issue type fields", async () => {
+    const onSave = vi.fn().mockResolvedValue({});
+
+    render(IssueSpecEditor, {
+      props: {
+        lockedProject: jiraProject,
+        detectedAgents,
+        atlassianConnected: true,
+        atlassianHasWriteScope: true,
+        onSave,
+      },
+    });
+
+    expect(screen.queryByLabelText("KlingKrunk Project")).toBeNull();
+    expect(screen.queryByText("Issue Hosting")).toBeNull();
+    expect(mockDetectProjectGithubRepo).not.toHaveBeenCalled();
+
+    await waitFor(() => {
+      expect(
+        screen
+          .getByLabelText("Jira Project")
+          .querySelector('option[value="ENG"]'),
+      ).toBeTruthy();
+    });
+    await fireEvent.change(screen.getByLabelText("Jira Project"), {
+      target: { value: "ENG" },
+    });
+
+    await waitFor(() => {
+      expect(
+        screen
+          .getByLabelText(/Issue Type/)
+          .querySelector('option[value="Story"]'),
+      ).toBeTruthy();
+    });
+    await fireEvent.change(screen.getByLabelText(/Issue Type/), {
+      target: { value: "Story" },
+    });
+    await fireEvent.input(screen.getByLabelText("Spec Title"), {
+      target: { value: "Locked Jira Spec" },
+    });
+
+    await fireEvent.click(screen.getByRole("button", { name: "Create Spec" }));
+
+    await waitFor(() => {
+      expect(onSave).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: "Locked Jira Spec",
+          project_id: 1,
+          issue_hosting: "jira",
+          jira_project_key: "ENG",
+          jira_issue_type: "Story",
+        }),
+      );
+    });
+  });
+
+  it("shows a form error alert on validation failure and when onSave rejects, and invokes onCancel", async () => {
+    const onSave = vi
+      .fn()
+      .mockRejectedValue(new Error("Database write failed"));
+    const onCancel = vi.fn();
+
+    render(IssueSpecEditor, {
+      props: {
+        lockedProject: githubProject,
+        detectedAgents,
+        githubConnected: true,
+        onSave,
+        onCancel,
+      },
+    });
+
+    // Validation failure: missing title
+    await fireEvent.click(screen.getByRole("button", { name: "Create Spec" }));
+    expect(screen.getByRole("alert").textContent).toContain(
+      "Please enter a spec title.",
+    );
+    expect(onSave).not.toHaveBeenCalled();
+
+    // Rejection from onSave
+    await fireEvent.input(screen.getByLabelText("Spec Title"), {
+      target: { value: "Failing Spec" },
+    });
+    await fireEvent.click(screen.getByRole("button", { name: "Create Spec" }));
+
+    await waitFor(() => {
+      expect(screen.getByRole("alert").textContent).toContain(
+        "Database write failed",
+      );
+    });
+
+    await fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(onCancel).toHaveBeenCalledTimes(1);
+  });
+});

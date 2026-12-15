@@ -226,4 +226,41 @@ describe("TaskTabBar", () => {
     expect(getIcon("Bug Spec").getAttribute("data-generating")).toBe("false");
     expect(getIcon("Bug Spec").classList.contains("animate-pulse")).toBe(false);
   });
+
+  it("renders, selects, and closes new issue spec tabs without a terminal icon", async () => {
+    const onSelectTab = vi.fn();
+    const onCloseTab = vi.fn();
+
+    render(TaskTabBar, {
+      tabs: [
+        {
+          id: "ns-1",
+          title: "New Spec",
+          kind: PROJECT_TAB_KIND.NEW_ISSUE_SPEC,
+        },
+      ],
+      activeTabId: "ns-1",
+      ariaLabel: "Project tabs",
+      onSelectTab,
+      onCloseTab,
+    });
+
+    const newSpecTab = screen.getByRole("tab", { name: "New Spec" });
+    expect(newSpecTab.getAttribute("aria-selected")).toBe("true");
+    expect(
+      within(newSpecTab).getByTestId("new-issue-spec-tab-icon"),
+    ).toBeTruthy();
+    expect(within(newSpecTab).queryByText(">_")).toBeNull();
+
+    await fireEvent.click(screen.getByRole("tab", { name: "Overview" }));
+    expect(onSelectTab).toHaveBeenCalledWith(DEFAULT_TAB_ID);
+
+    await fireEvent.click(newSpecTab);
+    expect(onSelectTab).toHaveBeenCalledWith("ns-1");
+
+    await fireEvent.click(
+      screen.getByRole("button", { name: "Close New Spec tab" }),
+    );
+    expect(onCloseTab).toHaveBeenCalledWith("ns-1");
+  });
 });

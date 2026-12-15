@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   agentSupportsEffort,
   agentSupportsSandbox,
@@ -11,6 +11,7 @@ import {
   isAntigravityAgent,
   isClaudeAgent,
   isCodingAgentWithModels,
+  loadCodingAgentsAndModels,
 } from "./codingAgents.js";
 
 describe("codingAgents helpers", () => {
@@ -64,5 +65,59 @@ describe("codingAgents helpers", () => {
       { value: "gemini-4-neon-high", label: "Gemini 4 Neon (High)" },
       { value: "legacy-model-id", label: "legacy-model-id" },
     ]);
+  });
+
+  it("loads detected coding agents and dynamic models while handling errors and cancellation", async () => {
+    const onAgentsLoaded = vi.fn();
+    const onModelsLoaded = vi.fn();
+    const detectCodingAgents = vi.fn().mockResolvedValue([
+      { id: CODING_AGENT.CLAUDE, name: "Claude Code" },
+      { id: CODING_AGENT.ANTIGRAVITY, name: "Antigravity" },
+    ]);
+    const listCodingAgentModels = vi
+      .fn()
+      .mockResolvedValue([{ id: "gemini-4", label: "Gemini 4" }]);
+
+    await loadCodingAgentsAndModels({
+      detectCodingAgents,
+      listCodingAgentModels,
+      onAgentsLoaded,
+      onModelsLoaded,
+    });
+    await Promise.resolve();
+
+    expect(onAgentsLoaded).toHaveBeenCalledWith([
+      { id: CODING_AGENT.CLAUDE, name: "Claude Code" },
+      { id: CODING_AGENT.ANTIGRAVITY, name: "Antigravity" },
+    ]);
+    expect(listCodingAgentModels).toHaveBeenCalledWith(
+      CODING_AGENT.ANTIGRAVITY,
+    );
+    expect(onModelsLoaded).toHaveBeenCalledWith(CODING_AGENT.ANTIGRAVITY, [
+      { id: "gemini-4", label: "Gemini 4" },
+    ]);
+
+    // Error fallback emits empty agent list
+    const onErrorAgents = vi.fn();
+    await loadCodingAgentsAndModels({
+      detectCodingAgents: vi.fn().mockRejectedValue(new Error("boom")),
+      listCodingAgentModels: vi.fn(),
+      onAgentsLoaded: onErrorAgents,
+      onModelsLoaded: vi.fn(),
+    });
+    expect(onErrorAgents).toHaveBeenCalledWith([]);
+
+    // Cancelled calls do not invoke callbacks
+    const onCancelledAgents = vi.fn();
+    await loadCodingAgentsAndModels({
+      detectCodingAgents: vi
+        .fn()
+        .mockResolvedValue([{ id: CODING_AGENT.CLAUDE }]),
+      listCodingAgentModels: vi.fn(),
+      onAgentsLoaded: onCancelledAgents,
+      onModelsLoaded: vi.fn(),
+      isCancelled: () => true,
+    });
+    expect(onCancelledAgents).not.toHaveBeenCalled();
   });
 });

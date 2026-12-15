@@ -1100,16 +1100,24 @@ describe("ProjectPage.svelte", () => {
     expect(tooltip.textContent).toContain("README.md");
   });
 
-  it("opens + menu with Terminal and project-filtered Issue submenu including New spec when empty", async () => {
-    const onNewIssueSpec = vi.fn();
+  it("opens + menu with Terminal and project-filtered Issue submenu and opens New Spec tab on New spec click", async () => {
+    const terminalsStore = createTerminalsStore();
+    const githubProject = {
+      ...sampleProject,
+      id: 99,
+      name: "no-specs-proj",
+      path: "/Users/dev/Projects/no-specs-proj",
+      issue_source: "github",
+    };
 
     render(ProjectPage, {
       props: {
-        project: { ...sampleProject, id: 99, name: "no-specs-proj" },
+        project: githubProject,
         gitInfo: null,
         issueSpecs: sampleSpecs,
-        onNewIssueSpec,
+        githubAccounts: [{ id: "gh-1", status: "connected" }],
       },
+      context: new Map([[TERMINALS_CONTEXT_KEY, terminalsStore]]),
     });
 
     await fireEvent.click(screen.getByTestId("project-new-tab-trigger"));
@@ -1129,9 +1137,154 @@ describe("ProjectPage.svelte", () => {
       name: "New spec",
     });
     await fireEvent.click(newSpecItem);
-    expect(onNewIssueSpec).toHaveBeenCalledWith(
-      expect.objectContaining({ id: 99 }),
+
+    const tablist = screen.getByRole("tablist", { name: "Project tabs" });
+    const newSpecTab = within(tablist).getByRole("tab", { name: "New Spec" });
+    expect(newSpecTab.getAttribute("aria-selected")).toBe("true");
+    expect(screen.getByTestId("project-page")).toBeTruthy();
+
+    const panel = screen.getByTestId("project-new-spec-panel");
+    expect(panel.classList.contains("hidden")).toBe(false);
+    expect(within(panel).getByLabelText("Spec Title")).toBeTruthy();
+    expect(within(panel).queryByLabelText("KlingKrunk Project")).toBeNull();
+    expect(within(panel).queryByText("Issue Hosting")).toBeNull();
+    expect(within(panel).queryByLabelText(/GitHub Repository/)).toBeNull();
+
+    await waitFor(() => {
+      expect(mockDetectProjectGithubRepo).toHaveBeenCalledWith(
+        githubProject.path,
+      );
+    });
+  });
+
+  it("switches away from New Spec tab preserving edits, closes via Cancel or tab close, and handles validation/save errors and success redirect", async () => {
+    const terminalsStore = createTerminalsStore();
+    const githubProject = {
+      ...sampleProject,
+      id: 42,
+      name: "web-app",
+      path: "/Users/dev/Projects/web-app",
+      issue_source: "github",
+    };
+    const onCreateIssueSpec = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("Spec creation failed"))
+      .mockResolvedValueOnce({
+        id: 500,
+        title: "Frontend Bug Spec",
+        project_id: 42,
+        issue_hosting: "github",
+        github_repo: "acme/web-app",
+        agent_id: "claude",
+      });
+
+    mockDetectProjectGithubRepo.mockResolvedValue(["acme", "web-app"]);
+
+    render(ProjectPage, {
+      props: {
+        project: githubProject,
+        gitInfo: null,
+        issueSpecs: [],
+        githubAccounts: [{ id: "gh-1", status: "connected" }],
+        onCreateIssueSpec,
+      },
+      context: new Map([[TERMINALS_CONTEXT_KEY, terminalsStore]]),
+    });
+
+    // Open New Spec tab
+    await fireEvent.click(screen.getByTestId("project-new-tab-trigger"));
+    await fireEvent.click(screen.getByRole("menuitem", { name: /Issue/ }));
+    await fireEvent.click(screen.getByRole("menuitem", { name: "New spec" }));
+
+    const tablist = screen.getByRole("tablist", { name: "Project tabs" });
+    const panel = screen.getByTestId("project-new-spec-panel");
+
+    // Validation error keeps tab open and shows alert
+    await fireEvent.click(
+      within(panel).getByRole("button", { name: "Create Spec" }),
     );
+    expect(within(panel).getByRole("alert").textContent).toContain(
+      "Please enter a spec title.",
+    );
+    expect(onCreateIssueSpec).not.toHaveBeenCalled();
+
+    // Fill title and switch away to Overview and back -> input preserved
+    await fireEvent.input(within(panel).getByLabelText("Spec Title"), {
+      target: { value: "Frontend Bug Spec" },
+    });
+    await fireEvent.click(
+      within(tablist).getByRole("tab", { name: "Overview" }),
+    );
+    expect(panel.classList.contains("hidden")).toBe(true);
+    expect(screen.getByTestId("project-overview-panel")).toBeTruthy();
+
+    await fireEvent.click(
+      within(tablist).getByRole("tab", { name: "New Spec" }),
+    );
+    expect(panel.classList.contains("hidden")).toBe(false);
+    expect(within(panel).getByLabelText("Spec Title").value).toBe(
+      "Frontend Bug Spec",
+    );
+
+    // Rejection from onCreateIssueSpec shows alert and keeps tab open
+    await waitFor(() => {
+      expect(mockDetectProjectGithubRepo).toHaveBeenCalledWith(
+        githubProject.path,
+      );
+    });
+    await fireEvent.click(
+      within(panel).getByRole("button", { name: "Create Spec" }),
+    );
+    await waitFor(() => {
+      expect(within(panel).getByRole("alert").textContent).toContain(
+        "Spec creation failed",
+      );
+    });
+    expect(within(tablist).getByRole("tab", { name: "New Spec" })).toBeTruthy();
+
+    // Retry -> submits hydrated fields, closes tab, and selects Specs tab
+    await fireEvent.click(
+      within(panel).getByRole("button", { name: "Create Spec" }),
+    );
+    await waitFor(() => {
+      expect(onCreateIssueSpec).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          title: "Frontend Bug Spec",
+          project_id: 42,
+          issue_hosting: "github",
+          github_repo: "acme/web-app",
+        }),
+      );
+    });
+    await waitFor(() => {
+      expect(
+        within(tablist).queryByRole("tab", { name: "New Spec" }),
+      ).toBeNull();
+    });
+    expect(
+      within(tablist)
+        .getByRole("tab", { name: "Specs" })
+        .getAttribute("aria-selected"),
+    ).toBe("true");
+    expect(screen.getByTestId("project-specs-panel")).toBeTruthy();
+
+    // Reopen and close via Cancel, then reopen and close via tab close button
+    await fireEvent.click(screen.getByTestId("project-new-tab-trigger"));
+    await fireEvent.click(screen.getByRole("menuitem", { name: /Issue/ }));
+    await fireEvent.click(screen.getByRole("menuitem", { name: "New spec" }));
+    const reopenedPanel = screen.getByTestId("project-new-spec-panel");
+    await fireEvent.click(
+      within(reopenedPanel).getByRole("button", { name: "Cancel" }),
+    );
+    expect(within(tablist).queryByRole("tab", { name: "New Spec" })).toBeNull();
+
+    await fireEvent.click(screen.getByTestId("project-new-tab-trigger"));
+    await fireEvent.click(screen.getByRole("menuitem", { name: /Issue/ }));
+    await fireEvent.click(screen.getByRole("menuitem", { name: "New spec" }));
+    await fireEvent.click(
+      within(tablist).getByRole("button", { name: "Close New Spec tab" }),
+    );
+    expect(within(tablist).queryByRole("tab", { name: "New Spec" })).toBeNull();
   });
 
   it("opens multiple issue spec tabs with independent draft state, creates issues via shared callback, and cancels generation on close", async () => {

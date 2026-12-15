@@ -484,4 +484,68 @@ describe("terminalsStore", () => {
     store.destroy();
     expect(progressHandler).toBeNull();
   });
+
+  it("opens, reuses, orders, switches, closes, and clears project new spec tabs", () => {
+    let seq = 0;
+    vi.spyOn(crypto, "randomUUID").mockImplementation(() => `tab-${++seq}`);
+
+    const store = createTerminalsStore();
+    const project1 = { id: 1, path: "/Users/dev/Projects/alpha" };
+    const project2 = { id: 2, path: "/Users/dev/Projects/beta" };
+
+    expect(store.openProjectNewSpecTab(null)).toBeNull();
+    expect(store.openProjectNewSpecTab({ id: null })).toBeNull();
+    expect(store.getProjectNewSpecTabs(null)).toEqual([]);
+    expect(store.getProjectNewSpecTabs(1)).toEqual([]);
+
+    store.openProjectTerminalTab(project1);
+    const newSpecTab = store.openProjectNewSpecTab(project1);
+    expect(newSpecTab).toEqual({
+      id: "tab-2",
+      projectId: 1,
+      title: "New Spec",
+      kind: PROJECT_TAB_KIND.NEW_ISSUE_SPEC,
+    });
+    expect(store.getProjectActiveTabId(1)).toBe("tab-2");
+    expect(store.getProjectNewSpecTabs(1)).toEqual([newSpecTab]);
+
+    // Switching away and calling openProjectNewSpecTab again reuses and focuses existing tab
+    store.selectProjectTab(1, DEFAULT_TAB_ID);
+    expect(store.getProjectActiveTabId(1)).toBe(DEFAULT_TAB_ID);
+    const reusedTab = store.openProjectNewSpecTab(project1);
+    expect(reusedTab).toEqual(newSpecTab);
+    expect(store.getProjectNewSpecTabs(1)).toHaveLength(1);
+    expect(store.getProjectActiveTabId(1)).toBe("tab-2");
+
+    // Independent per project and ordered in getProjectAllTabs
+    const project2NewSpec = store.openProjectNewSpecTab(project2);
+    expect(project2NewSpec.id).toBe("tab-3");
+    expect(
+      store.getProjectAllTabs(1).map((t) => ({ id: t.id, kind: t.kind })),
+    ).toEqual([
+      { id: "tab-1", kind: PROJECT_TAB_KIND.TERMINAL },
+      { id: "tab-2", kind: PROJECT_TAB_KIND.NEW_ISSUE_SPEC },
+    ]);
+
+    // Closing active new spec tab falls back to previous tab (terminal tab-1)
+    store.closeTab("tab-2");
+    expect(store.getProjectNewSpecTabs(1)).toEqual([]);
+    expect(store.getProjectActiveTabId(1)).toBe("tab-1");
+
+    // Reopening after close creates a fresh tab
+    const reopenedTab = store.openProjectNewSpecTab(project1);
+    expect(reopenedTab.id).toBe("tab-4");
+    expect(store.getProjectActiveTabId(1)).toBe("tab-4");
+
+    // Closing remaining terminal then new spec falls back to DEFAULT_TAB_ID
+    store.closeTab("tab-1");
+    store.closeTab("tab-4");
+    expect(store.getProjectAllTabs(1)).toEqual([]);
+    expect(store.getProjectActiveTabId(1)).toBe(DEFAULT_TAB_ID);
+
+    // clearProjectTabs removes project2 new spec tabs
+    store.clearProjectTabs(2, { resetActive: true });
+    expect(store.getProjectNewSpecTabs(2)).toEqual([]);
+    expect(store.getProjectActiveTabId(2)).toBe(DEFAULT_TAB_ID);
+  });
 });

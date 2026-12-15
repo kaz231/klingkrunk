@@ -59,6 +59,7 @@ export const JIRA_ISSUE_FALLBACK = Object.freeze({
 export const PROJECT_TAB_KIND = Object.freeze({
   TERMINAL: "terminal",
   ISSUE_SPEC: "issue_spec",
+  NEW_ISSUE_SPEC: "new_issue_spec",
 });
 
 export const ARCHIVED_ITEM_FALLBACK = Object.freeze({

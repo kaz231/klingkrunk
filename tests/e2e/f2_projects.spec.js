@@ -1507,7 +1507,7 @@ test.describe("Tier 2 — F2 Projects Boundary & Error Cases", () => {
     );
   });
 
-  test("T2.11 Project + menu opens Terminal and project-filtered Issue submenu, navigates to New spec, and switches between independent issue spec tabs", async ({
+  test("T2.11 Project + menu opens Terminal and project-filtered Issue submenu, opens New Spec tab, and switches between independent issue spec tabs", async ({
     app,
   }) => {
     const projectA = createProject({
@@ -1602,7 +1602,7 @@ test.describe("Tier 2 — F2 Projects Boundary & Error Cases", () => {
       }),
     );
 
-    // 1. Project with no specs still shows New spec in Issue submenu and navigates to IssueSpecsPanel
+    // 1. Project with no specs still shows New spec in Issue submenu and opens New Spec tab inside ProjectPage
     await app.sidebar.openProjects();
     await app.projects.openProject("empty-project");
     await app.projectPage.openIssueSubmenu();
@@ -1612,8 +1612,15 @@ test.describe("Tier 2 — F2 Projects Boundary & Error Cases", () => {
       app.projectPage.issueSubmenu.getByRole("menuitem"),
     ).toHaveCount(1);
     await app.projectPage.newSpecMenuItem.click();
-    await expect(app.issueSpecs.heading).toBeVisible();
-    await expect(app.issueSpecs.specTitleInput).toBeVisible();
+    await expect(app.projectPage.root).toBeVisible();
+    await expect(app.issueSpecs.heading).toHaveCount(0);
+    await expect(app.projectPage.tab("New Spec")).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    await expect(app.projectPage.newSpecTitleInput).toBeVisible();
+    await app.projectPage.closeTerminalTab("New Spec");
+    await expect(app.projectPage.tab("New Spec")).toHaveCount(0);
 
     // 2. Navigate to klingkrunk -> Issue submenu lists only projectA's specs
     await app.sidebar.openProjects();
@@ -2200,33 +2207,42 @@ test.describe("Tier 2 — F2 Projects Boundary & Error Cases", () => {
     await expect(app.projectPage.specsEmpty).toBeVisible();
     await expect(app.projectPage.specsEmptyNewButton).toBeVisible();
 
-    // 2. Open editor from empty state -> inherited fields pre-filled and read-only, Back returns to list
+    // 2. Open editor from empty state -> inherited fields hidden & hydrated, Back returns to list
     await app.projectPage.specsEmptyNewButton.click();
     await expect(app.projectPage.specEditorBackButton).toBeVisible();
-    await expect(app.projectPage.specProjectSelect).toHaveValue(
-      String(githubProject.id),
-    );
-    await expect(app.projectPage.specProjectSelect).toBeDisabled();
-    await expect(app.projectPage.specJiraHostingButton).toBeDisabled();
-    await expect(app.projectPage.specGithubHostingButton).toBeDisabled();
-    await expect(app.projectPage.specGithubRepoInput).toHaveValue(
-      "acme/web-app",
-    );
-    await expect(app.projectPage.specGithubRepoInput).toHaveAttribute(
-      "readonly",
-      "",
-    );
+    await expect(app.projectPage.specProjectSelect).toHaveCount(0);
+    await expect(app.projectPage.specJiraHostingButton).toHaveCount(0);
+    await expect(app.projectPage.specGithubHostingButton).toHaveCount(0);
+    await expect(app.projectPage.specGithubRepoInput).toHaveCount(0);
+    await expect
+      .poll(
+        async () => (await app.getCalls("detect_project_github_repo")).length,
+      )
+      .toBe(1);
 
     await app.projectPage.specEditorBackButton.click();
     await expect(app.projectPage.specsEmpty).toBeVisible();
 
-    // 3. Create spec via New spec CTA -> saves and returns to list showing title & agent
+    // 3. Create spec via New spec CTA -> saves hydrated fields and returns to list showing title & agent
     await app.projectPage.specsNewButton.click();
-    await expect(app.projectPage.specGithubRepoInput).toHaveValue(
-      "acme/web-app",
-    );
+    await expect
+      .poll(
+        async () => (await app.getCalls("detect_project_github_repo")).length,
+      )
+      .toBe(2);
     await app.projectPage.specTitleInput.fill("Frontend Bug Spec");
     await app.projectPage.specCreateButton.click();
+
+    await expect
+      .poll(async () => (await app.getCalls("create_issue_spec")).length)
+      .toBe(1);
+    const createdCalls = await app.getCalls("create_issue_spec");
+    expect(createdCalls[0].args.input).toMatchObject({
+      title: "Frontend Bug Spec",
+      project_id: githubProject.id,
+      issue_hosting: "github",
+      github_repo: "acme/web-app",
+    });
 
     await expect(app.projectPage.specsList).toBeVisible();
     await expect(app.projectPage.specsItems).toHaveCount(1);
@@ -2240,7 +2256,7 @@ test.describe("Tier 2 — F2 Projects Boundary & Error Cases", () => {
       0,
     );
 
-    // 4. Options menu lists New task, Edit, Delete -> Edit updates spec and returns to list
+    // 4. Options menu lists New task, Edit, Delete -> Edit hides locked fields, updates spec and returns to list
     await app.projectPage.openSpecOptions("Frontend Bug Spec");
     await expect(
       app.projectPage.specOptionMenuItem("Frontend Bug Spec", "New task"),
@@ -2256,12 +2272,9 @@ test.describe("Tier 2 — F2 Projects Boundary & Error Cases", () => {
       .specOptionMenuItem("Frontend Bug Spec", "Edit")
       .click();
     await expect(app.projectPage.specEditorBackButton).toBeVisible();
-    await expect(app.projectPage.specProjectSelect).toBeDisabled();
-    await expect(app.projectPage.specGithubHostingButton).toBeDisabled();
-    await expect(app.projectPage.specGithubRepoInput).toHaveAttribute(
-      "readonly",
-      "",
-    );
+    await expect(app.projectPage.specProjectSelect).toHaveCount(0);
+    await expect(app.projectPage.specGithubHostingButton).toHaveCount(0);
+    await expect(app.projectPage.specGithubRepoInput).toHaveCount(0);
     await app.projectPage.specTitleInput.fill("Frontend Bug Spec v2");
     await app.projectPage.specSaveChangesButton.click();
 
@@ -2878,5 +2891,113 @@ test.describe("Tier 2 — F2 Projects Boundary & Error Cases", () => {
     await expect(
       app.projectPage.issueSpecTabIcon("Backend Story Spec"),
     ).not.toHaveClass(/animate-pulse/);
+  });
+
+  test("T2.18 Open New Spec tab from Project + menu, hide locked inputs, preserve state across tab switches, handle errors, and create spec into Specs tab", async ({
+    app,
+  }) => {
+    const githubProject = createProject({
+      id: 1,
+      name: "web-app",
+      path: "/Users/dev/Projects/web-app",
+      issue_source: "github",
+      github_connector_id: "github-1",
+    });
+
+    await app.boot(
+      createPopulatedSeed({
+        projects: [githubProject],
+        tasks: [],
+        issueSpecs: [],
+        githubAccounts: [createGithubAccount({ id: "github-1" })],
+        codingAgents: [
+          { id: "claude", name: "Claude Code", path: "/usr/local/bin/claude" },
+        ],
+        gitInfoByPath: {
+          [githubProject.path]: createGitInfo({ branch: "main" }),
+        },
+        githubRepoByPath: {
+          [githubProject.path]: ["acme", "web-app"],
+        },
+      }),
+    );
+
+    await app.sidebar.openProjects();
+    await app.projects.openProject("web-app");
+
+    // 1. Issue > New spec opens IssueSpecEditor in a new project tab and keeps user in ProjectPage
+    await app.projectPage.clickNewSpec();
+    await expect(app.projectPage.root).toBeVisible();
+    await expect(app.issueSpecs.heading).toHaveCount(0);
+    await expect(app.projectPage.tab("New Spec")).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    await expect(app.projectPage.newSpecPanel).toBeVisible();
+
+    // 2. Inherited project/hosting/repo inputs are hidden while repo is auto-detected
+    await expect(app.projectPage.newSpecProjectSelect).toHaveCount(0);
+    await expect(app.projectPage.newSpecJiraHostingButton).toHaveCount(0);
+    await expect(app.projectPage.newSpecGithubHostingButton).toHaveCount(0);
+    await expect(app.projectPage.newSpecGithubRepoInput).toHaveCount(0);
+    await expect
+      .poll(
+        async () => (await app.getCalls("detect_project_github_repo")).length,
+      )
+      .toBe(1);
+
+    // 3. Validation error displays alert without closing tab
+    await app.projectPage.newSpecCreateButton.click();
+    await expect(app.projectPage.newSpecErrorAlert).toContainText(
+      "Please enter a spec title.",
+    );
+
+    // 4. Fill form, switch away to Overview and back -> state preserved
+    await app.projectPage.newSpecTitleInput.fill("Tab Bug Spec");
+    await app.projectPage.newSpecLabelsInput.fill("bug, frontend");
+    await app.projectPage.selectOverview();
+    await expect(app.projectPage.overviewPanel).toBeVisible();
+    await expect(app.projectPage.newSpecPanel).toBeHidden();
+
+    await app.projectPage.tab("New Spec").click();
+    await expect(app.projectPage.newSpecPanel).toBeVisible();
+    await expect(app.projectPage.newSpecTitleInput).toHaveValue("Tab Bug Spec");
+
+    // 5. Backend rejection displays error alert without closing tab
+    await app.failCommand("create_issue_spec", "Failed to save spec", {
+      once: true,
+    });
+    await app.projectPage.newSpecCreateButton.click();
+    await expect(app.projectPage.newSpecErrorAlert).toContainText(
+      "Failed to save spec",
+    );
+    await expect(app.projectPage.tab("New Spec")).toHaveCount(1);
+
+    // 6. Save succeeds -> submits hydrated fields, closes tab, and selects Specs tab
+    await app.projectPage.newSpecCreateButton.click();
+    await expect
+      .poll(async () => (await app.getCalls("create_issue_spec")).length)
+      .toBe(2);
+    const createCalls = await app.getCalls("create_issue_spec");
+    expect(createCalls[1].args.input).toMatchObject({
+      title: "Tab Bug Spec",
+      project_id: githubProject.id,
+      issue_hosting: "github",
+      github_repo: "acme/web-app",
+      labels: ["bug", "frontend"],
+    });
+
+    await expect(app.projectPage.tab("New Spec")).toHaveCount(0);
+    await expect(app.projectPage.specsTab).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    await expect(app.projectPage.specItemTitle("Tab Bug Spec")).toBeVisible();
+
+    // 7. Reopening and clicking Cancel closes the New Spec tab
+    await app.projectPage.clickNewSpec();
+    await expect(app.projectPage.tab("New Spec")).toHaveCount(1);
+    await app.projectPage.newSpecCancelButton.click();
+    await expect(app.projectPage.tab("New Spec")).toHaveCount(0);
   });
 });

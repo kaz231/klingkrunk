@@ -145,6 +145,26 @@ export class ProjectPageView {
       name: "New spec",
     });
     this.issueSpecPanels = this.root.getByTestId("project-issue-spec-panel");
+    this.newSpecPanel = this.root.getByTestId("project-new-spec-panel");
+    this.newSpecTitleInput = this.newSpecPanel.getByLabel("Spec Title");
+    this.newSpecProjectSelect =
+      this.newSpecPanel.getByLabel("KlingKrunk Project");
+    this.newSpecJiraHostingButton = this.newSpecPanel.getByRole("button", {
+      name: /Jira \(Atlassian MCP\)/,
+    });
+    this.newSpecGithubHostingButton = this.newSpecPanel.getByRole("button", {
+      name: /GitHub \(GitHub MCP\)/,
+    });
+    this.newSpecGithubRepoInput =
+      this.newSpecPanel.getByLabel(/GitHub Repository/);
+    this.newSpecLabelsInput = this.newSpecPanel.getByLabel(/Labels/);
+    this.newSpecCreateButton = this.newSpecPanel.getByRole("button", {
+      name: "Create Spec",
+    });
+    this.newSpecCancelButton = this.newSpecPanel.getByRole("button", {
+      name: "Cancel",
+    });
+    this.newSpecErrorAlert = this.newSpecPanel.getByRole("alert");
   }
 
   heading(projectName) {
