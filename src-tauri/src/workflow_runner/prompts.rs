@@ -619,6 +619,52 @@ pub fn render_pr_merged_placeholders(
         .replace("{head_branch}", merged.head_branch.trim())
 }
 
+/// Formats human-readable entry-step logs for a `pr_action_failure` sub-workflow step.
+pub fn format_pr_action_failure_context(
+    af: &crate::workflow_spec::PrActionFailureStepConfig,
+) -> String {
+    let mut lines = Vec::new();
+    if !af.workflow.trim().is_empty() {
+        lines.push(format!("Workflow: {}", af.workflow.trim()));
+    }
+    if !af.workflow_path.trim().is_empty() {
+        lines.push(format!("File: {}", af.workflow_path.trim()));
+    }
+    if !af.status.trim().is_empty() {
+        lines.push(format!("Status: {}", af.status.trim()));
+    }
+    if !af.step.trim().is_empty() {
+        lines.push(format!("Step: {}", af.step.trim()));
+    }
+    if let Some(ref url) = af.html_url
+        && !url.trim().is_empty()
+    {
+        lines.push(format!("Run URL: {}", url.trim()));
+    }
+    if !af.logs.trim().is_empty() {
+        lines.push(String::new());
+        lines.push("Logs:".to_string());
+        lines.push(af.logs.trim().to_string());
+    }
+    if lines.is_empty() {
+        "GitHub Action workflow failed.".to_string()
+    } else {
+        lines.join("\n")
+    }
+}
+
+/// Renders GitHub Action failure placeholders into an action-failure sub-workflow template string.
+pub fn render_pr_action_failure_placeholders(
+    template: &str,
+    af: &crate::workflow_spec::PrActionFailureStepConfig,
+) -> String {
+    template
+        .replace("{workflow}", af.workflow.trim())
+        .replace("{status}", af.status.trim())
+        .replace("{step}", af.step.trim())
+        .replace("{logs}", af.logs.trim())
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn build_update_pr_description_prompts(
     custom_prompt: &str,

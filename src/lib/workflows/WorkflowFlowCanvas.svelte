@@ -11,6 +11,7 @@
   import WorkflowAddNode from "./WorkflowAddNode.svelte";
   import FlowAutoFit from "../FlowAutoFit.svelte";
   import { WORKFLOW_EDGE_TYPE, WORKFLOW_NODE_TYPE } from "./workflowGraph.js";
+  import WorkflowActionFailureTriggerNode from "./WorkflowActionFailureTriggerNode.svelte";
   import WorkflowConflictTriggerNode from "./WorkflowConflictTriggerNode.svelte";
   import WorkflowFailureTriggerNode from "./WorkflowFailureTriggerNode.svelte";
   import WorkflowIssueUpdateNode from "./WorkflowIssueUpdateNode.svelte";
@@ -29,6 +30,8 @@
     [WORKFLOW_NODE_TYPE.REVIEW_TRIGGER]: WorkflowReviewTriggerNode,
     [WORKFLOW_NODE_TYPE.CONFLICT_TRIGGER]: WorkflowConflictTriggerNode,
     [WORKFLOW_NODE_TYPE.MERGED_TRIGGER]: WorkflowMergedTriggerNode,
+    [WORKFLOW_NODE_TYPE.ACTION_FAILURE_TRIGGER]:
+      WorkflowActionFailureTriggerNode,
     [WORKFLOW_NODE_TYPE.MANUAL_TRIGGER]: WorkflowManualTriggerNode,
     [WORKFLOW_NODE_TYPE.FAILURE_TRIGGER]: WorkflowFailureTriggerNode,
     [WORKFLOW_NODE_TYPE.ADD_NODE]: WorkflowAddNode,
@@ -43,6 +46,8 @@
     [WORKFLOW_EDGE_TYPE.CONFLICT_SEQUENCE]: SmoothStepEdge,
     [WORKFLOW_EDGE_TYPE.MERGED_BRANCH]: SmoothStepEdge,
     [WORKFLOW_EDGE_TYPE.MERGED_SEQUENCE]: SmoothStepEdge,
+    [WORKFLOW_EDGE_TYPE.ACTION_FAILURE_BRANCH]: SmoothStepEdge,
+    [WORKFLOW_EDGE_TYPE.ACTION_FAILURE_SEQUENCE]: SmoothStepEdge,
     [WORKFLOW_EDGE_TYPE.MANUAL_BRANCH]: SmoothStepEdge,
     [WORKFLOW_EDGE_TYPE.MANUAL_SEQUENCE]: SmoothStepEdge,
     [WORKFLOW_EDGE_TYPE.FAILURE_BRANCH]: SmoothStepEdge,
@@ -196,7 +201,11 @@
 
   [data-testid="workflow-flow-canvas"] :global(.workflow-edge--failure_branch),
   [data-testid="workflow-flow-canvas"]
-    :global(.workflow-edge--failure_sequence) {
+    :global(.workflow-edge--failure_sequence),
+  [data-testid="workflow-flow-canvas"]
+    :global(.workflow-edge--action_failure_branch),
+  [data-testid="workflow-flow-canvas"]
+    :global(.workflow-edge--action_failure_sequence) {
     --xy-edge-stroke: var(--ui-status-danger-border);
   }
 

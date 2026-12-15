@@ -20,6 +20,7 @@
   import TimelineManualEntryNode from "./task/TimelineManualEntryNode.svelte";
   import TimelineManualTriggerNode from "./task/TimelineManualTriggerNode.svelte";
   import TimelineMergedEntryNode from "./task/TimelineMergedEntryNode.svelte";
+  import TimelineActionFailureEntryNode from "./task/TimelineActionFailureEntryNode.svelte";
   import TimelineReviewEntryNode from "./task/TimelineReviewEntryNode.svelte";
   import TimelineReviewStepNode from "./task/TimelineReviewStepNode.svelte";
   import TimelineSlackNode from "./task/TimelineSlackNode.svelte";
@@ -40,6 +41,7 @@
     [TIMELINE_NODE_TYPE.REVIEW_STEP]: TimelineReviewStepNode,
     [TIMELINE_NODE_TYPE.CONFLICT_ENTRY]: TimelineConflictEntryNode,
     [TIMELINE_NODE_TYPE.MERGED_ENTRY]: TimelineMergedEntryNode,
+    [TIMELINE_NODE_TYPE.ACTION_FAILURE_ENTRY]: TimelineActionFailureEntryNode,
     [TIMELINE_NODE_TYPE.MANUAL_TRIGGER]: TimelineManualTriggerNode,
     [TIMELINE_NODE_TYPE.MANUAL_ENTRY]: TimelineManualEntryNode,
     [TIMELINE_NODE_TYPE.FAILURE_ENTRY]: TimelineFailureEntryNode,
@@ -55,6 +57,8 @@
     [TIMELINE_EDGE_TYPE.CONFLICT_SEQUENCE]: SmoothStepEdge,
     [TIMELINE_EDGE_TYPE.MERGED_BRANCH]: SmoothStepEdge,
     [TIMELINE_EDGE_TYPE.MERGED_SEQUENCE]: SmoothStepEdge,
+    [TIMELINE_EDGE_TYPE.ACTION_FAILURE_BRANCH]: SmoothStepEdge,
+    [TIMELINE_EDGE_TYPE.ACTION_FAILURE_SEQUENCE]: SmoothStepEdge,
     [TIMELINE_EDGE_TYPE.MANUAL_TRIGGER]: SmoothStepEdge,
     [TIMELINE_EDGE_TYPE.MANUAL_BRANCH]: SmoothStepEdge,
     [TIMELINE_EDGE_TYPE.MANUAL_SEQUENCE]: SmoothStepEdge,
@@ -408,7 +412,11 @@
 
   [data-testid="timeline-flow-canvas"] :global(.timeline-edge--failure_branch),
   [data-testid="timeline-flow-canvas"]
-    :global(.timeline-edge--failure_sequence) {
+    :global(.timeline-edge--failure_sequence),
+  [data-testid="timeline-flow-canvas"]
+    :global(.timeline-edge--action_failure_branch),
+  [data-testid="timeline-flow-canvas"]
+    :global(.timeline-edge--action_failure_sequence) {
     --xy-edge-stroke: var(--ui-status-danger-border);
   }
 

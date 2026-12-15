@@ -146,6 +146,19 @@ describe("blackboardContext", () => {
         invalidOther: "{steps.pr_merged_event.output}",
       },
       {
+        triggerKind: SUB_WORKFLOW_TRIGGER_KIND.ACTION_FAILURE,
+        parentStepIndex: 1,
+        parentKey: "open_pr_1",
+        eventKey: "pr_action_failure_event",
+        expectedFields: [
+          "steps.pr_action_failure_event.workflow",
+          "steps.pr_action_failure_event.status",
+          "steps.pr_action_failure_event.step",
+          "steps.pr_action_failure_event.logs",
+        ],
+        invalidOther: "{steps.pr_action_failure_event.output}",
+      },
+      {
         triggerKind: SUB_WORKFLOW_TRIGGER_KIND.MANUAL,
         parentStepIndex: 1,
         parentKey: "open_pr_1",

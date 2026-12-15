@@ -130,6 +130,7 @@ function tauriMockInitScript(initialSeed) {
       githubRepoByPath: s.githubRepoByPath ?? {},
       projectGithubRepos: s.projectGithubRepos ?? null,
       prTemplatesByProject: s.prTemplatesByProject ?? {},
+      githubWorkflowsByProject: s.githubWorkflowsByProject ?? {},
       remoteBranchesByProject: s.remoteBranchesByProject ?? {},
       localBranchesByProject: s.localBranchesByProject ?? {},
       pullStatusByProject: s.pullStatusByProject ?? {},
@@ -850,6 +851,15 @@ function tauriMockInitScript(initialSeed) {
         throw new Error(`Project ${projectId} not found`);
       }
       return state.prTemplatesByProject[projectId] ?? [];
+    },
+
+    list_project_github_workflows: (args) => {
+      const projectId = args?.projectId;
+      const project = state.projects.find((p) => p.id === projectId);
+      if (!project) {
+        throw new Error(`Project ${projectId} not found`);
+      }
+      return state.githubWorkflowsByProject[projectId] ?? [];
     },
 
     list_project_remote_branches: (args) => {

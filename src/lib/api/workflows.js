@@ -49,6 +49,13 @@ import { invoke } from "@tauri-apps/api/core";
  */
 
 /**
+ * @typedef {Object} ActionFailureSubWorkflowConfig
+ * @property {string[]} [watched_workflows]
+ * @property {boolean} [auto_retry]
+ * @property {WorkflowStepInput[]} [steps]
+ */
+
+/**
  * @typedef {Object} CreatePullRequestStepConfig
  * @property {string | null} [template_path]
  * @property {string} [custom_template]
@@ -62,6 +69,7 @@ import { invoke } from "@tauri-apps/api/core";
  * @property {ManualSubWorkflowConfig[]} [manual_sub_workflows]
  * @property {WorkflowStepInput[]} [conflict_sub_workflow]
  * @property {WorkflowStepInput[]} [merged_sub_workflow]
+ * @property {ActionFailureSubWorkflowConfig | null} [action_failure_sub_workflow]
  */
 
 /**

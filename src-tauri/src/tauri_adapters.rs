@@ -256,6 +256,19 @@ impl WorkflowRepo for TauriWorkflowRepo {
         db::try_insert_pr_merged_step(&conn, task_id, merged, title, subtitle, logs)
     }
 
+    fn try_insert_pr_action_failure_step(
+        &self,
+        task_id: i64,
+        action_failure: crate::workflow_spec::PrActionFailureStepConfig,
+        title: &str,
+        subtitle: Option<&str>,
+        logs: &str,
+    ) -> Result<Option<(i64, db::TaskStep)>, String> {
+        let state = self.app.state::<DbState>();
+        let conn = state.lock("TauriWorkflowRepo::try_insert_pr_action_failure_step")?;
+        db::try_insert_pr_action_failure_step(&conn, task_id, action_failure, title, subtitle, logs)
+    }
+
     fn append_task_step_logs_batch(&self, entries: &[(i64, String, String)]) -> Result<(), String> {
         let state = self.app.state::<DbState>();
         let conn = state.lock("TauriWorkflowRepo::append_task_step_logs_batch")?;
@@ -993,6 +1006,15 @@ impl pr_poller::PrNotificationSink for TauriPrNotificationSink {
         build_tauri_workflow_runner(self.app.clone()).start_pr_merged_sub_workflow(task_id, merged)
     }
 
+    fn trigger_pr_action_failure_sub_workflow(
+        &self,
+        task_id: i64,
+        action_failure: crate::workflow_spec::PrActionFailureStepConfig,
+    ) -> Result<bool, String> {
+        build_tauri_workflow_runner(self.app.clone())
+            .start_pr_action_failure_sub_workflow(task_id, action_failure)
+    }
+
     fn emit_github_credentials_expired(
         &self,
         payload: &github_mcp::GithubCredentialsExpiredPayload,
@@ -1108,6 +1130,36 @@ impl pr_poller::PrPollerRepo for TauriPrPollerRepo {
             )
             .await
             .ok()
+        })
+    }
+
+    fn fetch_action_run_failure_summary<'a>(
+        &'a self,
+        http: &'a reqwest::Client,
+        project_id: i64,
+        request: github_mcp::ActionRunSummaryRequest<'a>,
+        config: &'a pr_poller::GithubApiConfig,
+    ) -> pr_poller::PollerBoxFuture<'a, Result<github_mcp::ActionRunFailureSummary, String>> {
+        let endpoints = pr_poller::github_endpoints_from_config(config);
+        let owner = request.owner.to_string();
+        let repo = request.repo.to_string();
+        let run_id = request.run_id;
+        let run_status = request.run_status.to_string();
+        Box::pin(async move {
+            let db_state = self.app.state::<DbState>();
+            github_mcp::fetch_action_run_failure_summary_with_endpoints(
+                http,
+                &db_state.0,
+                project_id,
+                github_mcp::ActionRunSummaryRequest {
+                    owner: &owner,
+                    repo: &repo,
+                    run_id,
+                    run_status: &run_status,
+                },
+                &endpoints,
+            )
+            .await
         })
     }
 }

@@ -55,6 +55,17 @@ export function hasVisibleMergedSubWorkflow(step) {
   );
 }
 
+/**
+ * Returns whether a create_pull_request step should show its GitHub Action failure sub-workflow branch.
+ * @param {Record<string, any>} step
+ */
+export function hasVisibleActionFailureSubWorkflow(step) {
+  if (!step || step.stepType !== WORKFLOW_STEP_TYPE.CREATE_PULL_REQUEST) {
+    return false;
+  }
+  return Boolean(step.actionFailureSubWorkflow);
+}
+
 export const createPullRequestStep = Object.freeze({
   stepType: WORKFLOW_STEP_TYPE.CREATE_PULL_REQUEST,
   allowInReviewSubWorkflow: false,

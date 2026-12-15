@@ -1,12 +1,14 @@
 use crate::db::{self, PrStatusRecord, TrackedPrTarget};
 use crate::github_mcp;
 use crate::workflow_runner::{
-    find_task_pr_step_conflict_sub_workflow, find_task_pr_step_merged_sub_workflow,
-    find_task_pr_step_sub_workflow, review_step_key,
+    find_task_pr_step_action_failure_sub_workflow, find_task_pr_step_conflict_sub_workflow,
+    find_task_pr_step_merged_sub_workflow, find_task_pr_step_sub_workflow, review_step_key,
 };
 use crate::workflow_spec::{
+    ACTION_FAILURE_STATUS_CANCELLED, ACTION_FAILURE_STATUS_FAILED, PrActionFailureStepConfig,
     PrConflictStepConfig, PrMergedStepConfig, PrReviewComment, PrReviewStepConfig,
-    REVIEW_TYPE_COMMENTS, REVIEW_TYPE_REQUEST_CHANGES, STEP_TYPE_PR_CONFLICT, STEP_TYPE_PR_MERGED,
+    REVIEW_TYPE_COMMENTS, REVIEW_TYPE_REQUEST_CHANGES, STEP_TYPE_PR_ACTION_FAILURE,
+    STEP_TYPE_PR_CONFLICT, STEP_TYPE_PR_MERGED,
 };
 use reqwest::StatusCode;
 use reqwest::header::{
@@ -15,7 +17,7 @@ use reqwest::header::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
@@ -128,6 +130,13 @@ pub trait PrNotificationSink: Send + Sync {
     ) -> Result<bool, String> {
         Ok(false)
     }
+    fn trigger_pr_action_failure_sub_workflow(
+        &self,
+        _task_id: i64,
+        _action_failure: PrActionFailureStepConfig,
+    ) -> Result<bool, String> {
+        Ok(false)
+    }
     fn emit_github_credentials_expired(
         &self,
         _payload: &github_mcp::GithubCredentialsExpiredPayload,
@@ -170,6 +179,20 @@ pub trait PrPollerRepo: Send + Sync {
         _config: &'a GithubApiConfig,
     ) -> PollerBoxFuture<'a, Option<github_mcp::PullRequestDetails>> {
         Box::pin(async { None })
+    }
+    fn fetch_action_run_failure_summary<'a>(
+        &'a self,
+        _http: &'a reqwest::Client,
+        _project_id: i64,
+        _request: github_mcp::ActionRunSummaryRequest<'a>,
+        _config: &'a GithubApiConfig,
+    ) -> PollerBoxFuture<'a, Result<github_mcp::ActionRunFailureSummary, String>> {
+        Box::pin(async {
+            Ok(github_mcp::ActionRunFailureSummary {
+                step: String::new(),
+                logs: String::new(),
+            })
+        })
     }
 }
 
@@ -315,6 +338,8 @@ pub struct PrPollerState {
     latest_head_sha_by_task: Arc<Mutex<HashMap<i64, String>>>,
     triggered_conflict_sha_by_task: Arc<Mutex<HashMap<i64, String>>>,
     triggered_merged_pr_by_task: Arc<Mutex<HashMap<i64, String>>>,
+    retried_action_runs_by_task: Arc<Mutex<HashMap<i64, HashMap<i64, u64>>>>,
+    triggered_action_runs_by_task: Arc<Mutex<HashMap<i64, HashSet<i64>>>>,
 }
 
 impl Default for PrPollerState {
@@ -332,6 +357,45 @@ impl PrPollerState {
             latest_head_sha_by_task: Arc::new(Mutex::new(HashMap::new())),
             triggered_conflict_sha_by_task: Arc::new(Mutex::new(HashMap::new())),
             triggered_merged_pr_by_task: Arc::new(Mutex::new(HashMap::new())),
+            retried_action_runs_by_task: Arc::new(Mutex::new(HashMap::new())),
+            triggered_action_runs_by_task: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+
+    pub fn retried_action_run_attempt(&self, task_id: i64, run_id: i64) -> Option<u64> {
+        self.retried_action_runs_by_task
+            .lock()
+            .ok()
+            .and_then(|guard| {
+                guard
+                    .get(&task_id)
+                    .and_then(|runs| runs.get(&run_id).copied())
+            })
+    }
+
+    pub fn record_retried_action_run(&self, task_id: i64, run_id: i64, run_attempt: u64) {
+        if let Ok(mut guard) = self.retried_action_runs_by_task.lock() {
+            guard
+                .entry(task_id)
+                .or_default()
+                .insert(run_id, run_attempt);
+        }
+    }
+
+    pub fn has_triggered_action_run(&self, task_id: i64, run_id: i64) -> bool {
+        self.triggered_action_runs_by_task
+            .lock()
+            .ok()
+            .is_some_and(|guard| {
+                guard
+                    .get(&task_id)
+                    .is_some_and(|runs| runs.contains(&run_id))
+            })
+    }
+
+    pub fn record_triggered_action_run(&self, task_id: i64, run_id: i64) {
+        if let Ok(mut guard) = self.triggered_action_runs_by_task.lock() {
+            guard.entry(task_id).or_default().insert(run_id);
         }
     }
 
@@ -951,27 +1015,43 @@ pub async fn poll_single_pr(
                         );
                     }
                 }
-                if repo_store
-                    .list_task_steps(target.task_id)
-                    .ok()
-                    .and_then(|steps| find_task_pr_step_sub_workflow(&steps))
-                    .is_some()
-                    && let Ok(reviews_raw) =
-                        fetch_reviews(http, config, &token, &owner, &repo, pull_number).await
-                {
-                    detect_and_trigger_pr_review_sub_workflows(
-                        repo_store,
-                        http,
-                        config,
-                        sink,
-                        &token,
-                        target.task_id,
-                        &owner,
-                        &repo,
-                        pull_number,
-                        &reviews_raw,
-                    )
-                    .await;
+                if let Ok(existing_steps) = repo_store.list_task_steps(target.task_id) {
+                    if find_task_pr_step_sub_workflow(&existing_steps).is_some()
+                        && let Ok(reviews_raw) =
+                            fetch_reviews(http, config, &token, &owner, &repo, pull_number).await
+                    {
+                        detect_and_trigger_pr_review_sub_workflows(
+                            repo_store,
+                            http,
+                            config,
+                            sink,
+                            &token,
+                            target.task_id,
+                            &owner,
+                            &repo,
+                            pull_number,
+                            &reviews_raw,
+                        )
+                        .await;
+                    }
+                    if let Some(sha) = cached.head_sha.as_deref()
+                        && find_task_pr_step_action_failure_sub_workflow(&existing_steps).is_some()
+                    {
+                        detect_and_trigger_pr_action_failure_sub_workflows(
+                            repo_store,
+                            poller_state,
+                            http,
+                            config,
+                            sink,
+                            &token,
+                            target.task_id,
+                            target.project_id,
+                            &owner,
+                            &repo,
+                            sha,
+                        )
+                        .await;
+                    }
                 }
             }
         }
@@ -1243,6 +1323,22 @@ pub async fn poll_single_pr(
                 &repo,
                 pull_number,
                 &reviews_raw,
+            )
+            .await;
+        }
+        if let Some(sha) = next_record.head_sha.as_deref() {
+            detect_and_trigger_pr_action_failure_sub_workflows(
+                repo_store,
+                poller_state,
+                http,
+                config,
+                sink,
+                &token,
+                target.task_id,
+                target.project_id,
+                &owner,
+                &repo,
+                sha,
             )
             .await;
         }
@@ -1643,6 +1739,323 @@ fn detect_and_trigger_pr_merged_sub_workflow(
             eprintln!(
                 "[pr_poller] failed to trigger merged sub-workflow for task {task_id} pr {trimmed_url}: {err}"
             );
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct GithubActionWorkflowRunsResponseDto {
+    workflow_runs: Vec<GithubActionWorkflowRunDto>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct GithubActionWorkflowRunDto {
+    id: i64,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    path: Option<String>,
+    #[serde(default)]
+    status: Option<String>,
+    #[serde(default)]
+    conclusion: Option<String>,
+    #[serde(default)]
+    run_attempt: Option<u64>,
+    #[serde(default)]
+    html_url: Option<String>,
+    #[serde(default)]
+    updated_at: Option<String>,
+}
+
+fn classify_action_run_failure_status(
+    status: Option<&str>,
+    conclusion: Option<&str>,
+) -> Option<&'static str> {
+    let is_completed = status
+        .map(str::trim)
+        .is_some_and(|s| s.eq_ignore_ascii_case("completed"));
+    if !is_completed {
+        return None;
+    }
+    match conclusion
+        .map(str::trim)
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        Some("failure") => Some(ACTION_FAILURE_STATUS_FAILED),
+        Some("cancelled") => Some(ACTION_FAILURE_STATUS_CANCELLED),
+        _ => None,
+    }
+}
+
+fn matches_watched_workflow(
+    run_path: Option<&str>,
+    run_name: Option<&str>,
+    watched_workflows: &[String],
+) -> bool {
+    let normalized_path = run_path
+        .map(|p| p.trim().replace('\\', "/"))
+        .filter(|p| !p.is_empty());
+    let path_filename = normalized_path
+        .as_deref()
+        .and_then(|p| p.rsplit('/').next())
+        .filter(|s| !s.is_empty());
+    let normalized_name = run_name.map(str::trim).filter(|s| !s.is_empty());
+
+    watched_workflows.iter().any(|raw_watched| {
+        let watched = raw_watched.trim().replace('\\', "/");
+        if watched.is_empty() {
+            return false;
+        }
+        if let Some(ref rp) = normalized_path
+            && rp.eq_ignore_ascii_case(&watched)
+        {
+            return true;
+        }
+        if !watched.contains('/')
+            && let Some(fname) = path_filename
+            && fname.eq_ignore_ascii_case(&watched)
+        {
+            return true;
+        }
+        if let Some(rn) = normalized_name
+            && rn.eq_ignore_ascii_case(&watched)
+        {
+            return true;
+        }
+        false
+    })
+}
+
+async fn fetch_action_workflow_runs(
+    http: &reqwest::Client,
+    config: &GithubApiConfig,
+    token: &str,
+    owner: &str,
+    repo: &str,
+    head_sha: &str,
+) -> Result<Vec<GithubActionWorkflowRunDto>, String> {
+    let url = format!(
+        "{}/repos/{owner}/{repo}/actions/runs?head_sha={head_sha}&per_page=100",
+        config.base_url()
+    );
+    let req = http
+        .get(&url)
+        .header(AUTHORIZATION, format!("Bearer {token}"))
+        .header(ACCEPT, "application/vnd.github+json")
+        .header(USER_AGENT, "KlingKrunk")
+        .header("X-GitHub-Api-Version", "2022-11-28");
+    let resp = send_github_request(http, config, req).await?;
+    if !resp.status.is_success() {
+        return Err(format!("HTTP {}", resp.status.as_u16()));
+    }
+    let parsed: GithubActionWorkflowRunsResponseDto =
+        serde_json::from_slice(&resp.body).map_err(|err| {
+            let snippet: String = String::from_utf8_lossy(&resp.body)
+                .chars()
+                .take(240)
+                .collect();
+            eprintln!("[pr_poller] unexpected GitHub actions/runs payload: {err}; raw={snippet}");
+            format!("Invalid GitHub actions/runs payload: {err}")
+        })?;
+    Ok(parsed.workflow_runs)
+}
+
+async fn rerun_failed_workflow_jobs(
+    http: &reqwest::Client,
+    config: &GithubApiConfig,
+    token: &str,
+    owner: &str,
+    repo: &str,
+    run_id: i64,
+) -> Result<(), String> {
+    let url = format!(
+        "{}/repos/{owner}/{repo}/actions/runs/{run_id}/rerun-failed-jobs",
+        config.base_url()
+    );
+    let req = http
+        .post(&url)
+        .header(AUTHORIZATION, format!("Bearer {token}"))
+        .header(ACCEPT, "application/vnd.github+json")
+        .header(USER_AGENT, "KlingKrunk")
+        .header("X-GitHub-Api-Version", "2022-11-28");
+    let resp = send_github_request(http, config, req).await?;
+    if !resp.status.is_success() {
+        return Err(format!("HTTP {}", resp.status.as_u16()));
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn detect_and_trigger_pr_action_failure_sub_workflows(
+    repo_store: &dyn PrPollerRepo,
+    poller_state: &PrPollerState,
+    http: &reqwest::Client,
+    config: &GithubApiConfig,
+    sink: &dyn PrNotificationSink,
+    token: &str,
+    task_id: i64,
+    project_id: i64,
+    owner: &str,
+    repo: &str,
+    head_sha: &str,
+) {
+    let trimmed_sha = head_sha.trim();
+    if trimmed_sha.is_empty() {
+        return;
+    }
+
+    let existing_steps = match repo_store.list_task_steps(task_id) {
+        Ok(steps) => steps,
+        Err(err) => {
+            eprintln!("[pr_poller] failed to list task steps for task {task_id}: {err}");
+            return;
+        }
+    };
+    let Some((parent_step_key, af_cfg)) =
+        find_task_pr_step_action_failure_sub_workflow(&existing_steps)
+    else {
+        return;
+    };
+
+    let runs = match fetch_action_workflow_runs(http, config, token, owner, repo, trimmed_sha).await
+    {
+        Ok(list) => list,
+        Err(err) => {
+            eprintln!(
+                "[pr_poller] failed to fetch GitHub Actions runs for task {task_id} sha {trimmed_sha}: {err}"
+            );
+            return;
+        }
+    };
+
+    let recorded_run_ids: HashSet<i64> = existing_steps
+        .iter()
+        .filter(|s| s.step_type == STEP_TYPE_PR_ACTION_FAILURE)
+        .filter_map(|s| s.config_json.as_deref())
+        .filter_map(|raw| serde_json::from_str::<PrActionFailureStepConfig>(raw).ok())
+        .map(|cfg| cfg.github_run_id)
+        .collect();
+
+    let mut candidates: Vec<(GithubActionWorkflowRunDto, &'static str)> = runs
+        .into_iter()
+        .filter_map(|run| {
+            let status = classify_action_run_failure_status(
+                run.status.as_deref(),
+                run.conclusion.as_deref(),
+            )?;
+            if !matches_watched_workflow(
+                run.path.as_deref(),
+                run.name.as_deref(),
+                &af_cfg.watched_workflows,
+            ) {
+                return None;
+            }
+            if recorded_run_ids.contains(&run.id)
+                || poller_state.has_triggered_action_run(task_id, run.id)
+            {
+                poller_state.record_triggered_action_run(task_id, run.id);
+                return None;
+            }
+            Some((run, status))
+        })
+        .collect();
+
+    candidates.sort_by_key(|(run, _)| run.id);
+
+    for (run, failure_status) in candidates {
+        let run_attempt = run.run_attempt.unwrap_or(1).max(1);
+
+        if af_cfg.auto_retry {
+            if let Some(prev_attempt) = poller_state.retried_action_run_attempt(task_id, run.id) {
+                if run_attempt <= prev_attempt {
+                    // Still observing the pre-retry completed run before GitHub updates run_attempt.
+                    continue;
+                }
+            } else if failure_status == ACTION_FAILURE_STATUS_FAILED && run_attempt <= 1 {
+                match rerun_failed_workflow_jobs(http, config, token, owner, repo, run.id).await {
+                    Ok(()) => {
+                        poller_state.record_retried_action_run(task_id, run.id, run_attempt);
+                        continue;
+                    }
+                    Err(err) => {
+                        eprintln!(
+                            "[pr_poller] failed to re-run GitHub Action run {} for task {task_id}: {err}",
+                            run.id
+                        );
+                        continue;
+                    }
+                }
+            }
+        }
+
+        let summary = match repo_store
+            .fetch_action_run_failure_summary(
+                http,
+                project_id,
+                github_mcp::ActionRunSummaryRequest {
+                    owner,
+                    repo,
+                    run_id: run.id,
+                    run_status: failure_status,
+                },
+                config,
+            )
+            .await
+        {
+            Ok(summary) => summary,
+            Err(err) => {
+                eprintln!(
+                    "[pr_poller] failed to fetch GitHub MCP failure summary for task {task_id} run {}: {err}",
+                    run.id
+                );
+                github_mcp::ActionRunFailureSummary {
+                    step: String::new(),
+                    logs: String::new(),
+                }
+            }
+        };
+
+        let workflow_path = run.path.unwrap_or_default().trim().to_string();
+        let workflow_name = run
+            .name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+            .unwrap_or_else(|| {
+                workflow_path
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or("Workflow")
+                    .to_string()
+            });
+
+        let cfg = PrActionFailureStepConfig {
+            parent_step_key: parent_step_key.clone(),
+            action_failure_run_id: 0,
+            github_run_id: run.id,
+            run_attempt,
+            workflow: workflow_name,
+            workflow_path,
+            status: failure_status.to_string(),
+            step: summary.step,
+            logs: summary.logs,
+            html_url: run.html_url,
+            completed_at: run.updated_at,
+        };
+
+        match sink.trigger_pr_action_failure_sub_workflow(task_id, cfg) {
+            Ok(true) => {
+                poller_state.record_triggered_action_run(task_id, run.id);
+            }
+            Ok(false) => {}
+            Err(err) => {
+                eprintln!(
+                    "[pr_poller] failed to trigger action failure sub-workflow for task {task_id} run {}: {err}",
+                    run.id
+                );
+            }
         }
     }
 }
@@ -3928,6 +4341,7 @@ mod tests {
             manual_sub_workflows: Vec::new(),
             conflict_sub_workflow: Vec::new(),
             merged_sub_workflow: Vec::new(),
+            action_failure_sub_workflow: None,
         };
         db::upsert_task_step_with_config(
             &conn,
@@ -4612,6 +5026,7 @@ mod tests {
                 failure_sub_workflow: Vec::new(),
             }],
             merged_sub_workflow: Vec::new(),
+            action_failure_sub_workflow: None,
         };
         db::upsert_task_step_with_config(
             &conn,
@@ -4869,5 +5284,444 @@ mod tests {
             .await;
         });
         assert_eq!(sink.triggered.lock().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn watched_workflow_filtering_matches_path_filename_or_name_case_insensitively() {
+        let watched = vec![
+            ".github/workflows/ci.yml".to_string(),
+            "lint.yaml".to_string(),
+            "Deploy Preview".to_string(),
+        ];
+        assert!(matches_watched_workflow(
+            Some(".github/workflows/CI.yml"),
+            Some("CI"),
+            &watched
+        ));
+        assert!(matches_watched_workflow(
+            Some(".github/workflows/lint.yaml"),
+            Some("Lint"),
+            &watched
+        ));
+        assert!(matches_watched_workflow(
+            Some(".github/workflows/deploy.yml"),
+            Some("Deploy Preview"),
+            &watched
+        ));
+        assert!(!matches_watched_workflow(
+            Some(".github/workflows/release.yml"),
+            Some("Release"),
+            &watched
+        ));
+        assert_eq!(
+            classify_action_run_failure_status(Some("completed"), Some("failure")),
+            Some("failed")
+        );
+        assert_eq!(
+            classify_action_run_failure_status(Some("completed"), Some("cancelled")),
+            Some("cancelled")
+        );
+        assert_eq!(
+            classify_action_run_failure_status(Some("in_progress"), Some("failure")),
+            None
+        );
+        assert_eq!(
+            classify_action_run_failure_status(Some("completed"), Some("success")),
+            None
+        );
+    }
+
+    #[test]
+    fn pr_action_failure_poller_filters_auto_retries_once_and_triggers_sub_workflow() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        #[derive(Clone, Copy)]
+        enum Mode {
+            InitialFailures,
+            AfterRerunCompletedFailure,
+        }
+
+        struct ActionFailurePollerRepo {
+            conn: Arc<Mutex<rusqlite::Connection>>,
+            summary_calls: Arc<AtomicUsize>,
+        }
+
+        impl PrPollerRepo for ActionFailurePollerRepo {
+            fn list_tracked_open_prs(&self) -> Result<Vec<TrackedPrTarget>, String> {
+                let conn = self.conn.lock().unwrap();
+                db::list_tracked_open_prs(&conn).map_err(|e| e.to_string())
+            }
+            fn upsert_pr_status_cache(
+                &self,
+                record: &PrStatusRecord,
+            ) -> Result<PrStatusRecord, String> {
+                let conn = self.conn.lock().unwrap();
+                db::upsert_pr_status_cache(&conn, record)
+            }
+            fn get_task(&self, task_id: i64) -> Result<Option<db::Task>, String> {
+                let conn = self.conn.lock().unwrap();
+                db::get_task(&conn, task_id).map_err(|e| e.to_string())
+            }
+            fn list_task_steps(&self, task_id: i64) -> Result<Vec<db::TaskStep>, String> {
+                let conn = self.conn.lock().unwrap();
+                db::list_task_steps(&conn, task_id).map_err(|e| e.to_string())
+            }
+            fn get_notification_context(
+                &self,
+                _task_id: i64,
+                _for_merged: bool,
+            ) -> Option<(bool, Option<String>)> {
+                Some((false, None))
+            }
+            fn get_project_github_token<'a>(
+                &'a self,
+                _http: &'a reqwest::Client,
+                _project_id: i64,
+                _config: &'a GithubApiConfig,
+            ) -> PollerBoxFuture<'a, Result<Option<String>, String>> {
+                Box::pin(async { Ok(Some("ghu_test".to_string())) })
+            }
+            fn fetch_action_run_failure_summary<'a>(
+                &'a self,
+                _http: &'a reqwest::Client,
+                _project_id: i64,
+                request: github_mcp::ActionRunSummaryRequest<'a>,
+                _config: &'a GithubApiConfig,
+            ) -> PollerBoxFuture<'a, Result<github_mcp::ActionRunFailureSummary, String>>
+            {
+                self.summary_calls.fetch_add(1, Ordering::SeqCst);
+                let run_id = request.run_id;
+                let step = if request.run_status == "cancelled" {
+                    "Wait for approval".to_string()
+                } else {
+                    format!("Run tests ({run_id})")
+                };
+                Box::pin(async move {
+                    Ok(github_mcp::ActionRunFailureSummary {
+                        step,
+                        logs: format!("logs for {run_id}"),
+                    })
+                })
+            }
+        }
+
+        struct ActionFailureSink {
+            triggered: Mutex<Vec<(i64, PrActionFailureStepConfig)>>,
+        }
+
+        impl PrNotificationSink for ActionFailureSink {
+            fn emit_poll_status(&self, _payload: &PrPollStatusPayload) {}
+            fn emit_pr_updated(&self, _payload: &PrUpdatedPayload) {}
+            fn notify_pr_ready(&self, _: i64, _: &str, _: &str, _: &str, _: &str) {}
+            fn notify_pr_merged(&self, _: i64, _: &str, _: &str, _: &str, _: &str) {}
+            fn trigger_pr_action_failure_sub_workflow(
+                &self,
+                task_id: i64,
+                action_failure: PrActionFailureStepConfig,
+            ) -> Result<bool, String> {
+                self.triggered
+                    .lock()
+                    .unwrap()
+                    .push((task_id, action_failure));
+                Ok(true)
+            }
+        }
+
+        let dir = crate::test_support::tempdir().unwrap();
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        db::init_schema(&conn).unwrap();
+        let project = db::add_project(&conn, dir.path().to_str().unwrap()).unwrap();
+        let task = db::create_task(
+            &conn,
+            &db::NewTask {
+                project_id: project.id,
+                issue_provider: "github",
+                issue_repo: Some("acme/web"),
+                issue_key: "GH-173",
+                issue_summary: "Action failure test",
+                issue_status: None,
+                issue_priority: None,
+                issue_type: None,
+                issue_assignee: None,
+                issue_description: "",
+                issue_url: None,
+                worktree_name: "gh-173",
+                worktree_path: dir.path().to_str().unwrap(),
+                additional_context: None,
+            },
+        )
+        .unwrap();
+        db::update_task_pr_url(&conn, task.id, "https://github.com/acme/web/pull/173").unwrap();
+
+        let seed_pr_step = |conn: &rusqlite::Connection, auto_retry: bool| {
+            let pr_cfg = crate::workflow_spec::CreatePullRequestStepConfig {
+                template_path: None,
+                custom_template: "Body".to_string(),
+                prompt: "Write PR".to_string(),
+                agent: "local".to_string(),
+                model: None,
+                effort: None,
+                base_branch: Some("main".to_string()),
+                draft: false,
+                review_sub_workflow: Vec::new(),
+                manual_sub_workflows: Vec::new(),
+                conflict_sub_workflow: Vec::new(),
+                merged_sub_workflow: Vec::new(),
+                action_failure_sub_workflow: Some(
+                    crate::workflow_spec::ActionFailureSubWorkflowConfig {
+                        watched_workflows: vec![".github/workflows/ci.yml".to_string()],
+                        auto_retry,
+                        steps: vec![crate::workflow_spec::WorkflowStepInput {
+                            step_type: "script".to_string(),
+                            label: Some("Handle Failure".to_string()),
+                            command: "echo fix".to_string(),
+                            config: None,
+                            github_config: None,
+                            commit_push_config: None,
+                            create_pr_config: None,
+                            update_pr_description_config: None,
+                            js_script_config: None,
+                            js_install_config: None,
+                            makefile_config: None,
+                            slack_notification: None,
+                            issue_update: None,
+                            retry_limit: None,
+                            failure_sub_workflow: Vec::new(),
+                        }],
+                    },
+                ),
+            };
+            db::upsert_task_step_with_config(
+                conn,
+                task.id,
+                "workflow_step_1",
+                "create_pull_request",
+                "Create PR",
+                "completed",
+                Some("https://github.com/acme/web/pull/173"),
+                "",
+                Some(&serde_json::to_string(&pr_cfg).unwrap()),
+                true,
+                true,
+            )
+            .unwrap();
+        };
+
+        seed_pr_step(&conn, true);
+
+        let mode = Arc::new(Mutex::new(Mode::InitialFailures));
+        let rerun_calls = Arc::new(Mutex::new(Vec::<i64>::new()));
+        let mode_ref = mode.clone();
+        let rerun_calls_ref = rerun_calls.clone();
+
+        let local_sender: LocalHttpSender = Arc::new(move |req: reqwest::Request| {
+            let path = req.url().path().to_string();
+            let method = req.method().clone();
+            let current_mode = *mode_ref.lock().unwrap();
+            if method == reqwest::Method::POST && path.ends_with("/rerun-failed-jobs") {
+                let run_id: i64 = path
+                    .split('/')
+                    .rev()
+                    .nth(1)
+                    .and_then(|s| s.parse().ok())
+                    .unwrap();
+                rerun_calls_ref.lock().unwrap().push(run_id);
+                return Ok(json_response(StatusCode::CREATED, vec![], json!({})));
+            }
+            if path.ends_with("/pulls/173") {
+                return Ok(json_response(
+                    StatusCode::OK,
+                    vec![],
+                    json!({
+                        "state": "open",
+                        "merged": false,
+                        "draft": false,
+                        "mergeable": true,
+                        "title": "PR 173",
+                        "head": { "sha": "sha-173", "ref": "gh-173" },
+                        "base": { "ref": "main" },
+                        "requested_reviewers": []
+                    }),
+                ));
+            }
+            if path.ends_with("/pulls/173/reviews") {
+                return Ok(json_response(StatusCode::OK, vec![], json!([])));
+            }
+            if path.ends_with("/check-runs") {
+                return Ok(json_response(
+                    StatusCode::OK,
+                    vec![],
+                    json!({ "check_runs": [] }),
+                ));
+            }
+            if path.ends_with("/actions/runs") {
+                let runs = match current_mode {
+                    Mode::InitialFailures => json!({
+                        "workflow_runs": [
+                            {
+                                "id": 100,
+                                "name": "CI",
+                                "path": ".github/workflows/ci.yml",
+                                "status": "completed",
+                                "conclusion": "failure",
+                                "run_attempt": 1,
+                                "html_url": "https://github.com/acme/web/actions/runs/100"
+                            },
+                            {
+                                "id": 101,
+                                "name": "Unwatched Lint",
+                                "path": ".github/workflows/lint.yml",
+                                "status": "completed",
+                                "conclusion": "failure",
+                                "run_attempt": 1
+                            },
+                            {
+                                "id": 102,
+                                "name": "CI",
+                                "path": ".github/workflows/ci.yml",
+                                "status": "completed",
+                                "conclusion": "cancelled",
+                                "run_attempt": 1,
+                                "html_url": "https://github.com/acme/web/actions/runs/102"
+                            }
+                        ]
+                    }),
+                    Mode::AfterRerunCompletedFailure => json!({
+                        "workflow_runs": [
+                            {
+                                "id": 100,
+                                "name": "CI",
+                                "path": ".github/workflows/ci.yml",
+                                "status": "completed",
+                                "conclusion": "failure",
+                                "run_attempt": 2,
+                                "html_url": "https://github.com/acme/web/actions/runs/100"
+                            },
+                            {
+                                "id": 102,
+                                "name": "CI",
+                                "path": ".github/workflows/ci.yml",
+                                "status": "completed",
+                                "conclusion": "cancelled",
+                                "run_attempt": 1
+                            }
+                        ]
+                    }),
+                };
+                return Ok(json_response(StatusCode::OK, vec![], runs));
+            }
+            panic!("unexpected request: {method} {path}");
+        });
+
+        let summary_calls = Arc::new(AtomicUsize::new(0));
+        let repo = ActionFailurePollerRepo {
+            conn: Arc::new(Mutex::new(conn)),
+            summary_calls,
+        };
+        let sink = ActionFailureSink {
+            triggered: Mutex::new(Vec::new()),
+        };
+        let poller = PrPollerState::new();
+        let http = reqwest::Client::new();
+        let config = GithubApiConfig::with_local_sender("http://mock.github.local", local_sender);
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let mut last_polled: Option<u64> = None;
+
+        rt.block_on(async {
+            // 1. Auto-retry = true: failed watched run 100 is re-run once (and NOT triggered yet);
+            //    unwatched run 101 is ignored; cancelled watched run 102 triggers immediately.
+            poll_cycle_with_stagger(
+                &repo,
+                &http,
+                &config,
+                &poller,
+                &sink,
+                &mut last_polled,
+                Duration::ZERO,
+            )
+            .await;
+
+            assert_eq!(*rerun_calls.lock().unwrap(), vec![100]);
+            {
+                let triggered = sink.triggered.lock().unwrap();
+                assert_eq!(triggered.len(), 1);
+                assert_eq!(triggered[0].1.github_run_id, 102);
+                assert_eq!(triggered[0].1.status, "cancelled");
+                assert_eq!(triggered[0].1.step, "Wait for approval");
+            }
+
+            // 2. While run 100 still shows run_attempt = 1 (pre-retry state), do NOT re-run again or trigger.
+            poll_cycle_with_stagger(
+                &repo,
+                &http,
+                &config,
+                &poller,
+                &sink,
+                &mut last_polled,
+                Duration::ZERO,
+            )
+            .await;
+            assert_eq!(*rerun_calls.lock().unwrap(), vec![100]);
+            assert_eq!(sink.triggered.lock().unwrap().len(), 1);
+
+            // 3. Re-run finishes with run_attempt = 2 and conclusion = failure -> triggers sub-workflow once.
+            *mode.lock().unwrap() = Mode::AfterRerunCompletedFailure;
+            poll_cycle_with_stagger(
+                &repo,
+                &http,
+                &config,
+                &poller,
+                &sink,
+                &mut last_polled,
+                Duration::ZERO,
+            )
+            .await;
+            assert_eq!(*rerun_calls.lock().unwrap(), vec![100]);
+            {
+                let triggered = sink.triggered.lock().unwrap();
+                assert_eq!(triggered.len(), 2);
+                assert_eq!(triggered[1].1.github_run_id, 100);
+                assert_eq!(triggered[1].1.workflow, "CI");
+                assert_eq!(triggered[1].1.status, "failed");
+                assert_eq!(triggered[1].1.step, "Run tests (100)");
+                assert_eq!(triggered[1].1.logs, "logs for 100");
+            }
+
+            // 4. Subsequent poll for same run 100 does not trigger again.
+            poll_cycle_with_stagger(
+                &repo,
+                &http,
+                &config,
+                &poller,
+                &sink,
+                &mut last_polled,
+                Duration::ZERO,
+            )
+            .await;
+            assert_eq!(sink.triggered.lock().unwrap().len(), 2);
+        });
+
+        // 5. Auto-retry = false skips rerun-failed-jobs and triggers immediately on first failure.
+        {
+            let guard = repo.conn.lock().unwrap();
+            seed_pr_step(&guard, false);
+        }
+        *mode.lock().unwrap() = Mode::InitialFailures;
+        rerun_calls.lock().unwrap().clear();
+        sink.triggered.lock().unwrap().clear();
+        let poller_no_retry = PrPollerState::new();
+        rt.block_on(poll_cycle_with_stagger(
+            &repo,
+            &http,
+            &config,
+            &poller_no_retry,
+            &sink,
+            &mut last_polled,
+            Duration::ZERO,
+        ));
+        assert!(rerun_calls.lock().unwrap().is_empty());
+        assert_eq!(sink.triggered.lock().unwrap().len(), 2);
+        assert_eq!(sink.triggered.lock().unwrap()[0].1.github_run_id, 100);
+        assert_eq!(sink.triggered.lock().unwrap()[1].1.github_run_id, 102);
     }
 }

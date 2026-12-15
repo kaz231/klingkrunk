@@ -6,6 +6,7 @@ import {
 import { BADGE_VARIANT } from "../ui/components/Badge.svelte";
 import {
   createWorkflowStep,
+  makeActionFailureSubWorkflow,
   makeIssueUpdate,
   makeManualSubWorkflow,
   makeSlackNotification,
@@ -16,6 +17,7 @@ import {
 } from "./stepSchema.js";
 import {
   buildStepAddOptions,
+  hasVisibleActionFailureSubWorkflow,
   hasVisibleConflictSubWorkflow,
   hasVisibleFailureSubWorkflow,
   hasVisibleMergedSubWorkflow,
@@ -27,6 +29,7 @@ import {
 } from "./steps/index.js";
 
 export {
+  hasVisibleActionFailureSubWorkflow,
   hasVisibleConflictSubWorkflow,
   hasVisibleFailureSubWorkflow,
   hasVisibleMergedSubWorkflow,
@@ -50,6 +53,7 @@ export const WORKFLOW_NODE_TYPE = Object.freeze({
   REVIEW_TRIGGER: "workflow_review_trigger",
   CONFLICT_TRIGGER: "workflow_conflict_trigger",
   MERGED_TRIGGER: "workflow_merged_trigger",
+  ACTION_FAILURE_TRIGGER: "workflow_action_failure_trigger",
   MANUAL_TRIGGER: "workflow_manual_trigger",
   FAILURE_TRIGGER: "workflow_failure_trigger",
   ADD_NODE: "workflow_add",
@@ -64,6 +68,8 @@ export const WORKFLOW_EDGE_TYPE = Object.freeze({
   CONFLICT_SEQUENCE: "conflict_sequence",
   MERGED_BRANCH: "merged_branch",
   MERGED_SEQUENCE: "merged_sequence",
+  ACTION_FAILURE_BRANCH: "action_failure_branch",
+  ACTION_FAILURE_SEQUENCE: "action_failure_sequence",
   MANUAL_BRANCH: "manual_branch",
   MANUAL_SEQUENCE: "manual_sequence",
   FAILURE_BRANCH: "failure_branch",
@@ -95,6 +101,8 @@ export const SELECTED_NODE_KIND = Object.freeze({
   CONFLICT_STEP: "conflict_step",
   MERGED_TRIGGER: "merged_trigger",
   MERGED_STEP: "merged_step",
+  ACTION_FAILURE_TRIGGER: "action_failure_trigger",
+  ACTION_FAILURE_STEP: "action_failure_step",
   MANUAL_TRIGGER: "manual_trigger",
   MANUAL_STEP: "manual_step",
   FAILURE_TRIGGER: "failure_trigger",
@@ -112,6 +120,7 @@ export const ADD_TARGET_KIND = Object.freeze({
   REVIEW_END: "review_end",
   CONFLICT_END: "conflict_end",
   MERGED_END: "merged_end",
+  ACTION_FAILURE_END: "action_failure_end",
   MANUAL_END: "manual_end",
   FAILURE_END: "failure_end",
 });
@@ -121,6 +130,7 @@ export const ADD_ELEMENT_KIND = Object.freeze({
   REVIEW_STEP: "review_step",
   CONFLICT_STEP: "conflict_step",
   MERGED_STEP: "merged_step",
+  ACTION_FAILURE_STEP: "action_failure_step",
   MANUAL_STEP: "manual_step",
   FAILURE_STEP: "failure_step",
   SLACK_NOTIFICATION: "slack_notification",
@@ -128,6 +138,7 @@ export const ADD_ELEMENT_KIND = Object.freeze({
   REVIEW_SUB_WORKFLOW: "review_sub_workflow",
   CONFLICT_SUB_WORKFLOW: "conflict_sub_workflow",
   MERGED_SUB_WORKFLOW: "merged_sub_workflow",
+  ACTION_FAILURE_SUB_WORKFLOW: "action_failure_sub_workflow",
   MANUAL_SUB_WORKFLOW: "manual_sub_workflow",
   FAILURE_SUB_WORKFLOW: "failure_sub_workflow",
 });
@@ -161,6 +172,8 @@ const HORIZONTAL_EDGE_TYPES = new Set([
   WORKFLOW_EDGE_TYPE.CONFLICT_SEQUENCE,
   WORKFLOW_EDGE_TYPE.MERGED_BRANCH,
   WORKFLOW_EDGE_TYPE.MERGED_SEQUENCE,
+  WORKFLOW_EDGE_TYPE.ACTION_FAILURE_BRANCH,
+  WORKFLOW_EDGE_TYPE.ACTION_FAILURE_SEQUENCE,
   WORKFLOW_EDGE_TYPE.MANUAL_BRANCH,
   WORKFLOW_EDGE_TYPE.MANUAL_SEQUENCE,
   WORKFLOW_EDGE_TYPE.FAILURE_BRANCH,
@@ -239,6 +252,24 @@ export function mergedStepNodeId(parentLocalKey, subLocalKey) {
 /** @param {string | number} parentLocalKey */
 export function addMergedNodeId(parentLocalKey) {
   return `add:merged:${parentLocalKey}`;
+}
+
+/** @param {string | number} localKey */
+export function actionFailureTriggerNodeId(localKey) {
+  return `action_failure_trigger:${localKey}`;
+}
+
+/**
+ * @param {string | number} parentLocalKey
+ * @param {string | number} subLocalKey
+ */
+export function actionFailureStepNodeId(parentLocalKey, subLocalKey) {
+  return `action_failure_step:${parentLocalKey}:${subLocalKey}`;
+}
+
+/** @param {string | number} parentLocalKey */
+export function addActionFailureNodeId(parentLocalKey) {
+  return `add:action_failure:${parentLocalKey}`;
 }
 
 /**
@@ -624,6 +655,35 @@ export function buildWorkflowGraph({
             },
           ]
         : []),
+      ...(hasVisibleActionFailureSubWorkflow(step)
+        ? [
+            {
+              subSteps: Array.isArray(step.actionFailureSubWorkflow?.steps)
+                ? step.actionFailureSubWorkflow.steps
+                : [],
+              triggerId: actionFailureTriggerNodeId(step.localKey),
+              triggerType: WORKFLOW_NODE_TYPE.ACTION_FAILURE_TRIGGER,
+              branchEdgeType: WORKFLOW_EDGE_TYPE.ACTION_FAILURE_BRANCH,
+              sequenceEdgeType: WORKFLOW_EDGE_TYPE.ACTION_FAILURE_SEQUENCE,
+              stepIdFn: /** @param {string} subKey */ (subKey) =>
+                actionFailureStepNodeId(step.localKey, subKey),
+              badgePrefix: "A",
+              isConflictSubWorkflow: false,
+              isMergedSubWorkflow: false,
+              isActionFailureSubWorkflow: true,
+              extraTriggerData: {
+                watchedCount: (
+                  step.actionFailureSubWorkflow?.watchedWorkflows ?? []
+                ).length,
+                autoRetry: Boolean(step.actionFailureSubWorkflow?.autoRetry),
+              },
+              addId: addActionFailureNodeId(step.localKey),
+              addTargetKind: ADD_TARGET_KIND.ACTION_FAILURE_END,
+              addAriaLabel: `Add GitHub Action failure sub-workflow step to ${summary.title}`,
+              addTestId: "workflow-add-node-action-failure",
+            },
+          ]
+        : []),
     ];
 
     for (const spec of branchSpecs) {
@@ -638,6 +698,7 @@ export function buildWorkflowGraph({
           parentLocalKey: step.localKey,
           parentStepIndex: i,
           subStepCount: subSteps.length,
+          ...(spec.extraTriggerData ?? {}),
         },
       });
       edges.push(
@@ -672,6 +733,9 @@ export function buildWorkflowGraph({
             isSubWorkflow: true,
             isConflictSubWorkflow: Boolean(spec.isConflictSubWorkflow),
             isMergedSubWorkflow: Boolean(spec.isMergedSubWorkflow),
+            isActionFailureSubWorkflow: Boolean(
+              spec.isActionFailureSubWorkflow,
+            ),
             parentLocalKey: step.localKey,
             summary: subSummary,
           },
@@ -1287,6 +1351,24 @@ export function getAddableOptionsForTarget({
     };
   }
 
+  if (target.kind === ADD_TARGET_KIND.ACTION_FAILURE_END) {
+    const parentStep = steps.find((s) => s.localKey === target.parentLocalKey);
+    const parentTitle = parentStep
+      ? summarizeWorkflowStep(parentStep, { project, context }).title
+      : "Pull Request";
+    return {
+      title: "Add GitHub Action Failure Sub-Workflow Step",
+      description: `Choose a step to run when a watched GitHub Action fails or is cancelled on "${parentTitle}".`,
+      stepOptions: buildStepOptions({
+        includeCreatePr: false,
+        project,
+        context,
+        kind: ADD_ELEMENT_KIND.ACTION_FAILURE_STEP,
+      }),
+      attachmentOptions: [],
+    };
+  }
+
   if (target.kind === ADD_TARGET_KIND.MANUAL_END) {
     const parentStep = steps.find((s) => s.localKey === target.parentLocalKey);
     /** @type {Array<Record<string, any>>} */
@@ -1408,6 +1490,20 @@ export function getAddableOptionsForTarget({
         description:
           "Run a sub-workflow branch once when the pull request is merged.",
         badgeVariant: BADGE_VARIANT.SUCCESS,
+      });
+    }
+
+    if (
+      step.stepType === WORKFLOW_STEP_TYPE.CREATE_PULL_REQUEST &&
+      !hasVisibleActionFailureSubWorkflow(step)
+    ) {
+      attachmentOptions.push({
+        id: "attach:action_failure_sub_workflow",
+        kind: ADD_ELEMENT_KIND.ACTION_FAILURE_SUB_WORKFLOW,
+        label: "GitHub Action Failure Sub-Workflow",
+        description:
+          "Run a sub-workflow branch when a watched GitHub Action fails or is cancelled.",
+        badgeVariant: BADGE_VARIANT.DANGER,
       });
     }
 
@@ -1561,6 +1657,37 @@ export function applyAddOption({ steps = [], target, option, context = {} }) {
     };
   }
 
+  if (option.kind === ADD_ELEMENT_KIND.ACTION_FAILURE_STEP) {
+    if (
+      option.stepType === WORKFLOW_STEP_TYPE.CREATE_PULL_REQUEST ||
+      option.stepType === WORKFLOW_STEP_TYPE.ISSUE_UPDATE
+    ) {
+      return { steps: safeSteps, selectedNodeId: null };
+    }
+    const parentIdx = safeSteps.findIndex(
+      (s) => s.localKey === target.parentLocalKey,
+    );
+    if (parentIdx < 0) return { steps: safeSteps, selectedNodeId: null };
+    const parent = safeSteps[parentIdx];
+    const currentAf =
+      parent.actionFailureSubWorkflow ?? makeActionFailureSubWorkflow();
+    const newSubStep = createWorkflowStep(option.stepType, context);
+    safeSteps[parentIdx] = {
+      ...parent,
+      actionFailureSubWorkflow: {
+        ...currentAf,
+        steps: [...(currentAf.steps ?? []), newSubStep],
+      },
+    };
+    return {
+      steps: safeSteps,
+      selectedNodeId: actionFailureStepNodeId(
+        parent.localKey,
+        newSubStep.localKey,
+      ),
+    };
+  }
+
   if (option.kind === ADD_ELEMENT_KIND.MANUAL_STEP) {
     if (
       option.stepType === WORKFLOW_STEP_TYPE.CREATE_PULL_REQUEST ||
@@ -1693,6 +1820,21 @@ export function applyAddOption({ steps = [], target, option, context = {} }) {
       return {
         steps: safeSteps,
         selectedNodeId: mergedTriggerNodeId(step.localKey),
+      };
+    }
+
+    if (
+      option.kind === ADD_ELEMENT_KIND.ACTION_FAILURE_SUB_WORKFLOW &&
+      step.stepType === WORKFLOW_STEP_TYPE.CREATE_PULL_REQUEST
+    ) {
+      safeSteps[idx] = {
+        ...step,
+        actionFailureSubWorkflow:
+          step.actionFailureSubWorkflow ?? makeActionFailureSubWorkflow(),
+      };
+      return {
+        steps: safeSteps,
+        selectedNodeId: actionFailureTriggerNodeId(step.localKey),
       };
     }
 
@@ -1954,6 +2096,69 @@ export function resolveSelectedNode(form, selectedNodeId) {
       }
     }
 
+    if (
+      hasVisibleActionFailureSubWorkflow(step) &&
+      selectedNodeId === actionFailureTriggerNodeId(step.localKey)
+    ) {
+      return {
+        kind: SELECTED_NODE_KIND.ACTION_FAILURE_TRIGGER,
+        nodeId: selectedNodeId,
+        step,
+        index: i,
+      };
+    }
+    const actionFailureSteps = Array.isArray(
+      step.actionFailureSubWorkflow?.steps,
+    )
+      ? step.actionFailureSubWorkflow.steps
+      : [];
+    for (let j = 0; j < actionFailureSteps.length; j += 1) {
+      const subStep = actionFailureSteps[j];
+      if (
+        selectedNodeId ===
+        actionFailureStepNodeId(step.localKey, subStep.localKey)
+      ) {
+        return {
+          kind: SELECTED_NODE_KIND.ACTION_FAILURE_STEP,
+          nodeId: selectedNodeId,
+          parentStep: step,
+          parentIndex: i,
+          step: subStep,
+          index: j,
+        };
+      }
+      if (
+        subStep.slackNotification &&
+        selectedNodeId === slackNodeId(subStep.localKey)
+      ) {
+        return {
+          kind: SELECTED_NODE_KIND.SLACK,
+          nodeId: selectedNodeId,
+          parentStep: step,
+          parentIndex: i,
+          isActionFailureSubWorkflow: true,
+          step: subStep,
+          index: j,
+          subStepIndex: j,
+        };
+      }
+      if (
+        subStep.issueUpdate &&
+        selectedNodeId === issueUpdateNodeId(subStep.localKey)
+      ) {
+        return {
+          kind: SELECTED_NODE_KIND.ISSUE_UPDATE,
+          nodeId: selectedNodeId,
+          parentStep: step,
+          parentIndex: i,
+          isActionFailureSubWorkflow: true,
+          step: subStep,
+          index: j,
+          subStepIndex: j,
+        };
+      }
+    }
+
     const manualSubWorkflows = Array.isArray(step.manualSubWorkflows)
       ? step.manualSubWorkflows
       : [];
@@ -2105,6 +2310,7 @@ export function getSelectedNodeTitle(
     case SELECTED_NODE_KIND.REVIEW_STEP:
     case SELECTED_NODE_KIND.CONFLICT_STEP:
     case SELECTED_NODE_KIND.MERGED_STEP:
+    case SELECTED_NODE_KIND.ACTION_FAILURE_STEP:
     case SELECTED_NODE_KIND.MANUAL_STEP:
     case SELECTED_NODE_KIND.FAILURE_STEP:
       return summarizeWorkflowStep(selected.step, { project, context }).title;
@@ -2120,6 +2326,8 @@ export function getSelectedNodeTitle(
       return "Merge Conflict Sub-Workflow";
     case SELECTED_NODE_KIND.MERGED_TRIGGER:
       return "PR Merged Sub-Workflow";
+    case SELECTED_NODE_KIND.ACTION_FAILURE_TRIGGER:
+      return "GitHub Action Failure Sub-Workflow";
     case SELECTED_NODE_KIND.MANUAL_TRIGGER:
       return (
         String(selected.manualSubWorkflow?.name ?? "").trim() ||
@@ -2366,6 +2574,122 @@ export function removeMergedSubWorkflowInList(steps, parentIndex) {
       ...s,
       mergedSubWorkflow: [],
       mergedSubWorkflowEnabled: false,
+    };
+  });
+}
+
+/**
+ * @param {Array<Record<string, any>>} steps
+ * @param {number} parentIndex
+ * @param {Record<string, any>} patch
+ */
+export function updateActionFailureSubWorkflowInList(
+  steps,
+  parentIndex,
+  patch,
+) {
+  return steps.map((s, i) => {
+    if (i !== parentIndex) return s;
+    const current =
+      s.actionFailureSubWorkflow ?? makeActionFailureSubWorkflow();
+    return {
+      ...s,
+      actionFailureSubWorkflow: {
+        ...current,
+        ...patch,
+      },
+    };
+  });
+}
+
+/**
+ * @param {Array<Record<string, any>>} steps
+ * @param {number} parentIndex
+ * @param {number} subIndex
+ * @param {Record<string, any>} patch
+ */
+export function updateActionFailureStepInList(
+  steps,
+  parentIndex,
+  subIndex,
+  patch,
+) {
+  return steps.map((s, i) => {
+    if (i !== parentIndex) return s;
+    const current =
+      s.actionFailureSubWorkflow ?? makeActionFailureSubWorkflow();
+    /** @type {Array<Record<string, any>>} */
+    const subSteps = Array.isArray(current.steps) ? current.steps : [];
+    return {
+      ...s,
+      actionFailureSubWorkflow: {
+        ...current,
+        steps: subSteps.map((sub, j) =>
+          j === subIndex ? { ...sub, ...patch } : sub,
+        ),
+      },
+    };
+  });
+}
+
+/**
+ * @param {Array<Record<string, any>>} steps
+ * @param {number} parentIndex
+ * @param {number} subIndex
+ * @param {number} delta
+ */
+export function moveActionFailureStepInList(
+  steps,
+  parentIndex,
+  subIndex,
+  delta,
+) {
+  return steps.map((s, i) => {
+    if (i !== parentIndex) return s;
+    const current =
+      s.actionFailureSubWorkflow ?? makeActionFailureSubWorkflow();
+    return {
+      ...s,
+      actionFailureSubWorkflow: {
+        ...current,
+        steps: moveStepInList(current.steps ?? [], subIndex, delta),
+      },
+    };
+  });
+}
+
+/**
+ * @param {Array<Record<string, any>>} steps
+ * @param {number} parentIndex
+ * @param {number} subIndex
+ */
+export function removeActionFailureStepFromList(steps, parentIndex, subIndex) {
+  return steps.map((s, i) => {
+    if (i !== parentIndex) return s;
+    const current =
+      s.actionFailureSubWorkflow ?? makeActionFailureSubWorkflow();
+    /** @type {Array<Record<string, any>>} */
+    const subSteps = Array.isArray(current.steps) ? current.steps : [];
+    return {
+      ...s,
+      actionFailureSubWorkflow: {
+        ...current,
+        steps: subSteps.filter((_, j) => j !== subIndex),
+      },
+    };
+  });
+}
+
+/**
+ * @param {Array<Record<string, any>>} steps
+ * @param {number} parentIndex
+ */
+export function removeActionFailureSubWorkflowInList(steps, parentIndex) {
+  return steps.map((s, i) => {
+    if (i !== parentIndex) return s;
+    return {
+      ...s,
+      actionFailureSubWorkflow: null,
     };
   });
 }
@@ -2640,6 +2964,14 @@ export function updateSelectedNodeStepInList(steps, selected, patch) {
       patch,
     );
   }
+  if (selected.kind === SELECTED_NODE_KIND.ACTION_FAILURE_STEP) {
+    return updateActionFailureStepInList(
+      steps,
+      selected.parentIndex,
+      selected.index,
+      patch,
+    );
+  }
   if (selected.subStepIndex !== null && selected.subStepIndex !== undefined) {
     if (selected.manualIndex !== null && selected.manualIndex !== undefined) {
       return updateManualStepInList(
@@ -2668,6 +3000,14 @@ export function updateSelectedNodeStepInList(steps, selected, patch) {
     }
     if (selected.isMergedSubWorkflow) {
       return updateMergedStepInList(
+        steps,
+        selected.parentIndex,
+        selected.subStepIndex,
+        patch,
+      );
+    }
+    if (selected.isActionFailureSubWorkflow) {
+      return updateActionFailureStepInList(
         steps,
         selected.parentIndex,
         selected.subStepIndex,
@@ -2733,6 +3073,14 @@ export function moveSelectedNodeStepInList(steps, selected, delta) {
       delta,
     );
   }
+  if (selected.kind === SELECTED_NODE_KIND.ACTION_FAILURE_STEP) {
+    return moveActionFailureStepInList(
+      steps,
+      selected.parentIndex,
+      selected.index,
+      delta,
+    );
+  }
   return moveStepInList(steps, selected.index, delta);
 }
 
@@ -2774,6 +3122,13 @@ export function removeSelectedNodeStepFromList(steps, selected) {
   }
   if (selected.kind === SELECTED_NODE_KIND.MERGED_STEP) {
     return removeMergedStepFromList(
+      steps,
+      selected.parentIndex,
+      selected.index,
+    );
+  }
+  if (selected.kind === SELECTED_NODE_KIND.ACTION_FAILURE_STEP) {
+    return removeActionFailureStepFromList(
       steps,
       selected.parentIndex,
       selected.index,

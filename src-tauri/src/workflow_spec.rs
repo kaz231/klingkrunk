@@ -10,14 +10,18 @@ pub const STEP_TYPE_PR_REVIEW: &str = "pr_review";
 pub const STEP_TYPE_PR_MANUAL: &str = "pr_manual";
 pub const STEP_TYPE_PR_CONFLICT: &str = "pr_conflict";
 pub const STEP_TYPE_PR_MERGED: &str = "pr_merged";
+pub const STEP_TYPE_PR_ACTION_FAILURE: &str = "pr_action_failure";
 pub const STEP_TYPE_MANUAL_SUB_WORKFLOW: &str = "manual_sub_workflow";
 pub const STEP_TYPE_FAILURE_SUB_WORKFLOW: &str = "failure_sub_workflow";
 pub const DEFAULT_SCRIPT_RETRY_LIMIT: u32 = 3;
 pub const STEP_TYPE_CONFLICT_SUB_WORKFLOW: &str = "conflict_sub_workflow";
 pub const STEP_TYPE_MERGED_SUB_WORKFLOW: &str = "merged_sub_workflow";
+pub const STEP_TYPE_ACTION_FAILURE_SUB_WORKFLOW: &str = "action_failure_sub_workflow";
 pub const STEP_TYPE_MERGEABILITY_CHECK: &str = "mergeability_check";
 pub const REVIEW_TYPE_COMMENTS: &str = "comments";
 pub const REVIEW_TYPE_REQUEST_CHANGES: &str = "request_changes";
+pub const ACTION_FAILURE_STATUS_FAILED: &str = "failed";
+pub const ACTION_FAILURE_STATUS_CANCELLED: &str = "cancelled";
 
 pub fn default_script_retry_limit() -> u32 {
     DEFAULT_SCRIPT_RETRY_LIMIT
@@ -134,6 +138,39 @@ pub struct PrMergedStepConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PrActionFailureStepConfig {
+    pub parent_step_key: String,
+    pub action_failure_run_id: i64,
+    pub github_run_id: i64,
+    #[serde(default)]
+    pub run_attempt: u64,
+    #[serde(default)]
+    pub workflow: String,
+    #[serde(default)]
+    pub workflow_path: String,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub step: String,
+    #[serde(default)]
+    pub logs: String,
+    #[serde(default)]
+    pub html_url: Option<String>,
+    #[serde(default)]
+    pub completed_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ActionFailureSubWorkflowConfig {
+    #[serde(default)]
+    pub watched_workflows: Vec<String>,
+    #[serde(default)]
+    pub auto_retry: bool,
+    #[serde(default)]
+    pub steps: Vec<WorkflowStepInput>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct MergeabilityCheckStepConfig {
     #[serde(default)]
     pub base_branch: String,
@@ -216,7 +253,7 @@ pub struct CommitPushStepConfig {
     pub effort: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct CreatePullRequestStepConfig {
     #[serde(default)]
     pub template_path: Option<String>,
@@ -241,6 +278,8 @@ pub struct CreatePullRequestStepConfig {
     pub conflict_sub_workflow: Vec<WorkflowStepInput>,
     #[serde(default)]
     pub merged_sub_workflow: Vec<WorkflowStepInput>,
+    #[serde(default)]
+    pub action_failure_sub_workflow: Option<ActionFailureSubWorkflowConfig>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -419,6 +458,9 @@ pub fn infer_step_type_from_config(config_json: Option<&str>) -> String {
     }
     if serde_json::from_str::<PrMergedStepConfig>(raw).is_ok() {
         return STEP_TYPE_PR_MERGED.to_string();
+    }
+    if serde_json::from_str::<PrActionFailureStepConfig>(raw).is_ok() {
+        return STEP_TYPE_PR_ACTION_FAILURE.to_string();
     }
     if serde_json::from_str::<GithubMcpStepConfig>(raw).is_ok() {
         return "github_mcp".to_string();
@@ -759,6 +801,7 @@ pub enum SubWorkflowKind {
     PrReview,
     PrManual,
     PrMerged,
+    PrActionFailure,
     Failure,
 }
 
@@ -1024,6 +1067,7 @@ pub fn validate_workflow_steps_with_kind(
                         || !c.manual_sub_workflows.is_empty()
                         || !c.conflict_sub_workflow.is_empty()
                         || !c.merged_sub_workflow.is_empty()
+                        || c.action_failure_sub_workflow.is_some()
                 }) {
                     return Err(format!(
                         "GitHub MCP step {} does not support sub-workflows",
@@ -1267,6 +1311,33 @@ pub fn validate_workflow_steps_with_kind(
                         steps: manual_steps,
                     });
                 }
+                let action_failure_sub_workflow =
+                    if let Some(ref af) = cfg.action_failure_sub_workflow {
+                        let mut seen_wf = std::collections::HashSet::new();
+                        let watched_workflows: Vec<String> = af
+                            .watched_workflows
+                            .iter()
+                            .map(|w| w.trim().to_string())
+                            .filter(|w| !w.is_empty() && seen_wf.insert(w.to_lowercase()))
+                            .collect();
+                        let steps = validate_workflow_steps_with_kind(
+                            &af.steps,
+                            SubWorkflowKind::PrActionFailure,
+                        )
+                        .map_err(|err| {
+                            format!(
+                                "Create Pull Request step {} action failure sub-workflow: {err}",
+                                idx + 1
+                            )
+                        })?;
+                        Some(ActionFailureSubWorkflowConfig {
+                            watched_workflows,
+                            auto_retry: af.auto_retry,
+                            steps,
+                        })
+                    } else {
+                        None
+                    };
                 let normalized_cfg = CreatePullRequestStepConfig {
                     template_path,
                     custom_template,
@@ -1280,6 +1351,7 @@ pub fn validate_workflow_steps_with_kind(
                     manual_sub_workflows,
                     conflict_sub_workflow,
                     merged_sub_workflow,
+                    action_failure_sub_workflow,
                 };
                 let summary = format_create_pr_summary(&normalized_cfg);
                 normalized_steps.push(WorkflowStepInput {
@@ -1430,7 +1502,12 @@ pub fn validate_workflow_steps_with_kind(
                 });
             }
             STEP_TYPE_UPDATE_PR_DESCRIPTION => {
-                if !matches!(kind, SubWorkflowKind::PrReview | SubWorkflowKind::PrManual) {
+                if !matches!(
+                    kind,
+                    SubWorkflowKind::PrReview
+                        | SubWorkflowKind::PrManual
+                        | SubWorkflowKind::PrActionFailure
+                ) {
                     return Err(format!(
                         "Step {} (Update PR Description) can only be used inside a PR sub-workflow",
                         idx + 1
@@ -1895,6 +1972,7 @@ mod tests {
             manual_sub_workflows: Vec::new(),
             conflict_sub_workflow: Vec::new(),
             merged_sub_workflow: Vec::new(),
+            action_failure_sub_workflow: None,
         });
         assert_eq!(
             validate_workflow_inputs("WF", "b/{key}", &[pr_no_agent]).unwrap_err(),
@@ -1915,6 +1993,7 @@ mod tests {
             manual_sub_workflows: Vec::new(),
             conflict_sub_workflow: Vec::new(),
             merged_sub_workflow: Vec::new(),
+            action_failure_sub_workflow: None,
         });
         assert_eq!(
             validate_workflow_inputs("WF", "b/{key}", &[pr_empty_tpl]).unwrap_err(),
@@ -1935,6 +2014,7 @@ mod tests {
             manual_sub_workflows: Vec::new(),
             conflict_sub_workflow: Vec::new(),
             merged_sub_workflow: Vec::new(),
+            action_failure_sub_workflow: None,
         });
         let (_, _, steps) = validate_workflow_inputs("WF", "b/{key}", &[pr_with_path]).unwrap();
         let pr_cfg = steps[0].create_pr_config.as_ref().unwrap();
@@ -2407,6 +2487,7 @@ mod tests {
                 manual_sub_workflows: Vec::new(),
                 conflict_sub_workflow: Vec::new(),
                 merged_sub_workflow: Vec::new(),
+                action_failure_sub_workflow: None,
             }),
             "Create PR (Draft -> develop, Antigravity)"
         );
@@ -2486,6 +2567,7 @@ mod tests {
                 manual_sub_workflows: Vec::new(),
                 conflict_sub_workflow: Vec::new(),
                 merged_sub_workflow: Vec::new(),
+                action_failure_sub_workflow: None,
             }),
             "Create PR (Draft -> main, Local LLM)"
         );
@@ -2503,6 +2585,7 @@ mod tests {
                 manual_sub_workflows: Vec::new(),
                 conflict_sub_workflow: Vec::new(),
                 merged_sub_workflow: Vec::new(),
+                action_failure_sub_workflow: None,
             }),
             "Create PR (Open -> develop, Claude Code)"
         );
@@ -2644,6 +2727,7 @@ mod tests {
             manual_sub_workflows: Vec::new(),
             conflict_sub_workflow: Vec::new(),
             merged_sub_workflow: Vec::new(),
+            action_failure_sub_workflow: None,
         });
 
         let (_, _, normalized) =
@@ -2849,6 +2933,7 @@ mod tests {
             manual_sub_workflows: Vec::new(),
             conflict_sub_workflow: Vec::new(),
             merged_sub_workflow: Vec::new(),
+            action_failure_sub_workflow: None,
         });
         assert_eq!(
             validate_workflow_inputs("WF", "feat/{key}", &[pr_review]).unwrap_err(),
@@ -2870,6 +2955,7 @@ mod tests {
             manual_sub_workflows: Vec::new(),
             conflict_sub_workflow: vec![standalone_in_sub.clone()],
             merged_sub_workflow: Vec::new(),
+            action_failure_sub_workflow: None,
         });
         assert_eq!(
             validate_workflow_inputs("WF", "feat/{key}", &[pr_conflict]).unwrap_err(),
@@ -2895,6 +2981,7 @@ mod tests {
             }],
             conflict_sub_workflow: Vec::new(),
             merged_sub_workflow: Vec::new(),
+            action_failure_sub_workflow: None,
         });
         assert_eq!(
             validate_workflow_inputs("WF", "feat/{key}", &[pr_manual]).unwrap_err(),
@@ -2927,6 +3014,7 @@ mod tests {
             }],
             conflict_sub_workflow: Vec::new(),
             merged_sub_workflow: Vec::new(),
+            action_failure_sub_workflow: None,
         });
 
         let (_, _, normalized) =
@@ -3179,6 +3267,7 @@ mod tests {
             manual_sub_workflows: Vec::new(),
             conflict_sub_workflow: Vec::new(),
             merged_sub_workflow: Vec::new(),
+            action_failure_sub_workflow: None,
         });
         assert!(
             validate_workflow_inputs("WF", "feat/{key}", &[pr_with_missing])
@@ -3213,6 +3302,7 @@ mod tests {
             }],
             conflict_sub_workflow: Vec::new(),
             merged_sub_workflow: Vec::new(),
+            action_failure_sub_workflow: None,
         });
         assert!(
             validate_workflow_inputs("WF", "feat/{key}", &[pr_with_empty_agent])
@@ -3258,6 +3348,7 @@ mod tests {
             }],
             conflict_sub_workflow: Vec::new(),
             merged_sub_workflow: Vec::new(),
+            action_failure_sub_workflow: None,
         });
 
         let (_, _, normalized) =
@@ -3495,6 +3586,7 @@ mod tests {
             manual_sub_workflows: vec![],
             conflict_sub_workflow: vec![],
             merged_sub_workflow: vec![],
+            action_failure_sub_workflow: None,
         });
         assert!(
             validate_workflow_inputs("WF", "b/{key}", &[pr_step])
@@ -3540,6 +3632,7 @@ mod tests {
             manual_sub_workflows: Vec::new(),
             conflict_sub_workflow: vec![resolve_ai, push_step],
             merged_sub_workflow: Vec::new(),
+            action_failure_sub_workflow: None,
         });
 
         let (_, _, normalized) =
@@ -3686,6 +3779,7 @@ mod tests {
             manual_sub_workflows: Vec::new(),
             conflict_sub_workflow: Vec::new(),
             merged_sub_workflow: vec![issue_step, slack_step.clone(), script_step, ai_step],
+            action_failure_sub_workflow: None,
         });
 
         let (_, _, normalized) =
@@ -3851,5 +3945,104 @@ mod tests {
         };
         let raw = serde_json::to_string(&merged_cfg).unwrap();
         assert_eq!(infer_step_type_from_config(Some(&raw)), STEP_TYPE_PR_MERGED);
+    }
+
+    #[test]
+    fn validate_workflow_inputs_validates_action_failure_sub_workflow_and_normalizes_watched_list()
+    {
+        let mut fix_ai = make_step_input(STEP_TYPE_AI_AGENT);
+        fix_ai.label = Some("  Fix CI  ".to_string());
+        fix_ai.config = Some(AiAgentConfig {
+            agent: " claude ".to_string(),
+            model: None,
+            effort: None,
+            permission_mode: String::new(),
+            sandbox: false,
+            interactive: false,
+            prompt: "  Fix {steps.pr_action_failure_event.workflow}  ".to_string(),
+        });
+
+        let mut pr_step = make_step_input("create_pull_request");
+        pr_step.create_pr_config = Some(CreatePullRequestStepConfig {
+            template_path: Some(".github/PR.md".to_string()),
+            custom_template: String::new(),
+            prompt: "Summarize".to_string(),
+            agent: "claude".to_string(),
+            model: None,
+            effort: None,
+            base_branch: Some("main".to_string()),
+            draft: false,
+            review_sub_workflow: Vec::new(),
+            manual_sub_workflows: Vec::new(),
+            conflict_sub_workflow: Vec::new(),
+            merged_sub_workflow: Vec::new(),
+            action_failure_sub_workflow: Some(ActionFailureSubWorkflowConfig {
+                watched_workflows: vec![
+                    "  .github/workflows/ci.yml  ".to_string(),
+                    "".to_string(),
+                    ".github/workflows/CI.yml".to_string(),
+                    ".github/workflows/lint.yaml".to_string(),
+                ],
+                auto_retry: true,
+                steps: vec![fix_ai],
+            }),
+        });
+
+        let (_, _, normalized) =
+            validate_workflow_inputs("Action Fail WF", "feat/{key}", &[pr_step.clone()]).unwrap();
+        let af = normalized[0]
+            .create_pr_config
+            .as_ref()
+            .unwrap()
+            .action_failure_sub_workflow
+            .as_ref()
+            .unwrap();
+        assert_eq!(
+            af.watched_workflows,
+            vec![
+                ".github/workflows/ci.yml".to_string(),
+                ".github/workflows/lint.yaml".to_string(),
+            ]
+        );
+        assert!(af.auto_retry);
+        assert_eq!(af.steps.len(), 1);
+        assert_eq!(af.steps[0].label.as_deref(), Some("Fix CI"));
+
+        // Nested create_pull_request inside action_failure_sub_workflow is rejected.
+        let mut nested_pr = pr_step.clone();
+        nested_pr
+            .create_pr_config
+            .as_mut()
+            .unwrap()
+            .action_failure_sub_workflow
+            .as_mut()
+            .unwrap()
+            .steps = vec![pr_step];
+        let err = validate_workflow_inputs("WF", "feat/{key}", &[nested_pr]).unwrap_err();
+        assert!(
+            err.contains("action failure sub-workflow")
+                && err.contains("cannot be a Create Pull Request step"),
+            "unexpected err: {err}"
+        );
+
+        // PrActionFailureStepConfig infers STEP_TYPE_PR_ACTION_FAILURE.
+        let cfg = PrActionFailureStepConfig {
+            parent_step_key: "workflow_step_1".to_string(),
+            action_failure_run_id: 1,
+            github_run_id: 999,
+            run_attempt: 1,
+            workflow: "CI".to_string(),
+            workflow_path: ".github/workflows/ci.yml".to_string(),
+            status: "failed".to_string(),
+            step: "Run tests".to_string(),
+            logs: "error".to_string(),
+            html_url: None,
+            completed_at: None,
+        };
+        let raw = serde_json::to_string(&cfg).unwrap();
+        assert_eq!(
+            infer_step_type_from_config(Some(&raw)),
+            STEP_TYPE_PR_ACTION_FAILURE
+        );
     }
 }

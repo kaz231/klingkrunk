@@ -2705,6 +2705,7 @@ async fn pr_poller_review_sub_workflow_detection_304_and_deduplication() {
         manual_sub_workflows: Vec::new(),
         conflict_sub_workflow: Vec::new(),
         merged_sub_workflow: Vec::new(),
+        action_failure_sub_workflow: None,
     };
     upsert_task_step_with_config(
         &conn,
@@ -3518,6 +3519,7 @@ async fn poller_triggers_conflict_sub_workflow_once_per_head_sha_with_mergeabili
             failure_sub_workflow: Vec::new(),
         }],
         merged_sub_workflow: Vec::new(),
+        action_failure_sub_workflow: None,
     };
     upsert_task_step_with_config(
         &conn,
@@ -3984,6 +3986,7 @@ async fn poller_triggers_merged_sub_workflow_once_and_executes_steps() {
                 failure_sub_workflow: Vec::new(),
             },
         ],
+        action_failure_sub_workflow: None,
     };
     upsert_task_step_with_config(
         &conn,

@@ -53,6 +53,7 @@ export {
   detectProjectGithubRepo,
   listProjectGithubRepos,
   listProjectPrTemplates,
+  listProjectGithubWorkflows,
   listProjectRemoteBranches,
   listProjectLocalBranches,
   getProjectPullStatus,

@@ -10,12 +10,18 @@ export const STEP_TYPE_PR_MANUAL = "pr_manual";
 export const STEP_TYPE_FAILURE_SUB_WORKFLOW = "failure_sub_workflow";
 export const STEP_TYPE_PR_CONFLICT = "pr_conflict";
 export const STEP_TYPE_PR_MERGED = "pr_merged";
+export const STEP_TYPE_PR_ACTION_FAILURE = "pr_action_failure";
 export const STEP_TYPE_MERGEABILITY_CHECK = "mergeability_check";
 
 export const REVIEW_TYPE = {
   COMMENTS: "comments",
   REQUEST_CHANGES: "request_changes",
 };
+
+export const ACTION_FAILURE_STATUS = Object.freeze({
+  FAILED: "failed",
+  CANCELLED: "cancelled",
+});
 
 export const REVIEWABLE_STEP_TYPES = new Set(["commit_push"]);
 
@@ -24,6 +30,7 @@ const MANUAL_STEP_KEY_RE = /^manual_(\d+)_step_(\d+)$/;
 const FAILURE_STEP_KEY_RE = /^failure_(.+)_step_(\d+)$/;
 const CONFLICT_STEP_KEY_RE = /^conflict_(\d+)_step_(\d+)$/;
 const MERGED_STEP_KEY_RE = /^merged_(\d+)_step_(\d+)$/;
+const ACTION_FAILURE_STEP_KEY_RE = /^action_failure_(\d+)_step_(\d+)$/;
 
 /**
  * Safely parses `PrReviewStepConfig` from a `pr_review` task step's `config_json`.
@@ -481,6 +488,42 @@ export function parseMergedStepConfig(step) {
 }
 
 /**
+ * Safely parses `PrActionFailureStepConfig` from a `pr_action_failure` task step's `config_json`.
+ * @param {Record<string, any> | null | undefined} step
+ */
+export function parseActionFailureStepConfig(step) {
+  const raw = step?.config_json;
+  if (typeof raw !== "string" || !raw.trim()) return null;
+  try {
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object") return null;
+    return {
+      parent_step_key:
+        typeof parsed.parent_step_key === "string"
+          ? parsed.parent_step_key
+          : "",
+      action_failure_run_id: Number(parsed.action_failure_run_id) || 0,
+      github_run_id: Number(parsed.github_run_id) || 0,
+      run_attempt: Number(parsed.run_attempt) || 1,
+      workflow: typeof parsed.workflow === "string" ? parsed.workflow : "",
+      workflow_path:
+        typeof parsed.workflow_path === "string" ? parsed.workflow_path : "",
+      status:
+        typeof parsed.status === "string"
+          ? parsed.status
+          : ACTION_FAILURE_STATUS.FAILED,
+      step: typeof parsed.step === "string" ? parsed.step : "",
+      logs: typeof parsed.logs === "string" ? parsed.logs : "",
+      html_url: typeof parsed.html_url === "string" ? parsed.html_url : null,
+      completed_at:
+        typeof parsed.completed_at === "string" ? parsed.completed_at : null,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Groups `failure_{parent_step_key}_step_{n}` task steps keyed by parent script step key.
  * @param {Array<Record<string, any>>} steps
  * @param {Record<string, any> | null | undefined} telemetryByStep
@@ -801,6 +844,86 @@ export function groupMergedSubWorkflows(steps, telemetryByStep = {}) {
 }
 
 /**
+ * Groups `action_failure_{id}_step_{n}` task steps into horizontal sub-workflow branches keyed by parent PR step key.
+ * @param {Array<Record<string, any>>} steps
+ * @param {Record<string, any> | null | undefined} telemetryByStep
+ * @returns {Record<string, Array<Record<string, any>>>}
+ */
+export function groupActionFailureSubWorkflows(steps, telemetryByStep = {}) {
+  /** @type {Record<string, Array<Record<string, any>>>} */
+  const byParent = {};
+  if (!Array.isArray(steps) || steps.length === 0) return byParent;
+
+  const fallbackPrStepKey =
+    steps.find(
+      (s) =>
+        s?.step_type === STEP_TYPE_CREATE_PR &&
+        typeof s?.step_key === "string" &&
+        s.step_key.startsWith("workflow_step_"),
+    )?.step_key ?? null;
+
+  /** @type {Map<number, { actionFailureRunId: number, entryStep: Record<string, any> | null, entries: Array<{ idx: number, step: Record<string, any> }> }>} */
+  const grouped = new Map();
+
+  for (const step of steps) {
+    if (!step || typeof step.step_key !== "string") {
+      continue;
+    }
+    const match = ACTION_FAILURE_STEP_KEY_RE.exec(step.step_key);
+    if (!match) continue;
+    const actionFailureRunId = Number(match[1]);
+    const stepIdx = Number(match[2]);
+    let bucket = grouped.get(actionFailureRunId);
+    if (!bucket) {
+      bucket = { actionFailureRunId, entryStep: null, entries: [] };
+      grouped.set(actionFailureRunId, bucket);
+    }
+    if (stepIdx === 0 || step.step_type === STEP_TYPE_PR_ACTION_FAILURE) {
+      bucket.entryStep = step;
+    } else {
+      bucket.entries.push({ idx: stepIdx, step });
+    }
+  }
+
+  const branches = [];
+  for (const bucket of grouped.values()) {
+    if (!bucket.entryStep) continue;
+    bucket.entries.sort((a, b) => a.idx - b.idx);
+    const subSteps = bucket.entries.map((e) => e.step);
+    const actionFailureConfig = parseActionFailureStepConfig(bucket.entryStep);
+    const parentStepKey =
+      actionFailureConfig?.parent_step_key ||
+      fallbackPrStepKey ||
+      "workflow_step_1";
+    const summary = summarizeSubWorkflowBranch(
+      subSteps,
+      bucket.entryStep,
+      telemetryByStep,
+    );
+
+    branches.push({
+      actionFailureRunId: bucket.actionFailureRunId,
+      parentStepKey,
+      entryStep: bucket.entryStep,
+      actionFailureConfig,
+      steps: subSteps,
+      ...summary,
+    });
+  }
+
+  branches.sort((a, b) => a.actionFailureRunId - b.actionFailureRunId);
+
+  for (const branch of branches) {
+    if (!byParent[branch.parentStepKey]) {
+      byParent[branch.parentStepKey] = [];
+    }
+    byParent[branch.parentStepKey].push(branch);
+  }
+
+  return byParent;
+}
+
+/**
  * Picks the earliest ("min") or latest ("max") valid ISO timestamp across steps.
  * @param {Array<Record<string, any>>} stepsList
  * @param {string} field
@@ -990,6 +1113,10 @@ export function deriveTimelineModel({
     stepsList,
     telemetryByStep,
   );
+  const actionFailureBranchesByParent = groupActionFailureSubWorkflows(
+    stepsList,
+    telemetryByStep,
+  );
   /** @type {Record<string, Array<{ id: string, name: string, steps: Array<Record<string, any>> }>>} */
   const manualSubWorkflowsByParent = {};
   for (const s of workflowScriptSteps) {
@@ -1054,6 +1181,7 @@ export function deriveTimelineModel({
     reviewBranchesByParent,
     conflictBranchesByParent,
     mergedBranchesByParent,
+    actionFailureBranchesByParent,
     manualBranchesByParent,
     failureBranchesByParent,
     manualSubWorkflowsByParent,
@@ -1083,6 +1211,7 @@ export function isReviewableStep(step) {
       MANUAL_STEP_KEY_RE.test(step.step_key) ||
       CONFLICT_STEP_KEY_RE.test(step.step_key) ||
       MERGED_STEP_KEY_RE.test(step.step_key) ||
+      ACTION_FAILURE_STEP_KEY_RE.test(step.step_key) ||
       FAILURE_STEP_KEY_RE.test(step.step_key)) &&
     step.status === "completed" &&
     REVIEWABLE_STEP_TYPES.has(step.step_type),

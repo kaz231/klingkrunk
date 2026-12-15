@@ -12,8 +12,10 @@ import {
   formatSkillsTooltip,
   getResumeSessionMeta,
   groupSlackNotificationsByParent,
+  groupActionFailureSubWorkflows,
   groupFailureSubWorkflows,
   isReviewableStep,
+  parseActionFailureStepConfig,
   parseConflictStepConfig,
   parseFailureStepConfig,
   pickBoundaryTimestamp,
@@ -759,5 +761,82 @@ describe("timeline", () => {
     expect(branch.isFinished).toBe(true);
     expect(branch.totalCost).toBeCloseTo(0.25);
     expect(branch.duration).toBe("1m 5s");
+  });
+
+  it("groups action failure sub-workflow steps by parent step key and parses failure metadata", () => {
+    const steps = [
+      {
+        step_key: "workflow_step_1",
+        step_type: "create_pull_request",
+        title: "Create PR",
+        status: "completed",
+      },
+      {
+        step_key: "action_failure_1_step_0",
+        step_type: "pr_action_failure",
+        title: "CI Failed",
+        status: "completed",
+        config_json: JSON.stringify({
+          parent_step_key: "workflow_step_1",
+          action_failure_run_id: 1,
+          github_run_id: 9012,
+          workflow: "CI",
+          workflow_path: ".github/workflows/ci.yml",
+          status: "failed",
+          step: "Run tests",
+          logs: "FAIL src/app.test.js",
+          completed_at: "2026-12-15T10:00:00Z",
+        }),
+      },
+      {
+        step_key: "action_failure_1_step_1",
+        step_type: "ai_agent",
+        title: "Fix CI",
+        status: "completed",
+        started_at: "2026-12-15T10:00:05Z",
+        completed_at: "2026-12-15T10:00:35Z",
+      },
+      {
+        step_key: "action_failure_1_step_2",
+        step_type: "commit_push",
+        title: "Push Fix",
+        status: "in_progress",
+        started_at: "2026-12-15T10:00:36Z",
+      },
+    ];
+
+    expect(parseActionFailureStepConfig(steps[1])).toMatchObject({
+      parent_step_key: "workflow_step_1",
+      github_run_id: 9012,
+      workflow: "CI",
+      status: "failed",
+      step: "Run tests",
+    });
+    expect(isReviewableStep(steps[2])).toBe(false);
+    expect(isReviewableStep(steps[3])).toBe(false);
+    expect(
+      isReviewableStep({
+        ...steps[3],
+        status: "completed",
+      }),
+    ).toBe(true);
+
+    const byParent = groupActionFailureSubWorkflows(steps, {
+      action_failure_1_step_1: { cost_usd: 0.12 },
+    });
+    const [branch] = byParent.workflow_step_1;
+    expect(branch.actionFailureRunId).toBe(1);
+    expect(branch.isInProgress).toBe(true);
+    expect(branch.totalCost).toBeCloseTo(0.12);
+    expect(branch.steps.map((s) => s.step_key)).toEqual([
+      "action_failure_1_step_1",
+      "action_failure_1_step_2",
+    ]);
+
+    const model = deriveTimelineModel({
+      steps,
+      telemetryByStep: { action_failure_1_step_1: { cost_usd: 0.12 } },
+    });
+    expect(model.actionFailureBranchesByParent.workflow_step_1).toHaveLength(1);
   });
 });

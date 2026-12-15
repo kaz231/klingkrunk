@@ -899,4 +899,67 @@ describe("timelineGraph", () => {
     expect(seqEdge2?.source).toBe("merged_1_step_1");
     expect(seqEdge2?.animated).toBe(true);
   });
+
+  it("renders horizontal GitHub Action failure sub-workflow entry and child nodes with animated branch edges", () => {
+    const task = {
+      id: 88,
+      worktree_name: "feat/action-failure-timeline",
+      worktree_path: "/tmp/wt/88",
+      created_at: "2026-12-15T10:00:00Z",
+    };
+    const steps = [
+      {
+        step_key: "workflow_step_1",
+        step_type: "create_pull_request",
+        title: "Create PR",
+        status: "completed",
+      },
+      {
+        step_key: "action_failure_1_step_0",
+        step_type: "pr_action_failure",
+        title: "CI Failed",
+        status: "completed",
+        config_json: JSON.stringify({
+          parent_step_key: "workflow_step_1",
+          github_run_id: 9012,
+          workflow: "CI",
+          workflow_path: ".github/workflows/ci.yml",
+          status: "failed",
+          step: "Run unit tests",
+          logs: "Assertion failed",
+        }),
+      },
+      {
+        step_key: "action_failure_1_step_1",
+        step_type: "ai_agent",
+        title: "Fix CI",
+        status: "in_progress",
+      },
+    ];
+
+    const { nodes, edges } = buildTimelineGraph({ task, steps });
+    const nodeById = new Map(nodes.map((n) => [n.id, n]));
+
+    expect(nodeById.get("action_failure_1_step_0")?.type).toBe(
+      TIMELINE_NODE_TYPE.ACTION_FAILURE_ENTRY,
+    );
+    expect(nodeById.get("action_failure_1_step_0")?.data.isInProgress).toBe(
+      true,
+    );
+    expect(nodeById.get("action_failure_1_step_1")?.data.step.step_type).toBe(
+      "ai_agent",
+    );
+
+    const branchEdge = edges.find(
+      (e) => e.target === "action_failure_1_step_0",
+    );
+    expect(branchEdge?.source).toBe("workflow_step_1");
+    expect(branchEdge?.type).toBe(TIMELINE_EDGE_TYPE.ACTION_FAILURE_BRANCH);
+    expect(branchEdge?.animated).toBe(true);
+
+    const seqEdge = edges.find((e) => e.target === "action_failure_1_step_1");
+    expect(seqEdge?.source).toBe("action_failure_1_step_0");
+    expect(seqEdge?.type).toBe(TIMELINE_EDGE_TYPE.ACTION_FAILURE_SEQUENCE);
+    expect(seqEdge?.animated).toBe(true);
+  });
 });

@@ -10,13 +10,15 @@ pub const PR_MERGED_EVENT_KEY_PREFIX: &str = "pr_merged_event";
 pub const CODE_REVIEW_EVENT_KEY_PREFIX: &str = "code_review_event";
 pub const MANUAL_EVENT_KEY_PREFIX: &str = "manual_event";
 pub const FAILURE_EVENT_KEY_PREFIX: &str = "failure_event";
+pub const PR_ACTION_FAILURE_EVENT_KEY_PREFIX: &str = "pr_action_failure_event";
 
-pub const EVENT_KEY_PREFIXES: [&str; 5] = [
+pub const EVENT_KEY_PREFIXES: [&str; 6] = [
     PR_CONFLICT_EVENT_KEY_PREFIX,
     PR_MERGED_EVENT_KEY_PREFIX,
     CODE_REVIEW_EVENT_KEY_PREFIX,
     MANUAL_EVENT_KEY_PREFIX,
     FAILURE_EVENT_KEY_PREFIX,
+    PR_ACTION_FAILURE_EVENT_KEY_PREFIX,
 ];
 
 /// Returns `true` when `key` is one of the canonical unnumbered sub-workflow event key prefixes.
@@ -177,10 +179,20 @@ pub struct FailureEventRecord {
     pub output: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct PrActionFailureEventRecord {
+    pub workflow: String,
+    pub status: String,
+    pub step: String,
+    pub logs: String,
+}
+
 /// Polymorphic entry stored under `Blackboard::steps`.
 /// Variant declaration order + `deny_unknown_fields` on each struct ensures
 /// `{"name", "output"}` (`Step`), `{"target_branch", "status"}` (`PrConflict`),
-/// `{"output"}` (`CodeReview`), `{"prompt"}` (`Manual`), and
+/// `{"output"}` (`CodeReview`), `{"prompt"}` (`Manual`),
+/// `{"workflow", "status", "step", "logs"}` (`PrActionFailure`), and
 /// `{"source_branch", "target_branch", "pr_title"}` or legacy `{}` (`PrMerged`)
 /// deserialize unambiguously. `Blackboard::steps` additionally uses key-prefix
 /// disambiguation so `failure_event_<n>` (`{"output"}`) round-trips as `Failure`.
@@ -189,6 +201,7 @@ pub struct FailureEventRecord {
 pub enum BlackboardStepRecord {
     Step(StepRecord),
     PrConflict(PrConflictEventRecord),
+    PrActionFailure(PrActionFailureEventRecord),
     CodeReview(CodeReviewEventRecord),
     Manual(ManualEventRecord),
     Failure(FailureEventRecord),
@@ -238,6 +251,13 @@ impl BlackboardStepRecord {
         }
     }
 
+    pub fn as_pr_action_failure(&self) -> Option<&PrActionFailureEventRecord> {
+        match self {
+            Self::PrActionFailure(rec) => Some(rec),
+            _ => None,
+        }
+    }
+
     /// Resolves a dot-path leaf field name on this step/event record.
     pub fn resolve_field(&self, field: &str) -> Option<&str> {
         match (self, field) {
@@ -245,6 +265,10 @@ impl BlackboardStepRecord {
             (Self::Step(rec), "output") => Some(rec.output.as_str()),
             (Self::PrConflict(rec), "target_branch") => Some(rec.target_branch.as_str()),
             (Self::PrConflict(rec), "status") => Some(rec.status.as_str()),
+            (Self::PrActionFailure(rec), "workflow") => Some(rec.workflow.as_str()),
+            (Self::PrActionFailure(rec), "status") => Some(rec.status.as_str()),
+            (Self::PrActionFailure(rec), "step") => Some(rec.step.as_str()),
+            (Self::PrActionFailure(rec), "logs") => Some(rec.logs.as_str()),
             (Self::PrMerged(rec), "source_branch") => Some(rec.source_branch.as_str()),
             (Self::PrMerged(rec), "target_branch") => Some(rec.target_branch.as_str()),
             (Self::PrMerged(rec), "pr_title") => Some(rec.pr_title.as_str()),
@@ -289,6 +313,12 @@ impl From<ManualEventRecord> for BlackboardStepRecord {
 impl From<FailureEventRecord> for BlackboardStepRecord {
     fn from(value: FailureEventRecord) -> Self {
         Self::Failure(value)
+    }
+}
+
+impl From<PrActionFailureEventRecord> for BlackboardStepRecord {
+    fn from(value: PrActionFailureEventRecord) -> Self {
+        Self::PrActionFailure(value)
     }
 }
 
@@ -496,6 +526,27 @@ impl Blackboard {
             FAILURE_EVENT_KEY_PREFIX,
             FailureEventRecord {
                 output: output.into(),
+            },
+        )
+    }
+
+    /// Allocates the next 1-based `pr_action_failure_event_<number>` key under `steps`,
+    /// writes the GitHub Action failure context (`workflow`, `status`, `step`, `logs`),
+    /// and returns the allocated key.
+    pub fn record_pr_action_failure_event(
+        &mut self,
+        workflow: impl Into<String>,
+        status: impl Into<String>,
+        step: impl Into<String>,
+        logs: impl Into<String>,
+    ) -> Result<String, BlackboardError> {
+        self.record_entry(
+            PR_ACTION_FAILURE_EVENT_KEY_PREFIX,
+            PrActionFailureEventRecord {
+                workflow: workflow.into(),
+                status: status.into(),
+                step: step.into(),
+                logs: logs.into(),
             },
         )
     }
@@ -919,6 +970,71 @@ mod tests {
         assert_eq!(
             bb.latest_event_key(FAILURE_EVENT_KEY_PREFIX),
             Some("failure_event_10")
+        );
+    }
+
+    #[test]
+    fn pr_action_failure_event_round_trips_and_resolves_fields() {
+        let mut bb = Blackboard::default();
+        let key_failed = bb
+            .record_pr_action_failure_event(
+                "CI",
+                "failed",
+                "Run tests",
+                "AssertionError: expected 1 to equal 2",
+            )
+            .unwrap();
+        assert_eq!(key_failed, "pr_action_failure_event_1");
+
+        let key_cancelled = bb
+            .record_pr_action_failure_event("Deploy", "cancelled", "Wait for approval", "")
+            .unwrap();
+        assert_eq!(key_cancelled, "pr_action_failure_event_2");
+
+        let raw = bb.to_json().unwrap();
+        let parsed = Blackboard::from_json(&raw).unwrap();
+        assert!(is_event_key_prefix(PR_ACTION_FAILURE_EVENT_KEY_PREFIX));
+
+        let failed_rec = parsed.steps["pr_action_failure_event_1"]
+            .as_pr_action_failure()
+            .expect("expected PrActionFailure variant");
+        assert_eq!(
+            failed_rec,
+            &PrActionFailureEventRecord {
+                workflow: "CI".to_string(),
+                status: "failed".to_string(),
+                step: "Run tests".to_string(),
+                logs: "AssertionError: expected 1 to equal 2".to_string(),
+            }
+        );
+        assert_eq!(
+            parsed.steps["pr_action_failure_event_1"].resolve_field("workflow"),
+            Some("CI")
+        );
+        assert_eq!(
+            parsed.steps["pr_action_failure_event_1"].resolve_field("status"),
+            Some("failed")
+        );
+        assert_eq!(
+            parsed.steps["pr_action_failure_event_1"].resolve_field("step"),
+            Some("Run tests")
+        );
+        assert_eq!(
+            parsed.steps["pr_action_failure_event_1"].resolve_field("logs"),
+            Some("AssertionError: expected 1 to equal 2")
+        );
+        assert_eq!(
+            parsed.steps["pr_action_failure_event_1"].resolve_field("output"),
+            None
+        );
+
+        assert_eq!(
+            parsed.steps["pr_action_failure_event_2"].resolve_field("status"),
+            Some("cancelled")
+        );
+        assert_eq!(
+            parsed.latest_event_key(PR_ACTION_FAILURE_EVENT_KEY_PREFIX),
+            Some("pr_action_failure_event_2")
         );
     }
 }

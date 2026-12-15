@@ -16,6 +16,9 @@ import {
   ADD_ELEMENT_KIND,
   ADD_MAIN_NODE_ID,
   ADD_TARGET_KIND,
+  actionFailureStepNodeId,
+  actionFailureTriggerNodeId,
+  addActionFailureNodeId,
   addFailureNodeId,
   addReviewNodeId,
   addStepNodeId,
@@ -28,10 +31,13 @@ import {
   issueUpdateNodeId,
   mergedStepNodeId,
   mergedTriggerNodeId,
+  moveActionFailureStepInList,
   moveFailureStepInList,
   moveMergedStepInList,
   moveReviewStepInList,
   moveSelectedNodeStepInList,
+  removeActionFailureStepFromList,
+  removeActionFailureSubWorkflowInList,
   removeFailureStepFromList,
   removeFailureSubWorkflowInList,
   removeMergedStepFromList,
@@ -47,6 +53,7 @@ import {
   slackNodeId,
   stepNodeId,
   summarizeWorkflowStep,
+  updateActionFailureSubWorkflowInList,
   updateReviewStepInList,
   updateSelectedNodeStepInList,
   updateStepInList,
@@ -304,15 +311,21 @@ describe("workflowGraph", () => {
       ADD_ELEMENT_KIND.REVIEW_SUB_WORKFLOW,
       ADD_ELEMENT_KIND.CONFLICT_SUB_WORKFLOW,
       ADD_ELEMENT_KIND.MERGED_SUB_WORKFLOW,
+      ADD_ELEMENT_KIND.ACTION_FAILURE_SUB_WORKFLOW,
       ADD_ELEMENT_KIND.MANUAL_SUB_WORKFLOW,
     ]);
     expect(prOpts.attachmentOptions[1].label).toBe("GitHub Issue Update");
 
-    // Once Slack, review, conflict, and merged sub-workflows are enabled, manual sub-workflow remains available (multiple allowed)
+    // Once Slack, review, conflict, merged, and action failure sub-workflows are enabled, manual sub-workflow remains available (multiple allowed)
     prStep.slackNotification = makeSlackNotification();
     prStep.reviewSubWorkflowEnabled = true;
     prStep.conflictSubWorkflowEnabled = true;
     prStep.mergedSubWorkflowEnabled = true;
+    prStep.actionFailureSubWorkflow = {
+      watchedWorkflows: [],
+      autoRetry: false,
+      steps: [],
+    };
     const prOptsAfter = getAddableOptionsForTarget({
       target: { kind: ADD_TARGET_KIND.STEP, stepLocalKey: 2 },
       form,
@@ -1009,5 +1022,134 @@ describe("workflowGraph", () => {
     const afterRemoveAll = removeMergedSubWorkflowInList(afterRemoveOne, 0);
     expect(afterRemoveAll[0].mergedSubWorkflow).toEqual([]);
     expect(afterRemoveAll[0].mergedSubWorkflowEnabled).toBe(false);
+  });
+
+  it("attaches, configures, reorders, resolves, and removes action failure sub-workflows on create_pull_request steps", () => {
+    const prStep = {
+      localKey: 80,
+      stepType: "create_pull_request",
+      label: "Open PR",
+      agent: "claude",
+      model: "claude-sonnet-4-5",
+      customTemplate: "Body",
+    };
+
+    const attached = applyAddOption({
+      steps: [prStep],
+      target: { kind: ADD_TARGET_KIND.STEP, stepLocalKey: 80 },
+      option: { kind: ADD_ELEMENT_KIND.ACTION_FAILURE_SUB_WORKFLOW },
+      context: baseContext,
+    });
+    expect(attached.selectedNodeId).toBe(actionFailureTriggerNodeId(80));
+    expect(attached.steps[0].actionFailureSubWorkflow).toEqual({
+      watchedWorkflows: [],
+      autoRetry: false,
+      steps: [],
+    });
+
+    const configured = updateActionFailureSubWorkflowInList(attached.steps, 0, {
+      watchedWorkflows: [".github/workflows/ci.yml"],
+      autoRetry: true,
+    });
+    expect(configured[0].actionFailureSubWorkflow.watchedWorkflows).toEqual([
+      ".github/workflows/ci.yml",
+    ]);
+    expect(configured[0].actionFailureSubWorkflow.autoRetry).toBe(true);
+
+    // Sub-workflow add options disallow nested create_pull_request
+    const endOpts = getAddableOptionsForTarget({
+      target: { kind: ADD_TARGET_KIND.ACTION_FAILURE_END, parentLocalKey: 80 },
+      form: { branchTemplate: "{key}", steps: configured },
+      project: baseProject,
+      context: baseContext,
+    });
+    expect(endOpts.stepOptions.map((o) => o.stepType)).not.toContain(
+      "create_pull_request",
+    );
+
+    const withAi = applyAddOption({
+      steps: configured,
+      target: { kind: ADD_TARGET_KIND.ACTION_FAILURE_END, parentLocalKey: 80 },
+      option: {
+        kind: ADD_ELEMENT_KIND.ACTION_FAILURE_STEP,
+        stepType: "ai_agent",
+      },
+      context: baseContext,
+    });
+    const withCommit = applyAddOption({
+      steps: withAi.steps,
+      target: { kind: ADD_TARGET_KIND.ACTION_FAILURE_END, parentLocalKey: 80 },
+      option: {
+        kind: ADD_ELEMENT_KIND.ACTION_FAILURE_STEP,
+        stepType: "commit_push",
+      },
+      context: baseContext,
+    });
+    const [aiSub, commitSub] =
+      withCommit.steps[0].actionFailureSubWorkflow.steps;
+
+    const graph = buildWorkflowGraph({
+      form: { branchTemplate: "{key}", steps: withCommit.steps },
+      project: baseProject,
+      context: baseContext,
+    });
+    const triggerNode = graph.nodes.find(
+      (n) => n.id === actionFailureTriggerNodeId(80),
+    );
+    expect(triggerNode?.type).toBe(WORKFLOW_NODE_TYPE.ACTION_FAILURE_TRIGGER);
+    expect(triggerNode?.data.watchedCount).toBe(1);
+    expect(triggerNode?.data.autoRetry).toBe(true);
+    expect(
+      graph.nodes.find((n) => n.id === addActionFailureNodeId(80)),
+    ).toBeTruthy();
+    expect(
+      graph.nodes.find(
+        (n) => n.id === actionFailureStepNodeId(80, aiSub.localKey),
+      )?.data.badge,
+    ).toBe("A1");
+    expect(
+      graph.edges.some(
+        (e) =>
+          e.source === "step:80" &&
+          e.target === actionFailureTriggerNodeId(80) &&
+          e.type === WORKFLOW_EDGE_TYPE.ACTION_FAILURE_BRANCH,
+      ),
+    ).toBe(true);
+
+    const resolvedTrigger = resolveSelectedNode(
+      { branchTemplate: "{key}", steps: withCommit.steps },
+      actionFailureTriggerNodeId(80),
+    );
+    expect(resolvedTrigger?.kind).toBe(
+      SELECTED_NODE_KIND.ACTION_FAILURE_TRIGGER,
+    );
+    expect(
+      getSelectedNodeTitle(resolvedTrigger, {
+        project: baseProject,
+        context: baseContext,
+      }),
+    ).toBe("GitHub Action Failure Sub-Workflow");
+
+    const resolvedStep = resolveSelectedNode(
+      { branchTemplate: "{key}", steps: withCommit.steps },
+      actionFailureStepNodeId(80, aiSub.localKey),
+    );
+    expect(resolvedStep?.kind).toBe(SELECTED_NODE_KIND.ACTION_FAILURE_STEP);
+
+    const moved = moveActionFailureStepInList(withCommit.steps, 0, 1, -1);
+    expect(
+      moved[0].actionFailureSubWorkflow.steps.map((s) => s.localKey),
+    ).toEqual([commitSub.localKey, aiSub.localKey]);
+
+    const afterRemoveStep = removeActionFailureStepFromList(moved, 0, 0);
+    expect(
+      afterRemoveStep[0].actionFailureSubWorkflow.steps.map((s) => s.localKey),
+    ).toEqual([aiSub.localKey]);
+
+    const afterRemoveAll = removeActionFailureSubWorkflowInList(
+      afterRemoveStep,
+      0,
+    );
+    expect(afterRemoveAll[0].actionFailureSubWorkflow).toBeNull();
   });
 });

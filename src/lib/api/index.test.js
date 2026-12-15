@@ -120,6 +120,12 @@ describe("src/lib/api/ command wrappers", () => {
       { projectId: 4 },
     ],
     [
+      "listProjectGithubWorkflows",
+      () => projectsApi.listProjectGithubWorkflows(4),
+      "list_project_github_workflows",
+      { projectId: 4 },
+    ],
+    [
       "listProjectRemoteBranches",
       () => projectsApi.listProjectRemoteBranches(4),
       "list_project_remote_branches",

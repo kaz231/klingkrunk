@@ -74,6 +74,12 @@ export class ProjectWorkflowsView {
     this.conflictStepNodes = page.getByTestId("workflow-conflict-step-node");
     this.mergedTriggerNodes = page.getByTestId("workflow-merged-trigger-node");
     this.mergedStepNodes = page.getByTestId("workflow-merged-step-node");
+    this.actionFailureTriggerNodes = page.getByTestId(
+      "workflow-action-failure-trigger-node",
+    );
+    this.actionFailureStepNodes = page.getByTestId(
+      "workflow-action-failure-step-node",
+    );
     this.manualTriggerNodes = page.getByTestId("workflow-manual-trigger-node");
     this.failureTriggerNodes = page.getByTestId(
       "workflow-failure-trigger-node",
@@ -84,6 +90,9 @@ export class ProjectWorkflowsView {
     this.addReviewButtons = page.getByTestId("workflow-add-node-review");
     this.addConflictButtons = page.getByTestId("workflow-add-node-conflict");
     this.addMergedButtons = page.getByTestId("workflow-add-node-merged");
+    this.addActionFailureButtons = page.getByTestId(
+      "workflow-add-node-action-failure",
+    );
     this.addManualButtons = page.getByTestId("workflow-add-node-manual");
     this.addFailureButtons = page.getByTestId("workflow-add-node-failure");
     this.drawer = page.getByTestId("workflow-config-drawer");
@@ -283,6 +292,27 @@ export class ProjectWorkflowsView {
 
   async addMergedStep(stepType, index = 0) {
     await this.openAddMergedDialog(index);
+    await this.addDialogOption(`step:${stepType}`).click();
+    await this.confirmAddButton.click();
+  }
+
+  async openActionFailureTriggerConfig(index = 0) {
+    await this.waitForCanvasSettled();
+    await this.nodeButton(this.actionFailureTriggerNodes.nth(index)).click();
+  }
+
+  async openActionFailureStepConfig(index = 0) {
+    await this.waitForCanvasSettled();
+    await this.nodeButton(this.actionFailureStepNodes.nth(index)).click();
+  }
+
+  async openAddActionFailureDialog(index = 0) {
+    await this.waitForCanvasSettled();
+    await this.addActionFailureButtons.nth(index).click();
+  }
+
+  async addActionFailureStep(stepType, index = 0) {
+    await this.openAddActionFailureDialog(index);
     await this.addDialogOption(`step:${stepType}`).click();
     await this.confirmAddButton.click();
   }

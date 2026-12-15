@@ -13,6 +13,7 @@ export const SUB_WORKFLOW_TRIGGER_KIND = Object.freeze({
   REVIEW: "review",
   CONFLICT: "conflict",
   MERGED: "merged",
+  ACTION_FAILURE: "action_failure",
   MANUAL: "manual",
   FAILURE: "failure",
 });
@@ -58,6 +59,28 @@ const SUB_WORKFLOW_EVENT_CONFIGS = Object.freeze({
       Object.freeze({
         key: "pr_title",
         description: "Pull request title",
+      }),
+    ]),
+  }),
+  [SUB_WORKFLOW_TRIGGER_KIND.ACTION_FAILURE]: Object.freeze({
+    key: "pr_action_failure_event",
+    description: "GitHub Action failure event",
+    fields: Object.freeze([
+      Object.freeze({
+        key: "workflow",
+        description: "GitHub Actions workflow name",
+      }),
+      Object.freeze({
+        key: "status",
+        description: "Run status (failed or cancelled)",
+      }),
+      Object.freeze({
+        key: "step",
+        description: "Failed or cancelled step name",
+      }),
+      Object.freeze({
+        key: "logs",
+        description: "Failure logs from GitHub Action",
       }),
     ]),
   }),

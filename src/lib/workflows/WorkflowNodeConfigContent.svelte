@@ -3,6 +3,7 @@
     buildBlackboardTree,
     SUB_WORKFLOW_TRIGGER_KIND,
   } from "./blackboardContext.js";
+  import ActionFailureTriggerNodeConfig from "./ActionFailureTriggerNodeConfig.svelte";
   import ConflictTriggerNodeConfig from "./ConflictTriggerNodeConfig.svelte";
   import FailureTriggerNodeConfig from "./FailureTriggerNodeConfig.svelte";
   import IssueUpdateSidekick from "./IssueUpdateSidekick.svelte";
@@ -19,6 +20,8 @@
     [SELECTED_NODE_KIND.REVIEW_STEP]: SUB_WORKFLOW_TRIGGER_KIND.REVIEW,
     [SELECTED_NODE_KIND.CONFLICT_STEP]: SUB_WORKFLOW_TRIGGER_KIND.CONFLICT,
     [SELECTED_NODE_KIND.MERGED_STEP]: SUB_WORKFLOW_TRIGGER_KIND.MERGED,
+    [SELECTED_NODE_KIND.ACTION_FAILURE_STEP]:
+      SUB_WORKFLOW_TRIGGER_KIND.ACTION_FAILURE,
     [SELECTED_NODE_KIND.MANUAL_STEP]: SUB_WORKFLOW_TRIGGER_KIND.MANUAL,
     [SELECTED_NODE_KIND.FAILURE_STEP]: SUB_WORKFLOW_TRIGGER_KIND.FAILURE,
   });
@@ -38,6 +41,9 @@
     onOpenAddConflictStep,
     onRemoveMergedSubWorkflow,
     onOpenAddMergedStep,
+    onUpdateActionFailureSubWorkflow,
+    onRemoveActionFailureSubWorkflow,
+    onOpenAddActionFailureStep,
     onUpdateManualSubWorkflow,
     onRemoveManualSubWorkflow,
     onOpenAddManualStep,
@@ -57,7 +63,7 @@
     projectId={project?.id ?? null}
     onUpdate={onUpdateWorktree}
   />
-{:else if selected?.kind === SELECTED_NODE_KIND.STEP || selected?.kind === SELECTED_NODE_KIND.REVIEW_STEP || selected?.kind === SELECTED_NODE_KIND.CONFLICT_STEP || selected?.kind === SELECTED_NODE_KIND.MERGED_STEP || selected?.kind === SELECTED_NODE_KIND.MANUAL_STEP || selected?.kind === SELECTED_NODE_KIND.FAILURE_STEP}
+{:else if selected?.kind === SELECTED_NODE_KIND.STEP || selected?.kind === SELECTED_NODE_KIND.REVIEW_STEP || selected?.kind === SELECTED_NODE_KIND.CONFLICT_STEP || selected?.kind === SELECTED_NODE_KIND.MERGED_STEP || selected?.kind === SELECTED_NODE_KIND.ACTION_FAILURE_STEP || selected?.kind === SELECTED_NODE_KIND.MANUAL_STEP || selected?.kind === SELECTED_NODE_KIND.FAILURE_STEP}
   {@const totalSteps =
     selected.kind === SELECTED_NODE_KIND.STEP
       ? form.steps.length
@@ -69,7 +75,10 @@
             ? (selected.parentStep.conflictSubWorkflow ?? []).length
             : selected.kind === SELECTED_NODE_KIND.MERGED_STEP
               ? (selected.parentStep.mergedSubWorkflow ?? []).length
-              : (selected.parentStep.reviewSubWorkflow ?? []).length}
+              : selected.kind === SELECTED_NODE_KIND.ACTION_FAILURE_STEP
+                ? (selected.parentStep.actionFailureSubWorkflow?.steps ?? [])
+                    .length
+                : (selected.parentStep.reviewSubWorkflow ?? []).length}
   {@const isSubWorkflow = selected.kind !== SELECTED_NODE_KIND.STEP}
   {@const parentStepIndex = isSubWorkflow
     ? form.steps.findIndex((s) => s.localKey === selected.parentStep?.localKey)
@@ -145,6 +154,18 @@
     subStepCount={(selected.step.mergedSubWorkflow ?? []).length}
     onRemoveSubWorkflow={() => onRemoveMergedSubWorkflow?.(selected.index)}
     onAddMergedStep={() => onOpenAddMergedStep?.(selected.step.localKey)}
+  />
+{:else if selected?.kind === SELECTED_NODE_KIND.ACTION_FAILURE_TRIGGER}
+  <ActionFailureTriggerNodeConfig
+    actionFailureSubWorkflow={selected.step.actionFailureSubWorkflow}
+    githubWorkflows={context.githubWorkflows ?? []}
+    subStepCount={(selected.step.actionFailureSubWorkflow?.steps ?? []).length}
+    onUpdate={(patch) =>
+      onUpdateActionFailureSubWorkflow?.(selected.index, patch)}
+    onRemoveSubWorkflow={() =>
+      onRemoveActionFailureSubWorkflow?.(selected.index)}
+    onAddActionFailureStep={() =>
+      onOpenAddActionFailureStep?.(selected.step.localKey)}
   />
 {:else if selected?.kind === SELECTED_NODE_KIND.MANUAL_TRIGGER}
   <ManualTriggerNodeConfig

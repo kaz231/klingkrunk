@@ -749,6 +749,18 @@ async fn list_project_pr_templates(
 }
 
 #[tauri::command]
+async fn list_project_github_workflows(
+    project_id: i64,
+    state: State<'_, DbState>,
+) -> Result<Vec<git::GithubWorkflowInfo>, String> {
+    let _ipc_guard = crate::diagnostics::ipc_guard("list_project_github_workflows");
+    let project_path = resolve_project_path(&state, project_id, "list_project_github_workflows")?;
+    tauri::async_runtime::spawn_blocking(move || git::list_github_workflows(&project_path))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 async fn list_project_remote_branches(
     project_id: i64,
     state: State<'_, DbState>,
@@ -1361,6 +1373,7 @@ pub fn run() {
             list_project_workflows,
             list_project_blackboard_examples,
             list_project_pr_templates,
+            list_project_github_workflows,
             list_project_remote_branches,
             list_project_local_branches,
             get_project_pull_status,
