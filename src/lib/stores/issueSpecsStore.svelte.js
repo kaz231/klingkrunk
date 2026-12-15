@@ -4,6 +4,7 @@ import {
   listIssueSpecs,
   updateIssueSpec,
 } from "../api/issueSpecs.js";
+import { ProjectName } from "../projectName.js";
 
 /**
  * Create a reactive store managing saved Issue Spec templates.
@@ -65,6 +66,14 @@ export function createIssueSpecsStore() {
     return deleted;
   }
 
+  function syncProjectName(project) {
+    if (disposed) return;
+    const nextSpecs = ProjectName.syncItems(specs, project);
+    if (nextSpecs !== specs) {
+      specs = nextSpecs;
+    }
+  }
+
   function destroy() {
     disposed = true;
   }
@@ -83,6 +92,7 @@ export function createIssueSpecsStore() {
     create,
     update,
     remove,
+    syncProjectName,
     destroy,
   };
 }

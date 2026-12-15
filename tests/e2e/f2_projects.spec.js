@@ -3057,4 +3057,67 @@ test.describe("Tier 2 — F2 Projects Boundary & Error Cases", () => {
     await expect(app.projectPage.pathValue).toBeVisible();
     await expect(app.projectPage.openVscodeButton).toHaveCount(0);
   });
+
+  test("Renames a project in Settings tab, preserves directory path, handles errors, and updates all views", async ({
+    app,
+  }) => {
+    await app.boot(createPopulatedSeed());
+
+    await app.sidebar.openProjects();
+    await app.projects.openProject("klingkrunk");
+    await app.projectPage.selectSettings();
+
+    await expect(app.projectPage.projectNameInput).toHaveValue("klingkrunk");
+    await expect(app.projectPage.projectNameSaveButton).toBeDisabled();
+
+    // Whitespace-only input keeps Save disabled
+    await app.projectPage.projectNameInput.fill("   ");
+    await expect(app.projectPage.projectNameSaveButton).toBeDisabled();
+
+    // Backend failure shows error alert and keeps user's draft text
+    await app.failCommand("rename_project", "Failed to rename project", {
+      once: true,
+    });
+    await app.projectPage.renameProject("  Temp Draft Name  ");
+    await expect(app.projectPage.projectNameError).toContainText(
+      "Failed to rename project",
+    );
+    await expect(app.projectPage.projectNameInput).toHaveValue(
+      "  Temp Draft Name  ",
+    );
+    await expect(app.projectPage.nameValue).toHaveText("klingkrunk");
+
+    // Successful rename trims name, keeps path unchanged, and updates header, sidebar, and projects grid
+    await app.projectPage.renameProject("  KlingKrunk Studio  ");
+    await expect
+      .poll(async () => (await app.getCalls("rename_project")).length)
+      .toBe(2);
+    expect((await app.getCalls("rename_project"))[1].args).toEqual({
+      projectId: 1,
+      name: "KlingKrunk Studio",
+    });
+
+    await expect(app.projectPage.projectNameError).toHaveCount(0);
+    await expect(app.projectPage.nameValue).toHaveText("KlingKrunk Studio");
+    await expect(app.projectPage.pathValue).toHaveText(
+      "/Users/dev/Projects/klingkrunk",
+    );
+    await expect(app.projectPage.projectNameInput).toHaveValue(
+      "KlingKrunk Studio",
+    );
+    await expect(app.projectPage.projectNameSaveButton).toBeDisabled();
+
+    await expect(app.sidebar.projectItem("KlingKrunk Studio")).toBeVisible();
+    await expect(app.sidebar.taskItem("SF-101")).toContainText(
+      "KlingKrunk Studio",
+    );
+
+    await app.projectPage.backToProjects();
+    await expect(
+      app.projects.projectHeading("KlingKrunk Studio"),
+    ).toBeVisible();
+    await expect(app.projects.projectCard("KlingKrunk Studio")).toContainText(
+      "/Users/dev/Projects/klingkrunk",
+    );
+  });
 });

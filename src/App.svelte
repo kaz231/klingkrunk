@@ -466,6 +466,7 @@
                 ),
               )}
             onOpenFolder={projectsStore.openFolder}
+            onRenameProject={projectsStore.handleRenameProject}
             onUpdateIssueSource={projectsStore.handleSetIssueSource}
             onUpdateJiraJql={projectsStore.handleSetJiraJql}
             onAssignGithubAccount={projectsStore.handleAssignGithubAccount}

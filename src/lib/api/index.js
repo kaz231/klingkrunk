@@ -47,6 +47,7 @@ export {
   listProjects,
   addProject,
   removeProject,
+  renameProject,
   openProjectFolder,
   openProjectInVscode,
   getGitInfo,

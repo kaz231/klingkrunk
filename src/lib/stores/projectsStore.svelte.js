@@ -9,6 +9,7 @@ import {
   openProjectFolder,
   pullProjectBranch as pullProjectBranchApi,
   removeProject,
+  renameProject,
   setProjectGithubAccount,
   setProjectIssueSource,
   setProjectJiraJql,
@@ -16,6 +17,7 @@ import {
   switchProjectBranch as switchProjectBranchApi,
 } from "../api/projects.js";
 import { openDirectoryDialog } from "../api/system.js";
+import { ProjectName } from "../projectName.js";
 
 /**
  * Create a reactive store managing projects, per-project git/tech metadata,
@@ -26,6 +28,7 @@ import { openDirectoryDialog } from "../api/system.js";
  * @param {() => Promise<void> | void} [deps.onSlackAccountsChanged]
  * @param {(message: string) => void} [deps.onOpenFolderError]
  * @param {(projectId: number, opts?: { resetActive?: boolean }) => void} [deps.onClearProjectTabs]
+ * @param {(project: import("../api/projects.js").Project) => void} [deps.onProjectRenamed]
  */
 export function createProjectsStore(deps = {}) {
   let projects = $state([]);
@@ -50,6 +53,7 @@ export function createProjectsStore(deps = {}) {
   const assignSlackSeqByProjectId = Object.create(null);
   const assignIssueSourceSeqByProjectId = Object.create(null);
   const assignJiraJqlSeqByProjectId = Object.create(null);
+  const renameSeqByProjectId = Object.create(null);
 
   function setProjects(list) {
     if (disposed) return;
@@ -376,6 +380,8 @@ export function createProjectsStore(deps = {}) {
         (assignIssueSourceSeqByProjectId[projectId] ?? 0) + 1;
       assignJiraJqlSeqByProjectId[projectId] =
         (assignJiraJqlSeqByProjectId[projectId] ?? 0) + 1;
+      renameSeqByProjectId[projectId] =
+        (renameSeqByProjectId[projectId] ?? 0) + 1;
       projectBranchesSeqById[projectId] =
         (projectBranchesSeqById[projectId] ?? 0) + 1;
       projectPullStatusSeqById[projectId] =
@@ -583,6 +589,49 @@ export function createProjectsStore(deps = {}) {
     }
   }
 
+  async function handleRenameProject(projectId, name) {
+    if (disposed) return null;
+    const reqEpoch = epoch;
+    const reqSeq = (renameSeqByProjectId[projectId] =
+      (renameSeqByProjectId[projectId] ?? 0) + 1);
+    const trimmedName = ProjectName.normalize(name);
+    try {
+      const updated = await renameProject(projectId, trimmedName);
+      if (
+        disposed ||
+        reqEpoch !== epoch ||
+        renameSeqByProjectId[projectId] !== reqSeq
+      ) {
+        return null;
+      }
+      projectsListReqSeq += 1;
+      let renamedProject = updated ?? null;
+      projects = projects.map((p) => {
+        if (p.id !== projectId) return p;
+        const nextProject = {
+          ...p,
+          ...(updated && typeof updated === "object" ? updated : {}),
+          name: ProjectName.parse(updated?.name) ?? trimmedName,
+        };
+        renamedProject = nextProject;
+        return nextProject;
+      });
+      if (renamedProject) {
+        deps.onProjectRenamed?.(renamedProject);
+      }
+      return renamedProject;
+    } catch (err) {
+      if (
+        disposed ||
+        reqEpoch !== epoch ||
+        renameSeqByProjectId[projectId] !== reqSeq
+      ) {
+        return null;
+      }
+      throw err;
+    }
+  }
+
   async function openFolder(path) {
     if (disposed) return;
     const reqEpoch = epoch;
@@ -654,6 +703,7 @@ export function createProjectsStore(deps = {}) {
     handleAssignSlackAccount,
     handleSetIssueSource,
     handleSetJiraJql,
+    handleRenameProject,
     openFolder,
     init,
     dispose,

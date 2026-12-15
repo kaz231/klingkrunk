@@ -38,6 +38,10 @@ export function createAppStores({
     onOpenFolderError: (msg) => tasksStore.setErrorMsg(msg),
     onClearProjectTabs: (projectId, opts) =>
       terminalsStore.clearProjectTabs(projectId, opts),
+    onProjectRenamed: (project) => {
+      tasksStore.syncProjectName(project);
+      issueSpecsStore.syncProjectName(project);
+    },
   });
   const connectorsStore = createConnectorsStore({
     onProjectsRefresh: () => projectsStore.loadProjects(),

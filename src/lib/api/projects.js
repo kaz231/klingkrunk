@@ -1,5 +1,6 @@
 // @ts-check
 import { invoke } from "@tauri-apps/api/core";
+import { ProjectName } from "../projectName.js";
 
 /**
  * @typedef {Object} Project
@@ -125,6 +126,18 @@ export function addProject(path) {
  */
 export function removeProject(id) {
   return invoke("remove_project", { id });
+}
+
+/**
+ * @param {number} projectId
+ * @param {string} name
+ * @returns {Promise<Project>}
+ */
+export function renameProject(projectId, name) {
+  return invoke("rename_project", {
+    projectId,
+    name: ProjectName.normalize(name),
+  });
 }
 
 /**

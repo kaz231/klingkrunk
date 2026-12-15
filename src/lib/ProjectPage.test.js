@@ -2686,4 +2686,101 @@ describe("ProjectPage.svelte", () => {
       screen.queryByRole("button", { name: "Open in VS Code" }),
     ).toBeNull();
   });
+
+  it("renames a project in Settings tab, disables Save for empty/unchanged/in-flight states, and preserves draft on error", async () => {
+    let resolveRename;
+    const pendingRename = new Promise((res) => {
+      resolveRename = res;
+    });
+    const onRenameProject = vi
+      .fn()
+      .mockReturnValueOnce(pendingRename)
+      .mockRejectedValueOnce(new Error("Project rename failed"));
+
+    const { rerender } = render(ProjectPage, {
+      props: {
+        project: sampleProject,
+        gitInfo: { is_repo: true, branch: "main", is_detached: false },
+        onRenameProject,
+      },
+    });
+
+    const tablist = screen.getByRole("tablist", { name: "Project tabs" });
+    await fireEvent.click(
+      within(tablist).getByRole("tab", { name: "Settings" }),
+    );
+
+    const panel = screen.getByTestId("project-settings-panel");
+    const nameInput = within(panel).getByTestId("project-settings-name-input");
+    const saveBtn = within(panel).getByTestId("project-settings-name-save");
+
+    expect(nameInput.value).toBe("klingkrunk");
+    expect(saveBtn.hasAttribute("disabled")).toBe(true);
+
+    // Empty or whitespace-only keeps Save disabled
+    await fireEvent.input(nameInput, { target: { value: "   " } });
+    expect(saveBtn.hasAttribute("disabled")).toBe(true);
+
+    // Same name with surrounding whitespace keeps Save disabled
+    await fireEvent.input(nameInput, { target: { value: "  klingkrunk  " } });
+    expect(saveBtn.hasAttribute("disabled")).toBe(true);
+
+    // New trimmed name enables Save and triggers callback
+    await fireEvent.input(nameInput, { target: { value: "  My Studio  " } });
+    expect(saveBtn.hasAttribute("disabled")).toBe(false);
+
+    await fireEvent.click(saveBtn);
+    expect(onRenameProject).toHaveBeenCalledWith(sampleProject.id, "My Studio");
+    expect(nameInput.hasAttribute("disabled")).toBe(true);
+    expect(saveBtn.hasAttribute("disabled")).toBe(true);
+    expect(saveBtn.textContent?.trim()).toBe("Saving...");
+
+    resolveRename({ ...sampleProject, name: "My Studio" });
+    await rerender({
+      project: { ...sampleProject, name: "My Studio" },
+      gitInfo: { is_repo: true, branch: "main", is_detached: false },
+      onRenameProject,
+    });
+
+    expect(screen.getByTestId("project-page-name").textContent?.trim()).toBe(
+      "My Studio",
+    );
+    expect(screen.getByTestId("project-page-path").textContent?.trim()).toBe(
+      sampleProject.path,
+    );
+    expect(nameInput.value).toBe("My Studio");
+    expect(nameInput.hasAttribute("disabled")).toBe(false);
+    expect(saveBtn.hasAttribute("disabled")).toBe(true);
+
+    // Failed save shows error alert and keeps user's draft text
+    await fireEvent.input(nameInput, { target: { value: "Broken Draft" } });
+    expect(saveBtn.hasAttribute("disabled")).toBe(false);
+    await fireEvent.click(saveBtn);
+
+    await waitFor(() => {
+      expect(
+        within(panel).getByTestId("project-settings-name-error").textContent,
+      ).toContain("Project rename failed");
+    });
+    expect(nameInput.value).toBe("Broken Draft");
+    expect(saveBtn.hasAttribute("disabled")).toBe(false);
+  });
+
+  it("disables project name controls when project ID is missing", async () => {
+    const { rerender } = render(ProjectSettingsTab, {
+      props: {
+        project: { ...sampleProject, id: null },
+      },
+    });
+
+    const panel = screen.getByTestId("project-settings-panel");
+    const nameInput = within(panel).getByTestId("project-settings-name-input");
+    const saveBtn = within(panel).getByTestId("project-settings-name-save");
+    expect(nameInput.hasAttribute("disabled")).toBe(true);
+    expect(saveBtn.hasAttribute("disabled")).toBe(true);
+
+    await rerender({ project: null });
+    expect(nameInput.hasAttribute("disabled")).toBe(true);
+    expect(saveBtn.hasAttribute("disabled")).toBe(true);
+  });
 });

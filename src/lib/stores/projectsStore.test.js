@@ -10,6 +10,7 @@ const projectsApiMock = vi.hoisted(() => ({
   openProjectFolder: vi.fn(),
   pullProjectBranch: vi.fn(),
   removeProject: vi.fn(),
+  renameProject: vi.fn(),
   setProjectGithubAccount: vi.fn(),
   setProjectIssueSource: vi.fn(),
   setProjectJiraJql: vi.fn(),
@@ -1056,6 +1057,70 @@ describe("projectsStore", () => {
     expect(store.projects[0].jira_jql).toBe(
       "project = SF ORDER BY updated DESC",
     );
+
+    store.dispose();
+  });
+
+  it("renames a project immediately, ignores stale responses, and preserves existing name on error", async () => {
+    const onProjectRenamed = vi.fn();
+    const store = createProjectsStore({ onProjectRenamed });
+    store.init();
+    const p1 = {
+      id: 1,
+      name: "klingkrunk",
+      path: "/repos/klingkrunk",
+      updated_at: "2026-11-28T10:00:00Z",
+    };
+    const p2 = {
+      id: 2,
+      name: "other",
+      path: "/repos/other",
+      updated_at: "2026-11-28T10:00:00Z",
+    };
+    store.setProjects([p1, p2]);
+
+    const first = deferred();
+    const second = deferred();
+    projectsApiMock.renameProject
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise)
+      .mockRejectedValueOnce(new Error("Project name cannot be empty"));
+
+    const req1 = store.handleRenameProject(1, "Stale Name");
+    const req2 = store.handleRenameProject(1, "  My Custom App  ");
+    expect(projectsApiMock.renameProject).toHaveBeenNthCalledWith(
+      1,
+      1,
+      "Stale Name",
+    );
+    expect(projectsApiMock.renameProject).toHaveBeenNthCalledWith(
+      2,
+      1,
+      "My Custom App",
+    );
+
+    const updated = {
+      ...p1,
+      name: "My Custom App",
+      updated_at: "2026-11-29T12:00:00Z",
+    };
+    second.resolve(updated);
+    const result = await req2;
+    first.resolve({ ...p1, name: "Stale Name" });
+    expect(await req1).toBeNull();
+
+    expect(result).toEqual(updated);
+    expect(store.projects[0]).toEqual(updated);
+    expect(store.projects[1]).toEqual(p2);
+    expect(onProjectRenamed).toHaveBeenCalledTimes(1);
+    expect(onProjectRenamed).toHaveBeenCalledWith(updated);
+
+    await expect(store.handleRenameProject(1, "   ")).rejects.toThrow(
+      "Project name cannot be empty",
+    );
+    expect(store.projects[0].name).toBe("My Custom App");
+    expect(store.projects[0].path).toBe("/repos/klingkrunk");
+    expect(onProjectRenamed).toHaveBeenCalledTimes(1);
 
     store.dispose();
   });
