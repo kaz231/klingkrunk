@@ -88,6 +88,7 @@ export {
   getTaskPrDiff,
   getTrackedPrStatuses,
   getPrPollStatus,
+  refreshTrackedPrs,
 } from "./tasks.js";
 
 export {

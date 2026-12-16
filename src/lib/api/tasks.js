@@ -344,3 +344,10 @@ export function getTaskPrDiff(taskId, baseRef = null, headRef = null) {
 export function getPrPollStatus() {
   return invoke("get_pr_poll_status");
 }
+
+/**
+ * @returns {Promise<void>}
+ */
+export function refreshTrackedPrs() {
+  return invoke("refresh_tracked_prs");
+}

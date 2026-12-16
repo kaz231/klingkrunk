@@ -797,6 +797,7 @@
     prPollStatus={tasksStore.prPollStatus}
     llmDownload={connectorsStore.llmDownload}
     onCancelDownload={connectorsStore.cancelBackgroundDownload}
+    onRetryPrPoll={tasksStore.refreshTrackedPrs}
   />
 
   <ToastBanner {toast} onDismiss={() => (toast = null)} />

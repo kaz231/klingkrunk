@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/svelte";
 import { tick } from "svelte";
 import StatusFooter from "./StatusFooter.svelte";
+import { PR_POLL_STATUS } from "./prStatus.js";
 
 describe("StatusFooter", () => {
   afterEach(() => {
@@ -189,5 +190,54 @@ describe("StatusFooter", () => {
     expect(
       screen.getByRole("button", { name: "Cancel" }).hasAttribute("disabled"),
     ).toBe(true);
+  });
+
+  it("renders clickable offline button, triggers onRetryPrPoll on click, and clears on recovery", async () => {
+    const onRetryPrPoll = vi.fn();
+    const { rerender } = render(StatusFooter, {
+      prPollStatus: {
+        status: PR_POLL_STATUS.OFFLINE,
+        completed: 0,
+        total: 2,
+        lastPolledAtMs: 1_000_000,
+        rateLimitedUntilMs: null,
+      },
+      onRetryPrPoll,
+    });
+
+    const offlineBtn = screen.getByRole("button", { name: /GitHub: Offline/ });
+    expect(offlineBtn).toBeTruthy();
+    await fireEvent.click(offlineBtn);
+    expect(onRetryPrPoll).toHaveBeenCalledTimes(1);
+
+    await rerender({
+      prPollStatus: {
+        status: PR_POLL_STATUS.POLLING,
+        completed: 1,
+        total: 2,
+        lastPolledAtMs: 1_000_000,
+        rateLimitedUntilMs: null,
+      },
+      onRetryPrPoll,
+    });
+    expect(
+      screen.queryByRole("button", { name: /GitHub: Offline/ }),
+    ).toBeNull();
+    expect(screen.getByText("GitHub: Polling (1/2)")).toBeTruthy();
+
+    await rerender({
+      prPollStatus: {
+        status: PR_POLL_STATUS.IDLE,
+        completed: 2,
+        total: 2,
+        lastPolledAtMs: 1_005_000,
+        rateLimitedUntilMs: null,
+      },
+      onRetryPrPoll,
+    });
+    expect(
+      screen.queryByRole("button", { name: /GitHub: Offline/ }),
+    ).toBeNull();
+    expect(screen.getByText("GitHub: Idle")).toBeTruthy();
   });
 });

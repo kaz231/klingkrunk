@@ -1722,6 +1722,8 @@ function tauriMockInitScript(initialSeed) {
 
     get_pr_poll_status: () => state.prPollStatus,
 
+    refresh_tracked_prs: () => null,
+
     get_tracked_pr_statuses: () => state.trackedPrStatuses ?? [],
 
     // --- C. Workflows (5) ---

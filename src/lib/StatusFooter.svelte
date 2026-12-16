@@ -1,10 +1,12 @@
 <script>
+  import { Button, BUTTON_SIZE, BUTTON_VARIANT } from "$lib/ui";
   import { formatRetryIn } from "./date.js";
   import { formatBytes } from "./format.js";
+  import { PR_POLL_STATUS } from "./prStatus.js";
 
   let {
     prPollStatus = {
-      status: "idle",
+      status: PR_POLL_STATUS.IDLE,
       completed: 0,
       total: 0,
       lastPolledAtMs: null,
@@ -12,10 +14,34 @@
     },
     llmDownload = null,
     onCancelDownload,
+    onRetryPrPoll,
   } = $props();
 
   let footerNow = $state(Date.now());
-  let isPrRateLimited = $derived(prPollStatus?.status === "rate_limited");
+  let pollBarEl = $state(null);
+  let downloadBarEl = $state(null);
+
+  let isPrRateLimited = $derived(
+    prPollStatus?.status === PR_POLL_STATUS.RATE_LIMITED,
+  );
+  let pollPct = $derived(
+    prPollStatus?.total > 1
+      ? Math.min(
+          100,
+          Math.round((prPollStatus.completed / prPollStatus.total) * 100),
+        )
+      : 0,
+  );
+  let downloadPct = $derived(
+    llmDownload && llmDownload.totalBytes > 0
+      ? Math.min(
+          100,
+          Math.round(
+            (llmDownload.downloadedBytes / llmDownload.totalBytes) * 100,
+          ),
+        )
+      : 0,
+  );
 
   $effect(() => {
     if (!isPrRateLimited) return;
@@ -25,30 +51,34 @@
     }, 1_000);
     return () => clearInterval(id);
   });
+
+  $effect(() => {
+    if (!pollBarEl) return;
+    pollBarEl.style.setProperty("--progress-pct", `${pollPct}%`);
+  });
+
+  $effect(() => {
+    if (!downloadBarEl) return;
+    downloadBarEl.style.setProperty("--progress-pct", `${downloadPct}%`);
+  });
 </script>
 
 <footer
-  class="flex h-8 shrink-0 items-center justify-between gap-4 border-t border-slate-800 bg-slate-900/95 px-4 text-xs text-slate-300"
+  class="flex h-8 shrink-0 items-center justify-between gap-ui-4 border-t border-border-subtle bg-surface-base/95 px-ui-4 text-ui-xs text-text-secondary"
   aria-live="polite"
 >
-  <div class="flex min-w-0 items-center gap-2.5">
-    {#if prPollStatus.status === "polling"}
-      {@const pollPct =
-        prPollStatus.total > 1
-          ? Math.min(
-              100,
-              Math.round((prPollStatus.completed / prPollStatus.total) * 100),
-            )
-          : 0}
-      <span class="h-2 w-2 shrink-0 animate-pulse rounded-full bg-sky-400"
+  <div class="flex min-w-0 items-center gap-ui-2-5">
+    {#if prPollStatus.status === PR_POLL_STATUS.POLLING}
+      <span
+        class="size-2 shrink-0 animate-pulse rounded-ui-full bg-accent-hover"
       ></span>
-      <span class="truncate font-medium text-slate-200">
+      <span class="truncate font-medium text-text-primary">
         GitHub: Polling{prPollStatus.total > 1
           ? ` (${prPollStatus.completed}/${prPollStatus.total})`
           : ""}
       </span>
       <div
-        class="h-1.5 w-28 shrink-0 overflow-hidden rounded-full bg-slate-800"
+        class="h-1.5 w-28 shrink-0 overflow-hidden rounded-ui-full bg-surface-elevated"
         role="progressbar"
         aria-label="GitHub polling progress"
         aria-valuemin={0}
@@ -59,32 +89,46 @@
       >
         {#if prPollStatus.total > 1}
           <div
-            class="h-full rounded-full bg-sky-500 transition-all duration-150"
-            style="width: {pollPct}%"
+            bind:this={pollBarEl}
+            data-progress-fill=""
+            class="h-full rounded-ui-full bg-accent-primary transition-all duration-150"
           ></div>
         {:else}
           <div
-            class="h-full w-full animate-pulse rounded-full bg-sky-500/80"
+            class="size-full animate-pulse rounded-ui-full bg-accent-primary/80"
           ></div>
         {/if}
       </div>
-    {:else if prPollStatus.status === "rate_limited"}
-      <span class="h-2 w-2 shrink-0 rounded-full bg-amber-400"></span>
-      <span class="truncate text-amber-200">
+    {:else if prPollStatus.status === PR_POLL_STATUS.RATE_LIMITED}
+      <span class="size-2 shrink-0 rounded-ui-full bg-status-warning"></span>
+      <span class="truncate text-status-warning-text">
         GitHub: Rate limited{#if prPollStatus.rateLimitedUntilMs}
-          <span class="text-amber-300/80">
+          <span class="text-status-warning-text/80">
             · {formatRetryIn(prPollStatus.rateLimitedUntilMs, footerNow)}
           </span>
         {/if}
       </span>
+    {:else if prPollStatus.status === PR_POLL_STATUS.OFFLINE}
+      <Button
+        variant={BUTTON_VARIANT.DANGER}
+        size={BUTTON_SIZE.SM}
+        onclick={() => onRetryPrPoll?.()}
+      >
+        <span
+          class="size-2 shrink-0 rounded-ui-full bg-status-danger"
+          aria-hidden="true"
+        ></span>
+        <span>GitHub: Offline</span>
+        <span class="text-status-danger-text/80">· Retry</span>
+      </Button>
     {:else}
       <span
-        class="h-2 w-2 shrink-0 rounded-full {prPollStatus.lastPolledAtMs
-          ? 'bg-emerald-400'
-          : 'bg-slate-500'}"
+        class="size-2 shrink-0 rounded-ui-full {prPollStatus.lastPolledAtMs
+          ? 'bg-status-success'
+          : 'bg-text-subtle'}"
       ></span>
-      <span class="truncate text-slate-400">
-        <span class="font-medium text-slate-300">GitHub: Idle</span>
+      <span class="truncate text-text-muted">
+        <span class="font-medium text-text-secondary">GitHub: Idle</span>
         <span>
           · {prPollStatus.total}
           {prPollStatus.total === 1 ? "PR" : "PRs"}
@@ -94,52 +138,55 @@
   </div>
 
   {#if llmDownload}
-    {@const pct =
-      llmDownload.totalBytes > 0
-        ? Math.min(
-            100,
-            Math.round(
-              (llmDownload.downloadedBytes / llmDownload.totalBytes) * 100,
-            ),
-          )
-        : 0}
     {@const isVerifying = llmDownload.status === "verifying"}
     <div
-      class="flex shrink-0 items-center gap-3 border-l border-slate-800 pl-4"
+      class="flex shrink-0 items-center gap-ui-3 border-l border-border-subtle pl-ui-4"
     >
-      <div class="flex items-center gap-2">
-        <span class="h-2 w-2 shrink-0 animate-pulse rounded-full bg-sky-400"
+      <div class="flex items-center gap-ui-2">
+        <span
+          class="size-2 shrink-0 animate-pulse rounded-ui-full bg-accent-hover"
         ></span>
-        <span class="max-w-48 truncate font-medium text-slate-200">
+        <span class="max-w-48 truncate font-medium text-text-primary">
           {isVerifying
             ? `Verifying ${llmDownload.modelName}...`
             : `Downloading ${llmDownload.modelName}`}
         </span>
       </div>
       {#if !isVerifying}
-        <span class="font-mono text-[11px] text-slate-400">
+        <span class="font-ui-mono text-caption text-text-muted">
           {formatBytes(llmDownload.downloadedBytes)} / {formatBytes(
             llmDownload.totalBytes,
           )}
         </span>
       {/if}
-      <div class="h-1.5 w-32 overflow-hidden rounded-full bg-slate-800">
+      <div
+        class="h-1.5 w-32 overflow-hidden rounded-ui-full bg-surface-elevated"
+      >
         <div
-          class="h-full rounded-full bg-sky-500 transition-all duration-150"
-          style="width: {pct}%"
+          bind:this={downloadBarEl}
+          data-progress-fill=""
+          class="h-full rounded-ui-full bg-accent-primary transition-all duration-150"
         ></div>
       </div>
-      <span class="w-8 text-right font-mono text-[11px] text-slate-300">
-        {pct}%
+      <span
+        class="w-8 text-right font-ui-mono text-caption text-text-secondary"
+      >
+        {downloadPct}%
       </span>
-      <button
-        type="button"
+      <Button
+        variant={BUTTON_VARIANT.SECONDARY}
+        size={BUTTON_SIZE.SM}
         disabled={isVerifying}
         onclick={() => onCancelDownload?.()}
-        class="cursor-pointer rounded border border-slate-700 bg-slate-800 px-2 py-0.5 text-[11px] font-medium text-slate-200 transition hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-50"
       >
         Cancel
-      </button>
+      </Button>
     </div>
   {/if}
 </footer>
+
+<style>
+  [data-progress-fill] {
+    width: var(--progress-pct, 0%);
+  }
+</style>
