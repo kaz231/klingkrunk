@@ -27,6 +27,8 @@ use tokio::sync::Notify;
 const BASE_POLL_INTERVAL: Duration = Duration::from_secs(30);
 const PER_PR_STAGGER: Duration = Duration::from_millis(150);
 const MAX_RATE_LIMIT_BACKOFF: Duration = Duration::from_secs(15 * 60);
+const RUNNER_ACQUISITION_FAILURE_MESSAGE: &str =
+    "The job was not acquired by Runner of type hosted even after multiple attempts";
 pub const GITHUB_API_BASE_URL: &str = "https://api.github.com";
 pub const PR_UPDATED_EVENT: &str = "pr-updated";
 pub const PR_POLL_STATUS_EVENT: &str = "pr-poll-status";
@@ -330,6 +332,18 @@ pub struct CachedPrDetails {
     pub details: github_mcp::PullRequestDetails,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunnerAcquisitionBackoffState {
+    /// Number of retry/backoff cycles scheduled for this run.
+    pub retry_count: u32,
+    /// The `run_attempt` for which `rerun_failed_workflow_jobs` last succeeded.
+    pub last_rerun_attempt: Option<u64>,
+    /// Highest `run_attempt` confirmed to be a runner acquisition failure.
+    pub confirmed_failure_attempt: u64,
+    /// Earliest timestamp when the next `rerun_failed_workflow_jobs` call is allowed.
+    pub next_retry_at: SystemTime,
+}
+
 #[derive(Clone)]
 pub struct PrPollerState {
     notify: Arc<Notify>,
@@ -340,6 +354,8 @@ pub struct PrPollerState {
     triggered_merged_pr_by_task: Arc<Mutex<HashMap<i64, String>>>,
     retried_action_runs_by_task: Arc<Mutex<HashMap<i64, HashMap<i64, u64>>>>,
     triggered_action_runs_by_task: Arc<Mutex<HashMap<i64, HashSet<i64>>>>,
+    runner_acquisition_backoff_by_task:
+        Arc<Mutex<HashMap<i64, HashMap<i64, RunnerAcquisitionBackoffState>>>>,
 }
 
 impl Default for PrPollerState {
@@ -359,6 +375,7 @@ impl PrPollerState {
             triggered_merged_pr_by_task: Arc::new(Mutex::new(HashMap::new())),
             retried_action_runs_by_task: Arc::new(Mutex::new(HashMap::new())),
             triggered_action_runs_by_task: Arc::new(Mutex::new(HashMap::new())),
+            runner_acquisition_backoff_by_task: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
@@ -396,6 +413,60 @@ impl PrPollerState {
     pub fn record_triggered_action_run(&self, task_id: i64, run_id: i64) {
         if let Ok(mut guard) = self.triggered_action_runs_by_task.lock() {
             guard.entry(task_id).or_default().insert(run_id);
+        }
+    }
+
+    /// Returns the active runner acquisition backoff state for `(task_id, run_id)`, if any.
+    pub fn runner_acquisition_backoff(
+        &self,
+        task_id: i64,
+        run_id: i64,
+    ) -> Option<RunnerAcquisitionBackoffState> {
+        self.runner_acquisition_backoff_by_task
+            .lock()
+            .ok()
+            .and_then(|guard| {
+                guard
+                    .get(&task_id)
+                    .and_then(|runs| runs.get(&run_id).cloned())
+            })
+    }
+
+    /// Stores or updates runner acquisition backoff state for `(task_id, run_id)`.
+    pub fn record_runner_acquisition_backoff(
+        &self,
+        task_id: i64,
+        run_id: i64,
+        state: RunnerAcquisitionBackoffState,
+    ) {
+        if let Ok(mut guard) = self.runner_acquisition_backoff_by_task.lock() {
+            guard.entry(task_id).or_default().insert(run_id, state);
+        }
+    }
+
+    /// Clears runner acquisition backoff state for a single workflow run.
+    pub fn clear_runner_acquisition_backoff(&self, task_id: i64, run_id: i64) {
+        if let Ok(mut guard) = self.runner_acquisition_backoff_by_task.lock()
+            && let Some(runs) = guard.get_mut(&task_id)
+        {
+            runs.remove(&run_id);
+            if runs.is_empty() {
+                guard.remove(&task_id);
+            }
+        }
+    }
+
+    /// Clears all runner acquisition backoff entries associated with `task_id`.
+    pub fn clear_runner_acquisition_backoff_for_task(&self, task_id: i64) {
+        if let Ok(mut guard) = self.runner_acquisition_backoff_by_task.lock() {
+            guard.remove(&task_id);
+        }
+    }
+
+    /// Drops runner acquisition backoff state for tasks no longer tracked by the PR poller.
+    pub fn retain_runner_acquisition_backoff_tasks(&self, active_task_ids: &HashSet<i64>) {
+        if let Ok(mut guard) = self.runner_acquisition_backoff_by_task.lock() {
+            guard.retain(|task_id, _| active_task_ids.contains(task_id));
         }
     }
 
@@ -526,11 +597,22 @@ impl PrPollerState {
         if let Ok(mut guard) = self.details_cache.lock() {
             guard.remove(&task_id);
         }
+        self.clear_runner_acquisition_backoff_for_task(task_id);
     }
 
     pub fn purge_pr_details_by_url(&self, project_id: i64, pr_url: &str) {
+        let mut removed_task_ids = Vec::new();
         if let Ok(mut guard) = self.details_cache.lock() {
-            guard.retain(|_, entry| !(entry.project_id == project_id && entry.pr_url == pr_url));
+            guard.retain(|task_id, entry| {
+                let remove = entry.project_id == project_id && entry.pr_url == pr_url;
+                if remove {
+                    removed_task_ids.push(*task_id);
+                }
+                !remove
+            });
+        }
+        for task_id in removed_task_ids {
+            self.clear_runner_acquisition_backoff_for_task(task_id);
         }
     }
 
@@ -773,6 +855,9 @@ pub async fn poll_cycle_with_stagger(
             return None;
         }
     };
+
+    let active_task_ids: HashSet<i64> = targets.iter().map(|t| t.task_id).collect();
+    poller_state.retain_runner_acquisition_backoff_tasks(&active_task_ids);
 
     let total = targets.len();
     if total == 0 {
@@ -1053,6 +1138,8 @@ pub async fn poll_single_pr(
                         .await;
                     }
                 }
+            } else {
+                poller_state.clear_runner_acquisition_backoff_for_task(target.task_id);
             }
         }
         return None;
@@ -1294,6 +1381,12 @@ pub async fn poll_single_pr(
 
     if next_record.pr_state == "open" && !next_record.merged {
         if let Some(sha) = next_record.head_sha.as_deref() {
+            if poller_state
+                .latest_head_sha(target.task_id)
+                .is_some_and(|prev| !prev.is_empty() && prev != sha.trim())
+            {
+                poller_state.clear_runner_acquisition_backoff_for_task(target.task_id);
+            }
             poller_state.record_latest_head_sha(target.task_id, sha);
             if next_record.mergeable == Some(false) {
                 detect_and_trigger_pr_conflict_sub_workflow(
@@ -1342,6 +1435,8 @@ pub async fn poll_single_pr(
             )
             .await;
         }
+    } else {
+        poller_state.clear_runner_acquisition_backoff_for_task(target.task_id);
     }
 
     None
@@ -1421,12 +1516,7 @@ async fn fetch_review_comments(
         "{}/repos/{owner}/{repo}/pulls/{pull_number}/reviews/{review_id}/comments?per_page=100",
         config.base_url()
     );
-    let req = http
-        .get(&url)
-        .header(AUTHORIZATION, format!("Bearer {token}"))
-        .header(ACCEPT, "application/vnd.github+json")
-        .header(USER_AGENT, "KlingKrunk")
-        .header("X-GitHub-Api-Version", "2022-11-28");
+    let req = github_api_request(http, reqwest::Method::GET, &url, token);
     let resp = send_github_request(http, config, req).await?;
     if !resp.status.is_success() {
         return Err(format!("HTTP {}", resp.status.as_u16()));
@@ -1767,6 +1857,41 @@ struct GithubActionWorkflowRunDto {
     updated_at: Option<String>,
 }
 
+#[derive(Debug, Deserialize)]
+struct GithubActionWorkflowJobsResponseDto {
+    #[serde(default)]
+    jobs: Vec<GithubActionWorkflowJobDto>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GithubActionWorkflowJobDto {
+    id: i64,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    conclusion: Option<String>,
+    #[serde(default)]
+    check_run_url: Option<String>,
+    #[serde(default)]
+    steps: Vec<GithubActionWorkflowJobStepDto>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GithubActionWorkflowJobStepDto {
+    #[serde(default)]
+    name: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GithubCheckRunAnnotationDto {
+    #[serde(default)]
+    message: Option<String>,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    raw_details: Option<String>,
+}
+
 fn classify_action_run_failure_status(
     status: Option<&str>,
     conclusion: Option<&str>,
@@ -1786,6 +1911,260 @@ fn classify_action_run_failure_status(
         Some("cancelled") => Some(ACTION_FAILURE_STATUS_CANCELLED),
         _ => None,
     }
+}
+
+/// Returns `true` when a GitHub Actions workflow run completed without failure or cancellation.
+fn is_action_run_succeeded(status: Option<&str>, conclusion: Option<&str>) -> bool {
+    let is_completed = status
+        .map(str::trim)
+        .is_some_and(|s| s.eq_ignore_ascii_case("completed"));
+    if !is_completed {
+        return false;
+    }
+    matches!(
+        conclusion
+            .map(str::trim)
+            .map(str::to_ascii_lowercase)
+            .as_deref(),
+        Some("success" | "neutral" | "skipped")
+    )
+}
+
+/// Returns `true` when `text` contains the GitHub Actions hosted-runner acquisition failure error.
+fn contains_runner_acquisition_failure(text: &str) -> bool {
+    let needle = RUNNER_ACQUISITION_FAILURE_MESSAGE.as_bytes();
+    text.as_bytes()
+        .windows(needle.len())
+        .any(|window| window.eq_ignore_ascii_case(needle))
+}
+
+/// Extracts a GitHub check-run ID from a REST `check_run_url` like `.../check-runs/12345`.
+fn parse_check_run_id_from_url(raw_url: &str) -> Option<i64> {
+    let parsed = url::Url::parse(raw_url.trim()).ok()?;
+    let mut segments = parsed.path_segments()?;
+    let last = segments.next_back()?.trim();
+    if last.is_empty() || segments.next_back()? != "check-runs" {
+        return None;
+    }
+    last.parse::<i64>().ok()
+}
+
+/// Computes the exponential backoff delay with jitter for runner acquisition retries.
+///
+/// Starts at `BASE_POLL_INTERVAL` (30s), doubles per retry attempt, adds up to 25% positive
+/// jitter from `random_sample`, and caps the resulting delay at `MAX_RATE_LIMIT_BACKOFF` (15m).
+pub(crate) fn compute_runner_acquisition_backoff_delay_with_sample(
+    retry_count: u32,
+    random_sample: u64,
+) -> Duration {
+    let shift = retry_count.saturating_sub(1).min(16);
+    let factor = 1u32 << shift;
+    let base = BASE_POLL_INTERVAL
+        .saturating_mul(factor)
+        .min(MAX_RATE_LIMIT_BACKOFF);
+    let max_jitter_ms = u64::try_from((base / 4).as_millis()).unwrap_or(u64::MAX);
+    let jitter_ms = if max_jitter_ms == 0 {
+        0
+    } else {
+        random_sample % (max_jitter_ms + 1)
+    };
+    base.saturating_add(Duration::from_millis(jitter_ms))
+        .min(MAX_RATE_LIMIT_BACKOFF)
+}
+
+fn random_jitter_sample() -> u64 {
+    let mut bytes = [0u8; 8];
+    if getrandom::fill(&mut bytes).is_err() {
+        return SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| u64::from(d.subsec_nanos()))
+            .unwrap_or(0);
+    }
+    u64::from_le_bytes(bytes)
+}
+
+/// Computes a jittered exponential backoff delay using OS randomness.
+fn compute_runner_acquisition_backoff_delay(retry_count: u32) -> Duration {
+    compute_runner_acquisition_backoff_delay_with_sample(retry_count, random_jitter_sample())
+}
+
+fn github_api_request(
+    http: &reqwest::Client,
+    method: reqwest::Method,
+    url: &str,
+    token: &str,
+) -> reqwest::RequestBuilder {
+    http.request(method, url)
+        .header(AUTHORIZATION, format!("Bearer {token}"))
+        .header(ACCEPT, "application/vnd.github+json")
+        .header(USER_AGENT, "KlingKrunk")
+        .header("X-GitHub-Api-Version", "2022-11-28")
+}
+
+/// Fetches workflow jobs for a GitHub Actions `run_id`.
+async fn fetch_action_run_jobs(
+    http: &reqwest::Client,
+    config: &GithubApiConfig,
+    token: &str,
+    owner: &str,
+    repo: &str,
+    run_id: i64,
+) -> Result<Vec<GithubActionWorkflowJobDto>, String> {
+    let url = format!(
+        "{}/repos/{owner}/{repo}/actions/runs/{run_id}/jobs?per_page=100",
+        config.base_url()
+    );
+    let req = github_api_request(http, reqwest::Method::GET, &url, token);
+    let resp = send_github_request(http, config, req).await?;
+    if !resp.status.is_success() {
+        return Err(format!("HTTP {}", resp.status.as_u16()));
+    }
+    let parsed: GithubActionWorkflowJobsResponseDto =
+        serde_json::from_slice(&resp.body).map_err(|err| {
+            let snippet: String = String::from_utf8_lossy(&resp.body)
+                .chars()
+                .take(240)
+                .collect();
+            eprintln!(
+                "[pr_poller] unexpected GitHub actions/runs/{run_id}/jobs payload: {err}; raw={snippet}"
+            );
+            format!("Invalid GitHub actions jobs payload: {err}")
+        })?;
+    Ok(parsed.jobs)
+}
+
+/// Fetches annotations for a GitHub check-run.
+async fn fetch_check_run_annotations(
+    http: &reqwest::Client,
+    config: &GithubApiConfig,
+    token: &str,
+    owner: &str,
+    repo: &str,
+    check_run_id: i64,
+) -> Result<Vec<GithubCheckRunAnnotationDto>, String> {
+    let url = format!(
+        "{}/repos/{owner}/{repo}/check-runs/{check_run_id}/annotations?per_page=100",
+        config.base_url()
+    );
+    let req = github_api_request(http, reqwest::Method::GET, &url, token);
+    let resp = send_github_request(http, config, req).await?;
+    if !resp.status.is_success() {
+        return Err(format!("HTTP {}", resp.status.as_u16()));
+    }
+    serde_json::from_slice(&resp.body).map_err(|err| {
+        let snippet: String = String::from_utf8_lossy(&resp.body)
+            .chars()
+            .take(240)
+            .collect();
+        eprintln!(
+            "[pr_poller] unexpected GitHub check-runs/{check_run_id}/annotations payload: {err}; raw={snippet}"
+        );
+        format!("Invalid GitHub check-run annotations payload: {err}")
+    })
+}
+
+/// Inspects GitHub job details and check-run annotations to detect runner acquisition failures
+/// when job logs are empty.
+async fn detect_runner_acquisition_failure_from_github(
+    http: &reqwest::Client,
+    config: &GithubApiConfig,
+    token: &str,
+    owner: &str,
+    repo: &str,
+    run_id: i64,
+) -> bool {
+    let jobs = match fetch_action_run_jobs(http, config, token, owner, repo, run_id).await {
+        Ok(list) => list,
+        Err(err) => {
+            eprintln!(
+                "[pr_poller] failed to fetch workflow jobs for run {run_id} while inspecting empty logs: {err}"
+            );
+            return false;
+        }
+    };
+
+    let failed_jobs: Vec<&GithubActionWorkflowJobDto> = jobs
+        .iter()
+        .filter(|job| {
+            job.conclusion
+                .as_deref()
+                .map(str::trim)
+                .is_some_and(|c| c.eq_ignore_ascii_case("failure"))
+        })
+        .collect();
+    let target_jobs: Vec<&GithubActionWorkflowJobDto> = if failed_jobs.is_empty() {
+        jobs.iter().collect()
+    } else {
+        failed_jobs
+    };
+
+    for job in target_jobs {
+        if job
+            .name
+            .as_deref()
+            .is_some_and(contains_runner_acquisition_failure)
+            || job.steps.iter().any(|step| {
+                step.name
+                    .as_deref()
+                    .is_some_and(contains_runner_acquisition_failure)
+            })
+        {
+            return true;
+        }
+
+        let check_run_id = job
+            .check_run_url
+            .as_deref()
+            .and_then(parse_check_run_id_from_url)
+            .unwrap_or(job.id);
+        match fetch_check_run_annotations(http, config, token, owner, repo, check_run_id).await {
+            Ok(annotations) => {
+                if annotations.iter().any(|ann| {
+                    ann.message
+                        .as_deref()
+                        .is_some_and(contains_runner_acquisition_failure)
+                        || ann
+                            .title
+                            .as_deref()
+                            .is_some_and(contains_runner_acquisition_failure)
+                        || ann
+                            .raw_details
+                            .as_deref()
+                            .is_some_and(contains_runner_acquisition_failure)
+                }) {
+                    return true;
+                }
+            }
+            Err(err) => {
+                eprintln!(
+                    "[pr_poller] failed to fetch check-run {check_run_id} annotations for run {run_id}: {err}"
+                );
+            }
+        }
+    }
+
+    false
+}
+
+/// Checks whether a failed workflow run failed due to hosted runner acquisition exhaustion.
+async fn is_runner_acquisition_failure(
+    http: &reqwest::Client,
+    config: &GithubApiConfig,
+    token: &str,
+    owner: &str,
+    repo: &str,
+    run_id: i64,
+    summary: &github_mcp::ActionRunFailureSummary,
+) -> bool {
+    if contains_runner_acquisition_failure(&summary.logs)
+        || contains_runner_acquisition_failure(&summary.step)
+    {
+        return true;
+    }
+    if !summary.logs.trim().is_empty() {
+        return false;
+    }
+    detect_runner_acquisition_failure_from_github(http, config, token, owner, repo, run_id).await
 }
 
 fn matches_watched_workflow(
@@ -1839,12 +2218,7 @@ async fn fetch_action_workflow_runs(
         "{}/repos/{owner}/{repo}/actions/runs?head_sha={head_sha}&per_page=100",
         config.base_url()
     );
-    let req = http
-        .get(&url)
-        .header(AUTHORIZATION, format!("Bearer {token}"))
-        .header(ACCEPT, "application/vnd.github+json")
-        .header(USER_AGENT, "KlingKrunk")
-        .header("X-GitHub-Api-Version", "2022-11-28");
+    let req = github_api_request(http, reqwest::Method::GET, &url, token);
     let resp = send_github_request(http, config, req).await?;
     if !resp.status.is_success() {
         return Err(format!("HTTP {}", resp.status.as_u16()));
@@ -1873,17 +2247,122 @@ async fn rerun_failed_workflow_jobs(
         "{}/repos/{owner}/{repo}/actions/runs/{run_id}/rerun-failed-jobs",
         config.base_url()
     );
-    let req = http
-        .post(&url)
-        .header(AUTHORIZATION, format!("Bearer {token}"))
-        .header(ACCEPT, "application/vnd.github+json")
-        .header(USER_AGENT, "KlingKrunk")
-        .header("X-GitHub-Api-Version", "2022-11-28");
+    let req = github_api_request(http, reqwest::Method::POST, &url, token);
     let resp = send_github_request(http, config, req).await?;
     if !resp.status.is_success() {
         return Err(format!("HTTP {}", resp.status.as_u16()));
     }
     Ok(())
+}
+
+fn record_runner_acquisition_backoff_step(
+    poller_state: &PrPollerState,
+    task_id: i64,
+    run_id: i64,
+    run_attempt: u64,
+    existing: Option<&RunnerAcquisitionBackoffState>,
+    rerun_succeeded: bool,
+    now: SystemTime,
+) {
+    let next_retry_count = existing.map_or(1, |b| b.retry_count.saturating_add(1));
+    let delay = compute_runner_acquisition_backoff_delay(next_retry_count);
+    let last_rerun_attempt = if rerun_succeeded {
+        Some(run_attempt)
+    } else {
+        existing.and_then(|b| b.last_rerun_attempt)
+    };
+    poller_state.record_runner_acquisition_backoff(
+        task_id,
+        run_id,
+        RunnerAcquisitionBackoffState {
+            retry_count: next_retry_count,
+            last_rerun_attempt,
+            confirmed_failure_attempt: run_attempt,
+            next_retry_at: now + delay,
+        },
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn retry_runner_acquisition_failure(
+    poller_state: &PrPollerState,
+    http: &reqwest::Client,
+    config: &GithubApiConfig,
+    token: &str,
+    task_id: i64,
+    owner: &str,
+    repo: &str,
+    run_id: i64,
+    run_attempt: u64,
+    existing: Option<&RunnerAcquisitionBackoffState>,
+    now: SystemTime,
+) {
+    match rerun_failed_workflow_jobs(http, config, token, owner, repo, run_id).await {
+        Ok(()) => {
+            record_runner_acquisition_backoff_step(
+                poller_state,
+                task_id,
+                run_id,
+                run_attempt,
+                existing,
+                true,
+                now,
+            );
+        }
+        Err(err) => {
+            eprintln!(
+                "[pr_poller] failed to re-run GitHub Action run {run_id} for task {task_id} after runner acquisition failure: {err}"
+            );
+            record_runner_acquisition_backoff_step(
+                poller_state,
+                task_id,
+                run_id,
+                run_attempt,
+                existing,
+                false,
+                now,
+            );
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn fetch_failure_summary_or_empty(
+    repo_store: &dyn PrPollerRepo,
+    http: &reqwest::Client,
+    project_id: i64,
+    owner: &str,
+    repo: &str,
+    run_id: i64,
+    failure_status: &str,
+    config: &GithubApiConfig,
+    task_id: i64,
+) -> github_mcp::ActionRunFailureSummary {
+    match repo_store
+        .fetch_action_run_failure_summary(
+            http,
+            project_id,
+            github_mcp::ActionRunSummaryRequest {
+                owner,
+                repo,
+                run_id,
+                run_status: failure_status,
+            },
+            config,
+        )
+        .await
+    {
+        Ok(summary) => summary,
+        Err(err) => {
+            eprintln!(
+                "[pr_poller] failed to fetch GitHub MCP failure summary for task {task_id} run {run_id}: {err}"
+            );
+            github_mcp::ActionRunFailureSummary {
+                step: String::new(),
+                logs: String::new(),
+            }
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1899,6 +2378,38 @@ async fn detect_and_trigger_pr_action_failure_sub_workflows(
     owner: &str,
     repo: &str,
     head_sha: &str,
+) {
+    detect_and_trigger_pr_action_failure_sub_workflows_at(
+        repo_store,
+        poller_state,
+        http,
+        config,
+        sink,
+        token,
+        task_id,
+        project_id,
+        owner,
+        repo,
+        head_sha,
+        SystemTime::now(),
+    )
+    .await;
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn detect_and_trigger_pr_action_failure_sub_workflows_at(
+    repo_store: &dyn PrPollerRepo,
+    poller_state: &PrPollerState,
+    http: &reqwest::Client,
+    config: &GithubApiConfig,
+    sink: &dyn PrNotificationSink,
+    token: &str,
+    task_id: i64,
+    project_id: i64,
+    owner: &str,
+    repo: &str,
+    head_sha: &str,
+    now: SystemTime,
 ) {
     let trimmed_sha = head_sha.trim();
     if trimmed_sha.is_empty() {
@@ -1928,6 +2439,17 @@ async fn detect_and_trigger_pr_action_failure_sub_workflows(
             return;
         }
     };
+
+    for run in &runs {
+        if matches_watched_workflow(
+            run.path.as_deref(),
+            run.name.as_deref(),
+            &af_cfg.watched_workflows,
+        ) && is_action_run_succeeded(run.status.as_deref(), run.conclusion.as_deref())
+        {
+            poller_state.clear_runner_acquisition_backoff(task_id, run.id);
+        }
+    }
 
     let recorded_run_ids: HashSet<i64> = existing_steps
         .iter()
@@ -1965,8 +2487,40 @@ async fn detect_and_trigger_pr_action_failure_sub_workflows(
 
     for (run, failure_status) in candidates {
         let run_attempt = run.run_attempt.unwrap_or(1).max(1);
+        let existing_backoff = poller_state.runner_acquisition_backoff(task_id, run.id);
 
-        if af_cfg.auto_retry {
+        if failure_status == ACTION_FAILURE_STATUS_FAILED
+            && let Some(ref bo) = existing_backoff
+        {
+            if bo
+                .last_rerun_attempt
+                .is_some_and(|prev| run_attempt <= prev)
+            {
+                // Still observing the pre-retry completed run before GitHub updates run_attempt.
+                continue;
+            }
+            if run_attempt <= bo.confirmed_failure_attempt {
+                if now >= bo.next_retry_at {
+                    retry_runner_acquisition_failure(
+                        poller_state,
+                        http,
+                        config,
+                        token,
+                        task_id,
+                        owner,
+                        repo,
+                        run.id,
+                        run_attempt,
+                        Some(bo),
+                        now,
+                    )
+                    .await;
+                }
+                continue;
+            }
+        }
+
+        if existing_backoff.is_none() && af_cfg.auto_retry {
             if let Some(prev_attempt) = poller_state.retried_action_run_attempt(task_id, run.id) {
                 if run_attempt <= prev_attempt {
                     // Still observing the pre-retry completed run before GitHub updates run_attempt.
@@ -1983,38 +2537,82 @@ async fn detect_and_trigger_pr_action_failure_sub_workflows(
                             "[pr_poller] failed to re-run GitHub Action run {} for task {task_id}: {err}",
                             run.id
                         );
+                        let summary = fetch_failure_summary_or_empty(
+                            repo_store,
+                            http,
+                            project_id,
+                            owner,
+                            repo,
+                            run.id,
+                            failure_status,
+                            config,
+                            task_id,
+                        )
+                        .await;
+                        if is_runner_acquisition_failure(
+                            http, config, token, owner, repo, run.id, &summary,
+                        )
+                        .await
+                        {
+                            record_runner_acquisition_backoff_step(
+                                poller_state,
+                                task_id,
+                                run.id,
+                                run_attempt,
+                                None,
+                                false,
+                                now,
+                            );
+                        }
                         continue;
                     }
                 }
             }
         }
 
-        let summary = match repo_store
-            .fetch_action_run_failure_summary(
-                http,
-                project_id,
-                github_mcp::ActionRunSummaryRequest {
-                    owner,
-                    repo,
-                    run_id: run.id,
-                    run_status: failure_status,
-                },
-                config,
-            )
-            .await
+        let summary = fetch_failure_summary_or_empty(
+            repo_store,
+            http,
+            project_id,
+            owner,
+            repo,
+            run.id,
+            failure_status,
+            config,
+            task_id,
+        )
+        .await;
+
+        if failure_status == ACTION_FAILURE_STATUS_FAILED
+            && is_runner_acquisition_failure(http, config, token, owner, repo, run.id, &summary)
+                .await
         {
-            Ok(summary) => summary,
-            Err(err) => {
-                eprintln!(
-                    "[pr_poller] failed to fetch GitHub MCP failure summary for task {task_id} run {}: {err}",
-                    run.id
-                );
-                github_mcp::ActionRunFailureSummary {
-                    step: String::new(),
-                    logs: String::new(),
-                }
+            if let Some(ref bo) = existing_backoff
+                && now < bo.next_retry_at
+            {
+                let mut updated = bo.clone();
+                updated.confirmed_failure_attempt = run_attempt;
+                poller_state.record_runner_acquisition_backoff(task_id, run.id, updated);
+                continue;
             }
-        };
+            retry_runner_acquisition_failure(
+                poller_state,
+                http,
+                config,
+                token,
+                task_id,
+                owner,
+                repo,
+                run.id,
+                run_attempt,
+                existing_backoff.as_ref(),
+                now,
+            )
+            .await;
+            continue;
+        }
+
+        poller_state.clear_runner_acquisition_backoff(task_id, run.id);
 
         let workflow_path = run.path.unwrap_or_default().trim().to_string();
         let workflow_name = run
@@ -2072,12 +2670,7 @@ async fn fetch_reviews(
         "{}/repos/{owner}/{repo}/pulls/{pull_number}/reviews?per_page=100",
         config.base_url()
     );
-    let req = http
-        .get(&url)
-        .header(AUTHORIZATION, format!("Bearer {token}"))
-        .header(ACCEPT, "application/vnd.github+json")
-        .header(USER_AGENT, "KlingKrunk")
-        .header("X-GitHub-Api-Version", "2022-11-28");
+    let req = github_api_request(http, reqwest::Method::GET, &url, token);
     let resp = send_github_request(http, config, req).await?;
     if !resp.status.is_success() {
         return Err(format!("HTTP {}", resp.status.as_u16()));
@@ -5723,5 +6316,802 @@ mod tests {
         assert_eq!(sink.triggered.lock().unwrap().len(), 2);
         assert_eq!(sink.triggered.lock().unwrap()[0].1.github_run_id, 100);
         assert_eq!(sink.triggered.lock().unwrap()[1].1.github_run_id, 102);
+    }
+
+    #[test]
+    fn runner_acquisition_detection_helpers_parse_urls_and_match_messages() {
+        assert!(contains_runner_acquisition_failure(
+            "The job was not acquired by Runner of type hosted even after multiple attempts"
+        ));
+        assert!(contains_runner_acquisition_failure(
+            "Error: the job was not acquired by runner of type hosted even after multiple attempts."
+        ));
+        assert!(!contains_runner_acquisition_failure(
+            "Process completed with exit code 1."
+        ));
+
+        assert_eq!(
+            parse_check_run_id_from_url("https://api.github.com/repos/acme/web/check-runs/9001"),
+            Some(9001)
+        );
+        assert_eq!(
+            parse_check_run_id_from_url("https://api.github.com/repos/acme/web/jobs/9001"),
+            None
+        );
+        assert_eq!(parse_check_run_id_from_url("not-a-url"), None);
+
+        assert!(is_action_run_succeeded(Some("completed"), Some("success")));
+        assert!(is_action_run_succeeded(Some("COMPLETED"), Some("neutral")));
+        assert!(!is_action_run_succeeded(
+            Some("in_progress"),
+            Some("success")
+        ));
+        assert!(!is_action_run_succeeded(Some("completed"), Some("failure")));
+        assert!(!is_action_run_succeeded(
+            Some("completed"),
+            Some("cancelled")
+        ));
+    }
+
+    #[test]
+    fn runner_acquisition_backoff_starts_at_base_doubles_with_jitter_and_caps_at_max() {
+        let expected_bases = [
+            Duration::from_secs(30),
+            Duration::from_secs(60),
+            Duration::from_secs(120),
+            Duration::from_secs(240),
+            Duration::from_secs(480),
+            MAX_RATE_LIMIT_BACKOFF,
+            MAX_RATE_LIMIT_BACKOFF,
+        ];
+        for (idx, expected) in expected_bases.iter().enumerate() {
+            let attempt = u32::try_from(idx + 1).unwrap();
+            assert_eq!(
+                compute_runner_acquisition_backoff_delay_with_sample(attempt, 0),
+                *expected,
+                "zero-jitter base mismatch for attempt {attempt}"
+            );
+
+            let jittered = compute_runner_acquisition_backoff_delay_with_sample(attempt, u64::MAX);
+            assert!(
+                jittered >= *expected,
+                "jittered delay {jittered:?} below base {expected:?} for attempt {attempt}"
+            );
+            assert!(
+                jittered <= MAX_RATE_LIMIT_BACKOFF,
+                "jittered delay {jittered:?} exceeded cap for attempt {attempt}"
+            );
+            if *expected < MAX_RATE_LIMIT_BACKOFF {
+                assert!(
+                    jittered > *expected,
+                    "expected positive jitter for attempt {attempt} with max sample"
+                );
+                assert!(jittered <= *expected + (*expected / 4));
+            }
+        }
+
+        for _ in 0..32 {
+            let d1 = compute_runner_acquisition_backoff_delay(1);
+            assert!(d1 >= BASE_POLL_INTERVAL);
+            assert!(d1 <= BASE_POLL_INTERVAL + (BASE_POLL_INTERVAL / 4));
+            let d_cap = compute_runner_acquisition_backoff_delay(10);
+            assert_eq!(d_cap, MAX_RATE_LIMIT_BACKOFF);
+        }
+    }
+
+    type TestSummaryMap = HashMap<i64, Result<github_mcp::ActionRunFailureSummary, String>>;
+
+    struct TestActionFailureRepo {
+        conn: Arc<Mutex<rusqlite::Connection>>,
+        summaries_by_run: Arc<Mutex<TestSummaryMap>>,
+    }
+
+    impl PrPollerRepo for TestActionFailureRepo {
+        fn list_tracked_open_prs(&self) -> Result<Vec<TrackedPrTarget>, String> {
+            let conn = self.conn.lock().unwrap();
+            db::list_tracked_open_prs(&conn).map_err(|e| e.to_string())
+        }
+        fn upsert_pr_status_cache(
+            &self,
+            record: &PrStatusRecord,
+        ) -> Result<PrStatusRecord, String> {
+            let conn = self.conn.lock().unwrap();
+            db::upsert_pr_status_cache(&conn, record)
+        }
+        fn get_task(&self, task_id: i64) -> Result<Option<db::Task>, String> {
+            let conn = self.conn.lock().unwrap();
+            db::get_task(&conn, task_id).map_err(|e| e.to_string())
+        }
+        fn list_task_steps(&self, task_id: i64) -> Result<Vec<db::TaskStep>, String> {
+            let conn = self.conn.lock().unwrap();
+            db::list_task_steps(&conn, task_id).map_err(|e| e.to_string())
+        }
+        fn get_notification_context(&self, _: i64, _: bool) -> Option<(bool, Option<String>)> {
+            Some((false, None))
+        }
+        fn get_project_github_token<'a>(
+            &'a self,
+            _: &'a reqwest::Client,
+            _: i64,
+            _: &'a GithubApiConfig,
+        ) -> PollerBoxFuture<'a, Result<Option<String>, String>> {
+            Box::pin(async { Ok(Some("ghu_test".to_string())) })
+        }
+        fn fetch_action_run_failure_summary<'a>(
+            &'a self,
+            _: &'a reqwest::Client,
+            _: i64,
+            request: github_mcp::ActionRunSummaryRequest<'a>,
+            _: &'a GithubApiConfig,
+        ) -> PollerBoxFuture<'a, Result<github_mcp::ActionRunFailureSummary, String>> {
+            let res = self
+                .summaries_by_run
+                .lock()
+                .unwrap()
+                .get(&request.run_id)
+                .cloned()
+                .unwrap_or_else(|| {
+                    Ok(github_mcp::ActionRunFailureSummary {
+                        step: String::new(),
+                        logs: String::new(),
+                    })
+                });
+            Box::pin(async move { res })
+        }
+    }
+
+    struct TestActionFailureSink {
+        triggered: Mutex<Vec<(i64, PrActionFailureStepConfig)>>,
+    }
+
+    impl TestActionFailureSink {
+        fn new() -> Self {
+            Self {
+                triggered: Mutex::new(Vec::new()),
+            }
+        }
+    }
+
+    impl PrNotificationSink for TestActionFailureSink {
+        fn emit_poll_status(&self, _: &PrPollStatusPayload) {}
+        fn emit_pr_updated(&self, _: &PrUpdatedPayload) {}
+        fn notify_pr_ready(&self, _: i64, _: &str, _: &str, _: &str, _: &str) {}
+        fn notify_pr_merged(&self, _: i64, _: &str, _: &str, _: &str, _: &str) {}
+        fn trigger_pr_action_failure_sub_workflow(
+            &self,
+            task_id: i64,
+            action_failure: PrActionFailureStepConfig,
+        ) -> Result<bool, String> {
+            self.triggered
+                .lock()
+                .unwrap()
+                .push((task_id, action_failure));
+            Ok(true)
+        }
+    }
+
+    fn setup_action_failure_test_task(
+        issue_key: &str,
+        pr_url: &str,
+        watched_workflows: Vec<String>,
+        auto_retry: bool,
+    ) -> (
+        crate::test_support::TempDir,
+        Arc<Mutex<rusqlite::Connection>>,
+        db::Project,
+        db::Task,
+    ) {
+        let dir = crate::test_support::tempdir().unwrap();
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        db::init_schema(&conn).unwrap();
+        let project = db::add_project(&conn, dir.path().to_str().unwrap()).unwrap();
+        let task = db::create_task(
+            &conn,
+            &db::NewTask {
+                project_id: project.id,
+                issue_provider: "github",
+                issue_repo: Some("acme/web"),
+                issue_key,
+                issue_summary: "Runner acquisition failure test",
+                issue_status: None,
+                issue_priority: None,
+                issue_type: None,
+                issue_assignee: None,
+                issue_description: "",
+                issue_url: None,
+                worktree_name: issue_key,
+                worktree_path: dir.path().to_str().unwrap(),
+                additional_context: None,
+            },
+        )
+        .unwrap();
+        db::update_task_pr_url(&conn, task.id, pr_url).unwrap();
+
+        let pr_cfg = crate::workflow_spec::CreatePullRequestStepConfig {
+            template_path: None,
+            custom_template: "Body".to_string(),
+            prompt: "Write PR".to_string(),
+            agent: "local".to_string(),
+            model: None,
+            effort: None,
+            base_branch: Some("main".to_string()),
+            draft: false,
+            review_sub_workflow: Vec::new(),
+            manual_sub_workflows: Vec::new(),
+            conflict_sub_workflow: Vec::new(),
+            merged_sub_workflow: Vec::new(),
+            action_failure_sub_workflow: Some(
+                crate::workflow_spec::ActionFailureSubWorkflowConfig {
+                    watched_workflows,
+                    auto_retry,
+                    steps: vec![crate::workflow_spec::WorkflowStepInput {
+                        step_type: "script".to_string(),
+                        label: Some("Handle Failure".to_string()),
+                        command: "echo fix".to_string(),
+                        config: None,
+                        github_config: None,
+                        commit_push_config: None,
+                        create_pr_config: None,
+                        update_pr_description_config: None,
+                        js_script_config: None,
+                        js_install_config: None,
+                        makefile_config: None,
+                        slack_notification: None,
+                        issue_update: None,
+                        retry_limit: None,
+                        failure_sub_workflow: Vec::new(),
+                    }],
+                },
+            ),
+        };
+        db::upsert_task_step_with_config(
+            &conn,
+            task.id,
+            "workflow_step_1",
+            "create_pull_request",
+            "Create PR",
+            "completed",
+            Some(pr_url),
+            "",
+            Some(&serde_json::to_string(&pr_cfg).unwrap()),
+            true,
+            true,
+        )
+        .unwrap();
+
+        (dir, Arc::new(Mutex::new(conn)), project, task)
+    }
+
+    #[test]
+    fn pr_action_failure_runner_acquisition_reruns_with_auto_retry_false_backs_off_and_clears_on_success()
+     {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let (_dir, conn, project, task) = setup_action_failure_test_task(
+            "GH-185",
+            "https://github.com/acme/web/pull/185",
+            vec![".github/workflows/ci.yml".to_string()],
+            false,
+        );
+
+        #[derive(Clone, Copy)]
+        enum Phase {
+            Attempt1Failure,
+            Attempt2Failure,
+            Attempt2Success,
+        }
+
+        let phase = Arc::new(Mutex::new(Phase::Attempt1Failure));
+        let rerun_calls = Arc::new(Mutex::new(Vec::<i64>::new()));
+        let annotation_calls = Arc::new(AtomicUsize::new(0));
+        let phase_ref = phase.clone();
+        let rerun_ref = rerun_calls.clone();
+        let ann_ref = annotation_calls.clone();
+
+        let local_sender: LocalHttpSender = Arc::new(move |req: reqwest::Request| {
+            let path = req.url().path().to_string();
+            let method = req.method().clone();
+            let current_phase = *phase_ref.lock().unwrap();
+
+            if method == reqwest::Method::POST
+                && path.ends_with("/actions/runs/500/rerun-failed-jobs")
+            {
+                rerun_ref.lock().unwrap().push(500);
+                return Ok(json_response(StatusCode::CREATED, vec![], json!({})));
+            }
+            if path.ends_with("/actions/runs") {
+                let (conclusion, attempt) = match current_phase {
+                    Phase::Attempt1Failure => ("failure", 1),
+                    Phase::Attempt2Failure => ("failure", 2),
+                    Phase::Attempt2Success => ("success", 2),
+                };
+                return Ok(json_response(
+                    StatusCode::OK,
+                    vec![],
+                    json!({
+                        "workflow_runs": [{
+                            "id": 500,
+                            "name": "CI",
+                            "path": ".github/workflows/ci.yml",
+                            "status": "completed",
+                            "conclusion": conclusion,
+                            "run_attempt": attempt,
+                            "html_url": "https://github.com/acme/web/actions/runs/500"
+                        }]
+                    }),
+                ));
+            }
+            if path.ends_with("/actions/runs/500/jobs") {
+                return Ok(json_response(
+                    StatusCode::OK,
+                    vec![],
+                    json!({
+                        "jobs": [{
+                            "id": 9001,
+                            "name": "build",
+                            "conclusion": "failure",
+                            "check_run_url": "https://api.github.com/repos/acme/web/check-runs/9001",
+                            "steps": []
+                        }]
+                    }),
+                ));
+            }
+            if path.ends_with("/check-runs/9001/annotations") {
+                ann_ref.fetch_add(1, Ordering::SeqCst);
+                return Ok(json_response(
+                    StatusCode::OK,
+                    vec![],
+                    json!([{
+                        "path": ".github",
+                        "start_line": 1,
+                        "end_line": 1,
+                        "annotation_level": "failure",
+                        "message": "The job was not acquired by Runner of type hosted even after multiple attempts"
+                    }]),
+                ));
+            }
+            panic!("unexpected request: {method} {path}");
+        });
+
+        let repo = TestActionFailureRepo {
+            conn,
+            summaries_by_run: Arc::new(Mutex::new(HashMap::new())),
+        };
+        let sink = TestActionFailureSink::new();
+        let poller = PrPollerState::new();
+        let http = reqwest::Client::new();
+        let config = GithubApiConfig::with_local_sender("http://mock.github.local", local_sender);
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let t0 = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+
+        rt.block_on(async {
+            // 1. Even with auto_retry = false, runner acquisition failure reruns attempt 1 and skips AI agent.
+            detect_and_trigger_pr_action_failure_sub_workflows_at(
+                &repo, &poller, &http, &config, &sink, "ghu_test", task.id, project.id, "acme",
+                "web", "sha-185", t0,
+            )
+            .await;
+
+            assert_eq!(*rerun_calls.lock().unwrap(), vec![500]);
+            assert!(sink.triggered.lock().unwrap().is_empty());
+            assert_eq!(annotation_calls.load(Ordering::SeqCst), 1);
+
+            let bo1 = poller.runner_acquisition_backoff(task.id, 500).unwrap();
+            assert_eq!(bo1.retry_count, 1);
+            assert_eq!(bo1.last_rerun_attempt, Some(1));
+            let delay1 = bo1.next_retry_at.duration_since(t0).unwrap();
+            assert!(delay1 >= BASE_POLL_INTERVAL);
+            assert!(delay1 <= BASE_POLL_INTERVAL + (BASE_POLL_INTERVAL / 4));
+
+            // 2. While run_attempt is still 1, do not rerun again even after next_retry_at.
+            detect_and_trigger_pr_action_failure_sub_workflows_at(
+                &repo,
+                &poller,
+                &http,
+                &config,
+                &sink,
+                "ghu_test",
+                task.id,
+                project.id,
+                "acme",
+                "web",
+                "sha-185",
+                bo1.next_retry_at + Duration::from_secs(5),
+            )
+            .await;
+            assert_eq!(*rerun_calls.lock().unwrap(), vec![500]);
+
+            // 3. Attempt 2 fails BEFORE next_retry_at -> backoff prevents immediate rerun and AI trigger.
+            *phase.lock().unwrap() = Phase::Attempt2Failure;
+            detect_and_trigger_pr_action_failure_sub_workflows_at(
+                &repo,
+                &poller,
+                &http,
+                &config,
+                &sink,
+                "ghu_test",
+                task.id,
+                project.id,
+                "acme",
+                "web",
+                "sha-185",
+                t0 + Duration::from_secs(10),
+            )
+            .await;
+            assert_eq!(*rerun_calls.lock().unwrap(), vec![500]);
+            assert!(sink.triggered.lock().unwrap().is_empty());
+
+            // 4. Attempt 2 polled again AT next_retry_at -> reruns and doubles backoff to >= 60s.
+            let t_retry2 = bo1.next_retry_at;
+            detect_and_trigger_pr_action_failure_sub_workflows_at(
+                &repo, &poller, &http, &config, &sink, "ghu_test", task.id, project.id, "acme",
+                "web", "sha-185", t_retry2,
+            )
+            .await;
+            assert_eq!(*rerun_calls.lock().unwrap(), vec![500, 500]);
+            assert!(sink.triggered.lock().unwrap().is_empty());
+
+            let bo2 = poller.runner_acquisition_backoff(task.id, 500).unwrap();
+            assert_eq!(bo2.retry_count, 2);
+            assert_eq!(bo2.last_rerun_attempt, Some(2));
+            let delay2 = bo2.next_retry_at.duration_since(t_retry2).unwrap();
+            assert!(delay2 >= Duration::from_secs(60));
+            assert!(delay2 <= Duration::from_secs(75));
+
+            // 5. Workflow run succeeds -> backoff state is cleared.
+            *phase.lock().unwrap() = Phase::Attempt2Success;
+            detect_and_trigger_pr_action_failure_sub_workflows_at(
+                &repo,
+                &poller,
+                &http,
+                &config,
+                &sink,
+                "ghu_test",
+                task.id,
+                project.id,
+                "acme",
+                "web",
+                "sha-185",
+                t_retry2 + Duration::from_secs(10),
+            )
+            .await;
+            assert!(poller.runner_acquisition_backoff(task.id, 500).is_none());
+            assert!(sink.triggered.lock().unwrap().is_empty());
+        });
+    }
+
+    #[test]
+    fn pr_action_failure_runner_acquisition_http_error_retries_with_backoff_and_clears_on_untrack()
+    {
+        let (_dir, conn, project, task) = setup_action_failure_test_task(
+            "GH-185B",
+            "https://github.com/acme/web/pull/186",
+            vec!["ci.yml".to_string()],
+            false,
+        );
+
+        let rerun_fail = Arc::new(Mutex::new(true));
+        let rerun_attempts = Arc::new(Mutex::new(Vec::<StatusCode>::new()));
+        let pr_closed = Arc::new(Mutex::new(false));
+        let rerun_fail_ref = rerun_fail.clone();
+        let rerun_attempts_ref = rerun_attempts.clone();
+        let pr_closed_ref = pr_closed.clone();
+
+        let local_sender: LocalHttpSender = Arc::new(move |req: reqwest::Request| {
+            let path = req.url().path().to_string();
+            let method = req.method().clone();
+            if method == reqwest::Method::POST
+                && path.ends_with("/actions/runs/600/rerun-failed-jobs")
+            {
+                if *rerun_fail_ref.lock().unwrap() {
+                    rerun_attempts_ref
+                        .lock()
+                        .unwrap()
+                        .push(StatusCode::INTERNAL_SERVER_ERROR);
+                    return Ok(json_response(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        vec![],
+                        json!({ "message": "Internal Error" }),
+                    ));
+                }
+                rerun_attempts_ref.lock().unwrap().push(StatusCode::CREATED);
+                return Ok(json_response(StatusCode::CREATED, vec![], json!({})));
+            }
+            if path.ends_with("/pulls/186") {
+                let state = if *pr_closed_ref.lock().unwrap() {
+                    "closed"
+                } else {
+                    "open"
+                };
+                return Ok(json_response(
+                    StatusCode::OK,
+                    vec![],
+                    json!({
+                        "state": state,
+                        "merged": false,
+                        "draft": false,
+                        "mergeable": true,
+                        "head": { "sha": "sha-186", "ref": "gh-185b" },
+                        "base": { "ref": "main" },
+                        "requested_reviewers": []
+                    }),
+                ));
+            }
+            if path.ends_with("/pulls/186/reviews") {
+                return Ok(json_response(StatusCode::OK, vec![], json!([])));
+            }
+            if path.ends_with("/check-runs") {
+                return Ok(json_response(
+                    StatusCode::OK,
+                    vec![],
+                    json!({ "check_runs": [] }),
+                ));
+            }
+            if path.ends_with("/actions/runs") {
+                return Ok(json_response(
+                    StatusCode::OK,
+                    vec![],
+                    json!({
+                        "workflow_runs": [{
+                            "id": 600,
+                            "name": "CI",
+                            "path": ".github/workflows/ci.yml",
+                            "status": "completed",
+                            "conclusion": "failure",
+                            "run_attempt": 1
+                        }]
+                    }),
+                ));
+            }
+            if path.ends_with("/actions/runs/600/jobs") {
+                return Ok(json_response(
+                    StatusCode::OK,
+                    vec![],
+                    json!({
+                        "jobs": [{
+                            "id": 9100,
+                            "conclusion": "failure",
+                            "steps": []
+                        }]
+                    }),
+                ));
+            }
+            if path.ends_with("/check-runs/9100/annotations") {
+                return Ok(json_response(
+                    StatusCode::OK,
+                    vec![],
+                    json!([{
+                        "message": "The job was not acquired by Runner of type hosted even after multiple attempts"
+                    }]),
+                ));
+            }
+            panic!("unexpected request: {method} {path}");
+        });
+
+        let repo = TestActionFailureRepo {
+            conn,
+            summaries_by_run: Arc::new(Mutex::new(HashMap::from([(
+                600,
+                Err("HTTP 404: logs not found".to_string()),
+            )]))),
+        };
+        let sink = TestActionFailureSink::new();
+        let poller = PrPollerState::new();
+        let http = reqwest::Client::new();
+        let config = GithubApiConfig::with_local_sender("http://mock.github.local", local_sender);
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let t0 = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+
+        rt.block_on(async {
+            // 1. rerun-failed-jobs returns HTTP 500 -> schedules backoff, does NOT set last_rerun_attempt.
+            detect_and_trigger_pr_action_failure_sub_workflows_at(
+                &repo, &poller, &http, &config, &sink, "ghu_test", task.id, project.id, "acme",
+                "web", "sha-186", t0,
+            )
+            .await;
+            assert_eq!(
+                *rerun_attempts.lock().unwrap(),
+                vec![StatusCode::INTERNAL_SERVER_ERROR]
+            );
+            assert!(sink.triggered.lock().unwrap().is_empty());
+            let bo1 = poller.runner_acquisition_backoff(task.id, 600).unwrap();
+            assert_eq!(bo1.retry_count, 1);
+            assert_eq!(bo1.last_rerun_attempt, None);
+            assert_eq!(bo1.confirmed_failure_attempt, 1);
+
+            // 2. Poll before next_retry_at -> skips rerun.
+            detect_and_trigger_pr_action_failure_sub_workflows_at(
+                &repo,
+                &poller,
+                &http,
+                &config,
+                &sink,
+                "ghu_test",
+                task.id,
+                project.id,
+                "acme",
+                "web",
+                "sha-186",
+                t0 + Duration::from_secs(5),
+            )
+            .await;
+            assert_eq!(rerun_attempts.lock().unwrap().len(), 1);
+
+            // 3. Poll at next_retry_at when GitHub recovers -> retries same attempt 1 and succeeds.
+            *rerun_fail.lock().unwrap() = false;
+            detect_and_trigger_pr_action_failure_sub_workflows_at(
+                &repo,
+                &poller,
+                &http,
+                &config,
+                &sink,
+                "ghu_test",
+                task.id,
+                project.id,
+                "acme",
+                "web",
+                "sha-186",
+                bo1.next_retry_at,
+            )
+            .await;
+            assert_eq!(
+                *rerun_attempts.lock().unwrap(),
+                vec![StatusCode::INTERNAL_SERVER_ERROR, StatusCode::CREATED]
+            );
+            let bo2 = poller.runner_acquisition_backoff(task.id, 600).unwrap();
+            assert_eq!(bo2.retry_count, 2);
+            assert_eq!(bo2.last_rerun_attempt, Some(1));
+
+            // 4. PR closes -> poll_single_pr clears backoff state when PR stops tracking.
+            *pr_closed.lock().unwrap() = true;
+            let mut last_polled: Option<u64> = None;
+            poll_cycle_with_stagger(
+                &repo,
+                &http,
+                &config,
+                &poller,
+                &sink,
+                &mut last_polled,
+                Duration::ZERO,
+            )
+            .await;
+            assert!(poller.runner_acquisition_backoff(task.id, 600).is_none());
+
+            // 5. Also verify poll_cycle_with_stagger clears backoff if task is archived/untracked.
+            poller.record_runner_acquisition_backoff(task.id, 600, bo2);
+            assert!(poller.runner_acquisition_backoff(task.id, 600).is_some());
+            poll_cycle_with_stagger(
+                &repo,
+                &http,
+                &config,
+                &poller,
+                &sink,
+                &mut last_polled,
+                Duration::ZERO,
+            )
+            .await;
+            assert!(poller.runner_acquisition_backoff(task.id, 600).is_none());
+        });
+    }
+
+    #[test]
+    fn pr_action_failure_real_ci_failures_with_or_without_logs_still_trigger_ai_agent() {
+        let (_dir, conn, project, task) = setup_action_failure_test_task(
+            "GH-185C",
+            "https://github.com/acme/web/pull/187",
+            vec!["ci.yml".to_string()],
+            false,
+        );
+
+        let local_sender: LocalHttpSender = Arc::new(move |req: reqwest::Request| {
+            let path = req.url().path().to_string();
+            let method = req.method().clone();
+            if path.ends_with("/actions/runs") {
+                return Ok(json_response(
+                    StatusCode::OK,
+                    vec![],
+                    json!({
+                        "workflow_runs": [
+                            {
+                                "id": 701,
+                                "name": "CI",
+                                "path": ".github/workflows/ci.yml",
+                                "status": "completed",
+                                "conclusion": "failure",
+                                "run_attempt": 1
+                            },
+                            {
+                                "id": 702,
+                                "name": "CI",
+                                "path": ".github/workflows/ci.yml",
+                                "status": "completed",
+                                "conclusion": "failure",
+                                "run_attempt": 1
+                            }
+                        ]
+                    }),
+                ));
+            }
+            if path.ends_with("/actions/runs/702/jobs") {
+                return Ok(json_response(
+                    StatusCode::OK,
+                    vec![],
+                    json!({
+                        "jobs": [{
+                            "id": 9202,
+                            "conclusion": "failure",
+                            "steps": [{ "name": "Run tests" }]
+                        }]
+                    }),
+                ));
+            }
+            if path.ends_with("/check-runs/9202/annotations") {
+                return Ok(json_response(
+                    StatusCode::OK,
+                    vec![],
+                    json!([{
+                        "message": "Process completed with exit code 1."
+                    }]),
+                ));
+            }
+            panic!("unexpected request: {method} {path}");
+        });
+
+        let repo = TestActionFailureRepo {
+            conn,
+            summaries_by_run: Arc::new(Mutex::new(HashMap::from([
+                (
+                    701,
+                    Ok(github_mcp::ActionRunFailureSummary {
+                        step: "Run tests".to_string(),
+                        logs: "FAIL tests/unit.test.js\nExpected 2 to equal 1".to_string(),
+                    }),
+                ),
+                (
+                    702,
+                    Ok(github_mcp::ActionRunFailureSummary {
+                        step: "Run tests".to_string(),
+                        logs: String::new(),
+                    }),
+                ),
+            ]))),
+        };
+        let sink = TestActionFailureSink::new();
+        let poller = PrPollerState::new();
+        let t0 = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        // Seed prior runner acquisition backoff on 701 to confirm a real CI failure clears it.
+        poller.record_runner_acquisition_backoff(
+            task.id,
+            701,
+            RunnerAcquisitionBackoffState {
+                retry_count: 1,
+                last_rerun_attempt: Some(0),
+                confirmed_failure_attempt: 0,
+                next_retry_at: t0 + Duration::from_secs(30),
+            },
+        );
+        let http = reqwest::Client::new();
+        let config = GithubApiConfig::with_local_sender("http://mock.github.local", local_sender);
+        let rt = tokio::runtime::Runtime::new().unwrap();
+
+        rt.block_on(async {
+            detect_and_trigger_pr_action_failure_sub_workflows_at(
+                &repo, &poller, &http, &config, &sink, "ghu_test", task.id, project.id, "acme",
+                "web", "sha-187", t0,
+            )
+            .await;
+        });
+
+        let triggered = sink.triggered.lock().unwrap();
+        assert_eq!(triggered.len(), 2);
+        assert_eq!(triggered[0].1.github_run_id, 701);
+        assert_eq!(
+            triggered[0].1.logs,
+            "FAIL tests/unit.test.js\nExpected 2 to equal 1"
+        );
+        assert_eq!(triggered[1].1.github_run_id, 702);
+        assert_eq!(triggered[1].1.logs, "");
+        assert!(poller.runner_acquisition_backoff(task.id, 701).is_none());
+        assert!(poller.runner_acquisition_backoff(task.id, 702).is_none());
     }
 }
