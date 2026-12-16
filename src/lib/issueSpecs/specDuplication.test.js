@@ -48,6 +48,8 @@ describe("buildDuplicateIssueSpecPayload", () => {
       labels: ["backend", "api"],
       title_spec: "Use imperative mood",
       description_spec: "Include Context and Acceptance Criteria",
+      split_subtasks: false,
+      split_prompt: "",
       agent_id: "claude",
       agent_model: "sonnet",
       agent_effort: "high",
@@ -67,6 +69,8 @@ describe("buildDuplicateIssueSpecPayload", () => {
       labels: ["backend", "api"],
       title_spec: "Use imperative mood",
       description_spec: "Include Context and Acceptance Criteria",
+      split_subtasks: false,
+      split_prompt: "",
       agent_id: "claude",
       agent_model: "sonnet",
       agent_effort: "high",
@@ -98,6 +102,8 @@ describe("buildDuplicateIssueSpecPayload", () => {
       labels: ["bug"],
       title_spec: "",
       description_spec: "",
+      split_subtasks: false,
+      split_prompt: "",
       agent_id: "antigravity",
       agent_model: null,
       agent_effort: null,
@@ -117,6 +123,8 @@ describe("buildDuplicateIssueSpecPayload", () => {
       labels: ["bug"],
       title_spec: "",
       description_spec: "",
+      split_subtasks: false,
+      split_prompt: "",
       agent_id: "antigravity",
       agent_model: null,
       agent_effort: null,
@@ -166,6 +174,8 @@ describe("buildDuplicateIssueSpecPayload", () => {
       labels: [],
       title_spec: "",
       description_spec: "",
+      split_subtasks: false,
+      split_prompt: "",
       agent_id: "claude",
       agent_model: null,
       agent_effort: null,
@@ -208,9 +218,26 @@ describe("duplicateIssueSpecRequest", () => {
       labels: ["backend"],
       title_spec: "Imperative",
       description_spec: "Include AC",
+      split_subtasks: false,
+      split_prompt: "",
       agent_id: "claude",
       agent_model: "sonnet",
       agent_effort: "medium",
     });
+  });
+
+  it("preserves split_subtasks and split_prompt when duplicating", () => {
+    const payload = buildDuplicateIssueSpecPayload({
+      id: 9,
+      title: "Split Story",
+      project_id: 2,
+      issue_hosting: "github",
+      split_subtasks: true,
+      split_prompt: "Split by service",
+      agent_id: "claude",
+    });
+
+    expect(payload.split_subtasks).toBe(true);
+    expect(payload.split_prompt).toBe("Split by service");
   });
 });

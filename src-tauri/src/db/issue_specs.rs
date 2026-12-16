@@ -61,6 +61,8 @@ pub struct IssueSpec {
     pub labels: Vec<String>,
     pub title_spec: String,
     pub description_spec: String,
+    pub split_subtasks: bool,
+    pub split_prompt: String,
     pub agent_id: String,
     pub agent_model: Option<String>,
     pub agent_effort: Option<String>,
@@ -100,6 +102,10 @@ pub struct IssueSpecInput {
     pub title_spec: String,
     #[serde(default)]
     pub description_spec: String,
+    #[serde(default)]
+    pub split_subtasks: bool,
+    #[serde(default)]
+    pub split_prompt: String,
     pub agent_id: String,
     #[serde(default)]
     pub agent_model: Option<String>,
@@ -111,6 +117,7 @@ const SELECT_ISSUE_SPEC_COLUMNS: &str = "SELECT
     s.id, s.title, s.project_id, p.name, p.path,
     s.issue_hosting, s.jira_project_key, s.jira_issue_type, s.github_repo,
     s.labels_json, s.title_spec, s.description_spec,
+    s.split_subtasks, s.split_prompt,
     s.agent_id, s.agent_model, s.agent_effort,
     s.updated_at, s.created_at
  FROM issue_specs s
@@ -154,6 +161,13 @@ fn validate_issue_spec_input(input: &IssueSpecInput) -> Result<NormalizedInput, 
     let labels = normalize_labels(&input.labels);
     let labels_json = serde_json::to_string(&labels).map_err(|e| e.to_string())?;
 
+    let split_prompt = if input.split_subtasks {
+        trim_non_empty(Some(input.split_prompt.as_str()))
+            .ok_or_else(|| "Split prompt is required when splitting into sub-tasks".to_string())?
+    } else {
+        String::new()
+    };
+
     Ok(NormalizedInput {
         title: title.to_string(),
         project_id: input.project_id,
@@ -164,6 +178,8 @@ fn validate_issue_spec_input(input: &IssueSpecInput) -> Result<NormalizedInput, 
         labels_json,
         title_spec: input.title_spec.trim().to_string(),
         description_spec: input.description_spec.trim().to_string(),
+        split_subtasks: input.split_subtasks,
+        split_prompt,
         agent_id: agent_id.to_string(),
         agent_model: trim_non_empty(input.agent_model.as_deref()),
         agent_effort: trim_non_empty(input.agent_effort.as_deref()),
@@ -180,6 +196,8 @@ struct NormalizedInput {
     labels_json: String,
     title_spec: String,
     description_spec: String,
+    split_subtasks: bool,
+    split_prompt: String,
     agent_id: String,
     agent_model: Option<String>,
     agent_effort: Option<String>,
@@ -187,6 +205,7 @@ struct NormalizedInput {
 
 fn row_to_issue_spec(row: &rusqlite::Row<'_>) -> Result<IssueSpec, rusqlite::Error> {
     let labels_raw: String = row.get(9)?;
+    let split_subtasks_int: i64 = row.get(12)?;
     Ok(IssueSpec {
         id: row.get(0)?,
         title: row.get(1)?,
@@ -200,11 +219,13 @@ fn row_to_issue_spec(row: &rusqlite::Row<'_>) -> Result<IssueSpec, rusqlite::Err
         labels: parse_labels_json(&labels_raw),
         title_spec: row.get(10)?,
         description_spec: row.get(11)?,
-        agent_id: row.get(12)?,
-        agent_model: row.get(13)?,
-        agent_effort: row.get(14)?,
-        updated_at: row.get(15)?,
-        created_at: row.get(16)?,
+        split_subtasks: split_subtasks_int != 0,
+        split_prompt: row.get(13)?,
+        agent_id: row.get(14)?,
+        agent_model: row.get(15)?,
+        agent_effort: row.get(16)?,
+        updated_at: row.get(17)?,
+        created_at: row.get(18)?,
     })
 }
 
@@ -231,8 +252,9 @@ pub fn create_issue_spec(conn: &Connection, input: &IssueSpecInput) -> Result<Is
             title, project_id, issue_hosting,
             jira_project_key, jira_issue_type, github_repo,
             labels_json, title_spec, description_spec,
+            split_subtasks, split_prompt,
             agent_id, agent_model, agent_effort
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
         params![
             norm.title,
             norm.project_id,
@@ -243,6 +265,8 @@ pub fn create_issue_spec(conn: &Connection, input: &IssueSpecInput) -> Result<Is
             norm.labels_json,
             norm.title_spec,
             norm.description_spec,
+            i64::from(norm.split_subtasks),
+            norm.split_prompt,
             norm.agent_id,
             norm.agent_model,
             norm.agent_effort,
@@ -275,9 +299,11 @@ pub fn update_issue_spec(
                  labels_json = ?8,
                  title_spec = ?9,
                  description_spec = ?10,
-                 agent_id = ?11,
-                 agent_model = ?12,
-                 agent_effort = ?13,
+                 split_subtasks = ?11,
+                 split_prompt = ?12,
+                 agent_id = ?13,
+                 agent_model = ?14,
+                 agent_effort = ?15,
                  updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
              WHERE id = ?1",
             params![
@@ -291,6 +317,8 @@ pub fn update_issue_spec(
                 norm.labels_json,
                 norm.title_spec,
                 norm.description_spec,
+                i64::from(norm.split_subtasks),
+                norm.split_prompt,
                 norm.agent_id,
                 norm.agent_model,
                 norm.agent_effort,
@@ -344,6 +372,8 @@ mod tests {
                 labels: vec![],
                 title_spec: "".to_string(),
                 description_spec: "".to_string(),
+                split_subtasks: false,
+                split_prompt: "".to_string(),
                 agent_id: "claude".to_string(),
                 agent_model: None,
                 agent_effort: None,
@@ -364,6 +394,8 @@ mod tests {
                 labels: vec![],
                 title_spec: "".to_string(),
                 description_spec: "".to_string(),
+                split_subtasks: false,
+                split_prompt: "".to_string(),
                 agent_id: "claude".to_string(),
                 agent_model: None,
                 agent_effort: None,
@@ -389,6 +421,8 @@ mod tests {
                 ],
                 title_spec: "Use imperative mood".to_string(),
                 description_spec: "Include Context and Acceptance Criteria".to_string(),
+                split_subtasks: true,
+                split_prompt: "  Split by backend vs frontend  ".to_string(),
                 agent_id: "claude".to_string(),
                 agent_model: Some("sonnet".to_string()),
                 agent_effort: Some("high".to_string()),
@@ -403,6 +437,8 @@ mod tests {
         assert_eq!(created.jira_issue_type.as_deref(), Some("Story"));
         assert_eq!(created.github_repo, None);
         assert_eq!(created.labels, vec!["backend", "api"]);
+        assert!(created.split_subtasks);
+        assert_eq!(created.split_prompt, "Split by backend vs frontend");
         assert_eq!(created.agent_model.as_deref(), Some("sonnet"));
         assert_eq!(created.agent_effort.as_deref(), Some("high"));
 
@@ -420,6 +456,8 @@ mod tests {
                 labels: vec!["bug".to_string()],
                 title_spec: "Prefix with [Bug]".to_string(),
                 description_spec: "Include repro steps".to_string(),
+                split_subtasks: false,
+                split_prompt: "ignored when disabled".to_string(),
                 agent_id: "claude".to_string(),
                 agent_model: None,
                 agent_effort: None,
@@ -432,6 +470,8 @@ mod tests {
         assert_eq!(updated.jira_issue_type, None);
         assert_eq!(updated.github_repo.as_deref(), Some("acme/demo-app"));
         assert_eq!(updated.labels, vec!["bug"]);
+        assert!(!updated.split_subtasks);
+        assert_eq!(updated.split_prompt, "");
 
         // List & get
         let listed = list_issue_specs(&conn).unwrap();
@@ -460,6 +500,8 @@ mod tests {
                 labels: vec![],
                 title_spec: "".to_string(),
                 description_spec: "".to_string(),
+                split_subtasks: false,
+                split_prompt: "".to_string(),
                 agent_id: "claude".to_string(),
                 agent_model: None,
                 agent_effort: None,
@@ -470,5 +512,78 @@ mod tests {
         assert!(get_issue_spec(&conn, spec.id).unwrap().is_some());
         remove_project(&conn, project_id).unwrap();
         assert!(get_issue_spec(&conn, spec.id).unwrap().is_none());
+    }
+
+    #[test]
+    fn split_subtasks_requires_non_empty_split_prompt() {
+        let (conn, _dir, project_id) = setup_db();
+
+        let err = create_issue_spec(
+            &conn,
+            &IssueSpecInput {
+                title: "Split Spec".to_string(),
+                project_id,
+                issue_hosting: "github".to_string(),
+                jira_project_key: None,
+                jira_issue_type: None,
+                github_repo: Some("acme/demo".to_string()),
+                labels: vec![],
+                title_spec: "".to_string(),
+                description_spec: "".to_string(),
+                split_subtasks: true,
+                split_prompt: "   ".to_string(),
+                agent_id: "claude".to_string(),
+                agent_model: None,
+                agent_effort: None,
+            },
+        )
+        .unwrap_err();
+        assert!(err.contains("Split prompt"));
+
+        let created = create_issue_spec(
+            &conn,
+            &IssueSpecInput {
+                title: "Valid Split Spec".to_string(),
+                project_id,
+                issue_hosting: "github".to_string(),
+                jira_project_key: None,
+                jira_issue_type: None,
+                github_repo: Some("acme/demo".to_string()),
+                labels: vec![],
+                title_spec: "".to_string(),
+                description_spec: "".to_string(),
+                split_subtasks: true,
+                split_prompt: "Break down by API, DB, and UI".to_string(),
+                agent_id: "claude".to_string(),
+                agent_model: None,
+                agent_effort: None,
+            },
+        )
+        .unwrap();
+        assert!(created.split_subtasks);
+        assert_eq!(created.split_prompt, "Break down by API, DB, and UI");
+
+        let update_err = update_issue_spec(
+            &conn,
+            created.id,
+            &IssueSpecInput {
+                title: "Valid Split Spec".to_string(),
+                project_id,
+                issue_hosting: "github".to_string(),
+                jira_project_key: None,
+                jira_issue_type: None,
+                github_repo: Some("acme/demo".to_string()),
+                labels: vec![],
+                title_spec: "".to_string(),
+                description_spec: "".to_string(),
+                split_subtasks: true,
+                split_prompt: "".to_string(),
+                agent_id: "claude".to_string(),
+                agent_model: None,
+                agent_effort: None,
+            },
+        )
+        .unwrap_err();
+        assert!(update_err.contains("Split prompt"));
     }
 }

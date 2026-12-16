@@ -33,9 +33,10 @@ pub mod workflow_spec;
 pub mod worktree;
 
 use atlassian_mcp::{
-    connect_atlassian_mcp, create_atlassian_issue, disconnect_atlassian_mcp,
-    get_atlassian_connector_status, get_atlassian_issue, list_atlassian_issue_types,
-    list_atlassian_projects, search_atlassian_issues, select_atlassian_tenant,
+    connect_atlassian_mcp, create_atlassian_issue, create_atlassian_issue_with_subtasks,
+    disconnect_atlassian_mcp, get_atlassian_connector_status, get_atlassian_issue,
+    list_atlassian_issue_types, list_atlassian_projects, search_atlassian_issues,
+    select_atlassian_tenant,
 };
 use db::{
     ArchivedProjectTask, IssueSpec, IssueSpecInput, NewTask, Persona, PersonaInput, Project,
@@ -1461,6 +1462,7 @@ pub fn run() {
             list_atlassian_projects,
             list_atlassian_issue_types,
             create_atlassian_issue,
+            create_atlassian_issue_with_subtasks,
             list_project_issue_statuses,
             github_mcp::get_github_default_client_id,
             github_mcp::list_github_accounts,
@@ -1473,6 +1475,7 @@ pub fn run() {
             github_mcp::search_github_issues,
             github_mcp::get_github_issue,
             github_mcp::create_github_issue,
+            github_mcp::create_github_issue_with_subtasks,
             github_mcp::call_github_mcp_tool,
             list_issue_specs,
             create_issue_spec,

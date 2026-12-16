@@ -214,6 +214,8 @@ pub fn init_schema(conn: &Connection) -> Result<(), rusqlite::Error> {
             labels_json TEXT NOT NULL DEFAULT '[]',
             title_spec TEXT NOT NULL DEFAULT '',
             description_spec TEXT NOT NULL DEFAULT '',
+            split_subtasks INTEGER NOT NULL DEFAULT 0,
+            split_prompt TEXT NOT NULL DEFAULT '',
             agent_id TEXT NOT NULL DEFAULT 'claude',
             agent_model TEXT,
             agent_effort TEXT,
@@ -229,6 +231,18 @@ pub fn init_schema(conn: &Connection) -> Result<(), rusqlite::Error> {
             updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
             created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
         );",
+    )?;
+    ensure_column_exists(
+        conn,
+        "issue_specs",
+        "split_subtasks",
+        "INTEGER NOT NULL DEFAULT 0",
+    )?;
+    ensure_column_exists(
+        conn,
+        "issue_specs",
+        "split_prompt",
+        "TEXT NOT NULL DEFAULT ''",
     )?;
     migrate_tasks_issue_columns(conn)?;
     migrate_workflow_steps_tree(conn)?;
@@ -752,5 +766,49 @@ mod tests {
             explain_details("SELECT id FROM connectors WHERE provider = 'github'")
                 .contains("idx_connectors_provider")
         );
+    }
+
+    #[test]
+    fn init_schema_migrates_existing_issue_specs_with_split_subtasks_false() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE projects (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL,
+                path TEXT NOT NULL UNIQUE,
+                issue_source TEXT NOT NULL DEFAULT 'jira' CHECK(issue_source IN ('jira', 'github')),
+                updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+                created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+            );
+            CREATE TABLE issue_specs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                title TEXT NOT NULL,
+                project_id INTEGER NOT NULL,
+                issue_hosting TEXT NOT NULL CHECK(issue_hosting IN ('jira', 'github')),
+                jira_project_key TEXT,
+                jira_issue_type TEXT,
+                github_repo TEXT,
+                labels_json TEXT NOT NULL DEFAULT '[]',
+                title_spec TEXT NOT NULL DEFAULT '',
+                description_spec TEXT NOT NULL DEFAULT '',
+                agent_id TEXT NOT NULL DEFAULT 'claude',
+                agent_model TEXT,
+                agent_effort TEXT,
+                updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+                created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+                FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
+            );
+            INSERT INTO projects (id, name, path) VALUES (1, 'legacy', '/tmp/legacy');
+            INSERT INTO issue_specs (id, title, project_id, issue_hosting, jira_project_key, jira_issue_type)
+            VALUES (5, 'Legacy Spec', 1, 'jira', 'ENG', 'Story');",
+        )
+        .unwrap();
+
+        init_schema(&conn).unwrap();
+        init_schema(&conn).unwrap();
+
+        let spec = crate::db::get_issue_spec(&conn, 5).unwrap().unwrap();
+        assert!(!spec.split_subtasks);
+        assert_eq!(spec.split_prompt, "");
     }
 }

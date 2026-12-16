@@ -57,6 +57,16 @@ describe("specForm helpers", () => {
     expect(
       validateAndBuildSpecInput({ ...BASE_JIRA_FIELDS, agentId: " " }),
     ).toEqual({ error: "Please select an AI agent." });
+
+    expect(
+      validateAndBuildSpecInput({
+        ...BASE_JIRA_FIELDS,
+        splitSubtasks: true,
+        splitPrompt: "   ",
+      }),
+    ).toEqual({
+      error: "Split prompt is required when splitting into sub-tasks.",
+    });
   });
 
   it("builds normalized Jira and GitHub payloads and clears unused hosting fields", () => {
@@ -79,6 +89,8 @@ describe("specForm helpers", () => {
         labels: ["backend", "api"],
         title_spec: "Use imperative mood",
         description_spec: "Include AC",
+        split_subtasks: false,
+        split_prompt: "",
         agent_id: CODING_AGENT.CLAUDE,
         agent_model: "sonnet",
         agent_effort: "medium",
@@ -104,6 +116,8 @@ describe("specForm helpers", () => {
         labels: ["backend", "api"],
         title_spec: "Use imperative mood",
         description_spec: "Include AC",
+        split_subtasks: false,
+        split_prompt: "",
         agent_id: CODING_AGENT.CLAUDE,
         agent_model: null,
         agent_effort: null,
@@ -128,9 +142,36 @@ describe("specForm helpers", () => {
         labels: ["backend", "api"],
         title_spec: "Use imperative mood",
         description_spec: "Include AC",
+        split_subtasks: false,
+        split_prompt: "",
         agent_id: CODING_AGENT.ANTIGRAVITY,
         agent_model: "gemini-4-neon-high",
         agent_effort: null,
+      },
+    });
+
+    const splitResult = validateAndBuildSpecInput({
+      ...BASE_JIRA_FIELDS,
+      splitSubtasks: true,
+      splitPrompt: "  Break into backend and frontend sub-tasks  ",
+    });
+
+    expect(splitResult).toEqual({
+      payload: {
+        title: "Backend Story",
+        project_id: 10,
+        issue_hosting: ISSUE_HOSTING.JIRA,
+        jira_project_key: "ENG",
+        jira_issue_type: "Story",
+        github_repo: null,
+        labels: ["backend", "api"],
+        title_spec: "Use imperative mood",
+        description_spec: "Include AC",
+        split_subtasks: true,
+        split_prompt: "Break into backend and frontend sub-tasks",
+        agent_id: CODING_AGENT.CLAUDE,
+        agent_model: "sonnet",
+        agent_effort: "medium",
       },
     });
   });

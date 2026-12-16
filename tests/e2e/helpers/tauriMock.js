@@ -2454,6 +2454,10 @@ function tauriMockInitScript(initialSeed) {
         labels: Array.isArray(input.labels) ? input.labels : [],
         title_spec: input.title_spec ?? "",
         description_spec: input.description_spec ?? "",
+        split_subtasks: Boolean(input.split_subtasks),
+        split_prompt: input.split_subtasks
+          ? String(input.split_prompt ?? "").trim()
+          : "",
         agent_id: input.agent_id ?? "claude",
         agent_model: input.agent_model ?? null,
         agent_effort: input.agent_effort ?? null,
@@ -2491,6 +2495,10 @@ function tauriMockInitScript(initialSeed) {
         labels: Array.isArray(input.labels) ? input.labels : [],
         title_spec: input.title_spec ?? "",
         description_spec: input.description_spec ?? "",
+        split_subtasks: Boolean(input.split_subtasks),
+        split_prompt: input.split_subtasks
+          ? String(input.split_prompt ?? "").trim()
+          : "",
         agent_id: input.agent_id ?? "claude",
         agent_model: input.agent_model ?? null,
         agent_effort: input.agent_effort ?? null,
@@ -2567,6 +2575,23 @@ function tauriMockInitScript(initialSeed) {
     generate_issue_draft: (args) => {
       const desc = String(args?.userDescription ?? "").trim();
       const firstLine = desc.split("\n")[0] || "Generated issue";
+      const spec = state.issueSpecs.find((s) => s.id === args?.specId);
+      if (spec?.split_subtasks) {
+        return {
+          title: `Draft: ${firstLine}`,
+          description: `## Context\n${desc}\n\n## Acceptance Criteria\n- [ ] Works as expected`,
+          subtasks: [
+            {
+              title: `Backend: ${firstLine}`,
+              description: `## Backend Scope\nImplement backend support for ${firstLine}.`,
+            },
+            {
+              title: `Frontend: ${firstLine}`,
+              description: `## Frontend Scope\nImplement UI support for ${firstLine}.`,
+            },
+          ],
+        };
+      }
       return {
         title: `Draft: ${firstLine}`,
         description: `## Context\n${desc}\n\n## Acceptance Criteria\n- [ ] Works as expected`,
@@ -2586,6 +2611,32 @@ function tauriMockInitScript(initialSeed) {
         summary: String(args?.summary ?? ""),
         url: `${baseUrl.replace(/\/+$/, "")}/browse/${key}`,
       };
+    },
+
+    create_atlassian_issue_with_subtasks: (args) => {
+      const mainNum = state.nextIds.createdIssue++;
+      const projectKey = args?.projectKey ?? "ENG";
+      const baseUrl = (
+        state.atlassianStatus?.tenant_url ?? "https://acme.atlassian.net"
+      ).replace(/\/+$/, "");
+      const mainKey = `${projectKey}-${mainNum}`;
+      const main_issue = {
+        key: mainKey,
+        id: String(10000 + mainNum),
+        summary: String(args?.summary ?? ""),
+        url: `${baseUrl}/browse/${mainKey}`,
+      };
+      const subtasks = (args?.subtasks ?? []).map((sub) => {
+        const subNum = state.nextIds.createdIssue++;
+        const subKey = `${projectKey}-${subNum}`;
+        return {
+          key: subKey,
+          id: String(10000 + subNum),
+          summary: String(sub?.title ?? ""),
+          url: `${baseUrl}/browse/${subKey}`,
+        };
+      });
+      return { main_issue, subtasks, failed_subtasks: [] };
     },
 
     create_github_issue: (args) => {
@@ -2615,6 +2666,73 @@ function tauriMockInitScript(initialSeed) {
         repo: created.repo,
         title: created.title,
         url: created.url,
+      };
+    },
+
+    create_github_issue_with_subtasks: (args) => {
+      const mainNum = state.nextIds.createdIssue++;
+      const repo = `${args?.owner ?? "acme"}/${args?.repo ?? "web"}`;
+      const labels = Array.isArray(args?.labels) ? [...args.labels] : [];
+      const mainCreated = {
+        id: 100000 + mainNum,
+        number: mainNum,
+        key: `#${mainNum}`,
+        repo,
+        summary: String(args?.title ?? ""),
+        title: String(args?.title ?? ""),
+        status: "open",
+        priority: null,
+        issue_type: null,
+        assignee: null,
+        reporter: "maintainer",
+        labels,
+        description: String(args?.body ?? ""),
+        comments: [],
+        updated: new Date().toISOString(),
+        url: `https://github.com/${repo}/issues/${mainNum}`,
+      };
+      state.githubIssues.unshift(mainCreated);
+      const subtasks = (args?.subtasks ?? []).map((sub) => {
+        const subNum = state.nextIds.createdIssue++;
+        const subCreated = {
+          id: 100000 + subNum,
+          number: subNum,
+          key: `#${subNum}`,
+          repo,
+          summary: String(sub?.title ?? ""),
+          title: String(sub?.title ?? ""),
+          status: "open",
+          priority: null,
+          issue_type: null,
+          assignee: null,
+          reporter: "maintainer",
+          labels,
+          description: String(sub?.description ?? ""),
+          comments: [],
+          updated: new Date().toISOString(),
+          url: `https://github.com/${repo}/issues/${subNum}`,
+        };
+        state.githubIssues.unshift(subCreated);
+        return {
+          id: subCreated.id,
+          number: subCreated.number,
+          key: subCreated.key,
+          repo: subCreated.repo,
+          title: subCreated.title,
+          url: subCreated.url,
+        };
+      });
+      return {
+        main_issue: {
+          id: mainCreated.id,
+          number: mainCreated.number,
+          key: mainCreated.key,
+          repo: mainCreated.repo,
+          title: mainCreated.title,
+          url: mainCreated.url,
+        },
+        subtasks,
+        failed_subtasks: [],
       };
     },
   };
