@@ -1,5 +1,5 @@
 // @ts-check
-import { createAtlassianIssue, createGithubIssue } from "../api/issueSpecs.js";
+import * as issueSpecsApi from "../api/issueSpecs.js";
 import { detectProjectGithubRepo } from "../api/projects.js";
 import {
   ISSUE_HOSTING,
@@ -20,6 +20,7 @@ export { parseGithubOwnerRepo };
  *   draft?: unknown,
  *   draftTitle?: string | null,
  *   draftDescription?: string | null,
+ *   draftSubtasks?: Array<{ title?: string | null, description?: string | null }> | null,
  * }} [state]
  * @returns {boolean}
  */
@@ -30,6 +31,7 @@ export function hasActiveIssueSpecWork({
   draft = null,
   draftTitle = "",
   draftDescription = "",
+  draftSubtasks = [],
 } = {}) {
   return (
     Boolean(generating) ||
@@ -37,7 +39,8 @@ export function hasActiveIssueSpecWork({
     Boolean(userDescription?.trim()) ||
     Boolean(draft) ||
     Boolean(draftTitle?.trim()) ||
-    Boolean(draftDescription?.trim())
+    Boolean(draftDescription?.trim()) ||
+    (Array.isArray(draftSubtasks) && draftSubtasks.length > 0)
   );
 }
 
@@ -112,15 +115,86 @@ export async function resolveGithubOwnerRepo(
 }
 
 /**
- * Creates a Jira or GitHub issue for the given spec and returns a normalized created-issue summary.
+ * Formats a partial sub-task creation error reporting the main issue key and each failed sub-task.
+ *
+ * @param {string} mainIssueKey
+ * @param {number} createdCount
+ * @param {number} totalCount
+ * @param {import("../api/issueSpecs.js").FailedSubtaskCreation[]} failedSubtasks
+ * @returns {string}
+ */
+export function formatPartialSubtaskCreationError(
+  mainIssueKey,
+  createdCount,
+  totalCount,
+  failedSubtasks,
+) {
+  const details = failedSubtasks
+    .map((f) => `"${f.title || `Sub-task ${f.index + 1}`}" (${f.error})`)
+    .join("; ");
+  return `Created main issue ${mainIssueKey} (${createdCount} of ${totalCount} sub-tasks created), but failed to create sub-tasks: ${details}. Created issues were kept.`;
+}
+
+/**
+ * Normalizes draft sub-tasks into `{ title, description }[]`.
+ *
+ * @param {unknown} rawSubtasks
+ * @returns {import("../api/issueSpecs.js").SubtaskDraft[]}
+ */
+export function normalizeDraftSubtasks(rawSubtasks) {
+  if (!Array.isArray(rawSubtasks)) return [];
+  return rawSubtasks.map((sub) => ({
+    title: String(sub?.title ?? ""),
+    description: String(sub?.description ?? ""),
+  }));
+}
+
+/**
+ * Validates edited draft fields before creating issues on Jira/GitHub.
+ *
+ * @param {{
+ *   spec: Pick<import("../api/issueSpecs.js").IssueSpec, "split_subtasks"> | null | undefined,
+ *   draftTitle: string,
+ *   draftSubtasks?: import("../api/issueSpecs.js").SubtaskDraft[],
+ * }} params
+ * @returns {string | null}
+ */
+export function validateDraftForApproval({
+  spec,
+  draftTitle,
+  draftSubtasks = [],
+}) {
+  if (!String(draftTitle ?? "").trim()) {
+    return "Issue title cannot be empty.";
+  }
+  if (spec?.split_subtasks) {
+    if (!Array.isArray(draftSubtasks) || draftSubtasks.length === 0) {
+      return "At least one sub-task is required.";
+    }
+    const emptyIdx = draftSubtasks.findIndex(
+      (s) => !String(s?.title ?? "").trim(),
+    );
+    if (emptyIdx !== -1) {
+      return `Sub-task ${emptyIdx + 1} title cannot be empty.`;
+    }
+  }
+  return null;
+}
+
+/**
+ * Creates a Jira or GitHub issue (and sub-tasks when split mode is enabled) for the given spec
+ * and returns a normalized created-issue summary.
  *
  * @param {{
  *   spec: import("../api/issueSpecs.js").IssueSpec,
  *   title: string,
  *   description: string,
+ *   subtasks?: import("../api/issueSpecs.js").SubtaskDraft[],
  *   deps?: {
- *     createAtlassianIssue?: typeof createAtlassianIssue,
- *     createGithubIssue?: typeof createGithubIssue,
+ *     createAtlassianIssue?: typeof issueSpecsApi.createAtlassianIssue,
+ *     createAtlassianIssueWithSubtasks?: typeof issueSpecsApi.createAtlassianIssueWithSubtasks,
+ *     createGithubIssue?: typeof issueSpecsApi.createGithubIssue,
+ *     createGithubIssueWithSubtasks?: typeof issueSpecsApi.createGithubIssueWithSubtasks,
  *     detectProjectGithubRepo?: typeof detectProjectGithubRepo,
  *   },
  * }} params
@@ -133,14 +207,63 @@ export async function resolveGithubOwnerRepo(
  *   number?: number | null,
  *   repo?: string,
  *   labels?: string[],
+ *   subtaskCount?: number,
  * }>}
  */
-export async function createIssueForSpec({ spec, title, description, deps }) {
-  const createJira = deps?.createAtlassianIssue ?? createAtlassianIssue;
-  const createGh = deps?.createGithubIssue ?? createGithubIssue;
+export async function createIssueForSpec({
+  spec,
+  title,
+  description,
+  subtasks = [],
+  deps,
+}) {
   const detectRepo = deps?.detectProjectGithubRepo ?? detectProjectGithubRepo;
+  const hasSplitSubtasks =
+    Boolean(spec.split_subtasks) &&
+    Array.isArray(subtasks) &&
+    subtasks.length > 0;
+  const normalizedSubtasks = hasSplitSubtasks
+    ? subtasks.map((s) => ({
+        title: String(s.title ?? "").trim(),
+        description: String(s.description ?? ""),
+      }))
+    : [];
 
   if (isJiraHosting(spec.issue_hosting)) {
+    if (hasSplitSubtasks) {
+      const createJiraWithSubtasks =
+        deps?.createAtlassianIssueWithSubtasks ??
+        issueSpecsApi.createAtlassianIssueWithSubtasks;
+      const result = await createJiraWithSubtasks({
+        projectKey: spec.jira_project_key ?? "",
+        issueTypeName: spec.jira_issue_type ?? "",
+        summary: title,
+        description,
+        labels: spec.labels ?? [],
+        subtasks: normalizedSubtasks,
+      });
+      if (result.failed_subtasks?.length > 0) {
+        throw new Error(
+          formatPartialSubtaskCreationError(
+            result.main_issue.key,
+            result.subtasks?.length ?? 0,
+            normalizedSubtasks.length,
+            result.failed_subtasks,
+          ),
+        );
+      }
+      return {
+        hosting: ISSUE_HOSTING.JIRA,
+        projectId: spec.project_id ?? null,
+        key: result.main_issue.key,
+        url: result.main_issue.url,
+        title: result.main_issue.summary || title,
+        subtaskCount: result.subtasks?.length ?? normalizedSubtasks.length,
+      };
+    }
+
+    const createJira =
+      deps?.createAtlassianIssue ?? issueSpecsApi.createAtlassianIssue;
     const created = await createJira({
       projectKey: spec.jira_project_key ?? "",
       issueTypeName: spec.jira_issue_type ?? "",
@@ -158,6 +281,47 @@ export async function createIssueForSpec({ spec, title, description, deps }) {
   }
 
   const { owner, repo } = await resolveGithubOwnerRepo(spec, detectRepo);
+  if (hasSplitSubtasks) {
+    const createGhWithSubtasks =
+      deps?.createGithubIssueWithSubtasks ??
+      issueSpecsApi.createGithubIssueWithSubtasks;
+    const result = await createGhWithSubtasks({
+      owner,
+      repo,
+      title,
+      body: description,
+      labels: spec.labels ?? [],
+      subtasks: normalizedSubtasks,
+      projectId: spec.project_id,
+    });
+    if (result.failed_subtasks?.length > 0) {
+      throw new Error(
+        formatPartialSubtaskCreationError(
+          result.main_issue.key,
+          result.subtasks?.length ?? 0,
+          normalizedSubtasks.length,
+          result.failed_subtasks,
+        ),
+      );
+    }
+    return {
+      hosting: ISSUE_HOSTING.GITHUB,
+      projectId: spec.project_id ?? null,
+      key: result.main_issue.key,
+      number:
+        typeof result.main_issue.number === "number"
+          ? result.main_issue.number
+          : Number(String(result.main_issue.key ?? "").replace(/^#/, "")) ||
+            null,
+      repo: result.main_issue.repo || `${owner}/${repo}`,
+      labels: Array.isArray(spec.labels) ? [...spec.labels] : [],
+      url: result.main_issue.url,
+      title: result.main_issue.title || title,
+      subtaskCount: result.subtasks?.length ?? normalizedSubtasks.length,
+    };
+  }
+
+  const createGh = deps?.createGithubIssue ?? issueSpecsApi.createGithubIssue;
   const created = await createGh({
     owner,
     repo,

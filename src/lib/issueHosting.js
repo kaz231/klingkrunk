@@ -75,7 +75,7 @@ export const RUN_WORKFLOW_ACTION_LABEL = "Run workflow";
 /**
  * Formats the toast payload for a newly created Jira or GitHub issue.
  *
- * @param {{ hosting: string, key: string, url?: string | null }} created
+ * @param {{ hosting: string, key: string, url?: string | null, subtaskCount?: number | null }} created
  * @param {{ onRunWorkflow?: (() => void) | null }} [options]
  * @returns {{
  *   message: string,
@@ -89,11 +89,14 @@ export const RUN_WORKFLOW_ACTION_LABEL = "Run workflow";
  * }}
  */
 export function formatIssueCreatedToast(
-  { hosting, key, url = null },
+  { hosting, key, url = null, subtaskCount = 0 },
   options = {},
 ) {
   const provider = formatIssueHostingLabel(hosting);
-  const message = `Created ${provider} issue ${key}.`;
+  const count = Number(subtaskCount) || 0;
+  const subtaskSuffix =
+    count > 0 ? ` with ${count} sub-task${count === 1 ? "" : "s"}` : "";
+  const message = `Created ${provider} issue ${key}${subtaskSuffix}.`;
 
   if (isGithubHosting(hosting)) {
     const onRunWorkflow =

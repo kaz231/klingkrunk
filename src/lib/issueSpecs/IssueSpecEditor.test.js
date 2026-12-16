@@ -249,4 +249,57 @@ describe("IssueSpecEditor", () => {
     await fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(onCancel).toHaveBeenCalledTimes(1);
   });
+
+  it("toggles Split Prompt visibility via Split into sub-tasks checkbox and requires a non-empty prompt", async () => {
+    const onSave = vi.fn().mockResolvedValue({});
+
+    render(IssueSpecEditor, {
+      props: {
+        lockedProject: githubProject,
+        detectedAgents,
+        githubConnected: true,
+        onSave,
+      },
+    });
+
+    const checkbox = screen.getByLabelText("Split into sub-tasks");
+    expect(checkbox.checked).toBe(false);
+    expect(screen.queryByLabelText(/Split Prompt/)).toBeNull();
+
+    await fireEvent.click(checkbox);
+    expect(checkbox.checked).toBe(true);
+    const splitPromptInput = screen.getByLabelText(/Split Prompt/);
+    expect(splitPromptInput).toBeTruthy();
+
+    await fireEvent.input(screen.getByLabelText("Spec Title"), {
+      target: { value: "Split Spec" },
+    });
+    await fireEvent.click(screen.getByRole("button", { name: "Create Spec" }));
+
+    expect(screen.getByRole("alert").textContent).toContain(
+      "Split prompt is required when splitting into sub-tasks.",
+    );
+    expect(onSave).not.toHaveBeenCalled();
+
+    // Unchecking hides the textarea and saves with split_subtasks = false
+    await fireEvent.click(checkbox);
+    expect(screen.queryByLabelText(/Split Prompt/)).toBeNull();
+
+    // Re-checking shows it again and entering a prompt succeeds
+    await fireEvent.click(checkbox);
+    await fireEvent.input(screen.getByLabelText(/Split Prompt/), {
+      target: { value: "Split into backend and frontend sub-tasks" },
+    });
+    await fireEvent.click(screen.getByRole("button", { name: "Create Spec" }));
+
+    await waitFor(() => {
+      expect(onSave).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: "Split Spec",
+          split_subtasks: true,
+          split_prompt: "Split into backend and frontend sub-tasks",
+        }),
+      );
+    });
+  });
 });

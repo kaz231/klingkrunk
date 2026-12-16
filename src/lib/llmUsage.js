@@ -1,4 +1,5 @@
 // @ts-check
+import { computeProgressPercent } from "./format.js";
 
 /**
  * Coerces a numeric millisecond value, returning 0 for non-finite inputs.
@@ -98,9 +99,7 @@ export function computeModelDownloadState(model, llmDownload) {
     ? Math.max(0, Number(rawTotal))
     : 0;
 
-  const rawPct =
-    totalBytes > 0 ? Math.round((downloadedBytes / totalBytes) * 100) : 0;
-  const progressPercent = Math.max(0, Math.min(100, rawPct));
+  const progressPercent = computeProgressPercent(downloadedBytes, totalBytes);
   const isVerifying = activeDownload?.status === "verifying";
 
   return {

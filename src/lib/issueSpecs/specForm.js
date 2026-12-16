@@ -26,6 +26,8 @@ export function parseLabels(raw) {
  *   labelsText: string,
  *   titleSpec: string,
  *   descriptionSpec: string,
+ *   splitSubtasks?: boolean,
+ *   splitPrompt?: string,
  *   agentId: string,
  *   agentModel: string,
  *   agentEffort: string,
@@ -54,6 +56,13 @@ export function validateAndBuildSpecInput(fields) {
   ) {
     return { error: "GitHub repository must be in owner/repo format." };
   }
+  const splitSubtasks = Boolean(fields.splitSubtasks);
+  const trimmedSplitPrompt = String(fields.splitPrompt ?? "").trim();
+  if (splitSubtasks && !trimmedSplitPrompt) {
+    return {
+      error: "Split prompt is required when splitting into sub-tasks.",
+    };
+  }
   if (!fields.agentId.trim()) {
     return { error: "Please select an AI agent." };
   }
@@ -75,6 +84,8 @@ export function validateAndBuildSpecInput(fields) {
       labels: parseLabels(fields.labelsText),
       title_spec: fields.titleSpec.trim(),
       description_spec: fields.descriptionSpec.trim(),
+      split_subtasks: splitSubtasks,
+      split_prompt: splitSubtasks ? trimmedSplitPrompt : "",
       agent_id: fields.agentId.trim(),
       agent_model: fields.agentModel.trim() || null,
       agent_effort: agentSupportsEffort(fields.agentId.trim())

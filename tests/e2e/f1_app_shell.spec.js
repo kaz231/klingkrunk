@@ -857,4 +857,48 @@ test.describe("Tier 2 — F1 App Shell Boundary & Error Cases", () => {
     expect(urlCalls[0].ok).toBe(false);
     expect(urlCalls[0].error).toBe("Opener unavailable");
   });
+
+  test("T2.7 StatusFooter offline indicator, manual click retry, and recovery", async ({
+    app,
+  }) => {
+    const seed = createPopulatedSeed();
+    await app.boot(seed);
+
+    await app.emitEvent("pr-poll-status", {
+      status: "offline",
+      completed: 0,
+      total: 2,
+      lastPolledAtMs: null,
+      rateLimitedUntilMs: null,
+    });
+    await expect(app.footer.offlineButton).toBeVisible();
+    await expect(app.footer.text("GitHub: Offline")).toBeVisible();
+
+    await app.footer.retryOffline();
+
+    await expect
+      .poll(async () => (await app.getCalls("refresh_tracked_prs")).length)
+      .toBe(1);
+
+    await app.emitEvent("pr-poll-status", {
+      status: "polling",
+      completed: 1,
+      total: 2,
+      lastPolledAtMs: null,
+      rateLimitedUntilMs: null,
+    });
+    await expect(app.footer.offlineButton).toHaveCount(0);
+    await expect(app.footer.text("GitHub: Polling (1/2)")).toBeVisible();
+
+    await app.emitEvent("pr-poll-status", {
+      status: "idle",
+      completed: 2,
+      total: 2,
+      lastPolledAtMs: Date.now(),
+      rateLimitedUntilMs: null,
+    });
+    await expect(app.footer.offlineButton).toHaveCount(0);
+    await expect(app.footer.text("GitHub: Idle")).toBeVisible();
+    await expect(app.footer.text("· 2 PRs")).toBeVisible();
+  });
 });

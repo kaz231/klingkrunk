@@ -2,11 +2,13 @@ import { describe, expect, it, vi } from "vitest";
 import { ISSUE_HOSTING } from "../issueHosting.js";
 import {
   createIssueForSpec,
+  formatPartialSubtaskCreationError,
   getMcpBlockedReason,
   hasActiveIssueSpecWork,
   makeDraftRequestId,
   parseGithubOwnerRepo,
   resolveGithubOwnerRepo,
+  validateDraftForApproval,
 } from "./specRunner.js";
 
 describe("specRunner helpers", () => {
@@ -36,6 +38,11 @@ describe("specRunner helpers", () => {
     expect(hasActiveIssueSpecWork({ draftTitle: "Draft title" })).toBe(true);
     expect(
       hasActiveIssueSpecWork({ draftDescription: "Draft description" }),
+    ).toBe(true);
+    expect(
+      hasActiveIssueSpecWork({
+        draftSubtasks: [{ title: "Sub 1", description: "Desc 1" }],
+      }),
     ).toBe(true);
   });
 
@@ -205,5 +212,123 @@ describe("specRunner helpers", () => {
       url: "https://github.com/acme/web/issues/42",
       title: "Fix bug",
     });
+  });
+
+  it("createIssueForSpec dispatches split sub-tasks for Jira and GitHub and reports partial failures", async () => {
+    const createJiraSubtasks = vi.fn().mockResolvedValue({
+      main_issue: {
+        key: "ENG-201",
+        summary: "Main Story",
+        url: "https://acme.atlassian.net/browse/ENG-201",
+      },
+      subtasks: [{ key: "ENG-202" }, { key: "ENG-203" }],
+      failed_subtasks: [],
+    });
+
+    const jiraSplit = await createIssueForSpec({
+      spec: {
+        id: 1,
+        project_id: 10,
+        issue_hosting: ISSUE_HOSTING.JIRA,
+        jira_project_key: "ENG",
+        jira_issue_type: "Story",
+        labels: ["api"],
+        split_subtasks: true,
+      },
+      title: "Main Story",
+      description: "Main Desc",
+      subtasks: [
+        { title: " Sub 1 ", description: "D1" },
+        { title: "Sub 2", description: "D2" },
+      ],
+      deps: { createAtlassianIssueWithSubtasks: createJiraSubtasks },
+    });
+    expect(createJiraSubtasks).toHaveBeenCalledWith({
+      projectKey: "ENG",
+      issueTypeName: "Story",
+      summary: "Main Story",
+      description: "Main Desc",
+      labels: ["api"],
+      subtasks: [
+        { title: "Sub 1", description: "D1" },
+        { title: "Sub 2", description: "D2" },
+      ],
+    });
+    expect(jiraSplit.subtaskCount).toBe(2);
+    expect(jiraSplit.key).toBe("ENG-201");
+
+    const createGhSubtasks = vi.fn().mockResolvedValue({
+      main_issue: {
+        number: 77,
+        key: "#77",
+        repo: "acme/web",
+        title: "Main GH",
+        url: "https://github.com/acme/web/issues/77",
+      },
+      subtasks: [{ number: 78, key: "#78" }],
+      failed_subtasks: [
+        { index: 1, title: "Sub 2", error: "Secondary rate limit" },
+      ],
+    });
+
+    await expect(
+      createIssueForSpec({
+        spec: {
+          id: 2,
+          project_id: 10,
+          issue_hosting: ISSUE_HOSTING.GITHUB,
+          github_repo: "acme/web",
+          labels: ["feature"],
+          split_subtasks: true,
+        },
+        title: "Main GH",
+        description: "Body",
+        subtasks: [
+          { title: "Sub 1", description: "D1" },
+          { title: "Sub 2", description: "D2" },
+        ],
+        deps: { createGithubIssueWithSubtasks: createGhSubtasks },
+      }),
+    ).rejects.toThrow(
+      formatPartialSubtaskCreationError("#77", 1, 2, [
+        { index: 1, title: "Sub 2", error: "Secondary rate limit" },
+      ]),
+    );
+  });
+
+  it("validateDraftForApproval checks main title and sub-task titles when splitting", () => {
+    expect(
+      validateDraftForApproval({
+        spec: { split_subtasks: false },
+        draftTitle: " ",
+      }),
+    ).toBe("Issue title cannot be empty.");
+
+    expect(
+      validateDraftForApproval({
+        spec: { split_subtasks: true },
+        draftTitle: "Main",
+        draftSubtasks: [],
+      }),
+    ).toBe("At least one sub-task is required.");
+
+    expect(
+      validateDraftForApproval({
+        spec: { split_subtasks: true },
+        draftTitle: "Main",
+        draftSubtasks: [
+          { title: "OK", description: "" },
+          { title: "  ", description: "" },
+        ],
+      }),
+    ).toBe("Sub-task 2 title cannot be empty.");
+
+    expect(
+      validateDraftForApproval({
+        spec: { split_subtasks: true },
+        draftTitle: "Main",
+        draftSubtasks: [{ title: "OK", description: "" }],
+      }),
+    ).toBeNull();
   });
 });

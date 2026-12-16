@@ -20,6 +20,7 @@ describe("issueSpecDrafts", () => {
       draft: null,
       draftTitle: "",
       draftDescription: "",
+      draftSubtasks: [],
       regenFeedback: "",
       creating: false,
       errorMsg: "",

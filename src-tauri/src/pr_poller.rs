@@ -20,6 +20,7 @@ use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::pin::Pin;
+use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::Notify;
@@ -29,6 +30,17 @@ const PER_PR_STAGGER: Duration = Duration::from_millis(150);
 const MAX_RATE_LIMIT_BACKOFF: Duration = Duration::from_secs(15 * 60);
 const RUNNER_ACQUISITION_FAILURE_MESSAGE: &str =
     "The job was not acquired by Runner of type hosted even after multiple attempts";
+const NETWORK_PROBE_URL: &str = "https://1.1.1.1:443";
+const NETWORK_PROBE_CONNECT_TIMEOUT_SECS: &str = "2";
+const NETWORK_PROBE_MAX_TIME_SECS: &str = "3";
+const NETWORK_PROBE_TASK_TIMEOUT: Duration = Duration::from_secs(4);
+const OFFLINE_PROBE_BASE_DELAY: Duration = Duration::from_secs(2);
+const OFFLINE_PROBE_MAX_DELAY: Duration = Duration::from_secs(30);
+const OFFLINE_PROBE_JITTER_RATIO: f64 = 0.20;
+pub const PR_POLL_STATUS_IDLE: &str = "idle";
+pub const PR_POLL_STATUS_POLLING: &str = "polling";
+pub const PR_POLL_STATUS_RATE_LIMITED: &str = "rate_limited";
+pub const PR_POLL_STATUS_OFFLINE: &str = "offline";
 pub const GITHUB_API_BASE_URL: &str = "https://api.github.com";
 pub const PR_UPDATED_EVENT: &str = "pr-updated";
 pub const PR_POLL_STATUS_EVENT: &str = "pr-poll-status";
@@ -315,7 +327,7 @@ pub struct PrPollStatusPayload {
 impl Default for PrPollStatusPayload {
     fn default() -> Self {
         Self {
-            status: "idle".to_string(),
+            status: PR_POLL_STATUS_IDLE.to_string(),
             completed: 0,
             total: 0,
             last_polled_at_ms: None,
@@ -762,6 +774,125 @@ impl From<&PrStatusRecord> for PrUpdatedPayload {
     }
 }
 
+/// Returns `true` when an error message indicates a transport/network failure
+/// rather than an HTTP response, authentication, or payload error.
+pub fn is_network_error(err: &str) -> bool {
+    let lower = err.to_ascii_lowercase();
+    if lower.contains("returned http ")
+        || lower.contains("invalid github pr url")
+        || lower.contains("invalid pr json")
+        || lower.contains("was not found")
+        || lower.contains("has no access token")
+        || lower.contains("please reconnect")
+    {
+        return false;
+    }
+
+    const NETWORK_ERROR_PATTERNS: &[&str] = &[
+        "error sending request",
+        "error trying to connect",
+        "operation timed out",
+        "timed out",
+        "connection refused",
+        "connection reset",
+        "connection aborted",
+        "connection closed",
+        "broken pipe",
+        "not connected",
+        "network is unreachable",
+        "network unreachable",
+        "host is unreachable",
+        "no route to host",
+        "failed to lookup address",
+        "dns error",
+        "name or service not known",
+        "nodename nor servname provided",
+        "temporary failure in name resolution",
+        "could not resolve host",
+        "failed to connect",
+        "tcp connect error",
+        "tls handshake",
+        "unexpected eof",
+        "network error",
+        "offline",
+    ];
+    NETWORK_ERROR_PATTERNS
+        .iter()
+        .any(|pattern| lower.contains(pattern))
+}
+
+fn build_network_probe_command() -> Command {
+    let mut cmd = Command::new("curl");
+    cmd.args([
+        "-s",
+        "-o",
+        "/dev/null",
+        "--connect-timeout",
+        NETWORK_PROBE_CONNECT_TIMEOUT_SECS,
+        "--max-time",
+        NETWORK_PROBE_MAX_TIME_SECS,
+        NETWORK_PROBE_URL,
+    ])
+    .stdin(Stdio::null())
+    .stdout(Stdio::null())
+    .stderr(Stdio::null());
+    cmd
+}
+
+/// Probes `1.1.1.1:443` with `curl` (2s connect timeout, 3s max time) to check
+/// whether outbound internet connectivity is available.
+pub async fn probe_network_connectivity() -> bool {
+    let handle = tokio::task::spawn_blocking(|| {
+        build_network_probe_command()
+            .status()
+            .is_ok_and(|status| status.success())
+    });
+    match tokio::time::timeout(NETWORK_PROBE_TASK_TIMEOUT, handle).await {
+        Ok(Ok(reachable)) => reachable,
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn compute_offline_probe_delay_with_unit_random(
+    attempt: u32,
+    unit_random: f64,
+) -> Duration {
+    crate::backoff::exponential_backoff_with_unit_random(
+        OFFLINE_PROBE_BASE_DELAY,
+        OFFLINE_PROBE_MAX_DELAY,
+        OFFLINE_PROBE_JITTER_RATIO,
+        attempt,
+        unit_random,
+    )
+}
+
+fn next_offline_probe_delay(attempt: u32) -> Duration {
+    crate::backoff::exponential_backoff_with_jitter(
+        OFFLINE_PROBE_BASE_DELAY,
+        OFFLINE_PROBE_MAX_DELAY,
+        OFFLINE_PROBE_JITTER_RATIO,
+        attempt,
+    )
+}
+
+pub(crate) type NetworkProbeFn = Arc<dyn Fn() -> PollerBoxFuture<'static, bool> + Send + Sync>;
+pub(crate) type OfflineDelayFn = Arc<dyn Fn(u32) -> Duration + Send + Sync>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PollSinglePrOutcome {
+    Ok,
+    RateLimited(SystemTime),
+    NetworkError,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PollCycleOutcome {
+    Completed,
+    RateLimited(SystemTime),
+    Offline,
+}
+
 /// Runs the global PR poller background loop against injected repository, HTTP client,
 /// GitHub API configuration, and notification sink dependencies.
 pub async fn run_pr_poller_loop(
@@ -770,6 +901,34 @@ pub async fn run_pr_poller_loop(
     http: reqwest::Client,
     config: GithubApiConfig,
     sink: Arc<dyn PrNotificationSink>,
+) {
+    let probe: NetworkProbeFn = Arc::new(|| Box::pin(probe_network_connectivity()));
+    let delay_fn: OfflineDelayFn = Arc::new(next_offline_probe_delay);
+    run_pr_poller_loop_with_hooks(
+        poller_state,
+        repo,
+        http,
+        config,
+        sink,
+        probe,
+        delay_fn,
+        BASE_POLL_INTERVAL,
+        PER_PR_STAGGER,
+    )
+    .await;
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn run_pr_poller_loop_with_hooks(
+    poller_state: PrPollerState,
+    repo: Arc<dyn PrPollerRepo>,
+    http: reqwest::Client,
+    config: GithubApiConfig,
+    sink: Arc<dyn PrNotificationSink>,
+    probe: NetworkProbeFn,
+    delay_fn: OfflineDelayFn,
+    poll_interval: Duration,
+    stagger: Duration,
 ) {
     let notify = Arc::clone(&poller_state.notify);
     let mut rate_limited_until: Option<SystemTime> = None;
@@ -783,7 +942,7 @@ pub async fn run_pr_poller_loop(
                 poller_state.update_and_emit(
                     &*sink,
                     PrPollStatusPayload {
-                        status: "rate_limited".to_string(),
+                        status: PR_POLL_STATUS_RATE_LIMITED.to_string(),
                         completed: prev.completed,
                         total: prev.total,
                         last_polled_at_ms,
@@ -798,22 +957,54 @@ pub async fn run_pr_poller_loop(
             rate_limited_until = None;
         }
 
-        if let Some(backoff_until) = poll_cycle(
+        match poll_cycle_internal(
             &*repo,
             &http,
             &config,
             &poller_state,
             &*sink,
             &mut last_polled_at_ms,
+            stagger,
+            Some(probe.as_ref()),
         )
         .await
         {
-            rate_limited_until = Some(backoff_until);
-            continue;
+            PollCycleOutcome::Completed => {}
+            PollCycleOutcome::RateLimited(backoff_until) => {
+                rate_limited_until = Some(backoff_until);
+                continue;
+            }
+            PollCycleOutcome::Offline => {
+                let prev = poller_state.current_status();
+                poller_state.update_and_emit(
+                    &*sink,
+                    PrPollStatusPayload {
+                        status: PR_POLL_STATUS_OFFLINE.to_string(),
+                        completed: prev.completed,
+                        total: prev.total,
+                        last_polled_at_ms,
+                        rate_limited_until_ms: None,
+                    },
+                );
+
+                let mut attempt: u32 = 0;
+                loop {
+                    let wait_dur = delay_fn(attempt);
+                    tokio::select! {
+                        _ = tokio::time::sleep(wait_dur) => {}
+                        _ = notify.notified() => {}
+                    }
+                    if probe().await {
+                        break;
+                    }
+                    attempt = attempt.saturating_add(1);
+                }
+                continue;
+            }
         }
 
         tokio::select! {
-            _ = tokio::time::sleep(BASE_POLL_INTERVAL) => {}
+            _ = tokio::time::sleep(poll_interval) => {}
             _ = notify.notified() => {}
         }
     }
@@ -848,11 +1039,39 @@ pub async fn poll_cycle_with_stagger(
     last_polled_at_ms: &mut Option<u64>,
     stagger: Duration,
 ) -> Option<SystemTime> {
+    match poll_cycle_internal(
+        repo,
+        http,
+        config,
+        poller_state,
+        sink,
+        last_polled_at_ms,
+        stagger,
+        None,
+    )
+    .await
+    {
+        PollCycleOutcome::RateLimited(until) => Some(until),
+        PollCycleOutcome::Completed | PollCycleOutcome::Offline => None,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn poll_cycle_internal(
+    repo: &dyn PrPollerRepo,
+    http: &reqwest::Client,
+    config: &GithubApiConfig,
+    poller_state: &PrPollerState,
+    sink: &dyn PrNotificationSink,
+    last_polled_at_ms: &mut Option<u64>,
+    stagger: Duration,
+    probe: Option<&(dyn Fn() -> PollerBoxFuture<'static, bool> + Send + Sync)>,
+) -> PollCycleOutcome {
     let targets = match repo.list_tracked_open_prs() {
         Ok(list) => list,
         Err(err) => {
             eprintln!("[pr_poller] failed to list tracked PRs: {err}");
-            return None;
+            return PollCycleOutcome::Completed;
         }
     };
 
@@ -865,20 +1084,20 @@ pub async fn poll_cycle_with_stagger(
         poller_state.update_and_emit(
             sink,
             PrPollStatusPayload {
-                status: "idle".to_string(),
+                status: PR_POLL_STATUS_IDLE.to_string(),
                 completed: 0,
                 total: 0,
                 last_polled_at_ms: *last_polled_at_ms,
                 rate_limited_until_ms: None,
             },
         );
-        return None;
+        return PollCycleOutcome::Completed;
     }
 
     poller_state.update_and_emit(
         sink,
         PrPollStatusPayload {
-            status: "polling".to_string(),
+            status: PR_POLL_STATUS_POLLING.to_string(),
             completed: 0,
             total,
             last_polled_at_ms: *last_polled_at_ms,
@@ -890,13 +1109,23 @@ pub async fn poll_cycle_with_stagger(
         if idx > 0 && !stagger.is_zero() {
             tokio::time::sleep(stagger).await;
         }
-        if let Some(until) = poll_single_pr(repo, http, config, poller_state, sink, target).await {
-            return Some(until);
+        match poll_single_pr_outcome(repo, http, config, poller_state, sink, target).await {
+            PollSinglePrOutcome::Ok => {}
+            PollSinglePrOutcome::RateLimited(until) => {
+                return PollCycleOutcome::RateLimited(until);
+            }
+            PollSinglePrOutcome::NetworkError => {
+                if let Some(probe_fn) = probe
+                    && !probe_fn().await
+                {
+                    return PollCycleOutcome::Offline;
+                }
+            }
         }
         poller_state.update_and_emit(
             sink,
             PrPollStatusPayload {
-                status: "polling".to_string(),
+                status: PR_POLL_STATUS_POLLING.to_string(),
                 completed: idx + 1,
                 total,
                 last_polled_at_ms: *last_polled_at_ms,
@@ -909,7 +1138,7 @@ pub async fn poll_cycle_with_stagger(
     poller_state.update_and_emit(
         sink,
         PrPollStatusPayload {
-            status: "idle".to_string(),
+            status: PR_POLL_STATUS_IDLE.to_string(),
             completed: total,
             total,
             last_polled_at_ms: *last_polled_at_ms,
@@ -917,7 +1146,7 @@ pub async fn poll_cycle_with_stagger(
         },
     );
 
-    None
+    PollCycleOutcome::Completed
 }
 
 pub async fn poll_single_pr(
@@ -928,6 +1157,20 @@ pub async fn poll_single_pr(
     sink: &dyn PrNotificationSink,
     target: TrackedPrTarget,
 ) -> Option<SystemTime> {
+    match poll_single_pr_outcome(repo_store, http, config, poller_state, sink, target).await {
+        PollSinglePrOutcome::RateLimited(until) => Some(until),
+        PollSinglePrOutcome::Ok | PollSinglePrOutcome::NetworkError => None,
+    }
+}
+
+async fn poll_single_pr_outcome(
+    repo_store: &dyn PrPollerRepo,
+    http: &reqwest::Client,
+    config: &GithubApiConfig,
+    poller_state: &PrPollerState,
+    sink: &dyn PrNotificationSink,
+    target: TrackedPrTarget,
+) -> PollSinglePrOutcome {
     let Some((owner, repo, pull_number)) = github_mcp::parse_pr_url(&target.pr_url) else {
         save_error_if_changed(
             repo_store,
@@ -935,7 +1178,7 @@ pub async fn poll_single_pr(
             &target,
             format!("Invalid GitHub PR URL: {}", target.pr_url),
         );
-        return None;
+        return PollSinglePrOutcome::Ok;
     };
 
     let token = match repo_store
@@ -943,10 +1186,11 @@ pub async fn poll_single_pr(
         .await
     {
         Ok(Some(t)) => t,
-        Ok(None) => return None, // Project has no github_connector_id assigned; skip.
+        Ok(None) => return PollSinglePrOutcome::Ok, // Project has no github_connector_id assigned; skip.
         Err(err) => {
+            let network_err = is_network_error(&err);
             let changed = save_error_if_changed(repo_store, sink, &target, err.clone());
-            if changed && github_mcp::is_github_credentials_expired_error(&err) {
+            if !network_err && changed && github_mcp::is_github_credentials_expired_error(&err) {
                 let payload = repo_store
                     .mark_project_github_credentials_expired(target.project_id, &err)
                     .unwrap_or(github_mcp::GithubCredentialsExpiredPayload {
@@ -956,7 +1200,11 @@ pub async fn poll_single_pr(
                     });
                 sink.emit_github_credentials_expired(&payload);
             }
-            return None;
+            return if network_err {
+                PollSinglePrOutcome::NetworkError
+            } else {
+                PollSinglePrOutcome::Ok
+            };
         }
     };
 
@@ -983,13 +1231,18 @@ pub async fn poll_single_pr(
     let resp = match send_github_request(http, config, req).await {
         Ok(r) => r,
         Err(err) => {
+            let network_err = is_network_error(&err);
             save_error_if_changed(repo_store, sink, &target, format!("Request failed: {err}"));
-            return None;
+            return if network_err {
+                PollSinglePrOutcome::NetworkError
+            } else {
+                PollSinglePrOutcome::Ok
+            };
         }
     };
 
     if let Some(until) = parse_rate_limit_backoff(resp.status, &resp.headers) {
-        return Some(until);
+        return PollSinglePrOutcome::RateLimited(until);
     }
 
     let status = resp.status;
@@ -1011,7 +1264,7 @@ pub async fn poll_single_pr(
                 .await
             {
                 if let Some(until) = backoff {
-                    return Some(until);
+                    return PollSinglePrOutcome::RateLimited(until);
                 }
                 let ci_changed = cached.ci_status != Some(new_ci.clone());
                 let changed = ci_changed || had_error;
@@ -1142,7 +1395,7 @@ pub async fn poll_single_pr(
                 poller_state.clear_runner_acquisition_backoff_for_task(target.task_id);
             }
         }
-        return None;
+        return PollSinglePrOutcome::Ok;
     }
 
     if !status.is_success() {
@@ -1158,7 +1411,7 @@ pub async fn poll_single_pr(
                 });
             sink.emit_github_credentials_expired(&payload);
         }
-        return None;
+        return PollSinglePrOutcome::Ok;
     }
 
     let pr_etag = header_str(&resp.headers, ETAG);
@@ -1168,7 +1421,7 @@ pub async fn poll_single_pr(
         Ok(v) => v,
         Err(err) => {
             save_error_if_changed(repo_store, sink, &target, format!("Invalid PR JSON: {err}"));
-            return None;
+            return PollSinglePrOutcome::Ok;
         }
     };
 
@@ -1260,7 +1513,7 @@ pub async fn poll_single_pr(
         match fetch_check_runs(http, config, &token, &owner, &repo, sha, prev_etag).await {
             Some((ci, runs_json, etag, backoff)) => {
                 if let Some(until) = backoff {
-                    return Some(until);
+                    return PollSinglePrOutcome::RateLimited(until);
                 }
                 (
                     Some(ci),
@@ -1439,7 +1692,7 @@ pub async fn poll_single_pr(
         poller_state.clear_runner_acquisition_backoff_for_task(target.task_id);
     }
 
-    None
+    PollSinglePrOutcome::Ok
 }
 
 #[derive(Debug, Deserialize)]
@@ -6781,6 +7034,261 @@ mod tests {
     }
 
     #[test]
+    fn is_network_error_distinguishes_transport_errors_from_http_and_auth_errors() {
+        assert!(is_network_error(
+            "error sending request for url (https://api.github.com/repos/org/repo/pulls/1)"
+        ));
+        assert!(is_network_error(
+            "Failed refreshing github token: connection refused"
+        ));
+        assert!(is_network_error("operation timed out"));
+        assert!(is_network_error(
+            "dns error: failed to lookup address information"
+        ));
+        assert!(is_network_error("Network is unreachable (os error 101)"));
+
+        assert!(!is_network_error("GitHub API returned HTTP 403"));
+        assert!(!is_network_error("Token endpoint returned HTTP 401"));
+        assert!(!is_network_error(
+            "Invalid GitHub PR URL: https://example.com"
+        ));
+        assert!(!is_network_error(
+            "Assigned GitHub account 'gh-1' was not found. Reassign it in Projects."
+        ));
+        assert!(!is_network_error("Invalid PR JSON: EOF while parsing"));
+    }
+
+    #[test]
+    fn build_network_probe_command_targets_1_1_1_1_443_with_curl_timeout() {
+        let cmd = build_network_probe_command();
+        assert_eq!(cmd.get_program(), "curl");
+        let args: Vec<&str> = cmd
+            .get_args()
+            .map(|a| a.to_str().expect("utf8 curl arg"))
+            .collect();
+        assert_eq!(
+            args,
+            vec![
+                "-s",
+                "-o",
+                "/dev/null",
+                "--connect-timeout",
+                "2",
+                "--max-time",
+                "3",
+                "https://1.1.1.1:443",
+            ]
+        );
+    }
+
+    #[test]
+    fn offline_probe_backoff_grows_exponentially_caps_at_30s_and_applies_jitter() {
+        // Attempt 0: 2s base +/- 20% => [1600ms, 2400ms]
+        assert_eq!(
+            compute_offline_probe_delay_with_unit_random(0, 0.0),
+            Duration::from_millis(1600)
+        );
+        assert_eq!(
+            compute_offline_probe_delay_with_unit_random(0, 0.5),
+            Duration::from_millis(2000)
+        );
+        assert_eq!(
+            compute_offline_probe_delay_with_unit_random(0, 1.0),
+            Duration::from_millis(2400)
+        );
+
+        // Attempt 1: 4s, Attempt 2: 8s, Attempt 3: 16s, Attempt 4+: capped at 30s
+        assert_eq!(
+            compute_offline_probe_delay_with_unit_random(1, 0.5),
+            Duration::from_secs(4)
+        );
+        assert_eq!(
+            compute_offline_probe_delay_with_unit_random(2, 0.5),
+            Duration::from_secs(8)
+        );
+        assert_eq!(
+            compute_offline_probe_delay_with_unit_random(3, 0.5),
+            Duration::from_secs(16)
+        );
+        assert_eq!(
+            compute_offline_probe_delay_with_unit_random(4, 0.5),
+            Duration::from_secs(30)
+        );
+        assert_eq!(
+            compute_offline_probe_delay_with_unit_random(10, 0.0),
+            Duration::from_secs(24)
+        );
+        assert_eq!(
+            compute_offline_probe_delay_with_unit_random(10, 1.0),
+            Duration::from_secs(36)
+        );
+    }
+
+    fn seed_two_pr_repo() -> (
+        crate::test_support::TempDir,
+        Arc<Mutex<rusqlite::Connection>>,
+    ) {
+        let (tmp, conn, _task1) = seed_poller_repo_with_task("https://github.com/org/repo/pull/42");
+        {
+            let guard = conn.lock().unwrap();
+            let projects = db::list_projects(&guard).unwrap();
+            let task2 = db::create_task(
+                &guard,
+                &db::NewTask {
+                    project_id: projects[0].id,
+                    issue_provider: "github",
+                    issue_repo: Some("org/repo"),
+                    issue_key: "GH-43",
+                    issue_summary: "Second PR",
+                    issue_status: None,
+                    issue_priority: None,
+                    issue_type: None,
+                    issue_assignee: None,
+                    issue_description: "",
+                    issue_url: None,
+                    worktree_name: "gh-43",
+                    worktree_path: "/tmp/gh-43",
+                    additional_context: None,
+                },
+            )
+            .unwrap();
+            db::update_task_pr_url(&guard, task2.id, "https://github.com/org/repo/pull/43")
+                .unwrap();
+        }
+        (tmp, conn)
+    }
+
+    async fn wait_until<F>(mut cond: F)
+    where
+        F: FnMut() -> bool,
+    {
+        for _ in 0..200 {
+            if cond() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        panic!("timed out waiting for condition");
+    }
+
+    #[test]
+    fn run_pr_poller_loop_pauses_offline_retries_with_backoff_and_resets_on_recovery() {
+        let (_tmp, conn) = seed_two_pr_repo();
+        let repo: Arc<dyn PrPollerRepo> = Arc::new(SqlitePrPollerRepo(Arc::clone(&conn)));
+        let sink = Arc::new(FakePrNotificationSink::default());
+        let sink_dyn: Arc<dyn PrNotificationSink> = sink;
+        let poller = PrPollerState::new();
+        let http = reqwest::Client::builder().no_proxy().build().unwrap();
+
+        let github_online = Arc::new(Mutex::new(false));
+        let github_online_c = Arc::clone(&github_online);
+        let github_requests = Arc::new(Mutex::new(Vec::<String>::new()));
+        let github_requests_c = Arc::clone(&github_requests);
+
+        let config = GithubApiConfig::with_local_sender(
+            "http://mock.github.local",
+            Arc::new(move |req| {
+                let path = req.url().path().to_string();
+                github_requests_c.lock().unwrap().push(path.clone());
+                if !*github_online_c.lock().unwrap() {
+                    return Err(
+                        "error sending request for url (https://api.github.com/repos/org/repo/pulls/42)"
+                            .to_string(),
+                    );
+                }
+                match path.as_str() {
+                    "/repos/org/repo/pulls/42" | "/repos/org/repo/pulls/43" => Ok(json_response(
+                        StatusCode::OK,
+                        vec![],
+                        json!({
+                            "state": "open",
+                            "merged": false,
+                            "draft": false,
+                            "mergeable": true,
+                            "head": { "sha": "sha-1" },
+                            "requested_reviewers": []
+                        }),
+                    )),
+                    _ => Ok(json_response(StatusCode::OK, vec![], json!([]))),
+                }
+            }),
+        );
+
+        let probe_online = Arc::new(Mutex::new(false));
+        let probe_online_c = Arc::clone(&probe_online);
+        let probe_calls = Arc::new(Mutex::new(0usize));
+        let probe_calls_c = Arc::clone(&probe_calls);
+        let probe: NetworkProbeFn = Arc::new(move || {
+            let count_c = Arc::clone(&probe_calls_c);
+            let online_c = Arc::clone(&probe_online_c);
+            Box::pin(async move {
+                *count_c.lock().unwrap() += 1;
+                *online_c.lock().unwrap()
+            })
+        });
+
+        let recorded_attempts = Arc::new(Mutex::new(Vec::<u32>::new()));
+        let recorded_attempts_c = Arc::clone(&recorded_attempts);
+        let delay_fn: OfflineDelayFn = Arc::new(move |attempt| {
+            recorded_attempts_c.lock().unwrap().push(attempt);
+            Duration::from_millis(10)
+        });
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+
+        rt.block_on(async {
+            let handle = tokio::spawn(run_pr_poller_loop_with_hooks(
+                poller.clone(),
+                repo,
+                http,
+                config,
+                sink_dyn,
+                probe,
+                delay_fn,
+                Duration::from_secs(60),
+                Duration::ZERO,
+            ));
+
+            // 1. First PR fails with network error + probe fails -> pauses in offline state
+            //    and skips second PR in the same cycle.
+            wait_until(|| *probe_calls.lock().unwrap() >= 3).await;
+            assert_eq!(poller.current_status().status, PR_POLL_STATUS_OFFLINE);
+            assert_eq!(
+                github_requests.lock().unwrap().as_slice(),
+                &["/repos/org/repo/pulls/42"]
+            );
+            assert!(recorded_attempts.lock().unwrap().starts_with(&[0, 1, 2]));
+
+            // 2. Recover network and probe -> resumes polling, clears offline status, polls both PRs.
+            *github_online.lock().unwrap() = true;
+            *probe_online.lock().unwrap() = true;
+            wait_until(|| poller.current_status().status == PR_POLL_STATUS_IDLE).await;
+            {
+                let reqs = github_requests.lock().unwrap();
+                assert!(reqs.iter().any(|p| p == "/repos/org/repo/pulls/43"));
+            }
+
+            // 3. Drop offline a second time -> backoff attempt resets to 0.
+            let attempts_before_second_drop = recorded_attempts.lock().unwrap().len();
+            *github_online.lock().unwrap() = false;
+            *probe_online.lock().unwrap() = false;
+            poller.trigger_refresh();
+            wait_until(|| recorded_attempts.lock().unwrap().len() > attempts_before_second_drop)
+                .await;
+            assert_eq!(
+                recorded_attempts.lock().unwrap()[attempts_before_second_drop],
+                0
+            );
+            assert_eq!(poller.current_status().status, PR_POLL_STATUS_OFFLINE);
+
+            handle.abort();
+        });
+    }
+
+    #[test]
     fn pr_action_failure_runner_acquisition_http_error_retries_with_backoff_and_clears_on_untrack()
     {
         let (_dir, conn, project, task) = setup_action_failure_test_task(
@@ -7113,5 +7621,218 @@ mod tests {
         assert_eq!(triggered[1].1.logs, "");
         assert!(poller.runner_acquisition_backoff(task.id, 701).is_none());
         assert!(poller.runner_acquisition_backoff(task.id, 702).is_none());
+    }
+
+    #[test]
+    fn run_pr_poller_loop_manual_refresh_immediately_probes_while_offline() {
+        let (_tmp, conn, _task_id) =
+            seed_poller_repo_with_task("https://github.com/org/repo/pull/42");
+        let repo: Arc<dyn PrPollerRepo> = Arc::new(SqlitePrPollerRepo(Arc::clone(&conn)));
+        let sink = Arc::new(FakePrNotificationSink::default());
+        let sink_dyn: Arc<dyn PrNotificationSink> = sink;
+        let poller = PrPollerState::new();
+        let http = reqwest::Client::builder().no_proxy().build().unwrap();
+
+        let github_online = Arc::new(Mutex::new(false));
+        let github_online_c = Arc::clone(&github_online);
+        let github_calls = Arc::new(Mutex::new(0usize));
+        let github_calls_c = Arc::clone(&github_calls);
+
+        let config = GithubApiConfig::with_local_sender(
+            "http://mock.github.local",
+            Arc::new(move |req| {
+                *github_calls_c.lock().unwrap() += 1;
+                if !*github_online_c.lock().unwrap() {
+                    return Err("connection refused".to_string());
+                }
+                match req.url().path() {
+                    "/repos/org/repo/pulls/42" => Ok(json_response(
+                        StatusCode::OK,
+                        vec![],
+                        json!({
+                            "state": "open",
+                            "merged": false,
+                            "draft": false,
+                            "mergeable": true,
+                            "head": { "sha": "sha-1" },
+                            "requested_reviewers": []
+                        }),
+                    )),
+                    _ => Ok(json_response(StatusCode::OK, vec![], json!([]))),
+                }
+            }),
+        );
+
+        let probe_online = Arc::new(Mutex::new(false));
+        let probe_online_c = Arc::clone(&probe_online);
+        let probe_calls = Arc::new(Mutex::new(0usize));
+        let probe_calls_c = Arc::clone(&probe_calls);
+        let probe: NetworkProbeFn = Arc::new(move || {
+            let count_c = Arc::clone(&probe_calls_c);
+            let online_c = Arc::clone(&probe_online_c);
+            Box::pin(async move {
+                *count_c.lock().unwrap() += 1;
+                *online_c.lock().unwrap()
+            })
+        });
+
+        // Large backoff delay ensures timer cannot fire during test unless trigger_refresh wakes it.
+        let delay_fn: OfflineDelayFn = Arc::new(|_| Duration::from_secs(30));
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+
+        rt.block_on(async {
+            let handle = tokio::spawn(run_pr_poller_loop_with_hooks(
+                poller.clone(),
+                repo,
+                http,
+                config,
+                sink_dyn,
+                probe,
+                delay_fn,
+                Duration::from_secs(60),
+                Duration::ZERO,
+            ));
+
+            wait_until(|| poller.current_status().status == PR_POLL_STATUS_OFFLINE).await;
+            let initial_probes = *probe_calls.lock().unwrap();
+            let initial_github_calls = *github_calls.lock().unwrap();
+            assert_eq!(initial_probes, 1);
+            assert_eq!(initial_github_calls, 1);
+
+            // Manual trigger while still offline runs probe immediately without touching GitHub.
+            poller.trigger_refresh();
+            wait_until(|| *probe_calls.lock().unwrap() == 2).await;
+            assert_eq!(*github_calls.lock().unwrap(), initial_github_calls);
+            assert_eq!(poller.current_status().status, PR_POLL_STATUS_OFFLINE);
+
+            // Manual trigger after network returns runs probe immediately and resumes polling.
+            *github_online.lock().unwrap() = true;
+            *probe_online.lock().unwrap() = true;
+            poller.trigger_refresh();
+            wait_until(|| poller.current_status().status == PR_POLL_STATUS_IDLE).await;
+            assert_eq!(*probe_calls.lock().unwrap(), 3);
+            assert!(*github_calls.lock().unwrap() > initial_github_calls);
+
+            handle.abort();
+        });
+    }
+
+    #[test]
+    fn run_pr_poller_loop_ignores_non_network_errors_and_stays_online_when_probe_succeeds() {
+        let (_tmp, conn) = seed_two_pr_repo();
+        let repo: Arc<dyn PrPollerRepo> = Arc::new(SqlitePrPollerRepo(Arc::clone(&conn)));
+        let sink = Arc::new(FakePrNotificationSink::default());
+        let sink_dyn: Arc<dyn PrNotificationSink> = sink.clone();
+        let poller = PrPollerState::new();
+        let http = reqwest::Client::builder().no_proxy().build().unwrap();
+
+        let mode = Arc::new(Mutex::new("http_403"));
+        let mode_c = Arc::clone(&mode);
+        let github_requests = Arc::new(Mutex::new(Vec::<String>::new()));
+        let github_requests_c = Arc::clone(&github_requests);
+
+        let config = GithubApiConfig::with_local_sender(
+            "http://mock.github.local",
+            Arc::new(move |req| {
+                let path = req.url().path().to_string();
+                github_requests_c.lock().unwrap().push(path.clone());
+                match *mode_c.lock().unwrap() {
+                    "http_403" => Ok(empty_response(
+                        StatusCode::FORBIDDEN,
+                        vec![("x-ratelimit-remaining", "4999")],
+                    )),
+                    "network_err_pr1" if path == "/repos/org/repo/pulls/42" => {
+                        Err("error sending request for url (https://api.github.com)".to_string())
+                    }
+                    _ => Ok(json_response(
+                        StatusCode::OK,
+                        vec![],
+                        json!({
+                            "state": "open",
+                            "merged": false,
+                            "draft": false,
+                            "mergeable": true,
+                            "head": { "sha": "sha-1" },
+                            "requested_reviewers": []
+                        }),
+                    )),
+                }
+            }),
+        );
+
+        let probe_calls = Arc::new(Mutex::new(0usize));
+        let probe_calls_c = Arc::clone(&probe_calls);
+        let probe: NetworkProbeFn = Arc::new(move || {
+            let count_c = Arc::clone(&probe_calls_c);
+            Box::pin(async move {
+                *count_c.lock().unwrap() += 1;
+                true
+            })
+        });
+        let delay_fn: OfflineDelayFn = Arc::new(|_| Duration::from_millis(10));
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+
+        rt.block_on(async {
+            let handle = tokio::spawn(run_pr_poller_loop_with_hooks(
+                poller.clone(),
+                repo,
+                http,
+                config,
+                sink_dyn,
+                probe,
+                delay_fn,
+                Duration::from_secs(60),
+                Duration::ZERO,
+            ));
+
+            // HTTP 403 does not trigger probe or offline status.
+            wait_until(|| {
+                github_requests.lock().unwrap().len() >= 2
+                    && poller.current_status().status == PR_POLL_STATUS_IDLE
+            })
+            .await;
+            assert_eq!(*probe_calls.lock().unwrap(), 0);
+            assert!(
+                !sink
+                    .poll_statuses
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|s| s.status == PR_POLL_STATUS_OFFLINE)
+            );
+
+            // Network error when probe succeeds runs probe once, continues polling PR #43, stays online.
+            *mode.lock().unwrap() = "network_err_pr1";
+            github_requests.lock().unwrap().clear();
+            poller.trigger_refresh();
+            wait_until(|| {
+                *probe_calls.lock().unwrap() == 1
+                    && poller.current_status().status == PR_POLL_STATUS_IDLE
+                    && github_requests
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .any(|p| p == "/repos/org/repo/pulls/43")
+            })
+            .await;
+            assert!(
+                !sink
+                    .poll_statuses
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|s| s.status == PR_POLL_STATUS_OFFLINE)
+            );
+
+            handle.abort();
+        });
     }
 }

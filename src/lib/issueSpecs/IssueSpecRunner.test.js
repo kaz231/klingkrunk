@@ -12,14 +12,20 @@ import IssueSpecRunner from "./IssueSpecRunner.svelte";
 const mockGenerateIssueDraft = vi.fn();
 const mockCancelIssueDraft = vi.fn();
 const mockCreateAtlassianIssue = vi.fn();
+const mockCreateAtlassianIssueWithSubtasks = vi.fn();
 const mockCreateGithubIssue = vi.fn();
+const mockCreateGithubIssueWithSubtasks = vi.fn();
 const mockOnIssueDraftProgress = vi.fn();
 
 vi.mock("../api/issueSpecs.js", () => ({
   generateIssueDraft: (...args) => mockGenerateIssueDraft(...args),
   cancelIssueDraft: (...args) => mockCancelIssueDraft(...args),
   createAtlassianIssue: (...args) => mockCreateAtlassianIssue(...args),
+  createAtlassianIssueWithSubtasks: (...args) =>
+    mockCreateAtlassianIssueWithSubtasks(...args),
   createGithubIssue: (...args) => mockCreateGithubIssue(...args),
+  createGithubIssueWithSubtasks: (...args) =>
+    mockCreateGithubIssueWithSubtasks(...args),
 }));
 
 vi.mock("../api/events.js", () => ({
@@ -218,5 +224,139 @@ describe("IssueSpecRunner header omission and mode behavior", () => {
       );
     });
     tabStore.destroy();
+  });
+
+  it("renders main story open and sub-tasks collapsed, sends edited sub-tasks on approval, and reports partial failures", async () => {
+    const splitSpec = {
+      ...sampleSpec,
+      split_subtasks: true,
+      split_prompt: "Split by backend and frontend",
+    };
+
+    mockGenerateIssueDraft.mockResolvedValue({
+      title: "Main Feature Story",
+      description: "Overview",
+      subtasks: [
+        { title: "Backend Task", description: "API work" },
+        { title: "Frontend Task", description: "UI work" },
+      ],
+    });
+    mockCreateAtlassianIssueWithSubtasks
+      .mockResolvedValueOnce({
+        main_issue: {
+          key: "ENG-200",
+          id: "200",
+          summary: "Main Feature Story",
+          url: "https://acme.atlassian.net/browse/ENG-200",
+        },
+        subtasks: [
+          {
+            key: "ENG-201",
+            id: "201",
+            summary: "Edited Backend Task",
+            url: "https://acme.atlassian.net/browse/ENG-201",
+          },
+        ],
+        failed_subtasks: [
+          { index: 1, title: "Frontend Task", error: "Jira permission error" },
+        ],
+      })
+      .mockResolvedValueOnce({
+        main_issue: {
+          key: "ENG-300",
+          id: "300",
+          summary: "Main Feature Story",
+          url: "https://acme.atlassian.net/browse/ENG-300",
+        },
+        subtasks: [
+          {
+            key: "ENG-301",
+            id: "301",
+            summary: "Edited Backend Task",
+            url: "https://acme.atlassian.net/browse/ENG-301",
+          },
+          {
+            key: "ENG-302",
+            id: "302",
+            summary: "Frontend Task",
+            url: "https://acme.atlassian.net/browse/ENG-302",
+          },
+        ],
+        failed_subtasks: [],
+      });
+
+    const onIssueCreated = vi.fn();
+    render(IssueSpecRunner, {
+      props: {
+        spec: splitSpec,
+        atlassianConnected: true,
+        atlassianHasWriteScope: true,
+        onIssueCreated,
+      },
+    });
+
+    await fireEvent.input(screen.getByLabelText("Describe the task"), {
+      target: { value: "Build split feature" },
+    });
+    await fireEvent.click(
+      screen.getByRole("button", { name: "Generate Draft" }),
+    );
+
+    const mainAccordion = await screen.findByTestId("draft-main-accordion");
+    expect(
+      mainAccordion
+        .querySelector("button[aria-expanded]")
+        .getAttribute("aria-expanded"),
+    ).toBe("true");
+    const sub0Toggle = screen
+      .getByTestId("draft-subtask-accordion-0")
+      .querySelector("button[aria-expanded]");
+    expect(sub0Toggle.getAttribute("aria-expanded")).toBe("false");
+
+    await fireEvent.click(sub0Toggle);
+    await fireEvent.input(screen.getByLabelText("Sub-task 1 Title"), {
+      target: { value: "Edited Backend Task" },
+    });
+
+    await fireEvent.click(
+      screen.getByRole("button", { name: "Approve & Create Issues" }),
+    );
+
+    await waitFor(() => {
+      expect(mockCreateAtlassianIssueWithSubtasks).toHaveBeenCalledWith({
+        projectKey: "ENG",
+        issueTypeName: "Story",
+        summary: "Main Feature Story",
+        description: "Overview",
+        labels: ["backend"],
+        subtasks: [
+          { title: "Edited Backend Task", description: "API work" },
+          { title: "Frontend Task", description: "UI work" },
+        ],
+      });
+    });
+
+    // Partial failure keeps preview and reports main issue key + failed subtask
+    await waitFor(() => {
+      const alertText = screen.getByRole("alert").textContent;
+      expect(alertText).toContain("ENG-200");
+      expect(alertText).toContain("Frontend Task");
+      expect(alertText).toContain("Jira permission error");
+    });
+    expect(onIssueCreated).not.toHaveBeenCalled();
+
+    // Retry succeeds
+    await fireEvent.click(
+      screen.getByRole("button", { name: "Approve & Create Issues" }),
+    );
+    await waitFor(() => {
+      expect(onIssueCreated).toHaveBeenCalledWith(
+        expect.objectContaining({
+          hosting: "jira",
+          key: "ENG-300",
+          subtaskCount: 2,
+        }),
+      );
+    });
   });
 });

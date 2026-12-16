@@ -64,3 +64,20 @@ export function safeHttpUrl(rawUrl) {
     return null;
   }
 }
+
+/**
+ * Computes a clamped integer percentage in `[0, 100]` for `completed / total`.
+ * Returns `0` when `total` is non-positive or either input is non-finite.
+ * @param {number | null | undefined} completed
+ * @param {number | null | undefined} total
+ * @returns {number}
+ */
+export function computeProgressPercent(completed, total) {
+  const done = Number(completed);
+  const max = Number(total);
+  if (!Number.isFinite(done) || !Number.isFinite(max) || max <= 0) {
+    return 0;
+  }
+  const rawPct = Math.round((done / max) * 100);
+  return Math.max(0, Math.min(100, rawPct));
+}

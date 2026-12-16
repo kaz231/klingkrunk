@@ -206,13 +206,33 @@ pub struct GithubIssueCreateParams<'a> {
     pub project_id: Option<i64>,
 }
 
+pub struct GithubIssueWithSubtasksCreateParams<'a> {
+    pub owner: &'a str,
+    pub repo: &'a str,
+    pub title: &'a str,
+    pub body: &'a str,
+    pub labels: &'a [String],
+    pub subtasks: &'a [crate::issue_draft::SubtaskDraft],
+    pub connector_id: Option<&'a str>,
+    pub project_id: Option<i64>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct CreatedGithubIssue {
+    #[serde(default)]
+    pub id: Option<u64>,
     pub number: i64,
     pub key: String,
     pub repo: String,
     pub title: String,
     pub url: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CreatedGithubIssueWithSubtasks {
+    pub main_issue: CreatedGithubIssue,
+    pub subtasks: Vec<CreatedGithubIssue>,
+    pub failed_subtasks: Vec<crate::issue_draft::FailedSubtaskCreation>,
 }
 
 /// Built-in GitHub OAuth App Client ID for KlingKrunk Device Flow.
@@ -2213,6 +2233,8 @@ pub async fn get_github_issue(
 #[derive(Debug, Deserialize)]
 struct GithubMcpCreatedIssueResponse {
     #[serde(default)]
+    id: Option<Value>,
+    #[serde(default)]
     number: Option<i64>,
     #[serde(default)]
     title: Option<String>,
@@ -2220,6 +2242,19 @@ struct GithubMcpCreatedIssueResponse {
     html_url: Option<String>,
     #[serde(default)]
     url: Option<String>,
+}
+
+fn parse_optional_u64_id(val: Option<&Value>) -> Option<u64> {
+    match val? {
+        Value::Number(n) => n.as_u64().filter(|&id| id > 0),
+        Value::String(s) => s.trim().parse::<u64>().ok().filter(|&id| id > 0),
+        _ => None,
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct GithubRestIssueIdDto {
+    id: u64,
 }
 
 fn parse_issue_ref_from_url(raw_url: &str) -> Option<(String, String, i64)> {
@@ -2320,6 +2355,7 @@ pub(crate) fn parse_created_github_issue(
         .or_else(|| Some(format!("https://github.com/{repo_full}/issues/{number}")));
 
     Ok(CreatedGithubIssue {
+        id: parse_optional_u64_id(parsed.id.as_ref()),
         number,
         key: format!("#{number}"),
         repo: repo_full,
@@ -2335,6 +2371,54 @@ pub async fn create_github_issue_with_endpoints(
     endpoints: &GithubEndpoints,
 ) -> Result<CreatedGithubIssue, String> {
     create_github_issue_with_endpoints_and_sink(http, conn_mutex, params, endpoints, None).await
+}
+
+async fn call_create_github_issue_in_session(
+    session: &mut McpClient,
+    owner: &str,
+    repo: &str,
+    title: &str,
+    body: &str,
+    labels: &[String],
+) -> Result<CreatedGithubIssue, String> {
+    let mut write_args = json!({
+        "method": "create",
+        "owner": owner,
+        "repo": repo,
+        "title": title,
+        "body": body,
+    });
+    if !labels.is_empty()
+        && let Some(obj) = write_args.as_object_mut()
+    {
+        obj.insert("labels".to_string(), json!(labels));
+    }
+
+    let val = match session.call_tool(TOOL_ISSUE_WRITE, write_args).await {
+        Ok(v) => v,
+        Err(first_err) if is_github_credentials_expired_error(&first_err) => {
+            return Err(first_err);
+        }
+        Err(first_err) => {
+            let mut fallback_args = json!({
+                "owner": owner,
+                "repo": repo,
+                "title": title,
+                "body": body,
+            });
+            if !labels.is_empty()
+                && let Some(obj) = fallback_args.as_object_mut()
+            {
+                obj.insert("labels".to_string(), json!(labels));
+            }
+            session
+                .call_tool(TOOL_CREATE_ISSUE, fallback_args)
+                .await
+                .map_err(|_| first_err)?
+        }
+    };
+
+    parse_created_github_issue(&val, owner, repo, title)
 }
 
 pub async fn create_github_issue_with_endpoints_and_sink(
@@ -2366,44 +2450,369 @@ pub async fn create_github_issue_with_endpoints_and_sink(
         endpoints,
         sink,
         |mut session| async move {
-            let mut write_args = json!({
-                "method": "create",
-                "owner": owner,
-                "repo": repo,
-                "title": title,
-                "body": body,
+            call_create_github_issue_in_session(&mut session, &owner, &repo, &title, &body, &labels)
+                .await
+        },
+    )
+    .await
+}
+
+enum SubIssueLinkOutcome {
+    LinkedViaApi,
+    ApiUnavailable,
+}
+
+async fn resolve_github_issue_id(
+    http: &reqwest::Client,
+    access_token: &str,
+    owner: &str,
+    repo: &str,
+    issue_number: i64,
+    known_id: Option<u64>,
+    endpoints: &GithubEndpoints,
+) -> Result<Option<u64>, String> {
+    if let Some(id) = known_id.filter(|&id| id > 0) {
+        return Ok(Some(id));
+    }
+    let base = endpoints.api_base_url.trim_end_matches('/');
+    let url = format!("{base}/repos/{owner}/{repo}/issues/{issue_number}");
+    let resp = send_reqwest(
+        http,
+        http.get(&url)
+            .header(AUTHORIZATION, format!("Bearer {access_token}"))
+            .header(ACCEPT, "application/vnd.github+json")
+            .header(USER_AGENT, "KlingKrunk")
+            .header("X-GitHub-Api-Version", "2022-11-28"),
+        endpoints.http_fallback.as_ref(),
+    )
+    .await
+    .map_err(|err| format!("GitHub API fetch issue ID failed: {err}"))?;
+
+    if !resp.status.is_success() {
+        return Ok(None);
+    }
+    let dto = resp.json::<GithubRestIssueIdDto>().map_err(|err| {
+        eprintln!(
+            "[github_mcp] unexpected GitHub issue payload while resolving ID for {owner}/{repo}#{issue_number}: {}",
+            resp.text()
+        );
+        format!("Unexpected GitHub issue payload while resolving issue ID: {err}")
+    })?;
+    Ok(Some(dto.id))
+}
+
+fn is_sub_issues_api_unavailable_status(status: reqwest::StatusCode) -> bool {
+    matches!(
+        status,
+        reqwest::StatusCode::NOT_FOUND
+            | reqwest::StatusCode::FORBIDDEN
+            | reqwest::StatusCode::GONE
+            | reqwest::StatusCode::UNPROCESSABLE_ENTITY
+            | reqwest::StatusCode::NOT_IMPLEMENTED
+            | reqwest::StatusCode::BAD_REQUEST
+    )
+}
+
+async fn try_link_github_sub_issue_via_api(
+    http: &reqwest::Client,
+    access_token: &str,
+    owner: &str,
+    repo: &str,
+    main_number: i64,
+    sub_issue: &CreatedGithubIssue,
+    endpoints: &GithubEndpoints,
+) -> Result<SubIssueLinkOutcome, String> {
+    let sub_id = resolve_github_issue_id(
+        http,
+        access_token,
+        owner,
+        repo,
+        sub_issue.number,
+        sub_issue.id,
+        endpoints,
+    )
+    .await?;
+
+    let Some(sub_issue_id) = sub_id else {
+        return Ok(SubIssueLinkOutcome::ApiUnavailable);
+    };
+
+    let base = endpoints.api_base_url.trim_end_matches('/');
+    let url = format!("{base}/repos/{owner}/{repo}/issues/{main_number}/sub_issues");
+    let resp = send_reqwest(
+        http,
+        http.post(&url)
+            .header(AUTHORIZATION, format!("Bearer {access_token}"))
+            .header(ACCEPT, "application/vnd.github+json")
+            .header(USER_AGENT, "KlingKrunk")
+            .header("X-GitHub-Api-Version", "2022-11-28")
+            .json(&json!({ "sub_issue_id": sub_issue_id })),
+        endpoints.http_fallback.as_ref(),
+    )
+    .await
+    .map_err(|err| format!("GitHub sub-issues API request failed: {err}"))?;
+
+    if resp.status.is_success() {
+        return Ok(SubIssueLinkOutcome::LinkedViaApi);
+    }
+
+    if is_sub_issues_api_unavailable_status(resp.status) {
+        return Ok(SubIssueLinkOutcome::ApiUnavailable);
+    }
+
+    Err(format!(
+        "GitHub sub-issues API failed (HTTP {}): {}",
+        resp.status,
+        resp.text().trim()
+    ))
+}
+
+async fn post_github_issue_comment_via_rest(
+    http: &reqwest::Client,
+    access_token: &str,
+    owner: &str,
+    repo: &str,
+    issue_number: i64,
+    comment_body: &str,
+    endpoints: &GithubEndpoints,
+) -> Result<(), String> {
+    let base = endpoints.api_base_url.trim_end_matches('/');
+    let url = format!("{base}/repos/{owner}/{repo}/issues/{issue_number}/comments");
+    let resp = send_reqwest(
+        http,
+        http.post(&url)
+            .header(AUTHORIZATION, format!("Bearer {access_token}"))
+            .header(ACCEPT, "application/vnd.github+json")
+            .header(USER_AGENT, "KlingKrunk")
+            .header("X-GitHub-Api-Version", "2022-11-28")
+            .json(&json!({ "body": comment_body })),
+        endpoints.http_fallback.as_ref(),
+    )
+    .await
+    .map_err(|err| format!("GitHub API create comment request failed: {err}"))?;
+
+    if !resp.status.is_success() {
+        return Err(format!(
+            "GitHub API create comment failed (HTTP {}): {}",
+            resp.status,
+            resp.text().trim()
+        ));
+    }
+    Ok(())
+}
+
+struct GithubCrossRefTarget<'a> {
+    owner: &'a str,
+    repo: &'a str,
+    main_number: i64,
+    main_body: &'a str,
+}
+
+async fn add_github_subtask_cross_references(
+    http: &reqwest::Client,
+    access_token: &str,
+    target: GithubCrossRefTarget<'_>,
+    subtasks: &[(usize, CreatedGithubIssue)],
+    endpoints: &GithubEndpoints,
+) -> Vec<crate::issue_draft::FailedSubtaskCreation> {
+    let mut failures = Vec::new();
+    let mut checklist_lines = Vec::with_capacity(subtasks.len());
+
+    for (idx, sub) in subtasks {
+        let parent_ref = format!("Parent issue: #{}", target.main_number);
+        if let Err(err) = post_github_issue_comment_via_rest(
+            http,
+            access_token,
+            target.owner,
+            target.repo,
+            sub.number,
+            &parent_ref,
+            endpoints,
+        )
+        .await
+        {
+            failures.push(crate::issue_draft::FailedSubtaskCreation {
+                index: *idx,
+                title: sub.title.clone(),
+                error: format!(
+                    "Sub-task {} created, but cross-reference linking failed: {err}",
+                    sub.key
+                ),
             });
-            if !labels.is_empty()
-                && let Some(obj) = write_args.as_object_mut()
-            {
-                obj.insert("labels".to_string(), json!(labels));
+        }
+        checklist_lines.push(format!("- [ ] {} {}", sub.key, sub.title));
+    }
+
+    if !checklist_lines.is_empty() {
+        let section = format!("## Sub-tasks\n{}", checklist_lines.join("\n"));
+        let updated_body = if target.main_body.trim().is_empty() {
+            section.clone()
+        } else {
+            format!("{}\n\n{section}", target.main_body.trim_end())
+        };
+        if patch_github_issue_via_rest(
+            http,
+            access_token,
+            target.owner,
+            target.repo,
+            target.main_number,
+            &json!({ "body": updated_body }),
+            endpoints,
+        )
+        .await
+        .is_err()
+        {
+            let _ = post_github_issue_comment_via_rest(
+                http,
+                access_token,
+                target.owner,
+                target.repo,
+                target.main_number,
+                &section,
+                endpoints,
+            )
+            .await;
+        }
+    }
+
+    failures
+}
+
+pub async fn create_github_issue_with_subtasks_with_endpoints(
+    http: &reqwest::Client,
+    conn_mutex: &Mutex<rusqlite::Connection>,
+    params: GithubIssueWithSubtasksCreateParams<'_>,
+    endpoints: &GithubEndpoints,
+) -> Result<CreatedGithubIssueWithSubtasks, String> {
+    create_github_issue_with_subtasks_with_endpoints_and_sink(
+        http, conn_mutex, params, endpoints, None,
+    )
+    .await
+}
+
+pub async fn create_github_issue_with_subtasks_with_endpoints_and_sink(
+    http: &reqwest::Client,
+    conn_mutex: &Mutex<rusqlite::Connection>,
+    params: GithubIssueWithSubtasksCreateParams<'_>,
+    endpoints: &GithubEndpoints,
+    sink: Option<&dyn GithubEventSink>,
+) -> Result<CreatedGithubIssueWithSubtasks, String> {
+    let owner = params.owner.trim().to_string();
+    let repo = params.repo.trim().to_string();
+    let title = params.title.trim().to_string();
+    if owner.is_empty() || repo.is_empty() {
+        return Err("GitHub owner and repo are required.".to_string());
+    }
+    if title.is_empty() {
+        return Err("Issue title is required.".to_string());
+    }
+    for (idx, sub) in params.subtasks.iter().enumerate() {
+        if sub.title.trim().is_empty() {
+            return Err(format!("Sub-task {} title cannot be empty.", idx + 1));
+        }
+    }
+
+    let record =
+        resolve_context_github_connector(conn_mutex, params.connector_id, params.project_id)?;
+    let main_body = params.body.to_string();
+    let labels = params.labels.to_vec();
+    let subtask_inputs = params.subtasks.to_vec();
+
+    run_with_github_mcp_session(
+        http,
+        conn_mutex,
+        record,
+        endpoints,
+        sink,
+        |mut session| async move {
+            let main_issue = call_create_github_issue_in_session(
+                &mut session,
+                &owner,
+                &repo,
+                &title,
+                &main_body,
+                &labels,
+            )
+            .await?;
+
+            let mut created_subtasks = Vec::with_capacity(subtask_inputs.len());
+            let mut failed_subtasks = Vec::new();
+            let mut fallback_subtasks = Vec::new();
+
+            for (index, sub) in subtask_inputs.iter().enumerate() {
+                let sub_title = sub.title.trim();
+                let created_sub = match call_create_github_issue_in_session(
+                    &mut session,
+                    &owner,
+                    &repo,
+                    sub_title,
+                    &sub.description,
+                    &labels,
+                )
+                .await
+                {
+                    Ok(issue) => issue,
+                    Err(err) => {
+                        failed_subtasks.push(crate::issue_draft::FailedSubtaskCreation {
+                            index,
+                            title: sub_title.to_string(),
+                            error: err,
+                        });
+                        continue;
+                    }
+                };
+
+                match try_link_github_sub_issue_via_api(
+                    session.http(),
+                    session.access_token(),
+                    &owner,
+                    &repo,
+                    main_issue.number,
+                    &created_sub,
+                    endpoints,
+                )
+                .await
+                {
+                    Ok(SubIssueLinkOutcome::LinkedViaApi) => {}
+                    Ok(SubIssueLinkOutcome::ApiUnavailable) => {
+                        fallback_subtasks.push((index, created_sub.clone()));
+                    }
+                    Err(link_err) => {
+                        failed_subtasks.push(crate::issue_draft::FailedSubtaskCreation {
+                            index,
+                            title: sub_title.to_string(),
+                            error: format!(
+                                "Created {}, but linking to {} failed: {link_err}",
+                                created_sub.key, main_issue.key
+                            ),
+                        });
+                    }
+                }
+                created_subtasks.push(created_sub);
             }
 
-            let val = match session.call_tool(TOOL_ISSUE_WRITE, write_args).await {
-                Ok(v) => v,
-                Err(first_err) if is_github_credentials_expired_error(&first_err) => {
-                    return Err(first_err);
-                }
-                Err(first_err) => {
-                    let mut fallback_args = json!({
-                        "owner": owner,
-                        "repo": repo,
-                        "title": title,
-                        "body": body,
-                    });
-                    if !labels.is_empty()
-                        && let Some(obj) = fallback_args.as_object_mut()
-                    {
-                        obj.insert("labels".to_string(), json!(labels));
-                    }
-                    session
-                        .call_tool(TOOL_CREATE_ISSUE, fallback_args)
-                        .await
-                        .map_err(|_| first_err)?
-                }
-            };
+            if !fallback_subtasks.is_empty() {
+                let fallback_failures = add_github_subtask_cross_references(
+                    session.http(),
+                    session.access_token(),
+                    GithubCrossRefTarget {
+                        owner: &owner,
+                        repo: &repo,
+                        main_number: main_issue.number,
+                        main_body: &main_body,
+                    },
+                    &fallback_subtasks,
+                    endpoints,
+                )
+                .await;
+                failed_subtasks.extend(fallback_failures);
+            }
 
-            parse_created_github_issue(&val, &owner, &repo, &title)
+            Ok(CreatedGithubIssueWithSubtasks {
+                main_issue,
+                subtasks: created_subtasks,
+                failed_subtasks,
+            })
         },
     )
     .await
@@ -2675,6 +3084,42 @@ pub async fn create_github_issue(
             title: &title,
             body: &body,
             labels: &labels,
+            connector_id: connector_id.as_deref(),
+            project_id,
+        },
+        &GithubEndpoints::default(),
+        Some(&sink),
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+#[tauri::command]
+pub async fn create_github_issue_with_subtasks(
+    owner: String,
+    repo: String,
+    title: String,
+    body: String,
+    labels: Vec<String>,
+    subtasks: Vec<crate::issue_draft::SubtaskDraft>,
+    connector_id: Option<String>,
+    project_id: Option<i64>,
+    app: AppHandle,
+    state: State<'_, DbState>,
+    http_state: State<'_, crate::HttpClientState>,
+) -> Result<CreatedGithubIssueWithSubtasks, String> {
+    let _ipc_guard = crate::diagnostics::ipc_guard("create_github_issue_with_subtasks");
+    let sink = crate::tauri_adapters::TauriGithubEventSink::new(app);
+    create_github_issue_with_subtasks_with_endpoints_and_sink(
+        &http_state.api,
+        &state.0,
+        GithubIssueWithSubtasksCreateParams {
+            owner: &owner,
+            repo: &repo,
+            title: &title,
+            body: &body,
+            labels: &labels,
+            subtasks: &subtasks,
             connector_id: connector_id.as_deref(),
             project_id,
         },
@@ -6323,5 +6768,405 @@ mod tests {
         assert_eq!(recorded[1].0, "get_job_logs");
         assert_eq!(recorded[1].1["run_id"], 555);
         assert_eq!(recorded[1].1["failed_only"], true);
+    }
+
+    #[test]
+    fn test_create_github_issue_with_subtasks_links_via_sub_issues_api() {
+        use crate::db::{add_project, init_schema};
+        use crate::mcp_client::HttpResponseData;
+        use std::sync::{
+            Arc, Mutex as StdMutex,
+            atomic::{AtomicI64, Ordering},
+        };
+
+        let tmp = crate::test_support::tempdir().unwrap();
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+        let proj = add_project(&conn, tmp.path().to_str().unwrap()).unwrap();
+        let rec = ConnectorRecord {
+            id: "github:1".to_string(),
+            provider: "github".to_string(),
+            endpoint: MCP_ENDPOINT.to_string(),
+            status: "connected".to_string(),
+            account_name: Some("octocat".to_string()),
+            account_email: None,
+            account_id: Some("1".to_string()),
+            scope: Some("repo".to_string()),
+            tenant_id: None,
+            tenant_name: None,
+            tenant_url: None,
+            sites_json: None,
+            client_id: Some("cid".to_string()),
+            client_secret: None,
+            access_token: Some("ghu_valid".to_string()),
+            refresh_token: None,
+            token_expires_at: Some(9_999_999_999),
+            last_error: None,
+            updated_at: String::new(),
+            created_at: String::new(),
+        };
+        upsert_connector(&conn, &rec).unwrap();
+        set_project_github_connector(&conn, proj.id, Some(&rec.id)).unwrap();
+        let conn_mutex = Mutex::new(conn);
+
+        let rest_calls: Arc<StdMutex<Vec<(String, String, Value)>>> =
+            Arc::new(StdMutex::new(Vec::new()));
+        let rest_calls_ref = rest_calls.clone();
+        let next_num = Arc::new(AtomicI64::new(10));
+        let next_num_ref = next_num;
+
+        let transport = HttpFallbackTransport(Arc::new(move |req: reqwest::Request| {
+            let rest_calls_ref = rest_calls_ref.clone();
+            let next_num_ref = next_num_ref.clone();
+            Box::pin(async move {
+                let url = req.url().to_string();
+                let method = req.method().as_str().to_string();
+                let body_bytes = req.body().and_then(|b| b.as_bytes()).unwrap_or(b"{}");
+                let body_val: Value = serde_json::from_slice(body_bytes).unwrap_or(json!({}));
+
+                if url.starts_with(GITHUB_API_BASE_URL) {
+                    let path = req.url().path().to_string();
+                    rest_calls_ref
+                        .lock()
+                        .unwrap()
+                        .push((method, path, body_val));
+                    return Ok(HttpResponseData {
+                        status: reqwest::StatusCode::CREATED,
+                        headers: Default::default(),
+                        body: b"{}".to_vec(),
+                    });
+                }
+
+                if *req.method() != reqwest::Method::POST {
+                    return Ok(HttpResponseData {
+                        status: reqwest::StatusCode::OK,
+                        headers: Default::default(),
+                        body: Vec::new(),
+                    });
+                }
+
+                let rpc_method = body_val
+                    .get("method")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let id = body_val.get("id").cloned().unwrap_or(json!(1));
+                match rpc_method {
+                    "initialize" => Ok(HttpResponseData {
+                        status: reqwest::StatusCode::OK,
+                        headers: Default::default(),
+                        body: json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": { "protocolVersion": "2024-11-05", "capabilities": {} }
+                        })
+                        .to_string()
+                        .into_bytes(),
+                    }),
+                    "tools/call" => {
+                        let args = &body_val["params"]["arguments"];
+                        let num = next_num_ref.fetch_add(1, Ordering::SeqCst);
+                        let db_id = 1000 + num;
+                        let issue_title = args["title"].as_str().unwrap_or("");
+                        Ok(HttpResponseData {
+                            status: reqwest::StatusCode::OK,
+                            headers: Default::default(),
+                            body: json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "result": {
+                                    "content": [{
+                                        "type": "text",
+                                        "text": json!({
+                                            "id": db_id,
+                                            "number": num,
+                                            "title": issue_title,
+                                            "html_url": format!("https://github.com/acme/web/issues/{num}")
+                                        }).to_string()
+                                    }]
+                                }
+                            })
+                            .to_string()
+                            .into_bytes(),
+                        })
+                    }
+                    _ => Ok(HttpResponseData {
+                        status: reqwest::StatusCode::OK,
+                        headers: Default::default(),
+                        body: json!({ "jsonrpc": "2.0", "id": id, "result": {} })
+                            .to_string()
+                            .into_bytes(),
+                    }),
+                }
+            })
+        }));
+
+        let endpoints = GithubEndpoints::default().with_http_fallback(Some(transport));
+        let http = reqwest::Client::new();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let labels = vec!["feature".to_string()];
+        let subtasks = vec![
+            crate::issue_draft::SubtaskDraft {
+                title: "Sub A".to_string(),
+                description: "Desc A".to_string(),
+            },
+            crate::issue_draft::SubtaskDraft {
+                title: "Sub B".to_string(),
+                description: "Desc B".to_string(),
+            },
+        ];
+
+        let res = rt
+            .block_on(create_github_issue_with_subtasks_with_endpoints(
+                &http,
+                &conn_mutex,
+                GithubIssueWithSubtasksCreateParams {
+                    owner: "acme",
+                    repo: "web",
+                    title: "Main Feature",
+                    body: "Main Body",
+                    labels: &labels,
+                    subtasks: &subtasks,
+                    connector_id: None,
+                    project_id: Some(proj.id),
+                },
+                &endpoints,
+            ))
+            .unwrap();
+
+        assert_eq!(res.main_issue.number, 10);
+        assert_eq!(res.main_issue.key, "#10");
+        assert_eq!(res.subtasks.len(), 2);
+        assert_eq!(res.subtasks[0].number, 11);
+        assert_eq!(res.subtasks[1].number, 12);
+        assert!(res.failed_subtasks.is_empty());
+
+        let rest = rest_calls.lock().unwrap();
+        assert_eq!(rest.len(), 2);
+        assert_eq!(rest[0].0, "POST");
+        assert_eq!(rest[0].1, "/repos/acme/web/issues/10/sub_issues");
+        assert_eq!(rest[0].2, json!({ "sub_issue_id": 1011 }));
+        assert_eq!(rest[1].1, "/repos/acme/web/issues/10/sub_issues");
+        assert_eq!(rest[1].2, json!({ "sub_issue_id": 1012 }));
+    }
+
+    #[test]
+    fn test_create_github_issue_with_subtasks_cross_ref_fallback_and_partial_failures() {
+        use crate::db::{add_project, init_schema};
+        use crate::mcp_client::HttpResponseData;
+        use std::sync::{
+            Arc, Mutex as StdMutex,
+            atomic::{AtomicI64, Ordering},
+        };
+
+        let tmp = crate::test_support::tempdir().unwrap();
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+        let proj = add_project(&conn, tmp.path().to_str().unwrap()).unwrap();
+        let rec = ConnectorRecord {
+            id: "github:1".to_string(),
+            provider: "github".to_string(),
+            endpoint: MCP_ENDPOINT.to_string(),
+            status: "connected".to_string(),
+            account_name: Some("octocat".to_string()),
+            account_email: None,
+            account_id: Some("1".to_string()),
+            scope: Some("repo".to_string()),
+            tenant_id: None,
+            tenant_name: None,
+            tenant_url: None,
+            sites_json: None,
+            client_id: Some("cid".to_string()),
+            client_secret: None,
+            access_token: Some("ghu_valid".to_string()),
+            refresh_token: None,
+            token_expires_at: Some(9_999_999_999),
+            last_error: None,
+            updated_at: String::new(),
+            created_at: String::new(),
+        };
+        upsert_connector(&conn, &rec).unwrap();
+        set_project_github_connector(&conn, proj.id, Some(&rec.id)).unwrap();
+        let conn_mutex = Mutex::new(conn);
+
+        let rest_calls: Arc<StdMutex<Vec<(String, String, Value)>>> =
+            Arc::new(StdMutex::new(Vec::new()));
+        let rest_calls_ref = rest_calls.clone();
+        let next_num = Arc::new(AtomicI64::new(50));
+        let next_num_ref = next_num;
+
+        let transport = HttpFallbackTransport(Arc::new(move |req: reqwest::Request| {
+            let rest_calls_ref = rest_calls_ref.clone();
+            let next_num_ref = next_num_ref.clone();
+            Box::pin(async move {
+                let url = req.url().to_string();
+                let method = req.method().as_str().to_string();
+                let body_bytes = req.body().and_then(|b| b.as_bytes()).unwrap_or(b"{}");
+                let body_val: Value = serde_json::from_slice(body_bytes).unwrap_or(json!({}));
+
+                if url.starts_with(GITHUB_API_BASE_URL) {
+                    let path = req.url().path().to_string();
+                    rest_calls_ref
+                        .lock()
+                        .unwrap()
+                        .push((method.clone(), path.clone(), body_val));
+                    if path.ends_with("/sub_issues") {
+                        return Ok(HttpResponseData {
+                            status: reqwest::StatusCode::NOT_FOUND,
+                            headers: Default::default(),
+                            body: b"Not Found".to_vec(),
+                        });
+                    }
+                    if method == "GET" && path == "/repos/acme/web/issues/51" {
+                        return Ok(HttpResponseData {
+                            status: reqwest::StatusCode::OK,
+                            headers: Default::default(),
+                            body: json!({ "id": 5051 }).to_string().into_bytes(),
+                        });
+                    }
+                    return Ok(HttpResponseData {
+                        status: reqwest::StatusCode::OK,
+                        headers: Default::default(),
+                        body: b"{}".to_vec(),
+                    });
+                }
+
+                if *req.method() != reqwest::Method::POST {
+                    return Ok(HttpResponseData {
+                        status: reqwest::StatusCode::OK,
+                        headers: Default::default(),
+                        body: Vec::new(),
+                    });
+                }
+
+                let rpc_method = body_val
+                    .get("method")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let id = body_val.get("id").cloned().unwrap_or(json!(1));
+                match rpc_method {
+                    "initialize" => Ok(HttpResponseData {
+                        status: reqwest::StatusCode::OK,
+                        headers: Default::default(),
+                        body: json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": { "protocolVersion": "2024-11-05", "capabilities": {} }
+                        })
+                        .to_string()
+                        .into_bytes(),
+                    }),
+                    "tools/call" => {
+                        let args = &body_val["params"]["arguments"];
+                        let issue_title = args["title"].as_str().unwrap_or("");
+                        if issue_title == "Broken Subtask" {
+                            return Ok(HttpResponseData {
+                                status: reqwest::StatusCode::OK,
+                                headers: Default::default(),
+                                body: json!({
+                                    "jsonrpc": "2.0",
+                                    "id": id,
+                                    "result": {
+                                        "isError": true,
+                                        "content": [{ "type": "text", "text": "Validation failed" }]
+                                    }
+                                })
+                                .to_string()
+                                .into_bytes(),
+                            });
+                        }
+                        let num = next_num_ref.fetch_add(1, Ordering::SeqCst);
+                        Ok(HttpResponseData {
+                            status: reqwest::StatusCode::OK,
+                            headers: Default::default(),
+                            body: json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "result": {
+                                    "content": [{
+                                        "type": "text",
+                                        "text": json!({
+                                            "number": num,
+                                            "title": issue_title,
+                                            "html_url": format!("https://github.com/acme/web/issues/{num}")
+                                        }).to_string()
+                                    }]
+                                }
+                            })
+                            .to_string()
+                            .into_bytes(),
+                        })
+                    }
+                    _ => Ok(HttpResponseData {
+                        status: reqwest::StatusCode::OK,
+                        headers: Default::default(),
+                        body: json!({ "jsonrpc": "2.0", "id": id, "result": {} })
+                            .to_string()
+                            .into_bytes(),
+                    }),
+                }
+            })
+        }));
+
+        let endpoints = GithubEndpoints::default().with_http_fallback(Some(transport));
+        let http = reqwest::Client::new();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let labels = vec!["bug".to_string()];
+        let subtasks = vec![
+            crate::issue_draft::SubtaskDraft {
+                title: "Working Subtask".to_string(),
+                description: "Sub desc".to_string(),
+            },
+            crate::issue_draft::SubtaskDraft {
+                title: "Broken Subtask".to_string(),
+                description: "Broken desc".to_string(),
+            },
+        ];
+
+        let res = rt
+            .block_on(create_github_issue_with_subtasks_with_endpoints(
+                &http,
+                &conn_mutex,
+                GithubIssueWithSubtasksCreateParams {
+                    owner: "acme",
+                    repo: "web",
+                    title: "Main Issue",
+                    body: "Main body",
+                    labels: &labels,
+                    subtasks: &subtasks,
+                    connector_id: None,
+                    project_id: Some(proj.id),
+                },
+                &endpoints,
+            ))
+            .unwrap();
+
+        assert_eq!(res.main_issue.key, "#50");
+        assert_eq!(res.subtasks.len(), 1);
+        assert_eq!(res.subtasks[0].key, "#51");
+        assert_eq!(res.failed_subtasks.len(), 1);
+        assert_eq!(res.failed_subtasks[0].title, "Broken Subtask");
+        assert!(res.failed_subtasks[0].error.contains("Validation failed"));
+
+        let rest = rest_calls.lock().unwrap();
+        assert!(
+            rest.iter()
+                .any(|(m, p, _)| m == "GET" && p == "/repos/acme/web/issues/51")
+        );
+        assert!(
+            rest.iter()
+                .any(|(m, p, _)| m == "POST" && p == "/repos/acme/web/issues/50/sub_issues")
+        );
+        assert!(rest.iter().any(|(m, p, b)| {
+            m == "POST"
+                && p == "/repos/acme/web/issues/51/comments"
+                && b["body"].as_str().is_some_and(|s| s.contains("#50"))
+        }));
+        assert!(rest.iter().any(|(m, p, b)| {
+            m == "PATCH"
+                && p == "/repos/acme/web/issues/50"
+                && b["body"]
+                    .as_str()
+                    .is_some_and(|s| s.contains("- [ ] #51 Working Subtask"))
+        }));
     }
 }

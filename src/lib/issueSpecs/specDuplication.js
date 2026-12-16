@@ -36,6 +36,8 @@ export function buildDuplicateIssueSpecPayload(spec) {
       : [],
     title_spec: spec?.title_spec ?? "",
     description_spec: spec?.description_spec ?? "",
+    split_subtasks: Boolean(spec?.split_subtasks),
+    split_prompt: spec?.split_prompt ?? "",
     agent_id: spec?.agent_id ?? "",
     agent_model: spec?.agent_model ?? null,
     agent_effort: spec?.agent_effort ?? null,

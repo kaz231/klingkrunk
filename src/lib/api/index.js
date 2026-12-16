@@ -39,7 +39,9 @@ export {
   listAtlassianProjects,
   listAtlassianIssueTypes,
   createAtlassianIssue,
+  createAtlassianIssueWithSubtasks,
   createGithubIssue,
+  createGithubIssueWithSubtasks,
 } from "./issueSpecs.js";
 
 export { listPersonas, createPersona, updatePersona } from "./personas.js";
@@ -88,6 +90,7 @@ export {
   getTaskPrDiff,
   getTrackedPrStatuses,
   getPrPollStatus,
+  refreshTrackedPrs,
 } from "./tasks.js";
 
 export {

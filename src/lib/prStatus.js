@@ -2,6 +2,13 @@
 import { BADGE_VARIANT } from "$lib/ui";
 import { PR_STATE } from "./prCodeReview.js";
 
+export const PR_POLL_STATUS = Object.freeze({
+  IDLE: "idle",
+  POLLING: "polling",
+  RATE_LIMITED: "rate_limited",
+  OFFLINE: "offline",
+});
+
 export const PR_CHECKS_STATUS = Object.freeze({
   FAILED: "failed",
   RUNNING: "running",

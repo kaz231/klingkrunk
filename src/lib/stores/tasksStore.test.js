@@ -10,6 +10,7 @@ const tasksApiMock = vi.hoisted(() => ({
   listTaskSteps: vi.fn(),
   listTaskTelemetry: vi.fn(),
   refreshTaskIssue: vi.fn(),
+  refreshTrackedPrs: vi.fn(),
   rerunTaskSetup: vi.fn(),
   retrySlackNotificationStep: vi.fn(),
   retryTaskWorkflow: vi.fn(),
@@ -63,6 +64,7 @@ vi.mock("../api/events.js", () => ({
   onTaskTelemetryUpdated: eventsApiMock.onTaskTelemetryUpdated,
 }));
 
+import { PR_POLL_STATUS } from "../prStatus.js";
 import { createTasksStore } from "./tasksStore.svelte.js";
 
 function makeTask(overrides = {}) {
@@ -441,6 +443,40 @@ describe("tasksStore", () => {
       rateLimitedUntilMs: 999999,
     });
     expect(store.prPollStatus.status).toBe("rate_limited");
+
+    // pr-poll-status offline -> refreshTrackedPrs -> recovery
+    eventsApiMock.emit("pr-poll-status", {
+      status: PR_POLL_STATUS.OFFLINE,
+      completed: 0,
+      total: 2,
+      lastPolledAtMs: null,
+      rateLimitedUntilMs: null,
+    });
+    expect(store.prPollStatus.status).toBe(PR_POLL_STATUS.OFFLINE);
+
+    tasksApiMock.refreshTrackedPrs.mockResolvedValueOnce(undefined);
+    await store.refreshTrackedPrs();
+    expect(tasksApiMock.refreshTrackedPrs).toHaveBeenCalledTimes(1);
+
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    tasksApiMock.refreshTrackedPrs.mockRejectedValueOnce(
+      new Error("poller unavailable"),
+    );
+    await expect(store.refreshTrackedPrs()).resolves.toBeUndefined();
+    expect(warnSpy).toHaveBeenCalledWith(
+      "Failed to refresh tracked PRs:",
+      expect.any(Error),
+    );
+    warnSpy.mockRestore();
+
+    eventsApiMock.emit("pr-poll-status", {
+      status: PR_POLL_STATUS.IDLE,
+      completed: 2,
+      total: 2,
+      lastPolledAtMs: 1_000_500,
+      rateLimitedUntilMs: null,
+    });
+    expect(store.prPollStatus.status).toBe(PR_POLL_STATUS.IDLE);
 
     // Rerun setup and retry workflow clear pending logs & reset telemetry
     store.selectTask(1);

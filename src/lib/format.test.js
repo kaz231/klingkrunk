@@ -4,6 +4,7 @@ import {
   formatDurationMs,
   formatCostUsd,
   safeHttpUrl,
+  computeProgressPercent,
 } from "./format.js";
 
 describe("formatBytes", () => {
@@ -103,5 +104,27 @@ describe("safeHttpUrl", () => {
     expect(safeHttpUrl("   ")).toBeNull();
     expect(safeHttpUrl(null)).toBeNull();
     expect(safeHttpUrl(undefined)).toBeNull();
+  });
+});
+
+describe("computeProgressPercent", () => {
+  it("computes rounded percentages clamped to [0, 100]", () => {
+    expect(computeProgressPercent(0, 100)).toBe(0);
+    expect(computeProgressPercent(1, 3)).toBe(33);
+    expect(computeProgressPercent(2, 3)).toBe(67);
+    expect(computeProgressPercent(512, 1024)).toBe(50);
+    expect(computeProgressPercent(1024, 1024)).toBe(100);
+    expect(computeProgressPercent(1500, 1000)).toBe(100);
+    expect(computeProgressPercent(-10, 100)).toBe(0);
+  });
+
+  it("returns 0 for non-positive totals and invalid or non-finite inputs", () => {
+    expect(computeProgressPercent(5, 0)).toBe(0);
+    expect(computeProgressPercent(5, -10)).toBe(0);
+    expect(computeProgressPercent(null, 100)).toBe(0);
+    expect(computeProgressPercent(10, null)).toBe(0);
+    expect(computeProgressPercent(undefined, undefined)).toBe(0);
+    expect(computeProgressPercent(Number.NaN, 100)).toBe(0);
+    expect(computeProgressPercent(50, Number.POSITIVE_INFINITY)).toBe(0);
   });
 });

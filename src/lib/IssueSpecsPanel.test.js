@@ -575,6 +575,8 @@ describe("IssueSpecsPanel", () => {
       labels: ["bug"],
       title_spec: "Prefix with [Bug]",
       description_spec: "Include repro steps",
+      split_subtasks: false,
+      split_prompt: "",
       agent_id: "claude",
       agent_model: null,
       agent_effort: null,
