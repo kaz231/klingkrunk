@@ -8,6 +8,9 @@ export class StatusFooterComponent {
     this.cancelDownloadButton = this.root.getByRole("button", {
       name: "Cancel",
     });
+    this.offlineButton = this.root.getByRole("button", {
+      name: /GitHub: Offline/,
+    });
   }
 
   text(content) {
@@ -16,5 +19,9 @@ export class StatusFooterComponent {
 
   async cancelDownload() {
     await this.cancelDownloadButton.click();
+  }
+
+  async retryOffline() {
+    await this.offlineButton.click();
   }
 }

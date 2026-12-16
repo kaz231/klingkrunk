@@ -19,6 +19,7 @@ import {
   listTaskSteps,
   listTaskTelemetry,
   refreshTaskIssue,
+  refreshTrackedPrs as refreshTrackedPrsApi,
   rerunTaskSetup,
   retrySlackNotificationStep,
   retryIssueUpdateStep,
@@ -26,7 +27,10 @@ import {
   triggerManualSubWorkflow,
 } from "../api/tasks.js";
 import { PR_STATE } from "../prCodeReview.js";
-import { mergePrDetailsWithPollerPayload } from "../prStatus.js";
+import {
+  PR_POLL_STATUS,
+  mergePrDetailsWithPollerPayload,
+} from "../prStatus.js";
 import { ProjectName } from "../projectName.js";
 
 /**
@@ -60,7 +64,7 @@ export function createTasksStore(deps = {}) {
   let archivingTaskId = $state(null);
   let archiveForcePrompt = $state(null);
   let prPollStatus = $state({
-    status: "idle",
+    status: PR_POLL_STATUS.IDLE,
     completed: 0,
     total: 0,
     lastPolledAtMs: null,
@@ -738,6 +742,16 @@ export function createTasksStore(deps = {}) {
     }
   }
 
+  async function refreshTrackedPrs() {
+    if (disposed) return;
+    try {
+      await refreshTrackedPrsApi();
+    } catch (err) {
+      if (disposed) return;
+      console.warn("Failed to refresh tracked PRs:", err);
+    }
+  }
+
   function dispose() {
     disposed = true;
     epoch += 1;
@@ -1034,6 +1048,7 @@ export function createTasksStore(deps = {}) {
     handleRefreshTaskIssue,
     handleTaskCreated,
     handleTaskDeleted,
+    refreshTrackedPrs,
     syncProjectName,
     init,
     dispose,

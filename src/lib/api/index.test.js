@@ -343,6 +343,12 @@ describe("src/lib/api/ command wrappers", () => {
       "get_pr_poll_status",
       undefined,
     ],
+    [
+      "refreshTrackedPrs",
+      () => tasksApi.refreshTrackedPrs(),
+      "refresh_tracked_prs",
+      undefined,
+    ],
 
     // workflows.js (5 commands)
     [

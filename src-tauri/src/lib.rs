@@ -1,6 +1,7 @@
 pub mod ai_agent;
 pub mod approval;
 pub mod atlassian_mcp;
+pub mod backoff;
 pub mod cli;
 pub mod coding_agents;
 pub mod db;
