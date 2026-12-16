@@ -56,6 +56,8 @@
   let labelsText = $state("");
   let titleSpec = $state("");
   let descriptionSpec = $state("");
+  let splitSubtasks = $state(false);
+  let splitPrompt = $state("");
   let agentId = $state(CODING_AGENT.CLAUDE);
   let agentModel = $state("");
   let agentEffort = $state("");
@@ -121,6 +123,8 @@
     labelsText = (s?.labels ?? []).join(", ");
     titleSpec = s?.title_spec ?? "";
     descriptionSpec = s?.description_spec ?? "";
+    splitSubtasks = Boolean(s?.split_subtasks);
+    splitPrompt = s?.split_prompt ?? "";
     agentId = s?.agent_id ?? defaultAgent;
     agentModel = s?.agent_model ?? "";
     agentEffort = s?.agent_effort ?? "";
@@ -224,6 +228,8 @@
       labelsText,
       titleSpec,
       descriptionSpec,
+      splitSubtasks,
+      splitPrompt,
       agentId,
       agentModel,
       agentEffort,
@@ -401,6 +407,43 @@
           placeholder="e.g. Include ## Context, ## Technical Notes (reference exact files from the repo), and ## Acceptance Criteria as a checklist."
           class="mt-ui-1 w-full rounded-ui-lg border border-border-default bg-surface-canvas px-ui-3 py-ui-2 text-ui-xs text-text-primary placeholder:text-text-subtle focus:border-accent-primary focus:ring-1 focus:ring-focus-ring focus:outline-none"
         ></textarea>
+      </div>
+
+      <div
+        class="space-y-ui-3 rounded-ui-xl border border-border-subtle bg-surface-subtle p-ui-4"
+      >
+        <label
+          for="issue-spec-split-subtasks"
+          class="flex cursor-pointer items-center gap-ui-2 text-ui-xs font-medium text-text-secondary"
+        >
+          <input
+            id="issue-spec-split-subtasks"
+            type="checkbox"
+            bind:checked={splitSubtasks}
+            class="size-3.5 rounded-ui-sm border-border-default bg-surface-canvas text-accent-primary focus:ring-focus-ring"
+          />
+          <span>Split into sub-tasks</span>
+        </label>
+
+        {#if splitSubtasks}
+          <div>
+            <label
+              for="issue-spec-split-prompt"
+              class="block text-ui-xs font-medium text-text-secondary"
+            >
+              Split Prompt
+              <span class="text-status-danger-text" aria-hidden="true">*</span>
+            </label>
+            <textarea
+              id="issue-spec-split-prompt"
+              rows="3"
+              aria-required="true"
+              bind:value={splitPrompt}
+              placeholder="e.g. Split into backend API, database migration, and frontend UI sub-tasks with clear acceptance criteria."
+              class="mt-ui-1 w-full rounded-ui-lg border border-border-default bg-surface-canvas px-ui-3 py-ui-2 text-ui-xs text-text-primary placeholder:text-text-subtle focus:border-accent-primary focus:ring-1 focus:ring-focus-ring focus:outline-none"
+            ></textarea>
+          </div>
+        {/if}
       </div>
     </div>
 

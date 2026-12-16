@@ -133,6 +133,8 @@ pub struct JiraIssueType {
     pub id: String,
     pub name: String,
     pub description: Option<String>,
+    #[serde(default)]
+    pub subtask: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -143,12 +145,28 @@ pub struct CreatedJiraIssue {
     pub url: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CreatedJiraIssueWithSubtasks {
+    pub main_issue: CreatedJiraIssue,
+    pub subtasks: Vec<CreatedJiraIssue>,
+    pub failed_subtasks: Vec<crate::issue_draft::FailedSubtaskCreation>,
+}
+
 pub struct CreateAtlassianIssueParams<'a> {
     pub project_key: &'a str,
     pub issue_type_name: &'a str,
     pub summary: &'a str,
     pub description: &'a str,
     pub labels: &'a [String],
+}
+
+pub struct CreateAtlassianIssueWithSubtasksParams<'a> {
+    pub project_key: &'a str,
+    pub issue_type_name: &'a str,
+    pub summary: &'a str,
+    pub description: &'a str,
+    pub labels: &'a [String],
+    pub subtasks: &'a [crate::issue_draft::SubtaskDraft],
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -1609,6 +1627,10 @@ struct AtlassianMcpV2IssueType {
     name: String,
     #[serde(default)]
     description: Option<String>,
+    #[serde(default)]
+    subtask: Option<bool>,
+    #[serde(rename = "hierarchyLevel", default)]
+    hierarchy_level: Option<i64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1817,8 +1839,27 @@ pub(crate) fn parse_jira_issue_types_v2(val: &Value) -> Result<Vec<JiraIssueType
             id: t.id,
             name: t.name,
             description: t.description,
+            subtask: t.subtask.unwrap_or_else(|| t.hierarchy_level == Some(-1)),
         })
         .collect())
+}
+
+fn is_subtask_issue_type_name(name: &str) -> bool {
+    let lower = name.trim().to_ascii_lowercase();
+    lower == "sub-task"
+        || lower == "subtask"
+        || lower == "sub task"
+        || lower.contains("sub-task")
+        || lower.contains("subtask")
+}
+
+pub(crate) fn select_jira_subtask_issue_type(types: &[JiraIssueType]) -> Option<&str> {
+    types
+        .iter()
+        .find(|t| t.subtask && is_subtask_issue_type_name(&t.name))
+        .or_else(|| types.iter().find(|t| t.subtask))
+        .or_else(|| types.iter().find(|t| is_subtask_issue_type_name(&t.name)))
+        .map(|t| t.name.as_str())
 }
 
 pub(crate) fn parse_created_jira_issue_v2(
@@ -1986,6 +2027,79 @@ pub async fn list_atlassian_issue_types(
     .await
 }
 
+async fn call_create_jira_issue_v2(
+    mcp: &mut McpClient,
+    cloud_id: &str,
+    params: CreateAtlassianIssueParams<'_>,
+    parent_key: Option<&str>,
+    tenant_url: Option<&str>,
+) -> Result<CreatedJiraIssue, String> {
+    let mut args = json!({
+        "cloudId": cloud_id,
+        "projectKey": params.project_key.trim(),
+        "issueType": params.issue_type_name.trim(),
+        "summary": params.summary.trim(),
+        "description": params.description,
+        "contentFormat": "markdown",
+    });
+    if let Some(obj) = args.as_object_mut() {
+        if !params.labels.is_empty() {
+            obj.insert("labels".to_string(), json!(params.labels));
+        }
+        if let Some(parent) = parent_key
+            && !parent.trim().is_empty()
+        {
+            obj.insert("parent".to_string(), json!(parent.trim()));
+        }
+    }
+
+    let payload = mcp
+        .call_tool(TOOL_CREATE_JIRA_ISSUE, args)
+        .await
+        .map_err(|err| {
+        if err.to_lowercase().contains("forbidden") || err.to_lowercase().contains("scope") {
+            format!(
+                "{err}. Try disconnecting and reconnecting Atlassian MCP v2 in Settings → Connectors to grant Jira write access."
+            )
+        } else {
+            err
+        }
+    })?;
+
+    parse_created_jira_issue_v2(&payload, params.summary.trim(), tenant_url)
+}
+
+async fn resolve_jira_subtask_type_for_project(
+    mcp: &mut McpClient,
+    tools: &HashSet<String>,
+    cloud_id: &str,
+    project_key: &str,
+) -> Result<String, String> {
+    let tool_name = select_mcp_tool(
+        tools,
+        TOOL_LIST_JIRA_ISSUE_TYPES_METADATA,
+        TOOL_GET_JIRA_ISSUE_TYPES_METADATA,
+    );
+    let Some(tool_name) = tool_name else {
+        return Ok("Sub-task".to_string());
+    };
+    let payload = mcp
+        .call_tool(
+            tool_name,
+            json!({
+                "cloudId": cloud_id,
+                "projectIdOrKey": project_key
+            }),
+        )
+        .await?;
+    let types = parse_jira_issue_types_v2(&payload)?;
+    select_jira_subtask_issue_type(&types)
+        .map(str::to_string)
+        .ok_or_else(|| {
+            format!("Jira project {project_key} does not have a sub-task issue type configured.")
+        })
+}
+
 pub async fn create_atlassian_issue_with_endpoints(
     http: &reqwest::Client,
     conn_mutex: &Mutex<rusqlite::Connection>,
@@ -2022,34 +2136,117 @@ pub async fn create_atlassian_issue_with_endpoints(
 
     let cloud_id =
         resolve_cloud_id(http, &mut mcp, &tools, &mut record, conn_mutex, endpoints).await?;
-    let mut args = json!({
-        "cloudId": cloud_id,
-        "projectKey": project_key,
-        "issueType": issue_type_name,
-        "summary": summary,
-        "description": params.description,
-        "contentFormat": "markdown",
-    });
-    if !params.labels.is_empty()
-        && let Some(obj) = args.as_object_mut()
-    {
-        obj.insert("labels".to_string(), json!(params.labels));
+    call_create_jira_issue_v2(
+        &mut mcp,
+        &cloud_id,
+        CreateAtlassianIssueParams {
+            project_key,
+            issue_type_name,
+            summary,
+            description: params.description,
+            labels: params.labels,
+        },
+        None,
+        record.tenant_url.as_deref(),
+    )
+    .await
+}
+
+pub async fn create_atlassian_issue_with_subtasks_with_endpoints(
+    http: &reqwest::Client,
+    conn_mutex: &Mutex<rusqlite::Connection>,
+    params: CreateAtlassianIssueWithSubtasksParams<'_>,
+    endpoints: &AtlassianEndpoints,
+) -> Result<CreatedJiraIssueWithSubtasks, String> {
+    let project_key = params.project_key.trim();
+    let issue_type_name = params.issue_type_name.trim();
+    let summary = params.summary.trim();
+    if project_key.is_empty() {
+        return Err("Jira project key is required".to_string());
+    }
+    if issue_type_name.is_empty() {
+        return Err("Jira issue type is required".to_string());
+    }
+    if summary.is_empty() {
+        return Err("Issue title is required".to_string());
+    }
+    for (idx, sub) in params.subtasks.iter().enumerate() {
+        if sub.title.trim().is_empty() {
+            return Err(format!("Sub-task {} title cannot be empty", idx + 1));
+        }
     }
 
-    let payload = mcp
-        .call_tool(TOOL_CREATE_JIRA_ISSUE, args)
-        .await
-        .map_err(|err| {
-        if err.to_lowercase().contains("forbidden") || err.to_lowercase().contains("scope") {
-            format!(
-                "{err}. Try disconnecting and reconnecting Atlassian MCP v2 in Settings → Connectors to grant Jira write access."
-            )
-        } else {
-            err
-        }
-    })?;
+    let mut record = ensure_valid_access_token(http, conn_mutex, endpoints).await?;
+    let access_token = record
+        .access_token
+        .clone()
+        .ok_or_else(|| "Missing Atlassian access token".to_string())?;
 
-    parse_created_jira_issue_v2(&payload, summary, record.tenant_url.as_deref())
+    let (mut mcp, tools) =
+        connect_atlassian_mcp_session(http.clone(), access_token, endpoints).await?;
+    if !tools.is_empty() && !tools.contains(TOOL_CREATE_JIRA_ISSUE) {
+        return Err(
+            "Atlassian MCP does not have permission to create Jira issues. Please disconnect and reconnect Atlassian MCP v2 in Settings → Connectors to grant write access."
+                .to_string(),
+        );
+    }
+
+    let cloud_id =
+        resolve_cloud_id(http, &mut mcp, &tools, &mut record, conn_mutex, endpoints).await?;
+    let subtask_type_name = if params.subtasks.is_empty() {
+        String::new()
+    } else {
+        resolve_jira_subtask_type_for_project(&mut mcp, &tools, &cloud_id, project_key).await?
+    };
+
+    let main_issue = call_create_jira_issue_v2(
+        &mut mcp,
+        &cloud_id,
+        CreateAtlassianIssueParams {
+            project_key,
+            issue_type_name,
+            summary,
+            description: params.description,
+            labels: params.labels,
+        },
+        None,
+        record.tenant_url.as_deref(),
+    )
+    .await?;
+
+    let mut subtasks = Vec::with_capacity(params.subtasks.len());
+    let mut failed_subtasks = Vec::new();
+    for (index, sub) in params.subtasks.iter().enumerate() {
+        let sub_title = sub.title.trim();
+        match call_create_jira_issue_v2(
+            &mut mcp,
+            &cloud_id,
+            CreateAtlassianIssueParams {
+                project_key,
+                issue_type_name: &subtask_type_name,
+                summary: sub_title,
+                description: &sub.description,
+                labels: params.labels,
+            },
+            Some(&main_issue.key),
+            record.tenant_url.as_deref(),
+        )
+        .await
+        {
+            Ok(created_sub) => subtasks.push(created_sub),
+            Err(error) => failed_subtasks.push(crate::issue_draft::FailedSubtaskCreation {
+                index,
+                title: sub_title.to_string(),
+                error,
+            }),
+        }
+    }
+
+    Ok(CreatedJiraIssueWithSubtasks {
+        main_issue,
+        subtasks,
+        failed_subtasks,
+    })
 }
 
 #[derive(Debug, Deserialize)]
@@ -2372,6 +2569,35 @@ pub async fn create_atlassian_issue(
             summary: &summary,
             description: &description,
             labels: &labels,
+        },
+        &AtlassianEndpoints::default(),
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+#[tauri::command]
+pub async fn create_atlassian_issue_with_subtasks(
+    project_key: String,
+    issue_type_name: String,
+    summary: String,
+    description: String,
+    labels: Vec<String>,
+    subtasks: Vec<crate::issue_draft::SubtaskDraft>,
+    state: State<'_, DbState>,
+    http_state: State<'_, crate::HttpClientState>,
+) -> Result<CreatedJiraIssueWithSubtasks, String> {
+    let _ipc_guard = crate::diagnostics::ipc_guard("create_atlassian_issue_with_subtasks");
+    create_atlassian_issue_with_subtasks_with_endpoints(
+        &http_state.api,
+        &state.0,
+        CreateAtlassianIssueWithSubtasksParams {
+            project_key: &project_key,
+            issue_type_name: &issue_type_name,
+            summary: &summary,
+            description: &description,
+            labels: &labels,
+            subtasks: &subtasks,
         },
         &AtlassianEndpoints::default(),
     )
@@ -3036,5 +3262,243 @@ mod tests {
             ))
             .unwrap_err();
         assert!(err.contains("No Jira transition to status 'NonExistent'"));
+    }
+
+    #[test]
+    fn test_select_jira_subtask_issue_type_prefers_subtask_flag_and_name_fallback() {
+        let with_flag = vec![
+            JiraIssueType {
+                id: "1".into(),
+                name: "Story".into(),
+                description: None,
+                subtask: false,
+            },
+            JiraIssueType {
+                id: "2".into(),
+                name: "Child Work".into(),
+                description: None,
+                subtask: true,
+            },
+        ];
+        assert_eq!(
+            select_jira_subtask_issue_type(&with_flag),
+            Some("Child Work")
+        );
+
+        let parsed = parse_jira_issue_types_v2(&json!({
+            "issueTypes": [
+                { "id": "10", "name": "Story", "hierarchyLevel": 0 },
+                { "id": "11", "name": "Sub-task", "hierarchyLevel": -1 }
+            ]
+        }))
+        .unwrap();
+        assert!(!parsed[0].subtask);
+        assert!(parsed[1].subtask);
+        assert_eq!(select_jira_subtask_issue_type(&parsed), Some("Sub-task"));
+
+        let name_fallback = vec![JiraIssueType {
+            id: "3".into(),
+            name: "Subtask".into(),
+            description: None,
+            subtask: false,
+        }];
+        assert_eq!(
+            select_jira_subtask_issue_type(&name_fallback),
+            Some("Subtask")
+        );
+
+        let none = vec![JiraIssueType {
+            id: "4".into(),
+            name: "Bug".into(),
+            description: None,
+            subtask: false,
+        }];
+        assert_eq!(select_jira_subtask_issue_type(&none), None);
+    }
+
+    #[test]
+    fn test_create_atlassian_issue_with_subtasks_creates_main_first_and_reports_partial_failures() {
+        use crate::mcp_client::HttpResponseData;
+        use std::sync::{
+            Arc, Mutex as StdMutex,
+            atomic::{AtomicUsize, Ordering},
+        };
+
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        crate::db::init_schema(&conn).unwrap();
+        let rec = ConnectorRecord {
+            id: CONNECTOR_ID.to_string(),
+            provider: "atlassian".to_string(),
+            endpoint: MCP_ENDPOINT.to_string(),
+            status: "connected".to_string(),
+            account_name: Some("Alice".to_string()),
+            account_email: Some("alice@example.com".to_string()),
+            account_id: Some("acct-123".to_string()),
+            scope: Some(REQUESTED_SCOPES.to_string()),
+            tenant_id: Some("cloud-1".to_string()),
+            tenant_name: Some("Acme".to_string()),
+            tenant_url: Some("https://acme.atlassian.net".to_string()),
+            sites_json: None,
+            client_id: Some("cid".to_string()),
+            client_secret: None,
+            access_token: Some("tok-valid".to_string()),
+            refresh_token: None,
+            token_expires_at: Some(9_999_999_999),
+            last_error: None,
+            updated_at: String::new(),
+            created_at: String::new(),
+        };
+        upsert_connector(&conn, &rec).unwrap();
+        let conn_mutex = StdMutex::new(conn);
+
+        let create_calls: Arc<StdMutex<Vec<Value>>> = Arc::new(StdMutex::new(Vec::new()));
+        let create_calls_ref = create_calls.clone();
+        let seq = Arc::new(AtomicUsize::new(100));
+        let seq_ref = seq;
+
+        let transport = HttpFallbackTransport(Arc::new(move |req: reqwest::Request| {
+            let create_calls_ref = create_calls_ref.clone();
+            let seq_ref = seq_ref.clone();
+            Box::pin(async move {
+                if *req.method() != reqwest::Method::POST {
+                    return Ok(HttpResponseData {
+                        status: reqwest::StatusCode::OK,
+                        headers: Default::default(),
+                        body: Vec::new(),
+                    });
+                }
+                let body_bytes = req.body().and_then(|b| b.as_bytes()).unwrap_or(b"{}");
+                let rpc: Value = serde_json::from_slice(body_bytes).unwrap();
+                let rpc_method = rpc.get("method").and_then(|v| v.as_str()).unwrap_or("");
+                let id = rpc.get("id").cloned().unwrap_or(json!(1));
+                let resp_body = match rpc_method {
+                    "initialize" => json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": { "protocolVersion": "2024-11-05", "capabilities": {} }
+                    }),
+                    "tools/list" => json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {
+                            "tools": [
+                                { "name": TOOL_LIST_JIRA_ISSUE_TYPES_METADATA },
+                                { "name": TOOL_CREATE_JIRA_ISSUE }
+                            ]
+                        }
+                    }),
+                    "tools/call" => {
+                        let params = rpc.get("params").cloned().unwrap_or(json!({}));
+                        let tool = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                        let args = params.get("arguments").cloned().unwrap_or(json!({}));
+                        match tool {
+                            t if t == TOOL_LIST_JIRA_ISSUE_TYPES_METADATA => json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "result": {
+                                    "content": [{
+                                        "type": "text",
+                                        "text": json!({
+                                            "issueTypes": [
+                                                { "id": "1", "name": "Story", "subtask": false },
+                                                { "id": "2", "name": "Sub-task", "subtask": true }
+                                            ]
+                                        }).to_string()
+                                    }]
+                                }
+                            }),
+                            t if t == TOOL_CREATE_JIRA_ISSUE => {
+                                create_calls_ref.lock().unwrap().push(args.clone());
+                                if args["summary"] == "Fail Subtask" {
+                                    json!({
+                                        "jsonrpc": "2.0",
+                                        "id": id,
+                                        "result": {
+                                            "isError": true,
+                                            "content": [{ "type": "text", "text": "Sub-task quota exceeded" }]
+                                        }
+                                    })
+                                } else {
+                                    let num = seq_ref.fetch_add(1, Ordering::SeqCst);
+                                    let key = format!("ENG-{num}");
+                                    json!({
+                                        "jsonrpc": "2.0",
+                                        "id": id,
+                                        "result": {
+                                            "content": [{
+                                                "type": "text",
+                                                "text": json!({ "id": num.to_string(), "key": key }).to_string()
+                                            }]
+                                        }
+                                    })
+                                }
+                            }
+                            other => panic!("unexpected tool {other}"),
+                        }
+                    }
+                    _ => json!({ "jsonrpc": "2.0", "id": id, "result": {} }),
+                };
+                Ok(HttpResponseData {
+                    status: reqwest::StatusCode::OK,
+                    headers: Default::default(),
+                    body: resp_body.to_string().into_bytes(),
+                })
+            })
+        }));
+
+        let endpoints = AtlassianEndpoints::default().with_http_fallback(Some(transport));
+        let http = reqwest::Client::new();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let labels = vec!["backend".to_string(), "api".to_string()];
+        let subtasks = vec![
+            crate::issue_draft::SubtaskDraft {
+                title: "Subtask 1".to_string(),
+                description: "Body 1".to_string(),
+            },
+            crate::issue_draft::SubtaskDraft {
+                title: "Fail Subtask".to_string(),
+                description: "Body 2".to_string(),
+            },
+        ];
+
+        let res = rt
+            .block_on(create_atlassian_issue_with_subtasks_with_endpoints(
+                &http,
+                &conn_mutex,
+                CreateAtlassianIssueWithSubtasksParams {
+                    project_key: "ENG",
+                    issue_type_name: "Story",
+                    summary: "Main Story",
+                    description: "Main body",
+                    labels: &labels,
+                    subtasks: &subtasks,
+                },
+                &endpoints,
+            ))
+            .unwrap();
+
+        assert_eq!(res.main_issue.key, "ENG-100");
+        assert_eq!(res.subtasks.len(), 1);
+        assert_eq!(res.subtasks[0].key, "ENG-101");
+        assert_eq!(res.failed_subtasks.len(), 1);
+        assert_eq!(res.failed_subtasks[0].title, "Fail Subtask");
+        assert!(
+            res.failed_subtasks[0]
+                .error
+                .contains("Sub-task quota exceeded")
+        );
+
+        let recorded = create_calls.lock().unwrap();
+        assert_eq!(recorded.len(), 3);
+        assert_eq!(recorded[0]["issueType"], "Story");
+        assert!(recorded[0].get("parent").is_none());
+        assert_eq!(recorded[0]["labels"], json!(["backend", "api"]));
+
+        assert_eq!(recorded[1]["projectKey"], "ENG");
+        assert_eq!(recorded[1]["issueType"], "Sub-task");
+        assert_eq!(recorded[1]["parent"], "ENG-100");
+        assert_eq!(recorded[1]["labels"], json!(["backend", "api"]));
+
+        assert_eq!(recorded[2]["parent"], "ENG-100");
     }
 }

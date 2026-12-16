@@ -91,6 +91,24 @@ describe("issueHosting helpers", () => {
       actionLabel: RUN_WORKFLOW_ACTION_LABEL,
       persistent: true,
     });
+
+    expect(
+      formatIssueCreatedToast({
+        hosting: ISSUE_HOSTING.JIRA,
+        key: "ENG-99",
+        url: "https://acme.atlassian.net/browse/ENG-99",
+        subtaskCount: 3,
+      }).message,
+    ).toBe("Created Jira issue ENG-99 with 3 sub-tasks.");
+
+    expect(
+      formatIssueCreatedToast({
+        hosting: ISSUE_HOSTING.GITHUB,
+        key: "#88",
+        url: "https://github.com/acme/web/issues/88",
+        subtaskCount: 1,
+      }).message,
+    ).toBe("Created GitHub issue #88 with 1 sub-task.");
   });
 
   it("parses GitHub owner/repo pairs and builds step-2 CreateTaskDialog prefill for GitHub issues", () => {

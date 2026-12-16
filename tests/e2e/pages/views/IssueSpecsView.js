@@ -33,6 +33,9 @@ export class IssueSpecsView {
     this.labelsInput = page.getByLabel(/Labels/);
     this.titleSpecInput = page.getByLabel("Title Spec");
     this.descriptionSpecInput = page.getByLabel("Description Spec");
+    this.splitSubtasksCheckbox = page.getByLabel("Split into sub-tasks");
+    this.splitPromptInput = page.getByLabel(/Split Prompt/);
+    this.editorErrorAlert = page.getByRole("alert");
     this.createSpecButton = page.getByRole("button", { name: "Create Spec" });
     this.saveChangesButton = page.getByRole("button", { name: "Save Changes" });
 
@@ -71,8 +74,32 @@ export class IssueSpecsView {
       name: "Discard",
     });
     this.approveAndCreateButton = page.getByRole("button", {
-      name: "Approve & Create Issue",
+      name: /Approve & Create Issues?/,
     });
+    this.mainStoryAccordion = this.draftPreview.getByTestId(
+      "draft-main-accordion",
+    );
+    this.mainStoryAccordionToggle = this.mainStoryAccordion.locator(
+      "button[aria-expanded]",
+    );
+  }
+
+  subtaskAccordion(index) {
+    return this.draftPreview.getByTestId(`draft-subtask-accordion-${index}`);
+  }
+
+  subtaskAccordionToggle(index) {
+    return this.subtaskAccordion(index).locator("button[aria-expanded]");
+  }
+
+  subtaskTitleInput(index) {
+    return this.draftPreview.getByLabel(`Sub-task ${index + 1} Title`);
+  }
+
+  subtaskDescriptionInput(index) {
+    return this.draftPreview.getByLabel(
+      `Sub-task ${index + 1} Description (Markdown)`,
+    );
   }
 
   specListItem(title) {

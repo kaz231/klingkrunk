@@ -17,6 +17,8 @@
     getMcpBlockedReason,
     hasActiveIssueSpecWork,
     makeDraftRequestId,
+    normalizeDraftSubtasks,
+    validateDraftForApproval,
   } from "./specRunner.js";
 
   const taskDescId = $props.id();
@@ -56,6 +58,9 @@
   let draft = $derived(draftState.draft);
   let draftTitle = $derived(draftState.draftTitle);
   let draftDescription = $derived(draftState.draftDescription);
+  let draftSubtasks = $derived(
+    normalizeDraftSubtasks(draftState.draftSubtasks),
+  );
   let regenFeedback = $derived(draftState.regenFeedback);
   let creating = $derived(draftState.creating);
   let busy = $derived(generating || creating);
@@ -80,6 +85,7 @@
       draft,
       draftTitle,
       draftDescription,
+      draftSubtasks,
     });
   }
 
@@ -177,7 +183,7 @@
     }),
   );
 
-  async function submitIssueToHosting(title, description) {
+  async function submitIssueToHosting(title, description, subtasks = []) {
     if (mcpBlockedReason) {
       throw new Error(mcpBlockedReason);
     }
@@ -188,6 +194,7 @@
         spec,
         title,
         description,
+        subtasks,
       });
       if (disposed || epoch !== specEpoch) return;
       onIssueCreated?.(created);
@@ -195,6 +202,7 @@
         draft: null,
         draftTitle: "",
         draftDescription: "",
+        draftSubtasks: [],
         regenFeedback: "",
         userDescription: "",
         progressLog: [],
@@ -237,21 +245,32 @@
         specId: spec.id,
         userDescription: userDescription.trim(),
         previousDraft: isRegenerate
-          ? { title: draftTitle, description: draftDescription }
+          ? {
+              title: draftTitle,
+              description: draftDescription,
+              ...(draftSubtasks.length > 0 ? { subtasks: draftSubtasks } : {}),
+            }
           : null,
         feedback: isRegenerate ? regenFeedback.trim() || null : null,
       });
       if (disposed || epoch !== specEpoch) return;
+
+      const nextSubtasks = normalizeDraftSubtasks(result.subtasks);
 
       if (reviewDraftFirst || isRegenerate) {
         updateDraft({
           draft: result,
           draftTitle: result.title,
           draftDescription: result.description,
+          draftSubtasks: nextSubtasks,
           regenFeedback: "",
         });
       } else {
-        await submitIssueToHosting(result.title, result.description);
+        await submitIssueToHosting(
+          result.title,
+          result.description,
+          nextSubtasks,
+        );
       }
     } catch (err) {
       if (!disposed && epoch === specEpoch) {
@@ -279,13 +298,22 @@
       });
       return;
     }
-    if (!draftTitle.trim()) {
-      updateDraft({ errorMsg: "Issue title cannot be empty." });
+    const validationError = validateDraftForApproval({
+      spec,
+      draftTitle,
+      draftSubtasks,
+    });
+    if (validationError) {
+      updateDraft({ errorMsg: validationError });
       return;
     }
     const epoch = specEpoch;
     try {
-      await submitIssueToHosting(draftTitle.trim(), draftDescription);
+      await submitIssueToHosting(
+        draftTitle.trim(),
+        draftDescription,
+        draftSubtasks,
+      );
     } catch (err) {
       if (!disposed && epoch === specEpoch) {
         updateDraft({ errorMsg: String(err) });
@@ -434,11 +462,16 @@
 
     {#if draft && !generating}
       <IssueSpecDraftPreview
+        {draft}
+        splitSubtasks={Boolean(spec?.split_subtasks)}
         bind:draftTitle={
           () => draftTitle, (v) => updateDraft({ draftTitle: v })
         }
         bind:draftDescription={
           () => draftDescription, (v) => updateDraft({ draftDescription: v })
+        }
+        bind:draftSubtasks={
+          () => draftSubtasks, (v) => updateDraft({ draftSubtasks: v })
         }
         bind:regenFeedback={
           () => regenFeedback, (v) => updateDraft({ regenFeedback: v })
@@ -454,6 +487,7 @@
               draft: null,
               draftTitle: "",
               draftDescription: "",
+              draftSubtasks: [],
               regenFeedback: "",
               errorMsg: "",
             });

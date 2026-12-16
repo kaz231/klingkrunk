@@ -8,9 +8,24 @@ use std::sync::atomic::{AtomicBool, Ordering};
 pub const ISSUE_DRAFT_PROGRESS_EVENT: &str = "issue-draft-progress";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SubtaskDraft {
+    pub title: String,
+    pub description: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct FailedSubtaskCreation {
+    pub index: usize,
+    pub title: String,
+    pub error: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct GeneratedIssueDraft {
     pub title: String,
     pub description: String,
+    #[serde(default)]
+    pub subtasks: Vec<SubtaskDraft>,
 }
 
 #[derive(Debug, Clone)]
@@ -71,6 +86,12 @@ pub fn build_issue_draft_prompt(req: &IssueDraftRequest) -> String {
         lines.push(String::new());
     }
 
+    if spec.split_subtasks && !spec.split_prompt.trim().is_empty() {
+        lines.push("## Sub-task Split Instructions".to_string());
+        lines.push(spec.split_prompt.trim().to_string());
+        lines.push(String::new());
+    }
+
     lines.push("## User Task Description".to_string());
     lines.push(req.user_description.trim().to_string());
     lines.push(String::new());
@@ -80,6 +101,15 @@ pub fn build_issue_draft_prompt(req: &IssueDraftRequest) -> String {
         lines.push(format!("Title: {}", prev.title));
         lines.push("Description:".to_string());
         lines.push(prev.description.clone());
+        if !prev.subtasks.is_empty() {
+            lines.push("Sub-tasks:".to_string());
+            for (idx, sub) in prev.subtasks.iter().enumerate() {
+                lines.push(format!("{}. {}", idx + 1, sub.title));
+                if !sub.description.trim().is_empty() {
+                    lines.push(sub.description.clone());
+                }
+            }
+        }
         lines.push(String::new());
     }
 
@@ -90,14 +120,25 @@ pub fn build_issue_draft_prompt(req: &IssueDraftRequest) -> String {
     }
 
     lines.push("## Output Format".to_string());
-    lines.push(
-        "Respond with ONLY a valid JSON object (no surrounding prose) with exactly two string fields:"
-            .to_string(),
-    );
-    lines.push(
-        "{\"title\": \"<concise issue title>\", \"description\": \"<markdown issue description>\"}"
-            .to_string(),
-    );
+    if spec.split_subtasks {
+        lines.push(
+            "Respond with ONLY a valid JSON object (no surrounding prose) representing the main story and a non-empty list of sub-tasks:"
+                .to_string(),
+        );
+        lines.push(
+            "{\"title\": \"<main story title>\", \"description\": \"<markdown main story description>\", \"subtasks\": [{\"title\": \"<sub-task title>\", \"description\": \"<markdown sub-task description>\"}]}"
+                .to_string(),
+        );
+    } else {
+        lines.push(
+            "Respond with ONLY a valid JSON object (no surrounding prose) with exactly two string fields:"
+                .to_string(),
+        );
+        lines.push(
+            "{\"title\": \"<concise issue title>\", \"description\": \"<markdown issue description>\"}"
+                .to_string(),
+        );
+    }
 
     lines.join("\n")
 }
@@ -107,12 +148,23 @@ enum MissingDraftField {
     Title,
     Description,
     TitleAndDescription,
+    Subtasks,
+    InvalidSubtask(usize),
 }
 
 impl MissingDraftField {
+    fn specificity(self) -> u8 {
+        match self {
+            Self::TitleAndDescription => 0,
+            Self::Title | Self::Description => 1,
+            Self::Subtasks => 2,
+            Self::InvalidSubtask(_) => 3,
+        }
+    }
+
     fn merge(existing: Option<Self>, candidate: Self) -> Self {
         match existing {
-            Some(prev @ (Self::Title | Self::Description)) => prev,
+            Some(prev) if prev.specificity() >= candidate.specificity() => prev,
             _ => candidate,
         }
     }
@@ -129,34 +181,89 @@ impl MissingDraftField {
             Self::TitleAndDescription => format!(
                 "Could not parse JSON draft with \"title\" and \"description\" from agent output: {preview}"
             ),
+            Self::Subtasks => format!(
+                "AI agent draft output is missing a valid non-empty \"subtasks\" array: {preview}"
+            ),
+            Self::InvalidSubtask(idx) => format!(
+                "AI agent draft output has an invalid sub-task at index {idx} (must include non-empty \"title\" and \"description\"): {preview}"
+            ),
         }
     }
 }
 
-fn validate_draft_value(val: &Value) -> Option<Result<GeneratedIssueDraft, MissingDraftField>> {
-    let obj = val.as_object()?;
-    let title = obj
-        .get("title")
-        .or_else(|| obj.get("summary"))
+fn extract_non_empty_text<'a>(
+    obj: &'a serde_json::Map<String, Value>,
+    keys: &[&str],
+) -> Option<&'a str> {
+    keys.iter()
+        .find_map(|key| obj.get(*key))
         .and_then(|v| v.as_str())
         .map(str::trim)
-        .filter(|s| !s.is_empty());
-    let description = obj
-        .get("description")
-        .or_else(|| obj.get("body"))
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
+        .filter(|s| !s.is_empty())
+}
 
-    match (title, description) {
-        (Some(t), Some(d)) => Some(Ok(GeneratedIssueDraft {
-            title: t.to_string(),
-            description: d.to_string(),
-        })),
-        (None, Some(_)) => Some(Err(MissingDraftField::Title)),
-        (Some(_), None) => Some(Err(MissingDraftField::Description)),
-        (None, None) => Some(Err(MissingDraftField::TitleAndDescription)),
+fn parse_subtask_value(val: &Value, index: usize) -> Result<SubtaskDraft, MissingDraftField> {
+    let obj = val
+        .as_object()
+        .ok_or(MissingDraftField::InvalidSubtask(index))?;
+    let title = extract_non_empty_text(obj, &["title", "summary"])
+        .ok_or(MissingDraftField::InvalidSubtask(index))?;
+    let description = extract_non_empty_text(obj, &["description", "body"])
+        .ok_or(MissingDraftField::InvalidSubtask(index))?;
+    Ok(SubtaskDraft {
+        title: title.to_string(),
+        description: description.to_string(),
+    })
+}
+
+fn validate_draft_value(
+    val: &Value,
+    require_subtasks: bool,
+) -> Option<Result<GeneratedIssueDraft, MissingDraftField>> {
+    let obj = val.as_object()?;
+    let title = extract_non_empty_text(obj, &["title", "summary"]);
+    let description = extract_non_empty_text(obj, &["description", "body"]);
+
+    let (title, description) = match (title, description) {
+        (Some(t), Some(d)) => (t.to_string(), d.to_string()),
+        (None, Some(_)) => return Some(Err(MissingDraftField::Title)),
+        (Some(_), None) => return Some(Err(MissingDraftField::Description)),
+        (None, None) => return Some(Err(MissingDraftField::TitleAndDescription)),
+    };
+
+    if !require_subtasks {
+        return Some(Ok(GeneratedIssueDraft {
+            title,
+            description,
+            subtasks: Vec::new(),
+        }));
     }
+
+    let Some(raw_subtasks) = obj
+        .get("subtasks")
+        .or_else(|| obj.get("sub_tasks"))
+        .and_then(|v| v.as_array())
+    else {
+        return Some(Err(MissingDraftField::Subtasks));
+    };
+
+    if raw_subtasks.is_empty() {
+        return Some(Err(MissingDraftField::Subtasks));
+    }
+
+    let mut subtasks = Vec::with_capacity(raw_subtasks.len());
+    for (idx, item) in raw_subtasks.iter().enumerate() {
+        match parse_subtask_value(item, idx) {
+            Ok(subtask) => subtasks.push(subtask),
+            Err(err) => return Some(Err(err)),
+        }
+    }
+
+    Some(Ok(GeneratedIssueDraft {
+        title,
+        description,
+        subtasks,
+    }))
 }
 
 fn strip_fence_language_tag(block: &str) -> &str {
@@ -172,6 +279,14 @@ fn strip_fence_language_tag(block: &str) -> &str {
 
 /// Extracts `{ "title", "description" }` from raw model text (handles fenced JSON or embedded JSON).
 pub fn parse_issue_draft_json(raw: &str) -> Result<GeneratedIssueDraft, String> {
+    parse_issue_draft_json_for_spec(raw, false)
+}
+
+/// Extracts a generated issue draft from raw model text, optionally requiring valid non-empty `subtasks`.
+pub fn parse_issue_draft_json_for_spec(
+    raw: &str,
+    require_subtasks: bool,
+) -> Result<GeneratedIssueDraft, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Err("AI agent returned an empty response.".to_string());
@@ -180,7 +295,7 @@ pub fn parse_issue_draft_json(raw: &str) -> Result<GeneratedIssueDraft, String> 
     let mut last_validation_issue: Option<MissingDraftField> = None;
 
     if let Ok(val) = serde_json::from_str::<Value>(trimmed)
-        && let Some(res) = validate_draft_value(&val)
+        && let Some(res) = validate_draft_value(&val, require_subtasks)
     {
         match res {
             Ok(draft) => return Ok(draft),
@@ -197,7 +312,7 @@ pub fn parse_issue_draft_json(raw: &str) -> Result<GeneratedIssueDraft, String> 
         let content_end = content_start + rel_end;
         let candidate = strip_fence_language_tag(&trimmed[content_start..content_end]);
         if let Ok(val) = serde_json::from_str::<Value>(candidate)
-            && let Some(res) = validate_draft_value(&val)
+            && let Some(res) = validate_draft_value(&val, require_subtasks)
         {
             match res {
                 Ok(draft) => return Ok(draft),
@@ -210,7 +325,7 @@ pub fn parse_issue_draft_json(raw: &str) -> Result<GeneratedIssueDraft, String> 
     for (idx, _) in trimmed.rmatch_indices('{') {
         let mut de = serde_json::Deserializer::from_str(&trimmed[idx..]).into_iter::<Value>();
         if let Some(Ok(val)) = de.next()
-            && let Some(res) = validate_draft_value(&val)
+            && let Some(res) = validate_draft_value(&val, require_subtasks)
         {
             match res {
                 Ok(draft) => return Ok(draft),
@@ -251,7 +366,7 @@ pub fn generate_issue_draft(
     if cancel_flag.load(Ordering::SeqCst) {
         return Err(CANCELLED_ERROR.to_string());
     }
-    parse_issue_draft_json(&raw_output)
+    parse_issue_draft_json_for_spec(&raw_output, req.spec.split_subtasks)
 }
 
 #[cfg(test)]
@@ -273,6 +388,8 @@ mod tests {
             labels: vec!["backend".to_string(), "api".to_string()],
             title_spec: "Use imperative mood, max 70 chars".to_string(),
             description_spec: "Include Context, Approach, and Acceptance Criteria".to_string(),
+            split_subtasks: false,
+            split_prompt: String::new(),
             agent_id: AGENT_ID_CLAUDE.to_string(),
             agent_model: Some("sonnet".to_string()),
             agent_effort: Some("medium".to_string()),
@@ -290,6 +407,7 @@ mod tests {
             previous_draft: Some(GeneratedIssueDraft {
                 title: "Old title".to_string(),
                 description: "Old body".to_string(),
+                subtasks: Vec::new(),
             }),
             feedback: Some("Add Redis fallback note".to_string()),
         };
@@ -529,5 +647,142 @@ mod tests {
         registry.unregister("req-cancel-draft");
 
         assert_eq!(res.unwrap_err(), CANCELLED_ERROR);
+    }
+
+    #[test]
+    fn build_prompt_includes_split_instructions_only_when_split_subtasks_enabled() {
+        let mut split_spec = sample_spec();
+        split_spec.split_subtasks = true;
+        split_spec.split_prompt = "Split into API, DB, and UI sub-tasks".to_string();
+
+        let split_req = IssueDraftRequest {
+            request_id: "req-split".to_string(),
+            spec: split_spec,
+            user_description: "Implement user profile".to_string(),
+            previous_draft: Some(GeneratedIssueDraft {
+                title: "Main Profile Story".to_string(),
+                description: "Overview".to_string(),
+                subtasks: vec![SubtaskDraft {
+                    title: "Profile API".to_string(),
+                    description: "Add endpoint".to_string(),
+                }],
+            }),
+            feedback: Some("Add tests sub-task".to_string()),
+        };
+
+        let split_prompt = build_issue_draft_prompt(&split_req);
+        assert!(split_prompt.contains("Sub-task Split Instructions"));
+        assert!(split_prompt.contains("Split into API, DB, and UI sub-tasks"));
+        assert!(split_prompt.contains("\"subtasks\""));
+        assert!(split_prompt.contains("Profile API"));
+
+        let normal_prompt = build_issue_draft_prompt(&sample_request("req-normal"));
+        assert!(!normal_prompt.contains("Sub-task Split Instructions"));
+        assert!(!normal_prompt.contains("\"subtasks\""));
+    }
+
+    #[test]
+    fn parse_issue_draft_json_for_spec_validates_and_parses_subtasks() {
+        let valid = r#"{
+            "title": "Main Story",
+            "description": "Story body",
+            "subtasks": [
+                {"title": "Backend API", "description": "Implement route"},
+                {"title": "Frontend UI", "description": "Add form"}
+            ]
+        }"#;
+        let parsed = parse_issue_draft_json_for_spec(valid, true).unwrap();
+        assert_eq!(parsed.title, "Main Story");
+        assert_eq!(parsed.description, "Story body");
+        assert_eq!(parsed.subtasks.len(), 2);
+        assert_eq!(parsed.subtasks[0].title, "Backend API");
+        assert_eq!(parsed.subtasks[1].description, "Add form");
+
+        // Single-issue mode ignores subtasks even if returned
+        let single = parse_issue_draft_json_for_spec(valid, false).unwrap();
+        assert!(single.subtasks.is_empty());
+
+        // Missing subtasks fails clearly
+        let missing_err =
+            parse_issue_draft_json_for_spec(r#"{"title":"Main","description":"Body"}"#, true)
+                .unwrap_err();
+        assert!(missing_err.contains("subtasks"));
+
+        // Empty subtasks fails clearly
+        let empty_err = parse_issue_draft_json_for_spec(
+            r#"{"title":"Main","description":"Body","subtasks":[]}"#,
+            true,
+        )
+        .unwrap_err();
+        assert!(empty_err.contains("subtasks"));
+
+        // Invalid subtask item fails clearly with index
+        let bad_item_err = parse_issue_draft_json_for_spec(
+            r#"{"title":"Main","description":"Body","subtasks":[{"title":"OK","description":"Desc"},{"title":"  ","description":"Missing title"}]}"#,
+            true,
+        )
+        .unwrap_err();
+        assert!(bad_item_err.contains("index 1"));
+    }
+
+    #[test]
+    fn generate_issue_draft_requires_subtasks_when_split_enabled() {
+        struct SplitMockAgent {
+            output: String,
+        }
+        impl AiAgentService for SplitMockAgent {
+            fn id(&self) -> &'static str {
+                "split-mock"
+            }
+
+            fn run_prompt(
+                &self,
+                req: &AiAgentRunRequest,
+                _cancel_flag: &AtomicBool,
+                _on_progress: &(dyn Fn(AiAgentProgressEvent) + Send + Sync),
+            ) -> Result<String, String> {
+                assert!(req.prompt.contains("Break by layer"));
+                Ok(self.output.clone())
+            }
+        }
+
+        let mut spec = sample_spec();
+        spec.split_subtasks = true;
+        spec.split_prompt = "Break by layer".to_string();
+
+        let req = IssueDraftRequest {
+            request_id: "req-split-gen".to_string(),
+            spec,
+            user_description: "Build feature".to_string(),
+            previous_draft: None,
+            feedback: None,
+        };
+        let cancel = AtomicBool::new(false);
+
+        let err = generate_issue_draft(
+            &SplitMockAgent {
+                output: r#"{"title":"Main","description":"Body"}"#.to_string(),
+            },
+            &req,
+            &cancel,
+            &|_| {},
+        )
+        .unwrap_err();
+        assert!(err.contains("subtasks"));
+
+        let ok = generate_issue_draft(
+            &SplitMockAgent {
+                output: r#"```json
+                {"title":"Main","description":"Body","subtasks":[{"title":"Sub 1","description":"Sub 1 body"}]}
+                ```"#
+                    .to_string(),
+            },
+            &req,
+            &cancel,
+            &|_| {},
+        )
+        .unwrap();
+        assert_eq!(ok.subtasks.len(), 1);
+        assert_eq!(ok.subtasks[0].title, "Sub 1");
     }
 }

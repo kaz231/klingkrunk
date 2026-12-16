@@ -340,6 +340,8 @@ test.describe("Tier 1 — F10 Issue Specs Happy Paths", () => {
       labels: ["bug", "frontend"],
       title_spec: "Prefix with [Bug]",
       description_spec: "Include repro steps",
+      split_subtasks: false,
+      split_prompt: "",
       agent_id: "claude",
       agent_model: "sonnet",
       agent_effort: "medium",
@@ -408,6 +410,8 @@ test.describe("Tier 1 — F10 Issue Specs Happy Paths", () => {
       labels: ["bug", "frontend"],
       title_spec: "Prefix with [Bug]",
       description_spec: "Include repro steps",
+      split_subtasks: false,
+      split_prompt: "",
       agent_id: "claude",
       agent_model: "sonnet",
       agent_effort: "medium",
@@ -484,6 +488,8 @@ test.describe("Tier 1 — F10 Issue Specs Happy Paths", () => {
       labels: ["bug"],
       title_spec: "Prefix with [Bug]",
       description_spec: "Include repro steps",
+      split_subtasks: false,
+      split_prompt: "",
       agent_id: "claude",
       agent_model: null,
       agent_effort: null,
@@ -828,5 +834,115 @@ test.describe("Tier 1 — F10 Issue Specs Happy Paths", () => {
     await expect(app.issueSpecs.draftPreview).toHaveCount(0);
     await expect(app.issueSpecs.taskDescriptionInput).toBeVisible();
     await expect(app.issueSpecs.taskDescriptionInput).toHaveValue("");
+  });
+
+  test("T1.5 toggles split prompt, validates empty prompt, previews split accordions, and creates Jira main + sub-tasks", async ({
+    app,
+  }) => {
+    const project = createProject({
+      id: 1,
+      name: "klingkrunk",
+      path: "/Users/dev/klingkrunk",
+    });
+
+    await app.boot(
+      createPopulatedSeed({
+        projects: [project],
+        tasks: [],
+        atlassianStatus: createAtlassianStatus({
+          status: "connected",
+          has_jira_write_scope: true,
+        }),
+        codingAgents: [
+          { id: "claude", name: "Claude Code", path: "/usr/local/bin/claude" },
+        ],
+      }),
+    );
+
+    await app.sidebar.openIssueSpecs();
+    await app.issueSpecs.newSpecButton.click();
+    await app.issueSpecs.specTitleInput.fill("Split Feature Spec");
+    await app.issueSpecs.jiraProjectField.selectOption("ENG");
+    await app.issueSpecs.jiraIssueTypeField.selectOption("Story");
+    await app.issueSpecs.labelsInput.fill("backend, ui");
+
+    // Split prompt is hidden until checkbox is checked
+    await expect(app.issueSpecs.splitSubtasksCheckbox).not.toBeChecked();
+    await expect(app.issueSpecs.splitPromptInput).toHaveCount(0);
+
+    await app.issueSpecs.splitSubtasksCheckbox.check();
+    await expect(app.issueSpecs.splitPromptInput).toBeVisible();
+
+    // Unchecking hides it again
+    await app.issueSpecs.splitSubtasksCheckbox.uncheck();
+    await expect(app.issueSpecs.splitPromptInput).toHaveCount(0);
+
+    // Re-check and submit empty split prompt -> shows validation error
+    await app.issueSpecs.splitSubtasksCheckbox.check();
+    await app.issueSpecs.createSpecButton.click();
+    await expect(app.issueSpecs.editorErrorAlert).toContainText(
+      "Split prompt is required when splitting into sub-tasks.",
+    );
+
+    await app.issueSpecs.splitPromptInput.fill(
+      "Split into backend API and frontend UI sub-tasks",
+    );
+    await app.issueSpecs.createSpecButton.click();
+
+    await expect(
+      app.issueSpecs.specListItem("Split Feature Spec"),
+    ).toBeVisible();
+
+    await app.issueSpecs.taskDescriptionInput.fill("Add two-factor auth");
+    await app.issueSpecs.generateDraftButton.click();
+
+    await expect(app.issueSpecs.draftPreview).toBeVisible();
+    await expect(app.issueSpecs.mainStoryAccordionToggle).toHaveAttribute(
+      "aria-expanded",
+      "true",
+    );
+    await expect(app.issueSpecs.draftTitleInput).toBeVisible();
+    await expect(app.issueSpecs.subtaskAccordionToggle(0)).toHaveAttribute(
+      "aria-expanded",
+      "false",
+    );
+    await expect(app.issueSpecs.subtaskAccordionToggle(1)).toHaveAttribute(
+      "aria-expanded",
+      "false",
+    );
+    await expect(app.issueSpecs.subtaskTitleInput(0)).toHaveCount(0);
+
+    // Expand, edit sub-task 1, collapse main story, and approve
+    await app.issueSpecs.subtaskAccordionToggle(0).click();
+    await expect(app.issueSpecs.subtaskAccordionToggle(0)).toHaveAttribute(
+      "aria-expanded",
+      "true",
+    );
+    await app.issueSpecs.subtaskTitleInput(0).fill("Backend: 2FA endpoints");
+    await app.issueSpecs.mainStoryAccordionToggle.click();
+    await expect(app.issueSpecs.mainStoryAccordionToggle).toHaveAttribute(
+      "aria-expanded",
+      "false",
+    );
+
+    await app.issueSpecs.approveAndCreateButton.click();
+
+    await expect
+      .poll(
+        async () =>
+          (await app.getCalls("create_atlassian_issue_with_subtasks")).length,
+      )
+      .toBe(1);
+    const callArgs = (
+      await app.getCalls("create_atlassian_issue_with_subtasks")
+    )[0].args;
+    expect(callArgs.projectKey).toBe("ENG");
+    expect(callArgs.issueTypeName).toBe("Story");
+    expect(callArgs.labels).toEqual(["backend", "ui"]);
+    expect(callArgs.subtasks[0].title).toBe("Backend: 2FA endpoints");
+
+    await expect(app.toast.root).toContainText(
+      "Created Jira issue ENG-101 with 2 sub-tasks.",
+    );
   });
 });

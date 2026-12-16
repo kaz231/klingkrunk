@@ -4,6 +4,8 @@ import { createSpecTabDraftState } from "../issueSpecDrafts.js";
 import {
   createIssueForSpec,
   makeDraftRequestId,
+  normalizeDraftSubtasks,
+  validateDraftForApproval,
 } from "../issueSpecs/specRunner.js";
 import {
   PROJECT_OVERVIEW_TAB_ID,
@@ -253,6 +255,7 @@ export function createTerminalsStore(options = {}) {
       draft: null,
       draftTitle: "",
       draftDescription: "",
+      draftSubtasks: [],
       regenFeedback: "",
       errorMsg: "",
     });
@@ -282,6 +285,7 @@ export function createTerminalsStore(options = {}) {
     project = null,
     title,
     description,
+    subtasks = [],
     mcpBlockedReason = null,
     onIssueCreated = undefined,
   }) {
@@ -297,6 +301,7 @@ export function createTerminalsStore(options = {}) {
         spec,
         title,
         description,
+        subtasks,
       });
       const latest = issueTabDrafts[tabId];
       if (disposed || !latest || latest.epoch !== epoch) return null;
@@ -359,6 +364,10 @@ export function createTerminalsStore(options = {}) {
           ? {
               title: draftState.draftTitle,
               description: draftState.draftDescription,
+              ...(Array.isArray(draftState.draftSubtasks) &&
+              draftState.draftSubtasks.length > 0
+                ? { subtasks: draftState.draftSubtasks }
+                : {}),
             }
           : null,
         feedback: isRegenerate ? draftState.regenFeedback.trim() || null : null,
@@ -368,11 +377,14 @@ export function createTerminalsStore(options = {}) {
 
       updateIssueTabDraft(tabId, { activeRequestId: null });
 
+      const nextSubtasks = normalizeDraftSubtasks(result.subtasks);
+
       if (latest.reviewDraftFirst || isRegenerate) {
         updateIssueTabDraft(tabId, {
           draft: result,
           draftTitle: result.title,
           draftDescription: result.description,
+          draftSubtasks: nextSubtasks,
           regenFeedback: "",
         });
       } else {
@@ -382,6 +394,7 @@ export function createTerminalsStore(options = {}) {
           project,
           title: result.title,
           description: result.description,
+          subtasks: nextSubtasks,
           mcpBlockedReason,
           onIssueCreated,
         });
@@ -411,10 +424,14 @@ export function createTerminalsStore(options = {}) {
   }) {
     const draftState = tabId ? issueTabDrafts[tabId] : null;
     if (!draftState || !spec) return;
-    if (!draftState.draftTitle.trim()) {
-      updateIssueTabDraft(tabId, {
-        errorMsg: "Issue title cannot be empty.",
-      });
+    const subtasks = normalizeDraftSubtasks(draftState.draftSubtasks);
+    const validationError = validateDraftForApproval({
+      spec,
+      draftTitle: draftState.draftTitle,
+      draftSubtasks: subtasks,
+    });
+    if (validationError) {
+      updateIssueTabDraft(tabId, { errorMsg: validationError });
       return;
     }
     const epoch = draftState.epoch ?? 0;
@@ -425,6 +442,7 @@ export function createTerminalsStore(options = {}) {
         project,
         title: draftState.draftTitle.trim(),
         description: draftState.draftDescription,
+        subtasks,
         mcpBlockedReason,
         onIssueCreated,
       });

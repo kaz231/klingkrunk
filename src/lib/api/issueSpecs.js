@@ -15,6 +15,8 @@ import { invoke } from "@tauri-apps/api/core";
  * @property {string[]} labels
  * @property {string} title_spec
  * @property {string} description_spec
+ * @property {boolean} [split_subtasks]
+ * @property {string} [split_prompt]
  * @property {string} agent_id
  * @property {string | null} agent_model
  * @property {string | null} agent_effort
@@ -33,15 +35,45 @@ import { invoke } from "@tauri-apps/api/core";
  * @property {string[]} [labels]
  * @property {string} [title_spec]
  * @property {string} [description_spec]
+ * @property {boolean} [split_subtasks]
+ * @property {string} [split_prompt]
  * @property {string} agent_id
  * @property {string | null} [agent_model]
  * @property {string | null} [agent_effort]
  */
 
 /**
+ * @typedef {Object} SubtaskDraft
+ * @property {string} title
+ * @property {string} description
+ */
+
+/**
  * @typedef {Object} GeneratedIssueDraft
  * @property {string} title
  * @property {string} description
+ * @property {SubtaskDraft[]} [subtasks]
+ */
+
+/**
+ * @typedef {Object} FailedSubtaskCreation
+ * @property {number} index
+ * @property {string} title
+ * @property {string} error
+ */
+
+/**
+ * @typedef {Object} CreatedJiraIssueWithSubtasks
+ * @property {CreatedJiraIssue} main_issue
+ * @property {CreatedJiraIssue[]} subtasks
+ * @property {FailedSubtaskCreation[]} failed_subtasks
+ */
+
+/**
+ * @typedef {Object} CreatedGithubIssueWithSubtasks
+ * @property {CreatedGithubIssue} main_issue
+ * @property {CreatedGithubIssue[]} subtasks
+ * @property {FailedSubtaskCreation[]} failed_subtasks
  */
 
 /**
@@ -184,6 +216,35 @@ export function createAtlassianIssue({
 
 /**
  * @param {{
+ *   projectKey: string,
+ *   issueTypeName: string,
+ *   summary: string,
+ *   description: string,
+ *   labels?: string[],
+ *   subtasks: SubtaskDraft[],
+ * }} params
+ * @returns {Promise<CreatedJiraIssueWithSubtasks>}
+ */
+export function createAtlassianIssueWithSubtasks({
+  projectKey,
+  issueTypeName,
+  summary,
+  description,
+  labels = [],
+  subtasks = [],
+}) {
+  return invoke("create_atlassian_issue_with_subtasks", {
+    projectKey,
+    issueTypeName,
+    summary,
+    description,
+    labels,
+    subtasks,
+  });
+}
+
+/**
+ * @param {{
  *   owner: string,
  *   repo: string,
  *   title: string,
@@ -209,6 +270,41 @@ export function createGithubIssue({
     title,
     body,
     labels,
+    connectorId,
+    projectId,
+  });
+}
+
+/**
+ * @param {{
+ *   owner: string,
+ *   repo: string,
+ *   title: string,
+ *   body: string,
+ *   labels?: string[],
+ *   subtasks: SubtaskDraft[],
+ *   connectorId?: string | null,
+ *   projectId?: number | null,
+ * }} params
+ * @returns {Promise<CreatedGithubIssueWithSubtasks>}
+ */
+export function createGithubIssueWithSubtasks({
+  owner,
+  repo,
+  title,
+  body,
+  labels = [],
+  subtasks = [],
+  connectorId = null,
+  projectId = null,
+}) {
+  return invoke("create_github_issue_with_subtasks", {
+    owner,
+    repo,
+    title,
+    body,
+    labels,
+    subtasks,
     connectorId,
     projectId,
   });
