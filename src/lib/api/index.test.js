@@ -30,6 +30,7 @@ import * as osApi from "./os.js";
 import * as systemApi from "./system.js";
 import * as eventsApi from "./events.js";
 import * as issueSpecsApi from "./issueSpecs.js";
+import * as personasApi from "./personas.js";
 import * as approvalsApi from "./approvals.js";
 
 beforeEach(() => {
@@ -705,6 +706,34 @@ describe("src/lib/api/ command wrappers", () => {
       "open_external_url",
       { url: "https://example.com" },
     ],
+
+    // personas.js (3 commands)
+    [
+      "listPersonas",
+      () => personasApi.listPersonas(),
+      "list_personas",
+      undefined,
+    ],
+    [
+      "createPersona",
+      () =>
+        personasApi.createPersona({
+          name: "Reviewer",
+          prompt: "Review carefully.",
+        }),
+      "create_persona",
+      { input: { name: "Reviewer", prompt: "Review carefully." } },
+    ],
+    [
+      "updatePersona",
+      () =>
+        personasApi.updatePersona(4, {
+          name: "QA",
+          prompt: "Verify edge cases.",
+        }),
+      "update_persona",
+      { id: 4, input: { name: "QA", prompt: "Verify edge cases." } },
+    ],
   ];
 
   it.each(commandCases)(
@@ -761,7 +790,7 @@ describe("src/lib/api/ command wrappers", () => {
     );
   });
 
-  it("index.js re-exports every runtime function from all 12 api modules identically", () => {
+  it("index.js re-exports every runtime function from all 13 api modules identically", () => {
     const modules = [
       projectsApi,
       tasksApi,
@@ -774,6 +803,7 @@ describe("src/lib/api/ command wrappers", () => {
       systemApi,
       eventsApi,
       issueSpecsApi,
+      personasApi,
       approvalsApi,
     ];
 

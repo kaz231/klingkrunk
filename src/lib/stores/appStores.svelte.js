@@ -2,6 +2,7 @@ import { APP_VIEW } from "../appViews.js";
 import { createApprovalsStore } from "./approvalsStore.svelte.js";
 import { createConnectorsStore } from "./connectorsStore.svelte.js";
 import { createIssueSpecsStore } from "./issueSpecsStore.svelte.js";
+import { createPersonasStore } from "./personasStore.svelte.js";
 import { createProjectsStore } from "./projectsStore.svelte.js";
 import { createTasksStore } from "./tasksStore.svelte.js";
 import { createTerminalsStore } from "./terminalsStore.svelte.js";
@@ -32,6 +33,7 @@ export function createAppStores({
   });
   const approvalsStore = createApprovalsStore();
   const issueSpecsStore = createIssueSpecsStore();
+  const personasStore = createPersonasStore();
   const projectsStore = createProjectsStore({
     onGithubAccountsChanged: () => connectorsStore.loadGithubAccounts(),
     onSlackAccountsChanged: () => connectorsStore.loadSlackAccounts(),
@@ -76,6 +78,7 @@ export function createAppStores({
     const disposeTasks = tasksStore.init();
     const disposeApprovals = approvalsStore.init();
     issueSpecsStore.refresh();
+    personasStore.refresh();
 
     return () => {
       disposeProjects();
@@ -83,6 +86,7 @@ export function createAppStores({
       disposeTasks();
       disposeApprovals();
       issueSpecsStore.destroy();
+      personasStore.destroy();
       terminalsStore.destroy();
     };
   }
@@ -91,6 +95,7 @@ export function createAppStores({
     terminalsStore,
     approvalsStore,
     issueSpecsStore,
+    personasStore,
     projectsStore,
     connectorsStore,
     tasksStore,

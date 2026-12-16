@@ -39,6 +39,7 @@
   import IssuesPanel from "./lib/IssuesPanel.svelte";
   import GithubIssuesPanel from "./lib/GithubIssuesPanel.svelte";
   import IssueSpecsPanel from "./lib/IssueSpecsPanel.svelte";
+  import PersonasPanel from "./lib/PersonasPanel.svelte";
   import TerminalViewport from "./lib/TerminalViewport.svelte";
   import TaskView from "./lib/TaskView.svelte";
   import RightSidebar from "./lib/RightSidebar.svelte";
@@ -211,6 +212,7 @@
     terminalsStore,
     approvalsStore,
     issueSpecsStore,
+    personasStore,
     projectsStore,
     connectorsStore,
     tasksStore,
@@ -243,6 +245,10 @@
       from.view !== APP_VIEW.ISSUE_SPECS
     ) {
       issueSpecsStore.refresh();
+      return;
+    }
+    if (to.view === APP_VIEW.PERSONAS && from.view !== APP_VIEW.PERSONAS) {
+      personasStore.refresh();
     }
   });
 
@@ -401,6 +407,7 @@
       projects={projectsStore.projects}
       inProgressTaskIds={tasksStore.inProgressTaskIds}
       issueSpecsCount={issueSpecsStore.specs.length}
+      personasCount={personasStore.personas.length}
       selectedTaskId={tasksStore.selectedTaskId}
       selectedProjectId={selectedSidebarProjectId}
       {activeView}
@@ -415,6 +422,13 @@
           return;
         }
         router.navigate(APP_VIEW.ISSUE_SPECS);
+      }}
+      onSelectPersonas={() => {
+        if (router.view === APP_VIEW.PERSONAS) {
+          personasStore.refresh();
+          return;
+        }
+        router.navigate(APP_VIEW.PERSONAS);
       }}
       onAddTask={() => (createTaskOpen = true)}
       onOpenSettings={() => (settingsOpen = true)}
@@ -528,6 +542,14 @@
           }}
           onOpenSettings={() => openSettings("connectors")}
           onIssueCreated={handleIssueCreated}
+        />
+      {:else if activeView === APP_VIEW.PERSONAS}
+        <PersonasPanel
+          personas={personasStore.personas}
+          loading={personasStore.loading}
+          error={personasStore.error}
+          onCreatePersona={(input) => personasStore.create(input)}
+          onUpdatePersona={(id, input) => personasStore.update(id, input)}
         />
       {:else if activeView === APP_VIEW.ISSUES}
         <IssuesPanel

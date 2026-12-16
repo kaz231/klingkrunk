@@ -37,8 +37,8 @@ use atlassian_mcp::{
     list_atlassian_projects, search_atlassian_issues, select_atlassian_tenant,
 };
 use db::{
-    ArchivedProjectTask, IssueSpec, IssueSpecInput, NewTask, Project, StepTelemetry, Task,
-    TaskStep, Workflow,
+    ArchivedProjectTask, IssueSpec, IssueSpecInput, NewTask, Persona, PersonaInput, Project,
+    StepTelemetry, Task, TaskStep, Workflow,
 };
 use git::GitInfo;
 use rusqlite::Connection;
@@ -1161,6 +1161,31 @@ fn delete_issue_spec(id: i64, state: State<'_, DbState>) -> Result<bool, String>
     db::delete_issue_spec(&conn, id).map_err(|e| e.to_string())
 }
 
+#[tauri::command]
+fn list_personas(state: State<'_, DbState>) -> Result<Vec<Persona>, String> {
+    let _ipc_guard = crate::diagnostics::ipc_guard("list_personas");
+    let conn = state.lock("list_personas")?;
+    db::list_personas(&conn).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn create_persona(input: PersonaInput, state: State<'_, DbState>) -> Result<Persona, String> {
+    let _ipc_guard = crate::diagnostics::ipc_guard("create_persona");
+    let conn = state.lock("create_persona")?;
+    db::create_persona(&conn, &input)
+}
+
+#[tauri::command]
+fn update_persona(
+    id: i64,
+    input: PersonaInput,
+    state: State<'_, DbState>,
+) -> Result<Persona, String> {
+    let _ipc_guard = crate::diagnostics::ipc_guard("update_persona");
+    let conn = state.lock("update_persona")?;
+    db::update_persona(&conn, id, &input)
+}
+
 #[allow(clippy::too_many_arguments)]
 #[tauri::command]
 async fn generate_issue_draft(
@@ -1452,6 +1477,9 @@ pub fn run() {
             create_issue_spec,
             update_issue_spec,
             delete_issue_spec,
+            list_personas,
+            create_persona,
+            update_persona,
             generate_issue_draft,
             cancel_issue_draft,
             github_mcp::get_task_pr_details,
