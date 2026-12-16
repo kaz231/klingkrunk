@@ -1,7 +1,7 @@
 <script>
   import { Button, BUTTON_SIZE, BUTTON_VARIANT } from "$lib/ui";
   import { formatRetryIn } from "./date.js";
-  import { formatBytes } from "./format.js";
+  import { computeProgressPercent, formatBytes } from "./format.js";
   import { PR_POLL_STATUS } from "./prStatus.js";
 
   let {
@@ -26,21 +26,14 @@
   );
   let pollPct = $derived(
     prPollStatus?.total > 1
-      ? Math.min(
-          100,
-          Math.round((prPollStatus.completed / prPollStatus.total) * 100),
-        )
+      ? computeProgressPercent(prPollStatus.completed, prPollStatus.total)
       : 0,
   );
   let downloadPct = $derived(
-    llmDownload && llmDownload.totalBytes > 0
-      ? Math.min(
-          100,
-          Math.round(
-            (llmDownload.downloadedBytes / llmDownload.totalBytes) * 100,
-          ),
-        )
-      : 0,
+    computeProgressPercent(
+      llmDownload?.downloadedBytes,
+      llmDownload?.totalBytes,
+    ),
   );
 
   $effect(() => {

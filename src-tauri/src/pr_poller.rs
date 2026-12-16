@@ -771,33 +771,27 @@ pub async fn probe_network_connectivity() -> bool {
     }
 }
 
-fn offline_probe_base_delay(attempt: u32) -> Duration {
-    let shift = attempt.min(10);
-    let secs = OFFLINE_PROBE_BASE_DELAY
-        .as_secs()
-        .saturating_mul(1u64 << shift);
-    Duration::from_secs(secs).min(OFFLINE_PROBE_MAX_DELAY)
-}
-
+#[cfg(test)]
 pub(crate) fn compute_offline_probe_delay_with_unit_random(
     attempt: u32,
     unit_random: f64,
 ) -> Duration {
-    let base_ms = offline_probe_base_delay(attempt).as_millis() as f64;
-    let clamped = unit_random.clamp(0.0, 1.0);
-    let jitter_offset = (clamped * 2.0 - 1.0) * OFFLINE_PROBE_JITTER_RATIO;
-    let jittered_ms = (base_ms * (1.0 + jitter_offset)).round().max(1.0) as u64;
-    Duration::from_millis(jittered_ms)
+    crate::backoff::exponential_backoff_with_unit_random(
+        OFFLINE_PROBE_BASE_DELAY,
+        OFFLINE_PROBE_MAX_DELAY,
+        OFFLINE_PROBE_JITTER_RATIO,
+        attempt,
+        unit_random,
+    )
 }
 
 fn next_offline_probe_delay(attempt: u32) -> Duration {
-    let mut bytes = [0u8; 8];
-    let unit = if getrandom::fill(&mut bytes).is_ok() {
-        u64::from_le_bytes(bytes) as f64 / u64::MAX as f64
-    } else {
-        0.5
-    };
-    compute_offline_probe_delay_with_unit_random(attempt, unit)
+    crate::backoff::exponential_backoff_with_jitter(
+        OFFLINE_PROBE_BASE_DELAY,
+        OFFLINE_PROBE_MAX_DELAY,
+        OFFLINE_PROBE_JITTER_RATIO,
+        attempt,
+    )
 }
 
 pub(crate) type NetworkProbeFn = Arc<dyn Fn() -> PollerBoxFuture<'static, bool> + Send + Sync>;
