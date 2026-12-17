@@ -127,6 +127,10 @@ impl WorkflowEventSink for TauriWorkflowEventSink {
     fn emit_agent_terminal(&self, event: TaskAgentTerminalEvent) {
         let _ = self.app.emit("task-agent-terminal", event);
     }
+
+    fn on_workflow_sequence_finished(&self, task_id: i64, succeeded: bool) {
+        crate::on_task_workflow_sequence_finished(&self.app, task_id, succeeded);
+    }
 }
 
 pub struct TauriWorkflowRepo {

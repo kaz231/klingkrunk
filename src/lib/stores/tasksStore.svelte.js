@@ -5,6 +5,7 @@ import {
   onPrPollStatus,
   onPrUpdated,
   onTaskAgentTerminal,
+  onTaskCreated,
   onTaskPrUpdated,
   onTaskStepLog,
   onTaskStepUpdated,
@@ -691,11 +692,13 @@ export function createTasksStore(deps = {}) {
     }
   }
 
-  function handleTaskCreated(task) {
-    if (disposed) return;
+  function handleTaskCreated(task, { navigate = true } = {}) {
+    if (disposed || !task) return;
     tasks = [task, ...tasks.filter((t) => t.id !== task.id)];
-    selectedTaskId = task.id;
-    deps.onOpenTaskView?.();
+    if (navigate) {
+      selectedTaskId = task.id;
+      deps.onOpenTaskView?.();
+    }
   }
 
   function omitKey(obj, key) {
@@ -950,6 +953,10 @@ export function createTasksStore(deps = {}) {
       onPrPollStatus((payload) => {
         if (disposed || initEpoch !== epoch) return;
         if (payload) prPollStatus = payload;
+      }),
+      onTaskCreated((task) => {
+        if (disposed || initEpoch !== epoch) return;
+        handleTaskCreated(task, { navigate: false });
       }),
     ];
 

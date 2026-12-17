@@ -9,6 +9,7 @@
     ChevronRightIcon,
   } from "$lib/ui";
   import GitIcon from "./GitIcon.svelte";
+  import { ORCHESTRATOR_STATUS } from "./api/orchestrators.js";
   import { APP_VIEW } from "./appViews.js";
   import { getRecentSidebarProjects } from "./sidebarProjects.js";
 
@@ -27,14 +28,17 @@
     tasks = [],
     stepsByTask = {},
     projects = [],
+    orchestrators = [],
     inProgressTaskIds = new Set(),
     issueSpecsCount = 0,
     personasCount = 0,
     selectedTaskId = null,
     selectedProjectId = null,
+    selectedOrchestratorId = null,
     activeView = APP_VIEW.TASK,
     loading = false,
     onSelectTask,
+    onSelectOrchestrator,
     onSelectProject,
     onSelectProjects,
     onAddProject,
@@ -45,6 +49,11 @@
   } = $props();
 
   let activeTasks = $derived(tasks.filter((t) => !t.archived_at));
+  let activeOrchestrators = $derived(
+    orchestrators.filter(
+      (o) => !o.archived_at && o.status !== ORCHESTRATOR_STATUS.ARCHIVED,
+    ),
+  );
   let recentProjects = $derived(
     getRecentSidebarProjects(projects, tasks, stepsByTask),
   );
@@ -140,6 +149,80 @@
       {/each}
     {/if}
   </nav>
+
+  <section
+    class="shrink-0 border-t border-border-subtle"
+    aria-label="Orchestrators"
+    data-testid="sidebar-orchestrators-section"
+  >
+    <div class="flex items-center justify-between px-ui-4 pt-ui-3 pb-ui-2">
+      <div class="flex items-center gap-ui-2">
+        <h2 class={SECTION_HEADING_CLASSES}>Orchestrators</h2>
+        <Badge
+          variant={BADGE_VARIANT.NEUTRAL}
+          size={BADGE_SIZE.SM}
+          data-testid="active-orchestrators-count"
+        >
+          {activeOrchestrators.length}
+        </Badge>
+      </div>
+    </div>
+
+    <nav
+      class="max-h-40 space-y-ui-1 overflow-y-auto px-ui-2 pb-ui-2"
+      aria-label="Orchestrators"
+    >
+      {#if activeOrchestrators.length === 0}
+        <p class="px-ui-2-5 py-ui-1-5 text-ui-xs text-text-subtle">
+          No active orchestrators
+        </p>
+      {:else}
+        {#each activeOrchestrators as orch (orch.id)}
+          {@const isSelected =
+            activeView === APP_VIEW.ORCHESTRATOR &&
+            selectedOrchestratorId === orch.id}
+          {@const isRunning =
+            orch.status === ORCHESTRATOR_STATUS.RUNNING ||
+            orch.status === ORCHESTRATOR_STATUS.ORDERING}
+          {@const isPausedOrFailed =
+            orch.status === ORCHESTRATOR_STATUS.PAUSED ||
+            orch.status === ORCHESTRATOR_STATUS.FAILED}
+          <button
+            type="button"
+            onclick={() => onSelectOrchestrator?.(orch.id)}
+            aria-current={isSelected ? "page" : undefined}
+            data-testid="sidebar-orchestrator-item"
+            data-orchestrator-id={orch.id}
+            data-status={orch.status}
+            title={`${orch.parent_issue_key}: ${orch.parent_issue_summary}`}
+            class="{PROJECT_ITEM_BASE_CLASSES} {isSelected
+              ? NAV_BUTTON_ACTIVE_CLASSES
+              : NAV_BUTTON_INACTIVE_CLASSES}"
+          >
+            <span class="flex min-w-0 flex-1 items-center gap-ui-2">
+              <span
+                class="size-ui-2 shrink-0 rounded-ui-full {isRunning
+                  ? 'animate-pulse bg-accent-hover'
+                  : isPausedOrFailed
+                    ? 'bg-status-danger-text'
+                    : 'bg-status-success-text'}"
+              ></span>
+              <span class="min-w-0 flex-1">
+                <span
+                  class="block truncate font-ui-mono text-caption font-semibold text-accent-hover"
+                >
+                  {orch.parent_issue_key}
+                </span>
+                <span class="block truncate text-ui-xs">
+                  {orch.parent_issue_summary}
+                </span>
+              </span>
+            </span>
+          </button>
+        {/each}
+      {/if}
+    </nav>
+  </section>
 
   <section
     class="shrink-0 border-t border-border-subtle"

@@ -13,6 +13,7 @@
   import {
     detectCodingAgents,
     listCodingAgentModels,
+    listProjectWorkflows,
   } from "./api/workflows.js";
   import {
     createGuardedAction,
@@ -71,6 +72,7 @@
     onRenameProject,
     onUpdateIssueSource,
     onUpdateJiraJql,
+    onUpdateOrchestratorSettings,
     onAssignGithubAccount,
     onAssignSlackAccount,
     onDeleteProject,
@@ -79,12 +81,14 @@
     onPullBranch,
     onOpenTask,
     onRunWorkflowForIssue,
+    onRunOrchestratorForIssue,
     onCreateIssueSpec,
     onUpdateIssueSpec,
     onDeleteIssueSpec,
     onOpenSettings,
     onIssueCreated,
     loadArchivedTasks = listProjectArchivedTasks,
+    loadProjectWorkflows = listProjectWorkflows,
     detectGithubRepo = detectProjectGithubRepo,
     loadGithubIssues = searchGithubIssues,
     loadJiraIssues = searchAtlassianIssues,
@@ -108,6 +112,11 @@
   let issueSourceError = $state("");
   let savingJiraJql = $state(false);
   let jiraJqlError = $state("");
+  let savingOrchestratorSettings = $state(false);
+  let orchestratorSettingsError = $state("");
+  let projectWorkflows = $state([]);
+  let loadingProjectWorkflows = $state(false);
+  let loadedWorkflowsProjectId = $state(null);
   let savingGithub = $state(false);
   let savingSlack = $state(false);
   let connectorError = $state("");
@@ -127,6 +136,8 @@
   let vscodeAvailable = $state(false);
   let openingInVscode = $state(false);
   let vscodeError = $state("");
+  let startingOrchestratorKey = $state(null);
+  let orchestratorError = $state("");
 
   onMount(() => {
     void (async () => {
@@ -157,6 +168,7 @@
   let lastProjectId = null;
   let lastGitRefreshProjectId = null;
   let archivedReqSeq = 0;
+  let workflowsReqSeq = 0;
 
   const projectActionBase = {
     isDisposed: () => disposed,
@@ -190,6 +202,16 @@
       jiraJqlError = msg;
     },
     fallbackError: "Failed to save Jira JQL query.",
+  });
+  const orchestratorSettingsAction = createGuardedAction({
+    ...projectActionBase,
+    setBusy: (val) => {
+      savingOrchestratorSettings = val;
+    },
+    setError: (msg) => {
+      orchestratorSettingsError = msg;
+    },
+    fallbackError: "Failed to save orchestrator settings.",
   });
   const githubConnectorAction = createGuardedAction({
     ...projectActionBase,
@@ -321,6 +343,41 @@
     }
   }
 
+  async function fetchProjectWorkflows(targetProjectId) {
+    if (!targetProjectId) return;
+    const reqSeq = ++workflowsReqSeq;
+    loadingProjectWorkflows = true;
+    try {
+      const list = await loadProjectWorkflows(targetProjectId);
+      if (
+        disposed ||
+        reqSeq !== workflowsReqSeq ||
+        project?.id !== targetProjectId
+      ) {
+        return;
+      }
+      projectWorkflows = Array.isArray(list) ? list : [];
+      loadedWorkflowsProjectId = targetProjectId;
+    } catch {
+      if (
+        disposed ||
+        reqSeq !== workflowsReqSeq ||
+        project?.id !== targetProjectId
+      ) {
+        return;
+      }
+      projectWorkflows = [];
+    } finally {
+      if (
+        !disposed &&
+        reqSeq === workflowsReqSeq &&
+        project?.id === targetProjectId
+      ) {
+        loadingProjectWorkflows = false;
+      }
+    }
+  }
+
   $effect(() => {
     const projectId = project?.id ?? null;
     if (projectId !== lastProjectId) {
@@ -329,18 +386,25 @@
       projectNameAction.reset();
       issueSourceAction.reset();
       jiraJqlAction.reset();
+      orchestratorSettingsAction.reset();
       githubConnectorAction.reset();
       slackConnectorAction.reset();
       deleteAction.reset();
       gitAction.reset();
       vscodeAction.reset();
       archivedReqSeq += 1;
+      workflowsReqSeq += 1;
       archivedTasks = [];
       archivedLoading = false;
       archivedError = "";
       loadedArchivedProjectId = null;
+      projectWorkflows = [];
+      loadingProjectWorkflows = false;
+      loadedWorkflowsProjectId = null;
       generatingIssueTabs = {};
       savingNewSpec = false;
+      startingOrchestratorKey = null;
+      orchestratorError = "";
     }
     if (!info.git.isRepo) {
       lastGitRefreshProjectId = null;
@@ -359,6 +423,16 @@
     ) {
       untrack(() => {
         fetchArchivedTasks(projectId);
+      });
+    }
+    if (
+      activeTabById[PROJECT_SETTINGS_TAB_ID] &&
+      projectId !== null &&
+      loadedWorkflowsProjectId !== projectId &&
+      !untrack(() => loadingProjectWorkflows)
+    ) {
+      untrack(() => {
+        fetchProjectWorkflows(projectId);
       });
     }
   });
@@ -389,6 +463,14 @@
     if (!targetProjectId || normalizedNext === info.jiraJql) return;
     await jiraJqlAction.run(() =>
       onUpdateJiraJql?.(targetProjectId, normalizedNext),
+    );
+  }
+
+  async function handleOrchestratorSettingsChange(nextSettings) {
+    const targetProjectId = project?.id;
+    if (!targetProjectId || !onUpdateOrchestratorSettings) return;
+    await orchestratorSettingsAction.run(() =>
+      onUpdateOrchestratorSettings(targetProjectId, nextSettings),
     );
   }
 
@@ -475,6 +557,25 @@
     }
   }
 
+  async function handleRunOrchestrator(groupedItem) {
+    const targetProject = project;
+    const issueKey = groupedItem?.key ?? null;
+    if (!targetProject?.id || !issueKey || !onRunOrchestratorForIssue) return;
+    orchestratorError = "";
+    startingOrchestratorKey = issueKey;
+    try {
+      await onRunOrchestratorForIssue(targetProject, groupedItem);
+    } catch (err) {
+      if (!disposed && project?.id === targetProject.id) {
+        orchestratorError = resolveActionErrorMessage(err);
+      }
+    } finally {
+      if (!disposed && startingOrchestratorKey === issueKey) {
+        startingOrchestratorKey = null;
+      }
+    }
+  }
+
   async function handleDeleteSpec(specId) {
     const matchingTabs = issueTabs.filter((tab) => tab.specId === specId);
     for (const tab of matchingTabs) {
@@ -549,8 +650,11 @@
       {tasks}
       {connectorStatus}
       {resolvedGithubAccount}
+      {orchestratorError}
+      {startingOrchestratorKey}
       {onOpenTask}
       onRunWorkflow={(issue) => onRunWorkflowForIssue?.(project, issue)}
+      onRunOrchestrator={handleRunOrchestrator}
       {onOpenSettings}
       {detectGithubRepo}
       {loadGithubIssues}
@@ -589,18 +693,24 @@
       jiraJql={info.jiraJql}
       {githubAccounts}
       {slackAccounts}
+      workflows={projectWorkflows}
+      loadingWorkflows={loadingProjectWorkflows}
+      {agentModels}
       {savingProjectName}
       {projectNameError}
       {savingIssueSource}
       {issueSourceError}
       {savingJiraJql}
       {jiraJqlError}
+      {savingOrchestratorSettings}
+      {orchestratorSettingsError}
       {savingGithub}
       {savingSlack}
       {connectorError}
       onProjectNameSave={handleProjectNameSave}
       onIssueSourceChange={handleIssueSourceChange}
       onJiraJqlSave={handleJiraJqlSave}
+      onOrchestratorSettingsChange={handleOrchestratorSettingsChange}
       onAssignGithubAccount={(nextId) =>
         assignConnector({
           action: githubConnectorAction,

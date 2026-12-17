@@ -1,0 +1,1281 @@
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
+
+pub const ORCHESTRATOR_STATUS_ORDERING: &str = "ordering";
+pub const ORCHESTRATOR_STATUS_RUNNING: &str = "running";
+pub const ORCHESTRATOR_STATUS_PAUSED: &str = "paused";
+pub const ORCHESTRATOR_STATUS_FAILED: &str = "failed";
+pub const ORCHESTRATOR_STATUS_COMPLETED: &str = "completed";
+pub const ORCHESTRATOR_STATUS_ARCHIVED: &str = "archived";
+
+pub const SUBTASK_STATUS_PENDING: &str = "pending";
+pub const SUBTASK_STATUS_RUNNING: &str = "running";
+pub const SUBTASK_STATUS_FAILED: &str = "failed";
+pub const SUBTASK_STATUS_COMPLETED: &str = "completed";
+pub const SUBTASK_STATUS_ARCHIVED: &str = "archived";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OrchestratorStatus {
+    Ordering,
+    Running,
+    Paused,
+    Failed,
+    Completed,
+    Archived,
+}
+
+impl OrchestratorStatus {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Ordering => ORCHESTRATOR_STATUS_ORDERING,
+            Self::Running => ORCHESTRATOR_STATUS_RUNNING,
+            Self::Paused => ORCHESTRATOR_STATUS_PAUSED,
+            Self::Failed => ORCHESTRATOR_STATUS_FAILED,
+            Self::Completed => ORCHESTRATOR_STATUS_COMPLETED,
+            Self::Archived => ORCHESTRATOR_STATUS_ARCHIVED,
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            ORCHESTRATOR_STATUS_ORDERING => Ok(Self::Ordering),
+            ORCHESTRATOR_STATUS_RUNNING => Ok(Self::Running),
+            ORCHESTRATOR_STATUS_PAUSED => Ok(Self::Paused),
+            ORCHESTRATOR_STATUS_FAILED => Ok(Self::Failed),
+            ORCHESTRATOR_STATUS_COMPLETED => Ok(Self::Completed),
+            ORCHESTRATOR_STATUS_ARCHIVED => Ok(Self::Archived),
+            _ => Err(format!("Invalid orchestrator status '{raw}'")),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OrchestratorSubtaskStatus {
+    Pending,
+    Running,
+    Failed,
+    Completed,
+    Archived,
+}
+
+impl OrchestratorSubtaskStatus {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Pending => SUBTASK_STATUS_PENDING,
+            Self::Running => SUBTASK_STATUS_RUNNING,
+            Self::Failed => SUBTASK_STATUS_FAILED,
+            Self::Completed => SUBTASK_STATUS_COMPLETED,
+            Self::Archived => SUBTASK_STATUS_ARCHIVED,
+        }
+    }
+
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            SUBTASK_STATUS_PENDING => Ok(Self::Pending),
+            SUBTASK_STATUS_RUNNING => Ok(Self::Running),
+            SUBTASK_STATUS_FAILED => Ok(Self::Failed),
+            SUBTASK_STATUS_COMPLETED => Ok(Self::Completed),
+            SUBTASK_STATUS_ARCHIVED => Ok(Self::Archived),
+            _ => Err(format!("Invalid orchestrator subtask status '{raw}'")),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct OrchestratorSubtask {
+    pub id: i64,
+    pub orchestrator_id: i64,
+    pub position: i32,
+    pub issue_provider: String,
+    pub issue_repo: Option<String>,
+    pub issue_key: String,
+    pub issue_summary: String,
+    pub issue_status: Option<String>,
+    pub issue_priority: Option<String>,
+    pub issue_type: Option<String>,
+    pub issue_assignee: Option<String>,
+    pub issue_description: String,
+    pub issue_url: Option<String>,
+    pub task_id: Option<i64>,
+    pub status: String,
+    pub error: Option<String>,
+    pub updated_at: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Orchestrator {
+    pub id: i64,
+    pub project_id: i64,
+    pub project_name: String,
+    pub project_path: String,
+    pub workflow_id: Option<i64>,
+    pub workflow_name: Option<String>,
+    pub agent_id: String,
+    pub agent_model: String,
+    pub issue_provider: String,
+    pub issue_repo: Option<String>,
+    pub parent_issue_key: String,
+    pub parent_issue_summary: String,
+    pub parent_issue_status: Option<String>,
+    pub parent_issue_priority: Option<String>,
+    pub parent_issue_type: Option<String>,
+    pub parent_issue_assignee: Option<String>,
+    pub parent_issue_description: String,
+    pub parent_issue_url: Option<String>,
+    pub status: String,
+    pub error: Option<String>,
+    pub archived_at: Option<String>,
+    pub subtasks: Vec<OrchestratorSubtask>,
+    pub updated_at: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct NewOrchestrator<'a> {
+    pub project_id: i64,
+    pub workflow_id: i64,
+    pub agent_id: &'a str,
+    pub agent_model: &'a str,
+    pub issue_provider: &'a str,
+    pub issue_repo: Option<&'a str>,
+    pub parent_issue_key: &'a str,
+    pub parent_issue_summary: &'a str,
+    pub parent_issue_status: Option<&'a str>,
+    pub parent_issue_priority: Option<&'a str>,
+    pub parent_issue_type: Option<&'a str>,
+    pub parent_issue_assignee: Option<&'a str>,
+    pub parent_issue_description: &'a str,
+    pub parent_issue_url: Option<&'a str>,
+}
+
+#[derive(Debug, Clone)]
+pub struct NewOrchestratorSubtask<'a> {
+    pub issue_provider: &'a str,
+    pub issue_repo: Option<&'a str>,
+    pub issue_key: &'a str,
+    pub issue_summary: &'a str,
+    pub issue_status: Option<&'a str>,
+    pub issue_priority: Option<&'a str>,
+    pub issue_type: Option<&'a str>,
+    pub issue_assignee: Option<&'a str>,
+    pub issue_description: &'a str,
+    pub issue_url: Option<&'a str>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TaskExecutionState {
+    Running,
+    Completed,
+    Failed(String),
+    Archived,
+    Deleted,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OrchestratorSyncResult {
+    pub orchestrator: Orchestrator,
+    pub should_spawn_next: bool,
+}
+
+const ORCHESTRATOR_SELECT_SQL: &str = "SELECT
+        o.id, o.project_id, p.name, p.path,
+        o.workflow_id, w.name, o.agent_id, o.agent_model,
+        o.issue_provider, o.issue_repo,
+        o.parent_issue_key, o.parent_issue_summary, o.parent_issue_status,
+        o.parent_issue_priority, o.parent_issue_type, o.parent_issue_assignee,
+        o.parent_issue_description, o.parent_issue_url,
+        o.status, o.error, o.archived_at, o.updated_at, o.created_at
+     FROM orchestrators o
+     JOIN projects p ON p.id = o.project_id
+     LEFT JOIN workflows w ON w.id = o.workflow_id";
+
+const SUBTASK_SELECT_SQL: &str = "SELECT
+        id, orchestrator_id, position, issue_provider, issue_repo,
+        issue_key, issue_summary, issue_status, issue_priority, issue_type,
+        issue_assignee, issue_description, issue_url, task_id, status, error,
+        updated_at, created_at
+     FROM orchestrator_subtasks";
+
+fn row_to_orchestrator(row: &rusqlite::Row<'_>) -> Result<Orchestrator, rusqlite::Error> {
+    Ok(Orchestrator {
+        id: row.get(0)?,
+        project_id: row.get(1)?,
+        project_name: row.get(2)?,
+        project_path: row.get(3)?,
+        workflow_id: row.get(4)?,
+        workflow_name: row.get(5)?,
+        agent_id: row.get(6)?,
+        agent_model: row.get(7)?,
+        issue_provider: row.get(8)?,
+        issue_repo: row.get(9)?,
+        parent_issue_key: row.get(10)?,
+        parent_issue_summary: row.get(11)?,
+        parent_issue_status: row.get(12)?,
+        parent_issue_priority: row.get(13)?,
+        parent_issue_type: row.get(14)?,
+        parent_issue_assignee: row.get(15)?,
+        parent_issue_description: row.get(16)?,
+        parent_issue_url: row.get(17)?,
+        status: row.get(18)?,
+        error: row.get(19)?,
+        archived_at: row.get(20)?,
+        subtasks: Vec::new(),
+        updated_at: row.get(21)?,
+        created_at: row.get(22)?,
+    })
+}
+
+fn row_to_subtask(row: &rusqlite::Row<'_>) -> Result<OrchestratorSubtask, rusqlite::Error> {
+    Ok(OrchestratorSubtask {
+        id: row.get(0)?,
+        orchestrator_id: row.get(1)?,
+        position: row.get(2)?,
+        issue_provider: row.get(3)?,
+        issue_repo: row.get(4)?,
+        issue_key: row.get(5)?,
+        issue_summary: row.get(6)?,
+        issue_status: row.get(7)?,
+        issue_priority: row.get(8)?,
+        issue_type: row.get(9)?,
+        issue_assignee: row.get(10)?,
+        issue_description: row.get(11)?,
+        issue_url: row.get(12)?,
+        task_id: row.get(13)?,
+        status: row.get(14)?,
+        error: row.get(15)?,
+        updated_at: row.get(16)?,
+        created_at: row.get(17)?,
+    })
+}
+
+fn list_subtasks_for_orchestrator(
+    conn: &Connection,
+    orchestrator_id: i64,
+) -> Result<Vec<OrchestratorSubtask>, rusqlite::Error> {
+    let sql =
+        format!("{SUBTASK_SELECT_SQL} WHERE orchestrator_id = ?1 ORDER BY position ASC, id ASC");
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt.query_map(params![orchestrator_id], row_to_subtask)?;
+    rows.collect()
+}
+
+/// Inserts a new orchestrator in `'ordering'` status with its initial `'pending'` subtasks.
+pub fn create_orchestrator(
+    conn: &Connection,
+    input: &NewOrchestrator<'_>,
+    subtasks: &[NewOrchestratorSubtask<'_>],
+) -> Result<Orchestrator, String> {
+    if subtasks.is_empty() {
+        return Err("Cannot start orchestrator without at least one subtask".to_string());
+    }
+    let parent_key = input.parent_issue_key.trim();
+    if parent_key.is_empty() {
+        return Err("Parent issue key cannot be empty".to_string());
+    }
+
+    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+    tx.execute(
+        "INSERT INTO orchestrators (
+            project_id, workflow_id, agent_id, agent_model, issue_provider, issue_repo,
+            parent_issue_key, parent_issue_summary, parent_issue_status, parent_issue_priority,
+            parent_issue_type, parent_issue_assignee, parent_issue_description, parent_issue_url,
+            status
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+        params![
+            input.project_id,
+            input.workflow_id,
+            input.agent_id.trim(),
+            input.agent_model.trim(),
+            input.issue_provider.trim(),
+            input.issue_repo,
+            parent_key,
+            input.parent_issue_summary.trim(),
+            input.parent_issue_status,
+            input.parent_issue_priority,
+            input.parent_issue_type,
+            input.parent_issue_assignee,
+            input.parent_issue_description,
+            input.parent_issue_url,
+            OrchestratorStatus::Ordering.as_str(),
+        ],
+    )
+    .map_err(|e| e.to_string())?;
+
+    let orchestrator_id = tx.last_insert_rowid();
+    for (idx, sub) in subtasks.iter().enumerate() {
+        let key = sub.issue_key.trim();
+        if key.is_empty() {
+            return Err("Subtask issue key cannot be empty".to_string());
+        }
+        tx.execute(
+            "INSERT INTO orchestrator_subtasks (
+                orchestrator_id, position, issue_provider, issue_repo,
+                issue_key, issue_summary, issue_status, issue_priority, issue_type,
+                issue_assignee, issue_description, issue_url, status
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+            params![
+                orchestrator_id,
+                idx as i32,
+                sub.issue_provider.trim(),
+                sub.issue_repo,
+                key,
+                sub.issue_summary.trim(),
+                sub.issue_status,
+                sub.issue_priority,
+                sub.issue_type,
+                sub.issue_assignee,
+                sub.issue_description,
+                sub.issue_url,
+                OrchestratorSubtaskStatus::Pending.as_str(),
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+
+    let created = get_orchestrator(&tx, orchestrator_id)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "Created orchestrator not found".to_string())?;
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(created)
+}
+
+/// Fetches a single orchestrator with its ordered subtasks by ID.
+pub fn get_orchestrator(
+    conn: &Connection,
+    orchestrator_id: i64,
+) -> Result<Option<Orchestrator>, rusqlite::Error> {
+    let sql = format!("{ORCHESTRATOR_SELECT_SQL} WHERE o.id = ?1");
+    let maybe = conn
+        .query_row(&sql, params![orchestrator_id], row_to_orchestrator)
+        .optional()?;
+    match maybe {
+        Some(mut orch) => {
+            orch.subtasks = list_subtasks_for_orchestrator(conn, orch.id)?;
+            Ok(Some(orch))
+        }
+        None => Ok(None),
+    }
+}
+
+/// Lists orchestrators (active-only by default, or all including archived), ordered newest first.
+pub fn list_orchestrators(
+    conn: &Connection,
+    include_archived: bool,
+) -> Result<Vec<Orchestrator>, rusqlite::Error> {
+    let where_clause = if include_archived {
+        ""
+    } else {
+        "WHERE o.archived_at IS NULL"
+    };
+    let sql =
+        format!("{ORCHESTRATOR_SELECT_SQL} {where_clause} ORDER BY o.created_at DESC, o.id DESC");
+    let mut stmt = conn.prepare(&sql)?;
+    let mut orchestrators: Vec<Orchestrator> = stmt
+        .query_map([], row_to_orchestrator)?
+        .collect::<Result<Vec<_>, _>>()?;
+
+    if orchestrators.is_empty() {
+        return Ok(orchestrators);
+    }
+
+    let sub_sql = if include_archived {
+        format!("{SUBTASK_SELECT_SQL} ORDER BY orchestrator_id ASC, position ASC, id ASC")
+    } else {
+        format!(
+            "{SUBTASK_SELECT_SQL}
+             WHERE orchestrator_id IN (SELECT id FROM orchestrators WHERE archived_at IS NULL)
+             ORDER BY orchestrator_id ASC, position ASC, id ASC"
+        )
+    };
+    let mut sub_stmt = conn.prepare(&sub_sql)?;
+    let subtasks: Vec<OrchestratorSubtask> = sub_stmt
+        .query_map([], row_to_subtask)?
+        .collect::<Result<Vec<_>, _>>()?;
+
+    let mut by_orch: HashMap<i64, Vec<OrchestratorSubtask>> = HashMap::new();
+    for sub in subtasks {
+        by_orch.entry(sub.orchestrator_id).or_default().push(sub);
+    }
+    for orch in &mut orchestrators {
+        if let Some(list) = by_orch.remove(&orch.id) {
+            orch.subtasks = list;
+        }
+    }
+
+    Ok(orchestrators)
+}
+
+/// Persists the AI-determined execution order for an orchestrator's subtasks and moves status to `'running'`.
+pub fn set_orchestrator_ordered_subtasks(
+    conn: &Connection,
+    orchestrator_id: i64,
+    ordered_issue_keys: &[String],
+) -> Result<Orchestrator, String> {
+    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+    let existing =
+        list_subtasks_for_orchestrator(&tx, orchestrator_id).map_err(|e| e.to_string())?;
+    if existing.is_empty() {
+        return Err(format!("Orchestrator {orchestrator_id} not found"));
+    }
+
+    let existing_by_upper: HashMap<String, i64> = existing
+        .iter()
+        .map(|s| (s.issue_key.trim().to_ascii_uppercase(), s.id))
+        .collect();
+    if ordered_issue_keys.len() != existing.len() {
+        return Err(format!(
+            "Ordered key count ({}) does not match subtask count ({})",
+            ordered_issue_keys.len(),
+            existing.len()
+        ));
+    }
+
+    let mut seen_ids = HashSet::with_capacity(existing.len());
+    for (pos, raw_key) in ordered_issue_keys.iter().enumerate() {
+        let norm = raw_key.trim().to_ascii_uppercase();
+        let Some(&sub_id) = existing_by_upper.get(&norm) else {
+            return Err(format!("Unknown subtask key '{raw_key}' in ordered output"));
+        };
+        if !seen_ids.insert(sub_id) {
+            return Err(format!(
+                "Duplicate subtask key '{raw_key}' in ordered output"
+            ));
+        }
+        tx.execute(
+            "UPDATE orchestrator_subtasks
+             SET position = ?2,
+                 updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+             WHERE id = ?1",
+            params![sub_id, pos as i32],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+
+    tx.execute(
+        "UPDATE orchestrators
+         SET status = ?2,
+             error = NULL,
+             updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+         WHERE id = ?1",
+        params![orchestrator_id, OrchestratorStatus::Running.as_str()],
+    )
+    .map_err(|e| e.to_string())?;
+
+    let updated = get_orchestrator(&tx, orchestrator_id)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("Orchestrator {orchestrator_id} not found"))?;
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(updated)
+}
+
+/// Marks an orchestrator as failed during the initial AI ordering phase.
+pub fn mark_orchestrator_ordering_failed(
+    conn: &Connection,
+    orchestrator_id: i64,
+    error: &str,
+) -> Result<Orchestrator, String> {
+    let changed = conn
+        .execute(
+            "UPDATE orchestrators
+             SET status = ?2,
+                 error = ?3,
+                 updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+             WHERE id = ?1",
+            params![
+                orchestrator_id,
+                OrchestratorStatus::Failed.as_str(),
+                error.trim()
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+    if changed == 0 {
+        return Err(format!("Orchestrator {orchestrator_id} not found"));
+    }
+    get_orchestrator(conn, orchestrator_id)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("Orchestrator {orchestrator_id} not found"))
+}
+
+/// Returns the next `'pending'` subtask if and only if the orchestrator is active and has no `'running'` or `'failed'` subtasks.
+pub fn find_next_pending_subtask(
+    conn: &Connection,
+    orchestrator_id: i64,
+) -> Result<Option<OrchestratorSubtask>, rusqlite::Error> {
+    let Some(orch) = get_orchestrator(conn, orchestrator_id)? else {
+        return Ok(None);
+    };
+    if orch.archived_at.is_some()
+        || orch.status == OrchestratorStatus::Failed.as_str()
+        || orch.status == OrchestratorStatus::Paused.as_str()
+        || orch.status == OrchestratorStatus::Ordering.as_str()
+    {
+        return Ok(None);
+    }
+
+    let has_blocking = orch.subtasks.iter().any(|s| {
+        s.status == OrchestratorSubtaskStatus::Running.as_str()
+            || s.status == OrchestratorSubtaskStatus::Failed.as_str()
+    });
+    if has_blocking {
+        return Ok(None);
+    }
+
+    Ok(orch
+        .subtasks
+        .into_iter()
+        .find(|s| s.status == OrchestratorSubtaskStatus::Pending.as_str()))
+}
+
+/// Links a spawned workflow task to a subtask and marks it `'running'`.
+pub fn mark_subtask_running(
+    conn: &Connection,
+    subtask_id: i64,
+    task_id: i64,
+) -> Result<Orchestrator, String> {
+    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+    let orchestrator_id: i64 = tx
+        .query_row(
+            "SELECT orchestrator_id FROM orchestrator_subtasks WHERE id = ?1",
+            params![subtask_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("Orchestrator subtask {subtask_id} not found"))?;
+
+    tx.execute(
+        "UPDATE orchestrator_subtasks
+         SET task_id = ?2,
+             status = ?3,
+             error = NULL,
+             updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+         WHERE id = ?1",
+        params![
+            subtask_id,
+            task_id,
+            OrchestratorSubtaskStatus::Running.as_str()
+        ],
+    )
+    .map_err(|e| e.to_string())?;
+
+    tx.execute(
+        "UPDATE orchestrators
+         SET status = ?2,
+             error = NULL,
+             updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+         WHERE id = ?1",
+        params![orchestrator_id, OrchestratorStatus::Running.as_str()],
+    )
+    .map_err(|e| e.to_string())?;
+
+    let updated = get_orchestrator(&tx, orchestrator_id)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("Orchestrator {orchestrator_id} not found"))?;
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(updated)
+}
+
+/// Marks a subtask as `'failed'` and pauses its orchestrator when spawning or starting fails.
+pub fn mark_subtask_failed_and_pause(
+    conn: &Connection,
+    subtask_id: i64,
+    error: &str,
+) -> Result<Orchestrator, String> {
+    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+    let orchestrator_id: i64 = tx
+        .query_row(
+            "SELECT orchestrator_id FROM orchestrator_subtasks WHERE id = ?1",
+            params![subtask_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("Orchestrator subtask {subtask_id} not found"))?;
+
+    let trimmed_err = error.trim();
+    tx.execute(
+        "UPDATE orchestrator_subtasks
+         SET status = ?2,
+             error = ?3,
+             updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+         WHERE id = ?1",
+        params![
+            subtask_id,
+            OrchestratorSubtaskStatus::Failed.as_str(),
+            trimmed_err
+        ],
+    )
+    .map_err(|e| e.to_string())?;
+
+    tx.execute(
+        "UPDATE orchestrators
+         SET status = ?2,
+             error = ?3,
+             updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+         WHERE id = ?1",
+        params![
+            orchestrator_id,
+            OrchestratorStatus::Paused.as_str(),
+            trimmed_err
+        ],
+    )
+    .map_err(|e| e.to_string())?;
+
+    let updated = get_orchestrator(&tx, orchestrator_id)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("Orchestrator {orchestrator_id} not found"))?;
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(updated)
+}
+
+/// Synchronizes an orchestrator and its linked subtask when the underlying task transitions state.
+///
+/// Automatically pauses on failure, indicates when the next pending subtask should spawn on
+/// completion, and archives the orchestrator once every subtask has reached `'archived'`.
+pub fn sync_orchestrator_for_task(
+    conn: &Connection,
+    task_id: i64,
+    state: TaskExecutionState,
+) -> Result<Option<OrchestratorSyncResult>, String> {
+    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+    let linked: Option<(i64, i64, String)> = tx
+        .query_row(
+            "SELECT id, orchestrator_id, status
+             FROM orchestrator_subtasks
+             WHERE task_id = ?1
+             LIMIT 1",
+            params![task_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?;
+
+    let Some((subtask_id, orchestrator_id, current_subtask_status)) = linked else {
+        return Ok(None);
+    };
+
+    let mut should_spawn_next = false;
+
+    match state {
+        TaskExecutionState::Running => {
+            if current_subtask_status != SUBTASK_STATUS_ARCHIVED {
+                tx.execute(
+                    "UPDATE orchestrator_subtasks
+                     SET status = ?2,
+                         error = NULL,
+                         updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+                     WHERE id = ?1",
+                    params![subtask_id, OrchestratorSubtaskStatus::Running.as_str()],
+                )
+                .map_err(|e| e.to_string())?;
+                tx.execute(
+                    "UPDATE orchestrators
+                     SET status = ?2,
+                         error = NULL,
+                         updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+                     WHERE id = ?1 AND archived_at IS NULL",
+                    params![orchestrator_id, OrchestratorStatus::Running.as_str()],
+                )
+                .map_err(|e| e.to_string())?;
+            }
+        }
+        TaskExecutionState::Failed(err) => {
+            if current_subtask_status != SUBTASK_STATUS_ARCHIVED {
+                let msg = if err.trim().is_empty() {
+                    "Workflow execution failed".to_string()
+                } else {
+                    err.trim().to_string()
+                };
+                tx.execute(
+                    "UPDATE orchestrator_subtasks
+                     SET status = ?2,
+                         error = ?3,
+                         updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+                     WHERE id = ?1",
+                    params![subtask_id, OrchestratorSubtaskStatus::Failed.as_str(), msg],
+                )
+                .map_err(|e| e.to_string())?;
+                tx.execute(
+                    "UPDATE orchestrators
+                     SET status = ?2,
+                         error = ?3,
+                         updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+                     WHERE id = ?1 AND archived_at IS NULL",
+                    params![orchestrator_id, OrchestratorStatus::Paused.as_str(), msg],
+                )
+                .map_err(|e| e.to_string())?;
+            }
+        }
+        TaskExecutionState::Completed => {
+            if current_subtask_status != SUBTASK_STATUS_ARCHIVED {
+                tx.execute(
+                    "UPDATE orchestrator_subtasks
+                     SET status = ?2,
+                         error = NULL,
+                         updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+                     WHERE id = ?1",
+                    params![subtask_id, OrchestratorSubtaskStatus::Completed.as_str()],
+                )
+                .map_err(|e| e.to_string())?;
+
+                let subtasks = list_subtasks_for_orchestrator(&tx, orchestrator_id)
+                    .map_err(|e| e.to_string())?;
+                let has_running_or_failed = subtasks.iter().any(|s| {
+                    s.status == SUBTASK_STATUS_RUNNING || s.status == SUBTASK_STATUS_FAILED
+                });
+                let has_pending = subtasks.iter().any(|s| s.status == SUBTASK_STATUS_PENDING);
+
+                if !has_running_or_failed && has_pending {
+                    should_spawn_next = true;
+                    tx.execute(
+                        "UPDATE orchestrators
+                         SET status = ?2,
+                             error = NULL,
+                             updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+                         WHERE id = ?1 AND archived_at IS NULL",
+                        params![orchestrator_id, OrchestratorStatus::Running.as_str()],
+                    )
+                    .map_err(|e| e.to_string())?;
+                } else if !has_running_or_failed && !has_pending {
+                    let all_archived = subtasks.iter().all(|s| s.status == SUBTASK_STATUS_ARCHIVED);
+                    let next_orch_status = if all_archived {
+                        OrchestratorStatus::Archived.as_str()
+                    } else {
+                        OrchestratorStatus::Completed.as_str()
+                    };
+                    tx.execute(
+                        "UPDATE orchestrators
+                         SET status = ?2,
+                             error = NULL,
+                             updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+                         WHERE id = ?1 AND archived_at IS NULL",
+                        params![orchestrator_id, next_orch_status],
+                    )
+                    .map_err(|e| e.to_string())?;
+                }
+            }
+        }
+        TaskExecutionState::Archived => {
+            tx.execute(
+                "UPDATE orchestrator_subtasks
+                 SET status = ?2,
+                     error = NULL,
+                     updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+                 WHERE id = ?1",
+                params![subtask_id, OrchestratorSubtaskStatus::Archived.as_str()],
+            )
+            .map_err(|e| e.to_string())?;
+
+            let subtasks =
+                list_subtasks_for_orchestrator(&tx, orchestrator_id).map_err(|e| e.to_string())?;
+            let all_archived = !subtasks.is_empty()
+                && subtasks.iter().all(|s| s.status == SUBTASK_STATUS_ARCHIVED);
+            if all_archived {
+                tx.execute(
+                    "UPDATE orchestrators
+                     SET status = ?2,
+                         error = NULL,
+                         archived_at = COALESCE(archived_at, strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+                         updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+                     WHERE id = ?1",
+                    params![orchestrator_id, OrchestratorStatus::Archived.as_str()],
+                )
+                .map_err(|e| e.to_string())?;
+            }
+        }
+        TaskExecutionState::Deleted => {
+            if current_subtask_status == SUBTASK_STATUS_ARCHIVED {
+                tx.execute(
+                    "UPDATE orchestrator_subtasks
+                     SET task_id = NULL,
+                         updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+                     WHERE id = ?1",
+                    params![subtask_id],
+                )
+                .map_err(|e| e.to_string())?;
+            } else {
+                let msg = "Linked workflow task was deleted".to_string();
+                tx.execute(
+                    "UPDATE orchestrator_subtasks
+                     SET task_id = NULL,
+                         status = ?2,
+                         error = ?3,
+                         updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+                     WHERE id = ?1",
+                    params![subtask_id, OrchestratorSubtaskStatus::Failed.as_str(), msg],
+                )
+                .map_err(|e| e.to_string())?;
+                tx.execute(
+                    "UPDATE orchestrators
+                     SET status = ?2,
+                         error = ?3,
+                         updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+                     WHERE id = ?1 AND archived_at IS NULL",
+                    params![orchestrator_id, OrchestratorStatus::Paused.as_str(), msg],
+                )
+                .map_err(|e| e.to_string())?;
+            }
+        }
+    }
+
+    let orchestrator = get_orchestrator(&tx, orchestrator_id)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("Orchestrator {orchestrator_id} not found"))?;
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(Some(OrchestratorSyncResult {
+        orchestrator,
+        should_spawn_next,
+    }))
+}
+
+/// Resets a failed subtask without a linked task back to `'pending'` and marks its orchestrator `'running'`.
+pub fn reset_failed_subtask_for_retry(
+    conn: &Connection,
+    orchestrator_id: i64,
+    subtask_id: i64,
+) -> Result<Orchestrator, String> {
+    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+    let changed = tx
+        .execute(
+            "UPDATE orchestrator_subtasks
+             SET status = ?2,
+                 error = NULL,
+                 updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+             WHERE id = ?1 AND orchestrator_id = ?3 AND status = ?4",
+            params![
+                subtask_id,
+                OrchestratorSubtaskStatus::Pending.as_str(),
+                orchestrator_id,
+                OrchestratorSubtaskStatus::Failed.as_str(),
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+    if changed == 0 {
+        return Err("Only failed subtasks can be retried.".to_string());
+    }
+    tx.execute(
+        "UPDATE orchestrators
+         SET status = ?2,
+             error = NULL,
+             updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+         WHERE id = ?1 AND archived_at IS NULL",
+        params![orchestrator_id, OrchestratorStatus::Running.as_str()],
+    )
+    .map_err(|e| e.to_string())?;
+    let updated = get_orchestrator(&tx, orchestrator_id)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("Orchestrator {orchestrator_id} not found"))?;
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(updated)
+}
+
+/// Reconciles orchestrators and subtasks left `'ordering'` or `'running'` across an app restart.
+pub fn reconcile_interrupted_orchestrators(
+    conn: &mut Connection,
+) -> Result<usize, rusqlite::Error> {
+    let tx = conn.transaction()?;
+    let mut reconciled = 0usize;
+
+    let ordering_changed = tx.execute(
+        "UPDATE orchestrators
+         SET status = ?1,
+             error = 'Interrupted by app restart',
+             updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+         WHERE status = ?2 AND archived_at IS NULL",
+        params![
+            OrchestratorStatus::Failed.as_str(),
+            OrchestratorStatus::Ordering.as_str()
+        ],
+    )?;
+    reconciled += ordering_changed;
+
+    let running_subtasks: Vec<(i64, i64)> = {
+        let mut stmt = tx.prepare(
+            "SELECT os.id, os.orchestrator_id
+             FROM orchestrator_subtasks os
+             JOIN orchestrators o ON o.id = os.orchestrator_id
+             WHERE os.status = ?1
+               AND o.archived_at IS NULL
+               AND (
+                   os.task_id IS NULL
+                   OR NOT EXISTS (
+                       SELECT 1 FROM task_steps ts
+                       WHERE ts.task_id = os.task_id AND ts.status = 'in_progress'
+                   )
+               )",
+        )?;
+        let rows = stmt.query_map(params![SUBTASK_STATUS_RUNNING], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })?;
+        rows.collect::<Result<Vec<_>, _>>()?
+    };
+
+    for (sub_id, orch_id) in running_subtasks {
+        tx.execute(
+            "UPDATE orchestrator_subtasks
+             SET status = ?2,
+                 error = 'Interrupted by app restart',
+                 updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+             WHERE id = ?1",
+            params![sub_id, OrchestratorSubtaskStatus::Failed.as_str()],
+        )?;
+        tx.execute(
+            "UPDATE orchestrators
+             SET status = ?2,
+                 error = 'Interrupted by app restart',
+                 updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+             WHERE id = ?1 AND archived_at IS NULL",
+            params![orch_id, OrchestratorStatus::Paused.as_str()],
+        )?;
+        reconciled += 1;
+    }
+
+    tx.commit()?;
+    Ok(reconciled)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::{
+        NewTask, WorkflowStepInput, add_project, archive_task, create_task, create_workflow,
+        init_schema,
+    };
+    use std::fs;
+
+    fn seed_project_and_workflow(conn: &Connection) -> (i64, i64) {
+        let base = crate::test_support::tempdir().unwrap();
+        let dir = base.path().join("orch-db-proj");
+        fs::create_dir_all(&dir).unwrap();
+        let proj = add_project(conn, dir.to_str().unwrap()).unwrap();
+        let wf = create_workflow(
+            conn,
+            proj.id,
+            "Default",
+            true,
+            "{key}",
+            None,
+            &[WorkflowStepInput {
+                step_type: "script".to_string(),
+                label: Some("Run".to_string()),
+                command: "echo ok".to_string(),
+                config: None,
+                github_config: None,
+                commit_push_config: None,
+                create_pr_config: None,
+                update_pr_description_config: None,
+                js_script_config: None,
+                js_install_config: None,
+                makefile_config: None,
+                slack_notification: None,
+                issue_update: None,
+                retry_limit: None,
+                failure_sub_workflow: Vec::new(),
+            }],
+        )
+        .unwrap();
+        (proj.id, wf.id)
+    }
+
+    fn seed_task(conn: &Connection, project_id: i64, key: &str) -> i64 {
+        create_task(
+            conn,
+            &NewTask {
+                project_id,
+                issue_provider: "jira",
+                issue_repo: None,
+                issue_key: key,
+                issue_summary: &format!("Summary {key}"),
+                issue_status: Some("To Do"),
+                issue_priority: None,
+                issue_type: Some("Sub-task"),
+                issue_assignee: None,
+                issue_description: "desc",
+                issue_url: None,
+                worktree_name: &format!("wt-{key}"),
+                worktree_path: &format!("/tmp/wt-{key}"),
+                additional_context: None,
+            },
+        )
+        .unwrap()
+        .id
+    }
+
+    #[test]
+    fn orchestrator_lifecycle_order_sequential_pause_resume_and_auto_archive() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+        let (project_id, workflow_id) = seed_project_and_workflow(&conn);
+
+        let created = create_orchestrator(
+            &conn,
+            &NewOrchestrator {
+                project_id,
+                workflow_id,
+                agent_id: "claude",
+                agent_model: "sonnet",
+                issue_provider: "jira",
+                issue_repo: None,
+                parent_issue_key: "SF-100",
+                parent_issue_summary: "Parent Epic",
+                parent_issue_status: Some("In Progress"),
+                parent_issue_priority: None,
+                parent_issue_type: Some("Story"),
+                parent_issue_assignee: None,
+                parent_issue_description: "Parent description",
+                parent_issue_url: Some("https://jira.example/SF-100"),
+            },
+            &[
+                NewOrchestratorSubtask {
+                    issue_provider: "jira",
+                    issue_repo: None,
+                    issue_key: "SF-102",
+                    issue_summary: "Frontend",
+                    issue_status: Some("To Do"),
+                    issue_priority: None,
+                    issue_type: Some("Sub-task"),
+                    issue_assignee: None,
+                    issue_description: "UI",
+                    issue_url: None,
+                },
+                NewOrchestratorSubtask {
+                    issue_provider: "jira",
+                    issue_repo: None,
+                    issue_key: "SF-101",
+                    issue_summary: "Backend",
+                    issue_status: Some("To Do"),
+                    issue_priority: None,
+                    issue_type: Some("Sub-task"),
+                    issue_assignee: None,
+                    issue_description: "API",
+                    issue_url: None,
+                },
+            ],
+        )
+        .unwrap();
+
+        assert_eq!(created.status, ORCHESTRATOR_STATUS_ORDERING);
+        assert_eq!(created.subtasks.len(), 2);
+        // No pending subtask returned while still ordering.
+        assert_eq!(find_next_pending_subtask(&conn, created.id).unwrap(), None);
+
+        // AI orders SF-101 before SF-102.
+        let ordered = set_orchestrator_ordered_subtasks(
+            &conn,
+            created.id,
+            &["sf-101".to_string(), "SF-102".to_string()],
+        )
+        .unwrap();
+        assert_eq!(ordered.status, ORCHESTRATOR_STATUS_RUNNING);
+        assert_eq!(ordered.subtasks[0].issue_key, "SF-101");
+        assert_eq!(ordered.subtasks[0].position, 0);
+        assert_eq!(ordered.subtasks[1].issue_key, "SF-102");
+        assert_eq!(ordered.subtasks[1].position, 1);
+
+        let next = find_next_pending_subtask(&conn, created.id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(next.issue_key, "SF-101");
+
+        // Spawn SF-101.
+        let t1 = seed_task(&conn, project_id, "SF-101");
+        let after_start_1 = mark_subtask_running(&conn, next.id, t1).unwrap();
+        assert_eq!(after_start_1.subtasks[0].status, SUBTASK_STATUS_RUNNING);
+        assert_eq!(after_start_1.subtasks[0].task_id, Some(t1));
+        // While SF-101 is running, SF-102 must NOT be eligible.
+        assert_eq!(find_next_pending_subtask(&conn, created.id).unwrap(), None);
+
+        // SF-101 fails -> orchestrator pauses.
+        let fail_res = sync_orchestrator_for_task(
+            &conn,
+            t1,
+            TaskExecutionState::Failed("test failure".to_string()),
+        )
+        .unwrap()
+        .unwrap();
+        assert!(!fail_res.should_spawn_next);
+        assert_eq!(fail_res.orchestrator.status, ORCHESTRATOR_STATUS_PAUSED);
+        assert_eq!(
+            fail_res.orchestrator.subtasks[0].status,
+            SUBTASK_STATUS_FAILED
+        );
+        assert_eq!(
+            fail_res.orchestrator.subtasks[0].error.as_deref(),
+            Some("test failure")
+        );
+        assert_eq!(find_next_pending_subtask(&conn, created.id).unwrap(), None);
+
+        // User retries & fixes SF-101 -> Running then Completed -> should_spawn_next = true.
+        let retry_res = sync_orchestrator_for_task(&conn, t1, TaskExecutionState::Running)
+            .unwrap()
+            .unwrap();
+        assert_eq!(retry_res.orchestrator.status, ORCHESTRATOR_STATUS_RUNNING);
+        assert_eq!(
+            retry_res.orchestrator.subtasks[0].status,
+            SUBTASK_STATUS_RUNNING
+        );
+
+        let complete_1 = sync_orchestrator_for_task(&conn, t1, TaskExecutionState::Completed)
+            .unwrap()
+            .unwrap();
+        assert!(complete_1.should_spawn_next);
+        assert_eq!(
+            complete_1.orchestrator.subtasks[0].status,
+            SUBTASK_STATUS_COMPLETED
+        );
+
+        // Now SF-102 is eligible.
+        let next_2 = find_next_pending_subtask(&conn, created.id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(next_2.issue_key, "SF-102");
+        let t2 = seed_task(&conn, project_id, "SF-102");
+        mark_subtask_running(&conn, next_2.id, t2).unwrap();
+
+        let complete_2 = sync_orchestrator_for_task(&conn, t2, TaskExecutionState::Completed)
+            .unwrap()
+            .unwrap();
+        assert!(!complete_2.should_spawn_next);
+        assert_eq!(
+            complete_2.orchestrator.status,
+            ORCHESTRATOR_STATUS_COMPLETED
+        );
+
+        // Archiving t1 leaves orchestrator active until t2 is also archived.
+        archive_task(&conn, t1).unwrap();
+        let arch_1 = sync_orchestrator_for_task(&conn, t1, TaskExecutionState::Archived)
+            .unwrap()
+            .unwrap();
+        assert_eq!(arch_1.orchestrator.archived_at, None);
+        assert_eq!(
+            arch_1.orchestrator.subtasks[0].status,
+            SUBTASK_STATUS_ARCHIVED
+        );
+        assert_eq!(list_orchestrators(&conn, false).unwrap().len(), 1);
+
+        // Archiving t2 archives the orchestrator automatically and removes it from active list.
+        archive_task(&conn, t2).unwrap();
+        let arch_2 = sync_orchestrator_for_task(&conn, t2, TaskExecutionState::Archived)
+            .unwrap()
+            .unwrap();
+        assert_eq!(arch_2.orchestrator.status, ORCHESTRATOR_STATUS_ARCHIVED);
+        assert!(arch_2.orchestrator.archived_at.is_some());
+        assert_eq!(list_orchestrators(&conn, false).unwrap().len(), 0);
+        assert_eq!(list_orchestrators(&conn, true).unwrap().len(), 1);
+
+        // Verify reconcile_interrupted_orchestrators handles running/ordering cleanly.
+        let second = create_orchestrator(
+            &conn,
+            &NewOrchestrator {
+                project_id,
+                workflow_id,
+                agent_id: "claude",
+                agent_model: "sonnet",
+                issue_provider: "jira",
+                issue_repo: None,
+                parent_issue_key: "SF-200",
+                parent_issue_summary: "Second",
+                parent_issue_status: None,
+                parent_issue_priority: None,
+                parent_issue_type: None,
+                parent_issue_assignee: None,
+                parent_issue_description: "",
+                parent_issue_url: None,
+            },
+            &[NewOrchestratorSubtask {
+                issue_provider: "jira",
+                issue_repo: None,
+                issue_key: "SF-201",
+                issue_summary: "Sub",
+                issue_status: None,
+                issue_priority: None,
+                issue_type: None,
+                issue_assignee: None,
+                issue_description: "",
+                issue_url: None,
+            }],
+        )
+        .unwrap();
+        assert_eq!(reconcile_interrupted_orchestrators(&mut conn).unwrap(), 1);
+        let reconciled = get_orchestrator(&conn, second.id).unwrap().unwrap();
+        assert_eq!(reconciled.status, ORCHESTRATOR_STATUS_FAILED);
+    }
+
+    #[test]
+    fn reset_failed_subtask_for_retry_and_delete_archived_task_preserve_invariants() {
+        let conn = Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+        let (project_id, workflow_id) = seed_project_and_workflow(&conn);
+
+        let created = create_orchestrator(
+            &conn,
+            &NewOrchestrator {
+                project_id,
+                workflow_id,
+                agent_id: "claude",
+                agent_model: "sonnet",
+                issue_provider: "jira",
+                issue_repo: None,
+                parent_issue_key: "SF-300",
+                parent_issue_summary: "Retry & Delete invariants",
+                parent_issue_status: None,
+                parent_issue_priority: None,
+                parent_issue_type: None,
+                parent_issue_assignee: None,
+                parent_issue_description: "",
+                parent_issue_url: None,
+            },
+            &[NewOrchestratorSubtask {
+                issue_provider: "jira",
+                issue_repo: None,
+                issue_key: "SF-301",
+                issue_summary: "Subtask 1",
+                issue_status: None,
+                issue_priority: None,
+                issue_type: None,
+                issue_assignee: None,
+                issue_description: "",
+                issue_url: None,
+            }],
+        )
+        .unwrap();
+
+        let sub_id = created.subtasks[0].id;
+        let paused = mark_subtask_failed_and_pause(&conn, sub_id, "worktree failed").unwrap();
+        assert_eq!(paused.status, ORCHESTRATOR_STATUS_PAUSED);
+        assert_eq!(paused.subtasks[0].status, SUBTASK_STATUS_FAILED);
+
+        let retried = reset_failed_subtask_for_retry(&conn, created.id, sub_id).unwrap();
+        assert_eq!(retried.status, ORCHESTRATOR_STATUS_RUNNING);
+        assert_eq!(retried.error, None);
+        assert_eq!(retried.subtasks[0].status, SUBTASK_STATUS_PENDING);
+        assert_eq!(retried.subtasks[0].error, None);
+
+        // Retrying a non-failed subtask is rejected.
+        assert!(reset_failed_subtask_for_retry(&conn, created.id, sub_id).is_err());
+
+        // Link a task, archive it, then delete it: archived status must remain intact.
+        let t1 = seed_task(&conn, project_id, "SF-301");
+        mark_subtask_running(&conn, sub_id, t1).unwrap();
+        archive_task(&conn, t1).unwrap();
+        let archived = sync_orchestrator_for_task(&conn, t1, TaskExecutionState::Archived)
+            .unwrap()
+            .unwrap();
+        assert_eq!(archived.orchestrator.status, ORCHESTRATOR_STATUS_ARCHIVED);
+
+        let after_del = sync_orchestrator_for_task(&conn, t1, TaskExecutionState::Deleted)
+            .unwrap()
+            .unwrap();
+        assert_eq!(after_del.orchestrator.status, ORCHESTRATOR_STATUS_ARCHIVED);
+        assert_eq!(
+            after_del.orchestrator.subtasks[0].status,
+            SUBTASK_STATUS_ARCHIVED
+        );
+        assert_eq!(after_del.orchestrator.subtasks[0].task_id, None);
+    }
+}

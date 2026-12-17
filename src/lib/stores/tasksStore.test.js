@@ -38,6 +38,7 @@ const eventsApiMock = vi.hoisted(() => {
     onPrPollStatus: register("pr-poll-status"),
     onPrUpdated: register("pr-updated"),
     onTaskAgentTerminal: register("task-agent-terminal"),
+    onTaskCreated: register("task-created"),
     onTaskPrUpdated: register("task-pr-updated"),
     onTaskStepLog: register("task-step-log"),
     onTaskStepUpdated: register("task-step-updated"),
@@ -58,6 +59,7 @@ vi.mock("../api/events.js", () => ({
   onPrPollStatus: eventsApiMock.onPrPollStatus,
   onPrUpdated: eventsApiMock.onPrUpdated,
   onTaskAgentTerminal: eventsApiMock.onTaskAgentTerminal,
+  onTaskCreated: eventsApiMock.onTaskCreated,
   onTaskPrUpdated: eventsApiMock.onTaskPrUpdated,
   onTaskStepLog: eventsApiMock.onTaskStepLog,
   onTaskStepUpdated: eventsApiMock.onTaskStepUpdated,
@@ -212,7 +214,7 @@ describe("tasksStore", () => {
     expect(onRefreshTaskGitInfo).toHaveBeenCalledTimes(2);
 
     dispose();
-    expect(eventsApiMock.unsubs).toHaveLength(8);
+    expect(eventsApiMock.unsubs).toHaveLength(9);
     for (const unsub of eventsApiMock.unsubs) {
       expect(unsub).toHaveBeenCalledTimes(1);
     }

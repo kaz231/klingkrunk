@@ -11,6 +11,9 @@ import { ProjectName } from "../projectName.js";
  * @property {string | null} [jira_jql]
  * @property {string | null} github_connector_id
  * @property {string | null} slack_connector_id
+ * @property {string} [orchestrator_agent_id]
+ * @property {string} [orchestrator_model]
+ * @property {number | null} [orchestrator_workflow_id]
  * @property {string} updated_at
  * @property {string} created_at
  */
@@ -306,6 +309,23 @@ export function setProjectSlackAccount(projectId, connectorId = null) {
   return invoke("set_project_slack_account", {
     projectId,
     connectorId: connectorId || null,
+  });
+}
+
+/**
+ * @param {number} projectId
+ * @param {{ agentId: string, model: string, workflowId: number | null }} settings
+ * @returns {Promise<Project>}
+ */
+export function setProjectOrchestratorSettings(
+  projectId,
+  { agentId, model, workflowId },
+) {
+  return invoke("set_project_orchestrator_settings", {
+    projectId,
+    agentId: typeof agentId === "string" ? agentId.trim() : "",
+    model: typeof model === "string" ? model.trim() : "",
+    workflowId: workflowId ?? null,
   });
 }
 

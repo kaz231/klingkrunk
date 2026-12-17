@@ -3,6 +3,7 @@
 export const APP_VIEW = Object.freeze({
   TASK: "task",
   PROJECTS: "projects",
+  ORCHESTRATOR: "orchestrator",
   ISSUE_SPECS: "issue-specs",
   PERSONAS: "personas",
   ISSUES: "issues",

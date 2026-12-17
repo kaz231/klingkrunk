@@ -36,6 +36,7 @@ const mockListAtlassianProjects = vi.fn();
 const mockListAtlassianIssueTypes = vi.fn();
 const mockDetectCodingAgents = vi.fn();
 const mockListCodingAgentModels = vi.fn();
+const mockListProjectWorkflows = vi.fn();
 const mockDetectProjectGithubRepo = vi.fn();
 const mockOpenProjectInVscode = vi.fn();
 const mockIsVscodeAvailable = vi.fn();
@@ -53,6 +54,7 @@ vi.mock("./api/issueSpecs.js", () => ({
 vi.mock("./api/workflows.js", () => ({
   detectCodingAgents: (...args) => mockDetectCodingAgents(...args),
   listCodingAgentModels: (...args) => mockListCodingAgentModels(...args),
+  listProjectWorkflows: (...args) => mockListProjectWorkflows(...args),
 }));
 
 vi.mock("./api/projects.js", () => ({
@@ -2782,5 +2784,75 @@ describe("ProjectPage.svelte", () => {
     await rerender({ project: null });
     expect(nameInput.hasAttribute("disabled")).toBe(true);
     expect(saveBtn.hasAttribute("disabled")).toBe(true);
+  });
+
+  it("renders orchestrator settings with defaults, loads project workflows, and persists changes", async () => {
+    mockListProjectWorkflows.mockResolvedValue([
+      { id: 10, project_id: 1, name: "Implement", is_default: true },
+      { id: 11, project_id: 1, name: "Quick Fix", is_default: false },
+    ]);
+    const onUpdateOrchestratorSettings = vi
+      .fn()
+      .mockImplementation(async (projectId, next) => ({
+        ...sampleProject,
+        id: projectId,
+        orchestrator_agent_id: next.agentId,
+        orchestrator_model: next.model,
+        orchestrator_workflow_id: next.workflowId,
+      }));
+
+    const terminalsStore = createTerminalsStore();
+    terminalsStore.selectProjectTab(sampleProject.id, PROJECT_SETTINGS_TAB_ID);
+
+    render(ProjectPage, {
+      props: {
+        project: {
+          ...sampleProject,
+          orchestrator_agent_id: "claude",
+          orchestrator_model: "sonnet",
+          orchestrator_workflow_id: 10,
+        },
+        gitInfo: { is_repo: true, branch: "main", is_detached: false },
+        onUpdateOrchestratorSettings,
+      },
+      context: new Map([[TERMINALS_CONTEXT_KEY, terminalsStore]]),
+    });
+
+    const panel = screen.getByTestId("project-settings-panel");
+    const section = within(panel).getByTestId(
+      "project-settings-orchestrator-section",
+    );
+    const modelSelect = within(section).getByTestId(
+      "project-settings-orchestrator-model",
+    );
+    const workflowSelect = within(section).getByTestId(
+      "project-settings-orchestrator-workflow",
+    );
+
+    await waitFor(() => {
+      expect(mockListProjectWorkflows).toHaveBeenCalledWith(sampleProject.id);
+      expect(workflowSelect.value).toBe("10");
+    });
+    expect(modelSelect.value).toBe("claude:sonnet");
+
+    await fireEvent.change(modelSelect, { target: { value: "claude:opus" } });
+    expect(onUpdateOrchestratorSettings).toHaveBeenCalledWith(
+      sampleProject.id,
+      {
+        agentId: "claude",
+        model: "opus",
+        workflowId: 10,
+      },
+    );
+
+    await fireEvent.change(workflowSelect, { target: { value: "11" } });
+    expect(onUpdateOrchestratorSettings).toHaveBeenCalledWith(
+      sampleProject.id,
+      {
+        agentId: "claude",
+        model: "sonnet",
+        workflowId: 11,
+      },
+    );
   });
 });
