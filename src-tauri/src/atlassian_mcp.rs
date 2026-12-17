@@ -179,6 +179,10 @@ pub struct JiraIssueSummary {
     pub assignee: Option<String>,
     pub updated: Option<String>,
     pub url: Option<String>,
+    #[serde(default)]
+    pub parent_key: Option<String>,
+    #[serde(default)]
+    pub is_subtask: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -862,6 +866,19 @@ pub fn parse_issue_summary_list(val: &Value, tenant_url: Option<&str>) -> Vec<Ji
             let assignee = str_field(fields, &["assignee", "assigneeName"]);
             let updated = str_field(fields, &["updated", "updatedAt"]);
             let url = issue_browse_url(tenant_url, &key, str_field(item, &["url", "webUrl"]));
+            let parent_key = fields
+                .get("parent")
+                .and_then(|parent| parent.get("key"))
+                .and_then(|value| value.as_str())
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(String::from);
+            let is_subtask = fields
+                .get("issuetype")
+                .or_else(|| fields.get("issueType"))
+                .and_then(|issue_type_val| issue_type_val.get("subtask"))
+                .and_then(|value| value.as_bool())
+                .unwrap_or(false);
 
             Some(JiraIssueSummary {
                 key,
@@ -872,6 +889,8 @@ pub fn parse_issue_summary_list(val: &Value, tenant_url: Option<&str>) -> Vec<Ji
                 assignee,
                 updated,
                 url,
+                parent_key,
+                is_subtask,
             })
         })
         .collect()
@@ -2781,6 +2800,71 @@ mod tests {
         assert_eq!(detail.labels, vec!["mcp", "jira"]);
         assert_eq!(detail.comments.len(), 1);
         assert_eq!(detail.comments[0].body, "Looks good!");
+    }
+
+    #[test]
+    fn test_parse_issue_summary_parent_subtask_and_backward_compat_deserialization() {
+        let payload = json!({
+            "issues": [
+                {
+                    "key": "SF-101",
+                    "fields": {
+                        "summary": "Parent story",
+                        "status": { "name": "In Progress" },
+                        "issuetype": { "name": "Story", "subtask": false },
+                        "parent": { "key": "SF-1" }
+                    }
+                },
+                {
+                    "key": "SF-102",
+                    "fields": {
+                        "summary": "Child sub-task",
+                        "status": { "name": "To Do" },
+                        "issuetype": { "name": "Sub-task", "subtask": true },
+                        "parent": { "key": " SF-101 " }
+                    }
+                },
+                {
+                    "key": "SF-103",
+                    "fields": {
+                        "summary": "Sub-task with blank parent",
+                        "issuetype": { "name": "Sub-task", "subtask": true },
+                        "parent": { "key": "   " }
+                    }
+                }
+            ]
+        });
+
+        let list = parse_issue_summary_list(&payload, Some("https://acme.atlassian.net"));
+        assert_eq!(list.len(), 3);
+
+        assert_eq!(list[0].key, "SF-101");
+        assert_eq!(list[0].parent_key.as_deref(), Some("SF-1"));
+        assert!(!list[0].is_subtask);
+
+        assert_eq!(list[1].key, "SF-102");
+        assert_eq!(list[1].parent_key.as_deref(), Some("SF-101"));
+        assert!(list[1].is_subtask);
+
+        assert_eq!(list[2].key, "SF-103");
+        assert_eq!(list[2].parent_key, None);
+        assert!(list[2].is_subtask);
+
+        // Existing serialized payload without parent_key / is_subtask deserializes with defaults
+        let legacy_json = r#"{
+            "key": "SF-99",
+            "summary": "Legacy issue",
+            "status": "Open",
+            "priority": null,
+            "issue_type": "Task",
+            "assignee": null,
+            "updated": null,
+            "url": null
+        }"#;
+        let deserialized: JiraIssueSummary = serde_json::from_str(legacy_json).unwrap();
+        assert_eq!(deserialized.key, "SF-99");
+        assert_eq!(deserialized.parent_key, None);
+        assert!(!deserialized.is_subtask);
     }
 
     #[test]

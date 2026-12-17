@@ -882,6 +882,163 @@ test.describe("Tier 1 — F2 Projects Management Core Flows", () => {
       }),
     ).toBeVisible();
   });
+
+  test("T1.6 Project Issues tab groups sub-tasks under parent issues, expands on row click, and runs workflow on sub-task", async ({
+    app,
+  }) => {
+    const parentIssue = createJiraIssue({
+      key: "SF-300",
+      summary: "Parent story with sub-tasks",
+      status: "In Progress",
+      issue_type: "Story",
+      url: "https://acme.atlassian.net/browse/SF-300",
+      parent_key: null,
+      is_subtask: false,
+    });
+    const childOne = createJiraIssue({
+      key: "SF-301",
+      summary: "First child sub-task",
+      status: "To Do",
+      issue_type: "Sub-task",
+      url: "https://acme.atlassian.net/browse/SF-301",
+      parent_key: "SF-300",
+      is_subtask: true,
+    });
+    const childTwo = createJiraIssue({
+      key: "SF-302",
+      summary: "Second child sub-task",
+      status: "To Do",
+      issue_type: "Sub-task",
+      url: "https://acme.atlassian.net/browse/SF-302",
+      parent_key: "SF-300",
+      is_subtask: true,
+    });
+    const standaloneIssue = createJiraIssue({
+      key: "SF-310",
+      summary: "Standalone parent without sub-tasks",
+      status: "To Do",
+      issue_type: "Task",
+      url: "https://acme.atlassian.net/browse/SF-310",
+      parent_key: null,
+      is_subtask: false,
+    });
+    const orphanSubtask = createJiraIssue({
+      key: "SF-320",
+      summary: "Orphan sub-task without parent in list",
+      status: "To Do",
+      issue_type: "Sub-task",
+      url: "https://acme.atlassian.net/browse/SF-320",
+      parent_key: "SF-999",
+      is_subtask: true,
+    });
+
+    const existingParentTask = createTask({
+      id: 20,
+      project_id: 1,
+      issue_provider: "jira",
+      issue_key: "SF-300",
+      issue_summary: "Parent story with sub-tasks",
+    });
+
+    await app.boot(
+      createPopulatedSeed({
+        projects: [
+          createProject({
+            id: 1,
+            name: "klingkrunk",
+            issue_source: "jira",
+          }),
+        ],
+        tasks: [existingParentTask],
+        stepsByTask: { 20: createTaskSteps(20) },
+        atlassianStatus: createAtlassianStatus({ status: "connected" }),
+        jiraIssues: [
+          parentIssue,
+          childOne,
+          childTwo,
+          standaloneIssue,
+          orphanSubtask,
+        ],
+      }),
+    );
+
+    await app.sidebar.openProjects();
+    await app.projects.openProject("klingkrunk");
+    await app.projectPage.selectIssues();
+
+    // Collapsed by default: 3 top-level rows (SF-300, SF-310, SF-320); sub-tasks hidden
+    await expect(app.projectPage.issueItems).toHaveCount(3);
+    await expect(app.projectPage.issueSubtaskLists).toHaveCount(0);
+    await expect(app.projectPage.issueItem("SF-301")).toHaveCount(0);
+
+    // Parent shows sub-task count; standalone and orphan hide count indicator
+    await expect(app.projectPage.issueSubtaskCount("SF-300")).toHaveText("2");
+    await expect(app.projectPage.issueSubtaskCount("SF-310")).toHaveCount(0);
+    await expect(app.projectPage.issueSubtaskCount("SF-320")).toHaveCount(0);
+    await expect(app.projectPage.issueItem("SF-300")).toHaveAttribute(
+      "aria-expanded",
+      "false",
+    );
+
+    // Clicking the parent issue link keeps sub-tasks collapsed
+    await app.projectPage.issueLink("SF-300").click();
+    await expect(app.projectPage.issueItem("SF-300")).toHaveAttribute(
+      "aria-expanded",
+      "false",
+    );
+    await expect(app.projectPage.issueSubtaskLists).toHaveCount(0);
+
+    // Clicking the parent row expands its sub-tasks
+    await app.projectPage.toggleIssueSubtasks("SF-300");
+    await expect(app.projectPage.issueItem("SF-300")).toHaveAttribute(
+      "aria-expanded",
+      "true",
+    );
+    await expect(app.projectPage.issueSubtaskLists).toHaveCount(1);
+    await expect(app.projectPage.issueItems).toHaveCount(5);
+    await expect(app.projectPage.issueItem("SF-301")).toBeVisible();
+    await expect(app.projectPage.issueItem("SF-302")).toBeVisible();
+
+    // Parent keeps Open Workflow action; clicking Run Workflow on expanded sub-task launches task dialog
+    await expect(
+      app.projectPage
+        .issueItem("SF-300")
+        .getByRole("button", { name: "Open Workflow" }),
+    ).toBeVisible();
+    await app.projectPage.runIssueWorkflow("SF-301");
+
+    const dialog = app.createTaskDialog;
+    await expect(dialog.root).toBeVisible();
+    await expect(
+      dialog.root.getByText("SF-301", { exact: true }),
+    ).toBeVisible();
+    await expect(dialog.root.getByText("First child sub-task")).toBeVisible();
+    await dialog.submit();
+    await expect(dialog.root).toBeHidden();
+    await expect(app.pageHeading("First child sub-task")).toBeVisible();
+
+    // Returning to Issues tab keeps list collapsed by default and shows Open Workflow on SF-301 once expanded
+    await app.taskHeader.openProject("klingkrunk");
+    await app.projectPage.selectIssues();
+    await expect(app.projectPage.issueItem("SF-300")).toHaveAttribute(
+      "aria-expanded",
+      "false",
+    );
+    await app.projectPage.toggleIssueSubtasks("SF-300");
+    await expect(
+      app.projectPage
+        .issueItem("SF-301")
+        .getByRole("button", { name: "Open Workflow" }),
+    ).toBeVisible();
+
+    // Clicking parent row again collapses its sub-tasks
+    await app.projectPage.toggleIssueSubtasks("SF-300");
+    await expect(app.projectPage.issueItem("SF-300")).toHaveAttribute(
+      "aria-expanded",
+      "false",
+    );
+    await expect(app.projectPage.issueSubtaskLists).toHaveCount(0);
+  });
 });
 
 test.describe("Tier 2 — F2 Projects Boundary & Error Cases", () => {
