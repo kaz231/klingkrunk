@@ -4,14 +4,20 @@ import {
   agentSupportsSandbox,
   ANTIGRAVITY_PERMISSION_MODES,
   buildAgentModelOptions,
+  buildOrchestratorModelOptions,
   CLAUDE_PERMISSION_MODES,
   CODING_AGENT,
+  decodeOrchestratorModelValue,
+  DEFAULT_ORCHESTRATOR_AGENT_ID,
+  DEFAULT_ORCHESTRATOR_MODEL,
+  encodeOrchestratorModelValue,
   formatAgentLabel,
   getPermissionModesForAgent,
   isAntigravityAgent,
   isClaudeAgent,
   isCodingAgentWithModels,
   loadCodingAgentsAndModels,
+  resolveProjectOrchestratorSettings,
 } from "./codingAgents.js";
 
 describe("codingAgents helpers", () => {
@@ -119,5 +125,51 @@ describe("codingAgents helpers", () => {
       isCancelled: () => true,
     });
     expect(onCancelledAgents).not.toHaveBeenCalled();
+  });
+
+  it("encodes, decodes, and resolves project orchestrator model settings", () => {
+    expect(
+      encodeOrchestratorModelValue(
+        DEFAULT_ORCHESTRATOR_AGENT_ID,
+        DEFAULT_ORCHESTRATOR_MODEL,
+      ),
+    ).toBe("claude:sonnet");
+    expect(encodeOrchestratorModelValue("claude", "")).toBe("");
+    expect(decodeOrchestratorModelValue("claude:opus")).toEqual({
+      agentId: "claude",
+      model: "opus",
+    });
+    expect(decodeOrchestratorModelValue("")).toEqual({
+      agentId: "",
+      model: "",
+    });
+
+    const opts = buildOrchestratorModelOptions(
+      { antigravity: [{ id: "gemini-4", label: "Gemini 4" }] },
+      "claude",
+      "custom-model",
+    );
+    expect(opts.map((o) => o.value)).toContain("claude:sonnet");
+    expect(opts.map((o) => o.value)).toContain("antigravity:gemini-4");
+    expect(opts.map((o) => o.value)).toContain("claude:custom-model");
+
+    expect(resolveProjectOrchestratorSettings({})).toEqual({
+      agentId: "claude",
+      model: "sonnet",
+      modelValue: "claude:sonnet",
+      workflowId: null,
+    });
+    expect(
+      resolveProjectOrchestratorSettings({
+        orchestrator_agent_id: "",
+        orchestrator_model: "",
+        orchestrator_workflow_id: 7,
+      }),
+    ).toEqual({
+      agentId: "",
+      model: "",
+      modelValue: "",
+      workflowId: 7,
+    });
   });
 });

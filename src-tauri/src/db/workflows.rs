@@ -936,6 +936,16 @@ pub fn create_workflow(
     let workflow_id = tx.last_insert_rowid();
     replace_workflow_steps(&tx, workflow_id, &normalized_steps)?;
 
+    if is_default {
+        tx.execute(
+            "UPDATE projects
+             SET orchestrator_workflow_id = ?2
+             WHERE id = ?1 AND orchestrator_workflow_id IS NULL",
+            params![project_id, workflow_id],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+
     let workflow = get_workflow(&tx, workflow_id)
         .map_err(|e| e.to_string())?
         .ok_or_else(|| "Created workflow not found".to_string())?;
@@ -993,6 +1003,16 @@ pub fn update_workflow(
     .map_err(|e| e.to_string())?;
 
     replace_workflow_steps(&tx, workflow_id, &normalized_steps)?;
+
+    if is_default {
+        tx.execute(
+            "UPDATE projects
+             SET orchestrator_workflow_id = ?2
+             WHERE id = ?1 AND orchestrator_workflow_id IS NULL",
+            params![existing.project_id, workflow_id],
+        )
+        .map_err(|e| e.to_string())?;
+    }
 
     let workflow = get_workflow(&tx, workflow_id)
         .map_err(|e| e.to_string())?

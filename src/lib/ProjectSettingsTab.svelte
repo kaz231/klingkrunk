@@ -8,6 +8,11 @@
     BUTTON_VARIANT,
   } from "$lib/ui";
   import {
+    buildOrchestratorModelOptions,
+    decodeOrchestratorModelValue,
+    resolveProjectOrchestratorSettings,
+  } from "./codingAgents.js";
+  import {
     ISSUE_SOURCE_OPTIONS,
     isJiraHosting,
     normalizeIssueSource,
@@ -19,6 +24,8 @@
   const projectNameInputId = `${baseId}-project-name`;
   const issueSourceSelectId = `${baseId}-issue-source`;
   const jiraJqlInputId = `${baseId}-jira-jql`;
+  const orchestratorModelSelectId = `${baseId}-orchestrator-model`;
+  const orchestratorWorkflowSelectId = `${baseId}-orchestrator-workflow`;
   const githubSelectId = `${baseId}-github`;
   const slackSelectId = `${baseId}-slack`;
 
@@ -29,24 +36,32 @@
     jiraJql = typeof project?.jira_jql === "string" ? project.jira_jql : "",
     githubAccounts = [],
     slackAccounts = [],
+    workflows = [],
+    loadingWorkflows = false,
+    agentModels = {},
     savingProjectName = false,
     projectNameError = "",
     savingIssueSource = false,
     issueSourceError = "",
     savingJiraJql = false,
     jiraJqlError = "",
+    savingOrchestratorSettings = false,
+    orchestratorSettingsError = "",
     savingGithub = false,
     savingSlack = false,
     connectorError = "",
     onProjectNameSave,
     onIssueSourceChange,
     onJiraJqlSave,
+    onOrchestratorSettingsChange,
     onAssignGithubAccount,
     onAssignSlackAccount,
     onOpenSettings,
   } = $props();
 
   let issueSourceSelectEl = $state(null);
+  let orchestratorModelSelectEl = $state(null);
+  let orchestratorWorkflowSelectEl = $state(null);
   let githubSelectEl = $state(null);
   let slackSelectEl = $state(null);
   let projectNameDraft = $state("");
@@ -56,6 +71,22 @@
   let lastSyncedProjectId = null;
   let lastSyncedSavedJql = "";
 
+  let orchestratorSettings = $derived(
+    resolveProjectOrchestratorSettings(project),
+  );
+  let orchestratorModelOptions = $derived(
+    buildOrchestratorModelOptions(
+      agentModels,
+      orchestratorSettings.agentId,
+      orchestratorSettings.model,
+    ),
+  );
+  let selectedOrchestratorModel = $derived(orchestratorSettings.modelValue);
+  let selectedOrchestratorWorkflowId = $derived(
+    orchestratorSettings.workflowId != null
+      ? String(orchestratorSettings.workflowId)
+      : "",
+  );
   let selectedGithubId = $derived(project?.github_connector_id ?? "");
   let selectedSlackId = $derived(project?.slack_connector_id ?? "");
   let isJiraProject = $derived(isJiraHosting(issueSource));
@@ -116,6 +147,20 @@
     void connectorError;
     if (slackSelectEl && !savingSlack) {
       slackSelectEl.value = selectedSlackId;
+    }
+  });
+
+  $effect(() => {
+    void orchestratorSettingsError;
+    if (orchestratorModelSelectEl && !savingOrchestratorSettings) {
+      orchestratorModelSelectEl.value = selectedOrchestratorModel;
+    }
+  });
+
+  $effect(() => {
+    void orchestratorSettingsError;
+    if (orchestratorWorkflowSelectEl && !savingOrchestratorSettings) {
+      orchestratorWorkflowSelectEl.value = selectedOrchestratorWorkflowId;
     }
   });
 </script>
@@ -281,6 +326,104 @@
           </form>
         </div>
       {/if}
+    </section>
+
+    <section
+      class="rounded-ui-xl border border-border-subtle bg-surface-subtle p-ui-6"
+      data-testid="project-settings-orchestrator-section"
+    >
+      <h2 class="text-ui-sm font-semibold text-text-strong">Orchestrator</h2>
+      <p class="mt-ui-1 text-ui-xs text-text-muted">
+        Configure the AI model used to order subtasks and the workflow executed
+        sequentially for each subtask.
+      </p>
+
+      {#if orchestratorSettingsError}
+        <Alert
+          variant={ALERT_VARIANT.DANGER}
+          size={ALERT_SIZE.SM}
+          class="mt-ui-4"
+          data-testid="project-settings-orchestrator-error"
+        >
+          {orchestratorSettingsError}
+        </Alert>
+      {/if}
+
+      <div class="mt-ui-5 space-y-ui-4">
+        <div class="flex flex-wrap items-center justify-between gap-ui-3">
+          <label
+            for={orchestratorModelSelectId}
+            class="text-ui-xs font-medium text-text-primary"
+          >
+            AI Model
+          </label>
+          <select
+            bind:this={orchestratorModelSelectEl}
+            id={orchestratorModelSelectId}
+            data-testid="project-settings-orchestrator-model"
+            value={selectedOrchestratorModel}
+            disabled={savingOrchestratorSettings || !project?.id}
+            onchange={(event) => {
+              const { agentId, model } = decodeOrchestratorModelValue(
+                event.currentTarget.value,
+              );
+              onOrchestratorSettingsChange?.({
+                agentId,
+                model,
+                workflowId: orchestratorSettings.workflowId,
+              });
+            }}
+            class="min-w-56 cursor-pointer rounded-ui-md border border-border-default bg-surface-base px-ui-2-5 py-ui-1-5 text-ui-xs text-text-primary transition focus:border-accent-primary focus:ring-2 focus:ring-focus-ring focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {#each orchestratorModelOptions as opt (opt.value)}
+              <option value={opt.value}>{opt.label}</option>
+            {/each}
+          </select>
+        </div>
+
+        <div class="flex flex-wrap items-center justify-between gap-ui-3">
+          <label
+            for={orchestratorWorkflowSelectId}
+            class="text-ui-xs font-medium text-text-primary"
+          >
+            Workflow Type
+          </label>
+          <select
+            bind:this={orchestratorWorkflowSelectEl}
+            id={orchestratorWorkflowSelectId}
+            data-testid="project-settings-orchestrator-workflow"
+            value={selectedOrchestratorWorkflowId}
+            disabled={savingOrchestratorSettings ||
+              loadingWorkflows ||
+              !project?.id}
+            onchange={(event) => {
+              const rawVal = event.currentTarget.value;
+              const nextWorkflowId = rawVal ? Number(rawVal) : null;
+              onOrchestratorSettingsChange?.({
+                agentId: orchestratorSettings.agentId,
+                model: orchestratorSettings.model,
+                workflowId: Number.isFinite(nextWorkflowId)
+                  ? nextWorkflowId
+                  : null,
+              });
+            }}
+            class="min-w-56 cursor-pointer rounded-ui-md border border-border-default bg-surface-base px-ui-2-5 py-ui-1-5 text-ui-xs text-text-primary transition focus:border-accent-primary focus:ring-2 focus:ring-focus-ring focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            <option value="">
+              {loadingWorkflows
+                ? "Loading workflows..."
+                : workflows.length === 0
+                  ? "No workflows configured"
+                  : "None (unassigned)"}
+            </option>
+            {#each workflows as wf (wf.id)}
+              <option value={String(wf.id)}>
+                {wf.name}{wf.is_default ? " (Default)" : ""}
+              </option>
+            {/each}
+          </select>
+        </div>
+      </div>
     </section>
 
     <section

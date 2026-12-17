@@ -204,4 +204,71 @@ describe("Sidebar", () => {
       screen.getByTestId("sidebar-project-item").getAttribute("aria-current"),
     ).toBeNull();
   });
+
+  it("renders active Orchestrators above Projects and removes archived orchestrators", async () => {
+    const onSelectOrchestrator = vi.fn();
+    const activeOrch = {
+      id: 10,
+      parent_issue_key: "SF-300",
+      parent_issue_summary: "Parent Story",
+      status: "running",
+      archived_at: null,
+    };
+    const archivedOrch = {
+      id: 11,
+      parent_issue_key: "SF-301",
+      parent_issue_summary: "Archived Story",
+      status: "archived",
+      archived_at: "2026-12-17T10:00:00Z",
+    };
+
+    const { rerender } = render(Sidebar, {
+      props: {
+        orchestrators: [activeOrch, archivedOrch],
+        projects: [makeProject(1, { name: "alpha" })],
+        activeView: APP_VIEW.ORCHESTRATOR,
+        selectedOrchestratorId: 10,
+        onSelectOrchestrator,
+      },
+    });
+
+    const orchSection = screen.getByTestId("sidebar-orchestrators-section");
+    const projectsHeading = screen.getByRole("heading", { name: "Projects" });
+    expect(
+      Boolean(
+        orchSection.compareDocumentPosition(projectsHeading) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+      ),
+    ).toBe(true);
+
+    expect(
+      screen.getByTestId("active-orchestrators-count").textContent?.trim(),
+    ).toBe("1");
+    const items = screen.getAllByTestId("sidebar-orchestrator-item");
+    expect(items).toHaveLength(1);
+    expect(items[0].getAttribute("aria-current")).toBe("page");
+    expect(items[0].textContent).toContain("SF-300");
+
+    await fireEvent.click(items[0]);
+    expect(onSelectOrchestrator).toHaveBeenCalledWith(10);
+
+    await rerender({
+      orchestrators: [
+        {
+          ...activeOrch,
+          status: "archived",
+          archived_at: "2026-12-17T12:00:00Z",
+        },
+      ],
+      projects: [makeProject(1, { name: "alpha" })],
+      activeView: APP_VIEW.ORCHESTRATOR,
+      selectedOrchestratorId: 10,
+      onSelectOrchestrator,
+    });
+
+    expect(
+      screen.getByTestId("active-orchestrators-count").textContent?.trim(),
+    ).toBe("0");
+    expect(screen.queryByTestId("sidebar-orchestrator-item")).toBeNull();
+  });
 });

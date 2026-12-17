@@ -374,3 +374,21 @@ export function onAgentApprovalRequired(handler, options) {
 export function onAgentApprovalResolved(handler, options) {
   return subscribe("agent://approval-resolved", handler, options);
 }
+
+/**
+ * @param {EventPayloadHandler<import("./orchestrators.js").Orchestrator>} handler
+ * @param {SubscribeOptions} [options]
+ * @returns {() => void}
+ */
+export function onOrchestratorUpdated(handler, options) {
+  return subscribe("orchestrator-updated", handler, options);
+}
+
+/**
+ * @param {EventPayloadHandler<import("./tasks.js").Task>} handler
+ * @param {SubscribeOptions} [options]
+ * @returns {() => void}
+ */
+export function onTaskCreated(handler, options) {
+  return subscribe("task-created", handler, options);
+}

@@ -200,3 +200,119 @@ export function formatAgentLabel(agentId) {
   if (isAntigravityAgent(agentId)) return "Antigravity";
   return String(agentId ?? "");
 }
+
+export const DEFAULT_ORCHESTRATOR_AGENT_ID = CODING_AGENT.CLAUDE;
+export const DEFAULT_ORCHESTRATOR_MODEL = "sonnet";
+
+/**
+ * Encodes an `(agentId, model)` pair into a single select value (`"agent:model"`),
+ * or `""` when either part is empty.
+ *
+ * @param {string | null | undefined} agentId
+ * @param {string | null | undefined} model
+ * @returns {string}
+ */
+export function encodeOrchestratorModelValue(agentId, model) {
+  const a = typeof agentId === "string" ? agentId.trim() : "";
+  const m = typeof model === "string" ? model.trim() : "";
+  if (!a || !m) return "";
+  return `${a}:${m}`;
+}
+
+/**
+ * Decodes an orchestrator model select value (`"agent:model"`) back into `{ agentId, model }`.
+ *
+ * @param {string | null | undefined} value
+ * @returns {{ agentId: string, model: string }}
+ */
+export function decodeOrchestratorModelValue(value) {
+  const raw = typeof value === "string" ? value.trim() : "";
+  const colonIdx = raw.indexOf(":");
+  if (colonIdx <= 0 || colonIdx === raw.length - 1) {
+    return { agentId: "", model: "" };
+  }
+  return {
+    agentId: raw.slice(0, colonIdx).trim(),
+    model: raw.slice(colonIdx + 1).trim(),
+  };
+}
+
+/**
+ * Builds the combined AI model dropdown options for project orchestrator settings.
+ *
+ * @param {Record<string, { id: string, label: string }[]>} [dynamicModelsByAgent]
+ * @param {string | null | undefined} [currentAgentId]
+ * @param {string | null | undefined} [currentModel]
+ * @returns {{ value: string, label: string }[]}
+ */
+export function buildOrchestratorModelOptions(
+  dynamicModelsByAgent = {},
+  currentAgentId = "",
+  currentModel = "",
+) {
+  /** @type {{ value: string, label: string }[]} */
+  const options = [
+    { value: "", label: "None (not configured)" },
+    ...CLAUDE_MODELS.filter((m) => m.value).map((m) => ({
+      value: encodeOrchestratorModelValue(CODING_AGENT.CLAUDE, m.value),
+      label: `${formatAgentLabel(CODING_AGENT.CLAUDE)} — ${m.label}`,
+    })),
+    ...(dynamicModelsByAgent?.[CODING_AGENT.ANTIGRAVITY] ?? [])
+      .filter((m) => m?.id)
+      .map((m) => ({
+        value: encodeOrchestratorModelValue(CODING_AGENT.ANTIGRAVITY, m.id),
+        label: `${formatAgentLabel(CODING_AGENT.ANTIGRAVITY)} — ${m.label || m.id}`,
+      })),
+  ];
+
+  const currentValue = encodeOrchestratorModelValue(
+    currentAgentId,
+    currentModel,
+  );
+  if (currentValue && !options.some((opt) => opt.value === currentValue)) {
+    options.push({
+      value: currentValue,
+      label: `${formatAgentLabel(currentAgentId)} — ${currentModel}`,
+    });
+  }
+
+  return options;
+}
+
+/**
+ * Resolves the persisted orchestrator AI model & workflow values for a project,
+ * falling back to project defaults when fields are undefined on older records.
+ *
+ * @param {{
+ *   orchestrator_agent_id?: string | null,
+ *   orchestrator_model?: string | null,
+ *   orchestrator_workflow_id?: number | null,
+ * } | null | undefined} project
+ * @returns {{ agentId: string, model: string, modelValue: string, workflowId: number | null }}
+ */
+export function resolveProjectOrchestratorSettings(project) {
+  const hasAgentField =
+    project != null &&
+    Object.prototype.hasOwnProperty.call(project, "orchestrator_agent_id");
+  const hasModelField =
+    project != null &&
+    Object.prototype.hasOwnProperty.call(project, "orchestrator_model");
+
+  const agentId = hasAgentField
+    ? String(project?.orchestrator_agent_id ?? "").trim()
+    : DEFAULT_ORCHESTRATOR_AGENT_ID;
+  const model = hasModelField
+    ? String(project?.orchestrator_model ?? "").trim()
+    : DEFAULT_ORCHESTRATOR_MODEL;
+  const workflowId =
+    typeof project?.orchestrator_workflow_id === "number"
+      ? project.orchestrator_workflow_id
+      : null;
+
+  return {
+    agentId,
+    model,
+    modelValue: encodeOrchestratorModelValue(agentId, model),
+    workflowId,
+  };
+}

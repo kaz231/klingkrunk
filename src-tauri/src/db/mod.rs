@@ -1,6 +1,7 @@
 mod blackboard;
 mod connectors;
 mod issue_specs;
+mod orchestrators;
 mod personas;
 mod pr_cache;
 mod projects;
@@ -26,6 +27,19 @@ pub use issue_specs::{
     list_issue_specs, update_issue_spec,
 };
 #[allow(unused_imports)]
+pub use orchestrators::{
+    NewOrchestrator, NewOrchestratorSubtask, ORCHESTRATOR_STATUS_ARCHIVED,
+    ORCHESTRATOR_STATUS_COMPLETED, ORCHESTRATOR_STATUS_FAILED, ORCHESTRATOR_STATUS_ORDERING,
+    ORCHESTRATOR_STATUS_PAUSED, ORCHESTRATOR_STATUS_RUNNING, Orchestrator, OrchestratorStatus,
+    OrchestratorSubtask, OrchestratorSubtaskStatus, OrchestratorSyncResult,
+    SUBTASK_STATUS_ARCHIVED, SUBTASK_STATUS_COMPLETED, SUBTASK_STATUS_FAILED,
+    SUBTASK_STATUS_PENDING, SUBTASK_STATUS_RUNNING, TaskExecutionState, create_orchestrator,
+    find_next_pending_subtask, get_orchestrator, list_orchestrators,
+    mark_orchestrator_ordering_failed, mark_subtask_failed_and_pause, mark_subtask_running,
+    reconcile_interrupted_orchestrators, reset_failed_subtask_for_retry,
+    set_orchestrator_ordered_subtasks, sync_orchestrator_for_task,
+};
+#[allow(unused_imports)]
 pub use personas::{
     Persona, PersonaInput, PersonaName, PersonaPrompt, create_persona, get_persona, list_personas,
     update_persona,
@@ -39,11 +53,12 @@ pub use pr_cache::{
 #[cfg_attr(not(test), allow(unused_imports))]
 pub use projects::add_project;
 pub use projects::{
-    Project, clear_github_connector_from_projects, clear_slack_connector_from_projects,
+    DEFAULT_ORCHESTRATOR_AGENT_ID, DEFAULT_ORCHESTRATOR_MODEL, Project,
+    clear_github_connector_from_projects, clear_slack_connector_from_projects,
     count_projects_using_github_connector, count_projects_using_slack_connector, get_project,
     insert_or_update_project, list_projects, remove_project, rename_project,
     set_project_github_connector, set_project_issue_source, set_project_jira_jql,
-    set_project_slack_connector, validate_project_folder,
+    set_project_orchestrator_settings, set_project_slack_connector, validate_project_folder,
 };
 pub use schema::{configure_connection, init_schema};
 #[allow(unused_imports)]

@@ -230,7 +230,74 @@ pub fn init_schema(conn: &Connection) -> Result<(), rusqlite::Error> {
             prompt TEXT NOT NULL,
             updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
             created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+        );
+
+        CREATE TABLE IF NOT EXISTS orchestrators (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            project_id INTEGER NOT NULL,
+            workflow_id INTEGER,
+            agent_id TEXT NOT NULL,
+            agent_model TEXT NOT NULL,
+            issue_provider TEXT NOT NULL DEFAULT 'jira',
+            issue_repo TEXT,
+            parent_issue_key TEXT NOT NULL,
+            parent_issue_summary TEXT NOT NULL,
+            parent_issue_status TEXT,
+            parent_issue_priority TEXT,
+            parent_issue_type TEXT,
+            parent_issue_assignee TEXT,
+            parent_issue_description TEXT NOT NULL DEFAULT '',
+            parent_issue_url TEXT,
+            status TEXT NOT NULL DEFAULT 'ordering',
+            error TEXT,
+            archived_at TEXT,
+            updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+            created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+            FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
+            FOREIGN KEY (workflow_id) REFERENCES workflows(id) ON DELETE SET NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS orchestrator_subtasks (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            orchestrator_id INTEGER NOT NULL,
+            position INTEGER NOT NULL,
+            issue_provider TEXT NOT NULL DEFAULT 'jira',
+            issue_repo TEXT,
+            issue_key TEXT NOT NULL,
+            issue_summary TEXT NOT NULL,
+            issue_status TEXT,
+            issue_priority TEXT,
+            issue_type TEXT,
+            issue_assignee TEXT,
+            issue_description TEXT NOT NULL DEFAULT '',
+            issue_url TEXT,
+            task_id INTEGER,
+            status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending', 'running', 'failed', 'completed', 'archived')),
+            error TEXT,
+            updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+            created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+            UNIQUE(orchestrator_id, issue_key),
+            FOREIGN KEY (orchestrator_id) REFERENCES orchestrators(id) ON DELETE CASCADE,
+            FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE SET NULL
         );",
+    )?;
+    ensure_column_exists(
+        conn,
+        "projects",
+        "orchestrator_agent_id",
+        "TEXT NOT NULL DEFAULT 'claude'",
+    )?;
+    ensure_column_exists(
+        conn,
+        "projects",
+        "orchestrator_model",
+        "TEXT NOT NULL DEFAULT 'sonnet'",
+    )?;
+    ensure_column_exists(
+        conn,
+        "projects",
+        "orchestrator_workflow_id",
+        "INTEGER REFERENCES workflows(id) ON DELETE SET NULL",
     )?;
     ensure_column_exists(
         conn,
@@ -254,7 +321,11 @@ pub fn init_schema(conn: &Connection) -> Result<(), rusqlite::Error> {
          CREATE INDEX IF NOT EXISTS idx_workflow_steps_workflow_id_order ON workflow_steps(workflow_id, step_order);
          CREATE INDEX IF NOT EXISTS idx_workflow_steps_parent_step_id ON workflow_steps(parent_step_id, step_order);
          CREATE INDEX IF NOT EXISTS idx_connectors_provider ON connectors(provider);
-         CREATE INDEX IF NOT EXISTS idx_issue_specs_project_id ON issue_specs(project_id);",
+         CREATE INDEX IF NOT EXISTS idx_issue_specs_project_id ON issue_specs(project_id);
+         CREATE INDEX IF NOT EXISTS idx_orchestrators_project_id ON orchestrators(project_id);
+         CREATE INDEX IF NOT EXISTS idx_orchestrators_archived_at ON orchestrators(archived_at);
+         CREATE INDEX IF NOT EXISTS idx_orchestrator_subtasks_orchestrator_id_pos ON orchestrator_subtasks(orchestrator_id, position);
+         CREATE INDEX IF NOT EXISTS idx_orchestrator_subtasks_task_id ON orchestrator_subtasks(task_id);",
     )?;
     Ok(())
 }
@@ -810,5 +881,51 @@ mod tests {
         let spec = crate::db::get_issue_spec(&conn, 5).unwrap().unwrap();
         assert!(!spec.split_subtasks);
         assert_eq!(spec.split_prompt, "");
+    }
+
+    #[test]
+    fn init_schema_migrates_legacy_projects_with_orchestrator_defaults_and_creates_orchestrator_indexes()
+     {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE projects (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL,
+                path TEXT NOT NULL UNIQUE,
+                issue_source TEXT NOT NULL DEFAULT 'jira' CHECK(issue_source IN ('jira', 'github')),
+                updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+                created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+            );
+            INSERT INTO projects (id, name, path) VALUES (1, 'legacy', '/tmp/legacy-orch');",
+        )
+        .unwrap();
+
+        init_schema(&conn).unwrap();
+        init_schema(&conn).unwrap();
+
+        let proj = crate::db::get_project(&conn, 1).unwrap().unwrap();
+        assert_eq!(proj.orchestrator_agent_id, "claude");
+        assert_eq!(proj.orchestrator_model, "sonnet");
+        assert_eq!(proj.orchestrator_workflow_id, None);
+
+        let explain = |sql: &str| -> String {
+            conn.query_row(&format!("EXPLAIN QUERY PLAN {sql}"), [], |r| {
+                r.get::<_, String>(3)
+            })
+            .unwrap()
+        };
+        assert!(
+            explain("SELECT id FROM orchestrators WHERE project_id = 1")
+                .contains("idx_orchestrators_project_id")
+        );
+        assert!(
+            explain("SELECT id FROM orchestrators WHERE archived_at IS NULL")
+                .contains("idx_orchestrators_archived_at")
+        );
+        assert!(explain("SELECT id FROM orchestrator_subtasks WHERE orchestrator_id = 1 ORDER BY position ASC").contains("idx_orchestrator_subtasks_orchestrator_id_pos"));
+        assert!(
+            explain("SELECT id FROM orchestrator_subtasks WHERE task_id = 1")
+                .contains("idx_orchestrator_subtasks_task_id")
+        );
     }
 }

@@ -1,5 +1,6 @@
 <script>
   import { onMount } from "svelte";
+  import { buildStartOrchestratorInput } from "./lib/api/orchestrators.js";
   import { openExternalUrl } from "./lib/api/system.js";
   import {
     APP_VIEW,
@@ -48,6 +49,7 @@
   import StatusFooter from "./lib/StatusFooter.svelte";
   import ForceArchiveDialog from "./lib/ForceArchiveDialog.svelte";
   import GithubReconnectDialog from "./lib/GithubReconnectDialog.svelte";
+  import OrchestratorView from "./lib/OrchestratorView.svelte";
 
   const TOAST_KIND = Object.freeze({
     GITHUB_CREDENTIALS_EXPIRED: "github_credentials_expired",
@@ -161,6 +163,28 @@
     );
   }
 
+  function openOrchestratorView(orchestratorId) {
+    if (orchestratorId == null) return;
+    router.navigate(
+      { view: APP_VIEW.ORCHESTRATOR, params: { orchestratorId } },
+      {
+        onCommit: () => {
+          orchestratorsStore.selectOrchestrator(orchestratorId);
+          orchestratorsStore.setErrorMsg("");
+          void orchestratorsStore.ensureLoaded(orchestratorId);
+        },
+      },
+    );
+  }
+
+  async function handleRunOrchestratorForIssue(project, groupedItem) {
+    const payload = buildStartOrchestratorInput(project, groupedItem);
+    const created = await orchestratorsStore.start(payload);
+    if (created?.id != null) {
+      openOrchestratorView(created.id);
+    }
+  }
+
   function showToast(message, type = TOAST_TYPE.SUCCESS, extra = {}) {
     toast = { id: ++toastSeq, message, type, ...extra };
   }
@@ -212,6 +236,7 @@
     terminalsStore,
     approvalsStore,
     issueSpecsStore,
+    orchestratorsStore,
     personasStore,
     projectsStore,
     connectorsStore,
@@ -249,6 +274,15 @@
     }
     if (to.view === APP_VIEW.PERSONAS && from.view !== APP_VIEW.PERSONAS) {
       personasStore.refresh();
+      return;
+    }
+    if (to.view === APP_VIEW.ORCHESTRATOR) {
+      const orchId =
+        to.params.orchestratorId ?? orchestratorsStore.selectedOrchestratorId;
+      if (orchId != null) {
+        orchestratorsStore.selectOrchestrator(orchId);
+        void orchestratorsStore.ensureLoaded(orchId);
+      }
     }
   });
 
@@ -405,14 +439,17 @@
       tasks={tasksStore.tasks}
       stepsByTask={tasksStore.stepsByTask}
       projects={projectsStore.projects}
+      orchestrators={orchestratorsStore.activeOrchestrators}
       inProgressTaskIds={tasksStore.inProgressTaskIds}
       issueSpecsCount={issueSpecsStore.specs.length}
       personasCount={personasStore.personas.length}
       selectedTaskId={tasksStore.selectedTaskId}
       selectedProjectId={selectedSidebarProjectId}
+      selectedOrchestratorId={orchestratorsStore.selectedOrchestratorId}
       {activeView}
       loading={tasksStore.loading}
       onSelectTask={openTaskView}
+      onSelectOrchestrator={openOrchestratorView}
       onSelectProject={openProjectDetail}
       onSelectProjects={openProjectsView}
       onAddProject={handleAddProjectFromSidebar}
@@ -483,6 +520,7 @@
             onRenameProject={projectsStore.handleRenameProject}
             onUpdateIssueSource={projectsStore.handleSetIssueSource}
             onUpdateJiraJql={projectsStore.handleSetJiraJql}
+            onUpdateOrchestratorSettings={projectsStore.handleSetOrchestratorSettings}
             onAssignGithubAccount={projectsStore.handleAssignGithubAccount}
             onAssignSlackAccount={projectsStore.handleAssignSlackAccount}
             onDeleteProject={async (id) => {
@@ -498,6 +536,7 @@
             onPullBranch={projectsStore.pullProjectBranch}
             onOpenTask={openTaskView}
             onRunWorkflowForIssue={openCreateTaskForProjectIssue}
+            onRunOrchestratorForIssue={handleRunOrchestratorForIssue}
             onCreateIssueSpec={(input) => issueSpecsStore.create(input)}
             onUpdateIssueSpec={(id, input) => issueSpecsStore.update(id, input)}
             onDeleteIssueSpec={async (id) => {
@@ -523,6 +562,14 @@
             onOpenProject={(project) => openProjectDetail(project.id)}
           />
         {/if}
+      {:else if activeView === APP_VIEW.ORCHESTRATOR}
+        <OrchestratorView
+          orchestrator={orchestratorsStore.selectedOrchestrator}
+          errorMsg={orchestratorsStore.errorMsg}
+          onOpenTask={openTaskView}
+          onOpenProject={openProjectDetail}
+          onRetrySubtask={orchestratorsStore.retrySubtask}
+        />
       {:else if activeView === APP_VIEW.ISSUE_SPECS}
         <IssueSpecsPanel
           specs={issueSpecsStore.specs}

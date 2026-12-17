@@ -752,4 +752,84 @@ describe("ProjectIssuesTab.svelte", () => {
       "#188",
     ]);
   });
+
+  it("shows Run Orchestrator only for issues with subtasks, invokes callback without toggling expand, and renders errors", async () => {
+    const detectGithubRepo = vi.fn(async () => ["acme", "klingkrunk"]);
+    const loadGithubIssues = vi.fn(async () => [
+      {
+        key: "#200",
+        number: 200,
+        repo: "acme/klingkrunk",
+        summary: "Parent with subtasks",
+        status: "OPEN",
+        assignee: null,
+        labels: [],
+        url: "https://github.com/acme/klingkrunk/issues/200",
+      },
+      {
+        key: "#201",
+        number: 201,
+        repo: "acme/klingkrunk",
+        summary: "Subtask 1",
+        status: "OPEN",
+        assignee: null,
+        labels: [],
+        url: "https://github.com/acme/klingkrunk/issues/201",
+        parent_key: "#200",
+        parent_number: 200,
+      },
+      {
+        key: "#202",
+        number: 202,
+        repo: "acme/klingkrunk",
+        summary: "Standalone issue",
+        status: "OPEN",
+        assignee: null,
+        labels: [],
+        url: "https://github.com/acme/klingkrunk/issues/202",
+      },
+    ]);
+    const onRunOrchestrator = vi.fn();
+
+    const { rerender } = render(ProjectIssuesTab, {
+      props: {
+        project: sampleProject,
+        resolvedGithubAccount: sampleAccount,
+        detectGithubRepo,
+        loadGithubIssues,
+        onRunOrchestrator,
+      },
+    });
+
+    const rows = await screen.findAllByTestId("project-issue-item");
+    expect(rows).toHaveLength(2);
+    const parentRow = rows[0];
+    const standaloneRow = rows[1];
+
+    const orchBtn = within(parentRow).getByTestId(
+      "project-issue-run-orchestrator",
+    );
+    expect(orchBtn.textContent?.trim()).toBe("Run Orchestrator");
+    expect(
+      within(standaloneRow).queryByTestId("project-issue-run-orchestrator"),
+    ).toBeNull();
+
+    await fireEvent.click(orchBtn);
+    expect(onRunOrchestrator).toHaveBeenCalledTimes(1);
+    expect(onRunOrchestrator.mock.calls[0][0].key).toBe("#200");
+    expect(parentRow.getAttribute("aria-expanded")).toBe("false");
+
+    await rerender({
+      project: sampleProject,
+      resolvedGithubAccount: sampleAccount,
+      detectGithubRepo,
+      loadGithubIssues,
+      onRunOrchestrator,
+      orchestratorError:
+        "Project has no valid workflow type configured for the orchestrator.",
+    });
+    expect(
+      screen.getByTestId("project-issues-orchestrator-error").textContent,
+    ).toContain("no valid workflow type");
+  });
 });

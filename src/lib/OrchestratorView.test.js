@@ -1,0 +1,236 @@
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@testing-library/svelte";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import OrchestratorView from "./OrchestratorView.svelte";
+
+function makeOrchestrator(overrides = {}) {
+  return {
+    id: 42,
+    project_id: 1,
+    project_name: "klingkrunk",
+    project_path: "/repos/klingkrunk",
+    workflow_id: 10,
+    workflow_name: "Implement",
+    agent_id: "claude",
+    agent_model: "sonnet",
+    issue_provider: "jira",
+    issue_repo: null,
+    parent_issue_key: "SF-100",
+    parent_issue_summary: "Parent Feature",
+    parent_issue_status: "In Progress",
+    parent_issue_priority: null,
+    parent_issue_type: "Story",
+    parent_issue_assignee: null,
+    parent_issue_description: "Implement end-to-end orchestrator",
+    parent_issue_url: "https://acme.atlassian.net/browse/SF-100",
+    status: "running",
+    error: null,
+    archived_at: null,
+    subtasks: [
+      {
+        id: 1,
+        orchestrator_id: 42,
+        position: 0,
+        issue_provider: "jira",
+        issue_repo: null,
+        issue_key: "SF-101",
+        issue_summary: "Schema migration",
+        issue_status: "Done",
+        issue_priority: null,
+        issue_type: "Sub-task",
+        issue_assignee: null,
+        issue_description: "",
+        issue_url: null,
+        task_id: 1001,
+        status: "archived",
+        error: null,
+        updated_at: "2026-12-17T10:00:00Z",
+        created_at: "2026-12-17T10:00:00Z",
+      },
+      {
+        id: 2,
+        orchestrator_id: 42,
+        position: 1,
+        issue_provider: "jira",
+        issue_repo: null,
+        issue_key: "SF-102",
+        issue_summary: "Backend API",
+        issue_status: "In Progress",
+        issue_priority: null,
+        issue_type: "Sub-task",
+        issue_assignee: null,
+        issue_description: "",
+        issue_url: null,
+        task_id: 1002,
+        status: "completed",
+        error: null,
+        updated_at: "2026-12-17T10:01:00Z",
+        created_at: "2026-12-17T10:01:00Z",
+      },
+      {
+        id: 3,
+        orchestrator_id: 42,
+        position: 2,
+        issue_provider: "jira",
+        issue_repo: null,
+        issue_key: "SF-103",
+        issue_summary: "Frontend UI",
+        issue_status: "In Progress",
+        issue_priority: null,
+        issue_type: "Sub-task",
+        issue_assignee: null,
+        issue_description: "",
+        issue_url: null,
+        task_id: 1003,
+        status: "failed",
+        error: "Lint failed",
+        updated_at: "2026-12-17T10:02:00Z",
+        created_at: "2026-12-17T10:02:00Z",
+      },
+      {
+        id: 4,
+        orchestrator_id: 42,
+        position: 3,
+        issue_provider: "jira",
+        issue_repo: null,
+        issue_key: "SF-104",
+        issue_summary: "Running task",
+        issue_status: "In Progress",
+        issue_priority: null,
+        issue_type: "Sub-task",
+        issue_assignee: null,
+        issue_description: "",
+        issue_url: null,
+        task_id: 1004,
+        status: "running",
+        error: null,
+        updated_at: "2026-12-17T10:03:00Z",
+        created_at: "2026-12-17T10:03:00Z",
+      },
+      {
+        id: 5,
+        orchestrator_id: 42,
+        position: 4,
+        issue_provider: "jira",
+        issue_repo: null,
+        issue_key: "SF-105",
+        issue_summary: "E2E Tests",
+        issue_status: "To Do",
+        issue_priority: null,
+        issue_type: "Sub-task",
+        issue_assignee: null,
+        issue_description: "",
+        issue_url: null,
+        task_id: null,
+        status: "pending",
+        error: null,
+        updated_at: "2026-12-17T10:04:00Z",
+        created_at: "2026-12-17T10:04:00Z",
+      },
+    ],
+    updated_at: "2026-12-17T10:04:00Z",
+    created_at: "2026-12-17T10:00:00Z",
+    ...overrides,
+  };
+}
+
+describe("OrchestratorView", () => {
+  afterEach(() => {
+    cleanup();
+  });
+
+  it("renders parent issue header details, ordered subtasks with all five statuses, and actions", async () => {
+    const onOpenTask = vi.fn();
+    const onOpenProject = vi.fn();
+    const onRetrySubtask = vi.fn().mockResolvedValue(null);
+
+    render(OrchestratorView, {
+      props: {
+        orchestrator: makeOrchestrator({
+          status: "paused",
+          error: "Step 'Lint' failed",
+        }),
+        onOpenTask,
+        onOpenProject,
+        onRetrySubtask,
+      },
+    });
+
+    const header = screen.getByTestId("orchestrator-header");
+    expect(
+      within(header).getByTestId("orchestrator-parent-link").textContent,
+    ).toContain("SF-100");
+    expect(
+      within(header).getByTestId("orchestrator-parent-summary").textContent,
+    ).toContain("Parent Feature");
+    expect(
+      within(header).getByTestId("orchestrator-parent-description").textContent,
+    ).toContain("Implement end-to-end orchestrator");
+    expect(
+      within(header).getByTestId("orchestrator-workflow-name").textContent,
+    ).toContain("Implement");
+    expect(
+      within(header).getByTestId("orchestrator-model-label").textContent,
+    ).toContain("Claude Code (sonnet)");
+
+    expect(
+      screen.getByTestId("orchestrator-paused-banner").textContent,
+    ).toContain("Step 'Lint' failed");
+
+    const rows = screen.getAllByTestId("orchestrator-subtask-item");
+    expect(rows).toHaveLength(5);
+    expect(rows.map((r) => r.getAttribute("data-issue-key"))).toEqual([
+      "SF-101",
+      "SF-102",
+      "SF-103",
+      "SF-104",
+      "SF-105",
+    ]);
+    expect(
+      rows.map((r) =>
+        within(r)
+          .getByTestId("orchestrator-subtask-status")
+          .textContent?.trim(),
+      ),
+    ).toEqual(["archived", "completed", "failed", "running", "pending"]);
+
+    const retryBtn = within(rows[2]).getByTestId("orchestrator-subtask-retry");
+    await fireEvent.click(retryBtn);
+    expect(onRetrySubtask).toHaveBeenCalledWith(42, 3);
+
+    const openWorkflowBtn = within(rows[2]).getByTestId(
+      "orchestrator-subtask-open-workflow",
+    );
+    await fireEvent.click(openWorkflowBtn);
+    expect(onOpenTask).toHaveBeenCalledWith(1003);
+
+    expect(
+      within(rows[4]).queryByTestId("orchestrator-subtask-open-workflow"),
+    ).toBeNull();
+
+    await fireEvent.click(screen.getByTestId("orchestrator-project-link"));
+    expect(onOpenProject).toHaveBeenCalledWith(1);
+  });
+
+  it("renders ordering and archived status banners", () => {
+    const { rerender } = render(OrchestratorView, {
+      props: {
+        orchestrator: makeOrchestrator({ status: "ordering" }),
+      },
+    });
+    expect(screen.getByTestId("orchestrator-ordering-banner")).toBeTruthy();
+
+    rerender({
+      orchestrator: makeOrchestrator({
+        status: "archived",
+        archived_at: "2026-12-17T11:00:00Z",
+      }),
+    });
+    expect(screen.getByTestId("orchestrator-archived-banner")).toBeTruthy();
+  });
+});

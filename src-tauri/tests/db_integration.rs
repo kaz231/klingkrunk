@@ -1111,3 +1111,234 @@ fn startup_reconciliation_clears_in_progress_and_is_idempotent_on_clean_db() {
         klingkrunk_app_lib::db::StartupReconciliationSummary::default()
     );
 }
+
+#[test]
+fn orchestrator_settings_persistence_ordering_sequential_pause_and_auto_archive() {
+    use klingkrunk_app_lib::db::{
+        ORCHESTRATOR_STATUS_ARCHIVED, ORCHESTRATOR_STATUS_COMPLETED, ORCHESTRATOR_STATUS_PAUSED,
+        ORCHESTRATOR_STATUS_RUNNING, SUBTASK_STATUS_ARCHIVED, SUBTASK_STATUS_COMPLETED,
+        SUBTASK_STATUS_FAILED, SUBTASK_STATUS_PENDING, TaskExecutionState, WorkflowStepInput,
+        find_next_pending_subtask, get_orchestrator, get_project, list_orchestrators,
+        mark_subtask_running, reconcile_interrupted_orchestrators,
+        set_orchestrator_ordered_subtasks, set_project_orchestrator_settings,
+        sync_orchestrator_for_task,
+    };
+    use klingkrunk_app_lib::orchestrator::{
+        StartOrchestratorInput, StartOrchestratorSubtaskInput, initialize_orchestrator,
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join("orchestrator.db");
+    let proj_dir = dir.path().join("orch-proj");
+    std::fs::create_dir_all(&proj_dir).unwrap();
+
+    let conn = Connection::open(&db_path).unwrap();
+    init_schema(&conn).unwrap();
+    let proj = add_project(&conn, proj_dir.to_str().unwrap()).unwrap();
+    assert_eq!(proj.orchestrator_agent_id, "claude");
+    assert_eq!(proj.orchestrator_model, "sonnet");
+    assert_eq!(proj.orchestrator_workflow_id, None);
+
+    let wf = create_workflow(
+        &conn,
+        proj.id,
+        "Default Flow",
+        true,
+        "{key}-{title}",
+        None,
+        &[WorkflowStepInput {
+            step_type: "script".to_string(),
+            label: Some("Run".to_string()),
+            command: "echo ok".to_string(),
+            config: None,
+            github_config: None,
+            commit_push_config: None,
+            create_pr_config: None,
+            update_pr_description_config: None,
+            js_script_config: None,
+            js_install_config: None,
+            makefile_config: None,
+            slack_notification: None,
+            issue_update: None,
+            retry_limit: None,
+            failure_sub_workflow: Vec::new(),
+        }],
+    )
+    .unwrap();
+
+    set_project_orchestrator_settings(&conn, proj.id, "claude", "opus", Some(wf.id)).unwrap();
+    drop(conn);
+
+    // Reopen DB and verify settings persisted.
+    let mut reopened = Connection::open(&db_path).unwrap();
+    init_schema(&reopened).unwrap();
+    let reloaded_proj = get_project(&reopened, proj.id).unwrap().unwrap();
+    assert_eq!(reloaded_proj.orchestrator_agent_id, "claude");
+    assert_eq!(reloaded_proj.orchestrator_model, "opus");
+    assert_eq!(reloaded_proj.orchestrator_workflow_id, Some(wf.id));
+
+    let (orch, _) = initialize_orchestrator(
+        &reopened,
+        &StartOrchestratorInput {
+            project_id: proj.id,
+            issue_provider: Some("jira".to_string()),
+            issue_repo: None,
+            key: "SF-500".to_string(),
+            summary: "Epic".to_string(),
+            status: Some("In Progress".to_string()),
+            priority: None,
+            issue_type: Some("Story".to_string()),
+            assignee: None,
+            description: Some("Parent".to_string()),
+            url: None,
+            subtasks: vec![
+                StartOrchestratorSubtaskInput {
+                    issue_provider: None,
+                    issue_repo: None,
+                    key: "SF-502".to_string(),
+                    summary: "UI".to_string(),
+                    status: Some("To Do".to_string()),
+                    priority: None,
+                    issue_type: Some("Sub-task".to_string()),
+                    assignee: None,
+                    description: None,
+                    url: None,
+                },
+                StartOrchestratorSubtaskInput {
+                    issue_provider: None,
+                    issue_repo: None,
+                    key: "SF-501".to_string(),
+                    summary: "DB".to_string(),
+                    status: Some("To Do".to_string()),
+                    priority: None,
+                    issue_type: Some("Sub-task".to_string()),
+                    assignee: None,
+                    description: None,
+                    url: None,
+                },
+            ],
+        },
+    )
+    .unwrap();
+
+    let ordered = set_orchestrator_ordered_subtasks(
+        &reopened,
+        orch.id,
+        &["SF-501".to_string(), "SF-502".to_string()],
+    )
+    .unwrap();
+    assert_eq!(ordered.status, ORCHESTRATOR_STATUS_RUNNING);
+    assert_eq!(ordered.subtasks[0].issue_key, "SF-501");
+    assert_eq!(ordered.subtasks[1].issue_key, "SF-502");
+
+    let first = find_next_pending_subtask(&reopened, orch.id)
+        .unwrap()
+        .unwrap();
+    let t1 = create_task(
+        &reopened,
+        &NewTask {
+            project_id: proj.id,
+            issue_provider: "jira",
+            issue_repo: None,
+            issue_key: "SF-501",
+            issue_summary: "DB",
+            issue_status: None,
+            issue_priority: None,
+            issue_type: None,
+            issue_assignee: None,
+            issue_description: "",
+            issue_url: None,
+            worktree_name: "sf-501",
+            worktree_path: proj_dir.to_str().unwrap(),
+            additional_context: None,
+        },
+    )
+    .unwrap();
+    mark_subtask_running(&reopened, first.id, t1.id).unwrap();
+    assert_eq!(find_next_pending_subtask(&reopened, orch.id).unwrap(), None);
+
+    // Pause on failure.
+    let paused = sync_orchestrator_for_task(
+        &reopened,
+        t1.id,
+        TaskExecutionState::Failed("lint failed".to_string()),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(paused.orchestrator.status, ORCHESTRATOR_STATUS_PAUSED);
+    assert_eq!(
+        paused.orchestrator.subtasks[0].status,
+        SUBTASK_STATUS_FAILED
+    );
+    assert_eq!(
+        paused.orchestrator.subtasks[1].status,
+        SUBTASK_STATUS_PENDING
+    );
+
+    // Resume and complete t1 -> t2 becomes eligible.
+    sync_orchestrator_for_task(&reopened, t1.id, TaskExecutionState::Running).unwrap();
+    let resumed = sync_orchestrator_for_task(&reopened, t1.id, TaskExecutionState::Completed)
+        .unwrap()
+        .unwrap();
+    assert!(resumed.should_spawn_next);
+    assert_eq!(
+        resumed.orchestrator.subtasks[0].status,
+        SUBTASK_STATUS_COMPLETED
+    );
+
+    let second = find_next_pending_subtask(&reopened, orch.id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(second.issue_key, "SF-502");
+    let t2 = create_task(
+        &reopened,
+        &NewTask {
+            project_id: proj.id,
+            issue_provider: "jira",
+            issue_repo: None,
+            issue_key: "SF-502",
+            issue_summary: "UI",
+            issue_status: None,
+            issue_priority: None,
+            issue_type: None,
+            issue_assignee: None,
+            issue_description: "",
+            issue_url: None,
+            worktree_name: "sf-502",
+            worktree_path: proj_dir.to_str().unwrap(),
+            additional_context: None,
+        },
+    )
+    .unwrap();
+    mark_subtask_running(&reopened, second.id, t2.id).unwrap();
+    // Simulate app restart while t2 is running with no in_progress steps -> reconciles to paused/failed.
+    assert_eq!(
+        reconcile_interrupted_orchestrators(&mut reopened).unwrap(),
+        1
+    );
+    let after_restart = get_orchestrator(&reopened, orch.id).unwrap().unwrap();
+    assert_eq!(after_restart.status, ORCHESTRATOR_STATUS_PAUSED);
+    assert_eq!(after_restart.subtasks[1].status, SUBTASK_STATUS_FAILED);
+
+    sync_orchestrator_for_task(&reopened, t2.id, TaskExecutionState::Running).unwrap();
+    let completed = sync_orchestrator_for_task(&reopened, t2.id, TaskExecutionState::Completed)
+        .unwrap()
+        .unwrap();
+    assert_eq!(completed.orchestrator.status, ORCHESTRATOR_STATUS_COMPLETED);
+    assert_eq!(list_orchestrators(&reopened, false).unwrap().len(), 1);
+
+    archive_task(&reopened, t1.id).unwrap();
+    sync_orchestrator_for_task(&reopened, t1.id, TaskExecutionState::Archived).unwrap();
+    assert_eq!(list_orchestrators(&reopened, false).unwrap().len(), 1);
+
+    archive_task(&reopened, t2.id).unwrap();
+    let archived = sync_orchestrator_for_task(&reopened, t2.id, TaskExecutionState::Archived)
+        .unwrap()
+        .unwrap();
+    assert_eq!(archived.orchestrator.status, ORCHESTRATOR_STATUS_ARCHIVED);
+    assert_eq!(
+        archived.orchestrator.subtasks[1].status,
+        SUBTASK_STATUS_ARCHIVED
+    );
+    assert!(list_orchestrators(&reopened, false).unwrap().is_empty());
+}

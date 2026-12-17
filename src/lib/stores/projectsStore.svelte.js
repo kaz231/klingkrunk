@@ -13,6 +13,7 @@ import {
   setProjectGithubAccount,
   setProjectIssueSource,
   setProjectJiraJql,
+  setProjectOrchestratorSettings,
   setProjectSlackAccount,
   switchProjectBranch as switchProjectBranchApi,
 } from "../api/projects.js";
@@ -53,6 +54,7 @@ export function createProjectsStore(deps = {}) {
   const assignSlackSeqByProjectId = Object.create(null);
   const assignIssueSourceSeqByProjectId = Object.create(null);
   const assignJiraJqlSeqByProjectId = Object.create(null);
+  const orchestratorSettingsSeqByProjectId = Object.create(null);
   const renameSeqByProjectId = Object.create(null);
 
   function setProjects(list) {
@@ -589,6 +591,55 @@ export function createProjectsStore(deps = {}) {
     }
   }
 
+  async function handleSetOrchestratorSettings(
+    projectId,
+    { agentId, model, workflowId },
+  ) {
+    if (disposed) return null;
+    const reqEpoch = epoch;
+    const reqSeq = (orchestratorSettingsSeqByProjectId[projectId] =
+      (orchestratorSettingsSeqByProjectId[projectId] ?? 0) + 1);
+    try {
+      const updated = await setProjectOrchestratorSettings(projectId, {
+        agentId,
+        model,
+        workflowId,
+      });
+      if (
+        disposed ||
+        reqEpoch !== epoch ||
+        orchestratorSettingsSeqByProjectId[projectId] !== reqSeq
+      ) {
+        return null;
+      }
+      projectsListReqSeq += 1;
+      projects = projects.map((p) =>
+        p.id === projectId
+          ? {
+              ...p,
+              ...(updated && typeof updated === "object"
+                ? updated
+                : {
+                    orchestrator_agent_id: agentId,
+                    orchestrator_model: model,
+                    orchestrator_workflow_id: workflowId ?? null,
+                  }),
+            }
+          : p,
+      );
+      return updated ?? null;
+    } catch (err) {
+      if (
+        disposed ||
+        reqEpoch !== epoch ||
+        orchestratorSettingsSeqByProjectId[projectId] !== reqSeq
+      ) {
+        return null;
+      }
+      throw err;
+    }
+  }
+
   async function handleRenameProject(projectId, name) {
     if (disposed) return null;
     const reqEpoch = epoch;
@@ -703,6 +754,7 @@ export function createProjectsStore(deps = {}) {
     handleAssignSlackAccount,
     handleSetIssueSource,
     handleSetJiraJql,
+    handleSetOrchestratorSettings,
     handleRenameProject,
     openFolder,
     init,

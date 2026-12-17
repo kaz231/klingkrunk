@@ -51,6 +51,9 @@ export class ProjectPageView {
     );
     this.issuesNoRepo = this.issuesPanel.getByTestId("project-issues-no-repo");
     this.issuesError = this.issuesPanel.getByTestId("project-issues-error");
+    this.issuesOrchestratorError = this.issuesPanel.getByTestId(
+      "project-issues-orchestrator-error",
+    );
     this.specsPanel = this.root.getByTestId("project-specs-panel");
     this.specsList = this.specsPanel.getByTestId("project-specs-list");
     this.specsItems = this.specsPanel.getByTestId("project-spec-item");
@@ -114,6 +117,18 @@ export class ProjectPageView {
     );
     this.jiraJqlError = this.settingsPanel.getByTestId(
       "project-settings-jira-jql-error",
+    );
+    this.orchestratorSettingsSection = this.settingsPanel.getByTestId(
+      "project-settings-orchestrator-section",
+    );
+    this.orchestratorModelSelect = this.settingsPanel.getByTestId(
+      "project-settings-orchestrator-model",
+    );
+    this.orchestratorWorkflowSelect = this.settingsPanel.getByTestId(
+      "project-settings-orchestrator-workflow",
+    );
+    this.orchestratorSettingsError = this.settingsPanel.getByTestId(
+      "project-settings-orchestrator-error",
     );
     this.githubAccountSelect = this.settingsPanel.getByTestId(
       "project-settings-github-select",
@@ -356,6 +371,12 @@ export class ProjectPageView {
 
   issueSubtaskCount(issueKey) {
     return this.issueItem(issueKey).getByTestId("project-issue-subtask-count");
+  }
+
+  issueRunOrchestratorButton(issueKey) {
+    return this.issueItem(issueKey).getByTestId(
+      "project-issue-run-orchestrator",
+    );
   }
 
   async toggleIssueSubtasks(issueKey) {

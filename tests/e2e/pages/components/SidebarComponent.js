@@ -11,6 +11,16 @@ export class SidebarComponent {
       .getByRole("button", { name: "New task", exact: true })
       .first();
 
+    this.orchestratorsSection = this.root.getByTestId(
+      "sidebar-orchestrators-section",
+    );
+    this.activeOrchestratorsCount = this.root.getByTestId(
+      "active-orchestrators-count",
+    );
+    this.orchestratorItems = this.root.getByTestId("sidebar-orchestrator-item");
+    this.projectsSectionHeading = this.root.getByRole("heading", {
+      name: "Projects",
+    });
     this.projectsCount = this.root.getByTestId("projects-count");
     this.addProjectButton = this.root.getByRole("button", {
       name: "Add project",
@@ -46,6 +56,14 @@ export class SidebarComponent {
 
   projectItem(name) {
     return this.projectItems.filter({ hasText: name });
+  }
+
+  orchestratorItem(issueKey) {
+    return this.orchestratorItems.filter({ hasText: issueKey });
+  }
+
+  async selectOrchestrator(issueKey) {
+    await this.orchestratorItem(issueKey).click();
   }
 
   async openNewTask() {
