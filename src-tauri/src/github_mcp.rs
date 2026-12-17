@@ -329,6 +329,10 @@ pub struct GithubIssueSummary {
     pub labels: Vec<String>,
     pub updated: Option<String>,
     pub url: Option<String>,
+    #[serde(default)]
+    pub parent_key: Option<String>,
+    #[serde(default)]
+    pub parent_number: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -2069,6 +2073,8 @@ pub async fn search_github_issues_with_endpoints_and_sink(
                     labels: detail.labels,
                     updated: detail.updated,
                     url: detail.url,
+                    parent_key: None,
+                    parent_number: None,
                 }]);
             }
 
@@ -3234,6 +3240,16 @@ fn parse_github_issue_summary(item: &Value, default_repo: &str) -> Option<Github
         .get("type")
         .and_then(|t| non_empty_str(t.get("name")).or_else(|| t.as_str().map(String::from)))
         .or_else(|| labels.first().cloned());
+    let parent_number = item
+        .get("parent")
+        .and_then(|parent| parent.get("number"))
+        .and_then(|value| value.as_i64())
+        .filter(|&num| num > 0)
+        .or_else(|| {
+            non_empty_str(item.get("parent_issue_url"))
+                .and_then(|parent_url| parse_issue_number_from_url(&parent_url))
+        });
+    let parent_key = parent_number.map(|num| format!("#{num}"));
 
     Some(GithubIssueSummary {
         key: format!("#{number}"),
@@ -3248,6 +3264,8 @@ fn parse_github_issue_summary(item: &Value, default_repo: &str) -> Option<Github
         updated: non_empty_str(item.get("updated_at"))
             .or_else(|| non_empty_str(item.get("updatedAt"))),
         url,
+        parent_key,
+        parent_number,
     })
 }
 
@@ -4807,6 +4825,72 @@ mod tests {
         let multi = parse_github_issue_list(&multi_assignee_payload, "acme/app");
         assert_eq!(multi.len(), 1);
         assert_eq!(multi[0].assignee.as_deref(), Some("alice, octocat"));
+    }
+
+    #[test]
+    fn parses_github_issue_parent_subtask_and_backward_compat_deserialization() {
+        let payload = json!({
+            "items": [
+                {
+                    "number": 10,
+                    "title": "Parent issue",
+                    "state": "open"
+                },
+                {
+                    "number": 11,
+                    "title": "Sub-issue with parent object",
+                    "state": "open",
+                    "parent": { "number": 10, "title": "Parent issue" }
+                },
+                {
+                    "number": 12,
+                    "title": "Sub-issue with parent_issue_url only",
+                    "state": "open",
+                    "parent_issue_url": "https://api.github.com/repos/acme/app/issues/10"
+                },
+                {
+                    "number": 13,
+                    "title": "Sub-issue with web parent_issue_url and invalid parent number",
+                    "state": "open",
+                    "parent": { "number": 0 },
+                    "parent_issue_url": "https://github.com/acme/app/issues/42"
+                }
+            ]
+        });
+
+        let parsed = parse_github_issue_list(&payload, "acme/app");
+        assert_eq!(parsed.len(), 4);
+
+        assert_eq!(parsed[0].parent_number, None);
+        assert_eq!(parsed[0].parent_key, None);
+
+        assert_eq!(parsed[1].parent_number, Some(10));
+        assert_eq!(parsed[1].parent_key.as_deref(), Some("#10"));
+
+        assert_eq!(parsed[2].parent_number, Some(10));
+        assert_eq!(parsed[2].parent_key.as_deref(), Some("#10"));
+
+        assert_eq!(parsed[3].parent_number, Some(42));
+        assert_eq!(parsed[3].parent_key.as_deref(), Some("#42"));
+
+        // Existing serialized payload without parent_key / parent_number deserializes with defaults
+        let legacy_json = r##"{
+            "key": "#99",
+            "number": 99,
+            "repo": "acme/app",
+            "summary": "Legacy issue",
+            "status": "open",
+            "priority": null,
+            "issue_type": null,
+            "assignee": null,
+            "labels": [],
+            "updated": null,
+            "url": null
+        }"##;
+        let deserialized: GithubIssueSummary = serde_json::from_str(legacy_json).unwrap();
+        assert_eq!(deserialized.number, 99);
+        assert_eq!(deserialized.parent_key, None);
+        assert_eq!(deserialized.parent_number, None);
     }
 
     #[test]

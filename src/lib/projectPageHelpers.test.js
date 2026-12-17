@@ -43,6 +43,7 @@ import {
   formatProjectSpecTitle,
   formatPullWarningTooltip,
   formatSlackAccountOptionLabel,
+  groupProjectIssues,
   isIssueAssignedToLogin,
   isOpenGithubIssue,
   normalizeGithubIssueKey,
@@ -1376,6 +1377,8 @@ describe("Jira project JQL composition and issue formatting helpers", () => {
         url: "https://acme.atlassian.net/browse/SF-1",
         issueLinkFallback: null,
         assignee: "Ada Lovelace",
+        parentKey: null,
+        isSubtask: false,
         taskId: 11,
         taskArchived: false,
         issue: {
@@ -1396,6 +1399,8 @@ describe("Jira project JQL composition and issue formatting helpers", () => {
         url: null,
         issueLinkFallback: JIRA_ISSUE_FALLBACK.LINK,
         assignee: null,
+        parentKey: null,
+        isSubtask: false,
         taskId: null,
         taskArchived: false,
         issue: {
@@ -1418,8 +1423,95 @@ describe("Jira project JQL composition and issue formatting helpers", () => {
       url: null,
       issueLinkFallback: JIRA_ISSUE_FALLBACK.LINK,
       assignee: null,
+      parentKey: null,
+      isSubtask: false,
       taskId: null,
     });
+  });
+
+  it("groups Jira and GitHub sub-tasks under matching parents and keeps orphans, stories, and cycles top-level", () => {
+    expect(groupProjectIssues(null)).toEqual([]);
+    expect(groupProjectIssues([])).toEqual([]);
+
+    const jiraPrepared = prepareProjectJiraIssues([
+      {
+        key: "SF-10",
+        summary: "Subtask before parent",
+        parent_key: "sf-1",
+        is_subtask: true,
+      },
+      { key: "SF-0", summary: "Epic", parent_key: null, is_subtask: false },
+      {
+        key: "SF-1",
+        summary: "Story under epic",
+        parent_key: "SF-0",
+        is_subtask: false,
+      },
+      {
+        key: "SF-11",
+        summary: "Second subtask",
+        parent_key: "SF-1",
+        is_subtask: true,
+      },
+      {
+        key: "SF-12",
+        summary: "Orphan subtask",
+        parent_key: "SF-999",
+        is_subtask: true,
+      },
+    ]);
+    const jiraGrouped = groupProjectIssues(jiraPrepared, { isJira: true });
+    expect(jiraGrouped.map((g) => g.key)).toEqual(["SF-0", "SF-1", "SF-12"]);
+    expect(jiraGrouped[0].subtasks).toEqual([]);
+    expect(jiraGrouped[1].subtasks.map((s) => s.key)).toEqual([
+      "SF-10",
+      "SF-11",
+    ]);
+    expect(jiraGrouped[2].subtasks).toEqual([]);
+
+    const ghPrepared = prepareProjectGithubIssues([
+      { key: "#42", number: 42, summary: "Parent", status: "open" },
+      {
+        key: "#43",
+        number: 43,
+        summary: "Child via parent_number",
+        status: "open",
+        parent_number: 42,
+      },
+      {
+        key: "#44",
+        number: 44,
+        summary: "Child via parent_key",
+        status: "open",
+        parent_key: "#42",
+      },
+      {
+        key: "#45",
+        number: 45,
+        summary: "Orphan sub-issue",
+        status: "open",
+        parent_number: 99,
+      },
+      {
+        key: "#46",
+        number: 46,
+        summary: "Self-parent cycle",
+        status: "open",
+        parent_number: 46,
+      },
+    ]);
+    const ghGrouped = groupProjectIssues(ghPrepared);
+    expect(ghGrouped.map((g) => g.key)).toEqual(["#42", "#45", "#46"]);
+    expect(ghGrouped[0].subtasks.map((s) => s.key)).toEqual(["#43", "#44"]);
+    expect(ghGrouped[1].subtasks).toEqual([]);
+    expect(ghGrouped[2].subtasks).toEqual([]);
+
+    // Mutual cycle does not drop items
+    const cyclic = groupProjectIssues([
+      { key: "#1", parentKey: "#2", isSubtask: true },
+      { key: "#2", parentKey: "#1", isSubtask: true },
+    ]);
+    expect(cyclic.map((g) => g.key)).toEqual(["#1", "#2"]);
   });
 });
 

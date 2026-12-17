@@ -38,6 +38,9 @@ export class ProjectPageView {
     this.issuesPanel = this.root.getByTestId("project-issues-panel");
     this.issuesList = this.issuesPanel.getByTestId("project-issues-list");
     this.issueItems = this.issuesPanel.getByTestId("project-issue-item");
+    this.issueSubtaskLists = this.issuesPanel.getByTestId(
+      "project-issue-subtasks",
+    );
     this.issuesAssignedToMeCheckbox = this.issuesPanel.getByRole("checkbox", {
       name: "Assigned to me",
     });
@@ -349,6 +352,14 @@ export class ProjectPageView {
 
   issueLink(issueKey) {
     return this.issueItem(issueKey).getByTestId("project-issue-link");
+  }
+
+  issueSubtaskCount(issueKey) {
+    return this.issueItem(issueKey).getByTestId("project-issue-subtask-count");
+  }
+
+  async toggleIssueSubtasks(issueKey) {
+    await this.issueItem(issueKey).getByTestId("project-issue-title").click();
   }
 
   async openIssueWorkflow(issueKey) {

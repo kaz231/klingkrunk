@@ -394,4 +394,259 @@ describe("ProjectIssuesTab.svelte", () => {
     );
     expect(screen.queryByTestId("project-issues-error")).toBeNull();
   });
+
+  it("groups Jira sub-tasks under parents, keeps orphans top-level, hides zero counts, collapses by default, and supports expand-collapse without hijacking link/workflow clicks", async () => {
+    const onOpenTask = vi.fn();
+    const onRunWorkflow = vi.fn();
+    const jiraIssues = [
+      {
+        key: "SF-1",
+        summary: "Parent story with sub-tasks",
+        status: "In Progress",
+        issue_type: "Story",
+        assignee: "Ada",
+        url: "https://acme.atlassian.net/browse/SF-1",
+        parent_key: "SF-0",
+        is_subtask: false,
+      },
+      {
+        key: "SF-2",
+        summary: "First child sub-task",
+        status: "To Do",
+        issue_type: "Sub-task",
+        assignee: "Grace",
+        url: "https://acme.atlassian.net/browse/SF-2",
+        parent_key: "SF-1",
+        is_subtask: true,
+      },
+      {
+        key: "SF-3",
+        summary: "Second child sub-task",
+        status: "Done",
+        issue_type: "Sub-task",
+        assignee: "Ada",
+        url: null,
+        parent_key: "SF-1",
+        is_subtask: true,
+      },
+      {
+        key: "SF-4",
+        summary: "Standalone issue without sub-tasks",
+        status: "To Do",
+        issue_type: "Task",
+        assignee: null,
+        url: "https://acme.atlassian.net/browse/SF-4",
+        parent_key: null,
+        is_subtask: false,
+      },
+      {
+        key: "SF-5",
+        summary: "Orphan sub-task with missing parent",
+        status: "To Do",
+        issue_type: "Sub-task",
+        assignee: null,
+        url: "https://acme.atlassian.net/browse/SF-5",
+        parent_key: "SF-999",
+        is_subtask: true,
+      },
+    ];
+    const loadJiraIssues = vi.fn(async () => jiraIssues);
+
+    render(ProjectIssuesTab, {
+      props: {
+        project: { ...sampleProject, issue_source: "jira" },
+        tasks: [
+          {
+            id: 501,
+            project_id: 1,
+            issue_provider: "jira",
+            issue_key: "SF-1",
+            archived_at: null,
+          },
+          {
+            id: 502,
+            project_id: 1,
+            issue_provider: "jira",
+            issue_key: "SF-2",
+            archived_at: null,
+          },
+        ],
+        connectorStatus: { status: "connected", tenant_id: "cloud-1" },
+        onOpenTask,
+        onRunWorkflow,
+        loadJiraIssues,
+      },
+    });
+
+    // Total badge counts all 5 issues; initially only 3 top-level rows render (collapsed by default)
+    const countBadge = await screen.findByTestId("project-issues-count");
+    expect(countBadge.textContent?.trim()).toBe("5");
+
+    const initialRows = await screen.findAllByTestId("project-issue-item");
+    expect(initialRows.map((r) => r.getAttribute("data-issue-key"))).toEqual([
+      "SF-1",
+      "SF-4",
+      "SF-5",
+    ]);
+    expect(screen.queryByTestId("project-issue-subtasks")).toBeNull();
+
+    const parentRow = initialRows[0];
+    expect(parentRow.getAttribute("aria-expanded")).toBe("false");
+    expect(
+      within(parentRow).getByTestId("project-issue-expand-icon"),
+    ).toBeTruthy();
+    const subtaskCountBadge = within(parentRow).getByTestId(
+      "project-issue-subtask-count",
+    );
+    expect(subtaskCountBadge.textContent?.trim()).toBe("2");
+    expect(subtaskCountBadge.querySelector("svg")).toBeTruthy();
+
+    // Parent issues with zero grouped sub-tasks hide the count indicator and expand affordance
+    const standaloneRow = initialRows[1];
+    expect(standaloneRow.getAttribute("aria-expanded")).toBeNull();
+    expect(
+      within(standaloneRow).queryByTestId("project-issue-subtask-count"),
+    ).toBeNull();
+    expect(
+      within(standaloneRow).queryByTestId("project-issue-expand-icon"),
+    ).toBeNull();
+
+    // Orphan sub-task renders at top level without count indicator
+    const orphanRow = initialRows[2];
+    expect(
+      within(orphanRow).queryByTestId("project-issue-subtask-count"),
+    ).toBeNull();
+
+    // Clicking the issue link on parent does NOT expand sub-tasks
+    await fireEvent.click(within(parentRow).getByTestId("project-issue-link"));
+    expect(parentRow.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByTestId("project-issue-subtasks")).toBeNull();
+
+    // Clicking Open Workflow on parent invokes onOpenTask and does NOT expand sub-tasks
+    await fireEvent.click(
+      within(parentRow).getByRole("button", { name: "Open Workflow" }),
+    );
+    expect(onOpenTask).toHaveBeenCalledWith(501);
+    expect(parentRow.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByTestId("project-issue-subtasks")).toBeNull();
+
+    // Clicking the parent row expands its sub-tasks
+    await fireEvent.click(within(parentRow).getByTestId("project-issue-title"));
+    expect(parentRow.getAttribute("aria-expanded")).toBe("true");
+    const subtasksList = screen.getByTestId("project-issue-subtasks");
+    const subtaskRows =
+      within(subtasksList).getAllByTestId("project-issue-item");
+    expect(subtaskRows.map((r) => r.getAttribute("data-issue-key"))).toEqual([
+      "SF-2",
+      "SF-3",
+    ]);
+
+    // Expanded sub-tasks keep Open Workflow and Run Workflow actions without collapsing parent
+    await fireEvent.click(
+      within(subtaskRows[0]).getByRole("button", { name: "Open Workflow" }),
+    );
+    expect(onOpenTask).toHaveBeenCalledWith(502);
+    expect(parentRow.getAttribute("aria-expanded")).toBe("true");
+
+    await fireEvent.click(
+      within(subtaskRows[1]).getByRole("button", { name: "Run Workflow" }),
+    );
+    expect(onRunWorkflow).toHaveBeenCalledWith(
+      expect.objectContaining({
+        key: "SF-3",
+        summary: "Second child sub-task",
+      }),
+    );
+    expect(parentRow.getAttribute("aria-expanded")).toBe("true");
+
+    // Clicking the parent row again collapses its sub-tasks
+    await fireEvent.click(parentRow);
+    expect(parentRow.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByTestId("project-issue-subtasks")).toBeNull();
+
+    // Keyboard Enter/Space toggles expansion on the parent row
+    await fireEvent.keyDown(parentRow, { key: "Enter" });
+    expect(parentRow.getAttribute("aria-expanded")).toBe("true");
+    await fireEvent.keyDown(parentRow, { key: " " });
+    expect(parentRow.getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("groups GitHub sub-issues under parents, keeps Run Workflow on parent and sub-task, and promotes orphan when Assigned to me filters out parent", async () => {
+    const onRunWorkflow = vi.fn();
+    const detectGithubRepo = vi.fn(async () => ["acme", "klingkrunk"]);
+    const loadGithubIssues = vi.fn(async () => [
+      {
+        key: "#100",
+        number: 100,
+        repo: "acme/klingkrunk",
+        summary: "Parent GitHub issue",
+        status: "open",
+        assignee: "alice",
+        labels: ["epic"],
+        url: "https://github.com/acme/klingkrunk/issues/100",
+      },
+      {
+        key: "#101",
+        number: 101,
+        repo: "acme/klingkrunk",
+        summary: "Assigned sub-issue",
+        status: "open",
+        assignee: "octocat",
+        labels: ["task"],
+        url: "https://github.com/acme/klingkrunk/issues/101",
+        parent_key: "#100",
+        parent_number: 100,
+      },
+    ]);
+
+    render(ProjectIssuesTab, {
+      props: {
+        project: sampleProject,
+        resolvedGithubAccount: sampleAccount,
+        onRunWorkflow,
+        detectGithubRepo,
+        loadGithubIssues,
+      },
+    });
+
+    const rows = await screen.findAllByTestId("project-issue-item");
+    expect(rows).toHaveLength(1);
+    expect(rows[0].getAttribute("data-issue-key")).toBe("#100");
+    expect(
+      within(rows[0])
+        .getByTestId("project-issue-subtask-count")
+        .textContent?.trim(),
+    ).toBe("1");
+
+    // Clicking Run Workflow on parent invokes handler without expanding sub-tasks
+    await fireEvent.click(
+      within(rows[0]).getByRole("button", { name: "Run Workflow" }),
+    );
+    expect(onRunWorkflow).toHaveBeenCalledWith(
+      expect.objectContaining({ key: "#100" }),
+    );
+    expect(rows[0].getAttribute("aria-expanded")).toBe("false");
+
+    // Expand parent -> sub-issue renders with Run Workflow
+    await fireEvent.click(rows[0]);
+    const subtaskRow = within(
+      screen.getByTestId("project-issue-subtasks"),
+    ).getByTestId("project-issue-item");
+    expect(subtaskRow.getAttribute("data-issue-key")).toBe("#101");
+    await fireEvent.click(
+      within(subtaskRow).getByRole("button", { name: "Run Workflow" }),
+    );
+    expect(onRunWorkflow).toHaveBeenCalledWith(
+      expect.objectContaining({ key: "#101" }),
+    );
+
+    // Filter Assigned to me -> parent #100 filtered out, sub-issue #101 renders top-level
+    await fireEvent.click(screen.getByTestId("project-issues-assigned-to-me"));
+    await waitFor(() => {
+      const filteredRows = screen.getAllByTestId("project-issue-item");
+      expect(filteredRows).toHaveLength(1);
+      expect(filteredRows[0].getAttribute("data-issue-key")).toBe("#101");
+      expect(filteredRows[0].getAttribute("aria-expanded")).toBeNull();
+    });
+  });
 });

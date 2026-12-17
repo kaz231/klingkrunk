@@ -34,6 +34,8 @@ import { invoke } from "@tauri-apps/api/core";
  * @property {string | null} assignee
  * @property {string | null} updated
  * @property {string | null} url
+ * @property {string | null} [parent_key]
+ * @property {boolean} [is_subtask]
  */
 
 /**
@@ -114,6 +116,8 @@ import { invoke } from "@tauri-apps/api/core";
  * @property {string[]} labels
  * @property {string | null} updated
  * @property {string | null} url
+ * @property {string | null} [parent_key]
+ * @property {number | null} [parent_number]
  */
 
 /**

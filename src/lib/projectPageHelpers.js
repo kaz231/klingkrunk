@@ -1286,6 +1286,8 @@ export function findTaskForJiraIssue(tasks, projectId, issue) {
  * @property {string | null} issueLinkFallback
  * @property {string | null} assignee
  * @property {string[]} labels
+ * @property {string | null} parentKey
+ * @property {boolean} isSubtask
  * @property {number | null} taskId
  * @property {boolean} taskArchived
  * @property {import("./api/connectors.js").GithubIssueSummary} issue
@@ -1332,6 +1334,15 @@ export function formatProjectGithubIssueItem(
   });
 
   const hasResolvedKey = Boolean(rawKey || number !== null);
+  const parentNumber =
+    GithubIssue.parseIssueNumber(issue?.parent_number) ??
+    GithubIssue.parseIssueNumber(issue?.parent_key);
+  const rawParentKey =
+    typeof issue?.parent_key === "string" ? issue.parent_key.trim() : "";
+  const parentKey =
+    parentNumber !== null ? `#${parentNumber}` : rawParentKey || null;
+  const isSubtask = parentKey !== null;
+
   const normalizedIssue = {
     ...issue,
     key: hasResolvedKey ? key : "",
@@ -1356,6 +1367,8 @@ export function formatProjectGithubIssueItem(
         ? issue.assignee.trim()
         : null,
     labels: normalizedIssue.labels,
+    parentKey,
+    isSubtask,
     taskId: matchedTask?.id ?? null,
     taskArchived: Boolean(matchedTask?.archived_at),
     issue: normalizedIssue,
@@ -1405,6 +1418,8 @@ export function prepareProjectGithubIssues(
  * @property {string | null} url
  * @property {string | null} issueLinkFallback
  * @property {string | null} assignee
+ * @property {string | null} parentKey
+ * @property {boolean} isSubtask
  * @property {number | null} taskId
  * @property {boolean} taskArchived
  * @property {import("./issueHosting.js").JiraIssue | Record<string, unknown>} issue
@@ -1459,6 +1474,9 @@ export function formatProjectJiraIssueItem(
     url,
   };
 
+  const parentKey = normalizeJiraIssueKey(issue?.parent_key) || null;
+  const isSubtask = Boolean(issue?.is_subtask);
+
   return {
     key,
     summary,
@@ -1466,6 +1484,8 @@ export function formatProjectJiraIssueItem(
     url,
     issueLinkFallback: url ? null : JIRA_ISSUE_FALLBACK.LINK,
     assignee,
+    parentKey,
+    isSubtask,
     taskId: matchedTask?.id ?? null,
     taskArchived: Boolean(matchedTask?.archived_at),
     issue: normalizedIssue,
@@ -1490,6 +1510,105 @@ export function prepareProjectJiraIssues(
   return issues
     .filter((issue) => issue && typeof issue === "object")
     .map((issue) => formatProjectJiraIssueItem(issue, { tasks, projectId }));
+}
+
+/**
+ * Normalizes an issue lookup key for parent-child grouping.
+ * Returns empty string for missing or fallback keys so unrelated items never group together.
+ *
+ * @param {string | null | undefined} rawKey
+ * @param {boolean} isJira
+ * @returns {string}
+ */
+function normalizeGroupingIssueKey(rawKey, isJira) {
+  if (typeof rawKey !== "string") return "";
+  const trimmed = rawKey.trim();
+  if (!trimmed || trimmed === ISSUE_ITEM_FALLBACK.KEY) return "";
+  return isJira ? normalizeJiraIssueKey(trimmed) : trimmed;
+}
+
+/**
+ * Groups sub-tasks under their matching parent issues while keeping orphan
+ * sub-tasks and non-subtask issues at the top level.
+ *
+ * @template {{ key: string, parentKey?: string | null, isSubtask?: boolean }} T
+ * @param {T[] | null | undefined} items
+ * @param {{ isJira?: boolean }} [options]
+ * @returns {Array<T & { subtasks: T[] }>}
+ */
+export function groupProjectIssues(items, { isJira = false } = {}) {
+  if (!Array.isArray(items) || items.length === 0) return [];
+
+  /** @type {Map<string, number>} */
+  const indexByKey = new Map();
+  items.forEach((item, index) => {
+    const k = normalizeGroupingIssueKey(item?.key, isJira);
+    if (k && !indexByKey.has(k)) {
+      indexByKey.set(k, index);
+    }
+  });
+
+  /** @type {Array<number | null>} */
+  const parentIndexByItemIndex = new Array(items.length).fill(null);
+
+  for (let i = 0; i < items.length; i += 1) {
+    const item = items[i];
+    if (!item?.isSubtask) continue;
+    const directParentKey = normalizeGroupingIssueKey(item.parentKey, isJira);
+    if (!directParentKey) continue;
+    const directParentIdx = indexByKey.get(directParentKey);
+    if (directParentIdx === undefined || directParentIdx === i) continue;
+
+    // Walk ancestors in case a GitHub sub-issue's parent is itself a sub-issue in the list,
+    // guarding against cycles so no item is ever dropped.
+    let rootIdx = directParentIdx;
+    const visited = new Set([i, rootIdx]);
+    let hasCycle = false;
+    while (items[rootIdx]?.isSubtask) {
+      const nextParentKey = normalizeGroupingIssueKey(
+        items[rootIdx].parentKey,
+        isJira,
+      );
+      const nextIdx = nextParentKey ? indexByKey.get(nextParentKey) : undefined;
+      if (nextIdx === undefined || nextIdx === rootIdx) {
+        break;
+      }
+      if (visited.has(nextIdx)) {
+        hasCycle = true;
+        break;
+      }
+      visited.add(nextIdx);
+      rootIdx = nextIdx;
+    }
+
+    if (!hasCycle) {
+      parentIndexByItemIndex[i] = rootIdx;
+    }
+  }
+
+  /** @type {Map<number, T[]>} */
+  const subtasksByParentIndex = new Map();
+  for (let i = 0; i < items.length; i += 1) {
+    const parentIdx = parentIndexByItemIndex[i];
+    if (parentIdx == null) continue;
+    const list = subtasksByParentIndex.get(parentIdx);
+    if (list) {
+      list.push(items[i]);
+    } else {
+      subtasksByParentIndex.set(parentIdx, [items[i]]);
+    }
+  }
+
+  /** @type {Array<T & { subtasks: T[] }>} */
+  const grouped = [];
+  for (let i = 0; i < items.length; i += 1) {
+    if (parentIndexByItemIndex[i] != null) continue;
+    grouped.push({
+      ...items[i],
+      subtasks: subtasksByParentIndex.get(i) ?? [],
+    });
+  }
+  return grouped;
 }
 
 /**

@@ -597,6 +597,8 @@ function tauriMockInitScript(initialSeed) {
       assignee: issue.assignee ?? null,
       updated: issue.updated ?? null,
       url: issue.url ?? null,
+      parent_key: issue.parent_key ?? null,
+      is_subtask: Boolean(issue.is_subtask),
     };
   }
 
@@ -613,6 +615,8 @@ function tauriMockInitScript(initialSeed) {
       labels: Array.isArray(issue.labels) ? [...issue.labels] : [],
       updated: issue.updated ?? null,
       url: issue.url ?? null,
+      parent_key: issue.parent_key ?? null,
+      parent_number: issue.parent_number ?? null,
     };
   }
 

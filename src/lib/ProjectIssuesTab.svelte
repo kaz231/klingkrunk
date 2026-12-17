@@ -1,5 +1,6 @@
 <script>
   import { onDestroy, untrack } from "svelte";
+  import { SvelteSet } from "svelte/reactivity";
   import {
     Alert,
     ALERT_SIZE,
@@ -11,6 +12,7 @@
     BUTTON_SIZE,
     BUTTON_VARIANT,
   } from "$lib/ui";
+  import ProjectIssuesList from "./ProjectIssuesList.svelte";
   import {
     searchAtlassianIssues,
     searchGithubIssues,
@@ -29,6 +31,7 @@
     buildProjectJiraIssuesRequestKey,
     composeJiraProjectJql,
     extractGithubLoginFromAccountName,
+    groupProjectIssues,
     prepareProjectGithubIssues,
     prepareProjectJiraIssues,
     resolveActionErrorMessage,
@@ -55,6 +58,7 @@
   let loading = $state(false);
   let error = $state("");
   let assignedToMe = $state(false);
+  const expandedParentKeys = new SvelteSet();
   let loadedIssuesKey = $state(null);
   let failedIssuesKey = $state(null);
   let inFlightIssuesKey = null;
@@ -113,6 +117,7 @@
           currentLogin: currentGithubLogin,
         }),
   );
+  let groupedItems = $derived(groupProjectIssues(items, { isJira }));
   let hasRepo = $derived(Boolean(detectedGithubRepo));
   let repoLabel = $derived(
     isGithub && detectedGithubRepo
@@ -157,6 +162,7 @@
         );
         if (isStale()) return;
         rawJiraIssues = Array.isArray(results) ? results : [];
+        expandedParentKeys.clear();
         loadedIssuesKey = targetKey;
         return;
       }
@@ -168,6 +174,7 @@
       detectedGithubRepo = pair ?? null;
       if (!pair) {
         rawGithubIssues = [];
+        expandedParentKeys.clear();
         loadedIssuesKey = targetKey;
         return;
       }
@@ -181,6 +188,7 @@
       });
       if (isStale()) return;
       rawGithubIssues = Array.isArray(results) ? results : [];
+      expandedParentKeys.clear();
       loadedIssuesKey = targetKey;
     } catch (err) {
       if (isStale()) return;
@@ -197,6 +205,14 @@
         loading = false;
         inFlightIssuesKey = null;
       }
+    }
+  }
+
+  function toggleParentExpanded(issueKey) {
+    if (expandedParentKeys.has(issueKey)) {
+      expandedParentKeys.delete(issueKey);
+    } else {
+      expandedParentKeys.add(issueKey);
     }
   }
 
@@ -235,6 +251,7 @@
       loading = false;
       error = "";
       assignedToMe = false;
+      expandedParentKeys.clear();
       loadedIssuesKey = null;
       failedIssuesKey = null;
       inFlightIssuesKey = null;
@@ -246,6 +263,7 @@
       detectedGithubRepo = null;
       loading = false;
       error = "";
+      expandedParentKeys.clear();
       loadedIssuesKey = null;
       failedIssuesKey = null;
       inFlightIssuesKey = null;
@@ -424,99 +442,14 @@
         </p>
       </div>
     {:else}
-      <ul class="space-y-ui-2-5" data-testid="project-issues-list">
-        {#each items as item, index (`${item.key}:${index}`)}
-          <li
-            data-testid="project-issue-item"
-            data-issue-key={item.key}
-            class="flex flex-wrap items-center justify-between gap-ui-4 rounded-ui-xl border border-border-subtle bg-surface-subtle px-ui-4 py-ui-3-5 transition hover:border-border-default"
-          >
-            <div class="min-w-0 flex-1">
-              <div class="flex flex-wrap items-center gap-ui-2">
-                {#if item.url}
-                  <a
-                    href={item.url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    data-testid="project-issue-link"
-                    title={isJira
-                      ? "Open issue in Jira"
-                      : "Open issue on GitHub"}
-                    class="inline-flex items-center gap-ui-1 rounded-ui-sm bg-accent-subtle px-ui-2 py-0.5 font-ui-mono text-ui-xs font-semibold text-accent-hover transition hover:underline focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:outline-none"
-                  >
-                    <span>{item.key}</span>
-                    <span aria-hidden="true">&nearr;</span>
-                  </a>
-                {:else}
-                  <span
-                    class="inline-flex items-center gap-ui-1-5"
-                    data-testid="project-issue-fallback"
-                  >
-                    <Badge
-                      variant={BADGE_VARIANT.NEUTRAL}
-                      size={BADGE_SIZE.XS}
-                      class="font-ui-mono"
-                    >
-                      {item.key}
-                    </Badge>
-                    <span class="text-caption text-text-subtle">
-                      {item.issueLinkFallback}
-                    </span>
-                  </span>
-                {/if}
-
-                <Badge
-                  variant={BADGE_VARIANT.SUCCESS}
-                  size={BADGE_SIZE.SM}
-                  data-testid="project-issue-status"
-                  class="capitalize"
-                >
-                  {item.status}
-                </Badge>
-
-                {#if item.assignee}
-                  <span
-                    class="text-caption text-text-subtle"
-                    data-testid="project-issue-assignee"
-                  >
-                    Assignee: {item.assignee}
-                  </span>
-                {/if}
-              </div>
-
-              <p
-                data-testid="project-issue-title"
-                class="mt-ui-1-5 truncate text-ui-sm font-medium text-text-strong"
-                title={item.summary}
-              >
-                {item.summary}
-              </p>
-            </div>
-
-            <div class="flex shrink-0 items-center gap-ui-2">
-              {#if item.taskId != null}
-                <Button
-                  variant={BUTTON_VARIANT.SECONDARY}
-                  size={BUTTON_SIZE.SM}
-                  data-testid="project-issue-open-workflow"
-                  onclick={() => onOpenTask?.(item.taskId)}
-                >
-                  <span>Open Workflow</span>
-                </Button>
-              {:else}
-                <Button
-                  variant={BUTTON_VARIANT.SUBTLE}
-                  size={BUTTON_SIZE.SM}
-                  data-testid="project-issue-run-workflow"
-                  onclick={() => onRunWorkflow?.(item.issue)}
-                >
-                  <span>Run Workflow</span>
-                </Button>
-              {/if}
-            </div>
-          </li>
-        {/each}
-      </ul>
+      <ProjectIssuesList
+        {groupedItems}
+        {isJira}
+        {expandedParentKeys}
+        onToggleParent={toggleParentExpanded}
+        {onOpenTask}
+        {onRunWorkflow}
+      />
     {/if}
   </div>
 </div>
