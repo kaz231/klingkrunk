@@ -1,7 +1,9 @@
 use crate::git::{GitInfo, get_git_info, git_command};
+use regex::Regex;
 use serde::Serialize;
 use std::fs;
 use std::path::Path;
+use std::sync::OnceLock;
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct WorktreeInfo {
@@ -94,60 +96,63 @@ fn git_error_detail(output: &std::process::Output, fallback_cmd: &str) -> String
     }
 }
 
-fn validate_branch_name(name: &str) -> Result<&str, String> {
-    let trimmed = name.trim();
-    if trimmed.is_empty() {
-        return Err("Branch name cannot be empty".to_string());
-    }
-    if trimmed.starts_with('.')
-        || trimmed.starts_with('-')
-        || trimmed.starts_with('/')
-        || trimmed.ends_with('/')
-        || trimmed.ends_with(".lock")
-    {
-        return Err("Invalid git branch name".to_string());
-    }
-    if trimmed.contains('\\')
-        || trimmed.contains("..")
-        || trimmed.contains("//")
-        || trimmed.contains("~")
-        || trimmed.contains('^')
-        || trimmed.contains(':')
-        || trimmed.contains('?')
-        || trimmed.contains('*')
-        || trimmed.contains('[')
-        || trimmed.chars().any(|c| c.is_whitespace() || c.is_control())
-    {
-        return Err(
-            "Branch name cannot contain spaces, '..', '\\', or invalid git ref characters"
-                .to_string(),
-        );
-    }
-    Ok(trimmed)
+static INVALID_BRANCH_NAME_RE: OnceLock<Regex> = OnceLock::new();
+
+fn invalid_branch_name_regex() -> &'static Regex {
+    INVALID_BRANCH_NAME_RE.get_or_init(|| {
+        Regex::new(r"(?:^[.\-/]|[./]$|\.lock(?:/|$)|\.\.|//|/\.|@\{|[\\~^:?*\[\s\p{Cc}])")
+            .expect("branch name validation regex must compile")
+    })
 }
 
-fn sanitize_worktree_dir_name(branch_name: &str) -> String {
-    let sanitized = branch_name.replace('/', "-");
-    sanitized.trim_matches('-').to_string()
-}
+/// Validated, trimmed git branch name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct BranchName(String);
 
-fn strip_origin_prefix(branch: &str) -> Result<&str, String> {
-    let trimmed = branch.trim();
-    if let Some(stripped) = trimmed.strip_prefix("origin/") {
-        if stripped.trim().is_empty() {
-            return Err("Base branch 'origin/' is missing a branch name".to_string());
+impl BranchName {
+    /// Parses and validates a git branch name against ref formatting rules.
+    fn parse(raw: &str) -> Result<Self, String> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return Err("Branch name cannot be empty".to_string());
         }
-        return validate_branch_name(stripped);
+        if trimmed == "@" || invalid_branch_name_regex().is_match(trimmed) {
+            return Err("Invalid git branch name".to_string());
+        }
+        Ok(Self(trimmed.to_string()))
     }
-    validate_branch_name(trimmed)
+
+    /// Parses a base branch that may optionally carry an `origin/` prefix.
+    fn from_origin_source(raw: &str) -> Result<Self, String> {
+        let trimmed = raw.trim();
+        if let Some(stripped) = trimmed.strip_prefix("origin/") {
+            if stripped.trim().is_empty() {
+                return Err("Base branch 'origin/' is missing a branch name".to_string());
+            }
+            return Self::parse(stripped);
+        }
+        Self::parse(trimmed)
+    }
+
+    /// Returns the validated branch name value.
+    fn value(&self) -> &str {
+        &self.0
+    }
+
+    /// Derives the sanitized worktree directory name for this branch.
+    fn worktree_dir_name(&self) -> String {
+        let sanitized = self.0.replace('/', "-");
+        sanitized.trim_matches('-').to_string()
+    }
 }
 
-fn remote_origin_branch_exists(project_path: &Path, branch: &str) -> Result<bool, String> {
-    let full_ref = format!("refs/remotes/origin/{branch}");
+fn remote_origin_branch_exists(project_path: &Path, branch: &BranchName) -> Result<bool, String> {
+    let branch_name = branch.value();
+    let full_ref = format!("refs/remotes/origin/{branch_name}");
     let output = git_command(Some(project_path))
         .args(["show-ref", "--verify", "--quiet", &full_ref])
         .output()
-        .map_err(|e| format!("Failed to verify remote ref 'origin/{branch}': {e}"))?;
+        .map_err(|e| format!("Failed to verify remote ref 'origin/{branch_name}': {e}"))?;
     Ok(output.status.success())
 }
 
@@ -189,9 +194,9 @@ fn resolve_worktree_start_point(
         }
     };
 
-    let source_branch = strip_origin_prefix(&raw_source)?;
-    let origin_ref = format!("origin/{source_branch}");
-    if !remote_origin_branch_exists(Path::new(project_path), source_branch)? {
+    let source_branch = BranchName::from_origin_source(&raw_source)?;
+    let origin_ref = format!("origin/{}", source_branch.value());
+    if !remote_origin_branch_exists(Path::new(project_path), &source_branch)? {
         return Err(format!("Remote branch '{origin_ref}' does not exist"));
     }
 
@@ -207,8 +212,8 @@ pub fn create_worktree_with_branch(
     base_branch: Option<&str>,
     use_origin: bool,
 ) -> Result<WorktreeInfo, String> {
-    let branch = validate_branch_name(branch_name)?;
-    let wt_dir_name = sanitize_worktree_dir_name(branch);
+    let branch = BranchName::parse(branch_name)?;
+    let wt_dir_name = branch.worktree_dir_name();
     if wt_dir_name.is_empty() {
         return Err("Worktree directory name cannot be empty".to_string());
     }
@@ -232,7 +237,7 @@ pub fn create_worktree_with_branch(
     if use_origin {
         cmd.arg("--no-track");
     }
-    cmd.args(["-b", branch]).arg(&wt_dir);
+    cmd.args(["-b", branch.value()]).arg(&wt_dir);
 
     if let Some(ref base) = start_point {
         cmd.arg(base);
@@ -720,5 +725,58 @@ mod tests {
             head_commit(Path::new(&detached_with_base.path)),
             origin_develop_sha
         );
+    }
+
+    #[test]
+    fn test_branch_name_parse_and_origin_source() {
+        let valid = BranchName::parse("  feat/SF-196-origin  ").unwrap();
+        assert_eq!(valid.value(), "feat/SF-196-origin");
+        assert_eq!(valid.worktree_dir_name(), "feat-SF-196-origin");
+
+        assert_eq!(
+            BranchName::from_origin_source("  origin/release/v1.0  ")
+                .unwrap()
+                .value(),
+            "release/v1.0"
+        );
+        assert_eq!(
+            BranchName::from_origin_source("main").unwrap().value(),
+            "main"
+        );
+
+        assert!(BranchName::parse("").is_err());
+        assert!(BranchName::parse("   ").is_err());
+        assert!(BranchName::from_origin_source("origin/").is_err());
+        assert!(BranchName::from_origin_source("origin/   ").is_err());
+
+        for invalid in [
+            ".hidden",
+            "-flag",
+            "/leading",
+            "trailing/",
+            "trailing.",
+            "foo.lock",
+            "foo.lock/bar",
+            "feat/.hidden",
+            "a..b",
+            "feat//bad",
+            "feat\\bad",
+            "a~1",
+            "a^2",
+            "a:b",
+            "a?b",
+            "a*b",
+            "a[b",
+            "a@{1}",
+            "@",
+            "bad name",
+            "bad\tname",
+            "bad\x00name",
+        ] {
+            assert!(
+                BranchName::parse(invalid).is_err(),
+                "expected '{invalid}' to be rejected"
+            );
+        }
     }
 }
