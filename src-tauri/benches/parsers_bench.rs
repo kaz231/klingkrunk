@@ -61,6 +61,7 @@ fn setup_worktree_diff_fixture() -> WorktreeDiffFixture {
         repo_dir.to_str().expect("repo utf8"),
         "bench-diff-branch",
         None,
+        false,
     )
     .expect("create worktree");
     let base_commit = git::get_head_commit(&wt.path);

@@ -132,6 +132,8 @@ function tauriMockInitScript(initialSeed) {
       prTemplatesByProject: s.prTemplatesByProject ?? {},
       githubWorkflowsByProject: s.githubWorkflowsByProject ?? {},
       remoteBranchesByProject: s.remoteBranchesByProject ?? {},
+      fetchedRemoteBranchesByProject: s.fetchedRemoteBranchesByProject ?? {},
+      fetchErrorByProject: s.fetchErrorByProject ?? {},
       localBranchesByProject: s.localBranchesByProject ?? {},
       pullStatusByProject: s.pullStatusByProject ?? {},
       codingAgents: Array.isArray(s.codingAgents) ? s.codingAgents : [],
@@ -886,6 +888,23 @@ function tauriMockInitScript(initialSeed) {
       return state.githubWorkflowsByProject[projectId] ?? [];
     },
 
+    fetch_project_origin: (args) => {
+      const projectId = args?.projectId;
+      const project = state.projects.find((p) => p.id === projectId);
+      if (!project) {
+        throw new Error(`Project ${projectId} not found`);
+      }
+      if (state.fetchErrorByProject?.[projectId]) {
+        throw new Error(state.fetchErrorByProject[projectId]);
+      }
+      if (Array.isArray(state.fetchedRemoteBranchesByProject?.[projectId])) {
+        state.remoteBranchesByProject[projectId] = [
+          ...state.fetchedRemoteBranchesByProject[projectId],
+        ];
+      }
+      return null;
+    },
+
     list_project_remote_branches: (args) => {
       const projectId = args?.projectId;
       const project = state.projects.find((p) => p.id === projectId);
@@ -1180,6 +1199,33 @@ function tauriMockInitScript(initialSeed) {
         }
         if (workflow.project_id !== project.id) {
           throw new Error("Selected workflow does not belong to this project");
+        }
+      }
+
+      if (args?.useOrigin) {
+        const rawBase =
+          typeof workflow?.base_branch === "string"
+            ? workflow.base_branch.trim()
+            : "";
+        let sourceBranch;
+        if (rawBase) {
+          sourceBranch = rawBase.startsWith("origin/")
+            ? rawBase.slice("origin/".length).trim()
+            : rawBase;
+        } else {
+          const gitInfo = state.gitInfoByPath[project.path];
+          if (!gitInfo?.is_repo || gitInfo?.is_detached || !gitInfo?.branch) {
+            throw new Error(
+              "Cannot base worktree on origin when HEAD is detached and no base branch is configured",
+            );
+          }
+          sourceBranch = gitInfo.branch.trim();
+        }
+        const remoteBranches = state.remoteBranchesByProject[project.id] ?? [];
+        if (!sourceBranch || !remoteBranches.includes(sourceBranch)) {
+          throw new Error(
+            `Remote branch 'origin/${sourceBranch}' does not exist`,
+          );
         }
       }
 

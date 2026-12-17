@@ -23,7 +23,11 @@
     isJiraHosting,
     normalizeIssueSource,
   } from "./issueHosting.js";
-  import { MY_OPEN_JQL, buildCreateTaskWizardSteps } from "./taskPath.js";
+  import {
+    MY_OPEN_JQL,
+    buildCreateTaskWizardSteps,
+    resolveOriginWorktreeOption,
+  } from "./taskPath.js";
 
   let {
     open = false,
@@ -44,6 +48,11 @@
   let workflows = $state([]);
   let loadingWorkflows = $state(false);
   let selectedWorkflowId = $state(null);
+  let projectGitInfo = $state(null);
+  let remoteBranches = $state([]);
+  let checkingOrigin = $state(false);
+  let originFetchError = $state("");
+  let useOrigin = $state(false);
 
   let detectedGithubRepo = $state(null); // [owner, repo] | null
   let selectedGithubConnectorId = $state("");
@@ -116,6 +125,15 @@
       selectedWorkflow?.branch_template ?? DEFAULT_BRANCH_TEMPLATE,
     ),
   );
+  let originOption = $derived(
+    resolveOriginWorktreeOption({
+      workflowBaseBranch: selectedWorkflow?.base_branch ?? null,
+      gitInfo: projectGitInfo,
+      remoteBranches,
+      checkingOrigin,
+      fetchError: originFetchError,
+    }),
+  );
 
   let steps = $derived(
     buildCreateTaskWizardSteps({
@@ -133,6 +151,7 @@
     aiTitleReqSeq += 1;
     loadingWorkflows = false;
     loadingIssues = false;
+    checkingOrigin = false;
     generatingAiTitle = false;
     creating = false;
   }
@@ -155,6 +174,11 @@
   } = {}) {
     workflows = [];
     selectedWorkflowId = null;
+    projectGitInfo = null;
+    remoteBranches = [];
+    checkingOrigin = false;
+    originFetchError = "";
+    useOrigin = false;
     detectedGithubRepo = fallbackRepoPair;
     hasLoadedJira = false;
     hasLoadedGithub = false;
@@ -191,6 +215,11 @@
     worktreeName = "";
     additionalContext = "";
     advancedOpen = false;
+    useOrigin = false;
+    projectGitInfo = null;
+    remoteBranches = [];
+    checkingOrigin = false;
+    originFetchError = "";
     branchEditedManually = false;
     lastGeneratedIssueKey = null;
     aiTitleError = "";
@@ -247,6 +276,7 @@
     });
 
     loadingWorkflows = true;
+    checkingOrigin = true;
     loadProjectSetup({
       project,
       isCurrent: () =>
@@ -256,6 +286,7 @@
         const def = list.find((w) => w.is_default);
         selectedWorkflowId = def ? def.id : null;
         branchEditedManually = false;
+        useOrigin = false;
       },
       onRepo: (pair) => {
         detectedGithubRepo = pair ?? fallbackRepoPair;
@@ -265,6 +296,18 @@
           selectedIssueKey = null;
         }
       },
+      onGitInfo: (info) => {
+        projectGitInfo = info;
+      },
+      onRemoteBranches: (branches) => {
+        remoteBranches = branches;
+      },
+      onOriginFetchError: (err) => {
+        originFetchError = err;
+      },
+      onOriginDone: () => {
+        checkingOrigin = false;
+      },
       onDone: () => {
         loadingWorkflows = false;
       },
@@ -273,6 +316,12 @@
     return () => {
       cancelled = true;
     };
+  });
+
+  $effect(() => {
+    if (!originOption.available && useOrigin) {
+      useOrigin = false;
+    }
   });
 
   $effect(() => {
@@ -437,6 +486,7 @@
         worktreeName,
         additionalContext,
         workflowId: selectedWorkflowId,
+        useOrigin: originOption.available ? useOrigin : false,
         onDetailCached: (key, detail) => {
           issueDetailCache = { ...issueDetailCache, [key]: detail };
         },
@@ -517,6 +567,8 @@
         {selectedWorkflowId}
         {selectedWorkflow}
         {loadingWorkflows}
+        {originOption}
+        {useOrigin}
         {worktreeName}
         {additionalContext}
         bind:advancedOpen
@@ -529,6 +581,10 @@
         onSelectWorkflow={(id) => {
           selectedWorkflowId = id;
           branchEditedManually = false;
+          useOrigin = false;
+        }}
+        onUseOriginChange={(val) => {
+          useOrigin = Boolean(val) && originOption.available;
         }}
         onWorktreeNameInput={(val) => {
           worktreeName = val;

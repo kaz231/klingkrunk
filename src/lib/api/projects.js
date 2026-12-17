@@ -213,6 +213,14 @@ export function listProjectGithubWorkflows(projectId) {
 
 /**
  * @param {number} projectId
+ * @returns {Promise<void>}
+ */
+export function fetchProjectOrigin(projectId) {
+  return invoke("fetch_project_origin", { projectId });
+}
+
+/**
+ * @param {number} projectId
  * @returns {Promise<string[]>}
  */
 export function listProjectRemoteBranches(projectId) {

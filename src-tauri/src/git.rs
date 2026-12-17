@@ -1154,6 +1154,17 @@ pub fn pull_current_branch(repo_path: &str) -> Result<String, String> {
     run_git_checked_with_env(path, &["pull"], &[("GIT_TERMINAL_PROMPT", "0")])
 }
 
+/// Fetches updates from `origin` non-interactively (`GIT_TERMINAL_PROMPT=0`), pruning deleted remote refs.
+pub fn fetch_origin(repo_path: &str) -> Result<(), String> {
+    let path = ensure_git_work_tree(repo_path)?;
+    run_git_checked_with_env(
+        path,
+        &["fetch", "--prune", "origin"],
+        &[("GIT_TERMINAL_PROMPT", "0")],
+    )
+    .map(|_| ())
+}
+
 /// Lists cached remote `origin/*` branch names (stripped of `origin/`), sorted with
 /// `main` first, then `master`, then alphabetically. Does not hit the network.
 pub fn list_remote_branches(repo_path: &str) -> Vec<String> {
@@ -2464,5 +2475,67 @@ mod tests {
         );
         assert_eq!(resolved.target_ref, "origin/main");
         assert!(resolved.conflicting_files.is_empty());
+    }
+
+    #[test]
+    fn test_fetch_origin_updates_and_prunes_remote_refs_and_errors_when_invalid() {
+        let tmp = crate::test_support::tempdir().unwrap();
+        let base = tmp.path();
+
+        assert!(fetch_origin(base.join("missing").to_str().unwrap()).is_err());
+        assert!(fetch_origin(base.to_str().unwrap()).is_err());
+
+        let bare = base.join("origin.git");
+        let seed = base.join("seed");
+        let clone = base.join("clone");
+        fs::create_dir_all(&bare).unwrap();
+        fs::create_dir_all(&seed).unwrap();
+
+        git(&bare, &["init", "--bare", "-b", "main"]);
+        init_repo_with_commit(&seed, "main");
+        let remote_url = format!("file://{}", bare.display());
+        git(&seed, &["remote", "add", "origin", &remote_url]);
+        git(&seed, &["push", "-u", "origin", "main"]);
+
+        let clone_out = git_command(None)
+            .args(["clone", "-b", "main", &remote_url, clone.to_str().unwrap()])
+            .output()
+            .unwrap();
+        assert!(clone_out.status.success());
+        let clone_str = clone.to_str().unwrap();
+
+        // Repo without origin remote fails cleanly
+        assert!(fetch_origin(base.join("seed-no-origin").to_str().unwrap()).is_err());
+        let no_remote = base.join("no-remote");
+        fs::create_dir_all(&no_remote).unwrap();
+        init_repo_with_commit(&no_remote, "main");
+        assert!(fetch_origin(no_remote.to_str().unwrap()).is_err());
+
+        // Seed pushes a new branch and advances main; clone initially does not have it.
+        assert_eq!(list_remote_branches(clone_str), vec!["main"]);
+        git(&seed, &["checkout", "-b", "feature/remote-only"]);
+        fs::write(seed.join("feature.txt"), "remote\n").unwrap();
+        git(&seed, &["add", "feature.txt"]);
+        git(&seed, &["commit", "-m", "remote feature"]);
+        git(&seed, &["push", "origin", "feature/remote-only"]);
+
+        fetch_origin(clone_str).unwrap();
+        assert_eq!(
+            list_remote_branches(clone_str),
+            vec!["main", "feature/remote-only"]
+        );
+
+        // Deleting remote branch prunes it on next fetch_origin.
+        git(
+            &seed,
+            &["push", "origin", "--delete", "feature/remote-only"],
+        );
+        fetch_origin(clone_str).unwrap();
+        assert_eq!(list_remote_branches(clone_str), vec!["main"]);
+
+        // Unreachable origin fails cleanly.
+        let broken_url = format!("file://{}", base.join("missing-origin.git").display());
+        git(&clone, &["remote", "set-url", "origin", &broken_url]);
+        assert!(fetch_origin(clone_str).is_err());
     }
 }

@@ -13,6 +13,9 @@ import { tick } from "svelte";
 const apiMocks = vi.hoisted(() => ({
   listProjectWorkflows: vi.fn(),
   detectProjectGithubRepo: vi.fn(),
+  fetchProjectOrigin: vi.fn(),
+  getGitInfo: vi.fn(),
+  listProjectRemoteBranches: vi.fn(),
   searchAtlassianIssues: vi.fn(),
   getAtlassianIssue: vi.fn(),
   searchGithubIssues: vi.fn(),
@@ -27,6 +30,9 @@ vi.mock("./api/workflows.js", () => ({
 
 vi.mock("./api/projects.js", () => ({
   detectProjectGithubRepo: apiMocks.detectProjectGithubRepo,
+  fetchProjectOrigin: apiMocks.fetchProjectOrigin,
+  getGitInfo: apiMocks.getGitInfo,
+  listProjectRemoteBranches: apiMocks.listProjectRemoteBranches,
 }));
 
 vi.mock("./api/connectors.js", () => ({
@@ -79,6 +85,13 @@ beforeEach(() => {
   vi.clearAllMocks();
   apiMocks.listProjectWorkflows.mockResolvedValue([]);
   apiMocks.detectProjectGithubRepo.mockResolvedValue(null);
+  apiMocks.fetchProjectOrigin.mockResolvedValue(null);
+  apiMocks.getGitInfo.mockResolvedValue({
+    is_repo: true,
+    branch: "main",
+    is_detached: false,
+  });
+  apiMocks.listProjectRemoteBranches.mockResolvedValue(["main"]);
   apiMocks.searchAtlassianIssues.mockResolvedValue([]);
   apiMocks.getAtlassianIssue.mockResolvedValue(null);
   apiMocks.searchGithubIssues.mockResolvedValue([]);
@@ -235,6 +248,7 @@ describe("CreateTaskDialog", () => {
       worktreeName: "feat/SF-42-add-tests",
       additionalContext: null,
       workflowId: 10,
+      useOrigin: false,
     });
     expect(onCreated).toHaveBeenCalledWith({ id: 999 });
     expect(onClose).toHaveBeenCalledTimes(1);
@@ -840,6 +854,7 @@ describe("CreateTaskDialog", () => {
       worktreeName: "fix/gh-101-custom-name",
       additionalContext: null,
       workflowId: 12,
+      useOrigin: false,
     });
     expect(onCreated).toHaveBeenCalledWith({ id: 999 });
     expect(onClose).toHaveBeenCalledTimes(1);
@@ -988,5 +1003,238 @@ describe("CreateTaskDialog", () => {
         issueKey: "#303",
       }),
     );
+  });
+
+  it("fetches origin on open/project change, checks remote branches after fetch, and handles fetch failures gracefully", async () => {
+    const fetchOrder = [];
+    const fetchDeferred = createDeferred();
+    apiMocks.fetchProjectOrigin.mockImplementation((projectId) => {
+      fetchOrder.push(`fetch:${projectId}`);
+      if (projectId === 1) return fetchDeferred.promise;
+      return Promise.reject(new Error("remote unreachable"));
+    });
+    apiMocks.listProjectRemoteBranches.mockImplementation(async (projectId) => {
+      fetchOrder.push(`branches:${projectId}`);
+      return projectId === 1 ? ["main", "develop"] : [];
+    });
+    apiMocks.getGitInfo.mockImplementation(async (path) => ({
+      is_repo: true,
+      branch: path === "/tmp/Alpha" ? "main" : "feature/local",
+      is_detached: false,
+    }));
+    apiMocks.searchAtlassianIssues.mockResolvedValue([
+      { key: "SF-200", summary: "Origin fetch test" },
+    ]);
+    apiMocks.searchGithubIssues.mockResolvedValue([
+      { key: "#200", number: 200, summary: "Fallback local test" },
+    ]);
+    apiMocks.detectProjectGithubRepo.mockResolvedValue(["acme", "beta"]);
+
+    render(CreateTaskDialog, { props: baseProps() });
+    await flushUi();
+
+    expect(apiMocks.fetchProjectOrigin).toHaveBeenCalledWith(1);
+    expect(apiMocks.getGitInfo).toHaveBeenCalledWith("/tmp/Alpha");
+    // Remote branches must wait until git fetch finishes
+    expect(apiMocks.listProjectRemoteBranches).not.toHaveBeenCalled();
+
+    fetchDeferred.resolve(null);
+    await flushUi();
+    expect(fetchOrder).toEqual(["fetch:1", "branches:1"]);
+
+    // Switch project -> runs git fetch for project 2, handles failure gracefully, allows local creation
+    await fireEvent.change(screen.getByLabelText("Project"), {
+      target: { value: "2" },
+    });
+    await flushUi();
+
+    expect(apiMocks.fetchProjectOrigin).toHaveBeenCalledWith(2);
+    expect(apiMocks.getGitInfo).toHaveBeenCalledWith("/tmp/Beta");
+    expect(fetchOrder).toEqual([
+      "fetch:1",
+      "branches:1",
+      "fetch:2",
+      "branches:2",
+    ]);
+
+    await fireEvent.click(screen.getByRole("button", { name: /#200/ }));
+    await fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    await flushUi();
+
+    const originCheckbox = screen.getByRole("checkbox", {
+      name: /Base worktree on origin\/feature\/local/,
+    });
+    expect(originCheckbox.checked).toBe(false);
+    expect(originCheckbox.hasAttribute("disabled")).toBe(true);
+
+    // Tooltip explains why origin is unavailable
+    await fireEvent.mouseEnter(
+      screen.getByTestId("task-origin-tooltip-wrapper"),
+    );
+    const tooltip = screen.getByRole("tooltip");
+    expect(tooltip.textContent).toContain("origin/feature/local");
+    expect(tooltip.textContent).toContain("git fetch failed");
+
+    // User can still create the worktree from the local copy
+    await fireEvent.click(screen.getByRole("button", { name: "Create Task" }));
+    await flushUi();
+    expect(apiMocks.createTask).toHaveBeenCalledWith(
+      expect.objectContaining({
+        projectId: 2,
+        useOrigin: false,
+      }),
+    );
+  });
+
+  it("handles workflow base_branch, opt-in origin checkbox, missing refs, and detached HEAD states", async () => {
+    apiMocks.listProjectWorkflows.mockResolvedValue([
+      {
+        id: 1,
+        name: "No Base Flow",
+        is_default: true,
+        branch_template: "feat/{key}-{title}",
+        base_branch: null,
+        steps: [],
+      },
+      {
+        id: 2,
+        name: "Develop Flow",
+        is_default: false,
+        branch_template: "feat/{key}-{title}",
+        base_branch: "origin/develop",
+        steps: [],
+      },
+      {
+        id: 3,
+        name: "Missing Remote Flow",
+        is_default: false,
+        branch_template: "feat/{key}-{title}",
+        base_branch: "release/v9",
+        steps: [],
+      },
+    ]);
+    apiMocks.getGitInfo.mockResolvedValue({
+      is_repo: true,
+      branch: "feature/current",
+      is_detached: false,
+    });
+    apiMocks.listProjectRemoteBranches.mockResolvedValue([
+      "feature/current",
+      "develop",
+    ]);
+    apiMocks.searchAtlassianIssues.mockResolvedValue([
+      { key: "SF-300", summary: "Origin checkbox flow" },
+    ]);
+
+    const { rerender } = render(CreateTaskDialog, { props: baseProps() });
+    await flushUi();
+
+    await fireEvent.click(screen.getByRole("button", { name: /SF-300/ }));
+    await fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    await flushUi();
+
+    // 1. Default workflow has no base_branch -> uses current local branch (origin/feature/current), unchecked by default
+    let checkbox = screen.getByRole("checkbox", {
+      name: /Base worktree on origin\/feature\/current/,
+    });
+    expect(checkbox.checked).toBe(false);
+    expect(checkbox.hasAttribute("disabled")).toBe(false);
+
+    // 2. Workflow with base_branch "origin/develop" does not duplicate origin/ prefix
+    await fireEvent.change(screen.getByLabelText("Workflow"), {
+      target: { value: "2" },
+    });
+    await flushUi();
+    checkbox = screen.getByRole("checkbox", {
+      name: /Base worktree on origin\/develop/,
+    });
+    expect(checkbox.checked).toBe(false);
+    expect(checkbox.hasAttribute("disabled")).toBe(false);
+
+    // Opt in
+    await fireEvent.click(checkbox);
+    expect(checkbox.checked).toBe(true);
+
+    // 3. Switching to workflow with missing remote branch disables and unchecks checkbox and shows tooltip
+    await fireEvent.change(screen.getByLabelText("Workflow"), {
+      target: { value: "3" },
+    });
+    await flushUi();
+    checkbox = screen.getByRole("checkbox", {
+      name: /Base worktree on origin\/release\/v9/,
+    });
+    expect(checkbox.checked).toBe(false);
+    expect(checkbox.hasAttribute("disabled")).toBe(true);
+
+    await fireEvent.mouseEnter(
+      screen.getByTestId("task-origin-tooltip-wrapper"),
+    );
+    expect(screen.getByRole("tooltip").textContent).toContain(
+      "origin/release/v9 does not exist on origin",
+    );
+    await fireEvent.mouseLeave(
+      screen.getByTestId("task-origin-tooltip-wrapper"),
+    );
+
+    // 4. Switch back to Develop Flow, check opt-in, and submit with useOrigin: true
+    await fireEvent.change(screen.getByLabelText("Workflow"), {
+      target: { value: "2" },
+    });
+    await flushUi();
+    checkbox = screen.getByRole("checkbox", {
+      name: /Base worktree on origin\/develop/,
+    });
+    await fireEvent.click(checkbox);
+    expect(checkbox.checked).toBe(true);
+
+    await fireEvent.click(screen.getByRole("button", { name: "Create Task" }));
+    await flushUi();
+
+    expect(apiMocks.createTask).toHaveBeenCalledWith(
+      expect.objectContaining({
+        workflowId: 2,
+        useOrigin: true,
+      }),
+    );
+
+    // 5. Detached HEAD: disabled when base_branch is empty, enabled when workflow base_branch exists on origin
+    apiMocks.getGitInfo.mockResolvedValue({
+      is_repo: true,
+      branch: "abc1234",
+      is_detached: true,
+    });
+    await rerender(baseProps({ open: false }));
+    await flushUi();
+    await rerender(baseProps({ open: true }));
+    await flushUi();
+
+    await fireEvent.click(screen.getByRole("button", { name: /SF-300/ }));
+    await fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    await flushUi();
+
+    // Workflow 1 has empty base_branch -> disabled on detached HEAD
+    checkbox = screen.getByRole("checkbox", {
+      name: /Base worktree on origin/,
+    });
+    expect(checkbox.checked).toBe(false);
+    expect(checkbox.hasAttribute("disabled")).toBe(true);
+
+    await fireEvent.mouseEnter(
+      screen.getByTestId("task-origin-tooltip-wrapper"),
+    );
+    expect(screen.getByRole("tooltip").textContent.toLowerCase()).toContain(
+      "detached",
+    );
+
+    // Workflow 2 has base_branch "origin/develop" which exists on origin -> enabled even on detached HEAD
+    await fireEvent.change(screen.getByLabelText("Workflow"), {
+      target: { value: "2" },
+    });
+    await flushUi();
+    checkbox = screen.getByRole("checkbox", {
+      name: /Base worktree on origin\/develop/,
+    });
+    expect(checkbox.checked).toBe(false);
+    expect(checkbox.hasAttribute("disabled")).toBe(false);
   });
 });
