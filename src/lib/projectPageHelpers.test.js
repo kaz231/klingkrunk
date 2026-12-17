@@ -1512,6 +1512,23 @@ describe("Jira project JQL composition and issue formatting helpers", () => {
       { key: "#2", parentKey: "#1", isSubtask: true },
     ]);
     expect(cyclic.map((g) => g.key)).toEqual(["#1", "#2"]);
+
+    // GitHub sub-task #188 groups under parent #187 even when bare numeric keys appear
+    const bareKeyGrouped = groupProjectIssues(
+      prepareProjectGithubIssues([
+        { key: "187", number: 187, summary: "Parent 187", status: "OPEN" },
+        {
+          key: "#188",
+          number: 188,
+          summary: "Sub-task 188",
+          status: "OPEN",
+          parent_number: 187,
+          parent_key: "#187",
+        },
+      ]),
+    );
+    expect(bareKeyGrouped.map((g) => g.key)).toEqual(["187"]);
+    expect(bareKeyGrouped[0].subtasks.map((s) => s.key)).toEqual(["#188"]);
   });
 });
 

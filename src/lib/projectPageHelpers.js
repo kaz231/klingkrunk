@@ -1524,7 +1524,9 @@ function normalizeGroupingIssueKey(rawKey, isJira) {
   if (typeof rawKey !== "string") return "";
   const trimmed = rawKey.trim();
   if (!trimmed || trimmed === ISSUE_ITEM_FALLBACK.KEY) return "";
-  return isJira ? normalizeJiraIssueKey(trimmed) : trimmed;
+  if (isJira) return normalizeJiraIssueKey(trimmed);
+  const issueNumber = GithubIssue.parseIssueNumber(trimmed);
+  return issueNumber !== null ? `#${issueNumber}` : trimmed;
 }
 
 /**

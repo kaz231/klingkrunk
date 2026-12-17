@@ -649,4 +649,107 @@ describe("ProjectIssuesTab.svelte", () => {
       expect(filteredRows[0].getAttribute("aria-expanded")).toBeNull();
     });
   });
+
+  it("groups GitHub sub-task #188 under parent #187 with count badge and expand toggle while keeping orphan and standalone issues top-level", async () => {
+    const detectGithubRepo = vi.fn(async () => ["kaz231", "klingkrunk"]);
+    const loadGithubIssues = vi.fn(async () => [
+      {
+        key: "#187",
+        number: 187,
+        repo: "kaz231/klingkrunk",
+        summary: "Parent issue #187",
+        status: "OPEN",
+        assignee: null,
+        labels: [],
+        url: "https://github.com/kaz231/klingkrunk/issues/187",
+        parent_key: null,
+        parent_number: null,
+      },
+      {
+        key: "#188",
+        number: 188,
+        repo: "kaz231/klingkrunk",
+        summary: "Open sub-task #188",
+        status: "OPEN",
+        assignee: null,
+        labels: [],
+        url: "https://github.com/kaz231/klingkrunk/issues/188",
+        parent_key: "#187",
+        parent_number: 187,
+      },
+      {
+        key: "#190",
+        number: 190,
+        repo: "kaz231/klingkrunk",
+        summary: "Standalone issue #190",
+        status: "OPEN",
+        assignee: null,
+        labels: [],
+        url: "https://github.com/kaz231/klingkrunk/issues/190",
+        parent_key: null,
+        parent_number: null,
+      },
+      {
+        key: "#191",
+        number: 191,
+        repo: "kaz231/klingkrunk",
+        summary: "Orphan sub-task #191",
+        status: "OPEN",
+        assignee: null,
+        labels: [],
+        url: "https://github.com/kaz231/klingkrunk/issues/191",
+        parent_key: "#999",
+        parent_number: 999,
+      },
+    ]);
+
+    render(ProjectIssuesTab, {
+      props: {
+        project: sampleProject,
+        resolvedGithubAccount: sampleAccount,
+        detectGithubRepo,
+        loadGithubIssues,
+      },
+    });
+
+    const countBadge = await screen.findByTestId("project-issues-count");
+    expect(countBadge.textContent?.trim()).toBe("4");
+
+    const topLevelRows = await screen.findAllByTestId("project-issue-item");
+    expect(topLevelRows.map((r) => r.getAttribute("data-issue-key"))).toEqual([
+      "#187",
+      "#190",
+      "#191",
+    ]);
+
+    const parentRow = topLevelRows[0];
+    expect(parentRow.getAttribute("aria-expanded")).toBe("false");
+    expect(
+      within(parentRow).getByTestId("project-issue-expand-icon"),
+    ).toBeTruthy();
+    expect(
+      within(parentRow)
+        .getByTestId("project-issue-subtask-count")
+        .textContent?.trim(),
+    ).toBe("1");
+
+    // Standalone and orphan rows render at top level without expand toggle or count badge
+    for (const row of [topLevelRows[1], topLevelRows[2]]) {
+      expect(row.getAttribute("aria-expanded")).toBeNull();
+      expect(within(row).queryByTestId("project-issue-expand-icon")).toBeNull();
+      expect(
+        within(row).queryByTestId("project-issue-subtask-count"),
+      ).toBeNull();
+    }
+
+    // Expanding parent #187 reveals sub-task #188
+    await fireEvent.click(parentRow);
+    expect(parentRow.getAttribute("aria-expanded")).toBe("true");
+    const subtasksList = screen.getByTestId("project-issue-subtasks");
+    const nestedRows =
+      within(subtasksList).getAllByTestId("project-issue-item");
+    expect(nestedRows.map((r) => r.getAttribute("data-issue-key"))).toEqual([
+      "#188",
+    ]);
+  });
 });

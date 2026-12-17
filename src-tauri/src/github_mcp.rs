@@ -253,6 +253,9 @@ pub const ALLOWED_TOOLS: &[&str] = &[
 
 const TOOL_LIST_ISSUES: &str = "list_issues";
 const TOOL_SEARCH_ISSUES: &str = "search_issues";
+const TOOL_ISSUE_READ: &str = "issue_read";
+const ISSUE_READ_METHOD_GET: &str = "get";
+const ISSUE_READ_METHOD_GET_COMMENTS: &str = "get_comments";
 const TOOL_ISSUE_WRITE: &str = "issue_write";
 const TOOL_CREATE_ISSUE: &str = "create_issue";
 const TOOL_UPDATE_ISSUE_STATUS: &str = "update_issue_status";
@@ -264,7 +267,7 @@ const INTERNAL_MCP_TOOLS: &[&str] = &[
     "list_pull_requests",
     TOOL_LIST_ISSUES,
     TOOL_SEARCH_ISSUES,
-    "issue_read",
+    TOOL_ISSUE_READ,
     TOOL_ISSUE_WRITE,
     TOOL_CREATE_ISSUE,
     TOOL_UPDATE_ISSUE_STATUS,
@@ -359,6 +362,10 @@ pub struct GithubIssueDetail {
     pub description: String,
     pub comments: Vec<GithubComment>,
     pub url: Option<String>,
+    #[serde(default)]
+    pub parent_key: Option<String>,
+    #[serde(default)]
+    pub parent_number: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -2073,8 +2080,8 @@ pub async fn search_github_issues_with_endpoints_and_sink(
                     labels: detail.labels,
                     updated: detail.updated,
                     url: detail.url,
-                    parent_key: None,
-                    parent_number: None,
+                    parent_key: detail.parent_key,
+                    parent_number: detail.parent_number,
                 }]);
             }
 
@@ -2086,7 +2093,15 @@ pub async fn search_github_issues_with_endpoints_and_sink(
                     "perPage": per_page,
                 });
                 match session.call_tool(TOOL_LIST_ISSUES, list_args).await {
-                    Ok(val) => return Ok(parse_github_issue_list(&val, &repo_full)),
+                    Ok(val) => {
+                        return resolve_github_issue_parent_links(
+                            &mut session,
+                            &owner,
+                            &repo,
+                            &val,
+                        )
+                        .await;
+                    }
                     Err(err) if is_github_credentials_expired_error(&err) => return Err(err),
                     Err(list_err) => {
                         // Fall back to search_issues if list_issues isn't supported or errors
@@ -2096,7 +2111,15 @@ pub async fn search_github_issues_with_endpoints_and_sink(
                             "page": 1,
                         });
                         match session.call_tool(TOOL_SEARCH_ISSUES, search_args).await {
-                            Ok(val) => return Ok(parse_github_issue_list(&val, &repo_full)),
+                            Ok(val) => {
+                                return resolve_github_issue_parent_links(
+                                    &mut session,
+                                    &owner,
+                                    &repo,
+                                    &val,
+                                )
+                                .await;
+                            }
                             Err(search_err)
                                 if is_github_credentials_expired_error(&search_err) =>
                             {
@@ -2130,7 +2153,7 @@ pub async fn search_github_issues_with_endpoints_and_sink(
                 "page": 1,
             });
             let val = session.call_tool(TOOL_SEARCH_ISSUES, search_args).await?;
-            Ok(parse_github_issue_list(&val, &repo_full))
+            resolve_github_issue_parent_links(&mut session, &owner, &repo, &val).await
         }
     })
     .await
@@ -3143,12 +3166,12 @@ async fn fetch_github_issue_detail(
     include_comments: bool,
 ) -> Result<GithubIssueDetail, String> {
     let read_args = json!({
-        "method": "get",
+        "method": ISSUE_READ_METHOD_GET,
         "owner": owner,
         "repo": repo,
         "issue_number": issue_number,
     });
-    let val = session.call_tool("issue_read", read_args).await?;
+    let val = session.call_tool(TOOL_ISSUE_READ, read_args).await?;
     let repo_full = format!("{owner}/{repo}");
     let mut detail =
         parse_github_issue_detail(&val, &repo_full, issue_number).ok_or_else(|| {
@@ -3157,12 +3180,12 @@ async fn fetch_github_issue_detail(
 
     if include_comments && detail.comments.is_empty() {
         let comments_args = json!({
-            "method": "get_comments",
+            "method": ISSUE_READ_METHOD_GET_COMMENTS,
             "owner": owner,
             "repo": repo,
             "issue_number": issue_number,
         });
-        if let Ok(comments_val) = session.call_tool("issue_read", comments_args).await {
+        if let Ok(comments_val) = session.call_tool(TOOL_ISSUE_READ, comments_args).await {
             detail.comments = parse_github_comments(&comments_val);
         }
     }
@@ -3224,6 +3247,68 @@ fn extract_assignee(item: &Value) -> Option<String> {
     None
 }
 
+#[derive(Debug, Deserialize)]
+struct GithubMcpParentIssueDto {
+    #[serde(default)]
+    number: Option<i64>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GithubMcpIssueParentFieldsDto {
+    #[serde(default)]
+    has_parent: Option<bool>,
+    #[serde(default)]
+    parent: Option<GithubMcpParentIssueDto>,
+    #[serde(default)]
+    parent_issue_url: Option<String>,
+}
+
+impl GithubMcpIssueParentFieldsDto {
+    fn into_parent_link(self) -> (Option<i64>, Option<String>) {
+        if self.has_parent == Some(false) {
+            return (None, None);
+        }
+        let parent_number = self
+            .parent
+            .and_then(|parent| parent.number)
+            .filter(|&num| num > 0)
+            .or_else(|| {
+                crate::text::trim_non_empty(self.parent_issue_url.as_deref())
+                    .and_then(|parent_url| parse_issue_number_from_url(&parent_url))
+            });
+        let parent_key = parent_number.map(|num| format!("#{num}"));
+        (parent_number, parent_key)
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct GithubMcpIssueReadParentEnvelopeDto {
+    #[serde(default)]
+    issue: Option<GithubMcpIssueParentFieldsDto>,
+    #[serde(flatten)]
+    direct: GithubMcpIssueParentFieldsDto,
+}
+
+fn parse_github_parent_link(item: &Value) -> (Option<i64>, Option<String>) {
+    match serde_json::from_value::<GithubMcpIssueParentFieldsDto>(item.clone()) {
+        Ok(fields) => fields.into_parent_link(),
+        Err(err) => {
+            eprintln!(
+                "[github_mcp] Unexpected GitHub MCP parent link fields: {err}. Raw payload: {item}"
+            );
+            (None, None)
+        }
+    }
+}
+
+fn parse_github_issue_read_parent_link(
+    val: &Value,
+) -> Result<(Option<i64>, Option<String>), String> {
+    let envelope: GithubMcpIssueReadParentEnvelopeDto = decode_github_mcp_json(val, "issue_read")?;
+    let fields = envelope.issue.unwrap_or(envelope.direct);
+    Ok(fields.into_parent_link())
+}
+
 fn parse_github_issue_summary(item: &Value, default_repo: &str) -> Option<GithubIssueSummary> {
     // Filter out pull requests returned by GitHub's search/list issues endpoints
     if item.get("pull_request").is_some_and(|v| !v.is_null()) {
@@ -3240,16 +3325,7 @@ fn parse_github_issue_summary(item: &Value, default_repo: &str) -> Option<Github
         .get("type")
         .and_then(|t| non_empty_str(t.get("name")).or_else(|| t.as_str().map(String::from)))
         .or_else(|| labels.first().cloned());
-    let parent_number = item
-        .get("parent")
-        .and_then(|parent| parent.get("number"))
-        .and_then(|value| value.as_i64())
-        .filter(|&num| num > 0)
-        .or_else(|| {
-            non_empty_str(item.get("parent_issue_url"))
-                .and_then(|parent_url| parse_issue_number_from_url(&parent_url))
-        });
-    let parent_key = parent_number.map(|num| format!("#{num}"));
+    let (parent_number, parent_key) = parse_github_parent_link(item);
 
     Some(GithubIssueSummary {
         key: format!("#{number}"),
@@ -3269,6 +3345,67 @@ fn parse_github_issue_summary(item: &Value, default_repo: &str) -> Option<Github
     })
 }
 
+fn should_resolve_parent_via_issue_read(item: &Value, summary: &GithubIssueSummary) -> bool {
+    if summary.number <= 0 || summary.parent_number.is_some() {
+        return false;
+    }
+    item.get("has_parent").and_then(|v| v.as_bool()) != Some(false)
+}
+
+async fn resolve_github_issue_parent_links(
+    session: &mut McpClient,
+    owner: &str,
+    repo: &str,
+    val: &Value,
+) -> Result<Vec<GithubIssueSummary>, String> {
+    let repo_full = format!("{owner}/{repo}");
+    let mut summaries = Vec::new();
+    for item in extract_issue_array(val) {
+        let Some(mut summary) = parse_github_issue_summary(&item, &repo_full) else {
+            continue;
+        };
+        if should_resolve_parent_via_issue_read(&item, &summary) {
+            let (target_owner, target_repo, target_number) = summary
+                .url
+                .as_deref()
+                .and_then(parse_issue_ref_from_url)
+                .unwrap_or_else(|| (owner.to_string(), repo.to_string(), summary.number));
+            let read_args = json!({
+                "method": ISSUE_READ_METHOD_GET,
+                "owner": target_owner,
+                "repo": target_repo,
+                "issue_number": target_number,
+            });
+            match session.call_tool(TOOL_ISSUE_READ, read_args).await {
+                Ok(detail_val) => match parse_github_issue_read_parent_link(&detail_val) {
+                    Ok((parent_number, parent_key)) => {
+                        summary.parent_number = parent_number;
+                        summary.parent_key = parent_key;
+                    }
+                    Err(err) => {
+                        eprintln!(
+                            "[github_mcp] Failed to parse parent link from {TOOL_ISSUE_READ} for {repo_full}#{}: {err}",
+                            summary.number
+                        );
+                    }
+                },
+                Err(err) if is_github_credentials_expired_error(&err) => {
+                    return Err(err);
+                }
+                Err(err) => {
+                    eprintln!(
+                        "[github_mcp] Failed to resolve parent link via {TOOL_ISSUE_READ} for {repo_full}#{}: {err}",
+                        summary.number
+                    );
+                }
+            }
+        }
+        summaries.push(summary);
+    }
+    Ok(summaries)
+}
+
+#[cfg(test)]
 fn parse_github_issue_list(val: &Value, default_repo: &str) -> Vec<GithubIssueSummary> {
     extract_issue_array(val)
         .iter()
@@ -3294,6 +3431,7 @@ fn parse_github_issue_detail(
         .get("type")
         .and_then(|t| non_empty_str(t.get("name")).or_else(|| t.as_str().map(String::from)))
         .or_else(|| labels.first().cloned());
+    let (parent_number, parent_key) = parse_github_parent_link(item);
 
     Some(GithubIssueDetail {
         key: format!("#{number}"),
@@ -3320,6 +3458,8 @@ fn parse_github_issue_detail(
             .to_string(),
         comments: Vec::new(),
         url: non_empty_str(item.get("html_url")).or_else(|| non_empty_str(item.get("url"))),
+        parent_key,
+        parent_number,
     })
 }
 
@@ -4894,6 +5034,85 @@ mod tests {
     }
 
     #[test]
+    fn parses_issue_read_parent_fields_with_has_parent_true_and_false() {
+        let parent_payload = json!({
+            "number": 187,
+            "title": "Parent issue",
+            "state": "OPEN",
+            "has_parent": false,
+            "has_children": true,
+            "sub_issues_summary": {
+                "total": 2,
+                "completed": 0,
+                "percent_completed": 0
+            },
+            "html_url": "https://github.com/kaz231/klingkrunk/issues/187"
+        });
+        let parent_detail =
+            parse_github_issue_detail(&parent_payload, "kaz231/klingkrunk", 187).unwrap();
+        assert_eq!(parent_detail.parent_number, None);
+        assert_eq!(parent_detail.parent_key, None);
+
+        let subtask_payload = json!({
+            "number": 188,
+            "title": "Sub-task issue",
+            "state": "OPEN",
+            "has_parent": true,
+            "has_children": false,
+            "parent": {
+                "number": 187,
+                "title": "Parent issue",
+                "state": "OPEN",
+                "url": "https://github.com/kaz231/klingkrunk/issues/187",
+                "repository": "kaz231/klingkrunk"
+            },
+            "html_url": "https://github.com/kaz231/klingkrunk/issues/188"
+        });
+        let subtask_detail =
+            parse_github_issue_detail(&subtask_payload, "kaz231/klingkrunk", 188).unwrap();
+        assert_eq!(subtask_detail.parent_number, Some(187));
+        assert_eq!(subtask_detail.parent_key.as_deref(), Some("#187"));
+
+        let has_parent_without_parent = json!({
+            "number": 189,
+            "title": "Missing parent object",
+            "state": "OPEN",
+            "has_parent": true
+        });
+        assert_eq!(
+            parse_github_parent_link(&has_parent_without_parent),
+            (None, None)
+        );
+
+        let has_parent_false_ignores_parent = json!({
+            "number": 190,
+            "title": "Explicitly no parent",
+            "state": "OPEN",
+            "has_parent": false,
+            "parent": { "number": 187 }
+        });
+        assert_eq!(
+            parse_github_parent_link(&has_parent_false_ignores_parent),
+            (None, None)
+        );
+
+        let wrapped_subtask = json!({
+            "issue": {
+                "number": 188,
+                "has_parent": true,
+                "parent": { "number": 187 }
+            }
+        });
+        assert_eq!(
+            parse_github_issue_read_parent_link(&wrapped_subtask).unwrap(),
+            (Some(187), Some("#187".to_string()))
+        );
+
+        let unexpected_payload = json!(["not", "an", "object"]);
+        assert!(parse_github_issue_read_parent_link(&unexpected_payload).is_err());
+    }
+
+    #[test]
     fn parses_github_issue_detail_and_comments() {
         let detail_payload = json!({
             "number": 17,
@@ -6424,10 +6643,23 @@ mod tests {
                             .unwrap_or("")
                             .to_string();
                         let args = params.get("arguments").cloned().unwrap_or(json!({}));
-                        tool_calls_ref.lock().unwrap().push((tool.clone(), args));
+                        tool_calls_ref
+                            .lock()
+                            .unwrap()
+                            .push((tool.clone(), args.clone()));
 
                         let outcome = if tool == "list_issues" {
                             list_outcome_ref.lock().unwrap().clone()
+                        } else if tool == TOOL_ISSUE_READ {
+                            let num = args
+                                .get("issue_number")
+                                .and_then(|v| v.as_i64())
+                                .unwrap_or(0);
+                            Ok(json!({
+                                "number": num,
+                                "has_parent": false,
+                                "has_children": false
+                            }))
                         } else {
                             search_outcome_ref.lock().unwrap().clone()
                         };
@@ -6515,8 +6747,8 @@ mod tests {
             let recorded = tool_calls.lock().unwrap();
             assert_eq!(
                 recorded.len(),
-                1,
-                "query {query:?} must only call list_issues"
+                2,
+                "query {query:?} must call list_issues and resolve parent via issue_read without calling search_issues"
             );
             assert_eq!(recorded[0].0, "list_issues");
             assert_eq!(
@@ -6526,6 +6758,16 @@ mod tests {
                     "repo": "app",
                     "state": "OPEN",
                     "perPage": 100,
+                })
+            );
+            assert_eq!(recorded[1].0, TOOL_ISSUE_READ);
+            assert_eq!(
+                recorded[1].1,
+                json!({
+                    "method": "get",
+                    "owner": "acme",
+                    "repo": "app",
+                    "issue_number": 101,
                 })
             );
         }
@@ -6565,7 +6807,7 @@ mod tests {
         assert_eq!(fallback_issues[0].key, "#202");
         {
             let recorded = tool_calls.lock().unwrap();
-            assert_eq!(recorded.len(), 2);
+            assert_eq!(recorded.len(), 3);
             assert_eq!(recorded[0].0, "list_issues");
             assert_eq!(recorded[1].0, "search_issues");
             assert_eq!(
@@ -6574,6 +6816,16 @@ mod tests {
                     "query": "repo:acme/app is:issue is:open",
                     "perPage": 50,
                     "page": 1,
+                })
+            );
+            assert_eq!(recorded[2].0, TOOL_ISSUE_READ);
+            assert_eq!(
+                recorded[2].1,
+                json!({
+                    "method": "get",
+                    "owner": "acme",
+                    "repo": "app",
+                    "issue_number": 202,
                 })
             );
         }
@@ -6696,6 +6948,412 @@ mod tests {
             assert_eq!(recorded.len(), 1);
             assert_eq!(recorded[0].0, "list_issues");
         }
+        {
+            let guard = conn_mutex.lock().unwrap();
+            let rec = get_connector(&guard, "github:1").unwrap().unwrap();
+            assert_eq!(rec.status, "error");
+        }
+    }
+
+    #[test]
+    fn search_github_issues_resolves_parent_links_via_issue_read_and_direct_lookup() {
+        use crate::db::{add_project, init_schema};
+        use crate::mcp_client::HttpResponseData;
+        use std::collections::HashMap;
+        use std::sync::{Arc, Mutex as StdMutex};
+
+        let base = crate::test_support::tempdir().unwrap();
+        let repo_dir = base.path().join("gh-parent-links-repo");
+        std::fs::create_dir_all(&repo_dir).unwrap();
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+        let project = add_project(&conn, repo_dir.to_str().unwrap()).unwrap();
+        let conn_mutex = StdMutex::new(conn);
+
+        let seed_connected = || {
+            let guard = conn_mutex.lock().unwrap();
+            let rec = ConnectorRecord {
+                id: "github:1".to_string(),
+                provider: PROVIDER_ID.to_string(),
+                endpoint: MCP_ENDPOINT.to_string(),
+                status: "connected".to_string(),
+                account_name: Some("octocat".to_string()),
+                account_email: None,
+                account_id: Some("1".to_string()),
+                scope: Some("repo".to_string()),
+                tenant_id: None,
+                tenant_name: None,
+                tenant_url: None,
+                sites_json: None,
+                client_id: Some("cid".to_string()),
+                client_secret: None,
+                access_token: Some("ghu_valid".to_string()),
+                refresh_token: None,
+                token_expires_at: Some(9_999_999_999),
+                last_error: None,
+                updated_at: String::new(),
+                created_at: String::new(),
+            };
+            upsert_connector(&guard, &rec).unwrap();
+            set_project_github_connector(&guard, project.id, Some(&rec.id)).unwrap();
+        };
+        seed_connected();
+
+        type ToolOutcome = Result<Value, (reqwest::StatusCode, String)>;
+        let tool_calls: Arc<StdMutex<Vec<(String, Value)>>> = Arc::new(StdMutex::new(Vec::new()));
+        let list_payload: Arc<StdMutex<Value>> = Arc::new(StdMutex::new(json!([
+            {
+                "number": 187,
+                "title": "Parent issue",
+                "state": "OPEN",
+                "html_url": "https://github.com/kaz231/klingkrunk/issues/187"
+            },
+            {
+                "number": 188,
+                "title": "Sub-task issue",
+                "state": "OPEN",
+                "html_url": "https://github.com/kaz231/klingkrunk/issues/188"
+            },
+            {
+                "number": 189,
+                "title": "Already marked standalone",
+                "state": "OPEN",
+                "has_parent": false,
+                "html_url": "https://github.com/kaz231/klingkrunk/issues/189"
+            }
+        ])));
+        let search_payload: Arc<StdMutex<Value>> = Arc::new(StdMutex::new(json!({
+            "items": [
+                {
+                    "number": 188,
+                    "title": "Sub-task issue",
+                    "state": "OPEN",
+                    "html_url": "https://github.com/kaz231/klingkrunk/issues/188"
+                }
+            ]
+        })));
+        let issue_read_outcomes: Arc<StdMutex<HashMap<i64, ToolOutcome>>> =
+            Arc::new(StdMutex::new(HashMap::from([
+                (
+                    187,
+                    Ok(json!({
+                        "number": 187,
+                        "title": "Parent issue",
+                        "state": "OPEN",
+                        "has_parent": false,
+                        "has_children": true,
+                        "sub_issues_summary": {
+                            "total": 1,
+                            "completed": 0,
+                            "percent_completed": 0
+                        },
+                        "html_url": "https://github.com/kaz231/klingkrunk/issues/187"
+                    })),
+                ),
+                (
+                    188,
+                    Ok(json!({
+                        "number": 188,
+                        "title": "Sub-task issue",
+                        "state": "OPEN",
+                        "has_parent": true,
+                        "has_children": false,
+                        "parent": {
+                            "number": 187,
+                            "title": "Parent issue",
+                            "state": "OPEN",
+                            "url": "https://github.com/kaz231/klingkrunk/issues/187",
+                            "repository": "kaz231/klingkrunk"
+                        },
+                        "html_url": "https://github.com/kaz231/klingkrunk/issues/188"
+                    })),
+                ),
+            ])));
+
+        let tool_calls_ref = tool_calls.clone();
+        let list_payload_ref = list_payload.clone();
+        let search_payload_ref = search_payload;
+        let issue_read_outcomes_ref = issue_read_outcomes.clone();
+
+        let transport = HttpFallbackTransport(Arc::new(move |req: reqwest::Request| {
+            let tool_calls_ref = tool_calls_ref.clone();
+            let list_payload_ref = list_payload_ref.clone();
+            let search_payload_ref = search_payload_ref.clone();
+            let issue_read_outcomes_ref = issue_read_outcomes_ref.clone();
+            Box::pin(async move {
+                if *req.method() != reqwest::Method::POST {
+                    return Ok(HttpResponseData {
+                        status: reqwest::StatusCode::OK,
+                        headers: Default::default(),
+                        body: Vec::new(),
+                    });
+                }
+                let body_bytes = req.body().and_then(|b| b.as_bytes()).unwrap_or(b"{}");
+                let rpc: Value = serde_json::from_slice(body_bytes).unwrap();
+                let rpc_method = rpc.get("method").and_then(|v| v.as_str()).unwrap_or("");
+                let id = rpc.get("id").cloned().unwrap_or(json!(1));
+                match rpc_method {
+                    "initialize" => Ok(HttpResponseData {
+                        status: reqwest::StatusCode::OK,
+                        headers: Default::default(),
+                        body: json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": { "protocolVersion": "2024-11-05", "capabilities": {} }
+                        })
+                        .to_string()
+                        .into_bytes(),
+                    }),
+                    "tools/call" => {
+                        let params = rpc.get("params").cloned().unwrap_or(json!({}));
+                        let tool = params
+                            .get("name")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string();
+                        let args = params.get("arguments").cloned().unwrap_or(json!({}));
+                        tool_calls_ref
+                            .lock()
+                            .unwrap()
+                            .push((tool.clone(), args.clone()));
+
+                        let outcome: ToolOutcome = if tool == TOOL_LIST_ISSUES {
+                            Ok(list_payload_ref.lock().unwrap().clone())
+                        } else if tool == TOOL_SEARCH_ISSUES {
+                            Ok(search_payload_ref.lock().unwrap().clone())
+                        } else if tool == TOOL_ISSUE_READ {
+                            let issue_num = args
+                                .get("issue_number")
+                                .and_then(|v| v.as_i64())
+                                .unwrap_or(0);
+                            issue_read_outcomes_ref
+                                .lock()
+                                .unwrap()
+                                .get(&issue_num)
+                                .cloned()
+                                .unwrap_or_else(|| {
+                                    Err((
+                                        reqwest::StatusCode::NOT_FOUND,
+                                        format!("Issue #{issue_num} not found"),
+                                    ))
+                                })
+                        } else {
+                            Ok(json!({}))
+                        };
+
+                        match outcome {
+                            Ok(payload) => Ok(HttpResponseData {
+                                status: reqwest::StatusCode::OK,
+                                headers: Default::default(),
+                                body: json!({
+                                    "jsonrpc": "2.0",
+                                    "id": id,
+                                    "result": {
+                                        "content": [{ "type": "text", "text": payload.to_string() }]
+                                    }
+                                })
+                                .to_string()
+                                .into_bytes(),
+                            }),
+                            Err((status, message)) => Ok(HttpResponseData {
+                                status,
+                                headers: Default::default(),
+                                body: message.into_bytes(),
+                            }),
+                        }
+                    }
+                    _ => Ok(HttpResponseData {
+                        status: reqwest::StatusCode::OK,
+                        headers: Default::default(),
+                        body: json!({ "jsonrpc": "2.0", "id": id, "result": {} })
+                            .to_string()
+                            .into_bytes(),
+                    }),
+                }
+            })
+        }));
+
+        let endpoints = GithubEndpoints::default().with_http_fallback(Some(transport));
+        let http = reqwest::Client::new();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+
+        // 1. list_issues omitting parent fields resolves #187 (None) and #188 (#187) via issue_read,
+        //    while skipping issue_read for #189 which already specifies has_parent: false
+        let issues = rt
+            .block_on(search_github_issues_with_endpoints_and_sink(
+                &http,
+                &conn_mutex,
+                GithubIssueSearchParams {
+                    owner: "kaz231",
+                    repo: "klingkrunk",
+                    query: "is:open",
+                    connector_id: Some("github:1"),
+                    project_id: Some(project.id),
+                    max_results: Some(100),
+                },
+                &endpoints,
+                None,
+            ))
+            .unwrap();
+        assert_eq!(issues.len(), 3);
+        assert_eq!(issues[0].key, "#187");
+        assert_eq!(issues[0].parent_number, None);
+        assert_eq!(issues[0].parent_key, None);
+        assert_eq!(issues[1].key, "#188");
+        assert_eq!(issues[1].parent_number, Some(187));
+        assert_eq!(issues[1].parent_key.as_deref(), Some("#187"));
+        assert_eq!(issues[2].key, "#189");
+        assert_eq!(issues[2].parent_number, None);
+        assert_eq!(issues[2].parent_key, None);
+
+        {
+            let recorded = tool_calls.lock().unwrap();
+            assert_eq!(recorded.len(), 3);
+            assert_eq!(recorded[0].0, TOOL_LIST_ISSUES);
+            assert_eq!(recorded[1].0, TOOL_ISSUE_READ);
+            assert_eq!(
+                recorded[1].1,
+                json!({
+                    "method": "get",
+                    "owner": "kaz231",
+                    "repo": "klingkrunk",
+                    "issue_number": 187,
+                })
+            );
+            assert_eq!(recorded[2].0, TOOL_ISSUE_READ);
+            assert_eq!(
+                recorded[2].1,
+                json!({
+                    "method": "get",
+                    "owner": "kaz231",
+                    "repo": "klingkrunk",
+                    "issue_number": 188,
+                })
+            );
+        }
+
+        // 2. search_issues omitting parent fields also resolves parent links via issue_read
+        tool_calls.lock().unwrap().clear();
+        let searched = rt
+            .block_on(search_github_issues_with_endpoints_and_sink(
+                &http,
+                &conn_mutex,
+                GithubIssueSearchParams {
+                    owner: "kaz231",
+                    repo: "klingkrunk",
+                    query: "sub-task",
+                    connector_id: Some("github:1"),
+                    project_id: Some(project.id),
+                    max_results: Some(25),
+                },
+                &endpoints,
+                None,
+            ))
+            .unwrap();
+        assert_eq!(searched.len(), 1);
+        assert_eq!(searched[0].number, 188);
+        assert_eq!(searched[0].parent_number, Some(187));
+        assert_eq!(searched[0].parent_key.as_deref(), Some("#187"));
+
+        // 3. Direct issue lookups (#188 and 187) populate parent_number and parent_key
+        tool_calls.lock().unwrap().clear();
+        let direct_sub = rt
+            .block_on(search_github_issues_with_endpoints_and_sink(
+                &http,
+                &conn_mutex,
+                GithubIssueSearchParams {
+                    owner: "kaz231",
+                    repo: "klingkrunk",
+                    query: "#188",
+                    connector_id: Some("github:1"),
+                    project_id: Some(project.id),
+                    max_results: Some(25),
+                },
+                &endpoints,
+                None,
+            ))
+            .unwrap();
+        assert_eq!(direct_sub.len(), 1);
+        assert_eq!(direct_sub[0].parent_number, Some(187));
+        assert_eq!(direct_sub[0].parent_key.as_deref(), Some("#187"));
+
+        let direct_parent = rt
+            .block_on(search_github_issues_with_endpoints_and_sink(
+                &http,
+                &conn_mutex,
+                GithubIssueSearchParams {
+                    owner: "kaz231",
+                    repo: "klingkrunk",
+                    query: "187",
+                    connector_id: Some("github:1"),
+                    project_id: Some(project.id),
+                    max_results: Some(25),
+                },
+                &endpoints,
+                None,
+            ))
+            .unwrap();
+        assert_eq!(direct_parent.len(), 1);
+        assert_eq!(direct_parent[0].parent_number, None);
+        assert_eq!(direct_parent[0].parent_key, None);
+
+        // 4. Non-auth issue_read error keeps summary without parent; 401 marks credentials expired
+        *list_payload.lock().unwrap() = json!([
+            {
+                "number": 191,
+                "title": "Issue whose detail lookup returns 404",
+                "state": "OPEN",
+                "html_url": "https://github.com/kaz231/klingkrunk/issues/191"
+            }
+        ]);
+        let non_auth_issues = rt
+            .block_on(search_github_issues_with_endpoints_and_sink(
+                &http,
+                &conn_mutex,
+                GithubIssueSearchParams {
+                    owner: "kaz231",
+                    repo: "klingkrunk",
+                    query: "is:open",
+                    connector_id: Some("github:1"),
+                    project_id: Some(project.id),
+                    max_results: Some(25),
+                },
+                &endpoints,
+                None,
+            ))
+            .unwrap();
+        assert_eq!(non_auth_issues.len(), 1);
+        assert_eq!(non_auth_issues[0].key, "#191");
+        assert_eq!(non_auth_issues[0].parent_number, None);
+        assert_eq!(non_auth_issues[0].parent_key, None);
+
+        issue_read_outcomes.lock().unwrap().insert(
+            191,
+            Err((
+                reqwest::StatusCode::UNAUTHORIZED,
+                "401 Unauthorized".to_string(),
+            )),
+        );
+        let auth_err = rt
+            .block_on(search_github_issues_with_endpoints_and_sink(
+                &http,
+                &conn_mutex,
+                GithubIssueSearchParams {
+                    owner: "kaz231",
+                    repo: "klingkrunk",
+                    query: "is:open",
+                    connector_id: Some("github:1"),
+                    project_id: Some(project.id),
+                    max_results: Some(25),
+                },
+                &endpoints,
+                None,
+            ))
+            .unwrap_err();
+        assert!(auth_err.contains("401 Unauthorized"));
         {
             let guard = conn_mutex.lock().unwrap();
             let rec = get_connector(&guard, "github:1").unwrap().unwrap();
