@@ -14,6 +14,7 @@ import { createTerminalsStore } from "./terminalsStore.svelte.js";
  * @param {ReturnType<typeof import("./routerStore.svelte.js").createRouterStore>} deps.router
  * @param {(message: string, type?: string, extra?: Record<string, unknown>) => void} deps.onToast
  * @param {(created: unknown) => void} [deps.onIssueCreated]
+ * @param {(updated: unknown) => void} [deps.onIssueUpdated]
  * @param {(payload: import("../api/events.js").GithubCredentialsExpiredEvent) => void} [deps.onGithubCredentialsExpired]
  * @param {(sidebar: { type: string, stepKey?: string }) => void} deps.onOpenSidebar
  * @param {() => void} deps.onCloseSidebar
@@ -22,6 +23,7 @@ export function createAppStores({
   router,
   onToast,
   onIssueCreated,
+  onIssueUpdated,
   onGithubCredentialsExpired,
   onOpenSidebar,
   onCloseSidebar,
@@ -30,6 +32,7 @@ export function createAppStores({
     getProjectById: (projectId) =>
       projectsStore.projects.find((p) => p.id === projectId) ?? null,
     onIssueCreated,
+    onIssueUpdated,
   });
   const approvalsStore = createApprovalsStore();
   const issueSpecsStore = createIssueSpecsStore();

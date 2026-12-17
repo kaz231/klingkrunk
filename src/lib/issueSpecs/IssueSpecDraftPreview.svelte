@@ -19,6 +19,8 @@
   let {
     draft = null,
     splitSubtasks = false,
+    isEditMode = false,
+    editIssueKey = "",
     draftTitle = $bindable(""),
     draftDescription = $bindable(""),
     draftSubtasks = $bindable([]),
@@ -33,6 +35,7 @@
   let mainExpanded = $state(true);
   let expandedSubtasks = $state({});
   let lastDraftRef = untrack(() => draft);
+  let showSplitSubtasks = $derived(!isEditMode && splitSubtasks);
 
   $effect(() => {
     const currentDraft = draft;
@@ -57,7 +60,7 @@
   }
 
   let hasInvalidSubtasks = $derived(
-    splitSubtasks &&
+    showSplitSubtasks &&
       (!Array.isArray(draftSubtasks) ||
         draftSubtasks.length === 0 ||
         draftSubtasks.some((s) => !String(s?.title ?? "").trim())),
@@ -65,17 +68,28 @@
 </script>
 
 <section
-  aria-label="Issue Draft Preview"
+  aria-label={isEditMode ? "Refined Issue Preview" : "Issue Draft Preview"}
   class="space-y-ui-4 rounded-ui-xl border border-border-default bg-surface-subtle p-ui-5"
 >
   <div class="flex items-center justify-between gap-ui-2">
-    <h3 class="text-ui-sm font-semibold text-text-strong">Draft Preview</h3>
+    <div class="flex items-center gap-ui-2">
+      <h3 class="text-ui-sm font-semibold text-text-strong">
+        {isEditMode ? "Refined Issue" : "Draft Preview"}
+      </h3>
+      {#if isEditMode && editIssueKey}
+        <Badge variant={BADGE_VARIANT.ACCENT} size={BADGE_SIZE.SM}>
+          {editIssueKey}
+        </Badge>
+      {/if}
+    </div>
     <span class="text-caption text-text-muted">
-      Review and edit before creating
+      {isEditMode
+        ? "Review and edit before saving changes"
+        : "Review and edit before creating"}
     </span>
   </div>
 
-  {#if splitSubtasks}
+  {#if showSplitSubtasks}
     <div class="space-y-ui-3">
       <div
         data-testid="draft-main-accordion"
@@ -309,9 +323,17 @@
         hasInvalidSubtasks}
     >
       {#if creating}
-        {splitSubtasks ? "Creating Issues..." : "Creating Issue..."}
+        {#if isEditMode}
+          Saving Changes...
+        {:else}
+          {showSplitSubtasks ? "Creating Issues..." : "Creating Issue..."}
+        {/if}
+      {:else if isEditMode}
+        Save Changes
       {:else}
-        {splitSubtasks ? "Approve & Create Issues" : "Approve & Create Issue"}
+        {showSplitSubtasks
+          ? "Approve & Create Issues"
+          : "Approve & Create Issue"}
       {/if}
     </Button>
   </div>

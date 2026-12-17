@@ -72,6 +72,61 @@ export function formatIssueHostingLabel(hosting) {
 
 export const RUN_WORKFLOW_ACTION_LABEL = "Run workflow";
 
+const ISSUE_ACTION_VERB = Object.freeze({
+  CREATED: "Created",
+  UPDATED: "Updated",
+});
+
+/**
+ * Formats a persistent success toast with issue key link for created or updated Jira/GitHub issues.
+ *
+ * @param {{
+ *   verb: "Created" | "Updated",
+ *   hosting: string,
+ *   key: string,
+ *   url?: string | null,
+ *   subtaskSuffix?: string,
+ *   onRunWorkflow?: (() => void) | null,
+ * }} params
+ */
+function buildIssueActionToast({
+  verb,
+  hosting,
+  key,
+  url = null,
+  subtaskSuffix = "",
+  onRunWorkflow = null,
+}) {
+  const provider = formatIssueHostingLabel(hosting);
+  const message = `${verb} ${provider} issue ${key}${subtaskSuffix}.`;
+
+  if (isGithubHosting(hosting)) {
+    const action =
+      typeof onRunWorkflow === "function" ? onRunWorkflow : undefined;
+    return {
+      message,
+      type: TOAST_TYPE.SUCCESS,
+      inlineLink: {
+        text: key,
+        url: url ?? null,
+      },
+      ...(verb === ISSUE_ACTION_VERB.CREATED
+        ? { actionLabel: RUN_WORKFLOW_ACTION_LABEL }
+        : {}),
+      ...(action ? { onAction: action } : {}),
+      persistent: true,
+    };
+  }
+
+  return {
+    message,
+    type: TOAST_TYPE.SUCCESS,
+    linkUrl: url ?? null,
+    linkLabel: `Open ${key}`,
+    persistent: true,
+  };
+}
+
 /**
  * Formats the toast payload for a newly created Jira or GitHub issue.
  *
@@ -92,36 +147,54 @@ export function formatIssueCreatedToast(
   { hosting, key, url = null, subtaskCount = 0 },
   options = {},
 ) {
-  const provider = formatIssueHostingLabel(hosting);
   const count = Number(subtaskCount) || 0;
   const subtaskSuffix =
     count > 0 ? ` with ${count} sub-task${count === 1 ? "" : "s"}` : "";
-  const message = `Created ${provider} issue ${key}${subtaskSuffix}.`;
+  return buildIssueActionToast({
+    verb: ISSUE_ACTION_VERB.CREATED,
+    hosting,
+    key,
+    url,
+    subtaskSuffix,
+    onRunWorkflow: options?.onRunWorkflow ?? null,
+  });
+}
 
-  if (isGithubHosting(hosting)) {
-    const onRunWorkflow =
-      typeof options?.onRunWorkflow === "function"
-        ? options.onRunWorkflow
-        : undefined;
-    return {
-      message,
-      type: TOAST_TYPE.SUCCESS,
-      inlineLink: {
-        text: key,
-        url: url ?? null,
-      },
-      actionLabel: RUN_WORKFLOW_ACTION_LABEL,
-      ...(onRunWorkflow ? { onAction: onRunWorkflow } : {}),
-      persistent: true,
-    };
-  }
+/**
+ * Formats the toast payload for an existing Jira or GitHub issue updated via Refine.
+ *
+ * @param {{ hosting: string, key: string, url?: string | null }} updated
+ * @returns {{
+ *   message: string,
+ *   type: "success",
+ *   linkUrl?: string | null,
+ *   linkLabel?: string,
+ *   inlineLink?: { text: string, url: string | null },
+ *   persistent: boolean,
+ * }}
+ */
+export function formatIssueUpdatedToast({ hosting, key, url = null }) {
+  return buildIssueActionToast({
+    verb: ISSUE_ACTION_VERB.UPDATED,
+    hosting,
+    key,
+    url,
+  });
+}
 
+/**
+ * Formats the toast payload when issue refinement finds no changes are needed.
+ *
+ * @param {string | null | undefined} issueKey
+ * @returns {{ message: string, type: "success" }}
+ */
+export function formatIssueNoChangesToast(issueKey) {
+  const normalizedKey = typeof issueKey === "string" ? issueKey.trim() : "";
   return {
-    message,
+    message: normalizedKey
+      ? `Issue ${normalizedKey} needs no changes.`
+      : "Issue needs no changes.",
     type: TOAST_TYPE.SUCCESS,
-    linkUrl: url ?? null,
-    linkLabel: `Open ${key}`,
-    persistent: true,
   };
 }
 

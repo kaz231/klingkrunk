@@ -56,6 +56,29 @@ import { invoke } from "@tauri-apps/api/core";
  */
 
 /**
+ * @typedef {Object} RefinedIssueDraft
+ * @property {boolean} needs_refinement
+ * @property {string} title
+ * @property {string} description
+ */
+
+/**
+ * @typedef {Object} UpdatedJiraIssue
+ * @property {string} key
+ * @property {string} summary
+ * @property {string | null} url
+ */
+
+/**
+ * @typedef {Object} UpdatedGithubIssue
+ * @property {number} number
+ * @property {string} key
+ * @property {string} repo
+ * @property {string} title
+ * @property {string | null} url
+ */
+
+/**
  * @typedef {Object} FailedSubtaskCreation
  * @property {number} index
  * @property {string} title
@@ -160,6 +183,38 @@ export function generateIssueDraft({
     requestId,
     specId,
     userDescription,
+    previousDraft,
+    feedback,
+  });
+}
+
+/**
+ * @param {{
+ *   requestId: string,
+ *   specId: number,
+ *   issueKey: string,
+ *   currentTitle: string,
+ *   currentDescription: string,
+ *   previousDraft?: GeneratedIssueDraft | null,
+ *   feedback?: string | null,
+ * }} params
+ * @returns {Promise<RefinedIssueDraft>}
+ */
+export function refineIssueDraft({
+  requestId,
+  specId,
+  issueKey,
+  currentTitle,
+  currentDescription,
+  previousDraft = null,
+  feedback = null,
+}) {
+  return invoke("refine_issue_draft", {
+    requestId,
+    specId,
+    issueKey,
+    currentTitle,
+    currentDescription,
     previousDraft,
     feedback,
   });
@@ -305,6 +360,58 @@ export function createGithubIssueWithSubtasks({
     body,
     labels,
     subtasks,
+    connectorId,
+    projectId,
+  });
+}
+
+/**
+ * @param {{
+ *   issueKey: string,
+ *   summary: string,
+ *   description: string,
+ * }} params
+ * @returns {Promise<UpdatedJiraIssue>}
+ */
+export function updateAtlassianIssueContent({
+  issueKey,
+  summary,
+  description,
+}) {
+  return invoke("update_atlassian_issue_content", {
+    issueKey,
+    summary,
+    description,
+  });
+}
+
+/**
+ * @param {{
+ *   owner: string,
+ *   repo: string,
+ *   issueNumber: number,
+ *   title: string,
+ *   body: string,
+ *   connectorId?: string | null,
+ *   projectId?: number | null,
+ * }} params
+ * @returns {Promise<UpdatedGithubIssue>}
+ */
+export function updateGithubIssueContent({
+  owner,
+  repo,
+  issueNumber,
+  title,
+  body,
+  connectorId = null,
+  projectId = null,
+}) {
+  return invoke("update_github_issue_content", {
+    owner,
+    repo,
+    issueNumber,
+    title,
+    body,
     connectorId,
     projectId,
   });

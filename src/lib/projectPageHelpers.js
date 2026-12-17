@@ -666,6 +666,26 @@ export function filterIssueSpecsForProject(specs, projectId) {
 }
 
 /**
+ * Filters issue specs to those belonging to the given project and matching its issue hosting.
+ *
+ * @template {{ project_id?: number | null, issue_hosting?: string | null }} T
+ * @param {T[] | null | undefined} specs
+ * @param {number | null | undefined} projectId
+ * @param {string | null | undefined} issueSource
+ * @returns {T[]}
+ */
+export function filterMatchingIssueSpecsForProject(
+  specs,
+  projectId,
+  issueSource,
+) {
+  const normalizedSource = normalizeIssueSource(issueSource);
+  return filterIssueSpecsForProject(specs, projectId).filter(
+    (spec) => normalizeIssueSource(spec.issue_hosting) === normalizedSource,
+  );
+}
+
+/**
  * Formats an issue spec title with a readable fallback when blank/missing.
  *
  * @param {{ title?: string | null } | null | undefined} spec
@@ -1657,7 +1677,7 @@ export function clearIssueTabGenerating(generatingByTabId, tabId) {
  *   tabs?: T[] | null,
  *   issueSpecs?: Array<{ id: number, title?: string | null }> | null,
  *   generatingByTabId?: Record<string, boolean> | null,
- *   draftsByTabId?: Record<string, { generating?: boolean } | null | undefined> | null,
+ *   draftsByTabId?: Record<string, { generating?: boolean, editIssue?: { key?: string | null } | null } | null | undefined> | null,
  * }} [params]
  * @returns {Array<T & { generating?: boolean }>}
  */
@@ -1672,12 +1692,21 @@ export function enrichProjectTabs({
   return tabs.map((tab) => {
     if (tab.kind !== PROJECT_TAB_KIND.ISSUE_SPEC) return tab;
     const resolved = specs.find((s) => s.id === tab.specId);
+    const draft = draftsByTabId?.[tab.id];
+    const editKey =
+      typeof draft?.editIssue?.key === "string"
+        ? draft.editIssue.key.trim()
+        : "";
     const generating = Boolean(
-      generatingByTabId?.[tab.id] ?? draftsByTabId?.[tab.id]?.generating,
+      generatingByTabId?.[tab.id] ?? draft?.generating,
     );
     return {
       ...tab,
-      title: resolved ? resolved.title : tab.title,
+      title: editKey
+        ? `Refine ${editKey}`
+        : resolved
+          ? resolved.title
+          : tab.title,
       generating,
     };
   });

@@ -41,11 +41,19 @@ const mockOpenProjectInVscode = vi.fn();
 const mockIsVscodeAvailable = vi.fn();
 const mockOnIssueDraftProgress = vi.fn();
 
+const mockRefineIssueDraft = vi.fn();
+const mockUpdateAtlassianIssueContent = vi.fn();
+const mockUpdateGithubIssueContent = vi.fn();
+
 vi.mock("./api/issueSpecs.js", () => ({
   generateIssueDraft: (...args) => mockGenerateIssueDraft(...args),
+  refineIssueDraft: (...args) => mockRefineIssueDraft(...args),
   cancelIssueDraft: (...args) => mockCancelIssueDraft(...args),
   createAtlassianIssue: (...args) => mockCreateAtlassianIssue(...args),
+  updateAtlassianIssueContent: (...args) =>
+    mockUpdateAtlassianIssueContent(...args),
   createGithubIssue: (...args) => mockCreateGithubIssue(...args),
+  updateGithubIssueContent: (...args) => mockUpdateGithubIssueContent(...args),
   listAtlassianProjects: (...args) => mockListAtlassianProjects(...args),
   listAtlassianIssueTypes: (...args) => mockListAtlassianIssueTypes(...args),
 }));
@@ -63,6 +71,18 @@ vi.mock("./api/projects.js", () => ({
 vi.mock("./api/system.js", () => ({
   isVscodeAvailable: (...args) => mockIsVscodeAvailable(...args),
 }));
+
+const mockGetGithubIssue = vi.fn();
+const mockGetAtlassianIssue = vi.fn();
+
+vi.mock("./api/connectors.js", async (importOriginal) => {
+  const actual = await importOriginal();
+  return {
+    ...actual,
+    getGithubIssue: (...args) => mockGetGithubIssue(...args),
+    getAtlassianIssue: (...args) => mockGetAtlassianIssue(...args),
+  };
+});
 
 vi.mock("./api/events.js", () => ({
   onIssueDraftProgress: (...args) => mockOnIssueDraftProgress(...args),
@@ -2764,6 +2784,116 @@ describe("ProjectPage.svelte", () => {
     });
     expect(nameInput.value).toBe("Broken Draft");
     expect(saveBtn.hasAttribute("disabled")).toBe(false);
+  });
+
+  it("refines a project issue via matching spec, opens edit tab on changes, and saves updates", async () => {
+    mockDetectProjectGithubRepo.mockResolvedValue(["acme", "klingkrunk"]);
+    const loadGithubIssues = vi.fn().mockResolvedValue([
+      {
+        key: "#77",
+        number: 77,
+        repo: "acme/klingkrunk",
+        summary: "Outdated GH issue",
+        status: "open",
+        assignee: null,
+        labels: [],
+        url: "https://github.com/acme/klingkrunk/issues/77",
+      },
+    ]);
+    mockGetGithubIssue.mockResolvedValue({
+      key: "#77",
+      number: 77,
+      repo: "acme/klingkrunk",
+      summary: "Outdated GH issue",
+      description: "Old body",
+      url: "https://github.com/acme/klingkrunk/issues/77",
+    });
+    mockRefineIssueDraft.mockResolvedValue({
+      needs_refinement: true,
+      title: "Refined GH issue",
+      description: "Updated body",
+    });
+    mockUpdateGithubIssueContent.mockResolvedValue({
+      number: 77,
+      key: "#77",
+      repo: "acme/klingkrunk",
+      title: "Refined GH issue",
+      url: "https://github.com/acme/klingkrunk/issues/77",
+    });
+
+    const onIssueUpdated = vi.fn();
+    const ghSpec = {
+      id: 50,
+      title: "GH Refine Spec",
+      project_id: sampleProject.id,
+      project_name: sampleProject.name,
+      project_path: sampleProject.path,
+      issue_hosting: "github",
+      jira_project_key: null,
+      jira_issue_type: null,
+      github_repo: "acme/klingkrunk",
+      labels: [],
+      title_spec: "",
+      description_spec: "",
+      agent_id: "claude",
+      agent_model: null,
+      agent_effort: null,
+    };
+
+    render(ProjectPage, {
+      props: {
+        project: { ...sampleProject, issue_source: "github" },
+        issueSpecs: [ghSpec],
+        githubAccounts: [
+          { id: "gh-1", status: "connected", account_name: "octocat" },
+        ],
+        loadGithubIssues,
+        onIssueUpdated,
+      },
+    });
+
+    const tablist = screen.getByRole("tablist", { name: "Project tabs" });
+    await fireEvent.click(within(tablist).getByRole("tab", { name: "Issues" }));
+
+    await fireEvent.click(await screen.findByTestId("project-issue-refine"));
+    expect(screen.getByTestId("refine-issue-spec-select").value).toBe("50");
+    await fireEvent.click(screen.getByTestId("refine-issue-submit"));
+
+    await waitFor(() => {
+      expect(mockGetGithubIssue).toHaveBeenCalledWith({
+        owner: "acme",
+        repo: "klingkrunk",
+        issueNumber: 77,
+        connectorId: "gh-1",
+        projectId: sampleProject.id,
+      });
+    });
+
+    const editTab = await within(tablist).findByRole("tab", {
+      name: "Refine #77",
+    });
+    expect(editTab.getAttribute("aria-selected")).toBe("true");
+    expect(screen.getByLabelText("Issue Title").value).toBe("Refined GH issue");
+
+    await fireEvent.click(screen.getByRole("button", { name: "Save Changes" }));
+
+    await waitFor(() => {
+      expect(mockUpdateGithubIssueContent).toHaveBeenCalledWith({
+        owner: "acme",
+        repo: "klingkrunk",
+        issueNumber: 77,
+        title: "Refined GH issue",
+        body: "Updated body",
+        projectId: sampleProject.id,
+      });
+    });
+    expect(onIssueUpdated).toHaveBeenCalledWith(
+      expect.objectContaining({
+        hosting: "github",
+        key: "#77",
+        title: "Refined GH issue",
+      }),
+    );
   });
 
   it("disables project name controls when project ID is missing", async () => {

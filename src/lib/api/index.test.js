@@ -758,6 +758,69 @@ describe("src/lib/api/ command wrappers", () => {
       "update_persona",
       { id: 4, input: { name: "QA", prompt: "Verify edge cases." } },
     ],
+
+    // issueSpecs.js (refine & update content)
+    [
+      "refineIssueDraft",
+      () =>
+        issueSpecsApi.refineIssueDraft({
+          requestId: "req-1",
+          specId: 5,
+          issueKey: "#42",
+          currentTitle: "Old title",
+          currentDescription: "Old desc",
+          previousDraft: { title: "Prev", description: "Prev body" },
+          feedback: "Make shorter",
+        }),
+      "refine_issue_draft",
+      {
+        requestId: "req-1",
+        specId: 5,
+        issueKey: "#42",
+        currentTitle: "Old title",
+        currentDescription: "Old desc",
+        previousDraft: { title: "Prev", description: "Prev body" },
+        feedback: "Make shorter",
+      },
+    ],
+    [
+      "updateAtlassianIssueContent",
+      () =>
+        issueSpecsApi.updateAtlassianIssueContent({
+          issueKey: "ENG-42",
+          summary: "New title",
+          description: "New body",
+        }),
+      "update_atlassian_issue_content",
+      {
+        issueKey: "ENG-42",
+        summary: "New title",
+        description: "New body",
+      },
+    ],
+    [
+      "updateGithubIssueContent",
+      () =>
+        issueSpecsApi.updateGithubIssueContent({
+          owner: "acme",
+          repo: "web",
+          issueNumber: 42,
+          title: "New GH title",
+          body: "New GH body",
+          connectorId: "gh-1",
+          projectId: 3,
+        }),
+      "update_github_issue_content",
+      {
+        owner: "acme",
+        repo: "web",
+        issueNumber: 42,
+        title: "New GH title",
+        body: "New GH body",
+        connectorId: "gh-1",
+        projectId: 3,
+      },
+    ],
   ];
 
   it.each(commandCases)(

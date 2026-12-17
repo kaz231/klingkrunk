@@ -945,4 +945,339 @@ test.describe("Tier 1 — F10 Issue Specs Happy Paths", () => {
       "Created Jira issue ENG-101 with 2 sub-tasks.",
     );
   });
+
+  test("T1.5 refines standalone issues and sub-tasks, regenerates with feedback, updates existing issues via MCP, and handles no-changes/errors/cancellation", async ({
+    app,
+  }) => {
+    const project = createProject({
+      id: 1,
+      name: "klingkrunk",
+      path: "/Users/dev/klingkrunk",
+      issue_source: "github",
+      github_connector_id: "github-1",
+    });
+
+    const ghSpec = {
+      id: 10,
+      title: "GH Feature Spec",
+      project_id: 1,
+      project_name: "klingkrunk",
+      project_path: "/Users/dev/klingkrunk",
+      issue_hosting: "github",
+      jira_project_key: null,
+      jira_issue_type: null,
+      github_repo: "acme/klingkrunk",
+      labels: ["enhancement"],
+      title_spec: "Imperative",
+      description_spec: "Include Context and AC",
+      split_subtasks: true,
+      split_prompt: "Split work",
+      agent_id: "claude",
+      agent_model: null,
+      agent_effort: null,
+      updated_at: "2026-12-01T10:00:00Z",
+      created_at: "2026-12-01T10:00:00Z",
+    };
+
+    const parentIssue = {
+      key: "#100",
+      number: 100,
+      repo: "acme/klingkrunk",
+      summary: "Parent epic issue",
+      status: "open",
+      assignee: "octocat",
+      labels: [],
+      url: "https://github.com/acme/klingkrunk/issues/100",
+      description: "Parent description",
+    };
+    const subtaskIssue = {
+      key: "#101",
+      number: 101,
+      repo: "acme/klingkrunk",
+      summary: "Implement backend rate limiter",
+      status: "open",
+      assignee: "octocat",
+      labels: [],
+      url: "https://github.com/acme/klingkrunk/issues/101",
+      parent_key: "#100",
+      parent_number: 100,
+      description: "Legacy rate limiter notes",
+    };
+    const standaloneIssue = {
+      key: "#102",
+      number: 102,
+      repo: "acme/klingkrunk",
+      summary: "Up-to-date standalone issue",
+      status: "open",
+      assignee: "octocat",
+      labels: [],
+      url: "https://github.com/acme/klingkrunk/issues/102",
+      description: "Already accurate description",
+    };
+
+    await app.boot(
+      createPopulatedSeed({
+        projects: [project],
+        tasks: [],
+        issueSpecs: [ghSpec],
+        githubAccounts: [createGithubAccount({ id: "github-1" })],
+        githubRepoByPath: { "/Users/dev/klingkrunk": ["acme", "klingkrunk"] },
+        githubIssues: [parentIssue, subtaskIssue, standaloneIssue],
+        codingAgents: [
+          { id: "claude", name: "Claude Code", path: "/usr/local/bin/claude" },
+        ],
+      }),
+    );
+
+    await app.sidebar.openProjects();
+    await app.projects.openProject("klingkrunk");
+    await app.projectPage.selectIssues();
+
+    // Parent issue with sub-tasks hides Refine; standalone shows Refine
+    await expect(app.projectPage.issueItem("#100")).toBeVisible();
+    await expect(app.projectPage.issueRefineButton("#100")).toHaveCount(0);
+    await expect(app.projectPage.issueRefineButton("#102")).toBeVisible();
+
+    // 1. Standalone issue needing no changes -> toast shown, edit view stays closed
+    await app.overrideCommand("refine_issue_draft", {
+      needs_refinement: false,
+      title: standaloneIssue.summary,
+      description: standaloneIssue.description,
+    });
+    await app.projectPage.refineIssue("#102");
+    await expect(app.projectPage.refineDialog).toBeVisible();
+    await expect(app.projectPage.refineSpecSelect).toHaveValue("10");
+    await app.projectPage.refineSubmitButton.click();
+
+    await expect(app.projectPage.refineDialog).toBeHidden();
+    await expect(app.projectPage.activeIssueSpecPanel()).toHaveCount(0);
+    await expect(app.toast.root).toContainText("Issue #102 needs no changes.");
+    await app.toast.dismiss();
+
+    // 2. Expand parent #100 -> sub-task #101 shows Refine; test cancel & refinement edit flow
+    await app.projectPage.toggleIssueSubtasks("#100");
+    await expect(app.projectPage.issueRefineButton("#101")).toBeVisible();
+
+    // Cancel an in-flight refinement from the UI
+    await app.overrideCommand(
+      "refine_issue_draft",
+      () => new Promise(() => {}),
+    );
+    await app.projectPage.refineIssue("#101");
+    await app.projectPage.refineSubmitButton.click();
+    await expect(app.projectPage.refineCancelButton).toBeVisible();
+    await app.projectPage.refineCancelButton.click();
+    await expect
+      .poll(async () => (await app.getCalls("cancel_issue_draft")).length)
+      .toBe(1);
+
+    await app.overrideCommand("refine_issue_draft", (args) => {
+      if (args?.feedback) {
+        return {
+          needs_refinement: true,
+          title: `${args.previousDraft?.title || args.currentTitle} (Updated)`,
+          description: `${args.previousDraft?.description || args.currentDescription}\n\n## Feedback Applied\n${args.feedback}`,
+        };
+      }
+      return {
+        needs_refinement: true,
+        title: `Refined: ${args.currentTitle}`,
+        description: `## Refined Context\n${args.currentDescription}\n\n## Codebase Check\n- Aligned with latest implementation`,
+      };
+    });
+
+    // Run refinement -> opens IssueSpecRunner & IssueSpecDraftPreview in edit mode
+    await app.projectPage.refineSubmitButton.click();
+    await expect(app.projectPage.refineDialog).toBeHidden();
+
+    const activePanel = app.projectPage.activeIssueSpecPanel();
+    await expect(activePanel).toBeVisible();
+    await expect(app.projectPage.tab("Refine #101")).toBeVisible();
+    await expect(activePanel.getByText("Refined Issue")).toBeVisible();
+    await expect(activePanel.getByLabel("Issue Title")).toHaveValue(
+      "Refined: Implement backend rate limiter",
+    );
+
+    // Regenerate with feedback and save changes to existing issue #101
+    await activePanel
+      .getByLabel("Feedback to regenerate")
+      .fill("Mention Redis store");
+    await activePanel.getByRole("button", { name: "Regenerate" }).click();
+    await expect(activePanel.getByLabel("Issue Title")).toHaveValue(
+      "Refined: Implement backend rate limiter (Updated)",
+    );
+    await expect(
+      activePanel.getByLabel("Issue Description (Markdown)"),
+    ).toHaveValue(/Mention Redis store/);
+
+    await activePanel
+      .getByLabel("Issue Title")
+      .fill("Refine #101: Redis rate limiter");
+    await activePanel.getByRole("button", { name: "Save Changes" }).click();
+
+    await expect
+      .poll(
+        async () => (await app.getCalls("update_github_issue_content")).length,
+      )
+      .toBe(1);
+    expect((await app.getCalls("update_github_issue_content"))[0].args).toEqual(
+      {
+        owner: "acme",
+        repo: "klingkrunk",
+        issueNumber: 101,
+        title: "Refine #101: Redis rate limiter",
+        body: expect.stringContaining("Mention Redis store"),
+        connectorId: null,
+        projectId: 1,
+      },
+    );
+    expect(await app.getCalls("create_github_issue")).toHaveLength(0);
+
+    await expect(app.toast.root).toContainText("Updated GitHub issue #101.");
+    await app.projectPage.toggleIssueSubtasks("#100");
+    await expect(
+      app.projectPage.issueItem("#101").getByTestId("project-issue-title"),
+    ).toHaveText("Refine #101: Redis rate limiter");
+  });
+
+  test("T1.6 shows Refine errors when no matching Jira spec or write scope exists, and updates Jira issue via MCP", async ({
+    app,
+  }) => {
+    const project = createProject({
+      id: 2,
+      name: "jira-app",
+      path: "/Users/dev/jira-app",
+      issue_source: "jira",
+    });
+    const ghMismatchSpec = {
+      id: 20,
+      title: "Wrong Hosting Spec",
+      project_id: 2,
+      project_name: "jira-app",
+      project_path: "/Users/dev/jira-app",
+      issue_hosting: "github",
+      jira_project_key: null,
+      jira_issue_type: null,
+      github_repo: "acme/jira-app",
+      labels: [],
+      title_spec: "",
+      description_spec: "",
+      split_subtasks: false,
+      split_prompt: "",
+      agent_id: "claude",
+      agent_model: null,
+      agent_effort: null,
+      updated_at: "2026-12-01T10:00:00Z",
+      created_at: "2026-12-01T10:00:00Z",
+    };
+    const jiraSpec = {
+      ...ghMismatchSpec,
+      id: 21,
+      title: "Jira Story Spec",
+      issue_hosting: "jira",
+      jira_project_key: "ENG",
+      jira_issue_type: "Story",
+      github_repo: null,
+    };
+    const jiraIssue = {
+      key: "ENG-55",
+      summary: "Old Jira story title",
+      status: "To Do",
+      priority: "Medium",
+      issue_type: "Story",
+      assignee: null,
+      updated: "2026-12-01T10:00:00Z",
+      url: "https://acme.atlassian.net/browse/ENG-55",
+      description: "Old Jira body",
+    };
+
+    // 1. Missing matching Jira spec
+    await app.boot(
+      createPopulatedSeed({
+        projects: [project],
+        tasks: [],
+        issueSpecs: [ghMismatchSpec],
+        atlassianStatus: createAtlassianStatus({
+          status: "connected",
+          has_jira_write_scope: true,
+        }),
+        jiraIssues: [jiraIssue],
+      }),
+    );
+
+    await app.sidebar.openProjects();
+    await app.projects.openProject("jira-app");
+    await app.projectPage.selectIssues();
+    await app.projectPage.refineIssue("ENG-55");
+    await expect(app.projectPage.refineNoSpecsError).toContainText(
+      "No matching Jira Issue Spec exists",
+    );
+    await app.projectPage.refineDialog
+      .getByRole("button", { name: "Close", exact: true })
+      .click();
+
+    // 2. Missing Jira MCP write access
+    await app.boot(
+      createPopulatedSeed({
+        projects: [project],
+        tasks: [],
+        issueSpecs: [jiraSpec],
+        atlassianStatus: createAtlassianStatus({
+          status: "connected",
+          has_jira_write_scope: false,
+        }),
+        jiraIssues: [jiraIssue],
+      }),
+    );
+    await app.sidebar.openProjects();
+    await app.projects.openProject("jira-app");
+    await app.projectPage.selectIssues();
+    await app.projectPage.refineIssue("ENG-55");
+    await expect(app.projectPage.refineMcpError).toContainText(
+      "Jira write permission",
+    );
+    await expect(app.projectPage.refineSubmitButton).toBeDisabled();
+
+    // 3. Connected with write scope -> updates existing Jira issue
+    await app.boot(
+      createPopulatedSeed({
+        projects: [project],
+        tasks: [],
+        issueSpecs: [jiraSpec],
+        atlassianStatus: createAtlassianStatus({
+          status: "connected",
+          has_jira_write_scope: true,
+        }),
+        jiraIssues: [jiraIssue],
+      }),
+    );
+    await app.sidebar.openProjects();
+    await app.projects.openProject("jira-app");
+    await app.projectPage.selectIssues();
+    await app.projectPage.refineIssue("ENG-55");
+    await app.projectPage.refineSubmitButton.click();
+
+    const activePanel = app.projectPage.activeIssueSpecPanel();
+    await expect(activePanel).toBeVisible();
+    await expect(activePanel.getByLabel("Issue Title")).toHaveValue(
+      "Refined: Old Jira story title",
+    );
+    await activePanel.getByRole("button", { name: "Save Changes" }).click();
+
+    await expect
+      .poll(
+        async () =>
+          (await app.getCalls("update_atlassian_issue_content")).length,
+      )
+      .toBe(1);
+    expect(
+      (await app.getCalls("update_atlassian_issue_content"))[0].args,
+    ).toEqual({
+      issueKey: "ENG-55",
+      summary: "Refined: Old Jira story title",
+      description: expect.stringContaining("Old Jira body"),
+    });
+    expect(await app.getCalls("create_atlassian_issue")).toHaveLength(0);
+    await expect(app.toast.root).toContainText("Updated Jira issue ENG-55.");
+  });
 });

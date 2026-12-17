@@ -36,7 +36,7 @@ use atlassian_mcp::{
     connect_atlassian_mcp, create_atlassian_issue, create_atlassian_issue_with_subtasks,
     disconnect_atlassian_mcp, get_atlassian_connector_status, get_atlassian_issue,
     list_atlassian_issue_types, list_atlassian_projects, search_atlassian_issues,
-    select_atlassian_tenant,
+    select_atlassian_tenant, update_atlassian_issue_content,
 };
 use db::{
     ArchivedProjectTask, IssueSpec, IssueSpecInput, NewTask, Persona, PersonaInput, Project,
@@ -1202,6 +1202,53 @@ fn update_persona(
     db::update_persona(&conn, id, &input)
 }
 
+fn load_spec_and_agent_for_job(
+    state: &DbState,
+    ipc_name: &'static str,
+    spec_id: i64,
+) -> Result<(IssueSpec, Box<dyn ai_agent::AiAgentService>), String> {
+    let spec = {
+        let conn = state.lock(ipc_name)?;
+        db::get_issue_spec(&conn, spec_id)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| format!("Issue spec {spec_id} not found"))?
+    };
+    let agent = ai_agent::resolve_ai_agent(&spec.agent_id)?;
+    Ok((spec, agent))
+}
+
+async fn run_registered_agent_job<T, F>(
+    request_id: &str,
+    app: tauri::AppHandle,
+    jobs: &std::sync::Arc<ai_agent::AiAgentJobRegistry>,
+    task_label: &str,
+    runner: F,
+) -> Result<T, String>
+where
+    T: Send + 'static,
+    F: FnOnce(
+            &std::sync::atomic::AtomicBool,
+            &(dyn Fn(ai_agent::AiAgentProgressEvent) + Send + Sync),
+        ) -> Result<T, String>
+        + Send
+        + 'static,
+{
+    let jobs_arc = std::sync::Arc::clone(jobs);
+    let cancel_flag = jobs_arc.register(request_id);
+    let req_id_for_cleanup = request_id.to_string();
+
+    tauri::async_runtime::spawn_blocking(move || {
+        let on_progress = |ev: ai_agent::AiAgentProgressEvent| {
+            let _ = app.emit(issue_draft::ISSUE_DRAFT_PROGRESS_EVENT, ev);
+        };
+        let res = runner(&cancel_flag, &on_progress);
+        jobs_arc.unregister(&req_id_for_cleanup);
+        res
+    })
+    .await
+    .map_err(|e| format!("{task_label} task failed: {e}"))?
+}
+
 #[allow(clippy::too_many_arguments)]
 #[tauri::command]
 async fn generate_issue_draft(
@@ -1220,37 +1267,72 @@ async fn generate_issue_draft(
         return Err("Task description cannot be empty.".to_string());
     }
 
-    let spec = {
-        let conn = state.lock("generate_issue_draft")?;
-        db::get_issue_spec(&conn, spec_id)
-            .map_err(|e| e.to_string())?
-            .ok_or_else(|| format!("Issue spec {spec_id} not found"))?
-    };
-
-    let agent = ai_agent::resolve_ai_agent(&spec.agent_id)?;
-    let jobs_arc = std::sync::Arc::clone(&jobs);
-    let cancel_flag = jobs_arc.register(&request_id);
-    let req_id_for_cleanup = request_id.clone();
-
+    let (spec, agent) = load_spec_and_agent_for_job(&state, "generate_issue_draft", spec_id)?;
     let req = issue_draft::IssueDraftRequest {
-        request_id,
+        request_id: request_id.clone(),
         spec,
         user_description: trimmed_desc,
         previous_draft,
         feedback,
     };
 
-    tauri::async_runtime::spawn_blocking(move || {
-        let on_progress = |ev: ai_agent::AiAgentProgressEvent| {
-            let _ = app.emit(issue_draft::ISSUE_DRAFT_PROGRESS_EVENT, ev);
-        };
-        let res =
-            issue_draft::generate_issue_draft(agent.as_ref(), &req, &cancel_flag, &on_progress);
-        jobs_arc.unregister(&req_id_for_cleanup);
-        res
-    })
+    run_registered_agent_job(
+        &request_id,
+        app,
+        &jobs,
+        "Issue draft",
+        move |cancel_flag, on_progress| {
+            issue_draft::generate_issue_draft(agent.as_ref(), &req, cancel_flag, on_progress)
+        },
+    )
     .await
-    .map_err(|e| format!("Issue draft task failed: {e}"))?
+}
+
+#[allow(clippy::too_many_arguments)]
+#[tauri::command]
+async fn refine_issue_draft(
+    request_id: String,
+    spec_id: i64,
+    issue_key: String,
+    current_title: String,
+    current_description: String,
+    previous_draft: Option<issue_draft::GeneratedIssueDraft>,
+    feedback: Option<String>,
+    app: tauri::AppHandle,
+    state: State<'_, DbState>,
+    jobs: State<'_, std::sync::Arc<ai_agent::AiAgentJobRegistry>>,
+) -> Result<issue_draft::RefinedIssueDraft, String> {
+    let _ipc_guard = crate::diagnostics::ipc_guard("refine_issue_draft");
+    let trimmed_key = issue_key.trim().to_string();
+    if trimmed_key.is_empty() {
+        return Err("Issue key cannot be empty.".to_string());
+    }
+    let trimmed_title = current_title.trim().to_string();
+    if trimmed_title.is_empty() {
+        return Err("Issue title cannot be empty.".to_string());
+    }
+
+    let (spec, agent) = load_spec_and_agent_for_job(&state, "refine_issue_draft", spec_id)?;
+    let req = issue_draft::IssueRefinementRequest {
+        request_id: request_id.clone(),
+        spec,
+        issue_key: trimmed_key,
+        current_title: trimmed_title,
+        current_description,
+        previous_draft,
+        feedback,
+    };
+
+    run_registered_agent_job(
+        &request_id,
+        app,
+        &jobs,
+        "Issue refinement",
+        move |cancel_flag, on_progress| {
+            issue_draft::refine_issue_draft(agent.as_ref(), &req, cancel_flag, on_progress)
+        },
+    )
+    .await
 }
 
 #[tauri::command]
@@ -1478,6 +1560,7 @@ pub fn run() {
             list_atlassian_issue_types,
             create_atlassian_issue,
             create_atlassian_issue_with_subtasks,
+            update_atlassian_issue_content,
             list_project_issue_statuses,
             github_mcp::get_github_default_client_id,
             github_mcp::list_github_accounts,
@@ -1491,6 +1574,7 @@ pub fn run() {
             github_mcp::get_github_issue,
             github_mcp::create_github_issue,
             github_mcp::create_github_issue_with_subtasks,
+            github_mcp::update_github_issue_content,
             github_mcp::call_github_mcp_tool,
             list_issue_specs,
             create_issue_spec,
@@ -1500,6 +1584,7 @@ pub fn run() {
             create_persona,
             update_persona,
             generate_issue_draft,
+            refine_issue_draft,
             cancel_issue_draft,
             github_mcp::get_task_pr_details,
             get_task_pr_diff,

@@ -182,6 +182,23 @@ export class ProjectPageView {
       name: "Cancel",
     });
     this.newSpecErrorAlert = this.newSpecPanel.getByRole("alert");
+    this.refineDialog = page.getByTestId("refine-issue-dialog");
+    this.refineSpecSelect = this.refineDialog.getByTestId(
+      "refine-issue-spec-select",
+    );
+    this.refineSubmitButton = this.refineDialog.getByTestId(
+      "refine-issue-submit",
+    );
+    this.refineCancelButton = this.refineDialog.getByTestId(
+      "refine-issue-cancel",
+    );
+    this.refineNoSpecsError = this.refineDialog.getByTestId(
+      "refine-issue-no-specs-error",
+    );
+    this.refineMcpError = this.refineDialog.getByTestId(
+      "refine-issue-mcp-error",
+    );
+    this.refineError = this.refineDialog.getByTestId("refine-issue-error");
   }
 
   heading(projectName) {
@@ -372,6 +389,14 @@ export class ProjectPageView {
     await this.issueItem(issueKey)
       .getByRole("button", { name: "Run Workflow" })
       .click();
+  }
+
+  issueRefineButton(issueKey) {
+    return this.issueItem(issueKey).getByTestId("project-issue-refine");
+  }
+
+  async refineIssue(issueKey) {
+    await this.issueRefineButton(issueKey).click();
   }
 
   async retryIssuesLoad() {

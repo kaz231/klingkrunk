@@ -112,4 +112,38 @@ describe("IssueSpecDraftPreview", () => {
     );
     expect(onApprove).toHaveBeenCalledTimes(1);
   });
+
+  it("renders edit mode with issue badge, hides split accordions, and uses Save Changes wording", async () => {
+    const onApprove = vi.fn();
+    const onDiscard = vi.fn();
+    render(IssueSpecDraftPreview, {
+      props: {
+        draft: { title: "Refined title", description: "Refined body" },
+        splitSubtasks: true,
+        isEditMode: true,
+        editIssueKey: "#42",
+        draftTitle: "Refined title",
+        draftDescription: "Refined body",
+        onApprove,
+        onDiscard,
+      },
+    });
+
+    expect(screen.getByText("Refined Issue")).toBeTruthy();
+    expect(screen.getByText("#42")).toBeTruthy();
+    expect(
+      screen.getByText("Review and edit before saving changes"),
+    ).toBeTruthy();
+    expect(screen.queryByTestId("draft-main-accordion")).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Approve & Create Issue" }),
+    ).toBeNull();
+
+    const saveBtn = screen.getByRole("button", { name: "Save Changes" });
+    await fireEvent.click(saveBtn);
+    expect(onApprove).toHaveBeenCalledTimes(1);
+
+    await fireEvent.click(screen.getByRole("button", { name: "Discard" }));
+    expect(onDiscard).toHaveBeenCalledTimes(1);
+  });
 });
