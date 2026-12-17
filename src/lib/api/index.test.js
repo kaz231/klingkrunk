@@ -32,6 +32,7 @@ import * as eventsApi from "./events.js";
 import * as issueSpecsApi from "./issueSpecs.js";
 import * as personasApi from "./personas.js";
 import * as approvalsApi from "./approvals.js";
+import * as orchestratorsApi from "./orchestrators.js";
 
 beforeEach(() => {
   invokeMock.mockReset();
@@ -892,6 +893,7 @@ describe("src/lib/api/ command wrappers", () => {
       issueSpecsApi,
       personasApi,
       approvalsApi,
+      orchestratorsApi,
     ];
 
     const expectedKeys = [];

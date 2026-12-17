@@ -15,10 +15,12 @@
     groupedItems = [],
     isJira = false,
     expandedParentKeys,
+    startingOrchestratorKey = null,
     onToggleParent,
     onOpenTask,
     onRunWorkflow,
     onRefineIssue,
+    onRunOrchestrator,
   } = $props();
 
   function handleParentRowKeydown(event, issueKey) {
@@ -134,6 +136,24 @@
         }}
       >
         <span>Refine</span>
+      </Button>
+    {/if}
+    {#if hasSubtasks}
+      <Button
+        variant={BUTTON_VARIANT.HIGHLIGHT_SUBTLE}
+        size={BUTTON_SIZE.SM}
+        disabled={startingOrchestratorKey === rowItem.key}
+        data-testid="project-issue-run-orchestrator"
+        onclick={(e) => {
+          e.stopPropagation();
+          onRunOrchestrator?.(rowItem);
+        }}
+      >
+        <span>
+          {startingOrchestratorKey === rowItem.key
+            ? "Starting..."
+            : "Run Orchestrator"}
+        </span>
       </Button>
     {/if}
     {#if rowItem.taskId != null}

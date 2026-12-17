@@ -1,8 +1,13 @@
 use super::connectors::get_connector;
 use super::issue_specs::{ISSUE_HOSTING_GITHUB, ISSUE_HOSTING_JIRA, IssueHosting};
+use super::workflows::get_workflow;
+use crate::coding_agents::{AGENT_ID_CLAUDE, CodingAgentId};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 use std::path::Path;
+
+pub const DEFAULT_ORCHESTRATOR_AGENT_ID: &str = AGENT_ID_CLAUDE;
+pub const DEFAULT_ORCHESTRATOR_MODEL: &str = "sonnet";
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct Project {
@@ -13,9 +18,14 @@ pub struct Project {
     pub jira_jql: Option<String>,
     pub github_connector_id: Option<String>,
     pub slack_connector_id: Option<String>,
+    pub orchestrator_agent_id: String,
+    pub orchestrator_model: String,
+    pub orchestrator_workflow_id: Option<i64>,
     pub updated_at: String,
     pub created_at: String,
 }
+
+const PROJECT_COLUMNS_SQL: &str = "id, name, path, issue_source, jira_jql, github_connector_id, slack_connector_id, orchestrator_agent_id, orchestrator_model, orchestrator_workflow_id, updated_at, created_at";
 
 fn row_to_project(row: &rusqlite::Row<'_>) -> Result<Project, rusqlite::Error> {
     Ok(Project {
@@ -26,8 +36,11 @@ fn row_to_project(row: &rusqlite::Row<'_>) -> Result<Project, rusqlite::Error> {
         jira_jql: row.get(4)?,
         github_connector_id: row.get(5)?,
         slack_connector_id: row.get(6)?,
-        updated_at: row.get(7)?,
-        created_at: row.get(8)?,
+        orchestrator_agent_id: row.get(7)?,
+        orchestrator_model: row.get(8)?,
+        orchestrator_workflow_id: row.get(9)?,
+        updated_at: row.get(10)?,
+        created_at: row.get(11)?,
     })
 }
 
@@ -61,11 +74,9 @@ pub fn validate_issue_source(issue_source: &str) -> Result<IssueHosting, String>
 
 /// Returns all projects ordered by most recently updated first.
 pub fn list_projects(conn: &Connection) -> Result<Vec<Project>, rusqlite::Error> {
-    let mut stmt = conn.prepare(
-        "SELECT id, name, path, issue_source, jira_jql, github_connector_id, slack_connector_id, updated_at, created_at
-         FROM projects
-         ORDER BY updated_at DESC, id DESC",
-    )?;
+    let sql =
+        format!("SELECT {PROJECT_COLUMNS_SQL} FROM projects ORDER BY updated_at DESC, id DESC");
+    let mut stmt = conn.prepare(&sql)?;
     let rows = stmt.query_map([], row_to_project)?;
     rows.collect()
 }
@@ -91,17 +102,16 @@ pub fn insert_or_update_project(conn: &Connection, folder_path: &str) -> Result<
         .filter(|s| !s.is_empty())
         .unwrap_or(folder_path);
 
-    conn.query_row(
+    let sql = format!(
         "INSERT INTO projects (name, path)
          VALUES (?1, ?2)
          ON CONFLICT(path) DO UPDATE SET
              name = excluded.name,
              updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
-         RETURNING id, name, path, issue_source, jira_jql, github_connector_id, slack_connector_id, updated_at, created_at",
-        params![name, folder_path],
-        row_to_project,
-    )
-    .map_err(|e| e.to_string())
+         RETURNING {PROJECT_COLUMNS_SQL}"
+    );
+    conn.query_row(&sql, params![name, folder_path], row_to_project)
+        .map_err(|e| e.to_string())
 }
 
 /// Validates that `folder_path` exists and is a directory, then inserts or updates it in SQLite.
@@ -113,12 +123,8 @@ pub fn add_project(conn: &Connection, folder_path: &str) -> Result<Project, Stri
 
 /// Fetches a project by ID.
 pub fn get_project(conn: &Connection, id: i64) -> Result<Option<Project>, rusqlite::Error> {
-    conn.query_row(
-        "SELECT id, name, path, issue_source, jira_jql, github_connector_id, slack_connector_id, updated_at, created_at FROM projects WHERE id = ?1",
-        params![id],
-        row_to_project,
-    )
-    .optional()
+    let sql = format!("SELECT {PROJECT_COLUMNS_SQL} FROM projects WHERE id = ?1");
+    conn.query_row(&sql, params![id], row_to_project).optional()
 }
 
 /// Trims and updates `projects.name` and `updated_at` for `project_id` without modifying disk paths.
@@ -211,6 +217,52 @@ pub fn set_project_github_connector(
                  updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
              WHERE id = ?1",
             params![project_id, connector_id],
+        )
+        .map_err(|e| e.to_string())?;
+    if changed == 0 {
+        return Err(format!("Project {project_id} not found"));
+    }
+    get_project(conn, project_id)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("Project {project_id} not found"))
+}
+
+/// Updates the persisted orchestrator AI agent, model, and workflow configuration for a project.
+pub fn set_project_orchestrator_settings(
+    conn: &Connection,
+    project_id: i64,
+    agent_id: &str,
+    model: &str,
+    workflow_id: Option<i64>,
+) -> Result<Project, String> {
+    let trimmed_agent = agent_id.trim();
+    let normalized_agent = if trimmed_agent.is_empty() {
+        String::new()
+    } else {
+        let parsed = CodingAgentId::parse(trimmed_agent)
+            .ok_or_else(|| format!("Unsupported AI agent '{trimmed_agent}'"))?;
+        parsed.as_str().to_string()
+    };
+    let normalized_model = model.trim().to_string();
+
+    if let Some(wf_id) = workflow_id {
+        let wf = get_workflow(conn, wf_id)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| format!("Workflow {wf_id} not found"))?;
+        if wf.project_id != project_id {
+            return Err("Selected workflow does not belong to this project".to_string());
+        }
+    }
+
+    let changed = conn
+        .execute(
+            "UPDATE projects
+             SET orchestrator_agent_id = ?2,
+                 orchestrator_model = ?3,
+                 orchestrator_workflow_id = ?4,
+                 updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+             WHERE id = ?1",
+            params![project_id, normalized_agent, normalized_model, workflow_id],
         )
         .map_err(|e| e.to_string())?;
     if changed == 0 {
@@ -749,5 +801,108 @@ mod tests {
 
         let missing_err = rename_project(&conn, 9999, "Valid Name").unwrap_err();
         assert!(missing_err.contains("not found"));
+    }
+
+    #[test]
+    fn project_orchestrator_settings_default_persist_and_validate() {
+        use crate::db::{WorkflowStepInput, create_workflow};
+
+        let base = crate::test_support::tempdir().unwrap();
+        let dir_a = base.path().join("orch-proj-a");
+        let dir_b = base.path().join("orch-proj-b");
+        fs::create_dir_all(&dir_a).unwrap();
+        fs::create_dir_all(&dir_b).unwrap();
+
+        let conn = Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+
+        let proj_a = add_project(&conn, dir_a.to_str().unwrap()).unwrap();
+        let proj_b = add_project(&conn, dir_b.to_str().unwrap()).unwrap();
+        assert_eq!(proj_a.orchestrator_agent_id, DEFAULT_ORCHESTRATOR_AGENT_ID);
+        assert_eq!(proj_a.orchestrator_model, DEFAULT_ORCHESTRATOR_MODEL);
+        assert_eq!(proj_a.orchestrator_workflow_id, None);
+
+        let wf_a = create_workflow(
+            &conn,
+            proj_a.id,
+            "Implement",
+            true,
+            "{key}",
+            None,
+            &[WorkflowStepInput {
+                step_type: "script".to_string(),
+                label: Some("Test".to_string()),
+                command: "echo ok".to_string(),
+                config: None,
+                github_config: None,
+                commit_push_config: None,
+                create_pr_config: None,
+                update_pr_description_config: None,
+                js_script_config: None,
+                js_install_config: None,
+                makefile_config: None,
+                slack_notification: None,
+                issue_update: None,
+                retry_limit: None,
+                failure_sub_workflow: Vec::new(),
+            }],
+        )
+        .unwrap();
+
+        let wf_b = create_workflow(
+            &conn,
+            proj_b.id,
+            "Other",
+            true,
+            "{key}",
+            None,
+            &[WorkflowStepInput {
+                step_type: "script".to_string(),
+                label: Some("Test".to_string()),
+                command: "echo ok".to_string(),
+                config: None,
+                github_config: None,
+                commit_push_config: None,
+                create_pr_config: None,
+                update_pr_description_config: None,
+                js_script_config: None,
+                js_install_config: None,
+                makefile_config: None,
+                slack_notification: None,
+                issue_update: None,
+                retry_limit: None,
+                failure_sub_workflow: Vec::new(),
+            }],
+        )
+        .unwrap();
+
+        // Creating a default workflow auto-populates orchestrator_workflow_id when previously unset.
+        let reloaded_a = get_project(&conn, proj_a.id).unwrap().unwrap();
+        assert_eq!(reloaded_a.orchestrator_workflow_id, Some(wf_a.id));
+
+        let updated =
+            set_project_orchestrator_settings(&conn, proj_a.id, "claude", "opus", Some(wf_a.id))
+                .unwrap();
+        assert_eq!(updated.orchestrator_agent_id, "claude");
+        assert_eq!(updated.orchestrator_model, "opus");
+        assert_eq!(updated.orchestrator_workflow_id, Some(wf_a.id));
+
+        // Reject cross-project workflow assignment and unknown agent.
+        assert!(
+            set_project_orchestrator_settings(&conn, proj_a.id, "claude", "opus", Some(wf_b.id))
+                .unwrap_err()
+                .contains("does not belong")
+        );
+        assert!(
+            set_project_orchestrator_settings(&conn, proj_a.id, "unknown", "opus", Some(wf_a.id))
+                .unwrap_err()
+                .contains("Unsupported AI agent")
+        );
+
+        // Clearing settings persists empty/null values so invalid configs are caught on start.
+        let cleared = set_project_orchestrator_settings(&conn, proj_a.id, "", "", None).unwrap();
+        assert_eq!(cleared.orchestrator_agent_id, "");
+        assert_eq!(cleared.orchestrator_model, "");
+        assert_eq!(cleared.orchestrator_workflow_id, None);
     }
 }

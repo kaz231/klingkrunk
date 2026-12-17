@@ -80,9 +80,17 @@ function tauriMockInitScript(initialSeed) {
   function buildInitialState(seed = {}) {
     const s = clone(seed) ?? {};
     const projects = Array.isArray(s.projects)
-      ? s.projects.map((p) => ({ issue_source: "jira", jira_jql: null, ...p }))
+      ? s.projects.map((p) => ({
+          issue_source: "jira",
+          jira_jql: null,
+          orchestrator_agent_id: "claude",
+          orchestrator_model: "sonnet",
+          orchestrator_workflow_id: null,
+          ...p,
+        }))
       : [];
     const workflows = Array.isArray(s.workflows) ? s.workflows : [];
+    const orchestrators = Array.isArray(s.orchestrators) ? s.orchestrators : [];
     const tasks = Array.isArray(s.tasks) ? s.tasks : [];
     const stepsByTask = s.stepsByTask ?? {};
     const telemetryByTask = s.telemetryByTask ?? {};
@@ -155,6 +163,7 @@ function tauriMockInitScript(initialSeed) {
       },
       issueSpecs: Array.isArray(s.issueSpecs) ? s.issueSpecs : [],
       personas: Array.isArray(s.personas) ? s.personas : [],
+      orchestrators,
       githubAccounts,
       githubDeviceFlow: s.githubDeviceFlow ?? {
         device_code: "dev-code-e2e-1",
@@ -218,6 +227,8 @@ function tauriMockInitScript(initialSeed) {
         issueSpec:
           maxId(Array.isArray(s.issueSpecs) ? s.issueSpecs : [], 0) + 1,
         persona: maxId(Array.isArray(s.personas) ? s.personas : [], 0) + 1,
+        orchestrator: maxId(orchestrators, 0) + 1,
+        orchestratorSubtask: 1,
         createdIssue: 101,
       },
     };
@@ -1053,6 +1064,151 @@ function tauriMockInitScript(initialSeed) {
       project.jira_jql = normalized;
       project.updated_at = nowIso();
       return project;
+    },
+
+    set_project_orchestrator_settings: (args) => {
+      const { projectId, agentId, model, workflowId } = args ?? {};
+      const project = state.projects.find((p) => p.id === projectId);
+      if (!project) {
+        throw new Error(`Project ${projectId} not found`);
+      }
+      const trimmedAgent = typeof agentId === "string" ? agentId.trim() : "";
+      if (
+        trimmedAgent &&
+        trimmedAgent !== "claude" &&
+        trimmedAgent !== "antigravity"
+      ) {
+        throw new Error(`Unsupported AI agent '${trimmedAgent}'`);
+      }
+      if (workflowId != null) {
+        const wf = state.workflows.find((w) => w.id === workflowId);
+        if (!wf) {
+          throw new Error(`Workflow ${workflowId} not found`);
+        }
+        if (wf.project_id !== projectId) {
+          throw new Error("Selected workflow does not belong to this project");
+        }
+      }
+      project.orchestrator_agent_id = trimmedAgent;
+      project.orchestrator_model =
+        typeof model === "string" ? model.trim() : "";
+      project.orchestrator_workflow_id = workflowId ?? null;
+      project.updated_at = nowIso();
+      return { ...project };
+    },
+
+    list_orchestrators: (args) => {
+      const includeArchived = Boolean(args?.includeArchived);
+      return state.orchestrators
+        .filter((o) => includeArchived || !o.archived_at)
+        .map((o) => clone(o));
+    },
+
+    get_orchestrator: (args) => {
+      const found = state.orchestrators.find(
+        (o) => o.id === args?.orchestratorId,
+      );
+      return found ? clone(found) : null;
+    },
+
+    start_orchestrator: (args) => {
+      const input = args?.input ?? {};
+      const project = state.projects.find((p) => p.id === input.project_id);
+      if (!project) {
+        throw new Error(`Project ${input.project_id} not found`);
+      }
+      const agentId = String(project.orchestrator_agent_id ?? "").trim();
+      const model = String(project.orchestrator_model ?? "").trim();
+      if (!agentId || !model) {
+        throw new Error(
+          "Project has no valid AI model configured for the orchestrator. Select an AI model in Project Settings.",
+        );
+      }
+      const workflow = state.workflows.find(
+        (w) =>
+          w.id === project.orchestrator_workflow_id &&
+          w.project_id === project.id &&
+          Array.isArray(w.steps) &&
+          w.steps.length > 0,
+      );
+      if (!workflow) {
+        throw new Error(
+          "Project has no valid workflow type configured for the orchestrator. Select a workflow in Project Settings.",
+        );
+      }
+      const subtasksInput = Array.isArray(input.subtasks) ? input.subtasks : [];
+      if (subtasksInput.length === 0) {
+        throw new Error("Cannot start orchestrator: issue has no subtasks.");
+      }
+
+      const orchId = state.nextIds.orchestrator++;
+      const now = nowIso();
+      const subtasks = subtasksInput.map((sub, idx) => ({
+        id: state.nextIds.orchestratorSubtask++,
+        orchestrator_id: orchId,
+        position: idx,
+        issue_provider: sub.issue_provider ?? project.issue_source ?? "jira",
+        issue_repo: sub.issue_repo ?? input.issue_repo ?? null,
+        issue_key: sub.key,
+        issue_summary: sub.summary || sub.key,
+        issue_status: sub.status ?? null,
+        issue_priority: sub.priority ?? null,
+        issue_type: sub.issue_type ?? null,
+        issue_assignee: sub.assignee ?? null,
+        issue_description: sub.description ?? "",
+        issue_url: sub.url ?? null,
+        task_id: null,
+        status: idx === 0 ? "running" : "pending",
+        error: null,
+        updated_at: now,
+        created_at: now,
+      }));
+
+      const created = {
+        id: orchId,
+        project_id: project.id,
+        project_name: project.name,
+        project_path: project.path,
+        workflow_id: workflow.id,
+        workflow_name: workflow.name,
+        agent_id: agentId,
+        agent_model: model,
+        issue_provider: input.issue_provider ?? project.issue_source ?? "jira",
+        issue_repo: input.issue_repo ?? null,
+        parent_issue_key: input.key,
+        parent_issue_summary: input.summary || input.key,
+        parent_issue_status: input.status ?? null,
+        parent_issue_priority: input.priority ?? null,
+        parent_issue_type: input.issue_type ?? null,
+        parent_issue_assignee: input.assignee ?? null,
+        parent_issue_description: input.description ?? "",
+        parent_issue_url: input.url ?? null,
+        status: "running",
+        error: null,
+        archived_at: null,
+        subtasks,
+        updated_at: now,
+        created_at: now,
+      };
+      state.orchestrators.unshift(created);
+      return clone(created);
+    },
+
+    retry_orchestrator_subtask: (args) => {
+      const { orchestratorId, subtaskId } = args ?? {};
+      const orch = state.orchestrators.find((o) => o.id === orchestratorId);
+      if (!orch) {
+        throw new Error(`Orchestrator ${orchestratorId} not found`);
+      }
+      const sub = orch.subtasks.find((s) => s.id === subtaskId);
+      if (!sub) {
+        throw new Error(`Subtask ${subtaskId} not found`);
+      }
+      sub.status = "running";
+      sub.error = null;
+      orch.status = "running";
+      orch.error = null;
+      return clone(orch);
     },
 
     rename_project: (args) => {

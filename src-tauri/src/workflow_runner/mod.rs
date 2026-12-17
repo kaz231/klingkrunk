@@ -92,6 +92,7 @@ pub trait WorkflowEventSink: Send + Sync {
     fn emit_telemetry_updated(&self, telemetry: db::StepTelemetry);
     fn emit_task_pr_updated(&self, event: TaskPrUpdatedEvent);
     fn emit_agent_terminal(&self, event: TaskAgentTerminalEvent);
+    fn on_workflow_sequence_finished(&self, _task_id: i64, _succeeded: bool) {}
 }
 
 pub trait WorkflowRepo: Send + Sync {

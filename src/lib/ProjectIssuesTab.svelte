@@ -47,8 +47,11 @@
     issueSpecs = [],
     connectorStatus = null,
     resolvedGithubAccount = null,
+    orchestratorError = "",
+    startingOrchestratorKey = null,
     onOpenTask,
     onRunWorkflow,
+    onRunOrchestrator,
     onOpenSettings,
     onOpenSpecs,
     onRefineNoChanges,
@@ -366,6 +369,16 @@
       </label>
     </div>
 
+    {#if orchestratorError}
+      <Alert
+        variant={ALERT_VARIANT.DANGER}
+        size={ALERT_SIZE.SM}
+        data-testid="project-issues-orchestrator-error"
+      >
+        {orchestratorError}
+      </Alert>
+    {/if}
+
     {#if !isConnected}
       <div
         class="rounded-ui-xl border border-dashed border-border-default bg-surface-subtle p-ui-8 text-center"
@@ -469,12 +482,14 @@
         {groupedItems}
         {isJira}
         {expandedParentKeys}
+        {startingOrchestratorKey}
         onToggleParent={toggleParentExpanded}
         {onOpenTask}
         {onRunWorkflow}
         onRefineIssue={(issue) => {
           refineTargetIssue = issue;
         }}
+        {onRunOrchestrator}
       />
     {/if}
   </div>

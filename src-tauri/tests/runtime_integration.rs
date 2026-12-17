@@ -9,10 +9,11 @@ use klingkrunk_app_lib::telemetry::{
 };
 use klingkrunk_app_lib::terminal::{MAX_BACKLOG_BYTES, TerminalEventSink, TerminalState};
 use klingkrunk_app_lib::workflow_runner::{
-    ClaudeHooksPreparer, CreatePrOutcome, LlmCompleter, PrRefreshTrigger, SqliteWorkflowRepo,
-    StepLogFlusher, TaskAgentTerminalEvent, TaskPrUpdatedEvent, TaskStepLogEvent,
-    TaskStepUpdatedEvent, TerminalSpawner, WorkflowEventSink, WorkflowExecutionStep,
-    WorkflowMcpBridge, WorkflowRepo, WorkflowRunner, reconstruct_retry_workflow_steps,
+    ClaudeHooksPreparer, CreatePrOutcome, LlmCompleter, PrRefreshTrigger, ReviewExecutionQueue,
+    SqliteWorkflowRepo, StepLogFlusher, TaskAgentTerminalEvent, TaskPrUpdatedEvent,
+    TaskStepLogEvent, TaskStepUpdatedEvent, TerminalSpawner, WorkflowEventSink,
+    WorkflowExecutionStep, WorkflowMcpBridge, WorkflowRepo, WorkflowRunner,
+    reconstruct_retry_workflow_steps,
 };
 use klingkrunk_app_lib::workflow_spec::SlackNotificationConfig;
 use rusqlite::Connection;
@@ -335,7 +336,7 @@ fn workflow_multi_step_fail_fast_retry_and_slack_sidekick() {
         pr_refresh: Arc::new(NoopPrRefresh),
         mcp: Arc::clone(&mcp) as Arc<dyn WorkflowMcpBridge>,
         hooks: Arc::new(NoopClaudeHooks),
-        review_queue: Arc::new(klingkrunk_app_lib::workflow_runner::ReviewExecutionQueue::new()),
+        review_queue: Arc::new(ReviewExecutionQueue::new()),
         process_registry: Arc::new(klingkrunk_app_lib::process_registry::ProcessRegistry::new()),
         sleep_inhibitor: None,
     };
@@ -1078,7 +1079,6 @@ fn diagnostics_records_slow_db_lock_and_slow_ipc_outside_unit_cfg() {
 
 #[test]
 fn pr_review_sub_workflow_execution_fifo_isolation_and_telemetry_tracking() {
-    use klingkrunk_app_lib::workflow_runner::ReviewExecutionQueue;
     use klingkrunk_app_lib::workflow_spec::{
         CreatePullRequestStepConfig, PrReviewComment, PrReviewStepConfig, REVIEW_TYPE_COMMENTS,
         REVIEW_TYPE_REQUEST_CHANGES, STEP_TYPE_PR_REVIEW, WorkflowStepInput,
@@ -1424,7 +1424,6 @@ fn pr_sub_workflows_commit_push_and_update_github_pr_description_via_connector()
         update_pull_request_body_with_endpoints_and_sink,
     };
     use klingkrunk_app_lib::mcp_client::{HttpFallbackTransport, HttpResponseData};
-    use klingkrunk_app_lib::workflow_runner::ReviewExecutionQueue;
     use klingkrunk_app_lib::workflow_spec::{
         CommitPushStepConfig, CreatePullRequestStepConfig, ManualSubWorkflowConfig,
         PrReviewStepConfig, REVIEW_TYPE_REQUEST_CHANGES, STEP_TYPE_UPDATE_PR_DESCRIPTION,
@@ -2219,7 +2218,7 @@ fn reconciled_interrupted_steps_reconstruct_and_retry_end_to_end() {
         pr_refresh: Arc::new(NoopPrRefresh),
         mcp: Arc::clone(&mcp) as Arc<dyn WorkflowMcpBridge>,
         hooks: Arc::new(NoopClaudeHooks),
-        review_queue: Arc::new(klingkrunk_app_lib::workflow_runner::ReviewExecutionQueue::new()),
+        review_queue: Arc::new(ReviewExecutionQueue::new()),
         process_registry: Arc::new(klingkrunk_app_lib::process_registry::ProcessRegistry::new()),
         sleep_inhibitor: None,
     };
@@ -2376,7 +2375,7 @@ fn runtime_failure_sub_workflow_retries_script_exposes_output_and_enforces_limit
         pr_refresh: Arc::new(NoopPrRefresh),
         mcp: Arc::new(FailingSlackMcpBridge::new()),
         hooks: Arc::new(NoopClaudeHooks),
-        review_queue: Arc::new(klingkrunk_app_lib::workflow_runner::ReviewExecutionQueue::new()),
+        review_queue: Arc::new(ReviewExecutionQueue::new()),
         process_registry: Arc::new(klingkrunk_app_lib::process_registry::ProcessRegistry::new()),
         sleep_inhibitor: None,
     };
@@ -2563,7 +2562,7 @@ fn runtime_failure_sub_workflow_retries_script_exposes_output_and_enforces_limit
         pr_refresh: Arc::new(NoopPrRefresh),
         mcp: Arc::new(FailingSlackMcpBridge::new()),
         hooks: Arc::new(NoopClaudeHooks),
-        review_queue: Arc::new(klingkrunk_app_lib::workflow_runner::ReviewExecutionQueue::new()),
+        review_queue: Arc::new(ReviewExecutionQueue::new()),
         process_registry: Arc::new(klingkrunk_app_lib::process_registry::ProcessRegistry::new()),
         sleep_inhibitor: None,
     };
@@ -2666,7 +2665,7 @@ fn runtime_failure_sub_workflow_retries_script_exposes_output_and_enforces_limit
         pr_refresh: Arc::new(NoopPrRefresh),
         mcp: Arc::new(FailingSlackMcpBridge::new()),
         hooks: Arc::new(NoopClaudeHooks),
-        review_queue: Arc::new(klingkrunk_app_lib::workflow_runner::ReviewExecutionQueue::new()),
+        review_queue: Arc::new(ReviewExecutionQueue::new()),
         process_registry: Arc::new(klingkrunk_app_lib::process_registry::ProcessRegistry::new()),
         sleep_inhibitor: None,
     };
@@ -3005,7 +3004,7 @@ fn standalone_issue_update_workflow_execution_and_retry_end_to_end() {
         pr_refresh: Arc::new(NoopPrRefresh),
         mcp: Arc::clone(&mcp) as Arc<dyn WorkflowMcpBridge>,
         hooks: Arc::new(NoopClaudeHooks),
-        review_queue: Arc::new(klingkrunk_app_lib::workflow_runner::ReviewExecutionQueue::new()),
+        review_queue: Arc::new(ReviewExecutionQueue::new()),
         process_registry: Arc::new(klingkrunk_app_lib::process_registry::ProcessRegistry::new()),
         sleep_inhibitor: None,
     };
@@ -3303,5 +3302,490 @@ fn workflow_blackboard_persists_multi_step_outputs_and_reloads_across_restart() 
             .unwrap()
             .output
             .contains("fallback step output")
+    );
+}
+
+#[test]
+fn orchestrator_runtime_orders_subtasks_runs_sequentially_pauses_resumes_and_archives() {
+    use klingkrunk_app_lib::ai_agent::{AiAgentProgressEvent, AiAgentRunRequest, AiAgentService};
+    use klingkrunk_app_lib::db::{
+        ORCHESTRATOR_STATUS_ARCHIVED, ORCHESTRATOR_STATUS_COMPLETED, ORCHESTRATOR_STATUS_PAUSED,
+        SUBTASK_STATUS_ARCHIVED, SUBTASK_STATUS_COMPLETED, SUBTASK_STATUS_FAILED,
+        SUBTASK_STATUS_PENDING, TaskExecutionState, archive_task, find_next_pending_subtask,
+        get_orchestrator, list_orchestrators, mark_subtask_running,
+        set_orchestrator_ordered_subtasks, sync_orchestrator_for_task,
+    };
+    use klingkrunk_app_lib::orchestrator::{
+        StartOrchestratorInput, StartOrchestratorSubtaskInput, initialize_orchestrator,
+        order_subtasks_with_agent,
+    };
+    use klingkrunk_app_lib::workflow_spec::DEFAULT_SCRIPT_RETRY_LIMIT;
+    use std::sync::atomic::AtomicBool;
+
+    struct StubOrderAgent;
+    impl AiAgentService for StubOrderAgent {
+        fn id(&self) -> &'static str {
+            "claude"
+        }
+
+        fn run_prompt(
+            &self,
+            _req: &AiAgentRunRequest,
+            _cancel_flag: &AtomicBool,
+            _on_progress: &(dyn Fn(AiAgentProgressEvent) + Send + Sync),
+        ) -> Result<String, String> {
+            Ok(r#"{"ordered_keys":["SUB-1","SUB-2"]}"#.to_string())
+        }
+    }
+
+    struct OrchestratorTestSink {
+        inner: RecordingWorkflowSink,
+        finished_tx: mpsc::Sender<(i64, bool)>,
+    }
+
+    impl WorkflowEventSink for OrchestratorTestSink {
+        fn emit_step_updated(&self, event: TaskStepUpdatedEvent) {
+            self.inner.emit_step_updated(event);
+        }
+        fn emit_step_log(&self, event: TaskStepLogEvent) {
+            self.inner.emit_step_log(event);
+        }
+        fn emit_telemetry_updated(&self, telemetry: StepTelemetry) {
+            self.inner.emit_telemetry_updated(telemetry);
+        }
+        fn emit_task_pr_updated(&self, event: TaskPrUpdatedEvent) {
+            self.inner.emit_task_pr_updated(event);
+        }
+        fn emit_agent_terminal(&self, event: TaskAgentTerminalEvent) {
+            self.inner.emit_agent_terminal(event);
+        }
+        fn on_workflow_sequence_finished(&self, task_id: i64, succeeded: bool) {
+            let _ = self.finished_tx.send((task_id, succeeded));
+        }
+    }
+
+    enable_hermetic_git_for_process();
+    let dir = tempdir().unwrap();
+    let repo_dir = dir.path().join("orch-runtime-repo");
+    fs::create_dir_all(&repo_dir).unwrap();
+    let git_init = git_command_hermetic(Some(&repo_dir))
+        .args(["init"])
+        .output()
+        .unwrap();
+    assert!(git_init.status.success());
+    fs::write(repo_dir.join("README.md"), "# orch\n").unwrap();
+    git_command_hermetic(Some(&repo_dir))
+        .args(["add", "."])
+        .output()
+        .unwrap();
+    git_command_hermetic(Some(&repo_dir))
+        .args([
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "commit",
+            "-m",
+            "init",
+        ])
+        .output()
+        .unwrap();
+
+    let conn_raw = Connection::open_in_memory().unwrap();
+    init_schema(&conn_raw).unwrap();
+    let proj = add_project(&conn_raw, repo_dir.to_str().unwrap()).unwrap();
+    let wf = klingkrunk_app_lib::db::create_workflow(
+        &conn_raw,
+        proj.id,
+        "CI",
+        true,
+        "{key}",
+        None,
+        &[klingkrunk_app_lib::workflow_spec::WorkflowStepInput {
+            step_type: "script".to_string(),
+            label: Some("Check marker".to_string()),
+            command: "test -f ready_flag".to_string(),
+            config: None,
+            github_config: None,
+            commit_push_config: None,
+            create_pr_config: None,
+            update_pr_description_config: None,
+            js_script_config: None,
+            js_install_config: None,
+            makefile_config: None,
+            slack_notification: None,
+            issue_update: None,
+            retry_limit: Some(serde_json::json!(1)),
+            failure_sub_workflow: Vec::new(),
+        }],
+    )
+    .unwrap();
+
+    let (orch, _) = initialize_orchestrator(
+        &conn_raw,
+        &StartOrchestratorInput {
+            project_id: proj.id,
+            issue_provider: Some("jira".to_string()),
+            issue_repo: None,
+            key: "EPIC-1".to_string(),
+            summary: "Epic task".to_string(),
+            status: None,
+            priority: None,
+            issue_type: None,
+            assignee: None,
+            description: None,
+            url: None,
+            subtasks: vec![
+                StartOrchestratorSubtaskInput {
+                    issue_provider: None,
+                    issue_repo: None,
+                    key: "SUB-2".to_string(),
+                    summary: "Second".to_string(),
+                    status: None,
+                    priority: None,
+                    issue_type: None,
+                    assignee: None,
+                    description: None,
+                    url: None,
+                },
+                StartOrchestratorSubtaskInput {
+                    issue_provider: None,
+                    issue_repo: None,
+                    key: "SUB-1".to_string(),
+                    summary: "First".to_string(),
+                    status: None,
+                    priority: None,
+                    issue_type: None,
+                    assignee: None,
+                    description: None,
+                    url: None,
+                },
+            ],
+        },
+    )
+    .unwrap();
+
+    let cancel = AtomicBool::new(false);
+    let ordered_keys = order_subtasks_with_agent(&StubOrderAgent, &orch, &cancel).unwrap();
+    assert_eq!(ordered_keys, vec!["SUB-1", "SUB-2"]);
+    set_orchestrator_ordered_subtasks(&conn_raw, orch.id, &ordered_keys).unwrap();
+
+    let conn = Arc::new(Mutex::new(conn_raw));
+    let (notify_tx, _notify_rx) = mpsc::channel();
+    let (finished_tx, finished_rx) = mpsc::channel();
+    let events = Arc::new(OrchestratorTestSink {
+        inner: RecordingWorkflowSink::new(notify_tx),
+        finished_tx,
+    });
+    let repo: Arc<dyn WorkflowRepo> = Arc::new(SqliteWorkflowRepo::new(Arc::clone(&conn)));
+    let flusher = Arc::new(StepLogFlusher::new(Arc::clone(&repo)));
+    let runner = WorkflowRunner {
+        repo: Arc::clone(&repo),
+        events: events as Arc<dyn WorkflowEventSink>,
+        log_flusher: Some(Arc::clone(&flusher)),
+        terminal: Arc::new(NoopTerminalSpawner),
+        llm: Arc::new(NoopLlmCompleter),
+        pr_refresh: Arc::new(NoopPrRefresh),
+        mcp: Arc::new(FailingSlackMcpBridge::new()),
+        hooks: Arc::new(NoopClaudeHooks),
+        review_queue: Arc::new(ReviewExecutionQueue::new()),
+        process_registry: Arc::new(klingkrunk_app_lib::process_registry::ProcessRegistry::new()),
+        sleep_inhibitor: None,
+    };
+
+    let make_step = || WorkflowExecutionStep {
+        step_key: "workflow_step_1".to_string(),
+        step_type: "script".to_string(),
+        title: "Check marker".to_string(),
+        command: "test -f ready_flag".to_string(),
+        agent_config: None,
+        github_config: None,
+        commit_push_config: None,
+        create_pr_config: None,
+        update_pr_description_config: None,
+        js_script_config: None,
+        js_install_config: None,
+        makefile_config: None,
+        mergeability_check_config: None,
+        slack_notification: None,
+        issue_update: None,
+        retry_limit: DEFAULT_SCRIPT_RETRY_LIMIT,
+        failure_sub_workflow: Vec::new(),
+    };
+
+    // Spawn first subtask (without ready_flag -> fails and pauses).
+    let (sub1_id, t1_id) = {
+        let guard = conn.lock().unwrap();
+        let sub1 = find_next_pending_subtask(&guard, orch.id).unwrap().unwrap();
+        let t1 = create_task(
+            &guard,
+            &NewTask {
+                project_id: proj.id,
+                issue_provider: "jira",
+                issue_repo: None,
+                issue_key: "SUB-1",
+                issue_summary: "First",
+                issue_status: None,
+                issue_priority: None,
+                issue_type: None,
+                issue_assignee: None,
+                issue_description: "",
+                issue_url: None,
+                worktree_name: "sub-1",
+                worktree_path: repo_dir.to_str().unwrap(),
+                additional_context: None,
+            },
+        )
+        .unwrap();
+        mark_subtask_running(&guard, sub1.id, t1.id).unwrap();
+        (sub1.id, t1.id)
+    };
+    let _ = wf;
+    runner
+        .start_workflow_steps(
+            t1_id,
+            repo_dir.to_str().unwrap().to_string(),
+            vec![make_step()],
+        )
+        .unwrap();
+
+    let (fin_id_1, fin_ok_1) = finished_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert_eq!(fin_id_1, t1_id);
+    assert!(!fin_ok_1);
+
+    {
+        let guard = conn.lock().unwrap();
+        let sync_fail = sync_orchestrator_for_task(
+            &guard,
+            t1_id,
+            TaskExecutionState::Failed("marker missing".to_string()),
+        )
+        .unwrap()
+        .unwrap();
+        assert!(!sync_fail.should_spawn_next);
+        assert_eq!(sync_fail.orchestrator.status, ORCHESTRATOR_STATUS_PAUSED);
+        assert_eq!(sync_fail.orchestrator.subtasks[0].id, sub1_id);
+        assert_eq!(
+            sync_fail.orchestrator.subtasks[0].status,
+            SUBTASK_STATUS_FAILED
+        );
+        assert_eq!(
+            sync_fail.orchestrator.subtasks[1].status,
+            SUBTASK_STATUS_PENDING
+        );
+        assert_eq!(find_next_pending_subtask(&guard, orch.id).unwrap(), None);
+    }
+
+    // Fix the failure and retry t1 -> succeeds and spawns SUB-2.
+    fs::write(repo_dir.join("ready_flag"), "ok").unwrap();
+    {
+        let guard = conn.lock().unwrap();
+        sync_orchestrator_for_task(&guard, t1_id, TaskExecutionState::Running).unwrap();
+    }
+    runner
+        .retry_workflow_steps(t1_id, repo_dir.to_str().unwrap().to_string(), None)
+        .unwrap();
+    let (fin_id_1_retry, fin_ok_1_retry) =
+        finished_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert_eq!(fin_id_1_retry, t1_id);
+    assert!(fin_ok_1_retry);
+
+    let t2_id = {
+        let guard = conn.lock().unwrap();
+        let sync_ok = sync_orchestrator_for_task(&guard, t1_id, TaskExecutionState::Completed)
+            .unwrap()
+            .unwrap();
+        assert!(sync_ok.should_spawn_next);
+        assert_eq!(
+            sync_ok.orchestrator.subtasks[0].status,
+            SUBTASK_STATUS_COMPLETED
+        );
+        let sub2 = find_next_pending_subtask(&guard, orch.id).unwrap().unwrap();
+        assert_eq!(sub2.issue_key, "SUB-2");
+        let t2 = create_task(
+            &guard,
+            &NewTask {
+                project_id: proj.id,
+                issue_provider: "jira",
+                issue_repo: None,
+                issue_key: "SUB-2",
+                issue_summary: "Second",
+                issue_status: None,
+                issue_priority: None,
+                issue_type: None,
+                issue_assignee: None,
+                issue_description: "",
+                issue_url: None,
+                worktree_name: "sub-2",
+                worktree_path: repo_dir.to_str().unwrap(),
+                additional_context: None,
+            },
+        )
+        .unwrap();
+        mark_subtask_running(&guard, sub2.id, t2.id).unwrap();
+        t2.id
+    };
+
+    runner
+        .start_workflow_steps(
+            t2_id,
+            repo_dir.to_str().unwrap().to_string(),
+            vec![make_step()],
+        )
+        .unwrap();
+    let (fin_id_2, fin_ok_2) = finished_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert_eq!(fin_id_2, t2_id);
+    assert!(fin_ok_2);
+    flusher.shutdown();
+
+    let guard = conn.lock().unwrap();
+    let sync_ok_2 = sync_orchestrator_for_task(&guard, t2_id, TaskExecutionState::Completed)
+        .unwrap()
+        .unwrap();
+    assert!(!sync_ok_2.should_spawn_next);
+    assert_eq!(sync_ok_2.orchestrator.status, ORCHESTRATOR_STATUS_COMPLETED);
+
+    archive_task(&guard, t1_id).unwrap();
+    sync_orchestrator_for_task(&guard, t1_id, TaskExecutionState::Archived).unwrap();
+    assert_eq!(list_orchestrators(&guard, false).unwrap().len(), 1);
+
+    archive_task(&guard, t2_id).unwrap();
+    let sync_arch = sync_orchestrator_for_task(&guard, t2_id, TaskExecutionState::Archived)
+        .unwrap()
+        .unwrap();
+    assert_eq!(sync_arch.orchestrator.status, ORCHESTRATOR_STATUS_ARCHIVED);
+    assert_eq!(
+        sync_arch.orchestrator.subtasks[0].status,
+        SUBTASK_STATUS_ARCHIVED
+    );
+    assert_eq!(
+        sync_arch.orchestrator.subtasks[1].status,
+        SUBTASK_STATUS_ARCHIVED
+    );
+    assert!(list_orchestrators(&guard, false).unwrap().is_empty());
+    assert_eq!(
+        get_orchestrator(&guard, orch.id).unwrap().unwrap().status,
+        ORCHESTRATOR_STATUS_ARCHIVED
+    );
+}
+
+#[test]
+fn nested_failure_sub_workflow_does_not_fire_workflow_sequence_finished_prematurely() {
+    use klingkrunk_app_lib::workflow_spec::WorkflowStepInput;
+
+    let dir = tempdir().unwrap();
+    let repo_dir = dir.path().join("repo");
+    fs::create_dir_all(&repo_dir).unwrap();
+
+    let conn = Arc::new(Mutex::new(Connection::open_in_memory().unwrap()));
+    {
+        let guard = conn.lock().unwrap();
+        init_schema(&guard).unwrap();
+    }
+
+    let task = {
+        let guard = conn.lock().unwrap();
+        let proj = add_project(&guard, repo_dir.to_str().unwrap()).unwrap();
+        create_task(
+            &guard,
+            &NewTask {
+                project_id: proj.id,
+                issue_provider: "jira",
+                issue_repo: None,
+                issue_key: "SUB-NESTED",
+                issue_summary: "Retry with failure sub-workflow",
+                issue_status: None,
+                issue_priority: None,
+                issue_type: None,
+                issue_assignee: None,
+                issue_description: "",
+                issue_url: None,
+                worktree_name: "sub-nested",
+                worktree_path: repo_dir.to_str().unwrap(),
+                additional_context: None,
+            },
+        )
+        .unwrap()
+    };
+
+    let (finished_tx, finished_rx) = mpsc::channel::<(i64, bool)>();
+    struct FinishOnlySink {
+        finished_tx: mpsc::Sender<(i64, bool)>,
+    }
+    impl WorkflowEventSink for FinishOnlySink {
+        fn emit_step_updated(&self, _event: TaskStepUpdatedEvent) {}
+        fn emit_step_log(&self, _event: TaskStepLogEvent) {}
+        fn emit_telemetry_updated(&self, _telemetry: klingkrunk_app_lib::db::StepTelemetry) {}
+        fn emit_task_pr_updated(&self, _event: TaskPrUpdatedEvent) {}
+        fn emit_agent_terminal(&self, _event: TaskAgentTerminalEvent) {}
+        fn on_workflow_sequence_finished(&self, task_id: i64, succeeded: bool) {
+            let _ = self.finished_tx.send((task_id, succeeded));
+        }
+    }
+
+    let runner = WorkflowRunner {
+        repo: Arc::new(SqliteWorkflowRepo::new(Arc::clone(&conn))),
+        events: Arc::new(FinishOnlySink { finished_tx }),
+        log_flusher: None,
+        terminal: Arc::new(NoopTerminalSpawner),
+        llm: Arc::new(NoopLlmCompleter),
+        pr_refresh: Arc::new(NoopPrRefresh),
+        mcp: Arc::new(FailingSlackMcpBridge::new()),
+        hooks: Arc::new(NoopClaudeHooks),
+        review_queue: Arc::new(ReviewExecutionQueue::new()),
+        process_registry: Arc::new(klingkrunk_app_lib::process_registry::ProcessRegistry::new()),
+        sleep_inhibitor: None,
+    };
+
+    let fix_sub_step = WorkflowStepInput {
+        step_type: "script".to_string(),
+        label: Some("Create marker".to_string()),
+        command: "touch marker".to_string(),
+        config: None,
+        github_config: None,
+        commit_push_config: None,
+        create_pr_config: None,
+        update_pr_description_config: None,
+        js_script_config: None,
+        js_install_config: None,
+        makefile_config: None,
+        slack_notification: None,
+        issue_update: None,
+        retry_limit: None,
+        failure_sub_workflow: Vec::new(),
+    };
+
+    let step = WorkflowExecutionStep {
+        step_key: "workflow_step_1".to_string(),
+        step_type: "script".to_string(),
+        title: "Require marker".to_string(),
+        command: "test -f marker".to_string(),
+        agent_config: None,
+        github_config: None,
+        commit_push_config: None,
+        create_pr_config: None,
+        update_pr_description_config: None,
+        js_script_config: None,
+        js_install_config: None,
+        makefile_config: None,
+        mergeability_check_config: None,
+        slack_notification: None,
+        issue_update: None,
+        retry_limit: 1,
+        failure_sub_workflow: vec![fix_sub_step],
+    };
+
+    runner
+        .start_workflow_steps(task.id, repo_dir.to_str().unwrap().to_string(), vec![step])
+        .unwrap();
+
+    let (fin_id, fin_ok) = finished_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert_eq!(fin_id, task.id);
+    assert!(fin_ok);
+    // Must not have fired a second time for the nested failure_sub_workflow.
+    assert!(
+        finished_rx
+            .recv_timeout(Duration::from_millis(150))
+            .is_err()
     );
 }

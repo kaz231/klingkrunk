@@ -20,6 +20,8 @@ export {
   onGithubCredentialsExpired,
   onAgentApprovalRequired,
   onAgentApprovalResolved,
+  onOrchestratorUpdated,
+  onTaskCreated,
 } from "./events.js";
 
 export {
@@ -28,6 +30,16 @@ export {
   APPROVAL_TOOL,
   resolveApproval,
 } from "./approvals.js";
+
+export {
+  ORCHESTRATOR_STATUS,
+  ORCHESTRATOR_SUBTASK_STATUS,
+  buildStartOrchestratorInput,
+  listOrchestrators,
+  getOrchestrator,
+  startOrchestrator,
+  retryOrchestratorSubtask,
+} from "./orchestrators.js";
 
 export {
   listIssueSpecs,
@@ -72,6 +84,7 @@ export {
   setProjectGithubAccount,
   setProjectIssueSource,
   setProjectJiraJql,
+  setProjectOrchestratorSettings,
   setProjectSlackAccount,
   listProjectIssueStatuses,
 } from "./projects.js";

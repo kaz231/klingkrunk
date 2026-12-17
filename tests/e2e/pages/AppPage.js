@@ -23,6 +23,7 @@ import { SettingsDialog } from "./dialogs/SettingsDialog.js";
 import { RightSidebarDrawer } from "./drawers/RightSidebarDrawer.js";
 import { IssuesView } from "./views/IssuesView.js";
 import { IssueSpecsView } from "./views/IssueSpecsView.js";
+import { OrchestratorView } from "./views/OrchestratorView.js";
 import { PersonasView } from "./views/PersonasView.js";
 import { ProjectPageView } from "./views/ProjectPageView.js";
 import { ProjectsView } from "./views/ProjectsView.js";
@@ -47,6 +48,7 @@ export class AppPage {
     this.workflows = new ProjectWorkflowsView(page);
     this.issues = new IssuesView(page);
     this.issueSpecs = new IssueSpecsView(page);
+    this.orchestrator = new OrchestratorView(page);
     this.personas = new PersonasView(page);
     this.drawer = new RightSidebarDrawer(page);
     this.agentApprovalDialog = new AgentApprovalDialog(page);

@@ -3494,7 +3494,7 @@ impl WorkflowRunner {
             self.emit_step_updated(task_id, s.clone());
         }
 
-        let sub_ok = self.execute_workflow_sequence_inner(task_id, worktree_path, sub_steps);
+        let sub_ok = self.execute_workflow_sequence_steps(task_id, worktree_path, sub_steps);
         let final_status = if sub_ok {
             db::STEP_STATUS_COMPLETED
         } else {
@@ -3584,6 +3584,18 @@ impl WorkflowRunner {
     }
 
     pub(crate) fn execute_workflow_sequence_inner(
+        &self,
+        task_id: i64,
+        worktree_path: &str,
+        steps: Vec<WorkflowExecutionStep>,
+    ) -> bool {
+        let succeeded = self.execute_workflow_sequence_steps(task_id, worktree_path, steps);
+        self.events
+            .on_workflow_sequence_finished(task_id, succeeded);
+        succeeded
+    }
+
+    fn execute_workflow_sequence_steps(
         &self,
         task_id: i64,
         worktree_path: &str,
