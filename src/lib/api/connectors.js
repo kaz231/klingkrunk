@@ -144,6 +144,8 @@ import { invoke } from "@tauri-apps/api/core";
  * @property {string} description
  * @property {GithubComment[]} comments
  * @property {string | null} url
+ * @property {string | null} [parent_key]
+ * @property {number | null} [parent_number]
  */
 
 /**
