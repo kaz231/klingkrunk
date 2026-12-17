@@ -9,6 +9,8 @@
     Button,
     BUTTON_SIZE,
     BUTTON_VARIANT,
+    TOOLTIP_POSITION,
+    Tooltip,
   } from "$lib/ui";
   import { ISSUE_HOSTING } from "./issueHosting.js";
   import {
@@ -25,6 +27,14 @@
     selectedWorkflowId = null,
     selectedWorkflow = null,
     loadingWorkflows = false,
+    originOption = {
+      sourceBranch: null,
+      targetRef: null,
+      available: false,
+      label: "Base worktree on origin",
+      tooltipText: "",
+    },
+    useOrigin = false,
     worktreeName = "",
     additionalContext = "",
     advancedOpen = $bindable(false),
@@ -35,6 +45,7 @@
     createError = "",
     disabled = false,
     onSelectWorkflow,
+    onUseOriginChange,
     onWorktreeNameInput,
     onAdditionalContextInput,
     onOpenLlmSettings,
@@ -125,6 +136,51 @@
         {/each}
       </div>
     {/if}
+
+    <div class="mt-ui-2-5">
+      <Tooltip
+        text={originOption.tooltipText}
+        floating
+        position={TOOLTIP_POSITION.BOTTOM}
+        disabled={originOption.available || !originOption.tooltipText}
+        tooltipTestId="task-origin-tooltip"
+        data-testid="task-origin-tooltip-wrapper"
+        class={originOption.available ? "" : "cursor-not-allowed"}
+      >
+        {#snippet children({ tooltipId })}
+          <label
+            class="inline-flex items-center gap-ui-2 text-ui-xs select-none {originOption.available &&
+            !disabled
+              ? 'cursor-pointer text-text-secondary'
+              : 'cursor-not-allowed text-text-subtle'}"
+          >
+            <input
+              id="task-use-origin"
+              type="checkbox"
+              checked={useOrigin}
+              disabled={disabled || !originOption.available}
+              aria-describedby={tooltipId}
+              onchange={(e) => onUseOriginChange?.(e.currentTarget.checked)}
+              class="size-3.5 rounded-ui-sm border-border-default bg-surface-canvas text-accent-primary focus:ring-focus-ring disabled:pointer-events-none disabled:opacity-50"
+            />
+            <span>
+              {#if originOption.targetRef}
+                Base worktree on
+                <span
+                  class={originOption.available && !disabled
+                    ? "font-ui-mono text-text-primary"
+                    : "font-ui-mono"}
+                >
+                  {originOption.targetRef}
+                </span>
+              {:else}
+                {originOption.label}
+              {/if}
+            </span>
+          </label>
+        {/snippet}
+      </Tooltip>
+    </div>
   </div>
 
   <div>

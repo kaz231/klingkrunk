@@ -738,4 +738,102 @@ test.describe("Tier 2 — F4 Task Creation Wizard Boundary & Error Cases", () =>
     await dialog.expandAdvanced();
     await expect(dialog.additionalContextInput).toHaveValue("");
   });
+
+  test("T1.10 Opt-in origin checkbox fetches origin, resolves target ref, and submits useOrigin when checked", async ({
+    app,
+  }) => {
+    const project = createProject({
+      id: 1,
+      name: "KlingKrunk",
+      path: "/Users/dev/Code/KlingKrunk",
+    });
+    const issue = createJiraIssue({
+      key: "SF-404",
+      summary: "Base worktree on origin",
+    });
+    const noBaseWorkflow = createWorkflow({
+      id: 1,
+      project_id: 1,
+      name: "Current Branch Pipe",
+      is_default: true,
+      branch_template: "feat/{key}-{title}",
+      base_branch: null,
+      steps: [],
+    });
+    const developWorkflow = createWorkflow({
+      id: 2,
+      project_id: 1,
+      name: "Develop Pipe",
+      is_default: false,
+      branch_template: "feat/{key}-{title}",
+      base_branch: "develop",
+      steps: [],
+    });
+    const missingOriginWorkflow = createWorkflow({
+      id: 3,
+      project_id: 1,
+      name: "Missing Origin Pipe",
+      is_default: false,
+      branch_template: "feat/{key}-{title}",
+      base_branch: "release/v9",
+      steps: [],
+    });
+
+    await app.boot(
+      createPopulatedSeed({
+        projects: [project],
+        workflows: [noBaseWorkflow, developWorkflow, missingOriginWorkflow],
+        jiraIssues: [issue],
+        gitInfoByPath: {
+          [project.path]: { is_repo: true, branch: "main", is_detached: false },
+        },
+        remoteBranchesByProject: { 1: [] },
+        fetchedRemoteBranchesByProject: { 1: ["main", "develop"] },
+      }),
+    );
+
+    await app.sidebar.openNewTask();
+    const dialog = app.createTaskDialog;
+    await dialog.selectIssue("SF-404");
+    await dialog.next();
+
+    await expect(dialog.workflowStepHeading).toBeVisible();
+    await expect(app.getCalls("fetch_project_origin")).resolves.toHaveLength(1);
+
+    // Starts unchecked by default and resolves current local branch -> origin/main
+    await expect(dialog.originCheckbox).toBeEnabled();
+    await expect(dialog.originCheckbox).not.toBeChecked();
+    await expect(dialog.root.getByText("origin/main")).toBeVisible();
+
+    // Switching to missing origin branch disables and unchecks checkbox with tooltip
+    await dialog.selectWorkflow("3");
+    await expect(dialog.originCheckbox).toBeDisabled();
+    await expect(dialog.originCheckbox).not.toBeChecked();
+    await dialog.originTooltipWrapper.hover();
+    await expect(dialog.originTooltip).toContainText(
+      "origin/release/v9 does not exist on origin",
+    );
+
+    // Switching to workflow with develop base_branch enables origin/develop; user opts in
+    await dialog.selectWorkflow("2");
+    await expect(dialog.originCheckbox).toBeEnabled();
+    await expect(dialog.originCheckbox).not.toBeChecked();
+    await expect(dialog.root.getByText("origin/develop")).toBeVisible();
+
+    await dialog.originCheckbox.check();
+    await expect(dialog.originCheckbox).toBeChecked();
+
+    await dialog.submit();
+    await expect(dialog.root).toBeHidden();
+    await expect(app.pageHeading("Base worktree on origin")).toBeVisible();
+
+    const createCalls = await app.getCalls("create_task");
+    expect(createCalls).toHaveLength(1);
+    expect(createCalls[0].args).toMatchObject({
+      projectId: 1,
+      issueKey: "SF-404",
+      workflowId: 2,
+      useOrigin: true,
+    });
+  });
 });

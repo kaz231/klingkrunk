@@ -6,7 +6,12 @@ import {
   searchGithubIssues,
 } from "./api/connectors.js";
 import { generateBranchTitle } from "./api/llm.js";
-import { detectProjectGithubRepo } from "./api/projects.js";
+import {
+  detectProjectGithubRepo,
+  fetchProjectOrigin,
+  getGitInfo,
+  listProjectRemoteBranches,
+} from "./api/projects.js";
 import { createTask } from "./api/tasks.js";
 import { listProjectWorkflows } from "./api/workflows.js";
 import { parseGithubOwnerRepo } from "./issueHosting.js";
@@ -23,12 +28,16 @@ export function resolvePrefillRepoPair(prefillObj) {
 }
 
 /**
- * Loads project workflows and detects the GitHub origin repository.
+ * Loads project workflows, GitHub repo, git info, and remote branches (after git fetch).
  * @param {{
  *   project: { id: number, path: string },
  *   isCurrent: () => boolean,
  *   onWorkflows: (workflows: any[]) => void,
  *   onRepo: (pair: [string, string] | null) => void,
+ *   onGitInfo?: (info: import("./api/projects.js").GitInfo | null) => void,
+ *   onRemoteBranches?: (branches: string[]) => void,
+ *   onOriginFetchError?: (error: string) => void,
+ *   onOriginDone?: () => void,
  *   onDone: () => void,
  * }} params
  */
@@ -37,6 +46,10 @@ export function loadProjectSetup({
   isCurrent,
   onWorkflows,
   onRepo,
+  onGitInfo,
+  onRemoteBranches,
+  onOriginFetchError,
+  onOriginDone,
   onDone,
 }) {
   listProjectWorkflows(project.id)
@@ -60,6 +73,41 @@ export function loadProjectSetup({
       if (!isCurrent()) return;
       console.warn("Failed to detect project GitHub repo:", err);
       onRepo(null);
+    });
+
+  getGitInfo(project.path)
+    .then((info) => {
+      if (isCurrent()) onGitInfo?.(info ?? null);
+    })
+    .catch((err) => {
+      if (!isCurrent()) return;
+      console.warn("Failed to detect project git info:", err);
+      onGitInfo?.(null);
+    });
+
+  Promise.resolve()
+    .then(() => fetchProjectOrigin(project.id))
+    .catch((err) => {
+      if (!isCurrent()) return;
+      console.warn("Failed to fetch project origin:", err);
+      onOriginFetchError?.(String(err));
+    })
+    .then(() => {
+      if (!isCurrent()) return null;
+      return listProjectRemoteBranches(project.id);
+    })
+    .then((branches) => {
+      if (isCurrent()) {
+        onRemoteBranches?.(Array.isArray(branches) ? branches : []);
+      }
+    })
+    .catch((err) => {
+      if (!isCurrent()) return;
+      console.warn("Failed to list project remote branches:", err);
+      onRemoteBranches?.([]);
+    })
+    .finally(() => {
+      if (isCurrent()) onOriginDone?.();
     });
 }
 
@@ -264,6 +312,7 @@ export async function generateAiBranchSlug({
  *   worktreeName: string,
  *   additionalContext?: string | null,
  *   workflowId: number | null,
+ *   useOrigin?: boolean,
  *   onDetailCached?: (cacheKey: string, detail: any) => void,
  *   isStale?: () => boolean,
  * }} params
@@ -278,6 +327,7 @@ export async function submitCreateTask({
   worktreeName,
   additionalContext = null,
   workflowId,
+  useOrigin = false,
   onDetailCached,
   isStale,
 }) {
@@ -313,6 +363,7 @@ export async function submitCreateTask({
       worktreeName,
       additionalContext,
       workflowId,
+      useOrigin,
     }),
   );
 }

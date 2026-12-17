@@ -49,6 +49,11 @@ export class CreateTaskDialog {
       name: "Create Task",
     });
     this.branchInput = this.root.getByLabel("Branch & Worktree Name");
+    this.originCheckbox = this.root.locator("#task-use-origin");
+    this.originTooltipWrapper = this.root.getByTestId(
+      "task-origin-tooltip-wrapper",
+    );
+    this.originTooltip = this.page.getByTestId("task-origin-tooltip");
     this.advancedButton = this.root.getByRole("button", { name: "Advanced" });
     this.additionalContextInput = this.root.getByLabel(/Additional context/i);
     this.worktreePathLabel = this.root.getByText(/Worktree path:/);

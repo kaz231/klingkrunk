@@ -126,8 +126,14 @@ fn slash_branch_worktree_creation_listing_and_validation() {
     let fx = setup_bare_and_clone();
     let repo_str = fx.clone_dir.to_str().unwrap();
 
-    let wt = create_worktree_with_branch(&fx.wt_root, repo_str, "feat/test-branch", Some("main"))
-        .unwrap();
+    let wt = create_worktree_with_branch(
+        &fx.wt_root,
+        repo_str,
+        "feat/test-branch",
+        Some("main"),
+        false,
+    )
+    .unwrap();
     assert_eq!(wt.name, "feat-test-branch");
     assert!(wt.path.ends_with("/project-repo/feat-test-branch"));
     assert_eq!(
@@ -142,14 +148,20 @@ fn slash_branch_worktree_creation_listing_and_validation() {
     let listed = list_worktrees_in_dir(&fx.wt_root, repo_str).unwrap();
     assert_eq!(listed, vec![wt]);
 
-    let dup_err =
-        create_worktree_with_branch(&fx.wt_root, repo_str, "feat/test-branch", Some("main"))
-            .unwrap_err();
+    let dup_err = create_worktree_with_branch(
+        &fx.wt_root,
+        repo_str,
+        "feat/test-branch",
+        Some("main"),
+        false,
+    )
+    .unwrap_err();
     assert!(dup_err.contains("already exists"));
 
     for bad_branch in ["../escape", "feat//bad", "bad name", "foo.lock", ".hidden"] {
         assert!(
-            create_worktree_with_branch(&fx.wt_root, repo_str, bad_branch, Some("main")).is_err(),
+            create_worktree_with_branch(&fx.wt_root, repo_str, bad_branch, Some("main"), false)
+                .is_err(),
             "expected invalid branch '{bad_branch}' to fail"
         );
     }
@@ -196,8 +208,14 @@ fn husky_worktree_support_copies_helpers_and_runs_hook_on_commit() {
         &["commit", "--no-verify", "-m", "add husky hook"],
     );
 
-    let wt = create_worktree_with_branch(&fx.wt_root, repo_str, "feat/husky-check", Some("main"))
-        .unwrap();
+    let wt = create_worktree_with_branch(
+        &fx.wt_root,
+        repo_str,
+        "feat/husky-check",
+        Some("main"),
+        false,
+    )
+    .unwrap();
     let wt_path = Path::new(&wt.path);
     configure_local_identity(wt_path);
     assert!(wt_path.join(".husky/pre-commit").is_file());
@@ -234,7 +252,8 @@ fn capture_worktree_diff_tracked_untracked_and_binary() {
     let repo_str = fx.clone_dir.to_str().unwrap();
 
     let wt =
-        create_worktree_with_branch(&fx.wt_root, repo_str, "feat/diff-test", Some("main")).unwrap();
+        create_worktree_with_branch(&fx.wt_root, repo_str, "feat/diff-test", Some("main"), false)
+            .unwrap();
     let wt_path = Path::new(&wt.path);
     configure_local_identity(wt_path);
 
@@ -288,7 +307,8 @@ fn stage_commit_and_push_to_bare_remote() {
     let repo_str = fx.clone_dir.to_str().unwrap();
 
     let wt =
-        create_worktree_with_branch(&fx.wt_root, repo_str, "feat/push-flow", Some("main")).unwrap();
+        create_worktree_with_branch(&fx.wt_root, repo_str, "feat/push-flow", Some("main"), false)
+            .unwrap();
     let wt_path = Path::new(&wt.path);
     configure_local_identity(wt_path);
 
@@ -340,7 +360,8 @@ fn remove_worktree_clean_dirty_and_force() {
 
     // 1. Clean removal (force = false)
     let clean_wt =
-        create_worktree_with_branch(&fx.wt_root, repo_str, "feat/clean-rm", Some("main")).unwrap();
+        create_worktree_with_branch(&fx.wt_root, repo_str, "feat/clean-rm", Some("main"), false)
+            .unwrap();
     assert_eq!(clean_wt.name, "feat-clean-rm");
     remove_worktree_in_dir(&fx.wt_root, repo_str, "feat-clean-rm", false).unwrap();
     assert!(!Path::new(&clean_wt.path).exists());
@@ -356,7 +377,8 @@ fn remove_worktree_clean_dirty_and_force() {
 
     // 2. Dirty removal rejected on force=false, succeeds on force=true
     let dirty_wt =
-        create_worktree_with_branch(&fx.wt_root, repo_str, "feat/dirty-rm", Some("main")).unwrap();
+        create_worktree_with_branch(&fx.wt_root, repo_str, "feat/dirty-rm", Some("main"), false)
+            .unwrap();
     fs::write(Path::new(&dirty_wt.path).join("uncommitted.txt"), "dirty\n").unwrap();
 
     assert!(remove_worktree_in_dir(&fx.wt_root, repo_str, "feat-dirty-rm", false).is_err());

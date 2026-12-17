@@ -204,6 +204,7 @@ async fn create_task_core<P>(
     project_path: String,
     worktree_name: String,
     base_branch: Option<String>,
+    use_origin: bool,
     persist: P,
 ) -> Result<Task, String>
 where
@@ -217,6 +218,7 @@ where
             &proj_path_create,
             &worktree_name,
             base_branch.as_deref(),
+            use_origin,
         )
     })
     .await
@@ -267,6 +269,7 @@ async fn create_task(
     worktree_name: String,
     additional_context: Option<String>,
     workflow_id: Option<i64>,
+    use_origin: Option<bool>,
     app: tauri::AppHandle,
     state: State<'_, DbState>,
 ) -> Result<Task, String> {
@@ -293,12 +296,14 @@ async fn create_task(
 
     let worktrees_root = paths::app_dir(&app, "worktrees")?;
     let base_branch = workflow.as_ref().and_then(|wf| wf.base_branch.clone());
+    let use_origin = use_origin.unwrap_or(false);
 
     let task = create_task_core(
         worktrees_root,
         project_path,
         worktree_name,
         base_branch,
+        use_origin,
         |wt_info| {
             let mut conn = state.lock("create_task::persist")?;
             persist_created_task_tx(
@@ -773,6 +778,15 @@ async fn list_project_github_workflows(
     tauri::async_runtime::spawn_blocking(move || git::list_github_workflows(&project_path))
         .await
         .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn fetch_project_origin(project_id: i64, state: State<'_, DbState>) -> Result<(), String> {
+    let _ipc_guard = crate::diagnostics::ipc_guard("fetch_project_origin");
+    let project_path = resolve_project_path(&state, project_id, "fetch_project_origin")?;
+    tauri::async_runtime::spawn_blocking(move || git::fetch_origin(&project_path))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -1429,6 +1443,7 @@ pub fn run() {
             list_project_blackboard_examples,
             list_project_pr_templates,
             list_project_github_workflows,
+            fetch_project_origin,
             list_project_remote_branches,
             list_project_local_branches,
             get_project_pull_status,
@@ -1705,6 +1720,7 @@ mod tests {
                 proj.path.clone(),
                 "feat/SF-99-rollback".to_string(),
                 None,
+                false,
                 |wt_info| {
                     persist_created_task_tx(
                         &mut conn,
@@ -1780,6 +1796,7 @@ mod tests {
                 proj.path.clone(),
                 "feat/SF-100-ok".to_string(),
                 None,
+                false,
                 |wt_info| {
                     persist_created_task_tx(
                         &mut conn,
@@ -1834,6 +1851,7 @@ mod tests {
                 repo_dir.to_string_lossy().into_owned(),
                 "feat/SF-101-rb-fail".to_string(),
                 None,
+                false,
                 |wt_info| {
                     // Delete the worktree directory before returning DB error so rollback's
                     // `remove_worktree_in_dir` fails with "does not exist".
@@ -1844,6 +1862,39 @@ mod tests {
             .unwrap_err();
 
         assert_eq!(err, "primary db persist failure");
+    }
+
+    #[test]
+    fn create_task_core_errors_when_use_origin_ref_is_missing() {
+        let tmp = test_support::tempdir().unwrap();
+        let repo_dir = tmp.path().join("demo-repo");
+        let worktrees_root = tmp.path().join("worktrees");
+        std::fs::create_dir_all(&repo_dir).unwrap();
+        std::fs::create_dir_all(&worktrees_root).unwrap();
+        init_real_git_repo(&repo_dir);
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let err = rt
+            .block_on(create_task_core(
+                worktrees_root.clone(),
+                repo_dir.to_string_lossy().into_owned(),
+                "feat/SF-102-missing-origin".to_string(),
+                Some("main".to_string()),
+                true,
+                |_wt_info| unreachable!("persist should not be called when origin ref is missing"),
+            ))
+            .unwrap_err();
+
+        assert!(err.contains("origin/main"), "unexpected err: {err}");
+        assert!(
+            !worktrees_root
+                .join("demo-repo")
+                .join("feat-SF-102-missing-origin")
+                .exists()
+        );
     }
 
     #[test]

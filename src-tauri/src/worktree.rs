@@ -100,6 +100,7 @@ fn validate_branch_name(name: &str) -> Result<&str, String> {
         return Err("Branch name cannot be empty".to_string());
     }
     if trimmed.starts_with('.')
+        || trimmed.starts_with('-')
         || trimmed.starts_with('/')
         || trimmed.ends_with('/')
         || trimmed.ends_with(".lock")
@@ -130,19 +131,89 @@ fn sanitize_worktree_dir_name(branch_name: &str) -> String {
     sanitized.trim_matches('-').to_string()
 }
 
+fn strip_origin_prefix(branch: &str) -> Result<&str, String> {
+    let trimmed = branch.trim();
+    if let Some(stripped) = trimmed.strip_prefix("origin/") {
+        if stripped.trim().is_empty() {
+            return Err("Base branch 'origin/' is missing a branch name".to_string());
+        }
+        return validate_branch_name(stripped);
+    }
+    validate_branch_name(trimmed)
+}
+
+fn remote_origin_branch_exists(project_path: &Path, branch: &str) -> Result<bool, String> {
+    let full_ref = format!("refs/remotes/origin/{branch}");
+    let output = git_command(Some(project_path))
+        .args(["show-ref", "--verify", "--quiet", &full_ref])
+        .output()
+        .map_err(|e| format!("Failed to verify remote ref 'origin/{branch}': {e}"))?;
+    Ok(output.status.success())
+}
+
+fn resolve_worktree_start_point(
+    project_path: &str,
+    base_branch: Option<&str>,
+    use_origin: bool,
+) -> Result<Option<String>, String> {
+    let normalized_base = base_branch.map(str::trim).filter(|s| !s.is_empty());
+    if !use_origin {
+        if let Some(base) = normalized_base
+            && base.starts_with('-')
+        {
+            return Err("Invalid base branch name".to_string());
+        }
+        return Ok(normalized_base.map(str::to_string));
+    }
+
+    let raw_source = match normalized_base {
+        Some(base) => base.to_string(),
+        None => {
+            let info = get_git_info(project_path);
+            if !info.is_repo {
+                return Err("Project directory is not a git repository".to_string());
+            }
+            if info.is_detached {
+                return Err(
+                    "Cannot base worktree on origin when HEAD is detached and no base branch is configured"
+                        .to_string(),
+                );
+            }
+            info.branch
+                .map(|b| b.trim().to_string())
+                .filter(|b| !b.is_empty())
+                .ok_or_else(|| {
+                    "Could not determine current local branch for origin worktree creation"
+                        .to_string()
+                })?
+        }
+    };
+
+    let source_branch = strip_origin_prefix(&raw_source)?;
+    let origin_ref = format!("origin/{source_branch}");
+    if !remote_origin_branch_exists(Path::new(project_path), source_branch)? {
+        return Err(format!("Remote branch '{origin_ref}' does not exist"));
+    }
+
+    Ok(Some(format!("refs/remotes/{origin_ref}")))
+}
+
 /// Creates a git worktree under `<worktrees_root>/<project_dir_name>/<sanitized_name>`
-/// on branch `branch_name`, optionally starting from `base_branch`.
+/// on branch `branch_name`, optionally starting from `base_branch` or `origin/<source_branch>`.
 pub fn create_worktree_with_branch(
     worktrees_root: &Path,
     project_path: &str,
     branch_name: &str,
     base_branch: Option<&str>,
+    use_origin: bool,
 ) -> Result<WorktreeInfo, String> {
     let branch = validate_branch_name(branch_name)?;
     let wt_dir_name = sanitize_worktree_dir_name(branch);
     if wt_dir_name.is_empty() {
         return Err("Worktree directory name cannot be empty".to_string());
     }
+
+    let start_point = resolve_worktree_start_point(project_path, base_branch, use_origin)?;
 
     let dir_name = project_dir_name(project_path)
         .ok_or_else(|| "Could not determine project directory name".to_string())?;
@@ -157,9 +228,13 @@ pub fn create_worktree_with_branch(
     }
 
     let mut cmd = git_command(Some(Path::new(project_path)));
-    cmd.args(["worktree", "add", "-b", branch]).arg(&wt_dir);
+    cmd.arg("worktree").arg("add");
+    if use_origin {
+        cmd.arg("--no-track");
+    }
+    cmd.args(["-b", branch]).arg(&wt_dir);
 
-    if let Some(base) = base_branch.map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(ref base) = start_point {
         cmd.arg(base);
     }
 
@@ -459,6 +534,7 @@ mod tests {
             repo.to_str().unwrap(),
             "feat/SF-99-add-workflows",
             Some("main"),
+            false,
         )
         .unwrap();
 
@@ -480,5 +556,169 @@ mod tests {
         .unwrap();
         assert!(!Path::new(&created.path).exists());
         assert!(!branch_exists(&repo, "feat/SF-99-add-workflows"));
+    }
+
+    fn head_commit(dir: &Path) -> String {
+        let out = git_command(Some(dir))
+            .args(["rev-parse", "HEAD"])
+            .output()
+            .expect("rev-parse HEAD should run");
+        assert!(out.status.success());
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    #[test]
+    fn test_create_worktree_with_branch_uses_local_or_origin_refs_and_rejects_missing_refs() {
+        let base = crate::test_support::tempdir().unwrap();
+        let bare = base.path().join("origin.git");
+        let seed = base.path().join("seed");
+        let repo = base.path().join("my-repo");
+        let worktrees_root = base.path().join("worktrees");
+        fs::create_dir_all(&bare).unwrap();
+        fs::create_dir_all(&seed).unwrap();
+
+        git(&bare, &["init", "--bare", "-b", "main"]);
+        git(&seed, &["init", "-b", "main"]);
+        git(&seed, &["config", "user.email", "test@example.com"]);
+        git(&seed, &["config", "user.name", "Test User"]);
+        let remote_url = format!("file://{}", bare.display());
+        git(&seed, &["remote", "add", "origin", &remote_url]);
+        fs::write(seed.join("README.md"), "# Base\n").unwrap();
+        git(&seed, &["add", "README.md"]);
+        git(&seed, &["commit", "-m", "initial"]);
+        git(&seed, &["push", "-u", "origin", "main"]);
+
+        // Clone repo at initial commit.
+        git(
+            base.path(),
+            &["clone", "-b", "main", &remote_url, repo.to_str().unwrap()],
+        );
+        git(&repo, &["config", "user.email", "test@example.com"]);
+        git(&repo, &["config", "user.name", "Test User"]);
+        let local_main_sha = head_commit(&repo);
+
+        // Advance origin/main and add origin/develop in seed without pulling local main.
+        fs::write(seed.join("README.md"), "# Origin Main Ahead\n").unwrap();
+        git(&seed, &["add", "README.md"]);
+        git(&seed, &["commit", "-m", "origin main ahead"]);
+        let origin_main_sha = head_commit(&seed);
+        git(&seed, &["push", "origin", "main"]);
+
+        git(&seed, &["checkout", "-b", "develop"]);
+        fs::write(seed.join("develop.txt"), "dev\n").unwrap();
+        git(&seed, &["add", "develop.txt"]);
+        git(&seed, &["commit", "-m", "origin develop"]);
+        let origin_develop_sha = head_commit(&seed);
+        git(&seed, &["push", "origin", "develop"]);
+
+        crate::git::fetch_origin(repo.to_str().unwrap()).unwrap();
+        assert_ne!(local_main_sha, origin_main_sha);
+
+        // 1. use_origin = false uses local HEAD (when base_branch is None) or local base_branch.
+        let from_local_head = create_worktree_with_branch(
+            &worktrees_root,
+            repo.to_str().unwrap(),
+            "feat/from-local-head",
+            None,
+            false,
+        )
+        .unwrap();
+        assert_eq!(
+            head_commit(Path::new(&from_local_head.path)),
+            local_main_sha
+        );
+
+        let from_local_base = create_worktree_with_branch(
+            &worktrees_root,
+            repo.to_str().unwrap(),
+            "feat/from-local-base",
+            Some("main"),
+            false,
+        )
+        .unwrap();
+        assert_eq!(
+            head_commit(Path::new(&from_local_base.path)),
+            local_main_sha
+        );
+
+        // 2. use_origin = true with no base_branch resolves current local branch (main) -> origin/main.
+        let from_origin_current = create_worktree_with_branch(
+            &worktrees_root,
+            repo.to_str().unwrap(),
+            "feat/from-origin-current",
+            None,
+            true,
+        )
+        .unwrap();
+        assert_eq!(
+            head_commit(Path::new(&from_origin_current.path)),
+            origin_main_sha
+        );
+
+        // 3. use_origin = true with workflow base_branch (including origin/ prefix without duplication).
+        let from_origin_base = create_worktree_with_branch(
+            &worktrees_root,
+            repo.to_str().unwrap(),
+            "feat/from-origin-develop",
+            Some("develop"),
+            true,
+        )
+        .unwrap();
+        assert_eq!(
+            head_commit(Path::new(&from_origin_base.path)),
+            origin_develop_sha
+        );
+
+        let from_origin_prefixed = create_worktree_with_branch(
+            &worktrees_root,
+            repo.to_str().unwrap(),
+            "feat/from-origin-prefixed",
+            Some("origin/develop"),
+            true,
+        )
+        .unwrap();
+        assert_eq!(
+            head_commit(Path::new(&from_origin_prefixed.path)),
+            origin_develop_sha
+        );
+
+        // 4. Missing remote ref fails cleanly.
+        let missing_ref = create_worktree_with_branch(
+            &worktrees_root,
+            repo.to_str().unwrap(),
+            "feat/missing-origin",
+            Some("nonexistent"),
+            true,
+        )
+        .unwrap_err();
+        assert!(missing_ref.contains("origin/nonexistent"), "{missing_ref}");
+
+        // 5. Detached HEAD without base_branch fails when use_origin = true, but succeeds when base_branch exists on origin.
+        git(&repo, &["checkout", "--detach", "HEAD"]);
+        let detached_err = create_worktree_with_branch(
+            &worktrees_root,
+            repo.to_str().unwrap(),
+            "feat/detached-fail",
+            None,
+            true,
+        )
+        .unwrap_err();
+        assert!(
+            detached_err.to_lowercase().contains("detached"),
+            "{detached_err}"
+        );
+
+        let detached_with_base = create_worktree_with_branch(
+            &worktrees_root,
+            repo.to_str().unwrap(),
+            "feat/detached-ok",
+            Some("develop"),
+            true,
+        )
+        .unwrap();
+        assert_eq!(
+            head_commit(Path::new(&detached_with_base.path)),
+            origin_develop_sha
+        );
     }
 }

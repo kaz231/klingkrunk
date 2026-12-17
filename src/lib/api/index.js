@@ -60,6 +60,7 @@ export {
   listProjectGithubRepos,
   listProjectPrTemplates,
   listProjectGithubWorkflows,
+  fetchProjectOrigin,
   listProjectRemoteBranches,
   listProjectLocalBranches,
   getProjectPullStatus,
