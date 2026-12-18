@@ -652,4 +652,49 @@ mod tests {
             "expected 114 command handlers, found {command_count}"
         );
     }
+
+    #[test]
+    fn tauri_commands_and_handles_stay_inside_app_shell() {
+        let src_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut rs_files = Vec::new();
+        fn collect_rs(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    collect_rs(&path, out);
+                } else if path.extension().and_then(|e| e.to_str()) == Some("rs") {
+                    out.push(path);
+                }
+            }
+        }
+        collect_rs(&src_dir, &mut rs_files);
+        rs_files.sort();
+
+        let command_attr = ["#", "[tauri", "::command]"].concat();
+        let forbidden = [
+            command_attr.as_str(),
+            "AppHandle",
+            "tauri::State",
+            "tauri_plugin_opener",
+        ];
+
+        for path in rs_files {
+            let rel = path
+                .strip_prefix(&src_dir)
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/");
+            if rel.starts_with("app/") {
+                continue;
+            }
+            let full = std::fs::read_to_string(&path).unwrap();
+            let prod = strip_cfg_test_blocks(&full);
+            for needle in forbidden {
+                assert!(
+                    !prod.contains(needle),
+                    "forbidden Tauri symbol '{needle}' found outside app shell in {rel}"
+                );
+            }
+        }
+    }
 }
