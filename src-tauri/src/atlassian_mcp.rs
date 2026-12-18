@@ -2,8 +2,8 @@ use crate::DbState;
 use crate::db::{
     ConnectorRecord, delete_connector, get_connector, update_connector_tenant, upsert_connector,
 };
-use crate::mcp_client::{HttpFallbackTransport, McpClient, McpClientConfig, send_reqwest};
-use crate::oauth_callback::{
+use crate::mcp::client::{HttpFallbackTransport, McpClient, McpClientConfig, send_reqwest};
+use crate::mcp::oauth_callback::{
     OAuthCallbackCopy, OAuthRefreshHttpRequest, RefreshCredentialsPolicy, RefreshedOAuthToken,
     bind_loopback_listener, build_authorize_url, now_epoch_secs, refresh_connector_token_if_needed,
     wait_for_oauth_callback,
@@ -2626,7 +2626,7 @@ pub async fn create_atlassian_issue_with_subtasks(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mcp_client::parse_mcp_response;
+    use crate::mcp::client::parse_mcp_response;
 
     #[test]
     fn test_build_jql_variants() {
@@ -3171,7 +3171,7 @@ mod tests {
     #[test]
     fn test_update_atlassian_issue_and_list_statuses_with_endpoints() {
         use crate::db::{ConnectorRecord, init_schema, upsert_connector};
-        use crate::mcp_client::HttpResponseData;
+        use crate::mcp::client::HttpResponseData;
         use std::sync::{Arc, Mutex as StdMutex};
 
         let conn = rusqlite::Connection::open_in_memory().unwrap();
@@ -3402,7 +3402,7 @@ mod tests {
 
     #[test]
     fn test_create_atlassian_issue_with_subtasks_creates_main_first_and_reports_partial_failures() {
-        use crate::mcp_client::HttpResponseData;
+        use crate::mcp::client::HttpResponseData;
         use std::sync::{
             Arc, Mutex as StdMutex,
             atomic::{AtomicUsize, Ordering},

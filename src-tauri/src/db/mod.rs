@@ -7,6 +7,7 @@ mod pr_cache;
 mod projects;
 mod schema;
 mod settings;
+pub mod state;
 mod steps;
 mod tasks;
 mod telemetry;
@@ -72,6 +73,7 @@ pub use settings::{
     set_pr_merged_notifications_enabled, set_pr_ready_notifications_enabled,
     set_prevent_display_sleep_enabled, set_prevent_system_sleep_enabled,
 };
+pub use state::DbState;
 #[cfg_attr(not(test), allow(unused_imports))]
 pub use steps::get_task_step;
 pub use steps::{
