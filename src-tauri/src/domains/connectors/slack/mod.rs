@@ -1,5 +1,5 @@
-pub mod messaging;
-pub mod oauth;
+mod messaging;
+mod oauth;
 
 pub use messaging::{send_slack_message, send_slack_message_with_endpoints};
 pub use oauth::{

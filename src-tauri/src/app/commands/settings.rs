@@ -1,5 +1,6 @@
+use crate::db::DbState;
 use crate::domains::settings;
-use crate::{DbState, app, os};
+use crate::{app, os};
 use tauri::State;
 
 /// Returns whether PR-ready desktop notifications are enabled.

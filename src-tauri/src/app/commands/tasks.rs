@@ -1,14 +1,17 @@
 use super::orchestrators::{
     sync_and_emit_orchestrator_for_task, sync_emit_and_spawn_next_orchestrator_subtask,
 };
+use crate::db::DbState;
 use crate::domains::connectors::{atlassian as atlassian_mcp, github as github_mcp};
-use crate::domains::git::{self, worktree, worktree::WorktreeInfo};
+use crate::domains::git::{self, WorktreeInfo};
+use crate::domains::orchestrators;
 use crate::domains::projects;
 use crate::domains::pull_requests as pr_poller;
 use crate::domains::tasks::{self, ArchivedProjectTask, NewTask, Task, TaskStep};
 use crate::domains::telemetry::StepTelemetry;
 use crate::domains::workflows::{self, Workflow};
-use crate::{DbState, HttpClientState, app, db, orchestrator, workflow_runner};
+use crate::http::HttpClientState;
+use crate::{app, workflow_runner};
 use rusqlite::Connection;
 use tauri::{Emitter, Manager, State};
 
@@ -74,7 +77,7 @@ where
     let wt_root_create = worktrees_root.clone();
     let proj_path_create = project_path.clone();
     let wt_info = tokio::task::spawn_blocking(move || {
-        worktree::create_worktree_with_branch(
+        git::create_worktree_with_branch(
             &wt_root_create,
             &proj_path_create,
             &worktree_name,
@@ -90,7 +93,7 @@ where
         Err(db_err) => {
             let wt_name = wt_info.name.clone();
             let rollback_res = tokio::task::spawn_blocking(move || {
-                worktree::remove_worktree_in_dir(&worktrees_root, &project_path, &wt_name, true)
+                git::remove_worktree_in_dir(&worktrees_root, &project_path, &wt_name, true)
             })
             .await;
             match rollback_res {
@@ -403,7 +406,7 @@ pub(crate) async fn remove_task_worktree_if_present(
     // Only error if the worktree exists and git fails to remove it (e.g. uncommitted changes);
     // if it was already deleted manually, allow proceeding cleanly.
     let wt_result = tauri::async_runtime::spawn_blocking(move || {
-        worktree::remove_worktree_in_dir(&worktrees_root, &project_path, &worktree_name, force)
+        git::remove_worktree_in_dir(&worktrees_root, &project_path, &worktree_name, force)
     })
     .await
     .map_err(|e| e.to_string())?;
@@ -431,7 +434,7 @@ pub(crate) async fn ensure_tasks_worktrees_clean(
     }
     tauri::async_runtime::spawn_blocking(move || {
         for (project_path, worktree_name) in targets {
-            worktree::ensure_worktree_clean_in_dir(&worktrees_root, &project_path, &worktree_name)?;
+            git::ensure_worktree_clean_in_dir(&worktrees_root, &project_path, &worktree_name)?;
         }
         Ok(())
     })
@@ -463,10 +466,15 @@ pub async fn delete_task(
 
     let res = log_state.discard_steps_and_run(id, None, || {
         let conn = state.lock("delete_task::delete")?;
-        if let Ok(Some(sync)) =
-            db::sync_orchestrator_for_task(&conn, id, db::TaskExecutionState::Deleted)
-        {
-            let _ = app.emit(orchestrator::ORCHESTRATOR_UPDATED_EVENT, &sync.orchestrator);
+        if let Ok(Some(sync)) = orchestrators::sync_orchestrator_for_task(
+            &conn,
+            id,
+            orchestrators::TaskExecutionState::Deleted,
+        ) {
+            let _ = app.emit(
+                orchestrators::ORCHESTRATOR_UPDATED_EVENT,
+                &sync.orchestrator,
+            );
         }
         tasks::delete_task(&conn, id)
     });
@@ -592,7 +600,11 @@ pub fn retry_task_workflow(
     };
     let steps = app::adapters::retry_workflow_steps(app.clone(), task_id, worktree_path, step_key)?;
     if !steps.is_empty() {
-        sync_and_emit_orchestrator_for_task(&app, task_id, db::TaskExecutionState::Running);
+        sync_and_emit_orchestrator_for_task(
+            &app,
+            task_id,
+            orchestrators::TaskExecutionState::Running,
+        );
     }
     Ok(steps)
 }
@@ -615,7 +627,11 @@ pub fn trigger_manual_sub_workflow(
         prompt,
     )?;
     if !steps.is_empty() {
-        sync_and_emit_orchestrator_for_task(&app, task_id, db::TaskExecutionState::Running);
+        sync_and_emit_orchestrator_for_task(
+            &app,
+            task_id,
+            orchestrators::TaskExecutionState::Running,
+        );
     }
     Ok(steps)
 }
@@ -656,13 +672,18 @@ pub async fn archive_task(
     if let Some(poller) = app.try_state::<pr_poller::PrPollerState>() {
         poller.purge_pr_details(task_id);
     }
-    sync_emit_and_spawn_next_orchestrator_subtask(&app, task_id, db::TaskExecutionState::Archived);
+    sync_emit_and_spawn_next_orchestrator_subtask(
+        &app,
+        task_id,
+        orchestrators::TaskExecutionState::Archived,
+    );
     Ok(archived)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::db;
     use crate::test_support::{self, init_real_git_repo};
 
     #[test]
@@ -1011,12 +1032,9 @@ mod tests {
         std::fs::create_dir_all(&worktrees_root).unwrap();
         init_real_git_repo(&repo_dir);
 
-        let wt_info = worktree::create_worktree_in_dir(
-            &worktrees_root,
-            repo_dir.to_str().unwrap(),
-            "feat-sf-71",
-        )
-        .unwrap();
+        let wt_info =
+            git::create_worktree_in_dir(&worktrees_root, repo_dir.to_str().unwrap(), "feat-sf-71")
+                .unwrap();
 
         let run_wt_git = |args: &[&str]| {
             let out = git::git_command(Some(std::path::Path::new(&wt_info.path)))

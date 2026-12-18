@@ -710,7 +710,9 @@ pub fn reconcile_interrupted_task_steps(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db::{NewTask, add_project, create_task, init_schema};
+    use crate::db::init_schema;
+    use crate::domains::projects::add_project;
+    use crate::domains::tasks::{NewTask, create_task};
 
     #[test]
     fn map_task_step_row_recovers_legacy_step_type_from_config() {
@@ -1155,7 +1157,7 @@ mod tests {
 
         // Before reconciliation, task has_in_progress_step is true.
         assert!(
-            crate::db::get_task(&conn, task.id)
+            crate::domains::tasks::get_task(&conn, task.id)
                 .unwrap()
                 .unwrap()
                 .has_in_progress_step
@@ -1167,7 +1169,7 @@ mod tests {
 
         // After reconciliation, task has_in_progress_step is false.
         assert!(
-            !crate::db::get_task(&conn, task.id)
+            !crate::domains::tasks::get_task(&conn, task.id)
                 .unwrap()
                 .unwrap()
                 .has_in_progress_step

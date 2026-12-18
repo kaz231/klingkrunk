@@ -1,4 +1,4 @@
-use crate::domains::agents::approval::{
+use crate::domains::agents::{
     ApprovalBroker, ApprovalDecision, ApprovalEventPayload, ApprovalEventSink, ENV_APP_SOCK_PATH,
     EVENT_APPROVAL_REQUIRED, EVENT_APPROVAL_RESOLVED, default_socket_path,
 };

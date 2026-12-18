@@ -1,4 +1,4 @@
-use crate::DbState;
+use crate::db::DbState;
 use crate::domains::telemetry;
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter, Manager};

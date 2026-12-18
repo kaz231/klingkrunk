@@ -410,7 +410,9 @@ pub fn clear_llm_usage_logs(conn: &Connection) -> Result<(), rusqlite::Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db::{NewTask, add_project, archive_task, create_task, init_schema};
+    use crate::db::init_schema;
+    use crate::domains::projects::add_project;
+    use crate::domains::tasks::{NewTask, archive_task, create_task};
     use std::fs;
 
     #[test]

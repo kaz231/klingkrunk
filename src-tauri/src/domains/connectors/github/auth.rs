@@ -3,8 +3,8 @@ use super::{
     PROVIDER_ID, REQUESTED_SCOPES, is_github_credentials_expired_error,
     notify_github_credentials_expired,
 };
-use crate::domains::connectors::mcp::client::send_reqwest;
-use crate::domains::connectors::mcp::oauth_callback::{
+use crate::domains::connectors::mcp::send_reqwest;
+use crate::domains::connectors::mcp::{
     OAuthRefreshHttpRequest, RefreshCredentialsPolicy, RefreshedOAuthToken, now_epoch_secs,
     refresh_connector_token_if_needed, token_needs_refresh,
 };
@@ -763,8 +763,8 @@ mod tests {
 
         let conn = rusqlite::Connection::open_in_memory().unwrap();
         crate::db::init_schema(&conn).unwrap();
-        let p1 = crate::db::add_project(&conn, p1_dir.to_str().unwrap()).unwrap();
-        let p2 = crate::db::add_project(&conn, p2_dir.to_str().unwrap()).unwrap();
+        let p1 = crate::domains::projects::add_project(&conn, p1_dir.to_str().unwrap()).unwrap();
+        let p2 = crate::domains::projects::add_project(&conn, p2_dir.to_str().unwrap()).unwrap();
 
         let make_conn_rec = |id: &str, provider: &str, login: Option<&str>| ConnectorRecord {
             id: id.to_string(),
@@ -863,7 +863,8 @@ mod tests {
 
         let conn = rusqlite::Connection::open_in_memory().unwrap();
         crate::db::init_schema(&conn).unwrap();
-        let project = crate::db::add_project(&conn, repo_dir.to_str().unwrap()).unwrap();
+        let project =
+            crate::domains::projects::add_project(&conn, repo_dir.to_str().unwrap()).unwrap();
 
         let missing_tok = ConnectorRecord {
             id: "github:missing".to_string(),

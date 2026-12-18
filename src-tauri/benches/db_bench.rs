@@ -1,7 +1,16 @@
 use criterion::{BatchSize, Criterion, criterion_group, criterion_main};
-use klingkrunk_app_lib::db::{
-    self, AiAgentConfig, JsScriptStepConfig, NewTask, PrStatusRecord, SlackNotificationConfig,
-    WorkflowStepInput,
+use klingkrunk_app_lib::db;
+use klingkrunk_app_lib::domains::projects::insert_or_update_project;
+use klingkrunk_app_lib::domains::pull_requests::{
+    PrStatusRecord, list_tracked_open_prs, upsert_pr_status_cache,
+};
+use klingkrunk_app_lib::domains::tasks::{
+    NewTask, append_task_step_logs_batch, create_task, list_tasks, update_task_pr_url,
+    upsert_task_step,
+};
+use klingkrunk_app_lib::domains::workflows::{
+    AiAgentConfig, JsScriptStepConfig, SlackNotificationConfig, WorkflowStepInput, create_workflow,
+    list_workflows_for_project,
 };
 use klingkrunk_app_lib::workflow_runner::{
     LOG_BATCH_MAX_AGE, LOG_BATCH_MAX_BYTES, PushOutcome, StepLogBuffer,
@@ -184,7 +193,7 @@ fn seed_bench_db() -> SeededDb {
     for i in 0..10 {
         let proj_dir = dir.path().join(format!("project-{i}"));
         std::fs::create_dir_all(&proj_dir).expect("create project dir");
-        let project = db::insert_or_update_project(&conn, proj_dir.to_str().expect("utf8 path"))
+        let project = insert_or_update_project(&conn, proj_dir.to_str().expect("utf8 path"))
             .expect("insert project");
         project_ids.push(project.id);
     }
@@ -193,7 +202,7 @@ fn seed_bench_db() -> SeededDb {
     for (idx, &project_id) in project_ids.iter().enumerate() {
         for wf_idx in 0..2 {
             let name = format!("Workflow {idx}-{wf_idx}");
-            db::create_workflow(
+            create_workflow(
                 &conn,
                 project_id,
                 &name,
@@ -223,7 +232,7 @@ fn seed_bench_db() -> SeededDb {
             let summary = format!("Benchmark task #{i} for performance regression checks");
             let wt_name = format!("wt-sf-{}", i + 1);
             let wt_path = format!("/tmp/sf-bench-wt/{wt_name}");
-            let task = db::create_task(
+            let task = create_task(
                 &tx,
                 &NewTask {
                     project_id,
@@ -250,9 +259,9 @@ fn seed_bench_db() -> SeededDb {
 
             if i < 400 {
                 let pr_url = format!("https://github.com/acme/klingkrunk/pull/{}", i + 1);
-                db::update_task_pr_url(&tx, task.id, &pr_url).expect("set pr_url");
+                update_task_pr_url(&tx, task.id, &pr_url).expect("set pr_url");
                 if i < 150 {
-                    db::upsert_pr_status_cache(
+                    upsert_pr_status_cache(
                         &tx,
                         &PrStatusRecord {
                             task_id: task.id,
@@ -278,7 +287,7 @@ fn seed_bench_db() -> SeededDb {
                 } else if i < 250 {
                     // Open uncached PRs
                 } else if i < 350 {
-                    db::upsert_pr_status_cache(
+                    upsert_pr_status_cache(
                         &tx,
                         &PrStatusRecord {
                             task_id: task.id,
@@ -340,7 +349,7 @@ fn seed_bench_db() -> SeededDb {
         tx.commit().expect("commit seed tx");
     }
 
-    db::upsert_task_step(
+    upsert_task_step(
         &conn,
         log_task_id,
         "bench_log_step",
@@ -363,18 +372,15 @@ fn seed_bench_db() -> SeededDb {
 
 fn bench_db_queries(c: &mut Criterion) {
     let seeded = seed_bench_db();
+    assert_eq!(list_tasks(&seeded.conn).expect("list_tasks").len(), 2000);
     assert_eq!(
-        db::list_tasks(&seeded.conn).expect("list_tasks").len(),
-        2000
-    );
-    assert_eq!(
-        db::list_tracked_open_prs(&seeded.conn)
+        list_tracked_open_prs(&seeded.conn)
             .expect("list_tracked_open_prs")
             .len(),
         250
     );
     assert_eq!(
-        db::list_workflows_for_project(&seeded.conn, seeded.target_project_id)
+        list_workflows_for_project(&seeded.conn, seeded.target_project_id)
             .expect("list_workflows_for_project")
             .len(),
         2
@@ -388,7 +394,7 @@ fn bench_db_queries(c: &mut Criterion) {
 
     group.bench_function("list_tasks_2k_tasks_20k_steps", |b| {
         b.iter(|| {
-            let tasks = db::list_tasks(black_box(&seeded.conn)).expect("list_tasks");
+            let tasks = list_tasks(black_box(&seeded.conn)).expect("list_tasks");
             black_box(tasks.len())
         });
     });
@@ -397,14 +403,14 @@ fn bench_db_queries(c: &mut Criterion) {
     group.bench_function("list_tracked_open_prs_2k_tasks", |b| {
         b.iter(|| {
             let prs =
-                db::list_tracked_open_prs(black_box(&seeded.conn)).expect("list_tracked_open_prs");
+                list_tracked_open_prs(black_box(&seeded.conn)).expect("list_tracked_open_prs");
             black_box(prs.len())
         });
     });
 
     group.bench_function("list_workflows_for_project", |b| {
         b.iter(|| {
-            let workflows = db::list_workflows_for_project(
+            let workflows = list_workflows_for_project(
                 black_box(&seeded.conn),
                 black_box(seeded.target_project_id),
             )
@@ -445,13 +451,13 @@ fn bench_db_queries(c: &mut Criterion) {
                     {
                         flushed += buf
                             .flush_step_with(seeded.log_task_id, "bench_log_step", |batch| {
-                                db::append_task_step_logs_batch(&seeded.conn, batch)
+                                append_task_step_logs_batch(&seeded.conn, batch)
                             })
                             .expect("flush step batch");
                     }
                 }
                 flushed += buf
-                    .flush_all_with(|batch| db::append_task_step_logs_batch(&seeded.conn, batch))
+                    .flush_all_with(|batch| append_task_step_logs_batch(&seeded.conn, batch))
                     .expect("flush remaining");
                 black_box(flushed)
             },

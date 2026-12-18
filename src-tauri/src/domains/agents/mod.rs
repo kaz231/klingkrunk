@@ -1,7 +1,7 @@
-pub mod approval;
-pub mod coding_agents;
-pub mod personas_repository;
-pub mod runner;
+mod approval;
+mod coding_agents;
+mod personas_repository;
+mod runner;
 
 pub use approval::{
     AGY_SAFE_READ_ONLY_TOOLS, APPROVAL_AGENT_AGY, APPROVAL_AGENT_CLAUDE, ApprovalBroker,

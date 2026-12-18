@@ -1,7 +1,7 @@
 pub mod atlassian;
 pub mod github;
 pub mod mcp;
-pub mod repository;
+mod repository;
 pub mod slack;
 
 pub use repository::{

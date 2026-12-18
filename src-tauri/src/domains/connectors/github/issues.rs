@@ -10,7 +10,7 @@ use super::mcp::{
 };
 use super::repos::detect_github_owner_repo;
 use super::{GithubEndpoints, GithubEventSink, is_github_credentials_expired_error};
-use crate::domains::connectors::mcp::client::{McpClient, send_reqwest};
+use crate::domains::connectors::mcp::{McpClient, send_reqwest};
 use crate::domains::connectors::repository::ConnectorRecord;
 use reqwest::header::{ACCEPT, AUTHORIZATION, USER_AGENT};
 use serde::{Deserialize, Serialize};
@@ -50,7 +50,7 @@ pub struct GithubIssueWithSubtasksCreateParams<'a> {
     pub title: &'a str,
     pub body: &'a str,
     pub labels: &'a [String],
-    pub subtasks: &'a [crate::issue_draft::SubtaskDraft],
+    pub subtasks: &'a [crate::domains::issues::SubtaskDraft],
     pub connector_id: Option<&'a str>,
     pub project_id: Option<i64>,
 }
@@ -70,7 +70,7 @@ pub struct CreatedGithubIssue {
 pub struct CreatedGithubIssueWithSubtasks {
     pub main_issue: CreatedGithubIssue,
     pub subtasks: Vec<CreatedGithubIssue>,
-    pub failed_subtasks: Vec<crate::issue_draft::FailedSubtaskCreation>,
+    pub failed_subtasks: Vec<crate::domains::issues::FailedSubtaskCreation>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -662,7 +662,7 @@ async fn add_github_subtask_cross_references(
     target: GithubCrossRefTarget<'_>,
     subtasks: &[(usize, CreatedGithubIssue)],
     endpoints: &GithubEndpoints,
-) -> Vec<crate::issue_draft::FailedSubtaskCreation> {
+) -> Vec<crate::domains::issues::FailedSubtaskCreation> {
     let mut failures = Vec::new();
     let mut checklist_lines = Vec::with_capacity(subtasks.len());
 
@@ -679,7 +679,7 @@ async fn add_github_subtask_cross_references(
         )
         .await
         {
-            failures.push(crate::issue_draft::FailedSubtaskCreation {
+            failures.push(crate::domains::issues::FailedSubtaskCreation {
                 index: *idx,
                 title: sub.title.clone(),
                 error: format!(
@@ -801,7 +801,7 @@ pub async fn create_github_issue_with_subtasks_with_endpoints_and_sink(
                 {
                     Ok(issue) => issue,
                     Err(err) => {
-                        failed_subtasks.push(crate::issue_draft::FailedSubtaskCreation {
+                        failed_subtasks.push(crate::domains::issues::FailedSubtaskCreation {
                             index,
                             title: sub_title.to_string(),
                             error: err,
@@ -826,7 +826,7 @@ pub async fn create_github_issue_with_subtasks_with_endpoints_and_sink(
                         fallback_subtasks.push((index, created_sub.clone()));
                     }
                     Err(link_err) => {
-                        failed_subtasks.push(crate::issue_draft::FailedSubtaskCreation {
+                        failed_subtasks.push(crate::domains::issues::FailedSubtaskCreation {
                             index,
                             title: sub_title.to_string(),
                             error: format!(
@@ -995,9 +995,9 @@ pub async fn update_github_issue_with_endpoints_and_sink(
     assign_to_me: bool,
     endpoints: &GithubEndpoints,
     sink: Option<&dyn GithubEventSink>,
-) -> Result<crate::issue_update::IssueUpdateOutcome, String> {
+) -> Result<crate::domains::issues::IssueUpdateOutcome, String> {
     let normalized_status =
-        crate::issue_update::resolve_github_issue_status(target_status)?.to_string();
+        crate::domains::issues::resolve_github_issue_status(target_status)?.to_string();
     let repo_path = {
         let conn = crate::diagnostics::lock_db_mutex(
             conn_mutex,
@@ -1098,8 +1098,8 @@ pub async fn update_github_issue_with_endpoints_and_sink(
             format!("Updated GitHub issue {owner}/{repo}{formatted_key} to '{normalized_status}'")
         }
     };
-    Ok(crate::issue_update::IssueUpdateOutcome {
-        provider: crate::issue_update::ISSUE_SOURCE_GITHUB.to_string(),
+    Ok(crate::domains::issues::IssueUpdateOutcome {
+        provider: crate::domains::issues::ISSUE_SOURCE_GITHUB.to_string(),
         issue_key: formatted_key,
         status: normalized_status,
         assigned_user,
@@ -1447,7 +1447,7 @@ fn parse_github_comments(val: &Value) -> Vec<GithubComment> {
 mod tests {
     use super::*;
     use crate::domains::connectors::github::{GITHUB_API_BASE_URL, MCP_ENDPOINT, PROVIDER_ID};
-    use crate::domains::connectors::mcp::client::{HttpFallbackTransport, HttpResponseData};
+    use crate::domains::connectors::mcp::{HttpFallbackTransport, HttpResponseData};
     use crate::domains::connectors::repository::{get_connector, upsert_connector};
     use crate::domains::projects::set_project_github_connector;
 
@@ -1772,7 +1772,8 @@ mod tests {
 
     #[test]
     fn test_resolve_github_issue_target_and_update_issue() {
-        use crate::db::{add_project, init_schema, set_project_issue_source};
+        use crate::db::init_schema;
+        use crate::domains::projects::{add_project, set_project_issue_source};
         use std::sync::{Arc, Mutex as StdMutex};
 
         assert_eq!(
@@ -2171,7 +2172,8 @@ mod tests {
 
     #[test]
     fn test_update_github_issue_assignee_login_resolution() {
-        use crate::db::{add_project, init_schema, set_project_issue_source};
+        use crate::db::init_schema;
+        use crate::domains::projects::{add_project, set_project_issue_source};
         use std::sync::{Arc, Mutex as StdMutex};
 
         let base = crate::test_support::tempdir().unwrap();
@@ -2180,8 +2182,12 @@ mod tests {
         let conn = rusqlite::Connection::open_in_memory().unwrap();
         init_schema(&conn).unwrap();
         let project = add_project(&conn, repo_dir.to_str().unwrap()).unwrap();
-        set_project_issue_source(&conn, project.id, crate::issue_update::ISSUE_SOURCE_GITHUB)
-            .unwrap();
+        set_project_issue_source(
+            &conn,
+            project.id,
+            crate::domains::issues::ISSUE_SOURCE_GITHUB,
+        )
+        .unwrap();
         let conn_mutex = StdMutex::new(conn);
 
         let tool_calls: Arc<StdMutex<Vec<(String, Value)>>> = Arc::new(StdMutex::new(Vec::new()));
@@ -2385,7 +2391,8 @@ mod tests {
 
     #[test]
     fn search_github_issues_routes_open_queries_to_list_issues_and_preserves_errors() {
-        use crate::db::{add_project, init_schema};
+        use crate::db::init_schema;
+        use crate::domains::projects::add_project;
         use std::sync::{Arc, Mutex as StdMutex};
 
         let base = crate::test_support::tempdir().unwrap();
@@ -2794,7 +2801,8 @@ mod tests {
 
     #[test]
     fn search_github_issues_resolves_parent_links_via_issue_read_and_direct_lookup() {
-        use crate::db::{add_project, init_schema};
+        use crate::db::init_schema;
+        use crate::domains::projects::add_project;
         use std::collections::HashMap;
         use std::sync::{Arc, Mutex as StdMutex};
 
@@ -3199,7 +3207,8 @@ mod tests {
 
     #[test]
     fn test_create_github_issue_with_subtasks_links_via_sub_issues_api() {
-        use crate::db::{add_project, init_schema};
+        use crate::db::init_schema;
+        use crate::domains::projects::add_project;
         use std::sync::{
             Arc, Mutex as StdMutex,
             atomic::{AtomicI64, Ordering},
@@ -3331,11 +3340,11 @@ mod tests {
         let rt = tokio::runtime::Runtime::new().unwrap();
         let labels = vec!["feature".to_string()];
         let subtasks = vec![
-            crate::issue_draft::SubtaskDraft {
+            crate::domains::issues::SubtaskDraft {
                 title: "Sub A".to_string(),
                 description: "Desc A".to_string(),
             },
-            crate::issue_draft::SubtaskDraft {
+            crate::domains::issues::SubtaskDraft {
                 title: "Sub B".to_string(),
                 description: "Desc B".to_string(),
             },
@@ -3377,7 +3386,8 @@ mod tests {
 
     #[test]
     fn test_create_github_issue_with_subtasks_cross_ref_fallback_and_partial_failures() {
-        use crate::db::{add_project, init_schema};
+        use crate::db::init_schema;
+        use crate::domains::projects::add_project;
         use std::sync::{
             Arc, Mutex as StdMutex,
             atomic::{AtomicI64, Ordering},
@@ -3537,11 +3547,11 @@ mod tests {
         let rt = tokio::runtime::Runtime::new().unwrap();
         let labels = vec!["bug".to_string()];
         let subtasks = vec![
-            crate::issue_draft::SubtaskDraft {
+            crate::domains::issues::SubtaskDraft {
                 title: "Working Subtask".to_string(),
                 description: "Sub desc".to_string(),
             },
-            crate::issue_draft::SubtaskDraft {
+            crate::domains::issues::SubtaskDraft {
                 title: "Broken Subtask".to_string(),
                 description: "Broken desc".to_string(),
             },

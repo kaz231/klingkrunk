@@ -389,7 +389,10 @@ pub fn remove_project(conn: &Connection, id: i64) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db::{ConnectorRecord, init_schema, list_connectors_by_provider, upsert_connector};
+    use crate::db::init_schema;
+    use crate::domains::connectors::{
+        ConnectorRecord, list_connectors_by_provider, upsert_connector,
+    };
     use std::fs;
 
     fn make_connector_record(id: &str, provider: &str) -> ConnectorRecord {
@@ -805,7 +808,7 @@ mod tests {
 
     #[test]
     fn project_orchestrator_settings_default_persist_and_validate() {
-        use crate::db::{WorkflowStepInput, create_workflow};
+        use crate::domains::workflows::{WorkflowStepInput, create_workflow};
 
         let base = crate::test_support::tempdir().unwrap();
         let dir_a = base.path().join("orch-proj-a");

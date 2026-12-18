@@ -1570,8 +1570,11 @@ fn extract_command_name_tag(text: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::repository as db;
     use super::*;
-    use crate::db;
+    use crate::db::init_schema;
+    use crate::domains::projects::add_project;
+    use crate::domains::tasks::{NewTask, create_task};
 
     #[test]
     fn test_extract_skill_from_path() {
@@ -1625,13 +1628,13 @@ mod tests {
         std::fs::write(&transcript, lines).unwrap();
 
         let conn = rusqlite::Connection::open_in_memory().unwrap();
-        db::init_schema(&conn).unwrap();
+        init_schema(&conn).unwrap();
         let proj_dir = dir.join("proj");
         std::fs::create_dir_all(&proj_dir).unwrap();
-        let proj = db::add_project(&conn, proj_dir.to_str().unwrap()).unwrap();
-        let task = db::create_task(
+        let proj = add_project(&conn, proj_dir.to_str().unwrap()).unwrap();
+        let task = create_task(
             &conn,
-            &db::NewTask {
+            &NewTask {
                 project_id: proj.id,
                 issue_provider: "jira",
                 issue_repo: None,
@@ -1680,13 +1683,13 @@ mod tests {
 
     fn setup_test_db(dir: &std::path::Path) -> (rusqlite::Connection, i64) {
         let conn = rusqlite::Connection::open_in_memory().unwrap();
-        db::init_schema(&conn).unwrap();
+        init_schema(&conn).unwrap();
         let proj_dir = dir.join("proj");
         std::fs::create_dir_all(&proj_dir).unwrap();
-        let proj = db::add_project(&conn, proj_dir.to_str().unwrap()).unwrap();
-        let task = db::create_task(
+        let proj = add_project(&conn, proj_dir.to_str().unwrap()).unwrap();
+        let task = create_task(
             &conn,
-            &db::NewTask {
+            &NewTask {
                 project_id: proj.id,
                 issue_provider: "jira",
                 issue_repo: None,

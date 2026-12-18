@@ -10,7 +10,7 @@ use super::parsers::{
     parse_jira_statuses_v2, parse_jira_transitions_v2, select_jira_subtask_issue_type,
     should_stop_jira_projects_pagination,
 };
-use crate::domains::connectors::mcp::client::McpClient;
+use crate::domains::connectors::mcp::McpClient;
 use crate::domains::connectors::repository::{ConnectorRecord, upsert_connector};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -38,7 +38,7 @@ const MAX_JIRA_PROJECT_PAGES: usize = 40;
 pub struct CreatedJiraIssueWithSubtasks {
     pub main_issue: CreatedJiraIssue,
     pub subtasks: Vec<CreatedJiraIssue>,
-    pub failed_subtasks: Vec<crate::issue_draft::FailedSubtaskCreation>,
+    pub failed_subtasks: Vec<crate::domains::issues::FailedSubtaskCreation>,
 }
 
 pub struct CreateAtlassianIssueParams<'a> {
@@ -55,7 +55,7 @@ pub struct CreateAtlassianIssueWithSubtasksParams<'a> {
     pub summary: &'a str,
     pub description: &'a str,
     pub labels: &'a [String],
-    pub subtasks: &'a [crate::issue_draft::SubtaskDraft],
+    pub subtasks: &'a [crate::domains::issues::SubtaskDraft],
 }
 
 fn record_token_or_empty(record: &ConnectorRecord) -> String {
@@ -584,7 +584,7 @@ pub async fn create_atlassian_issue_with_subtasks_with_endpoints(
         .await
         {
             Ok(created_sub) => subtasks.push(created_sub),
-            Err(error) => failed_subtasks.push(crate::issue_draft::FailedSubtaskCreation {
+            Err(error) => failed_subtasks.push(crate::domains::issues::FailedSubtaskCreation {
                 index,
                 title: sub_title.to_string(),
                 error,
@@ -650,7 +650,7 @@ pub async fn update_atlassian_issue_with_endpoints(
     target_status: &str,
     assign_to_me: bool,
     endpoints: &AtlassianEndpoints,
-) -> Result<crate::issue_update::IssueUpdateOutcome, String> {
+) -> Result<crate::domains::issues::IssueUpdateOutcome, String> {
     let trimmed_key = issue_key.trim();
     if trimmed_key.is_empty() {
         return Err("Jira issue key is required for issue update".to_string());
@@ -763,8 +763,8 @@ pub async fn update_atlassian_issue_with_endpoints(
         }
         None => format!("Updated Jira issue {trimmed_key} to '{matched_status}'"),
     };
-    Ok(crate::issue_update::IssueUpdateOutcome {
-        provider: crate::issue_update::ISSUE_SOURCE_JIRA.to_string(),
+    Ok(crate::domains::issues::IssueUpdateOutcome {
+        provider: crate::domains::issues::ISSUE_SOURCE_JIRA.to_string(),
         issue_key: trimmed_key.to_string(),
         status: matched_status,
         assigned_user,
@@ -778,12 +778,13 @@ mod tests {
     use crate::domains::connectors::atlassian::oauth::{
         CONNECTOR_ID, MCP_ENDPOINT, REQUESTED_SCOPES,
     };
-    use crate::domains::connectors::mcp::client::{HttpFallbackTransport, HttpResponseData};
+    use crate::domains::connectors::mcp::{HttpFallbackTransport, HttpResponseData};
     use serde_json::Value;
 
     #[test]
     fn test_update_atlassian_issue_and_list_statuses_with_endpoints() {
-        use crate::db::{ConnectorRecord, init_schema, upsert_connector};
+        use crate::db::init_schema;
+        use crate::domains::connectors::{ConnectorRecord, upsert_connector};
         use std::sync::{Arc, Mutex as StdMutex};
 
         let conn = rusqlite::Connection::open_in_memory().unwrap();
@@ -1094,11 +1095,11 @@ mod tests {
         let rt = tokio::runtime::Runtime::new().unwrap();
         let labels = vec!["backend".to_string(), "api".to_string()];
         let subtasks = vec![
-            crate::issue_draft::SubtaskDraft {
+            crate::domains::issues::SubtaskDraft {
                 title: "Subtask 1".to_string(),
                 description: "Body 1".to_string(),
             },
-            crate::issue_draft::SubtaskDraft {
+            crate::domains::issues::SubtaskDraft {
                 title: "Fail Subtask".to_string(),
                 description: "Body 2".to_string(),
             },

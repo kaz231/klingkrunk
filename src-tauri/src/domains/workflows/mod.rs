@@ -1,8 +1,8 @@
-pub mod formatting;
-pub mod repository;
+mod formatting;
+mod repository;
 mod step_persistence;
-pub mod types;
-pub mod validation;
+mod types;
+mod validation;
 
 pub use formatting::{
     build_js_install_shell_command, build_js_script_shell_command, build_makefile_exec_command,

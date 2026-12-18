@@ -3,7 +3,7 @@ use super::types::{
     IssueUpdateConfig, JsInstallStepConfig, JsScriptStepConfig, MakefileStepConfig,
     SlackNotificationConfig, UpdatePrDescriptionStepConfig,
 };
-use crate::domains::agents::coding_agents::format_agent_display_name;
+use crate::domains::agents::format_agent_display_name;
 
 /// Formats a concise display summary for a GitHub MCP workflow step.
 pub fn format_github_mcp_summary(config: &GithubMcpStepConfig) -> String {

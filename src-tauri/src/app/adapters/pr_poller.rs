@@ -1,8 +1,10 @@
 use super::workflow::build_tauri_workflow_runner;
+use crate::app;
+use crate::db::DbState;
 use crate::domains::connectors::github as github_mcp;
 use crate::domains::pull_requests as pr_poller;
 use crate::domains::tasks;
-use crate::{DbState, HttpClientState, app};
+use crate::http::HttpClientState;
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter, Manager, State};
 

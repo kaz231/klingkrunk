@@ -1,5 +1,5 @@
-pub mod go;
-pub mod javascript;
+mod go;
+mod javascript;
 
 pub use go::GoTechInfo;
 pub use javascript::{JavascriptTechInfo, PackageManager, detect_package_manager};

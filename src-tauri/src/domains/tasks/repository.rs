@@ -327,9 +327,10 @@ pub fn delete_task(conn: &Connection, id: i64) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db::{
-        CreatePullRequestStepConfig, WorkflowStepInput, add_project, create_workflow, init_schema,
-        list_projects, remove_project,
+    use crate::db::init_schema;
+    use crate::domains::projects::{add_project, list_projects, remove_project};
+    use crate::domains::workflows::{
+        CreatePullRequestStepConfig, WorkflowStepInput, create_workflow,
     };
     use std::fs;
 

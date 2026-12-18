@@ -1,6 +1,6 @@
 use super::oauth::{PROVIDER_ID, SlackEndpoints, refresh_slack_token_if_needed};
-use crate::DbState;
-use crate::domains::connectors::mcp::client::{McpClient, McpClientConfig};
+use crate::db::DbState;
+use crate::domains::connectors::mcp::{McpClient, McpClientConfig};
 use crate::domains::connectors::repository::{
     ConnectorRecord, get_connector, list_connectors_by_provider,
 };
@@ -109,7 +109,7 @@ pub async fn send_slack_message(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domains::connectors::mcp::client::{
+    use crate::domains::connectors::mcp::{
         extract_tool_text_output_with_label, parse_mcp_response_with_label,
     };
     use crate::domains::connectors::repository::upsert_connector;
@@ -293,7 +293,8 @@ data: {\"jsonrpc\":\"2.0\",\"id\":7,\"error\":{\"code\":403,\"message\":\"denied
         let tmp = crate::test_support::tempdir().unwrap();
         let proj_dir = tmp.path().join("proj");
         std::fs::create_dir_all(&proj_dir).unwrap();
-        let project = crate::db::add_project(&conn, proj_dir.to_str().unwrap()).unwrap();
+        let project =
+            crate::domains::projects::add_project(&conn, proj_dir.to_str().unwrap()).unwrap();
 
         // Add non-matching connectors: disconnected Slack and connected GitHub
         upsert_connector(

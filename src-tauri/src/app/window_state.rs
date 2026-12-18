@@ -1,4 +1,4 @@
-use crate::DbState;
+use crate::db::DbState;
 use crate::domains::settings;
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};

@@ -1,6 +1,6 @@
-pub mod blackboard_repository;
-pub mod repository;
-pub mod steps_repository;
+mod blackboard_repository;
+mod repository;
+mod steps_repository;
 
 pub use blackboard_repository::{
     get_task_blackboard, list_project_blackboard_examples, upsert_task_blackboard,

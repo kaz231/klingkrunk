@@ -1,6 +1,6 @@
-pub mod jira;
-pub mod oauth;
-pub mod parsers;
+mod jira;
+mod oauth;
+mod parsers;
 
 pub use jira::{
     CreateAtlassianIssueParams, CreateAtlassianIssueWithSubtasksParams,

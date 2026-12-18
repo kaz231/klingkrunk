@@ -1,4 +1,4 @@
-use crate::DbState;
+use crate::db::DbState;
 use crate::domains::agents::{
     self, AiAgentJobRegistry, AiAgentProgressEvent, Persona, PersonaInput,
 };

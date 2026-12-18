@@ -1069,10 +1069,10 @@ pub fn reconcile_interrupted_orchestrators(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db::{
-        NewTask, WorkflowStepInput, add_project, archive_task, create_task, create_workflow,
-        get_task, init_schema,
-    };
+    use crate::db::init_schema;
+    use crate::domains::projects::add_project;
+    use crate::domains::tasks::{NewTask, archive_task, create_task, get_task};
+    use crate::domains::workflows::{WorkflowStepInput, create_workflow};
     use std::fs;
 
     fn seed_project_and_workflow(conn: &Connection) -> (i64, i64) {

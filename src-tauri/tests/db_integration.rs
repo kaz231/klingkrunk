@@ -1,8 +1,15 @@
-use klingkrunk_app_lib::db::{
-    NewTask, PrStatusRecord, WorkflowStepInput, add_project, archive_task, configure_connection,
-    create_task, create_workflow, get_pr_status, get_task, get_task_step, init_schema,
-    list_task_steps, list_task_telemetry, list_tracked_open_prs, list_workflows_for_project,
-    remove_project, update_task_pr_url, update_workflow, upsert_pr_status_cache, upsert_task_step,
+use klingkrunk_app_lib::db::{configure_connection, init_schema};
+use klingkrunk_app_lib::domains::projects::{add_project, remove_project};
+use klingkrunk_app_lib::domains::pull_requests::{
+    PrStatusRecord, get_pr_status, list_tracked_open_prs, upsert_pr_status_cache,
+};
+use klingkrunk_app_lib::domains::tasks::{
+    NewTask, archive_task, create_task, get_task, get_task_step, list_task_steps,
+    update_task_pr_url, upsert_task_step,
+};
+use klingkrunk_app_lib::domains::telemetry::list_task_telemetry;
+use klingkrunk_app_lib::domains::workflows::{
+    WorkflowStepInput, create_workflow, list_workflows_for_project, update_workflow,
 };
 use rusqlite::{Connection, params};
 use std::collections::HashSet;
@@ -1034,10 +1041,10 @@ fn startup_reconciliation_clears_in_progress_and_is_idempotent_on_clean_db() {
 
     // Clean DB with no steps is a no-op.
     let empty_summary =
-        klingkrunk_app_lib::db::reconcile_interrupted_task_steps(&mut conn).unwrap();
+        klingkrunk_app_lib::domains::tasks::reconcile_interrupted_task_steps(&mut conn).unwrap();
     assert_eq!(
         empty_summary,
-        klingkrunk_app_lib::db::StartupReconciliationSummary::default()
+        klingkrunk_app_lib::domains::tasks::StartupReconciliationSummary::default()
     );
 
     let proj = add_project(&conn, proj_dir.to_str().unwrap()).unwrap();
@@ -1062,13 +1069,13 @@ fn startup_reconciliation_clears_in_progress_and_is_idempotent_on_clean_db() {
     )
     .unwrap();
 
-    klingkrunk_app_lib::db::upsert_task_step_with_config(
+    klingkrunk_app_lib::domains::tasks::upsert_task_step_with_config(
         &conn,
         task.id,
         "workflow_step_1",
         "script",
         "Run tests",
-        klingkrunk_app_lib::db::STEP_STATUS_IN_PROGRESS,
+        klingkrunk_app_lib::domains::tasks::STEP_STATUS_IN_PROGRESS,
         Some("pnpm test"),
         "Running...\n",
         None,
@@ -1077,25 +1084,33 @@ fn startup_reconciliation_clears_in_progress_and_is_idempotent_on_clean_db() {
     )
     .unwrap();
 
-    assert!(klingkrunk_app_lib::db::list_tasks(&conn).unwrap()[0].has_in_progress_step);
+    assert!(klingkrunk_app_lib::domains::tasks::list_tasks(&conn).unwrap()[0].has_in_progress_step);
 
     // Simulate app restart by reopening SQLite file and reconciling.
     drop(conn);
     let mut reopened = Connection::open(&db_path).unwrap();
     init_schema(&reopened).unwrap();
-    let summary = klingkrunk_app_lib::db::reconcile_interrupted_task_steps(&mut reopened).unwrap();
+    let summary =
+        klingkrunk_app_lib::domains::tasks::reconcile_interrupted_task_steps(&mut reopened)
+            .unwrap();
     assert_eq!(summary.in_progress_reconciled, 1);
     assert_eq!(summary.queued_sub_workflows_reconciled, 0);
 
-    assert!(!klingkrunk_app_lib::db::list_tasks(&reopened).unwrap()[0].has_in_progress_step);
+    assert!(
+        !klingkrunk_app_lib::domains::tasks::list_tasks(&reopened).unwrap()[0].has_in_progress_step
+    );
 
-    let step = klingkrunk_app_lib::db::get_task_step(&reopened, task.id, "workflow_step_1")
-        .unwrap()
-        .unwrap();
-    assert_eq!(step.status, klingkrunk_app_lib::db::STEP_STATUS_INTERRUPTED);
+    let step =
+        klingkrunk_app_lib::domains::tasks::get_task_step(&reopened, task.id, "workflow_step_1")
+            .unwrap()
+            .unwrap();
+    assert_eq!(
+        step.status,
+        klingkrunk_app_lib::domains::tasks::STEP_STATUS_INTERRUPTED
+    );
     assert_eq!(
         step.subtitle.as_deref(),
-        Some(klingkrunk_app_lib::db::INTERRUPTED_STEP_SUBTITLE)
+        Some(klingkrunk_app_lib::domains::tasks::INTERRUPTED_STEP_SUBTITLE)
     );
     assert!(step.completed_at.is_some());
     assert!(step.logs.contains("restarted or exited unexpectedly"));
@@ -1105,27 +1120,28 @@ fn startup_reconciliation_clears_in_progress_and_is_idempotent_on_clean_db() {
     );
 
     // Re-running reconciliation is idempotent.
-    let second = klingkrunk_app_lib::db::reconcile_interrupted_task_steps(&mut reopened).unwrap();
+    let second =
+        klingkrunk_app_lib::domains::tasks::reconcile_interrupted_task_steps(&mut reopened)
+            .unwrap();
     assert_eq!(
         second,
-        klingkrunk_app_lib::db::StartupReconciliationSummary::default()
+        klingkrunk_app_lib::domains::tasks::StartupReconciliationSummary::default()
     );
 }
 
 #[test]
 fn orchestrator_settings_persistence_ordering_sequential_pause_and_auto_archive() {
-    use klingkrunk_app_lib::db::{
+    use klingkrunk_app_lib::domains::orchestrators::{
         ORCHESTRATOR_STATUS_ARCHIVED, ORCHESTRATOR_STATUS_COMPLETED, ORCHESTRATOR_STATUS_PAUSED,
         ORCHESTRATOR_STATUS_RUNNING, SUBTASK_STATUS_ARCHIVED, SUBTASK_STATUS_COMPLETED,
-        SUBTASK_STATUS_FAILED, SUBTASK_STATUS_PENDING, TaskExecutionState, WorkflowStepInput,
-        find_next_pending_subtask, get_orchestrator, get_project, list_orchestrators,
-        mark_subtask_running, reconcile_interrupted_orchestrators,
-        set_orchestrator_ordered_subtasks, set_project_orchestrator_settings,
+        SUBTASK_STATUS_FAILED, SUBTASK_STATUS_PENDING, StartOrchestratorInput,
+        StartOrchestratorSubtaskInput, TaskExecutionState, find_next_pending_subtask,
+        get_orchestrator, initialize_orchestrator, list_orchestrators, mark_subtask_running,
+        reconcile_interrupted_orchestrators, set_orchestrator_ordered_subtasks,
         sync_orchestrator_for_task,
     };
-    use klingkrunk_app_lib::orchestrator::{
-        StartOrchestratorInput, StartOrchestratorSubtaskInput, initialize_orchestrator,
-    };
+    use klingkrunk_app_lib::domains::projects::{get_project, set_project_orchestrator_settings};
+    use klingkrunk_app_lib::domains::workflows::WorkflowStepInput;
 
     let dir = tempfile::tempdir().unwrap();
     let db_path = dir.path().join("orchestrator.db");
@@ -1349,4 +1365,224 @@ fn orchestrator_settings_persistence_ordering_sequential_pause_and_auto_archive(
         SUBTASK_STATUS_ARCHIVED
     );
     assert!(list_orchestrators(&reopened, false).unwrap().is_empty());
+}
+
+#[test]
+fn transactions_roll_back_atomically_on_mid_flight_errors() {
+    use klingkrunk_app_lib::domains::projects::{list_projects, remove_project};
+    use klingkrunk_app_lib::domains::tasks::delete_task;
+    use klingkrunk_app_lib::domains::telemetry::{reset_steps_telemetry, upsert_step_session};
+    use klingkrunk_app_lib::domains::workflows::{delete_workflow, get_workflow};
+
+    let base = tempdir().unwrap();
+    let p_dir = base.path().join("tx-proj");
+    fs::create_dir_all(&p_dir).unwrap();
+
+    let conn = Connection::open_in_memory().unwrap();
+    init_schema(&conn).unwrap();
+    let proj = add_project(&conn, p_dir.to_str().unwrap()).unwrap();
+
+    // 1. create_workflow rollback when workflow_steps insert fails
+    let wf_default = create_workflow(
+        &conn,
+        proj.id,
+        "Default WF",
+        true,
+        "{key}",
+        None,
+        &[make_script_step(Some("S1"), "echo 1")],
+    )
+    .unwrap();
+    conn.execute_batch(
+        "CREATE TEMP TRIGGER fail_wf_step_insert BEFORE INSERT ON workflow_steps
+         WHEN NEW.command = 'echo fail'
+         BEGIN SELECT RAISE(ABORT, 'injected_step_fail'); END;",
+    )
+    .unwrap();
+    let err = create_workflow(
+        &conn,
+        proj.id,
+        "Aborted WF",
+        true,
+        "{key}",
+        None,
+        &[make_script_step(Some("Fail"), "echo fail")],
+    )
+    .unwrap_err();
+    assert!(err.contains("injected_step_fail"));
+    assert_eq!(list_workflows_for_project(&conn, proj.id).unwrap().len(), 1);
+    assert!(
+        get_workflow(&conn, wf_default.id)
+            .unwrap()
+            .unwrap()
+            .is_default
+    );
+
+    // 2. update_workflow rollback when workflow_steps replacement fails
+    let wf_second = create_workflow(
+        &conn,
+        proj.id,
+        "Second WF",
+        false,
+        "{key}",
+        None,
+        &[make_script_step(Some("Orig"), "echo orig")],
+    )
+    .unwrap();
+    let upd_err = update_workflow(
+        &conn,
+        wf_second.id,
+        "Renamed WF",
+        true,
+        "feat/{key}",
+        Some("main"),
+        &[make_script_step(Some("Fail"), "echo fail")],
+    )
+    .unwrap_err();
+    assert!(upd_err.contains("injected_step_fail"));
+    let after_upd_fail = get_workflow(&conn, wf_second.id).unwrap().unwrap();
+    assert_eq!(after_upd_fail.name, "Second WF");
+    assert!(!after_upd_fail.is_default);
+    assert_eq!(after_upd_fail.steps.len(), 1);
+    assert_eq!(after_upd_fail.steps[0].command, "echo orig");
+    assert!(
+        get_workflow(&conn, wf_default.id)
+            .unwrap()
+            .unwrap()
+            .is_default
+    );
+    conn.execute_batch("DROP TRIGGER fail_wf_step_insert;")
+        .unwrap();
+
+    // 3. delete_workflow rollback when workflows delete fails
+    conn.execute_batch(
+        "CREATE TEMP TRIGGER fail_wf_delete BEFORE DELETE ON workflows
+         BEGIN SELECT RAISE(ABORT, 'injected_wf_del_fail'); END;",
+    )
+    .unwrap();
+    let del_wf_err = delete_workflow(&conn, wf_second.id).unwrap_err();
+    assert!(del_wf_err.contains("injected_wf_del_fail"));
+    assert_eq!(
+        get_workflow(&conn, wf_second.id)
+            .unwrap()
+            .unwrap()
+            .steps
+            .len(),
+        1
+    );
+    conn.execute_batch("DROP TRIGGER fail_wf_delete;").unwrap();
+
+    // 4. remove_project rollback when projects delete fails
+    conn.execute_batch(
+        "CREATE TEMP TRIGGER fail_proj_delete BEFORE DELETE ON projects
+         BEGIN SELECT RAISE(ABORT, 'injected_proj_del_fail'); END;",
+    )
+    .unwrap();
+    let rem_err = remove_project(&conn, proj.id).unwrap_err();
+    assert!(rem_err.contains("injected_proj_del_fail"));
+    assert_eq!(list_projects(&conn).unwrap().len(), 1);
+    assert_eq!(list_workflows_for_project(&conn, proj.id).unwrap().len(), 2);
+    assert_eq!(
+        get_workflow(&conn, wf_default.id)
+            .unwrap()
+            .unwrap()
+            .steps
+            .len(),
+        1
+    );
+    conn.execute_batch("DROP TRIGGER fail_proj_delete;")
+        .unwrap();
+
+    // 5. delete_task cleans pr_status_cache and rolls back atomically on failure
+    let task = create_task(
+        &conn,
+        &NewTask {
+            project_id: proj.id,
+            issue_provider: "github",
+            issue_repo: Some("acme/web"),
+            issue_key: "#77",
+            issue_summary: "Delete tx",
+            issue_status: None,
+            issue_priority: None,
+            issue_type: None,
+            issue_assignee: None,
+            issue_description: "",
+            issue_url: None,
+            worktree_name: "wt-77",
+            worktree_path: p_dir.to_str().unwrap(),
+            additional_context: None,
+        },
+    )
+    .unwrap();
+    upsert_task_step(
+        &conn,
+        task.id,
+        "workflow_step_1",
+        "Step 1",
+        "failed",
+        None,
+        "err",
+        false,
+        false,
+    )
+    .unwrap();
+    upsert_step_session(&conn, task.id, "workflow_step_1", "sess-77").unwrap();
+    upsert_step_session(&conn, task.id, "workflow_step_2", "sess-78").unwrap();
+    upsert_pr_status_cache(
+        &conn,
+        &PrStatusRecord {
+            task_id: task.id,
+            pr_url: "https://github.com/acme/web/pull/77".to_string(),
+            pr_state: "open".to_string(),
+            merged: false,
+            draft: false,
+            mergeable: None,
+            head_sha: None,
+            review_status: None,
+            ci_status: None,
+            requested_reviewers: Vec::new(),
+            pr_etag: None,
+            pr_last_modified: None,
+            checks_etag: None,
+            github_updated_at: None,
+            last_checked_at: None,
+            last_error: None,
+            updated_at: String::new(),
+        },
+    )
+    .unwrap();
+
+    // reset_steps_telemetry edge cases: empty is no-op, targeted deletes only specified keys
+    reset_steps_telemetry(&conn, task.id, &[]).unwrap();
+    assert_eq!(list_task_telemetry(&conn, task.id).unwrap().len(), 2);
+    reset_steps_telemetry(&conn, task.id, &["workflow_step_2".to_string()]).unwrap();
+    let remaining_tel = list_task_telemetry(&conn, task.id).unwrap();
+    assert_eq!(remaining_tel.len(), 1);
+    assert_eq!(remaining_tel[0].step_key, "workflow_step_1");
+
+    // >500 keys savepoint path works cleanly standalone and inside outer tx
+    let many_keys: Vec<String> = (0..505).map(|i| format!("k_{i}")).collect();
+    reset_steps_telemetry(&conn, task.id, &many_keys).unwrap();
+    assert_eq!(list_task_telemetry(&conn, task.id).unwrap().len(), 1);
+
+    // delete_task rollback when tasks DELETE aborts
+    conn.execute_batch(
+        "CREATE TEMP TRIGGER fail_task_delete BEFORE DELETE ON tasks
+         BEGIN SELECT RAISE(ABORT, 'injected_task_del_fail'); END;",
+    )
+    .unwrap();
+    let del_task_err = delete_task(&conn, task.id).unwrap_err();
+    assert!(del_task_err.contains("injected_task_del_fail"));
+    assert!(get_pr_status(&conn, task.id).unwrap().is_some());
+    assert_eq!(list_task_telemetry(&conn, task.id).unwrap().len(), 1);
+    assert_eq!(list_task_steps(&conn, task.id).unwrap().len(), 1);
+    conn.execute_batch("DROP TRIGGER fail_task_delete;")
+        .unwrap();
+
+    // Happy-path delete_task removes pr_status_cache too
+    delete_task(&conn, task.id).unwrap();
+    assert!(get_task(&conn, task.id).unwrap().is_none());
+    assert!(get_pr_status(&conn, task.id).unwrap().is_none());
+    assert!(list_task_telemetry(&conn, task.id).unwrap().is_empty());
+    assert!(list_task_steps(&conn, task.id).unwrap().is_empty());
 }

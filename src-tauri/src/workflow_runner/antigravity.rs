@@ -3,11 +3,11 @@ use super::engine::{WorkflowExecutionStep, WorkflowRunner};
 use super::exit_envelope::{
     AgentTurnOutput, append_exit_envelope_instruction, run_agent_session_loop, stream_agent_command,
 };
-use crate::approval::APPROVAL_AGENT_AGY;
-use crate::coding_agents::{
-    AgyDeniedAction, CodingAgentId, PERMISSION_MODE_ACCEPT_EDITS, PERMISSION_MODE_ACCEPT_EDITS_CLI,
-    PERMISSION_MODE_PLAN, antigravity_read_only_args, augmented_path_env,
-    format_antigravity_denied_actions, resolve_antigravity_binary,
+use crate::domains::agents::{
+    APPROVAL_AGENT_AGY, AgyDeniedAction, CodingAgentId, PERMISSION_MODE_ACCEPT_EDITS,
+    PERMISSION_MODE_ACCEPT_EDITS_CLI, PERMISSION_MODE_PLAN, antigravity_read_only_args,
+    augmented_path_env, build_approval_env_vars, format_antigravity_denied_actions,
+    resolve_antigravity_binary, write_agy_workspace_configs,
 };
 use crate::domains::workflows as workflow_spec;
 use serde::Deserialize;
@@ -523,12 +523,11 @@ pub fn run_antigravity_step_with_binary(
 ) -> bool {
     let path_env = augmented_path_env(binary);
     let approval_env = runner.hooks.approval_hook_env();
-    let _ = crate::approval::write_agy_workspace_configs(
+    let _ = write_agy_workspace_configs(
         Path::new(worktree_path),
         approval_env.hook_shim_path.as_deref(),
     );
-    let approval_vars =
-        crate::approval::build_approval_env_vars(task_id, &item.step_key, &approval_env);
+    let approval_vars = build_approval_env_vars(task_id, &item.step_key, &approval_env);
 
     if config.interactive {
         let args = build_antigravity_args(config, false);
@@ -603,11 +602,11 @@ mod tests {
         build_antigravity_args, build_antigravity_oneshot_args, parse_antigravity_oneshot_output,
         run_antigravity_step_with_binary,
     };
-    use crate::coding_agents::{
+    use crate::domains::agents::{
         AGENT_ID_ANTIGRAVITY, PERMISSION_MODE_ACCEPT_EDITS_CLI, PERMISSION_MODE_BYPASS,
         PERMISSION_MODE_PLAN, antigravity_read_only_args,
     };
-    use crate::db;
+    use crate::domains::tasks as db;
     use crate::domains::workflows as workflow_spec;
     use std::path::Path;
 

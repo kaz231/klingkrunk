@@ -1227,7 +1227,15 @@ pub(super) async fn detect_and_trigger_pr_action_failure_sub_workflows_at(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db;
+    mod db {
+        pub use crate::db::init_schema;
+        pub use crate::domains::projects::{Project, add_project};
+        pub use crate::domains::pull_requests::{list_tracked_open_prs, upsert_pr_status_cache};
+        pub use crate::domains::tasks::{
+            NewTask, Task, TaskStep, create_task, get_task, list_task_steps, update_task_pr_url,
+            upsert_task_step_with_config,
+        };
+    }
     use crate::domains::pull_requests::repository::{PrStatusRecord, TrackedPrTarget};
     use crate::domains::pull_requests::state::{
         LocalHttpResponse, LocalHttpSender, PollerBoxFuture, PrPollStatusPayload, PrUpdatedPayload,

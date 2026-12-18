@@ -213,8 +213,9 @@ pub fn delete_connector(conn: &Connection, id: &str) -> Result<(), rusqlite::Err
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db::{
-        add_project, init_schema, set_project_github_connector, set_project_slack_connector,
+    use crate::db::init_schema;
+    use crate::domains::projects::{
+        add_project, set_project_github_connector, set_project_slack_connector,
     };
     use std::fs;
 

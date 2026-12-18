@@ -1,4 +1,4 @@
-pub mod service;
+mod service;
 
 #[cfg(not(feature = "local-llm"))]
 pub use service::DisabledLlmBackend;

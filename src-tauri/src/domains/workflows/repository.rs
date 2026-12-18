@@ -262,7 +262,8 @@ mod tests {
         SlackNotificationConfig, UpdatePrDescriptionStepConfig,
     };
     use super::*;
-    use crate::db::{add_project, init_schema};
+    use crate::db::init_schema;
+    use crate::domains::projects::add_project;
     use std::fs;
 
     fn make_script_step_input(label: Option<&str>, command: &str) -> WorkflowStepInput {
@@ -803,7 +804,7 @@ mod tests {
         std::fs::create_dir_all(&proj_dir).unwrap();
         let conn = Connection::open_in_memory().unwrap();
         crate::db::init_schema(&conn).unwrap();
-        let proj = crate::db::add_project(&conn, proj_dir.to_str().unwrap()).unwrap();
+        let proj = add_project(&conn, proj_dir.to_str().unwrap()).unwrap();
 
         let review_update_step = WorkflowStepInput {
             step_type: STEP_TYPE_UPDATE_PR_DESCRIPTION.to_string(),
@@ -1200,7 +1201,7 @@ mod tests {
         let base = crate::test_support::tempdir().unwrap();
         let conn = Connection::open_in_memory().unwrap();
         crate::db::init_schema(&conn).unwrap();
-        let proj = crate::db::add_project(&conn, base.path().to_str().unwrap()).unwrap();
+        let proj = add_project(&conn, base.path().to_str().unwrap()).unwrap();
 
         let issue_step = WorkflowStepInput {
             step_type: STEP_TYPE_ISSUE_UPDATE.to_string(),
@@ -1380,7 +1381,7 @@ mod tests {
         std::fs::create_dir_all(&proj_dir).unwrap();
         let conn = Connection::open_in_memory().unwrap();
         crate::db::init_schema(&conn).unwrap();
-        let proj = crate::db::add_project(&conn, proj_dir.to_str().unwrap()).unwrap();
+        let proj = add_project(&conn, proj_dir.to_str().unwrap()).unwrap();
 
         let ai_step = WorkflowStepInput {
             step_type: "ai_agent".to_string(),

@@ -1,4 +1,4 @@
-use crate::db;
+use crate::domains::tasks as db;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fmt;

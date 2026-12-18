@@ -1,7 +1,7 @@
-pub mod draft;
-pub mod specs_repository;
+mod draft;
+mod specs_repository;
 mod text;
-pub mod update;
+mod update;
 
 pub use draft::{
     FailedSubtaskCreation, GeneratedIssueDraft, ISSUE_DRAFT_PROGRESS_EVENT, IssueDraftRequest,

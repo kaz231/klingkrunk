@@ -1,7 +1,7 @@
 use crate::app;
-use crate::domains::agents::coding_agents;
-use crate::domains::git::{self, GitInfo, worktree, worktree::WorktreeInfo};
-use crate::domains::projects::{techs, vscode};
+use crate::domains::agents;
+use crate::domains::git::{self, GitInfo, WorktreeInfo};
+use crate::domains::projects;
 
 /// Reads git branch and remote information for a repository directory.
 #[tauri::command]
@@ -16,9 +16,9 @@ pub async fn get_git_info(path: String) -> Result<GitInfo, String> {
 #[tauri::command]
 pub async fn detect_project_technologies(
     path: String,
-) -> Result<techs::ProjectTechnologies, String> {
+) -> Result<projects::ProjectTechnologies, String> {
     let _ipc_guard = crate::diagnostics::ipc_guard("detect_project_technologies");
-    tauri::async_runtime::spawn_blocking(move || techs::detect_project_technologies(&path))
+    tauri::async_runtime::spawn_blocking(move || projects::detect_project_technologies(&path))
         .await
         .map_err(|e| e.to_string())?
 }
@@ -32,11 +32,9 @@ pub async fn list_worktrees(
     let _ipc_guard = crate::diagnostics::ipc_guard("list_worktrees");
     let worktrees_root = app::paths::app_dir(&app, "worktrees")?;
 
-    tauri::async_runtime::spawn_blocking(move || {
-        worktree::list_worktrees_in_dir(&worktrees_root, &path)
-    })
-    .await
-    .map_err(|e| e.to_string())?
+    tauri::async_runtime::spawn_blocking(move || git::list_worktrees_in_dir(&worktrees_root, &path))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 /// Creates a git worktree for a project repository under the app worktrees directory.
@@ -50,7 +48,7 @@ pub async fn create_worktree(
     let worktrees_root = app::paths::app_dir(&app, "worktrees")?;
 
     tauri::async_runtime::spawn_blocking(move || {
-        worktree::create_worktree_in_dir(&worktrees_root, &path, &name)
+        git::create_worktree_in_dir(&worktrees_root, &path, &name)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -68,7 +66,7 @@ pub async fn remove_worktree(
     let worktrees_root = app::paths::app_dir(&app, "worktrees")?;
 
     tauri::async_runtime::spawn_blocking(move || {
-        worktree::remove_worktree_in_dir(&worktrees_root, &path, &name, force.unwrap_or(false))
+        git::remove_worktree_in_dir(&worktrees_root, &path, &name, force.unwrap_or(false))
     })
     .await
     .map_err(|e| e.to_string())?
@@ -76,22 +74,20 @@ pub async fn remove_worktree(
 
 /// Detects locally installed coding agent CLIs.
 #[tauri::command]
-pub fn detect_coding_agents() -> Vec<coding_agents::DetectedCodingAgent> {
+pub fn detect_coding_agents() -> Vec<agents::DetectedCodingAgent> {
     let _ipc_guard = crate::diagnostics::ipc_guard("detect_coding_agents");
-    coding_agents::CodingAgentsDetector::new().detect_available()
+    agents::CodingAgentsDetector::new().detect_available()
 }
 
 /// Lists models supported by the specified coding agent CLI.
 #[tauri::command]
 pub async fn list_coding_agent_models(
     agent_id: String,
-) -> Result<Vec<coding_agents::CodingAgentModel>, String> {
+) -> Result<Vec<agents::CodingAgentModel>, String> {
     let _ipc_guard = crate::diagnostics::ipc_guard("list_coding_agent_models");
-    tauri::async_runtime::spawn_blocking(move || {
-        match coding_agents::resolve_coding_agent(&agent_id) {
-            Some(agent) => agent.list_models(),
-            None => Ok(Vec::new()),
-        }
+    tauri::async_runtime::spawn_blocking(move || match agents::resolve_coding_agent(&agent_id) {
+        Some(agent) => agent.list_models(),
+        None => Ok(Vec::new()),
     })
     .await
     .map_err(|e| format!("Failed to list coding agent models: {e}"))?
@@ -115,14 +111,14 @@ pub fn open_project_folder(path: String, app: tauri::AppHandle) -> Result<(), St
 #[tauri::command]
 pub fn is_vscode_available() -> bool {
     let _ipc_guard = crate::diagnostics::ipc_guard("is_vscode_available");
-    vscode::is_vscode_available()
+    projects::is_vscode_available()
 }
 
 /// Opens a project folder in VS Code.
 #[tauri::command]
 pub async fn open_project_in_vscode(path: String) -> Result<(), String> {
     let _ipc_guard = crate::diagnostics::ipc_guard("open_project_in_vscode");
-    tauri::async_runtime::spawn_blocking(move || vscode::open_project_in_vscode(&path))
+    tauri::async_runtime::spawn_blocking(move || projects::open_project_in_vscode(&path))
         .await
         .map_err(|e| format!("Failed to launch VS Code: {e}"))?
 }

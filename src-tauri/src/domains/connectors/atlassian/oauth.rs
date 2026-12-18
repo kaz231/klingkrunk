@@ -1,8 +1,8 @@
 use super::parsers::decode_mcp_v2_json;
-use crate::domains::connectors::mcp::client::{
+use crate::domains::connectors::mcp::{
     HttpFallbackTransport, McpClient, McpClientConfig, send_reqwest,
 };
-use crate::domains::connectors::mcp::oauth_callback::{
+use crate::domains::connectors::mcp::{
     OAuthCallbackCopy, OAuthRefreshHttpRequest, RefreshCredentialsPolicy, RefreshedOAuthToken,
     bind_loopback_listener, build_authorize_url, now_epoch_secs, refresh_connector_token_if_needed,
     wait_for_oauth_callback,
@@ -829,7 +829,7 @@ pub fn disconnect_atlassian_mcp_in_conn(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domains::connectors::mcp::client::parse_mcp_response;
+    use crate::domains::connectors::mcp::parse_mcp_response;
 
     #[test]
     fn test_parse_mcp_response_json_and_sse() {
