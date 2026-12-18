@@ -1005,7 +1005,7 @@ async fn archive_task(
     if let Some(poller) = app.try_state::<pr_poller::PrPollerState>() {
         poller.purge_pr_details(task_id);
     }
-    sync_and_emit_orchestrator_for_task(&app, task_id, db::TaskExecutionState::Archived);
+    sync_emit_and_spawn_next_orchestrator_subtask(&app, task_id, db::TaskExecutionState::Archived);
     Ok(archived)
 }
 
@@ -1086,6 +1086,19 @@ fn build_workflow_execution_steps(wf: Workflow) -> Vec<workflow_runner::Workflow
         .collect()
 }
 
+fn sync_emit_and_spawn_next_orchestrator_subtask(
+    app: &tauri::AppHandle,
+    task_id: i64,
+    exec_state: db::TaskExecutionState,
+) {
+    if let Some(orchestrator_id) = sync_and_emit_orchestrator_for_task(app, task_id, exec_state) {
+        let app_handle = app.clone();
+        tauri::async_runtime::spawn(async move {
+            spawn_next_orchestrator_subtask(app_handle, orchestrator_id).await;
+        });
+    }
+}
+
 pub(crate) fn on_task_workflow_sequence_finished(
     app: &tauri::AppHandle,
     task_id: i64,
@@ -1104,28 +1117,48 @@ pub(crate) fn on_task_workflow_sequence_finished(
         db::TaskExecutionState::Failed(reason)
     };
 
-    if let Some(orchestrator_id) = sync_and_emit_orchestrator_for_task(app, task_id, exec_state) {
-        let app_handle = app.clone();
-        tauri::async_runtime::spawn(async move {
-            spawn_next_orchestrator_subtask(app_handle, orchestrator_id).await;
-        });
-    }
+    sync_emit_and_spawn_next_orchestrator_subtask(app, task_id, exec_state);
 }
 
-async fn spawn_next_orchestrator_subtask(app: tauri::AppHandle, orchestrator_id: i64) {
-    let Some(db_state) = app.try_state::<DbState>() else {
-        return;
-    };
+struct PreparedSubtaskSpawn {
+    task: Task,
+    exec_steps: Vec<workflow_runner::WorkflowExecutionStep>,
+    orchestrator: Orchestrator,
+}
 
+enum SpawnSubtaskPrepOutcome {
+    NothingPending,
+    Spawned(Box<PreparedSubtaskSpawn>),
+    Paused(Option<Box<Orchestrator>>),
+}
+
+fn pause_subtask_on_spawn_error(
+    db_state: &DbState,
+    lock_label: &'static str,
+    subtask_id: i64,
+    err: &str,
+) -> Option<Orchestrator> {
+    let conn = db_state.lock(lock_label).ok()?;
+    db::mark_subtask_failed_and_pause(&conn, subtask_id, err).ok()
+}
+
+async fn prepare_next_orchestrator_subtask_core<F>(
+    db_state: &DbState,
+    orchestrator_id: i64,
+    resolve_worktrees_root: F,
+) -> SpawnSubtaskPrepOutcome
+where
+    F: FnOnce() -> Result<std::path::PathBuf, String>,
+{
     let loaded = {
         let Ok(conn) = db_state.lock("spawn_next_orchestrator_subtask::load") else {
-            return;
+            return SpawnSubtaskPrepOutcome::NothingPending;
         };
         let Ok(Some(subtask)) = db::find_next_pending_subtask(&conn, orchestrator_id) else {
-            return;
+            return SpawnSubtaskPrepOutcome::NothingPending;
         };
         let Ok(Some(orch)) = db::get_orchestrator(&conn, orchestrator_id) else {
-            return;
+            return SpawnSubtaskPrepOutcome::NothingPending;
         };
         let workflow = orch
             .workflow_id
@@ -1135,41 +1168,60 @@ async fn spawn_next_orchestrator_subtask(app: tauri::AppHandle, orchestrator_id:
 
     let (orch, subtask, maybe_workflow) = loaded;
     let Some(workflow) = maybe_workflow else {
-        if let Ok(conn) = db_state.lock("spawn_next_orchestrator_subtask::missing_wf")
-            && let Ok(updated) = db::mark_subtask_failed_and_pause(
-                &conn,
-                subtask.id,
-                "Configured workflow for orchestrator no longer exists.",
-            )
-        {
-            emit_orchestrator_updated(&app, &updated);
-        }
-        return;
+        let orchestrator = pause_subtask_on_spawn_error(
+            db_state,
+            "spawn_next_orchestrator_subtask::missing_wf",
+            subtask.id,
+            "Configured workflow for orchestrator no longer exists.",
+        );
+        return SpawnSubtaskPrepOutcome::Paused(orchestrator.map(Box::new));
     };
 
-    let worktrees_root = match paths::app_dir(&app, "worktrees") {
+    let worktrees_root = match resolve_worktrees_root() {
         Ok(dir) => dir,
         Err(err) => {
-            if let Ok(conn) = db_state.lock("spawn_next_orchestrator_subtask::worktree_dir_err")
-                && let Ok(updated) = db::mark_subtask_failed_and_pause(&conn, subtask.id, &err)
-            {
-                emit_orchestrator_updated(&app, &updated);
-            }
-            return;
+            let orchestrator = pause_subtask_on_spawn_error(
+                db_state,
+                "spawn_next_orchestrator_subtask::worktree_dir_err",
+                subtask.id,
+                &err,
+            );
+            return SpawnSubtaskPrepOutcome::Paused(orchestrator.map(Box::new));
         }
     };
 
     let branch_name = orchestrator::format_subtask_branch_name(&workflow.branch_template, &subtask);
-    let base_branch = workflow.base_branch.clone();
     let project_id = orch.project_id;
     let project_path = orch.project_path.clone();
+
+    let fetch_path = project_path.clone();
+    let fetch_res = tokio::task::spawn_blocking(move || {
+        git::fetch_origin_branch(&fetch_path, orchestrator::ORCHESTRATOR_BASE_BRANCH)
+    })
+    .await
+    .map_err(|e| {
+        format!(
+            "Failed to fetch origin/{}: {e}",
+            orchestrator::ORCHESTRATOR_BASE_BRANCH
+        )
+    })
+    .and_then(|res| res);
+    if let Err(err) = fetch_res {
+        let orchestrator = pause_subtask_on_spawn_error(
+            db_state,
+            "spawn_next_orchestrator_subtask::fetch_origin_err",
+            subtask.id,
+            &err,
+        );
+        return SpawnSubtaskPrepOutcome::Paused(orchestrator.map(Box::new));
+    }
 
     let created_task = create_task_core(
         worktrees_root,
         project_path,
         branch_name,
-        base_branch,
-        false,
+        Some(orchestrator::ORCHESTRATOR_BASE_BRANCH.to_string()),
+        true,
         |wt_info| {
             let mut conn = db_state.lock("spawn_next_orchestrator_subtask::persist_task")?;
             let current = db::get_orchestrator(&conn, orchestrator_id)
@@ -1205,33 +1257,72 @@ async fn spawn_next_orchestrator_subtask(app: tauri::AppHandle, orchestrator_id:
     let task = match created_task {
         Ok(t) => t,
         Err(err) => {
-            if let Ok(conn) = db_state.lock("spawn_next_orchestrator_subtask::task_err")
-                && let Ok(updated) = db::mark_subtask_failed_and_pause(&conn, subtask.id, &err)
-            {
-                emit_orchestrator_updated(&app, &updated);
-            }
-            return;
+            let orchestrator = pause_subtask_on_spawn_error(
+                db_state,
+                "spawn_next_orchestrator_subtask::task_err",
+                subtask.id,
+                &err,
+            );
+            return SpawnSubtaskPrepOutcome::Paused(orchestrator.map(Box::new));
         }
     };
 
     let updated_orch = {
         let Ok(conn) = db_state.lock("spawn_next_orchestrator_subtask::mark_running") else {
-            return;
+            return SpawnSubtaskPrepOutcome::NothingPending;
         };
         match db::mark_subtask_running(&conn, subtask.id, task.id) {
             Ok(o) => o,
-            Err(_) => return,
+            Err(_) => return SpawnSubtaskPrepOutcome::NothingPending,
         }
     };
+
+    let exec_steps = build_workflow_execution_steps(workflow);
+    SpawnSubtaskPrepOutcome::Spawned(Box::new(PreparedSubtaskSpawn {
+        task,
+        exec_steps,
+        orchestrator: updated_orch,
+    }))
+}
+
+async fn spawn_next_orchestrator_subtask(app: tauri::AppHandle, orchestrator_id: i64) {
+    let Some(db_state) = app.try_state::<DbState>() else {
+        return;
+    };
+
+    let PreparedSubtaskSpawn {
+        task,
+        exec_steps,
+        orchestrator: updated_orch,
+    } = match prepare_next_orchestrator_subtask_core(db_state.inner(), orchestrator_id, || {
+        paths::app_dir(&app, "worktrees")
+    })
+    .await
+    {
+        SpawnSubtaskPrepOutcome::NothingPending => return,
+        SpawnSubtaskPrepOutcome::Paused(orchestrator) => {
+            if let Some(updated) = orchestrator {
+                emit_orchestrator_updated(&app, &updated);
+            }
+            return;
+        }
+        SpawnSubtaskPrepOutcome::Spawned(prepared) => *prepared,
+    };
+
+    let subtask_id = updated_orch
+        .subtasks
+        .iter()
+        .find(|s| s.task_id == Some(task.id))
+        .map(|s| s.id);
     let _ = app.emit("task-created", &task);
     emit_orchestrator_updated(&app, &updated_orch);
 
-    let exec_steps = build_workflow_execution_steps(workflow);
     if exec_steps.is_empty() {
-        if let Ok(conn) = db_state.lock("spawn_next_orchestrator_subtask::empty_steps")
-            && let Ok(updated) = db::mark_subtask_failed_and_pause(
-                &conn,
-                subtask.id,
+        if let Some(sub_id) = subtask_id
+            && let Some(updated) = pause_subtask_on_spawn_error(
+                db_state.inner(),
+                "spawn_next_orchestrator_subtask::empty_steps",
+                sub_id,
                 "Configured workflow has no executable steps.",
             )
         {
@@ -1242,8 +1333,13 @@ async fn spawn_next_orchestrator_subtask(app: tauri::AppHandle, orchestrator_id:
 
     if let Err(err) =
         tauri_adapters::start_workflow_steps(app.clone(), task.id, task.worktree_path, exec_steps)
-        && let Ok(conn) = db_state.lock("spawn_next_orchestrator_subtask::start_err")
-        && let Ok(updated) = db::mark_subtask_failed_and_pause(&conn, subtask.id, &err)
+        && let Some(sub_id) = subtask_id
+        && let Some(updated) = pause_subtask_on_spawn_error(
+            db_state.inner(),
+            "spawn_next_orchestrator_subtask::start_err",
+            sub_id,
+            &err,
+        )
     {
         emit_orchestrator_updated(&app, &updated);
     }
@@ -2727,5 +2823,331 @@ mod tests {
             .block_on(get_task_pr_diff_core(999_999, None, None, &db_state))
             .unwrap_err();
         assert!(missing_err.contains("Task 999999 not found"));
+    }
+
+    fn run_git_checked_in(dir: &std::path::Path, args: &[&str]) -> String {
+        let out = git::git_command(Some(dir)).args(args).output().unwrap();
+        assert!(
+            out.status.success(),
+            "git {:?} failed in {}: {}",
+            args,
+            dir.display(),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    fn seed_orchestrator_workflow(conn: &rusqlite::Connection, project_id: i64) -> i64 {
+        db::create_workflow(
+            conn,
+            project_id,
+            "Orch Flow",
+            true,
+            "{key}",
+            Some("local-only-other-branch"),
+            &[workflow_spec::WorkflowStepInput {
+                step_type: "script".to_string(),
+                label: Some("Run".to_string()),
+                command: "echo ok".to_string(),
+                config: None,
+                github_config: None,
+                commit_push_config: None,
+                create_pr_config: None,
+                update_pr_description_config: None,
+                js_script_config: None,
+                js_install_config: None,
+                makefile_config: None,
+                slack_notification: None,
+                issue_update: None,
+                retry_limit: None,
+                failure_sub_workflow: Vec::new(),
+            }],
+        )
+        .unwrap()
+        .id
+    }
+
+    #[test]
+    fn prepare_next_orchestrator_subtask_fetches_origin_main_and_branches_from_origin_main() {
+        let tmp = test_support::tempdir().unwrap();
+        let bare = tmp.path().join("origin.git");
+        let seed = tmp.path().join("seed");
+        let project_repo = tmp.path().join("project-repo");
+        let worktrees_root = tmp.path().join("worktrees");
+        std::fs::create_dir_all(&bare).unwrap();
+        std::fs::create_dir_all(&seed).unwrap();
+        std::fs::create_dir_all(&worktrees_root).unwrap();
+
+        run_git_checked_in(&bare, &["init", "--bare", "-b", "main"]);
+        init_real_git_repo(&seed);
+        let remote_url = format!("file://{}", bare.display());
+        run_git_checked_in(&seed, &["remote", "add", "origin", &remote_url]);
+        run_git_checked_in(&seed, &["push", "-u", "origin", "main"]);
+
+        let clone_out = git::git_command(None)
+            .args([
+                "clone",
+                "-b",
+                "main",
+                &remote_url,
+                project_repo.to_str().unwrap(),
+            ])
+            .output()
+            .unwrap();
+        assert!(clone_out.status.success());
+
+        let initial_sha = run_git_checked_in(&project_repo, &["rev-parse", "HEAD"]);
+
+        let db_file = tmp.path().join("orch.db");
+        let conn = rusqlite::Connection::open(&db_file).unwrap();
+        db::init_schema(&conn).unwrap();
+        let proj = db::add_project(&conn, project_repo.to_str().unwrap()).unwrap();
+        let wf_id = seed_orchestrator_workflow(&conn, proj.id);
+
+        let orch = db::create_orchestrator(
+            &conn,
+            &db::NewOrchestrator {
+                project_id: proj.id,
+                workflow_id: wf_id,
+                agent_id: "claude",
+                agent_model: "sonnet",
+                issue_provider: "github",
+                issue_repo: Some("acme/web"),
+                parent_issue_key: "#200",
+                parent_issue_summary: "Parent",
+                parent_issue_status: None,
+                parent_issue_priority: None,
+                parent_issue_type: None,
+                parent_issue_assignee: None,
+                parent_issue_description: "",
+                parent_issue_url: None,
+            },
+            &[
+                db::NewOrchestratorSubtask {
+                    issue_provider: "github",
+                    issue_repo: Some("acme/web"),
+                    issue_key: "#201",
+                    issue_summary: "First",
+                    issue_status: None,
+                    issue_priority: None,
+                    issue_type: None,
+                    issue_assignee: None,
+                    issue_description: "",
+                    issue_url: None,
+                },
+                db::NewOrchestratorSubtask {
+                    issue_provider: "github",
+                    issue_repo: Some("acme/web"),
+                    issue_key: "#202",
+                    issue_summary: "Second",
+                    issue_status: None,
+                    issue_priority: None,
+                    issue_type: None,
+                    issue_assignee: None,
+                    issue_description: "",
+                    issue_url: None,
+                },
+            ],
+        )
+        .unwrap();
+        let ordered = db::set_orchestrator_ordered_subtasks(
+            &conn,
+            orch.id,
+            &["#201".to_string(), "#202".to_string()],
+        )
+        .unwrap();
+
+        let t1 = db::create_task(
+            &conn,
+            &NewTask {
+                project_id: proj.id,
+                issue_provider: "github",
+                issue_repo: Some("acme/web"),
+                issue_key: "#201",
+                issue_summary: "First",
+                issue_status: None,
+                issue_priority: None,
+                issue_type: None,
+                issue_assignee: None,
+                issue_description: "",
+                issue_url: None,
+                worktree_name: "201",
+                worktree_path: "",
+                additional_context: None,
+            },
+        )
+        .unwrap();
+        db::mark_subtask_running(&conn, ordered.subtasks[0].id, t1.id).unwrap();
+        let comp = db::sync_orchestrator_for_task(&conn, t1.id, db::TaskExecutionState::Completed)
+            .unwrap()
+            .unwrap();
+        assert!(!comp.should_spawn_next);
+
+        // Simulate subtask 1 PR merged into origin/main while project_repo's local main stays behind.
+        std::fs::write(seed.join("from_subtask_1.txt"), "prior change\n").unwrap();
+        run_git_checked_in(&seed, &["add", "from_subtask_1.txt"]);
+        run_git_checked_in(&seed, &["commit", "-m", "merge subtask 1"]);
+        run_git_checked_in(&seed, &["push", "origin", "main"]);
+        let latest_origin_main_sha = run_git_checked_in(&seed, &["rev-parse", "HEAD"]);
+        assert_ne!(latest_origin_main_sha, initial_sha);
+
+        // Archiving t1 triggers should_spawn_next = true.
+        db::archive_task(&conn, t1.id).unwrap();
+        let arch = db::sync_orchestrator_for_task(&conn, t1.id, db::TaskExecutionState::Archived)
+            .unwrap()
+            .unwrap();
+        assert!(arch.should_spawn_next);
+
+        let db_state = DbState(std::sync::Mutex::new(conn));
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let outcome = rt.block_on(prepare_next_orchestrator_subtask_core(
+            &db_state,
+            orch.id,
+            || Ok(worktrees_root.clone()),
+        ));
+
+        let (task, updated_orch) = match outcome {
+            SpawnSubtaskPrepOutcome::Spawned(prepared) => (prepared.task, prepared.orchestrator),
+            SpawnSubtaskPrepOutcome::NothingPending => {
+                panic!("expected Spawned, got NothingPending")
+            }
+            SpawnSubtaskPrepOutcome::Paused(orchestrator) => {
+                panic!("expected Spawned, got Paused: {orchestrator:?}")
+            }
+        };
+
+        assert_eq!(updated_orch.status, db::ORCHESTRATOR_STATUS_RUNNING);
+        assert_eq!(updated_orch.subtasks[1].status, db::SUBTASK_STATUS_RUNNING);
+        assert_eq!(updated_orch.subtasks[1].task_id, Some(task.id));
+
+        // Worktree was created from fetched origin/main, not stale local main.
+        let wt_path = std::path::Path::new(&task.worktree_path);
+        assert!(wt_path.join("from_subtask_1.txt").is_file());
+        assert_eq!(
+            run_git_checked_in(wt_path, &["rev-parse", "HEAD"]),
+            latest_origin_main_sha
+        );
+        assert_eq!(
+            run_git_checked_in(&project_repo, &["rev-parse", "refs/heads/main"]),
+            initial_sha
+        );
+        let upstream = git::git_command(Some(wt_path))
+            .args(["rev-parse", "--abbrev-ref", "@{u}"])
+            .output()
+            .unwrap();
+        assert!(
+            !upstream.status.success(),
+            "new subtask branch should use --no-track"
+        );
+    }
+
+    #[test]
+    fn prepare_next_orchestrator_subtask_pauses_and_fails_when_origin_main_fetch_or_ref_fails() {
+        let tmp = test_support::tempdir().unwrap();
+        let worktrees_root = tmp.path().join("worktrees");
+        std::fs::create_dir_all(&worktrees_root).unwrap();
+
+        // Case 1: local repo without origin remote -> fetch fails.
+        let no_origin_repo = tmp.path().join("no-origin-repo");
+        std::fs::create_dir_all(&no_origin_repo).unwrap();
+        init_real_git_repo(&no_origin_repo);
+
+        // Case 2: repo with origin remote that only has `master` (no `main`).
+        let master_bare = tmp.path().join("master-only.git");
+        let master_seed = tmp.path().join("master-seed");
+        let master_clone = tmp.path().join("master-clone");
+        std::fs::create_dir_all(&master_bare).unwrap();
+        std::fs::create_dir_all(&master_seed).unwrap();
+        run_git_checked_in(&master_bare, &["init", "--bare", "-b", "master"]);
+        run_git_checked_in(&master_seed, &["init", "-b", "master"]);
+        run_git_checked_in(&master_seed, &["config", "user.email", "test@example.com"]);
+        run_git_checked_in(&master_seed, &["config", "user.name", "Test User"]);
+        std::fs::write(master_seed.join("README.md"), "# master\n").unwrap();
+        run_git_checked_in(&master_seed, &["add", "README.md"]);
+        run_git_checked_in(&master_seed, &["commit", "-m", "init master"]);
+        let master_url = format!("file://{}", master_bare.display());
+        run_git_checked_in(&master_seed, &["remote", "add", "origin", &master_url]);
+        run_git_checked_in(&master_seed, &["push", "-u", "origin", "master"]);
+        let clone_out = git::git_command(None)
+            .args([
+                "clone",
+                "-b",
+                "master",
+                &master_url,
+                master_clone.to_str().unwrap(),
+            ])
+            .output()
+            .unwrap();
+        assert!(clone_out.status.success());
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+
+        for (idx, repo_path) in [&no_origin_repo, &master_clone].into_iter().enumerate() {
+            let conn = rusqlite::Connection::open_in_memory().unwrap();
+            db::init_schema(&conn).unwrap();
+            let proj = db::add_project(&conn, repo_path.to_str().unwrap()).unwrap();
+            let wf_id = seed_orchestrator_workflow(&conn, proj.id);
+            let orch = db::create_orchestrator(
+                &conn,
+                &db::NewOrchestrator {
+                    project_id: proj.id,
+                    workflow_id: wf_id,
+                    agent_id: "claude",
+                    agent_model: "sonnet",
+                    issue_provider: "github",
+                    issue_repo: Some("acme/web"),
+                    parent_issue_key: &format!("#30{idx}"),
+                    parent_issue_summary: "Fail origin/main",
+                    parent_issue_status: None,
+                    parent_issue_priority: None,
+                    parent_issue_type: None,
+                    parent_issue_assignee: None,
+                    parent_issue_description: "",
+                    parent_issue_url: None,
+                },
+                &[db::NewOrchestratorSubtask {
+                    issue_provider: "github",
+                    issue_repo: Some("acme/web"),
+                    issue_key: &format!("#31{idx}"),
+                    issue_summary: "Subtask",
+                    issue_status: None,
+                    issue_priority: None,
+                    issue_type: None,
+                    issue_assignee: None,
+                    issue_description: "",
+                    issue_url: None,
+                }],
+            )
+            .unwrap();
+            db::set_orchestrator_ordered_subtasks(&conn, orch.id, &[format!("#31{idx}")]).unwrap();
+
+            let db_state = DbState(std::sync::Mutex::new(conn));
+            let outcome = rt.block_on(prepare_next_orchestrator_subtask_core(
+                &db_state,
+                orch.id,
+                || Ok(worktrees_root.clone()),
+            ));
+
+            let paused_orch = match outcome {
+                SpawnSubtaskPrepOutcome::Paused(Some(orch)) => orch,
+                _ => panic!("case {idx}: expected Paused(Some(orchestrator))"),
+            };
+
+            assert_eq!(paused_orch.status, db::ORCHESTRATOR_STATUS_PAUSED);
+            assert_eq!(paused_orch.subtasks[0].status, db::SUBTASK_STATUS_FAILED);
+            assert!(
+                paused_orch.error.as_deref().is_some_and(|e| !e.is_empty()),
+                "case {idx}: expected non-empty orchestrator error"
+            );
+            assert_eq!(paused_orch.subtasks[0].task_id, None);
+            let conn = db_state.lock("verify_empty_tasks").unwrap();
+            assert!(db::list_tasks(&conn).unwrap().is_empty());
+        }
     }
 }

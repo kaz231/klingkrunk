@@ -3576,7 +3576,7 @@ fn orchestrator_runtime_orders_subtasks_runs_sequentially_pauses_resumes_and_arc
         assert_eq!(find_next_pending_subtask(&guard, orch.id).unwrap(), None);
     }
 
-    // Fix the failure and retry t1 -> succeeds and spawns SUB-2.
+    // Fix the failure and retry t1 -> succeeds, then archiving t1 spawns SUB-2.
     fs::write(repo_dir.join("ready_flag"), "ok").unwrap();
     {
         let guard = conn.lock().unwrap();
@@ -3595,10 +3595,19 @@ fn orchestrator_runtime_orders_subtasks_runs_sequentially_pauses_resumes_and_arc
         let sync_ok = sync_orchestrator_for_task(&guard, t1_id, TaskExecutionState::Completed)
             .unwrap()
             .unwrap();
-        assert!(sync_ok.should_spawn_next);
+        assert!(!sync_ok.should_spawn_next);
         assert_eq!(
             sync_ok.orchestrator.subtasks[0].status,
             SUBTASK_STATUS_COMPLETED
+        );
+        archive_task(&guard, t1_id).unwrap();
+        let sync_arch_1 = sync_orchestrator_for_task(&guard, t1_id, TaskExecutionState::Archived)
+            .unwrap()
+            .unwrap();
+        assert!(sync_arch_1.should_spawn_next);
+        assert_eq!(
+            sync_arch_1.orchestrator.subtasks[0].status,
+            SUBTASK_STATUS_ARCHIVED
         );
         let sub2 = find_next_pending_subtask(&guard, orch.id).unwrap().unwrap();
         assert_eq!(sub2.issue_key, "SUB-2");
@@ -3644,15 +3653,13 @@ fn orchestrator_runtime_orders_subtasks_runs_sequentially_pauses_resumes_and_arc
         .unwrap();
     assert!(!sync_ok_2.should_spawn_next);
     assert_eq!(sync_ok_2.orchestrator.status, ORCHESTRATOR_STATUS_COMPLETED);
-
-    archive_task(&guard, t1_id).unwrap();
-    sync_orchestrator_for_task(&guard, t1_id, TaskExecutionState::Archived).unwrap();
     assert_eq!(list_orchestrators(&guard, false).unwrap().len(), 1);
 
     archive_task(&guard, t2_id).unwrap();
     let sync_arch = sync_orchestrator_for_task(&guard, t2_id, TaskExecutionState::Archived)
         .unwrap()
         .unwrap();
+    assert!(!sync_arch.should_spawn_next);
     assert_eq!(sync_arch.orchestrator.status, ORCHESTRATOR_STATUS_ARCHIVED);
     assert_eq!(
         sync_arch.orchestrator.subtasks[0].status,

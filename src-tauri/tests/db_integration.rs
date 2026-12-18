@@ -1275,15 +1275,26 @@ fn orchestrator_settings_persistence_ordering_sequential_pause_and_auto_archive(
         SUBTASK_STATUS_PENDING
     );
 
-    // Resume and complete t1 -> t2 becomes eligible.
+    // Resume and complete t1 -> waits for archive before spawning t2.
     sync_orchestrator_for_task(&reopened, t1.id, TaskExecutionState::Running).unwrap();
     let resumed = sync_orchestrator_for_task(&reopened, t1.id, TaskExecutionState::Completed)
         .unwrap()
         .unwrap();
-    assert!(resumed.should_spawn_next);
+    assert!(!resumed.should_spawn_next);
+    assert_eq!(resumed.orchestrator.status, ORCHESTRATOR_STATUS_RUNNING);
     assert_eq!(
         resumed.orchestrator.subtasks[0].status,
         SUBTASK_STATUS_COMPLETED
+    );
+
+    archive_task(&reopened, t1.id).unwrap();
+    let arch_1 = sync_orchestrator_for_task(&reopened, t1.id, TaskExecutionState::Archived)
+        .unwrap()
+        .unwrap();
+    assert!(arch_1.should_spawn_next);
+    assert_eq!(
+        arch_1.orchestrator.subtasks[0].status,
+        SUBTASK_STATUS_ARCHIVED
     );
 
     let second = find_next_pending_subtask(&reopened, orch.id)
@@ -1327,14 +1338,11 @@ fn orchestrator_settings_persistence_ordering_sequential_pause_and_auto_archive(
     assert_eq!(completed.orchestrator.status, ORCHESTRATOR_STATUS_COMPLETED);
     assert_eq!(list_orchestrators(&reopened, false).unwrap().len(), 1);
 
-    archive_task(&reopened, t1.id).unwrap();
-    sync_orchestrator_for_task(&reopened, t1.id, TaskExecutionState::Archived).unwrap();
-    assert_eq!(list_orchestrators(&reopened, false).unwrap().len(), 1);
-
     archive_task(&reopened, t2.id).unwrap();
     let archived = sync_orchestrator_for_task(&reopened, t2.id, TaskExecutionState::Archived)
         .unwrap()
         .unwrap();
+    assert!(!archived.should_spawn_next);
     assert_eq!(archived.orchestrator.status, ORCHESTRATOR_STATUS_ARCHIVED);
     assert_eq!(
         archived.orchestrator.subtasks[1].status,
