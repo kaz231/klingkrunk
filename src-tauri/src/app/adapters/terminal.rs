@@ -1,4 +1,4 @@
-use crate::terminal;
+use crate::domains::terminal;
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter, State};
 

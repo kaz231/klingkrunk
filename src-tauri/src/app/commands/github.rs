@@ -1,5 +1,5 @@
 use crate::app::adapters::TauriGithubEventSink;
-use crate::db::Project;
+use crate::domains::projects::{self, Project};
 use crate::github_mcp::{
     self, CreatedGithubIssue, CreatedGithubIssueWithSubtasks, DisconnectGithubResult,
     GithubAccountStatus, GithubDeviceFlowPollResult, GithubDeviceFlowStart, GithubEndpoints,
@@ -129,7 +129,7 @@ pub async fn list_project_github_repos(
     let _ipc_guard = crate::diagnostics::ipc_guard("list_project_github_repos");
     let projects = {
         let conn = state.lock("list_project_github_repos")?;
-        crate::db::list_projects(&conn).map_err(|e| e.to_string())?
+        projects::list_projects(&conn).map_err(|e| e.to_string())?
     };
     tauri::async_runtime::spawn_blocking(move || github_mcp::build_project_github_repos(projects))
         .await
@@ -244,7 +244,7 @@ pub async fn create_github_issue_with_subtasks(
     title: String,
     body: String,
     labels: Vec<String>,
-    subtasks: Vec<crate::issue_draft::SubtaskDraft>,
+    subtasks: Vec<crate::domains::issues::SubtaskDraft>,
     connector_id: Option<String>,
     project_id: Option<i64>,
     app: AppHandle,

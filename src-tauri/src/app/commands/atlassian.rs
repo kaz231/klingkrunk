@@ -181,7 +181,7 @@ pub async fn create_atlassian_issue_with_subtasks(
     summary: String,
     description: String,
     labels: Vec<String>,
-    subtasks: Vec<crate::issue_draft::SubtaskDraft>,
+    subtasks: Vec<crate::domains::issues::SubtaskDraft>,
     state: State<'_, DbState>,
     http_state: State<'_, HttpClientState>,
 ) -> Result<CreatedJiraIssueWithSubtasks, String> {

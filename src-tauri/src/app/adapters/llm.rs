@@ -1,5 +1,6 @@
+use crate::domains::{llm, telemetry};
 use crate::workflow_runner::LlmCompleter;
-use crate::{DbState, HttpClientState, app, db, llm};
+use crate::{DbState, HttpClientState, app};
 use std::path::PathBuf;
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -199,7 +200,7 @@ pub async fn generate_branch_title(
 pub fn list_llm_usage_logs(
     limit: Option<i64>,
     state: State<'_, DbState>,
-) -> Result<Vec<db::LlmUsageLog>, String> {
+) -> Result<Vec<telemetry::LlmUsageLog>, String> {
     let _ipc_guard = crate::diagnostics::ipc_guard("list_llm_usage_logs");
     llm::list_llm_usage_logs(&state.0, limit)
 }

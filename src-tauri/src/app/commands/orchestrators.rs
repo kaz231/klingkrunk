@@ -2,8 +2,10 @@ use super::tasks::{
     build_workflow_execution_steps, create_task_core, ensure_tasks_worktrees_clean,
     persist_created_task_tx, remove_task_worktree_if_present,
 };
-use crate::db::{NewTask, Orchestrator, Task};
-use crate::{DbState, ai_agent, app, db, git, orchestrator, pr_poller, workflow_runner};
+use crate::db::Orchestrator;
+use crate::domains::agents;
+use crate::domains::tasks::{self, NewTask, Task};
+use crate::{DbState, app, db, git, orchestrator, pr_poller, workflow_runner};
 use rusqlite::Connection;
 use tauri::{Emitter, Manager, State};
 
@@ -12,11 +14,10 @@ fn emit_orchestrator_updated(app: &tauri::AppHandle, orchestrator: &Orchestrator
 }
 
 fn resolve_failed_task_reason(conn: &Connection, task_id: i64) -> String {
-    if let Ok(steps) = db::list_task_steps(conn, task_id)
-        && let Some(failed) = steps
-            .into_iter()
-            .rev()
-            .find(|s| s.status == db::STEP_STATUS_FAILED || s.status == db::STEP_STATUS_INTERRUPTED)
+    if let Ok(steps) = tasks::list_task_steps(conn, task_id)
+        && let Some(failed) = steps.into_iter().rev().find(|s| {
+            s.status == tasks::STEP_STATUS_FAILED || s.status == tasks::STEP_STATUS_INTERRUPTED
+        })
     {
         return format!("Step '{}' failed", failed.title);
     }
@@ -347,7 +348,7 @@ pub async fn start_orchestrator(
         let agent_id = orch_for_agent.agent_id.clone();
         let job_request_id = orchestrator::ordering_job_request_id(orch_id);
         let job_registry = app_handle
-            .try_state::<std::sync::Arc<ai_agent::AiAgentJobRegistry>>()
+            .try_state::<std::sync::Arc<agents::AiAgentJobRegistry>>()
             .map(|s| std::sync::Arc::clone(s.inner()));
         let cancel_flag = job_registry
             .as_ref()
@@ -355,7 +356,7 @@ pub async fn start_orchestrator(
             .unwrap_or_else(|| std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)));
 
         let order_res = tauri::async_runtime::spawn_blocking(move || {
-            let agent = ai_agent::resolve_ai_agent(&agent_id)?;
+            let agent = agents::resolve_ai_agent(&agent_id)?;
             orchestrator::order_subtasks_with_agent(agent.as_ref(), &orch_for_agent, &cancel_flag)
         })
         .await
@@ -438,7 +439,7 @@ pub async fn archive_orchestrator(
         orch.subtasks
             .iter()
             .filter_map(|sub| sub.task_id)
-            .filter_map(|tid| db::get_task(&conn, tid).ok().flatten())
+            .filter_map(|tid| tasks::get_task(&conn, tid).ok().flatten())
             .collect()
     };
 
@@ -450,7 +451,7 @@ pub async fn archive_orchestrator(
         remove_task_worktree_if_present(&app, task, force).await?;
     }
 
-    if let Some(job_registry) = app.try_state::<std::sync::Arc<ai_agent::AiAgentJobRegistry>>() {
+    if let Some(job_registry) = app.try_state::<std::sync::Arc<agents::AiAgentJobRegistry>>() {
         job_registry.cancel(&orchestrator::ordering_job_request_id(orchestrator_id));
     }
 
@@ -498,7 +499,7 @@ pub async fn retry_orchestrator_subtask(
             return Err("Only failed subtasks can be retried.".to_string());
         }
         if let Some(tid) = subtask.task_id {
-            let task = db::get_task(&conn, tid)
+            let task = tasks::get_task(&conn, tid)
                 .map_err(|e| e.to_string())?
                 .ok_or_else(|| format!("Task {tid} not found"))?;
             let sync = db::sync_orchestrator_for_task(&conn, tid, db::TaskExecutionState::Running)?
@@ -604,7 +605,8 @@ mod tests {
         let db_file = tmp.path().join("orch.db");
         let conn = rusqlite::Connection::open(&db_file).unwrap();
         db::init_schema(&conn).unwrap();
-        let proj = db::add_project(&conn, project_repo.to_str().unwrap()).unwrap();
+        let proj =
+            crate::domains::projects::add_project(&conn, project_repo.to_str().unwrap()).unwrap();
         let wf_id = seed_orchestrator_workflow(&conn, proj.id);
 
         let orch = db::create_orchestrator(
@@ -660,7 +662,7 @@ mod tests {
         )
         .unwrap();
 
-        let t1 = db::create_task(
+        let t1 = tasks::create_task(
             &conn,
             &NewTask {
                 project_id: proj.id,
@@ -695,7 +697,7 @@ mod tests {
         assert_ne!(latest_origin_main_sha, initial_sha);
 
         // Archiving t1 triggers should_spawn_next = true.
-        db::archive_task(&conn, t1.id).unwrap();
+        tasks::archive_task(&conn, t1.id).unwrap();
         let arch = db::sync_orchestrator_for_task(&conn, t1.id, db::TaskExecutionState::Archived)
             .unwrap()
             .unwrap();
@@ -794,7 +796,8 @@ mod tests {
         for (idx, repo_path) in [&no_origin_repo, &master_clone].into_iter().enumerate() {
             let conn = rusqlite::Connection::open_in_memory().unwrap();
             db::init_schema(&conn).unwrap();
-            let proj = db::add_project(&conn, repo_path.to_str().unwrap()).unwrap();
+            let proj =
+                crate::domains::projects::add_project(&conn, repo_path.to_str().unwrap()).unwrap();
             let wf_id = seed_orchestrator_workflow(&conn, proj.id);
             let orch = db::create_orchestrator(
                 &conn,
@@ -850,7 +853,7 @@ mod tests {
             );
             assert_eq!(paused_orch.subtasks[0].task_id, None);
             let conn = db_state.lock("verify_empty_tasks").unwrap();
-            assert!(db::list_tasks(&conn).unwrap().is_empty());
+            assert!(tasks::list_tasks(&conn).unwrap().is_empty());
         }
     }
 }

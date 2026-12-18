@@ -1,4 +1,4 @@
-use crate::db::{self, LlmUsageLog, NewLlmUsageLog};
+use crate::domains::telemetry::{self as db, LlmUsageLog, NewLlmUsageLog};
 use crate::paths;
 #[cfg(feature = "local-llm")]
 use mistralrs::{
@@ -1622,6 +1622,7 @@ pub fn clear_llm_usage_logs(db_conn: &Mutex<rusqlite::Connection>) -> Result<(),
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::db;
 
     #[test]
     fn test_model_registry_contains_qwen3_4b() {

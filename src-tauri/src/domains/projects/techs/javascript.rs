@@ -257,7 +257,7 @@ pub(super) fn detect(root: &Path, collected: CollectedFiles) -> Option<Javascrip
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::techs::detect_project_technologies;
+    use crate::domains::projects::detect_project_technologies;
 
     #[test]
     fn detects_pnpm_from_lockfile_and_skips_node_modules() {

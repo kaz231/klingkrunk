@@ -1,7 +1,10 @@
 use super::orchestrators::{
     sync_and_emit_orchestrator_for_task, sync_emit_and_spawn_next_orchestrator_subtask,
 };
-use crate::db::{ArchivedProjectTask, NewTask, StepTelemetry, Task, TaskStep, Workflow};
+use crate::db::Workflow;
+use crate::domains::projects;
+use crate::domains::tasks::{self, ArchivedProjectTask, NewTask, Task, TaskStep};
+use crate::domains::telemetry::StepTelemetry;
 use crate::worktree::WorktreeInfo;
 use crate::{
     DbState, HttpClientState, app, atlassian_mcp, db, git, github_mcp, orchestrator, pr_poller,
@@ -17,7 +20,7 @@ const PR_STATE_MERGED: &str = "merged";
 pub fn list_tasks(state: State<'_, DbState>) -> Result<Vec<Task>, String> {
     let _ipc_guard = crate::diagnostics::ipc_guard("list_tasks");
     let conn = state.lock("list_tasks")?;
-    db::list_tasks(&conn).map_err(|e| e.to_string())
+    tasks::list_tasks(&conn).map_err(|e| e.to_string())
 }
 
 /// Lists archived tasks belonging to `project_id`.
@@ -28,7 +31,7 @@ pub fn list_project_archived_tasks(
 ) -> Result<Vec<ArchivedProjectTask>, String> {
     let _ipc_guard = crate::diagnostics::ipc_guard("list_project_archived_tasks");
     let conn = state.lock("list_project_archived_tasks")?;
-    db::list_project_archived_tasks(&conn, project_id).map_err(|e| e.to_string())
+    tasks::list_project_archived_tasks(&conn, project_id).map_err(|e| e.to_string())
 }
 
 pub(crate) fn persist_created_task_tx(
@@ -37,13 +40,13 @@ pub(crate) fn persist_created_task_tx(
     wt_info: &WorktreeInfo,
 ) -> Result<Task, String> {
     let tx = conn.transaction().map_err(|e| e.to_string())?;
-    let created = db::create_task(&tx, new_task)?;
+    let created = tasks::create_task(&tx, new_task)?;
     let branch_label = wt_info.git.branch.as_deref().unwrap_or(&wt_info.name);
     let wt_log = format!(
         "Created git worktree '{}' (branch '{}') at {}\n",
         wt_info.name, branch_label, wt_info.path
     );
-    db::upsert_task_step(
+    tasks::upsert_task_step(
         &tx,
         created.id,
         workflow_runner::STEP_WORKTREE_CREATED,
@@ -178,7 +181,7 @@ pub async fn create_task(
     let _ipc_guard = crate::diagnostics::ipc_guard("create_task");
     let (project_path, workflow) = {
         let conn = state.lock("create_task::load_project_and_workflow")?;
-        let project = db::get_project(&conn, project_id)
+        let project = projects::get_project(&conn, project_id)
             .map_err(|e| e.to_string())?
             .ok_or_else(|| format!("Project {project_id} not found"))?;
         let wf = match workflow_id {
@@ -256,15 +259,15 @@ pub fn list_task_steps(
 ) -> Result<Vec<TaskStep>, String> {
     let _ipc_guard = crate::diagnostics::ipc_guard("list_task_steps");
     log_state.flush_task_and_run(&state, task_id, |conn| {
-        let mut steps = db::list_task_steps(conn, task_id).map_err(|e| e.to_string())?;
+        let mut steps = tasks::list_task_steps(conn, task_id).map_err(|e| e.to_string())?;
         if steps.is_empty()
-            && let Some(task) = db::get_task(conn, task_id).map_err(|e| e.to_string())?
+            && let Some(task) = tasks::get_task(conn, task_id).map_err(|e| e.to_string())?
         {
             let wt_log = format!(
                 "Created git worktree '{}' at {}\n",
                 task.worktree_name, task.worktree_path
             );
-            let step = db::upsert_task_step(
+            let step = tasks::upsert_task_step(
                 conn,
                 task.id,
                 workflow_runner::STEP_WORKTREE_CREATED,
@@ -291,7 +294,7 @@ pub fn rerun_task_setup(
     let _ipc_guard = crate::diagnostics::ipc_guard("rerun_task_setup");
     let worktree_path = {
         let conn = state.lock("rerun_task_setup")?;
-        let task = db::get_task(&conn, task_id)
+        let task = tasks::get_task(&conn, task_id)
             .map_err(|e| e.to_string())?
             .ok_or_else(|| format!("Task {task_id} not found"))?;
         task.worktree_path
@@ -310,7 +313,7 @@ pub async fn refresh_task_issue(
     let _ipc_guard = crate::diagnostics::ipc_guard("refresh_task_issue");
     let task = {
         let conn = state.lock("refresh_task_issue::load_task")?;
-        db::get_task(&conn, id)
+        tasks::get_task(&conn, id)
             .map_err(|e| e.to_string())?
             .ok_or_else(|| format!("Task {id} not found"))?
     };
@@ -352,7 +355,7 @@ pub async fn refresh_task_issue(
         .await?;
 
         let conn = state.lock("refresh_task_issue::update_github")?;
-        db::update_task_issue(
+        tasks::update_task_issue(
             &conn,
             id,
             &detail.summary,
@@ -373,7 +376,7 @@ pub async fn refresh_task_issue(
         .await?;
 
         let conn = state.lock("refresh_task_issue::update_atlassian")?;
-        db::update_task_issue(
+        tasks::update_task_issue(
             &conn,
             id,
             &detail.summary,
@@ -450,7 +453,7 @@ pub async fn delete_task(
     let _ipc_guard = crate::diagnostics::ipc_guard("delete_task");
     let task = {
         let conn = state.lock("delete_task::load_task")?;
-        db::get_task(&conn, id)
+        tasks::get_task(&conn, id)
             .map_err(|e| e.to_string())?
             .ok_or_else(|| format!("Task {id} not found"))?
     };
@@ -466,7 +469,7 @@ pub async fn delete_task(
         {
             let _ = app.emit(orchestrator::ORCHESTRATOR_UPDATED_EVENT, &sync.orchestrator);
         }
-        db::delete_task(&conn, id)
+        tasks::delete_task(&conn, id)
     });
     if res.is_ok()
         && let Some(poller) = app.try_state::<pr_poller::PrPollerState>()
@@ -541,7 +544,7 @@ async fn get_task_pr_diff_core(
 ) -> Result<String, String> {
     let (task, pr_status) = {
         let conn = state.lock("get_task_pr_diff")?;
-        let task = db::get_task(&conn, task_id)
+        let task = tasks::get_task(&conn, task_id)
             .map_err(|e| e.to_string())?
             .ok_or_else(|| format!("Task {task_id} not found"))?;
         let pr_status = db::get_pr_status(&conn, task_id).map_err(|e| e.to_string())?;
@@ -580,7 +583,7 @@ pub fn retry_task_workflow(
     let _ipc_guard = crate::diagnostics::ipc_guard("retry_task_workflow");
     let worktree_path = {
         let conn = state.lock("retry_task_workflow")?;
-        let task = db::get_task(&conn, task_id)
+        let task = tasks::get_task(&conn, task_id)
             .map_err(|e| e.to_string())?
             .ok_or_else(|| format!("Task {task_id} not found"))?;
         task.worktree_path
@@ -623,7 +626,7 @@ pub fn list_task_telemetry(
 ) -> Result<Vec<StepTelemetry>, String> {
     let _ipc_guard = crate::diagnostics::ipc_guard("list_task_telemetry");
     let conn = state.lock("list_task_telemetry")?;
-    db::list_task_telemetry(&conn, task_id).map_err(|e| e.to_string())
+    crate::domains::telemetry::list_task_telemetry(&conn, task_id).map_err(|e| e.to_string())
 }
 
 /// Removes a task's worktree, archives the task, and advances any owning orchestrator.
@@ -637,7 +640,7 @@ pub async fn archive_task(
     let _ipc_guard = crate::diagnostics::ipc_guard("archive_task");
     let task = {
         let conn = state.lock("archive_task::load_task")?;
-        db::get_task(&conn, task_id)
+        tasks::get_task(&conn, task_id)
             .map_err(|e| e.to_string())?
             .ok_or_else(|| format!("Task {task_id} not found"))?
     };
@@ -646,7 +649,7 @@ pub async fn archive_task(
 
     let archived = {
         let conn = state.lock("archive_task::archive")?;
-        db::archive_task(&conn, task_id)?
+        tasks::archive_task(&conn, task_id)?
     };
     if let Some(poller) = app.try_state::<pr_poller::PrPollerState>() {
         poller.purge_pr_details(task_id);
@@ -671,7 +674,7 @@ mod tests {
 
         let mut conn = rusqlite::Connection::open_in_memory().unwrap();
         db::init_schema(&conn).unwrap();
-        let proj = db::add_project(&conn, repo_dir.to_str().unwrap()).unwrap();
+        let proj = projects::add_project(&conn, repo_dir.to_str().unwrap()).unwrap();
 
         // Abort when inserting the worktree_created step so both the task row AND
         // the newly created git worktree + slash branch must roll back cleanly.
@@ -739,7 +742,7 @@ mod tests {
         );
 
         assert!(
-            db::list_tasks(&conn).unwrap().is_empty(),
+            tasks::list_tasks(&conn).unwrap().is_empty(),
             "task row transaction should have rolled back"
         );
     }
@@ -755,7 +758,7 @@ mod tests {
 
         let mut conn = rusqlite::Connection::open_in_memory().unwrap();
         db::init_schema(&conn).unwrap();
-        let proj = db::add_project(&conn, repo_dir.to_str().unwrap()).unwrap();
+        let proj = projects::add_project(&conn, repo_dir.to_str().unwrap()).unwrap();
 
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -796,7 +799,7 @@ mod tests {
         assert_eq!(created.worktree_name, "feat-SF-100-ok");
         assert!(std::path::Path::new(&created.worktree_path).is_dir());
 
-        let steps = db::list_task_steps(&conn, created.id).unwrap();
+        let steps = tasks::list_task_steps(&conn, created.id).unwrap();
         assert_eq!(steps.len(), 1);
         assert_eq!(steps[0].step_key, workflow_runner::STEP_WORKTREE_CREATED);
         assert_eq!(steps[0].status, "completed");
@@ -1035,8 +1038,8 @@ mod tests {
 
         let conn = rusqlite::Connection::open_in_memory().unwrap();
         db::init_schema(&conn).unwrap();
-        let proj = db::add_project(&conn, repo_dir.to_str().unwrap()).unwrap();
-        let task_without_pr = db::create_task(
+        let proj = projects::add_project(&conn, repo_dir.to_str().unwrap()).unwrap();
+        let task_without_pr = tasks::create_task(
             &conn,
             &NewTask {
                 project_id: proj.id,
@@ -1057,7 +1060,7 @@ mod tests {
         )
         .unwrap();
 
-        let task_with_pr = db::create_task(
+        let task_with_pr = tasks::create_task(
             &conn,
             &NewTask {
                 project_id: proj.id,
@@ -1077,7 +1080,7 @@ mod tests {
             },
         )
         .unwrap();
-        db::update_task_pr_url(
+        tasks::update_task_pr_url(
             &conn,
             task_with_pr.id,
             "https://github.com/acme/demo/pull/72",
@@ -1174,7 +1177,7 @@ mod tests {
         // Rejects archived tasks
         {
             let conn = db_state.lock("test_archive").unwrap();
-            db::archive_task(&conn, task_with_pr.id).unwrap();
+            tasks::archive_task(&conn, task_with_pr.id).unwrap();
         }
         let archived_err = rt
             .block_on(get_task_pr_diff_core(

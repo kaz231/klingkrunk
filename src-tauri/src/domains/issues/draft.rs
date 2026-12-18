@@ -1,5 +1,7 @@
-use crate::ai_agent::{AiAgentProgressEvent, AiAgentRunRequest, AiAgentService, CANCELLED_ERROR};
-use crate::db::{IssueHosting, IssueSpec};
+use super::specs_repository::{IssueHosting, IssueSpec};
+use crate::domains::agents::{
+    AiAgentProgressEvent, AiAgentRunRequest, AiAgentService, CANCELLED_ERROR,
+};
 use crate::text::{trim_non_empty, truncate_preview};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -372,7 +374,7 @@ pub fn generate_issue_draft(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db::{AGENT_ID_CLAUDE, ISSUE_HOSTING_JIRA};
+    use crate::domains::issues::{AGENT_ID_CLAUDE, ISSUE_HOSTING_JIRA};
 
     fn sample_spec() -> IssueSpec {
         IssueSpec {
@@ -555,7 +557,7 @@ mod tests {
                 on_progress(AiAgentProgressEvent {
                     request_id: req.request_id.clone(),
                     message: "Inspecting repository...".to_string(),
-                    kind: crate::ai_agent::PROGRESS_KIND_STATUS.to_string(),
+                    kind: crate::domains::agents::PROGRESS_KIND_STATUS.to_string(),
                 });
                 std::thread::sleep(Duration::from_millis(80));
                 self.completed.store(true, Ordering::SeqCst);
@@ -602,7 +604,7 @@ mod tests {
 
     #[test]
     fn generate_issue_draft_preserves_cancellation_while_waiting() {
-        use crate::ai_agent::AiAgentJobRegistry;
+        use crate::domains::agents::AiAgentJobRegistry;
         use std::sync::Arc;
         use std::time::Duration;
 

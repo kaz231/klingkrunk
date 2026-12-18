@@ -1,4 +1,5 @@
-use crate::{DbState, db, telemetry};
+use crate::DbState;
+use crate::domains::telemetry;
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter, Manager};
 
@@ -14,7 +15,7 @@ impl TauriTelemetryEventSink {
 }
 
 impl telemetry::TelemetryEventSink for TauriTelemetryEventSink {
-    fn emit_telemetry_updated(&self, telemetry: db::StepTelemetry) {
+    fn emit_telemetry_updated(&self, telemetry: telemetry::StepTelemetry) {
         let _ = self
             .app
             .emit(telemetry::TASK_TELEMETRY_UPDATED_EVENT, telemetry);

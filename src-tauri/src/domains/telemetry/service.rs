@@ -1,4 +1,5 @@
-use crate::{db, paths};
+use super::repository as db;
+use crate::paths;
 use serde_json::Value;
 use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
@@ -333,8 +334,8 @@ pub fn write_claude_hooks_settings_with_approval(
         }]
     })];
     if let Some(shim) = hook_shim_path {
-        pre_tool_entries.push(crate::approval::claude_ask_user_hook_entry(shim));
-        stop_entries.push(crate::approval::claude_stop_hook_entry(shim));
+        pre_tool_entries.push(crate::domains::agents::claude_ask_user_hook_entry(shim));
+        stop_entries.push(crate::domains::agents::claude_stop_hook_entry(shim));
     }
 
     let settings = serde_json::json!({
@@ -1570,6 +1571,7 @@ fn extract_command_name_tag(text: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::db;
 
     #[test]
     fn test_extract_skill_from_path() {

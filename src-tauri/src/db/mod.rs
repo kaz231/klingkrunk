@@ -1,31 +1,72 @@
-mod blackboard;
 mod connectors;
-mod issue_specs;
 mod orchestrators;
-mod personas;
 mod pr_cache;
-mod projects;
 mod schema;
-mod settings;
 pub mod state;
-mod steps;
-mod tasks;
-mod telemetry;
-mod text;
 mod workflows;
 
-pub use blackboard::{
+#[allow(unused_imports)]
+pub use crate::domains::agents::personas_repository::{
+    Persona, PersonaInput, PersonaName, PersonaPrompt, create_persona, get_persona, list_personas,
+    update_persona,
+};
+pub use crate::domains::issues::specs_repository::{
+    AGENT_ID_ANTIGRAVITY, AGENT_ID_CLAUDE, ISSUE_HOSTING_GITHUB, ISSUE_HOSTING_JIRA, IssueHosting,
+    IssueSpec, IssueSpecInput, create_issue_spec, delete_issue_spec, get_issue_spec,
+    list_issue_specs, update_issue_spec,
+};
+#[cfg_attr(not(test), allow(unused_imports))]
+pub use crate::domains::projects::repository::add_project;
+pub use crate::domains::projects::repository::{
+    DEFAULT_ORCHESTRATOR_AGENT_ID, DEFAULT_ORCHESTRATOR_MODEL, Project,
+    clear_github_connector_from_projects, clear_slack_connector_from_projects,
+    count_projects_using_github_connector, count_projects_using_slack_connector, get_project,
+    insert_or_update_project, list_projects, remove_project, rename_project,
+    set_project_github_connector, set_project_issue_source, set_project_jira_jql,
+    set_project_orchestrator_settings, set_project_slack_connector, validate_project_folder,
+};
+#[allow(unused_imports)]
+pub use crate::domains::settings::repository::{
+    PR_MERGED_NOTIFICATIONS_SETTING_KEY, PR_READY_NOTIFICATIONS_SETTING_KEY,
+    PREVENT_DISPLAY_SLEEP_SETTING_KEY, PREVENT_SYSTEM_SLEEP_SETTING_KEY,
+};
+pub use crate::domains::settings::repository::{
+    get_app_setting, is_pr_merged_notifications_enabled, is_pr_ready_notifications_enabled,
+    is_prevent_display_sleep_enabled, is_prevent_system_sleep_enabled, set_app_setting,
+    set_pr_merged_notifications_enabled, set_pr_ready_notifications_enabled,
+    set_prevent_display_sleep_enabled, set_prevent_system_sleep_enabled,
+};
+pub use crate::domains::tasks::blackboard_repository::{
     get_task_blackboard, list_project_blackboard_examples, upsert_task_blackboard,
 };
+pub use crate::domains::tasks::repository::{
+    ArchivedProjectTask, NewTask, Task, archive_task, create_task, delete_task, get_task,
+    list_project_archived_tasks, list_tasks, update_task_issue, update_task_pr_url,
+};
+#[cfg_attr(not(test), allow(unused_imports))]
+pub use crate::domains::tasks::steps_repository::get_task_step;
+pub use crate::domains::tasks::steps_repository::{
+    INTERRUPTED_QUEUED_LOG_LINE, INTERRUPTED_QUEUED_SUBTITLE, INTERRUPTED_STEP_LOG_LINE,
+    INTERRUPTED_STEP_SUBTITLE, STEP_STATUS_COMPLETED, STEP_STATUS_FAILED, STEP_STATUS_IN_PROGRESS,
+    STEP_STATUS_INTERRUPTED, STEP_STATUS_PENDING, STEP_STATUS_SKIPPED,
+    StartupReconciliationSummary, TaskStep, append_task_step_log, append_task_step_logs_batch,
+    finish_task_step, list_task_steps, reconcile_interrupted_task_steps,
+    try_insert_pr_action_failure_step, try_insert_pr_conflict_step, try_insert_pr_merged_step,
+    try_insert_pr_review_step, upsert_task_step, upsert_task_step_with_config,
+};
+pub use crate::domains::telemetry::repository::{
+    LlmUsageLog, StepTelemetry, clear_llm_usage_logs, get_earliest_task_base_commit,
+    get_step_telemetry, list_llm_usage_logs, list_task_telemetry, mark_step_mcp_used,
+    record_step_skill, reset_steps_telemetry, set_step_base_commit, set_step_diff_snapshot,
+    update_step_cost, upsert_step_session,
+};
+pub use crate::domains::telemetry::repository::{NewLlmUsageLog, insert_llm_usage_log};
+#[allow(unused_imports)]
+pub use crate::domains::telemetry::repository::{SkillUsage, reset_task_telemetry};
 pub use connectors::{
     ConnectorRecord, delete_connector, get_connector, list_connectors_by_provider,
     list_github_connectors_with_project_counts, list_slack_connectors_with_project_counts,
     update_connector_tenant, upsert_connector,
-};
-pub use issue_specs::{
-    AGENT_ID_ANTIGRAVITY, AGENT_ID_CLAUDE, ISSUE_HOSTING_GITHUB, ISSUE_HOSTING_JIRA, IssueHosting,
-    IssueSpec, IssueSpecInput, create_issue_spec, delete_issue_spec, get_issue_spec,
-    list_issue_specs, update_issue_spec,
 };
 #[allow(unused_imports)]
 pub use orchestrators::{
@@ -40,64 +81,14 @@ pub use orchestrators::{
     reconcile_interrupted_orchestrators, reset_failed_subtask_for_retry,
     set_orchestrator_ordered_subtasks, sync_orchestrator_for_task,
 };
-#[allow(unused_imports)]
-pub use personas::{
-    Persona, PersonaInput, PersonaName, PersonaPrompt, create_persona, get_persona, list_personas,
-    update_persona,
-};
 #[cfg_attr(not(test), allow(unused_imports))]
 pub use pr_cache::get_pr_status;
 pub use pr_cache::{
     PrStatusRecord, TrackedPrTarget, list_pr_statuses, list_tracked_open_prs,
     upsert_pr_status_cache,
 };
-#[cfg_attr(not(test), allow(unused_imports))]
-pub use projects::add_project;
-pub use projects::{
-    DEFAULT_ORCHESTRATOR_AGENT_ID, DEFAULT_ORCHESTRATOR_MODEL, Project,
-    clear_github_connector_from_projects, clear_slack_connector_from_projects,
-    count_projects_using_github_connector, count_projects_using_slack_connector, get_project,
-    insert_or_update_project, list_projects, remove_project, rename_project,
-    set_project_github_connector, set_project_issue_source, set_project_jira_jql,
-    set_project_orchestrator_settings, set_project_slack_connector, validate_project_folder,
-};
 pub use schema::{configure_connection, init_schema};
-#[allow(unused_imports)]
-pub use settings::{
-    PR_MERGED_NOTIFICATIONS_SETTING_KEY, PR_READY_NOTIFICATIONS_SETTING_KEY,
-    PREVENT_DISPLAY_SLEEP_SETTING_KEY, PREVENT_SYSTEM_SLEEP_SETTING_KEY,
-};
-pub use settings::{
-    get_app_setting, is_pr_merged_notifications_enabled, is_pr_ready_notifications_enabled,
-    is_prevent_display_sleep_enabled, is_prevent_system_sleep_enabled, set_app_setting,
-    set_pr_merged_notifications_enabled, set_pr_ready_notifications_enabled,
-    set_prevent_display_sleep_enabled, set_prevent_system_sleep_enabled,
-};
 pub use state::DbState;
-#[cfg_attr(not(test), allow(unused_imports))]
-pub use steps::get_task_step;
-pub use steps::{
-    INTERRUPTED_QUEUED_LOG_LINE, INTERRUPTED_QUEUED_SUBTITLE, INTERRUPTED_STEP_LOG_LINE,
-    INTERRUPTED_STEP_SUBTITLE, STEP_STATUS_COMPLETED, STEP_STATUS_FAILED, STEP_STATUS_IN_PROGRESS,
-    STEP_STATUS_INTERRUPTED, STEP_STATUS_PENDING, STEP_STATUS_SKIPPED,
-    StartupReconciliationSummary, TaskStep, append_task_step_log, append_task_step_logs_batch,
-    finish_task_step, list_task_steps, reconcile_interrupted_task_steps,
-    try_insert_pr_action_failure_step, try_insert_pr_conflict_step, try_insert_pr_merged_step,
-    try_insert_pr_review_step, upsert_task_step, upsert_task_step_with_config,
-};
-pub use tasks::{
-    ArchivedProjectTask, NewTask, Task, archive_task, create_task, delete_task, get_task,
-    list_project_archived_tasks, list_tasks, update_task_issue, update_task_pr_url,
-};
-pub use telemetry::{
-    LlmUsageLog, StepTelemetry, clear_llm_usage_logs, get_earliest_task_base_commit,
-    get_step_telemetry, list_llm_usage_logs, list_task_telemetry, mark_step_mcp_used,
-    record_step_skill, reset_steps_telemetry, set_step_base_commit, set_step_diff_snapshot,
-    update_step_cost, upsert_step_session,
-};
-pub use telemetry::{NewLlmUsageLog, insert_llm_usage_log};
-#[allow(unused_imports)]
-pub use telemetry::{SkillUsage, reset_task_telemetry};
 #[allow(unused_imports)]
 pub use workflows::WorkflowStep;
 pub use workflows::{

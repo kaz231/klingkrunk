@@ -199,7 +199,7 @@ pub(super) fn detect(root: &Path, collected: CollectedFiles) -> Option<GoTechInf
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::techs::detect_project_technologies;
+    use crate::domains::projects::detect_project_technologies;
 
     #[test]
     fn non_go_project_with_makefile_returns_none_for_go() {

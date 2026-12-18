@@ -1,4 +1,4 @@
-use crate::coding_agents::{
+use super::coding_agents::{
     AGENT_ID_ANTIGRAVITY, AGENT_ID_CLAUDE, AgyDeniedAction, CodingAgentId, PERMISSION_MODE_PLAN,
     antigravity_read_only_args, augmented_path_env, format_antigravity_denied_actions,
     resolve_antigravity_binary, resolve_claude_binary,

@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 pub const ISSUE_HOSTING_JIRA: &str = "jira";
 pub const ISSUE_HOSTING_GITHUB: &str = "github";
-pub use crate::coding_agents::{AGENT_ID_ANTIGRAVITY, AGENT_ID_CLAUDE};
+pub use crate::domains::agents::{AGENT_ID_ANTIGRAVITY, AGENT_ID_CLAUDE};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IssueHosting {
