@@ -12,7 +12,7 @@ use crate::{
 };
 use std::path::PathBuf;
 use std::sync::{Arc, mpsc};
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Emitter, Manager};
 
 pub struct StepLogState(pub Arc<StepLogFlusher>);
 
@@ -129,7 +129,9 @@ impl WorkflowEventSink for TauriWorkflowEventSink {
     }
 
     fn on_workflow_sequence_finished(&self, task_id: i64, succeeded: bool) {
-        crate::on_task_workflow_sequence_finished(&self.app, task_id, succeeded);
+        crate::app_shell::orchestrators::on_task_workflow_sequence_finished(
+            &self.app, task_id, succeeded,
+        );
     }
 }
 
@@ -413,59 +415,6 @@ impl TerminalSpawner for TauriTerminalSpawner {
     }
 }
 
-#[tauri::command]
-pub fn spawn_terminal(
-    app: AppHandle,
-    state: State<'_, Arc<terminal::TerminalState>>,
-    id: String,
-    cwd: Option<String>,
-    cols: u16,
-    rows: u16,
-) -> Result<(), String> {
-    let _ipc_guard = crate::diagnostics::ipc_guard("spawn_terminal");
-    let sink: Arc<dyn terminal::TerminalEventSink> = Arc::new(TauriTerminalEventSink::new(app));
-    state.spawn_shell(id, cwd, cols, rows, sink)
-}
-
-#[tauri::command]
-pub fn attach_terminal(
-    state: State<'_, Arc<terminal::TerminalState>>,
-    id: String,
-) -> Result<Vec<u8>, String> {
-    let _ipc_guard = crate::diagnostics::ipc_guard("attach_terminal");
-    state.attach_terminal(&id)
-}
-
-#[tauri::command]
-pub fn write_terminal(
-    state: State<'_, Arc<terminal::TerminalState>>,
-    id: String,
-    data: String,
-) -> Result<(), String> {
-    let _ipc_guard = crate::diagnostics::ipc_guard("write_terminal");
-    state.write_terminal(&id, &data)
-}
-
-#[tauri::command]
-pub fn resize_terminal(
-    state: State<'_, Arc<terminal::TerminalState>>,
-    id: String,
-    cols: u16,
-    rows: u16,
-) -> Result<(), String> {
-    let _ipc_guard = crate::diagnostics::ipc_guard("resize_terminal");
-    state.resize_terminal(&id, cols, rows)
-}
-
-#[tauri::command]
-pub fn close_terminal(
-    state: State<'_, Arc<terminal::TerminalState>>,
-    id: String,
-) -> Result<(), String> {
-    let _ipc_guard = crate::diagnostics::ipc_guard("close_terminal");
-    state.close_terminal(&id)
-}
-
 pub struct TauriLlmEventSink {
     app: AppHandle,
 }
@@ -486,7 +435,7 @@ impl llm::LlmEventSink for TauriLlmEventSink {
     }
 }
 
-fn llm_model_dir(app: &AppHandle) -> Result<PathBuf, String> {
+pub(crate) fn llm_model_dir(app: &AppHandle) -> Result<PathBuf, String> {
     paths::app_dir(app, llm::LLMS_SUBDIR)
 }
 
@@ -591,83 +540,6 @@ impl LlmCompleter for TauriLlmCompleter {
             Some(json_schema),
         )
     }
-}
-
-#[tauri::command]
-pub async fn list_llm_models(
-    app: AppHandle,
-    state: State<'_, Arc<llm::LlmState>>,
-) -> Result<Vec<llm::LlmModelInfo>, String> {
-    let _ipc_guard = crate::diagnostics::ipc_guard("list_llm_models");
-    let dir = llm_model_dir(&app)?;
-    llm::list_llm_models(&dir, &state).await
-}
-
-#[tauri::command]
-pub async fn download_llm_model(
-    model_id: String,
-    app: AppHandle,
-    state: State<'_, Arc<llm::LlmState>>,
-    http_state: State<'_, HttpClientState>,
-) -> Result<(), String> {
-    let _ipc_guard = crate::diagnostics::ipc_guard("download_llm_model");
-    let dir = llm_model_dir(&app)?;
-    let sink: Arc<dyn llm::LlmEventSink> = Arc::new(TauriLlmEventSink::new(app));
-    let _handle =
-        llm::start_download_model(&model_id, &dir, &state, &http_state.download, sink).await?;
-    Ok(())
-}
-
-#[tauri::command]
-pub fn cancel_llm_download(
-    model_id: String,
-    state: State<'_, Arc<llm::LlmState>>,
-) -> Result<(), String> {
-    let _ipc_guard = crate::diagnostics::ipc_guard("cancel_llm_download");
-    llm::cancel_llm_download(&model_id, &state)
-}
-
-#[tauri::command]
-pub async fn delete_llm_model(
-    model_id: String,
-    app: AppHandle,
-    state: State<'_, Arc<llm::LlmState>>,
-) -> Result<(), String> {
-    let _ipc_guard = crate::diagnostics::ipc_guard("delete_llm_model");
-    let dir = llm_model_dir(&app)?;
-    llm::delete_llm_model(&model_id, &dir, &state).await
-}
-
-#[tauri::command]
-pub async fn generate_branch_title(
-    title: String,
-    description: String,
-    app: AppHandle,
-    state: State<'_, Arc<llm::LlmState>>,
-    db_state: State<'_, DbState>,
-) -> Result<String, String> {
-    let _ipc_guard = crate::diagnostics::ipc_guard("generate_branch_title");
-    if !state.is_enabled() {
-        return Err(llm::local_llm_disabled_error());
-    }
-    let dir = llm_model_dir(&app)?;
-    let sink = TauriLlmEventSink::new(app);
-    llm::generate_branch_title(&title, &description, &dir, &state, &db_state.0, &sink).await
-}
-
-#[tauri::command]
-pub fn list_llm_usage_logs(
-    limit: Option<i64>,
-    state: State<'_, DbState>,
-) -> Result<Vec<db::LlmUsageLog>, String> {
-    let _ipc_guard = crate::diagnostics::ipc_guard("list_llm_usage_logs");
-    llm::list_llm_usage_logs(&state.0, limit)
-}
-
-#[tauri::command]
-pub fn clear_llm_usage_logs(state: State<'_, DbState>) -> Result<(), String> {
-    let _ipc_guard = crate::diagnostics::ipc_guard("clear_llm_usage_logs");
-    llm::clear_llm_usage_logs(&state.0)
 }
 
 pub struct TauriPrRefreshTrigger {
@@ -825,7 +697,7 @@ impl WorkflowMcpBridge for TauriWorkflowMcpBridge {
         let http_state = self.app.state::<HttpClientState>();
         tauri::async_runtime::block_on(slack_mcp::send_slack_message(
             &http_state.api,
-            &state,
+            &state.0,
             project_id,
             channel_id,
             message,
@@ -1215,34 +1087,6 @@ pub async fn squash_merge_task_pr(app: &AppHandle, task_id: i64) -> Result<(), S
     res
 }
 
-#[tauri::command]
-pub fn get_tracked_pr_statuses(
-    state: State<'_, DbState>,
-    poller: State<'_, pr_poller::PrPollerState>,
-) -> Result<Vec<pr_poller::PrUpdatedPayload>, String> {
-    let _ipc_guard = crate::diagnostics::ipc_guard("get_tracked_pr_statuses");
-    let records = {
-        let conn = state.lock("get_tracked_pr_statuses")?;
-        db::list_pr_statuses(&conn).map_err(|e| e.to_string())?
-    };
-    Ok(pr_poller::hydrate_tracked_pr_statuses(&records, &poller))
-}
-
-#[tauri::command]
-pub fn refresh_tracked_prs(poller: State<'_, pr_poller::PrPollerState>) -> Result<(), String> {
-    let _ipc_guard = crate::diagnostics::ipc_guard("refresh_tracked_prs");
-    poller.trigger_refresh();
-    Ok(())
-}
-
-#[tauri::command]
-pub fn get_pr_poll_status(
-    poller: State<'_, pr_poller::PrPollerState>,
-) -> pr_poller::PrPollStatusPayload {
-    let _ipc_guard = crate::diagnostics::ipc_guard("get_pr_poll_status");
-    poller.current_status()
-}
-
 pub struct TauriClaudeHooksPreparer {
     app: AppHandle,
 }
@@ -1382,26 +1226,6 @@ pub fn trigger_manual_sub_workflow(
     )
 }
 
-#[tauri::command]
-pub fn retry_slack_notification_step(
-    app: AppHandle,
-    task_id: i64,
-    step_key: String,
-) -> Result<db::TaskStep, String> {
-    let _ipc_guard = crate::diagnostics::ipc_guard("retry_slack_notification_step");
-    build_tauri_workflow_runner(app).retry_slack_notification(task_id, step_key)
-}
-
-#[tauri::command]
-pub fn retry_issue_update_step(
-    app: AppHandle,
-    task_id: i64,
-    step_key: String,
-) -> Result<db::TaskStep, String> {
-    let _ipc_guard = crate::diagnostics::ipc_guard("retry_issue_update_step");
-    build_tauri_workflow_runner(app).retry_issue_update(task_id, step_key)
-}
-
 pub struct TauriApprovalEventSink {
     app: AppHandle,
 }
@@ -1442,20 +1266,4 @@ pub fn start_approval_broker(app: AppHandle) -> Result<ApprovalBrokerState, Stri
     Ok(ApprovalBrokerState {
         broker: Arc::new(broker),
     })
-}
-
-#[tauri::command]
-pub fn resolve_approval(
-    state: State<'_, ApprovalBrokerState>,
-    request_id: String,
-    decision: String,
-    feedback: Option<String>,
-) -> Result<crate::approval::ApprovalEventPayload, String> {
-    let _ipc_guard = crate::diagnostics::ipc_guard("resolve_approval");
-    let parsed_decision = crate::approval::ApprovalDecision::parse(&decision).ok_or_else(|| {
-        format!("Invalid approval decision `{decision}` (expected `allow` or `deny`)")
-    })?;
-    state
-        .broker
-        .resolve_approval(&request_id, parsed_decision, feedback)
 }

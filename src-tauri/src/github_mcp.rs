@@ -1,9 +1,7 @@
-use crate::DbState;
 use crate::db::{
-    ConnectorRecord, Project, clear_github_connector_from_projects,
-    count_projects_using_github_connector, delete_connector, get_connector, get_project,
-    list_connectors_by_provider, list_github_connectors_with_project_counts,
-    set_project_github_connector, upsert_connector,
+    ConnectorRecord, clear_github_connector_from_projects, count_projects_using_github_connector,
+    delete_connector, get_connector, get_project, list_connectors_by_provider,
+    list_github_connectors_with_project_counts, upsert_connector,
 };
 use crate::mcp_client::{HttpFallbackTransport, McpClient, McpClientConfig, send_reqwest};
 use crate::oauth_callback::{
@@ -15,8 +13,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::sync::Mutex;
-use tauri::{AppHandle, State};
-use tauri_plugin_opener::OpenerExt;
 
 pub const PROVIDER_ID: &str = "github";
 pub const GITHUB_CREDENTIALS_EXPIRED_EVENT: &str = "github-mcp-credentials-expired";
@@ -784,27 +780,7 @@ async fn call_github_tool_checked(
     session.call_tool(name, arguments).await
 }
 
-/// Resolves the assigned GitHub account for `project_id` (no fallback) and runs an MCP tool.
-pub async fn call_project_github_tool(
-    http: &reqwest::Client,
-    state: &State<'_, DbState>,
-    project_id: i64,
-    tool_name: &str,
-    arguments: Value,
-) -> Result<Value, String> {
-    call_project_github_tool_with_endpoints_and_sink(
-        http,
-        &state.0,
-        project_id,
-        tool_name,
-        arguments,
-        &GithubEndpoints::default(),
-        None,
-    )
-    .await
-}
-
-/// Same as `call_project_github_tool` but takes `&rusqlite::Connection` directly for background workflow threads.
+/// Same as `call_project_github_tool_with_conn` with default endpoints and no event sink.
 pub async fn call_project_github_tool_with_conn(
     http: &reqwest::Client,
     conn_mutex: &Mutex<rusqlite::Connection>,
@@ -1718,13 +1694,8 @@ where
     }
 }
 
-// ---------------------------------------------------------------------------
-// Tauri Commands
-// ---------------------------------------------------------------------------
-
-#[tauri::command]
-pub fn get_github_default_client_id() -> Option<String> {
-    let _ipc_guard = crate::diagnostics::ipc_guard("get_github_default_client_id");
+/// Returns the default GitHub OAuth client ID from build config or `KLINGKRUNK_GITHUB_CLIENT_ID`.
+pub fn default_github_client_id() -> Option<String> {
     DEFAULT_CLIENT_ID
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
@@ -1736,7 +1707,7 @@ pub fn get_github_default_client_id() -> Option<String> {
         })
 }
 
-pub(crate) fn list_github_accounts_from_conn(
+pub fn list_github_accounts_from_conn(
     conn: &rusqlite::Connection,
 ) -> Result<Vec<GithubAccountStatus>, rusqlite::Error> {
     let rows = list_github_connectors_with_project_counts(conn)?;
@@ -1746,13 +1717,7 @@ pub(crate) fn list_github_accounts_from_conn(
         .collect())
 }
 
-#[tauri::command]
-pub fn list_github_accounts(state: State<'_, DbState>) -> Result<Vec<GithubAccountStatus>, String> {
-    let _ipc_guard = crate::diagnostics::ipc_guard("list_github_accounts");
-    let conn = state.lock("list_github_accounts")?;
-    list_github_accounts_from_conn(&conn).map_err(|e| e.to_string())
-}
-
+/// Starts the GitHub OAuth Device Flow using the supplied endpoints.
 pub async fn start_github_device_flow_with_endpoints(
     http: &reqwest::Client,
     client_id: Option<String>,
@@ -1792,27 +1757,6 @@ pub async fn start_github_device_flow_with_endpoints(
         interval: dc.interval.unwrap_or(5).max(1),
         client_id: resolved_client_id,
     })
-}
-
-#[tauri::command]
-pub async fn start_github_device_flow(
-    client_id: Option<String>,
-    app: AppHandle,
-    http_state: State<'_, crate::HttpClientState>,
-) -> Result<GithubDeviceFlowStart, String> {
-    let _ipc_guard = crate::diagnostics::ipc_guard("start_github_device_flow");
-    let started = start_github_device_flow_with_endpoints(
-        &http_state.api,
-        client_id,
-        &GithubEndpoints::default(),
-    )
-    .await?;
-
-    let _ = app
-        .opener()
-        .open_url(&started.verification_uri, None::<&str>);
-
-    Ok(started)
 }
 
 pub async fn poll_github_device_flow_with_endpoints(
@@ -1908,121 +1852,52 @@ pub async fn poll_github_device_flow_with_endpoints(
     })
 }
 
-#[tauri::command]
-pub async fn poll_github_device_flow(
-    device_code: String,
-    client_id: String,
-    state: State<'_, DbState>,
-    http_state: State<'_, crate::HttpClientState>,
-) -> Result<GithubDeviceFlowPollResult, String> {
-    let _ipc_guard = crate::diagnostics::ipc_guard("poll_github_device_flow");
-    poll_github_device_flow_with_endpoints(
-        &http_state.api,
-        &state.0,
-        &device_code,
-        &client_id,
-        &GithubEndpoints::default(),
-    )
-    .await
-}
-
-#[tauri::command]
-pub fn disconnect_github_account(
-    connector_id: String,
-    force: Option<bool>,
-    state: State<'_, DbState>,
+/// Disconnects a GitHub connector, returning `disconnected = false` when projects still reference it unless `force` is true.
+pub fn disconnect_github_account_from_conn(
+    conn: &mut rusqlite::Connection,
+    connector_id: &str,
+    force: bool,
 ) -> Result<DisconnectGithubResult, String> {
-    let _ipc_guard = crate::diagnostics::ipc_guard("disconnect_github_account");
-    let conn = state.lock("disconnect_github_account")?;
+    let tx = conn.transaction().map_err(|e| e.to_string())?;
     let affected_projects =
-        count_projects_using_github_connector(&conn, &connector_id).map_err(|e| e.to_string())?;
+        count_projects_using_github_connector(&tx, connector_id).map_err(|e| e.to_string())?;
 
-    if affected_projects > 0 && !force.unwrap_or(false) {
+    if affected_projects > 0 && !force {
         return Ok(DisconnectGithubResult {
             disconnected: false,
             affected_projects,
-            connector_id,
+            connector_id: connector_id.to_string(),
         });
     }
 
     if affected_projects > 0 {
-        clear_github_connector_from_projects(&conn, &connector_id).map_err(|e| e.to_string())?;
+        clear_github_connector_from_projects(&tx, connector_id).map_err(|e| e.to_string())?;
     }
-    delete_connector(&conn, &connector_id).map_err(|e| e.to_string())?;
+    delete_connector(&tx, connector_id).map_err(|e| e.to_string())?;
+    tx.commit().map_err(|e| e.to_string())?;
 
     Ok(DisconnectGithubResult {
         disconnected: true,
         affected_projects,
-        connector_id,
+        connector_id: connector_id.to_string(),
     })
 }
 
-#[tauri::command]
-pub fn set_project_github_account(
-    project_id: i64,
-    connector_id: Option<String>,
-    state: State<'_, DbState>,
-) -> Result<Project, String> {
-    let _ipc_guard = crate::diagnostics::ipc_guard("set_project_github_account");
-    let conn = state.lock("set_project_github_account")?;
-    set_project_github_connector(&conn, project_id, connector_id.as_deref())
-}
-
-#[tauri::command]
-pub fn detect_project_github_repo(project_path: String) -> Option<(String, String)> {
-    let _ipc_guard = crate::diagnostics::ipc_guard("detect_project_github_repo");
-    detect_github_owner_repo(&project_path)
-}
-
-#[tauri::command]
-pub async fn call_github_mcp_tool(
-    project_id: i64,
-    tool_name: String,
-    arguments: Value,
-    app: AppHandle,
-    state: State<'_, DbState>,
-    http_state: State<'_, crate::HttpClientState>,
-) -> Result<Value, String> {
-    let _ipc_guard = crate::diagnostics::ipc_guard("call_github_mcp_tool");
-    let sink = crate::tauri_adapters::TauriGithubEventSink::new(app);
-    call_project_github_tool_with_sink(
-        &http_state.api,
-        &state.0,
-        project_id,
-        &tool_name,
-        arguments,
-        Some(&sink),
-    )
-    .await
-}
-
-#[tauri::command]
-pub async fn list_project_github_repos(
-    state: State<'_, DbState>,
-) -> Result<Vec<ProjectGithubRepo>, String> {
-    let _ipc_guard = crate::diagnostics::ipc_guard("list_project_github_repos");
-    let projects = {
-        let conn = state.lock("list_project_github_repos")?;
-        crate::db::list_projects(&conn).map_err(|e| e.to_string())?
-    };
-    tauri::async_runtime::spawn_blocking(move || {
-        let mut repos = Vec::new();
-        for project in projects {
-            if let Some((owner, repo)) = detect_github_owner_repo(&project.path) {
-                repos.push(ProjectGithubRepo {
-                    project_id: project.id,
-                    project_name: project.name,
-                    full_name: format!("{owner}/{repo}"),
-                    owner,
-                    repo,
-                    github_connector_id: project.github_connector_id,
-                });
-            }
-        }
-        repos
-    })
-    .await
-    .map_err(|e| e.to_string())
+/// Maps registered projects to their detected GitHub repositories.
+pub fn collect_project_github_repos(projects: Vec<crate::db::Project>) -> Vec<ProjectGithubRepo> {
+    projects
+        .into_iter()
+        .filter_map(|project| {
+            detect_github_owner_repo(&project.path).map(|(owner, repo)| ProjectGithubRepo {
+                project_id: project.id,
+                project_name: project.name,
+                full_name: format!("{owner}/{repo}"),
+                owner,
+                repo,
+                github_connector_id: project.github_connector_id,
+            })
+        })
+        .collect()
 }
 
 fn is_default_open_issues_query(trimmed_query: &str) -> bool {
@@ -2159,38 +2034,6 @@ pub async fn search_github_issues_with_endpoints_and_sink(
     .await
 }
 
-#[allow(clippy::too_many_arguments)]
-#[tauri::command]
-pub async fn search_github_issues(
-    owner: String,
-    repo: String,
-    query: String,
-    connector_id: Option<String>,
-    project_id: Option<i64>,
-    max_results: Option<u32>,
-    app: AppHandle,
-    state: State<'_, DbState>,
-    http_state: State<'_, crate::HttpClientState>,
-) -> Result<Vec<GithubIssueSummary>, String> {
-    let _ipc_guard = crate::diagnostics::ipc_guard("search_github_issues");
-    let sink = crate::tauri_adapters::TauriGithubEventSink::new(app);
-    search_github_issues_with_endpoints_and_sink(
-        &http_state.api,
-        &state.0,
-        GithubIssueSearchParams {
-            owner: &owner,
-            repo: &repo,
-            query: &query,
-            connector_id: connector_id.as_deref(),
-            project_id,
-            max_results,
-        },
-        &GithubEndpoints::default(),
-        Some(&sink),
-    )
-    .await
-}
-
 pub async fn get_github_issue_with_endpoints(
     http: &reqwest::Client,
     conn_mutex: &Mutex<rusqlite::Connection>,
@@ -2225,36 +2068,6 @@ pub async fn get_github_issue_with_endpoints_and_sink(
         |mut session| async move {
             fetch_github_issue_detail(&mut session, &owner, &repo, issue_number, true).await
         },
-    )
-    .await
-}
-
-#[allow(clippy::too_many_arguments)]
-#[tauri::command]
-pub async fn get_github_issue(
-    owner: String,
-    repo: String,
-    issue_number: i64,
-    connector_id: Option<String>,
-    project_id: Option<i64>,
-    app: AppHandle,
-    state: State<'_, DbState>,
-    http_state: State<'_, crate::HttpClientState>,
-) -> Result<GithubIssueDetail, String> {
-    let _ipc_guard = crate::diagnostics::ipc_guard("get_github_issue");
-    let sink = crate::tauri_adapters::TauriGithubEventSink::new(app);
-    get_github_issue_with_endpoints_and_sink(
-        &http_state.api,
-        &state.0,
-        GithubIssueReadParams {
-            owner: &owner,
-            repo: &repo,
-            issue_number,
-            connector_id: connector_id.as_deref(),
-            project_id,
-        },
-        &GithubEndpoints::default(),
-        Some(&sink),
     )
     .await
 }
@@ -3086,76 +2899,6 @@ pub async fn update_github_issue_with_endpoints_and_sink(
         assigned_user,
         details,
     })
-}
-
-#[allow(clippy::too_many_arguments)]
-#[tauri::command]
-pub async fn create_github_issue(
-    owner: String,
-    repo: String,
-    title: String,
-    body: String,
-    labels: Vec<String>,
-    connector_id: Option<String>,
-    project_id: Option<i64>,
-    app: AppHandle,
-    state: State<'_, DbState>,
-    http_state: State<'_, crate::HttpClientState>,
-) -> Result<CreatedGithubIssue, String> {
-    let _ipc_guard = crate::diagnostics::ipc_guard("create_github_issue");
-    let sink = crate::tauri_adapters::TauriGithubEventSink::new(app);
-    create_github_issue_with_endpoints_and_sink(
-        &http_state.api,
-        &state.0,
-        GithubIssueCreateParams {
-            owner: &owner,
-            repo: &repo,
-            title: &title,
-            body: &body,
-            labels: &labels,
-            connector_id: connector_id.as_deref(),
-            project_id,
-        },
-        &GithubEndpoints::default(),
-        Some(&sink),
-    )
-    .await
-}
-
-#[allow(clippy::too_many_arguments)]
-#[tauri::command]
-pub async fn create_github_issue_with_subtasks(
-    owner: String,
-    repo: String,
-    title: String,
-    body: String,
-    labels: Vec<String>,
-    subtasks: Vec<crate::issue_draft::SubtaskDraft>,
-    connector_id: Option<String>,
-    project_id: Option<i64>,
-    app: AppHandle,
-    state: State<'_, DbState>,
-    http_state: State<'_, crate::HttpClientState>,
-) -> Result<CreatedGithubIssueWithSubtasks, String> {
-    let _ipc_guard = crate::diagnostics::ipc_guard("create_github_issue_with_subtasks");
-    let sink = crate::tauri_adapters::TauriGithubEventSink::new(app);
-    create_github_issue_with_subtasks_with_endpoints_and_sink(
-        &http_state.api,
-        &state.0,
-        GithubIssueWithSubtasksCreateParams {
-            owner: &owner,
-            repo: &repo,
-            title: &title,
-            body: &body,
-            labels: &labels,
-            subtasks: &subtasks,
-            connector_id: connector_id.as_deref(),
-            project_id,
-        },
-        &GithubEndpoints::default(),
-        Some(&sink),
-    )
-    .await
 }
 
 async fn fetch_github_issue_detail(
@@ -4670,34 +4413,10 @@ async fn fetch_action_run_failure_summary_with_session(
     Ok(ActionRunFailureSummary { step, logs })
 }
 
-#[tauri::command]
-pub async fn get_task_pr_details(
-    project_id: i64,
-    pr_url: String,
-    force_refresh: Option<bool>,
-    app: AppHandle,
-    state: State<'_, DbState>,
-    http_state: State<'_, crate::HttpClientState>,
-    poller: State<'_, crate::pr_poller::PrPollerState>,
-) -> Result<PullRequestDetails, String> {
-    let _ipc_guard = crate::diagnostics::ipc_guard("get_task_pr_details");
-    let sink = crate::tauri_adapters::TauriGithubEventSink::new(app);
-    get_or_fetch_task_pr_details_with_cache(
-        &http_state.api,
-        &state.0,
-        &poller,
-        project_id,
-        &pr_url,
-        force_refresh.unwrap_or(false),
-        &GithubEndpoints::default(),
-        Some(&sink),
-    )
-    .await
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::db::set_project_github_connector;
 
     #[test]
     fn parses_github_remotes() {
@@ -7910,5 +7629,60 @@ mod tests {
                     .as_str()
                     .is_some_and(|s| s.contains("- [ ] #51 Working Subtask"))
         }));
+    }
+
+    #[test]
+    fn disconnect_github_account_from_conn_guards_assigned_projects_and_respects_force() {
+        let dir = crate::test_support::tempdir().unwrap();
+        let proj_dir = dir.path().join("proj");
+        std::fs::create_dir_all(&proj_dir).unwrap();
+
+        let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+        crate::db::init_schema(&conn).unwrap();
+        let proj = crate::db::add_project(&conn, proj_dir.to_str().unwrap()).unwrap();
+        upsert_connector(
+            &conn,
+            &ConnectorRecord {
+                id: "github:1".to_string(),
+                provider: PROVIDER_ID.to_string(),
+                endpoint: MCP_ENDPOINT.to_string(),
+                client_id: None,
+                client_secret: None,
+                access_token: Some("gho_1".to_string()),
+                refresh_token: None,
+                token_expires_at: None,
+                scope: None,
+                account_name: Some("octocat".to_string()),
+                account_email: None,
+                account_id: Some("1".to_string()),
+                tenant_id: None,
+                tenant_name: None,
+                tenant_url: None,
+                sites_json: None,
+                status: "connected".to_string(),
+                last_error: None,
+                updated_at: String::new(),
+                created_at: String::new(),
+            },
+        )
+        .unwrap();
+        set_project_github_connector(&conn, proj.id, Some("github:1")).unwrap();
+
+        let blocked = disconnect_github_account_from_conn(&mut conn, "github:1", false).unwrap();
+        assert!(!blocked.disconnected);
+        assert_eq!(blocked.affected_projects, 1);
+        assert!(get_connector(&conn, "github:1").unwrap().is_some());
+
+        let forced = disconnect_github_account_from_conn(&mut conn, "github:1", true).unwrap();
+        assert!(forced.disconnected);
+        assert_eq!(forced.affected_projects, 1);
+        assert!(get_connector(&conn, "github:1").unwrap().is_none());
+        assert_eq!(
+            get_project(&conn, proj.id)
+                .unwrap()
+                .unwrap()
+                .github_connector_id,
+            None
+        );
     }
 }
