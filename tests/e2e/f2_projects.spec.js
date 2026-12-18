@@ -2375,7 +2375,7 @@ test.describe("Tier 2 — F2 Projects Boundary & Error Cases", () => {
       .poll(
         async () => (await app.getCalls("detect_project_github_repo")).length,
       )
-      .toBe(1);
+      .toBe(2);
 
     await app.projectPage.specEditorBackButton.click();
     await expect(app.projectPage.specsEmpty).toBeVisible();
@@ -2386,7 +2386,7 @@ test.describe("Tier 2 — F2 Projects Boundary & Error Cases", () => {
       .poll(
         async () => (await app.getCalls("detect_project_github_repo")).length,
       )
-      .toBe(2);
+      .toBe(3);
     await app.projectPage.specTitleInput.fill("Frontend Bug Spec");
     await app.projectPage.specCreateButton.click();
 
@@ -3101,7 +3101,7 @@ test.describe("Tier 2 — F2 Projects Boundary & Error Cases", () => {
       .poll(
         async () => (await app.getCalls("detect_project_github_repo")).length,
       )
-      .toBe(1);
+      .toBe(2);
 
     // 3. Validation error displays alert without closing tab
     await app.projectPage.newSpecCreateButton.click();
@@ -3213,6 +3213,81 @@ test.describe("Tier 2 — F2 Projects Boundary & Error Cases", () => {
     await app.projects.openProject("klingkrunk");
     await expect(app.projectPage.pathValue).toBeVisible();
     await expect(app.projectPage.openVscodeButton).toHaveCount(0);
+  });
+
+  test("Open GitHub repository icon button opens repo URL when detected, surfaces errors, and hides when absent", async ({
+    app,
+  }) => {
+    await app.boot(
+      createPopulatedSeed({
+        githubRepoByPath: {
+          "/Users/dev/Projects/klingkrunk": ["acme", "klingkrunk"],
+        },
+      }),
+    );
+
+    await app.sidebar.openProjects();
+    await app.projects.openProject("klingkrunk");
+
+    await expect(app.projectPage.openGithubButton).toBeVisible();
+    await expect(app.projectPage.openGithubButton).toHaveAttribute(
+      "title",
+      "Open acme/klingkrunk on GitHub",
+    );
+    await expect(app.projectPage.openGithubButton).toHaveAttribute(
+      "aria-label",
+      "Open GitHub repository",
+    );
+    await expect(app.projectPage.openGithubButton).toHaveAttribute(
+      "data-variant",
+      "ghost",
+    );
+    await expect(app.projectPage.openGithubButton).toHaveAttribute(
+      "data-size",
+      "icon_sm",
+    );
+
+    const [titleBox, githubBox] = await Promise.all([
+      app.projectPage.nameValue.boundingBox(),
+      app.projectPage.openGithubButton.boundingBox(),
+    ]);
+    expect(titleBox).toBeTruthy();
+    expect(githubBox).toBeTruthy();
+    expect(githubBox.x).toBeGreaterThanOrEqual(titleBox.x + titleBox.width);
+
+    await app.projectPage.openGithubRepo();
+    await expect
+      .poll(async () => (await app.getCalls("open_external_url")).length)
+      .toBe(1);
+    expect((await app.getCalls("open_external_url"))[0].args).toEqual({
+      url: "https://github.com/acme/klingkrunk",
+    });
+    const stateAfterOpen = await app.getMockState();
+    expect(stateAfterOpen.openedExternalUrls).toContain(
+      "https://github.com/acme/klingkrunk",
+    );
+    await expect(app.projectPage.githubError).toHaveCount(0);
+
+    await app.failCommand(
+      "open_external_url",
+      "Failed to launch default browser",
+      { once: true },
+    );
+    await app.projectPage.openGithubRepo();
+    await expect(app.projectPage.githubError).toContainText(
+      "Failed to launch default browser",
+    );
+
+    // When no GitHub repository is detected, the button is hidden
+    await app.boot(
+      createPopulatedSeed({
+        githubRepoByPath: {},
+      }),
+    );
+    await app.sidebar.openProjects();
+    await app.projects.openProject("klingkrunk");
+    await expect(app.projectPage.nameValue).toBeVisible();
+    await expect(app.projectPage.openGithubButton).toHaveCount(0);
   });
 
   test("Renames a project in Settings tab, preserves directory path, handles errors, and updates all views", async ({
