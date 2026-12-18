@@ -2,14 +2,13 @@ use super::orchestrators::{
     sync_and_emit_orchestrator_for_task, sync_emit_and_spawn_next_orchestrator_subtask,
 };
 use crate::db::Workflow;
+use crate::domains::connectors::{atlassian as atlassian_mcp, github as github_mcp};
+use crate::domains::git::{self, worktree, worktree::WorktreeInfo};
 use crate::domains::projects;
+use crate::domains::pull_requests as pr_poller;
 use crate::domains::tasks::{self, ArchivedProjectTask, NewTask, Task, TaskStep};
 use crate::domains::telemetry::StepTelemetry;
-use crate::worktree::WorktreeInfo;
-use crate::{
-    DbState, HttpClientState, app, atlassian_mcp, db, git, github_mcp, orchestrator, pr_poller,
-    workflow_runner, workflow_spec, worktree,
-};
+use crate::{DbState, HttpClientState, app, db, orchestrator, workflow_runner, workflow_spec};
 use rusqlite::Connection;
 use tauri::{Emitter, Manager, State};
 
@@ -479,7 +478,10 @@ pub async fn delete_task(
     res
 }
 
-fn is_pr_status_merged_for_task(task: &Task, pr_status: Option<&db::PrStatusRecord>) -> bool {
+fn is_pr_status_merged_for_task(
+    task: &Task,
+    pr_status: Option<&pr_poller::PrStatusRecord>,
+) -> bool {
     let Some(status) = pr_status else {
         return false;
     };
@@ -497,7 +499,7 @@ fn is_pr_status_merged_for_task(task: &Task, pr_status: Option<&db::PrStatusReco
 
 fn resolve_task_pr_diff_repo(
     task: &Task,
-    pr_status: Option<&db::PrStatusRecord>,
+    pr_status: Option<&pr_poller::PrStatusRecord>,
     head_ref: Option<&str>,
 ) -> Result<(String, Option<String>), String> {
     if task
@@ -547,7 +549,7 @@ async fn get_task_pr_diff_core(
         let task = tasks::get_task(&conn, task_id)
             .map_err(|e| e.to_string())?
             .ok_or_else(|| format!("Task {task_id} not found"))?;
-        let pr_status = db::get_pr_status(&conn, task_id).map_err(|e| e.to_string())?;
+        let pr_status = pr_poller::get_pr_status(&conn, task_id).map_err(|e| e.to_string())?;
         (task, pr_status)
     };
 
@@ -905,25 +907,26 @@ mod tests {
             latest_execution_at: None,
         };
 
-        let make_pr_status = |pr_url: &str, pr_state: &str, merged: bool| db::PrStatusRecord {
-            task_id: base_task.id,
-            pr_url: pr_url.to_string(),
-            pr_state: pr_state.to_string(),
-            merged,
-            draft: false,
-            mergeable: None,
-            head_sha: None,
-            review_status: None,
-            ci_status: None,
-            requested_reviewers: Vec::new(),
-            pr_etag: None,
-            pr_last_modified: None,
-            checks_etag: None,
-            github_updated_at: None,
-            last_checked_at: None,
-            last_error: None,
-            updated_at: String::new(),
-        };
+        let make_pr_status =
+            |pr_url: &str, pr_state: &str, merged: bool| pr_poller::PrStatusRecord {
+                task_id: base_task.id,
+                pr_url: pr_url.to_string(),
+                pr_state: pr_state.to_string(),
+                merged,
+                draft: false,
+                mergeable: None,
+                head_sha: None,
+                review_status: None,
+                ci_status: None,
+                requested_reviewers: Vec::new(),
+                pr_etag: None,
+                pr_last_modified: None,
+                checks_etag: None,
+                github_updated_at: None,
+                last_checked_at: None,
+                last_error: None,
+                updated_at: String::new(),
+            };
 
         // Prefers worktree when present
         let (repo, head) = resolve_task_pr_diff_repo(&base_task, None, Some(" feat-1 ")).unwrap();
@@ -1140,9 +1143,9 @@ mod tests {
         // Rejects merged PRs when cached PR status is merged
         {
             let conn = db_state.lock("test_merged_pr").unwrap();
-            db::upsert_pr_status_cache(
+            pr_poller::upsert_pr_status_cache(
                 &conn,
-                &db::PrStatusRecord {
+                &pr_poller::PrStatusRecord {
                     task_id: task_with_pr.id,
                     pr_url: "https://github.com/acme/demo/pull/72".to_string(),
                     pr_state: PR_STATE_MERGED.to_string(),

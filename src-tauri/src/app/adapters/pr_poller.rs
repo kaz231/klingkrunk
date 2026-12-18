@@ -1,6 +1,8 @@
 use super::workflow::build_tauri_workflow_runner;
+use crate::domains::connectors::github as github_mcp;
+use crate::domains::pull_requests as pr_poller;
 use crate::domains::tasks;
-use crate::{DbState, HttpClientState, app, db, github_mcp, pr_poller};
+use crate::{DbState, HttpClientState, app};
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter, Manager, State};
 
@@ -153,19 +155,19 @@ impl TauriPrPollerRepo {
 }
 
 impl pr_poller::PrPollerRepo for TauriPrPollerRepo {
-    fn list_tracked_open_prs(&self) -> Result<Vec<db::TrackedPrTarget>, String> {
+    fn list_tracked_open_prs(&self) -> Result<Vec<pr_poller::TrackedPrTarget>, String> {
         let state = self.app.state::<DbState>();
         let conn = state.lock("TauriPrPollerRepo::list_tracked_open_prs")?;
-        db::list_tracked_open_prs(&conn).map_err(|e| e.to_string())
+        pr_poller::list_tracked_open_prs(&conn).map_err(|e| e.to_string())
     }
 
     fn upsert_pr_status_cache(
         &self,
-        record: &db::PrStatusRecord,
-    ) -> Result<db::PrStatusRecord, String> {
+        record: &pr_poller::PrStatusRecord,
+    ) -> Result<pr_poller::PrStatusRecord, String> {
         let state = self.app.state::<DbState>();
         let conn = state.lock("TauriPrPollerRepo::upsert_pr_status_cache")?;
-        db::upsert_pr_status_cache(&conn, record)
+        pr_poller::upsert_pr_status_cache(&conn, record)
     }
 
     fn get_task(&self, task_id: i64) -> Result<Option<tasks::Task>, String> {
@@ -234,12 +236,12 @@ impl pr_poller::PrPollerRepo for TauriPrPollerRepo {
         project_id: i64,
         pr_url: &'a str,
         config: &'a pr_poller::GithubApiConfig,
-    ) -> pr_poller::PollerBoxFuture<'a, Option<github_mcp::PullRequestDetails>> {
+    ) -> pr_poller::PollerBoxFuture<'a, Option<pr_poller::PullRequestDetails>> {
         let endpoints = pr_poller::github_endpoints_from_config(config);
         let pr_url_owned = pr_url.to_string();
         Box::pin(async move {
             let db_state = self.app.state::<DbState>();
-            github_mcp::get_task_pr_details_with_endpoints(
+            pr_poller::get_task_pr_details_with_endpoints(
                 http,
                 &db_state.0,
                 project_id,
@@ -255,9 +257,9 @@ impl pr_poller::PrPollerRepo for TauriPrPollerRepo {
         &'a self,
         http: &'a reqwest::Client,
         project_id: i64,
-        request: github_mcp::ActionRunSummaryRequest<'a>,
+        request: pr_poller::ActionRunSummaryRequest<'a>,
         config: &'a pr_poller::GithubApiConfig,
-    ) -> pr_poller::PollerBoxFuture<'a, Result<github_mcp::ActionRunFailureSummary, String>> {
+    ) -> pr_poller::PollerBoxFuture<'a, Result<pr_poller::ActionRunFailureSummary, String>> {
         let endpoints = pr_poller::github_endpoints_from_config(config);
         let owner = request.owner.to_string();
         let repo = request.repo.to_string();
@@ -265,11 +267,11 @@ impl pr_poller::PrPollerRepo for TauriPrPollerRepo {
         let run_status = request.run_status.to_string();
         Box::pin(async move {
             let db_state = self.app.state::<DbState>();
-            github_mcp::fetch_action_run_failure_summary_with_endpoints(
+            pr_poller::fetch_action_run_failure_summary_with_endpoints(
                 http,
                 &db_state.0,
                 project_id,
-                github_mcp::ActionRunSummaryRequest {
+                pr_poller::ActionRunSummaryRequest {
                     owner: &owner,
                     repo: &repo,
                     run_id,
@@ -339,7 +341,7 @@ pub fn get_tracked_pr_statuses(
     let _ipc_guard = crate::diagnostics::ipc_guard("get_tracked_pr_statuses");
     let records = {
         let conn = state.lock("get_tracked_pr_statuses")?;
-        db::list_pr_statuses(&conn).map_err(|e| e.to_string())?
+        pr_poller::list_pr_statuses(&conn).map_err(|e| e.to_string())?
     };
     Ok(pr_poller::hydrate_tracked_pr_statuses(&records, &poller))
 }

@@ -1,4 +1,4 @@
-use crate::db::{ConnectorRecord, upsert_connector};
+use crate::domains::connectors::repository::{ConnectorRecord, upsert_connector};
 use rusqlite::Connection;
 use std::collections::HashMap;
 use std::future::Future;
@@ -53,7 +53,7 @@ pub struct OAuthRefreshHttpRequest {
     pub headers: Vec<(&'static str, String)>,
     pub form: Vec<(String, String)>,
     #[doc(hidden)]
-    pub http_fallback: Option<crate::mcp::client::HttpFallbackTransport>,
+    pub http_fallback: Option<super::client::HttpFallbackTransport>,
 }
 
 pub fn now_epoch_secs() -> i64 {
@@ -452,7 +452,7 @@ where
     }
 
     let provider_label = record.provider.clone();
-    let resp = crate::mcp::client::send_reqwest(
+    let resp = super::client::send_reqwest(
         http,
         req.form(&req_spec.form),
         req_spec.http_fallback.as_ref(),

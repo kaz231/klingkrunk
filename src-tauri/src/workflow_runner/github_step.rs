@@ -186,8 +186,10 @@ pub(crate) fn run_github_mcp_step(
     };
 
     let (detected_owner, detected_repo) =
-        crate::github_mcp::detect_github_owner_repo(worktree_path)
-            .or_else(|| crate::github_mcp::detect_github_owner_repo(&task.project_path))
+        crate::domains::connectors::github::detect_github_owner_repo(worktree_path)
+            .or_else(|| {
+                crate::domains::connectors::github::detect_github_owner_repo(&task.project_path)
+            })
             .map(|(o, r)| (Some(o), Some(r)))
             .unwrap_or((None, None));
 

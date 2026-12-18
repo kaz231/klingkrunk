@@ -625,7 +625,7 @@ mod tests {
             let full = std::fs::read_to_string(&path).unwrap();
             let prod = strip_cfg_test_blocks(&full);
 
-            if rel != "domains/telemetry/service.rs" && rel != "pr_poller.rs" {
+            if rel != "domains/telemetry/service.rs" && rel != "domains/pull_requests/state.rs" {
                 assert!(
                     !prod.contains(".0.lock("),
                     "raw .0.lock( found in production code of {rel}"

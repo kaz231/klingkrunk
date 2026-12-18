@@ -4,8 +4,9 @@ use super::tasks::{
 };
 use crate::db::Orchestrator;
 use crate::domains::agents;
+use crate::domains::pull_requests as pr_poller;
 use crate::domains::tasks::{self, NewTask, Task};
-use crate::{DbState, app, db, git, orchestrator, pr_poller, workflow_runner};
+use crate::{DbState, app, db, git, orchestrator, workflow_runner};
 use rusqlite::Connection;
 use tauri::{Emitter, Manager, State};
 

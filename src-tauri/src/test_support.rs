@@ -60,7 +60,7 @@ pub(crate) fn tempdir() -> std::io::Result<TempDir> {
 /// Initializes a real git repository on branch `main` with an initial commit.
 pub(crate) fn init_real_git_repo(dir: &Path) {
     let run = |args: &[&str]| {
-        let out = crate::git::git_command(Some(dir))
+        let out = crate::domains::git::git_command(Some(dir))
             .args(args)
             .output()
             .unwrap();

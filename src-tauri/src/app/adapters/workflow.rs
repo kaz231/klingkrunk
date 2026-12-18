@@ -2,7 +2,12 @@ use super::approval::ApprovalBrokerState;
 use super::llm::TauriLlmCompleter;
 use super::pr_poller::TauriGithubEventSink;
 use super::terminal::TauriTerminalEventSink;
-use crate::domains::{agents::approval, issues, projects, tasks, telemetry, terminal};
+use crate::domains::connectors::{
+    atlassian as atlassian_mcp, github as github_mcp, slack as slack_mcp,
+};
+use crate::domains::{
+    agents::approval, issues, projects, pull_requests as pr_poller, tasks, telemetry, terminal,
+};
 use crate::workflow_runner::{
     ClaudeHooksPreparer, PrRefreshTrigger, PreparedWorkflowStep, ReviewExecutionQueue,
     StepLogFlusher, TaskAgentTerminalEvent, TaskPrUpdatedEvent, TaskStepLogEvent,
@@ -11,7 +16,7 @@ use crate::workflow_runner::{
     sqlite_finish_task_step_with_pending_log, sqlite_record_claude_oneshot_telemetry,
     sqlite_record_step_telemetry_and_diff, start_workflow_steps_tx,
 };
-use crate::{DbState, HttpClientState, app, github_mcp, pr_poller, slack_mcp};
+use crate::{DbState, HttpClientState, app};
 use std::path::PathBuf;
 use std::sync::{Arc, mpsc};
 use tauri::{AppHandle, Emitter, Manager};
@@ -471,11 +476,11 @@ impl WorkflowMcpBridge for TauriWorkflowMcpBridge {
         title: &str,
         body: &str,
         draft: bool,
-    ) -> Result<github_mcp::CreatePrOutcome, String> {
+    ) -> Result<pr_poller::CreatePrOutcome, String> {
         let state = self.app.state::<DbState>();
         let http_state = self.app.state::<HttpClientState>();
         let sink = TauriGithubEventSink::new(self.app.clone());
-        tauri::async_runtime::block_on(github_mcp::find_or_create_pull_request_with_sink(
+        tauri::async_runtime::block_on(pr_poller::find_or_create_pull_request_with_sink(
             &http_state.api,
             &state.0,
             project_id,
@@ -496,11 +501,11 @@ impl WorkflowMcpBridge for TauriWorkflowMcpBridge {
         owner: &str,
         repo: &str,
         pull_number: u64,
-    ) -> Result<github_mcp::GithubPullRequestMetadata, String> {
+    ) -> Result<pr_poller::GithubPullRequestMetadata, String> {
         let state = self.app.state::<DbState>();
         let http_state = self.app.state::<HttpClientState>();
         let sink = TauriGithubEventSink::new(self.app.clone());
-        tauri::async_runtime::block_on(github_mcp::fetch_pull_request_metadata_with_sink(
+        tauri::async_runtime::block_on(pr_poller::fetch_pull_request_metadata_with_sink(
             &http_state.api,
             &state.0,
             project_id,
@@ -522,7 +527,7 @@ impl WorkflowMcpBridge for TauriWorkflowMcpBridge {
         let state = self.app.state::<DbState>();
         let http_state = self.app.state::<HttpClientState>();
         let sink = TauriGithubEventSink::new(self.app.clone());
-        tauri::async_runtime::block_on(github_mcp::update_pull_request_body_with_sink(
+        tauri::async_runtime::block_on(pr_poller::update_pull_request_body_with_sink(
             &http_state.api,
             &state.0,
             project_id,
@@ -564,19 +569,19 @@ impl WorkflowMcpBridge for TauriWorkflowMcpBridge {
         let http_state = self.app.state::<HttpClientState>();
         match issues::IssueProvider::from_issue_source(issue_source)? {
             issues::IssueProvider::Jira => tauri::async_runtime::block_on(
-                crate::atlassian_mcp::update_atlassian_issue_with_endpoints(
+                atlassian_mcp::update_atlassian_issue_with_endpoints(
                     &http_state.api,
                     &state.0,
                     issue_key,
                     target_status,
                     assign_to_me,
-                    &crate::atlassian_mcp::AtlassianEndpoints::default(),
+                    &atlassian_mcp::AtlassianEndpoints::default(),
                 ),
             ),
             issues::IssueProvider::GitHub => {
                 let sink = TauriGithubEventSink::new(self.app.clone());
                 tauri::async_runtime::block_on(
-                    crate::github_mcp::update_github_issue_with_endpoints_and_sink(
+                    github_mcp::update_github_issue_with_endpoints_and_sink(
                         &http_state.api,
                         &state.0,
                         project_id,
@@ -584,7 +589,7 @@ impl WorkflowMcpBridge for TauriWorkflowMcpBridge {
                         issue_url,
                         target_status,
                         assign_to_me,
-                        &crate::github_mcp::GithubEndpoints::default(),
+                        &github_mcp::GithubEndpoints::default(),
                         Some(&sink),
                     ),
                 )

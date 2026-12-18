@@ -1,7 +1,10 @@
+use super::command::{
+    ensure_git_work_tree, git_command, is_hermetic_git_enabled, resolve_git_commit,
+    resolve_ssh_auth_sock, run_git, run_git_checked, run_git_checked_with_env,
+    validate_git_ref_input,
+};
 use serde::Serialize;
 use std::path::Path;
-use std::process::Command;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct GitInfo {
@@ -11,24 +14,13 @@ pub struct GitInfo {
 }
 
 impl GitInfo {
-    fn not_a_repo() -> Self {
+    pub(crate) fn not_a_repo() -> Self {
         Self {
             is_repo: false,
             branch: None,
             is_detached: false,
         }
     }
-}
-
-fn run_git(path: &Path, args: &[&str]) -> Option<String> {
-    let output = git_command(Some(path)).args(args).output().ok()?;
-
-    if !output.status.success() {
-        return None;
-    }
-
-    let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    if text.is_empty() { None } else { Some(text) }
 }
 
 /// Detects whether `folder_path` is inside a Git working tree and returns the current branch name.
@@ -71,259 +63,6 @@ pub fn get_head_commit(folder_path: &str) -> Option<String> {
     run_git(path, &["rev-parse", "HEAD"])
 }
 
-fn run_git_raw(path: &Path, args: &[&str]) -> Option<Vec<u8>> {
-    let output = git_command(Some(path)).args(args).output().ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    Some(output.stdout)
-}
-
-/// Captures the combined git diff (tracked changes since `base_commit` or `HEAD`, plus untracked files).
-pub fn capture_worktree_diff(folder_path: &str, base_commit: Option<&str>) -> String {
-    let path = Path::new(folder_path);
-    if !path.is_dir() {
-        return String::new();
-    }
-
-    let mut out = String::new();
-    let diff_target = base_commit
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("HEAD");
-
-    let tracked = run_git_raw(path, &["diff", "--no-color", diff_target])
-        .or_else(|| run_git_raw(path, &["diff", "--no-color"]));
-    if let Some(bytes) = tracked {
-        let text = String::from_utf8_lossy(&bytes);
-        if !text.trim().is_empty() {
-            out.push_str(&text);
-            if !out.ends_with('\n') {
-                out.push('\n');
-            }
-        }
-    }
-
-    if let Some(untracked_raw) = run_git_raw(
-        path,
-        &[
-            "-c",
-            "core.quotePath=false",
-            "ls-files",
-            "-z",
-            "--others",
-            "--exclude-standard",
-        ],
-    ) {
-        for raw_rel in untracked_raw.split(|&b| b == 0).filter(|s| !s.is_empty()) {
-            #[cfg(unix)]
-            let full = {
-                use std::os::unix::ffi::OsStrExt;
-                path.join(std::ffi::OsStr::from_bytes(raw_rel))
-            };
-            #[cfg(not(unix))]
-            let full = {
-                let Ok(s) = std::str::from_utf8(raw_rel) else {
-                    continue;
-                };
-                path.join(s)
-            };
-            let rel = String::from_utf8_lossy(raw_rel);
-            let Ok(meta) = std::fs::metadata(&full) else {
-                continue;
-            };
-            if !meta.is_file() || meta.len() > 256 * 1024 {
-                continue;
-            }
-            let Ok(bytes) = std::fs::read(&full) else {
-                continue;
-            };
-            if bytes.contains(&0) {
-                continue;
-            }
-            let content = String::from_utf8_lossy(&bytes);
-            let lines: Vec<&str> = content.lines().collect();
-            let line_count = lines.len();
-            out.push_str(&format!(
-                "diff --git a/{rel} b/{rel}\nnew file mode 100644\n--- /dev/null\n+++ b/{rel}\n@@ -0,0 +1,{line_count} @@\n"
-            ));
-            for line in lines {
-                out.push('+');
-                out.push_str(line);
-                out.push('\n');
-            }
-        }
-    }
-
-    out
-}
-
-fn augmented_git_path_env() -> String {
-    let mut dirs: Vec<std::path::PathBuf> = Vec::new();
-    if let Ok(existing) = std::env::var("PATH") {
-        for d in std::env::split_paths(&existing) {
-            if !dirs.contains(&d) {
-                dirs.push(d);
-            }
-        }
-    }
-    for extra in ["/opt/homebrew/bin", "/usr/local/bin"] {
-        let p = std::path::PathBuf::from(extra);
-        if !dirs.contains(&p) {
-            dirs.push(p);
-        }
-    }
-    std::env::join_paths(dirs)
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_default()
-}
-
-pub const HERMETIC_GIT_ENV: &str = "KLINGKRUNK_HERMETIC_GIT";
-
-static HERMETIC_GIT_PROCESS_OVERRIDE: AtomicBool = AtomicBool::new(false);
-
-/// Enables hermetic git isolation (`GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_SYSTEM=/dev/null`)
-/// for the current process without mutating environment variables.
-pub fn enable_hermetic_git_for_process() {
-    HERMETIC_GIT_PROCESS_OVERRIDE.store(true, Ordering::SeqCst);
-}
-
-pub(crate) fn parse_hermetic_git_env(raw: Option<&str>) -> bool {
-    raw.map(|v| {
-        let trimmed = v.trim();
-        !trimmed.is_empty()
-            && trimmed != "0"
-            && !trimmed.eq_ignore_ascii_case("false")
-            && !trimmed.eq_ignore_ascii_case("no")
-    })
-    .unwrap_or(false)
-}
-
-fn is_hermetic_git_enabled() -> bool {
-    cfg!(test)
-        || HERMETIC_GIT_PROCESS_OVERRIDE.load(Ordering::SeqCst)
-        || parse_hermetic_git_env(std::env::var(HERMETIC_GIT_ENV).ok().as_deref())
-}
-
-fn apply_hermetic_git_env(cmd: &mut Command) {
-    cmd.env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_SYSTEM", "/dev/null")
-        .env_remove("GIT_DIR")
-        .env_remove("GIT_WORK_TREE")
-        .env_remove("GIT_CONFIG")
-        .env_remove("GIT_CONFIG_COUNT")
-        .env_remove("GIT_CONFIG_PARAMETERS");
-}
-
-fn build_git_command(cwd: Option<&Path>, hermetic: bool) -> Command {
-    let mut cmd = Command::new("git");
-    cmd.env("PATH", augmented_git_path_env());
-    if let Some(dir) = cwd {
-        cmd.current_dir(dir);
-    }
-    if hermetic {
-        apply_hermetic_git_env(&mut cmd);
-    }
-    cmd
-}
-
-/// Builds a hermetic `git` Command isolated from host user/system git configuration.
-pub fn git_command_hermetic(cwd: Option<&Path>) -> Command {
-    build_git_command(cwd, true)
-}
-
-/// Builds a `git` Command with augmented `PATH` and hermetic test config isolation.
-pub(crate) fn git_command(cwd: Option<&Path>) -> Command {
-    build_git_command(cwd, is_hermetic_git_enabled())
-}
-
-/// Resolves an active SSH_AUTH_SOCK, falling back to standard 1Password SSH agent sockets on macOS/Linux.
-pub fn resolve_ssh_auth_sock() -> Option<String> {
-    if let Ok(sock) = std::env::var("SSH_AUTH_SOCK") {
-        let trimmed = sock.trim();
-        if !trimmed.is_empty() && Path::new(trimmed).exists() {
-            return Some(trimmed.to_string());
-        }
-    }
-    if let Some(home) = std::env::var_os("HOME").map(std::path::PathBuf::from) {
-        let candidates = [
-            home.join("Library/Group Containers/2BUA8C4S2C.com.1password/t/agent.sock"),
-            home.join(".1password/agent.sock"),
-        ];
-        for c in candidates {
-            if c.exists() {
-                return Some(c.to_string_lossy().into_owned());
-            }
-        }
-    }
-    None
-}
-
-fn format_git_command_output(
-    args: &[&str],
-    path: &Path,
-    output: &std::process::Output,
-) -> Result<String, String> {
-    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-    if output.status.success() {
-        match (stdout.is_empty(), stderr.is_empty()) {
-            (false, false) => Ok(format!("{stdout}\n{stderr}")),
-            (false, true) => Ok(stdout),
-            (true, false) => Ok(stderr),
-            (true, true) => Ok(String::new()),
-        }
-    } else {
-        let code = output
-            .status
-            .code()
-            .map(|c| c.to_string())
-            .unwrap_or_else(|| "signal".to_string());
-        let mut parts = vec![format!(
-            "`git {}` failed (exit code {code}, cwd: {})",
-            args.join(" "),
-            path.display()
-        )];
-        if !stderr.is_empty() {
-            parts.push(format!("stderr:\n{stderr}"));
-        }
-        if !stdout.is_empty() {
-            parts.push(format!("stdout:\n{stdout}"));
-        }
-        Err(parts.join("\n"))
-    }
-}
-
-fn run_git_checked_with_env(
-    path: &Path,
-    args: &[&str],
-    extra_env: &[(&str, &str)],
-) -> Result<String, String> {
-    let mut cmd = git_command(Some(path));
-    cmd.args(args);
-    for (k, v) in extra_env {
-        cmd.env(k, v);
-    }
-    if !is_hermetic_git_enabled()
-        && let Some(sock) = resolve_ssh_auth_sock()
-    {
-        cmd.env("SSH_AUTH_SOCK", sock);
-    }
-
-    let output = cmd.output().map_err(|e| {
-        format!(
-            "Failed to execute `git {}` in `{}`: {e}",
-            args.join(" "),
-            path.display()
-        )
-    })?;
-    format_git_command_output(args, path, &output)
-}
-
-fn run_git_checked(path: &Path, args: &[&str]) -> Result<String, String> {
-    run_git_checked_with_env(path, args, &[])
-}
-
 /// Stages all changes (tracked and untracked) in the worktree.
 pub fn stage_all(folder_path: &str) -> Result<(), String> {
     run_git_checked(Path::new(folder_path), &["add", "-A"]).map(|_| ())
@@ -348,21 +87,6 @@ pub fn has_staged_changes(folder_path: &str) -> Result<bool, String> {
     }
 }
 
-/// Returns `(git status --short, truncated git diff --cached)` for commit summarization.
-pub fn get_staged_status_and_diff(
-    folder_path: &str,
-    max_diff_chars: usize,
-) -> Result<(String, String), String> {
-    let path = Path::new(folder_path);
-    let status = run_git_checked(path, &["status", "--short"])?;
-    let raw_diff = run_git_raw(path, &["diff", "--cached"])
-        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
-        .unwrap_or_default();
-    let diff =
-        crate::text::truncate_with_notice(&raw_diff, max_diff_chars, "\n... [diff truncated]");
-    Ok((status, diff))
-}
-
 /// Creates a commit with the provided message.
 pub fn commit_with_message(folder_path: &str, message: &str) -> Result<String, String> {
     run_git_checked(Path::new(folder_path), &["commit", "-m", message])
@@ -371,37 +95,6 @@ pub fn commit_with_message(folder_path: &str, message: &str) -> Result<String, S
 /// Pushes current HEAD to `origin` and sets upstream tracking if needed.
 pub fn push_head_with_upstream(folder_path: &str) -> Result<String, String> {
     run_git_checked(Path::new(folder_path), &["push", "-u", "origin", "HEAD"])
-}
-
-/// Returns true if the `origin` remote URL uses SSH rather than HTTP(S).
-pub fn origin_uses_ssh(folder_path: &str) -> bool {
-    let Some(url) = run_git(Path::new(folder_path), &["remote", "get-url", "origin"]) else {
-        return false;
-    };
-    let lower = url.trim().to_lowercase();
-    !lower.starts_with("http://") && !lower.starts_with("https://") && !lower.starts_with("file://")
-}
-
-/// Checks whether the SSH agent (`ssh-add -l`) currently has unlocked identities available.
-/// Returns `Ok(true)` if keys are listed, `Ok(false)` if locked/no identities, or `Err` on spawn failure.
-pub fn check_ssh_agent_ready() -> Result<(bool, String), String> {
-    let mut cmd = Command::new("ssh-add");
-    cmd.arg("-l").env("PATH", augmented_git_path_env());
-    if let Some(sock) = resolve_ssh_auth_sock() {
-        cmd.env("SSH_AUTH_SOCK", sock);
-    }
-    let output = cmd
-        .output()
-        .map_err(|e| format!("Failed to run `ssh-add -l`: {e}"))?;
-    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-    let detail = match (stdout.is_empty(), stderr.is_empty()) {
-        (false, false) => format!("{stdout}\n{stderr}"),
-        (false, true) => stdout,
-        (true, false) => stderr,
-        (true, true) => String::new(),
-    };
-    Ok((output.status.success(), detail))
 }
 
 /// If the worktree has `.husky/` hooks that reference `.husky/_/husky.sh` (which is gitignored)
@@ -463,179 +156,6 @@ pub fn ensure_husky_worktree_support(folder_path: &str) -> Option<String> {
     } else {
         None
     }
-}
-
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
-pub struct PrTemplateInfo {
-    pub name: String,
-    pub relative_path: String,
-}
-
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
-pub struct GithubWorkflowInfo {
-    pub name: String,
-    pub relative_path: String,
-    pub filename: String,
-}
-
-fn parse_github_workflow_name(yaml_content: &str) -> Option<String> {
-    for raw_line in yaml_content.lines() {
-        let trimmed_end = raw_line.trim_end();
-        if trimmed_end.is_empty()
-            || trimmed_end == "---"
-            || trimmed_end.starts_with('#')
-            || trimmed_end.starts_with(char::is_whitespace)
-        {
-            continue;
-        }
-        let Some(rest) = trimmed_end.strip_prefix("name:") else {
-            continue;
-        };
-        let mut value = rest.trim();
-        if value.is_empty() || value.starts_with('#') {
-            return None;
-        }
-        if let Some(quoted) = value.strip_prefix('"') {
-            if let Some(end_idx) = quoted.find('"') {
-                value = &quoted[..end_idx];
-            } else {
-                value = quoted;
-            }
-        } else if let Some(quoted) = value.strip_prefix('\'') {
-            if let Some(end_idx) = quoted.find('\'') {
-                value = &quoted[..end_idx];
-            } else {
-                value = quoted;
-            }
-        } else if let Some((before_comment, _)) = value.split_once(" #") {
-            value = before_comment.trim();
-        }
-        let cleaned = value.trim();
-        if !cleaned.is_empty() {
-            return Some(cleaned.to_string());
-        }
-    }
-    None
-}
-
-/// Scans `.github/workflows` in `repo_path` and returns selectable GitHub Actions workflow files.
-pub fn list_github_workflows(repo_path: &str) -> Vec<GithubWorkflowInfo> {
-    let workflows_dir = Path::new(repo_path).join(".github/workflows");
-    let Ok(entries) = std::fs::read_dir(&workflows_dir) else {
-        return Vec::new();
-    };
-    let mut files: Vec<String> = entries
-        .filter_map(|e| e.ok())
-        .filter(|e| e.path().is_file())
-        .filter_map(|e| {
-            let fname = e.file_name().to_string_lossy().into_owned();
-            let lower = fname.to_lowercase();
-            if lower.ends_with(".yml") || lower.ends_with(".yaml") {
-                Some(fname)
-            } else {
-                None
-            }
-        })
-        .collect();
-    files.sort_by_key(|f| f.to_lowercase());
-
-    files
-        .into_iter()
-        .map(|filename| {
-            let relative_path = format!(".github/workflows/{filename}");
-            let parsed_name = std::fs::read_to_string(workflows_dir.join(&filename))
-                .ok()
-                .and_then(|content| parse_github_workflow_name(&content));
-            GithubWorkflowInfo {
-                name: parsed_name.unwrap_or_else(|| filename.clone()),
-                relative_path,
-                filename,
-            }
-        })
-        .collect()
-}
-
-/// Scans standard GitHub PR template locations in `repo_path` and returns found templates.
-pub fn list_pr_templates(repo_path: &str) -> Vec<PrTemplateInfo> {
-    let root = Path::new(repo_path);
-    if !root.is_dir() {
-        return Vec::new();
-    }
-
-    let mut results = Vec::new();
-    let mut seen = std::collections::HashSet::new();
-
-    let single_candidates = [
-        ".github/pull_request_template.md",
-        ".github/PULL_REQUEST_TEMPLATE.md",
-        "docs/pull_request_template.md",
-        "docs/PULL_REQUEST_TEMPLATE.md",
-        "pull_request_template.md",
-        "PULL_REQUEST_TEMPLATE.md",
-    ];
-    for rel in single_candidates {
-        let full = root.join(rel);
-        if full.is_file() {
-            let key = rel.to_lowercase();
-            if seen.insert(key) {
-                results.push(PrTemplateInfo {
-                    name: rel.to_string(),
-                    relative_path: rel.to_string(),
-                });
-            }
-        }
-    }
-
-    let dir_candidates = [
-        ".github/PULL_REQUEST_TEMPLATE",
-        "docs/PULL_REQUEST_TEMPLATE",
-    ];
-    for dir_rel in dir_candidates {
-        let dir_path = root.join(dir_rel);
-        if let Ok(entries) = std::fs::read_dir(&dir_path) {
-            let mut files: Vec<String> = entries
-                .filter_map(|e| e.ok())
-                .filter(|e| e.path().is_file())
-                .filter_map(|e| {
-                    let fname = e.file_name().to_string_lossy().into_owned();
-                    if fname.to_lowercase().ends_with(".md") {
-                        Some(format!("{dir_rel}/{fname}"))
-                    } else {
-                        None
-                    }
-                })
-                .collect();
-            files.sort();
-            for rel in files {
-                let key = rel.to_lowercase();
-                if seen.insert(key) {
-                    let display = rel.rsplit('/').next().unwrap_or(&rel).to_string();
-                    results.push(PrTemplateInfo {
-                        name: format!("{display} ({dir_rel})"),
-                        relative_path: rel,
-                    });
-                }
-            }
-        }
-    }
-
-    results
-}
-
-/// Reads a PR template file relative to `repo_path`, guarding against path traversal.
-pub fn read_pr_template(repo_path: &str, relative_path: &str) -> Result<String, String> {
-    let root = Path::new(repo_path)
-        .canonicalize()
-        .map_err(|e| format!("Invalid repository path: {e}"))?;
-    let target = root
-        .join(relative_path)
-        .canonicalize()
-        .map_err(|e| format!("PR template '{relative_path}' not found: {e}"))?;
-    if !target.starts_with(&root) {
-        return Err("PR template path must be inside the repository".to_string());
-    }
-    std::fs::read_to_string(&target)
-        .map_err(|e| format!("Failed to read PR template '{relative_path}': {e}"))
 }
 
 /// Returns true if `branch` exists on `origin` remote.
@@ -726,7 +246,7 @@ pub fn ensure_branch_pushed_without_unpushed_commits(
     ))
 }
 
-fn resolve_base_branch_candidates(path: &Path, base_branch: &str) -> Vec<String> {
+pub(crate) fn resolve_base_branch_candidates(path: &Path, base_branch: &str) -> Vec<String> {
     let mut candidates = vec![base_branch.to_string()];
 
     if base_branch == "main" || base_branch == "master" {
@@ -755,108 +275,6 @@ fn resolve_base_branch_candidates(path: &Path, base_branch: &str) -> Vec<String>
     candidates
 }
 
-/// Resolves the effective base branch (falling back from `main` <-> `master` or `origin/HEAD` when using default)
-/// and returns `(resolved_base_branch, commit_log_since_base)`.
-pub fn get_commit_log_since_base(
-    folder_path: &str,
-    base_branch: &str,
-    max_chars: usize,
-) -> Result<(String, String), String> {
-    let path = Path::new(folder_path);
-    let candidates = resolve_base_branch_candidates(path, base_branch);
-
-    let mut last_err = String::new();
-    for cand in &candidates {
-        for rev in [cand.clone(), format!("origin/{cand}")] {
-            let range = format!("{rev}..HEAD");
-            match run_git_checked(path, &["log", &range, "--pretty=format:%h %s%n%b"]) {
-                Ok(raw) => {
-                    let log = crate::text::truncate_with_notice(
-                        raw.trim(),
-                        max_chars,
-                        "\n... [commit log truncated]",
-                    );
-                    return Ok((cand.clone(), log));
-                }
-                Err(err) => {
-                    last_err = err;
-                }
-            }
-        }
-    }
-
-    Err(format!(
-        "Failed to read git log against candidate base branches ({}): {last_err}",
-        candidates.join(", ")
-    ))
-}
-
-/// Resolves the effective base branch and returns `(resolved_base_branch, branch_diff_since_base)`.
-/// Includes `git diff --stat` followed by the unified diff (truncated to `max_chars`).
-pub fn get_diff_since_base(
-    folder_path: &str,
-    base_branch: &str,
-    max_chars: usize,
-) -> Result<(String, String), String> {
-    let path = Path::new(folder_path);
-    let candidates = resolve_base_branch_candidates(path, base_branch);
-
-    let mut last_err = String::new();
-    for cand in &candidates {
-        for rev in [cand.clone(), format!("origin/{cand}")] {
-            let triple_dot = format!("{rev}...HEAD");
-            let double_dot = format!("{rev}..HEAD");
-            let range = if git_command(Some(path))
-                .args(["rev-parse", "--verify", "--quiet", &rev])
-                .output()
-                .is_ok_and(|o| o.status.success())
-            {
-                if git_command(Some(path))
-                    .args(["merge-base", &rev, "HEAD"])
-                    .output()
-                    .is_ok_and(|o| o.status.success())
-                {
-                    triple_dot
-                } else {
-                    double_dot
-                }
-            } else {
-                continue;
-            };
-
-            match (
-                run_git_checked(path, &["diff", "--stat", &range]),
-                run_git_checked(path, &["diff", &range]),
-            ) {
-                (Ok(stat), Ok(diff)) => {
-                    let stat_trimmed = stat.trim();
-                    let diff_trimmed = diff.trim();
-                    let combined = match (stat_trimmed.is_empty(), diff_trimmed.is_empty()) {
-                        (true, true) => String::new(),
-                        (false, true) => stat_trimmed.to_string(),
-                        (true, false) => diff_trimmed.to_string(),
-                        (false, false) => format!("{stat_trimmed}\n\n{diff_trimmed}"),
-                    };
-                    let out = crate::text::truncate_with_notice(
-                        &combined,
-                        max_chars,
-                        "\n... [diff truncated]",
-                    );
-                    return Ok((cand.clone(), out));
-                }
-                (Err(err), _) | (_, Err(err)) => {
-                    last_err = err;
-                }
-            }
-        }
-    }
-
-    Err(format!(
-        "Failed to read git diff against candidate base branches ({}): {last_err}",
-        candidates.join(", ")
-    ))
-}
-
 fn sort_branch_names(branches: &mut [String]) {
     branches.sort_by(|a, b| {
         let rank = |s: &str| match s {
@@ -866,26 +284,6 @@ fn sort_branch_names(branches: &mut [String]) {
         };
         rank(a).cmp(&rank(b)).then_with(|| a.cmp(b))
     });
-}
-
-fn ensure_git_work_tree(repo_path: &str) -> Result<&Path, String> {
-    let path = Path::new(repo_path);
-    if !path.is_dir() {
-        return Err(format!(
-            "Repository directory does not exist: {}",
-            path.display()
-        ));
-    }
-    let inside = run_git(path, &["rev-parse", "--is-inside-work-tree"])
-        .map(|s| s == "true")
-        .unwrap_or(false);
-    if !inside {
-        return Err(format!(
-            "Directory is not a git repository: {}",
-            path.display()
-        ));
-    }
-    Ok(path)
 }
 
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
@@ -1226,26 +624,10 @@ pub fn list_remote_branches(repo_path: &str) -> Vec<String> {
     branches
 }
 
-fn validate_git_ref_input(raw: &str, label: &str) -> Result<String, String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Err(format!("{label} cannot be empty"));
-    }
-    if trimmed.starts_with('-')
-        || trimmed.contains("..")
-        || trimmed.chars().any(|c| c.is_whitespace() || c.is_control())
-    {
-        return Err(format!("Invalid {label}: {trimmed}"));
-    }
-    Ok(trimmed.to_string())
-}
-
-fn resolve_git_commit(path: &Path, candidate: &str) -> Option<String> {
-    let target = format!("{candidate}^{{commit}}");
-    run_git(path, &["rev-parse", "--verify", "--quiet", &target])
-}
-
-fn resolve_pr_base_commit(path: &Path, base_ref: Option<&str>) -> Result<String, String> {
+pub(crate) fn resolve_pr_base_commit(
+    path: &Path,
+    base_ref: Option<&str>,
+) -> Result<String, String> {
     if let Some(raw) = base_ref.map(str::trim).filter(|s| !s.is_empty()) {
         let valid = validate_git_ref_input(raw, "base branch")?;
         let mut candidates = Vec::new();
@@ -1294,7 +676,10 @@ fn resolve_pr_base_commit(path: &Path, base_ref: Option<&str>) -> Result<String,
         })
 }
 
-fn resolve_pr_head_commit(path: &Path, head_ref: Option<&str>) -> Result<String, String> {
+pub(crate) fn resolve_pr_head_commit(
+    path: &Path,
+    head_ref: Option<&str>,
+) -> Result<String, String> {
     if let Some(raw) = head_ref.map(str::trim).filter(|s| !s.is_empty()) {
         let valid = validate_git_ref_input(raw, "head branch")?;
         let mut candidates = vec![valid.clone()];
@@ -1309,54 +694,6 @@ fn resolve_pr_head_commit(path: &Path, head_ref: Option<&str>) -> Result<String,
 
     resolve_git_commit(path, "HEAD")
         .ok_or_else(|| "Could not resolve HEAD commit in repository".to_string())
-}
-
-/// Returns the unified `git diff` for a pull request (`base...head`) inside `folder_path`.
-pub fn get_pr_diff(
-    folder_path: &str,
-    base_ref: Option<&str>,
-    head_ref: Option<&str>,
-) -> Result<String, String> {
-    let path = Path::new(folder_path);
-    if !path.is_dir() {
-        return Err(format!(
-            "Repository directory does not exist: {folder_path}"
-        ));
-    }
-
-    let is_inside_work_tree = run_git(path, &["rev-parse", "--is-inside-work-tree"])
-        .map(|s| s == "true")
-        .unwrap_or(false);
-    if !is_inside_work_tree {
-        return Err(format!("Path is not a git repository: {folder_path}"));
-    }
-
-    let base_sha = resolve_pr_base_commit(path, base_ref)?;
-    let head_sha = resolve_pr_head_commit(path, head_ref)?;
-    let range = format!("{base_sha}...{head_sha}");
-
-    let output = git_command(Some(path))
-        .args([
-            "-c",
-            "core.quotePath=false",
-            "diff",
-            "--no-color",
-            "--no-ext-diff",
-            &range,
-        ])
-        .output()
-        .map_err(|e| format!("Failed to execute `git diff` in `{folder_path}`: {e}"))?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        return Err(if stderr.is_empty() {
-            format!("`git diff` failed for range {range}")
-        } else {
-            format!("`git diff` failed: {stderr}")
-        });
-    }
-
-    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1527,38 +864,13 @@ mod tests {
         );
     }
 
-    #[test]
-    fn test_git_command_isolates_config_in_tests() {
-        let dir = crate::test_support::tempdir().unwrap();
-        let cmd = git_command(Some(dir.path()));
-        assert_eq!(cmd.get_current_dir(), Some(dir.path()));
-        let envs: std::collections::HashMap<_, _> = cmd
-            .get_envs()
-            .map(|(k, v)| {
-                (
-                    k.to_string_lossy().into_owned(),
-                    v.map(|s| s.to_string_lossy().into_owned()),
-                )
-            })
-            .collect();
-        assert_eq!(
-            envs.get("GIT_CONFIG_GLOBAL").and_then(|v| v.as_deref()),
-            Some("/dev/null")
-        );
-        assert_eq!(
-            envs.get("GIT_CONFIG_SYSTEM").and_then(|v| v.as_deref()),
-            Some("/dev/null")
-        );
-        assert!(
-            envs.get("PATH")
-                .and_then(|v| v.as_deref())
-                .is_some_and(|p| !p.is_empty())
-        );
-        assert_eq!(envs.get("GIT_DIR"), Some(&None));
-        assert_eq!(envs.get("GIT_WORK_TREE"), Some(&None));
-        assert_eq!(envs.get("GIT_CONFIG"), Some(&None));
-        assert_eq!(envs.get("GIT_CONFIG_COUNT"), Some(&None));
-        assert_eq!(envs.get("GIT_CONFIG_PARAMETERS"), Some(&None));
+    fn init_repo_with_commit(dir: &Path, branch: &str) {
+        git(dir, &["init", "-b", branch]);
+        git(dir, &["config", "user.email", "test@example.com"]);
+        git(dir, &["config", "user.name", "Test User"]);
+        fs::write(dir.join("README.md"), "# Test\n").unwrap();
+        git(dir, &["add", "README.md"]);
+        git(dir, &["commit", "-m", "initial commit"]);
     }
 
     #[test]
@@ -1614,177 +926,6 @@ mod tests {
     }
 
     #[test]
-    fn test_capture_worktree_diff_tracked_and_untracked() {
-        let tmp = crate::test_support::tempdir().unwrap();
-        let repo = tmp.path();
-        git(repo, &["init", "-b", "main"]);
-        git(repo, &["config", "user.email", "test@example.com"]);
-        git(repo, &["config", "user.name", "Test User"]);
-
-        fs::write(repo.join("README.md"), "# Initial\n").unwrap();
-        git(repo, &["add", "README.md"]);
-        git(repo, &["commit", "-m", "initial"]);
-
-        let base_sha = get_head_commit(repo.to_str().unwrap()).unwrap();
-
-        // Modify tracked file and commit, plus add an untracked file
-        fs::write(repo.join("README.md"), "# Updated\n").unwrap();
-        git(repo, &["add", "README.md"]);
-        git(repo, &["commit", "-m", "update readme"]);
-        fs::write(repo.join("new_file.txt"), "hello\nworld\n").unwrap();
-
-        let diff = capture_worktree_diff(repo.to_str().unwrap(), Some(&base_sha));
-        assert!(diff.contains("diff --git a/README.md b/README.md"));
-        assert!(diff.contains("-# Initial"));
-        assert!(diff.contains("+# Updated"));
-        assert!(diff.contains("diff --git a/new_file.txt b/new_file.txt"));
-        assert!(diff.contains("new file mode 100644"));
-        assert!(diff.contains("+hello"));
-    }
-
-    #[test]
-    fn test_capture_worktree_diff_includes_untracked_non_ascii_with_quotepath_true() {
-        let tmp = crate::test_support::tempdir().unwrap();
-        let repo = tmp.path();
-        git(repo, &["init", "-b", "main"]);
-        git(repo, &["config", "user.email", "test@example.com"]);
-        git(repo, &["config", "user.name", "Test User"]);
-        git(repo, &["config", "core.quotePath", "true"]);
-
-        fs::write(repo.join("README.md"), "# Initial\n").unwrap();
-        git(repo, &["add", "README.md"]);
-        git(repo, &["commit", "-m", "initial"]);
-
-        fs::write(repo.join("café.txt"), "secret-non-ascii-content\n").unwrap();
-
-        let diff = capture_worktree_diff(repo.to_str().unwrap(), None);
-        assert!(
-            diff.contains("café.txt"),
-            "diff should contain unquoted non-ASCII filename, got:\n{diff}"
-        );
-        assert!(
-            diff.contains("+secret-non-ascii-content"),
-            "diff should contain content of untracked non-ASCII file, got:\n{diff}"
-        );
-    }
-
-    #[test]
-    fn test_stage_and_commit_helpers() {
-        let tmp = crate::test_support::tempdir().unwrap();
-        let dir = tmp.path();
-        git(dir, &["init", "-b", "main"]);
-        git(dir, &["config", "user.email", "test@example.com"]);
-        git(dir, &["config", "user.name", "Test User"]);
-
-        let path_str = dir.to_str().unwrap();
-        stage_all(path_str).unwrap();
-        assert!(!has_staged_changes(path_str).unwrap());
-
-        fs::write(dir.join("hello.txt"), "hello world\n").unwrap();
-        stage_all(path_str).unwrap();
-        assert!(has_staged_changes(path_str).unwrap());
-
-        let (status, diff) = get_staged_status_and_diff(path_str, 500).unwrap();
-        assert!(status.contains("hello.txt"));
-        assert!(diff.contains("hello world"));
-
-        commit_with_message(path_str, "PROJ-1: add hello.txt").unwrap();
-        assert!(!has_staged_changes(path_str).unwrap());
-    }
-
-    #[test]
-    fn test_list_and_read_pr_templates() {
-        let tmp = crate::test_support::tempdir().unwrap();
-        let dir = tmp.path();
-        let path_str = dir.to_str().unwrap();
-
-        assert!(list_pr_templates(path_str).is_empty());
-
-        fs::create_dir_all(dir.join(".github/PULL_REQUEST_TEMPLATE")).unwrap();
-        fs::write(
-            dir.join(".github/pull_request_template.md"),
-            "## Default PR\n",
-        )
-        .unwrap();
-        fs::write(
-            dir.join(".github/PULL_REQUEST_TEMPLATE/bugfix.md"),
-            "## Bugfix\n",
-        )
-        .unwrap();
-        fs::write(
-            dir.join(".github/PULL_REQUEST_TEMPLATE/feature.md"),
-            "## Feature\n",
-        )
-        .unwrap();
-
-        let templates = list_pr_templates(path_str);
-        let paths: Vec<&str> = templates.iter().map(|t| t.relative_path.as_str()).collect();
-        assert_eq!(
-            paths,
-            vec![
-                ".github/pull_request_template.md",
-                ".github/PULL_REQUEST_TEMPLATE/bugfix.md",
-                ".github/PULL_REQUEST_TEMPLATE/feature.md",
-            ]
-        );
-
-        let content =
-            read_pr_template(path_str, ".github/PULL_REQUEST_TEMPLATE/bugfix.md").unwrap();
-        assert_eq!(content, "## Bugfix\n");
-
-        assert!(read_pr_template(path_str, "../etc/passwd").is_err());
-    }
-
-    #[test]
-    fn test_list_github_workflows_scans_yml_and_yaml_with_name_fallback() {
-        let tmp = crate::test_support::tempdir().unwrap();
-        let dir = tmp.path();
-        let path_str = dir.to_str().unwrap();
-
-        assert!(list_github_workflows(path_str).is_empty());
-
-        fs::create_dir_all(dir.join(".github/workflows")).unwrap();
-        fs::write(
-            dir.join(".github/workflows/ci.yml"),
-            "---\n# CI pipeline\nname: \"CI Tests\" # inline comment\non: [push, pull_request]\njobs:\n  test:\n    name: Unit Tests\n",
-        )
-        .unwrap();
-        fs::write(
-            dir.join(".github/workflows/deploy.yaml"),
-            "on: [workflow_dispatch]\nname: 'Deploy Preview'\njobs: {}\n",
-        )
-        .unwrap();
-        fs::write(
-            dir.join(".github/workflows/lint.yml"),
-            "on: [pull_request]\njobs:\n  lint:\n    name: ESLint\n",
-        )
-        .unwrap();
-        fs::write(dir.join(".github/workflows/README.md"), "ignore me").unwrap();
-
-        let workflows = list_github_workflows(path_str);
-        assert_eq!(
-            workflows,
-            vec![
-                GithubWorkflowInfo {
-                    name: "CI Tests".to_string(),
-                    relative_path: ".github/workflows/ci.yml".to_string(),
-                    filename: "ci.yml".to_string(),
-                },
-                GithubWorkflowInfo {
-                    name: "Deploy Preview".to_string(),
-                    relative_path: ".github/workflows/deploy.yaml".to_string(),
-                    filename: "deploy.yaml".to_string(),
-                },
-                GithubWorkflowInfo {
-                    name: "lint.yml".to_string(),
-                    relative_path: ".github/workflows/lint.yml".to_string(),
-                    filename: "lint.yml".to_string(),
-                },
-            ]
-        );
-    }
-
-    #[test]
     fn test_list_remote_branches_sorts_main_then_master() {
         let tmp = crate::test_support::tempdir().unwrap();
         let dir = tmp.path();
@@ -1811,67 +952,6 @@ mod tests {
 
         let branches = list_remote_branches(dir.to_str().unwrap());
         assert_eq!(branches, vec!["main", "master", "alpha", "develop"]);
-    }
-
-    #[test]
-    fn test_git_command_hermetic_and_env_toggle() {
-        assert!(!parse_hermetic_git_env(None));
-        assert!(!parse_hermetic_git_env(Some("")));
-        assert!(!parse_hermetic_git_env(Some("  ")));
-        assert!(!parse_hermetic_git_env(Some("0")));
-        assert!(!parse_hermetic_git_env(Some("false")));
-        assert!(!parse_hermetic_git_env(Some("NO")));
-        assert!(parse_hermetic_git_env(Some("1")));
-        assert!(parse_hermetic_git_env(Some(" true ")));
-        assert!(parse_hermetic_git_env(Some("yes")));
-
-        let dir = crate::test_support::tempdir().unwrap();
-        let cmd = git_command_hermetic(Some(dir.path()));
-        assert_eq!(cmd.get_current_dir(), Some(dir.path()));
-        let envs: std::collections::HashMap<_, _> = cmd
-            .get_envs()
-            .map(|(k, v)| {
-                (
-                    k.to_string_lossy().into_owned(),
-                    v.map(|s| s.to_string_lossy().into_owned()),
-                )
-            })
-            .collect();
-        assert_eq!(
-            envs.get("GIT_CONFIG_GLOBAL").and_then(|v| v.as_deref()),
-            Some("/dev/null")
-        );
-        assert_eq!(
-            envs.get("GIT_CONFIG_SYSTEM").and_then(|v| v.as_deref()),
-            Some("/dev/null")
-        );
-        assert_eq!(envs.get("GIT_DIR"), Some(&None));
-        assert_eq!(envs.get("GIT_WORK_TREE"), Some(&None));
-        assert_eq!(envs.get("GIT_CONFIG"), Some(&None));
-        assert_eq!(envs.get("GIT_CONFIG_COUNT"), Some(&None));
-        assert_eq!(envs.get("GIT_CONFIG_PARAMETERS"), Some(&None));
-
-        let non_hermetic = build_git_command(None, false);
-        let non_hermetic_envs: std::collections::HashMap<_, _> = non_hermetic
-            .get_envs()
-            .map(|(k, v)| {
-                (
-                    k.to_string_lossy().into_owned(),
-                    v.map(|s| s.to_string_lossy().into_owned()),
-                )
-            })
-            .collect();
-        assert!(!non_hermetic_envs.contains_key("GIT_CONFIG_GLOBAL"));
-        assert!(!non_hermetic_envs.contains_key("GIT_CONFIG_SYSTEM"));
-    }
-
-    fn init_repo_with_commit(dir: &Path, branch: &str) {
-        git(dir, &["init", "-b", branch]);
-        git(dir, &["config", "user.email", "test@example.com"]);
-        git(dir, &["config", "user.name", "Test User"]);
-        fs::write(dir.join("README.md"), "# Test\n").unwrap();
-        git(dir, &["add", "README.md"]);
-        git(dir, &["commit", "-m", "initial commit"]);
     }
 
     #[test]
@@ -2187,240 +1267,6 @@ mod tests {
         // Error case: non-repo / missing dir
         assert!(pull_current_branch(base.to_str().unwrap()).is_err());
         assert!(pull_current_branch(base.join("missing").to_str().unwrap()).is_err());
-    }
-
-    #[test]
-    fn test_ensure_branch_pushed_without_unpushed_commits_and_diff_since_base() {
-        let tmp = crate::test_support::tempdir().unwrap();
-        let bare = tmp.path().join("origin.git");
-        let work = tmp.path().join("work");
-        fs::create_dir_all(&bare).unwrap();
-        fs::create_dir_all(&work).unwrap();
-
-        git(&bare, &["init", "--bare", "-b", "main"]);
-        git(&work, &["init", "-b", "main"]);
-        git(&work, &["config", "user.email", "test@example.com"]);
-        git(&work, &["config", "user.name", "Test User"]);
-        let remote_url = format!("file://{}", bare.display());
-        git(&work, &["remote", "add", "origin", &remote_url]);
-
-        fs::write(work.join("README.md"), "# Init\n").unwrap();
-        git(&work, &["add", "README.md"]);
-        git(&work, &["commit", "-m", "init"]);
-        git(&work, &["push", "-u", "origin", "main"]);
-
-        git(&work, &["checkout", "-b", "feat/pr-update"]);
-        fs::write(work.join("feature.rs"), "pub fn run() {}\n").unwrap();
-        git(&work, &["add", "feature.rs"]);
-        git(&work, &["commit", "-m", "feat: initial feature"]);
-
-        let work_str = work.to_str().unwrap();
-
-        // Not pushed to origin yet -> fails clearly
-        let not_pushed_err =
-            ensure_branch_pushed_without_unpushed_commits(work_str, "feat/pr-update").unwrap_err();
-        assert!(not_pushed_err.contains("not pushed to origin yet"));
-
-        // Push branch -> succeeds
-        git(&work, &["push", "-u", "origin", "feat/pr-update"]);
-        ensure_branch_pushed_without_unpushed_commits(work_str, "feat/pr-update").unwrap();
-
-        // Create local unpushed commit -> fails clearly with count
-        fs::write(work.join("feature.rs"), "pub fn run() -> i32 { 42 }\n").unwrap();
-        git(&work, &["add", "feature.rs"]);
-        git(&work, &["commit", "-m", "fix: return 42"]);
-        let unpushed_err =
-            ensure_branch_pushed_without_unpushed_commits(work_str, "feat/pr-update").unwrap_err();
-        assert!(unpushed_err.contains("1 unpushed commit(s)"));
-
-        // Push again -> succeeds
-        git(&work, &["push", "origin", "feat/pr-update"]);
-        ensure_branch_pushed_without_unpushed_commits(work_str, "feat/pr-update").unwrap();
-
-        // Verify commit log and diff since base
-        let (resolved_base, log) = get_commit_log_since_base(work_str, "main", 4000).unwrap();
-        assert_eq!(resolved_base, "main");
-        assert!(log.contains("feat: initial feature"));
-        assert!(log.contains("fix: return 42"));
-
-        let (diff_base, diff) = get_diff_since_base(work_str, "main", 4000).unwrap();
-        assert_eq!(diff_base, "main");
-        assert!(diff.contains("feature.rs"));
-        assert!(diff.contains("+pub fn run() -> i32 { 42 }"));
-    }
-
-    #[test]
-    fn test_get_pr_diff_returns_unified_diff_and_resolves_remote_and_default_base() {
-        let tmp = crate::test_support::tempdir().unwrap();
-        let dir = tmp.path();
-        let path_str = dir.to_str().unwrap();
-        git(dir, &["init", "-b", "main"]);
-        git(dir, &["config", "user.email", "test@example.com"]);
-        git(dir, &["config", "user.name", "Test User"]);
-
-        fs::write(
-            dir.join("app.rs"),
-            "fn main() {\n    println!(\"v1\");\n}\n",
-        )
-        .unwrap();
-        git(dir, &["add", "app.rs"]);
-        git(dir, &["commit", "-m", "init"]);
-        let base_sha = get_head_commit(path_str).unwrap();
-
-        // Create remote ref origin/main so origin/<base> resolution is also covered
-        git(dir, &["update-ref", "refs/remotes/origin/main", &base_sha]);
-
-        git(dir, &["checkout", "-b", "feat/pr-diff"]);
-        fs::write(
-            dir.join("app.rs"),
-            "fn main() {\n    println!(\"v2\");\n}\n",
-        )
-        .unwrap();
-        fs::write(dir.join("extra.txt"), "added line\n").unwrap();
-        git(dir, &["add", "app.rs", "extra.txt"]);
-        git(dir, &["commit", "-m", "feature commit"]);
-
-        // Explicit base and head
-        let diff = get_pr_diff(path_str, Some("main"), Some("feat/pr-diff")).unwrap();
-        assert!(diff.contains("diff --git a/app.rs b/app.rs"));
-        assert!(diff.contains("-    println!(\"v1\");"));
-        assert!(diff.contains("+    println!(\"v2\");"));
-        assert!(diff.contains("diff --git a/extra.txt b/extra.txt"));
-        assert!(diff.contains("+added line"));
-
-        // Default base (None) and HEAD (None)
-        let default_diff = get_pr_diff(path_str, None, None).unwrap();
-        assert_eq!(default_diff, diff);
-
-        // Origin-prefixed base_ref
-        let origin_diff = get_pr_diff(path_str, Some("origin/main"), None).unwrap();
-        assert_eq!(origin_diff, diff);
-
-        // Three-dot merge-base ignores unrelated commits added directly to main after branch point
-        git(dir, &["checkout", "main"]);
-        fs::write(dir.join("main_only.txt"), "main only\n").unwrap();
-        git(dir, &["add", "main_only.txt"]);
-        git(dir, &["commit", "-m", "main advance"]);
-        let advanced_main = get_head_commit(path_str).unwrap();
-        git(
-            dir,
-            &["update-ref", "refs/remotes/origin/main", &advanced_main],
-        );
-
-        let three_dot_diff = get_pr_diff(path_str, Some("main"), Some("feat/pr-diff")).unwrap();
-        assert!(!three_dot_diff.contains("main_only.txt"));
-        assert!(three_dot_diff.contains("extra.txt"));
-    }
-
-    #[test]
-    fn test_get_pr_diff_reflects_new_commits_in_real_time_and_resolves_origin_head() {
-        let tmp = crate::test_support::tempdir().unwrap();
-        let dir = tmp.path();
-        let path_str = dir.to_str().unwrap();
-        git(dir, &["init", "-b", "develop"]);
-        git(dir, &["config", "user.email", "test@example.com"]);
-        git(dir, &["config", "user.name", "Test User"]);
-
-        fs::write(dir.join("base.txt"), "base v1\n").unwrap();
-        git(dir, &["add", "base.txt"]);
-        git(dir, &["commit", "-m", "base init"]);
-        let base_sha = get_head_commit(path_str).unwrap();
-        git(
-            dir,
-            &["update-ref", "refs/remotes/origin/develop", &base_sha],
-        );
-        git(
-            dir,
-            &[
-                "symbolic-ref",
-                "refs/remotes/origin/HEAD",
-                "refs/remotes/origin/develop",
-            ],
-        );
-
-        git(dir, &["checkout", "-b", "feat/realtime"]);
-        fs::write(dir.join("part1.txt"), "one\n").unwrap();
-        git(dir, &["add", "part1.txt"]);
-        git(dir, &["commit", "-m", "part 1"]);
-
-        let first_diff = get_pr_diff(path_str, None, None).unwrap();
-        assert!(first_diff.contains("part1.txt"));
-        assert!(!first_diff.contains("part2.txt"));
-
-        // Additional commit on feature branch appears immediately on next get_pr_diff call.
-        fs::write(dir.join("part2.txt"), "two\n").unwrap();
-        git(dir, &["add", "part2.txt"]);
-        git(dir, &["commit", "-m", "part 2"]);
-
-        let second_diff = get_pr_diff(path_str, None, Some("feat/realtime")).unwrap();
-        assert!(second_diff.contains("part1.txt"));
-        assert!(second_diff.contains("part2.txt"));
-        assert!(second_diff.contains("+two"));
-    }
-
-    #[test]
-    fn test_get_pr_diff_empty_when_no_changes() {
-        let tmp = crate::test_support::tempdir().unwrap();
-        let dir = tmp.path();
-        let path_str = dir.to_str().unwrap();
-        git(dir, &["init", "-b", "main"]);
-        git(dir, &["config", "user.email", "test@example.com"]);
-        git(dir, &["config", "user.name", "Test User"]);
-
-        fs::write(dir.join("README.md"), "# Same\n").unwrap();
-        git(dir, &["add", "README.md"]);
-        git(dir, &["commit", "-m", "init"]);
-
-        git(dir, &["checkout", "-b", "feat/no-changes"]);
-        let diff = get_pr_diff(path_str, Some("main"), Some("feat/no-changes")).unwrap();
-        assert!(diff.is_empty());
-    }
-
-    #[test]
-    fn test_get_pr_diff_error_paths() {
-        let tmp = crate::test_support::tempdir().unwrap();
-        let base = tmp.path();
-
-        // Non-existent directory
-        let missing = base.join("missing");
-        let missing_err = get_pr_diff(missing.to_str().unwrap(), None, None).unwrap_err();
-        assert!(missing_err.contains("does not exist"));
-
-        // Non-git directory
-        let non_git_err = get_pr_diff(base.to_str().unwrap(), None, None).unwrap_err();
-        assert!(non_git_err.contains("not a git repository"));
-
-        // Git repo with unborn HEAD / missing branches
-        let repo = base.join("repo");
-        fs::create_dir_all(&repo).unwrap();
-        git(&repo, &["init", "-b", "main"]);
-        git(&repo, &["config", "user.email", "test@example.com"]);
-        git(&repo, &["config", "user.name", "Test User"]);
-        fs::write(repo.join("README.md"), "# Test\n").unwrap();
-        git(&repo, &["add", "README.md"]);
-        git(&repo, &["commit", "-m", "init"]);
-
-        let repo_str = repo.to_str().unwrap();
-
-        let bad_base = get_pr_diff(repo_str, Some("nonexistent-base"), None).unwrap_err();
-        assert!(bad_base.contains("Base branch 'nonexistent-base' not found"));
-
-        let bad_head = get_pr_diff(repo_str, Some("main"), Some("nonexistent-head")).unwrap_err();
-        assert!(bad_head.contains("Head branch 'nonexistent-head' not found"));
-
-        let injection_base = get_pr_diff(repo_str, Some("--output=/tmp/x"), None).unwrap_err();
-        assert!(injection_base.contains("Invalid base branch"));
-
-        let range_head = get_pr_diff(repo_str, Some("main"), Some("a..b")).unwrap_err();
-        assert!(range_head.contains("Invalid head branch"));
-
-        // Orphan branch with no merge base
-        git(&repo, &["checkout", "--orphan", "orphan"]);
-        fs::write(repo.join("orphan.txt"), "orphan\n").unwrap();
-        git(&repo, &["add", "orphan.txt"]);
-        git(&repo, &["commit", "-m", "orphan init"]);
-        let orphan_err = get_pr_diff(repo_str, Some("main"), Some("orphan")).unwrap_err();
-        assert!(orphan_err.contains("git diff"));
     }
 
     #[test]
