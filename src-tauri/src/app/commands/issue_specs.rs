@@ -1,5 +1,11 @@
-use crate::db::{IssueSpec, IssueSpecInput, Persona, PersonaInput};
-use crate::{DbState, ai_agent, db, issue_draft};
+use crate::DbState;
+use crate::domains::agents::{
+    self, AiAgentJobRegistry, AiAgentProgressEvent, Persona, PersonaInput,
+};
+use crate::domains::issues::{
+    self, GeneratedIssueDraft, ISSUE_DRAFT_PROGRESS_EVENT, IssueDraftRequest, IssueSpec,
+    IssueSpecInput,
+};
 use tauri::{Emitter, State};
 
 /// Lists all saved issue draft specifications.
@@ -7,7 +13,7 @@ use tauri::{Emitter, State};
 pub fn list_issue_specs(state: State<'_, DbState>) -> Result<Vec<IssueSpec>, String> {
     let _ipc_guard = crate::diagnostics::ipc_guard("list_issue_specs");
     let conn = state.lock("list_issue_specs")?;
-    db::list_issue_specs(&conn).map_err(|e| e.to_string())
+    issues::list_issue_specs(&conn).map_err(|e| e.to_string())
 }
 
 /// Creates a new issue draft specification.
@@ -18,7 +24,7 @@ pub fn create_issue_spec(
 ) -> Result<IssueSpec, String> {
     let _ipc_guard = crate::diagnostics::ipc_guard("create_issue_spec");
     let conn = state.lock("create_issue_spec")?;
-    db::create_issue_spec(&conn, &input)
+    issues::create_issue_spec(&conn, &input)
 }
 
 /// Updates an existing issue draft specification.
@@ -30,7 +36,7 @@ pub fn update_issue_spec(
 ) -> Result<IssueSpec, String> {
     let _ipc_guard = crate::diagnostics::ipc_guard("update_issue_spec");
     let conn = state.lock("update_issue_spec")?;
-    db::update_issue_spec(&conn, id, &input)
+    issues::update_issue_spec(&conn, id, &input)
 }
 
 /// Deletes an issue draft specification by ID.
@@ -38,7 +44,7 @@ pub fn update_issue_spec(
 pub fn delete_issue_spec(id: i64, state: State<'_, DbState>) -> Result<bool, String> {
     let _ipc_guard = crate::diagnostics::ipc_guard("delete_issue_spec");
     let conn = state.lock("delete_issue_spec")?;
-    db::delete_issue_spec(&conn, id).map_err(|e| e.to_string())
+    issues::delete_issue_spec(&conn, id).map_err(|e| e.to_string())
 }
 
 /// Lists all saved issue-generation personas.
@@ -46,7 +52,7 @@ pub fn delete_issue_spec(id: i64, state: State<'_, DbState>) -> Result<bool, Str
 pub fn list_personas(state: State<'_, DbState>) -> Result<Vec<Persona>, String> {
     let _ipc_guard = crate::diagnostics::ipc_guard("list_personas");
     let conn = state.lock("list_personas")?;
-    db::list_personas(&conn).map_err(|e| e.to_string())
+    agents::list_personas(&conn).map_err(|e| e.to_string())
 }
 
 /// Creates a new issue-generation persona.
@@ -54,7 +60,7 @@ pub fn list_personas(state: State<'_, DbState>) -> Result<Vec<Persona>, String> 
 pub fn create_persona(input: PersonaInput, state: State<'_, DbState>) -> Result<Persona, String> {
     let _ipc_guard = crate::diagnostics::ipc_guard("create_persona");
     let conn = state.lock("create_persona")?;
-    db::create_persona(&conn, &input)
+    agents::create_persona(&conn, &input)
 }
 
 /// Updates an existing issue-generation persona.
@@ -66,7 +72,7 @@ pub fn update_persona(
 ) -> Result<Persona, String> {
     let _ipc_guard = crate::diagnostics::ipc_guard("update_persona");
     let conn = state.lock("update_persona")?;
-    db::update_persona(&conn, id, &input)
+    agents::update_persona(&conn, id, &input)
 }
 
 /// Runs an AI agent job to generate or refine an issue draft, streaming progress events.
@@ -76,12 +82,12 @@ pub async fn generate_issue_draft(
     request_id: String,
     spec_id: i64,
     user_description: String,
-    previous_draft: Option<issue_draft::GeneratedIssueDraft>,
+    previous_draft: Option<GeneratedIssueDraft>,
     feedback: Option<String>,
     app: tauri::AppHandle,
     state: State<'_, DbState>,
-    jobs: State<'_, std::sync::Arc<ai_agent::AiAgentJobRegistry>>,
-) -> Result<issue_draft::GeneratedIssueDraft, String> {
+    jobs: State<'_, std::sync::Arc<AiAgentJobRegistry>>,
+) -> Result<GeneratedIssueDraft, String> {
     let _ipc_guard = crate::diagnostics::ipc_guard("generate_issue_draft");
     let trimmed_desc = user_description.trim().to_string();
     if trimmed_desc.is_empty() {
@@ -90,17 +96,17 @@ pub async fn generate_issue_draft(
 
     let spec = {
         let conn = state.lock("generate_issue_draft")?;
-        db::get_issue_spec(&conn, spec_id)
+        issues::get_issue_spec(&conn, spec_id)
             .map_err(|e| e.to_string())?
             .ok_or_else(|| format!("Issue spec {spec_id} not found"))?
     };
 
-    let agent = ai_agent::resolve_ai_agent(&spec.agent_id)?;
+    let agent = agents::resolve_ai_agent(&spec.agent_id)?;
     let jobs_arc = std::sync::Arc::clone(&jobs);
     let cancel_flag = jobs_arc.register(&request_id);
     let req_id_for_cleanup = request_id.clone();
 
-    let req = issue_draft::IssueDraftRequest {
+    let req = IssueDraftRequest {
         request_id,
         spec,
         user_description: trimmed_desc,
@@ -109,11 +115,10 @@ pub async fn generate_issue_draft(
     };
 
     tauri::async_runtime::spawn_blocking(move || {
-        let on_progress = |ev: ai_agent::AiAgentProgressEvent| {
-            let _ = app.emit(issue_draft::ISSUE_DRAFT_PROGRESS_EVENT, ev);
+        let on_progress = |ev: AiAgentProgressEvent| {
+            let _ = app.emit(ISSUE_DRAFT_PROGRESS_EVENT, ev);
         };
-        let res =
-            issue_draft::generate_issue_draft(agent.as_ref(), &req, &cancel_flag, &on_progress);
+        let res = issues::generate_issue_draft(agent.as_ref(), &req, &cancel_flag, &on_progress);
         jobs_arc.unregister(&req_id_for_cleanup);
         res
     })
@@ -125,7 +130,7 @@ pub async fn generate_issue_draft(
 #[tauri::command]
 pub fn cancel_issue_draft(
     request_id: String,
-    jobs: State<'_, std::sync::Arc<ai_agent::AiAgentJobRegistry>>,
+    jobs: State<'_, std::sync::Arc<AiAgentJobRegistry>>,
 ) -> Result<bool, String> {
     let _ipc_guard = crate::diagnostics::ipc_guard("cancel_issue_draft");
     Ok(jobs.cancel(&request_id))

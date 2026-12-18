@@ -1,4 +1,5 @@
 use super::workflow::build_tauri_workflow_runner;
+use crate::domains::tasks;
 use crate::{DbState, HttpClientState, app, db, github_mcp, pr_poller};
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -167,16 +168,16 @@ impl pr_poller::PrPollerRepo for TauriPrPollerRepo {
         db::upsert_pr_status_cache(&conn, record)
     }
 
-    fn get_task(&self, task_id: i64) -> Result<Option<db::Task>, String> {
+    fn get_task(&self, task_id: i64) -> Result<Option<tasks::Task>, String> {
         let state = self.app.state::<DbState>();
         let conn = state.lock("TauriPrPollerRepo::get_task")?;
-        db::get_task(&conn, task_id).map_err(|e| e.to_string())
+        tasks::get_task(&conn, task_id).map_err(|e| e.to_string())
     }
 
-    fn list_task_steps(&self, task_id: i64) -> Result<Vec<db::TaskStep>, String> {
+    fn list_task_steps(&self, task_id: i64) -> Result<Vec<tasks::TaskStep>, String> {
         let state = self.app.state::<DbState>();
         let conn = state.lock("TauriPrPollerRepo::list_task_steps")?;
-        db::list_task_steps(&conn, task_id).map_err(|e| e.to_string())
+        tasks::list_task_steps(&conn, task_id).map_err(|e| e.to_string())
     }
 
     fn get_notification_context(

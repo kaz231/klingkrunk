@@ -1,6 +1,9 @@
-use crate::db::{Project, Workflow};
+use crate::db::Workflow;
+use crate::domains::issues::{IssueProvider, native_github_statuses};
+use crate::domains::projects::{self, Project};
+use crate::domains::tasks;
 use crate::workflow_spec::WorkflowStepInput;
-use crate::{DbState, HttpClientState, atlassian_mcp, db, git, issue_update};
+use crate::{DbState, HttpClientState, atlassian_mcp, db, git};
 use tauri::State;
 
 fn resolve_project_path(
@@ -9,7 +12,7 @@ fn resolve_project_path(
     context: &'static str,
 ) -> Result<String, String> {
     let conn = state.lock(context)?;
-    let project = db::get_project(&conn, project_id)
+    let project = projects::get_project(&conn, project_id)
         .map_err(|e| e.to_string())?
         .ok_or_else(|| format!("Project {project_id} not found"))?;
     Ok(project.path)
@@ -20,7 +23,7 @@ fn resolve_project_path(
 pub fn list_projects(state: State<'_, DbState>) -> Result<Vec<Project>, String> {
     let _ipc_guard = crate::diagnostics::ipc_guard("list_projects");
     let conn = state.lock("list_projects")?;
-    db::list_projects(&conn).map_err(|e| e.to_string())
+    projects::list_projects(&conn).map_err(|e| e.to_string())
 }
 
 /// Validates a project folder path and inserts or updates the project record.
@@ -28,11 +31,13 @@ pub fn list_projects(state: State<'_, DbState>) -> Result<Vec<Project>, String> 
 pub async fn add_project(path: String, state: State<'_, DbState>) -> Result<Project, String> {
     let _ipc_guard = crate::diagnostics::ipc_guard("add_project");
     let path_for_check = path.clone();
-    tauri::async_runtime::spawn_blocking(move || db::validate_project_folder(&path_for_check))
-        .await
-        .map_err(|e| e.to_string())??;
+    tauri::async_runtime::spawn_blocking(move || {
+        projects::validate_project_folder(&path_for_check)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
     let conn = state.lock("add_project")?;
-    db::insert_or_update_project(&conn, &path)
+    projects::insert_or_update_project(&conn, &path)
 }
 
 /// Removes a project by ID.
@@ -40,7 +45,7 @@ pub async fn add_project(path: String, state: State<'_, DbState>) -> Result<Proj
 pub fn remove_project(id: i64, state: State<'_, DbState>) -> Result<(), String> {
     let _ipc_guard = crate::diagnostics::ipc_guard("remove_project");
     let conn = state.lock("remove_project")?;
-    db::remove_project(&conn, id)
+    projects::remove_project(&conn, id)
 }
 
 /// Renames an existing project.
@@ -52,7 +57,7 @@ pub fn rename_project(
 ) -> Result<Project, String> {
     let _ipc_guard = crate::diagnostics::ipc_guard("rename_project");
     let conn = state.lock("rename_project")?;
-    db::rename_project(&conn, project_id, &name)
+    projects::rename_project(&conn, project_id, &name)
 }
 
 /// Updates a project's configured issue source provider (`jira` or `github`).
@@ -64,7 +69,7 @@ pub fn set_project_issue_source(
 ) -> Result<Project, String> {
     let _ipc_guard = crate::diagnostics::ipc_guard("set_project_issue_source");
     let conn = state.lock("set_project_issue_source")?;
-    db::set_project_issue_source(&conn, project_id, &issue_source)
+    projects::set_project_issue_source(&conn, project_id, &issue_source)
 }
 
 /// Updates a project's default Jira JQL filter.
@@ -76,7 +81,7 @@ pub fn set_project_jira_jql(
 ) -> Result<Project, String> {
     let _ipc_guard = crate::diagnostics::ipc_guard("set_project_jira_jql");
     let conn = state.lock("set_project_jira_jql")?;
-    db::set_project_jira_jql(&conn, project_id, jira_jql.as_deref())
+    projects::set_project_jira_jql(&conn, project_id, jira_jql.as_deref())
 }
 
 /// Updates a project's default orchestrator agent, model, and workflow.
@@ -90,7 +95,7 @@ pub fn set_project_orchestrator_settings(
 ) -> Result<Project, String> {
     let _ipc_guard = crate::diagnostics::ipc_guard("set_project_orchestrator_settings");
     let conn = state.lock("set_project_orchestrator_settings")?;
-    db::set_project_orchestrator_settings(&conn, project_id, &agent_id, &model, workflow_id)
+    projects::set_project_orchestrator_settings(&conn, project_id, &agent_id, &model, workflow_id)
 }
 
 /// Lists all workflows configured for `project_id`.
@@ -112,7 +117,7 @@ pub fn list_project_blackboard_examples(
 ) -> Result<std::collections::BTreeMap<String, Vec<String>>, String> {
     let _ipc_guard = crate::diagnostics::ipc_guard("list_project_blackboard_examples");
     let conn = state.lock("list_project_blackboard_examples")?;
-    db::list_project_blackboard_examples(&conn, project_id).map_err(|e| e.to_string())
+    tasks::list_project_blackboard_examples(&conn, project_id).map_err(|e| e.to_string())
 }
 
 /// Lists pull request templates present in a project's repository.
@@ -286,14 +291,14 @@ pub async fn list_project_issue_statuses(
     let _ipc_guard = crate::diagnostics::ipc_guard("list_project_issue_statuses");
     let issue_source = {
         let conn = state.lock("list_project_issue_statuses")?;
-        let project = db::get_project(&conn, project_id)
+        let project = projects::get_project(&conn, project_id)
             .map_err(|e| e.to_string())?
             .ok_or_else(|| format!("Project {project_id} not found"))?;
         project.issue_source
     };
-    match issue_update::IssueProvider::from_issue_source(&issue_source)? {
-        issue_update::IssueProvider::GitHub => Ok(issue_update::native_github_statuses()),
-        issue_update::IssueProvider::Jira => {
+    match IssueProvider::from_issue_source(&issue_source)? {
+        IssueProvider::GitHub => Ok(native_github_statuses()),
+        IssueProvider::Jira => {
             atlassian_mcp::list_atlassian_statuses_with_endpoints(
                 &http_state.api,
                 &state.0,

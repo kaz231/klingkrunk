@@ -1,4 +1,5 @@
-use crate::{DbState, db};
+use crate::DbState;
+use crate::domains::settings;
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use std::sync::Mutex;
@@ -60,7 +61,7 @@ impl WindowStateTracker {
 }
 
 pub fn load_window_state(conn: &Connection) -> Option<WindowState> {
-    let raw = db::get_app_setting(conn, MAIN_WINDOW_STATE_KEY).ok()??;
+    let raw = settings::get_app_setting(conn, MAIN_WINDOW_STATE_KEY).ok()??;
     serde_json::from_str::<WindowState>(&raw)
         .ok()
         .filter(|s| s.width > 0 && s.height > 0)
@@ -71,7 +72,7 @@ pub fn save_window_state(conn: &Connection, state: &WindowState) -> Result<(), S
         return Ok(());
     }
     let json = serde_json::to_string(state).map_err(|e| e.to_string())?;
-    db::set_app_setting(conn, MAIN_WINDOW_STATE_KEY, &json).map_err(|e| e.to_string())
+    settings::set_app_setting(conn, MAIN_WINDOW_STATE_KEY, &json).map_err(|e| e.to_string())
 }
 
 pub fn is_rect_visible_on_monitors(
@@ -268,6 +269,7 @@ pub fn handle_window_event(window: &Window, event: &WindowEvent) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::db;
 
     #[test]
     fn test_save_and_load_window_state_roundtrip() {
@@ -299,10 +301,10 @@ mod tests {
         let conn = Connection::open_in_memory().unwrap();
         db::init_schema(&conn).unwrap();
 
-        db::set_app_setting(&conn, MAIN_WINDOW_STATE_KEY, "not-json").unwrap();
+        settings::set_app_setting(&conn, MAIN_WINDOW_STATE_KEY, "not-json").unwrap();
         assert_eq!(load_window_state(&conn), None);
 
-        db::set_app_setting(
+        settings::set_app_setting(
             &conn,
             MAIN_WINDOW_STATE_KEY,
             r#"{"x":0,"y":0,"width":0,"height":600,"maximized":false}"#,

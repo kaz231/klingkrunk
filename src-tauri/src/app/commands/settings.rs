@@ -1,4 +1,5 @@
-use crate::{DbState, app, db, os};
+use crate::domains::settings;
+use crate::{DbState, app, os};
 use tauri::State;
 
 /// Returns whether PR-ready desktop notifications are enabled.
@@ -6,7 +7,7 @@ use tauri::State;
 pub fn get_pr_ready_notifications_enabled(state: State<'_, DbState>) -> Result<bool, String> {
     let _ipc_guard = crate::diagnostics::ipc_guard("get_pr_ready_notifications_enabled");
     let conn = state.lock("get_pr_ready_notifications_enabled")?;
-    db::is_pr_ready_notifications_enabled(&conn).map_err(|e| e.to_string())
+    settings::is_pr_ready_notifications_enabled(&conn).map_err(|e| e.to_string())
 }
 
 /// Enables or disables PR-ready desktop notifications.
@@ -17,7 +18,7 @@ pub fn set_pr_ready_notifications_enabled(
 ) -> Result<(), String> {
     let _ipc_guard = crate::diagnostics::ipc_guard("set_pr_ready_notifications_enabled");
     let conn = state.lock("set_pr_ready_notifications_enabled")?;
-    db::set_pr_ready_notifications_enabled(&conn, enabled).map_err(|e| e.to_string())
+    settings::set_pr_ready_notifications_enabled(&conn, enabled).map_err(|e| e.to_string())
 }
 
 /// Returns whether PR-merged desktop notifications are enabled.
@@ -25,7 +26,7 @@ pub fn set_pr_ready_notifications_enabled(
 pub fn get_pr_merged_notifications_enabled(state: State<'_, DbState>) -> Result<bool, String> {
     let _ipc_guard = crate::diagnostics::ipc_guard("get_pr_merged_notifications_enabled");
     let conn = state.lock("get_pr_merged_notifications_enabled")?;
-    db::is_pr_merged_notifications_enabled(&conn).map_err(|e| e.to_string())
+    settings::is_pr_merged_notifications_enabled(&conn).map_err(|e| e.to_string())
 }
 
 /// Enables or disables PR-merged desktop notifications.
@@ -36,7 +37,7 @@ pub fn set_pr_merged_notifications_enabled(
 ) -> Result<(), String> {
     let _ipc_guard = crate::diagnostics::ipc_guard("set_pr_merged_notifications_enabled");
     let conn = state.lock("set_pr_merged_notifications_enabled")?;
-    db::set_pr_merged_notifications_enabled(&conn, enabled).map_err(|e| e.to_string())
+    settings::set_pr_merged_notifications_enabled(&conn, enabled).map_err(|e| e.to_string())
 }
 
 /// Dispatches a test desktop notification via the active OS notification adapter.
@@ -53,7 +54,7 @@ pub async fn send_test_notification(
 pub fn get_prevent_system_sleep_enabled(state: State<'_, DbState>) -> Result<bool, String> {
     let _ipc_guard = crate::diagnostics::ipc_guard("get_prevent_system_sleep_enabled");
     let conn = state.lock("get_prevent_system_sleep_enabled")?;
-    db::is_prevent_system_sleep_enabled(&conn).map_err(|e| e.to_string())
+    settings::is_prevent_system_sleep_enabled(&conn).map_err(|e| e.to_string())
 }
 
 /// Persists and applies the system sleep prevention preference.
@@ -66,7 +67,7 @@ pub fn set_prevent_system_sleep_enabled(
     let _ipc_guard = crate::diagnostics::ipc_guard("set_prevent_system_sleep_enabled");
     {
         let conn = state.lock("set_prevent_system_sleep_enabled")?;
-        db::set_prevent_system_sleep_enabled(&conn, enabled).map_err(|e| e.to_string())?;
+        settings::set_prevent_system_sleep_enabled(&conn, enabled).map_err(|e| e.to_string())?;
     }
     sleep_inhibitor.set_prevent_system_sleep(enabled);
     Ok(())
@@ -77,7 +78,7 @@ pub fn set_prevent_system_sleep_enabled(
 pub fn get_prevent_display_sleep_enabled(state: State<'_, DbState>) -> Result<bool, String> {
     let _ipc_guard = crate::diagnostics::ipc_guard("get_prevent_display_sleep_enabled");
     let conn = state.lock("get_prevent_display_sleep_enabled")?;
-    db::is_prevent_display_sleep_enabled(&conn).map_err(|e| e.to_string())
+    settings::is_prevent_display_sleep_enabled(&conn).map_err(|e| e.to_string())
 }
 
 /// Persists and applies the display sleep prevention preference.
@@ -90,7 +91,7 @@ pub fn set_prevent_display_sleep_enabled(
     let _ipc_guard = crate::diagnostics::ipc_guard("set_prevent_display_sleep_enabled");
     {
         let conn = state.lock("set_prevent_display_sleep_enabled")?;
-        db::set_prevent_display_sleep_enabled(&conn, enabled).map_err(|e| e.to_string())?;
+        settings::set_prevent_display_sleep_enabled(&conn, enabled).map_err(|e| e.to_string())?;
     }
     sleep_inhibitor.set_prevent_display_sleep(enabled);
     Ok(())

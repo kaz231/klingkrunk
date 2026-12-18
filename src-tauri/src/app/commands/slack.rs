@@ -1,4 +1,4 @@
-use crate::db::Project;
+use crate::domains::projects::Project;
 use crate::slack_mcp::{self, SlackAccountStatus, SlackEndpoints, SlackOAuthExchangeParams};
 use crate::{DbState, HttpClientState};
 use serde_json::Value;

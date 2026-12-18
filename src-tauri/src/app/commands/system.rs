@@ -1,6 +1,8 @@
+use crate::domains::agents::coding_agents;
+use crate::domains::projects::{techs, vscode};
 use crate::git::GitInfo;
 use crate::worktree::WorktreeInfo;
-use crate::{app, coding_agents, git, techs, vscode, worktree};
+use crate::{app, git, worktree};
 
 /// Reads git branch and remote information for a repository directory.
 #[tauri::command]

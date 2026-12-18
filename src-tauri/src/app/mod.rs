@@ -5,7 +5,8 @@ pub mod paths;
 pub mod tray;
 pub mod window_state;
 
-use crate::{DbState, HttpClientState, ai_agent, db, llm, os, process_registry, terminal};
+use crate::domains::{agents, llm, settings, tasks, terminal};
+use crate::{DbState, HttpClientState, db, os, process_registry};
 use rusqlite::Connection;
 use tauri::Manager;
 
@@ -68,12 +69,14 @@ pub fn run() {
             let mut conn = Connection::open(db_path)?;
             db::configure_connection(&conn)?;
             db::init_schema(&conn)?;
-            db::reconcile_interrupted_task_steps(&mut conn).map_err(std::io::Error::other)?;
+            tasks::reconcile_interrupted_task_steps(&mut conn).map_err(std::io::Error::other)?;
             db::reconcile_interrupted_orchestrators(&mut conn).map_err(std::io::Error::other)?;
             let saved_window_state = window_state::load_window_state(&conn);
             let initial_sleep_settings = os::SleepSettings {
-                prevent_system_sleep: db::is_prevent_system_sleep_enabled(&conn).unwrap_or(false),
-                prevent_display_sleep: db::is_prevent_display_sleep_enabled(&conn).unwrap_or(false),
+                prevent_system_sleep: settings::is_prevent_system_sleep_enabled(&conn)
+                    .unwrap_or(false),
+                prevent_display_sleep: settings::is_prevent_display_sleep_enabled(&conn)
+                    .unwrap_or(false),
             };
             app.manage(DbState::new(conn));
             app.manage(window_state::WindowStateTracker::new(saved_window_state));
@@ -102,7 +105,7 @@ pub fn run() {
             ));
             app.manage(std::sync::Arc::new(process_registry::ProcessRegistry::new()));
             app.manage(std::sync::Arc::new(llm::LlmState::new()));
-            app.manage(std::sync::Arc::new(ai_agent::AiAgentJobRegistry::default()));
+            app.manage(std::sync::Arc::new(agents::AiAgentJobRegistry::default()));
             app.manage(HttpClientState::new().map_err(std::io::Error::other)?);
             app.manage(adapters::StepLogState::new(app.handle().clone()));
             app.manage(adapters::ReviewQueueState::new());

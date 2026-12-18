@@ -1,7 +1,6 @@
-use super::connectors::get_connector;
-use super::issue_specs::{ISSUE_HOSTING_GITHUB, ISSUE_HOSTING_JIRA, IssueHosting};
-use super::workflows::get_workflow;
-use crate::coding_agents::{AGENT_ID_CLAUDE, CodingAgentId};
+use crate::db::{get_connector, get_workflow};
+use crate::domains::agents::{AGENT_ID_CLAUDE, CodingAgentId};
+use crate::domains::issues::{ISSUE_HOSTING_GITHUB, ISSUE_HOSTING_JIRA, IssueHosting};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 use std::path::Path;

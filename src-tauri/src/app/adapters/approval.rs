@@ -1,3 +1,7 @@
+use crate::domains::agents::approval::{
+    ApprovalBroker, ApprovalDecision, ApprovalEventPayload, ApprovalEventSink, ENV_APP_SOCK_PATH,
+    EVENT_APPROVAL_REQUIRED, EVENT_APPROVAL_RESOLVED, default_socket_path,
+};
 use std::path::PathBuf;
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter, State};
@@ -13,35 +17,31 @@ impl TauriApprovalEventSink {
     }
 }
 
-impl crate::approval::ApprovalEventSink for TauriApprovalEventSink {
-    fn emit_approval_required(&self, payload: crate::approval::ApprovalEventPayload) {
-        let _ = self
-            .app
-            .emit(crate::approval::EVENT_APPROVAL_REQUIRED, payload);
+impl ApprovalEventSink for TauriApprovalEventSink {
+    fn emit_approval_required(&self, payload: ApprovalEventPayload) {
+        let _ = self.app.emit(EVENT_APPROVAL_REQUIRED, payload);
     }
 
-    fn emit_approval_resolved(&self, payload: crate::approval::ApprovalEventPayload) {
-        let _ = self
-            .app
-            .emit(crate::approval::EVENT_APPROVAL_RESOLVED, payload);
+    fn emit_approval_resolved(&self, payload: ApprovalEventPayload) {
+        let _ = self.app.emit(EVENT_APPROVAL_RESOLVED, payload);
     }
 }
 
 /// Managed Tauri state holding the running approval broker instance.
 pub struct ApprovalBrokerState {
-    pub broker: Arc<crate::approval::ApprovalBroker>,
+    pub broker: Arc<ApprovalBroker>,
 }
 
 /// Starts the Unix socket approval broker wired to Tauri event emissions.
 pub fn start_approval_broker(app: AppHandle) -> Result<ApprovalBrokerState, String> {
-    let sock_path = std::env::var(crate::approval::ENV_APP_SOCK_PATH)
+    let sock_path = std::env::var(ENV_APP_SOCK_PATH)
         .ok()
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
         .map(PathBuf::from)
-        .unwrap_or_else(crate::approval::default_socket_path);
+        .unwrap_or_else(default_socket_path);
     let sink = Arc::new(TauriApprovalEventSink::new(app));
-    let broker = crate::approval::ApprovalBroker::start(sock_path, sink)?;
+    let broker = ApprovalBroker::start(sock_path, sink)?;
     Ok(ApprovalBrokerState {
         broker: Arc::new(broker),
     })
@@ -53,9 +53,9 @@ pub fn resolve_approval(
     request_id: String,
     decision: String,
     feedback: Option<String>,
-) -> Result<crate::approval::ApprovalEventPayload, String> {
+) -> Result<ApprovalEventPayload, String> {
     let _ipc_guard = crate::diagnostics::ipc_guard("resolve_approval");
-    let parsed_decision = crate::approval::ApprovalDecision::parse(&decision).ok_or_else(|| {
+    let parsed_decision = ApprovalDecision::parse(&decision).ok_or_else(|| {
         format!("Invalid approval decision `{decision}` (expected `allow` or `deny`)")
     })?;
     state

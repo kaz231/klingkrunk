@@ -2,6 +2,7 @@ use super::approval::ApprovalBrokerState;
 use super::llm::TauriLlmCompleter;
 use super::pr_poller::TauriGithubEventSink;
 use super::terminal::TauriTerminalEventSink;
+use crate::domains::{agents::approval, issues, projects, tasks, telemetry, terminal};
 use crate::workflow_runner::{
     ClaudeHooksPreparer, PrRefreshTrigger, PreparedWorkflowStep, ReviewExecutionQueue,
     StepLogFlusher, TaskAgentTerminalEvent, TaskPrUpdatedEvent, TaskStepLogEvent,
@@ -10,9 +11,7 @@ use crate::workflow_runner::{
     sqlite_finish_task_step_with_pending_log, sqlite_record_claude_oneshot_telemetry,
     sqlite_record_step_telemetry_and_diff, start_workflow_steps_tx,
 };
-use crate::{
-    DbState, HttpClientState, app, db, github_mcp, pr_poller, slack_mcp, telemetry, terminal,
-};
+use crate::{DbState, HttpClientState, app, github_mcp, pr_poller, slack_mcp};
 use std::path::PathBuf;
 use std::sync::{Arc, mpsc};
 use tauri::{AppHandle, Emitter, Manager};
@@ -123,7 +122,7 @@ impl WorkflowEventSink for TauriWorkflowEventSink {
         let _ = self.app.emit("task-step-log", event);
     }
 
-    fn emit_telemetry_updated(&self, telemetry: db::StepTelemetry) {
+    fn emit_telemetry_updated(&self, telemetry: telemetry::StepTelemetry) {
         let _ = self
             .app
             .emit(telemetry::TASK_TELEMETRY_UPDATED_EVENT, telemetry);
@@ -156,40 +155,40 @@ impl TauriWorkflowRepo {
 }
 
 impl WorkflowRepo for TauriWorkflowRepo {
-    fn get_task(&self, task_id: i64) -> Result<Option<db::Task>, String> {
+    fn get_task(&self, task_id: i64) -> Result<Option<tasks::Task>, String> {
         let state = self.app.state::<DbState>();
         let conn = state.lock("TauriWorkflowRepo::get_task")?;
-        db::get_task(&conn, task_id).map_err(|e| e.to_string())
+        tasks::get_task(&conn, task_id).map_err(|e| e.to_string())
     }
 
-    fn get_project(&self, project_id: i64) -> Result<Option<db::Project>, String> {
+    fn get_project(&self, project_id: i64) -> Result<Option<projects::Project>, String> {
         let state = self.app.state::<DbState>();
         let conn = state.lock("TauriWorkflowRepo::get_project")?;
-        db::get_project(&conn, project_id).map_err(|e| e.to_string())
+        projects::get_project(&conn, project_id).map_err(|e| e.to_string())
     }
 
-    fn list_task_steps(&self, task_id: i64) -> Result<Vec<db::TaskStep>, String> {
+    fn list_task_steps(&self, task_id: i64) -> Result<Vec<tasks::TaskStep>, String> {
         let state = self.app.state::<DbState>();
         let conn = state.lock("TauriWorkflowRepo::list_task_steps")?;
-        db::list_task_steps(&conn, task_id).map_err(|e| e.to_string())
+        tasks::list_task_steps(&conn, task_id).map_err(|e| e.to_string())
     }
 
     fn update_task_pr_url(&self, task_id: i64, pr_url: &str) -> Result<(), String> {
         let state = self.app.state::<DbState>();
         let conn = state.lock("TauriWorkflowRepo::update_task_pr_url")?;
-        db::update_task_pr_url(&conn, task_id, pr_url).map(|_| ())
+        tasks::update_task_pr_url(&conn, task_id, pr_url).map(|_| ())
     }
 
     fn get_task_blackboard(&self, task_id: i64) -> Result<Option<String>, String> {
         let state = self.app.state::<DbState>();
         let conn = state.lock("TauriWorkflowRepo::get_task_blackboard")?;
-        db::get_task_blackboard(&conn, task_id).map_err(|e| e.to_string())
+        tasks::get_task_blackboard(&conn, task_id).map_err(|e| e.to_string())
     }
 
     fn upsert_task_blackboard(&self, task_id: i64, blackboard_json: &str) -> Result<(), String> {
         let state = self.app.state::<DbState>();
         let conn = state.lock("TauriWorkflowRepo::upsert_task_blackboard")?;
-        db::upsert_task_blackboard(&conn, task_id, blackboard_json).map_err(|e| e.to_string())
+        tasks::upsert_task_blackboard(&conn, task_id, blackboard_json).map_err(|e| e.to_string())
     }
 
     fn upsert_task_step_with_config(
@@ -204,10 +203,10 @@ impl WorkflowRepo for TauriWorkflowRepo {
         config_json: Option<&str>,
         started_at_now: bool,
         completed_at_now: bool,
-    ) -> Result<db::TaskStep, String> {
+    ) -> Result<tasks::TaskStep, String> {
         let state = self.app.state::<DbState>();
         let conn = state.lock("TauriWorkflowRepo::upsert_task_step_with_config")?;
-        db::upsert_task_step_with_config(
+        tasks::upsert_task_step_with_config(
             &conn,
             task_id,
             step_key,
@@ -231,10 +230,10 @@ impl WorkflowRepo for TauriWorkflowRepo {
         logs: &str,
         config_json: &str,
         submitted_at: Option<&str>,
-    ) -> Result<Option<db::TaskStep>, String> {
+    ) -> Result<Option<tasks::TaskStep>, String> {
         let state = self.app.state::<DbState>();
         let conn = state.lock("TauriWorkflowRepo::try_insert_pr_review_step")?;
-        db::try_insert_pr_review_step(
+        tasks::try_insert_pr_review_step(
             &conn,
             task_id,
             step_key,
@@ -253,10 +252,10 @@ impl WorkflowRepo for TauriWorkflowRepo {
         title: &str,
         subtitle: Option<&str>,
         logs: &str,
-    ) -> Result<Option<(i64, db::TaskStep)>, String> {
+    ) -> Result<Option<(i64, tasks::TaskStep)>, String> {
         let state = self.app.state::<DbState>();
         let conn = state.lock("TauriWorkflowRepo::try_insert_pr_conflict_step")?;
-        db::try_insert_pr_conflict_step(&conn, task_id, conflict, title, subtitle, logs)
+        tasks::try_insert_pr_conflict_step(&conn, task_id, conflict, title, subtitle, logs)
     }
 
     fn try_insert_pr_merged_step(
@@ -266,10 +265,10 @@ impl WorkflowRepo for TauriWorkflowRepo {
         title: &str,
         subtitle: Option<&str>,
         logs: &str,
-    ) -> Result<Option<(i64, db::TaskStep)>, String> {
+    ) -> Result<Option<(i64, tasks::TaskStep)>, String> {
         let state = self.app.state::<DbState>();
         let conn = state.lock("TauriWorkflowRepo::try_insert_pr_merged_step")?;
-        db::try_insert_pr_merged_step(&conn, task_id, merged, title, subtitle, logs)
+        tasks::try_insert_pr_merged_step(&conn, task_id, merged, title, subtitle, logs)
     }
 
     fn try_insert_pr_action_failure_step(
@@ -279,16 +278,23 @@ impl WorkflowRepo for TauriWorkflowRepo {
         title: &str,
         subtitle: Option<&str>,
         logs: &str,
-    ) -> Result<Option<(i64, db::TaskStep)>, String> {
+    ) -> Result<Option<(i64, tasks::TaskStep)>, String> {
         let state = self.app.state::<DbState>();
         let conn = state.lock("TauriWorkflowRepo::try_insert_pr_action_failure_step")?;
-        db::try_insert_pr_action_failure_step(&conn, task_id, action_failure, title, subtitle, logs)
+        tasks::try_insert_pr_action_failure_step(
+            &conn,
+            task_id,
+            action_failure,
+            title,
+            subtitle,
+            logs,
+        )
     }
 
     fn append_task_step_logs_batch(&self, entries: &[(i64, String, String)]) -> Result<(), String> {
         let state = self.app.state::<DbState>();
         let conn = state.lock("TauriWorkflowRepo::append_task_step_logs_batch")?;
-        db::append_task_step_logs_batch(&conn, entries)
+        tasks::append_task_step_logs_batch(&conn, entries)
     }
 
     fn finish_task_step_with_pending_log(
@@ -298,7 +304,7 @@ impl WorkflowRepo for TauriWorkflowRepo {
         pending_chunk: Option<&str>,
         status: &str,
         subtitle: Option<&str>,
-    ) -> Result<db::TaskStep, String> {
+    ) -> Result<tasks::TaskStep, String> {
         let state = self.app.state::<DbState>();
         let conn = state.lock("TauriWorkflowRepo::finish_task_step_with_pending_log")?;
         sqlite_finish_task_step_with_pending_log(
@@ -315,7 +321,7 @@ impl WorkflowRepo for TauriWorkflowRepo {
         &self,
         task_id: i64,
         prepared: &[PreparedWorkflowStep],
-    ) -> Result<Vec<db::TaskStep>, String> {
+    ) -> Result<Vec<tasks::TaskStep>, String> {
         let state = self.app.state::<DbState>();
         let mut conn = state.lock("TauriWorkflowRepo::start_workflow_steps_tx")?;
         start_workflow_steps_tx(&mut conn, task_id, prepared)
@@ -326,7 +332,7 @@ impl WorkflowRepo for TauriWorkflowRepo {
         task_id: i64,
         prepared: &[PreparedWorkflowStep],
         step_keys: &[String],
-    ) -> Result<Vec<db::TaskStep>, String> {
+    ) -> Result<Vec<tasks::TaskStep>, String> {
         let state = self.app.state::<DbState>();
         let mut conn = state.lock("TauriWorkflowRepo::retry_workflow_steps_tx")?;
         retry_workflow_steps_tx(&mut conn, task_id, prepared, step_keys)
@@ -335,7 +341,7 @@ impl WorkflowRepo for TauriWorkflowRepo {
     fn get_earliest_task_base_commit(&self, task_id: i64) -> Result<Option<String>, String> {
         let state = self.app.state::<DbState>();
         let conn = state.lock("TauriWorkflowRepo::get_earliest_task_base_commit")?;
-        db::get_earliest_task_base_commit(&conn, task_id).map_err(|e| e.to_string())
+        telemetry::get_earliest_task_base_commit(&conn, task_id).map_err(|e| e.to_string())
     }
 
     fn set_step_base_commit(
@@ -346,7 +352,8 @@ impl WorkflowRepo for TauriWorkflowRepo {
     ) -> Result<(), String> {
         let state = self.app.state::<DbState>();
         let conn = state.lock("TauriWorkflowRepo::set_step_base_commit")?;
-        db::set_step_base_commit(&conn, task_id, step_key, base_commit).map_err(|e| e.to_string())
+        telemetry::set_step_base_commit(&conn, task_id, step_key, base_commit)
+            .map_err(|e| e.to_string())
     }
 
     fn record_step_telemetry_and_diff(
@@ -355,7 +362,7 @@ impl WorkflowRepo for TauriWorkflowRepo {
         step_key: &str,
         transcripts: &[telemetry::CollectedWorktreeTranscript],
         diff_snapshot: &str,
-    ) -> Result<Option<db::StepTelemetry>, String> {
+    ) -> Result<Option<telemetry::StepTelemetry>, String> {
         let state = self.app.state::<DbState>();
         let conn = state.lock("TauriWorkflowRepo::record_step_telemetry_and_diff")?;
         sqlite_record_step_telemetry_and_diff(&conn, task_id, step_key, transcripts, diff_snapshot)
@@ -367,7 +374,7 @@ impl WorkflowRepo for TauriWorkflowRepo {
         step_key: &str,
         session_id: Option<&str>,
         cost_usd: Option<f64>,
-    ) -> Result<Option<db::StepTelemetry>, String> {
+    ) -> Result<Option<telemetry::StepTelemetry>, String> {
         let state = self.app.state::<DbState>();
         let conn = state.lock("TauriWorkflowRepo::record_claude_oneshot_telemetry")?;
         sqlite_record_claude_oneshot_telemetry(&conn, task_id, step_key, session_id, cost_usd)
@@ -552,11 +559,11 @@ impl WorkflowMcpBridge for TauriWorkflowMcpBridge {
         issue_url: Option<&str>,
         target_status: &str,
         assign_to_me: bool,
-    ) -> Result<crate::issue_update::IssueUpdateOutcome, String> {
+    ) -> Result<issues::IssueUpdateOutcome, String> {
         let state = self.app.state::<DbState>();
         let http_state = self.app.state::<HttpClientState>();
-        match crate::issue_update::IssueProvider::from_issue_source(issue_source)? {
-            crate::issue_update::IssueProvider::Jira => tauri::async_runtime::block_on(
+        match issues::IssueProvider::from_issue_source(issue_source)? {
+            issues::IssueProvider::Jira => tauri::async_runtime::block_on(
                 crate::atlassian_mcp::update_atlassian_issue_with_endpoints(
                     &http_state.api,
                     &state.0,
@@ -566,7 +573,7 @@ impl WorkflowMcpBridge for TauriWorkflowMcpBridge {
                     &crate::atlassian_mcp::AtlassianEndpoints::default(),
                 ),
             ),
-            crate::issue_update::IssueProvider::GitHub => {
+            issues::IssueProvider::GitHub => {
                 let sink = TauriGithubEventSink::new(self.app.clone());
                 tauri::async_runtime::block_on(
                     crate::github_mcp::update_github_issue_with_endpoints_and_sink(
@@ -600,7 +607,7 @@ impl TauriClaudeHooksPreparer {
 impl ClaudeHooksPreparer for TauriClaudeHooksPreparer {
     fn prepare_claude_hooks(&self, task_id: i64, step_key: &str) -> (u16, Option<PathBuf>) {
         let telemetry_port = self.app.state::<telemetry::TelemetryServerState>().port;
-        let hook_shim = crate::approval::resolve_hook_shim_binary();
+        let hook_shim = approval::resolve_hook_shim_binary();
         let settings_path = app::paths::home_dir(&self.app).ok().and_then(|home| {
             telemetry::write_claude_hooks_settings_with_approval(
                 &home,
@@ -614,14 +621,14 @@ impl ClaudeHooksPreparer for TauriClaudeHooksPreparer {
         (telemetry_port, settings_path)
     }
 
-    fn approval_hook_env(&self) -> crate::approval::ApprovalHookEnv {
+    fn approval_hook_env(&self) -> approval::ApprovalHookEnv {
         let sock_path = self
             .app
             .try_state::<ApprovalBrokerState>()
             .map(|s| s.broker.socket_path().to_path_buf())
-            .or_else(|| Some(crate::approval::default_socket_path()));
-        let hook_shim_path = crate::approval::resolve_hook_shim_binary();
-        crate::approval::ApprovalHookEnv {
+            .or_else(|| Some(approval::default_socket_path()));
+        let hook_shim_path = approval::resolve_hook_shim_binary();
+        approval::ApprovalHookEnv {
             sock_path,
             hook_shim_path,
         }
@@ -629,8 +636,8 @@ impl ClaudeHooksPreparer for TauriClaudeHooksPreparer {
 
     fn request_approval(
         &self,
-        request: crate::approval::ApprovalRequest,
-    ) -> Result<crate::approval::ApprovalVerdict, String> {
+        request: approval::ApprovalRequest,
+    ) -> Result<approval::ApprovalVerdict, String> {
         let Some(state) = self.app.try_state::<ApprovalBrokerState>() else {
             return Err("Approval broker is not running".to_string());
         };
@@ -690,7 +697,7 @@ pub fn start_project_setup(
     app: AppHandle,
     task_id: i64,
     worktree_path: String,
-) -> Result<db::TaskStep, String> {
+) -> Result<tasks::TaskStep, String> {
     build_tauri_workflow_runner(app).start_project_setup(task_id, worktree_path)
 }
 
@@ -699,7 +706,7 @@ pub fn start_workflow_steps(
     task_id: i64,
     worktree_path: String,
     steps: Vec<WorkflowExecutionStep>,
-) -> Result<Vec<db::TaskStep>, String> {
+) -> Result<Vec<tasks::TaskStep>, String> {
     build_tauri_workflow_runner(app).start_workflow_steps(task_id, worktree_path, steps)
 }
 
@@ -708,7 +715,7 @@ pub fn retry_workflow_steps(
     task_id: i64,
     worktree_path: String,
     from_step_key: Option<String>,
-) -> Result<Vec<db::TaskStep>, String> {
+) -> Result<Vec<tasks::TaskStep>, String> {
     build_tauri_workflow_runner(app).retry_workflow_steps(task_id, worktree_path, from_step_key)
 }
 
@@ -718,7 +725,7 @@ pub fn trigger_manual_sub_workflow(
     step_key: String,
     sub_workflow_id: String,
     prompt: String,
-) -> Result<Vec<db::TaskStep>, String> {
+) -> Result<Vec<tasks::TaskStep>, String> {
     build_tauri_workflow_runner(app).start_manual_sub_workflow(
         task_id,
         step_key,
@@ -732,7 +739,7 @@ pub fn retry_slack_notification_step(
     app: AppHandle,
     task_id: i64,
     step_key: String,
-) -> Result<db::TaskStep, String> {
+) -> Result<tasks::TaskStep, String> {
     let _ipc_guard = crate::diagnostics::ipc_guard("retry_slack_notification_step");
     build_tauri_workflow_runner(app).retry_slack_notification(task_id, step_key)
 }
@@ -742,7 +749,7 @@ pub fn retry_issue_update_step(
     app: AppHandle,
     task_id: i64,
     step_key: String,
-) -> Result<db::TaskStep, String> {
+) -> Result<tasks::TaskStep, String> {
     let _ipc_guard = crate::diagnostics::ipc_guard("retry_issue_update_step");
     build_tauri_workflow_runner(app).retry_issue_update(task_id, step_key)
 }
