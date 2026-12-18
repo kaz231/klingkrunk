@@ -1165,6 +1165,28 @@ pub fn fetch_origin(repo_path: &str) -> Result<(), String> {
     .map(|_| ())
 }
 
+/// Fetches `branch` from `origin` non-interactively (`GIT_TERMINAL_PROMPT=0`), updates
+/// `refs/remotes/origin/<branch>`, and returns the resolved commit SHA.
+pub fn fetch_origin_branch(repo_path: &str, branch: &str) -> Result<String, String> {
+    let path = ensure_git_work_tree(repo_path)?;
+    let valid_branch = validate_git_ref_input(branch, "remote branch")?;
+    let remote_branch = valid_branch
+        .strip_prefix("origin/")
+        .unwrap_or(valid_branch.as_str());
+    if remote_branch.is_empty() {
+        return Err("remote branch cannot be empty".to_string());
+    }
+    let refspec = format!("+refs/heads/{remote_branch}:refs/remotes/origin/{remote_branch}");
+    run_git_checked_with_env(
+        path,
+        &["fetch", "origin", &refspec],
+        &[("GIT_TERMINAL_PROMPT", "0")],
+    )?;
+    let full_ref = format!("refs/remotes/origin/{remote_branch}");
+    resolve_git_commit(path, &full_ref)
+        .ok_or_else(|| format!("Remote ref '{full_ref}' could not be resolved after fetch"))
+}
+
 /// Lists cached remote `origin/*` branch names (stripped of `origin/`), sorted with
 /// `main` first, then `master`, then alphabetically. Does not hit the network.
 pub fn list_remote_branches(repo_path: &str) -> Vec<String> {
@@ -2537,5 +2559,60 @@ mod tests {
         let broken_url = format!("file://{}", base.join("missing-origin.git").display());
         git(&clone, &["remote", "set-url", "origin", &broken_url]);
         assert!(fetch_origin(clone_str).is_err());
+    }
+
+    #[test]
+    fn test_fetch_origin_branch_updates_remote_ref_and_fails_on_missing_remote_or_branch() {
+        let tmp = crate::test_support::tempdir().unwrap();
+        let base = tmp.path();
+
+        let bare = base.join("origin.git");
+        let seed = base.join("seed");
+        let clone = base.join("clone");
+        fs::create_dir_all(&bare).unwrap();
+        fs::create_dir_all(&seed).unwrap();
+
+        git(&bare, &["init", "--bare", "-b", "main"]);
+        init_repo_with_commit(&seed, "main");
+        let remote_url = format!("file://{}", bare.display());
+        git(&seed, &["remote", "add", "origin", &remote_url]);
+        git(&seed, &["push", "-u", "origin", "main"]);
+
+        let clone_out = git_command(None)
+            .args(["clone", "-b", "main", &remote_url, clone.to_str().unwrap()])
+            .output()
+            .unwrap();
+        assert!(clone_out.status.success());
+        let clone_str = clone.to_str().unwrap();
+
+        // Advance main on origin from seed without updating local main in clone.
+        fs::write(seed.join("subtask1.txt"), "merged\n").unwrap();
+        git(&seed, &["add", "subtask1.txt"]);
+        git(&seed, &["commit", "-m", "subtask 1 merged"]);
+        git(&seed, &["push", "origin", "main"]);
+
+        let expected_sha = run_git(&seed, &["rev-parse", "HEAD"]).unwrap();
+        let local_main_before = run_git(&clone, &["rev-parse", "refs/heads/main"]).unwrap();
+        assert_ne!(local_main_before, expected_sha);
+
+        let fetched_sha = fetch_origin_branch(clone_str, "main").unwrap();
+        assert_eq!(fetched_sha, expected_sha);
+        assert_eq!(
+            run_git(&clone, &["rev-parse", "refs/remotes/origin/main"]).unwrap(),
+            expected_sha
+        );
+        assert_eq!(
+            run_git(&clone, &["rev-parse", "refs/heads/main"]).unwrap(),
+            local_main_before
+        );
+
+        // Missing branch on origin returns an error.
+        assert!(fetch_origin_branch(clone_str, "does-not-exist").is_err());
+
+        // Repo without origin remote returns an error.
+        let no_remote = base.join("no-remote");
+        fs::create_dir_all(&no_remote).unwrap();
+        init_repo_with_commit(&no_remote, "main");
+        assert!(fetch_origin_branch(no_remote.to_str().unwrap(), "main").is_err());
     }
 }
