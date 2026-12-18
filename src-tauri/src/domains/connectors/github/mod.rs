@@ -1,7 +1,7 @@
-pub mod auth;
-pub mod issues;
-pub mod mcp;
-pub mod repos;
+mod auth;
+mod issues;
+mod mcp;
+mod repos;
 
 pub use auth::{
     DisconnectGithubResult, GithubAccountStatus, GithubDeviceFlowPollResult, GithubDeviceFlowStart,
@@ -31,7 +31,7 @@ pub use repos::{
     parse_github_owner_repo,
 };
 
-use crate::domains::connectors::mcp::client::HttpFallbackTransport;
+use crate::domains::connectors::mcp::HttpFallbackTransport;
 use crate::domains::connectors::repository::{ConnectorRecord, get_connector, upsert_connector};
 use crate::domains::projects::get_project;
 use serde::{Deserialize, Serialize};

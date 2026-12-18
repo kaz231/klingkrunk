@@ -1,4 +1,4 @@
-pub mod repository;
+mod repository;
 
 pub use repository::{
     PR_MERGED_NOTIFICATIONS_SETTING_KEY, PR_READY_NOTIFICATIONS_SETTING_KEY,

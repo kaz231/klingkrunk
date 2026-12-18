@@ -1,7 +1,7 @@
-pub mod adapters;
-pub mod broker;
-pub mod hooks;
-pub mod protocol;
+mod adapters;
+mod broker;
+mod hooks;
+mod protocol;
 
 pub use adapters::{
     HookAgent, HookEvent, HookOutput, NormalizedApprovalTrigger, format_hook_output,

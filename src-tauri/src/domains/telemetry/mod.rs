@@ -1,5 +1,5 @@
-pub mod repository;
-pub mod service;
+mod repository;
+mod service;
 
 pub use repository::{
     LlmUsageLog, NewLlmUsageLog, SkillUsage, StepTelemetry, clear_llm_usage_logs,

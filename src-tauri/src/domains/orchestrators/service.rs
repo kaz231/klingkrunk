@@ -1,9 +1,9 @@
-use crate::ai_agent::{AiAgentRunRequest, AiAgentService, CANCELLED_ERROR};
-use crate::coding_agents::CodingAgentId;
-use crate::db::{
-    NewOrchestrator, NewOrchestratorSubtask, Orchestrator, OrchestratorSubtask, Project, Workflow,
-    create_orchestrator, get_project, get_workflow,
+use super::repository::{
+    NewOrchestrator, NewOrchestratorSubtask, Orchestrator, OrchestratorSubtask, create_orchestrator,
 };
+use crate::domains::agents::{AiAgentRunRequest, AiAgentService, CANCELLED_ERROR, CodingAgentId};
+use crate::domains::projects::{Project, get_project};
+use crate::domains::workflows::{Workflow, get_workflow};
 use crate::text::{trim_non_empty, truncate_preview};
 use rusqlite::Connection;
 use serde::Deserialize;
@@ -508,11 +508,10 @@ pub fn format_subtask_branch_name(branch_template: &str, subtask: &OrchestratorS
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ai_agent::AiAgentProgressEvent;
-    use crate::db::{
-        WorkflowStepInput, add_project, create_workflow, init_schema,
-        set_project_orchestrator_settings,
-    };
+    use crate::db::init_schema;
+    use crate::domains::agents::AiAgentProgressEvent;
+    use crate::domains::projects::{add_project, set_project_orchestrator_settings};
+    use crate::domains::workflows::{WorkflowStepInput, create_workflow};
     use std::fs;
 
     struct StubAgent {

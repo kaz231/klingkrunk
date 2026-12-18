@@ -1,8 +1,8 @@
-pub mod github;
-pub mod poller;
-pub mod repository;
-pub mod state;
-pub mod triggers;
+mod github;
+mod poller;
+mod repository;
+mod state;
+mod triggers;
 
 pub use github::{
     ActionRunFailureSummary, ActionRunSummaryRequest, CreatePrOutcome, CreatePullRequestParams,

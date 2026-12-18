@@ -2,17 +2,19 @@ use super::tasks::{
     build_workflow_execution_steps, create_task_core, ensure_tasks_worktrees_clean,
     persist_created_task_tx, remove_task_worktree_if_present,
 };
-use crate::db::Orchestrator;
+use crate::db::DbState;
 use crate::domains::agents;
+use crate::domains::git;
+use crate::domains::orchestrators::{self, Orchestrator};
 use crate::domains::pull_requests as pr_poller;
 use crate::domains::tasks::{self, NewTask, Task};
 use crate::domains::workflows;
-use crate::{DbState, app, db, git, orchestrator, workflow_runner};
+use crate::{app, workflow_runner};
 use rusqlite::Connection;
 use tauri::{Emitter, Manager, State};
 
 fn emit_orchestrator_updated(app: &tauri::AppHandle, orchestrator: &Orchestrator) {
-    let _ = app.emit(orchestrator::ORCHESTRATOR_UPDATED_EVENT, orchestrator);
+    let _ = app.emit(orchestrators::ORCHESTRATOR_UPDATED_EVENT, orchestrator);
 }
 
 fn resolve_failed_task_reason(conn: &Connection, task_id: i64) -> String {
@@ -29,12 +31,12 @@ fn resolve_failed_task_reason(conn: &Connection, task_id: i64) -> String {
 pub(crate) fn sync_and_emit_orchestrator_for_task(
     app: &tauri::AppHandle,
     task_id: i64,
-    exec_state: db::TaskExecutionState,
+    exec_state: orchestrators::TaskExecutionState,
 ) -> Option<i64> {
     let db_state = app.try_state::<DbState>()?;
     let sync = {
         let conn = db_state.lock("sync_orchestrator_for_task").ok()?;
-        db::sync_orchestrator_for_task(&conn, task_id, exec_state)
+        orchestrators::sync_orchestrator_for_task(&conn, task_id, exec_state)
             .ok()
             .flatten()
     };
@@ -50,7 +52,7 @@ pub(crate) fn sync_and_emit_orchestrator_for_task(
 pub(crate) fn sync_emit_and_spawn_next_orchestrator_subtask(
     app: &tauri::AppHandle,
     task_id: i64,
-    exec_state: db::TaskExecutionState,
+    exec_state: orchestrators::TaskExecutionState,
 ) {
     if let Some(orchestrator_id) = sync_and_emit_orchestrator_for_task(app, task_id, exec_state) {
         let app_handle = app.clone();
@@ -67,7 +69,7 @@ pub(crate) fn on_task_workflow_sequence_finished(
     succeeded: bool,
 ) {
     let exec_state = if succeeded {
-        db::TaskExecutionState::Completed
+        orchestrators::TaskExecutionState::Completed
     } else {
         let reason = if let Some(db_state) = app.try_state::<DbState>()
             && let Ok(conn) = db_state.lock("on_task_workflow_sequence_finished")
@@ -76,7 +78,7 @@ pub(crate) fn on_task_workflow_sequence_finished(
         } else {
             "Workflow execution failed".to_string()
         };
-        db::TaskExecutionState::Failed(reason)
+        orchestrators::TaskExecutionState::Failed(reason)
     };
 
     sync_emit_and_spawn_next_orchestrator_subtask(app, task_id, exec_state);
@@ -101,7 +103,7 @@ fn pause_subtask_on_spawn_error(
     err: &str,
 ) -> Option<Orchestrator> {
     let conn = db_state.lock(lock_label).ok()?;
-    db::mark_subtask_failed_and_pause(&conn, subtask_id, err).ok()
+    orchestrators::mark_subtask_failed_and_pause(&conn, subtask_id, err).ok()
 }
 
 async fn prepare_next_orchestrator_subtask_core<F>(
@@ -116,10 +118,11 @@ where
         let Ok(conn) = db_state.lock("spawn_next_orchestrator_subtask::load") else {
             return SpawnSubtaskPrepOutcome::NothingPending;
         };
-        let Ok(Some(subtask)) = db::find_next_pending_subtask(&conn, orchestrator_id) else {
+        let Ok(Some(subtask)) = orchestrators::find_next_pending_subtask(&conn, orchestrator_id)
+        else {
             return SpawnSubtaskPrepOutcome::NothingPending;
         };
-        let Ok(Some(orch)) = db::get_orchestrator(&conn, orchestrator_id) else {
+        let Ok(Some(orch)) = orchestrators::get_orchestrator(&conn, orchestrator_id) else {
             return SpawnSubtaskPrepOutcome::NothingPending;
         };
         let workflow = orch
@@ -152,19 +155,20 @@ where
         }
     };
 
-    let branch_name = orchestrator::format_subtask_branch_name(&workflow.branch_template, &subtask);
+    let branch_name =
+        orchestrators::format_subtask_branch_name(&workflow.branch_template, &subtask);
     let project_id = orch.project_id;
     let project_path = orch.project_path.clone();
 
     let fetch_path = project_path.clone();
     let fetch_res = tokio::task::spawn_blocking(move || {
-        git::fetch_origin_branch(&fetch_path, orchestrator::ORCHESTRATOR_BASE_BRANCH)
+        git::fetch_origin_branch(&fetch_path, orchestrators::ORCHESTRATOR_BASE_BRANCH)
     })
     .await
     .map_err(|e| {
         format!(
             "Failed to fetch origin/{}: {e}",
-            orchestrator::ORCHESTRATOR_BASE_BRANCH
+            orchestrators::ORCHESTRATOR_BASE_BRANCH
         )
     })
     .and_then(|res| res);
@@ -182,11 +186,11 @@ where
         worktrees_root,
         project_path,
         branch_name,
-        Some(orchestrator::ORCHESTRATOR_BASE_BRANCH.to_string()),
+        Some(orchestrators::ORCHESTRATOR_BASE_BRANCH.to_string()),
         true,
         |wt_info| {
             let mut conn = db_state.lock("spawn_next_orchestrator_subtask::persist_task")?;
-            let current = db::get_orchestrator(&conn, orchestrator_id)
+            let current = orchestrators::get_orchestrator(&conn, orchestrator_id)
                 .map_err(|e| e.to_string())?
                 .ok_or_else(|| format!("Orchestrator {orchestrator_id} not found"))?;
             if current.is_archived() {
@@ -233,7 +237,7 @@ where
         let Ok(conn) = db_state.lock("spawn_next_orchestrator_subtask::mark_running") else {
             return SpawnSubtaskPrepOutcome::NothingPending;
         };
-        match db::mark_subtask_running(&conn, subtask.id, task.id) {
+        match orchestrators::mark_subtask_running(&conn, subtask.id, task.id) {
             Ok(o) => o,
             Err(_) => return SpawnSubtaskPrepOutcome::NothingPending,
         }
@@ -315,7 +319,8 @@ pub fn list_orchestrators(
 ) -> Result<Vec<Orchestrator>, String> {
     let _ipc_guard = crate::diagnostics::ipc_guard("list_orchestrators");
     let conn = state.lock("list_orchestrators")?;
-    db::list_orchestrators(&conn, include_archived.unwrap_or(false)).map_err(|e| e.to_string())
+    orchestrators::list_orchestrators(&conn, include_archived.unwrap_or(false))
+        .map_err(|e| e.to_string())
 }
 
 /// Fetches a single orchestrator and its subtasks by ID.
@@ -326,20 +331,20 @@ pub fn get_orchestrator(
 ) -> Result<Option<Orchestrator>, String> {
     let _ipc_guard = crate::diagnostics::ipc_guard("get_orchestrator");
     let conn = state.lock("get_orchestrator")?;
-    db::get_orchestrator(&conn, orchestrator_id).map_err(|e| e.to_string())
+    orchestrators::get_orchestrator(&conn, orchestrator_id).map_err(|e| e.to_string())
 }
 
 /// Creates an orchestrator, orders its subtasks via the configured AI agent, and starts execution.
 #[tauri::command]
 pub async fn start_orchestrator(
-    input: orchestrator::StartOrchestratorInput,
+    input: orchestrators::StartOrchestratorInput,
     app: tauri::AppHandle,
     state: State<'_, DbState>,
 ) -> Result<Orchestrator, String> {
     let _ipc_guard = crate::diagnostics::ipc_guard("start_orchestrator");
     let (created, _config) = {
-        let conn = state.lock("start_orchestrator::init")?;
-        orchestrator::initialize_orchestrator(&conn, &input)?
+        let conn = state.lock("start_orchestrators::init")?;
+        orchestrators::initialize_orchestrator(&conn, &input)?
     };
     emit_orchestrator_updated(&app, &created);
 
@@ -348,7 +353,7 @@ pub async fn start_orchestrator(
     tauri::async_runtime::spawn(async move {
         let orch_id = orch_for_agent.id;
         let agent_id = orch_for_agent.agent_id.clone();
-        let job_request_id = orchestrator::ordering_job_request_id(orch_id);
+        let job_request_id = orchestrators::ordering_job_request_id(orch_id);
         let job_registry = app_handle
             .try_state::<std::sync::Arc<agents::AiAgentJobRegistry>>()
             .map(|s| std::sync::Arc::clone(s.inner()));
@@ -359,7 +364,7 @@ pub async fn start_orchestrator(
 
         let order_res = tauri::async_runtime::spawn_blocking(move || {
             let agent = agents::resolve_ai_agent(&agent_id)?;
-            orchestrator::order_subtasks_with_agent(agent.as_ref(), &orch_for_agent, &cancel_flag)
+            orchestrators::order_subtasks_with_agent(agent.as_ref(), &orch_for_agent, &cancel_flag)
         })
         .await
         .map_err(|e| format!("Subtask ordering task panicked: {e}"))
@@ -374,10 +379,10 @@ pub async fn start_orchestrator(
         };
 
         let is_archived = {
-            let Ok(conn) = db_state.lock("start_orchestrator::check_archived") else {
+            let Ok(conn) = db_state.lock("start_orchestrators::check_archived") else {
                 return;
             };
-            db::get_orchestrator(&conn, orch_id)
+            orchestrators::get_orchestrator(&conn, orch_id)
                 .ok()
                 .flatten()
                 .is_none_or(|o| o.is_archived())
@@ -389,10 +394,10 @@ pub async fn start_orchestrator(
         match order_res {
             Ok(ordered_keys) => {
                 let updated = {
-                    let Ok(conn) = db_state.lock("start_orchestrator::save_order") else {
+                    let Ok(conn) = db_state.lock("start_orchestrators::save_order") else {
                         return;
                     };
-                    db::set_orchestrator_ordered_subtasks(&conn, orch_id, &ordered_keys)
+                    orchestrators::set_orchestrator_ordered_subtasks(&conn, orch_id, &ordered_keys)
                 };
                 match updated {
                     Ok(orch) => {
@@ -400,9 +405,10 @@ pub async fn start_orchestrator(
                         spawn_next_orchestrator_subtask(app_handle, orch.id).await;
                     }
                     Err(err) => {
-                        if let Ok(conn) = db_state.lock("start_orchestrator::save_order_err")
-                            && let Ok(failed) =
-                                db::mark_orchestrator_ordering_failed(&conn, orch_id, &err)
+                        if let Ok(conn) = db_state.lock("start_orchestrators::save_order_err")
+                            && let Ok(failed) = orchestrators::mark_orchestrator_ordering_failed(
+                                &conn, orch_id, &err,
+                            )
                         {
                             emit_orchestrator_updated(&app_handle, &failed);
                         }
@@ -410,8 +416,9 @@ pub async fn start_orchestrator(
                 }
             }
             Err(err) => {
-                if let Ok(conn) = db_state.lock("start_orchestrator::agent_err")
-                    && let Ok(failed) = db::mark_orchestrator_ordering_failed(&conn, orch_id, &err)
+                if let Ok(conn) = db_state.lock("start_orchestrators::agent_err")
+                    && let Ok(failed) =
+                        orchestrators::mark_orchestrator_ordering_failed(&conn, orch_id, &err)
                 {
                     emit_orchestrator_updated(&app_handle, &failed);
                 }
@@ -434,8 +441,8 @@ pub async fn archive_orchestrator(
     let force = force_worktree.unwrap_or(false);
 
     let linked_tasks: Vec<Task> = {
-        let conn = state.lock("archive_orchestrator::load")?;
-        let orch = db::get_orchestrator(&conn, orchestrator_id)
+        let conn = state.lock("archive_orchestrators::load")?;
+        let orch = orchestrators::get_orchestrator(&conn, orchestrator_id)
             .map_err(|e| e.to_string())?
             .ok_or_else(|| format!("Orchestrator {orchestrator_id} not found"))?;
         orch.subtasks
@@ -454,12 +461,12 @@ pub async fn archive_orchestrator(
     }
 
     if let Some(job_registry) = app.try_state::<std::sync::Arc<agents::AiAgentJobRegistry>>() {
-        job_registry.cancel(&orchestrator::ordering_job_request_id(orchestrator_id));
+        job_registry.cancel(&orchestrators::ordering_job_request_id(orchestrator_id));
     }
 
     let archived = {
-        let conn = state.lock("archive_orchestrator::archive")?;
-        db::archive_orchestrator(&conn, orchestrator_id)?
+        let conn = state.lock("archive_orchestrators::archive")?;
+        orchestrators::archive_orchestrator(&conn, orchestrator_id)?
     };
 
     if let Some(poller) = app.try_state::<pr_poller::PrPollerState>() {
@@ -485,7 +492,7 @@ pub async fn retry_orchestrator_subtask(
     let _ipc_guard = crate::diagnostics::ipc_guard("retry_orchestrator_subtask");
     let (updated, task_to_retry) = {
         let conn = state.lock("retry_orchestrator_subtask::prepare")?;
-        let orch = db::get_orchestrator(&conn, orchestrator_id)
+        let orch = orchestrators::get_orchestrator(&conn, orchestrator_id)
             .map_err(|e| e.to_string())?
             .ok_or_else(|| format!("Orchestrator {orchestrator_id} not found"))?;
         if orch.is_archived() {
@@ -497,18 +504,23 @@ pub async fn retry_orchestrator_subtask(
             .find(|s| s.id == subtask_id)
             .ok_or_else(|| format!("Subtask {subtask_id} not found"))?
             .clone();
-        if subtask.status != db::SUBTASK_STATUS_FAILED {
+        if subtask.status != orchestrators::SUBTASK_STATUS_FAILED {
             return Err("Only failed subtasks can be retried.".to_string());
         }
         if let Some(tid) = subtask.task_id {
             let task = tasks::get_task(&conn, tid)
                 .map_err(|e| e.to_string())?
                 .ok_or_else(|| format!("Task {tid} not found"))?;
-            let sync = db::sync_orchestrator_for_task(&conn, tid, db::TaskExecutionState::Running)?
-                .ok_or_else(|| "Subtask link not found".to_string())?;
+            let sync = orchestrators::sync_orchestrator_for_task(
+                &conn,
+                tid,
+                orchestrators::TaskExecutionState::Running,
+            )?
+            .ok_or_else(|| "Subtask link not found".to_string())?;
             (sync.orchestrator, Some((tid, task.worktree_path)))
         } else {
-            let refreshed = db::reset_failed_subtask_for_retry(&conn, orchestrator_id, subtask_id)?;
+            let refreshed =
+                orchestrators::reset_failed_subtask_for_retry(&conn, orchestrator_id, subtask_id)?;
             (refreshed, None)
         }
     };
@@ -528,6 +540,7 @@ pub async fn retry_orchestrator_subtask(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::db;
     use crate::domains::workflows;
     use crate::test_support::{self, init_real_git_repo};
 
@@ -611,9 +624,9 @@ mod tests {
             crate::domains::projects::add_project(&conn, project_repo.to_str().unwrap()).unwrap();
         let wf_id = seed_orchestrator_workflow(&conn, proj.id);
 
-        let orch = db::create_orchestrator(
+        let orch = orchestrators::create_orchestrator(
             &conn,
-            &db::NewOrchestrator {
+            &orchestrators::NewOrchestrator {
                 project_id: proj.id,
                 workflow_id: wf_id,
                 agent_id: "claude",
@@ -630,7 +643,7 @@ mod tests {
                 parent_issue_url: None,
             },
             &[
-                db::NewOrchestratorSubtask {
+                orchestrators::NewOrchestratorSubtask {
                     issue_provider: "github",
                     issue_repo: Some("acme/web"),
                     issue_key: "#201",
@@ -642,7 +655,7 @@ mod tests {
                     issue_description: "",
                     issue_url: None,
                 },
-                db::NewOrchestratorSubtask {
+                orchestrators::NewOrchestratorSubtask {
                     issue_provider: "github",
                     issue_repo: Some("acme/web"),
                     issue_key: "#202",
@@ -657,7 +670,7 @@ mod tests {
             ],
         )
         .unwrap();
-        let ordered = db::set_orchestrator_ordered_subtasks(
+        let ordered = orchestrators::set_orchestrator_ordered_subtasks(
             &conn,
             orch.id,
             &["#201".to_string(), "#202".to_string()],
@@ -684,10 +697,14 @@ mod tests {
             },
         )
         .unwrap();
-        db::mark_subtask_running(&conn, ordered.subtasks[0].id, t1.id).unwrap();
-        let comp = db::sync_orchestrator_for_task(&conn, t1.id, db::TaskExecutionState::Completed)
-            .unwrap()
-            .unwrap();
+        orchestrators::mark_subtask_running(&conn, ordered.subtasks[0].id, t1.id).unwrap();
+        let comp = orchestrators::sync_orchestrator_for_task(
+            &conn,
+            t1.id,
+            orchestrators::TaskExecutionState::Completed,
+        )
+        .unwrap()
+        .unwrap();
         assert!(!comp.should_spawn_next);
 
         // Simulate subtask 1 PR merged into origin/main while project_repo's local main stays behind.
@@ -700,9 +717,13 @@ mod tests {
 
         // Archiving t1 triggers should_spawn_next = true.
         tasks::archive_task(&conn, t1.id).unwrap();
-        let arch = db::sync_orchestrator_for_task(&conn, t1.id, db::TaskExecutionState::Archived)
-            .unwrap()
-            .unwrap();
+        let arch = orchestrators::sync_orchestrator_for_task(
+            &conn,
+            t1.id,
+            orchestrators::TaskExecutionState::Archived,
+        )
+        .unwrap()
+        .unwrap();
         assert!(arch.should_spawn_next);
 
         let db_state = DbState(std::sync::Mutex::new(conn));
@@ -726,8 +747,14 @@ mod tests {
             }
         };
 
-        assert_eq!(updated_orch.status, db::ORCHESTRATOR_STATUS_RUNNING);
-        assert_eq!(updated_orch.subtasks[1].status, db::SUBTASK_STATUS_RUNNING);
+        assert_eq!(
+            updated_orch.status,
+            orchestrators::ORCHESTRATOR_STATUS_RUNNING
+        );
+        assert_eq!(
+            updated_orch.subtasks[1].status,
+            orchestrators::SUBTASK_STATUS_RUNNING
+        );
         assert_eq!(updated_orch.subtasks[1].task_id, Some(task.id));
 
         // Worktree was created from fetched origin/main, not stale local main.
@@ -801,9 +828,9 @@ mod tests {
             let proj =
                 crate::domains::projects::add_project(&conn, repo_path.to_str().unwrap()).unwrap();
             let wf_id = seed_orchestrator_workflow(&conn, proj.id);
-            let orch = db::create_orchestrator(
+            let orch = orchestrators::create_orchestrator(
                 &conn,
-                &db::NewOrchestrator {
+                &orchestrators::NewOrchestrator {
                     project_id: proj.id,
                     workflow_id: wf_id,
                     agent_id: "claude",
@@ -819,7 +846,7 @@ mod tests {
                     parent_issue_description: "",
                     parent_issue_url: None,
                 },
-                &[db::NewOrchestratorSubtask {
+                &[orchestrators::NewOrchestratorSubtask {
                     issue_provider: "github",
                     issue_repo: Some("acme/web"),
                     issue_key: &format!("#31{idx}"),
@@ -833,7 +860,12 @@ mod tests {
                 }],
             )
             .unwrap();
-            db::set_orchestrator_ordered_subtasks(&conn, orch.id, &[format!("#31{idx}")]).unwrap();
+            orchestrators::set_orchestrator_ordered_subtasks(
+                &conn,
+                orch.id,
+                &[format!("#31{idx}")],
+            )
+            .unwrap();
 
             let db_state = DbState(std::sync::Mutex::new(conn));
             let outcome = rt.block_on(prepare_next_orchestrator_subtask_core(
@@ -847,8 +879,14 @@ mod tests {
                 _ => panic!("case {idx}: expected Paused(Some(orchestrator))"),
             };
 
-            assert_eq!(paused_orch.status, db::ORCHESTRATOR_STATUS_PAUSED);
-            assert_eq!(paused_orch.subtasks[0].status, db::SUBTASK_STATUS_FAILED);
+            assert_eq!(
+                paused_orch.status,
+                orchestrators::ORCHESTRATOR_STATUS_PAUSED
+            );
+            assert_eq!(
+                paused_orch.subtasks[0].status,
+                orchestrators::SUBTASK_STATUS_FAILED
+            );
             assert!(
                 paused_orch.error.as_deref().is_some_and(|e| !e.is_empty()),
                 "case {idx}: expected non-empty orchestrator error"

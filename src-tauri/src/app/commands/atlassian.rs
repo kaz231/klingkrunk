@@ -1,9 +1,10 @@
+use crate::db::DbState;
 use crate::domains::connectors::atlassian::{
     self as atlassian_mcp, AtlassianEndpoints, AtlassianOAuthExchangeParams, ConnectorStatus,
     CreateAtlassianIssueParams, CreateAtlassianIssueWithSubtasksParams, CreatedJiraIssue,
     CreatedJiraIssueWithSubtasks, JiraIssueDetail, JiraIssueSummary, JiraIssueType, JiraProject,
 };
-use crate::{DbState, HttpClientState};
+use crate::http::HttpClientState;
 use tauri::{AppHandle, State};
 use tauri_plugin_opener::OpenerExt;
 

@@ -1,8 +1,9 @@
+use crate::db::DbState;
 use crate::domains::connectors::slack::{
     self as slack_mcp, SlackAccountStatus, SlackEndpoints, SlackOAuthExchangeParams,
 };
 use crate::domains::projects::Project;
-use crate::{DbState, HttpClientState};
+use crate::http::HttpClientState;
 use serde_json::Value;
 use tauri::{AppHandle, State};
 use tauri_plugin_opener::OpenerExt;

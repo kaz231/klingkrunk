@@ -342,7 +342,8 @@ pub fn delete_issue_spec(conn: &Connection, id: i64) -> Result<bool, rusqlite::E
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db::{add_project, init_schema, remove_project};
+    use crate::db::init_schema;
+    use crate::domains::projects::{add_project, remove_project};
     use std::fs;
 
     fn setup_db() -> (Connection, crate::test_support::TempDir, i64) {

@@ -1,5 +1,5 @@
 use super::blackboard::{Blackboard, is_event_key_prefix, is_numbered_event_key_for_prefix};
-use crate::db;
+use crate::domains::tasks as db;
 
 pub(crate) const DEFAULT_COMMIT_SUMMARY_PROMPT: &str = "Write a concise, single-line conventional commit summary describing the changes below. Output only the summary line, without quotes or markdown.";
 pub const MANUAL_PROMPT_PLACEHOLDER: &str = "{prompt}";
@@ -221,7 +221,7 @@ fn strip_think_sections(raw: &str) -> String {
     if let Some(close_idx) = out.find(THINK_CLOSE_TAG) {
         let after_close = &out[close_idx + THINK_CLOSE_TAG.len()..];
         if first_brace.is_none_or(|brace_idx| close_idx < brace_idx) || after_close.contains('{') {
-            return crate::llm::strip_think_blocks(&out).to_string();
+            return crate::domains::llm::strip_think_blocks(&out).to_string();
         }
     }
     out
@@ -716,7 +716,7 @@ pub(crate) fn build_update_pr_description_prompts(
 }
 
 pub(crate) fn sanitize_pr_description_response(raw: &str) -> Result<String, String> {
-    let cleaned = crate::llm::strip_think_blocks(raw).trim();
+    let cleaned = crate::domains::llm::strip_think_blocks(raw).trim();
     let unwrapped = if cleaned.starts_with("```") {
         let mut lines = cleaned.lines();
         let first = lines.next().unwrap_or("");

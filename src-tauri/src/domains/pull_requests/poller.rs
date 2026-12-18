@@ -1506,7 +1506,21 @@ fn parse_rate_limit_backoff_at(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db;
+    mod db {
+        pub use crate::db::init_schema;
+        pub use crate::domains::connectors::{ConnectorRecord, upsert_connector};
+        pub use crate::domains::projects::{
+            add_project, list_projects, set_project_github_connector,
+        };
+        pub use crate::domains::pull_requests::{
+            get_pr_status, list_pr_statuses, list_tracked_open_prs, upsert_pr_status_cache,
+        };
+        pub use crate::domains::tasks::{
+            NewTask, Task, TaskStep, create_task, get_task, list_task_steps,
+            try_insert_pr_conflict_step, try_insert_pr_review_step, update_task_pr_url,
+            upsert_task_step_with_config,
+        };
+    }
     use crate::domains::pull_requests::github::{ActionRunFailureSummary, ActionRunSummaryRequest};
     use crate::domains::pull_requests::state::{
         LocalHttpResponse, LocalHttpSender, SqlitePrPollerRepo, hydrate_tracked_pr_statuses,

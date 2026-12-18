@@ -572,11 +572,14 @@ fn ensure_column_exists(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db::{
-        NewTask, PrStatusRecord, add_project, create_task, create_workflow, get_pr_status,
-        get_project, get_task, get_task_blackboard, list_task_steps, list_task_telemetry,
-        upsert_pr_status_cache, upsert_step_session, upsert_task_blackboard, upsert_task_step,
+    use crate::domains::projects::{add_project, get_project};
+    use crate::domains::pull_requests::{PrStatusRecord, get_pr_status, upsert_pr_status_cache};
+    use crate::domains::tasks::{
+        NewTask, create_task, get_task, get_task_blackboard, list_task_steps,
+        upsert_task_blackboard, upsert_task_step,
     };
+    use crate::domains::telemetry::{list_task_telemetry, upsert_step_session};
+    use crate::domains::workflows::create_workflow;
     use rusqlite::params;
     use std::fs;
 
@@ -878,7 +881,9 @@ mod tests {
         init_schema(&conn).unwrap();
         init_schema(&conn).unwrap();
 
-        let spec = crate::db::get_issue_spec(&conn, 5).unwrap().unwrap();
+        let spec = crate::domains::issues::get_issue_spec(&conn, 5)
+            .unwrap()
+            .unwrap();
         assert!(!spec.split_subtasks);
         assert_eq!(spec.split_prompt, "");
     }
@@ -903,7 +908,9 @@ mod tests {
         init_schema(&conn).unwrap();
         init_schema(&conn).unwrap();
 
-        let proj = crate::db::get_project(&conn, 1).unwrap().unwrap();
+        let proj = crate::domains::projects::get_project(&conn, 1)
+            .unwrap()
+            .unwrap();
         assert_eq!(proj.orchestrator_agent_id, "claude");
         assert_eq!(proj.orchestrator_model, "sonnet");
         assert_eq!(proj.orchestrator_workflow_id, None);

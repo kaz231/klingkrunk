@@ -3,6 +3,7 @@ pub mod connectors;
 pub mod git;
 pub mod issues;
 pub mod llm;
+pub mod orchestrators;
 pub mod projects;
 pub mod pull_requests;
 pub mod settings;

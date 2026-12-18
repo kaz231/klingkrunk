@@ -1,10 +1,16 @@
 #![cfg(unix)]
 
-use klingkrunk_app_lib::approval::{
-    ApprovalBroker, ApprovalDecision, ApprovalEventPayload, ApprovalEventSink, ApprovalRequest,
-    ApprovalVerdict,
+use klingkrunk_app_lib::db;
+use klingkrunk_app_lib::domains::agents::{
+    AGENT_ID_ANTIGRAVITY, AGENT_ID_CLAUDE, ApprovalBroker, ApprovalDecision, ApprovalEventPayload,
+    ApprovalEventSink, ApprovalRequest, ApprovalVerdict,
 };
-use klingkrunk_app_lib::coding_agents::{AGENT_ID_ANTIGRAVITY, AGENT_ID_CLAUDE};
+use klingkrunk_app_lib::domains::issues as issue_update;
+use klingkrunk_app_lib::domains::projects;
+use klingkrunk_app_lib::domains::pull_requests as github_mcp;
+use klingkrunk_app_lib::domains::tasks;
+use klingkrunk_app_lib::domains::telemetry;
+use klingkrunk_app_lib::domains::workflows as workflow_spec;
 use klingkrunk_app_lib::workflow_runner::{
     ClaudeHooksPreparer, CreatePrOutcome, LlmCompleter, PrRefreshTrigger, ReviewExecutionQueue,
     SqliteWorkflowRepo, TaskAgentTerminalEvent, TaskPrUpdatedEvent, TaskStepLogEvent,
@@ -12,7 +18,6 @@ use klingkrunk_app_lib::workflow_runner::{
     WorkflowMcpBridge, WorkflowRunner, run_ai_agent_step_with_binary,
     run_antigravity_step_with_binary,
 };
-use klingkrunk_app_lib::{db, github_mcp, issue_update, telemetry, workflow_spec};
 use rusqlite::Connection;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -42,7 +47,7 @@ struct NoopWorkflowSink;
 impl WorkflowEventSink for NoopWorkflowSink {
     fn emit_step_updated(&self, _event: TaskStepUpdatedEvent) {}
     fn emit_step_log(&self, _event: TaskStepLogEvent) {}
-    fn emit_telemetry_updated(&self, _telemetry: db::StepTelemetry) {}
+    fn emit_telemetry_updated(&self, _telemetry: telemetry::StepTelemetry) {}
     fn emit_task_pr_updated(&self, _event: TaskPrUpdatedEvent) {}
     fn emit_agent_terminal(&self, _event: TaskAgentTerminalEvent) {}
 }
@@ -201,10 +206,10 @@ fn build_harness(step_label: &str) -> IntegrationHarness {
     let conn = Connection::open_in_memory().unwrap();
     db::init_schema(&conn).unwrap();
     let wt_path = dir.path().to_str().unwrap();
-    let project = db::add_project(&conn, wt_path).unwrap();
-    let task = db::create_task(
+    let project = projects::add_project(&conn, wt_path).unwrap();
+    let task = tasks::create_task(
         &conn,
-        &db::NewTask {
+        &tasks::NewTask {
             project_id: project.id,
             issue_provider: "github",
             issue_repo: Some("acme/web"),
@@ -222,7 +227,7 @@ fn build_harness(step_label: &str) -> IntegrationHarness {
         },
     )
     .unwrap();
-    db::upsert_task_step_with_config(
+    tasks::upsert_task_step_with_config(
         &conn,
         task.id,
         "workflow_step_1",
@@ -301,7 +306,7 @@ fn make_step(
         mergeability_check_config: None,
         slack_notification: None,
         issue_update: None,
-        retry_limit: klingkrunk_app_lib::workflow_spec::DEFAULT_SCRIPT_RETRY_LIMIT,
+        retry_limit: workflow_spec::DEFAULT_SCRIPT_RETRY_LIMIT,
         failure_sub_workflow: Vec::new(),
     };
     (step, cfg)
@@ -383,7 +388,7 @@ fi
     assert!(lines[1].ends_with(" approval"));
 
     let conn = h.conn.lock().unwrap();
-    let persisted = db::get_task_step(&conn, h.task_id, "workflow_step_1")
+    let persisted = tasks::get_task_step(&conn, h.task_id, "workflow_step_1")
         .unwrap()
         .unwrap();
     assert_eq!(persisted.status, "completed");
@@ -478,7 +483,7 @@ echo '{{"type":"result","is_error":false,"session_id":"claude-sess-bad","result"
     assert!(lines[1].contains("--resume claude-sess-bad"));
 
     let conn = h.conn.lock().unwrap();
-    let persisted = db::get_task_step(&conn, h.task_id, "workflow_step_1")
+    let persisted = tasks::get_task_step(&conn, h.task_id, "workflow_step_1")
         .unwrap()
         .unwrap();
     assert_eq!(persisted.status, "failed");
@@ -541,7 +546,7 @@ fi
     assert!(lines[1].ends_with(" -p approval"));
 
     let conn = h.conn.lock().unwrap();
-    let persisted = db::get_task_step(&conn, h.task_id, "workflow_step_1")
+    let persisted = tasks::get_task_step(&conn, h.task_id, "workflow_step_1")
         .unwrap()
         .unwrap();
     assert_eq!(persisted.status, "completed");
@@ -639,7 +644,7 @@ echo '{{"event":"result","conversation_id":"agy-conv-bad","result":{{"status":"S
     assert!(lines[1].contains("--conversation agy-conv-bad"));
 
     let conn = h.conn.lock().unwrap();
-    let persisted = db::get_task_step(&conn, h.task_id, "workflow_step_1")
+    let persisted = tasks::get_task_step(&conn, h.task_id, "workflow_step_1")
         .unwrap()
         .unwrap();
     assert_eq!(persisted.status, "failed");

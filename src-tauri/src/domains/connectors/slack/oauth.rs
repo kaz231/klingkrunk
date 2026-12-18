@@ -1,5 +1,5 @@
-use crate::domains::connectors::mcp::client::{HttpFallbackTransport, send_reqwest};
-use crate::domains::connectors::mcp::oauth_callback::{
+use crate::domains::connectors::mcp::{HttpFallbackTransport, send_reqwest};
+use crate::domains::connectors::mcp::{
     OAuthCallbackCopy, OAuthRefreshHttpRequest, RefreshCredentialsPolicy, RefreshedOAuthToken,
     bind_loopback_listener, build_authorize_url, now_epoch_secs, refresh_connector_token_if_needed,
     wait_for_oauth_callback,
@@ -788,8 +788,8 @@ mod tests {
 
         let conn = rusqlite::Connection::open_in_memory().unwrap();
         crate::db::init_schema(&conn).unwrap();
-        let p1 = crate::db::add_project(&conn, p1_dir.to_str().unwrap()).unwrap();
-        let _p2 = crate::db::add_project(&conn, p2_dir.to_str().unwrap()).unwrap();
+        let p1 = crate::domains::projects::add_project(&conn, p1_dir.to_str().unwrap()).unwrap();
+        let _p2 = crate::domains::projects::add_project(&conn, p2_dir.to_str().unwrap()).unwrap();
 
         let make_rec = |id: &str, provider: &str, team: Option<&str>| ConnectorRecord {
             id: id.to_string(),

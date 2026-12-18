@@ -1,6 +1,6 @@
 #![cfg(unix)]
 
-use klingkrunk_app_lib::approval::{
+use klingkrunk_app_lib::domains::agents::{
     ApprovalBroker, ApprovalDecision, ApprovalEventPayload, ApprovalEventSink, ENV_APP_RUN_ID,
     ENV_APP_SOCK_PATH,
 };

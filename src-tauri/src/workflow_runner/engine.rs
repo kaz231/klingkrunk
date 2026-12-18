@@ -38,7 +38,7 @@ use super::{
     manual_step_key, merged_step_key, review_step_key,
 };
 use crate::domains::workflows as workflow_spec;
-use crate::{db, git, techs, telemetry};
+use crate::domains::{git, projects, tasks, telemetry};
 use std::collections::{HashMap, VecDeque};
 use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex};
@@ -512,12 +512,12 @@ pub(crate) fn sqlite_finish_task_step_with_pending_log(
     pending_chunk: Option<&str>,
     status: &str,
     subtitle: Option<&str>,
-) -> Result<db::TaskStep, String> {
+) -> Result<tasks::TaskStep, String> {
     let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
     if let Some(chunk) = pending_chunk {
-        db::append_task_step_log(&tx, task_id, step_key, chunk)?;
+        tasks::append_task_step_log(&tx, task_id, step_key, chunk)?;
     }
-    let step = db::finish_task_step(&tx, task_id, step_key, status, subtitle)?;
+    let step = tasks::finish_task_step(&tx, task_id, step_key, status, subtitle)?;
     tx.commit().map_err(|e| e.to_string())?;
     Ok(step)
 }
@@ -528,12 +528,12 @@ pub(crate) fn sqlite_record_step_telemetry_and_diff(
     step_key: &str,
     transcripts: &[telemetry::CollectedWorktreeTranscript],
     diff_snapshot: &str,
-) -> Result<Option<db::StepTelemetry>, String> {
+) -> Result<Option<telemetry::StepTelemetry>, String> {
     if !transcripts.is_empty() {
         let _ = telemetry::apply_worktree_transcripts(conn, task_id, step_key, transcripts);
     }
-    let _ = db::set_step_diff_snapshot(conn, task_id, step_key, diff_snapshot);
-    Ok(db::get_step_telemetry(conn, task_id, step_key)
+    let _ = telemetry::set_step_diff_snapshot(conn, task_id, step_key, diff_snapshot);
+    Ok(telemetry::get_step_telemetry(conn, task_id, step_key)
         .ok()
         .flatten())
 }
@@ -544,20 +544,20 @@ pub(crate) fn sqlite_record_claude_oneshot_telemetry(
     step_key: &str,
     session_id: Option<&str>,
     cost_usd: Option<f64>,
-) -> Result<Option<db::StepTelemetry>, String> {
+) -> Result<Option<telemetry::StepTelemetry>, String> {
     let mut updated = false;
     if let Some(sid) = session_id
-        && db::upsert_step_session(conn, task_id, step_key, sid).is_ok()
+        && telemetry::upsert_step_session(conn, task_id, step_key, sid).is_ok()
     {
         updated = true;
     }
     if let Some(cost) = cost_usd
-        && db::update_step_cost(conn, task_id, step_key, cost, false).is_ok()
+        && telemetry::update_step_cost(conn, task_id, step_key, cost, false).is_ok()
     {
         updated = true;
     }
     if updated {
-        Ok(db::get_step_telemetry(conn, task_id, step_key)
+        Ok(telemetry::get_step_telemetry(conn, task_id, step_key)
             .ok()
             .flatten())
     } else {
@@ -578,34 +578,34 @@ impl SqliteWorkflowRepo {
 }
 
 impl WorkflowRepo for SqliteWorkflowRepo {
-    fn get_task(&self, task_id: i64) -> Result<Option<db::Task>, String> {
+    fn get_task(&self, task_id: i64) -> Result<Option<tasks::Task>, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
-        db::get_task(&conn, task_id).map_err(|e| e.to_string())
+        tasks::get_task(&conn, task_id).map_err(|e| e.to_string())
     }
 
-    fn get_project(&self, project_id: i64) -> Result<Option<db::Project>, String> {
+    fn get_project(&self, project_id: i64) -> Result<Option<projects::Project>, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
-        db::get_project(&conn, project_id).map_err(|e| e.to_string())
+        projects::get_project(&conn, project_id).map_err(|e| e.to_string())
     }
 
-    fn list_task_steps(&self, task_id: i64) -> Result<Vec<db::TaskStep>, String> {
+    fn list_task_steps(&self, task_id: i64) -> Result<Vec<tasks::TaskStep>, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
-        db::list_task_steps(&conn, task_id).map_err(|e| e.to_string())
+        tasks::list_task_steps(&conn, task_id).map_err(|e| e.to_string())
     }
 
     fn update_task_pr_url(&self, task_id: i64, pr_url: &str) -> Result<(), String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
-        db::update_task_pr_url(&conn, task_id, pr_url).map(|_| ())
+        tasks::update_task_pr_url(&conn, task_id, pr_url).map(|_| ())
     }
 
     fn get_task_blackboard(&self, task_id: i64) -> Result<Option<String>, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
-        db::get_task_blackboard(&conn, task_id).map_err(|e| e.to_string())
+        tasks::get_task_blackboard(&conn, task_id).map_err(|e| e.to_string())
     }
 
     fn upsert_task_blackboard(&self, task_id: i64, blackboard_json: &str) -> Result<(), String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
-        db::upsert_task_blackboard(&conn, task_id, blackboard_json).map_err(|e| e.to_string())
+        tasks::upsert_task_blackboard(&conn, task_id, blackboard_json).map_err(|e| e.to_string())
     }
 
     fn upsert_task_step_with_config(
@@ -620,9 +620,9 @@ impl WorkflowRepo for SqliteWorkflowRepo {
         config_json: Option<&str>,
         started_at_now: bool,
         completed_at_now: bool,
-    ) -> Result<db::TaskStep, String> {
+    ) -> Result<tasks::TaskStep, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
-        db::upsert_task_step_with_config(
+        tasks::upsert_task_step_with_config(
             &conn,
             task_id,
             step_key,
@@ -646,9 +646,9 @@ impl WorkflowRepo for SqliteWorkflowRepo {
         logs: &str,
         config_json: &str,
         submitted_at: Option<&str>,
-    ) -> Result<Option<db::TaskStep>, String> {
+    ) -> Result<Option<tasks::TaskStep>, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
-        db::try_insert_pr_review_step(
+        tasks::try_insert_pr_review_step(
             &conn,
             task_id,
             step_key,
@@ -667,9 +667,9 @@ impl WorkflowRepo for SqliteWorkflowRepo {
         title: &str,
         subtitle: Option<&str>,
         logs: &str,
-    ) -> Result<Option<(i64, db::TaskStep)>, String> {
+    ) -> Result<Option<(i64, tasks::TaskStep)>, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
-        db::try_insert_pr_conflict_step(&conn, task_id, conflict, title, subtitle, logs)
+        tasks::try_insert_pr_conflict_step(&conn, task_id, conflict, title, subtitle, logs)
     }
 
     fn try_insert_pr_merged_step(
@@ -679,9 +679,9 @@ impl WorkflowRepo for SqliteWorkflowRepo {
         title: &str,
         subtitle: Option<&str>,
         logs: &str,
-    ) -> Result<Option<(i64, db::TaskStep)>, String> {
+    ) -> Result<Option<(i64, tasks::TaskStep)>, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
-        db::try_insert_pr_merged_step(&conn, task_id, merged, title, subtitle, logs)
+        tasks::try_insert_pr_merged_step(&conn, task_id, merged, title, subtitle, logs)
     }
 
     fn try_insert_pr_action_failure_step(
@@ -691,14 +691,21 @@ impl WorkflowRepo for SqliteWorkflowRepo {
         title: &str,
         subtitle: Option<&str>,
         logs: &str,
-    ) -> Result<Option<(i64, db::TaskStep)>, String> {
+    ) -> Result<Option<(i64, tasks::TaskStep)>, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
-        db::try_insert_pr_action_failure_step(&conn, task_id, action_failure, title, subtitle, logs)
+        tasks::try_insert_pr_action_failure_step(
+            &conn,
+            task_id,
+            action_failure,
+            title,
+            subtitle,
+            logs,
+        )
     }
 
     fn append_task_step_logs_batch(&self, entries: &[(i64, String, String)]) -> Result<(), String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
-        db::append_task_step_logs_batch(&conn, entries)
+        tasks::append_task_step_logs_batch(&conn, entries)
     }
 
     fn finish_task_step_with_pending_log(
@@ -708,7 +715,7 @@ impl WorkflowRepo for SqliteWorkflowRepo {
         pending_chunk: Option<&str>,
         status: &str,
         subtitle: Option<&str>,
-    ) -> Result<db::TaskStep, String> {
+    ) -> Result<tasks::TaskStep, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         sqlite_finish_task_step_with_pending_log(
             &conn,
@@ -724,7 +731,7 @@ impl WorkflowRepo for SqliteWorkflowRepo {
         &self,
         task_id: i64,
         prepared: &[PreparedWorkflowStep],
-    ) -> Result<Vec<db::TaskStep>, String> {
+    ) -> Result<Vec<tasks::TaskStep>, String> {
         let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
         start_workflow_steps_tx(&mut conn, task_id, prepared)
     }
@@ -734,14 +741,14 @@ impl WorkflowRepo for SqliteWorkflowRepo {
         task_id: i64,
         prepared: &[PreparedWorkflowStep],
         step_keys: &[String],
-    ) -> Result<Vec<db::TaskStep>, String> {
+    ) -> Result<Vec<tasks::TaskStep>, String> {
         let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
         retry_workflow_steps_tx(&mut conn, task_id, prepared, step_keys)
     }
 
     fn get_earliest_task_base_commit(&self, task_id: i64) -> Result<Option<String>, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
-        db::get_earliest_task_base_commit(&conn, task_id).map_err(|e| e.to_string())
+        telemetry::get_earliest_task_base_commit(&conn, task_id).map_err(|e| e.to_string())
     }
 
     fn set_step_base_commit(
@@ -751,7 +758,8 @@ impl WorkflowRepo for SqliteWorkflowRepo {
         base_commit: Option<&str>,
     ) -> Result<(), String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
-        db::set_step_base_commit(&conn, task_id, step_key, base_commit).map_err(|e| e.to_string())
+        telemetry::set_step_base_commit(&conn, task_id, step_key, base_commit)
+            .map_err(|e| e.to_string())
     }
 
     fn record_step_telemetry_and_diff(
@@ -760,7 +768,7 @@ impl WorkflowRepo for SqliteWorkflowRepo {
         step_key: &str,
         transcripts: &[telemetry::CollectedWorktreeTranscript],
         diff_snapshot: &str,
-    ) -> Result<Option<db::StepTelemetry>, String> {
+    ) -> Result<Option<telemetry::StepTelemetry>, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         sqlite_record_step_telemetry_and_diff(&conn, task_id, step_key, transcripts, diff_snapshot)
     }
@@ -771,7 +779,7 @@ impl WorkflowRepo for SqliteWorkflowRepo {
         step_key: &str,
         session_id: Option<&str>,
         cost_usd: Option<f64>,
-    ) -> Result<Option<db::StepTelemetry>, String> {
+    ) -> Result<Option<telemetry::StepTelemetry>, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         sqlite_record_claude_oneshot_telemetry(&conn, task_id, step_key, session_id, cost_usd)
     }
@@ -1029,10 +1037,10 @@ fn upsert_prepared_workflow_steps(
     conn: &rusqlite::Connection,
     task_id: i64,
     prepared: &[PreparedWorkflowStep],
-) -> Result<Vec<db::TaskStep>, String> {
+) -> Result<Vec<tasks::TaskStep>, String> {
     let mut out = Vec::with_capacity(prepared.len());
     for item in prepared {
-        let step = db::upsert_task_step_with_config(
+        let step = tasks::upsert_task_step_with_config(
             conn,
             task_id,
             &item.step_key,
@@ -1048,7 +1056,7 @@ fn upsert_prepared_workflow_steps(
         out.push(step);
 
         if let Some(ref notify) = item.slack_notify {
-            let notify_step = db::upsert_task_step_with_config(
+            let notify_step = tasks::upsert_task_step_with_config(
                 conn,
                 task_id,
                 &notify.notify_key,
@@ -1065,7 +1073,7 @@ fn upsert_prepared_workflow_steps(
         }
 
         if let Some(ref upd) = item.issue_update {
-            let upd_step = db::upsert_task_step_with_config(
+            let upd_step = tasks::upsert_task_step_with_config(
                 conn,
                 task_id,
                 &upd.step_key,
@@ -1088,7 +1096,7 @@ pub(crate) fn start_workflow_steps_tx(
     conn: &mut rusqlite::Connection,
     task_id: i64,
     prepared: &[PreparedWorkflowStep],
-) -> Result<Vec<db::TaskStep>, String> {
+) -> Result<Vec<tasks::TaskStep>, String> {
     let tx = conn.transaction().map_err(|e| e.to_string())?;
     let created_steps = upsert_prepared_workflow_steps(&tx, task_id, prepared)?;
     tx.commit().map_err(|e| e.to_string())?;
@@ -1100,15 +1108,15 @@ pub(crate) fn retry_workflow_steps_tx(
     task_id: i64,
     prepared: &[PreparedWorkflowStep],
     step_keys: &[String],
-) -> Result<Vec<db::TaskStep>, String> {
+) -> Result<Vec<tasks::TaskStep>, String> {
     let tx = conn.transaction().map_err(|e| e.to_string())?;
     let reset_steps = upsert_prepared_workflow_steps(&tx, task_id, prepared)?;
-    db::reset_steps_telemetry(&tx, task_id, step_keys).map_err(|e| e.to_string())?;
+    telemetry::reset_steps_telemetry(&tx, task_id, step_keys).map_err(|e| e.to_string())?;
     tx.commit().map_err(|e| e.to_string())?;
     Ok(reset_steps)
 }
 
-fn step_command_from_subtitle<F>(s: &db::TaskStep, default_summary: F) -> String
+fn step_command_from_subtitle<F>(s: &tasks::TaskStep, default_summary: F) -> String
 where
     F: FnOnce() -> String,
 {
@@ -1119,7 +1127,7 @@ where
 }
 
 fn parse_typed_step_config<T: serde::de::DeserializeOwned>(
-    s: &db::TaskStep,
+    s: &tasks::TaskStep,
     step_type: &str,
 ) -> Result<T, String> {
     let raw = s
@@ -1142,7 +1150,7 @@ fn parse_typed_step_config<T: serde::de::DeserializeOwned>(
 }
 
 fn build_github_mcp_exec_step(
-    s: &db::TaskStep,
+    s: &tasks::TaskStep,
     cfg: workflow_spec::GithubMcpStepConfig,
     slack_notification: Option<workflow_spec::SlackNotificationConfig>,
 ) -> WorkflowExecutionStep {
@@ -1169,7 +1177,7 @@ fn build_github_mcp_exec_step(
 }
 
 fn build_commit_push_exec_step(
-    s: &db::TaskStep,
+    s: &tasks::TaskStep,
     cfg: workflow_spec::CommitPushStepConfig,
     slack_notification: Option<workflow_spec::SlackNotificationConfig>,
 ) -> WorkflowExecutionStep {
@@ -1196,7 +1204,7 @@ fn build_commit_push_exec_step(
 }
 
 fn build_create_pr_exec_step(
-    s: &db::TaskStep,
+    s: &tasks::TaskStep,
     cfg: workflow_spec::CreatePullRequestStepConfig,
     slack_notification: Option<workflow_spec::SlackNotificationConfig>,
 ) -> WorkflowExecutionStep {
@@ -1223,7 +1231,7 @@ fn build_create_pr_exec_step(
 }
 
 fn build_js_script_exec_step(
-    s: &db::TaskStep,
+    s: &tasks::TaskStep,
     cfg: workflow_spec::JsScriptStepConfig,
     slack_notification: Option<workflow_spec::SlackNotificationConfig>,
 ) -> WorkflowExecutionStep {
@@ -1251,7 +1259,7 @@ fn build_js_script_exec_step(
 }
 
 fn build_js_install_exec_step(
-    s: &db::TaskStep,
+    s: &tasks::TaskStep,
     cfg: workflow_spec::JsInstallStepConfig,
     slack_notification: Option<workflow_spec::SlackNotificationConfig>,
 ) -> WorkflowExecutionStep {
@@ -1278,7 +1286,7 @@ fn build_js_install_exec_step(
 }
 
 fn build_makefile_exec_step(
-    s: &db::TaskStep,
+    s: &tasks::TaskStep,
     cfg: workflow_spec::MakefileStepConfig,
     slack_notification: Option<workflow_spec::SlackNotificationConfig>,
 ) -> WorkflowExecutionStep {
@@ -1306,7 +1314,7 @@ fn build_makefile_exec_step(
 }
 
 fn build_update_pr_description_exec_step(
-    s: &db::TaskStep,
+    s: &tasks::TaskStep,
     cfg: workflow_spec::UpdatePrDescriptionStepConfig,
     slack_notification: Option<workflow_spec::SlackNotificationConfig>,
 ) -> WorkflowExecutionStep {
@@ -1335,7 +1343,7 @@ fn build_update_pr_description_exec_step(
 }
 
 fn build_mergeability_check_exec_step(
-    s: &db::TaskStep,
+    s: &tasks::TaskStep,
     cfg: workflow_spec::MergeabilityCheckStepConfig,
     slack_notification: Option<workflow_spec::SlackNotificationConfig>,
 ) -> WorkflowExecutionStep {
@@ -1367,7 +1375,7 @@ fn build_mergeability_check_exec_step(
 }
 
 fn build_ai_agent_exec_step(
-    s: &db::TaskStep,
+    s: &tasks::TaskStep,
     cfg: workflow_spec::AiAgentConfig,
     slack_notification: Option<workflow_spec::SlackNotificationConfig>,
 ) -> WorkflowExecutionStep {
@@ -1394,7 +1402,7 @@ fn build_ai_agent_exec_step(
 }
 
 fn build_issue_update_exec_step(
-    s: &db::TaskStep,
+    s: &tasks::TaskStep,
     cfg: workflow_spec::IssueUpdateConfig,
     slack_notification: Option<workflow_spec::SlackNotificationConfig>,
 ) -> WorkflowExecutionStep {
@@ -1421,7 +1429,7 @@ fn build_issue_update_exec_step(
     }
 }
 
-pub(crate) fn is_sidekick_issue_update_step(s: &db::TaskStep) -> bool {
+pub(crate) fn is_sidekick_issue_update_step(s: &tasks::TaskStep) -> bool {
     if s.step_type != workflow_spec::STEP_TYPE_ISSUE_UPDATE {
         return false;
     }
@@ -1434,7 +1442,7 @@ pub(crate) fn is_sidekick_issue_update_step(s: &db::TaskStep) -> bool {
         .is_some_and(|cfg| !cfg.parent_step_key.trim().is_empty())
 }
 
-pub(crate) fn is_sidekick_slack_notification_step(s: &db::TaskStep) -> bool {
+pub(crate) fn is_sidekick_slack_notification_step(s: &tasks::TaskStep) -> bool {
     if s.step_type != workflow_spec::STEP_TYPE_SLACK_NOTIFICATION {
         return false;
     }
@@ -1450,7 +1458,7 @@ pub(crate) fn is_sidekick_slack_notification_step(s: &db::TaskStep) -> bool {
 }
 
 fn build_slack_notification_exec_step(
-    s: &db::TaskStep,
+    s: &tasks::TaskStep,
     cfg: workflow_spec::SlackNotificationConfig,
 ) -> WorkflowExecutionStep {
     let command = step_command_from_subtitle(s, || format!("Slack → {}", cfg.channel_id));
@@ -1476,7 +1484,7 @@ fn build_slack_notification_exec_step(
 }
 
 fn reconstruct_workflow_execution_step(
-    s: &db::TaskStep,
+    s: &tasks::TaskStep,
     slack_notification: Option<workflow_spec::SlackNotificationConfig>,
 ) -> Result<Option<WorkflowExecutionStep>, String> {
     match s.step_type.trim() {
@@ -1658,7 +1666,7 @@ fn reconstruct_workflow_execution_step(
 }
 
 pub fn reconstruct_retry_workflow_steps(
-    existing_steps: &[db::TaskStep],
+    existing_steps: &[tasks::TaskStep],
     from_step_key: Option<&str>,
 ) -> Result<Vec<WorkflowExecutionStep>, String> {
     let mut notify_by_parent: HashMap<String, workflow_spec::SlackNotificationConfig> =
@@ -1711,7 +1719,7 @@ pub fn reconstruct_retry_workflow_steps(
         }
     });
 
-    let workflow_steps: Vec<&db::TaskStep> = existing_steps
+    let workflow_steps: Vec<&tasks::TaskStep> = existing_steps
         .iter()
         .filter(|s| {
             if let Some(prefix) = branch_prefix {
@@ -1815,7 +1823,7 @@ impl ReviewExecutionQueue {
 
 /// Finds the task's `create_pull_request` step and its configured review sub-workflow steps.
 pub fn find_task_pr_step_sub_workflow(
-    steps: &[db::TaskStep],
+    steps: &[tasks::TaskStep],
 ) -> Option<(String, Vec<workflow_spec::WorkflowStepInput>)> {
     for step in steps {
         if step.step_type != "create_pull_request"
@@ -1838,7 +1846,7 @@ pub fn find_task_pr_step_sub_workflow(
 /// Finds the task's `create_pull_request` step (matching `step_key` when provided) and its
 /// configured manual sub-workflows.
 pub fn find_task_pr_step_manual_sub_workflows(
-    steps: &[db::TaskStep],
+    steps: &[tasks::TaskStep],
     step_key: Option<&str>,
 ) -> Option<(String, Vec<workflow_spec::ManualSubWorkflowConfig>)> {
     let target_key = step_key.map(str::trim).filter(|s| !s.is_empty());
@@ -1868,7 +1876,7 @@ pub fn find_task_pr_step_manual_sub_workflows(
 /// Finds the task's `create_pull_request` step and its configured conflict sub-workflow steps
 /// along with its configured `base_branch`.
 pub fn find_task_pr_step_conflict_sub_workflow(
-    steps: &[db::TaskStep],
+    steps: &[tasks::TaskStep],
 ) -> Option<(
     String,
     Option<String>,
@@ -1899,7 +1907,7 @@ pub fn find_task_pr_step_conflict_sub_workflow(
 /// Finds the task's `create_pull_request` step and its configured merged sub-workflow steps
 /// along with its configured `base_branch`.
 pub fn find_task_pr_step_merged_sub_workflow(
-    steps: &[db::TaskStep],
+    steps: &[tasks::TaskStep],
 ) -> Option<(
     String,
     Option<String>,
@@ -1929,7 +1937,7 @@ pub fn find_task_pr_step_merged_sub_workflow(
 
 /// Finds the task's `create_pull_request` step and its configured GitHub Action failure sub-workflow.
 pub fn find_task_pr_step_action_failure_sub_workflow(
-    steps: &[db::TaskStep],
+    steps: &[tasks::TaskStep],
 ) -> Option<(String, workflow_spec::ActionFailureSubWorkflowConfig)> {
     for step in steps {
         if step.step_type != "create_pull_request"
@@ -1951,7 +1959,7 @@ pub fn find_task_pr_step_action_failure_sub_workflow(
     None
 }
 
-fn next_manual_run_id(existing_steps: &[db::TaskStep]) -> i64 {
+fn next_manual_run_id(existing_steps: &[tasks::TaskStep]) -> i64 {
     let max_id = existing_steps
         .iter()
         .filter_map(|s| s.step_key.strip_prefix(STEP_MANUAL_PREFIX))
@@ -2060,7 +2068,7 @@ where
 /// rendering `{script_output}` into AI Agent step prompts.
 pub fn build_failure_sub_workflow_execution_steps(
     parent_step_key: &str,
-    _task: &db::Task,
+    _task: &tasks::Task,
     script_output: &str,
     sub_steps: &[workflow_spec::WorkflowStepInput],
 ) -> Vec<WorkflowExecutionStep> {
@@ -2085,7 +2093,7 @@ pub fn build_failure_sub_workflow_execution_steps(
 /// passing the submitted `prompt` as `{prompt}` context to every step.
 pub fn build_manual_sub_workflow_execution_steps(
     manual_run_id: i64,
-    _task: &db::Task,
+    _task: &tasks::Task,
     prompt: &str,
     sub_steps: &[workflow_spec::WorkflowStepInput],
 ) -> Vec<WorkflowExecutionStep> {
@@ -2132,7 +2140,7 @@ pub fn build_review_sub_workflow_execution_steps(
 /// rendering `{conflict_context}`, and appends an automatic mergeability check step.
 pub fn build_conflict_sub_workflow_execution_steps(
     conflict_run_id: i64,
-    _task: &db::Task,
+    _task: &tasks::Task,
     conflict: &workflow_spec::PrConflictStepConfig,
     sub_steps: &[workflow_spec::WorkflowStepInput],
 ) -> Vec<WorkflowExecutionStep> {
@@ -2187,7 +2195,7 @@ pub fn build_conflict_sub_workflow_execution_steps(
 /// `{head_branch}`).
 pub fn build_merged_sub_workflow_execution_steps(
     merged_run_id: i64,
-    _task: &db::Task,
+    _task: &tasks::Task,
     merged: &workflow_spec::PrMergedStepConfig,
     sub_steps: &[workflow_spec::WorkflowStepInput],
 ) -> Vec<WorkflowExecutionStep> {
@@ -2211,7 +2219,7 @@ pub fn build_merged_sub_workflow_execution_steps(
 /// failed or cancelled GitHub Action run.
 pub fn build_action_failure_sub_workflow_execution_steps(
     action_failure_run_id: i64,
-    _task: &db::Task,
+    _task: &tasks::Task,
     action_failure: &workflow_spec::PrActionFailureStepConfig,
     sub_steps: &[workflow_spec::WorkflowStepInput],
 ) -> Vec<WorkflowExecutionStep> {
@@ -2283,7 +2291,7 @@ impl WorkflowRunner {
             .map(crate::os::SleepInhibitor::acquire_run)
     }
 
-    pub(crate) fn emit_step_updated(&self, task_id: i64, step: db::TaskStep) {
+    pub(crate) fn emit_step_updated(&self, task_id: i64, step: tasks::TaskStep) {
         self.events
             .emit_step_updated(TaskStepUpdatedEvent { task_id, step });
     }
@@ -2356,9 +2364,9 @@ impl WorkflowRunner {
         &self,
         task_id: i64,
         worktree_path: String,
-    ) -> Result<db::TaskStep, String> {
+    ) -> Result<tasks::TaskStep, String> {
         let dir = Path::new(&worktree_path);
-        let Some(pm) = techs::detect_package_manager(dir) else {
+        let Some(pm) = projects::detect_package_manager(dir) else {
             let step_keys = [STEP_PROJECT_SETUP.to_string()];
             let step = self.discard_steps(task_id, Some(&step_keys), || {
                 self.repo.upsert_task_step_with_config(
@@ -2421,7 +2429,7 @@ impl WorkflowRunner {
         task_id: i64,
         worktree_path: String,
         steps: Vec<WorkflowExecutionStep>,
-    ) -> Result<Vec<db::TaskStep>, String> {
+    ) -> Result<Vec<tasks::TaskStep>, String> {
         if steps.is_empty() {
             return Ok(Vec::new());
         }
@@ -2460,7 +2468,7 @@ impl WorkflowRunner {
         task_id: i64,
         worktree_path: String,
         from_step_key: Option<String>,
-    ) -> Result<Vec<db::TaskStep>, String> {
+    ) -> Result<Vec<tasks::TaskStep>, String> {
         let existing_steps = self.repo.list_task_steps(task_id)?;
 
         let to_run = reconstruct_retry_workflow_steps(&existing_steps, from_step_key.as_deref())?;
@@ -2518,7 +2526,7 @@ impl WorkflowRunner {
         &self,
         task_id: i64,
         step_key: String,
-    ) -> Result<db::TaskStep, String> {
+    ) -> Result<tasks::TaskStep, String> {
         let (notify_step, parent_step, notif) =
             prepare_slack_notification_retry(self, task_id, &step_key)?;
 
@@ -2541,7 +2549,7 @@ impl WorkflowRunner {
         &self,
         task_id: i64,
         step_key: String,
-    ) -> Result<db::TaskStep, String> {
+    ) -> Result<tasks::TaskStep, String> {
         let prepared =
             super::issue_update_step::prepare_issue_update_retry(self, task_id, &step_key)?;
         let runner = self.clone();
@@ -2984,7 +2992,7 @@ impl WorkflowRunner {
         step_key: String,
         sub_workflow_id: String,
         prompt: String,
-    ) -> Result<Vec<db::TaskStep>, String> {
+    ) -> Result<Vec<tasks::TaskStep>, String> {
         let trimmed_prompt = prompt.trim();
         if trimmed_prompt.is_empty() {
             return Err("Prompt cannot be empty".to_string());
@@ -3307,15 +3315,15 @@ impl WorkflowRunner {
         (blackboard, scope)
     }
 
-    fn should_record_step_on_blackboard(step: &db::TaskStep) -> bool {
-        step.status == db::STEP_STATUS_COMPLETED
+    fn should_record_step_on_blackboard(step: &tasks::TaskStep) -> bool {
+        step.status == tasks::STEP_STATUS_COMPLETED
             && step.step_key != STEP_PROJECT_SETUP
             && step.step_type != "slack_notification"
             && step.step_type != workflow_spec::STEP_TYPE_FAILURE_SUB_WORKFLOW
             && !is_sidekick_issue_update_step(step)
     }
 
-    fn record_completed_step_on_blackboard(&self, task_id: i64, step: &db::TaskStep) {
+    fn record_completed_step_on_blackboard(&self, task_id: i64, step: &tasks::TaskStep) {
         let Ok(Some(task)) = self.repo.get_task(task_id) else {
             return;
         };
@@ -3446,7 +3454,7 @@ impl WorkflowRunner {
                 &entry_key,
                 workflow_spec::STEP_TYPE_FAILURE_SUB_WORKFLOW,
                 "Failure Sub-Workflow",
-                db::STEP_STATUS_IN_PROGRESS,
+                tasks::STEP_STATUS_IN_PROGRESS,
                 Some(&subtitle),
                 &entry_logs,
                 Some(&entry_cfg_json),
@@ -3467,7 +3475,12 @@ impl WorkflowRunner {
             &parent_item.failure_sub_workflow,
         );
         let Ok(prepared) = prepare_workflow_steps(&sub_steps) else {
-            self.finish_step(task_id, &entry_key, db::STEP_STATUS_FAILED, Some(&subtitle));
+            self.finish_step(
+                task_id,
+                &entry_key,
+                tasks::STEP_STATUS_FAILED,
+                Some(&subtitle),
+            );
             return false;
         };
         let sub_keys: Vec<String> = sub_steps.iter().map(|s| s.step_key.clone()).collect();
@@ -3487,7 +3500,12 @@ impl WorkflowRunner {
         }) {
             Ok(steps) => steps,
             Err(_) => {
-                self.finish_step(task_id, &entry_key, db::STEP_STATUS_FAILED, Some(&subtitle));
+                self.finish_step(
+                    task_id,
+                    &entry_key,
+                    tasks::STEP_STATUS_FAILED,
+                    Some(&subtitle),
+                );
                 return false;
             }
         };
@@ -3497,9 +3515,9 @@ impl WorkflowRunner {
 
         let sub_ok = self.execute_workflow_sequence_steps(task_id, worktree_path, sub_steps);
         let final_status = if sub_ok {
-            db::STEP_STATUS_COMPLETED
+            tasks::STEP_STATUS_COMPLETED
         } else {
-            db::STEP_STATUS_FAILED
+            tasks::STEP_STATUS_FAILED
         };
         self.finish_step(task_id, &entry_key, final_status, Some(&subtitle));
         sub_ok
@@ -3535,7 +3553,7 @@ impl WorkflowRunner {
                 self.finish_step(
                     task_id,
                     &item.step_key,
-                    db::STEP_STATUS_FAILED,
+                    tasks::STEP_STATUS_FAILED,
                     Some(&item.command),
                 );
                 return false;
@@ -3567,7 +3585,7 @@ impl WorkflowRunner {
                 self.finish_step(
                     task_id,
                     &item.step_key,
-                    db::STEP_STATUS_FAILED,
+                    tasks::STEP_STATUS_FAILED,
                     Some(&item.command),
                 );
                 return false;
@@ -3983,8 +4001,9 @@ mod tests {
         prepare_workflow_steps, reconstruct_retry_workflow_steps, render_blackboard_placeholders,
         retry_workflow_steps_tx, serialize_step_config, start_workflow_steps_tx,
     };
+    use crate::db;
     use crate::domains::workflows as workflow_spec;
-    use crate::{db, git};
+    use crate::domains::{git, projects, tasks, telemetry};
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
 
@@ -4182,7 +4201,8 @@ mod tests {
         assert!(created.iter().all(|s| s.status == "pending"));
 
         // Mark step 1 completed, then inject failure on step 2 to verify full rollback.
-        db::finish_task_step(&conn, task.id, "workflow_step_1", "completed", Some("ok")).unwrap();
+        tasks::finish_task_step(&conn, task.id, "workflow_step_1", "completed", Some("ok"))
+            .unwrap();
         conn.execute_batch(
             "CREATE TEMP TRIGGER fail_step_2_upsert BEFORE UPDATE ON task_steps
              WHEN NEW.step_key = 'workflow_step_2'
@@ -4192,7 +4212,7 @@ mod tests {
 
         let err = start_workflow_steps_tx(&mut conn, task.id, &prepared).unwrap_err();
         assert!(err.contains("injected_step_2_fail"));
-        let persisted = db::list_task_steps(&conn, task.id).unwrap();
+        let persisted = tasks::list_task_steps(&conn, task.id).unwrap();
         let step_1 = persisted
             .iter()
             .find(|s| s.step_key == "workflow_step_1")
@@ -4209,7 +4229,7 @@ mod tests {
         db::init_schema(&conn).unwrap();
         let task = seed_setup_test_task(&conn);
 
-        db::upsert_task_step(
+        tasks::upsert_task_step(
             &conn,
             task.id,
             "workflow_step_1",
@@ -4221,7 +4241,7 @@ mod tests {
             true,
         )
         .unwrap();
-        db::upsert_task_step(
+        tasks::upsert_task_step(
             &conn,
             task.id,
             "workflow_step_2",
@@ -4233,8 +4253,8 @@ mod tests {
             true,
         )
         .unwrap();
-        db::upsert_step_session(&conn, task.id, "workflow_step_1", "sess-1").unwrap();
-        db::upsert_step_session(&conn, task.id, "workflow_step_2", "sess-2").unwrap();
+        telemetry::upsert_step_session(&conn, task.id, "workflow_step_1", "sess-1").unwrap();
+        telemetry::upsert_step_session(&conn, task.id, "workflow_step_2", "sess-2").unwrap();
 
         let retry_steps = vec![WorkflowExecutionStep {
             step_key: "workflow_step_2".to_string(),
@@ -4266,13 +4286,13 @@ mod tests {
         .unwrap();
         let err = retry_workflow_steps_tx(&mut conn, task.id, &prepared, &step_keys).unwrap_err();
         assert!(err.contains("injected_telemetry_fail"));
-        let step_2_after_abort = db::get_task_step(&conn, task.id, "workflow_step_2")
+        let step_2_after_abort = tasks::get_task_step(&conn, task.id, "workflow_step_2")
             .unwrap()
             .unwrap();
         assert_eq!(step_2_after_abort.status, "failed");
         assert_eq!(step_2_after_abort.logs, "boom\n");
         assert!(
-            db::get_step_telemetry(&conn, task.id, "workflow_step_2")
+            telemetry::get_step_telemetry(&conn, task.id, "workflow_step_2")
                 .unwrap()
                 .is_some()
         );
@@ -4285,19 +4305,19 @@ mod tests {
         assert_eq!(reset[0].status, "pending");
         assert_eq!(reset[0].completed_at, None);
         assert!(
-            db::get_step_telemetry(&conn, task.id, "workflow_step_2")
+            telemetry::get_step_telemetry(&conn, task.id, "workflow_step_2")
                 .unwrap()
                 .is_none()
         );
         assert_eq!(
-            db::get_task_step(&conn, task.id, "workflow_step_1")
+            tasks::get_task_step(&conn, task.id, "workflow_step_1")
                 .unwrap()
                 .unwrap()
                 .status,
             "completed"
         );
         assert!(
-            db::get_step_telemetry(&conn, task.id, "workflow_step_1")
+            telemetry::get_step_telemetry(&conn, task.id, "workflow_step_1")
                 .unwrap()
                 .is_some()
         );
@@ -4598,10 +4618,11 @@ mod tests {
         assert_eq!(created[1].step_key, "workflow_step_2");
         assert_eq!(created[1].step_type, workflow_spec::STEP_TYPE_ISSUE_UPDATE);
 
-        db::finish_task_step(&conn, task.id, "workflow_step_1", "completed", Some("ok")).unwrap();
-        db::finish_task_step(&conn, task.id, "workflow_step_2", "failed", Some("err")).unwrap();
+        tasks::finish_task_step(&conn, task.id, "workflow_step_1", "completed", Some("ok"))
+            .unwrap();
+        tasks::finish_task_step(&conn, task.id, "workflow_step_2", "failed", Some("err")).unwrap();
 
-        let persisted = db::list_task_steps(&conn, task.id).unwrap();
+        let persisted = tasks::list_task_steps(&conn, task.id).unwrap();
         let retry_from_2 =
             reconstruct_retry_workflow_steps(&persisted, Some("workflow_step_2")).unwrap();
         assert_eq!(retry_from_2.len(), 1);
@@ -4736,28 +4757,28 @@ mod tests {
         {
             let conn = h.conn.lock().unwrap();
             assert_eq!(
-                db::get_task_step(&conn, task_id, "workflow_step_1")
+                tasks::get_task_step(&conn, task_id, "workflow_step_1")
                     .unwrap()
                     .unwrap()
                     .status,
                 "completed"
             );
             assert_eq!(
-                db::get_task_step(&conn, task_id, "workflow_step_2")
+                tasks::get_task_step(&conn, task_id, "workflow_step_2")
                     .unwrap()
                     .unwrap()
                     .status,
                 "skipped"
             );
             assert_eq!(
-                db::get_task_step(&conn, task_id, "workflow_step_3")
+                tasks::get_task_step(&conn, task_id, "workflow_step_3")
                     .unwrap()
                     .unwrap()
                     .status,
                 "failed"
             );
             assert_eq!(
-                db::get_task_step(&conn, task_id, "workflow_step_4")
+                tasks::get_task_step(&conn, task_id, "workflow_step_4")
                     .unwrap()
                     .unwrap()
                     .status,
@@ -4766,13 +4787,14 @@ mod tests {
         }
 
         // Now recover MCP and retry workflow from workflow_step_3.
-        *h.mcp.issue_update_result.lock().unwrap() = Ok(crate::issue_update::IssueUpdateOutcome {
-            provider: "jira".to_string(),
-            issue_key: "SF-42".to_string(),
-            status: "In Review".to_string(),
-            assigned_user: Some("alice".to_string()),
-            details: "Updated SF-42 to In Review".to_string(),
-        });
+        *h.mcp.issue_update_result.lock().unwrap() =
+            Ok(crate::domains::issues::IssueUpdateOutcome {
+                provider: "jira".to_string(),
+                issue_key: "SF-42".to_string(),
+                status: "In Review".to_string(),
+                assigned_user: Some("alice".to_string()),
+                details: "Updated SF-42 to In Review".to_string(),
+            });
         h.runner
             .retry_workflow_steps(
                 task_id,
@@ -4785,7 +4807,7 @@ mod tests {
         loop {
             let s4 = {
                 let conn = h.conn.lock().unwrap();
-                db::get_task_step(&conn, task_id, "workflow_step_4")
+                tasks::get_task_step(&conn, task_id, "workflow_step_4")
                     .unwrap()
                     .unwrap()
             };
@@ -4801,7 +4823,7 @@ mod tests {
         }
 
         let conn = h.conn.lock().unwrap();
-        let s3 = db::get_task_step(&conn, task_id, "workflow_step_3")
+        let s3 = tasks::get_task_step(&conn, task_id, "workflow_step_3")
             .unwrap()
             .unwrap();
         assert_eq!(s3.status, "completed");
@@ -4989,10 +5011,10 @@ mod tests {
 
         let initial_prepared = prepare_workflow_steps(&initial_steps).unwrap();
         start_workflow_steps_tx(&mut conn, task.id, &initial_prepared).unwrap();
-        db::finish_task_step(&conn, task.id, "workflow_step_1", "failed", Some("err")).unwrap();
-        db::upsert_step_session(&conn, task.id, "workflow_step_1", "sess-ai-1").unwrap();
+        tasks::finish_task_step(&conn, task.id, "workflow_step_1", "failed", Some("err")).unwrap();
+        telemetry::upsert_step_session(&conn, task.id, "workflow_step_1", "sess-ai-1").unwrap();
 
-        let existing_steps = db::list_task_steps(&conn, task.id).unwrap();
+        let existing_steps = tasks::list_task_steps(&conn, task.id).unwrap();
         let to_run =
             reconstruct_retry_workflow_steps(&existing_steps, Some("workflow_step_1")).unwrap();
         assert_eq!(to_run.len(), 2);
@@ -5004,7 +5026,7 @@ mod tests {
         let reset = retry_workflow_steps_tx(&mut conn, task.id, &prepared, &step_keys).unwrap();
         assert_eq!(reset.len(), 3);
 
-        let persisted_ai = db::get_task_step(&conn, task.id, "workflow_step_1")
+        let persisted_ai = tasks::get_task_step(&conn, task.id, "workflow_step_1")
             .unwrap()
             .unwrap();
         assert_eq!(persisted_ai.step_type, "ai_agent");
@@ -5015,18 +5037,18 @@ mod tests {
         assert_eq!(persisted_cfg.permission_mode, "acceptEdits");
         assert!(persisted_cfg.interactive);
         assert!(
-            db::get_step_telemetry(&conn, task.id, "workflow_step_1")
+            telemetry::get_step_telemetry(&conn, task.id, "workflow_step_1")
                 .unwrap()
                 .is_none()
         );
 
-        let persisted_notify = db::get_task_step(&conn, task.id, "workflow_step_1_notify")
+        let persisted_notify = tasks::get_task_step(&conn, task.id, "workflow_step_1_notify")
             .unwrap()
             .unwrap();
         assert_eq!(persisted_notify.step_type, "slack_notification");
         assert_eq!(persisted_notify.status, "pending");
 
-        let persisted_pr = db::get_task_step(&conn, task.id, "workflow_step_2")
+        let persisted_pr = tasks::get_task_step(&conn, task.id, "workflow_step_2")
             .unwrap()
             .unwrap();
         assert_eq!(persisted_pr.step_type, "create_pull_request");
@@ -5041,7 +5063,7 @@ mod tests {
         let conn = rusqlite::Connection::open_in_memory().unwrap();
         db::init_schema(&conn).unwrap();
         let task = seed_setup_test_task(&conn);
-        db::upsert_task_step(
+        tasks::upsert_task_step(
             &conn,
             task.id,
             "s1",
@@ -5065,7 +5087,7 @@ mod tests {
 
         assert_eq!(flush_calls, 0);
         assert_eq!(
-            db::get_task_step(&conn, task.id, "s1")
+            tasks::get_task_step(&conn, task.id, "s1")
                 .unwrap()
                 .unwrap()
                 .logs,
@@ -5078,7 +5100,7 @@ mod tests {
         let flushed = buf
             .flush_step_with(task.id, "s1", |batch| {
                 flush_calls += 1;
-                db::append_task_step_logs_batch(&conn, batch)
+                tasks::append_task_step_logs_batch(&conn, batch)
             })
             .unwrap();
         assert_eq!(flushed, 1);
@@ -5086,7 +5108,7 @@ mod tests {
 
         let expected = format!("hdr\n{c1}{c2}{c3}");
         assert_eq!(
-            db::get_task_step(&conn, task.id, "s1")
+            tasks::get_task_step(&conn, task.id, "s1")
                 .unwrap()
                 .unwrap()
                 .logs,
@@ -5096,7 +5118,7 @@ mod tests {
         let flushed_again = buf
             .flush_step_with(task.id, "s1", |batch| {
                 flush_calls += 1;
-                db::append_task_step_logs_batch(&conn, batch)
+                tasks::append_task_step_logs_batch(&conn, batch)
             })
             .unwrap();
         assert_eq!(flushed_again, 0);
@@ -5111,7 +5133,7 @@ mod tests {
             let guard = conn.lock().unwrap();
             db::init_schema(&guard).unwrap();
             let task = seed_setup_test_task(&guard);
-            db::upsert_task_step(
+            tasks::upsert_task_step(
                 &guard,
                 task.id,
                 "s_time",
@@ -5126,14 +5148,14 @@ mod tests {
         }
         let task_id = {
             let guard = conn.lock().unwrap();
-            db::list_tasks(&guard).unwrap()[0].id
+            tasks::list_tasks(&guard).unwrap()[0].id
         };
 
         let buf = Arc::new(StepLogBuffer::new(32 * 1024, Duration::from_millis(30)));
         let conn_for_thread = Arc::clone(&conn);
         let flush_fn: StepLogFlushFn = Arc::new(move |batch| {
             let guard = conn_for_thread.lock().map_err(|e| e.to_string())?;
-            db::append_task_step_logs_batch(&guard, batch)
+            tasks::append_task_step_logs_batch(&guard, batch)
         });
         let handle = StepLogBuffer::spawn_flusher_thread(Arc::clone(&buf), flush_fn);
 
@@ -5147,7 +5169,7 @@ mod tests {
         while start.elapsed() < Duration::from_secs(1) {
             {
                 let guard = conn.lock().unwrap();
-                persisted = db::get_task_step(&guard, task_id, "s_time")
+                persisted = tasks::get_task_step(&guard, task_id, "s_time")
                     .unwrap()
                     .unwrap()
                     .logs;
@@ -5174,7 +5196,7 @@ mod tests {
             ("s_shut1", "Shut1"),
             ("s_shut2", "Shut2"),
         ] {
-            db::upsert_task_step(
+            tasks::upsert_task_step(
                 &conn,
                 task.id,
                 sk,
@@ -5195,9 +5217,10 @@ mod tests {
             .with_flushed_step(task.id, "s_ok", |pending| {
                 let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
                 if let Some(chunk) = pending {
-                    db::append_task_step_log(&tx, task.id, "s_ok", chunk)?;
+                    tasks::append_task_step_log(&tx, task.id, "s_ok", chunk)?;
                 }
-                let step = db::finish_task_step(&tx, task.id, "s_ok", "completed", Some("done"))?;
+                let step =
+                    tasks::finish_task_step(&tx, task.id, "s_ok", "completed", Some("done"))?;
                 tx.commit().map_err(|e| e.to_string())?;
                 Ok(step)
             })
@@ -5210,9 +5233,9 @@ mod tests {
             .with_flushed_step(task.id, "s_err", |pending| {
                 let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
                 if let Some(chunk) = pending {
-                    db::append_task_step_log(&tx, task.id, "s_err", chunk)?;
+                    tasks::append_task_step_log(&tx, task.id, "s_err", chunk)?;
                 }
-                let step = db::finish_task_step(&tx, task.id, "s_err", "failed", Some("err"))?;
+                let step = tasks::finish_task_step(&tx, task.id, "s_err", "failed", Some("err"))?;
                 tx.commit().map_err(|e| e.to_string())?;
                 Ok(step)
             })
@@ -5223,18 +5246,18 @@ mod tests {
         buf.push(task.id, "s_shut1", "shut-1\n");
         buf.push(task.id, "s_shut2", "shut-2\n");
         let count = buf
-            .flush_all_with(|batch| db::append_task_step_logs_batch(&conn, batch))
+            .flush_all_with(|batch| tasks::append_task_step_logs_batch(&conn, batch))
             .unwrap();
         assert_eq!(count, 2);
         assert_eq!(
-            db::get_task_step(&conn, task.id, "s_shut1")
+            tasks::get_task_step(&conn, task.id, "s_shut1")
                 .unwrap()
                 .unwrap()
                 .logs,
             "shut-1\n"
         );
         assert_eq!(
-            db::get_task_step(&conn, task.id, "s_shut2")
+            tasks::get_task_step(&conn, task.id, "s_shut2")
                 .unwrap()
                 .unwrap()
                 .logs,
@@ -5250,7 +5273,7 @@ mod tests {
             db::init_schema(&guard).unwrap();
             let task = seed_setup_test_task(&guard);
             for (sk, title) in [("s1", "S1"), ("s2", "S2")] {
-                db::upsert_task_step(
+                tasks::upsert_task_step(
                     &guard,
                     task.id,
                     sk,
@@ -5276,7 +5299,7 @@ mod tests {
             while !done_flusher.load(std::sync::atomic::Ordering::Relaxed) {
                 let _ = buf_flusher.flush_due_with(Instant::now(), |batch| {
                     let guard = conn_flusher.lock().map_err(|e| e.to_string())?;
-                    db::append_task_step_logs_batch(&guard, batch)
+                    tasks::append_task_step_logs_batch(&guard, batch)
                 });
                 std::thread::yield_now();
             }
@@ -5293,7 +5316,7 @@ mod tests {
                     if buf_w.push(task_id, &sk, &chunk) == PushOutcome::FlushNeeded {
                         let _ = buf_w.flush_step_with(task_id, &sk, |batch| {
                             let guard = conn_w.lock().map_err(|e| e.to_string())?;
-                            db::append_task_step_logs_batch(&guard, batch)
+                            tasks::append_task_step_logs_batch(&guard, batch)
                         });
                     }
                 }
@@ -5308,14 +5331,14 @@ mod tests {
 
         buf.flush_all_with(|batch| {
             let guard = conn.lock().map_err(|e| e.to_string())?;
-            db::append_task_step_logs_batch(&guard, batch)
+            tasks::append_task_step_logs_batch(&guard, batch)
         })
         .unwrap();
 
         let guard = conn.lock().unwrap();
         for sk in ["s1", "s2"] {
             let expected: String = (0..100).map(|i| format!("{sk}:{i:03}\n")).collect();
-            let actual = db::get_task_step(&guard, task_id, sk)
+            let actual = tasks::get_task_step(&guard, task_id, sk)
                 .unwrap()
                 .unwrap()
                 .logs;
@@ -5328,7 +5351,7 @@ mod tests {
         let conn = rusqlite::Connection::open_in_memory().unwrap();
         db::init_schema(&conn).unwrap();
         let task = seed_setup_test_task(&conn);
-        db::upsert_task_step(
+        tasks::upsert_task_step(
             &conn,
             task.id,
             "s_retry",
@@ -5347,7 +5370,7 @@ mod tests {
 
         let discard = vec!["s_retry".to_string()];
         buf.with_discarded_steps(task.id, Some(&discard), || {
-            db::upsert_task_step_with_config(
+            tasks::upsert_task_step_with_config(
                 &conn,
                 task.id,
                 "s_retry",
@@ -5364,10 +5387,10 @@ mod tests {
         });
 
         buf.push(task.id, "s_retry", "post\n");
-        buf.flush_all_with(|batch| db::append_task_step_logs_batch(&conn, batch))
+        buf.flush_all_with(|batch| tasks::append_task_step_logs_batch(&conn, batch))
             .unwrap();
 
-        let actual = db::get_task_step(&conn, task.id, "s_retry")
+        let actual = tasks::get_task_step(&conn, task.id, "s_retry")
             .unwrap()
             .unwrap()
             .logs;
@@ -5379,7 +5402,7 @@ mod tests {
         let conn = rusqlite::Connection::open_in_memory().unwrap();
         db::init_schema(&conn).unwrap();
         let task = seed_setup_test_task(&conn);
-        db::upsert_task_step(
+        tasks::upsert_task_step(
             &conn,
             task.id,
             "s_err_rec",
@@ -5403,10 +5426,10 @@ mod tests {
         assert!(err.contains("transient"));
 
         buf.push(task.id, "s_err_rec", "second\n");
-        buf.flush_all_with(|batch| db::append_task_step_logs_batch(&conn, batch))
+        buf.flush_all_with(|batch| tasks::append_task_step_logs_batch(&conn, batch))
             .unwrap();
 
-        let actual = db::get_task_step(&conn, task.id, "s_err_rec")
+        let actual = tasks::get_task_step(&conn, task.id, "s_err_rec")
             .unwrap()
             .unwrap()
             .logs;
@@ -5515,16 +5538,16 @@ mod tests {
 
         // Slack sidekick failure did NOT prevent step 2 from running; step 2 failure halted step 3.
         let conn = h.conn.lock().unwrap();
-        let s1 = db::get_task_step(&conn, task_id, "workflow_step_1")
+        let s1 = tasks::get_task_step(&conn, task_id, "workflow_step_1")
             .unwrap()
             .unwrap();
-        let s1_notify = db::get_task_step(&conn, task_id, "workflow_step_1_notify")
+        let s1_notify = tasks::get_task_step(&conn, task_id, "workflow_step_1_notify")
             .unwrap()
             .unwrap();
-        let s2 = db::get_task_step(&conn, task_id, "workflow_step_2")
+        let s2 = tasks::get_task_step(&conn, task_id, "workflow_step_2")
             .unwrap()
             .unwrap();
-        let s3 = db::get_task_step(&conn, task_id, "workflow_step_3")
+        let s3 = tasks::get_task_step(&conn, task_id, "workflow_step_3")
             .unwrap()
             .unwrap();
         assert_eq!(s1.status, "completed");
@@ -5565,7 +5588,7 @@ mod tests {
             let guard = conn.lock().unwrap();
             db::init_schema(&guard).unwrap();
             let task = seed_setup_test_task(&guard);
-            db::upsert_task_step(
+            tasks::upsert_task_step(
                 &guard,
                 task.id,
                 "s_flusher",
@@ -5587,7 +5610,7 @@ mod tests {
         let seen = flusher
             .flush_task_and_run(task_id, || {
                 let guard = conn.lock().unwrap();
-                Ok(db::get_task_step(&guard, task_id, "s_flusher")
+                Ok(tasks::get_task_step(&guard, task_id, "s_flusher")
                     .unwrap()
                     .unwrap()
                     .logs)
@@ -5599,7 +5622,7 @@ mod tests {
         flusher.shutdown();
 
         let guard = conn.lock().unwrap();
-        let after = db::get_task_step(&guard, task_id, "s_flusher")
+        let after = tasks::get_task_step(&guard, task_id, "s_flusher")
             .unwrap()
             .unwrap();
         assert_eq!(after.logs, "line-1\nline-2\n");
@@ -5612,7 +5635,7 @@ mod tests {
             let guard = conn.lock().unwrap();
             db::init_schema(&guard).unwrap();
             let task = seed_setup_test_task(&guard);
-            db::upsert_task_step(
+            tasks::upsert_task_step(
                 &guard,
                 task.id,
                 "s_drop",
@@ -5642,7 +5665,7 @@ mod tests {
         }
 
         let guard = conn.lock().unwrap();
-        let persisted = db::get_task_step(&guard, task_id, "s_drop")
+        let persisted = tasks::get_task_step(&guard, task_id, "s_drop")
             .unwrap()
             .unwrap();
         assert_eq!(persisted.logs, "buffered-before-err\n");
@@ -5679,7 +5702,7 @@ mod tests {
             ) -> Result<serde_json::Value, String> {
                 self.calls.lock().unwrap().push(tool_name.to_string());
                 let guard = self.conn.lock().unwrap();
-                db::delete_task(&guard, self.task_id)?;
+                tasks::delete_task(&guard, self.task_id)?;
                 Ok(serde_json::json!({ "deleted": true }))
             }
             fn find_or_create_pull_request(
@@ -5732,7 +5755,7 @@ mod tests {
                 _issue_url: Option<&str>,
                 _target_status: &str,
                 _assign_to_me: bool,
-            ) -> Result<crate::issue_update::IssueUpdateOutcome, String> {
+            ) -> Result<crate::domains::issues::IssueUpdateOutcome, String> {
                 unreachable!()
             }
         }
@@ -5914,7 +5937,7 @@ mod tests {
         let deadline = Instant::now() + Duration::from_secs(2);
         while Instant::now() < deadline {
             let conn = h.conn.lock().unwrap();
-            let step = db::get_task_step(&conn, task_id, "workflow_step_1")
+            let step = tasks::get_task_step(&conn, task_id, "workflow_step_1")
                 .unwrap()
                 .unwrap();
             if step.status == "completed" {
@@ -5924,7 +5947,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         let conn = h.conn.lock().unwrap();
-        let step = db::get_task_step(&conn, task_id, "workflow_step_1")
+        let step = tasks::get_task_step(&conn, task_id, "workflow_step_1")
             .unwrap()
             .unwrap();
         assert_eq!(step.status, "completed");
@@ -6006,7 +6029,7 @@ mod tests {
                 _issue_url: Option<&str>,
                 _target_status: &str,
                 _assign_to_me: bool,
-            ) -> Result<crate::issue_update::IssueUpdateOutcome, String> {
+            ) -> Result<crate::domains::issues::IssueUpdateOutcome, String> {
                 unreachable!()
             }
         }
@@ -6089,7 +6112,7 @@ mod tests {
         };
         {
             let conn = h.conn.lock().unwrap();
-            db::upsert_task_step_with_config(
+            tasks::upsert_task_step_with_config(
                 &conn,
                 task_id,
                 "workflow_step_1",
@@ -6159,7 +6182,7 @@ mod tests {
         let deadline = Instant::now() + Duration::from_secs(5);
         while Instant::now() < deadline {
             let conn = h.conn.lock().unwrap();
-            let s3 = db::get_task_step(&conn, task_id, "review_103_step_2").unwrap();
+            let s3 = tasks::get_task_step(&conn, task_id, "review_103_step_2").unwrap();
             if s3.as_ref().is_some_and(|s| s.status == "completed") {
                 break;
             }
@@ -6169,34 +6192,34 @@ mod tests {
 
         let conn = h.conn.lock().unwrap();
         // Review 101: auto-generated review step + both sub-steps completed with timestamps.
-        let r101_0 = db::get_task_step(&conn, task_id, "review_101_step_0")
+        let r101_0 = tasks::get_task_step(&conn, task_id, "review_101_step_0")
             .unwrap()
             .unwrap();
         assert_eq!(r101_0.step_type, workflow_spec::STEP_TYPE_PR_REVIEW);
         assert_eq!(r101_0.status, "completed");
         assert_eq!(r101_0.subtitle.as_deref(), Some("2 comments · comments"));
-        let r101_1 = db::get_task_step(&conn, task_id, "review_101_step_1")
+        let r101_1 = tasks::get_task_step(&conn, task_id, "review_101_step_1")
             .unwrap()
             .unwrap();
         assert_eq!(r101_1.status, "completed");
         assert!(r101_1.started_at.is_some() && r101_1.completed_at.is_some());
-        let r101_2 = db::get_task_step(&conn, task_id, "review_101_step_2")
+        let r101_2 = tasks::get_task_step(&conn, task_id, "review_101_step_2")
             .unwrap()
             .unwrap();
         assert_eq!(r101_2.status, "completed");
 
         // Review 102: step 1 failed, step 2 stayed pending, did NOT block review 103.
-        let r102_1 = db::get_task_step(&conn, task_id, "review_102_step_1")
+        let r102_1 = tasks::get_task_step(&conn, task_id, "review_102_step_1")
             .unwrap()
             .unwrap();
         assert_eq!(r102_1.status, "failed");
-        let r102_2 = db::get_task_step(&conn, task_id, "review_102_step_2")
+        let r102_2 = tasks::get_task_step(&conn, task_id, "review_102_step_2")
             .unwrap()
             .unwrap();
         assert_eq!(r102_2.status, "pending");
 
         // Review 103: ran after review 102 failed and completed cleanly.
-        let r103_2 = db::get_task_step(&conn, task_id, "review_103_step_2")
+        let r103_2 = tasks::get_task_step(&conn, task_id, "review_103_step_2")
             .unwrap()
             .unwrap();
         assert_eq!(r103_2.status, "completed");
@@ -6214,7 +6237,7 @@ mod tests {
         );
 
         // Verify retry reconstruction scopes cleanly to review 102's branch only.
-        let all_steps = db::list_task_steps(&conn, task_id).unwrap();
+        let all_steps = tasks::list_task_steps(&conn, task_id).unwrap();
         let retry_steps =
             reconstruct_retry_workflow_steps(&all_steps, Some("review_102_step_1")).unwrap();
         let retry_keys: Vec<&str> = retry_steps.iter().map(|s| s.step_key.as_str()).collect();
@@ -6287,14 +6310,14 @@ mod tests {
         {
             let conn = h1.conn.lock().unwrap();
             assert_eq!(
-                db::get_task_step(&conn, t1, "workflow_step_1_issue_update")
+                tasks::get_task_step(&conn, t1, "workflow_step_1_issue_update")
                     .unwrap()
                     .unwrap()
                     .status,
                 "failed"
             );
             assert_eq!(
-                db::get_task_step(&conn, t1, "workflow_step_2")
+                tasks::get_task_step(&conn, t1, "workflow_step_2")
                     .unwrap()
                     .unwrap()
                     .status,
@@ -6362,13 +6385,13 @@ mod tests {
         h2.runner.execute_workflow_sequence(t2, wt, steps_continue);
         {
             let conn = h2.conn.lock().unwrap();
-            let sub = db::get_task_step(&conn, t2, "workflow_step_1_issue_update")
+            let sub = tasks::get_task_step(&conn, t2, "workflow_step_1_issue_update")
                 .unwrap()
                 .unwrap();
             assert_eq!(sub.status, "failed");
             assert!(sub.logs.contains("Rate limited"));
             assert_eq!(
-                db::get_task_step(&conn, t2, "workflow_step_2")
+                tasks::get_task_step(&conn, t2, "workflow_step_2")
                     .unwrap()
                     .unwrap()
                     .status,
@@ -6504,7 +6527,7 @@ mod tests {
                 action_failure_sub_workflow: None,
             };
             let pr_cfg_json = serde_json::to_string(&pr_cfg).unwrap();
-            db::upsert_task_step_with_config(
+            tasks::upsert_task_step_with_config(
                 &conn,
                 task.id,
                 "workflow_step_1",
@@ -6548,11 +6571,11 @@ mod tests {
         // Verify build_manual_sub_workflow_execution_steps substitutes `{prompt}` and task tokens.
         let task = {
             let conn = h.conn.lock().unwrap();
-            db::get_task(&conn, task_id).unwrap().unwrap()
+            tasks::get_task(&conn, task_id).unwrap().unwrap()
         };
         let steps_in_db = {
             let conn = h.conn.lock().unwrap();
-            db::list_task_steps(&conn, task_id).unwrap()
+            tasks::list_task_steps(&conn, task_id).unwrap()
         };
         let (parent_key, manual_wfs) =
             super::find_task_pr_step_manual_sub_workflows(&steps_in_db, Some("workflow_step_1"))
@@ -6611,7 +6634,7 @@ mod tests {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         loop {
             let conn = h.conn.lock().unwrap();
-            let s2 = db::get_task_step(&conn, task_id, "manual_1_step_2")
+            let s2 = tasks::get_task_step(&conn, task_id, "manual_1_step_2")
                 .unwrap()
                 .unwrap();
             if s2.status == "completed" || s2.status == "failed" {
@@ -6628,7 +6651,7 @@ mod tests {
         // Verify both steps completed, substituted config persisted, and retry reconstruction works.
         let all_steps = {
             let conn = h.conn.lock().unwrap();
-            db::list_task_steps(&conn, task_id).unwrap()
+            tasks::list_task_steps(&conn, task_id).unwrap()
         };
         let step1 = all_steps
             .iter()
@@ -6710,7 +6733,7 @@ mod tests {
                 commit_push_config: Some(workflow_spec::CommitPushStepConfig {
                     message_template: "{issue_key}: {ai_summary}".to_string(),
                     summary_prompt: None,
-                    agent: crate::coding_agents::AGENT_ID_LOCAL.to_string(),
+                    agent: crate::domains::agents::AGENT_ID_LOCAL.to_string(),
                     model: Some("qwen".to_string()),
                     effort: None,
                 }),
@@ -6764,14 +6787,14 @@ mod tests {
         );
 
         let conn = h.conn.lock().unwrap();
-        let step1 = db::get_task_step(&conn, task_id, "workflow_step_1")
+        let step1 = tasks::get_task_step(&conn, task_id, "workflow_step_1")
             .unwrap()
             .unwrap();
         assert_eq!(step1.status, super::super::claude::STEP_STATUS_FAILED);
         assert!(step1.completed_at.is_some());
         assert!(step1.logs.contains("No file changes found in worktree"));
 
-        let step2 = db::get_task_step(&conn, task_id, "workflow_step_2")
+        let step2 = tasks::get_task_step(&conn, task_id, "workflow_step_2")
             .unwrap()
             .unwrap();
         assert_eq!(step2.status, "pending");
@@ -6787,13 +6810,13 @@ mod tests {
             let task = seed_setup_test_task(&conn);
 
             // Seed main workflow (plain script in_progress + ai_agent pending + sidekicks in_progress)
-            db::upsert_task_step_with_config(
+            tasks::upsert_task_step_with_config(
                 &conn,
                 task.id,
                 "workflow_step_1",
                 "script",
                 "Build",
-                db::STEP_STATUS_IN_PROGRESS,
+                tasks::STEP_STATUS_IN_PROGRESS,
                 Some("pnpm build"),
                 "Building...\n",
                 None,
@@ -6801,13 +6824,13 @@ mod tests {
                 false,
             )
             .unwrap();
-            db::upsert_task_step_with_config(
+            tasks::upsert_task_step_with_config(
                 &conn,
                 task.id,
                 "workflow_step_2",
                 "ai_agent",
                 "Implement",
-                db::STEP_STATUS_PENDING,
+                tasks::STEP_STATUS_PENDING,
                 Some("Claude Code"),
                 "",
                 Some(
@@ -6826,13 +6849,13 @@ mod tests {
                 false,
             )
             .unwrap();
-            db::upsert_task_step_with_config(
+            tasks::upsert_task_step_with_config(
                 &conn,
                 task.id,
                 "workflow_step_1_notify",
                 "slack_notification",
                 "Slack → C123",
-                db::STEP_STATUS_IN_PROGRESS,
+                tasks::STEP_STATUS_IN_PROGRESS,
                 Some("C123"),
                 "Sending...\n",
                 Some(
@@ -6849,13 +6872,13 @@ mod tests {
                 false,
             )
             .unwrap();
-            db::upsert_task_step_with_config(
+            tasks::upsert_task_step_with_config(
                 &conn,
                 task.id,
                 "workflow_step_1_issue_update",
                 "issue_update",
                 "Issue → In Review",
-                db::STEP_STATUS_IN_PROGRESS,
+                tasks::STEP_STATUS_IN_PROGRESS,
                 Some("Updating"),
                 "",
                 Some(
@@ -6878,13 +6901,13 @@ mod tests {
             .unwrap();
 
             // Seed queued PR review sub-workflow (all child steps pending)
-            db::upsert_task_step_with_config(
+            tasks::upsert_task_step_with_config(
                 &conn,
                 task.id,
                 "review_55_step_0",
                 workflow_spec::STEP_TYPE_PR_REVIEW,
                 "PR Review",
-                db::STEP_STATUS_COMPLETED,
+                tasks::STEP_STATUS_COMPLETED,
                 Some("@reviewer"),
                 "Fix tests",
                 None,
@@ -6892,13 +6915,13 @@ mod tests {
                 true,
             )
             .unwrap();
-            db::upsert_task_step_with_config(
+            tasks::upsert_task_step_with_config(
                 &conn,
                 task.id,
                 "review_55_step_1",
                 "script",
                 "Fix tests",
-                db::STEP_STATUS_PENDING,
+                tasks::STEP_STATUS_PENDING,
                 Some("pnpm test"),
                 "",
                 None,
@@ -6908,13 +6931,13 @@ mod tests {
             .unwrap();
 
             // Seed queued manual sub-workflow (all child steps pending)
-            db::upsert_task_step_with_config(
+            tasks::upsert_task_step_with_config(
                 &conn,
                 task.id,
                 "manual_3_step_0",
                 workflow_spec::STEP_TYPE_PR_MANUAL,
                 "Manual Run",
-                db::STEP_STATUS_COMPLETED,
+                tasks::STEP_STATUS_COMPLETED,
                 Some("Lint"),
                 "",
                 None,
@@ -6922,13 +6945,13 @@ mod tests {
                 true,
             )
             .unwrap();
-            db::upsert_task_step_with_config(
+            tasks::upsert_task_step_with_config(
                 &conn,
                 task.id,
                 "manual_3_step_1",
                 "script",
                 "Run lint",
-                db::STEP_STATUS_PENDING,
+                tasks::STEP_STATUS_PENDING,
                 Some("pnpm lint"),
                 "",
                 None,
@@ -6937,7 +6960,7 @@ mod tests {
             )
             .unwrap();
 
-            let summary = db::reconcile_interrupted_task_steps(&mut conn).unwrap();
+            let summary = tasks::reconcile_interrupted_task_steps(&mut conn).unwrap();
             assert_eq!(summary.in_progress_reconciled, 3);
             assert_eq!(summary.queued_sub_workflows_reconciled, 2);
 
@@ -6946,7 +6969,7 @@ mod tests {
 
         let steps = {
             let conn = h.conn.lock().unwrap();
-            db::list_task_steps(&conn, task_id).unwrap()
+            tasks::list_task_steps(&conn, task_id).unwrap()
         };
 
         // Main workflow retry recovers preserved script command from config_json + downstream ai_agent + sidekicks
@@ -6984,7 +7007,7 @@ mod tests {
                 "workflow_step_1_notify",
             )
             .unwrap();
-        assert_eq!(slack_step.status, db::STEP_STATUS_INTERRUPTED);
+        assert_eq!(slack_step.status, tasks::STEP_STATUS_INTERRUPTED);
         assert_eq!(slack_parent.step_key, "workflow_step_1");
         assert_eq!(slack_cfg.channel_id, "C123");
 
@@ -7000,7 +7023,7 @@ mod tests {
                 parent_step: upd_parent,
                 config: upd_cfg,
             } => {
-                assert_eq!(upd_step.status, db::STEP_STATUS_INTERRUPTED);
+                assert_eq!(upd_step.status, tasks::STEP_STATUS_INTERRUPTED);
                 assert_eq!(upd_parent.step_key, "workflow_step_1");
                 assert_eq!(upd_cfg.status, "In Review");
             }
@@ -7106,7 +7129,7 @@ mod tests {
 
         let prepared = prepare_workflow_steps(&steps).unwrap();
         start_workflow_steps_tx(&mut conn, seeded.id, &prepared).unwrap();
-        let persisted = db::list_task_steps(&conn, seeded.id).unwrap();
+        let persisted = tasks::list_task_steps(&conn, seeded.id).unwrap();
         let reconstructed =
             reconstruct_retry_workflow_steps(&persisted, Some("workflow_step_1")).unwrap();
         assert_eq!(reconstructed.len(), 2);
@@ -7173,7 +7196,7 @@ mod tests {
         assert!(!sub_marker.exists());
         {
             let conn = h0.conn.lock().unwrap();
-            let steps = db::list_task_steps(&conn, t0).unwrap();
+            let steps = tasks::list_task_steps(&conn, t0).unwrap();
             assert_eq!(steps.len(), 1);
             assert_eq!(steps[0].status, "failed");
         }
@@ -7272,12 +7295,12 @@ mod tests {
         );
 
         let conn = h2.conn.lock().unwrap();
-        let step1 = db::get_task_step(&conn, t2, "workflow_step_1")
+        let step1 = tasks::get_task_step(&conn, t2, "workflow_step_1")
             .unwrap()
             .unwrap();
         assert_eq!(step1.status, "failed");
         assert!(step1.logs.contains("Retry loop limit (2) reached"));
-        let entry = db::get_task_step(&conn, t2, "failure_workflow_step_1_step_0")
+        let entry = tasks::get_task_step(&conn, t2, "failure_workflow_step_1_step_0")
             .unwrap()
             .unwrap();
         assert_eq!(entry.status, "completed");
@@ -7287,7 +7310,7 @@ mod tests {
         assert_eq!(parsed_entry.try_count, 2);
         assert_eq!(parsed_entry.retry_limit, 2);
         assert!(parsed_entry.script_output.contains("broken"));
-        let step2 = db::get_task_step(&conn, t2, "workflow_step_2")
+        let step2 = tasks::get_task_step(&conn, t2, "workflow_step_2")
             .unwrap()
             .unwrap();
         assert_eq!(step2.status, "pending");
@@ -7340,7 +7363,8 @@ mod tests {
         let task_id = {
             let conn = h.conn.lock().unwrap();
             let task = seed_setup_test_task_with_path(&conn, work.to_str().unwrap());
-            db::update_task_pr_url(&conn, task.id, "https://github.com/acme/web/pull/55").unwrap();
+            tasks::update_task_pr_url(&conn, task.id, "https://github.com/acme/web/pull/55")
+                .unwrap();
             let pr_cfg = workflow_spec::CreatePullRequestStepConfig {
                 template_path: None,
                 custom_template: "Body".to_string(),
@@ -7372,7 +7396,7 @@ mod tests {
                 merged_sub_workflow: Vec::new(),
                 action_failure_sub_workflow: None,
             };
-            db::upsert_task_step_with_config(
+            tasks::upsert_task_step_with_config(
                 &conn,
                 task.id,
                 "workflow_step_1",
@@ -7418,7 +7442,7 @@ mod tests {
         let deadline = Instant::now() + Duration::from_secs(5);
         while Instant::now() < deadline {
             let conn = h.conn.lock().unwrap();
-            let chk = db::get_task_step(&conn, task_id, "conflict_1_step_2").unwrap();
+            let chk = tasks::get_task_step(&conn, task_id, "conflict_1_step_2").unwrap();
             if chk.as_ref().is_some_and(|s| s.status == "failed") {
                 break;
             }
@@ -7428,15 +7452,15 @@ mod tests {
 
         {
             let conn = h.conn.lock().unwrap();
-            let entry = db::get_task_step(&conn, task_id, "conflict_1_step_0")
+            let entry = tasks::get_task_step(&conn, task_id, "conflict_1_step_0")
                 .unwrap()
                 .unwrap();
             assert_eq!(entry.step_type, workflow_spec::STEP_TYPE_PR_CONFLICT);
-            let s1 = db::get_task_step(&conn, task_id, "conflict_1_step_1")
+            let s1 = tasks::get_task_step(&conn, task_id, "conflict_1_step_1")
                 .unwrap()
                 .unwrap();
             assert_eq!(s1.status, "completed");
-            let s2 = db::get_task_step(&conn, task_id, "conflict_1_step_2")
+            let s2 = tasks::get_task_step(&conn, task_id, "conflict_1_step_2")
                 .unwrap()
                 .unwrap();
             assert_eq!(s2.step_type, workflow_spec::STEP_TYPE_MERGEABILITY_CHECK);
@@ -7515,7 +7539,7 @@ mod tests {
         let deadline2 = Instant::now() + Duration::from_secs(5);
         while Instant::now() < deadline2 {
             let conn = h.conn.lock().unwrap();
-            let chk = db::get_task_step(&conn, task_id, "conflict_1_step_2").unwrap();
+            let chk = tasks::get_task_step(&conn, task_id, "conflict_1_step_2").unwrap();
             if chk.as_ref().is_some_and(|s| s.status == "completed") {
                 break;
             }
@@ -7524,7 +7548,7 @@ mod tests {
         }
 
         let conn = h.conn.lock().unwrap();
-        let s2_after = db::get_task_step(&conn, task_id, "conflict_1_step_2")
+        let s2_after = tasks::get_task_step(&conn, task_id, "conflict_1_step_2")
             .unwrap()
             .unwrap();
         assert_eq!(s2_after.status, "completed");
@@ -7542,10 +7566,10 @@ mod tests {
         let h = build_test_runner_harness();
         let task_id = {
             let conn = h.conn.lock().unwrap();
-            let proj = db::add_project(&conn, dir.path().to_str().unwrap()).unwrap();
-            let task = db::create_task(
+            let proj = projects::add_project(&conn, dir.path().to_str().unwrap()).unwrap();
+            let task = tasks::create_task(
                 &conn,
-                &db::NewTask {
+                &tasks::NewTask {
                     project_id: proj.id,
                     issue_provider: "github",
                     issue_repo: Some("acme/web"),
@@ -7639,7 +7663,7 @@ mod tests {
                 ],
                 action_failure_sub_workflow: None,
             };
-            db::upsert_task_step_with_config(
+            tasks::upsert_task_step_with_config(
                 &conn,
                 task.id,
                 "workflow_step_1",
@@ -7683,7 +7707,7 @@ mod tests {
         let deadline = Instant::now() + Duration::from_secs(5);
         while Instant::now() < deadline {
             let conn = h.conn.lock().unwrap();
-            let s3 = db::get_task_step(&conn, task_id, "merged_1_step_3").unwrap();
+            let s3 = tasks::get_task_step(&conn, task_id, "merged_1_step_3").unwrap();
             if s3.as_ref().is_some_and(|s| s.status == "completed") {
                 break;
             }
@@ -7692,25 +7716,25 @@ mod tests {
         }
 
         let conn = h.conn.lock().unwrap();
-        let entry = db::get_task_step(&conn, task_id, "merged_1_step_0")
+        let entry = tasks::get_task_step(&conn, task_id, "merged_1_step_0")
             .unwrap()
             .unwrap();
         assert_eq!(entry.step_type, workflow_spec::STEP_TYPE_PR_MERGED);
         assert_eq!(entry.status, "completed");
 
-        let s1 = db::get_task_step(&conn, task_id, "merged_1_step_1")
+        let s1 = tasks::get_task_step(&conn, task_id, "merged_1_step_1")
             .unwrap()
             .unwrap();
         assert_eq!(s1.step_type, workflow_spec::STEP_TYPE_ISSUE_UPDATE);
         assert_eq!(s1.status, "completed");
 
-        let s2 = db::get_task_step(&conn, task_id, "merged_1_step_2")
+        let s2 = tasks::get_task_step(&conn, task_id, "merged_1_step_2")
             .unwrap()
             .unwrap();
         assert_eq!(s2.step_type, workflow_spec::STEP_TYPE_SLACK_NOTIFICATION);
         assert_eq!(s2.status, "completed");
 
-        let s3 = db::get_task_step(&conn, task_id, "merged_1_step_3")
+        let s3 = tasks::get_task_step(&conn, task_id, "merged_1_step_3")
             .unwrap()
             .unwrap();
         assert_eq!(s3.step_type, "script");
@@ -7758,7 +7782,7 @@ mod tests {
         };
         {
             let conn = h.conn.lock().unwrap();
-            db::upsert_task_step_with_config(
+            tasks::upsert_task_step_with_config(
                 &conn,
                 task_id,
                 "workflow_step_1",
@@ -7824,7 +7848,7 @@ mod tests {
         }];
         {
             let conn = h.conn.lock().unwrap();
-            db::upsert_task_step_with_config(
+            tasks::upsert_task_step_with_config(
                 &conn,
                 task_id,
                 "workflow_step_1",
@@ -7860,7 +7884,7 @@ mod tests {
         let deadline = Instant::now() + Duration::from_secs(5);
         while Instant::now() < deadline {
             let conn = h.conn.lock().unwrap();
-            let s2 = db::get_task_step(&conn, task_id, "review_102_step_1").unwrap();
+            let s2 = tasks::get_task_step(&conn, task_id, "review_102_step_1").unwrap();
             if s2.as_ref().is_some_and(|s| s.status == "completed") {
                 break;
             }
@@ -7993,7 +8017,7 @@ mod tests {
                 merged_sub_workflow: Vec::new(),
                 action_failure_sub_workflow: None,
             };
-            db::upsert_task_step_with_config(
+            tasks::upsert_task_step_with_config(
                 &conn,
                 task.id,
                 "workflow_step_1",
@@ -8065,7 +8089,7 @@ mod tests {
         let deadline = Instant::now() + Duration::from_secs(5);
         while Instant::now() < deadline {
             let conn = h.conn.lock().unwrap();
-            let chk = db::get_task_step(&conn, task_id, "conflict_2_step_2").unwrap();
+            let chk = tasks::get_task_step(&conn, task_id, "conflict_2_step_2").unwrap();
             if chk.as_ref().is_some_and(|s| s.status == "failed") {
                 break;
             }
@@ -8139,7 +8163,7 @@ mod tests {
                 }],
                 action_failure_sub_workflow: None,
             };
-            db::upsert_task_step_with_config(
+            tasks::upsert_task_step_with_config(
                 &conn,
                 task.id,
                 "workflow_step_1",
@@ -8199,7 +8223,7 @@ mod tests {
         let deadline = Instant::now() + Duration::from_secs(5);
         while Instant::now() < deadline {
             let conn = h.conn.lock().unwrap();
-            let s1 = db::get_task_step(&conn, task_id, "merged_2_step_1").unwrap();
+            let s1 = tasks::get_task_step(&conn, task_id, "merged_2_step_1").unwrap();
             if s1.as_ref().is_some_and(|s| s.status == "completed") {
                 break;
             }
@@ -8288,7 +8312,7 @@ mod tests {
                 merged_sub_workflow: Vec::new(),
                 action_failure_sub_workflow: None,
             };
-            db::upsert_task_step_with_config(
+            tasks::upsert_task_step_with_config(
                 &conn,
                 task.id,
                 "workflow_step_1",
@@ -8331,7 +8355,7 @@ mod tests {
         let deadline = Instant::now() + Duration::from_secs(5);
         while Instant::now() < deadline {
             let conn = h.conn.lock().unwrap();
-            let s2 = db::get_task_step(&conn, task_id, "manual_2_step_1").unwrap();
+            let s2 = tasks::get_task_step(&conn, task_id, "manual_2_step_1").unwrap();
             if s2.as_ref().is_some_and(|s| s.status == "completed") {
                 break;
             }
@@ -8493,10 +8517,10 @@ mod tests {
 
         let task_id = {
             let conn = h.conn.lock().unwrap();
-            let proj = db::add_project(&conn, wt_str).unwrap();
-            db::create_task(
+            let proj = projects::add_project(&conn, wt_str).unwrap();
+            tasks::create_task(
                 &conn,
-                &db::NewTask {
+                &tasks::NewTask {
                     project_id: proj.id,
                     issue_provider: "github",
                     issue_repo: Some("acme/web"),
@@ -8632,7 +8656,7 @@ mod tests {
                     }],
                 }),
             };
-            db::upsert_task_step_with_config(
+            tasks::upsert_task_step_with_config(
                 &conn,
                 task.id,
                 "workflow_step_1",
@@ -8674,7 +8698,7 @@ mod tests {
         for _ in 0..250 {
             let conn = h.conn.lock().unwrap();
             if let Some(step) =
-                db::get_task_step(&conn, task_id, "action_failure_1_step_1").unwrap()
+                tasks::get_task_step(&conn, task_id, "action_failure_1_step_1").unwrap()
                 && step.status == "completed"
             {
                 break;
@@ -8684,13 +8708,13 @@ mod tests {
         }
 
         let conn = h.conn.lock().unwrap();
-        let entry = db::get_task_step(&conn, task_id, "action_failure_1_step_0")
+        let entry = tasks::get_task_step(&conn, task_id, "action_failure_1_step_0")
             .unwrap()
             .unwrap();
         assert_eq!(entry.title, "Action Failed · CI");
         assert_eq!(entry.subtitle.as_deref(), Some("Run tests"));
 
-        let sub = db::get_task_step(&conn, task_id, "action_failure_1_step_1")
+        let sub = tasks::get_task_step(&conn, task_id, "action_failure_1_step_1")
             .unwrap()
             .unwrap();
         assert_eq!(sub.status, "completed");
@@ -8699,7 +8723,7 @@ mod tests {
             "CI|failed|Run tests"
         );
 
-        let raw_bb = db::get_task_blackboard(&conn, task_id).unwrap().unwrap();
+        let raw_bb = tasks::get_task_blackboard(&conn, task_id).unwrap().unwrap();
         let bb = crate::workflow_runner::Blackboard::from_json(&raw_bb).unwrap();
         let rec = bb.steps["pr_action_failure_event_1"]
             .as_pr_action_failure()

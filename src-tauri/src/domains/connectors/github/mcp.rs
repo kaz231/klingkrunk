@@ -3,7 +3,7 @@ use super::{
     GithubEndpoints, GithubEventSink, is_github_credentials_expired_error,
     notify_github_credentials_expired,
 };
-use crate::domains::connectors::mcp::client::{
+use crate::domains::connectors::mcp::{
     HttpFallbackTransport, McpClient, McpClientConfig, send_reqwest,
 };
 use crate::domains::connectors::repository::ConnectorRecord;

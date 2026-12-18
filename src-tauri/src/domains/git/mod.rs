@@ -1,8 +1,8 @@
-pub mod branches;
-pub mod command;
-pub mod diff;
-pub mod templates;
-pub mod worktree;
+mod branches;
+mod command;
+mod diff;
+mod templates;
+mod worktree;
 
 pub use branches::{
     GitInfo, MergeabilityCheckOutcome, PullStatus, PullSyncErrorKind, check_mergeability,

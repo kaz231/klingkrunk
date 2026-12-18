@@ -1,4 +1,4 @@
-pub mod service;
+mod service;
 
 pub use service::{
     MAX_BACKLOG_BYTES, TerminalEventSink, TerminalSession, TerminalState,

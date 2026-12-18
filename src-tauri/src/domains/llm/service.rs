@@ -1622,7 +1622,6 @@ pub fn clear_llm_usage_logs(db_conn: &Mutex<rusqlite::Connection>) -> Result<(),
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db;
 
     #[test]
     fn test_model_registry_contains_qwen3_4b() {
@@ -1698,7 +1697,7 @@ mod tests {
         assert!(state.downloads.lock().unwrap().is_empty());
 
         let conn = rusqlite::Connection::open_in_memory().unwrap();
-        db::init_schema(&conn).unwrap();
+        crate::db::init_schema(&conn).unwrap();
         let db_conn = Mutex::new(conn);
         let sink = MockLlmEventSink::default();
         let rt = tokio::runtime::Builder::new_current_thread()
@@ -1905,7 +1904,7 @@ mod tests {
             fs::write(model_path_in_dir(&dir, spec), b"fake-gguf").unwrap();
         }
         let conn = rusqlite::Connection::open_in_memory().unwrap();
-        db::init_schema(&conn).unwrap();
+        crate::db::init_schema(&conn).unwrap();
         (tmp, dir, Mutex::new(conn))
     }
 
@@ -2770,7 +2769,7 @@ mod tests {
         );
 
         let conn = rusqlite::Connection::open_in_memory().unwrap();
-        db::init_schema(&conn).unwrap();
+        crate::db::init_schema(&conn).unwrap();
         let db_conn = Mutex::new(conn);
         let backend = Arc::new(MistralRsBackend::new());
         let state = LlmState::with_backend(Arc::clone(&backend) as Arc<dyn LlmInferenceBackend>);

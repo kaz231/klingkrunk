@@ -5,8 +5,10 @@ pub mod paths;
 pub mod tray;
 pub mod window_state;
 
-use crate::domains::{agents, llm, settings, tasks, terminal};
-use crate::{DbState, HttpClientState, db, os, process_registry};
+use crate::db::{self, DbState};
+use crate::domains::{agents, llm, orchestrators, settings, tasks, terminal};
+use crate::http::HttpClientState;
+use crate::{os, process_registry};
 use rusqlite::Connection;
 use tauri::Manager;
 
@@ -70,7 +72,8 @@ pub fn run() {
             db::configure_connection(&conn)?;
             db::init_schema(&conn)?;
             tasks::reconcile_interrupted_task_steps(&mut conn).map_err(std::io::Error::other)?;
-            db::reconcile_interrupted_orchestrators(&mut conn).map_err(std::io::Error::other)?;
+            orchestrators::reconcile_interrupted_orchestrators(&mut conn)
+                .map_err(std::io::Error::other)?;
             let saved_window_state = window_state::load_window_state(&conn);
             let initial_sleep_settings = os::SleepSettings {
                 prevent_system_sleep: settings::is_prevent_system_sleep_enabled(&conn)

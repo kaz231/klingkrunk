@@ -1,6 +1,6 @@
-pub mod repository;
-pub mod techs;
-pub mod vscode;
+mod repository;
+mod techs;
+mod vscode;
 
 pub use repository::{
     DEFAULT_ORCHESTRATOR_AGENT_ID, DEFAULT_ORCHESTRATOR_MODEL, Project, ProjectName, add_project,

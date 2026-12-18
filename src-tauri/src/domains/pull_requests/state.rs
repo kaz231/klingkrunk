@@ -5,12 +5,15 @@ use super::github::{
 use super::repository::{
     PrStatusRecord, TrackedPrTarget, list_tracked_open_prs, upsert_pr_status_cache,
 };
-use crate::db;
 use crate::domains::connectors::github::{
     GithubCredentialsExpiredPayload, GithubEndpoints, get_project_github_token_with_endpoints,
     mark_project_github_credentials_expired,
 };
-use crate::domains::connectors::mcp::client::{HttpFallbackTransport, send_reqwest};
+use crate::domains::connectors::mcp::{HttpFallbackTransport, send_reqwest};
+use crate::domains::settings::{
+    is_pr_merged_notifications_enabled, is_pr_ready_notifications_enabled,
+};
+use crate::domains::tasks::{Task, TaskStep, get_task, list_task_steps};
 use crate::domains::workflows::{
     PrActionFailureStepConfig, PrConflictStepConfig, PrMergedStepConfig, PrReviewStepConfig,
 };
@@ -145,8 +148,8 @@ pub type PollerBoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 pub trait PrPollerRepo: Send + Sync {
     fn list_tracked_open_prs(&self) -> Result<Vec<TrackedPrTarget>, String>;
     fn upsert_pr_status_cache(&self, record: &PrStatusRecord) -> Result<PrStatusRecord, String>;
-    fn get_task(&self, task_id: i64) -> Result<Option<db::Task>, String>;
-    fn list_task_steps(&self, _task_id: i64) -> Result<Vec<db::TaskStep>, String> {
+    fn get_task(&self, task_id: i64) -> Result<Option<Task>, String>;
+    fn list_task_steps(&self, _task_id: i64) -> Result<Vec<TaskStep>, String> {
         Ok(Vec::new())
     }
     fn get_notification_context(
@@ -198,11 +201,11 @@ pub fn get_notification_context_with_conn(
     for_merged: bool,
 ) -> Option<(bool, Option<String>)> {
     let enabled = if for_merged {
-        db::is_pr_merged_notifications_enabled(conn).unwrap_or(true)
+        is_pr_merged_notifications_enabled(conn).unwrap_or(true)
     } else {
-        db::is_pr_ready_notifications_enabled(conn).unwrap_or(true)
+        is_pr_ready_notifications_enabled(conn).unwrap_or(true)
     };
-    let summary = db::get_task(conn, task_id)
+    let summary = get_task(conn, task_id)
         .ok()
         .flatten()
         .map(|t| format!("{} — {}", t.issue_key, t.issue_summary));
@@ -222,14 +225,14 @@ impl PrPollerRepo for SqlitePrPollerRepo {
         upsert_pr_status_cache(&conn, record)
     }
 
-    fn get_task(&self, task_id: i64) -> Result<Option<db::Task>, String> {
+    fn get_task(&self, task_id: i64) -> Result<Option<Task>, String> {
         let conn = self.0.lock().map_err(|e| e.to_string())?;
-        db::get_task(&conn, task_id).map_err(|e| e.to_string())
+        get_task(&conn, task_id).map_err(|e| e.to_string())
     }
 
-    fn list_task_steps(&self, task_id: i64) -> Result<Vec<db::TaskStep>, String> {
+    fn list_task_steps(&self, task_id: i64) -> Result<Vec<TaskStep>, String> {
         let conn = self.0.lock().map_err(|e| e.to_string())?;
-        db::list_task_steps(&conn, task_id).map_err(|e| e.to_string())
+        list_task_steps(&conn, task_id).map_err(|e| e.to_string())
     }
 
     fn get_notification_context(

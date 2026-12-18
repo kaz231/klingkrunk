@@ -198,9 +198,9 @@ pub fn list_pr_statuses(conn: &Connection) -> Result<Vec<PrStatusRecord>, rusqli
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db::{
-        NewTask, add_project, archive_task, create_task, init_schema, update_task_pr_url,
-    };
+    use crate::db::init_schema;
+    use crate::domains::projects::add_project;
+    use crate::domains::tasks::{NewTask, archive_task, create_task, update_task_pr_url};
 
     fn make_pr_record(task_id: i64, pr_url: &str, pr_state: &str, merged: bool) -> PrStatusRecord {
         PrStatusRecord {

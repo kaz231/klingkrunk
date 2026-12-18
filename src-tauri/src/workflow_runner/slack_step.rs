@@ -1,6 +1,6 @@
 use super::engine::WorkflowRunner;
 use super::prompts::render_slack_notification_message;
-use crate::db;
+use crate::domains::tasks as db;
 use crate::domains::workflows as workflow_spec;
 
 pub(crate) fn run_slack_notification_sidekick(
@@ -217,7 +217,7 @@ pub(crate) fn prepare_slack_notification_retry(
 mod tests {
     use super::super::test_fixtures::{build_test_runner_harness, seed_setup_test_task};
     use super::{prepare_slack_notification_retry, run_slack_notification_sidekick};
-    use crate::db;
+    use crate::domains::tasks as db;
     use crate::domains::workflows as workflow_spec;
 
     #[test]

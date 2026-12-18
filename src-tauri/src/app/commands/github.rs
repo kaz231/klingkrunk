@@ -1,4 +1,5 @@
 use crate::app::adapters::TauriGithubEventSink;
+use crate::db::DbState;
 use crate::domains::connectors::github::{
     self as github_mcp, CreatedGithubIssue, CreatedGithubIssueWithSubtasks, DisconnectGithubResult,
     GithubAccountStatus, GithubDeviceFlowPollResult, GithubDeviceFlowStart, GithubEndpoints,
@@ -7,7 +8,7 @@ use crate::domains::connectors::github::{
 };
 use crate::domains::projects::{self, Project};
 use crate::domains::pull_requests::{self as pr_poller, PullRequestDetails};
-use crate::{DbState, HttpClientState};
+use crate::http::HttpClientState;
 use serde_json::Value;
 use tauri::{AppHandle, State};
 use tauri_plugin_opener::OpenerExt;

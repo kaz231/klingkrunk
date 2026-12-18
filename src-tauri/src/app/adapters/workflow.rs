@@ -2,12 +2,15 @@ use super::approval::ApprovalBrokerState;
 use super::llm::TauriLlmCompleter;
 use super::pr_poller::TauriGithubEventSink;
 use super::terminal::TauriTerminalEventSink;
+use crate::app;
+use crate::db::DbState;
 use crate::domains::connectors::{
     atlassian as atlassian_mcp, github as github_mcp, slack as slack_mcp,
 };
 use crate::domains::{
-    agents::approval, issues, projects, pull_requests as pr_poller, tasks, telemetry, terminal,
+    agents, issues, projects, pull_requests as pr_poller, tasks, telemetry, terminal,
 };
+use crate::http::HttpClientState;
 use crate::workflow_runner::{
     ClaudeHooksPreparer, PrRefreshTrigger, PreparedWorkflowStep, ReviewExecutionQueue,
     StepLogFlusher, TaskAgentTerminalEvent, TaskPrUpdatedEvent, TaskStepLogEvent,
@@ -16,7 +19,6 @@ use crate::workflow_runner::{
     sqlite_finish_task_step_with_pending_log, sqlite_record_claude_oneshot_telemetry,
     sqlite_record_step_telemetry_and_diff, start_workflow_steps_tx,
 };
-use crate::{DbState, HttpClientState, app};
 use std::path::PathBuf;
 use std::sync::{Arc, mpsc};
 use tauri::{AppHandle, Emitter, Manager};
@@ -612,7 +614,7 @@ impl TauriClaudeHooksPreparer {
 impl ClaudeHooksPreparer for TauriClaudeHooksPreparer {
     fn prepare_claude_hooks(&self, task_id: i64, step_key: &str) -> (u16, Option<PathBuf>) {
         let telemetry_port = self.app.state::<telemetry::TelemetryServerState>().port;
-        let hook_shim = approval::resolve_hook_shim_binary();
+        let hook_shim = agents::resolve_hook_shim_binary();
         let settings_path = app::paths::home_dir(&self.app).ok().and_then(|home| {
             telemetry::write_claude_hooks_settings_with_approval(
                 &home,
@@ -626,14 +628,14 @@ impl ClaudeHooksPreparer for TauriClaudeHooksPreparer {
         (telemetry_port, settings_path)
     }
 
-    fn approval_hook_env(&self) -> approval::ApprovalHookEnv {
+    fn approval_hook_env(&self) -> agents::ApprovalHookEnv {
         let sock_path = self
             .app
             .try_state::<ApprovalBrokerState>()
             .map(|s| s.broker.socket_path().to_path_buf())
-            .or_else(|| Some(approval::default_socket_path()));
-        let hook_shim_path = approval::resolve_hook_shim_binary();
-        approval::ApprovalHookEnv {
+            .or_else(|| Some(agents::default_socket_path()));
+        let hook_shim_path = agents::resolve_hook_shim_binary();
+        agents::ApprovalHookEnv {
             sock_path,
             hook_shim_path,
         }
@@ -641,8 +643,8 @@ impl ClaudeHooksPreparer for TauriClaudeHooksPreparer {
 
     fn request_approval(
         &self,
-        request: approval::ApprovalRequest,
-    ) -> Result<approval::ApprovalVerdict, String> {
+        request: agents::ApprovalRequest,
+    ) -> Result<agents::ApprovalVerdict, String> {
         let Some(state) = self.app.try_state::<ApprovalBrokerState>() else {
             return Err("Approval broker is not running".to_string());
         };

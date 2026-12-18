@@ -1,11 +1,11 @@
+use crate::domains::connectors::ConnectorRecord;
 use crate::domains::connectors::github::{
     GithubEndpoints, GithubEventSink, call_github_tool_checked, github_rest_get_json,
     is_github_credentials_expired_error, notify_github_credentials_expired,
     resolve_project_github_connector, resolve_project_github_token_strict,
     run_with_github_mcp_session,
 };
-use crate::domains::connectors::mcp::client::{McpClient, send_reqwest};
-use crate::domains::connectors::repository::ConnectorRecord;
+use crate::domains::connectors::mcp::{McpClient, send_reqwest};
 use reqwest::header::{ACCEPT, AUTHORIZATION, USER_AGENT};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -1512,7 +1512,7 @@ pub async fn get_or_fetch_task_pr_details_with_cache(
         let matching_task_ids: Vec<i64> = conn_mutex
             .lock()
             .ok()
-            .and_then(|conn| crate::db::list_tasks(&conn).ok())
+            .and_then(|conn| crate::domains::tasks::list_tasks(&conn).ok())
             .map(|tasks| {
                 tasks
                     .into_iter()
@@ -1807,8 +1807,8 @@ async fn fetch_action_run_failure_summary_with_session(
 mod tests {
     use super::*;
     use crate::domains::connectors::github::MCP_ENDPOINT;
-    use crate::domains::connectors::mcp::client::{HttpFallbackTransport, HttpResponseData};
-    use crate::domains::connectors::repository::{get_connector, upsert_connector};
+    use crate::domains::connectors::mcp::{HttpFallbackTransport, HttpResponseData};
+    use crate::domains::connectors::{get_connector, upsert_connector};
     use crate::domains::projects::set_project_github_connector;
 
     #[test]
@@ -2205,7 +2205,8 @@ mod tests {
 
     #[test]
     fn fetch_and_update_pull_request_body_via_rest_and_error_paths() {
-        use crate::db::{add_project, init_schema};
+        use crate::db::init_schema;
+        use crate::domains::projects::add_project;
         use std::sync::{Arc, Mutex as StdMutex};
 
         let base = crate::test_support::tempdir().unwrap();
@@ -2396,7 +2397,8 @@ mod tests {
 
     #[test]
     fn fetch_action_run_failure_summary_queries_github_mcp_jobs_and_logs() {
-        use crate::db::{add_project, init_schema};
+        use crate::db::init_schema;
+        use crate::domains::projects::add_project;
         use rusqlite::Connection;
         use std::sync::{Arc, Mutex as StdMutex};
 

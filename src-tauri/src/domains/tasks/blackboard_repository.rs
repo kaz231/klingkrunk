@@ -96,7 +96,9 @@ pub fn list_project_blackboard_examples(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db::{NewTask, add_project, create_task, delete_task, init_schema};
+    use crate::db::init_schema;
+    use crate::domains::projects::add_project;
+    use crate::domains::tasks::{NewTask, create_task, delete_task};
     use std::fs;
 
     fn seed_task(conn: &Connection, dir: &std::path::Path) -> i64 {
@@ -180,7 +182,11 @@ mod tests {
         init_schema(&conn).unwrap();
         init_schema(&conn).unwrap();
 
-        assert!(crate::db::get_task(&conn, task_id).unwrap().is_some());
+        assert!(
+            crate::domains::tasks::get_task(&conn, task_id)
+                .unwrap()
+                .is_some()
+        );
         assert!(get_task_blackboard(&conn, task_id).unwrap().is_none());
         upsert_task_blackboard(&conn, task_id, r#"{"workflow":{},"task":{},"steps":{}}"#).unwrap();
         assert!(get_task_blackboard(&conn, task_id).unwrap().is_some());
