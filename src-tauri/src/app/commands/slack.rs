@@ -1,5 +1,7 @@
+use crate::domains::connectors::slack::{
+    self as slack_mcp, SlackAccountStatus, SlackEndpoints, SlackOAuthExchangeParams,
+};
 use crate::domains::projects::Project;
-use crate::slack_mcp::{self, SlackAccountStatus, SlackEndpoints, SlackOAuthExchangeParams};
 use crate::{DbState, HttpClientState};
 use serde_json::Value;
 use tauri::{AppHandle, State};

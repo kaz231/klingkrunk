@@ -11,7 +11,8 @@ mod prompts;
 mod shell;
 mod slack_step;
 
-use crate::{db, github_mcp, telemetry};
+use crate::domains::pull_requests as github_mcp;
+use crate::{db, telemetry};
 use serde::Serialize;
 use std::path::PathBuf;
 use std::sync::mpsc;
@@ -337,9 +338,9 @@ pub use crate::coding_agents::{
     resolve_antigravity_binary, resolve_claude_binary,
 };
 #[allow(unused_imports)]
-pub use crate::exit_envelope::{AgentExitEnvelope, YesNo, parse_exit_envelope};
+pub use crate::domains::pull_requests::CreatePrOutcome;
 #[allow(unused_imports)]
-pub use crate::github_mcp::CreatePrOutcome;
+pub use crate::exit_envelope::{AgentExitEnvelope, YesNo, parse_exit_envelope};
 #[allow(unused_imports)]
 pub use crate::techs::{PackageManager, detect_package_manager};
 #[allow(unused_imports)]
@@ -391,7 +392,8 @@ pub(crate) mod test_fixtures {
         TaskAgentTerminalEvent, TaskPrUpdatedEvent, TaskStepLogEvent, TaskStepUpdatedEvent,
         TerminalSpawner, WorkflowEventSink, WorkflowMcpBridge, WorkflowRepo, WorkflowRunner,
     };
-    use crate::{db, github_mcp, workflow_spec};
+    use crate::domains::pull_requests as github_mcp;
+    use crate::{db, workflow_spec};
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex, mpsc};

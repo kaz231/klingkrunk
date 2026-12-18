@@ -1,12 +1,13 @@
 use crate::app::adapters::TauriGithubEventSink;
-use crate::domains::projects::{self, Project};
-use crate::github_mcp::{
-    self, CreatedGithubIssue, CreatedGithubIssueWithSubtasks, DisconnectGithubResult,
+use crate::domains::connectors::github::{
+    self as github_mcp, CreatedGithubIssue, CreatedGithubIssueWithSubtasks, DisconnectGithubResult,
     GithubAccountStatus, GithubDeviceFlowPollResult, GithubDeviceFlowStart, GithubEndpoints,
     GithubIssueCreateParams, GithubIssueDetail, GithubIssueReadParams, GithubIssueSearchParams,
-    GithubIssueSummary, GithubIssueWithSubtasksCreateParams, ProjectGithubRepo, PullRequestDetails,
+    GithubIssueSummary, GithubIssueWithSubtasksCreateParams, ProjectGithubRepo,
 };
-use crate::{DbState, HttpClientState, pr_poller};
+use crate::domains::projects::{self, Project};
+use crate::domains::pull_requests::{self as pr_poller, PullRequestDetails};
+use crate::{DbState, HttpClientState};
 use serde_json::Value;
 use tauri::{AppHandle, State};
 use tauri_plugin_opener::OpenerExt;
@@ -285,7 +286,7 @@ pub async fn get_task_pr_details(
 ) -> Result<PullRequestDetails, String> {
     let _ipc_guard = crate::diagnostics::ipc_guard("get_task_pr_details");
     let sink = TauriGithubEventSink::new(app);
-    github_mcp::get_or_fetch_task_pr_details_with_cache(
+    pr_poller::get_or_fetch_task_pr_details_with_cache(
         &http_state.api,
         &state.0,
         &poller,

@@ -1,5 +1,6 @@
-use crate::db::{get_connector, get_workflow};
+use crate::db::get_workflow;
 use crate::domains::agents::{AGENT_ID_CLAUDE, CodingAgentId};
+use crate::domains::connectors::get_connector;
 use crate::domains::issues::{ISSUE_HOSTING_GITHUB, ISSUE_HOSTING_JIRA, IssueHosting};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;

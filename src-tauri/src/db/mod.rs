@@ -1,6 +1,4 @@
-mod connectors;
 mod orchestrators;
-mod pr_cache;
 mod schema;
 pub mod state;
 mod workflows;
@@ -9,6 +7,11 @@ mod workflows;
 pub use crate::domains::agents::personas_repository::{
     Persona, PersonaInput, PersonaName, PersonaPrompt, create_persona, get_persona, list_personas,
     update_persona,
+};
+pub use crate::domains::connectors::repository::{
+    ConnectorRecord, delete_connector, get_connector, list_connectors_by_provider,
+    list_github_connectors_with_project_counts, list_slack_connectors_with_project_counts,
+    update_connector_tenant, upsert_connector,
 };
 pub use crate::domains::issues::specs_repository::{
     AGENT_ID_ANTIGRAVITY, AGENT_ID_CLAUDE, ISSUE_HOSTING_GITHUB, ISSUE_HOSTING_JIRA, IssueHosting,
@@ -24,6 +27,12 @@ pub use crate::domains::projects::repository::{
     insert_or_update_project, list_projects, remove_project, rename_project,
     set_project_github_connector, set_project_issue_source, set_project_jira_jql,
     set_project_orchestrator_settings, set_project_slack_connector, validate_project_folder,
+};
+#[cfg_attr(not(test), allow(unused_imports))]
+pub use crate::domains::pull_requests::repository::get_pr_status;
+pub use crate::domains::pull_requests::repository::{
+    PrStatusRecord, TrackedPrTarget, list_pr_statuses, list_tracked_open_prs,
+    upsert_pr_status_cache,
 };
 #[allow(unused_imports)]
 pub use crate::domains::settings::repository::{
@@ -63,11 +72,6 @@ pub use crate::domains::telemetry::repository::{
 pub use crate::domains::telemetry::repository::{NewLlmUsageLog, insert_llm_usage_log};
 #[allow(unused_imports)]
 pub use crate::domains::telemetry::repository::{SkillUsage, reset_task_telemetry};
-pub use connectors::{
-    ConnectorRecord, delete_connector, get_connector, list_connectors_by_provider,
-    list_github_connectors_with_project_counts, list_slack_connectors_with_project_counts,
-    update_connector_tenant, upsert_connector,
-};
 #[allow(unused_imports)]
 pub use orchestrators::{
     NewOrchestrator, NewOrchestratorSubtask, ORCHESTRATOR_STATUS_ARCHIVED,
@@ -80,12 +84,6 @@ pub use orchestrators::{
     mark_orchestrator_ordering_failed, mark_subtask_failed_and_pause, mark_subtask_running,
     reconcile_interrupted_orchestrators, reset_failed_subtask_for_retry,
     set_orchestrator_ordered_subtasks, sync_orchestrator_for_task,
-};
-#[cfg_attr(not(test), allow(unused_imports))]
-pub use pr_cache::get_pr_status;
-pub use pr_cache::{
-    PrStatusRecord, TrackedPrTarget, list_pr_statuses, list_tracked_open_prs,
-    upsert_pr_status_cache,
 };
 pub use schema::{configure_connection, init_schema};
 pub use state::DbState;

@@ -5690,7 +5690,7 @@ mod tests {
                 _title: &str,
                 _body: &str,
                 _draft: bool,
-            ) -> Result<crate::github_mcp::CreatePrOutcome, String> {
+            ) -> Result<crate::domains::pull_requests::CreatePrOutcome, String> {
                 unreachable!()
             }
             fn get_pull_request_metadata(
@@ -5699,7 +5699,8 @@ mod tests {
                 _owner: &str,
                 _repo: &str,
                 _pull_number: u64,
-            ) -> Result<crate::github_mcp::GithubPullRequestMetadata, String> {
+            ) -> Result<crate::domains::pull_requests::GithubPullRequestMetadata, String>
+            {
                 unreachable!()
             }
             fn update_pull_request_body(
@@ -5961,7 +5962,7 @@ mod tests {
                 _title: &str,
                 _body: &str,
                 _draft: bool,
-            ) -> Result<crate::github_mcp::CreatePrOutcome, String> {
+            ) -> Result<crate::domains::pull_requests::CreatePrOutcome, String> {
                 Err("unused".to_string())
             }
 
@@ -5971,7 +5972,8 @@ mod tests {
                 _owner: &str,
                 _repo: &str,
                 _pull_number: u64,
-            ) -> Result<crate::github_mcp::GithubPullRequestMetadata, String> {
+            ) -> Result<crate::domains::pull_requests::GithubPullRequestMetadata, String>
+            {
                 Err("unused".to_string())
             }
 
@@ -6669,7 +6671,7 @@ mod tests {
         std::fs::create_dir_all(&work).unwrap();
 
         let run_git = |args: &[&str]| {
-            let out = crate::git::git_command(Some(&work))
+            let out = crate::domains::git::git_command(Some(&work))
                 .args(args)
                 .output()
                 .unwrap();

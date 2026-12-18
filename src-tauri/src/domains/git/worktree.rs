@@ -1,4 +1,5 @@
-use crate::git::{GitInfo, get_git_info, git_command};
+use super::branches::{GitInfo, get_git_info};
+use super::command::{git_command, git_error_detail};
 use regex::Regex;
 use serde::Serialize;
 use std::fs;
@@ -82,18 +83,6 @@ fn validate_worktree_name(name: &str) -> Result<&str, String> {
         );
     }
     Ok(trimmed)
-}
-
-fn git_error_detail(output: &std::process::Output, fallback_cmd: &str) -> String {
-    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    if !stderr.is_empty() {
-        stderr
-    } else if !stdout.is_empty() {
-        stdout
-    } else {
-        format!("{fallback_cmd} exited with status {}", output.status)
-    }
 }
 
 static INVALID_BRANCH_NAME_RE: OnceLock<Regex> = OnceLock::new();
@@ -389,6 +378,7 @@ pub fn remove_worktree_in_dir(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domains::git::branches::fetch_origin;
 
     fn git(dir: &Path, args: &[&str]) {
         let output = git_command(Some(dir))
@@ -686,7 +676,7 @@ mod tests {
         let origin_develop_sha = head_commit(&seed);
         git(&seed, &["push", "origin", "develop"]);
 
-        crate::git::fetch_origin(repo.to_str().unwrap()).unwrap();
+        fetch_origin(repo.to_str().unwrap()).unwrap();
         assert_ne!(local_main_sha, origin_main_sha);
 
         // 1. use_origin = false uses local HEAD (when base_branch is None) or local base_branch.

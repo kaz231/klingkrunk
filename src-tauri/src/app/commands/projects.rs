@@ -1,9 +1,11 @@
 use crate::db::Workflow;
+use crate::domains::connectors::atlassian as atlassian_mcp;
+use crate::domains::git;
 use crate::domains::issues::{IssueProvider, native_github_statuses};
 use crate::domains::projects::{self, Project};
 use crate::domains::tasks;
 use crate::workflow_spec::WorkflowStepInput;
-use crate::{DbState, HttpClientState, atlassian_mcp, db, git};
+use crate::{DbState, HttpClientState, db};
 use tauri::State;
 
 fn resolve_project_path(

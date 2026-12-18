@@ -1078,7 +1078,7 @@ pub fn validate_workflow_steps_with_kind(
                     format!("GitHub MCP step {} configuration is missing", idx + 1)
                 })?;
                 let tool = cfg.tool.trim();
-                if !crate::github_mcp::is_allowed_tool(tool) {
+                if !crate::domains::connectors::github::is_allowed_tool(tool) {
                     return Err(format!(
                         "GitHub MCP step {} tool '{tool}' is not in the allowed tool list",
                         idx + 1

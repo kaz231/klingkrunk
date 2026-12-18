@@ -1,5 +1,5 @@
-use crate::atlassian_mcp::{
-    self, AtlassianEndpoints, AtlassianOAuthExchangeParams, ConnectorStatus,
+use crate::domains::connectors::atlassian::{
+    self as atlassian_mcp, AtlassianEndpoints, AtlassianOAuthExchangeParams, ConnectorStatus,
     CreateAtlassianIssueParams, CreateAtlassianIssueWithSubtasksParams, CreatedJiraIssue,
     CreatedJiraIssueWithSubtasks, JiraIssueDetail, JiraIssueSummary, JiraIssueType, JiraProject,
 };
