@@ -33,8 +33,8 @@ pub use domains::terminal;
 pub(crate) mod test_support;
 pub mod text;
 pub mod workflow_runner;
-pub mod workflow_spec;
 pub use domains::git::worktree;
+pub use domains::workflows as workflow_spec;
 
 pub use app::notifications;
 pub use db::DbState;

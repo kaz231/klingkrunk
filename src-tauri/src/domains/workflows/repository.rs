@@ -1,504 +1,12 @@
-use crate::workflow_spec::{
-    ActionFailureSubWorkflowConfig, AiAgentConfig, CommitPushStepConfig,
-    CreatePullRequestStepConfig, DEFAULT_SCRIPT_RETRY_LIMIT, GithubMcpStepConfig,
-    IssueUpdateConfig, JsInstallStepConfig, JsScriptStepConfig, MakefileStepConfig,
-    ManualSubWorkflowConfig, STEP_TYPE_ACTION_FAILURE_SUB_WORKFLOW,
-    STEP_TYPE_CONFLICT_SUB_WORKFLOW, STEP_TYPE_ISSUE_UPDATE, STEP_TYPE_MAKEFILE,
-    STEP_TYPE_MANUAL_SUB_WORKFLOW, STEP_TYPE_MERGED_SUB_WORKFLOW, STEP_TYPE_SLACK_NOTIFICATION,
-    STEP_TYPE_UPDATE_PR_DESCRIPTION, SlackNotificationConfig, UpdatePrDescriptionStepConfig,
-    WorkflowStepInput, is_script_step_type, parse_script_retry_limit, validate_workflow_inputs,
+use super::step_persistence::{
+    RawWorkflowStep, assemble_workflow_steps, build_raw_workflow_step_from_row,
+    replace_workflow_steps,
 };
+use super::types::WorkflowStepInput;
+pub use super::types::{Workflow, WorkflowStep};
+use super::validation::validate_workflow_inputs;
+use crate::text::trim_non_empty;
 use rusqlite::{Connection, OptionalExtension, params};
-use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
-
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
-pub struct WorkflowStep {
-    pub id: i64,
-    pub workflow_id: i64,
-    pub step_order: i32,
-    pub step_type: String,
-    pub label: Option<String>,
-    pub command: String,
-    pub config: Option<AiAgentConfig>,
-    pub github_config: Option<GithubMcpStepConfig>,
-    pub commit_push_config: Option<CommitPushStepConfig>,
-    pub create_pr_config: Option<CreatePullRequestStepConfig>,
-    pub update_pr_description_config: Option<UpdatePrDescriptionStepConfig>,
-    pub js_script_config: Option<JsScriptStepConfig>,
-    pub js_install_config: Option<JsInstallStepConfig>,
-    pub makefile_config: Option<MakefileStepConfig>,
-    pub slack_notification: Option<SlackNotificationConfig>,
-    pub issue_update: Option<IssueUpdateConfig>,
-    pub retry_limit: Option<u32>,
-    pub failure_sub_workflow: Vec<WorkflowStepInput>,
-}
-
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
-pub struct Workflow {
-    pub id: i64,
-    pub project_id: i64,
-    pub name: String,
-    pub is_default: bool,
-    pub branch_template: String,
-    pub base_branch: Option<String>,
-    pub steps: Vec<WorkflowStep>,
-    pub updated_at: String,
-    pub created_at: String,
-}
-
-#[allow(clippy::too_many_arguments)]
-fn build_workflow_step(
-    id: i64,
-    workflow_id: i64,
-    step_order: i32,
-    step_type: String,
-    label: Option<String>,
-    command: String,
-    config_json: Option<String>,
-    slack_notification_json: Option<String>,
-) -> WorkflowStep {
-    let slack_notification = slack_notification_json
-        .as_deref()
-        .and_then(|raw| serde_json::from_str::<SlackNotificationConfig>(raw).ok());
-    let resolved_command = if step_type == "script" {
-        config_json
-            .as_deref()
-            .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
-            .and_then(|v| {
-                v.get("command")
-                    .and_then(|c| c.as_str())
-                    .map(ToString::to_string)
-            })
-            .filter(|c| !c.is_empty())
-            .unwrap_or(command)
-    } else {
-        command
-    };
-    let config = if step_type == "ai_agent" {
-        config_json
-            .as_deref()
-            .and_then(|raw| serde_json::from_str::<AiAgentConfig>(raw).ok())
-    } else {
-        None
-    };
-    let github_config = if step_type == "github_mcp" {
-        config_json
-            .as_deref()
-            .and_then(|raw| serde_json::from_str::<GithubMcpStepConfig>(raw).ok())
-    } else {
-        None
-    };
-    let commit_push_config = if step_type == "commit_push" {
-        config_json
-            .as_deref()
-            .and_then(|raw| serde_json::from_str::<CommitPushStepConfig>(raw).ok())
-    } else {
-        None
-    };
-    let create_pr_config = if step_type == "create_pull_request" {
-        config_json
-            .as_deref()
-            .and_then(|raw| serde_json::from_str::<CreatePullRequestStepConfig>(raw).ok())
-    } else {
-        None
-    };
-    let update_pr_description_config = if step_type == STEP_TYPE_UPDATE_PR_DESCRIPTION {
-        config_json
-            .as_deref()
-            .and_then(|raw| serde_json::from_str::<UpdatePrDescriptionStepConfig>(raw).ok())
-    } else {
-        None
-    };
-    let js_script_config = if step_type == "js_script" {
-        config_json
-            .as_deref()
-            .and_then(|raw| serde_json::from_str::<JsScriptStepConfig>(raw).ok())
-    } else {
-        None
-    };
-    let js_install_config = if step_type == "js_install" {
-        config_json
-            .as_deref()
-            .and_then(|raw| serde_json::from_str::<JsInstallStepConfig>(raw).ok())
-    } else {
-        None
-    };
-    let makefile_config = if step_type == STEP_TYPE_MAKEFILE {
-        config_json
-            .as_deref()
-            .and_then(|raw| serde_json::from_str::<MakefileStepConfig>(raw).ok())
-    } else {
-        None
-    };
-    let issue_update = if step_type == STEP_TYPE_ISSUE_UPDATE {
-        config_json
-            .as_deref()
-            .and_then(|raw| serde_json::from_str::<IssueUpdateConfig>(raw).ok())
-    } else {
-        None
-    };
-    let retry_limit = if is_script_step_type(&step_type) {
-        let parsed = config_json
-            .as_deref()
-            .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
-            .and_then(|v| v.get("retry_limit").cloned());
-        Some(
-            parse_script_retry_limit(parsed.as_ref(), "Stored step")
-                .unwrap_or(DEFAULT_SCRIPT_RETRY_LIMIT),
-        )
-    } else {
-        None
-    };
-    WorkflowStep {
-        id,
-        workflow_id,
-        step_order,
-        step_type,
-        label,
-        command: resolved_command,
-        config,
-        github_config,
-        commit_push_config,
-        create_pr_config,
-        update_pr_description_config,
-        js_script_config,
-        js_install_config,
-        makefile_config,
-        slack_notification,
-        issue_update,
-        retry_limit,
-        failure_sub_workflow: Vec::new(),
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct ManualSubWorkflowNodeMeta {
-    #[serde(default)]
-    id: String,
-    #[serde(default)]
-    name: String,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-struct ActionFailureSubWorkflowNodeMeta {
-    #[serde(default)]
-    watched_workflows: Vec<String>,
-    #[serde(default)]
-    auto_retry: bool,
-}
-
-struct RawWorkflowStep {
-    step: WorkflowStep,
-    parent_step_id: Option<i64>,
-    manual_meta: Option<ManualSubWorkflowNodeMeta>,
-    action_failure_meta: Option<ActionFailureSubWorkflowNodeMeta>,
-}
-
-fn workflow_step_to_input(step: &WorkflowStep) -> WorkflowStepInput {
-    WorkflowStepInput {
-        step_type: step.step_type.clone(),
-        label: step.label.clone(),
-        command: step.command.clone(),
-        config: step.config.clone(),
-        github_config: step.github_config.clone(),
-        commit_push_config: step.commit_push_config.clone(),
-        create_pr_config: step.create_pr_config.clone(),
-        update_pr_description_config: step.update_pr_description_config.clone(),
-        js_script_config: step.js_script_config.clone(),
-        js_install_config: step.js_install_config.clone(),
-        makefile_config: step.makefile_config.clone(),
-        slack_notification: step.slack_notification.clone(),
-        issue_update: step.issue_update.clone(),
-        retry_limit: step
-            .retry_limit
-            .map(|limit| serde_json::Value::Number(limit.into())),
-        failure_sub_workflow: step.failure_sub_workflow.clone(),
-    }
-}
-
-fn attach_sidekick_child(target: &mut WorkflowStep, child: &WorkflowStep) -> bool {
-    if child.step_type == STEP_TYPE_ISSUE_UPDATE {
-        if let Some(ref cfg) = child.issue_update {
-            target.issue_update = Some(cfg.clone());
-        }
-        return true;
-    }
-    if child.step_type == "slack_notification" {
-        if let Some(ref cfg) = child.slack_notification {
-            target.slack_notification = Some(cfg.clone());
-        }
-        return true;
-    }
-    false
-}
-
-fn assemble_workflow_steps(raw_steps: Vec<RawWorkflowStep>) -> Vec<WorkflowStep> {
-    let mut parents: Vec<WorkflowStep> = Vec::new();
-    let mut child_nodes: Vec<RawWorkflowStep> = Vec::new();
-    for raw in raw_steps {
-        if raw.parent_step_id.is_some() {
-            child_nodes.push(raw);
-        } else {
-            parents.push(raw.step);
-        }
-    }
-
-    // Separate sidekick leaf nodes (`slack_notification`, `issue_update`), manual/conflict/merged
-    // sub-workflow containers, and nested step nodes so deepest children attach first.
-    let merged_container_ids: HashSet<i64> = child_nodes
-        .iter()
-        .filter(|raw| raw.step.step_type == STEP_TYPE_MERGED_SUB_WORKFLOW)
-        .map(|raw| raw.step.id)
-        .collect();
-    let mut sidekicks: Vec<(i64, WorkflowStep)> = Vec::new();
-    let mut manual_containers: Vec<(i64, i64, ManualSubWorkflowConfig)> = Vec::new();
-    let mut conflict_containers: Vec<(i64, i64, Vec<WorkflowStepInput>)> = Vec::new();
-    let mut merged_containers: Vec<(i64, i64, Vec<WorkflowStepInput>)> = Vec::new();
-    let mut action_failure_containers: Vec<(i64, i64, ActionFailureSubWorkflowConfig)> = Vec::new();
-    let mut nested_steps: Vec<(i64, WorkflowStep)> = Vec::new();
-    for raw in child_nodes {
-        let Some(pid) = raw.parent_step_id else {
-            continue;
-        };
-        if (raw.step.step_type == STEP_TYPE_SLACK_NOTIFICATION
-            || raw.step.step_type == STEP_TYPE_ISSUE_UPDATE)
-            && !merged_container_ids.contains(&pid)
-        {
-            sidekicks.push((pid, raw.step));
-        } else if raw.step.step_type == STEP_TYPE_MANUAL_SUB_WORKFLOW {
-            let meta = raw.manual_meta.unwrap_or(ManualSubWorkflowNodeMeta {
-                id: format!("manual_{}", raw.step.step_order.max(1)),
-                name: raw.step.label.clone().unwrap_or_default(),
-            });
-            manual_containers.push((
-                pid,
-                raw.step.id,
-                ManualSubWorkflowConfig {
-                    id: meta.id,
-                    name: meta.name,
-                    steps: Vec::new(),
-                },
-            ));
-        } else if raw.step.step_type == STEP_TYPE_CONFLICT_SUB_WORKFLOW {
-            conflict_containers.push((pid, raw.step.id, Vec::new()));
-        } else if raw.step.step_type == STEP_TYPE_MERGED_SUB_WORKFLOW {
-            merged_containers.push((pid, raw.step.id, Vec::new()));
-        } else if raw.step.step_type == STEP_TYPE_ACTION_FAILURE_SUB_WORKFLOW {
-            let meta = raw.action_failure_meta.unwrap_or_default();
-            action_failure_containers.push((
-                pid,
-                raw.step.id,
-                ActionFailureSubWorkflowConfig {
-                    watched_workflows: meta.watched_workflows,
-                    auto_retry: meta.auto_retry,
-                    steps: Vec::new(),
-                },
-            ));
-        } else {
-            nested_steps.push((pid, raw.step));
-        }
-    }
-
-    for (pid, sidekick) in sidekicks {
-        if let Some(parent) = parents.iter_mut().find(|p| p.id == pid) {
-            attach_sidekick_child(parent, &sidekick);
-        } else if let Some((_, nested)) = nested_steps.iter_mut().find(|(_, n)| n.id == pid) {
-            attach_sidekick_child(nested, &sidekick);
-        }
-    }
-
-    for (pid, nested) in nested_steps {
-        if let Some((_, _, manual_cfg)) = manual_containers
-            .iter_mut()
-            .find(|(_, node_id, _)| *node_id == pid)
-        {
-            manual_cfg.steps.push(workflow_step_to_input(&nested));
-        } else if let Some((_, _, conflict_steps)) = conflict_containers
-            .iter_mut()
-            .find(|(_, node_id, _)| *node_id == pid)
-        {
-            conflict_steps.push(workflow_step_to_input(&nested));
-        } else if let Some((_, _, merged_steps)) = merged_containers
-            .iter_mut()
-            .find(|(_, node_id, _)| *node_id == pid)
-        {
-            merged_steps.push(workflow_step_to_input(&nested));
-        } else if let Some((_, _, af_cfg)) = action_failure_containers
-            .iter_mut()
-            .find(|(_, node_id, _)| *node_id == pid)
-        {
-            af_cfg.steps.push(workflow_step_to_input(&nested));
-        } else if let Some(parent) = parents.iter_mut().find(|p| p.id == pid) {
-            if parent.step_type == "create_pull_request"
-                && let Some(ref mut pr_cfg) = parent.create_pr_config
-            {
-                pr_cfg
-                    .review_sub_workflow
-                    .push(workflow_step_to_input(&nested));
-            } else if is_script_step_type(&parent.step_type) {
-                parent
-                    .failure_sub_workflow
-                    .push(workflow_step_to_input(&nested));
-            }
-        }
-    }
-
-    for (pid, _, manual_cfg) in manual_containers {
-        if let Some(parent) = parents.iter_mut().find(|p| p.id == pid)
-            && parent.step_type == "create_pull_request"
-            && let Some(ref mut pr_cfg) = parent.create_pr_config
-        {
-            pr_cfg.manual_sub_workflows.push(manual_cfg);
-        }
-    }
-
-    for (pid, _, conflict_steps) in conflict_containers {
-        if let Some(parent) = parents.iter_mut().find(|p| p.id == pid)
-            && parent.step_type == "create_pull_request"
-            && let Some(ref mut pr_cfg) = parent.create_pr_config
-        {
-            pr_cfg.conflict_sub_workflow.extend(conflict_steps);
-        }
-    }
-
-    for (pid, _, merged_steps) in merged_containers {
-        if let Some(parent) = parents.iter_mut().find(|p| p.id == pid)
-            && parent.step_type == "create_pull_request"
-            && let Some(ref mut pr_cfg) = parent.create_pr_config
-        {
-            pr_cfg.merged_sub_workflow.extend(merged_steps);
-        }
-    }
-
-    for (pid, _, af_cfg) in action_failure_containers {
-        if let Some(parent) = parents.iter_mut().find(|p| p.id == pid)
-            && parent.step_type == "create_pull_request"
-            && let Some(ref mut pr_cfg) = parent.create_pr_config
-        {
-            pr_cfg.action_failure_sub_workflow = Some(af_cfg);
-        }
-    }
-
-    parents
-}
-
-fn build_raw_workflow_step_from_row(
-    row: &rusqlite::Row<'_>,
-    id: i64,
-    workflow_id: i64,
-    offset: usize,
-) -> Result<RawWorkflowStep, rusqlite::Error> {
-    let step_order: i32 = row.get(offset)?;
-    let step_type: String = row.get(offset + 1)?;
-    let label: Option<String> = row.get(offset + 2)?;
-    let command: String = row.get(offset + 3)?;
-    let config_json: Option<String> = row.get(offset + 4)?;
-    let slack_notification_json: Option<String> = row.get(offset + 5)?;
-    let parent_step_id: Option<i64> = row.get(offset + 6)?;
-
-    if step_type == STEP_TYPE_ISSUE_UPDATE && parent_step_id.is_some() {
-        let issue_update = config_json
-            .as_deref()
-            .and_then(|raw| serde_json::from_str::<IssueUpdateConfig>(raw).ok());
-        let mut step = build_workflow_step(
-            id,
-            workflow_id,
-            step_order,
-            step_type,
-            label,
-            command,
-            None,
-            None,
-        );
-        step.issue_update = issue_update;
-        return Ok(RawWorkflowStep {
-            step,
-            parent_step_id,
-            manual_meta: None,
-            action_failure_meta: None,
-        });
-    }
-    if step_type == STEP_TYPE_SLACK_NOTIFICATION && parent_step_id.is_some() {
-        let slack_notification = config_json
-            .as_deref()
-            .and_then(|raw| serde_json::from_str::<SlackNotificationConfig>(raw).ok());
-        let mut step = build_workflow_step(
-            id,
-            workflow_id,
-            step_order,
-            step_type,
-            label,
-            command,
-            None,
-            None,
-        );
-        step.slack_notification = slack_notification;
-        return Ok(RawWorkflowStep {
-            step,
-            parent_step_id,
-            manual_meta: None,
-            action_failure_meta: None,
-        });
-    }
-    if step_type == STEP_TYPE_MANUAL_SUB_WORKFLOW && parent_step_id.is_some() {
-        let manual_meta = config_json
-            .as_deref()
-            .and_then(|raw| serde_json::from_str::<ManualSubWorkflowNodeMeta>(raw).ok());
-        let step = build_workflow_step(
-            id,
-            workflow_id,
-            step_order,
-            step_type,
-            label,
-            command,
-            None,
-            None,
-        );
-        return Ok(RawWorkflowStep {
-            step,
-            parent_step_id,
-            manual_meta,
-            action_failure_meta: None,
-        });
-    }
-    if step_type == STEP_TYPE_ACTION_FAILURE_SUB_WORKFLOW && parent_step_id.is_some() {
-        let action_failure_meta = config_json
-            .as_deref()
-            .and_then(|raw| serde_json::from_str::<ActionFailureSubWorkflowNodeMeta>(raw).ok());
-        let step = build_workflow_step(
-            id,
-            workflow_id,
-            step_order,
-            step_type,
-            label,
-            command,
-            None,
-            None,
-        );
-        return Ok(RawWorkflowStep {
-            step,
-            parent_step_id,
-            manual_meta: None,
-            action_failure_meta,
-        });
-    }
-    Ok(RawWorkflowStep {
-        step: build_workflow_step(
-            id,
-            workflow_id,
-            step_order,
-            step_type,
-            label,
-            command,
-            config_json,
-            slack_notification_json,
-        ),
-        parent_step_id,
-        manual_meta: None,
-        action_failure_meta: None,
-    })
-}
 
 fn list_workflow_steps(
     conn: &Connection,
@@ -606,291 +114,19 @@ pub fn list_workflows_for_project(
         .collect())
 }
 
-fn serialize_with_retry_limit<T: Serialize>(
-    cfg: Option<&T>,
-    retry_limit: Option<&serde_json::Value>,
-) -> Result<Option<String>, String> {
-    let Some(cfg) = cfg else {
-        return Ok(None);
-    };
-    let mut val = serde_json::to_value(cfg).map_err(|e| e.to_string())?;
-    let limit = parse_script_retry_limit(retry_limit, "Script step")?;
-    if let Some(obj) = val.as_object_mut() {
-        obj.insert(
-            "retry_limit".to_string(),
-            serde_json::Value::Number(limit.into()),
-        );
-    }
-    serde_json::to_string(&val)
-        .map(Some)
-        .map_err(|e| e.to_string())
-}
-
-fn serialize_step_node_config(step: &WorkflowStepInput) -> Result<Option<String>, String> {
-    match step.step_type.as_str() {
-        "github_mcp" => step
-            .github_config
-            .as_ref()
-            .map(serde_json::to_string)
-            .transpose()
-            .map_err(|e| e.to_string()),
-        "commit_push" => step
-            .commit_push_config
-            .as_ref()
-            .map(serde_json::to_string)
-            .transpose()
-            .map_err(|e| e.to_string()),
-        "create_pull_request" => {
-            let Some(ref cfg) = step.create_pr_config else {
-                return Ok(None);
-            };
-            let mut stripped = cfg.clone();
-            stripped.review_sub_workflow.clear();
-            stripped.manual_sub_workflows.clear();
-            stripped.conflict_sub_workflow.clear();
-            stripped.merged_sub_workflow.clear();
-            stripped.action_failure_sub_workflow = None;
-            serde_json::to_string(&stripped)
-                .map(Some)
-                .map_err(|e| e.to_string())
-        }
-        "js_script" => {
-            serialize_with_retry_limit(step.js_script_config.as_ref(), step.retry_limit.as_ref())
-        }
-        "js_install" => step
-            .js_install_config
-            .as_ref()
-            .map(serde_json::to_string)
-            .transpose()
-            .map_err(|e| e.to_string()),
-        STEP_TYPE_MAKEFILE => {
-            serialize_with_retry_limit(step.makefile_config.as_ref(), step.retry_limit.as_ref())
-        }
-        STEP_TYPE_UPDATE_PR_DESCRIPTION => step
-            .update_pr_description_config
-            .as_ref()
-            .map(serde_json::to_string)
-            .transpose()
-            .map_err(|e| e.to_string()),
-        "ai_agent" => step
-            .config
-            .as_ref()
-            .map(serde_json::to_string)
-            .transpose()
-            .map_err(|e| e.to_string()),
-        STEP_TYPE_ISSUE_UPDATE => step
-            .issue_update
-            .as_ref()
-            .map(serde_json::to_string)
-            .transpose()
-            .map_err(|e| e.to_string()),
-        STEP_TYPE_SLACK_NOTIFICATION => step
-            .slack_notification
-            .as_ref()
-            .map(serde_json::to_string)
-            .transpose()
-            .map_err(|e| e.to_string()),
-        _ => {
-            let limit = parse_script_retry_limit(step.retry_limit.as_ref(), "Script step")?;
-            Ok(Some(
-                serde_json::json!({ "command": step.command, "retry_limit": limit }).to_string(),
-            ))
-        }
-    }
-}
-
-fn insert_workflow_step_node(
+fn assign_default_orchestrator_workflow_if_unset(
     conn: &Connection,
+    project_id: i64,
     workflow_id: i64,
-    parent_step_id: Option<i64>,
-    step_order: i32,
-    step: &WorkflowStepInput,
-) -> Result<(), String> {
-    let config_json = serialize_step_node_config(step)?;
-    conn.execute(
-        "INSERT INTO workflow_steps (workflow_id, step_order, step_type, label, command, config_json, slack_notification_json, parent_step_id)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, ?7)",
-        params![
-            workflow_id,
-            step_order,
-            step.step_type.as_str(),
-            step.label.as_deref(),
-            step.command.as_str(),
-            config_json,
-            parent_step_id,
-        ],
-    )
-    .map_err(|e| e.to_string())?;
-    let node_id = conn.last_insert_rowid();
-
-    if step.step_type != STEP_TYPE_SLACK_NOTIFICATION
-        && let Some(ref notif) = step.slack_notification
-        && !notif.channel_id.trim().is_empty()
-    {
-        let slack_cfg_json = serde_json::to_string(notif).map_err(|e| e.to_string())?;
-        conn.execute(
-            "INSERT INTO workflow_steps (workflow_id, step_order, step_type, label, command, config_json, slack_notification_json, parent_step_id)
-             VALUES (?1, 0, 'slack_notification', NULL, '', ?2, NULL, ?3)",
-            params![workflow_id, slack_cfg_json, node_id],
-        )
-        .map_err(|e| e.to_string())?;
-    }
-
-    if step.step_type != STEP_TYPE_ISSUE_UPDATE
-        && let Some(ref issue_update) = step.issue_update
-    {
-        let upd_cfg_json = serde_json::to_string(issue_update).map_err(|e| e.to_string())?;
-        conn.execute(
-            "INSERT INTO workflow_steps (workflow_id, step_order, step_type, label, command, config_json, slack_notification_json, parent_step_id)
-             VALUES (?1, 1, 'issue_update', NULL, '', ?2, NULL, ?3)",
-            params![workflow_id, upd_cfg_json, node_id],
-        )
-        .map_err(|e| e.to_string())?;
-    }
-
-    if is_script_step_type(&step.step_type) {
-        for (sub_idx, sub_step) in step.failure_sub_workflow.iter().enumerate() {
-            insert_workflow_step_node(
-                conn,
-                workflow_id,
-                Some(node_id),
-                (sub_idx + 1) as i32,
-                sub_step,
-            )?;
-        }
-    }
-
-    if step.step_type == "create_pull_request"
-        && let Some(ref pr_cfg) = step.create_pr_config
-    {
-        for (sub_idx, sub_step) in pr_cfg.review_sub_workflow.iter().enumerate() {
-            insert_workflow_step_node(
-                conn,
-                workflow_id,
-                Some(node_id),
-                (sub_idx + 1) as i32,
-                sub_step,
-            )?;
-        }
-        for (manual_idx, manual) in pr_cfg.manual_sub_workflows.iter().enumerate() {
-            let meta_json = serde_json::to_string(&ManualSubWorkflowNodeMeta {
-                id: manual.id.clone(),
-                name: manual.name.clone(),
-            })
-            .map_err(|e| e.to_string())?;
-            let label = if manual.name.is_empty() {
-                None
-            } else {
-                Some(manual.name.as_str())
-            };
-            conn.execute(
-                "INSERT INTO workflow_steps (workflow_id, step_order, step_type, label, command, config_json, slack_notification_json, parent_step_id)
-                 VALUES (?1, ?2, ?3, ?4, '', ?5, NULL, ?6)",
-                params![
-                    workflow_id,
-                    (manual_idx + 1) as i32,
-                    STEP_TYPE_MANUAL_SUB_WORKFLOW,
-                    label,
-                    meta_json,
-                    node_id,
-                ],
-            )
-            .map_err(|e| e.to_string())?;
-            let manual_node_id = conn.last_insert_rowid();
-            for (sub_idx, sub_step) in manual.steps.iter().enumerate() {
-                insert_workflow_step_node(
-                    conn,
-                    workflow_id,
-                    Some(manual_node_id),
-                    (sub_idx + 1) as i32,
-                    sub_step,
-                )?;
-            }
-        }
-        if !pr_cfg.conflict_sub_workflow.is_empty() {
-            conn.execute(
-                "INSERT INTO workflow_steps (workflow_id, step_order, step_type, label, command, config_json, slack_notification_json, parent_step_id)
-                 VALUES (?1, 1, ?2, NULL, '', NULL, NULL, ?3)",
-                params![workflow_id, STEP_TYPE_CONFLICT_SUB_WORKFLOW, node_id],
-            )
-            .map_err(|e| e.to_string())?;
-            let conflict_node_id = conn.last_insert_rowid();
-            for (sub_idx, sub_step) in pr_cfg.conflict_sub_workflow.iter().enumerate() {
-                insert_workflow_step_node(
-                    conn,
-                    workflow_id,
-                    Some(conflict_node_id),
-                    (sub_idx + 1) as i32,
-                    sub_step,
-                )?;
-            }
-        }
-        if !pr_cfg.merged_sub_workflow.is_empty() {
-            conn.execute(
-                "INSERT INTO workflow_steps (workflow_id, step_order, step_type, label, command, config_json, slack_notification_json, parent_step_id)
-                 VALUES (?1, 1, ?2, NULL, '', NULL, NULL, ?3)",
-                params![workflow_id, STEP_TYPE_MERGED_SUB_WORKFLOW, node_id],
-            )
-            .map_err(|e| e.to_string())?;
-            let merged_node_id = conn.last_insert_rowid();
-            for (sub_idx, sub_step) in pr_cfg.merged_sub_workflow.iter().enumerate() {
-                insert_workflow_step_node(
-                    conn,
-                    workflow_id,
-                    Some(merged_node_id),
-                    (sub_idx + 1) as i32,
-                    sub_step,
-                )?;
-            }
-        }
-        if let Some(ref af_cfg) = pr_cfg.action_failure_sub_workflow {
-            let meta_json = serde_json::to_string(&ActionFailureSubWorkflowNodeMeta {
-                watched_workflows: af_cfg.watched_workflows.clone(),
-                auto_retry: af_cfg.auto_retry,
-            })
-            .map_err(|e| e.to_string())?;
-            conn.execute(
-                "INSERT INTO workflow_steps (workflow_id, step_order, step_type, label, command, config_json, slack_notification_json, parent_step_id)
-                 VALUES (?1, 1, ?2, NULL, '', ?3, NULL, ?4)",
-                params![
-                    workflow_id,
-                    STEP_TYPE_ACTION_FAILURE_SUB_WORKFLOW,
-                    meta_json,
-                    node_id
-                ],
-            )
-            .map_err(|e| e.to_string())?;
-            let af_node_id = conn.last_insert_rowid();
-            for (sub_idx, sub_step) in af_cfg.steps.iter().enumerate() {
-                insert_workflow_step_node(
-                    conn,
-                    workflow_id,
-                    Some(af_node_id),
-                    (sub_idx + 1) as i32,
-                    sub_step,
-                )?;
-            }
-        }
-    }
-
-    Ok(())
-}
-
-fn replace_workflow_steps(
-    conn: &Connection,
-    workflow_id: i64,
-    steps: &[WorkflowStepInput],
 ) -> Result<(), String> {
     conn.execute(
-        "DELETE FROM workflow_steps WHERE workflow_id = ?1",
-        params![workflow_id],
+        "UPDATE projects
+         SET orchestrator_workflow_id = ?2
+         WHERE id = ?1 AND orchestrator_workflow_id IS NULL",
+        params![project_id, workflow_id],
     )
-    .map_err(|e| e.to_string())?;
-
-    for (idx, step) in steps.iter().enumerate() {
-        insert_workflow_step_node(conn, workflow_id, None, (idx + 1) as i32, step)?;
-    }
-    Ok(())
+    .map(|_| ())
+    .map_err(|e| e.to_string())
 }
 
 /// Creates a new workflow for a project with its linear script steps.
@@ -905,10 +141,7 @@ pub fn create_workflow(
 ) -> Result<Workflow, String> {
     let (wf_name, template, normalized_steps) =
         validate_workflow_inputs(name, branch_template, steps)?;
-    let normalized_base = base_branch
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToString::to_string);
+    let normalized_base = trim_non_empty(base_branch);
 
     let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
 
@@ -937,13 +170,7 @@ pub fn create_workflow(
     replace_workflow_steps(&tx, workflow_id, &normalized_steps)?;
 
     if is_default {
-        tx.execute(
-            "UPDATE projects
-             SET orchestrator_workflow_id = ?2
-             WHERE id = ?1 AND orchestrator_workflow_id IS NULL",
-            params![project_id, workflow_id],
-        )
-        .map_err(|e| e.to_string())?;
+        assign_default_orchestrator_workflow_if_unset(&tx, project_id, workflow_id)?;
     }
 
     let workflow = get_workflow(&tx, workflow_id)
@@ -971,10 +198,7 @@ pub fn update_workflow(
 
     let (wf_name, template, normalized_steps) =
         validate_workflow_inputs(name, branch_template, steps)?;
-    let normalized_base = base_branch
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToString::to_string);
+    let normalized_base = trim_non_empty(base_branch);
 
     if is_default {
         tx.execute(
@@ -1005,13 +229,7 @@ pub fn update_workflow(
     replace_workflow_steps(&tx, workflow_id, &normalized_steps)?;
 
     if is_default {
-        tx.execute(
-            "UPDATE projects
-             SET orchestrator_workflow_id = ?2
-             WHERE id = ?1 AND orchestrator_workflow_id IS NULL",
-            params![existing.project_id, workflow_id],
-        )
-        .map_err(|e| e.to_string())?;
+        assign_default_orchestrator_workflow_if_unset(&tx, existing.project_id, workflow_id)?;
     }
 
     let workflow = get_workflow(&tx, workflow_id)
@@ -1037,6 +255,12 @@ pub fn delete_workflow(conn: &Connection, workflow_id: i64) -> Result<(), String
 
 #[cfg(test)]
 mod tests {
+    use super::super::types::{
+        ActionFailureSubWorkflowConfig, AiAgentConfig, CreatePullRequestStepConfig,
+        IssueUpdateConfig, JsScriptStepConfig, MakefileStepConfig, ManualSubWorkflowConfig,
+        STEP_TYPE_ISSUE_UPDATE, STEP_TYPE_SLACK_NOTIFICATION, STEP_TYPE_UPDATE_PR_DESCRIPTION,
+        SlackNotificationConfig, UpdatePrDescriptionStepConfig,
+    };
     use super::*;
     use crate::db::{add_project, init_schema};
     use std::fs;
@@ -1227,7 +451,6 @@ mod tests {
         let p1 = add_project(&conn, d1.to_str().unwrap()).unwrap();
         let p2 = add_project(&conn, d2.to_str().unwrap()).unwrap();
 
-        // Zero-step non-default workflow (older updated_at)
         let wf_zero = create_workflow(&conn, p1.id, "Empty WF", false, "{key}", None, &[]).unwrap();
         conn.execute(
             "UPDATE workflows SET updated_at = '2026-01-01T00:00:00Z' WHERE id = ?1",
@@ -1235,7 +458,6 @@ mod tests {
         )
         .unwrap();
 
-        // Multi-step non-default workflow (newer updated_at)
         let wf_two = create_workflow(
             &conn,
             p1.id,
@@ -1255,7 +477,6 @@ mod tests {
         )
         .unwrap();
 
-        // Default workflow with typed step configs + slack notification
         let wf_default = create_workflow(
             &conn,
             p1.id,
@@ -1323,7 +544,6 @@ mod tests {
         )
         .unwrap();
 
-        // Other project's workflow must not appear for p1
         let _wf_other = create_workflow(
             &conn,
             p2.id,
@@ -1347,7 +567,6 @@ mod tests {
             assert_eq!(wf, &single);
         }
 
-        // Verify issue_update is persisted as a child row with parent_step_id.
         let child_count: i64 = conn
             .query_row(
                 "SELECT COUNT(*) FROM workflow_steps WHERE workflow_id = ?1 AND parent_step_id IS NOT NULL AND step_type = 'issue_update'",
@@ -1366,7 +585,6 @@ mod tests {
             })
         );
 
-        // Verify slack_notification is persisted as a child row and slack_notification_json is NULL.
         let slack_child_count: i64 = conn
             .query_row(
                 "SELECT COUNT(*) FROM workflow_steps WHERE workflow_id = ?1 AND parent_step_id IS NOT NULL AND step_type = 'slack_notification'",
@@ -1827,11 +1045,9 @@ mod tests {
             "C999"
         );
 
-        // js_script defaulted to 3
         assert_eq!(created.steps[1].retry_limit, Some(3));
         assert_eq!(created.steps[1].failure_sub_workflow.len(), 1);
 
-        // makefile kept 4
         assert_eq!(created.steps[2].retry_limit, Some(4));
         assert_eq!(created.steps[2].failure_sub_workflow.len(), 1);
     }

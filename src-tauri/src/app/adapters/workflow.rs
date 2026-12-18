@@ -253,7 +253,7 @@ impl WorkflowRepo for TauriWorkflowRepo {
     fn try_insert_pr_conflict_step(
         &self,
         task_id: i64,
-        conflict: crate::workflow_spec::PrConflictStepConfig,
+        conflict: crate::domains::workflows::PrConflictStepConfig,
         title: &str,
         subtitle: Option<&str>,
         logs: &str,
@@ -266,7 +266,7 @@ impl WorkflowRepo for TauriWorkflowRepo {
     fn try_insert_pr_merged_step(
         &self,
         task_id: i64,
-        merged: crate::workflow_spec::PrMergedStepConfig,
+        merged: crate::domains::workflows::PrMergedStepConfig,
         title: &str,
         subtitle: Option<&str>,
         logs: &str,
@@ -279,7 +279,7 @@ impl WorkflowRepo for TauriWorkflowRepo {
     fn try_insert_pr_action_failure_step(
         &self,
         task_id: i64,
-        action_failure: crate::workflow_spec::PrActionFailureStepConfig,
+        action_failure: crate::domains::workflows::PrActionFailureStepConfig,
         title: &str,
         subtitle: Option<&str>,
         logs: &str,

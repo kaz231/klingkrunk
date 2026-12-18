@@ -442,7 +442,7 @@ pub(crate) fn render_slack_notification_message(
 
 /// Formats a PR review and its inline comments as readable markdown for logs and prompt placeholders.
 pub fn format_pr_review_comments_markdown(
-    review: &crate::workflow_spec::PrReviewStepConfig,
+    review: &crate::domains::workflows::PrReviewStepConfig,
 ) -> String {
     let mut sections: Vec<String> = Vec::new();
     let trimmed_body = review.review_body.trim();
@@ -472,10 +472,11 @@ pub fn format_pr_review_comments_markdown(
 /// `{review_comments}`, `{review_comment_count}`, `{review_url}`) into a template string.
 pub fn render_pr_review_placeholders(
     template: &str,
-    review: &crate::workflow_spec::PrReviewStepConfig,
+    review: &crate::domains::workflows::PrReviewStepConfig,
 ) -> String {
     let comments_md = format_pr_review_comments_markdown(review);
-    let review_type_label = crate::workflow_spec::format_review_type_label(&review.review_type);
+    let review_type_label =
+        crate::domains::workflows::format_review_type_label(&review.review_type);
     template
         .replace("{review_type}", review_type_label)
         .replace("{review_author}", &review.reviewer_login)
@@ -496,7 +497,9 @@ pub fn render_script_output_placeholders(template: &str, script_output: &str) ->
 }
 
 /// Formats target branch and PR metadata as readable context for logs and `{conflict_context}`.
-pub fn format_pr_conflict_context(conflict: &crate::workflow_spec::PrConflictStepConfig) -> String {
+pub fn format_pr_conflict_context(
+    conflict: &crate::domains::workflows::PrConflictStepConfig,
+) -> String {
     let target_branch = if conflict.base_branch.trim().is_empty() {
         "main"
     } else {
@@ -536,7 +539,7 @@ pub fn format_pr_conflict_context(conflict: &crate::workflow_spec::PrConflictSte
 
 /// Formats PR conflict context together with any detected conflicting file paths.
 pub fn format_pr_conflict_status(
-    conflict: &crate::workflow_spec::PrConflictStepConfig,
+    conflict: &crate::domains::workflows::PrConflictStepConfig,
     conflicting_files: &[String],
 ) -> String {
     let context = format_pr_conflict_context(conflict);
@@ -554,7 +557,7 @@ pub fn format_pr_conflict_status(
 /// Renders the conflict sub-workflow `{conflict_context}` placeholder into a template string.
 pub fn render_pr_conflict_placeholders(
     template: &str,
-    conflict: &crate::workflow_spec::PrConflictStepConfig,
+    conflict: &crate::domains::workflows::PrConflictStepConfig,
 ) -> String {
     if !template.contains(CONFLICT_CONTEXT_PLACEHOLDER) {
         return template.to_string();
@@ -564,7 +567,7 @@ pub fn render_pr_conflict_placeholders(
 }
 
 /// Formats PR merge metadata into a readable log summary for the `pr_merged` timeline entry step.
-pub fn format_pr_merged_context(merged: &crate::workflow_spec::PrMergedStepConfig) -> String {
+pub fn format_pr_merged_context(merged: &crate::domains::workflows::PrMergedStepConfig) -> String {
     let mut lines = Vec::new();
     if merged.pr_number > 0 {
         if !merged.pr_title.trim().is_empty() {
@@ -603,7 +606,7 @@ pub fn format_pr_merged_context(merged: &crate::workflow_spec::PrMergedStepConfi
 /// Renders PR merge placeholders into a merged sub-workflow template string.
 pub fn render_pr_merged_placeholders(
     template: &str,
-    merged: &crate::workflow_spec::PrMergedStepConfig,
+    merged: &crate::domains::workflows::PrMergedStepConfig,
 ) -> String {
     let pr_number = if merged.pr_number > 0 {
         merged.pr_number.to_string()
@@ -621,7 +624,7 @@ pub fn render_pr_merged_placeholders(
 
 /// Formats human-readable entry-step logs for a `pr_action_failure` sub-workflow step.
 pub fn format_pr_action_failure_context(
-    af: &crate::workflow_spec::PrActionFailureStepConfig,
+    af: &crate::domains::workflows::PrActionFailureStepConfig,
 ) -> String {
     let mut lines = Vec::new();
     if !af.workflow.trim().is_empty() {
@@ -656,7 +659,7 @@ pub fn format_pr_action_failure_context(
 /// Renders GitHub Action failure placeholders into an action-failure sub-workflow template string.
 pub fn render_pr_action_failure_placeholders(
     template: &str,
-    af: &crate::workflow_spec::PrActionFailureStepConfig,
+    af: &crate::domains::workflows::PrActionFailureStepConfig,
 ) -> String {
     template
         .replace("{workflow}", af.workflow.trim())
@@ -1173,7 +1176,7 @@ Hope this helps!"#;
 
     #[test]
     fn test_render_pr_conflict_placeholders_formats_target_branch_and_pr_metadata() {
-        let conflict = crate::workflow_spec::PrConflictStepConfig {
+        let conflict = crate::domains::workflows::PrConflictStepConfig {
             parent_step_key: "workflow_step_1".to_string(),
             conflict_run_id: 2,
             head_sha: "abc123def456".to_string(),

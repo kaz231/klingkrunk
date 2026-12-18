@@ -1512,11 +1512,11 @@ mod tests {
         LocalHttpResponse, LocalHttpSender, SqlitePrPollerRepo, hydrate_tracked_pr_statuses,
     };
     use crate::domains::pull_requests::triggers::detect_and_trigger_pr_action_failure_sub_workflows_at;
-    use crate::workflow_runner::review_step_key;
-    use crate::workflow_spec::{
+    use crate::domains::workflows::{
         PrActionFailureStepConfig, PrConflictStepConfig, PrReviewStepConfig, REVIEW_TYPE_COMMENTS,
         REVIEW_TYPE_REQUEST_CHANGES,
     };
+    use crate::workflow_runner::review_step_key;
     use serde_json::json;
     use std::sync::Mutex;
 
@@ -3167,7 +3167,7 @@ mod tests {
         .unwrap();
         db::update_task_pr_url(&conn, task.id, "https://github.com/acme/web/pull/77").unwrap();
 
-        let pr_cfg = crate::workflow_spec::CreatePullRequestStepConfig {
+        let pr_cfg = crate::domains::workflows::CreatePullRequestStepConfig {
             template_path: None,
             custom_template: "Body".to_string(),
             prompt: "Write PR".to_string(),
@@ -3176,7 +3176,7 @@ mod tests {
             effort: None,
             base_branch: Some("main".to_string()),
             draft: false,
-            review_sub_workflow: vec![crate::workflow_spec::WorkflowStepInput {
+            review_sub_workflow: vec![crate::domains::workflows::WorkflowStepInput {
                 step_type: "script".to_string(),
                 label: Some("Fix review".to_string()),
                 command: "echo ok".to_string(),
@@ -3852,7 +3852,7 @@ mod tests {
         .unwrap();
         db::update_task_pr_url(&conn, task.id, "https://github.com/acme/web/pull/88").unwrap();
 
-        let pr_cfg = crate::workflow_spec::CreatePullRequestStepConfig {
+        let pr_cfg = crate::domains::workflows::CreatePullRequestStepConfig {
             template_path: None,
             custom_template: "Body".to_string(),
             prompt: "Write PR".to_string(),
@@ -3863,7 +3863,7 @@ mod tests {
             draft: false,
             review_sub_workflow: Vec::new(),
             manual_sub_workflows: Vec::new(),
-            conflict_sub_workflow: vec![crate::workflow_spec::WorkflowStepInput {
+            conflict_sub_workflow: vec![crate::domains::workflows::WorkflowStepInput {
                 step_type: "script".to_string(),
                 label: Some("Resolve".to_string()),
                 command: "echo resolve".to_string(),
@@ -4263,7 +4263,7 @@ mod tests {
         db::update_task_pr_url(&conn, task.id, "https://github.com/acme/web/pull/173").unwrap();
 
         let seed_pr_step = |conn: &rusqlite::Connection, auto_retry: bool| {
-            let pr_cfg = crate::workflow_spec::CreatePullRequestStepConfig {
+            let pr_cfg = crate::domains::workflows::CreatePullRequestStepConfig {
                 template_path: None,
                 custom_template: "Body".to_string(),
                 prompt: "Write PR".to_string(),
@@ -4277,10 +4277,10 @@ mod tests {
                 conflict_sub_workflow: Vec::new(),
                 merged_sub_workflow: Vec::new(),
                 action_failure_sub_workflow: Some(
-                    crate::workflow_spec::ActionFailureSubWorkflowConfig {
+                    crate::domains::workflows::ActionFailureSubWorkflowConfig {
                         watched_workflows: vec![".github/workflows/ci.yml".to_string()],
                         auto_retry,
-                        steps: vec![crate::workflow_spec::WorkflowStepInput {
+                        steps: vec![crate::domains::workflows::WorkflowStepInput {
                             step_type: "script".to_string(),
                             label: Some("Handle Failure".to_string()),
                             command: "echo fix".to_string(),
@@ -4870,7 +4870,7 @@ mod tests {
         .unwrap();
         let pr_url = "https://github.com/acme/web/pull/186";
         db::update_task_pr_url(&conn, task.id, pr_url).unwrap();
-        let pr_cfg = crate::workflow_spec::CreatePullRequestStepConfig {
+        let pr_cfg = crate::domains::workflows::CreatePullRequestStepConfig {
             template_path: None,
             custom_template: "Body".to_string(),
             prompt: "Write PR".to_string(),
@@ -4884,10 +4884,10 @@ mod tests {
             conflict_sub_workflow: Vec::new(),
             merged_sub_workflow: Vec::new(),
             action_failure_sub_workflow: Some(
-                crate::workflow_spec::ActionFailureSubWorkflowConfig {
+                crate::domains::workflows::ActionFailureSubWorkflowConfig {
                     watched_workflows: vec!["ci.yml".to_string()],
                     auto_retry: false,
-                    steps: vec![crate::workflow_spec::WorkflowStepInput {
+                    steps: vec![crate::domains::workflows::WorkflowStepInput {
                         step_type: "script".to_string(),
                         label: Some("Handle Failure".to_string()),
                         command: "echo fix".to_string(),

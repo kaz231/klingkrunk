@@ -5,7 +5,8 @@ use super::prompts::{
     MAX_COMMIT_DIFF_CHARS, build_commit_summary_user_prompt, render_commit_message,
 };
 use crate::coding_agents::{AGENT_ID_ANTIGRAVITY, AGENT_ID_CLAUDE, AGENT_ID_LOCAL};
-use crate::{git, workflow_spec};
+use crate::domains::workflows as workflow_spec;
+use crate::git;
 
 pub(crate) fn ensure_ssh_agent_ready_for_remote(
     runner: &WorkflowRunner,
@@ -364,7 +365,8 @@ mod tests {
     };
     use super::run_commit_push_step;
     use crate::coding_agents::AGENT_ID_LOCAL;
-    use crate::{db, git, workflow_spec};
+    use crate::domains::workflows as workflow_spec;
+    use crate::{db, git};
     use std::path::{Path, PathBuf};
     use std::sync::atomic::Ordering;
 

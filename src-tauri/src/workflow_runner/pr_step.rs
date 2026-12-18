@@ -13,8 +13,9 @@ use super::prompts::{
     render_blackboard_placeholders, render_pr_placeholders, sanitize_pr_description_response,
 };
 use crate::coding_agents::{AGENT_ID_ANTIGRAVITY, AGENT_ID_CLAUDE, AGENT_ID_LOCAL};
+use crate::domains::workflows as workflow_spec;
+use crate::git;
 use crate::llm::{LLM_TASK_CREATE_PR, LLM_TASK_UPDATE_PR_DESCRIPTION};
-use crate::{git, workflow_spec};
 
 const MAX_LOCAL_LLM_PR_JSON_ATTEMPTS: usize = 2;
 const PR_FIELD_TITLE: &str = "title";
@@ -710,7 +711,8 @@ mod tests {
         AGENT_ID_ANTIGRAVITY, AGENT_ID_LOCAL, run_create_pr_step_inner,
         run_create_pr_step_with_repo_detector, run_update_pr_description_step_inner,
     };
-    use crate::{db, git, workflow_spec};
+    use crate::domains::workflows as workflow_spec;
+    use crate::{db, git};
     use std::path::Path;
     use std::sync::atomic::Ordering;
 

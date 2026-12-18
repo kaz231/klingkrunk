@@ -103,7 +103,7 @@ impl pr_poller::PrNotificationSink for TauriPrNotificationSink {
     fn trigger_pr_review_sub_workflow(
         &self,
         task_id: i64,
-        review: crate::workflow_spec::PrReviewStepConfig,
+        review: crate::domains::workflows::PrReviewStepConfig,
     ) -> Result<bool, String> {
         build_tauri_workflow_runner(self.app.clone()).start_pr_review_sub_workflow(task_id, review)
     }
@@ -111,7 +111,7 @@ impl pr_poller::PrNotificationSink for TauriPrNotificationSink {
     fn trigger_pr_conflict_sub_workflow(
         &self,
         task_id: i64,
-        conflict: crate::workflow_spec::PrConflictStepConfig,
+        conflict: crate::domains::workflows::PrConflictStepConfig,
     ) -> Result<bool, String> {
         build_tauri_workflow_runner(self.app.clone())
             .start_pr_conflict_sub_workflow(task_id, conflict)
@@ -120,7 +120,7 @@ impl pr_poller::PrNotificationSink for TauriPrNotificationSink {
     fn trigger_pr_merged_sub_workflow(
         &self,
         task_id: i64,
-        merged: crate::workflow_spec::PrMergedStepConfig,
+        merged: crate::domains::workflows::PrMergedStepConfig,
     ) -> Result<bool, String> {
         build_tauri_workflow_runner(self.app.clone()).start_pr_merged_sub_workflow(task_id, merged)
     }
@@ -128,7 +128,7 @@ impl pr_poller::PrNotificationSink for TauriPrNotificationSink {
     fn trigger_pr_action_failure_sub_workflow(
         &self,
         task_id: i64,
-        action_failure: crate::workflow_spec::PrActionFailureStepConfig,
+        action_failure: crate::domains::workflows::PrActionFailureStepConfig,
     ) -> Result<bool, String> {
         build_tauri_workflow_runner(self.app.clone())
             .start_pr_action_failure_sub_workflow(task_id, action_failure)

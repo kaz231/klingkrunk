@@ -1,7 +1,6 @@
 mod orchestrators;
 mod schema;
 pub mod state;
-mod workflows;
 
 #[allow(unused_imports)]
 pub use crate::domains::agents::personas_repository::{
@@ -73,6 +72,12 @@ pub use crate::domains::telemetry::repository::{NewLlmUsageLog, insert_llm_usage
 #[allow(unused_imports)]
 pub use crate::domains::telemetry::repository::{SkillUsage, reset_task_telemetry};
 #[allow(unused_imports)]
+pub use crate::domains::workflows::repository::WorkflowStep;
+pub use crate::domains::workflows::repository::{
+    Workflow, create_workflow, delete_workflow, get_workflow, list_workflows_for_project,
+    update_workflow,
+};
+#[allow(unused_imports)]
 pub use orchestrators::{
     NewOrchestrator, NewOrchestratorSubtask, ORCHESTRATOR_STATUS_ARCHIVED,
     ORCHESTRATOR_STATUS_COMPLETED, ORCHESTRATOR_STATUS_FAILED, ORCHESTRATOR_STATUS_ORDERING,
@@ -87,16 +92,10 @@ pub use orchestrators::{
 };
 pub use schema::{configure_connection, init_schema};
 pub use state::DbState;
-#[allow(unused_imports)]
-pub use workflows::WorkflowStep;
-pub use workflows::{
-    Workflow, create_workflow, delete_workflow, get_workflow, list_workflows_for_project,
-    update_workflow,
-};
 
 // Compatibility re-exports for pure workflow_spec symbols previously exposed via `db::`.
 #[allow(unused_imports)]
-pub use crate::workflow_spec::{
+pub use crate::domains::workflows::{
     AiAgentConfig, CommitPushStepConfig, CreatePullRequestStepConfig, GithubMcpStepConfig,
     JsInstallStepConfig, JsScriptStepConfig, MakefileStepConfig, SlackNotificationConfig,
     SlackNotificationTaskConfig, UpdatePrDescriptionStepConfig, WorkflowStepInput,

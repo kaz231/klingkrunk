@@ -7,7 +7,7 @@ use crate::approval::APPROVAL_AGENT_CLAUDE;
 use crate::coding_agents::{
     CodingAgentId, PERMISSION_MODE_DEFAULT, augmented_path_env, resolve_claude_binary,
 };
-use crate::workflow_spec;
+use crate::domains::workflows as workflow_spec;
 use serde::Deserialize;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -699,7 +699,8 @@ mod tests {
         run_ai_agent_step_with_binary,
     };
     use crate::coding_agents::is_executable_file;
-    use crate::{db, workflow_spec};
+    use crate::db;
+    use crate::domains::workflows as workflow_spec;
     use std::path::Path;
 
     #[test]

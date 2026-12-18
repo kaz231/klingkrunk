@@ -1,9 +1,9 @@
-use crate::exit_envelope::{AgentExitEnvelope, parse_latest_exit_envelope};
-use crate::workflow_spec::{
+use crate::domains::workflows::{
     PrActionFailureStepConfig, PrConflictStepConfig, PrMergedStepConfig, STEP_TYPE_AI_AGENT,
     STEP_TYPE_FAILURE_SUB_WORKFLOW, STEP_TYPE_PR_ACTION_FAILURE, STEP_TYPE_PR_CONFLICT,
     STEP_TYPE_PR_MANUAL, STEP_TYPE_PR_MERGED, STEP_TYPE_PR_REVIEW, infer_step_type_from_config,
 };
+use crate::exit_envelope::{AgentExitEnvelope, parse_latest_exit_envelope};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -282,7 +282,7 @@ pub fn try_insert_pr_review_step(
             params![
                 task_id,
                 step_key,
-                crate::workflow_spec::STEP_TYPE_PR_REVIEW,
+                crate::domains::workflows::STEP_TYPE_PR_REVIEW,
                 title,
                 subtitle,
                 logs,

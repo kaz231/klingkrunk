@@ -37,7 +37,8 @@ use super::{
     action_failure_step_key, conflict_step_key, failure_entry_step_key, failure_sub_step_key,
     manual_step_key, merged_step_key, review_step_key,
 };
-use crate::{db, git, techs, telemetry, workflow_spec};
+use crate::domains::workflows as workflow_spec;
+use crate::{db, git, techs, telemetry};
 use std::collections::{HashMap, VecDeque};
 use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex};
@@ -3982,7 +3983,8 @@ mod tests {
         prepare_workflow_steps, reconstruct_retry_workflow_steps, render_blackboard_placeholders,
         retry_workflow_steps_tx, serialize_step_config, start_workflow_steps_tx,
     };
-    use crate::{db, git, workflow_spec};
+    use crate::domains::workflows as workflow_spec;
+    use crate::{db, git};
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
 
