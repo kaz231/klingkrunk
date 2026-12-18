@@ -10,10 +10,13 @@ const orchestratorsApiMock = vi.hoisted(() => ({
     COMPLETED: "completed",
     ARCHIVED: "archived",
   },
+  isOrchestratorArchived: (orch) =>
+    Boolean(orch && (orch.archived_at || orch.status === "archived")),
   getOrchestrator: vi.fn(),
   listOrchestrators: vi.fn(),
   retryOrchestratorSubtask: vi.fn(),
   startOrchestrator: vi.fn(),
+  archiveOrchestrator: vi.fn(),
 }));
 
 const eventsApiMock = vi.hoisted(() => {
@@ -47,6 +50,7 @@ describe("orchestratorsStore", () => {
     orchestratorsApiMock.getOrchestrator.mockReset();
     orchestratorsApiMock.startOrchestrator.mockReset();
     orchestratorsApiMock.retryOrchestratorSubtask.mockReset();
+    orchestratorsApiMock.archiveOrchestrator.mockReset();
     eventsApiMock.reset();
   });
 
@@ -97,5 +101,69 @@ describe("orchestratorsStore", () => {
 
     dispose();
     expect(eventsApiMock.unsub).toHaveBeenCalledTimes(1);
+  });
+
+  it("archives an orchestrator, notifies onOrchestratorArchived, and propagates errors without archiving", async () => {
+    const active = {
+      id: 9,
+      project_id: 1,
+      parent_issue_key: "SF-90",
+      parent_issue_summary: "Active Orch",
+      status: "running",
+      archived_at: null,
+      subtasks: [
+        { id: 1, task_id: 101, status: "running" },
+        { id: 2, task_id: null, status: "pending" },
+      ],
+    };
+    orchestratorsApiMock.listOrchestrators.mockResolvedValue([active]);
+    const onOrchestratorArchived = vi.fn();
+    const store = createOrchestratorsStore({ onOrchestratorArchived });
+    const dispose = store.init();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(store.activeOrchestrators).toHaveLength(1);
+
+    orchestratorsApiMock.archiveOrchestrator.mockRejectedValueOnce(
+      "Worktree 'wt-101' contains modified or untracked files",
+    );
+    await expect(store.archive(9, false)).rejects.toBe(
+      "Worktree 'wt-101' contains modified or untracked files",
+    );
+    expect(store.archivingOrchestratorId).toBeNull();
+    expect(store.activeOrchestrators).toHaveLength(1);
+    expect(onOrchestratorArchived).not.toHaveBeenCalled();
+
+    const archived = {
+      ...active,
+      status: "archived",
+      archived_at: "2026-12-18T12:00:00Z",
+      subtasks: active.subtasks.map((s) => ({ ...s, status: "archived" })),
+    };
+    orchestratorsApiMock.archiveOrchestrator.mockResolvedValueOnce(archived);
+    const res = await store.archive(9, true);
+    flushSync();
+
+    expect(orchestratorsApiMock.archiveOrchestrator).toHaveBeenLastCalledWith(
+      9,
+      true,
+    );
+    expect(res).toEqual(archived);
+    expect(store.archivingOrchestratorId).toBeNull();
+    expect(store.activeOrchestrators).toHaveLength(0);
+    expect(store.selectedOrchestrator).toBeNull();
+    expect(onOrchestratorArchived).toHaveBeenCalledTimes(1);
+    expect(onOrchestratorArchived).toHaveBeenCalledWith(archived);
+
+    // orchestrator-updated with archived payload also triggers onOrchestratorArchived
+    eventsApiMock.emit({
+      ...archived,
+      id: 10,
+      subtasks: [{ id: 3, task_id: 202, status: "archived" }],
+    });
+    expect(onOrchestratorArchived).toHaveBeenCalledTimes(2);
+
+    dispose();
   });
 });

@@ -222,4 +222,199 @@ test.describe("Project Orchestrator", () => {
     await expect(app.sidebar.activeOrchestratorsCount).toHaveText("0");
     await expect(app.sidebar.orchestratorItem("SF-200")).toHaveCount(0);
   });
+
+  test("archives orchestrator from header menu with force checkbox for dirty worktree and hides orchestrator and workflows from left panel", async ({
+    app,
+  }) => {
+    const seed = createEmptySeed();
+    seed.projects = [
+      {
+        id: 1,
+        name: "klingkrunk",
+        path: "/repos/klingkrunk",
+        issue_source: "jira",
+        orchestrator_agent_id: "claude",
+        orchestrator_model: "sonnet",
+        orchestrator_workflow_id: 10,
+        created_at: "2026-12-18T10:00:00Z",
+        updated_at: "2026-12-18T10:00:00Z",
+      },
+    ];
+    seed.tasks = [
+      {
+        id: 201,
+        project_id: 1,
+        project_name: "klingkrunk",
+        issue_key: "SF-301",
+        issue_summary: "Completed subtask workflow",
+        worktree_name: "wt-sf-301",
+        worktree_path: "/Users/dev/.sfapp/worktrees/klingkrunk/wt-sf-301",
+        archived_at: null,
+        has_in_progress_step: false,
+        created_at: "2026-12-18T10:00:00Z",
+        updated_at: "2026-12-18T10:00:00Z",
+      },
+      {
+        id: 202,
+        project_id: 1,
+        project_name: "klingkrunk",
+        issue_key: "SF-302",
+        issue_summary: "Running dirty subtask workflow",
+        worktree_name: "wt-sf-302",
+        worktree_path: "/Users/dev/.sfapp/worktrees/klingkrunk/wt-sf-302",
+        archived_at: null,
+        has_in_progress_step: true,
+        created_at: "2026-12-18T10:01:00Z",
+        updated_at: "2026-12-18T10:01:00Z",
+      },
+      {
+        id: 203,
+        project_id: 1,
+        project_name: "klingkrunk",
+        issue_key: "SF-999",
+        issue_summary: "Unrelated active task",
+        worktree_name: "wt-sf-999",
+        worktree_path: "/Users/dev/.sfapp/worktrees/klingkrunk/wt-sf-999",
+        archived_at: null,
+        has_in_progress_step: false,
+        created_at: "2026-12-18T10:02:00Z",
+        updated_at: "2026-12-18T10:02:00Z",
+      },
+    ];
+    seed.dirtyTaskIds = [202];
+    seed.orchestrators = [
+      {
+        id: 50,
+        project_id: 1,
+        project_name: "klingkrunk",
+        project_path: "/repos/klingkrunk",
+        workflow_id: 10,
+        workflow_name: "Implement",
+        agent_id: "claude",
+        agent_model: "sonnet",
+        issue_provider: "jira",
+        issue_repo: null,
+        parent_issue_key: "SF-300",
+        parent_issue_summary: "Manual archive target",
+        parent_issue_status: "In Progress",
+        parent_issue_priority: "High",
+        parent_issue_type: "Story",
+        parent_issue_assignee: "Kamil",
+        parent_issue_description: "Orchestrator to archive manually.",
+        parent_issue_url: "https://acme.atlassian.net/browse/SF-300",
+        status: "running",
+        error: null,
+        archived_at: null,
+        subtasks: [
+          {
+            id: 501,
+            orchestrator_id: 50,
+            position: 0,
+            issue_provider: "jira",
+            issue_repo: null,
+            issue_key: "SF-301",
+            issue_summary: "Completed subtask workflow",
+            issue_status: "Done",
+            issue_priority: "Medium",
+            issue_type: "Sub-task",
+            issue_assignee: "Kamil",
+            issue_description: "",
+            issue_url: null,
+            task_id: 201,
+            status: "completed",
+            error: null,
+            created_at: "2026-12-18T10:00:00Z",
+            updated_at: "2026-12-18T10:00:00Z",
+          },
+          {
+            id: 502,
+            orchestrator_id: 50,
+            position: 1,
+            issue_provider: "jira",
+            issue_repo: null,
+            issue_key: "SF-302",
+            issue_summary: "Running dirty subtask workflow",
+            issue_status: "In Progress",
+            issue_priority: "Medium",
+            issue_type: "Sub-task",
+            issue_assignee: "Kamil",
+            issue_description: "",
+            issue_url: null,
+            task_id: 202,
+            status: "running",
+            error: null,
+            created_at: "2026-12-18T10:01:00Z",
+            updated_at: "2026-12-18T10:01:00Z",
+          },
+          {
+            id: 503,
+            orchestrator_id: 50,
+            position: 2,
+            issue_provider: "jira",
+            issue_repo: null,
+            issue_key: "SF-303",
+            issue_summary: "Pending subtask",
+            issue_status: "To Do",
+            issue_priority: "Low",
+            issue_type: "Sub-task",
+            issue_assignee: "Kamil",
+            issue_description: "",
+            issue_url: null,
+            task_id: null,
+            status: "pending",
+            error: null,
+            created_at: "2026-12-18T10:02:00Z",
+            updated_at: "2026-12-18T10:02:00Z",
+          },
+        ],
+        created_at: "2026-12-18T10:00:00Z",
+        updated_at: "2026-12-18T10:01:00Z",
+      },
+    ];
+
+    await app.boot(seed);
+
+    await expect(app.sidebar.activeOrchestratorsCount).toHaveText("1");
+    await expect(app.sidebar.orchestratorItem("SF-300")).toBeVisible();
+    await expect(app.sidebar.activeTasksCount).toHaveText("3");
+    await expect(app.sidebar.taskItem("SF-301")).toBeVisible();
+    await expect(app.sidebar.taskItem("SF-302")).toBeVisible();
+    await expect(app.sidebar.taskItem("SF-999")).toBeVisible();
+
+    await app.sidebar.selectOrchestrator("SF-300");
+    await expect(app.orchestrator.root).toBeVisible();
+
+    await app.orchestrator.openArchiveDialog();
+    await expect(app.orchestrator.archiveDialog).toBeVisible();
+    await expect(app.orchestrator.archiveForceCheckbox).not.toBeChecked();
+
+    // First attempt without force fails on dirty worktree and displays error inside dialog.
+    await app.orchestrator.archiveConfirmButton.click();
+    await expect(app.orchestrator.archiveError).toContainText(
+      "contains modified or untracked files",
+    );
+    await expect(app.orchestrator.archiveDialog).toBeVisible();
+    await expect(app.sidebar.orchestratorItem("SF-300")).toBeVisible();
+
+    // Checking force discards dirty changes and archives orchestrator + linked tasks.
+    await app.orchestrator.archiveForceCheckbox.check();
+    await app.orchestrator.archiveConfirmButton.click();
+
+    await expect(app.orchestrator.archiveDialog).toBeHidden();
+    await expect(app.orchestrator.archivedBanner).toBeVisible();
+    await expect(app.orchestrator.actionsTrigger).toHaveCount(0);
+
+    await expect(app.sidebar.activeOrchestratorsCount).toHaveText("0");
+    await expect(app.sidebar.orchestratorItem("SF-300")).toHaveCount(0);
+    await expect(app.sidebar.activeTasksCount).toHaveText("1");
+    await expect(app.sidebar.taskItem("SF-301")).toHaveCount(0);
+    await expect(app.sidebar.taskItem("SF-302")).toHaveCount(0);
+    await expect(app.sidebar.taskItem("SF-999")).toBeVisible();
+
+    const calls = await app.getCalls("archive_orchestrator");
+    expect(calls.map((c) => ({ args: c.args, ok: c.ok }))).toEqual([
+      { args: { orchestratorId: 50, forceWorktree: false }, ok: false },
+      { args: { orchestratorId: 50, forceWorktree: true }, ok: true },
+    ]);
+  });
 });

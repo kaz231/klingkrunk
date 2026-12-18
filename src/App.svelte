@@ -569,6 +569,7 @@
           onOpenTask={openTaskView}
           onOpenProject={openProjectDetail}
           onRetrySubtask={orchestratorsStore.retrySubtask}
+          onArchiveOrchestrator={orchestratorsStore.archive}
         />
       {:else if activeView === APP_VIEW.ISSUE_SPECS}
         <IssueSpecsPanel

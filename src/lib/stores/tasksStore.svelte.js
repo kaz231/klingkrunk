@@ -1,5 +1,5 @@
 import { untrack } from "svelte";
-import { SvelteMap, SvelteSet } from "svelte/reactivity";
+import { SvelteDate, SvelteMap, SvelteSet } from "svelte/reactivity";
 import {
   onOpenTaskPr,
   onPrPollStatus,
@@ -737,6 +737,34 @@ export function createTasksStore(deps = {}) {
     }
   }
 
+  function handleOrchestratorArchived(orchestrator) {
+    if (disposed || !orchestrator) return;
+    const taskIds = new SvelteSet(
+      (Array.isArray(orchestrator.subtasks) ? orchestrator.subtasks : [])
+        .map((s) => s.task_id)
+        .filter((id) => id != null),
+    );
+    if (taskIds.size === 0) return;
+    const archivedAt =
+      orchestrator.archived_at || new SvelteDate().toISOString();
+    const newlyArchivedIds = [];
+    tasks = tasks.map((t) => {
+      if (!taskIds.has(t.id) || t.archived_at) return t;
+      newlyArchivedIds.push(t.id);
+      return {
+        ...t,
+        archived_at: archivedAt,
+        worktree_name: "",
+        worktree_path: "",
+        has_in_progress_step: false,
+      };
+    });
+    for (const taskId of newlyArchivedIds) {
+      deps.onClearTaskTabs?.(taskId, { resetActive: true });
+      deps.onClearTaskGitInfo?.(taskId);
+    }
+  }
+
   function syncProjectName(project) {
     if (disposed) return;
     const nextTasks = ProjectName.syncItems(tasks, project);
@@ -1055,6 +1083,7 @@ export function createTasksStore(deps = {}) {
     handleRefreshTaskIssue,
     handleTaskCreated,
     handleTaskDeleted,
+    handleOrchestratorArchived,
     refreshTrackedPrs,
     syncProjectName,
     init,

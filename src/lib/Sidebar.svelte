@@ -9,7 +9,10 @@
     ChevronRightIcon,
   } from "$lib/ui";
   import GitIcon from "./GitIcon.svelte";
-  import { ORCHESTRATOR_STATUS } from "./api/orchestrators.js";
+  import {
+    ORCHESTRATOR_STATUS,
+    isOrchestratorArchived,
+  } from "./api/orchestrators.js";
   import { APP_VIEW } from "./appViews.js";
   import { getRecentSidebarProjects } from "./sidebarProjects.js";
 
@@ -50,9 +53,7 @@
 
   let activeTasks = $derived(tasks.filter((t) => !t.archived_at));
   let activeOrchestrators = $derived(
-    orchestrators.filter(
-      (o) => !o.archived_at && o.status !== ORCHESTRATOR_STATUS.ARCHIVED,
-    ),
+    orchestrators.filter((o) => !isOrchestratorArchived(o)),
   );
   let recentProjects = $derived(
     getRecentSidebarProjects(projects, tasks, stepsByTask),

@@ -34,7 +34,10 @@ export function createAppStores({
   });
   const approvalsStore = createApprovalsStore();
   const issueSpecsStore = createIssueSpecsStore();
-  const orchestratorsStore = createOrchestratorsStore();
+  const orchestratorsStore = createOrchestratorsStore({
+    onOrchestratorArchived: (orchestrator) =>
+      tasksStore.handleOrchestratorArchived(orchestrator),
+  });
   const personasStore = createPersonasStore();
   const projectsStore = createProjectsStore({
     onGithubAccountsChanged: () => connectorsStore.loadGithubAccounts(),

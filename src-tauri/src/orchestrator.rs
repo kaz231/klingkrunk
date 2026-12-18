@@ -14,6 +14,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 pub const ORCHESTRATOR_UPDATED_EVENT: &str = "orchestrator-updated";
 const MAX_WORKTREE_SLUG_LEN: usize = 80;
 
+pub fn ordering_job_request_id(orchestrator_id: i64) -> String {
+    format!("orchestrator-order-{orchestrator_id}")
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct StartOrchestratorSubtaskInput {
     #[serde(default)]

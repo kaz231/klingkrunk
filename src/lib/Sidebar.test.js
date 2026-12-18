@@ -271,4 +271,76 @@ describe("Sidebar", () => {
     ).toBe("0");
     expect(screen.queryByTestId("sidebar-orchestrator-item")).toBeNull();
   });
+
+  it("removes both archived orchestrator and its archived subtask workflows from the left panel", async () => {
+    const activeOrch = {
+      id: 10,
+      parent_issue_key: "SF-300",
+      parent_issue_summary: "Parent Story",
+      status: "running",
+      archived_at: null,
+    };
+    const subTask1 = makeTask(101, {
+      issue_key: "SF-301",
+      issue_summary: "Subtask 1",
+      archived_at: null,
+    });
+    const subTask2 = makeTask(102, {
+      issue_key: "SF-302",
+      issue_summary: "Subtask 2",
+      archived_at: null,
+    });
+    const unrelatedTask = makeTask(103, {
+      issue_key: "SF-999",
+      issue_summary: "Unrelated active task",
+      archived_at: null,
+    });
+
+    const { rerender } = render(Sidebar, {
+      props: {
+        tasks: [subTask1, subTask2, unrelatedTask],
+        orchestrators: [activeOrch],
+        projects: [makeProject(1, { name: "alpha" })],
+        activeView: APP_VIEW.ORCHESTRATOR,
+        selectedOrchestratorId: 10,
+      },
+    });
+
+    expect(screen.getByTestId("active-tasks-count").textContent?.trim()).toBe(
+      "3",
+    );
+    expect(
+      screen.getByTestId("active-orchestrators-count").textContent?.trim(),
+    ).toBe("1");
+
+    await rerender({
+      tasks: [
+        { ...subTask1, archived_at: "2026-12-18T12:00:00Z" },
+        { ...subTask2, archived_at: "2026-12-18T12:00:00Z" },
+        unrelatedTask,
+      ],
+      orchestrators: [
+        {
+          ...activeOrch,
+          status: "archived",
+          archived_at: "2026-12-18T12:00:00Z",
+        },
+      ],
+      projects: [makeProject(1, { name: "alpha" })],
+      activeView: APP_VIEW.ORCHESTRATOR,
+      selectedOrchestratorId: 10,
+    });
+
+    expect(screen.getByTestId("active-tasks-count").textContent?.trim()).toBe(
+      "1",
+    );
+    expect(screen.getAllByTestId("task-item")).toHaveLength(1);
+    expect(screen.getByText("SF-999")).toBeTruthy();
+    expect(screen.queryByText("SF-301")).toBeNull();
+    expect(screen.queryByText("SF-302")).toBeNull();
+    expect(
+      screen.getByTestId("active-orchestrators-count").textContent?.trim(),
+    ).toBe("0");
+    expect(screen.queryByTestId("sidebar-orchestrator-item")).toBeNull();
+  });
 });

@@ -1592,4 +1592,65 @@ describe("tasksStore", () => {
 
     store.dispose();
   });
+
+  it("marks linked tasks archived and clears tabs/git info when handleOrchestratorArchived runs", async () => {
+    const task1 = makeTask({
+      id: 11,
+      worktree_name: "wt-11",
+      worktree_path: "/tmp/wt-11",
+      archived_at: null,
+      has_in_progress_step: true,
+    });
+    const task2 = makeTask({
+      id: 12,
+      worktree_name: "wt-12",
+      worktree_path: "/tmp/wt-12",
+      archived_at: null,
+      has_in_progress_step: false,
+    });
+    const unrelated = makeTask({
+      id: 13,
+      worktree_name: "wt-13",
+      worktree_path: "/tmp/wt-13",
+      archived_at: null,
+    });
+    tasksApiMock.listTasks.mockResolvedValue([task1, task2, unrelated]);
+
+    const onClearTaskTabs = vi.fn();
+    const onClearTaskGitInfo = vi.fn();
+    const store = createTasksStore({ onClearTaskTabs, onClearTaskGitInfo });
+    store.init();
+    await vi.waitFor(() => {
+      flushSync();
+      expect(store.tasks).toHaveLength(3);
+    });
+
+    store.handleOrchestratorArchived({
+      id: 5,
+      status: "archived",
+      archived_at: "2026-12-18T12:00:00Z",
+      subtasks: [
+        { id: 1, task_id: 11, status: "archived" },
+        { id: 2, task_id: 12, status: "archived" },
+        { id: 3, task_id: null, status: "archived" },
+      ],
+    });
+    flushSync();
+
+    const byId = Object.fromEntries(store.tasks.map((t) => [t.id, t]));
+    expect(byId[11].archived_at).toBe("2026-12-18T12:00:00Z");
+    expect(byId[11].worktree_name).toBe("");
+    expect(byId[11].worktree_path).toBe("");
+    expect(byId[11].has_in_progress_step).toBe(false);
+    expect(byId[12].archived_at).toBe("2026-12-18T12:00:00Z");
+    expect(byId[13].archived_at).toBeNull();
+
+    expect(onClearTaskTabs).toHaveBeenCalledWith(11, { resetActive: true });
+    expect(onClearTaskTabs).toHaveBeenCalledWith(12, { resetActive: true });
+    expect(onClearTaskTabs).not.toHaveBeenCalledWith(13, expect.anything());
+    expect(onClearTaskGitInfo).toHaveBeenCalledWith(11);
+    expect(onClearTaskGitInfo).toHaveBeenCalledWith(12);
+
+    store.dispose();
+  });
 });
