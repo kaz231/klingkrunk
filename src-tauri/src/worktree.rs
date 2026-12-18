@@ -298,6 +298,40 @@ pub fn create_worktree_in_dir(
     })
 }
 
+/// Checks whether a git worktree directory under `<worktrees_root>/<project_dir_name>/<name>`
+/// has uncommitted modifications or untracked files. Missing worktrees are treated as clean.
+pub fn ensure_worktree_clean_in_dir(
+    worktrees_root: &Path,
+    project_path: &str,
+    name: &str,
+) -> Result<(), String> {
+    let wt_name = validate_worktree_name(name)?;
+    let dir_name = project_dir_name(project_path)
+        .ok_or_else(|| "Could not determine project directory name".to_string())?;
+
+    let wt_dir = worktrees_root.join(dir_name).join(wt_name);
+    if !wt_dir.exists() {
+        return Ok(());
+    }
+
+    let output = git_command(Some(&wt_dir))
+        .args(["status", "--porcelain"])
+        .output()
+        .map_err(|e| format!("Failed to check worktree '{wt_name}' status: {e}"))?;
+
+    if !output.status.success() {
+        return Err(git_error_detail(&output, "git status"));
+    }
+
+    if !output.stdout.is_empty() {
+        return Err(format!(
+            "Worktree '{wt_name}' contains modified or untracked files"
+        ));
+    }
+
+    Ok(())
+}
+
 /// Removes a git worktree under `<worktrees_root>/<project_dir_name>/<name>` and deletes its local branch.
 pub fn remove_worktree_in_dir(
     worktrees_root: &Path,
@@ -518,6 +552,42 @@ mod tests {
             remove_worktree_in_dir(&worktrees_root, repo.to_str().unwrap(), "../escape", false)
                 .is_err()
         );
+    }
+
+    #[test]
+    fn test_ensure_worktree_clean_in_dir_detects_modified_and_untracked_files() {
+        let base = crate::test_support::tempdir().unwrap();
+        let repo = base.path().join("my-repo");
+        let worktrees_root = base.path().join("worktrees");
+        fs::create_dir_all(&repo).unwrap();
+
+        git(&repo, &["init", "-b", "main"]);
+        git(&repo, &["config", "user.email", "test@example.com"]);
+        git(&repo, &["config", "user.name", "Test User"]);
+        fs::write(repo.join("README.md"), "# Repo\n").unwrap();
+        git(&repo, &["add", "README.md"]);
+        git(&repo, &["commit", "-m", "initial"]);
+
+        // Missing worktree is treated as clean
+        ensure_worktree_clean_in_dir(&worktrees_root, repo.to_str().unwrap(), "missing").unwrap();
+
+        let wt =
+            create_worktree_in_dir(&worktrees_root, repo.to_str().unwrap(), "check-wt").unwrap();
+        ensure_worktree_clean_in_dir(&worktrees_root, repo.to_str().unwrap(), "check-wt").unwrap();
+
+        // Untracked file makes it dirty
+        fs::write(Path::new(&wt.path).join("untracked.txt"), "hi\n").unwrap();
+        let err = ensure_worktree_clean_in_dir(&worktrees_root, repo.to_str().unwrap(), "check-wt")
+            .unwrap_err();
+        assert!(err.contains("modified or untracked files"));
+
+        // Clean up untracked, then modify tracked file
+        fs::remove_file(Path::new(&wt.path).join("untracked.txt")).unwrap();
+        fs::write(Path::new(&wt.path).join("README.md"), "# Edited\n").unwrap();
+        let err2 =
+            ensure_worktree_clean_in_dir(&worktrees_root, repo.to_str().unwrap(), "check-wt")
+                .unwrap_err();
+        assert!(err2.contains("modified or untracked files"));
     }
 
     #[test]

@@ -513,6 +513,29 @@ async fn remove_task_worktree_if_present(
     Ok(())
 }
 
+async fn ensure_tasks_worktrees_clean(
+    app: &tauri::AppHandle,
+    tasks: &[Task],
+) -> Result<(), String> {
+    let worktrees_root = paths::app_dir(app, "worktrees")?;
+    let targets: Vec<(String, String)> = tasks
+        .iter()
+        .filter(|t| !t.worktree_name.trim().is_empty())
+        .map(|t| (t.project_path.clone(), t.worktree_name.clone()))
+        .collect();
+    if targets.is_empty() {
+        return Ok(());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        for (project_path, worktree_name) in targets {
+            worktree::ensure_worktree_clean_in_dir(&worktrees_root, &project_path, &worktree_name)?;
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 #[tauri::command]
 async fn delete_task(
     id: i64,
@@ -1149,6 +1172,12 @@ async fn spawn_next_orchestrator_subtask(app: tauri::AppHandle, orchestrator_id:
         false,
         |wt_info| {
             let mut conn = db_state.lock("spawn_next_orchestrator_subtask::persist_task")?;
+            let current = db::get_orchestrator(&conn, orchestrator_id)
+                .map_err(|e| e.to_string())?
+                .ok_or_else(|| format!("Orchestrator {orchestrator_id} not found"))?;
+            if current.is_archived() {
+                return Err(format!("Orchestrator {orchestrator_id} is archived"));
+            }
             persist_created_task_tx(
                 &mut conn,
                 &NewTask {
@@ -1258,18 +1287,43 @@ async fn start_orchestrator(
     tauri::async_runtime::spawn(async move {
         let orch_id = orch_for_agent.id;
         let agent_id = orch_for_agent.agent_id.clone();
+        let job_request_id = orchestrator::ordering_job_request_id(orch_id);
+        let job_registry = app_handle
+            .try_state::<std::sync::Arc<ai_agent::AiAgentJobRegistry>>()
+            .map(|s| std::sync::Arc::clone(s.inner()));
+        let cancel_flag = job_registry
+            .as_ref()
+            .map(|reg| reg.register(&job_request_id))
+            .unwrap_or_else(|| std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)));
+
         let order_res = tauri::async_runtime::spawn_blocking(move || {
             let agent = ai_agent::resolve_ai_agent(&agent_id)?;
-            let cancel_flag = std::sync::atomic::AtomicBool::new(false);
             orchestrator::order_subtasks_with_agent(agent.as_ref(), &orch_for_agent, &cancel_flag)
         })
         .await
         .map_err(|e| format!("Subtask ordering task panicked: {e}"))
         .and_then(|res| res);
 
+        if let Some(reg) = job_registry {
+            reg.unregister(&job_request_id);
+        }
+
         let Some(db_state) = app_handle.try_state::<DbState>() else {
             return;
         };
+
+        let is_archived = {
+            let Ok(conn) = db_state.lock("start_orchestrator::check_archived") else {
+                return;
+            };
+            db::get_orchestrator(&conn, orch_id)
+                .ok()
+                .flatten()
+                .is_none_or(|o| o.is_archived())
+        };
+        if is_archived {
+            return;
+        }
 
         match order_res {
             Ok(ordered_keys) => {
@@ -1308,6 +1362,57 @@ async fn start_orchestrator(
 }
 
 #[tauri::command]
+async fn archive_orchestrator(
+    orchestrator_id: i64,
+    force_worktree: Option<bool>,
+    app: tauri::AppHandle,
+    state: State<'_, DbState>,
+) -> Result<Orchestrator, String> {
+    let _ipc_guard = crate::diagnostics::ipc_guard("archive_orchestrator");
+    let force = force_worktree.unwrap_or(false);
+
+    let linked_tasks: Vec<Task> = {
+        let conn = state.lock("archive_orchestrator::load")?;
+        let orch = db::get_orchestrator(&conn, orchestrator_id)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| format!("Orchestrator {orchestrator_id} not found"))?;
+        orch.subtasks
+            .iter()
+            .filter_map(|sub| sub.task_id)
+            .filter_map(|tid| db::get_task(&conn, tid).ok().flatten())
+            .collect()
+    };
+
+    if !force {
+        ensure_tasks_worktrees_clean(&app, &linked_tasks).await?;
+    }
+
+    for task in &linked_tasks {
+        remove_task_worktree_if_present(&app, task, force).await?;
+    }
+
+    if let Some(job_registry) = app.try_state::<std::sync::Arc<ai_agent::AiAgentJobRegistry>>() {
+        job_registry.cancel(&orchestrator::ordering_job_request_id(orchestrator_id));
+    }
+
+    let archived = {
+        let conn = state.lock("archive_orchestrator::archive")?;
+        db::archive_orchestrator(&conn, orchestrator_id)?
+    };
+
+    if let Some(poller) = app.try_state::<pr_poller::PrPollerState>() {
+        for sub in &archived.subtasks {
+            if let Some(tid) = sub.task_id {
+                poller.purge_pr_details(tid);
+            }
+        }
+    }
+
+    emit_orchestrator_updated(&app, &archived);
+    Ok(archived)
+}
+
+#[tauri::command]
 async fn retry_orchestrator_subtask(
     orchestrator_id: i64,
     subtask_id: i64,
@@ -1320,6 +1425,9 @@ async fn retry_orchestrator_subtask(
         let orch = db::get_orchestrator(&conn, orchestrator_id)
             .map_err(|e| e.to_string())?
             .ok_or_else(|| format!("Orchestrator {orchestrator_id} not found"))?;
+        if orch.is_archived() {
+            return Err("Cannot retry subtask on an archived orchestrator.".to_string());
+        }
         let subtask = orch
             .subtasks
             .iter()
@@ -1799,6 +1907,7 @@ pub fn run() {
             list_orchestrators,
             get_orchestrator,
             start_orchestrator,
+            archive_orchestrator,
             retry_orchestrator_subtask,
             list_tasks,
             list_project_archived_tasks,

@@ -1,7 +1,8 @@
 import { onOrchestratorUpdated } from "../api/events.js";
 import {
-  ORCHESTRATOR_STATUS,
+  archiveOrchestrator,
   getOrchestrator,
+  isOrchestratorArchived,
   listOrchestrators,
   retryOrchestratorSubtask,
   startOrchestrator,
@@ -10,11 +11,15 @@ import {
 /**
  * Create a reactive store managing project orchestrators, active sidebar list,
  * and live orchestrator-updated event updates.
+ *
+ * @param {Object} [deps]
+ * @param {(orchestrator: import("../api/orchestrators.js").Orchestrator) => void} [deps.onOrchestratorArchived]
  */
-export function createOrchestratorsStore() {
+export function createOrchestratorsStore(deps = {}) {
   let orchestrators = $state([]);
   let selectedOrchestratorId = $state(null);
   let loading = $state(false);
+  let archivingOrchestratorId = $state(null);
   let errorMsg = $state("");
 
   let initialized = false;
@@ -24,9 +29,7 @@ export function createOrchestratorsStore() {
   let unsubscribers = [];
 
   let activeOrchestrators = $derived(
-    orchestrators.filter(
-      (o) => !o.archived_at && o.status !== ORCHESTRATOR_STATUS.ARCHIVED,
-    ),
+    orchestrators.filter((o) => !isOrchestratorArchived(o)),
   );
 
   let selectedOrchestrator = $derived(
@@ -39,6 +42,12 @@ export function createOrchestratorsStore() {
     orchestrators = exists
       ? orchestrators.map((o) => (o.id === orch.id ? orch : o))
       : [orch, ...orchestrators];
+  }
+
+  function notifyIfArchived(orch) {
+    if (!disposed && isOrchestratorArchived(orch)) {
+      deps.onOrchestratorArchived?.(orch);
+    }
   }
 
   function selectOrchestrator(id) {
@@ -67,8 +76,7 @@ export function createOrchestratorsStore() {
           ? orchestrators.find(
               (o) =>
                 o.id === selectedOrchestratorId &&
-                (Boolean(o.archived_at) ||
-                  o.status === ORCHESTRATOR_STATUS.ARCHIVED) &&
+                isOrchestratorArchived(o) &&
                 !incoming.some((item) => item.id === o.id),
             )
           : null;
@@ -124,10 +132,41 @@ export function createOrchestratorsStore() {
     return updated;
   }
 
+  async function archive(orchestratorId, forceWorktree = false) {
+    if (
+      disposed ||
+      orchestratorId == null ||
+      archivingOrchestratorId !== null
+    ) {
+      return null;
+    }
+    const reqEpoch = epoch;
+    archivingOrchestratorId = orchestratorId;
+    errorMsg = "";
+    try {
+      const archived = await archiveOrchestrator(orchestratorId, forceWorktree);
+      if (disposed || reqEpoch !== epoch) return null;
+      if (archived) {
+        upsertOrchestrator(archived);
+        notifyIfArchived(archived);
+      }
+      return archived;
+    } finally {
+      if (
+        !disposed &&
+        reqEpoch === epoch &&
+        archivingOrchestratorId === orchestratorId
+      ) {
+        archivingOrchestratorId = null;
+      }
+    }
+  }
+
   function dispose() {
     disposed = true;
     epoch += 1;
     initialized = false;
+    archivingOrchestratorId = null;
     for (const unsub of unsubscribers) {
       try {
         unsub?.();
@@ -149,6 +188,7 @@ export function createOrchestratorsStore() {
       onOrchestratorUpdated((orch) => {
         if (disposed || initEpoch !== epoch) return;
         upsertOrchestrator(orch);
+        notifyIfArchived(orch);
       }),
     ];
     void refresh();
@@ -171,6 +211,9 @@ export function createOrchestratorsStore() {
     get loading() {
       return loading;
     },
+    get archivingOrchestratorId() {
+      return archivingOrchestratorId;
+    },
     get errorMsg() {
       return errorMsg;
     },
@@ -181,6 +224,7 @@ export function createOrchestratorsStore() {
     ensureLoaded,
     start,
     retrySubtask,
+    archive,
     init,
     dispose,
   };
