@@ -1,3 +1,4 @@
+use crate::app::{notifications as app_notifications, paths};
 use crate::workflow_runner::{
     ClaudeHooksPreparer, LlmCompleter, PrRefreshTrigger, PreparedWorkflowStep,
     ReviewExecutionQueue, StepLogFlusher, TaskAgentTerminalEvent, TaskPrUpdatedEvent,
@@ -8,7 +9,7 @@ use crate::workflow_runner::{
     start_workflow_steps_tx,
 };
 use crate::{
-    DbState, HttpClientState, db, github_mcp, llm, paths, pr_poller, slack_mcp, telemetry, terminal,
+    DbState, HttpClientState, db, github_mcp, llm, pr_poller, slack_mcp, telemetry, terminal,
 };
 use std::path::PathBuf;
 use std::sync::{Arc, mpsc};
@@ -955,7 +956,7 @@ impl pr_poller::PrNotificationSink for TauriPrNotificationSink {
             body,
             pr_url,
         };
-        crate::notifications::send_pr_ready_notification(
+        app_notifications::send_pr_ready_notification(
             &self.app,
             os.notifications.as_ref(),
             &notification,
@@ -978,7 +979,7 @@ impl pr_poller::PrNotificationSink for TauriPrNotificationSink {
             body,
             pr_url,
         };
-        crate::notifications::send_pr_merged_notification(
+        app_notifications::send_pr_merged_notification(
             &self.app,
             os.notifications.as_ref(),
             &notification,

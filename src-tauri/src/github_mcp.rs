@@ -5,8 +5,8 @@ use crate::db::{
     list_connectors_by_provider, list_github_connectors_with_project_counts,
     set_project_github_connector, upsert_connector,
 };
-use crate::mcp_client::{HttpFallbackTransport, McpClient, McpClientConfig, send_reqwest};
-use crate::oauth_callback::{
+use crate::mcp::client::{HttpFallbackTransport, McpClient, McpClientConfig, send_reqwest};
+use crate::mcp::oauth_callback::{
     OAuthRefreshHttpRequest, RefreshCredentialsPolicy, RefreshedOAuthToken, now_epoch_secs,
     refresh_connector_token_if_needed,
 };
@@ -640,7 +640,8 @@ async fn refresh_github_token_if_needed_with_sink(
             .client_id
             .as_deref()
             .is_some_and(|s| !s.trim().is_empty());
-    if crate::oauth_callback::token_needs_refresh(record.token_expires_at, 0) && !has_refresh_creds
+    if crate::mcp::oauth_callback::token_needs_refresh(record.token_expires_at, 0)
+        && !has_refresh_creds
     {
         let err = "GitHub access token expired and no refresh token is available. Please reconnect the GitHub account.".to_string();
         notify_github_credentials_expired(conn_mutex, &record, &err, sink);
@@ -1984,7 +1985,7 @@ pub async fn call_github_mcp_tool(
     http_state: State<'_, crate::HttpClientState>,
 ) -> Result<Value, String> {
     let _ipc_guard = crate::diagnostics::ipc_guard("call_github_mcp_tool");
-    let sink = crate::tauri_adapters::TauriGithubEventSink::new(app);
+    let sink = crate::app::adapters::TauriGithubEventSink::new(app);
     call_project_github_tool_with_sink(
         &http_state.api,
         &state.0,
@@ -2173,7 +2174,7 @@ pub async fn search_github_issues(
     http_state: State<'_, crate::HttpClientState>,
 ) -> Result<Vec<GithubIssueSummary>, String> {
     let _ipc_guard = crate::diagnostics::ipc_guard("search_github_issues");
-    let sink = crate::tauri_adapters::TauriGithubEventSink::new(app);
+    let sink = crate::app::adapters::TauriGithubEventSink::new(app);
     search_github_issues_with_endpoints_and_sink(
         &http_state.api,
         &state.0,
@@ -2242,7 +2243,7 @@ pub async fn get_github_issue(
     http_state: State<'_, crate::HttpClientState>,
 ) -> Result<GithubIssueDetail, String> {
     let _ipc_guard = crate::diagnostics::ipc_guard("get_github_issue");
-    let sink = crate::tauri_adapters::TauriGithubEventSink::new(app);
+    let sink = crate::app::adapters::TauriGithubEventSink::new(app);
     get_github_issue_with_endpoints_and_sink(
         &http_state.api,
         &state.0,
@@ -3103,7 +3104,7 @@ pub async fn create_github_issue(
     http_state: State<'_, crate::HttpClientState>,
 ) -> Result<CreatedGithubIssue, String> {
     let _ipc_guard = crate::diagnostics::ipc_guard("create_github_issue");
-    let sink = crate::tauri_adapters::TauriGithubEventSink::new(app);
+    let sink = crate::app::adapters::TauriGithubEventSink::new(app);
     create_github_issue_with_endpoints_and_sink(
         &http_state.api,
         &state.0,
@@ -3138,7 +3139,7 @@ pub async fn create_github_issue_with_subtasks(
     http_state: State<'_, crate::HttpClientState>,
 ) -> Result<CreatedGithubIssueWithSubtasks, String> {
     let _ipc_guard = crate::diagnostics::ipc_guard("create_github_issue_with_subtasks");
-    let sink = crate::tauri_adapters::TauriGithubEventSink::new(app);
+    let sink = crate::app::adapters::TauriGithubEventSink::new(app);
     create_github_issue_with_subtasks_with_endpoints_and_sink(
         &http_state.api,
         &state.0,
@@ -4681,7 +4682,7 @@ pub async fn get_task_pr_details(
     poller: State<'_, crate::pr_poller::PrPollerState>,
 ) -> Result<PullRequestDetails, String> {
     let _ipc_guard = crate::diagnostics::ipc_guard("get_task_pr_details");
-    let sink = crate::tauri_adapters::TauriGithubEventSink::new(app);
+    let sink = crate::app::adapters::TauriGithubEventSink::new(app);
     get_or_fetch_task_pr_details_with_cache(
         &http_state.api,
         &state.0,
@@ -5701,7 +5702,7 @@ mod tests {
     #[test]
     fn test_resolve_github_issue_target_and_update_issue() {
         use crate::db::{add_project, init_schema, set_project_issue_source};
-        use crate::mcp_client::HttpResponseData;
+        use crate::mcp::client::HttpResponseData;
         use std::sync::{Arc, Mutex as StdMutex};
 
         assert_eq!(
@@ -6141,7 +6142,7 @@ mod tests {
     #[test]
     fn test_update_github_issue_assignee_login_resolution() {
         use crate::db::{add_project, init_schema, set_project_issue_source};
-        use crate::mcp_client::HttpResponseData;
+        use crate::mcp::client::HttpResponseData;
         use std::sync::{Arc, Mutex as StdMutex};
 
         let base = crate::test_support::tempdir().unwrap();
@@ -6356,7 +6357,7 @@ mod tests {
     #[test]
     fn fetch_and_update_pull_request_body_via_rest_and_error_paths() {
         use crate::db::{add_project, init_schema};
-        use crate::mcp_client::HttpResponseData;
+        use crate::mcp::client::HttpResponseData;
         use std::sync::{Arc, Mutex as StdMutex};
 
         let base = crate::test_support::tempdir().unwrap();
@@ -6548,7 +6549,7 @@ mod tests {
     #[test]
     fn search_github_issues_routes_open_queries_to_list_issues_and_preserves_errors() {
         use crate::db::{add_project, init_schema};
-        use crate::mcp_client::HttpResponseData;
+        use crate::mcp::client::HttpResponseData;
         use std::sync::{Arc, Mutex as StdMutex};
 
         let base = crate::test_support::tempdir().unwrap();
@@ -6958,7 +6959,7 @@ mod tests {
     #[test]
     fn search_github_issues_resolves_parent_links_via_issue_read_and_direct_lookup() {
         use crate::db::{add_project, init_schema};
-        use crate::mcp_client::HttpResponseData;
+        use crate::mcp::client::HttpResponseData;
         use std::collections::HashMap;
         use std::sync::{Arc, Mutex as StdMutex};
 
@@ -7364,7 +7365,7 @@ mod tests {
     #[test]
     fn fetch_action_run_failure_summary_queries_github_mcp_jobs_and_logs() {
         use crate::db::{add_project, init_schema};
-        use crate::mcp_client::HttpResponseData;
+        use crate::mcp::client::HttpResponseData;
         use rusqlite::Connection;
         use std::sync::{Arc, Mutex as StdMutex};
 
@@ -7515,7 +7516,7 @@ mod tests {
     #[test]
     fn test_create_github_issue_with_subtasks_links_via_sub_issues_api() {
         use crate::db::{add_project, init_schema};
-        use crate::mcp_client::HttpResponseData;
+        use crate::mcp::client::HttpResponseData;
         use std::sync::{
             Arc, Mutex as StdMutex,
             atomic::{AtomicI64, Ordering},
@@ -7694,7 +7695,7 @@ mod tests {
     #[test]
     fn test_create_github_issue_with_subtasks_cross_ref_fallback_and_partial_failures() {
         use crate::db::{add_project, init_schema};
-        use crate::mcp_client::HttpResponseData;
+        use crate::mcp::client::HttpResponseData;
         use std::sync::{
             Arc, Mutex as StdMutex,
             atomic::{AtomicI64, Ordering},

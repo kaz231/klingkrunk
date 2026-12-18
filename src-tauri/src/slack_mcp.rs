@@ -5,8 +5,8 @@ use crate::db::{
     list_connectors_by_provider, list_slack_connectors_with_project_counts,
     set_project_slack_connector, upsert_connector,
 };
-use crate::mcp_client::{HttpFallbackTransport, McpClient, McpClientConfig, send_reqwest};
-use crate::oauth_callback::{
+use crate::mcp::client::{HttpFallbackTransport, McpClient, McpClientConfig, send_reqwest};
+use crate::mcp::oauth_callback::{
     OAuthCallbackCopy, OAuthRefreshHttpRequest, RefreshCredentialsPolicy, RefreshedOAuthToken,
     bind_loopback_listener, build_authorize_url, now_epoch_secs, refresh_connector_token_if_needed,
     wait_for_oauth_callback,
@@ -777,7 +777,7 @@ mod tests {
     #[test]
     fn test_parse_mcp_response_json_success_error_and_null_error() {
         let parse_slack = |ct: &str, body: &str, id: Option<u64>| {
-            crate::mcp_client::parse_mcp_response_with_label("Slack MCP", ct, body, id)
+            crate::mcp::client::parse_mcp_response_with_label("Slack MCP", ct, body, id)
         };
 
         let empty_err = parse_slack("application/json", "", Some(1)).unwrap_err();
@@ -827,7 +827,7 @@ mod tests {
     #[test]
     fn test_parse_mcp_response_sse_stream_expected_id_and_done() {
         let parse_slack = |ct: &str, body: &str, id: Option<u64>| {
-            crate::mcp_client::parse_mcp_response_with_label("Slack MCP", ct, body, id)
+            crate::mcp::client::parse_mcp_response_with_label("Slack MCP", ct, body, id)
         };
         let sse = "\
 event: message
@@ -852,7 +852,7 @@ data: [DONE]
     #[test]
     fn test_parse_mcp_response_sse_case_insensitive_header_and_error() {
         let parse_slack = |ct: &str, body: &str, id: Option<u64>| {
-            crate::mcp_client::parse_mcp_response_with_label("Slack MCP", ct, body, id)
+            crate::mcp::client::parse_mcp_response_with_label("Slack MCP", ct, body, id)
         };
         let sse_with_comment = "\
 : ping
@@ -879,7 +879,7 @@ data: {\"jsonrpc\":\"2.0\",\"id\":7,\"error\":{\"code\":403,\"message\":\"denied
     #[test]
     fn test_extract_mcp_text_output_content_and_fallback() {
         let extract_slack =
-            |val: &Value| crate::mcp_client::extract_tool_text_output_with_label("Slack MCP", val);
+            |val: &Value| crate::mcp::client::extract_tool_text_output_with_label("Slack MCP", val);
         let single = json!({
             "content": [{ "type": "text", "text": "hello" }]
         });
@@ -916,7 +916,7 @@ data: {\"jsonrpc\":\"2.0\",\"id\":7,\"error\":{\"code\":403,\"message\":\"denied
     #[test]
     fn test_extract_mcp_text_output_is_error_handling() {
         let extract_slack =
-            |val: &Value| crate::mcp_client::extract_tool_text_output_with_label("Slack MCP", val);
+            |val: &Value| crate::mcp::client::extract_tool_text_output_with_label("Slack MCP", val);
         let err_text = json!({
             "isError": true,
             "content": [{ "type": "text", "text": "channel_not_found" }]
