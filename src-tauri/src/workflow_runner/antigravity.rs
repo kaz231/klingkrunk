@@ -9,7 +9,7 @@ use crate::coding_agents::{
     PERMISSION_MODE_PLAN, antigravity_read_only_args, augmented_path_env,
     format_antigravity_denied_actions, resolve_antigravity_binary,
 };
-use crate::workflow_spec;
+use crate::domains::workflows as workflow_spec;
 use serde::Deserialize;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -607,7 +607,8 @@ mod tests {
         AGENT_ID_ANTIGRAVITY, PERMISSION_MODE_ACCEPT_EDITS_CLI, PERMISSION_MODE_BYPASS,
         PERMISSION_MODE_PLAN, antigravity_read_only_args,
     };
-    use crate::{db, workflow_spec};
+    use crate::db;
+    use crate::domains::workflows as workflow_spec;
     use std::path::Path;
 
     #[test]

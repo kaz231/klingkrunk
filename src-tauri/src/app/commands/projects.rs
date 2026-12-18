@@ -1,11 +1,10 @@
-use crate::db::Workflow;
 use crate::domains::connectors::atlassian as atlassian_mcp;
 use crate::domains::git;
 use crate::domains::issues::{IssueProvider, native_github_statuses};
 use crate::domains::projects::{self, Project};
 use crate::domains::tasks;
-use crate::workflow_spec::WorkflowStepInput;
-use crate::{DbState, HttpClientState, db};
+use crate::domains::workflows::{self, Workflow, WorkflowStepInput};
+use crate::{DbState, HttpClientState};
 use tauri::State;
 
 fn resolve_project_path(
@@ -108,7 +107,7 @@ pub fn list_project_workflows(
 ) -> Result<Vec<Workflow>, String> {
     let _ipc_guard = crate::diagnostics::ipc_guard("list_project_workflows");
     let conn = state.lock("list_project_workflows")?;
-    db::list_workflows_for_project(&conn, project_id).map_err(|e| e.to_string())
+    workflows::list_workflows_for_project(&conn, project_id).map_err(|e| e.to_string())
 }
 
 /// Lists recent blackboard examples stored for `project_id`.
@@ -240,7 +239,7 @@ pub fn create_project_workflow(
 ) -> Result<Workflow, String> {
     let _ipc_guard = crate::diagnostics::ipc_guard("create_project_workflow");
     let conn = state.lock("create_project_workflow")?;
-    db::create_workflow(
+    workflows::create_workflow(
         &conn,
         project_id,
         &name,
@@ -264,7 +263,7 @@ pub fn update_project_workflow(
 ) -> Result<Workflow, String> {
     let _ipc_guard = crate::diagnostics::ipc_guard("update_project_workflow");
     let conn = state.lock("update_project_workflow")?;
-    db::update_workflow(
+    workflows::update_workflow(
         &conn,
         workflow_id,
         &name,
@@ -280,7 +279,7 @@ pub fn update_project_workflow(
 pub fn delete_project_workflow(workflow_id: i64, state: State<'_, DbState>) -> Result<(), String> {
     let _ipc_guard = crate::diagnostics::ipc_guard("delete_project_workflow");
     let conn = state.lock("delete_project_workflow")?;
-    db::delete_workflow(&conn, workflow_id)
+    workflows::delete_workflow(&conn, workflow_id)
 }
 
 /// Lists available issue statuses for a project's configured issue provider.

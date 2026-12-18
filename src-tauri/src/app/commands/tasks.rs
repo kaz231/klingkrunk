@@ -1,14 +1,14 @@
 use super::orchestrators::{
     sync_and_emit_orchestrator_for_task, sync_emit_and_spawn_next_orchestrator_subtask,
 };
-use crate::db::Workflow;
 use crate::domains::connectors::{atlassian as atlassian_mcp, github as github_mcp};
 use crate::domains::git::{self, worktree, worktree::WorktreeInfo};
 use crate::domains::projects;
 use crate::domains::pull_requests as pr_poller;
 use crate::domains::tasks::{self, ArchivedProjectTask, NewTask, Task, TaskStep};
 use crate::domains::telemetry::StepTelemetry;
-use crate::{DbState, HttpClientState, app, db, orchestrator, workflow_runner, workflow_spec};
+use crate::domains::workflows::{self, Workflow};
+use crate::{DbState, HttpClientState, app, db, orchestrator, workflow_runner};
 use rusqlite::Connection;
 use tauri::{Emitter, Manager, State};
 
@@ -148,7 +148,7 @@ pub(crate) fn build_workflow_execution_steps(
                 issue_update: step.issue_update,
                 retry_limit: step
                     .retry_limit
-                    .unwrap_or(workflow_spec::DEFAULT_SCRIPT_RETRY_LIMIT),
+                    .unwrap_or(workflows::DEFAULT_SCRIPT_RETRY_LIMIT),
                 failure_sub_workflow: step.failure_sub_workflow,
             }
         })
@@ -185,7 +185,7 @@ pub async fn create_task(
             .ok_or_else(|| format!("Project {project_id} not found"))?;
         let wf = match workflow_id {
             Some(wf_id) => {
-                let found = db::get_workflow(&conn, wf_id)
+                let found = workflows::get_workflow(&conn, wf_id)
                     .map_err(|e| e.to_string())?
                     .ok_or_else(|| format!("Workflow {wf_id} not found"))?;
                 if found.project_id != project_id {

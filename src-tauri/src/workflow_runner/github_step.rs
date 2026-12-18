@@ -1,7 +1,8 @@
 use super::blackboard::Blackboard;
 use super::engine::{WorkflowExecutionStep, WorkflowRunner};
 use super::prompts::{BlackboardScope, render_agent_prompt};
-use crate::{db, git, workflow_spec};
+use crate::domains::workflows as workflow_spec;
+use crate::{db, git};
 use std::path::Path;
 
 pub(crate) fn detect_current_git_branch(repo_path: &str) -> Option<String> {
@@ -280,7 +281,8 @@ mod tests {
         build_test_runner_harness, make_base_gh_cfg, make_test_task, seed_setup_test_task,
     };
     use super::{build_github_mcp_arguments, detect_current_git_branch, run_github_mcp_step};
-    use crate::{db, git, workflow_spec};
+    use crate::domains::workflows as workflow_spec;
+    use crate::{db, git};
 
     #[test]
     fn test_build_github_mcp_arguments_tools_extra_args_and_errors() {

@@ -133,7 +133,7 @@ pub trait WorkflowRepo: Send + Sync {
     fn try_insert_pr_conflict_step(
         &self,
         task_id: i64,
-        conflict: crate::workflow_spec::PrConflictStepConfig,
+        conflict: crate::domains::workflows::PrConflictStepConfig,
         title: &str,
         subtitle: Option<&str>,
         logs: &str,
@@ -142,7 +142,7 @@ pub trait WorkflowRepo: Send + Sync {
     fn try_insert_pr_merged_step(
         &self,
         task_id: i64,
-        merged: crate::workflow_spec::PrMergedStepConfig,
+        merged: crate::domains::workflows::PrMergedStepConfig,
         title: &str,
         subtitle: Option<&str>,
         logs: &str,
@@ -151,7 +151,7 @@ pub trait WorkflowRepo: Send + Sync {
     fn try_insert_pr_action_failure_step(
         &self,
         task_id: i64,
-        action_failure: crate::workflow_spec::PrActionFailureStepConfig,
+        action_failure: crate::domains::workflows::PrActionFailureStepConfig,
         title: &str,
         subtitle: Option<&str>,
         logs: &str,
@@ -392,8 +392,9 @@ pub(crate) mod test_fixtures {
         TaskAgentTerminalEvent, TaskPrUpdatedEvent, TaskStepLogEvent, TaskStepUpdatedEvent,
         TerminalSpawner, WorkflowEventSink, WorkflowMcpBridge, WorkflowRepo, WorkflowRunner,
     };
+    use crate::db;
     use crate::domains::pull_requests as github_mcp;
-    use crate::{db, workflow_spec};
+    use crate::domains::workflows as workflow_spec;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex, mpsc};

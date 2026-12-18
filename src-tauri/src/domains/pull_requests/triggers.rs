@@ -3,15 +3,15 @@ use super::state::{
     BASE_POLL_INTERVAL, GithubApiConfig, MAX_RATE_LIMIT_BACKOFF, PrNotificationSink, PrPollerRepo,
     PrPollerState, RunnerAcquisitionBackoffState, github_api_request, send_github_request,
 };
-use crate::workflow_runner::{
-    find_task_pr_step_action_failure_sub_workflow, find_task_pr_step_conflict_sub_workflow,
-    find_task_pr_step_merged_sub_workflow, find_task_pr_step_sub_workflow, review_step_key,
-};
-use crate::workflow_spec::{
+use crate::domains::workflows::{
     ACTION_FAILURE_STATUS_CANCELLED, ACTION_FAILURE_STATUS_FAILED, PrActionFailureStepConfig,
     PrConflictStepConfig, PrMergedStepConfig, PrReviewComment, PrReviewStepConfig,
     REVIEW_TYPE_COMMENTS, REVIEW_TYPE_REQUEST_CHANGES, STEP_TYPE_PR_ACTION_FAILURE,
     STEP_TYPE_PR_CONFLICT, STEP_TYPE_PR_MERGED,
+};
+use crate::workflow_runner::{
+    find_task_pr_step_action_failure_sub_workflow, find_task_pr_step_conflict_sub_workflow,
+    find_task_pr_step_merged_sub_workflow, find_task_pr_step_sub_workflow, review_step_key,
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -1374,7 +1374,7 @@ mod tests {
         .unwrap();
         db::update_task_pr_url(&conn, task.id, pr_url).unwrap();
 
-        let pr_cfg = crate::workflow_spec::CreatePullRequestStepConfig {
+        let pr_cfg = crate::domains::workflows::CreatePullRequestStepConfig {
             template_path: None,
             custom_template: "Body".to_string(),
             prompt: "Write PR".to_string(),
@@ -1388,10 +1388,10 @@ mod tests {
             conflict_sub_workflow: Vec::new(),
             merged_sub_workflow: Vec::new(),
             action_failure_sub_workflow: Some(
-                crate::workflow_spec::ActionFailureSubWorkflowConfig {
+                crate::domains::workflows::ActionFailureSubWorkflowConfig {
                     watched_workflows,
                     auto_retry,
-                    steps: vec![crate::workflow_spec::WorkflowStepInput {
+                    steps: vec![crate::domains::workflows::WorkflowStepInput {
                         step_type: "script".to_string(),
                         label: Some("Handle Failure".to_string()),
                         command: "echo fix".to_string(),

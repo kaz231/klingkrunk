@@ -11,7 +11,7 @@ use crate::domains::connectors::github::{
     mark_project_github_credentials_expired,
 };
 use crate::domains::connectors::mcp::client::{HttpFallbackTransport, send_reqwest};
-use crate::workflow_spec::{
+use crate::domains::workflows::{
     PrActionFailureStepConfig, PrConflictStepConfig, PrMergedStepConfig, PrReviewStepConfig,
 };
 use reqwest::StatusCode;

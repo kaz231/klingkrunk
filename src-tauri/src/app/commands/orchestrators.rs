@@ -6,6 +6,7 @@ use crate::db::Orchestrator;
 use crate::domains::agents;
 use crate::domains::pull_requests as pr_poller;
 use crate::domains::tasks::{self, NewTask, Task};
+use crate::domains::workflows;
 use crate::{DbState, app, db, git, orchestrator, workflow_runner};
 use rusqlite::Connection;
 use tauri::{Emitter, Manager, State};
@@ -123,7 +124,7 @@ where
         };
         let workflow = orch
             .workflow_id
-            .and_then(|wf_id| db::get_workflow(&conn, wf_id).ok().flatten());
+            .and_then(|wf_id| workflows::get_workflow(&conn, wf_id).ok().flatten());
         (orch, subtask, workflow)
     };
 
@@ -527,8 +528,8 @@ pub async fn retry_orchestrator_subtask(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domains::workflows;
     use crate::test_support::{self, init_real_git_repo};
-    use crate::workflow_spec;
 
     fn run_git_checked_in(dir: &std::path::Path, args: &[&str]) -> String {
         let out = git::git_command(Some(dir)).args(args).output().unwrap();
@@ -543,14 +544,14 @@ mod tests {
     }
 
     fn seed_orchestrator_workflow(conn: &rusqlite::Connection, project_id: i64) -> i64 {
-        db::create_workflow(
+        workflows::create_workflow(
             conn,
             project_id,
             "Orch Flow",
             true,
             "{key}",
             Some("local-only-other-branch"),
-            &[workflow_spec::WorkflowStepInput {
+            &[workflows::WorkflowStepInput {
                 step_type: "script".to_string(),
                 label: Some("Run".to_string()),
                 command: "echo ok".to_string(),

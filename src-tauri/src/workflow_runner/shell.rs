@@ -1,5 +1,5 @@
 use super::engine::{WorkflowExecutionStep, WorkflowRunner};
-use crate::workflow_spec;
+use crate::domains::workflows as workflow_spec;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -476,8 +476,8 @@ mod tests {
         TestRunnerHarness, build_test_runner_harness, seed_setup_test_task_with_path,
     };
     use super::resolve_worktree_cwd_path;
+    use crate::domains::workflows as workflow_spec;
     use crate::techs::{PackageManager, detect_package_manager};
-    use crate::workflow_spec;
     use std::path::Path;
 
     #[test]

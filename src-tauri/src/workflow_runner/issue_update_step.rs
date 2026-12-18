@@ -2,7 +2,7 @@ use super::engine::WorkflowRunner;
 use crate::db::{
     STEP_STATUS_COMPLETED, STEP_STATUS_FAILED, STEP_STATUS_IN_PROGRESS, STEP_STATUS_SKIPPED,
 };
-use crate::workflow_spec;
+use crate::domains::workflows as workflow_spec;
 
 pub(crate) fn should_run_issue_update(status_condition: &str, parent_status: &str) -> bool {
     let trimmed = status_condition.trim();
@@ -386,7 +386,8 @@ pub(crate) fn prepare_issue_update_retry(
 mod tests {
     use super::super::test_fixtures::{build_test_runner_harness, seed_setup_test_task};
     use super::{run_issue_update_sidekick, should_run_issue_update};
-    use crate::{db, workflow_spec};
+    use crate::db;
+    use crate::domains::workflows as workflow_spec;
 
     #[test]
     fn condition_checks_empty_matching_and_mismatched() {

@@ -1641,7 +1641,7 @@ fn select_failed_job_and_step(
     target_status: &str,
 ) -> (Option<i64>, String) {
     let preferred_conclusion = if target_status
-        .eq_ignore_ascii_case(crate::workflow_spec::ACTION_FAILURE_STATUS_CANCELLED)
+        .eq_ignore_ascii_case(crate::domains::workflows::ACTION_FAILURE_STATUS_CANCELLED)
     {
         "cancelled"
     } else {
@@ -1765,35 +1765,36 @@ async fn fetch_action_run_failure_summary_with_session(
     let jobs = parse_mcp_workflow_jobs(&jobs_val)?;
     let (failed_job_id, step) = select_failed_job_and_step(&jobs, run_status);
 
-    let log_args =
-        if run_status.eq_ignore_ascii_case(crate::workflow_spec::ACTION_FAILURE_STATUS_CANCELLED) {
-            if let Some(job_id) = failed_job_id {
-                json!({
-                    "owner": owner,
-                    "repo": repo,
-                    "job_id": job_id,
-                    "return_content": true,
-                    "tail_lines": 200,
-                })
-            } else {
-                json!({
-                    "owner": owner,
-                    "repo": repo,
-                    "run_id": run_id,
-                    "return_content": true,
-                    "tail_lines": 200,
-                })
-            }
+    let log_args = if run_status
+        .eq_ignore_ascii_case(crate::domains::workflows::ACTION_FAILURE_STATUS_CANCELLED)
+    {
+        if let Some(job_id) = failed_job_id {
+            json!({
+                "owner": owner,
+                "repo": repo,
+                "job_id": job_id,
+                "return_content": true,
+                "tail_lines": 200,
+            })
         } else {
             json!({
                 "owner": owner,
                 "repo": repo,
                 "run_id": run_id,
-                "failed_only": true,
                 "return_content": true,
                 "tail_lines": 200,
             })
-        };
+        }
+    } else {
+        json!({
+            "owner": owner,
+            "repo": repo,
+            "run_id": run_id,
+            "failed_only": true,
+            "return_content": true,
+            "tail_lines": 200,
+        })
+    };
 
     let logs_raw = call_github_tool_checked(session, "get_job_logs", log_args).await?;
     let logs_val = unwrap_json_value(logs_raw);
