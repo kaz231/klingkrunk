@@ -18,8 +18,6 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tauri::{AppHandle, State};
-use tauri_plugin_opener::OpenerExt;
 
 pub const PROVIDER_ID: &str = "slack";
 pub const MCP_ENDPOINT: &str = "https://mcp.slack.com/mcp";
@@ -448,13 +446,7 @@ pub async fn send_slack_message(
     .await
 }
 
-#[tauri::command]
-pub fn get_slack_default_client_id() -> &'static str {
-    let _ipc_guard = crate::diagnostics::ipc_guard("get_slack_default_client_id");
-    DEFAULT_CLIENT_ID
-}
-
-pub(crate) fn list_slack_accounts_from_conn(
+pub fn list_slack_accounts_from_conn(
     conn: &rusqlite::Connection,
 ) -> Result<Vec<SlackAccountStatus>, rusqlite::Error> {
     let rows = list_slack_connectors_with_project_counts(conn)?;
@@ -464,11 +456,77 @@ pub(crate) fn list_slack_accounts_from_conn(
         .collect())
 }
 
-#[tauri::command]
-pub fn list_slack_accounts(db: State<'_, DbState>) -> Result<Vec<SlackAccountStatus>, String> {
-    let _ipc_guard = crate::diagnostics::ipc_guard("list_slack_accounts");
-    let conn = db.lock("list_slack_accounts")?;
-    list_slack_accounts_from_conn(&conn).map_err(|e| e.to_string())
+/// Prepared PKCE OAuth state and loopback listener for Slack authorization.
+pub struct PreparedSlackOAuth {
+    pub auth_url: String,
+    pub client_id: String,
+    pub client_secret: Option<String>,
+    pub redirect_uri: String,
+    pub code_verifier: String,
+    pub oauth_state: String,
+    pub listener: std::net::TcpListener,
+}
+
+/// Binds the Slack OAuth loopback callback port and constructs the PKCE authorization URL.
+pub fn prepare_slack_oauth_with_endpoints(
+    client_id: Option<&str>,
+    client_secret: Option<&str>,
+    redirect_uri: Option<&str>,
+    endpoints: &SlackEndpoints,
+) -> Result<PreparedSlackOAuth, String> {
+    let resolved_client_id = client_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| DEFAULT_CLIENT_ID.to_string());
+    let resolved_client_secret = client_secret
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let resolved_redirect_uri = redirect_uri
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| endpoints.default_redirect_uri.clone());
+
+    let callback_port = resolve_callback_port();
+    let (listener, _) = bind_loopback_listener(callback_port)
+        .map_err(|e| format!("Could not bind local OAuth callback port {callback_port}: {e}"))?;
+
+    let oauth_state = random_urlsafe(16);
+    let code_verifier = random_urlsafe(32);
+    let code_challenge = pkce_challenge(&code_verifier);
+
+    let auth_url = build_slack_authorize_url(
+        &resolved_client_id,
+        &resolved_redirect_uri,
+        &oauth_state,
+        &code_challenge,
+        endpoints,
+    )?;
+
+    Ok(PreparedSlackOAuth {
+        auth_url,
+        client_id: resolved_client_id,
+        client_secret: resolved_client_secret,
+        redirect_uri: resolved_redirect_uri,
+        code_verifier,
+        oauth_state,
+        listener,
+    })
+}
+
+/// Blocks on the loopback listener until the Slack OAuth callback arrives or times out.
+pub fn wait_for_slack_oauth_callback(
+    listener: std::net::TcpListener,
+    expected_state: &str,
+) -> Result<String, String> {
+    wait_for_oauth_callback(
+        listener,
+        expected_state,
+        Duration::from_secs(180),
+        &SLACK_CALLBACK_COPY,
+    )
 }
 
 pub async fn complete_slack_oauth_with_endpoints(
@@ -565,89 +623,16 @@ pub async fn complete_slack_oauth_with_endpoints(
     Ok(saved)
 }
 
-#[tauri::command]
-pub async fn connect_slack_mcp(
-    app: AppHandle,
-    db: State<'_, DbState>,
-    http_state: State<'_, crate::HttpClientState>,
-    client_id: Option<String>,
-    client_secret: Option<String>,
-    redirect_uri: Option<String>,
-) -> Result<SlackAccountStatus, String> {
-    let _ipc_guard = crate::diagnostics::ipc_guard("connect_slack_mcp");
-    let endpoints = SlackEndpoints::default();
-    let resolved_client_id = client_id
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| DEFAULT_CLIENT_ID.to_string());
-    let resolved_client_secret = client_secret
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty());
-
-    let resolved_redirect_uri = redirect_uri
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| endpoints.default_redirect_uri.clone());
-
-    let callback_port = resolve_callback_port();
-    let (listener, _) = bind_loopback_listener(callback_port)
-        .map_err(|e| format!("Could not bind local OAuth callback port {callback_port}: {e}"))?;
-
-    let state = random_urlsafe(16);
-    let code_verifier = random_urlsafe(32);
-    let code_challenge = pkce_challenge(&code_verifier);
-
-    let auth_url = build_slack_authorize_url(
-        &resolved_client_id,
-        &resolved_redirect_uri,
-        &state,
-        &code_challenge,
-        &endpoints,
-    )?;
-
-    app.opener()
-        .open_url(&auth_url, None::<&str>)
-        .map_err(|e| format!("Failed opening browser for Slack OAuth: {e}"))?;
-
-    let state_clone = state.clone();
-    let code = tokio::task::spawn_blocking(move || {
-        wait_for_oauth_callback(
-            listener,
-            &state_clone,
-            Duration::from_secs(180),
-            &SLACK_CALLBACK_COPY,
-        )
-    })
-    .await
-    .map_err(|e| format!("Slack OAuth callback task failed: {e}"))??;
-
-    complete_slack_oauth_with_endpoints(
-        &http_state.api,
-        &db.0,
-        SlackOAuthExchangeParams {
-            client_id: &resolved_client_id,
-            client_secret: resolved_client_secret.as_deref(),
-            code: &code,
-            redirect_uri: &resolved_redirect_uri,
-            code_verifier: &code_verifier,
-        },
-        &endpoints,
-    )
-    .await
-}
-
-#[tauri::command]
-pub fn disconnect_slack_account(
-    db: State<'_, DbState>,
-    connector_id: String,
-    force: Option<bool>,
+/// Disconnects a Slack connector in `conn`, returning confirmation metadata if projects use it.
+pub fn disconnect_slack_account_in_conn(
+    conn: &rusqlite::Connection,
+    connector_id: &str,
+    force: bool,
 ) -> Result<Value, String> {
-    let _ipc_guard = crate::diagnostics::ipc_guard("disconnect_slack_account");
-    let conn = db.lock("disconnect_slack_account")?;
     let assigned =
-        count_projects_using_slack_connector(&conn, &connector_id).map_err(|e| e.to_string())?;
+        count_projects_using_slack_connector(conn, connector_id).map_err(|e| e.to_string())?;
 
-    if assigned > 0 && !force.unwrap_or(false) {
+    if assigned > 0 && !force {
         return Ok(json!({
             "disconnected": false,
             "requires_confirmation": true,
@@ -655,8 +640,8 @@ pub fn disconnect_slack_account(
         }));
     }
 
-    clear_slack_connector_from_projects(&conn, &connector_id).map_err(|e| e.to_string())?;
-    delete_connector(&conn, &connector_id).map_err(|e| e.to_string())?;
+    clear_slack_connector_from_projects(conn, connector_id).map_err(|e| e.to_string())?;
+    delete_connector(conn, connector_id).map_err(|e| e.to_string())?;
 
     Ok(json!({
         "disconnected": true,
@@ -665,15 +650,13 @@ pub fn disconnect_slack_account(
     }))
 }
 
-#[tauri::command]
-pub fn set_project_slack_account(
-    db: State<'_, DbState>,
+/// Assigns or clears the Slack connector ID for a project in `conn`.
+pub fn set_project_slack_account_in_conn(
+    conn: &rusqlite::Connection,
     project_id: i64,
-    connector_id: Option<String>,
+    connector_id: Option<&str>,
 ) -> Result<Project, String> {
-    let _ipc_guard = crate::diagnostics::ipc_guard("set_project_slack_account");
-    let conn = db.lock("set_project_slack_account")?;
-    set_project_slack_connector(&conn, project_id, connector_id.as_deref())
+    set_project_slack_connector(conn, project_id, connector_id)
 }
 
 #[cfg(test)]
@@ -1056,7 +1039,7 @@ data: {\"jsonrpc\":\"2.0\",\"id\":7,\"error\":{\"code\":403,\"message\":\"denied
 
     #[test]
     fn test_get_slack_default_client_id_and_port_constants() {
-        assert_eq!(get_slack_default_client_id(), DEFAULT_CLIENT_ID);
+        assert!(!DEFAULT_CLIENT_ID.trim().is_empty());
         assert_eq!(SLACK_PORT_ENV, "KLINGKRUNK_SLACK_PORT");
         assert_eq!(DEFAULT_CALLBACK_PORT, 48921);
         assert_eq!(PROVIDER_ID, "slack");
@@ -1128,25 +1111,27 @@ data: {\"jsonrpc\":\"2.0\",\"id\":7,\"error\":{\"code\":403,\"message\":\"denied
 
         let db = DbState(std::sync::Mutex::new(conn));
         let http = reqwest::Client::new();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
 
         // 1. Blank channel_id fails before touching DB
-        let err_empty_channel = tauri::async_runtime::block_on(send_slack_message(
-            &http, &db, project.id, "   ", "hello",
-        ))
-        .unwrap_err();
+        let err_empty_channel = rt
+            .block_on(send_slack_message(&http, &db, project.id, "   ", "hello"))
+            .unwrap_err();
         assert_eq!(err_empty_channel, "Slack channel_id is empty.");
 
         // 2. Missing project fails
-        let err_missing_proj =
-            tauri::async_runtime::block_on(send_slack_message(&http, &db, 9999, "C123", "hello"))
-                .unwrap_err();
+        let err_missing_proj = rt
+            .block_on(send_slack_message(&http, &db, 9999, "C123", "hello"))
+            .unwrap_err();
         assert_eq!(err_missing_proj, "Project 9999 not found.");
 
         // 3. Unassigned project with 0 connected Slack workspaces fails
-        let err_no_slack = tauri::async_runtime::block_on(send_slack_message(
-            &http, &db, project.id, "C123", "hello",
-        ))
-        .unwrap_err();
+        let err_no_slack = rt
+            .block_on(send_slack_message(&http, &db, project.id, "C123", "hello"))
+            .unwrap_err();
         assert!(err_no_slack.contains("No Slack workspace connected"));
 
         // 4. Assigned missing connector ID fails (simulate dangling ID in DB)
@@ -1159,10 +1144,9 @@ data: {\"jsonrpc\":\"2.0\",\"id\":7,\"error\":{\"code\":403,\"message\":\"denied
                 )
                 .unwrap();
         }
-        let err_missing_assigned = tauri::async_runtime::block_on(send_slack_message(
-            &http, &db, project.id, "C123", "hello",
-        ))
-        .unwrap_err();
+        let err_missing_assigned = rt
+            .block_on(send_slack_message(&http, &db, project.id, "C123", "hello"))
+            .unwrap_err();
         assert!(err_missing_assigned.contains("Assigned Slack workspace was not found"));
 
         // 5. Unassigned project with 2 connected Slack workspaces fails with ambiguity error
@@ -1198,10 +1182,9 @@ data: {\"jsonrpc\":\"2.0\",\"id\":7,\"error\":{\"code\":403,\"message\":\"denied
                 .unwrap();
             }
         }
-        let err_multi = tauri::async_runtime::block_on(send_slack_message(
-            &http, &db, project.id, "C123", "hello",
-        ))
-        .unwrap_err();
+        let err_multi = rt
+            .block_on(send_slack_message(&http, &db, project.id, "C123", "hello"))
+            .unwrap_err();
         assert!(err_multi.contains("Multiple Slack workspaces connected"));
     }
 

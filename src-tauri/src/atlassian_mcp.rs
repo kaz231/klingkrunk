@@ -1,4 +1,3 @@
-use crate::DbState;
 use crate::db::{
     ConnectorRecord, delete_connector, get_connector, update_connector_tenant, upsert_connector,
 };
@@ -16,8 +15,6 @@ use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::sync::Mutex;
 use std::time::Duration;
-use tauri::{AppHandle, State};
-use tauri_plugin_opener::OpenerExt;
 
 pub const CONNECTOR_ID: &str = "atlassian-mcp-v2";
 pub const MCP_ENDPOINT: &str = "https://mcp.atlassian.com/v2/mcp";
@@ -1145,17 +1142,95 @@ async fn resolve_cloud_id(
     Ok(first.id)
 }
 
-#[tauri::command]
-pub fn get_atlassian_connector_status(
-    state: State<'_, DbState>,
+/// Reads the persisted Atlassian connector status from `conn`.
+pub fn get_atlassian_connector_status_from_conn(
+    conn: &rusqlite::Connection,
 ) -> Result<ConnectorStatus, String> {
-    let _ipc_guard = crate::diagnostics::ipc_guard("get_atlassian_connector_status");
-    let conn = state.lock("get_atlassian_connector_status")?;
-    let rec = get_connector(&conn, CONNECTOR_ID).map_err(|e| e.to_string())?;
+    let rec = get_connector(conn, CONNECTOR_ID).map_err(|e| e.to_string())?;
     Ok(rec
         .as_ref()
         .map(status_from_record)
         .unwrap_or_else(|| disconnected_status(None)))
+}
+
+/// Prepared PKCE OAuth state and loopback listener for Atlassian MCP authorization.
+pub struct PreparedAtlassianOAuth {
+    pub auth_url: String,
+    pub redirect_uri: String,
+    pub client_id: String,
+    pub client_secret: Option<String>,
+    pub code_verifier: String,
+    pub resource: String,
+    pub token_endpoint: String,
+    pub oauth_state: String,
+    pub listener: std::net::TcpListener,
+}
+
+/// Discovers Atlassian OAuth metadata, registers a dynamic client, binds a loopback listener,
+/// and constructs the PKCE authorization URL.
+pub async fn prepare_atlassian_oauth_with_endpoints(
+    http: &reqwest::Client,
+    endpoints: &AtlassianEndpoints,
+) -> Result<PreparedAtlassianOAuth, String> {
+    let (resource, oauth_meta) = discover_oauth_metadata_with_endpoints(http, endpoints).await?;
+    let registration_endpoint = oauth_meta.registration_endpoint.ok_or_else(|| {
+        "Atlassian MCP OAuth server did not advertise a Dynamic Client Registration endpoint"
+            .to_string()
+    })?;
+
+    let (listener, port) = bind_loopback_listener(0)?;
+    let redirect_uri = format!("http://127.0.0.1:{port}/callback");
+
+    let client_reg = register_atlassian_client_with_endpoints(
+        http,
+        &registration_endpoint,
+        &redirect_uri,
+        endpoints,
+    )
+    .await?;
+
+    let code_verifier = random_b64_token(32)?;
+    let code_challenge = pkce_challenge_s256(&code_verifier);
+    let oauth_state = random_b64_token(24)?;
+
+    let auth_url = build_authorize_url(
+        &oauth_meta.authorization_endpoint,
+        &[
+            ("response_type", "code"),
+            ("client_id", &client_reg.client_id),
+            ("redirect_uri", &redirect_uri),
+            ("code_challenge", &code_challenge),
+            ("code_challenge_method", "S256"),
+            ("state", &oauth_state),
+            ("scope", REQUESTED_SCOPES),
+            ("resource", &resource),
+        ],
+    )?;
+
+    Ok(PreparedAtlassianOAuth {
+        auth_url,
+        redirect_uri,
+        client_id: client_reg.client_id,
+        client_secret: client_reg.client_secret,
+        code_verifier,
+        resource,
+        token_endpoint: oauth_meta.token_endpoint,
+        oauth_state,
+        listener,
+    })
+}
+
+/// Blocks on the loopback listener until the Atlassian OAuth callback arrives or times out.
+pub fn wait_for_atlassian_oauth_callback(
+    listener: std::net::TcpListener,
+    expected_state: &str,
+) -> Result<String, String> {
+    wait_for_oauth_callback(
+        listener,
+        expected_state,
+        Duration::from_secs(180),
+        &ATLASSIAN_CALLBACK_COPY,
+    )
 }
 
 pub async fn complete_atlassian_oauth_with_endpoints(
@@ -1281,92 +1356,12 @@ pub async fn register_atlassian_client_with_endpoints(
         .map_err(|e| format!("Invalid client registration response: {e}"))
 }
 
-#[tauri::command]
-pub async fn connect_atlassian_mcp(
-    app: AppHandle,
-    state: State<'_, DbState>,
-    http_state: State<'_, crate::HttpClientState>,
+/// Updates the active Atlassian tenant on the persisted connector in `conn`.
+pub fn select_atlassian_tenant_in_conn(
+    conn: &rusqlite::Connection,
+    tenant_id: &str,
 ) -> Result<ConnectorStatus, String> {
-    let _ipc_guard = crate::diagnostics::ipc_guard("connect_atlassian_mcp");
-    let http = http_state.api.clone();
-    let endpoints = AtlassianEndpoints::default();
-
-    let (resource, oauth_meta) = discover_oauth_metadata_with_endpoints(&http, &endpoints).await?;
-    let registration_endpoint = oauth_meta.registration_endpoint.ok_or_else(|| {
-        "Atlassian MCP OAuth server did not advertise a Dynamic Client Registration endpoint"
-            .to_string()
-    })?;
-
-    let (listener, port) = bind_loopback_listener(0)?;
-    let redirect_uri = format!("http://127.0.0.1:{port}/callback");
-
-    let client_reg = register_atlassian_client_with_endpoints(
-        &http,
-        &registration_endpoint,
-        &redirect_uri,
-        &endpoints,
-    )
-    .await?;
-
-    let code_verifier = random_b64_token(32)?;
-    let code_challenge = pkce_challenge_s256(&code_verifier);
-    let oauth_state = random_b64_token(24)?;
-
-    let auth_url = build_authorize_url(
-        &oauth_meta.authorization_endpoint,
-        &[
-            ("response_type", "code"),
-            ("client_id", &client_reg.client_id),
-            ("redirect_uri", &redirect_uri),
-            ("code_challenge", &code_challenge),
-            ("code_challenge_method", "S256"),
-            ("state", &oauth_state),
-            ("scope", REQUESTED_SCOPES),
-            ("resource", &resource),
-        ],
-    )?;
-
-    app.opener()
-        .open_url(&auth_url, None::<&str>)
-        .map_err(|e| format!("Failed to open browser for Atlassian login: {e}"))?;
-
-    let expected_state = oauth_state.clone();
-    let code = tauri::async_runtime::spawn_blocking(move || {
-        wait_for_oauth_callback(
-            listener,
-            &expected_state,
-            Duration::from_secs(180),
-            &ATLASSIAN_CALLBACK_COPY,
-        )
-    })
-    .await
-    .map_err(|e| e.to_string())??;
-
-    complete_atlassian_oauth_with_endpoints(
-        &http,
-        &state.0,
-        AtlassianOAuthExchangeParams {
-            client_id: &client_reg.client_id,
-            client_secret: client_reg.client_secret.as_deref(),
-            code: &code,
-            redirect_uri: &redirect_uri,
-            code_verifier: &code_verifier,
-            resource: &resource,
-            token_endpoint: &oauth_meta.token_endpoint,
-        },
-        &endpoints,
-    )
-    .await
-}
-
-#[tauri::command]
-pub fn select_atlassian_tenant(
-    tenant_id: String,
-    state: State<'_, DbState>,
-) -> Result<ConnectorStatus, String> {
-    let _ipc_guard = crate::diagnostics::ipc_guard("select_atlassian_tenant");
-    let conn = state.lock("select_atlassian_tenant")?;
-    let rec = get_connector(&conn, CONNECTOR_ID)
+    let rec = get_connector(conn, CONNECTOR_ID)
         .map_err(|e| e.to_string())?
         .ok_or_else(|| "Atlassian MCP v2 is not connected".to_string())?;
 
@@ -1381,7 +1376,7 @@ pub fn select_atlassian_tenant(
     })?;
 
     update_connector_tenant(
-        &conn,
+        conn,
         CONNECTOR_ID,
         &site.id,
         Some(&site.name),
@@ -1389,17 +1384,17 @@ pub fn select_atlassian_tenant(
     )
     .map_err(|e| e.to_string())?;
 
-    let updated = get_connector(&conn, CONNECTOR_ID)
+    let updated = get_connector(conn, CONNECTOR_ID)
         .map_err(|e| e.to_string())?
         .ok_or_else(|| "Connector disappeared after update".to_string())?;
     Ok(status_from_record(&updated))
 }
 
-#[tauri::command]
-pub fn disconnect_atlassian_mcp(state: State<'_, DbState>) -> Result<ConnectorStatus, String> {
-    let _ipc_guard = crate::diagnostics::ipc_guard("disconnect_atlassian_mcp");
-    let conn = state.lock("disconnect_atlassian_mcp")?;
-    delete_connector(&conn, CONNECTOR_ID).map_err(|e| e.to_string())?;
+/// Removes the persisted Atlassian connector from `conn` and returns disconnected status.
+pub fn disconnect_atlassian_mcp_in_conn(
+    conn: &rusqlite::Connection,
+) -> Result<ConnectorStatus, String> {
+    delete_connector(conn, CONNECTOR_ID).map_err(|e| e.to_string())?;
     Ok(disconnected_status(None))
 }
 
@@ -1514,24 +1509,6 @@ pub async fn search_atlassian_issues_with_endpoints(
     ))
 }
 
-#[tauri::command]
-pub async fn search_atlassian_issues(
-    query: String,
-    max_results: Option<u32>,
-    state: State<'_, DbState>,
-    http_state: State<'_, crate::HttpClientState>,
-) -> Result<Vec<JiraIssueSummary>, String> {
-    let _ipc_guard = crate::diagnostics::ipc_guard("search_atlassian_issues");
-    search_atlassian_issues_with_endpoints(
-        &http_state.api,
-        &state.0,
-        &query,
-        max_results,
-        &AtlassianEndpoints::default(),
-    )
-    .await
-}
-
 fn record_token_or_empty(record: &ConnectorRecord) -> String {
     record.access_token.clone().unwrap_or_default()
 }
@@ -1606,22 +1583,6 @@ pub async fn get_atlassian_issue_with_endpoints(
         );
     }
     Ok(detail)
-}
-
-#[tauri::command]
-pub async fn get_atlassian_issue(
-    issue_key: String,
-    state: State<'_, DbState>,
-    http_state: State<'_, crate::HttpClientState>,
-) -> Result<JiraIssueDetail, String> {
-    let _ipc_guard = crate::diagnostics::ipc_guard("get_atlassian_issue");
-    get_atlassian_issue_with_endpoints(
-        &http_state.api,
-        &state.0,
-        &issue_key,
-        &AtlassianEndpoints::default(),
-    )
-    .await
 }
 
 #[derive(Debug, Deserialize)]
@@ -1970,20 +1931,6 @@ pub async fn list_atlassian_projects_with_endpoints(
     Ok(finalize_jira_projects(all_projects))
 }
 
-#[tauri::command]
-pub async fn list_atlassian_projects(
-    state: State<'_, DbState>,
-    http_state: State<'_, crate::HttpClientState>,
-) -> Result<Vec<JiraProject>, String> {
-    let _ipc_guard = crate::diagnostics::ipc_guard("list_atlassian_projects");
-    list_atlassian_projects_with_endpoints(
-        &http_state.api,
-        &state.0,
-        &AtlassianEndpoints::default(),
-    )
-    .await
-}
-
 pub async fn list_atlassian_issue_types_with_endpoints(
     http: &reqwest::Client,
     conn_mutex: &Mutex<rusqlite::Connection>,
@@ -2028,22 +1975,6 @@ pub async fn list_atlassian_issue_types_with_endpoints(
         .await?;
 
     parse_jira_issue_types_v2(&payload)
-}
-
-#[tauri::command]
-pub async fn list_atlassian_issue_types(
-    project_key: String,
-    state: State<'_, DbState>,
-    http_state: State<'_, crate::HttpClientState>,
-) -> Result<Vec<JiraIssueType>, String> {
-    let _ipc_guard = crate::diagnostics::ipc_guard("list_atlassian_issue_types");
-    list_atlassian_issue_types_with_endpoints(
-        &http_state.api,
-        &state.0,
-        &project_key,
-        &AtlassianEndpoints::default(),
-    )
-    .await
 }
 
 async fn call_create_jira_issue_v2(
@@ -2566,61 +2497,6 @@ pub async fn update_atlassian_issue_with_endpoints(
         assigned_user,
         details,
     })
-}
-
-#[tauri::command]
-pub async fn create_atlassian_issue(
-    project_key: String,
-    issue_type_name: String,
-    summary: String,
-    description: String,
-    labels: Vec<String>,
-    state: State<'_, DbState>,
-    http_state: State<'_, crate::HttpClientState>,
-) -> Result<CreatedJiraIssue, String> {
-    let _ipc_guard = crate::diagnostics::ipc_guard("create_atlassian_issue");
-    create_atlassian_issue_with_endpoints(
-        &http_state.api,
-        &state.0,
-        CreateAtlassianIssueParams {
-            project_key: &project_key,
-            issue_type_name: &issue_type_name,
-            summary: &summary,
-            description: &description,
-            labels: &labels,
-        },
-        &AtlassianEndpoints::default(),
-    )
-    .await
-}
-
-#[allow(clippy::too_many_arguments)]
-#[tauri::command]
-pub async fn create_atlassian_issue_with_subtasks(
-    project_key: String,
-    issue_type_name: String,
-    summary: String,
-    description: String,
-    labels: Vec<String>,
-    subtasks: Vec<crate::issue_draft::SubtaskDraft>,
-    state: State<'_, DbState>,
-    http_state: State<'_, crate::HttpClientState>,
-) -> Result<CreatedJiraIssueWithSubtasks, String> {
-    let _ipc_guard = crate::diagnostics::ipc_guard("create_atlassian_issue_with_subtasks");
-    create_atlassian_issue_with_subtasks_with_endpoints(
-        &http_state.api,
-        &state.0,
-        CreateAtlassianIssueWithSubtasksParams {
-            project_key: &project_key,
-            issue_type_name: &issue_type_name,
-            summary: &summary,
-            description: &description,
-            labels: &labels,
-            subtasks: &subtasks,
-        },
-        &AtlassianEndpoints::default(),
-    )
-    .await
 }
 
 #[cfg(test)]

@@ -138,7 +138,9 @@ impl WorkflowEventSink for TauriWorkflowEventSink {
     }
 
     fn on_workflow_sequence_finished(&self, task_id: i64, succeeded: bool) {
-        crate::on_task_workflow_sequence_finished(&self.app, task_id, succeeded);
+        app::commands::orchestrators::on_task_workflow_sequence_finished(
+            &self.app, task_id, succeeded,
+        );
     }
 }
 

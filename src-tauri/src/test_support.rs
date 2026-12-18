@@ -57,6 +57,28 @@ pub(crate) fn tempdir() -> std::io::Result<TempDir> {
     TempDir::new()
 }
 
+/// Initializes a real git repository on branch `main` with an initial commit.
+pub(crate) fn init_real_git_repo(dir: &Path) {
+    let run = |args: &[&str]| {
+        let out = crate::git::git_command(Some(dir))
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    run(&["init", "-b", "main"]);
+    run(&["config", "user.email", "test@example.com"]);
+    run(&["config", "user.name", "Test User"]);
+    std::fs::write(dir.join("README.md"), "# Test\n").unwrap();
+    run(&["add", "README.md"]);
+    run(&["commit", "-m", "initial"]);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
