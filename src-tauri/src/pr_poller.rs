@@ -60,7 +60,7 @@ pub(crate) type LocalHttpSender =
 pub struct GithubApiConfig {
     pub api_base_url: String,
     #[doc(hidden)]
-    pub http_fallback: Option<crate::mcp_client::HttpFallbackTransport>,
+    pub http_fallback: Option<crate::mcp::client::HttpFallbackTransport>,
     #[cfg(test)]
     pub(crate) local_sender: Option<LocalHttpSender>,
 }
@@ -99,7 +99,7 @@ impl GithubApiConfig {
 
     pub fn with_http_fallback(
         mut self,
-        fallback: Option<crate::mcp_client::HttpFallbackTransport>,
+        fallback: Option<crate::mcp::client::HttpFallbackTransport>,
     ) -> Self {
         self.http_fallback = fallback;
         self
@@ -306,7 +306,7 @@ async fn send_github_request(
     }
 
     let resp =
-        crate::mcp_client::send_reqwest(http, req_builder, config.http_fallback.as_ref()).await?;
+        crate::mcp::client::send_reqwest(http, req_builder, config.http_fallback.as_ref()).await?;
     Ok(PollerHttpResponse {
         status: resp.status,
         headers: resp.headers,

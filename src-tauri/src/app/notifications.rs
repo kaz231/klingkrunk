@@ -31,7 +31,7 @@ pub fn init(
                 action,
                 notifications.as_ref(),
                 move |task_id| async move {
-                    crate::tauri_adapters::squash_merge_task_pr(&app_for_merge, task_id).await
+                    super::adapters::squash_merge_task_pr(&app_for_merge, task_id).await
                 },
                 move |task_id| {
                     open_task_pr_in_app(&app_for_open, window_focus_for_open.as_ref(), task_id);

@@ -35,12 +35,12 @@ fn init_with_spec(app: &AppHandle, spec: Option<TrayIconSpec>) -> tauri::Result<
         .on_menu_event(|app, event| match event.id().as_ref() {
             MENU_OPEN_APP_ID => {
                 if let Some(os) = app.try_state::<Arc<OsAdapters>>() {
-                    crate::notifications::focus_main_window(app, os.window_focus.as_ref());
+                    super::notifications::focus_main_window(app, os.window_focus.as_ref());
                 }
             }
             MENU_QUIT_ID => {
-                crate::tauri_adapters::shutdown_app_resources(app);
-                crate::window_state::flush(app);
+                super::adapters::shutdown_app_resources(app);
+                super::window_state::flush(app);
                 app.exit(0);
             }
             _ => {}
