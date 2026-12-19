@@ -952,8 +952,8 @@ mod tests {
         }
 
         assert_eq!(
-            command_count, 114,
-            "expected 114 command handlers, found {command_count}"
+            command_count, 115,
+            "expected 115 command handlers, found {command_count}"
         );
     }
 

@@ -545,6 +545,25 @@ describe("src/lib/api/ command wrappers", () => {
       },
     ],
     [
+      "getGithubIssueSubtasks",
+      () =>
+        connectorsApi.getGithubIssueSubtasks({
+          owner: "org",
+          repo: "repo",
+          issueNumber: 12,
+          connectorId: "gh-1",
+          projectId: 1,
+        }),
+      "get_github_issue_subtasks",
+      {
+        owner: "org",
+        repo: "repo",
+        issueNumber: 12,
+        connectorId: "gh-1",
+        projectId: 1,
+      },
+    ],
+    [
       "listSlackAccounts",
       () => connectorsApi.listSlackAccounts(),
       "list_slack_accounts",
