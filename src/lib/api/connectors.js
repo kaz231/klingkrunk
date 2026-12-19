@@ -104,6 +104,13 @@ import { invoke } from "@tauri-apps/api/core";
  */
 
 /**
+ * @typedef {Object} GithubSubIssuesSummary
+ * @property {number} total
+ * @property {number} completed
+ * @property {number} percent_completed
+ */
+
+/**
  * @typedef {Object} GithubIssueSummary
  * @property {string} key
  * @property {number} number
@@ -118,6 +125,7 @@ import { invoke } from "@tauri-apps/api/core";
  * @property {string | null} url
  * @property {string | null} [parent_key]
  * @property {number | null} [parent_number]
+ * @property {GithubSubIssuesSummary | null} [sub_issues_summary]
  */
 
 /**
@@ -146,6 +154,7 @@ import { invoke } from "@tauri-apps/api/core";
  * @property {string | null} url
  * @property {string | null} [parent_key]
  * @property {number | null} [parent_number]
+ * @property {GithubSubIssuesSummary | null} [sub_issues_summary]
  */
 
 /**
@@ -278,6 +287,26 @@ export function getGithubIssue({
   projectId = null,
 }) {
   return invoke("get_github_issue", {
+    owner,
+    repo,
+    issueNumber,
+    connectorId,
+    projectId,
+  });
+}
+
+/**
+ * @param {{ owner: string, repo: string, issueNumber: number, connectorId?: string | null, projectId?: number | null }} params
+ * @returns {Promise<GithubIssueSummary[]>}
+ */
+export function getGithubIssueSubtasks({
+  owner,
+  repo,
+  issueNumber,
+  connectorId = null,
+  projectId = null,
+}) {
+  return invoke("get_github_issue_subtasks", {
     owner,
     repo,
     issueNumber,

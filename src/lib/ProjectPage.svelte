@@ -1,6 +1,7 @@
 <script>
   import { onDestroy, onMount, untrack } from "svelte";
   import {
+    getGithubIssueSubtasks,
     searchAtlassianIssues,
     searchGithubIssues,
   } from "./api/connectors.js";
@@ -92,6 +93,7 @@
     loadProjectWorkflows = listProjectWorkflows,
     detectGithubRepo = detectProjectGithubRepo,
     loadGithubIssues = searchGithubIssues,
+    loadGithubIssueSubtasks = getGithubIssueSubtasks,
     loadJiraIssues = searchAtlassianIssues,
     checkVscodeAvailable = isVscodeAvailable,
     openInVscode = openProjectInVscode,
@@ -722,6 +724,7 @@
       {onOpenSettings}
       {detectGithubRepo}
       {loadGithubIssues}
+      {loadGithubIssueSubtasks}
       {loadJiraIssues}
     />
   {:else if activeTabById[PROJECT_SPECS_TAB_ID]}
