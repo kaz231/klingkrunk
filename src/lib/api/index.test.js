@@ -822,6 +822,20 @@ describe("src/lib/api/ command wrappers", () => {
         projectId: 3,
       },
     ],
+
+    // orchestrators.js
+    [
+      "archiveOrchestrator (default)",
+      () => orchestratorsApi.archiveOrchestrator(12),
+      "archive_orchestrator",
+      { orchestratorId: 12, forceWorktree: false },
+    ],
+    [
+      "archiveOrchestrator (force)",
+      () => orchestratorsApi.archiveOrchestrator(12, true),
+      "archive_orchestrator",
+      { orchestratorId: 12, forceWorktree: true },
+    ],
   ];
 
   it.each(commandCases)(
@@ -846,6 +860,29 @@ describe("src/lib/api/ command wrappers", () => {
   it("propagates invoke() rejections unmodified", async () => {
     invokeMock.mockRejectedValueOnce("backend error");
     await expect(tasksApi.listTasks()).rejects.toBe("backend error");
+  });
+
+  it("isOrchestratorArchived detects archived status or archived_at timestamp", () => {
+    expect(orchestratorsApi.isOrchestratorArchived(null)).toBe(false);
+    expect(orchestratorsApi.isOrchestratorArchived(undefined)).toBe(false);
+    expect(
+      orchestratorsApi.isOrchestratorArchived({
+        status: "running",
+        archived_at: null,
+      }),
+    ).toBe(false);
+    expect(
+      orchestratorsApi.isOrchestratorArchived({
+        status: "archived",
+        archived_at: null,
+      }),
+    ).toBe(true);
+    expect(
+      orchestratorsApi.isOrchestratorArchived({
+        status: "running",
+        archived_at: "2026-12-18T12:00:00Z",
+      }),
+    ).toBe(true);
   });
 
   it("openDirectoryDialog wraps plugin-dialog open() and normalizes non-string/empty results to null", async () => {

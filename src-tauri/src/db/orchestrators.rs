@@ -135,6 +135,12 @@ pub struct Orchestrator {
     pub created_at: String,
 }
 
+impl Orchestrator {
+    pub fn is_archived(&self) -> bool {
+        is_orchestrator_archived_row(&self.status, &self.archived_at)
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct NewOrchestrator<'a> {
     pub project_id: i64,
@@ -410,6 +416,28 @@ pub fn list_orchestrators(
     Ok(orchestrators)
 }
 
+fn is_orchestrator_archived_row(status: &str, archived_at: &Option<String>) -> bool {
+    archived_at.is_some() || status == ORCHESTRATOR_STATUS_ARCHIVED
+}
+
+fn ensure_orchestrator_not_archived(conn: &Connection, orchestrator_id: i64) -> Result<(), String> {
+    let row: Option<(String, Option<String>)> = conn
+        .query_row(
+            "SELECT status, archived_at FROM orchestrators WHERE id = ?1",
+            params![orchestrator_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?;
+    let Some((status, archived_at)) = row else {
+        return Err(format!("Orchestrator {orchestrator_id} not found"));
+    };
+    if is_orchestrator_archived_row(&status, &archived_at) {
+        return Err(format!("Orchestrator {orchestrator_id} is archived"));
+    }
+    Ok(())
+}
+
 /// Persists the AI-determined execution order for an orchestrator's subtasks and moves status to `'running'`.
 pub fn set_orchestrator_ordered_subtasks(
     conn: &Connection,
@@ -417,6 +445,7 @@ pub fn set_orchestrator_ordered_subtasks(
     ordered_issue_keys: &[String],
 ) -> Result<Orchestrator, String> {
     let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+    ensure_orchestrator_not_archived(&tx, orchestrator_id)?;
     let existing =
         list_subtasks_for_orchestrator(&tx, orchestrator_id).map_err(|e| e.to_string())?;
     if existing.is_empty() {
@@ -485,16 +514,19 @@ pub fn mark_orchestrator_ordering_failed(
              SET status = ?2,
                  error = ?3,
                  updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
-             WHERE id = ?1",
+             WHERE id = ?1 AND archived_at IS NULL AND status != ?4",
             params![
                 orchestrator_id,
                 OrchestratorStatus::Failed.as_str(),
-                error.trim()
+                error.trim(),
+                OrchestratorStatus::Archived.as_str(),
             ],
         )
         .map_err(|e| e.to_string())?;
     if changed == 0 {
-        return Err(format!("Orchestrator {orchestrator_id} not found"));
+        return Err(format!(
+            "Orchestrator {orchestrator_id} not found or already archived"
+        ));
     }
     get_orchestrator(conn, orchestrator_id)
         .map_err(|e| e.to_string())?
@@ -509,7 +541,8 @@ pub fn find_next_pending_subtask(
     let Some(orch) = get_orchestrator(conn, orchestrator_id)? else {
         return Ok(None);
     };
-    if orch.archived_at.is_some()
+    if orch.is_archived()
+        || orch.status == OrchestratorStatus::Completed.as_str()
         || orch.status == OrchestratorStatus::Failed.as_str()
         || orch.status == OrchestratorStatus::Paused.as_str()
         || orch.status == OrchestratorStatus::Ordering.as_str()
@@ -547,6 +580,7 @@ pub fn mark_subtask_running(
         .optional()
         .map_err(|e| e.to_string())?
         .ok_or_else(|| format!("Orchestrator subtask {subtask_id} not found"))?;
+    ensure_orchestrator_not_archived(&tx, orchestrator_id)?;
 
     tx.execute(
         "UPDATE orchestrator_subtasks
@@ -568,7 +602,7 @@ pub fn mark_subtask_running(
          SET status = ?2,
              error = NULL,
              updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
-         WHERE id = ?1",
+         WHERE id = ?1 AND archived_at IS NULL",
         params![orchestrator_id, OrchestratorStatus::Running.as_str()],
     )
     .map_err(|e| e.to_string())?;
@@ -596,6 +630,7 @@ pub fn mark_subtask_failed_and_pause(
         .optional()
         .map_err(|e| e.to_string())?
         .ok_or_else(|| format!("Orchestrator subtask {subtask_id} not found"))?;
+    ensure_orchestrator_not_archived(&tx, orchestrator_id)?;
 
     let trimmed_err = error.trim();
     tx.execute(
@@ -659,11 +694,20 @@ pub fn sync_orchestrator_for_task(
         return Ok(None);
     };
 
+    let (orch_status, orch_archived_at): (String, Option<String>) = tx
+        .query_row(
+            "SELECT status, archived_at FROM orchestrators WHERE id = ?1",
+            params![orchestrator_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .map_err(|e| e.to_string())?;
+    let orch_is_archived = is_orchestrator_archived_row(&orch_status, &orch_archived_at);
+
     let mut should_spawn_next = false;
 
     match state {
         TaskExecutionState::Running => {
-            if current_subtask_status != SUBTASK_STATUS_ARCHIVED {
+            if !orch_is_archived && current_subtask_status != SUBTASK_STATUS_ARCHIVED {
                 tx.execute(
                     "UPDATE orchestrator_subtasks
                      SET status = ?2,
@@ -685,7 +729,7 @@ pub fn sync_orchestrator_for_task(
             }
         }
         TaskExecutionState::Failed(err) => {
-            if current_subtask_status != SUBTASK_STATUS_ARCHIVED {
+            if !orch_is_archived && current_subtask_status != SUBTASK_STATUS_ARCHIVED {
                 let msg = if err.trim().is_empty() {
                     "Workflow execution failed".to_string()
                 } else {
@@ -712,7 +756,7 @@ pub fn sync_orchestrator_for_task(
             }
         }
         TaskExecutionState::Completed => {
-            if current_subtask_status != SUBTASK_STATUS_ARCHIVED {
+            if !orch_is_archived && current_subtask_status != SUBTASK_STATUS_ARCHIVED {
                 tx.execute(
                     "UPDATE orchestrator_subtasks
                      SET status = ?2,
@@ -833,6 +877,70 @@ pub fn sync_orchestrator_for_task(
     }))
 }
 
+/// Manually archives an orchestrator, marks all of its subtasks as `'archived'`,
+/// and archives every linked workflow task regardless of state.
+pub fn archive_orchestrator(
+    conn: &Connection,
+    orchestrator_id: i64,
+) -> Result<Orchestrator, String> {
+    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+    let exists: Option<i64> = tx
+        .query_row(
+            "SELECT id FROM orchestrators WHERE id = ?1",
+            params![orchestrator_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?;
+    if exists.is_none() {
+        return Err(format!("Orchestrator {orchestrator_id} not found"));
+    }
+
+    tx.execute(
+        "UPDATE tasks
+         SET archived_at = COALESCE(archived_at, strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+             worktree_name = '',
+             worktree_path = '',
+             updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+         WHERE id IN (
+             SELECT task_id FROM orchestrator_subtasks
+             WHERE orchestrator_id = ?1 AND task_id IS NOT NULL
+         )",
+        params![orchestrator_id],
+    )
+    .map_err(|e| e.to_string())?;
+
+    tx.execute(
+        "UPDATE orchestrator_subtasks
+         SET status = ?2,
+             error = NULL,
+             updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+         WHERE orchestrator_id = ?1",
+        params![
+            orchestrator_id,
+            OrchestratorSubtaskStatus::Archived.as_str()
+        ],
+    )
+    .map_err(|e| e.to_string())?;
+
+    tx.execute(
+        "UPDATE orchestrators
+         SET status = ?2,
+             error = NULL,
+             archived_at = COALESCE(archived_at, strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+             updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+         WHERE id = ?1",
+        params![orchestrator_id, OrchestratorStatus::Archived.as_str()],
+    )
+    .map_err(|e| e.to_string())?;
+
+    let archived = get_orchestrator(&tx, orchestrator_id)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("Orchestrator {orchestrator_id} not found"))?;
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(archived)
+}
+
 /// Resets a failed subtask without a linked task back to `'pending'` and marks its orchestrator `'running'`.
 pub fn reset_failed_subtask_for_retry(
     conn: &Connection,
@@ -840,6 +948,7 @@ pub fn reset_failed_subtask_for_retry(
     subtask_id: i64,
 ) -> Result<Orchestrator, String> {
     let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+    ensure_orchestrator_not_archived(&tx, orchestrator_id)?;
     let changed = tx
         .execute(
             "UPDATE orchestrator_subtasks
@@ -944,7 +1053,7 @@ mod tests {
     use super::*;
     use crate::db::{
         NewTask, WorkflowStepInput, add_project, archive_task, create_task, create_workflow,
-        init_schema,
+        get_task, init_schema,
     };
     use std::fs;
 
@@ -1277,5 +1386,220 @@ mod tests {
             SUBTASK_STATUS_ARCHIVED
         );
         assert_eq!(after_del.orchestrator.subtasks[0].task_id, None);
+    }
+
+    #[test]
+    fn archive_orchestrator_archives_all_subtask_states_linked_tasks_and_blocks_ordering_or_spawning()
+     {
+        let conn = Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+        let (project_id, workflow_id) = seed_project_and_workflow(&conn);
+
+        let created = create_orchestrator(
+            &conn,
+            &NewOrchestrator {
+                project_id,
+                workflow_id,
+                agent_id: "claude",
+                agent_model: "sonnet",
+                issue_provider: "jira",
+                issue_repo: None,
+                parent_issue_key: "SF-400",
+                parent_issue_summary: "Archive all states",
+                parent_issue_status: None,
+                parent_issue_priority: None,
+                parent_issue_type: None,
+                parent_issue_assignee: None,
+                parent_issue_description: "",
+                parent_issue_url: None,
+            },
+            &[
+                NewOrchestratorSubtask {
+                    issue_provider: "jira",
+                    issue_repo: None,
+                    issue_key: "SF-401",
+                    issue_summary: "Completed subtask",
+                    issue_status: None,
+                    issue_priority: None,
+                    issue_type: None,
+                    issue_assignee: None,
+                    issue_description: "",
+                    issue_url: None,
+                },
+                NewOrchestratorSubtask {
+                    issue_provider: "jira",
+                    issue_repo: None,
+                    issue_key: "SF-402",
+                    issue_summary: "Failed subtask",
+                    issue_status: None,
+                    issue_priority: None,
+                    issue_type: None,
+                    issue_assignee: None,
+                    issue_description: "",
+                    issue_url: None,
+                },
+                NewOrchestratorSubtask {
+                    issue_provider: "jira",
+                    issue_repo: None,
+                    issue_key: "SF-403",
+                    issue_summary: "Running subtask",
+                    issue_status: None,
+                    issue_priority: None,
+                    issue_type: None,
+                    issue_assignee: None,
+                    issue_description: "",
+                    issue_url: None,
+                },
+                NewOrchestratorSubtask {
+                    issue_provider: "jira",
+                    issue_repo: None,
+                    issue_key: "SF-404",
+                    issue_summary: "Pending subtask",
+                    issue_status: None,
+                    issue_priority: None,
+                    issue_type: None,
+                    issue_assignee: None,
+                    issue_description: "",
+                    issue_url: None,
+                },
+            ],
+        )
+        .unwrap();
+
+        let ordered = set_orchestrator_ordered_subtasks(
+            &conn,
+            created.id,
+            &[
+                "SF-401".to_string(),
+                "SF-402".to_string(),
+                "SF-403".to_string(),
+                "SF-404".to_string(),
+            ],
+        )
+        .unwrap();
+
+        let t_completed = seed_task(&conn, project_id, "SF-401");
+        mark_subtask_running(&conn, ordered.subtasks[0].id, t_completed).unwrap();
+        sync_orchestrator_for_task(&conn, t_completed, TaskExecutionState::Completed).unwrap();
+
+        let t_failed = seed_task(&conn, project_id, "SF-402");
+        mark_subtask_running(&conn, ordered.subtasks[1].id, t_failed).unwrap();
+        sync_orchestrator_for_task(
+            &conn,
+            t_failed,
+            TaskExecutionState::Failed("build failed".to_string()),
+        )
+        .unwrap();
+
+        let t_running = seed_task(&conn, project_id, "SF-403");
+        mark_subtask_running(&conn, ordered.subtasks[2].id, t_running).unwrap();
+        // Leave SF-404 pending with no task_id.
+
+        let pre = get_orchestrator(&conn, created.id).unwrap().unwrap();
+        assert_eq!(pre.subtasks[0].status, SUBTASK_STATUS_COMPLETED);
+        assert_eq!(pre.subtasks[1].status, SUBTASK_STATUS_FAILED);
+        assert_eq!(pre.subtasks[2].status, SUBTASK_STATUS_RUNNING);
+        assert_eq!(pre.subtasks[3].status, SUBTASK_STATUS_PENDING);
+
+        let archived = archive_orchestrator(&conn, created.id).unwrap();
+        assert_eq!(archived.status, ORCHESTRATOR_STATUS_ARCHIVED);
+        assert!(archived.archived_at.is_some());
+        assert_eq!(archived.error, None);
+        assert!(
+            archived
+                .subtasks
+                .iter()
+                .all(|s| s.status == SUBTASK_STATUS_ARCHIVED && s.error.is_none())
+        );
+
+        for tid in [t_completed, t_failed, t_running] {
+            let task = get_task(&conn, tid).unwrap().unwrap();
+            assert!(task.archived_at.is_some());
+            assert_eq!(task.worktree_name, "");
+            assert_eq!(task.worktree_path, "");
+        }
+
+        // Archived orchestrator is hidden from active list and stops pending spawning.
+        assert!(list_orchestrators(&conn, false).unwrap().is_empty());
+        assert_eq!(list_orchestrators(&conn, true).unwrap().len(), 1);
+        assert_eq!(find_next_pending_subtask(&conn, created.id).unwrap(), None);
+
+        // In-flight spawning / task transitions cannot mutate an archived orchestrator.
+        let t_extra = seed_task(&conn, project_id, "SF-404");
+        assert!(mark_subtask_running(&conn, ordered.subtasks[3].id, t_extra).is_err());
+        assert!(mark_subtask_failed_and_pause(&conn, ordered.subtasks[3].id, "boom").is_err());
+        let sync_res = sync_orchestrator_for_task(&conn, t_running, TaskExecutionState::Completed)
+            .unwrap()
+            .unwrap();
+        assert!(!sync_res.should_spawn_next);
+        assert_eq!(sync_res.orchestrator.status, ORCHESTRATOR_STATUS_ARCHIVED);
+
+        // Background ordering cannot overwrite an orchestrator archived while still ordering.
+        let ordering_orch = create_orchestrator(
+            &conn,
+            &NewOrchestrator {
+                project_id,
+                workflow_id,
+                agent_id: "claude",
+                agent_model: "sonnet",
+                issue_provider: "jira",
+                issue_repo: None,
+                parent_issue_key: "SF-500",
+                parent_issue_summary: "Archived while ordering",
+                parent_issue_status: None,
+                parent_issue_priority: None,
+                parent_issue_type: None,
+                parent_issue_assignee: None,
+                parent_issue_description: "",
+                parent_issue_url: None,
+            },
+            &[
+                NewOrchestratorSubtask {
+                    issue_provider: "jira",
+                    issue_repo: None,
+                    issue_key: "SF-501",
+                    issue_summary: "First",
+                    issue_status: None,
+                    issue_priority: None,
+                    issue_type: None,
+                    issue_assignee: None,
+                    issue_description: "",
+                    issue_url: None,
+                },
+                NewOrchestratorSubtask {
+                    issue_provider: "jira",
+                    issue_repo: None,
+                    issue_key: "SF-502",
+                    issue_summary: "Second",
+                    issue_status: None,
+                    issue_priority: None,
+                    issue_type: None,
+                    issue_assignee: None,
+                    issue_description: "",
+                    issue_url: None,
+                },
+            ],
+        )
+        .unwrap();
+        let archived_ordering = archive_orchestrator(&conn, ordering_orch.id).unwrap();
+        assert_eq!(archived_ordering.status, ORCHESTRATOR_STATUS_ARCHIVED);
+        assert!(
+            set_orchestrator_ordered_subtasks(
+                &conn,
+                ordering_orch.id,
+                &["SF-502".to_string(), "SF-501".to_string()]
+            )
+            .is_err()
+        );
+        assert!(mark_orchestrator_ordering_failed(&conn, ordering_orch.id, "cancelled").is_err());
+        let reloaded = get_orchestrator(&conn, ordering_orch.id).unwrap().unwrap();
+        assert_eq!(reloaded.status, ORCHESTRATOR_STATUS_ARCHIVED);
+        assert_eq!(reloaded.subtasks[0].issue_key, "SF-501");
+        assert_eq!(reloaded.subtasks[1].issue_key, "SF-502");
+        assert_eq!(reloaded.subtasks[0].status, SUBTASK_STATUS_ARCHIVED);
+        assert_eq!(reloaded.subtasks[1].status, SUBTASK_STATUS_ARCHIVED);
+
+        // Archiving unknown orchestrator returns an error.
+        assert!(archive_orchestrator(&conn, 99999).is_err());
     }
 }

@@ -19,6 +19,21 @@ export const ORCHESTRATOR_SUBTASK_STATUS = Object.freeze({
 });
 
 /**
+ * Returns true if the given orchestrator is archived (either via `archived_at`
+ * or `status === ORCHESTRATOR_STATUS.ARCHIVED`).
+ *
+ * @param {Pick<Orchestrator, "archived_at" | "status"> | null | undefined} orchestrator
+ * @returns {boolean}
+ */
+export function isOrchestratorArchived(orchestrator) {
+  return Boolean(
+    orchestrator &&
+    (orchestrator.archived_at ||
+      orchestrator.status === ORCHESTRATOR_STATUS.ARCHIVED),
+  );
+}
+
+/**
  * @typedef {Object} OrchestratorSubtask
  * @property {number} id
  * @property {number} orchestrator_id
@@ -218,4 +233,13 @@ export function startOrchestrator(input) {
  */
 export function retryOrchestratorSubtask(orchestratorId, subtaskId) {
   return invoke("retry_orchestrator_subtask", { orchestratorId, subtaskId });
+}
+
+/**
+ * @param {number} orchestratorId
+ * @param {boolean} [forceWorktree=false]
+ * @returns {Promise<Orchestrator>}
+ */
+export function archiveOrchestrator(orchestratorId, forceWorktree = false) {
+  return invoke("archive_orchestrator", { orchestratorId, forceWorktree });
 }

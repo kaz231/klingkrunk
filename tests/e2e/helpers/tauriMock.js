@@ -1211,6 +1211,55 @@ function tauriMockInitScript(initialSeed) {
       return clone(orch);
     },
 
+    archive_orchestrator: (args) => {
+      const { orchestratorId, forceWorktree } = args ?? {};
+      const orch = state.orchestrators.find((o) => o.id === orchestratorId);
+      if (!orch) {
+        throw new Error(`Orchestrator ${orchestratorId} not found`);
+      }
+      const linkedTaskIds = orch.subtasks
+        .map((s) => s.task_id)
+        .filter((tid) => tid != null);
+      if (!forceWorktree) {
+        const dirtyId = linkedTaskIds.find((tid) =>
+          state.dirtyTaskIds.includes(tid),
+        );
+        if (dirtyId != null) {
+          const dirtyTask = state.tasks.find((t) => t.id === dirtyId);
+          const wtName = dirtyTask?.worktree_name || `task-${dirtyId}`;
+          throw new Error(
+            `Worktree '${wtName}' contains modified or untracked files`,
+          );
+        }
+      }
+      const timestamp = nowIso();
+      for (const tid of linkedTaskIds) {
+        const task = state.tasks.find((t) => t.id === tid);
+        if (task) {
+          task.archived_at = task.archived_at || timestamp;
+          task.worktree_name = "";
+          task.worktree_path = "";
+          task.updated_at = timestamp;
+          task.has_in_progress_step = false;
+        }
+      }
+      state.dirtyTaskIds = state.dirtyTaskIds.filter(
+        (id) => !linkedTaskIds.includes(id),
+      );
+      orch.status = "archived";
+      orch.error = null;
+      orch.archived_at = orch.archived_at || timestamp;
+      orch.updated_at = timestamp;
+      for (const sub of orch.subtasks) {
+        sub.status = "archived";
+        sub.error = null;
+        sub.updated_at = timestamp;
+      }
+      const payload = clone(orch);
+      emitEvent("orchestrator-updated", payload);
+      return payload;
+    },
+
     rename_project: (args) => {
       const { projectId, name } = args ?? {};
       const trimmed = typeof name === "string" ? name.trim() : "";

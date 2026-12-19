@@ -34,11 +34,13 @@ export {
 export {
   ORCHESTRATOR_STATUS,
   ORCHESTRATOR_SUBTASK_STATUS,
+  isOrchestratorArchived,
   buildStartOrchestratorInput,
   listOrchestrators,
   getOrchestrator,
   startOrchestrator,
   retryOrchestratorSubtask,
+  archiveOrchestrator,
 } from "./orchestrators.js";
 
 export {

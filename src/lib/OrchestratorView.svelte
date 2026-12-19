@@ -1,5 +1,6 @@
 <script>
   import {
+    ActionMenu,
     Alert,
     ALERT_SIZE,
     ALERT_VARIANT,
@@ -10,9 +11,11 @@
     BUTTON_SIZE,
     BUTTON_VARIANT,
   } from "$lib/ui";
+  import ArchiveOrchestratorDialog from "./ArchiveOrchestratorDialog.svelte";
   import {
     ORCHESTRATOR_STATUS,
     ORCHESTRATOR_SUBTASK_STATUS,
+    isOrchestratorArchived,
   } from "./api/orchestrators.js";
   import { formatAgentLabel } from "./codingAgents.js";
   import { safeHttpUrl } from "./format.js";
@@ -23,6 +26,7 @@
     onOpenTask,
     onOpenProject,
     onRetrySubtask,
+    onArchiveOrchestrator,
   } = $props();
 
   const SUBTASK_BADGE_VARIANT = Object.freeze({
@@ -43,7 +47,22 @@
   });
 
   let retryingSubtaskId = $state(null);
+  let archiveDialogOpen = $state(false);
 
+  let isArchived = $derived(isOrchestratorArchived(orchestrator));
+  let actionMenuItems = $derived.by(() => {
+    if (!orchestrator || isArchived) return [];
+    return [
+      {
+        id: "archive",
+        label: "Archive",
+        testId: "orchestrator-action-archive",
+        onSelect: () => {
+          archiveDialogOpen = true;
+        },
+      },
+    ];
+  });
   let parentIssueUrl = $derived(safeHttpUrl(orchestrator?.parent_issue_url));
   let subtasks = $derived(
     Array.isArray(orchestrator?.subtasks) ? orchestrator.subtasks : [],
@@ -167,6 +186,15 @@
             <span data-testid="orchestrator-model-label">
               {formatAgentLabel(orchestrator.agent_id)} ({orchestrator.agent_model})
             </span>
+            {#if actionMenuItems.length > 0}
+              <ActionMenu
+                label="Orchestrator actions"
+                menuId={`orchestrator-actions-menu-${orchestrator.id}`}
+                triggerTestId="orchestrator-actions-trigger"
+                menuTestId="orchestrator-actions-menu"
+                items={actionMenuItems}
+              />
+            {/if}
           </div>
         </div>
 
@@ -241,8 +269,7 @@
             size={ALERT_SIZE.MD}
             data-testid="orchestrator-archived-banner"
           >
-            All subtask workflows are archived. This orchestrator has been
-            archived automatically.
+            This orchestrator and its subtask workflows have been archived.
           </Alert>
         {/if}
 
@@ -360,5 +387,16 @@
         </ul>
       </div>
     </div>
+
+    <ArchiveOrchestratorDialog
+      open={archiveDialogOpen}
+      {orchestrator}
+      onConfirm={async (target, forceWorktree) => {
+        await onArchiveOrchestrator?.(target.id, forceWorktree);
+      }}
+      onClose={() => {
+        archiveDialogOpen = false;
+      }}
+    />
   </div>
 {/if}

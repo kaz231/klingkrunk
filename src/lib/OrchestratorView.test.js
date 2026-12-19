@@ -5,8 +5,19 @@ import {
   screen,
   within,
 } from "@testing-library/svelte";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import OrchestratorView from "./OrchestratorView.svelte";
+
+beforeAll(() => {
+  Element.prototype.getAnimations ??= () => [];
+  HTMLDialogElement.prototype.showModal ??= function () {
+    this.open = true;
+  };
+  HTMLDialogElement.prototype.close ??= function () {
+    this.open = false;
+    this.dispatchEvent(new Event("close"));
+  };
+});
 
 function makeOrchestrator(overrides = {}) {
   return {
@@ -232,5 +243,54 @@ describe("OrchestratorView", () => {
       }),
     });
     expect(screen.getByTestId("orchestrator-archived-banner")).toBeTruthy();
+    expect(screen.queryByTestId("orchestrator-actions-trigger")).toBeNull();
+  });
+
+  it("opens confirmation dialog from header ActionMenu, handles dirty worktree error, and archives with force", async () => {
+    const onArchiveOrchestrator = vi
+      .fn()
+      .mockRejectedValueOnce(
+        new Error("Worktree 'wt-1' contains modified or untracked files"),
+      )
+      .mockResolvedValueOnce({
+        ...makeOrchestrator(),
+        status: "archived",
+        archived_at: "2026-12-18T12:00:00Z",
+      });
+
+    render(OrchestratorView, {
+      props: {
+        orchestrator: makeOrchestrator({ status: "running" }),
+        onArchiveOrchestrator,
+      },
+    });
+
+    await fireEvent.click(screen.getByTestId("orchestrator-actions-trigger"));
+    const archiveMenuItem = screen.getByTestId("orchestrator-action-archive");
+    expect(archiveMenuItem.textContent?.trim()).toBe("Archive");
+    await fireEvent.click(archiveMenuItem);
+
+    const dialog = screen.getByRole("dialog");
+    expect(dialog.hasAttribute("open")).toBe(true);
+    const forceCheckbox = screen.getByTestId(
+      "archive-orchestrator-force-checkbox",
+    );
+    expect(forceCheckbox.checked).toBe(false);
+
+    await fireEvent.click(screen.getByTestId("archive-orchestrator-confirm"));
+    expect(onArchiveOrchestrator).toHaveBeenCalledWith(42, false);
+
+    const err = await screen.findByTestId("archive-orchestrator-error");
+    expect(err.textContent).toContain("modified or untracked files");
+    expect(dialog.hasAttribute("open")).toBe(true);
+
+    await fireEvent.click(forceCheckbox);
+    expect(forceCheckbox.checked).toBe(true);
+
+    await fireEvent.click(screen.getByTestId("archive-orchestrator-confirm"));
+    expect(onArchiveOrchestrator).toHaveBeenLastCalledWith(42, true);
+    await vi.waitFor(() => {
+      expect(dialog.hasAttribute("open")).toBe(false);
+    });
   });
 });
