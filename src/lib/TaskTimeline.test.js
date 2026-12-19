@@ -795,4 +795,67 @@ describe("TaskTimeline", () => {
     await fireEvent.click(successCheck);
     expect(onSelectStep).toHaveBeenCalledWith(mergeCheckSuccess);
   });
+
+  it("renders the start node with task key, truncated long title, selection highlight, and invokes onSelectTask on click", async () => {
+    const onSelectTask = vi.fn();
+    const longSummary =
+      "Implement a very long task summary that overflows the horizontal card width and truncates cleanly with an ellipsis";
+    const task = makeTask({
+      issue_provider: "jira",
+      issue_key: "SF-218",
+      issue_summary: longSummary,
+    });
+
+    const { container, rerender } = render(TaskTimeline, {
+      props: {
+        task,
+        steps: [
+          {
+            step_key: "workflow_step_1",
+            step_type: "ai_agent",
+            title: "Implement feature",
+            status: "completed",
+          },
+        ],
+        isTaskSelected: false,
+        onSelectTask,
+      },
+    });
+
+    const startNode = container.querySelector(
+      '[data-testid="timeline-start-node"]',
+    );
+    expect(startNode).toBeTruthy();
+
+    const keyBadge = within(startNode).getByTestId("timeline-start-key");
+    expect(keyBadge.textContent?.trim()).toBe("SF-218");
+
+    const summaryEl = within(startNode).getByTestId("timeline-start-summary");
+    expect(summaryEl.textContent?.trim()).toBe(longSummary);
+    expect(summaryEl.getAttribute("title")).toBe(longSummary);
+    expect(summaryEl.className).toContain("truncate");
+    expect(summaryEl.className).toContain("min-w-0");
+
+    const startBtn = within(startNode).getByTestId("timeline-start-button");
+    expect(within(startNode).getByText("View task →")).toBeTruthy();
+
+    await fireEvent.click(startBtn);
+    expect(onSelectTask).toHaveBeenCalledTimes(1);
+    expect(onSelectTask).toHaveBeenCalledWith(task);
+
+    await rerender({
+      task,
+      steps: [
+        {
+          step_key: "workflow_step_1",
+          step_type: "ai_agent",
+          title: "Implement feature",
+          status: "completed",
+        },
+      ],
+      isTaskSelected: true,
+      onSelectTask,
+    });
+    expect(within(startNode).getByText("Viewing task")).toBeTruthy();
+  });
 });
