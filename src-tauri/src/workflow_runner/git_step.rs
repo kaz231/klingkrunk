@@ -4,8 +4,9 @@ use super::engine::{WorkflowExecutionStep, WorkflowRunner};
 use super::prompts::{
     MAX_COMMIT_DIFF_CHARS, build_commit_summary_user_prompt, render_commit_message,
 };
-use crate::coding_agents::{AGENT_ID_ANTIGRAVITY, AGENT_ID_CLAUDE, AGENT_ID_LOCAL};
-use crate::{git, workflow_spec};
+use crate::domains::agents::{AGENT_ID_ANTIGRAVITY, AGENT_ID_CLAUDE, AGENT_ID_LOCAL};
+use crate::domains::git;
+use crate::domains::workflows as workflow_spec;
 
 pub(crate) fn ensure_ssh_agent_ready_for_remote(
     runner: &WorkflowRunner,
@@ -60,7 +61,7 @@ pub(crate) fn ensure_ssh_agent_ready_for_remote(
 }
 
 pub(crate) fn sanitize_antigravity_commit_summary(stdout: &str) -> Result<String, String> {
-    let summary = crate::llm::sanitize_commit_summary(stdout);
+    let summary = crate::domains::llm::sanitize_commit_summary(stdout);
     if summary.is_empty() {
         return Err("Antigravity CLI returned an empty commit summary".to_string());
     }
@@ -84,7 +85,7 @@ pub(crate) fn generate_commit_summary_with_claude(
         cfg.effort.as_deref(),
         prompt,
     )?;
-    let summary = crate::llm::sanitize_commit_summary(&stdout);
+    let summary = crate::domains::llm::sanitize_commit_summary(&stdout);
     if summary.is_empty() {
         return Err("Claude Code CLI returned an empty commit summary".to_string());
     }
@@ -363,8 +364,10 @@ mod tests {
         TestRunnerHarness, build_test_runner_harness, seed_setup_test_task_with_path,
     };
     use super::run_commit_push_step;
-    use crate::coding_agents::AGENT_ID_LOCAL;
-    use crate::{db, git, workflow_spec};
+    use crate::domains::agents::AGENT_ID_LOCAL;
+    use crate::domains::git;
+    use crate::domains::tasks as db;
+    use crate::domains::workflows as workflow_spec;
     use std::path::{Path, PathBuf};
     use std::sync::atomic::Ordering;
 

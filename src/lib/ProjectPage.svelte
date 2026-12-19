@@ -8,7 +8,8 @@
     detectProjectGithubRepo,
     openProjectInVscode,
   } from "./api/projects.js";
-  import { isVscodeAvailable } from "./api/system.js";
+  import { isVscodeAvailable, openExternalUrl } from "./api/system.js";
+  import { formatGithubRepoUrl, parseGithubRepoPair } from "./issueHosting.js";
   import { listProjectArchivedTasks } from "./api/tasks.js";
   import {
     detectCodingAgents,
@@ -96,6 +97,7 @@
     loadJiraIssues = searchAtlassianIssues,
     checkVscodeAvailable = isVscodeAvailable,
     openInVscode = openProjectInVscode,
+    openExternal = openExternalUrl,
   } = $props();
 
   const contextTerminalsStore = getTerminalsContext();
@@ -103,6 +105,7 @@
   let disposed = false;
   onDestroy(() => {
     disposed = true;
+    githubRepoReqSeq += 1;
     if (!contextTerminalsStore) {
       terminalsStore.destroy();
     }
@@ -138,6 +141,9 @@
   let vscodeAvailable = $state(false);
   let openingInVscode = $state(false);
   let vscodeError = $state("");
+  let githubRepo = $state(null);
+  let openingGithubRepo = $state(false);
+  let githubRepoError = $state("");
   let startingOrchestratorKey = $state(null);
   let orchestratorError = $state("");
 
@@ -169,8 +175,10 @@
   });
   let lastProjectId = null;
   let lastGitRefreshProjectId = null;
+  let lastDetectedGithubPath = "";
   let archivedReqSeq = 0;
   let workflowsReqSeq = 0;
+  let githubRepoReqSeq = 0;
 
   const projectActionBase = {
     isDisposed: () => disposed,
@@ -269,6 +277,16 @@
       vscodeError = msg;
     },
     fallbackError: "Failed to open project in VS Code.",
+  });
+  const githubRepoAction = createGuardedAction({
+    ...projectActionBase,
+    setBusy: (val) => {
+      openingGithubRepo = val;
+    },
+    setError: (msg) => {
+      githubRepoError = msg;
+    },
+    fallbackError: "Failed to open GitHub repository.",
   });
 
   let info = $derived(buildProjectPageInfo(project, gitInfo));
@@ -380,6 +398,28 @@
     }
   }
 
+  async function fetchProjectGithubRepo(targetPath) {
+    if (!targetPath) {
+      githubRepo = null;
+      return;
+    }
+    const reqSeq = ++githubRepoReqSeq;
+    githubRepo = null;
+    try {
+      const detected = await detectGithubRepo(targetPath);
+      if (disposed || reqSeq !== githubRepoReqSeq || info.path !== targetPath) {
+        return;
+      }
+      const parsed = parseGithubRepoPair(detected);
+      githubRepo = parsed ? [parsed.owner, parsed.repo] : null;
+    } catch {
+      if (disposed || reqSeq !== githubRepoReqSeq || info.path !== targetPath) {
+        return;
+      }
+      githubRepo = null;
+    }
+  }
+
   $effect(() => {
     const projectId = project?.id ?? null;
     if (projectId !== lastProjectId) {
@@ -394,6 +434,7 @@
       deleteAction.reset();
       gitAction.reset();
       vscodeAction.reset();
+      githubRepoAction.reset();
       archivedReqSeq += 1;
       workflowsReqSeq += 1;
       archivedTasks = [];
@@ -407,6 +448,19 @@
       savingNewSpec = false;
       startingOrchestratorKey = null;
       orchestratorError = "";
+    }
+    const projectPath = info.path;
+    if (!projectPath) {
+      lastDetectedGithubPath = "";
+      githubRepoReqSeq += 1;
+      githubRepo = null;
+      githubRepoAction.reset();
+    } else if (projectPath !== lastDetectedGithubPath) {
+      lastDetectedGithubPath = projectPath;
+      githubRepoAction.reset();
+      untrack(() => {
+        fetchProjectGithubRepo(projectPath);
+      });
     }
     if (!info.git.isRepo) {
       lastGitRefreshProjectId = null;
@@ -506,6 +560,12 @@
     const trimmedPath = typeof targetPath === "string" ? targetPath.trim() : "";
     if (!trimmedPath || openingInVscode) return;
     await vscodeAction.run(() => openInVscode(trimmedPath));
+  }
+
+  async function handleOpenGithubRepo(repo = githubRepo) {
+    const url = formatGithubRepoUrl(repo);
+    if (!url || openingGithubRepo) return;
+    await githubRepoAction.run(() => openExternal(url));
   }
 
   async function handleDeleteProject() {
@@ -619,10 +679,14 @@
     {vscodeAvailable}
     {openingInVscode}
     {vscodeError}
+    {githubRepo}
+    {openingGithubRepo}
+    {githubRepoError}
     {onBack}
     {onOpenWorkflows}
     {onOpenFolder}
     onOpenInVscode={handleOpenInVscode}
+    onOpenGithubRepo={handleOpenGithubRepo}
     onSwitchBranch={handleBranchSwitch}
     onPullBranch={handlePullClick}
     onDeleteProject={handleDeleteProject}

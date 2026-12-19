@@ -1,9 +1,10 @@
 use criterion::{BatchSize, Criterion, criterion_group, criterion_main};
-use klingkrunk_app_lib::atlassian_mcp;
-use klingkrunk_app_lib::db::{self, NewTask};
-use klingkrunk_app_lib::git;
-use klingkrunk_app_lib::telemetry::{self, TranscriptTailer};
-use klingkrunk_app_lib::worktree;
+use klingkrunk_app_lib::db;
+use klingkrunk_app_lib::domains::connectors::atlassian as atlassian_mcp;
+use klingkrunk_app_lib::domains::git;
+use klingkrunk_app_lib::domains::projects;
+use klingkrunk_app_lib::domains::tasks::{self, NewTask};
+use klingkrunk_app_lib::domains::telemetry::{self, TranscriptTailer};
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
 use std::fs::{self, OpenOptions};
@@ -56,7 +57,7 @@ fn setup_worktree_diff_fixture() -> WorktreeDiffFixture {
     run_git_checked(&repo_dir, &["add", "."]);
     run_git_checked(&repo_dir, &["commit", "-m", "initial commit"]);
 
-    let wt = worktree::create_worktree_with_branch(
+    let wt = git::create_worktree_with_branch(
         &worktrees_root,
         repo_dir.to_str().expect("repo utf8"),
         "bench-diff-branch",
@@ -286,9 +287,9 @@ fn bench_parsers(c: &mut Criterion) {
     db::init_schema(&conn).expect("init_schema");
     let proj_dir = transcript_dir.path().join("proj");
     fs::create_dir_all(&proj_dir).expect("create proj dir");
-    let project =
-        db::insert_or_update_project(&conn, proj_dir.to_str().expect("utf8")).expect("project");
-    let task = db::create_task(
+    let project = projects::insert_or_update_project(&conn, proj_dir.to_str().expect("utf8"))
+        .expect("project");
+    let task = tasks::create_task(
         &conn,
         &NewTask {
             project_id: project.id,

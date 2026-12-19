@@ -1,4 +1,4 @@
-use klingkrunk_app_lib::approval::{
+use klingkrunk_app_lib::domains::agents::{
     ApprovalDecision, ApprovalRequest, ApprovalVerdict, DEFAULT_APPROVAL_TIMEOUT_SECS,
     ENV_APP_RUN_ID, ENV_APP_SOCK_PATH, HookAgent, HookEvent, format_hook_output,
     generate_request_id, normalize_hook_stdin,

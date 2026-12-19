@@ -1,4 +1,4 @@
-use crate::db;
+use crate::domains::tasks as db;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fmt;
@@ -97,13 +97,17 @@ pub struct WorkflowContext {
 
 impl WorkflowContext {
     pub fn from_task_and_worktree(task: &db::Task, worktree_path: &str) -> Self {
-        let repository = crate::github_mcp::detect_github_owner_repo(worktree_path)
-            .or_else(|| crate::github_mcp::detect_github_owner_repo(&task.project_path))
-            .map(|(owner, repo)| format!("{owner}/{repo}"))
-            .or_else(|| {
-                crate::text::trim_non_empty_str(task.issue_repo.as_deref()).map(ToString::to_string)
-            })
-            .unwrap_or_default();
+        let repository =
+            crate::domains::connectors::github::detect_github_owner_repo(worktree_path)
+                .or_else(|| {
+                    crate::domains::connectors::github::detect_github_owner_repo(&task.project_path)
+                })
+                .map(|(owner, repo)| format!("{owner}/{repo}"))
+                .or_else(|| {
+                    crate::text::trim_non_empty_str(task.issue_repo.as_deref())
+                        .map(ToString::to_string)
+                })
+                .unwrap_or_default();
         let branch = super::github_step::detect_current_git_branch(worktree_path)
             .unwrap_or_else(|| task.worktree_name.clone());
         Self {

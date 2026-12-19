@@ -1,5 +1,5 @@
 use super::engine::{WorkflowExecutionStep, WorkflowRunner};
-use crate::workflow_spec;
+use crate::domains::workflows as workflow_spec;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -130,7 +130,7 @@ pub(crate) fn run_js_install_step(
 }
 
 pub(crate) fn resolve_make_binary() -> Option<PathBuf> {
-    crate::coding_agents::resolve_cli_binary("make").or_else(|| {
+    crate::domains::agents::resolve_cli_binary("make").or_else(|| {
         [
             "/usr/bin/make",
             "/opt/homebrew/bin/make",
@@ -138,7 +138,7 @@ pub(crate) fn resolve_make_binary() -> Option<PathBuf> {
         ]
         .into_iter()
         .map(PathBuf::from)
-        .find(|p| crate::coding_agents::is_executable_file(p))
+        .find(|p| crate::domains::agents::is_executable_file(p))
     })
 }
 
@@ -250,7 +250,7 @@ pub(crate) fn run_makefile_step_with_bin_attempt(
         );
     }
 
-    let Some(bin) = make_bin.filter(|p| crate::coding_agents::is_executable_file(p)) else {
+    let Some(bin) = make_bin.filter(|p| crate::domains::agents::is_executable_file(p)) else {
         return fail_makefile_step_attempt(
             runner,
             task_id,
@@ -476,8 +476,9 @@ mod tests {
         TestRunnerHarness, build_test_runner_harness, seed_setup_test_task_with_path,
     };
     use super::resolve_worktree_cwd_path;
-    use crate::techs::{PackageManager, detect_package_manager};
-    use crate::workflow_spec;
+    use crate::domains::projects::{PackageManager, detect_package_manager};
+    use crate::domains::tasks as db;
+    use crate::domains::workflows as workflow_spec;
     use std::path::Path;
 
     #[test]
@@ -639,7 +640,7 @@ mod tests {
         let task_id = {
             let conn = h.conn.lock().unwrap();
             let task = seed_setup_test_task_with_path(&conn, worktree.to_str().unwrap());
-            crate::db::upsert_task_step(
+            db::upsert_task_step(
                 &conn,
                 task.id,
                 "workflow_step_1",
@@ -703,7 +704,7 @@ mod tests {
         ));
 
         let conn = h.conn.lock().unwrap();
-        let step = crate::db::get_task_step(&conn, task_id, "workflow_step_1")
+        let step = db::get_task_step(&conn, task_id, "workflow_step_1")
             .unwrap()
             .unwrap();
         assert_eq!(step.status, "completed");
@@ -747,7 +748,7 @@ mod tests {
         ));
 
         let conn = h.conn.lock().unwrap();
-        let step = crate::db::get_task_step(&conn, task_id, "workflow_step_1")
+        let step = db::get_task_step(&conn, task_id, "workflow_step_1")
             .unwrap()
             .unwrap();
         assert_eq!(step.status, "failed");
@@ -778,7 +779,7 @@ mod tests {
         ));
         {
             let conn = h.conn.lock().unwrap();
-            let step = crate::db::get_task_step(&conn, task_id, "workflow_step_1")
+            let step = db::get_task_step(&conn, task_id, "workflow_step_1")
                 .unwrap()
                 .unwrap();
             assert_eq!(step.status, "failed");
@@ -803,7 +804,7 @@ mod tests {
             &missing_cfg
         ));
         let conn2 = h2.conn.lock().unwrap();
-        let step2 = crate::db::get_task_step(&conn2, task_id2, "workflow_step_1")
+        let step2 = db::get_task_step(&conn2, task_id2, "workflow_step_1")
             .unwrap()
             .unwrap();
         assert_eq!(step2.status, "failed");
@@ -826,7 +827,7 @@ mod tests {
             &missing_file_cfg
         ));
         let conn2b = h2b.conn.lock().unwrap();
-        let step2b = crate::db::get_task_step(&conn2b, task_id2b, "workflow_step_1")
+        let step2b = db::get_task_step(&conn2b, task_id2b, "workflow_step_1")
             .unwrap()
             .unwrap();
         assert_eq!(step2b.status, "failed");
@@ -851,7 +852,7 @@ mod tests {
             &escape_cfg
         ));
         let conn3 = h3.conn.lock().unwrap();
-        let step3 = crate::db::get_task_step(&conn3, task_id3, "workflow_step_1")
+        let step3 = db::get_task_step(&conn3, task_id3, "workflow_step_1")
             .unwrap()
             .unwrap();
         assert_eq!(step3.status, "failed");

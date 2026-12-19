@@ -3,11 +3,11 @@ use super::engine::{WorkflowExecutionStep, WorkflowRunner};
 use super::exit_envelope::{
     AgentTurnOutput, append_exit_envelope_instruction, run_agent_session_loop, stream_agent_command,
 };
-use crate::approval::APPROVAL_AGENT_CLAUDE;
-use crate::coding_agents::{
-    CodingAgentId, PERMISSION_MODE_DEFAULT, augmented_path_env, resolve_claude_binary,
+use crate::domains::agents::{
+    APPROVAL_AGENT_CLAUDE, CodingAgentId, PERMISSION_MODE_DEFAULT, augmented_path_env,
+    build_approval_env_vars, resolve_claude_binary,
 };
-use crate::workflow_spec;
+use crate::domains::workflows as workflow_spec;
 use serde::Deserialize;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -588,8 +588,7 @@ pub fn run_ai_agent_step_with_binary(
     let (telemetry_port, settings_path) =
         runner.hooks.prepare_claude_hooks(task_id, &item.step_key);
     let approval_env = runner.hooks.approval_hook_env();
-    let approval_vars =
-        crate::approval::build_approval_env_vars(task_id, &item.step_key, &approval_env);
+    let approval_vars = build_approval_env_vars(task_id, &item.step_key, &approval_env);
     let otel_endpoint = format!("http://127.0.0.1:{telemetry_port}");
     let otel_attrs = format!("sf.task_id={task_id},sf.step_key={}", item.step_key);
 
@@ -698,8 +697,9 @@ mod tests {
         build_claude_args, parse_claude_oneshot_object, parse_claude_oneshot_output,
         run_ai_agent_step_with_binary,
     };
-    use crate::coding_agents::is_executable_file;
-    use crate::{db, workflow_spec};
+    use crate::domains::agents::is_executable_file;
+    use crate::domains::tasks as db;
+    use crate::domains::workflows as workflow_spec;
     use std::path::Path;
 
     #[test]

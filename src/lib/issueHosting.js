@@ -304,6 +304,43 @@ export function parseGithubOwnerRepo(repoString) {
   });
 }
 
+/**
+ * Smart constructor that parses a `[owner, repo]` tuple (as returned by `detectProjectGithubRepo`)
+ * into a `GithubOwnerRepo` if valid.
+ *
+ * @param {unknown} pair
+ * @returns {GithubOwnerRepo | null}
+ */
+export function parseGithubRepoPair(pair) {
+  if (!Array.isArray(pair) || pair.length !== 2) return null;
+  const owner = typeof pair[0] === "string" ? pair[0].trim() : "";
+  const repo = typeof pair[1] === "string" ? pair[1].trim() : "";
+  if (!owner || !repo) return null;
+  return /** @type {GithubOwnerRepo} */ ({
+    owner,
+    repo,
+  });
+}
+
+/**
+ * Formats a `GithubOwnerRepo` or `[owner, repo]` tuple into a GitHub repository URL.
+ *
+ * @param {GithubOwnerRepo | { owner?: string | null, repo?: string | null } | readonly [string, string] | null | undefined} target
+ * @returns {string | null}
+ */
+export function formatGithubRepoUrl(target) {
+  const parsed = Array.isArray(target)
+    ? parseGithubRepoPair(target)
+    : target && typeof target === "object"
+      ? parseGithubRepoPair([
+          /** @type {{ owner?: string | null }} */ (target).owner ?? "",
+          /** @type {{ repo?: string | null }} */ (target).repo ?? "",
+        ])
+      : null;
+  if (!parsed) return null;
+  return `https://github.com/${encodeURIComponent(parsed.owner)}/${encodeURIComponent(parsed.repo)}`;
+}
+
 export const GithubIssue = Object.freeze({
   /**
    * Smart constructor for a `GithubIssueNumber` from a numeric value or issue key

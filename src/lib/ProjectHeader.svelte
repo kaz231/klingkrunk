@@ -23,10 +23,12 @@
     BUTTON_SIZE,
     BUTTON_VARIANT,
     ChevronDownIcon,
+    GithubIcon,
     ListBulletIcon,
     VsCodeIcon,
   } from "$lib/ui";
   import GitIcon from "./GitIcon.svelte";
+  import { parseGithubRepoPair } from "./issueHosting.js";
   import ProjectGitControls from "./ProjectGitControls.svelte";
   import {
     buildLocalBranchMenuItems,
@@ -47,16 +49,23 @@
     vscodeAvailable = false,
     openingInVscode = false,
     vscodeError = "",
+    githubRepo = null,
+    openingGithubRepo = false,
+    githubRepoError = "",
     onBack,
     onOpenWorkflows,
     onOpenFolder,
     onOpenInVscode,
+    onOpenGithubRepo,
     onSwitchBranch,
     onPullBranch,
     onDeleteProject,
   } = $props();
 
   let projectId = $derived(project?.id ?? null);
+  let parsedGithubRepo = $derived(
+    info.path ? parseGithubRepoPair(githubRepo) : null,
+  );
   let isGitActionRunning = $derived(switchingBranch || pullingBranch);
 
   let branchMenuState = $derived(
@@ -118,6 +127,20 @@
           >
             {info.name}
           </h1>
+          {#if parsedGithubRepo}
+            <Button
+              variant={BUTTON_VARIANT.GHOST}
+              size={BUTTON_SIZE.ICON_SM}
+              data-testid="project-page-open-github"
+              aria-label="Open GitHub repository"
+              title={`Open ${parsedGithubRepo.owner}/${parsedGithubRepo.repo} on GitHub`}
+              disabled={openingGithubRepo}
+              class="shrink-0"
+              onclick={() => onOpenGithubRepo?.(parsedGithubRepo)}
+            >
+              <GithubIcon class="size-3.5" />
+            </Button>
+          {/if}
         </div>
 
         {#if info.git.isRepo}
@@ -276,6 +299,17 @@
       data-testid="project-vscode-error"
     >
       {vscodeError}
+    </Alert>
+  {/if}
+
+  {#if githubRepoError}
+    <Alert
+      variant={ALERT_VARIANT.DANGER}
+      size={ALERT_SIZE.SM}
+      class="mt-ui-3"
+      data-testid="project-github-error"
+    >
+      {githubRepoError}
     </Alert>
   {/if}
 </header>

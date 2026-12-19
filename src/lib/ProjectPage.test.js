@@ -40,6 +40,7 @@ const mockListProjectWorkflows = vi.fn();
 const mockDetectProjectGithubRepo = vi.fn();
 const mockOpenProjectInVscode = vi.fn();
 const mockIsVscodeAvailable = vi.fn();
+const mockOpenExternalUrl = vi.fn();
 const mockOnIssueDraftProgress = vi.fn();
 
 const mockRefineIssueDraft = vi.fn();
@@ -72,6 +73,7 @@ vi.mock("./api/projects.js", () => ({
 
 vi.mock("./api/system.js", () => ({
   isVscodeAvailable: (...args) => mockIsVscodeAvailable(...args),
+  openExternalUrl: (...args) => mockOpenExternalUrl(...args),
 }));
 
 const mockGetGithubIssue = vi.fn();
@@ -178,6 +180,7 @@ beforeEach(() => {
   mockDetectProjectGithubRepo.mockResolvedValue(["acme", "klingkrunk"]);
   mockOpenProjectInVscode.mockResolvedValue(undefined);
   mockIsVscodeAvailable.mockResolvedValue(false);
+  mockOpenExternalUrl.mockResolvedValue(undefined);
   mockListAtlassianProjects.mockResolvedValue([]);
   mockListAtlassianIssueTypes.mockResolvedValue([]);
 });
@@ -2065,11 +2068,9 @@ describe("ProjectPage.svelte", () => {
       resolvePending = res;
     });
     const onOpenSettings = vi.fn();
-    const detectGithubRepo = vi
-      .fn()
-      .mockResolvedValueOnce(["acme", "klingkrunk"])
-      .mockResolvedValueOnce(["acme", "klingkrunk"])
-      .mockResolvedValueOnce(null);
+    const detectGithubRepo = vi.fn(async (path) =>
+      path === "/Users/dev/Projects/klingkrunk" ? ["acme", "klingkrunk"] : null,
+    );
     const loadGithubIssues = vi
       .fn()
       .mockReturnValueOnce(pendingPromise)
@@ -2984,5 +2985,124 @@ describe("ProjectPage.svelte", () => {
         workflowId: 11,
       },
     );
+  });
+
+  it("detects GitHub repository for project path, opens it via openExternalUrl, and shows inline error alert on failure", async () => {
+    mockDetectProjectGithubRepo.mockResolvedValue(["acme", "klingkrunk"]);
+    mockOpenExternalUrl
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new Error("Browser failed to launch"));
+
+    render(ProjectPage, {
+      props: {
+        project: sampleProject,
+        gitInfo: { is_repo: true, branch: "main", is_detached: false },
+      },
+    });
+
+    const githubButton = await screen.findByRole("button", {
+      name: "Open GitHub repository",
+    });
+    expect(mockDetectProjectGithubRepo).toHaveBeenCalledWith(
+      sampleProject.path,
+    );
+    expect(githubButton.getAttribute("data-testid")).toBe(
+      "project-page-open-github",
+    );
+    expect(githubButton.getAttribute("title")).toBe(
+      "Open acme/klingkrunk on GitHub",
+    );
+
+    await fireEvent.click(githubButton);
+    expect(mockOpenExternalUrl).toHaveBeenCalledWith(
+      "https://github.com/acme/klingkrunk",
+    );
+    expect(screen.queryByTestId("project-github-error")).toBeNull();
+
+    await fireEvent.click(githubButton);
+    await waitFor(() => {
+      const errorAlert = screen.getByTestId("project-github-error");
+      expect(errorAlert.getAttribute("role")).toBe("alert");
+      expect(errorAlert.textContent).toContain("Browser failed to launch");
+    });
+  });
+
+  it("hides GitHub icon button when detection returns null, rejects, or project path is empty, and ignores stale results on switch", async () => {
+    let resolveSlowRepo;
+    const slowPromise = new Promise((res) => {
+      resolveSlowRepo = res;
+    });
+    mockDetectProjectGithubRepo
+      .mockReturnValueOnce(slowPromise)
+      .mockResolvedValueOnce(null)
+      .mockRejectedValueOnce(new Error("git failed"));
+
+    const { rerender } = render(ProjectPage, {
+      props: {
+        project: sampleProject,
+        gitInfo: { is_repo: true, branch: "main", is_detached: false },
+      },
+    });
+
+    await waitFor(() => {
+      expect(mockDetectProjectGithubRepo).toHaveBeenCalledWith(
+        sampleProject.path,
+      );
+    });
+
+    // Switch to a non-GitHub project before the first request finishes
+    await rerender({
+      project: {
+        ...sampleProject,
+        id: 2,
+        name: "local-only",
+        path: "/Users/dev/Projects/local-only",
+      },
+      gitInfo: { is_repo: true, branch: "main", is_detached: false },
+    });
+
+    // Resolving the stale first request must not show the button for project 2
+    resolveSlowRepo(["acme", "klingkrunk"]);
+    await waitFor(() => {
+      expect(mockDetectProjectGithubRepo).toHaveBeenCalledWith(
+        "/Users/dev/Projects/local-only",
+      );
+    });
+    expect(
+      screen.queryByRole("button", { name: "Open GitHub repository" }),
+    ).toBeNull();
+
+    // Detection rejection also hides the button without an error alert
+    await rerender({
+      project: {
+        ...sampleProject,
+        id: 3,
+        name: "broken-git",
+        path: "/Users/dev/Projects/broken-git",
+      },
+      gitInfo: null,
+    });
+    await waitFor(() => {
+      expect(mockDetectProjectGithubRepo).toHaveBeenCalledWith(
+        "/Users/dev/Projects/broken-git",
+      );
+    });
+    expect(
+      screen.queryByRole("button", { name: "Open GitHub repository" }),
+    ).toBeNull();
+    expect(screen.queryByTestId("project-github-error")).toBeNull();
+
+    // Empty path skips detection and keeps button hidden
+    const callsBeforeEmpty = mockDetectProjectGithubRepo.mock.calls.length;
+    await rerender({
+      project: { ...sampleProject, id: 4, name: "no-path", path: "   " },
+      gitInfo: null,
+    });
+    expect(mockDetectProjectGithubRepo.mock.calls.length).toBe(
+      callsBeforeEmpty,
+    );
+    expect(
+      screen.queryByRole("button", { name: "Open GitHub repository" }),
+    ).toBeNull();
   });
 });

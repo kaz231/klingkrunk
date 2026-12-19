@@ -1,12 +1,9 @@
-use klingkrunk_app_lib::git::{
-    GitInfo, capture_worktree_diff, commit_with_message, enable_hermetic_git_for_process,
-    ensure_husky_worktree_support, get_commit_log_since_base, get_git_info, get_head_commit,
-    get_staged_status_and_diff, git_command_hermetic, has_staged_changes,
-    is_branch_pushed_to_origin, list_remote_branches, origin_uses_ssh, push_head_with_upstream,
-    stage_all,
-};
-use klingkrunk_app_lib::worktree::{
-    create_worktree_with_branch, list_worktrees_in_dir, remove_worktree_in_dir,
+use klingkrunk_app_lib::domains::git::{
+    GitInfo, capture_worktree_diff, commit_with_message, create_worktree_with_branch,
+    enable_hermetic_git_for_process, ensure_husky_worktree_support, get_commit_log_since_base,
+    get_git_info, get_head_commit, get_staged_status_and_diff, git_command_hermetic,
+    has_staged_changes, is_branch_pushed_to_origin, list_remote_branches, list_worktrees_in_dir,
+    origin_uses_ssh, push_head_with_upstream, remove_worktree_in_dir, stage_all,
 };
 use std::fs;
 use std::path::{Path, PathBuf};

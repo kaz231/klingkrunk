@@ -12,9 +12,10 @@ use super::prompts::{
     build_update_pr_description_prompts, extract_json_object_from_ai_response,
     render_blackboard_placeholders, render_pr_placeholders, sanitize_pr_description_response,
 };
-use crate::coding_agents::{AGENT_ID_ANTIGRAVITY, AGENT_ID_CLAUDE, AGENT_ID_LOCAL};
-use crate::llm::{LLM_TASK_CREATE_PR, LLM_TASK_UPDATE_PR_DESCRIPTION};
-use crate::{git, workflow_spec};
+use crate::domains::agents::{AGENT_ID_ANTIGRAVITY, AGENT_ID_CLAUDE, AGENT_ID_LOCAL};
+use crate::domains::git;
+use crate::domains::llm::{LLM_TASK_CREATE_PR, LLM_TASK_UPDATE_PR_DESCRIPTION};
+use crate::domains::workflows as workflow_spec;
 
 const MAX_LOCAL_LLM_PR_JSON_ATTEMPTS: usize = 2;
 const PR_FIELD_TITLE: &str = "title";
@@ -166,7 +167,7 @@ pub(crate) fn run_create_pr_step(
         worktree_path,
         cfg,
         imported_diff_snapshot,
-        crate::github_mcp::detect_github_owner_repo,
+        crate::domains::connectors::github::detect_github_owner_repo,
     )
 }
 
@@ -498,7 +499,7 @@ fn run_update_pr_description_step_inner(
         }
     };
 
-    let (owner, repo, pull_number) = match crate::github_mcp::parse_pr_url(&pr_url) {
+    let (owner, repo, pull_number) = match crate::domains::pull_requests::parse_pr_url(&pr_url) {
         Some(parsed) => parsed,
         None => {
             return fail(&format!(
@@ -710,7 +711,9 @@ mod tests {
         AGENT_ID_ANTIGRAVITY, AGENT_ID_LOCAL, run_create_pr_step_inner,
         run_create_pr_step_with_repo_detector, run_update_pr_description_step_inner,
     };
-    use crate::{db, git, workflow_spec};
+    use crate::domains::git;
+    use crate::domains::tasks as db;
+    use crate::domains::workflows as workflow_spec;
     use std::path::Path;
     use std::sync::atomic::Ordering;
 
@@ -1427,7 +1430,7 @@ mod tests {
 
         // Restore metadata fetch; test GitHub update API failure
         *h.mcp.pr_metadata_result.lock().unwrap() =
-            Ok(crate::github_mcp::GithubPullRequestMetadata {
+            Ok(crate::domains::pull_requests::GithubPullRequestMetadata {
                 html_url: "https://github.com/acme/web/pull/42".to_string(),
                 title: "feat: v1".to_string(),
                 body: "## Summary\nOld PR body".to_string(),
@@ -1649,7 +1652,7 @@ printf '%s\n' '{{"status":"ERROR","error":"missing expected sandbox/settings fla
             .unwrap();
         }
         *h.mcp.pr_metadata_result.lock().unwrap() =
-            Ok(crate::github_mcp::GithubPullRequestMetadata {
+            Ok(crate::domains::pull_requests::GithubPullRequestMetadata {
                 html_url: "https://github.com/acme/web/pull/100".to_string(),
                 title: "feat: antigravity pr".to_string(),
                 body: "Old body".to_string(),

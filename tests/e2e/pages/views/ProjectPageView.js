@@ -12,6 +12,11 @@ export class ProjectPageView {
       exact: true,
     });
     this.nameValue = this.header.getByTestId("project-page-name");
+    this.openGithubButton = this.header.getByRole("button", {
+      name: "Open GitHub repository",
+      exact: true,
+    });
+    this.githubError = this.header.getByTestId("project-github-error");
     this.pathValue = this.header.getByTestId("project-page-path");
     this.openVscodeButton = this.header.getByRole("button", {
       name: "Open in VS Code",
@@ -246,6 +251,10 @@ export class ProjectPageView {
 
   async openInVscode() {
     await this.openVscodeButton.click();
+  }
+
+  async openGithubRepo() {
+    await this.openGithubButton.click();
   }
 
   async selectIssueSource(source) {

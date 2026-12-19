@@ -1,7 +1,9 @@
 use super::claude::{STEP_STATUS_COMPLETED, STEP_STATUS_FAILED};
 use super::engine::{WorkflowExecutionStep, WorkflowRunner};
 use super::shell::spawn_stream_reader;
-use crate::approval::{ApprovalDecision, ApprovalRequest, format_run_id, generate_request_id};
+use crate::domains::agents::{
+    ApprovalDecision, ApprovalRequest, format_run_id, generate_request_id,
+};
 use crate::exit_envelope::parse_exit_envelope;
 use std::io::{BufRead, BufReader};
 use std::process::Command;
@@ -353,8 +355,8 @@ mod tests {
         APPROVAL_CONTINUE_PROMPT, AgentTurnOutput, EXIT_ENVELOPE_RETRY_PROMPT,
         append_exit_envelope_instruction, run_agent_session_loop,
     };
-    use crate::approval::APPROVAL_AGENT_CLAUDE;
-    use crate::db;
+    use crate::domains::agents::APPROVAL_AGENT_CLAUDE;
+    use crate::domains::tasks as db;
     use crate::exit_envelope::{EXIT_ENVELOPE_CLOSE_TAG, EXIT_ENVELOPE_OPEN_TAG};
 
     fn seed_step(
@@ -393,7 +395,7 @@ mod tests {
             mergeability_check_config: None,
             slack_notification: None,
             issue_update: None,
-            retry_limit: crate::workflow_spec::DEFAULT_SCRIPT_RETRY_LIMIT,
+            retry_limit: crate::domains::workflows::DEFAULT_SCRIPT_RETRY_LIMIT,
             failure_sub_workflow: Vec::new(),
         };
         (task_id, step)

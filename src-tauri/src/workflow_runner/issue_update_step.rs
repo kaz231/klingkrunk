@@ -1,8 +1,10 @@
 use super::engine::WorkflowRunner;
-use crate::db::{
-    STEP_STATUS_COMPLETED, STEP_STATUS_FAILED, STEP_STATUS_IN_PROGRESS, STEP_STATUS_SKIPPED,
+use crate::domains::issues::ISSUE_SOURCE_JIRA;
+use crate::domains::tasks::{
+    self as db, STEP_STATUS_COMPLETED, STEP_STATUS_FAILED, STEP_STATUS_IN_PROGRESS,
+    STEP_STATUS_SKIPPED,
 };
-use crate::workflow_spec;
+use crate::domains::workflows as workflow_spec;
 
 pub(crate) fn should_run_issue_update(status_condition: &str, parent_status: &str) -> bool {
     let trimmed = status_condition.trim();
@@ -17,12 +19,12 @@ pub(crate) struct IssueUpdateRunOutcome {
 
 pub(crate) enum PreparedIssueUpdateRetry {
     Sidekick {
-        issue_update_step: crate::db::TaskStep,
-        parent_step: Box<crate::db::TaskStep>,
+        issue_update_step: db::TaskStep,
+        parent_step: Box<db::TaskStep>,
         config: workflow_spec::IssueUpdateConfig,
     },
     Standalone {
-        issue_update_step: crate::db::TaskStep,
+        issue_update_step: db::TaskStep,
         reference_status: String,
         config: workflow_spec::IssueUpdateConfig,
     },
@@ -134,7 +136,7 @@ fn execute_issue_update_step(
         .ok()
         .flatten()
         .map(|p| p.issue_source)
-        .unwrap_or_else(|| crate::issue_update::ISSUE_SOURCE_JIRA.to_string());
+        .unwrap_or_else(|| ISSUE_SOURCE_JIRA.to_string());
 
     let mut task_cfg = workflow_spec::IssueUpdateTaskConfig {
         status: normalized_cfg.status.clone(),
@@ -321,7 +323,7 @@ pub(crate) fn run_standalone_issue_update_step(
 }
 
 pub(crate) fn resolve_standalone_reference_status(
-    steps: &[crate::db::TaskStep],
+    steps: &[db::TaskStep],
     target_step_key: &str,
 ) -> String {
     let mut last_main_status: Option<&str> = None;
@@ -386,7 +388,8 @@ pub(crate) fn prepare_issue_update_retry(
 mod tests {
     use super::super::test_fixtures::{build_test_runner_harness, seed_setup_test_task};
     use super::{run_issue_update_sidekick, should_run_issue_update};
-    use crate::{db, workflow_spec};
+    use crate::domains::tasks as db;
+    use crate::domains::workflows as workflow_spec;
 
     #[test]
     fn condition_checks_empty_matching_and_mismatched() {
@@ -583,13 +586,14 @@ mod tests {
         assert_eq!(out_stop.final_status, "failed");
 
         // 4. Retry succeeds when MCP recovers.
-        *h.mcp.issue_update_result.lock().unwrap() = Ok(crate::issue_update::IssueUpdateOutcome {
-            provider: "jira".to_string(),
-            issue_key: "SF-42".to_string(),
-            status: "Done".to_string(),
-            assigned_user: Some("alice".to_string()),
-            details: "Updated SF-42 to Done".to_string(),
-        });
+        *h.mcp.issue_update_result.lock().unwrap() =
+            Ok(crate::domains::issues::IssueUpdateOutcome {
+                provider: "jira".to_string(),
+                issue_key: "SF-42".to_string(),
+                status: "Done".to_string(),
+                assigned_user: Some("alice".to_string()),
+                details: "Updated SF-42 to Done".to_string(),
+            });
         match super::prepare_issue_update_retry(&h.runner, task_id, "workflow_step_3").unwrap() {
             super::PreparedIssueUpdateRetry::Standalone {
                 issue_update_step,

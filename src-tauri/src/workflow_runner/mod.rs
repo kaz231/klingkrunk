@@ -11,7 +11,7 @@ mod prompts;
 mod shell;
 mod slack_step;
 
-use crate::{db, github_mcp, telemetry};
+use crate::domains::{agents, issues, projects, pull_requests as github_mcp, tasks, telemetry};
 use serde::Serialize;
 use std::path::PathBuf;
 use std::sync::mpsc;
@@ -68,7 +68,7 @@ pub struct TaskStepLogEvent {
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct TaskStepUpdatedEvent {
     pub task_id: i64,
-    pub step: db::TaskStep,
+    pub step: tasks::TaskStep,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -89,15 +89,15 @@ pub struct TaskPrUpdatedEvent {
 pub trait WorkflowEventSink: Send + Sync {
     fn emit_step_updated(&self, event: TaskStepUpdatedEvent);
     fn emit_step_log(&self, event: TaskStepLogEvent);
-    fn emit_telemetry_updated(&self, telemetry: db::StepTelemetry);
+    fn emit_telemetry_updated(&self, telemetry: telemetry::StepTelemetry);
     fn emit_task_pr_updated(&self, event: TaskPrUpdatedEvent);
     fn emit_agent_terminal(&self, event: TaskAgentTerminalEvent);
     fn on_workflow_sequence_finished(&self, _task_id: i64, _succeeded: bool) {}
 }
 
 pub trait WorkflowRepo: Send + Sync {
-    fn get_task(&self, task_id: i64) -> Result<Option<db::Task>, String>;
-    fn list_task_steps(&self, task_id: i64) -> Result<Vec<db::TaskStep>, String>;
+    fn get_task(&self, task_id: i64) -> Result<Option<tasks::Task>, String>;
+    fn list_task_steps(&self, task_id: i64) -> Result<Vec<tasks::TaskStep>, String>;
     fn update_task_pr_url(&self, task_id: i64, pr_url: &str) -> Result<(), String>;
     fn get_task_blackboard(&self, task_id: i64) -> Result<Option<String>, String>;
     fn upsert_task_blackboard(&self, task_id: i64, blackboard_json: &str) -> Result<(), String>;
@@ -115,7 +115,7 @@ pub trait WorkflowRepo: Send + Sync {
         config_json: Option<&str>,
         started_at_now: bool,
         completed_at_now: bool,
-    ) -> Result<db::TaskStep, String>;
+    ) -> Result<tasks::TaskStep, String>;
 
     #[allow(clippy::too_many_arguments)]
     fn try_insert_pr_review_step(
@@ -127,34 +127,34 @@ pub trait WorkflowRepo: Send + Sync {
         logs: &str,
         config_json: &str,
         submitted_at: Option<&str>,
-    ) -> Result<Option<db::TaskStep>, String>;
+    ) -> Result<Option<tasks::TaskStep>, String>;
 
     fn try_insert_pr_conflict_step(
         &self,
         task_id: i64,
-        conflict: crate::workflow_spec::PrConflictStepConfig,
+        conflict: crate::domains::workflows::PrConflictStepConfig,
         title: &str,
         subtitle: Option<&str>,
         logs: &str,
-    ) -> Result<Option<(i64, db::TaskStep)>, String>;
+    ) -> Result<Option<(i64, tasks::TaskStep)>, String>;
 
     fn try_insert_pr_merged_step(
         &self,
         task_id: i64,
-        merged: crate::workflow_spec::PrMergedStepConfig,
+        merged: crate::domains::workflows::PrMergedStepConfig,
         title: &str,
         subtitle: Option<&str>,
         logs: &str,
-    ) -> Result<Option<(i64, db::TaskStep)>, String>;
+    ) -> Result<Option<(i64, tasks::TaskStep)>, String>;
 
     fn try_insert_pr_action_failure_step(
         &self,
         task_id: i64,
-        action_failure: crate::workflow_spec::PrActionFailureStepConfig,
+        action_failure: crate::domains::workflows::PrActionFailureStepConfig,
         title: &str,
         subtitle: Option<&str>,
         logs: &str,
-    ) -> Result<Option<(i64, db::TaskStep)>, String>;
+    ) -> Result<Option<(i64, tasks::TaskStep)>, String>;
 
     fn append_task_step_logs_batch(&self, entries: &[(i64, String, String)]) -> Result<(), String>;
 
@@ -165,22 +165,22 @@ pub trait WorkflowRepo: Send + Sync {
         pending_chunk: Option<&str>,
         status: &str,
         subtitle: Option<&str>,
-    ) -> Result<db::TaskStep, String>;
+    ) -> Result<tasks::TaskStep, String>;
 
     fn start_workflow_steps_tx(
         &self,
         task_id: i64,
         prepared: &[PreparedWorkflowStep],
-    ) -> Result<Vec<db::TaskStep>, String>;
+    ) -> Result<Vec<tasks::TaskStep>, String>;
 
     fn retry_workflow_steps_tx(
         &self,
         task_id: i64,
         prepared: &[PreparedWorkflowStep],
         step_keys: &[String],
-    ) -> Result<Vec<db::TaskStep>, String>;
+    ) -> Result<Vec<tasks::TaskStep>, String>;
 
-    fn get_project(&self, project_id: i64) -> Result<Option<db::Project>, String>;
+    fn get_project(&self, project_id: i64) -> Result<Option<projects::Project>, String>;
 
     fn get_earliest_task_base_commit(&self, task_id: i64) -> Result<Option<String>, String>;
 
@@ -197,7 +197,7 @@ pub trait WorkflowRepo: Send + Sync {
         step_key: &str,
         transcripts: &[telemetry::CollectedWorktreeTranscript],
         diff_snapshot: &str,
-    ) -> Result<Option<db::StepTelemetry>, String>;
+    ) -> Result<Option<telemetry::StepTelemetry>, String>;
 
     fn record_claude_oneshot_telemetry(
         &self,
@@ -205,7 +205,7 @@ pub trait WorkflowRepo: Send + Sync {
         step_key: &str,
         session_id: Option<&str>,
         cost_usd: Option<f64>,
-    ) -> Result<Option<db::StepTelemetry>, String>;
+    ) -> Result<Option<telemetry::StepTelemetry>, String>;
 }
 
 pub trait TerminalSpawner: Send + Sync {
@@ -308,18 +308,18 @@ pub trait WorkflowMcpBridge: Send + Sync {
         issue_url: Option<&str>,
         target_status: &str,
         assign_to_me: bool,
-    ) -> Result<crate::issue_update::IssueUpdateOutcome, String>;
+    ) -> Result<issues::IssueUpdateOutcome, String>;
 }
 
 pub trait ClaudeHooksPreparer: Send + Sync {
     fn prepare_claude_hooks(&self, task_id: i64, step_key: &str) -> (u16, Option<PathBuf>);
-    fn approval_hook_env(&self) -> crate::approval::ApprovalHookEnv {
-        crate::approval::ApprovalHookEnv::default()
+    fn approval_hook_env(&self) -> agents::ApprovalHookEnv {
+        agents::ApprovalHookEnv::default()
     }
     fn request_approval(
         &self,
-        _request: crate::approval::ApprovalRequest,
-    ) -> Result<crate::approval::ApprovalVerdict, String> {
+        _request: agents::ApprovalRequest,
+    ) -> Result<agents::ApprovalVerdict, String> {
         Err("Approval broker is not configured for this workflow runner".to_string())
     }
     fn collect_worktree_transcripts(
@@ -328,20 +328,20 @@ pub trait ClaudeHooksPreparer: Send + Sync {
         step_key: &str,
         worktree_path: &str,
         since: std::time::SystemTime,
-    ) -> Vec<crate::telemetry::CollectedWorktreeTranscript>;
+    ) -> Vec<telemetry::CollectedWorktreeTranscript>;
 }
 
 #[allow(unused_imports)]
-pub use crate::coding_agents::{
+pub use crate::domains::agents::{
     CodingAgentModel, DetectedCodingAgent, detect_coding_agents, list_antigravity_models,
     resolve_antigravity_binary, resolve_claude_binary,
 };
 #[allow(unused_imports)]
+pub use crate::domains::projects::{PackageManager, detect_package_manager};
+#[allow(unused_imports)]
+pub use crate::domains::pull_requests::CreatePrOutcome;
+#[allow(unused_imports)]
 pub use crate::exit_envelope::{AgentExitEnvelope, YesNo, parse_exit_envelope};
-#[allow(unused_imports)]
-pub use crate::github_mcp::CreatePrOutcome;
-#[allow(unused_imports)]
-pub use crate::techs::{PackageManager, detect_package_manager};
 #[allow(unused_imports)]
 pub use antigravity::run_antigravity_step_with_binary;
 #[allow(unused_imports)]
@@ -391,7 +391,12 @@ pub(crate) mod test_fixtures {
         TaskAgentTerminalEvent, TaskPrUpdatedEvent, TaskStepLogEvent, TaskStepUpdatedEvent,
         TerminalSpawner, WorkflowEventSink, WorkflowMcpBridge, WorkflowRepo, WorkflowRunner,
     };
-    use crate::{db, github_mcp, workflow_spec};
+    use crate::domains::issues;
+    use crate::domains::projects::add_project;
+    use crate::domains::pull_requests as github_mcp;
+    use crate::domains::tasks::{self, NewTask, create_task};
+    use crate::domains::telemetry;
+    use crate::domains::workflows as workflow_spec;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex, mpsc};
@@ -399,7 +404,7 @@ pub(crate) mod test_fixtures {
     pub(crate) struct FakeEventSink {
         pub(crate) step_updated: Mutex<Vec<TaskStepUpdatedEvent>>,
         pub(crate) step_logs: Mutex<Vec<TaskStepLogEvent>>,
-        pub(crate) telemetry_updated: Mutex<Vec<db::StepTelemetry>>,
+        pub(crate) telemetry_updated: Mutex<Vec<telemetry::StepTelemetry>>,
         pub(crate) pr_updated: Mutex<Vec<TaskPrUpdatedEvent>>,
         pub(crate) agent_terminals: Mutex<Vec<TaskAgentTerminalEvent>>,
     }
@@ -425,7 +430,7 @@ pub(crate) mod test_fixtures {
             self.step_logs.lock().unwrap().push(event);
         }
 
-        fn emit_telemetry_updated(&self, telemetry: db::StepTelemetry) {
+        fn emit_telemetry_updated(&self, telemetry: telemetry::StepTelemetry) {
             self.telemetry_updated.lock().unwrap().push(telemetry);
         }
 
@@ -604,8 +609,7 @@ pub(crate) mod test_fixtures {
         pub(crate) pr_metadata_result: Mutex<Result<github_mcp::GithubPullRequestMetadata, String>>,
         pub(crate) update_pr_body_result: Mutex<Result<String, String>>,
         pub(crate) slack_result: Mutex<Result<(String, String), String>>,
-        pub(crate) issue_update_result:
-            Mutex<Result<crate::issue_update::IssueUpdateOutcome, String>>,
+        pub(crate) issue_update_result: Mutex<Result<issues::IssueUpdateOutcome, String>>,
         pub(crate) github_calls: Mutex<Vec<(i64, String, serde_json::Value)>>,
         pub(crate) create_pr_calls: Mutex<Vec<(String, String)>>,
         pub(crate) update_pr_body_calls: Mutex<Vec<RecordedUpdatePrBodyCall>>,
@@ -634,7 +638,7 @@ pub(crate) mod test_fixtures {
                     "https://github.com/acme/web/pull/100".to_string()
                 )),
                 slack_result: Mutex::new(Ok(("Acme".to_string(), "ok".to_string()))),
-                issue_update_result: Mutex::new(Ok(crate::issue_update::IssueUpdateOutcome {
+                issue_update_result: Mutex::new(Ok(issues::IssueUpdateOutcome {
                     provider: "jira".to_string(),
                     issue_key: "#101".to_string(),
                     status: "In Progress".to_string(),
@@ -732,7 +736,7 @@ pub(crate) mod test_fixtures {
             issue_url: Option<&str>,
             target_status: &str,
             assign_to_me: bool,
-        ) -> Result<crate::issue_update::IssueUpdateOutcome, String> {
+        ) -> Result<issues::IssueUpdateOutcome, String> {
             self.issue_update_calls
                 .lock()
                 .unwrap()
@@ -764,7 +768,7 @@ pub(crate) mod test_fixtures {
             _step_key: &str,
             _worktree_path: &str,
             _since: std::time::SystemTime,
-        ) -> Vec<crate::telemetry::CollectedWorktreeTranscript> {
+        ) -> Vec<telemetry::CollectedWorktreeTranscript> {
             Vec::new()
         }
     }
@@ -781,7 +785,7 @@ pub(crate) mod test_fixtures {
 
     pub(crate) fn build_test_runner_harness() -> TestRunnerHarness {
         let conn_raw = rusqlite::Connection::open_in_memory().unwrap();
-        db::init_schema(&conn_raw).unwrap();
+        crate::db::init_schema(&conn_raw).unwrap();
         let conn = Arc::new(Mutex::new(conn_raw));
         let repo: Arc<dyn WorkflowRepo> = Arc::new(SqliteWorkflowRepo::new(Arc::clone(&conn)));
         let events = Arc::new(FakeEventSink::new());
@@ -823,8 +827,8 @@ pub(crate) mod test_fixtures {
         }
     }
 
-    pub(crate) fn make_test_task() -> db::Task {
-        db::Task {
+    pub(crate) fn make_test_task() -> tasks::Task {
+        tasks::Task {
             id: 42,
             project_id: 7,
             project_name: "klingkrunk".to_string(),
@@ -872,7 +876,7 @@ pub(crate) mod test_fixtures {
         }
     }
 
-    pub(crate) fn seed_setup_test_task(conn: &rusqlite::Connection) -> db::Task {
+    pub(crate) fn seed_setup_test_task(conn: &rusqlite::Connection) -> tasks::Task {
         let dir = crate::test_support::tempdir().unwrap();
         seed_setup_test_task_with_path(conn, dir.path().to_str().unwrap())
     }
@@ -880,11 +884,11 @@ pub(crate) mod test_fixtures {
     pub(crate) fn seed_setup_test_task_with_path(
         conn: &rusqlite::Connection,
         path: &str,
-    ) -> db::Task {
-        let proj = db::add_project(conn, path).unwrap();
-        db::create_task(
+    ) -> tasks::Task {
+        let proj = add_project(conn, path).unwrap();
+        create_task(
             conn,
-            &db::NewTask {
+            &NewTask {
                 project_id: proj.id,
                 issue_provider: "github",
                 issue_repo: Some("acme/web"),
@@ -912,8 +916,8 @@ pub(crate) mod test_fixtures {
         status: &str,
         subtitle: Option<&str>,
         config_json: Option<String>,
-    ) -> db::TaskStep {
-        db::TaskStep {
+    ) -> tasks::TaskStep {
+        tasks::TaskStep {
             id,
             task_id: 1,
             step_key: step_key.to_string(),

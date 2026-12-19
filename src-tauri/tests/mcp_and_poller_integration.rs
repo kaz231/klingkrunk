@@ -2,39 +2,41 @@ use http::{Request, Response, StatusCode};
 use http_body_util::{BodyExt, Full};
 use hyper::body::Bytes;
 use hyper_util::rt::TokioIo;
-use klingkrunk_app_lib::atlassian_mcp::{
+use klingkrunk_app_lib::db::init_schema;
+use klingkrunk_app_lib::domains::connectors::atlassian::{
     AtlassianEndpoints, AtlassianOAuthExchangeParams, CreateAtlassianIssueParams,
     complete_atlassian_oauth_with_endpoints, create_atlassian_issue_with_endpoints,
     discover_oauth_metadata_with_endpoints, get_atlassian_issue_with_endpoints,
     list_atlassian_issue_types_with_endpoints, list_atlassian_projects_with_endpoints,
     register_atlassian_client_with_endpoints, search_atlassian_issues_with_endpoints,
 };
-use klingkrunk_app_lib::db::{
-    ConnectorRecord, NewTask, add_project, create_task, get_connector, get_pr_status, init_schema,
-    set_project_github_connector, set_project_slack_connector, update_task_pr_url,
-    upsert_connector,
-};
-use klingkrunk_app_lib::github_mcp::{
-    CreatePullRequestParams, GITHUB_CREDENTIALS_EXPIRED_EVENT, GithubCredentialsExpiredPayload,
-    GithubEndpoints, GithubEventSink, GithubIssueSearchParams,
-    call_project_github_tool_with_endpoints_and_sink, find_or_create_pull_request_with_endpoints,
+use klingkrunk_app_lib::domains::connectors::github::{
+    GITHUB_CREDENTIALS_EXPIRED_EVENT, GithubCredentialsExpiredPayload, GithubEndpoints,
+    GithubEventSink, GithubIssueSearchParams, call_project_github_tool_with_endpoints_and_sink,
     is_github_credentials_expired_error, poll_github_device_flow_with_endpoints,
     search_github_issues_with_endpoints_and_sink, start_github_device_flow_with_endpoints,
 };
-use klingkrunk_app_lib::mcp_client::{HttpFallbackTransport, HttpResponseData};
-use klingkrunk_app_lib::oauth_callback::{
-    DEFAULT_STREAM_READ_TIMEOUT, OAuthCallbackCopy, bind_loopback_listener,
-    wait_for_oauth_callback_with_accept, wait_for_oauth_callback_with_read_timeout,
+use klingkrunk_app_lib::domains::connectors::mcp::{
+    DEFAULT_STREAM_READ_TIMEOUT, HttpFallbackTransport, HttpResponseData, OAuthCallbackCopy,
+    bind_loopback_listener, wait_for_oauth_callback_with_accept,
+    wait_for_oauth_callback_with_read_timeout,
 };
-use klingkrunk_app_lib::pr_poller::{
-    GithubApiConfig, PrNotificationSink, PrPollStatusPayload, PrPollerState, PrUpdatedPayload,
-    SqlitePrPollerRepo, poll_cycle_with_stagger, squash_merge_task_pr,
-};
-use klingkrunk_app_lib::slack_mcp::{
+use klingkrunk_app_lib::domains::connectors::slack::{
     DEFAULT_CALLBACK_PORT, SlackEndpoints, SlackOAuthExchangeParams, build_slack_authorize_url,
     complete_slack_oauth_with_endpoints, resolve_callback_port_from,
     send_slack_message_with_endpoints,
 };
+use klingkrunk_app_lib::domains::connectors::{ConnectorRecord, get_connector, upsert_connector};
+use klingkrunk_app_lib::domains::projects::{
+    add_project, set_project_github_connector, set_project_slack_connector,
+};
+use klingkrunk_app_lib::domains::pull_requests::{
+    CreatePullRequestParams, GithubApiConfig, PrNotificationSink, PrPollStatusPayload,
+    PrPollerState, PrUpdatedPayload, SqlitePrPollerRepo,
+    find_or_create_pull_request_with_endpoints, get_pr_status, poll_cycle_with_stagger,
+    squash_merge_task_pr,
+};
+use klingkrunk_app_lib::domains::tasks::{NewTask, create_task, update_task_pr_url};
 use rusqlite::Connection;
 use serde_json::{Value, json};
 use std::collections::{HashMap, VecDeque};
@@ -2209,9 +2211,9 @@ async fn pr_poller_full_state_machine_rate_limits_and_squash_merge() {
     let conn = Connection::open_in_memory().unwrap();
     init_schema(&conn).unwrap();
     let proj = add_project(&conn, repo_dir.to_str().unwrap()).unwrap();
-    klingkrunk_app_lib::db::upsert_connector(
+    klingkrunk_app_lib::domains::connectors::upsert_connector(
         &conn,
-        &klingkrunk_app_lib::db::ConnectorRecord {
+        &klingkrunk_app_lib::domains::connectors::ConnectorRecord {
             id: "gh-poller-1".to_string(),
             provider: "github".to_string(),
             endpoint: "https://api.githubcopilot.com/mcp/".to_string(),
@@ -2437,12 +2439,14 @@ async fn pr_poller_full_state_machine_rate_limits_and_squash_merge() {
 
 #[tokio::test]
 async fn pr_poller_review_sub_workflow_detection_304_and_deduplication() {
-    use klingkrunk_app_lib::db::{try_insert_pr_review_step, upsert_task_step_with_config};
-    use klingkrunk_app_lib::workflow_runner::review_step_key;
-    use klingkrunk_app_lib::workflow_spec::{
+    use klingkrunk_app_lib::domains::tasks::{
+        try_insert_pr_review_step, upsert_task_step_with_config,
+    };
+    use klingkrunk_app_lib::domains::workflows::{
         CreatePullRequestStepConfig, PrReviewStepConfig, REVIEW_TYPE_COMMENTS,
         REVIEW_TYPE_REQUEST_CHANGES, WorkflowStepInput,
     };
+    use klingkrunk_app_lib::workflow_runner::review_step_key;
 
     #[derive(Clone, Copy, PartialEq, Eq, Debug)]
     enum Phase {
@@ -2627,9 +2631,9 @@ async fn pr_poller_review_sub_workflow_detection_304_and_deduplication() {
     let conn = Connection::open_in_memory().unwrap();
     init_schema(&conn).unwrap();
     let proj = add_project(&conn, repo_dir.to_str().unwrap()).unwrap();
-    klingkrunk_app_lib::db::upsert_connector(
+    klingkrunk_app_lib::domains::connectors::upsert_connector(
         &conn,
-        &klingkrunk_app_lib::db::ConnectorRecord {
+        &klingkrunk_app_lib::domains::connectors::ConnectorRecord {
             id: "gh-poller-rev".to_string(),
             provider: "github".to_string(),
             endpoint: "https://api.githubcopilot.com/mcp/".to_string(),
@@ -3106,7 +3110,7 @@ async fn github_mcp_and_poller_emit_credentials_expired_on_refresh_and_401_witho
     );
 
     // 6. Squash merge HTTP 401 preserves HTTP 401 even for generic JSON messages
-    let merge_err = klingkrunk_app_lib::pr_poller::squash_merge_task_pr(
+    let merge_err = klingkrunk_app_lib::domains::pull_requests::squash_merge_task_pr(
         &repo, &http, &config, &poller, task.id,
     )
     .await
@@ -3244,9 +3248,9 @@ async fn pr_poller_memory_cache_serves_get_task_pr_details_falls_back_on_refresh
     init_schema(&conn).unwrap();
     let proj = add_project(&conn, repo_dir.to_str().unwrap()).unwrap();
     let base = server.base_url();
-    klingkrunk_app_lib::db::upsert_connector(
+    klingkrunk_app_lib::domains::connectors::upsert_connector(
         &conn,
-        &klingkrunk_app_lib::db::ConnectorRecord {
+        &klingkrunk_app_lib::domains::connectors::ConnectorRecord {
             id: "gh-cache-1".to_string(),
             provider: "github".to_string(),
             endpoint: format!("{base}/mcp"),
@@ -3326,35 +3330,37 @@ async fn pr_poller_memory_cache_serves_get_task_pr_details_falls_back_on_refresh
     assert_eq!(*mcp_calls.lock().unwrap(), 0);
 
     // 2. get_or_fetch_task_pr_details_with_cache (force_refresh=false) serves from memory with 0 MCP calls
-    let cached = klingkrunk_app_lib::github_mcp::get_or_fetch_task_pr_details_with_cache(
-        &http,
-        &conn_mutex,
-        &poller,
-        proj.id,
-        pr_url,
-        false,
-        &endpoints,
-        None,
-    )
-    .await
-    .unwrap();
+    let cached =
+        klingkrunk_app_lib::domains::pull_requests::get_or_fetch_task_pr_details_with_cache(
+            &http,
+            &conn_mutex,
+            &poller,
+            proj.id,
+            pr_url,
+            false,
+            &endpoints,
+            None,
+        )
+        .await
+        .unwrap();
     assert_eq!(cached.title, "Polled PR 88");
     assert_eq!(cached.comments_count, 3);
     assert_eq!(*mcp_calls.lock().unwrap(), 0);
 
     // 3. Manual force_refresh=true fetches fresh MCP details and updates memory cache
-    let refreshed = klingkrunk_app_lib::github_mcp::get_or_fetch_task_pr_details_with_cache(
-        &http,
-        &conn_mutex,
-        &poller,
-        proj.id,
-        pr_url,
-        true,
-        &endpoints,
-        None,
-    )
-    .await
-    .unwrap();
+    let refreshed =
+        klingkrunk_app_lib::domains::pull_requests::get_or_fetch_task_pr_details_with_cache(
+            &http,
+            &conn_mutex,
+            &poller,
+            proj.id,
+            pr_url,
+            true,
+            &endpoints,
+            None,
+        )
+        .await
+        .unwrap();
     assert_eq!(refreshed.title, "Refreshed MCP PR 88");
     assert_eq!(refreshed.resolved_comments_count, Some(1));
     assert_eq!(refreshed.review_threads_count, Some(1));
@@ -3382,14 +3388,14 @@ async fn pr_poller_memory_cache_serves_get_task_pr_details_falls_back_on_refresh
 
 #[tokio::test]
 async fn poller_triggers_conflict_sub_workflow_once_per_head_sha_with_mergeability_check() {
-    use klingkrunk_app_lib::db::{get_task_step, upsert_task_step_with_config};
-    use klingkrunk_app_lib::git;
-    use klingkrunk_app_lib::workflow_runner::{
-        ReviewExecutionQueue, SqliteWorkflowRepo, StepLogFlusher, WorkflowRunner,
-    };
-    use klingkrunk_app_lib::workflow_spec::{
+    use klingkrunk_app_lib::domains::git;
+    use klingkrunk_app_lib::domains::tasks::{get_task_step, upsert_task_step_with_config};
+    use klingkrunk_app_lib::domains::workflows::{
         CreatePullRequestStepConfig, PrConflictStepConfig, STEP_TYPE_MERGEABILITY_CHECK,
         STEP_TYPE_PR_CONFLICT, WorkflowStepInput,
+    };
+    use klingkrunk_app_lib::workflow_runner::{
+        ReviewExecutionQueue, SqliteWorkflowRepo, StepLogFlusher, WorkflowRunner,
     };
 
     let tmp = tempdir().unwrap();
@@ -3546,7 +3552,11 @@ async fn poller_triggers_conflict_sub_workflow_once_per_head_sha_with_mergeabili
         fn emit_step_updated(&self, _e: klingkrunk_app_lib::workflow_runner::TaskStepUpdatedEvent) {
         }
         fn emit_step_log(&self, _e: klingkrunk_app_lib::workflow_runner::TaskStepLogEvent) {}
-        fn emit_telemetry_updated(&self, _t: klingkrunk_app_lib::db::StepTelemetry) {}
+        fn emit_telemetry_updated(
+            &self,
+            _t: klingkrunk_app_lib::domains::telemetry::StepTelemetry,
+        ) {
+        }
         fn emit_task_pr_updated(
             &self,
             _e: klingkrunk_app_lib::workflow_runner::TaskPrUpdatedEvent,
@@ -3613,7 +3623,7 @@ async fn poller_triggers_conflict_sub_workflow_once_per_head_sha_with_mergeabili
             _t: &str,
             _body: &str,
             _d: bool,
-        ) -> Result<klingkrunk_app_lib::github_mcp::CreatePrOutcome, String> {
+        ) -> Result<klingkrunk_app_lib::domains::pull_requests::CreatePrOutcome, String> {
             Err("unused".into())
         }
         fn get_pull_request_metadata(
@@ -3622,7 +3632,8 @@ async fn poller_triggers_conflict_sub_workflow_once_per_head_sha_with_mergeabili
             _o: &str,
             _r: &str,
             _n: u64,
-        ) -> Result<klingkrunk_app_lib::github_mcp::GithubPullRequestMetadata, String> {
+        ) -> Result<klingkrunk_app_lib::domains::pull_requests::GithubPullRequestMetadata, String>
+        {
             Err("unused".into())
         }
         fn update_pull_request_body(
@@ -3651,7 +3662,7 @@ async fn poller_triggers_conflict_sub_workflow_once_per_head_sha_with_mergeabili
             _u: Option<&str>,
             _t: &str,
             _a: bool,
-        ) -> Result<klingkrunk_app_lib::issue_update::IssueUpdateOutcome, String> {
+        ) -> Result<klingkrunk_app_lib::domains::issues::IssueUpdateOutcome, String> {
             Err("unused".into())
         }
     }
@@ -3666,7 +3677,7 @@ async fn poller_triggers_conflict_sub_workflow_once_per_head_sha_with_mergeabili
             _s: &str,
             _w: &str,
             _since: SystemTime,
-        ) -> Vec<klingkrunk_app_lib::telemetry::CollectedWorktreeTranscript> {
+        ) -> Vec<klingkrunk_app_lib::domains::telemetry::CollectedWorktreeTranscript> {
             Vec::new()
         }
     }
@@ -3834,24 +3845,27 @@ async fn poller_triggers_conflict_sub_workflow_once_per_head_sha_with_mergeabili
 
 #[tokio::test]
 async fn poller_triggers_merged_sub_workflow_once_and_executes_steps() {
-    use klingkrunk_app_lib::db::{
-        ConnectorRecord, NewTask, SlackNotificationConfig, WorkflowStepInput, add_project,
-        create_task, get_task_step, init_schema, list_task_steps, set_project_github_connector,
-        update_task_pr_url, upsert_connector, upsert_task_step_with_config,
-    };
-    use klingkrunk_app_lib::pr_poller::{
+    use klingkrunk_app_lib::db::init_schema;
+    use klingkrunk_app_lib::domains::connectors::{ConnectorRecord, upsert_connector};
+    use klingkrunk_app_lib::domains::projects::{add_project, set_project_github_connector};
+    use klingkrunk_app_lib::domains::pull_requests::{
         GithubApiConfig, PrNotificationSink, PrPollStatusPayload, PrPollerState, PrUpdatedPayload,
         SqlitePrPollerRepo, poll_cycle_with_stagger,
+    };
+    use klingkrunk_app_lib::domains::tasks::{
+        NewTask, create_task, get_task_step, list_task_steps, update_task_pr_url,
+        upsert_task_step_with_config,
+    };
+    use klingkrunk_app_lib::domains::workflows::{
+        CreatePullRequestStepConfig, IssueUpdateConfig, PrMergedStepConfig, STEP_TYPE_ISSUE_UPDATE,
+        STEP_TYPE_PR_MERGED, STEP_TYPE_SLACK_NOTIFICATION, SlackNotificationConfig,
+        WorkflowStepInput,
     };
     use klingkrunk_app_lib::workflow_runner::{
         ClaudeHooksPreparer, LlmCompleter, PrRefreshTrigger, ReviewExecutionQueue,
         SqliteWorkflowRepo, StepLogFlusher, TaskAgentTerminalEvent, TaskPrUpdatedEvent,
         TaskStepLogEvent, TaskStepUpdatedEvent, TerminalSpawner, WorkflowEventSink,
         WorkflowMcpBridge, WorkflowRunner,
-    };
-    use klingkrunk_app_lib::workflow_spec::{
-        CreatePullRequestStepConfig, IssueUpdateConfig, PrMergedStepConfig, STEP_TYPE_ISSUE_UPDATE,
-        STEP_TYPE_PR_MERGED, STEP_TYPE_SLACK_NOTIFICATION,
     };
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -4015,7 +4029,11 @@ async fn poller_triggers_merged_sub_workflow_once_and_executes_steps() {
         fn emit_step_log(&self, _e: TaskStepLogEvent) {}
         fn emit_agent_terminal(&self, _e: TaskAgentTerminalEvent) {}
         fn emit_task_pr_updated(&self, _e: TaskPrUpdatedEvent) {}
-        fn emit_telemetry_updated(&self, _t: klingkrunk_app_lib::db::StepTelemetry) {}
+        fn emit_telemetry_updated(
+            &self,
+            _t: klingkrunk_app_lib::domains::telemetry::StepTelemetry,
+        ) {
+        }
     }
     struct NoopTerm;
     impl TerminalSpawner for NoopTerm {
@@ -4089,7 +4107,8 @@ async fn poller_triggers_merged_sub_workflow_once_and_executes_steps() {
             _o: &str,
             _r: &str,
             _n: u64,
-        ) -> Result<klingkrunk_app_lib::github_mcp::GithubPullRequestMetadata, String> {
+        ) -> Result<klingkrunk_app_lib::domains::pull_requests::GithubPullRequestMetadata, String>
+        {
             Err("unused".to_string())
         }
         fn update_pull_request_body(
@@ -4122,12 +4141,12 @@ async fn poller_triggers_merged_sub_workflow_once_and_executes_steps() {
             _iu: Option<&str>,
             target_status: &str,
             _a: bool,
-        ) -> Result<klingkrunk_app_lib::issue_update::IssueUpdateOutcome, String> {
+        ) -> Result<klingkrunk_app_lib::domains::issues::IssueUpdateOutcome, String> {
             self.issue_updates
                 .lock()
                 .unwrap()
                 .push(format!("{issue_key}:{target_status}"));
-            Ok(klingkrunk_app_lib::issue_update::IssueUpdateOutcome {
+            Ok(klingkrunk_app_lib::domains::issues::IssueUpdateOutcome {
                 provider: "github".to_string(),
                 issue_key: issue_key.to_string(),
                 status: target_status.to_string(),
@@ -4147,7 +4166,7 @@ async fn poller_triggers_merged_sub_workflow_once_and_executes_steps() {
             _s: &str,
             _w: &str,
             _si: std::time::SystemTime,
-        ) -> Vec<klingkrunk_app_lib::telemetry::CollectedWorktreeTranscript> {
+        ) -> Vec<klingkrunk_app_lib::domains::telemetry::CollectedWorktreeTranscript> {
             Vec::new()
         }
     }
