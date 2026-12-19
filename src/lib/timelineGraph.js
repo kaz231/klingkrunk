@@ -5,9 +5,11 @@ import {
   STEP_TYPE_FAILURE_SUB_WORKFLOW,
 } from "./timeline.js";
 
+export const START_NODE_ID = "task_start";
 export const ARCHIVE_NODE_ID = "archive_step";
 
 export const TIMELINE_NODE_TYPE = Object.freeze({
+  START: "task_start",
   STEP: "timeline_step",
   SLACK_NOTIFICATION: "slack_notification",
   ISSUE_UPDATE: "issue_update",
@@ -58,6 +60,8 @@ export const TIMELINE_EDGE_MARKER = Object.freeze({
  * @typedef {{
  *   mainX: number,
  *   startY: number,
+ *   startWidth: number,
+ *   startHeight: number,
  *   stepWidth: number,
  *   stepHeight: number,
  *   prStepExtraHeight: number,
@@ -79,6 +83,8 @@ export const TIMELINE_EDGE_MARKER = Object.freeze({
 export const TIMELINE_GRAPH_LAYOUT = Object.freeze({
   mainX: 0,
   startY: 0,
+  startWidth: 360,
+  startHeight: 88,
   stepWidth: 360,
   stepHeight: 120,
   prStepExtraHeight: 0,
@@ -99,6 +105,8 @@ export const TIMELINE_GRAPH_LAYOUT = Object.freeze({
 export const TIMELINE_FLOW_LAYOUT = Object.freeze({
   mainX: 0,
   startY: 0,
+  startWidth: 540,
+  startHeight: 96,
   stepWidth: 540,
   stepHeight: 148,
   prStepExtraHeight: 96,
@@ -147,6 +155,16 @@ function normalizeLayoutConfig(overrides) {
   return {
     mainX: finiteNumberOr(overrides.mainX, TIMELINE_GRAPH_LAYOUT.mainX),
     startY: finiteNumberOr(overrides.startY, TIMELINE_GRAPH_LAYOUT.startY),
+    startWidth: finiteNumberOr(
+      overrides.startWidth,
+      TIMELINE_GRAPH_LAYOUT.startWidth,
+      { min: 1 },
+    ),
+    startHeight: finiteNumberOr(
+      overrides.startHeight,
+      TIMELINE_GRAPH_LAYOUT.startHeight,
+      { min: 1 },
+    ),
     stepWidth: finiteNumberOr(
       overrides.stepWidth,
       TIMELINE_GRAPH_LAYOUT.stepWidth,
@@ -1124,6 +1142,33 @@ export function layoutTimelineGraph(model, options = {}) {
   let nextMergedBranchIndex = 0;
   let nextActionFailureBranchIndex = 0;
   let nextManualBranchIndex = 0;
+
+  if (isRecord(task)) {
+    const startNodeId = reserveNodeId(START_NODE_ID, START_NODE_ID, usedIds);
+    const issueKey =
+      typeof task.issue_key === "string" ? task.issue_key.trim() : "";
+    const issueSummary =
+      typeof task.issue_summary === "string" ? task.issue_summary.trim() : "";
+    const issueProvider =
+      typeof task.issue_provider === "string" ? task.issue_provider.trim() : "";
+
+    nodes.push({
+      id: startNodeId,
+      type: TIMELINE_NODE_TYPE.START,
+      position: { x: layout.mainX, y: currentY },
+      width: layout.startWidth,
+      height: layout.startHeight,
+      data: {
+        task,
+        issueKey,
+        issueSummary,
+        issueProvider,
+      },
+    });
+
+    prevMainNodeId = startNodeId;
+    currentY += layout.startHeight + layout.verticalGap;
+  }
 
   for (let i = 0; i < timelineSteps.length; i += 1) {
     const step = timelineSteps[i];

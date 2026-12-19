@@ -24,6 +24,7 @@
   import TimelineReviewEntryNode from "./task/TimelineReviewEntryNode.svelte";
   import TimelineReviewStepNode from "./task/TimelineReviewStepNode.svelte";
   import TimelineSlackNode from "./task/TimelineSlackNode.svelte";
+  import TimelineStartNode from "./task/TimelineStartNode.svelte";
   import TimelineStepCard from "./task/TimelineStepCard.svelte";
   import TriggerManualSubWorkflowDialog from "./task/TriggerManualSubWorkflowDialog.svelte";
   import {
@@ -34,6 +35,7 @@
   } from "./timelineGraph.js";
 
   const NODE_TYPES = {
+    [TIMELINE_NODE_TYPE.START]: TimelineStartNode,
     [TIMELINE_NODE_TYPE.STEP]: TimelineStepCard,
     [TIMELINE_NODE_TYPE.SLACK_NOTIFICATION]: TimelineSlackNode,
     [TIMELINE_NODE_TYPE.ISSUE_UPDATE]: TimelineIssueUpdateNode,
@@ -78,11 +80,13 @@
     telemetryByStep = {},
     pendingApprovalsByRunId = {},
     selectedStepKey = null,
+    isTaskSelected = false,
     now = Date.now(),
     rerunningSetup = false,
     prDetails = null,
     prLoading = false,
     prError = null,
+    onSelectTask,
     onSelectStep,
     onReviewStep,
     onResumeSession,
@@ -181,6 +185,9 @@
     get selectedStepKey() {
       return selectedStepKey;
     },
+    get isTaskSelected() {
+      return isTaskSelected;
+    },
     get isArchived() {
       return model.isArchived;
     },
@@ -201,6 +208,9 @@
     },
     get archiving() {
       return archiving;
+    },
+    get onSelectTask() {
+      return onSelectTask;
     },
     get onSelectStep() {
       return onSelectStep;
@@ -320,7 +330,7 @@
         edgeTypes={EDGE_TYPES}
         fitView
         fitViewOptions={FIT_VIEW_OPTIONS}
-        minZoom={0.15}
+        minZoom={0.1}
         maxZoom={1.75}
         nodesDraggable={false}
         nodesConnectable={false}

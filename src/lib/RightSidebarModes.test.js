@@ -57,11 +57,29 @@ describe("RightSidebar 4-mode coverage", () => {
         issue_provider: "jira",
         issue_key: "SF-9",
         issue_description: "",
+        issue_url: "",
       },
       onClose,
     });
     expect(screen.getByText("Jira Issue · SF-9")).toBeTruthy();
     expect(screen.getByText(/No description cached/)).toBeTruthy();
+    expect(screen.queryByRole("link", { name: /Open/ })).toBeNull();
+
+    await rerender({
+      open: true,
+      mode: "jira",
+      task: {
+        ...baseTask,
+        issue_provider: "jira",
+        issue_key: "SF-10",
+        issue_description: null,
+        issue_url: "javascript:alert(1)",
+      },
+      onClose,
+    });
+    expect(screen.getByText("Jira Issue · SF-10")).toBeTruthy();
+    expect(screen.getByText(/No description cached/)).toBeTruthy();
+    expect(screen.queryByRole("link", { name: /Open/ })).toBeNull();
   });
 
   it("renders pr mode states: loading, error, details (checks/reviews/comments), refresh, and fallback pr_url", async () => {

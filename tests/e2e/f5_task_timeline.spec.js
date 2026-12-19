@@ -71,7 +71,7 @@ test.describe("Tier 1 — F5 Task Execution Timeline Core Flows", () => {
     await expect(app.timeline.flowCanvas).toBeVisible();
     await expect(app.timeline.flowBackground).toBeVisible();
     await expect(app.timeline.controls).toBeVisible();
-    await expect(app.timeline.flowEdges).toHaveCount(3);
+    await expect(app.timeline.flowEdges).toHaveCount(4);
 
     // Subtle dots background uses design system token (--ui-border-default = #334155 -> rgb(51, 65, 85))
     const dotPattern = app.timeline.flowBackground.locator(
@@ -79,15 +79,19 @@ test.describe("Tier 1 — F5 Task Execution Timeline Core Flows", () => {
     );
     await expect(dotPattern).toHaveCSS("fill", "rgb(51, 65, 85)");
 
-    // Vertical top-to-bottom layout on main spine
+    // Vertical top-to-bottom layout on main spine starting at input task start node
+    const startBox = await app.timeline.startNode.boundingBox();
     const step0Box = await app.timeline.steps.nth(0).boundingBox();
     const step1Box = await app.timeline.steps.nth(1).boundingBox();
     const step2Box = await app.timeline.steps.nth(2).boundingBox();
+    expect(startBox).toBeTruthy();
     expect(step0Box).toBeTruthy();
     expect(step1Box).toBeTruthy();
     expect(step2Box).toBeTruthy();
+    expect(startBox.y).toBeLessThan(step0Box.y);
     expect(step0Box.y).toBeLessThan(step1Box.y);
     expect(step1Box.y).toBeLessThan(step2Box.y);
+    expect(Math.abs(startBox.x - step0Box.x)).toBeLessThan(5);
     expect(Math.abs(step0Box.x - step1Box.x)).toBeLessThan(5);
     expect(Math.abs(step1Box.x - step2Box.x)).toBeLessThan(5);
 
@@ -138,6 +142,110 @@ test.describe("Tier 1 — F5 Task Execution Timeline Core Flows", () => {
     await app.timeline.openStepLogs("Implement ticket");
     await expect(app.drawer.logs.root).toBeVisible();
     await expect(app.drawer.logs.output).toContainText("Updated auth.js");
+  });
+
+  test("T1.1c Start node shows task key, truncates long title, and opens task drawer on click", async ({
+    app,
+  }) => {
+    const longSummary =
+      "Implement a remarkably long authentication redirect safeguard across every callback route without overflowing the start node container";
+    const taskWithDetails = createTask({
+      id: 1,
+      issue_key: "SF-218",
+      issue_summary: longSummary,
+      issue_description: "Detailed task description for start node drawer.",
+      issue_url: "https://acme.atlassian.net/browse/SF-218",
+    });
+    const taskWithoutDetails = createTask({
+      id: 2,
+      issue_key: "SF-219",
+      issue_summary: "Task without cached description or URL",
+      issue_description: "",
+      issue_url: null,
+      worktree_name: "feat-SF-219",
+      worktree_path: "/Users/dev/.sfapp/worktrees/klingkrunk/feat-SF-219",
+    });
+
+    await app.boot(
+      createPopulatedSeed({
+        tasks: [taskWithDetails, taskWithoutDetails],
+        stepsByTask: {
+          1: createTaskSteps(1),
+          2: createTaskSteps(2),
+        },
+      }),
+    );
+
+    await app.sidebar.selectTask("SF-218");
+    await expect(app.timeline.startNode).toBeVisible();
+    await expect(app.timeline.startKey).toHaveText("SF-218");
+    await expect(app.timeline.startSummary).toHaveText(longSummary);
+
+    const summaryMetrics = await app.timeline.startSummary.evaluate((el) => {
+      const style = el.ownerDocument.defaultView.getComputedStyle(el);
+      return {
+        textOverflow: style.textOverflow,
+        overflowX: style.overflowX,
+        whiteSpace: style.whiteSpace,
+        scrollWidth: el.scrollWidth,
+        clientWidth: el.clientWidth,
+      };
+    });
+    expect(summaryMetrics.textOverflow).toBe("ellipsis");
+    expect(summaryMetrics.overflowX).toBe("hidden");
+    expect(summaryMetrics.whiteSpace).toBe("nowrap");
+    expect(summaryMetrics.scrollWidth).toBeGreaterThan(
+      summaryMetrics.clientWidth,
+    );
+
+    await expect(app.timeline.startButton).toHaveAttribute(
+      "aria-pressed",
+      "false",
+    );
+    await expect(app.timeline.startNode).not.toContainText("View task →");
+
+    await app.timeline.openTaskDetails();
+
+    await expect(app.timeline.startButton).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    await expect(app.timeline.startButton).toHaveCSS(
+      "border-top-color",
+      "rgb(14, 165, 233)",
+    );
+
+    const drawer = app.drawer.issue;
+    await expect(drawer.root).toBeVisible();
+    await expect(drawer.root).toContainText("Jira Issue · SF-218");
+    await expect(drawer.root).toContainText(longSummary);
+    await expect(drawer.root).toContainText(
+      "Detailed task description for start node drawer.",
+    );
+    await expect(drawer.link(/Open/)).toHaveAttribute(
+      "href",
+      "https://acme.atlassian.net/browse/SF-218",
+    );
+
+    await drawer.close();
+    await expect(drawer.root).toBeHidden();
+    await expect(app.timeline.startButton).toHaveAttribute(
+      "aria-pressed",
+      "false",
+    );
+
+    // Switch to second task with empty description and missing issue_url
+    await app.sidebar.selectTask("SF-219");
+    await expect(app.timeline.startKey).toHaveText("SF-219");
+
+    await app.timeline.openTaskDetails();
+    await expect(drawer.root).toBeVisible();
+    await expect(drawer.root).toContainText("Jira Issue · SF-219");
+    await expect(drawer.root).toContainText(
+      "Task without cached description or URL",
+    );
+    await expect(drawer.root).toContainText(/No description cached/);
+    await expect(drawer.link(/Open/)).toHaveCount(0);
   });
 
   test("T1.2 Live workflow execution via Tauri events updates status, logs, telemetry, and PR summary", async ({

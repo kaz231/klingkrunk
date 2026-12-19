@@ -630,6 +630,7 @@
           selectedStepKey={SIDEBAR_STEP_MODES.has(rightSidebar?.type)
             ? rightSidebar.stepKey
             : null}
+          isTaskSelected={rightSidebar?.type === RIGHT_SIDEBAR_MODE.JIRA}
           rerunningSetup={tasksStore.rerunningSetup}
           archiving={tasksStore.archivingTaskId === selectedTask.id}
           refreshingIssue={tasksStore.refreshingJira}
@@ -641,6 +642,9 @@
           onOpenProject={openProjectDetail}
           onRefreshIssue={() => tasksStore.handleRefreshTaskIssue(selectedTask)}
           onDelete={() => (taskToDelete = selectedTask)}
+          onSelectTask={() => {
+            rightSidebar = { type: RIGHT_SIDEBAR_MODE.JIRA };
+          }}
           onSelectStep={(step) => {
             rightSidebar = {
               type:
