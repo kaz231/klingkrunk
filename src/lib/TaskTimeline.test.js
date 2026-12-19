@@ -837,7 +837,11 @@ describe("TaskTimeline", () => {
     expect(summaryEl.className).toContain("min-w-0");
 
     const startBtn = within(startNode).getByTestId("timeline-start-button");
-    expect(within(startNode).getByText("View task →")).toBeTruthy();
+    expect(within(startNode).queryByText("View task →")).toBeNull();
+    expect(within(startNode).queryByText("Viewing task")).toBeNull();
+    expect(startBtn.getAttribute("aria-pressed")).toBe("false");
+    expect(startBtn.className).toContain("border-border-subtle");
+    expect(startBtn.className).not.toContain("border-accent-primary");
 
     await fireEvent.click(startBtn);
     expect(onSelectTask).toHaveBeenCalledTimes(1);
@@ -856,6 +860,9 @@ describe("TaskTimeline", () => {
       isTaskSelected: true,
       onSelectTask,
     });
-    expect(within(startNode).getByText("Viewing task")).toBeTruthy();
+    expect(within(startNode).queryByText("Viewing task")).toBeNull();
+    expect(startBtn.getAttribute("aria-pressed")).toBe("true");
+    expect(startBtn.className).toContain("border-accent-primary");
+    expect(startBtn.className).toContain("ring-2");
   });
 });

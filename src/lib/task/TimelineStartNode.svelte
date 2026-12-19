@@ -50,44 +50,37 @@
   <button
     type="button"
     data-testid="timeline-start-button"
+    aria-pressed={isSelected}
     onclick={() => ctx.onSelectTask?.(task)}
-    class="group block w-full cursor-pointer rounded-ui-xl border p-ui-4 text-left transition focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:outline-none {isSelected
-      ? 'border-accent-primary/50 bg-surface-base/90 ring-1 ring-accent-primary/30'
+    class="block w-full cursor-pointer rounded-ui-xl border p-ui-4 text-left transition focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:outline-none {isSelected
+      ? 'border-accent-primary bg-surface-base/95 ring-2 ring-accent-primary/40'
       : 'border-border-subtle bg-surface-subtle hover:border-border-default hover:bg-surface-base/80'}"
   >
-    <div class="flex min-w-0 items-center justify-between gap-ui-2">
-      <div class="flex min-w-0 items-center gap-ui-2">
-        <span
-          class="flex size-ui-7 shrink-0 items-center justify-center rounded-ui-full border border-accent-border bg-surface-canvas text-accent-hover"
-          aria-hidden="true"
-        >
-          {#if isGithub}
-            <GithubIcon class="size-ui-3-5" />
-          {:else}
-            <IssueSpecIcon class="size-ui-3-5" />
-          {/if}
-        </span>
-
-        {#if issueKey}
-          <Badge
-            variant={BADGE_VARIANT.ACCENT}
-            size={BADGE_SIZE.XS}
-            data-testid="timeline-start-key"
-            class="shrink-0 border border-accent-border font-ui-mono"
-          >
-            {issueKey}
-          </Badge>
-        {/if}
-
-        <span class="shrink-0 text-ui-xs font-medium text-text-muted">
-          Input task
-        </span>
-      </div>
-
+    <div class="flex min-w-0 items-center gap-ui-2">
       <span
-        class="shrink-0 text-caption font-medium text-accent-hover opacity-80 transition group-hover:opacity-100"
+        class="flex size-ui-7 shrink-0 items-center justify-center rounded-ui-full border border-accent-border bg-surface-canvas text-accent-hover"
+        aria-hidden="true"
       >
-        {isSelected ? "Viewing task" : "View task →"}
+        {#if isGithub}
+          <GithubIcon class="size-ui-3-5" />
+        {:else}
+          <IssueSpecIcon class="size-ui-3-5" />
+        {/if}
+      </span>
+
+      {#if issueKey}
+        <Badge
+          variant={BADGE_VARIANT.ACCENT}
+          size={BADGE_SIZE.XS}
+          data-testid="timeline-start-key"
+          class="shrink-0 border border-accent-border font-ui-mono"
+        >
+          {issueKey}
+        </Badge>
+      {/if}
+
+      <span class="shrink-0 text-ui-xs font-medium text-text-muted">
+        Input task
       </span>
     </div>
 

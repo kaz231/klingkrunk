@@ -198,7 +198,22 @@ test.describe("Tier 1 — F5 Task Execution Timeline Core Flows", () => {
       summaryMetrics.clientWidth,
     );
 
+    await expect(app.timeline.startButton).toHaveAttribute(
+      "aria-pressed",
+      "false",
+    );
+    await expect(app.timeline.startNode).not.toContainText("View task →");
+
     await app.timeline.openTaskDetails();
+
+    await expect(app.timeline.startButton).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    await expect(app.timeline.startButton).toHaveCSS(
+      "border-top-color",
+      "rgb(14, 165, 233)",
+    );
 
     const drawer = app.drawer.issue;
     await expect(drawer.root).toBeVisible();
@@ -214,6 +229,10 @@ test.describe("Tier 1 — F5 Task Execution Timeline Core Flows", () => {
 
     await drawer.close();
     await expect(drawer.root).toBeHidden();
+    await expect(app.timeline.startButton).toHaveAttribute(
+      "aria-pressed",
+      "false",
+    );
 
     // Switch to second task with empty description and missing issue_url
     await app.sidebar.selectTask("SF-219");
