@@ -8,6 +8,8 @@ import {
   formatGithubRepoUrl,
   formatIssueCreatedToast,
   formatIssueHostingLabel,
+  formatIssueNoChangesToast,
+  formatIssueUpdatedToast,
   GithubIssue,
   ISSUE_HOSTING,
   ISSUE_SOURCE_OPTIONS,
@@ -319,6 +321,43 @@ describe("issueHosting helpers", () => {
         labels: [],
         url: null,
       },
+    });
+  });
+
+  it("formats updated and no-changes toasts for refined issues", () => {
+    expect(
+      formatIssueUpdatedToast({
+        hosting: ISSUE_HOSTING.GITHUB,
+        key: "#42",
+        url: "https://github.com/acme/web/issues/42",
+      }),
+    ).toEqual({
+      message: "Updated GitHub issue #42.",
+      type: "success",
+      inlineLink: {
+        text: "#42",
+        url: "https://github.com/acme/web/issues/42",
+      },
+      persistent: true,
+    });
+
+    expect(
+      formatIssueUpdatedToast({
+        hosting: ISSUE_HOSTING.JIRA,
+        key: "ENG-42",
+        url: "https://acme.atlassian.net/browse/ENG-42",
+      }),
+    ).toEqual({
+      message: "Updated Jira issue ENG-42.",
+      type: "success",
+      linkUrl: "https://acme.atlassian.net/browse/ENG-42",
+      linkLabel: "Open ENG-42",
+      persistent: true,
+    });
+
+    expect(formatIssueNoChangesToast("#42")).toEqual({
+      message: "Issue #42 needs no changes.",
+      type: "success",
     });
   });
 

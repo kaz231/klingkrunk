@@ -10,6 +10,16 @@ import {
 import ProjectIssuesTab from "./ProjectIssuesTab.svelte";
 import { GITHUB_PROJECT_ISSUES_QUERY } from "./projectPageHelpers.js";
 
+if (typeof HTMLDialogElement !== "undefined") {
+  HTMLDialogElement.prototype.showModal ??= function showModal() {
+    this.open = true;
+  };
+  HTMLDialogElement.prototype.close ??= function close() {
+    this.open = false;
+    this.dispatchEvent(new Event("close"));
+  };
+}
+
 const sampleProject = {
   id: 1,
   name: "klingkrunk",
@@ -751,6 +761,222 @@ describe("ProjectIssuesTab.svelte", () => {
     expect(nestedRows.map((r) => r.getAttribute("data-issue-key"))).toEqual([
       "#188",
     ]);
+
+    // Parent issue with sub-tasks hides Refine; standalone, orphan, and sub-task show Refine
+    expect(within(parentRow).queryByTestId("project-issue-refine")).toBeNull();
+    expect(
+      within(topLevelRows[1]).getByTestId("project-issue-refine"),
+    ).toBeTruthy();
+    expect(
+      within(topLevelRows[2]).getByTestId("project-issue-refine"),
+    ).toBeTruthy();
+    expect(
+      within(nestedRows[0]).getByTestId("project-issue-refine"),
+    ).toBeTruthy();
+  });
+
+  it("handles Refine errors (missing matching spec, missing MCP write access, failure) and cancellation", async () => {
+    const detectGithubRepo = vi.fn(async () => ["acme", "klingkrunk"]);
+    const loadGithubIssues = vi.fn(async () => [sampleIssues[0]]);
+    const jiraSpecOnly = [
+      {
+        id: 1,
+        project_id: 1,
+        title: "Jira Only Spec",
+        issue_hosting: "jira",
+        agent_id: "claude",
+      },
+    ];
+
+    const { rerender } = render(ProjectIssuesTab, {
+      props: {
+        project: sampleProject,
+        issueSpecs: jiraSpecOnly,
+        resolvedGithubAccount: sampleAccount,
+        detectGithubRepo,
+        loadGithubIssues,
+      },
+    });
+
+    const refineBtn = await screen.findByTestId("project-issue-refine");
+    await fireEvent.click(refineBtn);
+
+    const noSpecsErr = await screen.findByTestId("refine-issue-no-specs-error");
+    expect(noSpecsErr.textContent).toContain(
+      "No matching GitHub Issue Spec exists for this project",
+    );
+    await fireEvent.click(screen.getByRole("button", { name: "Close" }));
+
+    // Missing Jira MCP write scope disables Refine Issue and shows warning
+    const loadJiraIssues = vi.fn(async () => [
+      {
+        key: "ENG-10",
+        summary: "Jira standalone issue",
+        status: "To Do",
+      },
+    ]);
+    await rerender({
+      project: { ...sampleProject, issue_source: "jira" },
+      issueSpecs: jiraSpecOnly,
+      connectorStatus: { status: "connected", has_jira_write_scope: false },
+      loadJiraIssues,
+    });
+
+    const jiraRefineBtn = await screen.findByTestId("project-issue-refine");
+    await fireEvent.click(jiraRefineBtn);
+    const mcpErr = await screen.findByTestId("refine-issue-mcp-error");
+    expect(mcpErr.textContent).toContain("Jira write permission");
+    expect(
+      screen.getByTestId("refine-issue-submit").hasAttribute("disabled"),
+    ).toBe(true);
+    await fireEvent.click(screen.getByRole("button", { name: "Close" }));
+
+    // With write scope: supports error on failure and cancellation of in-flight refine
+    let rejectRefine;
+    let resolvePendingRefine;
+    const fetchIssueDetails = vi.fn().mockResolvedValue({
+      key: "ENG-10",
+      number: null,
+      repo: null,
+      url: "https://acme.atlassian.net/browse/ENG-10",
+      hosting: "jira",
+      currentTitle: "Jira standalone issue",
+      currentDescription: "Old description",
+    });
+    const runRefineIssue = vi
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise((_, reject) => {
+            rejectRefine = reject;
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolvePendingRefine = resolve;
+          }),
+      );
+    const cancelRefineIssue = vi.fn().mockResolvedValue(true);
+
+    await rerender({
+      project: { ...sampleProject, issue_source: "jira" },
+      issueSpecs: jiraSpecOnly,
+      connectorStatus: { status: "connected", has_jira_write_scope: true },
+      loadJiraIssues,
+      fetchIssueDetails,
+      runRefineIssue,
+      cancelRefineIssue,
+      listenRefineProgress: () => () => {},
+    });
+
+    await fireEvent.click(await screen.findByTestId("project-issue-refine"));
+    await fireEvent.click(screen.getByTestId("refine-issue-submit"));
+    await waitFor(() => expect(runRefineIssue).toHaveBeenCalledTimes(1));
+
+    rejectRefine(new Error("Agent crashed"));
+    const refineErr = await screen.findByTestId("refine-issue-error");
+    expect(refineErr.textContent).toContain("Agent crashed");
+
+    // Retry and cancel in-flight
+    await fireEvent.click(screen.getByTestId("refine-issue-submit"));
+    await waitFor(() => expect(runRefineIssue).toHaveBeenCalledTimes(2));
+    const reqId = runRefineIssue.mock.calls[1][0].requestId;
+
+    await fireEvent.click(screen.getByTestId("refine-issue-cancel"));
+    expect(cancelRefineIssue).toHaveBeenCalledWith(reqId);
+    resolvePendingRefine({
+      needs_refinement: true,
+      title: "Late",
+      description: "Late",
+    });
+    await waitFor(() => {
+      expect(screen.queryByTestId("refine-issue-progress")).toBeNull();
+    });
+  });
+
+  it("refines a standalone issue and routes no-changes vs needs-refinement outcomes", async () => {
+    const detectGithubRepo = vi.fn(async () => ["acme", "klingkrunk"]);
+    const loadGithubIssues = vi.fn(async () => [sampleIssues[0]]);
+    const matchingSpecs = [
+      {
+        id: 7,
+        project_id: 1,
+        title: "GH Feature Spec",
+        issue_hosting: "github",
+        agent_id: "claude",
+      },
+    ];
+    const fetchIssueDetails = vi.fn().mockResolvedValue({
+      key: "#42",
+      number: 42,
+      repo: "acme/klingkrunk",
+      url: "https://github.com/acme/klingkrunk/issues/42",
+      hosting: "github",
+      currentTitle: "Use list_issues for open issues",
+      currentDescription: "Original body",
+    });
+    const runRefineIssue = vi
+      .fn()
+      .mockResolvedValueOnce({
+        needs_refinement: false,
+        title: "Use list_issues for open issues",
+        description: "Original body",
+      })
+      .mockResolvedValueOnce({
+        needs_refinement: true,
+        title: "Refined title",
+        description: "Refined body",
+      });
+    const onRefineNoChanges = vi.fn();
+    const onStartIssueEdit = vi.fn();
+    const cancelRefineIssue = vi.fn().mockResolvedValue(true);
+
+    render(ProjectIssuesTab, {
+      props: {
+        project: sampleProject,
+        issueSpecs: matchingSpecs,
+        resolvedGithubAccount: sampleAccount,
+        detectGithubRepo,
+        loadGithubIssues,
+        fetchIssueDetails,
+        runRefineIssue,
+        cancelRefineIssue,
+        listenRefineProgress: () => () => {},
+        onRefineNoChanges,
+        onStartIssueEdit,
+      },
+    });
+
+    await fireEvent.click(await screen.findByTestId("project-issue-refine"));
+    await fireEvent.click(screen.getByTestId("refine-issue-submit"));
+
+    await waitFor(() => {
+      expect(onRefineNoChanges).toHaveBeenCalledWith(
+        expect.objectContaining({ issueKey: "#42" }),
+      );
+    });
+    expect(onStartIssueEdit).not.toHaveBeenCalled();
+    expect(cancelRefineIssue).not.toHaveBeenCalled();
+
+    await fireEvent.click(screen.getByTestId("project-issue-refine"));
+    await fireEvent.click(screen.getByTestId("refine-issue-submit"));
+
+    await waitFor(() => {
+      expect(onStartIssueEdit).toHaveBeenCalledWith({
+        spec: matchingSpecs[0],
+        editIssue: expect.objectContaining({
+          key: "#42",
+          currentTitle: "Use list_issues for open issues",
+          currentDescription: "Original body",
+        }),
+        refinedDraft: {
+          needs_refinement: true,
+          title: "Refined title",
+          description: "Refined body",
+        },
+      });
+    });
   });
 
   it("shows Run Orchestrator only for issues with subtasks, invokes callback without toggling expand, and renders errors", async () => {

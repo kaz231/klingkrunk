@@ -2855,6 +2855,49 @@ function tauriMockInitScript(initialSeed) {
 
     cancel_issue_draft: () => true,
 
+    refine_issue_draft: (args) => {
+      const currentTitle = String(args?.currentTitle ?? "").trim();
+      const currentDescription = String(args?.currentDescription ?? "");
+      const feedback = String(args?.feedback ?? "").trim();
+      const prevTitle = String(args?.previousDraft?.title ?? "").trim();
+      const prevDesc = String(args?.previousDraft?.description ?? "");
+      if (feedback) {
+        return {
+          needs_refinement: true,
+          title: `${prevTitle || currentTitle} (Updated)`,
+          description: `${prevDesc || currentDescription}\n\n## Feedback Applied\n${feedback}`,
+        };
+      }
+      return {
+        needs_refinement: true,
+        title: `Refined: ${currentTitle}`,
+        description: `## Refined Context\n${currentDescription}\n\n## Codebase Check\n- Aligned with latest implementation`,
+      };
+    },
+
+    update_atlassian_issue_content: (args) => {
+      const key = String(args?.issueKey ?? "").trim();
+      const summary = String(args?.summary ?? "").trim();
+      const description = String(args?.description ?? "");
+      const baseUrl = (
+        state.atlassianStatus?.tenant_url ?? "https://acme.atlassian.net"
+      ).replace(/\/+$/, "");
+      const url = `${baseUrl}/browse/${key}`;
+      const existing = state.jiraIssues.find((i) => i.key === key);
+      if (existing) {
+        existing.summary = summary;
+        existing.description = description;
+      }
+      if (state.jiraIssueDetails[key]) {
+        state.jiraIssueDetails[key] = {
+          ...state.jiraIssueDetails[key],
+          summary,
+          description,
+        };
+      }
+      return { key, summary, url };
+    },
+
     create_atlassian_issue: (args) => {
       const num = state.nextIds.createdIssue++;
       const key = `${args?.projectKey ?? "ENG"}-${num}`;
@@ -2921,6 +2964,39 @@ function tauriMockInitScript(initialSeed) {
         repo: created.repo,
         title: created.title,
         url: created.url,
+      };
+    },
+
+    update_github_issue_content: (args) => {
+      const owner = String(args?.owner ?? "acme").trim();
+      const repoName = String(args?.repo ?? "web").trim();
+      const repo = `${owner}/${repoName}`;
+      const number = Number(args?.issueNumber);
+      const title = String(args?.title ?? "").trim();
+      const body = String(args?.body ?? "");
+      const url = `https://github.com/${repo}/issues/${number}`;
+      const existing = state.githubIssues.find(
+        (i) => i.repo === repo && i.number === number,
+      );
+      if (existing) {
+        existing.summary = title;
+        existing.title = title;
+        existing.description = body;
+      }
+      const detailKey = `${repo}#${number}`;
+      if (state.githubIssueDetails[detailKey]) {
+        state.githubIssueDetails[detailKey] = {
+          ...state.githubIssueDetails[detailKey],
+          summary: title,
+          description: body,
+        };
+      }
+      return {
+        number,
+        key: `#${number}`,
+        repo,
+        title,
+        url,
       };
     },
 

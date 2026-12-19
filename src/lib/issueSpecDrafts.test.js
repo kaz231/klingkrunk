@@ -25,6 +25,7 @@ describe("issueSpecDrafts", () => {
       creating: false,
       errorMsg: "",
       epoch: 0,
+      editIssue: null,
     });
   });
 

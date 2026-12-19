@@ -548,4 +548,128 @@ describe("terminalsStore", () => {
     expect(store.getProjectNewSpecTabs(2)).toEqual([]);
     expect(store.getProjectActiveTabId(2)).toBe(DEFAULT_TAB_ID);
   });
+
+  it("opens, regenerates, discards, and saves refined issue edit tabs without duplicating tabs", async () => {
+    let seq = 0;
+    vi.spyOn(crypto, "randomUUID").mockImplementation(
+      () => `refine-tab-${++seq}`,
+    );
+
+    const refineIssueDraft = vi.fn().mockResolvedValue({
+      needs_refinement: true,
+      title: "Regenerated GH title",
+      description: "Regenerated GH body",
+    });
+    const updateIssueForSpec = vi.fn().mockResolvedValue({
+      hosting: "github",
+      projectId: 1,
+      key: "#42",
+      number: 42,
+      repo: "acme/web",
+      url: "https://github.com/acme/web/issues/42",
+      title: "Final GH title",
+    });
+    const onIssueUpdated = vi.fn();
+
+    const project = { id: 1, issue_source: "github" };
+    const spec = {
+      id: 9,
+      project_id: 1,
+      title: "GH Spec",
+      issue_hosting: "github",
+      split_subtasks: true,
+    };
+    const editIssue = {
+      key: "#42",
+      number: 42,
+      repo: "acme/web",
+      url: "https://github.com/acme/web/issues/42",
+      hosting: "github",
+      currentTitle: "Old GH title",
+      currentDescription: "Old GH body",
+    };
+
+    const store = createTerminalsStore({
+      getProjectById: () => project,
+      onIssueUpdated,
+      deps: {
+        refineIssueDraft,
+        updateIssueForSpec,
+        onIssueDraftProgress: () => () => {},
+      },
+    });
+
+    const tab = store.openProjectRefineIssueTab(project, spec, editIssue, {
+      needs_refinement: true,
+      title: "Initial refined title",
+      description: "Initial refined body",
+    });
+    expect(tab.title).toBe("Refine #42");
+    expect(store.getProjectActiveTabId(1)).toBe("refine-tab-1");
+    expect(store.getIssueTabDraft(tab.id).draftTitle).toBe(
+      "Initial refined title",
+    );
+
+    // Reopening refine for the same issue reuses the existing tab
+    const reopened = store.openProjectRefineIssueTab(project, spec, editIssue, {
+      needs_refinement: true,
+      title: "Second refined title",
+      description: "Second refined body",
+    });
+    expect(reopened.id).toBe(tab.id);
+    expect(store.getProjectIssueTabs(1)).toHaveLength(1);
+    expect(store.getIssueTabDraft(tab.id).draftTitle).toBe(
+      "Second refined title",
+    );
+
+    // Regenerate with feedback calls refineIssueDraft
+    store.updateIssueTabDraft(tab.id, { regenFeedback: "Add edge cases" });
+    await store.generateIssueTabDraft({
+      tabId: tab.id,
+      spec,
+      isRegenerate: true,
+    });
+    expect(refineIssueDraft).toHaveBeenCalledWith(
+      expect.objectContaining({
+        specId: 9,
+        issueKey: "#42",
+        currentTitle: "Old GH title",
+        currentDescription: "Old GH body",
+        previousDraft: {
+          title: "Second refined title",
+          description: "Second refined body",
+        },
+        feedback: "Add edge cases",
+      }),
+    );
+    expect(store.getIssueTabDraft(tab.id).draftTitle).toBe(
+      "Regenerated GH title",
+    );
+    expect(store.getIssueTabDraft(tab.id).regenFeedback).toBe("");
+
+    // Save changes updates existing issue, closes tab, redirects to Issues tab, fires onIssueUpdated
+    store.updateIssueTabDraft(tab.id, { draftTitle: "Final GH title" });
+    await store.approveIssueTabDraft({ tabId: tab.id, spec, project });
+    expect(updateIssueForSpec).toHaveBeenCalledWith({
+      spec,
+      editIssue,
+      title: "Final GH title",
+      description: "Regenerated GH body",
+    });
+    expect(onIssueUpdated).toHaveBeenCalledTimes(1);
+    expect(store.getProjectIssueTabs(1)).toEqual([]);
+    expect(store.getProjectActiveTabId(1)).toBe(PROJECT_ISSUES_TAB_ID);
+
+    // Discard in edit mode closes tab and returns to Issues tab
+    const tab2 = store.openProjectRefineIssueTab(project, spec, editIssue, {
+      needs_refinement: true,
+      title: "Draft 2",
+      description: "Body 2",
+    });
+    store.discardIssueTabDraft(tab2.id);
+    expect(store.getProjectIssueTabs(1)).toEqual([]);
+    expect(store.getProjectActiveTabId(1)).toBe(PROJECT_ISSUES_TAB_ID);
+
+    store.destroy();
+  });
 });

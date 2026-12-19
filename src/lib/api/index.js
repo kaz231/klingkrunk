@@ -49,13 +49,16 @@ export {
   updateIssueSpec,
   deleteIssueSpec,
   generateIssueDraft,
+  refineIssueDraft,
   cancelIssueDraft,
   listAtlassianProjects,
   listAtlassianIssueTypes,
   createAtlassianIssue,
   createAtlassianIssueWithSubtasks,
+  updateAtlassianIssueContent,
   createGithubIssue,
   createGithubIssueWithSubtasks,
+  updateGithubIssueContent,
 } from "./issueSpecs.js";
 
 export { listPersonas, createPersona, updatePersona } from "./personas.js";

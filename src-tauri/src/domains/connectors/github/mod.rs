@@ -12,13 +12,16 @@ pub use auth::{
 };
 pub(crate) use auth::{resolve_project_github_connector, resolve_project_github_token_strict};
 pub use issues::{
-    CreatedGithubIssue, CreatedGithubIssueWithSubtasks, GithubComment, GithubIssueCreateParams,
-    GithubIssueDetail, GithubIssueReadParams, GithubIssueSearchParams, GithubIssueSummary,
-    GithubIssueWithSubtasksCreateParams, create_github_issue_with_endpoints,
+    CreatedGithubIssue, CreatedGithubIssueWithSubtasks, GithubComment,
+    GithubIssueContentUpdateParams, GithubIssueCreateParams, GithubIssueDetail,
+    GithubIssueReadParams, GithubIssueSearchParams, GithubIssueSummary,
+    GithubIssueWithSubtasksCreateParams, UpdatedGithubIssue, create_github_issue_with_endpoints,
     create_github_issue_with_endpoints_and_sink, create_github_issue_with_subtasks_with_endpoints,
     create_github_issue_with_subtasks_with_endpoints_and_sink, get_github_issue_with_endpoints,
     get_github_issue_with_endpoints_and_sink, search_github_issues_with_endpoints,
-    search_github_issues_with_endpoints_and_sink, update_github_issue_with_endpoints_and_sink,
+    search_github_issues_with_endpoints_and_sink, update_github_issue_content_with_endpoints,
+    update_github_issue_content_with_endpoints_and_sink,
+    update_github_issue_with_endpoints_and_sink,
 };
 pub use mcp::{
     ALLOWED_TOOLS, call_project_github_tool_with_conn, call_project_github_tool_with_endpoints,

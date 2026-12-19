@@ -1,13 +1,17 @@
 import { describe, expect, it, vi } from "vitest";
 import { ISSUE_HOSTING } from "../issueHosting.js";
 import {
+  buildRefineIssueDraftParams,
+  createInitialEditDraftState,
   createIssueForSpec,
+  fetchIssueDetailsForRefinement,
   formatPartialSubtaskCreationError,
   getMcpBlockedReason,
   hasActiveIssueSpecWork,
   makeDraftRequestId,
   parseGithubOwnerRepo,
   resolveGithubOwnerRepo,
+  updateIssueForSpec,
   validateDraftForApproval,
 } from "./specRunner.js";
 
@@ -329,6 +333,234 @@ describe("specRunner helpers", () => {
         draftTitle: "Main",
         draftSubtasks: [{ title: "OK", description: "" }],
       }),
+    ).toBeNull();
+
+    expect(
+      validateDraftForApproval({
+        spec: { split_subtasks: true },
+        draftTitle: "Refined Single Issue",
+        draftSubtasks: [],
+        isEditMode: true,
+      }),
+    ).toBeNull();
+  });
+
+  it("fetchIssueDetailsForRefinement fetches full Jira and GitHub issue details", async () => {
+    const getAtlassianIssue = vi.fn().mockResolvedValue({
+      key: "ENG-42",
+      summary: "Existing Jira title",
+      description: "Existing Jira body",
+      url: "https://acme.atlassian.net/browse/ENG-42",
+    });
+    const jiraDetails = await fetchIssueDetailsForRefinement({
+      issue: { key: "ENG-42", summary: "Summary fallback" },
+      project: { id: 1, path: "/tmp/proj" },
+      isJira: true,
+      deps: { getAtlassianIssue },
+    });
+    expect(getAtlassianIssue).toHaveBeenCalledWith("ENG-42");
+    expect(jiraDetails).toEqual({
+      key: "ENG-42",
+      number: null,
+      repo: null,
+      url: "https://acme.atlassian.net/browse/ENG-42",
+      hosting: ISSUE_HOSTING.JIRA,
+      currentTitle: "Existing Jira title",
+      currentDescription: "Existing Jira body",
+    });
+
+    const getGithubIssue = vi.fn().mockResolvedValue({
+      key: "#55",
+      number: 55,
+      repo: "acme/web",
+      summary: "Existing GH title",
+      description: "Existing GH body",
+      url: "https://github.com/acme/web/issues/55",
+    });
+    const detectProjectGithubRepo = vi.fn().mockResolvedValue(["acme", "web"]);
+    const ghDetails = await fetchIssueDetailsForRefinement({
+      issue: { key: "#55", number: 55, summary: "Fallback" },
+      project: { id: 2, path: "/tmp/web" },
+      isJira: false,
+      resolvedGithubAccount: { id: "gh-1" },
+      deps: { getGithubIssue, detectProjectGithubRepo },
+    });
+    expect(detectProjectGithubRepo).toHaveBeenCalledWith("/tmp/web");
+    expect(getGithubIssue).toHaveBeenCalledWith({
+      owner: "acme",
+      repo: "web",
+      issueNumber: 55,
+      connectorId: "gh-1",
+      projectId: 2,
+    });
+    expect(ghDetails).toEqual({
+      key: "#55",
+      number: 55,
+      repo: "acme/web",
+      url: "https://github.com/acme/web/issues/55",
+      hosting: ISSUE_HOSTING.GITHUB,
+      currentTitle: "Existing GH title",
+      currentDescription: "Existing GH body",
+    });
+  });
+
+  it("updateIssueForSpec updates existing Jira and GitHub issues instead of creating new ones", async () => {
+    const updateAtlassianIssueContent = vi.fn().mockResolvedValue({
+      key: "ENG-42",
+      summary: "Refined Jira title",
+      url: "https://acme.atlassian.net/browse/ENG-42",
+    });
+    const jiraUpdated = await updateIssueForSpec({
+      spec: {
+        id: 1,
+        project_id: 10,
+        issue_hosting: ISSUE_HOSTING.JIRA,
+      },
+      editIssue: {
+        key: "ENG-42",
+        url: "https://acme.atlassian.net/browse/ENG-42",
+      },
+      title: "Refined Jira title",
+      description: "Refined Jira body",
+      deps: { updateAtlassianIssueContent },
+    });
+    expect(updateAtlassianIssueContent).toHaveBeenCalledWith({
+      issueKey: "ENG-42",
+      summary: "Refined Jira title",
+      description: "Refined Jira body",
+    });
+    expect(jiraUpdated).toEqual({
+      hosting: ISSUE_HOSTING.JIRA,
+      projectId: 10,
+      key: "ENG-42",
+      url: "https://acme.atlassian.net/browse/ENG-42",
+      title: "Refined Jira title",
+    });
+
+    const updateGithubIssueContent = vi.fn().mockResolvedValue({
+      number: 55,
+      key: "#55",
+      repo: "acme/web",
+      title: "Refined GH title",
+      url: "https://github.com/acme/web/issues/55",
+    });
+    const ghUpdated = await updateIssueForSpec({
+      spec: {
+        id: 2,
+        project_id: 11,
+        issue_hosting: ISSUE_HOSTING.GITHUB,
+        github_repo: "acme/web",
+      },
+      editIssue: { key: "#55", number: 55, repo: "acme/web" },
+      title: "Refined GH title",
+      description: "Refined GH body",
+      deps: { updateGithubIssueContent },
+    });
+    expect(updateGithubIssueContent).toHaveBeenCalledWith({
+      owner: "acme",
+      repo: "web",
+      issueNumber: 55,
+      title: "Refined GH title",
+      body: "Refined GH body",
+      projectId: 11,
+    });
+    expect(ghUpdated).toEqual({
+      hosting: ISSUE_HOSTING.GITHUB,
+      projectId: 11,
+      key: "#55",
+      number: 55,
+      repo: "acme/web",
+      url: "https://github.com/acme/web/issues/55",
+      title: "Refined GH title",
+    });
+  });
+
+  it("getMcpBlockedReason reports edit-mode and GitHub repo write scope blocks", () => {
+    expect(
+      getMcpBlockedReason({
+        spec: { issue_hosting: ISSUE_HOSTING.JIRA },
+        atlassianConnected: true,
+        atlassianHasWriteScope: false,
+        githubConnected: false,
+        isEditMode: true,
+      }),
+    ).toContain("update issues");
+
+    expect(
+      getMcpBlockedReason({
+        spec: { issue_hosting: ISSUE_HOSTING.GITHUB },
+        atlassianConnected: false,
+        atlassianHasWriteScope: false,
+        githubConnected: true,
+        githubAccount: { scope: "read:user" },
+        isEditMode: true,
+      }),
+    ).toContain("repo scope");
+  });
+
+  it("createInitialEditDraftState populates edit mode fields and falls back to clean draft state", () => {
+    const clean = createInitialEditDraftState(null, null);
+    expect(clean.editIssue).toBeNull();
+    expect(clean.draft).toBeNull();
+    expect(clean.draftTitle).toBe("");
+
+    const editIssue = {
+      key: "#42",
+      currentTitle: "Old title",
+      currentDescription: "Old body",
+    };
+    const initialDraft = {
+      needs_refinement: true,
+      title: "Refined title",
+      description: "Refined body",
+    };
+    const populated = createInitialEditDraftState(editIssue, initialDraft);
+    expect(populated.editIssue).toBe(editIssue);
+    expect(populated.draft).toBe(initialDraft);
+    expect(populated.draftTitle).toBe("Refined title");
+    expect(populated.draftDescription).toBe("Refined body");
+  });
+
+  it("buildRefineIssueDraftParams builds refinement regeneration payload and trims feedback", () => {
+    expect(
+      buildRefineIssueDraftParams({
+        requestId: "req-1",
+        specId: 7,
+        editIssue: {
+          key: "ENG-9",
+          currentTitle: "Original title",
+          currentDescription: "Original body",
+        },
+        draftTitle: "Draft title",
+        draftDescription: "Draft body",
+        regenFeedback: "  Add edge cases  ",
+      }),
+    ).toEqual({
+      requestId: "req-1",
+      specId: 7,
+      issueKey: "ENG-9",
+      currentTitle: "Original title",
+      currentDescription: "Original body",
+      previousDraft: {
+        title: "Draft title",
+        description: "Draft body",
+      },
+      feedback: "Add edge cases",
+    });
+
+    expect(
+      buildRefineIssueDraftParams({
+        requestId: "req-2",
+        specId: 7,
+        editIssue: {
+          key: "ENG-9",
+          currentTitle: "Original title",
+          currentDescription: "Original body",
+        },
+        draftTitle: "Draft title",
+        draftDescription: "Draft body",
+        regenFeedback: "   ",
+      }).feedback,
     ).toBeNull();
   });
 });

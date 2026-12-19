@@ -19,6 +19,7 @@
     onToggleParent,
     onOpenTask,
     onRunWorkflow,
+    onRefineIssue,
     onRunOrchestrator,
   } = $props();
 
@@ -124,6 +125,19 @@
   </div>
 
   <div class="flex shrink-0 items-center gap-ui-2">
+    {#if !hasSubtasks}
+      <Button
+        variant={BUTTON_VARIANT.SECONDARY}
+        size={BUTTON_SIZE.SM}
+        data-testid="project-issue-refine"
+        onclick={(e) => {
+          e.stopPropagation();
+          onRefineIssue?.(rowItem.issue);
+        }}
+      >
+        <span>Refine</span>
+      </Button>
+    {/if}
     {#if hasSubtasks}
       <Button
         variant={BUTTON_VARIANT.HIGHLIGHT_SUBTLE}
@@ -142,7 +156,6 @@
         </span>
       </Button>
     {/if}
-
     {#if rowItem.taskId != null}
       <Button
         variant={BUTTON_VARIANT.SECONDARY}

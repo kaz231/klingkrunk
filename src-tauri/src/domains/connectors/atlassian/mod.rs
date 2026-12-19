@@ -4,10 +4,11 @@ mod parsers;
 
 pub use jira::{
     CreateAtlassianIssueParams, CreateAtlassianIssueWithSubtasksParams,
-    CreatedJiraIssueWithSubtasks, create_atlassian_issue_with_endpoints,
-    create_atlassian_issue_with_subtasks_with_endpoints, get_atlassian_issue_with_endpoints,
-    list_atlassian_issue_types_with_endpoints, list_atlassian_projects_with_endpoints,
-    list_atlassian_statuses_with_endpoints, search_atlassian_issues_with_endpoints,
+    CreatedJiraIssueWithSubtasks, UpdateAtlassianIssueContentParams, UpdatedJiraIssue,
+    create_atlassian_issue_with_endpoints, create_atlassian_issue_with_subtasks_with_endpoints,
+    get_atlassian_issue_with_endpoints, list_atlassian_issue_types_with_endpoints,
+    list_atlassian_projects_with_endpoints, list_atlassian_statuses_with_endpoints,
+    search_atlassian_issues_with_endpoints, update_atlassian_issue_content_with_endpoints,
     update_atlassian_issue_with_endpoints,
 };
 pub use oauth::{

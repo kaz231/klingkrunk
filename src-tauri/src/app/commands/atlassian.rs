@@ -3,6 +3,7 @@ use crate::domains::connectors::atlassian::{
     self as atlassian_mcp, AtlassianEndpoints, AtlassianOAuthExchangeParams, ConnectorStatus,
     CreateAtlassianIssueParams, CreateAtlassianIssueWithSubtasksParams, CreatedJiraIssue,
     CreatedJiraIssueWithSubtasks, JiraIssueDetail, JiraIssueSummary, JiraIssueType, JiraProject,
+    UpdateAtlassianIssueContentParams, UpdatedJiraIssue,
 };
 use crate::http::HttpClientState;
 use tauri::{AppHandle, State};
@@ -197,6 +198,29 @@ pub async fn create_atlassian_issue_with_subtasks(
             description: &description,
             labels: &labels,
             subtasks: &subtasks,
+        },
+        &AtlassianEndpoints::default(),
+    )
+    .await
+}
+
+/// Updates the summary and description of an existing Jira issue.
+#[tauri::command]
+pub async fn update_atlassian_issue_content(
+    issue_key: String,
+    summary: String,
+    description: String,
+    state: State<'_, DbState>,
+    http_state: State<'_, HttpClientState>,
+) -> Result<UpdatedJiraIssue, String> {
+    let _ipc_guard = crate::diagnostics::ipc_guard("update_atlassian_issue_content");
+    atlassian_mcp::update_atlassian_issue_content_with_endpoints(
+        &http_state.api,
+        &state.0,
+        UpdateAtlassianIssueContentParams {
+            issue_key: &issue_key,
+            summary: &summary,
+            description: &description,
         },
         &AtlassianEndpoints::default(),
     )

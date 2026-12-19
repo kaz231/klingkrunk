@@ -44,6 +44,16 @@ pub struct GithubIssueCreateParams<'a> {
     pub project_id: Option<i64>,
 }
 
+pub struct GithubIssueContentUpdateParams<'a> {
+    pub owner: &'a str,
+    pub repo: &'a str,
+    pub issue_number: i64,
+    pub title: &'a str,
+    pub body: &'a str,
+    pub connector_id: Option<&'a str>,
+    pub project_id: Option<i64>,
+}
+
 pub struct GithubIssueWithSubtasksCreateParams<'a> {
     pub owner: &'a str,
     pub repo: &'a str,
@@ -71,6 +81,15 @@ pub struct CreatedGithubIssueWithSubtasks {
     pub main_issue: CreatedGithubIssue,
     pub subtasks: Vec<CreatedGithubIssue>,
     pub failed_subtasks: Vec<crate::domains::issues::FailedSubtaskCreation>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct UpdatedGithubIssue {
+    pub number: i64,
+    pub key: String,
+    pub repo: String,
+    pub title: String,
+    pub url: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -939,11 +958,184 @@ async fn patch_github_issue_via_rest(
             err.push_str(&format!(
                 "\nHint: GitHub returned 404 for '{owner}/{repo}#{issue_number}'. Check that the issue exists and the assigned GitHub account has access."
             ));
+        } else if resp.status == reqwest::StatusCode::FORBIDDEN {
+            err.push_str(&format!(
+                "\nHint: GitHub returned 403 Forbidden for '{owner}/{repo}#{issue_number}'. Check that the assigned GitHub account has write access (repo scope)."
+            ));
         }
         return Err(err);
     }
 
     Ok(())
+}
+
+fn has_github_repo_write_scope(scope: Option<&str>) -> bool {
+    match scope.map(str::trim).filter(|s| !s.is_empty()) {
+        None => true,
+        Some(raw) => raw
+            .split(|c: char| c.is_whitespace() || c == ',')
+            .any(|token| matches!(token.trim(), "repo" | "public_repo")),
+    }
+}
+
+fn map_github_write_error(err: String) -> String {
+    let lower = err.to_ascii_lowercase();
+    if lower.contains("forbidden")
+        || lower.contains("http 403")
+        || lower.contains("resource not accessible")
+        || lower.contains("scope")
+    {
+        format!(
+            "{err}. Check that your GitHub account has repository write access (repo scope) or reconnect in Settings → Connectors."
+        )
+    } else {
+        err
+    }
+}
+
+fn parse_updated_github_issue(
+    val: &Value,
+    owner: &str,
+    repo: &str,
+    issue_number: i64,
+    fallback_title: &str,
+) -> Result<UpdatedGithubIssue, String> {
+    let parsed: GithubMcpCreatedIssueResponse = decode_github_mcp_json(val, "update issue")?;
+    let html_url = crate::text::trim_non_empty(parsed.html_url.as_deref());
+    let raw_url = crate::text::trim_non_empty(parsed.url.as_deref());
+    let number = parsed
+        .number
+        .filter(|&n| n > 0)
+        .or_else(|| html_url.as_deref().and_then(parse_issue_number_from_url))
+        .or_else(|| raw_url.as_deref().and_then(parse_issue_number_from_url))
+        .unwrap_or(issue_number);
+    let title = crate::text::trim_non_empty(parsed.title.as_deref())
+        .unwrap_or_else(|| fallback_title.to_string());
+    let repo_full = format!("{owner}/{repo}");
+    let url = html_url
+        .or(raw_url)
+        .or_else(|| Some(format!("https://github.com/{repo_full}/issues/{number}")));
+
+    Ok(UpdatedGithubIssue {
+        number,
+        key: format!("#{number}"),
+        repo: repo_full,
+        title,
+        url,
+    })
+}
+
+#[allow(dead_code)]
+pub async fn update_github_issue_content_with_endpoints(
+    http: &reqwest::Client,
+    conn_mutex: &Mutex<rusqlite::Connection>,
+    params: GithubIssueContentUpdateParams<'_>,
+    endpoints: &GithubEndpoints,
+) -> Result<UpdatedGithubIssue, String> {
+    update_github_issue_content_with_endpoints_and_sink(http, conn_mutex, params, endpoints, None)
+        .await
+}
+
+pub async fn update_github_issue_content_with_endpoints_and_sink(
+    http: &reqwest::Client,
+    conn_mutex: &Mutex<rusqlite::Connection>,
+    params: GithubIssueContentUpdateParams<'_>,
+    endpoints: &GithubEndpoints,
+    sink: Option<&dyn GithubEventSink>,
+) -> Result<UpdatedGithubIssue, String> {
+    let owner = params.owner.trim().to_string();
+    let repo = params.repo.trim().to_string();
+    let title = params.title.trim().to_string();
+    let issue_number = params.issue_number;
+    if owner.is_empty() || repo.is_empty() {
+        return Err("GitHub owner and repo are required.".to_string());
+    }
+    if issue_number <= 0 {
+        return Err("GitHub issue number must be a positive integer.".to_string());
+    }
+    if title.is_empty() {
+        return Err("Issue title is required.".to_string());
+    }
+
+    let record =
+        resolve_context_github_connector(conn_mutex, params.connector_id, params.project_id)?;
+    if !has_github_repo_write_scope(record.scope.as_deref()) {
+        return Err(
+            "GitHub account does not have repository write permission (repo scope). Reconnect GitHub in Settings → Connectors to grant write access."
+                .to_string(),
+        );
+    }
+
+    let body = params.body.to_string();
+    let owner_for_call = owner.clone();
+    let repo_for_call = repo.clone();
+    let title_for_call = title.clone();
+    run_with_github_mcp_session(
+        http,
+        conn_mutex,
+        record,
+        endpoints,
+        sink,
+        |mut session| async move {
+            let tools = match session.list_tools().await {
+                Ok(t) => t,
+                Err(err) if is_github_credentials_expired_error(&err) => return Err(err),
+                Err(_) => std::collections::HashSet::new(),
+            };
+            if tools.is_empty() || tools.contains(TOOL_ISSUE_WRITE) {
+                let write_args = json!({
+                    "method": "update",
+                    "owner": owner_for_call,
+                    "repo": repo_for_call,
+                    "issue_number": issue_number,
+                    "title": title_for_call,
+                    "body": body,
+                });
+                match session.call_tool(TOOL_ISSUE_WRITE, write_args).await {
+                    Ok(val) => {
+                        return parse_updated_github_issue(
+                            &val,
+                            &owner_for_call,
+                            &repo_for_call,
+                            issue_number,
+                            &title_for_call,
+                        );
+                    }
+                    Err(err) if is_github_credentials_expired_error(&err) => return Err(err),
+                    Err(err) if is_missing_mcp_tool_error(&err, TOOL_ISSUE_WRITE) => {}
+                    Err(err) => return Err(map_github_write_error(err)),
+                }
+            }
+
+            let rest_body = json!({
+                "title": title_for_call,
+                "body": body,
+            });
+            patch_github_issue_via_rest(
+                session.http(),
+                session.access_token(),
+                &owner_for_call,
+                &repo_for_call,
+                issue_number,
+                &rest_body,
+                endpoints,
+            )
+            .await
+            .map_err(map_github_write_error)?;
+
+            let repo_full = format!("{owner_for_call}/{repo_for_call}");
+            Ok(UpdatedGithubIssue {
+                number: issue_number,
+                key: format!("#{issue_number}"),
+                repo: repo_full.clone(),
+                title: title_for_call,
+                url: Some(format!(
+                    "https://github.com/{repo_full}/issues/{issue_number}"
+                )),
+            })
+        },
+    )
+    .await
 }
 
 async fn assign_github_issue_via_mcp_or_rest(
@@ -3603,5 +3795,266 @@ mod tests {
                     .as_str()
                     .is_some_and(|s| s.contains("- [ ] #51 Working Subtask"))
         }));
+    }
+
+    #[test]
+    fn update_github_issue_content_via_mcp_rest_fallback_and_errors() {
+        use crate::domains::connectors::github::{MCP_ENDPOINT, PROVIDER_ID};
+        use crate::domains::connectors::mcp::HttpResponseData;
+        use crate::domains::connectors::repository::upsert_connector;
+        use std::sync::{Arc, Mutex as StdMutex};
+
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        crate::db::init_schema(&conn).unwrap();
+        let make_rec = |scope: &str| ConnectorRecord {
+            id: "gh-upd-1".to_string(),
+            provider: PROVIDER_ID.to_string(),
+            endpoint: MCP_ENDPOINT.to_string(),
+            status: "connected".to_string(),
+            account_name: Some("Octocat (@octocat)".to_string()),
+            account_email: None,
+            account_id: Some("1".to_string()),
+            scope: Some(scope.to_string()),
+            tenant_id: None,
+            tenant_name: None,
+            tenant_url: None,
+            sites_json: None,
+            client_id: Some("cid".to_string()),
+            client_secret: None,
+            access_token: Some("gho_upd".to_string()),
+            refresh_token: None,
+            token_expires_at: None,
+            last_error: None,
+            updated_at: String::new(),
+            created_at: String::new(),
+        };
+        upsert_connector(&conn, &make_rec("repo")).unwrap();
+        let conn_mutex = StdMutex::new(conn);
+
+        let advertised_tools: Arc<StdMutex<Vec<&'static str>>> =
+            Arc::new(StdMutex::new(vec![TOOL_ISSUE_WRITE]));
+        let mcp_calls: Arc<StdMutex<Vec<(String, Value)>>> = Arc::new(StdMutex::new(Vec::new()));
+        let rest_calls: Arc<StdMutex<Vec<(String, String, Value)>>> =
+            Arc::new(StdMutex::new(Vec::new()));
+        let rest_status: Arc<StdMutex<reqwest::StatusCode>> =
+            Arc::new(StdMutex::new(reqwest::StatusCode::OK));
+
+        let tools_ref = advertised_tools.clone();
+        let mcp_ref = mcp_calls.clone();
+        let rest_ref = rest_calls.clone();
+        let status_ref = rest_status.clone();
+        let transport = HttpFallbackTransport(Arc::new(move |req: reqwest::Request| {
+            let tools_ref = tools_ref.clone();
+            let mcp_ref = mcp_ref.clone();
+            let rest_ref = rest_ref.clone();
+            let status_ref = status_ref.clone();
+            Box::pin(async move {
+                let path = req.url().path().to_string();
+                if path == "/mcp" {
+                    let body_bytes = req.body().and_then(|b| b.as_bytes()).unwrap_or(b"{}");
+                    let rpc: Value = serde_json::from_slice(body_bytes).unwrap();
+                    let method = rpc.get("method").and_then(|v| v.as_str()).unwrap_or("");
+                    let id = rpc.get("id").cloned().unwrap_or(json!(1));
+                    let resp_body = match method {
+                        "initialize" => json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": { "protocolVersion": "2024-11-05", "capabilities": {} }
+                        }),
+                        "tools/list" => {
+                            let list: Vec<Value> = tools_ref
+                                .lock()
+                                .unwrap()
+                                .iter()
+                                .map(|name| json!({ "name": name }))
+                                .collect();
+                            json!({ "jsonrpc": "2.0", "id": id, "result": { "tools": list } })
+                        }
+                        "tools/call" => {
+                            let params = rpc.get("params").cloned().unwrap_or(json!({}));
+                            let tool = params["name"].as_str().unwrap_or("").to_string();
+                            let args = params.get("arguments").cloned().unwrap_or(json!({}));
+                            mcp_ref.lock().unwrap().push((tool, args.clone()));
+                            let content = json!({
+                                "number": args["issue_number"],
+                                "title": args["title"],
+                                "html_url": format!(
+                                    "https://github.com/{}/{}/issues/{}",
+                                    args["owner"].as_str().unwrap_or("acme"),
+                                    args["repo"].as_str().unwrap_or("web"),
+                                    args["issue_number"]
+                                )
+                            });
+                            json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "result": { "content": [{ "type": "text", "text": content.to_string() }] }
+                            })
+                        }
+                        _ => json!({ "jsonrpc": "2.0", "id": id, "result": {} }),
+                    };
+                    return Ok(HttpResponseData {
+                        status: reqwest::StatusCode::OK,
+                        headers: Default::default(),
+                        body: resp_body.to_string().into_bytes(),
+                    });
+                }
+
+                let body_val: Value = req
+                    .body()
+                    .and_then(|b| b.as_bytes())
+                    .and_then(|b| serde_json::from_slice(b).ok())
+                    .unwrap_or(Value::Null);
+                rest_ref
+                    .lock()
+                    .unwrap()
+                    .push((req.method().to_string(), path, body_val));
+                let status = *status_ref.lock().unwrap();
+                Ok(HttpResponseData {
+                    status,
+                    headers: Default::default(),
+                    body: if status.is_success() {
+                        json!({ "ok": true }).to_string().into_bytes()
+                    } else {
+                        b"Forbidden".to_vec()
+                    },
+                })
+            })
+        }));
+
+        let endpoints = GithubEndpoints {
+            mcp_endpoint: "https://api.githubcopilot.com/mcp".to_string(),
+            api_base_url: "https://api.github.com".to_string(),
+            ..GithubEndpoints::default()
+        }
+        .with_http_fallback(Some(transport));
+        let http = reqwest::Client::new();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+
+        // 1. Updates via MCP issue_write tool
+        let updated = rt
+            .block_on(update_github_issue_content_with_endpoints(
+                &http,
+                &conn_mutex,
+                GithubIssueContentUpdateParams {
+                    owner: "acme",
+                    repo: "web",
+                    issue_number: 42,
+                    title: "Updated title",
+                    body: "Updated body",
+                    connector_id: Some("gh-upd-1"),
+                    project_id: None,
+                },
+                &endpoints,
+            ))
+            .unwrap();
+        assert_eq!(updated.key, "#42");
+        assert_eq!(updated.title, "Updated title");
+        assert_eq!(
+            updated.url.as_deref(),
+            Some("https://github.com/acme/web/issues/42")
+        );
+        {
+            let recorded = mcp_calls.lock().unwrap();
+            assert_eq!(recorded.len(), 1);
+            assert_eq!(recorded[0].0, TOOL_ISSUE_WRITE);
+            assert_eq!(recorded[0].1["method"], "update");
+            assert_eq!(recorded[0].1["issue_number"], 42);
+            assert_eq!(recorded[0].1["title"], "Updated title");
+            assert_eq!(recorded[0].1["body"], "Updated body");
+        }
+
+        // 2. Falls back to REST PATCH when issue_write is omitted from tools/list
+        *advertised_tools.lock().unwrap() = vec![TOOL_ISSUE_READ];
+        let updated_rest = rt
+            .block_on(update_github_issue_content_with_endpoints(
+                &http,
+                &conn_mutex,
+                GithubIssueContentUpdateParams {
+                    owner: "acme",
+                    repo: "web",
+                    issue_number: 43,
+                    title: "REST title",
+                    body: "REST body",
+                    connector_id: Some("gh-upd-1"),
+                    project_id: None,
+                },
+                &endpoints,
+            ))
+            .unwrap();
+        assert_eq!(updated_rest.key, "#43");
+        {
+            let rest = rest_calls.lock().unwrap();
+            assert_eq!(rest.len(), 1);
+            assert_eq!(rest[0].0, "PATCH");
+            assert_eq!(rest[0].1, "/repos/acme/web/issues/43");
+            assert_eq!(rest[0].2["title"], "REST title");
+            assert_eq!(rest[0].2["body"], "REST body");
+        }
+
+        // 3. HTTP 403 surfaces clear write access hint
+        *rest_status.lock().unwrap() = reqwest::StatusCode::FORBIDDEN;
+        let forbidden_err = rt
+            .block_on(update_github_issue_content_with_endpoints(
+                &http,
+                &conn_mutex,
+                GithubIssueContentUpdateParams {
+                    owner: "acme",
+                    repo: "web",
+                    issue_number: 43,
+                    title: "REST title",
+                    body: "REST body",
+                    connector_id: Some("gh-upd-1"),
+                    project_id: None,
+                },
+                &endpoints,
+            ))
+            .unwrap_err();
+        assert!(forbidden_err.contains("write access"));
+
+        // 4. Read-only OAuth scope is rejected clearly before calling MCP
+        {
+            let conn = conn_mutex.lock().unwrap();
+            upsert_connector(&conn, &make_rec("read:user")).unwrap();
+        }
+        let scope_err = rt
+            .block_on(update_github_issue_content_with_endpoints(
+                &http,
+                &conn_mutex,
+                GithubIssueContentUpdateParams {
+                    owner: "acme",
+                    repo: "web",
+                    issue_number: 43,
+                    title: "Title",
+                    body: "Body",
+                    connector_id: Some("gh-upd-1"),
+                    project_id: None,
+                },
+                &endpoints,
+            ))
+            .unwrap_err();
+        assert!(scope_err.contains("write permission"));
+
+        // 5. Rejects empty title
+        let empty_title_err = rt
+            .block_on(update_github_issue_content_with_endpoints(
+                &http,
+                &conn_mutex,
+                GithubIssueContentUpdateParams {
+                    owner: "acme",
+                    repo: "web",
+                    issue_number: 43,
+                    title: "  ",
+                    body: "Body",
+                    connector_id: Some("gh-upd-1"),
+                    project_id: None,
+                },
+                &endpoints,
+            ))
+            .unwrap_err();
+        assert!(empty_title_err.contains("Issue title is required"));
     }
 }
