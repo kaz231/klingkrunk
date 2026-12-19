@@ -225,4 +225,95 @@ describe("ProjectHeader", () => {
       "Folder does not exist: /Users/dev/Projects/klingkrunk",
     );
   });
+
+  it("renders GitHub icon button to the right of the project title when githubRepo is provided and invokes callback on click", async () => {
+    const onOpenGithubRepo = vi.fn();
+
+    render(ProjectHeader, {
+      project: sampleProject,
+      info: makeInfo(),
+      githubRepo: ["acme", "klingkrunk"],
+      onOpenGithubRepo,
+    });
+
+    const header = screen.getByRole("banner");
+    const heading = within(header).getByTestId("project-page-name");
+    const branchButton = within(header).getByTestId("project-page-branch");
+    const githubButton = within(header).getByRole("button", {
+      name: "Open GitHub repository",
+    });
+
+    expect(githubButton.getAttribute("data-testid")).toBe(
+      "project-page-open-github",
+    );
+    expect(githubButton.getAttribute("data-variant")).toBe("ghost");
+    expect(githubButton.getAttribute("data-size")).toBe("icon_sm");
+    expect(githubButton.getAttribute("aria-label")).toBe(
+      "Open GitHub repository",
+    );
+    expect(githubButton.getAttribute("title")).toBe(
+      "Open acme/klingkrunk on GitHub",
+    );
+    expect(githubButton.querySelector("svg")).toBeTruthy();
+    expect(githubButton.parentElement).toBe(heading.parentElement);
+    expect(
+      heading.compareDocumentPosition(githubButton) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      githubButton.compareDocumentPosition(branchButton) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+
+    await fireEvent.click(githubButton);
+    expect(onOpenGithubRepo).toHaveBeenCalledTimes(1);
+    expect(onOpenGithubRepo).toHaveBeenCalledWith({
+      owner: "acme",
+      repo: "klingkrunk",
+    });
+  });
+
+  it("hides the GitHub icon button when githubRepo is null, invalid, or project path is empty", () => {
+    const { rerender } = render(ProjectHeader, {
+      project: sampleProject,
+      info: makeInfo(),
+      githubRepo: null,
+    });
+
+    const header = screen.getByRole("banner");
+    expect(
+      within(header).queryByRole("button", { name: "Open GitHub repository" }),
+    ).toBeNull();
+
+    rerender({
+      project: sampleProject,
+      info: makeInfo(),
+      githubRepo: ["", "klingkrunk"],
+    });
+    expect(
+      within(header).queryByRole("button", { name: "Open GitHub repository" }),
+    ).toBeNull();
+
+    rerender({
+      project: { ...sampleProject, path: "" },
+      info: buildProjectPageInfo({ ...sampleProject, path: "" }, null),
+      githubRepo: ["acme", "klingkrunk"],
+    });
+    expect(
+      within(header).queryByRole("button", { name: "Open GitHub repository" }),
+    ).toBeNull();
+  });
+
+  it("displays an inline error alert when githubRepoError is provided", () => {
+    render(ProjectHeader, {
+      project: sampleProject,
+      info: makeInfo(),
+      githubRepo: ["acme", "klingkrunk"],
+      githubRepoError: "Failed to open external URL",
+    });
+
+    const errorAlert = screen.getByRole("alert");
+    expect(errorAlert.getAttribute("data-testid")).toBe("project-github-error");
+    expect(errorAlert.textContent).toContain("Failed to open external URL");
+  });
 });

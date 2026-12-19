@@ -5,6 +5,7 @@ import {
   buildCreateTaskPrefillFromGithubIssue,
   buildCreateTaskPrefillFromJiraIssue,
   buildCreateTaskPrefillFromProjectIssue,
+  formatGithubRepoUrl,
   formatIssueCreatedToast,
   formatIssueHostingLabel,
   GithubIssue,
@@ -15,6 +16,7 @@ import {
   JiraIssue,
   normalizeIssueSource,
   parseGithubOwnerRepo,
+  parseGithubRepoPair,
   RUN_WORKFLOW_ACTION_LABEL,
 } from "./issueHosting.js";
 
@@ -318,5 +320,25 @@ describe("issueHosting helpers", () => {
         url: null,
       },
     });
+  });
+
+  it("parses [owner, repo] tuples and formats GitHub repository URLs", () => {
+    expect(parseGithubRepoPair([" acme ", " klingkrunk "])).toEqual({
+      owner: "acme",
+      repo: "klingkrunk",
+    });
+    expect(parseGithubRepoPair(null)).toBeNull();
+    expect(parseGithubRepoPair(["acme"])).toBeNull();
+    expect(parseGithubRepoPair(["", "klingkrunk"])).toBeNull();
+    expect(parseGithubRepoPair(["acme", "   "])).toBeNull();
+
+    expect(formatGithubRepoUrl(["acme", "klingkrunk"])).toBe(
+      "https://github.com/acme/klingkrunk",
+    );
+    expect(formatGithubRepoUrl({ owner: "acme", repo: "klingkrunk" })).toBe(
+      "https://github.com/acme/klingkrunk",
+    );
+    expect(formatGithubRepoUrl(null)).toBeNull();
+    expect(formatGithubRepoUrl(["", "klingkrunk"])).toBeNull();
   });
 });
