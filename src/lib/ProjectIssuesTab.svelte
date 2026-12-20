@@ -15,15 +15,19 @@
   import ProjectIssuesList from "./ProjectIssuesList.svelte";
   import RefineIssueDialog from "./RefineIssueDialog.svelte";
   import {
+    getGithubIssueSubtasks,
     searchAtlassianIssues,
     searchGithubIssues,
   } from "./api/connectors.js";
   import { detectProjectGithubRepo } from "./api/projects.js";
   import { isConnectorConnected } from "./connectors.js";
   import {
+    GithubIssue,
     isGithubHosting,
     isJiraHosting,
     normalizeIssueSource,
+    parseGithubOwnerRepo,
+    parseGithubRepoPair,
   } from "./issueHosting.js";
   import {
     GITHUB_PROJECT_ISSUES_QUERY,
@@ -34,6 +38,7 @@
     extractGithubLoginFromAccountName,
     filterMatchingIssueSpecsForProject,
     groupProjectIssues,
+    mergeCachedGithubSubtasks,
     prepareProjectGithubIssues,
     prepareProjectJiraIssues,
     resolveActionErrorMessage,
@@ -58,6 +63,7 @@
     onStartIssueEdit,
     detectGithubRepo = detectProjectGithubRepo,
     loadGithubIssues = searchGithubIssues,
+    loadGithubIssueSubtasks = getGithubIssueSubtasks,
     loadJiraIssues = searchAtlassianIssues,
     fetchIssueDetails = undefined,
     runRefineIssue = undefined,
@@ -73,18 +79,31 @@
   let assignedToMe = $state(false);
   let refineTargetIssue = $state(null);
   const expandedParentKeys = new SvelteSet();
+  let subtasksByParentKey = $state({});
+  const loadingSubtaskKeys = new SvelteSet();
+  let subtaskErrorByParentKey = $state({});
   let loadedIssuesKey = $state(null);
   let failedIssuesKey = $state(null);
   let inFlightIssuesKey = null;
   let lastProjectId = null;
   let lastIssueSource = null;
   let issuesReqSeq = 0;
+  let subtasksEpoch = 0;
   let disposed = false;
 
   onDestroy(() => {
     disposed = true;
     issuesReqSeq += 1;
+    subtasksEpoch += 1;
   });
+
+  function resetSubtaskState() {
+    subtasksEpoch += 1;
+    expandedParentKeys.clear();
+    subtasksByParentKey = {};
+    loadingSubtaskKeys.clear();
+    subtaskErrorByParentKey = {};
+  }
 
   let issueSource = $derived(normalizeIssueSource(project?.issue_source));
   let isJira = $derived(isJiraHosting(issueSource));
@@ -142,6 +161,15 @@
         }),
   );
   let groupedItems = $derived(groupProjectIssues(items, { isJira }));
+  let displayGroupedItems = $derived(
+    isJira
+      ? groupedItems
+      : mergeCachedGithubSubtasks(groupedItems, subtasksByParentKey, {
+          projectId: project?.id ?? null,
+          repoPair: detectedGithubRepo,
+          tasks,
+        }),
+  );
   let hasRepo = $derived(Boolean(detectedGithubRepo));
   let repoLabel = $derived(
     isGithub && detectedGithubRepo
@@ -175,6 +203,7 @@
     inFlightIssuesKey = targetKey;
     error = "";
     failedIssuesKey = null;
+    resetSubtaskState();
     try {
       if (isTargetJira) {
         const jql = composeJiraProjectJql(targetBaseJql, {
@@ -186,7 +215,6 @@
         );
         if (isStale()) return;
         rawJiraIssues = Array.isArray(results) ? results : [];
-        expandedParentKeys.clear();
         loadedIssuesKey = targetKey;
         return;
       }
@@ -198,7 +226,6 @@
       detectedGithubRepo = pair ?? null;
       if (!pair) {
         rawGithubIssues = [];
-        expandedParentKeys.clear();
         loadedIssuesKey = targetKey;
         return;
       }
@@ -212,7 +239,6 @@
       });
       if (isStale()) return;
       rawGithubIssues = Array.isArray(results) ? results : [];
-      expandedParentKeys.clear();
       loadedIssuesKey = targetKey;
     } catch (err) {
       if (isStale()) return;
@@ -232,11 +258,75 @@
     }
   }
 
+  async function fetchParentSubtasks(issueKey) {
+    if (!isGithub || !issueKey || !resolvedGithubAccount) return;
+    const targetItem = items.find((it) => it.key === issueKey);
+    if (!targetItem) return;
+
+    const issueNumber =
+      GithubIssue.parseIssueNumber(targetItem.number) ??
+      GithubIssue.parseIssueNumber(targetItem.key);
+    if (issueNumber === null) return;
+
+    const ownerRepo =
+      parseGithubOwnerRepo(targetItem.repo) ??
+      parseGithubRepoPair(detectedGithubRepo);
+    if (!ownerRepo) return;
+
+    const targetProjectId = project?.id ?? null;
+    const targetSource = issueSource;
+    const reqEpoch = subtasksEpoch;
+    const isStale = () =>
+      disposed ||
+      reqEpoch !== subtasksEpoch ||
+      project?.id !== targetProjectId ||
+      normalizeIssueSource(project?.issue_source) !== targetSource;
+
+    loadingSubtaskKeys.add(issueKey);
+    if (Object.hasOwn(subtaskErrorByParentKey, issueKey)) {
+      const nextErrors = { ...subtaskErrorByParentKey };
+      delete nextErrors[issueKey];
+      subtaskErrorByParentKey = nextErrors;
+    }
+
+    try {
+      const results = await loadGithubIssueSubtasks({
+        owner: ownerRepo.owner,
+        repo: ownerRepo.repo,
+        issueNumber,
+        connectorId: resolvedGithubAccount.id ?? null,
+        projectId: targetProjectId,
+      });
+      if (isStale()) return;
+      subtasksByParentKey = {
+        ...subtasksByParentKey,
+        [issueKey]: Array.isArray(results) ? results : [],
+      };
+    } catch (err) {
+      if (isStale()) return;
+      subtaskErrorByParentKey = {
+        ...subtaskErrorByParentKey,
+        [issueKey]: resolveActionErrorMessage(err),
+      };
+    } finally {
+      if (!disposed && reqEpoch === subtasksEpoch) {
+        loadingSubtaskKeys.delete(issueKey);
+      }
+    }
+  }
+
   function toggleParentExpanded(issueKey) {
     if (expandedParentKeys.has(issueKey)) {
       expandedParentKeys.delete(issueKey);
-    } else {
-      expandedParentKeys.add(issueKey);
+      return;
+    }
+    expandedParentKeys.add(issueKey);
+    if (!isGithub) return;
+    const targetItem = groupedItems.find((it) => it.key === issueKey);
+    const hasInlineSubtasks = (targetItem?.subtasks?.length ?? 0) > 0;
+    const isCached = Object.hasOwn(subtasksByParentKey, issueKey);
+    if (!hasInlineSubtasks && !isCached && !loadingSubtaskKeys.has(issueKey)) {
+      void fetchParentSubtasks(issueKey);
     }
   }
 
@@ -276,7 +366,7 @@
       error = "";
       assignedToMe = false;
       refineTargetIssue = null;
-      expandedParentKeys.clear();
+      resetSubtaskState();
       loadedIssuesKey = null;
       failedIssuesKey = null;
       inFlightIssuesKey = null;
@@ -289,7 +379,7 @@
       loading = false;
       error = "";
       refineTargetIssue = null;
-      expandedParentKeys.clear();
+      resetSubtaskState();
       loadedIssuesKey = null;
       failedIssuesKey = null;
       inFlightIssuesKey = null;
@@ -479,11 +569,14 @@
       </div>
     {:else}
       <ProjectIssuesList
-        {groupedItems}
+        groupedItems={displayGroupedItems}
         {isJira}
         {expandedParentKeys}
+        {loadingSubtaskKeys}
+        {subtaskErrorByParentKey}
         {startingOrchestratorKey}
         onToggleParent={toggleParentExpanded}
+        onRetrySubtasks={(item) => void fetchParentSubtasks(item.key)}
         {onOpenTask}
         {onRunWorkflow}
         onRefineIssue={(issue) => {

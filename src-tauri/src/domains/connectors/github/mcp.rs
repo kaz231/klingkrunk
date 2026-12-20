@@ -29,11 +29,12 @@ pub(super) const TOOL_SEARCH_ISSUES: &str = "search_issues";
 pub(super) const TOOL_ISSUE_READ: &str = "issue_read";
 pub(super) const ISSUE_READ_METHOD_GET: &str = "get";
 pub(super) const ISSUE_READ_METHOD_GET_COMMENTS: &str = "get_comments";
+pub(super) const ISSUE_READ_METHOD_GET_SUB_ISSUES: &str = "get_sub_issues";
 pub(super) const TOOL_ISSUE_WRITE: &str = "issue_write";
 pub(super) const TOOL_CREATE_ISSUE: &str = "create_issue";
 pub(super) const TOOL_UPDATE_ISSUE_STATUS: &str = "update_issue_status";
 pub(super) const DEFAULT_OPEN_ISSUES_QUERY: &str = "is:open";
-pub(super) const GITHUB_ISSUE_STATE_OPEN: &str = "OPEN";
+pub(super) const NO_PARENT_ISSUE_QUALIFIER: &str = "no:parent-issue";
 
 /// Internal GitHub MCP tools needed by KlingKrunk's own automation (not exposed in `ALLOWED_TOOLS`).
 const INTERNAL_MCP_TOOLS: &[&str] = &[

@@ -14,6 +14,10 @@ export class TaskTimelineView {
       name: "New Task",
       exact: true,
     });
+    this.startNode = this.main.getByTestId("timeline-start-node");
+    this.startButton = this.main.getByTestId("timeline-start-button");
+    this.startKey = this.main.getByTestId("timeline-start-key");
+    this.startSummary = this.main.getByTestId("timeline-start-summary");
     this.steps = this.main.getByTestId("timeline-step");
     this.claudeSessionButton = this.main.getByRole("button", {
       name: "Claude Session",
@@ -155,6 +159,11 @@ export class TaskTimelineView {
     await this.stepCard(titleText)
       .getByTestId("open-approval-dialog-btn")
       .click();
+  }
+
+  async openTaskDetails() {
+    await this.waitForLayoutSettled();
+    await this.startButton.click();
   }
 
   async openStepLogs(titlePattern) {

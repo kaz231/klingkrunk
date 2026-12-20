@@ -5,6 +5,7 @@ import {
   ARCHIVE_NODE_ID,
   buildTimelineGraph,
   layoutTimelineGraph,
+  START_NODE_ID,
   TIMELINE_EDGE_MARKER,
   TIMELINE_EDGE_TYPE,
   TIMELINE_FLOW_LAYOUT,
@@ -31,6 +32,9 @@ describe("timelineGraph", () => {
   it("generates main step spine, Slack notifications, review branches, and archive step with wired edges", () => {
     const task = {
       id: 42,
+      issue_key: "SF-42",
+      issue_summary: "Add timeline graph start node",
+      issue_provider: "jira",
       worktree_name: "feat/timeline-graph",
       worktree_path: "/tmp/wt/42",
       created_at: "2026-12-01T10:00:00Z",
@@ -101,6 +105,7 @@ describe("timelineGraph", () => {
 
     const nodeById = new Map(result.nodes.map((n) => [n.id, n]));
     expect(Array.from(nodeById.keys())).toEqual([
+      START_NODE_ID,
       "worktree_created",
       "workflow_step_1",
       "workflow_step_1_notify",
@@ -111,6 +116,12 @@ describe("timelineGraph", () => {
       ARCHIVE_NODE_ID,
     ]);
 
+    expect(nodeById.get(START_NODE_ID)?.type).toBe(TIMELINE_NODE_TYPE.START);
+    expect(nodeById.get(START_NODE_ID)?.data.issueKey).toBe("SF-42");
+    expect(nodeById.get(START_NODE_ID)?.data.issueSummary).toBe(
+      "Add timeline graph start node",
+    );
+    expect(nodeById.get(START_NODE_ID)?.data.issueProvider).toBe("jira");
     expect(nodeById.get("worktree_created")?.type).toBe(
       TIMELINE_NODE_TYPE.STEP,
     );
@@ -138,6 +149,7 @@ describe("timelineGraph", () => {
     expect(nodeById.get(ARCHIVE_NODE_ID)?.data.isArchived).toBe(false);
 
     expect(result.edges.map((e) => [e.source, e.target, e.type])).toEqual([
+      [START_NODE_ID, "worktree_created", TIMELINE_EDGE_TYPE.SEQUENCE],
       ["worktree_created", "workflow_step_1", TIMELINE_EDGE_TYPE.SEQUENCE],
       [
         "workflow_step_1",
@@ -298,20 +310,34 @@ describe("timelineGraph", () => {
     });
 
     const graph = layoutTimelineGraph(model, {
-      task: { id: 7, archived_at: "2026-12-01T12:00:00Z" },
-      layout: { mainX: 100, startY: 50, verticalGap: 20, stepHeight: 80 },
+      task: {
+        id: 7,
+        issue_key: "SF-7",
+        issue_summary: "Legacy task",
+        archived_at: "2026-12-01T12:00:00Z",
+      },
+      layout: {
+        mainX: 100,
+        startY: 50,
+        startHeight: 60,
+        verticalGap: 20,
+        stepHeight: 80,
+      },
     });
 
     expect(graph.nodes.map((n) => n.id)).toEqual([
+      START_NODE_ID,
       "worktree_created",
       "project_setup",
       ARCHIVE_NODE_ID,
     ]);
     expect(graph.nodes[0].position).toEqual({ x: 100, y: 50 });
-    expect(graph.nodes[1].position).toEqual({ x: 100, y: 150 });
-    expect(graph.nodes[2].position).toEqual({ x: 100, y: 250 });
-    expect(graph.nodes[2].data.isArchived).toBe(true);
+    expect(graph.nodes[1].position).toEqual({ x: 100, y: 130 });
+    expect(graph.nodes[2].position).toEqual({ x: 100, y: 230 });
+    expect(graph.nodes[3].position).toEqual({ x: 100, y: 330 });
+    expect(graph.nodes[3].data.isArchived).toBe(true);
     expect(graph.edges.map((e) => e.type)).toEqual([
+      TIMELINE_EDGE_TYPE.SEQUENCE,
       TIMELINE_EDGE_TYPE.SEQUENCE,
       TIMELINE_EDGE_TYPE.ARCHIVE,
     ]);
@@ -961,5 +987,82 @@ describe("timelineGraph", () => {
     expect(seqEdge?.source).toBe("action_failure_1_step_0");
     expect(seqEdge?.type).toBe(TIMELINE_EDGE_TYPE.ACTION_FAILURE_SEQUENCE);
     expect(seqEdge?.animated).toBe(true);
+  });
+
+  it("places the start node above the first step with layout metadata and a downward connecting edge", () => {
+    const task = {
+      id: 101,
+      issue_provider: "github",
+      issue_key: " #218 ",
+      issue_summary: "  Add start node for input task  ",
+      worktree_name: "feat/218-start-node",
+      worktree_path: "/tmp/wt/218",
+    };
+    const steps = [
+      {
+        step_key: "worktree_created",
+        step_type: "worktree",
+        title: "Worktree created",
+        status: "in_progress",
+      },
+      {
+        step_key: "workflow_step_1",
+        step_type: "ai_agent",
+        title: "Implement start node",
+        status: "pending",
+      },
+    ];
+
+    const { nodes, edges } = buildTimelineGraph({
+      task,
+      steps,
+      layout: TIMELINE_FLOW_LAYOUT,
+    });
+
+    const startNode = nodes.find((n) => n.id === START_NODE_ID);
+    const firstStepNode = nodes.find((n) => n.id === "worktree_created");
+    expect(startNode).toBeTruthy();
+    expect(firstStepNode).toBeTruthy();
+
+    expect(startNode?.type).toBe(TIMELINE_NODE_TYPE.START);
+    expect(startNode?.position).toEqual({
+      x: TIMELINE_FLOW_LAYOUT.mainX,
+      y: TIMELINE_FLOW_LAYOUT.startY,
+    });
+    expect(startNode?.width).toBe(TIMELINE_FLOW_LAYOUT.startWidth);
+    expect(startNode?.height).toBe(TIMELINE_FLOW_LAYOUT.startHeight);
+    expect(startNode?.data).toEqual({
+      task,
+      issueKey: "#218",
+      issueSummary: "Add start node for input task",
+      issueProvider: "github",
+    });
+
+    expect(firstStepNode?.position).toEqual({
+      x: TIMELINE_FLOW_LAYOUT.mainX,
+      y:
+        TIMELINE_FLOW_LAYOUT.startY +
+        TIMELINE_FLOW_LAYOUT.startHeight +
+        TIMELINE_FLOW_LAYOUT.verticalGap,
+    });
+    expect(startNode.position.y + startNode.height).toBeLessThan(
+      firstStepNode.position.y,
+    );
+
+    const startEdge = edges.find(
+      (e) => e.source === START_NODE_ID && e.target === "worktree_created",
+    );
+    expect(startEdge).toBeTruthy();
+    expect(startEdge?.sourceHandle).toBe(TIMELINE_HANDLE.BOTTOM);
+    expect(startEdge?.targetHandle).toBe(TIMELINE_HANDLE.TOP);
+    expect(startEdge?.type).toBe(TIMELINE_EDGE_TYPE.SEQUENCE);
+    expect(startEdge?.animated).toBe(true);
+    expect(startEdge?.markerEnd).toEqual(TIMELINE_EDGE_MARKER);
+
+    for (let i = 0; i < nodes.length; i += 1) {
+      for (let j = i + 1; j < nodes.length; j += 1) {
+        expect(rectsOverlap(nodes[i], nodes[j])).toBe(false);
+      }
+    }
   });
 });

@@ -868,7 +868,9 @@ describe("App.svelte performance & timer guards", () => {
     // Selecting archived task hides code review button in PR drawer
     emitTauriEvent("open-task-pr", { taskId: archivedTask.id });
     await waitFor(() => {
-      expect(screen.getByText("Archived PR task")).toBeTruthy();
+      expect(
+        screen.getByRole("heading", { level: 1, name: "Archived PR task" }),
+      ).toBeTruthy();
     });
     expect(screen.queryByTestId("pr-code-review-button")).toBeNull();
   });
@@ -1540,5 +1542,80 @@ describe("App.svelte performance & timer guards", () => {
     expect(within(dialog).getByText("SF-202")).toBeTruthy();
     expect(within(dialog).getByText("Configure Jira base JQL")).toBeTruthy();
     expect(within(dialog).getByText("jira")).toBeTruthy();
+  });
+
+  it("opens RightSidebar in JIRA mode when clicking the timeline start node and handles missing description/url", async () => {
+    const richTask = makeTask({
+      id: 1,
+      issue_provider: "jira",
+      issue_key: "SF-218",
+      issue_summary: "Add start node to execution timeline",
+      issue_description: "Full markdown description for task 218",
+      issue_url: "https://acme.atlassian.net/browse/SF-218",
+    });
+    const emptyDetailsTask = makeTask({
+      id: 2,
+      issue_provider: "jira",
+      issue_key: "SF-219",
+      issue_summary: "Task without cached description or URL",
+      issue_description: "",
+      issue_url: null,
+      worktree_name: "feat/SF-219",
+      worktree_path: "/tmp/wt/2",
+    });
+    setupDefaultInvoke({
+      tasks: [richTask, emptyDetailsTask],
+      stepsByTask: {
+        1: [makeStep()],
+        2: [makeStep({ task_id: 2 })],
+      },
+    });
+
+    render(App);
+
+    const startBtn = await screen.findByTestId("timeline-start-button");
+    await fireEvent.click(startBtn);
+
+    const drawer = await screen.findByRole("complementary", {
+      name: "Jira description",
+    });
+    expect(within(drawer).getByText("Jira Issue · SF-218")).toBeTruthy();
+    expect(
+      within(drawer).getByText("Add start node to execution timeline"),
+    ).toBeTruthy();
+    expect(
+      within(drawer).getByText("Full markdown description for task 218"),
+    ).toBeTruthy();
+    const openLink = within(drawer).getByRole("link", { name: /Open/ });
+    expect(openLink.getAttribute("href")).toBe(
+      "https://acme.atlassian.net/browse/SF-218",
+    );
+
+    // Close drawer, switch to task without description/url, and reopen via start node
+    await fireEvent.click(
+      within(drawer).getByRole("button", { name: "Close sidebar" }),
+    );
+    await fireEvent.click(screen.getByText("SF-219"));
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole("heading", {
+          level: 1,
+          name: "Task without cached description or URL",
+        }),
+      ).toBeTruthy();
+    });
+
+    await fireEvent.click(screen.getByTestId("timeline-start-button"));
+    const secondDrawer = await screen.findByRole("complementary", {
+      name: "Jira description",
+    });
+    expect(within(secondDrawer).getByText("Jira Issue · SF-219")).toBeTruthy();
+    expect(
+      within(secondDrawer).getByText(/No description cached/),
+    ).toBeTruthy();
+    expect(
+      within(secondDrawer).queryByRole("link", { name: /Open/ }),
+    ).toBeNull();
   });
 });

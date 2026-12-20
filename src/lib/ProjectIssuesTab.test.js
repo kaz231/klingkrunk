@@ -581,7 +581,7 @@ describe("ProjectIssuesTab.svelte", () => {
     expect(parentRow.getAttribute("aria-expanded")).toBe("false");
   });
 
-  it("groups GitHub sub-issues under parents, keeps Run Workflow on parent and sub-task, and promotes orphan when Assigned to me filters out parent", async () => {
+  it("shows expand icon and sub-task count from sub_issues_summary.total, lazily fetches and caches sub-tasks on click, and supports Run Workflow", async () => {
     const onRunWorkflow = vi.fn();
     const detectGithubRepo = vi.fn(async () => ["acme", "klingkrunk"]);
     const loadGithubIssues = vi.fn(async () => [
@@ -594,20 +594,36 @@ describe("ProjectIssuesTab.svelte", () => {
         assignee: "alice",
         labels: ["epic"],
         url: "https://github.com/acme/klingkrunk/issues/100",
+        sub_issues_summary: {
+          total: 2,
+          completed: 0,
+          percent_completed: 0,
+        },
       },
       {
-        key: "#101",
-        number: 101,
+        key: "#105",
+        number: 105,
         repo: "acme/klingkrunk",
-        summary: "Assigned sub-issue",
+        summary: "Standalone GitHub issue",
         status: "open",
         assignee: "octocat",
         labels: ["task"],
-        url: "https://github.com/acme/klingkrunk/issues/101",
-        parent_key: "#100",
-        parent_number: 100,
+        url: "https://github.com/acme/klingkrunk/issues/105",
+        sub_issues_summary: {
+          total: 0,
+          completed: 0,
+          percent_completed: 0,
+        },
       },
     ]);
+
+    let resolveSubtasks;
+    const loadGithubIssueSubtasks = vi.fn(
+      () =>
+        new Promise((resolve) => {
+          resolveSubtasks = resolve;
+        }),
+    );
 
     render(ProjectIssuesTab, {
       props: {
@@ -616,51 +632,115 @@ describe("ProjectIssuesTab.svelte", () => {
         onRunWorkflow,
         detectGithubRepo,
         loadGithubIssues,
+        loadGithubIssueSubtasks,
       },
     });
 
     const rows = await screen.findAllByTestId("project-issue-item");
-    expect(rows).toHaveLength(1);
-    expect(rows[0].getAttribute("data-issue-key")).toBe("#100");
+    expect(rows).toHaveLength(2);
+    expect(loadGithubIssueSubtasks).not.toHaveBeenCalled();
+
+    const parentRow = rows[0];
+    const standaloneRow = rows[1];
+    expect(parentRow.getAttribute("data-issue-key")).toBe("#100");
+    expect(parentRow.getAttribute("aria-expanded")).toBe("false");
     expect(
-      within(rows[0])
+      within(parentRow).getByTestId("project-issue-expand-icon"),
+    ).toBeTruthy();
+    expect(
+      within(parentRow)
         .getByTestId("project-issue-subtask-count")
         .textContent?.trim(),
-    ).toBe("1");
+    ).toBe("2");
 
-    // Clicking Run Workflow on parent invokes handler without expanding sub-tasks
+    // Standalone issue with sub_issues_summary.total === 0 hides expand icon and count badge
+    expect(standaloneRow.getAttribute("aria-expanded")).toBeNull();
+    expect(
+      within(standaloneRow).queryByTestId("project-issue-expand-icon"),
+    ).toBeNull();
+    expect(
+      within(standaloneRow).queryByTestId("project-issue-subtask-count"),
+    ).toBeNull();
+
+    // Clicking Run Workflow on parent invokes handler without expanding or fetching sub-tasks
     await fireEvent.click(
-      within(rows[0]).getByRole("button", { name: "Run Workflow" }),
+      within(parentRow).getByRole("button", { name: "Run Workflow" }),
     );
     expect(onRunWorkflow).toHaveBeenCalledWith(
       expect.objectContaining({ key: "#100" }),
     );
-    expect(rows[0].getAttribute("aria-expanded")).toBe("false");
+    expect(parentRow.getAttribute("aria-expanded")).toBe("false");
+    expect(loadGithubIssueSubtasks).not.toHaveBeenCalled();
 
-    // Expand parent -> sub-issue renders with Run Workflow
-    await fireEvent.click(rows[0]);
-    const subtaskRow = within(
-      screen.getByTestId("project-issue-subtasks"),
-    ).getByTestId("project-issue-item");
-    expect(subtaskRow.getAttribute("data-issue-key")).toBe("#101");
+    // Clicking parent row expands and shows loading state while sub-tasks load
+    await fireEvent.click(parentRow);
+    expect(parentRow.getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByTestId("project-issue-subtasks-loading")).toBeTruthy();
+    expect(loadGithubIssueSubtasks).toHaveBeenCalledTimes(1);
+    expect(loadGithubIssueSubtasks).toHaveBeenCalledWith({
+      owner: "acme",
+      repo: "klingkrunk",
+      issueNumber: 100,
+      connectorId: "gh-1",
+      projectId: 1,
+    });
+
+    // Resolving sub-tasks renders them and hides loading indicator
+    resolveSubtasks([
+      {
+        key: "#101",
+        number: 101,
+        repo: "acme/klingkrunk",
+        summary: "First child sub-issue",
+        status: "open",
+        assignee: "octocat",
+        labels: ["task"],
+        url: "https://github.com/acme/klingkrunk/issues/101",
+        parent_key: "#100",
+        parent_number: 100,
+      },
+      {
+        key: "#102",
+        number: 102,
+        repo: "acme/klingkrunk",
+        summary: "Second child sub-issue",
+        status: "closed",
+        assignee: null,
+        labels: [],
+        url: "https://github.com/acme/klingkrunk/issues/102",
+        parent_key: "#100",
+        parent_number: 100,
+      },
+    ]);
+
+    const subtasksList = await screen.findByTestId("project-issue-subtasks");
+    expect(screen.queryByTestId("project-issue-subtasks-loading")).toBeNull();
+    const subtaskRows =
+      within(subtasksList).getAllByTestId("project-issue-item");
+    expect(subtaskRows.map((r) => r.getAttribute("data-issue-key"))).toEqual([
+      "#101",
+      "#102",
+    ]);
+
     await fireEvent.click(
-      within(subtaskRow).getByRole("button", { name: "Run Workflow" }),
+      within(subtaskRows[0]).getByRole("button", { name: "Run Workflow" }),
     );
     expect(onRunWorkflow).toHaveBeenCalledWith(
       expect.objectContaining({ key: "#101" }),
     );
 
-    // Filter Assigned to me -> parent #100 filtered out, sub-issue #101 renders top-level
-    await fireEvent.click(screen.getByTestId("project-issues-assigned-to-me"));
-    await waitFor(() => {
-      const filteredRows = screen.getAllByTestId("project-issue-item");
-      expect(filteredRows).toHaveLength(1);
-      expect(filteredRows[0].getAttribute("data-issue-key")).toBe("#101");
-      expect(filteredRows[0].getAttribute("aria-expanded")).toBeNull();
-    });
+    // Collapsing and re-expanding uses cached sub-tasks without re-fetching
+    await fireEvent.click(parentRow);
+    expect(parentRow.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByTestId("project-issue-subtasks")).toBeNull();
+
+    await fireEvent.click(parentRow);
+    expect(parentRow.getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByTestId("project-issue-subtasks")).toBeTruthy();
+    expect(loadGithubIssueSubtasks).toHaveBeenCalledTimes(1);
   });
 
-  it("groups GitHub sub-task #188 under parent #187 with count badge and expand toggle while keeping orphan and standalone issues top-level", async () => {
+  it("shows an error alert when lazy sub-task loading fails and retries cleanly", async () => {
     const detectGithubRepo = vi.fn(async () => ["kaz231", "klingkrunk"]);
     const loadGithubIssues = vi.fn(async () => [
       {
@@ -672,46 +752,30 @@ describe("ProjectIssuesTab.svelte", () => {
         assignee: null,
         labels: [],
         url: "https://github.com/kaz231/klingkrunk/issues/187",
-        parent_key: null,
-        parent_number: null,
-      },
-      {
-        key: "#188",
-        number: 188,
-        repo: "kaz231/klingkrunk",
-        summary: "Open sub-task #188",
-        status: "OPEN",
-        assignee: null,
-        labels: [],
-        url: "https://github.com/kaz231/klingkrunk/issues/188",
-        parent_key: "#187",
-        parent_number: 187,
-      },
-      {
-        key: "#190",
-        number: 190,
-        repo: "kaz231/klingkrunk",
-        summary: "Standalone issue #190",
-        status: "OPEN",
-        assignee: null,
-        labels: [],
-        url: "https://github.com/kaz231/klingkrunk/issues/190",
-        parent_key: null,
-        parent_number: null,
-      },
-      {
-        key: "#191",
-        number: 191,
-        repo: "kaz231/klingkrunk",
-        summary: "Orphan sub-task #191",
-        status: "OPEN",
-        assignee: null,
-        labels: [],
-        url: "https://github.com/kaz231/klingkrunk/issues/191",
-        parent_key: "#999",
-        parent_number: 999,
+        sub_issues_summary: {
+          total: 1,
+          completed: 0,
+          percent_completed: 0,
+        },
       },
     ]);
+    const loadGithubIssueSubtasks = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("GitHub sub-issues API timeout"))
+      .mockResolvedValueOnce([
+        {
+          key: "#188",
+          number: 188,
+          repo: "kaz231/klingkrunk",
+          summary: "Open sub-task #188",
+          status: "OPEN",
+          assignee: null,
+          labels: [],
+          url: "https://github.com/kaz231/klingkrunk/issues/188",
+          parent_key: "#187",
+          parent_number: 187,
+        },
+      ]);
 
     render(ProjectIssuesTab, {
       props: {
@@ -719,60 +783,29 @@ describe("ProjectIssuesTab.svelte", () => {
         resolvedGithubAccount: sampleAccount,
         detectGithubRepo,
         loadGithubIssues,
+        loadGithubIssueSubtasks,
       },
     });
 
-    const countBadge = await screen.findByTestId("project-issues-count");
-    expect(countBadge.textContent?.trim()).toBe("4");
-
-    const topLevelRows = await screen.findAllByTestId("project-issue-item");
-    expect(topLevelRows.map((r) => r.getAttribute("data-issue-key"))).toEqual([
-      "#187",
-      "#190",
-      "#191",
-    ]);
-
-    const parentRow = topLevelRows[0];
-    expect(parentRow.getAttribute("aria-expanded")).toBe("false");
-    expect(
-      within(parentRow).getByTestId("project-issue-expand-icon"),
-    ).toBeTruthy();
-    expect(
-      within(parentRow)
-        .getByTestId("project-issue-subtask-count")
-        .textContent?.trim(),
-    ).toBe("1");
-
-    // Standalone and orphan rows render at top level without expand toggle or count badge
-    for (const row of [topLevelRows[1], topLevelRows[2]]) {
-      expect(row.getAttribute("aria-expanded")).toBeNull();
-      expect(within(row).queryByTestId("project-issue-expand-icon")).toBeNull();
-      expect(
-        within(row).queryByTestId("project-issue-subtask-count"),
-      ).toBeNull();
-    }
-
-    // Expanding parent #187 reveals sub-task #188
+    const parentRow = await screen.findByTestId("project-issue-item");
     await fireEvent.click(parentRow);
-    expect(parentRow.getAttribute("aria-expanded")).toBe("true");
-    const subtasksList = screen.getByTestId("project-issue-subtasks");
+
+    const errBox = await screen.findByTestId("project-issue-subtasks-error");
+    expect(errBox.textContent).toContain("Failed to load sub-tasks");
+    expect(errBox.textContent).toContain("GitHub sub-issues API timeout");
+
+    // Clicking Retry fetches sub-tasks again and renders them on success
+    await fireEvent.click(
+      within(errBox).getByTestId("project-issue-subtasks-retry"),
+    );
+    const subtasksList = await screen.findByTestId("project-issue-subtasks");
+    expect(screen.queryByTestId("project-issue-subtasks-error")).toBeNull();
     const nestedRows =
       within(subtasksList).getAllByTestId("project-issue-item");
     expect(nestedRows.map((r) => r.getAttribute("data-issue-key"))).toEqual([
       "#188",
     ]);
-
-    // Parent issue with sub-tasks hides Refine; standalone, orphan, and sub-task show Refine
-    expect(within(parentRow).queryByTestId("project-issue-refine")).toBeNull();
-    expect(
-      within(topLevelRows[1]).getByTestId("project-issue-refine"),
-    ).toBeTruthy();
-    expect(
-      within(topLevelRows[2]).getByTestId("project-issue-refine"),
-    ).toBeTruthy();
-    expect(
-      within(nestedRows[0]).getByTestId("project-issue-refine"),
-    ).toBeTruthy();
+    expect(loadGithubIssueSubtasks).toHaveBeenCalledTimes(2);
   });
 
   it("handles Refine errors (missing matching spec, missing MCP write access, failure) and cancellation", async () => {
@@ -979,7 +1012,96 @@ describe("ProjectIssuesTab.svelte", () => {
     });
   });
 
-  it("shows Run Orchestrator only for issues with subtasks, invokes callback without toggling expand, and renders errors", async () => {
+  it("ignores stale lazy sub-task responses after switching projects", async () => {
+    let resolveSubtasks;
+    const loadGithubIssueSubtasks = vi.fn(
+      () =>
+        new Promise((resolve) => {
+          resolveSubtasks = resolve;
+        }),
+    );
+    const detectGithubRepo = vi.fn(async () => ["acme", "klingkrunk"]);
+    const loadGithubIssues = vi
+      .fn()
+      .mockResolvedValueOnce([
+        {
+          key: "#187",
+          number: 187,
+          repo: "acme/klingkrunk",
+          summary: "Project 1 parent",
+          status: "OPEN",
+          labels: [],
+          url: "https://github.com/acme/klingkrunk/issues/187",
+          sub_issues_summary: {
+            total: 1,
+            completed: 0,
+            percent_completed: 0,
+          },
+        },
+      ])
+      .mockResolvedValueOnce([
+        {
+          key: "#187",
+          number: 187,
+          repo: "acme/klingkrunk",
+          summary: "Project 2 parent",
+          status: "OPEN",
+          labels: [],
+          url: "https://github.com/acme/klingkrunk/issues/187",
+          sub_issues_summary: {
+            total: 1,
+            completed: 0,
+            percent_completed: 0,
+          },
+        },
+      ]);
+
+    const { rerender } = render(ProjectIssuesTab, {
+      props: {
+        project: sampleProject,
+        resolvedGithubAccount: sampleAccount,
+        detectGithubRepo,
+        loadGithubIssues,
+        loadGithubIssueSubtasks,
+      },
+    });
+
+    const parentRow = await screen.findByTestId("project-issue-item");
+    await fireEvent.click(parentRow);
+    expect(screen.getByTestId("project-issue-subtasks-loading")).toBeTruthy();
+
+    await rerender({
+      project: {
+        ...sampleProject,
+        id: 2,
+        path: "/Users/dev/Projects/other-repo",
+      },
+      resolvedGithubAccount: sampleAccount,
+      detectGithubRepo,
+      loadGithubIssues,
+      loadGithubIssueSubtasks,
+    });
+
+    // Resolve stale project 1 sub-tasks after switching to project 2
+    resolveSubtasks([
+      {
+        key: "#999",
+        number: 999,
+        repo: "acme/klingkrunk",
+        summary: "Stale sub-task",
+        status: "OPEN",
+        labels: [],
+      },
+    ]);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    const p2Row = await screen.findByTestId("project-issue-item");
+    expect(p2Row.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByTestId("project-issue-subtasks")).toBeNull();
+  });
+
+  it("shows Run Orchestrator on unexpanded GitHub issues with sub_issues_summary.total > 0, invokes callback without expanding, and renders errors", async () => {
     const detectGithubRepo = vi.fn(async () => ["acme", "klingkrunk"]);
     const loadGithubIssues = vi.fn(async () => [
       {
@@ -991,18 +1113,11 @@ describe("ProjectIssuesTab.svelte", () => {
         assignee: null,
         labels: [],
         url: "https://github.com/acme/klingkrunk/issues/200",
-      },
-      {
-        key: "#201",
-        number: 201,
-        repo: "acme/klingkrunk",
-        summary: "Subtask 1",
-        status: "OPEN",
-        assignee: null,
-        labels: [],
-        url: "https://github.com/acme/klingkrunk/issues/201",
-        parent_key: "#200",
-        parent_number: 200,
+        sub_issues_summary: {
+          total: 3,
+          completed: 0,
+          percent_completed: 0,
+        },
       },
       {
         key: "#202",
@@ -1015,6 +1130,7 @@ describe("ProjectIssuesTab.svelte", () => {
         url: "https://github.com/acme/klingkrunk/issues/202",
       },
     ]);
+    const loadGithubIssueSubtasks = vi.fn();
     const onRunOrchestrator = vi.fn();
 
     const { rerender } = render(ProjectIssuesTab, {
@@ -1023,6 +1139,7 @@ describe("ProjectIssuesTab.svelte", () => {
         resolvedGithubAccount: sampleAccount,
         detectGithubRepo,
         loadGithubIssues,
+        loadGithubIssueSubtasks,
         onRunOrchestrator,
       },
     });
@@ -1043,13 +1160,16 @@ describe("ProjectIssuesTab.svelte", () => {
     await fireEvent.click(orchBtn);
     expect(onRunOrchestrator).toHaveBeenCalledTimes(1);
     expect(onRunOrchestrator.mock.calls[0][0].key).toBe("#200");
+    expect(onRunOrchestrator.mock.calls[0][0].subIssuesCount).toBe(3);
     expect(parentRow.getAttribute("aria-expanded")).toBe("false");
+    expect(loadGithubIssueSubtasks).not.toHaveBeenCalled();
 
     await rerender({
       project: sampleProject,
       resolvedGithubAccount: sampleAccount,
       detectGithubRepo,
       loadGithubIssues,
+      loadGithubIssueSubtasks,
       onRunOrchestrator,
       orchestratorError:
         "Project has no valid workflow type configured for the orchestrator.",

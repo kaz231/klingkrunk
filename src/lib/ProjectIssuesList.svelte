@@ -1,5 +1,8 @@
 <script>
   import {
+    Alert,
+    ALERT_SIZE,
+    ALERT_VARIANT,
     Badge,
     BADGE_SIZE,
     BADGE_VARIANT,
@@ -15,8 +18,11 @@
     groupedItems = [],
     isJira = false,
     expandedParentKeys,
+    loadingSubtaskKeys = null,
+    subtaskErrorByParentKey = {},
     startingOrchestratorKey = null,
     onToggleParent,
+    onRetrySubtasks,
     onOpenTask,
     onRunWorkflow,
     onRefineIssue,
@@ -186,8 +192,16 @@
 
 <ul class="space-y-ui-2-5" data-testid="project-issues-list">
   {#each groupedItems as item, index (`${item.key}:${index}`)}
-    {@const hasSubtasks = item.subtasks.length > 0}
+    {@const subtaskCount =
+      item.subtasks.length > 0
+        ? item.subtasks.length
+        : Number(item.subIssuesCount ?? 0) > 0
+          ? Number(item.subIssuesCount)
+          : 0}
+    {@const hasSubtasks = subtaskCount > 0}
     {@const isExpanded = hasSubtasks && expandedParentKeys.has(item.key)}
+    {@const subtasksLoading = Boolean(loadingSubtaskKeys?.has(item.key))}
+    {@const subtasksError = subtaskErrorByParentKey?.[item.key] ?? ""}
     <li class="space-y-ui-1-5" data-testid="project-issue-group">
       {#if hasSubtasks}
         <div
@@ -203,7 +217,7 @@
           {@render issueRowContent(item, {
             hasSubtasks: true,
             isExpanded,
-            subtaskCount: item.subtasks.length,
+            subtaskCount,
           })}
         </div>
       {:else}
@@ -217,21 +231,62 @@
       {/if}
 
       {#if hasSubtasks && isExpanded}
-        <ul
-          class="ml-ui-6 space-y-ui-1-5 border-l border-border-subtle pl-ui-3"
-          data-testid="project-issue-subtasks"
-        >
-          {#each item.subtasks as subtask, subIndex (`${subtask.key}:${subIndex}`)}
-            <li
-              data-testid="project-issue-item"
-              data-issue-key={subtask.key}
-              data-issue-subtask="true"
-              class="flex flex-wrap items-center justify-between gap-ui-4 rounded-ui-lg border border-border-subtle bg-surface-base px-ui-3-5 py-ui-3 transition hover:border-border-default"
-            >
-              {@render issueRowContent(subtask)}
-            </li>
-          {/each}
-        </ul>
+        {#if subtasksLoading}
+          <div
+            class="ml-ui-6 rounded-ui-lg border border-border-subtle bg-surface-base px-ui-3-5 py-ui-3 text-ui-xs text-text-muted"
+            data-testid="project-issue-subtasks-loading"
+          >
+            Loading sub-tasks...
+          </div>
+        {:else if subtasksError}
+          <Alert
+            variant={ALERT_VARIANT.DANGER}
+            size={ALERT_SIZE.SM}
+            data-testid="project-issue-subtasks-error"
+            class="ml-ui-6 flex flex-wrap items-center justify-between gap-ui-3"
+          >
+            <div class="min-w-0 flex-1">
+              <p class="font-medium">Failed to load sub-tasks</p>
+              <p class="mt-ui-1 text-ui-xs opacity-90">{subtasksError}</p>
+            </div>
+            {#if onRetrySubtasks}
+              <Button
+                variant={BUTTON_VARIANT.SECONDARY}
+                size={BUTTON_SIZE.SM}
+                data-testid="project-issue-subtasks-retry"
+                onclick={(e) => {
+                  e.stopPropagation();
+                  onRetrySubtasks?.(item);
+                }}
+              >
+                Retry
+              </Button>
+            {/if}
+          </Alert>
+        {:else if item.subtasks.length > 0}
+          <ul
+            class="ml-ui-6 space-y-ui-1-5 border-l border-border-subtle pl-ui-3"
+            data-testid="project-issue-subtasks"
+          >
+            {#each item.subtasks as subtask, subIndex (`${subtask.key}:${subIndex}`)}
+              <li
+                data-testid="project-issue-item"
+                data-issue-key={subtask.key}
+                data-issue-subtask="true"
+                class="flex flex-wrap items-center justify-between gap-ui-4 rounded-ui-lg border border-border-subtle bg-surface-base px-ui-3-5 py-ui-3 transition hover:border-border-default"
+              >
+                {@render issueRowContent(subtask)}
+              </li>
+            {/each}
+          </ul>
+        {:else}
+          <div
+            class="ml-ui-6 rounded-ui-lg border border-dashed border-border-subtle bg-surface-base px-ui-3-5 py-ui-3 text-ui-xs text-text-muted"
+            data-testid="project-issue-subtasks-empty"
+          >
+            No sub-tasks found.
+          </div>
+        {/if}
       {/if}
     </li>
   {/each}

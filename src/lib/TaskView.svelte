@@ -17,6 +17,7 @@
     errorMsg = "",
     now = Date.now(),
     selectedStepKey = null,
+    isTaskSelected = false,
     rerunningSetup = false,
     archiving = false,
     refreshingIssue = false,
@@ -28,6 +29,7 @@
     onOpenProject,
     onRefreshIssue,
     onDelete,
+    onSelectTask,
     onSelectStep,
     onReviewStep,
     onRerunSetup,
@@ -99,11 +101,13 @@
         {telemetryByStep}
         {pendingApprovalsByRunId}
         {selectedStepKey}
+        {isTaskSelected}
         {now}
         {rerunningSetup}
         {prDetails}
         {prLoading}
         {prError}
+        {onSelectTask}
         {onSelectStep}
         {onReviewStep}
         onResumeSession={task.archived_at

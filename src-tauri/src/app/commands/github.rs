@@ -203,6 +203,37 @@ pub async fn get_github_issue(
     .await
 }
 
+/// Fetches child sub-issues for a given parent GitHub issue in `owner/repo`.
+#[allow(clippy::too_many_arguments)]
+#[tauri::command]
+pub async fn get_github_issue_subtasks(
+    owner: String,
+    repo: String,
+    issue_number: i64,
+    connector_id: Option<String>,
+    project_id: Option<i64>,
+    app: AppHandle,
+    state: State<'_, DbState>,
+    http_state: State<'_, HttpClientState>,
+) -> Result<Vec<GithubIssueSummary>, String> {
+    let _ipc_guard = crate::diagnostics::ipc_guard("get_github_issue_subtasks");
+    let sink = TauriGithubEventSink::new(app);
+    github_mcp::get_github_issue_subtasks_with_endpoints_and_sink(
+        &http_state.api,
+        &state.0,
+        GithubIssueReadParams {
+            owner: &owner,
+            repo: &repo,
+            issue_number,
+            connector_id: connector_id.as_deref(),
+            project_id,
+        },
+        &GithubEndpoints::default(),
+        Some(&sink),
+    )
+    .await
+}
+
 /// Creates a GitHub issue in `owner/repo`.
 #[allow(clippy::too_many_arguments)]
 #[tauri::command]
