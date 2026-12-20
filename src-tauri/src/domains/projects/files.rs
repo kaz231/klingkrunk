@@ -1,5 +1,6 @@
+use crate::paths::{RelativePathError, relative_path_segments};
 use std::io::ErrorKind;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 /// Maximum file size (2 MiB) allowed for in-app read-only preview.
 pub const MAX_PREVIEW_FILE_BYTES: u64 = 2 * 1024 * 1024;
@@ -28,12 +29,16 @@ impl ProjectFilePath {
         }
 
         let trimmed_rel = relative_path.trim();
-        if trimmed_rel.is_empty() {
-            return Err("File path is empty".to_string());
-        }
-        if trimmed_rel.contains('\0') {
-            return Err("File path contains invalid NUL byte".to_string());
-        }
+        let clean_segments = relative_path_segments(trimmed_rel).map_err(|err| match err {
+            RelativePathError::Empty => "File path is empty".to_string(),
+            RelativePathError::NulByte => "File path contains invalid NUL byte".to_string(),
+            RelativePathError::NotRelative => {
+                format!("File path must be relative to the project directory: {trimmed_rel}")
+            }
+            RelativePathError::ParentTraversal => {
+                format!("Path traversal outside project directory is not allowed: {trimmed_rel}")
+            }
+        })?;
 
         let project_dir = Path::new(trimmed_project);
         if !project_dir.is_dir() {
@@ -42,37 +47,6 @@ impl ProjectFilePath {
         let canonical_root = project_dir
             .canonicalize()
             .map_err(|e| format!("Invalid project directory '{trimmed_project}': {e}"))?;
-
-        let rel_path = Path::new(trimmed_rel);
-        if rel_path.is_absolute() {
-            return Err(format!(
-                "File path must be relative to the project directory: {trimmed_rel}"
-            ));
-        }
-
-        let mut clean_segments: Vec<String> = Vec::new();
-        for component in rel_path.components() {
-            match component {
-                Component::Normal(seg) => {
-                    clean_segments.push(seg.to_string_lossy().into_owned());
-                }
-                Component::CurDir => {}
-                Component::ParentDir => {
-                    return Err(format!(
-                        "Path traversal outside project directory is not allowed: {trimmed_rel}"
-                    ));
-                }
-                Component::RootDir | Component::Prefix(_) => {
-                    return Err(format!(
-                        "File path must be relative to the project directory: {trimmed_rel}"
-                    ));
-                }
-            }
-        }
-
-        if clean_segments.is_empty() {
-            return Err("File path is empty".to_string());
-        }
 
         let normalized_rel = clean_segments.join("/");
         let mut candidate = canonical_root.clone();

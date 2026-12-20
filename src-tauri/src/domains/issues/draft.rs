@@ -2,9 +2,11 @@ use super::specs_repository::{IssueHosting, IssueSpec};
 use crate::domains::agents::{
     AiAgentProgressEvent, AiAgentRunRequest, AiAgentService, CANCELLED_ERROR,
 };
+use crate::paths::relative_path_segments;
 use crate::text::{trim_non_empty, truncate_preview};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 pub const ISSUE_DRAFT_PROGRESS_EVENT: &str = "issue-draft-progress";
@@ -306,10 +308,8 @@ fn split_path_and_line_suffix(raw_path: &str) -> (&str, Option<String>) {
 fn normalize_relative_draft_path(raw_path: &str) -> Option<(String, Option<String>)> {
     let trimmed = raw_path.trim();
     if trimmed.is_empty()
-        || trimmed.contains('\0')
         || trimmed.contains('\\')
         || trimmed.chars().any(char::is_whitespace)
-        || trimmed.starts_with('/')
         || trimmed.starts_with('~')
     {
         return None;
@@ -320,24 +320,8 @@ fn normalize_relative_draft_path(raw_path: &str) -> Option<(String, Option<Strin
         return None;
     }
 
-    let mut clean = without_suffix;
-    while let Some(rest) = clean.strip_prefix("./") {
-        clean = rest;
-    }
-    let clean = clean.trim_end_matches('/');
-    if clean.is_empty() {
-        return None;
-    }
-
-    let segments: Vec<&str> = clean.split('/').collect();
-    if segments
-        .iter()
-        .any(|seg| seg.is_empty() || *seg == "." || *seg == "..")
-    {
-        return None;
-    }
-
-    Some((clean.to_string(), suffix_lines))
+    let segments = relative_path_segments(without_suffix).ok()?;
+    Some((segments.join("/"), suffix_lines))
 }
 
 impl DraftMentionedFile {
@@ -347,9 +331,12 @@ impl DraftMentionedFile {
         let raw_path = extract_non_empty_text(obj, &["path", "file_path", "filePath"])?;
         let (path, suffix_lines) = normalize_relative_draft_path(raw_path)?;
 
-        let derived_name = path.rsplit('/').next().unwrap_or(&path);
+        let derived_name = Path::new(&path)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or(&path);
         let name = extract_non_empty_text(obj, &["name", "filename", "fileName"])
-            .and_then(|raw_name| raw_name.rsplit('/').next())
+            .and_then(|raw_name| Path::new(raw_name).file_name().and_then(|n| n.to_str()))
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .unwrap_or(derived_name)
@@ -1014,10 +1001,13 @@ mod tests {
             "description": "See draft.rs and markdown.js",
             "files": [
                 {"name": "draft.rs", "path": "./src-tauri/src/domains/issues/draft.rs", "lines": "L42-L58"},
-                {"name": "markdown.js", "path": "src/lib/markdown.js:120"},
+                {"name": "src/lib/markdown.js", "path": "src/lib/./markdown.js/:120"},
                 {"name": "IssueSpecRunner.svelte", "path": "src/lib/issueSpecs/IssueSpecRunner.svelte", "lines": [10, 25]},
                 {"name": "app.rs", "path": "src-tauri/src/app/mod.rs", "lines": 250},
+                {"name": "..", "path": "src-tauri/src/lib.rs"},
                 {"name": "bad", "path": "../outside.txt"},
+                {"name": "nested-bad", "path": "src/../outside.txt"},
+                {"name": "abs", "path": "/etc/passwd"},
                 {"name": "url", "path": "https://example.com/foo.js"},
                 {"name": "dup.rs", "path": "src-tauri/src/domains/issues/draft.rs", "lines": "99"}
             ]
@@ -1045,6 +1035,11 @@ mod tests {
                     name: "app.rs".to_string(),
                     path: "src-tauri/src/app/mod.rs".to_string(),
                     lines: Some("250".to_string()),
+                },
+                DraftMentionedFile {
+                    name: "lib.rs".to_string(),
+                    path: "src-tauri/src/lib.rs".to_string(),
+                    lines: None,
                 },
             ]
         );

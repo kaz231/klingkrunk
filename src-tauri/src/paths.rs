@@ -1,8 +1,52 @@
 use std::ffi::OsStr;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 pub const APP_DIR_NAME: &str = ".sfapp";
 pub const HOME_DIR_ENV: &str = "KLINGKRUNK_HOME_DIR";
+
+/// Rejection reasons for relative path validation in [`relative_path_segments`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RelativePathError {
+    Empty,
+    NulByte,
+    NotRelative,
+    ParentTraversal,
+}
+
+/// Validates that `raw_path` is a non-empty relative path without `..` traversal
+/// and returns its normalized [`Component::Normal`] segments.
+pub fn relative_path_segments(raw_path: &str) -> Result<Vec<String>, RelativePathError> {
+    let trimmed = raw_path.trim();
+    if trimmed.is_empty() {
+        return Err(RelativePathError::Empty);
+    }
+    if trimmed.contains('\0') {
+        return Err(RelativePathError::NulByte);
+    }
+
+    let path = Path::new(trimmed);
+    if path.is_absolute() {
+        return Err(RelativePathError::NotRelative);
+    }
+
+    let mut segments = Vec::new();
+    for component in path.components() {
+        match component {
+            Component::Normal(seg) => segments.push(seg.to_string_lossy().into_owned()),
+            Component::CurDir => {}
+            Component::ParentDir => return Err(RelativePathError::ParentTraversal),
+            Component::RootDir | Component::Prefix(_) => {
+                return Err(RelativePathError::NotRelative);
+            }
+        }
+    }
+
+    if segments.is_empty() {
+        return Err(RelativePathError::Empty);
+    }
+
+    Ok(segments)
+}
 
 /// Resolves an optional environment directory override, falling back to `default_fn`
 /// when `override_dir` is `None` or blank/whitespace-only.
@@ -99,5 +143,32 @@ mod tests {
 
         let err = resolve_home_dir_with(None, || Err::<PathBuf, _>("home missing")).unwrap_err();
         assert_eq!(err, "home missing");
+    }
+
+    #[test]
+    fn test_relative_path_segments() {
+        assert_eq!(
+            relative_path_segments("./src/./lib//app.rs/").unwrap(),
+            vec!["src", "lib", "app.rs"]
+        );
+        assert_eq!(relative_path_segments(""), Err(RelativePathError::Empty));
+        assert_eq!(relative_path_segments("."), Err(RelativePathError::Empty));
+        assert_eq!(relative_path_segments("./"), Err(RelativePathError::Empty));
+        assert_eq!(
+            relative_path_segments("src/a\0b.rs"),
+            Err(RelativePathError::NulByte)
+        );
+        assert_eq!(
+            relative_path_segments("/etc/passwd"),
+            Err(RelativePathError::NotRelative)
+        );
+        assert_eq!(
+            relative_path_segments("../secret.txt"),
+            Err(RelativePathError::ParentTraversal)
+        );
+        assert_eq!(
+            relative_path_segments("a/../b.rs"),
+            Err(RelativePathError::ParentTraversal)
+        );
     }
 }
