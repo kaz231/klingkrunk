@@ -236,6 +236,7 @@ pub fn run() {
             commands::github::list_project_github_repos,
             commands::github::search_github_issues,
             commands::github::get_github_issue,
+            commands::github::get_github_issue_subtasks,
             commands::github::create_github_issue,
             commands::github::create_github_issue_with_subtasks,
             commands::github::call_github_mcp_tool,

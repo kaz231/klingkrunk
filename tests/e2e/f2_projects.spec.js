@@ -1039,6 +1039,136 @@ test.describe("Tier 1 — F2 Projects Management Core Flows", () => {
     );
     await expect(app.projectPage.issueSubtaskLists).toHaveCount(0);
   });
+
+  test("T1.6b Project Issues tab lazily loads GitHub sub-tasks on click, caches them, and starts orchestrator independently of expand state", async ({
+    app,
+  }) => {
+    const parentOne = createGithubIssue({
+      number: 220,
+      key: "#220",
+      repo: "acme/klingkrunk",
+      summary: "Load parent issues on demand",
+      status: "open",
+      url: "https://github.com/acme/klingkrunk/issues/220",
+      sub_issues_summary: { total: 2, completed: 0, percent_completed: 0 },
+    });
+    const childOne = createGithubIssue({
+      number: 221,
+      key: "#221",
+      repo: "acme/klingkrunk",
+      summary: "Backend search_issues query",
+      status: "open",
+      url: "https://github.com/acme/klingkrunk/issues/221",
+      parent_key: "#220",
+      parent_number: 220,
+    });
+    const childTwo = createGithubIssue({
+      number: 222,
+      key: "#222",
+      repo: "acme/klingkrunk",
+      summary: "Lazy sub-task UI",
+      status: "open",
+      url: "https://github.com/acme/klingkrunk/issues/222",
+      parent_key: "#220",
+      parent_number: 220,
+    });
+    const parentTwo = createGithubIssue({
+      number: 230,
+      key: "#230",
+      repo: "acme/klingkrunk",
+      summary: "Unexpanded orchestrator parent",
+      status: "open",
+      url: "https://github.com/acme/klingkrunk/issues/230",
+      sub_issues_summary: { total: 1, completed: 0, percent_completed: 0 },
+    });
+    const parentTwoChild = createGithubIssue({
+      number: 231,
+      key: "#231",
+      repo: "acme/klingkrunk",
+      summary: "Orchestrated sub-task",
+      status: "open",
+      url: "https://github.com/acme/klingkrunk/issues/231",
+      parent_key: "#230",
+      parent_number: 230,
+    });
+    const standalone = createGithubIssue({
+      number: 240,
+      key: "#240",
+      repo: "acme/klingkrunk",
+      summary: "Standalone GitHub issue",
+      status: "open",
+      url: "https://github.com/acme/klingkrunk/issues/240",
+      sub_issues_summary: { total: 0, completed: 0, percent_completed: 0 },
+    });
+
+    await app.boot(
+      createPopulatedSeed({
+        projects: [
+          createProject({
+            id: 1,
+            name: "klingkrunk",
+            issue_source: "github",
+            orchestrator_agent_id: "claude",
+            orchestrator_model: "sonnet",
+          }),
+        ],
+        githubAccounts: [createGithubAccount({ id: "github-1" })],
+        githubIssues: [
+          parentOne,
+          childOne,
+          childTwo,
+          parentTwo,
+          parentTwoChild,
+          standalone,
+        ],
+      }),
+    );
+
+    await app.sidebar.openProjects();
+    await app.projects.openProject("klingkrunk");
+    await app.projectPage.selectIssues();
+
+    // Only parent/standalone issues load initially; sub-tasks are not fetched up front
+    await expect(app.projectPage.issueItems).toHaveCount(3);
+    await expect(app.projectPage.issueSubtaskCount("#220")).toHaveText("2");
+    await expect(app.projectPage.issueSubtaskCount("#230")).toHaveText("1");
+    await expect(app.projectPage.issueSubtaskCount("#240")).toHaveCount(0);
+    expect(await app.getCalls("get_github_issue_subtasks")).toHaveLength(0);
+
+    // Clicking parent #220 fetches sub-tasks on demand and renders them
+    await app.projectPage.toggleIssueSubtasks("#220");
+    await expect(app.projectPage.issueItem("#220")).toHaveAttribute(
+      "aria-expanded",
+      "true",
+    );
+    await expect(app.projectPage.issueItem("#221")).toBeVisible();
+    await expect(app.projectPage.issueItem("#222")).toBeVisible();
+    expect(await app.getCalls("get_github_issue_subtasks")).toHaveLength(1);
+
+    // Collapsing and re-expanding #220 uses cached sub-tasks without re-fetching
+    await app.projectPage.toggleIssueSubtasks("#220");
+    await expect(app.projectPage.issueItem("#221")).toHaveCount(0);
+    await app.projectPage.toggleIssueSubtasks("#220");
+    await expect(app.projectPage.issueItem("#221")).toBeVisible();
+    expect(await app.getCalls("get_github_issue_subtasks")).toHaveLength(1);
+
+    // Starting orchestrator on unexpanded #230 fetches its sub-tasks independently
+    await expect(app.projectPage.issueItem("#230")).toHaveAttribute(
+      "aria-expanded",
+      "false",
+    );
+    await app.projectPage.issueRunOrchestratorButton("#230").click();
+    await expect
+      .poll(async () => (await app.getCalls("start_orchestrator")).length)
+      .toBe(1);
+    const subtaskCalls = await app.getCalls("get_github_issue_subtasks");
+    expect(subtaskCalls).toHaveLength(2);
+    expect(subtaskCalls[1].args).toMatchObject({
+      owner: "acme",
+      repo: "klingkrunk",
+      issueNumber: 230,
+    });
+  });
 });
 
 test.describe("Tier 2 — F2 Projects Boundary & Error Cases", () => {

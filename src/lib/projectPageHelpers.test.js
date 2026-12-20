@@ -46,12 +46,15 @@ import {
   groupProjectIssues,
   isIssueAssignedToLogin,
   isOpenGithubIssue,
+  mergeCachedGithubSubtasks,
   normalizeGithubIssueKey,
   normalizeJiraIssueKey,
   prepareArchivedTasks,
+  prepareOrchestratorStartPayload,
   prepareProjectGithubIssues,
   prepareProjectJiraIssues,
   resolveActionErrorMessage,
+  resolveGithubIssueOwnerRepo,
   resolveIssueCreatedRedirectTabId,
   resolveProjectActiveTabs,
   resolveProjectGithubConnector,
@@ -1529,6 +1532,194 @@ describe("Jira project JQL composition and issue formatting helpers", () => {
     );
     expect(bareKeyGrouped.map((g) => g.key)).toEqual(["187"]);
     expect(bareKeyGrouped[0].subtasks.map((s) => s.key)).toEqual(["#188"]);
+  });
+
+  it("extracts subIssuesCount from sub_issues_summary.total in formatProjectGithubIssueItem", () => {
+    expect(
+      formatProjectGithubIssueItem({
+        key: "#220",
+        number: 220,
+        summary: "Parent",
+        sub_issues_summary: { total: 4, completed: 1, percent_completed: 25 },
+      }).subIssuesCount,
+    ).toBe(4);
+
+    expect(
+      formatProjectGithubIssueItem({
+        key: "#221",
+        number: 221,
+        summary: "Zero",
+        sub_issues_summary: { total: 0, completed: 0, percent_completed: 0 },
+      }).subIssuesCount,
+    ).toBe(0);
+
+    expect(
+      formatProjectGithubIssueItem({
+        key: "#222",
+        number: 222,
+        summary: "Missing summary",
+      }).subIssuesCount,
+    ).toBe(0);
+  });
+
+  it("merges cached GitHub sub-tasks into grouped parent items without mutating uncached parents", () => {
+    const grouped = groupProjectIssues(
+      [
+        formatProjectGithubIssueItem({
+          key: "#220",
+          number: 220,
+          repo: "acme/app",
+          summary: "Parent 1",
+          sub_issues_summary: { total: 2, completed: 0, percent_completed: 0 },
+        }),
+        formatProjectGithubIssueItem({
+          key: "#230",
+          number: 230,
+          repo: "acme/app",
+          summary: "Parent 2",
+          sub_issues_summary: { total: 1, completed: 0, percent_completed: 0 },
+        }),
+      ],
+      { isJira: false },
+    );
+
+    const merged = mergeCachedGithubSubtasks(
+      grouped,
+      {
+        "#220": [
+          {
+            key: "#221",
+            number: 221,
+            repo: "acme/app",
+            summary: "Child 1",
+            status: "open",
+            parent_key: "#220",
+            parent_number: 220,
+          },
+        ],
+      },
+      { projectId: 1, repoPair: ["acme", "app"], tasks: [] },
+    );
+
+    expect(merged[0].subtasks.map((s) => s.key)).toEqual(["#221"]);
+    expect(merged[1].subtasks).toEqual([]);
+    expect(merged[1]).toBe(grouped[1]);
+  });
+
+  it("resolves GitHub owner/repo and prepares orchestrator payload independently of list expand state", async () => {
+    const detectGithubRepo = vi.fn(async () => [
+      "detected-org",
+      "detected-repo",
+    ]);
+    await expect(
+      resolveGithubIssueOwnerRepo(
+        { repo: "acme/web" },
+        { path: "/tmp/app" },
+        detectGithubRepo,
+      ),
+    ).resolves.toEqual({ owner: "acme", repo: "web" });
+    expect(detectGithubRepo).not.toHaveBeenCalled();
+
+    await expect(
+      resolveGithubIssueOwnerRepo(
+        { url: "https://github.com/octo/repo/issues/12" },
+        { path: "/tmp/app" },
+        detectGithubRepo,
+      ),
+    ).resolves.toEqual({ owner: "octo", repo: "repo" });
+
+    await expect(
+      resolveGithubIssueOwnerRepo({}, { path: "/tmp/app" }, detectGithubRepo),
+    ).resolves.toEqual({ owner: "detected-org", repo: "detected-repo" });
+    expect(detectGithubRepo).toHaveBeenCalledWith("/tmp/app");
+
+    // Jira passes through grouped subtasks without calling fetchGithubSubtasks
+    const fetchGithubSubtasks = vi.fn();
+    const jiraPayload = await prepareOrchestratorStartPayload(
+      { id: 1, issue_source: "jira", path: "/tmp/app" },
+      {
+        key: "SF-10",
+        summary: "Jira Parent",
+        subtasks: [{ key: "SF-11", summary: "Jira Child" }],
+      },
+      { fetchGithubSubtasks, detectGithubRepo },
+    );
+    expect(fetchGithubSubtasks).not.toHaveBeenCalled();
+    expect(jiraPayload.subtasks).toHaveLength(1);
+    expect(jiraPayload.subtasks[0].key).toBe("SF-11");
+
+    // GitHub fetches subtasks independently even when groupedItem.subtasks is empty
+    fetchGithubSubtasks.mockResolvedValueOnce([
+      {
+        key: "#221",
+        number: 221,
+        repo: "acme/app",
+        summary: "Fetched sub-task 1",
+        status: "open",
+        url: "https://github.com/acme/app/issues/221",
+      },
+      {
+        key: "#222",
+        number: 222,
+        repo: "acme/app",
+        summary: "Fetched sub-task 2",
+        status: "open",
+        url: "https://github.com/acme/app/issues/222",
+      },
+    ]);
+
+    const ghPayload = await prepareOrchestratorStartPayload(
+      {
+        id: 2,
+        issue_source: "github",
+        github_connector_id: "gh-1",
+        path: "/tmp/app",
+      },
+      {
+        key: "#220",
+        number: 220,
+        repo: "acme/app",
+        summary: "Parent issue",
+        status: "open",
+        url: "https://github.com/acme/app/issues/220",
+        subtasks: [],
+      },
+      { fetchGithubSubtasks, detectGithubRepo },
+    );
+    expect(fetchGithubSubtasks).toHaveBeenCalledWith({
+      owner: "acme",
+      repo: "app",
+      issueNumber: 220,
+      connectorId: "gh-1",
+      projectId: 2,
+    });
+    expect(ghPayload).toMatchObject({
+      project_id: 2,
+      issue_provider: "github",
+      issue_repo: "acme/app",
+      key: "#220",
+      summary: "Parent issue",
+    });
+    expect(ghPayload.subtasks.map((s) => s.key)).toEqual(["#221", "#222"]);
+
+    // Propagates fetch errors and empty subtask errors
+    fetchGithubSubtasks.mockRejectedValueOnce(new Error("GitHub API 502"));
+    await expect(
+      prepareOrchestratorStartPayload(
+        { id: 2, issue_source: "github", path: "/tmp/app" },
+        { key: "#220", number: 220, repo: "acme/app" },
+        { fetchGithubSubtasks, detectGithubRepo },
+      ),
+    ).rejects.toThrow("GitHub API 502");
+
+    fetchGithubSubtasks.mockResolvedValueOnce([]);
+    await expect(
+      prepareOrchestratorStartPayload(
+        { id: 2, issue_source: "github", path: "/tmp/app" },
+        { key: "#220", number: 220, repo: "acme/app" },
+        { fetchGithubSubtasks, detectGithubRepo },
+      ),
+    ).rejects.toThrow("Cannot start orchestrator: issue has no subtasks.");
   });
 });
 
