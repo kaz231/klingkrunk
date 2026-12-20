@@ -1,5 +1,10 @@
 // @ts-check
-import { PULL_SYNC_ERROR_KIND } from "./api/projects.js";
+import { getGithubIssueSubtasks } from "./api/connectors.js";
+import { buildStartOrchestratorInput } from "./api/orchestrators.js";
+import {
+  PULL_SYNC_ERROR_KIND,
+  detectProjectGithubRepo,
+} from "./api/projects.js";
 import { resolveActionErrorMessage } from "./asyncAction.js";
 import { formatAgentLabel } from "./codingAgents.js";
 import { isConnectorConnected } from "./connectors.js";
@@ -13,6 +18,8 @@ import {
   isGithubHosting,
   isJiraHosting,
   normalizeIssueSource,
+  parseGithubOwnerRepo,
+  parseGithubRepoPair,
 } from "./issueHosting.js";
 import { GH_ASSIGNED_TO_ME } from "./taskPath.js";
 import {
@@ -1288,6 +1295,7 @@ export function findTaskForJiraIssue(tasks, projectId, issue) {
  * @property {string[]} labels
  * @property {string | null} parentKey
  * @property {boolean} isSubtask
+ * @property {number} subIssuesCount
  * @property {number | null} taskId
  * @property {boolean} taskArchived
  * @property {import("./api/connectors.js").GithubIssueSummary} issue
@@ -1342,6 +1350,13 @@ export function formatProjectGithubIssueItem(
   const parentKey =
     parentNumber !== null ? `#${parentNumber}` : rawParentKey || null;
   const isSubtask = parentKey !== null;
+  const rawSubIssuesTotal = issue?.sub_issues_summary?.total;
+  const subIssuesCount =
+    typeof rawSubIssuesTotal === "number" &&
+    Number.isFinite(rawSubIssuesTotal) &&
+    rawSubIssuesTotal > 0
+      ? Math.trunc(rawSubIssuesTotal)
+      : 0;
 
   const normalizedIssue = {
     ...issue,
@@ -1369,6 +1384,7 @@ export function formatProjectGithubIssueItem(
     labels: normalizedIssue.labels,
     parentKey,
     isSubtask,
+    subIssuesCount,
     taskId: matchedTask?.id ?? null,
     taskArchived: Boolean(matchedTask?.archived_at),
     issue: normalizedIssue,
@@ -1611,6 +1627,190 @@ export function groupProjectIssues(items, { isJira = false } = {}) {
     });
   }
   return grouped;
+}
+
+/**
+ * Merges lazily-fetched raw GitHub sub-task summaries (cached by parent issue key)
+ * into grouped project issue items.
+ *
+ * @param {ReturnType<typeof groupProjectIssues>} groupedItems
+ * @param {Record<string, import("./api/connectors.js").GithubIssueSummary[]>} subtasksByParentKey
+ * @param {{
+ *   projectId?: number | null,
+ *   repoPair?: [string, string] | null,
+ *   tasks?: import("./api/tasks.js").Task[],
+ * }} [options]
+ * @returns {ReturnType<typeof groupProjectIssues>}
+ */
+export function mergeCachedGithubSubtasks(
+  groupedItems,
+  subtasksByParentKey,
+  { projectId = null, repoPair = null, tasks = [] } = {},
+) {
+  if (!Array.isArray(groupedItems)) return [];
+  if (!subtasksByParentKey || typeof subtasksByParentKey !== "object") {
+    return groupedItems;
+  }
+  return groupedItems.map((item) => {
+    const cachedRaw = subtasksByParentKey[item.key];
+    if (!Array.isArray(cachedRaw)) return item;
+    return {
+      ...item,
+      subtasks: cachedRaw.map((sub) =>
+        formatProjectGithubIssueItem(sub, {
+          projectId,
+          repoPair,
+          tasks,
+        }),
+      ),
+    };
+  });
+}
+
+/**
+ * Extracts `{ owner, repo }` from a GitHub web or REST issue URL.
+ *
+ * @param {string | null | undefined} rawUrl
+ * @returns {import("./issueHosting.js").GithubOwnerRepo | null}
+ */
+function parseGithubRepoFromIssueUrl(rawUrl) {
+  if (typeof rawUrl !== "string" || !rawUrl.trim()) return null;
+  try {
+    const parsed = new URL(rawUrl.trim());
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+      return null;
+    }
+    const segments = parsed.pathname.split("/").filter(Boolean);
+    if (
+      segments.length >= 4 &&
+      segments[2] === "issues" &&
+      /^\d+$/.test(segments[3])
+    ) {
+      return parseGithubRepoPair([segments[0], segments[1]]);
+    }
+    if (
+      segments.length >= 5 &&
+      segments[0] === "repos" &&
+      segments[3] === "issues" &&
+      /^\d+$/.test(segments[4])
+    ) {
+      return parseGithubRepoPair([segments[1], segments[2]]);
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+/**
+ * Resolves `{ owner, repo }` for a GitHub issue from explicit repo string,
+ * issue URL, or local project remote detection.
+ *
+ * @param {{
+ *   repo?: string | null,
+ *   url?: string | null,
+ *   issue?: { repo?: string | null, url?: string | null } | null,
+ * } | null | undefined} item
+ * @param {{ path?: string | null } | null | undefined} project
+ * @param {(path: string) => Promise<[string, string] | null>} [detectGithubRepo]
+ * @returns {Promise<import("./issueHosting.js").GithubOwnerRepo | null>}
+ */
+export async function resolveGithubIssueOwnerRepo(
+  item,
+  project,
+  detectGithubRepo = detectProjectGithubRepo,
+) {
+  const fromRepo =
+    parseGithubOwnerRepo(item?.repo) ?? parseGithubOwnerRepo(item?.issue?.repo);
+  if (fromRepo) return fromRepo;
+
+  const fromUrl =
+    parseGithubRepoFromIssueUrl(item?.url) ??
+    parseGithubRepoFromIssueUrl(item?.issue?.url);
+  if (fromUrl) return fromUrl;
+
+  const projectPath =
+    typeof project?.path === "string" ? project.path.trim() : "";
+  if (!projectPath) return null;
+  return parseGithubRepoPair(await detectGithubRepo(projectPath));
+}
+
+/**
+ * Prepares the `start_orchestrator` payload for an issue row. For GitHub issues,
+ * fetches sub-tasks on demand via `getGithubIssueSubtasks` independently of UI
+ * expand or cache state.
+ *
+ * @param {import("./api/projects.js").Project} project
+ * @param {Parameters<typeof buildStartOrchestratorInput>[1] & {
+ *   number?: number | null,
+ *   repo?: string | null,
+ *   url?: string | null,
+ *   issue?: Record<string, unknown>,
+ * }} groupedItem
+ * @param {{
+ *   fetchGithubSubtasks?: typeof getGithubIssueSubtasks,
+ *   detectGithubRepo?: typeof detectProjectGithubRepo,
+ * }} [deps]
+ * @returns {Promise<import("./api/orchestrators.js").StartOrchestratorInput>}
+ */
+export async function prepareOrchestratorStartPayload(
+  project,
+  groupedItem,
+  {
+    fetchGithubSubtasks = getGithubIssueSubtasks,
+    detectGithubRepo = detectProjectGithubRepo,
+  } = {},
+) {
+  const source = normalizeIssueSource(project?.issue_source);
+  if (!isGithubHosting(source)) {
+    return buildStartOrchestratorInput(project, groupedItem);
+  }
+
+  const issueNumber =
+    GithubIssue.parseIssueNumber(groupedItem?.number) ??
+    GithubIssue.parseIssueNumber(groupedItem?.key) ??
+    GithubIssue.parseIssueNumber(
+      /** @type {number | string | null | undefined} */ (
+        groupedItem?.issue?.number
+      ),
+    ) ??
+    GithubIssue.parseIssueNumber(
+      /** @type {number | string | null | undefined} */ (
+        groupedItem?.issue?.key
+      ),
+    );
+  if (issueNumber === null) {
+    throw new Error(
+      "Could not determine GitHub issue number for orchestrator.",
+    );
+  }
+
+  const ownerRepo = await resolveGithubIssueOwnerRepo(
+    groupedItem,
+    project,
+    detectGithubRepo,
+  );
+  if (!ownerRepo) {
+    throw new Error("Could not determine GitHub repository for orchestrator.");
+  }
+
+  const fetchedSubtasks = await fetchGithubSubtasks({
+    owner: ownerRepo.owner,
+    repo: ownerRepo.repo,
+    issueNumber,
+    connectorId: project?.github_connector_id ?? null,
+    projectId: project?.id ?? null,
+  });
+  const subtasks = Array.isArray(fetchedSubtasks) ? fetchedSubtasks : [];
+  if (subtasks.length === 0) {
+    throw new Error("Cannot start orchestrator: issue has no subtasks.");
+  }
+
+  return buildStartOrchestratorInput(project, {
+    ...groupedItem,
+    repo: `${ownerRepo.owner}/${ownerRepo.repo}`,
+    subtasks,
+  });
 }
 
 /**
