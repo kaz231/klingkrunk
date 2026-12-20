@@ -2,9 +2,11 @@ use super::specs_repository::{IssueHosting, IssueSpec};
 use crate::domains::agents::{
     AiAgentProgressEvent, AiAgentRunRequest, AiAgentService, CANCELLED_ERROR,
 };
+use crate::paths::relative_path_segments;
 use crate::text::{trim_non_empty, truncate_preview};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 pub const ISSUE_DRAFT_PROGRESS_EVENT: &str = "issue-draft-progress";
@@ -23,11 +25,21 @@ pub struct FailedSubtaskCreation {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DraftMentionedFile {
+    pub name: String,
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lines: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct GeneratedIssueDraft {
     pub title: String,
     pub description: String,
     #[serde(default)]
     pub subtasks: Vec<SubtaskDraft>,
+    #[serde(default)]
+    pub files: Vec<DraftMentionedFile>,
 }
 
 #[derive(Debug, Clone)]
@@ -112,6 +124,22 @@ pub fn build_issue_draft_prompt(req: &IssueDraftRequest) -> String {
                 }
             }
         }
+        if !prev.files.is_empty() {
+            lines.push("Mentioned files:".to_string());
+            for file in &prev.files {
+                match file.lines.as_deref() {
+                    Some(file_lines) => {
+                        lines.push(format!(
+                            "- {} ({}, lines {})",
+                            file.name, file.path, file_lines
+                        ));
+                    }
+                    None => {
+                        lines.push(format!("- {} ({})", file.name, file.path));
+                    }
+                }
+            }
+        }
         lines.push(String::new());
     }
 
@@ -124,20 +152,20 @@ pub fn build_issue_draft_prompt(req: &IssueDraftRequest) -> String {
     lines.push("## Output Format".to_string());
     if spec.split_subtasks {
         lines.push(
-            "Respond with ONLY a valid JSON object (no surrounding prose) representing the main story and a non-empty list of sub-tasks:"
+            "Respond with ONLY a valid JSON object (no surrounding prose) representing the main story, a non-empty list of sub-tasks, and \"files\" (all repository files mentioned anywhere in the draft; omit \"lines\" or set it to null when no specific lines are referenced):"
                 .to_string(),
         );
         lines.push(
-            "{\"title\": \"<main story title>\", \"description\": \"<markdown main story description>\", \"subtasks\": [{\"title\": \"<sub-task title>\", \"description\": \"<markdown sub-task description>\"}]}"
+            "{\"title\": \"<main story title>\", \"description\": \"<markdown main story description>\", \"subtasks\": [{\"title\": \"<sub-task title>\", \"description\": \"<markdown sub-task description>\"}], \"files\": [{\"name\": \"<filename.ext>\", \"path\": \"<project-relative path>\", \"lines\": \"<optional line or range, e.g. 42 or 42-58>\"}]}"
                 .to_string(),
         );
     } else {
         lines.push(
-            "Respond with ONLY a valid JSON object (no surrounding prose) with exactly two string fields:"
+            "Respond with ONLY a valid JSON object (no surrounding prose) with \"title\", \"description\", and \"files\" (all repository files mentioned in the draft; omit \"lines\" or set it to null when no specific lines are referenced):"
                 .to_string(),
         );
         lines.push(
-            "{\"title\": \"<concise issue title>\", \"description\": \"<markdown issue description>\"}"
+            "{\"title\": \"<concise issue title>\", \"description\": \"<markdown issue description>\", \"files\": [{\"name\": \"<filename.ext>\", \"path\": \"<project-relative path>\", \"lines\": \"<optional line or range, e.g. 42 or 42-58>\"}]}"
                 .to_string(),
         );
     }
@@ -204,6 +232,148 @@ fn extract_non_empty_text<'a>(
         .filter(|s| !s.is_empty())
 }
 
+fn normalize_draft_lines_str(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.eq_ignore_ascii_case("null")
+        || trimmed.eq_ignore_ascii_case("none")
+    {
+        return None;
+    }
+
+    let stripped = trimmed.trim_start_matches('#');
+    if let Some(after_l) = stripped
+        .strip_prefix('L')
+        .or_else(|| stripped.strip_prefix('l'))
+        && after_l.chars().next().is_some_and(|c| c.is_ascii_digit())
+    {
+        let normalized = after_l.replace("-L", "-").replace("-l", "-");
+        return Some(normalized);
+    }
+
+    Some(trimmed.to_string())
+}
+
+fn parse_draft_lines_value(val: &Value) -> Option<String> {
+    match val {
+        Value::String(s) => normalize_draft_lines_str(s),
+        Value::Number(n) => n.as_u64().filter(|&v| v > 0).map(|v| v.to_string()),
+        Value::Array(items) => {
+            let nums: Vec<u64> = items
+                .iter()
+                .filter_map(|item| item.as_u64().filter(|&v| v > 0))
+                .collect();
+            match nums.as_slice() {
+                [single] => Some(single.to_string()),
+                [start, end] if end >= start => Some(format!("{start}-{end}")),
+                [start, end] => Some(format!("{end}-{start}")),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+fn split_path_and_line_suffix(raw_path: &str) -> (&str, Option<String>) {
+    if let Some(hash_idx) = raw_path.rfind("#L").or_else(|| raw_path.rfind("#l")) {
+        let suffix = &raw_path[hash_idx + 2..];
+        if !suffix.is_empty()
+            && suffix
+                .chars()
+                .all(|c| c.is_ascii_digit() || c == '-' || c == 'L' || c == 'l')
+        {
+            return (
+                &raw_path[..hash_idx],
+                normalize_draft_lines_str(&raw_path[hash_idx..]),
+            );
+        }
+    }
+    if let Some(colon_idx) = raw_path.rfind(':') {
+        let suffix = &raw_path[colon_idx + 1..];
+        if !suffix.is_empty() && suffix.chars().all(|c| c.is_ascii_digit() || c == '-') {
+            let prefix = &raw_path[..colon_idx];
+            // Handle `path:line:col` by stripping `:col` when preceded by `:line`
+            if let Some(prev_colon) = prefix.rfind(':') {
+                let line_part = &prefix[prev_colon + 1..];
+                if !line_part.is_empty() && line_part.chars().all(|c| c.is_ascii_digit()) {
+                    return (&prefix[..prev_colon], Some(line_part.to_string()));
+                }
+            }
+            return (prefix, Some(suffix.to_string()));
+        }
+    }
+    (raw_path, None)
+}
+
+fn normalize_relative_draft_path(raw_path: &str) -> Option<(String, Option<String>)> {
+    let trimmed = raw_path.trim();
+    if trimmed.is_empty()
+        || trimmed.contains('\\')
+        || trimmed.chars().any(char::is_whitespace)
+        || trimmed.starts_with('~')
+    {
+        return None;
+    }
+
+    let (without_suffix, suffix_lines) = split_path_and_line_suffix(trimmed);
+    if without_suffix.contains("://") || without_suffix.starts_with("mailto:") {
+        return None;
+    }
+
+    let segments = relative_path_segments(without_suffix).ok()?;
+    Some((segments.join("/"), suffix_lines))
+}
+
+impl DraftMentionedFile {
+    /// Parses and normalizes a `{ name, path, lines? }` object from draft JSON output.
+    pub fn from_json_value(val: &Value) -> Option<Self> {
+        let obj = val.as_object()?;
+        let raw_path = extract_non_empty_text(obj, &["path", "file_path", "filePath"])?;
+        let (path, suffix_lines) = normalize_relative_draft_path(raw_path)?;
+
+        let derived_name = Path::new(&path)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or(&path);
+        let name = extract_non_empty_text(obj, &["name", "filename", "fileName"])
+            .and_then(|raw_name| Path::new(raw_name).file_name().and_then(|n| n.to_str()))
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(derived_name)
+            .to_string();
+
+        let explicit_lines = obj.get("lines").and_then(parse_draft_lines_value);
+        let lines = explicit_lines.or(suffix_lines);
+
+        Some(Self { name, path, lines })
+    }
+}
+
+fn parse_draft_files(obj: &serde_json::Map<String, Value>) -> Vec<DraftMentionedFile> {
+    let Some(raw_files) = obj
+        .get("files")
+        .or_else(|| obj.get("mentioned_files"))
+        .and_then(|v| v.as_array())
+    else {
+        return Vec::new();
+    };
+
+    let mut files: Vec<DraftMentionedFile> = Vec::with_capacity(raw_files.len());
+    for item in raw_files {
+        let Some(parsed) = DraftMentionedFile::from_json_value(item) else {
+            continue;
+        };
+        if let Some(existing) = files.iter_mut().find(|f| f.path == parsed.path) {
+            if existing.lines.is_none() && parsed.lines.is_some() {
+                existing.lines = parsed.lines;
+            }
+            continue;
+        }
+        files.push(parsed);
+    }
+    files
+}
+
 fn parse_subtask_value(val: &Value, index: usize) -> Result<SubtaskDraft, MissingDraftField> {
     let obj = val
         .as_object()
@@ -233,11 +403,14 @@ fn validate_draft_value(
         (None, None) => return Some(Err(MissingDraftField::TitleAndDescription)),
     };
 
+    let files = parse_draft_files(obj);
+
     if !require_subtasks {
         return Some(Ok(GeneratedIssueDraft {
             title,
             description,
             subtasks: Vec::new(),
+            files,
         }));
     }
 
@@ -265,6 +438,7 @@ fn validate_draft_value(
         title,
         description,
         subtasks,
+        files,
     }))
 }
 
@@ -410,6 +584,7 @@ mod tests {
                 title: "Old title".to_string(),
                 description: "Old body".to_string(),
                 subtasks: Vec::new(),
+                files: Vec::new(),
             }),
             feedback: Some("Add Redis fallback note".to_string()),
         };
@@ -668,6 +843,7 @@ mod tests {
                     title: "Profile API".to_string(),
                     description: "Add endpoint".to_string(),
                 }],
+                files: Vec::new(),
             }),
             feedback: Some("Add tests sub-task".to_string()),
         };
@@ -786,5 +962,86 @@ mod tests {
         .unwrap();
         assert_eq!(ok.subtasks.len(), 1);
         assert_eq!(ok.subtasks[0].title, "Sub 1");
+    }
+
+    #[test]
+    fn build_prompt_mentions_files_output_schema_and_previous_draft_files() {
+        let mut req = sample_request("req-files-prompt");
+        req.previous_draft = Some(GeneratedIssueDraft {
+            title: "Prev".to_string(),
+            description: "Body".to_string(),
+            subtasks: Vec::new(),
+            files: vec![
+                DraftMentionedFile {
+                    name: "draft.rs".to_string(),
+                    path: "src-tauri/src/domains/issues/draft.rs".to_string(),
+                    lines: Some("42-58".to_string()),
+                },
+                DraftMentionedFile {
+                    name: "markdown.js".to_string(),
+                    path: "src/lib/markdown.js".to_string(),
+                    lines: None,
+                },
+            ],
+        });
+
+        let prompt = build_issue_draft_prompt(&req);
+        assert!(prompt.contains("\"files\""));
+        assert!(prompt.contains("\"name\""));
+        assert!(prompt.contains("\"path\""));
+        assert!(prompt.contains("\"lines\""));
+        assert!(prompt.contains("draft.rs (src-tauri/src/domains/issues/draft.rs, lines 42-58)"));
+        assert!(prompt.contains("markdown.js (src/lib/markdown.js)"));
+    }
+
+    #[test]
+    fn parse_issue_draft_json_parses_normalizes_and_filters_mentioned_files() {
+        let raw = r#"{
+            "title": "Link draft files",
+            "description": "See draft.rs and markdown.js",
+            "files": [
+                {"name": "draft.rs", "path": "./src-tauri/src/domains/issues/draft.rs", "lines": "L42-L58"},
+                {"name": "src/lib/markdown.js", "path": "src/lib/./markdown.js/:120"},
+                {"name": "IssueSpecRunner.svelte", "path": "src/lib/issueSpecs/IssueSpecRunner.svelte", "lines": [10, 25]},
+                {"name": "app.rs", "path": "src-tauri/src/app/mod.rs", "lines": 250},
+                {"name": "..", "path": "src-tauri/src/lib.rs"},
+                {"name": "bad", "path": "../outside.txt"},
+                {"name": "nested-bad", "path": "src/../outside.txt"},
+                {"name": "abs", "path": "/etc/passwd"},
+                {"name": "url", "path": "https://example.com/foo.js"},
+                {"name": "dup.rs", "path": "src-tauri/src/domains/issues/draft.rs", "lines": "99"}
+            ]
+        }"#;
+        let parsed = parse_issue_draft_json(raw).unwrap();
+        assert_eq!(
+            parsed.files,
+            vec![
+                DraftMentionedFile {
+                    name: "draft.rs".to_string(),
+                    path: "src-tauri/src/domains/issues/draft.rs".to_string(),
+                    lines: Some("42-58".to_string()),
+                },
+                DraftMentionedFile {
+                    name: "markdown.js".to_string(),
+                    path: "src/lib/markdown.js".to_string(),
+                    lines: Some("120".to_string()),
+                },
+                DraftMentionedFile {
+                    name: "IssueSpecRunner.svelte".to_string(),
+                    path: "src/lib/issueSpecs/IssueSpecRunner.svelte".to_string(),
+                    lines: Some("10-25".to_string()),
+                },
+                DraftMentionedFile {
+                    name: "app.rs".to_string(),
+                    path: "src-tauri/src/app/mod.rs".to_string(),
+                    lines: Some("250".to_string()),
+                },
+                DraftMentionedFile {
+                    name: "lib.rs".to_string(),
+                    path: "src-tauri/src/lib.rs".to_string(),
+                    lines: None,
+                },
+            ]
+        );
     }
 }

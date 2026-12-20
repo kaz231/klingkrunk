@@ -1946,7 +1946,7 @@ test.describe("Tier 2 — F2 Projects Boundary & Error Cases", () => {
       .getByLabel("Describe the task")
       .fill("Add login rate limiting");
     await tab1Panel.getByRole("button", { name: "Generate Draft" }).click();
-    await expect(tab1Panel.getByLabel("Issue Title")).toHaveValue(
+    await expect(tab1Panel.getByTestId("draft-title")).toHaveText(
       "Draft: Add login rate limiting",
     );
 
@@ -1963,8 +1963,8 @@ test.describe("Tier 2 — F2 Projects Boundary & Error Cases", () => {
     // 5. Switch back to first tab -> draft preview is intact; approve & create issue
     await app.projectPage.tab("Backend Story Spec").click();
     await expect(
-      app.projectPage.activeIssueSpecPanel().getByLabel("Issue Title"),
-    ).toHaveValue("Draft: Add login rate limiting");
+      app.projectPage.activeIssueSpecPanel().getByTestId("draft-title"),
+    ).toHaveText("Draft: Add login rate limiting");
     await app.projectPage
       .activeIssueSpecPanel()
       .getByRole("button", { name: "Approve & Create Issue" })
@@ -2581,7 +2581,7 @@ test.describe("Tier 2 — F2 Projects Boundary & Error Cases", () => {
       .getByLabel("Describe the task")
       .fill("Fix button alignment");
     await runnerPanel.getByRole("button", { name: "Generate Draft" }).click();
-    await expect(runnerPanel.getByLabel("Issue Title")).toHaveValue(
+    await expect(runnerPanel.getByTestId("draft-title")).toHaveText(
       "Draft: Fix button alignment",
     );
 
@@ -2918,8 +2918,8 @@ test.describe("Tier 2 — F2 Projects Boundary & Error Cases", () => {
       .getByRole("button", { name: "Generate Draft" })
       .click();
     await expect(
-      app.projectPage.activeIssueSpecPanel().getByLabel("Issue Title"),
-    ).toHaveValue("Draft: Fix navbar alignment");
+      app.projectPage.activeIssueSpecPanel().getByTestId("draft-title"),
+    ).toHaveText("Draft: Fix navbar alignment");
     await app.projectPage
       .activeIssueSpecPanel()
       .getByRole("button", { name: "Approve & Create Issue" })
@@ -2946,8 +2946,8 @@ test.describe("Tier 2 — F2 Projects Boundary & Error Cases", () => {
       "true",
     );
     await expect(
-      app.projectPage.activeIssueSpecPanel().getByLabel("Issue Title"),
-    ).toHaveValue("Draft: Add health check endpoint");
+      app.projectPage.activeIssueSpecPanel().getByTestId("draft-title"),
+    ).toHaveText("Draft: Add health check endpoint");
 
     await app.overrideCommand(
       "generate_issue_draft",
@@ -2974,8 +2974,8 @@ test.describe("Tier 2 — F2 Projects Boundary & Error Cases", () => {
       });
     });
     await expect(
-      app.projectPage.activeIssueSpecPanel().getByLabel("Issue Title"),
-    ).toHaveValue("Add /healthz endpoint");
+      app.projectPage.activeIssueSpecPanel().getByTestId("draft-title"),
+    ).toHaveText("Add /healthz endpoint");
 
     // Approve on Jira project -> removes task & redirects to Issues tab
     await app.projectPage
@@ -3142,8 +3142,8 @@ test.describe("Tier 2 — F2 Projects Boundary & Error Cases", () => {
     // 8. Switch back to first tab, regenerate -> pulses across tab switch, then Cancel stops pulsing
     await app.projectPage.tab("Backend Story Spec").click();
     await expect(
-      app.projectPage.activeIssueSpecPanel().getByLabel("Issue Title"),
-    ).toHaveValue("Draft: Add login rate limiting");
+      app.projectPage.activeIssueSpecPanel().getByTestId("draft-title"),
+    ).toHaveText("Draft: Add login rate limiting");
     await app.projectPage
       .activeIssueSpecPanel()
       .getByRole("button", { name: "Regenerate" })

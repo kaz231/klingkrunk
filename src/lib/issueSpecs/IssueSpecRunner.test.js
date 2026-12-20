@@ -16,6 +16,10 @@ const mockCreateAtlassianIssueWithSubtasks = vi.fn();
 const mockCreateGithubIssue = vi.fn();
 const mockCreateGithubIssueWithSubtasks = vi.fn();
 const mockOnIssueDraftProgress = vi.fn();
+const mockReadProjectFile = vi.fn();
+const mockOpenProjectFileInVscode = vi.fn();
+const mockRevealProjectFileInFinder = vi.fn();
+const mockIsVscodeAvailable = vi.fn();
 
 vi.mock("../api/issueSpecs.js", () => ({
   generateIssueDraft: (...args) => mockGenerateIssueDraft(...args),
@@ -26,6 +30,18 @@ vi.mock("../api/issueSpecs.js", () => ({
   createGithubIssue: (...args) => mockCreateGithubIssue(...args),
   createGithubIssueWithSubtasks: (...args) =>
     mockCreateGithubIssueWithSubtasks(...args),
+}));
+
+vi.mock("../api/projects.js", () => ({
+  detectProjectGithubRepo: vi.fn(),
+  readProjectFile: (...args) => mockReadProjectFile(...args),
+  openProjectFileInVscode: (...args) => mockOpenProjectFileInVscode(...args),
+  revealProjectFileInFinder: (...args) =>
+    mockRevealProjectFileInFinder(...args),
+}));
+
+vi.mock("../api/system.js", () => ({
+  isVscodeAvailable: (...args) => mockIsVscodeAvailable(...args),
 }));
 
 vi.mock("../api/events.js", () => ({
@@ -219,14 +235,14 @@ describe("IssueSpecRunner header omission and mode behavior", () => {
     });
 
     await waitFor(() => {
-      expect(screen.getByLabelText("Issue Title").value).toBe(
+      expect(screen.getByTestId("draft-title").textContent.trim()).toBe(
         "Draft: Add rate limiting",
       );
     });
     tabStore.destroy();
   });
 
-  it("renders main story open and sub-tasks collapsed, sends edited sub-tasks on approval, and reports partial failures", async () => {
+  it("renders main story open and sub-tasks collapsed as read-only Markdown, sends generated sub-tasks on approval, and reports partial failures", async () => {
     const splitSpec = {
       ...sampleSpec,
       split_subtasks: true,
@@ -253,7 +269,7 @@ describe("IssueSpecRunner header omission and mode behavior", () => {
           {
             key: "ENG-201",
             id: "201",
-            summary: "Edited Backend Task",
+            summary: "Backend Task",
             url: "https://acme.atlassian.net/browse/ENG-201",
           },
         ],
@@ -272,7 +288,7 @@ describe("IssueSpecRunner header omission and mode behavior", () => {
           {
             key: "ENG-301",
             id: "301",
-            summary: "Edited Backend Task",
+            summary: "Backend Task",
             url: "https://acme.atlassian.net/browse/ENG-301",
           },
           {
@@ -314,9 +330,9 @@ describe("IssueSpecRunner header omission and mode behavior", () => {
     expect(sub0Toggle.getAttribute("aria-expanded")).toBe("false");
 
     await fireEvent.click(sub0Toggle);
-    await fireEvent.input(screen.getByLabelText("Sub-task 1 Title"), {
-      target: { value: "Edited Backend Task" },
-    });
+    expect(screen.getByTestId("draft-subtask-title-0").textContent.trim()).toBe(
+      "Backend Task",
+    );
 
     await fireEvent.click(
       screen.getByRole("button", { name: "Approve & Create Issues" }),
@@ -330,7 +346,7 @@ describe("IssueSpecRunner header omission and mode behavior", () => {
         description: "Overview",
         labels: ["backend"],
         subtasks: [
-          { title: "Edited Backend Task", description: "API work" },
+          { title: "Backend Task", description: "API work" },
           { title: "Frontend Task", description: "UI work" },
         ],
       });
@@ -358,5 +374,154 @@ describe("IssueSpecRunner header omission and mode behavior", () => {
         }),
       );
     });
+  });
+
+  it("opens file drawer on draft file link click and closes it on close, discard, and spec switch", async () => {
+    mockIsVscodeAvailable.mockResolvedValue(true);
+    mockReadProjectFile.mockResolvedValue({
+      relative_path: "src/lib/markdown.js",
+      content: "export function renderMarkdownToHtml() {}",
+    });
+    mockGenerateIssueDraft.mockResolvedValue({
+      title: "Draft with file links",
+      description: "Update `src/lib/markdown.js` to handle file paths.",
+    });
+
+    const { rerender } = render(IssueSpecRunner, {
+      props: {
+        spec: sampleSpec,
+        atlassianConnected: true,
+        atlassianHasWriteScope: true,
+      },
+    });
+
+    await fireEvent.input(screen.getByLabelText("Describe the task"), {
+      target: { value: "Link project files" },
+    });
+    await fireEvent.click(
+      screen.getByRole("button", { name: "Generate Draft" }),
+    );
+
+    const descEl = await screen.findByTestId("draft-description");
+    const fileLink = descEl.querySelector(
+      "a[data-file-path='src/lib/markdown.js']",
+    );
+    expect(fileLink).toBeTruthy();
+
+    // Click file link opens drawer
+    await fireEvent.click(fileLink);
+    const drawer = screen.getByTestId("issue-spec-file-drawer");
+    await waitFor(() => {
+      expect(drawer.hasAttribute("data-closed")).toBe(false);
+      expect(screen.getByTestId("file-preview-content").textContent).toBe(
+        "export function renderMarkdownToHtml() {}",
+      );
+    });
+
+    // Clicking close closes the drawer
+    await fireEvent.click(
+      screen.getByRole("button", { name: "Close file preview" }),
+    );
+    await waitFor(() => {
+      expect(drawer.hasAttribute("data-closed")).toBe(true);
+    });
+
+    // Reopen and discard closes the drawer
+    await fireEvent.click(fileLink);
+    await waitFor(() => {
+      expect(drawer.hasAttribute("data-closed")).toBe(false);
+    });
+    await fireEvent.click(screen.getByRole("button", { name: "Discard" }));
+    await waitFor(() => {
+      expect(drawer.hasAttribute("data-closed")).toBe(true);
+    });
+
+    // Reopen and switch specs closes the drawer
+    await fireEvent.input(screen.getByLabelText("Describe the task"), {
+      target: { value: "Link project files again" },
+    });
+    await fireEvent.click(
+      screen.getByRole("button", { name: "Generate Draft" }),
+    );
+    const descEl2 = await screen.findByTestId("draft-description");
+    await fireEvent.click(
+      descEl2.querySelector("a[data-file-path='src/lib/markdown.js']"),
+    );
+    await waitFor(() => {
+      expect(drawer.hasAttribute("data-closed")).toBe(false);
+    });
+
+    await rerender({
+      spec: { ...sampleSpec, id: 99, title: "Other Spec" },
+      atlassianConnected: true,
+      atlassianHasWriteScope: true,
+    });
+    await waitFor(() => {
+      expect(drawer.hasAttribute("data-closed")).toBe(true);
+    });
+  });
+
+  it("links bare filenames from draft.files, shows target lines in the drawer, and forwards files on regenerate", async () => {
+    mockIsVscodeAvailable.mockResolvedValue(false);
+    mockReadProjectFile.mockResolvedValue({
+      relative_path: "src-tauri/src/domains/issues/draft.rs",
+      content: "line 1\nline 2\nline 3\n",
+    });
+    mockGenerateIssueDraft.mockResolvedValue({
+      title: "Draft using files metadata",
+      description: "Inspect `draft.rs` before changing parser logic.",
+      files: [
+        {
+          name: "draft.rs",
+          path: "src-tauri/src/domains/issues/draft.rs",
+          lines: "2-3",
+        },
+      ],
+    });
+
+    render(IssueSpecRunner, {
+      props: {
+        spec: sampleSpec,
+        atlassianConnected: true,
+        atlassianHasWriteScope: true,
+      },
+    });
+
+    await fireEvent.input(screen.getByLabelText("Describe the task"), {
+      target: { value: "Improve draft parser" },
+    });
+    await fireEvent.click(
+      screen.getByRole("button", { name: "Generate Draft" }),
+    );
+
+    const descEl = await screen.findByTestId("draft-description");
+    const link = descEl.querySelector(
+      "a[data-file-path='src-tauri/src/domains/issues/draft.rs']",
+    );
+    expect(link).toBeTruthy();
+    await fireEvent.click(link);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("file-preview-path").textContent.trim()).toBe(
+        "src-tauri/src/domains/issues/draft.rs",
+      );
+      expect(screen.getByTestId("file-preview-lines").textContent.trim()).toBe(
+        "L2-3",
+      );
+    });
+
+    await fireEvent.click(screen.getByRole("button", { name: "Regenerate" }));
+    await waitFor(() => {
+      expect(mockGenerateIssueDraft).toHaveBeenCalledTimes(2);
+    });
+    expect(mockGenerateIssueDraft.mock.calls[1][0].previousDraft.files).toEqual(
+      [
+        {
+          name: "draft.rs",
+          path: "src-tauri/src/domains/issues/draft.rs",
+          lines: "2-3",
+        },
+      ],
+    );
   });
 });

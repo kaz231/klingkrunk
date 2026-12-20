@@ -111,6 +111,24 @@ describe("src/lib/api/ command wrappers", () => {
       { path: "/tmp/proj" },
     ],
     [
+      "readProjectFile",
+      () => projectsApi.readProjectFile("/tmp/proj", "src/main.js"),
+      "read_project_file",
+      { projectPath: "/tmp/proj", relativePath: "src/main.js" },
+    ],
+    [
+      "openProjectFileInVscode",
+      () => projectsApi.openProjectFileInVscode("/tmp/proj", "src/main.js"),
+      "open_project_file_in_vscode",
+      { projectPath: "/tmp/proj", relativePath: "src/main.js" },
+    ],
+    [
+      "revealProjectFileInFinder",
+      () => projectsApi.revealProjectFileInFinder("/tmp/proj", "src/main.js"),
+      "reveal_project_file_in_finder",
+      { projectPath: "/tmp/proj", relativePath: "src/main.js" },
+    ],
+    [
       "getGitInfo",
       () => projectsApi.getGitInfo("/tmp/wt"),
       "get_git_info",

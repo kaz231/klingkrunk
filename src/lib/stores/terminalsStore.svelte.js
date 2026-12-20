@@ -368,6 +368,10 @@ export function createTerminalsStore(options = {}) {
               draftState.draftSubtasks.length > 0
                 ? { subtasks: draftState.draftSubtasks }
                 : {}),
+              ...(Array.isArray(draftState.draft?.files) &&
+              draftState.draft.files.length > 0
+                ? { files: draftState.draft.files }
+                : {}),
             }
           : null,
         feedback: isRegenerate ? draftState.regenFeedback.trim() || null : null,

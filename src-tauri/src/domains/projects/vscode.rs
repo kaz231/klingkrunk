@@ -50,7 +50,7 @@ pub fn is_vscode_available() -> bool {
     vscode_bin().exists()
 }
 
-fn format_vscode_error(err: BinError) -> String {
+fn format_vscode_error(err: BinError, target_kind: &str) -> String {
     match err {
         BinError::NotFound { .. } => {
             "VS Code CLI (`code`) was not found on PATH or standard install directories."
@@ -58,9 +58,31 @@ fn format_vscode_error(err: BinError) -> String {
         }
         BinError::Spawn { source, .. } => format!("Failed to launch VS Code: {source}"),
         other @ BinError::NonZeroExit { .. } => {
-            format!("Failed to open directory in VS Code: {}", other.detail())
+            format!(
+                "Failed to open {target_kind} in VS Code: {}",
+                other.detail()
+            )
         }
     }
+}
+
+fn run_vscode_on_path(
+    target: &Path,
+    binary: Option<&Path>,
+    target_kind: &str,
+) -> Result<(), String> {
+    let binary = binary.ok_or_else(|| {
+        format_vscode_error(
+            BinError::NotFound {
+                binary: VSCODE_CLI_BINARY.to_string(),
+            },
+            target_kind,
+        )
+    })?;
+
+    Bin::run_binary(VSCODE_CLI_BINARY, binary, [target])
+        .map(|_| ())
+        .map_err(|err| format_vscode_error(err, target_kind))
 }
 
 /// Validates that `path` points to an existing directory and opens it using `binary`.
@@ -75,21 +97,29 @@ pub fn open_project_in_vscode_with(path: &str, binary: Option<&Path>) -> Result<
         return Err(format!("Folder does not exist: {trimmed}"));
     }
 
-    let binary = binary.ok_or_else(|| {
-        format_vscode_error(BinError::NotFound {
-            binary: VSCODE_CLI_BINARY.to_string(),
-        })
-    })?;
-
-    Bin::run_binary(VSCODE_CLI_BINARY, binary, [dir])
-        .map(|_| ())
-        .map_err(format_vscode_error)
+    run_vscode_on_path(dir, binary, "directory")
 }
 
 /// Validates that `path` points to an existing directory and runs `code <dir>`.
 pub fn open_project_in_vscode(path: &str) -> Result<(), String> {
     let binary = resolve_vscode_binary();
     open_project_in_vscode_with(path, binary.as_deref())
+}
+
+/// Validates that `relative_path` points to a file inside `project_path` and opens it using `binary`.
+pub fn open_project_file_in_vscode_with(
+    project_path: &str,
+    relative_path: &str,
+    binary: Option<&Path>,
+) -> Result<(), String> {
+    let resolved = super::files::ProjectFilePath::resolve(project_path, relative_path)?;
+    run_vscode_on_path(resolved.as_path(), binary, "file")
+}
+
+/// Validates that `relative_path` points to a file inside `project_path` and runs `code <file>`.
+pub fn open_project_file_in_vscode(project_path: &str, relative_path: &str) -> Result<(), String> {
+    let binary = resolve_vscode_binary();
+    open_project_file_in_vscode_with(project_path, relative_path, binary.as_deref())
 }
 
 #[cfg(test)]
@@ -242,6 +272,54 @@ mod tests {
             );
             open_project_in_vscode_with(project_str, Some(&ok_code)).unwrap();
             assert_eq!(fs::read_to_string(&recorded_arg).unwrap(), project_str);
+        }
+    }
+
+    #[test]
+    fn open_project_file_in_vscode_validates_file_path_and_invokes_cli() {
+        let temp = TempDir::new().unwrap();
+        let project_dir = temp.path().join("my-project");
+        fs::create_dir_all(project_dir.join("src")).unwrap();
+        let file_path = project_dir.join("src/main.rs");
+        fs::write(&file_path, "fn main() {}\n").unwrap();
+        let project_str = project_dir.to_str().unwrap();
+
+        let fake_code = temp.path().join("code-unused");
+        write_file(&fake_code, "#!/bin/sh\nexit 0\n", true);
+
+        assert!(
+            open_project_file_in_vscode_with(project_str, "../secret.txt", Some(&fake_code))
+                .unwrap_err()
+                .contains("Path traversal")
+        );
+        assert!(
+            open_project_file_in_vscode_with(project_str, "src", Some(&fake_code))
+                .unwrap_err()
+                .contains("not a file")
+        );
+        assert!(
+            open_project_file_in_vscode_with(project_str, "src/main.rs", None)
+                .unwrap_err()
+                .contains("VS Code CLI (`code`) was not found")
+        );
+
+        #[cfg(unix)]
+        {
+            let recorded_arg = temp.path().join("opened-file-arg.txt");
+            let ok_code = temp.path().join("code-file-ok");
+            write_file(
+                &ok_code,
+                &format!(
+                    "#!/bin/sh\nprintf '%s' \"$1\" > \"{}\"\n",
+                    recorded_arg.display()
+                ),
+                true,
+            );
+            open_project_file_in_vscode_with(project_str, "./src/main.rs", Some(&ok_code)).unwrap();
+            assert_eq!(
+                fs::read_to_string(&recorded_arg).unwrap(),
+                file_path.canonicalize().unwrap().to_string_lossy()
+            );
         }
     }
 }

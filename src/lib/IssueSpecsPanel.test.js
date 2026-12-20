@@ -43,6 +43,9 @@ vi.mock("./api/issueSpecs.js", () => ({
 
 vi.mock("./api/projects.js", () => ({
   detectProjectGithubRepo: (...args) => mockDetectProjectGithubRepo(...args),
+  readProjectFile: vi.fn(),
+  openProjectFileInVscode: vi.fn(),
+  revealProjectFileInFinder: vi.fn(),
 }));
 
 vi.mock("./api/events.js", () => ({
@@ -149,12 +152,9 @@ describe("IssueSpecsPanel", () => {
       screen.getByRole("button", { name: "Generate Draft" }),
     );
 
-    const titleInput = await screen.findByLabelText("Issue Title");
-    expect(titleInput.value).toBe("Add rate limiter");
-
-    await fireEvent.input(titleInput, {
-      target: { value: "Add rate limiter (edited)" },
-    });
+    const titleEl = await screen.findByTestId("draft-title");
+    expect(titleEl.textContent.trim()).toBe("Add rate limiter");
+    expect(screen.queryByLabelText("Issue Title")).toBeNull();
 
     await fireEvent.click(
       screen.getByRole("button", { name: "Approve & Create Issue" }),
@@ -164,7 +164,7 @@ describe("IssueSpecsPanel", () => {
       expect(mockCreateAtlassianIssue).toHaveBeenCalledWith({
         projectKey: "ENG",
         issueTypeName: "Story",
-        summary: "Add rate limiter (edited)",
+        summary: "Add rate limiter",
         description: "## Context\nProtect login.",
         labels: ["backend"],
       });
@@ -354,11 +354,13 @@ describe("IssueSpecsPanel", () => {
     await fireEvent.click(
       screen.getByRole("button", { name: "Generate Draft" }),
     );
-    await screen.findByLabelText("Issue Title");
+    await screen.findByTestId("draft-title");
     await fireEvent.click(screen.getByRole("button", { name: "Edit" }));
     expect(screen.getByRole("dialog")).toBeTruthy();
     await fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-    expect(screen.getByLabelText("Issue Title").value).toBe("Generated title");
+    expect(screen.getByTestId("draft-title").textContent.trim()).toBe(
+      "Generated title",
+    );
 
     // Try New Spec -> Confirm opens Create editor
     await fireEvent.click(screen.getByRole("button", { name: /New Spec/ }));
@@ -413,7 +415,7 @@ describe("IssueSpecsPanel", () => {
     // Late resolution of cancelled request must not pollute newly selected spec
     resolveDraft({ title: "Stale draft", description: "Stale body" });
     await waitFor(() => {
-      expect(screen.queryByLabelText("Issue Title")).toBeNull();
+      expect(screen.queryByTestId("draft-title")).toBeNull();
     });
   });
 
@@ -443,7 +445,7 @@ describe("IssueSpecsPanel", () => {
     await fireEvent.click(
       screen.getByRole("button", { name: "Generate Draft" }),
     );
-    await screen.findByLabelText("Issue Title");
+    await screen.findByTestId("draft-title");
     await fireEvent.click(
       screen.getByRole("button", { name: "Approve & Create Issue" }),
     );
@@ -766,7 +768,7 @@ describe("IssueSpecsPanel", () => {
       screen.getByRole("button", { name: "Generate Draft" }),
     );
     resolveDraft({ title: "Draft title", description: "Draft body" });
-    await screen.findByLabelText("Issue Title");
+    await screen.findByTestId("draft-title");
     expect(screen.queryByLabelText("Describe the task")).toBeNull();
     expect(
       screen.queryByLabelText("See a draft first before creating the issue"),
@@ -774,7 +776,7 @@ describe("IssueSpecsPanel", () => {
 
     // 5. Discard draft -> task form returns with preserved text
     await fireEvent.click(screen.getByRole("button", { name: "Discard" }));
-    expect(screen.queryByLabelText("Issue Title")).toBeNull();
+    expect(screen.queryByTestId("draft-title")).toBeNull();
     expect(screen.getByLabelText("Describe the task").value).toBe(taskText);
 
     // 6. Generate and approve draft -> task form returns cleared after creation
@@ -782,7 +784,7 @@ describe("IssueSpecsPanel", () => {
       screen.getByRole("button", { name: "Generate Draft" }),
     );
     resolveDraft({ title: "Protect login", description: "Details" });
-    await screen.findByLabelText("Issue Title");
+    await screen.findByTestId("draft-title");
     await fireEvent.click(
       screen.getByRole("button", { name: "Approve & Create Issue" }),
     );
@@ -835,7 +837,7 @@ describe("IssueSpecsPanel", () => {
       screen.getByRole("button", { name: "Generate Draft" }),
     );
 
-    await screen.findByLabelText("Issue Title");
+    await screen.findByTestId("draft-title");
     const feedbackEl = screen.getByPlaceholderText(
       "Optional feedback to regenerate (e.g. 'add edge cases', 'make shorter')...",
     );
@@ -856,7 +858,9 @@ describe("IssueSpecsPanel", () => {
       expect(screen.getByRole("alert").textContent).toContain(
         "Temporary failure",
       );
-      expect(screen.getByLabelText("Issue Title").value).toBe("Initial draft");
+      expect(screen.getByTestId("draft-title").textContent.trim()).toBe(
+        "Initial draft",
+      );
     });
     expect(screen.queryByLabelText("Describe the task")).toBeNull();
 
@@ -876,7 +880,9 @@ describe("IssueSpecsPanel", () => {
       description: "Updated body with 429 and Redis",
     });
     await waitFor(() => {
-      expect(screen.getByLabelText("Issue Title").value).toBe("Updated draft");
+      expect(screen.getByTestId("draft-title").textContent.trim()).toBe(
+        "Updated draft",
+      );
     });
     const updatedFeedbackEl = screen.getByPlaceholderText(
       "Optional feedback to regenerate (e.g. 'add edge cases', 'make shorter')...",
