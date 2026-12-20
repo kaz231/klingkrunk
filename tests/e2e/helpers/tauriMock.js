@@ -631,6 +631,7 @@ function tauriMockInitScript(initialSeed) {
       url: issue.url ?? null,
       parent_key: issue.parent_key ?? null,
       parent_number: issue.parent_number ?? null,
+      sub_issues_summary: issue.sub_issues_summary ?? null,
     };
   }
 
@@ -2349,7 +2350,10 @@ function tauriMockInitScript(initialSeed) {
       const maxResults = args?.maxResults ?? 25;
 
       const tokens = rawQuery ? rawQuery.split(/\s+/) : [];
+      const isDefaultOpenQuery =
+        rawQuery === "" || rawQuery.toLowerCase() === "is:open";
       let statusFilter = null;
+      let excludeChildIssues = isDefaultOpenQuery;
       const labelFilters = [];
       const textTokens = [];
 
@@ -2358,6 +2362,8 @@ function tauriMockInitScript(initialSeed) {
           statusFilter = "open";
         } else if (tok === "is:closed") {
           statusFilter = "closed";
+        } else if (tok.toLowerCase() === "no:parent-issue") {
+          excludeChildIssues = true;
         } else if (tok.startsWith("label:")) {
           const lbl = tok.slice("label:".length).toLowerCase();
           if (lbl) labelFilters.push(lbl);
@@ -2370,6 +2376,12 @@ function tauriMockInitScript(initialSeed) {
 
       const filtered = state.githubIssues.filter((issue) => {
         if (issue.repo !== fullName) return false;
+        if (
+          excludeChildIssues &&
+          (issue.parent_number != null || issue.parent_key != null)
+        ) {
+          return false;
+        }
         if (
           statusFilter &&
           String(issue.status ?? "").toLowerCase() !== statusFilter
@@ -2429,6 +2441,25 @@ function tauriMockInitScript(initialSeed) {
         };
       }
       throw new Error(`Issue #${issueNumber} not found in ${fullName}`);
+    },
+
+    get_github_issue_subtasks: (args) => {
+      const owner = String(args?.owner ?? "").trim();
+      const repo = String(args?.repo ?? "").trim();
+      if (!owner || !repo) {
+        throw new Error("GitHub owner and repo are required.");
+      }
+      const fullName = `${owner}/${repo}`;
+      const issueNumber = Number(args?.issueNumber);
+      const parentKey = `#${issueNumber}`;
+      return state.githubIssues
+        .filter(
+          (issue) =>
+            issue.repo === fullName &&
+            (issue.parent_number === issueNumber ||
+              issue.parent_key === parentKey),
+        )
+        .map(toGithubSummary);
     },
 
     list_slack_accounts: () => {

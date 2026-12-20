@@ -132,6 +132,7 @@ export {
   disconnectGithubAccount,
   searchGithubIssues,
   getGithubIssue,
+  getGithubIssueSubtasks,
   listSlackAccounts,
   connectSlackMcp,
   disconnectSlackAccount,

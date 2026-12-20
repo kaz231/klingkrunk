@@ -1,7 +1,7 @@
 <script>
   import { onMount } from "svelte";
-  import { buildStartOrchestratorInput } from "./lib/api/orchestrators.js";
   import { openExternalUrl } from "./lib/api/system.js";
+  import { prepareOrchestratorStartPayload } from "./lib/projectPageHelpers.js";
   import {
     APP_VIEW,
     PROJECT_SUBVIEW,
@@ -178,7 +178,7 @@
   }
 
   async function handleRunOrchestratorForIssue(project, groupedItem) {
-    const payload = buildStartOrchestratorInput(project, groupedItem);
+    const payload = await prepareOrchestratorStartPayload(project, groupedItem);
     const created = await orchestratorsStore.start(payload);
     if (created?.id != null) {
       openOrchestratorView(created.id);
