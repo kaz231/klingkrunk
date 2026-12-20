@@ -1,11 +1,12 @@
 <script module>
   import {
     parseFailureStepConfig,
+    STEP_TYPE_AI_AGENT,
     STEP_TYPE_FAILURE_SUB_WORKFLOW,
   } from "../timeline.js";
 
   export const STEP_TYPE = Object.freeze({
-    AI_AGENT: "ai_agent",
+    AI_AGENT: STEP_TYPE_AI_AGENT,
     SLACK_NOTIFICATION: "slack_notification",
     ISSUE_UPDATE: "issue_update",
     FAILURE_SUB_WORKFLOW: STEP_TYPE_FAILURE_SUB_WORKFLOW,

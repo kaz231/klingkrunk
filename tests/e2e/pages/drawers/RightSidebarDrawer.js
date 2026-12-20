@@ -16,6 +16,15 @@ export class RightSidebarDrawer {
     this.diff = new DiffReviewDrawer(page);
     this.pr = new PrDetailsDrawer(page);
     this.prReview = new PrReviewDetailDrawer(page);
+    this.jiraSegmentedControl = this.root.getByTestId(
+      "jira-sidebar-segmented-control",
+    );
+    this.logsSegmentedControl = this.root.getByTestId(
+      "logs-sidebar-segmented-control",
+    );
+    this.prReviewSegmentedControl = this.root.getByTestId(
+      "pr-review-sidebar-segmented-control",
+    );
     this.prSegmentedControl = this.root.getByTestId(
       "pr-sidebar-segmented-control",
     );
@@ -30,6 +39,21 @@ export class RightSidebarDrawer {
       "agent-summary-code-modified",
     );
     this.stepLogsOutput = this.root.getByTestId("step-logs-output");
+    this.contextDrawer = this.root.getByTestId("blackboard-context-drawer");
+    this.contextWorkflowSection = this.root.getByTestId(
+      "context-workflow-section",
+    );
+    this.contextTaskSection = this.root.getByTestId("context-task-section");
+    this.contextBlackboardKey = this.root.getByTestId("context-blackboard-key");
+    this.contextEmptyState = this.root.getByTestId("context-empty-state");
+  }
+
+  contextTab() {
+    return this.root.getByRole("tab", { name: "Context", exact: true });
+  }
+
+  async selectContextTab() {
+    await this.contextTab().click();
   }
 
   prTab(name) {

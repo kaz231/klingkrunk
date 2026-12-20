@@ -1,3 +1,5 @@
+import { STEP_TYPE_AI_AGENT, STEP_TYPE_CREATE_PR } from "./timeline.js";
+
 export const RIGHT_SIDEBAR_MODE = Object.freeze({
   JIRA: "jira",
   LOGS: "logs",
@@ -6,35 +8,157 @@ export const RIGHT_SIDEBAR_MODE = Object.freeze({
   PR_REVIEW: "pr_review",
 });
 
+export const RIGHT_SIDEBAR_TAB_CONTEXT = "context";
+
+export const JIRA_SIDEBAR_TAB = Object.freeze({
+  DETAILS: "details",
+  CONTEXT: RIGHT_SIDEBAR_TAB_CONTEXT,
+});
+
+export const JIRA_SIDEBAR_TAB_OPTIONS = Object.freeze([
+  Object.freeze({ value: JIRA_SIDEBAR_TAB.DETAILS, label: "Issue details" }),
+  Object.freeze({ value: JIRA_SIDEBAR_TAB.CONTEXT, label: "Context" }),
+]);
+
 export const PR_SIDEBAR_TAB = Object.freeze({
   DETAILS: "details",
   LOGS: "logs",
+  CONTEXT: RIGHT_SIDEBAR_TAB_CONTEXT,
 });
 
 export const PR_SIDEBAR_TAB_OPTIONS = Object.freeze([
   Object.freeze({ value: PR_SIDEBAR_TAB.DETAILS, label: "PR details" }),
   Object.freeze({ value: PR_SIDEBAR_TAB.LOGS, label: "Logs" }),
+  Object.freeze({ value: PR_SIDEBAR_TAB.CONTEXT, label: "Context" }),
+]);
+
+export const PR_REVIEW_SIDEBAR_TAB = Object.freeze({
+  DETAILS: "details",
+  CONTEXT: RIGHT_SIDEBAR_TAB_CONTEXT,
+});
+
+export const PR_REVIEW_SIDEBAR_TAB_OPTIONS = Object.freeze([
+  Object.freeze({
+    value: PR_REVIEW_SIDEBAR_TAB.DETAILS,
+    label: "Review details",
+  }),
+  Object.freeze({ value: PR_REVIEW_SIDEBAR_TAB.CONTEXT, label: "Context" }),
 ]);
 
 export const AGENT_SIDEBAR_TAB = Object.freeze({
   SUMMARY: "summary",
   LOGS: "logs",
+  CONTEXT: RIGHT_SIDEBAR_TAB_CONTEXT,
 });
 
 export const AGENT_SIDEBAR_TAB_OPTIONS = Object.freeze([
   Object.freeze({ value: AGENT_SIDEBAR_TAB.SUMMARY, label: "Summary" }),
   Object.freeze({ value: AGENT_SIDEBAR_TAB.LOGS, label: "Logs" }),
+  Object.freeze({ value: AGENT_SIDEBAR_TAB.CONTEXT, label: "Context" }),
+]);
+
+export const LOGS_SIDEBAR_TAB = Object.freeze({
+  LOGS: "logs",
+  CONTEXT: RIGHT_SIDEBAR_TAB_CONTEXT,
+});
+
+export const LOGS_SIDEBAR_TAB_OPTIONS = Object.freeze([
+  Object.freeze({ value: LOGS_SIDEBAR_TAB.LOGS, label: "Logs" }),
+  Object.freeze({ value: LOGS_SIDEBAR_TAB.CONTEXT, label: "Context" }),
 ]);
 
 export const REVIEW_SIDEBAR_TAB = Object.freeze({
   CHANGES: "changes",
   LOGS: "logs",
+  CONTEXT: RIGHT_SIDEBAR_TAB_CONTEXT,
 });
 
 export const REVIEW_SIDEBAR_TAB_OPTIONS = Object.freeze([
   Object.freeze({ value: REVIEW_SIDEBAR_TAB.CHANGES, label: "Changes" }),
   Object.freeze({ value: REVIEW_SIDEBAR_TAB.LOGS, label: "Logs" }),
+  Object.freeze({ value: REVIEW_SIDEBAR_TAB.CONTEXT, label: "Context" }),
 ]);
+
+export const REVIEW_STEP_SIDEBAR_TAB_OPTIONS = Object.freeze([
+  Object.freeze({ value: REVIEW_SIDEBAR_TAB.CHANGES, label: "Changes" }),
+  Object.freeze({ value: REVIEW_SIDEBAR_TAB.CONTEXT, label: "Context" }),
+]);
+
+/**
+ * Resolves the SegmentedControl options, default tab, ariaLabel, and testId for the
+ * given right sidebar mode and step. Returns `null` when no segmented control applies.
+ *
+ * @param {{ mode: string | null | undefined, step?: Record<string, any> | null }} params
+ * @returns {{
+ *   options: readonly { value: string, label: string }[],
+ *   defaultTab: string,
+ *   ariaLabel: string,
+ *   testId: string,
+ * } | null}
+ */
+export function getSidebarTabsConfig({ mode, step = null }) {
+  switch (mode) {
+    case RIGHT_SIDEBAR_MODE.JIRA:
+      return {
+        options: JIRA_SIDEBAR_TAB_OPTIONS,
+        defaultTab: JIRA_SIDEBAR_TAB.DETAILS,
+        ariaLabel: "Issue sidebar view",
+        testId: "jira-sidebar-segmented-control",
+      };
+    case RIGHT_SIDEBAR_MODE.PR:
+      if (step?.step_type !== STEP_TYPE_CREATE_PR) return null;
+      return {
+        options: PR_SIDEBAR_TAB_OPTIONS,
+        defaultTab: PR_SIDEBAR_TAB.DETAILS,
+        ariaLabel: "Pull request sidebar view",
+        testId: "pr-sidebar-segmented-control",
+      };
+    case RIGHT_SIDEBAR_MODE.PR_REVIEW:
+      if (!step) return null;
+      return {
+        options: PR_REVIEW_SIDEBAR_TAB_OPTIONS,
+        defaultTab: PR_REVIEW_SIDEBAR_TAB.DETAILS,
+        ariaLabel: "Pull request review sidebar view",
+        testId: "pr-review-sidebar-segmented-control",
+      };
+    case RIGHT_SIDEBAR_MODE.LOGS:
+      if (!step) return null;
+      if (step.step_type === STEP_TYPE_AI_AGENT) {
+        return {
+          options: AGENT_SIDEBAR_TAB_OPTIONS,
+          defaultTab: step.exit_envelope
+            ? AGENT_SIDEBAR_TAB.SUMMARY
+            : AGENT_SIDEBAR_TAB.LOGS,
+          ariaLabel: "Agent step sidebar view",
+          testId: "agent-sidebar-segmented-control",
+        };
+      }
+      return {
+        options: LOGS_SIDEBAR_TAB_OPTIONS,
+        defaultTab: LOGS_SIDEBAR_TAB.LOGS,
+        ariaLabel: "Step sidebar view",
+        testId: "logs-sidebar-segmented-control",
+      };
+    case RIGHT_SIDEBAR_MODE.REVIEW:
+      if (!step) return null;
+      if (step.step_type === STEP_TYPE_AI_AGENT) {
+        return {
+          options: REVIEW_SIDEBAR_TAB_OPTIONS,
+          defaultTab: REVIEW_SIDEBAR_TAB.CHANGES,
+          ariaLabel: "Agent review sidebar view",
+          testId: "review-sidebar-segmented-control",
+        };
+      }
+      return {
+        options: REVIEW_STEP_SIDEBAR_TAB_OPTIONS,
+        defaultTab: REVIEW_SIDEBAR_TAB.CHANGES,
+        ariaLabel: "Step review sidebar view",
+        testId: "review-sidebar-segmented-control",
+      };
+    default:
+      return null;
+  }
+}
 
 export const RIGHT_SIDEBAR_NARROW_WIDTH_REM = 24;
 export const RIGHT_SIDEBAR_WIDE_WIDTH_REM = 38;

@@ -8,6 +8,7 @@
     SideDrawer,
   } from "$lib/ui";
   import AgentSummaryDrawer from "./drawer/AgentSummaryDrawer.svelte";
+  import BlackboardContextDrawer from "./drawer/BlackboardContextDrawer.svelte";
   import DiffReviewDrawer from "./drawer/DiffReviewDrawer.svelte";
   import IssueDetailDrawer from "./drawer/IssueDetailDrawer.svelte";
   import PrDetailsDrawer from "./drawer/PrDetailsDrawer.svelte";
@@ -16,18 +17,16 @@
   import { canOpenPrCodeReview } from "./prCodeReview.js";
   import {
     AGENT_SIDEBAR_TAB,
-    AGENT_SIDEBAR_TAB_OPTIONS,
     getRightSidebarAriaLabel,
     getRightSidebarTitle,
     getRightSidebarWidthRem,
+    getSidebarTabsConfig,
     isWideRightSidebarMode,
     PR_SIDEBAR_TAB,
-    PR_SIDEBAR_TAB_OPTIONS,
     REVIEW_SIDEBAR_TAB,
-    REVIEW_SIDEBAR_TAB_OPTIONS,
     RIGHT_SIDEBAR_MODE,
+    RIGHT_SIDEBAR_TAB_CONTEXT,
   } from "./rightSidebarConfig.js";
-  import { STEP_TYPE_CREATE_PR } from "./timeline.js";
 
   let {
     open = false,
@@ -35,6 +34,7 @@
     task = null,
     step = null,
     telemetry = null,
+    blackboard = null,
     prDetails = null,
     prLoading = false,
     prError = null,
@@ -53,10 +53,9 @@
   let renderedTask = $state(null);
   let renderedStep = $state(null);
   let renderedTelemetry = $state(null);
+  let renderedBlackboard = $state(null);
   let collapsedFiles = $state({});
-  let prTab = $state(PR_SIDEBAR_TAB.DETAILS);
-  let agentTab = $state(AGENT_SIDEBAR_TAB.LOGS);
-  let reviewTab = $state(REVIEW_SIDEBAR_TAB.CHANGES);
+  let activeTab = $state("");
   let activeTargetTaskId = null;
   let activeTargetStepKey = null;
   let activeTargetMode = null;
@@ -66,19 +65,17 @@
   let activeMode = $derived(renderedMode ?? mode);
   let isWide = $derived(isWideRightSidebarMode(activeMode));
   let defaultWidthRem = $derived(getRightSidebarWidthRem(activeMode));
-  let hasPrStepTabs = $derived(
-    renderedMode === RIGHT_SIDEBAR_MODE.PR &&
-      renderedStep?.step_type === STEP_TYPE_CREATE_PR,
+  let tabsConfig = $derived(
+    renderedMode && renderedTask
+      ? getSidebarTabsConfig({ mode: renderedMode, step: renderedStep })
+      : null,
+  );
+  let isContextTabActive = $derived(
+    Boolean(tabsConfig && activeTab === RIGHT_SIDEBAR_TAB_CONTEXT),
   );
   let isAiAgentStep = $derived(renderedStep?.step_type === STEP_TYPE.AI_AGENT);
   let agentExitEnvelope = $derived(
     isAiAgentStep ? (renderedStep?.exit_envelope ?? null) : null,
-  );
-  let hasAgentLogsTabs = $derived(
-    renderedMode === RIGHT_SIDEBAR_MODE.LOGS && isAiAgentStep,
-  );
-  let hasReviewTabs = $derived(
-    renderedMode === RIGHT_SIDEBAR_MODE.REVIEW && isAiAgentStep,
   );
   let canShowPrCodeReview = $derived(
     renderedMode === RIGHT_SIDEBAR_MODE.PR &&
@@ -109,13 +106,7 @@
       collapsedFiles = {};
     }
     if (!wasShown || targetChanged || mode !== activeTargetMode) {
-      prTab = PR_SIDEBAR_TAB.DETAILS;
-      reviewTab = REVIEW_SIDEBAR_TAB.CHANGES;
-      const hasEnvelope =
-        step?.step_type === STEP_TYPE.AI_AGENT && Boolean(step?.exit_envelope);
-      agentTab = hasEnvelope
-        ? AGENT_SIDEBAR_TAB.SUMMARY
-        : AGENT_SIDEBAR_TAB.LOGS;
+      activeTab = getSidebarTabsConfig({ mode, step })?.defaultTab ?? "";
     }
     wasShown = true;
     activeTargetTaskId = nextTaskId;
@@ -126,15 +117,15 @@
     renderedTask = task;
     renderedStep = step;
     renderedTelemetry = telemetry;
+    renderedBlackboard = blackboard;
   });
 
   function handleAfterClose() {
     renderedTask = null;
     renderedStep = null;
     renderedTelemetry = null;
-    prTab = PR_SIDEBAR_TAB.DETAILS;
-    agentTab = AGENT_SIDEBAR_TAB.LOGS;
-    reviewTab = REVIEW_SIDEBAR_TAB.CHANGES;
+    renderedBlackboard = null;
+    activeTab = "";
   }
 
   function toggleFileCollapse(path) {
@@ -175,25 +166,32 @@
   data-wide={isWide ? "true" : undefined}
 >
   {#if renderedMode && renderedTask}
-    {#if renderedMode === RIGHT_SIDEBAR_MODE.JIRA}
+    {#if tabsConfig}
+      <div
+        class="flex shrink-0 items-center border-b border-border-subtle px-ui-5 py-ui-2-5"
+      >
+        <SegmentedControl
+          options={tabsConfig.options}
+          value={activeTab || tabsConfig.defaultTab}
+          onChange={(nextTab) => {
+            activeTab = nextTab;
+          }}
+          ariaLabel={tabsConfig.ariaLabel}
+          data-testid={tabsConfig.testId}
+        />
+      </div>
+    {/if}
+
+    {#if isContextTabActive}
+      <BlackboardContextDrawer
+        mode={renderedMode}
+        step={renderedStep}
+        blackboard={renderedBlackboard}
+      />
+    {:else if renderedMode === RIGHT_SIDEBAR_MODE.JIRA}
       <IssueDetailDrawer task={renderedTask} />
     {:else if renderedMode === RIGHT_SIDEBAR_MODE.PR}
-      {#if hasPrStepTabs}
-        <div
-          class="flex shrink-0 items-center border-b border-border-subtle px-ui-5 py-ui-2-5"
-        >
-          <SegmentedControl
-            options={PR_SIDEBAR_TAB_OPTIONS}
-            value={prTab}
-            onChange={(nextTab) => {
-              prTab = nextTab;
-            }}
-            ariaLabel="Pull request sidebar view"
-            data-testid="pr-sidebar-segmented-control"
-          />
-        </div>
-      {/if}
-      {#if hasPrStepTabs && prTab === PR_SIDEBAR_TAB.LOGS}
+      {#if tabsConfig && activeTab === PR_SIDEBAR_TAB.LOGS}
         <StepLogsDrawer
           open={shouldShow}
           step={renderedStep}
@@ -223,22 +221,7 @@
       {/if}
     {:else if renderedMode === RIGHT_SIDEBAR_MODE.LOGS}
       {#if renderedStep}
-        {#if hasAgentLogsTabs}
-          <div
-            class="flex shrink-0 items-center border-b border-border-subtle px-ui-5 py-ui-2-5"
-          >
-            <SegmentedControl
-              options={AGENT_SIDEBAR_TAB_OPTIONS}
-              value={agentTab}
-              onChange={(nextTab) => {
-                agentTab = nextTab;
-              }}
-              ariaLabel="Agent step sidebar view"
-              data-testid="agent-sidebar-segmented-control"
-            />
-          </div>
-        {/if}
-        {#if hasAgentLogsTabs && agentTab === AGENT_SIDEBAR_TAB.SUMMARY}
+        {#if isAiAgentStep && activeTab === AGENT_SIDEBAR_TAB.SUMMARY}
           <AgentSummaryDrawer
             step={renderedStep}
             envelope={agentExitEnvelope}
@@ -262,22 +245,7 @@
       {/if}
     {:else if renderedMode === RIGHT_SIDEBAR_MODE.REVIEW}
       {#if renderedStep}
-        {#if hasReviewTabs}
-          <div
-            class="flex shrink-0 items-center border-b border-border-subtle px-ui-5 py-ui-2-5"
-          >
-            <SegmentedControl
-              options={REVIEW_SIDEBAR_TAB_OPTIONS}
-              value={reviewTab}
-              onChange={(nextTab) => {
-                reviewTab = nextTab;
-              }}
-              ariaLabel="Agent review sidebar view"
-              data-testid="review-sidebar-segmented-control"
-            />
-          </div>
-        {/if}
-        {#if hasReviewTabs && reviewTab === REVIEW_SIDEBAR_TAB.LOGS}
+        {#if isAiAgentStep && activeTab === REVIEW_SIDEBAR_TAB.LOGS}
           <StepLogsDrawer
             open={shouldShow}
             step={renderedStep}

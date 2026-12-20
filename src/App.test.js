@@ -132,6 +132,8 @@ function setupDefaultInvoke({
         return stepsByTask[args?.taskId] ?? [];
       case "list_task_telemetry":
         return [];
+      case "get_task_blackboard":
+        return null;
       case "get_git_info":
         return { is_repo: true, branch: "feat/sf-101", is_detached: false };
       case "detect_project_technologies":
