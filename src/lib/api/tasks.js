@@ -109,6 +109,37 @@ import { invoke } from "@tauri-apps/api/core";
  */
 
 /**
+ * @typedef {Object} TaskBlackboardWorkflowContext
+ * @property {string} project
+ * @property {string} repository
+ * @property {string} branch
+ * @property {string} pr_url
+ */
+
+/**
+ * @typedef {Object} TaskBlackboardTaskContext
+ * @property {string} key
+ * @property {string} title
+ * @property {string} description
+ * @property {string} url
+ * @property {string} additional_context
+ */
+
+/**
+ * @typedef {Object} TaskStepBlackboardContext
+ * @property {string} blackboard_key
+ * @property {Record<string, string>} fields
+ */
+
+/**
+ * @typedef {Object} TaskBlackboard
+ * @property {TaskBlackboardWorkflowContext} workflow
+ * @property {TaskBlackboardTaskContext} task
+ * @property {Record<string, Record<string, string>>} steps
+ * @property {Record<string, TaskStepBlackboardContext>} [step_contexts]
+ */
+
+/**
  * @typedef {Object} PrCheckItem
  * @property {string} name
  * @property {string} status
@@ -248,6 +279,14 @@ export function listTaskSteps(taskId) {
  */
 export function listTaskTelemetry(taskId) {
   return invoke("list_task_telemetry", { taskId });
+}
+
+/**
+ * @param {number} taskId
+ * @returns {Promise<TaskBlackboard | null>}
+ */
+export function getTaskBlackboard(taskId) {
+  return invoke("get_task_blackboard", { taskId });
 }
 
 /**
