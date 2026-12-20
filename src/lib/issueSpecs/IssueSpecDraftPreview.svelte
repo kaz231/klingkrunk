@@ -1,5 +1,6 @@
 <script>
   import { untrack } from "svelte";
+  import MarkdownContent from "../MarkdownContent.svelte";
   import {
     Badge,
     BADGE_SIZE,
@@ -11,20 +12,19 @@
   } from "$lib/ui";
 
   const uid = $props.id();
-  const draftTitleId = `${uid}-title`;
-  const draftDescriptionId = `${uid}-description`;
   const mainPanelId = `${uid}-main-panel`;
   const regenFeedbackId = `${uid}-regen-feedback`;
 
   let {
     draft = null,
     splitSubtasks = false,
-    draftTitle = $bindable(""),
-    draftDescription = $bindable(""),
-    draftSubtasks = $bindable([]),
+    draftTitle = "",
+    draftDescription = "",
+    draftSubtasks = [],
     regenFeedback = $bindable(""),
     creating = false,
     mcpBlocked = false,
+    onFileClick = undefined,
     onRegenerate,
     onDiscard,
     onApprove,
@@ -50,12 +50,6 @@
     };
   }
 
-  function updateSubtask(index, patch) {
-    draftSubtasks = draftSubtasks.map((sub, i) =>
-      i === index ? { ...sub, ...patch } : sub,
-    );
-  }
-
   let hasInvalidSubtasks = $derived(
     splitSubtasks &&
       (!Array.isArray(draftSubtasks) ||
@@ -70,9 +64,7 @@
 >
   <div class="flex items-center justify-between gap-ui-2">
     <h3 class="text-ui-sm font-semibold text-text-strong">Draft Preview</h3>
-    <span class="text-caption text-text-muted">
-      Review and edit before creating
-    </span>
+    <span class="text-caption text-text-muted">Review before creating</span>
   </div>
 
   {#if splitSubtasks}
@@ -109,35 +101,33 @@
             class="space-y-ui-3 border-t border-border-subtle p-ui-3-5"
           >
             <div>
-              <label
-                for={draftTitleId}
-                class="block text-ui-xs font-medium text-text-secondary"
-              >
+              <h4 class="text-ui-xs font-medium text-text-secondary">
                 Issue Title
-              </label>
-              <input
-                id={draftTitleId}
-                type="text"
-                bind:value={draftTitle}
-                disabled={creating}
-                class="mt-ui-1 w-full rounded-ui-lg border border-border-default bg-surface-canvas px-ui-3 py-ui-2 text-ui-sm text-text-primary focus:border-accent-primary focus:ring-1 focus:ring-focus-ring focus:outline-none"
-              />
+              </h4>
+              <p
+                data-testid="draft-title"
+                class="mt-ui-1 rounded-ui-lg border border-border-subtle bg-surface-subtle px-ui-3 py-ui-2 text-ui-sm font-semibold text-text-strong select-text"
+              >
+                {draftTitle.trim() || "Untitled Main Story"}
+              </p>
             </div>
 
             <div>
-              <label
-                for={draftDescriptionId}
-                class="block text-ui-xs font-medium text-text-secondary"
+              <h4 class="text-ui-xs font-medium text-text-secondary">
+                Issue Description
+              </h4>
+              <div
+                data-testid="draft-description"
+                class="mt-ui-1 rounded-ui-lg border border-border-subtle bg-surface-subtle px-ui-3-5 py-ui-2-5"
               >
-                Issue Description (Markdown)
-              </label>
-              <textarea
-                id={draftDescriptionId}
-                rows="8"
-                bind:value={draftDescription}
-                disabled={creating}
-                class="mt-ui-1 w-full rounded-ui-lg border border-border-default bg-surface-canvas px-ui-3 py-ui-2 font-ui-mono text-ui-xs/relaxed text-text-primary focus:border-accent-primary focus:ring-1 focus:ring-focus-ring focus:outline-none"
-              ></textarea>
+                {#if draftDescription?.trim()}
+                  <MarkdownContent content={draftDescription} {onFileClick} />
+                {:else}
+                  <p class="text-ui-xs text-text-muted">
+                    No description provided.
+                  </p>
+                {/if}
+              </div>
             </div>
           </div>
         {/if}
@@ -153,8 +143,6 @@
         {#each draftSubtasks as subtask, idx (idx)}
           {@const isExpanded = Boolean(expandedSubtasks[idx])}
           {@const panelId = `${uid}-subtask-${idx}-panel`}
-          {@const titleId = `${uid}-subtask-${idx}-title`}
-          {@const descId = `${uid}-subtask-${idx}-description`}
           <div
             data-testid={`draft-subtask-accordion-${idx}`}
             class="overflow-hidden rounded-ui-lg border border-border-default bg-surface-canvas"
@@ -187,41 +175,37 @@
                 class="space-y-ui-3 border-t border-border-subtle p-ui-3-5"
               >
                 <div>
-                  <label
-                    for={titleId}
-                    class="block text-ui-xs font-medium text-text-secondary"
-                  >
+                  <h5 class="text-ui-xs font-medium text-text-secondary">
                     Sub-task {idx + 1} Title
-                  </label>
-                  <input
-                    id={titleId}
-                    type="text"
-                    value={subtask.title}
-                    oninput={(e) =>
-                      updateSubtask(idx, { title: e.currentTarget.value })}
-                    disabled={creating}
-                    class="mt-ui-1 w-full rounded-ui-lg border border-border-default bg-surface-canvas px-ui-3 py-ui-2 text-ui-sm text-text-primary focus:border-accent-primary focus:ring-1 focus:ring-focus-ring focus:outline-none"
-                  />
+                  </h5>
+                  <p
+                    data-testid={`draft-subtask-title-${idx}`}
+                    class="mt-ui-1 rounded-ui-lg border border-border-subtle bg-surface-subtle px-ui-3 py-ui-2 text-ui-sm font-medium text-text-strong select-text"
+                  >
+                    {String(subtask.title ?? "").trim() ||
+                      `Sub-task ${idx + 1}`}
+                  </p>
                 </div>
 
                 <div>
-                  <label
-                    for={descId}
-                    class="block text-ui-xs font-medium text-text-secondary"
+                  <h5 class="text-ui-xs font-medium text-text-secondary">
+                    Sub-task {idx + 1} Description
+                  </h5>
+                  <div
+                    data-testid={`draft-subtask-description-${idx}`}
+                    class="mt-ui-1 rounded-ui-lg border border-border-subtle bg-surface-subtle px-ui-3-5 py-ui-2-5"
                   >
-                    Sub-task {idx + 1} Description (Markdown)
-                  </label>
-                  <textarea
-                    id={descId}
-                    rows="6"
-                    value={subtask.description}
-                    oninput={(e) =>
-                      updateSubtask(idx, {
-                        description: e.currentTarget.value,
-                      })}
-                    disabled={creating}
-                    class="mt-ui-1 w-full rounded-ui-lg border border-border-default bg-surface-canvas px-ui-3 py-ui-2 font-ui-mono text-ui-xs/relaxed text-text-primary focus:border-accent-primary focus:ring-1 focus:ring-focus-ring focus:outline-none"
-                  ></textarea>
+                    {#if subtask.description?.trim()}
+                      <MarkdownContent
+                        content={subtask.description}
+                        {onFileClick}
+                      />
+                    {:else}
+                      <p class="text-ui-xs text-text-muted">
+                        No description provided.
+                      </p>
+                    {/if}
+                  </div>
                 </div>
               </div>
             {/if}
@@ -230,36 +214,32 @@
       </div>
     </div>
   {:else}
-    <div>
-      <label
-        for={draftTitleId}
-        class="block text-ui-xs font-medium text-text-secondary"
-      >
-        Issue Title
-      </label>
-      <input
-        id={draftTitleId}
-        type="text"
-        bind:value={draftTitle}
-        disabled={creating}
-        class="mt-ui-1 w-full rounded-ui-lg border border-border-default bg-surface-canvas px-ui-3 py-ui-2 text-ui-sm text-text-primary focus:border-accent-primary focus:ring-1 focus:ring-focus-ring focus:outline-none"
-      />
-    </div>
+    <div class="space-y-ui-3">
+      <div>
+        <h4 class="text-ui-xs font-medium text-text-secondary">Issue Title</h4>
+        <p
+          data-testid="draft-title"
+          class="mt-ui-1 rounded-ui-lg border border-border-default bg-surface-canvas px-ui-3 py-ui-2 text-ui-sm font-semibold text-text-strong select-text"
+        >
+          {draftTitle.trim() || "Untitled Issue"}
+        </p>
+      </div>
 
-    <div>
-      <label
-        for={draftDescriptionId}
-        class="block text-ui-xs font-medium text-text-secondary"
-      >
-        Issue Description (Markdown)
-      </label>
-      <textarea
-        id={draftDescriptionId}
-        rows="10"
-        bind:value={draftDescription}
-        disabled={creating}
-        class="mt-ui-1 w-full rounded-ui-lg border border-border-default bg-surface-canvas px-ui-3 py-ui-2 font-ui-mono text-ui-xs/relaxed text-text-primary focus:border-accent-primary focus:ring-1 focus:ring-focus-ring focus:outline-none"
-      ></textarea>
+      <div>
+        <h4 class="text-ui-xs font-medium text-text-secondary">
+          Issue Description
+        </h4>
+        <div
+          data-testid="draft-description"
+          class="mt-ui-1 rounded-ui-lg border border-border-default bg-surface-canvas px-ui-3-5 py-ui-2-5"
+        >
+          {#if draftDescription?.trim()}
+            <MarkdownContent content={draftDescription} {onFileClick} />
+          {:else}
+            <p class="text-ui-xs text-text-muted">No description provided.</p>
+          {/if}
+        </div>
+      </div>
     </div>
   {/if}
 

@@ -211,8 +211,11 @@ function tauriMockInitScript(initialSeed) {
       worktreeRoot: s.worktreeRoot ?? "/Users/dev/.sfapp/worktrees",
       dialogResult: s.dialogResult !== undefined ? s.dialogResult : null,
       vscodeAvailable: Boolean(s.vscodeAvailable),
+      projectFilesByPath: s.projectFilesByPath ?? {},
       openedFolders: [],
       openedVscodePaths: [],
+      openedVscodeFiles: [],
+      revealedFinderFiles: [],
       openedExternalUrls: [],
       nextIds: {
         project: maxId(projects, 0) + 1,
@@ -836,6 +839,72 @@ function tauriMockInitScript(initialSeed) {
         );
       }
       state.openedVscodePaths.push(p);
+      return null;
+    },
+
+    read_project_file: (args) => {
+      const projectPath = String(args?.projectPath ?? "").trim();
+      const rawRel = String(args?.relativePath ?? "").trim();
+      if (!projectPath || state.invalidPaths.includes(projectPath)) {
+        throw new Error(`Project folder does not exist: ${projectPath}`);
+      }
+      if (!rawRel) {
+        throw new Error("File path is empty");
+      }
+      if (rawRel.startsWith("/") || rawRel.split("/").includes("..")) {
+        throw new Error(
+          `Path traversal outside project directory is not allowed: ${rawRel}`,
+        );
+      }
+      const normalizedRel = rawRel.replace(/^\.\//, "");
+      const files = state.projectFilesByPath[projectPath] ?? {};
+      if (!Object.hasOwn(files, normalizedRel)) {
+        throw new Error(`File does not exist: ${normalizedRel}`);
+      }
+      return {
+        relative_path: normalizedRel,
+        content: String(files[normalizedRel] ?? ""),
+      };
+    },
+
+    open_project_file_in_vscode: (args) => {
+      const projectPath = String(args?.projectPath ?? "").trim();
+      const rawRel = String(args?.relativePath ?? "").trim();
+      const normalizedRel = rawRel.replace(/^\.\//, "");
+      if (!projectPath || state.invalidPaths.includes(projectPath)) {
+        throw new Error(`Project folder does not exist: ${projectPath}`);
+      }
+      const files = state.projectFilesByPath[projectPath] ?? {};
+      if (!Object.hasOwn(files, normalizedRel)) {
+        throw new Error(`File does not exist: ${normalizedRel}`);
+      }
+      if (!state.vscodeAvailable) {
+        throw new Error(
+          "VS Code CLI (`code`) was not found on PATH or standard install directories.",
+        );
+      }
+      state.openedVscodeFiles.push({
+        projectPath,
+        relativePath: normalizedRel,
+      });
+      return null;
+    },
+
+    reveal_project_file_in_finder: (args) => {
+      const projectPath = String(args?.projectPath ?? "").trim();
+      const rawRel = String(args?.relativePath ?? "").trim();
+      const normalizedRel = rawRel.replace(/^\.\//, "");
+      if (!projectPath || state.invalidPaths.includes(projectPath)) {
+        throw new Error(`Project folder does not exist: ${projectPath}`);
+      }
+      const files = state.projectFilesByPath[projectPath] ?? {};
+      if (!Object.hasOwn(files, normalizedRel)) {
+        throw new Error(`File does not exist: ${normalizedRel}`);
+      }
+      state.revealedFinderFiles.push({
+        projectPath,
+        relativePath: normalizedRel,
+      });
       return null;
     },
 

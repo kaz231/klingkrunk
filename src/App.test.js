@@ -1422,7 +1422,7 @@ describe("App.svelte performance & timer guards", () => {
     await fireEvent.click(items[0]);
     await waitFor(() => {
       expect(screen.getByTestId("project-issue-spec-panel")).toBeTruthy();
-      expect(screen.getByLabelText("Issue Title").value).toBe(
+      expect(screen.getByTestId("draft-title").textContent.trim()).toBe(
         "Draft: Fix titlebar overflow",
       );
     });

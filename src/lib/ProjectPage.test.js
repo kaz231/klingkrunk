@@ -61,6 +61,9 @@ vi.mock("./api/workflows.js", () => ({
 vi.mock("./api/projects.js", () => ({
   detectProjectGithubRepo: (...args) => mockDetectProjectGithubRepo(...args),
   openProjectInVscode: (...args) => mockOpenProjectInVscode(...args),
+  readProjectFile: vi.fn(),
+  openProjectFileInVscode: vi.fn(),
+  revealProjectFileInFinder: vi.fn(),
 }));
 
 vi.mock("./api/system.js", () => ({
@@ -1381,9 +1384,9 @@ describe("ProjectPage.svelte", () => {
       within(firstPanel).getByRole("button", { name: "Generate Draft" }),
     );
     await waitFor(() => {
-      expect(within(firstPanel).getByLabelText("Issue Title").value).toBe(
-        "Draft: Rate limit login",
-      );
+      expect(
+        within(firstPanel).getByTestId("draft-title").textContent.trim(),
+      ).toBe("Draft: Rate limit login");
     });
 
     // Open second issue spec tab: GitHub Bug Spec
@@ -1416,9 +1419,9 @@ describe("ProjectPage.svelte", () => {
     await fireEvent.click(firstIssueTab);
     expect(firstPanel.classList.contains("hidden")).toBe(false);
     expect(secondPanel.classList.contains("hidden")).toBe(true);
-    expect(within(firstPanel).getByLabelText("Issue Title").value).toBe(
-      "Draft: Rate limit login",
-    );
+    expect(
+      within(firstPanel).getByTestId("draft-title").textContent.trim(),
+    ).toBe("Draft: Rate limit login");
 
     // Approve and create issue from first tab -> uses same onIssueCreated flow,
     // closes the spec tab, and redirects to Issues tab for Jira projects
@@ -1498,7 +1501,7 @@ describe("ProjectPage.svelte", () => {
       within(panel).getByRole("button", { name: "Generate Draft" }),
     );
     await waitFor(() => {
-      expect(within(panel).getByLabelText("Issue Title").value).toBe(
+      expect(within(panel).getByTestId("draft-title").textContent.trim()).toBe(
         "Draft: Fix mobile header",
       );
     });
@@ -1518,9 +1521,9 @@ describe("ProjectPage.svelte", () => {
     });
 
     const restoredPanel = screen.getByTestId("project-issue-spec-panel");
-    expect(within(restoredPanel).getByLabelText("Issue Title").value).toBe(
-      "Draft: Fix mobile header",
-    );
+    expect(
+      within(restoredPanel).getByTestId("draft-title").textContent.trim(),
+    ).toBe("Draft: Fix mobile header");
 
     // Approving and creating issue closes the tab and redirects to Issues tab
     await fireEvent.click(

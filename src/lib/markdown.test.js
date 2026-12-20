@@ -345,4 +345,94 @@ describe("markdown", () => {
       "const",
     );
   });
+
+  it("renders project file links in prose, inline code, and markdown links when enableFileLinks is true while preserving http/https/mailto", () => {
+    const md = [
+      "Check `src/lib/markdown.js` and ./src/App.svelte, or [runner](src/lib/issueSpecs/IssueSpecRunner.svelte#L12).",
+      "Also review package.json, AGENTS.md, and `src-tauri/src/app/commands/system.rs:42`.",
+      "External [docs](https://example.com/src/app.js), [mail](mailto:dev@example.com), and bare https://example.org/foo.js stay external.",
+      "Ignore Node.js, `jira_description`, `my_fn()`, ../outside.txt, `/etc/passwd`, and [bad](javascript:alert(1)).",
+    ].join("\n");
+
+    // Default behavior keeps relative paths as non-links
+    const defaultHtml = renderMarkdownToHtml(md);
+    const defaultEl = document.createElement("div");
+    defaultEl.innerHTML = defaultHtml;
+    expect(defaultEl.querySelectorAll("a[data-file-path]")).toHaveLength(0);
+    expect(defaultEl.querySelectorAll('a[target="_blank"]')).toHaveLength(3);
+
+    // Enabled file links
+    const fileHtml = renderMarkdownToHtml(md, { enableFileLinks: true });
+    const container = document.createElement("div");
+    container.innerHTML = fileHtml;
+
+    const fileLinks = Array.from(
+      container.querySelectorAll("a[data-file-path]"),
+    ).map((a) => ({
+      path: a.getAttribute("data-file-path"),
+      text: a.textContent,
+      href: a.getAttribute("href"),
+    }));
+
+    expect(fileLinks).toEqual([
+      {
+        path: "src/lib/markdown.js",
+        text: "src/lib/markdown.js",
+        href: "#file-src%2Flib%2Fmarkdown.js",
+      },
+      {
+        path: "src/App.svelte",
+        text: "./src/App.svelte",
+        href: "#file-src%2FApp.svelte",
+      },
+      {
+        path: "src/lib/issueSpecs/IssueSpecRunner.svelte",
+        text: "runner",
+        href: "#file-src%2Flib%2FissueSpecs%2FIssueSpecRunner.svelte",
+      },
+      {
+        path: "package.json",
+        text: "package.json",
+        href: "#file-package.json",
+      },
+      {
+        path: "AGENTS.md",
+        text: "AGENTS.md",
+        href: "#file-AGENTS.md",
+      },
+      {
+        path: "src-tauri/src/app/commands/system.rs",
+        text: "src-tauri/src/app/commands/system.rs:42",
+        href: "#file-src-tauri%2Fsrc%2Fapp%2Fcommands%2Fsystem.rs",
+      },
+    ]);
+
+    const externalLinks = Array.from(
+      container.querySelectorAll('a[target="_blank"]'),
+    ).map((a) => a.getAttribute("href"));
+    expect(externalLinks).toEqual([
+      "https://example.com/src/app.js",
+      "mailto:dev@example.com",
+      "https://example.org/foo.js",
+    ]);
+
+    expect(container.querySelectorAll("a")).toHaveLength(9);
+    expect(container.textContent).toContain("[bad](javascript:alert(1))");
+    expect(container.innerHTML).not.toContain("<em>");
+  });
+
+  it("does not nest anchors when an inline code span is the label of a file or external link", () => {
+    const html = renderInlineMarkdown(
+      "See [`app.js`](src/app.js) and [`site`](https://example.com).",
+      { enableFileLinks: true },
+    );
+    const container = document.createElement("div");
+    container.innerHTML = html;
+    expect(container.querySelectorAll("a")).toHaveLength(2);
+    expect(container.querySelectorAll("a a")).toHaveLength(0);
+    expect(
+      container.querySelector("a[data-file-path='src/app.js'] code")
+        ?.textContent,
+    ).toBe("app.js");
+  });
 });

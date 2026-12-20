@@ -58,13 +58,16 @@ test.describe("Tier 1 — F10 Issue Specs Happy Paths", () => {
     await app.issueSpecs.generateDraftButton.click();
 
     await expect(app.issueSpecs.draftPreview).toBeVisible();
-    await expect(app.issueSpecs.draftTitleInput).toHaveValue(
+    await expect(app.issueSpecs.draftTitle).toHaveText(
       "Draft: Add rate limiting to the login endpoint",
     );
-
-    await app.issueSpecs.draftTitleInput.fill(
-      "Add rate limiting to login endpoint",
+    await expect(
+      app.issueSpecs.draftPreview.locator("input:not([type='checkbox'])"),
+    ).toHaveCount(0);
+    await expect(app.issueSpecs.draftPreview.locator("textarea")).toHaveCount(
+      1,
     );
+
     await app.issueSpecs.approveAndCreateButton.click();
 
     await expect
@@ -73,7 +76,7 @@ test.describe("Tier 1 — F10 Issue Specs Happy Paths", () => {
     expect((await app.getCalls("create_atlassian_issue"))[0].args).toEqual({
       projectKey: "ENG",
       issueTypeName: "Story",
-      summary: "Add rate limiting to login endpoint",
+      summary: "Draft: Add rate limiting to the login endpoint",
       description: expect.stringContaining("## Context"),
       labels: ["backend", "api"],
     });
@@ -901,7 +904,7 @@ test.describe("Tier 1 — F10 Issue Specs Happy Paths", () => {
       "aria-expanded",
       "true",
     );
-    await expect(app.issueSpecs.draftTitleInput).toBeVisible();
+    await expect(app.issueSpecs.draftTitle).toBeVisible();
     await expect(app.issueSpecs.subtaskAccordionToggle(0)).toHaveAttribute(
       "aria-expanded",
       "false",
@@ -910,15 +913,15 @@ test.describe("Tier 1 — F10 Issue Specs Happy Paths", () => {
       "aria-expanded",
       "false",
     );
-    await expect(app.issueSpecs.subtaskTitleInput(0)).toHaveCount(0);
+    await expect(app.issueSpecs.subtaskTitle(0)).toHaveCount(0);
 
-    // Expand, edit sub-task 1, collapse main story, and approve
+    // Expand sub-task 1, verify read-only content, collapse main story, and approve
     await app.issueSpecs.subtaskAccordionToggle(0).click();
     await expect(app.issueSpecs.subtaskAccordionToggle(0)).toHaveAttribute(
       "aria-expanded",
       "true",
     );
-    await app.issueSpecs.subtaskTitleInput(0).fill("Backend: 2FA endpoints");
+    await expect(app.issueSpecs.subtaskTitle(0)).toBeVisible();
     await app.issueSpecs.mainStoryAccordionToggle.click();
     await expect(app.issueSpecs.mainStoryAccordionToggle).toHaveAttribute(
       "aria-expanded",
@@ -939,10 +942,232 @@ test.describe("Tier 1 — F10 Issue Specs Happy Paths", () => {
     expect(callArgs.projectKey).toBe("ENG");
     expect(callArgs.issueTypeName).toBe("Story");
     expect(callArgs.labels).toEqual(["backend", "ui"]);
-    expect(callArgs.subtasks[0].title).toBe("Backend: 2FA endpoints");
+    expect(callArgs.subtasks).toHaveLength(2);
 
     await expect(app.toast.root).toContainText(
       "Created Jira issue ENG-101 with 2 sub-tasks.",
     );
+  });
+
+  test("T1.8 displays draft as read-only Markdown, regenerates via feedback, previews files in SideDrawer, and handles VS Code, Finder, errors, and drawer close", async ({
+    app,
+  }) => {
+    const project = createProject({
+      id: 1,
+      name: "klingkrunk",
+      path: "/Users/dev/klingkrunk",
+    });
+
+    const jiraSpec = {
+      id: 1,
+      title: "Backend Story Spec",
+      project_id: 1,
+      project_name: "klingkrunk",
+      project_path: "/Users/dev/klingkrunk",
+      issue_hosting: "jira",
+      jira_project_key: "ENG",
+      jira_issue_type: "Story",
+      github_repo: null,
+      labels: ["backend"],
+      title_spec: "Use imperative mood",
+      description_spec: "Include AC",
+      agent_id: "claude",
+      agent_model: null,
+      agent_effort: null,
+      updated_at: "2026-11-28T10:00:00Z",
+      created_at: "2026-11-28T10:00:00Z",
+    };
+
+    const secondSpec = {
+      ...jiraSpec,
+      id: 2,
+      title: "Frontend Story Spec",
+      updated_at: "2026-11-28T09:00:00Z",
+      created_at: "2026-11-28T09:00:00Z",
+    };
+
+    await app.boot(
+      createPopulatedSeed({
+        projects: [project],
+        tasks: [],
+        issueSpecs: [jiraSpec, secondSpec],
+        vscodeAvailable: true,
+        projectFilesByPath: {
+          "/Users/dev/klingkrunk": {
+            "src/lib/markdown.js":
+              "export function renderMarkdownToHtml(md) {\n  return md;\n}\n",
+            "src/App.svelte": "<script>\n  const ready = true;\n</script>\n",
+          },
+        },
+        atlassianStatus: createAtlassianStatus({
+          status: "connected",
+          has_jira_write_scope: true,
+        }),
+        codingAgents: [
+          { id: "claude", name: "Claude Code", path: "/usr/local/bin/claude" },
+        ],
+      }),
+    );
+
+    await app.overrideCommand("generate_issue_draft", {
+      once: true,
+      result: {
+        title: "Initial Markdown Draft",
+        description:
+          "## Overview\n\nUpdate `src/lib/markdown.js` and [App](src/App.svelte), or see [docs](https://example.com) and `missing/file.js`.",
+      },
+    });
+
+    await app.sidebar.openIssueSpecs();
+    await app.issueSpecs.taskDescriptionInput.fill(
+      "Improve markdown preview with file drawer",
+    );
+    await app.issueSpecs.generateDraftButton.click();
+
+    await expect(app.issueSpecs.draftPreview).toBeVisible();
+    await expect(app.issueSpecs.draftTitle).toHaveText(
+      "Initial Markdown Draft",
+    );
+    await expect(app.issueSpecs.draftDescription.locator("h2")).toHaveText(
+      "Overview",
+    );
+    await expect(app.issueSpecs.draftPreview.locator("input")).toHaveCount(0);
+    await expect(app.issueSpecs.draftPreview.locator("textarea")).toHaveCount(
+      1,
+    );
+
+    // External link stays an external anchor
+    await expect(
+      app.issueSpecs.draftDescription.getByRole("link", { name: "docs" }),
+    ).toHaveAttribute("href", "https://example.com");
+
+    // Clicking a project file link opens the right-side SideDrawer
+    await app.issueSpecs.draftFileLink("src/lib/markdown.js").click();
+    await expect(app.issueSpecs.fileDrawer).toBeVisible();
+    await app.issueSpecs.waitForFileDrawerSettled();
+    await expect(app.issueSpecs.fileDrawerPath).toHaveText(
+      "src/lib/markdown.js",
+    );
+    await expect(app.issueSpecs.fileDrawerContent).toContainText(
+      "export function renderMarkdownToHtml(md)",
+    );
+    await expect(app.issueSpecs.fileDrawerOpenVscodeButton).toBeVisible();
+    await expect(app.issueSpecs.fileDrawerRevealFinderButton).toBeVisible();
+
+    // VS Code and Finder actions invoke backend commands
+    await app.issueSpecs.fileDrawerOpenVscodeButton.click();
+    await expect
+      .poll(
+        async () => (await app.getCalls("open_project_file_in_vscode")).length,
+      )
+      .toBe(1);
+    expect((await app.getCalls("open_project_file_in_vscode"))[0].args).toEqual(
+      {
+        projectPath: "/Users/dev/klingkrunk",
+        relativePath: "src/lib/markdown.js",
+      },
+    );
+
+    await app.issueSpecs.fileDrawerRevealFinderButton.click();
+    await expect
+      .poll(
+        async () =>
+          (await app.getCalls("reveal_project_file_in_finder")).length,
+      )
+      .toBe(1);
+    expect(
+      (await app.getCalls("reveal_project_file_in_finder"))[0].args,
+    ).toEqual({
+      projectPath: "/Users/dev/klingkrunk",
+      relativePath: "src/lib/markdown.js",
+    });
+
+    // Clicking a missing file displays an error alert in the drawer
+    await app.issueSpecs.draftFileLink("missing/file.js").click();
+    await expect(app.issueSpecs.fileDrawerError).toContainText(
+      "File does not exist: missing/file.js",
+    );
+
+    // Close button dismisses the drawer
+    await app.issueSpecs.fileDrawerCloseButton.click();
+    await expect(app.issueSpecs.fileDrawer).toBeHidden();
+
+    // Feedback + Regenerate updates the read-only draft
+    await app.overrideCommand("generate_issue_draft", {
+      once: true,
+      result: {
+        title: "Regenerated Markdown Draft",
+        description: "## Updated\n\nInspect src/App.svelte for changes.",
+      },
+    });
+    await app.issueSpecs.regenFeedbackInput.fill("Focus on App.svelte");
+    await app.issueSpecs.regenerateButton.click();
+    await expect(app.issueSpecs.draftTitle).toHaveText(
+      "Regenerated Markdown Draft",
+    );
+
+    // Open file drawer again, then Discard closes it
+    await app.issueSpecs.draftFileLink("src/App.svelte").click();
+    await expect(app.issueSpecs.fileDrawer).toBeVisible();
+    await expect(app.issueSpecs.fileDrawerPath).toHaveText("src/App.svelte");
+    await app.issueSpecs.discardDraftButton.click();
+    await expect(app.issueSpecs.draftPreview).toHaveCount(0);
+    await expect(app.issueSpecs.fileDrawer).toBeHidden();
+
+    // Generate again, open drawer, then switch specs (confirming guard) closes drawer
+    await app.overrideCommand("generate_issue_draft", {
+      once: true,
+      result: {
+        title: "Draft before spec switch",
+        description: "Check `src/App.svelte`.",
+      },
+    });
+    await app.issueSpecs.generateDraftButton.click();
+    await app.issueSpecs.draftFileLink("src/App.svelte").click();
+    await expect(app.issueSpecs.fileDrawer).toBeVisible();
+
+    await app.issueSpecs.specListItem("Frontend Story Spec").click();
+    await expect(app.confirmDialog.root).toBeVisible();
+    await app.confirmDialog.confirm("Discard & Leave");
+    await expect(
+      app.issueSpecs.runnerHeading("Frontend Story Spec"),
+    ).toBeVisible();
+    await expect(app.issueSpecs.fileDrawer).toBeHidden();
+
+    // When VS Code is unavailable, the VS Code action is hidden
+    await app.boot(
+      createPopulatedSeed({
+        projects: [project],
+        tasks: [],
+        issueSpecs: [jiraSpec],
+        vscodeAvailable: false,
+        projectFilesByPath: {
+          "/Users/dev/klingkrunk": {
+            "src/App.svelte": "<script></script>",
+          },
+        },
+        atlassianStatus: createAtlassianStatus({
+          status: "connected",
+          has_jira_write_scope: true,
+        }),
+        codingAgents: [
+          { id: "claude", name: "Claude Code", path: "/usr/local/bin/claude" },
+        ],
+      }),
+    );
+    await app.overrideCommand("generate_issue_draft", {
+      once: true,
+      result: {
+        title: "No VS Code Draft",
+        description: "Inspect `src/App.svelte`.",
+      },
+    });
+    await app.sidebar.openIssueSpecs();
+    await app.issueSpecs.taskDescriptionInput.fill("Check VS Code hidden");
+    await app.issueSpecs.generateDraftButton.click();
+    await app.issueSpecs.draftFileLink("src/App.svelte").click();
+    await expect(app.issueSpecs.fileDrawer).toBeVisible();
+    await expect(app.issueSpecs.fileDrawerOpenVscodeButton).toHaveCount(0);
+    await expect(app.issueSpecs.fileDrawerRevealFinderButton).toBeVisible();
   });
 });

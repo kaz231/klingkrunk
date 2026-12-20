@@ -7,43 +7,71 @@ describe("IssueSpecDraftPreview", () => {
     cleanup();
   });
 
-  it("renders single-issue inputs without accordions when splitSubtasks is false", () => {
-    render(IssueSpecDraftPreview, {
+  it("renders single-issue draft as read-only Markdown with no inline title/description editors", () => {
+    const onFileClick = vi.fn();
+    const { container } = render(IssueSpecDraftPreview, {
       props: {
         splitSubtasks: false,
         draftTitle: "Single Issue",
-        draftDescription: "Single Body",
+        draftDescription:
+          "## Context\n\nUpdate `src/lib/markdown.js` and [docs](https://example.com).",
+        onFileClick,
       },
     });
 
     expect(screen.queryByTestId("draft-main-accordion")).toBeNull();
-    expect(screen.getByLabelText("Issue Title").value).toBe("Single Issue");
-    expect(screen.getByLabelText("Issue Description (Markdown)").value).toBe(
-      "Single Body",
+    expect(screen.getByTestId("draft-title").textContent.trim()).toBe(
+      "Single Issue",
     );
+
+    const descEl = screen.getByTestId("draft-description");
+    expect(descEl.querySelector("h2")?.textContent).toBe("Context");
+    const fileLink = descEl.querySelector("a[data-file-path]");
+    expect(fileLink?.getAttribute("data-file-path")).toBe(
+      "src/lib/markdown.js",
+    );
+    const externalLink = descEl.querySelector('a[target="_blank"]');
+    expect(externalLink?.getAttribute("href")).toBe("https://example.com");
+
+    // No <input> editors and only the feedback <textarea>
+    expect(container.querySelectorAll("input")).toHaveLength(0);
+    const textareas = container.querySelectorAll("textarea");
+    expect(textareas).toHaveLength(1);
+    expect(textareas[0].id).toContain("regen-feedback");
+
     expect(
       screen.getByRole("button", { name: "Approve & Create Issue" }),
     ).toBeTruthy();
   });
 
-  it("opens only the main story accordion by default, collapses sub-tasks, and supports expand/collapse/editing", async () => {
+  it("opens only the main story accordion by default, renders read-only Markdown sub-tasks, and forwards file link clicks", async () => {
     const onApprove = vi.fn();
-    let draftSubtasks = [
-      { title: "Backend API", description: "Create REST endpoint" },
-      { title: "Frontend UI", description: "Build Svelte form" },
+    const onRegenerate = vi.fn();
+    const onFileClick = vi.fn();
+    const draftSubtasks = [
+      {
+        title: "Backend API",
+        description: "Update `src-tauri/src/app/commands/system.rs`.",
+      },
+      {
+        title: "Frontend UI",
+        description: "Check src/lib/issueSpecs/IssueSpecDraftPreview.svelte.",
+      },
     ];
 
-    render(IssueSpecDraftPreview, {
+    const { container } = render(IssueSpecDraftPreview, {
       props: {
         draft: {
           title: "Main Story",
-          description: "Main overview",
+          description: "Main **overview** touching `package.json`.",
           subtasks: draftSubtasks,
         },
         splitSubtasks: true,
         draftTitle: "Main Story",
-        draftDescription: "Main overview",
+        draftDescription: "Main **overview** touching `package.json`.",
         draftSubtasks,
+        onFileClick,
+        onRegenerate,
         onApprove,
       },
     });
@@ -51,10 +79,21 @@ describe("IssueSpecDraftPreview", () => {
     const mainAccordion = screen.getByTestId("draft-main-accordion");
     const mainToggle = mainAccordion.querySelector("button[aria-expanded]");
     expect(mainToggle.getAttribute("aria-expanded")).toBe("true");
-    expect(screen.getByLabelText("Issue Title").value).toBe("Main Story");
-    expect(screen.getByLabelText("Issue Description (Markdown)").value).toBe(
-      "Main overview",
+    expect(screen.getByTestId("draft-title").textContent.trim()).toBe(
+      "Main Story",
     );
+    expect(
+      screen.getByTestId("draft-description").querySelector("strong")
+        ?.textContent,
+    ).toBe("overview");
+
+    // Click file link in main description
+    await fireEvent.click(
+      screen
+        .getByTestId("draft-description")
+        .querySelector("a[data-file-path='package.json']"),
+    );
+    expect(onFileClick).toHaveBeenCalledWith("package.json");
 
     const sub0Accordion = screen.getByTestId("draft-subtask-accordion-0");
     const sub0Toggle = sub0Accordion.querySelector("button[aria-expanded]");
@@ -62,50 +101,36 @@ describe("IssueSpecDraftPreview", () => {
     const sub1Toggle = sub1Accordion.querySelector("button[aria-expanded]");
     expect(sub0Toggle.getAttribute("aria-expanded")).toBe("false");
     expect(sub1Toggle.getAttribute("aria-expanded")).toBe("false");
-    expect(screen.queryByLabelText("Sub-task 1 Title")).toBeNull();
-    expect(screen.queryByLabelText("Sub-task 2 Title")).toBeNull();
+    expect(screen.queryByTestId("draft-subtask-title-0")).toBeNull();
 
     // Collapse main story
     await fireEvent.click(mainToggle);
     expect(mainToggle.getAttribute("aria-expanded")).toBe("false");
-    expect(screen.queryByLabelText("Issue Title")).toBeNull();
+    expect(screen.queryByTestId("draft-title")).toBeNull();
 
-    // Expand main story again and edit title
-    await fireEvent.click(mainToggle);
-    expect(mainToggle.getAttribute("aria-expanded")).toBe("true");
-    await fireEvent.input(screen.getByLabelText("Issue Title"), {
-      target: { value: "Edited Main Story" },
-    });
-    expect(mainToggle.textContent).toContain("Edited Main Story");
-
-    // Expand Sub-task 1 and edit its title & description
+    // Expand Sub-task 1 and click its file link
     await fireEvent.click(sub0Toggle);
     expect(sub0Toggle.getAttribute("aria-expanded")).toBe("true");
-    const sub0TitleInput = screen.getByLabelText("Sub-task 1 Title");
-    const sub0DescInput = screen.getByLabelText(
-      "Sub-task 1 Description (Markdown)",
+    expect(screen.getByTestId("draft-subtask-title-0").textContent.trim()).toBe(
+      "Backend API",
     );
-    expect(sub0TitleInput.value).toBe("Backend API");
-    expect(sub0DescInput.value).toBe("Create REST endpoint");
-
-    await fireEvent.input(sub0TitleInput, {
-      target: { value: "Backend API v2" },
-    });
-    await fireEvent.input(sub0DescInput, {
-      target: { value: "Updated REST endpoint" },
-    });
-    expect(sub0Toggle.textContent).toContain("Backend API v2");
-
-    // Collapse Sub-task 1 and re-expand to verify edits persist
-    await fireEvent.click(sub0Toggle);
-    expect(sub0Toggle.getAttribute("aria-expanded")).toBe("false");
-    await fireEvent.click(sub0Toggle);
-    expect(screen.getByLabelText("Sub-task 1 Title").value).toBe(
-      "Backend API v2",
+    const sub0FileLink = screen
+      .getByTestId("draft-subtask-description-0")
+      .querySelector("a[data-file-path]");
+    expect(sub0FileLink?.getAttribute("data-file-path")).toBe(
+      "src-tauri/src/app/commands/system.rs",
     );
-    expect(
-      screen.getByLabelText("Sub-task 1 Description (Markdown)").value,
-    ).toBe("Updated REST endpoint");
+    await fireEvent.click(sub0FileLink);
+    expect(onFileClick).toHaveBeenCalledWith(
+      "src-tauri/src/app/commands/system.rs",
+    );
+
+    // Feedback textarea and Regenerate remain the only edit path
+    expect(container.querySelectorAll("input")).toHaveLength(0);
+    expect(container.querySelectorAll("textarea")).toHaveLength(1);
+
+    await fireEvent.click(screen.getByRole("button", { name: "Regenerate" }));
+    expect(onRegenerate).toHaveBeenCalledTimes(1);
 
     await fireEvent.click(
       screen.getByRole("button", { name: "Approve & Create Issues" }),

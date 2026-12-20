@@ -123,6 +123,53 @@ pub async fn open_project_in_vscode(path: String) -> Result<(), String> {
         .map_err(|e| format!("Failed to launch VS Code: {e}"))?
 }
 
+/// Reads a project file's text contents after validating it stays inside `project_path`.
+#[tauri::command]
+pub async fn read_project_file(
+    project_path: String,
+    relative_path: String,
+) -> Result<projects::ProjectFileContent, String> {
+    let _ipc_guard = crate::diagnostics::ipc_guard("read_project_file");
+    tauri::async_runtime::spawn_blocking(move || {
+        projects::read_project_file(&project_path, &relative_path)
+    })
+    .await
+    .map_err(|e| format!("Failed to read project file: {e}"))?
+}
+
+/// Opens a project file in VS Code after validating it stays inside `project_path`.
+#[tauri::command]
+pub async fn open_project_file_in_vscode(
+    project_path: String,
+    relative_path: String,
+) -> Result<(), String> {
+    let _ipc_guard = crate::diagnostics::ipc_guard("open_project_file_in_vscode");
+    tauri::async_runtime::spawn_blocking(move || {
+        projects::open_project_file_in_vscode(&project_path, &relative_path)
+    })
+    .await
+    .map_err(|e| format!("Failed to launch VS Code: {e}"))?
+}
+
+/// Reveals a project file in the OS file manager (Finder on macOS).
+#[tauri::command]
+pub async fn reveal_project_file_in_finder(
+    project_path: String,
+    relative_path: String,
+    app: tauri::AppHandle,
+) -> Result<(), String> {
+    let _ipc_guard = crate::diagnostics::ipc_guard("reveal_project_file_in_finder");
+    let resolved = tauri::async_runtime::spawn_blocking(move || {
+        projects::ProjectFilePath::resolve(&project_path, &relative_path)
+    })
+    .await
+    .map_err(|e| format!("Failed to resolve project file: {e}"))??;
+    use tauri_plugin_opener::OpenerExt;
+    app.opener()
+        .reveal_item_in_dir(resolved.as_path())
+        .map_err(|e| e.to_string())
+}
+
 /// Opens an `http` or `https` URL in the user's default browser.
 #[tauri::command]
 pub fn open_external_url(url: String, app: tauri::AppHandle) -> Result<(), String> {

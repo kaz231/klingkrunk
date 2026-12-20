@@ -12,6 +12,7 @@
     BUTTON_VARIANT,
   } from "$lib/ui";
   import IssueSpecDraftPreview from "./IssueSpecDraftPreview.svelte";
+  import IssueSpecFileDrawer from "./IssueSpecFileDrawer.svelte";
   import {
     createIssueForSpec,
     getMcpBlockedReason,
@@ -38,6 +39,7 @@
   } = $props();
 
   let localDraft = $state(createSpecTabDraftState());
+  let previewFilePath = $state(null);
 
   let disposed = false;
   let specEpoch = 0;
@@ -163,16 +165,29 @@
   let lastSpecId = null;
   $effect(() => {
     const id = spec?.id ?? null;
-    if (isTabMode) {
-      lastSpecId = id;
-      return;
-    }
     if (id !== lastSpecId) {
       lastSpecId = id;
-      specEpoch += 1;
-      localDraft = createSpecTabDraftState();
+      previewFilePath = null;
+      if (!isTabMode) {
+        specEpoch += 1;
+        localDraft = createSpecTabDraftState();
+      }
     }
   });
+
+  $effect(() => {
+    if (!draft || generating) {
+      previewFilePath = null;
+    }
+  });
+
+  function handleFileClick(filePath) {
+    previewFilePath = filePath;
+  }
+
+  function closeFileDrawer() {
+    previewFilePath = null;
+  }
 
   let mcpBlockedReason = $derived(
     getMcpBlockedReason({
@@ -327,8 +342,8 @@
   }
 </script>
 
-<div class="flex h-full flex-col overflow-hidden">
-  <div class="flex-1 space-y-ui-5 overflow-y-auto px-ui-6 py-ui-5">
+<div class="flex h-full overflow-hidden">
+  <div class="min-w-0 flex-1 space-y-ui-5 overflow-y-auto px-ui-6 py-ui-5">
     {#if mcpBlockedReason}
       <Alert
         variant={ALERT_VARIANT.WARNING}
@@ -464,22 +479,18 @@
       <IssueSpecDraftPreview
         {draft}
         splitSubtasks={Boolean(spec?.split_subtasks)}
-        bind:draftTitle={
-          () => draftTitle, (v) => updateDraft({ draftTitle: v })
-        }
-        bind:draftDescription={
-          () => draftDescription, (v) => updateDraft({ draftDescription: v })
-        }
-        bind:draftSubtasks={
-          () => draftSubtasks, (v) => updateDraft({ draftSubtasks: v })
-        }
+        {draftTitle}
+        {draftDescription}
+        {draftSubtasks}
         bind:regenFeedback={
           () => regenFeedback, (v) => updateDraft({ regenFeedback: v })
         }
         {creating}
         mcpBlocked={Boolean(mcpBlockedReason)}
+        onFileClick={handleFileClick}
         onRegenerate={() => runGeneration({ isRegenerate: true })}
         onDiscard={() => {
+          closeFileDrawer();
           if (isTabMode) {
             tabStore.discardIssueTabDraft(tabId);
           } else {
@@ -497,4 +508,11 @@
       />
     {/if}
   </div>
+
+  <IssueSpecFileDrawer
+    open={Boolean(previewFilePath && draft && !generating)}
+    filePath={previewFilePath}
+    projectPath={spec?.project_path ?? ""}
+    onClose={closeFileDrawer}
+  />
 </div>
