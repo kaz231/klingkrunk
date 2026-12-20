@@ -647,6 +647,32 @@ pub fn list_task_telemetry(
     crate::domains::telemetry::list_task_telemetry(&conn, task_id).map_err(|e| e.to_string())
 }
 
+pub(crate) fn get_task_blackboard_core(
+    conn: &Connection,
+    task_id: i64,
+) -> Result<Option<workflow_runner::TaskBlackboard>, String> {
+    let Some(raw_json) = tasks::get_task_blackboard(conn, task_id).map_err(|e| e.to_string())?
+    else {
+        return Ok(None);
+    };
+    let task_steps = tasks::list_task_steps(conn, task_id).map_err(|e| e.to_string())?;
+    Ok(workflow_runner::build_task_blackboard_from_json(
+        &raw_json,
+        &task_steps,
+    ))
+}
+
+/// Returns the persisted blackboard context and mapped step contexts for `task_id`.
+#[tauri::command]
+pub fn get_task_blackboard(
+    task_id: i64,
+    state: State<'_, DbState>,
+) -> Result<Option<workflow_runner::TaskBlackboard>, String> {
+    let _ipc_guard = crate::diagnostics::ipc_guard("get_task_blackboard");
+    let conn = state.lock("get_task_blackboard")?;
+    get_task_blackboard_core(&conn, task_id)
+}
+
 /// Removes a task's worktree, archives the task, and advances any owning orchestrator.
 #[tauri::command]
 pub async fn archive_task(
@@ -1215,5 +1241,135 @@ mod tests {
             .block_on(get_task_pr_diff_core(999_999, None, None, &db_state))
             .unwrap_err();
         assert!(missing_err.contains("Task 999999 not found"));
+    }
+
+    #[test]
+    fn get_task_blackboard_core_returns_none_when_missing_or_malformed_and_maps_steps() {
+        let tmp = test_support::tempdir().unwrap();
+        let proj_dir = tmp.path().join("bb-proj");
+        std::fs::create_dir_all(&proj_dir).unwrap();
+
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        db::init_schema(&conn).unwrap();
+        let proj = projects::add_project(&conn, proj_dir.to_str().unwrap()).unwrap();
+        let task = tasks::create_task(
+            &conn,
+            &NewTask {
+                project_id: proj.id,
+                issue_provider: "github",
+                issue_repo: Some("acme/web"),
+                issue_key: "#222",
+                issue_summary: "Add Context tab",
+                issue_status: Some("open"),
+                issue_priority: None,
+                issue_type: None,
+                issue_assignee: None,
+                issue_description: "Inspect blackboard",
+                issue_url: Some("https://github.com/acme/web/issues/222"),
+                worktree_name: "feat/gh-222",
+                worktree_path: proj_dir.to_str().unwrap(),
+                additional_context: Some("Check drawer"),
+            },
+        )
+        .unwrap();
+
+        // Missing blackboard returns Ok(None)
+        assert!(get_task_blackboard_core(&conn, task.id).unwrap().is_none());
+
+        // Malformed JSON returns Ok(None) without crashing
+        tasks::upsert_task_blackboard(&conn, task.id, "{malformed json").unwrap();
+        assert!(get_task_blackboard_core(&conn, task.id).unwrap().is_none());
+
+        // Valid blackboard + completed step + sub-workflow event + pending step
+        tasks::upsert_task_step_with_config(
+            &conn,
+            task.id,
+            "workflow_step_1",
+            "ai_agent",
+            "Implement",
+            "completed",
+            None,
+            "Implemented Context tab",
+            None,
+            true,
+            true,
+        )
+        .unwrap();
+        tasks::upsert_task_step_with_config(
+            &conn,
+            task.id,
+            "workflow_step_2",
+            "script",
+            "Run Tests",
+            "pending",
+            None,
+            "",
+            None,
+            false,
+            false,
+        )
+        .unwrap();
+        tasks::upsert_task_step_with_config(
+            &conn,
+            task.id,
+            "review_10_step_0",
+            "pr_review",
+            "PR Review · @alice",
+            "completed",
+            None,
+            "Looks great",
+            None,
+            true,
+            true,
+        )
+        .unwrap();
+
+        let bb_json = serde_json::json!({
+            "workflow": {
+                "project": proj.name,
+                "repository": "acme/web",
+                "branch": "feat/gh-222",
+                "pr_url": "https://github.com/acme/web/pull/222"
+            },
+            "task": {
+                "key": "#222",
+                "title": "Add Context tab",
+                "description": "Inspect blackboard",
+                "url": "https://github.com/acme/web/issues/222",
+                "additional_context": "Check drawer"
+            },
+            "steps": {
+                "implement_1": {
+                    "name": "Implement",
+                    "output": "Implemented Context tab"
+                },
+                "code_review_event_1": {
+                    "output": "Looks great"
+                }
+            }
+        })
+        .to_string();
+        tasks::upsert_task_blackboard(&conn, task.id, &bb_json).unwrap();
+
+        let result = get_task_blackboard_core(&conn, task.id).unwrap().unwrap();
+        assert_eq!(result.workflow.branch, "feat/gh-222");
+        assert_eq!(result.task.key, "#222");
+        assert_eq!(
+            result.step_contexts["workflow_step_1"].blackboard_key,
+            "implement_1"
+        );
+        assert_eq!(
+            result.step_contexts["workflow_step_1"].fields["output"],
+            "Implemented Context tab"
+        );
+        assert_eq!(
+            result.step_contexts["review_10_step_0"].blackboard_key,
+            "code_review_event_1"
+        );
+        assert_eq!(
+            result.step_contexts["review_10_step_0"].fields["output"],
+            "Looks great"
+        );
+        assert!(!result.step_contexts.contains_key("workflow_step_2"));
     }
 }

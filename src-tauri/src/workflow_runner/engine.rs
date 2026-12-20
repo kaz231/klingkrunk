@@ -3316,11 +3316,7 @@ impl WorkflowRunner {
     }
 
     fn should_record_step_on_blackboard(step: &tasks::TaskStep) -> bool {
-        step.status == tasks::STEP_STATUS_COMPLETED
-            && step.step_key != STEP_PROJECT_SETUP
-            && step.step_type != "slack_notification"
-            && step.step_type != workflow_spec::STEP_TYPE_FAILURE_SUB_WORKFLOW
-            && !is_sidekick_issue_update_step(step)
+        super::blackboard::is_step_recorded_on_blackboard(step)
     }
 
     fn record_completed_step_on_blackboard(&self, task_id: i64, step: &tasks::TaskStep) {

@@ -758,6 +758,7 @@
       task={tasksStore.selectedTask}
       step={selectedSidebarStep}
       telemetry={selectedSidebarTelemetry}
+      blackboard={tasksStore.selectedTaskBlackboard}
       prDetails={tasksStore.selectedTaskPrDetails}
       prLoading={tasksStore.selectedTaskPrLoading}
       prError={tasksStore.selectedTaskPrError}

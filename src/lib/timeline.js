@@ -3,6 +3,7 @@ import { CODING_AGENT, isAntigravityAgent } from "./codingAgents.js";
 import { formatDuration, parseTimestampMs } from "./date.js";
 import { isRetryableFailureStatus, STEP_STATUS } from "./stepStatus.js";
 
+export const STEP_TYPE_AI_AGENT = "ai_agent";
 export const STEP_TYPE_CREATE_PR = "create_pull_request";
 export const STEP_TYPE_ISSUE_UPDATE = "issue_update";
 export const STEP_TYPE_PR_REVIEW = "pr_review";
@@ -24,6 +25,15 @@ export const ACTION_FAILURE_STATUS = Object.freeze({
 });
 
 export const REVIEWABLE_STEP_TYPES = new Set(["commit_push"]);
+
+export const SUB_WORKFLOW_EVENT_STEP_TYPES = new Set([
+  STEP_TYPE_PR_REVIEW,
+  STEP_TYPE_PR_CONFLICT,
+  STEP_TYPE_PR_MERGED,
+  STEP_TYPE_PR_MANUAL,
+  STEP_TYPE_PR_ACTION_FAILURE,
+  STEP_TYPE_FAILURE_SUB_WORKFLOW,
+]);
 
 const REVIEW_STEP_KEY_RE = /^review_(\d+)_step_(\d+)$/;
 const MANUAL_STEP_KEY_RE = /^manual_(\d+)_step_(\d+)$/;

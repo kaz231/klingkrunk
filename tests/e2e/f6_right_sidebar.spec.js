@@ -1168,4 +1168,154 @@ test.describe("Tier 2 — F6 Right Sidebar Boundary & Error Cases", () => {
       "Completed Claude Code (exit 0).",
     );
   });
+
+  test("T2.11 Context tab displays workflow/task context for input task, generated fields for completed steps/events, and empty state for incomplete steps", async ({
+    app,
+  }) => {
+    const seed = createPopulatedSeed();
+    seed.stepsByTask[1].push(
+      {
+        id: 201,
+        task_id: 1,
+        step_key: "workflow_step_3",
+        step_type: "script",
+        title: "Pending verification",
+        status: "pending",
+        subtitle: "pnpm test",
+        logs: "",
+        config_json: null,
+        started_at: null,
+        completed_at: null,
+        created_at: "2026-11-28T10:05:00Z",
+      },
+      {
+        id: 202,
+        task_id: 1,
+        step_key: "review_501_step_0",
+        step_type: "pr_review",
+        title: "PR Review · @reviewer",
+        status: "completed",
+        subtitle: "1 comment · comments",
+        logs: "Please check edge cases.",
+        config_json: JSON.stringify({
+          parent_step_key: "workflow_step_2",
+          github_review_id: 501,
+          review_type: "comments",
+          reviewer_login: "reviewer",
+          review_body: "Please check edge cases.",
+          comments: [],
+          comment_count: 1,
+        }),
+        started_at: "2026-11-28T10:06:00Z",
+        completed_at: "2026-11-28T10:06:00Z",
+        created_at: "2026-11-28T10:06:00Z",
+      },
+      {
+        id: 203,
+        task_id: 1,
+        step_key: "review_501_step_1",
+        step_type: "script",
+        title: "Address Review",
+        status: "completed",
+        subtitle: "pnpm lint",
+        logs: "Fixed review feedback",
+        config_json: null,
+        started_at: "2026-11-28T10:06:10Z",
+        completed_at: "2026-11-28T10:06:20Z",
+        created_at: "2026-11-28T10:06:10Z",
+      },
+    );
+    seed.blackboardsByTask = {
+      1: {
+        workflow: {
+          project: "Acme Frontend",
+          repository: "acme/frontend",
+          branch: "feat/SF-101-login-timeout",
+          pr_url: "https://github.com/acme/frontend/pull/42",
+        },
+        task: {
+          key: "SF-101",
+          title: "Fix login timeout",
+          description: "Increase auth timeout",
+          url: "https://acme.atlassian.net/browse/SF-101",
+          additional_context: "Verify Context tab in drawer",
+        },
+        steps: {},
+        step_contexts: {
+          workflow_step_1: {
+            blackboard_key: "implement_ticket_1",
+            fields: {
+              name: "Implement ticket",
+              output: "Implemented auth timeout fix",
+            },
+          },
+          review_501_step_0: {
+            blackboard_key: "code_review_event_1",
+            fields: {
+              output: "Please check edge cases.",
+            },
+          },
+          review_501_step_1: {
+            blackboard_key: "address_review_1",
+            fields: {
+              name: "Address Review",
+              output: "Fixed review feedback",
+            },
+          },
+        },
+      },
+    };
+
+    await app.boot(seed);
+
+    // 1. Input task node -> Context tab shows workflow & task fields
+    await app.timeline.openTaskDetails();
+    await expect(app.drawer.jiraSegmentedControl).toBeVisible();
+    await app.drawer.selectContextTab();
+    await expect(app.drawer.contextWorkflowSection).toContainText(
+      "feat/SF-101-login-timeout",
+    );
+    await expect(app.drawer.contextTaskSection).toContainText(
+      "Verify Context tab in drawer",
+    );
+
+    // 2. Parent step node -> Context tab shows generated step context
+    await app.timeline.openStepLogs("Implement ticket");
+    await expect(app.drawer.agentSegmentedControl).toBeVisible();
+    await app.drawer.selectContextTab();
+    await expect(app.drawer.contextBlackboardKey).toContainText(
+      "steps.implement_ticket_1",
+    );
+    await expect(app.drawer.contextDrawer).toContainText(
+      "Implemented auth timeout fix",
+    );
+
+    // 3. Sub-workflow event node -> Context tab shows event fields
+    await app.timeline.openReviewBranchDetails(0);
+    await expect(app.drawer.prReviewSegmentedControl).toBeVisible();
+    await app.drawer.selectContextTab();
+    await expect(app.drawer.contextBlackboardKey).toContainText(
+      "steps.code_review_event_1",
+    );
+    await expect(app.drawer.contextDrawer).toContainText(
+      "Please check edge cases.",
+    );
+
+    // 4. Sub-workflow step node -> Context tab shows generated step context
+    await app.timeline.reviewBranchSubSteps(0).first().click();
+    await expect(app.drawer.logsSegmentedControl).toBeVisible();
+    await app.drawer.selectContextTab();
+    await expect(app.drawer.contextBlackboardKey).toContainText(
+      "steps.address_review_1",
+    );
+    await expect(app.drawer.contextDrawer).toContainText(
+      "Fixed review feedback",
+    );
+
+    // 5. Incomplete step -> Context tab shows empty state
+    await app.timeline.openStepLogs("Pending verification");
+    await expect(app.drawer.logsSegmentedControl).toBeVisible();
+    await app.drawer.selectContextTab();
+    await expect(app.drawer.contextEmptyState).toBeVisible();
+  });
 });
