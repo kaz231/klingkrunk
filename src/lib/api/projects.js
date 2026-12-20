@@ -109,6 +109,12 @@ export const PULL_SYNC_ERROR_KIND = Object.freeze({
  */
 
 /**
+ * @typedef {Object} ProjectFileContent
+ * @property {string} relative_path
+ * @property {string} content
+ */
+
+/**
  * @returns {Promise<Project[]>}
  */
 export function listProjects() {
@@ -157,6 +163,33 @@ export function openProjectFolder(path) {
  */
 export function openProjectInVscode(path) {
   return invoke("open_project_in_vscode", { path });
+}
+
+/**
+ * @param {string} projectPath
+ * @param {string} relativePath
+ * @returns {Promise<ProjectFileContent>}
+ */
+export function readProjectFile(projectPath, relativePath) {
+  return invoke("read_project_file", { projectPath, relativePath });
+}
+
+/**
+ * @param {string} projectPath
+ * @param {string} relativePath
+ * @returns {Promise<void>}
+ */
+export function openProjectFileInVscode(projectPath, relativePath) {
+  return invoke("open_project_file_in_vscode", { projectPath, relativePath });
+}
+
+/**
+ * @param {string} projectPath
+ * @param {string} relativePath
+ * @returns {Promise<void>}
+ */
+export function revealProjectFileInFinder(projectPath, relativePath) {
+  return invoke("reveal_project_file_in_finder", { projectPath, relativePath });
 }
 
 /**

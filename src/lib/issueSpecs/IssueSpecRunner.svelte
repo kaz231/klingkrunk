@@ -17,6 +17,7 @@
   } from "$lib/ui";
   import IssueDraftProgressCard from "./IssueDraftProgressCard.svelte";
   import IssueSpecDraftPreview from "./IssueSpecDraftPreview.svelte";
+  import IssueSpecFileDrawer from "./IssueSpecFileDrawer.svelte";
   import {
     buildRefineIssueDraftParams,
     createInitialEditDraftState,
@@ -56,6 +57,8 @@
       untrack(() => initialDraft),
     ),
   );
+  let previewFilePath = $state(null);
+  let previewFileLines = $state(null);
 
   let disposed = false;
   let specEpoch = 0;
@@ -190,6 +193,10 @@
     const nextEditKey = editIssue?.key ?? null;
     const nextInitialDraft = initialDraft;
     if (isTabMode) {
+      if (id !== lastSpecId) {
+        previewFilePath = null;
+        previewFileLines = null;
+      }
       lastSpecId = id;
       lastEditKey = nextEditKey;
       lastInitialDraft = nextInitialDraft;
@@ -203,10 +210,29 @@
       lastSpecId = id;
       lastEditKey = nextEditKey;
       lastInitialDraft = nextInitialDraft;
+      previewFilePath = null;
+      previewFileLines = null;
       specEpoch += 1;
       localDraft = createInitialEditDraftState(editIssue, nextInitialDraft);
     }
   });
+
+  $effect(() => {
+    if (!draft || generating) {
+      previewFilePath = null;
+      previewFileLines = null;
+    }
+  });
+
+  function handleFileClick(filePath, fileLines = null) {
+    previewFilePath = filePath;
+    previewFileLines = fileLines ?? null;
+  }
+
+  function closeFileDrawer() {
+    previewFilePath = null;
+    previewFileLines = null;
+  }
 
   let mcpBlockedReason = $derived(
     getMcpBlockedReason({
@@ -329,6 +355,9 @@
               title: draftTitle,
               description: draftDescription,
               ...(draftSubtasks.length > 0 ? { subtasks: draftSubtasks } : {}),
+              ...(Array.isArray(draft?.files) && draft.files.length > 0
+                ? { files: draft.files }
+                : {}),
             }
           : null,
         feedback: isRegenerate ? regenFeedback.trim() || null : null,
@@ -409,8 +438,8 @@
   }
 </script>
 
-<div class="flex h-full flex-col overflow-hidden">
-  <div class="flex-1 space-y-ui-5 overflow-y-auto px-ui-6 py-ui-5">
+<div class="flex h-full overflow-hidden">
+  <div class="min-w-0 flex-1 space-y-ui-5 overflow-y-auto px-ui-6 py-ui-5">
     {#if mcpBlockedReason}
       <Alert
         variant={ALERT_VARIANT.WARNING}
@@ -513,22 +542,18 @@
         splitSubtasks={Boolean(spec?.split_subtasks) && !isEditMode}
         {isEditMode}
         editIssueKey={activeEditIssue?.key ?? ""}
-        bind:draftTitle={
-          () => draftTitle, (v) => updateDraft({ draftTitle: v })
-        }
-        bind:draftDescription={
-          () => draftDescription, (v) => updateDraft({ draftDescription: v })
-        }
-        bind:draftSubtasks={
-          () => draftSubtasks, (v) => updateDraft({ draftSubtasks: v })
-        }
+        {draftTitle}
+        {draftDescription}
+        {draftSubtasks}
         bind:regenFeedback={
           () => regenFeedback, (v) => updateDraft({ regenFeedback: v })
         }
         {creating}
         mcpBlocked={Boolean(mcpBlockedReason)}
+        onFileClick={handleFileClick}
         onRegenerate={() => runGeneration({ isRegenerate: true })}
         onDiscard={() => {
+          closeFileDrawer();
           if (isTabMode) {
             tabStore.discardIssueTabDraft(tabId);
           } else {
@@ -549,4 +574,12 @@
       />
     {/if}
   </div>
+
+  <IssueSpecFileDrawer
+    open={Boolean(previewFilePath && draft && !generating)}
+    filePath={previewFilePath}
+    fileLines={previewFileLines}
+    projectPath={spec?.project_path ?? ""}
+    onClose={closeFileDrawer}
+  />
 </div>

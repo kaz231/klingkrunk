@@ -1,3 +1,5 @@
+import { waitForSideDrawerSettled } from "./drawerSettled.js";
+
 export class IssueSpecsView {
   constructor(page) {
     this.page = page;
@@ -60,9 +62,23 @@ export class IssueSpecsView {
     this.draftPreview = page.locator(
       "section[aria-label='Issue Draft Preview']",
     );
-    this.draftTitleInput = page.getByLabel("Issue Title");
-    this.draftDescriptionInput = page.getByLabel(
-      "Issue Description (Markdown)",
+    this.draftTitle = this.draftPreview.getByTestId("draft-title");
+    this.draftDescription = this.draftPreview.getByTestId("draft-description");
+    this.fileDrawer = page.getByTestId("issue-spec-file-drawer");
+    this.fileDrawerPath = this.fileDrawer.getByTestId("file-preview-path");
+    this.fileDrawerLines = this.fileDrawer.getByTestId("file-preview-lines");
+    this.fileDrawerContent = this.fileDrawer.getByTestId(
+      "file-preview-content",
+    );
+    this.fileDrawerError = this.fileDrawer.getByTestId("file-preview-error");
+    this.fileDrawerCloseButton = this.fileDrawer.getByRole("button", {
+      name: "Close file preview",
+    });
+    this.fileDrawerOpenVscodeButton = this.fileDrawer.getByTestId(
+      "file-preview-open-vscode",
+    );
+    this.fileDrawerRevealFinderButton = this.fileDrawer.getByTestId(
+      "file-preview-reveal-finder",
     );
     this.regenFeedbackInput = this.draftPreview.getByLabel(
       "Feedback to regenerate",
@@ -92,14 +108,20 @@ export class IssueSpecsView {
     return this.subtaskAccordion(index).locator("button[aria-expanded]");
   }
 
-  subtaskTitleInput(index) {
-    return this.draftPreview.getByLabel(`Sub-task ${index + 1} Title`);
+  subtaskTitle(index) {
+    return this.draftPreview.getByTestId(`draft-subtask-title-${index}`);
   }
 
-  subtaskDescriptionInput(index) {
-    return this.draftPreview.getByLabel(
-      `Sub-task ${index + 1} Description (Markdown)`,
-    );
+  subtaskDescription(index) {
+    return this.draftPreview.getByTestId(`draft-subtask-description-${index}`);
+  }
+
+  draftFileLink(filePath) {
+    return this.draftPreview.locator(`a[data-file-path='${filePath}']`);
+  }
+
+  async waitForFileDrawerSettled() {
+    await waitForSideDrawerSettled(this.fileDrawer);
   }
 
   specListItem(title) {

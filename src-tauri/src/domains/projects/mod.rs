@@ -1,6 +1,9 @@
+mod files;
 mod repository;
 mod techs;
 mod vscode;
+
+pub use files::{MAX_PREVIEW_FILE_BYTES, ProjectFileContent, ProjectFilePath, read_project_file};
 
 pub use repository::{
     DEFAULT_ORCHESTRATOR_AGENT_ID, DEFAULT_ORCHESTRATOR_MODEL, Project, ProjectName, add_project,
@@ -16,6 +19,7 @@ pub use techs::{
     detect_project_technologies,
 };
 pub use vscode::{
-    VSCODE_CLI_BINARY, is_vscode_available, open_project_in_vscode, open_project_in_vscode_with,
+    VSCODE_CLI_BINARY, is_vscode_available, open_project_file_in_vscode,
+    open_project_file_in_vscode_with, open_project_in_vscode, open_project_in_vscode_with,
     resolve_vscode_binary, resolve_vscode_binary_with, vscode_bin,
 };

@@ -1,6 +1,10 @@
+import { createProjectFileResolver } from "./markdownFileLinks.js";
 import { highlightCode } from "./syntaxHighlight.js";
 
 const SAFE_URL_PROTOCOLS = new Set(["http:", "https:", "mailto:"]);
+const BARE_FILE_PATH_RE =
+  /(^|[\s(["'])((?:\.\/)?[A-Za-z0-9._/@-]+(?::\d+(?:-\d+|:\d+)?)?(?:#[Ll]\d+(?:-[Ll]?\d+)?)?)/g;
+const TRAILING_FILE_PUNCT_RE = /[.,;:!?"')\]}]+$/;
 
 /**
  * Escapes HTML special characters so raw HTML in Markdown cannot execute.
@@ -32,11 +36,22 @@ function sanitizeUrl(rawUrl) {
   }
 }
 
+function renderFileLinkHtml(filePath, innerHtml, lines = null) {
+  const safePath = escapeHtml(filePath);
+  const safeHref = `#file-${escapeHtml(encodeURIComponent(filePath))}`;
+  const linesAttr = lines ? ` data-file-lines="${escapeHtml(lines)}"` : "";
+  return `<a href="${safeHref}" data-file-path="${safePath}"${linesAttr} class="md-file-link">${innerHtml}</a>`;
+}
+
 /**
- * Formats inline Markdown (code spans, links, autolinks, bold, italic, strikethrough)
- * on already-plain text (HTML-escaping everything safely).
+ * Formats inline Markdown (code spans, links, autolinks, optional project file links,
+ * bold, italic, strikethrough) on already-plain text (HTML-escaping everything safely).
  */
-export function renderInlineMarkdown(text) {
+export function renderInlineMarkdown(text, options = {}) {
+  const enableFileLinks = Boolean(options?.enableFileLinks);
+  const resolveProjectFile = enableFileLinks
+    ? createProjectFileResolver(options?.mentionedFiles)
+    : null;
   const input = String(text);
   let marker = "\uE000MD";
   while (input.includes(marker)) {
@@ -44,6 +59,7 @@ export function renderInlineMarkdown(text) {
   }
 
   const tokens = [];
+  const codeSpanValues = new Map();
   const stash = (html) => {
     const idx = tokens.length;
     tokens.push(html);
@@ -53,7 +69,10 @@ export function renderInlineMarkdown(text) {
   // 1. Stash inline code spans first so their contents are never formatted.
   let working = input.replace(/``([^`]+)``|`([^`\n]+)`/g, (_, dbl, sgl) => {
     const code = dbl !== undefined ? dbl.trim() : sgl;
-    return stash(`<code>${escapeHtml(code)}</code>`);
+    const idx = tokens.length;
+    codeSpanValues.set(idx, code);
+    tokens.push(`<code>${escapeHtml(code)}</code>`);
+    return `${marker}:${idx}\uE001`;
   });
 
   // 2. Stash Markdown links [label](url), allowing one level of balanced parens in URLs.
@@ -62,10 +81,26 @@ export function renderInlineMarkdown(text) {
       /\[([^[\]\n]+)\]\(((?:[^\s()]|\([^\s()]*\))+)\)/g,
       (match, label, url) => {
         const safeHref = sanitizeUrl(url);
-        if (!safeHref) return match;
-        return stash(
-          `<a href="${safeHref}" target="_blank" rel="noopener noreferrer">${renderInlineFormattingOnly(label)}</a>`,
-        );
+        if (safeHref) {
+          return stash(
+            `<a href="${safeHref}" target="_blank" rel="noopener noreferrer">${renderInlineFormattingOnly(label)}</a>`,
+          );
+        }
+        if (resolveProjectFile) {
+          const resolved = resolveProjectFile(url, {
+            allowExtensionlessWithSlash: true,
+          });
+          if (resolved) {
+            return stash(
+              renderFileLinkHtml(
+                resolved.path,
+                renderInlineFormattingOnly(label),
+                resolved.lines,
+              ),
+            );
+          }
+        }
+        return match;
       },
     );
   }
@@ -87,10 +122,42 @@ export function renderInlineMarkdown(text) {
     },
   );
 
-  // 4. Escape remaining HTML and apply inline emphasis.
+  // 4. When enabled, turn project file references in standalone code spans and bare prose into links.
+  if (resolveProjectFile) {
+    for (const [idx, code] of codeSpanValues.entries()) {
+      const resolved = resolveProjectFile(code);
+      if (!resolved) continue;
+      const placeholder = `${marker}:${idx}\uE001`;
+      // Upgrade standalone code span token (skip if already consumed inside a link label)
+      if (working.includes(placeholder)) {
+        tokens[idx] = renderFileLinkHtml(
+          resolved.path,
+          tokens[idx],
+          resolved.lines,
+        );
+      }
+    }
+
+    working = working.replace(BARE_FILE_PATH_RE, (_, prefix, rawCandidate) => {
+      let candidate = rawCandidate;
+      let trailing = "";
+      const punctMatch = candidate.match(TRAILING_FILE_PUNCT_RE);
+      if (punctMatch) {
+        trailing = punctMatch[0];
+        candidate = candidate.slice(0, -trailing.length);
+      }
+      const resolved = resolveProjectFile(candidate, {
+        ignoreProperNouns: true,
+      });
+      if (!resolved) return `${prefix}${rawCandidate}`;
+      return `${prefix}${stash(renderFileLinkHtml(resolved.path, escapeHtml(candidate), resolved.lines))}${trailing}`;
+    });
+  }
+
+  // 5. Escape remaining HTML and apply inline emphasis.
   let out = renderInlineFormattingOnly(working);
 
-  // 5. Restore stashed HTML tokens (loop handles nested tokens e.g. [`code`](url)).
+  // 6. Restore stashed HTML tokens (loop handles nested tokens e.g. [`code`](url)).
   const restorePattern = new RegExp(`${marker}:(\\d+)\uE001`, "g");
   while (out.includes(marker)) {
     const next = out.replace(
@@ -167,11 +234,11 @@ function isBlockStarter(line, allowBlockquote = true) {
 /**
  * Converts Markdown text into sanitized HTML.
  */
-export function renderMarkdownToHtml(markdown) {
-  return renderMarkdownBlocks(markdown, 0);
+export function renderMarkdownToHtml(markdown, options = {}) {
+  return renderMarkdownBlocks(markdown, 0, options);
 }
 
-function renderMarkdownBlocks(markdown, depth) {
+function renderMarkdownBlocks(markdown, depth, options = {}) {
   if (!markdown || !String(markdown).trim()) return "";
 
   const lines = String(markdown).replace(/\r\n?/g, "\n").split("\n");
@@ -222,7 +289,7 @@ function renderMarkdownBlocks(markdown, depth) {
     if (headingMatch) {
       const level = headingMatch[1].length;
       blocks.push(
-        `<h${level}>${renderInlineMarkdown(headingMatch[2])}</h${level}>`,
+        `<h${level}>${renderInlineMarkdown(headingMatch[2], options)}</h${level}>`,
       );
       i++;
       continue;
@@ -241,7 +308,7 @@ function renderMarkdownBlocks(markdown, depth) {
         rows.push(splitTableRow(lines[i]));
         i++;
       }
-      const thead = `<thead><tr>${headers.map((h) => `<th>${renderInlineMarkdown(h)}</th>`).join("")}</tr></thead>`;
+      const thead = `<thead><tr>${headers.map((h) => `<th>${renderInlineMarkdown(h, options)}</th>`).join("")}</tr></thead>`;
       const tbody =
         rows.length > 0
           ? `<tbody>${rows
@@ -250,7 +317,7 @@ function renderMarkdownBlocks(markdown, depth) {
                   `<tr>${headers
                     .map(
                       (_, idx) =>
-                        `<td>${renderInlineMarkdown(r[idx] ?? "")}</td>`,
+                        `<td>${renderInlineMarkdown(r[idx] ?? "", options)}</td>`,
                     )
                     .join("")}</tr>`,
               )
@@ -269,7 +336,11 @@ function renderMarkdownBlocks(markdown, depth) {
         quoteLines.push(lines[i].replace(BLOCKQUOTE_RE, ""));
         i++;
       }
-      const inner = renderMarkdownBlocks(quoteLines.join("\n"), depth + 1);
+      const inner = renderMarkdownBlocks(
+        quoteLines.join("\n"),
+        depth + 1,
+        options,
+      );
       blocks.push(`<blockquote>${inner}</blockquote>`);
       continue;
     }
@@ -283,10 +354,10 @@ function renderMarkdownBlocks(markdown, depth) {
         if (taskMatch) {
           const checked = taskMatch[1].toLowerCase() === "x";
           items.push(
-            `<li class="md-task-item"><input type="checkbox" disabled${checked ? " checked" : ""} /><span>${renderInlineMarkdown(taskMatch[2])}</span></li>`,
+            `<li class="md-task-item"><input type="checkbox" disabled${checked ? " checked" : ""} /><span>${renderInlineMarkdown(taskMatch[2], options)}</span></li>`,
           );
         } else {
-          items.push(`<li>${renderInlineMarkdown(rawItem)}</li>`);
+          items.push(`<li>${renderInlineMarkdown(rawItem, options)}</li>`);
         }
         i++;
       }
@@ -299,7 +370,7 @@ function renderMarkdownBlocks(markdown, depth) {
       const items = [];
       while (i < lines.length && OL_RE.test(lines[i])) {
         const rawItem = lines[i].replace(OL_RE, "");
-        items.push(`<li>${renderInlineMarkdown(rawItem)}</li>`);
+        items.push(`<li>${renderInlineMarkdown(rawItem, options)}</li>`);
         i++;
       }
       blocks.push(`<ol>${items.join("")}</ol>`);
@@ -332,7 +403,7 @@ function renderMarkdownBlocks(markdown, depth) {
     }
     if (paraLines.length > 0) {
       const formatted = paraLines
-        .map((l) => renderInlineMarkdown(l))
+        .map((l) => renderInlineMarkdown(l, options))
         .join("<br />");
       blocks.push(`<p>${formatted}</p>`);
     }

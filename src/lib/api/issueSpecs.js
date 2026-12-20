@@ -49,10 +49,18 @@ import { invoke } from "@tauri-apps/api/core";
  */
 
 /**
+ * @typedef {Object} DraftMentionedFile
+ * @property {string} name
+ * @property {string} path
+ * @property {string | null} [lines]
+ */
+
+/**
  * @typedef {Object} GeneratedIssueDraft
  * @property {string} title
  * @property {string} description
  * @property {SubtaskDraft[]} [subtasks]
+ * @property {DraftMentionedFile[]} [files]
  */
 
 /**

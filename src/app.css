@@ -9,3 +9,7 @@ dialog::backdrop {
   overflow: hidden;
   overscroll-behavior: contain;
 }
+
+@utility markdown-body {
+  overflow-wrap: anywhere;
+}

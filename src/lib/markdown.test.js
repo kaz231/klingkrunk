@@ -345,4 +345,149 @@ describe("markdown", () => {
       "const",
     );
   });
+
+  it("renders project file links in prose, inline code, and markdown links when enableFileLinks is true while preserving http/https/mailto", () => {
+    const md = [
+      "Check `src/lib/markdown.js` and ./src/App.svelte, or [runner](src/lib/issueSpecs/IssueSpecRunner.svelte#L12).",
+      "Also review package.json, AGENTS.md, and `src-tauri/src/app/commands/system.rs:42`.",
+      "External [docs](https://example.com/src/app.js), [mail](mailto:dev@example.com), and bare https://example.org/foo.js stay external.",
+      "Ignore Node.js, `jira_description`, `my_fn()`, ../outside.txt, `/etc/passwd`, and [bad](javascript:alert(1)).",
+    ].join("\n");
+
+    // Default behavior keeps relative paths as non-links
+    const defaultHtml = renderMarkdownToHtml(md);
+    const defaultEl = document.createElement("div");
+    defaultEl.innerHTML = defaultHtml;
+    expect(defaultEl.querySelectorAll("a[data-file-path]")).toHaveLength(0);
+    expect(defaultEl.querySelectorAll('a[target="_blank"]')).toHaveLength(3);
+
+    // Enabled file links
+    const fileHtml = renderMarkdownToHtml(md, { enableFileLinks: true });
+    const container = document.createElement("div");
+    container.innerHTML = fileHtml;
+
+    const fileLinks = Array.from(
+      container.querySelectorAll("a[data-file-path]"),
+    ).map((a) => ({
+      path: a.getAttribute("data-file-path"),
+      text: a.textContent,
+      href: a.getAttribute("href"),
+    }));
+
+    expect(fileLinks).toEqual([
+      {
+        path: "src/lib/markdown.js",
+        text: "src/lib/markdown.js",
+        href: "#file-src%2Flib%2Fmarkdown.js",
+      },
+      {
+        path: "src/App.svelte",
+        text: "./src/App.svelte",
+        href: "#file-src%2FApp.svelte",
+      },
+      {
+        path: "src/lib/issueSpecs/IssueSpecRunner.svelte",
+        text: "runner",
+        href: "#file-src%2Flib%2FissueSpecs%2FIssueSpecRunner.svelte",
+      },
+      {
+        path: "package.json",
+        text: "package.json",
+        href: "#file-package.json",
+      },
+      {
+        path: "AGENTS.md",
+        text: "AGENTS.md",
+        href: "#file-AGENTS.md",
+      },
+      {
+        path: "src-tauri/src/app/commands/system.rs",
+        text: "src-tauri/src/app/commands/system.rs:42",
+        href: "#file-src-tauri%2Fsrc%2Fapp%2Fcommands%2Fsystem.rs",
+      },
+    ]);
+
+    const externalLinks = Array.from(
+      container.querySelectorAll('a[target="_blank"]'),
+    ).map((a) => a.getAttribute("href"));
+    expect(externalLinks).toEqual([
+      "https://example.com/src/app.js",
+      "mailto:dev@example.com",
+      "https://example.org/foo.js",
+    ]);
+
+    expect(container.querySelectorAll("a")).toHaveLength(9);
+    expect(container.textContent).toContain("[bad](javascript:alert(1))");
+    expect(container.innerHTML).not.toContain("<em>");
+  });
+
+  it("does not nest anchors when an inline code span is the label of a file or external link", () => {
+    const html = renderInlineMarkdown(
+      "See [`app.js`](src/app.js) and [`site`](https://example.com).",
+      { enableFileLinks: true },
+    );
+    const container = document.createElement("div");
+    container.innerHTML = html;
+    expect(container.querySelectorAll("a")).toHaveLength(2);
+    expect(container.querySelectorAll("a a")).toHaveLength(0);
+    expect(
+      container.querySelector("a[data-file-path='src/app.js'] code")
+        ?.textContent,
+    ).toBe("app.js");
+  });
+
+  it("links bare filenames and attaches optional line metadata from mentionedFiles", () => {
+    const html = renderInlineMarkdown(
+      "Update `draft.rs` and [the runner](IssueSpecRunner.svelte) or draft.rs:90, while leaving ambiguous mod.rs unlinked unless written as src/a/mod.rs.",
+      {
+        enableFileLinks: true,
+        mentionedFiles: [
+          {
+            name: "draft.rs",
+            path: "src-tauri/src/domains/issues/draft.rs",
+            lines: "42-58",
+          },
+          {
+            name: "IssueSpecRunner.svelte",
+            path: "src/lib/issueSpecs/IssueSpecRunner.svelte",
+            lines: "120",
+          },
+          { name: "mod.rs", path: "src/a/mod.rs" },
+          { name: "mod.rs", path: "src/b/mod.rs" },
+        ],
+      },
+    );
+    const container = document.createElement("div");
+    container.innerHTML = html;
+    const links = Array.from(
+      container.querySelectorAll("a[data-file-path]"),
+    ).map((a) => ({
+      path: a.getAttribute("data-file-path"),
+      lines: a.getAttribute("data-file-lines"),
+      text: a.textContent,
+    }));
+
+    expect(links).toEqual([
+      {
+        path: "src-tauri/src/domains/issues/draft.rs",
+        lines: "42-58",
+        text: "draft.rs",
+      },
+      {
+        path: "src/lib/issueSpecs/IssueSpecRunner.svelte",
+        lines: "120",
+        text: "the runner",
+      },
+      {
+        path: "src-tauri/src/domains/issues/draft.rs",
+        lines: "90",
+        text: "draft.rs:90",
+      },
+      {
+        path: "src/a/mod.rs",
+        lines: null,
+        text: "src/a/mod.rs",
+      },
+    ]);
+  });
 });

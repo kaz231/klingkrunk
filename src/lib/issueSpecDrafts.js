@@ -26,7 +26,7 @@ export const PENDING_SPEC_TASK_STATUS_LABEL = Object.freeze({
  * @property {string | null} activeRequestId
  * @property {Array<{ request_id?: string, message: string, kind?: string }>} progressLog
  * @property {boolean} showProgressDetails
- * @property {{ title: string, description: string, subtasks?: Array<{ title: string, description: string }> } | null} draft
+ * @property {{ title: string, description: string, subtasks?: Array<{ title: string, description: string }>, files?: Array<{ name: string, path: string, lines?: string | null }> } | null} draft
  * @property {string} draftTitle
  * @property {string} draftDescription
  * @property {Array<{ title: string, description: string }>} draftSubtasks
