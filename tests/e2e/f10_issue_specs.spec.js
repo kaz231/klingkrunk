@@ -1014,7 +1014,18 @@ test.describe("Tier 1 — F10 Issue Specs Happy Paths", () => {
       result: {
         title: "Initial Markdown Draft",
         description:
-          "## Overview\n\nUpdate `src/lib/markdown.js` and [App](src/App.svelte), or see [docs](https://example.com) and `missing/file.js`.",
+          "## Overview\n\nUpdate `markdown.js` and [App](src/App.svelte), or see [docs](https://example.com) and `missing/file.js`.",
+        files: [
+          {
+            name: "markdown.js",
+            path: "src/lib/markdown.js",
+            lines: "1-2",
+          },
+          {
+            name: "App.svelte",
+            path: "src/App.svelte",
+          },
+        ],
       },
     });
 
@@ -1048,6 +1059,7 @@ test.describe("Tier 1 — F10 Issue Specs Happy Paths", () => {
     await expect(app.issueSpecs.fileDrawerPath).toHaveText(
       "src/lib/markdown.js",
     );
+    await expect(app.issueSpecs.fileDrawerLines).toHaveText("L1-2");
     await expect(app.issueSpecs.fileDrawerContent).toContainText(
       "export function renderMarkdownToHtml(md)",
     );

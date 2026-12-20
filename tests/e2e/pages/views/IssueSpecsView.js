@@ -66,6 +66,7 @@ export class IssueSpecsView {
     this.draftDescription = this.draftPreview.getByTestId("draft-description");
     this.fileDrawer = page.getByTestId("issue-spec-file-drawer");
     this.fileDrawerPath = this.fileDrawer.getByTestId("file-preview-path");
+    this.fileDrawerLines = this.fileDrawer.getByTestId("file-preview-lines");
     this.fileDrawerContent = this.fileDrawer.getByTestId(
       "file-preview-content",
     );

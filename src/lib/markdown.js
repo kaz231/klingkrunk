@@ -1,9 +1,9 @@
-import { parseProjectFileReference } from "./markdownFileLinks.js";
+import { createProjectFileResolver } from "./markdownFileLinks.js";
 import { highlightCode } from "./syntaxHighlight.js";
 
 const SAFE_URL_PROTOCOLS = new Set(["http:", "https:", "mailto:"]);
 const BARE_FILE_PATH_RE =
-  /(^|[\s(["'])((?:\.\/)?[A-Za-z0-9._/@-]+(?::\d+(?::\d+)?)?(?:#L\d+(?:-L?\d+)?)?)/g;
+  /(^|[\s(["'])((?:\.\/)?[A-Za-z0-9._/@-]+(?::\d+(?:-\d+|:\d+)?)?(?:#[Ll]\d+(?:-[Ll]?\d+)?)?)/g;
 const TRAILING_FILE_PUNCT_RE = /[.,;:!?"')\]}]+$/;
 
 /**
@@ -36,10 +36,11 @@ function sanitizeUrl(rawUrl) {
   }
 }
 
-function renderFileLinkHtml(filePath, innerHtml) {
+function renderFileLinkHtml(filePath, innerHtml, lines = null) {
   const safePath = escapeHtml(filePath);
   const safeHref = `#file-${escapeHtml(encodeURIComponent(filePath))}`;
-  return `<a href="${safeHref}" data-file-path="${safePath}" class="md-file-link">${innerHtml}</a>`;
+  const linesAttr = lines ? ` data-file-lines="${escapeHtml(lines)}"` : "";
+  return `<a href="${safeHref}" data-file-path="${safePath}"${linesAttr} class="md-file-link">${innerHtml}</a>`;
 }
 
 /**
@@ -48,6 +49,9 @@ function renderFileLinkHtml(filePath, innerHtml) {
  */
 export function renderInlineMarkdown(text, options = {}) {
   const enableFileLinks = Boolean(options?.enableFileLinks);
+  const resolveProjectFile = enableFileLinks
+    ? createProjectFileResolver(options?.mentionedFiles)
+    : null;
   const input = String(text);
   let marker = "\uE000MD";
   while (input.includes(marker)) {
@@ -82,13 +86,17 @@ export function renderInlineMarkdown(text, options = {}) {
             `<a href="${safeHref}" target="_blank" rel="noopener noreferrer">${renderInlineFormattingOnly(label)}</a>`,
           );
         }
-        if (enableFileLinks) {
-          const filePath = parseProjectFileReference(url, {
+        if (resolveProjectFile) {
+          const resolved = resolveProjectFile(url, {
             allowExtensionlessWithSlash: true,
           });
-          if (filePath) {
+          if (resolved) {
             return stash(
-              renderFileLinkHtml(filePath, renderInlineFormattingOnly(label)),
+              renderFileLinkHtml(
+                resolved.path,
+                renderInlineFormattingOnly(label),
+                resolved.lines,
+              ),
             );
           }
         }
@@ -115,14 +123,18 @@ export function renderInlineMarkdown(text, options = {}) {
   );
 
   // 4. When enabled, turn project file references in standalone code spans and bare prose into links.
-  if (enableFileLinks) {
+  if (resolveProjectFile) {
     for (const [idx, code] of codeSpanValues.entries()) {
-      const filePath = parseProjectFileReference(code);
-      if (!filePath) continue;
+      const resolved = resolveProjectFile(code);
+      if (!resolved) continue;
       const placeholder = `${marker}:${idx}\uE001`;
       // Upgrade standalone code span token (skip if already consumed inside a link label)
       if (working.includes(placeholder)) {
-        tokens[idx] = renderFileLinkHtml(filePath, tokens[idx]);
+        tokens[idx] = renderFileLinkHtml(
+          resolved.path,
+          tokens[idx],
+          resolved.lines,
+        );
       }
     }
 
@@ -134,11 +146,11 @@ export function renderInlineMarkdown(text, options = {}) {
         trailing = punctMatch[0];
         candidate = candidate.slice(0, -trailing.length);
       }
-      const filePath = parseProjectFileReference(candidate, {
+      const resolved = resolveProjectFile(candidate, {
         ignoreProperNouns: true,
       });
-      if (!filePath) return `${prefix}${rawCandidate}`;
-      return `${prefix}${stash(renderFileLinkHtml(filePath, escapeHtml(candidate)))}${trailing}`;
+      if (!resolved) return `${prefix}${rawCandidate}`;
+      return `${prefix}${stash(renderFileLinkHtml(resolved.path, escapeHtml(candidate), resolved.lines))}${trailing}`;
     });
   }
 

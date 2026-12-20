@@ -21,6 +21,7 @@
     draftTitle = "",
     draftDescription = "",
     draftSubtasks = [],
+    draftFiles = [],
     regenFeedback = $bindable(""),
     creating = false,
     mcpBlocked = false,
@@ -29,6 +30,14 @@
     onDiscard,
     onApprove,
   } = $props();
+
+  let mentionedFiles = $derived(
+    Array.isArray(draftFiles) && draftFiles.length > 0
+      ? draftFiles
+      : Array.isArray(draft?.files)
+        ? draft.files
+        : [],
+  );
 
   let mainExpanded = $state(true);
   let expandedSubtasks = $state({});
@@ -121,7 +130,11 @@
                 class="mt-ui-1 rounded-ui-lg border border-border-subtle bg-surface-subtle px-ui-3-5 py-ui-2-5"
               >
                 {#if draftDescription?.trim()}
-                  <MarkdownContent content={draftDescription} {onFileClick} />
+                  <MarkdownContent
+                    content={draftDescription}
+                    {mentionedFiles}
+                    {onFileClick}
+                  />
                 {:else}
                   <p class="text-ui-xs text-text-muted">
                     No description provided.
@@ -198,6 +211,7 @@
                     {#if subtask.description?.trim()}
                       <MarkdownContent
                         content={subtask.description}
+                        {mentionedFiles}
                         {onFileClick}
                       />
                     {:else}
@@ -234,7 +248,11 @@
           class="mt-ui-1 rounded-ui-lg border border-border-default bg-surface-canvas px-ui-3-5 py-ui-2-5"
         >
           {#if draftDescription?.trim()}
-            <MarkdownContent content={draftDescription} {onFileClick} />
+            <MarkdownContent
+              content={draftDescription}
+              {mentionedFiles}
+              {onFileClick}
+            />
           {:else}
             <p class="text-ui-xs text-text-muted">No description provided.</p>
           {/if}

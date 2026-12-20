@@ -137,4 +137,40 @@ describe("IssueSpecDraftPreview", () => {
     );
     expect(onApprove).toHaveBeenCalledTimes(1);
   });
+
+  it("links bare filenames using draft.files metadata and passes optional lines to onFileClick", async () => {
+    const onFileClick = vi.fn();
+    render(IssueSpecDraftPreview, {
+      props: {
+        draft: {
+          title: "Use draft files",
+          description: "Inspect `draft.rs` before editing.",
+          files: [
+            {
+              name: "draft.rs",
+              path: "src-tauri/src/domains/issues/draft.rs",
+              lines: "42-58",
+            },
+          ],
+        },
+        splitSubtasks: false,
+        draftTitle: "Use draft files",
+        draftDescription: "Inspect `draft.rs` before editing.",
+        onFileClick,
+      },
+    });
+
+    const link = screen
+      .getByTestId("draft-description")
+      .querySelector(
+        "a[data-file-path='src-tauri/src/domains/issues/draft.rs']",
+      );
+    expect(link).toBeTruthy();
+    expect(link.getAttribute("data-file-lines")).toBe("42-58");
+    await fireEvent.click(link);
+    expect(onFileClick).toHaveBeenCalledWith(
+      "src-tauri/src/domains/issues/draft.rs",
+      "42-58",
+    );
+  });
 });

@@ -5,6 +5,7 @@
     content = "",
     class: className = "",
     enableFileLinks = false,
+    mentionedFiles = [],
     onFileClick = undefined,
   } = $props();
 
@@ -13,7 +14,10 @@
     Boolean(enableFileLinks || typeof onFileClick === "function"),
   );
   let html = $derived(
-    renderMarkdownToHtml(content, { enableFileLinks: fileLinksEnabled }),
+    renderMarkdownToHtml(content, {
+      enableFileLinks: fileLinksEnabled,
+      mentionedFiles,
+    }),
   );
 
   $effect(() => {
@@ -29,7 +33,12 @@
       const filePath = link.getAttribute("data-file-path");
       if (!filePath) return;
       event.preventDefault();
-      onFileClick(filePath);
+      const fileLines = link.getAttribute("data-file-lines") || null;
+      if (fileLines) {
+        onFileClick(filePath, fileLines);
+      } else {
+        onFileClick(filePath);
+      }
     };
     el.addEventListener("click", handleClick);
     return () => {

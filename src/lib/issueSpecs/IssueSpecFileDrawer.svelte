@@ -6,11 +6,15 @@
     revealProjectFileInFinder,
   } from "../api/projects.js";
   import { isVscodeAvailable } from "../api/system.js";
+  import { normalizeFileLineRange } from "../markdownFileLinks.js";
   import { highlightCode } from "../syntaxHighlight.js";
   import {
     Alert,
     ALERT_SIZE,
     ALERT_VARIANT,
+    Badge,
+    BADGE_SIZE,
+    BADGE_VARIANT,
     Button,
     BUTTON_SIZE,
     BUTTON_VARIANT,
@@ -22,6 +26,7 @@
   let {
     open = false,
     filePath = null,
+    fileLines = null,
     projectPath = "",
     onClose = undefined,
     readFileFn = readProjectFile,
@@ -31,6 +36,7 @@
   } = $props();
 
   let renderedFilePath = $state(null);
+  let renderedFileLines = $state(null);
   let renderedProjectPath = $state("");
   let resolvedRelativePath = $state("");
   let content = $state("");
@@ -40,11 +46,13 @@
   let vscodeAvailable = $state(false);
   let openingVscode = $state(false);
   let revealingFinder = $state(false);
+  let codeEl = $state(null);
 
   let loadToken = 0;
   let vscodeChecked = false;
 
   let activePath = $derived(resolvedRelativePath || renderedFilePath || "");
+  let activeLines = $derived(normalizeFileLineRange(renderedFileLines));
   let combinedError = $derived(loadError || actionError);
   let highlightedHtml = $derived(
     content ? highlightCode(content, { filePath: activePath }) : "",
@@ -52,6 +60,17 @@
   let actionsDisabled = $derived(
     loading || Boolean(loadError) || openingVscode || revealingFinder,
   );
+
+  function parseTargetLineRange(rawLines) {
+    const normalized = normalizeFileLineRange(rawLines);
+    if (!normalized) return null;
+    const match = normalized.match(/^(\d+)(?:-(\d+))?$/);
+    if (!match) return null;
+    const start = Number(match[1]);
+    const end = match[2] ? Number(match[2]) : start;
+    if (!Number.isInteger(start) || start <= 0) return null;
+    return end >= start ? { start, end } : { start: end, end: start };
+  }
 
   async function ensureVscodeChecked() {
     if (vscodeChecked) return;
@@ -66,6 +85,7 @@
   $effect(() => {
     const isOpen = Boolean(open);
     const nextFilePath = filePath ? String(filePath) : null;
+    const nextFileLines = normalizeFileLineRange(fileLines);
     const nextProjectPath = projectPath ? String(projectPath) : "";
 
     if (!isOpen || !nextFilePath) {
@@ -76,6 +96,7 @@
 
     const token = ++loadToken;
     renderedFilePath = nextFilePath;
+    renderedFileLines = nextFileLines;
     renderedProjectPath = nextProjectPath;
     resolvedRelativePath = nextFilePath;
     content = "";
@@ -100,8 +121,34 @@
     });
   });
 
+  $effect(() => {
+    const el = codeEl;
+    const htmlReady = Boolean(highlightedHtml);
+    const range = parseTargetLineRange(activeLines);
+    if (!el || !htmlReady || loading || loadError) return;
+
+    const lineNodes = el.querySelectorAll(".sh__line");
+    let firstHighlighted = null;
+    lineNodes.forEach((node, idx) => {
+      const lineNum = idx + 1;
+      const inRange =
+        Boolean(range) && lineNum >= range.start && lineNum <= range.end;
+      node.classList.toggle("file-preview-line--highlighted", inRange);
+      if (inRange && !firstHighlighted) {
+        firstHighlighted = node;
+      }
+    });
+    if (
+      firstHighlighted &&
+      typeof firstHighlighted.scrollIntoView === "function"
+    ) {
+      firstHighlighted.scrollIntoView({ block: "center" });
+    }
+  });
+
   function handleAfterClose() {
     renderedFilePath = null;
+    renderedFileLines = null;
     renderedProjectPath = "";
     resolvedRelativePath = "";
     content = "";
@@ -152,13 +199,25 @@
   <div
     class="flex shrink-0 items-center justify-between gap-ui-2 border-b border-border-subtle bg-surface-canvas/40 px-ui-4 py-ui-2-5"
   >
-    <code
-      data-testid="file-preview-path"
-      title={activePath}
-      class="min-w-0 flex-1 truncate font-ui-mono text-ui-xs text-text-primary"
-    >
-      {activePath}
-    </code>
+    <div class="flex min-w-0 flex-1 items-center gap-ui-1-5">
+      <code
+        data-testid="file-preview-path"
+        title={activePath}
+        class="min-w-0 truncate font-ui-mono text-ui-xs text-text-primary"
+      >
+        {activePath}
+      </code>
+      {#if activeLines}
+        <Badge
+          variant={BADGE_VARIANT.ACCENT}
+          size={BADGE_SIZE.XS}
+          class="shrink-0 font-ui-mono"
+          data-testid="file-preview-lines"
+        >
+          L{activeLines}
+        </Badge>
+      {/if}
+    </div>
     <div class="flex shrink-0 items-center gap-ui-1-5">
       {#if vscodeAvailable}
         <Button
@@ -222,10 +281,19 @@
         <pre
           data-testid="file-preview-content"
           class="m-0 p-ui-4 font-ui-mono text-ui-xs/relaxed text-text-secondary select-text"><code
-            >{@html highlightedHtml}</code
+            bind:this={codeEl}>{@html highlightedHtml}</code
           ></pre>
         <!-- eslint-enable svelte/no-at-html-tags -->
       {/if}
     {/if}
   </div>
 </SideDrawer>
+
+<style>
+  :global(.file-preview-line--highlighted) {
+    display: inline-block;
+    min-width: 100%;
+    background-color: var(--ui-accent-subtle);
+    box-shadow: inset 2px 0 0 var(--ui-accent-border);
+  }
+</style>

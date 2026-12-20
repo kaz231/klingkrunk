@@ -40,6 +40,7 @@
 
   let localDraft = $state(createSpecTabDraftState());
   let previewFilePath = $state(null);
+  let previewFileLines = $state(null);
 
   let disposed = false;
   let specEpoch = 0;
@@ -168,6 +169,7 @@
     if (id !== lastSpecId) {
       lastSpecId = id;
       previewFilePath = null;
+      previewFileLines = null;
       if (!isTabMode) {
         specEpoch += 1;
         localDraft = createSpecTabDraftState();
@@ -178,15 +180,18 @@
   $effect(() => {
     if (!draft || generating) {
       previewFilePath = null;
+      previewFileLines = null;
     }
   });
 
-  function handleFileClick(filePath) {
+  function handleFileClick(filePath, fileLines = null) {
     previewFilePath = filePath;
+    previewFileLines = fileLines ?? null;
   }
 
   function closeFileDrawer() {
     previewFilePath = null;
+    previewFileLines = null;
   }
 
   let mcpBlockedReason = $derived(
@@ -264,6 +269,9 @@
               title: draftTitle,
               description: draftDescription,
               ...(draftSubtasks.length > 0 ? { subtasks: draftSubtasks } : {}),
+              ...(Array.isArray(draft?.files) && draft.files.length > 0
+                ? { files: draft.files }
+                : {}),
             }
           : null,
         feedback: isRegenerate ? regenFeedback.trim() || null : null,
@@ -512,6 +520,7 @@
   <IssueSpecFileDrawer
     open={Boolean(previewFilePath && draft && !generating)}
     filePath={previewFilePath}
+    fileLines={previewFileLines}
     projectPath={spec?.project_path ?? ""}
     onClose={closeFileDrawer}
   />

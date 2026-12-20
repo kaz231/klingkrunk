@@ -435,4 +435,59 @@ describe("markdown", () => {
         ?.textContent,
     ).toBe("app.js");
   });
+
+  it("links bare filenames and attaches optional line metadata from mentionedFiles", () => {
+    const html = renderInlineMarkdown(
+      "Update `draft.rs` and [the runner](IssueSpecRunner.svelte) or draft.rs:90, while leaving ambiguous mod.rs unlinked unless written as src/a/mod.rs.",
+      {
+        enableFileLinks: true,
+        mentionedFiles: [
+          {
+            name: "draft.rs",
+            path: "src-tauri/src/domains/issues/draft.rs",
+            lines: "42-58",
+          },
+          {
+            name: "IssueSpecRunner.svelte",
+            path: "src/lib/issueSpecs/IssueSpecRunner.svelte",
+            lines: "120",
+          },
+          { name: "mod.rs", path: "src/a/mod.rs" },
+          { name: "mod.rs", path: "src/b/mod.rs" },
+        ],
+      },
+    );
+    const container = document.createElement("div");
+    container.innerHTML = html;
+    const links = Array.from(
+      container.querySelectorAll("a[data-file-path]"),
+    ).map((a) => ({
+      path: a.getAttribute("data-file-path"),
+      lines: a.getAttribute("data-file-lines"),
+      text: a.textContent,
+    }));
+
+    expect(links).toEqual([
+      {
+        path: "src-tauri/src/domains/issues/draft.rs",
+        lines: "42-58",
+        text: "draft.rs",
+      },
+      {
+        path: "src/lib/issueSpecs/IssueSpecRunner.svelte",
+        lines: "120",
+        text: "the runner",
+      },
+      {
+        path: "src-tauri/src/domains/issues/draft.rs",
+        lines: "90",
+        text: "draft.rs:90",
+      },
+      {
+        path: "src/a/mod.rs",
+        lines: null,
+        text: "src/a/mod.rs",
+      },
+    ]);
+  });
 });

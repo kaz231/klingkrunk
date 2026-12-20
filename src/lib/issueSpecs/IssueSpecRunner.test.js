@@ -460,4 +460,68 @@ describe("IssueSpecRunner header omission and mode behavior", () => {
       expect(drawer.hasAttribute("data-closed")).toBe(true);
     });
   });
+
+  it("links bare filenames from draft.files, shows target lines in the drawer, and forwards files on regenerate", async () => {
+    mockIsVscodeAvailable.mockResolvedValue(false);
+    mockReadProjectFile.mockResolvedValue({
+      relative_path: "src-tauri/src/domains/issues/draft.rs",
+      content: "line 1\nline 2\nline 3\n",
+    });
+    mockGenerateIssueDraft.mockResolvedValue({
+      title: "Draft using files metadata",
+      description: "Inspect `draft.rs` before changing parser logic.",
+      files: [
+        {
+          name: "draft.rs",
+          path: "src-tauri/src/domains/issues/draft.rs",
+          lines: "2-3",
+        },
+      ],
+    });
+
+    render(IssueSpecRunner, {
+      props: {
+        spec: sampleSpec,
+        atlassianConnected: true,
+        atlassianHasWriteScope: true,
+      },
+    });
+
+    await fireEvent.input(screen.getByLabelText("Describe the task"), {
+      target: { value: "Improve draft parser" },
+    });
+    await fireEvent.click(
+      screen.getByRole("button", { name: "Generate Draft" }),
+    );
+
+    const descEl = await screen.findByTestId("draft-description");
+    const link = descEl.querySelector(
+      "a[data-file-path='src-tauri/src/domains/issues/draft.rs']",
+    );
+    expect(link).toBeTruthy();
+    await fireEvent.click(link);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("file-preview-path").textContent.trim()).toBe(
+        "src-tauri/src/domains/issues/draft.rs",
+      );
+      expect(screen.getByTestId("file-preview-lines").textContent.trim()).toBe(
+        "L2-3",
+      );
+    });
+
+    await fireEvent.click(screen.getByRole("button", { name: "Regenerate" }));
+    await waitFor(() => {
+      expect(mockGenerateIssueDraft).toHaveBeenCalledTimes(2);
+    });
+    expect(mockGenerateIssueDraft.mock.calls[1][0].previousDraft.files).toEqual(
+      [
+        {
+          name: "draft.rs",
+          path: "src-tauri/src/domains/issues/draft.rs",
+          lines: "2-3",
+        },
+      ],
+    );
+  });
 });

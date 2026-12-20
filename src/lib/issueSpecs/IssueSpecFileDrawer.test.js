@@ -159,4 +159,39 @@ describe("IssueSpecFileDrawer", () => {
       );
     });
   });
+
+  it("displays optional target lines and highlights matching code lines without altering textContent", async () => {
+    const fileContent =
+      "const a = 1;\nconst b = 2;\nconst c = 3;\nconst d = 4;\n";
+    const readFileFn = vi.fn().mockResolvedValue({
+      relative_path: "src/app.js",
+      content: fileContent,
+    });
+    const checkVscodeAvailableFn = vi.fn().mockResolvedValue(false);
+
+    render(IssueSpecFileDrawer, {
+      props: {
+        open: true,
+        filePath: "src/app.js",
+        fileLines: "2-3",
+        projectPath: "/Users/dev/klingkrunk",
+        readFileFn,
+        checkVscodeAvailableFn,
+      },
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId("file-preview-lines").textContent.trim()).toBe(
+        "L2-3",
+      );
+      const contentEl = screen.getByTestId("file-preview-content");
+      expect(contentEl.textContent).toBe(fileContent);
+      const highlighted = contentEl.querySelectorAll(
+        ".file-preview-line--highlighted",
+      );
+      expect(highlighted).toHaveLength(2);
+      expect(highlighted[0].textContent).toContain("const b = 2;");
+      expect(highlighted[1].textContent).toContain("const c = 3;");
+    });
+  });
 });

@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { parseProjectFileReference } from "./markdownFileLinks.js";
+import {
+  createProjectFileResolver,
+  normalizeFileLineRange,
+  parseProjectFileReference,
+  splitFileReferenceAndLines,
+} from "./markdownFileLinks.js";
 
 describe("parseProjectFileReference", () => {
   it("normalizes valid relative file paths, dot-slash prefixes, and line anchors", () => {
@@ -55,5 +60,64 @@ describe("parseProjectFileReference", () => {
     expect(parseProjectFileReference("src/lib/")).toBeNull();
     expect(parseProjectFileReference("dev@example.com")).toBeNull();
     expect(parseProjectFileReference("unknown.xyz")).toBeNull();
+  });
+
+  it("normalizes line ranges and splits path/line anchors", () => {
+    expect(normalizeFileLineRange("L12-L34")).toBe("12-34");
+    expect(normalizeFileLineRange("#L42")).toBe("42");
+    expect(normalizeFileLineRange(15)).toBe("15");
+    expect(normalizeFileLineRange("null")).toBeNull();
+
+    expect(splitFileReferenceAndLines("draft.rs:10-25")).toEqual({
+      pathWithoutLine: "draft.rs",
+      lines: "10-25",
+    });
+    expect(splitFileReferenceAndLines("src/App.svelte#L12-L34")).toEqual({
+      pathWithoutLine: "src/App.svelte",
+      lines: "12-34",
+    });
+  });
+
+  it("resolves unambiguous filenames, paths, and optional lines from mentionedFiles", () => {
+    const resolve = createProjectFileResolver([
+      {
+        name: "draft.rs",
+        path: "./src-tauri/src/domains/issues/draft.rs",
+        lines: "42-58",
+      },
+      { name: "mod.rs", path: "src-tauri/src/domains/issues/mod.rs" },
+      { name: "mod.rs", path: "src-tauri/src/domains/projects/mod.rs" },
+      { name: "build.zig", path: "native/build.zig", lines: "12" },
+    ]);
+
+    expect(resolve("draft.rs")).toEqual({
+      path: "src-tauri/src/domains/issues/draft.rs",
+      lines: "42-58",
+    });
+    expect(resolve("draft.rs:90")).toEqual({
+      path: "src-tauri/src/domains/issues/draft.rs",
+      lines: "90",
+    });
+    expect(resolve("src-tauri/src/domains/issues/draft.rs")).toEqual({
+      path: "src-tauri/src/domains/issues/draft.rs",
+      lines: "42-58",
+    });
+    expect(resolve("build.zig")).toEqual({
+      path: "native/build.zig",
+      lines: "12",
+    });
+
+    // Ambiguous filename across two paths must not resolve as bare filename
+    expect(resolve("mod.rs")).toBeNull();
+    expect(resolve("src-tauri/src/domains/projects/mod.rs")).toEqual({
+      path: "src-tauri/src/domains/projects/mod.rs",
+      lines: null,
+    });
+
+    // Falls back to heuristic relative path parsing when not in mentionedFiles
+    expect(resolve("src/lib/markdown.js:5")).toEqual({
+      path: "src/lib/markdown.js",
+      lines: "5",
+    });
   });
 });
