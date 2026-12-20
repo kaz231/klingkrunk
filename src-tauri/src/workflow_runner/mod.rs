@@ -351,7 +351,8 @@ pub use blackboard::{
     MANUAL_EVENT_KEY_PREFIX, ManualEventRecord, PR_ACTION_FAILURE_EVENT_KEY_PREFIX,
     PR_CONFLICT_EVENT_KEY_PREFIX, PR_MERGED_EVENT_KEY_PREFIX, PrActionFailureEventRecord,
     PrConflictEventRecord, PrMergedEventRecord, STEPS_NAMESPACE_PREFIX, StepBlackboardPath,
-    StepRecord, TaskContext, WorkflowContext, sanitize_step_name,
+    StepRecord, TaskBlackboard, TaskContext, TaskStepBlackboardContext, WorkflowContext,
+    build_task_blackboard_from_json, map_task_steps_to_blackboard, sanitize_step_name,
 };
 #[allow(unused_imports)]
 pub use claude::run_ai_agent_step_with_binary;

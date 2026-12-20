@@ -97,6 +97,7 @@ export {
   refreshTaskIssue,
   listTaskSteps,
   listTaskTelemetry,
+  getTaskBlackboard,
   rerunTaskSetup,
   retryTaskWorkflow,
   triggerManualSubWorkflow,

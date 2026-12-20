@@ -747,4 +747,226 @@ describe("RightSidebar 4-mode coverage", () => {
       "[Tool: Read (src/lib.rs)]",
     );
   });
+
+  it("renders Context tab across all workflow node drawers with workflow/task fields, step fields, empty states, and malformed JSON handling", async () => {
+    const task = {
+      id: 222,
+      issue_provider: "github",
+      issue_key: "#222",
+      issue_summary: "Add Context tab",
+      issue_description: "Inspect blackboard",
+      pr_url: "https://github.com/acme/web/pull/222",
+      archived_at: null,
+    };
+
+    const blackboard = {
+      workflow: {
+        project: "KlingKrunk",
+        repository: "acme/web",
+        branch: "feat/gh-222",
+        pr_url: "https://github.com/acme/web/pull/222",
+      },
+      task: {
+        key: "#222",
+        title: "Add Context tab",
+        description: "Inspect blackboard",
+        url: "https://github.com/acme/web/issues/222",
+        additional_context: "Keep existing tabs intact",
+      },
+      steps: {},
+      step_contexts: {
+        workflow_step_1: {
+          blackboard_key: "implement_1",
+          fields: {
+            name: "Implement",
+            output: "Implemented feature",
+          },
+        },
+        workflow_step_2: {
+          blackboard_key: "create_pull_request_1",
+          fields: {
+            name: "Create Pull Request",
+            output: "https://github.com/acme/web/pull/222",
+          },
+        },
+        workflow_step_3: {
+          blackboard_key: "commit_push_1",
+          fields: {
+            name: "Commit & Push",
+            output: "Pushed branch feat/gh-222",
+          },
+        },
+        review_101_step_0: {
+          blackboard_key: "code_review_event_1",
+          fields: {
+            output: "Review feedback from @alice",
+          },
+        },
+        review_101_step_1: {
+          blackboard_key: "fix_review_1",
+          fields: {
+            name: "Fix Review",
+            output: "Addressed review feedback",
+          },
+        },
+      },
+    };
+
+    // 1. Input task node (jira mode)
+    const { rerender } = render(RightSidebar, {
+      props: {
+        open: true,
+        mode: RIGHT_SIDEBAR_MODE.JIRA,
+        task,
+        blackboard,
+      },
+    });
+
+    expect(screen.getByTestId("jira-sidebar-segmented-control")).toBeTruthy();
+    expect(
+      screen
+        .getByRole("tab", { name: "Issue details" })
+        .getAttribute("aria-selected"),
+    ).toBe("true");
+    await fireEvent.click(screen.getByRole("tab", { name: "Context" }));
+    expect(screen.getByTestId("context-workflow-section")).toBeTruthy();
+    expect(screen.getByTestId("context-task-section")).toBeTruthy();
+    expect(screen.getByText("KlingKrunk")).toBeTruthy();
+    expect(screen.getByText("Keep existing tabs intact")).toBeTruthy();
+
+    // 2. Parent PR step (pr mode) keeps PR details & Logs and adds Context
+    await rerender({
+      open: true,
+      mode: RIGHT_SIDEBAR_MODE.PR,
+      task,
+      step: {
+        step_key: "workflow_step_2",
+        step_type: STEP_TYPE_CREATE_PR,
+        title: "Create Pull Request",
+        status: "completed",
+        logs: "Created PR #222\n",
+      },
+      blackboard,
+      prDetails: {
+        number: 222,
+        title: "Add Context tab",
+        state: PR_STATE.OPEN,
+        url: task.pr_url,
+        checks_status: "passed",
+        checks: [],
+        review_status: "none",
+        approvals_count: 0,
+        reviews: [],
+        comments_count: 0,
+        comments: [],
+      },
+    });
+    expect(screen.getByTestId("pr-sidebar-segmented-control")).toBeTruthy();
+    await fireEvent.click(screen.getByRole("tab", { name: "Context" }));
+    expect(
+      screen.getByTestId("context-blackboard-key").textContent.trim(),
+    ).toBe("steps.create_pull_request_1");
+
+    // 3. Sub-workflow event (pr_review mode)
+    await rerender({
+      open: true,
+      mode: RIGHT_SIDEBAR_MODE.PR_REVIEW,
+      task,
+      step: {
+        step_key: "review_101_step_0",
+        step_type: "pr_review",
+        title: "PR Review · @alice",
+        status: "completed",
+        logs: "Review feedback from @alice",
+        config_json: JSON.stringify({
+          github_review_id: 101,
+          review_type: "comments",
+          reviewer_login: "alice",
+          review_body: "Please check",
+          comments: [],
+          comment_count: 0,
+        }),
+      },
+      blackboard,
+    });
+    expect(
+      screen.getByTestId("pr-review-sidebar-segmented-control"),
+    ).toBeTruthy();
+    await fireEvent.click(screen.getByRole("tab", { name: "Context" }));
+    expect(
+      screen.getByTestId("context-blackboard-key").textContent.trim(),
+    ).toBe("steps.code_review_event_1");
+    expect(screen.getByText("Review feedback from @alice")).toBeTruthy();
+
+    // 4. Non-ai_agent sub-workflow step (logs mode)
+    await rerender({
+      open: true,
+      mode: RIGHT_SIDEBAR_MODE.LOGS,
+      task,
+      step: {
+        step_key: "review_101_step_1",
+        step_type: "script",
+        title: "Fix Review",
+        status: "completed",
+        logs: "Addressed review feedback",
+      },
+      blackboard,
+    });
+    expect(screen.getByTestId("logs-sidebar-segmented-control")).toBeTruthy();
+    await fireEvent.click(screen.getByRole("tab", { name: "Context" }));
+    expect(
+      screen.getByTestId("context-blackboard-key").textContent.trim(),
+    ).toBe("steps.fix_review_1");
+    expect(screen.getByText("Addressed review feedback")).toBeTruthy();
+
+    // 5. Commit & push review mode shows Changes and Context
+    await rerender({
+      open: true,
+      mode: RIGHT_SIDEBAR_MODE.REVIEW,
+      task,
+      step: {
+        step_key: "workflow_step_3",
+        step_type: "commit_push",
+        title: "Commit & Push",
+        status: "completed",
+        logs: "Pushed branch feat/gh-222",
+      },
+      telemetry: { diff_snapshot: "" },
+      blackboard,
+    });
+    expect(screen.getByTestId("review-sidebar-segmented-control")).toBeTruthy();
+    expect(screen.getByRole("tab", { name: "Changes" })).toBeTruthy();
+    await fireEvent.click(screen.getByRole("tab", { name: "Context" }));
+    expect(screen.getByText("Pushed branch feat/gh-222")).toBeTruthy();
+
+    // 6. Incomplete step shows empty state in Context tab
+    await rerender({
+      open: true,
+      mode: RIGHT_SIDEBAR_MODE.LOGS,
+      task,
+      step: {
+        step_key: "workflow_step_4",
+        step_type: "script",
+        title: "Pending step",
+        status: "pending",
+        logs: "",
+      },
+      blackboard,
+    });
+    await fireEvent.click(screen.getByRole("tab", { name: "Context" }));
+    expect(screen.getByTestId("context-empty-state")).toBeTruthy();
+    expect(screen.getByText("No context generated yet")).toBeTruthy();
+
+    // 7. Malformed blackboard JSON renders empty state without crashing
+    await rerender({
+      open: true,
+      mode: RIGHT_SIDEBAR_MODE.JIRA,
+      task,
+      step: null,
+      blackboard: "{malformed",
+    });
+    await fireEvent.click(screen.getByRole("tab", { name: "Context" }));
+    expect(screen.getByTestId("context-empty-state")).toBeTruthy();
+    expect(screen.getByText("No blackboard context recorded")).toBeTruthy();
+  });
 });

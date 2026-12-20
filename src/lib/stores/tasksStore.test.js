@@ -4,6 +4,7 @@ import { flushSync } from "svelte";
 const tasksApiMock = vi.hoisted(() => ({
   archiveTask: vi.fn(),
   getPrPollStatus: vi.fn(),
+  getTaskBlackboard: vi.fn(),
   getTaskPrDetails: vi.fn(),
   getTrackedPrStatuses: vi.fn(),
   listTasks: vi.fn(),
@@ -141,6 +142,7 @@ describe("tasksStore", () => {
     tasksApiMock.listTasks.mockResolvedValue([]);
     tasksApiMock.listTaskSteps.mockResolvedValue([]);
     tasksApiMock.listTaskTelemetry.mockResolvedValue([]);
+    tasksApiMock.getTaskBlackboard.mockResolvedValue(null);
     tasksApiMock.getPrPollStatus.mockResolvedValue({
       status: "idle",
       completed: 0,
@@ -686,6 +688,7 @@ describe("tasksStore", () => {
       .mockReturnValueOnce(newListDef.promise);
     tasksApiMock.listTaskSteps.mockResolvedValue([]);
     tasksApiMock.listTaskTelemetry.mockResolvedValue([]);
+    tasksApiMock.getTaskBlackboard.mockResolvedValue(null);
     tasksApiMock.getTaskPrDetails.mockResolvedValue({
       number: 2,
       state: "open",
@@ -755,6 +758,7 @@ describe("tasksStore", () => {
     tasksApiMock.listTasks.mockResolvedValue([task]);
     tasksApiMock.listTaskSteps.mockResolvedValue([]);
     tasksApiMock.listTaskTelemetry.mockResolvedValue([]);
+    tasksApiMock.getTaskBlackboard.mockResolvedValue(null);
 
     const pr1 = deferred();
     const pr2 = deferred();
@@ -1464,6 +1468,7 @@ describe("tasksStore", () => {
     tasksApiMock.listTasks.mockResolvedValue([task1, task2, task3]);
     tasksApiMock.listTaskSteps.mockResolvedValue([]);
     tasksApiMock.listTaskTelemetry.mockResolvedValue([]);
+    tasksApiMock.getTaskBlackboard.mockResolvedValue(null);
     tasksApiMock.getTrackedPrStatuses.mockResolvedValue([
       {
         task_id: 1,
@@ -1650,6 +1655,75 @@ describe("tasksStore", () => {
     expect(onClearTaskTabs).not.toHaveBeenCalledWith(13, expect.anything());
     expect(onClearTaskGitInfo).toHaveBeenCalledWith(11);
     expect(onClearTaskGitInfo).toHaveBeenCalledWith(12);
+
+    store.dispose();
+  });
+
+  it("loads selectedTaskBlackboard on selection, refreshes on completed step / event update, and cleans up on delete", async () => {
+    const task = makeTask({ id: 77, issue_key: "SF-77" });
+    const initialBlackboard = {
+      workflow: {
+        project: "Demo",
+        repository: "acme/demo",
+        branch: "feat/SF-77",
+        pr_url: "",
+      },
+      task: {
+        key: "SF-77",
+        title: "Blackboard test",
+        description: "",
+        url: "",
+        additional_context: "",
+      },
+      steps: {},
+      step_contexts: {},
+    };
+    const updatedBlackboard = {
+      ...initialBlackboard,
+      step_contexts: {
+        workflow_step_1: {
+          blackboard_key: "implement_1",
+          fields: { name: "Implement", output: "done" },
+        },
+      },
+    };
+
+    tasksApiMock.listTasks.mockResolvedValue([task]);
+    tasksApiMock.getTaskBlackboard
+      .mockResolvedValueOnce(initialBlackboard)
+      .mockResolvedValueOnce(updatedBlackboard);
+
+    const store = createTasksStore();
+    store.init();
+
+    await vi.waitFor(() => {
+      flushSync();
+      expect(store.selectedTaskBlackboard).toEqual(initialBlackboard);
+    });
+    expect(tasksApiMock.getTaskBlackboard).toHaveBeenCalledWith(77);
+
+    // Step completion triggers blackboard refresh
+    eventsApiMock.emit("task-step-updated", {
+      task_id: 77,
+      step: {
+        step_key: "workflow_step_1",
+        step_type: "ai_agent",
+        title: "Implement",
+        status: "completed",
+        logs: "done",
+      },
+    });
+
+    await vi.waitFor(() => {
+      flushSync();
+      expect(store.selectedTaskBlackboard).toEqual(updatedBlackboard);
+    });
+
+    // Deleting the task removes cached blackboard state
+    store.handleTaskDeleted(77);
+    flushSync();
+    expect(store.blackboardByTask[77]).toBeUndefined();
+    expect(store.selectedTaskBlackboard).toBeNull();
 
     store.dispose();
   });

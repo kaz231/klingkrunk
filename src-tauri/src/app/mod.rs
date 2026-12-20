@@ -180,6 +180,7 @@ pub fn run() {
             commands::tasks::archive_task,
             commands::tasks::list_task_steps,
             commands::tasks::list_task_telemetry,
+            commands::tasks::get_task_blackboard,
             commands::tasks::rerun_task_setup,
             commands::tasks::retry_task_workflow,
             commands::tasks::trigger_manual_sub_workflow,

@@ -14,6 +14,7 @@ import {
 import {
   archiveTask,
   getPrPollStatus,
+  getTaskBlackboard,
   getTaskPrDetails,
   getTrackedPrStatuses,
   listTasks,
@@ -33,6 +34,8 @@ import {
   mergePrDetailsWithPollerPayload,
 } from "../prStatus.js";
 import { ProjectName } from "../projectName.js";
+import { STEP_STATUS } from "../stepStatus.js";
+import { SUB_WORKFLOW_EVENT_STEP_TYPES } from "../timeline.js";
 
 /**
  * Create a reactive store managing tasks, workflow steps, telemetry, PR details,
@@ -58,6 +61,7 @@ export function createTasksStore(deps = {}) {
 
   let stepsByTask = $state({});
   let telemetryByTask = $state({});
+  let blackboardByTask = $state({});
   let prDetailsByTask = $state({});
   let prLoadingByTask = $state({});
   let prErrorByTask = $state({});
@@ -83,6 +87,7 @@ export function createTasksStore(deps = {}) {
   let activeStepLoadsByTask = Object.create(null);
   let fullPrDetailsByTask = Object.create(null);
   const stepsReqSeqByTask = Object.create(null);
+  const blackboardReqSeqByTask = Object.create(null);
   const prReqSeqByTask = Object.create(null);
   const taskActionSeqById = Object.create(null);
   let stopEffectRoot = null;
@@ -217,6 +222,10 @@ export function createTasksStore(deps = {}) {
     selectedTask ? (telemetryByTask[selectedTask.id] ?? {}) : {},
   );
 
+  let selectedTaskBlackboard = $derived(
+    selectedTask ? (blackboardByTask[selectedTask.id] ?? null) : null,
+  );
+
   let selectedTaskPrDetails = $derived(
     selectedTask ? (prDetailsByTask[selectedTask.id] ?? null) : null,
   );
@@ -347,6 +356,36 @@ export function createTasksStore(deps = {}) {
       }
     }
     return merged;
+  }
+
+  async function loadTaskBlackboard(taskId) {
+    if (disposed || !taskId) return;
+    const reqEpoch = epoch;
+    const reqSeq = (blackboardReqSeqByTask[taskId] ?? 0) + 1;
+    blackboardReqSeqByTask[taskId] = reqSeq;
+    try {
+      const blackboard = await getTaskBlackboard(taskId);
+      if (
+        disposed ||
+        reqEpoch !== epoch ||
+        blackboardReqSeqByTask[taskId] !== reqSeq
+      ) {
+        return;
+      }
+      blackboardByTask = {
+        ...blackboardByTask,
+        [taskId]: blackboard ?? null,
+      };
+    } catch (err) {
+      if (
+        disposed ||
+        reqEpoch !== epoch ||
+        blackboardReqSeqByTask[taskId] !== reqSeq
+      ) {
+        return;
+      }
+      console.warn(`Failed to load blackboard for task ${taskId}:`, err);
+    }
   }
 
   async function loadTaskSteps(taskId) {
@@ -714,6 +753,7 @@ export function createTasksStore(deps = {}) {
     if (!taskId) return;
     taskActionSeqById[taskId] = (taskActionSeqById[taskId] ?? 0) + 1;
     stepsReqSeqByTask[taskId] = (stepsReqSeqByTask[taskId] ?? 0) + 1;
+    blackboardReqSeqByTask[taskId] = (blackboardReqSeqByTask[taskId] ?? 0) + 1;
     prReqSeqByTask[taskId] = (prReqSeqByTask[taskId] ?? 0) + 1;
     delete loadedStepsByTask[taskId];
     delete activeStepLoadsByTask[taskId];
@@ -726,6 +766,7 @@ export function createTasksStore(deps = {}) {
     }
     stepsByTask = omitKey(stepsByTask, taskId);
     telemetryByTask = omitKey(telemetryByTask, taskId);
+    blackboardByTask = omitKey(blackboardByTask, taskId);
     prDetailsByTask = omitKey(prDetailsByTask, taskId);
     prLoadingByTask = omitKey(prLoadingByTask, taskId);
     prErrorByTask = omitKey(prErrorByTask, taskId);
@@ -852,6 +893,7 @@ export function createTasksStore(deps = {}) {
         untrack(() => {
           if (!loadedStepsByTask[taskId]) {
             loadTaskSteps(taskId);
+            loadTaskBlackboard(taskId);
           }
         });
       });
@@ -908,6 +950,14 @@ export function createTasksStore(deps = {}) {
           ...stepsByTask,
           [task_id]: next,
         };
+        if (
+          (task_id === selectedTaskId || task_id in blackboardByTask) &&
+          (step.status === STEP_STATUS.COMPLETED ||
+            step.status === STEP_STATUS.FAILED ||
+            SUB_WORKFLOW_EVENT_STEP_TYPES.has(step.step_type))
+        ) {
+          loadTaskBlackboard(task_id);
+        }
       }),
       onTaskAgentTerminal((payload) => {
         if (disposed || initEpoch !== epoch) return;
@@ -947,6 +997,9 @@ export function createTasksStore(deps = {}) {
         const updatedTask = tasks.find((t) => t.id === taskId);
         if (updatedTask && taskId === selectedTaskId) {
           loadTaskPrDetails(updatedTask);
+        }
+        if (taskId === selectedTaskId || taskId in blackboardByTask) {
+          loadTaskBlackboard(taskId);
         }
       }),
       onPrUpdated((payload) => {
@@ -1026,6 +1079,9 @@ export function createTasksStore(deps = {}) {
     get telemetryByTask() {
       return telemetryByTask;
     },
+    get blackboardByTask() {
+      return blackboardByTask;
+    },
     get prDetailsByTask() {
       return prDetailsByTask;
     },
@@ -1059,6 +1115,9 @@ export function createTasksStore(deps = {}) {
     get selectedTaskTelemetryByStep() {
       return selectedTaskTelemetryByStep;
     },
+    get selectedTaskBlackboard() {
+      return selectedTaskBlackboard;
+    },
     get selectedTaskPrDetails() {
       return selectedTaskPrDetails;
     },
@@ -1073,6 +1132,7 @@ export function createTasksStore(deps = {}) {
     dismissArchiveForcePrompt,
     loadInitialData,
     loadTaskSteps,
+    loadTaskBlackboard,
     loadTaskPrDetails,
     handleArchiveTask,
     handleRerunSetup,

@@ -302,6 +302,12 @@ describe("src/lib/api/ command wrappers", () => {
       { taskId: 9 },
     ],
     [
+      "getTaskBlackboard",
+      () => tasksApi.getTaskBlackboard(9),
+      "get_task_blackboard",
+      { taskId: 9 },
+    ],
+    [
       "rerunTaskSetup",
       () => tasksApi.rerunTaskSetup(9),
       "rerun_task_setup",

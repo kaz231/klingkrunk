@@ -125,6 +125,7 @@ function tauriMockInitScript(initialSeed) {
         ? s.trackedPrStatuses
         : [],
       prDiffByTask: s.prDiffByTask ?? {},
+      blackboardsByTask: s.blackboardsByTask ?? {},
       blackboardExamplesByProject: s.blackboardExamplesByProject ?? {},
       prPollStatus: s.prPollStatus ?? {
         status: "idle",
@@ -1675,6 +1676,15 @@ function tauriMockInitScript(initialSeed) {
     list_task_telemetry: (args) => {
       const taskId = args?.taskId;
       return state.telemetryByTask[taskId] ?? [];
+    },
+
+    get_task_blackboard: (args) => {
+      const taskId = args?.taskId;
+      return (
+        state.blackboardsByTask?.[taskId] ??
+        state.blackboardsByTask?.[String(taskId)] ??
+        null
+      );
     },
 
     rerun_task_setup: (args) => {

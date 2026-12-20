@@ -1,6 +1,8 @@
+use super::{STEP_PROJECT_SETUP, STEP_WORKTREE_CREATED};
 use crate::domains::tasks as db;
+use crate::domains::workflows as workflow_spec;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 
 pub const DEFAULT_STEP_KEY_PREFIX: &str = "step";
@@ -281,6 +283,42 @@ impl BlackboardStepRecord {
             (Self::Failure(rec), "output") => Some(rec.output.as_str()),
             _ => None,
         }
+    }
+
+    /// Converts all fields on this record into an ordered map of field names to string values.
+    pub fn to_fields_map(&self) -> BTreeMap<String, String> {
+        let mut fields = BTreeMap::new();
+        match self {
+            Self::Step(rec) => {
+                fields.insert("name".to_string(), rec.name.clone());
+                fields.insert("output".to_string(), rec.output.clone());
+            }
+            Self::PrConflict(rec) => {
+                fields.insert("target_branch".to_string(), rec.target_branch.clone());
+                fields.insert("status".to_string(), rec.status.clone());
+            }
+            Self::PrActionFailure(rec) => {
+                fields.insert("workflow".to_string(), rec.workflow.clone());
+                fields.insert("status".to_string(), rec.status.clone());
+                fields.insert("step".to_string(), rec.step.clone());
+                fields.insert("logs".to_string(), rec.logs.clone());
+            }
+            Self::PrMerged(rec) => {
+                fields.insert("source_branch".to_string(), rec.source_branch.clone());
+                fields.insert("target_branch".to_string(), rec.target_branch.clone());
+                fields.insert("pr_title".to_string(), rec.pr_title.clone());
+            }
+            Self::CodeReview(rec) => {
+                fields.insert("output".to_string(), rec.output.clone());
+            }
+            Self::Manual(rec) => {
+                fields.insert("prompt".to_string(), rec.prompt.clone());
+            }
+            Self::Failure(rec) => {
+                fields.insert("output".to_string(), rec.output.clone());
+            }
+        }
+        fields
     }
 }
 
@@ -587,6 +625,293 @@ impl Blackboard {
             self.workflow.pr_url = fresh.pr_url.clone();
         }
     }
+}
+
+/// Resolved blackboard entry mapped to a specific `task_steps.step_key`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TaskStepBlackboardContext {
+    pub blackboard_key: String,
+    pub fields: BTreeMap<String, String>,
+}
+
+/// Full task blackboard payload exposed to the frontend, including per-step mappings.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TaskBlackboard {
+    pub workflow: WorkflowContext,
+    pub task: TaskContext,
+    pub steps: BTreeMap<String, BlackboardStepRecord>,
+    pub step_contexts: BTreeMap<String, TaskStepBlackboardContext>,
+}
+
+/// Returns whether a regular workflow step's output is recorded on the task blackboard upon completion.
+pub fn is_step_recorded_on_blackboard(step: &db::TaskStep) -> bool {
+    step.status == db::STEP_STATUS_COMPLETED
+        && step.step_key != STEP_WORKTREE_CREATED
+        && step.step_key != STEP_PROJECT_SETUP
+        && step.step_type != workflow_spec::STEP_TYPE_SLACK_NOTIFICATION
+        && step.step_type != workflow_spec::STEP_TYPE_FAILURE_SUB_WORKFLOW
+        && sub_workflow_event_prefix_for_step_type(&step.step_type).is_none()
+        && !super::engine::is_sidekick_issue_update_step(step)
+}
+
+fn parse_numbered_step_key(key: &str) -> Option<(&str, usize)> {
+    let (prefix, suffix) = key.rsplit_once('_')?;
+    if prefix.is_empty() || suffix.is_empty() || !suffix.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let ordinal = suffix.parse::<usize>().ok()?;
+    (ordinal >= 1).then_some((prefix, ordinal))
+}
+
+fn sub_workflow_event_prefix_for_step_type(step_type: &str) -> Option<&'static str> {
+    match step_type {
+        workflow_spec::STEP_TYPE_PR_REVIEW => Some(CODE_REVIEW_EVENT_KEY_PREFIX),
+        workflow_spec::STEP_TYPE_PR_CONFLICT => Some(PR_CONFLICT_EVENT_KEY_PREFIX),
+        workflow_spec::STEP_TYPE_PR_MERGED => Some(PR_MERGED_EVENT_KEY_PREFIX),
+        workflow_spec::STEP_TYPE_PR_MANUAL => Some(MANUAL_EVENT_KEY_PREFIX),
+        workflow_spec::STEP_TYPE_PR_ACTION_FAILURE => Some(PR_ACTION_FAILURE_EVENT_KEY_PREFIX),
+        _ => None,
+    }
+}
+
+fn map_sub_workflow_event_steps(
+    blackboard: &Blackboard,
+    task_steps: &[db::TaskStep],
+    out: &mut BTreeMap<String, TaskStepBlackboardContext>,
+) {
+    let mut ordinals: HashMap<&'static str, usize> = HashMap::new();
+    let mut failure_steps: Vec<&db::TaskStep> = Vec::new();
+
+    for step in task_steps {
+        if step.step_type == workflow_spec::STEP_TYPE_FAILURE_SUB_WORKFLOW {
+            failure_steps.push(step);
+            continue;
+        }
+        let Some(event_prefix) = sub_workflow_event_prefix_for_step_type(&step.step_type) else {
+            continue;
+        };
+        let next_ordinal = ordinals.entry(event_prefix).or_insert(0);
+        *next_ordinal += 1;
+        let event_key = format!("{event_prefix}_{}", *next_ordinal);
+        if let Some(record) = blackboard.steps.get(&event_key) {
+            out.insert(
+                step.step_key.clone(),
+                TaskStepBlackboardContext {
+                    blackboard_key: event_key,
+                    fields: record.to_fields_map(),
+                },
+            );
+        }
+    }
+
+    if failure_steps.is_empty() {
+        return;
+    }
+
+    let mut failure_records: Vec<(&str, usize, &FailureEventRecord)> = blackboard
+        .steps
+        .iter()
+        .filter_map(|(key, rec)| {
+            let ordinal = parse_numbered_event_ordinal(key, FAILURE_EVENT_KEY_PREFIX)?;
+            let failure = rec.as_failure()?;
+            Some((key.as_str(), ordinal, failure))
+        })
+        .collect();
+    failure_records.sort_by_key(|(_, ordinal, _)| *ordinal);
+
+    if failure_records.is_empty() {
+        return;
+    }
+
+    let mut used = vec![false; failure_records.len()];
+    for (idx, step) in failure_steps.iter().enumerate() {
+        let script_output = step
+            .config_json
+            .as_deref()
+            .and_then(|raw| {
+                serde_json::from_str::<workflow_spec::FailureSubWorkflowStepConfig>(raw).ok()
+            })
+            .map(|cfg| cfg.script_output);
+
+        let matched_idx = script_output
+            .as_deref()
+            .and_then(|expected| {
+                failure_records
+                    .iter()
+                    .enumerate()
+                    .rev()
+                    .find(|(rec_idx, (_, _, rec))| !used[*rec_idx] && rec.output == expected)
+                    .map(|(rec_idx, _)| rec_idx)
+            })
+            .or_else(|| {
+                if failure_steps.len() == 1 {
+                    used.iter().rposition(|is_used| !*is_used)
+                } else if idx < failure_records.len() && !used[idx] {
+                    Some(idx)
+                } else {
+                    None
+                }
+            });
+
+        if let Some(rec_idx) = matched_idx {
+            used[rec_idx] = true;
+            let (key, _, rec) = failure_records[rec_idx];
+            out.insert(
+                step.step_key.clone(),
+                TaskStepBlackboardContext {
+                    blackboard_key: key.to_string(),
+                    fields: BlackboardStepRecord::Failure(rec.clone()).to_fields_map(),
+                },
+            );
+        }
+    }
+}
+
+fn map_regular_completed_steps(
+    blackboard: &Blackboard,
+    task_steps: &[db::TaskStep],
+    out: &mut BTreeMap<String, TaskStepBlackboardContext>,
+) {
+    let mut records_by_prefix: HashMap<String, Vec<(&str, usize, &StepRecord)>> = HashMap::new();
+    for (key, rec) in &blackboard.steps {
+        let Some(step_rec) = rec.as_step() else {
+            continue;
+        };
+        let Some((prefix, ordinal)) = parse_numbered_step_key(key) else {
+            continue;
+        };
+        records_by_prefix
+            .entry(prefix.to_string())
+            .or_default()
+            .push((key.as_str(), ordinal, step_rec));
+    }
+    for group in records_by_prefix.values_mut() {
+        group.sort_by_key(|(_, ordinal, _)| *ordinal);
+    }
+
+    let mut steps_by_prefix: HashMap<String, Vec<&db::TaskStep>> = HashMap::new();
+    for step in task_steps {
+        if !is_step_recorded_on_blackboard(step) {
+            continue;
+        }
+        steps_by_prefix
+            .entry(sanitize_step_name(&step.title))
+            .or_default()
+            .push(step);
+    }
+
+    for (prefix, mut eligible_steps) in steps_by_prefix {
+        let Some(candidates) = records_by_prefix.get(&prefix) else {
+            continue;
+        };
+        eligible_steps.sort_by(|a, b| {
+            let a_ts = a.completed_at.as_deref().unwrap_or("");
+            let b_ts = b.completed_at.as_deref().unwrap_or("");
+            a_ts.cmp(b_ts).then_with(|| a.id.cmp(&b.id))
+        });
+
+        if candidates.len() == eligible_steps.len() {
+            for (step, (key, _, rec)) in eligible_steps.iter().zip(candidates.iter()) {
+                out.insert(
+                    step.step_key.clone(),
+                    TaskStepBlackboardContext {
+                        blackboard_key: (*key).to_string(),
+                        fields: BlackboardStepRecord::Step((*rec).clone()).to_fields_map(),
+                    },
+                );
+            }
+            continue;
+        }
+
+        let mut used_candidates = vec![false; candidates.len()];
+        let mut matched_steps: Vec<Option<usize>> = vec![None; eligible_steps.len()];
+
+        // First pass (latest completed first): prefer exact title + logs match.
+        for (step_idx, step) in eligible_steps.iter().enumerate().rev() {
+            if let Some(cand_idx) = candidates
+                .iter()
+                .enumerate()
+                .rev()
+                .find(|(idx, (_, _, rec))| {
+                    !used_candidates[*idx] && rec.name == step.title && rec.output == step.logs
+                })
+                .map(|(idx, _)| idx)
+            {
+                used_candidates[cand_idx] = true;
+                matched_steps[step_idx] = Some(cand_idx);
+            }
+        }
+
+        // Second pass (latest completed first): pair remaining steps with latest unused matching candidate.
+        for (step_idx, step) in eligible_steps.iter().enumerate().rev() {
+            if matched_steps[step_idx].is_some() {
+                continue;
+            }
+            let cand_idx = candidates
+                .iter()
+                .enumerate()
+                .rev()
+                .find(|(idx, (_, _, rec))| !used_candidates[*idx] && rec.name == step.title)
+                .or_else(|| {
+                    candidates
+                        .iter()
+                        .enumerate()
+                        .rev()
+                        .find(|(idx, _)| !used_candidates[*idx])
+                })
+                .map(|(idx, _)| idx);
+            if let Some(idx) = cand_idx {
+                used_candidates[idx] = true;
+                matched_steps[step_idx] = Some(idx);
+            }
+        }
+
+        for (step_idx, maybe_cand_idx) in matched_steps.into_iter().enumerate() {
+            if let Some(cand_idx) = maybe_cand_idx {
+                let (key, _, rec) = candidates[cand_idx];
+                out.insert(
+                    eligible_steps[step_idx].step_key.clone(),
+                    TaskStepBlackboardContext {
+                        blackboard_key: key.to_string(),
+                        fields: BlackboardStepRecord::Step(rec.clone()).to_fields_map(),
+                    },
+                );
+            }
+        }
+    }
+}
+
+/// Maps persisted `task_steps` to their generated `Blackboard::steps` context entries.
+pub fn map_task_steps_to_blackboard(
+    blackboard: &Blackboard,
+    task_steps: &[db::TaskStep],
+) -> BTreeMap<String, TaskStepBlackboardContext> {
+    let mut out = BTreeMap::new();
+    map_sub_workflow_event_steps(blackboard, task_steps, &mut out);
+    map_regular_completed_steps(blackboard, task_steps, &mut out);
+    out
+}
+
+/// Parses raw persisted blackboard JSON and maps `task_steps` to their generated entries.
+/// Logs and returns `None` when the persisted JSON is malformed.
+pub fn build_task_blackboard_from_json(
+    raw_json: &str,
+    task_steps: &[db::TaskStep],
+) -> Option<TaskBlackboard> {
+    let blackboard = match Blackboard::from_json(raw_json) {
+        Ok(bb) => bb,
+        Err(err) => {
+            eprintln!("[blackboard] Failed to parse persisted task blackboard JSON: {err}");
+            return None;
+        }
+    };
+    let step_contexts = map_task_steps_to_blackboard(&blackboard, task_steps);
+    Some(TaskBlackboard {
+        workflow: blackboard.workflow,
+        task: blackboard.task,
+        steps: blackboard.steps,
+        step_contexts,
+    })
 }
 
 #[cfg(test)]
@@ -1040,5 +1365,362 @@ mod tests {
             parsed.latest_event_key(PR_ACTION_FAILURE_EVENT_KEY_PREFIX),
             Some("pr_action_failure_event_2")
         );
+    }
+
+    fn make_step(
+        id: i64,
+        step_key: &str,
+        step_type: &str,
+        title: &str,
+        status: &str,
+        logs: &str,
+        completed_at: Option<&str>,
+    ) -> db::TaskStep {
+        db::TaskStep {
+            id,
+            task_id: 1,
+            step_key: step_key.to_string(),
+            step_type: step_type.to_string(),
+            title: title.to_string(),
+            status: status.to_string(),
+            subtitle: None,
+            logs: logs.to_string(),
+            config_json: None,
+            exit_envelope: None,
+            started_at: Some("2026-12-20T10:00:00Z".to_string()),
+            completed_at: completed_at.map(ToString::to_string),
+            created_at: "2026-12-20T10:00:00Z".to_string(),
+        }
+    }
+
+    #[test]
+    fn map_task_steps_to_blackboard_maps_parent_steps_events_sub_steps_and_excludes_ineligible() {
+        let mut bb = Blackboard::new(
+            WorkflowContext {
+                project: "KlingKrunk".to_string(),
+                repository: "acme/web".to_string(),
+                branch: "feat/gh-222".to_string(),
+                pr_url: "https://github.com/acme/web/pull/222".to_string(),
+            },
+            TaskContext {
+                key: "GH-222".to_string(),
+                title: "Add Context tab".to_string(),
+                description: "Inspect blackboard".to_string(),
+                url: "https://github.com/acme/web/issues/222".to_string(),
+                additional_context: "Focus on drawer".to_string(),
+            },
+        );
+        bb.record_step_output("Implement", "parent impl logs")
+            .unwrap();
+        bb.record_step_output(
+            "Create Pull Request",
+            "https://github.com/acme/web/pull/222",
+        )
+        .unwrap();
+        bb.record_pr_review_event("Review by @alice").unwrap();
+        bb.record_step_output("Implement", "sub-workflow impl logs")
+            .unwrap();
+        bb.record_pr_conflict_event("main", "Conflicting files:\n- src/App.svelte")
+            .unwrap();
+        bb.record_pr_merged_event("feat/gh-222", "main", "Add Context tab")
+            .unwrap();
+        bb.record_manual_event("Address nits").unwrap();
+        bb.record_pr_action_failure_event("CI", "failed", "Test", "Assertion failed")
+            .unwrap();
+        bb.record_failure_event("Script exited with 1").unwrap();
+
+        let mut sidekick_issue = make_step(
+            99,
+            "workflow_step_1_issue_update",
+            "issue_update",
+            "Update Issue",
+            "completed",
+            "updated",
+            Some("2026-12-20T10:01:05Z"),
+        );
+        sidekick_issue.config_json = Some(
+            r#"{"parent_step_key":"workflow_step_1","condition":"always","target_status":"Done"}"#
+                .to_string(),
+        );
+
+        let mut failure_entry = make_step(
+            10,
+            "failure_workflow_step_3_step_0",
+            "failure_sub_workflow",
+            "Failure Sub-Workflow",
+            "completed",
+            "[Try 1/2] failed",
+            Some("2026-12-20T10:06:00Z"),
+        );
+        failure_entry.config_json = Some(
+            r#"{"parent_step_key":"workflow_step_3","try_count":1,"retry_limit":2,"script_output":"Script exited with 1"}"#
+                .to_string(),
+        );
+
+        let steps = vec![
+            make_step(
+                1,
+                STEP_WORKTREE_CREATED,
+                "script",
+                "Worktree created",
+                "completed",
+                "Created worktree",
+                Some("2026-12-20T10:00:01Z"),
+            ),
+            make_step(
+                2,
+                STEP_PROJECT_SETUP,
+                "script",
+                "Project setup",
+                "completed",
+                "pnpm install",
+                Some("2026-12-20T10:00:02Z"),
+            ),
+            make_step(
+                3,
+                "workflow_step_1",
+                "ai_agent",
+                "Implement",
+                "completed",
+                "parent impl logs",
+                Some("2026-12-20T10:01:00Z"),
+            ),
+            make_step(
+                4,
+                "workflow_step_1_notify",
+                "slack_notification",
+                "Slack Notification",
+                "completed",
+                "notified",
+                Some("2026-12-20T10:01:02Z"),
+            ),
+            sidekick_issue,
+            make_step(
+                5,
+                "workflow_step_2",
+                "create_pull_request",
+                "Create Pull Request",
+                "completed",
+                "https://github.com/acme/web/pull/222",
+                Some("2026-12-20T10:02:00Z"),
+            ),
+            make_step(
+                6,
+                "workflow_step_3",
+                "script",
+                "Run Tests",
+                "failed",
+                "Script exited with 1",
+                None,
+            ),
+            make_step(
+                7,
+                "review_101_step_0",
+                "pr_review",
+                "PR Review · @alice",
+                "completed",
+                "Review by @alice",
+                Some("2026-12-20T10:03:00Z"),
+            ),
+            make_step(
+                8,
+                "review_101_step_1",
+                "ai_agent",
+                "Implement",
+                "completed",
+                "sub-workflow impl logs",
+                Some("2026-12-20T10:03:30Z"),
+            ),
+            make_step(
+                9,
+                "conflict_1_step_0",
+                "pr_conflict",
+                "Merge Conflict · main",
+                "completed",
+                "conflict",
+                Some("2026-12-20T10:04:00Z"),
+            ),
+            make_step(
+                11,
+                "merged_1_step_0",
+                "pr_merged",
+                "PR Merged · #222",
+                "completed",
+                "merged",
+                Some("2026-12-20T10:05:00Z"),
+            ),
+            make_step(
+                12,
+                "manual_1_step_0",
+                "pr_manual",
+                "Manual Sub-Workflow",
+                "completed",
+                "Address nits",
+                Some("2026-12-20T10:05:30Z"),
+            ),
+            make_step(
+                13,
+                "action_failure_1_step_0",
+                "pr_action_failure",
+                "Action Failed · CI",
+                "completed",
+                "logs",
+                Some("2026-12-20T10:05:45Z"),
+            ),
+            failure_entry,
+        ];
+
+        let json = bb.to_json().unwrap();
+        let mapped = build_task_blackboard_from_json(&json, &steps).unwrap();
+
+        assert_eq!(mapped.workflow.branch, "feat/gh-222");
+        assert_eq!(mapped.task.key, "GH-222");
+
+        // Excluded steps have no generated context.
+        assert!(!mapped.step_contexts.contains_key(STEP_WORKTREE_CREATED));
+        assert!(!mapped.step_contexts.contains_key(STEP_PROJECT_SETUP));
+        assert!(!mapped.step_contexts.contains_key("workflow_step_1_notify"));
+        assert!(
+            !mapped
+                .step_contexts
+                .contains_key("workflow_step_1_issue_update")
+        );
+        assert!(!mapped.step_contexts.contains_key("workflow_step_3"));
+
+        // Parent + sub-workflow steps sharing the same title disambiguate chronologically.
+        assert_eq!(
+            mapped.step_contexts["workflow_step_1"].blackboard_key,
+            "implement_1"
+        );
+        assert_eq!(
+            mapped.step_contexts["workflow_step_1"].fields["output"],
+            "parent impl logs"
+        );
+        assert_eq!(
+            mapped.step_contexts["review_101_step_1"].blackboard_key,
+            "implement_2"
+        );
+        assert_eq!(
+            mapped.step_contexts["review_101_step_1"].fields["output"],
+            "sub-workflow impl logs"
+        );
+
+        assert_eq!(
+            mapped.step_contexts["workflow_step_2"].blackboard_key,
+            "create_pull_request_1"
+        );
+        assert_eq!(
+            mapped.step_contexts["review_101_step_0"].blackboard_key,
+            "code_review_event_1"
+        );
+        assert_eq!(
+            mapped.step_contexts["review_101_step_0"].fields["output"],
+            "Review by @alice"
+        );
+        assert_eq!(
+            mapped.step_contexts["conflict_1_step_0"].fields["target_branch"],
+            "main"
+        );
+        assert_eq!(
+            mapped.step_contexts["merged_1_step_0"].fields["pr_title"],
+            "Add Context tab"
+        );
+        assert_eq!(
+            mapped.step_contexts["manual_1_step_0"].fields["prompt"],
+            "Address nits"
+        );
+        assert_eq!(
+            mapped.step_contexts["action_failure_1_step_0"].fields["workflow"],
+            "CI"
+        );
+        assert_eq!(
+            mapped.step_contexts["failure_workflow_step_3_step_0"].fields["output"],
+            "Script exited with 1"
+        );
+    }
+
+    #[test]
+    fn map_task_steps_to_blackboard_prefers_latest_matching_output_after_retries() {
+        let mut bb = Blackboard::default();
+        bb.record_step_output("Run", "run1-first").unwrap();
+        bb.record_step_output("Run", "run2-first").unwrap();
+        bb.record_step_output("Run", "run2-retried").unwrap();
+
+        let steps = vec![
+            make_step(
+                1,
+                "workflow_step_1",
+                "script",
+                "Run",
+                "completed",
+                "run1-first",
+                Some("2026-12-20T10:01:00Z"),
+            ),
+            make_step(
+                2,
+                "workflow_step_2",
+                "script",
+                "Run",
+                "completed",
+                "run2-retried",
+                Some("2026-12-20T10:03:00Z"),
+            ),
+        ];
+
+        let contexts = map_task_steps_to_blackboard(&bb, &steps);
+        assert_eq!(contexts["workflow_step_1"].blackboard_key, "run_1");
+        assert_eq!(contexts["workflow_step_1"].fields["output"], "run1-first");
+        assert_eq!(contexts["workflow_step_2"].blackboard_key, "run_3");
+        assert_eq!(contexts["workflow_step_2"].fields["output"], "run2-retried");
+    }
+
+    #[test]
+    fn map_task_steps_to_blackboard_does_not_let_event_steps_collide_with_regular_step_titles() {
+        let mut bb = Blackboard::default();
+        bb.record_manual_event("Address review nits").unwrap();
+        bb.record_step_output("Manual Sub-Workflow", "script output")
+            .unwrap();
+
+        let steps = vec![
+            make_step(
+                1,
+                "manual_1_step_0",
+                workflow_spec::STEP_TYPE_PR_MANUAL,
+                "Manual Sub-Workflow",
+                "completed",
+                "Address review nits",
+                Some("2026-12-20T10:01:00Z"),
+            ),
+            make_step(
+                2,
+                "manual_1_step_1",
+                "script",
+                "Manual Sub-Workflow",
+                "completed",
+                "script output",
+                Some("2026-12-20T10:02:00Z"),
+            ),
+        ];
+
+        let contexts = map_task_steps_to_blackboard(&bb, &steps);
+        assert_eq!(contexts["manual_1_step_0"].blackboard_key, "manual_event_1");
+        assert_eq!(
+            contexts["manual_1_step_0"].fields["prompt"],
+            "Address review nits"
+        );
+        assert_eq!(
+            contexts["manual_1_step_1"].blackboard_key,
+            "manual_sub_workflow_1"
+        );
+        assert_eq!(
+            contexts["manual_1_step_1"].fields["output"],
+            "script output"
+        );
+    }
+
+    #[test]
+    fn build_task_blackboard_from_json_returns_none_for_malformed_json() {
+        assert!(build_task_blackboard_from_json("{not valid json", &[]).is_none());
+        assert!(build_task_blackboard_from_json("", &[]).is_none());
     }
 }
