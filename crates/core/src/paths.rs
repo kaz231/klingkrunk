@@ -3,6 +3,7 @@ use std::path::{Component, Path, PathBuf};
 
 pub const APP_DIR_NAME: &str = ".sfapp";
 pub const HOME_DIR_ENV: &str = "KLINGKRUNK_HOME_DIR";
+pub const DATA_DIR_ENV: &str = "KLINGKRUNK_DATA_DIR";
 
 /// Rejection reasons for relative path validation in [`relative_path_segments`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

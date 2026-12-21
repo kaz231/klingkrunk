@@ -1,11 +1,10 @@
+pub use klingkrunk_core::paths::DATA_DIR_ENV;
 use klingkrunk_core::paths::{
     HOME_DIR_ENV, app_dir_from_home, resolve_dir_with, resolve_home_dir_with,
 };
 use std::ffi::OsStr;
 use std::path::PathBuf;
 use tauri::Manager;
-
-pub const DATA_DIR_ENV: &str = "KLINGKRUNK_DATA_DIR";
 
 /// Resolves the user's home directory, preferring `KLINGKRUNK_HOME_DIR` when set,
 /// or falling back to Tauri's home directory resolver.

@@ -1,0 +1,418 @@
+#![cfg(unix)]
+
+use klingkrunk_core::db::{DbState, configure_connection, init_schema};
+use klingkrunk_core::domains::projects::add_project;
+use klingkrunk_core::domains::workflows::STEP_TYPE_SCRIPT;
+use klingkrunk_core::local_ipc::{
+    DefaultHostApprovalPolicy, DenyAllApprovalGate, HostScopePolicy, LocalIpcConfig,
+    LocalIpcServer, LocalIpcStore, SecondaryApprovalDecision, SecondaryApprovalGate,
+    SecondaryApprovalPrompt, SqliteLocalIpcStore,
+};
+use klingkrunk_mcp_server::config::DataDirPath;
+use klingkrunk_mcp_server::ipc_client::LocalIpcClient;
+use klingkrunk_mcp_server::protocol::{JsonRpcResponse, MCP_PROTOCOL_VERSION};
+use klingkrunk_mcp_server::server::McpServer;
+use rusqlite::Connection;
+use serde_json::{Value, json};
+use std::fs;
+use std::io::{BufRead, BufReader, Write};
+use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex};
+use tempfile::tempdir;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader as TokioBufReader};
+
+struct RecordingApprovalGate {
+    prompts: Mutex<Vec<SecondaryApprovalPrompt>>,
+    allow: bool,
+}
+
+impl RecordingApprovalGate {
+    fn allow() -> Self {
+        Self {
+            prompts: Mutex::new(Vec::new()),
+            allow: true,
+        }
+    }
+}
+
+impl SecondaryApprovalGate for RecordingApprovalGate {
+    fn request_approval(
+        &self,
+        prompt: &SecondaryApprovalPrompt,
+    ) -> Result<SecondaryApprovalDecision, String> {
+        self.prompts.lock().unwrap().push(prompt.clone());
+        if self.allow {
+            Ok(SecondaryApprovalDecision::Allow)
+        } else {
+            Ok(SecondaryApprovalDecision::Deny {
+                reason: Some("Denied in integration test".to_string()),
+            })
+        }
+    }
+}
+
+fn setup_test_db_store(
+    data_dir: &std::path::Path,
+    project_dir: &std::path::Path,
+) -> (Arc<dyn LocalIpcStore>, i64) {
+    let conn = Connection::open(data_dir.join("klingkrunk.db")).unwrap();
+    configure_connection(&conn).unwrap();
+    init_schema(&conn).unwrap();
+    let project = add_project(&conn, project_dir.to_str().unwrap()).unwrap();
+    let store: Arc<dyn LocalIpcStore> =
+        Arc::new(SqliteLocalIpcStore::new(Arc::new(DbState::new(conn))));
+    (store, project.id)
+}
+
+fn send_stdio_json(
+    stdin: &mut impl Write,
+    stdout: &mut impl BufRead,
+    message: &Value,
+) -> JsonRpcResponse {
+    let mut line = serde_json::to_string(message).unwrap();
+    line.push('\n');
+    stdin.write_all(line.as_bytes()).unwrap();
+    stdin.flush().unwrap();
+
+    let mut resp_line = String::new();
+    let bytes = stdout.read_line(&mut resp_line).unwrap();
+    assert!(bytes > 0, "expected JSON-RPC response on stdout");
+    serde_json::from_str(resp_line.trim()).unwrap()
+}
+
+fn send_stdio_notification(stdin: &mut impl Write, message: &Value) {
+    let mut line = serde_json::to_string(message).unwrap();
+    line.push('\n');
+    stdin.write_all(line.as_bytes()).unwrap();
+    stdin.flush().unwrap();
+}
+
+#[test]
+fn cli_help_and_version_exit_cleanly() {
+    let exe = env!("CARGO_BIN_EXE_klingkrunk-mcp");
+
+    let help = Command::new(exe).arg("--help").output().unwrap();
+    assert!(help.status.success());
+    assert!(String::from_utf8_lossy(&help.stdout).contains("USAGE:"));
+
+    let version = Command::new(exe).arg("--version").output().unwrap();
+    assert!(version.status.success());
+    assert!(String::from_utf8_lossy(&version.stdout).contains("klingkrunk-mcp"));
+
+    let bad = Command::new(exe).arg("--unknown-flag").output().unwrap();
+    assert_eq!(bad.status.code(), Some(2));
+}
+
+#[test]
+fn binary_serves_mcp_stdio_against_live_local_ipc_server() {
+    let dir = tempdir().unwrap();
+    let data_dir = dir.path().join("data");
+    let workspace_root = dir.path().join("workspace");
+    let project_dir = workspace_root.join("app");
+    fs::create_dir_all(&data_dir).unwrap();
+    fs::create_dir_all(&project_dir).unwrap();
+
+    let (store, project_id) = setup_test_db_store(&data_dir, &project_dir);
+    let gate = Arc::new(RecordingApprovalGate::allow());
+    let config = LocalIpcConfig::new(data_dir.clone())
+        .with_scope_policy(HostScopePolicy::default().with_allowed_project_roots([workspace_root]));
+
+    let server = LocalIpcServer::start(
+        config,
+        store,
+        Arc::new(DefaultHostApprovalPolicy::default()),
+        gate.clone(),
+    )
+    .unwrap();
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_klingkrunk-mcp"))
+        .arg("--data-dir")
+        .arg(&data_dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+
+    let mut child_stdin = child.stdin.take().unwrap();
+    let mut child_stdout = BufReader::new(child.stdout.take().unwrap());
+
+    let init_resp = send_stdio_json(
+        &mut child_stdin,
+        &mut child_stdout,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": MCP_PROTOCOL_VERSION,
+                "capabilities": {},
+                "clientInfo": { "name": "e2e-stdio-client", "version": "0.1.0" }
+            }
+        }),
+    );
+    assert_eq!(
+        init_resp.result.unwrap()["protocolVersion"],
+        MCP_PROTOCOL_VERSION
+    );
+
+    send_stdio_notification(
+        &mut child_stdin,
+        &json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/initialized"
+        }),
+    );
+
+    let list_tools_resp = send_stdio_json(
+        &mut child_stdin,
+        &mut child_stdout,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/list"
+        }),
+    );
+    assert_eq!(
+        list_tools_resp.result.unwrap()["tools"]
+            .as_array()
+            .unwrap()
+            .len(),
+        5
+    );
+
+    let list_projects_resp = send_stdio_json(
+        &mut child_stdin,
+        &mut child_stdout,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": { "name": "list_projects", "arguments": {} }
+        }),
+    );
+    let projects_res = list_projects_resp.result.unwrap();
+    assert_eq!(
+        projects_res["isError"], false,
+        "projects_res={projects_res}"
+    );
+    assert_eq!(
+        projects_res["structuredContent"]["projects"][0]["id"],
+        project_id
+    );
+
+    let get_project_resp = send_stdio_json(
+        &mut child_stdin,
+        &mut child_stdout,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": { "name": "get_project", "arguments": { "project_id": project_id } }
+        }),
+    );
+    assert_eq!(
+        get_project_resp.result.unwrap()["structuredContent"]["project"]["id"],
+        project_id
+    );
+
+    let create_wf_resp = send_stdio_json(
+        &mut child_stdin,
+        &mut child_stdout,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 5,
+            "method": "tools/call",
+            "params": {
+                "name": "create_workflow",
+                "arguments": {
+                    "project_id": project_id,
+                    "name": "MCP CI",
+                    "is_default": false,
+                    "branch_template": "feat/{key}",
+                    "base_branch": "main",
+                    "steps": [
+                        {
+                            "step_type": STEP_TYPE_SCRIPT,
+                            "command": "cargo test"
+                        }
+                    ]
+                }
+            }
+        }),
+    );
+    let created = create_wf_resp.result.unwrap();
+    assert_eq!(created["isError"], false);
+    let workflow_id = created["structuredContent"]["workflow"]["id"]
+        .as_i64()
+        .unwrap();
+    assert_eq!(gate.prompts.lock().unwrap().len(), 1);
+    assert_eq!(
+        gate.prompts.lock().unwrap()[0].client_name.as_deref(),
+        Some("mcp-server")
+    );
+
+    let update_wf_resp = send_stdio_json(
+        &mut child_stdin,
+        &mut child_stdout,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 6,
+            "method": "tools/call",
+            "params": {
+                "name": "update_workflow",
+                "arguments": {
+                    "workflow_id": workflow_id,
+                    "name": "MCP CI v2",
+                    "is_default": true,
+                    "branch_template": "feat/{key}",
+                    "steps": [
+                        {
+                            "step_type": STEP_TYPE_SCRIPT,
+                            "label": "Test suite",
+                            "command": "cargo test --workspace"
+                        }
+                    ]
+                }
+            }
+        }),
+    );
+    let updated = update_wf_resp.result.unwrap();
+    assert_eq!(updated["isError"], false);
+    assert_eq!(
+        updated["structuredContent"]["workflow"]["name"],
+        "MCP CI v2"
+    );
+
+    let list_wf_resp = send_stdio_json(
+        &mut child_stdin,
+        &mut child_stdout,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 7,
+            "method": "tools/call",
+            "params": { "name": "list_workflows", "arguments": { "project_id": project_id } }
+        }),
+    );
+    let listed = list_wf_resp.result.unwrap();
+    assert_eq!(listed["isError"], false);
+    assert_eq!(
+        listed["structuredContent"]["workflows"][0]["name"],
+        "MCP CI v2"
+    );
+
+    // Closing stdin ends the MCP stdio server cleanly.
+    drop(child_stdin);
+    let output = child.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    server.shutdown();
+}
+
+#[test]
+fn mcp_server_propagates_fail_closed_denial_and_recovers_after_host_restart() {
+    let dir = tempdir().unwrap();
+    let data_dir = dir.path().join("data");
+    let project_dir = dir.path().join("repo");
+    fs::create_dir_all(&data_dir).unwrap();
+    fs::create_dir_all(&project_dir).unwrap();
+
+    let (store, project_id) = setup_test_db_store(&data_dir, &project_dir);
+    let server_v1 = LocalIpcServer::start(
+        LocalIpcConfig::new(data_dir.clone()),
+        Arc::clone(&store),
+        Arc::new(DefaultHostApprovalPolicy::default()),
+        Arc::new(DenyAllApprovalGate),
+    )
+    .unwrap();
+
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+
+    let validated_data_dir =
+        DataDirPath::try_from_path_buf(data_dir.clone()).expect("valid temp data dir");
+    let ipc_client = Arc::new(LocalIpcClient::new(validated_data_dir));
+    let mut mcp = McpServer::new(ipc_client);
+
+    let (mut client_write, server_read) = tokio::io::duplex(8192);
+    let (server_write, client_read) = tokio::io::duplex(8192);
+    let task = rt.spawn(async move {
+        let mut reader = TokioBufReader::new(server_read);
+        let mut writer = server_write;
+        mcp.serve_stdio(&mut reader, &mut writer).await.unwrap();
+    });
+    let mut lines = TokioBufReader::new(client_read).lines();
+
+    rt.block_on(async {
+        client_write
+            .write_all(
+                format!(
+                    "{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{{\"protocolVersion\":\"{MCP_PROTOCOL_VERSION}\",\"capabilities\":{{}}}}}}\n"
+                )
+                .as_bytes(),
+            )
+            .await
+            .unwrap();
+        let _init: JsonRpcResponse =
+            serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+
+        // Denied privileged action returns tool-level error (`isError: true`).
+        client_write
+            .write_all(
+                format!(
+                    "{{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{{\"name\":\"create_workflow\",\"arguments\":{{\"project_id\":{project_id},\"name\":\"Blocked\",\"branch_template\":\"feat/{{key}}\",\"steps\":[{{\"step_type\":\"script\",\"command\":\"echo hi\"}}]}}}}}}\n"
+                )
+                .as_bytes(),
+            )
+            .await
+            .unwrap();
+        let denied: JsonRpcResponse =
+            serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+        let denied_res = denied.result.unwrap();
+        assert_eq!(denied_res["isError"], true, "denied_res={denied_res}");
+        assert!(
+            denied_res["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("ApprovalRequired"),
+            "denied_res={denied_res}"
+        );
+    });
+
+    // Simulate desktop host restart with fresh socket + session token.
+    server_v1.shutdown();
+    let server_v2 = LocalIpcServer::start(
+        LocalIpcConfig::new(data_dir.clone()),
+        store,
+        Arc::new(DefaultHostApprovalPolicy::default()),
+        Arc::new(DenyAllApprovalGate),
+    )
+    .unwrap();
+
+    rt.block_on(async {
+        client_write
+            .write_all(
+                b"{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"list_projects\",\"arguments\":{}}}\n",
+            )
+            .await
+            .unwrap();
+        let recovered: JsonRpcResponse =
+            serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+        let recovered_res = recovered.result.unwrap();
+        assert_eq!(recovered_res["isError"], false, "recovered_res={recovered_res}");
+        assert_eq!(
+            recovered_res["structuredContent"]["projects"][0]["id"],
+            project_id
+        );
+
+        drop(client_write);
+        task.await.unwrap();
+    });
+
+    server_v2.shutdown();
+}
