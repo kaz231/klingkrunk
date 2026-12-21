@@ -10,6 +10,10 @@
   } from "../timeline.js";
   import { TIMELINE_HANDLE } from "../timelineGraph.js";
   import { getTimelineFlowContext } from "./timelineFlowContext.js";
+  import {
+    handleTimelineNodeKeydown,
+    TIMELINE_SELECTED_NODE_CLASSES,
+  } from "./timelineNodeSelection.js";
 
   let { data } = $props();
 
@@ -111,18 +115,14 @@
   <div
     role="button"
     tabindex="0"
+    aria-pressed={isReviewSelected}
     data-testid="timeline-review-step"
     data-step-key={reviewStep.step_key}
     onclick={() => ctx.onSelectStep?.(reviewStep)}
-    onkeydown={(e) => {
-      if (e.target !== e.currentTarget) return;
-      if (e.key === "Enter" || e.key === " ") {
-        e.preventDefault();
-        ctx.onSelectStep?.(reviewStep);
-      }
-    }}
-    class="group flex w-full cursor-pointer flex-col justify-between rounded-ui-xl border p-ui-3 text-left transition focus-visible:ring-2 focus-visible:ring-accent-info focus-visible:outline-none {isReviewSelected
-      ? 'border-accent-info-hover/70 bg-surface-base/95 ring-1 ring-accent-info-hover/30'
+    onkeydown={(e) =>
+      handleTimelineNodeKeydown(e, () => ctx.onSelectStep?.(reviewStep))}
+    class="flex w-full cursor-pointer flex-col justify-between rounded-ui-xl border p-ui-3 text-left transition focus-visible:ring-2 focus-visible:ring-accent-info focus-visible:outline-none {isReviewSelected
+      ? TIMELINE_SELECTED_NODE_CLASSES
       : isRequestChanges
         ? 'border-status-warning-border bg-status-warning/5 hover:border-status-warning-hover/60 hover:bg-status-warning-subtle'
         : 'border-accent-border bg-accent-primary/5 hover:border-accent-hover/60 hover:bg-accent-primary/10'}"
@@ -155,10 +155,8 @@
       </p>
     </div>
 
-    <div
-      class="mt-ui-2-5 flex items-center justify-between gap-ui-2 text-caption text-text-muted"
-    >
-      {#if reviewConfig?.submitted_at}
+    {#if reviewConfig?.submitted_at}
+      <div class="mt-ui-2-5 flex items-center text-caption text-text-muted">
         <time
           datetime={reviewConfig.submitted_at}
           title={formatExactDate(reviewConfig.submitted_at)}
@@ -166,14 +164,7 @@
         >
           {formatRelativeTime(reviewConfig.submitted_at, ctx.now)}
         </time>
-      {:else}
-        <span></span>
-      {/if}
-      <span
-        class="shrink-0 font-medium text-accent-info-text opacity-85 transition group-hover:opacity-100"
-      >
-        {isReviewSelected ? "Viewing review" : "View review →"}
-      </span>
-    </div>
+      </div>
+    {/if}
   </div>
 </div>

@@ -16,6 +16,10 @@
   } from "../stepStatus.js";
   import { TIMELINE_HANDLE } from "../timelineGraph.js";
   import { getTimelineFlowContext } from "./timelineFlowContext.js";
+  import {
+    handleTimelineNodeKeydown,
+    TIMELINE_SELECTED_NODE_CLASSES,
+  } from "./timelineNodeSelection.js";
 
   let { data } = $props();
 
@@ -40,16 +44,12 @@
   <div
     role="button"
     tabindex="0"
+    aria-pressed={isSelected}
     onclick={() => ctx.onSelectStep?.(issueUpdateStep)}
-    onkeydown={(e) => {
-      if (e.target !== e.currentTarget) return;
-      if (e.key === "Enter" || e.key === " ") {
-        e.preventDefault();
-        ctx.onSelectStep?.(issueUpdateStep);
-      }
-    }}
-    class="group/issue flex w-full cursor-pointer flex-wrap items-center justify-between gap-ui-2 rounded-ui-lg border px-ui-3-5 py-ui-2-5 text-left transition focus-visible:ring-2 focus-visible:ring-accent-hover focus-visible:outline-none {isSelected
-      ? 'border-accent-hover/60 bg-surface-base/90 ring-1 ring-accent-hover/30'
+    onkeydown={(e) =>
+      handleTimelineNodeKeydown(e, () => ctx.onSelectStep?.(issueUpdateStep))}
+    class="flex w-full cursor-pointer flex-wrap items-center justify-between gap-ui-2 rounded-ui-lg border px-ui-3-5 py-ui-2-5 text-left transition focus-visible:ring-2 focus-visible:ring-accent-hover focus-visible:outline-none {isSelected
+      ? TIMELINE_SELECTED_NODE_CLASSES
       : 'border-border-default bg-surface-subtle hover:border-accent-hover/45 hover:bg-surface-base/80'}"
   >
     <div class="flex min-w-0 items-center gap-ui-2">
@@ -76,8 +76,8 @@
       </Badge>
     </div>
 
-    <div class="flex shrink-0 items-center gap-ui-2">
-      {#if issueUpdateStep.status !== STEP_STATUS.IN_PROGRESS && ctx.onRetryIssueUpdate}
+    {#if issueUpdateStep.status !== STEP_STATUS.IN_PROGRESS && ctx.onRetryIssueUpdate}
+      <div class="flex shrink-0 items-center gap-ui-2">
         <Button
           variant={isRetryableFailureStatus(issueUpdateStep.status)
             ? BUTTON_VARIANT.DANGER
@@ -91,13 +91,8 @@
         >
           Retry
         </Button>
-      {/if}
-      <span
-        class="text-caption font-medium text-accent-hover opacity-80 transition group-hover/issue:opacity-100"
-      >
-        {isSelected ? "Viewing details" : "View details →"}
-      </span>
-    </div>
+      </div>
+    {/if}
 
     {#if isInterrupted && issueUpdateStep.subtitle}
       <p

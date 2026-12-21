@@ -79,12 +79,13 @@ describe("TimelineStepCard PR step UX", () => {
     const onResumeSession = vi.fn();
     const onRefreshPr = vi.fn();
 
-    const { container } = render(TaskTimeline, {
+    const { container, rerender } = render(TaskTimeline, {
       props: {
         task: baseTask,
         steps: sampleSteps,
         telemetryByStep: sampleTelemetry,
         prDetails: samplePrDetails,
+        selectedStepKey: null,
         onSelectStep,
         onReviewStep,
         onResumeSession,
@@ -103,7 +104,7 @@ describe("TimelineStepCard PR step UX", () => {
         "Create PR (Draft -> master, Claude Code)",
       ),
     ).toBeNull();
-    expect(within(prStepCard).queryByText(/View logs/i)).toBeNull();
+    expect(within(prStepCard).queryByText(/View(ing)? logs/i)).toBeNull();
     expect(
       within(prStepCard).queryByRole("button", { name: "Review" }),
     ).toBeNull();
@@ -145,21 +146,54 @@ describe("TimelineStepCard PR step UX", () => {
     expect(onSelectStep).toHaveBeenCalledTimes(1);
     expect(onSelectStep).toHaveBeenCalledWith(sampleSteps[1]);
 
-    // Completed ai_agent step hides Review while keeping subtitle, View logs, and Claude icon button
+    // Completed ai_agent step hides Review and View/Viewing logs while tracking selection with aria-pressed
     const aiStepCard = container.querySelector(
       '[data-testid="timeline-step"][data-step-key="workflow_step_1"]',
+    );
+    const aiStepButton = aiStepCard.querySelector(
+      '[role="button"][tabindex="0"]',
+    );
+    expect(aiStepButton).toBeTruthy();
+    expect(aiStepButton.getAttribute("aria-pressed")).toBe("false");
+    expect(aiStepButton.classList.contains("ring-2")).toBe(false);
+    expect(aiStepButton.classList.contains("border-accent-primary")).toBe(
+      false,
     );
     expect(
       within(aiStepCard).queryByRole("button", { name: "Review" }),
     ).toBeNull();
     expect(within(aiStepCard).getByText("Claude Code (sonnet)")).toBeTruthy();
-    expect(within(aiStepCard).getByText("View logs →")).toBeTruthy();
+    expect(within(aiStepCard).queryByText(/View(ing)? logs/i)).toBeNull();
     expect(
       within(aiStepCard).getByRole("button", { name: "Claude Session" }),
     ).toBeTruthy();
     expect(
       screen.getAllByRole("button", { name: "Claude Session" }),
     ).toHaveLength(2);
+
+    await rerender({
+      task: baseTask,
+      steps: sampleSteps,
+      telemetryByStep: sampleTelemetry,
+      prDetails: samplePrDetails,
+      selectedStepKey: "workflow_step_1",
+      onSelectStep,
+      onReviewStep,
+      onResumeSession,
+      onRefreshPr,
+    });
+
+    expect(aiStepButton.getAttribute("aria-pressed")).toBe("true");
+    expect(aiStepButton.classList.contains("border-accent-primary")).toBe(true);
+    expect(aiStepButton.classList.contains("ring-2")).toBe(true);
+    expect(aiStepButton.classList.contains("ring-accent-primary/40")).toBe(
+      true,
+    );
+    expect(within(aiStepCard).queryByText(/View(ing)? logs/i)).toBeNull();
+    const prStepButton = prStepCard.querySelector(
+      '[role="button"][tabindex="0"]',
+    );
+    expect(prStepButton.getAttribute("aria-pressed")).toBe("false");
   });
 
   it("renders Review button on completed commit_push steps and approval Review button on steps with pending approvals", async () => {

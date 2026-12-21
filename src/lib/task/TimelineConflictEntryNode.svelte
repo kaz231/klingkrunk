@@ -5,6 +5,10 @@
   import { formatCostUsd } from "../format.js";
   import { TIMELINE_HANDLE } from "../timelineGraph.js";
   import { getTimelineFlowContext } from "./timelineFlowContext.js";
+  import {
+    handleTimelineNodeKeydown,
+    TIMELINE_SELECTED_NODE_CLASSES,
+  } from "./timelineNodeSelection.js";
 
   let { data } = $props();
 
@@ -112,18 +116,14 @@
   <div
     role="button"
     tabindex="0"
+    aria-pressed={isConflictSelected}
     data-testid="timeline-conflict-entry-step"
     data-step-key={conflictStep.step_key}
     onclick={() => ctx.onSelectStep?.(conflictStep)}
-    onkeydown={(e) => {
-      if (e.target !== e.currentTarget) return;
-      if (e.key === "Enter" || e.key === " ") {
-        e.preventDefault();
-        ctx.onSelectStep?.(conflictStep);
-      }
-    }}
-    class="group flex w-full cursor-pointer flex-col justify-between rounded-ui-xl border p-ui-3 text-left transition focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:outline-none {isConflictSelected
-      ? 'border-status-warning-hover/80 bg-surface-base/95 ring-1 ring-status-warning-hover/35'
+    onkeydown={(e) =>
+      handleTimelineNodeKeydown(e, () => ctx.onSelectStep?.(conflictStep))}
+    class="flex w-full cursor-pointer flex-col justify-between rounded-ui-xl border p-ui-3 text-left transition focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:outline-none {isConflictSelected
+      ? TIMELINE_SELECTED_NODE_CLASSES
       : 'border-status-warning-border bg-status-warning-subtle hover:border-status-warning-hover/70 hover:bg-surface-base/80'}"
   >
     <div>
@@ -155,10 +155,8 @@
       </p>
     </div>
 
-    <div
-      class="mt-ui-2 flex items-center justify-between gap-ui-2 text-caption text-text-muted"
-    >
-      {#if detectedAt}
+    {#if detectedAt}
+      <div class="mt-ui-2 flex items-center text-caption text-text-muted">
         <time
           datetime={detectedAt}
           title={formatExactDate(detectedAt)}
@@ -166,14 +164,7 @@
         >
           {formatRelativeTime(detectedAt, ctx.now)}
         </time>
-      {:else}
-        <span></span>
-      {/if}
-      <span
-        class="shrink-0 font-medium text-status-warning-text opacity-85 transition group-hover:opacity-100"
-      >
-        {isConflictSelected ? "Viewing details" : "View details →"}
-      </span>
-    </div>
+      </div>
+    {/if}
   </div>
 </div>

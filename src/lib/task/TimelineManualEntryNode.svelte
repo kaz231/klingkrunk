@@ -5,6 +5,10 @@
   import { formatCostUsd } from "../format.js";
   import { TIMELINE_HANDLE } from "../timelineGraph.js";
   import { getTimelineFlowContext } from "./timelineFlowContext.js";
+  import {
+    handleTimelineNodeKeydown,
+    TIMELINE_SELECTED_NODE_CLASSES,
+  } from "./timelineNodeSelection.js";
 
   let { data } = $props();
 
@@ -115,18 +119,14 @@
   <div
     role="button"
     tabindex="0"
+    aria-pressed={isSelected}
     data-testid="timeline-manual-entry-step"
     data-step-key={entryStep.step_key}
     onclick={() => ctx.onSelectStep?.(entryStep)}
-    onkeydown={(e) => {
-      if (e.target !== e.currentTarget) return;
-      if (e.key === "Enter" || e.key === " ") {
-        e.preventDefault();
-        ctx.onSelectStep?.(entryStep);
-      }
-    }}
-    class="group flex w-full cursor-pointer flex-col justify-between rounded-ui-xl border p-ui-3 text-left transition focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:outline-none {isSelected
-      ? 'border-accent-hover/70 bg-surface-base/95 ring-1 ring-accent-hover/30'
+    onkeydown={(e) =>
+      handleTimelineNodeKeydown(e, () => ctx.onSelectStep?.(entryStep))}
+    class="flex w-full cursor-pointer flex-col justify-between rounded-ui-xl border p-ui-3 text-left transition focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:outline-none {isSelected
+      ? TIMELINE_SELECTED_NODE_CLASSES
       : 'border-accent-border bg-accent-subtle hover:border-accent-hover/60 hover:bg-accent-primary/10'}"
   >
     <div>
@@ -149,10 +149,8 @@
       {/if}
     </div>
 
-    <div
-      class="mt-ui-2-5 flex items-center justify-between gap-ui-2 text-caption text-text-muted"
-    >
-      {#if triggeredAt}
+    {#if triggeredAt}
+      <div class="mt-ui-2-5 flex items-center text-caption text-text-muted">
         <time
           datetime={triggeredAt}
           title={formatExactDate(triggeredAt)}
@@ -160,14 +158,7 @@
         >
           {formatRelativeTime(triggeredAt, ctx.now)}
         </time>
-      {:else}
-        <span></span>
-      {/if}
-      <span
-        class="shrink-0 font-medium text-accent-hover opacity-85 transition group-hover:opacity-100"
-      >
-        {isSelected ? "Viewing prompt" : "View prompt →"}
-      </span>
-    </div>
+      </div>
+    {/if}
   </div>
 </div>

@@ -6,6 +6,10 @@
   import { ACTION_FAILURE_STATUS } from "../timeline.js";
   import { TIMELINE_HANDLE } from "../timelineGraph.js";
   import { getTimelineFlowContext } from "./timelineFlowContext.js";
+  import {
+    handleTimelineNodeKeydown,
+    TIMELINE_SELECTED_NODE_CLASSES,
+  } from "./timelineNodeSelection.js";
 
   let { data } = $props();
 
@@ -111,18 +115,14 @@
   <div
     role="button"
     tabindex="0"
+    aria-pressed={isSelected}
     data-testid="timeline-action-failure-entry-step"
     data-step-key={actionStep.step_key}
     onclick={() => ctx.onSelectStep?.(actionStep)}
-    onkeydown={(e) => {
-      if (e.target !== e.currentTarget) return;
-      if (e.key === "Enter" || e.key === " ") {
-        e.preventDefault();
-        ctx.onSelectStep?.(actionStep);
-      }
-    }}
-    class="group flex w-full cursor-pointer flex-col justify-between rounded-ui-xl border p-ui-3 text-left transition focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:outline-none {isSelected
-      ? 'border-status-danger-hover/80 bg-surface-base/95 ring-1 ring-status-danger-hover/35'
+    onkeydown={(e) =>
+      handleTimelineNodeKeydown(e, () => ctx.onSelectStep?.(actionStep))}
+    class="flex w-full cursor-pointer flex-col justify-between rounded-ui-xl border p-ui-3 text-left transition focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:outline-none {isSelected
+      ? TIMELINE_SELECTED_NODE_CLASSES
       : 'border-status-danger-border bg-status-danger-subtle hover:border-status-danger-hover/70 hover:bg-surface-base/80'}"
   >
     <div>
@@ -146,10 +146,8 @@
       {/if}
     </div>
 
-    <div
-      class="mt-ui-2 flex items-center justify-between gap-ui-2 text-caption text-text-muted"
-    >
-      {#if completedAt}
+    {#if completedAt}
+      <div class="mt-ui-2 flex items-center text-caption text-text-muted">
         <time
           datetime={completedAt}
           title={formatExactDate(completedAt)}
@@ -157,14 +155,7 @@
         >
           {formatRelativeTime(completedAt, ctx.now)}
         </time>
-      {:else}
-        <span></span>
-      {/if}
-      <span
-        class="shrink-0 font-medium text-status-danger-text opacity-85 transition group-hover:opacity-100"
-      >
-        {isSelected ? "Viewing details" : "View details →"}
-      </span>
-    </div>
+      </div>
+    {/if}
   </div>
 </div>

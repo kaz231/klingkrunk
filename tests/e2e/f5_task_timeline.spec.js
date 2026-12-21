@@ -406,7 +406,9 @@ test.describe("Tier 1 — F5 Task Execution Timeline Core Flows", () => {
     await app.page.keyboard.press("Enter");
 
     await expect(app.drawer.logs.root).toBeVisible();
-    await expect(step1Card).toContainText("Viewing logs");
+    await expect(step1Card).toHaveAttribute("aria-pressed", "true");
+    await expect(step1Card).not.toContainText(/View(ing)? logs/);
+    await expect(step1Card).toHaveCSS("border-top-color", "rgb(14, 165, 233)");
     await expect(app.drawer.logs.output).toContainText("Updated auth.js");
 
     // Keyboard Enter on nested Review button of commit_push step opens Diff Review without switching back to logs
@@ -421,10 +423,13 @@ test.describe("Tier 1 — F5 Task Execution Timeline Core Flows", () => {
 
     // Space on Worktree created card switches back to logs
     const worktreeCard = app.timeline.stepCard("Worktree created");
+    await expect(worktreeCard).toHaveAttribute("aria-pressed", "false");
     await worktreeCard.focus();
     await app.page.keyboard.press("Space");
     await expect(app.drawer.logs.root).toBeVisible();
-    await expect(worktreeCard).toContainText("Viewing logs");
+    await expect(worktreeCard).toHaveAttribute("aria-pressed", "true");
+    await expect(step1Card).toHaveAttribute("aria-pressed", "false");
+    await expect(worktreeCard).not.toContainText(/View(ing)? logs/);
   });
 
   test("T1.4 Failed workflow step 'Retry from here' and legacy project_setup 'Re-run'", async ({

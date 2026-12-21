@@ -16,10 +16,14 @@ test.describe("Tier 1 — F6 Right Sidebar Drawer Core Flows", () => {
   }) => {
     await app.boot(createPopulatedSeed());
 
+    const step1Card = app.timeline.stepCard("Implement ticket");
+    await expect(step1Card).toHaveAttribute("aria-pressed", "false");
     await app.timeline.openStepLogs("Implement ticket");
 
     const drawer = app.drawer.logs;
     await expect(drawer.root).toBeVisible();
+    await expect(step1Card).toHaveAttribute("aria-pressed", "true");
+    await expect(step1Card).not.toContainText(/View(ing)? logs/);
     await expect(drawer.root).toContainText("Implement ticket");
     await expect(drawer.root).toContainText("Completed");
     await expect(drawer.output).toContainText("Analyzing repository...");
@@ -32,7 +36,12 @@ test.describe("Tier 1 — F6 Right Sidebar Drawer Core Flows", () => {
     await expect(drawer.output).toContainText("Live appended log line");
 
     // Select Slack sidekick card
+    const slackCard = app.timeline.stepCard("Slack notification");
+    await expect(slackCard).toHaveAttribute("aria-pressed", "false");
     await app.timeline.openStepLogs("Slack notification");
+    await expect(slackCard).toHaveAttribute("aria-pressed", "true");
+    await expect(step1Card).toHaveAttribute("aria-pressed", "false");
+    await expect(slackCard).not.toContainText(/View(ing)? message/);
     await expect(drawer.root).toContainText("Workspace: Acme Eng");
     await expect(drawer.root).toContainText("Channel: C0123456789");
     await expect(drawer.root).toContainText("Sent Message");
@@ -1281,6 +1290,10 @@ test.describe("Tier 2 — F6 Right Sidebar Boundary & Error Cases", () => {
 
     // 2. Parent step node -> Context tab shows generated step context
     await app.timeline.openStepLogs("Implement ticket");
+    await expect(app.timeline.stepCard("Implement ticket")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
     await expect(app.drawer.agentSegmentedControl).toBeVisible();
     await app.drawer.selectContextTab();
     await expect(app.drawer.contextBlackboardKey).toContainText(
@@ -1292,6 +1305,10 @@ test.describe("Tier 2 — F6 Right Sidebar Boundary & Error Cases", () => {
 
     // 3. Sub-workflow event node -> Context tab shows event fields
     await app.timeline.openReviewBranchDetails(0);
+    await expect(app.timeline.reviewBranchStep(0)).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
     await expect(app.drawer.prReviewSegmentedControl).toBeVisible();
     await app.drawer.selectContextTab();
     await expect(app.drawer.contextBlackboardKey).toContainText(
@@ -1303,6 +1320,10 @@ test.describe("Tier 2 — F6 Right Sidebar Boundary & Error Cases", () => {
 
     // 4. Sub-workflow step node -> Context tab shows generated step context
     await app.timeline.reviewBranchSubSteps(0).first().click();
+    await expect(app.timeline.reviewBranchSubSteps(0).first()).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
     await expect(app.drawer.logsSegmentedControl).toBeVisible();
     await app.drawer.selectContextTab();
     await expect(app.drawer.contextBlackboardKey).toContainText(

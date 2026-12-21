@@ -10,6 +10,7 @@
   import { isGithubHosting } from "../issueHosting.js";
   import { TIMELINE_HANDLE } from "../timelineGraph.js";
   import { getTimelineFlowContext } from "./timelineFlowContext.js";
+  import { TIMELINE_SELECTED_NODE_CLASSES } from "./timelineNodeSelection.js";
 
   let { data } = $props();
 
@@ -53,7 +54,7 @@
     aria-pressed={isSelected}
     onclick={() => ctx.onSelectTask?.(task)}
     class="block w-full cursor-pointer rounded-ui-xl border p-ui-4 text-left transition focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:outline-none {isSelected
-      ? 'border-accent-primary bg-surface-base/95 ring-2 ring-accent-primary/40'
+      ? TIMELINE_SELECTED_NODE_CLASSES
       : 'border-border-subtle bg-surface-subtle hover:border-border-default hover:bg-surface-base/80'}"
   >
     <div class="flex min-w-0 items-center gap-ui-2">

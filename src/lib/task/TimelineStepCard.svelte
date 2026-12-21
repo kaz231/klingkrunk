@@ -52,6 +52,10 @@
   import { TIMELINE_HANDLE } from "../timelineGraph.js";
   import { formatPrStepTitle } from "./prSummaryStatus.js";
   import { getTimelineFlowContext } from "./timelineFlowContext.js";
+  import {
+    handleTimelineNodeKeydown,
+    TIMELINE_SELECTED_NODE_CLASSES,
+  } from "./timelineNodeSelection.js";
   import TimelinePrSummary from "./TimelinePrSummary.svelte";
 
   let { data } = $props();
@@ -110,16 +114,12 @@
   <div
     role="button"
     tabindex="0"
+    aria-pressed={isSelected}
     onclick={() => ctx.onSelectStep?.(step)}
-    onkeydown={(e) => {
-      if (e.target !== e.currentTarget) return;
-      if (e.key === "Enter" || e.key === " ") {
-        e.preventDefault();
-        ctx.onSelectStep?.(step);
-      }
-    }}
-    class="group w-full cursor-pointer rounded-ui-xl border p-ui-4 text-left transition focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:outline-none {isSelected
-      ? 'border-accent-primary/50 bg-surface-base/90 ring-1 ring-accent-primary/30'
+    onkeydown={(e) =>
+      handleTimelineNodeKeydown(e, () => ctx.onSelectStep?.(step))}
+    class="w-full cursor-pointer rounded-ui-xl border p-ui-4 text-left transition focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:outline-none {isSelected
+      ? TIMELINE_SELECTED_NODE_CLASSES
       : 'border-border-subtle bg-surface-subtle hover:border-border-default hover:bg-surface-base/80'}"
   >
     <div class="flex flex-wrap items-center justify-between gap-ui-2">
@@ -386,35 +386,25 @@
     {/if}
 
     {#if !isPrStep || step.status === STEP_STATUS.INTERRUPTED}
-      <div
-        class="mt-ui-2 flex items-center justify-between gap-ui-3 text-ui-xs"
+      <p
+        class="mt-ui-2 min-w-0 truncate font-ui-mono text-ui-xs {step.status ===
+        STEP_STATUS.INTERRUPTED
+          ? 'text-status-warning-text'
+          : 'text-text-muted'}"
       >
-        <p
-          class="min-w-0 truncate font-ui-mono {step.status ===
-          STEP_STATUS.INTERRUPTED
-            ? 'text-status-warning-text'
-            : 'text-text-muted'}"
-        >
-          {#if step.step_key === "worktree_created"}
-            {#if ctx.isArchived || !ctx.task?.worktree_path}
-              {step.subtitle || "Worktree removed"}
-            {:else}
-              {step.subtitle ?? ctx.task.worktree_name} · {ctx.task
-                .worktree_path}
-            {/if}
+        {#if step.step_key === "worktree_created"}
+          {#if ctx.isArchived || !ctx.task?.worktree_path}
+            {step.subtitle || "Worktree removed"}
           {:else}
-            {step.subtitle ??
-              (step.step_type === STEP_TYPE_ISSUE_UPDATE
-                ? "Issue update"
-                : "Script command")}
+            {step.subtitle ?? ctx.task.worktree_name} · {ctx.task.worktree_path}
           {/if}
-        </p>
-        <span
-          class="shrink-0 text-caption font-medium text-accent-hover opacity-80 transition group-hover:opacity-100"
-        >
-          {isSelected ? "Viewing logs" : "View logs →"}
-        </span>
-      </div>
+        {:else}
+          {step.subtitle ??
+            (step.step_type === STEP_TYPE_ISSUE_UPDATE
+              ? "Issue update"
+              : "Script command")}
+        {/if}
+      </p>
     {/if}
   </div>
 </div>
