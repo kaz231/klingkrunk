@@ -1,8 +1,8 @@
-use crate::db::DbState;
-use crate::domains::agents::{
+use klingkrunk_core::db::DbState;
+use klingkrunk_core::domains::agents::{
     self, AiAgentJobRegistry, AiAgentProgressEvent, AiAgentService, Persona, PersonaInput,
 };
-use crate::domains::issues::{
+use klingkrunk_core::domains::issues::{
     self, GeneratedIssueDraft, ISSUE_DRAFT_PROGRESS_EVENT, IssueDraftRequest,
     IssueRefinementRequest, IssueSpec, IssueSpecInput, RefinedIssueDraft,
 };

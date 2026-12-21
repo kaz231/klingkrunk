@@ -369,10 +369,12 @@ pub use engine::{
     reconstruct_retry_workflow_steps,
 };
 #[allow(unused_imports)]
-pub(crate) use engine::{
-    PreparedSlackNotification, StepLogFlushFn, retry_workflow_steps_tx,
-    sqlite_finish_task_step_with_pending_log, sqlite_record_claude_oneshot_telemetry,
-    sqlite_record_step_telemetry_and_diff, start_workflow_steps_tx,
+pub(crate) use engine::{PreparedSlackNotification, StepLogFlushFn};
+#[allow(unused_imports)]
+pub use engine::{
+    retry_workflow_steps_tx, sqlite_finish_task_step_with_pending_log,
+    sqlite_record_claude_oneshot_telemetry, sqlite_record_step_telemetry_and_diff,
+    start_workflow_steps_tx,
 };
 #[allow(unused_imports)]
 pub use exit_envelope::append_exit_envelope_instruction;

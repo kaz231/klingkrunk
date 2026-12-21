@@ -1,6 +1,6 @@
-use crate::db::DbState;
-use crate::domains::settings;
 use crate::{app, os};
+use klingkrunk_core::db::DbState;
+use klingkrunk_core::domains::settings;
 use tauri::State;
 
 /// Returns whether PR-ready desktop notifications are enabled.

@@ -1,15 +1,15 @@
 use crate::app::adapters::TauriGithubEventSink;
-use crate::db::DbState;
-use crate::domains::connectors::github::{
+use klingkrunk_core::db::DbState;
+use klingkrunk_core::domains::connectors::github::{
     self as github_mcp, CreatedGithubIssue, CreatedGithubIssueWithSubtasks, DisconnectGithubResult,
     GithubAccountStatus, GithubDeviceFlowPollResult, GithubDeviceFlowStart, GithubEndpoints,
     GithubIssueContentUpdateParams, GithubIssueCreateParams, GithubIssueDetail,
     GithubIssueReadParams, GithubIssueSearchParams, GithubIssueSummary,
     GithubIssueWithSubtasksCreateParams, ProjectGithubRepo, UpdatedGithubIssue,
 };
-use crate::domains::projects::{self, Project};
-use crate::domains::pull_requests::{self as pr_poller, PullRequestDetails};
-use crate::http::HttpClientState;
+use klingkrunk_core::domains::projects::{self, Project};
+use klingkrunk_core::domains::pull_requests::{self as pr_poller, PullRequestDetails};
+use klingkrunk_core::http::HttpClientState;
 use serde_json::Value;
 use tauri::{AppHandle, State};
 use tauri_plugin_opener::OpenerExt;
@@ -313,7 +313,7 @@ pub async fn create_github_issue_with_subtasks(
     title: String,
     body: String,
     labels: Vec<String>,
-    subtasks: Vec<crate::domains::issues::SubtaskDraft>,
+    subtasks: Vec<klingkrunk_core::domains::issues::SubtaskDraft>,
     connector_id: Option<String>,
     project_id: Option<i64>,
     app: AppHandle,

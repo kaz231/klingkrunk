@@ -1,0 +1,47 @@
+[workspace]
+members = ["crates/core", "src-tauri"]
+resolver = "3"
+
+# Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = 3
+panic = "abort"
+strip = true
+
+[profile.dev.package.mistralrs]
+opt-level = 3
+
+[profile.dev.package.mistralrs-core]
+opt-level = 3
+
+[profile.dev.package.mistralrs-quant]
+opt-level = 3
+
+[profile.dev.package.candle-core]
+opt-level = 3
+
+[profile.dev.package.candle-nn]
+opt-level = 3
+
+[profile.dev.package.tokenizers]
+opt-level = 3
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+await_holding_lock = "warn"
+dbg_macro = "warn"
+empty_enums = "warn"
+enum_glob_use = "warn"
+inefficient_to_string = "warn"
+large_stack_arrays = "warn"
+lossy_float_literal = "warn"
+macro_use_imports = "warn"
+manual_assert = "warn"
+redundant_clone = "warn"
+todo = "warn"
+trait_duplication_in_bounds = "warn"
+unimplemented = "warn"
+unused_self = "warn"
+wildcard_imports = "warn"

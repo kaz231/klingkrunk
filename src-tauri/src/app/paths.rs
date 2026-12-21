@@ -1,4 +1,6 @@
-use crate::paths::{HOME_DIR_ENV, app_dir_from_home, resolve_dir_with, resolve_home_dir_with};
+use klingkrunk_core::paths::{
+    HOME_DIR_ENV, app_dir_from_home, resolve_dir_with, resolve_home_dir_with,
+};
 use std::ffi::OsStr;
 use std::path::PathBuf;
 use tauri::Manager;

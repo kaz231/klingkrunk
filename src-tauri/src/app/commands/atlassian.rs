@@ -1,11 +1,11 @@
-use crate::db::DbState;
-use crate::domains::connectors::atlassian::{
+use klingkrunk_core::db::DbState;
+use klingkrunk_core::domains::connectors::atlassian::{
     self as atlassian_mcp, AtlassianEndpoints, AtlassianOAuthExchangeParams, ConnectorStatus,
     CreateAtlassianIssueParams, CreateAtlassianIssueWithSubtasksParams, CreatedJiraIssue,
     CreatedJiraIssueWithSubtasks, JiraIssueDetail, JiraIssueSummary, JiraIssueType, JiraProject,
     UpdateAtlassianIssueContentParams, UpdatedJiraIssue,
 };
-use crate::http::HttpClientState;
+use klingkrunk_core::http::HttpClientState;
 use tauri::{AppHandle, State};
 use tauri_plugin_opener::OpenerExt;
 
@@ -183,7 +183,7 @@ pub async fn create_atlassian_issue_with_subtasks(
     summary: String,
     description: String,
     labels: Vec<String>,
-    subtasks: Vec<crate::domains::issues::SubtaskDraft>,
+    subtasks: Vec<klingkrunk_core::domains::issues::SubtaskDraft>,
     state: State<'_, DbState>,
     http_state: State<'_, HttpClientState>,
 ) -> Result<CreatedJiraIssueWithSubtasks, String> {

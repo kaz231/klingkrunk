@@ -1,7 +1,7 @@
 use crate::os::{
-    DefaultShellAdapter, NotificationAction, NotificationAdapter, NotificationBoxFuture,
-    PrNotification, ShellSpec, SleepLockAdapter, SleepLockHandle, SleepLockKind, TitleBarAdapter,
-    TrayAdapter, TrayIconSpec, WindowFocusAdapter,
+    NotificationAction, NotificationAdapter, NotificationBoxFuture, PrNotification,
+    SleepLockAdapter, SleepLockHandle, SleepLockKind, TitleBarAdapter, TrayAdapter, TrayIconSpec,
+    WindowFocusAdapter,
 };
 use tokio::sync::mpsc;
 
@@ -39,37 +39,9 @@ impl WindowFocusAdapter for FallbackWindowFocusAdapter {
     }
 }
 
-pub(crate) fn resolve_fallback_shell(
-    env_shell: Option<&str>,
-    env_comspec: Option<&str>,
-) -> ShellSpec {
-    if let Some(shell) = env_shell.map(str::trim).filter(|s| !s.is_empty()) {
-        return ShellSpec {
-            program: shell.to_string(),
-            args: Vec::new(),
-        };
-    }
-    if let Some(comspec) = env_comspec.map(str::trim).filter(|s| !s.is_empty()) {
-        return ShellSpec {
-            program: comspec.to_string(),
-            args: Vec::new(),
-        };
-    }
-    ShellSpec {
-        program: "/bin/sh".to_string(),
-        args: Vec::new(),
-    }
-}
-
-pub struct FallbackDefaultShellAdapter;
-
-impl DefaultShellAdapter for FallbackDefaultShellAdapter {
-    fn default_shell(&self) -> ShellSpec {
-        let env_shell = std::env::var("SHELL").ok();
-        let env_comspec = std::env::var("COMSPEC").ok();
-        resolve_fallback_shell(env_shell.as_deref(), env_comspec.as_deref())
-    }
-}
+pub use klingkrunk_core::os::FallbackDefaultShellAdapter;
+#[cfg(test)]
+use klingkrunk_core::os::{ShellSpec, resolve_fallback_shell};
 
 pub struct FallbackTitleBarAdapter;
 

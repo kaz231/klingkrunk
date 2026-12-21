@@ -1,15 +1,13 @@
 use crate::os::{
-    DefaultShellAdapter, NotificationAction, NotificationAdapter, NotificationBoxFuture,
-    PrNotification, ShellSpec, SleepLockAdapter, SleepLockHandle, SleepLockKind, TRAY_ID,
-    TRAY_TOOLTIP, TitleBarAdapter, TrayAdapter, TrayIconSpec, WindowFocusAdapter, sanitize_cstr,
+    NotificationAction, NotificationAdapter, NotificationBoxFuture, PrNotification,
+    SleepLockAdapter, SleepLockHandle, SleepLockKind, TRAY_ID, TRAY_TOOLTIP, TitleBarAdapter,
+    TrayAdapter, TrayIconSpec, WindowFocusAdapter, sanitize_cstr,
 };
-use std::path::Path;
 use tokio::sync::mpsc;
 
 const NOTIFY_SEND_BIN: &str = "notify-send";
 const NOTIFY_APP_NAME_ARG: &str = "--app-name=KlingKrunk";
 const URGENCY_CRITICAL: &str = "critical";
-const LOGIN_SHELL_ARG: &str = "-l";
 
 pub(crate) fn format_linux_notification_body(subtitle: &str, body: &str) -> String {
     let subtitle = sanitize_cstr(subtitle).trim().to_string();
@@ -149,36 +147,11 @@ impl WindowFocusAdapter for LinuxWindowFocusAdapter {
     }
 }
 
-pub(crate) fn resolve_linux_shell(
-    env_shell: Option<&str>,
-    path_exists: impl Fn(&Path) -> bool,
-) -> ShellSpec {
-    let program = env_shell
-        .map(str::trim)
-        .filter(|s| !s.is_empty() && path_exists(Path::new(s)))
-        .map(str::to_string)
-        .or_else(|| {
-            ["/bin/bash", "/bin/sh"]
-                .into_iter()
-                .find(|candidate| path_exists(Path::new(candidate)))
-                .map(str::to_string)
-        })
-        .unwrap_or_else(|| "sh".to_string());
-
-    ShellSpec {
-        program,
-        args: vec![LOGIN_SHELL_ARG.to_string()],
-    }
-}
-
-pub struct LinuxDefaultShellAdapter;
-
-impl DefaultShellAdapter for LinuxDefaultShellAdapter {
-    fn default_shell(&self) -> ShellSpec {
-        let env_shell = std::env::var("SHELL").ok();
-        resolve_linux_shell(env_shell.as_deref(), |p| p.exists())
-    }
-}
+pub use klingkrunk_core::os::LinuxDefaultShellAdapter;
+#[cfg(test)]
+use klingkrunk_core::os::{ShellSpec, resolve_linux_shell};
+#[cfg(test)]
+use std::path::Path;
 
 pub struct LinuxTitleBarAdapter;
 

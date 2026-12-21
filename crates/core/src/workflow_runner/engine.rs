@@ -505,7 +505,7 @@ impl Drop for StepLogFlusher {
     }
 }
 
-pub(crate) fn sqlite_finish_task_step_with_pending_log(
+pub fn sqlite_finish_task_step_with_pending_log(
     conn: &rusqlite::Connection,
     task_id: i64,
     step_key: &str,
@@ -522,7 +522,7 @@ pub(crate) fn sqlite_finish_task_step_with_pending_log(
     Ok(step)
 }
 
-pub(crate) fn sqlite_record_step_telemetry_and_diff(
+pub fn sqlite_record_step_telemetry_and_diff(
     conn: &rusqlite::Connection,
     task_id: i64,
     step_key: &str,
@@ -538,7 +538,7 @@ pub(crate) fn sqlite_record_step_telemetry_and_diff(
         .flatten())
 }
 
-pub(crate) fn sqlite_record_claude_oneshot_telemetry(
+pub fn sqlite_record_claude_oneshot_telemetry(
     conn: &rusqlite::Connection,
     task_id: i64,
     step_key: &str,
@@ -1092,7 +1092,7 @@ fn upsert_prepared_workflow_steps(
     Ok(out)
 }
 
-pub(crate) fn start_workflow_steps_tx(
+pub fn start_workflow_steps_tx(
     conn: &mut rusqlite::Connection,
     task_id: i64,
     prepared: &[PreparedWorkflowStep],
@@ -1103,7 +1103,7 @@ pub(crate) fn start_workflow_steps_tx(
     Ok(created_steps)
 }
 
-pub(crate) fn retry_workflow_steps_tx(
+pub fn retry_workflow_steps_tx(
     conn: &mut rusqlite::Connection,
     task_id: i64,
     prepared: &[PreparedWorkflowStep],

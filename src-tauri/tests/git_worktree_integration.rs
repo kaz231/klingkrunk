@@ -1,4 +1,4 @@
-use klingkrunk_app_lib::domains::git::{
+use klingkrunk_core::domains::git::{
     GitInfo, capture_worktree_diff, commit_with_message, create_worktree_with_branch,
     enable_hermetic_git_for_process, ensure_husky_worktree_support, get_commit_log_since_base,
     get_git_info, get_head_commit, get_staged_status_and_diff, git_command_hermetic,

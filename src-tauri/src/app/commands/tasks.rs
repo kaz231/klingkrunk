@@ -1,17 +1,18 @@
 use super::orchestrators::{
     sync_and_emit_orchestrator_for_task, sync_emit_and_spawn_next_orchestrator_subtask,
 };
-use crate::db::DbState;
-use crate::domains::connectors::{atlassian as atlassian_mcp, github as github_mcp};
-use crate::domains::git::{self, WorktreeInfo};
-use crate::domains::orchestrators;
-use crate::domains::projects;
-use crate::domains::pull_requests as pr_poller;
-use crate::domains::tasks::{self, ArchivedProjectTask, NewTask, Task, TaskStep};
-use crate::domains::telemetry::StepTelemetry;
-use crate::domains::workflows::{self, Workflow};
-use crate::http::HttpClientState;
-use crate::{app, workflow_runner};
+use crate::app;
+use klingkrunk_core::db::DbState;
+use klingkrunk_core::domains::connectors::{atlassian as atlassian_mcp, github as github_mcp};
+use klingkrunk_core::domains::git::{self, WorktreeInfo};
+use klingkrunk_core::domains::orchestrators;
+use klingkrunk_core::domains::projects;
+use klingkrunk_core::domains::pull_requests as pr_poller;
+use klingkrunk_core::domains::tasks::{self, ArchivedProjectTask, NewTask, Task, TaskStep};
+use klingkrunk_core::domains::telemetry::StepTelemetry;
+use klingkrunk_core::domains::workflows::{self, Workflow};
+use klingkrunk_core::http::HttpClientState;
+use klingkrunk_core::workflow_runner;
 use rusqlite::Connection;
 use tauri::{Emitter, Manager, State};
 
@@ -644,7 +645,8 @@ pub fn list_task_telemetry(
 ) -> Result<Vec<StepTelemetry>, String> {
     let _ipc_guard = crate::diagnostics::ipc_guard("list_task_telemetry");
     let conn = state.lock("list_task_telemetry")?;
-    crate::domains::telemetry::list_task_telemetry(&conn, task_id).map_err(|e| e.to_string())
+    klingkrunk_core::domains::telemetry::list_task_telemetry(&conn, task_id)
+        .map_err(|e| e.to_string())
 }
 
 pub(crate) fn get_task_blackboard_core(
@@ -709,8 +711,8 @@ pub async fn archive_task(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db;
-    use crate::test_support::{self, init_real_git_repo};
+    use klingkrunk_core::db;
+    use klingkrunk_core::test_support::{self, init_real_git_repo};
 
     #[test]
     fn create_task_core_rolls_back_worktree_and_branch_when_db_persist_fails() {

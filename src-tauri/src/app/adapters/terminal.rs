@@ -1,4 +1,4 @@
-use crate::domains::terminal;
+use klingkrunk_core::domains::terminal;
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter, State};
 

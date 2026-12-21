@@ -1,17 +1,17 @@
 #![cfg(unix)]
 
-use klingkrunk_app_lib::db;
-use klingkrunk_app_lib::domains::agents::{
+use klingkrunk_core::db;
+use klingkrunk_core::domains::agents::{
     AGENT_ID_ANTIGRAVITY, AGENT_ID_CLAUDE, ApprovalBroker, ApprovalDecision, ApprovalEventPayload,
     ApprovalEventSink, ApprovalRequest, ApprovalVerdict,
 };
-use klingkrunk_app_lib::domains::issues as issue_update;
-use klingkrunk_app_lib::domains::projects;
-use klingkrunk_app_lib::domains::pull_requests as github_mcp;
-use klingkrunk_app_lib::domains::tasks;
-use klingkrunk_app_lib::domains::telemetry;
-use klingkrunk_app_lib::domains::workflows as workflow_spec;
-use klingkrunk_app_lib::workflow_runner::{
+use klingkrunk_core::domains::issues as issue_update;
+use klingkrunk_core::domains::projects;
+use klingkrunk_core::domains::pull_requests as github_mcp;
+use klingkrunk_core::domains::tasks;
+use klingkrunk_core::domains::telemetry;
+use klingkrunk_core::domains::workflows as workflow_spec;
+use klingkrunk_core::workflow_runner::{
     ClaudeHooksPreparer, CreatePrOutcome, LlmCompleter, PrRefreshTrigger, ReviewExecutionQueue,
     SqliteWorkflowRepo, TaskAgentTerminalEvent, TaskPrUpdatedEvent, TaskStepLogEvent,
     TaskStepUpdatedEvent, TerminalSpawner, WorkflowEventSink, WorkflowExecutionStep,
@@ -255,7 +255,7 @@ fn build_harness(step_label: &str) -> IntegrationHarness {
             broker: Arc::clone(&broker),
         }),
         review_queue: Arc::new(ReviewExecutionQueue::new()),
-        process_registry: Arc::new(klingkrunk_app_lib::process_registry::ProcessRegistry::new()),
+        process_registry: Arc::new(klingkrunk_core::process_registry::ProcessRegistry::new()),
         sleep_inhibitor: None,
     });
 

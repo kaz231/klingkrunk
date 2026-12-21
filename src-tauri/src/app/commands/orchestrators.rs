@@ -2,14 +2,15 @@ use super::tasks::{
     build_workflow_execution_steps, create_task_core, ensure_tasks_worktrees_clean,
     persist_created_task_tx, remove_task_worktree_if_present,
 };
-use crate::db::DbState;
-use crate::domains::agents;
-use crate::domains::git;
-use crate::domains::orchestrators::{self, Orchestrator};
-use crate::domains::pull_requests as pr_poller;
-use crate::domains::tasks::{self, NewTask, Task};
-use crate::domains::workflows;
-use crate::{app, workflow_runner};
+use crate::app;
+use klingkrunk_core::db::DbState;
+use klingkrunk_core::domains::agents;
+use klingkrunk_core::domains::git;
+use klingkrunk_core::domains::orchestrators::{self, Orchestrator};
+use klingkrunk_core::domains::pull_requests as pr_poller;
+use klingkrunk_core::domains::tasks::{self, NewTask, Task};
+use klingkrunk_core::domains::workflows;
+use klingkrunk_core::workflow_runner;
 use rusqlite::Connection;
 use tauri::{Emitter, Manager, State};
 
@@ -540,9 +541,9 @@ pub async fn retry_orchestrator_subtask(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db;
-    use crate::domains::workflows;
-    use crate::test_support::{self, init_real_git_repo};
+    use klingkrunk_core::db;
+    use klingkrunk_core::domains::workflows;
+    use klingkrunk_core::test_support::{self, init_real_git_repo};
 
     fn run_git_checked_in(dir: &std::path::Path, args: &[&str]) -> String {
         let out = git::git_command(Some(dir)).args(args).output().unwrap();
@@ -621,7 +622,8 @@ mod tests {
         let conn = rusqlite::Connection::open(&db_file).unwrap();
         db::init_schema(&conn).unwrap();
         let proj =
-            crate::domains::projects::add_project(&conn, project_repo.to_str().unwrap()).unwrap();
+            klingkrunk_core::domains::projects::add_project(&conn, project_repo.to_str().unwrap())
+                .unwrap();
         let wf_id = seed_orchestrator_workflow(&conn, proj.id);
 
         let orch = orchestrators::create_orchestrator(
@@ -826,7 +828,8 @@ mod tests {
             let conn = rusqlite::Connection::open_in_memory().unwrap();
             db::init_schema(&conn).unwrap();
             let proj =
-                crate::domains::projects::add_project(&conn, repo_path.to_str().unwrap()).unwrap();
+                klingkrunk_core::domains::projects::add_project(&conn, repo_path.to_str().unwrap())
+                    .unwrap();
             let wf_id = seed_orchestrator_workflow(&conn, proj.id);
             let orch = orchestrators::create_orchestrator(
                 &conn,

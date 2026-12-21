@@ -1,14 +1,14 @@
-use klingkrunk_app_lib::db::{configure_connection, init_schema};
-use klingkrunk_app_lib::domains::projects::{add_project, remove_project};
-use klingkrunk_app_lib::domains::pull_requests::{
+use klingkrunk_core::db::{configure_connection, init_schema};
+use klingkrunk_core::domains::projects::{add_project, remove_project};
+use klingkrunk_core::domains::pull_requests::{
     PrStatusRecord, get_pr_status, list_tracked_open_prs, upsert_pr_status_cache,
 };
-use klingkrunk_app_lib::domains::tasks::{
+use klingkrunk_core::domains::tasks::{
     NewTask, archive_task, create_task, get_task, get_task_step, list_task_steps,
     update_task_pr_url, upsert_task_step,
 };
-use klingkrunk_app_lib::domains::telemetry::list_task_telemetry;
-use klingkrunk_app_lib::domains::workflows::{
+use klingkrunk_core::domains::telemetry::list_task_telemetry;
+use klingkrunk_core::domains::workflows::{
     WorkflowStepInput, create_workflow, list_workflows_for_project, update_workflow,
 };
 use rusqlite::{Connection, params};
@@ -1041,10 +1041,10 @@ fn startup_reconciliation_clears_in_progress_and_is_idempotent_on_clean_db() {
 
     // Clean DB with no steps is a no-op.
     let empty_summary =
-        klingkrunk_app_lib::domains::tasks::reconcile_interrupted_task_steps(&mut conn).unwrap();
+        klingkrunk_core::domains::tasks::reconcile_interrupted_task_steps(&mut conn).unwrap();
     assert_eq!(
         empty_summary,
-        klingkrunk_app_lib::domains::tasks::StartupReconciliationSummary::default()
+        klingkrunk_core::domains::tasks::StartupReconciliationSummary::default()
     );
 
     let proj = add_project(&conn, proj_dir.to_str().unwrap()).unwrap();
@@ -1069,13 +1069,13 @@ fn startup_reconciliation_clears_in_progress_and_is_idempotent_on_clean_db() {
     )
     .unwrap();
 
-    klingkrunk_app_lib::domains::tasks::upsert_task_step_with_config(
+    klingkrunk_core::domains::tasks::upsert_task_step_with_config(
         &conn,
         task.id,
         "workflow_step_1",
         "script",
         "Run tests",
-        klingkrunk_app_lib::domains::tasks::STEP_STATUS_IN_PROGRESS,
+        klingkrunk_core::domains::tasks::STEP_STATUS_IN_PROGRESS,
         Some("pnpm test"),
         "Running...\n",
         None,
@@ -1084,33 +1084,32 @@ fn startup_reconciliation_clears_in_progress_and_is_idempotent_on_clean_db() {
     )
     .unwrap();
 
-    assert!(klingkrunk_app_lib::domains::tasks::list_tasks(&conn).unwrap()[0].has_in_progress_step);
+    assert!(klingkrunk_core::domains::tasks::list_tasks(&conn).unwrap()[0].has_in_progress_step);
 
     // Simulate app restart by reopening SQLite file and reconciling.
     drop(conn);
     let mut reopened = Connection::open(&db_path).unwrap();
     init_schema(&reopened).unwrap();
     let summary =
-        klingkrunk_app_lib::domains::tasks::reconcile_interrupted_task_steps(&mut reopened)
-            .unwrap();
+        klingkrunk_core::domains::tasks::reconcile_interrupted_task_steps(&mut reopened).unwrap();
     assert_eq!(summary.in_progress_reconciled, 1);
     assert_eq!(summary.queued_sub_workflows_reconciled, 0);
 
     assert!(
-        !klingkrunk_app_lib::domains::tasks::list_tasks(&reopened).unwrap()[0].has_in_progress_step
+        !klingkrunk_core::domains::tasks::list_tasks(&reopened).unwrap()[0].has_in_progress_step
     );
 
     let step =
-        klingkrunk_app_lib::domains::tasks::get_task_step(&reopened, task.id, "workflow_step_1")
+        klingkrunk_core::domains::tasks::get_task_step(&reopened, task.id, "workflow_step_1")
             .unwrap()
             .unwrap();
     assert_eq!(
         step.status,
-        klingkrunk_app_lib::domains::tasks::STEP_STATUS_INTERRUPTED
+        klingkrunk_core::domains::tasks::STEP_STATUS_INTERRUPTED
     );
     assert_eq!(
         step.subtitle.as_deref(),
-        Some(klingkrunk_app_lib::domains::tasks::INTERRUPTED_STEP_SUBTITLE)
+        Some(klingkrunk_core::domains::tasks::INTERRUPTED_STEP_SUBTITLE)
     );
     assert!(step.completed_at.is_some());
     assert!(step.logs.contains("restarted or exited unexpectedly"));
@@ -1121,17 +1120,16 @@ fn startup_reconciliation_clears_in_progress_and_is_idempotent_on_clean_db() {
 
     // Re-running reconciliation is idempotent.
     let second =
-        klingkrunk_app_lib::domains::tasks::reconcile_interrupted_task_steps(&mut reopened)
-            .unwrap();
+        klingkrunk_core::domains::tasks::reconcile_interrupted_task_steps(&mut reopened).unwrap();
     assert_eq!(
         second,
-        klingkrunk_app_lib::domains::tasks::StartupReconciliationSummary::default()
+        klingkrunk_core::domains::tasks::StartupReconciliationSummary::default()
     );
 }
 
 #[test]
 fn orchestrator_settings_persistence_ordering_sequential_pause_and_auto_archive() {
-    use klingkrunk_app_lib::domains::orchestrators::{
+    use klingkrunk_core::domains::orchestrators::{
         ORCHESTRATOR_STATUS_ARCHIVED, ORCHESTRATOR_STATUS_COMPLETED, ORCHESTRATOR_STATUS_PAUSED,
         ORCHESTRATOR_STATUS_RUNNING, SUBTASK_STATUS_ARCHIVED, SUBTASK_STATUS_COMPLETED,
         SUBTASK_STATUS_FAILED, SUBTASK_STATUS_PENDING, StartOrchestratorInput,
@@ -1140,8 +1138,8 @@ fn orchestrator_settings_persistence_ordering_sequential_pause_and_auto_archive(
         reconcile_interrupted_orchestrators, set_orchestrator_ordered_subtasks,
         sync_orchestrator_for_task,
     };
-    use klingkrunk_app_lib::domains::projects::{get_project, set_project_orchestrator_settings};
-    use klingkrunk_app_lib::domains::workflows::WorkflowStepInput;
+    use klingkrunk_core::domains::projects::{get_project, set_project_orchestrator_settings};
+    use klingkrunk_core::domains::workflows::WorkflowStepInput;
 
     let dir = tempfile::tempdir().unwrap();
     let db_path = dir.path().join("orchestrator.db");
@@ -1369,10 +1367,10 @@ fn orchestrator_settings_persistence_ordering_sequential_pause_and_auto_archive(
 
 #[test]
 fn transactions_roll_back_atomically_on_mid_flight_errors() {
-    use klingkrunk_app_lib::domains::projects::{list_projects, remove_project};
-    use klingkrunk_app_lib::domains::tasks::delete_task;
-    use klingkrunk_app_lib::domains::telemetry::{reset_steps_telemetry, upsert_step_session};
-    use klingkrunk_app_lib::domains::workflows::{delete_workflow, get_workflow};
+    use klingkrunk_core::domains::projects::{list_projects, remove_project};
+    use klingkrunk_core::domains::tasks::delete_task;
+    use klingkrunk_core::domains::telemetry::{reset_steps_telemetry, upsert_step_session};
+    use klingkrunk_core::domains::workflows::{delete_workflow, get_workflow};
 
     let base = tempdir().unwrap();
     let p_dir = base.path().join("tx-proj");

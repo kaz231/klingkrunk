@@ -125,19 +125,19 @@ jobs:
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
         with:
-          workspaces: src-tauri -> target
+          workspaces: . -> target
 
       - name: Check formatting
-        run: cargo fmt --manifest-path src-tauri/Cargo.toml --check
+        run: cargo fmt --all --check
 
       - name: Run Clippy
-        run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --no-default-features -- -D warnings
+        run: cargo clippy --workspace --all-targets --no-default-features -- -D warnings
 
       - name: Run unit tests
-        run: cargo test --manifest-path src-tauri/Cargo.toml --lib --no-default-features
+        run: cargo test --workspace --lib --no-default-features
 
       - name: Run integration tests
-        run: cargo test --manifest-path src-tauri/Cargo.toml --no-default-features --test db_integration --test git_worktree_integration --test mcp_and_poller_integration --test runtime_integration
+        run: cargo test -p klingkrunk-app --no-default-features --test db_integration --test git_worktree_integration --test mcp_and_poller_integration --test runtime_integration
 
   rust-macos:
     name: Rust macOS (Clippy & macOS Adapter Tests)
@@ -155,10 +155,10 @@ jobs:
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
         with:
-          workspaces: src-tauri -> target
+          workspaces: . -> target
 
       - name: Run Clippy (verifies macOS adapters and macos_notifications.m)
-        run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --no-default-features -- -D warnings
+        run: cargo clippy --workspace --all-targets --no-default-features -- -D warnings
 
       - name: Run macOS adapter tests
-        run: cargo test --manifest-path src-tauri/Cargo.toml --lib --no-default-features os::macos
+        run: cargo test -p klingkrunk-app --lib --no-default-features os::macos

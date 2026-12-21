@@ -109,6 +109,8 @@ const nodeGlobals = {
 export default defineConfig([
   globalIgnores([
     "dist/**",
+    "target/**",
+    "crates/**",
     "src-tauri/**",
     "node_modules/**",
     ".playwright/**",

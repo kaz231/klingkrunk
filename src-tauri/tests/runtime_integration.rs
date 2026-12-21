@@ -1,16 +1,16 @@
-use klingkrunk_app_lib::db::init_schema;
-use klingkrunk_app_lib::domains::git::{enable_hermetic_git_for_process, git_command_hermetic};
-use klingkrunk_app_lib::domains::projects::add_project;
-use klingkrunk_app_lib::domains::tasks::{
+use klingkrunk_core::db::init_schema;
+use klingkrunk_core::domains::git::{enable_hermetic_git_for_process, git_command_hermetic};
+use klingkrunk_core::domains::projects::add_project;
+use klingkrunk_core::domains::tasks::{
     NewTask, TaskStep, create_task, get_task_step, list_task_steps, upsert_task_step_with_config,
 };
-use klingkrunk_app_lib::domains::telemetry::{
+use klingkrunk_core::domains::telemetry::{
     SqliteTelemetryStore, StepTelemetry, TelemetryEventSink, TelemetryStore, get_step_telemetry,
     serve_telemetry_stream_with, start_telemetry_server_with, write_claude_hooks_settings,
 };
-use klingkrunk_app_lib::domains::terminal::{MAX_BACKLOG_BYTES, TerminalEventSink, TerminalState};
-use klingkrunk_app_lib::domains::workflows::SlackNotificationConfig;
-use klingkrunk_app_lib::workflow_runner::{
+use klingkrunk_core::domains::terminal::{MAX_BACKLOG_BYTES, TerminalEventSink, TerminalState};
+use klingkrunk_core::domains::workflows::SlackNotificationConfig;
+use klingkrunk_core::workflow_runner::{
     ClaudeHooksPreparer, CreatePrOutcome, LlmCompleter, PrRefreshTrigger, ReviewExecutionQueue,
     SqliteWorkflowRepo, StepLogFlusher, TaskAgentTerminalEvent, TaskPrUpdatedEvent,
     TaskStepLogEvent, TaskStepUpdatedEvent, TerminalSpawner, WorkflowEventSink,
@@ -149,7 +149,7 @@ impl WorkflowMcpBridge for FailingSlackMcpBridge {
         _owner: &str,
         _repo: &str,
         _pull_number: u64,
-    ) -> Result<klingkrunk_app_lib::domains::pull_requests::GithubPullRequestMetadata, String> {
+    ) -> Result<klingkrunk_core::domains::pull_requests::GithubPullRequestMetadata, String> {
         unreachable!()
     }
 
@@ -186,8 +186,8 @@ impl WorkflowMcpBridge for FailingSlackMcpBridge {
         _issue_url: Option<&str>,
         target_status: &str,
         _assign_to_me: bool,
-    ) -> Result<klingkrunk_app_lib::domains::issues::IssueUpdateOutcome, String> {
-        Ok(klingkrunk_app_lib::domains::issues::IssueUpdateOutcome {
+    ) -> Result<klingkrunk_core::domains::issues::IssueUpdateOutcome, String> {
+        Ok(klingkrunk_core::domains::issues::IssueUpdateOutcome {
             provider: issue_source.to_string(),
             issue_key: issue_key.to_string(),
             status: target_status.to_string(),
@@ -209,7 +209,7 @@ impl ClaudeHooksPreparer for NoopClaudeHooks {
         _step_key: &str,
         _worktree_path: &str,
         _since: std::time::SystemTime,
-    ) -> Vec<klingkrunk_app_lib::domains::telemetry::CollectedWorktreeTranscript> {
+    ) -> Vec<klingkrunk_core::domains::telemetry::CollectedWorktreeTranscript> {
         Vec::new()
     }
 }
@@ -236,7 +236,7 @@ fn make_shell_step(
         mergeability_check_config: None,
         slack_notification,
         issue_update: None,
-        retry_limit: klingkrunk_app_lib::domains::workflows::DEFAULT_SCRIPT_RETRY_LIMIT,
+        retry_limit: klingkrunk_core::domains::workflows::DEFAULT_SCRIPT_RETRY_LIMIT,
         failure_sub_workflow: Vec::new(),
     }
 }
@@ -338,7 +338,7 @@ fn workflow_multi_step_fail_fast_retry_and_slack_sidekick() {
         mcp: Arc::clone(&mcp) as Arc<dyn WorkflowMcpBridge>,
         hooks: Arc::new(NoopClaudeHooks),
         review_queue: Arc::new(ReviewExecutionQueue::new()),
-        process_registry: Arc::new(klingkrunk_app_lib::process_registry::ProcessRegistry::new()),
+        process_registry: Arc::new(klingkrunk_core::process_registry::ProcessRegistry::new()),
         sleep_inhibitor: None,
     };
 
@@ -1031,8 +1031,8 @@ fn pty_lifecycle_backlog_truncation_resize_kill_and_cleanup() {
 
 #[test]
 fn diagnostics_records_slow_db_lock_and_slow_ipc_outside_unit_cfg() {
-    use klingkrunk_app_lib::db::DbState;
-    use klingkrunk_app_lib::diagnostics::{
+    use klingkrunk_core::db::DbState;
+    use klingkrunk_core::diagnostics::{
         DIAGNOSTICS_ENABLED, DiagnosticKind, RecordingDiagnosticSink, capture_diagnostics,
         measure_ipc_async,
     };
@@ -1080,7 +1080,7 @@ fn diagnostics_records_slow_db_lock_and_slow_ipc_outside_unit_cfg() {
 
 #[test]
 fn pr_review_sub_workflow_execution_fifo_isolation_and_telemetry_tracking() {
-    use klingkrunk_app_lib::domains::workflows::{
+    use klingkrunk_core::domains::workflows::{
         CreatePullRequestStepConfig, PrReviewComment, PrReviewStepConfig, REVIEW_TYPE_COMMENTS,
         REVIEW_TYPE_REQUEST_CHANGES, STEP_TYPE_PR_REVIEW, WorkflowStepInput,
     };
@@ -1213,7 +1213,7 @@ fn pr_review_sub_workflow_execution_fifo_isolation_and_telemetry_tracking() {
         mcp: Arc::new(FailingSlackMcpBridge::new()),
         hooks: Arc::new(NoopClaudeHooks),
         review_queue: Arc::new(ReviewExecutionQueue::new()),
-        process_registry: Arc::new(klingkrunk_app_lib::process_registry::ProcessRegistry::new()),
+        process_registry: Arc::new(klingkrunk_core::process_registry::ProcessRegistry::new()),
         sleep_inhibitor: None,
     };
 
@@ -1415,17 +1415,17 @@ fn pr_review_sub_workflow_execution_fifo_isolation_and_telemetry_tracking() {
 
 #[test]
 fn pr_sub_workflows_commit_push_and_update_github_pr_description_via_connector() {
-    use klingkrunk_app_lib::domains::connectors::github::{GithubEndpoints, MCP_ENDPOINT};
-    use klingkrunk_app_lib::domains::connectors::mcp::{HttpFallbackTransport, HttpResponseData};
-    use klingkrunk_app_lib::domains::connectors::{ConnectorRecord, upsert_connector};
-    use klingkrunk_app_lib::domains::git::git_command_hermetic;
-    use klingkrunk_app_lib::domains::projects::set_project_github_connector;
-    use klingkrunk_app_lib::domains::pull_requests::{
+    use klingkrunk_core::domains::connectors::github::{GithubEndpoints, MCP_ENDPOINT};
+    use klingkrunk_core::domains::connectors::mcp::{HttpFallbackTransport, HttpResponseData};
+    use klingkrunk_core::domains::connectors::{ConnectorRecord, upsert_connector};
+    use klingkrunk_core::domains::git::git_command_hermetic;
+    use klingkrunk_core::domains::projects::set_project_github_connector;
+    use klingkrunk_core::domains::pull_requests::{
         GithubPullRequestMetadata, fetch_pull_request_metadata_with_endpoints_and_sink,
         update_pull_request_body_with_endpoints_and_sink,
     };
-    use klingkrunk_app_lib::domains::tasks::update_task_pr_url;
-    use klingkrunk_app_lib::domains::workflows::{
+    use klingkrunk_core::domains::tasks::update_task_pr_url;
+    use klingkrunk_core::domains::workflows::{
         CommitPushStepConfig, CreatePullRequestStepConfig, ManualSubWorkflowConfig,
         PrReviewStepConfig, REVIEW_TYPE_REQUEST_CHANGES, STEP_TYPE_UPDATE_PR_DESCRIPTION,
         UpdatePrDescriptionStepConfig, WorkflowStepInput,
@@ -1705,7 +1705,7 @@ fn pr_sub_workflows_commit_push_and_update_github_pr_description_via_connector()
             _issue_url: Option<&str>,
             _target_status: &str,
             _assign_to_me: bool,
-        ) -> Result<klingkrunk_app_lib::domains::issues::IssueUpdateOutcome, String> {
+        ) -> Result<klingkrunk_core::domains::issues::IssueUpdateOutcome, String> {
             unreachable!()
         }
     }
@@ -1848,7 +1848,7 @@ fn pr_sub_workflows_commit_push_and_update_github_pr_description_via_connector()
         mcp,
         hooks: Arc::new(NoopClaudeHooks),
         review_queue: Arc::new(ReviewExecutionQueue::new()),
-        process_registry: Arc::new(klingkrunk_app_lib::process_registry::ProcessRegistry::new()),
+        process_registry: Arc::new(klingkrunk_core::process_registry::ProcessRegistry::new()),
         sleep_inhibitor: None,
     };
 
@@ -2024,7 +2024,7 @@ fn reconciled_interrupted_steps_reconstruct_and_retry_end_to_end() {
         "project_setup",
         "script",
         "Project setup",
-        klingkrunk_app_lib::domains::tasks::STEP_STATUS_IN_PROGRESS,
+        klingkrunk_core::domains::tasks::STEP_STATUS_IN_PROGRESS,
         Some("pnpm install"),
         "Installing...\n",
         None,
@@ -2038,7 +2038,7 @@ fn reconciled_interrupted_steps_reconstruct_and_retry_end_to_end() {
         "workflow_step_1",
         "script",
         "Step 1",
-        klingkrunk_app_lib::domains::tasks::STEP_STATUS_COMPLETED,
+        klingkrunk_core::domains::tasks::STEP_STATUS_COMPLETED,
         Some("echo step1"),
         "step1\n",
         None,
@@ -2058,7 +2058,7 @@ fn reconciled_interrupted_steps_reconstruct_and_retry_end_to_end() {
         "workflow_step_1_notify",
         "slack_notification",
         "Slack -> #dev",
-        klingkrunk_app_lib::domains::tasks::STEP_STATUS_IN_PROGRESS,
+        klingkrunk_core::domains::tasks::STEP_STATUS_IN_PROGRESS,
         Some("C_DEV"),
         "",
         Some(&slack_cfg),
@@ -2080,7 +2080,7 @@ fn reconciled_interrupted_steps_reconstruct_and_retry_end_to_end() {
         "workflow_step_1_issue_update",
         "issue_update",
         "Update issue -> In Review",
-        klingkrunk_app_lib::domains::tasks::STEP_STATUS_IN_PROGRESS,
+        klingkrunk_core::domains::tasks::STEP_STATUS_IN_PROGRESS,
         Some("In Review"),
         "",
         Some(&issue_cfg),
@@ -2094,7 +2094,7 @@ fn reconciled_interrupted_steps_reconstruct_and_retry_end_to_end() {
         "workflow_step_2",
         "script",
         "Step 2",
-        klingkrunk_app_lib::domains::tasks::STEP_STATUS_IN_PROGRESS,
+        klingkrunk_core::domains::tasks::STEP_STATUS_IN_PROGRESS,
         Some("echo recovered_main"),
         "partial\n",
         None,
@@ -2108,7 +2108,7 @@ fn reconciled_interrupted_steps_reconstruct_and_retry_end_to_end() {
         "workflow_step_3",
         "script",
         "Step 3",
-        klingkrunk_app_lib::domains::tasks::STEP_STATUS_PENDING,
+        klingkrunk_core::domains::tasks::STEP_STATUS_PENDING,
         Some("echo downstream_main"),
         "",
         None,
@@ -2120,9 +2120,9 @@ fn reconciled_interrupted_steps_reconstruct_and_retry_end_to_end() {
         &raw_conn,
         task.id,
         "review_99_step_0",
-        klingkrunk_app_lib::domains::workflows::STEP_TYPE_PR_REVIEW,
+        klingkrunk_core::domains::workflows::STEP_TYPE_PR_REVIEW,
         "PR Review",
-        klingkrunk_app_lib::domains::tasks::STEP_STATUS_COMPLETED,
+        klingkrunk_core::domains::tasks::STEP_STATUS_COMPLETED,
         Some("Review"),
         "",
         None,
@@ -2136,7 +2136,7 @@ fn reconciled_interrupted_steps_reconstruct_and_retry_end_to_end() {
         "review_99_step_1",
         "script",
         "Review check",
-        klingkrunk_app_lib::domains::tasks::STEP_STATUS_PENDING,
+        klingkrunk_core::domains::tasks::STEP_STATUS_PENDING,
         Some("echo recovered_review"),
         "",
         None,
@@ -2148,9 +2148,9 @@ fn reconciled_interrupted_steps_reconstruct_and_retry_end_to_end() {
         &raw_conn,
         task.id,
         "manual_5_step_0",
-        klingkrunk_app_lib::domains::workflows::STEP_TYPE_PR_MANUAL,
+        klingkrunk_core::domains::workflows::STEP_TYPE_PR_MANUAL,
         "Manual run",
-        klingkrunk_app_lib::domains::tasks::STEP_STATUS_COMPLETED,
+        klingkrunk_core::domains::tasks::STEP_STATUS_COMPLETED,
         Some("Manual"),
         "",
         None,
@@ -2164,7 +2164,7 @@ fn reconciled_interrupted_steps_reconstruct_and_retry_end_to_end() {
         "manual_5_step_1",
         "script",
         "Manual check",
-        klingkrunk_app_lib::domains::tasks::STEP_STATUS_PENDING,
+        klingkrunk_core::domains::tasks::STEP_STATUS_PENDING,
         Some("echo recovered_manual"),
         "",
         None,
@@ -2175,12 +2175,11 @@ fn reconciled_interrupted_steps_reconstruct_and_retry_end_to_end() {
 
     // Run startup reconciliation as app restart does.
     let summary =
-        klingkrunk_app_lib::domains::tasks::reconcile_interrupted_task_steps(&mut raw_conn)
-            .unwrap();
+        klingkrunk_core::domains::tasks::reconcile_interrupted_task_steps(&mut raw_conn).unwrap();
     assert_eq!(summary.in_progress_reconciled, 4);
     assert_eq!(summary.queued_sub_workflows_reconciled, 2);
     assert!(
-        !klingkrunk_app_lib::domains::tasks::get_task(&raw_conn, task.id)
+        !klingkrunk_core::domains::tasks::get_task(&raw_conn, task.id)
             .unwrap()
             .unwrap()
             .has_in_progress_step
@@ -2222,7 +2221,7 @@ fn reconciled_interrupted_steps_reconstruct_and_retry_end_to_end() {
         mcp: Arc::clone(&mcp) as Arc<dyn WorkflowMcpBridge>,
         hooks: Arc::new(NoopClaudeHooks),
         review_queue: Arc::new(ReviewExecutionQueue::new()),
-        process_registry: Arc::new(klingkrunk_app_lib::process_registry::ProcessRegistry::new()),
+        process_registry: Arc::new(klingkrunk_core::process_registry::ProcessRegistry::new()),
         sleep_inhibitor: None,
     };
 
@@ -2318,10 +2317,10 @@ fn reconciled_interrupted_steps_reconstruct_and_retry_end_to_end() {
 
 #[test]
 fn runtime_failure_sub_workflow_retries_script_exposes_output_and_enforces_limits() {
-    use klingkrunk_app_lib::domains::workflows::{
+    use klingkrunk_core::domains::workflows::{
         AiAgentConfig, FailureSubWorkflowStepConfig, MakefileStepConfig, WorkflowStepInput,
     };
-    use klingkrunk_app_lib::workflow_runner::{
+    use klingkrunk_core::workflow_runner::{
         build_failure_sub_workflow_execution_steps, run_ai_agent_step_with_binary,
     };
     use std::os::unix::fs::PermissionsExt;
@@ -2379,7 +2378,7 @@ fn runtime_failure_sub_workflow_retries_script_exposes_output_and_enforces_limit
         mcp: Arc::new(FailingSlackMcpBridge::new()),
         hooks: Arc::new(NoopClaudeHooks),
         review_queue: Arc::new(ReviewExecutionQueue::new()),
-        process_registry: Arc::new(klingkrunk_app_lib::process_registry::ProcessRegistry::new()),
+        process_registry: Arc::new(klingkrunk_core::process_registry::ProcessRegistry::new()),
         sleep_inhibitor: None,
     };
 
@@ -2566,7 +2565,7 @@ fn runtime_failure_sub_workflow_retries_script_exposes_output_and_enforces_limit
         mcp: Arc::new(FailingSlackMcpBridge::new()),
         hooks: Arc::new(NoopClaudeHooks),
         review_queue: Arc::new(ReviewExecutionQueue::new()),
-        process_registry: Arc::new(klingkrunk_app_lib::process_registry::ProcessRegistry::new()),
+        process_registry: Arc::new(klingkrunk_core::process_registry::ProcessRegistry::new()),
         sleep_inhibitor: None,
     };
     let task2 = {
@@ -2669,7 +2668,7 @@ fn runtime_failure_sub_workflow_retries_script_exposes_output_and_enforces_limit
         mcp: Arc::new(FailingSlackMcpBridge::new()),
         hooks: Arc::new(NoopClaudeHooks),
         review_queue: Arc::new(ReviewExecutionQueue::new()),
-        process_registry: Arc::new(klingkrunk_app_lib::process_registry::ProcessRegistry::new()),
+        process_registry: Arc::new(klingkrunk_core::process_registry::ProcessRegistry::new()),
         sleep_inhibitor: None,
     };
     let task3 = {
@@ -2754,15 +2753,15 @@ fn runtime_failure_sub_workflow_retries_script_exposes_output_and_enforces_limit
 
 #[test]
 fn standalone_issue_update_workflow_execution_and_retry_end_to_end() {
-    use klingkrunk_app_lib::domains::projects::add_project;
-    use klingkrunk_app_lib::domains::tasks::{
+    use klingkrunk_core::domains::projects::add_project;
+    use klingkrunk_core::domains::tasks::{
         STEP_STATUS_COMPLETED, STEP_STATUS_FAILED, STEP_STATUS_PENDING, STEP_STATUS_SKIPPED,
         create_task, get_task_step,
     };
-    use klingkrunk_app_lib::domains::workflows::{
+    use klingkrunk_core::domains::workflows::{
         IssueUpdateConfig, STEP_TYPE_ISSUE_UPDATE, WorkflowStepInput, create_workflow,
     };
-    use klingkrunk_app_lib::workflow_runner::{
+    use klingkrunk_core::workflow_runner::{
         SqliteWorkflowRepo, StepLogFlusher, WorkflowExecutionStep, WorkflowRepo, WorkflowRunner,
     };
 
@@ -2907,7 +2906,7 @@ fn standalone_issue_update_workflow_execution_and_retry_end_to_end() {
             issue_update: step.issue_update,
             retry_limit: step
                 .retry_limit
-                .unwrap_or(klingkrunk_app_lib::domains::workflows::DEFAULT_SCRIPT_RETRY_LIMIT),
+                .unwrap_or(klingkrunk_core::domains::workflows::DEFAULT_SCRIPT_RETRY_LIMIT),
             failure_sub_workflow: step.failure_sub_workflow,
         })
         .collect();
@@ -2943,7 +2942,7 @@ fn standalone_issue_update_workflow_execution_and_retry_end_to_end() {
             _owner: &str,
             _repo: &str,
             _pull_number: u64,
-        ) -> Result<klingkrunk_app_lib::domains::pull_requests::GithubPullRequestMetadata, String>
+        ) -> Result<klingkrunk_core::domains::pull_requests::GithubPullRequestMetadata, String>
         {
             unreachable!()
         }
@@ -2973,11 +2972,11 @@ fn standalone_issue_update_workflow_execution_and_retry_end_to_end() {
             _issue_url: Option<&str>,
             target_status: &str,
             assign_to_me: bool,
-        ) -> Result<klingkrunk_app_lib::domains::issues::IssueUpdateOutcome, String> {
+        ) -> Result<klingkrunk_core::domains::issues::IssueUpdateOutcome, String> {
             if *self.should_fail.lock().unwrap() {
                 return Err("Jira 503 Unavailable".to_string());
             }
-            Ok(klingkrunk_app_lib::domains::issues::IssueUpdateOutcome {
+            Ok(klingkrunk_core::domains::issues::IssueUpdateOutcome {
                 provider: issue_source.to_string(),
                 issue_key: issue_key.to_string(),
                 status: target_status.to_string(),
@@ -3010,7 +3009,7 @@ fn standalone_issue_update_workflow_execution_and_retry_end_to_end() {
         mcp: Arc::clone(&mcp) as Arc<dyn WorkflowMcpBridge>,
         hooks: Arc::new(NoopClaudeHooks),
         review_queue: Arc::new(ReviewExecutionQueue::new()),
-        process_registry: Arc::new(klingkrunk_app_lib::process_registry::ProcessRegistry::new()),
+        process_registry: Arc::new(klingkrunk_core::process_registry::ProcessRegistry::new()),
         sleep_inhibitor: None,
     };
 
@@ -3082,10 +3081,10 @@ fn standalone_issue_update_workflow_execution_and_retry_end_to_end() {
 
 #[test]
 fn workflow_blackboard_persists_multi_step_outputs_and_reloads_across_restart() {
-    use klingkrunk_app_lib::domains::tasks::{
+    use klingkrunk_core::domains::tasks::{
         NewTask, STEP_STATUS_COMPLETED, STEP_STATUS_FAILED, create_task, get_task_blackboard,
     };
-    use klingkrunk_app_lib::workflow_runner::{
+    use klingkrunk_core::workflow_runner::{
         Blackboard, ReviewExecutionQueue, SqliteWorkflowRepo, StepLogFlusher,
         WorkflowExecutionStep, WorkflowRepo, WorkflowRunner,
     };
@@ -3173,7 +3172,7 @@ fn workflow_blackboard_persists_multi_step_outputs_and_reloads_across_restart() 
             mcp: Arc::new(FailingSlackMcpBridge::new()),
             hooks: Arc::new(NoopClaudeHooks),
             review_queue: Arc::new(ReviewExecutionQueue::new()),
-            process_registry: Arc::new(klingkrunk_app_lib::process_registry::ProcessRegistry::new()),
+            process_registry: Arc::new(klingkrunk_core::process_registry::ProcessRegistry::new()),
             sleep_inhibitor: None,
         };
 
@@ -3241,7 +3240,7 @@ fn workflow_blackboard_persists_multi_step_outputs_and_reloads_across_restart() 
         mcp: Arc::new(FailingSlackMcpBridge::new()),
         hooks: Arc::new(NoopClaudeHooks),
         review_queue: Arc::new(ReviewExecutionQueue::new()),
-        process_registry: Arc::new(klingkrunk_app_lib::process_registry::ProcessRegistry::new()),
+        process_registry: Arc::new(klingkrunk_core::process_registry::ProcessRegistry::new()),
         sleep_inhibitor: None,
     };
 
@@ -3311,10 +3310,10 @@ fn workflow_blackboard_persists_multi_step_outputs_and_reloads_across_restart() 
 
 #[test]
 fn orchestrator_runtime_orders_subtasks_runs_sequentially_pauses_resumes_and_archives() {
-    use klingkrunk_app_lib::domains::agents::{
+    use klingkrunk_core::domains::agents::{
         AiAgentProgressEvent, AiAgentRunRequest, AiAgentService,
     };
-    use klingkrunk_app_lib::domains::orchestrators::{
+    use klingkrunk_core::domains::orchestrators::{
         ORCHESTRATOR_STATUS_ARCHIVED, ORCHESTRATOR_STATUS_COMPLETED, ORCHESTRATOR_STATUS_PAUSED,
         SUBTASK_STATUS_ARCHIVED, SUBTASK_STATUS_COMPLETED, SUBTASK_STATUS_FAILED,
         SUBTASK_STATUS_PENDING, StartOrchestratorInput, StartOrchestratorSubtaskInput,
@@ -3322,8 +3321,8 @@ fn orchestrator_runtime_orders_subtasks_runs_sequentially_pauses_resumes_and_arc
         list_orchestrators, mark_subtask_running, order_subtasks_with_agent,
         set_orchestrator_ordered_subtasks, sync_orchestrator_for_task,
     };
-    use klingkrunk_app_lib::domains::tasks::archive_task;
-    use klingkrunk_app_lib::domains::workflows::{
+    use klingkrunk_core::domains::tasks::archive_task;
+    use klingkrunk_core::domains::workflows::{
         DEFAULT_SCRIPT_RETRY_LIMIT, WorkflowStepInput, create_workflow,
     };
     use std::sync::atomic::AtomicBool;
@@ -3495,7 +3494,7 @@ fn orchestrator_runtime_orders_subtasks_runs_sequentially_pauses_resumes_and_arc
         mcp: Arc::new(FailingSlackMcpBridge::new()),
         hooks: Arc::new(NoopClaudeHooks),
         review_queue: Arc::new(ReviewExecutionQueue::new()),
-        process_registry: Arc::new(klingkrunk_app_lib::process_registry::ProcessRegistry::new()),
+        process_registry: Arc::new(klingkrunk_core::process_registry::ProcessRegistry::new()),
         sleep_inhibitor: None,
     };
 
@@ -3684,7 +3683,7 @@ fn orchestrator_runtime_orders_subtasks_runs_sequentially_pauses_resumes_and_arc
 
 #[test]
 fn nested_failure_sub_workflow_does_not_fire_workflow_sequence_finished_prematurely() {
-    use klingkrunk_app_lib::domains::workflows::WorkflowStepInput;
+    use klingkrunk_core::domains::workflows::WorkflowStepInput;
 
     let dir = tempdir().unwrap();
     let repo_dir = dir.path().join("repo");
@@ -3730,7 +3729,7 @@ fn nested_failure_sub_workflow_does_not_fire_workflow_sequence_finished_prematur
         fn emit_step_log(&self, _event: TaskStepLogEvent) {}
         fn emit_telemetry_updated(
             &self,
-            _telemetry: klingkrunk_app_lib::domains::telemetry::StepTelemetry,
+            _telemetry: klingkrunk_core::domains::telemetry::StepTelemetry,
         ) {
         }
         fn emit_task_pr_updated(&self, _event: TaskPrUpdatedEvent) {}
@@ -3750,7 +3749,7 @@ fn nested_failure_sub_workflow_does_not_fire_workflow_sequence_finished_prematur
         mcp: Arc::new(FailingSlackMcpBridge::new()),
         hooks: Arc::new(NoopClaudeHooks),
         review_queue: Arc::new(ReviewExecutionQueue::new()),
-        process_registry: Arc::new(klingkrunk_app_lib::process_registry::ProcessRegistry::new()),
+        process_registry: Arc::new(klingkrunk_core::process_registry::ProcessRegistry::new()),
         sleep_inhibitor: None,
     };
 
