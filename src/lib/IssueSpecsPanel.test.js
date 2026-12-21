@@ -34,9 +34,12 @@ vi.mock("./api/workflows.js", () => ({
 
 vi.mock("./api/issueSpecs.js", () => ({
   generateIssueDraft: (...args) => mockGenerateIssueDraft(...args),
+  refineIssueDraft: vi.fn(),
   cancelIssueDraft: (...args) => mockCancelIssueDraft(...args),
   createAtlassianIssue: (...args) => mockCreateAtlassianIssue(...args),
+  updateAtlassianIssueContent: vi.fn(),
   createGithubIssue: (...args) => mockCreateGithubIssue(...args),
+  updateGithubIssueContent: vi.fn(),
   listAtlassianProjects: (...args) => mockListAtlassianProjects(...args),
   listAtlassianIssueTypes: (...args) => mockListAtlassianIssueTypes(...args),
 }));

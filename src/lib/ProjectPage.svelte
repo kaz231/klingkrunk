@@ -89,6 +89,8 @@
     onDeleteIssueSpec,
     onOpenSettings,
     onIssueCreated,
+    onIssueUpdated,
+    onRefineNoChanges,
     loadArchivedTasks = listProjectArchivedTasks,
     loadProjectWorkflows = listProjectWorkflows,
     detectGithubRepo = detectProjectGithubRepo,
@@ -714,6 +716,7 @@
     <ProjectIssuesTab
       {project}
       {tasks}
+      {issueSpecs}
       {connectorStatus}
       {resolvedGithubAccount}
       {orchestratorError}
@@ -722,6 +725,17 @@
       onRunWorkflow={(issue) => onRunWorkflowForIssue?.(project, issue)}
       onRunOrchestrator={handleRunOrchestrator}
       {onOpenSettings}
+      onOpenSpecs={() =>
+        project?.id &&
+        terminalsStore.selectProjectTab(project.id, PROJECT_SPECS_TAB_ID)}
+      {onRefineNoChanges}
+      onStartIssueEdit={({ spec, editIssue, refinedDraft }) =>
+        terminalsStore.openProjectRefineIssueTab(
+          project,
+          spec,
+          editIssue,
+          refinedDraft,
+        )}
       {detectGithubRepo}
       {loadGithubIssues}
       {loadGithubIssueSubtasks}
@@ -837,10 +851,12 @@
           {atlassianConnected}
           {atlassianHasWriteScope}
           {githubConnected}
+          githubAccount={resolvedGithubAccount}
           onGeneratingChange={(isGenerating) =>
             handleIssueTabGeneratingChange(issueTab.id, isGenerating)}
           {onOpenSettings}
           {onIssueCreated}
+          {onIssueUpdated}
         />
       </div>
     {/if}

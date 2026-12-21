@@ -10,11 +10,14 @@ import { createTerminalsStore } from "../stores/terminalsStore.svelte.js";
 import IssueSpecRunner from "./IssueSpecRunner.svelte";
 
 const mockGenerateIssueDraft = vi.fn();
+const mockRefineIssueDraft = vi.fn();
 const mockCancelIssueDraft = vi.fn();
 const mockCreateAtlassianIssue = vi.fn();
 const mockCreateAtlassianIssueWithSubtasks = vi.fn();
+const mockUpdateAtlassianIssueContent = vi.fn();
 const mockCreateGithubIssue = vi.fn();
 const mockCreateGithubIssueWithSubtasks = vi.fn();
+const mockUpdateGithubIssueContent = vi.fn();
 const mockOnIssueDraftProgress = vi.fn();
 const mockReadProjectFile = vi.fn();
 const mockOpenProjectFileInVscode = vi.fn();
@@ -23,13 +26,17 @@ const mockIsVscodeAvailable = vi.fn();
 
 vi.mock("../api/issueSpecs.js", () => ({
   generateIssueDraft: (...args) => mockGenerateIssueDraft(...args),
+  refineIssueDraft: (...args) => mockRefineIssueDraft(...args),
   cancelIssueDraft: (...args) => mockCancelIssueDraft(...args),
   createAtlassianIssue: (...args) => mockCreateAtlassianIssue(...args),
   createAtlassianIssueWithSubtasks: (...args) =>
     mockCreateAtlassianIssueWithSubtasks(...args),
+  updateAtlassianIssueContent: (...args) =>
+    mockUpdateAtlassianIssueContent(...args),
   createGithubIssue: (...args) => mockCreateGithubIssue(...args),
   createGithubIssueWithSubtasks: (...args) =>
     mockCreateGithubIssueWithSubtasks(...args),
+  updateGithubIssueContent: (...args) => mockUpdateGithubIssueContent(...args),
 }));
 
 vi.mock("../api/projects.js", () => ({
@@ -374,6 +381,137 @@ describe("IssueSpecRunner header omission and mode behavior", () => {
         }),
       );
     });
+  });
+
+  it("supports edit mode for refined issues: regenerating with feedback, cancelling, saving via update, and discarding", async () => {
+    let resolveRegen;
+    mockRefineIssueDraft.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveRegen = resolve;
+        }),
+    );
+    mockUpdateGithubIssueContent.mockResolvedValue({
+      number: 42,
+      key: "#42",
+      repo: "acme/klingkrunk",
+      title: "Regenerated GH title",
+      url: "https://github.com/acme/klingkrunk/issues/42",
+    });
+
+    const ghSpec = {
+      ...sampleSpec,
+      id: 22,
+      issue_hosting: "github",
+      github_repo: "acme/klingkrunk",
+      split_subtasks: true,
+    };
+    const editIssue = {
+      key: "#42",
+      number: 42,
+      repo: "acme/klingkrunk",
+      url: "https://github.com/acme/klingkrunk/issues/42",
+      hosting: "github",
+      currentTitle: "Original GH title",
+      currentDescription: "Original GH description",
+    };
+
+    const onIssueUpdated = vi.fn();
+    const onDiscardEdit = vi.fn();
+    render(IssueSpecRunner, {
+      props: {
+        spec: ghSpec,
+        editIssue,
+        initialDraft: {
+          needs_refinement: true,
+          title: "Proposed GH title",
+          description: "Proposed GH description",
+        },
+        githubConnected: true,
+        onIssueUpdated,
+        onDiscardEdit,
+      },
+    });
+
+    expect(screen.queryByLabelText("Describe the task")).toBeNull();
+    expect(screen.getByTestId("draft-title").textContent.trim()).toBe(
+      "Proposed GH title",
+    );
+    expect(screen.getByTestId("draft-description").textContent).toContain(
+      "Proposed GH description",
+    );
+
+    // Regenerate with feedback and cancel first attempt
+    await fireEvent.input(screen.getByLabelText("Feedback to regenerate"), {
+      target: { value: "Include new file path" },
+    });
+    await fireEvent.click(screen.getByRole("button", { name: "Regenerate" }));
+    expect(screen.getByText("Refining issue...")).toBeTruthy();
+
+    await fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(mockCancelIssueDraft).toHaveBeenCalledTimes(1);
+    resolveRegen({
+      needs_refinement: true,
+      title: "Stale title",
+      description: "Stale body",
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId("draft-title").textContent.trim()).toBe(
+        "Proposed GH title",
+      );
+    });
+
+    // Second regeneration succeeds
+    mockRefineIssueDraft.mockResolvedValueOnce({
+      needs_refinement: true,
+      title: "Regenerated GH title",
+      description: "Regenerated GH description",
+    });
+    await fireEvent.input(screen.getByLabelText("Feedback to regenerate"), {
+      target: { value: "Include new file path" },
+    });
+    await fireEvent.click(screen.getByRole("button", { name: "Regenerate" }));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("draft-title").textContent.trim()).toBe(
+        "Regenerated GH title",
+      );
+    });
+    expect(mockRefineIssueDraft).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        specId: 22,
+        issueKey: "#42",
+        currentTitle: "Original GH title",
+        currentDescription: "Original GH description",
+        previousDraft: {
+          title: "Proposed GH title",
+          description: "Proposed GH description",
+        },
+        feedback: "Include new file path",
+      }),
+    );
+
+    // Save changes via updateGithubIssueContent (not create)
+    await fireEvent.click(screen.getByRole("button", { name: "Save Changes" }));
+
+    await waitFor(() => {
+      expect(mockUpdateGithubIssueContent).toHaveBeenCalledWith({
+        owner: "acme",
+        repo: "klingkrunk",
+        issueNumber: 42,
+        title: "Regenerated GH title",
+        body: "Regenerated GH description",
+        projectId: 1,
+      });
+    });
+    expect(mockCreateGithubIssue).not.toHaveBeenCalled();
+    expect(onIssueUpdated).toHaveBeenCalledWith(
+      expect.objectContaining({
+        hosting: "github",
+        key: "#42",
+        title: "Regenerated GH title",
+      }),
+    );
   });
 
   it("opens file drawer on draft file link click and closes it on close, discard, and spec switch", async () => {

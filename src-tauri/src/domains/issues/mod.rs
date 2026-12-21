@@ -5,8 +5,9 @@ mod update;
 
 pub use draft::{
     DraftMentionedFile, FailedSubtaskCreation, GeneratedIssueDraft, ISSUE_DRAFT_PROGRESS_EVENT,
-    IssueDraftRequest, SubtaskDraft, build_issue_draft_prompt, generate_issue_draft,
-    parse_issue_draft_json, parse_issue_draft_json_for_spec,
+    IssueDraftRequest, IssueRefinementRequest, RefinedIssueDraft, SubtaskDraft,
+    build_issue_draft_prompt, generate_issue_draft, parse_issue_draft_json,
+    parse_issue_draft_json_for_spec, refine_issue_draft,
 };
 pub use specs_repository::{
     AGENT_ID_ANTIGRAVITY, AGENT_ID_CLAUDE, ISSUE_HOSTING_GITHUB, ISSUE_HOSTING_JIRA, IssueHosting,

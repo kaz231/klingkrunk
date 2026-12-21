@@ -3,8 +3,9 @@ use crate::db::DbState;
 use crate::domains::connectors::github::{
     self as github_mcp, CreatedGithubIssue, CreatedGithubIssueWithSubtasks, DisconnectGithubResult,
     GithubAccountStatus, GithubDeviceFlowPollResult, GithubDeviceFlowStart, GithubEndpoints,
-    GithubIssueCreateParams, GithubIssueDetail, GithubIssueReadParams, GithubIssueSearchParams,
-    GithubIssueSummary, GithubIssueWithSubtasksCreateParams, ProjectGithubRepo,
+    GithubIssueContentUpdateParams, GithubIssueCreateParams, GithubIssueDetail,
+    GithubIssueReadParams, GithubIssueSearchParams, GithubIssueSummary,
+    GithubIssueWithSubtasksCreateParams, ProjectGithubRepo, UpdatedGithubIssue,
 };
 use crate::domains::projects::{self, Project};
 use crate::domains::pull_requests::{self as pr_poller, PullRequestDetails};
@@ -259,6 +260,41 @@ pub async fn create_github_issue(
             title: &title,
             body: &body,
             labels: &labels,
+            connector_id: connector_id.as_deref(),
+            project_id,
+        },
+        &GithubEndpoints::default(),
+        Some(&sink),
+    )
+    .await
+}
+
+/// Updates the title and body of an existing GitHub issue in `owner/repo`.
+#[allow(clippy::too_many_arguments)]
+#[tauri::command]
+pub async fn update_github_issue_content(
+    owner: String,
+    repo: String,
+    issue_number: i64,
+    title: String,
+    body: String,
+    connector_id: Option<String>,
+    project_id: Option<i64>,
+    app: AppHandle,
+    state: State<'_, DbState>,
+    http_state: State<'_, HttpClientState>,
+) -> Result<UpdatedGithubIssue, String> {
+    let _ipc_guard = crate::diagnostics::ipc_guard("update_github_issue_content");
+    let sink = TauriGithubEventSink::new(app);
+    github_mcp::update_github_issue_content_with_endpoints_and_sink(
+        &http_state.api,
+        &state.0,
+        GithubIssueContentUpdateParams {
+            owner: &owner,
+            repo: &repo,
+            issue_number,
+            title: &title,
+            body: &body,
             connector_id: connector_id.as_deref(),
             project_id,
         },

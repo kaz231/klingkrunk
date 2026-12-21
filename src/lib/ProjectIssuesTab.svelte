@@ -13,6 +13,7 @@
     BUTTON_VARIANT,
   } from "$lib/ui";
   import ProjectIssuesList from "./ProjectIssuesList.svelte";
+  import RefineIssueDialog from "./RefineIssueDialog.svelte";
   import {
     getGithubIssueSubtasks,
     searchAtlassianIssues,
@@ -35,6 +36,7 @@
     buildProjectJiraIssuesRequestKey,
     composeJiraProjectJql,
     extractGithubLoginFromAccountName,
+    filterMatchingIssueSpecsForProject,
     groupProjectIssues,
     mergeCachedGithubSubtasks,
     prepareProjectGithubIssues,
@@ -47,6 +49,7 @@
   let {
     project = null,
     tasks = [],
+    issueSpecs = [],
     connectorStatus = null,
     resolvedGithubAccount = null,
     orchestratorError = "",
@@ -55,10 +58,17 @@
     onRunWorkflow,
     onRunOrchestrator,
     onOpenSettings,
+    onOpenSpecs,
+    onRefineNoChanges,
+    onStartIssueEdit,
     detectGithubRepo = detectProjectGithubRepo,
     loadGithubIssues = searchGithubIssues,
     loadGithubIssueSubtasks = getGithubIssueSubtasks,
     loadJiraIssues = searchAtlassianIssues,
+    fetchIssueDetails = undefined,
+    runRefineIssue = undefined,
+    cancelRefineIssue = undefined,
+    listenRefineProgress = undefined,
   } = $props();
 
   let rawGithubIssues = $state([]);
@@ -67,6 +77,7 @@
   let loading = $state(false);
   let error = $state("");
   let assignedToMe = $state(false);
+  let refineTargetIssue = $state(null);
   const expandedParentKeys = new SvelteSet();
   let subtasksByParentKey = $state({});
   const loadingSubtaskKeys = new SvelteSet();
@@ -101,8 +112,18 @@
     typeof project?.jira_jql === "string" ? project.jira_jql.trim() : "",
   );
   let atlassianConnected = $derived(isConnectorConnected(connectorStatus));
+  let atlassianHasWriteScope = $derived(
+    Boolean(connectorStatus?.has_jira_write_scope),
+  );
   let githubConnected = $derived(resolvedGithubAccount !== null);
   let isConnected = $derived(isJira ? atlassianConnected : githubConnected);
+  let matchingSpecs = $derived(
+    filterMatchingIssueSpecsForProject(
+      issueSpecs,
+      project?.id ?? null,
+      issueSource,
+    ),
+  );
   let currentGithubLogin = $derived(
     extractGithubLoginFromAccountName(resolvedGithubAccount?.account_name),
   );
@@ -344,6 +365,7 @@
       loading = false;
       error = "";
       assignedToMe = false;
+      refineTargetIssue = null;
       resetSubtaskState();
       loadedIssuesKey = null;
       failedIssuesKey = null;
@@ -356,6 +378,7 @@
       detectedGithubRepo = null;
       loading = false;
       error = "";
+      refineTargetIssue = null;
       resetSubtaskState();
       loadedIssuesKey = null;
       failedIssuesKey = null;
@@ -556,8 +579,36 @@
         onRetrySubtasks={(item) => void fetchParentSubtasks(item.key)}
         {onOpenTask}
         {onRunWorkflow}
+        onRefineIssue={(issue) => {
+          refineTargetIssue = issue;
+        }}
         {onRunOrchestrator}
       />
     {/if}
   </div>
+
+  {#if refineTargetIssue}
+    <RefineIssueDialog
+      open={Boolean(refineTargetIssue)}
+      issue={refineTargetIssue}
+      {project}
+      {isJira}
+      {matchingSpecs}
+      {atlassianConnected}
+      {atlassianHasWriteScope}
+      {githubConnected}
+      {resolvedGithubAccount}
+      {fetchIssueDetails}
+      {runRefineIssue}
+      {cancelRefineIssue}
+      {listenRefineProgress}
+      onClose={() => {
+        refineTargetIssue = null;
+      }}
+      {onOpenSettings}
+      {onOpenSpecs}
+      onNoChanges={(payload) => onRefineNoChanges?.(payload)}
+      onNeedsRefinement={(payload) => onStartIssueEdit?.(payload)}
+    />
+  {/if}
 </div>

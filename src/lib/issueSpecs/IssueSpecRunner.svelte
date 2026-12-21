@@ -1,7 +1,11 @@
 <script>
   import { onDestroy, untrack } from "svelte";
   import { onIssueDraftProgress } from "../api/events.js";
-  import { cancelIssueDraft, generateIssueDraft } from "../api/issueSpecs.js";
+  import {
+    cancelIssueDraft,
+    generateIssueDraft,
+    refineIssueDraft,
+  } from "../api/issueSpecs.js";
   import { createSpecTabDraftState } from "../issueSpecDrafts.js";
   import {
     Alert,
@@ -11,14 +15,18 @@
     BUTTON_SIZE,
     BUTTON_VARIANT,
   } from "$lib/ui";
+  import IssueDraftProgressCard from "./IssueDraftProgressCard.svelte";
   import IssueSpecDraftPreview from "./IssueSpecDraftPreview.svelte";
   import IssueSpecFileDrawer from "./IssueSpecFileDrawer.svelte";
   import {
+    buildRefineIssueDraftParams,
+    createInitialEditDraftState,
     createIssueForSpec,
     getMcpBlockedReason,
     hasActiveIssueSpecWork,
     makeDraftRequestId,
     normalizeDraftSubtasks,
+    updateIssueForSpec,
     validateDraftForApproval,
   } from "./specRunner.js";
 
@@ -29,16 +37,26 @@
     project = null,
     tabId = null,
     tabStore = null,
+    editIssue = null,
+    initialDraft = null,
     atlassianConnected = false,
     atlassianHasWriteScope = false,
     githubConnected = false,
+    githubAccount = null,
     onOpenSettings,
     onIssueCreated,
+    onIssueUpdated,
+    onDiscardEdit,
     onGeneratingChange,
     onBusyChange,
   } = $props();
 
-  let localDraft = $state(createSpecTabDraftState());
+  let localDraft = $state(
+    createInitialEditDraftState(
+      untrack(() => editIssue),
+      untrack(() => initialDraft),
+    ),
+  );
   let previewFilePath = $state(null);
   let previewFileLines = $state(null);
 
@@ -53,6 +71,10 @@
       ? (tabStore.getIssueTabDraft(tabId) ?? createSpecTabDraftState())
       : localDraft,
   );
+  let activeEditIssue = $derived(
+    isTabMode ? (draftState.editIssue ?? null) : editIssue,
+  );
+  let isEditMode = $derived(Boolean(activeEditIssue));
   let userDescription = $derived(draftState.userDescription);
   let reviewDraftFirst = $derived(draftState.reviewDraftFirst);
   let generating = $derived(draftState.generating);
@@ -163,17 +185,35 @@
     }
   });
 
-  let lastSpecId = null;
+  let lastSpecId = untrack(() => spec?.id ?? null);
+  let lastEditKey = untrack(() => editIssue?.key ?? null);
+  let lastInitialDraft = untrack(() => initialDraft);
   $effect(() => {
     const id = spec?.id ?? null;
-    if (id !== lastSpecId) {
+    const nextEditKey = editIssue?.key ?? null;
+    const nextInitialDraft = initialDraft;
+    if (isTabMode) {
+      if (id !== lastSpecId) {
+        previewFilePath = null;
+        previewFileLines = null;
+      }
       lastSpecId = id;
+      lastEditKey = nextEditKey;
+      lastInitialDraft = nextInitialDraft;
+      return;
+    }
+    if (
+      id !== lastSpecId ||
+      nextEditKey !== lastEditKey ||
+      nextInitialDraft !== lastInitialDraft
+    ) {
+      lastSpecId = id;
+      lastEditKey = nextEditKey;
+      lastInitialDraft = nextInitialDraft;
       previewFilePath = null;
       previewFileLines = null;
-      if (!isTabMode) {
-        specEpoch += 1;
-        localDraft = createSpecTabDraftState();
-      }
+      specEpoch += 1;
+      localDraft = createInitialEditDraftState(editIssue, nextInitialDraft);
     }
   });
 
@@ -200,6 +240,8 @@
       atlassianConnected,
       atlassianHasWriteScope,
       githubConnected,
+      githubAccount,
+      isEditMode,
     }),
   );
 
@@ -210,6 +252,26 @@
     const epoch = specEpoch;
     updateDraft({ creating: true, errorMsg: "" });
     try {
+      if (activeEditIssue) {
+        const updated = await updateIssueForSpec({
+          spec,
+          editIssue: activeEditIssue,
+          title,
+          description,
+        });
+        if (disposed || epoch !== specEpoch) return;
+        onIssueUpdated?.(updated);
+        updateDraft({
+          draft: null,
+          draftTitle: "",
+          draftDescription: "",
+          draftSubtasks: [],
+          regenFeedback: "",
+          progressLog: [],
+        });
+        return;
+      }
+
       const created = await createIssueForSpec({
         spec,
         title,
@@ -243,10 +305,11 @@
         isRegenerate,
         mcpBlockedReason,
         onIssueCreated,
+        onIssueUpdated,
       });
       return;
     }
-    if (!userDescription.trim()) {
+    if (!activeEditIssue && !userDescription.trim()) {
       updateDraft({ errorMsg: "Please describe the task before generating." });
       return;
     }
@@ -260,6 +323,29 @@
     });
 
     try {
+      if (activeEditIssue) {
+        const result = await refineIssueDraft(
+          buildRefineIssueDraftParams({
+            requestId: reqId,
+            specId: spec.id,
+            editIssue: activeEditIssue,
+            draftTitle,
+            draftDescription,
+            regenFeedback,
+          }),
+        );
+        if (disposed || epoch !== specEpoch) return;
+
+        updateDraft({
+          draft: result,
+          draftTitle: result.title,
+          draftDescription: result.description,
+          draftSubtasks: [],
+          regenFeedback: "",
+        });
+        return;
+      }
+
       const result = await generateIssueDraft({
         requestId: reqId,
         specId: spec.id,
@@ -318,6 +404,7 @@
         project,
         mcpBlockedReason,
         onIssueCreated,
+        onIssueUpdated,
       });
       return;
     }
@@ -325,6 +412,7 @@
       spec,
       draftTitle,
       draftSubtasks,
+      isEditMode,
     });
     if (validationError) {
       updateDraft({ errorMsg: validationError });
@@ -335,7 +423,7 @@
       await submitIssueToHosting(
         draftTitle.trim(),
         draftDescription,
-        draftSubtasks,
+        isEditMode ? [] : draftSubtasks,
       );
     } catch (err) {
       if (!disposed && epoch === specEpoch) {
@@ -376,7 +464,7 @@
       </Alert>
     {/if}
 
-    {#if !generating && !draft}
+    {#if !generating && !draft && !isEditMode}
       <form onsubmit={handleFormSubmit} class="space-y-ui-3">
         <div>
           <label
@@ -436,57 +524,24 @@
     {/if}
 
     {#if generating}
-      <div
-        class="rounded-ui-xl border border-accent-border bg-accent-subtle p-ui-4 text-ui-xs"
-      >
-        <div class="flex items-center justify-between gap-ui-3">
-          <div class="flex items-center gap-ui-2-5">
-            <span class="size-2.5 animate-pulse rounded-ui-full bg-accent-hover"
-            ></span>
-            <span class="font-medium text-text-primary">
-              {progressLog.at(-1)?.message || "Generating issue draft..."}
-            </span>
-          </div>
-          <div class="flex items-center gap-ui-2">
-            {#if progressLog.length > 0}
-              <button
-                type="button"
-                onclick={() =>
-                  updateDraft({ showProgressDetails: !showProgressDetails })}
-                class="cursor-pointer text-caption text-text-muted hover:text-text-primary"
-              >
-                {showProgressDetails ? "Hide activity" : "Show activity"}
-              </button>
-            {/if}
-            <Button
-              variant={BUTTON_VARIANT.DANGER}
-              size={BUTTON_SIZE.SM}
-              onclick={handleCancelGeneration}
-            >
-              Cancel
-            </Button>
-          </div>
-        </div>
-
-        {#if showProgressDetails && progressLog.length > 0}
-          <ul
-            class="mt-ui-3 max-h-36 space-y-ui-1 overflow-y-auto border-t border-border-subtle pt-ui-2-5 font-ui-mono text-caption text-text-muted"
-          >
-            {#each progressLog as entry, idx (idx)}
-              <li class="truncate">
-                <span class="text-text-subtle">›</span>
-                {entry.message}
-              </li>
-            {/each}
-          </ul>
-        {/if}
-      </div>
+      <IssueDraftProgressCard
+        {progressLog}
+        fallbackMessage={isEditMode
+          ? "Refining issue..."
+          : "Generating issue draft..."}
+        showDetails={showProgressDetails}
+        onToggleDetails={() =>
+          updateDraft({ showProgressDetails: !showProgressDetails })}
+        onCancel={handleCancelGeneration}
+      />
     {/if}
 
     {#if draft && !generating}
       <IssueSpecDraftPreview
         {draft}
-        splitSubtasks={Boolean(spec?.split_subtasks)}
+        splitSubtasks={Boolean(spec?.split_subtasks) && !isEditMode}
+        {isEditMode}
+        editIssueKey={activeEditIssue?.key ?? ""}
         {draftTitle}
         {draftDescription}
         {draftSubtasks}
@@ -510,6 +565,9 @@
               regenFeedback: "",
               errorMsg: "",
             });
+            if (isEditMode) {
+              onDiscardEdit?.();
+            }
           }
         }}
         onApprove={handleApproveDraft}

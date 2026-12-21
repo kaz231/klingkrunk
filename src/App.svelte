@@ -15,6 +15,8 @@
     buildCreateTaskPrefillFromCreatedIssue,
     buildCreateTaskPrefillFromProjectIssue,
     formatIssueCreatedToast,
+    formatIssueNoChangesToast,
+    formatIssueUpdatedToast,
   } from "./lib/issueHosting.js";
   import { buildPendingSpecTasks } from "./lib/issueSpecDrafts.js";
   import { RIGHT_SIDEBAR_MODE } from "./lib/rightSidebarConfig.js";
@@ -210,6 +212,16 @@
     showToast(message, type, extra);
   }
 
+  function handleIssueUpdated(updated) {
+    const { message, type, ...extra } = formatIssueUpdatedToast(updated);
+    showToast(message, type, extra);
+  }
+
+  function handleIssueRefineNoChanges({ issueKey }) {
+    const { message, type } = formatIssueNoChangesToast(issueKey);
+    showToast(message, type);
+  }
+
   function handleGithubCredentialsExpired() {
     if (githubReconnectOpen) return;
     if (toast?.kind === TOAST_KIND.GITHUB_CREDENTIALS_EXPIRED) return;
@@ -246,6 +258,7 @@
     router,
     onToast: showToast,
     onIssueCreated: handleIssueCreated,
+    onIssueUpdated: handleIssueUpdated,
     onGithubCredentialsExpired: handleGithubCredentialsExpired,
     onOpenSidebar: (sidebar) => {
       rightSidebar = sidebar;
@@ -548,6 +561,8 @@
             }}
             onOpenSettings={() => openSettings("connectors")}
             onIssueCreated={handleIssueCreated}
+            onIssueUpdated={handleIssueUpdated}
+            onRefineNoChanges={handleIssueRefineNoChanges}
           />
         {:else}
           <ProjectsPanel

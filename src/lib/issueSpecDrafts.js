@@ -34,6 +34,15 @@ export const PENDING_SPEC_TASK_STATUS_LABEL = Object.freeze({
  * @property {boolean} creating
  * @property {string} errorMsg
  * @property {number} epoch
+ * @property {{
+ *   key: string,
+ *   number?: number | null,
+ *   repo?: string | null,
+ *   url?: string | null,
+ *   hosting: "jira" | "github",
+ *   currentTitle: string,
+ *   currentDescription: string,
+ * } | null} editIssue
  */
 
 /**
@@ -68,6 +77,7 @@ export function createSpecTabDraftState() {
     creating: false,
     errorMsg: "",
     epoch: 0,
+    editIssue: null,
   };
 }
 
@@ -157,10 +167,15 @@ export function buildPendingSpecTasks({
     const draftState = issueTabDrafts?.[tab.id] ?? null;
     const status = resolvePendingSpecTaskStatus(draftState);
 
-    const specTitle =
+    const baseSpecTitle =
       (typeof spec?.title === "string" && spec.title.trim()) ||
       (typeof tab.title === "string" && tab.title.trim()) ||
       "Issue Spec";
+    const editKey =
+      typeof draftState?.editIssue?.key === "string"
+        ? draftState.editIssue.key.trim()
+        : "";
+    const specTitle = editKey ? `Refine ${editKey}` : baseSpecTitle;
     const projectName =
       (typeof project?.name === "string" && project.name.trim()) ||
       (typeof spec?.project_name === "string" && spec.project_name.trim()) ||

@@ -1,6 +1,6 @@
 use super::oauth::{
     AtlassianEndpoints, AtlassianSite, connect_atlassian_mcp_session, ensure_valid_access_token,
-    fetch_accessible_sites, fetch_user_profile, resolve_cloud_id,
+    fetch_accessible_sites, fetch_user_profile, has_jira_write_scope, resolve_cloud_id,
 };
 use super::parsers::{
     CreatedJiraIssue, JiraIssueDetail, JiraIssueSummary, JiraIssueType, JiraProject, build_jql,
@@ -35,6 +35,13 @@ const JIRA_PROJECTS_PAGE_SIZE: usize = 50;
 const MAX_JIRA_PROJECT_PAGES: usize = 40;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct UpdatedJiraIssue {
+    pub key: String,
+    pub summary: String,
+    pub url: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct CreatedJiraIssueWithSubtasks {
     pub main_issue: CreatedJiraIssue,
     pub subtasks: Vec<CreatedJiraIssue>,
@@ -56,6 +63,12 @@ pub struct CreateAtlassianIssueWithSubtasksParams<'a> {
     pub description: &'a str,
     pub labels: &'a [String],
     pub subtasks: &'a [crate::domains::issues::SubtaskDraft],
+}
+
+pub struct UpdateAtlassianIssueContentParams<'a> {
+    pub issue_key: &'a str,
+    pub summary: &'a str,
+    pub description: &'a str,
 }
 
 fn record_token_or_empty(record: &ConnectorRecord) -> String {
@@ -772,6 +785,65 @@ pub async fn update_atlassian_issue_with_endpoints(
     })
 }
 
+const JIRA_EDIT_PERMISSION_ERROR: &str = "Atlassian MCP does not have permission to edit Jira issues. Please disconnect and reconnect Atlassian MCP v2 in Settings → Connectors to grant write access.";
+
+pub async fn update_atlassian_issue_content_with_endpoints(
+    http: &reqwest::Client,
+    conn_mutex: &Mutex<rusqlite::Connection>,
+    params: UpdateAtlassianIssueContentParams<'_>,
+    endpoints: &AtlassianEndpoints,
+) -> Result<UpdatedJiraIssue, String> {
+    let trimmed_key = params.issue_key.trim();
+    if trimmed_key.is_empty() {
+        return Err("Jira issue key is required for issue update".to_string());
+    }
+    let summary = params.summary.trim();
+    if summary.is_empty() {
+        return Err("Issue title is required".to_string());
+    }
+
+    let mut record = ensure_valid_access_token(http, conn_mutex, endpoints).await?;
+    if record.scope.is_some() && !has_jira_write_scope(record.scope.as_deref()) {
+        return Err(JIRA_EDIT_PERMISSION_ERROR.to_string());
+    }
+    let access_token = record
+        .access_token
+        .clone()
+        .ok_or_else(|| "Missing Atlassian access token".to_string())?;
+
+    let (mut mcp, tools) =
+        connect_atlassian_mcp_session(http.clone(), access_token, endpoints).await?;
+    if !tools.is_empty() && !tools.contains(TOOL_EDIT_JIRA_ISSUE) {
+        return Err(JIRA_EDIT_PERMISSION_ERROR.to_string());
+    }
+
+    let cloud_id =
+        resolve_cloud_id(http, &mut mcp, &tools, &mut record, conn_mutex, endpoints).await?;
+
+    mcp.call_tool(
+        TOOL_EDIT_JIRA_ISSUE,
+        json!({
+            "cloudId": cloud_id,
+            "issueIdOrKey": trimmed_key,
+            "fields": {
+                "summary": summary,
+                "description": params.description,
+            }
+        }),
+    )
+    .await
+    .map_err(map_jira_write_error)?;
+
+    let url = crate::text::trim_non_empty(record.tenant_url.as_deref())
+        .map(|base| format!("{}/browse/{trimmed_key}", base.trim_end_matches('/')));
+
+    Ok(UpdatedJiraIssue {
+        key: trimmed_key.to_string(),
+        summary: summary.to_string(),
+        url,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -959,6 +1031,176 @@ mod tests {
             ))
             .unwrap_err();
         assert!(err.contains("No Jira transition to status 'NonExistent'"));
+    }
+
+    #[test]
+    fn test_update_atlassian_issue_content_and_permission_errors() {
+        use std::sync::{Arc, Mutex as StdMutex};
+
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        crate::db::init_schema(&conn).unwrap();
+        let make_rec = |scope: &str| ConnectorRecord {
+            id: CONNECTOR_ID.to_string(),
+            provider: "atlassian".to_string(),
+            endpoint: MCP_ENDPOINT.to_string(),
+            status: "connected".to_string(),
+            account_name: Some("Alice".to_string()),
+            account_email: Some("alice@example.com".to_string()),
+            account_id: Some("acct-123".to_string()),
+            scope: Some(scope.to_string()),
+            tenant_id: Some("cloud-1".to_string()),
+            tenant_name: Some("Acme".to_string()),
+            tenant_url: Some("https://acme.atlassian.net".to_string()),
+            sites_json: None,
+            client_id: Some("cid".to_string()),
+            client_secret: None,
+            access_token: Some("tok-1".to_string()),
+            refresh_token: None,
+            token_expires_at: Some(9_999_999_999),
+            last_error: None,
+            updated_at: String::new(),
+            created_at: String::new(),
+        };
+        upsert_connector(&conn, &make_rec(REQUESTED_SCOPES)).unwrap();
+        let conn_mutex = StdMutex::new(conn);
+
+        let advertised_tools: Arc<StdMutex<Vec<&'static str>>> =
+            Arc::new(StdMutex::new(vec![TOOL_EDIT_JIRA_ISSUE]));
+        let calls: Arc<StdMutex<Vec<(String, Value)>>> = Arc::new(StdMutex::new(Vec::new()));
+        let tools_ref = advertised_tools.clone();
+        let calls_ref = calls.clone();
+
+        let transport = HttpFallbackTransport(Arc::new(move |req: reqwest::Request| {
+            let tools_ref = tools_ref.clone();
+            let calls_ref = calls_ref.clone();
+            Box::pin(async move {
+                let body_bytes = req.body().and_then(|b| b.as_bytes()).unwrap_or(b"{}");
+                let rpc: Value = serde_json::from_slice(body_bytes).unwrap();
+                let method = rpc.get("method").and_then(|v| v.as_str()).unwrap_or("");
+                let id = rpc.get("id").cloned().unwrap_or(json!(1));
+                let resp_body = match method {
+                    "initialize" => json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": { "protocolVersion": "2024-11-05", "capabilities": {} }
+                    }),
+                    "tools/list" => {
+                        let list: Vec<Value> = tools_ref
+                            .lock()
+                            .unwrap()
+                            .iter()
+                            .map(|name| json!({ "name": name }))
+                            .collect();
+                        json!({ "jsonrpc": "2.0", "id": id, "result": { "tools": list } })
+                    }
+                    "tools/call" => {
+                        let params = rpc.get("params").cloned().unwrap_or(json!({}));
+                        let tool = params["name"].as_str().unwrap_or("").to_string();
+                        let args = params.get("arguments").cloned().unwrap_or(json!({}));
+                        calls_ref.lock().unwrap().push((tool, args));
+                        json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": { "content": [{ "type": "text", "text": "{\"ok\":true}" }] }
+                        })
+                    }
+                    _ => json!({ "jsonrpc": "2.0", "id": id, "result": {} }),
+                };
+                Ok(HttpResponseData {
+                    status: reqwest::StatusCode::OK,
+                    headers: Default::default(),
+                    body: resp_body.to_string().into_bytes(),
+                })
+            })
+        }));
+
+        let endpoints = AtlassianEndpoints::default().with_http_fallback(Some(transport));
+        let http = reqwest::Client::new();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+
+        // 1. Updates summary and description via editJiraIssue
+        let updated = rt
+            .block_on(update_atlassian_issue_content_with_endpoints(
+                &http,
+                &conn_mutex,
+                UpdateAtlassianIssueContentParams {
+                    issue_key: "ENG-42",
+                    summary: "Refined Jira summary",
+                    description: "Refined Jira description",
+                },
+                &endpoints,
+            ))
+            .unwrap();
+        assert_eq!(updated.key, "ENG-42");
+        assert_eq!(updated.summary, "Refined Jira summary");
+        assert_eq!(
+            updated.url.as_deref(),
+            Some("https://acme.atlassian.net/browse/ENG-42")
+        );
+        {
+            let recorded = calls.lock().unwrap();
+            assert_eq!(recorded.len(), 1);
+            assert_eq!(recorded[0].0, TOOL_EDIT_JIRA_ISSUE);
+            assert_eq!(recorded[0].1["issueIdOrKey"], "ENG-42");
+            assert_eq!(recorded[0].1["fields"]["summary"], "Refined Jira summary");
+            assert_eq!(
+                recorded[0].1["fields"]["description"],
+                "Refined Jira description"
+            );
+        }
+
+        // 2. Rejects empty title or empty key
+        let empty_title = rt
+            .block_on(update_atlassian_issue_content_with_endpoints(
+                &http,
+                &conn_mutex,
+                UpdateAtlassianIssueContentParams {
+                    issue_key: "ENG-42",
+                    summary: "   ",
+                    description: "Desc",
+                },
+                &endpoints,
+            ))
+            .unwrap_err();
+        assert!(empty_title.contains("Issue title is required"));
+
+        // 3. Missing editJiraIssue tool permission returns clear error
+        *advertised_tools.lock().unwrap() = vec![TOOL_GET_JIRA_ISSUE];
+        let missing_tool = rt
+            .block_on(update_atlassian_issue_content_with_endpoints(
+                &http,
+                &conn_mutex,
+                UpdateAtlassianIssueContentParams {
+                    issue_key: "ENG-42",
+                    summary: "Summary",
+                    description: "Desc",
+                },
+                &endpoints,
+            ))
+            .unwrap_err();
+        assert!(missing_tool.contains("permission to edit Jira issues"));
+
+        // 4. Missing write OAuth scope returns clear error before connecting MCP
+        {
+            let conn = conn_mutex.lock().unwrap();
+            upsert_connector(&conn, &make_rec("read:jira:agent-interface")).unwrap();
+        }
+        let missing_scope = rt
+            .block_on(update_atlassian_issue_content_with_endpoints(
+                &http,
+                &conn_mutex,
+                UpdateAtlassianIssueContentParams {
+                    issue_key: "ENG-42",
+                    summary: "Summary",
+                    description: "Desc",
+                },
+                &endpoints,
+            ))
+            .unwrap_err();
+        assert!(missing_scope.contains("grant write access"));
     }
 
     #[test]
