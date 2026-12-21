@@ -1523,4 +1523,265 @@ describe("ProjectIssuesTab.svelte", () => {
         .textContent,
     ).toContain("Full Jira description");
   });
+
+  it("refreshes GitHub and Jira issues on refreshTrigger with the same desiredIssuesKey and displays newly created issues despite search indexing lag", async () => {
+    const detectGithubRepo = vi.fn(async () => ["acme", "klingkrunk"]);
+    const onCreatedIssuesIndexed = vi.fn();
+    const createdGh = {
+      hosting: "github",
+      projectId: 1,
+      key: "#88",
+      number: 88,
+      repo: "acme/klingkrunk",
+      title: "Newly created GH issue",
+      url: "https://github.com/acme/klingkrunk/issues/88",
+    };
+    const loadGithubIssues = vi
+      .fn()
+      .mockResolvedValueOnce([sampleIssues[0]])
+      .mockResolvedValueOnce([sampleIssues[0]])
+      .mockResolvedValueOnce([
+        {
+          key: "#88",
+          number: 88,
+          repo: "acme/klingkrunk",
+          summary: "Newly created GH issue",
+          status: "open",
+          assignee: null,
+          labels: [],
+          url: "https://github.com/acme/klingkrunk/issues/88",
+        },
+        sampleIssues[0],
+      ]);
+
+    const { rerender } = render(ProjectIssuesTab, {
+      props: {
+        project: sampleProject,
+        resolvedGithubAccount: sampleAccount,
+        detectGithubRepo,
+        loadGithubIssues,
+        onCreatedIssuesIndexed,
+      },
+    });
+
+    expect(await screen.findAllByTestId("project-issue-item")).toHaveLength(1);
+    expect(loadGithubIssues).toHaveBeenCalledTimes(1);
+
+    // Trigger refresh with same desiredIssuesKey while search index omits #88
+    await rerender({
+      project: sampleProject,
+      resolvedGithubAccount: sampleAccount,
+      detectGithubRepo,
+      loadGithubIssues,
+      refreshTrigger: 1,
+      createdIssues: [createdGh],
+      onCreatedIssuesIndexed,
+    });
+
+    await waitFor(() => {
+      expect(loadGithubIssues).toHaveBeenCalledTimes(2);
+    });
+    const ghRowsAfterLag = await screen.findAllByTestId("project-issue-item");
+    expect(ghRowsAfterLag.map((r) => r.getAttribute("data-issue-key"))).toEqual(
+      ["#88", "#42"],
+    );
+    expect(onCreatedIssuesIndexed).not.toHaveBeenCalled();
+
+    // Next refresh once search index catches up deduplicates #88 and notifies indexed keys
+    await rerender({
+      project: sampleProject,
+      resolvedGithubAccount: sampleAccount,
+      detectGithubRepo,
+      loadGithubIssues,
+      refreshTrigger: 2,
+      createdIssues: [createdGh],
+      onCreatedIssuesIndexed,
+    });
+
+    await waitFor(() => {
+      expect(loadGithubIssues).toHaveBeenCalledTimes(3);
+      expect(onCreatedIssuesIndexed).toHaveBeenCalledWith(["#88"]);
+    });
+    const ghRowsIndexed = await screen.findAllByTestId("project-issue-item");
+    expect(ghRowsIndexed.map((r) => r.getAttribute("data-issue-key"))).toEqual([
+      "#88",
+      "#42",
+    ]);
+
+    // Jira project refresh with same desiredIssuesKey and indexing lag
+    const jiraProject = {
+      ...sampleProject,
+      issue_source: "jira",
+      jira_jql: "project = SF",
+    };
+    const existingJira = {
+      key: "SF-101",
+      summary: "Existing Jira issue",
+      status: "To Do",
+      url: "https://acme.atlassian.net/browse/SF-101",
+    };
+    const createdJira = {
+      hosting: "jira",
+      projectId: 1,
+      key: "SF-202",
+      title: "Newly created Jira issue",
+      url: "https://acme.atlassian.net/browse/SF-202",
+    };
+    const loadJiraIssues = vi
+      .fn()
+      .mockResolvedValueOnce([existingJira])
+      .mockResolvedValueOnce([existingJira]);
+
+    await rerender({
+      project: jiraProject,
+      connectorStatus: { status: "connected", tenant_id: "cloud-1" },
+      loadJiraIssues,
+      refreshTrigger: 0,
+      createdIssues: [],
+      onCreatedIssuesIndexed,
+    });
+
+    expect(await screen.findAllByTestId("project-issue-item")).toHaveLength(1);
+    expect(loadJiraIssues).toHaveBeenCalledTimes(1);
+
+    await rerender({
+      project: jiraProject,
+      connectorStatus: { status: "connected", tenant_id: "cloud-1" },
+      loadJiraIssues,
+      refreshTrigger: 1,
+      createdIssues: [createdJira],
+      onCreatedIssuesIndexed,
+    });
+
+    await waitFor(() => {
+      expect(loadJiraIssues).toHaveBeenCalledTimes(2);
+    });
+    const jiraRowsAfterLag = await screen.findAllByTestId("project-issue-item");
+    expect(
+      jiraRowsAfterLag.map((r) => r.getAttribute("data-issue-key")),
+    ).toEqual(["SF-202", "SF-101"]);
+  });
+
+  it("preserves error handling, issuesReqSeq stale-request guards, and disposed guards during refresh", async () => {
+    const detectGithubRepo = vi.fn(async () => ["acme", "klingkrunk"]);
+    let rejectStaleRefresh;
+    let resolveAfterDispose;
+    const onCreatedIssuesIndexed = vi.fn();
+    const createdGh = {
+      hosting: "github",
+      projectId: 1,
+      key: "#88",
+      number: 88,
+      repo: "acme/klingkrunk",
+      title: "Created GH issue",
+      url: "https://github.com/acme/klingkrunk/issues/88",
+    };
+    const loadGithubIssues = vi
+      .fn()
+      .mockResolvedValueOnce([sampleIssues[0]])
+      .mockRejectedValueOnce(new Error("Refresh MCP failure"))
+      .mockImplementationOnce(
+        () =>
+          new Promise((_, reject) => {
+            rejectStaleRefresh = reject;
+          }),
+      )
+      .mockResolvedValueOnce([
+        {
+          key: "#90",
+          number: 90,
+          repo: "acme/klingkrunk",
+          summary: "Latest issue",
+          status: "open",
+          assignee: null,
+          labels: [],
+          url: "https://github.com/acme/klingkrunk/issues/90",
+        },
+      ])
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveAfterDispose = resolve;
+          }),
+      );
+
+    const { rerender, unmount } = render(ProjectIssuesTab, {
+      props: {
+        project: sampleProject,
+        resolvedGithubAccount: sampleAccount,
+        detectGithubRepo,
+        loadGithubIssues,
+        onCreatedIssuesIndexed,
+      },
+    });
+
+    expect(await screen.findAllByTestId("project-issue-item")).toHaveLength(1);
+
+    // 1) Refresh error displays error alert and Retry recovers
+    await rerender({
+      project: sampleProject,
+      resolvedGithubAccount: sampleAccount,
+      detectGithubRepo,
+      loadGithubIssues,
+      refreshTrigger: 1,
+      createdIssues: [createdGh],
+      onCreatedIssuesIndexed,
+    });
+
+    const errAlert = await screen.findByTestId("project-issues-error");
+    expect(errAlert.textContent).toContain("Refresh MCP failure");
+    expect(onCreatedIssuesIndexed).not.toHaveBeenCalled();
+
+    // 2) Retry kicks off a request that is superseded by refreshTrigger: 2
+    await fireEvent.click(
+      within(errAlert).getByRole("button", { name: "Retry" }),
+    );
+    await waitFor(() => expect(loadGithubIssues).toHaveBeenCalledTimes(3));
+
+    await rerender({
+      project: sampleProject,
+      resolvedGithubAccount: sampleAccount,
+      detectGithubRepo,
+      loadGithubIssues,
+      refreshTrigger: 2,
+      createdIssues: [createdGh],
+      onCreatedIssuesIndexed,
+    });
+
+    // Rejecting the superseded Retry request must not clobber the newer refresh
+    rejectStaleRefresh(new Error("Stale retry failure"));
+
+    const rows = await screen.findAllByTestId("project-issue-item");
+    expect(rows.map((r) => r.getAttribute("data-issue-key"))).toEqual([
+      "#88",
+      "#90",
+    ]);
+    expect(screen.queryByTestId("project-issues-error")).toBeNull();
+
+    // 3) Unmounting while refresh is in flight guards against post-dispose updates
+    await rerender({
+      project: sampleProject,
+      resolvedGithubAccount: sampleAccount,
+      detectGithubRepo,
+      loadGithubIssues,
+      refreshTrigger: 3,
+      createdIssues: [createdGh],
+      onCreatedIssuesIndexed,
+    });
+    await waitFor(() => expect(loadGithubIssues).toHaveBeenCalledTimes(5));
+
+    unmount();
+    resolveAfterDispose([
+      {
+        key: "#88",
+        number: 88,
+        repo: "acme/klingkrunk",
+        summary: "Late after unmount",
+        status: "open",
+      },
+    ]);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(onCreatedIssuesIndexed).not.toHaveBeenCalled();
+  });
 });

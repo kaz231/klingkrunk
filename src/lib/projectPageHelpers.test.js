@@ -30,6 +30,7 @@ import {
   extractGithubLoginFromAccountName,
   filterArchivedTasksForProject,
   filterIssueSpecsForProject,
+  findIndexedCreatedIssueKeys,
   findTaskForGithubIssue,
   findTaskForJiraIssue,
   formatArchivedCost,
@@ -47,6 +48,7 @@ import {
   isIssueAssignedToLogin,
   isOpenGithubIssue,
   mergeCachedGithubSubtasks,
+  mergeCreatedProjectIssues,
   normalizeGithubIssueKey,
   normalizeJiraIssueKey,
   prepareArchivedTasks,
@@ -62,6 +64,8 @@ import {
   resolveProjectSyncButtonState,
   setIssueTabGenerating,
   sortArchivedTasksNewestFirst,
+  toCreatedGithubIssueSummary,
+  toCreatedJiraIssueSummary,
 } from "./projectPageHelpers.js";
 import {
   ACTION_MENU_ITEM_TYPE,
@@ -1991,5 +1995,163 @@ describe("Issue Spec tab generation state helpers", () => {
     });
     expect(unknownFallback.effectiveActiveTabId).toBe(PROJECT_OVERVIEW_TAB_ID);
     expect(unknownFallback.activeTabById[PROJECT_OVERVIEW_TAB_ID]).toBe(true);
+  });
+
+  it("converts created GitHub and Jira issue payloads into summaries", () => {
+    expect(
+      toCreatedGithubIssueSummary({
+        hosting: "github",
+        projectId: 1,
+        key: "#88",
+        number: 88,
+        repo: "acme/klingkrunk",
+        title: "New GitHub issue",
+        labels: ["bug"],
+        url: "https://github.com/acme/klingkrunk/issues/88",
+        subtaskCount: 2,
+      }),
+    ).toEqual({
+      key: "#88",
+      number: 88,
+      repo: "acme/klingkrunk",
+      summary: "New GitHub issue",
+      status: "open",
+      priority: null,
+      issue_type: null,
+      assignee: null,
+      labels: ["bug"],
+      updated: null,
+      url: "https://github.com/acme/klingkrunk/issues/88",
+      sub_issues_summary: {
+        total: 2,
+        completed: 0,
+        percent_completed: 0,
+      },
+    });
+
+    expect(
+      toCreatedGithubIssueSummary({
+        hosting: "jira",
+        key: "SF-10",
+        title: "Wrong hosting",
+      }),
+    ).toBeNull();
+
+    expect(
+      toCreatedJiraIssueSummary({
+        hosting: "jira",
+        projectId: 1,
+        key: "ENG-202",
+        title: "New Jira issue",
+        url: "https://acme.atlassian.net/browse/ENG-202",
+      }),
+    ).toEqual({
+      key: "ENG-202",
+      summary: "New Jira issue",
+      status: null,
+      priority: null,
+      issue_type: null,
+      assignee: null,
+      updated: null,
+      url: "https://acme.atlassian.net/browse/ENG-202",
+    });
+
+    expect(
+      toCreatedJiraIssueSummary({
+        hosting: "github",
+        key: "#88",
+        title: "Wrong hosting",
+      }),
+    ).toBeNull();
+  });
+
+  it("merges unindexed created issues at the top, deduplicates indexed ones, and filters by project/repo", () => {
+    const fetchedGh = [
+      {
+        key: "#42",
+        number: 42,
+        repo: "acme/klingkrunk",
+        summary: "Existing issue",
+        status: "open",
+      },
+    ];
+    const createdGh = [
+      {
+        hosting: "github",
+        projectId: 1,
+        key: "#42",
+        number: 42,
+        repo: "acme/klingkrunk",
+        title: "Duplicate of fetched",
+      },
+      {
+        hosting: "github",
+        projectId: 2,
+        key: "#99",
+        number: 99,
+        repo: "acme/klingkrunk",
+        title: "Other project",
+      },
+      {
+        hosting: "github",
+        projectId: 1,
+        key: "#100",
+        number: 100,
+        repo: "other/repo",
+        title: "Other repo",
+      },
+      {
+        hosting: "github",
+        projectId: 1,
+        key: "#88",
+        number: 88,
+        repo: "acme/klingkrunk",
+        title: "Unindexed new issue",
+        url: "https://github.com/acme/klingkrunk/issues/88",
+      },
+    ];
+
+    const mergedGh = mergeCreatedProjectIssues(fetchedGh, createdGh, {
+      projectId: 1,
+      isJira: false,
+      repoPair: ["acme", "klingkrunk"],
+    });
+    expect(mergedGh.map((i) => i.key)).toEqual(["#88", "#42"]);
+    expect(mergedGh[1].summary).toBe("Existing issue");
+
+    const fetchedJira = [
+      { key: "SF-1", summary: "Existing Jira", status: "To Do" },
+    ];
+    const createdJira = [
+      { hosting: "jira", projectId: 1, key: "sf-1", title: "Already indexed" },
+      {
+        hosting: "jira",
+        projectId: 1,
+        key: "SF-2",
+        title: "Unindexed Jira",
+        url: "https://acme.atlassian.net/browse/SF-2",
+      },
+    ];
+
+    const mergedJira = mergeCreatedProjectIssues(fetchedJira, createdJira, {
+      projectId: 1,
+      isJira: true,
+    });
+    expect(mergedJira.map((i) => i.key)).toEqual(["SF-2", "SF-1"]);
+
+    expect(
+      mergeCreatedProjectIssues(fetchedJira, createdJira, {
+        projectId: 1,
+        isJira: true,
+        skipMerge: true,
+      }).map((i) => i.key),
+    ).toEqual(["SF-1"]);
+
+    expect(
+      findIndexedCreatedIssueKeys(fetchedGh, createdGh, { isJira: false }),
+    ).toEqual(["#42"]);
+    expect(
+      findIndexedCreatedIssueKeys(fetchedJira, createdJira, { isJira: true }),
+    ).toEqual(["sf-1"]);
   });
 });

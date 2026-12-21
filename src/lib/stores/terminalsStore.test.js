@@ -460,6 +460,18 @@ describe("terminalsStore", () => {
     expect(store.getIssueTabDraft(ghTab.id)).toBeNull();
     expect(store.getProjectIssueTabs(1)).toEqual([]);
     expect(store.getProjectActiveTabId(1)).toBe(PROJECT_ISSUES_TAB_ID);
+    expect(store.getProjectIssuesRefresh(1)).toEqual({
+      seq: 1,
+      createdIssues: [
+        {
+          hosting: "github",
+          projectId: 1,
+          key: "#42",
+          title: "Fix login",
+          url: "https://github.com/acme/alpha/issues/42",
+        },
+      ],
+    });
 
     // Direct generate & create on Jira project -> removes tab/draft, redirects to Issues tab,
     // and does not send a spurious cancel_issue_draft call after generation has already completed
@@ -480,6 +492,27 @@ describe("terminalsStore", () => {
     expect(cancelIssueDraft).not.toHaveBeenCalled();
     expect(store.getIssueTabDraft(jiraTab.id)).toBeNull();
     expect(store.getProjectActiveTabId(2)).toBe(PROJECT_ISSUES_TAB_ID);
+    expect(store.getProjectIssuesRefresh(2)).toEqual({
+      seq: 1,
+      createdIssues: [
+        {
+          hosting: "github",
+          projectId: 1,
+          key: "#42",
+          title: "Fix login",
+          url: "https://github.com/acme/alpha/issues/42",
+        },
+      ],
+    });
+
+    store.clearIndexedProjectCreatedIssues(2, ["#42"]);
+    expect(store.getProjectIssuesRefresh(2)).toEqual({
+      seq: 1,
+      createdIssues: [],
+    });
+
+    store.clearProjectTabs(1, { resetActive: true });
+    expect(store.getProjectIssuesRefresh(1)).toBeNull();
 
     store.destroy();
     expect(progressHandler).toBeNull();
@@ -659,6 +692,7 @@ describe("terminalsStore", () => {
     expect(onIssueUpdated).toHaveBeenCalledTimes(1);
     expect(store.getProjectIssueTabs(1)).toEqual([]);
     expect(store.getProjectActiveTabId(1)).toBe(PROJECT_ISSUES_TAB_ID);
+    expect(store.getProjectIssuesRefresh(1)).toBeNull();
 
     // Discard in edit mode closes tab and returns to Issues tab
     const tab2 = store.openProjectRefineIssueTab(project, spec, editIssue, {

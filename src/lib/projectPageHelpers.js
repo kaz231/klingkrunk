@@ -1708,6 +1708,236 @@ export function groupProjectIssues(items, { isJira = false } = {}) {
 }
 
 /**
+ * @param {string | null | undefined} rawKey
+ * @param {number | null | undefined} rawNumber
+ * @param {boolean} isJira
+ * @returns {string}
+ */
+function normalizeCreatedIssueLookupKey(rawKey, rawNumber, isJira) {
+  if (isJira) {
+    return normalizeJiraIssueKey(rawKey);
+  }
+  return normalizeGithubIssueKey(
+    rawKey ?? (typeof rawNumber === "number" ? `#${rawNumber}` : ""),
+  );
+}
+
+/**
+ * Builds a raw `GithubIssueSummary` from a newly created issue payload so it can
+ * be displayed immediately while GitHub search indexing catches up.
+ *
+ * @param {{
+ *   hosting?: string | null,
+ *   projectId?: number | null,
+ *   key?: string | null,
+ *   number?: number | null,
+ *   repo?: string | null,
+ *   labels?: string[] | null,
+ *   url?: string | null,
+ *   title?: string | null,
+ *   subtaskCount?: number | null,
+ * } | null | undefined} createdIssue
+ * @returns {import("./api/connectors.js").GithubIssueSummary | null}
+ */
+export function toCreatedGithubIssueSummary(createdIssue) {
+  if (!createdIssue || !isGithubHosting(createdIssue.hosting)) return null;
+  const number =
+    GithubIssue.parseIssueNumber(createdIssue.number) ??
+    GithubIssue.parseIssueNumber(createdIssue.key);
+  const rawKey =
+    typeof createdIssue.key === "string" ? createdIssue.key.trim() : "";
+  const key = rawKey || (number !== null ? `#${number}` : "");
+  if (!key) return null;
+  const subtaskTotal = Number(createdIssue.subtaskCount) || 0;
+  return {
+    key,
+    number: number ?? 0,
+    repo: typeof createdIssue.repo === "string" ? createdIssue.repo.trim() : "",
+    summary:
+      typeof createdIssue.title === "string" && createdIssue.title.trim()
+        ? createdIssue.title.trim()
+        : GITHUB_ISSUE_FALLBACK.SUMMARY,
+    status: GITHUB_ISSUE_STATUS.OPEN,
+    priority: null,
+    issue_type: null,
+    assignee: null,
+    labels: Array.isArray(createdIssue.labels) ? [...createdIssue.labels] : [],
+    updated: null,
+    url: safeHttpUrl(createdIssue.url),
+    ...(subtaskTotal > 0
+      ? {
+          sub_issues_summary: {
+            total: subtaskTotal,
+            completed: 0,
+            percent_completed: 0,
+          },
+        }
+      : {}),
+  };
+}
+
+/**
+ * Builds a raw `JiraIssueSummary` from a newly created issue payload so it can
+ * be displayed immediately while Jira search indexing catches up.
+ *
+ * @param {{
+ *   hosting?: string | null,
+ *   projectId?: number | null,
+ *   key?: string | null,
+ *   url?: string | null,
+ *   title?: string | null,
+ * } | null | undefined} createdIssue
+ * @returns {import("./api/connectors.js").JiraIssueSummary | null}
+ */
+export function toCreatedJiraIssueSummary(createdIssue) {
+  if (!createdIssue || !isJiraHosting(createdIssue.hosting)) return null;
+  const key =
+    typeof createdIssue.key === "string" ? createdIssue.key.trim() : "";
+  if (!key) return null;
+  return {
+    key,
+    summary:
+      typeof createdIssue.title === "string" && createdIssue.title.trim()
+        ? createdIssue.title.trim()
+        : JIRA_ISSUE_FALLBACK.SUMMARY,
+    status: null,
+    priority: null,
+    issue_type: null,
+    assignee: null,
+    updated: null,
+    url: safeHttpUrl(createdIssue.url),
+  };
+}
+
+/**
+ * Prepends newly created issues that belong to the current project/hosting and
+ * are not yet present in fetched search results (e.g. due to search indexing lag).
+ *
+ * @template {{ key?: string | null, number?: number | null }} T
+ * @param {T[] | null | undefined} fetchedIssues
+ * @param {Array<{
+ *   hosting?: string | null,
+ *   projectId?: number | null,
+ *   key?: string | null,
+ *   number?: number | null,
+ *   repo?: string | null,
+ *   labels?: string[] | null,
+ *   url?: string | null,
+ *   title?: string | null,
+ *   subtaskCount?: number | null,
+ * }> | null | undefined} createdIssues
+ * @param {{
+ *   projectId?: number | null,
+ *   isJira?: boolean,
+ *   repoPair?: [string, string] | null,
+ *   skipMerge?: boolean,
+ * }} [options]
+ * @returns {T[]}
+ */
+export function mergeCreatedProjectIssues(
+  fetchedIssues,
+  createdIssues,
+  { projectId = null, isJira = false, repoPair = null, skipMerge = false } = {},
+) {
+  const base = Array.isArray(fetchedIssues) ? fetchedIssues : [];
+  if (
+    skipMerge ||
+    !Array.isArray(createdIssues) ||
+    createdIssues.length === 0
+  ) {
+    return base;
+  }
+
+  const existingKeys = new Set(
+    base
+      .map((item) =>
+        normalizeCreatedIssueLookupKey(item?.key, item?.number, isJira),
+      )
+      .filter(Boolean),
+  );
+
+  const targetRepo =
+    !isJira && Array.isArray(repoPair) && repoPair.length === 2
+      ? `${repoPair[0]}/${repoPair[1]}`.toLowerCase()
+      : "";
+
+  /** @type {T[]} */
+  const prepended = [];
+  for (let i = createdIssues.length - 1; i >= 0; i -= 1) {
+    const created = createdIssues[i];
+    if (!created || typeof created !== "object") continue;
+    if (
+      projectId != null &&
+      created.projectId != null &&
+      created.projectId !== projectId
+    ) {
+      continue;
+    }
+    if (!isJira && targetRepo && typeof created.repo === "string") {
+      const createdRepo = created.repo.trim().toLowerCase();
+      if (createdRepo && createdRepo !== targetRepo) continue;
+    }
+    const summary = /** @type {T | null} */ (
+      isJira
+        ? toCreatedJiraIssueSummary(created)
+        : toCreatedGithubIssueSummary(created)
+    );
+    if (!summary) continue;
+    const normalizedKey = normalizeCreatedIssueLookupKey(
+      summary.key,
+      created.number,
+      isJira,
+    );
+    if (!normalizedKey || existingKeys.has(normalizedKey)) continue;
+    existingKeys.add(normalizedKey);
+    prepended.push(summary);
+  }
+
+  return prepended.length > 0 ? [...prepended, ...base] : base;
+}
+
+/**
+ * Returns the raw `key` values from `createdIssues` that are already present
+ * in `fetchedIssues` (matching by normalized Jira or GitHub issue key).
+ *
+ * @param {Array<{ key?: string | null, number?: number | null }> | null | undefined} fetchedIssues
+ * @param {Array<{ key?: string | null, number?: number | null }> | null | undefined} createdIssues
+ * @param {{ isJira?: boolean }} [options]
+ * @returns {string[]}
+ */
+export function findIndexedCreatedIssueKeys(
+  fetchedIssues,
+  createdIssues,
+  { isJira = false } = {},
+) {
+  if (
+    !Array.isArray(fetchedIssues) ||
+    fetchedIssues.length === 0 ||
+    !Array.isArray(createdIssues) ||
+    createdIssues.length === 0
+  ) {
+    return [];
+  }
+  const fetchedKeys = new Set(
+    fetchedIssues
+      .map((item) =>
+        normalizeCreatedIssueLookupKey(item?.key, item?.number, isJira),
+      )
+      .filter(Boolean),
+  );
+  return createdIssues
+    .filter((created) => {
+      const k = normalizeCreatedIssueLookupKey(
+        created?.key,
+        created?.number,
+        isJira,
+      );
+      return Boolean(k) && fetchedKeys.has(k);
+    })
+    .map((created) => String(created.key));
+}
+
+/**
  * Merges lazily-fetched raw GitHub sub-task summaries (cached by parent issue key)
  * into grouped project issue items.
  *

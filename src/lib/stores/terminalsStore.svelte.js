@@ -15,6 +15,7 @@ import {
   validateDraftForApproval,
 } from "../issueSpecs/specRunner.js";
 import {
+  PROJECT_ISSUES_TAB_ID,
   PROJECT_OVERVIEW_TAB_ID,
   PROJECT_TAB_KIND,
   resolveIssueCreatedRedirectTabId,
@@ -64,6 +65,7 @@ export function createTerminalsStore(options = {}) {
   let projectTabOrder = $state({});
   let activeTabByTask = $state({});
   let activeTabByProject = $state({});
+  let issuesRefreshByProject = $state({});
   let unlistenDraftProgress = null;
   let disposed = false;
 
@@ -151,6 +153,73 @@ export function createTerminalsStore(options = {}) {
 
   function getProjectActiveTabId(projectId) {
     return projectId ? (activeTabByProject[projectId] ?? DEFAULT_TAB_ID) : null;
+  }
+
+  function getProjectIssuesRefresh(projectId) {
+    return projectId ? (issuesRefreshByProject[projectId] ?? null) : null;
+  }
+
+  function recordProjectIssuesRefresh(projectId, createdIssue = null) {
+    if (projectId == null) return;
+    const prev = issuesRefreshByProject[projectId];
+    const prevIssues = Array.isArray(prev?.createdIssues)
+      ? prev.createdIssues
+      : [];
+    const createdKey =
+      typeof createdIssue?.key === "string"
+        ? createdIssue.key.trim().toLowerCase()
+        : "";
+    const nextIssues = createdIssue
+      ? [
+          ...prevIssues.filter((it) => {
+            const k =
+              typeof it?.key === "string" ? it.key.trim().toLowerCase() : "";
+            return !createdKey || k !== createdKey;
+          }),
+          createdIssue,
+        ]
+      : prevIssues;
+    issuesRefreshByProject = {
+      ...issuesRefreshByProject,
+      [projectId]: {
+        seq: (prev?.seq ?? 0) + 1,
+        createdIssues: nextIssues,
+      },
+    };
+  }
+
+  function clearIndexedProjectCreatedIssues(projectId, indexedKeys) {
+    if (
+      projectId == null ||
+      !Array.isArray(indexedKeys) ||
+      indexedKeys.length === 0
+    ) {
+      return;
+    }
+    const prev = issuesRefreshByProject[projectId];
+    if (
+      !prev ||
+      !Array.isArray(prev.createdIssues) ||
+      prev.createdIssues.length === 0
+    ) {
+      return;
+    }
+    const indexedList = indexedKeys
+      .map((k) => (typeof k === "string" ? k.trim().toLowerCase() : ""))
+      .filter(Boolean);
+    if (indexedList.length === 0) return;
+    const remaining = prev.createdIssues.filter((it) => {
+      const k = typeof it?.key === "string" ? it.key.trim().toLowerCase() : "";
+      return !k || !indexedList.includes(k);
+    });
+    if (remaining.length === prev.createdIssues.length) return;
+    issuesRefreshByProject = {
+      ...issuesRefreshByProject,
+      [projectId]: {
+        ...prev,
+        createdIssues: remaining,
+      },
+    };
   }
 
   function openTerminalTab(task, options = {}) {
@@ -409,6 +478,9 @@ export function createTerminalsStore(options = {}) {
       closeTab(tabId);
       if (targetProjectId != null) {
         selectProjectTab(targetProjectId, redirectTabId);
+        if (!editIssue && redirectTabId === PROJECT_ISSUES_TAB_ID) {
+          recordProjectIssuesRefresh(targetProjectId, outcome);
+        }
       }
       if (editIssue) {
         (onIssueUpdated ?? defaultOnIssueUpdated)?.(outcome);
@@ -729,6 +801,11 @@ export function createTerminalsStore(options = {}) {
       delete nextOrder[projectId];
       projectTabOrder = nextOrder;
     }
+    if (projectId != null && issuesRefreshByProject[projectId]) {
+      const nextRefresh = { ...issuesRefreshByProject };
+      delete nextRefresh[projectId];
+      issuesRefreshByProject = nextRefresh;
+    }
     if (
       resetActive &&
       activeTabByProject[projectId] &&
@@ -773,6 +850,8 @@ export function createTerminalsStore(options = {}) {
     getProjectNewSpecTabs,
     getProjectAllTabs,
     getProjectActiveTabId,
+    getProjectIssuesRefresh,
+    clearIndexedProjectCreatedIssues,
     getIssueTabDraft,
     updateIssueTabDraft,
     discardIssueTabDraft,

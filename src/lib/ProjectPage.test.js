@@ -1567,6 +1567,176 @@ describe("ProjectPage.svelte", () => {
     expect(screen.getByTestId("project-issues-panel")).toBeTruthy();
   });
 
+  it("refreshes ProjectIssuesTab and displays newly created GitHub issue after creation redirect even when search indexing lags", async () => {
+    mockGenerateIssueDraft.mockResolvedValue({
+      title: "Draft: Add issue refresh",
+      description: "Repro steps",
+    });
+    mockCreateGithubIssue.mockResolvedValue({
+      number: 88,
+      key: "#88",
+      repo: "acme/klingkrunk",
+      title: "Draft: Add issue refresh",
+      url: "https://github.com/acme/klingkrunk/issues/88",
+    });
+
+    const detectGithubRepo = vi.fn(async () => ["acme", "klingkrunk"]);
+    const loadGithubIssues = vi.fn().mockResolvedValue([
+      {
+        key: "#42",
+        number: 42,
+        repo: "acme/klingkrunk",
+        summary: "Existing issue",
+        status: "open",
+        assignee: null,
+        labels: [],
+        url: "https://github.com/acme/klingkrunk/issues/42",
+      },
+    ]);
+
+    const githubProject = { ...sampleProject, issue_source: "github" };
+    const terminalsStore = createTerminalsStore({
+      getProjectById: () => githubProject,
+    });
+    terminalsStore.selectProjectTab(githubProject.id, PROJECT_ISSUES_TAB_ID);
+
+    render(ProjectPage, {
+      props: {
+        project: githubProject,
+        gitInfo: { is_repo: true, branch: "main", is_detached: false },
+        issueSpecs: sampleSpecs,
+        githubAccounts: [{ id: "gh-1", status: "connected" }],
+        detectGithubRepo,
+        loadGithubIssues,
+      },
+      context: new Map([[TERMINALS_CONTEXT_KEY, terminalsStore]]),
+    });
+
+    const initialRows = await screen.findAllByTestId("project-issue-item");
+    expect(initialRows.map((r) => r.getAttribute("data-issue-key"))).toEqual([
+      "#42",
+    ]);
+    expect(loadGithubIssues).toHaveBeenCalledTimes(1);
+
+    // Open GitHub Bug Spec tab, generate draft, and create issue #88
+    await fireEvent.click(screen.getByTestId("project-new-tab-trigger"));
+    await fireEvent.click(screen.getByRole("menuitem", { name: /Issue/ }));
+    await fireEvent.click(
+      screen.getByRole("menuitem", { name: "GitHub Bug Spec" }),
+    );
+
+    const specPanel = screen.getByTestId("project-issue-spec-panel");
+    await fireEvent.input(
+      within(specPanel).getByLabelText("Describe the task"),
+      {
+        target: { value: "Add issue refresh" },
+      },
+    );
+    await fireEvent.click(
+      within(specPanel).getByRole("button", { name: "Generate Draft" }),
+    );
+    await waitFor(() => {
+      expect(
+        within(specPanel).getByTestId("draft-title").textContent.trim(),
+      ).toBe("Draft: Add issue refresh");
+    });
+
+    await fireEvent.click(
+      within(specPanel).getByRole("button", {
+        name: "Approve & Create Issue",
+      }),
+    );
+
+    await waitFor(() => {
+      expect(loadGithubIssues).toHaveBeenCalledTimes(2);
+    });
+    expect(terminalsStore.getProjectActiveTabId(githubProject.id)).toBe(
+      PROJECT_ISSUES_TAB_ID,
+    );
+    const refreshedRows = await screen.findAllByTestId("project-issue-item");
+    expect(refreshedRows.map((r) => r.getAttribute("data-issue-key"))).toEqual([
+      "#88",
+      "#42",
+    ]);
+  });
+
+  it("refreshes already-mounted Jira ProjectIssuesTab with same desiredIssuesKey when issue creation completes and shows new issue despite indexing lag", async () => {
+    mockGenerateIssueDraft.mockResolvedValue({
+      title: "Draft: Rate limit login",
+      description: "Details",
+    });
+    mockCreateAtlassianIssue.mockResolvedValue({
+      key: "ENG-202",
+      id: "202",
+      summary: "Draft: Rate limit login",
+      url: "https://acme.atlassian.net/browse/ENG-202",
+    });
+
+    const loadJiraIssues = vi.fn().mockResolvedValue([
+      {
+        key: "SF-101",
+        summary: "Existing Jira issue",
+        status: "To Do",
+        url: "https://acme.atlassian.net/browse/SF-101",
+      },
+    ]);
+
+    const jiraProject = {
+      ...sampleProject,
+      issue_source: "jira",
+      jira_jql: "project = ENG",
+    };
+    const terminalsStore = createTerminalsStore({
+      getProjectById: () => jiraProject,
+    });
+    const tab = terminalsStore.openProjectIssueTab(jiraProject, sampleSpecs[0]);
+    terminalsStore.updateIssueTabDraft(tab.id, {
+      userDescription: "Rate limit login",
+      draft: { title: "Draft: Rate limit login", description: "Details" },
+      draftTitle: "Draft: Rate limit login",
+      draftDescription: "Details",
+    });
+    // Switch to Issues tab so ProjectIssuesTab is already mounted with desiredIssuesKey loaded
+    terminalsStore.selectProjectTab(jiraProject.id, PROJECT_ISSUES_TAB_ID);
+
+    render(ProjectPage, {
+      props: {
+        project: jiraProject,
+        gitInfo: { is_repo: true, branch: "main", is_detached: false },
+        issueSpecs: sampleSpecs,
+        connectorStatus: {
+          status: "connected",
+          tenant_id: "cloud-1",
+          has_jira_write_scope: true,
+        },
+        loadJiraIssues,
+      },
+      context: new Map([[TERMINALS_CONTEXT_KEY, terminalsStore]]),
+    });
+
+    const initialRows = await screen.findAllByTestId("project-issue-item");
+    expect(initialRows.map((r) => r.getAttribute("data-issue-key"))).toEqual([
+      "SF-101",
+    ]);
+    expect(loadJiraIssues).toHaveBeenCalledTimes(1);
+
+    // Complete issue creation while Issues tab is already mounted with identical desiredIssuesKey
+    await terminalsStore.approveIssueTabDraft({
+      tabId: tab.id,
+      spec: sampleSpecs[0],
+      project: jiraProject,
+    });
+
+    await waitFor(() => {
+      expect(loadJiraIssues).toHaveBeenCalledTimes(2);
+    });
+    const refreshedRows = await screen.findAllByTestId("project-issue-item");
+    expect(refreshedRows.map((r) => r.getAttribute("data-issue-key"))).toEqual([
+      "ENG-202",
+      "SF-101",
+    ]);
+  });
+
   it("keeps issue spec tab open when spec deletion fails and closes it when deletion succeeds", async () => {
     const onDeleteIssueSpec = vi
       .fn()

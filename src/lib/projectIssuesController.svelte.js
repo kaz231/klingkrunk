@@ -18,8 +18,10 @@ import {
   composeJiraProjectJql,
   extractGithubLoginFromAccountName,
   filterMatchingIssueSpecsForProject,
+  findIndexedCreatedIssueKeys,
   groupProjectIssues,
   mergeCachedGithubSubtasks,
+  mergeCreatedProjectIssues,
   prepareProjectGithubIssues,
   prepareProjectJiraIssues,
   resolveActionErrorMessage,
@@ -37,6 +39,9 @@ import {
  * @param {() => Array<Record<string, any>>} options.getIssueSpecs
  * @param {() => Record<string, any> | null} options.getConnectorStatus
  * @param {() => Record<string, any> | null} options.getResolvedGithubAccount
+ * @param {() => number} [options.getRefreshTrigger]
+ * @param {() => Array<Record<string, any>>} [options.getCreatedIssues]
+ * @param {() => Function | undefined} [options.getOnCreatedIssuesIndexed]
  * @param {() => Function} options.getDetectGithubRepo
  * @param {() => Function} options.getLoadGithubIssues
  * @param {() => Function} options.getLoadGithubIssueSubtasks
@@ -50,6 +55,9 @@ export function createProjectIssuesController({
   getIssueSpecs,
   getConnectorStatus,
   getResolvedGithubAccount,
+  getRefreshTrigger = () => 0,
+  getCreatedIssues = () => [],
+  getOnCreatedIssuesIndexed = () => undefined,
   getDetectGithubRepo,
   getLoadGithubIssues,
   getLoadGithubIssueSubtasks,
@@ -78,6 +86,7 @@ export function createProjectIssuesController({
   let inFlightIssuesKey = null;
   let lastProjectId = null;
   let lastIssueSource = null;
+  let lastRefreshTrigger = 0;
   let issuesReqSeq = 0;
   let detailReqSeq = 0;
   let subtasksEpoch = 0;
@@ -164,13 +173,27 @@ export function createProjectIssuesController({
             connectorId: getResolvedGithubAccount()?.id ?? null,
           }),
   );
+  let effectiveGithubIssues = $derived(
+    mergeCreatedProjectIssues(rawGithubIssues, getCreatedIssues(), {
+      projectId: getProject()?.id ?? null,
+      isJira: false,
+      repoPair: detectedGithubRepo,
+    }),
+  );
+  let effectiveJiraIssues = $derived(
+    mergeCreatedProjectIssues(rawJiraIssues, getCreatedIssues(), {
+      projectId: getProject()?.id ?? null,
+      isJira: true,
+      skipMerge: assignedToMe,
+    }),
+  );
   let items = $derived(
     isJira
-      ? prepareProjectJiraIssues(rawJiraIssues, {
+      ? prepareProjectJiraIssues(effectiveJiraIssues, {
           projectId: getProject()?.id ?? null,
           tasks: getTasks(),
         })
-      : prepareProjectGithubIssues(rawGithubIssues, {
+      : prepareProjectGithubIssues(effectiveGithubIssues, {
           projectId: getProject()?.id ?? null,
           repoPair: detectedGithubRepo,
           tasks: getTasks(),
@@ -194,6 +217,17 @@ export function createProjectIssuesController({
       ? `${detectedGithubRepo[0]}/${detectedGithubRepo[1]}`
       : "",
   );
+
+  function notifyIndexedCreatedIssues(rawResults, isTargetJira) {
+    const indexedKeys = findIndexedCreatedIssueKeys(
+      rawResults,
+      getCreatedIssues(),
+      { isJira: isTargetJira },
+    );
+    if (indexedKeys.length > 0) {
+      getOnCreatedIssuesIndexed()?.(indexedKeys);
+    }
+  }
 
   async function fetchProjectIssues({
     targetProject = getProject(),
@@ -235,8 +269,10 @@ export function createProjectIssuesController({
           JIRA_PROJECT_ISSUES_MAX_RESULTS,
         );
         if (isStale()) return;
-        rawJiraIssues = Array.isArray(results) ? results : [];
+        const nextIssues = Array.isArray(results) ? results : [];
+        rawJiraIssues = nextIssues;
         loadedIssuesKey = targetKey;
+        notifyIndexedCreatedIssues(nextIssues, true);
         return;
       }
 
@@ -259,8 +295,10 @@ export function createProjectIssuesController({
         maxResults: 100,
       });
       if (isStale()) return;
-      rawGithubIssues = Array.isArray(results) ? results : [];
+      const nextIssues = Array.isArray(results) ? results : [];
+      rawGithubIssues = nextIssues;
       loadedIssuesKey = targetKey;
+      notifyIndexedCreatedIssues(nextIssues, false);
     } catch (err) {
       if (isStale()) return;
       if (isTargetJira) rawJiraIssues = [];
@@ -451,9 +489,11 @@ export function createProjectIssuesController({
     const currentProject = getProject();
     const projectId = currentProject?.id ?? null;
     const source = issueSource;
+    const refreshTrigger = getRefreshTrigger();
     if (projectId !== lastProjectId || source !== lastIssueSource) {
       lastProjectId = projectId;
       lastIssueSource = source;
+      lastRefreshTrigger = refreshTrigger;
       issuesReqSeq += 1;
       rawGithubIssues = [];
       rawJiraIssues = [];
@@ -469,6 +509,7 @@ export function createProjectIssuesController({
       inFlightIssuesKey = null;
     }
     if (!isConnected) {
+      lastRefreshTrigger = refreshTrigger;
       issuesReqSeq += 1;
       rawGithubIssues = [];
       rawJiraIssues = [];
@@ -483,11 +524,15 @@ export function createProjectIssuesController({
       inFlightIssuesKey = null;
       return;
     }
+    const refreshRequested =
+      Boolean(refreshTrigger) && refreshTrigger !== lastRefreshTrigger;
+    lastRefreshTrigger = refreshTrigger;
     if (
       desiredIssuesKey !== null &&
-      loadedIssuesKey !== desiredIssuesKey &&
-      untrack(() => failedIssuesKey) !== desiredIssuesKey &&
-      inFlightIssuesKey !== desiredIssuesKey
+      (refreshRequested ||
+        (loadedIssuesKey !== desiredIssuesKey &&
+          untrack(() => failedIssuesKey) !== desiredIssuesKey &&
+          inFlightIssuesKey !== desiredIssuesKey))
     ) {
       untrack(() => {
         fetchProjectIssues({
