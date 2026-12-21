@@ -1,5 +1,9 @@
+pub mod identity;
 pub mod shell;
 pub mod sleep;
+
+#[cfg(unix)]
+pub use identity::current_uid;
 
 pub use shell::{
     DefaultShellAdapter, FallbackDefaultShellAdapter, LinuxDefaultShellAdapter,

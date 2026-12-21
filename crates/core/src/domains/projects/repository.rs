@@ -3,13 +3,13 @@ use crate::domains::connectors::get_connector;
 use crate::domains::issues::{ISSUE_HOSTING_GITHUB, ISSUE_HOSTING_JIRA, IssueHosting};
 use crate::domains::workflows::get_workflow;
 use rusqlite::{Connection, OptionalExtension, params};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::path::Path;
 
 pub const DEFAULT_ORCHESTRATOR_AGENT_ID: &str = AGENT_ID_CLAUDE;
 pub const DEFAULT_ORCHESTRATOR_MODEL: &str = "sonnet";
 
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Project {
     pub id: i64,
     pub name: String,
