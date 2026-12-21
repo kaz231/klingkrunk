@@ -422,7 +422,7 @@ pub struct WorkflowStepInput {
     pub failure_sub_workflow: Vec<WorkflowStepInput>,
 }
 
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct WorkflowStep {
     pub id: i64,
     pub workflow_id: i64,
@@ -444,7 +444,7 @@ pub struct WorkflowStep {
     pub failure_sub_workflow: Vec<WorkflowStepInput>,
 }
 
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Workflow {
     pub id: i64,
     pub project_id: i64,

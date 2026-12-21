@@ -2,9 +2,11 @@ use super::protocol::{
     ApprovalDecision, ApprovalEventPayload, ApprovalRequest, ApprovalVerdict,
     DEFAULT_APPROVAL_TIMEOUT_SECS, DEFAULT_SOCKET_APP_NAME,
 };
+#[cfg(unix)]
+use crate::os::current_uid;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::{oneshot, watch};
 
@@ -17,34 +19,6 @@ pub trait ApprovalEventSink: Send + Sync {
 struct PendingApproval {
     payload: ApprovalEventPayload,
     tx: oneshot::Sender<ApprovalVerdict>,
-}
-
-/// Returns the current process effective UID on Unix using safe std filesystem metadata.
-#[cfg(unix)]
-pub fn current_uid() -> u32 {
-    use std::os::unix::fs::MetadataExt;
-
-    static CACHED_UID: OnceLock<u32> = OnceLock::new();
-    *CACHED_UID.get_or_init(|| {
-        let probe = std::env::temp_dir().join(format!(
-            ".{DEFAULT_SOCKET_APP_NAME}-uid-probe-{}",
-            std::process::id()
-        ));
-        if let Ok(file) = std::fs::File::create(&probe) {
-            let uid = file.metadata().map(|m| m.uid()).ok();
-            let _ = std::fs::remove_file(&probe);
-            if let Some(uid) = uid {
-                return uid;
-            }
-        }
-        std::process::Command::new("id")
-            .arg("-u")
-            .output()
-            .ok()
-            .and_then(|o| String::from_utf8(o.stdout).ok())
-            .and_then(|s| s.trim().parse::<u32>().ok())
-            .unwrap_or(0)
-    })
 }
 
 /// Returns the default UDS path `/tmp/<app>-<uid>.sock`.
