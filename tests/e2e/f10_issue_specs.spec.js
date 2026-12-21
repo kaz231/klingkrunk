@@ -992,6 +992,7 @@ test.describe("Tier 1 — F10 Issue Specs Happy Paths", () => {
       labels: [],
       url: "https://github.com/acme/klingkrunk/issues/100",
       description: "Parent description",
+      sub_issues_summary: { total: 1, completed: 0, percent_completed: 0 },
     };
     const subtaskIssue = {
       key: "#101",
