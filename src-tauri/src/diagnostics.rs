@@ -744,4 +744,46 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn macos_bundle_builds_and_packages_mcp_server_and_hook_shim() {
+        let root_dir = workspace_root();
+        let tauri_conf_raw = std::fs::read_to_string(root_dir.join("src-tauri/tauri.conf.json"))
+            .expect("src-tauri/tauri.conf.json must exist");
+        let tauri_conf: serde_json::Value = serde_json::from_str(&tauri_conf_raw)
+            .expect("src-tauri/tauri.conf.json must be valid JSON");
+
+        let before_build = tauri_conf["build"]["beforeBuildCommand"]
+            .as_str()
+            .expect("build.beforeBuildCommand must be a string");
+        assert!(
+            before_build.contains("--bin hook-shim"),
+            "beforeBuildCommand must build hook-shim: {before_build}"
+        );
+        assert!(
+            before_build.contains("--bin klingkrunk-mcp"),
+            "beforeBuildCommand must build klingkrunk-mcp: {before_build}"
+        );
+
+        let macos_files = tauri_conf["bundle"]["macOS"]["files"]
+            .as_object()
+            .expect("bundle.macOS.files must be an object");
+        assert_eq!(
+            macos_files.get("MacOS/hook-shim").and_then(|v| v.as_str()),
+            Some("../target/release/hook-shim")
+        );
+        assert_eq!(
+            macos_files
+                .get("MacOS/klingkrunk-mcp")
+                .and_then(|v| v.as_str()),
+            Some("../target/release/klingkrunk-mcp")
+        );
+
+        let mcp_cargo = std::fs::read_to_string(root_dir.join("crates/mcp-server/Cargo.toml"))
+            .expect("crates/mcp-server/Cargo.toml must exist");
+        assert!(
+            mcp_cargo.contains("name = \"klingkrunk-mcp\""),
+            "crates/mcp-server/Cargo.toml must define the klingkrunk-mcp binary"
+        );
+    }
 }

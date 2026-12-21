@@ -6,7 +6,7 @@
   "build": {
     "beforeDevCommand": "pnpm dev",
     "devUrl": "http://localhost:1420",
-    "beforeBuildCommand": "pnpm build && cargo build --manifest-path src-tauri/Cargo.toml --release --no-default-features --bin hook-shim",
+    "beforeBuildCommand": "pnpm build && cargo build --manifest-path src-tauri/Cargo.toml --release --no-default-features --bin hook-shim && cargo build --manifest-path crates/mcp-server/Cargo.toml --release --no-default-features --bin klingkrunk-mcp",
     "frontendDist": "../dist"
   },
   "app": {
@@ -38,7 +38,8 @@
       "minimumSystemVersion": "11.0",
       "signingIdentity": "-",
       "files": {
-        "MacOS/hook-shim": "../target/release/hook-shim"
+        "MacOS/hook-shim": "../target/release/hook-shim",
+        "MacOS/klingkrunk-mcp": "../target/release/klingkrunk-mcp"
       }
     }
   }

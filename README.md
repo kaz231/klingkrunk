@@ -37,6 +37,16 @@ pnpm tauri dev
 pnpm tauri build
 ```
 
+## MCP Server (macOS)
+
+macOS app bundles include the `klingkrunk-mcp` stdio server at:
+
+```text
+/Applications/KlingKrunk.app/Contents/MacOS/klingkrunk-mcp
+```
+
+See [docs/mcp-server.md](docs/mcp-server.md) for client setup instructions (Claude Desktop, Claude Code, Cursor, VS Code, Codex), CLI options (`--data-dir`, `KLINGKRUNK_DATA_DIR`), available tools, and troubleshooting.
+
 ## Parallel Development with Git Worktrees
 
 To run multiple dev instances simultaneously from different Git worktrees without port or SQLite collisions, pass distinct environment overrides to `pnpm tauri dev` (handled by `scripts/tauri.mjs` and `vite.config.js`):
