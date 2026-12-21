@@ -1,5 +1,6 @@
 <script>
   import {
+    ActionMenu,
     Alert,
     ALERT_SIZE,
     ALERT_VARIANT,
@@ -12,7 +13,11 @@
     ChevronDownIcon,
     ChevronRightIcon,
     ListBulletIcon,
+    PlayIcon,
+    Tooltip,
+    TOOLTIP_POSITION,
   } from "$lib/ui";
+  import { resolveProjectIssueStatusBadgeVariant } from "./projectPageHelpers.js";
 
   let {
     groupedItems = [],
@@ -21,6 +26,8 @@
     loadingSubtaskKeys = null,
     subtaskErrorByParentKey = {},
     startingOrchestratorKey = null,
+    selectedIssueKey = null,
+    onSelectIssue,
     onToggleParent,
     onRetrySubtasks,
     onOpenTask,
@@ -29,11 +36,27 @@
     onRunOrchestrator,
   } = $props();
 
-  function handleParentRowKeydown(event, issueKey) {
+  function isInteractiveRowTarget(target) {
+    return (
+      target instanceof Element &&
+      Boolean(
+        target.closest(
+          "a, button, [role='menu'], [role='menuitem'], [data-issue-row-actions]",
+        ),
+      )
+    );
+  }
+
+  function handleRowClick(event, rowItem) {
+    if (isInteractiveRowTarget(event.target)) return;
+    onSelectIssue?.(rowItem);
+  }
+
+  function handleRowKeydown(event, rowItem) {
     if (event.target !== event.currentTarget) return;
     if (event.key === "Enter" || event.key === " ") {
       event.preventDefault();
-      onToggleParent?.(issueKey);
+      onSelectIssue?.(rowItem);
     }
   }
 </script>
@@ -45,17 +68,32 @@
   <div class="min-w-0 flex-1">
     <div class="flex flex-wrap items-center gap-ui-2">
       {#if hasSubtasks}
-        <span
-          class="inline-flex shrink-0 items-center text-text-muted"
-          data-testid="project-issue-expand-icon"
-          aria-hidden="true"
+        <Button
+          variant={BUTTON_VARIANT.GHOST}
+          size={BUTTON_SIZE.ICON_SM}
+          aria-expanded={isExpanded}
+          aria-label={isExpanded
+            ? `Collapse sub-tasks for ${rowItem.key}`
+            : `Expand sub-tasks for ${rowItem.key}`}
+          data-testid="project-issue-expand"
+          class="shrink-0"
+          onclick={(e) => {
+            e.stopPropagation();
+            onToggleParent?.(rowItem.key);
+          }}
         >
-          {#if isExpanded}
-            <ChevronDownIcon class="size-ui-3-5" />
-          {:else}
-            <ChevronRightIcon class="size-ui-3-5" />
-          {/if}
-        </span>
+          <span
+            class="inline-flex items-center text-text-muted"
+            data-testid="project-issue-expand-icon"
+            aria-hidden="true"
+          >
+            {#if isExpanded}
+              <ChevronDownIcon class="size-ui-3-5" />
+            {:else}
+              <ChevronRightIcon class="size-ui-3-5" />
+            {/if}
+          </span>
+        </Button>
       {/if}
 
       {#if rowItem.url}
@@ -90,10 +128,11 @@
       {/if}
 
       <Badge
-        variant={BADGE_VARIANT.SUCCESS}
+        variant={resolveProjectIssueStatusBadgeVariant(rowItem.status, {
+          isJira,
+        })}
         size={BADGE_SIZE.SM}
         data-testid="project-issue-status"
-        class="capitalize"
       >
         {rowItem.status}
       </Badge>
@@ -130,38 +169,39 @@
     </p>
   </div>
 
-  <div class="flex shrink-0 items-center gap-ui-2">
-    {#if !hasSubtasks}
-      <Button
-        variant={BUTTON_VARIANT.SECONDARY}
-        size={BUTTON_SIZE.SM}
-        data-testid="project-issue-refine"
-        onclick={(e) => {
-          e.stopPropagation();
-          onRefineIssue?.(rowItem.issue);
-        }}
-      >
-        <span>Refine</span>
-      </Button>
-    {/if}
+  <div class="flex shrink-0 items-center gap-ui-2" data-issue-row-actions="">
     {#if hasSubtasks}
-      <Button
-        variant={BUTTON_VARIANT.HIGHLIGHT_SUBTLE}
-        size={BUTTON_SIZE.SM}
-        disabled={startingOrchestratorKey === rowItem.key}
-        data-testid="project-issue-run-orchestrator"
-        onclick={(e) => {
-          e.stopPropagation();
-          onRunOrchestrator?.(rowItem);
-        }}
+      {@const isStartingOrchestrator = startingOrchestratorKey === rowItem.key}
+      {@const orchestratorActionLabel = isStartingOrchestrator
+        ? "Starting..."
+        : "Run Orchestrator"}
+      <Tooltip
+        text={orchestratorActionLabel}
+        position={TOOLTIP_POSITION.TOP}
+        floating={true}
+        tooltipTestId="project-issue-run-orchestrator-tooltip"
+        class={isStartingOrchestrator ? "cursor-not-allowed" : ""}
       >
-        <span>
-          {startingOrchestratorKey === rowItem.key
-            ? "Starting..."
-            : "Run Orchestrator"}
-        </span>
-      </Button>
+        {#snippet children({ tooltipId })}
+          <Button
+            variant={BUTTON_VARIANT.HIGHLIGHT_SUBTLE}
+            size={BUTTON_SIZE.ICON}
+            disabled={isStartingOrchestrator}
+            aria-label={orchestratorActionLabel}
+            aria-describedby={tooltipId}
+            data-testid="project-issue-run-orchestrator"
+            class="disabled:pointer-events-none"
+            onclick={(e) => {
+              e.stopPropagation();
+              onRunOrchestrator?.(rowItem);
+            }}
+          >
+            <PlayIcon class="size-ui-3-5" />
+          </Button>
+        {/snippet}
+      </Tooltip>
     {/if}
+
     {#if rowItem.taskId != null}
       <Button
         variant={BUTTON_VARIANT.SECONDARY}
@@ -175,17 +215,46 @@
         <span>Open Workflow</span>
       </Button>
     {:else}
-      <Button
-        variant={BUTTON_VARIANT.SUBTLE}
-        size={BUTTON_SIZE.SM}
-        data-testid="project-issue-run-workflow"
-        onclick={(e) => {
-          e.stopPropagation();
-          onRunWorkflow?.(rowItem.issue);
-        }}
+      <Tooltip
+        text="Run Workflow"
+        position={TOOLTIP_POSITION.TOP}
+        floating={true}
+        tooltipTestId="project-issue-run-workflow-tooltip"
       >
-        <span>Run Workflow</span>
-      </Button>
+        {#snippet children({ tooltipId })}
+          <Button
+            variant={BUTTON_VARIANT.SUBTLE}
+            size={BUTTON_SIZE.ICON}
+            aria-label="Run Workflow"
+            aria-describedby={tooltipId}
+            data-testid="project-issue-run-workflow"
+            onclick={(e) => {
+              e.stopPropagation();
+              onRunWorkflow?.(rowItem.issue);
+            }}
+          >
+            <PlayIcon class="size-ui-3-5" />
+          </Button>
+        {/snippet}
+      </Tooltip>
+    {/if}
+
+    {#if !hasSubtasks}
+      <ActionMenu
+        label={`Actions for ${rowItem.key}`}
+        triggerTestId="project-issue-actions-trigger"
+        menuTestId="project-issue-actions-menu"
+        floating={true}
+        stopPropagation={true}
+        items={[
+          {
+            id: "refine",
+            label: "Refine",
+            testId: "project-issue-refine",
+            onSelect: () => onRefineIssue?.(rowItem.issue),
+          },
+        ]}
+      />
     {/if}
   </div>
 {/snippet}
@@ -202,33 +271,26 @@
     {@const isExpanded = hasSubtasks && expandedParentKeys.has(item.key)}
     {@const subtasksLoading = Boolean(loadingSubtaskKeys?.has(item.key))}
     {@const subtasksError = subtaskErrorByParentKey?.[item.key] ?? ""}
+    {@const isSelected = selectedIssueKey === item.key}
     <li class="space-y-ui-1-5" data-testid="project-issue-group">
-      {#if hasSubtasks}
-        <div
-          role="button"
-          tabindex="0"
-          aria-expanded={isExpanded}
-          data-testid="project-issue-item"
-          data-issue-key={item.key}
-          onclick={() => onToggleParent?.(item.key)}
-          onkeydown={(e) => handleParentRowKeydown(e, item.key)}
-          class="flex cursor-pointer flex-wrap items-center justify-between gap-ui-4 rounded-ui-xl border border-border-subtle bg-surface-subtle px-ui-4 py-ui-3-5 transition hover:border-border-default focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:outline-none"
-        >
-          {@render issueRowContent(item, {
-            hasSubtasks: true,
-            isExpanded,
-            subtaskCount,
-          })}
-        </div>
-      {:else}
-        <div
-          data-testid="project-issue-item"
-          data-issue-key={item.key}
-          class="flex flex-wrap items-center justify-between gap-ui-4 rounded-ui-xl border border-border-subtle bg-surface-subtle px-ui-4 py-ui-3-5 transition hover:border-border-default"
-        >
-          {@render issueRowContent(item)}
-        </div>
-      {/if}
+      <div
+        role="button"
+        tabindex="0"
+        aria-current={isSelected ? "true" : undefined}
+        data-testid="project-issue-item"
+        data-issue-key={item.key}
+        onclick={(e) => handleRowClick(e, item)}
+        onkeydown={(e) => handleRowKeydown(e, item)}
+        class="flex cursor-pointer flex-wrap items-center justify-between gap-ui-4 rounded-ui-xl border px-ui-4 py-ui-3-5 transition focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:outline-none {isSelected
+          ? 'border-accent-border bg-accent-subtle/40'
+          : 'border-border-subtle bg-surface-subtle hover:border-border-default'}"
+      >
+        {@render issueRowContent(item, {
+          hasSubtasks,
+          isExpanded,
+          subtaskCount,
+        })}
+      </div>
 
       {#if hasSubtasks && isExpanded}
         {#if subtasksLoading}
@@ -269,13 +331,23 @@
             data-testid="project-issue-subtasks"
           >
             {#each item.subtasks as subtask, subIndex (`${subtask.key}:${subIndex}`)}
-              <li
-                data-testid="project-issue-item"
-                data-issue-key={subtask.key}
-                data-issue-subtask="true"
-                class="flex flex-wrap items-center justify-between gap-ui-4 rounded-ui-lg border border-border-subtle bg-surface-base px-ui-3-5 py-ui-3 transition hover:border-border-default"
-              >
-                {@render issueRowContent(subtask)}
+              {@const isSubtaskSelected = selectedIssueKey === subtask.key}
+              <li>
+                <div
+                  role="button"
+                  tabindex="0"
+                  aria-current={isSubtaskSelected ? "true" : undefined}
+                  data-testid="project-issue-item"
+                  data-issue-key={subtask.key}
+                  data-issue-subtask="true"
+                  onclick={(e) => handleRowClick(e, subtask)}
+                  onkeydown={(e) => handleRowKeydown(e, subtask)}
+                  class="flex cursor-pointer flex-wrap items-center justify-between gap-ui-4 rounded-ui-lg border px-ui-3-5 py-ui-3 transition focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:outline-none {isSubtaskSelected
+                    ? 'border-accent-border bg-accent-subtle/40'
+                    : 'border-border-subtle bg-surface-base hover:border-border-default'}"
+                >
+                  {@render issueRowContent(subtask)}
+                </div>
               </li>
             {/each}
           </ul>

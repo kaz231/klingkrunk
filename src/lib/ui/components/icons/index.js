@@ -10,6 +10,7 @@ export { default as ExternalLinkIcon } from "./ExternalLinkIcon.svelte";
 export { default as GithubIcon } from "./GithubIcon.svelte";
 export { default as IssueSpecIcon } from "./IssueSpecIcon.svelte";
 export { default as ListBulletIcon } from "./ListBulletIcon.svelte";
+export { default as PlayIcon } from "./PlayIcon.svelte";
 export { default as PlusCircleIcon } from "./PlusCircleIcon.svelte";
 export { default as RefreshIcon } from "./RefreshIcon.svelte";
 export { default as SearchIcon } from "./SearchIcon.svelte";

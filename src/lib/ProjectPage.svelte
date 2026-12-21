@@ -1,6 +1,8 @@
 <script>
   import { onDestroy, onMount, untrack } from "svelte";
   import {
+    getAtlassianIssue,
+    getGithubIssue,
     getGithubIssueSubtasks,
     searchAtlassianIssues,
     searchGithubIssues,
@@ -96,7 +98,9 @@
     detectGithubRepo = detectProjectGithubRepo,
     loadGithubIssues = searchGithubIssues,
     loadGithubIssueSubtasks = getGithubIssueSubtasks,
+    loadGithubIssueDetail = getGithubIssue,
     loadJiraIssues = searchAtlassianIssues,
+    loadJiraIssueDetail = getAtlassianIssue,
     checkVscodeAvailable = isVscodeAvailable,
     openInVscode = openProjectInVscode,
     openExternal = openExternalUrl,
@@ -739,7 +743,9 @@
       {detectGithubRepo}
       {loadGithubIssues}
       {loadGithubIssueSubtasks}
+      {loadGithubIssueDetail}
       {loadJiraIssues}
+      {loadJiraIssueDetail}
     />
   {:else if activeTabById[PROJECT_SPECS_TAB_ID]}
     <ProjectSpecsTab

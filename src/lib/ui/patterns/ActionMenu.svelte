@@ -69,6 +69,7 @@
     menuClass = "",
     triggerTitle = undefined,
     triggerContent = undefined,
+    stopPropagation = false,
     class: className = "",
     onSelect = undefined,
   } = $props();
@@ -205,7 +206,10 @@
     }
   }
 
-  function toggleMenu() {
+  function toggleMenu(event) {
+    if (stopPropagation) {
+      event?.stopPropagation();
+    }
     if (disabled) return;
     if (open) {
       closeMenu(false);
@@ -237,12 +241,17 @@
   }
 
   function handleTriggerKeydown(event) {
+    if (stopPropagation && (event.key === "Enter" || event.key === " ")) {
+      event.stopPropagation();
+    }
     if (disabled) return;
     if (event.key === "ArrowDown") {
       event.preventDefault();
+      if (stopPropagation) event.stopPropagation();
       openMenuAndFocusFirst();
     } else if (event.key === "Escape" && open) {
       event.preventDefault();
+      if (stopPropagation) event.stopPropagation();
       closeMenu(true);
     }
   }
@@ -304,14 +313,20 @@
     next.focus();
   }
 
-  function handleItemClick(item) {
+  function handleItemClick(event, item) {
+    if (stopPropagation) {
+      event?.stopPropagation();
+    }
     if (disabled || item.disabled) return;
     closeMenu(false);
     item.onSelect?.(item);
     onSelect?.(item);
   }
 
-  function handleSubmenuTriggerClick(itemId, itemDisabled) {
+  function handleSubmenuTriggerClick(event, itemId, itemDisabled) {
+    if (stopPropagation) {
+      event?.stopPropagation();
+    }
     if (disabled || itemDisabled) return;
     submenuHover.clear();
     openSubmenuId = itemId;
@@ -415,8 +430,8 @@
               aria-controls={isSubOpen ? subMenuDomId : undefined}
               data-testid={item.testId}
               disabled={disabled || Boolean(item.disabled)}
-              onclick={() =>
-                handleSubmenuTriggerClick(subId, Boolean(item.disabled))}
+              onclick={(event) =>
+                handleSubmenuTriggerClick(event, subId, Boolean(item.disabled))}
               onkeydown={(event) =>
                 handleSubmenuTriggerKeydown(
                   event,
@@ -464,7 +479,7 @@
                       role="menuitem"
                       data-testid={subItem.testId}
                       disabled={disabled || Boolean(subItem.disabled)}
-                      onclick={() => handleItemClick(subItem)}
+                      onclick={(event) => handleItemClick(event, subItem)}
                       class="{ITEM_BASE_CLASSES} {subVariantClass}"
                     >
                       <span class="truncate">{subItem.label}</span>
@@ -488,7 +503,7 @@
             data-testid={item.testId}
             disabled={disabled || Boolean(item.disabled)}
             onpointerenter={submenuHover.cancelOpen}
-            onclick={() => handleItemClick(item)}
+            onclick={(event) => handleItemClick(event, item)}
             class="{ITEM_BASE_CLASSES} {isActive
               ? ITEM_ACTIVE_CLASSES
               : itemVariantClass} {item.class ?? ''}"

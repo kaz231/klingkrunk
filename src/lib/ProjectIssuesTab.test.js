@@ -10,6 +10,10 @@ import {
 import ProjectIssuesTab from "./ProjectIssuesTab.svelte";
 import { GITHUB_PROJECT_ISSUES_QUERY } from "./projectPageHelpers.js";
 
+if (typeof Element !== "undefined") {
+  Element.prototype.getAnimations ??= () => [];
+}
+
 if (typeof HTMLDialogElement !== "undefined") {
   HTMLDialogElement.prototype.showModal ??= function showModal() {
     this.open = true;
@@ -501,7 +505,10 @@ describe("ProjectIssuesTab.svelte", () => {
     expect(screen.queryByTestId("project-issue-subtasks")).toBeNull();
 
     const parentRow = initialRows[0];
-    expect(parentRow.getAttribute("aria-expanded")).toBe("false");
+    const parentExpandBtn = within(parentRow).getByTestId(
+      "project-issue-expand",
+    );
+    expect(parentExpandBtn.getAttribute("aria-expanded")).toBe("false");
     expect(
       within(parentRow).getByTestId("project-issue-expand-icon"),
     ).toBeTruthy();
@@ -513,7 +520,9 @@ describe("ProjectIssuesTab.svelte", () => {
 
     // Parent issues with zero grouped sub-tasks hide the count indicator and expand affordance
     const standaloneRow = initialRows[1];
-    expect(standaloneRow.getAttribute("aria-expanded")).toBeNull();
+    expect(
+      within(standaloneRow).queryByTestId("project-issue-expand"),
+    ).toBeNull();
     expect(
       within(standaloneRow).queryByTestId("project-issue-subtask-count"),
     ).toBeNull();
@@ -529,7 +538,7 @@ describe("ProjectIssuesTab.svelte", () => {
 
     // Clicking the issue link on parent does NOT expand sub-tasks
     await fireEvent.click(within(parentRow).getByTestId("project-issue-link"));
-    expect(parentRow.getAttribute("aria-expanded")).toBe("false");
+    expect(parentExpandBtn.getAttribute("aria-expanded")).toBe("false");
     expect(screen.queryByTestId("project-issue-subtasks")).toBeNull();
 
     // Clicking Open Workflow on parent invokes onOpenTask and does NOT expand sub-tasks
@@ -537,12 +546,17 @@ describe("ProjectIssuesTab.svelte", () => {
       within(parentRow).getByRole("button", { name: "Open Workflow" }),
     );
     expect(onOpenTask).toHaveBeenCalledWith(501);
-    expect(parentRow.getAttribute("aria-expanded")).toBe("false");
+    expect(parentExpandBtn.getAttribute("aria-expanded")).toBe("false");
     expect(screen.queryByTestId("project-issue-subtasks")).toBeNull();
 
-    // Clicking the parent row expands its sub-tasks
-    await fireEvent.click(within(parentRow).getByTestId("project-issue-title"));
-    expect(parentRow.getAttribute("aria-expanded")).toBe("true");
+    // Clicking the parent expand button expands its sub-tasks without opening the detail drawer
+    await fireEvent.click(parentExpandBtn);
+    expect(parentExpandBtn.getAttribute("aria-expanded")).toBe("true");
+    expect(
+      screen
+        .getByTestId("project-issue-detail-drawer")
+        .hasAttribute("data-closed"),
+    ).toBe(true);
     const subtasksList = screen.getByTestId("project-issue-subtasks");
     const subtaskRows =
       within(subtasksList).getAllByTestId("project-issue-item");
@@ -556,7 +570,7 @@ describe("ProjectIssuesTab.svelte", () => {
       within(subtaskRows[0]).getByRole("button", { name: "Open Workflow" }),
     );
     expect(onOpenTask).toHaveBeenCalledWith(502);
-    expect(parentRow.getAttribute("aria-expanded")).toBe("true");
+    expect(parentExpandBtn.getAttribute("aria-expanded")).toBe("true");
 
     await fireEvent.click(
       within(subtaskRows[1]).getByRole("button", { name: "Run Workflow" }),
@@ -567,18 +581,18 @@ describe("ProjectIssuesTab.svelte", () => {
         summary: "Second child sub-task",
       }),
     );
-    expect(parentRow.getAttribute("aria-expanded")).toBe("true");
+    expect(parentExpandBtn.getAttribute("aria-expanded")).toBe("true");
 
-    // Clicking the parent row again collapses its sub-tasks
-    await fireEvent.click(parentRow);
-    expect(parentRow.getAttribute("aria-expanded")).toBe("false");
+    // Clicking the expand button again collapses its sub-tasks
+    await fireEvent.click(parentExpandBtn);
+    expect(parentExpandBtn.getAttribute("aria-expanded")).toBe("false");
     expect(screen.queryByTestId("project-issue-subtasks")).toBeNull();
 
-    // Keyboard Enter/Space toggles expansion on the parent row
-    await fireEvent.keyDown(parentRow, { key: "Enter" });
-    expect(parentRow.getAttribute("aria-expanded")).toBe("true");
-    await fireEvent.keyDown(parentRow, { key: " " });
-    expect(parentRow.getAttribute("aria-expanded")).toBe("false");
+    // Clicking the expand button toggles expansion again
+    await fireEvent.click(parentExpandBtn);
+    expect(parentExpandBtn.getAttribute("aria-expanded")).toBe("true");
+    await fireEvent.click(parentExpandBtn);
+    expect(parentExpandBtn.getAttribute("aria-expanded")).toBe("false");
   });
 
   it("shows expand icon and sub-task count from sub_issues_summary.total, lazily fetches and caches sub-tasks on click, and supports Run Workflow", async () => {
@@ -642,8 +656,11 @@ describe("ProjectIssuesTab.svelte", () => {
 
     const parentRow = rows[0];
     const standaloneRow = rows[1];
+    const parentExpandBtn = within(parentRow).getByTestId(
+      "project-issue-expand",
+    );
     expect(parentRow.getAttribute("data-issue-key")).toBe("#100");
-    expect(parentRow.getAttribute("aria-expanded")).toBe("false");
+    expect(parentExpandBtn.getAttribute("aria-expanded")).toBe("false");
     expect(
       within(parentRow).getByTestId("project-issue-expand-icon"),
     ).toBeTruthy();
@@ -654,7 +671,9 @@ describe("ProjectIssuesTab.svelte", () => {
     ).toBe("2");
 
     // Standalone issue with sub_issues_summary.total === 0 hides expand icon and count badge
-    expect(standaloneRow.getAttribute("aria-expanded")).toBeNull();
+    expect(
+      within(standaloneRow).queryByTestId("project-issue-expand"),
+    ).toBeNull();
     expect(
       within(standaloneRow).queryByTestId("project-issue-expand-icon"),
     ).toBeNull();
@@ -669,12 +688,12 @@ describe("ProjectIssuesTab.svelte", () => {
     expect(onRunWorkflow).toHaveBeenCalledWith(
       expect.objectContaining({ key: "#100" }),
     );
-    expect(parentRow.getAttribute("aria-expanded")).toBe("false");
+    expect(parentExpandBtn.getAttribute("aria-expanded")).toBe("false");
     expect(loadGithubIssueSubtasks).not.toHaveBeenCalled();
 
-    // Clicking parent row expands and shows loading state while sub-tasks load
-    await fireEvent.click(parentRow);
-    expect(parentRow.getAttribute("aria-expanded")).toBe("true");
+    // Clicking parent expand button expands and shows loading state while sub-tasks load
+    await fireEvent.click(parentExpandBtn);
+    expect(parentExpandBtn.getAttribute("aria-expanded")).toBe("true");
     expect(screen.getByTestId("project-issue-subtasks-loading")).toBeTruthy();
     expect(loadGithubIssueSubtasks).toHaveBeenCalledTimes(1);
     expect(loadGithubIssueSubtasks).toHaveBeenCalledWith({
@@ -692,7 +711,7 @@ describe("ProjectIssuesTab.svelte", () => {
         number: 101,
         repo: "acme/klingkrunk",
         summary: "First child sub-issue",
-        status: "open",
+        status: "Todo",
         assignee: "octocat",
         labels: ["task"],
         url: "https://github.com/acme/klingkrunk/issues/101",
@@ -730,12 +749,12 @@ describe("ProjectIssuesTab.svelte", () => {
     );
 
     // Collapsing and re-expanding uses cached sub-tasks without re-fetching
-    await fireEvent.click(parentRow);
-    expect(parentRow.getAttribute("aria-expanded")).toBe("false");
+    await fireEvent.click(parentExpandBtn);
+    expect(parentExpandBtn.getAttribute("aria-expanded")).toBe("false");
     expect(screen.queryByTestId("project-issue-subtasks")).toBeNull();
 
-    await fireEvent.click(parentRow);
-    expect(parentRow.getAttribute("aria-expanded")).toBe("true");
+    await fireEvent.click(parentExpandBtn);
+    expect(parentExpandBtn.getAttribute("aria-expanded")).toBe("true");
     expect(screen.getByTestId("project-issue-subtasks")).toBeTruthy();
     expect(loadGithubIssueSubtasks).toHaveBeenCalledTimes(1);
   });
@@ -788,7 +807,9 @@ describe("ProjectIssuesTab.svelte", () => {
     });
 
     const parentRow = await screen.findByTestId("project-issue-item");
-    await fireEvent.click(parentRow);
+    await fireEvent.click(
+      within(parentRow).getByTestId("project-issue-expand"),
+    );
 
     const errBox = await screen.findByTestId("project-issue-subtasks-error");
     expect(errBox.textContent).toContain("Failed to load sub-tasks");
@@ -831,6 +852,9 @@ describe("ProjectIssuesTab.svelte", () => {
       },
     });
 
+    await fireEvent.click(
+      await screen.findByTestId("project-issue-actions-trigger"),
+    );
     const refineBtn = await screen.findByTestId("project-issue-refine");
     await fireEvent.click(refineBtn);
 
@@ -855,6 +879,9 @@ describe("ProjectIssuesTab.svelte", () => {
       loadJiraIssues,
     });
 
+    await fireEvent.click(
+      await screen.findByTestId("project-issue-actions-trigger"),
+    );
     const jiraRefineBtn = await screen.findByTestId("project-issue-refine");
     await fireEvent.click(jiraRefineBtn);
     const mcpErr = await screen.findByTestId("refine-issue-mcp-error");
@@ -903,6 +930,9 @@ describe("ProjectIssuesTab.svelte", () => {
       listenRefineProgress: () => () => {},
     });
 
+    await fireEvent.click(
+      await screen.findByTestId("project-issue-actions-trigger"),
+    );
     await fireEvent.click(await screen.findByTestId("project-issue-refine"));
     await fireEvent.click(screen.getByTestId("refine-issue-submit"));
     await waitFor(() => expect(runRefineIssue).toHaveBeenCalledTimes(1));
@@ -981,6 +1011,9 @@ describe("ProjectIssuesTab.svelte", () => {
       },
     });
 
+    await fireEvent.click(
+      await screen.findByTestId("project-issue-actions-trigger"),
+    );
     await fireEvent.click(await screen.findByTestId("project-issue-refine"));
     await fireEvent.click(screen.getByTestId("refine-issue-submit"));
 
@@ -992,6 +1025,7 @@ describe("ProjectIssuesTab.svelte", () => {
     expect(onStartIssueEdit).not.toHaveBeenCalled();
     expect(cancelRefineIssue).not.toHaveBeenCalled();
 
+    await fireEvent.click(screen.getByTestId("project-issue-actions-trigger"));
     await fireEvent.click(screen.getByTestId("project-issue-refine"));
     await fireEvent.click(screen.getByTestId("refine-issue-submit"));
 
@@ -1067,7 +1101,9 @@ describe("ProjectIssuesTab.svelte", () => {
     });
 
     const parentRow = await screen.findByTestId("project-issue-item");
-    await fireEvent.click(parentRow);
+    await fireEvent.click(
+      within(parentRow).getByTestId("project-issue-expand"),
+    );
     expect(screen.getByTestId("project-issue-subtasks-loading")).toBeTruthy();
 
     await rerender({
@@ -1097,7 +1133,11 @@ describe("ProjectIssuesTab.svelte", () => {
     await Promise.resolve();
 
     const p2Row = await screen.findByTestId("project-issue-item");
-    expect(p2Row.getAttribute("aria-expanded")).toBe("false");
+    expect(
+      within(p2Row)
+        .getByTestId("project-issue-expand")
+        .getAttribute("aria-expanded"),
+    ).toBe("false");
     expect(screen.queryByTestId("project-issue-subtasks")).toBeNull();
   });
 
@@ -1152,7 +1192,8 @@ describe("ProjectIssuesTab.svelte", () => {
     const orchBtn = within(parentRow).getByTestId(
       "project-issue-run-orchestrator",
     );
-    expect(orchBtn.textContent?.trim()).toBe("Run Orchestrator");
+    expect(orchBtn.getAttribute("aria-label")).toBe("Run Orchestrator");
+    expect(orchBtn.querySelector("svg")).toBeTruthy();
     expect(
       within(standaloneRow).queryByTestId("project-issue-run-orchestrator"),
     ).toBeNull();
@@ -1161,8 +1202,36 @@ describe("ProjectIssuesTab.svelte", () => {
     expect(onRunOrchestrator).toHaveBeenCalledTimes(1);
     expect(onRunOrchestrator.mock.calls[0][0].key).toBe("#200");
     expect(onRunOrchestrator.mock.calls[0][0].subIssuesCount).toBe(3);
-    expect(parentRow.getAttribute("aria-expanded")).toBe("false");
+    expect(
+      within(parentRow)
+        .getByTestId("project-issue-expand")
+        .getAttribute("aria-expanded"),
+    ).toBe("false");
     expect(loadGithubIssueSubtasks).not.toHaveBeenCalled();
+
+    // Preserves disabled state and "Starting..." tooltip while orchestrator starts
+    await rerender({
+      project: sampleProject,
+      resolvedGithubAccount: sampleAccount,
+      detectGithubRepo,
+      loadGithubIssues,
+      loadGithubIssueSubtasks,
+      onRunOrchestrator,
+      startingOrchestratorKey: "#200",
+    });
+    const startingOrchBtn = within(parentRow).getByTestId(
+      "project-issue-run-orchestrator",
+    );
+    expect(startingOrchBtn.hasAttribute("disabled")).toBe(true);
+    expect(startingOrchBtn.getAttribute("aria-label")).toBe("Starting...");
+    const orchTooltipWrapper = startingOrchBtn.closest("span");
+    expect(orchTooltipWrapper).toBeTruthy();
+    await fireEvent.mouseEnter(orchTooltipWrapper);
+    expect(
+      screen
+        .getByTestId("project-issue-run-orchestrator-tooltip")
+        .textContent?.trim(),
+    ).toBe("Starting...");
 
     await rerender({
       project: sampleProject,
@@ -1177,5 +1246,281 @@ describe("ProjectIssuesTab.svelte", () => {
     expect(
       screen.getByTestId("project-issues-orchestrator-error").textContent,
     ).toContain("no valid workflow type");
+  });
+
+  it("displays planning statuses or unknown on GitHub items, opens SideDrawer with loading/error/retry for issues and subtasks, and prevents drawer opening on link/action/menu clicks", async () => {
+    const detectGithubRepo = vi.fn(async () => ["acme", "klingkrunk"]);
+    const onRunWorkflow = vi.fn();
+    const onOpenTask = vi.fn();
+    const onRunOrchestrator = vi.fn();
+    const loadGithubIssues = vi.fn(async () => [
+      {
+        key: "#300",
+        number: 300,
+        repo: "acme/klingkrunk",
+        summary: "Parent in review",
+        status: "In review",
+        assignee: "octocat",
+        labels: ["epic"],
+        url: "https://github.com/acme/klingkrunk/issues/300",
+        sub_issues_summary: { total: 1, completed: 0, percent_completed: 0 },
+      },
+      {
+        key: "#301",
+        number: 301,
+        repo: "acme/klingkrunk",
+        summary: "Standalone without planning status",
+        status: null,
+        assignee: null,
+        labels: [],
+        url: "https://github.com/acme/klingkrunk/issues/301",
+      },
+    ]);
+    const loadGithubIssueSubtasks = vi.fn(async () => [
+      {
+        key: "#302",
+        number: 302,
+        repo: "acme/klingkrunk",
+        summary: "Child subtask in progress",
+        status: "In progress",
+        assignee: "alice",
+        labels: ["backend"],
+        url: "https://github.com/acme/klingkrunk/issues/302",
+        parent_key: "#300",
+        parent_number: 300,
+      },
+    ]);
+
+    let resolveDetail;
+    const loadGithubIssueDetail = vi
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveDetail = resolve;
+          }),
+      )
+      .mockRejectedValueOnce(new Error("GitHub API rate limit"))
+      .mockResolvedValueOnce({
+        key: "#302",
+        number: 302,
+        repo: "acme/klingkrunk",
+        summary: "Child subtask in progress",
+        status: "In progress",
+        issue_type: "Task",
+        assignee: "alice",
+        reporter: "octocat",
+        labels: ["backend"],
+        created: "2026-12-01T10:00:00Z",
+        updated: "2026-12-02T10:00:00Z",
+        description: "Subtask detailed **markdown** body.",
+        comments: [
+          {
+            author: "octocat",
+            created: "2026-12-02T11:00:00Z",
+            body: "Ready for review",
+          },
+        ],
+        url: "https://github.com/acme/klingkrunk/issues/302",
+      });
+
+    render(ProjectIssuesTab, {
+      props: {
+        project: sampleProject,
+        resolvedGithubAccount: sampleAccount,
+        tasks: [
+          {
+            id: 77,
+            project_id: 1,
+            issue_provider: "github",
+            issue_repo: "acme/klingkrunk",
+            issue_key: "#300",
+            archived_at: null,
+          },
+        ],
+        detectGithubRepo,
+        loadGithubIssues,
+        loadGithubIssueSubtasks,
+        loadGithubIssueDetail,
+        onRunWorkflow,
+        onOpenTask,
+        onRunOrchestrator,
+      },
+    });
+
+    const rows = await screen.findAllByTestId("project-issue-item");
+    expect(rows).toHaveLength(2);
+    expect(
+      within(rows[0]).getByTestId("project-issue-status").textContent?.trim(),
+    ).toBe("In review");
+    expect(
+      within(rows[1]).getByTestId("project-issue-status").textContent?.trim(),
+    ).toBe("unknown");
+
+    // Hovering Run Workflow icon button shows its tooltip
+    const runWorkflowBtn = within(rows[1]).getByTestId(
+      "project-issue-run-workflow",
+    );
+    expect(runWorkflowBtn.getAttribute("aria-label")).toBe("Run Workflow");
+    expect(runWorkflowBtn.querySelector("svg")).toBeTruthy();
+    await fireEvent.mouseEnter(runWorkflowBtn.closest("span"));
+    expect(
+      screen
+        .getByTestId("project-issue-run-workflow-tooltip")
+        .textContent?.trim(),
+    ).toBe("Run Workflow");
+    await fireEvent.mouseLeave(runWorkflowBtn.closest("span"));
+
+    // Clicking link, action buttons, expand button, and ActionMenu does NOT open drawer
+    const drawer = screen.getByTestId("project-issue-detail-drawer");
+    expect(drawer.hasAttribute("data-closed")).toBe(true);
+
+    await fireEvent.click(within(rows[0]).getByTestId("project-issue-link"));
+    await fireEvent.click(
+      within(rows[0]).getByTestId("project-issue-open-workflow"),
+    );
+    await fireEvent.click(
+      within(rows[0]).getByTestId("project-issue-run-orchestrator"),
+    );
+    await fireEvent.click(runWorkflowBtn);
+    await fireEvent.click(
+      within(rows[1]).getByTestId("project-issue-actions-trigger"),
+    );
+    await fireEvent.click(within(rows[1]).getByTestId("project-issue-refine"));
+    // Close Refine dialog opened by menu item
+    await fireEvent.click(screen.getByRole("button", { name: "Close" }));
+
+    expect(loadGithubIssueDetail).not.toHaveBeenCalled();
+    expect(drawer.hasAttribute("data-closed")).toBe(true);
+
+    // Clicking standalone row opens drawer and shows loading state
+    await fireEvent.click(within(rows[1]).getByTestId("project-issue-title"));
+    expect(drawer.hasAttribute("data-closed")).toBe(false);
+    expect(
+      screen.getByTestId("project-issue-detail-loading").textContent,
+    ).toContain("Loading #301...");
+    expect(loadGithubIssueDetail).toHaveBeenCalledWith({
+      owner: "acme",
+      repo: "klingkrunk",
+      issueNumber: 301,
+      connectorId: "gh-1",
+      projectId: 1,
+    });
+
+    resolveDetail({
+      key: "#301",
+      number: 301,
+      repo: "acme/klingkrunk",
+      summary: "Standalone without planning status",
+      status: "unknown",
+      assignee: null,
+      reporter: "octocat",
+      labels: [],
+      description: "",
+      comments: [],
+      url: "https://github.com/acme/klingkrunk/issues/301",
+    });
+
+    const detailContent = await screen.findByTestId(
+      "project-issue-detail-content",
+    );
+    expect(
+      within(detailContent)
+        .getByTestId("project-issue-detail-status")
+        .textContent?.trim(),
+    ).toBe("unknown");
+    expect(
+      within(detailContent).getByTestId(
+        "project-issue-detail-description-empty",
+      ),
+    ).toBeTruthy();
+
+    // Expanding parent and clicking child sub-task loads sub-task details, handles error + retry
+    await fireEvent.click(within(rows[0]).getByTestId("project-issue-expand"));
+    const subtasksList = await screen.findByTestId("project-issue-subtasks");
+    const subtaskRow = within(subtasksList).getByTestId("project-issue-item");
+
+    await fireEvent.click(
+      within(subtaskRow).getByTestId("project-issue-title"),
+    );
+    const errAlert = await screen.findByTestId("project-issue-detail-error");
+    expect(errAlert.textContent).toContain("GitHub API rate limit");
+
+    await fireEvent.click(
+      within(errAlert).getByTestId("project-issue-detail-retry"),
+    );
+    const subDetail = await screen.findByTestId("project-issue-detail-content");
+    expect(
+      within(subDetail)
+        .getByTestId("project-issue-detail-title")
+        .textContent?.trim(),
+    ).toBe("Child subtask in progress");
+    expect(
+      within(subDetail).getByTestId("project-issue-detail-description")
+        .textContent,
+    ).toContain("Subtask detailed markdown body.");
+    expect(
+      within(subDetail).getByTestId("project-issue-detail-comments")
+        .textContent,
+    ).toContain("Ready for review");
+
+    // Closing drawer hides it
+    await fireEvent.click(
+      within(drawer).getByRole("button", { name: "Close issue details" }),
+    );
+    expect(drawer.hasAttribute("data-closed")).toBe(true);
+  });
+
+  it("loads Jira issue details via getAtlassianIssue when clicking a Jira issue row", async () => {
+    const loadJiraIssues = vi.fn(async () => [
+      {
+        key: "SF-420",
+        summary: "Inspect Jira issue details in drawer",
+        status: "In Progress",
+        priority: "High",
+        issue_type: "Story",
+        assignee: "Ada Lovelace",
+        url: "https://acme.atlassian.net/browse/SF-420",
+      },
+    ]);
+    const loadJiraIssueDetail = vi.fn(async () => ({
+      key: "SF-420",
+      summary: "Inspect Jira issue details in drawer",
+      status: "In Progress",
+      priority: "High",
+      issue_type: "Story",
+      assignee: "Ada Lovelace",
+      reporter: "Grace Hopper",
+      labels: ["frontend"],
+      created: "2026-12-01T10:00:00Z",
+      updated: "2026-12-02T10:00:00Z",
+      description: "Full Jira description",
+      comments: [],
+      url: "https://acme.atlassian.net/browse/SF-420",
+    }));
+
+    render(ProjectIssuesTab, {
+      props: {
+        project: { ...sampleProject, issue_source: "jira" },
+        connectorStatus: { status: "connected", tenant_id: "cloud-1" },
+        loadJiraIssues,
+        loadJiraIssueDetail,
+      },
+    });
+
+    const row = await screen.findByTestId("project-issue-item");
+    await fireEvent.click(within(row).getByTestId("project-issue-title"));
+
+    expect(loadJiraIssueDetail).toHaveBeenCalledWith("SF-420");
+    const content = await screen.findByTestId("project-issue-detail-content");
+    expect(
+      within(content)
+        .getByTestId("project-issue-detail-title")
+        .textContent?.trim(),
+    ).toBe("Inspect Jira issue details in drawer");
+    expect(
+      within(content).getByTestId("project-issue-detail-description")
+        .textContent,
+    ).toContain("Full Jira description");
   });
 });

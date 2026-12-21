@@ -4,6 +4,7 @@ import {
   createGitInfo,
   createGithubAccount,
   createGithubIssue,
+  createGithubIssueDetail,
   createJiraIssue,
   createPopulatedSeed,
   createProject,
@@ -545,7 +546,7 @@ test.describe("Tier 1 — F2 Projects Management Core Flows", () => {
       number: 42,
       repo: "acme/klingkrunk",
       summary: "Add OAuth retry backoff",
-      status: "open",
+      status: "In progress",
       assignee: "octocat",
       url: "https://github.com/acme/klingkrunk/issues/42",
     });
@@ -554,7 +555,7 @@ test.describe("Tier 1 — F2 Projects Management Core Flows", () => {
       number: 55,
       repo: "acme/klingkrunk",
       summary: "Improve branch selector keyboard nav",
-      status: "open",
+      status: null,
       assignee: "alice",
       url: "https://github.com/acme/klingkrunk/issues/55",
     });
@@ -584,6 +585,9 @@ test.describe("Tier 1 — F2 Projects Management Core Flows", () => {
           createGithubAccount({ id: "gh-1", account_name: "octocat" }),
         ],
         githubIssues: [myOpenIssue, otherOpenIssue, closedIssue],
+        githubIssueDetails: {
+          "acme/klingkrunk#42": createGithubIssueDetail({ ...myOpenIssue }),
+        },
       }),
     );
 
@@ -603,12 +607,17 @@ test.describe("Tier 1 — F2 Projects Management Core Flows", () => {
       "href",
       "https://github.com/acme/klingkrunk/issues/42",
     );
-    await expect(row42.getByTestId("project-issue-status")).toHaveText("open");
+    await expect(row42.getByTestId("project-issue-status")).toHaveText(
+      "In progress",
+    );
     await expect(row42.getByTestId("project-issue-title")).toHaveText(
       "Add OAuth retry backoff",
     );
+    await expect(
+      app.projectPage.issueItem("#55").getByTestId("project-issue-status"),
+    ).toHaveText("unknown");
 
-    // Click issue number link opens GitHub issue URL externally
+    // Click issue number link opens GitHub issue URL externally without opening drawer
     await app.projectPage.issueLink("#42").click();
     await expect
       .poll(async () => (await app.getCalls("open_external_url")).length)
@@ -616,6 +625,46 @@ test.describe("Tier 1 — F2 Projects Management Core Flows", () => {
     expect((await app.getCalls("open_external_url"))[0].args.url).toBe(
       "https://github.com/acme/klingkrunk/issues/42",
     );
+    await expect(app.projectPage.issueDetailDrawer).toHaveAttribute(
+      "data-closed",
+      "",
+    );
+
+    // Click issue row opens SideDrawer with full details from get_github_issue
+    await app.projectPage.openIssueDetail("#42");
+    await expect(app.projectPage.issueDetailDrawer).not.toHaveAttribute(
+      "data-closed",
+      "",
+    );
+    await expect(app.projectPage.issueDetailContent).toContainText(
+      "Add OAuth retry backoff",
+    );
+    await expect(app.projectPage.issueDetailContent).toContainText(
+      "In progress",
+    );
+    await expect(app.projectPage.issueDetailContent).toContainText(
+      "Please include unit tests.",
+    );
+    await app.projectPage.issueDetailCloseButton.click();
+    await expect(app.projectPage.issueDetailDrawer).toHaveAttribute(
+      "data-closed",
+      "",
+    );
+
+    // Detail error state + Retry works when get_github_issue fails once
+    await app.failCommand("get_github_issue", "Temporary GitHub outage", {
+      once: true,
+    });
+    await app.projectPage.openIssueDetail("#55");
+    await expect(app.projectPage.issueDetailError).toContainText(
+      "Temporary GitHub outage",
+    );
+    await app.projectPage.issueDetailRetryButton.click();
+    await expect(app.projectPage.issueDetailContent).toContainText(
+      "Improve branch selector keyboard nav",
+    );
+    await expect(app.projectPage.issueDetailContent).toContainText("unknown");
+    await app.projectPage.issueDetailCloseButton.click();
 
     // Assigned to me filters to issues assigned to current GitHub user
     await app.projectPage.issuesAssignedToMeCheckbox.check();
@@ -975,29 +1024,44 @@ test.describe("Tier 1 — F2 Projects Management Core Flows", () => {
     await expect(app.projectPage.issueSubtaskCount("SF-300")).toHaveText("2");
     await expect(app.projectPage.issueSubtaskCount("SF-310")).toHaveCount(0);
     await expect(app.projectPage.issueSubtaskCount("SF-320")).toHaveCount(0);
-    await expect(app.projectPage.issueItem("SF-300")).toHaveAttribute(
+    await expect(app.projectPage.issueExpandButton("SF-300")).toHaveAttribute(
       "aria-expanded",
       "false",
     );
 
     // Clicking the parent issue link keeps sub-tasks collapsed
     await app.projectPage.issueLink("SF-300").click();
-    await expect(app.projectPage.issueItem("SF-300")).toHaveAttribute(
+    await expect(app.projectPage.issueExpandButton("SF-300")).toHaveAttribute(
       "aria-expanded",
       "false",
     );
     await expect(app.projectPage.issueSubtaskLists).toHaveCount(0);
 
-    // Clicking the parent row expands its sub-tasks
+    // Clicking the parent expand button expands its sub-tasks without opening drawer
     await app.projectPage.toggleIssueSubtasks("SF-300");
-    await expect(app.projectPage.issueItem("SF-300")).toHaveAttribute(
+    await expect(app.projectPage.issueExpandButton("SF-300")).toHaveAttribute(
       "aria-expanded",
       "true",
+    );
+    await expect(app.projectPage.issueDetailDrawer).toHaveAttribute(
+      "data-closed",
+      "",
     );
     await expect(app.projectPage.issueSubtaskLists).toHaveCount(1);
     await expect(app.projectPage.issueItems).toHaveCount(5);
     await expect(app.projectPage.issueItem("SF-301")).toBeVisible();
     await expect(app.projectPage.issueItem("SF-302")).toBeVisible();
+
+    // Clicking a child sub-task row opens SideDrawer with full Jira details
+    await app.projectPage.openIssueDetail("SF-301");
+    await expect(app.projectPage.issueDetailDrawer).not.toHaveAttribute(
+      "data-closed",
+      "",
+    );
+    await expect(app.projectPage.issueDetailContent).toContainText(
+      "First child sub-task",
+    );
+    await app.projectPage.issueDetailCloseButton.click();
 
     // Parent keeps Open Workflow action; clicking Run Workflow on expanded sub-task launches task dialog
     await expect(
@@ -1020,7 +1084,7 @@ test.describe("Tier 1 — F2 Projects Management Core Flows", () => {
     // Returning to Issues tab keeps list collapsed by default and shows Open Workflow on SF-301 once expanded
     await app.taskHeader.openProject("klingkrunk");
     await app.projectPage.selectIssues();
-    await expect(app.projectPage.issueItem("SF-300")).toHaveAttribute(
+    await expect(app.projectPage.issueExpandButton("SF-300")).toHaveAttribute(
       "aria-expanded",
       "false",
     );
@@ -1031,9 +1095,9 @@ test.describe("Tier 1 — F2 Projects Management Core Flows", () => {
         .getByRole("button", { name: "Open Workflow" }),
     ).toBeVisible();
 
-    // Clicking parent row again collapses its sub-tasks
+    // Clicking parent expand button again collapses its sub-tasks
     await app.projectPage.toggleIssueSubtasks("SF-300");
-    await expect(app.projectPage.issueItem("SF-300")).toHaveAttribute(
+    await expect(app.projectPage.issueExpandButton("SF-300")).toHaveAttribute(
       "aria-expanded",
       "false",
     );
@@ -1135,9 +1199,9 @@ test.describe("Tier 1 — F2 Projects Management Core Flows", () => {
     await expect(app.projectPage.issueSubtaskCount("#240")).toHaveCount(0);
     expect(await app.getCalls("get_github_issue_subtasks")).toHaveLength(0);
 
-    // Clicking parent #220 fetches sub-tasks on demand and renders them
+    // Clicking parent #220 expand button fetches sub-tasks on demand and renders them
     await app.projectPage.toggleIssueSubtasks("#220");
-    await expect(app.projectPage.issueItem("#220")).toHaveAttribute(
+    await expect(app.projectPage.issueExpandButton("#220")).toHaveAttribute(
       "aria-expanded",
       "true",
     );
@@ -1153,7 +1217,7 @@ test.describe("Tier 1 — F2 Projects Management Core Flows", () => {
     expect(await app.getCalls("get_github_issue_subtasks")).toHaveLength(1);
 
     // Starting orchestrator on unexpanded #230 fetches its sub-tasks independently
-    await expect(app.projectPage.issueItem("#230")).toHaveAttribute(
+    await expect(app.projectPage.issueExpandButton("#230")).toHaveAttribute(
       "aria-expanded",
       "false",
     );

@@ -8,6 +8,14 @@ export const ISSUE_HOSTING = Object.freeze({
 
 export const GITHUB_ISSUE_STATUS = Object.freeze({
   OPEN: "open",
+  CLOSED: "closed",
+  COMPLETED: "completed",
+  BACKLOG: "Backlog",
+  TODO: "Todo",
+  IN_PROGRESS: "In progress",
+  IN_REVIEW: "In review",
+  DONE: "Done",
+  UNKNOWN: "unknown",
 });
 
 export const ISSUE_SOURCE_OPTIONS = Object.freeze([

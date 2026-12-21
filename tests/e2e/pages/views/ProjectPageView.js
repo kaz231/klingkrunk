@@ -59,6 +59,24 @@ export class ProjectPageView {
     this.issuesOrchestratorError = this.issuesPanel.getByTestId(
       "project-issues-orchestrator-error",
     );
+    this.issueDetailDrawer = this.issuesPanel.getByTestId(
+      "project-issue-detail-drawer",
+    );
+    this.issueDetailLoading = this.issueDetailDrawer.getByTestId(
+      "project-issue-detail-loading",
+    );
+    this.issueDetailError = this.issueDetailDrawer.getByTestId(
+      "project-issue-detail-error",
+    );
+    this.issueDetailRetryButton = this.issueDetailDrawer.getByTestId(
+      "project-issue-detail-retry",
+    );
+    this.issueDetailContent = this.issueDetailDrawer.getByTestId(
+      "project-issue-detail-content",
+    );
+    this.issueDetailCloseButton = this.issueDetailDrawer.getByRole("button", {
+      name: "Close issue details",
+    });
     this.specsPanel = this.root.getByTestId("project-specs-panel");
     this.specsList = this.specsPanel.getByTestId("project-specs-list");
     this.specsItems = this.specsPanel.getByTestId("project-spec-item");
@@ -405,7 +423,15 @@ export class ProjectPageView {
     );
   }
 
+  issueExpandButton(issueKey) {
+    return this.issueItem(issueKey).getByTestId("project-issue-expand");
+  }
+
   async toggleIssueSubtasks(issueKey) {
+    await this.issueExpandButton(issueKey).click();
+  }
+
+  async openIssueDetail(issueKey) {
     await this.issueItem(issueKey).getByTestId("project-issue-title").click();
   }
 
@@ -421,11 +447,22 @@ export class ProjectPageView {
       .click();
   }
 
+  issueActionsTrigger(issueKey) {
+    return this.issueItem(issueKey).getByTestId(
+      "project-issue-actions-trigger",
+    );
+  }
+
+  issueActionsMenu(issueKey) {
+    return this.issueItem(issueKey).getByTestId("project-issue-actions-menu");
+  }
+
   issueRefineButton(issueKey) {
     return this.issueItem(issueKey).getByTestId("project-issue-refine");
   }
 
   async refineIssue(issueKey) {
+    await this.issueActionsTrigger(issueKey).click();
     await this.issueRefineButton(issueKey).click();
   }
 
