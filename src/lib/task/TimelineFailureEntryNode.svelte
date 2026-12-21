@@ -5,6 +5,10 @@
   import { formatCostUsd } from "../format.js";
   import { TIMELINE_HANDLE } from "../timelineGraph.js";
   import { getTimelineFlowContext } from "./timelineFlowContext.js";
+  import {
+    handleTimelineNodeKeydown,
+    TIMELINE_SELECTED_NODE_CLASSES,
+  } from "./timelineNodeSelection.js";
 
   let { data } = $props();
 
@@ -107,18 +111,14 @@
   <div
     role="button"
     tabindex="0"
+    aria-pressed={isEntrySelected}
     data-testid="timeline-failure-step"
     data-step-key={entryStep.step_key}
     onclick={() => ctx.onSelectStep?.(entryStep)}
-    onkeydown={(e) => {
-      if (e.target !== e.currentTarget) return;
-      if (e.key === "Enter" || e.key === " ") {
-        e.preventDefault();
-        ctx.onSelectStep?.(entryStep);
-      }
-    }}
-    class="group flex w-full cursor-pointer flex-col justify-between rounded-ui-xl border p-ui-3 text-left transition focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:outline-none {isEntrySelected
-      ? 'border-status-danger-border bg-surface-base/95 ring-1 ring-status-danger-border'
+    onkeydown={(e) =>
+      handleTimelineNodeKeydown(e, () => ctx.onSelectStep?.(entryStep))}
+    class="flex w-full cursor-pointer flex-col justify-between rounded-ui-xl border p-ui-3 text-left transition focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:outline-none {isEntrySelected
+      ? TIMELINE_SELECTED_NODE_CLASSES
       : 'border-status-danger-border bg-status-danger-subtle hover:bg-surface-base/80'}"
   >
     <div>
@@ -143,10 +143,8 @@
       </p>
     </div>
 
-    <div
-      class="mt-ui-2-5 flex items-center justify-between gap-ui-2 text-caption text-text-muted"
-    >
-      {#if data.startedAt}
+    {#if data.startedAt}
+      <div class="mt-ui-2-5 flex items-center text-caption text-text-muted">
         <time
           datetime={data.startedAt}
           title={formatExactDate(data.startedAt)}
@@ -154,14 +152,7 @@
         >
           {formatRelativeTime(data.startedAt, ctx.now)}
         </time>
-      {:else}
-        <span></span>
-      {/if}
-      <span
-        class="shrink-0 font-medium text-status-danger-text opacity-85 transition group-hover:opacity-100"
-      >
-        {isEntrySelected ? "Viewing failure" : "View failure →"}
-      </span>
-    </div>
+      </div>
+    {/if}
   </div>
 </div>

@@ -865,4 +865,193 @@ describe("TaskTimeline", () => {
     expect(startBtn.className).toContain("border-accent-primary");
     expect(startBtn.className).toContain("ring-2");
   });
+
+  it("unifies selection highlight, aria-pressed, keyboard activation, and omits View/Viewing labels across all timeline entry and sidekick nodes", async () => {
+    const onSelectStep = vi.fn();
+    const steps = [
+      {
+        step_key: "workflow_step_1",
+        step_type: "create_pull_request",
+        title: "Create Pull Request",
+        status: "completed",
+      },
+      {
+        step_key: "workflow_step_1_notify",
+        step_type: "slack_notification",
+        title: "Notify #eng",
+        status: "completed",
+      },
+      {
+        step_key: "workflow_step_1_issue_update",
+        step_type: "issue_update",
+        title: "Comment on SF-101",
+        status: "completed",
+        config_json: JSON.stringify({
+          parent_step_key: "workflow_step_1",
+        }),
+      },
+      {
+        step_key: "review_501_step_0",
+        step_type: "pr_review",
+        title: "PR Review · @alice",
+        status: "completed",
+        config_json: JSON.stringify({
+          parent_step_key: "workflow_step_1",
+          github_review_id: 501,
+          review_type: "comments",
+          reviewer_login: "alice",
+          comment_count: 1,
+          submitted_at: "2026-12-01T10:05:00Z",
+        }),
+      },
+      {
+        step_key: "review_501_step_1",
+        step_type: "ai_agent",
+        title: "Address review",
+        status: "completed",
+      },
+      {
+        step_key: "conflict_700_step_0",
+        step_type: "merge_conflict",
+        title: "Resolve conflict",
+        status: "completed",
+        config_json: JSON.stringify({
+          parent_step_key: "workflow_step_1",
+          pr_number: 88,
+          base_branch: "main",
+          head_sha: "abcdef123456",
+          detected_at: "2026-12-01T10:06:00Z",
+        }),
+      },
+      {
+        step_key: "merged_800_step_0",
+        step_type: "pr_merged",
+        title: "PR Merged",
+        status: "completed",
+        config_json: JSON.stringify({
+          parent_step_key: "workflow_step_1",
+          pr_number: 88,
+          base_branch: "main",
+          merged_at: "2026-12-01T10:07:00Z",
+        }),
+      },
+      {
+        step_key: "action_failure_900_step_0",
+        step_type: "action_failure",
+        title: "CI failed",
+        status: "completed",
+        config_json: JSON.stringify({
+          parent_step_key: "workflow_step_1",
+          workflow: "CI",
+          status: "failed",
+          step: "Run tests",
+          completed_at: "2026-12-01T10:08:00Z",
+        }),
+      },
+      {
+        step_key: "manual_600_step_0",
+        step_type: "manual_sub_workflow",
+        title: "Manual check",
+        status: "completed",
+        config_json: JSON.stringify({
+          parent_step_key: "workflow_step_1",
+          sub_workflow_name: "Manual check",
+          prompt: "Check edge cases",
+          triggered_at: "2026-12-01T10:09:00Z",
+        }),
+      },
+      {
+        step_key: "failure_workflow_step_1_try_1_step_0",
+        step_type: "on_failure",
+        title: "Recover from failure",
+        status: "completed",
+        config_json: JSON.stringify({
+          parent_step_key: "workflow_step_1",
+          try_count: 1,
+          retry_limit: 2,
+        }),
+      },
+    ];
+
+    const { container, rerender } = render(TaskTimeline, {
+      props: {
+        task: makeTask(),
+        steps,
+        selectedStepKey: null,
+        onSelectStep,
+      },
+    });
+
+    const nodeSelectors = [
+      {
+        stepKey: "workflow_step_1_notify",
+        selector:
+          '[data-testid="timeline-slack-node"] [role="button"][tabindex="0"]',
+      },
+      {
+        stepKey: "workflow_step_1_issue_update",
+        selector:
+          '[data-testid="timeline-issue-update-node"] [role="button"][tabindex="0"]',
+      },
+      {
+        stepKey: "review_501_step_0",
+        selector: '[data-testid="timeline-review-step"]',
+      },
+      {
+        stepKey: "review_501_step_1",
+        selector:
+          '[data-testid="timeline-sub-workflow-step"][data-step-key="review_501_step_1"]',
+      },
+      {
+        stepKey: "conflict_700_step_0",
+        selector: '[data-testid="timeline-conflict-entry-step"]',
+      },
+      {
+        stepKey: "merged_800_step_0",
+        selector: '[data-testid="timeline-merged-entry-step"]',
+      },
+      {
+        stepKey: "action_failure_900_step_0",
+        selector: '[data-testid="timeline-action-failure-entry-step"]',
+      },
+      {
+        stepKey: "manual_600_step_0",
+        selector: '[data-testid="timeline-manual-entry-step"]',
+      },
+      {
+        stepKey: "failure_workflow_step_1_try_1_step_0",
+        selector: '[data-testid="timeline-failure-step"]',
+      },
+    ];
+
+    expect(
+      container.textContent?.match(
+        /View(ing)? (logs|details|review|prompt|failure|message|task)/i,
+      ),
+    ).toBeNull();
+
+    for (const { stepKey, selector } of nodeSelectors) {
+      const nodeEl = container.querySelector(selector);
+      expect(nodeEl, `missing node for ${stepKey}`).toBeTruthy();
+      expect(nodeEl.getAttribute("aria-pressed")).toBe("false");
+      expect(nodeEl.classList.contains("ring-2")).toBe(false);
+      expect(nodeEl.classList.contains("border-accent-primary")).toBe(false);
+
+      await fireEvent.keyDown(nodeEl, { key: "Enter" });
+      await fireEvent.keyDown(nodeEl, { key: " " });
+      await rerender({
+        task: makeTask(),
+        steps,
+        selectedStepKey: stepKey,
+        onSelectStep,
+      });
+
+      expect(nodeEl.getAttribute("aria-pressed")).toBe("true");
+      expect(nodeEl.classList.contains("border-accent-primary")).toBe(true);
+      expect(nodeEl.classList.contains("ring-2")).toBe(true);
+      expect(nodeEl.classList.contains("ring-accent-primary/40")).toBe(true);
+    }
+
+    expect(onSelectStep).toHaveBeenCalledTimes(nodeSelectors.length * 2);
+  });
 });

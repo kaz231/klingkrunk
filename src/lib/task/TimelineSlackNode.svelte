@@ -16,6 +16,10 @@
   } from "../stepStatus.js";
   import { TIMELINE_HANDLE } from "../timelineGraph.js";
   import { getTimelineFlowContext } from "./timelineFlowContext.js";
+  import {
+    handleTimelineNodeKeydown,
+    TIMELINE_SELECTED_NODE_CLASSES,
+  } from "./timelineNodeSelection.js";
 
   let { data } = $props();
 
@@ -38,16 +42,12 @@
   <div
     role="button"
     tabindex="0"
+    aria-pressed={isNotifySelected}
     onclick={() => ctx.onSelectStep?.(notifyStep)}
-    onkeydown={(e) => {
-      if (e.target !== e.currentTarget) return;
-      if (e.key === "Enter" || e.key === " ") {
-        e.preventDefault();
-        ctx.onSelectStep?.(notifyStep);
-      }
-    }}
-    class="group/notify flex w-full cursor-pointer flex-wrap items-center justify-between gap-ui-2 rounded-ui-lg border px-ui-3-5 py-ui-2-5 text-left transition focus-visible:ring-2 focus-visible:ring-accent-notify focus-visible:outline-none {isNotifySelected
-      ? 'border-accent-notify/60 bg-surface-base/90 ring-1 ring-accent-notify/30'
+    onkeydown={(e) =>
+      handleTimelineNodeKeydown(e, () => ctx.onSelectStep?.(notifyStep))}
+    class="flex w-full cursor-pointer flex-wrap items-center justify-between gap-ui-2 rounded-ui-lg border px-ui-3-5 py-ui-2-5 text-left transition focus-visible:ring-2 focus-visible:ring-accent-notify focus-visible:outline-none {isNotifySelected
+      ? TIMELINE_SELECTED_NODE_CLASSES
       : 'border-accent-notify/25 bg-surface-subtle hover:border-accent-notify/45 hover:bg-surface-base/80'}"
   >
     <div class="flex min-w-0 items-center gap-ui-2">
@@ -74,8 +74,8 @@
       </Badge>
     </div>
 
-    <div class="flex shrink-0 items-center gap-ui-2">
-      {#if notifyStep.status !== STEP_STATUS.IN_PROGRESS && ctx.onRetrySlackNotification}
+    {#if notifyStep.status !== STEP_STATUS.IN_PROGRESS && ctx.onRetrySlackNotification}
+      <div class="flex shrink-0 items-center gap-ui-2">
         <Button
           variant={isRetryableFailureStatus(notifyStep.status)
             ? BUTTON_VARIANT.DANGER
@@ -89,13 +89,8 @@
         >
           Retry
         </Button>
-      {/if}
-      <span
-        class="text-caption font-medium text-accent-notify-text opacity-80 transition group-hover/notify:opacity-100"
-      >
-        {isNotifySelected ? "Viewing message" : "View message →"}
-      </span>
-    </div>
+      </div>
+    {/if}
 
     {#if isInterrupted && notifyStep.subtitle}
       <p

@@ -561,7 +561,8 @@ test.describe("Tier 3 — Pairwise Cross-Feature Integration (F1–F9)", () => {
     await app.timeline.openStepLogs("Implement ticket");
 
     await expect(app.drawer.logs.root).toBeVisible();
-    await expect(step1Card).toContainText("Viewing logs");
+    await expect(step1Card).toHaveAttribute("aria-pressed", "true");
+    await expect(step1Card).not.toContainText(/View(ing)? logs/);
     await expect(app.drawer.logs.output).toContainText("Storm log line 1");
     await expect(app.drawer.logs.output).toContainText("Storm log line 55");
 

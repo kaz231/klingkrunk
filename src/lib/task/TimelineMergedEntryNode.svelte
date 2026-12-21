@@ -5,6 +5,10 @@
   import { formatCostUsd } from "../format.js";
   import { TIMELINE_HANDLE } from "../timelineGraph.js";
   import { getTimelineFlowContext } from "./timelineFlowContext.js";
+  import {
+    handleTimelineNodeKeydown,
+    TIMELINE_SELECTED_NODE_CLASSES,
+  } from "./timelineNodeSelection.js";
 
   let { data } = $props();
 
@@ -107,18 +111,14 @@
   <div
     role="button"
     tabindex="0"
+    aria-pressed={isMergedSelected}
     data-testid="timeline-merged-entry-step"
     data-step-key={mergedStep.step_key}
     onclick={() => ctx.onSelectStep?.(mergedStep)}
-    onkeydown={(e) => {
-      if (e.target !== e.currentTarget) return;
-      if (e.key === "Enter" || e.key === " ") {
-        e.preventDefault();
-        ctx.onSelectStep?.(mergedStep);
-      }
-    }}
-    class="group flex w-full cursor-pointer flex-col justify-between rounded-ui-xl border p-ui-3 text-left transition focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:outline-none {isMergedSelected
-      ? 'border-status-success-hover/80 bg-surface-base/95 ring-1 ring-status-success-hover/35'
+    onkeydown={(e) =>
+      handleTimelineNodeKeydown(e, () => ctx.onSelectStep?.(mergedStep))}
+    class="flex w-full cursor-pointer flex-col justify-between rounded-ui-xl border p-ui-3 text-left transition focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:outline-none {isMergedSelected
+      ? TIMELINE_SELECTED_NODE_CLASSES
       : 'border-status-success-border bg-status-success-subtle hover:border-status-success-hover/70 hover:bg-surface-base/80'}"
   >
     <div>
@@ -140,10 +140,8 @@
       </p>
     </div>
 
-    <div
-      class="mt-ui-2 flex items-center justify-between gap-ui-2 text-caption text-text-muted"
-    >
-      {#if mergedAt}
+    {#if mergedAt}
+      <div class="mt-ui-2 flex items-center text-caption text-text-muted">
         <time
           datetime={mergedAt}
           title={formatExactDate(mergedAt)}
@@ -151,14 +149,7 @@
         >
           {formatRelativeTime(mergedAt, ctx.now)}
         </time>
-      {:else}
-        <span></span>
-      {/if}
-      <span
-        class="shrink-0 font-medium text-status-success-text opacity-85 transition group-hover:opacity-100"
-      >
-        {isMergedSelected ? "Viewing details" : "View details →"}
-      </span>
-    </div>
+      </div>
+    {/if}
   </div>
 </div>
