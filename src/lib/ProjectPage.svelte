@@ -312,6 +312,9 @@
   let newSpecTabs = $derived(
     terminalsStore.getProjectNewSpecTabs(project?.id ?? null),
   );
+  let issuesRefresh = $derived(
+    terminalsStore.getProjectIssuesRefresh?.(project?.id ?? null) ?? null,
+  );
   let tabs = $derived(
     enrichProjectTabs({
       tabs: terminalsStore.getProjectAllTabs(project?.id ?? null),
@@ -721,6 +724,11 @@
       {resolvedGithubAccount}
       {orchestratorError}
       {startingOrchestratorKey}
+      refreshTrigger={issuesRefresh?.seq ?? 0}
+      createdIssues={issuesRefresh?.createdIssues ?? []}
+      onCreatedIssuesIndexed={(keys) =>
+        project?.id &&
+        terminalsStore.clearIndexedProjectCreatedIssues?.(project.id, keys)}
       {onOpenTask}
       onRunWorkflow={(issue) => onRunWorkflowForIssue?.(project, issue)}
       onRunOrchestrator={handleRunOrchestrator}
