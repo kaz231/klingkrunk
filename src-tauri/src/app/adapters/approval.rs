@@ -1,4 +1,4 @@
-use crate::domains::agents::{
+use klingkrunk_core::domains::agents::{
     ApprovalBroker, ApprovalDecision, ApprovalEventPayload, ApprovalEventSink, ENV_APP_SOCK_PATH,
     EVENT_APPROVAL_REQUIRED, EVENT_APPROVAL_RESOLVED, default_socket_path,
 };

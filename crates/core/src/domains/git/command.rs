@@ -24,7 +24,7 @@ pub(crate) fn parse_hermetic_git_env(raw: Option<&str>) -> bool {
 }
 
 pub(crate) fn is_hermetic_git_enabled() -> bool {
-    cfg!(test)
+    cfg!(any(test, feature = "test-support"))
         || HERMETIC_GIT_PROCESS_OVERRIDE.load(Ordering::SeqCst)
         || parse_hermetic_git_env(std::env::var(HERMETIC_GIT_ENV).ok().as_deref())
 }

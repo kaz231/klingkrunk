@@ -3,15 +3,15 @@ use super::llm::TauriLlmCompleter;
 use super::pr_poller::TauriGithubEventSink;
 use super::terminal::TauriTerminalEventSink;
 use crate::app;
-use crate::db::DbState;
-use crate::domains::connectors::{
+use klingkrunk_core::db::DbState;
+use klingkrunk_core::domains::connectors::{
     atlassian as atlassian_mcp, github as github_mcp, slack as slack_mcp,
 };
-use crate::domains::{
+use klingkrunk_core::domains::{
     agents, issues, projects, pull_requests as pr_poller, tasks, telemetry, terminal,
 };
-use crate::http::HttpClientState;
-use crate::workflow_runner::{
+use klingkrunk_core::http::HttpClientState;
+use klingkrunk_core::workflow_runner::{
     ClaudeHooksPreparer, PrRefreshTrigger, PreparedWorkflowStep, ReviewExecutionQueue,
     StepLogFlusher, TaskAgentTerminalEvent, TaskPrUpdatedEvent, TaskStepLogEvent,
     TaskStepUpdatedEvent, TerminalSpawner, WorkflowEventSink, WorkflowExecutionStep,
@@ -97,7 +97,9 @@ pub fn shutdown_step_logs(app: &AppHandle) {
 /// Stops tracked workflow child processes and active PTY sessions, flushes step logs,
 /// and releases all active OS sleep locks.
 pub fn shutdown_app_resources(app: &AppHandle) {
-    if let Some(registry) = app.try_state::<Arc<crate::process_registry::ProcessRegistry>>() {
+    if let Some(registry) =
+        app.try_state::<Arc<klingkrunk_core::process_registry::ProcessRegistry>>()
+    {
         registry.terminate_all();
     }
     if let Some(terminal_state) = app.try_state::<Arc<terminal::TerminalState>>() {
@@ -255,7 +257,7 @@ impl WorkflowRepo for TauriWorkflowRepo {
     fn try_insert_pr_conflict_step(
         &self,
         task_id: i64,
-        conflict: crate::domains::workflows::PrConflictStepConfig,
+        conflict: klingkrunk_core::domains::workflows::PrConflictStepConfig,
         title: &str,
         subtitle: Option<&str>,
         logs: &str,
@@ -268,7 +270,7 @@ impl WorkflowRepo for TauriWorkflowRepo {
     fn try_insert_pr_merged_step(
         &self,
         task_id: i64,
-        merged: crate::domains::workflows::PrMergedStepConfig,
+        merged: klingkrunk_core::domains::workflows::PrMergedStepConfig,
         title: &str,
         subtitle: Option<&str>,
         logs: &str,
@@ -281,7 +283,7 @@ impl WorkflowRepo for TauriWorkflowRepo {
     fn try_insert_pr_action_failure_step(
         &self,
         task_id: i64,
-        action_failure: crate::domains::workflows::PrActionFailureStepConfig,
+        action_failure: klingkrunk_core::domains::workflows::PrActionFailureStepConfig,
         title: &str,
         subtitle: Option<&str>,
         logs: &str,
@@ -679,9 +681,9 @@ pub fn build_tauri_workflow_runner(app: AppHandle) -> WorkflowRunner {
         .map(|s| s.queue())
         .unwrap_or_else(|| Arc::new(ReviewExecutionQueue::new()));
     let process_registry = app
-        .try_state::<Arc<crate::process_registry::ProcessRegistry>>()
+        .try_state::<Arc<klingkrunk_core::process_registry::ProcessRegistry>>()
         .map(|s| Arc::clone(&s))
-        .unwrap_or_else(|| Arc::new(crate::process_registry::ProcessRegistry::new()));
+        .unwrap_or_else(|| Arc::new(klingkrunk_core::process_registry::ProcessRegistry::new()));
     let sleep_inhibitor = app
         .try_state::<Arc<crate::os::SleepInhibitor>>()
         .map(|s| Arc::clone(&s));

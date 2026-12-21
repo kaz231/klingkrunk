@@ -1,10 +1,10 @@
 use criterion::{BatchSize, Criterion, criterion_group, criterion_main};
-use klingkrunk_app_lib::db;
-use klingkrunk_app_lib::domains::connectors::atlassian as atlassian_mcp;
-use klingkrunk_app_lib::domains::git;
-use klingkrunk_app_lib::domains::projects;
-use klingkrunk_app_lib::domains::tasks::{self, NewTask};
-use klingkrunk_app_lib::domains::telemetry::{self, TranscriptTailer};
+use klingkrunk_core::db;
+use klingkrunk_core::domains::connectors::atlassian as atlassian_mcp;
+use klingkrunk_core::domains::git;
+use klingkrunk_core::domains::projects;
+use klingkrunk_core::domains::tasks::{self, NewTask};
+use klingkrunk_core::domains::telemetry::{self, TranscriptTailer};
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
 use std::fs::{self, OpenOptions};

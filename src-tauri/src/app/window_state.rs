@@ -1,5 +1,5 @@
-use crate::db::DbState;
-use crate::domains::settings;
+use klingkrunk_core::db::DbState;
+use klingkrunk_core::domains::settings;
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use std::sync::Mutex;
@@ -269,7 +269,7 @@ pub fn handle_window_event(window: &Window, event: &WindowEvent) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db;
+    use klingkrunk_core::db;
 
     #[test]
     fn test_save_and_load_window_state_roundtrip() {

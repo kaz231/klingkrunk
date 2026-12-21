@@ -5,10 +5,11 @@ pub mod paths;
 pub mod tray;
 pub mod window_state;
 
-use crate::db::{self, DbState};
-use crate::domains::{agents, llm, orchestrators, settings, tasks, terminal};
-use crate::http::HttpClientState;
-use crate::{os, process_registry};
+use crate::os;
+use klingkrunk_core::db::{self, DbState};
+use klingkrunk_core::domains::{agents, llm, orchestrators, settings, tasks, terminal};
+use klingkrunk_core::http::HttpClientState;
+use klingkrunk_core::process_registry;
 use rusqlite::Connection;
 use tauri::Manager;
 
@@ -296,7 +297,7 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support;
+    use klingkrunk_core::test_support;
 
     #[test]
     fn resolve_and_migrate_db_path_copies_legacy_sibling_and_sidecars() {

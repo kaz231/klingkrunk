@@ -1,18 +1,18 @@
 use criterion::{BatchSize, Criterion, criterion_group, criterion_main};
-use klingkrunk_app_lib::db;
-use klingkrunk_app_lib::domains::projects::insert_or_update_project;
-use klingkrunk_app_lib::domains::pull_requests::{
+use klingkrunk_core::db;
+use klingkrunk_core::domains::projects::insert_or_update_project;
+use klingkrunk_core::domains::pull_requests::{
     PrStatusRecord, list_tracked_open_prs, upsert_pr_status_cache,
 };
-use klingkrunk_app_lib::domains::tasks::{
+use klingkrunk_core::domains::tasks::{
     NewTask, append_task_step_logs_batch, create_task, list_tasks, update_task_pr_url,
     upsert_task_step,
 };
-use klingkrunk_app_lib::domains::workflows::{
+use klingkrunk_core::domains::workflows::{
     AiAgentConfig, JsScriptStepConfig, SlackNotificationConfig, WorkflowStepInput, create_workflow,
     list_workflows_for_project,
 };
-use klingkrunk_app_lib::workflow_runner::{
+use klingkrunk_core::workflow_runner::{
     LOG_BATCH_MAX_AGE, LOG_BATCH_MAX_BYTES, PushOutcome, StepLogBuffer,
 };
 use rusqlite::{Connection, params};

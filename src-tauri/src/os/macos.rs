@@ -1,12 +1,10 @@
 use crate::os::{
-    DefaultShellAdapter, NotificationAction, NotificationAdapter, NotificationBoxFuture,
-    PrNotification, ShellSpec, SleepLockAdapter, SleepLockHandle, SleepLockKind, TRAY_ID,
-    TRAY_TOOLTIP, TitleBarAdapter, TrayAdapter, TrayIconSpec, WindowFocusAdapter,
-    compute_title_bar_control_layout, sanitize_cstr,
+    NotificationAction, NotificationAdapter, NotificationBoxFuture, PrNotification,
+    SleepLockAdapter, SleepLockHandle, SleepLockKind, TRAY_ID, TRAY_TOOLTIP, TitleBarAdapter,
+    TrayAdapter, TrayIconSpec, WindowFocusAdapter, compute_title_bar_control_layout, sanitize_cstr,
 };
 use std::ffi::{CStr, CString};
 use std::os::raw::c_char;
-use std::path::Path;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::sync::mpsc;
@@ -16,9 +14,6 @@ const ACTION_OPEN: &str = "PR_ACTION_OPEN";
 const ACTION_DISMISS: &str = "PR_ACTION_DISMISS";
 const APPLE_DEFAULT_ACTION: &str = "com.apple.UNNotificationDefaultActionIdentifier";
 const APPLE_DISMISS_ACTION: &str = "com.apple.UNNotificationDismissActionIdentifier";
-const DEFAULT_SHELL_PATH: &str = "/bin/zsh";
-const DEFAULT_SHELL_FALLBACK: &str = "zsh";
-const LOGIN_SHELL_ARG: &str = "-l";
 
 static ACTION_TX: OnceLock<mpsc::UnboundedSender<NotificationAction>> = OnceLock::new();
 static UN_CENTER_AVAILABLE: AtomicBool = AtomicBool::new(false);
@@ -279,24 +274,9 @@ impl WindowFocusAdapter for MacosWindowFocusAdapter {
     }
 }
 
-pub(crate) fn resolve_macos_shell(zsh_exists: bool) -> ShellSpec {
-    ShellSpec {
-        program: if zsh_exists {
-            DEFAULT_SHELL_PATH.to_string()
-        } else {
-            DEFAULT_SHELL_FALLBACK.to_string()
-        },
-        args: vec![LOGIN_SHELL_ARG.to_string()],
-    }
-}
-
-pub struct MacosDefaultShellAdapter;
-
-impl DefaultShellAdapter for MacosDefaultShellAdapter {
-    fn default_shell(&self) -> ShellSpec {
-        resolve_macos_shell(Path::new(DEFAULT_SHELL_PATH).exists())
-    }
-}
+pub use klingkrunk_core::os::MacosDefaultShellAdapter;
+#[cfg(test)]
+use klingkrunk_core::os::{DefaultShellAdapter, ShellSpec, resolve_macos_shell};
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq)]

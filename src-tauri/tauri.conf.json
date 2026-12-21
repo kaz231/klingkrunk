@@ -38,7 +38,7 @@
       "minimumSystemVersion": "11.0",
       "signingIdentity": "-",
       "files": {
-        "MacOS/hook-shim": "target/release/hook-shim"
+        "MacOS/hook-shim": "../target/release/hook-shim"
       }
     }
   }

@@ -1,7 +1,7 @@
 use crate::app;
-use crate::domains::agents;
-use crate::domains::git::{self, GitInfo, WorktreeInfo};
-use crate::domains::projects;
+use klingkrunk_core::domains::agents;
+use klingkrunk_core::domains::git::{self, GitInfo, WorktreeInfo};
+use klingkrunk_core::domains::projects;
 
 /// Reads git branch and remote information for a repository directory.
 #[tauri::command]

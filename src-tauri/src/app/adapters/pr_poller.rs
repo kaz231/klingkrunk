@@ -1,10 +1,10 @@
 use super::workflow::build_tauri_workflow_runner;
 use crate::app;
-use crate::db::DbState;
-use crate::domains::connectors::github as github_mcp;
-use crate::domains::pull_requests as pr_poller;
-use crate::domains::tasks;
-use crate::http::HttpClientState;
+use klingkrunk_core::db::DbState;
+use klingkrunk_core::domains::connectors::github as github_mcp;
+use klingkrunk_core::domains::pull_requests as pr_poller;
+use klingkrunk_core::domains::tasks;
+use klingkrunk_core::http::HttpClientState;
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter, Manager, State};
 
@@ -105,7 +105,7 @@ impl pr_poller::PrNotificationSink for TauriPrNotificationSink {
     fn trigger_pr_review_sub_workflow(
         &self,
         task_id: i64,
-        review: crate::domains::workflows::PrReviewStepConfig,
+        review: klingkrunk_core::domains::workflows::PrReviewStepConfig,
     ) -> Result<bool, String> {
         build_tauri_workflow_runner(self.app.clone()).start_pr_review_sub_workflow(task_id, review)
     }
@@ -113,7 +113,7 @@ impl pr_poller::PrNotificationSink for TauriPrNotificationSink {
     fn trigger_pr_conflict_sub_workflow(
         &self,
         task_id: i64,
-        conflict: crate::domains::workflows::PrConflictStepConfig,
+        conflict: klingkrunk_core::domains::workflows::PrConflictStepConfig,
     ) -> Result<bool, String> {
         build_tauri_workflow_runner(self.app.clone())
             .start_pr_conflict_sub_workflow(task_id, conflict)
@@ -122,7 +122,7 @@ impl pr_poller::PrNotificationSink for TauriPrNotificationSink {
     fn trigger_pr_merged_sub_workflow(
         &self,
         task_id: i64,
-        merged: crate::domains::workflows::PrMergedStepConfig,
+        merged: klingkrunk_core::domains::workflows::PrMergedStepConfig,
     ) -> Result<bool, String> {
         build_tauri_workflow_runner(self.app.clone()).start_pr_merged_sub_workflow(task_id, merged)
     }
@@ -130,7 +130,7 @@ impl pr_poller::PrNotificationSink for TauriPrNotificationSink {
     fn trigger_pr_action_failure_sub_workflow(
         &self,
         task_id: i64,
-        action_failure: crate::domains::workflows::PrActionFailureStepConfig,
+        action_failure: klingkrunk_core::domains::workflows::PrActionFailureStepConfig,
     ) -> Result<bool, String> {
         build_tauri_workflow_runner(self.app.clone())
             .start_pr_action_failure_sub_workflow(task_id, action_failure)

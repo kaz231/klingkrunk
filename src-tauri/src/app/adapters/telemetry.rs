@@ -1,5 +1,5 @@
-use crate::db::DbState;
-use crate::domains::telemetry;
+use klingkrunk_core::db::DbState;
+use klingkrunk_core::domains::telemetry;
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter, Manager};
 

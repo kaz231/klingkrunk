@@ -64,7 +64,7 @@ Workload: boot populated task, stream **500 `task-step-log` events** inside a `s
 | Max `requestAnimationFrame` delta                     |                 `33.4 ms` | `< 100 ms` (`< 50 ms` target) | `>= 100 ms` (fails test)            |
 | `pageerror` / `console.error` count                   |                       `0` |                           `0` | `>= 1` (fails test)                 |
 
-## 6. Runtime Mutex-Hold & IPC Latency Diagnostics (`src-tauri/src/diagnostics.rs`)
+## 6. Runtime Mutex-Hold & IPC Latency Diagnostics (`crates/core/src/diagnostics.rs` & `src-tauri/src/diagnostics.rs`)
 
 - **Activation Gate**: `DIAGNOSTICS_ENABLED = cfg!(any(debug_assertions, feature = "profile-diagnostics"))`
   - Active automatically in debug/dev builds and in release builds compiled with `--features profile-diagnostics`.
@@ -95,5 +95,5 @@ pnpm run verify:perf
 PLAYWRIGHT_SANDBOX_STATIC=1 pnpm run verify:perf
 
 # Verify release diagnostics instrumentation compiles cleanly
-cargo check --manifest-path src-tauri/Cargo.toml --no-default-features --features profile-diagnostics
+cargo check -p klingkrunk-app --no-default-features --features profile-diagnostics
 ```

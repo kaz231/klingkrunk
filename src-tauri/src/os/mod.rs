@@ -7,11 +7,11 @@ pub mod fallback;
 pub mod linux;
 #[cfg(target_os = "macos")]
 pub mod macos;
-pub mod sleep;
 
-pub use sleep::{
-    SleepInhibitor, SleepInhibitorSnapshot, SleepLockAdapter, SleepLockHandle, SleepLockKind,
-    SleepSettings, WorkflowSleepGuard,
+pub use klingkrunk_core::os::{
+    DefaultShellAdapter, ShellSpec, SleepInhibitor, SleepInhibitorSnapshot, SleepLockAdapter,
+    SleepLockHandle, SleepLockKind, SleepSettings, WorkflowSleepGuard,
+    native_default_shell_adapter,
 };
 
 pub const TRAY_ID: &str = "main-tray";
@@ -105,16 +105,6 @@ pub trait WindowFocusAdapter: Send + Sync + 'static {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ShellSpec {
-    pub program: String,
-    pub args: Vec<String>,
-}
-
-pub trait DefaultShellAdapter: Send + Sync + 'static {
-    fn default_shell(&self) -> ShellSpec;
-}
-
 pub trait TitleBarAdapter: Send + Sync + 'static {
     /// Attach native window-control positioning for the given title bar height.
     ///
@@ -199,21 +189,6 @@ pub fn native_window_focus_adapter() -> Arc<dyn WindowFocusAdapter> {
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         Arc::new(fallback::FallbackWindowFocusAdapter)
-    }
-}
-
-pub fn native_default_shell_adapter() -> Arc<dyn DefaultShellAdapter> {
-    #[cfg(target_os = "macos")]
-    {
-        Arc::new(macos::MacosDefaultShellAdapter)
-    }
-    #[cfg(target_os = "linux")]
-    {
-        Arc::new(linux::LinuxDefaultShellAdapter)
-    }
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-    {
-        Arc::new(fallback::FallbackDefaultShellAdapter)
     }
 }
 

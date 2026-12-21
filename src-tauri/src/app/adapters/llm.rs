@@ -1,8 +1,8 @@
 use crate::app;
-use crate::db::DbState;
-use crate::domains::{llm, telemetry};
-use crate::http::HttpClientState;
-use crate::workflow_runner::LlmCompleter;
+use klingkrunk_core::db::DbState;
+use klingkrunk_core::domains::{llm, telemetry};
+use klingkrunk_core::http::HttpClientState;
+use klingkrunk_core::workflow_runner::LlmCompleter;
 use std::path::PathBuf;
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter, Manager, State};

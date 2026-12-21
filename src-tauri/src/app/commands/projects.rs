@@ -1,11 +1,11 @@
-use crate::db::DbState;
-use crate::domains::connectors::atlassian as atlassian_mcp;
-use crate::domains::git;
-use crate::domains::issues::{IssueProvider, native_github_statuses};
-use crate::domains::projects::{self, Project};
-use crate::domains::tasks;
-use crate::domains::workflows::{self, Workflow, WorkflowStepInput};
-use crate::http::HttpClientState;
+use klingkrunk_core::db::DbState;
+use klingkrunk_core::domains::connectors::atlassian as atlassian_mcp;
+use klingkrunk_core::domains::git;
+use klingkrunk_core::domains::issues::{IssueProvider, native_github_statuses};
+use klingkrunk_core::domains::projects::{self, Project};
+use klingkrunk_core::domains::tasks;
+use klingkrunk_core::domains::workflows::{self, Workflow, WorkflowStepInput};
+use klingkrunk_core::http::HttpClientState;
 use tauri::State;
 
 fn resolve_project_path(

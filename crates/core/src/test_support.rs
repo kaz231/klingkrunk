@@ -6,13 +6,13 @@ static TEMP_DIR_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// RAII temporary directory that deletes itself on drop.
 #[derive(Debug)]
-pub(crate) struct TempDir {
+pub struct TempDir {
     path: PathBuf,
 }
 
 impl TempDir {
     /// Create a unique temporary directory under `std::env::temp_dir()`.
-    pub(crate) fn new() -> std::io::Result<Self> {
+    pub fn new() -> std::io::Result<Self> {
         let base = std::env::temp_dir();
         std::fs::create_dir_all(&base)?;
         let pid = std::process::id();
@@ -53,12 +53,13 @@ impl Drop for TempDir {
 }
 
 /// Create an isolated temporary directory for unit tests.
-pub(crate) fn tempdir() -> std::io::Result<TempDir> {
+pub fn tempdir() -> std::io::Result<TempDir> {
     TempDir::new()
 }
 
 /// Initializes a real git repository on branch `main` with an initial commit.
-pub(crate) fn init_real_git_repo(dir: &Path) {
+pub fn init_real_git_repo(dir: &Path) {
+    crate::domains::git::enable_hermetic_git_for_process();
     let run = |args: &[&str]| {
         let out = crate::domains::git::git_command(Some(dir))
             .args(args)
