@@ -1,8 +1,10 @@
 mod auth;
 mod credentials;
+mod dispatch;
 mod limits;
 mod policy;
 mod protocol;
+mod server;
 mod session;
 
 /// Current local IPC protocol and session metadata schema version.
@@ -14,6 +16,7 @@ pub use credentials::{
     SESSION_TOKEN_BYTES, SESSION_TOKEN_ENCODED_LEN, SessionAuthenticator, SessionToken,
     constant_time_eq,
 };
+pub use dispatch::{LocalIpcStore, SqliteLocalIpcStore, dispatch_authenticated_request};
 pub use limits::{
     AuthRateLimitConfig, AuthRateLimiter, DEFAULT_AUTH_LOCKOUT_SECS, DEFAULT_AUTH_MAX_ATTEMPTS,
     DEFAULT_AUTH_WINDOW_SECS, DEFAULT_RATE_LIMIT_MAX_BUCKETS, FrameLimitError,
@@ -33,6 +36,10 @@ pub use protocol::{
     ListWorkflowsRequest, ListWorkflowsResponse, METHOD_AUTHENTICATE, METHOD_CREATE_WORKFLOW,
     METHOD_GET_PROJECT, METHOD_LIST_PROJECTS, METHOD_LIST_WORKFLOWS, METHOD_UPDATE_WORKFLOW,
     UpdateWorkflowRequest, UpdateWorkflowResponse,
+};
+pub use server::{
+    DEFAULT_AUTH_HANDSHAKE_TIMEOUT_SECS, DEFAULT_MAX_CONCURRENT_IPC_CONNECTIONS, LocalIpcConfig,
+    LocalIpcServer,
 };
 pub use session::{
     IPC_DIR_MODE, IPC_DIR_NAME, MAX_SESSION_FILE_BYTES, MCP_SESSION_FILE_MODE,

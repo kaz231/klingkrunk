@@ -119,6 +119,9 @@ pub fn run() {
             let approval_broker_state = adapters::start_approval_broker(app.handle().clone())
                 .map_err(std::io::Error::other)?;
             app.manage(approval_broker_state);
+            let local_ipc_state = adapters::start_local_ipc_server(app.handle().clone(), data_dir)
+                .map_err(std::io::Error::other)?;
+            app.manage(local_ipc_state);
             let pr_poller_state = adapters::start_pr_poller(app.handle().clone());
             app.manage(pr_poller_state);
             notifications::init(
