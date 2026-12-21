@@ -1515,4 +1515,89 @@ test.describe("Tier 1 — F10 Issue Specs Happy Paths", () => {
     await expect(app.issueSpecs.fileDrawerOpenVscodeButton).toHaveCount(0);
     await expect(app.issueSpecs.fileDrawerRevealFinderButton).toBeVisible();
   });
+
+  test("T1.9 keeps IssueSpecRunner draft content at max-w-4xl without horizontal reflow when opening and closing file drawer on wide viewports", async ({
+    app,
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1960, height: 900 });
+
+    const project = createProject({
+      id: 1,
+      name: "klingkrunk",
+      path: "/Users/dev/klingkrunk",
+    });
+    const jiraSpec = {
+      id: 1,
+      title: "Backend Story Spec",
+      project_id: 1,
+      project_name: "klingkrunk",
+      project_path: "/Users/dev/klingkrunk",
+      issue_hosting: "jira",
+      jira_project_key: "ENG",
+      jira_issue_type: "Story",
+      github_repo: null,
+      labels: ["backend"],
+      title_spec: "Use imperative mood",
+      description_spec: "Include AC",
+      agent_id: "claude",
+      agent_model: null,
+      agent_effort: null,
+      updated_at: "2026-11-28T10:00:00Z",
+      created_at: "2026-11-28T10:00:00Z",
+    };
+
+    await app.boot(
+      createPopulatedSeed({
+        projects: [project],
+        tasks: [],
+        issueSpecs: [jiraSpec],
+        projectFilesByPath: {
+          "/Users/dev/klingkrunk": {
+            "src/App.svelte": "<script>\n  const ready = true;\n</script>\n",
+          },
+        },
+        atlassianStatus: createAtlassianStatus({
+          status: "connected",
+          has_jira_write_scope: true,
+        }),
+        codingAgents: [
+          { id: "claude", name: "Claude Code", path: "/usr/local/bin/claude" },
+        ],
+      }),
+    );
+
+    await app.overrideCommand("generate_issue_draft", {
+      once: true,
+      result: {
+        title: "Wide Viewport Draft",
+        description:
+          "Inspect `src/App.svelte` and verify that long prose stays constrained to the same width before and after opening the file drawer.",
+      },
+    });
+
+    await app.sidebar.openIssueSpecs();
+    await app.issueSpecs.taskDescriptionInput.fill("Check wide viewport width");
+    await app.issueSpecs.generateDraftButton.click();
+    await expect(app.issueSpecs.draftPreview).toBeVisible();
+
+    const boxBeforeOpen = await app.issueSpecs.draftPreview.boundingBox();
+    expect(boxBeforeOpen).not.toBeNull();
+    expect(boxBeforeOpen.width).toBe(896);
+
+    await app.issueSpecs.draftFileLink("src/App.svelte").click();
+    await expect(app.issueSpecs.fileDrawer).toBeVisible();
+    await app.issueSpecs.waitForFileDrawerSettled();
+
+    const boxWithDrawerOpen = await app.issueSpecs.draftPreview.boundingBox();
+    expect(boxWithDrawerOpen).not.toBeNull();
+    expect(boxWithDrawerOpen.width).toBe(boxBeforeOpen.width);
+
+    await app.issueSpecs.fileDrawerCloseButton.click();
+    await expect(app.issueSpecs.fileDrawer).toBeHidden();
+
+    const boxAfterClose = await app.issueSpecs.draftPreview.boundingBox();
+    expect(boxAfterClose).not.toBeNull();
+    expect(boxAfterClose.width).toBe(boxBeforeOpen.width);
+  });
 });
