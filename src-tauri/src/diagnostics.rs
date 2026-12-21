@@ -562,7 +562,6 @@ mod tests {
         let root_dir = workspace_root();
         let app_src_dir = manifest_dir.join("src");
         let core_dir = root_dir.join("crates/core");
-        let core_src_dir = core_dir.join("src");
 
         let mut app_rs_files = Vec::new();
         collect_rs(&app_src_dir, &mut app_rs_files);
@@ -596,39 +595,48 @@ mod tests {
             }
         }
 
-        // Core crate must stay strictly free of Tauri dependencies, handles, and app-shell imports.
-        let core_cargo_toml = std::fs::read_to_string(core_dir.join("Cargo.toml")).unwrap();
-        for forbidden_dep in ["tauri", "tauri-plugin", "klingkrunk-app"] {
-            assert!(
-                !core_cargo_toml.contains(forbidden_dep),
-                "forbidden dependency '{forbidden_dep}' found in crates/core/Cargo.toml"
-            );
+        // Core and MCP server crates must stay strictly free of Tauri dependencies, handles, and app-shell imports.
+        let mcp_dir = root_dir.join("crates/mcp-server");
+        for (crate_label, crate_dir) in [
+            ("crates/core", core_dir.as_path()),
+            ("crates/mcp-server", mcp_dir.as_path()),
+        ] {
+            let cargo_toml = std::fs::read_to_string(crate_dir.join("Cargo.toml")).unwrap();
+            for forbidden_dep in ["tauri", "tauri-plugin", "klingkrunk-app"] {
+                assert!(
+                    !cargo_toml.contains(forbidden_dep),
+                    "forbidden dependency '{forbidden_dep}' found in {crate_label}/Cargo.toml"
+                );
+            }
+
+            let crate_src_dir = crate_dir.join("src");
+            let mut rs_files = Vec::new();
+            collect_rs(&crate_src_dir, &mut rs_files);
+            rs_files.sort();
+            for path in rs_files {
+                let rel = path
+                    .strip_prefix(&crate_src_dir)
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                let full = std::fs::read_to_string(&path).unwrap();
+                if let Some(needle) = find_forbidden_tauri_usage(&full, false) {
+                    panic!("forbidden Tauri reference '{needle}' found in {crate_label}/src/{rel}");
+                }
+                if let Some(needle) = find_forbidden_app_shell_import(&full) {
+                    panic!(
+                        "forbidden app shell import '{needle}' found in {crate_label}/src/{rel}"
+                    );
+                }
+                let sanitized = strip_comments_and_strings(&full);
+                assert!(
+                    !sanitized.contains("klingkrunk_app"),
+                    "forbidden reference to klingkrunk_app found in {crate_label}/src/{rel}"
+                );
+            }
         }
 
-        let mut core_rs_files = Vec::new();
-        collect_rs(&core_src_dir, &mut core_rs_files);
-        core_rs_files.sort();
-        for path in core_rs_files {
-            let rel = path
-                .strip_prefix(&core_src_dir)
-                .unwrap()
-                .to_string_lossy()
-                .replace('\\', "/");
-            let full = std::fs::read_to_string(&path).unwrap();
-            if let Some(needle) = find_forbidden_tauri_usage(&full, false) {
-                panic!("forbidden Tauri reference '{needle}' found in crates/core/src/{rel}");
-            }
-            if let Some(needle) = find_forbidden_app_shell_import(&full) {
-                panic!("forbidden app shell import '{needle}' found in crates/core/src/{rel}");
-            }
-            let sanitized = strip_comments_and_strings(&full);
-            assert!(
-                !sanitized.contains("klingkrunk_app"),
-                "forbidden reference to klingkrunk_app found in crates/core/src/{rel}"
-            );
-        }
-
-        for base in [manifest_dir, core_dir.as_path()] {
+        for base in [manifest_dir, core_dir.as_path(), mcp_dir.as_path()] {
             for extra_dir in ["tests", "benches"] {
                 let dir = base.join(extra_dir);
                 if !dir.is_dir() {
@@ -660,13 +668,14 @@ mod tests {
         let app_src_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let core_src_dir = root_dir.join("crates/core/src");
 
-        // 0. Root Cargo.toml must declare the workspace with crates/core and src-tauri.
+        // 0. Root Cargo.toml must declare the workspace with crates/core, crates/mcp-server, and src-tauri.
         let root_cargo = std::fs::read_to_string(root_dir.join("Cargo.toml")).unwrap();
         assert!(
             root_cargo.contains("[workspace]")
                 && root_cargo.contains("\"crates/core\"")
+                && root_cargo.contains("\"crates/mcp-server\"")
                 && root_cargo.contains("\"src-tauri\""),
-            "root Cargo.toml must define workspace members crates/core and src-tauri"
+            "root Cargo.toml must define workspace members crates/core, crates/mcp-server, and src-tauri"
         );
 
         // 1. Business logic directories must live in crates/core, not src-tauri/src/.
