@@ -60,6 +60,7 @@ import {
   resolveIssueCreatedRedirectTabId,
   resolveProjectActiveTabs,
   resolveProjectGithubConnector,
+  resolveProjectIssueStatusBadgeVariant,
   resolveProjectSyncButtonState,
   setIssueTabGenerating,
   sortArchivedTasksNewestFirst,
@@ -70,7 +71,7 @@ import {
   ACTION_MENU_ITEM_TYPE,
   ACTION_MENU_ITEM_VARIANT,
 } from "./ui/patterns/actionMenu.js";
-import { BUTTON_VARIANT, TOOLTIP_VARIANT } from "$lib/ui";
+import { BADGE_VARIANT, BUTTON_VARIANT, TOOLTIP_VARIANT } from "$lib/ui";
 
 describe("formatProjectGitBranch", () => {
   it("formats a normal git branch", () => {
@@ -1000,13 +1001,49 @@ describe("GitHub issues filtering, task matching, and formatting", () => {
 
     expect(isOpenGithubIssue({ status: "open" })).toBe(true);
     expect(isOpenGithubIssue({ status: "OPEN" })).toBe(true);
+    expect(isOpenGithubIssue({ status: "Backlog" })).toBe(true);
+    expect(isOpenGithubIssue({ status: "Todo" })).toBe(true);
+    expect(isOpenGithubIssue({ status: "In progress" })).toBe(true);
+    expect(isOpenGithubIssue({ status: "In review" })).toBe(true);
+    expect(isOpenGithubIssue({ status: "Done" })).toBe(true);
+    expect(isOpenGithubIssue({ status: "unknown" })).toBe(true);
+    expect(isOpenGithubIssue({ status: "UNKNOWN" })).toBe(true);
     expect(isOpenGithubIssue({ status: null })).toBe(true);
     expect(isOpenGithubIssue({ status: "closed" })).toBe(false);
     expect(isOpenGithubIssue({ status: "completed" })).toBe(false);
     expect(
+      isOpenGithubIssue({
+        status: "In progress",
+        pull_request: { url: "..." },
+      }),
+    ).toBe(false);
+    expect(
       isOpenGithubIssue({ status: "open", pull_request: { url: "..." } }),
     ).toBe(false);
     expect(isOpenGithubIssue(null)).toBe(false);
+
+    expect(GITHUB_ISSUE_FALLBACK.STATUS).toBe("unknown");
+    expect(
+      resolveProjectIssueStatusBadgeVariant("Done", { isJira: false }),
+    ).toBe(BADGE_VARIANT.SUCCESS);
+    expect(
+      resolveProjectIssueStatusBadgeVariant("In review", { isJira: false }),
+    ).toBe(BADGE_VARIANT.HIGHLIGHT);
+    expect(
+      resolveProjectIssueStatusBadgeVariant("In progress", { isJira: false }),
+    ).toBe(BADGE_VARIANT.ACCENT);
+    expect(
+      resolveProjectIssueStatusBadgeVariant("Todo", { isJira: false }),
+    ).toBe(BADGE_VARIANT.INFO);
+    expect(
+      resolveProjectIssueStatusBadgeVariant("Backlog", { isJira: false }),
+    ).toBe(BADGE_VARIANT.NEUTRAL);
+    expect(
+      resolveProjectIssueStatusBadgeVariant("unknown", { isJira: false }),
+    ).toBe(BADGE_VARIANT.NEUTRAL);
+    expect(
+      resolveProjectIssueStatusBadgeVariant("To Do", { isJira: true }),
+    ).toBe(BADGE_VARIANT.SUCCESS);
   });
 
   it("matches single and multi-assignee GitHub issues case-insensitively", () => {

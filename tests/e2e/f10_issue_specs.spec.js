@@ -1037,10 +1037,10 @@ test.describe("Tier 1 — F10 Issue Specs Happy Paths", () => {
     await app.projects.openProject("klingkrunk");
     await app.projectPage.selectIssues();
 
-    // Parent issue with sub-tasks hides Refine; standalone shows Refine
+    // Parent issue with sub-tasks hides ActionMenu/Refine; standalone shows ActionMenu with Refine
     await expect(app.projectPage.issueItem("#100")).toBeVisible();
-    await expect(app.projectPage.issueRefineButton("#100")).toHaveCount(0);
-    await expect(app.projectPage.issueRefineButton("#102")).toBeVisible();
+    await expect(app.projectPage.issueActionsTrigger("#100")).toHaveCount(0);
+    await expect(app.projectPage.issueActionsTrigger("#102")).toBeVisible();
 
     // 1. Standalone issue needing no changes -> toast shown, edit view stays closed
     await app.overrideCommand("refine_issue_draft", {
@@ -1058,9 +1058,9 @@ test.describe("Tier 1 — F10 Issue Specs Happy Paths", () => {
     await expect(app.toast.root).toContainText("Issue #102 needs no changes.");
     await app.toast.dismiss();
 
-    // 2. Expand parent #100 -> sub-task #101 shows Refine; test cancel & refinement edit flow
+    // 2. Expand parent #100 -> sub-task #101 exposes ActionMenu with Refine; test cancel & refinement edit flow
     await app.projectPage.toggleIssueSubtasks("#100");
-    await expect(app.projectPage.issueRefineButton("#101")).toBeVisible();
+    await expect(app.projectPage.issueActionsTrigger("#101")).toBeVisible();
 
     // Cancel an in-flight refinement from the UI
     await app.overrideCommand(

@@ -2451,11 +2451,20 @@ function tauriMockInitScript(initialSeed) {
         ) {
           return false;
         }
-        if (
-          statusFilter &&
-          String(issue.status ?? "").toLowerCase() !== statusFilter
-        ) {
-          return false;
+        if (statusFilter === "open") {
+          const st = String(issue.status ?? "")
+            .trim()
+            .toLowerCase();
+          if (st === "closed" || st === "completed") {
+            return false;
+          }
+        } else if (statusFilter === "closed") {
+          const st = String(issue.status ?? "")
+            .trim()
+            .toLowerCase();
+          if (st !== "closed" && st !== "completed") {
+            return false;
+          }
         }
         for (const lbl of labelFilters) {
           const labels = Array.isArray(issue.labels)

@@ -25,6 +25,7 @@ import { GH_ASSIGNED_TO_ME } from "./taskPath.js";
 import {
   ACTION_MENU_ITEM_TYPE,
   ACTION_MENU_ITEM_VARIANT,
+  BADGE_VARIANT,
   BUTTON_VARIANT,
   TOOLTIP_VARIANT,
 } from "$lib/ui";
@@ -60,7 +61,7 @@ export const ISSUE_ITEM_FALLBACK = Object.freeze({
 export const GITHUB_ISSUE_FALLBACK = Object.freeze({
   KEY: ISSUE_ITEM_FALLBACK.KEY,
   SUMMARY: ISSUE_ITEM_FALLBACK.SUMMARY,
-  STATUS: GITHUB_ISSUE_STATUS.OPEN,
+  STATUS: GITHUB_ISSUE_STATUS.UNKNOWN,
   LINK: ISSUE_ITEM_FALLBACK.LINK,
 });
 
@@ -975,8 +976,28 @@ export function normalizeGithubIssueKey(value) {
   return trimmed ? trimmed.toLowerCase() : "";
 }
 
+/** @type {Set<string>} */
+const CLOSED_GITHUB_ISSUE_STATUSES = new Set([
+  GITHUB_ISSUE_STATUS.CLOSED,
+  GITHUB_ISSUE_STATUS.COMPLETED,
+]);
+
+/** @type {Set<string>} */
+const OPEN_GITHUB_ISSUE_STATUSES = new Set([
+  "",
+  GITHUB_ISSUE_STATUS.OPEN,
+  GITHUB_ISSUE_STATUS.UNKNOWN,
+  GITHUB_ISSUE_STATUS.BACKLOG.toLowerCase(),
+  GITHUB_ISSUE_STATUS.TODO.toLowerCase(),
+  GITHUB_ISSUE_STATUS.IN_PROGRESS.toLowerCase(),
+  GITHUB_ISSUE_STATUS.IN_REVIEW.toLowerCase(),
+  GITHUB_ISSUE_STATUS.DONE.toLowerCase(),
+]);
+
 /**
  * Returns true when a GitHub issue summary represents an open issue (not closed/completed or a PR).
+ * Supports GitHub planning statuses (`Backlog`, `Todo`, `In progress`, `In review`, `Done`),
+ * `unknown`, and legacy `open` state values.
  *
  * @param {{ status?: string | null, pull_request?: unknown } | null | undefined} issue
  * @returns {boolean}
@@ -988,7 +1009,44 @@ export function isOpenGithubIssue(issue) {
   }
   const status =
     typeof issue.status === "string" ? issue.status.trim().toLowerCase() : "";
-  return status === "" || status === GITHUB_ISSUE_STATUS.OPEN;
+  if (CLOSED_GITHUB_ISSUE_STATUSES.has(status)) {
+    return false;
+  }
+  return OPEN_GITHUB_ISSUE_STATUSES.has(status);
+}
+
+/**
+ * Maps an issue status string to a `$lib/ui` `Badge` variant.
+ *
+ * @param {string | null | undefined} status
+ * @param {{ isJira?: boolean }} [options]
+ * @returns {string}
+ */
+export function resolveProjectIssueStatusBadgeVariant(
+  status,
+  { isJira = false } = {},
+) {
+  if (isJira) {
+    return BADGE_VARIANT.SUCCESS;
+  }
+  const normalized =
+    typeof status === "string" ? status.trim().toLowerCase() : "";
+  switch (normalized) {
+    case GITHUB_ISSUE_STATUS.DONE.toLowerCase():
+      return BADGE_VARIANT.SUCCESS;
+    case GITHUB_ISSUE_STATUS.IN_REVIEW.toLowerCase():
+      return BADGE_VARIANT.HIGHLIGHT;
+    case GITHUB_ISSUE_STATUS.IN_PROGRESS.toLowerCase():
+      return BADGE_VARIANT.ACCENT;
+    case GITHUB_ISSUE_STATUS.TODO.toLowerCase():
+      return BADGE_VARIANT.INFO;
+    case GITHUB_ISSUE_STATUS.BACKLOG.toLowerCase():
+    case GITHUB_ISSUE_STATUS.UNKNOWN:
+    case "":
+      return BADGE_VARIANT.NEUTRAL;
+    default:
+      return BADGE_VARIANT.SUCCESS;
+  }
 }
 
 /**

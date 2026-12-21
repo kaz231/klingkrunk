@@ -1543,6 +1543,79 @@ fn parse_sub_issues_summary(item: &Value) -> Option<GithubSubIssuesSummary> {
     }
 }
 
+const GITHUB_ISSUE_STATUS_UNKNOWN: &str = "unknown";
+
+fn parse_planning_status_candidate(val: Option<&Value>) -> Option<String> {
+    let raw = val?;
+    if let Some(s) = raw.as_str() {
+        return crate::domains::issues::resolve_github_issue_status(s)
+            .ok()
+            .map(ToString::to_string);
+    }
+    for key in ["name", "value", "title", "label"] {
+        if let Some(s) = raw.get(key).and_then(|v| v.as_str())
+            && let Ok(resolved) = crate::domains::issues::resolve_github_issue_status(s)
+        {
+            return Some(resolved.to_string());
+        }
+    }
+    None
+}
+
+fn extract_project_item_planning_status(project_item: &Value) -> Option<String> {
+    for key in ["status", "planning_status", "planningStatus"] {
+        if let Some(resolved) = parse_planning_status_candidate(project_item.get(key)) {
+            return Some(resolved);
+        }
+    }
+    for key in ["fieldValueByName", "field_value_by_name"] {
+        if let Some(resolved) = parse_planning_status_candidate(project_item.get(key)) {
+            return Some(resolved);
+        }
+    }
+    for key in ["field_values", "fieldValues"] {
+        if let Some(container) = project_item.get(key) {
+            for field_val in extract_issue_array(container) {
+                let is_status_field = field_val
+                    .get("field")
+                    .and_then(|f| f.get("name"))
+                    .and_then(|n| n.as_str())
+                    .is_none_or(|n| n.trim().eq_ignore_ascii_case("status"));
+                if is_status_field
+                    && let Some(resolved) = parse_planning_status_candidate(Some(&field_val))
+                {
+                    return Some(resolved);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn parse_github_planning_status(item: &Value) -> String {
+    for key in [
+        "status",
+        "planning_status",
+        "planningStatus",
+        "project_status",
+        "projectStatus",
+    ] {
+        if let Some(resolved) = parse_planning_status_candidate(item.get(key)) {
+            return resolved;
+        }
+    }
+    for key in ["project_items", "projectItems", "projects"] {
+        if let Some(container) = item.get(key) {
+            for project_item in extract_issue_array(container) {
+                if let Some(resolved) = extract_project_item_planning_status(&project_item) {
+                    return resolved;
+                }
+            }
+        }
+    }
+    GITHUB_ISSUE_STATUS_UNKNOWN.to_string()
+}
+
 fn parse_github_issue_summary(item: &Value, default_repo: &str) -> Option<GithubIssueSummary> {
     // Filter out pull requests returned by GitHub's search/list issues endpoints
     if item.get("pull_request").is_some_and(|v| !v.is_null()) {
@@ -1567,7 +1640,7 @@ fn parse_github_issue_summary(item: &Value, default_repo: &str) -> Option<Github
         number,
         repo: default_repo.to_string(),
         summary,
-        status: non_empty_str(item.get("state")),
+        status: Some(parse_github_planning_status(item)),
         priority: None,
         issue_type,
         assignee: extract_assignee(item),
@@ -1614,7 +1687,7 @@ fn parse_github_issue_detail(
         number,
         repo: default_repo.to_string(),
         summary,
-        status: non_empty_str(item.get("state")),
+        status: Some(parse_github_planning_status(item)),
         priority: None,
         issue_type,
         assignee: extract_assignee(item),
@@ -1707,7 +1780,7 @@ mod tests {
         assert_eq!(parsed[0].number, 42);
         assert_eq!(parsed[0].repo, "acme/app");
         assert_eq!(parsed[0].summary, "Fix OAuth redirect");
-        assert_eq!(parsed[0].status.as_deref(), Some("open"));
+        assert_eq!(parsed[0].status.as_deref(), Some("unknown"));
         assert_eq!(parsed[0].assignee.as_deref(), Some("alice"));
         assert_eq!(parsed[0].labels, vec!["bug", "auth"]);
         assert_eq!(parsed[0].issue_type.as_deref(), Some("bug"));
@@ -1940,6 +2013,7 @@ mod tests {
 
         let detail = parse_github_issue_detail(&detail_payload, "acme/app", 17).unwrap();
         assert_eq!(detail.key, "#17");
+        assert_eq!(detail.status.as_deref(), Some("unknown"));
         assert_eq!(detail.reporter.as_deref(), Some("kamil"));
         assert_eq!(detail.assignee.as_deref(), Some("alice, bob"));
         assert_eq!(detail.description, "Detailed markdown body");
@@ -1959,6 +2033,72 @@ mod tests {
         assert_eq!(comments.len(), 1);
         assert_eq!(comments[0].author.as_deref(), Some("alice"));
         assert_eq!(comments[0].body, "Looks good!");
+    }
+
+    #[test]
+    fn parses_github_planning_statuses_and_unknown_fallback() {
+        let summary_payload = json!({
+            "items": [
+                { "number": 1, "title": "Backlog item", "state": "open", "status": " backlog " },
+                { "number": 2, "title": "Todo item", "state": "open", "status": { "name": "TODO" } },
+                { "number": 3, "title": "In progress item", "state": "open", "planning_status": "in progress" },
+                {
+                    "number": 4,
+                    "title": "In review item",
+                    "state": "open",
+                    "projectItems": {
+                        "nodes": [
+                            { "fieldValueByName": { "name": "IN REVIEW" } }
+                        ]
+                    }
+                },
+                {
+                    "number": 5,
+                    "title": "Done item",
+                    "state": "closed",
+                    "project_items": [
+                        {
+                            "field_values": [
+                                { "field": { "name": "Priority" }, "name": "High" },
+                                { "field": { "name": "Status" }, "name": "done" }
+                            ]
+                        }
+                    ]
+                },
+                { "number": 6, "title": "State only open", "state": "open" },
+                { "number": 7, "title": "State only closed", "state": "closed", "status": "closed" },
+                { "number": 8, "title": "Unrecognized status", "state": "open", "status": "blocked" }
+            ]
+        });
+
+        let parsed = parse_github_issue_list(&summary_payload, "acme/app");
+        assert_eq!(parsed.len(), 8);
+        assert_eq!(parsed[0].status.as_deref(), Some("Backlog"));
+        assert_eq!(parsed[1].status.as_deref(), Some("Todo"));
+        assert_eq!(parsed[2].status.as_deref(), Some("In progress"));
+        assert_eq!(parsed[3].status.as_deref(), Some("In review"));
+        assert_eq!(parsed[4].status.as_deref(), Some("Done"));
+        assert_eq!(parsed[5].status.as_deref(), Some("unknown"));
+        assert_eq!(parsed[6].status.as_deref(), Some("unknown"));
+        assert_eq!(parsed[7].status.as_deref(), Some("unknown"));
+
+        let detail_with_status = json!({
+            "number": 42,
+            "title": "Detail with planning status",
+            "state": "open",
+            "status": "in progress"
+        });
+        let detail = parse_github_issue_detail(&detail_with_status, "acme/app", 42).unwrap();
+        assert_eq!(detail.status.as_deref(), Some("In progress"));
+
+        let detail_without_status = json!({
+            "number": 43,
+            "title": "Detail without planning status",
+            "state": "open"
+        });
+        let detail_unknown =
+            parse_github_issue_detail(&detail_without_status, "acme/app", 43).unwrap();
+        assert_eq!(detail_unknown.status.as_deref(), Some("unknown"));
     }
 
     #[test]

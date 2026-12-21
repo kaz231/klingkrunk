@@ -3031,6 +3031,9 @@ describe("ProjectPage.svelte", () => {
     const tablist = screen.getByRole("tablist", { name: "Project tabs" });
     await fireEvent.click(within(tablist).getByRole("tab", { name: "Issues" }));
 
+    await fireEvent.click(
+      await screen.findByTestId("project-issue-actions-trigger"),
+    );
     await fireEvent.click(await screen.findByTestId("project-issue-refine"));
     expect(screen.getByTestId("refine-issue-spec-select").value).toBe("50");
     await fireEvent.click(screen.getByTestId("refine-issue-submit"));
