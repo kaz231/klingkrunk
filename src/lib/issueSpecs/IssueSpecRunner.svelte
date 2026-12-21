@@ -439,140 +439,142 @@
 </script>
 
 <div class="flex h-full overflow-hidden">
-  <div class="min-w-0 flex-1 space-y-ui-5 overflow-y-auto px-ui-6 py-ui-5">
-    {#if mcpBlockedReason}
-      <Alert
-        variant={ALERT_VARIANT.WARNING}
-        size={ALERT_SIZE.MD}
-        class="flex items-center justify-between gap-ui-3"
-      >
-        <span>{mcpBlockedReason}</span>
-        <Button
-          variant={BUTTON_VARIANT.WARNING}
-          size={BUTTON_SIZE.SM}
-          class="shrink-0"
-          onclick={() => onOpenSettings?.()}
+  <div class="min-w-0 flex-1 overflow-y-auto px-ui-6 py-ui-5">
+    <div class="mx-auto max-w-4xl space-y-ui-5">
+      {#if mcpBlockedReason}
+        <Alert
+          variant={ALERT_VARIANT.WARNING}
+          size={ALERT_SIZE.MD}
+          class="flex items-center justify-between gap-ui-3"
         >
-          Connector Settings
-        </Button>
-      </Alert>
-    {/if}
-
-    {#if errorMsg}
-      <Alert variant={ALERT_VARIANT.DANGER} size={ALERT_SIZE.MD}>
-        {errorMsg}
-      </Alert>
-    {/if}
-
-    {#if !generating && !draft && !isEditMode}
-      <form onsubmit={handleFormSubmit} class="space-y-ui-3">
-        <div>
-          <label
-            for={taskDescId}
-            class="block text-ui-xs font-medium text-text-secondary"
-          >
-            Describe the task
-          </label>
-          <textarea
-            id={taskDescId}
-            rows="5"
-            value={userDescription}
-            oninput={(e) =>
-              updateDraft({ userDescription: e.currentTarget.value })}
-            disabled={generating || creating}
-            placeholder="Describe what needs to be built, fixed, or changed..."
-            class="mt-ui-1-5 w-full rounded-ui-xl border border-border-default bg-surface-canvas px-ui-3-5 py-ui-2-5 text-ui-sm text-text-primary placeholder-text-subtle focus:border-accent-primary focus:ring-1 focus:ring-focus-ring focus:outline-none disabled:opacity-60"
-          ></textarea>
-        </div>
-
-        <div class="flex flex-wrap items-center justify-between gap-ui-3">
-          <label
-            class="flex cursor-pointer items-center gap-ui-2 text-ui-xs text-text-secondary"
-          >
-            <input
-              type="checkbox"
-              checked={reviewDraftFirst}
-              onchange={(e) =>
-                updateDraft({ reviewDraftFirst: e.currentTarget.checked })}
-              disabled={generating || creating}
-              class="size-3.5 rounded-ui-sm border-border-default bg-surface-canvas text-accent-primary focus:ring-focus-ring"
-            />
-            <span>See a draft first before creating the issue</span>
-          </label>
-
+          <span>{mcpBlockedReason}</span>
           <Button
-            type="submit"
-            variant={BUTTON_VARIANT.PRIMARY}
-            size={BUTTON_SIZE.MD}
-            disabled={generating ||
-              creating ||
-              !userDescription.trim() ||
-              (!reviewDraftFirst && Boolean(mcpBlockedReason))}
+            variant={BUTTON_VARIANT.WARNING}
+            size={BUTTON_SIZE.SM}
+            class="shrink-0"
+            onclick={() => onOpenSettings?.()}
           >
-            {#if generating}
-              Generating...
-            {:else if creating}
-              Creating Issue...
-            {:else if reviewDraftFirst}
-              Generate Draft
-            {:else}
-              Generate & Create Issue
-            {/if}
+            Connector Settings
           </Button>
-        </div>
-      </form>
-    {/if}
+        </Alert>
+      {/if}
 
-    {#if generating}
-      <IssueDraftProgressCard
-        {progressLog}
-        fallbackMessage={isEditMode
-          ? "Refining issue..."
-          : "Generating issue draft..."}
-        showDetails={showProgressDetails}
-        onToggleDetails={() =>
-          updateDraft({ showProgressDetails: !showProgressDetails })}
-        onCancel={handleCancelGeneration}
-      />
-    {/if}
+      {#if errorMsg}
+        <Alert variant={ALERT_VARIANT.DANGER} size={ALERT_SIZE.MD}>
+          {errorMsg}
+        </Alert>
+      {/if}
 
-    {#if draft && !generating}
-      <IssueSpecDraftPreview
-        {draft}
-        splitSubtasks={Boolean(spec?.split_subtasks) && !isEditMode}
-        {isEditMode}
-        editIssueKey={activeEditIssue?.key ?? ""}
-        {draftTitle}
-        {draftDescription}
-        {draftSubtasks}
-        bind:regenFeedback={
-          () => regenFeedback, (v) => updateDraft({ regenFeedback: v })
-        }
-        {creating}
-        mcpBlocked={Boolean(mcpBlockedReason)}
-        onFileClick={handleFileClick}
-        onRegenerate={() => runGeneration({ isRegenerate: true })}
-        onDiscard={() => {
-          closeFileDrawer();
-          if (isTabMode) {
-            tabStore.discardIssueTabDraft(tabId);
-          } else {
-            updateDraft({
-              draft: null,
-              draftTitle: "",
-              draftDescription: "",
-              draftSubtasks: [],
-              regenFeedback: "",
-              errorMsg: "",
-            });
-            if (isEditMode) {
-              onDiscardEdit?.();
-            }
+      {#if !generating && !draft && !isEditMode}
+        <form onsubmit={handleFormSubmit} class="space-y-ui-3">
+          <div>
+            <label
+              for={taskDescId}
+              class="block text-ui-xs font-medium text-text-secondary"
+            >
+              Describe the task
+            </label>
+            <textarea
+              id={taskDescId}
+              rows="5"
+              value={userDescription}
+              oninput={(e) =>
+                updateDraft({ userDescription: e.currentTarget.value })}
+              disabled={generating || creating}
+              placeholder="Describe what needs to be built, fixed, or changed..."
+              class="mt-ui-1-5 w-full rounded-ui-xl border border-border-default bg-surface-canvas px-ui-3-5 py-ui-2-5 text-ui-sm text-text-primary placeholder-text-subtle focus:border-accent-primary focus:ring-1 focus:ring-focus-ring focus:outline-none disabled:opacity-60"
+            ></textarea>
+          </div>
+
+          <div class="flex flex-wrap items-center justify-between gap-ui-3">
+            <label
+              class="flex cursor-pointer items-center gap-ui-2 text-ui-xs text-text-secondary"
+            >
+              <input
+                type="checkbox"
+                checked={reviewDraftFirst}
+                onchange={(e) =>
+                  updateDraft({ reviewDraftFirst: e.currentTarget.checked })}
+                disabled={generating || creating}
+                class="size-3.5 rounded-ui-sm border-border-default bg-surface-canvas text-accent-primary focus:ring-focus-ring"
+              />
+              <span>See a draft first before creating the issue</span>
+            </label>
+
+            <Button
+              type="submit"
+              variant={BUTTON_VARIANT.PRIMARY}
+              size={BUTTON_SIZE.MD}
+              disabled={generating ||
+                creating ||
+                !userDescription.trim() ||
+                (!reviewDraftFirst && Boolean(mcpBlockedReason))}
+            >
+              {#if generating}
+                Generating...
+              {:else if creating}
+                Creating Issue...
+              {:else if reviewDraftFirst}
+                Generate Draft
+              {:else}
+                Generate & Create Issue
+              {/if}
+            </Button>
+          </div>
+        </form>
+      {/if}
+
+      {#if generating}
+        <IssueDraftProgressCard
+          {progressLog}
+          fallbackMessage={isEditMode
+            ? "Refining issue..."
+            : "Generating issue draft..."}
+          showDetails={showProgressDetails}
+          onToggleDetails={() =>
+            updateDraft({ showProgressDetails: !showProgressDetails })}
+          onCancel={handleCancelGeneration}
+        />
+      {/if}
+
+      {#if draft && !generating}
+        <IssueSpecDraftPreview
+          {draft}
+          splitSubtasks={Boolean(spec?.split_subtasks) && !isEditMode}
+          {isEditMode}
+          editIssueKey={activeEditIssue?.key ?? ""}
+          {draftTitle}
+          {draftDescription}
+          {draftSubtasks}
+          bind:regenFeedback={
+            () => regenFeedback, (v) => updateDraft({ regenFeedback: v })
           }
-        }}
-        onApprove={handleApproveDraft}
-      />
-    {/if}
+          {creating}
+          mcpBlocked={Boolean(mcpBlockedReason)}
+          onFileClick={handleFileClick}
+          onRegenerate={() => runGeneration({ isRegenerate: true })}
+          onDiscard={() => {
+            closeFileDrawer();
+            if (isTabMode) {
+              tabStore.discardIssueTabDraft(tabId);
+            } else {
+              updateDraft({
+                draft: null,
+                draftTitle: "",
+                draftDescription: "",
+                draftSubtasks: [],
+                regenFeedback: "",
+                errorMsg: "",
+              });
+              if (isEditMode) {
+                onDiscardEdit?.();
+              }
+            }
+          }}
+          onApprove={handleApproveDraft}
+        />
+      {/if}
+    </div>
   </div>
 
   <IssueSpecFileDrawer

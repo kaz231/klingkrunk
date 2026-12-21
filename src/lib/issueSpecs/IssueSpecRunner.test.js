@@ -662,4 +662,73 @@ describe("IssueSpecRunner header omission and mode behavior", () => {
       ],
     );
   });
+
+  it("wraps alerts, form, progress card, and draft preview inside an mx-auto max-w-4xl container within the full-width scroll pane", async () => {
+    let resolveDraft;
+
+    const { container } = render(IssueSpecRunner, {
+      props: {
+        spec: sampleSpec,
+        atlassianConnected: false,
+        atlassianHasWriteScope: false,
+      },
+    });
+
+    const scrollPane = container.querySelector(".overflow-y-auto");
+    expect(scrollPane).toBeTruthy();
+    expect(scrollPane.classList.contains("flex-1")).toBe(true);
+    expect(scrollPane.classList.contains("max-w-4xl")).toBe(false);
+
+    const widthWrapper = scrollPane.firstElementChild;
+    expect(widthWrapper).toBeTruthy();
+    expect(widthWrapper.classList.contains("mx-auto")).toBe(true);
+    expect(widthWrapper.classList.contains("max-w-4xl")).toBe(true);
+
+    // MCP warning alert and task description form live inside the max-w-4xl container
+    const mcpAlert = screen.getByRole("alert");
+    const form = container.querySelector("form");
+    expect(widthWrapper.contains(mcpAlert)).toBe(true);
+    expect(widthWrapper.contains(form)).toBe(true);
+
+    // File drawer remains a sibling outside the scrollable pane
+    const drawer = screen.getByTestId("issue-spec-file-drawer");
+    expect(scrollPane.contains(drawer)).toBe(false);
+
+    // Error alert (on failed generation) and progress card also render inside the max-w-4xl container
+    await fireEvent.input(screen.getByLabelText("Describe the task"), {
+      target: { value: "Verify layout wrapper" },
+    });
+    mockGenerateIssueDraft.mockRejectedValueOnce(new Error("Draft error"));
+    await fireEvent.click(
+      screen.getByRole("button", { name: "Generate Draft" }),
+    );
+    await waitFor(() => {
+      const alerts = screen.getAllByRole("alert");
+      expect(alerts).toHaveLength(2);
+      for (const alert of alerts) {
+        expect(widthWrapper.contains(alert)).toBe(true);
+      }
+    });
+
+    // Progress card renders inside the max-w-4xl container while generating
+    mockGenerateIssueDraft.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveDraft = resolve;
+        }),
+    );
+    await fireEvent.click(
+      screen.getByRole("button", { name: "Generate Draft" }),
+    );
+    const progressText = screen.getByText("Generating issue draft...");
+    expect(widthWrapper.contains(progressText)).toBe(true);
+
+    // Draft preview renders inside the max-w-4xl container
+    resolveDraft({
+      title: "Bounded width draft",
+      description: "Draft description",
+    });
+    const preview = await screen.findByLabelText("Issue Draft Preview");
+    expect(widthWrapper.contains(preview)).toBe(true);
+  });
 });
