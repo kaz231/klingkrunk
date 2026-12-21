@@ -109,6 +109,17 @@ impl HostScopePolicy {
     pub fn allowed_project_roots(&self) -> &[PathBuf] {
         &self.allowed_project_roots
     }
+
+    /// Returns `true` when `project` satisfies both ID and filesystem root allowlists.
+    pub fn allows_project(&self, project: &Project) -> bool {
+        if !self.allows_project_id(project.id) {
+            return false;
+        }
+        if self.allowed_project_roots.is_empty() {
+            return true;
+        }
+        validate_project_path_for_scope(&project.path, &self.allowed_project_roots).is_ok()
+    }
 }
 
 /// Prompt metadata passed to a host-side secondary approval gate.
@@ -238,9 +249,13 @@ impl HostPolicyEngine {
         }
     }
 
-    /// Re-validates user isolation, scopes, paths, inputs, and secondary approval
-    /// before executing an authenticated IPC request on the host.
-    pub fn authorize_request(
+    pub fn scope_policy(&self) -> &HostScopePolicy {
+        &self.scope_policy
+    }
+
+    /// Validates peer isolation, protocol version, scopes, and request inputs
+    /// without invoking the secondary approval gate.
+    pub fn validate_policy_and_inputs(
         &self,
         peer: &AuthenticatedPeer,
         request: &IpcRequest,
@@ -266,6 +281,18 @@ impl HostPolicyEngine {
         }
 
         validate_request_inputs(&request.payload, &self.scope_policy, target_project)?;
+        Ok(classification)
+    }
+
+    /// Re-validates user isolation, scopes, paths, inputs, and secondary approval
+    /// before executing an authenticated IPC request on the host.
+    pub fn authorize_request(
+        &self,
+        peer: &AuthenticatedPeer,
+        request: &IpcRequest,
+        target_project: Option<&Project>,
+    ) -> Result<ActionClassification, IpcError> {
+        let classification = self.validate_policy_and_inputs(peer, request, target_project)?;
 
         let ctx = HostPolicyContext {
             peer,

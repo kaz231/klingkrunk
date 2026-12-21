@@ -94,9 +94,12 @@ pub fn shutdown_step_logs(app: &AppHandle) {
     }
 }
 
-/// Stops tracked workflow child processes and active PTY sessions, flushes step logs,
-/// and releases all active OS sleep locks.
+/// Stops the local IPC listener, tracked workflow child processes, and active PTY sessions,
+/// flushes step logs, and releases all active OS sleep locks.
 pub fn shutdown_app_resources(app: &AppHandle) {
+    if let Some(local_ipc) = app.try_state::<super::local_ipc::LocalIpcState>() {
+        local_ipc.server.shutdown();
+    }
     if let Some(registry) =
         app.try_state::<Arc<klingkrunk_core::process_registry::ProcessRegistry>>()
     {

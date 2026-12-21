@@ -271,7 +271,7 @@ fn validate_endpoint_inside_ipc_dir(ipc_dir: &Path, endpoint: &str) -> Result<()
     Ok(())
 }
 
-fn ensure_secure_ipc_dir(dir: &Path) -> Result<(), SessionError> {
+pub(crate) fn ensure_secure_ipc_dir(dir: &Path) -> Result<(), SessionError> {
     if let Ok(meta) = fs::symlink_metadata(dir) {
         if meta.file_type().is_symlink() {
             return Err(SessionError::SymlinkRejected(dir.to_path_buf()));
