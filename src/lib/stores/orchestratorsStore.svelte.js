@@ -1,5 +1,7 @@
+import { TOAST_TYPE } from "$lib/ui";
 import { onOrchestratorUpdated } from "../api/events.js";
 import {
+  ORCHESTRATOR_SUBTASK_STATUS,
   archiveOrchestrator,
   getOrchestrator,
   isOrchestratorArchived,
@@ -14,6 +16,7 @@ import {
  *
  * @param {Object} [deps]
  * @param {(orchestrator: import("../api/orchestrators.js").Orchestrator) => void} [deps.onOrchestratorArchived]
+ * @param {(message: string, type?: "success" | "error") => void} [deps.onToast]
  */
 export function createOrchestratorsStore(deps = {}) {
   let orchestrators = $state([]);
@@ -48,6 +51,45 @@ export function createOrchestratorsStore(deps = {}) {
     if (!disposed && isOrchestratorArchived(orch)) {
       deps.onOrchestratorArchived?.(orch);
     }
+  }
+
+  function findNewlyFailedSubtask(prevOrch, nextOrch) {
+    const subtasks = Array.isArray(nextOrch?.subtasks) ? nextOrch.subtasks : [];
+    const prevSubtasks = Array.isArray(prevOrch?.subtasks)
+      ? prevOrch.subtasks
+      : [];
+    for (const sub of subtasks) {
+      if (sub?.status !== ORCHESTRATOR_SUBTASK_STATUS.FAILED) continue;
+      const prevSub = prevSubtasks.find(
+        (item) =>
+          (item?.id != null && item.id === sub.id) ||
+          (item?.issue_key && item.issue_key === sub.issue_key),
+      );
+      if (prevSub?.status !== ORCHESTRATOR_SUBTASK_STATUS.FAILED) {
+        return sub;
+      }
+    }
+    return null;
+  }
+
+  function notifySubtaskWorkflowFailed(subtask, orchError = "") {
+    if (disposed) return;
+    const reason =
+      (typeof subtask?.error === "string" && subtask.error.trim()) ||
+      (typeof orchError === "string" && orchError.trim()) ||
+      "";
+    const key =
+      typeof subtask?.issue_key === "string" && subtask.issue_key.trim()
+        ? subtask.issue_key.trim()
+        : "";
+    const message = key
+      ? reason
+        ? `Running workflow failed for ${key}: ${reason}`
+        : `Running workflow failed for ${key}.`
+      : reason
+        ? `Running workflow failed: ${reason}`
+        : "Running workflow failed.";
+    deps.onToast?.(message, TOAST_TYPE.ERROR);
   }
 
   function selectOrchestrator(id) {
@@ -125,11 +167,25 @@ export function createOrchestratorsStore(deps = {}) {
   async function retrySubtask(orchestratorId, subtaskId) {
     if (disposed) return null;
     errorMsg = "";
-    const updated = await retryOrchestratorSubtask(orchestratorId, subtaskId);
-    if (!disposed && updated) {
-      upsertOrchestrator(updated);
+    try {
+      const updated = await retryOrchestratorSubtask(orchestratorId, subtaskId);
+      if (!disposed && updated) {
+        upsertOrchestrator(updated);
+      }
+      return updated;
+    } catch (err) {
+      if (!disposed) {
+        const msg = err instanceof Error ? err.message : String(err);
+        errorMsg = msg;
+        const targetOrch = orchestrators.find((o) => o.id === orchestratorId);
+        const targetSub = targetOrch?.subtasks?.find((s) => s.id === subtaskId);
+        notifySubtaskWorkflowFailed({
+          issue_key: targetSub?.issue_key ?? "",
+          error: msg,
+        });
+      }
+      return null;
     }
-    return updated;
   }
 
   async function archive(orchestratorId, forceWorktree = false) {
@@ -187,7 +243,12 @@ export function createOrchestratorsStore(deps = {}) {
     unsubscribers = [
       onOrchestratorUpdated((orch) => {
         if (disposed || initEpoch !== epoch) return;
+        const prev = orchestrators.find((o) => o.id === orch?.id) ?? null;
+        const newlyFailed = findNewlyFailedSubtask(prev, orch);
         upsertOrchestrator(orch);
+        if (newlyFailed) {
+          notifySubtaskWorkflowFailed(newlyFailed, orch?.error);
+        }
         notifyIfArchived(orch);
       }),
     ];

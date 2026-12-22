@@ -293,4 +293,68 @@ describe("OrchestratorView", () => {
       expect(dialog.hasAttribute("open")).toBe(false);
     });
   });
+
+  it("shows Retry button without Open Workflow when a subtask failed before task creation and retries on click", async () => {
+    let resolveRetry;
+    const onRetrySubtask = vi.fn(
+      () =>
+        new Promise((resolve) => {
+          resolveRetry = resolve;
+        }),
+    );
+
+    render(OrchestratorView, {
+      props: {
+        orchestrator: makeOrchestrator({
+          status: "paused",
+          error: "GitHub REST issue failed (HTTP 502)",
+          subtasks: [
+            {
+              id: 77,
+              orchestrator_id: 42,
+              position: 0,
+              issue_provider: "github",
+              issue_repo: "acme/web",
+              issue_key: "#201",
+              issue_summary: "Subtask with failed fetch",
+              issue_status: "open",
+              issue_priority: null,
+              issue_type: null,
+              issue_assignee: null,
+              issue_description: "",
+              issue_url: null,
+              task_id: null,
+              status: "failed",
+              error: "GitHub REST issue failed (HTTP 502)",
+              updated_at: "2026-12-17T10:02:00Z",
+              created_at: "2026-12-17T10:00:00Z",
+            },
+          ],
+        }),
+        onRetrySubtask,
+      },
+    });
+
+    const row = screen.getByTestId("orchestrator-subtask-item");
+    expect(
+      within(row).queryByTestId("orchestrator-subtask-open-workflow"),
+    ).toBeNull();
+    expect(
+      within(row).getByTestId("orchestrator-subtask-error").textContent,
+    ).toContain("GitHub REST issue failed (HTTP 502)");
+
+    const retryBtn = within(row).getByTestId("orchestrator-subtask-retry");
+    expect(retryBtn.textContent?.trim()).toBe("Retry");
+
+    await fireEvent.click(retryBtn);
+    expect(onRetrySubtask).toHaveBeenCalledWith(42, 77);
+    expect(retryBtn.textContent?.trim()).toBe("Retrying...");
+    expect(retryBtn.hasAttribute("disabled")).toBe(true);
+
+    resolveRetry?.(makeOrchestrator({ status: "running" }));
+    await vi.waitFor(() => {
+      expect(retryBtn.textContent?.trim()).toBe("Retry");
+      expect(retryBtn.hasAttribute("disabled")).toBe(false);
+    });
+  });
 });

@@ -40,6 +40,7 @@ export function createAppStores({
   const orchestratorsStore = createOrchestratorsStore({
     onOrchestratorArchived: (orchestrator) =>
       tasksStore.handleOrchestratorArchived(orchestrator),
+    onToast,
   });
   const personasStore = createPersonasStore();
   const projectsStore = createProjectsStore({

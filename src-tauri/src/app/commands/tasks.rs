@@ -5,6 +5,7 @@ use crate::app;
 use klingkrunk_core::db::DbState;
 use klingkrunk_core::domains::connectors::{atlassian as atlassian_mcp, github as github_mcp};
 use klingkrunk_core::domains::git::{self, WorktreeInfo};
+use klingkrunk_core::domains::issues;
 use klingkrunk_core::domains::orchestrators;
 use klingkrunk_core::domains::projects;
 use klingkrunk_core::domains::pull_requests as pr_poller;
@@ -321,76 +322,35 @@ pub async fn refresh_task_issue(
             .ok_or_else(|| format!("Task {id} not found"))?
     };
 
-    if task.issue_provider == "github" {
-        let repo_full = task
-            .issue_repo
-            .clone()
-            .or_else(|| {
-                github_mcp::detect_github_owner_repo(&task.project_path)
-                    .map(|(o, r)| format!("{o}/{r}"))
-            })
-            .ok_or_else(|| "GitHub repository not found for this task".to_string())?;
-        let (owner, repo) = repo_full
-            .split_once('/')
-            .ok_or_else(|| format!("Invalid GitHub repository '{repo_full}'"))?;
-        let issue_number = task
-            .issue_key
-            .trim()
-            .strip_prefix('#')
-            .unwrap_or(task.issue_key.trim())
-            .parse::<i64>()
-            .map_err(|_| format!("Invalid GitHub issue number '{}'", task.issue_key))?;
+    let sink = app::adapters::TauriGithubEventSink::new(app);
+    let detail = issues::fetch_issue_details_with_endpoints(
+        &http_state.api,
+        &state.0,
+        issues::FetchIssueDetailsParams {
+            provider: &task.issue_provider,
+            project_id: task.project_id,
+            project_path: &task.project_path,
+            issue_repo: task.issue_repo.as_deref(),
+            issue_key: &task.issue_key,
+        },
+        &github_mcp::GithubEndpoints::default(),
+        &atlassian_mcp::AtlassianEndpoints::default(),
+        Some(&sink),
+    )
+    .await?;
 
-        let sink = app::adapters::TauriGithubEventSink::new(app);
-        let detail = github_mcp::get_github_issue_with_endpoints_and_sink(
-            &http_state.api,
-            &state.0,
-            github_mcp::GithubIssueReadParams {
-                owner,
-                repo,
-                issue_number,
-                connector_id: None,
-                project_id: Some(task.project_id),
-            },
-            &github_mcp::GithubEndpoints::default(),
-            Some(&sink),
-        )
-        .await?;
-
-        let conn = state.lock("refresh_task_issue::update_github")?;
-        tasks::update_task_issue(
-            &conn,
-            id,
-            &detail.summary,
-            detail.status.as_deref(),
-            detail.priority.as_deref(),
-            detail.issue_type.as_deref(),
-            detail.assignee.as_deref(),
-            &detail.description,
-            detail.url.as_deref(),
-        )
-    } else {
-        let detail = atlassian_mcp::get_atlassian_issue_with_endpoints(
-            &http_state.api,
-            &state.0,
-            &task.issue_key,
-            &atlassian_mcp::AtlassianEndpoints::default(),
-        )
-        .await?;
-
-        let conn = state.lock("refresh_task_issue::update_atlassian")?;
-        tasks::update_task_issue(
-            &conn,
-            id,
-            &detail.summary,
-            detail.status.as_deref(),
-            detail.priority.as_deref(),
-            detail.issue_type.as_deref(),
-            detail.assignee.as_deref(),
-            &detail.description,
-            detail.url.as_deref(),
-        )
-    }
+    let conn = state.lock("refresh_task_issue::update")?;
+    tasks::update_task_issue(
+        &conn,
+        id,
+        &detail.summary,
+        detail.status.as_deref(),
+        detail.priority.as_deref(),
+        detail.issue_type.as_deref(),
+        detail.assignee.as_deref(),
+        &detail.description,
+        detail.url.as_deref(),
+    )
 }
 
 pub(crate) async fn remove_task_worktree_if_present(

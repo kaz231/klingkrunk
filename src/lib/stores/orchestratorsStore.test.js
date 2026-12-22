@@ -10,6 +10,13 @@ const orchestratorsApiMock = vi.hoisted(() => ({
     COMPLETED: "completed",
     ARCHIVED: "archived",
   },
+  ORCHESTRATOR_SUBTASK_STATUS: {
+    PENDING: "pending",
+    RUNNING: "running",
+    FAILED: "failed",
+    COMPLETED: "completed",
+    ARCHIVED: "archived",
+  },
   isOrchestratorArchived: (orch) =>
     Boolean(orch && (orch.archived_at || orch.status === "archived")),
   getOrchestrator: vi.fn(),
@@ -163,6 +170,88 @@ describe("orchestratorsStore", () => {
       subtasks: [{ id: 3, task_id: 202, status: "archived" }],
     });
     expect(onOrchestratorArchived).toHaveBeenCalledTimes(2);
+
+    dispose();
+  });
+
+  it("shows an error toast when a subtask workflow fails to start and handles retrySubtask success/error", async () => {
+    const initial = {
+      id: 15,
+      project_id: 1,
+      parent_issue_key: "#200",
+      parent_issue_summary: "Parent",
+      status: "running",
+      error: null,
+      archived_at: null,
+      subtasks: [
+        {
+          id: 55,
+          orchestrator_id: 15,
+          issue_key: "#201",
+          status: "pending",
+          error: null,
+          task_id: null,
+        },
+      ],
+    };
+    orchestratorsApiMock.listOrchestrators.mockResolvedValue([initial]);
+    const onToast = vi.fn();
+    const store = createOrchestratorsStore({ onToast });
+    const dispose = store.init();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    const failedPayload = {
+      ...initial,
+      status: "paused",
+      error: "GitHub REST issue failed (HTTP 502)",
+      subtasks: [
+        {
+          ...initial.subtasks[0],
+          status: "failed",
+          error: "GitHub REST issue failed (HTTP 502)",
+        },
+      ],
+    };
+    eventsApiMock.emit(failedPayload);
+    flushSync();
+
+    expect(onToast).toHaveBeenCalledTimes(1);
+    expect(onToast).toHaveBeenCalledWith(
+      "Running workflow failed for #201: GitHub REST issue failed (HTTP 502)",
+      "error",
+    );
+
+    // Re-emitting the already-failed subtask state does not duplicate the toast.
+    eventsApiMock.emit(failedPayload);
+    expect(onToast).toHaveBeenCalledTimes(1);
+
+    // Failed retrySubtask sets errorMsg and triggers error toast.
+    orchestratorsApiMock.retryOrchestratorSubtask.mockRejectedValueOnce(
+      new Error("Retry IPC failed"),
+    );
+    const failedRetryRes = await store.retrySubtask(15, 55);
+    expect(failedRetryRes).toBeNull();
+    expect(store.errorMsg).toBe("Retry IPC failed");
+    expect(onToast).toHaveBeenCalledTimes(2);
+    expect(onToast).toHaveBeenLastCalledWith(
+      "Running workflow failed for #201: Retry IPC failed",
+      "error",
+    );
+
+    // Successful retrySubtask clears errorMsg and updates the orchestrator.
+    const retried = {
+      ...initial,
+      status: "running",
+      error: null,
+      subtasks: [{ ...initial.subtasks[0], status: "pending", error: null }],
+    };
+    orchestratorsApiMock.retryOrchestratorSubtask.mockResolvedValueOnce(
+      retried,
+    );
+    const okRetryRes = await store.retrySubtask(15, 55);
+    expect(okRetryRes).toEqual(retried);
+    expect(store.errorMsg).toBe("");
 
     dispose();
   });

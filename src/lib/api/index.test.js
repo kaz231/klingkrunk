@@ -928,6 +928,88 @@ describe("src/lib/api/ command wrappers", () => {
     ).toBe(true);
   });
 
+  it("buildStartOrchestratorInput reads top-level priority, issue_type, and description when no nested issue object exists", () => {
+    const githubProject = { id: 7, issue_source: "github" };
+    const payload = orchestratorsApi.buildStartOrchestratorInput(
+      githubProject,
+      {
+        key: "#200",
+        summary: "Parent Epic",
+        status: "open",
+        priority: "High",
+        issue_type: "Epic",
+        assignee: "octocat",
+        description: "Top-level parent description",
+        url: "https://github.com/acme/web/issues/200",
+        repo: "acme/web",
+        subtasks: [
+          {
+            key: "#201",
+            summary: "First child",
+            status: "open",
+            priority: "Medium",
+            issue_type: "Task",
+            assignee: "alice",
+            description: "Top-level subtask description",
+            url: "https://github.com/acme/web/issues/201",
+          },
+          {
+            key: "#202",
+            summary: "Nested child",
+            status: "open",
+            issue: {
+              priority: "Low",
+              issue_type: "Bug",
+              assignee: "bob",
+              description: "Nested subtask description",
+              url: "https://github.com/acme/web/issues/202",
+            },
+          },
+        ],
+      },
+    );
+
+    expect(payload).toEqual({
+      project_id: 7,
+      issue_provider: "github",
+      issue_repo: "acme/web",
+      key: "#200",
+      summary: "Parent Epic",
+      status: "open",
+      priority: "High",
+      issue_type: "Epic",
+      assignee: "octocat",
+      description: "Top-level parent description",
+      url: "https://github.com/acme/web/issues/200",
+      subtasks: [
+        {
+          issue_provider: "github",
+          issue_repo: "acme/web",
+          key: "#201",
+          summary: "First child",
+          status: "open",
+          priority: "Medium",
+          issue_type: "Task",
+          assignee: "alice",
+          description: "Top-level subtask description",
+          url: "https://github.com/acme/web/issues/201",
+        },
+        {
+          issue_provider: "github",
+          issue_repo: "acme/web",
+          key: "#202",
+          summary: "Nested child",
+          status: "open",
+          priority: "Low",
+          issue_type: "Bug",
+          assignee: "bob",
+          description: "Nested subtask description",
+          url: "https://github.com/acme/web/issues/202",
+        },
+      ],
+    });
+  });
+
   it("openDirectoryDialog wraps plugin-dialog open() and normalizes non-string/empty results to null", async () => {
     openMock.mockResolvedValueOnce("/Users/dev/project");
     await expect(

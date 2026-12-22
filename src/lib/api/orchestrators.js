@@ -114,6 +114,53 @@ export function isOrchestratorArchived(orchestrator) {
  */
 
 /**
+ * @param {unknown} primary
+ * @param {unknown} fallback
+ * @returns {string | null}
+ */
+function resolveOptionalString(primary, fallback) {
+  if (typeof primary === "string") return primary;
+  if (typeof fallback === "string") return fallback;
+  return null;
+}
+
+/**
+ * @param {unknown} primary
+ * @param {unknown} fallback
+ * @returns {string}
+ */
+function resolveDescription(primary, fallback) {
+  if (typeof primary === "string" && primary.length > 0) return primary;
+  if (typeof fallback === "string") return fallback;
+  return "";
+}
+
+/**
+ * @param {Record<string, unknown> | null | undefined} item
+ * @param {string} provider
+ * @param {string | null} resolvedRepo
+ * @returns {StartOrchestratorSubtaskInput}
+ */
+function buildIssuePayloadFields(item, provider, resolvedRepo) {
+  const raw =
+    item && typeof item.issue === "object" && item.issue !== null
+      ? /** @type {Record<string, unknown>} */ (item.issue)
+      : {};
+  return {
+    issue_provider: provider,
+    issue_repo: resolvedRepo,
+    key: String(item?.key ?? raw?.key ?? "").trim(),
+    summary: String(item?.summary ?? raw?.summary ?? "").trim(),
+    status: resolveOptionalString(item?.status, raw?.status),
+    priority: resolveOptionalString(item?.priority, raw?.priority),
+    issue_type: resolveOptionalString(item?.issue_type, raw?.issue_type),
+    assignee: resolveOptionalString(item?.assignee, raw?.assignee),
+    description: resolveDescription(item?.description, raw?.description),
+    url: resolveOptionalString(item?.url, raw?.url),
+  };
+}
+
+/**
  * Converts a grouped project issue row (parent + subtasks) into a `start_orchestrator` payload.
  *
  * @param {import("./projects.js").Project} project
@@ -121,6 +168,9 @@ export function isOrchestratorArchived(orchestrator) {
  *   key: string,
  *   summary?: string,
  *   status?: string | null,
+ *   priority?: string | null,
+ *   issue_type?: string | null,
+ *   description?: string,
  *   url?: string | null,
  *   assignee?: string | null,
  *   repo?: string | null,
@@ -129,6 +179,9 @@ export function isOrchestratorArchived(orchestrator) {
  *     key: string,
  *     summary?: string,
  *     status?: string | null,
+ *     priority?: string | null,
+ *     issue_type?: string | null,
+ *     description?: string,
  *     url?: string | null,
  *     assignee?: string | null,
  *     repo?: string | null,
@@ -157,47 +210,12 @@ export function buildStartOrchestratorInput(project, groupedItem) {
         : typeof subRaw?.repo === "string" && subRaw.repo.trim()
           ? subRaw.repo.trim()
           : parentRepo;
-    return {
-      issue_provider: provider,
-      issue_repo: subRepo,
-      key: String(sub?.key ?? subRaw?.key ?? "").trim(),
-      summary: String(sub?.summary ?? subRaw?.summary ?? "").trim(),
-      status:
-        sub?.status ??
-        (typeof subRaw?.status === "string" ? subRaw.status : null),
-      priority: typeof subRaw?.priority === "string" ? subRaw.priority : null,
-      issue_type:
-        typeof subRaw?.issue_type === "string" ? subRaw.issue_type : null,
-      assignee:
-        sub?.assignee ??
-        (typeof subRaw?.assignee === "string" ? subRaw.assignee : null),
-      description:
-        typeof subRaw?.description === "string" ? subRaw.description : "",
-      url: sub?.url ?? (typeof subRaw?.url === "string" ? subRaw.url : null),
-    };
+    return buildIssuePayloadFields(sub, provider, subRepo);
   });
 
   return {
     project_id: Number(project?.id),
-    issue_provider: provider,
-    issue_repo: parentRepo,
-    key: String(groupedItem?.key ?? parentRaw?.key ?? "").trim(),
-    summary: String(groupedItem?.summary ?? parentRaw?.summary ?? "").trim(),
-    status:
-      groupedItem?.status ??
-      (typeof parentRaw?.status === "string" ? parentRaw.status : null),
-    priority:
-      typeof parentRaw?.priority === "string" ? parentRaw.priority : null,
-    issue_type:
-      typeof parentRaw?.issue_type === "string" ? parentRaw.issue_type : null,
-    assignee:
-      groupedItem?.assignee ??
-      (typeof parentRaw?.assignee === "string" ? parentRaw.assignee : null),
-    description:
-      typeof parentRaw?.description === "string" ? parentRaw.description : "",
-    url:
-      groupedItem?.url ??
-      (typeof parentRaw?.url === "string" ? parentRaw.url : null),
+    ...buildIssuePayloadFields(groupedItem, provider, parentRepo),
     subtasks,
   };
 }
