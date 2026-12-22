@@ -76,6 +76,41 @@ describe("formatBranchFromTemplate", () => {
         summary: "Fix crash",
       }),
     ).toBe("gh-123-fix-crash");
+
+    expect(
+      formatBranchFromTemplate("{task.key.lowercase}-{task.title}", {
+        key: "XYZ-245",
+        summary: "My Feature",
+      }),
+    ).toBe("xyz-245-my-feature");
+
+    expect(
+      formatBranchFromTemplate("feat/{task.key.lowercase}-{task.key}", {
+        key: "PROJ-123",
+        summary: "Ignored",
+      }),
+    ).toBe("feat/proj-123-PROJ-123");
+
+    expect(
+      formatBranchFromTemplate("feat/{task.key.lowercase}-{task.title}", {
+        key: "#ABC-99",
+        summary: "GitHub key",
+      }),
+    ).toBe("feat/gh-abc-99-github-key");
+
+    expect(
+      formatBranchFromTemplate("{task.key.lowercase}", {
+        key: "",
+        summary: "My Feature",
+      }),
+    ).toBe("");
+
+    expect(
+      formatBranchFromTemplate("feat/{task.key.lowercase}-{task.title}", {
+        key: "",
+        summary: "My Feature",
+      }),
+    ).toBe("feat/my-feature");
   });
 
   it("falls back to {key}-{title} for empty, whitespace, null, or undefined template", () => {

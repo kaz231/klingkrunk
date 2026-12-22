@@ -1,5 +1,6 @@
 use super::blackboard::{Blackboard, is_event_key_prefix, is_numbered_event_key_for_prefix};
 use crate::domains::tasks as db;
+use std::borrow::Cow;
 
 pub(crate) const DEFAULT_COMMIT_SUMMARY_PROMPT: &str = "Write a concise, single-line conventional commit summary describing the changes below. Output only the summary line, without quotes or markdown.";
 pub const MANUAL_PROMPT_PLACEHOLDER: &str = "{prompt}";
@@ -35,7 +36,7 @@ fn resolve_blackboard_path<'a>(
     blackboard: &'a Blackboard,
     path: &str,
     scope: &BlackboardScope,
-) -> Option<&'a str> {
+) -> Option<Cow<'a, str>> {
     let mut parts = path.split('.');
     let root = parts.next()?;
     match root {
@@ -45,24 +46,28 @@ fn resolve_blackboard_path<'a>(
                 return None;
             }
             match field {
-                "project" => Some(blackboard.workflow.project.as_str()),
-                "repository" => Some(blackboard.workflow.repository.as_str()),
-                "branch" => Some(blackboard.workflow.branch.as_str()),
-                "pr_url" => Some(blackboard.workflow.pr_url.as_str()),
+                "project" => Some(Cow::Borrowed(blackboard.workflow.project.as_str())),
+                "repository" => Some(Cow::Borrowed(blackboard.workflow.repository.as_str())),
+                "branch" => Some(Cow::Borrowed(blackboard.workflow.branch.as_str())),
+                "pr_url" => Some(Cow::Borrowed(blackboard.workflow.pr_url.as_str())),
                 _ => None,
             }
         }
         "task" => {
             let field = parts.next()?;
+            let sub_field = parts.next();
             if parts.next().is_some() {
                 return None;
             }
-            match field {
-                "key" => Some(blackboard.task.key.as_str()),
-                "title" => Some(blackboard.task.title.as_str()),
-                "description" => Some(blackboard.task.description.as_str()),
-                "url" => Some(blackboard.task.url.as_str()),
-                "additional_context" => Some(blackboard.task.additional_context.as_str()),
+            match (field, sub_field) {
+                ("key", None) => Some(Cow::Borrowed(blackboard.task.key.as_str())),
+                ("key", Some("lowercase")) => Some(Cow::Owned(blackboard.task.key.to_lowercase())),
+                ("title", None) => Some(Cow::Borrowed(blackboard.task.title.as_str())),
+                ("description", None) => Some(Cow::Borrowed(blackboard.task.description.as_str())),
+                ("url", None) => Some(Cow::Borrowed(blackboard.task.url.as_str())),
+                ("additional_context", None) => {
+                    Some(Cow::Borrowed(blackboard.task.additional_context.as_str()))
+                }
                 _ => None,
             }
         }
@@ -88,7 +93,7 @@ fn resolve_blackboard_path<'a>(
                 }
             };
             let record = blackboard.steps.get(resolved_key)?;
-            record.resolve_field(field)
+            record.resolve_field(field).map(Cow::Borrowed)
         }
         _ => None,
     }
@@ -113,7 +118,7 @@ fn render_template_with_extras(
                 && !candidate.chars().any(char::is_whitespace)
             {
                 if let Some(value) = resolve_blackboard_path(blackboard, candidate, scope) {
-                    out.push_str(value);
+                    out.push_str(&value);
                     rest = &after_open[close_idx + 1..];
                     continue;
                 }
@@ -790,7 +795,7 @@ mod tests {
         let bb = make_test_blackboard();
         let tpl = concat!(
             "P={workflow.project}|R={workflow.repository}|B={workflow.branch}|PR={workflow.pr_url}\n",
-            "K={task.key}|T={task.title}|D={task.description}|U={task.url}|C={task.additional_context}\n",
+            "K={task.key}|KL={task.key.lowercase}|T={task.title}|D={task.description}|U={task.url}|C={task.additional_context}\n",
             "S1={steps.implement_1.name}:{steps.implement_1.output}\n",
             "S2={steps.run_tests_1.name}:{steps.run_tests_1.output}"
         );
@@ -799,10 +804,52 @@ mod tests {
             out,
             concat!(
                 "P=klingkrunk|R=acme/web|B=feat/SF-42-fix-login|PR=https://github.com/acme/web/pull/99\n",
-                "K=SF-42|T=Fix login timeout|D=Detailed issue description|U=https://acme.atlassian.net/browse/SF-42|C=Focus on OAuth retry edge cases.\n",
+                "K=SF-42|KL=sf-42|T=Fix login timeout|D=Detailed issue description|U=https://acme.atlassian.net/browse/SF-42|C=Focus on OAuth retry edge cases.\n",
                 "S1=Implement:Implemented retry logic\n",
                 "S2=Run Tests:42 passed"
             )
+        );
+    }
+
+    #[test]
+    fn test_render_blackboard_placeholders_resolves_task_key_lowercase_and_empty_key() {
+        let mut bb = make_test_blackboard();
+        bb.task.key = "XYZ-245".to_string();
+        assert_eq!(
+            render_blackboard_placeholders(
+                "feat/{task.key.lowercase}-my-feature ({task.key})",
+                &bb,
+                &BlackboardScope::Full,
+            ),
+            "feat/xyz-245-my-feature (XYZ-245)"
+        );
+
+        let sub_scope = BlackboardScope::sub_workflow(["run_tests_1"]);
+        assert_eq!(
+            render_blackboard_placeholders("{task.key.lowercase}", &bb, &sub_scope),
+            "xyz-245"
+        );
+
+        bb.task.key = String::new();
+        assert_eq!(
+            render_blackboard_placeholders(
+                "prefix:{task.key.lowercase}:suffix",
+                &bb,
+                &BlackboardScope::Full,
+            ),
+            "prefix::suffix"
+        );
+
+        // Deserialized legacy TaskContext JSON without any lowercase field still resolves {task.key.lowercase}.
+        let legacy_json = r#"{"workflow":{"project":"p","repository":"r","branch":"b","pr_url":""},"task":{"key":"ABC-9","title":"T","description":"","url":"","additional_context":""},"steps":{}}"#;
+        let deserialized = Blackboard::from_json(legacy_json).unwrap();
+        assert_eq!(
+            render_blackboard_placeholders(
+                "{task.key}/{task.key.lowercase}",
+                &deserialized,
+                &BlackboardScope::Full,
+            ),
+            "ABC-9/abc-9"
         );
     }
 
@@ -833,7 +880,7 @@ mod tests {
             "legacy={key}:{title} ",
             "missing={steps.missing_1.output}:{workflow.unknown}:{task.nope}:{other.field} ",
             "nonleaf={task}:{workflow}:{steps}:{steps.implement_1} ",
-            "extra={task.key.extra}:{steps.implement_1.output.extra} ",
+            "extra={task.key.extra}:{task.key.lowercase.extra}:{task.title.lowercase}:{task.key.}:{steps.implement_1.output.extra} ",
             "json={\"a\": 1} ",
             "nested={{task.key}} ",
             "unclosed={bad {task.key} ",
@@ -846,7 +893,7 @@ mod tests {
                 "legacy={key}:{title} ",
                 "missing={steps.missing_1.output}:{workflow.unknown}:{task.nope}:{other.field} ",
                 "nonleaf={task}:{workflow}:{steps}:{steps.implement_1} ",
-                "extra={task.key.extra}:{steps.implement_1.output.extra} ",
+                "extra={task.key.extra}:{task.key.lowercase.extra}:{task.title.lowercase}:{task.key.}:{steps.implement_1.output.extra} ",
                 "json={\"a\": 1} ",
                 "nested={SF-42} ",
                 "unclosed={bad SF-42 ",

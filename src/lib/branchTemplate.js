@@ -45,7 +45,8 @@ export function templateUsesAiTitle(template) {
 }
 
 /**
- * Formats a git branch name from a template supporting `{key}`, `{title}`, and `{ai-title}`.
+ * Formats a git branch name from a template supporting `{key}`, `{title}`,
+ * `{task.key}`, `{task.key.lowercase}`, `{task.title}`, and `{ai-title}`.
  * @param {string | null | undefined} template
  * @param {{ key?: string, summary?: string } | null | undefined} issue
  * @param {string | null | undefined} [aiTitle]
@@ -54,6 +55,7 @@ export function formatBranchFromTemplate(template, issue, aiTitle = null) {
   const rawTemplate = String(template ?? "").trim() || DEFAULT_BRANCH_TEMPLATE;
   const rawKey = String(issue?.key ?? "").trim();
   const key = rawKey.startsWith("#") ? `gh-${rawKey.slice(1)}` : rawKey;
+  const keyLowercase = key.toLowerCase();
   const titleSlug = slugifyTitle(issue?.summary ?? "", 120);
   const aiTitleSlug = slugifyTitle(aiTitle, 80) || titleSlug;
 
@@ -61,11 +63,12 @@ export function formatBranchFromTemplate(template, issue, aiTitle = null) {
     "{key}": key,
     "{title}": titleSlug,
     "{task.key}": key,
+    "{task.key.lowercase}": keyLowercase,
     "{task.title}": titleSlug,
     "{ai-title}": aiTitleSlug,
   };
   let result = rawTemplate.replace(
-    /\{(?:task\.key|task\.title|key|title|ai-title)\}/g,
+    /\{(?:task\.key\.lowercase|task\.key|task\.title|key|title|ai-title)\}/g,
     (match) => placeholders[match],
   );
 

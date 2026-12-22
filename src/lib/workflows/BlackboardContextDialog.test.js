@@ -280,8 +280,32 @@ describe("PlaceholderWarning", () => {
     expect(warning.textContent).toContain("{key}");
     expect(warning.textContent).toContain("{steps.missing_1.output}");
 
-    await rerender({ value: "Fix {task.key} on {workflow.branch}", tree });
+    await rerender({
+      value: "Fix {task.key} ({task.key.lowercase}) on {workflow.branch}",
+      tree,
+    });
     expect(screen.queryByTestId("unresolved-placeholder-warning")).toBeNull();
+  });
+
+  it("allows selecting task.key.lowercase from the context picker", async () => {
+    const onAdd = vi.fn();
+    const onClose = vi.fn();
+    const tree = buildBlackboardTree({ steps: [], stepIndex: 0 });
+
+    render(BlackboardContextDialog, {
+      props: { open: true, tree, onAdd, onClose },
+    });
+
+    await fireEvent.click(
+      screen.getByTestId("blackboard-leaf-task.key.lowercase"),
+    );
+    expect(screen.getByTestId("blackboard-selected-preview").textContent).toBe(
+      "{task.key.lowercase}",
+    );
+
+    await fireEvent.click(screen.getByTestId("blackboard-add-confirm"));
+    expect(onAdd).toHaveBeenCalledWith("task.key.lowercase");
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 
   it("accepts valid sub-workflow event placeholders without warnings", async () => {

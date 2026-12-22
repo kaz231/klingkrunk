@@ -126,6 +126,7 @@ const WORKFLOW_FIELDS = Object.freeze([
 
 const TASK_FIELDS = Object.freeze([
   Object.freeze({ key: "key", description: "Issue key" }),
+  Object.freeze({ key: "key.lowercase", description: "Lowercase issue key" }),
   Object.freeze({ key: "title", description: "Issue title" }),
   Object.freeze({ key: "description", description: "Issue description" }),
   Object.freeze({ key: "url", description: "Issue URL" }),
