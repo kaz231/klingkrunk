@@ -51,6 +51,7 @@
   import StatusFooter from "./lib/StatusFooter.svelte";
   import ForceArchiveDialog from "./lib/ForceArchiveDialog.svelte";
   import GithubReconnectDialog from "./lib/GithubReconnectDialog.svelte";
+  import LocalIpcApprovalDialog from "./lib/LocalIpcApprovalDialog.svelte";
   import OrchestratorView from "./lib/OrchestratorView.svelte";
 
   const TOAST_KIND = Object.freeze({
@@ -247,6 +248,7 @@
   const {
     terminalsStore,
     approvalsStore,
+    localIpcApprovalsStore,
     issueSpecsStore,
     orchestratorsStore,
     personasStore,
@@ -858,6 +860,16 @@
       open={githubReconnectOpen}
       onConnected={connectorsStore.handleGithubAccountsChanged}
       onClose={() => (githubReconnectOpen = false)}
+    />
+
+    <LocalIpcApprovalDialog
+      open={localIpcApprovalsStore.current !== null}
+      approval={localIpcApprovalsStore.current}
+      queueCount={localIpcApprovalsStore.queue.length}
+      submitting={localIpcApprovalsStore.submitting}
+      submitError={localIpcApprovalsStore.submitError}
+      onResolve={({ requestId, decision, reason }) =>
+        localIpcApprovalsStore.resolve(requestId, decision, reason)}
     />
   </div>
 

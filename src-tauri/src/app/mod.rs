@@ -270,6 +270,7 @@ pub fn run() {
             adapters::workflow::retry_slack_notification_step,
             adapters::workflow::retry_issue_update_step,
             adapters::approval::resolve_approval,
+            adapters::local_ipc::resolve_local_ipc_approval,
             adapters::llm::list_llm_models,
             adapters::llm::download_llm_model,
             adapters::llm::cancel_llm_download,

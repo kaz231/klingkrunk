@@ -98,6 +98,7 @@ pub fn shutdown_step_logs(app: &AppHandle) {
 /// flushes step logs, and releases all active OS sleep locks.
 pub fn shutdown_app_resources(app: &AppHandle) {
     if let Some(local_ipc) = app.try_state::<super::local_ipc::LocalIpcState>() {
+        local_ipc.approval_gate.shutdown();
         local_ipc.server.shutdown();
     }
     if let Some(registry) =

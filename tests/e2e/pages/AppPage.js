@@ -18,6 +18,7 @@ import { AgentApprovalDialog } from "./dialogs/AgentApprovalDialog.js";
 import { ConfirmDialogs } from "./dialogs/ConfirmDialogs.js";
 import { CreateTaskDialog } from "./dialogs/CreateTaskDialog.js";
 import { GithubReconnectDialog } from "./dialogs/GithubReconnectDialog.js";
+import { LocalIpcApprovalDialog } from "./dialogs/LocalIpcApprovalDialog.js";
 import { PrCodeReviewModal } from "./dialogs/PrCodeReviewModal.js";
 import { SettingsDialog } from "./dialogs/SettingsDialog.js";
 import { RightSidebarDrawer } from "./drawers/RightSidebarDrawer.js";
@@ -55,6 +56,7 @@ export class AppPage {
     this.createTaskDialog = new CreateTaskDialog(page);
     this.settingsDialog = new SettingsDialog(page);
     this.githubReconnectDialog = new GithubReconnectDialog(page);
+    this.localIpcApprovalDialog = new LocalIpcApprovalDialog(page);
     this.prCodeReviewModal = new PrCodeReviewModal(page);
     this.confirmDialog = new ConfirmDialogs(page);
   }

@@ -879,6 +879,25 @@ describe("src/lib/api/ command wrappers", () => {
       "archive_orchestrator",
       { orchestratorId: 12, forceWorktree: true },
     ],
+
+    // approvals.js (local IPC)
+    [
+      "resolveLocalIpcApproval (allow)",
+      () => approvalsApi.resolveLocalIpcApproval("ipc-req-1", "allow"),
+      "resolve_local_ipc_approval",
+      { requestId: "ipc-req-1", decision: "allow", reason: null },
+    ],
+    [
+      "resolveLocalIpcApproval (deny with trimmed reason)",
+      () =>
+        approvalsApi.resolveLocalIpcApproval(
+          "ipc-req-2",
+          "deny",
+          "  Not now  ",
+        ),
+      "resolve_local_ipc_approval",
+      { requestId: "ipc-req-2", decision: "deny", reason: "Not now" },
+    ],
   ];
 
   it.each(commandCases)(

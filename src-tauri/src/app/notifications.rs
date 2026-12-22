@@ -133,14 +133,16 @@ pub async fn send_test_notification(adapter: &dyn NotificationAdapter) -> Result
     adapter.send_test().await
 }
 
-pub fn focus_main_window(app: &AppHandle, window_focus: &dyn WindowFocusAdapter) {
-    if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
-        let _ = window.unminimize();
-        let _ = window.show();
-        let _ = window.set_focus();
-    }
+pub fn focus_main_window(app: &AppHandle, window_focus: &dyn WindowFocusAdapter) -> bool {
+    let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) else {
+        return false;
+    };
 
+    let _ = window.unminimize();
+    let _ = window.show();
+    let _ = window.set_focus();
     window_focus.activate_app();
+    true
 }
 
 pub fn open_task_pr_in_app(app: &AppHandle, window_focus: &dyn WindowFocusAdapter, task_id: i64) {

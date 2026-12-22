@@ -13,6 +13,8 @@ import {
   onGithubCredentialsExpired,
   onLlmDownloadProgress,
   onLlmUsageRecorded,
+  onLocalIpcApprovalRequired,
+  onLocalIpcApprovalResolved,
   onOpenTaskPr,
   onPrPollStatus,
   onPrUpdated,
@@ -487,5 +489,59 @@ describe("events.js subscribe & subscribeWithReady", () => {
         process.off("unhandledRejection", onUnhandled);
       }
     });
+  });
+
+  it("subscribes to local-ipc approval lifecycle events", async () => {
+    const unlistenRequired = vi.fn();
+    const unlistenResolved = vi.fn();
+    let requiredCb = null;
+    let resolvedCb = null;
+    listenMock
+      .mockImplementationOnce(async (_name, cb) => {
+        requiredCb = cb;
+        return unlistenRequired;
+      })
+      .mockImplementationOnce(async (_name, cb) => {
+        resolvedCb = cb;
+        return unlistenResolved;
+      });
+
+    const onRequired = vi.fn();
+    const onResolved = vi.fn();
+    const unsub1 = onLocalIpcApprovalRequired(onRequired);
+    const unsub2 = onLocalIpcApprovalResolved(onResolved);
+
+    expect(listenMock).toHaveBeenNthCalledWith(
+      1,
+      "local-ipc://approval-required",
+      expect.any(Function),
+    );
+    expect(listenMock).toHaveBeenNthCalledWith(
+      2,
+      "local-ipc://approval-resolved",
+      expect.any(Function),
+    );
+
+    const reqPayload = {
+      requestId: "ipc-req-1",
+      method: "update_workflow",
+      riskClass: "destructive",
+    };
+    const resPayload = {
+      requestId: "ipc-req-1",
+      decision: "allow",
+      reason: null,
+    };
+    requiredCb({ event: "local-ipc://approval-required", payload: reqPayload });
+    resolvedCb({ event: "local-ipc://approval-resolved", payload: resPayload });
+
+    expect(onRequired).toHaveBeenCalledWith(reqPayload, expect.any(Object));
+    expect(onResolved).toHaveBeenCalledWith(resPayload, expect.any(Object));
+
+    await flushMicrotasks();
+    unsub1();
+    unsub2();
+    expect(unlistenRequired).toHaveBeenCalledTimes(1);
+    expect(unlistenResolved).toHaveBeenCalledTimes(1);
   });
 });

@@ -1,3 +1,4 @@
+mod approval;
 mod auth;
 mod credentials;
 mod dispatch;
@@ -9,6 +10,12 @@ mod session;
 
 /// Current local IPC protocol and session metadata schema version.
 pub const IPC_PROTOCOL_VERSION: u32 = 1;
+
+pub use approval::{
+    DECISION_ALLOW, DECISION_DENY, DEFAULT_SECONDARY_APPROVAL_TIMEOUT_SECS,
+    EVENT_LOCAL_IPC_APPROVAL_REQUIRED, EVENT_LOCAL_IPC_APPROVAL_RESOLVED, InteractiveApprovalGate,
+    LocalIpcApprovalEventPayload, LocalIpcApprovalHost, LocalIpcApprovalResolvedPayload,
+};
 
 pub use auth::{AuthStepOutcome, AuthenticatedPeer, ConnectionAuthSession};
 pub use credentials::{

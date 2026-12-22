@@ -20,6 +20,8 @@ export {
   onGithubCredentialsExpired,
   onAgentApprovalRequired,
   onAgentApprovalResolved,
+  onLocalIpcApprovalRequired,
+  onLocalIpcApprovalResolved,
   onOrchestratorUpdated,
   onTaskCreated,
 } from "./events.js";
@@ -28,7 +30,9 @@ export {
   APPROVAL_AGENT,
   APPROVAL_DECISION,
   APPROVAL_TOOL,
+  LOCAL_IPC_RISK_CLASS,
   resolveApproval,
+  resolveLocalIpcApproval,
 } from "./approvals.js";
 
 export {

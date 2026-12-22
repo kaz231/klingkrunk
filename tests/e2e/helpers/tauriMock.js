@@ -1915,6 +1915,20 @@ function tauriMockInitScript(initialSeed) {
       return payload;
     },
 
+    resolve_local_ipc_approval: (args) => {
+      const { requestId, decision, reason } = args ?? {};
+      const payload = {
+        requestId,
+        decision,
+        reason:
+          typeof reason === "string" && reason.trim().length > 0
+            ? reason.trim()
+            : null,
+      };
+      emitEvent("local-ipc://approval-resolved", payload);
+      return payload;
+    },
+
     trigger_manual_sub_workflow: (args) => {
       const taskId = args?.taskId;
       const stepKey = args?.stepKey;
