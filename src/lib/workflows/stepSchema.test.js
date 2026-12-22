@@ -953,10 +953,10 @@ describe("CWD helpers, previews, and form utilities", () => {
 
     expect(
       formatCommitPreview(
-        "{task.key}: {ai_summary} - {task.title} ({task.description}) {task.url} [{task.additional_context}]",
+        "{task.key} ({task.key.lowercase}): {ai_summary} - {task.title} ({task.description}) {task.url} [{task.additional_context}]",
       ),
     ).toBe(
-      "PROJ-123: feat: add user login flow - Add user login flow (Implement user login flow) https://example.atlassian.net/browse/PROJ-123 [None]",
+      "PROJ-123 (proj-123): feat: add user login flow - Add user login flow (Implement user login flow) https://example.atlassian.net/browse/PROJ-123 [None]",
     );
     expect(formatCommitPreview(null)).toBe("");
   });
@@ -1165,6 +1165,9 @@ describe("CWD helpers, previews, and form utilities", () => {
     expect(formatSampleBranchPreview("{key}-{ai-title}")).toBe(
       "PROJ-123-implement-user-login-flow",
     );
+    expect(
+      formatSampleBranchPreview("feat/{task.key.lowercase}-{task.title}"),
+    ).toBe("feat/proj-123-add-user-login-flow");
     expect(
       buildStepContext([{ id: "claude" }], [], {
         prTemplates: [],

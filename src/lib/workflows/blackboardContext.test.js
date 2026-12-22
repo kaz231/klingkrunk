@@ -47,6 +47,15 @@ describe("blackboardContext", () => {
 
     const firstStepTree = buildBlackboardTree({ steps, stepIndex: 0 });
     expect(firstStepTree.map((n) => n.id)).toEqual(["workflow", "task"]);
+    const taskNode = firstStepTree.find((n) => n.id === "task");
+    expect(taskNode?.children?.map((c) => c.path)).toEqual([
+      "task.key",
+      "task.key.lowercase",
+      "task.title",
+      "task.description",
+      "task.url",
+      "task.additional_context",
+    ]);
 
     const thirdStepTree = buildBlackboardTree({ steps, stepIndex: 2 });
     expect(thirdStepTree.map((n) => n.id)).toEqual([
@@ -274,10 +283,17 @@ describe("blackboardContext", () => {
 
     expect(
       findUnresolvedPlaceholders(
-        "Fix {task.key} on {workflow.branch} using {steps.implement_1.output}",
+        "Fix {task.key} / {task.key.lowercase} on {workflow.branch} using {steps.implement_1.output}",
         mainTree,
       ),
     ).toEqual([]);
+
+    expect(
+      findUnresolvedPlaceholders(
+        "Invalid {task.key.extra} and {task.title.lowercase}",
+        mainTree,
+      ),
+    ).toEqual(["{task.key.extra}", "{task.title.lowercase}"]);
 
     expect(
       findUnresolvedPlaceholders(

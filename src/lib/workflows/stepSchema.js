@@ -1237,6 +1237,7 @@ export function formatSampleBranchPreview(branchTemplate) {
 export function formatCommitPreview(template) {
   return String(template ?? "")
     .replaceAll("{task.key}", SAMPLE_ISSUE.key)
+    .replaceAll("{task.key.lowercase}", SAMPLE_ISSUE.key.toLowerCase())
     .replaceAll("{ai_summary}", "feat: add user login flow")
     .replaceAll("{task.title}", SAMPLE_ISSUE.summary)
     .replaceAll("{task.description}", "Implement user login flow")

@@ -450,9 +450,11 @@ pub fn format_subtask_branch_name(branch_template: &str, subtask: &OrchestratorS
     } else {
         raw_key.to_string()
     };
+    let key_lowercase = key.to_lowercase();
     let title_slug = slugify_for_branch(&subtask.issue_summary, MAX_WORKTREE_SLUG_LEN);
 
     let mut rendered = raw_template
+        .replace("{task.key.lowercase}", &key_lowercase)
         .replace("{task.key}", &key)
         .replace("{key}", &key)
         .replace("{task.title}", &title_slug)
@@ -697,7 +699,7 @@ mod tests {
 
     #[test]
     fn format_subtask_branch_name_handles_jira_and_github_keys() {
-        let sub = OrchestratorSubtask {
+        let mut sub = OrchestratorSubtask {
             id: 1,
             orchestrator_id: 1,
             position: 0,
@@ -720,6 +722,29 @@ mod tests {
         assert_eq!(
             format_subtask_branch_name("{key}-{title}", &sub),
             "gh-42-add-sqlite-migration-tests"
+        );
+        assert_eq!(
+            format_subtask_branch_name("feat/{task.key.lowercase}-{task.title}", &sub),
+            "feat/gh-42-add-sqlite-migration-tests"
+        );
+
+        sub.issue_provider = "jira".to_string();
+        sub.issue_key = "XYZ-245".to_string();
+        sub.issue_summary = "My Feature".to_string();
+        assert_eq!(
+            format_subtask_branch_name("{task.key}-{task.title}", &sub),
+            "XYZ-245-my-feature"
+        );
+        assert_eq!(
+            format_subtask_branch_name("{task.key.lowercase}-{task.title}", &sub),
+            "xyz-245-my-feature"
+        );
+
+        sub.issue_key = String::new();
+        assert_eq!(format_subtask_branch_name("{task.key.lowercase}", &sub), "");
+        assert_eq!(
+            format_subtask_branch_name("{task.key.lowercase}-{task.title}", &sub),
+            "my-feature"
         );
     }
 }
