@@ -14,7 +14,10 @@ pub use llm::{
     delete_llm_model, download_llm_model, generate_branch_title, list_llm_models,
     list_llm_usage_logs,
 };
-pub use local_ipc::{LocalIpcState, TauriLocalIpcStore, start_local_ipc_server};
+pub use local_ipc::{
+    LocalIpcState, TauriLocalIpcApprovalHost, TauriLocalIpcStore, resolve_local_ipc_approval,
+    start_local_ipc_server,
+};
 pub use pr_poller::{
     TauriGithubEventSink, TauriPrNotificationSink, TauriPrPollerRepo, get_pr_poll_status,
     get_tracked_pr_statuses, refresh_tracked_prs, squash_merge_task_pr, start_pr_poller,

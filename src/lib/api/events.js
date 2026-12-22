@@ -376,6 +376,49 @@ export function onAgentApprovalResolved(handler, options) {
 }
 
 /**
+ * @typedef {"read_only" | "standard_write" | "privileged" | "destructive" | "irreversible"} LocalIpcActionRiskClass
+ */
+
+/**
+ * @typedef {Object} LocalIpcApprovalEvent
+ * @property {string} requestId
+ * @property {string} method
+ * @property {LocalIpcActionRiskClass | string} riskClass
+ * @property {number | null} targetProjectId
+ * @property {number | null} targetWorkflowId
+ * @property {string} summary
+ * @property {string[]} reasons
+ * @property {number} peerUid
+ * @property {number | null} clientPid
+ * @property {string | null} clientName
+ */
+
+/**
+ * @typedef {Object} LocalIpcApprovalResolvedEvent
+ * @property {string} requestId
+ * @property {"allow" | "deny" | string} decision
+ * @property {string | null} [reason]
+ */
+
+/**
+ * @param {EventPayloadHandler<LocalIpcApprovalEvent>} handler
+ * @param {SubscribeOptions} [options]
+ * @returns {() => void}
+ */
+export function onLocalIpcApprovalRequired(handler, options) {
+  return subscribe("local-ipc://approval-required", handler, options);
+}
+
+/**
+ * @param {EventPayloadHandler<LocalIpcApprovalResolvedEvent>} handler
+ * @param {SubscribeOptions} [options]
+ * @returns {() => void}
+ */
+export function onLocalIpcApprovalResolved(handler, options) {
+  return subscribe("local-ipc://approval-resolved", handler, options);
+}
+
+/**
  * @param {EventPayloadHandler<import("./orchestrators.js").Orchestrator>} handler
  * @param {SubscribeOptions} [options]
  * @returns {() => void}

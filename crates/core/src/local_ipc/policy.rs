@@ -9,6 +9,7 @@ use crate::domains::workflows::{
     WorkflowStepInput, validate_workflow_inputs,
 };
 use crate::paths::relative_path_segments;
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
@@ -24,7 +25,8 @@ pub enum IpcScope {
 }
 
 /// Risk classification for host actions used by [`SecondaryApprovalPolicy`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ActionRiskClass {
     ReadOnly,
     StandardWrite,

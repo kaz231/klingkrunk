@@ -15,6 +15,14 @@ export const APPROVAL_TOOL = Object.freeze({
   EXIT_ENVELOPE: "Agent Approval",
 });
 
+export const LOCAL_IPC_RISK_CLASS = Object.freeze({
+  READ_ONLY: "read_only",
+  STANDARD_WRITE: "standard_write",
+  PRIVILEGED: "privileged",
+  DESTRUCTIVE: "destructive",
+  IRREVERSIBLE: "irreversible",
+});
+
 /**
  * Resolve a pending PreToolUse approval request in the Rust UDS broker.
  *
@@ -28,5 +36,21 @@ export function resolveApproval(requestId, decision, feedback = null) {
     requestId,
     decision,
     feedback: feedback && feedback.trim().length > 0 ? feedback.trim() : null,
+  });
+}
+
+/**
+ * Resolve a pending secondary approval request for a local IPC operation.
+ *
+ * @param {string} requestId
+ * @param {"allow" | "deny"} decision
+ * @param {string | null} [reason]
+ * @returns {Promise<import("./events.js").LocalIpcApprovalResolvedEvent>}
+ */
+export function resolveLocalIpcApproval(requestId, decision, reason = null) {
+  return invoke("resolve_local_ipc_approval", {
+    requestId,
+    decision,
+    reason: reason && reason.trim().length > 0 ? reason.trim() : null,
   });
 }
