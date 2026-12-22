@@ -5,11 +5,14 @@ use super::tasks::{
 use crate::app;
 use klingkrunk_core::db::DbState;
 use klingkrunk_core::domains::agents;
+use klingkrunk_core::domains::connectors::{atlassian as atlassian_mcp, github as github_mcp};
 use klingkrunk_core::domains::git;
+use klingkrunk_core::domains::issues;
 use klingkrunk_core::domains::orchestrators::{self, Orchestrator};
 use klingkrunk_core::domains::pull_requests as pr_poller;
 use klingkrunk_core::domains::tasks::{self, NewTask, Task};
 use klingkrunk_core::domains::workflows;
+use klingkrunk_core::http::HttpClientState;
 use klingkrunk_core::workflow_runner;
 use rusqlite::Connection;
 use tauri::{Emitter, Manager, State};
@@ -107,13 +110,16 @@ fn pause_subtask_on_spawn_error(
     orchestrators::mark_subtask_failed_and_pause(&conn, subtask_id, err).ok()
 }
 
-async fn prepare_next_orchestrator_subtask_core<F>(
+async fn prepare_next_orchestrator_subtask_core<F, I, Fut>(
     db_state: &DbState,
     orchestrator_id: i64,
     resolve_worktrees_root: F,
+    fetch_issue_details: I,
 ) -> SpawnSubtaskPrepOutcome
 where
     F: FnOnce() -> Result<std::path::PathBuf, String>,
+    I: FnOnce(&Orchestrator, &orchestrators::OrchestratorSubtask) -> Fut,
+    Fut: std::future::Future<Output = Result<issues::FetchedIssueDetails, String>>,
 {
     let loaded = {
         let Ok(conn) = db_state.lock("spawn_next_orchestrator_subtask::load") else {
@@ -156,8 +162,29 @@ where
         }
     };
 
+    let fetched_details = match fetch_issue_details(&orch, &subtask).await {
+        Ok(details) => details,
+        Err(err) => {
+            let orchestrator = pause_subtask_on_spawn_error(
+                db_state,
+                "spawn_next_orchestrator_subtask::fetch_issue_err",
+                subtask.id,
+                &err,
+            );
+            return SpawnSubtaskPrepOutcome::Paused(orchestrator.map(Box::new));
+        }
+    };
+
+    let resolved_summary = klingkrunk_core::text::trim_non_empty(Some(&fetched_details.summary))
+        .unwrap_or_else(|| subtask.issue_summary.clone());
+    let mut subtask_for_branch = subtask.clone();
+    subtask_for_branch.issue_summary = resolved_summary.clone();
     let branch_name =
-        orchestrators::format_subtask_branch_name(&workflow.branch_template, &subtask);
+        orchestrators::format_subtask_branch_name(&workflow.branch_template, &subtask_for_branch);
+    let resolved_issue_repo = subtask
+        .issue_repo
+        .clone()
+        .or_else(|| orch.issue_repo.clone());
     let project_id = orch.project_id;
     let project_path = orch.project_path.clone();
 
@@ -197,20 +224,33 @@ where
             if current.is_archived() {
                 return Err(format!("Orchestrator {orchestrator_id} is archived"));
             }
+            orchestrators::update_subtask_issue_details(
+                &conn,
+                subtask.id,
+                &orchestrators::SubtaskIssueDetails {
+                    summary: &resolved_summary,
+                    status: fetched_details.status.as_deref(),
+                    priority: fetched_details.priority.as_deref(),
+                    issue_type: fetched_details.issue_type.as_deref(),
+                    assignee: fetched_details.assignee.as_deref(),
+                    description: &fetched_details.description,
+                    url: fetched_details.url.as_deref(),
+                },
+            )?;
             persist_created_task_tx(
                 &mut conn,
                 &NewTask {
                     project_id,
                     issue_provider: &subtask.issue_provider,
-                    issue_repo: subtask.issue_repo.as_deref(),
+                    issue_repo: resolved_issue_repo.as_deref(),
                     issue_key: &subtask.issue_key,
-                    issue_summary: &subtask.issue_summary,
-                    issue_status: subtask.issue_status.as_deref(),
-                    issue_priority: subtask.issue_priority.as_deref(),
-                    issue_type: subtask.issue_type.as_deref(),
-                    issue_assignee: subtask.issue_assignee.as_deref(),
-                    issue_description: &subtask.issue_description,
-                    issue_url: subtask.issue_url.as_deref(),
+                    issue_summary: &resolved_summary,
+                    issue_status: fetched_details.status.as_deref(),
+                    issue_priority: fetched_details.priority.as_deref(),
+                    issue_type: fetched_details.issue_type.as_deref(),
+                    issue_assignee: fetched_details.assignee.as_deref(),
+                    issue_description: &fetched_details.description,
+                    issue_url: fetched_details.url.as_deref(),
                     worktree_name: &wt_info.name,
                     worktree_path: &wt_info.path,
                     additional_context: None,
@@ -252,18 +292,77 @@ where
     }))
 }
 
+async fn prepare_next_orchestrator_subtask_with_endpoints<F>(
+    db_state: &DbState,
+    http: &reqwest::Client,
+    orchestrator_id: i64,
+    github_endpoints: &github_mcp::GithubEndpoints,
+    atlassian_endpoints: &atlassian_mcp::AtlassianEndpoints,
+    github_sink: Option<&dyn github_mcp::GithubEventSink>,
+    resolve_worktrees_root: F,
+) -> SpawnSubtaskPrepOutcome
+where
+    F: FnOnce() -> Result<std::path::PathBuf, String>,
+{
+    prepare_next_orchestrator_subtask_core(
+        db_state,
+        orchestrator_id,
+        resolve_worktrees_root,
+        |orch, subtask| {
+            let provider = subtask.issue_provider.clone();
+            let project_id = orch.project_id;
+            let project_path = orch.project_path.clone();
+            let issue_repo = subtask
+                .issue_repo
+                .clone()
+                .or_else(|| orch.issue_repo.clone());
+            let issue_key = subtask.issue_key.clone();
+            async move {
+                issues::fetch_issue_details_with_endpoints(
+                    http,
+                    &db_state.0,
+                    issues::FetchIssueDetailsParams {
+                        provider: &provider,
+                        project_id,
+                        project_path: &project_path,
+                        issue_repo: issue_repo.as_deref(),
+                        issue_key: &issue_key,
+                    },
+                    github_endpoints,
+                    atlassian_endpoints,
+                    github_sink,
+                )
+                .await
+            }
+        },
+    )
+    .await
+}
+
 async fn spawn_next_orchestrator_subtask(app: tauri::AppHandle, orchestrator_id: i64) {
     let Some(db_state) = app.try_state::<DbState>() else {
         return;
     };
+    let Some(http_state) = app.try_state::<HttpClientState>() else {
+        return;
+    };
+    let github_endpoints = github_mcp::GithubEndpoints::default();
+    let atlassian_endpoints = atlassian_mcp::AtlassianEndpoints::default();
+    let github_sink = app::adapters::TauriGithubEventSink::new(app.clone());
 
     let PreparedSubtaskSpawn {
         task,
         exec_steps,
         orchestrator: updated_orch,
-    } = match prepare_next_orchestrator_subtask_core(db_state.inner(), orchestrator_id, || {
-        app::paths::app_dir(&app, "worktrees")
-    })
+    } = match prepare_next_orchestrator_subtask_with_endpoints(
+        db_state.inner(),
+        &http_state.api,
+        orchestrator_id,
+        &github_endpoints,
+        &atlassian_endpoints,
+        Some(&github_sink),
+        || app::paths::app_dir(&app, "worktrees"),
+    )
     .await
     {
         SpawnSubtaskPrepOutcome::NothingPending => return,
@@ -737,6 +836,20 @@ mod tests {
             &db_state,
             orch.id,
             || Ok(worktrees_root.clone()),
+            |_, sub| {
+                let summary = sub.issue_summary.clone();
+                async move {
+                    Ok(issues::FetchedIssueDetails {
+                        summary,
+                        status: Some("Open".to_string()),
+                        priority: None,
+                        issue_type: None,
+                        assignee: None,
+                        description: "Fetched body".to_string(),
+                        url: None,
+                    })
+                }
+            },
         ));
 
         let (task, updated_orch) = match outcome {
@@ -875,6 +988,20 @@ mod tests {
                 &db_state,
                 orch.id,
                 || Ok(worktrees_root.clone()),
+                |_, sub| {
+                    let summary = sub.issue_summary.clone();
+                    async move {
+                        Ok(issues::FetchedIssueDetails {
+                            summary,
+                            status: None,
+                            priority: None,
+                            issue_type: None,
+                            assignee: None,
+                            description: "Fetched body".to_string(),
+                            url: None,
+                        })
+                    }
+                },
             ));
 
             let paused_orch = match outcome {
@@ -898,5 +1025,794 @@ mod tests {
             let conn = db_state.lock("verify_empty_tasks").unwrap();
             assert!(tasks::list_tasks(&conn).unwrap().is_empty());
         }
+    }
+
+    fn setup_origin_backed_repo(tmp: &std::path::Path) -> (std::path::PathBuf, std::path::PathBuf) {
+        let bare = tmp.join("origin.git");
+        let seed = tmp.join("seed");
+        let project_repo = tmp.join("project-repo");
+        let worktrees_root = tmp.join("worktrees");
+        std::fs::create_dir_all(&bare).unwrap();
+        std::fs::create_dir_all(&seed).unwrap();
+        std::fs::create_dir_all(&worktrees_root).unwrap();
+
+        run_git_checked_in(&bare, &["init", "--bare", "-b", "main"]);
+        init_real_git_repo(&seed);
+        let remote_url = format!("file://{}", bare.display());
+        run_git_checked_in(&seed, &["remote", "add", "origin", &remote_url]);
+        run_git_checked_in(&seed, &["push", "-u", "origin", "main"]);
+
+        let clone_out = git::git_command(None)
+            .args([
+                "clone",
+                "-b",
+                "main",
+                &remote_url,
+                project_repo.to_str().unwrap(),
+            ])
+            .output()
+            .unwrap();
+        assert!(clone_out.status.success());
+        (project_repo, worktrees_root)
+    }
+
+    fn seed_github_connector(conn: &rusqlite::Connection, project_id: i64) {
+        use klingkrunk_core::domains::connectors::{ConnectorRecord, upsert_connector};
+        use klingkrunk_core::domains::projects::set_project_github_connector;
+
+        let rec = ConnectorRecord {
+            id: "github:1".to_string(),
+            provider: "github".to_string(),
+            endpoint: github_mcp::MCP_ENDPOINT.to_string(),
+            status: "connected".to_string(),
+            account_name: Some("octocat".to_string()),
+            account_email: None,
+            account_id: Some("1".to_string()),
+            scope: Some("repo".to_string()),
+            tenant_id: None,
+            tenant_name: None,
+            tenant_url: None,
+            sites_json: None,
+            client_id: Some("cid".to_string()),
+            client_secret: None,
+            access_token: Some("ghu_valid".to_string()),
+            refresh_token: None,
+            token_expires_at: Some(9_999_999_999),
+            last_error: None,
+            updated_at: String::new(),
+            created_at: String::new(),
+        };
+        upsert_connector(conn, &rec).unwrap();
+        set_project_github_connector(conn, project_id, Some(&rec.id)).unwrap();
+    }
+
+    fn seed_atlassian_connector(conn: &rusqlite::Connection) {
+        use klingkrunk_core::domains::connectors::{ConnectorRecord, upsert_connector};
+
+        let rec = ConnectorRecord {
+            id: "atlassian-mcp-v2".to_string(),
+            provider: "atlassian".to_string(),
+            endpoint: "https://mcp.atlassian.com/v2/mcp".to_string(),
+            status: "connected".to_string(),
+            account_name: Some("Alice".to_string()),
+            account_email: Some("alice@example.com".to_string()),
+            account_id: Some("acct-123".to_string()),
+            scope: Some("read:jira-work".to_string()),
+            tenant_id: Some("cloud-1".to_string()),
+            tenant_name: Some("Acme".to_string()),
+            tenant_url: Some("https://acme.atlassian.net".to_string()),
+            sites_json: None,
+            client_id: Some("cid".to_string()),
+            client_secret: None,
+            access_token: Some("atl_valid".to_string()),
+            refresh_token: None,
+            token_expires_at: Some(9_999_999_999),
+            last_error: None,
+            updated_at: String::new(),
+            created_at: String::new(),
+        };
+        upsert_connector(conn, &rec).unwrap();
+    }
+
+    fn build_test_workflow_runner(
+        conn: std::sync::Arc<std::sync::Mutex<rusqlite::Connection>>,
+    ) -> workflow_runner::WorkflowRunner {
+        use klingkrunk_core::workflow_runner::*;
+        use std::sync::Arc;
+
+        struct NoopSink;
+        impl WorkflowEventSink for NoopSink {
+            fn emit_step_updated(&self, _: TaskStepUpdatedEvent) {}
+            fn emit_step_log(&self, _: TaskStepLogEvent) {}
+            fn emit_telemetry_updated(
+                &self,
+                _: klingkrunk_core::domains::telemetry::StepTelemetry,
+            ) {
+            }
+            fn emit_task_pr_updated(&self, _: TaskPrUpdatedEvent) {}
+            fn emit_agent_terminal(&self, _: TaskAgentTerminalEvent) {}
+            fn on_workflow_sequence_finished(&self, _: i64, _: bool) {}
+        }
+        struct NoopTerm;
+        impl TerminalSpawner for NoopTerm {
+            fn spawn_pty(
+                &self,
+                _: String,
+                _: Option<String>,
+                _: &str,
+                _: &[String],
+                _: &[(&str, String)],
+                _: u16,
+                _: u16,
+                _: Option<std::sync::mpsc::Sender<bool>>,
+            ) -> Result<(), String> {
+                Ok(())
+            }
+        }
+        struct NoopLlm;
+        impl LlmCompleter for NoopLlm {
+            fn generate_commit_summary(
+                &self,
+                _: Option<&str>,
+                _: &str,
+                _: &str,
+            ) -> Result<String, String> {
+                Err("unused".to_string())
+            }
+            fn generate_raw_completion(
+                &self,
+                _: Option<&str>,
+                _: &str,
+                _: &str,
+                _: &str,
+            ) -> Result<String, String> {
+                Err("unused".to_string())
+            }
+        }
+        struct NoopPr;
+        impl PrRefreshTrigger for NoopPr {
+            fn trigger_refresh(&self) {}
+        }
+        struct NoopMcp;
+        impl WorkflowMcpBridge for NoopMcp {
+            fn call_github_tool(
+                &self,
+                _: i64,
+                _: &str,
+                _: serde_json::Value,
+            ) -> Result<serde_json::Value, String> {
+                Err("unused".to_string())
+            }
+            fn find_or_create_pull_request(
+                &self,
+                _: i64,
+                _: &str,
+                _: &str,
+                _: &str,
+                _: &str,
+                _: &str,
+                _: &str,
+                _: bool,
+            ) -> Result<CreatePrOutcome, String> {
+                Err("unused".to_string())
+            }
+            fn get_pull_request_metadata(
+                &self,
+                _: i64,
+                _: &str,
+                _: &str,
+                _: u64,
+            ) -> Result<klingkrunk_core::domains::pull_requests::GithubPullRequestMetadata, String>
+            {
+                Err("unused".to_string())
+            }
+            fn update_pull_request_body(
+                &self,
+                _: i64,
+                _: &str,
+                _: &str,
+                _: u64,
+                _: &str,
+            ) -> Result<String, String> {
+                Err("unused".to_string())
+            }
+            fn send_slack_message(
+                &self,
+                _: i64,
+                _: &str,
+                _: &str,
+            ) -> Result<(String, String), String> {
+                Err("unused".to_string())
+            }
+            fn update_issue(
+                &self,
+                _: i64,
+                _: &str,
+                _: &str,
+                _: Option<&str>,
+                _: &str,
+                _: bool,
+            ) -> Result<issues::IssueUpdateOutcome, String> {
+                Err("unused".to_string())
+            }
+        }
+        struct NoopHooks;
+        impl ClaudeHooksPreparer for NoopHooks {
+            fn prepare_claude_hooks(&self, _: i64, _: &str) -> (u16, Option<std::path::PathBuf>) {
+                (0, None)
+            }
+            fn collect_worktree_transcripts(
+                &self,
+                _: i64,
+                _: &str,
+                _: &str,
+                _: std::time::SystemTime,
+            ) -> Vec<klingkrunk_core::domains::telemetry::CollectedWorktreeTranscript> {
+                Vec::new()
+            }
+        }
+
+        let repo: Arc<dyn WorkflowRepo> = Arc::new(SqliteWorkflowRepo::new(conn));
+        let flusher = Arc::new(StepLogFlusher::new(Arc::clone(&repo)));
+        WorkflowRunner {
+            repo,
+            events: Arc::new(NoopSink),
+            log_flusher: Some(flusher),
+            terminal: Arc::new(NoopTerm),
+            llm: Arc::new(NoopLlm),
+            pr_refresh: Arc::new(NoopPr),
+            mcp: Arc::new(NoopMcp),
+            hooks: Arc::new(NoopHooks),
+            review_queue: Arc::new(ReviewExecutionQueue::new()),
+            process_registry: Arc::new(klingkrunk_core::process_registry::ProcessRegistry::new()),
+            sleep_inhibitor: None,
+        }
+    }
+
+    fn start_mock_mcp_http<H>(
+        status_code: u16,
+        handler: H,
+    ) -> (
+        String,
+        klingkrunk_core::domains::connectors::mcp::HttpFallbackTransport,
+    )
+    where
+        H: Fn(serde_json::Value) -> serde_json::Value + Send + Sync + 'static,
+    {
+        use klingkrunk_core::domains::connectors::mcp::{HttpFallbackTransport, HttpResponseData};
+        use std::io::{Read, Write};
+        use std::sync::Arc;
+
+        let handler = Arc::new(handler);
+        let base_url = match std::net::TcpListener::bind("127.0.0.1:0") {
+            Ok(listener) => {
+                let port = listener.local_addr().unwrap().port();
+                let handler_tcp = Arc::clone(&handler);
+                std::thread::spawn(move || {
+                    for mut stream in listener.incoming().flatten() {
+                        let mut buf = vec![0u8; 32768];
+                        let n = match stream.read(&mut buf) {
+                            Ok(n) if n > 0 => n,
+                            _ => continue,
+                        };
+                        let raw = String::from_utf8_lossy(&buf[..n]);
+                        let body_str = raw.split("\r\n\r\n").nth(1).unwrap_or("{}");
+                        let rpc: serde_json::Value =
+                            serde_json::from_str(body_str).unwrap_or(serde_json::json!({}));
+                        let resp_bytes = if status_code == 200 {
+                            handler_tcp(rpc).to_string().into_bytes()
+                        } else {
+                            b"upstream issue read error".to_vec()
+                        };
+                        let head = format!(
+                            "HTTP/1.1 {status_code} {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            if status_code == 200 {
+                                "OK"
+                            } else {
+                                "Bad Gateway"
+                            },
+                            resp_bytes.len()
+                        );
+                        let _ = stream.write_all(head.as_bytes());
+                        let _ = stream.write_all(&resp_bytes);
+                        let _ = stream.flush();
+                    }
+                });
+                format!("http://127.0.0.1:{port}")
+            }
+            Err(_) => "http://127.0.0.1:1".to_string(),
+        };
+
+        let status = reqwest::StatusCode::from_u16(status_code).unwrap();
+        let transport = HttpFallbackTransport(Arc::new(move |req: reqwest::Request| {
+            let handler_fb = Arc::clone(&handler);
+            Box::pin(async move {
+                let body_bytes = req.body().and_then(|b| b.as_bytes()).unwrap_or(b"{}");
+                let rpc: serde_json::Value =
+                    serde_json::from_slice(body_bytes).unwrap_or(serde_json::json!({}));
+                let body = if status_code == 200 {
+                    handler_fb(rpc).to_string().into_bytes()
+                } else {
+                    b"upstream issue read error".to_vec()
+                };
+                Ok(HttpResponseData {
+                    status,
+                    headers: Default::default(),
+                    body,
+                })
+            })
+        }));
+
+        (base_url, transport)
+    }
+
+    #[test]
+    fn prepare_next_orchestrator_subtask_populates_github_issue_details_and_blackboard_before_step_one()
+     {
+        use serde_json::json;
+
+        let tmp = test_support::tempdir().unwrap();
+        let (project_repo, worktrees_root) = setup_origin_backed_repo(tmp.path());
+        let db_file = tmp.path().join("gh-orch.db");
+        let conn = rusqlite::Connection::open(&db_file).unwrap();
+        db::init_schema(&conn).unwrap();
+        let proj =
+            klingkrunk_core::domains::projects::add_project(&conn, project_repo.to_str().unwrap())
+                .unwrap();
+        seed_github_connector(&conn, proj.id);
+        let wf_id = seed_orchestrator_workflow(&conn, proj.id);
+
+        let orch = orchestrators::create_orchestrator(
+            &conn,
+            &orchestrators::NewOrchestrator {
+                project_id: proj.id,
+                workflow_id: wf_id,
+                agent_id: "claude",
+                agent_model: "sonnet",
+                issue_provider: "github",
+                issue_repo: Some("acme/web"),
+                parent_issue_key: "#200",
+                parent_issue_summary: "Parent",
+                parent_issue_status: None,
+                parent_issue_priority: None,
+                parent_issue_type: None,
+                parent_issue_assignee: None,
+                parent_issue_description: "",
+                parent_issue_url: None,
+            },
+            &[orchestrators::NewOrchestratorSubtask {
+                issue_provider: "github",
+                issue_repo: Some("acme/web"),
+                issue_key: "#201",
+                issue_summary: "Initial summary",
+                issue_status: Some("open"),
+                issue_priority: None,
+                issue_type: None,
+                issue_assignee: None,
+                issue_description: "",
+                issue_url: None,
+            }],
+        )
+        .unwrap();
+        orchestrators::set_orchestrator_ordered_subtasks(&conn, orch.id, &["#201".to_string()])
+            .unwrap();
+
+        let (base_url, transport) = start_mock_mcp_http(200, |rpc| {
+            let id = rpc.get("id").cloned().unwrap_or(json!(1));
+            let method = rpc.get("method").and_then(|v| v.as_str()).unwrap_or("");
+            match method {
+                "initialize" => json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": { "protocolVersion": "2024-11-05", "capabilities": {} }
+                }),
+                "tools/call" => {
+                    let tool = rpc["params"]["name"].as_str().unwrap_or("");
+                    let payload = if tool == "issue_read" {
+                        let issue_method =
+                            rpc["params"]["arguments"]["method"].as_str().unwrap_or("");
+                        if issue_method == "get_comments" {
+                            json!([])
+                        } else {
+                            json!({
+                                "number": 201,
+                                "title": "Fetched GitHub Subtask Title",
+                                "state": "OPEN",
+                                "status": "Todo",
+                                "type": { "name": "Task" },
+                                "body": "Full GitHub subtask description from API",
+                                "assignee": { "login": "octocat" },
+                                "labels": [{ "name": "enhancement" }],
+                                "html_url": "https://github.com/acme/web/issues/201"
+                            })
+                        }
+                    } else {
+                        json!({})
+                    };
+                    json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {
+                            "content": [{ "type": "text", "text": payload.to_string() }]
+                        }
+                    })
+                }
+                _ => json!({ "jsonrpc": "2.0", "id": id, "result": {} }),
+            }
+        });
+
+        let mut gh_endpoints =
+            github_mcp::GithubEndpoints::default().with_http_fallback(Some(transport));
+        gh_endpoints.mcp_endpoint = format!("{base_url}/mcp");
+        gh_endpoints.api_base_url = base_url;
+        let atl_endpoints = atlassian_mcp::AtlassianEndpoints::default();
+        let http = reqwest::Client::new();
+        let db_state = DbState(std::sync::Mutex::new(conn));
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+
+        let outcome = rt.block_on(prepare_next_orchestrator_subtask_with_endpoints(
+            &db_state,
+            &http,
+            orch.id,
+            &gh_endpoints,
+            &atl_endpoints,
+            None,
+            || Ok(worktrees_root.clone()),
+        ));
+
+        let prepared = match outcome {
+            SpawnSubtaskPrepOutcome::Spawned(p) => p,
+            SpawnSubtaskPrepOutcome::NothingPending => {
+                panic!("expected Spawned, got NothingPending")
+            }
+            SpawnSubtaskPrepOutcome::Paused(orch) => {
+                panic!("expected Spawned, got Paused: {orch:?}")
+            }
+        };
+
+        assert_eq!(prepared.task.issue_summary, "Fetched GitHub Subtask Title");
+        assert_eq!(
+            prepared.task.issue_description,
+            "Full GitHub subtask description from API"
+        );
+        assert_eq!(prepared.task.issue_status.as_deref(), Some("Todo"));
+        assert_eq!(prepared.task.issue_type.as_deref(), Some("Task"));
+        assert_eq!(prepared.task.issue_assignee.as_deref(), Some("octocat"));
+        assert_eq!(
+            prepared.task.issue_url.as_deref(),
+            Some("https://github.com/acme/web/issues/201")
+        );
+        assert_eq!(
+            prepared.orchestrator.subtasks[0].issue_description,
+            "Full GitHub subtask description from API"
+        );
+
+        let conn_for_runner = std::sync::Arc::new(std::sync::Mutex::new(
+            rusqlite::Connection::open(&db_file).unwrap(),
+        ));
+        let runner = build_test_workflow_runner(std::sync::Arc::clone(&conn_for_runner));
+        let step_one = workflow_runner::WorkflowExecutionStep {
+            step_key: "workflow_step_1".to_string(),
+            step_type: "script".to_string(),
+            title: "Check blackboard".to_string(),
+            command: "touch step_one_done.txt".to_string(),
+            agent_config: None,
+            github_config: None,
+            commit_push_config: None,
+            create_pr_config: None,
+            update_pr_description_config: None,
+            js_script_config: None,
+            js_install_config: None,
+            makefile_config: None,
+            mergeability_check_config: None,
+            slack_notification: None,
+            issue_update: None,
+            retry_limit: 0,
+            failure_sub_workflow: Vec::new(),
+        };
+        runner
+            .start_workflow_steps(
+                prepared.task.id,
+                prepared.task.worktree_path.clone(),
+                vec![step_one],
+            )
+            .unwrap();
+        let persisted_bb_json = {
+            let conn_guard = conn_for_runner.lock().unwrap();
+            tasks::get_task_blackboard(&conn_guard, prepared.task.id)
+                .unwrap()
+                .expect("blackboard should be initialized and persisted before step one runs")
+        };
+        let persisted_bb = workflow_runner::Blackboard::from_json(&persisted_bb_json).unwrap();
+        assert_eq!(persisted_bb.task.key, "#201");
+        assert_eq!(persisted_bb.task.title, "Fetched GitHub Subtask Title");
+        assert_eq!(
+            persisted_bb.task.description,
+            "Full GitHub subtask description from API"
+        );
+        assert_eq!(
+            persisted_bb.task.url,
+            "https://github.com/acme/web/issues/201"
+        );
+
+        let bb = runner
+            .load_or_init_blackboard(prepared.task.id, &prepared.task.worktree_path)
+            .unwrap();
+        assert_eq!(bb.task.key, "#201");
+        assert_eq!(bb.task.title, "Fetched GitHub Subtask Title");
+        assert_eq!(
+            bb.task.description,
+            "Full GitHub subtask description from API"
+        );
+        assert_eq!(bb.task.url, "https://github.com/acme/web/issues/201");
+
+        let done_file =
+            std::path::Path::new(&prepared.task.worktree_path).join("step_one_done.txt");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !done_file.is_file() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        assert!(
+            done_file.is_file(),
+            "expected step one script to complete cleanly"
+        );
+    }
+
+    #[test]
+    fn prepare_next_orchestrator_subtask_populates_jira_issue_details_and_blackboard_before_step_one()
+     {
+        use serde_json::json;
+
+        let tmp = test_support::tempdir().unwrap();
+        let (project_repo, worktrees_root) = setup_origin_backed_repo(tmp.path());
+        let db_file = tmp.path().join("jira-orch.db");
+        let conn = rusqlite::Connection::open(&db_file).unwrap();
+        db::init_schema(&conn).unwrap();
+        let proj =
+            klingkrunk_core::domains::projects::add_project(&conn, project_repo.to_str().unwrap())
+                .unwrap();
+        seed_atlassian_connector(&conn);
+        let wf_id = seed_orchestrator_workflow(&conn, proj.id);
+
+        let orch = orchestrators::create_orchestrator(
+            &conn,
+            &orchestrators::NewOrchestrator {
+                project_id: proj.id,
+                workflow_id: wf_id,
+                agent_id: "claude",
+                agent_model: "sonnet",
+                issue_provider: "jira",
+                issue_repo: None,
+                parent_issue_key: "SF-500",
+                parent_issue_summary: "Parent Story",
+                parent_issue_status: None,
+                parent_issue_priority: None,
+                parent_issue_type: None,
+                parent_issue_assignee: None,
+                parent_issue_description: "",
+                parent_issue_url: None,
+            },
+            &[orchestrators::NewOrchestratorSubtask {
+                issue_provider: "jira",
+                issue_repo: None,
+                issue_key: "SF-501",
+                issue_summary: "Summary only",
+                issue_status: Some("To Do"),
+                issue_priority: None,
+                issue_type: None,
+                issue_assignee: None,
+                issue_description: "",
+                issue_url: None,
+            }],
+        )
+        .unwrap();
+        orchestrators::set_orchestrator_ordered_subtasks(&conn, orch.id, &["SF-501".to_string()])
+            .unwrap();
+
+        let (base_url, transport) = start_mock_mcp_http(200, |rpc| {
+            let id = rpc.get("id").cloned().unwrap_or(json!(1));
+            let method = rpc.get("method").and_then(|v| v.as_str()).unwrap_or("");
+            match method {
+                "initialize" => json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": { "protocolVersion": "2024-11-05", "capabilities": {} }
+                }),
+                "tools/list" => json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": { "tools": [{ "name": "getJiraIssue" }] }
+                }),
+                "tools/call" => {
+                    let jira_payload = json!({
+                        "key": "SF-501",
+                        "fields": {
+                            "summary": "Fetched Jira Subtask Title",
+                            "status": { "name": "In Progress" },
+                            "priority": { "name": "High" },
+                            "issuetype": { "name": "Sub-task" },
+                            "assignee": { "displayName": "Alice" },
+                            "description": "Full Jira subtask description from MCP"
+                        }
+                    });
+                    json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {
+                            "content": [{ "type": "text", "text": jira_payload.to_string() }]
+                        }
+                    })
+                }
+                _ => json!({ "jsonrpc": "2.0", "id": id, "result": {} }),
+            }
+        });
+
+        let gh_endpoints = github_mcp::GithubEndpoints::default();
+        let mut atl_endpoints =
+            atlassian_mcp::AtlassianEndpoints::default().with_http_fallback(Some(transport));
+        atl_endpoints.mcp_endpoint = format!("{base_url}/mcp");
+        atl_endpoints.mcp_endpoint_all_tools = format!("{base_url}/mcp?tools=all");
+        let http = reqwest::Client::new();
+        let db_state = DbState(std::sync::Mutex::new(conn));
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+
+        let outcome = rt.block_on(prepare_next_orchestrator_subtask_with_endpoints(
+            &db_state,
+            &http,
+            orch.id,
+            &gh_endpoints,
+            &atl_endpoints,
+            None,
+            || Ok(worktrees_root.clone()),
+        ));
+
+        let prepared = match outcome {
+            SpawnSubtaskPrepOutcome::Spawned(p) => p,
+            SpawnSubtaskPrepOutcome::NothingPending => {
+                panic!("expected Spawned, got NothingPending")
+            }
+            SpawnSubtaskPrepOutcome::Paused(orch) => {
+                panic!("expected Spawned, got Paused: {orch:?}")
+            }
+        };
+
+        assert_eq!(prepared.task.issue_summary, "Fetched Jira Subtask Title");
+        assert_eq!(
+            prepared.task.issue_description,
+            "Full Jira subtask description from MCP"
+        );
+        assert_eq!(prepared.task.issue_status.as_deref(), Some("In Progress"));
+        assert_eq!(prepared.task.issue_priority.as_deref(), Some("High"));
+        assert_eq!(prepared.task.issue_type.as_deref(), Some("Sub-task"));
+        assert_eq!(prepared.task.issue_assignee.as_deref(), Some("Alice"));
+        assert_eq!(
+            prepared.task.issue_url.as_deref(),
+            Some("https://acme.atlassian.net/browse/SF-501")
+        );
+
+        let conn_for_runner = std::sync::Arc::new(std::sync::Mutex::new(
+            rusqlite::Connection::open(&db_file).unwrap(),
+        ));
+        let runner = build_test_workflow_runner(conn_for_runner);
+        let bb = runner
+            .load_or_init_blackboard(prepared.task.id, &prepared.task.worktree_path)
+            .unwrap();
+        assert_eq!(bb.task.key, "SF-501");
+        assert_eq!(bb.task.title, "Fetched Jira Subtask Title");
+        assert_eq!(
+            bb.task.description,
+            "Full Jira subtask description from MCP"
+        );
+        assert_eq!(bb.task.url, "https://acme.atlassian.net/browse/SF-501");
+    }
+
+    #[test]
+    fn prepare_next_orchestrator_subtask_pauses_on_issue_fetch_failure() {
+        let tmp = test_support::tempdir().unwrap();
+        let (project_repo, worktrees_root) = setup_origin_backed_repo(tmp.path());
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        db::init_schema(&conn).unwrap();
+        let proj =
+            klingkrunk_core::domains::projects::add_project(&conn, project_repo.to_str().unwrap())
+                .unwrap();
+        seed_github_connector(&conn, proj.id);
+        let wf_id = seed_orchestrator_workflow(&conn, proj.id);
+
+        let orch = orchestrators::create_orchestrator(
+            &conn,
+            &orchestrators::NewOrchestrator {
+                project_id: proj.id,
+                workflow_id: wf_id,
+                agent_id: "claude",
+                agent_model: "sonnet",
+                issue_provider: "github",
+                issue_repo: Some("acme/web"),
+                parent_issue_key: "#600",
+                parent_issue_summary: "Parent",
+                parent_issue_status: None,
+                parent_issue_priority: None,
+                parent_issue_type: None,
+                parent_issue_assignee: None,
+                parent_issue_description: "",
+                parent_issue_url: None,
+            },
+            &[orchestrators::NewOrchestratorSubtask {
+                issue_provider: "github",
+                issue_repo: Some("acme/web"),
+                issue_key: "#601",
+                issue_summary: "Subtask",
+                issue_status: None,
+                issue_priority: None,
+                issue_type: None,
+                issue_assignee: None,
+                issue_description: "",
+                issue_url: None,
+            }],
+        )
+        .unwrap();
+        orchestrators::set_orchestrator_ordered_subtasks(&conn, orch.id, &["#601".to_string()])
+            .unwrap();
+
+        let (base_url, failing_transport) = start_mock_mcp_http(502, |_| serde_json::json!({}));
+
+        let mut gh_endpoints =
+            github_mcp::GithubEndpoints::default().with_http_fallback(Some(failing_transport));
+        gh_endpoints.mcp_endpoint = format!("{base_url}/mcp");
+        gh_endpoints.api_base_url = base_url;
+        let atl_endpoints = atlassian_mcp::AtlassianEndpoints::default();
+        let http = reqwest::Client::new();
+        let db_state = DbState(std::sync::Mutex::new(conn));
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+
+        let outcome = rt.block_on(prepare_next_orchestrator_subtask_with_endpoints(
+            &db_state,
+            &http,
+            orch.id,
+            &gh_endpoints,
+            &atl_endpoints,
+            None,
+            || Ok(worktrees_root.clone()),
+        ));
+
+        let paused_orch = match outcome {
+            SpawnSubtaskPrepOutcome::Paused(Some(orch)) => orch,
+            _ => panic!("expected Paused(Some(orchestrator))"),
+        };
+
+        assert_eq!(
+            paused_orch.status,
+            orchestrators::ORCHESTRATOR_STATUS_PAUSED
+        );
+        assert_eq!(
+            paused_orch.subtasks[0].status,
+            orchestrators::SUBTASK_STATUS_FAILED
+        );
+        assert_eq!(paused_orch.subtasks[0].task_id, None);
+        assert!(
+            paused_orch
+                .error
+                .as_deref()
+                .is_some_and(|e| !e.trim().is_empty()),
+            "expected non-empty error on paused orchestrator"
+        );
+        assert!(
+            paused_orch.subtasks[0]
+                .error
+                .as_deref()
+                .is_some_and(|e| !e.trim().is_empty()),
+            "expected non-empty error on failed subtask"
+        );
+
+        let conn = db_state.lock("verify_no_tasks_created").unwrap();
+        assert!(tasks::list_tasks(&conn).unwrap().is_empty());
     }
 }

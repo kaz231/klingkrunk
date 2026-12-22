@@ -173,6 +173,17 @@ pub struct NewOrchestratorSubtask<'a> {
     pub issue_url: Option<&'a str>,
 }
 
+#[derive(Debug, Clone)]
+pub struct SubtaskIssueDetails<'a> {
+    pub summary: &'a str,
+    pub status: Option<&'a str>,
+    pub priority: Option<&'a str>,
+    pub issue_type: Option<&'a str>,
+    pub assignee: Option<&'a str>,
+    pub description: &'a str,
+    pub url: Option<&'a str>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TaskExecutionState {
     Running,
@@ -562,6 +573,42 @@ pub fn find_next_pending_subtask(
         .subtasks
         .into_iter()
         .find(|s| s.status == OrchestratorSubtaskStatus::Pending.as_str()))
+}
+
+/// Updates cached issue details on a single orchestrator subtask.
+pub fn update_subtask_issue_details(
+    conn: &Connection,
+    subtask_id: i64,
+    details: &SubtaskIssueDetails<'_>,
+) -> Result<(), String> {
+    let affected = conn
+        .execute(
+            "UPDATE orchestrator_subtasks
+             SET issue_summary = ?2,
+                 issue_status = ?3,
+                 issue_priority = ?4,
+                 issue_type = ?5,
+                 issue_assignee = ?6,
+                 issue_description = ?7,
+                 issue_url = ?8,
+                 updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+             WHERE id = ?1",
+            params![
+                subtask_id,
+                details.summary,
+                details.status,
+                details.priority,
+                details.issue_type,
+                details.assignee,
+                details.description,
+                details.url,
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+    if affected == 0 {
+        return Err(format!("Orchestrator subtask {subtask_id} not found"));
+    }
+    Ok(())
 }
 
 /// Links a spawned workflow task to a subtask and marks it `'running'`.
@@ -1765,5 +1812,89 @@ mod tests {
         assert!(!arch_3.should_spawn_next);
         assert_eq!(arch_3.orchestrator.status, ORCHESTRATOR_STATUS_ARCHIVED);
         assert!(arch_3.orchestrator.archived_at.is_some());
+    }
+
+    #[test]
+    fn update_subtask_issue_details_persists_fields_and_errors_for_missing_subtask() {
+        let conn = Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+        let (project_id, wf_id) = seed_project_and_workflow(&conn);
+        let orch = create_orchestrator(
+            &conn,
+            &NewOrchestrator {
+                project_id,
+                workflow_id: wf_id,
+                agent_id: "claude",
+                agent_model: "sonnet",
+                issue_provider: "github",
+                issue_repo: Some("acme/web"),
+                parent_issue_key: "#700",
+                parent_issue_summary: "Parent",
+                parent_issue_status: None,
+                parent_issue_priority: None,
+                parent_issue_type: None,
+                parent_issue_assignee: None,
+                parent_issue_description: "",
+                parent_issue_url: None,
+            },
+            &[NewOrchestratorSubtask {
+                issue_provider: "github",
+                issue_repo: Some("acme/web"),
+                issue_key: "#701",
+                issue_summary: "Initial summary",
+                issue_status: Some("open"),
+                issue_priority: None,
+                issue_type: None,
+                issue_assignee: None,
+                issue_description: "",
+                issue_url: None,
+            }],
+        )
+        .unwrap();
+
+        let sub_id = orch.subtasks[0].id;
+        update_subtask_issue_details(
+            &conn,
+            sub_id,
+            &SubtaskIssueDetails {
+                summary: "Updated summary",
+                status: Some("In Progress"),
+                priority: Some("High"),
+                issue_type: Some("Task"),
+                assignee: Some("octocat"),
+                description: "Full fetched description",
+                url: Some("https://github.com/acme/web/issues/701"),
+            },
+        )
+        .unwrap();
+
+        let refreshed = get_orchestrator(&conn, orch.id).unwrap().unwrap();
+        let updated = &refreshed.subtasks[0];
+        assert_eq!(updated.issue_summary, "Updated summary");
+        assert_eq!(updated.issue_status.as_deref(), Some("In Progress"));
+        assert_eq!(updated.issue_priority.as_deref(), Some("High"));
+        assert_eq!(updated.issue_type.as_deref(), Some("Task"));
+        assert_eq!(updated.issue_assignee.as_deref(), Some("octocat"));
+        assert_eq!(updated.issue_description, "Full fetched description");
+        assert_eq!(
+            updated.issue_url.as_deref(),
+            Some("https://github.com/acme/web/issues/701")
+        );
+
+        let err = update_subtask_issue_details(
+            &conn,
+            999_999,
+            &SubtaskIssueDetails {
+                summary: "Missing",
+                status: None,
+                priority: None,
+                issue_type: None,
+                assignee: None,
+                description: "",
+                url: None,
+            },
+        )
+        .unwrap_err();
+        assert!(err.contains("999999"));
     }
 }
