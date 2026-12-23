@@ -946,6 +946,20 @@ mod tests {
         assert_eq!(cfg.workflow.id, wf.id);
         assert_eq!(orch.parent_issue_key, "SF-10");
         assert_eq!(orch.subtasks.len(), 2);
+
+        // Codex orchestrator agent + model -> validated and accepted.
+        let updated_proj = set_project_orchestrator_settings(
+            &conn,
+            proj.id,
+            "  CODEX ",
+            "gpt-5-codex",
+            Some(wf.id),
+        )
+        .unwrap();
+        let codex_cfg = validate_project_orchestrator_config(&conn, &updated_proj).unwrap();
+        assert_eq!(codex_cfg.agent_id, "codex");
+        assert_eq!(codex_cfg.model, "gpt-5-codex");
+        assert_eq!(codex_cfg.workflow.id, wf.id);
     }
 
     #[test]

@@ -672,7 +672,7 @@ pub(crate) fn run_ai_agent_step(
         Some(CodingAgentId::Antigravity) => {
             super::antigravity::run_antigravity_step(runner, task_id, item, worktree_path, config)
         }
-        None => {
+        Some(CodingAgentId::Codex) | None => {
             runner.emit_and_append_log(
                 task_id,
                 &item.step_key,
