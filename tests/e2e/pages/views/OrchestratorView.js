@@ -28,6 +28,13 @@ export class OrchestratorView {
     this.pausedBanner = this.root.getByTestId("orchestrator-paused-banner");
     this.failedBanner = this.root.getByTestId("orchestrator-failed-banner");
     this.archivedBanner = this.root.getByTestId("orchestrator-archived-banner");
+    this.partialFailureBanner = this.root.getByTestId(
+      "orchestrator-partial-failure-banner",
+    );
+    this.parallelStatus = this.root.getByTestId("orchestrator-parallel-status");
+    this.progressSummary = this.root.getByTestId(
+      "orchestrator-progress-summary",
+    );
     this.subtasksList = this.root.getByTestId("orchestrator-subtasks-list");
     this.subtaskItems = this.root.getByTestId("orchestrator-subtask-item");
   }
@@ -46,6 +53,36 @@ export class OrchestratorView {
   subtaskStatus(issueKey) {
     return this.subtaskItem(issueKey).getByTestId(
       "orchestrator-subtask-status",
+    );
+  }
+
+  subtaskDependencies(issueKey) {
+    return this.subtaskItem(issueKey).getByTestId(
+      "orchestrator-subtask-dependencies",
+    );
+  }
+
+  subtaskSourceBranch(issueKey) {
+    return this.subtaskItem(issueKey).getByTestId(
+      "orchestrator-subtask-source-branch",
+    );
+  }
+
+  subtaskBranch(issueKey) {
+    return this.subtaskItem(issueKey).getByTestId(
+      "orchestrator-subtask-branch",
+    );
+  }
+
+  subtaskBlocked(issueKey) {
+    return this.subtaskItem(issueKey).getByTestId(
+      "orchestrator-subtask-blocked",
+    );
+  }
+
+  subtaskPrLink(issueKey) {
+    return this.subtaskItem(issueKey).getByTestId(
+      "orchestrator-subtask-pr-link",
     );
   }
 }

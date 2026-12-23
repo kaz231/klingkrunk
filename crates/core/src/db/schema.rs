@@ -274,6 +274,10 @@ pub fn init_schema(conn: &Connection) -> Result<(), rusqlite::Error> {
             task_id INTEGER,
             status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending', 'running', 'failed', 'completed', 'archived')),
             error TEXT,
+            depends_on_json TEXT,
+            source_branch TEXT,
+            branch_name TEXT,
+            pr_url TEXT,
             updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
             created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
             UNIQUE(orchestrator_id, issue_key),
@@ -311,6 +315,10 @@ pub fn init_schema(conn: &Connection) -> Result<(), rusqlite::Error> {
         "split_prompt",
         "TEXT NOT NULL DEFAULT ''",
     )?;
+    ensure_column_exists(conn, "orchestrator_subtasks", "depends_on_json", "TEXT")?;
+    ensure_column_exists(conn, "orchestrator_subtasks", "source_branch", "TEXT")?;
+    ensure_column_exists(conn, "orchestrator_subtasks", "branch_name", "TEXT")?;
+    ensure_column_exists(conn, "orchestrator_subtasks", "pr_url", "TEXT")?;
     migrate_tasks_issue_columns(conn)?;
     migrate_workflow_steps_tree(conn)?;
     conn.execute_batch(
@@ -934,5 +942,21 @@ mod tests {
             explain("SELECT id FROM orchestrator_subtasks WHERE task_id = 1")
                 .contains("idx_orchestrator_subtasks_task_id")
         );
+
+        // Verify stacked-PR / dependency columns exist and are nullable for legacy rows.
+        let mut col_stmt = conn
+            .prepare("PRAGMA table_info(orchestrator_subtasks)")
+            .unwrap();
+        let cols: Vec<String> = col_stmt
+            .query_map([], |r| r.get::<_, String>(1))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        for expected in ["depends_on_json", "source_branch", "branch_name", "pr_url"] {
+            assert!(
+                cols.iter().any(|c| c == expected),
+                "missing column {expected}"
+            );
+        }
     }
 }

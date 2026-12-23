@@ -252,12 +252,20 @@ where
         }
     };
 
-    let base = cfg
+    let stacked_base = runner
+        .repo
+        .get_orchestrator_pr_base_branch(task_id)
+        .ok()
+        .flatten()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let configured_base = cfg
         .base_branch
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or("main");
+    let base = stacked_base.as_deref().unwrap_or(configured_base);
 
     let task = match runner.repo.get_task(task_id) {
         Ok(Some(t)) => t,
@@ -1728,5 +1736,214 @@ printf '%s\n' '{{"status":"ERROR","error":"missing expected sandbox/settings fla
             .unwrap()
             .unwrap();
         assert_eq!(update_step.status, "completed");
+    }
+
+    #[test]
+    fn create_pr_step_uses_parent_subtask_branch_for_stacked_orchestrator_pr() {
+        let tmp = crate::test_support::tempdir().unwrap();
+        let bare = tmp.path().join("origin.git");
+        let work = tmp.path().join("work");
+        std::fs::create_dir_all(&bare).unwrap();
+        std::fs::create_dir_all(&work).unwrap();
+
+        run_git(&bare, &["init", "--bare"]);
+        run_git(&work, &["init", "-b", "main"]);
+        run_git(&work, &["config", "user.email", "test@example.com"]);
+        run_git(&work, &["config", "user.name", "Test User"]);
+        let bare_url = format!("file://{}", bare.display());
+        run_git(&work, &["remote", "add", "origin", &bare_url]);
+
+        std::fs::write(work.join("README.md"), "# Init\n").unwrap();
+        run_git(&work, &["add", "README.md"]);
+        run_git(&work, &["commit", "-m", "init"]);
+        run_git(&work, &["push", "-u", "origin", "main"]);
+
+        // Parent subtask A branch
+        run_git(&work, &["checkout", "-b", "feat/subtask-a"]);
+        std::fs::write(work.join("a.txt"), "parent change\n").unwrap();
+        run_git(&work, &["add", "a.txt"]);
+        run_git(&work, &["commit", "-m", "feat: subtask a"]);
+        run_git(&work, &["push", "-u", "origin", "feat/subtask-a"]);
+
+        // Child subtask B branch stacked on A
+        run_git(&work, &["checkout", "-b", "feat/subtask-b"]);
+        std::fs::write(work.join("b.txt"), "child change\n").unwrap();
+        run_git(&work, &["add", "b.txt"]);
+        run_git(&work, &["commit", "-m", "feat: subtask b"]);
+        run_git(&work, &["push", "-u", "origin", "feat/subtask-b"]);
+
+        let h = build_test_runner_harness();
+        let task_b_id = {
+            let conn = h.conn.lock().unwrap();
+            let proj = crate::domains::projects::get_project(&conn, 1)
+                .unwrap()
+                .unwrap_or_else(|| {
+                    crate::domains::projects::add_project(&conn, work.to_str().unwrap()).unwrap()
+                });
+            let wf = crate::domains::workflows::create_workflow(
+                &conn,
+                proj.id,
+                "Orch",
+                true,
+                "{key}",
+                None,
+                &[workflow_spec::WorkflowStepInput {
+                    step_type: "script".into(),
+                    label: Some("Run".into()),
+                    command: "echo ok".into(),
+                    config: None,
+                    github_config: None,
+                    commit_push_config: None,
+                    create_pr_config: None,
+                    update_pr_description_config: None,
+                    js_script_config: None,
+                    js_install_config: None,
+                    makefile_config: None,
+                    slack_notification: None,
+                    issue_update: None,
+                    retry_limit: None,
+                    failure_sub_workflow: Vec::new(),
+                }],
+            )
+            .unwrap();
+            let task_a = seed_setup_test_task_with_path(&conn, work.to_str().unwrap());
+            let task_b = db::create_task(
+                &conn,
+                &db::NewTask {
+                    project_id: task_a.project_id,
+                    issue_provider: "jira",
+                    issue_repo: None,
+                    issue_key: "SF-2",
+                    issue_summary: "Child subtask",
+                    issue_status: None,
+                    issue_priority: None,
+                    issue_type: None,
+                    issue_assignee: None,
+                    issue_description: "",
+                    issue_url: None,
+                    worktree_name: "feat--subtask-b",
+                    worktree_path: work.to_str().unwrap(),
+                    additional_context: None,
+                },
+            )
+            .unwrap();
+            db::upsert_task_step(
+                &conn,
+                task_b.id,
+                "workflow_step_1",
+                "Create PR",
+                "in_progress",
+                Some("create_pull_request"),
+                "",
+                true,
+                false,
+            )
+            .unwrap();
+
+            let orch = crate::domains::orchestrators::create_orchestrator(
+                &conn,
+                &crate::domains::orchestrators::NewOrchestrator {
+                    project_id: task_a.project_id,
+                    workflow_id: wf.id,
+                    agent_id: "claude",
+                    agent_model: "sonnet",
+                    issue_provider: "jira",
+                    issue_repo: None,
+                    parent_issue_key: "SF-0",
+                    parent_issue_summary: "Parent",
+                    parent_issue_status: None,
+                    parent_issue_priority: None,
+                    parent_issue_type: None,
+                    parent_issue_assignee: None,
+                    parent_issue_description: "",
+                    parent_issue_url: None,
+                },
+                &[
+                    crate::domains::orchestrators::NewOrchestratorSubtask {
+                        issue_provider: "jira",
+                        issue_repo: None,
+                        issue_key: "SF-1",
+                        issue_summary: "Subtask A",
+                        issue_status: None,
+                        issue_priority: None,
+                        issue_type: None,
+                        issue_assignee: None,
+                        issue_description: "",
+                        issue_url: None,
+                    },
+                    crate::domains::orchestrators::NewOrchestratorSubtask {
+                        issue_provider: "jira",
+                        issue_repo: None,
+                        issue_key: "SF-2",
+                        issue_summary: "Subtask B",
+                        issue_status: None,
+                        issue_priority: None,
+                        issue_type: None,
+                        issue_assignee: None,
+                        issue_description: "",
+                        issue_url: None,
+                    },
+                ],
+            )
+            .unwrap();
+
+            let graphed = crate::domains::orchestrators::set_orchestrator_subtask_graph(
+                &conn,
+                orch.id,
+                &[
+                    crate::domains::orchestrators::OrderedSubtaskDependency {
+                        issue_key: "SF-1".into(),
+                        depends_on: vec![],
+                    },
+                    crate::domains::orchestrators::OrderedSubtaskDependency {
+                        issue_key: "SF-2".into(),
+                        depends_on: vec!["SF-1".into()],
+                    },
+                ],
+            )
+            .unwrap();
+            crate::domains::orchestrators::mark_subtask_running_with_branch(
+                &conn,
+                graphed.subtasks[0].id,
+                task_a.id,
+                Some("feat/subtask-a"),
+            )
+            .unwrap();
+            crate::domains::orchestrators::sync_orchestrator_pr_created(
+                &conn,
+                task_a.id,
+                "https://github.com/acme/web/pull/10",
+            )
+            .unwrap();
+            crate::domains::orchestrators::mark_subtask_running_with_branch(
+                &conn,
+                graphed.subtasks[1].id,
+                task_b.id,
+                Some("feat/subtask-b"),
+            )
+            .unwrap();
+            task_b.id
+        };
+
+        *h.llm.raw_result.lock().unwrap() =
+            Ok(r#"{"title":"feat: subtask b","summary":"Stacked PR"}"#.to_string());
+
+        let (cfg, item) = make_create_pr_step_config(None);
+        let mut diff_snapshot = None;
+        let ok = run_create_pr_step_with_repo_detector(
+            &h.runner,
+            task_b_id,
+            &item,
+            work.to_str().unwrap(),
+            &cfg,
+            &mut diff_snapshot,
+            |_| Some(("acme".to_string(), "web".to_string())),
+        );
+        assert!(ok);
+
+        let pr_branch_calls = h.mcp.create_pr_branch_calls.lock().unwrap();
+        assert_eq!(pr_branch_calls.len(), 1);
+        assert_eq!(pr_branch_calls[0].0, "feat/subtask-b");
+        assert_eq!(pr_branch_calls[0].1, "feat/subtask-a");
     }
 }

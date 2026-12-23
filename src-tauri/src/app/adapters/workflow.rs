@@ -142,7 +142,10 @@ impl WorkflowEventSink for TauriWorkflowEventSink {
     }
 
     fn emit_task_pr_updated(&self, event: TaskPrUpdatedEvent) {
+        let task_id = event.task_id;
+        let pr_url = event.pr_url.clone();
         let _ = self.app.emit("task-pr-updated", event);
+        app::commands::orchestrators::on_task_pr_updated(&self.app, task_id, &pr_url);
     }
 
     fn emit_agent_terminal(&self, event: TaskAgentTerminalEvent) {
@@ -172,6 +175,13 @@ impl WorkflowRepo for TauriWorkflowRepo {
         let state = self.app.state::<DbState>();
         let conn = state.lock("TauriWorkflowRepo::get_task")?;
         tasks::get_task(&conn, task_id).map_err(|e| e.to_string())
+    }
+
+    fn get_orchestrator_pr_base_branch(&self, task_id: i64) -> Result<Option<String>, String> {
+        let state = self.app.state::<DbState>();
+        let conn = state.lock("TauriWorkflowRepo::get_orchestrator_pr_base_branch")?;
+        klingkrunk_core::domains::orchestrators::get_orchestrator_pr_base_branch(&conn, task_id)
+            .map_err(|e| e.to_string())
     }
 
     fn get_project(&self, project_id: i64) -> Result<Option<projects::Project>, String> {

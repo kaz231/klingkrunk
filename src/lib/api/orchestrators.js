@@ -10,6 +10,8 @@ export const ORCHESTRATOR_STATUS = Object.freeze({
   ARCHIVED: "archived",
 });
 
+export const MAX_PARALLEL_ORCHESTRATOR_SUBTASKS = 5;
+
 export const ORCHESTRATOR_SUBTASK_STATUS = Object.freeze({
   PENDING: "pending",
   RUNNING: "running",
@@ -51,6 +53,10 @@ export function isOrchestratorArchived(orchestrator) {
  * @property {number | null} task_id
  * @property {"pending" | "running" | "failed" | "completed" | "archived" | string} status
  * @property {string | null} error
+ * @property {string[] | null} [depends_on]
+ * @property {string | null} [source_branch]
+ * @property {string | null} [branch_name]
+ * @property {string | null} [pr_url]
  * @property {string} updated_at
  * @property {string} created_at
  */

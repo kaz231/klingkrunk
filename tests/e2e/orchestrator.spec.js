@@ -417,4 +417,246 @@ test.describe("Project Orchestrator", () => {
       { args: { orchestratorId: 50, forceWorktree: true }, ok: true },
     ]);
   });
+
+  test("displays parallel workflow status, stacked pull requests, PR-triggered advancement, and partial failure blocking", async ({
+    app,
+  }) => {
+    const seed = createEmptySeed();
+    seed.projects = [
+      {
+        id: 1,
+        name: "klingkrunk",
+        path: "/repos/klingkrunk",
+        issue_source: "jira",
+        orchestrator_agent_id: "claude",
+        orchestrator_model: "sonnet",
+        orchestrator_workflow_id: 10,
+        created_at: "2026-12-22T10:00:00Z",
+        updated_at: "2026-12-22T10:00:00Z",
+      },
+    ];
+    seed.tasks = [
+      {
+        id: 301,
+        project_id: 1,
+        project_name: "klingkrunk",
+        issue_key: "SF-401",
+        issue_summary: "Schema migration",
+        worktree_name: "sf-401-schema",
+        worktree_path: "/Users/dev/.sfapp/worktrees/klingkrunk/sf-401-schema",
+        archived_at: null,
+        has_in_progress_step: true,
+        created_at: "2026-12-22T10:00:00Z",
+        updated_at: "2026-12-22T10:00:00Z",
+      },
+      {
+        id: 302,
+        project_id: 1,
+        project_name: "klingkrunk",
+        issue_key: "SF-402",
+        issue_summary: "Auth service",
+        worktree_name: "sf-402-auth",
+        worktree_path: "/Users/dev/.sfapp/worktrees/klingkrunk/sf-402-auth",
+        archived_at: null,
+        has_in_progress_step: false,
+        created_at: "2026-12-22T10:01:00Z",
+        updated_at: "2026-12-22T10:01:00Z",
+      },
+    ];
+
+    const initialOrchestrator = {
+      id: 75,
+      project_id: 1,
+      project_name: "klingkrunk",
+      project_path: "/repos/klingkrunk",
+      workflow_id: 10,
+      workflow_name: "Implement",
+      agent_id: "claude",
+      agent_model: "sonnet",
+      issue_provider: "jira",
+      issue_repo: null,
+      parent_issue_key: "SF-400",
+      parent_issue_summary: "Parallel stacked epic",
+      parent_issue_status: "In Progress",
+      parent_issue_priority: "High",
+      parent_issue_type: "Story",
+      parent_issue_assignee: "Kamil",
+      parent_issue_description:
+        "Run independent subtasks in parallel and stack PRs.",
+      parent_issue_url: "https://acme.atlassian.net/browse/SF-400",
+      status: "running",
+      error: null,
+      archived_at: null,
+      subtasks: [
+        {
+          id: 701,
+          orchestrator_id: 75,
+          position: 0,
+          issue_provider: "jira",
+          issue_repo: null,
+          issue_key: "SF-401",
+          issue_summary: "Schema migration",
+          issue_status: "In Progress",
+          issue_priority: "High",
+          issue_type: "Sub-task",
+          issue_assignee: "Kamil",
+          issue_description: "",
+          issue_url: null,
+          task_id: 301,
+          status: "running",
+          error: null,
+          depends_on: [],
+          source_branch: "main",
+          branch_name: "sf-401-schema",
+          pr_url: null,
+          created_at: "2026-12-22T10:00:00Z",
+          updated_at: "2026-12-22T10:00:00Z",
+        },
+        {
+          id: 702,
+          orchestrator_id: 75,
+          position: 1,
+          issue_provider: "jira",
+          issue_repo: null,
+          issue_key: "SF-402",
+          issue_summary: "Auth service",
+          issue_status: "In Progress",
+          issue_priority: "High",
+          issue_type: "Sub-task",
+          issue_assignee: "Kamil",
+          issue_description: "",
+          issue_url: null,
+          task_id: 302,
+          status: "failed",
+          error: "Step 'Test' failed",
+          depends_on: [],
+          source_branch: "main",
+          branch_name: "sf-402-auth",
+          pr_url: null,
+          created_at: "2026-12-22T10:01:00Z",
+          updated_at: "2026-12-22T10:01:00Z",
+        },
+        {
+          id: 703,
+          orchestrator_id: 75,
+          position: 2,
+          issue_provider: "jira",
+          issue_repo: null,
+          issue_key: "SF-403",
+          issue_summary: "Stacked UI on schema",
+          issue_status: "To Do",
+          issue_priority: "Medium",
+          issue_type: "Sub-task",
+          issue_assignee: "Kamil",
+          issue_description: "",
+          issue_url: null,
+          task_id: null,
+          status: "pending",
+          error: null,
+          depends_on: ["SF-401"],
+          source_branch: "sf-401-schema",
+          branch_name: null,
+          pr_url: null,
+          created_at: "2026-12-22T10:02:00Z",
+          updated_at: "2026-12-22T10:02:00Z",
+        },
+        {
+          id: 704,
+          orchestrator_id: 75,
+          position: 3,
+          issue_provider: "jira",
+          issue_repo: null,
+          issue_key: "SF-404",
+          issue_summary: "Stacked UI on auth",
+          issue_status: "To Do",
+          issue_priority: "Medium",
+          issue_type: "Sub-task",
+          issue_assignee: "Kamil",
+          issue_description: "",
+          issue_url: null,
+          task_id: null,
+          status: "pending",
+          error: null,
+          depends_on: ["SF-402"],
+          source_branch: "sf-402-auth",
+          branch_name: null,
+          pr_url: null,
+          created_at: "2026-12-22T10:03:00Z",
+          updated_at: "2026-12-22T10:03:00Z",
+        },
+      ],
+      created_at: "2026-12-22T10:00:00Z",
+      updated_at: "2026-12-22T10:03:00Z",
+    };
+
+    seed.orchestrators = [initialOrchestrator];
+    await app.boot(seed);
+
+    await app.sidebar.selectOrchestrator("SF-400");
+    await expect(app.orchestrator.root).toBeVisible();
+    await expect(app.orchestrator.statusBadge).toHaveText("running");
+    await expect(app.orchestrator.parallelStatus).toHaveText(
+      "1/5 workflows running",
+    );
+    await expect(app.orchestrator.partialFailureBanner).toContainText(
+      "1 subtask failed while sibling workflows continue running",
+    );
+    await expect(app.orchestrator.progressSummary).toContainText("1 running");
+
+    await expect(app.orchestrator.subtaskDependencies("SF-401")).toHaveText(
+      "Independent",
+    );
+    await expect(app.orchestrator.subtaskSourceBranch("SF-401")).toHaveText(
+      "From: main",
+    );
+    await expect(app.orchestrator.subtaskBranch("SF-401")).toHaveText(
+      "Branch: sf-401-schema",
+    );
+    await expect(app.orchestrator.subtaskDependencies("SF-403")).toHaveText(
+      "Depends on: SF-401",
+    );
+    await expect(app.orchestrator.subtaskSourceBranch("SF-403")).toHaveText(
+      "From: sf-401-schema",
+    );
+    await expect(app.orchestrator.subtaskBlocked("SF-404")).toHaveText(
+      "blocked",
+    );
+    await expect(app.orchestrator.subtaskBlocked("SF-403")).toHaveCount(0);
+
+    // Emit PR-triggered advancement: SF-401 creates a PR and SF-403 starts running in parallel.
+    await app.emitEvent("orchestrator-updated", {
+      ...initialOrchestrator,
+      subtasks: [
+        {
+          ...initialOrchestrator.subtasks[0],
+          pr_url: "https://github.com/acme/web/pull/401",
+        },
+        initialOrchestrator.subtasks[1],
+        {
+          ...initialOrchestrator.subtasks[2],
+          task_id: 303,
+          status: "running",
+          branch_name: "sf-403-stacked-ui-on-schema",
+        },
+        initialOrchestrator.subtasks[3],
+      ],
+    });
+
+    await expect(app.orchestrator.parallelStatus).toHaveText(
+      "2/5 workflows running",
+    );
+    await expect(app.orchestrator.subtaskPrLink("SF-401")).toHaveAttribute(
+      "href",
+      "https://github.com/acme/web/pull/401",
+    );
+    await expect(app.orchestrator.subtaskStatus("SF-403")).toHaveText(
+      "running",
+    );
+    await expect(app.orchestrator.subtaskBranch("SF-403")).toHaveText(
+      "Branch: sf-403-stacked-ui-on-schema",
+    );
+    await expect(app.orchestrator.subtaskBlocked("SF-404")).toHaveText(
+      "blocked",
+    );
+  });
 });

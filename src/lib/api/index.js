@@ -36,6 +36,7 @@ export {
 } from "./approvals.js";
 
 export {
+  MAX_PARALLEL_ORCHESTRATOR_SUBTASKS,
   ORCHESTRATOR_STATUS,
   ORCHESTRATOR_SUBTASK_STATUS,
   isOrchestratorArchived,

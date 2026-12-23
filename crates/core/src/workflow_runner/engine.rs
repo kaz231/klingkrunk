@@ -583,6 +583,12 @@ impl WorkflowRepo for SqliteWorkflowRepo {
         tasks::get_task(&conn, task_id).map_err(|e| e.to_string())
     }
 
+    fn get_orchestrator_pr_base_branch(&self, task_id: i64) -> Result<Option<String>, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        crate::domains::orchestrators::get_orchestrator_pr_base_branch(&conn, task_id)
+            .map_err(|e| e.to_string())
+    }
+
     fn get_project(&self, project_id: i64) -> Result<Option<projects::Project>, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         projects::get_project(&conn, project_id).map_err(|e| e.to_string())

@@ -1231,6 +1231,10 @@ function tauriMockInitScript(initialSeed) {
         task_id: null,
         status: idx === 0 ? "running" : "pending",
         error: null,
+        depends_on: null,
+        source_branch: null,
+        branch_name: null,
+        pr_url: null,
         updated_at: now,
         created_at: now,
       }));
