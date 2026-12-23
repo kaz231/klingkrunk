@@ -63,118 +63,14 @@ function normalizeAdditionalContext(value) {
 }
 
 /**
- * Strips any leading `origin/` prefix from a branch ref without duplicating it.
- * @param {string | null | undefined} branch
- * @returns {string}
+ * Normalizes an optional base branch name, returning null for empty or whitespace-only inputs.
+ * @param {string | null | undefined} value
+ * @returns {string | null}
  */
-export function normalizeOriginSourceBranch(branch) {
-  const trimmed = typeof branch === "string" ? branch.trim() : "";
-  if (!trimmed) return "";
-  if (trimmed.startsWith("origin/")) {
-    return trimmed.slice("origin/".length).trim();
-  }
-  return trimmed;
-}
-
-/**
- * Resolves checkbox availability, label, target ref, and disabled tooltip for the
- * opt-in `origin` worktree base branch option.
- * @param {{
- *   workflowBaseBranch?: string | null,
- *   gitInfo?: { is_repo?: boolean, branch?: string | null, is_detached?: boolean } | null,
- *   remoteBranches?: string[] | null,
- *   checkingOrigin?: boolean,
- *   fetchError?: string | null,
- * }} [params]
- * @returns {{
- *   sourceBranch: string | null,
- *   targetRef: string | null,
- *   available: boolean,
- *   label: string,
- *   tooltipText: string,
- * }}
- */
-export function resolveOriginWorktreeOption({
-  workflowBaseBranch = null,
-  gitInfo = null,
-  remoteBranches = [],
-  checkingOrigin = false,
-  fetchError = null,
-} = {}) {
-  const trimmedWorkflowBase =
-    typeof workflowBaseBranch === "string" ? workflowBaseBranch.trim() : "";
-  const normalizedFetchError =
-    typeof fetchError === "string" && fetchError.trim()
-      ? fetchError.trim()
-      : "";
-
-  let sourceBranch = "";
-  let unavailableReason = "";
-
-  if (trimmedWorkflowBase) {
-    sourceBranch = normalizeOriginSourceBranch(trimmedWorkflowBase);
-    if (!sourceBranch) {
-      unavailableReason = "Workflow base branch is invalid.";
-    }
-  } else if (gitInfo?.is_repo && gitInfo?.is_detached) {
-    unavailableReason =
-      "Origin is unavailable while HEAD is detached and the workflow has no base branch.";
-  } else if (gitInfo?.is_repo && typeof gitInfo.branch === "string") {
-    sourceBranch = normalizeOriginSourceBranch(gitInfo.branch);
-    if (!sourceBranch) {
-      unavailableReason = "Current local branch could not be detected.";
-    }
-  } else if (checkingOrigin) {
-    unavailableReason = "Checking origin branches...";
-  } else {
-    unavailableReason = "Current local branch could not be detected.";
-  }
-
-  if (!sourceBranch) {
-    return {
-      sourceBranch: null,
-      targetRef: null,
-      available: false,
-      label: "Base worktree on origin",
-      tooltipText: unavailableReason,
-    };
-  }
-
-  const targetRef = `origin/${sourceBranch}`;
-  const label = `Base worktree on ${targetRef}`;
-
-  if (checkingOrigin) {
-    return {
-      sourceBranch,
-      targetRef,
-      available: false,
-      label,
-      tooltipText: `Checking ${targetRef}...`,
-    };
-  }
-
-  const hasRemoteBranch =
-    Array.isArray(remoteBranches) && remoteBranches.includes(sourceBranch);
-
-  if (!hasRemoteBranch) {
-    return {
-      sourceBranch,
-      targetRef,
-      available: false,
-      label,
-      tooltipText: normalizedFetchError
-        ? `${targetRef} was not found on origin (git fetch failed).`
-        : `${targetRef} does not exist on origin.`,
-    };
-  }
-
-  return {
-    sourceBranch,
-    targetRef,
-    available: true,
-    label,
-    tooltipText: "",
-  };
+function normalizeBaseBranch(value) {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : null;
 }
 
 /**
@@ -188,7 +84,7 @@ export function resolveOriginWorktreeOption({
  *   worktreeName: string,
  *   additionalContext?: string | null,
  *   workflowId?: number | null,
- *   useOrigin?: boolean,
+ *   baseBranch?: string | null,
  * }} params
  */
 export function buildCreateTaskPayload({
@@ -200,7 +96,7 @@ export function buildCreateTaskPayload({
   worktreeName,
   additionalContext = null,
   workflowId = null,
-  useOrigin = false,
+  baseBranch = null,
 }) {
   const issueRepo =
     isGithubHosting(issueProvider) && detectedGithubRepo
@@ -222,7 +118,7 @@ export function buildCreateTaskPayload({
     worktreeName: String(worktreeName ?? "").trim(),
     additionalContext: normalizeAdditionalContext(additionalContext),
     workflowId: workflowId ?? null,
-    useOrigin: Boolean(useOrigin),
+    baseBranch: normalizeBaseBranch(baseBranch),
   };
 }
 

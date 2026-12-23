@@ -739,7 +739,7 @@ test.describe("Tier 2 — F4 Task Creation Wizard Boundary & Error Cases", () =>
     await expect(dialog.additionalContextInput).toHaveValue("");
   });
 
-  test("T1.10 Opt-in origin checkbox fetches origin, resolves target ref, and submits useOrigin when checked", async ({
+  test("T1.10 Searchable branch selector loads local and origin/ branches on click, filters by origin/ prefix, preserves selection across workflows, and submits baseBranch", async ({
     app,
   }) => {
     const project = createProject({
@@ -751,44 +751,38 @@ test.describe("Tier 2 — F4 Task Creation Wizard Boundary & Error Cases", () =>
       key: "SF-404",
       summary: "Base worktree on origin",
     });
-    const noBaseWorkflow = createWorkflow({
+    const defaultWorkflow = createWorkflow({
       id: 1,
       project_id: 1,
       name: "Current Branch Pipe",
       is_default: true,
       branch_template: "feat/{key}-{title}",
-      base_branch: null,
+      base_branch: "ignored-workflow-base",
       steps: [],
     });
-    const developWorkflow = createWorkflow({
+    const secondWorkflow = createWorkflow({
       id: 2,
       project_id: 1,
-      name: "Develop Pipe",
+      name: "Fix Pipe",
       is_default: false,
-      branch_template: "feat/{key}-{title}",
-      base_branch: "develop",
-      steps: [],
-    });
-    const missingOriginWorkflow = createWorkflow({
-      id: 3,
-      project_id: 1,
-      name: "Missing Origin Pipe",
-      is_default: false,
-      branch_template: "feat/{key}-{title}",
-      base_branch: "release/v9",
+      branch_template: "fix/{key}-{title}",
+      base_branch: "main",
       steps: [],
     });
 
     await app.boot(
       createPopulatedSeed({
         projects: [project],
-        workflows: [noBaseWorkflow, developWorkflow, missingOriginWorkflow],
+        workflows: [defaultWorkflow, secondWorkflow],
         jiraIssues: [issue],
         gitInfoByPath: {
           [project.path]: { is_repo: true, branch: "main", is_detached: false },
         },
+        localBranchesByProject: { 1: ["main", "feature/local"] },
         remoteBranchesByProject: { 1: [] },
-        fetchedRemoteBranchesByProject: { 1: ["main", "develop"] },
+        fetchedRemoteBranchesByProject: {
+          1: ["main", "develop", "release/v9"],
+        },
       }),
     );
 
@@ -798,30 +792,46 @@ test.describe("Tier 2 — F4 Task Creation Wizard Boundary & Error Cases", () =>
     await dialog.next();
 
     await expect(dialog.workflowStepHeading).toBeVisible();
+
+    // Defaults to current local branch and displays it in the workflow badge before clicking selector
+    await expect(dialog.baseBranchTrigger).toContainText("main");
+    await expect(dialog.root.getByText("Worktree (main)")).toBeVisible();
+    await expect(app.getCalls("fetch_project_origin")).resolves.toHaveLength(0);
+
+    // Clicking the selector loads local and origin/ branches
+    await dialog.openBaseBranchSelector();
+    await expect(dialog.baseBranchPanel).toBeVisible();
     await expect(app.getCalls("fetch_project_origin")).resolves.toHaveLength(1);
+    await expect(
+      app.getCalls("list_project_local_branches"),
+    ).resolves.toHaveLength(1);
+    await expect(
+      app.getCalls("list_project_remote_branches"),
+    ).resolves.toHaveLength(1);
 
-    // Starts unchecked by default and resolves current local branch -> origin/main
-    await expect(dialog.originCheckbox).toBeEnabled();
-    await expect(dialog.originCheckbox).not.toBeChecked();
-    await expect(dialog.root.getByText("origin/main")).toBeVisible();
+    await expect(dialog.baseBranchOption("feature/local")).toBeVisible();
+    await expect(dialog.baseBranchOption("origin/develop")).toBeVisible();
 
-    // Switching to missing origin branch disables and unchecks checkbox with tooltip
-    await dialog.selectWorkflow("3");
-    await expect(dialog.originCheckbox).toBeDisabled();
-    await expect(dialog.originCheckbox).not.toBeChecked();
-    await dialog.originTooltipWrapper.hover();
-    await expect(dialog.originTooltip).toContainText(
-      "origin/release/v9 does not exist on origin",
-    );
+    // Filtering with origin/ prefix narrows to matching origin branches
+    await dialog.baseBranchSearchInput.fill("origin/dev");
+    await expect(dialog.baseBranchOption("origin/develop")).toBeVisible();
+    await expect(dialog.baseBranchOption("feature/local")).toHaveCount(0);
+    await expect(dialog.baseBranchOption("origin/main")).toHaveCount(0);
 
-    // Switching to workflow with develop base_branch enables origin/develop; user opts in
+    // Selecting origin/develop updates selector and workflow badge
+    await dialog.baseBranchOption("origin/develop").click();
+    await expect(dialog.baseBranchPanel).toBeHidden();
+    await expect(dialog.baseBranchTrigger).toContainText("origin/develop");
+    await expect(
+      dialog.root.getByText("Worktree (origin/develop)"),
+    ).toBeVisible();
+
+    // Switching workflows preserves the selected base branch
     await dialog.selectWorkflow("2");
-    await expect(dialog.originCheckbox).toBeEnabled();
-    await expect(dialog.originCheckbox).not.toBeChecked();
-    await expect(dialog.root.getByText("origin/develop")).toBeVisible();
-
-    await dialog.originCheckbox.check();
-    await expect(dialog.originCheckbox).toBeChecked();
+    await expect(dialog.baseBranchTrigger).toContainText("origin/develop");
+    await expect(
+      dialog.root.getByText("Worktree (origin/develop)"),
+    ).toBeVisible();
 
     await dialog.submit();
     await expect(dialog.root).toBeHidden();
@@ -833,7 +843,73 @@ test.describe("Tier 2 — F4 Task Creation Wizard Boundary & Error Cases", () =>
       projectId: 1,
       issueKey: "SF-404",
       workflowId: 2,
-      useOrigin: true,
+      baseBranch: "origin/develop",
     });
+  });
+
+  test("T1.11 Branch selector Escape closes dropdown only, surfaces branch load errors, and shows invalid ref errors", async ({
+    app,
+  }) => {
+    const project = createProject({
+      id: 1,
+      name: "KlingKrunk",
+      path: "/Users/dev/Code/KlingKrunk",
+    });
+    const issue = createJiraIssue({
+      key: "SF-405",
+      summary: "Handle branch errors",
+    });
+    const wf = createWorkflow({
+      id: 1,
+      project_id: 1,
+      name: "Default Pipe",
+      is_default: true,
+      branch_template: "feat/{key}-{title}",
+      steps: [],
+    });
+
+    await app.boot(
+      createPopulatedSeed({
+        projects: [project],
+        workflows: [wf],
+        jiraIssues: [issue],
+        gitInfoByPath: {
+          [project.path]: { is_repo: true, branch: "main", is_detached: false },
+        },
+        localBranchesByProject: { 1: ["main", "local-fix"] },
+        fetchErrorByProject: { 1: "Remote unreachable" },
+      }),
+    );
+
+    await app.sidebar.openNewTask();
+    const dialog = app.createTaskDialog;
+    await dialog.selectIssue("SF-405");
+    await dialog.next();
+
+    await dialog.openBaseBranchSelector();
+    await expect(dialog.baseBranchPanel).toBeVisible();
+    await expect(dialog.baseBranchError).toContainText(
+      "Failed to fetch origin branches: Remote unreachable",
+    );
+    await expect(dialog.baseBranchOption("local-fix")).toBeVisible();
+
+    // Pressing Escape closes the selector popover without closing the modal dialog
+    await dialog.baseBranchSearchInput.press("Escape");
+    await expect(dialog.baseBranchPanel).toBeHidden();
+    await expect(dialog.root).toBeVisible();
+    await expect(dialog.workflowStepHeading).toBeVisible();
+
+    // Backend validation error on create_task keeps dialog open and renders alert
+    await app.failCommand(
+      "create_task",
+      "Local branch 'missing-ref' does not exist",
+    );
+    await dialog.submit();
+    await expect(
+      dialog.root
+        .getByRole("alert")
+        .filter({ hasText: "Local branch 'missing-ref' does not exist" }),
+    ).toBeVisible();
+    await expect(dialog.root).toBeVisible();
   });
 });

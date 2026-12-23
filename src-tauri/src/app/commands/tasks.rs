@@ -70,7 +70,6 @@ pub(crate) async fn create_task_core<P>(
     project_path: String,
     worktree_name: String,
     base_branch: Option<String>,
-    use_origin: bool,
     persist: P,
 ) -> Result<Task, String>
 where
@@ -84,7 +83,6 @@ where
             &proj_path_create,
             &worktree_name,
             base_branch.as_deref(),
-            use_origin,
         )
     })
     .await
@@ -178,7 +176,7 @@ pub async fn create_task(
     worktree_name: String,
     additional_context: Option<String>,
     workflow_id: Option<i64>,
-    use_origin: Option<bool>,
+    base_branch: Option<String>,
     app: tauri::AppHandle,
     state: State<'_, DbState>,
 ) -> Result<Task, String> {
@@ -204,15 +202,12 @@ pub async fn create_task(
     };
 
     let worktrees_root = app::paths::app_dir(&app, "worktrees")?;
-    let base_branch = workflow.as_ref().and_then(|wf| wf.base_branch.clone());
-    let use_origin = use_origin.unwrap_or(false);
 
     let task = create_task_core(
         worktrees_root,
         project_path,
         worktree_name,
         base_branch,
-        use_origin,
         |wt_info| {
             let mut conn = state.lock("create_task::persist")?;
             persist_created_task_tx(
@@ -705,7 +700,6 @@ mod tests {
                 proj.path.clone(),
                 "feat/SF-99-rollback".to_string(),
                 None,
-                false,
                 |wt_info| {
                     persist_created_task_tx(
                         &mut conn,
@@ -781,7 +775,6 @@ mod tests {
                 proj.path.clone(),
                 "feat/SF-100-ok".to_string(),
                 None,
-                false,
                 |wt_info| {
                     persist_created_task_tx(
                         &mut conn,
@@ -836,7 +829,6 @@ mod tests {
                 repo_dir.to_string_lossy().into_owned(),
                 "feat/SF-101-rb-fail".to_string(),
                 None,
-                false,
                 |wt_info| {
                     // Delete the worktree directory before returning DB error so rollback's
                     // `remove_worktree_in_dir` fails with "does not exist".
@@ -850,7 +842,7 @@ mod tests {
     }
 
     #[test]
-    fn create_task_core_errors_when_use_origin_ref_is_missing() {
+    fn create_task_core_errors_when_base_branch_ref_is_missing_or_invalid() {
         let tmp = test_support::tempdir().unwrap();
         let repo_dir = tmp.path().join("demo-repo");
         let worktrees_root = tmp.path().join("worktrees");
@@ -862,24 +854,33 @@ mod tests {
             .enable_all()
             .build()
             .unwrap();
-        let err = rt
-            .block_on(create_task_core(
-                worktrees_root.clone(),
-                repo_dir.to_string_lossy().into_owned(),
-                "feat/SF-102-missing-origin".to_string(),
-                Some("main".to_string()),
-                true,
-                |_wt_info| unreachable!("persist should not be called when origin ref is missing"),
-            ))
-            .unwrap_err();
 
-        assert!(err.contains("origin/main"), "unexpected err: {err}");
-        assert!(
-            !worktrees_root
-                .join("demo-repo")
-                .join("feat-SF-102-missing-origin")
-                .exists()
-        );
+        for (branch, expected_substr) in [
+            ("origin/main", "origin/main"),
+            ("nonexistent", "nonexistent"),
+            ("bad..ref", "Invalid"),
+            ("origin/", "origin/"),
+        ] {
+            let err = rt
+                .block_on(create_task_core(
+                    worktrees_root.clone(),
+                    repo_dir.to_string_lossy().into_owned(),
+                    "feat/SF-102-missing-base".to_string(),
+                    Some(branch.to_string()),
+                    |_wt_info| {
+                        unreachable!("persist should not be called when base_branch is invalid")
+                    },
+                ))
+                .unwrap_err();
+
+            assert!(err.contains(expected_substr), "unexpected err: {err}");
+            assert!(
+                !worktrees_root
+                    .join("demo-repo")
+                    .join("feat-SF-102-missing-base")
+                    .exists()
+            );
+        }
     }
 
     #[test]

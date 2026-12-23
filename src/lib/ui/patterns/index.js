@@ -7,6 +7,7 @@ export {
 export { default as Dialog } from "./Dialog.svelte";
 export { default as ResizablePanel } from "./ResizablePanel.svelte";
 export { default as ResizeHandle } from "./ResizeHandle.svelte";
+export { default as SearchableSelect } from "./SearchableSelect.svelte";
 export { default as SideDrawer } from "./SideDrawer.svelte";
 export { default as ToastBanner, TOAST_TYPE } from "./ToastBanner.svelte";
 export { createResizablePanel } from "./createResizablePanel.svelte.js";

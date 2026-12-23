@@ -10,10 +10,12 @@ import {
   detectProjectGithubRepo,
   fetchProjectOrigin,
   getGitInfo,
+  listProjectLocalBranches,
   listProjectRemoteBranches,
 } from "./api/projects.js";
 import { createTask } from "./api/tasks.js";
 import { listProjectWorkflows } from "./api/workflows.js";
+import { buildBranchOptions, formatBranchLoadError } from "./branchSelector.js";
 import { parseGithubOwnerRepo } from "./issueHosting.js";
 import { buildCreateTaskPayload } from "./taskPath.js";
 
@@ -28,16 +30,13 @@ export function resolvePrefillRepoPair(prefillObj) {
 }
 
 /**
- * Loads project workflows, GitHub repo, git info, and remote branches (after git fetch).
+ * Loads project workflows, GitHub repo, and git info (current local branch).
  * @param {{
  *   project: { id: number, path: string },
  *   isCurrent: () => boolean,
  *   onWorkflows: (workflows: any[]) => void,
  *   onRepo: (pair: [string, string] | null) => void,
  *   onGitInfo?: (info: import("./api/projects.js").GitInfo | null) => void,
- *   onRemoteBranches?: (branches: string[]) => void,
- *   onOriginFetchError?: (error: string) => void,
- *   onOriginDone?: () => void,
  *   onDone: () => void,
  * }} params
  */
@@ -47,9 +46,6 @@ export function loadProjectSetup({
   onWorkflows,
   onRepo,
   onGitInfo,
-  onRemoteBranches,
-  onOriginFetchError,
-  onOriginDone,
   onDone,
 }) {
   listProjectWorkflows(project.id)
@@ -84,31 +80,55 @@ export function loadProjectSetup({
       console.warn("Failed to detect project git info:", err);
       onGitInfo?.(null);
     });
+}
 
-  Promise.resolve()
-    .then(() => fetchProjectOrigin(project.id))
-    .catch((err) => {
-      if (!isCurrent()) return;
-      console.warn("Failed to fetch project origin:", err);
-      onOriginFetchError?.(String(err));
-    })
-    .then(() => {
-      if (!isCurrent()) return null;
-      return listProjectRemoteBranches(project.id);
-    })
+/**
+ * Loads local and `origin/` branches for a project (after fetching origin).
+ * @param {number} projectId
+ * @returns {Promise<{
+ *   options: import("./branchSelector.js").BranchOption[],
+ *   error: string,
+ * }>}
+ */
+export async function loadProjectBranches(projectId) {
+  /** @type {string[]} */
+  let localBranches = [];
+  /** @type {string[]} */
+  let remoteBranches = [];
+  let localError = "";
+  let fetchError = "";
+  let remoteError = "";
+
+  const localPromise = listProjectLocalBranches(projectId)
     .then((branches) => {
-      if (isCurrent()) {
-        onRemoteBranches?.(Array.isArray(branches) ? branches : []);
-      }
+      localBranches = Array.isArray(branches) ? branches : [];
     })
     .catch((err) => {
-      if (!isCurrent()) return;
-      console.warn("Failed to list project remote branches:", err);
-      onRemoteBranches?.([]);
-    })
-    .finally(() => {
-      if (isCurrent()) onOriginDone?.();
+      console.warn("Failed to list local branches:", err);
+      localError = err instanceof Error ? err.message : String(err);
     });
+
+  const remotePromise = Promise.resolve()
+    .then(() => fetchProjectOrigin(projectId))
+    .catch((err) => {
+      console.warn("Failed to fetch project origin:", err);
+      fetchError = err instanceof Error ? err.message : String(err);
+    })
+    .then(() => listProjectRemoteBranches(projectId))
+    .then((branches) => {
+      remoteBranches = Array.isArray(branches) ? branches : [];
+    })
+    .catch((err) => {
+      console.warn("Failed to list remote branches:", err);
+      remoteError = err instanceof Error ? err.message : String(err);
+    });
+
+  await Promise.all([localPromise, remotePromise]);
+
+  return {
+    options: buildBranchOptions({ localBranches, remoteBranches }),
+    error: formatBranchLoadError({ localError, fetchError, remoteError }),
+  };
 }
 
 /**
@@ -312,7 +332,7 @@ export async function generateAiBranchSlug({
  *   worktreeName: string,
  *   additionalContext?: string | null,
  *   workflowId: number | null,
- *   useOrigin?: boolean,
+ *   baseBranch?: string | null,
  *   onDetailCached?: (cacheKey: string, detail: any) => void,
  *   isStale?: () => boolean,
  * }} params
@@ -327,7 +347,7 @@ export async function submitCreateTask({
   worktreeName,
   additionalContext = null,
   workflowId,
-  useOrigin = false,
+  baseBranch = null,
   onDetailCached,
   isStale,
 }) {
@@ -363,7 +383,7 @@ export async function submitCreateTask({
       worktreeName,
       additionalContext,
       workflowId,
-      useOrigin,
+      baseBranch,
     }),
   );
 }
