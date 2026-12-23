@@ -3,8 +3,8 @@
     agentSupportsEffort,
     agentSupportsSandbox,
     buildAgentModelOptions,
-    CLAUDE_EFFORTS,
     formatAgentLabel,
+    getEffortOptionsForAgent,
     getPermissionModesForAgent,
     isCodingAgentWithModels,
     PERMISSION_MODE,
@@ -28,6 +28,7 @@
   let modelOptions = $derived(
     buildAgentModelOptions(step.agent, agentModels, step.model),
   );
+  let effortOptions = $derived(getEffortOptionsForAgent(step.agent));
   let permissionModes = $derived(getPermissionModesForAgent(step.agent));
 
   function handleAgentChange(agent) {
@@ -130,7 +131,7 @@
           onchange={(e) => onUpdate({ effort: e.currentTarget.value })}
           class="mt-ui-1 w-full rounded-ui-lg border border-border-default bg-surface-canvas px-ui-3 py-ui-2 text-ui-xs text-text-primary focus:border-accent-primary focus:ring-1 focus:ring-focus-ring focus:outline-none"
         >
-          {#each CLAUDE_EFFORTS as opt (opt.value)}
+          {#each effortOptions as opt (opt.value)}
             <option value={opt.value}>{opt.label}</option>
           {/each}
         </select>

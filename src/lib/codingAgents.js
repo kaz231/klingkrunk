@@ -3,6 +3,7 @@
 export const CODING_AGENT = Object.freeze({
   CLAUDE: "claude",
   ANTIGRAVITY: "antigravity",
+  CODEX: "codex",
 });
 
 export const LOCAL_LLM_AGENT = "local";
@@ -30,6 +31,26 @@ export const CLAUDE_EFFORTS = [
   { value: "max", label: "max" },
 ];
 
+export const CODEX_MODELS = [
+  { value: "", label: "Default" },
+  { value: "gpt-6.2-sol", label: "gpt-6.2-sol" },
+  { value: "gpt-6.2-astra", label: "gpt-6.2-astra" },
+  { value: "gpt-6.1-terra", label: "gpt-6.1-terra" },
+  { value: "gpt-6.1-sol", label: "gpt-6.1-sol" },
+  { value: "gpt-6-astra", label: "gpt-6-astra" },
+  { value: "gpt-6-luna", label: "gpt-6-luna" },
+];
+
+export const CODEX_EFFORTS = [
+  { value: "", label: "Default" },
+  { value: "low", label: "Light" },
+  { value: "medium", label: "medium" },
+  { value: "high", label: "high" },
+  { value: "xhigh", label: "Extra High" },
+  { value: "max", label: "max" },
+  { value: "ultra", label: "ultra" },
+];
+
 export const CLAUDE_PERMISSION_MODES = [
   { value: PERMISSION_MODE.DEFAULT, label: "Default (prompt as needed)" },
   { value: PERMISSION_MODE.ACCEPT_EDITS, label: "Accept Edits" },
@@ -41,6 +62,13 @@ export const ANTIGRAVITY_PERMISSION_MODES = [
   { value: PERMISSION_MODE.ACCEPT_EDITS_CLI, label: "Accept Edits" },
   { value: PERMISSION_MODE.PLAN, label: "Plan (read-only)" },
   { value: PERMISSION_MODE.BYPASS_PERMISSIONS, label: "Skip Permissions" },
+];
+
+export const CODEX_PERMISSION_MODES = [
+  { value: PERMISSION_MODE.DEFAULT, label: "Default (prompt as needed)" },
+  { value: PERMISSION_MODE.ACCEPT_EDITS, label: "Accept Edits" },
+  { value: PERMISSION_MODE.PLAN, label: "Plan (read-only)" },
+  { value: PERMISSION_MODE.BYPASS_PERMISSIONS, label: "Bypass Permissions" },
 ];
 
 /**
@@ -63,8 +91,20 @@ export function isAntigravityAgent(agentId) {
  * @param {string | null | undefined} agentId
  * @returns {boolean}
  */
+export function isCodexAgent(agentId) {
+  return agentId === CODING_AGENT.CODEX;
+}
+
+/**
+ * @param {string | null | undefined} agentId
+ * @returns {boolean}
+ */
 export function isCodingAgentWithModels(agentId) {
-  return isClaudeAgent(agentId) || isAntigravityAgent(agentId);
+  return (
+    isClaudeAgent(agentId) ||
+    isAntigravityAgent(agentId) ||
+    isCodexAgent(agentId)
+  );
 }
 
 /**
@@ -72,7 +112,7 @@ export function isCodingAgentWithModels(agentId) {
  * @returns {boolean}
  */
 export function agentSupportsEffort(agentId) {
-  return isClaudeAgent(agentId);
+  return isClaudeAgent(agentId) || isCodexAgent(agentId);
 }
 
 /**
@@ -80,7 +120,21 @@ export function agentSupportsEffort(agentId) {
  * @returns {boolean}
  */
 export function agentSupportsSandbox(agentId) {
-  return isAntigravityAgent(agentId);
+  return isAntigravityAgent(agentId) || isCodexAgent(agentId);
+}
+
+/**
+ * @param {string | null | undefined} agentId
+ * @returns {{ value: string, label: string }[]}
+ */
+export function getEffortOptionsForAgent(agentId) {
+  if (isCodexAgent(agentId)) {
+    return CODEX_EFFORTS;
+  }
+  if (isClaudeAgent(agentId)) {
+    return CLAUDE_EFFORTS;
+  }
+  return [];
 }
 
 /**
@@ -90,6 +144,9 @@ export function agentSupportsSandbox(agentId) {
 export function getPermissionModesForAgent(agentId) {
   if (isAntigravityAgent(agentId)) {
     return ANTIGRAVITY_PERMISSION_MODES;
+  }
+  if (isCodexAgent(agentId)) {
+    return CODEX_PERMISSION_MODES;
   }
   return CLAUDE_PERMISSION_MODES;
 }
@@ -107,14 +164,16 @@ export function buildAgentModelOptions(
 ) {
   const base = isClaudeAgent(agentId)
     ? CLAUDE_MODELS
-    : isAntigravityAgent(agentId)
-      ? [
-          { value: "", label: "Default" },
-          ...(dynamicModelsByAgent?.[CODING_AGENT.ANTIGRAVITY] ?? []).map(
-            (m) => ({ value: m.id, label: m.label || m.id }),
-          ),
-        ]
-      : [{ value: "", label: "Default" }];
+    : isCodexAgent(agentId)
+      ? CODEX_MODELS
+      : isAntigravityAgent(agentId)
+        ? [
+            { value: "", label: "Default" },
+            ...(dynamicModelsByAgent?.[CODING_AGENT.ANTIGRAVITY] ?? []).map(
+              (m) => ({ value: m.id, label: m.label || m.id }),
+            ),
+          ]
+        : [{ value: "", label: "Default" }];
 
   const trimmedCurrent = String(currentModel ?? "").trim();
   if (trimmedCurrent && !base.some((opt) => opt.value === trimmedCurrent)) {
@@ -198,6 +257,7 @@ export async function loadCodingAgentsAndModels({
 export function formatAgentLabel(agentId) {
   if (isClaudeAgent(agentId)) return "Claude Code";
   if (isAntigravityAgent(agentId)) return "Antigravity";
+  if (isCodexAgent(agentId)) return "Codex";
   return String(agentId ?? "");
 }
 
@@ -256,6 +316,10 @@ export function buildOrchestratorModelOptions(
     ...CLAUDE_MODELS.filter((m) => m.value).map((m) => ({
       value: encodeOrchestratorModelValue(CODING_AGENT.CLAUDE, m.value),
       label: `${formatAgentLabel(CODING_AGENT.CLAUDE)} — ${m.label}`,
+    })),
+    ...CODEX_MODELS.filter((m) => m.value).map((m) => ({
+      value: encodeOrchestratorModelValue(CODING_AGENT.CODEX, m.value),
+      label: `${formatAgentLabel(CODING_AGENT.CODEX)} — ${m.label}`,
     })),
     ...(dynamicModelsByAgent?.[CODING_AGENT.ANTIGRAVITY] ?? [])
       .filter((m) => m?.id)

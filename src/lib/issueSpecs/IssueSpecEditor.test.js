@@ -302,4 +302,68 @@ describe("IssueSpecEditor", () => {
       );
     });
   });
+
+  it("supports Codex agent selection, Codex model options, and Codex effort levels", async () => {
+    const onSave = vi.fn().mockResolvedValue({});
+
+    render(IssueSpecEditor, {
+      props: {
+        lockedProject: githubProject,
+        detectedAgents: [
+          ...detectedAgents,
+          { id: "codex", name: "Codex", path: "/opt/homebrew/bin/codex" },
+        ],
+        githubConnected: true,
+        onSave,
+      },
+    });
+
+    const agentSelect = screen.getByLabelText("AI Agent");
+    await fireEvent.change(agentSelect, { target: { value: "codex" } });
+
+    const modelSelect = screen.getByLabelText("Model");
+    expect(Array.from(modelSelect.options).map((o) => o.value)).toEqual([
+      "",
+      "gpt-6.2-sol",
+      "gpt-6.2-astra",
+      "gpt-6.1-terra",
+      "gpt-6.1-sol",
+      "gpt-6-astra",
+      "gpt-6-luna",
+    ]);
+
+    const effortSelect = screen.getByLabelText("Effort");
+    expect(
+      Array.from(effortSelect.options).map((o) => ({
+        value: o.value,
+        label: o.textContent,
+      })),
+    ).toEqual([
+      { value: "", label: "Default" },
+      { value: "low", label: "Light" },
+      { value: "medium", label: "medium" },
+      { value: "high", label: "high" },
+      { value: "xhigh", label: "Extra High" },
+      { value: "max", label: "max" },
+      { value: "ultra", label: "ultra" },
+    ]);
+
+    await fireEvent.input(screen.getByLabelText("Spec Title"), {
+      target: { value: "Codex Spec" },
+    });
+    await fireEvent.change(modelSelect, { target: { value: "gpt-6.2-sol" } });
+    await fireEvent.change(effortSelect, { target: { value: "xhigh" } });
+    await fireEvent.click(screen.getByRole("button", { name: "Create Spec" }));
+
+    await waitFor(() => {
+      expect(onSave).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: "Codex Spec",
+          agent_id: "codex",
+          agent_model: "gpt-6.2-sol",
+          agent_effort: "xhigh",
+        }),
+      );
+    });
+  });
 });

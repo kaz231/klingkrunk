@@ -1147,7 +1147,8 @@ function tauriMockInitScript(initialSeed) {
       if (
         trimmedAgent &&
         trimmedAgent !== "claude" &&
-        trimmedAgent !== "antigravity"
+        trimmedAgent !== "antigravity" &&
+        trimmedAgent !== "codex"
       ) {
         throw new Error(`Unsupported AI agent '${trimmedAgent}'`);
       }

@@ -150,6 +150,32 @@ describe("specForm helpers", () => {
       },
     });
 
+    const codexResult = validateAndBuildSpecInput({
+      ...BASE_JIRA_FIELDS,
+      agentId: CODING_AGENT.CODEX,
+      agentModel: "gpt-6.2-sol",
+      agentEffort: "xhigh",
+    });
+
+    expect(codexResult).toEqual({
+      payload: {
+        title: "Backend Story",
+        project_id: 10,
+        issue_hosting: ISSUE_HOSTING.JIRA,
+        jira_project_key: "ENG",
+        jira_issue_type: "Story",
+        github_repo: null,
+        labels: ["backend", "api"],
+        title_spec: "Use imperative mood",
+        description_spec: "Include AC",
+        split_subtasks: false,
+        split_prompt: "",
+        agent_id: CODING_AGENT.CODEX,
+        agent_model: "gpt-6.2-sol",
+        agent_effort: "xhigh",
+      },
+    });
+
     const splitResult = validateAndBuildSpecInput({
       ...BASE_JIRA_FIELDS,
       splitSubtasks: true,

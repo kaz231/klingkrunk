@@ -1241,7 +1241,7 @@ const RESUME_SESSION_SPEC = Object.freeze({
   }),
 });
 
-/** @typedef {typeof CODING_AGENT[keyof typeof CODING_AGENT]} ResumableCodingAgent */
+/** @typedef {keyof typeof RESUME_SESSION_SPEC} ResumableCodingAgent */
 
 /**
  * Resolves the coding agent configured for a timeline step from `step.config_json`,
