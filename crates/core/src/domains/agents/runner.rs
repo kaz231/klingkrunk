@@ -1,7 +1,8 @@
 use super::coding_agents::{
-    AGENT_ID_ANTIGRAVITY, AGENT_ID_CLAUDE, AgyDeniedAction, CodingAgentId, PERMISSION_MODE_PLAN,
-    antigravity_read_only_args, augmented_path_env, format_antigravity_denied_actions,
-    resolve_antigravity_binary, resolve_claude_binary,
+    AGENT_ID_ANTIGRAVITY, AGENT_ID_CLAUDE, AGENT_ID_CODEX, AgyDeniedAction, CodingAgentId,
+    PERMISSION_MODE_PLAN, antigravity_read_only_args, augmented_path_env,
+    format_antigravity_denied_actions, resolve_antigravity_binary, resolve_claude_binary,
+    resolve_codex_binary,
 };
 use crate::text::{trim_non_empty, truncate_preview};
 use serde::{Deserialize, Serialize};
@@ -21,6 +22,7 @@ const PROGRESS_GENERATING_RESPONSE: &str = "Generating response...";
 const PROGRESS_FINISHED_RESPONSE: &str = "Finished generating response";
 const CLAUDE_READ_ONLY_ALLOWED_TOOLS: &str = "Read,Glob,Grep,Bash";
 const CLAUDE_READ_ONLY_DISALLOWED_TOOLS: &str = "Edit,Write,NotebookEdit";
+const CODEX_READ_ONLY_SANDBOX: &str = "read-only";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AiAgentProgressEvent {
@@ -92,11 +94,62 @@ pub fn resolve_ai_agent(agent_id: &str) -> Result<Box<dyn AiAgentService>, Strin
     match CodingAgentId::parse(agent_id) {
         Some(CodingAgentId::Claude) => Ok(Box::new(ClaudeAgentService)),
         Some(CodingAgentId::Antigravity) => Ok(Box::new(AntigravityAgentService)),
+        Some(CodingAgentId::Codex) => Ok(Box::new(CodexAgentService)),
         None => Err(format!(
-            "Unsupported AI agent '{}'. Currently supported: {AGENT_ID_CLAUDE}, {AGENT_ID_ANTIGRAVITY}.",
+            "Unsupported AI agent '{}'. Currently supported: {AGENT_ID_CLAUDE}, {AGENT_ID_ANTIGRAVITY}, {AGENT_ID_CODEX}.",
             agent_id.trim()
         )),
     }
+}
+
+fn start_agent_cli_command(
+    binary: &std::path::Path,
+    agent_label: &str,
+    args: Vec<String>,
+    req: &AiAgentRunRequest,
+    on_progress: &(dyn Fn(AiAgentProgressEvent) + Send + Sync),
+) -> Command {
+    let path_env = augmented_path_env(binary);
+    on_progress(AiAgentProgressEvent {
+        request_id: req.request_id.clone(),
+        message: format!("Starting {agent_label} in {}...", req.working_label),
+        kind: PROGRESS_KIND_STATUS.to_string(),
+    });
+    let mut cmd = Command::new(binary);
+    cmd.current_dir(&req.working_dir)
+        .env("PATH", path_env)
+        .args(args);
+    cmd
+}
+
+fn finish_agent_stream(
+    agent_tag: &str,
+    agent_label: &str,
+    cancel_flag: &AtomicBool,
+    run_res: Result<(), String>,
+    final_result: Option<Result<String, String>>,
+    fallback_text: Option<String>,
+    raw_stdout: &str,
+) -> Result<String, String> {
+    if cancel_flag.load(Ordering::SeqCst) {
+        return Err(CANCELLED_ERROR.to_string());
+    }
+    if let Some(Err(err)) = final_result {
+        return Err(err);
+    }
+    run_res?;
+
+    if let Some(Ok(text)) = final_result {
+        return Ok(text);
+    }
+    if let Some(text) = fallback_text {
+        return Ok(text);
+    }
+
+    eprintln!("[{agent_tag}] Unexpected stream-json stdout without result: {raw_stdout}");
+    Err(format!(
+        "{agent_label} CLI returned an unexpected or empty stream response."
+    ))
 }
 
 fn read_lossy_lines(stream: impl std::io::Read, mut on_line: impl FnMut(String) -> bool) {
@@ -408,18 +461,13 @@ pub(crate) fn run_claude_prompt_with_binary(
     cancel_flag: &AtomicBool,
     on_progress: &(dyn Fn(AiAgentProgressEvent) + Send + Sync),
 ) -> Result<String, String> {
-    let path_env = augmented_path_env(binary);
-
-    on_progress(AiAgentProgressEvent {
-        request_id: req.request_id.clone(),
-        message: format!("Starting Claude Code in {}...", req.working_label),
-        kind: PROGRESS_KIND_STATUS.to_string(),
-    });
-
-    let mut cmd = Command::new(binary);
-    cmd.current_dir(&req.working_dir)
-        .env("PATH", path_env)
-        .args(build_claude_prompt_args(req));
+    let cmd = start_agent_cli_command(
+        binary,
+        "Claude Code",
+        build_claude_prompt_args(req),
+        req,
+        on_progress,
+    );
 
     let mut final_result: Option<Result<String, String>> = None;
     let mut last_assistant_text: Option<String> = None;
@@ -447,23 +495,15 @@ pub(crate) fn run_claude_prompt_with_binary(
         }
     });
 
-    if cancel_flag.load(Ordering::SeqCst) {
-        return Err(CANCELLED_ERROR.to_string());
-    }
-    if let Some(Err(err)) = final_result {
-        return Err(err);
-    }
-    run_res?;
-
-    if let Some(Ok(text)) = final_result {
-        return Ok(text);
-    }
-    if let Some(text) = last_assistant_text {
-        return Ok(text);
-    }
-
-    eprintln!("[claude] Unexpected stream-json stdout without result: {raw_stdout}");
-    Err("Claude Code CLI returned an unexpected or empty stream response.".to_string())
+    finish_agent_stream(
+        "claude",
+        "Claude Code",
+        cancel_flag,
+        run_res,
+        final_result,
+        last_assistant_text,
+        &raw_stdout,
+    )
 }
 
 pub struct ClaudeAgentService;
@@ -664,18 +704,13 @@ pub(crate) fn run_antigravity_prompt_with_binary(
     cancel_flag: &AtomicBool,
     on_progress: &(dyn Fn(AiAgentProgressEvent) + Send + Sync),
 ) -> Result<String, String> {
-    let path_env = augmented_path_env(binary);
-
-    on_progress(AiAgentProgressEvent {
-        request_id: req.request_id.clone(),
-        message: format!("Starting Antigravity in {}...", req.working_label),
-        kind: PROGRESS_KIND_STATUS.to_string(),
-    });
-
-    let mut cmd = Command::new(binary);
-    cmd.current_dir(&req.working_dir)
-        .env("PATH", path_env)
-        .args(build_antigravity_prompt_args(req));
+    let cmd = start_agent_cli_command(
+        binary,
+        "Antigravity",
+        build_antigravity_prompt_args(req),
+        req,
+        on_progress,
+    );
 
     let mut final_result: Option<Result<String, String>> = None;
     let mut accumulated_delta = String::new();
@@ -710,24 +745,16 @@ pub(crate) fn run_antigravity_prompt_with_binary(
         }
     });
 
-    if cancel_flag.load(Ordering::SeqCst) {
-        return Err(CANCELLED_ERROR.to_string());
-    }
-    if let Some(Err(err)) = final_result {
-        return Err(err);
-    }
-    run_res?;
-
-    if let Some(Ok(text)) = final_result {
-        return Ok(text);
-    }
-    let delta_trimmed = accumulated_delta.trim();
-    if !delta_trimmed.is_empty() {
-        return Ok(delta_trimmed.to_string());
-    }
-
-    eprintln!("[antigravity] Unexpected stream-json stdout without result: {raw_stdout}");
-    Err("Antigravity CLI returned an unexpected or empty stream response.".to_string())
+    let fallback_text = trim_non_empty(Some(accumulated_delta.as_str()));
+    finish_agent_stream(
+        "antigravity",
+        "Antigravity",
+        cancel_flag,
+        run_res,
+        final_result,
+        fallback_text,
+        &raw_stdout,
+    )
 }
 
 pub struct AntigravityAgentService;
@@ -748,6 +775,303 @@ impl AiAgentService for AntigravityAgentService {
                 .to_string()
         })?;
         run_antigravity_prompt_with_binary(&binary, req, cancel_flag, on_progress)
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct CodexStreamEnvelope {
+    #[serde(rename = "type", default)]
+    event_type: String,
+    #[serde(default)]
+    item: Option<CodexThreadItem>,
+    #[serde(default)]
+    error: Option<CodexErrorPayload>,
+    #[serde(default)]
+    message: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum CodexErrorPayload {
+    Object {
+        #[serde(default)]
+        message: Option<String>,
+    },
+    Text(String),
+}
+
+impl CodexErrorPayload {
+    fn message(&self) -> Option<String> {
+        match self {
+            Self::Object { message } => trim_non_empty(message.as_deref()),
+            Self::Text(text) => trim_non_empty(Some(text)),
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct CodexThreadItem {
+    #[serde(rename = "type", default)]
+    item_type: String,
+    #[serde(default)]
+    text: Option<String>,
+    #[serde(default)]
+    command: Option<String>,
+    #[serde(default, alias = "tool_name")]
+    tool: Option<String>,
+    #[serde(default, alias = "server_name")]
+    server: Option<String>,
+    #[serde(default)]
+    query: Option<String>,
+    #[serde(default)]
+    message: Option<String>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct ParsedCodexStreamLine {
+    pub(crate) progress: Option<(String, String)>,
+    pub(crate) agent_message: Option<String>,
+    pub(crate) final_result: Option<Result<String, String>>,
+}
+
+fn format_codex_item_started_progress(item: &CodexThreadItem) -> Option<(String, String)> {
+    match item.item_type.as_str() {
+        "command_execution" => {
+            let detail = trim_non_empty(item.command.as_deref())
+                .map(|cmd| format!(" ({})", truncate_preview(&cmd, 80)))
+                .unwrap_or_default();
+            Some((
+                PROGRESS_KIND_TOOL.to_string(),
+                format!("Using shell{detail}"),
+            ))
+        }
+        "mcp_tool_call" => {
+            let label = match (
+                trim_non_empty(item.server.as_deref()),
+                trim_non_empty(item.tool.as_deref()),
+            ) {
+                (Some(server), Some(tool)) => format!("{server}/{tool}"),
+                (None, Some(tool)) => tool,
+                (Some(server), None) => server,
+                (None, None) => "mcp_tool".to_string(),
+            };
+            Some((PROGRESS_KIND_TOOL.to_string(), format!("Using {label}")))
+        }
+        "file_change" => Some((PROGRESS_KIND_TOOL.to_string(), "Editing files".to_string())),
+        "web_search" => {
+            let detail = trim_non_empty(item.query.as_deref())
+                .map(|q| format!(" ({})", truncate_preview(&q, 80)))
+                .unwrap_or_default();
+            Some((
+                PROGRESS_KIND_TOOL.to_string(),
+                format!("Searching web{detail}"),
+            ))
+        }
+        _ => None,
+    }
+}
+
+/// Parses one JSONL line of Codex CLI (`codex exec --json`) stdout.
+pub(crate) fn parse_codex_stream_line(line: &str) -> ParsedCodexStreamLine {
+    let empty = ParsedCodexStreamLine {
+        progress: None,
+        agent_message: None,
+        final_result: None,
+    };
+    let trimmed = line.trim();
+    if trimmed.is_empty() || !trimmed.starts_with('{') {
+        return empty;
+    }
+    let envelope = match serde_json::from_str::<CodexStreamEnvelope>(trimmed) {
+        Ok(env) => env,
+        Err(err) => {
+            eprintln!("[codex] Malformed jsonl line ({err}): {trimmed}");
+            return empty;
+        }
+    };
+
+    match envelope.event_type.as_str() {
+        "thread.started" => ParsedCodexStreamLine {
+            progress: Some((
+                PROGRESS_KIND_STATUS.to_string(),
+                "Codex session started".to_string(),
+            )),
+            agent_message: None,
+            final_result: None,
+        },
+        "item.started" => ParsedCodexStreamLine {
+            progress: envelope
+                .item
+                .as_ref()
+                .and_then(format_codex_item_started_progress),
+            agent_message: None,
+            final_result: None,
+        },
+        "item.completed" => {
+            let Some(item) = envelope.item else {
+                return empty;
+            };
+            match item.item_type.as_str() {
+                "agent_message" => {
+                    let message = trim_non_empty(item.text.as_deref());
+                    let progress = message.as_ref().map(|_| {
+                        (
+                            PROGRESS_KIND_STATUS.to_string(),
+                            PROGRESS_GENERATING_RESPONSE.to_string(),
+                        )
+                    });
+                    ParsedCodexStreamLine {
+                        progress,
+                        agent_message: message,
+                        final_result: None,
+                    }
+                }
+                "error" => ParsedCodexStreamLine {
+                    progress: trim_non_empty(item.message.as_deref())
+                        .map(|msg| (PROGRESS_KIND_STATUS.to_string(), msg)),
+                    agent_message: None,
+                    final_result: None,
+                },
+                _ => empty,
+            }
+        }
+        "turn.completed" => ParsedCodexStreamLine {
+            progress: Some((
+                PROGRESS_KIND_STATUS.to_string(),
+                PROGRESS_FINISHED_RESPONSE.to_string(),
+            )),
+            agent_message: None,
+            final_result: None,
+        },
+        "turn.failed" => {
+            let detail = envelope
+                .error
+                .as_ref()
+                .and_then(CodexErrorPayload::message)
+                .or_else(|| trim_non_empty(envelope.message.as_deref()))
+                .unwrap_or_else(|| "unknown error".to_string());
+            ParsedCodexStreamLine {
+                progress: Some((
+                    PROGRESS_KIND_STATUS.to_string(),
+                    PROGRESS_FINISHED_RESPONSE.to_string(),
+                )),
+                agent_message: None,
+                final_result: Some(Err(format!("Codex returned an error: {detail}"))),
+            }
+        }
+        "error" => {
+            let detail = trim_non_empty(envelope.message.as_deref())
+                .or_else(|| envelope.error.as_ref().and_then(CodexErrorPayload::message))
+                .unwrap_or_else(|| "unknown error".to_string());
+            ParsedCodexStreamLine {
+                progress: None,
+                agent_message: None,
+                final_result: Some(Err(format!("Codex returned an error: {detail}"))),
+            }
+        }
+        _ => empty,
+    }
+}
+
+pub(crate) fn build_codex_prompt_args(req: &AiAgentRunRequest) -> Vec<String> {
+    let mut args = vec![
+        "exec".to_string(),
+        "--json".to_string(),
+        "--skip-git-repo-check".to_string(),
+    ];
+    if req.read_only {
+        args.push("-s".to_string());
+        args.push(CODEX_READ_ONLY_SANDBOX.to_string());
+    }
+    if let Some(model) = trim_non_empty(req.model.as_deref()) {
+        args.push("--model".to_string());
+        args.push(model);
+    }
+    if let Some(effort) = trim_non_empty(req.effort.as_deref()) {
+        let toml_value = serde_json::to_string(&effort).unwrap_or(effort);
+        args.push("-c".to_string());
+        args.push(format!("model_reasoning_effort={toml_value}"));
+    }
+    args.push("--".to_string());
+    args.push(req.prompt.clone());
+    args
+}
+
+pub(crate) fn run_codex_prompt_with_binary(
+    binary: &std::path::Path,
+    req: &AiAgentRunRequest,
+    cancel_flag: &AtomicBool,
+    on_progress: &(dyn Fn(AiAgentProgressEvent) + Send + Sync),
+) -> Result<String, String> {
+    let cmd = start_agent_cli_command(
+        binary,
+        "Codex",
+        build_codex_prompt_args(req),
+        req,
+        on_progress,
+    );
+
+    let mut final_result: Option<Result<String, String>> = None;
+    let mut last_agent_message: Option<String> = None;
+    let mut raw_stdout = String::new();
+    let mut emitted_generating = false;
+
+    let run_res = run_streaming_cli_command("Codex", cmd, cancel_flag, |line| {
+        if !raw_stdout.is_empty() {
+            raw_stdout.push('\n');
+        }
+        raw_stdout.push_str(line);
+
+        let parsed = parse_codex_stream_line(line);
+        if let Some((kind, message)) = parsed.progress {
+            let is_gen = kind == PROGRESS_KIND_STATUS && message == PROGRESS_GENERATING_RESPONSE;
+            if !is_gen || !emitted_generating {
+                if is_gen {
+                    emitted_generating = true;
+                }
+                on_progress(AiAgentProgressEvent {
+                    request_id: req.request_id.clone(),
+                    message,
+                    kind,
+                });
+            }
+        }
+        if let Some(text) = parsed.agent_message {
+            last_agent_message = Some(text);
+        }
+        if let Some(res) = parsed.final_result {
+            final_result = Some(res);
+        }
+    });
+
+    finish_agent_stream(
+        "codex",
+        "Codex",
+        cancel_flag,
+        run_res,
+        final_result,
+        last_agent_message,
+        &raw_stdout,
+    )
+}
+
+pub struct CodexAgentService;
+
+impl AiAgentService for CodexAgentService {
+    fn id(&self) -> &'static str {
+        AGENT_ID_CODEX
+    }
+
+    fn run_prompt(
+        &self,
+        req: &AiAgentRunRequest,
+        cancel_flag: &AtomicBool,
+        on_progress: &(dyn Fn(AiAgentProgressEvent) + Send + Sync),
+    ) -> Result<String, String> {
+        let binary = resolve_codex_binary().ok_or_else(|| {
+            "Codex CLI (`codex`) was not found in PATH or standard install directories.".to_string()
+        })?;
+        run_codex_prompt_with_binary(&binary, req, cancel_flag, on_progress)
     }
 }
 
@@ -797,7 +1121,7 @@ mod tests {
     }
 
     #[test]
-    fn resolve_ai_agent_supports_claude_and_antigravity_and_rejects_unknown() {
+    fn resolve_ai_agent_supports_claude_antigravity_and_codex_and_rejects_unknown() {
         assert_eq!(
             resolve_ai_agent(AGENT_ID_CLAUDE).unwrap().id(),
             AGENT_ID_CLAUDE
@@ -806,6 +1130,11 @@ mod tests {
             resolve_ai_agent(AGENT_ID_ANTIGRAVITY).unwrap().id(),
             AGENT_ID_ANTIGRAVITY
         );
+        assert_eq!(
+            resolve_ai_agent(AGENT_ID_CODEX).unwrap().id(),
+            AGENT_ID_CODEX
+        );
+        assert_eq!(resolve_ai_agent("  CODEX ").unwrap().id(), AGENT_ID_CODEX);
         assert!(resolve_ai_agent("unknown-agent").is_err());
     }
 
@@ -1157,5 +1486,274 @@ exec sleep 5
             registry.unregister("req-cancel");
             assert_eq!(res.unwrap_err(), CANCELLED_ERROR);
         }
+    }
+
+    #[test]
+    fn build_codex_prompt_args_sets_exec_json_sandbox_model_and_effort() {
+        let req = AiAgentRunRequest {
+            request_id: "req-codex-1".to_string(),
+            working_dir: "/tmp/repo".to_string(),
+            working_label: "repo".to_string(),
+            prompt: "- Draft an issue".to_string(),
+            model: Some("gpt-5-codex".to_string()),
+            effort: Some("high".to_string()),
+            read_only: true,
+        };
+        assert_eq!(
+            build_codex_prompt_args(&req),
+            vec![
+                "exec",
+                "--json",
+                "--skip-git-repo-check",
+                "-s",
+                "read-only",
+                "--model",
+                "gpt-5-codex",
+                "-c",
+                "model_reasoning_effort=\"high\"",
+                "--",
+                "- Draft an issue",
+            ]
+        );
+
+        let rw_req = AiAgentRunRequest {
+            read_only: false,
+            model: Some("   ".to_string()),
+            effort: None,
+            ..req
+        };
+        assert_eq!(
+            build_codex_prompt_args(&rw_req),
+            vec![
+                "exec",
+                "--json",
+                "--skip-git-repo-check",
+                "--",
+                "- Draft an issue",
+            ]
+        );
+    }
+
+    #[test]
+    fn parse_codex_stream_line_extracts_session_tools_agent_message_and_completion() {
+        let started =
+            r#"{"type":"thread.started","thread_id":"0199a213-81c0-7800-8aa1-bbab2a035a53"}"#;
+        assert_eq!(
+            parse_codex_stream_line(started),
+            ParsedCodexStreamLine {
+                progress: Some((
+                    PROGRESS_KIND_STATUS.to_string(),
+                    "Codex session started".to_string(),
+                )),
+                agent_message: None,
+                final_result: None,
+            }
+        );
+
+        let cmd = r#"{"type":"item.started","item":{"id":"i1","type":"command_execution","command":"git status","status":"in_progress"}}"#;
+        assert_eq!(
+            parse_codex_stream_line(cmd),
+            ParsedCodexStreamLine {
+                progress: Some((
+                    PROGRESS_KIND_TOOL.to_string(),
+                    "Using shell (git status)".to_string(),
+                )),
+                agent_message: None,
+                final_result: None,
+            }
+        );
+
+        let mcp = r#"{"type":"item.started","item":{"id":"i2","type":"mcp_tool_call","server":"github","tool":"get_issue"}}"#;
+        assert_eq!(
+            parse_codex_stream_line(mcp),
+            ParsedCodexStreamLine {
+                progress: Some((
+                    PROGRESS_KIND_TOOL.to_string(),
+                    "Using github/get_issue".to_string(),
+                )),
+                agent_message: None,
+                final_result: None,
+            }
+        );
+
+        let msg = r#"{"type":"item.completed","item":{"id":"i3","type":"agent_message","text":"{\"title\":\"Codex\",\"description\":\"Done\"}"}}"#;
+        assert_eq!(
+            parse_codex_stream_line(msg),
+            ParsedCodexStreamLine {
+                progress: Some((
+                    PROGRESS_KIND_STATUS.to_string(),
+                    PROGRESS_GENERATING_RESPONSE.to_string(),
+                )),
+                agent_message: Some("{\"title\":\"Codex\",\"description\":\"Done\"}".to_string()),
+                final_result: None,
+            }
+        );
+
+        let completed =
+            r#"{"type":"turn.completed","usage":{"input_tokens":100,"output_tokens":20}}"#;
+        assert_eq!(
+            parse_codex_stream_line(completed),
+            ParsedCodexStreamLine {
+                progress: Some((
+                    PROGRESS_KIND_STATUS.to_string(),
+                    PROGRESS_FINISHED_RESPONSE.to_string(),
+                )),
+                agent_message: None,
+                final_result: None,
+            }
+        );
+    }
+
+    #[test]
+    fn parse_codex_stream_line_handles_errors_and_malformed_lines() {
+        let turn_failed = r#"{"type":"turn.failed","error":{"message":"rate limit exceeded"}}"#;
+        assert_eq!(
+            parse_codex_stream_line(turn_failed),
+            ParsedCodexStreamLine {
+                progress: Some((
+                    PROGRESS_KIND_STATUS.to_string(),
+                    PROGRESS_FINISHED_RESPONSE.to_string(),
+                )),
+                agent_message: None,
+                final_result: Some(Err(
+                    "Codex returned an error: rate limit exceeded".to_string()
+                )),
+            }
+        );
+
+        let stream_error = r#"{"type":"error","message":"authentication failed"}"#;
+        assert_eq!(
+            parse_codex_stream_line(stream_error),
+            ParsedCodexStreamLine {
+                progress: None,
+                agent_message: None,
+                final_result: Some(Err(
+                    "Codex returned an error: authentication failed".to_string()
+                )),
+            }
+        );
+
+        let malformed = r#"{"type":"item.completed", invalid json"#;
+        assert_eq!(
+            parse_codex_stream_line(malformed),
+            ParsedCodexStreamLine {
+                progress: None,
+                agent_message: None,
+                final_result: None,
+            }
+        );
+
+        assert_eq!(
+            parse_codex_stream_line("not json at all"),
+            ParsedCodexStreamLine {
+                progress: None,
+                agent_message: None,
+                final_result: None,
+            }
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn codex_streams_last_agent_message_handles_errors_and_cancels() {
+        let dir = tempfile::tempdir().unwrap();
+        let ok_script = write_mock_cli_script(
+            dir.path(),
+            "mock-codex-ok.sh",
+            r#"
+printf '%s\n' '{"type":"thread.started","thread_id":"t1"}'
+printf '%s\n' '{"type":"turn.started"}'
+printf '%s\n' '{"type":"item.started","item":{"id":"i1","type":"command_execution","command":"ls"}}'
+printf '%s\n' '{"type":"item.completed","item":{"id":"i2","type":"agent_message","text":"Checking repo..."}}'
+sleep 0.1
+printf '%s\n' '{"type":"item.completed","item":{"id":"i3","type":"agent_message","text":"{\"title\":\"Codex title\",\"description\":\"Codex body\"}"}}'
+printf '%s\n' '{"type":"turn.completed","usage":{"input_tokens":10,"output_tokens":5}}'
+"#,
+        );
+        let req = sample_run_request(dir.path());
+        let cancel = AtomicBool::new(false);
+        let events = Mutex::new(Vec::new());
+
+        let output = run_codex_prompt_with_binary(&ok_script, &req, &cancel, &|ev| {
+            events.lock().unwrap().push(ev);
+        })
+        .unwrap();
+        assert_eq!(
+            output,
+            r#"{"title":"Codex title","description":"Codex body"}"#
+        );
+        let recorded = events.lock().unwrap();
+        assert!(
+            recorded
+                .iter()
+                .any(|e| e.kind == PROGRESS_KIND_TOOL && e.message == "Using shell (ls)")
+        );
+        assert!(
+            recorded
+                .iter()
+                .any(|e| e.message == PROGRESS_FINISHED_RESPONSE)
+        );
+
+        let empty_script = write_mock_cli_script(
+            dir.path(),
+            "mock-codex-empty.sh",
+            r#"
+printf '%s\n' '{"type":"thread.started","thread_id":"t1"}'
+printf '%s\n' '{"type":"turn.completed"}'
+"#,
+        );
+        let empty_err =
+            run_codex_prompt_with_binary(&empty_script, &req, &cancel, &|_| {}).unwrap_err();
+        assert!(empty_err.contains("unexpected or empty stream response"));
+
+        let failed_script = write_mock_cli_script(
+            dir.path(),
+            "mock-codex-failed.sh",
+            r#"
+printf '%s\n' '{"type":"thread.started","thread_id":"t1"}'
+printf '%s\n' '{"type":"turn.failed","error":{"message":"model unavailable"}}'
+"#,
+        );
+        let failed_err =
+            run_codex_prompt_with_binary(&failed_script, &req, &cancel, &|_| {}).unwrap_err();
+        assert_eq!(failed_err, "Codex returned an error: model unavailable");
+
+        let exit_err_script = write_mock_cli_script(
+            dir.path(),
+            "mock-codex-exit-err.sh",
+            r#"
+echo "bad flag" >&2
+exit 2
+"#,
+        );
+        let exit_err =
+            run_codex_prompt_with_binary(&exit_err_script, &req, &cancel, &|_| {}).unwrap_err();
+        assert!(exit_err.contains("Codex failed: bad flag"));
+
+        let slow_script = write_mock_cli_script(
+            dir.path(),
+            "mock-codex-slow.sh",
+            r#"
+printf '%s\n' '{"type":"thread.started","thread_id":"t1"}'
+exec sleep 5
+"#,
+        );
+        let registry = Arc::new(AiAgentJobRegistry::default());
+        let cancel_flag = registry.register("req-codex-cancel");
+        let reg_for_thread = Arc::clone(&registry);
+        let canceller = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(80));
+            assert!(reg_for_thread.cancel("req-codex-cancel"));
+        });
+        let cancel_req = AiAgentRunRequest {
+            request_id: "req-codex-cancel".to_string(),
+            ..sample_run_request(dir.path())
+        };
+        let cancel_err =
+            run_codex_prompt_with_binary(&slow_script, &cancel_req, &cancel_flag, &|_| {})
+                .unwrap_err();
+        canceller.join().unwrap();
+        registry.unregister("req-codex-cancel");
+        assert_eq!(cancel_err, CANCELLED_ERROR);
     }
 }

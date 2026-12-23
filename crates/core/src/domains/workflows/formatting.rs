@@ -544,7 +544,19 @@ mod tests {
                 interactive: false,
                 prompt: "p".to_string(),
             }),
-            "codex"
+            "Codex"
+        );
+        assert_eq!(
+            format_ai_agent_summary(&AiAgentConfig {
+                agent: "custom-agent".to_string(),
+                model: None,
+                effort: Some("  ".to_string()),
+                permission_mode: "default".to_string(),
+                sandbox: false,
+                interactive: false,
+                prompt: "p".to_string(),
+            }),
+            "custom-agent"
         );
         assert_eq!(
             format_ai_agent_summary(&AiAgentConfig {

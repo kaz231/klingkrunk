@@ -1,5 +1,6 @@
 mod antigravity;
 mod claude;
+mod codex;
 
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -14,9 +15,11 @@ pub use antigravity::{
     resolve_antigravity_binary,
 };
 pub use claude::{ClaudeCodeAgent, resolve_claude_binary};
+pub use codex::{CodexAgent, resolve_codex_binary};
 
 pub const AGENT_ID_CLAUDE: &str = "claude";
 pub const AGENT_ID_ANTIGRAVITY: &str = "antigravity";
+pub const AGENT_ID_CODEX: &str = "codex";
 pub const AGENT_ID_LOCAL: &str = "local";
 
 pub const PERMISSION_MODE_DEFAULT: &str = "default";
@@ -30,15 +33,17 @@ pub const PERMISSION_MODE_SKIP_PERMISSIONS_CLI: &str = "dangerously-skip-permiss
 pub enum CodingAgentId {
     Claude,
     Antigravity,
+    Codex,
 }
 
 impl CodingAgentId {
-    pub const ALL: &'static [Self] = &[Self::Claude, Self::Antigravity];
+    pub const ALL: &'static [Self] = &[Self::Claude, Self::Antigravity, Self::Codex];
 
     pub fn parse(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
             AGENT_ID_CLAUDE => Some(Self::Claude),
             AGENT_ID_ANTIGRAVITY => Some(Self::Antigravity),
+            AGENT_ID_CODEX => Some(Self::Codex),
             _ => None,
         }
     }
@@ -47,6 +52,7 @@ impl CodingAgentId {
         match self {
             Self::Claude => AGENT_ID_CLAUDE,
             Self::Antigravity => AGENT_ID_ANTIGRAVITY,
+            Self::Codex => AGENT_ID_CODEX,
         }
     }
 
@@ -54,6 +60,7 @@ impl CodingAgentId {
         match self {
             Self::Claude => "Claude Code",
             Self::Antigravity => "Antigravity",
+            Self::Codex => "Codex",
         }
     }
 
@@ -61,6 +68,7 @@ impl CodingAgentId {
         match self {
             Self::Claude => "claude",
             Self::Antigravity => "agy",
+            Self::Codex => "codex",
         }
     }
 }
@@ -110,13 +118,18 @@ pub trait CodingAgent: Send + Sync {
 }
 
 pub fn supported_coding_agents() -> Vec<Box<dyn CodingAgent>> {
-    vec![Box::new(ClaudeCodeAgent), Box::new(AntigravityAgent)]
+    vec![
+        Box::new(ClaudeCodeAgent),
+        Box::new(AntigravityAgent),
+        Box::new(CodexAgent),
+    ]
 }
 
 pub fn resolve_coding_agent(agent_id: &str) -> Option<Box<dyn CodingAgent>> {
     match CodingAgentId::parse(agent_id)? {
         CodingAgentId::Claude => Some(Box::new(ClaudeCodeAgent)),
         CodingAgentId::Antigravity => Some(Box::new(AntigravityAgent)),
+        CodingAgentId::Codex => Some(Box::new(CodexAgent)),
     }
 }
 
@@ -188,6 +201,7 @@ mod tests {
             CodingAgentId::parse("  ANTIGRAVITY "),
             Some(CodingAgentId::Antigravity)
         );
+        assert_eq!(CodingAgentId::parse("  CODEX "), Some(CodingAgentId::Codex));
         assert_eq!(CodingAgentId::parse("unknown"), None);
         assert_eq!(format_agent_display_name(AGENT_ID_LOCAL), "Local LLM");
         assert_eq!(format_agent_display_name(AGENT_ID_CLAUDE), "Claude Code");
@@ -195,7 +209,38 @@ mod tests {
             format_agent_display_name(AGENT_ID_ANTIGRAVITY),
             "Antigravity"
         );
+        assert_eq!(format_agent_display_name(AGENT_ID_CODEX), "Codex");
         assert_eq!(format_agent_display_name("custom"), "custom");
+        assert_eq!(
+            CodingAgentId::ALL,
+            &[
+                CodingAgentId::Claude,
+                CodingAgentId::Antigravity,
+                CodingAgentId::Codex
+            ]
+        );
+        assert_eq!(CodingAgentId::Codex.binary_name(), "codex");
+    }
+
+    #[test]
+    fn supported_and_resolved_coding_agents_include_codex() {
+        let supported_ids: Vec<_> = supported_coding_agents()
+            .into_iter()
+            .map(|agent| agent.id())
+            .collect();
+        assert_eq!(
+            supported_ids,
+            vec![
+                CodingAgentId::Claude,
+                CodingAgentId::Antigravity,
+                CodingAgentId::Codex,
+            ]
+        );
+        let resolved = resolve_coding_agent("  CODEX ").unwrap();
+        assert_eq!(resolved.id(), CodingAgentId::Codex);
+        assert_eq!(resolved.display_name(), "Codex");
+        assert_eq!(resolved.binary_name(), "codex");
+        assert!(resolve_coding_agent("unknown").is_none());
     }
 
     #[test]
@@ -209,14 +254,25 @@ mod tests {
                 id: CodingAgentId::Antigravity,
                 path: None,
             }),
+            Box::new(FakeAgent {
+                id: CodingAgentId::Codex,
+                path: Some(PathBuf::from("/opt/homebrew/bin/codex")),
+            }),
         ]);
         assert_eq!(
             detector.detect_available(),
-            vec![DetectedCodingAgent {
-                id: AGENT_ID_CLAUDE.to_string(),
-                name: "Claude Code".to_string(),
-                path: "/usr/local/bin/claude".to_string(),
-            }]
+            vec![
+                DetectedCodingAgent {
+                    id: AGENT_ID_CLAUDE.to_string(),
+                    name: "Claude Code".to_string(),
+                    path: "/usr/local/bin/claude".to_string(),
+                },
+                DetectedCodingAgent {
+                    id: AGENT_ID_CODEX.to_string(),
+                    name: "Codex".to_string(),
+                    path: "/opt/homebrew/bin/codex".to_string(),
+                },
+            ]
         );
     }
 }
