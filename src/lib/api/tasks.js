@@ -58,7 +58,7 @@ import { invoke } from "@tauri-apps/api/core";
  * @property {string} worktreeName
  * @property {string | null} [additionalContext]
  * @property {number | null} [workflowId]
- * @property {boolean} [useOrigin]
+ * @property {string | null} [baseBranch]
  */
 
 /**
@@ -236,7 +236,7 @@ export function createTask(params) {
     worktreeName: params.worktreeName,
     additionalContext: params.additionalContext ?? null,
     workflowId: params.workflowId ?? null,
-    useOrigin: params.useOrigin ?? false,
+    baseBranch: params.baseBranch ?? null,
   });
 }
 
