@@ -5,8 +5,6 @@ import {
   buildCreateTaskWizardSteps,
   formatWorktreePreviewPath,
   getProjectDirName,
-  normalizeOriginSourceBranch,
-  resolveOriginWorktreeOption,
   sanitizeWorktreeDirName,
 } from "./taskPath.js";
 
@@ -104,12 +102,12 @@ describe("taskPath", () => {
         worktreeName: "fix/gh-12",
         additionalContext: "Focus on auth edge cases.\nKeep API stable.",
         workflowId: 3,
-        useOrigin: false,
+        baseBranch: null,
       });
     });
 
-    it("falls back to selectedIssue and normalizes empty/whitespace additionalContext to null", () => {
-      for (const emptyContext of [undefined, null, "", "   \n\t  "]) {
+    it("falls back to selectedIssue and normalizes empty/whitespace additionalContext and baseBranch to null", () => {
+      for (const emptyText of [undefined, null, "", "   \n\t  "]) {
         const payload = buildCreateTaskPayload({
           projectId: 2,
           issueProvider: "jira",
@@ -117,9 +115,9 @@ describe("taskPath", () => {
           selectedIssue: { key: "SF-9", summary: "Jira task" },
           detail: null,
           worktreeName: "SF-9-jira-task",
-          additionalContext: emptyContext,
+          additionalContext: emptyText,
           workflowId: undefined,
-          useOrigin: true,
+          baseBranch: emptyText,
         });
 
         expect(payload).toEqual({
@@ -137,88 +135,18 @@ describe("taskPath", () => {
           worktreeName: "SF-9-jira-task",
           additionalContext: null,
           workflowId: null,
-          useOrigin: true,
+          baseBranch: null,
         });
       }
-    });
-  });
 
-  describe("normalizeOriginSourceBranch and resolveOriginWorktreeOption", () => {
-    it("strips a leading origin/ prefix without duplicating it", () => {
-      expect(normalizeOriginSourceBranch("main")).toBe("main");
-      expect(normalizeOriginSourceBranch("  origin/develop  ")).toBe("develop");
-      expect(normalizeOriginSourceBranch("origin/feat/ui")).toBe("feat/ui");
-      expect(normalizeOriginSourceBranch("origin/")).toBe("");
-      expect(normalizeOriginSourceBranch(null)).toBe("");
-    });
-
-    it("uses workflow base_branch when set, even on detached HEAD", () => {
-      const res = resolveOriginWorktreeOption({
-        workflowBaseBranch: "origin/develop",
-        gitInfo: { is_repo: true, branch: "abc1234", is_detached: true },
-        remoteBranches: ["main", "develop"],
+      const originPayload = buildCreateTaskPayload({
+        projectId: 2,
+        issueProvider: "jira",
+        selectedIssue: { key: "SF-9", summary: "Jira task" },
+        worktreeName: "SF-9-jira-task",
+        baseBranch: "  origin/develop  ",
       });
-
-      expect(res).toEqual({
-        sourceBranch: "develop",
-        targetRef: "origin/develop",
-        available: true,
-        label: "Base worktree on origin/develop",
-        tooltipText: "",
-      });
-    });
-
-    it("falls back to current local branch when workflow base_branch is empty", () => {
-      const res = resolveOriginWorktreeOption({
-        workflowBaseBranch: "   ",
-        gitInfo: { is_repo: true, branch: "main", is_detached: false },
-        remoteBranches: ["main"],
-      });
-
-      expect(res).toEqual({
-        sourceBranch: "main",
-        targetRef: "origin/main",
-        available: true,
-        label: "Base worktree on origin/main",
-        tooltipText: "",
-      });
-    });
-
-    it("disables on detached HEAD when workflow base_branch is empty", () => {
-      const res = resolveOriginWorktreeOption({
-        workflowBaseBranch: null,
-        gitInfo: { is_repo: true, branch: "abc1234", is_detached: true },
-        remoteBranches: ["main"],
-      });
-
-      expect(res.available).toBe(false);
-      expect(res.targetRef).toBeNull();
-      expect(res.label).toBe("Base worktree on origin");
-      expect(res.tooltipText.toLowerCase()).toContain("detached");
-    });
-
-    it("disables when origin/<source_branch> does not exist and reflects fetch errors", () => {
-      const missing = resolveOriginWorktreeOption({
-        workflowBaseBranch: "release/v2",
-        gitInfo: { is_repo: true, branch: "main", is_detached: false },
-        remoteBranches: ["main"],
-      });
-      expect(missing).toEqual({
-        sourceBranch: "release/v2",
-        targetRef: "origin/release/v2",
-        available: false,
-        label: "Base worktree on origin/release/v2",
-        tooltipText: "origin/release/v2 does not exist on origin.",
-      });
-
-      const fetchFailed = resolveOriginWorktreeOption({
-        workflowBaseBranch: null,
-        gitInfo: { is_repo: true, branch: "main", is_detached: false },
-        remoteBranches: [],
-        fetchError: "network timeout",
-      });
-      expect(fetchFailed.available).toBe(false);
-      expect(fetchFailed.tooltipText).toContain("git fetch failed");
+      expect(originPayload.baseBranch).toBe("origin/develop");
     });
   });
 

@@ -4,6 +4,7 @@
   import CreateTaskTaskStep from "./CreateTaskTaskStep.svelte";
   import CreateTaskWorkflowStep from "./CreateTaskWorkflowStep.svelte";
   import MultiStepDialog from "./MultiStepDialog.svelte";
+  import { resolveDefaultBaseBranch } from "./branchSelector.js";
   import {
     DEFAULT_BRANCH_TEMPLATE,
     formatBranchFromTemplate,
@@ -12,6 +13,7 @@
   import { isConnectorConnected } from "./connectors.js";
   import {
     generateAiBranchSlug,
+    loadProjectBranches,
     loadProjectSetup,
     resolveGithubConnectorId,
     resolvePrefillRepoPair,
@@ -23,11 +25,7 @@
     isJiraHosting,
     normalizeIssueSource,
   } from "./issueHosting.js";
-  import {
-    MY_OPEN_JQL,
-    buildCreateTaskWizardSteps,
-    resolveOriginWorktreeOption,
-  } from "./taskPath.js";
+  import { MY_OPEN_JQL, buildCreateTaskWizardSteps } from "./taskPath.js";
 
   let {
     open = false,
@@ -48,11 +46,11 @@
   let workflows = $state([]);
   let loadingWorkflows = $state(false);
   let selectedWorkflowId = $state(null);
-  let projectGitInfo = $state(null);
-  let remoteBranches = $state([]);
-  let checkingOrigin = $state(false);
-  let originFetchError = $state("");
-  let useOrigin = $state(false);
+  let branchOptions = $state([]);
+  let loadingBranches = $state(false);
+  let branchLoadError = $state("");
+  let selectedBaseBranch = $state("");
+  let baseBranchEditedManually = $state(false);
 
   let detectedGithubRepo = $state(null); // [owner, repo] | null
   let selectedGithubConnectorId = $state("");
@@ -78,6 +76,7 @@
 
   let dialogEpoch = 0;
   let projectMetaReqSeq = 0;
+  let branchReqSeq = 0;
   let searchReqSeq = 0;
   let aiTitleReqSeq = 0;
   let wasOpen = false;
@@ -125,15 +124,6 @@
       selectedWorkflow?.branch_template ?? DEFAULT_BRANCH_TEMPLATE,
     ),
   );
-  let originOption = $derived(
-    resolveOriginWorktreeOption({
-      workflowBaseBranch: selectedWorkflow?.base_branch ?? null,
-      gitInfo: projectGitInfo,
-      remoteBranches,
-      checkingOrigin,
-      fetchError: originFetchError,
-    }),
-  );
 
   let steps = $derived(
     buildCreateTaskWizardSteps({
@@ -147,11 +137,12 @@
   function invalidatePendingRequests() {
     dialogEpoch += 1;
     projectMetaReqSeq += 1;
+    branchReqSeq += 1;
     searchReqSeq += 1;
     aiTitleReqSeq += 1;
     loadingWorkflows = false;
+    loadingBranches = false;
     loadingIssues = false;
-    checkingOrigin = false;
     generatingAiTitle = false;
     creating = false;
   }
@@ -174,11 +165,12 @@
   } = {}) {
     workflows = [];
     selectedWorkflowId = null;
-    projectGitInfo = null;
-    remoteBranches = [];
-    checkingOrigin = false;
-    originFetchError = "";
-    useOrigin = false;
+    branchOptions = [];
+    branchReqSeq += 1;
+    loadingBranches = false;
+    branchLoadError = "";
+    selectedBaseBranch = "";
+    baseBranchEditedManually = false;
     detectedGithubRepo = fallbackRepoPair;
     hasLoadedJira = false;
     hasLoadedGithub = false;
@@ -215,11 +207,11 @@
     worktreeName = "";
     additionalContext = "";
     advancedOpen = false;
-    useOrigin = false;
-    projectGitInfo = null;
-    remoteBranches = [];
-    checkingOrigin = false;
-    originFetchError = "";
+    branchOptions = [];
+    loadingBranches = false;
+    branchLoadError = "";
+    selectedBaseBranch = "";
+    baseBranchEditedManually = false;
     branchEditedManually = false;
     lastGeneratedIssueKey = null;
     aiTitleError = "";
@@ -276,7 +268,6 @@
     });
 
     loadingWorkflows = true;
-    checkingOrigin = true;
     loadProjectSetup({
       project,
       isCurrent: () =>
@@ -286,7 +277,6 @@
         const def = list.find((w) => w.is_default);
         selectedWorkflowId = def ? def.id : null;
         branchEditedManually = false;
-        useOrigin = false;
       },
       onRepo: (pair) => {
         detectedGithubRepo = pair ?? fallbackRepoPair;
@@ -297,16 +287,9 @@
         }
       },
       onGitInfo: (info) => {
-        projectGitInfo = info;
-      },
-      onRemoteBranches: (branches) => {
-        remoteBranches = branches;
-      },
-      onOriginFetchError: (err) => {
-        originFetchError = err;
-      },
-      onOriginDone: () => {
-        checkingOrigin = false;
+        if (!baseBranchEditedManually) {
+          selectedBaseBranch = resolveDefaultBaseBranch(info);
+        }
       },
       onDone: () => {
         loadingWorkflows = false;
@@ -318,11 +301,39 @@
     };
   });
 
-  $effect(() => {
-    if (!originOption.available && useOrigin) {
-      useOrigin = false;
+  async function handleOpenBranchSelector() {
+    const project = selectedProject;
+    if (!project) return;
+    const reqSeq = ++branchReqSeq;
+    const epoch = dialogEpoch;
+    const projectId = project.id;
+    loadingBranches = true;
+    branchLoadError = "";
+    try {
+      const { options, error } = await loadProjectBranches(projectId);
+      if (
+        reqSeq !== branchReqSeq ||
+        epoch !== dialogEpoch ||
+        selectedProjectId !== projectId
+      ) {
+        return;
+      }
+      branchOptions = options;
+      branchLoadError = error;
+    } catch (err) {
+      if (
+        reqSeq === branchReqSeq &&
+        epoch === dialogEpoch &&
+        selectedProjectId === projectId
+      ) {
+        branchLoadError = err instanceof Error ? err.message : String(err);
+      }
+    } finally {
+      if (reqSeq === branchReqSeq && epoch === dialogEpoch) {
+        loadingBranches = false;
+      }
     }
-  });
+  }
 
   $effect(() => {
     const project = selectedProject;
@@ -486,7 +497,7 @@
         worktreeName,
         additionalContext,
         workflowId: selectedWorkflowId,
-        useOrigin: originOption.available ? useOrigin : false,
+        baseBranch: selectedBaseBranch || null,
         onDetailCached: (key, detail) => {
           issueDetailCache = { ...issueDetailCache, [key]: detail };
         },
@@ -567,8 +578,10 @@
         {selectedWorkflowId}
         {selectedWorkflow}
         {loadingWorkflows}
-        {originOption}
-        {useOrigin}
+        {branchOptions}
+        {selectedBaseBranch}
+        {loadingBranches}
+        {branchLoadError}
         {worktreeName}
         {additionalContext}
         bind:advancedOpen
@@ -581,10 +594,11 @@
         onSelectWorkflow={(id) => {
           selectedWorkflowId = id;
           branchEditedManually = false;
-          useOrigin = false;
         }}
-        onUseOriginChange={(val) => {
-          useOrigin = Boolean(val) && originOption.available;
+        onOpenBranchSelector={handleOpenBranchSelector}
+        onSelectBaseBranch={(branch) => {
+          selectedBaseBranch = branch;
+          baseBranchEditedManually = true;
         }}
         onWorktreeNameInput={(val) => {
           worktreeName = val;

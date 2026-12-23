@@ -9,9 +9,9 @@
     Button,
     BUTTON_SIZE,
     BUTTON_VARIANT,
-    TOOLTIP_POSITION,
-    Tooltip,
+    SearchableSelect,
   } from "$lib/ui";
+  import { filterBranchOptions } from "./branchSelector.js";
   import { ISSUE_HOSTING } from "./issueHosting.js";
   import {
     ADDITIONAL_CONTEXT_PLACEHOLDER,
@@ -27,14 +27,10 @@
     selectedWorkflowId = null,
     selectedWorkflow = null,
     loadingWorkflows = false,
-    originOption = {
-      sourceBranch: null,
-      targetRef: null,
-      available: false,
-      label: "Base worktree on origin",
-      tooltipText: "",
-    },
-    useOrigin = false,
+    branchOptions = [],
+    selectedBaseBranch = "",
+    loadingBranches = false,
+    branchLoadError = "",
     worktreeName = "",
     additionalContext = "",
     advancedOpen = $bindable(false),
@@ -45,7 +41,8 @@
     createError = "",
     disabled = false,
     onSelectWorkflow,
-    onUseOriginChange,
+    onOpenBranchSelector,
+    onSelectBaseBranch,
     onWorktreeNameInput,
     onAdditionalContextInput,
     onOpenLlmSettings,
@@ -120,9 +117,7 @@
         class="mt-ui-2 flex flex-wrap items-center gap-ui-1-5 text-caption text-text-muted"
       >
         <Badge variant={BADGE_VARIANT.ACCENT} size={BADGE_SIZE.XS}>
-          Worktree{selectedWorkflow.base_branch
-            ? ` (${selectedWorkflow.base_branch})`
-            : ""}
+          Worktree{selectedBaseBranch ? ` (${selectedBaseBranch})` : ""}
         </Badge>
         {#each selectedWorkflow.steps as step (step.id)}
           <span class="text-text-subtle">→</span>
@@ -137,49 +132,48 @@
       </div>
     {/if}
 
-    <div class="mt-ui-2-5">
-      <Tooltip
-        text={originOption.tooltipText}
-        floating
-        position={TOOLTIP_POSITION.BOTTOM}
-        disabled={originOption.available || !originOption.tooltipText}
-        tooltipTestId="task-origin-tooltip"
-        data-testid="task-origin-tooltip-wrapper"
-        class={originOption.available ? "" : "cursor-not-allowed"}
-      >
-        {#snippet children({ tooltipId })}
-          <label
-            class="inline-flex items-center gap-ui-2 text-ui-xs select-none {originOption.available &&
-            !disabled
-              ? 'cursor-pointer text-text-secondary'
-              : 'cursor-not-allowed text-text-subtle'}"
+    <div class="mt-ui-3">
+      <div class="flex items-center justify-between">
+        <label
+          for="task-base-branch"
+          class="block text-ui-xs font-medium text-text-secondary"
+        >
+          Base Branch
+        </label>
+        {#if loadingBranches}
+          <span
+            data-testid="task-base-branch-loading-label"
+            class="text-caption text-text-subtle"
           >
-            <input
-              id="task-use-origin"
-              type="checkbox"
-              checked={useOrigin}
-              disabled={disabled || !originOption.available}
-              aria-describedby={tooltipId}
-              onchange={(e) => onUseOriginChange?.(e.currentTarget.checked)}
-              class="size-3.5 rounded-ui-sm border-border-default bg-surface-canvas text-accent-primary focus:ring-focus-ring disabled:pointer-events-none disabled:opacity-50"
-            />
-            <span>
-              {#if originOption.targetRef}
-                Base worktree on
-                <span
-                  class={originOption.available && !disabled
-                    ? "font-ui-mono text-text-primary"
-                    : "font-ui-mono"}
-                >
-                  {originOption.targetRef}
-                </span>
-              {:else}
-                {originOption.label}
-              {/if}
-            </span>
-          </label>
-        {/snippet}
-      </Tooltip>
+            Loading branches...
+          </span>
+        {/if}
+      </div>
+      <SearchableSelect
+        id="task-base-branch"
+        value={selectedBaseBranch}
+        options={branchOptions}
+        filterOptions={filterBranchOptions}
+        loading={loadingBranches}
+        loadingText="Loading branches..."
+        error={branchLoadError}
+        disabled={disabled || !selectedProject}
+        placeholder="Current HEAD (select branch...)"
+        searchPlaceholder="Filter branches (e.g. main, origin/develop)..."
+        searchLabel="Filter branches"
+        listboxLabel="Base branches"
+        emptyText="No branches available"
+        noMatchesText="No matching branches"
+        triggerTestId="task-base-branch-trigger"
+        panelTestId="task-base-branch-panel"
+        searchInputTestId="task-base-branch-search"
+        loadingTestId="task-base-branch-loading"
+        errorTestId="task-base-branch-error"
+        valueClass="font-ui-mono"
+        class="mt-ui-1-5"
+        onOpen={() => onOpenBranchSelector?.()}
+        onSelect={(val) => onSelectBaseBranch?.(val)}
+      />
     </div>
   </div>
 

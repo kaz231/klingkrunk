@@ -356,12 +356,17 @@ where
         return SpawnSubtaskPrepOutcome::Paused(orchestrator.map(Box::new));
     }
 
+    let origin_base_branch = format!(
+        "origin/{}",
+        source_branch
+            .strip_prefix("origin/")
+            .unwrap_or(&source_branch)
+    );
     let created_task = create_task_core(
         worktrees_root,
         project_path,
         branch_name.clone(),
-        Some(source_branch),
-        true,
+        Some(origin_base_branch),
         |wt_info| {
             let mut conn = db_state.lock("spawn_next_orchestrator_subtask::persist_task")?;
             let current = orchestrators::get_orchestrator(&conn, orchestrator_id)

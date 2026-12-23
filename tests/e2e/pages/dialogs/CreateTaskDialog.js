@@ -49,11 +49,13 @@ export class CreateTaskDialog {
       name: "Create Task",
     });
     this.branchInput = this.root.getByLabel("Branch & Worktree Name");
-    this.originCheckbox = this.root.locator("#task-use-origin");
-    this.originTooltipWrapper = this.root.getByTestId(
-      "task-origin-tooltip-wrapper",
+    this.baseBranchTrigger = this.root.getByTestId("task-base-branch-trigger");
+    this.baseBranchPanel = this.root.getByTestId("task-base-branch-panel");
+    this.baseBranchSearchInput = this.root.getByTestId(
+      "task-base-branch-search",
     );
-    this.originTooltip = this.page.getByTestId("task-origin-tooltip");
+    this.baseBranchLoading = this.root.getByTestId("task-base-branch-loading");
+    this.baseBranchError = this.root.getByTestId("task-base-branch-error");
     this.advancedButton = this.root.getByRole("button", { name: "Advanced" });
     this.additionalContextInput = this.root.getByLabel(/Additional context/i);
     this.worktreePathLabel = this.root.getByText(/Worktree path:/);
@@ -77,6 +79,22 @@ export class CreateTaskDialog {
 
   async selectWorkflow(value) {
     await this.workflowSelect.selectOption(value);
+  }
+
+  baseBranchOption(name) {
+    return this.baseBranchPanel.getByRole("option", { name, exact: true });
+  }
+
+  async openBaseBranchSelector() {
+    await this.baseBranchTrigger.click();
+  }
+
+  async selectBaseBranch(name, filterText = name) {
+    await this.openBaseBranchSelector();
+    if (filterText) {
+      await this.baseBranchSearchInput.fill(filterText);
+    }
+    await this.baseBranchOption(name).click();
   }
 
   async searchJira(query) {

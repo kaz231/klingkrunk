@@ -60,7 +60,7 @@ describe("src/lib/api/ command wrappers", () => {
     worktreeName: "gh-12-fix-bug",
     additionalContext: "Check OAuth timeout",
     workflowId: 3,
-    useOrigin: false,
+    baseBranch: null,
   };
 
   const workflowSteps = [{ step_type: "script", command: "pnpm test" }];
@@ -263,20 +263,20 @@ describe("src/lib/api/ command wrappers", () => {
         tasksApi.createTask({
           ...createTaskPayload,
           additionalContext: undefined,
-          useOrigin: undefined,
+          baseBranch: undefined,
         }),
       "create_task",
-      { ...createTaskPayload, additionalContext: null, useOrigin: false },
+      { ...createTaskPayload, additionalContext: null, baseBranch: null },
     ],
     [
-      "createTask (useOrigin true)",
+      "createTask (with baseBranch)",
       () =>
         tasksApi.createTask({
           ...createTaskPayload,
-          useOrigin: true,
+          baseBranch: "origin/develop",
         }),
       "create_task",
-      { ...createTaskPayload, useOrigin: true },
+      { ...createTaskPayload, baseBranch: "origin/develop" },
     ],
     [
       "deleteTask",

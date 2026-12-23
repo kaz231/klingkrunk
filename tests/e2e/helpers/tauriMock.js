@@ -1483,30 +1483,40 @@ function tauriMockInitScript(initialSeed) {
         }
       }
 
-      if (args?.useOrigin) {
-        const rawBase =
-          typeof workflow?.base_branch === "string"
-            ? workflow.base_branch.trim()
-            : "";
-        let sourceBranch;
-        if (rawBase) {
-          sourceBranch = rawBase.startsWith("origin/")
-            ? rawBase.slice("origin/".length).trim()
-            : rawBase;
-        } else {
-          const gitInfo = state.gitInfoByPath[project.path];
-          if (!gitInfo?.is_repo || gitInfo?.is_detached || !gitInfo?.branch) {
+      const rawBaseBranch =
+        typeof args?.baseBranch === "string" ? args.baseBranch.trim() : "";
+      if (rawBaseBranch) {
+        if (rawBaseBranch.startsWith("origin/")) {
+          const remoteName = rawBaseBranch.slice("origin/".length).trim();
+          if (!remoteName) {
+            throw new Error("Base branch 'origin/' is missing a branch name");
+          }
+          if (/^[-./]|[\s~^:?*[\\]|\.\./.test(remoteName)) {
+            throw new Error("Invalid git branch name");
+          }
+          const remoteBranches =
+            state.remoteBranchesByProject[project.id] ?? [];
+          if (!remoteBranches.includes(remoteName)) {
             throw new Error(
-              "Cannot base worktree on origin when HEAD is detached and no base branch is configured",
+              `Remote branch 'origin/${remoteName}' does not exist`,
             );
           }
-          sourceBranch = gitInfo.branch.trim();
-        }
-        const remoteBranches = state.remoteBranchesByProject[project.id] ?? [];
-        if (!sourceBranch || !remoteBranches.includes(sourceBranch)) {
-          throw new Error(
-            `Remote branch 'origin/${sourceBranch}' does not exist`,
-          );
+        } else {
+          if (/^[-./]|[\s~^:?*[\\]|\.\./.test(rawBaseBranch)) {
+            throw new Error("Invalid git branch name");
+          }
+          const localBranches = Array.isArray(
+            state.localBranchesByProject[project.id],
+          )
+            ? state.localBranchesByProject[project.id]
+            : state.gitInfoByPath[project.path]?.is_repo &&
+                state.gitInfoByPath[project.path]?.branch &&
+                !state.gitInfoByPath[project.path]?.is_detached
+              ? [state.gitInfoByPath[project.path].branch]
+              : [];
+          if (!localBranches.includes(rawBaseBranch)) {
+            throw new Error(`Local branch '${rawBaseBranch}' does not exist`);
+          }
         }
       }
 
