@@ -27,9 +27,10 @@
     BUTTON_VARIANT,
     Button,
     ClaudeIcon,
+    CodexIcon,
   } from "$lib/ui";
   import { formatStepRunId } from "../stores/approvalsStore.svelte.js";
-  import { isAntigravityAgent } from "../codingAgents.js";
+  import { CODING_AGENT } from "../codingAgents.js";
   import {
     formatDuration,
     formatExactDate,
@@ -58,6 +59,12 @@
   } from "./timelineNodeSelection.js";
   import TimelinePrSummary from "./TimelinePrSummary.svelte";
 
+  const RESUME_AGENT_ICONS = Object.freeze({
+    [CODING_AGENT.CLAUDE]: ClaudeIcon,
+    [CODING_AGENT.ANTIGRAVITY]: AntigravityIcon,
+    [CODING_AGENT.CODEX]: CodexIcon,
+  });
+
   let { data } = $props();
 
   const ctx = getTimelineFlowContext();
@@ -68,7 +75,7 @@
     getResumeSessionMeta(step, stepTelemetry?.claude_session_id),
   );
   let ResumeAgentIcon = $derived(
-    isAntigravityAgent(resumeMeta.agent) ? AntigravityIcon : ClaudeIcon,
+    RESUME_AGENT_ICONS[resumeMeta.agent] ?? ClaudeIcon,
   );
   let isSelected = $derived(ctx.selectedStepKey === step?.step_key);
   let isPrStep = $derived(step?.step_type === STEP_TYPE_CREATE_PR);

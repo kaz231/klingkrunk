@@ -9,6 +9,7 @@ pub const EVENT_APPROVAL_RESOLVED: &str = "agent://approval-resolved";
 
 pub const APPROVAL_AGENT_CLAUDE: &str = "claude";
 pub const APPROVAL_AGENT_AGY: &str = "agy";
+pub const APPROVAL_AGENT_CODEX: &str = "codex";
 
 pub const DEFAULT_SOCKET_APP_NAME: &str = "klingkrunk";
 pub const DEFAULT_APPROVAL_TIMEOUT_SECS: u64 = 300;

@@ -1,5 +1,6 @@
 use super::protocol::{
-    APPROVAL_AGENT_AGY, APPROVAL_AGENT_CLAUDE, ApprovalDecision, MAX_PREVIEW_CHARS,
+    APPROVAL_AGENT_AGY, APPROVAL_AGENT_CLAUDE, APPROVAL_AGENT_CODEX, ApprovalDecision,
+    MAX_PREVIEW_CHARS,
 };
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -11,6 +12,7 @@ const ASK_USER_TOOLS: &[&str] = &["askuserquestion", "ask_question"];
 pub enum HookAgent {
     Claude,
     Agy,
+    Codex,
 }
 
 impl HookAgent {
@@ -18,6 +20,7 @@ impl HookAgent {
         match raw.trim().to_ascii_lowercase().as_str() {
             APPROVAL_AGENT_CLAUDE => Some(Self::Claude),
             APPROVAL_AGENT_AGY | "antigravity" => Some(Self::Agy),
+            APPROVAL_AGENT_CODEX => Some(Self::Codex),
             _ => None,
         }
     }
@@ -26,6 +29,7 @@ impl HookAgent {
         match self {
             Self::Claude => APPROVAL_AGENT_CLAUDE,
             Self::Agy => APPROVAL_AGENT_AGY,
+            Self::Codex => APPROVAL_AGENT_CODEX,
         }
     }
 }
@@ -246,7 +250,7 @@ pub fn looks_like_approval_or_question_stop(message: &str) -> bool {
     APPROVAL_PHRASES.iter().any(|phrase| lower.contains(phrase))
 }
 
-/// Normalizes a `Stop` or `PreToolUse` JSON payload from `claude` or `agy` stdin.
+/// Normalizes a `Stop` or `PreToolUse` JSON payload from `claude`, `agy`, or `codex` stdin.
 ///
 /// There is no app-level guardrail policy:
 /// - `PreToolUse` only wakes the broker for ask-user tools (`AskUserQuestion`, `ask_question`).
@@ -343,8 +347,8 @@ pub fn normalize_hook_stdin(
 
 /// Formats the required stdout JSON schema and exit code for the given agent, event, and verdict.
 ///
-/// Both Claude Code and Antigravity (`agy`) exit with code `0` so structured verdicts
-/// with feedback are not treated as hook crashes.
+/// All supported agents exit with code `0` so structured verdicts with feedback
+/// are not treated as hook crashes.
 pub fn format_hook_output(
     agent: HookAgent,
     event: HookEvent,
@@ -358,13 +362,13 @@ pub fn format_hook_output(
         HookEvent::PreToolUse => {
             let reason_text = trimmed_feedback.unwrap_or(default_reason);
             match (agent, decision) {
-                (HookAgent::Claude, ApprovalDecision::Allow) => json!({
+                (HookAgent::Claude | HookAgent::Codex, ApprovalDecision::Allow) => json!({
                     "hookSpecificOutput": {
                         "hookEventName": "PreToolUse",
                         "permissionDecision": "allow"
                     }
                 }),
-                (HookAgent::Claude, ApprovalDecision::Deny) => json!({
+                (HookAgent::Claude | HookAgent::Codex, ApprovalDecision::Deny) => json!({
                     "hookSpecificOutput": {
                         "hookEventName": "PreToolUse",
                         "permissionDecision": "deny",
@@ -501,5 +505,63 @@ mod tests {
             "",
         );
         assert_eq!(deny_plain.stdout_json, "{}");
+    }
+
+    #[test]
+    fn codex_hook_agent_parses_normalizes_and_formats_outputs() {
+        assert_eq!(HookAgent::parse("codex"), Some(HookAgent::Codex));
+        assert_eq!(HookAgent::parse("  CODEX "), Some(HookAgent::Codex));
+        assert_eq!(HookAgent::Codex.as_str(), APPROVAL_AGENT_CODEX);
+
+        let stop_json = r#"{
+            "hook_event_name": "Stop",
+            "last_assistant_message": "Needs confirmation before continuing?"
+        }"#;
+        let stop_trigger = normalize_hook_stdin(HookAgent::Codex, None, stop_json).unwrap();
+        assert_eq!(stop_trigger.agent, HookAgent::Codex);
+        assert_eq!(stop_trigger.event, HookEvent::Stop);
+        assert!(stop_trigger.requires_approval);
+
+        let pre_allow = format_hook_output(
+            HookAgent::Codex,
+            HookEvent::PreToolUse,
+            ApprovalDecision::Allow,
+            None,
+            "",
+        );
+        let allow_val: Value = serde_json::from_str(&pre_allow.stdout_json).unwrap();
+        assert_eq!(
+            allow_val["hookSpecificOutput"]["hookEventName"],
+            "PreToolUse"
+        );
+        assert_eq!(
+            allow_val["hookSpecificOutput"]["permissionDecision"],
+            "allow"
+        );
+        assert_eq!(pre_allow.exit_code, 0);
+
+        let pre_deny = format_hook_output(
+            HookAgent::Codex,
+            HookEvent::PreToolUse,
+            ApprovalDecision::Deny,
+            Some("Use a different approach"),
+            "Denied",
+        );
+        let deny_val: Value = serde_json::from_str(&pre_deny.stdout_json).unwrap();
+        assert_eq!(deny_val["hookSpecificOutput"]["permissionDecision"], "deny");
+        assert_eq!(
+            deny_val["hookSpecificOutput"]["permissionDecisionReason"],
+            "Use a different approach"
+        );
+
+        let stop_allow = format_hook_output(
+            HookAgent::Codex,
+            HookEvent::Stop,
+            ApprovalDecision::Allow,
+            None,
+            "",
+        );
+        let stop_val: Value = serde_json::from_str(&stop_allow.stdout_json).unwrap();
+        assert_eq!(stop_val["decision"], "block");
     }
 }

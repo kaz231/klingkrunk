@@ -123,4 +123,31 @@ describe("AgentApprovalDialog", () => {
       feedback: "Skip schema migration and document it instead",
     });
   });
+
+  it("displays Codex agent label when approval agent is codex", async () => {
+    const onResolve = vi.fn();
+    const { getByTestId } = render(AgentApprovalDialog, {
+      props: {
+        open: true,
+        approval: {
+          ...SAMPLE_APPROVAL,
+          requestId: "req-codex-1",
+          agent: "codex",
+          toolName: APPROVAL_TOOL.EXIT_ENVELOPE,
+          target: "Implement with Codex",
+          preview: "Approve schema change?",
+        },
+        onResolve,
+      },
+    });
+
+    expect(getByTestId("approval-dialog-agent").textContent).toContain("Codex");
+
+    await fireEvent.click(getByTestId("approval-approve-btn"));
+    expect(onResolve).toHaveBeenCalledWith({
+      requestId: "req-codex-1",
+      decision: APPROVAL_DECISION.ALLOW,
+      feedback: null,
+    });
+  });
 });

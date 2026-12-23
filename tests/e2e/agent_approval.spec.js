@@ -87,6 +87,36 @@ test.describe("Agent PreToolUse Approval Flow", () => {
       decision: "deny",
       feedback: "Rename the table instead of dropping it",
     });
+
+    // Trigger a third approval for codex and approve it
+    const thirdApproval = {
+      requestId: "req-e2e-3",
+      runId: `${taskId}:workflow_step_1`,
+      agent: "codex",
+      toolName: "Agent Approval",
+      target: "Implement ticket",
+      preview: "Approve modifying Cargo.toml?",
+      reason: "Paused at AGENTS.md stop condition",
+    };
+
+    await app.emitEvent("agent://approval-required", thirdApproval);
+    await expect(notice).toBeVisible();
+    await app.timeline.openApprovalDialog("Implement ticket");
+
+    await expect(dialog.root).toBeVisible();
+    await expect(dialog.agentBadge).toContainText("Codex");
+
+    await dialog.approve();
+    await expect(dialog.root).not.toBeVisible();
+    await expect(notice).not.toBeVisible();
+
+    const finalCalls = await app.getCalls("resolve_approval");
+    expect(finalCalls).toHaveLength(3);
+    expect(finalCalls[2].args).toEqual({
+      requestId: "req-e2e-3",
+      decision: "allow",
+      feedback: null,
+    });
   });
 
   test("handles JSON exit envelope approval request, approval continuation, and custom prompt", async ({

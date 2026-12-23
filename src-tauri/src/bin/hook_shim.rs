@@ -15,16 +15,20 @@ fn parse_cli_args(args: &[String]) -> Result<(HookAgent, Option<HookEvent>), Str
     while let Some(arg) = iter.next() {
         if arg == "--agent" {
             let value = iter.next().ok_or_else(|| {
-                "Missing value after --agent (expected `claude` or `agy`)".to_string()
+                "Missing value after --agent (expected `claude`, `agy`, or `codex`)".to_string()
             })?;
             agent = Some(HookAgent::parse(value).ok_or_else(|| {
-                format!("Unsupported --agent value `{value}` (expected `claude` or `agy`)")
+                format!(
+                    "Unsupported --agent value `{value}` (expected `claude`, `agy`, or `codex`)"
+                )
             })?);
             continue;
         }
         if let Some(value) = arg.strip_prefix("--agent=") {
             agent = Some(HookAgent::parse(value).ok_or_else(|| {
-                format!("Unsupported --agent value `{value}` (expected `claude` or `agy`)")
+                format!(
+                    "Unsupported --agent value `{value}` (expected `claude`, `agy`, or `codex`)"
+                )
             })?);
             continue;
         }
@@ -44,8 +48,8 @@ fn parse_cli_args(args: &[String]) -> Result<(HookAgent, Option<HookEvent>), Str
         }
     }
 
-    let agent =
-        agent.ok_or_else(|| "Missing required `--agent <claude|agy>` argument".to_string())?;
+    let agent = agent
+        .ok_or_else(|| "Missing required `--agent <claude|agy|codex>` argument".to_string())?;
     Ok((agent, event))
 }
 

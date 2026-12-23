@@ -398,6 +398,16 @@ describe("timeline", () => {
         config_json: JSON.stringify({ agent: " antigravity " }),
       }),
     ).toBe(CODING_AGENT.ANTIGRAVITY);
+    expect(
+      resolveStepAgent({
+        config_json: JSON.stringify({ agent: "codex" }),
+      }),
+    ).toBe(CODING_AGENT.CODEX);
+    expect(
+      resolveStepAgent({
+        config_json: JSON.stringify({ agent: " codex " }),
+      }),
+    ).toBe(CODING_AGENT.CODEX);
 
     expect(getResumeSessionMeta(null, "sess-1")).toEqual({
       agent: CODING_AGENT.CLAUDE,
@@ -414,11 +424,27 @@ describe("timeline", () => {
       label: "Antigravity Session",
       tooltip: "Resume Antigravity session (conv-9)",
     });
+    expect(
+      getResumeSessionMeta(
+        { config_json: JSON.stringify({ agent: "codex" }) },
+        "thr-7",
+      ),
+    ).toEqual({
+      agent: CODING_AGENT.CODEX,
+      label: "Codex Session",
+      tooltip: "Resume Codex session (thr-7)",
+    });
 
     expect(buildResumeSessionLaunch(null, null)).toBeNull();
     expect(
       buildResumeSessionLaunch(
         { config_json: JSON.stringify({ agent: "antigravity" }) },
+        { claude_session_id: "   " },
+      ),
+    ).toBeNull();
+    expect(
+      buildResumeSessionLaunch(
+        { config_json: JSON.stringify({ agent: "codex" }) },
         { claude_session_id: "   " },
       ),
     ).toBeNull();
@@ -430,6 +456,15 @@ describe("timeline", () => {
     ).toEqual({
       title: "Antigravity Session",
       initialCommand: "agy --conversation 'conv'\\''123'",
+    });
+    expect(
+      buildResumeSessionLaunch(
+        { config_json: JSON.stringify({ agent: "codex" }) },
+        { claude_session_id: "thr'789" },
+      ),
+    ).toEqual({
+      title: "Codex Session",
+      initialCommand: "codex resume 'thr'\\''789'",
     });
     expect(
       buildResumeSessionLaunch(null, { claude_session_id: "sess'456" }),

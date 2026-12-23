@@ -20,6 +20,7 @@
   const AGENT_LABELS = Object.freeze({
     [APPROVAL_AGENT.CLAUDE]: "Claude Code",
     [APPROVAL_AGENT.AGY]: "Antigravity (agy)",
+    [APPROVAL_AGENT.CODEX]: "Codex",
   });
 
   let {

@@ -1,5 +1,9 @@
 // @ts-check
-import { CODING_AGENT, isAntigravityAgent } from "./codingAgents.js";
+import {
+  CODING_AGENT,
+  isAntigravityAgent,
+  isCodexAgent,
+} from "./codingAgents.js";
 import { formatDuration, parseTimestampMs } from "./date.js";
 import { isRetryableFailureStatus, STEP_STATUS } from "./stepStatus.js";
 
@@ -1239,6 +1243,11 @@ const RESUME_SESSION_SPEC = Object.freeze({
     tooltipPrefix: "Resume Antigravity session",
     commandPrefix: "agy --conversation",
   }),
+  [CODING_AGENT.CODEX]: Object.freeze({
+    label: "Codex Session",
+    tooltipPrefix: "Resume Codex session",
+    commandPrefix: "codex resume",
+  }),
 });
 
 /** @typedef {keyof typeof RESUME_SESSION_SPEC} ResumableCodingAgent */
@@ -1258,9 +1267,9 @@ export function resolveStepAgent(step) {
       return CODING_AGENT.CLAUDE;
     }
     const agent = typeof parsed.agent === "string" ? parsed.agent.trim() : "";
-    return isAntigravityAgent(agent)
-      ? CODING_AGENT.ANTIGRAVITY
-      : CODING_AGENT.CLAUDE;
+    if (isAntigravityAgent(agent)) return CODING_AGENT.ANTIGRAVITY;
+    if (isCodexAgent(agent)) return CODING_AGENT.CODEX;
+    return CODING_AGENT.CLAUDE;
   } catch {
     return CODING_AGENT.CLAUDE;
   }

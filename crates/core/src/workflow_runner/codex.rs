@@ -4,10 +4,11 @@ use super::exit_envelope::{
     AgentTurnOutput, append_exit_envelope_instruction, run_agent_session_loop, stream_agent_command,
 };
 use crate::domains::agents::{
-    AGENT_ID_CODEX, CodexJsonlEvent, CodexReasoningEffort, CodexSandboxMode, CodexStreamToolKind,
-    CodingAgentId, PERMISSION_MODE_ACCEPT_EDITS, PERMISSION_MODE_ACCEPT_EDITS_CLI,
-    PERMISSION_MODE_BYPASS, PERMISSION_MODE_PLAN, PERMISSION_MODE_SKIP_PERMISSIONS_CLI,
-    augmented_path_env, parse_codex_jsonl_line, resolve_codex_binary,
+    APPROVAL_AGENT_CODEX, CodexJsonlEvent, CodexReasoningEffort, CodexSandboxMode,
+    CodexStreamToolKind, CodingAgentId, PERMISSION_MODE_ACCEPT_EDITS,
+    PERMISSION_MODE_ACCEPT_EDITS_CLI, PERMISSION_MODE_BYPASS, PERMISSION_MODE_PLAN,
+    PERMISSION_MODE_SKIP_PERMISSIONS_CLI, augmented_path_env, build_approval_env_vars,
+    parse_codex_jsonl_line, resolve_codex_binary, write_codex_workspace_configs,
 };
 use crate::domains::workflows as workflow_spec;
 use crate::text::trim_non_empty;
@@ -331,6 +332,7 @@ fn run_codex_headless_turn(
     config: &workflow_spec::AiAgentConfig,
     binary: &Path,
     path_env: &str,
+    approval_vars: &[(&'static str, String)],
     prompt: &str,
     session_id: Option<&str>,
     is_followup: bool,
@@ -341,6 +343,7 @@ fn run_codex_headless_turn(
         .args(&args)
         .current_dir(worktree_path)
         .env("PATH", path_env)
+        .envs(approval_vars.iter().map(|(k, v)| (*k, v.as_str())))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -418,10 +421,17 @@ pub fn run_codex_step_with_binary(
     binary: &Path,
 ) -> bool {
     let path_env = augmented_path_env(binary);
+    let approval_env = runner.hooks.approval_hook_env();
+    let _ = write_codex_workspace_configs(
+        Path::new(worktree_path),
+        approval_env.hook_shim_path.as_deref(),
+    );
+    let approval_vars = build_approval_env_vars(task_id, &item.step_key, &approval_env);
 
     if config.interactive {
         let args = build_codex_args(config, false);
-        let extra_env = [("PATH", path_env)];
+        let mut extra_env = vec![("PATH", path_env)];
+        extra_env.extend(approval_vars);
         return run_interactive_agent_pty(
             runner,
             task_id,
@@ -438,7 +448,7 @@ pub fn run_codex_step_with_binary(
         runner,
         task_id,
         item,
-        AGENT_ID_CODEX,
+        APPROVAL_AGENT_CODEX,
         &config.prompt,
         |prompt, session_id, is_followup| {
             run_codex_headless_turn(
@@ -449,6 +459,7 @@ pub fn run_codex_step_with_binary(
                 config,
                 binary,
                 &path_env,
+                &approval_vars,
                 prompt,
                 session_id,
                 is_followup,
