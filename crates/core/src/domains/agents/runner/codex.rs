@@ -1,111 +1,39 @@
 use super::{
     AiAgentRunRequest, CliPromptRunner, FallbackTextUpdate, PROGRESS_FINISHED_RESPONSE,
     PROGRESS_GENERATING_RESPONSE, PROGRESS_KIND_STATUS, PROGRESS_KIND_TOOL, ParsedStreamLine,
-    parse_json_stream_envelope,
 };
-use crate::domains::agents::coding_agents::{CodingAgentId, resolve_codex_binary};
+use crate::domains::agents::coding_agents::{
+    CodexJsonlEvent, CodexReasoningEffort, CodexSandboxMode, CodexStreamToolKind, CodingAgentId,
+    parse_codex_jsonl_line, resolve_codex_binary,
+};
 use crate::text::{trim_non_empty, truncate_preview};
-use serde::Deserialize;
 use std::path::PathBuf;
 
-const CODEX_READ_ONLY_SANDBOX: &str = "read-only";
-
-#[derive(Debug, Deserialize)]
-struct CodexStreamEnvelope {
-    #[serde(rename = "type", default)]
-    event_type: String,
-    #[serde(default)]
-    item: Option<CodexThreadItem>,
-    #[serde(default)]
-    error: Option<CodexErrorPayload>,
-    #[serde(default)]
-    message: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(untagged)]
-enum CodexErrorPayload {
-    Object {
-        #[serde(default)]
-        message: Option<String>,
-    },
-    Text(String),
-}
-
-impl CodexErrorPayload {
-    fn message(&self) -> Option<String> {
-        match self {
-            Self::Object { message } => trim_non_empty(message.as_deref()),
-            Self::Text(text) => trim_non_empty(Some(text)),
-        }
-    }
-}
-
-#[derive(Debug, Deserialize)]
-struct CodexThreadItem {
-    #[serde(rename = "type", default)]
-    item_type: String,
-    #[serde(default)]
-    text: Option<String>,
-    #[serde(default)]
-    command: Option<String>,
-    #[serde(default, alias = "tool_name")]
-    tool: Option<String>,
-    #[serde(default, alias = "server_name")]
-    server: Option<String>,
-    #[serde(default)]
-    query: Option<String>,
-    #[serde(default)]
-    message: Option<String>,
-}
-
-fn format_codex_item_started_progress(item: &CodexThreadItem) -> Option<(String, String)> {
-    match item.item_type.as_str() {
-        "command_execution" => {
-            let detail = trim_non_empty(item.command.as_deref())
-                .map(|cmd| format!(" ({})", truncate_preview(&cmd, 80)))
+fn format_codex_tool_progress(tool: CodexStreamToolKind) -> (String, String) {
+    let message = match tool {
+        CodexStreamToolKind::Shell(cmd) => {
+            let detail = cmd
+                .map(|c| format!(" ({})", truncate_preview(&c, 80)))
                 .unwrap_or_default();
-            Some((
-                PROGRESS_KIND_TOOL.to_string(),
-                format!("Using shell{detail}"),
-            ))
+            format!("Using shell{detail}")
         }
-        "mcp_tool_call" => {
-            let label = match (
-                trim_non_empty(item.server.as_deref()),
-                trim_non_empty(item.tool.as_deref()),
-            ) {
-                (Some(server), Some(tool)) => format!("{server}/{tool}"),
-                (None, Some(tool)) => tool,
-                (Some(server), None) => server,
-                (None, None) => "mcp_tool".to_string(),
-            };
-            Some((PROGRESS_KIND_TOOL.to_string(), format!("Using {label}")))
-        }
-        "file_change" => Some((PROGRESS_KIND_TOOL.to_string(), "Editing files".to_string())),
-        "web_search" => {
-            let detail = trim_non_empty(item.query.as_deref())
+        CodexStreamToolKind::McpTool(label) => format!("Using {label}"),
+        CodexStreamToolKind::FileChange => "Editing files".to_string(),
+        CodexStreamToolKind::WebSearch(query) => {
+            let detail = query
                 .map(|q| format!(" ({})", truncate_preview(&q, 80)))
                 .unwrap_or_default();
-            Some((
-                PROGRESS_KIND_TOOL.to_string(),
-                format!("Searching web{detail}"),
-            ))
+            format!("Searching web{detail}")
         }
-        _ => None,
-    }
+    };
+    (PROGRESS_KIND_TOOL.to_string(), message)
 }
 
 /// Parses one JSONL line of Codex CLI (`codex exec --json`) stdout.
 fn parse_codex_stream_line(line: &str) -> ParsedStreamLine {
-    let Some(envelope) =
-        parse_json_stream_envelope::<CodexStreamEnvelope>(CodingAgentId::Codex.as_str(), line)
-    else {
-        return ParsedStreamLine::empty();
-    };
-
-    match envelope.event_type.as_str() {
-        "thread.started" => ParsedStreamLine {
+    match parse_codex_jsonl_line(line) {
+        CodexJsonlEvent::NonJson | CodexJsonlEvent::Ignored => ParsedStreamLine::empty(),
+        CodexJsonlEvent::ThreadStarted { .. } => ParsedStreamLine {
             progress: Some((
                 PROGRESS_KIND_STATUS.to_string(),
                 "Codex session started".to_string(),
@@ -113,43 +41,25 @@ fn parse_codex_stream_line(line: &str) -> ParsedStreamLine {
             fallback_text: None,
             final_result: None,
         },
-        "item.started" => ParsedStreamLine {
-            progress: envelope
-                .item
-                .as_ref()
-                .and_then(format_codex_item_started_progress),
+        CodexJsonlEvent::ItemStarted { tool } => ParsedStreamLine {
+            progress: tool.map(format_codex_tool_progress),
             fallback_text: None,
             final_result: None,
         },
-        "item.completed" => {
-            let Some(item) = envelope.item else {
-                return ParsedStreamLine::empty();
-            };
-            match item.item_type.as_str() {
-                "agent_message" => {
-                    let message = trim_non_empty(item.text.as_deref());
-                    let progress = message.as_ref().map(|_| {
-                        (
-                            PROGRESS_KIND_STATUS.to_string(),
-                            PROGRESS_GENERATING_RESPONSE.to_string(),
-                        )
-                    });
-                    ParsedStreamLine {
-                        progress,
-                        fallback_text: message.map(FallbackTextUpdate::Replace),
-                        final_result: None,
-                    }
-                }
-                "error" => ParsedStreamLine {
-                    progress: trim_non_empty(item.message.as_deref())
-                        .map(|msg| (PROGRESS_KIND_STATUS.to_string(), msg)),
-                    fallback_text: None,
-                    final_result: None,
-                },
-                _ => ParsedStreamLine::empty(),
-            }
-        }
-        "turn.completed" => ParsedStreamLine {
+        CodexJsonlEvent::AgentMessage { text } => ParsedStreamLine {
+            progress: Some((
+                PROGRESS_KIND_STATUS.to_string(),
+                PROGRESS_GENERATING_RESPONSE.to_string(),
+            )),
+            fallback_text: Some(FallbackTextUpdate::Replace(text)),
+            final_result: None,
+        },
+        CodexJsonlEvent::ItemError { message } => ParsedStreamLine {
+            progress: Some((PROGRESS_KIND_STATUS.to_string(), message)),
+            fallback_text: None,
+            final_result: None,
+        },
+        CodexJsonlEvent::TurnCompleted => ParsedStreamLine {
             progress: Some((
                 PROGRESS_KIND_STATUS.to_string(),
                 PROGRESS_FINISHED_RESPONSE.to_string(),
@@ -157,33 +67,19 @@ fn parse_codex_stream_line(line: &str) -> ParsedStreamLine {
             fallback_text: None,
             final_result: None,
         },
-        "turn.failed" => {
-            let detail = envelope
-                .error
-                .as_ref()
-                .and_then(CodexErrorPayload::message)
-                .or_else(|| trim_non_empty(envelope.message.as_deref()))
-                .unwrap_or_else(|| "unknown error".to_string());
-            ParsedStreamLine {
-                progress: Some((
+        CodexJsonlEvent::Error {
+            message,
+            is_turn_failed,
+        } => ParsedStreamLine {
+            progress: is_turn_failed.then(|| {
+                (
                     PROGRESS_KIND_STATUS.to_string(),
                     PROGRESS_FINISHED_RESPONSE.to_string(),
-                )),
-                fallback_text: None,
-                final_result: Some(Err(format!("Codex returned an error: {detail}"))),
-            }
-        }
-        "error" => {
-            let detail = trim_non_empty(envelope.message.as_deref())
-                .or_else(|| envelope.error.as_ref().and_then(CodexErrorPayload::message))
-                .unwrap_or_else(|| "unknown error".to_string());
-            ParsedStreamLine {
-                progress: None,
-                fallback_text: None,
-                final_result: Some(Err(format!("Codex returned an error: {detail}"))),
-            }
-        }
-        _ => ParsedStreamLine::empty(),
+                )
+            }),
+            fallback_text: None,
+            final_result: Some(Err(format!("Codex returned an error: {message}"))),
+        },
     }
 }
 
@@ -195,16 +91,21 @@ fn build_codex_prompt_args(req: &AiAgentRunRequest) -> Vec<String> {
     ];
     if req.read_only {
         args.push("-s".to_string());
-        args.push(CODEX_READ_ONLY_SANDBOX.to_string());
+        args.push(CodexSandboxMode::ReadOnly.as_str().to_string());
     }
     if let Some(model) = trim_non_empty(req.model.as_deref()) {
         args.push("--model".to_string());
         args.push(model);
     }
     if let Some(effort) = trim_non_empty(req.effort.as_deref()) {
-        let toml_value = serde_json::to_string(&effort).unwrap_or(effort);
+        let config_arg = CodexReasoningEffort::parse(&effort)
+            .map(CodexReasoningEffort::to_config_override)
+            .unwrap_or_else(|| {
+                let toml_value = serde_json::to_string(&effort).unwrap_or(effort);
+                format!("model_reasoning_effort={toml_value}")
+            });
         args.push("-c".to_string());
-        args.push(format!("model_reasoning_effort={toml_value}"));
+        args.push(config_arg);
     }
     args.push("--".to_string());
     args.push(req.prompt.clone());

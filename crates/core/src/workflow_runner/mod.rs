@@ -1,6 +1,7 @@
 mod antigravity;
 mod blackboard;
 mod claude;
+mod codex;
 mod engine;
 mod exit_envelope;
 mod git_step;
@@ -337,7 +338,7 @@ pub trait ClaudeHooksPreparer: Send + Sync {
 #[allow(unused_imports)]
 pub use crate::domains::agents::{
     CodingAgentModel, DetectedCodingAgent, detect_coding_agents, list_antigravity_models,
-    resolve_antigravity_binary, resolve_claude_binary,
+    resolve_antigravity_binary, resolve_claude_binary, resolve_codex_binary,
 };
 #[allow(unused_imports)]
 pub use crate::domains::projects::{PackageManager, detect_package_manager};
@@ -359,6 +360,8 @@ pub use blackboard::{
 };
 #[allow(unused_imports)]
 pub use claude::run_ai_agent_step_with_binary;
+#[allow(unused_imports)]
+pub use codex::run_codex_step_with_binary;
 #[allow(unused_imports)]
 pub use engine::{
     LOG_BATCH_MAX_AGE, LOG_BATCH_MAX_BYTES, PreparedWorkflowStep, PushOutcome,

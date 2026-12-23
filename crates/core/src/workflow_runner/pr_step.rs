@@ -4,6 +4,7 @@ use super::antigravity::{
 };
 use super::blackboard::Blackboard;
 use super::claude::run_claude_oneshot_prompt;
+use super::codex::{run_codex_oneshot_prompt, run_codex_oneshot_prompt_with_binary};
 use super::engine::{WorkflowExecutionStep, WorkflowRunner};
 use super::git_step::ensure_ssh_agent_ready_for_remote;
 use super::github_step::detect_current_git_branch;
@@ -12,7 +13,9 @@ use super::prompts::{
     build_update_pr_description_prompts, extract_json_object_from_ai_response,
     render_blackboard_placeholders, render_pr_placeholders, sanitize_pr_description_response,
 };
-use crate::domains::agents::{AGENT_ID_ANTIGRAVITY, AGENT_ID_CLAUDE, AGENT_ID_LOCAL};
+use crate::domains::agents::{
+    AGENT_ID_ANTIGRAVITY, AGENT_ID_CLAUDE, AGENT_ID_CODEX, AGENT_ID_LOCAL,
+};
 use crate::domains::git;
 use crate::domains::llm::{LLM_TASK_CREATE_PR, LLM_TASK_UPDATE_PR_DESCRIPTION};
 use crate::domains::workflows as workflow_spec;
@@ -96,7 +99,7 @@ fn run_oneshot_ai_prompt(
     system_prompt: &str,
     user_prompt: &str,
     json_schema: Option<&serde_json::Value>,
-    antigravity_binary: Option<&std::path::Path>,
+    binary_override: Option<&std::path::Path>,
 ) -> Result<String, String> {
     match agent {
         AGENT_ID_LOCAL => match json_schema {
@@ -128,7 +131,7 @@ fn run_oneshot_ai_prompt(
         }
         AGENT_ID_ANTIGRAVITY => {
             let combined = format!("{system_prompt}\n\n{user_prompt}");
-            match antigravity_binary {
+            match binary_override {
                 Some(binary) => run_antigravity_oneshot_prompt_with_binary(
                     runner,
                     task_id,
@@ -144,6 +147,30 @@ fn run_oneshot_ai_prompt(
                     step_key,
                     worktree_path,
                     model,
+                    &combined,
+                ),
+            }
+        }
+        AGENT_ID_CODEX => {
+            let combined = format!("{system_prompt}\n\n{user_prompt}");
+            match binary_override {
+                Some(binary) => run_codex_oneshot_prompt_with_binary(
+                    runner,
+                    task_id,
+                    step_key,
+                    worktree_path,
+                    model,
+                    effort,
+                    &combined,
+                    binary,
+                ),
+                None => run_codex_oneshot_prompt(
+                    runner,
+                    task_id,
+                    step_key,
+                    worktree_path,
+                    model,
+                    effort,
                     &combined,
                 ),
             }
@@ -204,7 +231,7 @@ fn run_create_pr_step_inner<F>(
     cfg: &workflow_spec::CreatePullRequestStepConfig,
     imported_diff_snapshot: &mut Option<String>,
     detect_owner_repo: F,
-    antigravity_binary: Option<&std::path::Path>,
+    binary_override: Option<&std::path::Path>,
 ) -> bool
 where
     F: FnOnce(&str) -> Option<(String, String)>,
@@ -371,7 +398,7 @@ where
             system_prompt,
             &active_user_prompt,
             Some(&pr_schema),
-            antigravity_binary,
+            binary_override,
         ) {
             Ok(text) => text,
             Err(err) => return fail(&format!("Failed to generate PR content: {err}")),
@@ -479,7 +506,7 @@ fn run_update_pr_description_step_inner(
     item: &WorkflowExecutionStep,
     worktree_path: &str,
     cfg: &workflow_spec::UpdatePrDescriptionStepConfig,
-    antigravity_binary: Option<&std::path::Path>,
+    binary_override: Option<&std::path::Path>,
 ) -> bool {
     let fail = |msg: &str| {
         runner.emit_and_append_log(task_id, &item.step_key, &format!("{msg}\n"));
@@ -623,7 +650,7 @@ fn run_update_pr_description_step_inner(
         system_prompt,
         &user_prompt,
         None,
-        antigravity_binary,
+        binary_override,
     ) {
         Ok(text) => text,
         Err(err) => return fail(&format!("Failed to generate updated PR description: {err}")),
@@ -716,7 +743,7 @@ mod tests {
     use super::super::engine::WorkflowExecutionStep;
     use super::super::test_fixtures::{build_test_runner_harness, seed_setup_test_task_with_path};
     use super::{
-        AGENT_ID_ANTIGRAVITY, AGENT_ID_LOCAL, run_create_pr_step_inner,
+        AGENT_ID_ANTIGRAVITY, AGENT_ID_CODEX, AGENT_ID_LOCAL, run_create_pr_step_inner,
         run_create_pr_step_with_repo_detector, run_update_pr_description_step_inner,
     };
     use crate::domains::git;
@@ -1726,6 +1753,179 @@ printf '%s\n' '{{"status":"ERROR","error":"missing expected sandbox/settings fla
         assert!(update_args.contains("proceed-in-sandbox"));
         assert!(update_args.contains("write_file(*)"));
         assert!(!update_args.contains("request-review"));
+
+        let conn = h.conn.lock().unwrap();
+        let create_step = db::get_task_step(&conn, task_id, "workflow_step_1")
+            .unwrap()
+            .unwrap();
+        assert_eq!(create_step.status, "completed");
+        let update_step = db::get_task_step(&conn, task_id, "review_1_step_2")
+            .unwrap()
+            .unwrap();
+        assert_eq!(update_step.status, "completed");
+    }
+
+    #[cfg(unix)]
+    fn write_mock_codex_oneshot_script(
+        dir: &Path,
+        name: &str,
+        agent_message_escaped: &str,
+    ) -> (std::path::PathBuf, std::path::PathBuf) {
+        use std::os::unix::fs::PermissionsExt;
+
+        let script_path = dir.join(name);
+        let args_log = dir.join(format!("{name}.args.txt"));
+        let script = format!(
+            r#"#!/bin/sh
+printf '%s\n' "$@" > "{args_log}"
+printf '%s\n' '{{"type":"thread.started","thread_id":"thr-codex-pr"}}'
+printf '%s\n' '{{"type":"item.completed","item":{{"id":"i1","type":"agent_message","text":"{message}"}}}}'
+printf '%s\n' '{{"type":"turn.completed"}}'
+"#,
+            args_log = args_log.display(),
+            message = agent_message_escaped,
+        );
+        std::fs::write(&script_path, script).unwrap();
+        let mut perms = std::fs::metadata(&script_path).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&script_path, perms).unwrap();
+        (script_path, args_log)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn create_pr_and_update_pr_description_with_codex_succeed() {
+        let h = build_test_runner_harness();
+        let (tmp, work, task_id) = setup_create_pr_test_repo(&h);
+
+        // 1. Create Pull Request with Codex
+        let (mut create_cfg, mut create_item) = make_create_pr_step_config(None);
+        create_cfg.agent = AGENT_ID_CODEX.to_string();
+        create_cfg.model = Some("gpt-5-codex".to_string());
+        create_cfg.effort = Some("high".to_string());
+        create_item.create_pr_config = Some(create_cfg.clone());
+
+        let (create_bin, create_args_log) = write_mock_codex_oneshot_script(
+            tmp.path(),
+            "mock-codex-create-pr.sh",
+            r#"{\"title\":\"feat: codex pr\",\"summary\":\"Generated by Codex\"}"#,
+        );
+        let mut imported_diff = None;
+        let ok = run_create_pr_step_inner(
+            &h.runner,
+            task_id,
+            &create_item,
+            work.to_str().unwrap(),
+            &create_cfg,
+            &mut imported_diff,
+            |_| Some(("acme".to_string(), "web".to_string())),
+            Some(&create_bin),
+        );
+        assert!(ok);
+
+        let create_calls = h.mcp.create_pr_calls.lock().unwrap();
+        assert_eq!(create_calls.len(), 1);
+        assert_eq!(create_calls[0].0, "feat: codex pr");
+        assert_eq!(create_calls[0].1, "# feat: codex pr\n\nGenerated by Codex");
+        drop(create_calls);
+
+        let create_args = std::fs::read_to_string(&create_args_log).unwrap();
+        let create_lines: Vec<&str> = create_args.lines().collect();
+        assert_eq!(
+            create_lines[0..9],
+            [
+                "exec",
+                "--json",
+                "--skip-git-repo-check",
+                "-s",
+                "read-only",
+                "--model",
+                "gpt-5-codex",
+                "-c",
+                "model_reasoning_effort=\"high\"",
+            ]
+        );
+
+        // 2. Update PR Description with Codex
+        {
+            let conn = h.conn.lock().unwrap();
+            db::update_task_pr_url(&conn, task_id, "https://github.com/acme/web/pull/100").unwrap();
+            db::upsert_task_step_with_config(
+                &conn,
+                task_id,
+                "review_1_step_2",
+                workflow_spec::STEP_TYPE_UPDATE_PR_DESCRIPTION,
+                "Update PR Description",
+                "in_progress",
+                Some("Update PR Description (Codex)"),
+                "",
+                None,
+                true,
+                false,
+            )
+            .unwrap();
+        }
+        *h.mcp.pr_metadata_result.lock().unwrap() =
+            Ok(crate::domains::pull_requests::GithubPullRequestMetadata {
+                html_url: "https://github.com/acme/web/pull/100".to_string(),
+                title: "feat: codex pr".to_string(),
+                body: "Old body".to_string(),
+                base_ref: "main".to_string(),
+                head_ref: "feat/pr-step".to_string(),
+                state: "open".to_string(),
+            });
+        *h.mcp.update_pr_body_result.lock().unwrap() =
+            Ok("https://github.com/acme/web/pull/100".to_string());
+
+        let update_cfg = workflow_spec::UpdatePrDescriptionStepConfig {
+            prompt: "Refresh PR body".to_string(),
+            agent: AGENT_ID_CODEX.to_string(),
+            model: Some("gpt-5-codex".to_string()),
+            effort: Some("ultra".to_string()),
+            base_branch: Some("main".to_string()),
+        };
+        let update_item = WorkflowExecutionStep {
+            step_key: "review_1_step_2".to_string(),
+            step_type: workflow_spec::STEP_TYPE_UPDATE_PR_DESCRIPTION.to_string(),
+            title: "Update PR Description".to_string(),
+            command: "Update PR Description (Codex)".to_string(),
+            agent_config: None,
+            github_config: None,
+            commit_push_config: None,
+            create_pr_config: None,
+            update_pr_description_config: Some(update_cfg.clone()),
+            js_script_config: None,
+            js_install_config: None,
+            makefile_config: None,
+            mergeability_check_config: None,
+            slack_notification: None,
+            issue_update: None,
+            retry_limit: workflow_spec::DEFAULT_SCRIPT_RETRY_LIMIT,
+            failure_sub_workflow: Vec::new(),
+        };
+
+        let (update_bin, update_args_log) = write_mock_codex_oneshot_script(
+            tmp.path(),
+            "mock-codex-update-pr.sh",
+            "## Summary\\nUpdated by Codex",
+        );
+        let ok_update = run_update_pr_description_step_inner(
+            &h.runner,
+            task_id,
+            &update_item,
+            work.to_str().unwrap(),
+            &update_cfg,
+            Some(&update_bin),
+        );
+        assert!(ok_update);
+
+        let update_calls = h.mcp.update_pr_body_calls.lock().unwrap();
+        assert_eq!(update_calls.len(), 1);
+        assert_eq!(update_calls[0].4, "## Summary\nUpdated by Codex");
+        drop(update_calls);
+
+        let update_args = std::fs::read_to_string(&update_args_log).unwrap();
+        assert!(update_args.contains("model_reasoning_effort=\"ultra\""));
 
         let conn = h.conn.lock().unwrap();
         let create_step = db::get_task_step(&conn, task_id, "workflow_step_1")

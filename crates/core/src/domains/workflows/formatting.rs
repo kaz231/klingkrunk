@@ -622,6 +622,56 @@ mod tests {
             }),
             "Create PR (Draft -> develop, Antigravity)"
         );
+        assert_eq!(
+            format_ai_agent_summary(&AiAgentConfig {
+                agent: crate::domains::agents::AGENT_ID_CODEX.to_string(),
+                model: Some("gpt-5-codex".to_string()),
+                effort: Some("xhigh".to_string()),
+                permission_mode: "accept-edits".to_string(),
+                sandbox: true,
+                interactive: false,
+                prompt: "p".to_string(),
+            }),
+            "Codex (gpt-5-codex, xhigh effort, sandbox)"
+        );
+        assert_eq!(
+            format_commit_push_summary(&CommitPushStepConfig {
+                message_template: "{key}: {ai_summary}".to_string(),
+                summary_prompt: None,
+                agent: crate::domains::agents::AGENT_ID_CODEX.to_string(),
+                model: Some("gpt-5-codex".to_string()),
+                effort: Some("xhigh".to_string()),
+            }),
+            "Commit & Push (Codex, gpt-5-codex, xhigh effort)"
+        );
+        assert_eq!(
+            format_create_pr_summary(&CreatePullRequestStepConfig {
+                template_path: None,
+                custom_template: String::new(),
+                prompt: String::new(),
+                agent: crate::domains::agents::AGENT_ID_CODEX.to_string(),
+                model: None,
+                effort: None,
+                base_branch: None,
+                draft: false,
+                review_sub_workflow: Vec::new(),
+                manual_sub_workflows: Vec::new(),
+                conflict_sub_workflow: Vec::new(),
+                merged_sub_workflow: Vec::new(),
+                action_failure_sub_workflow: None,
+            }),
+            "Create PR (Open -> main, Codex)"
+        );
+        assert_eq!(
+            format_update_pr_description_summary(&UpdatePrDescriptionStepConfig {
+                prompt: "Update".to_string(),
+                agent: crate::domains::agents::AGENT_ID_CODEX.to_string(),
+                model: Some("gpt-5-codex".to_string()),
+                effort: Some("high".to_string()),
+                base_branch: None,
+            }),
+            "Update PR Description (Codex, gpt-5-codex, high effort)"
+        );
 
         assert_eq!(
             format_commit_push_summary(&CommitPushStepConfig {
