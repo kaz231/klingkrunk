@@ -9,6 +9,8 @@ pub const ORCHESTRATOR_STATUS_FAILED: &str = "failed";
 pub const ORCHESTRATOR_STATUS_COMPLETED: &str = "completed";
 pub const ORCHESTRATOR_STATUS_ARCHIVED: &str = "archived";
 
+pub const MAX_PARALLEL_ORCHESTRATOR_SUBTASKS: usize = 5;
+
 pub const SUBTASK_STATUS_PENDING: &str = "pending";
 pub const SUBTASK_STATUS_RUNNING: &str = "running";
 pub const SUBTASK_STATUS_FAILED: &str = "failed";
@@ -103,8 +105,18 @@ pub struct OrchestratorSubtask {
     pub task_id: Option<i64>,
     pub status: String,
     pub error: Option<String>,
+    pub depends_on: Option<Vec<String>>,
+    pub source_branch: Option<String>,
+    pub branch_name: Option<String>,
+    pub pr_url: Option<String>,
     pub updated_at: String,
     pub created_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OrderedSubtaskDependency {
+    pub issue_key: String,
+    pub depends_on: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -138,6 +150,10 @@ pub struct Orchestrator {
 impl Orchestrator {
     pub fn is_archived(&self) -> bool {
         is_orchestrator_archived_row(&self.status, &self.archived_at)
+    }
+
+    pub fn uses_dependency_graph(&self) -> bool {
+        self.subtasks.iter().any(|s| s.depends_on.is_some())
     }
 }
 
@@ -215,6 +231,7 @@ const SUBTASK_SELECT_SQL: &str = "SELECT
         id, orchestrator_id, position, issue_provider, issue_repo,
         issue_key, issue_summary, issue_status, issue_priority, issue_type,
         issue_assignee, issue_description, issue_url, task_id, status, error,
+        depends_on_json, source_branch, branch_name, pr_url,
         updated_at, created_at
      FROM orchestrator_subtasks";
 
@@ -248,6 +265,8 @@ fn row_to_orchestrator(row: &rusqlite::Row<'_>) -> Result<Orchestrator, rusqlite
 }
 
 fn row_to_subtask(row: &rusqlite::Row<'_>) -> Result<OrchestratorSubtask, rusqlite::Error> {
+    let depends_on_raw: Option<String> = row.get(16)?;
+    let depends_on = depends_on_raw.and_then(|raw| serde_json::from_str::<Vec<String>>(&raw).ok());
     Ok(OrchestratorSubtask {
         id: row.get(0)?,
         orchestrator_id: row.get(1)?,
@@ -265,8 +284,12 @@ fn row_to_subtask(row: &rusqlite::Row<'_>) -> Result<OrchestratorSubtask, rusqli
         task_id: row.get(13)?,
         status: row.get(14)?,
         error: row.get(15)?,
-        updated_at: row.get(16)?,
-        created_at: row.get(17)?,
+        depends_on,
+        source_branch: row.get(17)?,
+        branch_name: row.get(18)?,
+        pr_url: row.get(19)?,
+        updated_at: row.get(20)?,
+        created_at: row.get(21)?,
     })
 }
 
@@ -513,6 +536,111 @@ pub fn set_orchestrator_ordered_subtasks(
     Ok(updated)
 }
 
+/// Persists the AI-determined subtask dependency graph (after multi-parent serialization)
+/// and moves the orchestrator status to `'running'`.
+pub fn set_orchestrator_subtask_graph(
+    conn: &Connection,
+    orchestrator_id: i64,
+    ordered_nodes: &[OrderedSubtaskDependency],
+) -> Result<Orchestrator, String> {
+    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+    ensure_orchestrator_not_archived(&tx, orchestrator_id)?;
+    let existing =
+        list_subtasks_for_orchestrator(&tx, orchestrator_id).map_err(|e| e.to_string())?;
+    if existing.is_empty() {
+        return Err(format!("Orchestrator {orchestrator_id} not found"));
+    }
+
+    let existing_by_upper: HashMap<String, (i64, String)> = existing
+        .iter()
+        .map(|s| {
+            (
+                s.issue_key.trim().to_ascii_uppercase(),
+                (s.id, s.issue_key.clone()),
+            )
+        })
+        .collect();
+    if ordered_nodes.len() != existing.len() {
+        return Err(format!(
+            "Dependency graph node count ({}) does not match subtask count ({})",
+            ordered_nodes.len(),
+            existing.len()
+        ));
+    }
+
+    let mut seen_ids = HashSet::with_capacity(existing.len());
+    for (pos, node) in ordered_nodes.iter().enumerate() {
+        let norm = node.issue_key.trim().to_ascii_uppercase();
+        let Some(&(sub_id, ref canonical_key)) = existing_by_upper.get(&norm) else {
+            return Err(format!(
+                "Unknown subtask key '{}' in dependency graph",
+                node.issue_key
+            ));
+        };
+        if !seen_ids.insert(sub_id) {
+            return Err(format!(
+                "Duplicate subtask key '{}' in dependency graph",
+                node.issue_key
+            ));
+        }
+        if node.depends_on.len() > 1 {
+            return Err(format!(
+                "Subtask '{}' has {} parent dependencies; expected at most 1 serialized parent",
+                canonical_key,
+                node.depends_on.len()
+            ));
+        }
+
+        let mut canonical_deps = Vec::with_capacity(node.depends_on.len());
+        for raw_dep in &node.depends_on {
+            let dep_norm = raw_dep.trim().to_ascii_uppercase();
+            let Some((_, dep_canonical)) = existing_by_upper.get(&dep_norm) else {
+                return Err(format!(
+                    "Unknown parent dependency '{raw_dep}' for subtask '{canonical_key}'"
+                ));
+            };
+            if dep_norm == norm {
+                return Err(format!("Subtask '{canonical_key}' cannot depend on itself"));
+            }
+            canonical_deps.push(dep_canonical.clone());
+        }
+
+        let deps_json = serde_json::to_string(&canonical_deps).map_err(|e| e.to_string())?;
+        let source_branch = if canonical_deps.is_empty() {
+            Some(super::service::ORCHESTRATOR_BASE_BRANCH)
+        } else {
+            None
+        };
+
+        tx.execute(
+            "UPDATE orchestrator_subtasks
+             SET position = ?2,
+                 depends_on_json = ?3,
+                 source_branch = ?4,
+                 updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+             WHERE id = ?1",
+            params![sub_id, pos as i32, deps_json, source_branch],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+
+    tx.execute(
+        "UPDATE orchestrators
+         SET status = ?2,
+             error = NULL,
+             updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+         WHERE id = ?1",
+        params![orchestrator_id, OrchestratorStatus::Running.as_str()],
+    )
+    .map_err(|e| e.to_string())?;
+
+    let updated = get_orchestrator(&tx, orchestrator_id)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("Orchestrator {orchestrator_id} not found"))?;
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(updated)
+}
+
 /// Marks an orchestrator as failed during the initial AI ordering phase.
 pub fn mark_orchestrator_ordering_failed(
     conn: &Connection,
@@ -544,13 +672,42 @@ pub fn mark_orchestrator_ordering_failed(
         .ok_or_else(|| format!("Orchestrator {orchestrator_id} not found"))
 }
 
-/// Returns the next `'pending'` subtask if and only if the orchestrator is active and has no `'running'` or `'failed'` subtasks.
-pub fn find_next_pending_subtask(
+fn is_dag_subtask_ready(subtasks: &[OrchestratorSubtask], sub: &OrchestratorSubtask) -> bool {
+    if sub.status != SUBTASK_STATUS_PENDING {
+        return false;
+    }
+    let Some(ref deps) = sub.depends_on else {
+        return false;
+    };
+    if deps.is_empty() {
+        return true;
+    }
+    let by_upper: HashMap<String, &OrchestratorSubtask> = subtasks
+        .iter()
+        .map(|s| (s.issue_key.trim().to_ascii_uppercase(), s))
+        .collect();
+    deps.iter().all(|dep_key| {
+        let Some(parent) = by_upper.get(&dep_key.trim().to_ascii_uppercase()) else {
+            return false;
+        };
+        parent
+            .pr_url
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|url| !url.is_empty())
+    })
+}
+
+/// Returns all ready `'pending'` subtasks for an orchestrator, respecting the
+/// maximum of [`MAX_PARALLEL_ORCHESTRATOR_SUBTASKS`] concurrent running workflows.
+///
+/// Legacy orchestrators without dependency data preserve strict sequential scheduling.
+pub fn find_ready_pending_subtasks(
     conn: &Connection,
     orchestrator_id: i64,
-) -> Result<Option<OrchestratorSubtask>, rusqlite::Error> {
+) -> Result<Vec<OrchestratorSubtask>, rusqlite::Error> {
     let Some(orch) = get_orchestrator(conn, orchestrator_id)? else {
-        return Ok(None);
+        return Ok(Vec::new());
     };
     if orch.is_archived()
         || orch.status == OrchestratorStatus::Completed.as_str()
@@ -558,21 +715,82 @@ pub fn find_next_pending_subtask(
         || orch.status == OrchestratorStatus::Paused.as_str()
         || orch.status == OrchestratorStatus::Ordering.as_str()
     {
-        return Ok(None);
+        return Ok(Vec::new());
     }
 
-    let has_blocking = orch.subtasks.iter().any(|s| {
-        s.status == OrchestratorSubtaskStatus::Running.as_str()
-            || s.status == OrchestratorSubtaskStatus::Failed.as_str()
-    });
-    if has_blocking {
-        return Ok(None);
+    if !orch.uses_dependency_graph() {
+        let has_blocking = orch.subtasks.iter().any(|s| {
+            s.status == OrchestratorSubtaskStatus::Running.as_str()
+                || s.status == OrchestratorSubtaskStatus::Failed.as_str()
+        });
+        if has_blocking {
+            return Ok(Vec::new());
+        }
+        return Ok(orch
+            .subtasks
+            .into_iter()
+            .find(|s| s.status == OrchestratorSubtaskStatus::Pending.as_str())
+            .into_iter()
+            .collect());
     }
 
+    let running_count = orch
+        .subtasks
+        .iter()
+        .filter(|s| s.status == SUBTASK_STATUS_RUNNING)
+        .count();
+    if running_count >= MAX_PARALLEL_ORCHESTRATOR_SUBTASKS {
+        return Ok(Vec::new());
+    }
+    let slots = MAX_PARALLEL_ORCHESTRATOR_SUBTASKS - running_count;
+
+    let all_subtasks = orch.subtasks.clone();
     Ok(orch
         .subtasks
         .into_iter()
-        .find(|s| s.status == OrchestratorSubtaskStatus::Pending.as_str()))
+        .filter(|s| is_dag_subtask_ready(&all_subtasks, s))
+        .take(slots)
+        .collect())
+}
+
+/// Returns the next ready `'pending'` subtask if one is eligible to spawn.
+pub fn find_next_pending_subtask(
+    conn: &Connection,
+    orchestrator_id: i64,
+) -> Result<Option<OrchestratorSubtask>, rusqlite::Error> {
+    Ok(find_ready_pending_subtasks(conn, orchestrator_id)?
+        .into_iter()
+        .next())
+}
+
+/// Returns the stacked PR base branch for a task belonging to a dependent orchestrator subtask.
+///
+/// Returns `None` for non-orchestrator tasks, legacy orchestrator subtasks, and independent
+/// root subtasks (which continue targeting the workflow base branch or `main`).
+pub fn get_orchestrator_pr_base_branch(
+    conn: &Connection,
+    task_id: i64,
+) -> Result<Option<String>, rusqlite::Error> {
+    let row: Option<(Option<String>, Option<String>)> = conn
+        .query_row(
+            "SELECT depends_on_json, source_branch
+             FROM orchestrator_subtasks
+             WHERE task_id = ?1
+             LIMIT 1",
+            params![task_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+
+    let Some((Some(deps_json), Some(source_branch))) = row else {
+        return Ok(None);
+    };
+    let deps: Vec<String> = serde_json::from_str(&deps_json).unwrap_or_default();
+    let trimmed = source_branch.trim();
+    if deps.is_empty() || trimmed.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(trimmed.to_string()))
 }
 
 /// Updates cached issue details on a single orchestrator subtask.
@@ -611,38 +829,79 @@ pub fn update_subtask_issue_details(
     Ok(())
 }
 
-/// Links a spawned workflow task to a subtask and marks it `'running'`.
-pub fn mark_subtask_running(
+fn propagate_parent_branch_to_dependents(
+    tx: &rusqlite::Transaction<'_>,
+    orchestrator_id: i64,
+    parent_issue_key: &str,
+    parent_branch: &str,
+) -> Result<(), String> {
+    let trimmed_branch = parent_branch.trim();
+    if trimmed_branch.is_empty() {
+        return Ok(());
+    }
+    let parent_upper = parent_issue_key.trim().to_ascii_uppercase();
+    let subtasks =
+        list_subtasks_for_orchestrator(tx, orchestrator_id).map_err(|e| e.to_string())?;
+    for child in subtasks {
+        let matches_parent = child.depends_on.as_ref().is_some_and(|deps| {
+            deps.iter()
+                .any(|d| d.trim().to_ascii_uppercase() == parent_upper)
+        });
+        if matches_parent {
+            tx.execute(
+                "UPDATE orchestrator_subtasks
+                 SET source_branch = ?2,
+                     updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+                 WHERE id = ?1",
+                params![child.id, trimmed_branch],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
+}
+
+/// Links a spawned workflow task to a subtask, records its git branch name, and marks it `'running'`.
+pub fn mark_subtask_running_with_branch(
     conn: &Connection,
     subtask_id: i64,
     task_id: i64,
+    branch_name: Option<&str>,
 ) -> Result<Orchestrator, String> {
     let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
-    let orchestrator_id: i64 = tx
+    let (orchestrator_id, issue_key): (i64, String) = tx
         .query_row(
-            "SELECT orchestrator_id FROM orchestrator_subtasks WHERE id = ?1",
+            "SELECT orchestrator_id, issue_key FROM orchestrator_subtasks WHERE id = ?1",
             params![subtask_id],
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .optional()
         .map_err(|e| e.to_string())?
         .ok_or_else(|| format!("Orchestrator subtask {subtask_id} not found"))?;
     ensure_orchestrator_not_archived(&tx, orchestrator_id)?;
 
+    let clean_branch = branch_name.map(str::trim).filter(|b| !b.is_empty());
+
     tx.execute(
         "UPDATE orchestrator_subtasks
          SET task_id = ?2,
              status = ?3,
              error = NULL,
+             branch_name = COALESCE(?4, branch_name),
              updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
          WHERE id = ?1",
         params![
             subtask_id,
             task_id,
-            OrchestratorSubtaskStatus::Running.as_str()
+            OrchestratorSubtaskStatus::Running.as_str(),
+            clean_branch,
         ],
     )
     .map_err(|e| e.to_string())?;
+
+    if let Some(branch) = clean_branch {
+        propagate_parent_branch_to_dependents(&tx, orchestrator_id, &issue_key, branch)?;
+    }
 
     tx.execute(
         "UPDATE orchestrators
@@ -661,7 +920,107 @@ pub fn mark_subtask_running(
     Ok(updated)
 }
 
+/// Links a spawned workflow task to a subtask and marks it `'running'`.
+pub fn mark_subtask_running(
+    conn: &Connection,
+    subtask_id: i64,
+    task_id: i64,
+) -> Result<Orchestrator, String> {
+    mark_subtask_running_with_branch(conn, subtask_id, task_id, None)
+}
+
+fn reconcile_dag_orchestrator_state(
+    tx: &rusqlite::Transaction<'_>,
+    orchestrator_id: i64,
+    orch_is_archived: bool,
+) -> Result<bool, String> {
+    let subtasks =
+        list_subtasks_for_orchestrator(tx, orchestrator_id).map_err(|e| e.to_string())?;
+    let all_archived =
+        !subtasks.is_empty() && subtasks.iter().all(|s| s.status == SUBTASK_STATUS_ARCHIVED);
+
+    if all_archived {
+        tx.execute(
+            "UPDATE orchestrators
+             SET status = ?2,
+                 error = NULL,
+                 archived_at = COALESCE(archived_at, strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+                 updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+             WHERE id = ?1",
+            params![orchestrator_id, OrchestratorStatus::Archived.as_str()],
+        )
+        .map_err(|e| e.to_string())?;
+        return Ok(false);
+    }
+
+    if orch_is_archived {
+        return Ok(false);
+    }
+
+    let running_count = subtasks
+        .iter()
+        .filter(|s| s.status == SUBTASK_STATUS_RUNNING)
+        .count();
+    let ready_count = subtasks
+        .iter()
+        .filter(|s| is_dag_subtask_ready(&subtasks, s))
+        .count();
+    let first_failed_error = subtasks
+        .iter()
+        .find(|s| s.status == SUBTASK_STATUS_FAILED)
+        .map(|s| {
+            s.error
+                .as_deref()
+                .map(str::trim)
+                .filter(|e| !e.is_empty())
+                .unwrap_or("Workflow execution failed")
+                .to_string()
+        });
+    let has_pending = subtasks.iter().any(|s| s.status == SUBTASK_STATUS_PENDING);
+
+    let should_spawn_next = running_count < MAX_PARALLEL_ORCHESTRATOR_SUBTASKS && ready_count > 0;
+
+    if running_count > 0 || ready_count > 0 {
+        set_active_orchestrator_status(tx, orchestrator_id, OrchestratorStatus::Running)?;
+    } else if let Some(err_msg) = first_failed_error {
+        tx.execute(
+            "UPDATE orchestrators
+             SET status = ?2,
+                 error = ?3,
+                 updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+             WHERE id = ?1 AND archived_at IS NULL",
+            params![
+                orchestrator_id,
+                OrchestratorStatus::Paused.as_str(),
+                err_msg
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+    } else if !has_pending {
+        set_active_orchestrator_status(tx, orchestrator_id, OrchestratorStatus::Completed)?;
+    } else {
+        tx.execute(
+            "UPDATE orchestrators
+             SET status = ?2,
+                 error = ?3,
+                 updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+             WHERE id = ?1 AND archived_at IS NULL",
+            params![
+                orchestrator_id,
+                OrchestratorStatus::Paused.as_str(),
+                "Dependent subtasks are blocked waiting on a parent pull request.",
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+
+    Ok(should_spawn_next)
+}
+
 /// Marks a subtask as `'failed'` and pauses its orchestrator when spawning or starting fails.
+///
+/// In dependency-graph mode, only the failed subtask is marked `'failed'`; the orchestrator
+/// remains `'running'` if sibling workflows are active or independent subtasks are ready.
 pub fn mark_subtask_failed_and_pause(
     conn: &Connection,
     subtask_id: i64,
@@ -694,19 +1053,25 @@ pub fn mark_subtask_failed_and_pause(
     )
     .map_err(|e| e.to_string())?;
 
-    tx.execute(
-        "UPDATE orchestrators
-         SET status = ?2,
-             error = ?3,
-             updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
-         WHERE id = ?1",
-        params![
-            orchestrator_id,
-            OrchestratorStatus::Paused.as_str(),
-            trimmed_err
-        ],
-    )
-    .map_err(|e| e.to_string())?;
+    let subtasks =
+        list_subtasks_for_orchestrator(&tx, orchestrator_id).map_err(|e| e.to_string())?;
+    if subtasks.iter().any(|s| s.depends_on.is_some()) {
+        reconcile_dag_orchestrator_state(&tx, orchestrator_id, false)?;
+    } else {
+        tx.execute(
+            "UPDATE orchestrators
+             SET status = ?2,
+                 error = ?3,
+                 updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+             WHERE id = ?1",
+            params![
+                orchestrator_id,
+                OrchestratorStatus::Paused.as_str(),
+                trimmed_err
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+    }
 
     let updated = get_orchestrator(&tx, orchestrator_id)
         .map_err(|e| e.to_string())?
@@ -734,9 +1099,10 @@ fn set_active_orchestrator_status(
 
 /// Synchronizes an orchestrator and its linked subtask when the underlying task transitions state.
 ///
-/// Automatically pauses on failure, marks subtasks completed without advancing until archived,
-/// indicates when the next pending subtask should spawn on archive, and archives the orchestrator
-/// once every subtask has reached `'archived'`.
+/// In dependency-graph mode, independent subtasks run in parallel (up to 5), failures only mark
+/// the failed subtask without halting unrelated siblings, and dependent subtasks start as soon as
+/// their parent creates a pull request. Legacy orchestrators without dependency data preserve
+/// strict sequential progression on archive.
 pub fn sync_orchestrator_for_task(
     conn: &Connection,
     task_id: i64,
@@ -768,6 +1134,10 @@ pub fn sync_orchestrator_for_task(
         .map_err(|e| e.to_string())?;
     let orch_is_archived = is_orchestrator_archived_row(&orch_status, &orch_archived_at);
 
+    let initial_subtasks =
+        list_subtasks_for_orchestrator(&tx, orchestrator_id).map_err(|e| e.to_string())?;
+    let is_dag = initial_subtasks.iter().any(|s| s.depends_on.is_some());
+
     let mut should_spawn_next = false;
 
     match state {
@@ -782,15 +1152,20 @@ pub fn sync_orchestrator_for_task(
                     params![subtask_id, OrchestratorSubtaskStatus::Running.as_str()],
                 )
                 .map_err(|e| e.to_string())?;
-                tx.execute(
-                    "UPDATE orchestrators
-                     SET status = ?2,
-                         error = NULL,
-                         updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
-                     WHERE id = ?1 AND archived_at IS NULL",
-                    params![orchestrator_id, OrchestratorStatus::Running.as_str()],
-                )
-                .map_err(|e| e.to_string())?;
+                if is_dag {
+                    should_spawn_next =
+                        reconcile_dag_orchestrator_state(&tx, orchestrator_id, orch_is_archived)?;
+                } else {
+                    tx.execute(
+                        "UPDATE orchestrators
+                         SET status = ?2,
+                             error = NULL,
+                             updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+                         WHERE id = ?1 AND archived_at IS NULL",
+                        params![orchestrator_id, OrchestratorStatus::Running.as_str()],
+                    )
+                    .map_err(|e| e.to_string())?;
+                }
             }
         }
         TaskExecutionState::Failed(err) => {
@@ -809,15 +1184,20 @@ pub fn sync_orchestrator_for_task(
                     params![subtask_id, OrchestratorSubtaskStatus::Failed.as_str(), msg],
                 )
                 .map_err(|e| e.to_string())?;
-                tx.execute(
-                    "UPDATE orchestrators
-                     SET status = ?2,
-                         error = ?3,
-                         updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
-                     WHERE id = ?1 AND archived_at IS NULL",
-                    params![orchestrator_id, OrchestratorStatus::Paused.as_str(), msg],
-                )
-                .map_err(|e| e.to_string())?;
+                if is_dag {
+                    should_spawn_next =
+                        reconcile_dag_orchestrator_state(&tx, orchestrator_id, orch_is_archived)?;
+                } else {
+                    tx.execute(
+                        "UPDATE orchestrators
+                         SET status = ?2,
+                             error = ?3,
+                             updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+                         WHERE id = ?1 AND archived_at IS NULL",
+                        params![orchestrator_id, OrchestratorStatus::Paused.as_str(), msg],
+                    )
+                    .map_err(|e| e.to_string())?;
+                }
             }
         }
         TaskExecutionState::Completed => {
@@ -832,27 +1212,33 @@ pub fn sync_orchestrator_for_task(
                 )
                 .map_err(|e| e.to_string())?;
 
-                let subtasks = list_subtasks_for_orchestrator(&tx, orchestrator_id)
-                    .map_err(|e| e.to_string())?;
-                let has_running_or_failed = subtasks.iter().any(|s| {
-                    s.status == SUBTASK_STATUS_RUNNING || s.status == SUBTASK_STATUS_FAILED
-                });
-                let has_pending = subtasks.iter().any(|s| s.status == SUBTASK_STATUS_PENDING);
+                if is_dag {
+                    should_spawn_next =
+                        reconcile_dag_orchestrator_state(&tx, orchestrator_id, orch_is_archived)?;
+                } else {
+                    let subtasks = list_subtasks_for_orchestrator(&tx, orchestrator_id)
+                        .map_err(|e| e.to_string())?;
+                    let has_running_or_failed = subtasks.iter().any(|s| {
+                        s.status == SUBTASK_STATUS_RUNNING || s.status == SUBTASK_STATUS_FAILED
+                    });
+                    let has_pending = subtasks.iter().any(|s| s.status == SUBTASK_STATUS_PENDING);
 
-                if !has_running_or_failed && has_pending {
-                    set_active_orchestrator_status(
-                        &tx,
-                        orchestrator_id,
-                        OrchestratorStatus::Running,
-                    )?;
-                } else if !has_running_or_failed && !has_pending {
-                    let all_archived = subtasks.iter().all(|s| s.status == SUBTASK_STATUS_ARCHIVED);
-                    let next_orch_status = if all_archived {
-                        OrchestratorStatus::Archived
-                    } else {
-                        OrchestratorStatus::Completed
-                    };
-                    set_active_orchestrator_status(&tx, orchestrator_id, next_orch_status)?;
+                    if !has_running_or_failed && has_pending {
+                        set_active_orchestrator_status(
+                            &tx,
+                            orchestrator_id,
+                            OrchestratorStatus::Running,
+                        )?;
+                    } else if !has_running_or_failed && !has_pending {
+                        let all_archived =
+                            subtasks.iter().all(|s| s.status == SUBTASK_STATUS_ARCHIVED);
+                        let next_orch_status = if all_archived {
+                            OrchestratorStatus::Archived
+                        } else {
+                            OrchestratorStatus::Completed
+                        };
+                        set_active_orchestrator_status(&tx, orchestrator_id, next_orch_status)?;
+                    }
                 }
             }
         }
@@ -867,33 +1253,38 @@ pub fn sync_orchestrator_for_task(
             )
             .map_err(|e| e.to_string())?;
 
-            let subtasks =
-                list_subtasks_for_orchestrator(&tx, orchestrator_id).map_err(|e| e.to_string())?;
-            let all_archived = !subtasks.is_empty()
-                && subtasks.iter().all(|s| s.status == SUBTASK_STATUS_ARCHIVED);
-            if all_archived {
-                tx.execute(
-                    "UPDATE orchestrators
-                     SET status = ?2,
-                         error = NULL,
-                         archived_at = COALESCE(archived_at, strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
-                         updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
-                     WHERE id = ?1",
-                    params![orchestrator_id, OrchestratorStatus::Archived.as_str()],
-                )
-                .map_err(|e| e.to_string())?;
-            } else if !orch_is_archived {
-                let has_running_or_failed = subtasks.iter().any(|s| {
-                    s.status == SUBTASK_STATUS_RUNNING || s.status == SUBTASK_STATUS_FAILED
-                });
-                let has_pending = subtasks.iter().any(|s| s.status == SUBTASK_STATUS_PENDING);
-                if !has_running_or_failed && has_pending {
-                    should_spawn_next = true;
-                    set_active_orchestrator_status(
-                        &tx,
-                        orchestrator_id,
-                        OrchestratorStatus::Running,
-                    )?;
+            if is_dag {
+                should_spawn_next =
+                    reconcile_dag_orchestrator_state(&tx, orchestrator_id, orch_is_archived)?;
+            } else {
+                let subtasks = list_subtasks_for_orchestrator(&tx, orchestrator_id)
+                    .map_err(|e| e.to_string())?;
+                let all_archived = !subtasks.is_empty()
+                    && subtasks.iter().all(|s| s.status == SUBTASK_STATUS_ARCHIVED);
+                if all_archived {
+                    tx.execute(
+                        "UPDATE orchestrators
+                         SET status = ?2,
+                             error = NULL,
+                             archived_at = COALESCE(archived_at, strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+                             updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+                         WHERE id = ?1",
+                        params![orchestrator_id, OrchestratorStatus::Archived.as_str()],
+                    )
+                    .map_err(|e| e.to_string())?;
+                } else if !orch_is_archived {
+                    let has_running_or_failed = subtasks.iter().any(|s| {
+                        s.status == SUBTASK_STATUS_RUNNING || s.status == SUBTASK_STATUS_FAILED
+                    });
+                    let has_pending = subtasks.iter().any(|s| s.status == SUBTASK_STATUS_PENDING);
+                    if !has_running_or_failed && has_pending {
+                        should_spawn_next = true;
+                        set_active_orchestrator_status(
+                            &tx,
+                            orchestrator_id,
+                            OrchestratorStatus::Running,
+                        )?;
+                    }
                 }
             }
         }
@@ -919,18 +1310,125 @@ pub fn sync_orchestrator_for_task(
                     params![subtask_id, OrchestratorSubtaskStatus::Failed.as_str(), msg],
                 )
                 .map_err(|e| e.to_string())?;
-                tx.execute(
-                    "UPDATE orchestrators
-                     SET status = ?2,
-                         error = ?3,
-                         updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
-                     WHERE id = ?1 AND archived_at IS NULL",
-                    params![orchestrator_id, OrchestratorStatus::Paused.as_str(), msg],
-                )
-                .map_err(|e| e.to_string())?;
+                if is_dag {
+                    should_spawn_next =
+                        reconcile_dag_orchestrator_state(&tx, orchestrator_id, orch_is_archived)?;
+                } else {
+                    tx.execute(
+                        "UPDATE orchestrators
+                         SET status = ?2,
+                             error = ?3,
+                             updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+                         WHERE id = ?1 AND archived_at IS NULL",
+                        params![orchestrator_id, OrchestratorStatus::Paused.as_str(), msg],
+                    )
+                    .map_err(|e| e.to_string())?;
+                }
             }
         }
     }
+
+    let orchestrator = get_orchestrator(&tx, orchestrator_id)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("Orchestrator {orchestrator_id} not found"))?;
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(Some(OrchestratorSyncResult {
+        orchestrator,
+        should_spawn_next,
+    }))
+}
+
+/// Records pull request creation for a subtask's linked task, propagates the subtask's branch
+/// as `source_branch` to dependent subtasks, and flags whether ready dependent subtasks can spawn.
+pub fn sync_orchestrator_pr_created(
+    conn: &Connection,
+    task_id: i64,
+    pr_url: &str,
+) -> Result<Option<OrchestratorSyncResult>, String> {
+    let trimmed_url = pr_url.trim();
+    if trimmed_url.is_empty() {
+        return Ok(None);
+    }
+
+    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+    let linked: Option<(i64, i64, String, String, Option<String>)> = tx
+        .query_row(
+            "SELECT id, orchestrator_id, issue_key, status, branch_name
+             FROM orchestrator_subtasks
+             WHERE task_id = ?1
+             LIMIT 1",
+            params![task_id],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
+            },
+        )
+        .optional()
+        .map_err(|e| e.to_string())?;
+
+    let Some((subtask_id, orchestrator_id, issue_key, current_subtask_status, branch_name)) =
+        linked
+    else {
+        return Ok(None);
+    };
+
+    let (orch_status, orch_archived_at): (String, Option<String>) = tx
+        .query_row(
+            "SELECT status, archived_at FROM orchestrators WHERE id = ?1",
+            params![orchestrator_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .map_err(|e| e.to_string())?;
+    let orch_is_archived = is_orchestrator_archived_row(&orch_status, &orch_archived_at);
+    if orch_is_archived || current_subtask_status == SUBTASK_STATUS_ARCHIVED {
+        return Ok(None);
+    }
+
+    let resolved_branch = branch_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|b| !b.is_empty())
+        .map(ToString::to_string)
+        .or_else(|| {
+            tx.query_row(
+                "SELECT worktree_name FROM tasks WHERE id = ?1",
+                params![task_id],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()
+            .ok()
+            .flatten()
+            .map(|w| w.trim().to_string())
+            .filter(|w| !w.is_empty())
+        });
+
+    tx.execute(
+        "UPDATE orchestrator_subtasks
+         SET pr_url = ?2,
+             branch_name = COALESCE(NULLIF(TRIM(branch_name), ''), ?3),
+             updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+         WHERE id = ?1",
+        params![subtask_id, trimmed_url, resolved_branch],
+    )
+    .map_err(|e| e.to_string())?;
+
+    if let Some(ref parent_branch) = resolved_branch {
+        propagate_parent_branch_to_dependents(&tx, orchestrator_id, &issue_key, parent_branch)?;
+    }
+
+    let subtasks =
+        list_subtasks_for_orchestrator(&tx, orchestrator_id).map_err(|e| e.to_string())?;
+    let is_dag = subtasks.iter().any(|s| s.depends_on.is_some());
+    let should_spawn_next = if is_dag {
+        reconcile_dag_orchestrator_state(&tx, orchestrator_id, orch_is_archived)?
+    } else {
+        false
+    };
 
     let orchestrator = get_orchestrator(&tx, orchestrator_id)
         .map_err(|e| e.to_string())?
@@ -1896,5 +2394,285 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.contains("999999"));
+    }
+
+    fn seed_subtask_inputs(keys: &[&str]) -> Vec<NewOrchestratorSubtask<'static>> {
+        keys.iter()
+            .map(|key| NewOrchestratorSubtask {
+                issue_provider: "jira",
+                issue_repo: None,
+                issue_key: Box::leak((*key).to_string().into_boxed_str()),
+                issue_summary: Box::leak(format!("Summary {key}").into_boxed_str()),
+                issue_status: None,
+                issue_priority: None,
+                issue_type: None,
+                issue_assignee: None,
+                issue_description: "",
+                issue_url: None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn dag_parallel_scheduling_respects_5_limit_and_pr_triggered_advancement() {
+        let conn = Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+        let (project_id, workflow_id) = seed_project_and_workflow(&conn);
+
+        let subs = seed_subtask_inputs(&[
+            "SF-1", "SF-2", "SF-3", "SF-4", "SF-5", "SF-6", "SF-7", "SF-8",
+        ]);
+        let orch = create_orchestrator(
+            &conn,
+            &NewOrchestrator {
+                project_id,
+                workflow_id,
+                agent_id: "claude",
+                agent_model: "sonnet",
+                issue_provider: "jira",
+                issue_repo: None,
+                parent_issue_key: "SF-0",
+                parent_issue_summary: "Parallel DAG",
+                parent_issue_status: None,
+                parent_issue_priority: None,
+                parent_issue_type: None,
+                parent_issue_assignee: None,
+                parent_issue_description: "",
+                parent_issue_url: None,
+            },
+            &subs,
+        )
+        .unwrap();
+
+        // SF-1..SF-7 are independent roots, SF-8 depends on SF-1.
+        let graph: Vec<OrderedSubtaskDependency> = (1..=8)
+            .map(|i| OrderedSubtaskDependency {
+                issue_key: format!("SF-{i}"),
+                depends_on: if i == 8 {
+                    vec!["SF-1".to_string()]
+                } else {
+                    Vec::new()
+                },
+            })
+            .collect();
+        let saved = set_orchestrator_subtask_graph(&conn, orch.id, &graph).unwrap();
+        assert_eq!(saved.status, ORCHESTRATOR_STATUS_RUNNING);
+        assert_eq!(saved.subtasks[0].source_branch.as_deref(), Some("main"));
+        assert_eq!(saved.subtasks[7].source_branch, None);
+
+        // Up to MAX_PARALLEL_ORCHESTRATOR_SUBTASKS (5) ready subtasks returned.
+        let ready = find_ready_pending_subtasks(&conn, orch.id).unwrap();
+        assert_eq!(ready.len(), MAX_PARALLEL_ORCHESTRATOR_SUBTASKS);
+        assert_eq!(
+            ready
+                .iter()
+                .map(|s| s.issue_key.as_str())
+                .collect::<Vec<_>>(),
+            vec!["SF-1", "SF-2", "SF-3", "SF-4", "SF-5"]
+        );
+
+        // Mark all 5 running with branches.
+        let mut tasks_by_key = HashMap::new();
+        for sub in &ready {
+            let tid = seed_task(&conn, project_id, &sub.issue_key);
+            tasks_by_key.insert(sub.issue_key.clone(), tid);
+            mark_subtask_running_with_branch(
+                &conn,
+                sub.id,
+                tid,
+                Some(&format!("feat/{}", sub.issue_key.to_lowercase())),
+            )
+            .unwrap();
+        }
+
+        // At 5 running, no more pending subtasks can be returned.
+        assert!(
+            find_ready_pending_subtasks(&conn, orch.id)
+                .unwrap()
+                .is_empty()
+        );
+
+        // SF-1 creates a PR: SF-8 gets SF-1's branch as source_branch,
+        // but cannot spawn yet because 5 workflows are still running.
+        let t1 = tasks_by_key["SF-1"];
+        let pr_res = sync_orchestrator_pr_created(&conn, t1, "https://github.com/acme/repo/pull/1")
+            .unwrap()
+            .unwrap();
+        assert!(!pr_res.should_spawn_next);
+        assert_eq!(
+            pr_res.orchestrator.subtasks[7].source_branch.as_deref(),
+            Some("feat/sf-1")
+        );
+
+        // Complete SF-2 -> running drops to 4 -> slot opens for SF-6!
+        let t2 = tasks_by_key["SF-2"];
+        let comp_2 = sync_orchestrator_for_task(&conn, t2, TaskExecutionState::Completed)
+            .unwrap()
+            .unwrap();
+        assert!(comp_2.should_spawn_next);
+        let ready_after_2 = find_ready_pending_subtasks(&conn, orch.id).unwrap();
+        assert_eq!(ready_after_2.len(), 1);
+        assert_eq!(ready_after_2[0].issue_key, "SF-6");
+
+        // Complete SF-1 -> running drops to 3 -> 2 slots open -> SF-6 and SF-7 (or SF-8).
+        let comp_1 = sync_orchestrator_for_task(&conn, t1, TaskExecutionState::Completed)
+            .unwrap()
+            .unwrap();
+        assert!(comp_1.should_spawn_next);
+        let ready_after_1 = find_ready_pending_subtasks(&conn, orch.id).unwrap();
+        assert_eq!(ready_after_1.len(), 2);
+        assert_eq!(ready_after_1[0].issue_key, "SF-6");
+        assert_eq!(ready_after_1[1].issue_key, "SF-7");
+
+        // Spawn SF-6 and SF-7 (total running = 5: SF-3, SF-4, SF-5, SF-6, SF-7).
+        for sub in &ready_after_1 {
+            let tid = seed_task(&conn, project_id, &sub.issue_key);
+            mark_subtask_running_with_branch(
+                &conn,
+                sub.id,
+                tid,
+                Some(&format!("feat/{}", sub.issue_key.to_lowercase())),
+            )
+            .unwrap();
+        }
+        // Complete SF-3 -> SF-8 is now ready and has source_branch = feat/sf-1!
+        let comp_3 =
+            sync_orchestrator_for_task(&conn, tasks_by_key["SF-3"], TaskExecutionState::Completed)
+                .unwrap()
+                .unwrap();
+        assert!(comp_3.should_spawn_next);
+        let ready_for_8 = find_ready_pending_subtasks(&conn, orch.id).unwrap();
+        assert_eq!(ready_for_8.len(), 1);
+        assert_eq!(ready_for_8[0].issue_key, "SF-8");
+        assert_eq!(ready_for_8[0].source_branch.as_deref(), Some("feat/sf-1"));
+
+        let t8 = seed_task(&conn, project_id, "SF-8");
+        mark_subtask_running_with_branch(&conn, ready_for_8[0].id, t8, Some("feat/sf-8")).unwrap();
+        assert_eq!(
+            get_orchestrator_pr_base_branch(&conn, t8)
+                .unwrap()
+                .as_deref(),
+            Some("feat/sf-1")
+        );
+        // Root subtask PR base branch returns None (uses workflow base branch / main).
+        assert_eq!(get_orchestrator_pr_base_branch(&conn, t1).unwrap(), None);
+    }
+
+    #[test]
+    fn dag_failure_skips_failed_keeps_siblings_and_blocks_dependents_without_pr() {
+        let conn = Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+        let (project_id, workflow_id) = seed_project_and_workflow(&conn);
+
+        // Graph: A (root), B (depends on A), C (root), D (depends on C)
+        let subs = seed_subtask_inputs(&["A", "B", "C", "D"]);
+        let orch = create_orchestrator(
+            &conn,
+            &NewOrchestrator {
+                project_id,
+                workflow_id,
+                agent_id: "claude",
+                agent_model: "sonnet",
+                issue_provider: "jira",
+                issue_repo: None,
+                parent_issue_key: "EPIC-1",
+                parent_issue_summary: "Failure isolation",
+                parent_issue_status: None,
+                parent_issue_priority: None,
+                parent_issue_type: None,
+                parent_issue_assignee: None,
+                parent_issue_description: "",
+                parent_issue_url: None,
+            },
+            &subs,
+        )
+        .unwrap();
+
+        set_orchestrator_subtask_graph(
+            &conn,
+            orch.id,
+            &[
+                OrderedSubtaskDependency {
+                    issue_key: "A".to_string(),
+                    depends_on: Vec::new(),
+                },
+                OrderedSubtaskDependency {
+                    issue_key: "C".to_string(),
+                    depends_on: Vec::new(),
+                },
+                OrderedSubtaskDependency {
+                    issue_key: "B".to_string(),
+                    depends_on: vec!["A".to_string()],
+                },
+                OrderedSubtaskDependency {
+                    issue_key: "D".to_string(),
+                    depends_on: vec!["C".to_string()],
+                },
+            ],
+        )
+        .unwrap();
+
+        let ready_init = find_ready_pending_subtasks(&conn, orch.id).unwrap();
+        assert_eq!(ready_init.len(), 2);
+        let ta = seed_task(&conn, project_id, "A");
+        let tc = seed_task(&conn, project_id, "C");
+        mark_subtask_running_with_branch(&conn, ready_init[0].id, ta, Some("feat/a")).unwrap();
+        mark_subtask_running_with_branch(&conn, ready_init[1].id, tc, Some("feat/c")).unwrap();
+
+        // A fails WITHOUT creating a PR -> only A is failed, C keeps running, orch stays running, B stays blocked.
+        let fail_a =
+            sync_orchestrator_for_task(&conn, ta, TaskExecutionState::Failed("build error".into()))
+                .unwrap()
+                .unwrap();
+        assert_eq!(fail_a.orchestrator.status, ORCHESTRATOR_STATUS_RUNNING);
+        assert_eq!(
+            fail_a.orchestrator.subtasks[0].status,
+            SUBTASK_STATUS_FAILED
+        );
+        assert_eq!(
+            fail_a.orchestrator.subtasks[1].status,
+            SUBTASK_STATUS_RUNNING
+        );
+        assert_eq!(
+            fail_a.orchestrator.subtasks[2].status,
+            SUBTASK_STATUS_PENDING
+        );
+        assert!(
+            find_ready_pending_subtasks(&conn, orch.id)
+                .unwrap()
+                .is_empty()
+        );
+
+        // C creates a PR -> D starts immediately with source_branch = feat/c even though A failed!
+        let pr_c = sync_orchestrator_pr_created(&conn, tc, "https://github.com/acme/repo/pull/2")
+            .unwrap()
+            .unwrap();
+        assert!(pr_c.should_spawn_next);
+        let ready_d = find_ready_pending_subtasks(&conn, orch.id).unwrap();
+        assert_eq!(ready_d.len(), 1);
+        assert_eq!(ready_d[0].issue_key, "D");
+        assert_eq!(ready_d[0].source_branch.as_deref(), Some("feat/c"));
+
+        let td = seed_task(&conn, project_id, "D");
+        mark_subtask_running_with_branch(&conn, ready_d[0].id, td, Some("feat/d")).unwrap();
+
+        // Complete C and D -> now nothing is running, B is blocked by failed A -> orchestrator pauses.
+        sync_orchestrator_for_task(&conn, tc, TaskExecutionState::Completed).unwrap();
+        let comp_d = sync_orchestrator_for_task(&conn, td, TaskExecutionState::Completed)
+            .unwrap()
+            .unwrap();
+        assert!(!comp_d.should_spawn_next);
+        assert_eq!(comp_d.orchestrator.status, ORCHESTRATOR_STATUS_PAUSED);
+
+        // Retry A and create PR -> B unblocks!
+        sync_orchestrator_for_task(&conn, ta, TaskExecutionState::Running).unwrap();
+        let pr_a = sync_orchestrator_pr_created(&conn, ta, "https://github.com/acme/repo/pull/3")
+            .unwrap()
+            .unwrap();
+        assert!(pr_a.should_spawn_next);
+        let ready_b = find_ready_pending_subtasks(&conn, orch.id).unwrap();
+        assert_eq!(ready_b.len(), 1);
+        assert_eq!(ready_b[0].issue_key, "B");
+        assert_eq!(ready_b[0].source_branch.as_deref(), Some("feat/a"));
     }
 }

@@ -55,17 +55,29 @@ pub fn parse_github_owner_repo(remote_url: &str) -> Option<(String, String)> {
     Some((owner.to_string(), repo.to_string()))
 }
 
-/// Detects `(owner, repo)` from `git remote get-url origin` in `repo_path`.
+/// Detects `(owner, repo)` from `git remote get-url origin` in `repo_path`
+/// (falling back to raw `remote.origin.url` if `insteadOf` rewrote the URL).
 pub fn detect_github_owner_repo(repo_path: &str) -> Option<(String, String)> {
-    let output = git_command(Some(std::path::Path::new(repo_path)))
+    let dir = std::path::Path::new(repo_path);
+    let output = git_command(Some(dir))
         .args(["remote", "get-url", "origin"])
         .output()
         .ok()?;
-    if !output.status.success() {
+    if output.status.success() {
+        let url = String::from_utf8_lossy(&output.stdout);
+        if let Some(parsed) = parse_github_owner_repo(&url) {
+            return Some(parsed);
+        }
+    }
+    let raw_output = git_command(Some(dir))
+        .args(["config", "--get", "remote.origin.url"])
+        .output()
+        .ok()?;
+    if !raw_output.status.success() {
         return None;
     }
-    let url = String::from_utf8_lossy(&output.stdout);
-    parse_github_owner_repo(&url)
+    let raw_url = String::from_utf8_lossy(&raw_output.stdout);
+    parse_github_owner_repo(&raw_url)
 }
 
 /// Resolves detectable GitHub `(owner, repo)` metadata across registered projects.

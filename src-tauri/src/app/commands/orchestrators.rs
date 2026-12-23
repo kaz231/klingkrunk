@@ -15,7 +15,92 @@ use klingkrunk_core::domains::workflows;
 use klingkrunk_core::http::HttpClientState;
 use klingkrunk_core::workflow_runner;
 use rusqlite::Connection;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex as StdMutex, OnceLock};
 use tauri::{Emitter, Manager, State};
+
+static IN_FLIGHT_SUBTASK_SPAWNS: OnceLock<StdMutex<HashMap<i64, HashSet<i64>>>> = OnceLock::new();
+static REPO_GIT_LOCKS: OnceLock<StdMutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>> =
+    OnceLock::new();
+
+fn in_flight_spawns() -> &'static StdMutex<HashMap<i64, HashSet<i64>>> {
+    IN_FLIGHT_SUBTASK_SPAWNS.get_or_init(|| StdMutex::new(HashMap::new()))
+}
+
+fn repo_git_lock(project_path: &str) -> Arc<tokio::sync::Mutex<()>> {
+    let locks = REPO_GIT_LOCKS.get_or_init(|| StdMutex::new(HashMap::new()));
+    let mut guard = locks.lock().unwrap_or_else(|e| e.into_inner());
+    Arc::clone(
+        guard
+            .entry(project_path.to_string())
+            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
+    )
+}
+
+struct InFlightSubtaskGuard {
+    orchestrator_id: i64,
+    subtask_id: i64,
+}
+
+impl Drop for InFlightSubtaskGuard {
+    fn drop(&mut self) {
+        let mut map = in_flight_spawns().lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(set) = map.get_mut(&self.orchestrator_id) {
+            set.remove(&self.subtask_id);
+            if set.is_empty() {
+                map.remove(&self.orchestrator_id);
+            }
+        }
+    }
+}
+
+fn claim_ready_subtasks_for_spawn(
+    db_state: &DbState,
+    orchestrator_id: i64,
+) -> Vec<InFlightSubtaskGuard> {
+    let (ready, running_count) = {
+        let Ok(conn) = db_state.lock("claim_ready_subtasks_for_spawn") else {
+            return Vec::new();
+        };
+        let Ok(Some(orch)) = orchestrators::get_orchestrator(&conn, orchestrator_id) else {
+            return Vec::new();
+        };
+        let running = orch
+            .subtasks
+            .iter()
+            .filter(|s| s.status == orchestrators::SUBTASK_STATUS_RUNNING)
+            .count();
+        let ready =
+            orchestrators::find_ready_pending_subtasks(&conn, orchestrator_id).unwrap_or_default();
+        (ready, running)
+    };
+    if ready.is_empty() {
+        return Vec::new();
+    }
+
+    let mut map = in_flight_spawns().lock().unwrap_or_else(|e| e.into_inner());
+    let entry = map.entry(orchestrator_id).or_default();
+    let in_flight_count = entry.len();
+    let slots = orchestrators::MAX_PARALLEL_ORCHESTRATOR_SUBTASKS
+        .saturating_sub(running_count + in_flight_count);
+    if slots == 0 {
+        return Vec::new();
+    }
+
+    let mut guards = Vec::new();
+    for sub in ready {
+        if guards.len() >= slots {
+            break;
+        }
+        if entry.insert(sub.id) {
+            guards.push(InFlightSubtaskGuard {
+                orchestrator_id,
+                subtask_id: sub.id,
+            });
+        }
+    }
+    guards
+}
 
 fn emit_orchestrator_updated(app: &tauri::AppHandle, orchestrator: &Orchestrator) {
     let _ = app.emit(orchestrators::ORCHESTRATOR_UPDATED_EVENT, orchestrator);
@@ -61,8 +146,34 @@ pub(crate) fn sync_emit_and_spawn_next_orchestrator_subtask(
     if let Some(orchestrator_id) = sync_and_emit_orchestrator_for_task(app, task_id, exec_state) {
         let app_handle = app.clone();
         tauri::async_runtime::spawn(async move {
-            spawn_next_orchestrator_subtask(app_handle, orchestrator_id).await;
+            spawn_ready_orchestrator_subtasks(app_handle, orchestrator_id).await;
         });
+    }
+}
+
+/// Syncs orchestrator state when a task creates or updates its pull request and spawns
+/// any dependent subtasks that become ready.
+pub(crate) fn on_task_pr_updated(app: &tauri::AppHandle, task_id: i64, pr_url: &str) {
+    let Some(db_state) = app.try_state::<DbState>() else {
+        return;
+    };
+    let sync = {
+        let Ok(conn) = db_state.lock("on_task_pr_updated") else {
+            return;
+        };
+        orchestrators::sync_orchestrator_pr_created(&conn, task_id, pr_url)
+            .ok()
+            .flatten()
+    };
+    if let Some(res) = sync {
+        emit_orchestrator_updated(app, &res.orchestrator);
+        if res.should_spawn_next {
+            let app_handle = app.clone();
+            let orchestrator_id = res.orchestrator.id;
+            tauri::async_runtime::spawn(async move {
+                spawn_ready_orchestrator_subtasks(app_handle, orchestrator_id).await;
+            });
+        }
     }
 }
 
@@ -110,9 +221,10 @@ fn pause_subtask_on_spawn_error(
     orchestrators::mark_subtask_failed_and_pause(&conn, subtask_id, err).ok()
 }
 
-async fn prepare_next_orchestrator_subtask_core<F, I, Fut>(
+async fn prepare_subtask_core<F, I, Fut>(
     db_state: &DbState,
     orchestrator_id: i64,
+    target_subtask_id: Option<i64>,
     resolve_worktrees_root: F,
     fetch_issue_details: I,
 ) -> SpawnSubtaskPrepOutcome
@@ -125,11 +237,23 @@ where
         let Ok(conn) = db_state.lock("spawn_next_orchestrator_subtask::load") else {
             return SpawnSubtaskPrepOutcome::NothingPending;
         };
-        let Ok(Some(subtask)) = orchestrators::find_next_pending_subtask(&conn, orchestrator_id)
-        else {
+        let Ok(Some(orch)) = orchestrators::get_orchestrator(&conn, orchestrator_id) else {
             return SpawnSubtaskPrepOutcome::NothingPending;
         };
-        let Ok(Some(orch)) = orchestrators::get_orchestrator(&conn, orchestrator_id) else {
+        if orch.is_archived() || orch.status != orchestrators::ORCHESTRATOR_STATUS_RUNNING {
+            return SpawnSubtaskPrepOutcome::NothingPending;
+        }
+        let maybe_subtask = match target_subtask_id {
+            Some(sub_id) => orch
+                .subtasks
+                .iter()
+                .find(|s| s.id == sub_id && s.status == orchestrators::SUBTASK_STATUS_PENDING)
+                .cloned(),
+            None => orchestrators::find_next_pending_subtask(&conn, orchestrator_id)
+                .ok()
+                .flatten(),
+        };
+        let Some(subtask) = maybe_subtask else {
             return SpawnSubtaskPrepOutcome::NothingPending;
         };
         let workflow = orch
@@ -147,6 +271,30 @@ where
             "Configured workflow for orchestrator no longer exists.",
         );
         return SpawnSubtaskPrepOutcome::Paused(orchestrator.map(Box::new));
+    };
+
+    let has_parent_dependency = subtask
+        .depends_on
+        .as_ref()
+        .is_some_and(|deps| !deps.is_empty());
+    let resolved_source_branch = subtask
+        .source_branch
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+    let source_branch = match (has_parent_dependency, resolved_source_branch) {
+        (true, None) => {
+            let orchestrator = pause_subtask_on_spawn_error(
+                db_state,
+                "spawn_next_orchestrator_subtask::missing_parent_branch",
+                subtask.id,
+                "Dependent subtask cannot start because its parent branch is unknown.",
+            );
+            return SpawnSubtaskPrepOutcome::Paused(orchestrator.map(Box::new));
+        }
+        (_, Some(branch)) => branch,
+        (false, None) => orchestrators::ORCHESTRATOR_BASE_BRANCH.to_string(),
     };
 
     let worktrees_root = match resolve_worktrees_root() {
@@ -188,18 +336,16 @@ where
     let project_id = orch.project_id;
     let project_path = orch.project_path.clone();
 
+    let git_lock = repo_git_lock(&project_path);
+    let _git_guard = git_lock.lock().await;
+
     let fetch_path = project_path.clone();
-    let fetch_res = tokio::task::spawn_blocking(move || {
-        git::fetch_origin_branch(&fetch_path, orchestrators::ORCHESTRATOR_BASE_BRANCH)
-    })
-    .await
-    .map_err(|e| {
-        format!(
-            "Failed to fetch origin/{}: {e}",
-            orchestrators::ORCHESTRATOR_BASE_BRANCH
-        )
-    })
-    .and_then(|res| res);
+    let fetch_branch = source_branch.clone();
+    let fetch_res =
+        tokio::task::spawn_blocking(move || git::fetch_origin_branch(&fetch_path, &fetch_branch))
+            .await
+            .map_err(|e| format!("Failed to fetch origin/{source_branch}: {e}"))
+            .and_then(|res| res);
     if let Err(err) = fetch_res {
         let orchestrator = pause_subtask_on_spawn_error(
             db_state,
@@ -213,8 +359,8 @@ where
     let created_task = create_task_core(
         worktrees_root,
         project_path,
-        branch_name,
-        Some(orchestrators::ORCHESTRATOR_BASE_BRANCH.to_string()),
+        branch_name.clone(),
+        Some(source_branch),
         true,
         |wt_info| {
             let mut conn = db_state.lock("spawn_next_orchestrator_subtask::persist_task")?;
@@ -261,6 +407,8 @@ where
     )
     .await;
 
+    drop(_git_guard);
+
     let task = match created_task {
         Ok(t) => t,
         Err(err) => {
@@ -278,7 +426,12 @@ where
         let Ok(conn) = db_state.lock("spawn_next_orchestrator_subtask::mark_running") else {
             return SpawnSubtaskPrepOutcome::NothingPending;
         };
-        match orchestrators::mark_subtask_running(&conn, subtask.id, task.id) {
+        match orchestrators::mark_subtask_running_with_branch(
+            &conn,
+            subtask.id,
+            task.id,
+            Some(&branch_name),
+        ) {
             Ok(o) => o,
             Err(_) => return SpawnSubtaskPrepOutcome::NothingPending,
         }
@@ -292,21 +445,49 @@ where
     }))
 }
 
-async fn prepare_next_orchestrator_subtask_with_endpoints<F>(
+#[allow(dead_code)]
+async fn prepare_next_orchestrator_subtask_core<F, I, Fut>(
     db_state: &DbState,
-    http: &reqwest::Client,
     orchestrator_id: i64,
-    github_endpoints: &github_mcp::GithubEndpoints,
-    atlassian_endpoints: &atlassian_mcp::AtlassianEndpoints,
-    github_sink: Option<&dyn github_mcp::GithubEventSink>,
+    resolve_worktrees_root: F,
+    fetch_issue_details: I,
+) -> SpawnSubtaskPrepOutcome
+where
+    F: FnOnce() -> Result<std::path::PathBuf, String>,
+    I: FnOnce(&Orchestrator, &orchestrators::OrchestratorSubtask) -> Fut,
+    Fut: std::future::Future<Output = Result<issues::FetchedIssueDetails, String>>,
+{
+    prepare_subtask_core(
+        db_state,
+        orchestrator_id,
+        None,
+        resolve_worktrees_root,
+        fetch_issue_details,
+    )
+    .await
+}
+
+struct IssueFetchContext<'a> {
+    http: &'a reqwest::Client,
+    github_endpoints: &'a github_mcp::GithubEndpoints,
+    atlassian_endpoints: &'a atlassian_mcp::AtlassianEndpoints,
+    github_sink: Option<&'a dyn github_mcp::GithubEventSink>,
+}
+
+async fn prepare_subtask_with_endpoints<F>(
+    db_state: &DbState,
+    orchestrator_id: i64,
+    target_subtask_id: Option<i64>,
+    issue_ctx: IssueFetchContext<'_>,
     resolve_worktrees_root: F,
 ) -> SpawnSubtaskPrepOutcome
 where
     F: FnOnce() -> Result<std::path::PathBuf, String>,
 {
-    prepare_next_orchestrator_subtask_core(
+    prepare_subtask_core(
         db_state,
         orchestrator_id,
+        target_subtask_id,
         resolve_worktrees_root,
         |orch, subtask| {
             let provider = subtask.issue_provider.clone();
@@ -319,7 +500,7 @@ where
             let issue_key = subtask.issue_key.clone();
             async move {
                 issues::fetch_issue_details_with_endpoints(
-                    http,
+                    issue_ctx.http,
                     &db_state.0,
                     issues::FetchIssueDetailsParams {
                         provider: &provider,
@@ -328,9 +509,9 @@ where
                         issue_repo: issue_repo.as_deref(),
                         issue_key: &issue_key,
                     },
-                    github_endpoints,
-                    atlassian_endpoints,
-                    github_sink,
+                    issue_ctx.github_endpoints,
+                    issue_ctx.atlassian_endpoints,
+                    issue_ctx.github_sink,
                 )
                 .await
             }
@@ -339,75 +520,140 @@ where
     .await
 }
 
-async fn spawn_next_orchestrator_subtask(app: tauri::AppHandle, orchestrator_id: i64) {
+#[allow(dead_code)]
+async fn prepare_next_orchestrator_subtask_with_endpoints<F>(
+    db_state: &DbState,
+    http: &reqwest::Client,
+    orchestrator_id: i64,
+    github_endpoints: &github_mcp::GithubEndpoints,
+    atlassian_endpoints: &atlassian_mcp::AtlassianEndpoints,
+    github_sink: Option<&dyn github_mcp::GithubEventSink>,
+    resolve_worktrees_root: F,
+) -> SpawnSubtaskPrepOutcome
+where
+    F: FnOnce() -> Result<std::path::PathBuf, String>,
+{
+    prepare_subtask_with_endpoints(
+        db_state,
+        orchestrator_id,
+        None,
+        IssueFetchContext {
+            http,
+            github_endpoints,
+            atlassian_endpoints,
+            github_sink,
+        },
+        resolve_worktrees_root,
+    )
+    .await
+}
+
+async fn spawn_claimed_subtask(app: tauri::AppHandle, guard: InFlightSubtaskGuard) -> bool {
+    let orchestrator_id = guard.orchestrator_id;
+    let subtask_id = guard.subtask_id;
     let Some(db_state) = app.try_state::<DbState>() else {
-        return;
+        return false;
     };
     let Some(http_state) = app.try_state::<HttpClientState>() else {
-        return;
+        return false;
     };
     let github_endpoints = github_mcp::GithubEndpoints::default();
     let atlassian_endpoints = atlassian_mcp::AtlassianEndpoints::default();
     let github_sink = app::adapters::TauriGithubEventSink::new(app.clone());
 
+    let outcome = prepare_subtask_with_endpoints(
+        db_state.inner(),
+        orchestrator_id,
+        Some(subtask_id),
+        IssueFetchContext {
+            http: &http_state.api,
+            github_endpoints: &github_endpoints,
+            atlassian_endpoints: &atlassian_endpoints,
+            github_sink: Some(&github_sink),
+        },
+        || app::paths::app_dir(&app, "worktrees"),
+    )
+    .await;
+    drop(guard);
+
     let PreparedSubtaskSpawn {
         task,
         exec_steps,
         orchestrator: updated_orch,
-    } = match prepare_next_orchestrator_subtask_with_endpoints(
-        db_state.inner(),
-        &http_state.api,
-        orchestrator_id,
-        &github_endpoints,
-        &atlassian_endpoints,
-        Some(&github_sink),
-        || app::paths::app_dir(&app, "worktrees"),
-    )
-    .await
-    {
-        SpawnSubtaskPrepOutcome::NothingPending => return,
+    } = match outcome {
+        SpawnSubtaskPrepOutcome::NothingPending => return false,
         SpawnSubtaskPrepOutcome::Paused(orchestrator) => {
             if let Some(updated) = orchestrator {
+                let keep_scheduling = updated.uses_dependency_graph()
+                    && updated.status == orchestrators::ORCHESTRATOR_STATUS_RUNNING;
                 emit_orchestrator_updated(&app, &updated);
+                return keep_scheduling;
             }
-            return;
+            return false;
         }
         SpawnSubtaskPrepOutcome::Spawned(prepared) => *prepared,
     };
 
-    let subtask_id = updated_orch
-        .subtasks
-        .iter()
-        .find(|s| s.task_id == Some(task.id))
-        .map(|s| s.id);
     let _ = app.emit("task-created", &task);
     emit_orchestrator_updated(&app, &updated_orch);
 
     if exec_steps.is_empty() {
-        if let Some(sub_id) = subtask_id
-            && let Some(updated) = pause_subtask_on_spawn_error(
-                db_state.inner(),
-                "spawn_next_orchestrator_subtask::empty_steps",
-                sub_id,
-                "Configured workflow has no executable steps.",
-            )
-        {
+        if let Some(updated) = pause_subtask_on_spawn_error(
+            db_state.inner(),
+            "spawn_next_orchestrator_subtask::empty_steps",
+            subtask_id,
+            "Configured workflow has no executable steps.",
+        ) {
+            let keep_scheduling = updated.uses_dependency_graph()
+                && updated.status == orchestrators::ORCHESTRATOR_STATUS_RUNNING;
             emit_orchestrator_updated(&app, &updated);
+            return keep_scheduling;
         }
-        return;
+        return false;
     }
 
     if let Err(err) =
         app::adapters::start_workflow_steps(app.clone(), task.id, task.worktree_path, exec_steps)
-        && let Some(sub_id) = subtask_id
         && let Some(updated) = pause_subtask_on_spawn_error(
             db_state.inner(),
             "spawn_next_orchestrator_subtask::start_err",
-            sub_id,
+            subtask_id,
             &err,
         )
     {
+        let keep_scheduling = updated.uses_dependency_graph()
+            && updated.status == orchestrators::ORCHESTRATOR_STATUS_RUNNING;
         emit_orchestrator_updated(&app, &updated);
+        return keep_scheduling;
+    }
+    false
+}
+
+async fn spawn_ready_orchestrator_subtasks(app: tauri::AppHandle, orchestrator_id: i64) {
+    loop {
+        let Some(db_state) = app.try_state::<DbState>() else {
+            return;
+        };
+        let guards = claim_ready_subtasks_for_spawn(db_state.inner(), orchestrator_id);
+        if guards.is_empty() {
+            return;
+        }
+
+        let mut join_set = tokio::task::JoinSet::new();
+        for guard in guards {
+            let app_clone = app.clone();
+            join_set.spawn(async move { spawn_claimed_subtask(app_clone, guard).await });
+        }
+
+        let mut should_rescan = false;
+        while let Some(res) = join_set.join_next().await {
+            if matches!(res, Ok(true)) {
+                should_rescan = true;
+            }
+        }
+        if !should_rescan {
+            return;
+        }
     }
 }
 
@@ -464,10 +710,14 @@ pub async fn start_orchestrator(
 
         let order_res = tauri::async_runtime::spawn_blocking(move || {
             let agent = agents::resolve_ai_agent(&agent_id)?;
-            orchestrators::order_subtasks_with_agent(agent.as_ref(), &orch_for_agent, &cancel_flag)
+            orchestrators::plan_subtask_dependencies_with_agent(
+                agent.as_ref(),
+                &orch_for_agent,
+                &cancel_flag,
+            )
         })
         .await
-        .map_err(|e| format!("Subtask ordering task panicked: {e}"))
+        .map_err(|e| format!("Subtask planning task panicked: {e}"))
         .and_then(|res| res);
 
         if let Some(reg) = job_registry {
@@ -492,17 +742,17 @@ pub async fn start_orchestrator(
         }
 
         match order_res {
-            Ok(ordered_keys) => {
+            Ok(planned_graph) => {
                 let updated = {
                     let Ok(conn) = db_state.lock("start_orchestrators::save_order") else {
                         return;
                     };
-                    orchestrators::set_orchestrator_ordered_subtasks(&conn, orch_id, &ordered_keys)
+                    orchestrators::set_orchestrator_subtask_graph(&conn, orch_id, &planned_graph)
                 };
                 match updated {
                     Ok(orch) => {
                         emit_orchestrator_updated(&app_handle, &orch);
-                        spawn_next_orchestrator_subtask(app_handle, orch.id).await;
+                        spawn_ready_orchestrator_subtasks(app_handle, orch.id).await;
                     }
                     Err(err) => {
                         if let Ok(conn) = db_state.lock("start_orchestrators::save_order_err")
@@ -590,7 +840,7 @@ pub async fn retry_orchestrator_subtask(
     state: State<'_, DbState>,
 ) -> Result<Orchestrator, String> {
     let _ipc_guard = crate::diagnostics::ipc_guard("retry_orchestrator_subtask");
-    let (updated, task_to_retry) = {
+    let (updated, task_to_retry, should_spawn_ready) = {
         let conn = state.lock("retry_orchestrator_subtask::prepare")?;
         let orch = orchestrators::get_orchestrator(&conn, orchestrator_id)
             .map_err(|e| e.to_string())?
@@ -617,21 +867,31 @@ pub async fn retry_orchestrator_subtask(
                 orchestrators::TaskExecutionState::Running,
             )?
             .ok_or_else(|| "Subtask link not found".to_string())?;
-            (sync.orchestrator, Some((tid, task.worktree_path)))
+            (
+                sync.orchestrator,
+                Some((tid, task.worktree_path)),
+                sync.should_spawn_next,
+            )
         } else {
             let refreshed =
                 orchestrators::reset_failed_subtask_for_retry(&conn, orchestrator_id, subtask_id)?;
-            (refreshed, None)
+            (refreshed, None, true)
         }
     };
 
     emit_orchestrator_updated(&app, &updated);
     if let Some((tid, worktree_path)) = task_to_retry {
-        app::adapters::retry_workflow_steps(app, tid, worktree_path, None)?;
-    } else {
+        app::adapters::retry_workflow_steps(app.clone(), tid, worktree_path, None)?;
+        if should_spawn_ready {
+            let app_handle = app;
+            tauri::async_runtime::spawn(async move {
+                spawn_ready_orchestrator_subtasks(app_handle, orchestrator_id).await;
+            });
+        }
+    } else if should_spawn_ready {
         let app_handle = app;
         tauri::async_runtime::spawn(async move {
-            spawn_next_orchestrator_subtask(app_handle, orchestrator_id).await;
+            spawn_ready_orchestrator_subtasks(app_handle, orchestrator_id).await;
         });
     }
     Ok(updated)
@@ -1814,5 +2074,254 @@ mod tests {
 
         let conn = db_state.lock("verify_no_tasks_created").unwrap();
         assert!(tasks::list_tasks(&conn).unwrap().is_empty());
+    }
+
+    #[test]
+    fn prepare_subtask_core_stacks_worktree_from_origin_parent_branch_and_enforces_5_claim_limit() {
+        let tmp = test_support::tempdir().unwrap();
+        let bare = tmp.path().join("origin.git");
+        let seed = tmp.path().join("seed");
+        let project_repo = tmp.path().join("project-repo");
+        let worktrees_root = tmp.path().join("worktrees");
+        std::fs::create_dir_all(&bare).unwrap();
+        std::fs::create_dir_all(&seed).unwrap();
+        std::fs::create_dir_all(&worktrees_root).unwrap();
+
+        run_git_checked_in(&bare, &["init", "--bare", "-b", "main"]);
+        init_real_git_repo(&seed);
+        let remote_url = format!("file://{}", bare.display());
+        run_git_checked_in(&seed, &["remote", "add", "origin", &remote_url]);
+        run_git_checked_in(&seed, &["push", "-u", "origin", "main"]);
+        let main_sha = run_git_checked_in(&seed, &["rev-parse", "HEAD"]);
+
+        let clone_out = git::git_command(None)
+            .args([
+                "clone",
+                "-b",
+                "main",
+                &remote_url,
+                project_repo.to_str().unwrap(),
+            ])
+            .output()
+            .unwrap();
+        assert!(clone_out.status.success());
+
+        // Simulate subtask A pushing branch `gh-201-parent` to origin (without updating main).
+        run_git_checked_in(&seed, &["checkout", "-b", "gh-201-parent"]);
+        std::fs::write(seed.join("parent_only.txt"), "from parent A\n").unwrap();
+        run_git_checked_in(&seed, &["add", "parent_only.txt"]);
+        run_git_checked_in(&seed, &["commit", "-m", "parent A commit"]);
+        run_git_checked_in(&seed, &["push", "-u", "origin", "gh-201-parent"]);
+        let parent_branch_sha = run_git_checked_in(&seed, &["rev-parse", "HEAD"]);
+        assert_ne!(parent_branch_sha, main_sha);
+
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        db::init_schema(&conn).unwrap();
+        let proj =
+            klingkrunk_core::domains::projects::add_project(&conn, project_repo.to_str().unwrap())
+                .unwrap();
+        let wf_id = workflows::create_workflow(
+            &conn,
+            proj.id,
+            "Orch Stacked",
+            true,
+            "gh-{key}",
+            None,
+            &[workflows::WorkflowStepInput {
+                step_type: "script".to_string(),
+                label: Some("Run".to_string()),
+                command: "echo ok".to_string(),
+                config: None,
+                github_config: None,
+                commit_push_config: None,
+                create_pr_config: None,
+                update_pr_description_config: None,
+                js_script_config: None,
+                js_install_config: None,
+                makefile_config: None,
+                slack_notification: None,
+                issue_update: None,
+                retry_limit: None,
+                failure_sub_workflow: Vec::new(),
+            }],
+        )
+        .unwrap()
+        .id;
+
+        let subtasks: Vec<orchestrators::NewOrchestratorSubtask<'_>> = [
+            ("#201", "Parent"),
+            ("#202", "Stacked Child"),
+            ("#203", "Indep 3"),
+            ("#204", "Indep 4"),
+            ("#205", "Indep 5"),
+            ("#206", "Indep 6"),
+            ("#207", "Indep 7"),
+            ("#208", "Indep 8"),
+        ]
+        .into_iter()
+        .map(|(k, s)| orchestrators::NewOrchestratorSubtask {
+            issue_provider: "github",
+            issue_repo: Some("acme/web"),
+            issue_key: k,
+            issue_summary: s,
+            issue_status: None,
+            issue_priority: None,
+            issue_type: None,
+            issue_assignee: None,
+            issue_description: "",
+            issue_url: None,
+        })
+        .collect();
+
+        let orch = orchestrators::create_orchestrator(
+            &conn,
+            &orchestrators::NewOrchestrator {
+                project_id: proj.id,
+                workflow_id: wf_id,
+                agent_id: "claude",
+                agent_model: "sonnet",
+                issue_provider: "github",
+                issue_repo: Some("acme/web"),
+                parent_issue_key: "#200",
+                parent_issue_summary: "Stacked epic",
+                parent_issue_status: None,
+                parent_issue_priority: None,
+                parent_issue_type: None,
+                parent_issue_assignee: None,
+                parent_issue_description: "",
+                parent_issue_url: None,
+            },
+            &subtasks,
+        )
+        .unwrap();
+
+        let graph = vec![
+            orchestrators::OrderedSubtaskDependency {
+                issue_key: "#201".into(),
+                depends_on: vec![],
+            },
+            orchestrators::OrderedSubtaskDependency {
+                issue_key: "#203".into(),
+                depends_on: vec![],
+            },
+            orchestrators::OrderedSubtaskDependency {
+                issue_key: "#204".into(),
+                depends_on: vec![],
+            },
+            orchestrators::OrderedSubtaskDependency {
+                issue_key: "#205".into(),
+                depends_on: vec![],
+            },
+            orchestrators::OrderedSubtaskDependency {
+                issue_key: "#206".into(),
+                depends_on: vec![],
+            },
+            orchestrators::OrderedSubtaskDependency {
+                issue_key: "#207".into(),
+                depends_on: vec![],
+            },
+            orchestrators::OrderedSubtaskDependency {
+                issue_key: "#208".into(),
+                depends_on: vec![],
+            },
+            orchestrators::OrderedSubtaskDependency {
+                issue_key: "#202".into(),
+                depends_on: vec!["#201".into()],
+            },
+        ];
+        let graphed =
+            orchestrators::set_orchestrator_subtask_graph(&conn, orch.id, &graph).unwrap();
+
+        let db_state = DbState(std::sync::Mutex::new(conn));
+        // Claiming ready subtasks enforces max 5 limit and blocks duplicate claims.
+        let guards_batch_1 = claim_ready_subtasks_for_spawn(&db_state, orch.id);
+        assert_eq!(guards_batch_1.len(), 5);
+        assert!(claim_ready_subtasks_for_spawn(&db_state, orch.id).is_empty());
+        drop(guards_batch_1);
+
+        // Mark #201 running and simulate PR creation -> #202 gets source_branch `gh-201-parent`.
+        let sub_201_id = graphed.subtasks[0].id;
+        let sub_202_id = graphed.subtasks[7].id;
+        {
+            let conn = db_state.lock("seed_201_pr").unwrap();
+            let t201 = tasks::create_task(
+                &conn,
+                &NewTask {
+                    project_id: proj.id,
+                    issue_provider: "github",
+                    issue_repo: Some("acme/web"),
+                    issue_key: "#201",
+                    issue_summary: "Parent",
+                    issue_status: None,
+                    issue_priority: None,
+                    issue_type: None,
+                    issue_assignee: None,
+                    issue_description: "",
+                    issue_url: None,
+                    worktree_name: "gh-201-parent",
+                    worktree_path: "",
+                    additional_context: None,
+                },
+            )
+            .unwrap();
+            orchestrators::mark_subtask_running_with_branch(
+                &conn,
+                sub_201_id,
+                t201.id,
+                Some("gh-201-parent"),
+            )
+            .unwrap();
+            orchestrators::sync_orchestrator_pr_created(
+                &conn,
+                t201.id,
+                "https://github.com/acme/web/pull/201",
+            )
+            .unwrap();
+        }
+
+        // Prepare stacked child #202 -> fetches origin/gh-201-parent and branches from it.
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let outcome = rt.block_on(prepare_subtask_core(
+            &db_state,
+            orch.id,
+            Some(sub_202_id),
+            || Ok(worktrees_root.clone()),
+            |_, sub| {
+                let summary = sub.issue_summary.clone();
+                async move {
+                    Ok(issues::FetchedIssueDetails {
+                        summary,
+                        status: Some("Open".to_string()),
+                        priority: None,
+                        issue_type: None,
+                        assignee: None,
+                        description: "Child body".to_string(),
+                        url: None,
+                    })
+                }
+            },
+        ));
+
+        let prepared = match outcome {
+            SpawnSubtaskPrepOutcome::Spawned(p) => p,
+            other => panic!(
+                "expected Spawned for stacked child, got {:?}",
+                match other {
+                    SpawnSubtaskPrepOutcome::NothingPending => "NothingPending",
+                    SpawnSubtaskPrepOutcome::Paused(_) => "Paused",
+                    SpawnSubtaskPrepOutcome::Spawned(_) => "Spawned",
+                }
+            ),
+        };
+
+        let child_wt = std::path::Path::new(&prepared.task.worktree_path);
+        assert!(child_wt.join("parent_only.txt").is_file());
+        assert_eq!(
+            run_git_checked_in(child_wt, &["rev-parse", "HEAD"]),
+            parent_branch_sha
+        );
     }
 }

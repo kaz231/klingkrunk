@@ -357,4 +357,161 @@ describe("OrchestratorView", () => {
       expect(retryBtn.hasAttribute("disabled")).toBe(false);
     });
   });
+
+  it("displays parallel workflow status, subtask dependencies, source branches, PR links, and partial-failure blocked state", () => {
+    render(OrchestratorView, {
+      props: {
+        orchestrator: makeOrchestrator({
+          status: "running",
+          subtasks: [
+            {
+              id: 1,
+              orchestrator_id: 42,
+              position: 0,
+              issue_provider: "jira",
+              issue_repo: null,
+              issue_key: "SF-201",
+              issue_summary: "Parent API",
+              issue_status: "In Progress",
+              issue_priority: null,
+              issue_type: "Sub-task",
+              issue_assignee: null,
+              issue_description: "",
+              issue_url: null,
+              task_id: 1001,
+              status: "running",
+              error: null,
+              depends_on: [],
+              source_branch: "main",
+              branch_name: "sf-201-parent-api",
+              pr_url: "https://github.com/acme/web/pull/10",
+              updated_at: "2026-12-17T10:00:00Z",
+              created_at: "2026-12-17T10:00:00Z",
+            },
+            {
+              id: 2,
+              orchestrator_id: 42,
+              position: 1,
+              issue_provider: "jira",
+              issue_repo: null,
+              issue_key: "SF-202",
+              issue_summary: "Stacked UI",
+              issue_status: "In Progress",
+              issue_priority: null,
+              issue_type: "Sub-task",
+              issue_assignee: null,
+              issue_description: "",
+              issue_url: null,
+              task_id: 1002,
+              status: "running",
+              error: null,
+              depends_on: ["SF-201"],
+              source_branch: "sf-201-parent-api",
+              branch_name: "sf-202-stacked-ui",
+              pr_url: null,
+              updated_at: "2026-12-17T10:01:00Z",
+              created_at: "2026-12-17T10:01:00Z",
+            },
+            {
+              id: 3,
+              orchestrator_id: 42,
+              position: 2,
+              issue_provider: "jira",
+              issue_repo: null,
+              issue_key: "SF-203",
+              issue_summary: "Failed sibling",
+              issue_status: "To Do",
+              issue_priority: null,
+              issue_type: "Sub-task",
+              issue_assignee: null,
+              issue_description: "",
+              issue_url: null,
+              task_id: 1003,
+              status: "failed",
+              error: "Unit tests failed",
+              depends_on: [],
+              source_branch: "main",
+              branch_name: "sf-203-failed-sibling",
+              pr_url: null,
+              updated_at: "2026-12-17T10:02:00Z",
+              created_at: "2026-12-17T10:02:00Z",
+            },
+            {
+              id: 4,
+              orchestrator_id: 42,
+              position: 3,
+              issue_provider: "jira",
+              issue_repo: null,
+              issue_key: "SF-204",
+              issue_summary: "Blocked dependent",
+              issue_status: "To Do",
+              issue_priority: null,
+              issue_type: "Sub-task",
+              issue_assignee: null,
+              issue_description: "",
+              issue_url: null,
+              task_id: null,
+              status: "pending",
+              error: null,
+              depends_on: ["SF-203"],
+              source_branch: null,
+              branch_name: null,
+              pr_url: null,
+              updated_at: "2026-12-17T10:03:00Z",
+              created_at: "2026-12-17T10:03:00Z",
+            },
+          ],
+        }),
+      },
+    });
+
+    expect(
+      screen.getByTestId("orchestrator-parallel-status").textContent?.trim(),
+    ).toBe("2/5 workflows running");
+    expect(
+      screen.getByTestId("orchestrator-partial-failure-banner").textContent,
+    ).toContain("1 subtask failed while sibling workflows continue running");
+    expect(
+      screen.getByTestId("orchestrator-progress-summary").textContent,
+    ).toContain("2 running");
+
+    const rows = screen.getAllByTestId("orchestrator-subtask-item");
+    expect(
+      within(rows[0])
+        .getByTestId("orchestrator-subtask-dependencies")
+        .textContent?.trim(),
+    ).toBe("Independent");
+    expect(
+      within(rows[0])
+        .getByTestId("orchestrator-subtask-source-branch")
+        .textContent?.trim(),
+    ).toBe("From: main");
+    expect(
+      within(rows[0])
+        .getByTestId("orchestrator-subtask-pr-link")
+        .getAttribute("href"),
+    ).toBe("https://github.com/acme/web/pull/10");
+
+    expect(
+      within(rows[1])
+        .getByTestId("orchestrator-subtask-dependencies")
+        .textContent?.trim(),
+    ).toBe("Depends on: SF-201");
+    expect(
+      within(rows[1])
+        .getByTestId("orchestrator-subtask-source-branch")
+        .textContent?.trim(),
+    ).toBe("From: sf-201-parent-api");
+    expect(
+      within(rows[1])
+        .getByTestId("orchestrator-subtask-branch")
+        .textContent?.trim(),
+    ).toBe("Branch: sf-202-stacked-ui");
+
+    expect(
+      within(rows[3])
+        .getByTestId("orchestrator-subtask-blocked")
+        .textContent?.trim(),
+    ).toBe("blocked");
+  });
 });

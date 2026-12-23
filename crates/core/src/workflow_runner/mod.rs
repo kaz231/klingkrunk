@@ -97,6 +97,9 @@ pub trait WorkflowEventSink: Send + Sync {
 
 pub trait WorkflowRepo: Send + Sync {
     fn get_task(&self, task_id: i64) -> Result<Option<tasks::Task>, String>;
+    fn get_orchestrator_pr_base_branch(&self, _task_id: i64) -> Result<Option<String>, String> {
+        Ok(None)
+    }
     fn list_task_steps(&self, task_id: i64) -> Result<Vec<tasks::TaskStep>, String>;
     fn update_task_pr_url(&self, task_id: i64, pr_url: &str) -> Result<(), String>;
     fn get_task_blackboard(&self, task_id: i64) -> Result<Option<String>, String>;
@@ -615,6 +618,7 @@ pub(crate) mod test_fixtures {
         pub(crate) issue_update_result: Mutex<Result<issues::IssueUpdateOutcome, String>>,
         pub(crate) github_calls: Mutex<Vec<(i64, String, serde_json::Value)>>,
         pub(crate) create_pr_calls: Mutex<Vec<(String, String)>>,
+        pub(crate) create_pr_branch_calls: Mutex<Vec<(String, String)>>,
         pub(crate) update_pr_body_calls: Mutex<Vec<RecordedUpdatePrBodyCall>>,
         pub(crate) slack_calls: Mutex<Vec<(i64, String, String)>>,
         pub(crate) issue_update_calls: Mutex<Vec<RecordedIssueUpdateCall>>,
@@ -650,6 +654,7 @@ pub(crate) mod test_fixtures {
                 })),
                 github_calls: Mutex::new(Vec::new()),
                 create_pr_calls: Mutex::new(Vec::new()),
+                create_pr_branch_calls: Mutex::new(Vec::new()),
                 update_pr_body_calls: Mutex::new(Vec::new()),
                 slack_calls: Mutex::new(Vec::new()),
                 issue_update_calls: Mutex::new(Vec::new()),
@@ -676,8 +681,8 @@ pub(crate) mod test_fixtures {
             _project_id: i64,
             _owner: &str,
             _repo: &str,
-            _head: &str,
-            _base: &str,
+            head: &str,
+            base: &str,
             title: &str,
             body: &str,
             _draft: bool,
@@ -686,6 +691,10 @@ pub(crate) mod test_fixtures {
                 .lock()
                 .unwrap()
                 .push((title.to_string(), body.to_string()));
+            self.create_pr_branch_calls
+                .lock()
+                .unwrap()
+                .push((head.to_string(), base.to_string()));
             self.pr_result.lock().unwrap().clone()
         }
 

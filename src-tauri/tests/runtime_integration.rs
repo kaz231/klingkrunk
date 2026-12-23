@@ -3805,3 +3805,552 @@ fn nested_failure_sub_workflow_does_not_fire_workflow_sequence_finished_prematur
             .is_err()
     );
 }
+
+#[test]
+fn orchestrator_parallel_stacked_prs_5_limit_pr_advancement_and_failure_isolation() {
+    use klingkrunk_core::domains::agents::{
+        AiAgentProgressEvent, AiAgentRunRequest, AiAgentService,
+    };
+    use klingkrunk_core::domains::orchestrators::{
+        MAX_PARALLEL_ORCHESTRATOR_SUBTASKS, ORCHESTRATOR_STATUS_PAUSED,
+        ORCHESTRATOR_STATUS_RUNNING, OrderedSubtaskDependency, SUBTASK_STATUS_COMPLETED,
+        SUBTASK_STATUS_FAILED, SUBTASK_STATUS_PENDING, SUBTASK_STATUS_RUNNING,
+        StartOrchestratorInput, StartOrchestratorSubtaskInput, TaskExecutionState,
+        find_ready_pending_subtasks, initialize_orchestrator, mark_subtask_running_with_branch,
+        plan_subtask_dependencies_with_agent, set_orchestrator_subtask_graph,
+        sync_orchestrator_for_task, sync_orchestrator_pr_created,
+    };
+    use klingkrunk_core::domains::workflows::{CreatePullRequestStepConfig, create_workflow};
+    use std::sync::atomic::AtomicBool;
+
+    enable_hermetic_git_for_process();
+    let dir = tempdir().unwrap();
+    let bare = dir.path().join("origin.git");
+    let work = dir.path().join("repo");
+    fs::create_dir_all(&bare).unwrap();
+    fs::create_dir_all(&work).unwrap();
+
+    let git_ok = |cwd: &std::path::Path, args: &[&str]| {
+        let out = git_command_hermetic(Some(cwd)).args(args).output().unwrap();
+        assert!(
+            out.status.success(),
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    git_ok(&bare, &["init", "--bare", "-b", "main"]);
+    git_ok(&work, &["init", "-b", "main"]);
+    git_ok(&work, &["config", "user.name", "Test"]);
+    git_ok(&work, &["config", "user.email", "test@example.com"]);
+    let bare_url = format!("file://{}", bare.display());
+    git_ok(
+        &work,
+        &["remote", "add", "origin", "https://github.com/acme/web.git"],
+    );
+    git_ok(
+        &work,
+        &[
+            "config",
+            &format!("url.{bare_url}.insteadOf"),
+            "https://github.com/acme/web.git",
+        ],
+    );
+    fs::write(work.join("README.md"), "# init\n").unwrap();
+    git_ok(&work, &["add", "."]);
+    git_ok(&work, &["commit", "-m", "init"]);
+    git_ok(&work, &["push", "-u", "origin", "main"]);
+
+    // Prepare branch for subtask A and stacked branch for subtask B on origin.
+    git_ok(&work, &["checkout", "-b", "feat/sub-a"]);
+    fs::write(work.join("a.txt"), "a\n").unwrap();
+    git_ok(&work, &["add", "a.txt"]);
+    git_ok(&work, &["commit", "-m", "feat: a"]);
+    git_ok(&work, &["push", "-u", "origin", "feat/sub-a"]);
+
+    git_ok(&work, &["checkout", "-b", "feat/sub-b"]);
+    fs::write(work.join("b.txt"), "b\n").unwrap();
+    git_ok(&work, &["add", "b.txt"]);
+    git_ok(&work, &["commit", "-m", "feat: b"]);
+    git_ok(&work, &["push", "-u", "origin", "feat/sub-b"]);
+
+    struct StubDagAgent;
+    impl AiAgentService for StubDagAgent {
+        fn id(&self) -> &'static str {
+            "claude"
+        }
+        fn run_prompt(
+            &self,
+            _req: &AiAgentRunRequest,
+            _cancel_flag: &AtomicBool,
+            _on_progress: &(dyn Fn(AiAgentProgressEvent) + Send + Sync),
+        ) -> Result<String, String> {
+            Ok(r#"{"subtasks":[
+                {"key":"SUB-A","depends_on":[]},
+                {"key":"SUB-C","depends_on":[]},
+                {"key":"SUB-D","depends_on":[]},
+                {"key":"SUB-E","depends_on":[]},
+                {"key":"SUB-F","depends_on":[]},
+                {"key":"SUB-G","depends_on":[]},
+                {"key":"SUB-B","depends_on":["SUB-A"]},
+                {"key":"SUB-H","depends_on":["SUB-C"]}
+            ]}"#
+            .to_string())
+        }
+    }
+
+    struct RecordingPrBridge {
+        calls: Mutex<Vec<(String, String)>>,
+    }
+    impl WorkflowMcpBridge for RecordingPrBridge {
+        fn call_github_tool(
+            &self,
+            _: i64,
+            _: &str,
+            _: serde_json::Value,
+        ) -> Result<serde_json::Value, String> {
+            Ok(serde_json::json!({}))
+        }
+        fn find_or_create_pull_request(
+            &self,
+            _: i64,
+            _: &str,
+            _: &str,
+            head: &str,
+            base: &str,
+            _: &str,
+            _: &str,
+            _: bool,
+        ) -> Result<CreatePrOutcome, String> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push((head.to_string(), base.to_string()));
+            Ok(CreatePrOutcome {
+                url: format!(
+                    "https://github.com/acme/web/pull/{}",
+                    self.calls.lock().unwrap().len()
+                ),
+                created: true,
+                diff: None,
+            })
+        }
+        fn get_pull_request_metadata(
+            &self,
+            _: i64,
+            _: &str,
+            _: &str,
+            _: u64,
+        ) -> Result<klingkrunk_core::domains::pull_requests::GithubPullRequestMetadata, String>
+        {
+            Err("unused".into())
+        }
+        fn update_pull_request_body(
+            &self,
+            _: i64,
+            _: &str,
+            _: &str,
+            _: u64,
+            _: &str,
+        ) -> Result<String, String> {
+            Err("unused".into())
+        }
+        fn send_slack_message(&self, _: i64, _: &str, _: &str) -> Result<(String, String), String> {
+            Err("unused".into())
+        }
+        fn update_issue(
+            &self,
+            _: i64,
+            _: &str,
+            _: &str,
+            _: Option<&str>,
+            _: &str,
+            _: bool,
+        ) -> Result<klingkrunk_core::domains::issues::IssueUpdateOutcome, String> {
+            Err("unused".into())
+        }
+    }
+
+    struct LocalJsonLlm;
+    impl LlmCompleter for LocalJsonLlm {
+        fn generate_commit_summary(
+            &self,
+            _: Option<&str>,
+            _: &str,
+            _: &str,
+        ) -> Result<String, String> {
+            Ok("summary".into())
+        }
+        fn generate_raw_completion(
+            &self,
+            _: Option<&str>,
+            _: &str,
+            _: &str,
+            _: &str,
+        ) -> Result<String, String> {
+            Ok(r#"{"title":"Stacked PR","summary":"Stacked PR body"}"#.into())
+        }
+    }
+
+    struct PrTriggerSink {
+        conn: Arc<Mutex<Connection>>,
+        pr_events: Mutex<Vec<TaskPrUpdatedEvent>>,
+        finished_tx: mpsc::Sender<(i64, bool)>,
+    }
+    impl WorkflowEventSink for PrTriggerSink {
+        fn emit_step_updated(&self, _: TaskStepUpdatedEvent) {}
+        fn emit_step_log(&self, _: TaskStepLogEvent) {}
+        fn emit_telemetry_updated(&self, _: klingkrunk_core::domains::telemetry::StepTelemetry) {}
+        fn emit_agent_terminal(&self, _: TaskAgentTerminalEvent) {}
+        fn emit_task_pr_updated(&self, event: TaskPrUpdatedEvent) {
+            let guard = self.conn.lock().unwrap();
+            let _ = sync_orchestrator_pr_created(&guard, event.task_id, &event.pr_url);
+            self.pr_events.lock().unwrap().push(event);
+        }
+        fn on_workflow_sequence_finished(&self, task_id: i64, succeeded: bool) {
+            let _ = self.finished_tx.send((task_id, succeeded));
+        }
+    }
+
+    let conn_raw = Connection::open_in_memory().unwrap();
+    init_schema(&conn_raw).unwrap();
+    let proj = add_project(&conn_raw, work.to_str().unwrap()).unwrap();
+    let wf = create_workflow(
+        &conn_raw,
+        proj.id,
+        "Stacked",
+        true,
+        "{key}",
+        None,
+        &[klingkrunk_core::domains::workflows::WorkflowStepInput {
+            step_type: "script".into(),
+            label: Some("Run".into()),
+            command: "echo ok".into(),
+            config: None,
+            github_config: None,
+            commit_push_config: None,
+            create_pr_config: None,
+            update_pr_description_config: None,
+            js_script_config: None,
+            js_install_config: None,
+            makefile_config: None,
+            slack_notification: None,
+            issue_update: None,
+            retry_limit: None,
+            failure_sub_workflow: Vec::new(),
+        }],
+    )
+    .unwrap();
+    let _ = wf;
+
+    let keys = [
+        "SUB-A", "SUB-B", "SUB-C", "SUB-D", "SUB-E", "SUB-F", "SUB-G", "SUB-H",
+    ];
+    let (orch, _) = initialize_orchestrator(
+        &conn_raw,
+        &StartOrchestratorInput {
+            project_id: proj.id,
+            issue_provider: Some("jira".into()),
+            issue_repo: None,
+            key: "EPIC-STACK".into(),
+            summary: "Stacked parallel epic".into(),
+            status: None,
+            priority: None,
+            issue_type: None,
+            assignee: None,
+            description: None,
+            url: None,
+            subtasks: keys
+                .iter()
+                .map(|k| StartOrchestratorSubtaskInput {
+                    issue_provider: None,
+                    issue_repo: None,
+                    key: (*k).into(),
+                    summary: format!("Task {k}"),
+                    status: None,
+                    priority: None,
+                    issue_type: None,
+                    assignee: None,
+                    description: None,
+                    url: None,
+                })
+                .collect(),
+        },
+    )
+    .unwrap();
+
+    let planned: Vec<OrderedSubtaskDependency> =
+        plan_subtask_dependencies_with_agent(&StubDagAgent, &orch, &AtomicBool::new(false))
+            .unwrap();
+    set_orchestrator_subtask_graph(&conn_raw, orch.id, &planned).unwrap();
+
+    // 6 independent roots (A, C, D, E, F, G) -> capped at 5 parallel workflows.
+    let initial_ready = find_ready_pending_subtasks(&conn_raw, orch.id).unwrap();
+    assert_eq!(initial_ready.len(), MAX_PARALLEL_ORCHESTRATOR_SUBTASKS);
+    assert_eq!(
+        initial_ready
+            .iter()
+            .map(|s| s.issue_key.as_str())
+            .collect::<Vec<_>>(),
+        vec!["SUB-A", "SUB-C", "SUB-D", "SUB-E", "SUB-F"]
+    );
+
+    let mut task_ids = std::collections::HashMap::new();
+    for sub in &initial_ready {
+        let branch = if sub.issue_key == "SUB-A" {
+            "feat/sub-a".to_string()
+        } else {
+            format!("feat/{}", sub.issue_key.to_lowercase())
+        };
+        let t = create_task(
+            &conn_raw,
+            &NewTask {
+                project_id: proj.id,
+                issue_provider: "jira",
+                issue_repo: None,
+                issue_key: &sub.issue_key,
+                issue_summary: &sub.issue_summary,
+                issue_status: None,
+                issue_priority: None,
+                issue_type: None,
+                issue_assignee: None,
+                issue_description: "",
+                issue_url: None,
+                worktree_name: &branch,
+                worktree_path: work.to_str().unwrap(),
+                additional_context: None,
+            },
+        )
+        .unwrap();
+        mark_subtask_running_with_branch(&conn_raw, sub.id, t.id, Some(&branch)).unwrap();
+        task_ids.insert(sub.issue_key.clone(), t.id);
+    }
+
+    // Subtask SUB-C fails without PR -> SUB-H remains blocked, siblings stay running, SUB-G opens up!
+    let fail_c = sync_orchestrator_for_task(
+        &conn_raw,
+        task_ids["SUB-C"],
+        TaskExecutionState::Failed("test error".into()),
+    )
+    .unwrap()
+    .unwrap();
+    assert!(fail_c.should_spawn_next);
+    assert_eq!(fail_c.orchestrator.status, ORCHESTRATOR_STATUS_RUNNING);
+
+    let after_c_fail_ready = find_ready_pending_subtasks(&conn_raw, orch.id).unwrap();
+    assert_eq!(
+        after_c_fail_ready
+            .iter()
+            .map(|s| s.issue_key.as_str())
+            .collect::<Vec<_>>(),
+        vec!["SUB-G"]
+    );
+    // Spawn SUB-G into the freed slot -> back to 5 running (A, D, E, F, G).
+    {
+        let sub_g = &after_c_fail_ready[0];
+        let tg = create_task(
+            &conn_raw,
+            &NewTask {
+                project_id: proj.id,
+                issue_provider: "jira",
+                issue_repo: None,
+                issue_key: "SUB-G",
+                issue_summary: &sub_g.issue_summary,
+                issue_status: None,
+                issue_priority: None,
+                issue_type: None,
+                issue_assignee: None,
+                issue_description: "",
+                issue_url: None,
+                worktree_name: "feat/sub-g",
+                worktree_path: work.to_str().unwrap(),
+                additional_context: None,
+            },
+        )
+        .unwrap();
+        mark_subtask_running_with_branch(&conn_raw, sub_g.id, tg.id, Some("feat/sub-g")).unwrap();
+        task_ids.insert("SUB-G".to_string(), tg.id);
+    }
+
+    let conn = Arc::new(Mutex::new(conn_raw));
+    let (finished_tx, finished_rx) = mpsc::channel();
+    let sink = Arc::new(PrTriggerSink {
+        conn: Arc::clone(&conn),
+        pr_events: Mutex::new(Vec::new()),
+        finished_tx,
+    });
+    let pr_bridge = Arc::new(RecordingPrBridge {
+        calls: Mutex::new(Vec::new()),
+    });
+    let repo: Arc<dyn WorkflowRepo> = Arc::new(SqliteWorkflowRepo::new(Arc::clone(&conn)));
+    let flusher = Arc::new(StepLogFlusher::new(Arc::clone(&repo)));
+    let runner = WorkflowRunner {
+        repo,
+        events: sink,
+        log_flusher: Some(flusher),
+        terminal: Arc::new(NoopTerminalSpawner),
+        llm: Arc::new(LocalJsonLlm),
+        pr_refresh: Arc::new(NoopPrRefresh),
+        mcp: pr_bridge.clone(),
+        hooks: Arc::new(NoopClaudeHooks),
+        review_queue: Arc::new(ReviewExecutionQueue::new()),
+        process_registry: Arc::new(klingkrunk_core::process_registry::ProcessRegistry::new()),
+        sleep_inhibitor: None,
+    };
+
+    // Execute Create Pull Request step on SUB-A (on branch feat/sub-a) -> triggers PR event -> unlocks SUB-B!
+    git_ok(&work, &["checkout", "feat/sub-a"]);
+    let pr_step = WorkflowExecutionStep {
+        step_key: "workflow_step_1".into(),
+        step_type: "create_pull_request".into(),
+        title: "Create PR".into(),
+        command: "Create PR".into(),
+        agent_config: None,
+        github_config: None,
+        commit_push_config: None,
+        create_pr_config: Some(CreatePullRequestStepConfig {
+            prompt: "Make PR".into(),
+            agent: "local".into(),
+            model: None,
+            effort: None,
+            base_branch: Some("main".into()),
+            draft: false,
+            template_path: None,
+            custom_template: "{summary}".into(),
+            review_sub_workflow: Vec::new(),
+            manual_sub_workflows: Vec::new(),
+            conflict_sub_workflow: Vec::new(),
+            merged_sub_workflow: Vec::new(),
+            action_failure_sub_workflow: None,
+        }),
+        update_pr_description_config: None,
+        js_script_config: None,
+        js_install_config: None,
+        makefile_config: None,
+        mergeability_check_config: None,
+        slack_notification: None,
+        issue_update: None,
+        retry_limit: 0,
+        failure_sub_workflow: Vec::new(),
+    };
+    runner
+        .start_workflow_steps(
+            task_ids["SUB-A"],
+            work.to_str().unwrap().to_string(),
+            vec![pr_step.clone()],
+        )
+        .unwrap();
+    let (fin_a, ok_a) = finished_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert_eq!(fin_a, task_ids["SUB-A"]);
+    if !ok_a {
+        let guard = conn.lock().unwrap();
+        let steps = klingkrunk_core::domains::tasks::list_task_steps(&guard, fin_a).unwrap();
+        panic!("SUB-A PR step failed: {steps:?}");
+    }
+
+    // While 5 workflows are running (A, D, E, F, G), SUB-B has source_branch = feat/sub-a
+    // and waits for a slot; completing SUB-D frees a slot so SUB-B spawns immediately
+    // BEFORE SUB-A finishes or archives!
+    let sub_b_id = {
+        let guard = conn.lock().unwrap();
+        assert!(
+            find_ready_pending_subtasks(&guard, orch.id)
+                .unwrap()
+                .is_empty()
+        );
+        sync_orchestrator_for_task(&guard, task_ids["SUB-D"], TaskExecutionState::Completed)
+            .unwrap();
+        let ready = find_ready_pending_subtasks(&guard, orch.id).unwrap();
+        let sub_b = ready.iter().find(|s| s.issue_key == "SUB-B").unwrap();
+        assert_eq!(sub_b.source_branch.as_deref(), Some("feat/sub-a"));
+        let tb = create_task(
+            &guard,
+            &NewTask {
+                project_id: proj.id,
+                issue_provider: "jira",
+                issue_repo: None,
+                issue_key: "SUB-B",
+                issue_summary: "Task SUB-B",
+                issue_status: None,
+                issue_priority: None,
+                issue_type: None,
+                issue_assignee: None,
+                issue_description: "",
+                issue_url: None,
+                worktree_name: "feat/sub-b",
+                worktree_path: work.to_str().unwrap(),
+                additional_context: None,
+            },
+        )
+        .unwrap();
+        mark_subtask_running_with_branch(&guard, sub_b.id, tb.id, Some("feat/sub-b")).unwrap();
+        tb.id
+    };
+
+    // Execute Create Pull Request step on SUB-B -> MUST target `feat/sub-a` (stacked PR base branch)!
+    git_ok(&work, &["checkout", "feat/sub-b"]);
+    runner
+        .start_workflow_steps(sub_b_id, work.to_str().unwrap().to_string(), vec![pr_step])
+        .unwrap();
+    let (fin_b, ok_b) = finished_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert_eq!(fin_b, sub_b_id);
+    assert!(ok_b);
+
+    let pr_calls = pr_bridge.calls.lock().unwrap().clone();
+    assert_eq!(
+        pr_calls,
+        vec![
+            ("feat/sub-a".to_string(), "main".to_string()),
+            ("feat/sub-b".to_string(), "feat/sub-a".to_string()),
+        ]
+    );
+
+    // Complete remaining running tasks -> SUB-H stays blocked (parent SUB-C failed without PR) -> orchestrator pauses.
+    {
+        let guard = conn.lock().unwrap();
+        for key in ["SUB-A", "SUB-E", "SUB-F", "SUB-G"] {
+            sync_orchestrator_for_task(&guard, task_ids[key], TaskExecutionState::Completed)
+                .unwrap();
+        }
+        let end = sync_orchestrator_for_task(&guard, sub_b_id, TaskExecutionState::Completed)
+            .unwrap()
+            .unwrap();
+        assert_eq!(end.orchestrator.status, ORCHESTRATOR_STATUS_PAUSED);
+        let sub_c = end
+            .orchestrator
+            .subtasks
+            .iter()
+            .find(|s| s.issue_key == "SUB-C")
+            .unwrap();
+        assert_eq!(sub_c.status, SUBTASK_STATUS_FAILED);
+        let sub_h = end
+            .orchestrator
+            .subtasks
+            .iter()
+            .find(|s| s.issue_key == "SUB-H")
+            .unwrap();
+        assert_eq!(sub_h.status, SUBTASK_STATUS_PENDING);
+        let sub_b = end
+            .orchestrator
+            .subtasks
+            .iter()
+            .find(|s| s.issue_key == "SUB-B")
+            .unwrap();
+        assert_eq!(sub_b.status, SUBTASK_STATUS_COMPLETED);
+        let sub_g = end
+            .orchestrator
+            .subtasks
+            .iter()
+            .find(|s| s.issue_key == "SUB-G")
+            .unwrap();
+        assert_eq!(sub_g.status, SUBTASK_STATUS_COMPLETED);
+        assert_eq!(
+            end.orchestrator
+                .subtasks
+                .iter()
+                .filter(|s| s.status == SUBTASK_STATUS_RUNNING)
+                .count(),
+            0
+        );
+    }
+}

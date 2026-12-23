@@ -13,12 +13,18 @@
   } from "$lib/ui";
   import ArchiveOrchestratorDialog from "./ArchiveOrchestratorDialog.svelte";
   import {
+    MAX_PARALLEL_ORCHESTRATOR_SUBTASKS,
     ORCHESTRATOR_STATUS,
     ORCHESTRATOR_SUBTASK_STATUS,
     isOrchestratorArchived,
   } from "./api/orchestrators.js";
   import { formatAgentLabel } from "./codingAgents.js";
   import { safeHttpUrl } from "./format.js";
+  import {
+    indexSubtasksByKey,
+    isSubtaskBlockedByFailedParent,
+    summarizeOrchestratorProgress,
+  } from "./orchestratorSubtasks.js";
 
   let {
     orchestrator = null,
@@ -67,17 +73,8 @@
   let subtasks = $derived(
     Array.isArray(orchestrator?.subtasks) ? orchestrator.subtasks : [],
   );
-  let completedCount = $derived(
-    subtasks.filter(
-      (s) =>
-        s.status === ORCHESTRATOR_SUBTASK_STATUS.COMPLETED ||
-        s.status === ORCHESTRATOR_SUBTASK_STATUS.ARCHIVED,
-    ).length,
-  );
-  let archivedCount = $derived(
-    subtasks.filter((s) => s.status === ORCHESTRATOR_SUBTASK_STATUS.ARCHIVED)
-      .length,
-  );
+  let subtasksByKey = $derived(indexSubtasksByKey(subtasks));
+  let progress = $derived(summarizeOrchestratorProgress(subtasks));
 
   async function handleRetry(subtask) {
     if (!orchestrator || !onRetrySubtask || retryingSubtaskId !== null) return;
@@ -271,24 +268,60 @@
           >
             This orchestrator and its subtask workflows have been archived.
           </Alert>
+        {:else if orchestrator.status === ORCHESTRATOR_STATUS.RUNNING && progress.failed > 0}
+          <Alert
+            variant={ALERT_VARIANT.WARNING}
+            size={ALERT_SIZE.MD}
+            data-testid="orchestrator-partial-failure-banner"
+          >
+            <p class="font-medium">
+              {`${progress.failed} ${progress.failed === 1 ? "subtask failed" : "subtasks failed"} while sibling workflows continue running.`}
+            </p>
+            <p class="mt-ui-1 text-ui-xs opacity-90">
+              Open or retry the failed subtask manually; independent subtasks
+              remain active.
+            </p>
+          </Alert>
         {/if}
 
         <div class="flex flex-wrap items-center justify-between gap-ui-3">
-          <h2 class="text-ui-sm font-semibold text-text-strong">
-            Ordered Subtasks
-          </h2>
+          <div class="flex flex-wrap items-center gap-ui-2">
+            <h2 class="text-ui-sm font-semibold text-text-strong">
+              Ordered Subtasks
+            </h2>
+            {#if progress.usesDag || progress.running > 0}
+              <Badge
+                variant={progress.running > 0
+                  ? BADGE_VARIANT.ACCENT
+                  : BADGE_VARIANT.NEUTRAL}
+                size={BADGE_SIZE.SM}
+                data-testid="orchestrator-parallel-status"
+              >
+                {`${progress.running}/${MAX_PARALLEL_ORCHESTRATOR_SUBTASKS} workflows running`}
+              </Badge>
+            {/if}
+          </div>
           <span
             class="text-ui-xs text-text-muted"
             data-testid="orchestrator-progress-summary"
           >
-            {completedCount}/{subtasks.length} completed · {archivedCount}/{subtasks.length}
-            archived
+            {progress.running} running · {progress.completed}/{progress.total}
+            completed · {progress.archived}/{progress.total} archived{#if progress.failed > 0}
+              · {progress.failed} failed{/if}
           </span>
         </div>
 
         <ul class="space-y-ui-2-5" data-testid="orchestrator-subtasks-list">
           {#each subtasks as subtask, index (subtask.id)}
             {@const subUrl = safeHttpUrl(subtask.issue_url)}
+            {@const subPrUrl = safeHttpUrl(subtask.pr_url)}
+            {@const deps = Array.isArray(subtask.depends_on)
+              ? subtask.depends_on
+              : null}
+            {@const isBlocked = isSubtaskBlockedByFailedParent(
+              subtask,
+              subtasksByKey,
+            )}
             <li
               data-testid="orchestrator-subtask-item"
               data-issue-key={subtask.issue_key}
@@ -334,6 +367,44 @@
                     {subtask.status}
                   </Badge>
 
+                  {#if isBlocked}
+                    <Badge
+                      variant={BADGE_VARIANT.WARNING}
+                      size={BADGE_SIZE.SM}
+                      data-testid="orchestrator-subtask-blocked"
+                    >
+                      blocked
+                    </Badge>
+                  {/if}
+
+                  {#if deps !== null}
+                    <Badge
+                      variant={deps.length > 0
+                        ? BADGE_VARIANT.INFO
+                        : BADGE_VARIANT.NEUTRAL}
+                      size={BADGE_SIZE.XS}
+                      data-testid="orchestrator-subtask-dependencies"
+                      class="font-ui-mono"
+                    >
+                      {deps.length > 0
+                        ? `Depends on: ${deps.join(", ")}`
+                        : "Independent"}
+                    </Badge>
+                  {/if}
+
+                  {#if subPrUrl}
+                    <Badge
+                      href={subPrUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      variant={BADGE_VARIANT.SUCCESS}
+                      size={BADGE_SIZE.XS}
+                      data-testid="orchestrator-subtask-pr-link"
+                    >
+                      PR &nearr;
+                    </Badge>
+                  {/if}
+
                   {#if subtask.issue_status}
                     <span class="text-caption text-text-subtle">
                       Issue: {subtask.issue_status}
@@ -347,6 +418,30 @@
                 >
                   {subtask.issue_summary}
                 </p>
+
+                {#if subtask.source_branch || subtask.branch_name}
+                  <div
+                    class="flex flex-wrap items-center gap-ui-3 text-caption text-text-muted"
+                    data-testid="orchestrator-subtask-branches"
+                  >
+                    {#if subtask.source_branch}
+                      <span
+                        class="font-ui-mono"
+                        data-testid="orchestrator-subtask-source-branch"
+                      >
+                        From: {subtask.source_branch}
+                      </span>
+                    {/if}
+                    {#if subtask.branch_name}
+                      <span
+                        class="font-ui-mono"
+                        data-testid="orchestrator-subtask-branch"
+                      >
+                        Branch: {subtask.branch_name}
+                      </span>
+                    {/if}
+                  </div>
+                {/if}
 
                 {#if subtask.error}
                   <p
