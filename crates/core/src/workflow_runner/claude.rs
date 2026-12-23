@@ -651,6 +651,17 @@ pub(crate) fn run_ai_agent_step(
     worktree_path: &str,
     config: &workflow_spec::AiAgentConfig,
 ) -> bool {
+    run_ai_agent_step_inner(runner, task_id, item, worktree_path, config, None)
+}
+
+fn run_ai_agent_step_inner(
+    runner: &WorkflowRunner,
+    task_id: i64,
+    item: &WorkflowExecutionStep,
+    worktree_path: &str,
+    config: &workflow_spec::AiAgentConfig,
+    codex_binary_override: Option<&Path>,
+) -> bool {
     match CodingAgentId::parse(&config.agent) {
         Some(CodingAgentId::Claude) => {
             let Some(binary) = resolve_claude_binary() else {
@@ -672,7 +683,18 @@ pub(crate) fn run_ai_agent_step(
         Some(CodingAgentId::Antigravity) => {
             super::antigravity::run_antigravity_step(runner, task_id, item, worktree_path, config)
         }
-        Some(CodingAgentId::Codex) | None => {
+        Some(CodingAgentId::Codex) => match codex_binary_override {
+            Some(binary) => super::codex::run_codex_step_with_binary(
+                runner,
+                task_id,
+                item,
+                worktree_path,
+                config,
+                binary,
+            ),
+            None => super::codex::run_codex_step(runner, task_id, item, worktree_path, config),
+        },
+        None => {
             runner.emit_and_append_log(
                 task_id,
                 &item.step_key,
@@ -1017,6 +1039,112 @@ mod tests {
             persisted
                 .logs
                 .contains("Interactive Claude Code session completed")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn run_ai_agent_step_dispatches_codex_to_codex_runner_and_rejects_unknown() {
+        use super::run_ai_agent_step_inner;
+        use crate::domains::agents::AGENT_ID_CODEX;
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = crate::test_support::tempdir().unwrap();
+        let stub = dir.path().join("codex");
+        std::fs::write(
+            &stub,
+            r#"#!/bin/sh
+printf '%s\n' '{"type":"thread.started","thread_id":"thr-dispatch-1"}'
+printf '%s\n' '{"type":"item.completed","item":{"id":"i1","type":"agent_message","text":"<EXIT_ENVELOPE>{\"requires_approval\":\"no\",\"approval_request\":\"\",\"summary\":\"Dispatched\",\"code_was_modified\":\"no\"}</EXIT_ENVELOPE>"}}'
+printf '%s\n' '{"type":"turn.completed"}'
+"#,
+        )
+        .unwrap();
+        let mut perms = std::fs::metadata(&stub).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&stub, perms).unwrap();
+
+        let h = build_test_runner_harness();
+        let task_id = {
+            let conn = h.conn.lock().unwrap();
+            let task = seed_setup_test_task(&conn);
+            db::upsert_task_step(
+                &conn,
+                task.id,
+                "workflow_step_1",
+                "Implement",
+                "in_progress",
+                Some("Codex"),
+                "",
+                true,
+                false,
+            )
+            .unwrap();
+            task.id
+        };
+
+        let cfg = workflow_spec::AiAgentConfig {
+            agent: AGENT_ID_CODEX.to_string(),
+            model: Some("gpt-5-codex".to_string()),
+            effort: Some("high".to_string()),
+            permission_mode: "default".to_string(),
+            sandbox: false,
+            interactive: false,
+            prompt: "Verify dispatch".to_string(),
+        };
+        let step = WorkflowExecutionStep {
+            step_key: "workflow_step_1".to_string(),
+            step_type: "ai_agent".to_string(),
+            title: "Implement".to_string(),
+            command: "Codex".to_string(),
+            agent_config: Some(cfg.clone()),
+            github_config: None,
+            commit_push_config: None,
+            create_pr_config: None,
+            update_pr_description_config: None,
+            js_script_config: None,
+            js_install_config: None,
+            makefile_config: None,
+            mergeability_check_config: None,
+            slack_notification: None,
+            issue_update: None,
+            retry_limit: workflow_spec::DEFAULT_SCRIPT_RETRY_LIMIT,
+            failure_sub_workflow: Vec::new(),
+        };
+
+        let ok = run_ai_agent_step_inner(
+            &h.runner,
+            task_id,
+            &step,
+            dir.path().to_str().unwrap(),
+            &cfg,
+            Some(&stub),
+        );
+        assert!(ok);
+
+        let unknown_cfg = workflow_spec::AiAgentConfig {
+            agent: "unknown-agent".to_string(),
+            ..cfg
+        };
+        let unknown_ok = run_ai_agent_step_inner(
+            &h.runner,
+            task_id,
+            &step,
+            dir.path().to_str().unwrap(),
+            &unknown_cfg,
+            None,
+        );
+        assert!(!unknown_ok);
+
+        let conn = h.conn.lock().unwrap();
+        let persisted = db::get_task_step(&conn, task_id, "workflow_step_1")
+            .unwrap()
+            .unwrap();
+        assert_eq!(persisted.status, "failed");
+        assert!(
+            persisted
+                .logs
+                .contains("Unsupported coding agent: unknown-agent")
         );
     }
 }

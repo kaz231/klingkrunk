@@ -1,12 +1,16 @@
 use super::antigravity::run_antigravity_oneshot_prompt;
 use super::claude::{STEP_STATUS_COMPLETED, STEP_STATUS_FAILED, run_claude_oneshot_prompt};
+use super::codex::{run_codex_oneshot_prompt, run_codex_oneshot_prompt_with_binary};
 use super::engine::{WorkflowExecutionStep, WorkflowRunner};
 use super::prompts::{
     MAX_COMMIT_DIFF_CHARS, build_commit_summary_user_prompt, render_commit_message,
 };
-use crate::domains::agents::{AGENT_ID_ANTIGRAVITY, AGENT_ID_CLAUDE, AGENT_ID_LOCAL};
+use crate::domains::agents::{
+    AGENT_ID_ANTIGRAVITY, AGENT_ID_CLAUDE, AGENT_ID_CODEX, AGENT_ID_LOCAL,
+};
 use crate::domains::git;
 use crate::domains::workflows as workflow_spec;
+use std::path::Path;
 
 pub(crate) fn ensure_ssh_agent_ready_for_remote(
     runner: &WorkflowRunner,
@@ -60,12 +64,16 @@ pub(crate) fn ensure_ssh_agent_ready_for_remote(
     ))
 }
 
-pub(crate) fn sanitize_antigravity_commit_summary(stdout: &str) -> Result<String, String> {
+fn sanitize_cli_commit_summary(cli_label: &str, stdout: &str) -> Result<String, String> {
     let summary = crate::domains::llm::sanitize_commit_summary(stdout);
     if summary.is_empty() {
-        return Err("Antigravity CLI returned an empty commit summary".to_string());
+        return Err(format!("{cli_label} returned an empty commit summary"));
     }
     Ok(summary)
+}
+
+pub(crate) fn sanitize_antigravity_commit_summary(stdout: &str) -> Result<String, String> {
+    sanitize_cli_commit_summary("Antigravity CLI", stdout)
 }
 
 pub(crate) fn generate_commit_summary_with_claude(
@@ -85,11 +93,40 @@ pub(crate) fn generate_commit_summary_with_claude(
         cfg.effort.as_deref(),
         prompt,
     )?;
-    let summary = crate::domains::llm::sanitize_commit_summary(&stdout);
-    if summary.is_empty() {
-        return Err("Claude Code CLI returned an empty commit summary".to_string());
-    }
-    Ok(summary)
+    sanitize_cli_commit_summary("Claude Code CLI", &stdout)
+}
+
+pub(crate) fn generate_commit_summary_with_codex(
+    runner: &WorkflowRunner,
+    task_id: i64,
+    step_key: &str,
+    worktree_path: &str,
+    cfg: &workflow_spec::CommitPushStepConfig,
+    prompt: &str,
+    codex_binary: Option<&Path>,
+) -> Result<String, String> {
+    let stdout = match codex_binary {
+        Some(binary) => run_codex_oneshot_prompt_with_binary(
+            runner,
+            task_id,
+            step_key,
+            worktree_path,
+            cfg.model.as_deref(),
+            cfg.effort.as_deref(),
+            prompt,
+            binary,
+        )?,
+        None => run_codex_oneshot_prompt(
+            runner,
+            task_id,
+            step_key,
+            worktree_path,
+            cfg.model.as_deref(),
+            cfg.effort.as_deref(),
+            prompt,
+        )?,
+    };
+    sanitize_cli_commit_summary("Codex CLI", &stdout)
 }
 
 pub(crate) fn run_commit_push_step(
@@ -98,6 +135,17 @@ pub(crate) fn run_commit_push_step(
     item: &WorkflowExecutionStep,
     worktree_path: &str,
     cfg: &workflow_spec::CommitPushStepConfig,
+) -> bool {
+    run_commit_push_step_inner(runner, task_id, item, worktree_path, cfg, None)
+}
+
+fn run_commit_push_step_inner(
+    runner: &WorkflowRunner,
+    task_id: i64,
+    item: &WorkflowExecutionStep,
+    worktree_path: &str,
+    cfg: &workflow_spec::CommitPushStepConfig,
+    codex_binary: Option<&Path>,
 ) -> bool {
     runner.emit_and_append_log(
         task_id,
@@ -239,6 +287,15 @@ pub(crate) fn run_commit_push_step(
                 )
                 .and_then(|stdout| sanitize_antigravity_commit_summary(&stdout))
             }
+            AGENT_ID_CODEX => generate_commit_summary_with_codex(
+                runner,
+                task_id,
+                &item.step_key,
+                worktree_path,
+                cfg,
+                &user_prompt,
+                codex_binary,
+            ),
             other => Err(format!("Unsupported AI agent for Commit & Push: {other}")),
         };
 
@@ -544,5 +601,82 @@ mod tests {
             super::sanitize_antigravity_commit_summary("   \n  ").unwrap_err(),
             "Antigravity CLI returned an empty commit summary"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn commit_push_step_uses_codex_oneshot_commits_and_pushes_to_bare_remote() {
+        use crate::domains::agents::AGENT_ID_CODEX;
+        use std::os::unix::fs::PermissionsExt;
+
+        let mut fx = setup_commit_push_fixture(true);
+        std::fs::write(fx.work.join("codex.txt"), "codex change\n").unwrap();
+
+        let args_log = fx._tmp.path().join("codex-commit-args.txt");
+        let stub = fx._tmp.path().join("codex");
+        std::fs::write(
+            &stub,
+            format!(
+                r#"#!/bin/sh
+printf '%s\n' "$@" > "{args_log}"
+printf '%s\n' '{{"type":"thread.started","thread_id":"thr-commit-1"}}'
+printf '%s\n' '{{"type":"item.completed","item":{{"id":"i1","type":"agent_message","text":"\"feat: add codex commit summary\""}}}}'
+printf '%s\n' '{{"type":"turn.completed"}}'
+"#,
+                args_log = args_log.display()
+            ),
+        )
+        .unwrap();
+        let mut perms = std::fs::metadata(&stub).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&stub, perms).unwrap();
+
+        fx.cfg.agent = AGENT_ID_CODEX.to_string();
+        fx.cfg.model = Some("gpt-5-codex".to_string());
+        fx.cfg.effort = Some("xhigh".to_string());
+        fx.item.commit_push_config = Some(fx.cfg.clone());
+
+        assert!(super::run_commit_push_step_inner(
+            &fx.harness.runner,
+            fx.task_id,
+            &fx.item,
+            fx.work.to_str().unwrap(),
+            &fx.cfg,
+            Some(&stub),
+        ));
+
+        let recorded_args = std::fs::read_to_string(&args_log).unwrap();
+        let lines: Vec<&str> = recorded_args.lines().collect();
+        assert_eq!(
+            lines[0..9],
+            [
+                "exec",
+                "--json",
+                "--skip-git-repo-check",
+                "-s",
+                "read-only",
+                "--model",
+                "gpt-5-codex",
+                "-c",
+                "model_reasoning_effort=\"xhigh\"",
+            ]
+        );
+
+        let conn = fx.harness.conn.lock().unwrap();
+        let step = db::get_task_step(&conn, fx.task_id, "workflow_step_1")
+            .unwrap()
+            .unwrap();
+        assert_eq!(step.status, STEP_STATUS_COMPLETED);
+        drop(conn);
+
+        let log_out = git::git_command(Some(&fx.work))
+            .args(["log", "-1", "--pretty=%s"])
+            .output()
+            .unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&log_out.stdout).trim(),
+            "#101: feat: add codex commit summary"
+        );
+        assert!(git::is_branch_pushed_to_origin(fx.work.to_str().unwrap(), "main").unwrap());
     }
 }

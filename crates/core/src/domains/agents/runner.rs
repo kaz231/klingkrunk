@@ -1,8 +1,9 @@
 use super::coding_agents::{
-    AGENT_ID_ANTIGRAVITY, AGENT_ID_CLAUDE, AGENT_ID_CODEX, AgyDeniedAction, CodingAgentId,
+    AGENT_ID_ANTIGRAVITY, AGENT_ID_CLAUDE, AGENT_ID_CODEX, AgyDeniedAction, CodexJsonlEvent,
+    CodexReasoningEffort, CodexSandboxMode, CodexStreamToolKind, CodingAgentId,
     PERMISSION_MODE_PLAN, antigravity_read_only_args, augmented_path_env,
-    format_antigravity_denied_actions, resolve_antigravity_binary, resolve_claude_binary,
-    resolve_codex_binary,
+    format_antigravity_denied_actions, parse_codex_jsonl_line, resolve_antigravity_binary,
+    resolve_claude_binary, resolve_codex_binary,
 };
 use crate::text::{trim_non_empty, truncate_preview};
 use serde::{Deserialize, Serialize};
@@ -22,7 +23,6 @@ const PROGRESS_GENERATING_RESPONSE: &str = "Generating response...";
 const PROGRESS_FINISHED_RESPONSE: &str = "Finished generating response";
 const CLAUDE_READ_ONLY_ALLOWED_TOOLS: &str = "Read,Glob,Grep,Bash";
 const CLAUDE_READ_ONLY_DISALLOWED_TOOLS: &str = "Edit,Write,NotebookEdit";
-const CODEX_READ_ONLY_SANDBOX: &str = "read-only";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AiAgentProgressEvent {
@@ -778,55 +778,6 @@ impl AiAgentService for AntigravityAgentService {
     }
 }
 
-#[derive(Debug, Deserialize)]
-struct CodexStreamEnvelope {
-    #[serde(rename = "type", default)]
-    event_type: String,
-    #[serde(default)]
-    item: Option<CodexThreadItem>,
-    #[serde(default)]
-    error: Option<CodexErrorPayload>,
-    #[serde(default)]
-    message: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(untagged)]
-enum CodexErrorPayload {
-    Object {
-        #[serde(default)]
-        message: Option<String>,
-    },
-    Text(String),
-}
-
-impl CodexErrorPayload {
-    fn message(&self) -> Option<String> {
-        match self {
-            Self::Object { message } => trim_non_empty(message.as_deref()),
-            Self::Text(text) => trim_non_empty(Some(text)),
-        }
-    }
-}
-
-#[derive(Debug, Deserialize)]
-struct CodexThreadItem {
-    #[serde(rename = "type", default)]
-    item_type: String,
-    #[serde(default)]
-    text: Option<String>,
-    #[serde(default)]
-    command: Option<String>,
-    #[serde(default, alias = "tool_name")]
-    tool: Option<String>,
-    #[serde(default, alias = "server_name")]
-    server: Option<String>,
-    #[serde(default)]
-    query: Option<String>,
-    #[serde(default)]
-    message: Option<String>,
-}
-
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct ParsedCodexStreamLine {
     pub(crate) progress: Option<(String, String)>,
@@ -834,41 +785,24 @@ pub(crate) struct ParsedCodexStreamLine {
     pub(crate) final_result: Option<Result<String, String>>,
 }
 
-fn format_codex_item_started_progress(item: &CodexThreadItem) -> Option<(String, String)> {
-    match item.item_type.as_str() {
-        "command_execution" => {
-            let detail = trim_non_empty(item.command.as_deref())
-                .map(|cmd| format!(" ({})", truncate_preview(&cmd, 80)))
+fn format_codex_tool_progress(tool: CodexStreamToolKind) -> (String, String) {
+    let message = match tool {
+        CodexStreamToolKind::Shell(cmd) => {
+            let detail = cmd
+                .map(|c| format!(" ({})", truncate_preview(&c, 80)))
                 .unwrap_or_default();
-            Some((
-                PROGRESS_KIND_TOOL.to_string(),
-                format!("Using shell{detail}"),
-            ))
+            format!("Using shell{detail}")
         }
-        "mcp_tool_call" => {
-            let label = match (
-                trim_non_empty(item.server.as_deref()),
-                trim_non_empty(item.tool.as_deref()),
-            ) {
-                (Some(server), Some(tool)) => format!("{server}/{tool}"),
-                (None, Some(tool)) => tool,
-                (Some(server), None) => server,
-                (None, None) => "mcp_tool".to_string(),
-            };
-            Some((PROGRESS_KIND_TOOL.to_string(), format!("Using {label}")))
-        }
-        "file_change" => Some((PROGRESS_KIND_TOOL.to_string(), "Editing files".to_string())),
-        "web_search" => {
-            let detail = trim_non_empty(item.query.as_deref())
+        CodexStreamToolKind::McpTool(label) => format!("Using {label}"),
+        CodexStreamToolKind::FileChange => "Editing files".to_string(),
+        CodexStreamToolKind::WebSearch(query) => {
+            let detail = query
                 .map(|q| format!(" ({})", truncate_preview(&q, 80)))
                 .unwrap_or_default();
-            Some((
-                PROGRESS_KIND_TOOL.to_string(),
-                format!("Searching web{detail}"),
-            ))
+            format!("Searching web{detail}")
         }
-        _ => None,
-    }
+    };
+    (PROGRESS_KIND_TOOL.to_string(), message)
 }
 
 /// Parses one JSONL line of Codex CLI (`codex exec --json`) stdout.
@@ -878,20 +812,9 @@ pub(crate) fn parse_codex_stream_line(line: &str) -> ParsedCodexStreamLine {
         agent_message: None,
         final_result: None,
     };
-    let trimmed = line.trim();
-    if trimmed.is_empty() || !trimmed.starts_with('{') {
-        return empty;
-    }
-    let envelope = match serde_json::from_str::<CodexStreamEnvelope>(trimmed) {
-        Ok(env) => env,
-        Err(err) => {
-            eprintln!("[codex] Malformed jsonl line ({err}): {trimmed}");
-            return empty;
-        }
-    };
-
-    match envelope.event_type.as_str() {
-        "thread.started" => ParsedCodexStreamLine {
+    match parse_codex_jsonl_line(line) {
+        CodexJsonlEvent::NonJson | CodexJsonlEvent::Ignored => empty,
+        CodexJsonlEvent::ThreadStarted { .. } => ParsedCodexStreamLine {
             progress: Some((
                 PROGRESS_KIND_STATUS.to_string(),
                 "Codex session started".to_string(),
@@ -899,43 +822,25 @@ pub(crate) fn parse_codex_stream_line(line: &str) -> ParsedCodexStreamLine {
             agent_message: None,
             final_result: None,
         },
-        "item.started" => ParsedCodexStreamLine {
-            progress: envelope
-                .item
-                .as_ref()
-                .and_then(format_codex_item_started_progress),
+        CodexJsonlEvent::ItemStarted { tool } => ParsedCodexStreamLine {
+            progress: tool.map(format_codex_tool_progress),
             agent_message: None,
             final_result: None,
         },
-        "item.completed" => {
-            let Some(item) = envelope.item else {
-                return empty;
-            };
-            match item.item_type.as_str() {
-                "agent_message" => {
-                    let message = trim_non_empty(item.text.as_deref());
-                    let progress = message.as_ref().map(|_| {
-                        (
-                            PROGRESS_KIND_STATUS.to_string(),
-                            PROGRESS_GENERATING_RESPONSE.to_string(),
-                        )
-                    });
-                    ParsedCodexStreamLine {
-                        progress,
-                        agent_message: message,
-                        final_result: None,
-                    }
-                }
-                "error" => ParsedCodexStreamLine {
-                    progress: trim_non_empty(item.message.as_deref())
-                        .map(|msg| (PROGRESS_KIND_STATUS.to_string(), msg)),
-                    agent_message: None,
-                    final_result: None,
-                },
-                _ => empty,
-            }
-        }
-        "turn.completed" => ParsedCodexStreamLine {
+        CodexJsonlEvent::AgentMessage { text } => ParsedCodexStreamLine {
+            progress: Some((
+                PROGRESS_KIND_STATUS.to_string(),
+                PROGRESS_GENERATING_RESPONSE.to_string(),
+            )),
+            agent_message: Some(text),
+            final_result: None,
+        },
+        CodexJsonlEvent::ItemError { message } => ParsedCodexStreamLine {
+            progress: Some((PROGRESS_KIND_STATUS.to_string(), message)),
+            agent_message: None,
+            final_result: None,
+        },
+        CodexJsonlEvent::TurnCompleted => ParsedCodexStreamLine {
             progress: Some((
                 PROGRESS_KIND_STATUS.to_string(),
                 PROGRESS_FINISHED_RESPONSE.to_string(),
@@ -943,33 +848,19 @@ pub(crate) fn parse_codex_stream_line(line: &str) -> ParsedCodexStreamLine {
             agent_message: None,
             final_result: None,
         },
-        "turn.failed" => {
-            let detail = envelope
-                .error
-                .as_ref()
-                .and_then(CodexErrorPayload::message)
-                .or_else(|| trim_non_empty(envelope.message.as_deref()))
-                .unwrap_or_else(|| "unknown error".to_string());
-            ParsedCodexStreamLine {
-                progress: Some((
+        CodexJsonlEvent::Error {
+            message,
+            is_turn_failed,
+        } => ParsedCodexStreamLine {
+            progress: is_turn_failed.then(|| {
+                (
                     PROGRESS_KIND_STATUS.to_string(),
                     PROGRESS_FINISHED_RESPONSE.to_string(),
-                )),
-                agent_message: None,
-                final_result: Some(Err(format!("Codex returned an error: {detail}"))),
-            }
-        }
-        "error" => {
-            let detail = trim_non_empty(envelope.message.as_deref())
-                .or_else(|| envelope.error.as_ref().and_then(CodexErrorPayload::message))
-                .unwrap_or_else(|| "unknown error".to_string());
-            ParsedCodexStreamLine {
-                progress: None,
-                agent_message: None,
-                final_result: Some(Err(format!("Codex returned an error: {detail}"))),
-            }
-        }
-        _ => empty,
+                )
+            }),
+            agent_message: None,
+            final_result: Some(Err(format!("Codex returned an error: {message}"))),
+        },
     }
 }
 
@@ -981,16 +872,21 @@ pub(crate) fn build_codex_prompt_args(req: &AiAgentRunRequest) -> Vec<String> {
     ];
     if req.read_only {
         args.push("-s".to_string());
-        args.push(CODEX_READ_ONLY_SANDBOX.to_string());
+        args.push(CodexSandboxMode::ReadOnly.as_str().to_string());
     }
     if let Some(model) = trim_non_empty(req.model.as_deref()) {
         args.push("--model".to_string());
         args.push(model);
     }
     if let Some(effort) = trim_non_empty(req.effort.as_deref()) {
-        let toml_value = serde_json::to_string(&effort).unwrap_or(effort);
+        let config_arg = CodexReasoningEffort::parse(&effort)
+            .map(CodexReasoningEffort::to_config_override)
+            .unwrap_or_else(|| {
+                let toml_value = serde_json::to_string(&effort).unwrap_or(effort);
+                format!("model_reasoning_effort={toml_value}")
+            });
         args.push("-c".to_string());
-        args.push(format!("model_reasoning_effort={toml_value}"));
+        args.push(config_arg);
     }
     args.push("--".to_string());
     args.push(req.prompt.clone());

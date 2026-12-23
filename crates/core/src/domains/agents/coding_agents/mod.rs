@@ -15,7 +15,10 @@ pub use antigravity::{
     resolve_antigravity_binary,
 };
 pub use claude::{ClaudeCodeAgent, resolve_claude_binary};
-pub use codex::{CodexAgent, resolve_codex_binary};
+pub use codex::{
+    CodexAgent, CodexJsonlEvent, CodexReasoningEffort, CodexSandboxMode, CodexStreamToolKind,
+    parse_codex_jsonl_line, resolve_codex_binary,
+};
 
 pub const AGENT_ID_CLAUDE: &str = "claude";
 pub const AGENT_ID_ANTIGRAVITY: &str = "antigravity";
