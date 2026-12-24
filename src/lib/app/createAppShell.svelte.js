@@ -193,8 +193,8 @@ export function createAppShell() {
     onCloseSidebar: () => {
       rightSidebar = null;
     },
-    openDirectoryDialog: desktop.openDirectoryDialog,
-    openProjectFolder: desktop.openProjectFolder,
+    openDirectoryDialog: desktop.dialogs.openDirectory,
+    openProjectFolder: desktop.fileManager.openDirectory,
   });
   const {
     terminalsStore,
@@ -515,7 +515,7 @@ export function createAppShell() {
     const disposeDesktopListeners = mountDesktopListeners({
       isMac,
       onProjectSearch,
-      openExternal: desktop.openExternalUrl,
+      openExternal: desktop.browser.openUrl,
     });
 
     return () => {

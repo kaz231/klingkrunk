@@ -116,11 +116,11 @@
             onBack={() => shell.navigateBackFromProject(true)}
             onOpenWorkflows={shell.openProjectWorkflows}
             onOpenFolder={projectsStore.openFolder}
-            checkVscodeAvailable={shell.desktop.isVscodeAvailable}
-            openInVscode={shell.desktop.openProjectInVscode}
-            openExternal={shell.desktop.openExternalUrl}
-            openFileInVscode={shell.desktop.openProjectFileInVscode}
-            revealFileInFinder={shell.desktop.revealProjectFileInFinder}
+            checkVscodeAvailable={shell.desktop.vscode.isAvailable}
+            openInVscode={shell.desktop.vscode.openDirectory}
+            openExternal={shell.desktop.browser.openUrl}
+            openFileInVscode={shell.desktop.vscode.openFile}
+            revealFileInFinder={shell.desktop.fileManager.revealFile}
             onRenameProject={projectsStore.handleRenameProject}
             onUpdateIssueSource={projectsStore.handleSetIssueSource}
             onUpdateJiraJql={projectsStore.handleSetJiraJql}
@@ -178,9 +178,9 @@
           onDeleteSpec={shell.handleDeleteIssueSpec}
           onOpenSettings={() => shell.openSettings(SETTINGS_SECTION.CONNECTORS)}
           onIssueCreated={shell.handleIssueCreated}
-          checkVscodeAvailable={shell.desktop.isVscodeAvailable}
-          openFileInVscode={shell.desktop.openProjectFileInVscode}
-          revealFileInFinder={shell.desktop.revealProjectFileInFinder}
+          checkVscodeAvailable={shell.desktop.vscode.isAvailable}
+          openFileInVscode={shell.desktop.vscode.openFile}
+          revealFileInFinder={shell.desktop.fileManager.revealFile}
         />
       {:else if shell.activeView === APP_VIEW.PERSONAS}
         <PersonasPanel
