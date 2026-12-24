@@ -1096,6 +1096,102 @@ describe("ProjectWorkflowsView", () => {
     );
   });
 
+  it("supports Codex agent with Codex models, Codex effort levels, permissions, and sandbox toggle", async () => {
+    apiMocks.detectCodingAgents.mockResolvedValue([
+      { id: "claude", name: "Claude Code", path: "/usr/local/bin/claude" },
+      { id: "codex", name: "Codex", path: "/opt/homebrew/bin/codex" },
+    ]);
+    apiMocks.listProjectWorkflows.mockResolvedValue([]);
+    apiMocks.createProjectWorkflow.mockResolvedValue({
+      ...sampleWorkflow,
+      id: 100,
+      name: "Codex Flow",
+      steps: [],
+    });
+
+    render(ProjectWorkflowsView, {
+      props: { project: baseProject, gitInfo: null, onBack: vi.fn() },
+    });
+    await flushUi();
+
+    await fireEvent.input(screen.getByLabelText("Workflow Name"), {
+      target: { value: "Codex Flow" },
+    });
+    await addMainStep("ai_agent");
+
+    const agentSelect = screen.getByLabelText("Coding Agent");
+    await fireEvent.change(agentSelect, { target: { value: "codex" } });
+    await flushUi();
+
+    const modelSelect = screen.getByLabelText("Model");
+    expect(Array.from(modelSelect.options).map((o) => o.value)).toEqual([
+      "",
+      "gpt-6.2-sol",
+      "gpt-6.2-astra",
+      "gpt-6.1-terra",
+      "gpt-6.1-sol",
+      "gpt-6-astra",
+      "gpt-6-luna",
+    ]);
+
+    const effortSelect = screen.getByLabelText("Effort");
+    expect(
+      Array.from(effortSelect.options).map((o) => ({
+        value: o.value,
+        label: o.textContent,
+      })),
+    ).toEqual([
+      { value: "", label: "Default" },
+      { value: "low", label: "Light" },
+      { value: "medium", label: "medium" },
+      { value: "high", label: "high" },
+      { value: "xhigh", label: "Extra High" },
+      { value: "max", label: "max" },
+      { value: "ultra", label: "ultra" },
+    ]);
+
+    expect(
+      screen.getByLabelText("Run in sandbox (terminal restrictions enabled)"),
+    ).toBeTruthy();
+
+    await fireEvent.change(modelSelect, { target: { value: "gpt-6.2-sol" } });
+    await fireEvent.change(effortSelect, { target: { value: "xhigh" } });
+    await fireEvent.change(screen.getByLabelText("Permissions"), {
+      target: { value: "plan" },
+    });
+    await fireEvent.click(
+      screen.getByLabelText("Run in sandbox (terminal restrictions enabled)"),
+    );
+    await fireEvent.input(screen.getByLabelText("Prompt"), {
+      target: { value: "Implement {key}" },
+    });
+
+    await fireEvent.click(
+      screen.getByRole("button", { name: "Create Workflow" }),
+    );
+    await flushUi();
+
+    expect(apiMocks.createProjectWorkflow).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: "Codex Flow",
+        steps: [
+          expect.objectContaining({
+            step_type: "ai_agent",
+            config: {
+              agent: "codex",
+              model: "gpt-6.2-sol",
+              effort: "xhigh",
+              permission_mode: "plan",
+              sandbox: true,
+              interactive: false,
+              prompt: "Implement {key}",
+            },
+          }),
+        ],
+      }),
+    );
+  });
+
   it("allows adding review sub-workflows on create_pull_request steps only and excludes create_pull_request inside review sub-workflow", async () => {
     apiMocks.listProjectWorkflows.mockResolvedValue([]);
     apiMocks.createProjectWorkflow.mockResolvedValue({

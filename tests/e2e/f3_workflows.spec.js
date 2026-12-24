@@ -1141,6 +1141,55 @@ test.describe("Tier 2 — F3 Workflows Boundary & Error Cases", () => {
     });
   });
 
+  test("T2.7b Codex coding agent step shows Codex models, effort levels, permissions & sandbox, and saves", async ({
+    app,
+  }) => {
+    await app.boot(
+      createEmptySeed({
+        projects: [createProject({ id: 1 })],
+        codingAgents: [
+          { id: "claude", name: "Claude Code", path: "/usr/local/bin/claude" },
+          { id: "codex", name: "Codex", path: "/opt/homebrew/bin/codex" },
+        ],
+      }),
+    );
+
+    await openProjectWorkflows(app);
+    await app.workflows.nameInput.fill("Codex Pipeline");
+    await app.workflows.addStep("ai_agent");
+
+    await app.workflows.drawer.getByLabel("Coding Agent").selectOption("codex");
+
+    await expect(app.workflows.drawer.getByLabel("Effort")).toBeVisible();
+    await expect(
+      app.workflows.drawer.getByLabel(
+        "Run in sandbox (terminal restrictions enabled)",
+      ),
+    ).toBeVisible();
+
+    await app.workflows.drawer.getByLabel("Model").selectOption("gpt-6.2-sol");
+    await app.workflows.drawer.getByLabel("Effort").selectOption("xhigh");
+    await app.workflows.drawer.getByLabel("Permissions").selectOption("plan");
+    await app.workflows.drawer
+      .getByLabel("Run in sandbox (terminal restrictions enabled)")
+      .check();
+    await app.workflows.drawer.getByLabel("Prompt").fill("Implement {key}");
+
+    await app.workflows.createWorkflow();
+    await expect(app.page.getByText("Workflow saved.")).toBeVisible();
+
+    const createCall = (await app.getCalls("create_project_workflow")).at(-1);
+    expect(createCall.args.steps[0].config).toEqual({
+      agent: "codex",
+      model: "gpt-6.2-sol",
+      effort: "xhigh",
+      permission_mode: "plan",
+      sandbox: true,
+      interactive: false,
+      prompt: "Implement {key}",
+    });
+  });
+
   test("T2.8 Attach issue update sub-step for Jira and GitHub projects and view failed sub-step error in drawer", async ({
     app,
   }) => {

@@ -3,6 +3,8 @@ import {
   ADD_STEP_BUTTONS,
   CLAUDE_EFFORTS,
   CLAUDE_MODELS,
+  CODEX_EFFORTS,
+  CODEX_MODELS,
   DEFAULT_BRANCH_TEMPLATE,
   DEFAULT_COMMIT_SUMMARY_PROMPT,
   DEFAULT_CUSTOM_PR_TEMPLATE,
@@ -82,6 +84,24 @@ describe("stepSchema constants", () => {
       "medium",
       "high",
       "max",
+    ]);
+    expect(CODEX_MODELS.map((m) => m.value)).toEqual([
+      "",
+      "gpt-6.2-sol",
+      "gpt-6.2-astra",
+      "gpt-6.1-terra",
+      "gpt-6.1-sol",
+      "gpt-6-astra",
+      "gpt-6-luna",
+    ]);
+    expect(CODEX_EFFORTS).toEqual([
+      { value: "", label: "Default" },
+      { value: "low", label: "Light" },
+      { value: "medium", label: "medium" },
+      { value: "high", label: "high" },
+      { value: "xhigh", label: "Extra High" },
+      { value: "max", label: "max" },
+      { value: "ultra", label: "ultra" },
     ]);
     expect(PERMISSION_MODES.map((p) => p.value)).toEqual([
       "default",
@@ -643,6 +663,78 @@ describe("loadWorkflowSteps & serializeWorkflowSteps", () => {
       sandbox: true,
       interactive: false,
       prompt: "Build feature",
+    });
+
+    const codexSerialized = serializeWorkflowSteps([
+      {
+        stepType: "ai_agent",
+        label: "Codex Step",
+        agent: "codex",
+        model: "gpt-6.2-sol",
+        effort: "xhigh",
+        permissionMode: "plan",
+        sandbox: true,
+        interactive: false,
+        prompt: "Review architecture",
+      },
+      {
+        stepType: "commit_push",
+        label: "Codex Commit",
+        messageTemplate: "{task.key}: {ai_summary}",
+        summaryPrompt: "Summarize",
+        agent: "codex",
+        model: "gpt-6.1-sol",
+        effort: "ultra",
+      },
+      {
+        stepType: "create_pull_request",
+        label: "Codex PR",
+        templatePath: "",
+        customTemplate: "Body",
+        prompt: "PR Prompt",
+        agent: "codex",
+        model: "gpt-6.2-astra",
+        effort: "xhigh",
+        baseBranch: "main",
+        draft: false,
+      },
+      {
+        stepType: "update_pr_description",
+        label: "Codex Update PR",
+        prompt: "Update PR",
+        agent: "codex",
+        model: "gpt-5.5",
+        effort: "low",
+        baseBranch: "main",
+      },
+    ]);
+    expect(codexSerialized[0].config).toEqual({
+      agent: "codex",
+      model: "gpt-6.2-sol",
+      effort: "xhigh",
+      permission_mode: "plan",
+      sandbox: true,
+      interactive: false,
+      prompt: "Review architecture",
+    });
+    expect(codexSerialized[1].commit_push_config).toEqual({
+      message_template: "{task.key}: {ai_summary}",
+      summary_prompt: "Summarize",
+      agent: "codex",
+      model: "gpt-6.1-sol",
+      effort: "ultra",
+    });
+    expect(codexSerialized[2].create_pr_config).toMatchObject({
+      agent: "codex",
+      model: "gpt-6.2-astra",
+      effort: "xhigh",
+    });
+    expect(codexSerialized[3].update_pr_description_config).toEqual({
+      prompt: "Update PR",
+      agent: "codex",
+      model: "gpt-5.5",
+      effort: "low",
+      base_branch: "main",
     });
 
     // draft is null when tool !== "create_pull_request"; pull_number 0 preserved

@@ -3154,6 +3154,21 @@ describe("ProjectPage.svelte", () => {
       },
     );
 
+    expect(Array.from(modelSelect.options).map((o) => o.value)).toContain(
+      "codex:gpt-6.2-sol",
+    );
+    await fireEvent.change(modelSelect, {
+      target: { value: "codex:gpt-6.2-sol" },
+    });
+    expect(onUpdateOrchestratorSettings).toHaveBeenCalledWith(
+      sampleProject.id,
+      {
+        agentId: "codex",
+        model: "gpt-6.2-sol",
+        workflowId: 10,
+      },
+    );
+
     await fireEvent.change(workflowSelect, { target: { value: "11" } });
     expect(onUpdateOrchestratorSettings).toHaveBeenCalledWith(
       sampleProject.id,
