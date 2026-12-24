@@ -1,4 +1,6 @@
 // @ts-check
+import { z } from "zod";
+import { isRecord, parseNonEmptyString } from "../shared/index.js";
 
 export const TRANSPORT_ERROR_NAME = "TransportError";
 export const DEFAULT_TRANSPORT_SOURCE = "transport";
@@ -22,61 +24,101 @@ export const TRANSPORT_ERROR_CODE = Object.freeze({
   UNKNOWN: "unknown",
 });
 
-/** @type {Set<string>} */
-const VALID_KINDS = new Set(Object.values(TRANSPORT_ERROR_KIND));
-/** @type {Set<string>} */
-const VALID_CODES = new Set(Object.values(TRANSPORT_ERROR_CODE));
-
 const DEFAULT_ERROR_MESSAGE = "Unknown transport error";
+const UNEXPECTED_ERROR_WARN_PREFIX = "Unexpected transport error shape:";
 
-const MESSAGE_KEYS = Object.freeze(["message", "error", "reason"]);
+const NonEmptyStringSchema = z.string().trim().min(1);
 
-const IGNORED_DETAIL_KEYS = new Set([
-  "name",
-  "kind",
-  "code",
-  "rawCode",
-  "message",
-  "error",
-  "reason",
-  "source",
-  "target",
-  "retryable",
-  "details",
-  "stack",
+const TransportErrorKindSchema = z.enum([
+  TRANSPORT_ERROR_KIND.COMMAND,
+  TRANSPORT_ERROR_KIND.SUBSCRIPTION,
+  TRANSPORT_ERROR_KIND.UNLISTEN,
+  TRANSPORT_ERROR_KIND.UNKNOWN,
+]);
+
+const TransportErrorCodeSchema = z.enum([
+  TRANSPORT_ERROR_CODE.COMMAND_FAILED,
+  TRANSPORT_ERROR_CODE.SUBSCRIPTION_FAILED,
+  TRANSPORT_ERROR_CODE.UNLISTEN_FAILED,
+  TRANSPORT_ERROR_CODE.UNAVAILABLE,
+  TRANSPORT_ERROR_CODE.TIMEOUT,
+  TRANSPORT_ERROR_CODE.PERMISSION_DENIED,
+  TRANSPORT_ERROR_CODE.NOT_FOUND,
+  TRANSPORT_ERROR_CODE.INVALID_INPUT,
+  TRANSPORT_ERROR_CODE.UNKNOWN,
 ]);
 
 /**
- * @param {unknown} value
- * @returns {string | null}
+ * Single canonical structured transport error input shape.
  */
-function parseNonEmptyString(value) {
-  if (typeof value !== "string") return null;
-  const trimmed = value.trim();
-  return trimmed.length > 0 ? trimmed : null;
-}
+const StructuredTransportErrorSchema = z.strictObject({
+  name: z.literal(TRANSPORT_ERROR_NAME).optional(),
+  kind: TransportErrorKindSchema.optional(),
+  code: TransportErrorCodeSchema.optional(),
+  message: NonEmptyStringSchema,
+  source: NonEmptyStringSchema.optional(),
+  target: NonEmptyStringSchema.nullable().optional(),
+  rawCode: NonEmptyStringSchema.nullable().optional(),
+  details: z.record(z.string(), z.unknown()).nullable().optional(),
+  retryable: z.boolean().optional(),
+});
 
 /**
- * @param {unknown} value
- * @param {TransportErrorKind} fallback
- * @returns {TransportErrorKind}
+ * Full normalized `TransportError` output shape.
  */
-function parseKind(value, fallback = TRANSPORT_ERROR_KIND.UNKNOWN) {
-  return typeof value === "string" && VALID_KINDS.has(value)
-    ? /** @type {TransportErrorKind} */ (value)
-    : fallback;
-}
+const TransportErrorSchema = z.strictObject({
+  name: z.literal(TRANSPORT_ERROR_NAME),
+  kind: TransportErrorKindSchema,
+  code: TransportErrorCodeSchema,
+  message: z.string(),
+  source: z.string(),
+  target: z.string().nullable(),
+  rawCode: z.string().nullable(),
+  details: z.record(z.string(), z.unknown()).nullable(),
+  retryable: z.boolean(),
+});
 
 /**
- * @param {unknown} value
- * @param {TransportErrorCode} fallback
- * @returns {TransportErrorCode}
+ * Validated & transformed transport error inputs:
+ * - Non-empty string (Rust `Result<T, String>` rejections)
+ * - `Error` instance (JS / Tauri runtime errors)
+ * - Single canonical structured transport error object
  */
-function parseCode(value, fallback = TRANSPORT_ERROR_CODE.UNKNOWN) {
-  return typeof value === "string" && VALID_CODES.has(value)
-    ? /** @type {TransportErrorCode} */ (value)
-    : fallback;
-}
+const TransportErrorInputSchema = z.union([
+  NonEmptyStringSchema.transform((message) => ({
+    kind: undefined,
+    code: undefined,
+    message,
+    source: undefined,
+    target: null,
+    rawCode: null,
+    details: null,
+    retryable: undefined,
+  })),
+  z.instanceof(Error).transform((err) => ({
+    kind: undefined,
+    code: undefined,
+    message:
+      parseNonEmptyString(err.message) ??
+      parseNonEmptyString(err.name) ??
+      DEFAULT_ERROR_MESSAGE,
+    source: undefined,
+    target: null,
+    rawCode: null,
+    details: null,
+    retryable: undefined,
+  })),
+  StructuredTransportErrorSchema.transform((structured) => ({
+    kind: structured.kind,
+    code: structured.code,
+    message: structured.message,
+    source: structured.source,
+    target: structured.target ?? null,
+    rawCode: structured.rawCode ?? null,
+    details: structured.details ?? null,
+    retryable: structured.retryable,
+  })),
+]);
 
 /**
  * @typedef {"command" | "subscription" | "unlisten" | "unknown"} TransportErrorKind
@@ -119,10 +161,22 @@ function parseCode(value, fallback = TRANSPORT_ERROR_CODE.UNKNOWN) {
 
 /**
  * @param {unknown} value
- * @returns {value is Record<string, unknown>}
+ * @param {TransportErrorKind} fallback
+ * @returns {TransportErrorKind}
  */
-function isRecord(value) {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
+function parseKind(value, fallback = TRANSPORT_ERROR_KIND.UNKNOWN) {
+  const parsed = TransportErrorKindSchema.safeParse(value);
+  return parsed.success ? parsed.data : fallback;
+}
+
+/**
+ * @param {unknown} value
+ * @param {TransportErrorCode} fallback
+ * @returns {TransportErrorCode}
+ */
+function parseCode(value, fallback = TRANSPORT_ERROR_CODE.UNKNOWN) {
+  const parsed = TransportErrorCodeSchema.safeParse(value);
+  return parsed.success ? parsed.data : fallback;
 }
 
 /**
@@ -193,82 +247,11 @@ function sanitizeJsonValue(value, seen = new WeakSet()) {
 }
 
 /**
- * @param {Record<string, unknown>} record
- * @returns {Record<string, unknown> | null}
+ * @param {unknown} error
+ * @param {import("zod").ZodIssue[]} issues
  */
-function extractDetails(record) {
-  if (isRecord(record.details)) {
-    const safe = sanitizeJsonValue(record.details);
-    if (isRecord(safe) && Object.keys(safe).length > 0) {
-      return safe;
-    }
-  }
-
-  /** @type {Record<string, unknown>} */
-  const extra = {};
-  for (const [key, value] of Object.entries(record)) {
-    if (IGNORED_DETAIL_KEYS.has(key)) continue;
-    const safe = sanitizeJsonValue(value);
-    if (safe !== undefined) {
-      extra[key] = safe;
-    }
-  }
-  return Object.keys(extra).length > 0 ? extra : null;
-}
-
-/**
- * @param {unknown} raw
- * @returns {string}
- */
-function extractRawMessage(raw) {
-  if (typeof raw === "string") {
-    return parseNonEmptyString(raw) ?? DEFAULT_ERROR_MESSAGE;
-  }
-  if (raw instanceof Error) {
-    return (
-      parseNonEmptyString(raw.message) ??
-      parseNonEmptyString(raw.name) ??
-      DEFAULT_ERROR_MESSAGE
-    );
-  }
-  if (isRecord(raw)) {
-    for (const key of MESSAGE_KEYS) {
-      const candidate = parseNonEmptyString(raw[key]);
-      if (candidate) {
-        return candidate;
-      }
-    }
-    try {
-      const serialized = JSON.stringify(sanitizeJsonValue(raw));
-      if (serialized && serialized !== "{}") {
-        return serialized;
-      }
-    } catch {
-      // fall through
-    }
-    return DEFAULT_ERROR_MESSAGE;
-  }
-  if (raw === null || raw === undefined) {
-    return DEFAULT_ERROR_MESSAGE;
-  }
-  return parseNonEmptyString(String(raw)) ?? DEFAULT_ERROR_MESSAGE;
-}
-
-/**
- * @param {unknown} raw
- * @returns {string | null}
- */
-function extractRawCode(raw) {
-  if (!isRecord(raw)) return null;
-  const candidate = raw.rawCode ?? raw.code ?? raw.errorCode;
-  const parsed = parseNonEmptyString(candidate);
-  if (parsed) {
-    return parsed;
-  }
-  if (typeof candidate === "number" && Number.isFinite(candidate)) {
-    return String(candidate);
-  }
-  return null;
+function logUnexpectedTransportError(error, issues) {
+  console.warn(UNEXPECTED_ERROR_WARN_PREFIX, { error, issues });
 }
 
 /**
@@ -344,20 +327,13 @@ export function createTransportError(input) {
  * @returns {value is TransportError}
  */
 export function isTransportError(value) {
-  return (
-    isRecord(value) &&
-    value.name === TRANSPORT_ERROR_NAME &&
-    typeof value.kind === "string" &&
-    VALID_KINDS.has(value.kind) &&
-    typeof value.code === "string" &&
-    VALID_CODES.has(value.code) &&
-    typeof value.message === "string"
-  );
+  return TransportErrorSchema.safeParse(value).success;
 }
 
 /**
  * Normalizes any thrown/rejected command or subscription error into a plain,
- * JSON-serializable `TransportError` object.
+ * JSON-serializable `TransportError` object. Unexpected error shapes are logged
+ * and normalized to a fallback `TransportError`.
  *
  * @param {unknown} error
  * @param {TransportErrorContext} [context]
@@ -373,38 +349,37 @@ export function normalizeTransportError(error, context = {}) {
   const defaultSource =
     parseNonEmptyString(context.source) ?? DEFAULT_TRANSPORT_SOURCE;
 
-  if (isTransportError(error)) {
+  const parsed = TransportErrorInputSchema.safeParse(error);
+  if (!parsed.success) {
+    logUnexpectedTransportError(error, parsed.error.issues);
     return createTransportError({
-      kind:
-        error.kind !== TRANSPORT_ERROR_KIND.UNKNOWN ? error.kind : defaultKind,
-      code:
-        error.code !== TRANSPORT_ERROR_CODE.UNKNOWN ? error.code : defaultCode,
-      message: error.message,
-      source: error.source || defaultSource,
-      target: error.target ?? defaultTarget,
-      rawCode: error.rawCode ?? null,
-      details: error.details ?? null,
-      retryable: error.retryable,
+      kind: defaultKind,
+      code: defaultCode,
+      message: DEFAULT_ERROR_MESSAGE,
+      source: defaultSource,
+      target: defaultTarget,
     });
   }
 
-  const rawCode = extractRawCode(error);
-  const code = parseCode(rawCode, defaultCode);
-  const record = isRecord(error) ? error : null;
-  const retryable =
-    record && typeof record.retryable === "boolean"
-      ? record.retryable
-      : undefined;
+  const data = parsed.data;
+  const kind =
+    data.kind && data.kind !== TRANSPORT_ERROR_KIND.UNKNOWN
+      ? data.kind
+      : defaultKind;
+  const code =
+    data.code && data.code !== TRANSPORT_ERROR_CODE.UNKNOWN
+      ? data.code
+      : defaultCode;
 
   return createTransportError({
-    kind: defaultKind,
+    kind,
     code,
-    message: extractRawMessage(error),
-    source: parseNonEmptyString(record?.source) ?? defaultSource,
-    target: parseNonEmptyString(record?.target) ?? defaultTarget,
-    rawCode,
-    details: record ? extractDetails(record) : null,
-    retryable,
+    message: data.message,
+    source: data.source ?? defaultSource,
+    target: data.target ?? defaultTarget,
+    rawCode: data.rawCode ?? null,
+    details: data.details ?? null,
+    retryable: data.retryable,
   });
 }
 
@@ -416,8 +391,10 @@ export function normalizeTransportError(error, context = {}) {
  * @returns {string}
  */
 export function getTransportErrorMessage(error) {
-  if (isTransportError(error)) {
-    return error.message;
+  const parsed = TransportErrorInputSchema.safeParse(error);
+  if (!parsed.success) {
+    logUnexpectedTransportError(error, parsed.error.issues);
+    return DEFAULT_ERROR_MESSAGE;
   }
-  return extractRawMessage(error);
+  return parsed.data.message;
 }
