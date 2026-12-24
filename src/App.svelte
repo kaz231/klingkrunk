@@ -7,7 +7,11 @@
     mountDesktopListeners,
     SHORTCUT_ID,
   } from "./lib/desktop/index.js";
-  import { prepareOrchestratorStartPayload } from "./lib/projectPageHelpers.js";
+  import {
+    prepareOrchestratorStartPayload,
+    ProjectPage,
+    ProjectsPanel,
+  } from "$lib/features/projects";
   import {
     APP_VIEW,
     PROJECT_SUBVIEW,
@@ -25,10 +29,23 @@
     formatIssueUpdatedToast,
   } from "./lib/issueHosting.js";
   import { buildPendingSpecTasks } from "./lib/issueSpecDrafts.js";
-  import { RIGHT_SIDEBAR_MODE } from "./lib/rightSidebarConfig.js";
+  import {
+    canOpenPrCodeReview,
+    CreateTaskDialog,
+    DeleteTaskDialog,
+    ForceArchiveDialog,
+    PrCodeReviewView,
+    RIGHT_SIDEBAR_MODE,
+    RightSidebar,
+    STEP_TYPE_CREATE_PR,
+    STEP_TYPE_PR_REVIEW,
+    TaskView,
+  } from "$lib/features/tasks";
   import { setRouterContext } from "./lib/shared/state/router.js";
-  import { setTerminalsContext } from "./lib/terminals.js";
-  import { STEP_TYPE_CREATE_PR, STEP_TYPE_PR_REVIEW } from "./lib/timeline.js";
+  import {
+    setTerminalsContext,
+    TerminalViewport,
+  } from "$lib/features/terminals";
   import { createAppStores } from "./lib/stores/index.js";
   import { createRouterStore } from "./lib/shared/state/routerStore.svelte.js";
   import {
@@ -41,25 +58,15 @@
   import Sidebar from "./lib/Sidebar.svelte";
   import TitleBar from "./lib/TitleBar.svelte";
   import SettingsDialog from "./lib/SettingsDialog.svelte";
-  import CreateTaskDialog from "./lib/CreateTaskDialog.svelte";
-  import DeleteTaskDialog from "./lib/DeleteTaskDialog.svelte";
-  import ProjectsPanel from "./lib/ProjectsPanel.svelte";
-  import ProjectPage from "./lib/ProjectPage.svelte";
-  import ProjectWorkflowsView from "./lib/ProjectWorkflowsView.svelte";
+  import { ProjectWorkflowsView } from "$lib/features/workflows";
   import IssuesPanel from "./lib/IssuesPanel.svelte";
   import GithubIssuesPanel from "./lib/GithubIssuesPanel.svelte";
   import IssueSpecsPanel from "./lib/IssueSpecsPanel.svelte";
   import PersonasPanel from "./lib/PersonasPanel.svelte";
-  import TerminalViewport from "./lib/TerminalViewport.svelte";
-  import TaskView from "./lib/TaskView.svelte";
-  import RightSidebar from "./lib/RightSidebar.svelte";
-  import PrCodeReviewView from "./lib/PrCodeReviewView.svelte";
-  import { canOpenPrCodeReview } from "./lib/prCodeReview.js";
   import StatusFooter from "./lib/StatusFooter.svelte";
-  import ForceArchiveDialog from "./lib/ForceArchiveDialog.svelte";
   import GithubReconnectDialog from "./lib/GithubReconnectDialog.svelte";
   import LocalIpcApprovalDialog from "./lib/LocalIpcApprovalDialog.svelte";
-  import OrchestratorView from "./lib/OrchestratorView.svelte";
+  import { OrchestratorView } from "$lib/features/orchestrators";
 
   const TOAST_KIND = Object.freeze({
     GITHUB_CREDENTIALS_EXPIRED: "github_credentials_expired",

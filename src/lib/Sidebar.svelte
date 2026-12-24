@@ -12,7 +12,7 @@
   import {
     ORCHESTRATOR_STATUS,
     isOrchestratorArchived,
-  } from "./api/orchestrators.js";
+  } from "$lib/features/orchestrators";
   import { APP_VIEW } from "./shared/state/appViews.js";
   import { getRecentSidebarProjects } from "./sidebarProjects.js";
 

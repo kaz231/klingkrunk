@@ -18,7 +18,7 @@ import {
   openProjectFolder,
   openProjectInVscode,
   revealProjectFileInFinder,
-} from "../api/projects.js";
+} from "$lib/features/projects";
 import {
   isVscodeAvailable,
   openDirectoryDialog,

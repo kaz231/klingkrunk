@@ -15,18 +15,6 @@ import {
   onLlmUsageRecorded,
   onLocalIpcApprovalRequired,
   onLocalIpcApprovalResolved,
-  onOpenTaskPr,
-  onPrPollStatus,
-  onPrUpdated,
-  onTaskAgentTerminal,
-  onTaskPrUpdated,
-  onTaskStepLog,
-  onTaskStepUpdated,
-  onTaskTelemetryUpdated,
-  onTerminalExit,
-  onTerminalExitWithReady,
-  onTerminalOutput,
-  onTerminalOutputWithReady,
   subscribe,
   subscribeWithReady,
 } from "./events.js";
@@ -248,19 +236,7 @@ describe("events.js subscribe & subscribeWithReady", () => {
   });
 
   it.each([
-    ["onTaskStepLog", onTaskStepLog, "task-step-log"],
-    ["onTaskStepUpdated", onTaskStepUpdated, "task-step-updated"],
-    ["onTaskAgentTerminal", onTaskAgentTerminal, "task-agent-terminal"],
-    [
-      "onTaskTelemetryUpdated",
-      onTaskTelemetryUpdated,
-      "task-telemetry-updated",
-    ],
-    ["onTaskPrUpdated", onTaskPrUpdated, "task-pr-updated"],
-    ["onPrUpdated", onPrUpdated, "pr-updated"],
-    ["onOpenTaskPr", onOpenTaskPr, "open-task-pr"],
     ["onLlmDownloadProgress", onLlmDownloadProgress, "llm-download-progress"],
-    ["onPrPollStatus", onPrPollStatus, "pr-poll-status"],
     ["onLlmUsageRecorded", onLlmUsageRecorded, "llm-usage-recorded"],
     [
       "onGithubCredentialsExpired",
@@ -297,60 +273,6 @@ describe("events.js subscribe & subscribeWithReady", () => {
       expect(unlistenSpy).toHaveBeenCalledTimes(1);
     },
   );
-
-  it("typed terminal helpers subscribe to terminal-output-<id> and terminal-exit-<id>", async () => {
-    const unlistenOut = vi.fn();
-    const unlistenExit = vi.fn();
-    const unlistenOutReady = vi.fn();
-    const unlistenExitReady = vi.fn();
-    listenMock
-      .mockResolvedValueOnce(unlistenOut)
-      .mockResolvedValueOnce(unlistenExit)
-      .mockResolvedValueOnce(unlistenOutReady)
-      .mockResolvedValueOnce(unlistenExitReady);
-
-    const outHandler = vi.fn();
-    const exitHandler = vi.fn();
-    const unsubOut = onTerminalOutput("abc", outHandler);
-    const unsubExit = onTerminalExit("abc", exitHandler);
-
-    expect(listenMock).toHaveBeenNthCalledWith(
-      1,
-      "terminal-output-abc",
-      expect.any(Function),
-    );
-    expect(listenMock).toHaveBeenNthCalledWith(
-      2,
-      "terminal-exit-abc",
-      expect.any(Function),
-    );
-
-    const outReady = onTerminalOutputWithReady("xyz", outHandler);
-    const exitReady = onTerminalExitWithReady("xyz", exitHandler);
-    await Promise.all([outReady.ready, exitReady.ready]);
-
-    expect(listenMock).toHaveBeenNthCalledWith(
-      3,
-      "terminal-output-xyz",
-      expect.any(Function),
-    );
-    expect(listenMock).toHaveBeenNthCalledWith(
-      4,
-      "terminal-exit-xyz",
-      expect.any(Function),
-    );
-
-    await flushMicrotasks();
-    unsubOut();
-    unsubExit();
-    outReady.unsubscribe();
-    exitReady.unsubscribe();
-
-    expect(unlistenOut).toHaveBeenCalledTimes(1);
-    expect(unlistenExit).toHaveBeenCalledTimes(1);
-    expect(unlistenOutReady).toHaveBeenCalledTimes(1);
-    expect(unlistenExitReady).toHaveBeenCalledTimes(1);
-  });
 
   describe.each([
     [

@@ -4,7 +4,7 @@ import {
   listIssueSpecs,
   updateIssueSpec,
 } from "../api/issueSpecs.js";
-import { ProjectName } from "../projectName.js";
+import { ProjectName } from "$lib/features/projects";
 
 /**
  * Create a reactive store managing saved Issue Spec templates.

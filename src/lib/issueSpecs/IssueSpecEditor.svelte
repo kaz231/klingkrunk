@@ -4,7 +4,7 @@
     listAtlassianIssueTypes,
     listAtlassianProjects,
   } from "../api/issueSpecs.js";
-  import { detectProjectGithubRepo } from "../api/projects.js";
+  import { detectProjectGithubRepo } from "$lib/features/projects";
   import {
     agentSupportsEffort,
     buildAgentModelOptions,

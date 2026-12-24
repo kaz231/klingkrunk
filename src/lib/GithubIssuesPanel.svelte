@@ -2,10 +2,11 @@
   import { onDestroy } from "svelte";
   import { SvelteSet } from "svelte/reactivity";
   import { getGithubIssue, searchGithubIssues } from "./api/connectors.js";
-  import { listProjectGithubRepos } from "./api/projects.js";
+  import { listProjectGithubRepos } from "$lib/features/projects";
+  import { GH_ASSIGNED_TO_ME } from "./issueHosting.js";
   import GithubIssueDetail from "./GithubIssueDetail.svelte";
 
-  const ASSIGNED_TO_ME_QUERY = "is:open assignee:@me";
+  const ASSIGNED_TO_ME_QUERY = GH_ASSIGNED_TO_ME;
   const CREATED_BY_ME_QUERY = "is:open author:@me";
 
   let {
@@ -199,28 +200,30 @@
 
 <div class="flex h-full flex-col overflow-hidden">
   <header
-    class="flex shrink-0 flex-wrap items-center justify-between gap-4 border-b border-slate-800 px-8 py-5"
+    class="flex shrink-0 flex-wrap items-center justify-between gap-ui-4 border-b border-border-subtle px-ui-8 py-ui-5"
   >
     <div>
-      <h1 class="text-xl font-bold tracking-tight text-white">GitHub Issues</h1>
+      <h1 class="text-ui-xl font-bold tracking-tight text-text-strong">
+        GitHub Issues
+      </h1>
       {#if isConnected}
-        <p class="mt-1 text-xs text-slate-400">
+        <p class="mt-ui-1 text-ui-xs text-text-muted">
           Search and inspect issues from your project GitHub repositories.
         </p>
       {:else}
-        <p class="mt-1 text-xs text-slate-400">
+        <p class="mt-ui-1 text-ui-xs text-text-muted">
           Connect a GitHub account in Settings to search and read GitHub issues.
         </p>
       {/if}
     </div>
 
-    <div class="flex items-center gap-2.5">
+    <div class="flex items-center gap-ui-2-5">
       {#if isConnected}
-        <label class="flex items-center gap-2 text-xs text-slate-400">
+        <label class="flex items-center gap-ui-2 text-ui-xs text-text-muted">
           <span>Account:</span>
           <select
             bind:value={selectedConnectorId}
-            class="cursor-pointer rounded-lg border border-slate-700/80 bg-slate-900 px-2.5 py-1.5 text-xs font-medium text-slate-200 focus-visible:border-sky-500 focus-visible:outline-none"
+            class="cursor-pointer rounded-ui-lg border border-border-default bg-surface-base px-ui-2-5 py-ui-1-5 text-ui-xs font-medium text-text-primary focus-visible:border-accent-primary focus-visible:outline-none"
           >
             {#each connectedAccounts as acc (acc.id)}
               <option value={acc.id}>
@@ -234,7 +237,7 @@
       <button
         type="button"
         onclick={() => onOpenSettings?.()}
-        class="cursor-pointer rounded-lg border border-slate-700/80 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-300 transition hover:border-slate-600 hover:bg-slate-800 hover:text-white focus-visible:ring-2 focus-visible:ring-sky-500 focus-visible:outline-none"
+        class="cursor-pointer rounded-ui-lg border border-border-default bg-surface-base px-ui-3 py-ui-1-5 text-ui-xs font-medium text-text-secondary transition hover:border-border-strong hover:bg-surface-elevated hover:text-text-strong focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:outline-none"
       >
         Connector Settings
       </button>
@@ -242,43 +245,43 @@
   </header>
 
   {#if !isConnected}
-    <div class="flex flex-1 items-center justify-center p-8">
+    <div class="flex flex-1 items-center justify-center p-ui-8">
       <div
-        class="max-w-sm rounded-2xl border border-dashed border-slate-800 bg-slate-900/40 p-8 text-center"
+        class="max-w-sm rounded-ui-2xl border border-dashed border-border-subtle bg-surface-subtle p-ui-8 text-center"
       >
-        <h2 class="text-base font-semibold text-slate-200">
+        <h2 class="text-ui-base font-semibold text-text-primary">
           GitHub not connected
         </h2>
-        <p class="mt-2 text-sm text-slate-400">
+        <p class="mt-ui-2 text-ui-sm text-text-muted">
           Connect a GitHub account in Settings to search and inspect repository
           issues.
         </p>
         <button
           type="button"
           onclick={() => onOpenSettings?.()}
-          class="mt-5 inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-sky-500 px-4 py-2 text-sm font-medium text-slate-950 transition hover:bg-sky-400"
+          class="mt-ui-5 inline-flex cursor-pointer items-center gap-ui-1-5 rounded-ui-lg bg-accent-primary px-ui-4 py-ui-2 text-ui-sm font-medium text-text-inverse transition hover:bg-accent-hover"
         >
           Connect GitHub
         </button>
       </div>
     </div>
   {:else if !loadingRepos && projectRepos.length === 0}
-    <div class="flex flex-1 items-center justify-center p-8">
+    <div class="flex flex-1 items-center justify-center p-ui-8">
       <div
-        class="max-w-md rounded-2xl border border-dashed border-slate-800 bg-slate-900/40 p-8 text-center"
+        class="max-w-md rounded-ui-2xl border border-dashed border-border-subtle bg-surface-subtle p-ui-8 text-center"
       >
-        <h2 class="text-base font-semibold text-slate-200">
+        <h2 class="text-ui-base font-semibold text-text-primary">
           No GitHub project repositories found
         </h2>
-        <p class="mt-2 text-sm text-slate-400">
-          Add a local project with a GitHub <code class="text-slate-300">
+        <p class="mt-ui-2 text-ui-sm text-text-muted">
+          Add a local project with a GitHub <code class="text-text-secondary">
             origin
           </code> remote in Projects to browse its issues here.
         </p>
         <button
           type="button"
           onclick={() => onSelectProjects?.()}
-          class="mt-5 inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-sky-500 px-4 py-2 text-sm font-medium text-slate-950 transition hover:bg-sky-400"
+          class="mt-ui-5 inline-flex cursor-pointer items-center gap-ui-1-5 rounded-ui-lg bg-accent-primary px-ui-4 py-ui-2 text-ui-sm font-medium text-text-inverse transition hover:bg-accent-hover"
         >
           Go to Projects
         </button>
@@ -286,14 +289,17 @@
     </div>
   {:else}
     <div
-      class="shrink-0 space-y-2.5 border-b border-slate-800 bg-slate-900/40 px-8 py-3"
+      class="shrink-0 space-y-ui-2-5 border-b border-border-subtle bg-surface-subtle px-ui-8 py-ui-3"
     >
-      <form onsubmit={handleSearch} class="flex flex-wrap items-center gap-2">
+      <form
+        onsubmit={handleSearch}
+        class="flex flex-wrap items-center gap-ui-2"
+      >
         <select
           bind:value={selectedRepoKey}
           onchange={handleRepoChange}
           aria-label="Select repository"
-          class="cursor-pointer rounded-lg border border-slate-700/80 bg-slate-950 px-3 py-2 text-sm font-medium text-slate-200 focus-visible:border-sky-500 focus-visible:ring-2 focus-visible:ring-sky-500/40 focus-visible:outline-none"
+          class="cursor-pointer rounded-ui-lg border border-border-default bg-surface-canvas px-ui-3 py-ui-2 text-ui-sm font-medium text-text-primary focus-visible:border-accent-primary focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:outline-none"
         >
           {#each projectRepos as repo (repo.full_name)}
             <option value={repo.full_name}>
@@ -306,28 +312,28 @@
           type="text"
           bind:value={query}
           placeholder="Search issues by text, #number (e.g. #123), or GitHub query (e.g. label:bug is:open)"
-          class="min-w-0 flex-1 rounded-lg border border-slate-700/80 bg-slate-950 px-3.5 py-2 text-sm text-slate-100 placeholder-slate-500 focus-visible:border-sky-500 focus-visible:ring-2 focus-visible:ring-sky-500/40 focus-visible:outline-none"
+          class="min-w-0 flex-1 rounded-ui-lg border border-border-default bg-surface-canvas px-ui-3-5 py-ui-2 text-ui-sm text-text-primary placeholder-text-subtle focus-visible:border-accent-primary focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:outline-none"
         />
         <button
           type="submit"
           disabled={searching || !selectedRepo}
-          class="shrink-0 cursor-pointer rounded-lg bg-sky-500 px-4 py-2 text-sm font-semibold text-slate-950 transition hover:bg-sky-400 disabled:cursor-not-allowed disabled:opacity-50"
+          class="shrink-0 cursor-pointer rounded-ui-lg bg-accent-primary px-ui-4 py-ui-2 text-ui-sm font-semibold text-text-inverse transition hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-50"
         >
           {searching ? "Searching..." : "Search"}
         </button>
       </form>
-      <div class="flex flex-wrap items-center gap-2">
-        <span class="text-[11px] font-medium text-slate-500">
+      <div class="flex flex-wrap items-center gap-ui-2">
+        <span class="text-caption font-medium text-text-subtle">
           Quick filters:
         </span>
         <button
           type="button"
           disabled={searching || !selectedRepo}
           onclick={() => applyQuickFilter("")}
-          class="cursor-pointer rounded-full border px-2.5 py-0.5 text-xs font-medium transition disabled:cursor-not-allowed disabled:opacity-50 {hasSearched &&
+          class="cursor-pointer rounded-full border px-ui-2-5 py-0.5 text-ui-xs font-medium transition disabled:cursor-not-allowed disabled:opacity-50 {hasSearched &&
           query.trim() === ''
-            ? 'border-sky-500/50 bg-sky-500/15 text-sky-300'
-            : 'border-slate-700/80 bg-slate-900 text-slate-300 hover:border-slate-600 hover:bg-slate-800 hover:text-white'}"
+            ? 'border-accent-border bg-accent-subtle text-accent-hover'
+            : 'border-border-default bg-surface-base text-text-secondary hover:border-border-strong hover:bg-surface-elevated hover:text-text-strong'}"
         >
           Open Issues
         </button>
@@ -335,10 +341,10 @@
           type="button"
           disabled={searching || !selectedRepo}
           onclick={() => applyQuickFilter(ASSIGNED_TO_ME_QUERY)}
-          class="cursor-pointer rounded-full border px-2.5 py-0.5 text-xs font-medium transition disabled:cursor-not-allowed disabled:opacity-50 {query.trim() ===
+          class="cursor-pointer rounded-full border px-ui-2-5 py-0.5 text-ui-xs font-medium transition disabled:cursor-not-allowed disabled:opacity-50 {query.trim() ===
           ASSIGNED_TO_ME_QUERY
-            ? 'border-sky-500/50 bg-sky-500/15 text-sky-300'
-            : 'border-slate-700/80 bg-slate-900 text-slate-300 hover:border-slate-600 hover:bg-slate-800 hover:text-white'}"
+            ? 'border-accent-border bg-accent-subtle text-accent-hover'
+            : 'border-border-default bg-surface-base text-text-secondary hover:border-border-strong hover:bg-surface-elevated hover:text-text-strong'}"
         >
           Assigned to me
         </button>
@@ -346,10 +352,10 @@
           type="button"
           disabled={searching || !selectedRepo}
           onclick={() => applyQuickFilter(CREATED_BY_ME_QUERY)}
-          class="cursor-pointer rounded-full border px-2.5 py-0.5 text-xs font-medium transition disabled:cursor-not-allowed disabled:opacity-50 {query.trim() ===
+          class="cursor-pointer rounded-full border px-ui-2-5 py-0.5 text-ui-xs font-medium transition disabled:cursor-not-allowed disabled:opacity-50 {query.trim() ===
           CREATED_BY_ME_QUERY
-            ? 'border-sky-500/50 bg-sky-500/15 text-sky-300'
-            : 'border-slate-700/80 bg-slate-900 text-slate-300 hover:border-slate-600 hover:bg-slate-800 hover:text-white'}"
+            ? 'border-accent-border bg-accent-subtle text-accent-hover'
+            : 'border-border-default bg-surface-base text-text-secondary hover:border-border-strong hover:bg-surface-elevated hover:text-text-strong'}"
         >
           Created by me
         </button>
@@ -358,64 +364,68 @@
 
     {#if searchError}
       <div
-        class="shrink-0 border-b border-rose-500/30 bg-rose-500/10 px-8 py-2.5 text-xs text-rose-300"
+        class="shrink-0 border-b border-status-danger-border bg-status-danger-subtle px-ui-8 py-ui-2-5 text-ui-xs text-status-danger-text"
       >
         {searchError}
       </div>
     {/if}
 
     <div
-      class="grid min-h-0 flex-1 grid-cols-1 divide-y divide-slate-800 lg:grid-cols-12 lg:divide-x lg:divide-y-0"
+      class="grid min-h-0 flex-1 grid-cols-1 divide-y divide-border-subtle lg:grid-cols-12 lg:divide-x lg:divide-y-0"
     >
       <section
         class="min-h-0 overflow-y-auto lg:col-span-5"
         aria-label="GitHub issue search results"
       >
         {#if searching && issues.length === 0}
-          <div class="p-8 text-center text-sm text-slate-500">
+          <div class="p-ui-8 text-center text-ui-sm text-text-subtle">
             Searching GitHub issues...
           </div>
         {:else if !hasSearched}
-          <div class="p-8 text-center text-sm text-slate-500">
+          <div class="p-ui-8 text-center text-ui-sm text-text-subtle">
             Select a repository and enter a query, #number, or leave blank and
             click Search to list open issues.
           </div>
         {:else if issues.length === 0}
-          <div class="p-8 text-center text-sm text-slate-500">
+          <div class="p-ui-8 text-center text-ui-sm text-text-subtle">
             No issues matched your query.
           </div>
         {:else}
-          <ul class="divide-y divide-slate-800/80">
+          <ul class="divide-y divide-border-subtle">
             {#each issues as issue (issue.number)}
               {@const isSelected = selectedNumber === issue.number}
               <li>
                 <button
                   type="button"
                   onclick={() => openIssue(issue)}
-                  class="flex w-full cursor-pointer flex-col gap-1.5 px-6 py-4 text-left transition {isSelected
-                    ? 'bg-sky-500/10'
-                    : 'hover:bg-slate-900/70'}"
+                  class="flex w-full cursor-pointer flex-col gap-ui-1-5 px-ui-6 py-ui-4 text-left transition {isSelected
+                    ? 'bg-accent-subtle'
+                    : 'hover:bg-surface-base/70'}"
                 >
-                  <div class="flex items-center justify-between gap-2">
-                    <span class="font-mono text-xs font-semibold text-sky-400">
+                  <div class="flex items-center justify-between gap-ui-2">
+                    <span
+                      class="font-ui-mono text-ui-xs font-semibold text-accent-hover"
+                    >
                       {issue.key}
                     </span>
                     {#if issue.status}
                       <span
-                        class="rounded-full border px-2 py-0.5 text-[11px] font-medium capitalize {issue.status ===
+                        class="rounded-full border px-ui-2 py-0.5 text-caption font-medium capitalize {issue.status ===
                         'open'
-                          ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
-                          : 'border-slate-700 bg-slate-900 text-slate-300'}"
+                          ? 'border-status-success-border bg-status-success-subtle text-status-success-text'
+                          : 'border-border-default bg-surface-base text-text-secondary'}"
                       >
                         {issue.status}
                       </span>
                     {/if}
                   </div>
-                  <p class="line-clamp-2 text-sm font-medium text-slate-100">
+                  <p
+                    class="line-clamp-2 text-ui-sm font-medium text-text-primary"
+                  >
                     {issue.summary}
                   </p>
                   <div
-                    class="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-400"
+                    class="flex flex-wrap items-center gap-x-ui-3 gap-y-ui-1 text-caption text-text-muted"
                   >
                     {#if issue.labels?.length > 0}
                       <span>{issue.labels.slice(0, 3).join(", ")}</span>

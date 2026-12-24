@@ -27,10 +27,14 @@ const mockListAtlassianIssueTypes = vi.fn();
 const mockDetectProjectGithubRepo = vi.fn();
 const mockOnIssueDraftProgress = vi.fn();
 
-vi.mock("./api/workflows.js", () => ({
-  detectCodingAgents: (...args) => mockDetectCodingAgents(...args),
-  listCodingAgentModels: (...args) => mockListCodingAgentModels(...args),
-}));
+vi.mock("$lib/features/workflows", async (importOriginal) => {
+  const actual = await importOriginal();
+  return {
+    ...actual,
+    detectCodingAgents: (...args) => mockDetectCodingAgents(...args),
+    listCodingAgentModels: (...args) => mockListCodingAgentModels(...args),
+  };
+});
 
 vi.mock("./api/issueSpecs.js", () => ({
   generateIssueDraft: (...args) => mockGenerateIssueDraft(...args),
@@ -44,12 +48,16 @@ vi.mock("./api/issueSpecs.js", () => ({
   listAtlassianIssueTypes: (...args) => mockListAtlassianIssueTypes(...args),
 }));
 
-vi.mock("./api/projects.js", () => ({
-  detectProjectGithubRepo: (...args) => mockDetectProjectGithubRepo(...args),
-  readProjectFile: vi.fn(),
-  openProjectFileInVscode: vi.fn(),
-  revealProjectFileInFinder: vi.fn(),
-}));
+vi.mock("$lib/features/projects", async (importOriginal) => {
+  const actual = await importOriginal();
+  return {
+    ...actual,
+    detectProjectGithubRepo: (...args) => mockDetectProjectGithubRepo(...args),
+    readProjectFile: vi.fn(),
+    openProjectFileInVscode: vi.fn(),
+    revealProjectFileInFinder: vi.fn(),
+  };
+});
 
 vi.mock("./api/events.js", () => ({
   onIssueDraftProgress: (...args) => mockOnIssueDraftProgress(...args),

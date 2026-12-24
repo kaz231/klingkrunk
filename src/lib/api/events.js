@@ -2,62 +2,6 @@
 import { transport } from "../transport/index.js";
 
 /**
- * @typedef {Object} TaskStepLogEvent
- * @property {number} task_id
- * @property {string} step_key
- * @property {string} chunk
- */
-
-/**
- * @typedef {Object} TaskStepUpdatedEvent
- * @property {number} task_id
- * @property {import("./tasks.js").TaskStep} step
- */
-
-/**
- * @typedef {Object} TaskAgentTerminalEvent
- * @property {number} task_id
- * @property {string} step_key
- * @property {string} terminal_id
- * @property {string} title
- */
-
-/**
- * @typedef {Object} TaskPrUpdatedEvent
- * @property {number} taskId
- * @property {string} prUrl
- */
-
-/**
- * @typedef {Object} PrUpdatedEvent
- * @property {number} task_id
- * @property {string} pr_url
- * @property {number | null} [pr_number]
- * @property {string} pr_state
- * @property {boolean} merged
- * @property {boolean} draft
- * @property {boolean | null} mergeable
- * @property {string | null} head_sha
- * @property {string | null} review_status
- * @property {number | null} [approvals_count]
- * @property {number | null} [changes_requested_count]
- * @property {string | null} ci_status
- * @property {string | null} [checks_status]
- * @property {number | null} [comments_count]
- * @property {number | null} [resolved_comments_count]
- * @property {number | null} [review_threads_count]
- * @property {string[]} requested_reviewers
- * @property {string | null} github_updated_at
- * @property {string | null} last_error
- * @property {import("./tasks.js").PullRequestDetails | null} [details]
- */
-
-/**
- * @typedef {Object} OpenTaskPrEvent
- * @property {number} taskId
- */
-
-/**
  * @typedef {Object} LlmDownloadProgressEvent
  * @property {string} modelId
  * @property {string} modelName
@@ -65,11 +9,6 @@ import { transport } from "../transport/index.js";
  * @property {number} downloadedBytes
  * @property {number} totalBytes
  * @property {string | null} error
- */
-
-/**
- * @typedef {import("./tasks.js").PrPollStatusPayload} PrPollStatusEvent
- * @typedef {import("./tasks.js").StepTelemetry} TaskTelemetryUpdatedEvent
  */
 
 /**
@@ -119,69 +58,6 @@ export function subscribe(eventName, handler, options = {}) {
 }
 
 /**
- * @param {EventPayloadHandler<TaskStepLogEvent>} handler
- * @param {SubscribeOptions} [options]
- * @returns {() => void}
- */
-export function onTaskStepLog(handler, options) {
-  return subscribe("task-step-log", handler, options);
-}
-
-/**
- * @param {EventPayloadHandler<TaskStepUpdatedEvent>} handler
- * @param {SubscribeOptions} [options]
- * @returns {() => void}
- */
-export function onTaskStepUpdated(handler, options) {
-  return subscribe("task-step-updated", handler, options);
-}
-
-/**
- * @param {EventPayloadHandler<TaskAgentTerminalEvent>} handler
- * @param {SubscribeOptions} [options]
- * @returns {() => void}
- */
-export function onTaskAgentTerminal(handler, options) {
-  return subscribe("task-agent-terminal", handler, options);
-}
-
-/**
- * @param {EventPayloadHandler<TaskTelemetryUpdatedEvent>} handler
- * @param {SubscribeOptions} [options]
- * @returns {() => void}
- */
-export function onTaskTelemetryUpdated(handler, options) {
-  return subscribe("task-telemetry-updated", handler, options);
-}
-
-/**
- * @param {EventPayloadHandler<TaskPrUpdatedEvent>} handler
- * @param {SubscribeOptions} [options]
- * @returns {() => void}
- */
-export function onTaskPrUpdated(handler, options) {
-  return subscribe("task-pr-updated", handler, options);
-}
-
-/**
- * @param {EventPayloadHandler<PrUpdatedEvent>} handler
- * @param {SubscribeOptions} [options]
- * @returns {() => void}
- */
-export function onPrUpdated(handler, options) {
-  return subscribe("pr-updated", handler, options);
-}
-
-/**
- * @param {EventPayloadHandler<OpenTaskPrEvent>} handler
- * @param {SubscribeOptions} [options]
- * @returns {() => void}
- */
-export function onOpenTaskPr(handler, options) {
-  return subscribe("open-task-pr", handler, options);
-}
-
-/**
  * @param {EventPayloadHandler<LlmDownloadProgressEvent>} handler
  * @param {SubscribeOptions} [options]
  * @returns {() => void}
@@ -191,50 +67,12 @@ export function onLlmDownloadProgress(handler, options) {
 }
 
 /**
- * @param {EventPayloadHandler<PrPollStatusEvent>} handler
- * @param {SubscribeOptions} [options]
- * @returns {() => void}
- */
-export function onPrPollStatus(handler, options) {
-  return subscribe("pr-poll-status", handler, options);
-}
-
-/**
  * @param {EventPayloadHandler<null>} handler
  * @param {SubscribeOptions} [options]
  * @returns {() => void}
  */
 export function onLlmUsageRecorded(handler, options) {
   return subscribe("llm-usage-recorded", handler, options);
-}
-
-/**
- * @param {string} id
- * @param {EventPayloadHandler<number[]>} handler
- * @param {SubscribeOptions} [options]
- * @returns {() => void}
- */
-export function onTerminalOutput(id, handler, options) {
-  return subscribe(`terminal-output-${id}`, handler, options);
-}
-
-/**
- * @param {string} id
- * @param {EventPayloadHandler<null>} handler
- * @param {SubscribeOptions} [options]
- * @returns {() => void}
- */
-export function onTerminalExit(id, handler, options) {
-  return subscribe(`terminal-exit-${id}`, handler, options);
-}
-
-/**
- * @param {string} id
- * @param {EventPayloadHandler<number[]>} handler
- * @returns {SubscriptionHandle}
- */
-export function onTerminalOutputWithReady(id, handler) {
-  return subscribeWithReady(`terminal-output-${id}`, handler);
 }
 
 /**
@@ -267,15 +105,6 @@ export function onIssueDraftProgress(handler, options) {
  */
 export function onGithubCredentialsExpired(handler, options) {
   return subscribe("github-mcp-credentials-expired", handler, options);
-}
-
-/**
- * @param {string} id
- * @param {EventPayloadHandler<null>} handler
- * @returns {SubscriptionHandle}
- */
-export function onTerminalExitWithReady(id, handler) {
-  return subscribeWithReady(`terminal-exit-${id}`, handler);
 }
 
 /**
@@ -348,22 +177,4 @@ export function onLocalIpcApprovalRequired(handler, options) {
  */
 export function onLocalIpcApprovalResolved(handler, options) {
   return subscribe("local-ipc://approval-resolved", handler, options);
-}
-
-/**
- * @param {EventPayloadHandler<import("./orchestrators.js").Orchestrator>} handler
- * @param {SubscribeOptions} [options]
- * @returns {() => void}
- */
-export function onOrchestratorUpdated(handler, options) {
-  return subscribe("orchestrator-updated", handler, options);
-}
-
-/**
- * @param {EventPayloadHandler<import("./tasks.js").Task>} handler
- * @param {SubscribeOptions} [options]
- * @returns {() => void}
- */
-export function onTaskCreated(handler, options) {
-  return subscribe("task-created", handler, options);
 }

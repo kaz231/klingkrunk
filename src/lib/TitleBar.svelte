@@ -10,7 +10,10 @@
   } from "$lib/ui";
   import logoUrl from "../../resources/logo.jpeg";
   import PendingSpecTasksMenu from "./PendingSpecTasksMenu.svelte";
-  import { filterProjects, stepSearchResultIndex } from "./projectSearch.js";
+  import {
+    filterProjects,
+    stepSearchResultIndex,
+  } from "$lib/features/projects";
   import { getTitleBarPlatform } from "./titleBarHelpers.js";
 
   let {

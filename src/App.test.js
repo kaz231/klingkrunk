@@ -16,7 +16,7 @@ import {
   within,
 } from "@testing-library/svelte";
 import { tick } from "svelte";
-import { PR_STATE } from "./lib/prCodeReview.js";
+import { PR_STATE } from "$lib/features/tasks";
 
 const { invokeMock, listenMock, listeners, resetTauriMocks, emitTauriEvent } =
   vi.hoisted(() => {
@@ -106,6 +106,8 @@ function makeStep(overrides = {}) {
 function setupDefaultInvoke({
   tasks = [makeTask()],
   projects = [],
+  orchestrators = [],
+  workflows = [],
   issueSpecs = [],
   stepsByTask = { 1: [makeStep()] },
   prPollStatus = {
@@ -122,6 +124,24 @@ function setupDefaultInvoke({
         return tasks;
       case "list_projects":
         return projects;
+      case "list_orchestrators":
+        return orchestrators;
+      case "list_project_workflows":
+        return workflows;
+      case "list_project_local_branches":
+      case "list_project_remote_branches":
+      case "list_project_pr_templates":
+      case "list_project_github_workflows":
+      case "list_project_archived_tasks":
+        return [];
+      case "get_project_pull_status":
+        return {
+          has_uncommitted_changes: false,
+          uncommitted_files: [],
+          behind_count: 0,
+          sync_error_kind: null,
+          sync_error: null,
+        };
       case "list_issue_specs":
         return issueSpecs;
       case "detect_coding_agents":
@@ -1670,5 +1690,112 @@ describe("App.svelte performance & timer guards", () => {
     });
     window.dispatchEvent(keyAfterUnmount);
     expect(keyAfterUnmount.defaultPrevented).toBe(false);
+  });
+
+  it("registers each feature subscription once across view switches and cleans up on unmount and remount (HMR)", async () => {
+    const project = {
+      id: 10,
+      name: "KlingKrunk",
+      path: "/tmp/klingkrunk",
+      issue_source: "github",
+      github_connector_id: null,
+      slack_connector_id: null,
+      updated_at: "2026-11-28T10:00:00Z",
+      created_at: "2026-11-28T10:00:00Z",
+    };
+    const orchestrator = {
+      id: 42,
+      project_id: 10,
+      project_name: "KlingKrunk",
+      project_path: "/tmp/klingkrunk",
+      workflow_id: 1,
+      workflow_name: "Default",
+      agent_id: "claude",
+      agent_model: "sonnet",
+      issue_provider: "github",
+      issue_repo: "org/repo",
+      parent_issue_key: "#200",
+      parent_issue_summary: "Parent Feature",
+      parent_issue_status: "open",
+      parent_issue_priority: null,
+      parent_issue_type: null,
+      parent_issue_assignee: null,
+      parent_issue_description: "",
+      parent_issue_url: null,
+      status: "running",
+      error: null,
+      archived_at: null,
+      subtasks: [],
+      updated_at: "2026-11-28T10:00:00Z",
+      created_at: "2026-11-28T10:00:00Z",
+    };
+    const task = makeTask();
+    setupDefaultInvoke({
+      tasks: [task],
+      projects: [project],
+      orchestrators: [orchestrator],
+    });
+
+    const featureEvents = [
+      "task-step-log",
+      "task-step-updated",
+      "task-agent-terminal",
+      "task-telemetry-updated",
+      "task-pr-updated",
+      "pr-updated",
+      "open-task-pr",
+      "pr-poll-status",
+      "task-created",
+      "orchestrator-updated",
+    ];
+
+    const firstRender = render(App);
+    await waitFor(() => {
+      for (const evt of featureEvents) {
+        expect(listeners.get(evt)?.size).toBe(1);
+      }
+    });
+
+    // Switch through Projects -> Project Detail -> Workflows -> Orchestrator -> Task
+    await fireEvent.click(screen.getByTestId("projects-see-all"));
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "Projects" }),
+    ).toBeTruthy();
+
+    await fireEvent.click(screen.getByTestId("sidebar-project-item"));
+    await fireEvent.click(
+      await screen.findByRole("button", { name: /Workflows/i }),
+    );
+    await fireEvent.click(screen.getByTestId("sidebar-orchestrator-item"));
+    expect(await screen.findByTestId("orchestrator-header")).toBeTruthy();
+
+    await fireEvent.click(screen.getByRole("button", { name: /SF-101/i }));
+    await flushMicrotasks();
+
+    // Every feature subscription remains singly registered across view switches
+    for (const evt of featureEvents) {
+      expect(listeners.get(evt)?.size).toBe(1);
+    }
+
+    // Unmount (e.g., HMR teardown) removes every registered listener
+    firstRender.unmount();
+    await flushMicrotasks();
+    for (const evt of featureEvents) {
+      expect(listeners.get(evt)?.size ?? 0).toBe(0);
+    }
+
+    // Remount (HMR reload) re-subscribes once per channel and tears down cleanly again
+    const secondRender = render(App);
+    await waitFor(() => {
+      for (const evt of featureEvents) {
+        expect(listeners.get(evt)?.size).toBe(1);
+      }
+    });
+
+    secondRender.unmount();
+    await flushMicrotasks();
+    for (const evt of featureEvents) {
+      expect(listeners.get(evt)?.size ?? 0).toBe(0);
+    }
   });
 });

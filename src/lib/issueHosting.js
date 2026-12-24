@@ -6,6 +6,8 @@ export const ISSUE_HOSTING = Object.freeze({
   GITHUB: "github",
 });
 
+export const GH_ASSIGNED_TO_ME = "is:open assignee:@me";
+
 export const GITHUB_ISSUE_STATUS = Object.freeze({
   OPEN: "open",
   CLOSED: "closed",
