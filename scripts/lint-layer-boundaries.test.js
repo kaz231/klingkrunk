@@ -1,0 +1,256 @@
+// @vitest-environment node
+import { existsSync, readFileSync, statSync } from "node:fs";
+import path from "node:path";
+import { ESLint } from "eslint";
+import ts from "typescript";
+import { describe, expect, it } from "vitest";
+import viteConfig from "../vite.config.js";
+
+const ROOT_DIR = path.resolve(import.meta.dirname, "..");
+const LAYER_DIRS = ["transport", "desktop", "features", "shared"];
+const eslint = new ESLint();
+
+async function lintText(code, filePath) {
+  const [result] = await eslint.lintText(code, { filePath });
+  return result.messages;
+}
+
+function restrictedImportMessages(messages) {
+  return messages.filter((m) => m.ruleId === "no-restricted-imports");
+}
+
+describe("frontend layer directories and path aliases", () => {
+  it("has all base layer directories under src/lib/", () => {
+    for (const layer of LAYER_DIRS) {
+      const dirPath = path.join(ROOT_DIR, "src/lib", layer);
+      expect(existsSync(dirPath)).toBe(true);
+      expect(statSync(dirPath).isDirectory()).toBe(true);
+    }
+  });
+
+  it("resolves $lib/* in vite.config.js to all new layer directories", () => {
+    const libAlias = viteConfig.resolve?.alias?.$lib;
+    expect(libAlias).toBe(path.join(ROOT_DIR, "src/lib"));
+
+    for (const layer of LAYER_DIRS) {
+      const resolvedLayerDir = path.join(libAlias, layer);
+      expect(existsSync(resolvedLayerDir)).toBe(true);
+      expect(statSync(resolvedLayerDir).isDirectory()).toBe(true);
+    }
+  });
+
+  it("resolves $lib/* paths in jsconfig.json to all new layer directories", () => {
+    const jsconfigPath = path.join(ROOT_DIR, "jsconfig.json");
+    const raw = JSON.parse(readFileSync(jsconfigPath, "utf8"));
+    const parsed = ts.parseJsonConfigFileContent(raw, ts.sys, ROOT_DIR);
+
+    expect(parsed.options.paths?.$lib).toEqual(["./src/lib"]);
+    expect(parsed.options.paths?.["$lib/*"]).toEqual(["./src/lib/*"]);
+
+    const host = {
+      ...ts.sys,
+      fileExists(filePath) {
+        for (const layer of LAYER_DIRS) {
+          if (filePath === path.join(ROOT_DIR, "src/lib", layer, "index.js")) {
+            return true;
+          }
+        }
+        return ts.sys.fileExists(filePath);
+      },
+    };
+
+    const containingFile = path.join(ROOT_DIR, "src/App.svelte");
+    for (const layer of LAYER_DIRS) {
+      const resolution = ts.resolveModuleName(
+        `$lib/${layer}`,
+        containingFile,
+        parsed.options,
+        host,
+      );
+      expect(resolution.resolvedModule?.resolvedFileName).toBe(
+        path.join(ROOT_DIR, "src/lib", layer, "index.js"),
+      );
+    }
+  });
+});
+
+describe("frontend layer ESLint import boundaries", () => {
+  it("blocks @tauri-apps/* imports in src/lib/features/** and src/lib/shared/**", async () => {
+    const blockedFiles = [
+      "src/lib/features/tasks/api.js",
+      "src/lib/features/tasks/store.svelte.js",
+      "src/lib/features/tasks/TaskView.svelte",
+      "src/lib/shared/system.js",
+      "src/lib/shared/nested/helper.svelte.js",
+      "src/lib/shared/SharedBanner.svelte",
+    ];
+
+    const blockedImports = [
+      'import { invoke } from "@tauri-apps/api/core";',
+      'import { listen } from "@tauri-apps/api/event";',
+      'import { open } from "@tauri-apps/plugin-dialog";',
+    ];
+
+    for (const filePath of blockedFiles) {
+      for (const importLine of blockedImports) {
+        const code = filePath.endsWith(".svelte")
+          ? `<script>\n  ${importLine}\n</script>`
+          : `${importLine}\nexport {};`;
+        const messages = await lintText(code, filePath);
+        const restricted = restrictedImportMessages(messages);
+        expect(restricted, `${filePath} -> ${importLine}`).toHaveLength(1);
+        expect(restricted[0].severity).toBe(2);
+      }
+    }
+  });
+
+  it("allows @tauri-apps/* imports in src/lib/transport/** and src/lib/desktop/**", async () => {
+    const allowedFiles = [
+      "src/lib/transport/ipc.js",
+      "src/lib/desktop/window.js",
+      "src/lib/desktop/Shell.svelte",
+    ];
+
+    for (const filePath of allowedFiles) {
+      const importLine = 'import { invoke } from "@tauri-apps/api/core";';
+      const code = filePath.endsWith(".svelte")
+        ? `<script>\n  ${importLine}\n  void invoke;\n</script>`
+        : `${importLine}\nexport const call = invoke;`;
+      const messages = await lintText(code, filePath);
+      expect(restrictedImportMessages(messages)).toEqual([]);
+    }
+  });
+
+  it("blocks src/lib/shared/** from importing features/ or desktop/", async () => {
+    const cases = [
+      {
+        filePath: "src/lib/shared/utils.js",
+        imports: [
+          'import { tasks } from "$lib/features";',
+          'import { TaskCard } from "$lib/features/tasks";',
+          'import { desktopShell } from "$lib/desktop";',
+          'import { tray } from "$lib/desktop/tray.js";',
+          'import { TaskCard as RelTask } from "../features/tasks";',
+          'import { tray as RelTray } from "../desktop/tray.js";',
+          'import { tasks as SrcTask } from "src/lib/features/tasks";',
+        ],
+      },
+      {
+        filePath: "src/lib/shared/nested/utils.svelte.js",
+        imports: [
+          'import { TaskCard } from "../../features/tasks";',
+          'import { tray } from "../../desktop/tray.js";',
+          'import { TaskCard as AliasTask } from "$lib/features/tasks";',
+          'import { tray as AliasTray } from "$lib/desktop/tray.js";',
+        ],
+      },
+      {
+        filePath: "src/lib/shared/SharedWidget.svelte",
+        imports: [
+          'import { TaskCard } from "$lib/features/tasks";',
+          'import { tray } from "../desktop/tray.js";',
+        ],
+      },
+    ];
+
+    for (const { filePath, imports } of cases) {
+      for (const importLine of imports) {
+        const code = filePath.endsWith(".svelte")
+          ? `<script>\n  ${importLine}\n</script>`
+          : `${importLine}\nexport {};`;
+        const messages = await lintText(code, filePath);
+        const restricted = restrictedImportMessages(messages);
+        expect(restricted, `${filePath} -> ${importLine}`).toHaveLength(1);
+        expect(restricted[0].severity).toBe(2);
+      }
+    }
+  });
+
+  it("allows src/lib/shared/** to import shared/, ui/, transport/, and relative intra-shared files", async () => {
+    const messages = await lintText(
+      [
+        'import { formatDate } from "$lib/shared/date.js";',
+        'import { Button } from "$lib/ui";',
+        'import { subscribe } from "$lib/transport/events.js";',
+        'import { helper } from "./helper.js";',
+        'import { other } from "../other/helper.js";',
+        "export { formatDate, Button, subscribe, helper, other };",
+      ].join("\n"),
+      "src/lib/shared/nested/utils.js",
+    );
+
+    expect(restrictedImportMessages(messages)).toEqual([]);
+  });
+
+  it("blocks deep cross-feature imports across src/lib/features/*", async () => {
+    const cases = [
+      {
+        filePath: "src/lib/features/tasks/TaskCard.svelte",
+        imports: [
+          'import { ProjectBadge } from "$lib/features/projects/ProjectBadge.svelte";',
+          'import { helper } from "$lib/features/projects/internal/helper.js";',
+          'import { ProjectBadge as RelBadge } from "../projects/ProjectBadge.svelte";',
+          'import { helper as RelHelper } from "../../features/projects/internal/helper.js";',
+        ],
+      },
+      {
+        filePath: "src/lib/features/tasks/components/TaskRow.svelte",
+        imports: [
+          'import { ProjectBadge } from "$lib/features/projects/ProjectBadge.svelte";',
+          'import { ProjectBadge as RelBadge } from "../../projects/ProjectBadge.svelte";',
+          'import { helper } from "../../../features/projects/internal/helper.js";',
+        ],
+      },
+      {
+        filePath: "src/lib/features/tasks/state/tasksStore.svelte.js",
+        imports: [
+          'import { projectsStore } from "$lib/features/projects/state/projectsStore.svelte.js";',
+          'import { projectsStore as RelStore } from "../../projects/state/projectsStore.svelte.js";',
+        ],
+      },
+    ];
+
+    for (const { filePath, imports } of cases) {
+      for (const importLine of imports) {
+        const code = filePath.endsWith(".svelte")
+          ? `<script>\n  ${importLine}\n</script>`
+          : `${importLine}\nexport {};`;
+        const messages = await lintText(code, filePath);
+        const restricted = restrictedImportMessages(messages);
+        expect(restricted, `${filePath} -> ${importLine}`).toHaveLength(1);
+        expect(restricted[0].severity).toBe(2);
+      }
+    }
+  });
+
+  it("allows shallow cross-feature barrels, intra-feature relative imports, and shared/transport imports", async () => {
+    const rootFeatureMessages = await lintText(
+      [
+        'import { ProjectSummary } from "$lib/features/projects";',
+        'import { WorkflowSummary } from "$lib/features/workflows/index.js";',
+        'import { IssueSummary } from "../issues";',
+        'import { TaskItem } from "./TaskItem.svelte";',
+        'import { helper } from "./internal/helper.js";',
+        'import { formatDate } from "$lib/shared/date.js";',
+        'import { listTasks } from "$lib/transport/tasks.js";',
+        'import { Button } from "$lib/ui";',
+        "export { ProjectSummary, WorkflowSummary, IssueSummary, TaskItem, helper, formatDate, listTasks, Button };",
+      ].join("\n"),
+      "src/lib/features/tasks/TaskList.js",
+    );
+    expect(restrictedImportMessages(rootFeatureMessages)).toEqual([]);
+
+    const nestedFeatureMessages = await lintText(
+      [
+        'import { tasksStore } from "../state/tasksStore.svelte.js";',
+        'import { formatTitle } from "./helpers.js";',
+        'import { ProjectSummary } from "$lib/features/projects";',
+        'import { IssueSummary } from "../../issues";',
+        'import { formatDate } from "../../../shared/date.js";',
+        "export { tasksStore, formatTitle, ProjectSummary, IssueSummary, formatDate };",
+      ].join("\n"),
+      "src/lib/features/tasks/components/TaskRow.js",
+    );
+    expect(restrictedImportMessages(nestedFeatureMessages)).toEqual([]);
+  });
+});

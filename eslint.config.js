@@ -106,6 +106,129 @@ const nodeGlobals = {
   process: "readonly",
 };
 
+const MAX_LAYER_DEPTH = 8;
+
+const TAURI_RESTRICTED_IMPORT_PATTERNS = [
+  {
+    regex: "^@tauri-apps(?:/|$)",
+    message:
+      "Direct @tauri-apps/* imports are disallowed in src/lib/features/** and src/lib/shared/**; route Tauri IPC through src/lib/transport/ or src/lib/desktop/.",
+  },
+];
+
+const SHARED_LAYER_ALIAS_IMPORT_PATTERNS = [
+  {
+    regex: "^(?:\\$lib/|src/lib/|(?:\\.\\./)+lib/)(?:features|desktop)(?:/|$)",
+    message:
+      "src/lib/shared/** cannot import from src/lib/features/** or src/lib/desktop/**.",
+  },
+];
+
+const CROSS_FEATURE_ALIAS_IMPORT_PATTERNS = [
+  {
+    regex:
+      "^(?:\\$lib/|src/lib/|(?:\\.\\./)+|(?:\\.\\./)+lib/)features/[^/]+/(?!index(?:\\.(?:svelte\\.)?(?:js|mjs))?$)",
+    message:
+      "Deep cross-feature imports are disallowed; import from the feature's public entrypoint ($lib/features/<feature>) instead.",
+  },
+];
+
+function createSharedLayerRelativeImportPattern(upLevels) {
+  return {
+    regex: `^(?:\\.\\./){${upLevels}}(?!\\.\\./)(?:features|desktop)(?:/|$)`,
+    message:
+      "src/lib/shared/** cannot import from src/lib/features/** or src/lib/desktop/**.",
+  };
+}
+
+function createCrossFeatureRelativeImportPattern(upLevels) {
+  return {
+    regex: `^(?:\\.\\./){${upLevels}}(?!\\.\\./)[^/]+/(?!index(?:\\.(?:svelte\\.)?(?:js|mjs))?$)`,
+    message:
+      "Deep cross-feature imports are disallowed; import from the feature's public entrypoint ($lib/features/<feature>) instead.",
+  };
+}
+
+const LAYER_BOUNDARY_CONFIGS = [
+  {
+    files: ["src/lib/shared/**/*.{js,mjs,svelte}"],
+    rules: {
+      "no-restricted-imports": [
+        "error",
+        {
+          patterns: [
+            ...TAURI_RESTRICTED_IMPORT_PATTERNS,
+            ...SHARED_LAYER_ALIAS_IMPORT_PATTERNS,
+          ],
+        },
+      ],
+    },
+  },
+  ...Array.from({ length: MAX_LAYER_DEPTH }, (_, depth) => ({
+    files: [`src/lib/shared/${"*/".repeat(depth)}*.{js,mjs,svelte}`],
+    rules: {
+      "no-restricted-imports": [
+        "error",
+        {
+          patterns: [
+            ...TAURI_RESTRICTED_IMPORT_PATTERNS,
+            ...SHARED_LAYER_ALIAS_IMPORT_PATTERNS,
+            createSharedLayerRelativeImportPattern(depth + 1),
+          ],
+        },
+      ],
+    },
+  })),
+  {
+    files: ["src/lib/features/**/*.{js,mjs,svelte}"],
+    rules: {
+      "no-restricted-imports": [
+        "error",
+        {
+          patterns: [
+            ...TAURI_RESTRICTED_IMPORT_PATTERNS,
+            ...CROSS_FEATURE_ALIAS_IMPORT_PATTERNS,
+          ],
+        },
+      ],
+    },
+  },
+  {
+    files: ["src/lib/features/*.{js,mjs,svelte}"],
+    rules: {
+      "no-restricted-imports": [
+        "error",
+        {
+          patterns: [
+            ...TAURI_RESTRICTED_IMPORT_PATTERNS,
+            ...CROSS_FEATURE_ALIAS_IMPORT_PATTERNS,
+            {
+              regex: "^\\./[^/]+/(?!index(?:\\.(?:svelte\\.)?(?:js|mjs))?$)",
+              message:
+                "Deep cross-feature imports are disallowed; import from the feature's public entrypoint ($lib/features/<feature>) instead.",
+            },
+          ],
+        },
+      ],
+    },
+  },
+  ...Array.from({ length: MAX_LAYER_DEPTH }, (_, depth) => ({
+    files: [`src/lib/features/${"*/".repeat(depth + 1)}*.{js,mjs,svelte}`],
+    rules: {
+      "no-restricted-imports": [
+        "error",
+        {
+          patterns: [
+            ...TAURI_RESTRICTED_IMPORT_PATTERNS,
+            ...CROSS_FEATURE_ALIAS_IMPORT_PATTERNS,
+            createCrossFeatureRelativeImportPattern(depth + 1),
+          ],
+        },
+      ],
+    },
+  })),
+];
+
 export default defineConfig([
   globalIgnores([
     "dist/**",
@@ -185,6 +308,7 @@ export default defineConfig([
       globals: browserGlobals,
     },
   },
+  ...LAYER_BOUNDARY_CONFIGS,
   {
     files: ["scripts/**/*.{js,mjs}", "*.config.js", "*.config.mjs"],
     languageOptions: {
