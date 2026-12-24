@@ -13,6 +13,8 @@ import { open } from "@tauri-apps/plugin-dialog";
  */
 
 /**
+ * Check whether the VS Code CLI (`code`) is available on the host.
+ *
  * @returns {Promise<boolean>}
  */
 export function isVscodeAvailable() {
@@ -20,6 +22,8 @@ export function isVscodeAvailable() {
 }
 
 /**
+ * Open an external HTTP(S) URL in the host's default browser.
+ *
  * @param {string} url
  * @returns {Promise<void>}
  */

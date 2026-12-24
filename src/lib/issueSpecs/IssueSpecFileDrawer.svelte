@@ -1,11 +1,6 @@
 <script>
   import { untrack } from "svelte";
-  import {
-    openProjectFileInVscode,
-    readProjectFile,
-    revealProjectFileInFinder,
-  } from "../api/projects.js";
-  import { isVscodeAvailable } from "../api/system.js";
+  import { readProjectFile } from "../api/projects.js";
   import { normalizeFileLineRange } from "../markdownFileLinks.js";
   import { highlightCode } from "../syntaxHighlight.js";
   import {
@@ -30,9 +25,9 @@
     projectPath = "",
     onClose = undefined,
     readFileFn = readProjectFile,
-    openInVscodeFn = openProjectFileInVscode,
-    revealInFinderFn = revealProjectFileInFinder,
-    checkVscodeAvailableFn = isVscodeAvailable,
+    openInVscodeFn = undefined,
+    revealInFinderFn = undefined,
+    checkVscodeAvailableFn = undefined,
   } = $props();
 
   let renderedFilePath = $state(null);
@@ -75,6 +70,13 @@
   async function ensureVscodeChecked() {
     if (vscodeChecked) return;
     vscodeChecked = true;
+    if (
+      typeof checkVscodeAvailableFn !== "function" ||
+      typeof openInVscodeFn !== "function"
+    ) {
+      vscodeAvailable = false;
+      return;
+    }
     try {
       vscodeAvailable = Boolean(await checkVscodeAvailableFn());
     } catch {
@@ -158,7 +160,14 @@
   }
 
   async function handleOpenInVscode() {
-    if (!renderedProjectPath || !activePath || actionsDisabled) return;
+    if (
+      !renderedProjectPath ||
+      !activePath ||
+      actionsDisabled ||
+      typeof openInVscodeFn !== "function"
+    ) {
+      return;
+    }
     actionError = "";
     openingVscode = true;
     try {
@@ -171,7 +180,14 @@
   }
 
   async function handleRevealInFinder() {
-    if (!renderedProjectPath || !activePath || actionsDisabled) return;
+    if (
+      !renderedProjectPath ||
+      !activePath ||
+      actionsDisabled ||
+      typeof revealInFinderFn !== "function"
+    ) {
+      return;
+    }
     actionError = "";
     revealingFinder = true;
     try {
@@ -219,7 +235,7 @@
       {/if}
     </div>
     <div class="flex shrink-0 items-center gap-ui-1-5">
-      {#if vscodeAvailable}
+      {#if vscodeAvailable && typeof openInVscodeFn === "function"}
         <Button
           variant={BUTTON_VARIANT.SECONDARY}
           size={BUTTON_SIZE.SM}
@@ -233,18 +249,20 @@
           <span>VS Code</span>
         </Button>
       {/if}
-      <Button
-        variant={BUTTON_VARIANT.SECONDARY}
-        size={BUTTON_SIZE.SM}
-        onclick={handleRevealInFinder}
-        disabled={actionsDisabled}
-        aria-label="Reveal in Finder"
-        title="Reveal in Finder"
-        data-testid="file-preview-reveal-finder"
-      >
-        <ExternalLinkIcon class="size-3.5" />
-        <span>Finder</span>
-      </Button>
+      {#if typeof revealInFinderFn === "function"}
+        <Button
+          variant={BUTTON_VARIANT.SECONDARY}
+          size={BUTTON_SIZE.SM}
+          onclick={handleRevealInFinder}
+          disabled={actionsDisabled}
+          aria-label="Reveal in Finder"
+          title="Reveal in Finder"
+          data-testid="file-preview-reveal-finder"
+        >
+          <ExternalLinkIcon class="size-3.5" />
+          <span>Finder</span>
+        </Button>
+      {/if}
     </div>
   </div>
 

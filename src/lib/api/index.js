@@ -166,24 +166,3 @@ export {
   resizeTerminal,
   closeTerminal,
 } from "./terminal.js";
-
-export {
-  getPrReadyNotificationsEnabled,
-  setPrReadyNotificationsEnabled,
-  getPrMergedNotificationsEnabled,
-  setPrMergedNotificationsEnabled,
-  sendTestNotification,
-} from "./notifications.js";
-
-export {
-  getPreventSystemSleepEnabled,
-  setPreventSystemSleepEnabled,
-  getPreventDisplaySleepEnabled,
-  setPreventDisplaySleepEnabled,
-} from "./os.js";
-
-export {
-  isVscodeAvailable,
-  openExternalUrl,
-  openDirectoryDialog,
-} from "./system.js";

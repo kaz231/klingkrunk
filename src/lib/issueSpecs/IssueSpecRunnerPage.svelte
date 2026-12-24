@@ -20,6 +20,9 @@
     onDelete,
     onOpenSettings,
     onIssueCreated,
+    checkVscodeAvailable = undefined,
+    openFileInVscode = undefined,
+    revealFileInFinder = undefined,
   } = $props();
 
   let runnerRef = $state(null);
@@ -167,6 +170,9 @@
       {atlassianConnected}
       {atlassianHasWriteScope}
       {githubConnected}
+      {checkVscodeAvailable}
+      {openFileInVscode}
+      {revealFileInFinder}
       {onOpenSettings}
       {onIssueCreated}
       onBusyChange={(isBusy) => {

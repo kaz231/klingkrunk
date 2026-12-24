@@ -20,6 +20,7 @@ describe("TitleBar.svelte", () => {
       props: {
         projects: PROJECTS,
         isMac: true,
+        searchShortcutLabel: "⌘K",
       },
     });
 
@@ -42,6 +43,7 @@ describe("TitleBar.svelte", () => {
       props: {
         projects: PROJECTS,
         isMac: false,
+        searchShortcutLabel: "Ctrl+K",
       },
     });
 
@@ -143,18 +145,20 @@ describe("TitleBar.svelte", () => {
     );
   });
 
-  it("navigates results with ArrowDown/ArrowUp, closes on Escape, and focuses on platform shortcut", async () => {
+  it("navigates results with ArrowDown/ArrowUp, closes on Escape, and exposes focusProjectSearch()", async () => {
     const onSelectProject = vi.fn();
-    render(TitleBar, {
+    const { component } = render(TitleBar, {
       props: {
         projects: PROJECTS,
         isMac: true,
+        searchShortcutLabel: "⌘K",
         onSelectProject,
       },
     });
 
     const input = screen.getByTestId("project-search-input");
-    await fireEvent.keyDown(window, { key: "k", metaKey: true });
+    component.focusProjectSearch();
+    await Promise.resolve();
 
     expect(document.activeElement).toBe(input);
     expect(screen.getByTestId("project-search-results")).toBeTruthy();
@@ -169,7 +173,7 @@ describe("TitleBar.svelte", () => {
     expect(screen.queryByTestId("project-search-results")).toBeNull();
   });
 
-  it("updates named shortcut binding when platform changes to non-macOS", async () => {
+  it("hides shortcut hint when searchShortcutLabel is omitted and updates hint on prop change", async () => {
     const { rerender } = render(TitleBar, {
       props: {
         projects: PROJECTS,
@@ -177,18 +181,17 @@ describe("TitleBar.svelte", () => {
       },
     });
 
-    const input = screen.getByTestId("project-search-input");
+    expect(screen.queryByTestId("project-search-shortcut")).toBeNull();
+
     await rerender({
       projects: PROJECTS,
       isMac: false,
+      searchShortcutLabel: "Ctrl+K",
     });
 
-    await fireEvent.keyDown(window, { key: "k", metaKey: true });
-    expect(document.activeElement).not.toBe(input);
-
-    await fireEvent.keyDown(window, { key: "k", ctrlKey: true });
-    expect(document.activeElement).toBe(input);
-    expect(screen.getByTestId("project-search-results")).toBeTruthy();
+    expect(
+      screen.getByTestId("project-search-shortcut").textContent?.trim(),
+    ).toBe("Ctrl+K");
   });
 
   it("opens pending spec tasks menu with empty state, renders all statuses, selects task, and closes on Escape or outside click", async () => {

@@ -74,6 +74,7 @@ describe("IssueSpecFileDrawer", () => {
       content: "# Hello",
     });
     const checkVscodeAvailableFn = vi.fn().mockResolvedValue(false);
+    const revealInFinderFn = vi.fn().mockResolvedValue(undefined);
 
     render(IssueSpecFileDrawer, {
       props: {
@@ -81,6 +82,7 @@ describe("IssueSpecFileDrawer", () => {
         filePath: "README.md",
         projectPath: "/Users/dev/klingkrunk",
         readFileFn,
+        revealInFinderFn,
         checkVscodeAvailableFn,
       },
     });
