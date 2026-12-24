@@ -282,8 +282,8 @@
     onCloseSidebar: () => {
       rightSidebar = null;
     },
-    openDirectoryDialog: desktop.openDirectoryDialog,
-    openProjectFolder: desktop.openProjectFolder,
+    openDirectoryDialog: desktop.dialogs.openDirectory,
+    openProjectFolder: desktop.fileManager.openDirectory,
   });
   setTerminalsContext(terminalsStore);
 
@@ -422,7 +422,7 @@
     const disposeDesktopListeners = mountDesktopListeners({
       isMac,
       onProjectSearch: () => titleBarRef?.focusProjectSearch(),
-      openExternal: desktop.openExternalUrl,
+      openExternal: desktop.browser.openUrl,
     });
 
     return () => {
@@ -537,11 +537,11 @@
                 ),
               )}
             onOpenFolder={projectsStore.openFolder}
-            checkVscodeAvailable={desktop.isVscodeAvailable}
-            openInVscode={desktop.openProjectInVscode}
-            openExternal={desktop.openExternalUrl}
-            openFileInVscode={desktop.openProjectFileInVscode}
-            revealFileInFinder={desktop.revealProjectFileInFinder}
+            checkVscodeAvailable={desktop.vscode.isAvailable}
+            openInVscode={desktop.vscode.openDirectory}
+            openExternal={desktop.browser.openUrl}
+            openFileInVscode={desktop.vscode.openFile}
+            revealFileInFinder={desktop.fileManager.revealFile}
             onRenameProject={projectsStore.handleRenameProject}
             onUpdateIssueSource={projectsStore.handleSetIssueSource}
             onUpdateJiraJql={projectsStore.handleSetJiraJql}
@@ -617,9 +617,9 @@
           }}
           onOpenSettings={() => openSettings("connectors")}
           onIssueCreated={handleIssueCreated}
-          checkVscodeAvailable={desktop.isVscodeAvailable}
-          openFileInVscode={desktop.openProjectFileInVscode}
-          revealFileInFinder={desktop.revealProjectFileInFinder}
+          checkVscodeAvailable={desktop.vscode.isAvailable}
+          openFileInVscode={desktop.vscode.openFile}
+          revealFileInFinder={desktop.fileManager.revealFile}
         />
       {:else if activeView === APP_VIEW.PERSONAS}
         <PersonasPanel
