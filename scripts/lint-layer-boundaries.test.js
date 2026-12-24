@@ -27,6 +27,7 @@ describe("frontend layer directories and path aliases", () => {
       expect(existsSync(dirPath)).toBe(true);
       expect(statSync(dirPath).isDirectory()).toBe(true);
     }
+
     for (const subdir of SHARED_SUBDIRS) {
       const dirPath = path.join(ROOT_DIR, "src/lib/shared", subdir);
       expect(existsSync(dirPath)).toBe(true);
@@ -85,6 +86,7 @@ describe("frontend layer directories and path aliases", () => {
         path.join(ROOT_DIR, "src/lib", layer, "index.js"),
       );
     }
+
     const uiResolution = ts.resolveModuleName(
       "$lib/ui",
       containingFile,
