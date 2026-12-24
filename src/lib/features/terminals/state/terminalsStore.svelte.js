@@ -1,24 +1,22 @@
-import { onIssueDraftProgress } from "../../../api/events.js";
-import {
-  cancelIssueDraft,
-  generateIssueDraft,
-  refineIssueDraft,
-} from "../../../api/issueSpecs.js";
-import { createSpecTabDraftState } from "../../../issueSpecDrafts.js";
 import {
   buildRefineIssueDraftParams,
+  cancelIssueDraft,
   createInitialEditDraftState,
   createIssueForSpec,
+  createSpecTabDraftState,
+  generateIssueDraft,
   makeDraftRequestId,
   normalizeDraftSubtasks,
+  onIssueDraftProgress,
+  refineIssueDraft,
   updateIssueForSpec,
   validateDraftForApproval,
-} from "../../../issueSpecs/specRunner.js";
+} from "$lib/features/issue-specs";
 import {
   isGithubHosting,
   isJiraHosting,
   normalizeIssueSource,
-} from "../../../issueHosting.js";
+} from "$lib/shared/utils/issueHosting.js";
 import { buildResumeSessionLaunch } from "$lib/features/tasks";
 import {
   DEFAULT_TAB_ID,

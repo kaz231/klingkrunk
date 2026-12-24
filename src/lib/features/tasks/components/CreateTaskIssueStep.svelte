@@ -14,7 +14,7 @@
     ISSUE_HOSTING,
     isGithubHosting,
     isJiraHosting,
-  } from "../../../issueHosting.js";
+  } from "$lib/shared/utils/issueHosting.js";
   import { GH_ASSIGNED_TO_ME, MY_OPEN_JQL } from "../taskPath.js";
 
   let {

@@ -19,14 +19,13 @@
 <script>
   import { formatExactDate } from "$lib/shared/utils/date.js";
   import { safeHttpUrl } from "$lib/shared/utils/format.js";
-  import MarkdownContent from "../../../../MarkdownContent.svelte";
   import {
     formatReviewCommentCount,
     formatReviewTypeLabel,
     parseReviewStepConfig,
     REVIEW_TYPE,
   } from "../../timeline.js";
-  import { BADGE_SIZE, BADGE_VARIANT, Badge } from "$lib/ui";
+  import { BADGE_SIZE, BADGE_VARIANT, Badge, MarkdownContent } from "$lib/ui";
   import { parseDiffHunk } from "./prReviewDiff.js";
 
   let { step } = $props();

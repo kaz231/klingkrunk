@@ -5,7 +5,7 @@
     ISSUE_HOSTING,
     isGithubHosting,
     isJiraHosting,
-  } from "../../../issueHosting.js";
+  } from "$lib/shared/utils/issueHosting.js";
   import {
     ISSUE_UPDATE_STATUS_CONDITIONS,
     buildIssueStatusOptions,

@@ -1,6 +1,6 @@
 <script>
+  import { MarkdownContent } from "$lib/ui";
   import { safeHttpUrl } from "$lib/shared/utils/format.js";
-  import MarkdownContent from "../../../../MarkdownContent.svelte";
 
   let { task } = $props();
 

@@ -8,7 +8,7 @@
     getPermissionModesForAgent,
     isCodingAgentWithModels,
     PERMISSION_MODE,
-  } from "../../../codingAgents.js";
+  } from "$lib/shared/utils/codingAgents.js";
   import AddContextButton from "./AddContextButton.svelte";
   import PlaceholderWarning from "./PlaceholderWarning.svelte";
 

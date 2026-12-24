@@ -7,9 +7,8 @@
     SvelteFlow,
   } from "@xyflow/svelte";
   import "@xyflow/svelte/dist/style.css";
-  import { Button, BUTTON_SIZE, BUTTON_VARIANT } from "$lib/ui";
+  import { Button, BUTTON_SIZE, BUTTON_VARIANT, FlowAutoFit } from "$lib/ui";
   import WorkflowAddNode from "./WorkflowAddNode.svelte";
-  import FlowAutoFit from "../../../FlowAutoFit.svelte";
   import { WORKFLOW_EDGE_TYPE, WORKFLOW_NODE_TYPE } from "../workflowGraph.js";
   import WorkflowActionFailureTriggerNode from "./WorkflowActionFailureTriggerNode.svelte";
   import WorkflowConflictTriggerNode from "./WorkflowConflictTriggerNode.svelte";

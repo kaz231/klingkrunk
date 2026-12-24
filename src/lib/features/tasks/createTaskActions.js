@@ -1,11 +1,11 @@
 // @ts-check
 import {
+  generateBranchTitle,
   getAtlassianIssue,
   getGithubIssue,
   searchAtlassianIssues,
   searchGithubIssues,
-} from "../../api/connectors.js";
-import { generateBranchTitle } from "../../api/llm.js";
+} from "$lib/features/connectors";
 import {
   detectProjectGithubRepo,
   fetchProjectOrigin,
@@ -16,7 +16,7 @@ import {
 import { createTask } from "./api.js";
 import { listProjectWorkflows } from "$lib/features/workflows";
 import { buildBranchOptions, formatBranchLoadError } from "./branchSelector.js";
-import { parseGithubOwnerRepo } from "../../issueHosting.js";
+import { parseGithubOwnerRepo } from "$lib/shared/utils/issueHosting.js";
 import { buildCreateTaskPayload } from "./taskPath.js";
 
 /**

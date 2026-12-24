@@ -7,13 +7,12 @@
     SvelteFlow,
   } from "@xyflow/svelte";
   import "@xyflow/svelte/dist/style.css";
-  import { BADGE_SIZE, BADGE_VARIANT, Badge } from "$lib/ui";
+  import { BADGE_SIZE, BADGE_VARIANT, Badge, FlowAutoFit } from "$lib/ui";
   import {
     formatExactDate,
     formatRelativeTime,
   } from "$lib/shared/utils/date.js";
   import { formatCostUsd } from "$lib/shared/utils/format.js";
-  import FlowAutoFit from "../../../FlowAutoFit.svelte";
   import AgentApprovalDialog from "./timeline/AgentApprovalDialog.svelte";
   import TimelineArchiveStep from "./timeline/TimelineArchiveStep.svelte";
   import TimelineConflictEntryNode from "./timeline/TimelineConflictEntryNode.svelte";

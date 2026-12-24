@@ -7,7 +7,7 @@ import { describe, expect, it } from "vitest";
 import viteConfig from "../vite.config.js";
 
 const ROOT_DIR = path.resolve(import.meta.dirname, "..");
-const LAYER_DIRS = ["transport", "desktop", "features", "shared"];
+const LAYER_DIRS = ["app", "transport", "desktop", "features", "shared"];
 const SHARED_SUBDIRS = ["ui", "state", "utils"];
 const eslint = new ESLint();
 
@@ -297,14 +297,46 @@ describe("frontend layer ESLint import boundaries", () => {
     expect(restrictedImportMessages(nestedFeatureMessages)).toEqual([]);
   });
 
-  it("blocks @tauri-apps/plugin-dialog outside src/lib/desktop/ and src/lib/transport/", async () => {
+  it("blocks @tauri-apps/* imports outside src/lib/desktop/ and src/lib/transport/", async () => {
     const blockedFiles = [
       "src/App.svelte",
-      "src/lib/api/projects.js",
-      "src/lib/stores/projectsStore.svelte.js",
-      "src/lib/ProjectPage.svelte",
+      "src/lib/app/appStores.svelte.js",
+      "src/lib/app/createAppShell.svelte.js",
+      "src/lib/app/components/Sidebar.svelte",
     ];
-    const importLine = 'import { open } from "@tauri-apps/plugin-dialog";';
+    const blockedImports = [
+      'import { invoke } from "@tauri-apps/api/core";',
+      'import { listen } from "@tauri-apps/api/event";',
+      'import { open } from "@tauri-apps/plugin-dialog";',
+    ];
+
+    for (const filePath of blockedFiles) {
+      for (const importLine of blockedImports) {
+        const code = filePath.endsWith(".svelte")
+          ? `<script>\n  ${importLine}\n</script>`
+          : `${importLine}\nexport {};`;
+        const messages = await lintText(code, filePath);
+        const restricted = restrictedImportMessages(messages);
+        expect(restricted, `${filePath} -> ${importLine}`).toHaveLength(1);
+        expect(restricted[0].severity).toBe(2);
+      }
+    }
+
+    const allowedMessages = await lintText(
+      'import { open } from "@tauri-apps/plugin-dialog";\nexport { open };',
+      "src/lib/desktop/system.js",
+    );
+    expect(restrictedImportMessages(allowedMessages)).toEqual([]);
+  });
+
+  it("blocks deep cross-feature imports from src/App.svelte and src/lib/app/**", async () => {
+    const blockedFiles = [
+      "src/App.svelte",
+      "src/lib/app/appStores.svelte.js",
+      "src/lib/app/components/AppOverlays.svelte",
+    ];
+    const importLine =
+      'import { tasksStore } from "$lib/features/tasks/state/tasksStore.svelte.js";';
 
     for (const filePath of blockedFiles) {
       const code = filePath.endsWith(".svelte")
@@ -315,11 +347,5 @@ describe("frontend layer ESLint import boundaries", () => {
       expect(restricted, `${filePath} -> ${importLine}`).toHaveLength(1);
       expect(restricted[0].severity).toBe(2);
     }
-
-    const allowedMessages = await lintText(
-      `${importLine}\nexport { open };`,
-      "src/lib/desktop/system.js",
-    );
-    expect(restrictedImportMessages(allowedMessages)).toEqual([]);
   });
 });

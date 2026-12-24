@@ -4,14 +4,15 @@
     getAtlassianIssue,
     getGithubIssue,
     getGithubIssueSubtasks,
+    isConnectorConnected,
     searchAtlassianIssues,
     searchGithubIssues,
-  } from "../../../api/connectors.js";
+  } from "$lib/features/connectors";
   import { detectProjectGithubRepo } from "../api.js";
   import {
     formatGithubRepoUrl,
     parseGithubRepoPair,
-  } from "../../../issueHosting.js";
+  } from "$lib/shared/utils/issueHosting.js";
   import { listProjectArchivedTasks } from "$lib/features/tasks";
   import {
     detectCodingAgents,
@@ -22,11 +23,9 @@
     createGuardedAction,
     resolveActionErrorMessage,
   } from "$lib/shared/utils/asyncAction.js";
-  import { loadCodingAgentsAndModels } from "../../../codingAgents.js";
-  import { isConnectorConnected } from "../../../connectors.js";
+  import { loadCodingAgentsAndModels } from "$lib/shared/utils/codingAgents.js";
   import { ProjectName } from "../projectName.js";
-  import IssueSpecEditor from "../../../issueSpecs/IssueSpecEditor.svelte";
-  import IssueSpecRunner from "../../../issueSpecs/IssueSpecRunner.svelte";
+  import { IssueSpecEditor, IssueSpecRunner } from "$lib/features/issue-specs";
   import ProjectArchivedTab from "./ProjectArchivedTab.svelte";
   import ProjectHeader from "./ProjectHeader.svelte";
   import ProjectIssuesTab from "./ProjectIssuesTab.svelte";

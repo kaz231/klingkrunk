@@ -47,7 +47,7 @@ const mockRefineIssueDraft = vi.fn();
 const mockUpdateAtlassianIssueContent = vi.fn();
 const mockUpdateGithubIssueContent = vi.fn();
 
-vi.mock("../../../api/issueSpecs.js", () => ({
+vi.mock("../../issue-specs/api.js", () => ({
   generateIssueDraft: (...args) => mockGenerateIssueDraft(...args),
   refineIssueDraft: (...args) => mockRefineIssueDraft(...args),
   cancelIssueDraft: (...args) => mockCancelIssueDraft(...args),
@@ -58,6 +58,10 @@ vi.mock("../../../api/issueSpecs.js", () => ({
   updateGithubIssueContent: (...args) => mockUpdateGithubIssueContent(...args),
   listAtlassianProjects: (...args) => mockListAtlassianProjects(...args),
   listAtlassianIssueTypes: (...args) => mockListAtlassianIssueTypes(...args),
+}));
+
+vi.mock("../../issue-specs/subscriptions.js", () => ({
+  onIssueDraftProgress: (...args) => mockOnIssueDraftProgress(...args),
 }));
 
 vi.mock("$lib/features/workflows", async (importOriginal) => {
@@ -78,7 +82,7 @@ vi.mock("../api.js", () => ({
 const mockGetGithubIssue = vi.fn();
 const mockGetAtlassianIssue = vi.fn();
 
-vi.mock("../../../api/connectors.js", async (importOriginal) => {
+vi.mock("$lib/features/connectors", async (importOriginal) => {
   const actual = await importOriginal();
   return {
     ...actual,
@@ -87,9 +91,7 @@ vi.mock("../../../api/connectors.js", async (importOriginal) => {
   };
 });
 
-vi.mock("../../../api/events.js", () => ({
-  onIssueDraftProgress: (...args) => mockOnIssueDraftProgress(...args),
-}));
+// onIssueDraftProgress is mocked in $lib/features/issue-specs above
 
 beforeAll(() => {
   Element.prototype.getAnimations ??= () => [];

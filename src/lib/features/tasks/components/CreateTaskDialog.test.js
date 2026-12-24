@@ -51,16 +51,17 @@ vi.mock("$lib/features/projects", async (importOriginal) => {
   };
 });
 
-vi.mock("../../../api/connectors.js", () => ({
-  searchAtlassianIssues: apiMocks.searchAtlassianIssues,
-  getAtlassianIssue: apiMocks.getAtlassianIssue,
-  searchGithubIssues: apiMocks.searchGithubIssues,
-  getGithubIssue: apiMocks.getGithubIssue,
-}));
-
-vi.mock("../../../api/llm.js", () => ({
-  generateBranchTitle: apiMocks.generateBranchTitle,
-}));
+vi.mock("$lib/features/connectors", async (importOriginal) => {
+  const actual = await importOriginal();
+  return {
+    ...actual,
+    searchAtlassianIssues: apiMocks.searchAtlassianIssues,
+    getAtlassianIssue: apiMocks.getAtlassianIssue,
+    searchGithubIssues: apiMocks.searchGithubIssues,
+    getGithubIssue: apiMocks.getGithubIssue,
+    generateBranchTitle: apiMocks.generateBranchTitle,
+  };
+});
 
 vi.mock("../api.js", () => ({
   createTask: apiMocks.createTask,

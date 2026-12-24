@@ -3,7 +3,7 @@ import {
   CODING_AGENT,
   isAntigravityAgent,
   isCodexAgent,
-} from "../../codingAgents.js";
+} from "$lib/shared/utils/codingAgents.js";
 import { formatDuration, parseTimestampMs } from "$lib/shared/utils/date.js";
 import { isRetryableFailureStatus, STEP_STATUS } from "./stepStatus.js";
 

@@ -1,6 +1,6 @@
 <script>
   import CreateTaskIssueStep from "./CreateTaskIssueStep.svelte";
-  import { ISSUE_HOSTING } from "../../../issueHosting.js";
+  import { ISSUE_HOSTING } from "$lib/shared/utils/issueHosting.js";
 
   let {
     projects = [],

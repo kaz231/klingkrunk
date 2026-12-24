@@ -11,12 +11,12 @@
     buildOrchestratorModelOptions,
     decodeOrchestratorModelValue,
     resolveProjectOrchestratorSettings,
-  } from "../../../codingAgents.js";
+  } from "$lib/shared/utils/codingAgents.js";
   import {
     ISSUE_SOURCE_OPTIONS,
     isJiraHosting,
     normalizeIssueSource,
-  } from "../../../issueHosting.js";
+  } from "$lib/shared/utils/issueHosting.js";
   import { formatSlackAccountOptionLabel } from "../projectPageHelpers.js";
   import { ProjectName } from "../projectName.js";
 

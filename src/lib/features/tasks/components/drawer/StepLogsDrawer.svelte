@@ -19,7 +19,6 @@
 
 <script>
   import { formatExactDate } from "$lib/shared/utils/date.js";
-  import MarkdownContent from "../../../../MarkdownContent.svelte";
   import {
     isRetryableFailureStatus,
     statusLabel,
@@ -35,6 +34,7 @@
     BUTTON_SIZE,
     BUTTON_VARIANT,
     Button,
+    MarkdownContent,
   } from "$lib/ui";
 
   let {

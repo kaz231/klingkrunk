@@ -1,5 +1,8 @@
 // @ts-check
-import { formatAgentLabel, LOCAL_LLM_AGENT } from "../../../codingAgents.js";
+import {
+  formatAgentLabel,
+  LOCAL_LLM_AGENT,
+} from "$lib/shared/utils/codingAgents.js";
 import { BADGE_VARIANT } from "$lib/ui/components/Badge.svelte";
 import UpdatePrDescriptionStepFields from "../components/UpdatePrDescriptionStepFields.svelte";
 import { WORKFLOW_STEP_TYPE } from "./shared.js";

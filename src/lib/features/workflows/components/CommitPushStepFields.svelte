@@ -7,7 +7,7 @@
     getEffortOptionsForAgent,
     isCodingAgentWithModels,
     LOCAL_LLM_AGENT,
-  } from "../../../codingAgents.js";
+  } from "$lib/shared/utils/codingAgents.js";
   import AddContextButton from "./AddContextButton.svelte";
   import PlaceholderWarning from "./PlaceholderWarning.svelte";
   import {

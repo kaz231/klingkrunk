@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ISSUE_HOSTING } from "../../issueHosting.js";
+import { ISSUE_HOSTING } from "$lib/shared/utils/issueHosting.js";
 import {
   makeAiAgentStep,
   makeCommitPushStep,

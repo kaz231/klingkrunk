@@ -7,7 +7,7 @@
     GithubIcon,
     IssueSpecIcon,
   } from "$lib/ui";
-  import { isGithubHosting } from "../../../../issueHosting.js";
+  import { isGithubHosting } from "$lib/shared/utils/issueHosting.js";
   import { TIMELINE_HANDLE } from "../../timelineGraph.js";
   import { getTimelineFlowContext } from "./timelineFlowContext.js";
   import { TIMELINE_SELECTED_NODE_CLASSES } from "./timelineNodeSelection.js";
