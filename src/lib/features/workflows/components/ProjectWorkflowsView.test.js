@@ -52,9 +52,13 @@ vi.mock("$lib/features/projects", async (importOriginal) => {
   };
 });
 
-vi.mock("../../../api/llm.js", () => ({
-  listLlmModels: apiMocks.listLlmModels,
-}));
+vi.mock("$lib/features/connectors", async (importOriginal) => {
+  const actual = await importOriginal();
+  return {
+    ...actual,
+    listLlmModels: apiMocks.listLlmModels,
+  };
+});
 
 import ProjectWorkflowsView from "./ProjectWorkflowsView.svelte";
 import WorkflowListSidebar from "./WorkflowListSidebar.svelte";

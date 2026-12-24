@@ -13,8 +13,8 @@
     BADGE_SIZE,
     BADGE_VARIANT,
     Badge,
+    MarkdownContent,
   } from "$lib/ui";
-  import MarkdownContent from "../../../../MarkdownContent.svelte";
   import { statusLabel, stepStatusBadgeVariant } from "../../stepStatus.js";
 
   let { step, envelope = null } = $props();

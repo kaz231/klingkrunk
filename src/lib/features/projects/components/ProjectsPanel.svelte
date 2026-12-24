@@ -9,8 +9,8 @@
     Button,
     BUTTON_SIZE,
     BUTTON_VARIANT,
+    GitIcon,
   } from "$lib/ui";
-  import GitIcon from "../../../GitIcon.svelte";
   import goIconUrl from "../../../../assets/go.svg";
   import javascriptIconUrl from "../../../../assets/javascript.svg";
   import {

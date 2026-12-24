@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   PENDING_SPEC_TASK_STATUS,
   resolvePendingSpecTaskStatus,
-} from "../../../issueSpecDrafts.js";
+} from "$lib/features/issue-specs";
 import {
   DEFAULT_TAB_ID,
   PROJECT_ISSUES_TAB_ID,

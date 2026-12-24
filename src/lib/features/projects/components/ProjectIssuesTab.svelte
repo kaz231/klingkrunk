@@ -12,14 +12,14 @@
   } from "$lib/ui";
   import ProjectIssueDetailDrawer from "./ProjectIssueDetailDrawer.svelte";
   import ProjectIssuesList from "./ProjectIssuesList.svelte";
-  import RefineIssueDialog from "../../../RefineIssueDialog.svelte";
+  import { RefineIssueDialog } from "$lib/features/issue-specs";
   import {
     getAtlassianIssue,
     getGithubIssue,
     getGithubIssueSubtasks,
     searchAtlassianIssues,
     searchGithubIssues,
-  } from "../../../api/connectors.js";
+  } from "$lib/features/connectors";
   import { detectProjectGithubRepo } from "../api.js";
   import { createProjectIssuesController } from "../state/projectIssuesController.svelte.js";
 

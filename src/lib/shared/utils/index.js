@@ -1,8 +1,39 @@
+export { APP_DIR_NAME, appDir } from "./appDir.js";
 export {
   resolveActionErrorMessage,
   isFailedActionResult,
   createGuardedAction,
 } from "./asyncAction.js";
+export {
+  CODING_AGENT,
+  LOCAL_LLM_AGENT,
+  PERMISSION_MODE,
+  CLAUDE_MODELS,
+  CLAUDE_EFFORTS,
+  CODEX_MODELS,
+  CODEX_EFFORTS,
+  CLAUDE_PERMISSION_MODES,
+  ANTIGRAVITY_PERMISSION_MODES,
+  CODEX_PERMISSION_MODES,
+  DEFAULT_ORCHESTRATOR_AGENT_ID,
+  DEFAULT_ORCHESTRATOR_MODEL,
+  isClaudeAgent,
+  isAntigravityAgent,
+  isCodexAgent,
+  isCodingAgentWithModels,
+  agentSupportsEffort,
+  agentSupportsSandbox,
+  getEffortOptionsForAgent,
+  getPermissionModesForAgent,
+  buildAgentModelOptions,
+  loadDynamicAgentModels,
+  loadCodingAgentsAndModels,
+  formatAgentLabel,
+  encodeOrchestratorModelValue,
+  decodeOrchestratorModelValue,
+  buildOrchestratorModelOptions,
+  resolveProjectOrchestratorSettings,
+} from "./codingAgents.js";
 export {
   parseTimestampMs,
   formatRelativeTime,
@@ -19,6 +50,7 @@ export {
   safeHttpUrl,
   computeProgressPercent,
 } from "./format.js";
+export * from "./issueHosting.js";
 export {
   escapeHtml,
   renderInlineMarkdown,

@@ -18,7 +18,7 @@
     ORCHESTRATOR_SUBTASK_STATUS,
     isOrchestratorArchived,
   } from "../api.js";
-  import { formatAgentLabel } from "../../../codingAgents.js";
+  import { formatAgentLabel } from "$lib/shared/utils/codingAgents.js";
   import { safeHttpUrl } from "$lib/shared/utils/format.js";
   import {
     indexSubtasksByKey,

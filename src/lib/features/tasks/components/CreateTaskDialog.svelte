@@ -1,16 +1,20 @@
 <script>
   import { tick, untrack } from "svelte";
-  import { Button, BUTTON_SIZE, BUTTON_VARIANT } from "$lib/ui";
+  import {
+    Button,
+    BUTTON_SIZE,
+    BUTTON_VARIANT,
+    MultiStepDialog,
+  } from "$lib/ui";
   import CreateTaskTaskStep from "./CreateTaskTaskStep.svelte";
   import CreateTaskWorkflowStep from "./CreateTaskWorkflowStep.svelte";
-  import MultiStepDialog from "../../../MultiStepDialog.svelte";
   import { resolveDefaultBaseBranch } from "../branchSelector.js";
   import {
     DEFAULT_BRANCH_TEMPLATE,
     formatBranchFromTemplate,
     templateUsesAiTitle,
   } from "$lib/features/workflows";
-  import { isConnectorConnected } from "../../../connectors.js";
+  import { isConnectorConnected } from "$lib/features/connectors";
   import {
     generateAiBranchSlug,
     loadProjectBranches,
@@ -24,7 +28,7 @@
     isGithubHosting,
     isJiraHosting,
     normalizeIssueSource,
-  } from "../../../issueHosting.js";
+  } from "$lib/shared/utils/issueHosting.js";
   import { MY_OPEN_JQL, buildCreateTaskWizardSteps } from "../taskPath.js";
 
   let {

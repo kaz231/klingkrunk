@@ -9,9 +9,9 @@
     BUTTON_SIZE,
     BUTTON_VARIANT,
     ExternalLinkIcon,
+    GitIcon,
   } from "$lib/ui";
   import { safeHttpUrl } from "$lib/shared/utils/format.js";
-  import GitIcon from "../../../GitIcon.svelte";
   import {
     formatExactDate,
     formatRelativeTime,

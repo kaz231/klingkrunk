@@ -29,8 +29,8 @@
     ClaudeIcon,
     CodexIcon,
   } from "$lib/ui";
-  import { formatStepRunId } from "../../../../stores/approvalsStore.svelte.js";
-  import { CODING_AGENT } from "../../../../codingAgents.js";
+  import { formatStepRunId } from "$lib/features/approvals";
+  import { CODING_AGENT } from "$lib/shared/utils/codingAgents.js";
   import {
     formatDuration,
     formatExactDate,

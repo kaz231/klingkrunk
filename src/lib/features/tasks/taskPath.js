@@ -1,6 +1,9 @@
 // @ts-check
-import { appDir } from "../../appDir.js";
-import { GH_ASSIGNED_TO_ME, isGithubHosting } from "../../issueHosting.js";
+import { appDir } from "$lib/shared/utils/appDir.js";
+import {
+  GH_ASSIGNED_TO_ME,
+  isGithubHosting,
+} from "$lib/shared/utils/issueHosting.js";
 
 export const MY_OPEN_JQL =
   "assignee = currentUser() AND statusCategory != Done ORDER BY updated DESC";

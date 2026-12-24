@@ -15,7 +15,7 @@
     APPROVAL_AGENT,
     APPROVAL_DECISION,
     APPROVAL_TOOL,
-  } from "../../../../api/index.js";
+  } from "$lib/features/approvals";
 
   const AGENT_LABELS = Object.freeze({
     [APPROVAL_AGENT.CLAUDE]: "Claude Code",

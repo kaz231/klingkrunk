@@ -3,7 +3,7 @@
     ISSUE_HOSTING,
     isGithubHosting,
     isJiraHosting,
-  } from "../../../issueHosting.js";
+  } from "$lib/shared/utils/issueHosting.js";
   import {
     BADGE_SIZE,
     BADGE_VARIANT,

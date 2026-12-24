@@ -112,15 +112,16 @@ const TAURI_RESTRICTED_IMPORT_PATTERNS = [
   {
     regex: "^@tauri-apps(?:/|$)",
     message:
-      "Direct @tauri-apps/* imports are disallowed in src/lib/features/** and src/lib/shared/**; route Tauri IPC through src/lib/transport/ or src/lib/desktop/.",
+      "Direct @tauri-apps/* imports are only allowed in src/lib/transport/ and src/lib/desktop/.",
   },
 ];
 
 const SHARED_LAYER_ALIAS_IMPORT_PATTERNS = [
   {
-    regex: "^(?:\\$lib/|src/lib/|(?:\\.\\./)+lib/)(?:features|desktop)(?:/|$)",
+    regex:
+      "^(?:\\$lib/|src/lib/|(?:\\.\\./)+lib/)(?:features|desktop|app)(?:/|$)",
     message:
-      "src/lib/shared/** cannot import from src/lib/features/** or src/lib/desktop/**.",
+      "src/lib/shared/** cannot import from src/lib/features/**, src/lib/desktop/**, or src/lib/app/**.",
   },
 ];
 
@@ -135,9 +136,9 @@ const CROSS_FEATURE_ALIAS_IMPORT_PATTERNS = [
 
 function createSharedLayerRelativeImportPattern(upLevels) {
   return {
-    regex: `^(?:\\.\\./){${upLevels}}(?!\\.\\./)(?:features|desktop)(?:/|$)`,
+    regex: `^(?:\\.\\./){${upLevels}}(?!\\.\\./)(?:features|desktop|app)(?:/|$)`,
     message:
-      "src/lib/shared/** cannot import from src/lib/features/** or src/lib/desktop/**.",
+      "src/lib/shared/** cannot import from src/lib/features/**, src/lib/desktop/**, or src/lib/app/**.",
   };
 }
 
@@ -323,12 +324,9 @@ export default defineConfig([
       "no-restricted-imports": [
         "error",
         {
-          paths: [
-            {
-              name: "@tauri-apps/plugin-dialog",
-              message:
-                "Direct @tauri-apps/plugin-dialog imports are only allowed in src/lib/desktop/ and src/lib/transport/.",
-            },
+          patterns: [
+            ...TAURI_RESTRICTED_IMPORT_PATTERNS,
+            ...CROSS_FEATURE_ALIAS_IMPORT_PATTERNS,
           ],
         },
       ],

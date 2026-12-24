@@ -7,13 +7,13 @@
     Button,
     BUTTON_SIZE,
     BUTTON_VARIANT,
+    GitIcon,
   } from "$lib/ui";
-  import { listLlmModels } from "../../../api/llm.js";
+  import { listLlmModels } from "$lib/features/connectors";
   import * as projectsApi from "$lib/features/projects";
   import * as workflowsApi from "../api.js";
   import { DEFAULT_PROJECTS_BACK_LABEL } from "../../../shared/state/appViews.js";
-  import { loadDynamicAgentModels } from "../../../codingAgents.js";
-  import GitIcon from "../../../GitIcon.svelte";
+  import { loadDynamicAgentModels } from "$lib/shared/utils/codingAgents.js";
   import AddWorkflowNodeDialog from "./AddWorkflowNodeDialog.svelte";
   import * as schema from "../stepSchema.js";
   import { duplicateWorkflowRequest } from "../workflowDuplication.js";

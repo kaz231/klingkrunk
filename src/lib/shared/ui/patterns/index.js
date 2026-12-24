@@ -5,6 +5,9 @@ export {
   ACTION_MENU_ITEM_VARIANT,
 } from "./actionMenu.js";
 export { default as Dialog } from "./Dialog.svelte";
+export { default as FlowAutoFit } from "./FlowAutoFit.svelte";
+export { default as MarkdownContent } from "./MarkdownContent.svelte";
+export { default as MultiStepDialog } from "./MultiStepDialog.svelte";
 export { default as ResizablePanel } from "./ResizablePanel.svelte";
 export { default as ResizeHandle } from "./ResizeHandle.svelte";
 export { default as SearchableSelect } from "./SearchableSelect.svelte";

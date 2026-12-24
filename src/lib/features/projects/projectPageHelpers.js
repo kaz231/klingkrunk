@@ -1,10 +1,12 @@
 // @ts-check
-import { getGithubIssueSubtasks } from "../../api/connectors.js";
+import {
+  getGithubIssueSubtasks,
+  isConnectorConnected,
+} from "$lib/features/connectors";
 import { buildStartOrchestratorInput } from "$lib/features/orchestrators";
 import { PULL_SYNC_ERROR_KIND, detectProjectGithubRepo } from "./api.js";
 import { resolveActionErrorMessage } from "$lib/shared/utils/asyncAction.js";
-import { formatAgentLabel } from "../../codingAgents.js";
-import { isConnectorConnected } from "../../connectors.js";
+import { formatAgentLabel } from "$lib/shared/utils/codingAgents.js";
 import {
   formatDurationSeconds,
   parseTimestampMs,
@@ -21,7 +23,7 @@ import {
   normalizeIssueSource,
   parseGithubOwnerRepo,
   parseGithubRepoPair,
-} from "../../issueHosting.js";
+} from "$lib/shared/utils/issueHosting.js";
 import {
   ACTION_MENU_ITEM_TYPE,
   ACTION_MENU_ITEM_VARIANT,
@@ -1373,13 +1375,13 @@ export function findTaskForJiraIssue(tasks, projectId, issue) {
  * @property {number} subIssuesCount
  * @property {number | null} taskId
  * @property {boolean} taskArchived
- * @property {import("../../api/connectors.js").GithubIssueSummary} issue
+ * @property {import("$lib/features/connectors").GithubIssueSummary} issue
  */
 
 /**
  * Normalizes a GitHub issue summary for display in the Project Issues tab.
  *
- * @param {import("../../api/connectors.js").GithubIssueSummary} issue
+ * @param {import("$lib/features/connectors").GithubIssueSummary} issue
  * @param {{
  *   tasks?: Array<import("$lib/features/tasks").Task> | null,
  *   projectId?: number | null,
@@ -1470,7 +1472,7 @@ export function formatProjectGithubIssueItem(
  * Filters to open GitHub issues (and optionally assigned-to-current-user) and
  * enriches each item with any matching workflow execution.
  *
- * @param {Array<import("../../api/connectors.js").GithubIssueSummary> | null | undefined} issues
+ * @param {Array<import("$lib/features/connectors").GithubIssueSummary> | null | undefined} issues
  * @param {{
  *   projectId?: number | null,
  *   repoPair?: [string, string] | null,
@@ -1513,13 +1515,13 @@ export function prepareProjectGithubIssues(
  * @property {boolean} isSubtask
  * @property {number | null} taskId
  * @property {boolean} taskArchived
- * @property {import("../../issueHosting.js").JiraIssue | Record<string, unknown>} issue
+ * @property {import("$lib/shared/utils/issueHosting.js").JiraIssue | Record<string, unknown>} issue
  */
 
 /**
  * Normalizes a Jira issue summary for display in the Project Issues tab.
  *
- * @param {import("../../api/connectors.js").JiraIssueSummary | null | undefined} issue
+ * @param {import("$lib/features/connectors").JiraIssueSummary | null | undefined} issue
  * @param {{
  *   tasks?: Array<import("$lib/features/tasks").Task> | null,
  *   projectId?: number | null,
@@ -1586,7 +1588,7 @@ export function formatProjectJiraIssueItem(
 /**
  * Formats Jira issue summaries and enriches each item with any matching workflow execution.
  *
- * @param {Array<import("../../api/connectors.js").JiraIssueSummary> | null | undefined} issues
+ * @param {Array<import("$lib/features/connectors").JiraIssueSummary> | null | undefined} issues
  * @param {{
  *   projectId?: number | null,
  *   tasks?: Array<import("$lib/features/tasks").Task> | null,
@@ -1734,7 +1736,7 @@ function normalizeCreatedIssueLookupKey(rawKey, rawNumber, isJira) {
  *   title?: string | null,
  *   subtaskCount?: number | null,
  * } | null | undefined} createdIssue
- * @returns {import("../../api/connectors.js").GithubIssueSummary | null}
+ * @returns {import("$lib/features/connectors").GithubIssueSummary | null}
  */
 export function toCreatedGithubIssueSummary(createdIssue) {
   if (!createdIssue || !isGithubHosting(createdIssue.hosting)) return null;
@@ -1784,7 +1786,7 @@ export function toCreatedGithubIssueSummary(createdIssue) {
  *   url?: string | null,
  *   title?: string | null,
  * } | null | undefined} createdIssue
- * @returns {import("../../api/connectors.js").JiraIssueSummary | null}
+ * @returns {import("$lib/features/connectors").JiraIssueSummary | null}
  */
 export function toCreatedJiraIssueSummary(createdIssue) {
   if (!createdIssue || !isJiraHosting(createdIssue.hosting)) return null;
@@ -1939,7 +1941,7 @@ export function findIndexedCreatedIssueKeys(
  * into grouped project issue items.
  *
  * @param {ReturnType<typeof groupProjectIssues>} groupedItems
- * @param {Record<string, import("../../api/connectors.js").GithubIssueSummary[]>} subtasksByParentKey
+ * @param {Record<string, import("$lib/features/connectors").GithubIssueSummary[]>} subtasksByParentKey
  * @param {{
  *   projectId?: number | null,
  *   repoPair?: [string, string] | null,
@@ -1976,7 +1978,7 @@ export function mergeCachedGithubSubtasks(
  * Extracts `{ owner, repo }` from a GitHub web or REST issue URL.
  *
  * @param {string | null | undefined} rawUrl
- * @returns {import("../../issueHosting.js").GithubOwnerRepo | null}
+ * @returns {import("$lib/shared/utils/issueHosting.js").GithubOwnerRepo | null}
  */
 function parseGithubRepoFromIssueUrl(rawUrl) {
   if (typeof rawUrl !== "string" || !rawUrl.trim()) return null;
@@ -2018,7 +2020,7 @@ function parseGithubRepoFromIssueUrl(rawUrl) {
  * } | null | undefined} item
  * @param {{ path?: string | null } | null | undefined} project
  * @param {(path: string) => Promise<[string, string] | null>} [detectGithubRepo]
- * @returns {Promise<import("../../issueHosting.js").GithubOwnerRepo | null>}
+ * @returns {Promise<import("$lib/shared/utils/issueHosting.js").GithubOwnerRepo | null>}
  */
 export async function resolveGithubIssueOwnerRepo(
   item,

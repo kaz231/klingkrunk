@@ -10,6 +10,7 @@
     BUTTON_SIZE,
     BUTTON_VARIANT,
     ExternalLinkIcon,
+    MarkdownContent,
     SideDrawer,
   } from "$lib/ui";
   import {
@@ -17,7 +18,6 @@
     formatRelativeTime,
   } from "$lib/shared/utils/date.js";
   import { safeHttpUrl } from "$lib/shared/utils/format.js";
-  import MarkdownContent from "../../../MarkdownContent.svelte";
   import {
     GITHUB_ISSUE_FALLBACK,
     JIRA_ISSUE_FALLBACK,

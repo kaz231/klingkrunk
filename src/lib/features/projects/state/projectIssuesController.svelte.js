@@ -1,6 +1,6 @@
 import { onDestroy, untrack } from "svelte";
 import { SvelteSet } from "svelte/reactivity";
-import { isConnectorConnected } from "../../../connectors.js";
+import { isConnectorConnected } from "$lib/features/connectors";
 import {
   GithubIssue,
   isGithubHosting,
@@ -8,7 +8,7 @@ import {
   normalizeIssueSource,
   parseGithubOwnerRepo,
   parseGithubRepoPair,
-} from "../../../issueHosting.js";
+} from "$lib/shared/utils/issueHosting.js";
 import {
   GITHUB_PROJECT_ISSUES_QUERY,
   ISSUE_ITEM_FALLBACK,

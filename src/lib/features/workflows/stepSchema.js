@@ -10,7 +10,7 @@ import {
   CODEX_MODELS,
   CODEX_PERMISSION_MODES,
   LOCAL_LLM_AGENT,
-} from "../../codingAgents.js";
+} from "$lib/shared/utils/codingAgents.js";
 import { isScriptStepType, WORKFLOW_STEP_TYPE } from "./steps/shared.js";
 
 export {

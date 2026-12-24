@@ -2,7 +2,7 @@
 import {
   isProjectGithubHosting,
   projectSupportsIssueUpdate,
-} from "../../issueHosting.js";
+} from "$lib/shared/utils/issueHosting.js";
 import { BADGE_VARIANT } from "$lib/ui/components/Badge.svelte";
 import {
   createWorkflowStep,

@@ -11,7 +11,7 @@
     BUTTON_VARIANT,
     Button,
   } from "$lib/ui";
-  import { formatStepRunId } from "../../../../stores/approvalsStore.svelte.js";
+  import { formatStepRunId } from "$lib/features/approvals";
   import {
     formatDuration,
     formatExactDate,

@@ -23,12 +23,12 @@
     BUTTON_SIZE,
     BUTTON_VARIANT,
     ChevronDownIcon,
+    GitIcon,
     GithubIcon,
     ListBulletIcon,
     VsCodeIcon,
   } from "$lib/ui";
-  import GitIcon from "../../../GitIcon.svelte";
-  import { parseGithubRepoPair } from "../../../issueHosting.js";
+  import { parseGithubRepoPair } from "$lib/shared/utils/issueHosting.js";
   import ProjectGitControls from "./ProjectGitControls.svelte";
   import {
     buildLocalBranchMenuItems,

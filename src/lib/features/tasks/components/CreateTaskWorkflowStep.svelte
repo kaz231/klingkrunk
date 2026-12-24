@@ -12,7 +12,7 @@
     SearchableSelect,
   } from "$lib/ui";
   import { filterBranchOptions } from "../branchSelector.js";
-  import { ISSUE_HOSTING } from "../../../issueHosting.js";
+  import { ISSUE_HOSTING } from "$lib/shared/utils/issueHosting.js";
   import {
     ADDITIONAL_CONTEXT_PLACEHOLDER,
     DEFAULT_ADDITIONAL_CONTEXT,

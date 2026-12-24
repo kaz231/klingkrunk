@@ -7,11 +7,11 @@
     ChevronDownIcon,
     ChevronRightIcon,
     Dialog,
+    MarkdownContent,
     SpectacleIcon,
     Tooltip,
   } from "$lib/ui";
   import { listProjectBlackboardExamples } from "../api.js";
-  import MarkdownContent from "../../../MarkdownContent.svelte";
   import {
     formatBlackboardPlaceholder,
     getBlackboardExamplesForPath,

@@ -17,10 +17,13 @@
     detectCodingAgents,
     listCodingAgentModels,
   } from "$lib/features/workflows";
-  import { loadCodingAgentsAndModels } from "../../../codingAgents.js";
-  import { isConnectorConnected } from "../../../connectors.js";
-  import { isGithubHosting, isJiraHosting } from "../../../issueHosting.js";
-  import IssueSpecEditor from "../../../issueSpecs/IssueSpecEditor.svelte";
+  import { loadCodingAgentsAndModels } from "$lib/shared/utils/codingAgents.js";
+  import { isConnectorConnected } from "$lib/features/connectors";
+  import {
+    isGithubHosting,
+    isJiraHosting,
+  } from "$lib/shared/utils/issueHosting.js";
+  import { IssueSpecEditor } from "$lib/features/issue-specs";
   import {
     buildProjectSpecItemMenuItems,
     filterIssueSpecsForProject,

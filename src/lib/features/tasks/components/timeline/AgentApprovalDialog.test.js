@@ -1,6 +1,6 @@
 import { fireEvent, render } from "@testing-library/svelte";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { APPROVAL_DECISION, APPROVAL_TOOL } from "../../../../api/index.js";
+import { APPROVAL_DECISION, APPROVAL_TOOL } from "$lib/features/approvals";
 import AgentApprovalDialog from "./AgentApprovalDialog.svelte";
 
 const SAMPLE_APPROVAL = {

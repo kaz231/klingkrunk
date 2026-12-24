@@ -164,7 +164,7 @@
     <div
       class={fullscreen
         ? `flex min-h-0 flex-1 flex-col overflow-hidden ${bodyClass}`
-        : `px-ui-6 py-ui-5 ${bodyClass}`}
+        : bodyClass || "px-ui-6 py-ui-5"}
     >
       {@render children?.({ close: closeDialog })}
     </div>

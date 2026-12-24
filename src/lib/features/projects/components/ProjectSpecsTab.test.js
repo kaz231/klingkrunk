@@ -36,7 +36,7 @@ vi.mock("../api.js", () => ({
   detectProjectGithubRepo: (...args) => mockDetectProjectGithubRepo(...args),
 }));
 
-vi.mock("../../../api/issueSpecs.js", () => ({
+vi.mock("../../issue-specs/api.js", () => ({
   listAtlassianProjects: (...args) => mockListAtlassianProjects(...args),
   listAtlassianIssueTypes: (...args) => mockListAtlassianIssueTypes(...args),
 }));
