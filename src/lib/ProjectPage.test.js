@@ -68,15 +68,7 @@ vi.mock("./api/workflows.js", () => ({
 
 vi.mock("./api/projects.js", () => ({
   detectProjectGithubRepo: (...args) => mockDetectProjectGithubRepo(...args),
-  openProjectInVscode: (...args) => mockOpenProjectInVscode(...args),
   readProjectFile: vi.fn(),
-  openProjectFileInVscode: vi.fn(),
-  revealProjectFileInFinder: vi.fn(),
-}));
-
-vi.mock("./api/system.js", () => ({
-  isVscodeAvailable: (...args) => mockIsVscodeAvailable(...args),
-  openExternalUrl: (...args) => mockOpenExternalUrl(...args),
 }));
 
 const mockGetGithubIssue = vi.fn();
@@ -2845,6 +2837,8 @@ describe("ProjectPage.svelte", () => {
       props: {
         project: sampleProject,
         gitInfo: { is_repo: true, branch: "main", is_detached: false },
+        checkVscodeAvailable: mockIsVscodeAvailable,
+        openInVscode: mockOpenProjectInVscode,
       },
     });
 
@@ -2872,6 +2866,8 @@ describe("ProjectPage.svelte", () => {
       props: {
         project: sampleProject,
         gitInfo: { is_repo: true, branch: "main", is_detached: false },
+        checkVscodeAvailable: mockIsVscodeAvailable,
+        openInVscode: mockOpenProjectInVscode,
       },
     });
 
@@ -3190,6 +3186,7 @@ describe("ProjectPage.svelte", () => {
       props: {
         project: sampleProject,
         gitInfo: { is_repo: true, branch: "main", is_detached: false },
+        openExternal: mockOpenExternalUrl,
       },
     });
 

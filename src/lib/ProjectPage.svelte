@@ -7,11 +7,7 @@
     searchAtlassianIssues,
     searchGithubIssues,
   } from "./api/connectors.js";
-  import {
-    detectProjectGithubRepo,
-    openProjectInVscode,
-  } from "./api/projects.js";
-  import { isVscodeAvailable, openExternalUrl } from "./api/system.js";
+  import { detectProjectGithubRepo } from "./api/projects.js";
   import { formatGithubRepoUrl, parseGithubRepoPair } from "./issueHosting.js";
   import { listProjectArchivedTasks } from "./api/tasks.js";
   import {
@@ -101,9 +97,11 @@
     loadGithubIssueDetail = getGithubIssue,
     loadJiraIssues = searchAtlassianIssues,
     loadJiraIssueDetail = getAtlassianIssue,
-    checkVscodeAvailable = isVscodeAvailable,
-    openInVscode = openProjectInVscode,
-    openExternal = openExternalUrl,
+    checkVscodeAvailable = undefined,
+    openInVscode = undefined,
+    openExternal = undefined,
+    openFileInVscode = undefined,
+    revealFileInFinder = undefined,
   } = $props();
 
   const contextTerminalsStore = getTerminalsContext();
@@ -154,18 +152,20 @@
   let orchestratorError = $state("");
 
   onMount(() => {
-    void (async () => {
-      try {
-        const available = await checkVscodeAvailable();
-        if (!disposed) {
-          vscodeAvailable = Boolean(available);
+    if (typeof checkVscodeAvailable === "function") {
+      void (async () => {
+        try {
+          const available = await checkVscodeAvailable();
+          if (!disposed) {
+            vscodeAvailable = Boolean(available);
+          }
+        } catch {
+          if (!disposed) {
+            vscodeAvailable = false;
+          }
         }
-      } catch {
-        if (!disposed) {
-          vscodeAvailable = false;
-        }
-      }
-    })();
+      })();
+    }
 
     void loadCodingAgentsAndModels({
       detectCodingAgents,
@@ -567,13 +567,17 @@
 
   async function handleOpenInVscode(targetPath) {
     const trimmedPath = typeof targetPath === "string" ? targetPath.trim() : "";
-    if (!trimmedPath || openingInVscode) return;
+    if (!trimmedPath || openingInVscode || typeof openInVscode !== "function") {
+      return;
+    }
     await vscodeAction.run(() => openInVscode(trimmedPath));
   }
 
   async function handleOpenGithubRepo(repo = githubRepo) {
     const url = formatGithubRepoUrl(repo);
-    if (!url || openingGithubRepo) return;
+    if (!url || openingGithubRepo || typeof openExternal !== "function") {
+      return;
+    }
     await githubRepoAction.run(() => openExternal(url));
   }
 
@@ -694,8 +698,12 @@
     {onBack}
     {onOpenWorkflows}
     {onOpenFolder}
-    onOpenInVscode={handleOpenInVscode}
-    onOpenGithubRepo={handleOpenGithubRepo}
+    onOpenInVscode={typeof openInVscode === "function"
+      ? handleOpenInVscode
+      : undefined}
+    onOpenGithubRepo={typeof openExternal === "function"
+      ? handleOpenGithubRepo
+      : undefined}
     onSwitchBranch={handleBranchSwitch}
     onPullBranch={handlePullClick}
     onDeleteProject={handleDeleteProject}
@@ -866,6 +874,9 @@
           {atlassianHasWriteScope}
           {githubConnected}
           githubAccount={resolvedGithubAccount}
+          {checkVscodeAvailable}
+          {openFileInVscode}
+          {revealFileInFinder}
           onGeneratingChange={(isGenerating) =>
             handleIssueTabGeneratingChange(issueTab.id, isGenerating)}
           {onOpenSettings}

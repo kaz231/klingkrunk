@@ -6,7 +6,7 @@
     getPreventSystemSleepEnabled,
     setPreventDisplaySleepEnabled,
     setPreventSystemSleepEnabled,
-  } from "../api/os.js";
+  } from "../desktop/os.js";
 
   let { open = false } = $props();
 

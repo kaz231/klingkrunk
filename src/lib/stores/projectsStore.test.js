@@ -29,7 +29,7 @@ vi.mock("../api/projects.js", async (importOriginal) => {
     ...projectsApiMock,
   };
 });
-vi.mock("../api/system.js", () => systemApiMock);
+vi.mock("../desktop/system.js", () => systemApiMock);
 
 import { createProjectsStore } from "./projectsStore.svelte.js";
 

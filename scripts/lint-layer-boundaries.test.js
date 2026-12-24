@@ -253,4 +253,30 @@ describe("frontend layer ESLint import boundaries", () => {
     );
     expect(restrictedImportMessages(nestedFeatureMessages)).toEqual([]);
   });
+
+  it("blocks @tauri-apps/plugin-dialog outside src/lib/desktop/ and src/lib/transport/", async () => {
+    const blockedFiles = [
+      "src/App.svelte",
+      "src/lib/api/projects.js",
+      "src/lib/stores/projectsStore.svelte.js",
+      "src/lib/ProjectPage.svelte",
+    ];
+    const importLine = 'import { open } from "@tauri-apps/plugin-dialog";';
+
+    for (const filePath of blockedFiles) {
+      const code = filePath.endsWith(".svelte")
+        ? `<script>\n  ${importLine}\n</script>`
+        : `${importLine}\nexport {};`;
+      const messages = await lintText(code, filePath);
+      const restricted = restrictedImportMessages(messages);
+      expect(restricted, `${filePath} -> ${importLine}`).toHaveLength(1);
+      expect(restricted[0].severity).toBe(2);
+    }
+
+    const allowedMessages = await lintText(
+      `${importLine}\nexport { open };`,
+      "src/lib/desktop/system.js",
+    );
+    expect(restrictedImportMessages(allowedMessages)).toEqual([]);
+  });
 });

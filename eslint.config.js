@@ -310,6 +310,31 @@ export default defineConfig([
   },
   ...LAYER_BOUNDARY_CONFIGS,
   {
+    files: ["src/**/*.{js,mjs,svelte}"],
+    ignores: [
+      "src/lib/desktop/**",
+      "src/lib/transport/**",
+      "src/lib/features/**",
+      "src/lib/shared/**",
+      "**/*.test.js",
+      "**/*.bench.js",
+    ],
+    rules: {
+      "no-restricted-imports": [
+        "error",
+        {
+          paths: [
+            {
+              name: "@tauri-apps/plugin-dialog",
+              message:
+                "Direct @tauri-apps/plugin-dialog imports are only allowed in src/lib/desktop/ and src/lib/transport/.",
+            },
+          ],
+        },
+      ],
+    },
+  },
+  {
     files: ["scripts/**/*.{js,mjs}", "*.config.js", "*.config.mjs"],
     languageOptions: {
       globals: nodeGlobals,

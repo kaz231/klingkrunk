@@ -1,3 +1,5 @@
+// @ts-check
+
 /**
  * Detect whether the current runtime environment is macOS.
  *

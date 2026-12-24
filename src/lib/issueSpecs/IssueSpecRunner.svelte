@@ -49,6 +49,9 @@
     onDiscardEdit,
     onGeneratingChange,
     onBusyChange,
+    checkVscodeAvailable = undefined,
+    openFileInVscode = undefined,
+    revealFileInFinder = undefined,
   } = $props();
 
   let localDraft = $state(
@@ -582,6 +585,9 @@
     filePath={previewFilePath}
     fileLines={previewFileLines}
     projectPath={spec?.project_path ?? ""}
+    openInVscodeFn={openFileInVscode}
+    revealInFinderFn={revealFileInFinder}
+    checkVscodeAvailableFn={checkVscodeAvailable}
     onClose={closeFileDrawer}
   />
 </div>
