@@ -44,12 +44,17 @@ describe("desktop/index.js", () => {
     expect(Object.keys(desktopIndex).sort()).toEqual(expectedKeys.sort());
 
     const caps = desktopIndex.createDesktopCapabilities();
-    expect(typeof caps.isVscodeAvailable).toBe("function");
-    expect(typeof caps.openExternalUrl).toBe("function");
-    expect(typeof caps.openDirectoryDialog).toBe("function");
-    expect(typeof caps.openProjectFolder).toBe("function");
-    expect(typeof caps.openProjectInVscode).toBe("function");
-    expect(typeof caps.openProjectFileInVscode).toBe("function");
-    expect(typeof caps.revealProjectFileInFinder).toBe("function");
+    expect(Object.isFrozen(caps)).toBe(true);
+    expect(Object.isFrozen(caps.vscode)).toBe(true);
+    expect(Object.isFrozen(caps.fileManager)).toBe(true);
+    expect(Object.isFrozen(caps.dialogs)).toBe(true);
+    expect(Object.isFrozen(caps.browser)).toBe(true);
+    expect(typeof caps.vscode.isAvailable).toBe("function");
+    expect(typeof caps.vscode.openFile).toBe("function");
+    expect(typeof caps.vscode.openDirectory).toBe("function");
+    expect(typeof caps.fileManager.openDirectory).toBe("function");
+    expect(typeof caps.fileManager.revealFile).toBe("function");
+    expect(typeof caps.dialogs.openDirectory).toBe("function");
+    expect(typeof caps.browser.openUrl).toBe("function");
   });
 });

@@ -83,7 +83,7 @@ All backend RPC calls and Tauri event streams pass through `src/lib/transport/`:
 
 Platform and host capabilities (native directory dialogs, VS Code / Finder openers, external browser URLs) are isolated behind `src/lib/desktop/` and injected explicitly from the shell rather than coupled deeply inside domain logic:
 
-- `createDesktopCapabilities()` in `src/lib/desktop/capabilities.js` freezes the desktop callback bundle (`isVscodeAvailable`, `openExternalUrl`, `openDirectoryDialog`, `openProjectFolder`, `openProjectInVscode`, `openProjectFileInVscode`, `revealProjectFileInFinder`).
+- `createDesktopCapabilities()` in `src/lib/desktop/capabilities.js` freezes the grouped desktop capability bundle (`vscode: { isAvailable, openFile, openDirectory }`, `fileManager: { openDirectory, revealFile }`, `dialogs: { openDirectory }`, `browser: { openUrl }`).
 - `createAppShell()` (`src/lib/app/createAppShell.svelte.js`) instantiates `desktop = createDesktopCapabilities()`, injects directory/folder callbacks into `createAppStores()` (consumed by `createProjectsStore`), and passes capability props (`checkVscodeAvailable`, `openInVscode`, `openExternal`, `openFileInVscode`, `revealFileInFinder`) from `src/App.svelte` down to feature views (`ProjectPage`, `IssueSpecsPanel`, `IssueSpecRunner`).
 - Injecting capabilities via store `deps` and component `$props()` keeps feature modules easy to unit- and E2E-test without mocking global Tauri plugins inside every view.
 
