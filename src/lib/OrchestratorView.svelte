@@ -19,7 +19,7 @@
     isOrchestratorArchived,
   } from "./api/orchestrators.js";
   import { formatAgentLabel } from "./codingAgents.js";
-  import { safeHttpUrl } from "./format.js";
+  import { safeHttpUrl } from "$lib/shared/utils/format.js";
   import {
     indexSubtasksByKey,
     isSubtaskBlockedByFailedParent,

@@ -12,17 +12,17 @@
     detectCodingAgents,
     listCodingAgentModels,
   } from "./api/workflows.js";
-  import { APP_VIEW } from "./appViews.js";
+  import { APP_VIEW } from "./shared/state/appViews.js";
   import { loadDynamicAgentModels } from "./codingAgents.js";
   import { isConnectorConnected } from "./connectors.js";
-  import { beforeNavigate, getRouterContext } from "./router.js";
-  import { createRouterStore } from "./stores/index.js";
+  import { beforeNavigate, getRouterContext } from "./shared/state/router.js";
+  import { createRouterStore } from "./shared/state/routerStore.svelte.js";
   import ConfirmExitDialog from "./issueSpecs/ConfirmExitDialog.svelte";
   import IssueSpecEditor from "./issueSpecs/IssueSpecEditor.svelte";
   import IssueSpecListSidebar from "./issueSpecs/IssueSpecListSidebar.svelte";
   import IssueSpecRunnerPage from "./issueSpecs/IssueSpecRunnerPage.svelte";
   import { duplicateIssueSpecRequest } from "./issueSpecs/specDuplication.js";
-  import { BUTTON_SIZE, BUTTON_VARIANT, Button } from "./ui";
+  import { BUTTON_SIZE, BUTTON_VARIANT, Button } from "$lib/ui";
 
   const PANEL_MODE = ISSUE_SPECS_PANEL_MODE;
 

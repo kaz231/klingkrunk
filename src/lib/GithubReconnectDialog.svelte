@@ -4,7 +4,7 @@
     pollGithubDeviceFlow,
     startGithubDeviceFlow,
   } from "./api/connectors.js";
-  import { safeHttpUrl } from "./format.js";
+  import { safeHttpUrl } from "$lib/shared/utils/format.js";
   import { createGithubDeviceFlow } from "./githubDeviceFlow.js";
   import {
     Alert,

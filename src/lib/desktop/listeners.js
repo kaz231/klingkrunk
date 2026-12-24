@@ -1,5 +1,5 @@
 // @ts-check
-import { isMacPlatform } from "./platform.js";
+import { isMacPlatform } from "../shared/utils/platform.js";
 import { listenShortcut, SHORTCUT_ID } from "./shortcuts.js";
 import { openExternalUrl } from "./system.js";
 

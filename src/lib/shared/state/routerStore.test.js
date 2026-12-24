@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { APP_VIEW, PROJECT_SUBVIEW } from "../appViews.js";
+import { APP_VIEW, PROJECT_SUBVIEW } from "./appViews.js";
 import { createRouterStore } from "./routerStore.svelte.js";
 
 describe("createRouterStore", () => {

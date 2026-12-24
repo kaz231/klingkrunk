@@ -1,7 +1,10 @@
 <script>
   import { Button, BUTTON_SIZE, BUTTON_VARIANT } from "$lib/ui";
-  import { formatRetryIn } from "./date.js";
-  import { computeProgressPercent, formatBytes } from "./format.js";
+  import { formatRetryIn } from "$lib/shared/utils/date.js";
+  import {
+    computeProgressPercent,
+    formatBytes,
+  } from "$lib/shared/utils/format.js";
   import { PR_POLL_STATUS } from "./prStatus.js";
 
   let {

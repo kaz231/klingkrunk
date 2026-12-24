@@ -14,4 +14,4 @@ export { createTasksStore } from "./tasksStore.svelte.js";
 export { createIssueSpecsStore } from "./issueSpecsStore.svelte.js";
 export { createOrchestratorsStore } from "./orchestratorsStore.svelte.js";
 export { createPersonasStore } from "./personasStore.svelte.js";
-export { createRouterStore } from "./routerStore.svelte.js";
+export { createRouterStore } from "../shared/state/routerStore.svelte.js";

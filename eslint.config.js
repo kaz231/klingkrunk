@@ -13,13 +13,13 @@ const DESIGN_SYSTEM_RESTRICTED_CLASSES = [
   {
     pattern: "(?:^|:)[a-z][a-z0-9-]*-\\[#[0-9a-fA-F]{3,8}(?:/[0-9]+)?\\]$",
     message:
-      "Raw hex color utility is disallowed; use a design token class from src/lib/ui/tokens.",
+      "Raw hex color utility is disallowed; use a design token class from src/lib/shared/ui/tokens.",
   },
   {
     pattern:
       "(?:^|:)[a-z][a-z0-9-]*-\\[(?:rgba?|hsla?|oklch|oklab|lch|lab)\\(.*\\)\\]$",
     message:
-      "Raw color function utility is disallowed; use a design token class from src/lib/ui/tokens.",
+      "Raw color function utility is disallowed; use a design token class from src/lib/shared/ui/tokens.",
   },
   {
     pattern:
@@ -31,7 +31,7 @@ const DESIGN_SYSTEM_RESTRICTED_CLASSES = [
     pattern:
       "(?:^|:)(?:bg|text|border|ring|outline|fill|stroke|from|via|to|divide|decoration|accent|caret|shadow|placeholder)-(?:slate|gray|zinc|neutral|stone|red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose)-[0-9]{2,3}(?:/[0-9]+)?$",
     message:
-      "Raw Tailwind palette color is disallowed; use a semantic color token from src/lib/ui/tokens/colors.css.",
+      "Raw Tailwind palette color is disallowed; use a semantic color token from src/lib/shared/ui/tokens/colors.css.",
   },
 ];
 

@@ -1,5 +1,5 @@
 <script>
-  import { renderMarkdownToHtml } from "./markdown.js";
+  import { renderMarkdownToHtml } from "$lib/shared/utils/markdown.js";
 
   let {
     content = "",

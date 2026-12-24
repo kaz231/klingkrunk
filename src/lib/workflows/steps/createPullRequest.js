@@ -1,5 +1,5 @@
 // @ts-check
-import { BADGE_VARIANT } from "../../ui/components/Badge.svelte";
+import { BADGE_VARIANT } from "$lib/ui/components/Badge.svelte";
 import CreatePrStepFields from "../CreatePrStepFields.svelte";
 import { WORKFLOW_STEP_TYPE } from "./shared.js";
 

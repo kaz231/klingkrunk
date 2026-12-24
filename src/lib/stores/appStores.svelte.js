@@ -1,4 +1,4 @@
-import { APP_VIEW } from "../appViews.js";
+import { APP_VIEW } from "../shared/state/appViews.js";
 import { createApprovalsStore } from "./approvalsStore.svelte.js";
 import { createConnectorsStore } from "./connectorsStore.svelte.js";
 import { createIssueSpecsStore } from "./issueSpecsStore.svelte.js";
@@ -13,7 +13,7 @@ import { createTerminalsStore } from "./terminalsStore.svelte.js";
  * Create and wire the root application stores and return them along with an `init` lifecycle helper.
  *
  * @param {Object} deps
- * @param {ReturnType<typeof import("./routerStore.svelte.js").createRouterStore>} deps.router
+ * @param {ReturnType<typeof import("../shared/state/routerStore.svelte.js").createRouterStore>} deps.router
  * @param {(message: string, type?: string, extra?: Record<string, unknown>) => void} deps.onToast
  * @param {(created: unknown) => void} [deps.onIssueCreated]
  * @param {(updated: unknown) => void} [deps.onIssueUpdated]

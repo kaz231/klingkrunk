@@ -1,7 +1,7 @@
 // @ts-check
 import { BADGE_VARIANT } from "$lib/ui";
-import { escapeHtml } from "./markdown.js";
-import { highlightCode } from "./syntaxHighlight.js";
+import { escapeHtml } from "$lib/shared/utils/markdown.js";
+import { highlightCode } from "$lib/shared/utils/syntaxHighlight.js";
 
 export const PR_STATE = Object.freeze({
   OPEN: "open",

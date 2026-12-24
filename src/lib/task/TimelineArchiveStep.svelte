@@ -8,7 +8,10 @@
     BUTTON_VARIANT,
     Button,
   } from "$lib/ui";
-  import { formatExactDate, formatRelativeTime } from "../date.js";
+  import {
+    formatExactDate,
+    formatRelativeTime,
+  } from "$lib/shared/utils/date.js";
   import { TIMELINE_HANDLE } from "../timelineGraph.js";
   import { getTimelineFlowContext } from "./timelineFlowContext.js";
 

@@ -1,5 +1,5 @@
 <script module>
-  import { safeHttpUrl } from "$lib/format.js";
+  import { safeHttpUrl } from "../../utils/format.js";
 
   export const TOAST_TYPE = Object.freeze({
     SUCCESS: "success",

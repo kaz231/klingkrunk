@@ -1,4 +1,4 @@
-import { isMacPlatform } from "./platform.js";
+import { isMacPlatform } from "../shared/utils/platform.js";
 
 export const SHORTCUT_ID = Object.freeze({
   PROJECT_SEARCH: "project_search",

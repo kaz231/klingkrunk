@@ -18,7 +18,7 @@
 </script>
 
 <script>
-  import { formatExactDate } from "../date.js";
+  import { formatExactDate } from "$lib/shared/utils/date.js";
   import MarkdownContent from "../MarkdownContent.svelte";
   import {
     isRetryableFailureStatus,
