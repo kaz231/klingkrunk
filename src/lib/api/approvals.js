@@ -9,6 +9,7 @@ export const APPROVAL_DECISION = Object.freeze({
 export const APPROVAL_AGENT = Object.freeze({
   CLAUDE: "claude",
   AGY: "agy",
+  CODEX: "codex",
 });
 
 export const APPROVAL_TOOL = Object.freeze({

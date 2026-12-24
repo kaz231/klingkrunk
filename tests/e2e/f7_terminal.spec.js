@@ -163,6 +163,55 @@ test.describe("Tier 1 — F7 Embedded PTY Terminal & Tabs Core Flows", () => {
     );
   });
 
+  test("T1.3c Resume Codex Session from completed AI step shows Codex icon and runs codex resume", async ({
+    app,
+  }) => {
+    const seed = createPopulatedSeed({
+      stepsByTask: {
+        1: createTaskSteps(1, {
+          workflow_step_1: {
+            subtitle: "Codex",
+            config_json: JSON.stringify({ agent: "codex" }),
+          },
+        }),
+      },
+      telemetryByTask: {
+        1: [createTelemetry({ claude_session_id: "thr-codex-xyz789" })],
+      },
+    });
+    await app.boot(seed);
+
+    await expect(app.timeline.codexSessionButton).toBeVisible();
+    await expect(app.timeline.codexSessionButton).toHaveAttribute(
+      "aria-label",
+      "Codex Session",
+    );
+    await expect(app.timeline.codexSessionButton).toHaveAttribute(
+      "title",
+      "Resume Codex session (thr-codex-xyz789)",
+    );
+    await expect(
+      app.timeline.codexSessionButton.locator("svg path"),
+    ).toBeVisible();
+
+    await app.timeline.resumeCodexSession();
+
+    await expect(app.taskTabs.tab(/Codex Session/)).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+
+    await expect
+      .poll(async () => (await app.getCalls("write_terminal")).length)
+      .toBe(1);
+    const spawnCalls = await app.getCalls("spawn_terminal");
+    expect(spawnCalls[0].args.cwd).toBe(
+      "/Users/dev/.sfapp/worktrees/klingkrunk/feat-SF-101-fix-auth-redirect",
+    );
+    const writeCalls = await app.getCalls("write_terminal");
+    expect(writeCalls[0].args.data).toBe("codex resume 'thr-codex-xyz789'\n");
+  });
+
   test("T1.4 Live task-agent-terminal attach renders pre-seeded backlog and live output", async ({
     app,
   }) => {

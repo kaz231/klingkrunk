@@ -9,6 +9,7 @@ import {
   ClaudeIcon,
   CloseIcon,
   CodeBracketIcon,
+  CodexIcon,
   ExternalLinkIcon,
   GithubIcon,
   IssueSpecIcon,
@@ -77,6 +78,7 @@ describe("UI icons", () => {
       [SpectacleIcon, "0 0 20 20", "spectacle-icon"],
       [ClaudeIcon, "0 0 24 24", "claude-icon"],
       [AntigravityIcon, "0 0 24 24", "antigravity-icon"],
+      [CodexIcon, "0 0 24 24", "codex-icon"],
       [VsCodeIcon, "0 0 24 24", "vscode-icon"],
     ]) {
       const { container } = render(Icon, {

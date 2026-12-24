@@ -1,6 +1,6 @@
 use super::protocol::{
-    APPROVAL_AGENT_AGY, APPROVAL_AGENT_CLAUDE, ENV_APP_RUN_ID, ENV_APP_SOCK_PATH,
-    ENV_HOOK_SHIM_PATH, format_run_id,
+    APPROVAL_AGENT_AGY, APPROVAL_AGENT_CLAUDE, APPROVAL_AGENT_CODEX, ENV_APP_RUN_ID,
+    ENV_APP_SOCK_PATH, ENV_HOOK_SHIM_PATH, format_run_id,
 };
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
@@ -66,14 +66,14 @@ pub fn resolve_hook_shim_binary() -> Option<PathBuf> {
     None
 }
 
-/// Builds the static shell command string for invoking `hook-shim --agent <claude|agy> --event <event>`.
+/// Builds the static shell command string for invoking `hook-shim --agent <claude|agy|codex> --event <event>`.
 pub fn format_hook_shim_command(hook_shim_path: &Path, agent: &str, event: &str) -> String {
     let raw = hook_shim_path.to_string_lossy();
     let escaped = raw.replace('\'', "'\\''");
     format!("'{escaped}' --agent {agent} --event {event}")
 }
 
-/// Builds the per-run environment variables injected into Claude Code and `agy` child processes.
+/// Builds the per-run environment variables injected into Claude Code, `agy`, and Codex child processes.
 pub fn build_approval_env_vars(
     task_id: i64,
     step_key: &str,
@@ -107,7 +107,7 @@ pub fn claude_ask_user_hook_entry(hook_shim_path: &Path) -> Value {
     })
 }
 
-/// Writes `.agents/hooks.json` (with static `PreToolUse` hook pointing to `hook-shim --agent agy`)
+/// Writes `.agents/hooks.json` (with static `Stop` and `PreToolUse` hooks pointing to `hook-shim --agent agy`)
 /// and `.agents/settings.json` (pre-allowing safe read-only tools) in the given worktree.
 pub fn write_agy_workspace_configs(
     worktree_path: &Path,
@@ -118,13 +118,29 @@ pub fn write_agy_workspace_configs(
         .map_err(|e| format!("Failed to create .agents directory: {e}"))?;
 
     if let Some(shim) = hook_shim_path {
-        write_agy_hooks_json(&agents_dir.join("hooks.json"), shim)?;
+        write_hooks_json(&agents_dir.join("hooks.json"), APPROVAL_AGENT_AGY, shim)?;
     }
     write_agy_settings_json(&agents_dir.join("settings.json"))?;
     Ok(())
 }
 
-fn write_agy_hooks_json(path: &Path, hook_shim_path: &Path) -> Result<(), String> {
+/// Writes `.codex/hooks.json` (with static `Stop` and `PreToolUse` hooks pointing to `hook-shim --agent codex`)
+/// in the given worktree when `hook_shim_path` is provided.
+pub fn write_codex_workspace_configs(
+    worktree_path: &Path,
+    hook_shim_path: Option<&Path>,
+) -> Result<(), String> {
+    let Some(shim) = hook_shim_path else {
+        return Ok(());
+    };
+    let codex_dir = worktree_path.join(".codex");
+    std::fs::create_dir_all(&codex_dir)
+        .map_err(|e| format!("Failed to create .codex directory: {e}"))?;
+
+    write_hooks_json(&codex_dir.join("hooks.json"), APPROVAL_AGENT_CODEX, shim)
+}
+
+fn write_hooks_json(path: &Path, agent: &str, hook_shim_path: &Path) -> Result<(), String> {
     let mut root: Map<String, Value> = std::fs::read_to_string(path)
         .ok()
         .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
@@ -145,7 +161,7 @@ fn write_agy_hooks_json(path: &Path, hook_shim_path: &Path) -> Result<(), String
         json!({
             "hooks": [{
                 "type": "command",
-                "command": format_hook_shim_command(hook_shim_path, APPROVAL_AGENT_AGY, "stop")
+                "command": format_hook_shim_command(hook_shim_path, agent, "stop")
             }]
         }),
     );
@@ -157,13 +173,13 @@ fn write_agy_hooks_json(path: &Path, hook_shim_path: &Path) -> Result<(), String
             "matcher": ASK_USER_HOOK_MATCHER,
             "hooks": [{
                 "type": "command",
-                "command": format_hook_shim_command(hook_shim_path, APPROVAL_AGENT_AGY, "pre-tool-use")
+                "command": format_hook_shim_command(hook_shim_path, agent, "pre-tool-use")
             }]
         }),
     );
 
     let serialized = serde_json::to_string_pretty(&Value::Object(root))
-        .map_err(|e| format!("Failed to serialize .agents/hooks.json: {e}"))?;
+        .map_err(|e| format!("Failed to serialize {}: {e}", path.display()))?;
     std::fs::write(path, serialized).map_err(|e| format!("Failed to write {}: {e}", path.display()))
 }
 
@@ -284,6 +300,35 @@ mod tests {
                 (ENV_APP_RUN_ID, "12:workflow_step_2".to_string()),
                 (ENV_APP_SOCK_PATH, "/tmp/klingkrunk-501.sock".to_string()),
             ]
+        );
+    }
+
+    #[test]
+    fn writes_static_codex_hooks_idempotently() {
+        let dir = tempfile::tempdir().unwrap();
+        let shim = Path::new("/Applications/KlingKrunk.app/Contents/MacOS/hook-shim");
+
+        write_codex_workspace_configs(dir.path(), None).unwrap();
+        assert!(!dir.path().join(".codex/hooks.json").exists());
+
+        write_codex_workspace_configs(dir.path(), Some(shim)).unwrap();
+        write_codex_workspace_configs(dir.path(), Some(shim)).unwrap();
+
+        let hooks_raw = std::fs::read_to_string(dir.path().join(".codex/hooks.json")).unwrap();
+        let hooks: Value = serde_json::from_str(&hooks_raw).unwrap();
+        let stop_hooks = hooks["hooks"]["Stop"].as_array().unwrap();
+        assert_eq!(stop_hooks.len(), 1);
+        assert_eq!(
+            stop_hooks[0]["hooks"][0]["command"].as_str().unwrap(),
+            "'/Applications/KlingKrunk.app/Contents/MacOS/hook-shim' --agent codex --event stop"
+        );
+
+        let pre_tool = hooks["hooks"]["PreToolUse"].as_array().unwrap();
+        assert_eq!(pre_tool.len(), 1);
+        assert_eq!(pre_tool[0]["matcher"], ASK_USER_HOOK_MATCHER);
+        assert_eq!(
+            pre_tool[0]["hooks"][0]["command"].as_str().unwrap(),
+            "'/Applications/KlingKrunk.app/Contents/MacOS/hook-shim' --agent codex --event pre-tool-use"
         );
     }
 }
