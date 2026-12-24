@@ -1,5 +1,5 @@
 // @ts-check
-import { invoke } from "@tauri-apps/api/core";
+import { transport } from "../transport/index.js";
 
 /**
  * @typedef {Object} IssueSpec
@@ -142,7 +142,7 @@ import { invoke } from "@tauri-apps/api/core";
  * @returns {Promise<IssueSpec[]>}
  */
 export function listIssueSpecs() {
-  return invoke("list_issue_specs");
+  return transport.request("list_issue_specs");
 }
 
 /**
@@ -150,7 +150,7 @@ export function listIssueSpecs() {
  * @returns {Promise<IssueSpec>}
  */
 export function createIssueSpec(input) {
-  return invoke("create_issue_spec", { input });
+  return transport.request("create_issue_spec", { input });
 }
 
 /**
@@ -159,7 +159,7 @@ export function createIssueSpec(input) {
  * @returns {Promise<IssueSpec>}
  */
 export function updateIssueSpec(id, input) {
-  return invoke("update_issue_spec", { id, input });
+  return transport.request("update_issue_spec", { id, input });
 }
 
 /**
@@ -167,7 +167,7 @@ export function updateIssueSpec(id, input) {
  * @returns {Promise<boolean>}
  */
 export function deleteIssueSpec(id) {
-  return invoke("delete_issue_spec", { id });
+  return transport.request("delete_issue_spec", { id });
 }
 
 /**
@@ -187,7 +187,7 @@ export function generateIssueDraft({
   previousDraft = null,
   feedback = null,
 }) {
-  return invoke("generate_issue_draft", {
+  return transport.request("generate_issue_draft", {
     requestId,
     specId,
     userDescription,
@@ -217,7 +217,7 @@ export function refineIssueDraft({
   previousDraft = null,
   feedback = null,
 }) {
-  return invoke("refine_issue_draft", {
+  return transport.request("refine_issue_draft", {
     requestId,
     specId,
     issueKey,
@@ -233,14 +233,14 @@ export function refineIssueDraft({
  * @returns {Promise<boolean>}
  */
 export function cancelIssueDraft(requestId) {
-  return invoke("cancel_issue_draft", { requestId });
+  return transport.request("cancel_issue_draft", { requestId });
 }
 
 /**
  * @returns {Promise<JiraProject[]>}
  */
 export function listAtlassianProjects() {
-  return invoke("list_atlassian_projects");
+  return transport.request("list_atlassian_projects");
 }
 
 /**
@@ -248,7 +248,7 @@ export function listAtlassianProjects() {
  * @returns {Promise<JiraIssueType[]>}
  */
 export function listAtlassianIssueTypes(projectKey) {
-  return invoke("list_atlassian_issue_types", { projectKey });
+  return transport.request("list_atlassian_issue_types", { projectKey });
 }
 
 /**
@@ -268,7 +268,7 @@ export function createAtlassianIssue({
   description,
   labels = [],
 }) {
-  return invoke("create_atlassian_issue", {
+  return transport.request("create_atlassian_issue", {
     projectKey,
     issueTypeName,
     summary,
@@ -296,7 +296,7 @@ export function createAtlassianIssueWithSubtasks({
   labels = [],
   subtasks = [],
 }) {
-  return invoke("create_atlassian_issue_with_subtasks", {
+  return transport.request("create_atlassian_issue_with_subtasks", {
     projectKey,
     issueTypeName,
     summary,
@@ -327,7 +327,7 @@ export function createGithubIssue({
   connectorId = null,
   projectId = null,
 }) {
-  return invoke("create_github_issue", {
+  return transport.request("create_github_issue", {
     owner,
     repo,
     title,
@@ -361,7 +361,7 @@ export function createGithubIssueWithSubtasks({
   connectorId = null,
   projectId = null,
 }) {
-  return invoke("create_github_issue_with_subtasks", {
+  return transport.request("create_github_issue_with_subtasks", {
     owner,
     repo,
     title,
@@ -386,7 +386,7 @@ export function updateAtlassianIssueContent({
   summary,
   description,
 }) {
-  return invoke("update_atlassian_issue_content", {
+  return transport.request("update_atlassian_issue_content", {
     issueKey,
     summary,
     description,
@@ -414,7 +414,7 @@ export function updateGithubIssueContent({
   connectorId = null,
   projectId = null,
 }) {
-  return invoke("update_github_issue_content", {
+  return transport.request("update_github_issue_content", {
     owner,
     repo,
     issueNumber,

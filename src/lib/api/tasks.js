@@ -1,5 +1,5 @@
 // @ts-check
-import { invoke } from "@tauri-apps/api/core";
+import { transport } from "../transport/index.js";
 
 /**
  * @typedef {Object} Task
@@ -205,7 +205,7 @@ import { invoke } from "@tauri-apps/api/core";
  * @returns {Promise<Task[]>}
  */
 export function listTasks() {
-  return invoke("list_tasks");
+  return transport.request("list_tasks");
 }
 
 /**
@@ -213,7 +213,7 @@ export function listTasks() {
  * @returns {Promise<ArchivedProjectTask[]>}
  */
 export function listProjectArchivedTasks(projectId) {
-  return invoke("list_project_archived_tasks", { projectId });
+  return transport.request("list_project_archived_tasks", { projectId });
 }
 
 /**
@@ -221,7 +221,7 @@ export function listProjectArchivedTasks(projectId) {
  * @returns {Promise<Task>}
  */
 export function createTask(params) {
-  return invoke("create_task", {
+  return transport.request("create_task", {
     projectId: params.projectId,
     issueProvider: params.issueProvider,
     issueRepo: params.issueRepo ?? null,
@@ -245,7 +245,11 @@ export function createTask(params) {
  * @returns {Promise<void>}
  */
 export function deleteTask({ id, removeWorktree, forceWorktree = false }) {
-  return invoke("delete_task", { id, removeWorktree, forceWorktree });
+  return transport.request("delete_task", {
+    id,
+    removeWorktree,
+    forceWorktree,
+  });
 }
 
 /**
@@ -254,7 +258,7 @@ export function deleteTask({ id, removeWorktree, forceWorktree = false }) {
  * @returns {Promise<Task>}
  */
 export function archiveTask(taskId, forceWorktree = false) {
-  return invoke("archive_task", { taskId, forceWorktree });
+  return transport.request("archive_task", { taskId, forceWorktree });
 }
 
 /**
@@ -262,7 +266,7 @@ export function archiveTask(taskId, forceWorktree = false) {
  * @returns {Promise<Task>}
  */
 export function refreshTaskIssue(id) {
-  return invoke("refresh_task_issue", { id });
+  return transport.request("refresh_task_issue", { id });
 }
 
 /**
@@ -270,7 +274,7 @@ export function refreshTaskIssue(id) {
  * @returns {Promise<TaskStep[]>}
  */
 export function listTaskSteps(taskId) {
-  return invoke("list_task_steps", { taskId });
+  return transport.request("list_task_steps", { taskId });
 }
 
 /**
@@ -278,7 +282,7 @@ export function listTaskSteps(taskId) {
  * @returns {Promise<StepTelemetry[]>}
  */
 export function listTaskTelemetry(taskId) {
-  return invoke("list_task_telemetry", { taskId });
+  return transport.request("list_task_telemetry", { taskId });
 }
 
 /**
@@ -286,7 +290,7 @@ export function listTaskTelemetry(taskId) {
  * @returns {Promise<TaskBlackboard | null>}
  */
 export function getTaskBlackboard(taskId) {
-  return invoke("get_task_blackboard", { taskId });
+  return transport.request("get_task_blackboard", { taskId });
 }
 
 /**
@@ -294,7 +298,7 @@ export function getTaskBlackboard(taskId) {
  * @returns {Promise<TaskStep>}
  */
 export function rerunTaskSetup(taskId) {
-  return invoke("rerun_task_setup", { taskId });
+  return transport.request("rerun_task_setup", { taskId });
 }
 
 /**
@@ -303,7 +307,7 @@ export function rerunTaskSetup(taskId) {
  * @returns {Promise<TaskStep[]>}
  */
 export function retryTaskWorkflow(taskId, stepKey = null) {
-  return invoke("retry_task_workflow", { taskId, stepKey });
+  return transport.request("retry_task_workflow", { taskId, stepKey });
 }
 
 /**
@@ -319,7 +323,7 @@ export function triggerManualSubWorkflow(
   subWorkflowId,
   prompt,
 ) {
-  return invoke("trigger_manual_sub_workflow", {
+  return transport.request("trigger_manual_sub_workflow", {
     taskId,
     stepKey,
     subWorkflowId,
@@ -333,7 +337,10 @@ export function triggerManualSubWorkflow(
  * @returns {Promise<TaskStep>}
  */
 export function retrySlackNotificationStep(taskId, stepKey) {
-  return invoke("retry_slack_notification_step", { taskId, stepKey });
+  return transport.request("retry_slack_notification_step", {
+    taskId,
+    stepKey,
+  });
 }
 
 /**
@@ -342,7 +349,7 @@ export function retrySlackNotificationStep(taskId, stepKey) {
  * @returns {Promise<TaskStep>}
  */
 export function retryIssueUpdateStep(taskId, stepKey) {
-  return invoke("retry_issue_update_step", { taskId, stepKey });
+  return transport.request("retry_issue_update_step", { taskId, stepKey });
 }
 
 /**
@@ -359,14 +366,14 @@ export function getTaskPrDetails(
   const payload = forceRefresh
     ? { projectId, prUrl, forceRefresh: true }
     : { projectId, prUrl };
-  return invoke("get_task_pr_details", payload);
+  return transport.request("get_task_pr_details", payload);
 }
 
 /**
  * @returns {Promise<import("./events.js").PrUpdatedEvent[]>}
  */
 export function getTrackedPrStatuses() {
-  return invoke("get_tracked_pr_statuses");
+  return transport.request("get_tracked_pr_statuses");
 }
 
 /**
@@ -376,19 +383,19 @@ export function getTrackedPrStatuses() {
  * @returns {Promise<string>}
  */
 export function getTaskPrDiff(taskId, baseRef = null, headRef = null) {
-  return invoke("get_task_pr_diff", { taskId, baseRef, headRef });
+  return transport.request("get_task_pr_diff", { taskId, baseRef, headRef });
 }
 
 /**
  * @returns {Promise<PrPollStatusPayload>}
  */
 export function getPrPollStatus() {
-  return invoke("get_pr_poll_status");
+  return transport.request("get_pr_poll_status");
 }
 
 /**
  * @returns {Promise<void>}
  */
 export function refreshTrackedPrs() {
-  return invoke("refresh_tracked_prs");
+  return transport.request("refresh_tracked_prs");
 }

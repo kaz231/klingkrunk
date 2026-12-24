@@ -1,5 +1,5 @@
 // @ts-check
-import { invoke } from "@tauri-apps/api/core";
+import { transport } from "../transport/index.js";
 
 /**
  * @typedef {Object} Persona
@@ -20,7 +20,7 @@ import { invoke } from "@tauri-apps/api/core";
  * @returns {Promise<Persona[]>}
  */
 export function listPersonas() {
-  return invoke("list_personas");
+  return transport.request("list_personas");
 }
 
 /**
@@ -28,7 +28,7 @@ export function listPersonas() {
  * @returns {Promise<Persona>}
  */
 export function createPersona(input) {
-  return invoke("create_persona", { input });
+  return transport.request("create_persona", { input });
 }
 
 /**
@@ -37,5 +37,5 @@ export function createPersona(input) {
  * @returns {Promise<Persona>}
  */
 export function updatePersona(id, input) {
-  return invoke("update_persona", { id, input });
+  return transport.request("update_persona", { id, input });
 }

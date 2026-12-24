@@ -919,9 +919,19 @@ describe("src/lib/api/ command wrappers", () => {
     },
   );
 
-  it("propagates invoke() rejections unmodified", async () => {
+  it("normalizes invoke() rejections into plain serializable TransportError objects", async () => {
     invokeMock.mockRejectedValueOnce("backend error");
-    await expect(tasksApi.listTasks()).rejects.toBe("backend error");
+    await expect(tasksApi.listTasks()).rejects.toEqual({
+      name: "TransportError",
+      kind: "command",
+      code: "command_failed",
+      message: "backend error",
+      source: "tauri",
+      target: "list_tasks",
+      rawCode: null,
+      details: null,
+      retryable: false,
+    });
   });
 
   it("isOrchestratorArchived detects archived status or archived_at timestamp", () => {
