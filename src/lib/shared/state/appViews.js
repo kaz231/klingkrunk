@@ -16,6 +16,12 @@ export const PROJECT_SUBVIEW = Object.freeze({
   WORKFLOWS: "workflows",
 });
 
+export const PROJECT_TAB_KIND = Object.freeze({
+  TERMINAL: "terminal",
+  ISSUE_SPEC: "issue_spec",
+  NEW_ISSUE_SPEC: "new_issue_spec",
+});
+
 export const DEFAULT_PROJECTS_BACK_LABEL = "Projects";
 const FALLBACK_PROJECT_BACK_LABEL = "Project";
 

@@ -7,7 +7,7 @@ import {
   expect,
   test,
 } from "./helpers/fixtures.js";
-import { SOFT_BREAK_SEQUENCE } from "../../src/lib/terminalKeys.js";
+import { SOFT_BREAK_SEQUENCE } from "../../src/lib/features/terminals/terminalKeys.js";
 
 test.describe("Tier 1 — F7 Embedded PTY Terminal & Tabs Core Flows", () => {
   test("T1.1 Spawn zsh terminal from TaskTabBar, render output, and send interactive input", async ({

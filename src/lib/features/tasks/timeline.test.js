@@ -1,0 +1,877 @@
+// @vitest-environment node
+import { describe, expect, it } from "vitest";
+import { CODING_AGENT } from "../../codingAgents.js";
+import {
+  buildResumeSessionLaunch,
+  buildWorktreeStep,
+  canResumeSession,
+  computeTotalWorkflowCost,
+  deriveTimelineModel,
+  formatReviewCommentCount,
+  formatReviewTypeLabel,
+  formatSkillsTooltip,
+  getResumeSessionMeta,
+  groupSlackNotificationsByParent,
+  groupActionFailureSubWorkflows,
+  groupFailureSubWorkflows,
+  isReviewableStep,
+  parseActionFailureStepConfig,
+  parseConflictStepConfig,
+  parseFailureStepConfig,
+  pickBoundaryTimestamp,
+  resolveStepAgent,
+  REVIEW_TYPE,
+} from "./timeline.js";
+
+describe("timeline", () => {
+  it("pickBoundaryTimestamp handles min, max, invalid dates, and empty arrays", () => {
+    expect(pickBoundaryTimestamp([], "started_at", "min")).toBeNull();
+    expect(pickBoundaryTimestamp(null, "started_at", "max")).toBeNull();
+
+    const steps = [
+      { started_at: "not-a-date" },
+      { started_at: "2026-11-28T10:05:00Z" },
+      { started_at: "2026-11-28T10:00:00Z" },
+      { started_at: null },
+    ];
+    expect(pickBoundaryTimestamp(steps, "started_at", "min")).toBe(
+      "2026-11-28T10:00:00Z",
+    );
+    expect(pickBoundaryTimestamp(steps, "started_at", "max")).toBe(
+      "2026-11-28T10:05:00Z",
+    );
+  });
+
+  it("computeTotalWorkflowCost ignores missing, negative, NaN, and Infinity values", () => {
+    expect(computeTotalWorkflowCost(null)).toBe(0);
+    expect(
+      computeTotalWorkflowCost({
+        a: { cost_usd: 0.12 },
+        b: { cost_usd: Number.NaN },
+        c: { cost_usd: Infinity },
+        d: { cost_usd: -1 },
+        e: null,
+        f: { cost_usd: 0.08 },
+      }),
+    ).toBeCloseTo(0.2);
+  });
+
+  it("buildWorktreeStep returns persisted step or synthetic fallback", () => {
+    const existing = { step_key: "worktree_created", title: "Custom" };
+    expect(buildWorktreeStep({ worktree_name: "wt" }, [existing])).toBe(
+      existing,
+    );
+
+    expect(
+      buildWorktreeStep(
+        {
+          worktree_name: "feat-1",
+          worktree_path: "/tmp/wt",
+          created_at: "2026-11-28T10:00:00Z",
+        },
+        [],
+      ),
+    ).toEqual({
+      step_key: "worktree_created",
+      title: "Worktree created",
+      status: "completed",
+      subtitle: "feat-1",
+      logs: "Created git worktree 'feat-1' at /tmp/wt\n",
+      started_at: "2026-11-28T10:00:00Z",
+      completed_at: "2026-11-28T10:00:00Z",
+      created_at: "2026-11-28T10:00:00Z",
+    });
+
+    expect(buildWorktreeStep(null, []).logs).toBe("");
+  });
+
+  it("groupSlackNotificationsByParent maps _notify steps to parent keys", () => {
+    expect(
+      groupSlackNotificationsByParent([
+        { step_key: "workflow_step_1", step_type: "script" },
+        { step_key: "workflow_step_1_notify", step_type: "slack_notification" },
+      ]),
+    ).toEqual({
+      workflow_step_1: {
+        step_key: "workflow_step_1_notify",
+        step_type: "slack_notification",
+      },
+    });
+  });
+
+  it("deriveTimelineModel computes workflow steps, legacy setup, completion boundaries, and archive visibility", () => {
+    const model = deriveTimelineModel({
+      task: { id: 1, worktree_name: "wt", worktree_path: "/tmp/wt" },
+      steps: [
+        {
+          step_key: "workflow_step_1",
+          step_type: "ai_agent",
+          status: "completed",
+          started_at: "2026-11-28T10:00:00Z",
+          completed_at: "2026-11-28T10:01:05Z",
+        },
+        {
+          step_key: "workflow_step_2",
+          step_type: "script",
+          status: "skipped",
+          started_at: "2026-11-28T10:01:05Z",
+          completed_at: "2026-11-28T10:01:05Z",
+        },
+        {
+          step_key: "workflow_step_1_notify",
+          step_type: "slack_notification",
+          status: "completed",
+        },
+      ],
+      telemetryByStep: { workflow_step_1: { cost_usd: 0.5 } },
+      prDetails: { state: "merged" },
+    });
+
+    expect(model.timelineSteps.map((s) => s.step_key)).toEqual([
+      "worktree_created",
+      "workflow_step_1",
+      "workflow_step_2",
+    ]);
+    expect(model.isWorkflowInProgress).toBe(false);
+    expect(model.isWorkflowFinished).toBe(true);
+    expect(model.workflowDuration).toBe("1m 5s");
+    expect(model.showFinalArchiveStep).toBe(true);
+    expect(model.totalWorkflowCost).toBe(0.5);
+
+    const legacy = deriveTimelineModel({
+      task: {
+        id: 2,
+        worktree_name: "wt2",
+        archived_at: "2026-11-28T11:00:00Z",
+      },
+      steps: [
+        {
+          step_key: "project_setup",
+          status: "in_progress",
+          started_at: "2026-11-28T10:00:00Z",
+        },
+      ],
+    });
+    expect(legacy.timelineSteps.map((s) => s.step_key)).toEqual([
+      "worktree_created",
+      "project_setup",
+    ]);
+    expect(legacy.isWorkflowInProgress).toBe(true);
+    expect(legacy.isWorkflowFinished).toBe(false);
+    expect(legacy.workflowCompletedAt).toBeNull();
+    expect(legacy.showFinalArchiveStep).toBe(true);
+  });
+
+  it("evaluates isReviewableStep, canResumeSession, and formatSkillsTooltip", () => {
+    expect(
+      isReviewableStep({
+        step_key: "workflow_step_1",
+        step_type: "ai_agent",
+        status: "completed",
+      }),
+    ).toBe(false);
+    expect(
+      isReviewableStep({
+        step_key: "review_501_step_1",
+        step_type: "ai_agent",
+        status: "completed",
+      }),
+    ).toBe(false);
+    expect(
+      isReviewableStep({
+        step_key: "manual_1_step_1",
+        step_type: "ai_agent",
+        status: "completed",
+      }),
+    ).toBe(false);
+    expect(
+      isReviewableStep({
+        step_key: "workflow_step_2",
+        step_type: "commit_push",
+        status: "completed",
+      }),
+    ).toBe(true);
+    expect(
+      isReviewableStep({
+        step_key: "review_501_step_2",
+        step_type: "commit_push",
+        status: "completed",
+      }),
+    ).toBe(true);
+    expect(
+      isReviewableStep({
+        step_key: "manual_1_step_2",
+        step_type: "commit_push",
+        status: "completed",
+      }),
+    ).toBe(true);
+    expect(
+      isReviewableStep({
+        step_key: "workflow_step_2",
+        step_type: "commit_push",
+        status: "failed",
+      }),
+    ).toBe(false);
+    expect(
+      isReviewableStep({
+        step_key: "workflow_step_2",
+        step_type: "create_pull_request",
+        status: "completed",
+      }),
+    ).toBe(false);
+    expect(
+      isReviewableStep({
+        step_key: "workflow_step_1",
+        step_type: "script",
+        status: "completed",
+      }),
+    ).toBe(false);
+    expect(
+      isReviewableStep({
+        step_key: "workflow_step_1",
+        step_type: "ai_agent",
+        status: "failed",
+      }),
+    ).toBe(false);
+
+    expect(
+      canResumeSession(
+        { status: "stopped" },
+        { claude_session_id: "sess-1" },
+        { isArchived: false, worktreePath: "/wt", hasResumeHandler: true },
+      ),
+    ).toBe(true);
+    expect(
+      canResumeSession(
+        { status: "completed" },
+        { claude_session_id: "   " },
+        { isArchived: false, worktreePath: "/wt", hasResumeHandler: true },
+      ),
+    ).toBe(false);
+    expect(
+      canResumeSession(
+        { status: "completed" },
+        { claude_session_id: "sess-1" },
+        { isArchived: true, worktreePath: "/wt", hasResumeHandler: true },
+      ),
+    ).toBe(false);
+
+    expect(formatSkillsTooltip([])).toBe("");
+    expect(
+      formatSkillsTooltip([
+        { name: "svelte", trigger: "invoked", failed: false },
+        { name: "rust", trigger: "auto", failed: true },
+      ]),
+    ).toBe("svelte (invoked)\nrust (auto, failed)");
+  });
+
+  it("groups review sub-workflow branches by parent PR step with duration, cost, and error isolation", () => {
+    const steps = [
+      {
+        step_key: "workflow_step_1",
+        step_type: "create_pull_request",
+        title: "Create PR",
+        status: "completed",
+        started_at: "2026-12-01T10:00:00Z",
+        completed_at: "2026-12-01T10:01:00Z",
+      },
+      {
+        step_key: "review_501_step_0",
+        step_type: "pr_review",
+        title: "PR Review · @alice",
+        status: "completed",
+        config_json: JSON.stringify({
+          parent_step_key: "workflow_step_1",
+          github_review_id: 501,
+          review_type: "request_changes",
+          reviewer_login: "alice",
+          review_body: "Fix edge case",
+          comments: [
+            {
+              id: 1,
+              author: "alice",
+              body: "Null check",
+              path: "a.js",
+              line: 10,
+            },
+          ],
+          comment_count: 2,
+          submitted_at: "2026-12-01T10:05:00Z",
+        }),
+      },
+      {
+        step_key: "review_501_step_1",
+        step_type: "ai_agent",
+        title: "Address review",
+        status: "completed",
+        started_at: "2026-12-01T10:05:05Z",
+        completed_at: "2026-12-01T10:06:05Z",
+      },
+      {
+        step_key: "review_502_step_0",
+        step_type: "pr_review",
+        title: "PR Review · @bob",
+        status: "completed",
+        config_json: JSON.stringify({
+          parent_step_key: "workflow_step_1",
+          github_review_id: 502,
+          review_type: "comments",
+          reviewer_login: "bob",
+          review_body: "Nit",
+          comments: [],
+          comment_count: 1,
+          submitted_at: "2026-12-01T10:07:00Z",
+        }),
+      },
+      {
+        step_key: "review_502_step_1",
+        step_type: "script",
+        title: "Run lint",
+        status: "failed",
+        started_at: "2026-12-01T10:07:02Z",
+        completed_at: "2026-12-01T10:07:12Z",
+      },
+    ];
+    const telemetryByStep = {
+      workflow_step_1: { cost_usd: 0.1 },
+      review_501_step_1: { cost_usd: 0.25 },
+      review_502_step_1: { cost_usd: 0.05 },
+    };
+
+    const model = deriveTimelineModel({ steps, telemetryByStep });
+    expect(model.hasReviewBranches).toBe(true);
+    expect(model.totalWorkflowCost).toBeCloseTo(0.4, 5);
+    const branches = model.reviewBranchesByParent.workflow_step_1;
+    expect(branches).toHaveLength(2);
+    expect(branches[0].reviewId).toBe(501);
+    expect(branches[0].hasFailed).toBe(false);
+    expect(branches[0].duration).toBe("1m");
+    expect(branches[0].totalCost).toBeCloseTo(0.25, 5);
+    expect(branches[1].reviewId).toBe(502);
+    expect(branches[1].hasFailed).toBe(true);
+    expect(branches[1].duration).toBe("10s");
+    expect(branches[1].totalCost).toBeCloseTo(0.05, 5);
+  });
+
+  it("formats review type labels and comment counts consistently", () => {
+    expect(formatReviewTypeLabel(REVIEW_TYPE.REQUEST_CHANGES)).toBe(
+      "request changes",
+    );
+    expect(formatReviewTypeLabel(REVIEW_TYPE.COMMENTS)).toBe("comments");
+    expect(formatReviewTypeLabel(null)).toBe("comments");
+
+    expect(formatReviewCommentCount(0)).toBe("0 comments");
+    expect(formatReviewCommentCount(1)).toBe("1 comment");
+    expect(formatReviewCommentCount(3)).toBe("3 comments");
+    expect(formatReviewCommentCount(null)).toBe("0 comments");
+  });
+
+  it("resolves step agent from config_json and builds resume session metadata/commands", () => {
+    expect(resolveStepAgent(null)).toBe(CODING_AGENT.CLAUDE);
+    expect(resolveStepAgent(undefined)).toBe(CODING_AGENT.CLAUDE);
+    expect(resolveStepAgent({})).toBe(CODING_AGENT.CLAUDE);
+    expect(resolveStepAgent({ config_json: null })).toBe(CODING_AGENT.CLAUDE);
+    expect(resolveStepAgent({ config_json: "" })).toBe(CODING_AGENT.CLAUDE);
+    expect(resolveStepAgent({ config_json: "{invalid json" })).toBe(
+      CODING_AGENT.CLAUDE,
+    );
+    expect(resolveStepAgent({ config_json: "[]" })).toBe(CODING_AGENT.CLAUDE);
+    expect(resolveStepAgent({ config_json: JSON.stringify({}) })).toBe(
+      CODING_AGENT.CLAUDE,
+    );
+    expect(
+      resolveStepAgent({ config_json: JSON.stringify({ agent: "local" }) }),
+    ).toBe(CODING_AGENT.CLAUDE);
+    expect(
+      resolveStepAgent({ config_json: JSON.stringify({ agent: 123 }) }),
+    ).toBe(CODING_AGENT.CLAUDE);
+    expect(
+      resolveStepAgent({ config_json: JSON.stringify({ agent: "claude" }) }),
+    ).toBe(CODING_AGENT.CLAUDE);
+    expect(
+      resolveStepAgent({
+        config_json: JSON.stringify({ agent: "antigravity" }),
+      }),
+    ).toBe(CODING_AGENT.ANTIGRAVITY);
+    expect(
+      resolveStepAgent({
+        config_json: JSON.stringify({ agent: " antigravity " }),
+      }),
+    ).toBe(CODING_AGENT.ANTIGRAVITY);
+    expect(
+      resolveStepAgent({
+        config_json: JSON.stringify({ agent: "codex" }),
+      }),
+    ).toBe(CODING_AGENT.CODEX);
+    expect(
+      resolveStepAgent({
+        config_json: JSON.stringify({ agent: " codex " }),
+      }),
+    ).toBe(CODING_AGENT.CODEX);
+
+    expect(getResumeSessionMeta(null, "sess-1")).toEqual({
+      agent: CODING_AGENT.CLAUDE,
+      label: "Claude Session",
+      tooltip: "Resume Claude Code session (sess-1)",
+    });
+    expect(
+      getResumeSessionMeta(
+        { config_json: JSON.stringify({ agent: "antigravity" }) },
+        "conv-9",
+      ),
+    ).toEqual({
+      agent: CODING_AGENT.ANTIGRAVITY,
+      label: "Antigravity Session",
+      tooltip: "Resume Antigravity session (conv-9)",
+    });
+    expect(
+      getResumeSessionMeta(
+        { config_json: JSON.stringify({ agent: "codex" }) },
+        "thr-7",
+      ),
+    ).toEqual({
+      agent: CODING_AGENT.CODEX,
+      label: "Codex Session",
+      tooltip: "Resume Codex session (thr-7)",
+    });
+
+    expect(buildResumeSessionLaunch(null, null)).toBeNull();
+    expect(
+      buildResumeSessionLaunch(
+        { config_json: JSON.stringify({ agent: "antigravity" }) },
+        { claude_session_id: "   " },
+      ),
+    ).toBeNull();
+    expect(
+      buildResumeSessionLaunch(
+        { config_json: JSON.stringify({ agent: "codex" }) },
+        { claude_session_id: "   " },
+      ),
+    ).toBeNull();
+    expect(
+      buildResumeSessionLaunch(
+        { config_json: JSON.stringify({ agent: "antigravity" }) },
+        { claude_session_id: "conv'123" },
+      ),
+    ).toEqual({
+      title: "Antigravity Session",
+      initialCommand: "agy --conversation 'conv'\\''123'",
+    });
+    expect(
+      buildResumeSessionLaunch(
+        { config_json: JSON.stringify({ agent: "codex" }) },
+        { claude_session_id: "thr'789" },
+      ),
+    ).toEqual({
+      title: "Codex Session",
+      initialCommand: "codex resume 'thr'\\''789'",
+    });
+    expect(
+      buildResumeSessionLaunch(null, { claude_session_id: "sess'456" }),
+    ).toEqual({
+      title: "Claude Session",
+      initialCommand: "claude --resume 'sess'\\''456'",
+    });
+  });
+
+  it("treats interrupted workflow and review branches as finished failure states and allows session resume", () => {
+    const steps = [
+      {
+        step_key: "workflow_step_1",
+        step_type: "ai_agent",
+        title: "Implement feature",
+        status: "interrupted",
+        started_at: "2026-12-01T10:00:00Z",
+        completed_at: "2026-12-01T10:02:00Z",
+      },
+      {
+        step_key: "workflow_step_2",
+        step_type: "script",
+        title: "Test",
+        status: "pending",
+      },
+      {
+        step_key: "review_601_step_0",
+        step_type: "pr_review",
+        title: "PR Review · @carol",
+        status: "completed",
+        config_json: JSON.stringify({
+          parent_step_key: "workflow_step_1",
+          github_review_id: 601,
+          review_type: "comments",
+          reviewer_login: "carol",
+          review_body: "Check edge case",
+          comments: [],
+          comment_count: 1,
+        }),
+      },
+      {
+        step_key: "review_601_step_1",
+        step_type: "script",
+        title: "Run checks",
+        status: "interrupted",
+        started_at: "2026-12-01T10:03:00Z",
+        completed_at: "2026-12-01T10:03:30Z",
+      },
+    ];
+
+    const model = deriveTimelineModel({ steps });
+    expect(model.hasWorkflowFailed).toBe(true);
+    expect(model.isWorkflowFinished).toBe(true);
+    expect(model.workflowDuration).toBe("2m");
+
+    const [branch] = model.reviewBranchesByParent.workflow_step_1;
+    expect(branch.hasFailed).toBe(true);
+    expect(branch.isFinished).toBe(true);
+    expect(branch.duration).toBe("30s");
+
+    expect(
+      canResumeSession(
+        steps[0],
+        { claude_session_id: "sess-interrupted-1" },
+        {
+          isArchived: false,
+          worktreePath: "/tmp/wt",
+          hasResumeHandler: true,
+        },
+      ),
+    ).toBe(true);
+  });
+
+  it("groups failure sub-workflow steps by parent step key and computes try count and cost", () => {
+    const steps = [
+      {
+        step_key: "workflow_step_1",
+        step_type: "script",
+        title: "Run tests",
+        status: "completed",
+      },
+      {
+        step_key: "failure_workflow_step_1_step_0",
+        step_type: "failure_sub_workflow",
+        title: "Failure Sub-Workflow",
+        status: "completed",
+        started_at: "2026-12-01T10:01:00Z",
+        completed_at: "2026-12-01T10:01:01Z",
+        config_json: JSON.stringify({
+          parent_step_key: "workflow_step_1",
+          try_count: 2,
+          retry_limit: 3,
+          script_output: "Error: assertion failed",
+        }),
+      },
+      {
+        step_key: "failure_workflow_step_1_step_1",
+        step_type: "ai_agent",
+        title: "Fix tests",
+        status: "completed",
+        started_at: "2026-12-01T10:01:02Z",
+        completed_at: "2026-12-01T10:01:32Z",
+      },
+      {
+        step_key: "failure_workflow_step_1_step_2",
+        step_type: "commit_push",
+        title: "Commit fix",
+        status: "completed",
+        started_at: "2026-12-01T10:01:33Z",
+        completed_at: "2026-12-01T10:01:35Z",
+      },
+    ];
+
+    expect(parseFailureStepConfig(steps[1])).toEqual({
+      parent_step_key: "workflow_step_1",
+      try_count: 2,
+      retry_limit: 3,
+      script_output: "Error: assertion failed",
+    });
+
+    const byParent = groupFailureSubWorkflows(steps, {
+      failure_workflow_step_1_step_1: { cost_usd: 0.045 },
+    });
+    const branch = byParent.workflow_step_1;
+    expect(branch).toBeTruthy();
+    expect(branch.tryCount).toBe(2);
+    expect(branch.retryLimit).toBe(3);
+    expect(branch.totalCost).toBeCloseTo(0.045);
+    expect(branch.duration).toBe("33s");
+    expect(branch.steps.map((s) => s.step_key)).toEqual([
+      "failure_workflow_step_1_step_1",
+      "failure_workflow_step_1_step_2",
+    ]);
+
+    const model = deriveTimelineModel({
+      steps,
+      telemetryByStep: { failure_workflow_step_1_step_1: { cost_usd: 0.045 } },
+    });
+    expect(model.failureBranchesByParent.workflow_step_1).toBeTruthy();
+    expect(model.workflowScriptSteps).toHaveLength(1);
+    expect(isReviewableStep(steps[3])).toBe(true);
+  });
+
+  it("derives in_progress, failed, and pending-empty states accurately in groupFailureSubWorkflows", () => {
+    const pendingEmpty = groupFailureSubWorkflows([
+      {
+        step_key: "failure_workflow_step_1_step_0",
+        step_type: "failure_sub_workflow",
+        title: "Failure Sub-Workflow",
+        status: "pending",
+        config_json: JSON.stringify({
+          parent_step_key: "workflow_step_1",
+          try_count: 1,
+          retry_limit: 3,
+          script_output: "",
+        }),
+      },
+    ]);
+    expect(pendingEmpty.workflow_step_1.isFinished).toBe(false);
+    expect(pendingEmpty.workflow_step_1.isInProgress).toBe(false);
+    expect(pendingEmpty.workflow_step_1.hasFailed).toBe(false);
+
+    const running = groupFailureSubWorkflows([
+      {
+        step_key: "failure_workflow_step_1_step_0",
+        step_type: "failure_sub_workflow",
+        title: "Failure Sub-Workflow",
+        status: "in_progress",
+        config_json: JSON.stringify({
+          parent_step_key: "workflow_step_1",
+          try_count: 1,
+          retry_limit: 3,
+          script_output: "err",
+        }),
+      },
+      {
+        step_key: "failure_workflow_step_1_step_1",
+        step_type: "ai_agent",
+        title: "Fix",
+        status: "in_progress",
+      },
+    ]);
+    expect(running.workflow_step_1.isInProgress).toBe(true);
+    expect(running.workflow_step_1.isFinished).toBe(false);
+
+    const failed = groupFailureSubWorkflows([
+      {
+        step_key: "failure_workflow_step_1_step_0",
+        step_type: "failure_sub_workflow",
+        title: "Failure Sub-Workflow",
+        status: "failed",
+        config_json: JSON.stringify({
+          parent_step_key: "workflow_step_1",
+          try_count: 2,
+          retry_limit: 3,
+          script_output: "err",
+        }),
+      },
+      {
+        step_key: "failure_workflow_step_1_step_1",
+        step_type: "ai_agent",
+        title: "Fix",
+        status: "failed",
+      },
+    ]);
+    expect(failed.workflow_step_1.hasFailed).toBe(true);
+    expect(failed.workflow_step_1.isFinished).toBe(true);
+  });
+
+  it("keeps standalone issue_update steps in main workflowScriptSteps while grouping sidekick issue_update attachments", () => {
+    const steps = [
+      {
+        step_key: "workflow_step_1",
+        step_type: "script",
+        title: "Build",
+        status: "completed",
+      },
+      {
+        step_key: "workflow_step_1_issue_update",
+        step_type: "issue_update",
+        title: "Issue → In Progress",
+        status: "completed",
+        config_json: JSON.stringify({
+          status: "In Progress",
+          parent_step_key: "workflow_step_1",
+        }),
+      },
+      {
+        step_key: "workflow_step_2",
+        step_type: "issue_update",
+        title: "Move to Done",
+        status: "failed",
+        subtitle: "Jira 503",
+        config_json: JSON.stringify({
+          status: "Done",
+          parent_step_key: "",
+        }),
+      },
+    ];
+
+    const model = deriveTimelineModel({ steps });
+    expect(model.workflowScriptSteps.map((s) => s.step_key)).toEqual([
+      "workflow_step_1",
+      "workflow_step_2",
+    ]);
+    expect(Object.keys(model.issueUpdateByParent)).toEqual(["workflow_step_1"]);
+    expect(model.issueUpdateByParent.workflow_step_1.step_key).toBe(
+      "workflow_step_1_issue_update",
+    );
+    expect(model.hasWorkflowFailed).toBe(true);
+  });
+
+  it("groups conflict sub-workflow runs under parent PR steps, parses conflict config, and exposes mergeability check state", () => {
+    const steps = [
+      {
+        step_key: "workflow_step_1",
+        step_type: "create_pull_request",
+        title: "Create PR",
+        status: "completed",
+      },
+      {
+        step_key: "conflict_1_step_0",
+        step_type: "pr_conflict",
+        title: "Merge Conflict · abc1234",
+        status: "completed",
+        config_json: JSON.stringify({
+          parent_step_key: "workflow_step_1",
+          conflict_run_id: 1,
+          head_sha: "abc1234def5678",
+          base_branch: "main",
+          head_branch: "feat/conflict",
+          pr_url: "https://github.com/acme/app/pull/15",
+          pr_number: 15,
+          pr_title: "Add feature",
+          pr_body: "Body",
+          detected_at: "2026-12-01T10:05:00Z",
+        }),
+      },
+      {
+        step_key: "conflict_1_step_1",
+        step_type: "ai_agent",
+        title: "Resolve Conflicts",
+        status: "completed",
+        started_at: "2026-12-01T10:05:05Z",
+        completed_at: "2026-12-01T10:06:05Z",
+      },
+      {
+        step_key: "conflict_1_step_2",
+        step_type: "mergeability_check",
+        title: "Check Mergeability",
+        status: "failed",
+        started_at: "2026-12-01T10:06:06Z",
+        completed_at: "2026-12-01T10:06:10Z",
+      },
+    ];
+
+    expect(parseConflictStepConfig(steps[1])).toMatchObject({
+      parent_step_key: "workflow_step_1",
+      conflict_run_id: 1,
+      head_sha: "abc1234def5678",
+      base_branch: "main",
+      pr_number: 15,
+    });
+    expect(isReviewableStep(steps[2])).toBe(false);
+    expect(isReviewableStep(steps[3])).toBe(false);
+    expect(
+      isReviewableStep({
+        step_key: "conflict_1_step_3",
+        step_type: "commit_push",
+        status: "completed",
+      }),
+    ).toBe(true);
+
+    const model = deriveTimelineModel({
+      steps,
+      telemetryByStep: {
+        conflict_1_step_1: { cost_usd: 0.25 },
+      },
+    });
+    expect(model.executionSteps).toHaveLength(1);
+    const [branch] = model.conflictBranchesByParent.workflow_step_1;
+    expect(branch).toBeTruthy();
+    expect(branch.conflictRunId).toBe(1);
+    expect(branch.steps.map((s) => s.step_key)).toEqual([
+      "conflict_1_step_1",
+      "conflict_1_step_2",
+    ]);
+    expect(branch.hasFailed).toBe(true);
+    expect(branch.isFinished).toBe(true);
+    expect(branch.totalCost).toBeCloseTo(0.25);
+    expect(branch.duration).toBe("1m 5s");
+  });
+
+  it("groups action failure sub-workflow steps by parent step key and parses failure metadata", () => {
+    const steps = [
+      {
+        step_key: "workflow_step_1",
+        step_type: "create_pull_request",
+        title: "Create PR",
+        status: "completed",
+      },
+      {
+        step_key: "action_failure_1_step_0",
+        step_type: "pr_action_failure",
+        title: "CI Failed",
+        status: "completed",
+        config_json: JSON.stringify({
+          parent_step_key: "workflow_step_1",
+          action_failure_run_id: 1,
+          github_run_id: 9012,
+          workflow: "CI",
+          workflow_path: ".github/workflows/ci.yml",
+          status: "failed",
+          step: "Run tests",
+          logs: "FAIL src/app.test.js",
+          completed_at: "2026-12-15T10:00:00Z",
+        }),
+      },
+      {
+        step_key: "action_failure_1_step_1",
+        step_type: "ai_agent",
+        title: "Fix CI",
+        status: "completed",
+        started_at: "2026-12-15T10:00:05Z",
+        completed_at: "2026-12-15T10:00:35Z",
+      },
+      {
+        step_key: "action_failure_1_step_2",
+        step_type: "commit_push",
+        title: "Push Fix",
+        status: "in_progress",
+        started_at: "2026-12-15T10:00:36Z",
+      },
+    ];
+
+    expect(parseActionFailureStepConfig(steps[1])).toMatchObject({
+      parent_step_key: "workflow_step_1",
+      github_run_id: 9012,
+      workflow: "CI",
+      status: "failed",
+      step: "Run tests",
+    });
+    expect(isReviewableStep(steps[2])).toBe(false);
+    expect(isReviewableStep(steps[3])).toBe(false);
+    expect(
+      isReviewableStep({
+        ...steps[3],
+        status: "completed",
+      }),
+    ).toBe(true);
+
+    const byParent = groupActionFailureSubWorkflows(steps, {
+      action_failure_1_step_1: { cost_usd: 0.12 },
+    });
+    const [branch] = byParent.workflow_step_1;
+    expect(branch.actionFailureRunId).toBe(1);
+    expect(branch.isInProgress).toBe(true);
+    expect(branch.totalCost).toBeCloseTo(0.12);
+    expect(branch.steps.map((s) => s.step_key)).toEqual([
+      "action_failure_1_step_1",
+      "action_failure_1_step_2",
+    ]);
+
+    const model = deriveTimelineModel({
+      steps,
+      telemetryByStep: { action_failure_1_step_1: { cost_usd: 0.12 } },
+    });
+    expect(model.actionFailureBranchesByParent.workflow_step_1).toHaveLength(1);
+  });
+});

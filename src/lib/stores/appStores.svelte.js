@@ -3,11 +3,14 @@ import { createApprovalsStore } from "./approvalsStore.svelte.js";
 import { createConnectorsStore } from "./connectorsStore.svelte.js";
 import { createIssueSpecsStore } from "./issueSpecsStore.svelte.js";
 import { createLocalIpcApprovalsStore } from "./localIpcApprovalsStore.svelte.js";
-import { createOrchestratorsStore } from "./orchestratorsStore.svelte.js";
+import { createOrchestratorsStore } from "$lib/features/orchestrators";
 import { createPersonasStore } from "./personasStore.svelte.js";
-import { createProjectsStore } from "./projectsStore.svelte.js";
-import { createTasksStore } from "./tasksStore.svelte.js";
-import { createTerminalsStore } from "./terminalsStore.svelte.js";
+import {
+  createProjectsStore,
+  resolveIssueCreatedRedirectTabId,
+} from "$lib/features/projects";
+import { createTasksStore } from "$lib/features/tasks";
+import { createTerminalsStore } from "$lib/features/terminals";
 
 /**
  * Create and wire the root application stores and return them along with an `init` lifecycle helper.
@@ -37,6 +40,7 @@ export function createAppStores({
   const terminalsStore = createTerminalsStore({
     getProjectById: (projectId) =>
       projectsStore.projects.find((p) => p.id === projectId) ?? null,
+    resolveIssueCreatedRedirectTabId,
     onIssueCreated,
     onIssueUpdated,
   });

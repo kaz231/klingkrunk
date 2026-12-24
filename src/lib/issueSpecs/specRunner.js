@@ -1,7 +1,7 @@
 // @ts-check
 import * as connectorsApi from "../api/connectors.js";
 import * as issueSpecsApi from "../api/issueSpecs.js";
-import { detectProjectGithubRepo } from "../api/projects.js";
+import { detectProjectGithubRepo } from "$lib/features/projects";
 import { createSpecTabDraftState } from "../issueSpecDrafts.js";
 import {
   GithubIssue,

@@ -1,6 +1,6 @@
 <script>
   import { untrack } from "svelte";
-  import { readProjectFile } from "../api/projects.js";
+  import { readProjectFile } from "$lib/features/projects";
   import { normalizeFileLineRange } from "$lib/shared/utils/markdownFileLinks.js";
   import { highlightCode } from "$lib/shared/utils/syntaxHighlight.js";
   import {

@@ -5,7 +5,7 @@
     computeProgressPercent,
     formatBytes,
   } from "$lib/shared/utils/format.js";
-  import { PR_POLL_STATUS } from "./prStatus.js";
+  import { PR_POLL_STATUS } from "$lib/features/tasks";
 
   let {
     prPollStatus = {

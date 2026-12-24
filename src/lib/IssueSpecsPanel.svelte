@@ -11,7 +11,7 @@
   import {
     detectCodingAgents,
     listCodingAgentModels,
-  } from "./api/workflows.js";
+  } from "$lib/features/workflows";
   import { APP_VIEW } from "./shared/state/appViews.js";
   import { loadDynamicAgentModels } from "./codingAgents.js";
   import { isConnectorConnected } from "./connectors.js";

@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/svelte";
 import { tick } from "svelte";
 import StatusFooter from "./StatusFooter.svelte";
-import { PR_POLL_STATUS } from "./prStatus.js";
+import { PR_POLL_STATUS } from "$lib/features/tasks";
 
 describe("StatusFooter", () => {
   afterEach(() => {

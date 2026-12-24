@@ -17,9 +17,13 @@ vi.mock("../api/issueSpecs.js", () => ({
   listAtlassianIssueTypes: (...args) => mockListAtlassianIssueTypes(...args),
 }));
 
-vi.mock("../api/projects.js", () => ({
-  detectProjectGithubRepo: (...args) => mockDetectProjectGithubRepo(...args),
-}));
+vi.mock("$lib/features/projects", async (importOriginal) => {
+  const actual = await importOriginal();
+  return {
+    ...actual,
+    detectProjectGithubRepo: (...args) => mockDetectProjectGithubRepo(...args),
+  };
+});
 
 const jiraProject = {
   id: 1,

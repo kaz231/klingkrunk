@@ -6,7 +6,7 @@ import {
   screen,
   waitFor,
 } from "@testing-library/svelte";
-import { createTerminalsStore } from "../stores/terminalsStore.svelte.js";
+import { createTerminalsStore } from "$lib/features/terminals";
 import IssueSpecRunner from "./IssueSpecRunner.svelte";
 
 const mockGenerateIssueDraft = vi.fn();
@@ -36,7 +36,7 @@ vi.mock("../api/issueSpecs.js", () => ({
   updateGithubIssueContent: (...args) => mockUpdateGithubIssueContent(...args),
 }));
 
-vi.mock("../api/projects.js", () => ({
+vi.mock("$lib/features/projects", () => ({
   detectProjectGithubRepo: vi.fn(),
   readProjectFile: (...args) => mockReadProjectFile(...args),
 }));

@@ -8,9 +8,13 @@ const apiMocks = vi.hoisted(() => ({
   getGithubIssue: vi.fn(),
 }));
 
-vi.mock("./api/projects.js", () => ({
-  listProjectGithubRepos: apiMocks.listProjectGithubRepos,
-}));
+vi.mock("$lib/features/projects", async (importOriginal) => {
+  const actual = await importOriginal();
+  return {
+    ...actual,
+    listProjectGithubRepos: apiMocks.listProjectGithubRepos,
+  };
+});
 
 vi.mock("./api/connectors.js", () => ({
   searchGithubIssues: apiMocks.searchGithubIssues,
