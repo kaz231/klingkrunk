@@ -1,9 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const { invokeMock, listenMock, openMock } = vi.hoisted(() => ({
+const { invokeMock, listenMock } = vi.hoisted(() => ({
   invokeMock: vi.fn(),
   listenMock: vi.fn(),
-  openMock: vi.fn(),
 }));
 
 vi.mock("@tauri-apps/api/core", () => ({
@@ -14,10 +13,6 @@ vi.mock("@tauri-apps/api/event", () => ({
   listen: listenMock,
 }));
 
-vi.mock("@tauri-apps/plugin-dialog", () => ({
-  open: openMock,
-}));
-
 import * as apiIndex from "./index.js";
 import * as projectsApi from "./projects.js";
 import * as tasksApi from "./tasks.js";
@@ -25,9 +20,6 @@ import * as workflowsApi from "./workflows.js";
 import * as connectorsApi from "./connectors.js";
 import * as llmApi from "./llm.js";
 import * as terminalApi from "./terminal.js";
-import * as notificationsApi from "./notifications.js";
-import * as osApi from "./os.js";
-import * as systemApi from "./system.js";
 import * as eventsApi from "./events.js";
 import * as issueSpecsApi from "./issueSpecs.js";
 import * as personasApi from "./personas.js";
@@ -37,7 +29,6 @@ import * as orchestratorsApi from "./orchestrators.js";
 beforeEach(() => {
   invokeMock.mockReset();
   listenMock.mockReset();
-  openMock.mockReset();
 });
 
 afterEach(() => {
@@ -703,78 +694,6 @@ describe("src/lib/api/ command wrappers", () => {
       { id: "t-1" },
     ],
 
-    // notifications.js (5 commands)
-    [
-      "getPrReadyNotificationsEnabled",
-      () => notificationsApi.getPrReadyNotificationsEnabled(),
-      "get_pr_ready_notifications_enabled",
-      undefined,
-    ],
-    [
-      "setPrReadyNotificationsEnabled",
-      () => notificationsApi.setPrReadyNotificationsEnabled(false),
-      "set_pr_ready_notifications_enabled",
-      { enabled: false },
-    ],
-    [
-      "getPrMergedNotificationsEnabled",
-      () => notificationsApi.getPrMergedNotificationsEnabled(),
-      "get_pr_merged_notifications_enabled",
-      undefined,
-    ],
-    [
-      "setPrMergedNotificationsEnabled",
-      () => notificationsApi.setPrMergedNotificationsEnabled(true),
-      "set_pr_merged_notifications_enabled",
-      { enabled: true },
-    ],
-    [
-      "sendTestNotification",
-      () => notificationsApi.sendTestNotification(),
-      "send_test_notification",
-      undefined,
-    ],
-
-    // os.js (4 commands)
-    [
-      "getPreventSystemSleepEnabled",
-      () => osApi.getPreventSystemSleepEnabled(),
-      "get_prevent_system_sleep_enabled",
-      undefined,
-    ],
-    [
-      "setPreventSystemSleepEnabled",
-      () => osApi.setPreventSystemSleepEnabled(true),
-      "set_prevent_system_sleep_enabled",
-      { enabled: true },
-    ],
-    [
-      "getPreventDisplaySleepEnabled",
-      () => osApi.getPreventDisplaySleepEnabled(),
-      "get_prevent_display_sleep_enabled",
-      undefined,
-    ],
-    [
-      "setPreventDisplaySleepEnabled",
-      () => osApi.setPreventDisplaySleepEnabled(false),
-      "set_prevent_display_sleep_enabled",
-      { enabled: false },
-    ],
-
-    // system.js (2 commands)
-    [
-      "isVscodeAvailable",
-      () => systemApi.isVscodeAvailable(),
-      "is_vscode_available",
-      undefined,
-    ],
-    [
-      "openExternalUrl",
-      () => systemApi.openExternalUrl("https://example.com"),
-      "open_external_url",
-      { url: "https://example.com" },
-    ],
-
     // personas.js (3 commands)
     [
       "listPersonas",
@@ -1039,37 +958,7 @@ describe("src/lib/api/ command wrappers", () => {
     });
   });
 
-  it("openDirectoryDialog wraps plugin-dialog open() and normalizes non-string/empty results to null", async () => {
-    openMock.mockResolvedValueOnce("/Users/dev/project");
-    await expect(
-      systemApi.openDirectoryDialog({ title: "Select Project Folder" }),
-    ).resolves.toBe("/Users/dev/project");
-    expect(openMock).toHaveBeenCalledWith({
-      directory: true,
-      multiple: false,
-      title: "Select Project Folder",
-    });
-
-    openMock.mockResolvedValueOnce(null);
-    await expect(systemApi.openDirectoryDialog()).resolves.toBeNull();
-    expect(openMock).toHaveBeenLastCalledWith({
-      directory: true,
-      multiple: false,
-    });
-
-    openMock.mockResolvedValueOnce("");
-    await expect(systemApi.openDirectoryDialog()).resolves.toBeNull();
-
-    openMock.mockResolvedValueOnce(["/a", "/b"]);
-    await expect(systemApi.openDirectoryDialog()).resolves.toBeNull();
-
-    openMock.mockRejectedValueOnce(new Error("dialog cancelled abnormally"));
-    await expect(systemApi.openDirectoryDialog()).rejects.toThrow(
-      "dialog cancelled abnormally",
-    );
-  });
-
-  it("index.js re-exports every runtime function from all 13 api modules identically", () => {
+  it("index.js re-exports every runtime function from all 11 api modules identically", () => {
     const modules = [
       projectsApi,
       tasksApi,
@@ -1077,9 +966,6 @@ describe("src/lib/api/ command wrappers", () => {
       connectorsApi,
       llmApi,
       terminalApi,
-      notificationsApi,
-      osApi,
-      systemApi,
       eventsApi,
       issueSpecsApi,
       personasApi,

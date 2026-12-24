@@ -1,0 +1,63 @@
+import { describe, expect, it, vi } from "vitest";
+
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: vi.fn(),
+}));
+
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: vi.fn(),
+}));
+
+vi.mock("@tauri-apps/plugin-dialog", () => ({
+  open: vi.fn(),
+}));
+
+import { createDesktopCapabilities } from "./capabilities.js";
+import {
+  openProjectFileInVscode,
+  openProjectFolder,
+  openProjectInVscode,
+  revealProjectFileInFinder,
+} from "../api/projects.js";
+import {
+  isVscodeAvailable,
+  openDirectoryDialog,
+  openExternalUrl,
+} from "./system.js";
+
+describe("desktop/capabilities.js", () => {
+  it("groups desktop capabilities into frozen domain namespaces", () => {
+    const caps = createDesktopCapabilities();
+
+    expect(Object.isFrozen(caps)).toBe(true);
+    expect(Object.keys(caps).sort()).toEqual([
+      "browser",
+      "dialogs",
+      "fileManager",
+      "vscode",
+    ]);
+
+    expect(Object.isFrozen(caps.vscode)).toBe(true);
+    expect(caps.vscode).toEqual({
+      isAvailable: isVscodeAvailable,
+      openFile: openProjectFileInVscode,
+      openDirectory: openProjectInVscode,
+    });
+
+    expect(Object.isFrozen(caps.fileManager)).toBe(true);
+    expect(caps.fileManager).toEqual({
+      openDirectory: openProjectFolder,
+      revealFile: revealProjectFileInFinder,
+    });
+
+    expect(Object.isFrozen(caps.dialogs)).toBe(true);
+    expect(caps.dialogs).toEqual({
+      openDirectory: openDirectoryDialog,
+    });
+
+    expect(Object.isFrozen(caps.browser)).toBe(true);
+    expect(caps.browser).toEqual({
+      openUrl: openExternalUrl,
+    });
+  });
+});

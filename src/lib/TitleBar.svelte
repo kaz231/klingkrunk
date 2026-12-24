@@ -10,13 +10,7 @@
   } from "$lib/ui";
   import logoUrl from "../../resources/logo.jpeg";
   import PendingSpecTasksMenu from "./PendingSpecTasksMenu.svelte";
-  import { isMacPlatform } from "./platform.js";
   import { filterProjects, stepSearchResultIndex } from "./projectSearch.js";
-  import {
-    getShortcutLabel,
-    listenShortcut,
-    SHORTCUT_ID,
-  } from "./shortcuts.js";
   import { getTitleBarPlatform } from "./titleBarHelpers.js";
 
   let {
@@ -24,7 +18,8 @@
     pendingSpecTasks = [],
     canGoBack = false,
     canGoForward = false,
-    isMac = isMacPlatform(),
+    isMac = false,
+    searchShortcutLabel = "",
     onBack,
     onForward,
     onSelectProject,
@@ -40,9 +35,6 @@
   let searchContainerEl = $state(null);
   let searchInputEl = $state(null);
 
-  let shortcutLabel = $derived(
-    getShortcutLabel(SHORTCUT_ID.PROJECT_SEARCH, isMac),
-  );
   let filteredProjects = $derived(filterProjects(projects, query));
   let activeProject = $derived(
     dropdownOpen && activeIndex >= 0 && activeIndex < filteredProjects.length
@@ -67,17 +59,11 @@
     }
   });
 
-  $effect(() =>
-    listenShortcut(
-      SHORTCUT_ID.PROJECT_SEARCH,
-      () => {
-        dropdownOpen = true;
-        searchInputEl?.focus();
-        searchInputEl?.select();
-      },
-      { isMac },
-    ),
-  );
+  export function focusProjectSearch() {
+    dropdownOpen = true;
+    searchInputEl?.focus();
+    searchInputEl?.select();
+  }
 
   $effect(() => {
     if (!dropdownOpen) return;
@@ -268,13 +254,13 @@
           >
             <CloseIcon class="size-ui-3-5" />
           </Button>
-        {:else}
+        {:else if searchShortcutLabel}
           <kbd
             aria-hidden="true"
             data-testid="project-search-shortcut"
             class="pointer-events-none absolute right-ui-1-5 rounded-ui-sm border border-border-default bg-surface-elevated/80 px-ui-1-5 py-0.5 font-ui-mono text-2xs text-text-muted"
           >
-            {shortcutLabel}
+            {searchShortcutLabel}
           </kbd>
         {/if}
       </div>

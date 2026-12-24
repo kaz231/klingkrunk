@@ -20,6 +20,8 @@ import { createTerminalsStore } from "./terminalsStore.svelte.js";
  * @param {(payload: import("../api/events.js").GithubCredentialsExpiredEvent) => void} [deps.onGithubCredentialsExpired]
  * @param {(sidebar: { type: string, stepKey?: string }) => void} deps.onOpenSidebar
  * @param {() => void} deps.onCloseSidebar
+ * @param {(options?: import("../desktop/system.js").OpenDirectoryDialogOptions) => Promise<string | null>} [deps.openDirectoryDialog]
+ * @param {(path: string) => Promise<void>} [deps.openProjectFolder]
  */
 export function createAppStores({
   router,
@@ -29,6 +31,8 @@ export function createAppStores({
   onGithubCredentialsExpired,
   onOpenSidebar,
   onCloseSidebar,
+  openDirectoryDialog,
+  openProjectFolder,
 }) {
   const terminalsStore = createTerminalsStore({
     getProjectById: (projectId) =>
@@ -55,6 +59,8 @@ export function createAppStores({
       tasksStore.syncProjectName(project);
       issueSpecsStore.syncProjectName(project);
     },
+    openDirectoryDialog,
+    openProjectFolder,
   });
   const connectorsStore = createConnectorsStore({
     onProjectsRefresh: () => projectsStore.loadProjects(),

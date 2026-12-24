@@ -1620,4 +1620,55 @@ describe("App.svelte performance & timer guards", () => {
       within(secondDrawer).queryByRole("link", { name: /Open/ }),
     ).toBeNull();
   });
+
+  it("mounts global desktop shortcut and external link listeners once and cleans them up on unmount", async () => {
+    const task = makeTask({
+      id: 1,
+      issue_url: "https://github.com/org/repo/pull/101",
+    });
+    setupDefaultInvoke({ tasks: [task] });
+
+    const { unmount } = render(App);
+
+    const searchInput = await screen.findByTestId("project-search-input");
+    const shortcutHint = screen.getByTestId("project-search-shortcut");
+    const shortcutKey =
+      shortcutHint.textContent?.trim() === "⌘K"
+        ? { key: "k", metaKey: true }
+        : { key: "k", ctrlKey: true };
+
+    await fireEvent.keyDown(window, shortcutKey);
+    expect(document.activeElement).toBe(searchInput);
+
+    const issueLink = await screen.findByRole("link", {
+      name: /SF-101/,
+    });
+    await fireEvent.click(issueLink);
+    expect(invokeMock).toHaveBeenCalledWith("open_external_url", {
+      url: "https://github.com/org/repo/pull/101",
+    });
+
+    unmount();
+
+    const invokeCountBeforeUnmountCheck = invokeMock.mock.calls.length;
+    const orphanLink = document.createElement("a");
+    orphanLink.setAttribute("href", "https://example.com/after-unmount");
+    document.body.appendChild(orphanLink);
+    const clickAfterUnmount = new MouseEvent("click", {
+      bubbles: true,
+      cancelable: true,
+      button: 0,
+    });
+    orphanLink.dispatchEvent(clickAfterUnmount);
+    expect(clickAfterUnmount.defaultPrevented).toBe(false);
+    expect(invokeMock.mock.calls.length).toBe(invokeCountBeforeUnmountCheck);
+    orphanLink.remove();
+
+    const keyAfterUnmount = new KeyboardEvent("keydown", {
+      ...shortcutKey,
+      cancelable: true,
+    });
+    window.dispatchEvent(keyAfterUnmount);
+    expect(keyAfterUnmount.defaultPrevented).toBe(false);
+  });
 });

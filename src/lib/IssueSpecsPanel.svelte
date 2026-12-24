@@ -38,6 +38,9 @@
     onDeleteSpec,
     onOpenSettings,
     onIssueCreated,
+    checkVscodeAvailable = undefined,
+    openFileInVscode = undefined,
+    revealFileInFinder = undefined,
   } = $props();
 
   const router =
@@ -253,6 +256,9 @@
         {atlassianConnected}
         {atlassianHasWriteScope}
         {githubConnected}
+        {checkVscodeAvailable}
+        {openFileInVscode}
+        {revealFileInFinder}
         onEdit={() =>
           navigateIssueSpecs({
             specId: selectedSpec.id,

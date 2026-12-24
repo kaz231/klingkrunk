@@ -53,7 +53,7 @@ vi.mock("./api/llm.js", () => ({
   clearLlmUsageLogs: apiMocks.clearLlmUsageLogs,
 }));
 
-vi.mock("./api/notifications.js", () => ({
+vi.mock("./desktop/notifications.js", () => ({
   getPrReadyNotificationsEnabled: apiMocks.getPrReadyNotificationsEnabled,
   setPrReadyNotificationsEnabled: apiMocks.setPrReadyNotificationsEnabled,
   getPrMergedNotificationsEnabled: apiMocks.getPrMergedNotificationsEnabled,
@@ -61,7 +61,7 @@ vi.mock("./api/notifications.js", () => ({
   sendTestNotification: apiMocks.sendTestNotification,
 }));
 
-vi.mock("./api/os.js", () => ({
+vi.mock("./desktop/os.js", () => ({
   getPreventSystemSleepEnabled: apiMocks.getPreventSystemSleepEnabled,
   setPreventSystemSleepEnabled: apiMocks.setPreventSystemSleepEnabled,
   getPreventDisplaySleepEnabled: apiMocks.getPreventDisplaySleepEnabled,

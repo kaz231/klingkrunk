@@ -1,6 +1,12 @@
 <script>
   import { onMount } from "svelte";
-  import { openExternalUrl } from "./lib/api/system.js";
+  import {
+    createDesktopCapabilities,
+    getShortcutLabel,
+    isMacPlatform,
+    mountDesktopListeners,
+    SHORTCUT_ID,
+  } from "./lib/desktop/index.js";
   import { prepareOrchestratorStartPayload } from "./lib/projectPageHelpers.js";
   import {
     APP_VIEW,
@@ -69,6 +75,14 @@
   let prCodeReviewOpen = $state(false);
   let toast = $state(null);
   let toastSeq = 0;
+  let titleBarRef = $state(null);
+
+  const desktop = createDesktopCapabilities();
+  const isMac = isMacPlatform();
+  const projectSearchShortcutLabel = getShortcutLabel(
+    SHORTCUT_ID.PROJECT_SEARCH,
+    isMac,
+  );
 
   /**
    * @param {import("./lib/appViews.js").ProjectNavState} navState
@@ -268,6 +282,8 @@
     onCloseSidebar: () => {
       rightSidebar = null;
     },
+    openDirectoryDialog: desktop.dialogs.openDirectory,
+    openProjectFolder: desktop.fileManager.openDirectory,
   });
   setTerminalsContext(terminalsStore);
 
@@ -403,34 +419,20 @@
       now = Date.now();
     }, 60_000);
 
-    const handleExternalLinkClick = (event) => {
-      if (event.defaultPrevented || event.button !== 0) return;
-      const target =
-        event.target instanceof Element
-          ? event.target.closest("a[href]")
-          : null;
-      if (!target) return;
-      const href = target.getAttribute("href")?.trim();
-      if (
-        !href ||
-        (!href.startsWith("https://") && !href.startsWith("http://"))
-      )
-        return;
-      event.preventDefault();
-      openExternalUrl(href).catch((err) => {
-        console.error("Failed to open external URL:", err);
-      });
-    };
+    const disposeDesktopListeners = mountDesktopListeners({
+      isMac,
+      onProjectSearch: () => titleBarRef?.focusProjectSearch(),
+      openExternal: desktop.browser.openUrl,
+    });
 
-    document.addEventListener("click", handleExternalLinkClick, true);
     return () => {
       if (e2eBridge && typeof e2eBridge === "object") {
         delete e2eBridge.navigate;
       }
+      disposeDesktopListeners();
       disposeStores();
       router.destroy();
       clearInterval(timeInterval);
-      document.removeEventListener("click", handleExternalLinkClick, true);
     };
   });
 </script>
@@ -439,10 +441,13 @@
   class="flex h-screen flex-col overflow-hidden bg-surface-canvas text-text-primary"
 >
   <TitleBar
+    bind:this={titleBarRef}
     projects={projectsStore.projects}
     {pendingSpecTasks}
     canGoBack={router.canGoBack}
     canGoForward={router.canGoForward}
+    {isMac}
+    searchShortcutLabel={projectSearchShortcutLabel}
     onBack={() => router.back()}
     onForward={() => router.forward()}
     onSelectProject={(project) => openProjectDetail(project.id)}
@@ -532,6 +537,11 @@
                 ),
               )}
             onOpenFolder={projectsStore.openFolder}
+            checkVscodeAvailable={desktop.vscode.isAvailable}
+            openInVscode={desktop.vscode.openDirectory}
+            openExternal={desktop.browser.openUrl}
+            openFileInVscode={desktop.vscode.openFile}
+            revealFileInFinder={desktop.fileManager.revealFile}
             onRenameProject={projectsStore.handleRenameProject}
             onUpdateIssueSource={projectsStore.handleSetIssueSource}
             onUpdateJiraJql={projectsStore.handleSetJiraJql}
@@ -607,6 +617,9 @@
           }}
           onOpenSettings={() => openSettings("connectors")}
           onIssueCreated={handleIssueCreated}
+          checkVscodeAvailable={desktop.vscode.isAvailable}
+          openFileInVscode={desktop.vscode.openFile}
+          revealFileInFinder={desktop.fileManager.revealFile}
         />
       {:else if activeView === APP_VIEW.PERSONAS}
         <PersonasPanel

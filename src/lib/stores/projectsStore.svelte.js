@@ -17,7 +17,7 @@ import {
   setProjectSlackAccount,
   switchProjectBranch as switchProjectBranchApi,
 } from "../api/projects.js";
-import { openDirectoryDialog } from "../api/system.js";
+import { openDirectoryDialog } from "../desktop/system.js";
 import { ProjectName } from "../projectName.js";
 
 /**
@@ -30,8 +30,12 @@ import { ProjectName } from "../projectName.js";
  * @param {(message: string) => void} [deps.onOpenFolderError]
  * @param {(projectId: number, opts?: { resetActive?: boolean }) => void} [deps.onClearProjectTabs]
  * @param {(project: import("../api/projects.js").Project) => void} [deps.onProjectRenamed]
+ * @param {(options?: import("../desktop/system.js").OpenDirectoryDialogOptions) => Promise<string | null>} [deps.openDirectoryDialog]
+ * @param {(path: string) => Promise<void>} [deps.openProjectFolder]
  */
 export function createProjectsStore(deps = {}) {
+  const pickDirectory = deps.openDirectoryDialog ?? openDirectoryDialog;
+  const openFolderFn = deps.openProjectFolder ?? openProjectFolder;
   let projects = $state([]);
   let projectErrorMsg = $state("");
   let gitInfoByProject = $state({});
@@ -343,7 +347,7 @@ export function createProjectsStore(deps = {}) {
     const reqEpoch = epoch;
     projectErrorMsg = "";
     try {
-      const selectedPath = await openDirectoryDialog({
+      const selectedPath = await pickDirectory({
         title: "Select Project Folder",
       });
       if (disposed || reqEpoch !== epoch) return null;
@@ -687,7 +691,7 @@ export function createProjectsStore(deps = {}) {
     if (disposed) return;
     const reqEpoch = epoch;
     try {
-      await openProjectFolder(path);
+      await openFolderFn(path);
       if (disposed || reqEpoch !== epoch) return;
     } catch (err) {
       if (disposed || reqEpoch !== epoch) return;

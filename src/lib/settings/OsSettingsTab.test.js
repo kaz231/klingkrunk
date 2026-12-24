@@ -9,7 +9,7 @@ const osMocks = vi.hoisted(() => ({
   setPreventDisplaySleepEnabled: vi.fn(),
 }));
 
-vi.mock("../api/os.js", () => ({
+vi.mock("../desktop/os.js", () => ({
   getPreventSystemSleepEnabled: osMocks.getPreventSystemSleepEnabled,
   setPreventSystemSleepEnabled: osMocks.setPreventSystemSleepEnabled,
   getPreventDisplaySleepEnabled: osMocks.getPreventDisplaySleepEnabled,

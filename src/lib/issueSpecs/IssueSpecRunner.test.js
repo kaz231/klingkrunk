@@ -20,9 +20,6 @@ const mockCreateGithubIssueWithSubtasks = vi.fn();
 const mockUpdateGithubIssueContent = vi.fn();
 const mockOnIssueDraftProgress = vi.fn();
 const mockReadProjectFile = vi.fn();
-const mockOpenProjectFileInVscode = vi.fn();
-const mockRevealProjectFileInFinder = vi.fn();
-const mockIsVscodeAvailable = vi.fn();
 
 vi.mock("../api/issueSpecs.js", () => ({
   generateIssueDraft: (...args) => mockGenerateIssueDraft(...args),
@@ -42,13 +39,6 @@ vi.mock("../api/issueSpecs.js", () => ({
 vi.mock("../api/projects.js", () => ({
   detectProjectGithubRepo: vi.fn(),
   readProjectFile: (...args) => mockReadProjectFile(...args),
-  openProjectFileInVscode: (...args) => mockOpenProjectFileInVscode(...args),
-  revealProjectFileInFinder: (...args) =>
-    mockRevealProjectFileInFinder(...args),
-}));
-
-vi.mock("../api/system.js", () => ({
-  isVscodeAvailable: (...args) => mockIsVscodeAvailable(...args),
 }));
 
 vi.mock("../api/events.js", () => ({
@@ -515,7 +505,9 @@ describe("IssueSpecRunner header omission and mode behavior", () => {
   });
 
   it("opens file drawer on draft file link click and closes it on close, discard, and spec switch", async () => {
-    mockIsVscodeAvailable.mockResolvedValue(true);
+    const checkVscodeAvailable = vi.fn().mockResolvedValue(true);
+    const openFileInVscode = vi.fn().mockResolvedValue(undefined);
+    const revealFileInFinder = vi.fn().mockResolvedValue(undefined);
     mockReadProjectFile.mockResolvedValue({
       relative_path: "src/lib/markdown.js",
       content: "export function renderMarkdownToHtml() {}",
@@ -530,6 +522,9 @@ describe("IssueSpecRunner header omission and mode behavior", () => {
         spec: sampleSpec,
         atlassianConnected: true,
         atlassianHasWriteScope: true,
+        checkVscodeAvailable,
+        openFileInVscode,
+        revealFileInFinder,
       },
     });
 
@@ -600,7 +595,7 @@ describe("IssueSpecRunner header omission and mode behavior", () => {
   });
 
   it("links bare filenames from draft.files, shows target lines in the drawer, and forwards files on regenerate", async () => {
-    mockIsVscodeAvailable.mockResolvedValue(false);
+    const checkVscodeAvailable = vi.fn().mockResolvedValue(false);
     mockReadProjectFile.mockResolvedValue({
       relative_path: "src-tauri/src/domains/issues/draft.rs",
       content: "line 1\nline 2\nline 3\n",
@@ -622,6 +617,7 @@ describe("IssueSpecRunner header omission and mode behavior", () => {
         spec: sampleSpec,
         atlassianConnected: true,
         atlassianHasWriteScope: true,
+        checkVscodeAvailable,
       },
     });
 
