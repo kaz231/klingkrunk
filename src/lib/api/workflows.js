@@ -1,5 +1,5 @@
 // @ts-check
-import { invoke } from "@tauri-apps/api/core";
+import { transport } from "../transport/index.js";
 
 /**
  * @typedef {Object} AiAgentConfig
@@ -183,7 +183,7 @@ import { invoke } from "@tauri-apps/api/core";
  * @returns {Promise<Workflow[]>}
  */
 export function listProjectWorkflows(projectId) {
-  return invoke("list_project_workflows", { projectId });
+  return transport.request("list_project_workflows", { projectId });
 }
 
 /**
@@ -198,7 +198,7 @@ export function createProjectWorkflow({
   baseBranch = null,
   steps,
 }) {
-  return invoke("create_project_workflow", {
+  return transport.request("create_project_workflow", {
     projectId,
     name,
     isDefault,
@@ -220,7 +220,7 @@ export function updateProjectWorkflow({
   baseBranch = null,
   steps,
 }) {
-  return invoke("update_project_workflow", {
+  return transport.request("update_project_workflow", {
     workflowId,
     name,
     isDefault,
@@ -235,7 +235,7 @@ export function updateProjectWorkflow({
  * @returns {Promise<void>}
  */
 export function deleteProjectWorkflow(workflowId) {
-  return invoke("delete_project_workflow", { workflowId });
+  return transport.request("delete_project_workflow", { workflowId });
 }
 
 /**
@@ -248,7 +248,7 @@ export function deleteProjectWorkflow(workflowId) {
  * @returns {Promise<DetectedCodingAgent[]>}
  */
 export function detectCodingAgents() {
-  return invoke("detect_coding_agents");
+  return transport.request("detect_coding_agents");
 }
 
 /**
@@ -256,7 +256,7 @@ export function detectCodingAgents() {
  * @returns {Promise<CodingAgentModel[]>}
  */
 export function listCodingAgentModels(agentId) {
-  return invoke("list_coding_agent_models", { agentId });
+  return transport.request("list_coding_agent_models", { agentId });
 }
 
 /**
@@ -264,5 +264,5 @@ export function listCodingAgentModels(agentId) {
  * @returns {Promise<Record<string, string[]>>}
  */
 export function listProjectBlackboardExamples(projectId) {
-  return invoke("list_project_blackboard_examples", { projectId });
+  return transport.request("list_project_blackboard_examples", { projectId });
 }

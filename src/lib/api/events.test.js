@@ -149,7 +149,17 @@ describe("events.js subscribe & subscribeWithReady", () => {
     subscribe("task-step-log", vi.fn(), { onError });
     await flushMicrotasks();
     expect(onError).toHaveBeenCalledTimes(1);
-    expect(onError).toHaveBeenCalledWith(err);
+    expect(onError).toHaveBeenCalledWith({
+      name: "TransportError",
+      kind: "subscription",
+      code: "subscription_failed",
+      message: "ipc failed",
+      source: "tauri",
+      target: "task-step-log",
+      rawCode: null,
+      details: null,
+      retryable: false,
+    });
 
     const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
     const err2 = new Error("fallback warn");
@@ -160,7 +170,17 @@ describe("events.js subscribe & subscribeWithReady", () => {
     expect(warnSpy).toHaveBeenCalledTimes(1);
     expect(warnSpy).toHaveBeenCalledWith(
       "Failed to subscribe to pr-poll-status:",
-      err2,
+      {
+        name: "TransportError",
+        kind: "subscription",
+        code: "subscription_failed",
+        message: "fallback warn",
+        source: "tauri",
+        target: "pr-poll-status",
+        rawCode: null,
+        details: null,
+        retryable: false,
+      },
     );
   });
 

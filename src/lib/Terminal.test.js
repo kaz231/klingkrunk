@@ -77,7 +77,7 @@ function createDeferred() {
   return { promise, resolve, reject };
 }
 
-async function flushMicrotasks(rounds = 6) {
+async function flushMicrotasks(rounds = 12) {
   for (let i = 0; i < rounds; i += 1) {
     await Promise.resolve();
   }
@@ -430,7 +430,14 @@ describe("Terminal.svelte Shift+Enter soft break", () => {
     await flushMicrotasks();
     expect(warnSpy).toHaveBeenCalledWith(
       "Failed to write soft break to terminal term-warn:",
-      writeErr,
+      expect.objectContaining({
+        name: "TransportError",
+        kind: "command",
+        code: "command_failed",
+        message: "pty write failed",
+        source: "tauri",
+        target: "write_terminal",
+      }),
     );
   });
 

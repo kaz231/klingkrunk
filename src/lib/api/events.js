@@ -1,5 +1,5 @@
 // @ts-check
-import { listen } from "@tauri-apps/api/event";
+import { transport } from "../transport/index.js";
 
 /**
  * @typedef {Object} TaskStepLogEvent
@@ -74,43 +74,26 @@ import { listen } from "@tauri-apps/api/event";
 
 /**
  * @template T
- * @typedef {(payload: T, event: import("@tauri-apps/api/event").Event<T>) => void} EventPayloadHandler
+ * @typedef {import("../transport/types.js").TransportEvent<T>} TransportEvent
  */
 
 /**
- * @typedef {Object} SubscribeOptions
- * @property {(err: unknown) => void} [onError]
+ * @template T
+ * @typedef {import("../transport/types.js").EventPayloadHandler<T>} EventPayloadHandler
  */
 
 /**
- * @typedef {Object} SubscriptionHandle
- * @property {() => void} unsubscribe
- * @property {Promise<unknown>} ready
+ * @typedef {import("../transport/types.js").SubscribeOptions} SubscribeOptions
  */
 
 /**
- * Invoke an unlisten callback safely, guarding both synchronous throws
- * and async promise rejections (Tauri v2 `listen()` returns an async unlisten).
- *
- * @param {(() => void | Promise<void>)} fn
+ * @typedef {import("../transport/types.js").SubscriptionHandle} SubscriptionHandle
  */
-function invokeUnlisten(fn) {
-  try {
-    Promise.resolve(fn()).catch((err) => {
-      console.warn("Failed to unlisten Tauri event:", err);
-    });
-  } catch (err) {
-    console.warn("Failed to unlisten Tauri event:", err);
-  }
-}
 
 /**
- * Subscribe to a Tauri event and return both an idempotent synchronous
- * `unsubscribe()` handle and a `ready` promise that settles once `listen()`
- * completes (or rejects if `listen()` rejects).
- *
- * If `unsubscribe()` is called before `listen()` resolves, the resolved
- * unlisten handle is immediately invoked and no events are ever delivered.
+ * Subscribe to a backend event and return both an idempotent synchronous
+ * `unsubscribe()` handle and a `ready` promise that settles once subscription
+ * setup completes (or rejects with a normalized `TransportError`).
  *
  * @template T
  * @param {string} eventName
@@ -118,48 +101,12 @@ function invokeUnlisten(fn) {
  * @returns {SubscriptionHandle}
  */
 export function subscribeWithReady(eventName, handler) {
-  let disposed = false;
-  /** @type {(() => void | Promise<void>) | null} */
-  let unlistenFn = null;
-
-  const ready = listen(eventName, (event) => {
-    if (!disposed) {
-      handler(event.payload, event);
-    }
-  });
-
-  // Register disposal handler synchronously as the first reaction on `ready`
-  // so `unlistenFn` (or immediate disposal) runs before downstream `await`s
-  // without adding an extra microtask hop, and absorb unhandled rejections
-  // when callers only use `unsubscribe()`.
-  ready.then(
-    (fn) => {
-      if (disposed) {
-        invokeUnlisten(fn);
-      } else {
-        unlistenFn = fn;
-      }
-    },
-    () => {},
-  );
-
-  function unsubscribe() {
-    if (disposed) return;
-    disposed = true;
-    if (unlistenFn) {
-      const fn = unlistenFn;
-      unlistenFn = null;
-      invokeUnlisten(fn);
-    }
-  }
-
-  return { unsubscribe, ready };
+  return transport.subscribeWithReady(eventName, handler);
 }
 
 /**
- * Subscribe to a Tauri event and synchronously return an idempotent
- * `unsubscribe()` function. Rejections from `listen()` are handled without
- * producing unhandled promise rejections.
+ * Subscribe to a backend event and synchronously return an idempotent
+ * `unsubscribe()` function.
  *
  * @template T
  * @param {string} eventName
@@ -168,22 +115,7 @@ export function subscribeWithReady(eventName, handler) {
  * @returns {() => void}
  */
 export function subscribe(eventName, handler, options = {}) {
-  let disposed = false;
-  const sub = subscribeWithReady(eventName, handler);
-
-  sub.ready.catch((err) => {
-    if (!disposed) {
-      const onError =
-        options?.onError ??
-        ((e) => console.warn(`Failed to subscribe to ${eventName}:`, e));
-      onError(err);
-    }
-  });
-
-  return () => {
-    disposed = true;
-    sub.unsubscribe();
-  };
+  return transport.subscribe(eventName, handler, options);
 }
 
 /**

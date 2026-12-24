@@ -1,5 +1,5 @@
 // @ts-check
-import { invoke } from "@tauri-apps/api/core";
+import { transport } from "../transport/index.js";
 
 export const APPROVAL_DECISION = Object.freeze({
   ALLOW: "allow",
@@ -33,7 +33,7 @@ export const LOCAL_IPC_RISK_CLASS = Object.freeze({
  * @returns {Promise<import("./events.js").AgentApprovalEvent>}
  */
 export function resolveApproval(requestId, decision, feedback = null) {
-  return invoke("resolve_approval", {
+  return transport.request("resolve_approval", {
     requestId,
     decision,
     feedback: feedback && feedback.trim().length > 0 ? feedback.trim() : null,
@@ -49,7 +49,7 @@ export function resolveApproval(requestId, decision, feedback = null) {
  * @returns {Promise<import("./events.js").LocalIpcApprovalResolvedEvent>}
  */
 export function resolveLocalIpcApproval(requestId, decision, reason = null) {
-  return invoke("resolve_local_ipc_approval", {
+  return transport.request("resolve_local_ipc_approval", {
     requestId,
     decision,
     reason: reason && reason.trim().length > 0 ? reason.trim() : null,

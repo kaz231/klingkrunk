@@ -1,5 +1,5 @@
 // @ts-check
-import { invoke } from "@tauri-apps/api/core";
+import { transport } from "../transport/index.js";
 import { open } from "@tauri-apps/plugin-dialog";
 
 /**
@@ -16,7 +16,7 @@ import { open } from "@tauri-apps/plugin-dialog";
  * @returns {Promise<boolean>}
  */
 export function isVscodeAvailable() {
-  return invoke("is_vscode_available");
+  return transport.request("is_vscode_available");
 }
 
 /**
@@ -24,7 +24,7 @@ export function isVscodeAvailable() {
  * @returns {Promise<void>}
  */
 export function openExternalUrl(url) {
-  return invoke("open_external_url", { url });
+  return transport.request("open_external_url", { url });
 }
 
 /**
