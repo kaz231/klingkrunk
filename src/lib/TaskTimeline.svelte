@@ -8,8 +8,11 @@
   } from "@xyflow/svelte";
   import "@xyflow/svelte/dist/style.css";
   import { BADGE_SIZE, BADGE_VARIANT, Badge } from "$lib/ui";
-  import { formatExactDate, formatRelativeTime } from "./date.js";
-  import { formatCostUsd } from "./format.js";
+  import {
+    formatExactDate,
+    formatRelativeTime,
+  } from "$lib/shared/utils/date.js";
+  import { formatCostUsd } from "$lib/shared/utils/format.js";
   import FlowAutoFit from "./FlowAutoFit.svelte";
   import AgentApprovalDialog from "./task/AgentApprovalDialog.svelte";
   import TimelineArchiveStep from "./task/TimelineArchiveStep.svelte";

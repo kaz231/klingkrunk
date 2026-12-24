@@ -1,8 +1,11 @@
 <script>
   import { Handle, Position } from "@xyflow/svelte";
   import { BADGE_SIZE, BADGE_VARIANT, Badge } from "$lib/ui";
-  import { formatExactDate, formatRelativeTime } from "../date.js";
-  import { formatCostUsd } from "../format.js";
+  import {
+    formatExactDate,
+    formatRelativeTime,
+  } from "$lib/shared/utils/date.js";
+  import { formatCostUsd } from "$lib/shared/utils/format.js";
   import { TIMELINE_HANDLE } from "../timelineGraph.js";
   import { getTimelineFlowContext } from "./timelineFlowContext.js";
   import {

@@ -13,7 +13,7 @@
     ORCHESTRATOR_STATUS,
     isOrchestratorArchived,
   } from "./api/orchestrators.js";
-  import { APP_VIEW } from "./appViews.js";
+  import { APP_VIEW } from "./shared/state/appViews.js";
   import { getRecentSidebarProjects } from "./sidebarProjects.js";
 
   const NAV_BUTTON_BASE_CLASSES =

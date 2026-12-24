@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { BADGE_VARIANT } from "$lib/ui";
-import { parseUnifiedDiff } from "./diffParser.js";
+import { parseUnifiedDiff } from "$lib/shared/utils/diffParser.js";
 import {
   buildDiffFileTree,
   buildFileDiffPresentation,

@@ -1,5 +1,5 @@
 // @ts-check
-import { computeProgressPercent } from "./format.js";
+import { computeProgressPercent } from "$lib/shared/utils/format.js";
 
 /**
  * Coerces a numeric millisecond value, returning 0 for non-finite inputs.

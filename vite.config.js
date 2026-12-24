@@ -31,6 +31,7 @@ export default defineConfig({
   plugins: [tailwindcss(), svelte()],
   resolve: {
     alias: {
+      "$lib/ui": fileURLToPath(new URL("./src/lib/shared/ui", import.meta.url)),
       $lib: fileURLToPath(new URL("./src/lib", import.meta.url)),
     },
   },

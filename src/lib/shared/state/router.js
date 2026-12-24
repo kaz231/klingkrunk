@@ -24,8 +24,8 @@ export function getRouterContext() {
  * Register a `beforeNavigate` guard on the current (or provided) router and
  * automatically unregister it when the calling component is destroyed.
  *
- * @param {Parameters<ReturnType<typeof import("./stores/routerStore.svelte.js").createRouterStore>["beforeNavigate"]>[0]} guard
- * @param {ReturnType<typeof import("./stores/routerStore.svelte.js").createRouterStore>} [router]
+ * @param {Parameters<ReturnType<typeof import("./routerStore.svelte.js").createRouterStore>["beforeNavigate"]>[0]} guard
+ * @param {ReturnType<typeof import("./routerStore.svelte.js").createRouterStore>} [router]
  * @returns {() => void}
  */
 export function beforeNavigate(guard, router = getRouterContext()) {
@@ -39,8 +39,8 @@ export function beforeNavigate(guard, router = getRouterContext()) {
  * Register an `afterNavigate` listener on the current (or provided) router and
  * automatically unregister it when the calling component is destroyed.
  *
- * @param {Parameters<ReturnType<typeof import("./stores/routerStore.svelte.js").createRouterStore>["afterNavigate"]>[0]} listener
- * @param {ReturnType<typeof import("./stores/routerStore.svelte.js").createRouterStore>} [router]
+ * @param {Parameters<ReturnType<typeof import("./routerStore.svelte.js").createRouterStore>["afterNavigate"]>[0]} listener
+ * @param {ReturnType<typeof import("./routerStore.svelte.js").createRouterStore>} [router]
  * @returns {() => void}
  */
 export function afterNavigate(listener, router = getRouterContext()) {

@@ -8,6 +8,7 @@ import viteConfig from "../vite.config.js";
 
 const ROOT_DIR = path.resolve(import.meta.dirname, "..");
 const LAYER_DIRS = ["transport", "desktop", "features", "shared"];
+const SHARED_SUBDIRS = ["ui", "state", "utils"];
 const eslint = new ESLint();
 
 async function lintText(code, filePath) {
@@ -20,17 +21,27 @@ function restrictedImportMessages(messages) {
 }
 
 describe("frontend layer directories and path aliases", () => {
-  it("has all base layer directories under src/lib/", () => {
+  it("has all base layer directories under src/lib/ and shared sublayers", () => {
     for (const layer of LAYER_DIRS) {
       const dirPath = path.join(ROOT_DIR, "src/lib", layer);
       expect(existsSync(dirPath)).toBe(true);
       expect(statSync(dirPath).isDirectory()).toBe(true);
     }
+
+    for (const subdir of SHARED_SUBDIRS) {
+      const dirPath = path.join(ROOT_DIR, "src/lib/shared", subdir);
+      expect(existsSync(dirPath)).toBe(true);
+      expect(statSync(dirPath).isDirectory()).toBe(true);
+      expect(existsSync(path.join(dirPath, "index.js"))).toBe(true);
+    }
   });
 
-  it("resolves $lib/* in vite.config.js to all new layer directories", () => {
+  it("resolves $lib/* and $lib/ui in vite.config.js", () => {
     const libAlias = viteConfig.resolve?.alias?.$lib;
     expect(libAlias).toBe(path.join(ROOT_DIR, "src/lib"));
+    expect(viteConfig.resolve?.alias?.["$lib/ui"]).toBe(
+      path.join(ROOT_DIR, "src/lib/shared/ui"),
+    );
 
     for (const layer of LAYER_DIRS) {
       const resolvedLayerDir = path.join(libAlias, layer);
@@ -39,13 +50,17 @@ describe("frontend layer directories and path aliases", () => {
     }
   });
 
-  it("resolves $lib/* paths in jsconfig.json to all new layer directories", () => {
+  it("resolves $lib/* and $lib/ui/* paths in jsconfig.json", () => {
     const jsconfigPath = path.join(ROOT_DIR, "jsconfig.json");
     const raw = JSON.parse(readFileSync(jsconfigPath, "utf8"));
     const parsed = ts.parseJsonConfigFileContent(raw, ts.sys, ROOT_DIR);
 
     expect(parsed.options.paths?.$lib).toEqual(["./src/lib"]);
     expect(parsed.options.paths?.["$lib/*"]).toEqual(["./src/lib/*"]);
+    expect(parsed.options.paths?.["$lib/ui"]).toEqual(["./src/lib/shared/ui"]);
+    expect(parsed.options.paths?.["$lib/ui/*"]).toEqual([
+      "./src/lib/shared/ui/*",
+    ]);
 
     const host = {
       ...ts.sys,
@@ -71,6 +86,26 @@ describe("frontend layer directories and path aliases", () => {
         path.join(ROOT_DIR, "src/lib", layer, "index.js"),
       );
     }
+
+    const uiResolution = ts.resolveModuleName(
+      "$lib/ui",
+      containingFile,
+      parsed.options,
+      host,
+    );
+    expect(uiResolution.resolvedModule?.resolvedFileName).toBe(
+      path.join(ROOT_DIR, "src/lib/shared/ui/index.js"),
+    );
+
+    const uiSubpathResolution = ts.resolveModuleName(
+      "$lib/ui/patterns/actionMenu.js",
+      containingFile,
+      parsed.options,
+      host,
+    );
+    expect(uiSubpathResolution.resolvedModule?.resolvedFileName).toBe(
+      path.join(ROOT_DIR, "src/lib/shared/ui/patterns/actionMenu.js"),
+    );
   });
 });
 
@@ -142,6 +177,14 @@ describe("frontend layer ESLint import boundaries", () => {
           'import { tray } from "../../desktop/tray.js";',
           'import { TaskCard as AliasTask } from "$lib/features/tasks";',
           'import { tray as AliasTray } from "$lib/desktop/tray.js";',
+        ],
+      },
+      {
+        filePath: "src/lib/shared/ui/patterns/ToastBanner.svelte",
+        imports: [
+          'import { TaskCard } from "$lib/features/tasks";',
+          'import { tray } from "../../../desktop/tray.js";',
+          'import { open } from "@tauri-apps/plugin-dialog";',
         ],
       },
       {

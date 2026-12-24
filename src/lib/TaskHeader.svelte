@@ -10,9 +10,12 @@
     BUTTON_VARIANT,
     ExternalLinkIcon,
   } from "$lib/ui";
-  import { safeHttpUrl } from "./format.js";
+  import { safeHttpUrl } from "$lib/shared/utils/format.js";
   import GitIcon from "./GitIcon.svelte";
-  import { formatExactDate, formatRelativeTime } from "./date.js";
+  import {
+    formatExactDate,
+    formatRelativeTime,
+  } from "$lib/shared/utils/date.js";
 
   let {
     task,

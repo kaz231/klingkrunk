@@ -4,7 +4,7 @@ import {
   isAntigravityAgent,
   isCodexAgent,
 } from "./codingAgents.js";
-import { formatDuration, parseTimestampMs } from "./date.js";
+import { formatDuration, parseTimestampMs } from "$lib/shared/utils/date.js";
 import { isRetryableFailureStatus, STEP_STATUS } from "./stepStatus.js";
 
 export const STEP_TYPE_AI_AGENT = "ai_agent";

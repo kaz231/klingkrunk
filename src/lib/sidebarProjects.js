@@ -1,5 +1,5 @@
 // @ts-check
-import { parseTimestampMs } from "./date.js";
+import { parseTimestampMs } from "$lib/shared/utils/date.js";
 
 export const MAX_SIDEBAR_PROJECTS = 5;
 

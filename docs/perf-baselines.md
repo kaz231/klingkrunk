@@ -41,14 +41,14 @@ All Criterion benchmarks run in `bench` (optimized) profile against real SQLite 
 | `transcript_incremental/ingest_transcript_incremental_5_lines` | Pre-primed 2,000-line JSONL file + 5 appended lines via `telemetry::ingest_transcript_file` (byte-offset seek)                                 | `191.71 µs` `[184.52 µs 191.71 µs 199.74 µs]` |  `> 400 µs` (`~2x`) / `> 2 ms` hard alert |
 | `adf_parser/extract_adf_text_rich_300_nodes`                   | Recursive ADF-to-Markdown conversion on a ~300-node document (headings, marks, lists, blockquotes, code blocks, mentions, cards)               |     `42.40 µs` `[41.82 µs 42.40 µs 43.18 µs]` | `> 90 µs` (`~2x`) / `> 500 µs` hard alert |
 
-## 4. Frontend Vitest Micro-Benchmarks (`src/lib/*.bench.js`)
+## 4. Frontend Vitest Micro-Benchmarks (`src/lib/shared/utils/*.bench.js`)
 
 Executed via `pnpm exec vitest bench --run` (excluded from `pnpm test` / `verify:fast` via `vitest.config.js` `test.include: ["src/**/*.test.js"]`).
 
-| Benchmark                                | File                          | Input Size                                            | Throughput (`hz`) |        Mean |       `p99` | Samples | Regression Threshold             |
-| ---------------------------------------- | ----------------------------- | ----------------------------------------------------- | ----------------: | ----------: | ----------: | ------: | -------------------------------- |
-| `parseUnifiedDiff (5,000 lines)`         | `src/lib/diffParser.bench.js` | ~5,000-line multi-file unified diff                   |        `5,198.94` | `0.1949 ms` | `0.3507 ms` | `2,566` | `> 0.50 ms` mean or `< 2,500 hz` |
-| `renderMarkdownToHtml (large issue doc)` | `src/lib/markdown.bench.js`   | ~1,350-line Markdown issue (1,354 lines, 50 sections) |          `573.95` | `1.7469 ms` | `2.0440 ms` |   `287` | `> 3.50 ms` mean or `< 280 hz`   |
+| Benchmark                                | File                                       | Input Size                                            | Throughput (`hz`) |        Mean |       `p99` | Samples | Regression Threshold             |
+| ---------------------------------------- | ------------------------------------------ | ----------------------------------------------------- | ----------------: | ----------: | ----------: | ------: | -------------------------------- |
+| `parseUnifiedDiff (5,000 lines)`         | `src/lib/shared/utils/diffParser.bench.js` | ~5,000-line multi-file unified diff                   |        `5,198.94` | `0.1949 ms` | `0.3507 ms` | `2,566` | `> 0.50 ms` mean or `< 2,500 hz` |
+| `renderMarkdownToHtml (large issue doc)` | `src/lib/shared/utils/markdown.bench.js`   | ~1,350-line Markdown issue (1,354 lines, 50 sections) |          `573.95` | `1.7469 ms` | `2.0440 ms` |   `287` | `> 3.50 ms` mean or `< 280 hz`   |
 
 ## 5. Playwright Runtime & Render Budgets (`tests/e2e/perf.spec.js`)
 

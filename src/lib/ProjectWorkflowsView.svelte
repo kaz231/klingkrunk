@@ -11,7 +11,7 @@
   import { listLlmModels } from "./api/llm.js";
   import * as projectsApi from "./api/projects.js";
   import * as workflowsApi from "./api/workflows.js";
-  import { DEFAULT_PROJECTS_BACK_LABEL } from "./appViews.js";
+  import { DEFAULT_PROJECTS_BACK_LABEL } from "./shared/state/appViews.js";
   import { loadDynamicAgentModels } from "./codingAgents.js";
   import GitIcon from "./GitIcon.svelte";
   import AddWorkflowNodeDialog from "./workflows/AddWorkflowNodeDialog.svelte";

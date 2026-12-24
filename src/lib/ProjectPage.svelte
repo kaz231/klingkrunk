@@ -18,7 +18,7 @@
   import {
     createGuardedAction,
     resolveActionErrorMessage,
-  } from "./asyncAction.js";
+  } from "$lib/shared/utils/asyncAction.js";
   import { loadCodingAgentsAndModels } from "./codingAgents.js";
   import { isConnectorConnected } from "./connectors.js";
   import { ProjectName } from "./projectName.js";

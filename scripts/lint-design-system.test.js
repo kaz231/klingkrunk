@@ -12,10 +12,12 @@ async function lintText(code, filePath = "src/lib/TestComponent.svelte") {
 
 describe("lint-design-system helpers", () => {
   it("recognizes ESLint target file extensions", () => {
-    expect(isLintableFile("src/lib/ui/components/Button.svelte")).toBe(true);
+    expect(isLintableFile("src/lib/shared/ui/components/Button.svelte")).toBe(
+      true,
+    );
     expect(isLintableFile("src/lib/stores/tasksStore.svelte.js")).toBe(true);
     expect(isLintableFile("scripts/lint-design-system.mjs")).toBe(true);
-    expect(isLintableFile("src/lib/ui/tokens/colors.css")).toBe(false);
+    expect(isLintableFile("src/lib/shared/ui/tokens/colors.css")).toBe(false);
     expect(isLintableFile("README.md")).toBe(false);
   });
 

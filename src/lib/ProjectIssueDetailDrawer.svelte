@@ -12,8 +12,11 @@
     ExternalLinkIcon,
     SideDrawer,
   } from "$lib/ui";
-  import { formatExactDate, formatRelativeTime } from "./date.js";
-  import { safeHttpUrl } from "./format.js";
+  import {
+    formatExactDate,
+    formatRelativeTime,
+  } from "$lib/shared/utils/date.js";
+  import { safeHttpUrl } from "$lib/shared/utils/format.js";
   import MarkdownContent from "./MarkdownContent.svelte";
   import {
     GITHUB_ISSUE_FALLBACK,

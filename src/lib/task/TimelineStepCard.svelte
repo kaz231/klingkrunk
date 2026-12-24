@@ -35,8 +35,8 @@
     formatDuration,
     formatExactDate,
     formatRelativeTime,
-  } from "../date.js";
-  import { formatCostUsd, safeHttpUrl } from "../format.js";
+  } from "$lib/shared/utils/date.js";
+  import { formatCostUsd, safeHttpUrl } from "$lib/shared/utils/format.js";
   import {
     isRetryableFailureStatus,
     statusLabel,

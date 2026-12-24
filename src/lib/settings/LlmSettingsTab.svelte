@@ -8,7 +8,7 @@
     downloadLlmModel,
     listLlmUsageLogs,
   } from "../api/llm.js";
-  import { formatBytes, formatDurationMs } from "../format.js";
+  import { formatBytes, formatDurationMs } from "$lib/shared/utils/format.js";
   import {
     computeModelDownloadState,
     formatUsageTokenSummary,
@@ -28,6 +28,15 @@
   let loadingUsage = $state(false);
   let usageReqSeq = 0;
   let disposed = false;
+
+  function progressWidth(node, pct) {
+    node.style.setProperty("--progress-pct", `${pct}%`);
+    return {
+      update(nextPct) {
+        node.style.setProperty("--progress-pct", `${nextPct}%`);
+      },
+    };
+  }
 
   onDestroy(() => {
     disposed = true;
@@ -114,15 +123,15 @@
 </script>
 
 <div class="space-y-4">
-  <p class="text-xs text-slate-400">
+  <p class="text-xs text-text-muted">
     Local LLM models are optional and run embedded on your machine. Downloaded
     models are stored in
-    <span class="font-mono text-slate-300">~/.sfapp/llms</span>.
+    <span class="font-mono text-text-secondary">~/.sfapp/llms</span>.
   </p>
 
   {#if llmActionError}
     <div
-      class="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-300"
+      class="rounded-lg border border-status-danger-border bg-status-danger-subtle px-3 py-2 text-xs text-status-danger-text"
     >
       {llmActionError}
     </div>
@@ -137,26 +146,28 @@
     {@const pct = dlState.progressPercent}
     {@const isVerifying = dlState.isVerifying}
 
-    <div class="rounded-xl border border-slate-800 bg-slate-950/60 p-5">
+    <div
+      class="rounded-xl border border-border-subtle bg-surface-canvas/60 p-5"
+    >
       <div class="flex items-start justify-between gap-4">
         <div class="min-w-0">
           <div class="flex flex-wrap items-center gap-2.5">
-            <h4 class="text-sm font-semibold text-white">
+            <h4 class="text-sm font-semibold text-text-strong">
               {model.name}
             </h4>
             <span
-              class="inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-medium {isInstalled
-                ? 'bg-emerald-500/15 text-emerald-300 ring-1 ring-emerald-500/30'
+              class="inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-caption font-medium {isInstalled
+                ? 'bg-status-success-subtle text-status-success-text ring-1 ring-status-success-border'
                 : isDownloading
-                  ? 'bg-sky-500/15 text-sky-300 ring-1 ring-sky-500/30'
-                  : 'bg-slate-800 text-slate-400'}"
+                  ? 'bg-accent-subtle text-accent-hover ring-1 ring-accent-border'
+                  : 'bg-surface-elevated text-text-muted'}"
             >
               <span
-                class="h-1.5 w-1.5 rounded-full {isInstalled
-                  ? 'bg-emerald-400'
+                class="size-1.5 rounded-full {isInstalled
+                  ? 'bg-status-success'
                   : isDownloading
-                    ? 'bg-sky-400'
-                    : 'bg-slate-500'}"
+                    ? 'bg-accent-hover'
+                    : 'bg-text-subtle'}"
               ></span>
               {isInstalled
                 ? "Installed"
@@ -168,12 +179,12 @@
             </span>
           </div>
 
-          <p class="mt-2 text-xs text-slate-400">
+          <p class="mt-2 text-xs text-text-muted">
             {model.description}
           </p>
 
           <div
-            class="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-slate-500"
+            class="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-caption text-text-subtle"
           >
             <span>
               Size: {formatBytes(
@@ -191,7 +202,7 @@
             type="button"
             disabled={busyModelId === model.id}
             onclick={() => handleDeleteModel(model.id)}
-            class="shrink-0 cursor-pointer rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-1.5 text-xs font-medium text-rose-300 transition hover:bg-rose-500/20 disabled:cursor-not-allowed disabled:opacity-50"
+            class="shrink-0 cursor-pointer rounded-lg border border-status-danger-border bg-status-danger-subtle px-3 py-1.5 text-xs font-medium text-status-danger-text transition hover:bg-status-danger-subtle disabled:cursor-not-allowed disabled:opacity-50"
           >
             {busyModelId === model.id ? "Removing..." : "Delete"}
           </button>
@@ -200,7 +211,7 @@
             type="button"
             disabled={isVerifying}
             onclick={() => handleCancelDownload(model.id)}
-            class="shrink-0 cursor-pointer rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 transition hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-50"
+            class="shrink-0 cursor-pointer rounded-lg border border-border-default bg-surface-elevated px-3 py-1.5 text-xs font-medium text-text-secondary transition hover:bg-surface-hover disabled:cursor-not-allowed disabled:opacity-50"
           >
             Cancel
           </button>
@@ -209,7 +220,7 @@
             type="button"
             disabled={busyModelId === model.id}
             onclick={() => handleDownloadModel(model.id)}
-            class="shrink-0 cursor-pointer rounded-lg bg-sky-500 px-3.5 py-1.5 text-xs font-semibold text-slate-950 transition hover:bg-sky-400 disabled:cursor-not-allowed disabled:opacity-50"
+            class="shrink-0 cursor-pointer rounded-lg bg-accent-primary px-3.5 py-1.5 text-xs font-semibold text-text-inverse transition hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-50"
           >
             {busyModelId === model.id ? "Starting..." : "Download"}
           </button>
@@ -217,21 +228,24 @@
       </div>
 
       {#if isDownloading}
-        <div class="mt-4 border-t border-slate-800/80 pt-3">
+        <div class="mt-4 border-t border-border-subtle/80 pt-3">
           <div
-            class="mb-1.5 flex items-center justify-between text-[11px] text-slate-400"
+            class="mb-1.5 flex items-center justify-between text-caption text-text-muted"
           >
             <span>
               {isVerifying
                 ? "Verifying SHA-256 checksum..."
                 : `${formatBytes(downloaded)} / ${formatBytes(total)}`}
             </span>
-            <span class="font-mono text-slate-300">{pct}%</span>
+            <span class="font-mono text-text-secondary">{pct}%</span>
           </div>
-          <div class="h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
+          <div
+            class="h-1.5 w-full overflow-hidden rounded-full bg-surface-elevated"
+          >
             <div
-              class="h-full rounded-full bg-sky-500 transition-all duration-150"
-              style="width: {pct}%"
+              use:progressWidth={pct}
+              data-progress-fill=""
+              class="h-full rounded-full bg-accent-primary transition-all duration-150"
             ></div>
           </div>
         </div>
@@ -239,11 +253,13 @@
     </div>
   {/each}
 
-  <div class="rounded-xl border border-slate-800 bg-slate-950/60 p-5">
+  <div class="rounded-xl border border-border-subtle bg-surface-canvas/60 p-5">
     <div class="flex items-center justify-between gap-3">
       <div>
-        <h4 class="text-sm font-semibold text-white">Profiler &amp; Usage</h4>
-        <p class="mt-0.5 text-xs text-slate-400">
+        <h4 class="text-sm font-semibold text-text-strong">
+          Profiler &amp; Usage
+        </h4>
+        <p class="mt-0.5 text-xs text-text-muted">
           Execution timing and token stats for local LLM invocations.
         </p>
       </div>
@@ -252,7 +268,7 @@
           type="button"
           disabled={loadingUsage}
           onclick={loadUsageLogs}
-          class="cursor-pointer rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1 text-[11px] font-medium text-slate-300 transition hover:bg-slate-800 disabled:opacity-50"
+          class="cursor-pointer rounded-lg border border-border-default bg-surface-base px-2.5 py-1 text-caption font-medium text-text-secondary transition hover:bg-surface-elevated disabled:opacity-50"
         >
           Refresh
         </button>
@@ -260,7 +276,7 @@
           <button
             type="button"
             onclick={handleClearUsageLogs}
-            class="cursor-pointer rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1 text-[11px] font-medium text-slate-400 transition hover:text-rose-300"
+            class="cursor-pointer rounded-lg border border-border-default bg-surface-base px-2.5 py-1 text-caption font-medium text-text-muted transition hover:text-status-danger-text"
           >
             Clear
           </button>
@@ -269,61 +285,57 @@
     </div>
 
     {#if usageLogs.length === 0}
-      <p class="mt-4 text-xs text-slate-500">No local LLM runs recorded yet.</p>
+      <p class="mt-4 text-xs text-text-subtle">
+        No local LLM runs recorded yet.
+      </p>
     {:else}
       <div class="mt-4 grid grid-cols-4 gap-2.5">
         <div
-          class="rounded-lg border border-slate-800/80 bg-slate-900/70 px-3 py-2"
+          class="rounded-lg border border-border-subtle/80 bg-surface-base/70 px-3 py-2"
         >
-          <span
-            class="block text-[10px] tracking-wide text-slate-500 uppercase"
-          >
+          <span class="block text-2xs tracking-wide text-text-subtle uppercase">
             Runs
           </span>
-          <span class="mt-0.5 block font-mono text-sm font-semibold text-white">
+          <span
+            class="mt-0.5 block font-mono text-sm font-semibold text-text-strong"
+          >
             {usageSummary.count}
           </span>
         </div>
         <div
-          class="rounded-lg border border-slate-800/80 bg-slate-900/70 px-3 py-2"
+          class="rounded-lg border border-border-subtle/80 bg-surface-base/70 px-3 py-2"
         >
-          <span
-            class="block text-[10px] tracking-wide text-slate-500 uppercase"
-          >
+          <span class="block text-2xs tracking-wide text-text-subtle uppercase">
             Cold Loads
           </span>
           <span
-            class="mt-0.5 block font-mono text-sm font-semibold text-amber-300"
+            class="mt-0.5 block font-mono text-sm font-semibold text-status-warning-text"
           >
             {usageSummary.coldCount}
           </span>
         </div>
         <div
           data-testid="llm-stat-avg-inference"
-          class="rounded-lg border border-slate-800/80 bg-slate-900/70 px-3 py-2"
+          class="rounded-lg border border-border-subtle/80 bg-surface-base/70 px-3 py-2"
         >
-          <span
-            class="block text-[10px] tracking-wide text-slate-500 uppercase"
-          >
+          <span class="block text-2xs tracking-wide text-text-subtle uppercase">
             Avg Inference
           </span>
           <span
-            class="mt-0.5 block font-mono text-sm font-semibold text-sky-300"
+            class="mt-0.5 block font-mono text-sm font-semibold text-accent-hover"
           >
             {formatDurationMs(usageSummary.avgInference)}
           </span>
         </div>
         <div
           data-testid="llm-stat-avg-total"
-          class="rounded-lg border border-slate-800/80 bg-slate-900/70 px-3 py-2"
+          class="rounded-lg border border-border-subtle/80 bg-surface-base/70 px-3 py-2"
         >
-          <span
-            class="block text-[10px] tracking-wide text-slate-500 uppercase"
-          >
+          <span class="block text-2xs tracking-wide text-text-subtle uppercase">
             Avg Total
           </span>
           <span
-            class="mt-0.5 block font-mono text-sm font-semibold text-emerald-300"
+            class="mt-0.5 block font-mono text-sm font-semibold text-status-success-text"
           >
             {formatDurationMs(usageSummary.avgTotal)}
           </span>
@@ -333,36 +345,36 @@
       <div class="mt-4 max-h-48 space-y-2 overflow-y-auto pr-1">
         {#each usageLogs as log (log.id)}
           <div
-            class="rounded-lg border border-slate-800/80 bg-slate-900/50 px-3 py-2 text-xs"
+            class="rounded-lg border border-border-subtle/80 bg-surface-base/50 px-3 py-2 text-xs"
           >
             <div class="flex items-center justify-between gap-2">
               <div class="flex min-w-0 items-center gap-2">
                 <span
-                  class="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-slate-300"
+                  class="rounded-ui-sm bg-surface-elevated px-1.5 py-0.5 font-mono text-2xs text-text-secondary"
                 >
                   {log.taskType}
                 </span>
                 {#if log.coldLoad}
                   <span
-                    class="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-300"
+                    class="rounded-ui-sm bg-status-warning-subtle px-1.5 py-0.5 text-2xs font-medium text-status-warning-text"
                   >
                     cold load ({formatDurationMs(log.modelLoadMs)})
                   </span>
                 {/if}
                 <span
-                  class="truncate font-mono text-[11px] {log.error
-                    ? 'text-rose-300'
-                    : 'text-slate-200'}"
+                  class="truncate font-mono text-caption {log.error
+                    ? 'text-status-danger-text'
+                    : 'text-text-secondary'}"
                 >
                   {log.error ? log.error : (log.outputText ?? "—")}
                 </span>
               </div>
-              <span class="shrink-0 font-mono text-[11px] text-slate-300">
+              <span class="shrink-0 font-mono text-caption text-text-secondary">
                 {formatDurationMs(log.totalMs)}
               </span>
             </div>
             <div
-              class="mt-1 flex flex-wrap items-center gap-x-3 text-[10px] text-slate-500"
+              class="mt-1 flex flex-wrap items-center gap-x-3 text-2xs text-text-subtle"
             >
               <span>infer: {formatDurationMs(log.inferenceMs)}</span>
               <span>{formatUsageTokenSummary(log)}</span>
@@ -374,3 +386,9 @@
     {/if}
   </div>
 </div>
+
+<style>
+  [data-progress-fill] {
+    width: var(--progress-pct, 0%);
+  }
+</style>

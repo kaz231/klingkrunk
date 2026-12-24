@@ -13,7 +13,10 @@
   import GitIcon from "./GitIcon.svelte";
   import goIconUrl from "../assets/go.svg";
   import javascriptIconUrl from "../assets/javascript.svg";
-  import { formatRelativeTime, formatExactDate } from "./date.js";
+  import {
+    formatRelativeTime,
+    formatExactDate,
+  } from "$lib/shared/utils/date.js";
 
   let {
     projects = [],

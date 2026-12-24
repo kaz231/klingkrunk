@@ -1,5 +1,5 @@
 // @ts-check
-import { BADGE_VARIANT } from "../../ui/components/Badge.svelte";
+import { BADGE_VARIANT } from "$lib/ui/components/Badge.svelte";
 import GithubMcpStepFields from "../GithubMcpStepFields.svelte";
 import { GITHUB_MCP_TOOLS } from "../stepSchema.js";
 import { WORKFLOW_STEP_TYPE } from "./shared.js";

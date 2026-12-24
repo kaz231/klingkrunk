@@ -1,4 +1,4 @@
-import { APP_VIEW } from "../appViews.js";
+import { APP_VIEW } from "./appViews.js";
 
 /**
  * @typedef {{
