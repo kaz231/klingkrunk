@@ -1,12 +1,12 @@
 // @ts-check
-import { invoke } from "@tauri-apps/api/core";
+import { transport } from "../transport/index.js";
 
 /**
  * @param {{ id: string, cwd?: string | null, cols: number, rows: number }} params
  * @returns {Promise<void>}
  */
 export function spawnTerminal({ id, cwd = null, cols, rows }) {
-  return invoke("spawn_terminal", { id, cwd, cols, rows });
+  return transport.request("spawn_terminal", { id, cwd, cols, rows });
 }
 
 /**
@@ -14,7 +14,7 @@ export function spawnTerminal({ id, cwd = null, cols, rows }) {
  * @returns {Promise<number[]>}
  */
 export function attachTerminal(id) {
-  return invoke("attach_terminal", { id });
+  return transport.request("attach_terminal", { id });
 }
 
 /**
@@ -23,7 +23,7 @@ export function attachTerminal(id) {
  * @returns {Promise<void>}
  */
 export function writeTerminal(id, data) {
-  return invoke("write_terminal", { id, data });
+  return transport.request("write_terminal", { id, data });
 }
 
 /**
@@ -33,7 +33,7 @@ export function writeTerminal(id, data) {
  * @returns {Promise<void>}
  */
 export function resizeTerminal(id, cols, rows) {
-  return invoke("resize_terminal", { id, cols, rows });
+  return transport.request("resize_terminal", { id, cols, rows });
 }
 
 /**
@@ -41,5 +41,5 @@ export function resizeTerminal(id, cols, rows) {
  * @returns {Promise<void>}
  */
 export function closeTerminal(id) {
-  return invoke("close_terminal", { id });
+  return transport.request("close_terminal", { id });
 }

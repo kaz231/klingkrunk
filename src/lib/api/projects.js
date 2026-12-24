@@ -1,5 +1,5 @@
 // @ts-check
-import { invoke } from "@tauri-apps/api/core";
+import { transport } from "../transport/index.js";
 import { ProjectName } from "../projectName.js";
 
 /**
@@ -118,7 +118,7 @@ export const PULL_SYNC_ERROR_KIND = Object.freeze({
  * @returns {Promise<Project[]>}
  */
 export function listProjects() {
-  return invoke("list_projects");
+  return transport.request("list_projects");
 }
 
 /**
@@ -126,7 +126,7 @@ export function listProjects() {
  * @returns {Promise<Project>}
  */
 export function addProject(path) {
-  return invoke("add_project", { path });
+  return transport.request("add_project", { path });
 }
 
 /**
@@ -134,7 +134,7 @@ export function addProject(path) {
  * @returns {Promise<void>}
  */
 export function removeProject(id) {
-  return invoke("remove_project", { id });
+  return transport.request("remove_project", { id });
 }
 
 /**
@@ -143,7 +143,7 @@ export function removeProject(id) {
  * @returns {Promise<Project>}
  */
 export function renameProject(projectId, name) {
-  return invoke("rename_project", {
+  return transport.request("rename_project", {
     projectId,
     name: ProjectName.normalize(name),
   });
@@ -154,7 +154,7 @@ export function renameProject(projectId, name) {
  * @returns {Promise<void>}
  */
 export function openProjectFolder(path) {
-  return invoke("open_project_folder", { path });
+  return transport.request("open_project_folder", { path });
 }
 
 /**
@@ -162,7 +162,7 @@ export function openProjectFolder(path) {
  * @returns {Promise<void>}
  */
 export function openProjectInVscode(path) {
-  return invoke("open_project_in_vscode", { path });
+  return transport.request("open_project_in_vscode", { path });
 }
 
 /**
@@ -171,7 +171,7 @@ export function openProjectInVscode(path) {
  * @returns {Promise<ProjectFileContent>}
  */
 export function readProjectFile(projectPath, relativePath) {
-  return invoke("read_project_file", { projectPath, relativePath });
+  return transport.request("read_project_file", { projectPath, relativePath });
 }
 
 /**
@@ -180,7 +180,10 @@ export function readProjectFile(projectPath, relativePath) {
  * @returns {Promise<void>}
  */
 export function openProjectFileInVscode(projectPath, relativePath) {
-  return invoke("open_project_file_in_vscode", { projectPath, relativePath });
+  return transport.request("open_project_file_in_vscode", {
+    projectPath,
+    relativePath,
+  });
 }
 
 /**
@@ -189,7 +192,10 @@ export function openProjectFileInVscode(projectPath, relativePath) {
  * @returns {Promise<void>}
  */
 export function revealProjectFileInFinder(projectPath, relativePath) {
-  return invoke("reveal_project_file_in_finder", { projectPath, relativePath });
+  return transport.request("reveal_project_file_in_finder", {
+    projectPath,
+    relativePath,
+  });
 }
 
 /**
@@ -197,7 +203,7 @@ export function revealProjectFileInFinder(projectPath, relativePath) {
  * @returns {Promise<GitInfo>}
  */
 export function getGitInfo(path) {
-  return invoke("get_git_info", { path });
+  return transport.request("get_git_info", { path });
 }
 
 /**
@@ -205,7 +211,7 @@ export function getGitInfo(path) {
  * @returns {Promise<ProjectTechnologies>}
  */
 export function detectProjectTechnologies(path) {
-  return invoke("detect_project_technologies", { path });
+  return transport.request("detect_project_technologies", { path });
 }
 
 /**
@@ -213,14 +219,14 @@ export function detectProjectTechnologies(path) {
  * @returns {Promise<[string, string] | null>}
  */
 export function detectProjectGithubRepo(projectPath) {
-  return invoke("detect_project_github_repo", { projectPath });
+  return transport.request("detect_project_github_repo", { projectPath });
 }
 
 /**
  * @returns {Promise<ProjectGithubRepo[]>}
  */
 export function listProjectGithubRepos() {
-  return invoke("list_project_github_repos");
+  return transport.request("list_project_github_repos");
 }
 
 /**
@@ -228,7 +234,7 @@ export function listProjectGithubRepos() {
  * @returns {Promise<PrTemplateInfo[]>}
  */
 export function listProjectPrTemplates(projectId) {
-  return invoke("list_project_pr_templates", { projectId });
+  return transport.request("list_project_pr_templates", { projectId });
 }
 
 /**
@@ -244,7 +250,7 @@ export function listProjectPrTemplates(projectId) {
  * @returns {Promise<GithubWorkflowInfo[]>}
  */
 export function listProjectGithubWorkflows(projectId) {
-  return invoke("list_project_github_workflows", { projectId });
+  return transport.request("list_project_github_workflows", { projectId });
 }
 
 /**
@@ -252,7 +258,7 @@ export function listProjectGithubWorkflows(projectId) {
  * @returns {Promise<void>}
  */
 export function fetchProjectOrigin(projectId) {
-  return invoke("fetch_project_origin", { projectId });
+  return transport.request("fetch_project_origin", { projectId });
 }
 
 /**
@@ -260,7 +266,7 @@ export function fetchProjectOrigin(projectId) {
  * @returns {Promise<string[]>}
  */
 export function listProjectRemoteBranches(projectId) {
-  return invoke("list_project_remote_branches", { projectId });
+  return transport.request("list_project_remote_branches", { projectId });
 }
 
 /**
@@ -268,7 +274,7 @@ export function listProjectRemoteBranches(projectId) {
  * @returns {Promise<string[]>}
  */
 export function listProjectLocalBranches(projectId) {
-  return invoke("list_project_local_branches", { projectId });
+  return transport.request("list_project_local_branches", { projectId });
 }
 
 /**
@@ -276,7 +282,7 @@ export function listProjectLocalBranches(projectId) {
  * @returns {Promise<PullStatus>}
  */
 export function getProjectPullStatus(projectId) {
-  return invoke("get_project_pull_status", { projectId });
+  return transport.request("get_project_pull_status", { projectId });
 }
 
 /**
@@ -285,7 +291,7 @@ export function getProjectPullStatus(projectId) {
  * @returns {Promise<void>}
  */
 export function switchProjectBranch(projectId, branch) {
-  return invoke("switch_project_branch", { projectId, branch });
+  return transport.request("switch_project_branch", { projectId, branch });
 }
 
 /**
@@ -293,7 +299,7 @@ export function switchProjectBranch(projectId, branch) {
  * @returns {Promise<string>}
  */
 export function pullProjectBranch(projectId) {
-  return invoke("pull_project_branch", { projectId });
+  return transport.request("pull_project_branch", { projectId });
 }
 
 /**
@@ -302,7 +308,7 @@ export function pullProjectBranch(projectId) {
  * @returns {Promise<Project>}
  */
 export function setProjectGithubAccount(projectId, connectorId = null) {
-  return invoke("set_project_github_account", {
+  return transport.request("set_project_github_account", {
     projectId,
     connectorId: connectorId || null,
   });
@@ -314,7 +320,7 @@ export function setProjectGithubAccount(projectId, connectorId = null) {
  * @returns {Promise<Project>}
  */
 export function setProjectIssueSource(projectId, issueSource) {
-  return invoke("set_project_issue_source", {
+  return transport.request("set_project_issue_source", {
     projectId,
     issueSource,
   });
@@ -327,7 +333,7 @@ export function setProjectIssueSource(projectId, issueSource) {
  */
 export function setProjectJiraJql(projectId, jiraJql = null) {
   const normalized = typeof jiraJql === "string" ? jiraJql.trim() : "";
-  return invoke("set_project_jira_jql", {
+  return transport.request("set_project_jira_jql", {
     projectId,
     jiraJql: normalized || null,
   });
@@ -339,7 +345,7 @@ export function setProjectJiraJql(projectId, jiraJql = null) {
  * @returns {Promise<Project>}
  */
 export function setProjectSlackAccount(projectId, connectorId = null) {
-  return invoke("set_project_slack_account", {
+  return transport.request("set_project_slack_account", {
     projectId,
     connectorId: connectorId || null,
   });
@@ -354,7 +360,7 @@ export function setProjectOrchestratorSettings(
   projectId,
   { agentId, model, workflowId },
 ) {
-  return invoke("set_project_orchestrator_settings", {
+  return transport.request("set_project_orchestrator_settings", {
     projectId,
     agentId: typeof agentId === "string" ? agentId.trim() : "",
     model: typeof model === "string" ? model.trim() : "",
@@ -367,5 +373,5 @@ export function setProjectOrchestratorSettings(
  * @returns {Promise<string[]>}
  */
 export function listProjectIssueStatuses(projectId) {
-  return invoke("list_project_issue_statuses", { projectId });
+  return transport.request("list_project_issue_statuses", { projectId });
 }

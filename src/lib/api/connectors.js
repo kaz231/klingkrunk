@@ -1,5 +1,5 @@
 // @ts-check
-import { invoke } from "@tauri-apps/api/core";
+import { transport } from "../transport/index.js";
 
 /**
  * @typedef {Object} AtlassianSite
@@ -186,21 +186,21 @@ import { invoke } from "@tauri-apps/api/core";
  * @returns {Promise<ConnectorStatus>}
  */
 export function getAtlassianConnectorStatus() {
-  return invoke("get_atlassian_connector_status");
+  return transport.request("get_atlassian_connector_status");
 }
 
 /**
  * @returns {Promise<ConnectorStatus>}
  */
 export function connectAtlassianMcp() {
-  return invoke("connect_atlassian_mcp");
+  return transport.request("connect_atlassian_mcp");
 }
 
 /**
  * @returns {Promise<ConnectorStatus>}
  */
 export function disconnectAtlassianMcp() {
-  return invoke("disconnect_atlassian_mcp");
+  return transport.request("disconnect_atlassian_mcp");
 }
 
 /**
@@ -209,7 +209,7 @@ export function disconnectAtlassianMcp() {
  * @returns {Promise<JiraIssueSummary[]>}
  */
 export function searchAtlassianIssues(query, maxResults = 25) {
-  return invoke("search_atlassian_issues", { query, maxResults });
+  return transport.request("search_atlassian_issues", { query, maxResults });
 }
 
 /**
@@ -217,14 +217,14 @@ export function searchAtlassianIssues(query, maxResults = 25) {
  * @returns {Promise<JiraIssueDetail>}
  */
 export function getAtlassianIssue(issueKey) {
-  return invoke("get_atlassian_issue", { issueKey });
+  return transport.request("get_atlassian_issue", { issueKey });
 }
 
 /**
  * @returns {Promise<GithubAccountStatus[]>}
  */
 export function listGithubAccounts() {
-  return invoke("list_github_accounts");
+  return transport.request("list_github_accounts");
 }
 
 /**
@@ -232,7 +232,7 @@ export function listGithubAccounts() {
  * @returns {Promise<GithubDeviceFlowStart>}
  */
 export function startGithubDeviceFlow(clientId = null) {
-  return invoke("start_github_device_flow", { clientId });
+  return transport.request("start_github_device_flow", { clientId });
 }
 
 /**
@@ -241,7 +241,7 @@ export function startGithubDeviceFlow(clientId = null) {
  * @returns {Promise<GithubDeviceFlowPollResult>}
  */
 export function pollGithubDeviceFlow(deviceCode, clientId) {
-  return invoke("poll_github_device_flow", { deviceCode, clientId });
+  return transport.request("poll_github_device_flow", { deviceCode, clientId });
 }
 
 /**
@@ -250,7 +250,7 @@ export function pollGithubDeviceFlow(deviceCode, clientId) {
  * @returns {Promise<DisconnectGithubResult>}
  */
 export function disconnectGithubAccount(connectorId, force = false) {
-  return invoke("disconnect_github_account", { connectorId, force });
+  return transport.request("disconnect_github_account", { connectorId, force });
 }
 
 /**
@@ -265,7 +265,7 @@ export function searchGithubIssues({
   projectId = null,
   maxResults = 25,
 }) {
-  return invoke("search_github_issues", {
+  return transport.request("search_github_issues", {
     owner,
     repo,
     query,
@@ -286,7 +286,7 @@ export function getGithubIssue({
   connectorId = null,
   projectId = null,
 }) {
-  return invoke("get_github_issue", {
+  return transport.request("get_github_issue", {
     owner,
     repo,
     issueNumber,
@@ -306,7 +306,7 @@ export function getGithubIssueSubtasks({
   connectorId = null,
   projectId = null,
 }) {
-  return invoke("get_github_issue_subtasks", {
+  return transport.request("get_github_issue_subtasks", {
     owner,
     repo,
     issueNumber,
@@ -319,7 +319,7 @@ export function getGithubIssueSubtasks({
  * @returns {Promise<SlackAccountStatus[]>}
  */
 export function listSlackAccounts() {
-  return invoke("list_slack_accounts");
+  return transport.request("list_slack_accounts");
 }
 
 /**
@@ -331,7 +331,7 @@ export function connectSlackMcp({
   clientSecret = null,
   redirectUri = null,
 } = {}) {
-  return invoke("connect_slack_mcp", {
+  return transport.request("connect_slack_mcp", {
     clientId,
     clientSecret,
     redirectUri,
@@ -344,5 +344,5 @@ export function connectSlackMcp({
  * @returns {Promise<DisconnectSlackResult>}
  */
 export function disconnectSlackAccount(connectorId, force = false) {
-  return invoke("disconnect_slack_account", { connectorId, force });
+  return transport.request("disconnect_slack_account", { connectorId, force });
 }

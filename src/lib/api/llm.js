@@ -1,5 +1,5 @@
 // @ts-check
-import { invoke } from "@tauri-apps/api/core";
+import { transport } from "../transport/index.js";
 
 /**
  * @typedef {Object} LlmModelInfo
@@ -37,7 +37,7 @@ import { invoke } from "@tauri-apps/api/core";
  * @returns {Promise<LlmModelInfo[]>}
  */
 export function listLlmModels() {
-  return invoke("list_llm_models");
+  return transport.request("list_llm_models");
 }
 
 /**
@@ -45,7 +45,7 @@ export function listLlmModels() {
  * @returns {Promise<void>}
  */
 export function downloadLlmModel(modelId) {
-  return invoke("download_llm_model", { modelId });
+  return transport.request("download_llm_model", { modelId });
 }
 
 /**
@@ -53,7 +53,7 @@ export function downloadLlmModel(modelId) {
  * @returns {Promise<void>}
  */
 export function cancelLlmDownload(modelId) {
-  return invoke("cancel_llm_download", { modelId });
+  return transport.request("cancel_llm_download", { modelId });
 }
 
 /**
@@ -61,7 +61,7 @@ export function cancelLlmDownload(modelId) {
  * @returns {Promise<void>}
  */
 export function deleteLlmModel(modelId) {
-  return invoke("delete_llm_model", { modelId });
+  return transport.request("delete_llm_model", { modelId });
 }
 
 /**
@@ -70,7 +70,7 @@ export function deleteLlmModel(modelId) {
  * @returns {Promise<string>}
  */
 export function generateBranchTitle(title, description = "") {
-  return invoke("generate_branch_title", { title, description });
+  return transport.request("generate_branch_title", { title, description });
 }
 
 /**
@@ -78,12 +78,12 @@ export function generateBranchTitle(title, description = "") {
  * @returns {Promise<LlmUsageLog[]>}
  */
 export function listLlmUsageLogs(limit = 30) {
-  return invoke("list_llm_usage_logs", { limit });
+  return transport.request("list_llm_usage_logs", { limit });
 }
 
 /**
  * @returns {Promise<void>}
  */
 export function clearLlmUsageLogs() {
-  return invoke("clear_llm_usage_logs");
+  return transport.request("clear_llm_usage_logs");
 }

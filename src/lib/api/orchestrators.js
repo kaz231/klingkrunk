@@ -1,5 +1,5 @@
 // @ts-check
-import { invoke } from "@tauri-apps/api/core";
+import { transport } from "../transport/index.js";
 
 export const ORCHESTRATOR_STATUS = Object.freeze({
   ORDERING: "ordering",
@@ -231,7 +231,7 @@ export function buildStartOrchestratorInput(project, groupedItem) {
  * @returns {Promise<Orchestrator[]>}
  */
 export function listOrchestrators(includeArchived = false) {
-  return invoke("list_orchestrators", { includeArchived });
+  return transport.request("list_orchestrators", { includeArchived });
 }
 
 /**
@@ -239,7 +239,7 @@ export function listOrchestrators(includeArchived = false) {
  * @returns {Promise<Orchestrator | null>}
  */
 export function getOrchestrator(orchestratorId) {
-  return invoke("get_orchestrator", { orchestratorId });
+  return transport.request("get_orchestrator", { orchestratorId });
 }
 
 /**
@@ -247,7 +247,7 @@ export function getOrchestrator(orchestratorId) {
  * @returns {Promise<Orchestrator>}
  */
 export function startOrchestrator(input) {
-  return invoke("start_orchestrator", { input });
+  return transport.request("start_orchestrator", { input });
 }
 
 /**
@@ -256,7 +256,10 @@ export function startOrchestrator(input) {
  * @returns {Promise<Orchestrator>}
  */
 export function retryOrchestratorSubtask(orchestratorId, subtaskId) {
-  return invoke("retry_orchestrator_subtask", { orchestratorId, subtaskId });
+  return transport.request("retry_orchestrator_subtask", {
+    orchestratorId,
+    subtaskId,
+  });
 }
 
 /**
@@ -265,5 +268,8 @@ export function retryOrchestratorSubtask(orchestratorId, subtaskId) {
  * @returns {Promise<Orchestrator>}
  */
 export function archiveOrchestrator(orchestratorId, forceWorktree = false) {
-  return invoke("archive_orchestrator", { orchestratorId, forceWorktree });
+  return transport.request("archive_orchestrator", {
+    orchestratorId,
+    forceWorktree,
+  });
 }
