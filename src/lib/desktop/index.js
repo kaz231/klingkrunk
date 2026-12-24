@@ -14,7 +14,7 @@ export {
   getPreventDisplaySleepEnabled,
   setPreventDisplaySleepEnabled,
 } from "./os.js";
-export { isMacPlatform } from "./platform.js";
+export { isMacPlatform } from "../shared/utils/platform.js";
 export {
   SHORTCUT_ID,
   SHORTCUT_CATEGORY,

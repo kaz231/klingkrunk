@@ -17,8 +17,8 @@
 </script>
 
 <script>
-  import { formatExactDate } from "../date.js";
-  import { safeHttpUrl } from "../format.js";
+  import { formatExactDate } from "$lib/shared/utils/date.js";
+  import { safeHttpUrl } from "$lib/shared/utils/format.js";
   import MarkdownContent from "../MarkdownContent.svelte";
   import {
     formatReviewCommentCount,

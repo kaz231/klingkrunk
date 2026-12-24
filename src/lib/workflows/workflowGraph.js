@@ -3,7 +3,7 @@ import {
   isProjectGithubHosting,
   projectSupportsIssueUpdate,
 } from "../issueHosting.js";
-import { BADGE_VARIANT } from "../ui/components/Badge.svelte";
+import { BADGE_VARIANT } from "$lib/ui/components/Badge.svelte";
 import {
   createWorkflowStep,
   makeActionFailureSubWorkflow,

@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/svelte";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import Sidebar from "./Sidebar.svelte";
-import { APP_VIEW } from "./appViews.js";
+import { APP_VIEW } from "./shared/state/appViews.js";
 
 function makeProject(id, overrides = {}) {
   return {

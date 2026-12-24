@@ -1,6 +1,6 @@
 // @ts-check
 import { formatAgentLabel } from "../../codingAgents.js";
-import { BADGE_VARIANT } from "../../ui/components/Badge.svelte";
+import { BADGE_VARIANT } from "$lib/ui/components/Badge.svelte";
 import AiAgentStepFields from "../AiAgentStepFields.svelte";
 import { truncateStepText, WORKFLOW_STEP_TYPE } from "./shared.js";
 

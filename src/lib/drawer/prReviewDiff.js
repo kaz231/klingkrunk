@@ -1,6 +1,6 @@
 // @ts-check
-import { escapeHtml } from "../markdown.js";
-import { highlightCode } from "../syntaxHighlight.js";
+import { escapeHtml } from "$lib/shared/utils/markdown.js";
+import { highlightCode } from "$lib/shared/utils/syntaxHighlight.js";
 
 export const DIFF_LINE_TYPE = Object.freeze({
   HUNK: "hunk",

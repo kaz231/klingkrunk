@@ -1,5 +1,5 @@
 // @ts-check
-import { BADGE_VARIANT } from "../../ui/components/Badge.svelte";
+import { BADGE_VARIANT } from "$lib/ui/components/Badge.svelte";
 import JsStepFields from "../JsStepFields.svelte";
 import {
   formatJsCommandPreview,

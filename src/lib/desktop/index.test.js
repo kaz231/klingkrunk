@@ -17,7 +17,7 @@ import * as capabilities from "./capabilities.js";
 import * as listeners from "./listeners.js";
 import * as notifications from "./notifications.js";
 import * as os from "./os.js";
-import * as platform from "./platform.js";
+import * as platform from "../shared/utils/platform.js";
 import * as shortcuts from "./shortcuts.js";
 import * as system from "./system.js";
 

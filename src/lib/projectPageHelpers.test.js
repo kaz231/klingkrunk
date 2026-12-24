@@ -70,7 +70,7 @@ import {
 import {
   ACTION_MENU_ITEM_TYPE,
   ACTION_MENU_ITEM_VARIANT,
-} from "./ui/patterns/actionMenu.js";
+} from "$lib/ui/patterns/actionMenu.js";
 import { BADGE_VARIANT, BUTTON_VARIANT, TOOLTIP_VARIANT } from "$lib/ui";
 
 describe("formatProjectGitBranch", () => {

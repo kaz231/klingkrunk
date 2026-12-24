@@ -10,6 +10,8 @@
     "noEmit": true,
     "skipLibCheck": true,
     "paths": {
+      "$lib/ui": ["./src/lib/shared/ui"],
+      "$lib/ui/*": ["./src/lib/shared/ui/*"],
       "$lib": ["./src/lib"],
       "$lib/*": ["./src/lib/*"]
     }

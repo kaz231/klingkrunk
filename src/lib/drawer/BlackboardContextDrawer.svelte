@@ -7,7 +7,7 @@
     BUTTON_VARIANT,
     CopyButton,
   } from "$lib/ui";
-  import { safeHttpUrl } from "../format.js";
+  import { safeHttpUrl } from "$lib/shared/utils/format.js";
   import {
     CONTEXT_VIEW_KIND,
     getContextEmptyMessage,

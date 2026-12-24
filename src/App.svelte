@@ -16,7 +16,7 @@
     openProjectDetailNav,
     openProjectWorkflowsNav,
     resolveProjectNav,
-  } from "./lib/appViews.js";
+  } from "./lib/shared/state/appViews.js";
   import {
     buildCreateTaskPrefillFromCreatedIssue,
     buildCreateTaskPrefillFromProjectIssue,
@@ -26,10 +26,11 @@
   } from "./lib/issueHosting.js";
   import { buildPendingSpecTasks } from "./lib/issueSpecDrafts.js";
   import { RIGHT_SIDEBAR_MODE } from "./lib/rightSidebarConfig.js";
-  import { setRouterContext } from "./lib/router.js";
+  import { setRouterContext } from "./lib/shared/state/router.js";
   import { setTerminalsContext } from "./lib/terminals.js";
   import { STEP_TYPE_CREATE_PR, STEP_TYPE_PR_REVIEW } from "./lib/timeline.js";
-  import { createAppStores, createRouterStore } from "./lib/stores/index.js";
+  import { createAppStores } from "./lib/stores/index.js";
+  import { createRouterStore } from "./lib/shared/state/routerStore.svelte.js";
   import {
     Button,
     BUTTON_SIZE,
@@ -85,7 +86,7 @@
   );
 
   /**
-   * @param {import("./lib/appViews.js").ProjectNavState} navState
+   * @param {import("./lib/shared/state/appViews.js").ProjectNavState} navState
    */
   function toProjectRoute(navState) {
     return {

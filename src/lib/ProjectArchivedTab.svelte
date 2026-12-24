@@ -10,7 +10,10 @@
     BUTTON_SIZE,
     BUTTON_VARIANT,
   } from "$lib/ui";
-  import { formatExactDate, formatRelativeTime } from "./date.js";
+  import {
+    formatExactDate,
+    formatRelativeTime,
+  } from "$lib/shared/utils/date.js";
   import { ARCHIVED_ITEM_FALLBACK } from "./projectPageHelpers.js";
 
   let {

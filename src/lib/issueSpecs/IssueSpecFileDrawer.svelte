@@ -1,8 +1,8 @@
 <script>
   import { untrack } from "svelte";
   import { readProjectFile } from "../api/projects.js";
-  import { normalizeFileLineRange } from "../markdownFileLinks.js";
-  import { highlightCode } from "../syntaxHighlight.js";
+  import { normalizeFileLineRange } from "$lib/shared/utils/markdownFileLinks.js";
+  import { highlightCode } from "$lib/shared/utils/syntaxHighlight.js";
   import {
     Alert,
     ALERT_SIZE,

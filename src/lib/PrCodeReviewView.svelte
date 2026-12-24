@@ -13,9 +13,9 @@
     Dialog,
   } from "$lib/ui";
   import { getTaskPrDiff } from "./api/tasks.js";
-  import { parseUnifiedDiff } from "./diffParser.js";
+  import { parseUnifiedDiff } from "$lib/shared/utils/diffParser.js";
   import { computeDiffTotals } from "./diffWindow.js";
-  import { safeHttpUrl } from "./format.js";
+  import { safeHttpUrl } from "$lib/shared/utils/format.js";
   import PrCodeReviewFileTreeNode from "./PrCodeReviewFileTreeNode.svelte";
   import {
     buildDiffFileTree,

@@ -14,7 +14,7 @@
   } from "$lib/ui";
   import { onIssueDraftProgress } from "./api/events.js";
   import { cancelIssueDraft, refineIssueDraft } from "./api/issueSpecs.js";
-  import { resolveActionErrorMessage } from "./asyncAction.js";
+  import { resolveActionErrorMessage } from "$lib/shared/utils/asyncAction.js";
   import { formatAgentLabel } from "./codingAgents.js";
   import IssueDraftProgressCard from "./issueSpecs/IssueDraftProgressCard.svelte";
   import {

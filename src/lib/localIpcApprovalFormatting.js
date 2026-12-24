@@ -1,6 +1,6 @@
 // @ts-check
 import { LOCAL_IPC_RISK_CLASS } from "./api/approvals.js";
-import { BADGE_VARIANT } from "./ui/components/Badge.svelte";
+import { BADGE_VARIANT } from "$lib/ui/components/Badge.svelte";
 
 /**
  * @typedef {Object} RiskClassMeta

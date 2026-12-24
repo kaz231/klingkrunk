@@ -20,7 +20,7 @@
     ExternalLinkIcon,
     RefreshIcon,
   } from "$lib/ui";
-  import { safeHttpUrl } from "../format.js";
+  import { safeHttpUrl } from "$lib/shared/utils/format.js";
   import {
     hasResolvedCommentCounts,
     prCommentsLabel,
