@@ -58,7 +58,6 @@ export { filterProjects, stepSearchResultIndex } from "./projectSearch.js";
 export {
   EMPTY_PROJECT_NOTE_PLACEHOLDER,
   PROJECT_NOTE_PREVIEW_MAX_LENGTH,
-  sortProjectNotesNewestFirst,
   prepareProjectNotes,
   upsertProjectNoteInList,
   removeProjectNoteFromList,

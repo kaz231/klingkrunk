@@ -1,5 +1,4 @@
 // @ts-check
-import { parseTimestampMs } from "$lib/shared/utils/date.js";
 import { ACTION_MENU_ITEM_TYPE, ACTION_MENU_ITEM_VARIANT } from "$lib/ui";
 import {
   filterIssueSpecsForProject,
@@ -10,42 +9,23 @@ export const EMPTY_PROJECT_NOTE_PLACEHOLDER = "Empty note";
 export const PROJECT_NOTE_PREVIEW_MAX_LENGTH = 140;
 
 /**
- * Returns project notes sorted by `updated_at` descending (newest first),
- * using `id` descending as a deterministic tiebreaker.
+ * Filters backend-sorted notes to `projectId` while preserving backend ordering.
  *
- * @template {{ id?: number, updated_at?: string | null }} T
- * @param {T[] | null | undefined} notes
- * @returns {T[]}
- */
-export function sortProjectNotesNewestFirst(notes) {
-  if (!Array.isArray(notes)) return [];
-  return [...notes].sort((a, b) => {
-    const aMs = parseTimestampMs(a?.updated_at) ?? Number.NEGATIVE_INFINITY;
-    const bMs = parseTimestampMs(b?.updated_at) ?? Number.NEGATIVE_INFINITY;
-    if (bMs !== aMs) return bMs - aMs;
-    return (b?.id ?? 0) - (a?.id ?? 0);
-  });
-}
-
-/**
- * Filters notes to `projectId` and sorts them by `updated_at` descending.
- *
- * @template {{ id?: number, project_id?: number | null, updated_at?: string | null }} T
+ * @template {{ id?: number, project_id?: number | null }} T
  * @param {T[] | null | undefined} notes
  * @param {number | null | undefined} projectId
  * @returns {T[]}
  */
 export function prepareProjectNotes(notes, projectId) {
   if (!Array.isArray(notes) || projectId == null) return [];
-  return sortProjectNotesNewestFirst(
-    notes.filter((note) => note && note.project_id === projectId),
-  );
+  return notes.filter((note) => note && note.project_id === projectId);
 }
 
 /**
- * Inserts or updates `note` in `notes` and returns the list re-sorted by `updated_at` descending.
+ * Inserts or updates `note` at the front of `notes` (matching backend
+ * `updated_at DESC` ordering after a create or update).
  *
- * @template {{ id: number, project_id?: number | null, updated_at?: string | null }} T
+ * @template {{ id: number, project_id?: number | null }} T
  * @param {T[] | null | undefined} notes
  * @param {T | null | undefined} note
  * @returns {T[]}
@@ -53,12 +33,7 @@ export function prepareProjectNotes(notes, projectId) {
 export function upsertProjectNoteInList(notes, note) {
   const base = Array.isArray(notes) ? notes : [];
   if (!note || note.id == null) return base;
-  const idx = base.findIndex((item) => item?.id === note.id);
-  const next =
-    idx >= 0
-      ? base.map((item, i) => (i === idx ? note : item))
-      : [note, ...base];
-  return sortProjectNotesNewestFirst(next);
+  return [note, ...base.filter((item) => item?.id !== note.id)];
 }
 
 /**

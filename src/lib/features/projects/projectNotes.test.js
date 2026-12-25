@@ -6,18 +6,17 @@ import {
   formatProjectNotePreview,
   prepareProjectNotes,
   removeProjectNoteFromList,
-  sortProjectNotesNewestFirst,
   upsertProjectNoteInList,
 } from "./projectNotes.js";
 
 describe("projectNotes helpers", () => {
-  it("sorts and filters project notes by updated_at descending with id tiebreaker", () => {
+  it("filters project notes to the requested project while preserving backend order", () => {
     const notes = [
       {
-        id: 1,
+        id: 4,
         project_id: 1,
-        content: "oldest",
-        updated_at: "2026-01-01T10:00:00Z",
+        content: "newest",
+        updated_at: "2026-01-03T10:00:00Z",
       },
       {
         id: 2,
@@ -26,27 +25,18 @@ describe("projectNotes helpers", () => {
         updated_at: "2026-01-05T10:00:00Z",
       },
       {
-        id: 3,
+        id: 1,
         project_id: 1,
-        content: "tie-older-id",
-        updated_at: "2026-01-03T10:00:00Z",
-      },
-      {
-        id: 4,
-        project_id: 1,
-        content: "tie-newer-id",
-        updated_at: "2026-01-03T10:00:00Z",
+        content: "oldest",
+        updated_at: "2026-01-01T10:00:00Z",
       },
     ];
 
-    expect(sortProjectNotesNewestFirst(notes).map((n) => n.id)).toEqual([
-      2, 4, 3, 1,
-    ]);
-    expect(prepareProjectNotes(notes, 1).map((n) => n.id)).toEqual([4, 3, 1]);
+    expect(prepareProjectNotes(notes, 1).map((n) => n.id)).toEqual([4, 1]);
     expect(prepareProjectNotes(null, 1)).toEqual([]);
   });
 
-  it("upserts updated notes and re-sorts newest first, and removes deleted notes", () => {
+  it("upserts created or updated notes at the front of the list and removes deleted notes", () => {
     const initial = [
       {
         id: 2,

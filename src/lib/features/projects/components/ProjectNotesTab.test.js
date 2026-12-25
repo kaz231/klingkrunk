@@ -35,22 +35,22 @@ const specs = [
 ];
 
 describe("ProjectNotesTab", () => {
-  it("loads notes ordered by updated_at descending, shows empty placeholder and truncated preview", async () => {
+  it("renders notes in backend-provided order with empty placeholder and truncated preview", async () => {
     const longContent = "Long note content ".repeat(12);
     const loadNotes = vi.fn().mockResolvedValue([
-      {
-        id: 1,
-        project_id: 1,
-        content: "",
-        updated_at: "2026-01-01T00:00:00Z",
-        created_at: "2026-01-01T00:00:00Z",
-      },
       {
         id: 2,
         project_id: 1,
         content: longContent,
         updated_at: "2026-01-03T00:00:00Z",
         created_at: "2026-01-02T00:00:00Z",
+      },
+      {
+        id: 1,
+        project_id: 1,
+        content: "",
+        updated_at: "2026-01-01T00:00:00Z",
+        created_at: "2026-01-01T00:00:00Z",
       },
     ]);
 

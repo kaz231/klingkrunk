@@ -442,8 +442,10 @@ pub fn create_project_note(
         .map_err(|e| e.to_string())?
         .ok_or_else(|| format!("Project {project_id} not found"))?;
     let sql = format!(
-        "INSERT INTO project_notes (project_id, content)
-         VALUES (?1, ?2)
+        "WITH ts(now) AS (SELECT strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+         INSERT INTO project_notes (project_id, content, updated_at, created_at)
+         SELECT ?1, ?2, ts.now, ts.now
+         FROM ts
          RETURNING {PROJECT_NOTE_COLUMNS_SQL}"
     );
     conn.query_row(&sql, params![project_id, content], row_to_project_note)
@@ -1025,6 +1027,8 @@ mod tests {
         let empty_note = create_project_note(&conn, proj_a.id, "").unwrap();
         assert_eq!(empty_note.project_id, proj_a.id);
         assert_eq!(empty_note.content, "");
+        assert!(!empty_note.updated_at.is_empty());
+        assert_eq!(empty_note.updated_at, empty_note.created_at);
 
         let second_note = create_project_note(&conn, proj_a.id, "# Second").unwrap();
         let other_proj_note = create_project_note(&conn, proj_b.id, "Other project").unwrap();
