@@ -119,3 +119,12 @@ export const PULL_SYNC_ERROR_KIND = Object.freeze({
  *   filename: string,
  * }} GithubWorkflowInfo
  */
+
+/**
+ * @typedef {Object} ProjectNote
+ * @property {number} id
+ * @property {number} project_id
+ * @property {string} content
+ * @property {string} updated_at
+ * @property {string} created_at
+ */

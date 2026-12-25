@@ -8,7 +8,13 @@
     searchAtlassianIssues,
     searchGithubIssues,
   } from "$lib/features/connectors";
-  import { detectProjectGithubRepo } from "../api.js";
+  import {
+    createProjectNote,
+    deleteProjectNote,
+    detectProjectGithubRepo,
+    listProjectNotes,
+    updateProjectNote,
+  } from "../api.js";
   import {
     formatGithubRepoUrl,
     parseGithubRepoPair,
@@ -29,6 +35,7 @@
   import ProjectArchivedTab from "./ProjectArchivedTab.svelte";
   import ProjectHeader from "./ProjectHeader.svelte";
   import ProjectIssuesTab from "./ProjectIssuesTab.svelte";
+  import ProjectNotesTab from "./ProjectNotesTab.svelte";
   import ProjectSettingsTab from "./ProjectSettingsTab.svelte";
   import ProjectSpecsTab from "./ProjectSpecsTab.svelte";
   import {
@@ -40,6 +47,7 @@
   import {
     PROJECT_ARCHIVED_TAB_ID,
     PROJECT_ISSUES_TAB_ID,
+    PROJECT_NOTES_TAB_ID,
     PROJECT_SETTINGS_TAB_ID,
     PROJECT_SPECS_TAB_ID,
     buildProjectExtraTabs,
@@ -93,6 +101,10 @@
     onRefineNoChanges,
     loadArchivedTasks = listProjectArchivedTasks,
     loadProjectWorkflows = listProjectWorkflows,
+    loadProjectNotes = listProjectNotes,
+    createProjectNote: createProjectNoteFn = createProjectNote,
+    updateProjectNote: updateProjectNoteFn = updateProjectNote,
+    deleteProjectNote: deleteProjectNoteFn = deleteProjectNote,
     detectGithubRepo = detectProjectGithubRepo,
     loadGithubIssues = searchGithubIssues,
     loadGithubIssueSubtasks = getGithubIssueSubtasks,
@@ -780,6 +792,20 @@
       onUpdateSpec={onUpdateIssueSpec}
       onDeleteSpec={handleDeleteSpec}
       {onOpenSettings}
+    />
+  {:else if activeTabById[PROJECT_NOTES_TAB_ID]}
+    <ProjectNotesTab
+      {project}
+      {issueSpecs}
+      {now}
+      loadNotes={loadProjectNotes}
+      createNote={createProjectNoteFn}
+      updateNote={updateProjectNoteFn}
+      deleteNote={deleteProjectNoteFn}
+      onCreateDraftTask={(spec, note) =>
+        terminalsStore.openProjectIssueTab(project, spec, {
+          initialDescription: note?.content ?? "",
+        })}
     />
   {:else if activeTabById[PROJECT_ARCHIVED_TAB_ID]}
     <ProjectArchivedTab

@@ -20,6 +20,7 @@ import ProjectSettingsTab from "./ProjectSettingsTab.svelte";
 import {
   PROJECT_ARCHIVED_TAB_ID,
   PROJECT_ISSUES_TAB_ID,
+  PROJECT_NOTES_TAB_ID,
   PROJECT_SETTINGS_TAB_ID,
 } from "../projectPageHelpers.js";
 import {
@@ -77,6 +78,10 @@ vi.mock("$lib/features/workflows", async (importOriginal) => {
 vi.mock("../api.js", () => ({
   detectProjectGithubRepo: (...args) => mockDetectProjectGithubRepo(...args),
   readProjectFile: vi.fn(),
+  listProjectNotes: vi.fn().mockResolvedValue([]),
+  createProjectNote: vi.fn(),
+  updateProjectNote: vi.fn(),
+  deleteProjectNote: vi.fn(),
 }));
 
 const mockGetGithubIssue = vi.fn();
@@ -542,6 +547,7 @@ describe("ProjectPage.svelte", () => {
       "Overview",
       "Issues",
       "Specs",
+      "Notes",
       "Archived",
       "Settings",
     ]);
@@ -2040,7 +2046,7 @@ describe("ProjectPage.svelte", () => {
       within(tablist)
         .getAllByRole("tab")
         .map((t) => t.textContent?.trim()),
-    ).toEqual(["Overview", "Issues", "Specs", "Archived", "Settings"]);
+    ).toEqual(["Overview", "Issues", "Specs", "Notes", "Archived", "Settings"]);
     expect(loadGithubIssues).not.toHaveBeenCalled();
 
     await fireEvent.click(jiraIssuesTab);
@@ -3300,5 +3306,54 @@ describe("ProjectPage.svelte", () => {
     expect(
       screen.queryByRole("button", { name: "Open GitHub repository" }),
     ).toBeNull();
+  });
+
+  it("renders Notes tab and opens a pre-filled spec tab when creating a draft task from a note", async () => {
+    const terminalsStore = createTerminalsStore();
+    const loadProjectNotes = vi.fn().mockResolvedValue([
+      {
+        id: 77,
+        project_id: sampleProject.id,
+        content: "## Note markdown\nImplement health check",
+        updated_at: "2026-01-05T10:00:00Z",
+        created_at: "2026-01-05T09:00:00Z",
+      },
+    ]);
+
+    render(ProjectPage, {
+      props: {
+        project: sampleProject,
+        issueSpecs: sampleSpecs,
+        loadProjectNotes,
+      },
+      context: new Map([[TERMINALS_CONTEXT_KEY, terminalsStore]]),
+    });
+
+    const notesTabBtn = screen.getByRole("tab", { name: "Notes" });
+    await fireEvent.click(notesTabBtn);
+
+    expect(terminalsStore.getProjectActiveTabId(sampleProject.id)).toBe(
+      PROJECT_NOTES_TAB_ID,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId("project-notes-panel")).toBeTruthy();
+      expect(screen.getAllByTestId("project-note-item")).toHaveLength(1);
+    });
+
+    await fireEvent.click(screen.getByTestId("project-note-actions-trigger"));
+    await fireEvent.click(screen.getByTestId("project-note-action-draft-task"));
+    const specItems = await screen.findAllByTestId(
+      "project-note-action-draft-spec",
+    );
+    await fireEvent.click(specItems[0]);
+
+    const issueTabs = terminalsStore.getProjectIssueTabs(sampleProject.id);
+    expect(issueTabs).toHaveLength(1);
+    expect(
+      terminalsStore.getIssueTabDraft(issueTabs[0].id).userDescription,
+    ).toBe("## Note markdown\nImplement health check");
+    const textarea = await screen.findByLabelText("Describe the task");
+    expect(textarea.value).toBe("## Note markdown\nImplement health check");
   });
 });

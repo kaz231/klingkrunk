@@ -115,6 +115,46 @@ export class ProjectPageView {
     this.specDeleteCancelButton = this.specDeleteDialog.getByRole("button", {
       name: "Cancel",
     });
+    this.notesPanel = this.root.getByTestId("project-notes-panel");
+    this.notesList = this.notesPanel.getByTestId("project-notes-list");
+    this.noteItems = this.notesPanel.getByTestId("project-note-item");
+    this.notesEmpty = this.notesPanel.getByTestId("project-notes-empty");
+    this.notesError = this.notesPanel.getByTestId("project-notes-error");
+    this.notesNewButton = this.notesPanel.getByTestId(
+      "project-notes-new-button",
+    );
+    this.noteDrawer = this.root.getByTestId("project-note-drawer");
+    this.noteDrawerMarkdownView = this.noteDrawer.getByTestId(
+      "project-note-drawer-markdown-view",
+    );
+    this.noteDrawerEmptyContent = this.noteDrawer.getByTestId(
+      "project-note-drawer-empty-content",
+    );
+    this.noteDrawerEditButton = this.noteDrawer.getByTestId(
+      "project-note-drawer-edit-button",
+    );
+    this.noteDrawerCloseButton = this.noteDrawer.getByRole("button", {
+      name: "Close note drawer",
+    });
+    this.noteDrawerError = this.noteDrawer.getByTestId(
+      "project-note-drawer-error",
+    );
+    this.noteEditorTextarea = this.noteDrawer.getByTestId(
+      "project-note-editor-textarea",
+    );
+    this.noteEditorSaveButton = this.noteDrawer.getByTestId(
+      "project-note-editor-save",
+    );
+    this.noteEditorCancelButton = this.noteDrawer.getByTestId(
+      "project-note-editor-cancel",
+    );
+    this.noteDeleteDialog = page.getByTestId("project-note-delete-dialog");
+    this.noteDeleteConfirmButton = this.noteDeleteDialog.getByTestId(
+      "project-note-delete-confirm",
+    );
+    this.noteDeleteCancelButton = this.noteDeleteDialog.getByRole("button", {
+      name: "Cancel",
+    });
     this.archivedPanel = this.root.getByTestId("project-archived-panel");
     this.settingsPanel = this.root.getByTestId("project-settings-panel");
     this.projectNameInput = this.settingsPanel.getByTestId(
@@ -185,6 +225,7 @@ export class ProjectPageView {
     this.overviewTab = this.tablist.getByRole("tab", { name: "Overview" });
     this.issuesTab = this.tablist.getByRole("tab", { name: "Issues" });
     this.specsTab = this.tablist.getByRole("tab", { name: "Specs" });
+    this.notesTab = this.tablist.getByRole("tab", { name: "Notes" });
     this.archivedTab = this.tablist.getByRole("tab", { name: "Archived" });
     this.settingsTab = this.tablist.getByRole("tab", { name: "Settings" });
     this.newTabButton = this.tablist.getByTestId("project-new-tab-trigger");
@@ -309,6 +350,10 @@ export class ProjectPageView {
 
   async selectSpecs() {
     await this.specsTab.click();
+  }
+
+  async selectNotes() {
+    await this.notesTab.click();
   }
 
   async selectArchived() {
@@ -506,5 +551,46 @@ export class ProjectPageView {
 
   async closeTerminalTab(tabName, index = 0) {
     await this.closeTabButton(tabName).nth(index).click();
+  }
+
+  noteItem(noteId) {
+    return this.notesPanel.locator(
+      `[data-testid="project-note-item"][data-note-id="${noteId}"]`,
+    );
+  }
+
+  noteOpenButton(noteId) {
+    return this.noteItem(noteId).getByTestId("project-note-open-button");
+  }
+
+  noteActionsTrigger(noteId) {
+    return this.noteItem(noteId).getByTestId("project-note-actions-trigger");
+  }
+
+  async createNewNote() {
+    await this.notesNewButton.click();
+  }
+
+  async openNote(noteId) {
+    await this.noteOpenButton(noteId).click();
+  }
+
+  async openNoteDraftTaskMenu(noteId) {
+    await this.noteActionsTrigger(noteId).click();
+    await this.page.getByTestId("project-note-action-draft-task").click();
+  }
+
+  async createDraftTaskFromNote(noteId, specTitle) {
+    await this.openNoteDraftTaskMenu(noteId);
+    await this.page
+      .getByTestId("project-note-action-draft-task-submenu")
+      .getByRole("menuitem", { name: specTitle, exact: true })
+      .click();
+  }
+
+  async deleteNoteWithConfirm(noteId) {
+    await this.noteActionsTrigger(noteId).click();
+    await this.page.getByTestId("project-note-action-delete").click();
+    await this.noteDeleteConfirmButton.click();
   }
 }

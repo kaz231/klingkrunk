@@ -25,7 +25,27 @@ pub struct Project {
     pub created_at: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ProjectNote {
+    pub id: i64,
+    pub project_id: i64,
+    pub content: String,
+    pub updated_at: String,
+    pub created_at: String,
+}
+
 const PROJECT_COLUMNS_SQL: &str = "id, name, path, issue_source, jira_jql, github_connector_id, slack_connector_id, orchestrator_agent_id, orchestrator_model, orchestrator_workflow_id, updated_at, created_at";
+const PROJECT_NOTE_COLUMNS_SQL: &str = "id, project_id, content, updated_at, created_at";
+
+fn row_to_project_note(row: &rusqlite::Row<'_>) -> Result<ProjectNote, rusqlite::Error> {
+    Ok(ProjectNote {
+        id: row.get(0)?,
+        project_id: row.get(1)?,
+        content: row.get(2)?,
+        updated_at: row.get(3)?,
+        created_at: row.get(4)?,
+    })
+}
 
 fn row_to_project(row: &rusqlite::Row<'_>) -> Result<Project, rusqlite::Error> {
     Ok(Project {
@@ -383,6 +403,80 @@ pub fn remove_project(conn: &Connection, id: i64) -> Result<(), String> {
     tx.execute("DELETE FROM projects WHERE id = ?1", params![id])
         .map_err(|e| e.to_string())?;
     tx.commit().map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// Lists all notes belonging to `project_id`, ordered by most recently updated first.
+pub fn list_project_notes(
+    conn: &Connection,
+    project_id: i64,
+) -> Result<Vec<ProjectNote>, rusqlite::Error> {
+    let sql = format!(
+        "SELECT {PROJECT_NOTE_COLUMNS_SQL}
+         FROM project_notes
+         WHERE project_id = ?1
+         ORDER BY updated_at DESC, id DESC"
+    );
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt.query_map(params![project_id], row_to_project_note)?;
+    rows.collect()
+}
+
+/// Fetches a project note by ID.
+pub fn get_project_note(
+    conn: &Connection,
+    note_id: i64,
+) -> Result<Option<ProjectNote>, rusqlite::Error> {
+    let sql = format!("SELECT {PROJECT_NOTE_COLUMNS_SQL} FROM project_notes WHERE id = ?1");
+    conn.query_row(&sql, params![note_id], row_to_project_note)
+        .optional()
+}
+
+/// Creates a plain-text Markdown note for `project_id` (empty content is allowed).
+pub fn create_project_note(
+    conn: &Connection,
+    project_id: i64,
+    content: &str,
+) -> Result<ProjectNote, String> {
+    get_project(conn, project_id)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("Project {project_id} not found"))?;
+    let sql = format!(
+        "INSERT INTO project_notes (project_id, content)
+         VALUES (?1, ?2)
+         RETURNING {PROJECT_NOTE_COLUMNS_SQL}"
+    );
+    conn.query_row(&sql, params![project_id, content], row_to_project_note)
+        .map_err(|e| e.to_string())
+}
+
+/// Updates the content and `updated_at` timestamp of an existing project note (empty content is allowed).
+pub fn update_project_note(
+    conn: &Connection,
+    note_id: i64,
+    content: &str,
+) -> Result<ProjectNote, String> {
+    let sql = format!(
+        "UPDATE project_notes
+         SET content = ?2,
+             updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+         WHERE id = ?1
+         RETURNING {PROJECT_NOTE_COLUMNS_SQL}"
+    );
+    conn.query_row(&sql, params![note_id, content], row_to_project_note)
+        .optional()
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("Note {note_id} not found"))
+}
+
+/// Deletes a project note by ID.
+pub fn delete_project_note(conn: &Connection, note_id: i64) -> Result<(), String> {
+    let deleted = conn
+        .execute("DELETE FROM project_notes WHERE id = ?1", params![note_id])
+        .map_err(|e| e.to_string())?;
+    if deleted == 0 {
+        return Err(format!("Note {note_id} not found"));
+    }
     Ok(())
 }
 
@@ -907,5 +1001,81 @@ mod tests {
         assert_eq!(cleared.orchestrator_agent_id, "");
         assert_eq!(cleared.orchestrator_model, "");
         assert_eq!(cleared.orchestrator_workflow_id, None);
+    }
+
+    #[test]
+    fn project_notes_crud_orders_by_updated_at_desc_and_allows_empty_content() {
+        let base = crate::test_support::tempdir().unwrap();
+        let dir_a = base.path().join("notes-a");
+        let dir_b = base.path().join("notes-b");
+        fs::create_dir_all(&dir_a).unwrap();
+        fs::create_dir_all(&dir_b).unwrap();
+
+        let conn = Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+
+        let proj_a = add_project(&conn, dir_a.to_str().unwrap()).unwrap();
+        let proj_b = add_project(&conn, dir_b.to_str().unwrap()).unwrap();
+
+        assert!(list_project_notes(&conn, proj_a.id).unwrap().is_empty());
+
+        let missing_proj = create_project_note(&conn, 9999, "orphan").unwrap_err();
+        assert!(missing_proj.contains("not found"));
+
+        let empty_note = create_project_note(&conn, proj_a.id, "").unwrap();
+        assert_eq!(empty_note.project_id, proj_a.id);
+        assert_eq!(empty_note.content, "");
+
+        let second_note = create_project_note(&conn, proj_a.id, "# Second").unwrap();
+        let other_proj_note = create_project_note(&conn, proj_b.id, "Other project").unwrap();
+
+        conn.execute(
+            "UPDATE project_notes SET updated_at = '2026-01-01T00:00:00.000Z' WHERE id = ?1",
+            params![empty_note.id],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE project_notes SET updated_at = '2026-01-02T00:00:00.000Z' WHERE id = ?1",
+            params![second_note.id],
+        )
+        .unwrap();
+
+        let listed = list_project_notes(&conn, proj_a.id).unwrap();
+        assert_eq!(listed.len(), 2);
+        assert_eq!(listed[0].id, second_note.id);
+        assert_eq!(listed[1].id, empty_note.id);
+
+        // Updating the older note bumps its updated_at and moves it to the top; empty notes remain valid.
+        let updated = update_project_note(&conn, empty_note.id, "## Updated body").unwrap();
+        assert_eq!(updated.content, "## Updated body");
+        assert_ne!(updated.updated_at, "2026-01-01T00:00:00.000Z");
+        assert!(updated.updated_at.as_str() > "2026-01-02T00:00:00.000Z");
+
+        let reordered = list_project_notes(&conn, proj_a.id).unwrap();
+        assert_eq!(reordered[0].id, empty_note.id);
+        assert_eq!(reordered[1].id, second_note.id);
+
+        let cleared = update_project_note(&conn, empty_note.id, "").unwrap();
+        assert_eq!(cleared.content, "");
+        assert_eq!(
+            get_project_note(&conn, empty_note.id)
+                .unwrap()
+                .unwrap()
+                .content,
+            ""
+        );
+
+        let missing_upd = update_project_note(&conn, 9999, "nope").unwrap_err();
+        assert!(missing_upd.contains("not found"));
+
+        delete_project_note(&conn, second_note.id).unwrap();
+        assert!(get_project_note(&conn, second_note.id).unwrap().is_none());
+        let missing_del = delete_project_note(&conn, second_note.id).unwrap_err();
+        assert!(missing_del.contains("not found"));
+
+        // Other project's notes are unaffected.
+        let listed_b = list_project_notes(&conn, proj_b.id).unwrap();
+        assert_eq!(listed_b.len(), 1);
+        assert_eq!(listed_b[0].id, other_proj_note.id);
     }
 }

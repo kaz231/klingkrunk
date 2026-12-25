@@ -21,6 +21,7 @@ export { PULL_SYNC_ERROR_KIND };
  * @typedef {import("./types.js").PrTemplateInfo} PrTemplateInfo
  * @typedef {import("./types.js").ProjectFileContent} ProjectFileContent
  * @typedef {import("./types.js").GithubWorkflowInfo} GithubWorkflowInfo
+ * @typedef {import("./types.js").ProjectNote} ProjectNote
  */
 
 /**
@@ -275,4 +276,44 @@ export function setProjectOrchestratorSettings(
  */
 export function listProjectIssueStatuses(projectId) {
   return transport.request("list_project_issue_statuses", { projectId });
+}
+
+/**
+ * @param {number} projectId
+ * @returns {Promise<ProjectNote[]>}
+ */
+export function listProjectNotes(projectId) {
+  return transport.request("list_project_notes", { projectId });
+}
+
+/**
+ * @param {number} projectId
+ * @param {string} [content=""]
+ * @returns {Promise<ProjectNote>}
+ */
+export function createProjectNote(projectId, content = "") {
+  return transport.request("create_project_note", {
+    projectId,
+    content: typeof content === "string" ? content : "",
+  });
+}
+
+/**
+ * @param {number} noteId
+ * @param {string} [content=""]
+ * @returns {Promise<ProjectNote>}
+ */
+export function updateProjectNote(noteId, content = "") {
+  return transport.request("update_project_note", {
+    noteId,
+    content: typeof content === "string" ? content : "",
+  });
+}
+
+/**
+ * @param {number} noteId
+ * @returns {Promise<void>}
+ */
+export function deleteProjectNote(noteId) {
+  return transport.request("delete_project_note", { noteId });
 }

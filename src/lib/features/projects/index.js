@@ -15,6 +15,7 @@
  * @typedef {import("./types.js").PrTemplateInfo} PrTemplateInfo
  * @typedef {import("./types.js").ProjectFileContent} ProjectFileContent
  * @typedef {import("./types.js").GithubWorkflowInfo} GithubWorkflowInfo
+ * @typedef {import("./types.js").ProjectNote} ProjectNote
  */
 export {
   PULL_SYNC_ERROR_KIND,
@@ -45,15 +46,30 @@ export {
   setProjectSlackAccount,
   setProjectOrchestratorSettings,
   listProjectIssueStatuses,
+  listProjectNotes,
+  createProjectNote,
+  updateProjectNote,
+  deleteProjectNote,
 } from "./api.js";
 export { createProjectsStore } from "./state/projectsStore.svelte.js";
 export { createProjectIssuesController } from "./state/projectIssuesController.svelte.js";
 export { ProjectName } from "./projectName.js";
 export { filterProjects, stepSearchResultIndex } from "./projectSearch.js";
 export {
+  EMPTY_PROJECT_NOTE_PLACEHOLDER,
+  PROJECT_NOTE_PREVIEW_MAX_LENGTH,
+  sortProjectNotesNewestFirst,
+  prepareProjectNotes,
+  upsertProjectNoteInList,
+  removeProjectNoteFromList,
+  formatProjectNotePreview,
+  buildProjectNoteMenuItems,
+} from "./projectNotes.js";
+export {
   PROJECT_OVERVIEW_TAB_ID,
   PROJECT_ISSUES_TAB_ID,
   PROJECT_SPECS_TAB_ID,
+  PROJECT_NOTES_TAB_ID,
   PROJECT_ARCHIVED_TAB_ID,
   PROJECT_SETTINGS_TAB_ID,
   GITHUB_PROJECT_ISSUES_QUERY,
@@ -128,5 +144,7 @@ export { default as ProjectArchivedTab } from "./components/ProjectArchivedTab.s
 export { default as ProjectIssuesTab } from "./components/ProjectIssuesTab.svelte";
 export { default as ProjectIssuesList } from "./components/ProjectIssuesList.svelte";
 export { default as ProjectIssueDetailDrawer } from "./components/ProjectIssueDetailDrawer.svelte";
+export { default as ProjectNotesTab } from "./components/ProjectNotesTab.svelte";
+export { default as ProjectNoteDrawer } from "./components/ProjectNoteDrawer.svelte";
 export { default as ProjectSettingsTab } from "./components/ProjectSettingsTab.svelte";
 export { default as ProjectSpecsTab } from "./components/ProjectSpecsTab.svelte";

@@ -163,6 +163,7 @@ function tauriMockInitScript(initialSeed) {
         WEB: [{ id: "3", name: "Task", description: "Task" }],
       },
       issueSpecs: Array.isArray(s.issueSpecs) ? s.issueSpecs : [],
+      projectNotes: Array.isArray(s.projectNotes) ? s.projectNotes : [],
       personas: Array.isArray(s.personas) ? s.personas : [],
       orchestrators,
       githubAccounts,
@@ -230,6 +231,8 @@ function tauriMockInitScript(initialSeed) {
         slackAccount: maxNumericSuffix(slackAccounts, 0) + 1,
         issueSpec:
           maxId(Array.isArray(s.issueSpecs) ? s.issueSpecs : [], 0) + 1,
+        projectNote:
+          maxId(Array.isArray(s.projectNotes) ? s.projectNotes : [], 0) + 1,
         persona: maxId(Array.isArray(s.personas) ? s.personas : [], 0) + 1,
         orchestrator: maxId(orchestrators, 0) + 1,
         orchestratorSubtask: 1,
@@ -1367,6 +1370,63 @@ function tauriMockInitScript(initialSeed) {
         return ["Backlog", "Todo", "In progress", "In review", "Done"];
       }
       return ["To Do", "In Progress", "In Review", "Done"];
+    },
+
+    list_project_notes: (args) => {
+      const projectId = args?.projectId;
+      return sortByUpdatedDesc(
+        state.projectNotes.filter((note) => note.project_id === projectId),
+      ).map((note) => clone(note));
+    },
+
+    create_project_note: (args) => {
+      const { projectId, content } = args ?? {};
+      const project = state.projects.find((p) => p.id === projectId);
+      if (!project) {
+        throw new Error(`Project ${projectId} not found`);
+      }
+      const latestMs = state.projectNotes.reduce((max, n) => {
+        const ms = Date.parse(n?.updated_at);
+        return Number.isFinite(ms) && ms > max ? ms : max;
+      }, 0);
+      const timestamp = new Date(
+        Math.max(Date.now(), latestMs + 1),
+      ).toISOString();
+      const note = {
+        id: state.nextIds.projectNote++,
+        project_id: projectId,
+        content: typeof content === "string" ? content : "",
+        updated_at: timestamp,
+        created_at: timestamp,
+      };
+      state.projectNotes.push(note);
+      return clone(note);
+    },
+
+    update_project_note: (args) => {
+      const { noteId, content } = args ?? {};
+      const note = state.projectNotes.find((n) => n.id === noteId);
+      if (!note) {
+        throw new Error(`Note ${noteId} not found`);
+      }
+      const latestMs = state.projectNotes.reduce((max, n) => {
+        const ms = Date.parse(n?.updated_at);
+        return Number.isFinite(ms) && ms > max ? ms : max;
+      }, 0);
+      const nextMs = Math.max(Date.now(), latestMs + 1);
+      note.content = typeof content === "string" ? content : "";
+      note.updated_at = new Date(nextMs).toISOString();
+      return clone(note);
+    },
+
+    delete_project_note: (args) => {
+      const { noteId } = args ?? {};
+      const idx = state.projectNotes.findIndex((n) => n.id === noteId);
+      if (idx < 0) {
+        throw new Error(`Note ${noteId} not found`);
+      }
+      state.projectNotes.splice(idx, 1);
+      return null;
     },
 
     // --- B. Tasks (13) ---

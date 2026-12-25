@@ -278,13 +278,17 @@ export function createTerminalsStore(options = {}) {
     };
   }
 
-  function openProjectIssueTab(project, spec) {
+  function openProjectIssueTab(project, spec, options = {}) {
     if (!project || !project.id || !spec || !spec.id) return null;
     const id = crypto.randomUUID();
     const title =
       typeof spec.title === "string" && spec.title.trim()
         ? spec.title.trim()
         : "Issue Spec";
+    const initialDescription =
+      typeof options?.initialDescription === "string"
+        ? options.initialDescription
+        : "";
     const tab = {
       id,
       projectId: project.id,
@@ -295,7 +299,9 @@ export function createTerminalsStore(options = {}) {
     issueTabs = [...issueTabs, tab];
     issueTabDrafts = {
       ...issueTabDrafts,
-      [id]: createSpecTabDraftState(),
+      [id]: createSpecTabDraftState({
+        userDescription: initialDescription,
+      }),
     };
     appendProjectTabOrder(project.id, id);
     activeTabByProject = {
