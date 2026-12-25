@@ -211,6 +211,36 @@ describe("features/projects/api.js", () => {
       "list_project_issue_statuses",
       { projectId: 4 },
     ],
+    [
+      "listProjectNotes",
+      () => projectsApi.listProjectNotes(4),
+      "list_project_notes",
+      { projectId: 4 },
+    ],
+    [
+      "createProjectNote",
+      () => projectsApi.createProjectNote(4, "# Draft"),
+      "create_project_note",
+      { projectId: 4, content: "# Draft" },
+    ],
+    [
+      "createProjectNote (empty default)",
+      () => projectsApi.createProjectNote(4),
+      "create_project_note",
+      { projectId: 4, content: "" },
+    ],
+    [
+      "updateProjectNote",
+      () => projectsApi.updateProjectNote(9, "Updated note"),
+      "update_project_note",
+      { noteId: 9, content: "Updated note" },
+    ],
+    [
+      "deleteProjectNote",
+      () => projectsApi.deleteProjectNote(9),
+      "delete_project_note",
+      { noteId: 9 },
+    ],
   ])("%s invokes %s with exact args", async (_label, callFn, cmd, args) => {
     const sentinel = { ok: cmd };
     invokeMock.mockResolvedValueOnce(sentinel);

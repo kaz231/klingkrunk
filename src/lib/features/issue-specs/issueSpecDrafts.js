@@ -59,9 +59,10 @@ export const PENDING_SPEC_TASK_STATUS_LABEL = Object.freeze({
 /**
  * Create a clean initial draft state for an issue spec tab or runner.
  *
+ * @param {Partial<SpecTabDraftState>} [overrides]
  * @returns {SpecTabDraftState}
  */
-export function createSpecTabDraftState() {
+export function createSpecTabDraftState(overrides = {}) {
   return {
     userDescription: "",
     reviewDraftFirst: true,
@@ -78,6 +79,7 @@ export function createSpecTabDraftState() {
     errorMsg: "",
     epoch: 0,
     editIssue: null,
+    ...overrides,
   };
 }
 

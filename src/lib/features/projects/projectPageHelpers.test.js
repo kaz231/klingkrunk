@@ -8,6 +8,7 @@ import {
   PROJECT_ARCHIVED_TAB_ID,
   PROJECT_GIT_STATUS,
   PROJECT_ISSUES_TAB_ID,
+  PROJECT_NOTES_TAB_ID,
   PROJECT_OVERVIEW_TAB_ID,
   PROJECT_SETTINGS_TAB_ID,
   PROJECT_SPECS_TAB_ID,
@@ -904,11 +905,13 @@ describe("resolveActionErrorMessage", () => {
 });
 
 describe("buildProjectExtraTabs", () => {
-  it("includes Issues tab before Specs, Archived, and Settings for both Jira and GitHub projects", () => {
+  it("includes Issues tab before Specs, Notes, Archived, and Settings for both Jira and GitHub projects", () => {
     expect(PROJECT_SPECS_TAB_ID).toBe("specs");
+    expect(PROJECT_NOTES_TAB_ID).toBe("notes");
     const expectedTabs = [
       { id: PROJECT_ISSUES_TAB_ID, label: "Issues" },
       { id: PROJECT_SPECS_TAB_ID, label: "Specs" },
+      { id: PROJECT_NOTES_TAB_ID, label: "Notes" },
       { id: PROJECT_ARCHIVED_TAB_ID, label: "Archived" },
       { id: PROJECT_SETTINGS_TAB_ID, label: "Settings" },
     ];
@@ -1958,6 +1961,7 @@ describe("Issue Spec tab generation state helpers", () => {
         [PROJECT_OVERVIEW_TAB_ID]: false,
         [PROJECT_ISSUES_TAB_ID]: false,
         [PROJECT_SPECS_TAB_ID]: true,
+        [PROJECT_NOTES_TAB_ID]: false,
         [PROJECT_ARCHIVED_TAB_ID]: false,
         [PROJECT_SETTINGS_TAB_ID]: false,
         "term-1": false,

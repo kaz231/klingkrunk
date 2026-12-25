@@ -283,6 +283,15 @@ pub fn init_schema(conn: &Connection) -> Result<(), rusqlite::Error> {
             UNIQUE(orchestrator_id, issue_key),
             FOREIGN KEY (orchestrator_id) REFERENCES orchestrators(id) ON DELETE CASCADE,
             FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE SET NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS project_notes (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            project_id INTEGER NOT NULL,
+            content TEXT NOT NULL DEFAULT '',
+            updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+            created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+            FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
         );",
     )?;
     ensure_column_exists(
@@ -333,7 +342,8 @@ pub fn init_schema(conn: &Connection) -> Result<(), rusqlite::Error> {
          CREATE INDEX IF NOT EXISTS idx_orchestrators_project_id ON orchestrators(project_id);
          CREATE INDEX IF NOT EXISTS idx_orchestrators_archived_at ON orchestrators(archived_at);
          CREATE INDEX IF NOT EXISTS idx_orchestrator_subtasks_orchestrator_id_pos ON orchestrator_subtasks(orchestrator_id, position);
-         CREATE INDEX IF NOT EXISTS idx_orchestrator_subtasks_task_id ON orchestrator_subtasks(task_id);",
+         CREATE INDEX IF NOT EXISTS idx_orchestrator_subtasks_task_id ON orchestrator_subtasks(task_id);
+         CREATE INDEX IF NOT EXISTS idx_project_notes_project_updated ON project_notes(project_id, updated_at DESC, id DESC);",
     )?;
     Ok(())
 }
@@ -958,5 +968,40 @@ mod tests {
                 "missing column {expected}"
             );
         }
+    }
+
+    #[test]
+    fn init_schema_creates_project_notes_index_and_cascades_on_project_delete() {
+        let dir = crate::test_support::tempdir().unwrap();
+        let proj_dir = dir.path().join("notes-proj");
+        fs::create_dir_all(&proj_dir).unwrap();
+
+        let conn = Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+        init_schema(&conn).unwrap();
+
+        let plan: String = conn
+            .query_row(
+                "EXPLAIN QUERY PLAN SELECT id, project_id, content, updated_at, created_at FROM project_notes WHERE project_id = 1 ORDER BY updated_at DESC, id DESC",
+                [],
+                |r| r.get(3),
+            )
+            .unwrap();
+        assert!(
+            plan.contains("idx_project_notes_project_updated"),
+            "unexpected query plan: {plan}"
+        );
+
+        let proj = add_project(&conn, proj_dir.to_str().unwrap()).unwrap();
+        let note = crate::domains::projects::create_project_note(&conn, proj.id, "# Note").unwrap();
+        assert_eq!(note.project_id, proj.id);
+
+        conn.execute("DELETE FROM projects WHERE id = ?1", params![proj.id])
+            .unwrap();
+        assert!(
+            crate::domains::projects::list_project_notes(&conn, proj.id)
+                .unwrap()
+                .is_empty()
+        );
     }
 }

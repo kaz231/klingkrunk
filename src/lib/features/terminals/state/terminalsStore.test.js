@@ -388,8 +388,14 @@ describe("terminalsStore", () => {
       },
     });
 
-    const ghTab = store.openProjectIssueTab(projectGithub, specGh);
+    const ghTab = store.openProjectIssueTab(projectGithub, specGh, {
+      initialDescription: "## Note context\nFix login redirect",
+    });
+    expect(store.getIssueTabDraft(ghTab.id).userDescription).toBe(
+      "## Note context\nFix login redirect",
+    );
     const jiraTab = store.openProjectIssueTab(projectJira, specJira);
+    expect(store.getIssueTabDraft(jiraTab.id).userDescription).toBe("");
 
     // Initial state is describing
     expect(resolvePendingSpecTaskStatus(store.getIssueTabDraft(ghTab.id))).toBe(

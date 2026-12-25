@@ -35,12 +35,14 @@ import {
 export const PROJECT_OVERVIEW_TAB_ID = "overview";
 export const PROJECT_ISSUES_TAB_ID = "issues";
 export const PROJECT_SPECS_TAB_ID = "specs";
+export const PROJECT_NOTES_TAB_ID = "notes";
 export const PROJECT_ARCHIVED_TAB_ID = "archived";
 export const PROJECT_SETTINGS_TAB_ID = "settings";
 
 const PROJECT_NON_OVERVIEW_STATIC_TAB_IDS = [
   PROJECT_ISSUES_TAB_ID,
   PROJECT_SPECS_TAB_ID,
+  PROJECT_NOTES_TAB_ID,
   PROJECT_ARCHIVED_TAB_ID,
   PROJECT_SETTINGS_TAB_ID,
 ];
@@ -879,6 +881,7 @@ export function buildProjectExtraTabs(issueSource) {
   }
   tabs.push(
     { id: PROJECT_SPECS_TAB_ID, label: "Specs" },
+    { id: PROJECT_NOTES_TAB_ID, label: "Notes" },
     { id: PROJECT_ARCHIVED_TAB_ID, label: "Archived" },
     { id: PROJECT_SETTINGS_TAB_ID, label: "Settings" },
   );

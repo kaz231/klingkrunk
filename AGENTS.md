@@ -45,6 +45,7 @@ Always pass `--no-default-features` to `cargo test`/`cargo bench` unless editing
   - **Single-module use**: Place in a sibling domain/type module next to the caller (e.g., `domains/issues/text.rs` next to `domains/issues/specs_repository.rs`, `specRunner.js` next to `IssueSpecRunner.svelte`).
   - **Multi-module use**: When a second module needs an existing transformation, bubble it up to their nearest shared parent (`crates/core/src/text.rs`, `src/lib/shared/utils/issueHosting.js`) instead of duplicating it or importing across sibling layers.
 - **Testing strategy**: Cover new features with Playwright E2E happy-path tests (`tests/e2e/`, using the Page Object Model in `tests/e2e/pages/`); unit-test extracted pure helper/validation modules and cover edge cases and error paths in unit and integration tests.
+- **Confirm destructive actions**: Always require explicit user confirmation (such as a confirmation `Dialog`) before executing any destructive action (deleting notes, specs, tasks, projects, connectors, or discarding irreversible state).
 - **Do not touch**: Never hand-edit generated files under `src-tauri/gen/` or commit credentials/tokens.
 
 ## Parallel Worktrees

@@ -2,7 +2,7 @@ use klingkrunk_core::db::DbState;
 use klingkrunk_core::domains::connectors::atlassian as atlassian_mcp;
 use klingkrunk_core::domains::git;
 use klingkrunk_core::domains::issues::{IssueProvider, native_github_statuses};
-use klingkrunk_core::domains::projects::{self, Project};
+use klingkrunk_core::domains::projects::{self, Project, ProjectNote};
 use klingkrunk_core::domains::tasks;
 use klingkrunk_core::domains::workflows::{self, Workflow, WorkflowStepInput};
 use klingkrunk_core::http::HttpClientState;
@@ -281,6 +281,49 @@ pub fn delete_project_workflow(workflow_id: i64, state: State<'_, DbState>) -> R
     let _ipc_guard = crate::diagnostics::ipc_guard("delete_project_workflow");
     let conn = state.lock("delete_project_workflow")?;
     workflows::delete_workflow(&conn, workflow_id)
+}
+
+/// Lists all notes for a project ordered by `updated_at` descending.
+#[tauri::command]
+pub fn list_project_notes(
+    project_id: i64,
+    state: State<'_, DbState>,
+) -> Result<Vec<ProjectNote>, String> {
+    let _ipc_guard = crate::diagnostics::ipc_guard("list_project_notes");
+    let conn = state.lock("list_project_notes")?;
+    projects::list_project_notes(&conn, project_id).map_err(|e| e.to_string())
+}
+
+/// Creates a note for a project (empty content is allowed).
+#[tauri::command]
+pub fn create_project_note(
+    project_id: i64,
+    content: String,
+    state: State<'_, DbState>,
+) -> Result<ProjectNote, String> {
+    let _ipc_guard = crate::diagnostics::ipc_guard("create_project_note");
+    let conn = state.lock("create_project_note")?;
+    projects::create_project_note(&conn, project_id, &content)
+}
+
+/// Updates an existing project note's content and `updated_at` timestamp.
+#[tauri::command]
+pub fn update_project_note(
+    note_id: i64,
+    content: String,
+    state: State<'_, DbState>,
+) -> Result<ProjectNote, String> {
+    let _ipc_guard = crate::diagnostics::ipc_guard("update_project_note");
+    let conn = state.lock("update_project_note")?;
+    projects::update_project_note(&conn, note_id, &content)
+}
+
+/// Deletes a project note by ID.
+#[tauri::command]
+pub fn delete_project_note(note_id: i64, state: State<'_, DbState>) -> Result<(), String> {
+    let _ipc_guard = crate::diagnostics::ipc_guard("delete_project_note");
+    let conn = state.lock("delete_project_note")?;
+    projects::delete_project_note(&conn, note_id)
 }
 
 /// Lists available issue statuses for a project's configured issue provider.
