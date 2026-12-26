@@ -10,10 +10,10 @@ export default mergeConfig(
     test: {
       environment: "jsdom",
       setupFiles: ["src/test/vitest.setup.js"],
-      include: ["src/**/*.test.js", "scripts/**/*.test.js"],
+      include: ["src/**/*.test.js", "src/**/*.test.ts", "scripts/**/*.test.js"],
       exclude: [...configDefaults.exclude, "tests/e2e/**"],
       benchmark: {
-        include: ["src/**/*.bench.js"],
+        include: ["src/**/*.bench.js", "src/**/*.bench.ts"],
         exclude: [...configDefaults.exclude, "tests/e2e/**", "src-tauri/**"],
       },
     },

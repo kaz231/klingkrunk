@@ -50,11 +50,14 @@ describe("frontend layer directories and path aliases", () => {
     }
   });
 
-  it("resolves $lib/* and $lib/ui/* paths in jsconfig.json", () => {
-    const jsconfigPath = path.join(ROOT_DIR, "jsconfig.json");
-    const raw = JSON.parse(readFileSync(jsconfigPath, "utf8"));
+  it("resolves $lib/* and $lib/ui/* paths in tsconfig.json", () => {
+    const tsconfigPath = path.join(ROOT_DIR, "tsconfig.json");
+    const raw = JSON.parse(readFileSync(tsconfigPath, "utf8"));
     const parsed = ts.parseJsonConfigFileContent(raw, ts.sys, ROOT_DIR);
 
+    expect(parsed.options.allowJs).toBe(true);
+    expect(parsed.options.checkJs).toBe(false);
+    expect(parsed.options.strict).toBe(true);
     expect(parsed.options.paths?.$lib).toEqual(["./src/lib"]);
     expect(parsed.options.paths?.["$lib/*"]).toEqual(["./src/lib/*"]);
     expect(parsed.options.paths?.["$lib/ui"]).toEqual(["./src/lib/shared/ui"]);
@@ -62,9 +65,27 @@ describe("frontend layer directories and path aliases", () => {
       "./src/lib/shared/ui/*",
     ]);
 
+    const virtualTsFiles = new Set([
+      path.join(ROOT_DIR, "src/lib/shared/ui/patterns/typedHelper.ts"),
+      path.join(ROOT_DIR, "src/lib/features/typed-only/index.ts"),
+    ]);
+
+    const virtualTsDirs = new Set([
+      path.join(ROOT_DIR, "src/lib/features/typed-only"),
+    ]);
+
     const host = {
       ...ts.sys,
+      directoryExists(dirPath) {
+        if (virtualTsDirs.has(dirPath)) {
+          return true;
+        }
+        return ts.sys.directoryExists(dirPath);
+      },
       fileExists(filePath) {
+        if (virtualTsFiles.has(filePath)) {
+          return true;
+        }
         for (const layer of LAYER_DIRS) {
           if (filePath === path.join(ROOT_DIR, "src/lib", layer, "index.js")) {
             return true;
@@ -105,6 +126,26 @@ describe("frontend layer directories and path aliases", () => {
     );
     expect(uiSubpathResolution.resolvedModule?.resolvedFileName).toBe(
       path.join(ROOT_DIR, "src/lib/shared/ui/patterns/actionMenu.js"),
+    );
+
+    const uiTsSubpathResolution = ts.resolveModuleName(
+      "$lib/ui/patterns/typedHelper",
+      containingFile,
+      parsed.options,
+      host,
+    );
+    expect(uiTsSubpathResolution.resolvedModule?.resolvedFileName).toBe(
+      path.join(ROOT_DIR, "src/lib/shared/ui/patterns/typedHelper.ts"),
+    );
+
+    const tsFeatureBarrelResolution = ts.resolveModuleName(
+      "$lib/features/typed-only",
+      containingFile,
+      parsed.options,
+      host,
+    );
+    expect(tsFeatureBarrelResolution.resolvedModule?.resolvedFileName).toBe(
+      path.join(ROOT_DIR, "src/lib/features/typed-only/index.ts"),
     );
   });
 });
@@ -347,5 +388,80 @@ describe("frontend layer ESLint import boundaries", () => {
       expect(restricted, `${filePath} -> ${importLine}`).toHaveLength(1);
       expect(restricted[0].severity).toBe(2);
     }
+  });
+
+  it('enforces layer boundaries on .ts, .svelte.ts, and <script lang="ts"> files', async () => {
+    const blockedCases = [
+      {
+        filePath: "src/lib/features/tasks/api.ts",
+        importLine: 'import { invoke } from "@tauri-apps/api/core";',
+      },
+      {
+        filePath: "src/lib/features/tasks/state/tasksStore.svelte.ts",
+        importLine:
+          'import { projectsStore } from "$lib/features/projects/state/projectsStore.svelte.ts";',
+      },
+      {
+        filePath: "src/lib/features/tasks/TaskCard.svelte",
+        importLine:
+          'import type { ProjectBadgeProps } from "$lib/features/projects/ProjectBadge.svelte";',
+        svelteLangTs: true,
+      },
+      {
+        filePath: "src/lib/shared/utils/typed.ts",
+        importLine: 'import { TaskCard } from "$lib/features/tasks";',
+      },
+      {
+        filePath: "src/lib/shared/state/typed.svelte.ts",
+        importLine: 'import { tray } from "../../desktop/tray.ts";',
+      },
+      {
+        filePath: "src/lib/app/appStores.svelte.ts",
+        importLine: 'import { invoke } from "@tauri-apps/api/core";',
+      },
+      {
+        filePath: "src/App.svelte",
+        importLine:
+          'import { tasksStore } from "$lib/features/tasks/state/tasksStore.svelte.ts";',
+        svelteLangTs: true,
+      },
+    ];
+
+    for (const { filePath, importLine, svelteLangTs } of blockedCases) {
+      const code = filePath.endsWith(".svelte")
+        ? `<script${svelteLangTs ? ' lang="ts"' : ""}>\n  ${importLine}\n</script>`
+        : `${importLine}\nexport {};`;
+      const messages = await lintText(code, filePath);
+      const restricted = restrictedImportMessages(messages);
+      expect(restricted, `${filePath} -> ${importLine}`).toHaveLength(1);
+      expect(restricted[0].severity).toBe(2);
+    }
+
+    const allowedRootFeatureTs = await lintText(
+      [
+        'import { ProjectSummary } from "$lib/features/projects";',
+        'import { WorkflowSummary } from "$lib/features/workflows/index.ts";',
+        'import { TaskSummary } from "$lib/features/tasks/index.svelte.ts";',
+        'import { formatDate } from "$lib/shared/date.ts";',
+        'import { listTasks } from "$lib/transport/tasks.ts";',
+        'import { Button } from "$lib/ui";',
+        "export interface TaskViewModel { id: string }",
+        "export { ProjectSummary, WorkflowSummary, TaskSummary, formatDate, listTasks, Button };",
+      ].join("\n"),
+      "src/lib/features/issues/IssueList.ts",
+    );
+    expect(allowedRootFeatureTs).toEqual([]);
+
+    const allowedTransportTs = await lintText(
+      'import { invoke } from "@tauri-apps/api/core";\nexport function callApi<T>(cmd: string): Promise<T> { return invoke<T>(cmd); }\n',
+      "src/lib/transport/ipc.ts",
+    );
+    expect(allowedTransportTs).toEqual([]);
+
+    const allowedDesktopSvelteTs = await lintText(
+      '<script lang="ts">\n  import { open } from "@tauri-apps/plugin-dialog";\n  interface Props { label: string }\n  let { label }: Props = $props();\n  void open;\n</script>\n<span>{label}</span>\n',
+      "src/lib/desktop/Shell.svelte",
+    );
+    expect(allowedDesktopSvelteTs).toEqual([]);
   });
 });
