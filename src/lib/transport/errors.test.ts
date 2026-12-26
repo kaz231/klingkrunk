@@ -12,7 +12,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe("transport/errors.js", () => {
+describe("transport/errors.ts", () => {
   it("normalizes string errors into plain JSON-serializable TransportError objects", () => {
     const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
 
@@ -71,7 +71,9 @@ describe("transport/errors.js", () => {
 
   it("validates and transforms the single canonical structured error shape", () => {
     const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
-    const circularDetails = { nested: {} };
+    const circularDetails: { nested: Record<string, unknown> } = {
+      nested: {},
+    };
     circularDetails.nested.self = circularDetails;
     circularDetails.nested.fn = () => {};
     circularDetails.nested.nanVal = Number.NaN;
@@ -118,7 +120,7 @@ describe("transport/errors.js", () => {
 
   it("logs unexpected error shapes and returns fallback TransportError", () => {
     const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
-    const unexpectedInputs = [
+    const unexpectedInputs: unknown[] = [
       null,
       undefined,
       "",

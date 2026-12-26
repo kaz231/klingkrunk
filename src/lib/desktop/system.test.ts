@@ -23,7 +23,7 @@ import {
   openExternalUrl,
 } from "./system.js";
 
-describe("desktop/system.js", () => {
+describe("desktop/system.ts", () => {
   beforeEach(() => {
     invokeMock.mockReset();
     openMock.mockReset();

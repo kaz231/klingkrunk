@@ -1,16 +1,15 @@
-// @ts-check
 import { z } from "zod";
 import { isRecord, parseNonEmptyString } from "../shared/index.js";
 
-export const TRANSPORT_ERROR_NAME = "TransportError";
-export const DEFAULT_TRANSPORT_SOURCE = "transport";
+export const TRANSPORT_ERROR_NAME = "TransportError" as const;
+export const DEFAULT_TRANSPORT_SOURCE = "transport" as const;
 
 export const TRANSPORT_ERROR_KIND = Object.freeze({
   COMMAND: "command",
   SUBSCRIPTION: "subscription",
   UNLISTEN: "unlisten",
   UNKNOWN: "unknown",
-});
+} as const);
 
 export const TRANSPORT_ERROR_CODE = Object.freeze({
   COMMAND_FAILED: "command_failed",
@@ -22,7 +21,46 @@ export const TRANSPORT_ERROR_CODE = Object.freeze({
   NOT_FOUND: "not_found",
   INVALID_INPUT: "invalid_input",
   UNKNOWN: "unknown",
-});
+} as const);
+
+export type TransportErrorKind =
+  (typeof TRANSPORT_ERROR_KIND)[keyof typeof TRANSPORT_ERROR_KIND];
+
+export type TransportErrorCode =
+  (typeof TRANSPORT_ERROR_CODE)[keyof typeof TRANSPORT_ERROR_CODE];
+
+export interface TransportErrorContext {
+  kind?: TransportErrorKind;
+  defaultCode?: TransportErrorCode;
+  target?: string | null;
+  source?: string;
+}
+
+/**
+ * Plain, JSON-serializable normalized transport error object.
+ */
+export interface TransportError {
+  name: typeof TRANSPORT_ERROR_NAME;
+  kind: TransportErrorKind;
+  code: TransportErrorCode;
+  message: string;
+  source: string;
+  target: string | null;
+  rawCode: string | null;
+  details: Record<string, unknown> | null;
+  retryable: boolean;
+}
+
+export interface CreateTransportErrorInput {
+  kind?: TransportErrorKind;
+  code?: TransportErrorCode;
+  message: string;
+  source?: string;
+  target?: string | null;
+  rawCode?: string | null;
+  details?: Record<string, unknown> | null;
+  retryable?: boolean;
+}
 
 const DEFAULT_ERROR_MESSAGE = "Unknown transport error";
 const UNEXPECTED_ERROR_WARN_PREFIX = "Unexpected transport error shape:";
@@ -120,71 +158,26 @@ const TransportErrorInputSchema = z.union([
   })),
 ]);
 
-/**
- * @typedef {"command" | "subscription" | "unlisten" | "unknown"} TransportErrorKind
- */
-
-/**
- * @typedef {"command_failed"
- *   | "subscription_failed"
- *   | "unlisten_failed"
- *   | "unavailable"
- *   | "timeout"
- *   | "permission_denied"
- *   | "not_found"
- *   | "invalid_input"
- *   | "unknown"} TransportErrorCode
- */
-
-/**
- * @typedef {Object} TransportErrorContext
- * @property {TransportErrorKind} [kind]
- * @property {TransportErrorCode} [defaultCode]
- * @property {string | null} [target]
- * @property {string} [source]
- */
-
-/**
- * Plain, JSON-serializable normalized transport error object.
- *
- * @typedef {Object} TransportError
- * @property {"TransportError"} name
- * @property {TransportErrorKind} kind
- * @property {TransportErrorCode} code
- * @property {string} message
- * @property {string} source
- * @property {string | null} target
- * @property {string | null} rawCode
- * @property {Record<string, unknown> | null} details
- * @property {boolean} retryable
- */
-
-/**
- * @param {unknown} value
- * @param {TransportErrorKind} fallback
- * @returns {TransportErrorKind}
- */
-function parseKind(value, fallback = TRANSPORT_ERROR_KIND.UNKNOWN) {
+function parseKind(
+  value: unknown,
+  fallback: TransportErrorKind = TRANSPORT_ERROR_KIND.UNKNOWN,
+): TransportErrorKind {
   const parsed = TransportErrorKindSchema.safeParse(value);
   return parsed.success ? parsed.data : fallback;
 }
 
-/**
- * @param {unknown} value
- * @param {TransportErrorCode} fallback
- * @returns {TransportErrorCode}
- */
-function parseCode(value, fallback = TRANSPORT_ERROR_CODE.UNKNOWN) {
+function parseCode(
+  value: unknown,
+  fallback: TransportErrorCode = TRANSPORT_ERROR_CODE.UNKNOWN,
+): TransportErrorCode {
   const parsed = TransportErrorCodeSchema.safeParse(value);
   return parsed.success ? parsed.data : fallback;
 }
 
-/**
- * @param {unknown} value
- * @param {WeakSet<object>} seen
- * @returns {unknown}
- */
-function sanitizeJsonValue(value, seen = new WeakSet()) {
+function sanitizeJsonValue(
+  value: unknown,
+  seen: WeakSet<object> = new WeakSet(),
+): unknown {
   if (
     value === null ||
     typeof value === "string" ||
@@ -206,14 +199,11 @@ function sanitizeJsonValue(value, seen = new WeakSet()) {
     return undefined;
   }
   if (value instanceof Error) {
-    /** @type {Record<string, unknown>} */
-    const out = {
+    const out: Record<string, unknown> = {
       name: value.name || "Error",
       message: value.message || "",
     };
-    const record = /** @type {Record<string, unknown>} */ (
-      /** @type {unknown} */ (value)
-    );
+    const record = value as unknown as Record<string, unknown>;
     if (record.code !== undefined) {
       const safeCode = sanitizeJsonValue(record.code, seen);
       if (safeCode !== undefined) out.code = safeCode;
@@ -235,8 +225,7 @@ function sanitizeJsonValue(value, seen = new WeakSet()) {
     });
   }
 
-  /** @type {Record<string, unknown>} */
-  const result = {};
+  const result: Record<string, unknown> = {};
   for (const [key, entry] of Object.entries(value)) {
     const safe = sanitizeJsonValue(entry, seen);
     if (safe !== undefined) {
@@ -246,11 +235,10 @@ function sanitizeJsonValue(value, seen = new WeakSet()) {
   return result;
 }
 
-/**
- * @param {unknown} error
- * @param {import("zod").ZodIssue[]} issues
- */
-function logUnexpectedTransportError(error, issues) {
+function logUnexpectedTransportError(
+  error: unknown,
+  issues: z.ZodError["issues"],
+): void {
   console.warn(UNEXPECTED_ERROR_WARN_PREFIX, { error, issues });
 }
 
@@ -258,13 +246,10 @@ function logUnexpectedTransportError(error, issues) {
  * Attaches a non-enumerable `toString()` returning `message` so existing UI/store
  * callers using `String(err)` display a readable message while preserving plain
  * object identity (`Object.prototype`) and clean `JSON.stringify` output.
- *
- * @param {TransportError} error
- * @returns {TransportError}
  */
-function attachReadableToString(error) {
+function attachReadableToString(error: TransportError): TransportError {
   Object.defineProperty(error, "toString", {
-    value() {
+    value(this: TransportError) {
       return this.message;
     },
     enumerable: false,
@@ -276,20 +261,10 @@ function attachReadableToString(error) {
 
 /**
  * Constructs a plain, JSON-serializable `TransportError` object.
- *
- * @param {{
- *   kind?: TransportErrorKind,
- *   code?: TransportErrorCode,
- *   message: string,
- *   source?: string,
- *   target?: string | null,
- *   rawCode?: string | null,
- *   details?: Record<string, unknown> | null,
- *   retryable?: boolean,
- * }} input
- * @returns {TransportError}
  */
-export function createTransportError(input) {
+export function createTransportError(
+  input: CreateTransportErrorInput,
+): TransportError {
   const kind = parseKind(input.kind, TRANSPORT_ERROR_KIND.UNKNOWN);
   const code = parseCode(input.code, TRANSPORT_ERROR_CODE.UNKNOWN);
   const message = parseNonEmptyString(input.message) ?? DEFAULT_ERROR_MESSAGE;
@@ -322,11 +297,8 @@ export function createTransportError(input) {
 
 /**
  * Type guard for normalized `TransportError` objects.
- *
- * @param {unknown} value
- * @returns {value is TransportError}
  */
-export function isTransportError(value) {
+export function isTransportError(value: unknown): value is TransportError {
   return TransportErrorSchema.safeParse(value).success;
 }
 
@@ -334,12 +306,11 @@ export function isTransportError(value) {
  * Normalizes any thrown/rejected command or subscription error into a plain,
  * JSON-serializable `TransportError` object. Unexpected error shapes are logged
  * and normalized to a fallback `TransportError`.
- *
- * @param {unknown} error
- * @param {TransportErrorContext} [context]
- * @returns {TransportError}
  */
-export function normalizeTransportError(error, context = {}) {
+export function normalizeTransportError(
+  error: unknown,
+  context: TransportErrorContext = {},
+): TransportError {
   const defaultKind = parseKind(context.kind, TRANSPORT_ERROR_KIND.UNKNOWN);
   const defaultCode = parseCode(
     context.defaultCode,
@@ -367,7 +338,7 @@ export function normalizeTransportError(error, context = {}) {
       ? data.kind
       : defaultKind;
   const code =
-    data.code && data.code !== TRANSPORT_ERROR_CODE.UNKNOWN
+    data.code && data.code !== TRANSPORT_ERROR_KIND.UNKNOWN
       ? data.code
       : defaultCode;
 
@@ -386,11 +357,8 @@ export function normalizeTransportError(error, context = {}) {
 /**
  * Extracts a human-readable message from any error value, including normalized
  * `TransportError` objects, `Error` instances, and raw strings.
- *
- * @param {unknown} error
- * @returns {string}
  */
-export function getTransportErrorMessage(error) {
+export function getTransportErrorMessage(error: unknown): string {
   const parsed = TransportErrorInputSchema.safeParse(error);
   if (!parsed.success) {
     logUnexpectedTransportError(error, parsed.error.issues);

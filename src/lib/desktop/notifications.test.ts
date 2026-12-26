@@ -20,7 +20,7 @@ import {
   setPrReadyNotificationsEnabled,
 } from "./notifications.js";
 
-describe("desktop/notifications.js", () => {
+describe("desktop/notifications.ts", () => {
   beforeEach(() => {
     invokeMock.mockReset();
   });

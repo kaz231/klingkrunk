@@ -19,7 +19,7 @@ import {
   setPreventSystemSleepEnabled,
 } from "./os.js";
 
-describe("desktop/os.js", () => {
+describe("desktop/os.ts", () => {
   beforeEach(() => {
     invokeMock.mockReset();
   });
