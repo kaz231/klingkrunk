@@ -4284,3 +4284,561 @@ async fn poller_triggers_merged_sub_workflow_once_and_executes_steps() {
         "https://github.com/org/repo/pull/149"
     );
 }
+
+#[tokio::test]
+async fn poller_routes_pr_lifecycle_events_into_workflow_graph_edges() {
+    use klingkrunk_core::db::init_schema;
+    use klingkrunk_core::domains::connectors::{ConnectorRecord, upsert_connector};
+    use klingkrunk_core::domains::projects::{add_project, set_project_github_connector};
+    use klingkrunk_core::domains::pull_requests::{
+        GithubApiConfig, PrNotificationSink, PrPollStatusPayload, PrPollerState, PrUpdatedPayload,
+        SqlitePrPollerRepo, poll_cycle_with_stagger,
+    };
+    use klingkrunk_core::domains::tasks::{
+        NewTask, create_task, get_task_step, list_task_steps, update_task_pr_url,
+    };
+    use klingkrunk_core::domains::workflows::{
+        CreatePullRequestStepConfig, PrActionFailureStepConfig, PrConflictStepConfig,
+        PrMergedStepConfig, PrReviewStepConfig, STEP_TYPE_CREATE_PULL_REQUEST,
+        STEP_TYPE_PR_ACTION_FAILURE, STEP_TYPE_PR_CONFLICT, STEP_TYPE_PR_MERGED,
+        STEP_TYPE_PR_REVIEW, WorkflowEdgeInput, WorkflowGraphInput, WorkflowNodeEvent,
+        WorkflowNodeInput, create_workflow, get_workflow,
+    };
+    use klingkrunk_core::workflow_runner::{
+        ClaudeHooksPreparer, LlmCompleter, PrRefreshTrigger, ReviewExecutionQueue,
+        SqliteWorkflowRepo, StepLogFlusher, TaskAgentTerminalEvent, TaskPrUpdatedEvent,
+        TaskStepLogEvent, TaskStepUpdatedEvent, TerminalSpawner, WorkflowEventSink,
+        WorkflowMcpBridge, WorkflowRunner,
+    };
+    use std::path::PathBuf;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let bare = tmp.path().join("origin.git");
+    let work = tmp.path().join("work");
+    std::fs::create_dir_all(&bare).unwrap();
+    std::fs::create_dir_all(&work).unwrap();
+    let run_git = |dir: &std::path::Path, args: &[&str]| {
+        let out = klingkrunk_core::domains::git::git_command_hermetic(Some(dir))
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    run_git(&bare, &["init", "--bare"]);
+    run_git(&work, &["init", "-b", "main"]);
+    run_git(&work, &["config", "user.email", "test@example.com"]);
+    run_git(&work, &["config", "user.name", "Tester"]);
+    let bare_url = format!("file://{}", bare.display());
+    run_git(
+        &work,
+        &["remote", "add", "origin", "https://github.com/org/repo.git"],
+    );
+    run_git(
+        &work,
+        &[
+            "config",
+            "--local",
+            &format!("url.{bare_url}.insteadOf"),
+            "https://github.com/org/repo.git",
+        ],
+    );
+    std::fs::write(work.join("README.md"), "# Init\n").unwrap();
+    run_git(&work, &["add", "README.md"]);
+    run_git(&work, &["commit", "-m", "init"]);
+    run_git(&work, &["push", "-u", "origin", "main"]);
+    run_git(&work, &["checkout", "-b", "feat/gh-304-pr"]);
+    std::fs::write(work.join("feat.txt"), "feature\n").unwrap();
+    run_git(&work, &["add", "feat.txt"]);
+    run_git(&work, &["commit", "-m", "feat"]);
+    run_git(&work, &["push", "-u", "origin", "feat/gh-304-pr"]);
+
+    let conn = Connection::open_in_memory().unwrap();
+    init_schema(&conn).unwrap();
+    let project = add_project(&conn, work.to_str().unwrap()).unwrap();
+    upsert_connector(
+        &conn,
+        &ConnectorRecord {
+            id: "gh-graph-poller".to_string(),
+            provider: "github".to_string(),
+            endpoint: "https://api.github.com".to_string(),
+            client_id: None,
+            client_secret: None,
+            access_token: Some("tok-graph".to_string()),
+            refresh_token: None,
+            token_expires_at: None,
+            scope: Some("repo".to_string()),
+            account_name: Some("octocat".to_string()),
+            account_email: None,
+            account_id: None,
+            tenant_id: None,
+            tenant_name: None,
+            tenant_url: None,
+            sites_json: None,
+            status: "connected".to_string(),
+            last_error: None,
+            updated_at: String::new(),
+            created_at: String::new(),
+        },
+    )
+    .unwrap();
+    set_project_github_connector(&conn, project.id, Some("gh-graph-poller")).unwrap();
+
+    let review_file = work.join("poller_review.txt");
+    let conflict_file = work.join("poller_conflict.txt");
+    let action_file = work.join("poller_action.txt");
+    let merged_file = work.join("poller_merged.txt");
+
+    let graph = WorkflowGraphInput {
+        nodes: vec![
+            WorkflowNodeInput::start("start"),
+            WorkflowNodeInput {
+                node_key: "open_pr".to_string(),
+                node_type: STEP_TYPE_CREATE_PULL_REQUEST.to_string(),
+                label: Some("Open PR".to_string()),
+                create_pr_config: Some(CreatePullRequestStepConfig {
+                    template_path: None,
+                    custom_template: "{summary}".to_string(),
+                    prompt: "Create PR".to_string(),
+                    agent: "local".to_string(),
+                    model: None,
+                    effort: None,
+                    base_branch: Some("main".to_string()),
+                    draft: false,
+                }),
+                ..WorkflowNodeInput::default()
+            },
+            WorkflowNodeInput::script(
+                "on_review",
+                Some("On Review"),
+                format!(
+                    "printf '%s' '{{review_author}}' > '{}'",
+                    review_file.display()
+                ),
+            ),
+            WorkflowNodeInput::script(
+                "on_conflict",
+                Some("On Conflict"),
+                format!(
+                    "printf '%s' '{{conflict_context}}' > '{}'",
+                    conflict_file.display()
+                ),
+            ),
+            WorkflowNodeInput::script(
+                "on_action",
+                Some("On Action Fail"),
+                format!(
+                    "printf '%s' '{{workflow}}:{{status}}' > '{}'",
+                    action_file.display()
+                ),
+            ),
+            WorkflowNodeInput::script(
+                "on_merged",
+                Some("On Merged"),
+                format!("printf '%s' '{{pr_url}}' > '{}'", merged_file.display()),
+            ),
+            WorkflowNodeInput::end("end_main", Some("Main End")),
+            WorkflowNodeInput::end("end_events", Some("Events End")),
+        ],
+        edges: vec![
+            WorkflowEdgeInput::new("start", WorkflowNodeEvent::Completed, "open_pr"),
+            WorkflowEdgeInput::new("open_pr", WorkflowNodeEvent::Completed, "end_main"),
+            WorkflowEdgeInput::new(
+                "open_pr",
+                WorkflowNodeEvent::CodeReviewAssigned,
+                "on_review",
+            ),
+            WorkflowEdgeInput::new("open_pr", WorkflowNodeEvent::PrConflict, "on_conflict"),
+            WorkflowEdgeInput::new("open_pr", WorkflowNodeEvent::PrActionFailed, "on_action"),
+            WorkflowEdgeInput::new("open_pr", WorkflowNodeEvent::Merged, "on_merged"),
+            WorkflowEdgeInput::new("on_review", WorkflowNodeEvent::Completed, "end_events"),
+            WorkflowEdgeInput::new("on_conflict", WorkflowNodeEvent::Completed, "end_events"),
+            WorkflowEdgeInput::new("on_action", WorkflowNodeEvent::Completed, "end_events"),
+            WorkflowEdgeInput::new("on_merged", WorkflowNodeEvent::Completed, "end_events"),
+        ],
+        loop_groups: Vec::new(),
+    };
+    let created_wf = create_workflow(
+        &conn,
+        project.id,
+        "PR Graph",
+        true,
+        "feat/{key}",
+        Some("main"),
+        &graph,
+    )
+    .unwrap();
+    let wf = get_workflow(&conn, created_wf.id).unwrap().unwrap();
+    let task = create_task(
+        &conn,
+        &NewTask {
+            project_id: project.id,
+            issue_provider: "github",
+            issue_repo: Some("org/repo"),
+            issue_key: "#304",
+            issue_summary: "Poller graph integration",
+            issue_status: None,
+            issue_priority: None,
+            issue_type: None,
+            issue_assignee: None,
+            issue_description: "",
+            issue_url: None,
+            worktree_name: "feat/gh-304-pr",
+            worktree_path: work.to_str().unwrap(),
+            additional_context: None,
+        },
+    )
+    .unwrap();
+
+    let conn_mutex = Arc::new(Mutex::new(conn));
+    let wf_repo = Arc::new(SqliteWorkflowRepo::new(Arc::clone(&conn_mutex)));
+    let flusher = Arc::new(StepLogFlusher::new(Arc::clone(&wf_repo) as _));
+
+    struct NoopEvents;
+    impl WorkflowEventSink for NoopEvents {
+        fn emit_step_updated(&self, _e: TaskStepUpdatedEvent) {}
+        fn emit_step_log(&self, _e: TaskStepLogEvent) {}
+        fn emit_telemetry_updated(&self, _t: klingkrunk_core::domains::telemetry::StepTelemetry) {}
+        fn emit_task_pr_updated(&self, _e: TaskPrUpdatedEvent) {}
+        fn emit_agent_terminal(&self, _e: TaskAgentTerminalEvent) {}
+    }
+    struct NoopTerminal;
+    impl TerminalSpawner for NoopTerminal {
+        fn spawn_pty(
+            &self,
+            _id: String,
+            _cwd: Option<String>,
+            _p: &str,
+            _a: &[String],
+            _e: &[(&str, String)],
+            _c: u16,
+            _r: u16,
+            _tx: Option<std::sync::mpsc::Sender<bool>>,
+        ) -> Result<(), String> {
+            Ok(())
+        }
+    }
+    struct GraphPrLlm;
+    impl LlmCompleter for GraphPrLlm {
+        fn generate_commit_summary(
+            &self,
+            _: Option<&str>,
+            _: &str,
+            _: &str,
+        ) -> Result<String, String> {
+            Ok("feat: pr".to_string())
+        }
+        fn generate_raw_completion(
+            &self,
+            _: Option<&str>,
+            _: &str,
+            _: &str,
+            _: &str,
+        ) -> Result<String, String> {
+            Ok(r#"{"title":"feat: PR 304","summary":"Summary"}"#.to_string())
+        }
+    }
+    struct NoopPrRefresh;
+    impl PrRefreshTrigger for NoopPrRefresh {
+        fn trigger_refresh(&self) {}
+    }
+    struct GraphPrMcp;
+    impl WorkflowMcpBridge for GraphPrMcp {
+        fn call_github_tool(&self, _: i64, _: &str, _: Value) -> Result<Value, String> {
+            Ok(json!({ "step": "test", "logs": "failed" }))
+        }
+        fn find_or_create_pull_request(
+            &self,
+            _: i64,
+            _: &str,
+            _: &str,
+            _: &str,
+            _: &str,
+            _: &str,
+            _: &str,
+            _: bool,
+        ) -> Result<klingkrunk_core::domains::pull_requests::CreatePrOutcome, String> {
+            Ok(klingkrunk_core::domains::pull_requests::CreatePrOutcome {
+                url: "https://github.com/org/repo/pull/304".to_string(),
+                created: true,
+                diff: None,
+            })
+        }
+        fn get_pull_request_metadata(
+            &self,
+            _: i64,
+            _: &str,
+            _: &str,
+            _: u64,
+        ) -> Result<klingkrunk_core::domains::pull_requests::GithubPullRequestMetadata, String>
+        {
+            Err("unused".into())
+        }
+        fn update_pull_request_body(
+            &self,
+            _: i64,
+            _: &str,
+            _: &str,
+            _: u64,
+            _: &str,
+        ) -> Result<String, String> {
+            Err("unused".into())
+        }
+        fn send_slack_message(&self, _: i64, _: &str, _: &str) -> Result<(String, String), String> {
+            Err("unused".into())
+        }
+        fn update_issue(
+            &self,
+            _: i64,
+            _: &str,
+            _: &str,
+            _: Option<&str>,
+            _: &str,
+            _: bool,
+        ) -> Result<klingkrunk_core::domains::issues::IssueUpdateOutcome, String> {
+            Err("unused".into())
+        }
+    }
+    struct NoopHooks;
+    impl ClaudeHooksPreparer for NoopHooks {
+        fn prepare_claude_hooks(&self, _: i64, _: &str) -> (u16, Option<PathBuf>) {
+            (0, None)
+        }
+        fn collect_worktree_transcripts(
+            &self,
+            _: i64,
+            _: &str,
+            _: &str,
+            _: SystemTime,
+        ) -> Vec<klingkrunk_core::domains::telemetry::CollectedWorktreeTranscript> {
+            Vec::new()
+        }
+    }
+
+    let runner = WorkflowRunner {
+        repo: wf_repo,
+        events: Arc::new(NoopEvents),
+        log_flusher: Some(Arc::clone(&flusher)),
+        terminal: Arc::new(NoopTerminal),
+        llm: Arc::new(GraphPrLlm),
+        pr_refresh: Arc::new(NoopPrRefresh),
+        mcp: Arc::new(GraphPrMcp),
+        hooks: Arc::new(NoopHooks),
+        review_queue: Arc::new(ReviewExecutionQueue::new()),
+        process_registry: Arc::new(klingkrunk_core::process_registry::ProcessRegistry::new()),
+        sleep_inhibitor: None,
+    };
+
+    // Execute initial workflow graph (start -> open_pr -> end_main).
+    let summary = runner
+        .execute_workflow_graph(task.id, work.to_str().unwrap(), &wf.to_graph_input())
+        .unwrap();
+    assert!(summary.succeeded);
+    {
+        let g = conn_mutex.lock().unwrap();
+        update_task_pr_url(&g, task.id, "https://github.com/org/repo/pull/304").unwrap();
+    }
+
+    struct GraphPollerSink {
+        runner: WorkflowRunner,
+    }
+    impl PrNotificationSink for GraphPollerSink {
+        fn emit_poll_status(&self, _: &PrPollStatusPayload) {}
+        fn emit_pr_updated(&self, _: &PrUpdatedPayload) {}
+        fn notify_pr_ready(&self, _: i64, _: &str, _: &str, _: &str, _: &str) {}
+        fn notify_pr_merged(&self, _: i64, _: &str, _: &str, _: &str, _: &str) {}
+        fn trigger_pr_review_sub_workflow(
+            &self,
+            task_id: i64,
+            review: PrReviewStepConfig,
+        ) -> Result<bool, String> {
+            self.runner.start_pr_review_sub_workflow(task_id, review)
+        }
+        fn trigger_pr_conflict_sub_workflow(
+            &self,
+            task_id: i64,
+            conflict: PrConflictStepConfig,
+        ) -> Result<bool, String> {
+            self.runner
+                .start_pr_conflict_sub_workflow(task_id, conflict)
+        }
+        fn trigger_pr_merged_sub_workflow(
+            &self,
+            task_id: i64,
+            merged: PrMergedStepConfig,
+        ) -> Result<bool, String> {
+            self.runner.start_pr_merged_sub_workflow(task_id, merged)
+        }
+        fn trigger_pr_action_failure_sub_workflow(
+            &self,
+            task_id: i64,
+            action_failure: PrActionFailureStepConfig,
+        ) -> Result<bool, String> {
+            self.runner
+                .start_pr_action_failure_sub_workflow(task_id, action_failure)
+        }
+    }
+
+    let merged_flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let merged_flag_c = Arc::clone(&merged_flag);
+    let server = MockHttpServer::start(move |cap| {
+        let is_merged = merged_flag_c.load(std::sync::atomic::Ordering::SeqCst);
+        match (cap.method().as_str(), cap.uri().path()) {
+            ("GET", "/repos/org/repo/pulls/304") => {
+                if is_merged {
+                    json_resp(
+                        StatusCode::OK,
+                        &[],
+                        &json!({
+                            "state": "closed",
+                            "merged": true,
+                            "merged_at": "2026-12-01T12:00:00Z",
+                            "title": "PR 304",
+                            "draft": false,
+                            "mergeable": null,
+                            "base": { "ref": "main" },
+                            "head": { "sha": "sha-304", "ref": "feat/gh-304-pr" },
+                            "updated_at": "2026-12-01T12:00:00Z",
+                            "requested_reviewers": []
+                        }),
+                    )
+                } else {
+                    json_resp(
+                        StatusCode::OK,
+                        &[],
+                        &json!({
+                            "state": "open",
+                            "merged": false,
+                            "title": "PR 304",
+                            "draft": false,
+                            "mergeable": false,
+                            "base": { "ref": "main" },
+                            "head": { "sha": "sha-304", "ref": "feat/gh-304-pr" },
+                            "updated_at": "2026-12-01T10:00:00Z",
+                            "requested_reviewers": []
+                        }),
+                    )
+                }
+            }
+            ("GET", "/repos/org/repo/pulls/304/reviews") => json_resp(
+                StatusCode::OK,
+                &[],
+                &json!([{
+                    "id": 777,
+                    "state": "COMMENTED",
+                    "body": "Please fix",
+                    "submitted_at": "2026-12-01T10:05:00Z",
+                    "user": { "login": "reviewer1" }
+                }]),
+            ),
+            ("GET", "/repos/org/repo/pulls/304/reviews/777/comments") => {
+                json_resp(StatusCode::OK, &[], &json!([]))
+            }
+            ("GET", "/repos/org/repo/actions/runs") => json_resp(
+                StatusCode::OK,
+                &[],
+                &json!({
+                    "workflow_runs": [{
+                        "id": 555,
+                        "name": "CI",
+                        "path": ".github/workflows/ci.yml",
+                        "status": "completed",
+                        "conclusion": "failure",
+                        "run_attempt": 1
+                    }]
+                }),
+            ),
+            _ => json_resp(StatusCode::OK, &[], &json!({ "check_runs": [] })),
+        }
+    })
+    .await;
+
+    let repo = SqlitePrPollerRepo(Arc::clone(&conn_mutex));
+    let poller = PrPollerState::new();
+    let sink = GraphPollerSink { runner };
+    let http = reqwest::Client::builder().no_proxy().build().unwrap();
+    let config = GithubApiConfig {
+        api_base_url: server.base_url(),
+        ..Default::default()
+    }
+    .with_http_fallback(server.fallback_transport());
+    let mut last_polled = None;
+
+    // Poll 1 (open): triggers pr_conflict, code_review_assigned, pr_action_failed edges.
+    poll_cycle_with_stagger(
+        &repo,
+        &http,
+        &config,
+        &poller,
+        &sink,
+        &mut last_polled,
+        Duration::ZERO,
+    )
+    .await;
+
+    let deadline1 = std::time::Instant::now() + Duration::from_secs(5);
+    while std::time::Instant::now() < deadline1 {
+        if review_file.exists() && conflict_file.exists() && action_file.exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(std::fs::read_to_string(&review_file).unwrap(), "reviewer1");
+    assert!(
+        std::fs::read_to_string(&conflict_file)
+            .unwrap()
+            .contains("Target branch: main")
+    );
+    assert_eq!(std::fs::read_to_string(&action_file).unwrap(), "CI:failed");
+
+    // Poll 2 (merged): triggers merged edge.
+    merged_flag.store(true, std::sync::atomic::Ordering::SeqCst);
+    poll_cycle_with_stagger(
+        &repo,
+        &http,
+        &config,
+        &poller,
+        &sink,
+        &mut last_polled,
+        Duration::ZERO,
+    )
+    .await;
+
+    let deadline2 = std::time::Instant::now() + Duration::from_secs(5);
+    while std::time::Instant::now() < deadline2 {
+        if merged_file.exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(
+        std::fs::read_to_string(&merged_file).unwrap(),
+        "https://github.com/org/repo/pull/304"
+    );
+
+    flusher.shutdown();
+    let g = conn_mutex.lock().unwrap();
+    let all_steps = list_task_steps(&g, task.id).unwrap();
+    for expected_type in [
+        STEP_TYPE_PR_REVIEW,
+        STEP_TYPE_PR_CONFLICT,
+        STEP_TYPE_PR_ACTION_FAILURE,
+        STEP_TYPE_PR_MERGED,
+    ] {
+        assert!(
+            all_steps.iter().any(|s| s.step_type == expected_type),
+            "expected step_type {expected_type} to be persisted"
+        );
+    }
+    assert_eq!(
+        get_task_step(&g, task.id, "review_777_step_1")
+            .unwrap()
+            .unwrap()
+            .status,
+        "completed"
+    );
+}

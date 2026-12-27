@@ -6,6 +6,7 @@ mod engine;
 mod exit_envelope;
 mod git_step;
 mod github_step;
+mod graph;
 mod issue_update_step;
 mod pr_step;
 mod prompts;
@@ -19,9 +20,12 @@ use std::sync::mpsc;
 
 pub const STEP_WORKTREE_CREATED: &str = "worktree_created";
 pub const STEP_PROJECT_SETUP: &str = "project_setup";
+pub const STEP_WORKFLOW_GRAPH: &str = "workflow_graph";
+pub const STEP_TYPE_WORKFLOW_GRAPH: &str = "workflow_graph";
+pub const STEP_TYPE_LOOP_GROUP: &str = "loop_group";
+pub const STEP_LOOP_GROUP_PREFIX: &str = "loop_group_";
 pub const STEP_WORKFLOW_PREFIX: &str = "workflow_step_";
 pub const STEP_REVIEW_PREFIX: &str = "review_";
-pub const STEP_MANUAL_PREFIX: &str = "manual_";
 pub const STEP_FAILURE_PREFIX: &str = "failure_";
 pub const STEP_CONFLICT_PREFIX: &str = "conflict_";
 pub const STEP_MERGED_PREFIX: &str = "merged_";
@@ -33,10 +37,6 @@ pub fn review_step_prefix(github_review_id: i64) -> String {
 
 pub fn review_step_key(github_review_id: i64, step_index: usize) -> String {
     format!("{STEP_REVIEW_PREFIX}{github_review_id}_step_{step_index}")
-}
-
-pub fn manual_step_key(manual_run_id: i64, step_index: usize) -> String {
-    format!("{STEP_MANUAL_PREFIX}{manual_run_id}_step_{step_index}")
 }
 
 pub fn failure_entry_step_key(parent_step_key: &str) -> String {
@@ -87,12 +87,22 @@ pub struct TaskPrUpdatedEvent {
     pub pr_url: String,
 }
 
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkflowGraphNodeEvent {
+    pub task_id: i64,
+    pub source_key: String,
+    pub is_loop_group: bool,
+    pub event: crate::domains::workflows::WorkflowNodeEvent,
+}
+
 pub trait WorkflowEventSink: Send + Sync {
     fn emit_step_updated(&self, event: TaskStepUpdatedEvent);
     fn emit_step_log(&self, event: TaskStepLogEvent);
     fn emit_telemetry_updated(&self, telemetry: telemetry::StepTelemetry);
     fn emit_task_pr_updated(&self, event: TaskPrUpdatedEvent);
     fn emit_agent_terminal(&self, event: TaskAgentTerminalEvent);
+    fn on_graph_node_event(&self, _event: WorkflowGraphNodeEvent) {}
     fn on_workflow_sequence_finished(&self, _task_id: i64, _succeeded: bool) {}
 }
 
@@ -333,6 +343,9 @@ pub trait ClaudeHooksPreparer: Send + Sync {
         worktree_path: &str,
         since: std::time::SystemTime,
     ) -> Vec<telemetry::CollectedWorktreeTranscript>;
+    fn resolve_agent_binary(&self, _agent: &str) -> Option<PathBuf> {
+        None
+    }
 }
 
 #[allow(unused_imports)]
@@ -352,11 +365,11 @@ pub use antigravity::run_antigravity_step_with_binary;
 pub use blackboard::{
     Blackboard, BlackboardError, BlackboardStepRecord, CODE_REVIEW_EVENT_KEY_PREFIX,
     CodeReviewEventRecord, DEFAULT_STEP_KEY_PREFIX, FAILURE_EVENT_KEY_PREFIX, FailureEventRecord,
-    MANUAL_EVENT_KEY_PREFIX, ManualEventRecord, PR_ACTION_FAILURE_EVENT_KEY_PREFIX,
-    PR_CONFLICT_EVENT_KEY_PREFIX, PR_MERGED_EVENT_KEY_PREFIX, PrActionFailureEventRecord,
-    PrConflictEventRecord, PrMergedEventRecord, STEPS_NAMESPACE_PREFIX, StepBlackboardPath,
-    StepRecord, TaskBlackboard, TaskContext, TaskStepBlackboardContext, WorkflowContext,
-    build_task_blackboard_from_json, map_task_steps_to_blackboard, sanitize_step_name,
+    PR_ACTION_FAILURE_EVENT_KEY_PREFIX, PR_CONFLICT_EVENT_KEY_PREFIX, PR_MERGED_EVENT_KEY_PREFIX,
+    PrActionFailureEventRecord, PrConflictEventRecord, PrMergedEventRecord, STEPS_NAMESPACE_PREFIX,
+    StepBlackboardPath, StepRecord, TaskBlackboard, TaskContext, TaskStepBlackboardContext,
+    WorkflowContext, build_task_blackboard_from_json, map_task_steps_to_blackboard,
+    sanitize_step_name,
 };
 #[allow(unused_imports)]
 pub use claude::run_ai_agent_step_with_binary;
@@ -385,12 +398,16 @@ pub use engine::{
 #[allow(unused_imports)]
 pub use exit_envelope::append_exit_envelope_instruction;
 #[allow(unused_imports)]
+pub use graph::{
+    PersistedWorkflowGraph, PrEventGraphTarget, WorkflowGraphRunSummary, find_task_pr_event_handler,
+};
+#[allow(unused_imports)]
 pub use prompts::{
     BlackboardScope, format_pr_action_failure_context, format_pr_conflict_context,
     format_pr_conflict_status, format_pr_merged_context, render_agent_prompt,
-    render_blackboard_placeholders, render_manual_prompt_placeholders,
-    render_pr_action_failure_placeholders, render_pr_conflict_placeholders,
-    render_pr_merged_placeholders, render_script_output_placeholders,
+    render_blackboard_placeholders, render_pr_action_failure_placeholders,
+    render_pr_conflict_placeholders, render_pr_merged_placeholders,
+    render_script_output_placeholders,
 };
 
 #[cfg(test)]

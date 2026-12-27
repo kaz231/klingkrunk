@@ -7,11 +7,12 @@ use crate::domains::workflows::{
     ACTION_FAILURE_STATUS_CANCELLED, ACTION_FAILURE_STATUS_FAILED, PrActionFailureStepConfig,
     PrConflictStepConfig, PrMergedStepConfig, PrReviewComment, PrReviewStepConfig,
     REVIEW_TYPE_COMMENTS, REVIEW_TYPE_REQUEST_CHANGES, STEP_TYPE_PR_ACTION_FAILURE,
-    STEP_TYPE_PR_CONFLICT, STEP_TYPE_PR_MERGED,
+    STEP_TYPE_PR_CONFLICT, STEP_TYPE_PR_MERGED, WorkflowNodeEvent,
 };
 use crate::workflow_runner::{
-    find_task_pr_step_action_failure_sub_workflow, find_task_pr_step_conflict_sub_workflow,
-    find_task_pr_step_merged_sub_workflow, find_task_pr_step_sub_workflow, review_step_key,
+    find_task_pr_event_handler, find_task_pr_step_action_failure_sub_workflow,
+    find_task_pr_step_conflict_sub_workflow, find_task_pr_step_merged_sub_workflow,
+    find_task_pr_step_sub_workflow, review_step_key,
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -149,8 +150,15 @@ pub(super) async fn detect_and_trigger_pr_review_sub_workflows(
             return;
         }
     };
-    let Some((parent_step_key, _sub_steps)) = find_task_pr_step_sub_workflow(&existing_steps)
-    else {
+    let parent_step_key = if let Some(target) =
+        find_task_pr_event_handler(&existing_steps, WorkflowNodeEvent::CodeReviewAssigned)
+    {
+        target.parent_step_key
+    } else if let Some((parent_step_key, _sub_steps)) =
+        find_task_pr_step_sub_workflow(&existing_steps)
+    {
+        parent_step_key
+    } else {
         return;
     };
 
@@ -264,9 +272,15 @@ pub(super) fn detect_and_trigger_pr_conflict_sub_workflow(
             return;
         }
     };
-    let Some((parent_step_key, configured_base, _sub_steps)) =
+    let (parent_step_key, configured_base) = if let Some(target) =
+        find_task_pr_event_handler(&existing_steps, WorkflowNodeEvent::PrConflict)
+    {
+        (target.parent_step_key, target.base_branch)
+    } else if let Some((parent_step_key, configured_base, _sub_steps)) =
         find_task_pr_step_conflict_sub_workflow(&existing_steps)
-    else {
+    {
+        (parent_step_key, configured_base)
+    } else {
         return;
     };
 
@@ -347,9 +361,15 @@ pub(super) fn detect_and_trigger_pr_merged_sub_workflow(
             return;
         }
     };
-    let Some((parent_step_key, configured_base, _sub_steps)) =
+    let (parent_step_key, configured_base) = if let Some(target) =
+        find_task_pr_event_handler(&existing_steps, WorkflowNodeEvent::Merged)
+    {
+        (target.parent_step_key, target.base_branch)
+    } else if let Some((parent_step_key, configured_base, _sub_steps)) =
         find_task_pr_step_merged_sub_workflow(&existing_steps)
-    else {
+    {
+        (parent_step_key, configured_base)
+    } else {
         return;
     };
 
@@ -989,9 +1009,19 @@ pub(super) async fn detect_and_trigger_pr_action_failure_sub_workflows_at(
             return;
         }
     };
-    let Some((parent_step_key, af_cfg)) =
+    let (parent_step_key, watched_workflows, auto_retry) = if let Some(target) =
+        find_task_pr_event_handler(&existing_steps, WorkflowNodeEvent::PrActionFailed)
+    {
+        (target.parent_step_key, None, false)
+    } else if let Some((parent_step_key, af_cfg)) =
         find_task_pr_step_action_failure_sub_workflow(&existing_steps)
-    else {
+    {
+        (
+            parent_step_key,
+            Some(af_cfg.watched_workflows),
+            af_cfg.auto_retry,
+        )
+    } else {
         return;
     };
 
@@ -1006,12 +1036,16 @@ pub(super) async fn detect_and_trigger_pr_action_failure_sub_workflows_at(
         }
     };
 
+    let matches_filter = |run: &GithubActionWorkflowRunDto| -> bool {
+        match watched_workflows.as_deref() {
+            Some(list) => matches_watched_workflow(run.path.as_deref(), run.name.as_deref(), list),
+            None => true,
+        }
+    };
+
     for run in &runs {
-        if matches_watched_workflow(
-            run.path.as_deref(),
-            run.name.as_deref(),
-            &af_cfg.watched_workflows,
-        ) && is_action_run_succeeded(run.status.as_deref(), run.conclusion.as_deref())
+        if matches_filter(run)
+            && is_action_run_succeeded(run.status.as_deref(), run.conclusion.as_deref())
         {
             poller_state.clear_runner_acquisition_backoff(task_id, run.id);
         }
@@ -1032,11 +1066,7 @@ pub(super) async fn detect_and_trigger_pr_action_failure_sub_workflows_at(
                 run.status.as_deref(),
                 run.conclusion.as_deref(),
             )?;
-            if !matches_watched_workflow(
-                run.path.as_deref(),
-                run.name.as_deref(),
-                &af_cfg.watched_workflows,
-            ) {
+            if !matches_filter(&run) {
                 return None;
             }
             if recorded_run_ids.contains(&run.id)
@@ -1086,7 +1116,7 @@ pub(super) async fn detect_and_trigger_pr_action_failure_sub_workflows_at(
             }
         }
 
-        if existing_backoff.is_none() && af_cfg.auto_retry {
+        if existing_backoff.is_none() && auto_retry {
             if let Some(prev_attempt) = poller_state.retried_action_run_attempt(task_id, run.id) {
                 if run_attempt <= prev_attempt {
                     // Still observing the pre-retry completed run before GitHub updates run_attempt.
@@ -1862,5 +1892,290 @@ mod tests {
         assert_eq!(triggered[1].1.logs, "");
         assert!(poller.runner_acquisition_backoff(task.id, 701).is_none());
         assert!(poller.runner_acquisition_backoff(task.id, 702).is_none());
+    }
+
+    #[test]
+    fn triggers_route_all_four_pr_events_from_persisted_workflow_graph_edges() {
+        use crate::domains::workflows::{
+            CreatePullRequestStepConfig, STEP_TYPE_CREATE_PULL_REQUEST, WorkflowEdgeInput,
+            WorkflowGraphInput, WorkflowNodeEvent, WorkflowNodeInput,
+        };
+        use crate::workflow_runner::{
+            PersistedWorkflowGraph, STEP_TYPE_WORKFLOW_GRAPH, STEP_WORKFLOW_GRAPH,
+        };
+        use std::collections::HashMap;
+
+        let dir = crate::test_support::tempdir().unwrap();
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        db::init_schema(&conn).unwrap();
+        let project = db::add_project(&conn, dir.path().to_str().unwrap()).unwrap();
+        let task = db::create_task(
+            &conn,
+            &db::NewTask {
+                project_id: project.id,
+                issue_provider: "github",
+                issue_repo: Some("acme/web"),
+                issue_key: "#304",
+                issue_summary: "Graph PR trigger routing",
+                issue_status: None,
+                issue_priority: None,
+                issue_type: None,
+                issue_assignee: None,
+                issue_description: "",
+                issue_url: None,
+                worktree_name: "gh-304",
+                worktree_path: dir.path().to_str().unwrap(),
+                additional_context: None,
+            },
+        )
+        .unwrap();
+        db::update_task_pr_url(&conn, task.id, "https://github.com/acme/web/pull/304").unwrap();
+
+        let graph = WorkflowGraphInput {
+            nodes: vec![
+                WorkflowNodeInput::start("start"),
+                WorkflowNodeInput {
+                    node_key: "open_pr".to_string(),
+                    node_type: STEP_TYPE_CREATE_PULL_REQUEST.to_string(),
+                    label: Some("Open PR".to_string()),
+                    create_pr_config: Some(CreatePullRequestStepConfig {
+                        base_branch: Some("develop".to_string()),
+                        agent: "local".to_string(),
+                        ..Default::default()
+                    }),
+                    ..WorkflowNodeInput::default()
+                },
+                WorkflowNodeInput::script("on_review", None, "echo review"),
+                WorkflowNodeInput::script("on_conflict", None, "echo conflict"),
+                WorkflowNodeInput::script("on_merged", None, "echo merged"),
+                WorkflowNodeInput::script("on_action_fail", None, "echo action"),
+                WorkflowNodeInput::end("end", None),
+            ],
+            edges: vec![
+                WorkflowEdgeInput::new("start", WorkflowNodeEvent::Completed, "open_pr"),
+                WorkflowEdgeInput::new("open_pr", WorkflowNodeEvent::Completed, "end"),
+                WorkflowEdgeInput::new(
+                    "open_pr",
+                    WorkflowNodeEvent::CodeReviewAssigned,
+                    "on_review",
+                ),
+                WorkflowEdgeInput::new("open_pr", WorkflowNodeEvent::PrConflict, "on_conflict"),
+                WorkflowEdgeInput::new("open_pr", WorkflowNodeEvent::Merged, "on_merged"),
+                WorkflowEdgeInput::new(
+                    "open_pr",
+                    WorkflowNodeEvent::PrActionFailed,
+                    "on_action_fail",
+                ),
+                WorkflowEdgeInput::new("on_review", WorkflowNodeEvent::Completed, "end"),
+                WorkflowEdgeInput::new("on_conflict", WorkflowNodeEvent::Completed, "end"),
+                WorkflowEdgeInput::new("on_merged", WorkflowNodeEvent::Completed, "end"),
+                WorkflowEdgeInput::new("on_action_fail", WorkflowNodeEvent::Completed, "end"),
+            ],
+            loop_groups: Vec::new(),
+        };
+
+        let persisted = PersistedWorkflowGraph {
+            graph,
+            node_step_keys: HashMap::from([("open_pr".to_string(), "workflow_step_1".to_string())]),
+            step_node_keys: HashMap::from([("workflow_step_1".to_string(), "open_pr".to_string())]),
+        };
+
+        db::upsert_task_step_with_config(
+            &conn,
+            task.id,
+            STEP_WORKFLOW_GRAPH,
+            STEP_TYPE_WORKFLOW_GRAPH,
+            "Workflow Graph",
+            "completed",
+            None,
+            "",
+            Some(&serde_json::to_string(&persisted).unwrap()),
+            true,
+            true,
+        )
+        .unwrap();
+        db::upsert_task_step_with_config(
+            &conn,
+            task.id,
+            "workflow_step_1",
+            "create_pull_request",
+            "Open PR",
+            "completed",
+            None,
+            "",
+            Some(r#"{"agent":"local","base_branch":"develop"}"#),
+            true,
+            true,
+        )
+        .unwrap();
+
+        #[derive(Default)]
+        struct GraphTriggerSink {
+            reviews: Mutex<Vec<PrReviewStepConfig>>,
+            conflicts: Mutex<Vec<PrConflictStepConfig>>,
+            merged: Mutex<Vec<PrMergedStepConfig>>,
+            action_failures: Mutex<Vec<PrActionFailureStepConfig>>,
+        }
+        impl PrNotificationSink for GraphTriggerSink {
+            fn emit_poll_status(&self, _: &PrPollStatusPayload) {}
+            fn emit_pr_updated(&self, _: &PrUpdatedPayload) {}
+            fn notify_pr_ready(&self, _: i64, _: &str, _: &str, _: &str, _: &str) {}
+            fn notify_pr_merged(&self, _: i64, _: &str, _: &str, _: &str, _: &str) {}
+            fn trigger_pr_review_sub_workflow(
+                &self,
+                _task_id: i64,
+                review: PrReviewStepConfig,
+            ) -> Result<bool, String> {
+                self.reviews.lock().unwrap().push(review);
+                Ok(true)
+            }
+            fn trigger_pr_conflict_sub_workflow(
+                &self,
+                _task_id: i64,
+                conflict: PrConflictStepConfig,
+            ) -> Result<bool, String> {
+                self.conflicts.lock().unwrap().push(conflict);
+                Ok(true)
+            }
+            fn trigger_pr_merged_sub_workflow(
+                &self,
+                _task_id: i64,
+                merged: PrMergedStepConfig,
+            ) -> Result<bool, String> {
+                self.merged.lock().unwrap().push(merged);
+                Ok(true)
+            }
+            fn trigger_pr_action_failure_sub_workflow(
+                &self,
+                _task_id: i64,
+                action_failure: PrActionFailureStepConfig,
+            ) -> Result<bool, String> {
+                self.action_failures.lock().unwrap().push(action_failure);
+                Ok(true)
+            }
+        }
+
+        let conn_arc = Arc::new(Mutex::new(conn));
+        let local_sender: LocalHttpSender = Arc::new(|req| {
+            let path = req.url().path().to_string();
+            if path.ends_with("/reviews/88/comments") {
+                return Ok(json_response(StatusCode::OK, json!([])));
+            }
+            if path.ends_with("/actions/runs") {
+                return Ok(json_response(
+                    StatusCode::OK,
+                    json!({
+                        "workflow_runs": [{
+                            "id": 999,
+                            "name": "Build",
+                            "path": ".github/workflows/build.yml",
+                            "status": "completed",
+                            "conclusion": "failure",
+                            "run_attempt": 1
+                        }]
+                    }),
+                ));
+            }
+            panic!("unexpected request: {path}");
+        });
+
+        let repo = TestActionFailureRepo {
+            conn: conn_arc,
+            summaries_by_run: Arc::new(Mutex::new(HashMap::from([(
+                999,
+                Ok(ActionRunFailureSummary {
+                    step: "Test".to_string(),
+                    logs: "boom".to_string(),
+                }),
+            )]))),
+        };
+        let sink = GraphTriggerSink::default();
+        let poller = PrPollerState::new();
+        let http = reqwest::Client::new();
+        let config = GithubApiConfig::with_local_sender("http://mock.github.local", local_sender);
+        let rt = tokio::runtime::Runtime::new().unwrap();
+
+        detect_and_trigger_pr_conflict_sub_workflow(
+            &repo,
+            &poller,
+            &sink,
+            task.id,
+            "https://github.com/acme/web/pull/304",
+            304,
+            "deadbeef",
+            None,
+            Some("gh-304"),
+            Some("Graph PR"),
+            None,
+        );
+        detect_and_trigger_pr_merged_sub_workflow(
+            &repo,
+            &poller,
+            &sink,
+            task.id,
+            "https://github.com/acme/web/pull/304",
+            304,
+            None,
+            Some("gh-304"),
+            Some("Graph PR"),
+            None,
+            None,
+        );
+        rt.block_on(async {
+            detect_and_trigger_pr_review_sub_workflows(
+                &repo,
+                &http,
+                &config,
+                &sink,
+                "ghu_test",
+                task.id,
+                "acme",
+                "web",
+                304,
+                &[json!({
+                    "id": 88,
+                    "state": "CHANGES_REQUESTED",
+                    "body": "Fix lint",
+                    "submitted_at": "2026-12-01T00:00:00Z",
+                    "user": { "login": "bob" }
+                })],
+            )
+            .await;
+            detect_and_trigger_pr_action_failure_sub_workflows_at(
+                &repo,
+                &poller,
+                &http,
+                &config,
+                &sink,
+                "ghu_test",
+                task.id,
+                project.id,
+                "acme",
+                "web",
+                "deadbeef",
+                UNIX_EPOCH + Duration::from_secs(1_700_000_000),
+            )
+            .await;
+        });
+
+        let conflicts = sink.conflicts.lock().unwrap();
+        assert_eq!(conflicts.len(), 1);
+        assert_eq!(conflicts[0].parent_step_key, "workflow_step_1");
+        assert_eq!(conflicts[0].base_branch, "develop");
+
+        let merged = sink.merged.lock().unwrap();
+        assert_eq!(merged.len(), 1);
+        assert_eq!(merged[0].parent_step_key, "workflow_step_1");
+        assert_eq!(merged[0].base_branch, "develop");
+
+        let reviews = sink.reviews.lock().unwrap();
+        assert_eq!(reviews.len(), 1);
+        assert_eq!(reviews[0].parent_step_key, "workflow_step_1");
+        assert_eq!(reviews[0].github_review_id, 88);
+
+        let actions = sink.action_failures.lock().unwrap();
+        assert_eq!(actions.len(), 1);
+        assert_eq!(actions[0].parent_step_key, "workflow_step_1");
+        assert_eq!(actions[0].github_run_id, 999);
     }
 }

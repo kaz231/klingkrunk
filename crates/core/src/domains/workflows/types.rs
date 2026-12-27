@@ -821,6 +821,59 @@ pub struct Workflow {
     pub created_at: String,
 }
 
+impl Workflow {
+    /// Converts this persisted workflow into a [`WorkflowGraphInput`] preserving node, edge, and loop group definitions.
+    pub fn to_graph_input(&self) -> WorkflowGraphInput {
+        WorkflowGraphInput {
+            nodes: self
+                .nodes
+                .iter()
+                .map(|node| WorkflowNodeInput {
+                    node_key: node.node_key.clone(),
+                    node_type: node.node_type.as_str().to_string(),
+                    label: node.label.clone(),
+                    command: node.command.clone(),
+                    loop_group_key: node.loop_group_key.clone(),
+                    start_config: node.start_config.clone(),
+                    end_config: node.end_config.clone(),
+                    config: node.config.clone(),
+                    github_config: node.github_config.clone(),
+                    commit_push_config: node.commit_push_config.clone(),
+                    create_pr_config: node.create_pr_config.clone(),
+                    update_pr_description_config: node.update_pr_description_config.clone(),
+                    js_script_config: node.js_script_config.clone(),
+                    js_install_config: node.js_install_config.clone(),
+                    makefile_config: node.makefile_config.clone(),
+                    slack_notification: node.slack_notification.clone(),
+                    issue_update: node.issue_update.clone(),
+                    retry_limit: node
+                        .retry_limit
+                        .map(|limit| serde_json::Value::Number(limit.into())),
+                })
+                .collect(),
+            edges: self
+                .edges
+                .iter()
+                .map(|edge| WorkflowEdgeInput {
+                    source_node_key: edge.source_node_key.clone(),
+                    event: edge.event,
+                    target_node_key: edge.target_node_key.clone(),
+                })
+                .collect(),
+            loop_groups: self
+                .loop_groups
+                .iter()
+                .map(|group| WorkflowLoopGroupInput {
+                    group_key: group.group_key.clone(),
+                    label: group.label.clone(),
+                    iteration_limit: i64::from(group.iteration_limit),
+                    entry_node_key: group.entry_node_key.clone(),
+                })
+                .collect(),
+        }
+    }
+}
+
 /// Infers a workflow step type from a serialized step configuration JSON payload.
 pub fn infer_step_type_from_config(config_json: Option<&str>) -> String {
     let Some(raw) = config_json.map(str::trim).filter(|s| !s.is_empty()) else {

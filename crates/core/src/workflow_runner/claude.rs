@@ -664,7 +664,11 @@ fn run_ai_agent_step_inner(
 ) -> bool {
     match CodingAgentId::parse(&config.agent) {
         Some(CodingAgentId::Claude) => {
-            let Some(binary) = resolve_claude_binary() else {
+            let Some(binary) = runner
+                .hooks
+                .resolve_agent_binary(&config.agent)
+                .or_else(resolve_claude_binary)
+            else {
                 runner.emit_and_append_log(
                     task_id,
                     &item.step_key,

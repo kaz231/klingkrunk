@@ -32,5 +32,5 @@ pub use workflow::{
     TauriTerminalSpawner, TauriWorkflowEventSink, TauriWorkflowMcpBridge, TauriWorkflowRepo,
     build_tauri_workflow_runner, retry_issue_update_step, retry_slack_notification_step,
     retry_workflow_steps, shutdown_app_resources, shutdown_step_logs, start_project_setup,
-    start_workflow_steps,
+    start_workflow_graph, start_workflow_steps,
 };

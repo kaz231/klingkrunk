@@ -648,6 +648,11 @@ pub fn is_step_recorded_on_blackboard(step: &db::TaskStep) -> bool {
     step.status == db::STEP_STATUS_COMPLETED
         && step.step_key != STEP_WORKTREE_CREATED
         && step.step_key != STEP_PROJECT_SETUP
+        && step.step_key != super::STEP_WORKFLOW_GRAPH
+        && step.step_type != super::STEP_TYPE_WORKFLOW_GRAPH
+        && step.step_type != super::STEP_TYPE_LOOP_GROUP
+        && step.step_type != workflow_spec::NODE_TYPE_START
+        && step.step_type != workflow_spec::NODE_TYPE_END
         && step.step_type != workflow_spec::STEP_TYPE_SLACK_NOTIFICATION
         && step.step_type != workflow_spec::STEP_TYPE_FAILURE_SUB_WORKFLOW
         && sub_workflow_event_prefix_for_step_type(&step.step_type).is_none()
