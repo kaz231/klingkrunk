@@ -16,23 +16,34 @@ import {
   within,
 } from "@testing-library/svelte";
 import { tick } from "svelte";
-import { PR_STATE } from "$lib/features/tasks";
+import { PR_STATE, type PrPollStatusPayload } from "$lib/features/tasks";
+
+type TauriEventHandler = (event: {
+  event: string;
+  id: number;
+  payload: unknown;
+}) => void;
 
 const { invokeMock, listenMock, listeners, resetTauriMocks, emitTauriEvent } =
   vi.hoisted(() => {
-    const listenerMap = new Map();
-    const invoker = vi.fn();
-    const listener = vi.fn(async (eventName, handler) => {
-      let handlers = listenerMap.get(eventName);
-      if (!handlers) {
-        handlers = new Set();
-        listenerMap.set(eventName, handlers);
-      }
-      handlers.add(handler);
-      return () => {
-        handlers.delete(handler);
-      };
-    });
+    const listenerMap = new Map<string, Set<TauriEventHandler>>();
+    const invoker =
+      vi.fn<
+        (cmd: string, args?: Record<string, unknown>) => Promise<unknown>
+      >();
+    const listener = vi.fn(
+      async (eventName: string, handler: TauriEventHandler) => {
+        let handlers = listenerMap.get(eventName);
+        if (!handlers) {
+          handlers = new Set();
+          listenerMap.set(eventName, handlers);
+        }
+        handlers.add(handler);
+        return () => {
+          handlers.delete(handler);
+        };
+      },
+    );
 
     return {
       invokeMock: invoker,
@@ -43,7 +54,7 @@ const { invokeMock, listenMock, listeners, resetTauriMocks, emitTauriEvent } =
         invoker.mockReset();
         listener.mockClear();
       },
-      emitTauriEvent(eventName, payload) {
+      emitTauriEvent(eventName: string, payload: unknown) {
         const handlers = listenerMap.get(eventName);
         if (!handlers) return;
         for (const handler of Array.from(handlers)) {
@@ -67,7 +78,51 @@ vi.mock("@tauri-apps/plugin-dialog", () => ({
 
 import App from "./App.svelte";
 
-function makeTask(overrides = {}) {
+interface TestTask {
+  id: number;
+  project_id: number;
+  project_name: string;
+  issue_key: string;
+  issue_summary: string;
+  issue_description: string;
+  issue_provider: string;
+  issue_status: string;
+  issue_url?: string | null;
+  worktree_name?: string;
+  worktree_path: string;
+  pr_url: string | null;
+  archived_at: string | null;
+  has_in_progress_step: boolean;
+  updated_at: string;
+  [key: string]: unknown;
+}
+
+interface TestStep {
+  id: number;
+  task_id: number;
+  step_key: string;
+  step_type: string;
+  title: string;
+  subtitle: string;
+  status: string;
+  logs: string;
+  started_at: string;
+  completed_at: string | null;
+  config_json: string | null;
+  [key: string]: unknown;
+}
+
+interface SetupDefaultInvokeOptions {
+  tasks?: TestTask[];
+  projects?: Record<string, unknown>[];
+  orchestrators?: Record<string, unknown>[];
+  workflows?: Record<string, unknown>[];
+  issueSpecs?: Record<string, unknown>[];
+  stepsByTask?: Record<number, TestStep[]>;
+  prPollStatus?: PrPollStatusPayload;
+}
+
+function makeTask(overrides: Partial<TestTask> = {}): TestTask {
   return {
     id: 1,
     project_id: 10,
@@ -86,7 +141,7 @@ function makeTask(overrides = {}) {
   };
 }
 
-function makeStep(overrides = {}) {
+function makeStep(overrides: Partial<TestStep> = {}): TestStep {
   return {
     id: 11,
     task_id: 1,
@@ -117,7 +172,7 @@ function setupDefaultInvoke({
     lastPolledAtMs: null,
     rateLimitedUntilMs: null,
   },
-} = {}) {
+}: SetupDefaultInvokeOptions = {}): void {
   invokeMock.mockImplementation(async (cmd, args) => {
     switch (cmd) {
       case "list_tasks":
@@ -149,7 +204,7 @@ function setupDefaultInvoke({
           { id: "claude", name: "Claude Code", path: "/usr/local/bin/claude" },
         ];
       case "list_task_steps":
-        return stepsByTask[args?.taskId] ?? [];
+        return stepsByTask[args?.taskId as number] ?? [];
       case "list_task_telemetry":
         return [];
       case "get_task_blackboard":
@@ -192,7 +247,7 @@ function setupDefaultInvoke({
 
 function installManualRaf() {
   let nextId = 1;
-  const queue = new Map();
+  const queue = new Map<number, FrameRequestCallback>();
   const rafSpy = vi
     .spyOn(window, "requestAnimationFrame")
     .mockImplementation((cb) => {
@@ -226,7 +281,7 @@ function installManualRaf() {
   };
 }
 
-async function flushMicrotasks(rounds = 8) {
+async function flushMicrotasks(rounds = 8): Promise<void> {
   for (let i = 0; i < rounds; i += 1) {
     await Promise.resolve();
     await tick();
@@ -235,10 +290,10 @@ async function flushMicrotasks(rounds = 8) {
 
 beforeAll(() => {
   Element.prototype.getAnimations ??= () => [];
-  HTMLDialogElement.prototype.showModal ??= function () {
+  HTMLDialogElement.prototype.showModal ??= function (this: HTMLDialogElement) {
     this.open = true;
   };
-  HTMLDialogElement.prototype.close ??= function () {
+  HTMLDialogElement.prototype.close ??= function (this: HTMLDialogElement) {
     this.open = false;
     this.dispatchEvent(new Event("close"));
   };
@@ -387,18 +442,22 @@ describe("App.svelte performance & timer guards", () => {
     vi.useFakeTimers();
     vi.setSystemTime(1_000_000);
 
-    const oneSecondIntervals = [];
-    const clearedIds = [];
+    const oneSecondIntervals: number[] = [];
+    const clearedIds: Array<number | undefined> = [];
     const origSetInterval = window.setInterval.bind(window);
     const origClearInterval = window.clearInterval.bind(window);
 
-    vi.spyOn(window, "setInterval").mockImplementation((fn, delay, ...args) => {
+    vi.spyOn(window, "setInterval").mockImplementation(((
+      fn: TimerHandler,
+      delay?: number,
+      ...args: unknown[]
+    ) => {
       const id = origSetInterval(fn, delay, ...args);
       if (delay === 1_000) {
         oneSecondIntervals.push(id);
       }
       return id;
-    });
+    }) as typeof window.setInterval);
     vi.spyOn(window, "clearInterval").mockImplementation((id) => {
       clearedIds.push(id);
       return origClearInterval(id);
@@ -570,7 +629,7 @@ describe("App.svelte performance & timer guards", () => {
     });
 
     const baseImpl = invokeMock.getMockImplementation();
-    let resolveDraft;
+    let resolveDraft: ((value: unknown) => void) | undefined;
     invokeMock.mockImplementation(async (cmd, args) => {
       if (cmd === "generate_issue_draft") {
         return new Promise((resolve) => {
@@ -580,7 +639,7 @@ describe("App.svelte performance & timer guards", () => {
       if (cmd === "cancel_issue_draft") {
         return true;
       }
-      return baseImpl(cmd, args);
+      return baseImpl?.(cmd, args);
     });
 
     render(App);
@@ -621,7 +680,7 @@ describe("App.svelte performance & timer guards", () => {
       ([cmd]) => cmd === "generate_issue_draft",
     );
     expect(generateCall).toBeTruthy();
-    const requestId = generateCall[1].requestId;
+    const requestId = generateCall?.[1]?.requestId;
 
     // Switching sidebar view opens confirmation dialog; Cancel stays on Issue Specs
     await fireEvent.click(screen.getByTestId("projects-see-all"));
@@ -769,10 +828,10 @@ describe("App.svelte performance & timer guards", () => {
       archived_at: null,
     });
 
-    const prStateByUrl = {
-      [openTask.pr_url]: PR_STATE.OPEN,
-      [archivedTask.pr_url]: PR_STATE.OPEN,
-      [mergedTask.pr_url]: PR_STATE.MERGED,
+    const prStateByUrl: Record<string, string> = {
+      [openTask.pr_url as string]: PR_STATE.OPEN,
+      [archivedTask.pr_url as string]: PR_STATE.OPEN,
+      [mergedTask.pr_url as string]: PR_STATE.MERGED,
     };
 
     setupDefaultInvoke({
@@ -786,7 +845,7 @@ describe("App.svelte performance & timer guards", () => {
     const baseImpl = invokeMock.getMockImplementation();
     invokeMock.mockImplementation(async (cmd, args) => {
       if (cmd === "get_task_pr_details") {
-        const prUrl = args?.prUrl;
+        const prUrl = String(args?.prUrl ?? "");
         return {
           state: prStateByUrl[prUrl] ?? "open",
           number: 101,
@@ -820,7 +879,7 @@ describe("App.svelte performance & timer guards", () => {
           archived_at: "2026-12-09T12:30:00Z",
         };
       }
-      return baseImpl(cmd, args);
+      return baseImpl?.(cmd, args);
     });
 
     render(App);
@@ -839,12 +898,14 @@ describe("App.svelte performance & timer guards", () => {
     // Open fullscreen code review
     await fireEvent.click(screen.getByTestId("pr-code-review-button"));
     await waitFor(() => {
-      expect(screen.getByTestId("pr-code-review-view").open).toBe(true);
+      expect(
+        (screen.getByTestId("pr-code-review-view") as HTMLDialogElement).open,
+      ).toBe(true);
       expect(screen.getByTestId("code-review-file-tree")).toBeTruthy();
     });
 
     // When pr-updated marks the PR as merged, PrCodeReviewView closes automatically and the button hides
-    prStateByUrl[openTask.pr_url] = PR_STATE.MERGED;
+    prStateByUrl[openTask.pr_url as string] = PR_STATE.MERGED;
     emitTauriEvent("pr-updated", {
       task_id: openTask.id,
       pr_state: PR_STATE.MERGED,
@@ -852,12 +913,14 @@ describe("App.svelte performance & timer guards", () => {
       merged: true,
     });
     await waitFor(() => {
-      expect(screen.getByTestId("pr-code-review-view").open).toBe(false);
+      expect(
+        (screen.getByTestId("pr-code-review-view") as HTMLDialogElement).open,
+      ).toBe(false);
       expect(screen.queryByTestId("pr-code-review-button")).toBeNull();
     });
 
     // Reopen PR for an open task, then archive it -> auto-closes PrCodeReviewView and hides button
-    prStateByUrl[openTask.pr_url] = PR_STATE.OPEN;
+    prStateByUrl[openTask.pr_url as string] = PR_STATE.OPEN;
     emitTauriEvent("pr-updated", {
       task_id: openTask.id,
       pr_state: PR_STATE.OPEN,
@@ -870,13 +933,17 @@ describe("App.svelte performance & timer guards", () => {
 
     await fireEvent.click(screen.getByTestId("pr-code-review-button"));
     await waitFor(() => {
-      expect(screen.getByTestId("pr-code-review-view").open).toBe(true);
+      expect(
+        (screen.getByTestId("pr-code-review-view") as HTMLDialogElement).open,
+      ).toBe(true);
     });
 
     await fireEvent.click(screen.getByTestId("task-actions-trigger"));
     await fireEvent.click(screen.getByRole("menuitem", { name: "Archive" }));
     await waitFor(() => {
-      expect(screen.getByTestId("pr-code-review-view").open).toBe(false);
+      expect(
+        (screen.getByTestId("pr-code-review-view") as HTMLDialogElement).open,
+      ).toBe(false);
       expect(screen.queryByTestId("pr-code-review-button")).toBeNull();
     });
 
@@ -1016,8 +1083,12 @@ describe("App.svelte performance & timer guards", () => {
       ).toBeTruthy();
     });
 
-    const backBtn = screen.getByRole("button", { name: "Go back" });
-    const forwardBtn = screen.getByRole("button", { name: "Go forward" });
+    const backBtn = screen.getByRole("button", {
+      name: "Go back",
+    }) as HTMLButtonElement;
+    const forwardBtn = screen.getByRole("button", {
+      name: "Go forward",
+    }) as HTMLButtonElement;
     expect(backBtn.disabled).toBe(true);
     expect(forwardBtn.disabled).toBe(true);
 
@@ -1118,7 +1189,7 @@ describe("App.svelte performance & timer guards", () => {
       if (cmd === "add_project") {
         return addedProject;
       }
-      return baseImpl(cmd, args);
+      return baseImpl?.(cmd, args);
     });
     const { open } = await import("@tauri-apps/plugin-dialog");
     vi.mocked(open).mockResolvedValueOnce("/Users/dev/Projects/new-repo");
@@ -1169,7 +1240,7 @@ describe("App.svelte performance & timer guards", () => {
     });
 
     const baseImpl = invokeMock.getMockImplementation();
-    let resolveDraft;
+    let resolveDraft: ((value: unknown) => void) | undefined;
     invokeMock.mockImplementation(async (cmd, args) => {
       if (cmd === "generate_issue_draft") {
         return new Promise((resolve) => {
@@ -1179,7 +1250,7 @@ describe("App.svelte performance & timer guards", () => {
       if (cmd === "cancel_issue_draft") {
         return true;
       }
-      return baseImpl(cmd, args);
+      return baseImpl?.(cmd, args);
     });
 
     render(App);
@@ -1187,8 +1258,12 @@ describe("App.svelte performance & timer guards", () => {
       expect(screen.getByText("Implement feature")).toBeTruthy();
     });
 
-    const backBtn = screen.getByRole("button", { name: "Go back" });
-    const forwardBtn = screen.getByRole("button", { name: "Go forward" });
+    const backBtn = screen.getByRole("button", {
+      name: "Go back",
+    }) as HTMLButtonElement;
+    const forwardBtn = screen.getByRole("button", {
+      name: "Go forward",
+    }) as HTMLButtonElement;
 
     // Task -> Projects -> Issue Specs
     await fireEvent.click(screen.getByTestId("projects-see-all"));
@@ -1289,7 +1364,9 @@ describe("App.svelte performance & timer guards", () => {
       ).toBeTruthy();
     });
 
-    const backBtn = screen.getByRole("button", { name: "Go back" });
+    const backBtn = screen.getByRole("button", {
+      name: "Go back",
+    }) as HTMLButtonElement;
     expect(backBtn.disabled).toBe(false);
     await fireEvent.click(backBtn);
 
@@ -1343,7 +1420,7 @@ describe("App.svelte performance & timer guards", () => {
     });
 
     const baseImpl = invokeMock.getMockImplementation();
-    let resolveDraft;
+    let resolveDraft: ((value: unknown) => void) | undefined;
     invokeMock.mockImplementation(async (cmd, args) => {
       if (cmd === "list_github_accounts") {
         return [{ id: "gh-1", status: "connected", account_name: "octocat" }];
@@ -1364,11 +1441,11 @@ describe("App.svelte performance & timer guards", () => {
           number: 105,
           key: "#105",
           repo: "acme/klingkrunk",
-          title: args.title,
+          title: args?.title,
           url: "https://github.com/acme/klingkrunk/issues/105",
         };
       }
-      return baseImpl(cmd, args);
+      return baseImpl?.(cmd, args);
     });
 
     render(App);
@@ -1431,7 +1508,7 @@ describe("App.svelte performance & timer guards", () => {
     expect(items[0].textContent).toContain("Generating");
 
     // Draft resolves while still on TaskView -> status updates to Waiting for approval
-    resolveDraft({
+    resolveDraft?.({
       title: "Draft: Fix titlebar overflow",
       description: "## Details",
     });
@@ -1444,7 +1521,7 @@ describe("App.svelte performance & timer guards", () => {
     await fireEvent.click(items[0]);
     await waitFor(() => {
       expect(screen.getByTestId("project-issue-spec-panel")).toBeTruthy();
-      expect(screen.getByTestId("draft-title").textContent.trim()).toBe(
+      expect(screen.getByTestId("draft-title").textContent?.trim()).toBe(
         "Draft: Fix titlebar overflow",
       );
     });
@@ -1511,7 +1588,7 @@ describe("App.svelte performance & timer guards", () => {
       if (cmd === "list_project_workflows") {
         return [];
       }
-      return baseImpl(cmd, args);
+      return baseImpl?.(cmd, args);
     });
 
     render(App);

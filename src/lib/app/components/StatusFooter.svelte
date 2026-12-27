@@ -1,11 +1,22 @@
-<script>
+<script lang="ts">
   import { Button, BUTTON_SIZE, BUTTON_VARIANT } from "$lib/ui";
   import { formatRetryIn } from "$lib/shared/utils/date.js";
   import {
     computeProgressPercent,
     formatBytes,
   } from "$lib/shared/utils/format.js";
-  import { PR_POLL_STATUS } from "$lib/features/tasks";
+  import type { LlmDownloadProgressEvent } from "$lib/features/connectors";
+  import {
+    PR_POLL_STATUS,
+    type PrPollStatusPayload,
+  } from "$lib/features/tasks";
+
+  interface Props {
+    prPollStatus?: PrPollStatusPayload;
+    llmDownload?: LlmDownloadProgressEvent | null;
+    onCancelDownload?: () => void;
+    onRetryPrPoll?: () => void;
+  }
 
   let {
     prPollStatus = {
@@ -18,21 +29,21 @@
     llmDownload = null,
     onCancelDownload,
     onRetryPrPoll,
-  } = $props();
+  }: Props = $props();
 
   let footerNow = $state(Date.now());
-  let pollBarEl = $state(null);
-  let downloadBarEl = $state(null);
+  let pollBarEl = $state<HTMLElement | null>(null);
+  let downloadBarEl = $state<HTMLElement | null>(null);
 
-  let isPrRateLimited = $derived(
+  const isPrRateLimited = $derived(
     prPollStatus?.status === PR_POLL_STATUS.RATE_LIMITED,
   );
-  let pollPct = $derived(
+  const pollPct = $derived(
     prPollStatus?.total > 1
       ? computeProgressPercent(prPollStatus.completed, prPollStatus.total)
       : 0,
   );
-  let downloadPct = $derived(
+  const downloadPct = $derived(
     computeProgressPercent(
       llmDownload?.downloadedBytes,
       llmDownload?.totalBytes,

@@ -1,20 +1,29 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/svelte";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import Sidebar from "./Sidebar.svelte";
+import Sidebar, {
+  type SidebarOrchestratorItem,
+  type SidebarProjectItem,
+  type SidebarTaskItem,
+} from "./Sidebar.svelte";
 import { APP_VIEW } from "$lib/shared/state/appViews.js";
 
-function makeProject(id, overrides = {}) {
+function makeProject(
+  id: number,
+  overrides: Partial<SidebarProjectItem> = {},
+): SidebarProjectItem {
   return {
     id,
     name: `project-${id}`,
     path: `/repos/project-${id}`,
     created_at: `2026-11-0${id}T10:00:00Z`,
-    updated_at: `2026-11-0${id}T10:00:00Z`,
     ...overrides,
   };
 }
 
-function makeTask(id, overrides = {}) {
+function makeTask(
+  id: number,
+  overrides: Partial<SidebarTaskItem> = {},
+): SidebarTaskItem {
   return {
     id,
     project_id: 1,
@@ -207,14 +216,14 @@ describe("Sidebar", () => {
 
   it("renders active Orchestrators above Projects and removes archived orchestrators", async () => {
     const onSelectOrchestrator = vi.fn();
-    const activeOrch = {
+    const activeOrch: SidebarOrchestratorItem = {
       id: 10,
       parent_issue_key: "SF-300",
       parent_issue_summary: "Parent Story",
       status: "running",
       archived_at: null,
     };
-    const archivedOrch = {
+    const archivedOrch: SidebarOrchestratorItem = {
       id: 11,
       parent_issue_key: "SF-301",
       parent_issue_summary: "Archived Story",
@@ -273,7 +282,7 @@ describe("Sidebar", () => {
   });
 
   it("removes both archived orchestrator and its archived subtask workflows from the left panel", async () => {
-    const activeOrch = {
+    const activeOrch: SidebarOrchestratorItem = {
       id: 10,
       parent_issue_key: "SF-300",
       parent_issue_summary: "Parent Story",

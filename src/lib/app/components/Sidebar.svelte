@@ -1,4 +1,4 @@
-<script>
+<script lang="ts">
   import {
     Badge,
     BADGE_SIZE,
@@ -14,7 +14,58 @@
     isOrchestratorArchived,
   } from "$lib/features/orchestrators";
   import { APP_VIEW } from "$lib/shared/state/appViews.js";
-  import { getRecentSidebarProjects } from "../sidebarProjects.js";
+  import {
+    getRecentSidebarProjects,
+    type SidebarProjectCandidate,
+    type SidebarProjectTaskLike,
+    type SidebarProjectTaskStepLike,
+  } from "../sidebarProjects.js";
+
+  export interface SidebarTaskItem extends SidebarProjectTaskLike {
+    id: number;
+    project_name?: string;
+    issue_key: string;
+    issue_summary: string;
+    worktree_name?: string | null;
+    archived_at?: string | null;
+  }
+
+  export interface SidebarOrchestratorItem {
+    id: number;
+    parent_issue_key: string;
+    parent_issue_summary: string;
+    status: string;
+    archived_at: string | null;
+  }
+
+  export interface SidebarProjectItem extends SidebarProjectCandidate {
+    name: string;
+    path?: string;
+  }
+
+  interface Props {
+    tasks?: readonly SidebarTaskItem[];
+    stepsByTask?: Record<number, readonly SidebarProjectTaskStepLike[]>;
+    projects?: readonly SidebarProjectItem[];
+    orchestrators?: readonly SidebarOrchestratorItem[];
+    inProgressTaskIds?: ReadonlySet<number>;
+    issueSpecsCount?: number;
+    personasCount?: number;
+    selectedTaskId?: number | null;
+    selectedProjectId?: number | null;
+    selectedOrchestratorId?: number | null;
+    activeView?: string;
+    loading?: boolean;
+    onSelectTask?: (taskId: number) => void;
+    onSelectOrchestrator?: (orchestratorId: number) => void;
+    onSelectProject?: (projectId: number) => void;
+    onSelectProjects?: () => void;
+    onAddProject?: () => void;
+    onSelectIssueSpecs?: () => void;
+    onSelectPersonas?: () => void;
+    onAddTask?: () => void;
+    onOpenSettings?: () => void;
+  }
 
   const NAV_BUTTON_BASE_CLASSES =
     "flex w-full cursor-pointer items-center justify-between gap-ui-2-5 rounded-ui-lg px-ui-2-5 py-ui-2 text-left text-ui-sm font-medium transition focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:outline-none";
@@ -32,7 +83,7 @@
     stepsByTask = {},
     projects = [],
     orchestrators = [],
-    inProgressTaskIds = new Set(),
+    inProgressTaskIds = new Set<number>(),
     issueSpecsCount = 0,
     personasCount = 0,
     selectedTaskId = null,
@@ -49,16 +100,16 @@
     onSelectPersonas,
     onAddTask,
     onOpenSettings,
-  } = $props();
+  }: Props = $props();
 
-  let activeTasks = $derived(tasks.filter((t) => !t.archived_at));
-  let activeOrchestrators = $derived(
+  const activeTasks = $derived(tasks.filter((t) => !t.archived_at));
+  const activeOrchestrators = $derived(
     orchestrators.filter((o) => !isOrchestratorArchived(o)),
   );
-  let recentProjects = $derived(
+  const recentProjects = $derived(
     getRecentSidebarProjects(projects, tasks, stepsByTask),
   );
-  let isProjectsListActive = $derived(
+  const isProjectsListActive = $derived(
     activeView === APP_VIEW.PROJECTS && selectedProjectId == null,
   );
 </script>

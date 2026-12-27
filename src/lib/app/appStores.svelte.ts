@@ -1,32 +1,78 @@
-import { APP_VIEW } from "$lib/shared/state/appViews.js";
+import type { OpenDirectoryDialogOptions } from "$lib/desktop/index.js";
 import {
   createApprovalsStore,
   createLocalIpcApprovalsStore,
+  type ApprovalsStore,
+  type LocalIpcApprovalsStore,
 } from "$lib/features/approvals";
-import { createConnectorsStore } from "$lib/features/connectors";
-import { createIssueSpecsStore } from "$lib/features/issue-specs";
-import { createOrchestratorsStore } from "$lib/features/orchestrators";
-import { createPersonasStore } from "$lib/features/personas";
+import {
+  createConnectorsStore,
+  type ConnectorsStore,
+  type GithubCredentialsExpiredEvent,
+} from "$lib/features/connectors";
+import {
+  createIssueSpecsStore,
+  type IssueSpecsStore,
+} from "$lib/features/issue-specs";
+import {
+  createOrchestratorsStore,
+  type OrchestratorsStore,
+} from "$lib/features/orchestrators";
+import {
+  createPersonasStore,
+  type PersonasStore,
+} from "$lib/features/personas";
 import {
   createProjectsStore,
   resolveIssueCreatedRedirectTabId,
+  type ProjectsStore,
 } from "$lib/features/projects";
-import { createTasksStore } from "$lib/features/tasks";
-import { createTerminalsStore } from "$lib/features/terminals";
+import {
+  createTasksStore,
+  type TasksSidebarTarget,
+  type TasksStore,
+} from "$lib/features/tasks";
+import {
+  createTerminalsStore,
+  type TerminalsStore,
+} from "$lib/features/terminals";
+import { APP_VIEW } from "$lib/shared/state/appViews.js";
+import type { RouterStore } from "$lib/shared/state/routerStore.svelte.js";
+import type { ToastType } from "$lib/ui/patterns/ToastBanner.svelte";
+
+export interface AppStoresDeps {
+  router: RouterStore;
+  onToast: (
+    message: string,
+    type?: ToastType,
+    extra?: Record<string, unknown>,
+  ) => void;
+  onIssueCreated?: (created: unknown) => void;
+  onIssueUpdated?: (updated: unknown) => void;
+  onGithubCredentialsExpired?: (payload: GithubCredentialsExpiredEvent) => void;
+  onOpenSidebar: (sidebar: TasksSidebarTarget) => void;
+  onCloseSidebar: () => void;
+  openDirectoryDialog?: (
+    options?: OpenDirectoryDialogOptions,
+  ) => Promise<string | null>;
+  openProjectFolder?: (path: string) => Promise<void>;
+}
+
+export interface AppStores {
+  readonly terminalsStore: TerminalsStore;
+  readonly approvalsStore: ApprovalsStore;
+  readonly localIpcApprovalsStore: LocalIpcApprovalsStore;
+  readonly issueSpecsStore: IssueSpecsStore;
+  readonly orchestratorsStore: OrchestratorsStore;
+  readonly personasStore: PersonasStore;
+  readonly projectsStore: ProjectsStore;
+  readonly connectorsStore: ConnectorsStore;
+  readonly tasksStore: TasksStore;
+  init: () => () => void;
+}
 
 /**
  * Create and wire the root application stores and return them along with an `init` lifecycle helper.
- *
- * @param {Object} deps
- * @param {ReturnType<typeof import("$lib/shared/state/routerStore.svelte.js").createRouterStore>} deps.router
- * @param {(message: string, type?: string, extra?: Record<string, unknown>) => void} deps.onToast
- * @param {(created: unknown) => void} [deps.onIssueCreated]
- * @param {(updated: unknown) => void} [deps.onIssueUpdated]
- * @param {(payload: import("$lib/features/connectors").GithubCredentialsExpiredEvent) => void} [deps.onGithubCredentialsExpired]
- * @param {(sidebar: { type: string, stepKey?: string }) => void} deps.onOpenSidebar
- * @param {() => void} deps.onCloseSidebar
- * @param {(options?: import("$lib/desktop/system.js").OpenDirectoryDialogOptions) => Promise<string | null>} [deps.openDirectoryDialog]
- * @param {(path: string) => Promise<void>} [deps.openProjectFolder]
  */
 export function createAppStores({
   router,
@@ -38,7 +84,7 @@ export function createAppStores({
   onCloseSidebar,
   openDirectoryDialog,
   openProjectFolder,
-}) {
+}: AppStoresDeps): AppStores {
   const terminalsStore = createTerminalsStore({
     getProjectById: (projectId) =>
       projectsStore.projects.find((p) => p.id === projectId) ?? null,
@@ -95,15 +141,15 @@ export function createAppStores({
     onCloseSidebar,
   });
 
-  function init() {
+  function init(): () => void {
     const disposeProjects = projectsStore.init();
     const disposeConnectors = connectorsStore.init();
     const disposeTasks = tasksStore.init();
     const disposeApprovals = approvalsStore.init();
     const disposeLocalIpcApprovals = localIpcApprovalsStore.init();
     const disposeOrchestrators = orchestratorsStore.init();
-    issueSpecsStore.refresh();
-    personasStore.refresh();
+    void issueSpecsStore.refresh();
+    void personasStore.refresh();
 
     return () => {
       disposeProjects();

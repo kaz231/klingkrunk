@@ -1,4 +1,4 @@
-<script>
+<script lang="ts">
   import {
     Button,
     BUTTON_SIZE,
@@ -10,11 +10,26 @@
   } from "$lib/ui";
   import logoUrl from "../../../../resources/logo.jpeg";
   import PendingSpecTasksMenu from "./PendingSpecTasksMenu.svelte";
+  import type { PendingSpecTaskItem } from "$lib/features/issue-specs";
   import {
     filterProjects,
     stepSearchResultIndex,
+    type SearchableProject,
   } from "$lib/features/projects";
   import { getTitleBarPlatform } from "../titleBarHelpers.js";
+
+  interface Props {
+    projects?: readonly SearchableProject[];
+    pendingSpecTasks?: readonly PendingSpecTaskItem[];
+    canGoBack?: boolean;
+    canGoForward?: boolean;
+    isMac?: boolean;
+    searchShortcutLabel?: string;
+    onBack?: () => void;
+    onForward?: () => void;
+    onSelectProject?: (project: SearchableProject) => void;
+    onSelectPendingSpecTask?: (task: PendingSpecTaskItem) => void;
+  }
 
   let {
     projects = [],
@@ -27,7 +42,7 @@
     onForward,
     onSelectProject,
     onSelectPendingSpecTask,
-  } = $props();
+  }: Props = $props();
 
   const baseId = $props.id();
   const listboxId = `titlebar-project-search-listbox-${baseId}`;
@@ -35,20 +50,20 @@
   let query = $state("");
   let dropdownOpen = $state(false);
   let activeIndex = $state(-1);
-  let searchContainerEl = $state(null);
-  let searchInputEl = $state(null);
+  let searchContainerEl = $state<HTMLElement | null>(null);
+  let searchInputEl = $state<HTMLInputElement | null>(null);
 
-  let filteredProjects = $derived(filterProjects(projects, query));
-  let activeProject = $derived(
+  const filteredProjects = $derived(filterProjects(projects, query));
+  const activeProject = $derived(
     dropdownOpen && activeIndex >= 0 && activeIndex < filteredProjects.length
       ? filteredProjects[activeIndex]
       : null,
   );
-  let activeOptionId = $derived(
+  const activeOptionId = $derived(
     activeProject ? getOptionId(activeProject.id) : undefined,
   );
 
-  function getOptionId(projectId) {
+  function getOptionId(projectId: number): string {
     return `titlebar-project-option-${baseId}-${projectId}`;
   }
 
@@ -62,7 +77,7 @@
     }
   });
 
-  export function focusProjectSearch() {
+  export function focusProjectSearch(): void {
     dropdownOpen = true;
     searchInputEl?.focus();
     searchInputEl?.select();
@@ -71,7 +86,7 @@
   $effect(() => {
     if (!dropdownOpen) return;
 
-    function handleOutsidePointerDown(event) {
+    function handleOutsidePointerDown(event: PointerEvent): void {
       if (
         event.target instanceof Node &&
         searchContainerEl?.contains(event.target)
@@ -87,24 +102,26 @@
     };
   });
 
-  function handleInputFocus() {
+  function handleInputFocus(): void {
     dropdownOpen = true;
   }
 
-  function handleInputChange(event) {
+  function handleInputChange(
+    event: Event & { currentTarget: HTMLInputElement },
+  ): void {
     query = event.currentTarget.value;
     dropdownOpen = true;
     activeIndex = 0;
   }
 
-  function clearSearch() {
+  function clearSearch(): void {
     query = "";
     activeIndex = 0;
     dropdownOpen = true;
     searchInputEl?.focus();
   }
 
-  function handleSelectProject(project) {
+  function handleSelectProject(project: SearchableProject): void {
     if (!project) return;
     dropdownOpen = false;
     query = "";
@@ -112,7 +129,7 @@
     onSelectProject?.(project);
   }
 
-  function handleInputKeydown(event) {
+  function handleInputKeydown(event: KeyboardEvent): void {
     if (event.key === "ArrowDown") {
       event.preventDefault();
       dropdownOpen = true;
@@ -156,7 +173,7 @@
     }
   }
 
-  function handleContainerFocusOut(event) {
+  function handleContainerFocusOut(event: FocusEvent): void {
     if (
       event.relatedTarget instanceof Node &&
       searchContainerEl?.contains(event.relatedTarget)

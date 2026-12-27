@@ -1,14 +1,18 @@
 if (typeof globalThis.ResizeObserver === "undefined") {
   globalThis.ResizeObserver = class ResizeObserver {
-    observe() {}
-    unobserve() {}
-    disconnect() {}
+    observe(): void {}
+    unobserve(): void {}
+    disconnect(): void {}
   };
 }
 
 if (typeof globalThis.DOMMatrixReadOnly === "undefined") {
   globalThis.DOMMatrixReadOnly = class DOMMatrixReadOnly {
-    constructor(init) {
+    m22: number;
+    m41: number;
+    m42: number;
+
+    constructor(init?: string | number[]) {
       this.m22 = 1;
       this.m41 = 0;
       this.m42 = 0;
@@ -24,5 +28,5 @@ if (typeof globalThis.DOMMatrixReadOnly === "undefined") {
         }
       }
     }
-  };
+  } as unknown as typeof globalThis.DOMMatrixReadOnly;
 }

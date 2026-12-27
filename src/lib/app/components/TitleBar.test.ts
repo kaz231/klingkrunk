@@ -1,6 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/svelte";
-import { PENDING_SPEC_TASK_STATUS } from "$lib/features/issue-specs";
+import {
+  PENDING_SPEC_TASK_STATUS,
+  type PendingSpecTaskItem,
+} from "$lib/features/issue-specs";
 import TitleBar from "./TitleBar.svelte";
 import { TITLE_BAR_PLATFORM } from "../titleBarHelpers.js";
 
@@ -70,8 +73,12 @@ describe("TitleBar.svelte", () => {
       },
     });
 
-    const backBtn = screen.getByRole("button", { name: "Go back" });
-    const forwardBtn = screen.getByRole("button", { name: "Go forward" });
+    const backBtn = screen.getByRole("button", {
+      name: "Go back",
+    }) as HTMLButtonElement;
+    const forwardBtn = screen.getByRole("button", {
+      name: "Go forward",
+    }) as HTMLButtonElement;
     expect(backBtn.disabled).toBe(true);
     expect(forwardBtn.disabled).toBe(true);
 
@@ -102,7 +109,9 @@ describe("TitleBar.svelte", () => {
       },
     });
 
-    const input = screen.getByTestId("project-search-input");
+    const input = screen.getByTestId(
+      "project-search-input",
+    ) as HTMLInputElement;
     await fireEvent.focus(input);
 
     expect(screen.getAllByTestId("project-search-option")).toHaveLength(3);
@@ -126,7 +135,9 @@ describe("TitleBar.svelte", () => {
       },
     });
 
-    const input = screen.getByTestId("project-search-input");
+    const input = screen.getByTestId(
+      "project-search-input",
+    ) as HTMLInputElement;
     await fireEvent.focus(input);
     await fireEvent.input(input, { target: { value: "missing-repo" } });
     expect(screen.getByTestId("project-search-empty").textContent?.trim()).toBe(
@@ -196,7 +207,7 @@ describe("TitleBar.svelte", () => {
 
   it("opens pending spec tasks menu with empty state, renders all statuses, selects task, and closes on Escape or outside click", async () => {
     const onSelectPendingSpecTask = vi.fn();
-    const pendingSpecTasks = [
+    const pendingSpecTasks: PendingSpecTaskItem[] = [
       {
         tabId: "tab-1",
         projectId: 1,

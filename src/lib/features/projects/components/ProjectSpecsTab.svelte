@@ -29,10 +29,10 @@
   import {
     isGithubHosting,
     isJiraHosting,
-    type IssueHosting,
   } from "$lib/shared/utils/issueHosting.js";
   import {
     IssueSpecEditor,
+    type IssueSpec,
     type IssueSpecInput,
   } from "$lib/features/issue-specs";
   import {
@@ -52,17 +52,11 @@
 
   type EditorMode = (typeof EDITOR_MODE)[keyof typeof EDITOR_MODE];
 
-  export interface ProjectSpecItem {
-    id: number;
-    title: string;
-    project_id: number;
-    issue_hosting: IssueHosting;
-    jira_project_key?: string | null;
-    github_repo?: string | null;
-    agent_id?: string;
-    agent_model?: string | null;
-    [key: string]: unknown;
-  }
+  export type ProjectSpecItem = Pick<
+    IssueSpec,
+    "id" | "title" | "project_id" | "issue_hosting"
+  > &
+    Partial<IssueSpec>;
 
   interface Props {
     project?: Project | null;
