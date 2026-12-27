@@ -1,13 +1,21 @@
-<script>
+<script lang="ts">
   import { Handle, Position } from "@xyflow/svelte";
   import { BADGE_SIZE, BADGE_VARIANT, Badge } from "$lib/ui";
   import { getWorkflowFlowContext } from "../workflowFlowContext.js";
-  import { WORKFLOW_HANDLE } from "../workflowGraph.js";
+  import {
+    WORKFLOW_HANDLE,
+    type ReviewTriggerNodeData,
+  } from "../workflowGraph.js";
 
-  let { id, data } = $props();
+  interface Props {
+    id: string;
+    data: ReviewTriggerNodeData;
+  }
+
+  let { id, data }: Props = $props();
 
   const ctx = getWorkflowFlowContext();
-  let isSelected = $derived(ctx.selectedNodeId === id);
+  let isSelected = $derived(ctx?.selectedNodeId === id);
   let countLabel = $derived(
     data.subStepCount === 0
       ? "No steps yet"
@@ -38,12 +46,12 @@
   <div
     role="button"
     tabindex="0"
-    onclick={() => ctx.onSelectNode?.(id)}
+    onclick={() => ctx?.onSelectNode?.(id)}
     onkeydown={(e) => {
       if (e.target !== e.currentTarget) return;
       if (e.key === "Enter" || e.key === " ") {
         e.preventDefault();
-        ctx.onSelectNode?.(id);
+        ctx?.onSelectNode?.(id);
       }
     }}
     class="group/review w-full cursor-pointer rounded-ui-xl border p-ui-3 text-left transition focus-visible:ring-2 focus-visible:ring-accent-info focus-visible:outline-none {isSelected

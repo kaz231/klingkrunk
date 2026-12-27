@@ -1,4 +1,4 @@
-<script>
+<script lang="ts">
   import {
     BADGE_SIZE,
     BADGE_VARIANT,
@@ -8,7 +8,17 @@
     Button,
   } from "$lib/ui";
 
-  let { subStepCount = 0, onRemoveSubWorkflow, onAddReviewStep } = $props();
+  interface Props {
+    subStepCount?: number;
+    onRemoveSubWorkflow?: () => void;
+    onAddReviewStep?: () => void;
+  }
+
+  let {
+    subStepCount = 0,
+    onRemoveSubWorkflow,
+    onAddReviewStep,
+  }: Props = $props();
 </script>
 
 <div class="space-y-ui-4">

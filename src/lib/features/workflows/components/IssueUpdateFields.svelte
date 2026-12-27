@@ -1,4 +1,4 @@
-<script>
+<script lang="ts">
   import { untrack } from "svelte";
   import { listProjectIssueStatuses } from "$lib/features/projects";
   import {
@@ -12,6 +12,22 @@
     resolveSelectedIssueStatus,
     validateIssueUpdate,
   } from "../stepSchema.js";
+  import type { IssueUpdateDraft, WorkflowProjectLike } from "../types.js";
+
+  interface StatusConditionOption {
+    readonly value: string;
+    readonly label: string;
+  }
+
+  interface Props {
+    localKey: number | string;
+    value: Partial<IssueUpdateDraft> | null | undefined;
+    project?: WorkflowProjectLike;
+    active?: boolean;
+    conditionLabel?: string;
+    statusConditions?: readonly StatusConditionOption[];
+    onUpdate?: (patch: Partial<IssueUpdateDraft>) => void;
+  }
 
   let {
     localKey,
@@ -21,15 +37,15 @@
     conditionLabel = "Parent Step Status Condition",
     statusConditions = ISSUE_UPDATE_STATUS_CONDITIONS,
     onUpdate,
-  } = $props();
+  }: Props = $props();
 
   let issueSource = $derived(project?.issue_source ?? ISSUE_HOSTING.JIRA);
   let isGithub = $derived(isGithubHosting(issueSource));
 
-  let jiraStatuses = $state([]);
+  let jiraStatuses = $state<string[]>([]);
   let loadingStatuses = $state(false);
   let statusesError = $state("");
-  let loadedForProjectId = $state(null);
+  let loadedForProjectId = $state<number | null>(null);
 
   let statusOptions = $derived(
     buildIssueStatusOptions({
@@ -45,7 +61,7 @@
 
   let validationError = $derived(validateIssueUpdate(value));
 
-  async function loadJiraStatuses(projectId) {
+  async function loadJiraStatuses(projectId: number | null | undefined) {
     if (!projectId) return;
     loadingStatuses = true;
     statusesError = "";

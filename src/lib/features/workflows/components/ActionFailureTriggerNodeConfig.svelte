@@ -1,4 +1,5 @@
-<script>
+<script lang="ts">
+  import type { GithubWorkflowInfo } from "$lib/features/projects";
   import {
     BADGE_SIZE,
     BADGE_VARIANT,
@@ -8,6 +9,16 @@
     Button,
     Switch,
   } from "$lib/ui";
+  import type { ActionFailureSubWorkflowAny } from "../types.js";
+
+  interface Props {
+    actionFailureSubWorkflow?: ActionFailureSubWorkflowAny | null;
+    githubWorkflows?: GithubWorkflowInfo[];
+    subStepCount?: number;
+    onUpdate?: (patch: Partial<ActionFailureSubWorkflowAny>) => void;
+    onRemoveSubWorkflow?: () => void;
+    onAddActionFailureStep?: () => void;
+  }
 
   let {
     actionFailureSubWorkflow = {
@@ -20,7 +31,7 @@
     onUpdate,
     onRemoveSubWorkflow,
     onAddActionFailureStep,
-  } = $props();
+  }: Props = $props();
 
   let watchedKeys = $derived(
     (actionFailureSubWorkflow?.watchedWorkflows ?? []).map((w) =>
@@ -53,7 +64,7 @@
     return known;
   });
 
-  function toggleWorkflow(relativePath) {
+  function toggleWorkflow(relativePath: string) {
     const current = Array.isArray(actionFailureSubWorkflow?.watchedWorkflows)
       ? actionFailureSubWorkflow.watchedWorkflows
       : [];

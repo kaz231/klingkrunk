@@ -1,4 +1,6 @@
-<script>
+<script lang="ts">
+  import type { LlmModelInfo } from "$lib/features/connectors";
+  import type { PrTemplateInfo } from "$lib/features/projects";
   import { Button, BUTTON_SIZE, BUTTON_VARIANT } from "$lib/ui";
   import {
     agentSupportsEffort,
@@ -7,14 +9,29 @@
     getEffortOptionsForAgent,
     isCodingAgentWithModels,
     LOCAL_LLM_AGENT,
+    type DynamicModelsByAgent,
   } from "$lib/shared/utils/codingAgents.js";
-  import AddContextButton from "./AddContextButton.svelte";
-  import PlaceholderWarning from "./PlaceholderWarning.svelte";
+  import type { BlackboardTreeNode } from "../blackboardContext.js";
   import {
     DEFAULT_CUSTOM_PR_TEMPLATE,
     DEFAULT_LOCAL_MODEL_ID,
     DEFAULT_PR_PROMPT,
   } from "../stepSchema.js";
+  import type { CreatePrStepDraft, DetectedCodingAgent } from "../types.js";
+  import AddContextButton from "./AddContextButton.svelte";
+  import PlaceholderWarning from "./PlaceholderWarning.svelte";
+
+  interface Props {
+    step: CreatePrStepDraft;
+    blackboardTree?: BlackboardTreeNode[];
+    projectId?: number | null;
+    detectedAgents?: DetectedCodingAgent[];
+    llmModels?: LlmModelInfo[];
+    agentModels?: DynamicModelsByAgent;
+    prTemplates?: PrTemplateInfo[];
+    remoteBranches?: string[];
+    onUpdate: (patch: Partial<CreatePrStepDraft>) => void;
+  }
 
   let {
     step,
@@ -26,7 +43,7 @@
     prTemplates = [],
     remoteBranches = [],
     onUpdate,
-  } = $props();
+  }: Props = $props();
 
   let selectedLocalModel = $derived(
     llmModels.find((m) => m.id === step.model) ?? llmModels[0] ?? null,
@@ -38,7 +55,7 @@
   );
   let effortOptions = $derived(getEffortOptionsForAgent(step.agent));
 
-  function handleAgentChange(agent) {
+  function handleAgentChange(agent: string) {
     if (agent === LOCAL_LLM_AGENT) {
       onUpdate({
         agent,

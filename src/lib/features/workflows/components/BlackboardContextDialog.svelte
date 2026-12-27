@@ -1,4 +1,4 @@
-<script>
+<script lang="ts">
   import { SvelteSet } from "svelte/reactivity";
   import {
     Button,
@@ -16,25 +16,32 @@
     formatBlackboardPlaceholder,
     getBlackboardExamplesForPath,
     normalizeBlackboardExamples,
+    type BlackboardTreeNode,
   } from "../blackboardContext.js";
-
-  /** @typedef {import("../blackboardContext.js").BlackboardTreeNode} BlackboardTreeNode */
 
   const NO_EXAMPLE_TOOLTIP =
     "No example exists from recent workflow executions.";
 
+  interface Props {
+    open?: boolean;
+    tree?: BlackboardTreeNode[];
+    projectId?: number | null;
+    onAdd?: ((path: string) => void) | undefined;
+    onClose?: (() => void) | undefined;
+  }
+
   let {
     open = false,
-    tree = /** @type {BlackboardTreeNode[]} */ ([]),
-    projectId = /** @type {number | null} */ (null),
+    tree = [],
+    projectId = null,
     onAdd = undefined,
     onClose = undefined,
-  } = $props();
+  }: Props = $props();
 
-  let expandedIds = new SvelteSet();
+  let expandedIds = new SvelteSet<string>();
   let selectedPath = $state("");
-  let examplesByKey = $state(/** @type {Record<string, string[]>} */ ({}));
-  let previewTarget = $state(/** @type {BlackboardTreeNode | null} */ (null));
+  let examplesByKey = $state<Record<string, string[]>>({});
+  let previewTarget = $state<BlackboardTreeNode | null>(null);
   let loadSeq = 0;
 
   let previewExamples = $derived(
@@ -79,7 +86,7 @@
       });
   });
 
-  function toggleBranch(id) {
+  function toggleBranch(id: string) {
     if (expandedIds.has(id)) {
       expandedIds.delete(id);
     } else {
@@ -87,12 +94,11 @@
     }
   }
 
-  function handleSelectLeaf(path) {
+  function handleSelectLeaf(path: string) {
     selectedPath = path;
   }
 
-  /** @param {BlackboardTreeNode} node */
-  function openExamplePreview(node) {
+  function openExamplePreview(node: BlackboardTreeNode) {
     if (getBlackboardExamplesForPath(examplesByKey, node.path).length === 0) {
       return;
     }
@@ -112,7 +118,7 @@
   }
 </script>
 
-{#snippet renderNodes(nodes, depth)}
+{#snippet renderNodes(nodes: readonly BlackboardTreeNode[], depth: number)}
   {#each nodes as node (node.id)}
     {@const isExpanded = expandedIds.has(node.id)}
     {@const isSelected = node.isLeaf && selectedPath === node.path}

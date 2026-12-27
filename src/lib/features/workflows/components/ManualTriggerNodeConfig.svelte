@@ -1,4 +1,4 @@
-<script>
+<script lang="ts">
   import {
     Alert,
     ALERT_SIZE,
@@ -10,6 +10,15 @@
     BUTTON_VARIANT,
     Button,
   } from "$lib/ui";
+  import type { ManualSubWorkflowAny } from "../types.js";
+
+  interface Props {
+    manualSubWorkflow: ManualSubWorkflowAny;
+    nameRequired?: boolean;
+    onUpdate?: (patch: Partial<ManualSubWorkflowAny>) => void;
+    onRemoveSubWorkflow?: () => void;
+    onAddManualStep?: () => void;
+  }
 
   let {
     manualSubWorkflow,
@@ -17,7 +26,7 @@
     onUpdate,
     onRemoveSubWorkflow,
     onAddManualStep,
-  } = $props();
+  }: Props = $props();
 
   let name = $derived(manualSubWorkflow?.name ?? "");
   let subStepCount = $derived((manualSubWorkflow?.steps ?? []).length);

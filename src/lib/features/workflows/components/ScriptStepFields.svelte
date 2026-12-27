@@ -1,5 +1,12 @@
-<script>
-  let { step, onUpdate } = $props();
+<script lang="ts">
+  import type { ScriptStepDraft } from "../types.js";
+
+  interface Props {
+    step: ScriptStepDraft;
+    onUpdate: (patch: Partial<ScriptStepDraft>) => void;
+  }
+
+  let { step, onUpdate }: Props = $props();
 </script>
 
 <div class="grid gap-ui-3 sm:grid-cols-2">

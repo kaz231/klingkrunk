@@ -1,11 +1,28 @@
-<script>
+<script lang="ts">
+  import type { BlackboardTreeNode } from "../blackboardContext.js";
+  import { GITHUB_MCP_TOOLS, GITHUB_REVIEW_EVENTS } from "../stepSchema.js";
+  import type { GithubMcpStepDraft } from "../types.js";
   import AddContextButton from "./AddContextButton.svelte";
   import PlaceholderWarning from "./PlaceholderWarning.svelte";
-  import { GITHUB_MCP_TOOLS, GITHUB_REVIEW_EVENTS } from "../stepSchema.js";
 
-  let { step, blackboardTree = [], projectId = null, onUpdate } = $props();
+  interface Props {
+    step: GithubMcpStepDraft;
+    blackboardTree?: BlackboardTreeNode[];
+    projectId?: number | null;
+    onUpdate: (patch: Partial<GithubMcpStepDraft>) => void;
+  }
 
-  function handleNumberInput(field, rawValue) {
+  let {
+    step,
+    blackboardTree = [],
+    projectId = null,
+    onUpdate,
+  }: Props = $props();
+
+  function handleNumberInput(
+    field: "pullNumber" | "issueNumber" | "runId" | "jobId",
+    rawValue: string,
+  ) {
     onUpdate({ [field]: rawValue === "" ? "" : Number(rawValue) });
   }
 </script>

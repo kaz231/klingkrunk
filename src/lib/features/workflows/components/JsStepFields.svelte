@@ -1,19 +1,38 @@
-<script>
+<script lang="ts">
+  import type { JsInstallTarget, JsPackageInfo } from "$lib/features/projects";
   import {
     applyJsInstallCwdChange,
     applyJsScriptCwdChange,
     formatJsCommandPreview,
     formatJsInstallPreview,
   } from "../stepSchema.js";
+  import type { JsInstallStepDraft, JsScriptStepDraft } from "../types.js";
 
-  let { step, jsPackages = [], jsInstallTargets = [], onUpdate } = $props();
+  type JsStepDraft = JsScriptStepDraft | JsInstallStepDraft;
+
+  interface Props {
+    step: JsStepDraft;
+    jsPackages?: JsPackageInfo[];
+    jsInstallTargets?: JsInstallTarget[];
+    onUpdate: (
+      patch: Partial<JsScriptStepDraft> | Partial<JsInstallStepDraft>,
+    ) => void;
+  }
+
+  let {
+    step,
+    jsPackages = [],
+    jsInstallTargets = [],
+    onUpdate,
+  }: Props = $props();
 
   let selectedPkg = $derived(
     jsPackages.find((p) => p.cwd === step.cwd) ?? jsPackages[0] ?? null,
   );
   let pkgScripts = $derived(selectedPkg?.scripts ?? []);
   let hasMissingScript = $derived(
-    Boolean(step.script) &&
+    step.stepType === "js_script" &&
+      Boolean(step.script) &&
       jsPackages.length > 0 &&
       !pkgScripts.some((s) => s.name === step.script),
   );

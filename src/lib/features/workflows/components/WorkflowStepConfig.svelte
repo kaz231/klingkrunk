@@ -1,4 +1,4 @@
-<script>
+<script lang="ts">
   import {
     BADGE_SIZE,
     BADGE_VARIANT,
@@ -7,12 +7,35 @@
     BUTTON_VARIANT,
     Button,
   } from "$lib/ui";
-  import ScriptRetryLimitField from "./ScriptRetryLimitField.svelte";
+  import type { BlackboardTreeNode } from "../blackboardContext.js";
   import {
     getStepDefinition,
     isScriptStepType,
     summarizeWorkflowStep,
   } from "../steps/index.js";
+  import type {
+    JsScriptStepDraft,
+    MakefileStepDraft,
+    ScriptStepDraft,
+    WorkflowProjectLike,
+    WorkflowStepAny,
+    WorkflowStepContext,
+  } from "../types.js";
+  import type { StepPatch } from "../workflowGraph.js";
+  import ScriptRetryLimitField from "./ScriptRetryLimitField.svelte";
+
+  interface Props {
+    step: WorkflowStepAny;
+    index?: number;
+    total?: number;
+    isSubWorkflow?: boolean;
+    blackboardTree?: BlackboardTreeNode[];
+    project?: WorkflowProjectLike;
+    context?: WorkflowStepContext;
+    onUpdate?: (patch: StepPatch) => void;
+    onMove?: (delta: number) => void;
+    onRemove?: () => void;
+  }
 
   let {
     step,
@@ -25,7 +48,7 @@
     onUpdate,
     onMove,
     onRemove,
-  } = $props();
+  }: Props = $props();
 
   let stepDef = $derived(getStepDefinition(step?.stepType));
   let summary = $derived(summarizeWorkflowStep(step, { project, context }));
@@ -87,12 +110,15 @@
         {step}
         {blackboardTree}
         {...fieldProps}
-        onUpdate={(patch) => onUpdate?.(patch)}
+        onUpdate={(patch: StepPatch) => onUpdate?.(patch)}
       />
     {/key}
 
     {#if !isSubWorkflow && isScriptStepType(step?.stepType)}
-      <ScriptRetryLimitField {step} {onUpdate} />
+      <ScriptRetryLimitField
+        step={step as ScriptStepDraft | JsScriptStepDraft | MakefileStepDraft}
+        {onUpdate}
+      />
     {/if}
   </div>
 </div>

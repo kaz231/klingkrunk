@@ -1,12 +1,20 @@
-<script>
+<script lang="ts">
+  import type { MakefileInfo } from "$lib/features/projects";
   import {
     applyMakefilePathChange,
     formatMakefileCommandPreview,
     formatMakefileDirectory,
     formatMakefilePath,
   } from "../stepSchema.js";
+  import type { MakefileStepDraft } from "../types.js";
 
-  let { step, goMakefiles = [], onUpdate } = $props();
+  interface Props {
+    step: MakefileStepDraft;
+    goMakefiles?: MakefileInfo[];
+    onUpdate: (patch: Partial<MakefileStepDraft>) => void;
+  }
+
+  let { step, goMakefiles = [], onUpdate }: Props = $props();
 
   let makefileOptions = $derived(
     goMakefiles.map((mk) => ({

@@ -1,4 +1,5 @@
-<script>
+<script lang="ts">
+  import type { LlmModelInfo } from "$lib/features/connectors";
   import { Button, BUTTON_SIZE, BUTTON_VARIANT } from "$lib/ui";
   import {
     agentSupportsEffort,
@@ -7,14 +8,27 @@
     getEffortOptionsForAgent,
     isCodingAgentWithModels,
     LOCAL_LLM_AGENT,
+    type DynamicModelsByAgent,
   } from "$lib/shared/utils/codingAgents.js";
-  import AddContextButton from "./AddContextButton.svelte";
-  import PlaceholderWarning from "./PlaceholderWarning.svelte";
+  import type { BlackboardTreeNode } from "../blackboardContext.js";
   import {
     DEFAULT_COMMIT_SUMMARY_PROMPT,
     DEFAULT_LOCAL_MODEL_ID,
     formatCommitPreview,
   } from "../stepSchema.js";
+  import type { CommitPushStepDraft, DetectedCodingAgent } from "../types.js";
+  import AddContextButton from "./AddContextButton.svelte";
+  import PlaceholderWarning from "./PlaceholderWarning.svelte";
+
+  interface Props {
+    step: CommitPushStepDraft;
+    blackboardTree?: BlackboardTreeNode[];
+    projectId?: number | null;
+    detectedAgents?: DetectedCodingAgent[];
+    llmModels?: LlmModelInfo[];
+    agentModels?: DynamicModelsByAgent;
+    onUpdate: (patch: Partial<CommitPushStepDraft>) => void;
+  }
 
   let {
     step,
@@ -24,7 +38,7 @@
     llmModels = [],
     agentModels = {},
     onUpdate,
-  } = $props();
+  }: Props = $props();
 
   let usesAiSummary = $derived(
     (step.messageTemplate ?? "").includes("{ai_summary}"),
@@ -39,7 +53,7 @@
   );
   let effortOptions = $derived(getEffortOptionsForAgent(step.agent));
 
-  function handleAgentChange(agent) {
+  function handleAgentChange(agent: string) {
     if (agent === LOCAL_LLM_AGENT) {
       onUpdate({
         agent,
