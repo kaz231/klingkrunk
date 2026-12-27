@@ -3,7 +3,6 @@ use crate::domains::tasks as db;
 use std::borrow::Cow;
 
 pub(crate) const DEFAULT_COMMIT_SUMMARY_PROMPT: &str = "Write a concise, single-line conventional commit summary describing the changes below. Output only the summary line, without quotes or markdown.";
-pub const MANUAL_PROMPT_PLACEHOLDER: &str = "{prompt}";
 pub const SCRIPT_OUTPUT_PLACEHOLDER: &str = "{script_output}";
 pub const CONFLICT_CONTEXT_PLACEHOLDER: &str = "{conflict_context}";
 pub(crate) const MAX_COMMIT_DIFF_CHARS: usize = 8000;
@@ -489,11 +488,6 @@ pub fn render_pr_review_placeholders(
         .replace("{review_comments}", &comments_md)
         .replace("{review_comment_count}", &review.comment_count.to_string())
         .replace("{review_url}", review.html_url.as_deref().unwrap_or(""))
-}
-
-/// Renders the manual sub-workflow `{prompt}` placeholder into a template string.
-pub fn render_manual_prompt_placeholders(template: &str, prompt: &str) -> String {
-    template.replace(MANUAL_PROMPT_PLACEHOLDER, prompt)
 }
 
 /// Renders the failure sub-workflow `{script_output}` placeholder into a template string.
@@ -1142,23 +1136,6 @@ Hope this helps!"#;
         assert_eq!(
             out,
             "Fix login timeout|SF-42|feat/SF-42-fix-login|klingkrunk|https://github.com/acme/web/pull/99|Run Tests|42 passed|legacy={issue_key}"
-        );
-    }
-
-    #[test]
-    fn test_render_manual_prompt_placeholders_replaces_all_occurrences_and_preserves_others() {
-        let out = super::render_manual_prompt_placeholders(
-            "Task {task.key}: {prompt}\nRepeat: {prompt}",
-            "Add unit tests for {task.title} edge cases",
-        );
-        assert_eq!(
-            out,
-            "Task {task.key}: Add unit tests for {task.title} edge cases\nRepeat: Add unit tests for {task.title} edge cases"
-        );
-        assert_eq!(super::render_manual_prompt_placeholders("", "hello"), "");
-        assert_eq!(
-            super::render_manual_prompt_placeholders("No placeholder", "hello"),
-            "No placeholder"
         );
     }
 

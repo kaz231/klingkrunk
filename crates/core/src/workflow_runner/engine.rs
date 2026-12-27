@@ -6,6 +6,10 @@ use super::blackboard::{
 use super::claude::run_ai_agent_step;
 use super::git_step::run_commit_push_step;
 use super::github_step::run_github_mcp_step;
+use super::graph::{
+    PersistedWorkflowGraph, PrEventRenderContext, find_task_pr_event_handler,
+    load_persisted_workflow_graph,
+};
 use super::issue_update_step::{
     PreparedIssueUpdateRetry, resolve_standalone_reference_status, run_issue_update_sidekick,
     run_standalone_issue_update_step,
@@ -30,11 +34,11 @@ use super::slack_step::{
 };
 use super::{
     ClaudeHooksPreparer, LlmCompleter, PrRefreshTrigger, STEP_ACTION_FAILURE_PREFIX,
-    STEP_CONFLICT_PREFIX, STEP_FAILURE_PREFIX, STEP_MANUAL_PREFIX, STEP_MERGED_PREFIX,
-    STEP_PROJECT_SETUP, STEP_REVIEW_PREFIX, STEP_WORKFLOW_PREFIX, TaskStepLogEvent,
-    TaskStepUpdatedEvent, TerminalSpawner, WorkflowEventSink, WorkflowMcpBridge, WorkflowRepo,
-    action_failure_step_key, conflict_step_key, failure_entry_step_key, failure_sub_step_key,
-    merged_step_key, review_step_key,
+    STEP_CONFLICT_PREFIX, STEP_FAILURE_PREFIX, STEP_MERGED_PREFIX, STEP_PROJECT_SETUP,
+    STEP_REVIEW_PREFIX, STEP_WORKFLOW_PREFIX, TaskStepLogEvent, TaskStepUpdatedEvent,
+    TerminalSpawner, WorkflowEventSink, WorkflowMcpBridge, WorkflowRepo, action_failure_step_key,
+    conflict_step_key, failure_entry_step_key, failure_sub_step_key, merged_step_key,
+    review_step_key,
 };
 use crate::domains::workflows as workflow_spec;
 use crate::domains::{git, projects, tasks, telemetry};
@@ -1772,7 +1776,6 @@ pub fn reconstruct_retry_workflow_steps(
 
     let branch_prefix = from_step_key.and_then(|key| {
         if (key.starts_with(STEP_REVIEW_PREFIX)
-            || key.starts_with(STEP_MANUAL_PREFIX)
             || key.starts_with(STEP_CONFLICT_PREFIX)
             || key.starts_with(STEP_MERGED_PREFIX)
             || key.starts_with(STEP_ACTION_FAILURE_PREFIX))
@@ -1836,9 +1839,22 @@ pub fn reconstruct_retry_workflow_steps(
     Ok(to_run)
 }
 
+struct QueuedGraphPrEvent {
+    persisted: PersistedWorkflowGraph,
+    pr_node_key: String,
+    event: workflow_spec::WorkflowNodeEvent,
+    step_prefix: String,
+    render_ctx: PrEventRenderContext,
+}
+
+enum QueuedExecutionPayload {
+    Linear(Vec<WorkflowExecutionStep>),
+    GraphPrEvent(Box<QueuedGraphPrEvent>),
+}
+
 struct QueuedReviewExecution {
     worktree_path: String,
-    steps: Vec<WorkflowExecutionStep>,
+    payload: QueuedExecutionPayload,
 }
 
 struct TaskReviewQueueState {
@@ -2273,6 +2289,12 @@ pub struct WorkflowRunner {
     pub sleep_inhibitor: Option<Arc<crate::os::SleepInhibitor>>,
 }
 
+pub(crate) struct SingleStepOutcome {
+    pub(crate) succeeded: bool,
+    pub(crate) should_continue: bool,
+    pub(crate) final_status: String,
+}
+
 impl WorkflowRunner {
     pub(crate) fn acquire_sleep_guard(&self) -> Option<crate::os::WorkflowSleepGuard> {
         self.sleep_inhibitor
@@ -2460,6 +2482,78 @@ impl WorkflowRunner {
     ) -> Result<Vec<tasks::TaskStep>, String> {
         let existing_steps = self.repo.list_task_steps(task_id)?;
 
+        let is_branch_retry = from_step_key.as_deref().is_some_and(|k| {
+            k.starts_with(STEP_REVIEW_PREFIX)
+                || k.starts_with(STEP_CONFLICT_PREFIX)
+                || k.starts_with(STEP_MERGED_PREFIX)
+                || k.starts_with(STEP_ACTION_FAILURE_PREFIX)
+        });
+
+        if !is_branch_retry && let Some(persisted) = load_persisted_workflow_graph(&existing_steps)
+        {
+            let target_step = if let Some(ref key) = from_step_key {
+                existing_steps.iter().find(|s| &s.step_key == key)
+            } else {
+                existing_steps.iter().find(|s| {
+                    s.step_key.starts_with(STEP_WORKFLOW_PREFIX)
+                        && !is_sidekick_slack_notification_step(s)
+                        && !is_sidekick_issue_update_step(s)
+                        && s.status != tasks::STEP_STATUS_COMPLETED
+                })
+            };
+
+            if let Some(step) = target_step
+                && let Some(node_key) = persisted.step_node_keys.get(&step.step_key).cloned()
+            {
+                let step_key = step.step_key.clone();
+                let mut reset_keys = vec![step_key.clone()];
+                let notify_key = format!("{step_key}_notify");
+                if existing_steps.iter().any(|s| s.step_key == notify_key) {
+                    reset_keys.push(notify_key);
+                }
+                let issue_key = format!("{step_key}_issue_update");
+                if existing_steps.iter().any(|s| s.step_key == issue_key) {
+                    reset_keys.push(issue_key);
+                }
+
+                let mut to_prepare = Vec::new();
+                if let Some(reconstructed) = reconstruct_workflow_execution_step(step, None)? {
+                    to_prepare.push(reconstructed);
+                }
+                let prepared = prepare_workflow_steps(&to_prepare)?;
+                let reset_steps = if !prepared.is_empty() {
+                    self.discard_steps(task_id, Some(&reset_keys), || {
+                        self.repo
+                            .retry_workflow_steps_tx(task_id, &prepared, &reset_keys)
+                    })?
+                } else {
+                    Vec::new()
+                };
+                for s in &reset_steps {
+                    self.emit_step_updated(task_id, s.clone());
+                }
+
+                let runner = self.clone();
+                let sleep_guard = self.acquire_sleep_guard();
+                std::thread::spawn(move || {
+                    let _sleep_guard = sleep_guard;
+                    let summary = runner.execute_workflow_graph_inner(
+                        task_id,
+                        &worktree_path,
+                        persisted,
+                        Some(&node_key),
+                        Some(step_key),
+                    );
+                    runner
+                        .events
+                        .on_workflow_sequence_finished(task_id, summary.succeeded);
+                });
+                return Ok(reset_steps);
+            } else if let Some(ref key) = from_step_key {
+                return Err(format!("Workflow step '{key}' not found for retry"));
+            }
+        }
+
         let to_run = reconstruct_retry_workflow_steps(&existing_steps, from_step_key.as_deref())?;
         if to_run.is_empty() {
             let has_workflow_steps = existing_steps.iter().any(|s| {
@@ -2492,11 +2586,6 @@ impl WorkflowRunner {
             self.emit_step_updated(task_id, step.clone());
         }
 
-        let is_branch_retry = from_step_key.as_deref().is_some_and(|k| {
-            k.starts_with(STEP_REVIEW_PREFIX)
-                || k.starts_with(STEP_MANUAL_PREFIX)
-                || k.starts_with(STEP_CONFLICT_PREFIX)
-        });
         if is_branch_retry {
             self.enqueue_review_execution(task_id, worktree_path, to_run);
         } else {
@@ -2604,10 +2693,20 @@ impl WorkflowRunner {
         }
 
         let existing_steps = self.repo.list_task_steps(task_id)?;
-        let Some((parent_step_key, sub_step_inputs)) =
+        let graph_target = find_task_pr_event_handler(
+            &existing_steps,
+            workflow_spec::WorkflowNodeEvent::CodeReviewAssigned,
+        );
+        let legacy_sub = if graph_target.is_none() {
             find_task_pr_step_sub_workflow(&existing_steps)
-        else {
-            return Ok(false);
+        } else {
+            None
+        };
+
+        let parent_step_key = match (&graph_target, &legacy_sub) {
+            (Some(target), _) => target.parent_step_key.clone(),
+            (None, Some((parent_key, _))) => parent_key.clone(),
+            (None, None) => return Ok(false),
         };
         review.parent_step_key = parent_step_key;
 
@@ -2643,6 +2742,24 @@ impl WorkflowRunner {
         self.emit_step_updated(task_id, review_step);
         self.record_pr_review_event_on_blackboard(task_id, &task.worktree_path, &logs);
 
+        if let Some(target) = graph_target
+            && let Some(persisted) = load_persisted_workflow_graph(&existing_steps)
+        {
+            self.enqueue_graph_pr_event_execution(
+                task_id,
+                task.worktree_path,
+                persisted,
+                target.pr_node_key,
+                workflow_spec::WorkflowNodeEvent::CodeReviewAssigned,
+                super::review_step_prefix(review.github_review_id),
+                PrEventRenderContext::Review(review),
+            );
+            return Ok(true);
+        }
+
+        let Some((_, sub_step_inputs)) = legacy_sub else {
+            return Ok(false);
+        };
         let sub_steps = build_review_sub_workflow_execution_steps(
             review.github_review_id,
             &review,
@@ -2691,10 +2808,20 @@ impl WorkflowRunner {
         }
 
         let existing_steps = self.repo.list_task_steps(task_id)?;
-        let Some((parent_step_key, pr_base_branch, sub_step_inputs)) =
+        let graph_target = find_task_pr_event_handler(
+            &existing_steps,
+            workflow_spec::WorkflowNodeEvent::PrConflict,
+        );
+        let legacy_sub = if graph_target.is_none() {
             find_task_pr_step_conflict_sub_workflow(&existing_steps)
-        else {
-            return Ok(false);
+        } else {
+            None
+        };
+
+        let (parent_step_key, pr_base_branch) = match (&graph_target, &legacy_sub) {
+            (Some(target), _) => (target.parent_step_key.clone(), target.base_branch.clone()),
+            (None, Some((parent_key, base_branch, _))) => (parent_key.clone(), base_branch.clone()),
+            (None, None) => return Ok(false),
         };
 
         conflict.parent_step_key = parent_step_key;
@@ -2745,6 +2872,24 @@ impl WorkflowRunner {
             &conflict_status,
         );
 
+        if let Some(target) = graph_target
+            && let Some(persisted) = load_persisted_workflow_graph(&existing_steps)
+        {
+            self.enqueue_graph_pr_event_execution(
+                task_id,
+                task.worktree_path,
+                persisted,
+                target.pr_node_key,
+                workflow_spec::WorkflowNodeEvent::PrConflict,
+                format!("{STEP_CONFLICT_PREFIX}{run_id}_step_"),
+                PrEventRenderContext::Conflict(conflict),
+            );
+            return Ok(true);
+        }
+
+        let Some((_, _, sub_step_inputs)) = legacy_sub else {
+            return Ok(false);
+        };
         let sub_steps =
             build_conflict_sub_workflow_execution_steps(run_id, &task, &conflict, &sub_step_inputs);
         let prepared = prepare_workflow_steps(&sub_steps)?;
@@ -2786,10 +2931,18 @@ impl WorkflowRunner {
         }
 
         let existing_steps = self.repo.list_task_steps(task_id)?;
-        let Some((parent_step_key, pr_base_branch, sub_step_inputs)) =
+        let graph_target =
+            find_task_pr_event_handler(&existing_steps, workflow_spec::WorkflowNodeEvent::Merged);
+        let legacy_sub = if graph_target.is_none() {
             find_task_pr_step_merged_sub_workflow(&existing_steps)
-        else {
-            return Ok(false);
+        } else {
+            None
+        };
+
+        let (parent_step_key, pr_base_branch) = match (&graph_target, &legacy_sub) {
+            (Some(target), _) => (target.parent_step_key.clone(), target.base_branch.clone()),
+            (None, Some((parent_key, base_branch, _))) => (parent_key.clone(), base_branch.clone()),
+            (None, None) => return Ok(false),
         };
 
         merged.parent_step_key = parent_step_key;
@@ -2841,6 +2994,24 @@ impl WorkflowRunner {
             merged.pr_title.trim(),
         );
 
+        if let Some(target) = graph_target
+            && let Some(persisted) = load_persisted_workflow_graph(&existing_steps)
+        {
+            self.enqueue_graph_pr_event_execution(
+                task_id,
+                task.worktree_path,
+                persisted,
+                target.pr_node_key,
+                workflow_spec::WorkflowNodeEvent::Merged,
+                format!("{STEP_MERGED_PREFIX}{run_id}_step_"),
+                PrEventRenderContext::Merged(merged),
+            );
+            return Ok(true);
+        }
+
+        let Some((_, _, sub_step_inputs)) = legacy_sub else {
+            return Ok(false);
+        };
         let sub_steps =
             build_merged_sub_workflow_execution_steps(run_id, &task, &merged, &sub_step_inputs);
         let prepared = prepare_workflow_steps(&sub_steps)?;
@@ -2888,10 +3059,20 @@ impl WorkflowRunner {
         }
 
         let existing_steps = self.repo.list_task_steps(task_id)?;
-        let Some((parent_step_key, af_cfg)) =
+        let graph_target = find_task_pr_event_handler(
+            &existing_steps,
+            workflow_spec::WorkflowNodeEvent::PrActionFailed,
+        );
+        let legacy_sub = if graph_target.is_none() {
             find_task_pr_step_action_failure_sub_workflow(&existing_steps)
-        else {
-            return Ok(false);
+        } else {
+            None
+        };
+
+        let parent_step_key = match (&graph_target, &legacy_sub) {
+            (Some(target), _) => target.parent_step_key.clone(),
+            (None, Some((parent_key, _))) => parent_key.clone(),
+            (None, None) => return Ok(false),
         };
 
         action_failure.parent_step_key = parent_step_key;
@@ -2944,6 +3125,24 @@ impl WorkflowRunner {
             action_failure.logs.trim(),
         );
 
+        if let Some(target) = graph_target
+            && let Some(persisted) = load_persisted_workflow_graph(&existing_steps)
+        {
+            self.enqueue_graph_pr_event_execution(
+                task_id,
+                task.worktree_path,
+                persisted,
+                target.pr_node_key,
+                workflow_spec::WorkflowNodeEvent::PrActionFailed,
+                format!("{STEP_ACTION_FAILURE_PREFIX}{run_id}_step_"),
+                PrEventRenderContext::ActionFailure(action_failure),
+            );
+            return Ok(true);
+        }
+
+        let Some((_, af_cfg)) = legacy_sub else {
+            return Ok(false);
+        };
         let sub_steps = build_action_failure_sub_workflow_execution_steps(
             run_id,
             &task,
@@ -2973,33 +3172,80 @@ impl WorkflowRunner {
         Ok(true)
     }
 
-    fn enqueue_review_execution(
-        &self,
-        task_id: i64,
-        worktree_path: String,
-        steps: Vec<WorkflowExecutionStep>,
-    ) {
-        let should_spawn = self.review_queue.enqueue(
-            task_id,
-            QueuedReviewExecution {
-                worktree_path,
-                steps,
-            },
-        );
+    fn enqueue_queued_execution(&self, task_id: i64, item: QueuedReviewExecution) {
+        let should_spawn = self.review_queue.enqueue(task_id, item);
         if should_spawn {
             let runner = self.clone();
             let sleep_guard = self.acquire_sleep_guard();
             std::thread::spawn(move || {
                 let _sleep_guard = sleep_guard;
                 while let Some(next) = runner.review_queue.pop_next(task_id) {
-                    runner.execute_workflow_sequence_inner(
-                        task_id,
-                        &next.worktree_path,
-                        next.steps,
-                    );
+                    match next.payload {
+                        QueuedExecutionPayload::Linear(steps) => {
+                            runner.execute_workflow_sequence_inner(
+                                task_id,
+                                &next.worktree_path,
+                                steps,
+                            );
+                        }
+                        QueuedExecutionPayload::GraphPrEvent(boxed) => {
+                            runner.execute_graph_pr_event_inner(
+                                super::graph::GraphPrEventRunParams {
+                                    task_id,
+                                    worktree_path: &next.worktree_path,
+                                    persisted: boxed.persisted,
+                                    pr_node_key: &boxed.pr_node_key,
+                                    event: boxed.event,
+                                    step_prefix: &boxed.step_prefix,
+                                    render_ctx: &boxed.render_ctx,
+                                },
+                            );
+                        }
+                    }
                 }
             });
         }
+    }
+
+    fn enqueue_review_execution(
+        &self,
+        task_id: i64,
+        worktree_path: String,
+        steps: Vec<WorkflowExecutionStep>,
+    ) {
+        self.enqueue_queued_execution(
+            task_id,
+            QueuedReviewExecution {
+                worktree_path,
+                payload: QueuedExecutionPayload::Linear(steps),
+            },
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn enqueue_graph_pr_event_execution(
+        &self,
+        task_id: i64,
+        worktree_path: String,
+        persisted: PersistedWorkflowGraph,
+        pr_node_key: String,
+        event: workflow_spec::WorkflowNodeEvent,
+        step_prefix: String,
+        render_ctx: PrEventRenderContext,
+    ) {
+        self.enqueue_queued_execution(
+            task_id,
+            QueuedReviewExecution {
+                worktree_path,
+                payload: QueuedExecutionPayload::GraphPrEvent(Box::new(QueuedGraphPrEvent {
+                    persisted,
+                    pr_node_key,
+                    event,
+                    step_prefix,
+                    render_ctx,
+                })),
+            },
+        );
     }
 
     /// Loads the persisted blackboard for `task_id` from SQLite, or initializes and persists
@@ -3118,7 +3364,6 @@ impl WorkflowRunner {
         blackboard: &Blackboard,
     ) -> BlackboardScope {
         let is_pr_sub_workflow = step_key.starts_with(STEP_REVIEW_PREFIX)
-            || step_key.starts_with(STEP_MANUAL_PREFIX)
             || step_key.starts_with(STEP_CONFLICT_PREFIX)
             || step_key.starts_with(STEP_MERGED_PREFIX)
             || step_key.starts_with(STEP_ACTION_FAILURE_PREFIX);
@@ -3510,346 +3755,145 @@ impl WorkflowRunner {
         let mut prev_step_status: Option<String> = None;
 
         for item in steps {
-            match self.repo.get_task(task_id) {
-                Ok(Some(_)) => {}
-                Ok(None) | Err(_) => return false,
-            }
-
-            if item.step_type == workflow_spec::STEP_TYPE_SLACK_NOTIFICATION {
-                let _ = self.repo.set_step_base_commit(
-                    task_id,
-                    &item.step_key,
-                    workflow_base_commit.as_deref(),
-                );
-                let succeeded = if let Some(ref notif) = item.slack_notification {
-                    run_standalone_slack_notification_step(
-                        self,
-                        task_id,
-                        &item.step_key,
-                        &item.title,
-                        notif,
-                    )
-                } else {
-                    self.emit_and_append_log(
-                        task_id,
-                        &item.step_key,
-                        "Missing Slack Notification step configuration.\n",
-                    );
-                    self.finish_step(task_id, &item.step_key, "failed", Some(&item.command));
-                    false
-                };
-                prev_step_status = Some(if succeeded { "completed" } else { "failed" }.to_string());
-
-                let diff_snapshot =
-                    git::capture_worktree_diff(worktree_path, workflow_base_commit.as_deref());
-                if let Ok(Some(telemetry)) = self.repo.record_step_telemetry_and_diff(
-                    task_id,
-                    &item.step_key,
-                    &[],
-                    &diff_snapshot,
-                ) {
-                    self.events.emit_telemetry_updated(telemetry);
-                }
-
-                if let Some(ref issue_upd) = item.issue_update {
-                    if !matches!(self.repo.get_task(task_id), Ok(Some(_))) {
-                        return false;
-                    }
-                    let parent_status = if succeeded { "completed" } else { "failed" };
-                    let should_continue = run_issue_update_sidekick(
-                        self,
-                        task_id,
-                        &item.step_key,
-                        parent_status,
-                        issue_upd,
-                    );
-                    if !should_continue {
-                        return false;
-                    }
-                }
-
-                if !succeeded {
-                    return false;
-                }
-                continue;
-            }
-
-            if item.step_type == workflow_spec::STEP_TYPE_ISSUE_UPDATE {
-                let reference_status = prev_step_status.clone().unwrap_or_else(|| {
-                    let existing = self.repo.list_task_steps(task_id).unwrap_or_default();
-                    resolve_standalone_reference_status(&existing, &item.step_key)
-                });
-                let _ = self.repo.set_step_base_commit(
-                    task_id,
-                    &item.step_key,
-                    workflow_base_commit.as_deref(),
-                );
-                let outcome = if let Some(ref cfg) = item.issue_update {
-                    run_standalone_issue_update_step(
-                        self,
-                        task_id,
-                        &item.step_key,
-                        &item.title,
-                        &reference_status,
-                        cfg,
-                    )
-                } else {
-                    self.emit_and_append_log(
-                        task_id,
-                        &item.step_key,
-                        "Missing Issue Update step configuration.\n",
-                    );
-                    self.finish_step(task_id, &item.step_key, "failed", Some(&item.command));
-                    super::issue_update_step::IssueUpdateRunOutcome {
-                        succeeded: false,
-                        should_continue: false,
-                        final_status: "failed",
-                    }
-                };
-                prev_step_status = Some(outcome.final_status.to_string());
-
-                let diff_snapshot =
-                    git::capture_worktree_diff(worktree_path, workflow_base_commit.as_deref());
-                if let Ok(Some(telemetry)) = self.repo.record_step_telemetry_and_diff(
-                    task_id,
-                    &item.step_key,
-                    &[],
-                    &diff_snapshot,
-                ) {
-                    self.events.emit_telemetry_updated(telemetry);
-                }
-
-                if !outcome.should_continue {
-                    return false;
-                }
-
-                if outcome.succeeded
-                    && let Some(ref notif) = item.slack_notification
-                {
-                    if !matches!(self.repo.get_task(task_id), Ok(Some(_))) {
-                        return false;
-                    }
-                    run_slack_notification_sidekick(
-                        self,
-                        task_id,
-                        &item.step_key,
-                        &item.step_type,
-                        &item.title,
-                        notif,
-                    );
-                }
-                continue;
-            }
-
-            let mut item = item;
-            if item.step_type == "ai_agent"
-                && let Some(ref mut cfg) = item.agent_config
-            {
-                let (blackboard, scope) =
-                    self.load_blackboard_and_scope(task_id, worktree_path, &item.step_key);
-                cfg.prompt = render_blackboard_placeholders(&cfg.prompt, &blackboard, &scope);
-            }
-
-            let header_log = if item.step_type == "ai_agent" {
-                let prompt_preview = item
-                    .agent_config
-                    .as_ref()
-                    .map(|c| c.prompt.as_str())
-                    .unwrap_or("");
-                format!(
-                    "Agent: {}  (cwd: {})\nPrompt:\n{}\n\n",
-                    item.command, worktree_path, prompt_preview
-                )
-            } else {
-                format!("$ {}  (cwd: {})\n\n", item.command, worktree_path)
-            };
-
-            let config_json = serialize_step_config(&item).ok().flatten();
-
-            let step_key_discard = [item.step_key.clone()];
-            let updated = self.discard_steps(task_id, Some(&step_key_discard), || {
-                self.repo.upsert_task_step_with_config(
-                    task_id,
-                    &item.step_key,
-                    &item.step_type,
-                    &item.title,
-                    "in_progress",
-                    Some(&item.command),
-                    &header_log,
-                    config_json.as_deref(),
-                    true,
-                    false,
-                )
-            });
-            let step = match updated {
-                Ok(step) => step,
-                Err(_) => return false,
-            };
-            self.emit_step_updated(task_id, step);
-
-            let _ = self.repo.set_step_base_commit(
+            let outcome = self.execute_single_workflow_step(
                 task_id,
-                &item.step_key,
+                worktree_path,
                 workflow_base_commit.as_deref(),
+                prev_step_status.as_deref(),
+                item,
             );
+            prev_step_status = Some(outcome.final_status);
+            if !outcome.should_continue || !outcome.succeeded {
+                return false;
+            }
+        }
+        true
+    }
 
-            let step_started_at = std::time::SystemTime::now();
+    pub(crate) fn execute_single_workflow_step(
+        &self,
+        task_id: i64,
+        worktree_path: &str,
+        workflow_base_commit: Option<&str>,
+        prev_step_status: Option<&str>,
+        mut item: WorkflowExecutionStep,
+    ) -> SingleStepOutcome {
+        let fail_outcome = || SingleStepOutcome {
+            succeeded: false,
+            should_continue: false,
+            final_status: "failed".to_string(),
+        };
 
-            let mut imported_diff_snapshot: Option<String> = None;
-            let ok = if item.step_type == "github_mcp" {
-                if let Some(ref cfg) = item.github_config {
-                    run_github_mcp_step(self, task_id, &item, worktree_path, cfg)
-                } else {
-                    self.emit_and_append_log(
-                        task_id,
-                        &item.step_key,
-                        "Missing GitHub MCP step configuration.\n",
-                    );
-                    self.finish_step(task_id, &item.step_key, "failed", Some(&item.command));
-                    false
-                }
-            } else if item.step_type == "commit_push" {
-                if let Some(ref cfg) = item.commit_push_config {
-                    run_commit_push_step(self, task_id, &item, worktree_path, cfg)
-                } else {
-                    self.emit_and_append_log(
-                        task_id,
-                        &item.step_key,
-                        "Missing Commit & Push step configuration.\n",
-                    );
-                    self.finish_step(task_id, &item.step_key, "failed", Some(&item.command));
-                    false
-                }
-            } else if item.step_type == "create_pull_request" {
-                if let Some(ref cfg) = item.create_pr_config {
-                    run_create_pr_step(
-                        self,
-                        task_id,
-                        &item,
-                        worktree_path,
-                        cfg,
-                        &mut imported_diff_snapshot,
-                    )
-                } else {
-                    self.emit_and_append_log(
-                        task_id,
-                        &item.step_key,
-                        "Missing Create Pull Request step configuration.\n",
-                    );
-                    self.finish_step(task_id, &item.step_key, "failed", Some(&item.command));
-                    false
-                }
-            } else if item.step_type == "ai_agent" {
-                if let Some(ref cfg) = item.agent_config {
-                    run_ai_agent_step(self, task_id, &item, worktree_path, cfg)
-                } else {
-                    self.emit_and_append_log(
-                        task_id,
-                        &item.step_key,
-                        "Missing AI agent configuration.\n",
-                    );
-                    self.finish_step(task_id, &item.step_key, "failed", Some(&item.command));
-                    false
-                }
-            } else if item.step_type == "js_install" {
-                if let Some(ref cfg) = item.js_install_config {
-                    run_js_install_step(self, task_id, &item, worktree_path, cfg)
-                } else {
-                    self.emit_and_append_log(
-                        task_id,
-                        &item.step_key,
-                        "Missing JS install step configuration.\n",
-                    );
-                    self.finish_step(task_id, &item.step_key, "failed", Some(&item.command));
-                    false
-                }
-            } else if item.step_type == workflow_spec::STEP_TYPE_UPDATE_PR_DESCRIPTION {
-                if let Some(ref cfg) = item.update_pr_description_config {
-                    run_update_pr_description_step(self, task_id, &item, worktree_path, cfg)
-                } else {
-                    self.emit_and_append_log(
-                        task_id,
-                        &item.step_key,
-                        "Missing Update PR Description step configuration.\n",
-                    );
-                    self.finish_step(task_id, &item.step_key, "failed", Some(&item.command));
-                    false
-                }
-            } else if item.step_type == workflow_spec::STEP_TYPE_MERGEABILITY_CHECK {
-                if let Some(ref cfg) = item.mergeability_check_config {
-                    run_mergeability_check_step(self, task_id, &item, worktree_path, cfg)
-                } else {
-                    self.emit_and_append_log(
-                        task_id,
-                        &item.step_key,
-                        "Missing Mergeability Check step configuration.\n",
-                    );
-                    self.finish_step(task_id, &item.step_key, "failed", Some(&item.command));
-                    false
-                }
-            } else if workflow_spec::is_script_step_type(&item.step_type) {
-                self.execute_script_step_with_retry_loop(task_id, worktree_path, &item)
-            } else {
-                run_shell_command_for_step(
+        match self.repo.get_task(task_id) {
+            Ok(Some(_)) => {}
+            Ok(None) | Err(_) => return fail_outcome(),
+        }
+
+        if item.step_type == workflow_spec::STEP_TYPE_SLACK_NOTIFICATION {
+            let _ = self
+                .repo
+                .set_step_base_commit(task_id, &item.step_key, workflow_base_commit);
+            let succeeded = if let Some(ref notif) = item.slack_notification {
+                run_standalone_slack_notification_step(
                     self,
                     task_id,
                     &item.step_key,
-                    worktree_path,
-                    &item.command,
-                )
-            };
-
-            let diff_snapshot = imported_diff_snapshot.unwrap_or_else(|| {
-                git::capture_worktree_diff(worktree_path, workflow_base_commit.as_deref())
-            });
-            let collected_transcripts = if item.step_type == "ai_agent" {
-                self.hooks.collect_worktree_transcripts(
-                    task_id,
-                    &item.step_key,
-                    worktree_path,
-                    step_started_at,
+                    &item.title,
+                    notif,
                 )
             } else {
-                Vec::new()
+                self.emit_and_append_log(
+                    task_id,
+                    &item.step_key,
+                    "Missing Slack Notification step configuration.\n",
+                );
+                self.finish_step(task_id, &item.step_key, "failed", Some(&item.command));
+                false
             };
+            let final_status = if succeeded { "completed" } else { "failed" }.to_string();
+
+            let diff_snapshot = git::capture_worktree_diff(worktree_path, workflow_base_commit);
             if let Ok(Some(telemetry)) = self.repo.record_step_telemetry_and_diff(
                 task_id,
                 &item.step_key,
-                &collected_transcripts,
+                &[],
                 &diff_snapshot,
             ) {
                 self.events.emit_telemetry_updated(telemetry);
             }
 
+            let mut should_continue = succeeded;
             if let Some(ref issue_upd) = item.issue_update {
                 if !matches!(self.repo.get_task(task_id), Ok(Some(_))) {
-                    return false;
+                    return fail_outcome();
                 }
-                let parent_status = if ok { "completed" } else { "failed" };
-                let should_continue = run_issue_update_sidekick(
+                let parent_status = if succeeded { "completed" } else { "failed" };
+                should_continue = run_issue_update_sidekick(
                     self,
                     task_id,
                     &item.step_key,
                     parent_status,
                     issue_upd,
+                ) && succeeded;
+            }
+
+            return SingleStepOutcome {
+                succeeded,
+                should_continue,
+                final_status,
+            };
+        }
+
+        if item.step_type == workflow_spec::STEP_TYPE_ISSUE_UPDATE {
+            let reference_status = prev_step_status
+                .map(ToString::to_string)
+                .unwrap_or_else(|| {
+                    let existing = self.repo.list_task_steps(task_id).unwrap_or_default();
+                    resolve_standalone_reference_status(&existing, &item.step_key)
+                });
+            let _ = self
+                .repo
+                .set_step_base_commit(task_id, &item.step_key, workflow_base_commit);
+            let outcome = if let Some(ref cfg) = item.issue_update {
+                run_standalone_issue_update_step(
+                    self,
+                    task_id,
+                    &item.step_key,
+                    &item.title,
+                    &reference_status,
+                    cfg,
+                )
+            } else {
+                self.emit_and_append_log(
+                    task_id,
+                    &item.step_key,
+                    "Missing Issue Update step configuration.\n",
                 );
-                if !should_continue {
-                    return false;
+                self.finish_step(task_id, &item.step_key, "failed", Some(&item.command));
+                super::issue_update_step::IssueUpdateRunOutcome {
+                    succeeded: false,
+                    should_continue: false,
+                    final_status: "failed",
                 }
+            };
+
+            let diff_snapshot = git::capture_worktree_diff(worktree_path, workflow_base_commit);
+            if let Ok(Some(telemetry)) = self.repo.record_step_telemetry_and_diff(
+                task_id,
+                &item.step_key,
+                &[],
+                &diff_snapshot,
+            ) {
+                self.events.emit_telemetry_updated(telemetry);
             }
 
-            prev_step_status = Some(if ok { "completed" } else { "failed" }.to_string());
-
-            if !ok {
-                return false;
-            }
-
-            if let Some(ref notif) = item.slack_notification {
+            if outcome.should_continue
+                && outcome.succeeded
+                && let Some(ref notif) = item.slack_notification
+            {
                 if !matches!(self.repo.get_task(task_id), Ok(Some(_))) {
-                    return false;
+                    return fail_outcome();
                 }
-                // Side-kick notification failures mark the notification step failed,
-                // but intentionally do NOT fail or halt the parent workflow.
                 run_slack_notification_sidekick(
                     self,
                     task_id,
@@ -3859,8 +3903,221 @@ impl WorkflowRunner {
                     notif,
                 );
             }
+
+            return SingleStepOutcome {
+                succeeded: outcome.succeeded,
+                should_continue: outcome.should_continue,
+                final_status: outcome.final_status.to_string(),
+            };
         }
-        true
+
+        if item.step_type == "ai_agent"
+            && let Some(ref mut cfg) = item.agent_config
+        {
+            let (blackboard, scope) =
+                self.load_blackboard_and_scope(task_id, worktree_path, &item.step_key);
+            cfg.prompt = render_blackboard_placeholders(&cfg.prompt, &blackboard, &scope);
+        }
+
+        let header_log = if item.step_type == "ai_agent" {
+            let prompt_preview = item
+                .agent_config
+                .as_ref()
+                .map(|c| c.prompt.as_str())
+                .unwrap_or("");
+            format!(
+                "Agent: {}  (cwd: {})\nPrompt:\n{}\n\n",
+                item.command, worktree_path, prompt_preview
+            )
+        } else {
+            format!("$ {}  (cwd: {})\n\n", item.command, worktree_path)
+        };
+
+        let config_json = serialize_step_config(&item).ok().flatten();
+
+        let step_key_discard = [item.step_key.clone()];
+        let updated = self.discard_steps(task_id, Some(&step_key_discard), || {
+            self.repo.upsert_task_step_with_config(
+                task_id,
+                &item.step_key,
+                &item.step_type,
+                &item.title,
+                "in_progress",
+                Some(&item.command),
+                &header_log,
+                config_json.as_deref(),
+                true,
+                false,
+            )
+        });
+        let step = match updated {
+            Ok(step) => step,
+            Err(_) => return fail_outcome(),
+        };
+        self.emit_step_updated(task_id, step);
+
+        let _ = self
+            .repo
+            .set_step_base_commit(task_id, &item.step_key, workflow_base_commit);
+
+        let step_started_at = std::time::SystemTime::now();
+
+        let mut imported_diff_snapshot: Option<String> = None;
+        let ok = if item.step_type == "github_mcp" {
+            if let Some(ref cfg) = item.github_config {
+                run_github_mcp_step(self, task_id, &item, worktree_path, cfg)
+            } else {
+                self.emit_and_append_log(
+                    task_id,
+                    &item.step_key,
+                    "Missing GitHub MCP step configuration.\n",
+                );
+                self.finish_step(task_id, &item.step_key, "failed", Some(&item.command));
+                false
+            }
+        } else if item.step_type == "commit_push" {
+            if let Some(ref cfg) = item.commit_push_config {
+                run_commit_push_step(self, task_id, &item, worktree_path, cfg)
+            } else {
+                self.emit_and_append_log(
+                    task_id,
+                    &item.step_key,
+                    "Missing Commit & Push step configuration.\n",
+                );
+                self.finish_step(task_id, &item.step_key, "failed", Some(&item.command));
+                false
+            }
+        } else if item.step_type == "create_pull_request" {
+            if let Some(ref cfg) = item.create_pr_config {
+                run_create_pr_step(
+                    self,
+                    task_id,
+                    &item,
+                    worktree_path,
+                    cfg,
+                    &mut imported_diff_snapshot,
+                )
+            } else {
+                self.emit_and_append_log(
+                    task_id,
+                    &item.step_key,
+                    "Missing Create Pull Request step configuration.\n",
+                );
+                self.finish_step(task_id, &item.step_key, "failed", Some(&item.command));
+                false
+            }
+        } else if item.step_type == "ai_agent" {
+            if let Some(ref cfg) = item.agent_config {
+                run_ai_agent_step(self, task_id, &item, worktree_path, cfg)
+            } else {
+                self.emit_and_append_log(
+                    task_id,
+                    &item.step_key,
+                    "Missing AI agent configuration.\n",
+                );
+                self.finish_step(task_id, &item.step_key, "failed", Some(&item.command));
+                false
+            }
+        } else if item.step_type == "js_install" {
+            if let Some(ref cfg) = item.js_install_config {
+                run_js_install_step(self, task_id, &item, worktree_path, cfg)
+            } else {
+                self.emit_and_append_log(
+                    task_id,
+                    &item.step_key,
+                    "Missing JS install step configuration.\n",
+                );
+                self.finish_step(task_id, &item.step_key, "failed", Some(&item.command));
+                false
+            }
+        } else if item.step_type == workflow_spec::STEP_TYPE_UPDATE_PR_DESCRIPTION {
+            if let Some(ref cfg) = item.update_pr_description_config {
+                run_update_pr_description_step(self, task_id, &item, worktree_path, cfg)
+            } else {
+                self.emit_and_append_log(
+                    task_id,
+                    &item.step_key,
+                    "Missing Update PR Description step configuration.\n",
+                );
+                self.finish_step(task_id, &item.step_key, "failed", Some(&item.command));
+                false
+            }
+        } else if item.step_type == workflow_spec::STEP_TYPE_MERGEABILITY_CHECK {
+            if let Some(ref cfg) = item.mergeability_check_config {
+                run_mergeability_check_step(self, task_id, &item, worktree_path, cfg)
+            } else {
+                self.emit_and_append_log(
+                    task_id,
+                    &item.step_key,
+                    "Missing Mergeability Check step configuration.\n",
+                );
+                self.finish_step(task_id, &item.step_key, "failed", Some(&item.command));
+                false
+            }
+        } else if workflow_spec::is_script_step_type(&item.step_type) {
+            self.execute_script_step_with_retry_loop(task_id, worktree_path, &item)
+        } else {
+            run_shell_command_for_step(self, task_id, &item.step_key, worktree_path, &item.command)
+        };
+
+        let diff_snapshot = imported_diff_snapshot
+            .unwrap_or_else(|| git::capture_worktree_diff(worktree_path, workflow_base_commit));
+        let collected_transcripts = if item.step_type == "ai_agent" {
+            self.hooks.collect_worktree_transcripts(
+                task_id,
+                &item.step_key,
+                worktree_path,
+                step_started_at,
+            )
+        } else {
+            Vec::new()
+        };
+        if let Ok(Some(telemetry)) = self.repo.record_step_telemetry_and_diff(
+            task_id,
+            &item.step_key,
+            &collected_transcripts,
+            &diff_snapshot,
+        ) {
+            self.events.emit_telemetry_updated(telemetry);
+        }
+
+        let mut should_continue = ok;
+        if let Some(ref issue_upd) = item.issue_update {
+            if !matches!(self.repo.get_task(task_id), Ok(Some(_))) {
+                return fail_outcome();
+            }
+            let parent_status = if ok { "completed" } else { "failed" };
+            should_continue =
+                run_issue_update_sidekick(self, task_id, &item.step_key, parent_status, issue_upd)
+                    && ok;
+        }
+
+        let final_status = if ok { "completed" } else { "failed" }.to_string();
+
+        if ok
+            && should_continue
+            && let Some(ref notif) = item.slack_notification
+        {
+            if !matches!(self.repo.get_task(task_id), Ok(Some(_))) {
+                return fail_outcome();
+            }
+            // Side-kick notification failures mark the notification step failed,
+            // but intentionally do NOT fail or halt the parent workflow.
+            run_slack_notification_sidekick(
+                self,
+                task_id,
+                &item.step_key,
+                &item.step_type,
+                &item.title,
+                notif,
+            );
+        }
+
+        SingleStepOutcome {
+            succeeded: ok,
+            should_continue,
+            final_status,
+        }
     }
 }
 

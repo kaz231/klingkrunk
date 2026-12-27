@@ -620,7 +620,13 @@ async fn poll_single_pr_outcome(
                     }
                 }
                 if let Ok(existing_steps) = repo_store.list_task_steps(target.task_id) {
-                    if find_task_pr_step_sub_workflow(&existing_steps).is_some()
+                    let has_review_handler = crate::workflow_runner::find_task_pr_event_handler(
+                        &existing_steps,
+                        crate::domains::workflows::WorkflowNodeEvent::CodeReviewAssigned,
+                    )
+                    .is_some()
+                        || find_task_pr_step_sub_workflow(&existing_steps).is_some();
+                    if has_review_handler
                         && let Ok(reviews_raw) =
                             fetch_reviews(http, config, &token, &owner, &repo, pull_number).await
                     {
@@ -638,8 +644,16 @@ async fn poll_single_pr_outcome(
                         )
                         .await;
                     }
+                    let has_action_failure_handler =
+                        crate::workflow_runner::find_task_pr_event_handler(
+                            &existing_steps,
+                            crate::domains::workflows::WorkflowNodeEvent::PrActionFailed,
+                        )
+                        .is_some()
+                            || find_task_pr_step_action_failure_sub_workflow(&existing_steps)
+                                .is_some();
                     if let Some(sha) = cached.head_sha.as_deref()
-                        && find_task_pr_step_action_failure_sub_workflow(&existing_steps).is_some()
+                        && has_action_failure_handler
                     {
                         detect_and_trigger_pr_action_failure_sub_workflows(
                             repo_store,
