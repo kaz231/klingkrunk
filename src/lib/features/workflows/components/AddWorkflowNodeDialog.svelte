@@ -1,4 +1,4 @@
-<script>
+<script lang="ts">
   import {
     BADGE_SIZE,
     Badge,
@@ -9,6 +9,20 @@
   } from "$lib/ui";
   import goIconUrl from "../../../../assets/go.svg";
   import javascriptIconUrl from "../../../../assets/javascript.svg";
+  import type { StepAddOption } from "../steps/index.js";
+  import type {
+    AddAttachmentOption,
+    AddableOptionsResult,
+  } from "../workflowGraph.js";
+
+  type AddWorkflowDialogOption = AddAttachmentOption | StepAddOption;
+
+  interface Props {
+    open?: boolean;
+    optionsData?: AddableOptionsResult;
+    onClose?: () => void;
+    onConfirm?: (option: AddWorkflowDialogOption) => void;
+  }
 
   let {
     open = false,
@@ -20,11 +34,11 @@
     },
     onClose,
     onConfirm,
-  } = $props();
+  }: Props = $props();
 
-  let selectedId = $state(null);
+  let selectedId = $state<string | null>(null);
 
-  let allOptions = $derived([
+  let allOptions = $derived<AddWorkflowDialogOption[]>([
     ...(optionsData?.attachmentOptions ?? []),
     ...(optionsData?.stepOptions ?? []),
   ]);

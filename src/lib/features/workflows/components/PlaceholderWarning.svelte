@@ -1,14 +1,22 @@
-<script>
-  import { findUnresolvedPlaceholders } from "../blackboardContext.js";
+<script lang="ts">
+  import {
+    findUnresolvedPlaceholders,
+    type BlackboardTreeNode,
+  } from "../blackboardContext.js";
 
-  /** @typedef {import("../blackboardContext.js").BlackboardTreeNode} BlackboardTreeNode */
+  interface Props {
+    value?: string;
+    tree?: BlackboardTreeNode[];
+    extraValidTokens?: readonly string[];
+    testId?: string;
+  }
 
   let {
     value = "",
-    tree = /** @type {BlackboardTreeNode[]} */ ([]),
-    extraValidTokens = /** @type {readonly string[]} */ ([]),
+    tree = [],
+    extraValidTokens = [],
     testId = "unresolved-placeholder-warning",
-  } = $props();
+  }: Props = $props();
 
   let unresolved = $derived(
     findUnresolvedPlaceholders(value, tree, extraValidTokens),

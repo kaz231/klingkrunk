@@ -1,8 +1,23 @@
-<script>
+<script lang="ts">
   import { BADGE_SIZE, BADGE_VARIANT, Badge } from "$lib/ui";
+  import type { BlackboardTreeNode } from "../blackboardContext.js";
+  import * as schema from "../stepSchema.js";
   import AddContextButton from "./AddContextButton.svelte";
   import PlaceholderWarning from "./PlaceholderWarning.svelte";
-  import * as schema from "../stepSchema.js";
+
+  interface WorktreePatch {
+    branchTemplate?: string;
+    baseBranch?: string;
+  }
+
+  interface Props {
+    branchTemplate?: string;
+    baseBranch?: string;
+    remoteBranches?: string[];
+    blackboardTree?: BlackboardTreeNode[];
+    projectId?: number | null;
+    onUpdate?: (patch: WorktreePatch) => void;
+  }
 
   let {
     branchTemplate = "",
@@ -11,7 +26,7 @@
     blackboardTree = [],
     projectId = null,
     onUpdate,
-  } = $props();
+  }: Props = $props();
 
   let previewBranch = $derived(
     schema.formatSampleBranchPreview(branchTemplate),

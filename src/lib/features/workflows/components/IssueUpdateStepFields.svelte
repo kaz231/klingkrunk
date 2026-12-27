@@ -1,8 +1,15 @@
-<script>
-  import IssueUpdateFields from "./IssueUpdateFields.svelte";
+<script lang="ts">
   import { STANDALONE_ISSUE_UPDATE_STATUS_CONDITIONS } from "../stepSchema.js";
+  import type { IssueUpdateStepDraft, WorkflowProjectLike } from "../types.js";
+  import IssueUpdateFields from "./IssueUpdateFields.svelte";
 
-  let { step, project = null, onUpdate } = $props();
+  interface Props {
+    step: IssueUpdateStepDraft;
+    project?: WorkflowProjectLike;
+    onUpdate: (patch: Partial<IssueUpdateStepDraft>) => void;
+  }
+
+  let { step, project = null, onUpdate }: Props = $props();
 </script>
 
 <div class="space-y-ui-3">

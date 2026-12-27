@@ -1,13 +1,21 @@
-<script>
+<script lang="ts">
   import { Handle, Position } from "@xyflow/svelte";
   import { BADGE_SIZE, BADGE_VARIANT, Badge } from "$lib/ui";
   import { getWorkflowFlowContext } from "../workflowFlowContext.js";
-  import { WORKFLOW_HANDLE } from "../workflowGraph.js";
+  import {
+    WORKFLOW_HANDLE,
+    type IssueUpdateNodeData,
+  } from "../workflowGraph.js";
 
-  let { id, data } = $props();
+  interface Props {
+    id: string;
+    data: IssueUpdateNodeData;
+  }
+
+  let { id, data }: Props = $props();
 
   const ctx = getWorkflowFlowContext();
-  let isSelected = $derived(ctx.selectedNodeId === id);
+  let isSelected = $derived(ctx?.selectedNodeId === id);
   let isTopConnected = $derived(data.subStepLocalKey !== null);
   let title = $derived(
     data.isGithub ? "GitHub Issue Update" : "Jira Issue Update",
@@ -29,12 +37,12 @@
   <div
     role="button"
     tabindex="0"
-    onclick={() => ctx.onSelectNode?.(id)}
+    onclick={() => ctx?.onSelectNode?.(id)}
     onkeydown={(e) => {
       if (e.target !== e.currentTarget) return;
       if (e.key === "Enter" || e.key === " ") {
         e.preventDefault();
-        ctx.onSelectNode?.(id);
+        ctx?.onSelectNode?.(id);
       }
     }}
     class="group/issue w-full cursor-pointer rounded-ui-lg border px-ui-3 py-ui-2-5 text-left transition focus-visible:ring-2 focus-visible:ring-accent-hover focus-visible:outline-none {isSelected

@@ -1,12 +1,17 @@
-<script>
+<script lang="ts">
   import { Handle, Position } from "@xyflow/svelte";
   import { getWorkflowFlowContext } from "../workflowFlowContext.js";
   import {
     WORKFLOW_ADD_ORIENTATION,
     WORKFLOW_HANDLE,
+    type AddNodeData,
   } from "../workflowGraph.js";
 
-  let { data } = $props();
+  interface Props {
+    data: AddNodeData;
+  }
+
+  let { data }: Props = $props();
 
   const ctx = getWorkflowFlowContext();
   let isHorizontal = $derived(
@@ -30,7 +35,7 @@
     data-step-index={data.stepIndex ?? undefined}
     aria-label={data.ariaLabel}
     title={data.ariaLabel}
-    onclick={() => ctx.onOpenAddDialog?.(data.target)}
+    onclick={() => ctx?.onOpenAddDialog?.(data.target)}
     class="flex size-10 cursor-pointer items-center justify-center rounded-ui-full border border-dashed border-accent-border bg-surface-base text-ui-base font-semibold text-accent-hover shadow-sm transition hover:border-accent-hover hover:bg-accent-subtle hover:text-text-strong focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:outline-none"
   >
     <span aria-hidden="true">+</span>

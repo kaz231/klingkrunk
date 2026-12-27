@@ -1,5 +1,19 @@
-<script>
+<script lang="ts">
+  import type { Snippet } from "svelte";
   import { SideDrawer } from "$lib/ui";
+
+  interface Props {
+    open?: boolean;
+    title?: Snippet | string;
+    ariaLabel?: string;
+    closeAriaLabel?: string;
+    defaultWidthRem?: number;
+    minWidthRem?: number;
+    maxWidthRem?: number;
+    onClose?: (() => void) | undefined;
+    children?: Snippet | undefined;
+    [key: string]: unknown;
+  }
 
   let {
     open = false,
@@ -12,7 +26,7 @@
     onClose = undefined,
     children = undefined,
     ...restProps
-  } = $props();
+  }: Props = $props();
 </script>
 
 <SideDrawer

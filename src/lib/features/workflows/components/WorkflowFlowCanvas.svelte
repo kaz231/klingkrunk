@@ -1,16 +1,24 @@
-<script>
+<script lang="ts">
   import {
     Background,
     BackgroundVariant,
     Controls,
     SmoothStepEdge,
     SvelteFlow,
+    type Edge,
+    type EdgeTypes,
+    type Node,
+    type NodeTypes,
   } from "@xyflow/svelte";
   import "@xyflow/svelte/dist/style.css";
   import { Button, BUTTON_SIZE, BUTTON_VARIANT, FlowAutoFit } from "$lib/ui";
-  import WorkflowAddNode from "./WorkflowAddNode.svelte";
-  import { WORKFLOW_EDGE_TYPE, WORKFLOW_NODE_TYPE } from "../workflowGraph.js";
+  import {
+    WORKFLOW_EDGE_TYPE,
+    WORKFLOW_NODE_TYPE,
+    type WorkflowGraph,
+  } from "../workflowGraph.js";
   import WorkflowActionFailureTriggerNode from "./WorkflowActionFailureTriggerNode.svelte";
+  import WorkflowAddNode from "./WorkflowAddNode.svelte";
   import WorkflowConflictTriggerNode from "./WorkflowConflictTriggerNode.svelte";
   import WorkflowFailureTriggerNode from "./WorkflowFailureTriggerNode.svelte";
   import WorkflowIssueUpdateNode from "./WorkflowIssueUpdateNode.svelte";
@@ -21,7 +29,7 @@
   import WorkflowStepNode from "./WorkflowStepNode.svelte";
   import WorkflowWorktreeNode from "./WorkflowWorktreeNode.svelte";
 
-  const NODE_TYPES = {
+  const NODE_TYPES: NodeTypes = {
     [WORKFLOW_NODE_TYPE.WORKTREE]: WorkflowWorktreeNode,
     [WORKFLOW_NODE_TYPE.STEP]: WorkflowStepNode,
     [WORKFLOW_NODE_TYPE.SLACK_NOTIFICATION]: WorkflowSlackNode,
@@ -34,9 +42,9 @@
     [WORKFLOW_NODE_TYPE.MANUAL_TRIGGER]: WorkflowManualTriggerNode,
     [WORKFLOW_NODE_TYPE.FAILURE_TRIGGER]: WorkflowFailureTriggerNode,
     [WORKFLOW_NODE_TYPE.ADD_NODE]: WorkflowAddNode,
-  };
+  } as unknown as NodeTypes;
 
-  const EDGE_TYPES = {
+  const EDGE_TYPES: EdgeTypes = {
     [WORKFLOW_EDGE_TYPE.SEQUENCE]: SmoothStepEdge,
     [WORKFLOW_EDGE_TYPE.ATTACHMENT]: SmoothStepEdge,
     [WORKFLOW_EDGE_TYPE.REVIEW_BRANCH]: SmoothStepEdge,
@@ -52,12 +60,20 @@
     [WORKFLOW_EDGE_TYPE.FAILURE_BRANCH]: SmoothStepEdge,
     [WORKFLOW_EDGE_TYPE.FAILURE_SEQUENCE]: SmoothStepEdge,
     [WORKFLOW_EDGE_TYPE.ADD]: SmoothStepEdge,
-  };
+  } as unknown as EdgeTypes;
 
   const FIT_VIEW_OPTIONS = {
     padding: 0.2,
     maxZoom: 1,
   };
+
+  interface Props {
+    graph?: WorkflowGraph;
+    flowKey?: string;
+    loading?: boolean;
+    hasLoadError?: boolean;
+    onRetry?: () => void;
+  }
 
   let {
     graph = { nodes: [], edges: [] },
@@ -65,11 +81,11 @@
     loading = false,
     hasLoadError = false,
     onRetry,
-  } = $props();
+  }: Props = $props();
 
-  let canvasEl = $state(null);
-  let flowNodes = $state.raw([]);
-  let flowEdges = $state.raw([]);
+  let canvasEl = $state<HTMLElement | null>(null);
+  let flowNodes = $state.raw<Node[]>([]);
+  let flowEdges = $state.raw<Edge[]>([]);
   let nodeIdsKey = $derived(flowNodes.map((node) => node.id).join("|"));
 
   $effect.pre(() => {
@@ -127,8 +143,8 @@
         edgesFocusable={false}
         panActivationKey={[]}
         deleteKey={[]}
-        defaultMarkerColor={null}
-        colorMode="dark"
+        defaultMarkerColor={undefined}
+        forceColorMode="dark"
         proOptions={{ hideAttribution: true }}
       >
         <Background variant={BackgroundVariant.Dots} gap={20} size={1.5} />

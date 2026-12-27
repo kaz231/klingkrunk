@@ -1,9 +1,23 @@
-<script>
+<script lang="ts">
+  import type { BlackboardTreeNode } from "../blackboardContext.js";
+  import * as schema from "../stepSchema.js";
+  import type { SlackNotificationStepDraft } from "../types.js";
   import AddContextButton from "./AddContextButton.svelte";
   import PlaceholderWarning from "./PlaceholderWarning.svelte";
-  import * as schema from "../stepSchema.js";
 
-  let { step, blackboardTree = [], projectId = null, onUpdate } = $props();
+  interface Props {
+    step: SlackNotificationStepDraft;
+    blackboardTree?: BlackboardTreeNode[];
+    projectId?: number | null;
+    onUpdate?: (patch: Partial<SlackNotificationStepDraft>) => void;
+  }
+
+  let {
+    step,
+    blackboardTree = [],
+    projectId = null,
+    onUpdate,
+  }: Props = $props();
 </script>
 
 <div class="space-y-ui-3">

@@ -1,4 +1,4 @@
-<script>
+<script lang="ts">
   import {
     BADGE_SIZE,
     BADGE_VARIANT,
@@ -7,9 +7,20 @@
     BUTTON_VARIANT,
     Button,
   } from "$lib/ui";
+  import type { BlackboardTreeNode } from "../blackboardContext.js";
+  import * as schema from "../stepSchema.js";
+  import type { SlackNotificationDraft } from "../types.js";
   import AddContextButton from "./AddContextButton.svelte";
   import PlaceholderWarning from "./PlaceholderWarning.svelte";
-  import * as schema from "../stepSchema.js";
+
+  interface Props {
+    localKey: number | string;
+    slackNotification: SlackNotificationDraft;
+    blackboardTree?: BlackboardTreeNode[];
+    projectId?: number | null;
+    onUpdate?: (slackNotification: SlackNotificationDraft) => void;
+    onRemove?: () => void;
+  }
 
   let {
     localKey,
@@ -18,7 +29,7 @@
     projectId = null,
     onUpdate,
     onRemove,
-  } = $props();
+  }: Props = $props();
 </script>
 
 <div class="space-y-ui-4">

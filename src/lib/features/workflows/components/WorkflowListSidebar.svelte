@@ -1,5 +1,16 @@
-<script>
+<script lang="ts">
   import { tick } from "svelte";
+  import type { Workflow } from "../types.js";
+
+  interface Props {
+    workflows: Workflow[];
+    selectedId: number | "new" | null;
+    loading: boolean;
+    draftName?: string | null;
+    disabled?: boolean;
+    onSelect: (wf: Workflow) => void;
+    onDuplicate?: ((wf: Workflow) => void) | null;
+  }
 
   let {
     workflows,
@@ -9,10 +20,10 @@
     disabled = false,
     onSelect,
     onDuplicate = null,
-  } = $props();
+  }: Props = $props();
 
-  let openMenuWorkflowId = $state(null);
-  let asideEl = $state(null);
+  let openMenuWorkflowId = $state<number | null>(null);
+  let asideEl = $state<HTMLElement | null>(null);
 
   $effect(() => {
     if (
@@ -27,7 +38,7 @@
     if (openMenuWorkflowId === null) return;
     const activeId = openMenuWorkflowId;
 
-    function handleOutsideInteraction(event) {
+    function handleOutsideInteraction(event: Event) {
       const target = event.target;
       if (
         target instanceof Element &&
@@ -38,7 +49,7 @@
       openMenuWorkflowId = null;
     }
 
-    function handleWindowKeydown(event) {
+    function handleWindowKeydown(event: KeyboardEvent) {
       if (event.key === "Escape") {
         event.preventDefault();
         closeMenu(activeId, true);
@@ -55,7 +66,10 @@
     };
   });
 
-  function closeMenu(workflowId = openMenuWorkflowId, restoreFocus = false) {
+  function closeMenu(
+    workflowId: number | null = openMenuWorkflowId,
+    restoreFocus = false,
+  ) {
     openMenuWorkflowId = null;
     if (restoreFocus && workflowId !== null) {
       const trigger = asideEl?.querySelector(
@@ -67,26 +81,27 @@
     }
   }
 
-  function toggleMenu(workflowId) {
+  function toggleMenu(workflowId: number) {
     if (disabled) return;
     openMenuWorkflowId = openMenuWorkflowId === workflowId ? null : workflowId;
   }
 
-  async function focusMenuItem(workflowId, index = 0) {
+  async function focusMenuItem(workflowId: number, index = 0) {
     await tick();
     const menu = asideEl?.querySelector(
       `[data-workflow-menu="${workflowId}"] [role="menu"]`,
     );
     if (!(menu instanceof HTMLElement)) return;
     const items = [...menu.querySelectorAll('[role="menuitem"]')].filter(
-      (el) => el instanceof HTMLElement && !el.hasAttribute("disabled"),
+      (el): el is HTMLElement =>
+        el instanceof HTMLElement && !el.hasAttribute("disabled"),
     );
     if (items.length === 0) return;
     const target = items[index] ?? items[0];
     target.focus();
   }
 
-  function handleTriggerKeydown(event, workflowId) {
+  function handleTriggerKeydown(event: KeyboardEvent, workflowId: number) {
     if (disabled) return;
     if (event.key === "ArrowDown") {
       event.preventDefault();
@@ -98,7 +113,7 @@
     }
   }
 
-  function handleMenuKeydown(event) {
+  function handleMenuKeydown(event: KeyboardEvent) {
     if (event.key === "Tab") {
       openMenuWorkflowId = null;
       return;
@@ -107,10 +122,13 @@
     const menu = event.currentTarget;
     if (!(menu instanceof HTMLElement)) return;
     const items = [...menu.querySelectorAll('[role="menuitem"]')].filter(
-      (el) => el instanceof HTMLElement && !el.hasAttribute("disabled"),
+      (el): el is HTMLElement =>
+        el instanceof HTMLElement && !el.hasAttribute("disabled"),
     );
     if (items.length === 0) return;
-    const current = items.indexOf(document.activeElement);
+    const activeEl = document.activeElement;
+    const current =
+      activeEl instanceof HTMLElement ? items.indexOf(activeEl) : -1;
     const next =
       event.key === "Home"
         ? 0
@@ -122,7 +140,7 @@
     items[next].focus();
   }
 
-  function handleDuplicateClick(wf) {
+  function handleDuplicateClick(wf: Workflow) {
     if (disabled) return;
     openMenuWorkflowId = null;
     onDuplicate?.(wf);

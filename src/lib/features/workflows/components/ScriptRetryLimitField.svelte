@@ -1,7 +1,19 @@
-<script>
+<script lang="ts">
   import * as schema from "../stepSchema.js";
+  import type {
+    JsScriptStepDraft,
+    MakefileStepDraft,
+    ScriptStepDraft,
+  } from "../types.js";
 
-  let { step, onUpdate } = $props();
+  type RetryableStep = ScriptStepDraft | JsScriptStepDraft | MakefileStepDraft;
+
+  interface Props {
+    step: RetryableStep;
+    onUpdate?: (patch: { retryLimit: string }) => void;
+  }
+
+  let { step, onUpdate }: Props = $props();
 
   let validationError = $derived(
     schema.validateScriptRetryLimit(step?.retryLimit),

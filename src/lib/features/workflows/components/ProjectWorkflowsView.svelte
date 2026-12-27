@@ -1,5 +1,12 @@
-<script>
+<script lang="ts">
   import { onDestroy, untrack } from "svelte";
+  import { listLlmModels, type LlmModelInfo } from "$lib/features/connectors";
+  import * as projectsApi from "$lib/features/projects";
+  import type { GitInfo, Project } from "$lib/features/projects";
+  import {
+    loadDynamicAgentModels,
+    type DynamicModelsByAgent,
+  } from "$lib/shared/utils/codingAgents.js";
   import {
     Alert,
     ALERT_SIZE,
@@ -9,15 +16,19 @@
     BUTTON_VARIANT,
     GitIcon,
   } from "$lib/ui";
-  import { listLlmModels } from "$lib/features/connectors";
-  import * as projectsApi from "$lib/features/projects";
-  import * as workflowsApi from "../api.js";
   import { DEFAULT_PROJECTS_BACK_LABEL } from "../../../shared/state/appViews.js";
-  import { loadDynamicAgentModels } from "$lib/shared/utils/codingAgents.js";
-  import AddWorkflowNodeDialog from "./AddWorkflowNodeDialog.svelte";
+  import * as workflowsApi from "../api.js";
   import * as schema from "../stepSchema.js";
+  import type {
+    ActionFailureSubWorkflowAny,
+    DetectedCodingAgent,
+    ManualSubWorkflowAny,
+    Workflow,
+    WorkflowAddTarget,
+    WorkflowFormState,
+    WorkflowProjectContext,
+  } from "../types.js";
   import { duplicateWorkflowRequest } from "../workflowDuplication.js";
-  import WorkflowFlowCanvas from "./WorkflowFlowCanvas.svelte";
   import { setWorkflowFlowContext } from "../workflowFlowContext.js";
   import {
     ADD_TARGET_KIND,
@@ -37,33 +48,47 @@
     updateActionFailureSubWorkflowInList,
     updateManualSubWorkflowInList,
     updateSelectedNodeStepInList,
+    type AddOptionInput,
+    type SelectedNode,
+    type StepPatch,
   } from "../workflowGraph.js";
+  import AddWorkflowNodeDialog from "./AddWorkflowNodeDialog.svelte";
+  import WorkflowFlowCanvas from "./WorkflowFlowCanvas.svelte";
   import WorkflowListSidebar from "./WorkflowListSidebar.svelte";
   import WorkflowNodeConfigContent from "./WorkflowNodeConfigContent.svelte";
   import WorkflowNodeConfigDrawer from "./WorkflowNodeConfigDrawer.svelte";
+
+  interface Props {
+    project: Project;
+    gitInfo?: GitInfo | null;
+    backLabel?: string;
+    onBack?: () => void;
+  }
 
   let {
     project,
     gitInfo = null,
     backLabel = DEFAULT_PROJECTS_BACK_LABEL,
     onBack,
-  } = $props();
+  }: Props = $props();
 
-  let workflows = $state([]);
-  let detectedAgents = $state([]);
-  let llmModels = $state([]);
-  let agentModels = $state({});
-  let projectCtx = $state({ ...schema.EMPTY_PROJECT_CONTEXT });
+  let workflows = $state<Workflow[]>([]);
+  let detectedAgents = $state<DetectedCodingAgent[]>([]);
+  let llmModels = $state<LlmModelInfo[]>([]);
+  let agentModels = $state<DynamicModelsByAgent>({});
+  let projectCtx = $state<WorkflowProjectContext>({
+    ...schema.EMPTY_PROJECT_CONTEXT,
+  });
   let loading = $state(false);
   let saving = $state(false);
   let deleting = $state(false);
   let duplicating = $state(false);
   let errorMsg = $state("");
   let savedBanner = $state("");
-  let selectedId = $state(null);
-  let form = $state(schema.createFormState(null, 0));
-  let selectedNodeId = $state(null);
-  let addDialogTarget = $state(null);
+  let selectedId = $state<number | "new" | null>(null);
+  let form = $state<WorkflowFormState>(schema.createFormState(null, 0));
+  let selectedNodeId = $state<string | null>(null);
+  let addDialogTarget = $state<WorkflowAddTarget | null>(null);
 
   const reqSeq = { wf: 0, ctx: 0, mut: 0 };
   let disposed = false;
@@ -120,7 +145,7 @@
     },
   });
 
-  async function fetchWorkflows(preferSelectId = null) {
+  async function fetchWorkflows(preferSelectId: number | null = null) {
     if (!project?.id) return false;
     const pid = project.id;
     const seq = ++reqSeq.wf;
@@ -218,7 +243,7 @@
     });
   });
 
-  function selectForm(id, wf) {
+  function selectForm(id: number | "new", wf: Workflow | null) {
     if (mutating) return;
     savedBanner = "";
     errorMsg = "";
@@ -228,7 +253,7 @@
     form = schema.createFormState(wf, workflows.length, stepContext);
   }
 
-  function handleConfirmAddNode(option) {
+  function handleConfirmAddNode(option: AddOptionInput) {
     if (!addDialogTarget) return;
     const result = applyAddOption({
       steps: form.steps,
@@ -243,44 +268,50 @@
     }
   }
 
-  function handleUpdateWorktree(patch) {
+  function handleUpdateWorktree(patch: {
+    branchTemplate?: string;
+    baseBranch?: string;
+  }) {
     Object.assign(form, patch);
   }
 
-  function handleUpdateSelectedStep(node, patch) {
+  function handleUpdateSelectedStep(node: SelectedNode, patch: StepPatch) {
     form.steps = updateSelectedNodeStepInList(form.steps, node, patch);
   }
 
-  function handleMoveSelectedStep(node, delta) {
+  function handleMoveSelectedStep(node: SelectedNode, delta: number) {
     form.steps = moveSelectedNodeStepInList(form.steps, node, delta);
   }
 
-  function handleRemoveSelectedStep(node) {
+  function handleRemoveSelectedStep(node: SelectedNode) {
     form.steps = removeSelectedNodeStepFromList(form.steps, node);
     selectedNodeId = null;
   }
 
-  function handleRemoveReviewSubWorkflow(parentIndex) {
+  function handleRemoveReviewSubWorkflow(parentIndex: number) {
     form.steps = removeReviewSubWorkflowInList(form.steps, parentIndex);
     selectedNodeId = null;
   }
 
-  function handleRemoveFailureSubWorkflow(parentIndex) {
+  function handleRemoveFailureSubWorkflow(parentIndex: number) {
     form.steps = removeFailureSubWorkflowInList(form.steps, parentIndex);
     selectedNodeId = null;
   }
 
-  function handleRemoveConflictSubWorkflow(parentIndex) {
+  function handleRemoveConflictSubWorkflow(parentIndex: number) {
     form.steps = removeConflictSubWorkflowInList(form.steps, parentIndex);
     selectedNodeId = null;
   }
 
-  function handleRemoveMergedSubWorkflow(parentIndex) {
+  function handleRemoveMergedSubWorkflow(parentIndex: number) {
     form.steps = removeMergedSubWorkflowInList(form.steps, parentIndex);
     selectedNodeId = null;
   }
 
-  function handleUpdateActionFailureSubWorkflow(parentIndex, patch) {
+  function handleUpdateActionFailureSubWorkflow(
+    parentIndex: number,
+    patch: Partial<ActionFailureSubWorkflowAny>,
+  ) {
     form.steps = updateActionFailureSubWorkflowInList(
       form.steps,
       parentIndex,
@@ -288,12 +319,16 @@
     );
   }
 
-  function handleRemoveActionFailureSubWorkflow(parentIndex) {
+  function handleRemoveActionFailureSubWorkflow(parentIndex: number) {
     form.steps = removeActionFailureSubWorkflowInList(form.steps, parentIndex);
     selectedNodeId = null;
   }
 
-  function handleUpdateManualSubWorkflow(parentIndex, manualIndex, patch) {
+  function handleUpdateManualSubWorkflow(
+    parentIndex: number,
+    manualIndex: number,
+    patch: Partial<ManualSubWorkflowAny>,
+  ) {
     form.steps = updateManualSubWorkflowInList(
       form.steps,
       parentIndex,
@@ -302,7 +337,10 @@
     );
   }
 
-  function handleRemoveManualSubWorkflow(parentIndex, manualIndex) {
+  function handleRemoveManualSubWorkflow(
+    parentIndex: number,
+    manualIndex: number,
+  ) {
     form.steps = removeManualSubWorkflowInList(
       form.steps,
       parentIndex,
@@ -311,7 +349,10 @@
     selectedNodeId = null;
   }
 
-  async function runMutation(setFlag, fn) {
+  async function runMutation(
+    setFlag: (val: boolean) => void,
+    fn: (pid: number, isCurrent: () => boolean) => Promise<void>,
+  ) {
     const pid = project.id;
     const seq = ++reqSeq.mut;
     const isCurrent = () =>
@@ -328,7 +369,7 @@
     }
   }
 
-  function handleSave(e) {
+  function handleSave(e?: Event) {
     e?.preventDefault();
     if (validationError) {
       errorMsg = validationError;
@@ -365,7 +406,7 @@
     );
   }
 
-  function handleDuplicate(wf) {
+  function handleDuplicate(wf: Workflow) {
     if (!wf || mutating || !project?.id) return;
     return runMutation(
       (v) => (duplicating = v),

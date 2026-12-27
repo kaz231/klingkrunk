@@ -1,4 +1,4 @@
-<script>
+<script lang="ts">
   import {
     ISSUE_HOSTING,
     isGithubHosting,
@@ -12,10 +12,26 @@
     Badge,
     Button,
   } from "$lib/ui";
+  import type { IssueUpdateDraft, WorkflowProjectLike } from "../types.js";
   import IssueUpdateFields from "./IssueUpdateFields.svelte";
 
-  let { localKey, issueUpdate, project, onAttach, onUpdate, onRemove } =
-    $props();
+  interface Props {
+    localKey: number | string;
+    issueUpdate: IssueUpdateDraft | null | undefined;
+    project?: WorkflowProjectLike;
+    onAttach?: () => void;
+    onUpdate?: (patch: Partial<IssueUpdateDraft>) => void;
+    onRemove?: () => void;
+  }
+
+  let {
+    localKey,
+    issueUpdate,
+    project = null,
+    onAttach,
+    onUpdate,
+    onRemove,
+  }: Props = $props();
 
   let issueSource = $derived(project?.issue_source ?? ISSUE_HOSTING.JIRA);
   let supportsIssueUpdate = $derived(

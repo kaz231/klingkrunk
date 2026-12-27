@@ -1,4 +1,4 @@
-<script>
+<script lang="ts">
   import {
     BADGE_SIZE,
     BADGE_VARIANT,
@@ -7,7 +7,22 @@
     BUTTON_VARIANT,
     Button,
   } from "$lib/ui";
+  import type {
+    JsScriptStepDraft,
+    MakefileStepDraft,
+    ScriptStepDraft,
+  } from "../types.js";
   import ScriptRetryLimitField from "./ScriptRetryLimitField.svelte";
+
+  type RetryableStep = ScriptStepDraft | JsScriptStepDraft | MakefileStepDraft;
+
+  interface Props {
+    step: RetryableStep;
+    subStepCount?: number;
+    onUpdateStep?: (patch: { retryLimit: string }) => void;
+    onRemoveSubWorkflow?: () => void;
+    onAddFailureStep?: () => void;
+  }
 
   let {
     step,
@@ -15,7 +30,7 @@
     onUpdateStep,
     onRemoveSubWorkflow,
     onAddFailureStep,
-  } = $props();
+  }: Props = $props();
 </script>
 
 <div class="space-y-ui-4">

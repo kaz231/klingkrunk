@@ -1,27 +1,37 @@
-<script>
+<script lang="ts">
   import {
     Button,
     BUTTON_SIZE,
     BUTTON_VARIANT,
     CodeBracketIcon,
   } from "$lib/ui";
-  import { appendBlackboardPlaceholder } from "../blackboardContext.js";
+  import {
+    appendBlackboardPlaceholder,
+    type BlackboardTreeNode,
+  } from "../blackboardContext.js";
   import BlackboardContextDialog from "./BlackboardContextDialog.svelte";
 
-  /** @typedef {import("../blackboardContext.js").BlackboardTreeNode} BlackboardTreeNode */
+  interface Props {
+    tree?: BlackboardTreeNode[];
+    projectId?: number | null;
+    value?: string;
+    ariaLabel?: string;
+    testId?: string;
+    onAppend?: ((nextValue: string) => void) | undefined;
+  }
 
   let {
-    tree = /** @type {BlackboardTreeNode[]} */ ([]),
-    projectId = /** @type {number | null} */ (null),
+    tree = [],
+    projectId = null,
     value = "",
     ariaLabel = "Add context",
     testId = "add-context-button",
     onAppend = undefined,
-  } = $props();
+  }: Props = $props();
 
   let dialogOpen = $state(false);
 
-  function handleAdd(path) {
+  function handleAdd(path: string) {
     const nextValue = appendBlackboardPlaceholder(value, path);
     onAppend?.(nextValue);
   }

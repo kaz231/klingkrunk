@@ -1,4 +1,4 @@
-<script>
+<script lang="ts">
   import {
     agentSupportsEffort,
     agentSupportsSandbox,
@@ -8,9 +8,21 @@
     getPermissionModesForAgent,
     isCodingAgentWithModels,
     PERMISSION_MODE,
+    type DynamicModelsByAgent,
   } from "$lib/shared/utils/codingAgents.js";
+  import type { BlackboardTreeNode } from "../blackboardContext.js";
+  import type { AiAgentStepDraft, DetectedCodingAgent } from "../types.js";
   import AddContextButton from "./AddContextButton.svelte";
   import PlaceholderWarning from "./PlaceholderWarning.svelte";
+
+  interface Props {
+    step: AiAgentStepDraft;
+    blackboardTree?: BlackboardTreeNode[];
+    projectId?: number | null;
+    detectedAgents?: DetectedCodingAgent[];
+    agentModels?: DynamicModelsByAgent;
+    onUpdate: (patch: Partial<AiAgentStepDraft>) => void;
+  }
 
   let {
     step,
@@ -19,7 +31,7 @@
     detectedAgents = [],
     agentModels = {},
     onUpdate,
-  } = $props();
+  }: Props = $props();
 
   let agentDetected = $derived(detectedAgents.some((a) => a.id === step.agent));
   let showAgentControls = $derived(isCodingAgentWithModels(step.agent));
@@ -31,7 +43,7 @@
   let effortOptions = $derived(getEffortOptionsForAgent(step.agent));
   let permissionModes = $derived(getPermissionModesForAgent(step.agent));
 
-  function handleAgentChange(agent) {
+  function handleAgentChange(agent: string) {
     onUpdate({
       agent,
       model: "",
