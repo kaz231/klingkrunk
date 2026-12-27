@@ -1,4 +1,4 @@
-<script>
+<script lang="ts">
   import { onMount } from "svelte";
   import {
     AppOverlays,
@@ -19,7 +19,11 @@
   import { APP_VIEW, PROJECT_SUBVIEW } from "$lib/shared/state/appViews.js";
   import { Button, BUTTON_SIZE, BUTTON_VARIANT, ToastBanner } from "$lib/ui";
 
-  let titleBarRef = $state(null);
+  interface TitleBarHandle {
+    focusProjectSearch: () => void;
+  }
+
+  let titleBarRef = $state<TitleBarHandle | null>(null);
 
   const shell = createAppShell();
   const {
@@ -249,8 +253,9 @@
             ? undefined
             : (stepKey) =>
                 tasksStore.handleRetryIssueUpdate(selectedTask, stepKey)}
-          onResolveApproval={(requestId, decision, feedback) =>
-            approvalsStore.resolve(requestId, decision, feedback)}
+          onResolveApproval={async (requestId, decision, feedback) => {
+            await approvalsStore.resolve(requestId, decision, feedback);
+          }}
           onTriggerManualSubWorkflow={selectedTask.archived_at
             ? undefined
             : (payload) =>

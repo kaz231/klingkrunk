@@ -1,4 +1,4 @@
-<script>
+<script lang="ts">
   import { LocalIpcApprovalDialog } from "$lib/features/approvals";
   import { GithubReconnectDialog } from "$lib/features/connectors";
   import { SettingsDialog, SETTINGS_SECTION } from "$lib/features/settings";
@@ -10,10 +10,15 @@
     RightSidebar,
   } from "$lib/features/tasks";
   import { APP_VIEW } from "$lib/shared/state/appViews.js";
+  import type { AppShell } from "../createAppShell.svelte.js";
 
-  let { shell } = $props();
+  interface Props {
+    shell: AppShell;
+  }
 
-  let { connectorsStore, localIpcApprovalsStore, projectsStore, tasksStore } =
+  let { shell }: Props = $props();
+
+  const { connectorsStore, localIpcApprovalsStore, projectsStore, tasksStore } =
     $derived(shell.stores);
 </script>
 

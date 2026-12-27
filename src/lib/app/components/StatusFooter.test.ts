@@ -71,16 +71,20 @@ describe("StatusFooter", () => {
     vi.useFakeTimers();
     vi.setSystemTime(1_000_000);
 
-    const oneSecondIntervals = [];
-    const clearedIds = [];
+    const oneSecondIntervals: number[] = [];
+    const clearedIds: Array<number | undefined> = [];
     const origSetInterval = window.setInterval.bind(window);
     const origClearInterval = window.clearInterval.bind(window);
 
-    vi.spyOn(window, "setInterval").mockImplementation((fn, delay, ...args) => {
+    vi.spyOn(window, "setInterval").mockImplementation(((
+      fn: TimerHandler,
+      delay?: number,
+      ...args: unknown[]
+    ) => {
       const id = origSetInterval(fn, delay, ...args);
       if (delay === 1_000) oneSecondIntervals.push(id);
       return id;
-    });
+    }) as typeof window.setInterval);
     vi.spyOn(window, "clearInterval").mockImplementation((id) => {
       clearedIds.push(id);
       return origClearInterval(id);

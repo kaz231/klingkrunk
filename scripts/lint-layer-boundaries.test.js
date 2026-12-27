@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { ESLint } from "eslint";
 import ts from "typescript";
@@ -58,7 +58,7 @@ describe("frontend layer directories and path aliases", () => {
     const raw = JSON.parse(readFileSync(tsconfigPath, "utf8"));
     const parsed = ts.parseJsonConfigFileContent(raw, ts.sys, ROOT_DIR);
 
-    expect(parsed.options.allowJs).toBe(true);
+    expect(parsed.options.allowJs).toBe(false);
     expect(parsed.options.checkJs).toBe(false);
     expect(parsed.options.strict).toBe(true);
     expect(parsed.options.paths?.$lib).toEqual(["./src/lib"]);
@@ -155,6 +155,26 @@ describe("frontend layer directories and path aliases", () => {
     expect(tsFeatureBarrelResolution.resolvedModule?.resolvedFileName).toBe(
       path.join(ROOT_DIR, "src/lib/features/typed-only/index.ts"),
     );
+  });
+
+  it("enforces TypeScript-only src/ and removes jsconfig.json", () => {
+    expect(existsSync(path.join(ROOT_DIR, "jsconfig.json"))).toBe(false);
+
+    const jsFiles = [];
+    const stack = [path.join(ROOT_DIR, "src")];
+    while (stack.length > 0) {
+      const current = stack.pop();
+      for (const entry of readdirSync(current, { withFileTypes: true })) {
+        const fullPath = path.join(current, entry.name);
+        if (entry.isDirectory()) {
+          stack.push(fullPath);
+        } else if (/\.(?:js|mjs|cjs)$/.test(entry.name)) {
+          jsFiles.push(path.relative(ROOT_DIR, fullPath));
+        }
+      }
+    }
+
+    expect(jsFiles).toEqual([]);
   });
 });
 
@@ -349,8 +369,8 @@ describe("frontend layer ESLint import boundaries", () => {
   it("blocks @tauri-apps/* imports outside src/lib/desktop/ and src/lib/transport/", async () => {
     const blockedFiles = [
       "src/App.svelte",
-      "src/lib/app/appStores.svelte.js",
-      "src/lib/app/createAppShell.svelte.js",
+      "src/lib/app/appStores.svelte.ts",
+      "src/lib/app/createAppShell.svelte.ts",
       "src/lib/app/components/Sidebar.svelte",
     ];
     const blockedImports = [
@@ -381,7 +401,7 @@ describe("frontend layer ESLint import boundaries", () => {
   it("blocks deep cross-feature imports from src/App.svelte and src/lib/app/**", async () => {
     const blockedFiles = [
       "src/App.svelte",
-      "src/lib/app/appStores.svelte.js",
+      "src/lib/app/appStores.svelte.ts",
       "src/lib/app/components/AppOverlays.svelte",
     ];
     const importLine =

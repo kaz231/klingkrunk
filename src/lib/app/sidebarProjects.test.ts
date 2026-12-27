@@ -2,9 +2,21 @@ import { describe, expect, it } from "vitest";
 import {
   getRecentSidebarProjects,
   MAX_SIDEBAR_PROJECTS,
+  type SidebarProjectCandidate,
+  type SidebarProjectTaskLike,
+  type SidebarProjectTaskStepLike,
 } from "./sidebarProjects.js";
 
-function makeProject(id, overrides = {}) {
+interface TestProject extends SidebarProjectCandidate {
+  name: string;
+  path: string;
+  updated_at: string;
+}
+
+function makeProject(
+  id: number,
+  overrides: Partial<TestProject> = {},
+): TestProject {
   return {
     id,
     name: `project-${id}`,
@@ -35,7 +47,7 @@ describe("getRecentSidebarProjects", () => {
     const p3 = makeProject(3, { created_at: "2026-11-02T10:00:00Z" });
     const p4 = makeProject(4, { created_at: "2026-11-03T10:00:00Z" });
 
-    const tasks = [
+    const tasks: Array<SidebarProjectTaskLike & { archived_at?: string }> = [
       {
         id: 101,
         project_id: 1,
@@ -67,7 +79,7 @@ describe("getRecentSidebarProjects", () => {
     const p1 = makeProject(1, { created_at: "2026-11-01T10:00:00Z" });
     const p2 = makeProject(2, { created_at: "2026-11-02T10:00:00Z" });
 
-    const tasks = [
+    const tasks: SidebarProjectTaskLike[] = [
       {
         id: 1,
         project_id: 1,
@@ -81,7 +93,7 @@ describe("getRecentSidebarProjects", () => {
         latest_execution_at: "2026-11-11T10:05:00Z",
       },
     ];
-    const stepsByTask = {
+    const stepsByTask: Record<number, SidebarProjectTaskStepLike[]> = {
       1: [
         {
           started_at: "2026-11-12T08:00:00Z",
@@ -99,7 +111,7 @@ describe("getRecentSidebarProjects", () => {
     const p1 = makeProject(1, { created_at: "2026-11-01T10:00:00Z" });
     const p2 = makeProject(2, { created_at: "2026-11-02T10:00:00Z" });
 
-    const tasks = [
+    const tasks: SidebarProjectTaskLike[] = [
       {
         id: 1,
         project_id: 1,
@@ -129,7 +141,7 @@ describe("getRecentSidebarProjects", () => {
     const p2 = makeProject(2, { created_at: "2026-11-05T10:00:00Z" });
     const p3 = makeProject(3, { created_at: "2026-11-05T10:00:00Z" });
 
-    const tasks = [
+    const tasks: SidebarProjectTaskLike[] = [
       { id: 1, project_id: 1, created_at: "2026-11-20T10:00:00Z" },
       { id: 2, project_id: 2, created_at: "2026-11-20T10:00:00Z" },
       { id: 3, project_id: 3, created_at: "2026-11-20T10:00:00Z" },
@@ -146,7 +158,9 @@ describe("getRecentSidebarProjects", () => {
 
     const pInvalid = makeProject(1, { created_at: "not-a-date" });
     const pValid = makeProject(2, { created_at: "2026-11-01T10:00:00Z" });
-    const tasks = [{ id: 1, project_id: 1, created_at: "bad", updated_at: "" }];
+    const tasks: SidebarProjectTaskLike[] = [
+      { id: 1, project_id: 1, created_at: "bad", updated_at: "" },
+    ];
 
     const result = getRecentSidebarProjects([pInvalid, pValid], tasks);
     expect(result.map((p) => p.id)).toEqual([2, 1]);
@@ -156,7 +170,7 @@ describe("getRecentSidebarProjects", () => {
     const p1 = makeProject(1, { created_at: "2026-11-01T10:00:00Z" });
     const p2 = makeProject(2, { created_at: "2026-11-05T10:00:00Z" });
 
-    const tasks = [
+    const tasks: SidebarProjectTaskLike[] = [
       { id: 1, project_id: 1, updated_at: "2026-11-20T10:00:00Z" },
     ];
 

@@ -4,17 +4,37 @@ import {
   isMacPlatform,
   mountDesktopListeners,
   SHORTCUT_ID,
+  type DesktopCapabilities,
 } from "$lib/desktop/index.js";
-import { buildPendingSpecTasks } from "$lib/features/issue-specs";
-import { prepareOrchestratorStartPayload } from "$lib/features/projects";
-import { SETTINGS_SECTION } from "$lib/features/settings";
+import {
+  buildPendingSpecTasks,
+  type CreatedIssueForSpecResult,
+  type PendingSpecTaskItem,
+  type UpdatedIssueForSpecResult,
+} from "$lib/features/issue-specs";
+import {
+  prepareOrchestratorStartPayload,
+  type FormattedProjectIssueItem,
+  type GitInfo,
+  type GroupedProjectIssueItem,
+  type OrchestratorStartPayloadItem,
+  type Project,
+  type ProjectActionResult,
+} from "$lib/features/projects";
+import { SETTINGS_SECTION, type SettingsSection } from "$lib/features/settings";
 import {
   canOpenPrCodeReview,
   RIGHT_SIDEBAR_MODE,
   STEP_TYPE_CREATE_PR,
   STEP_TYPE_PR_REVIEW,
+  type StepTelemetry,
+  type Task,
+  type TaskStep,
+  type TasksSidebarTarget,
+  type TimelineStepLike,
 } from "$lib/features/tasks";
 import { setTerminalsContext } from "$lib/features/terminals";
+import { isRecord } from "$lib/shared";
 import {
   APP_VIEW,
   createProjectNavState,
@@ -23,36 +43,145 @@ import {
   openProjectWorkflowsNav,
   PROJECT_SUBVIEW,
   resolveProjectNav,
+  type ProjectNavState,
+  type ResolvedProjectNav,
 } from "$lib/shared/state/appViews.js";
 import { setRouterContext } from "$lib/shared/state/router.js";
-import { createRouterStore } from "$lib/shared/state/routerStore.svelte.js";
+import {
+  createRouterStore,
+  type RouterStore,
+  type RouteTarget,
+} from "$lib/shared/state/routerStore.svelte.js";
 import {
   buildCreateTaskPrefillFromCreatedIssue,
   buildCreateTaskPrefillFromProjectIssue,
   formatIssueCreatedToast,
   formatIssueNoChangesToast,
   formatIssueUpdatedToast,
+  type CreateTaskPrefill,
 } from "$lib/shared/utils/issueHosting.js";
 import { TOAST_TYPE } from "$lib/ui";
-import { createAppStores } from "./appStores.svelte.js";
+import type { ToastData, ToastType } from "$lib/ui/patterns/ToastBanner.svelte";
+import { createAppStores, type AppStores } from "./appStores.svelte.js";
 
 const TOAST_KIND = Object.freeze({
   GITHUB_CREDENTIALS_EXPIRED: "github_credentials_expired",
-});
+} as const);
 
-const SIDEBAR_STEP_MODES = new Set([
+const SIDEBAR_STEP_MODES = new Set<string>([
   RIGHT_SIDEBAR_MODE.LOGS,
   RIGHT_SIDEBAR_MODE.REVIEW,
   RIGHT_SIDEBAR_MODE.PR_REVIEW,
   RIGHT_SIDEBAR_MODE.PR,
 ]);
 
+export interface AppToast extends ToastData {
+  id: number;
+  kind?: string;
+}
+
+export interface MountShellOptions {
+  onProjectSearch: () => void;
+}
+
+export interface AppShell {
+  readonly desktop: DesktopCapabilities;
+  readonly isMac: boolean;
+  readonly projectSearchShortcutLabel: string;
+  readonly router: RouterStore;
+  readonly stores: AppStores;
+  readonly now: number;
+  readonly activeView: string;
+  readonly projectNav: ProjectNavState;
+  readonly resolvedProjectNav: ResolvedProjectNav<Project>;
+  readonly activeProject: Project | null;
+  readonly selectedSidebarProjectId: number | null;
+  readonly pendingSpecTasks: PendingSpecTaskItem[];
+  readonly selectedTaskGitInfo: GitInfo | null;
+  readonly selectedSidebarStepKey: string | null;
+  readonly selectedSidebarStep: TaskStep | null;
+  readonly selectedSidebarTelemetry: StepTelemetry | null;
+  readonly canOpenSelectedPrCodeReview: boolean;
+  readonly settingsOpen: boolean;
+  readonly settingsSection: SettingsSection;
+  readonly githubReconnectOpen: boolean;
+  readonly createTaskOpen: boolean;
+  readonly createTaskPrefill: CreateTaskPrefill | null;
+  taskToDelete: Task | null;
+  readonly rightSidebar: TasksSidebarTarget | null;
+  readonly prCodeReviewOpen: boolean;
+  readonly toast: AppToast | null;
+  readonly RIGHT_SIDEBAR_MODE: typeof RIGHT_SIDEBAR_MODE;
+  openSettings: (section?: SettingsSection) => void;
+  closeSettings: () => void;
+  closeGithubReconnect: () => void;
+  openCreateTask: () => void;
+  closeCreateTask: () => void;
+  openCreateTaskForProjectIssue: (
+    project: Project,
+    issue: FormattedProjectIssueItem["issue"],
+  ) => void;
+  openProjectsView: () => void;
+  openProjectDetail: (projectId: number | null | undefined) => void;
+  openProjectWorkflows: (project: Project | null) => void;
+  navigateBackFromProject: (clearError?: boolean) => void;
+  openPendingSpecTask: (task: PendingSpecTaskItem | null | undefined) => void;
+  handleAddProjectFromSidebar: () => Promise<void>;
+  openTaskView: (id: number | null | undefined) => void;
+  openOrchestratorView: (orchestratorId: number | null | undefined) => void;
+  handleRunOrchestratorForIssue: (
+    project: Project,
+    groupedItem: GroupedProjectIssueItem<FormattedProjectIssueItem>,
+  ) => Promise<void>;
+  openIssueSpecsView: () => void;
+  openPersonasView: () => void;
+  handleDeleteProject: (id: number) => Promise<ProjectActionResult>;
+  handleDeleteIssueSpec: (id: number) => Promise<boolean>;
+  handleIssueCreated: (created: CreatedIssueForSpecResult | unknown) => void;
+  handleIssueUpdated: (updated: UpdatedIssueForSpecResult | unknown) => void;
+  handleIssueRefineNoChanges: (payload: { issueKey?: string | null }) => void;
+  selectStepSidebar: (step: TimelineStepLike) => void;
+  selectReviewSidebar: (step: TimelineStepLike) => void;
+  selectTaskIssueSidebar: () => void;
+  closeRightSidebar: () => void;
+  openPrCodeReview: () => void;
+  closePrCodeReview: () => void;
+  dismissToast: () => void;
+  mountShell: (options: MountShellOptions) => () => void;
+}
+
+interface IssueToastCandidate {
+  hosting: string;
+  key: string;
+  url?: string | null;
+  subtaskCount?: number | null;
+  projectId?: number | null;
+  number?: number | null;
+  repo?: string | null;
+  labels?: string[] | null;
+  title?: string | null;
+}
+
+function asIssueToastCandidate(value: unknown): IssueToastCandidate | null {
+  if (!isRecord(value)) return null;
+  if (typeof value.hosting !== "string" || typeof value.key !== "string") {
+    return null;
+  }
+  return value as unknown as IssueToastCandidate;
+}
+
+function getParamNumber(value: unknown): number | null {
+  return typeof value === "number" ? value : null;
+}
+
+function getParamString(value: unknown): string | undefined {
+  return typeof value === "string" ? value : undefined;
+}
+
 /**
  * Converts a project navigation state into a router target.
- *
- * @param {import("$lib/shared/state/appViews.js").ProjectNavState} navState
  */
-export function toProjectRoute(navState) {
+export function toProjectRoute(navState: ProjectNavState): RouteTarget {
   return {
     view: APP_VIEW.PROJECTS,
     params: {
@@ -70,17 +199,17 @@ export function toProjectRoute(navState) {
  * Must be called synchronously during `App.svelte` component initialization so
  * Svelte contexts (`router` and `terminals`) are bound to the root component.
  */
-export function createAppShell() {
+export function createAppShell(): AppShell {
   let now = $state(Date.now());
   let settingsOpen = $state(false);
-  let settingsSection = $state(SETTINGS_SECTION.CONNECTORS);
+  let settingsSection = $state<SettingsSection>(SETTINGS_SECTION.CONNECTORS);
   let githubReconnectOpen = $state(false);
   let createTaskOpen = $state(false);
-  let createTaskPrefill = $state(null);
-  let taskToDelete = $state(null);
-  let rightSidebar = $state(null);
+  let createTaskPrefill = $state<CreateTaskPrefill | null>(null);
+  let taskToDelete = $state<Task | null>(null);
+  let rightSidebar = $state<TasksSidebarTarget | null>(null);
   let prCodeReviewOpen = $state(false);
-  let toast = $state(null);
+  let toast = $state<AppToast | null>(null);
   let toastSeq = 0;
 
   const desktop = createDesktopCapabilities();
@@ -91,80 +220,102 @@ export function createAppShell() {
   );
 
   const router = setRouterContext(createRouterStore(APP_VIEW.TASK));
-  let activeView = $derived(router.view);
-  let projectNav = $derived(
+  const activeView = $derived(router.view);
+  const projectNav = $derived<ProjectNavState>(
     router.view === APP_VIEW.PROJECTS
       ? {
           view:
-            router.params.subview ??
+            getParamString(router.params.subview) ??
             (router.params.projectId != null
               ? PROJECT_SUBVIEW.WORKFLOWS
               : PROJECT_SUBVIEW.LIST),
-          projectId: router.params.projectId ?? null,
-          returnTo: router.params.returnTo ?? PROJECT_SUBVIEW.LIST,
+          projectId: getParamNumber(router.params.projectId),
+          returnTo:
+            getParamString(router.params.returnTo) ?? PROJECT_SUBVIEW.LIST,
         }
       : createProjectNavState(),
   );
 
-  function showToast(message, type = TOAST_TYPE.SUCCESS, extra = {}) {
+  function showToast(
+    message: string,
+    type: ToastType = TOAST_TYPE.SUCCESS,
+    extra: Record<string, unknown> = {},
+  ): void {
     toast = { id: ++toastSeq, message, type, ...extra };
   }
 
-  function dismissToast() {
+  function dismissToast(): void {
     toast = null;
   }
 
-  function openSettings(section = SETTINGS_SECTION.CONNECTORS) {
+  function openSettings(
+    section: SettingsSection = SETTINGS_SECTION.CONNECTORS,
+  ): void {
     settingsSection = section;
     settingsOpen = true;
   }
 
-  function closeSettings() {
+  function closeSettings(): void {
     settingsOpen = false;
     settingsSection = SETTINGS_SECTION.CONNECTORS;
   }
 
-  function openCreateTask() {
+  function openCreateTask(): void {
     createTaskOpen = true;
   }
 
-  function closeCreateTask() {
+  function closeCreateTask(): void {
     createTaskOpen = false;
     createTaskPrefill = null;
   }
 
-  function openCreateTaskForCreatedIssue(created) {
+  function openCreateTaskForCreatedIssue(created: IssueToastCandidate): void {
     const prefill = buildCreateTaskPrefillFromCreatedIssue(created);
     if (!prefill) return;
     createTaskPrefill = prefill;
     createTaskOpen = true;
   }
 
-  function openCreateTaskForProjectIssue(project, issue) {
+  function openCreateTaskForProjectIssue(
+    project: Project,
+    issue: FormattedProjectIssueItem["issue"],
+  ): void {
     const prefill = buildCreateTaskPrefillFromProjectIssue(project, issue);
     if (!prefill) return;
     createTaskPrefill = prefill;
     createTaskOpen = true;
   }
 
-  function handleIssueCreated(created) {
+  function handleIssueCreated(
+    createdRaw: CreatedIssueForSpecResult | unknown,
+  ): void {
+    const created = asIssueToastCandidate(createdRaw);
+    if (!created) return;
     const { message, type, ...extra } = formatIssueCreatedToast(created, {
       onRunWorkflow: () => openCreateTaskForCreatedIssue(created),
     });
     showToast(message, type, extra);
   }
 
-  function handleIssueUpdated(updated) {
+  function handleIssueUpdated(
+    updatedRaw: UpdatedIssueForSpecResult | unknown,
+  ): void {
+    const updated = asIssueToastCandidate(updatedRaw);
+    if (!updated) return;
     const { message, type, ...extra } = formatIssueUpdatedToast(updated);
     showToast(message, type, extra);
   }
 
-  function handleIssueRefineNoChanges({ issueKey }) {
+  function handleIssueRefineNoChanges({
+    issueKey,
+  }: {
+    issueKey?: string | null;
+  }): void {
     const { message, type } = formatIssueNoChangesToast(issueKey);
     showToast(message, type);
   }
 
-  function handleGithubCredentialsExpired() {
+  function handleGithubCredentialsExpired(): void {
     if (githubReconnectOpen) return;
     if (toast?.kind === TOAST_KIND.GITHUB_CREDENTIALS_EXPIRED) return;
     showToast(
@@ -208,7 +359,7 @@ export function createAppShell() {
 
   setTerminalsContext(terminalsStore);
 
-  function openProjectsView() {
+  function openProjectsView(): void {
     router.navigate(toProjectRoute(createProjectNavState()), {
       onCommit: () => {
         projectsStore.setProjectErrorMsg("");
@@ -216,7 +367,7 @@ export function createAppShell() {
     });
   }
 
-  function openProjectDetail(projectId) {
+  function openProjectDetail(projectId: number | null | undefined): void {
     if (projectId == null) return;
     router.navigate(toProjectRoute(openProjectDetailNav(projectId)), {
       onCommit: () => {
@@ -225,7 +376,8 @@ export function createAppShell() {
     });
   }
 
-  function openProjectWorkflows(project) {
+  function openProjectWorkflows(project: Project | null): void {
+    if (!project) return;
     router.navigate(
       toProjectRoute(
         openProjectWorkflowsNav(project.id, PROJECT_SUBVIEW.DETAIL),
@@ -233,7 +385,7 @@ export function createAppShell() {
     );
   }
 
-  function navigateBackFromProject(clearError = false) {
+  function navigateBackFromProject(clearError = false): void {
     router.navigate(toProjectRoute(navigateProjectBack(projectNav)), {
       onCommit: clearError
         ? () => {
@@ -243,13 +395,15 @@ export function createAppShell() {
     });
   }
 
-  function openPendingSpecTask(task) {
+  function openPendingSpecTask(
+    task: PendingSpecTaskItem | null | undefined,
+  ): void {
     if (!task || task.projectId == null || !task.tabId) return;
     terminalsStore.selectProjectTab(task.projectId, task.tabId);
     openProjectDetail(task.projectId);
   }
 
-  async function handleAddProjectFromSidebar() {
+  async function handleAddProjectFromSidebar(): Promise<void> {
     const project = await projectsStore.handleAddProject();
     if (project) {
       openProjectDetail(project.id);
@@ -258,7 +412,7 @@ export function createAppShell() {
     }
   }
 
-  function applyTaskSelection(taskId) {
+  function applyTaskSelection(taskId: number | null | undefined): void {
     const resolvedId =
       taskId != null &&
       (tasksStore.loading || tasksStore.tasks.some((t) => t.id === taskId))
@@ -281,7 +435,7 @@ export function createAppShell() {
     tasksStore.setErrorMsg("");
   }
 
-  function openTaskView(id) {
+  function openTaskView(id: number | null | undefined): void {
     router.navigate(
       { view: APP_VIEW.TASK, params: { taskId: id } },
       {
@@ -292,7 +446,9 @@ export function createAppShell() {
     );
   }
 
-  function openOrchestratorView(orchestratorId) {
+  function openOrchestratorView(
+    orchestratorId: number | null | undefined,
+  ): void {
     if (orchestratorId == null) return;
     router.navigate(
       { view: APP_VIEW.ORCHESTRATOR, params: { orchestratorId } },
@@ -306,40 +462,46 @@ export function createAppShell() {
     );
   }
 
-  async function handleRunOrchestratorForIssue(project, groupedItem) {
-    const payload = await prepareOrchestratorStartPayload(project, groupedItem);
+  async function handleRunOrchestratorForIssue(
+    project: Project,
+    groupedItem: GroupedProjectIssueItem<FormattedProjectIssueItem>,
+  ): Promise<void> {
+    const payload = await prepareOrchestratorStartPayload(
+      project,
+      groupedItem as unknown as OrchestratorStartPayloadItem,
+    );
     const created = await orchestratorsStore.start(payload);
     if (created?.id != null) {
       openOrchestratorView(created.id);
     }
   }
 
-  function openIssueSpecsView() {
+  function openIssueSpecsView(): void {
     if (router.view === APP_VIEW.ISSUE_SPECS) {
-      issueSpecsStore.refresh();
+      void issueSpecsStore.refresh();
       return;
     }
     router.navigate(APP_VIEW.ISSUE_SPECS);
   }
 
-  function openPersonasView() {
+  function openPersonasView(): void {
     if (router.view === APP_VIEW.PERSONAS) {
-      personasStore.refresh();
+      void personasStore.refresh();
       return;
     }
     router.navigate(APP_VIEW.PERSONAS);
   }
 
-  async function handleDeleteProject(id) {
+  async function handleDeleteProject(id: number): Promise<ProjectActionResult> {
     const result = await projectsStore.handleRemoveProject(id);
     if (result?.ok) {
-      issueSpecsStore.refresh();
+      void issueSpecsStore.refresh();
       openProjectsView();
     }
     return result;
   }
 
-  async function handleDeleteIssueSpec(id) {
+  async function handleDeleteIssueSpec(id: number): Promise<boolean> {
     const deleted = await issueSpecsStore.remove(id);
     if (deleted) {
       terminalsStore.removeProjectIssueTabsForSpec(id);
@@ -347,7 +509,8 @@ export function createAppShell() {
     return deleted;
   }
 
-  function selectStepSidebar(step) {
+  function selectStepSidebar(step: TimelineStepLike): void {
+    if (!step.step_key) return;
     rightSidebar = {
       type:
         step.step_type === STEP_TYPE_PR_REVIEW
@@ -359,34 +522,37 @@ export function createAppShell() {
     };
   }
 
-  function selectReviewSidebar(step) {
+  function selectReviewSidebar(step: TimelineStepLike): void {
+    if (!step.step_key) return;
     rightSidebar = {
       type: RIGHT_SIDEBAR_MODE.REVIEW,
       stepKey: step.step_key,
     };
   }
 
-  function selectTaskIssueSidebar() {
+  function selectTaskIssueSidebar(): void {
     rightSidebar = { type: RIGHT_SIDEBAR_MODE.JIRA };
   }
 
-  function closeRightSidebar() {
+  function closeRightSidebar(): void {
     rightSidebar = null;
   }
 
-  function openPrCodeReview() {
+  function openPrCodeReview(): void {
     if (canOpenSelectedPrCodeReview) {
       prCodeReviewOpen = true;
     }
   }
 
-  function closePrCodeReview() {
+  function closePrCodeReview(): void {
     prCodeReviewOpen = false;
   }
 
   router.afterNavigate(({ from, to }) => {
     if (to.view === APP_VIEW.TASK) {
-      applyTaskSelection(to.params.taskId ?? tasksStore.selectedTaskId);
+      applyTaskSelection(
+        getParamNumber(to.params.taskId) ?? tasksStore.selectedTaskId,
+      );
       return;
     }
     if (to.view === APP_VIEW.PROJECTS) {
@@ -397,16 +563,17 @@ export function createAppShell() {
       to.view === APP_VIEW.ISSUE_SPECS &&
       from.view !== APP_VIEW.ISSUE_SPECS
     ) {
-      issueSpecsStore.refresh();
+      void issueSpecsStore.refresh();
       return;
     }
     if (to.view === APP_VIEW.PERSONAS && from.view !== APP_VIEW.PERSONAS) {
-      personasStore.refresh();
+      void personasStore.refresh();
       return;
     }
     if (to.view === APP_VIEW.ORCHESTRATOR) {
       const orchId =
-        to.params.orchestratorId ?? orchestratorsStore.selectedOrchestratorId;
+        getParamNumber(to.params.orchestratorId) ??
+        orchestratorsStore.selectedOrchestratorId;
       if (orchId != null) {
         orchestratorsStore.selectOrchestrator(orchId);
         void orchestratorsStore.ensureLoaded(orchId);
@@ -414,7 +581,7 @@ export function createAppShell() {
     }
   });
 
-  let pendingSpecTasks = $derived(
+  const pendingSpecTasks = $derived(
     buildPendingSpecTasks({
       issueTabs: terminalsStore.issueTabs,
       issueTabDrafts: terminalsStore.issueTabDrafts,
@@ -422,35 +589,37 @@ export function createAppShell() {
       issueSpecs: issueSpecsStore.specs,
     }),
   );
-  let resolvedProjectNav = $derived(
+  const resolvedProjectNav = $derived(
     resolveProjectNav(projectNav, projectsStore.projects),
   );
-  let activeProject = $derived(
+  const activeProject = $derived(
     activeView === APP_VIEW.PROJECTS &&
       resolvedProjectNav.view === PROJECT_SUBVIEW.DETAIL
       ? resolvedProjectNav.project
       : null,
   );
-  let selectedSidebarProjectId = $derived(
+  const selectedSidebarProjectId = $derived(
     activeView === APP_VIEW.PROJECTS &&
       (resolvedProjectNav.view === PROJECT_SUBVIEW.DETAIL ||
         resolvedProjectNav.view === PROJECT_SUBVIEW.WORKFLOWS)
       ? (resolvedProjectNav.project?.id ?? null)
       : null,
   );
-  let selectedTaskGitInfo = $derived(
+  const selectedTaskGitInfo = $derived(
     tasksStore.selectedTask
       ? projectsStore.getTaskGitInfo(tasksStore.selectedTask.id)
       : null,
   );
-  let selectedSidebarStepKey = $derived(
-    SIDEBAR_STEP_MODES.has(rightSidebar?.type) ? rightSidebar.stepKey : null,
+  const selectedSidebarStepKey = $derived(
+    rightSidebar && SIDEBAR_STEP_MODES.has(rightSidebar.type)
+      ? (rightSidebar.stepKey ?? null)
+      : null,
   );
-  let selectedSidebarStep = $derived(
-    SIDEBAR_STEP_MODES.has(rightSidebar?.type)
+  const selectedSidebarStep = $derived(
+    rightSidebar && SIDEBAR_STEP_MODES.has(rightSidebar.type)
       ? rightSidebar.stepKey
         ? (tasksStore.selectedTaskSteps.find(
-            (s) => s.step_key === rightSidebar.stepKey,
+            (s) => s.step_key === rightSidebar?.stepKey,
           ) ?? null)
         : rightSidebar.type === RIGHT_SIDEBAR_MODE.PR
           ? (tasksStore.selectedTaskSteps.find(
@@ -459,13 +628,14 @@ export function createAppShell() {
           : null
       : null,
   );
-  let selectedSidebarTelemetry = $derived(
-    rightSidebar?.type === RIGHT_SIDEBAR_MODE.REVIEW ||
-      rightSidebar?.type === RIGHT_SIDEBAR_MODE.LOGS
+  const selectedSidebarTelemetry = $derived(
+    (rightSidebar?.type === RIGHT_SIDEBAR_MODE.REVIEW ||
+      rightSidebar?.type === RIGHT_SIDEBAR_MODE.LOGS) &&
+      rightSidebar.stepKey
       ? (tasksStore.selectedTaskTelemetryByStep[rightSidebar.stepKey] ?? null)
       : null,
   );
-  let canOpenSelectedPrCodeReview = $derived(
+  const canOpenSelectedPrCodeReview = $derived(
     canOpenPrCodeReview(
       tasksStore.selectedTask,
       tasksStore.selectedTaskPrDetails,
@@ -480,7 +650,7 @@ export function createAppShell() {
 
   $effect(() => {
     if (router.view !== APP_VIEW.TASK || tasksStore.loading) return;
-    const routeTaskId = router.params.taskId ?? null;
+    const routeTaskId = getParamNumber(router.params.taskId);
     if (tasksStore.selectedTaskId == null) {
       if (routeTaskId != null) {
         router.replace(APP_VIEW.TASK);
@@ -498,12 +668,10 @@ export function createAppShell() {
     }
   });
 
-  function mountShell({ onProjectSearch }) {
+  function mountShell({ onProjectSearch }: MountShellOptions): () => void {
     const disposeStores = initStores();
-    const e2eBridge =
-      /** @type {{ navigate?: (target: unknown) => boolean } | undefined} */ (
-        Reflect.get(globalThis, "__SF_E2E__")
-      );
+    const e2eBridge = Reflect.get(globalThis, "__SF_E2E__") as
+      { navigate?: (target: RouteTarget) => boolean } | undefined;
     if (e2eBridge && typeof e2eBridge === "object") {
       e2eBridge.navigate = (target) => router.navigate(target);
     }

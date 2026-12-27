@@ -10,42 +10,42 @@ src/
 ├── app.css                     # Tailwind CSS v4 entry and design token import
 └── lib/
     ├── app/                    # Composition root: shell controller, store wiring, app chrome
-    │   ├── appStores.svelte.js # Instantiates and wires feature stores + init() lifecycle
-    │   ├── createAppShell.svelte.js # Router, desktop capabilities, modals/drawers, toasts, mountShell()
+    │   ├── appStores.svelte.ts # Instantiates and wires feature stores + init() lifecycle
+    │   ├── createAppShell.svelte.ts # Router, desktop capabilities, modals/drawers, toasts, mountShell()
     │   ├── components/         # Root chrome (TitleBar, Sidebar, StatusFooter, AppOverlays)
-    │   └── index.js
+    │   └── index.ts
     ├── desktop/                # Desktop host integrations & native capabilities (@tauri-apps/plugin-dialog, OS, shortcuts)
-    │   ├── capabilities.js     # Explicit capability bundle injected from the app shell into features
-    │   ├── listeners.js        # Global external-link interception and shortcut listeners
-    │   ├── notifications.js    # Native notification preferences and test triggers
-    │   ├── os.js               # System/display sleep prevention wrappers
-    │   ├── shortcuts.js        # Shortcut registry, formatting, and listener helpers
-    │   ├── system.js           # Native directory picker, VS Code CLI check, external URL opener
-    │   └── index.js
+    │   ├── capabilities.ts     # Explicit capability bundle injected from the app shell into features
+    │   ├── listeners.ts        # Global external-link interception and shortcut listeners
+    │   ├── notifications.ts    # Native notification preferences and test triggers
+    │   ├── os.ts               # System/display sleep prevention wrappers
+    │   ├── shortcuts.ts        # Shortcut registry, formatting, and listener helpers
+    │   ├── system.ts           # Native directory picker, VS Code CLI check, external URL opener
+    │   └── index.ts
     ├── transport/              # Platform-agnostic IPC & event seam (only @tauri-apps/api consumer)
-    │   ├── tauri.js            # createTauriTransport() wrapping invoke() and listen()
-    │   ├── errors.js           # Normalized TransportError types and helpers
-    │   ├── types.js            # Transport, TransportEvent, and SubscriptionHandle JSDoc contracts
-    │   └── index.js            # Default transport instance + request / subscribe / subscribeWithReady
+    │   ├── tauri.ts            # createTauriTransport() wrapping invoke() and listen()
+    │   ├── errors.ts           # Normalized TransportError types and helpers
+    │   ├── types.ts            # Transport, TransportEvent, and SubscriptionHandle TypeScript contracts
+    │   └── index.ts            # Default transport instance + request / subscribe / subscribeWithReady
     ├── features/               # Self-contained vertical domain slices
     │   └── <domain>/           # approvals, connectors, issue-specs, issues, orchestrators,
     │       │                   # personas, projects, settings, tasks, terminals, workflows
-    │       ├── index.js        # Public barrel (only cross-feature import entrypoint)
-    │       ├── api.js          # Typed command wrappers calling $lib/transport
-    │       ├── subscriptions.js# Typed event listeners calling $lib/transport
-    │       ├── types.js        # Domain constants/enums and JSDoc types
-    │       ├── state/          # Svelte 5 *.svelte.js stores, controllers, and contexts
+    │       ├── index.ts        # Public barrel (only cross-feature import entrypoint)
+    │       ├── api.ts          # Typed command wrappers calling $lib/transport
+    │       ├── subscriptions.ts# Typed event listeners calling $lib/transport
+    │       ├── types.ts        # Domain constants/enums and TypeScript types
+    │       ├── state/          # Svelte 5 *.svelte.ts stores, controllers, and contexts
     │       ├── components/     # Domain-specific Svelte components
-    │       └── *.js            # Pure domain helpers, smart constructors, and co-located tests
+    │       └── *.ts            # Pure domain helpers, smart constructors, and co-located tests
     └── shared/                 # Domain-agnostic primitives, state, and utilities (no upward deps)
-        ├── ui/                 # Aliased as $lib/ui (jsconfig.json & vite.config.js)
+        ├── ui/                 # Aliased as $lib/ui (tsconfig.json & vite.config.js)
         │   ├── tokens/         # CSS custom properties & @theme tokens (colors, spacing, typography)
         │   ├── components/     # Atomic primitives (Button, Badge, Alert, Switch, Tooltip, icons/)
         │   ├── patterns/       # Reusable multi-part UI (Dialog, SideDrawer, ActionMenu, SearchableSelect, ToastBanner)
-        │   └── index.js
+        │   └── index.ts
         ├── state/              # App-wide view enum, project nav state, and router context/store
         ├── utils/              # Cross-cutting pure utilities (date, format, markdown, diffParser, codingAgents, issueHosting)
-        └── index.js
+        └── index.ts
 ```
 
 ## One-Way Dependency Flow & ESLint Boundaries
@@ -55,7 +55,7 @@ Dependencies flow strictly downward from composition (`App.svelte`, `lib/app/`) 
 ```text
 src/App.svelte + src/lib/app/
    │
-   ├──▶ src/lib/features/<domain>/index.js   (public barrel only)
+   ├──▶ src/lib/features/<domain>/index.ts   (public barrel only)
    ├──▶ src/lib/desktop/                     (host capabilities & global listeners)
    │       │
    │       ▼
@@ -67,8 +67,8 @@ src/App.svelte + src/lib/app/
 
 1. **Tauri isolation (`@tauri-apps/*`)**: Direct `@tauri-apps/*` imports are permitted **only** in `src/lib/transport/` and `src/lib/desktop/`. Importing `@tauri-apps/*` anywhere else in `src/` (including `App.svelte`, `lib/app/`, `lib/features/`, and `lib/shared/`) is an ESLint error.
 2. **Shared layer purity (`src/lib/shared/**`)**: Files under `src/lib/shared/**` **cannot** import from `src/lib/features/**`, `src/lib/desktop/**`, or `src/lib/app/**` (via `$lib/`, `src/lib/`, or relative paths).
-3. **Feature encapsulation (barrel-only cross-feature imports)**: Deep imports into another feature slice (e.g., `$lib/features/tasks/state/tasksStore.svelte.js` or `../../tasks/api.js`) are disallowed in `src/lib/features/**`, `src/lib/app/**`, and `src/App.svelte`. Always import from the slice's public entrypoint (`$lib/features/<domain>`).
-4. **App composition over cross-store coupling**: Feature stores in `state/*.svelte.js` do not instantiate or subscribe to sibling feature stores directly; `src/lib/app/appStores.svelte.js` wires cross-feature callbacks at composition time.
+3. **Feature encapsulation (barrel-only cross-feature imports)**: Deep imports into another feature slice (e.g., `$lib/features/tasks/state/tasksStore.svelte.ts` or `../../tasks/api.ts`) are disallowed in `src/lib/features/**`, `src/lib/app/**`, and `src/App.svelte`. Always import from the slice's public entrypoint (`$lib/features/<domain>`).
+4. **App composition over cross-store coupling**: Feature stores in `state/*.svelte.ts` do not instantiate or subscribe to sibling feature stores directly; `src/lib/app/appStores.svelte.ts` wires cross-feature callbacks at composition time.
 
 ## Transport Seam (`src/lib/transport/`)
 
@@ -77,14 +77,14 @@ All backend RPC calls and Tauri event streams pass through `src/lib/transport/`:
 - **`request(command, args)`**: Wraps `@tauri-apps/api/core` `invoke` and normalizes failures into `TransportError` (`TRANSPORT_ERROR_KIND.COMMAND`), preserving error codes, targets, and messages.
 - **`subscribe(eventName, handler, options)`**: Wraps `@tauri-apps/api/event` `listen` and returns a synchronous, idempotent `() => void` unsubscribe function immediately—even before the underlying async `listen()` promise settles. Async registration errors normalize to `TRANSPORT_ERROR_KIND.SUBSCRIPTION` and route to `options.onError` (or `console.warn`).
 - **`subscribeWithReady(eventName, handler)`**: Returns `{ unsubscribe, ready }` for ordering-sensitive streams (such as PTY streams in `Terminal.svelte`) that must `await sub.ready` before issuing a `spawn` or `attach` command so initial chunks/exit events are not dropped.
-- **Feature usage**: Each slice exposes typed wrappers in `api.js` and `subscriptions.js` consuming `$lib/transport` (or `../../transport/index.js`). UI components and stores import those slice wrappers instead of calling `transport.request` directly where a slice API exists.
+- **Feature usage**: Each slice exposes typed wrappers in `api.ts` and `subscriptions.ts` consuming `$lib/transport` (or `../../transport/index.ts`). UI components and stores import those slice wrappers instead of calling `transport.request` directly where a slice API exists.
 
 ## Capability Passing (`src/lib/desktop/` & `src/lib/app/`)
 
 Platform and host capabilities (native directory dialogs, VS Code / Finder openers, external browser URLs) are isolated behind `src/lib/desktop/` and injected explicitly from the shell rather than coupled deeply inside domain logic:
 
-- `createDesktopCapabilities()` in `src/lib/desktop/capabilities.js` freezes the grouped desktop capability bundle (`vscode: { isAvailable, openFile, openDirectory }`, `fileManager: { openDirectory, revealFile }`, `dialogs: { openDirectory }`, `browser: { openUrl }`).
-- `createAppShell()` (`src/lib/app/createAppShell.svelte.js`) instantiates `desktop = createDesktopCapabilities()`, injects directory/folder callbacks into `createAppStores()` (consumed by `createProjectsStore`), and passes capability props (`checkVscodeAvailable`, `openInVscode`, `openExternal`, `openFileInVscode`, `revealFileInFinder`) from `src/App.svelte` down to feature views (`ProjectPage`, `IssueSpecsPanel`, `IssueSpecRunner`).
+- `createDesktopCapabilities()` in `src/lib/desktop/capabilities.ts` freezes the grouped desktop capability bundle (`vscode: { isAvailable, openFile, openDirectory }`, `fileManager: { openDirectory, revealFile }`, `dialogs: { openDirectory }`, `browser: { openUrl }`).
+- `createAppShell()` (`src/lib/app/createAppShell.svelte.ts`) instantiates `desktop = createDesktopCapabilities()`, injects directory/folder callbacks into `createAppStores()` (consumed by `createProjectsStore`), and passes capability props (`checkVscodeAvailable`, `openInVscode`, `openExternal`, `openFileInVscode`, `revealFileInFinder`) from `src/App.svelte` down to feature views (`ProjectPage`, `IssueSpecsPanel`, `IssueSpecRunner`).
 - Injecting capabilities via store `deps` and component `$props()` keeps feature modules easy to unit- and E2E-test without mocking global Tauri plugins inside every view.
 
 ## Subscription Teardown & Lifecycle Rules
@@ -93,7 +93,7 @@ Platform and host capabilities (native directory dialogs, VS Code / Finder opene
    - Stores that subscribe to backend events, create `$effect.root(...)` effects, or own timers/rAF queues return an explicit cleanup function from `init()` and expose `dispose()` / `destroy()`.
    - `createAppStores().init()` collects every store disposer and returns a combined teardown function; `createAppShell().mountShell()` calls it from `onMount`'s returned cleanup alongside `disposeDesktopListeners()`, `router.destroy()`, and interval cleanup.
 2. **Pre-ready & post-dispose safety**:
-   - Always capture the synchronous `unsubscribe` returned by `subscribe()` / `subscribeWithReady()`. If `unsubscribe()` runs before `listen()` resolves, `tauri.js` marks the handle disposed and immediately invokes the unlisten callback once `listen()` settles.
+   - Always capture the synchronous `unsubscribe` returned by `subscribe()` / `subscribeWithReady()`. If `unsubscribe()` runs before `listen()` resolves, `tauri.ts` marks the handle disposed and immediately invokes the unlisten callback once `listen()` settles.
    - Guard async handlers and in-flight requests with `disposed` flags and monotonic `epoch` / sequence counters (`reqSeq`) so stale responses after teardown or re-initialization are ignored.
 3. **Components (`onMount` / `onDestroy` / `$effect`)**:
    - Register component-local transport subscriptions, `ResizeObserver`s, timers, and third-party instances (`xterm` disposables) inside `onMount` and clean up every handle in the returned destructor (or `onDestroy`).
@@ -110,8 +110,8 @@ Place code at the lowest layer that fits its scope, and promote only when reuse 
 | `src/lib/app/components/`               | UI is root application chrome or composes multiple features without owning domain state. | `TitleBar`, `Sidebar`, `StatusFooter`, `AppOverlays`                                       |
 | `src/lib/shared/ui/components/`         | Atomic, domain-agnostic UI primitive styled solely with `$lib/shared/ui/tokens/`.        | `Button`, `Badge`, `Alert`, `Switch`, `Tooltip`, `icons/`                                  |
 | `src/lib/shared/ui/patterns/`           | Domain-agnostic multi-part interactive or layout pattern reused across 2+ features.      | `Dialog`, `MultiStepDialog`, `SideDrawer`, `ActionMenu`, `SearchableSelect`, `ToastBanner` |
-| `src/lib/features/<domain>/*.js`        | Pure transformation, validation, or smart constructor used within one feature slice.     | `timeline.js`, `projectName.js`, `specRunner.js`                                           |
-| `src/lib/shared/utils/*.js`             | Pure helper needed by 2+ features or by both `shared/ui` and features.                   | `date.js`, `format.js`, `issueHosting.js`, `codingAgents.js`                               |
+| `src/lib/features/<domain>/*.ts`        | Pure transformation, validation, or smart constructor used within one feature slice.     | `timeline.ts`, `projectName.ts`, `specRunner.ts`                                           |
+| `src/lib/shared/utils/*.ts`             | Pure helper needed by 2+ features or by both `shared/ui` and features.                   | `date.ts`, `format.ts`, `issueHosting.ts`, `codingAgents.ts`                               |
 
 **Promotion workflow**:
 

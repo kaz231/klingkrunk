@@ -1,4 +1,4 @@
-<script>
+<script lang="ts">
   import {
     Badge,
     BADGE_SIZE,
@@ -8,35 +8,52 @@
     BUTTON_VARIANT,
     IssueSpecIcon,
   } from "$lib/ui";
-  import { PENDING_SPEC_TASK_STATUS } from "$lib/features/issue-specs";
+  import type { BadgeVariant } from "$lib/ui/components/Badge.svelte";
+  import {
+    PENDING_SPEC_TASK_STATUS,
+    type PendingSpecTaskItem,
+    type PendingSpecTaskStatus,
+  } from "$lib/features/issue-specs";
 
-  const STATUS_BADGE_VARIANT = Object.freeze({
+  const STATUS_BADGE_VARIANT: Readonly<
+    Record<PendingSpecTaskStatus, BadgeVariant>
+  > = Object.freeze({
     [PENDING_SPEC_TASK_STATUS.DESCRIBING]: BADGE_VARIANT.NEUTRAL,
     [PENDING_SPEC_TASK_STATUS.GENERATING]: BADGE_VARIANT.ACCENT,
     [PENDING_SPEC_TASK_STATUS.WAITING_FOR_APPROVAL]: BADGE_VARIANT.WARNING,
     [PENDING_SPEC_TASK_STATUS.REGENERATING]: BADGE_VARIANT.HIGHLIGHT,
   });
 
-  let { pendingSpecTasks = [], onOpen, onSelectPendingSpecTask } = $props();
+  interface Props {
+    pendingSpecTasks?: readonly PendingSpecTaskItem[];
+    onOpen?: () => void;
+    onSelectPendingSpecTask?: (task: PendingSpecTaskItem) => void;
+  }
+
+  let {
+    pendingSpecTasks = [],
+    onOpen,
+    onSelectPendingSpecTask,
+  }: Props = $props();
 
   const baseId = $props.id();
   const menuId = `titlebar-pending-spec-tasks-menu-${baseId}`;
 
   let menuOpen = $state(false);
-  let containerEl = $state(null);
-  let triggerEl = $state(null);
+  let containerEl = $state<HTMLElement | null>(null);
+  let triggerEl = $state<HTMLElement | null>(null);
 
   $effect(() => {
     if (!menuOpen) return;
 
-    function handleOutsidePointerDown(event) {
+    function handleOutsidePointerDown(event: PointerEvent): void {
       if (event.target instanceof Node && containerEl?.contains(event.target)) {
         return;
       }
       menuOpen = false;
     }
 
-    function handleWindowKeydown(event) {
+    function handleWindowKeydown(event: KeyboardEvent): void {
       if (event.key === "Escape") {
         event.preventDefault();
         menuOpen = false;
@@ -55,11 +72,16 @@
     };
   });
 
-  function getStatusBadgeVariant(status) {
-    return STATUS_BADGE_VARIANT[status] ?? BADGE_VARIANT.NEUTRAL;
+  function getStatusBadgeVariant(
+    status: PendingSpecTaskStatus | string,
+  ): BadgeVariant {
+    return (
+      STATUS_BADGE_VARIANT[status as PendingSpecTaskStatus] ??
+      BADGE_VARIANT.NEUTRAL
+    );
   }
 
-  function toggleMenu() {
+  function toggleMenu(): void {
     const nextOpen = !menuOpen;
     if (nextOpen) {
       onOpen?.();
@@ -67,13 +89,13 @@
     menuOpen = nextOpen;
   }
 
-  function handleSelectTask(task) {
+  function handleSelectTask(task: PendingSpecTaskItem): void {
     if (!task) return;
     menuOpen = false;
     onSelectPendingSpecTask?.(task);
   }
 
-  function handleFocusOut(event) {
+  function handleFocusOut(event: FocusEvent): void {
     if (
       event.relatedTarget instanceof Node &&
       containerEl?.contains(event.relatedTarget)
