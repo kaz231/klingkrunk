@@ -1,15 +1,20 @@
-<script>
+<script lang="ts">
+  export interface SegmentedControlOption {
+    value: string;
+    label: string;
+  }
+
+  interface Props {
+    options: readonly SegmentedControlOption[];
+    value: string;
+    onChange?: ((value: string) => void) | undefined;
+    ariaLabel?: string;
+    class?: string;
+    [key: string]: unknown;
+  }
+
   /**
    * Accessible segmented control (WAI-ARIA tablist with keyboard navigation).
-   *
-   * @type {{
-   *   options: Array<{ value: string, label: string }>,
-   *   value: string,
-   *   onChange?: (value: string) => void,
-   *   ariaLabel?: string,
-   *   class?: string,
-   *   [key: string]: any,
-   * }}
    */
   let {
     options = [],
@@ -18,11 +23,11 @@
     ariaLabel = "View options",
     class: className = "",
     ...rest
-  } = $props();
+  }: Props = $props();
 
-  let buttonEls = $state([]);
+  let buttonEls = $state<Array<HTMLElement | undefined>>([]);
 
-  function selectByIndex(index) {
+  function selectByIndex(index: number): void {
     if (options.length === 0) return;
     const bounded =
       ((index % options.length) + options.length) % options.length;
@@ -32,7 +37,7 @@
     buttonEls[bounded]?.focus();
   }
 
-  function handleKeyDown(event, index) {
+  function handleKeyDown(event: KeyboardEvent, index: number): void {
     if (event.key === "ArrowRight") {
       event.preventDefault();
       selectByIndex(index + 1);

@@ -1,4 +1,5 @@
-<script>
+<script lang="ts">
+  import type { Snippet } from "svelte";
   import { createResizablePanel } from "./createResizablePanel.svelte.js";
   import {
     DEFAULT_KEYBOARD_FAST_STEP_PX,
@@ -6,8 +7,38 @@
     DEFAULT_MIN_WIDTH_REM,
     DEFAULT_SIBLING_MIN_WIDTH_REM,
     RESIZE_EDGE,
+    type ResizeEdge,
   } from "./panelResize.js";
   import ResizeHandle from "./ResizeHandle.svelte";
+
+  interface Props {
+    edge?: ResizeEdge | (string & {});
+    defaultWidthRem?: number;
+    minWidthRem?: number | undefined;
+    maxWidthRem?: number | null;
+    siblingMinWidthRem?: number;
+    resizable?: boolean;
+    resetOnReopen?: boolean;
+    keyboardStepPx?: number;
+    keyboardFastStepPx?: number;
+    ariaLabel?: string | undefined;
+    handleAriaLabel?: string;
+    handleTitle?: string;
+    handleTestId?: string | undefined;
+    class?: string;
+    children?:
+      | Snippet<
+          [
+            {
+              customWidthPx: number | null;
+              isResizing: boolean;
+              resetWidth: () => void;
+            },
+          ]
+        >
+      | undefined;
+    [key: string]: unknown;
+  }
 
   let {
     edge = RESIZE_EDGE.RIGHT,
@@ -26,9 +57,9 @@
     class: className = "",
     children,
     ...restProps
-  } = $props();
+  }: Props = $props();
 
-  let panelEl = $state(null);
+  let panelEl = $state<HTMLElement | null>(null);
   let resolvedMinWidthRem = $derived(minWidthRem ?? defaultWidthRem);
 
   const resizer = createResizablePanel({

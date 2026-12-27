@@ -1,5 +1,7 @@
-<script>
-  let { class: className = "h-3.5 w-3.5" } = $props();
+<script lang="ts">
+  import type { IconProps } from "./SvgIcon.svelte";
+
+  let { class: className = "h-3.5 w-3.5" }: IconProps = $props();
 </script>
 
 <svg

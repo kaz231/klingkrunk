@@ -1,4 +1,5 @@
-<script>
+<script lang="ts">
+  import type { Snippet } from "svelte";
   import Button, {
     BUTTON_SIZE,
     BUTTON_VARIANT,
@@ -6,6 +7,25 @@
 
   const generatedId = $props.id();
   const defaultTitleId = `dialog-title-${generatedId}`;
+
+  interface Props {
+    open?: boolean;
+    title?: string;
+    ariaLabel?: string | undefined;
+    ariaLabelledby?: string | undefined;
+    preventClose?: boolean;
+    showCloseButton?: boolean;
+    closeAriaLabel?: string;
+    fullscreen?: boolean;
+    class?: string;
+    bodyClass?: string;
+    footerClass?: string;
+    onClose?: (() => void) | undefined;
+    header?: Snippet<[{ close: () => void; titleId: string }]> | undefined;
+    children?: Snippet<[{ close: () => void }]> | undefined;
+    footer?: Snippet<[{ close: () => void }]> | undefined;
+    [key: string]: unknown;
+  }
 
   let {
     open = false,
@@ -24,9 +44,9 @@
     children = undefined,
     footer = undefined,
     ...restProps
-  } = $props();
+  }: Props = $props();
 
-  let dialogEl = $state(null);
+  let dialogEl = $state<HTMLDialogElement | null>(null);
   let pressedOutside = false;
   let pendingSyncClose = false;
 
@@ -47,7 +67,7 @@
     }
   });
 
-  function closeDialog() {
+  function closeDialog(): void {
     if (!preventClose && dialogEl) {
       if (!dialogEl.open) return;
       pendingSyncClose = true;
@@ -57,7 +77,10 @@
     }
   }
 
-  function isOutsideDialog(event, dialog) {
+  function isOutsideDialog(
+    event: PointerEvent,
+    dialog: HTMLDialogElement,
+  ): boolean {
     const rect = dialog.getBoundingClientRect();
     return (
       event.clientX < rect.left ||
@@ -67,12 +90,12 @@
     );
   }
 
-  function handlePointerDown(event) {
+  function handlePointerDown(event: PointerEvent): void {
     if (preventClose || fullscreen || supportsClosedBy || !dialogEl) return;
     pressedOutside = isOutsideDialog(event, dialogEl);
   }
 
-  function handlePointerUp(event) {
+  function handlePointerUp(event: PointerEvent): void {
     if (preventClose || fullscreen || supportsClosedBy || !dialogEl) return;
     if (pressedOutside && isOutsideDialog(event, dialogEl)) {
       dialogEl.close();
@@ -80,13 +103,13 @@
     pressedOutside = false;
   }
 
-  function handleCancel(event) {
+  function handleCancel(event: Event): void {
     if (preventClose) {
       event.preventDefault();
     }
   }
 
-  function handleClose() {
+  function handleClose(): void {
     if (preventClose && open && dialogEl) {
       pendingSyncClose = false;
       if (!dialogEl.open) {

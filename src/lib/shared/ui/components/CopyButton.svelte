@@ -1,16 +1,40 @@
-<script module>
+<script module lang="ts">
   export const COPY_STATUS = Object.freeze({
     IDLE: "idle",
     COPIED: "copied",
     FAILED: "failed",
-  });
+  } as const);
+
+  export type CopyStatus = (typeof COPY_STATUS)[keyof typeof COPY_STATUS];
 </script>
 
-<script>
-  import { onDestroy } from "svelte";
-  import Button, { BUTTON_SIZE, BUTTON_VARIANT } from "./Button.svelte";
+<script lang="ts">
+  import { onDestroy, type Snippet } from "svelte";
+  import Button, {
+    BUTTON_SIZE,
+    BUTTON_VARIANT,
+    type ButtonSize,
+    type ButtonVariant,
+  } from "./Button.svelte";
 
   const DEFAULT_RESET_MS = 2000;
+
+  interface Props {
+    value?: string | null;
+    getValue?: (() => string | null | undefined) | undefined;
+    label?: string;
+    copiedLabel?: string;
+    failedLabel?: string;
+    resetMs?: number;
+    variant?: ButtonVariant | (string & {});
+    size?: ButtonSize | (string & {});
+    disabled?: boolean;
+    class?: string;
+    onCopy?: ((text: string) => void) | undefined;
+    onError?: ((error: unknown) => void) | undefined;
+    children?: Snippet<[{ status: CopyStatus; label: string }]> | undefined;
+    [key: string]: unknown;
+  }
 
   let {
     value = "",
@@ -27,12 +51,12 @@
     onError = undefined,
     children = undefined,
     ...rest
-  } = $props();
+  }: Props = $props();
 
-  let status = $state(COPY_STATUS.IDLE);
+  let status = $state<CopyStatus>(COPY_STATUS.IDLE);
   let announcement = $state("");
   let lastAnnouncement = "";
-  let resetTimerId = null;
+  let resetTimerId: ReturnType<typeof setTimeout> | null = null;
   let disposed = false;
 
   let displayLabel = $derived(
@@ -43,20 +67,20 @@
         : label,
   );
 
-  function clearResetTimer() {
+  function clearResetTimer(): void {
     if (resetTimerId !== null) {
       clearTimeout(resetTimerId);
       resetTimerId = null;
     }
   }
 
-  function announce(message) {
+  function announce(message: string): void {
     const next = message === lastAnnouncement ? `${message}\u00A0` : message;
     lastAnnouncement = next;
     announcement = next;
   }
 
-  function scheduleReset() {
+  function scheduleReset(): void {
     clearResetTimer();
     resetTimerId = setTimeout(() => {
       resetTimerId = null;
@@ -67,7 +91,7 @@
     }, resetMs);
   }
 
-  async function handleCopy() {
+  async function handleCopy(): Promise<void> {
     if (disabled) return;
     const raw = typeof getValue === "function" ? getValue() : value;
     const text = raw == null ? "" : String(raw);

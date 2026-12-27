@@ -1,10 +1,25 @@
-<script>
-  import { RESIZE_EDGE } from "./panelResize.js";
+<script module lang="ts">
+  import { RESIZE_EDGE, type ResizeEdge } from "./panelResize.js";
 
-  const EDGE_POSITION_CLASSES = Object.freeze({
-    [RESIZE_EDGE.LEFT]: "left-0 justify-start",
-    [RESIZE_EDGE.RIGHT]: "right-0 justify-end",
-  });
+  const EDGE_POSITION_CLASSES: Readonly<Record<string, string>> = Object.freeze(
+    {
+      [RESIZE_EDGE.LEFT]: "left-0 justify-start",
+      [RESIZE_EDGE.RIGHT]: "right-0 justify-end",
+    },
+  );
+</script>
+
+<script lang="ts">
+  interface Props {
+    edge?: ResizeEdge | (string & {});
+    isResizing?: boolean;
+    enabled?: boolean;
+    ariaLabel?: string;
+    title?: string;
+    testId?: string | undefined;
+    onpointerdown?: ((event: PointerEvent) => void) | undefined;
+    onkeydown?: ((event: KeyboardEvent) => void) | undefined;
+  }
 
   let {
     edge = RESIZE_EDGE.LEFT,
@@ -15,7 +30,7 @@
     testId = undefined,
     onpointerdown = undefined,
     onkeydown = undefined,
-  } = $props();
+  }: Props = $props();
 
   let edgeClass = $derived(
     EDGE_POSITION_CLASSES[edge] ?? EDGE_POSITION_CLASSES[RESIZE_EDGE.LEFT],

@@ -1,26 +1,56 @@
-<script module>
+<script module lang="ts">
   import { safeHttpUrl } from "../../utils/format.js";
 
   export const TOAST_TYPE = Object.freeze({
     SUCCESS: "success",
     ERROR: "error",
-  });
+  } as const);
+
+  export type ToastType = (typeof TOAST_TYPE)[keyof typeof TOAST_TYPE];
+
+  export interface ToastInlineLink {
+    text: string;
+    url?: string | null;
+  }
+
+  export interface ToastData {
+    id?: string | number;
+    message: string;
+    type?: ToastType | string;
+    linkUrl?: string | null;
+    linkLabel?: string;
+    inlineLink?: ToastInlineLink | null;
+    actionLabel?: string;
+    onAction?: (() => void) | null;
+    durationMs?: number;
+    persistent?: boolean;
+  }
+
+  interface ResolvedInlineLinkParts {
+    before: string;
+    label: string;
+    after: string;
+    url: string;
+  }
 
   const BASE_CLASSES =
     "fixed right-ui-5 bottom-11 z-50 flex max-w-md items-center gap-ui-3 rounded-ui-xl border bg-surface-base px-ui-4 py-ui-3 text-ui-xs shadow-2xl";
 
-  const VARIANT_CLASSES = Object.freeze({
+  const VARIANT_CLASSES: Readonly<Record<ToastType, string>> = Object.freeze({
     [TOAST_TYPE.SUCCESS]:
       "border-status-success-border text-status-success-text",
     [TOAST_TYPE.ERROR]: "border-status-danger-border text-status-danger-text",
   });
 
-  const INDICATOR_CLASSES = Object.freeze({
+  const INDICATOR_CLASSES: Readonly<Record<ToastType, string>> = Object.freeze({
     [TOAST_TYPE.SUCCESS]: "bg-status-success",
     [TOAST_TYPE.ERROR]: "bg-status-danger",
   });
 
-  function resolveInlineLinkParts(message, inlineLink) {
+  function resolveInlineLinkParts(
+    message: string | undefined,
+    inlineLink: ToastInlineLink | null | undefined,
+  ): ResolvedInlineLinkParts | null {
     const text = typeof message === "string" ? message : "";
     const url = safeHttpUrl(inlineLink?.url);
     const label = typeof inlineLink?.text === "string" ? inlineLink.text : "";
@@ -36,18 +66,25 @@
   }
 </script>
 
-<script>
+<script lang="ts">
   import Button, {
     BUTTON_SIZE,
     BUTTON_VARIANT,
   } from "../components/Button.svelte";
+
+  interface Props {
+    toast?: ToastData | null;
+    durationMs?: number;
+    dismissAriaLabel?: string;
+    onDismiss?: (() => void) | undefined;
+  }
 
   let {
     toast = null,
     durationMs = 4500,
     dismissAriaLabel = "Dismiss notification",
     onDismiss = undefined,
-  } = $props();
+  }: Props = $props();
 
   let safeLinkUrl = $derived(safeHttpUrl(toast?.linkUrl));
   let inlineLinkParts = $derived(
@@ -56,7 +93,7 @@
   let hasAction = $derived(
     Boolean(toast?.actionLabel && typeof toast?.onAction === "function"),
   );
-  let variant = $derived(
+  let variant = $derived<ToastType>(
     toast?.type === TOAST_TYPE.ERROR ? TOAST_TYPE.ERROR : TOAST_TYPE.SUCCESS,
   );
 
@@ -73,7 +110,7 @@
     return () => clearTimeout(id);
   });
 
-  function handleActionClick() {
+  function handleActionClick(): void {
     const action = toast?.onAction;
     onDismiss?.();
     action?.();

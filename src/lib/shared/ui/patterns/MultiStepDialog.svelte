@@ -1,6 +1,57 @@
-<script>
+<script module lang="ts">
+  export interface MultiStepDialogStep {
+    title?: string;
+    canProceed?: boolean;
+    showBack?: boolean;
+    backLabel?: string;
+    nextLabel?: string;
+    [key: string]: unknown;
+  }
+</script>
+
+<script lang="ts">
+  import type { Snippet } from "svelte";
   import Button, { BUTTON_VARIANT } from "../components/Button.svelte";
   import Dialog from "./Dialog.svelte";
+
+  interface Props {
+    open?: boolean;
+    title?: string;
+    steps?: readonly MultiStepDialogStep[];
+    stepIndex?: number;
+    preventClose?: boolean;
+    cancelLabel?: string;
+    nextLabel?: string;
+    backLabel?: string;
+    class?: string;
+    onClose?: (() => void) | undefined;
+    onReset?: (() => void) | undefined;
+    onStepChange?: ((stepIndex: number) => void) | undefined;
+    children?:
+      | Snippet<
+          [
+            {
+              step: MultiStepDialogStep | null;
+              stepIndex: number;
+              isFirstStep: boolean;
+              isLastStep: boolean;
+            },
+          ]
+        >
+      | undefined;
+    finalActions?:
+      | Snippet<
+          [
+            {
+              step: MultiStepDialogStep | null;
+              stepIndex: number;
+              close: () => void;
+              back: () => void;
+            },
+          ]
+        >
+      | undefined;
+  }
 
   let {
     open = false,
@@ -17,7 +68,7 @@
     onStepChange,
     children: stepContent,
     finalActions,
-  } = $props();
+  }: Props = $props();
 
   let currentStep = $derived(steps[stepIndex] ?? null);
   let isFirstStep = $derived(stepIndex <= 0);
@@ -27,21 +78,21 @@
   let canProceed = $derived(currentStep?.canProceed ?? true);
   let displayTitle = $derived(currentStep?.title ?? title);
 
-  function handleDialogClose() {
+  function handleDialogClose(): void {
     if (preventClose && open) return;
     stepIndex = 0;
     onReset?.();
     onClose?.();
   }
 
-  function handleNext() {
+  function handleNext(): void {
     if (!canProceed || isLastStep || preventClose) return;
     const nextIndex = stepIndex + 1;
     stepIndex = nextIndex;
     onStepChange?.(nextIndex);
   }
 
-  function handleBack() {
+  function handleBack(): void {
     if (isFirstStep || preventClose) return;
     const prevIndex = stepIndex - 1;
     stepIndex = prevIndex;

@@ -1,4 +1,4 @@
-<script module>
+<script module lang="ts">
   export const BUTTON_VARIANT = Object.freeze({
     PRIMARY: "primary",
     SECONDARY: "secondary",
@@ -9,19 +9,24 @@
     GHOST: "ghost",
     HIGHLIGHT: "highlight",
     HIGHLIGHT_SUBTLE: "highlight_subtle",
-  });
+  } as const);
+
+  export type ButtonVariant =
+    (typeof BUTTON_VARIANT)[keyof typeof BUTTON_VARIANT];
 
   export const BUTTON_SIZE = Object.freeze({
     SM: "sm",
     MD: "md",
     ICON: "icon",
     ICON_SM: "icon_sm",
-  });
+  } as const);
+
+  export type ButtonSize = (typeof BUTTON_SIZE)[keyof typeof BUTTON_SIZE];
 
   const BASE_CLASSES =
     "inline-flex cursor-pointer items-center justify-center rounded-ui-md transition focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50";
 
-  const VARIANT_CLASSES = Object.freeze({
+  const VARIANT_CLASSES: Readonly<Record<string, string>> = Object.freeze({
     [BUTTON_VARIANT.PRIMARY]:
       "bg-accent-primary font-semibold text-text-inverse hover:bg-accent-hover",
     [BUTTON_VARIANT.SECONDARY]:
@@ -42,7 +47,7 @@
       "border border-accent-secondary-border bg-accent-secondary-subtle font-medium text-accent-secondary-text hover:bg-accent-secondary/25",
   });
 
-  const SIZE_CLASSES = Object.freeze({
+  const SIZE_CLASSES: Readonly<Record<string, string>> = Object.freeze({
     [BUTTON_SIZE.SM]: "gap-ui-1-5 px-ui-3 py-ui-1-5 text-ui-xs",
     [BUTTON_SIZE.MD]: "gap-ui-2 px-ui-4 py-ui-2 text-ui-sm",
     [BUTTON_SIZE.ICON]: "h-ui-7 w-ui-7",
@@ -50,7 +55,19 @@
   });
 </script>
 
-<script>
+<script lang="ts">
+  import type { Snippet } from "svelte";
+
+  interface Props {
+    type?: "button" | "submit" | "reset";
+    variant?: ButtonVariant | (string & {});
+    size?: ButtonSize | (string & {});
+    disabled?: boolean;
+    class?: string;
+    children?: Snippet;
+    [key: string]: unknown;
+  }
+
   let {
     type = "button",
     variant = BUTTON_VARIANT.SECONDARY,
@@ -59,7 +76,7 @@
     class: className = "",
     children,
     ...rest
-  } = $props();
+  }: Props = $props();
 
   let variantClass = $derived(
     VARIANT_CLASSES[variant] ?? VARIANT_CLASSES[BUTTON_VARIANT.SECONDARY],

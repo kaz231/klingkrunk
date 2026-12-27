@@ -1,4 +1,4 @@
-<script module>
+<script module lang="ts">
   export const BADGE_VARIANT = Object.freeze({
     NEUTRAL: "neutral",
     ACCENT: "accent",
@@ -8,18 +8,22 @@
     HIGHLIGHT: "highlight",
     NOTIFY: "notify",
     INFO: "info",
-  });
+  } as const);
+
+  export type BadgeVariant = (typeof BADGE_VARIANT)[keyof typeof BADGE_VARIANT];
 
   export const BADGE_SIZE = Object.freeze({
     XS: "xs",
     SM: "sm",
-  });
+  } as const);
+
+  export type BadgeSize = (typeof BADGE_SIZE)[keyof typeof BADGE_SIZE];
 
   const BASE_CLASSES = "inline-flex items-center font-semibold";
   const LINK_CLASSES =
     "transition hover:underline focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:outline-none";
 
-  const VARIANT_CLASSES = Object.freeze({
+  const VARIANT_CLASSES: Readonly<Record<string, string>> = Object.freeze({
     [BADGE_VARIANT.NEUTRAL]: "bg-surface-elevated text-text-secondary",
     [BADGE_VARIANT.ACCENT]: "bg-accent-subtle text-accent-hover",
     [BADGE_VARIANT.SUCCESS]:
@@ -36,13 +40,24 @@
       "border border-accent-info-border bg-accent-info-subtle text-accent-info-text",
   });
 
-  const SIZE_CLASSES = Object.freeze({
+  const SIZE_CLASSES: Readonly<Record<string, string>> = Object.freeze({
     [BADGE_SIZE.XS]: "rounded-ui-sm px-ui-1-5 py-0.5 text-2xs",
     [BADGE_SIZE.SM]: "rounded-ui-full px-ui-2 py-0.5 text-caption font-medium",
   });
 </script>
 
-<script>
+<script lang="ts">
+  import type { Snippet } from "svelte";
+
+  interface Props {
+    variant?: BadgeVariant | (string & {});
+    size?: BadgeSize | (string & {});
+    href?: string;
+    class?: string;
+    children?: Snippet;
+    [key: string]: unknown;
+  }
+
   let {
     variant = BADGE_VARIANT.NEUTRAL,
     size = BADGE_SIZE.SM,
@@ -50,7 +65,7 @@
     class: className = "",
     children,
     ...rest
-  } = $props();
+  }: Props = $props();
 
   let variantClass = $derived(
     VARIANT_CLASSES[variant] ?? VARIANT_CLASSES[BADGE_VARIANT.NEUTRAL],
