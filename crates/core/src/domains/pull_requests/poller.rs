@@ -3181,36 +3181,24 @@ mod tests {
         .unwrap();
         db::update_task_pr_url(&conn, task.id, "https://github.com/acme/web/pull/77").unwrap();
 
-        let pr_cfg = crate::domains::workflows::CreatePullRequestStepConfig {
-            template_path: None,
-            custom_template: "Body".to_string(),
-            prompt: "Write PR".to_string(),
-            agent: "local".to_string(),
-            model: None,
-            effort: None,
-            base_branch: Some("main".to_string()),
-            draft: false,
-            review_sub_workflow: vec![crate::domains::workflows::WorkflowStepInput {
+        let pr_cfg = crate::workflow_runner::LegacyTaskPrStepConfig {
+            base: crate::domains::workflows::CreatePullRequestStepConfig {
+                template_path: None,
+                custom_template: "Body".to_string(),
+                prompt: "Write PR".to_string(),
+                agent: "local".to_string(),
+                model: None,
+                effort: None,
+                base_branch: Some("main".to_string()),
+                draft: false,
+            },
+            review_sub_workflow: vec![crate::workflow_runner::LegacyExecutionStepInput {
                 step_type: "script".to_string(),
                 label: Some("Fix review".to_string()),
                 command: "echo ok".to_string(),
-                config: None,
-                github_config: None,
-                commit_push_config: None,
-                create_pr_config: None,
-                update_pr_description_config: None,
-                js_script_config: None,
-                js_install_config: None,
-                makefile_config: None,
-                slack_notification: None,
-                issue_update: None,
-                retry_limit: None,
-                failure_sub_workflow: Vec::new(),
+                ..Default::default()
             }],
-            manual_sub_workflows: Vec::new(),
-            conflict_sub_workflow: Vec::new(),
-            merged_sub_workflow: Vec::new(),
-            action_failure_sub_workflow: None,
+            ..Default::default()
         };
         db::upsert_task_step_with_config(
             &conn,
@@ -3866,36 +3854,24 @@ mod tests {
         .unwrap();
         db::update_task_pr_url(&conn, task.id, "https://github.com/acme/web/pull/88").unwrap();
 
-        let pr_cfg = crate::domains::workflows::CreatePullRequestStepConfig {
-            template_path: None,
-            custom_template: "Body".to_string(),
-            prompt: "Write PR".to_string(),
-            agent: "local".to_string(),
-            model: None,
-            effort: None,
-            base_branch: Some("main".to_string()),
-            draft: false,
-            review_sub_workflow: Vec::new(),
-            manual_sub_workflows: Vec::new(),
-            conflict_sub_workflow: vec![crate::domains::workflows::WorkflowStepInput {
+        let pr_cfg = crate::workflow_runner::LegacyTaskPrStepConfig {
+            base: crate::domains::workflows::CreatePullRequestStepConfig {
+                template_path: None,
+                custom_template: "Body".to_string(),
+                prompt: "Write PR".to_string(),
+                agent: "local".to_string(),
+                model: None,
+                effort: None,
+                base_branch: Some("main".to_string()),
+                draft: false,
+            },
+            conflict_sub_workflow: vec![crate::workflow_runner::LegacyExecutionStepInput {
                 step_type: "script".to_string(),
                 label: Some("Resolve".to_string()),
                 command: "echo resolve".to_string(),
-                config: None,
-                github_config: None,
-                commit_push_config: None,
-                create_pr_config: None,
-                update_pr_description_config: None,
-                js_script_config: None,
-                js_install_config: None,
-                makefile_config: None,
-                slack_notification: None,
-                issue_update: None,
-                retry_limit: None,
-                failure_sub_workflow: Vec::new(),
+                ..Default::default()
             }],
-            merged_sub_workflow: Vec::new(),
-            action_failure_sub_workflow: None,
+            ..Default::default()
         };
         db::upsert_task_step_with_config(
             &conn,
@@ -4277,42 +4253,30 @@ mod tests {
         db::update_task_pr_url(&conn, task.id, "https://github.com/acme/web/pull/173").unwrap();
 
         let seed_pr_step = |conn: &rusqlite::Connection, auto_retry: bool| {
-            let pr_cfg = crate::domains::workflows::CreatePullRequestStepConfig {
-                template_path: None,
-                custom_template: "Body".to_string(),
-                prompt: "Write PR".to_string(),
-                agent: "local".to_string(),
-                model: None,
-                effort: None,
-                base_branch: Some("main".to_string()),
-                draft: false,
-                review_sub_workflow: Vec::new(),
-                manual_sub_workflows: Vec::new(),
-                conflict_sub_workflow: Vec::new(),
-                merged_sub_workflow: Vec::new(),
+            let pr_cfg = crate::workflow_runner::LegacyTaskPrStepConfig {
+                base: crate::domains::workflows::CreatePullRequestStepConfig {
+                    template_path: None,
+                    custom_template: "Body".to_string(),
+                    prompt: "Write PR".to_string(),
+                    agent: "local".to_string(),
+                    model: None,
+                    effort: None,
+                    base_branch: Some("main".to_string()),
+                    draft: false,
+                },
                 action_failure_sub_workflow: Some(
-                    crate::domains::workflows::ActionFailureSubWorkflowConfig {
+                    crate::workflow_runner::LegacyActionFailureSubWorkflowConfig {
                         watched_workflows: vec![".github/workflows/ci.yml".to_string()],
                         auto_retry,
-                        steps: vec![crate::domains::workflows::WorkflowStepInput {
+                        steps: vec![crate::workflow_runner::LegacyExecutionStepInput {
                             step_type: "script".to_string(),
                             label: Some("Handle Failure".to_string()),
                             command: "echo fix".to_string(),
-                            config: None,
-                            github_config: None,
-                            commit_push_config: None,
-                            create_pr_config: None,
-                            update_pr_description_config: None,
-                            js_script_config: None,
-                            js_install_config: None,
-                            makefile_config: None,
-                            slack_notification: None,
-                            issue_update: None,
-                            retry_limit: None,
-                            failure_sub_workflow: Vec::new(),
+                            ..Default::default()
                         }],
                     },
                 ),
+                ..Default::default()
             };
             db::upsert_task_step_with_config(
                 conn,
@@ -4884,42 +4848,30 @@ mod tests {
         .unwrap();
         let pr_url = "https://github.com/acme/web/pull/186";
         db::update_task_pr_url(&conn, task.id, pr_url).unwrap();
-        let pr_cfg = crate::domains::workflows::CreatePullRequestStepConfig {
-            template_path: None,
-            custom_template: "Body".to_string(),
-            prompt: "Write PR".to_string(),
-            agent: "local".to_string(),
-            model: None,
-            effort: None,
-            base_branch: Some("main".to_string()),
-            draft: false,
-            review_sub_workflow: Vec::new(),
-            manual_sub_workflows: Vec::new(),
-            conflict_sub_workflow: Vec::new(),
-            merged_sub_workflow: Vec::new(),
+        let pr_cfg = crate::workflow_runner::LegacyTaskPrStepConfig {
+            base: crate::domains::workflows::CreatePullRequestStepConfig {
+                template_path: None,
+                custom_template: "Body".to_string(),
+                prompt: "Write PR".to_string(),
+                agent: "local".to_string(),
+                model: None,
+                effort: None,
+                base_branch: Some("main".to_string()),
+                draft: false,
+            },
             action_failure_sub_workflow: Some(
-                crate::domains::workflows::ActionFailureSubWorkflowConfig {
+                crate::workflow_runner::LegacyActionFailureSubWorkflowConfig {
                     watched_workflows: vec!["ci.yml".to_string()],
                     auto_retry: false,
-                    steps: vec![crate::domains::workflows::WorkflowStepInput {
+                    steps: vec![crate::workflow_runner::LegacyExecutionStepInput {
                         step_type: "script".to_string(),
                         label: Some("Handle Failure".to_string()),
                         command: "echo fix".to_string(),
-                        config: None,
-                        github_config: None,
-                        commit_push_config: None,
-                        create_pr_config: None,
-                        update_pr_description_config: None,
-                        js_script_config: None,
-                        js_install_config: None,
-                        makefile_config: None,
-                        slack_notification: None,
-                        issue_update: None,
-                        retry_limit: None,
-                        failure_sub_workflow: Vec::new(),
+                        ..Default::default()
                     }],
                 },
             ),
+            ..Default::default()
         };
         db::upsert_task_step_with_config(
             &conn,

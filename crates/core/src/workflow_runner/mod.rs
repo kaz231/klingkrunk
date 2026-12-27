@@ -364,13 +364,13 @@ pub use claude::run_ai_agent_step_with_binary;
 pub use codex::run_codex_step_with_binary;
 #[allow(unused_imports)]
 pub use engine::{
-    LOG_BATCH_MAX_AGE, LOG_BATCH_MAX_BYTES, PreparedWorkflowStep, PushOutcome,
+    LOG_BATCH_MAX_AGE, LOG_BATCH_MAX_BYTES, LegacyActionFailureSubWorkflowConfig,
+    LegacyExecutionStepInput, LegacyTaskPrStepConfig, PreparedWorkflowStep, PushOutcome,
     ReviewExecutionQueue, SqliteWorkflowRepo, StepLogBuffer, StepLogFlusher, WorkflowExecutionStep,
     WorkflowRunner, build_action_failure_sub_workflow_execution_steps,
     build_conflict_sub_workflow_execution_steps, build_failure_sub_workflow_execution_steps,
-    build_manual_sub_workflow_execution_steps, build_merged_sub_workflow_execution_steps,
-    build_review_sub_workflow_execution_steps, find_task_pr_step_action_failure_sub_workflow,
-    find_task_pr_step_conflict_sub_workflow, find_task_pr_step_manual_sub_workflows,
+    build_merged_sub_workflow_execution_steps, build_review_sub_workflow_execution_steps,
+    find_task_pr_step_action_failure_sub_workflow, find_task_pr_step_conflict_sub_workflow,
     find_task_pr_step_merged_sub_workflow, find_task_pr_step_sub_workflow, prepare_workflow_steps,
     reconstruct_retry_workflow_steps,
 };

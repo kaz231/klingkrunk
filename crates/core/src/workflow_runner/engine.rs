@@ -1,5 +1,5 @@
 use super::blackboard::{
-    Blackboard, CODE_REVIEW_EVENT_KEY_PREFIX, FAILURE_EVENT_KEY_PREFIX, MANUAL_EVENT_KEY_PREFIX,
+    Blackboard, CODE_REVIEW_EVENT_KEY_PREFIX, FAILURE_EVENT_KEY_PREFIX,
     PR_ACTION_FAILURE_EVENT_KEY_PREFIX, PR_CONFLICT_EVENT_KEY_PREFIX, PR_MERGED_EVENT_KEY_PREFIX,
     WorkflowContext,
 };
@@ -16,9 +16,8 @@ use super::pr_step::{
 use super::prompts::{
     BlackboardScope, format_pr_action_failure_context, format_pr_conflict_context,
     format_pr_conflict_status, format_pr_merged_context, format_pr_review_comments_markdown,
-    render_blackboard_placeholders, render_manual_prompt_placeholders,
-    render_pr_action_failure_placeholders, render_pr_conflict_placeholders,
-    render_pr_merged_placeholders, render_pr_review_placeholders,
+    render_blackboard_placeholders, render_pr_action_failure_placeholders,
+    render_pr_conflict_placeholders, render_pr_merged_placeholders, render_pr_review_placeholders,
     render_script_output_placeholders,
 };
 use super::shell::{
@@ -35,7 +34,7 @@ use super::{
     STEP_PROJECT_SETUP, STEP_REVIEW_PREFIX, STEP_WORKFLOW_PREFIX, TaskStepLogEvent,
     TaskStepUpdatedEvent, TerminalSpawner, WorkflowEventSink, WorkflowMcpBridge, WorkflowRepo,
     action_failure_step_key, conflict_step_key, failure_entry_step_key, failure_sub_step_key,
-    manual_step_key, merged_step_key, review_step_key,
+    merged_step_key, review_step_key,
 };
 use crate::domains::workflows as workflow_spec;
 use crate::domains::{git, projects, tasks, telemetry};
@@ -791,6 +790,66 @@ impl WorkflowRepo for SqliteWorkflowRepo {
     }
 }
 
+/// Legacy sub-workflow execution step definition retained for runtime `task_steps`
+/// until workflow execution migrates to the unified graph model.
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+pub struct LegacyExecutionStepInput {
+    #[serde(default)]
+    pub step_type: String,
+    #[serde(default)]
+    pub label: Option<String>,
+    #[serde(default)]
+    pub command: String,
+    #[serde(default)]
+    pub config: Option<workflow_spec::AiAgentConfig>,
+    #[serde(default)]
+    pub github_config: Option<workflow_spec::GithubMcpStepConfig>,
+    #[serde(default)]
+    pub commit_push_config: Option<workflow_spec::CommitPushStepConfig>,
+    #[serde(default)]
+    pub create_pr_config: Option<workflow_spec::CreatePullRequestStepConfig>,
+    #[serde(default)]
+    pub update_pr_description_config: Option<workflow_spec::UpdatePrDescriptionStepConfig>,
+    #[serde(default)]
+    pub js_script_config: Option<workflow_spec::JsScriptStepConfig>,
+    #[serde(default)]
+    pub js_install_config: Option<workflow_spec::JsInstallStepConfig>,
+    #[serde(default)]
+    pub makefile_config: Option<workflow_spec::MakefileStepConfig>,
+    #[serde(default)]
+    pub slack_notification: Option<workflow_spec::SlackNotificationConfig>,
+    #[serde(default)]
+    pub issue_update: Option<workflow_spec::IssueUpdateConfig>,
+    #[serde(default)]
+    pub retry_limit: Option<serde_json::Value>,
+}
+
+/// Legacy GitHub Action failure sub-workflow configuration retained for runtime `task_steps`.
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+pub struct LegacyActionFailureSubWorkflowConfig {
+    #[serde(default)]
+    pub watched_workflows: Vec<String>,
+    #[serde(default)]
+    pub auto_retry: bool,
+    #[serde(default)]
+    pub steps: Vec<LegacyExecutionStepInput>,
+}
+
+/// Legacy persisted `create_pull_request` `task_steps.config_json` envelope including event sub-workflows.
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+pub struct LegacyTaskPrStepConfig {
+    #[serde(flatten)]
+    pub base: workflow_spec::CreatePullRequestStepConfig,
+    #[serde(default)]
+    pub review_sub_workflow: Vec<LegacyExecutionStepInput>,
+    #[serde(default)]
+    pub conflict_sub_workflow: Vec<LegacyExecutionStepInput>,
+    #[serde(default)]
+    pub merged_sub_workflow: Vec<LegacyExecutionStepInput>,
+    #[serde(default)]
+    pub action_failure_sub_workflow: Option<LegacyActionFailureSubWorkflowConfig>,
+}
+
 #[derive(Debug, Clone)]
 pub struct WorkflowExecutionStep {
     pub step_key: String,
@@ -809,7 +868,7 @@ pub struct WorkflowExecutionStep {
     pub slack_notification: Option<workflow_spec::SlackNotificationConfig>,
     pub issue_update: Option<workflow_spec::IssueUpdateConfig>,
     pub retry_limit: u32,
-    pub failure_sub_workflow: Vec<workflow_spec::WorkflowStepInput>,
+    pub failure_sub_workflow: Vec<LegacyExecutionStepInput>,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -817,7 +876,7 @@ struct FailureLoopTaskMeta {
     #[serde(default = "workflow_spec::default_script_retry_limit")]
     retry_limit: u32,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    failure_sub_workflow: Vec<workflow_spec::WorkflowStepInput>,
+    failure_sub_workflow: Vec<LegacyExecutionStepInput>,
 }
 
 fn serialize_script_config_with_failure_loop<T: serde::Serialize>(
@@ -841,7 +900,7 @@ fn serialize_script_config_with_failure_loop<T: serde::Serialize>(
         .map_err(|e| e.to_string())
 }
 
-fn parse_failure_loop_meta(raw: Option<&str>) -> (u32, Vec<workflow_spec::WorkflowStepInput>) {
+fn parse_failure_loop_meta(raw: Option<&str>) -> (u32, Vec<LegacyExecutionStepInput>) {
     raw.and_then(|r| serde_json::from_str::<FailureLoopTaskMeta>(r).ok())
         .map(|meta| (meta.retry_limit, meta.failure_sub_workflow))
         .unwrap_or((workflow_spec::DEFAULT_SCRIPT_RETRY_LIMIT, Vec::new()))
@@ -1733,7 +1792,6 @@ pub fn reconstruct_retry_workflow_steps(
                     && !is_sidekick_slack_notification_step(s)
                     && !is_sidekick_issue_update_step(s)
                     && s.step_type != workflow_spec::STEP_TYPE_PR_REVIEW
-                    && s.step_type != workflow_spec::STEP_TYPE_PR_MANUAL
                     && s.step_type != workflow_spec::STEP_TYPE_PR_CONFLICT
                     && s.step_type != workflow_spec::STEP_TYPE_PR_MERGED
                     && s.step_type != workflow_spec::STEP_TYPE_PR_ACTION_FAILURE
@@ -1830,7 +1888,7 @@ impl ReviewExecutionQueue {
 /// Finds the task's `create_pull_request` step and its configured review sub-workflow steps.
 pub fn find_task_pr_step_sub_workflow(
     steps: &[tasks::TaskStep],
-) -> Option<(String, Vec<workflow_spec::WorkflowStepInput>)> {
+) -> Option<(String, Vec<LegacyExecutionStepInput>)> {
     for step in steps {
         if step.step_type != "create_pull_request"
             || !step.step_key.starts_with(STEP_WORKFLOW_PREFIX)
@@ -1840,40 +1898,10 @@ pub fn find_task_pr_step_sub_workflow(
         let Some(raw) = step.config_json.as_deref() else {
             continue;
         };
-        if let Ok(cfg) = serde_json::from_str::<workflow_spec::CreatePullRequestStepConfig>(raw)
+        if let Ok(cfg) = serde_json::from_str::<LegacyTaskPrStepConfig>(raw)
             && !cfg.review_sub_workflow.is_empty()
         {
             return Some((step.step_key.clone(), cfg.review_sub_workflow));
-        }
-    }
-    None
-}
-
-/// Finds the task's `create_pull_request` step (matching `step_key` when provided) and its
-/// configured manual sub-workflows.
-pub fn find_task_pr_step_manual_sub_workflows(
-    steps: &[tasks::TaskStep],
-    step_key: Option<&str>,
-) -> Option<(String, Vec<workflow_spec::ManualSubWorkflowConfig>)> {
-    let target_key = step_key.map(str::trim).filter(|s| !s.is_empty());
-    for step in steps {
-        if step.step_type != "create_pull_request"
-            || !step.step_key.starts_with(STEP_WORKFLOW_PREFIX)
-        {
-            continue;
-        }
-        if let Some(expected) = target_key
-            && step.step_key != expected
-        {
-            continue;
-        }
-        let Some(raw) = step.config_json.as_deref() else {
-            continue;
-        };
-        if let Ok(cfg) = serde_json::from_str::<workflow_spec::CreatePullRequestStepConfig>(raw)
-            && !cfg.manual_sub_workflows.is_empty()
-        {
-            return Some((step.step_key.clone(), cfg.manual_sub_workflows));
         }
     }
     None
@@ -1883,11 +1911,7 @@ pub fn find_task_pr_step_manual_sub_workflows(
 /// along with its configured `base_branch`.
 pub fn find_task_pr_step_conflict_sub_workflow(
     steps: &[tasks::TaskStep],
-) -> Option<(
-    String,
-    Option<String>,
-    Vec<workflow_spec::WorkflowStepInput>,
-)> {
+) -> Option<(String, Option<String>, Vec<LegacyExecutionStepInput>)> {
     for step in steps {
         if step.step_type != "create_pull_request"
             || !step.step_key.starts_with(STEP_WORKFLOW_PREFIX)
@@ -1897,12 +1921,12 @@ pub fn find_task_pr_step_conflict_sub_workflow(
         let Some(raw) = step.config_json.as_deref() else {
             continue;
         };
-        if let Ok(cfg) = serde_json::from_str::<workflow_spec::CreatePullRequestStepConfig>(raw)
+        if let Ok(cfg) = serde_json::from_str::<LegacyTaskPrStepConfig>(raw)
             && !cfg.conflict_sub_workflow.is_empty()
         {
             return Some((
                 step.step_key.clone(),
-                cfg.base_branch,
+                cfg.base.base_branch,
                 cfg.conflict_sub_workflow,
             ));
         }
@@ -1914,11 +1938,7 @@ pub fn find_task_pr_step_conflict_sub_workflow(
 /// along with its configured `base_branch`.
 pub fn find_task_pr_step_merged_sub_workflow(
     steps: &[tasks::TaskStep],
-) -> Option<(
-    String,
-    Option<String>,
-    Vec<workflow_spec::WorkflowStepInput>,
-)> {
+) -> Option<(String, Option<String>, Vec<LegacyExecutionStepInput>)> {
     for step in steps {
         if step.step_type != "create_pull_request"
             || !step.step_key.starts_with(STEP_WORKFLOW_PREFIX)
@@ -1928,12 +1948,12 @@ pub fn find_task_pr_step_merged_sub_workflow(
         let Some(raw) = step.config_json.as_deref() else {
             continue;
         };
-        if let Ok(cfg) = serde_json::from_str::<workflow_spec::CreatePullRequestStepConfig>(raw)
+        if let Ok(cfg) = serde_json::from_str::<LegacyTaskPrStepConfig>(raw)
             && !cfg.merged_sub_workflow.is_empty()
         {
             return Some((
                 step.step_key.clone(),
-                cfg.base_branch,
+                cfg.base.base_branch,
                 cfg.merged_sub_workflow,
             ));
         }
@@ -1944,7 +1964,7 @@ pub fn find_task_pr_step_merged_sub_workflow(
 /// Finds the task's `create_pull_request` step and its configured GitHub Action failure sub-workflow.
 pub fn find_task_pr_step_action_failure_sub_workflow(
     steps: &[tasks::TaskStep],
-) -> Option<(String, workflow_spec::ActionFailureSubWorkflowConfig)> {
+) -> Option<(String, LegacyActionFailureSubWorkflowConfig)> {
     for step in steps {
         if step.step_type != "create_pull_request"
             || !step.step_key.starts_with(STEP_WORKFLOW_PREFIX)
@@ -1954,7 +1974,7 @@ pub fn find_task_pr_step_action_failure_sub_workflow(
         let Some(raw) = step.config_json.as_deref() else {
             continue;
         };
-        if let Ok(cfg) = serde_json::from_str::<workflow_spec::CreatePullRequestStepConfig>(raw)
+        if let Ok(cfg) = serde_json::from_str::<LegacyTaskPrStepConfig>(raw)
             && let Some(af) = cfg.action_failure_sub_workflow
             && !af.watched_workflows.is_empty()
             && !af.steps.is_empty()
@@ -1965,21 +1985,10 @@ pub fn find_task_pr_step_action_failure_sub_workflow(
     None
 }
 
-fn next_manual_run_id(existing_steps: &[tasks::TaskStep]) -> i64 {
-    let max_id = existing_steps
-        .iter()
-        .filter_map(|s| s.step_key.strip_prefix(STEP_MANUAL_PREFIX))
-        .filter_map(|rest| rest.split("_step_").next())
-        .filter_map(|id_str| id_str.parse::<i64>().ok())
-        .max()
-        .unwrap_or(0);
-    max_id + 1
-}
-
 fn build_sub_workflow_execution_step<F, G>(
     step_key: String,
     idx: usize,
-    step: &workflow_spec::WorkflowStepInput,
+    step: &LegacyExecutionStepInput,
     render: &F,
     render_ai_prompt: &G,
 ) -> WorkflowExecutionStep
@@ -2014,13 +2023,13 @@ where
         c
     });
     let github_config = step.github_config.clone().map(|mut c| {
-        c.title = c.title.map(|t| render(&t));
-        c.body = c.body.map(|b| render(&b));
+        c.title = c.title.as_deref().map(render);
+        c.body = c.body.as_deref().map(render);
         c
     });
     let commit_push_config = step.commit_push_config.clone().map(|mut c| {
         c.message_template = render(&c.message_template);
-        c.summary_prompt = c.summary_prompt.map(|p| render(&p));
+        c.summary_prompt = c.summary_prompt.as_deref().map(render);
         c
     });
     let js_script_config = step.js_script_config.clone().map(|mut c| {
@@ -2076,7 +2085,7 @@ pub fn build_failure_sub_workflow_execution_steps(
     parent_step_key: &str,
     _task: &tasks::Task,
     script_output: &str,
-    sub_steps: &[workflow_spec::WorkflowStepInput],
+    sub_steps: &[LegacyExecutionStepInput],
 ) -> Vec<WorkflowExecutionStep> {
     let render = |tpl: &str| tpl.to_string();
     let render_ai = |tpl: &str| render_script_output_placeholders(tpl, script_output);
@@ -2095,36 +2104,12 @@ pub fn build_failure_sub_workflow_execution_steps(
         .collect()
 }
 
-/// Converts configured manual sub-workflow step inputs into execution steps for a triggered run,
-/// passing the submitted `prompt` as `{prompt}` context to every step.
-pub fn build_manual_sub_workflow_execution_steps(
-    manual_run_id: i64,
-    _task: &tasks::Task,
-    prompt: &str,
-    sub_steps: &[workflow_spec::WorkflowStepInput],
-) -> Vec<WorkflowExecutionStep> {
-    let render = |tpl: &str| render_manual_prompt_placeholders(tpl, prompt);
-    sub_steps
-        .iter()
-        .enumerate()
-        .map(|(idx, step)| {
-            build_sub_workflow_execution_step(
-                manual_step_key(manual_run_id, idx + 1),
-                idx,
-                step,
-                &render,
-                &render,
-            )
-        })
-        .collect()
-}
-
 /// Converts configured `review_sub_workflow` step inputs into execution steps for a specific PR review,
 /// rendering review placeholders into prompts, commands, and templates.
 pub fn build_review_sub_workflow_execution_steps(
     github_review_id: i64,
     review: &workflow_spec::PrReviewStepConfig,
-    sub_steps: &[workflow_spec::WorkflowStepInput],
+    sub_steps: &[LegacyExecutionStepInput],
 ) -> Vec<WorkflowExecutionStep> {
     let render = |tpl: &str| render_pr_review_placeholders(tpl, review);
     sub_steps
@@ -2148,7 +2133,7 @@ pub fn build_conflict_sub_workflow_execution_steps(
     conflict_run_id: i64,
     _task: &tasks::Task,
     conflict: &workflow_spec::PrConflictStepConfig,
-    sub_steps: &[workflow_spec::WorkflowStepInput],
+    sub_steps: &[LegacyExecutionStepInput],
 ) -> Vec<WorkflowExecutionStep> {
     let render = |tpl: &str| render_pr_conflict_placeholders(tpl, conflict);
     let mut steps: Vec<WorkflowExecutionStep> = sub_steps
@@ -2203,7 +2188,7 @@ pub fn build_merged_sub_workflow_execution_steps(
     merged_run_id: i64,
     _task: &tasks::Task,
     merged: &workflow_spec::PrMergedStepConfig,
-    sub_steps: &[workflow_spec::WorkflowStepInput],
+    sub_steps: &[LegacyExecutionStepInput],
 ) -> Vec<WorkflowExecutionStep> {
     let render = |tpl: &str| render_pr_merged_placeholders(tpl, merged);
     sub_steps
@@ -2227,7 +2212,7 @@ pub fn build_action_failure_sub_workflow_execution_steps(
     action_failure_run_id: i64,
     _task: &tasks::Task,
     action_failure: &workflow_spec::PrActionFailureStepConfig,
-    sub_steps: &[workflow_spec::WorkflowStepInput],
+    sub_steps: &[LegacyExecutionStepInput],
 ) -> Vec<WorkflowExecutionStep> {
     let render = |tpl: &str| render_pr_action_failure_placeholders(tpl, action_failure);
     sub_steps
@@ -2266,8 +2251,6 @@ fn sub_workflow_event_descriptor(step_key: &str) -> Option<(&'static str, &'stat
             workflow_spec::STEP_TYPE_PR_ACTION_FAILURE,
             PR_ACTION_FAILURE_EVENT_KEY_PREFIX,
         )
-    } else if step_key.starts_with(STEP_MANUAL_PREFIX) {
-        (workflow_spec::STEP_TYPE_PR_MANUAL, MANUAL_EVENT_KEY_PREFIX)
     } else {
         return None;
     };
@@ -2990,108 +2973,6 @@ impl WorkflowRunner {
         Ok(true)
     }
 
-    /// Triggers a configured manual sub-workflow on a task's `create_pull_request` step
-    /// with a user-supplied prompt passed as `{prompt}` context to every step.
-    pub fn start_manual_sub_workflow(
-        &self,
-        task_id: i64,
-        step_key: String,
-        sub_workflow_id: String,
-        prompt: String,
-    ) -> Result<Vec<tasks::TaskStep>, String> {
-        let trimmed_prompt = prompt.trim();
-        if trimmed_prompt.is_empty() {
-            return Err("Prompt cannot be empty".to_string());
-        }
-        let task = self
-            .repo
-            .get_task(task_id)?
-            .ok_or_else(|| format!("Task {task_id} not found"))?;
-        if task.archived_at.is_some() {
-            return Err("Cannot run manual sub-workflow on an archived task".to_string());
-        }
-        if task.worktree_path.trim().is_empty() {
-            return Err("Task worktree path is empty".to_string());
-        }
-
-        let existing_steps = self.repo.list_task_steps(task_id)?;
-        let (parent_step_key, manual_sub_workflows) =
-            find_task_pr_step_manual_sub_workflows(&existing_steps, Some(&step_key)).ok_or_else(
-                || format!("Pull request step '{step_key}' has no manual sub-workflows configured"),
-            )?;
-
-        let trimmed_sub_id = sub_workflow_id.trim();
-        let selected = manual_sub_workflows
-            .iter()
-            .find(|mw| mw.id == trimmed_sub_id)
-            .ok_or_else(|| format!("Manual sub-workflow '{trimmed_sub_id}' not found"))?;
-
-        if selected.steps.is_empty() {
-            return Err("Selected manual sub-workflow has no steps configured".to_string());
-        }
-
-        let run_id = next_manual_run_id(&existing_steps);
-        let entry_step_key = manual_step_key(run_id, 0);
-        let display_name = if selected.name.trim().is_empty() {
-            "Manual Sub-Workflow".to_string()
-        } else {
-            selected.name.trim().to_string()
-        };
-        let subtitle: String = trimmed_prompt.chars().take(120).collect();
-        let entry_cfg = workflow_spec::PrManualStepConfig {
-            parent_step_key,
-            manual_run_id: run_id,
-            sub_workflow_id: selected.id.clone(),
-            sub_workflow_name: display_name.clone(),
-            prompt: trimmed_prompt.to_string(),
-            triggered_at: None,
-        };
-        let entry_cfg_json = serde_json::to_string(&entry_cfg).map_err(|e| e.to_string())?;
-
-        let entry_step = self.repo.upsert_task_step_with_config(
-            task_id,
-            &entry_step_key,
-            workflow_spec::STEP_TYPE_PR_MANUAL,
-            &display_name,
-            "completed",
-            Some(&subtitle),
-            trimmed_prompt,
-            Some(&entry_cfg_json),
-            true,
-            true,
-        )?;
-        self.emit_step_updated(task_id, entry_step.clone());
-        self.record_manual_event_on_blackboard(task_id, &task.worktree_path, trimmed_prompt);
-
-        let sub_steps = build_manual_sub_workflow_execution_steps(
-            run_id,
-            &task,
-            trimmed_prompt,
-            &selected.steps,
-        );
-        let prepared = prepare_workflow_steps(&sub_steps)?;
-        let mut discard_keys: Vec<String> = Vec::with_capacity(prepared.len() * 2);
-        for item in &prepared {
-            discard_keys.push(item.step_key.clone());
-            if let Some(ref notify) = item.slack_notify {
-                discard_keys.push(notify.notify_key.clone());
-            }
-        }
-        let created_steps = self.discard_steps(task_id, Some(&discard_keys), || {
-            self.repo.start_workflow_steps_tx(task_id, &prepared)
-        })?;
-        for step in &created_steps {
-            self.emit_step_updated(task_id, step.clone());
-        }
-
-        self.enqueue_review_execution(task_id, task.worktree_path, sub_steps);
-
-        let mut all_created = Vec::with_capacity(1 + created_steps.len());
-        all_created.push(entry_step);
-        all_created.extend(created_steps);
-        Ok(all_created)
-    }
-
     fn enqueue_review_execution(
         &self,
         task_id: i64,
@@ -3205,12 +3086,6 @@ impl WorkflowRunner {
             blackboard
                 .record_pr_merged_event(source_branch, target_branch, pr_title)
                 .is_ok()
-        });
-    }
-
-    fn record_manual_event_on_blackboard(&self, task_id: i64, worktree_path: &str, prompt: &str) {
-        self.update_blackboard(task_id, worktree_path, |blackboard| {
-            blackboard.record_manual_event(prompt).is_ok()
         });
     }
 
@@ -3998,10 +3873,12 @@ mod tests {
     };
     use super::build_conflict_sub_workflow_execution_steps;
     use super::{
-        BlackboardScope, LOG_BATCH_MAX_AGE, LOG_BATCH_MAX_BYTES, PushOutcome, SqliteWorkflowRepo,
-        StepLogBuffer, StepLogFlushFn, StepLogFlusher, WorkflowExecutionStep, WorkflowRepo,
-        prepare_workflow_steps, reconstruct_retry_workflow_steps, render_blackboard_placeholders,
-        retry_workflow_steps_tx, serialize_step_config, start_workflow_steps_tx,
+        BlackboardScope, LOG_BATCH_MAX_AGE, LOG_BATCH_MAX_BYTES,
+        LegacyActionFailureSubWorkflowConfig, LegacyExecutionStepInput, LegacyTaskPrStepConfig,
+        PushOutcome, SqliteWorkflowRepo, StepLogBuffer, StepLogFlushFn, StepLogFlusher,
+        WorkflowExecutionStep, WorkflowRepo, prepare_workflow_steps,
+        reconstruct_retry_workflow_steps, render_blackboard_placeholders, retry_workflow_steps_tx,
+        serialize_step_config, start_workflow_steps_tx,
     };
     use crate::db;
     use crate::domains::workflows as workflow_spec;
@@ -4059,11 +3936,6 @@ mod tests {
             effort: None,
             base_branch: None,
             draft: false,
-            review_sub_workflow: Vec::new(),
-            manual_sub_workflows: Vec::new(),
-            conflict_sub_workflow: Vec::new(),
-            merged_sub_workflow: Vec::new(),
-            action_failure_sub_workflow: None,
         });
         assert!(serialize_step_config(&pr).unwrap().unwrap().contains("tpl"));
 
@@ -4345,11 +4217,6 @@ mod tests {
             effort: Some("low".to_string()),
             base_branch: Some("main".to_string()),
             draft: true,
-            review_sub_workflow: Vec::new(),
-            manual_sub_workflows: Vec::new(),
-            conflict_sub_workflow: Vec::new(),
-            merged_sub_workflow: Vec::new(),
-            action_failure_sub_workflow: None,
         };
         let gh_cfg = make_base_gh_cfg("create_pull_request");
         let commit_cfg = workflow_spec::CommitPushStepConfig {
@@ -4960,11 +4827,6 @@ mod tests {
             effort: None,
             base_branch: Some("main".to_string()),
             draft: false,
-            review_sub_workflow: Vec::new(),
-            manual_sub_workflows: Vec::new(),
-            conflict_sub_workflow: Vec::new(),
-            merged_sub_workflow: Vec::new(),
-            action_failure_sub_workflow: None,
         };
 
         let initial_steps = vec![
@@ -6050,21 +5912,22 @@ mod tests {
         runner.mcp = Arc::clone(&mcp) as Arc<dyn super::super::WorkflowMcpBridge>;
 
         // Seed a create_pull_request step with a 2-step review_sub_workflow.
-        let pr_cfg = workflow_spec::CreatePullRequestStepConfig {
-            template_path: None,
-            custom_template: "## Summary\n{summary}".to_string(),
-            prompt: "Write PR".to_string(),
-            agent: "local".to_string(),
-            model: None,
-            effort: None,
-            base_branch: Some("main".to_string()),
-            draft: false,
+        let pr_cfg = LegacyTaskPrStepConfig {
+            base: workflow_spec::CreatePullRequestStepConfig {
+                template_path: None,
+                custom_template: "## Summary\n{summary}".to_string(),
+                prompt: "Write PR".to_string(),
+                agent: "local".to_string(),
+                model: None,
+                effort: None,
+                base_branch: Some("main".to_string()),
+                draft: false,
+            },
             review_sub_workflow: vec![
-                workflow_spec::WorkflowStepInput {
+                LegacyExecutionStepInput {
                     step_type: "github_mcp".to_string(),
                     label: Some("Address feedback".to_string()),
                     command: "GitHub MCP: Add Issue Comment".to_string(),
-                    config: None,
                     github_config: Some(workflow_spec::GithubMcpStepConfig {
                         owner: Some("acme".to_string()),
                         repo: Some("web".to_string()),
@@ -6072,22 +5935,12 @@ mod tests {
                         body: Some("{review_author}:step1:{review_type}".to_string()),
                         ..make_base_gh_cfg("add_issue_comment")
                     }),
-                    commit_push_config: None,
-                    create_pr_config: None,
-                    update_pr_description_config: None,
-                    js_script_config: None,
-                    js_install_config: None,
-                    makefile_config: None,
-                    slack_notification: None,
-                    issue_update: None,
-                    retry_limit: None,
-                    failure_sub_workflow: Vec::new(),
+                    ..LegacyExecutionStepInput::default()
                 },
-                workflow_spec::WorkflowStepInput {
+                LegacyExecutionStepInput {
                     step_type: "github_mcp".to_string(),
                     label: Some("Post summary".to_string()),
                     command: "GitHub MCP: Add Issue Comment".to_string(),
-                    config: None,
                     github_config: Some(workflow_spec::GithubMcpStepConfig {
                         owner: Some("acme".to_string()),
                         repo: Some("web".to_string()),
@@ -6095,22 +5948,10 @@ mod tests {
                         body: Some("{review_author}:step2:{review_comment_count}".to_string()),
                         ..make_base_gh_cfg("add_issue_comment")
                     }),
-                    commit_push_config: None,
-                    create_pr_config: None,
-                    update_pr_description_config: None,
-                    js_script_config: None,
-                    js_install_config: None,
-                    makefile_config: None,
-                    slack_notification: None,
-                    issue_update: None,
-                    retry_limit: None,
-                    failure_sub_workflow: Vec::new(),
+                    ..LegacyExecutionStepInput::default()
                 },
             ],
-            manual_sub_workflows: Vec::new(),
-            conflict_sub_workflow: Vec::new(),
-            merged_sub_workflow: Vec::new(),
-            action_failure_sub_workflow: None,
+            ..LegacyTaskPrStepConfig::default()
         };
         {
             let conn = h.conn.lock().unwrap();
@@ -6403,295 +6244,6 @@ mod tests {
     }
 
     #[test]
-    fn manual_sub_workflow_validates_prompt_substitutes_placeholders_and_runs_steps() {
-        let h = build_test_runner_harness();
-        let wt_dir = crate::test_support::tempdir().unwrap();
-        let task_id = {
-            let conn = h.conn.lock().unwrap();
-            let task = seed_setup_test_task_with_path(&conn, wt_dir.path().to_str().unwrap());
-            let pr_cfg = workflow_spec::CreatePullRequestStepConfig {
-                template_path: None,
-                custom_template: "{title}\n\n{summary}".to_string(),
-                prompt: "Summarize".to_string(),
-                agent: "claude".to_string(),
-                model: None,
-                effort: None,
-                base_branch: Some("main".to_string()),
-                draft: false,
-                review_sub_workflow: Vec::new(),
-                manual_sub_workflows: vec![
-                    workflow_spec::ManualSubWorkflowConfig {
-                        id: "custom_fix".to_string(),
-                        name: "Custom Fix".to_string(),
-                        steps: vec![
-                            workflow_spec::WorkflowStepInput {
-                                step_type: "github_mcp".to_string(),
-                                label: Some("Record Instructions".to_string()),
-                                command: "GitHub MCP".to_string(),
-                                config: None,
-                                github_config: Some(workflow_spec::GithubMcpStepConfig {
-                                    tool: "add_issue_comment".to_string(),
-                                    owner: Some("acme".to_string()),
-                                    repo: Some("web".to_string()),
-                                    title: None,
-                                    body: Some("Issue {task.key}: {prompt}".to_string()),
-                                    head: None,
-                                    base: None,
-                                    draft: None,
-                                    pull_number: None,
-                                    issue_number: Some(42),
-                                    event: None,
-                                    workflow_id: None,
-                                    ref_name: None,
-                                    run_id: None,
-                                    job_id: None,
-                                    extra_args_json: None,
-                                }),
-                                commit_push_config: None,
-                                create_pr_config: None,
-                                update_pr_description_config: None,
-                                js_script_config: None,
-                                js_install_config: None,
-                                makefile_config: None,
-                                slack_notification: None,
-                                issue_update: None,
-                                retry_limit: None,
-                                failure_sub_workflow: Vec::new(),
-                            },
-                            workflow_spec::WorkflowStepInput {
-                                step_type: "github_mcp".to_string(),
-                                label: Some("Comment Prompt".to_string()),
-                                command: "GitHub MCP".to_string(),
-                                config: None,
-                                github_config: Some(workflow_spec::GithubMcpStepConfig {
-                                    tool: "add_issue_comment".to_string(),
-                                    owner: Some("acme".to_string()),
-                                    repo: Some("web".to_string()),
-                                    title: None,
-                                    body: Some("Ran manual action: {prompt}".to_string()),
-                                    head: None,
-                                    base: None,
-                                    draft: None,
-                                    pull_number: None,
-                                    issue_number: Some(42),
-                                    event: None,
-                                    workflow_id: None,
-                                    ref_name: None,
-                                    run_id: None,
-                                    job_id: None,
-                                    extra_args_json: None,
-                                }),
-                                commit_push_config: None,
-                                create_pr_config: None,
-                                update_pr_description_config: None,
-                                js_script_config: None,
-                                js_install_config: None,
-                                makefile_config: None,
-                                slack_notification: None,
-                                issue_update: None,
-                                retry_limit: None,
-                                failure_sub_workflow: Vec::new(),
-                            },
-                        ],
-                    },
-                    workflow_spec::ManualSubWorkflowConfig {
-                        id: "ai_fix".to_string(),
-                        name: "AI Fix".to_string(),
-                        steps: vec![workflow_spec::WorkflowStepInput {
-                            step_type: "ai_agent".to_string(),
-                            label: Some("Apply Instructions".to_string()),
-                            command: String::new(),
-                            config: Some(workflow_spec::AiAgentConfig {
-                                agent: "claude".to_string(),
-                                model: None,
-                                effort: None,
-                                permission_mode: "default".to_string(),
-                                sandbox: false,
-                                interactive: true,
-                                prompt: "Issue {key}: {prompt}".to_string(),
-                            }),
-                            github_config: None,
-                            commit_push_config: None,
-                            create_pr_config: None,
-                            update_pr_description_config: None,
-                            js_script_config: None,
-                            js_install_config: None,
-                            makefile_config: None,
-                            slack_notification: None,
-                            issue_update: None,
-                            retry_limit: None,
-                            failure_sub_workflow: Vec::new(),
-                        }],
-                    },
-                ],
-                conflict_sub_workflow: Vec::new(),
-                merged_sub_workflow: Vec::new(),
-                action_failure_sub_workflow: None,
-            };
-            let pr_cfg_json = serde_json::to_string(&pr_cfg).unwrap();
-            tasks::upsert_task_step_with_config(
-                &conn,
-                task.id,
-                "workflow_step_1",
-                "create_pull_request",
-                "Create PR",
-                "completed",
-                Some("https://github.com/acme/web/pull/10"),
-                "",
-                Some(&pr_cfg_json),
-                true,
-                true,
-            )
-            .unwrap();
-            task.id
-        };
-
-        // Empty prompt is rejected.
-        let empty_err = h
-            .runner
-            .start_manual_sub_workflow(
-                task_id,
-                "workflow_step_1".to_string(),
-                "custom_fix".to_string(),
-                "   \n\t ".to_string(),
-            )
-            .unwrap_err();
-        assert_eq!(empty_err, "Prompt cannot be empty");
-
-        // Unknown sub-workflow ID is rejected.
-        let missing_err = h
-            .runner
-            .start_manual_sub_workflow(
-                task_id,
-                "workflow_step_1".to_string(),
-                "nonexistent".to_string(),
-                "Fix the flaky test".to_string(),
-            )
-            .unwrap_err();
-        assert!(missing_err.contains("not found"));
-
-        // Verify build_manual_sub_workflow_execution_steps substitutes `{prompt}` and task tokens.
-        let task = {
-            let conn = h.conn.lock().unwrap();
-            tasks::get_task(&conn, task_id).unwrap().unwrap()
-        };
-        let steps_in_db = {
-            let conn = h.conn.lock().unwrap();
-            tasks::list_task_steps(&conn, task_id).unwrap()
-        };
-        let (parent_key, manual_wfs) =
-            super::find_task_pr_step_manual_sub_workflows(&steps_in_db, Some("workflow_step_1"))
-                .unwrap();
-        assert_eq!(parent_key, "workflow_step_1");
-        let built = super::build_manual_sub_workflow_execution_steps(
-            1,
-            &task,
-            "Fix the {title} flaky test",
-            &manual_wfs[0].steps,
-        );
-        assert_eq!(built.len(), 2);
-        assert_eq!(built[0].step_key, "manual_1_step_1");
-        assert_eq!(
-            built[0].github_config.as_ref().unwrap().body.as_deref(),
-            Some("Issue {task.key}: Fix the {title} flaky test")
-        );
-        assert_eq!(built[1].step_key, "manual_1_step_2");
-        assert_eq!(
-            built[1].github_config.as_ref().unwrap().body.as_deref(),
-            Some("Ran manual action: Fix the {title} flaky test")
-        );
-
-        let built_ai = super::build_manual_sub_workflow_execution_steps(
-            2,
-            &task,
-            "Fix the {title} flaky test",
-            &manual_wfs[1].steps,
-        );
-        assert_eq!(built_ai.len(), 1);
-        assert_eq!(built_ai[0].step_key, "manual_2_step_1");
-        assert_eq!(
-            built_ai[0].agent_config.as_ref().unwrap().prompt,
-            "Issue {key}: Fix the {title} flaky test"
-        );
-
-        // Trigger the manual sub-workflow and verify entry + child steps and retry reconstruction.
-        let created = h
-            .runner
-            .start_manual_sub_workflow(
-                task_id,
-                "workflow_step_1".to_string(),
-                "custom_fix".to_string(),
-                "  Add regression test  ".to_string(),
-            )
-            .unwrap();
-        assert_eq!(created.len(), 3);
-        assert_eq!(created[0].step_key, "manual_1_step_0");
-        assert_eq!(created[0].step_type, workflow_spec::STEP_TYPE_PR_MANUAL);
-        assert_eq!(created[0].title, "Custom Fix");
-        assert_eq!(created[0].logs, "Add regression test");
-        assert_eq!(created[1].step_key, "manual_1_step_1");
-        assert_eq!(created[2].step_key, "manual_1_step_2");
-
-        // Wait briefly for the background worker to finish executing the steps.
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        loop {
-            let conn = h.conn.lock().unwrap();
-            let s2 = tasks::get_task_step(&conn, task_id, "manual_1_step_2")
-                .unwrap()
-                .unwrap();
-            if s2.status == "completed" || s2.status == "failed" {
-                break;
-            }
-            drop(conn);
-            assert!(
-                std::time::Instant::now() <= deadline,
-                "manual sub-workflow did not finish in time"
-            );
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
-
-        // Verify both steps completed, substituted config persisted, and retry reconstruction works.
-        let all_steps = {
-            let conn = h.conn.lock().unwrap();
-            tasks::list_task_steps(&conn, task_id).unwrap()
-        };
-        let step1 = all_steps
-            .iter()
-            .find(|s| s.step_key == "manual_1_step_1")
-            .unwrap();
-        let step2 = all_steps
-            .iter()
-            .find(|s| s.step_key == "manual_1_step_2")
-            .unwrap();
-        assert_eq!(step1.status, "completed");
-        assert_eq!(step2.status, "completed");
-
-        let persisted_gh: workflow_spec::GithubMcpStepConfig =
-            serde_json::from_str(step2.config_json.as_deref().unwrap()).unwrap();
-        assert_eq!(
-            persisted_gh.body.as_deref(),
-            Some("Ran manual action: Add regression test")
-        );
-
-        let gh_calls = h.mcp.github_calls.lock().unwrap();
-        assert_eq!(gh_calls.len(), 2);
-        assert_eq!(
-            gh_calls[0].2.get("body").and_then(|v| v.as_str()),
-            Some("Issue #101: Add regression test")
-        );
-        assert_eq!(
-            gh_calls[1].2.get("body").and_then(|v| v.as_str()),
-            Some("Ran manual action: Add regression test")
-        );
-        drop(gh_calls);
-
-        let retry_steps =
-            reconstruct_retry_workflow_steps(&all_steps, Some("manual_1_step_2")).unwrap();
-        assert_eq!(retry_steps.len(), 1);
-        assert_eq!(retry_steps[0].step_key, "manual_1_step_2");
-    }
-
-    #[test]
     fn commit_push_with_no_changes_stops_workflow_sequence_and_skips_later_steps() {
         let tmp = crate::test_support::tempdir().unwrap();
         let work = tmp.path().join("work");
@@ -6932,13 +6484,13 @@ mod tests {
             )
             .unwrap();
 
-            // Seed queued manual sub-workflow (all child steps pending)
+            // Seed queued conflict sub-workflow (all child steps pending)
             tasks::upsert_task_step_with_config(
                 &conn,
                 task.id,
-                "manual_3_step_0",
-                workflow_spec::STEP_TYPE_PR_MANUAL,
-                "Manual Run",
+                "conflict_3_step_0",
+                workflow_spec::STEP_TYPE_PR_CONFLICT,
+                "Conflict Run",
                 tasks::STEP_STATUS_COMPLETED,
                 Some("Lint"),
                 "",
@@ -6950,7 +6502,7 @@ mod tests {
             tasks::upsert_task_step_with_config(
                 &conn,
                 task.id,
-                "manual_3_step_1",
+                "conflict_3_step_1",
                 "script",
                 "Run lint",
                 tasks::STEP_STATUS_PENDING,
@@ -6994,12 +6546,12 @@ mod tests {
         assert_eq!(review_retry[0].step_key, "review_55_step_1");
         assert_eq!(review_retry[0].command, "pnpm test");
 
-        // Reconciled queued manual sub-workflow retry recovers preserved script command
-        let manual_retry =
-            reconstruct_retry_workflow_steps(&steps, Some("manual_3_step_1")).unwrap();
-        assert_eq!(manual_retry.len(), 1);
-        assert_eq!(manual_retry[0].step_key, "manual_3_step_1");
-        assert_eq!(manual_retry[0].command, "pnpm lint");
+        // Reconciled queued conflict sub-workflow retry recovers preserved script command
+        let conflict_retry =
+            reconstruct_retry_workflow_steps(&steps, Some("conflict_3_step_1")).unwrap();
+        assert_eq!(conflict_retry.len(), 1);
+        assert_eq!(conflict_retry[0].step_key, "conflict_3_step_1");
+        assert_eq!(conflict_retry[0].command, "pnpm lint");
 
         // Slack & issue_update sidekick retry preparation succeeds on reconciled steps
         let (slack_step, slack_parent, slack_cfg) =
@@ -7038,10 +6590,9 @@ mod tests {
     #[test]
     fn failure_sub_workflow_round_trips_config_and_renders_script_output() {
         let task = super::super::test_fixtures::make_test_task();
-        let sub_steps = vec![workflow_spec::WorkflowStepInput {
+        let sub_steps = vec![LegacyExecutionStepInput {
             step_type: "ai_agent".to_string(),
             label: Some("Diagnose & Fix".to_string()),
-            command: String::new(),
             config: Some(workflow_spec::AiAgentConfig {
                 agent: "claude".to_string(),
                 model: Some("sonnet".to_string()),
@@ -7051,17 +6602,7 @@ mod tests {
                 interactive: false,
                 prompt: "Issue {key}: {title}\nFailure:\n{script_output}".to_string(),
             }),
-            github_config: None,
-            commit_push_config: None,
-            create_pr_config: None,
-            update_pr_description_config: None,
-            js_script_config: None,
-            js_install_config: None,
-            makefile_config: None,
-            slack_notification: None,
-            issue_update: None,
-            retry_limit: None,
-            failure_sub_workflow: Vec::new(),
+            ..LegacyExecutionStepInput::default()
         }];
 
         // Script output containing `{key}` must NOT be expanded by task placeholder substitution.
@@ -7171,22 +6712,11 @@ mod tests {
             slack_notification: None,
             issue_update: None,
             retry_limit: 0,
-            failure_sub_workflow: vec![workflow_spec::WorkflowStepInput {
+            failure_sub_workflow: vec![LegacyExecutionStepInput {
                 step_type: "script".to_string(),
                 label: Some("Sub".to_string()),
                 command: format!("touch '{}'", sub_marker.display()),
-                config: None,
-                github_config: None,
-                commit_push_config: None,
-                create_pr_config: None,
-                update_pr_description_config: None,
-                js_script_config: None,
-                js_install_config: None,
-                makefile_config: None,
-                slack_notification: None,
-                issue_update: None,
-                retry_limit: None,
-                failure_sub_workflow: Vec::new(),
+                ..LegacyExecutionStepInput::default()
             }],
         }];
         let prep0 = prepare_workflow_steps(&zero_steps).unwrap();
@@ -7233,22 +6763,11 @@ mod tests {
                 slack_notification: None,
                 issue_update: None,
                 retry_limit: 2,
-                failure_sub_workflow: vec![workflow_spec::WorkflowStepInput {
+                failure_sub_workflow: vec![LegacyExecutionStepInput {
                     step_type: "script".to_string(),
                     label: Some("Attempt Fix".to_string()),
                     command: format!("echo sub >> '{}'", sub_count_file.display()),
-                    config: None,
-                    github_config: None,
-                    commit_push_config: None,
-                    create_pr_config: None,
-                    update_pr_description_config: None,
-                    js_script_config: None,
-                    js_install_config: None,
-                    makefile_config: None,
-                    slack_notification: None,
-                    issue_update: None,
-                    retry_limit: None,
-                    failure_sub_workflow: Vec::new(),
+                    ..LegacyExecutionStepInput::default()
                 }],
             },
             WorkflowExecutionStep {
@@ -7367,36 +6886,24 @@ mod tests {
             let task = seed_setup_test_task_with_path(&conn, work.to_str().unwrap());
             tasks::update_task_pr_url(&conn, task.id, "https://github.com/acme/web/pull/55")
                 .unwrap();
-            let pr_cfg = workflow_spec::CreatePullRequestStepConfig {
-                template_path: None,
-                custom_template: "Body".to_string(),
-                prompt: "Write PR".to_string(),
-                agent: "local".to_string(),
-                model: None,
-                effort: None,
-                base_branch: Some("main".to_string()),
-                draft: false,
-                review_sub_workflow: Vec::new(),
-                manual_sub_workflows: Vec::new(),
-                conflict_sub_workflow: vec![workflow_spec::WorkflowStepInput {
+            let pr_cfg = LegacyTaskPrStepConfig {
+                base: workflow_spec::CreatePullRequestStepConfig {
+                    template_path: None,
+                    custom_template: "Body".to_string(),
+                    prompt: "Write PR".to_string(),
+                    agent: "local".to_string(),
+                    model: None,
+                    effort: None,
+                    base_branch: Some("main".to_string()),
+                    draft: false,
+                },
+                conflict_sub_workflow: vec![LegacyExecutionStepInput {
                     step_type: "script".to_string(),
                     label: Some("Record Conflict Context".to_string()),
                     command: "printf '%s' '{conflict_context}' > conflict_ctx.txt".to_string(),
-                    config: None,
-                    github_config: None,
-                    commit_push_config: None,
-                    create_pr_config: None,
-                    update_pr_description_config: None,
-                    js_script_config: None,
-                    js_install_config: None,
-                    makefile_config: None,
-                    slack_notification: None,
-                    issue_update: None,
-                    retry_limit: None,
-                    failure_sub_workflow: Vec::new(),
+                    ..LegacyExecutionStepInput::default()
                 }],
-                merged_sub_workflow: Vec::new(),
-                action_failure_sub_workflow: None,
+                ..LegacyTaskPrStepConfig::default()
             };
             tasks::upsert_task_step_with_config(
                 &conn,
@@ -7484,10 +6991,9 @@ mod tests {
             9,
             &task,
             &conflict,
-            &[workflow_spec::WorkflowStepInput {
+            &[LegacyExecutionStepInput {
                 step_type: "ai_agent".to_string(),
                 label: Some("Resolve".to_string()),
-                command: String::new(),
                 config: Some(workflow_spec::AiAgentConfig {
                     agent: "claude".to_string(),
                     model: None,
@@ -7497,17 +7003,7 @@ mod tests {
                     interactive: false,
                     prompt: "Fix {key} conflicts:\n{conflict_context}".to_string(),
                 }),
-                github_config: None,
-                commit_push_config: None,
-                create_pr_config: None,
-                update_pr_description_config: None,
-                js_script_config: None,
-                js_install_config: None,
-                makefile_config: None,
-                slack_notification: None,
-                issue_update: None,
-                retry_limit: None,
-                failure_sub_workflow: Vec::new(),
+                ..LegacyExecutionStepInput::default()
             }],
         );
         assert_eq!(built.len(), 2);
@@ -7589,81 +7085,47 @@ mod tests {
                 },
             )
             .unwrap();
-            let pr_cfg = workflow_spec::CreatePullRequestStepConfig {
-                template_path: None,
-                custom_template: "PR template".to_string(),
-                prompt: "Create PR".to_string(),
-                agent: "local".to_string(),
-                model: None,
-                effort: None,
-                base_branch: Some("main".to_string()),
-                draft: false,
-                review_sub_workflow: Vec::new(),
-                manual_sub_workflows: Vec::new(),
-                conflict_sub_workflow: Vec::new(),
+            let pr_cfg = LegacyTaskPrStepConfig {
+                base: workflow_spec::CreatePullRequestStepConfig {
+                    template_path: None,
+                    custom_template: "PR template".to_string(),
+                    prompt: "Create PR".to_string(),
+                    agent: "local".to_string(),
+                    model: None,
+                    effort: None,
+                    base_branch: Some("main".to_string()),
+                    draft: false,
+                },
                 merged_sub_workflow: vec![
-                    workflow_spec::WorkflowStepInput {
+                    LegacyExecutionStepInput {
                         step_type: workflow_spec::STEP_TYPE_ISSUE_UPDATE.to_string(),
                         label: Some("Close Issue".to_string()),
-                        command: String::new(),
-                        config: None,
-                        github_config: None,
-                        commit_push_config: None,
-                        create_pr_config: None,
-                        update_pr_description_config: None,
-                        js_script_config: None,
-                        js_install_config: None,
-                        makefile_config: None,
-                        slack_notification: None,
                         issue_update: Some(workflow_spec::IssueUpdateConfig {
                             status: "Done".to_string(),
                             assign_to_me: false,
                             skip_if_failed: false,
                             status_condition: String::new(),
                         }),
-                        retry_limit: None,
-                        failure_sub_workflow: Vec::new(),
+                        ..LegacyExecutionStepInput::default()
                     },
-                    workflow_spec::WorkflowStepInput {
+                    LegacyExecutionStepInput {
                         step_type: workflow_spec::STEP_TYPE_SLACK_NOTIFICATION.to_string(),
                         label: Some("Announce Merge".to_string()),
-                        command: String::new(),
-                        config: None,
-                        github_config: None,
-                        commit_push_config: None,
-                        create_pr_config: None,
-                        update_pr_description_config: None,
-                        js_script_config: None,
-                        js_install_config: None,
-                        makefile_config: None,
                         slack_notification: Some(workflow_spec::SlackNotificationConfig {
                             channel_id: "C-MERGED".to_string(),
                             message_template: "Merged #{pr_number}: {pr_title} ({pr_url})"
                                 .to_string(),
                         }),
-                        issue_update: None,
-                        retry_limit: None,
-                        failure_sub_workflow: Vec::new(),
+                        ..LegacyExecutionStepInput::default()
                     },
-                    workflow_spec::WorkflowStepInput {
+                    LegacyExecutionStepInput {
                         step_type: "script".to_string(),
                         label: Some("Record Merge".to_string()),
                         command: "printf '%s' '{pr_url}' > merged_url.txt".to_string(),
-                        config: None,
-                        github_config: None,
-                        commit_push_config: None,
-                        create_pr_config: None,
-                        update_pr_description_config: None,
-                        js_script_config: None,
-                        js_install_config: None,
-                        makefile_config: None,
-                        slack_notification: None,
-                        issue_update: None,
-                        retry_limit: None,
-                        failure_sub_workflow: Vec::new(),
+                        ..LegacyExecutionStepInput::default()
                     },
                 ],
-                action_failure_sub_workflow: None,
+                ..LegacyTaskPrStepConfig::default()
             };
             tasks::upsert_task_step_with_config(
                 &conn,
@@ -7767,20 +7229,18 @@ mod tests {
         h.runner.save_blackboard(task_id, &initial_bb).unwrap();
 
         // When no review_sub_workflow is configured, event is skipped and blackboard is untouched.
-        let pr_cfg_no_review = workflow_spec::CreatePullRequestStepConfig {
-            template_path: None,
-            custom_template: "Body".to_string(),
-            prompt: "Write PR".to_string(),
-            agent: "local".to_string(),
-            model: None,
-            effort: None,
-            base_branch: Some("main".to_string()),
-            draft: false,
-            review_sub_workflow: Vec::new(),
-            manual_sub_workflows: Vec::new(),
-            conflict_sub_workflow: Vec::new(),
-            merged_sub_workflow: Vec::new(),
-            action_failure_sub_workflow: None,
+        let pr_cfg_no_review = LegacyTaskPrStepConfig {
+            base: workflow_spec::CreatePullRequestStepConfig {
+                template_path: None,
+                custom_template: "Body".to_string(),
+                prompt: "Write PR".to_string(),
+                agent: "local".to_string(),
+                model: None,
+                effort: None,
+                base_branch: Some("main".to_string()),
+                draft: false,
+            },
+            ..LegacyTaskPrStepConfig::default()
         };
         {
             let conn = h.conn.lock().unwrap();
@@ -7831,22 +7291,11 @@ mod tests {
 
         // Configure a review_sub_workflow step and trigger two distinct reviews + one duplicate.
         let mut pr_cfg = pr_cfg_no_review;
-        pr_cfg.review_sub_workflow = vec![workflow_spec::WorkflowStepInput {
+        pr_cfg.review_sub_workflow = vec![LegacyExecutionStepInput {
             step_type: "script".to_string(),
             label: Some("Echo".to_string()),
             command: "true".to_string(),
-            config: None,
-            github_config: None,
-            commit_push_config: None,
-            create_pr_config: None,
-            update_pr_description_config: None,
-            js_script_config: None,
-            js_install_config: None,
-            makefile_config: None,
-            slack_notification: None,
-            issue_update: None,
-            retry_limit: None,
-            failure_sub_workflow: Vec::new(),
+            ..LegacyExecutionStepInput::default()
         }];
         {
             let conn = h.conn.lock().unwrap();
@@ -7988,36 +7437,24 @@ mod tests {
         let task_id = {
             let conn = h.conn.lock().unwrap();
             let task = seed_setup_test_task_with_path(&conn, wt_str);
-            let pr_cfg = workflow_spec::CreatePullRequestStepConfig {
-                template_path: None,
-                custom_template: "Body".to_string(),
-                prompt: "Write PR".to_string(),
-                agent: "local".to_string(),
-                model: None,
-                effort: None,
-                base_branch: Some("main".to_string()),
-                draft: false,
-                review_sub_workflow: Vec::new(),
-                manual_sub_workflows: Vec::new(),
-                conflict_sub_workflow: vec![workflow_spec::WorkflowStepInput {
+            let pr_cfg = LegacyTaskPrStepConfig {
+                base: workflow_spec::CreatePullRequestStepConfig {
+                    template_path: None,
+                    custom_template: "Body".to_string(),
+                    prompt: "Write PR".to_string(),
+                    agent: "local".to_string(),
+                    model: None,
+                    effort: None,
+                    base_branch: Some("main".to_string()),
+                    draft: false,
+                },
+                conflict_sub_workflow: vec![LegacyExecutionStepInput {
                     step_type: "script".to_string(),
                     label: Some("Resolve".to_string()),
                     command: "true".to_string(),
-                    config: None,
-                    github_config: None,
-                    commit_push_config: None,
-                    create_pr_config: None,
-                    update_pr_description_config: None,
-                    js_script_config: None,
-                    js_install_config: None,
-                    makefile_config: None,
-                    slack_notification: None,
-                    issue_update: None,
-                    retry_limit: None,
-                    failure_sub_workflow: Vec::new(),
+                    ..LegacyExecutionStepInput::default()
                 }],
-                merged_sub_workflow: Vec::new(),
-                action_failure_sub_workflow: None,
+                ..LegacyTaskPrStepConfig::default()
             };
             tasks::upsert_task_step_with_config(
                 &conn,
@@ -8134,36 +7571,24 @@ mod tests {
         let task_id = {
             let conn = h.conn.lock().unwrap();
             let task = seed_setup_test_task_with_path(&conn, wt_str);
-            let pr_cfg = workflow_spec::CreatePullRequestStepConfig {
-                template_path: None,
-                custom_template: "PR template".to_string(),
-                prompt: "Create PR".to_string(),
-                agent: "local".to_string(),
-                model: None,
-                effort: None,
-                base_branch: Some("main".to_string()),
-                draft: false,
-                review_sub_workflow: Vec::new(),
-                manual_sub_workflows: Vec::new(),
-                conflict_sub_workflow: Vec::new(),
-                merged_sub_workflow: vec![workflow_spec::WorkflowStepInput {
+            let pr_cfg = LegacyTaskPrStepConfig {
+                base: workflow_spec::CreatePullRequestStepConfig {
+                    template_path: None,
+                    custom_template: "PR template".to_string(),
+                    prompt: "Create PR".to_string(),
+                    agent: "local".to_string(),
+                    model: None,
+                    effort: None,
+                    base_branch: Some("main".to_string()),
+                    draft: false,
+                },
+                merged_sub_workflow: vec![LegacyExecutionStepInput {
                     step_type: "script".to_string(),
                     label: Some("Cleanup".to_string()),
                     command: "true".to_string(),
-                    config: None,
-                    github_config: None,
-                    commit_push_config: None,
-                    create_pr_config: None,
-                    update_pr_description_config: None,
-                    js_script_config: None,
-                    js_install_config: None,
-                    makefile_config: None,
-                    slack_notification: None,
-                    issue_update: None,
-                    retry_limit: None,
-                    failure_sub_workflow: Vec::new(),
+                    ..LegacyExecutionStepInput::default()
                 }],
-                action_failure_sub_workflow: None,
+                ..LegacyTaskPrStepConfig::default()
             };
             tasks::upsert_task_step_with_config(
                 &conn,
@@ -8272,124 +7697,15 @@ mod tests {
     }
 
     #[test]
-    fn manual_and_failure_events_record_on_blackboard_and_resolve_unnumbered_placeholders() {
+    fn failure_events_record_on_blackboard_and_resolve_unnumbered_placeholders() {
         let dir = crate::test_support::tempdir().unwrap();
         let wt_str = dir.path().to_str().unwrap();
         let h = build_test_runner_harness();
         let task_id = {
             let conn = h.conn.lock().unwrap();
             let task = seed_setup_test_task_with_path(&conn, wt_str);
-            let pr_cfg = workflow_spec::CreatePullRequestStepConfig {
-                template_path: None,
-                custom_template: "PR template".to_string(),
-                prompt: "Create PR".to_string(),
-                agent: "local".to_string(),
-                model: None,
-                effort: None,
-                base_branch: Some("main".to_string()),
-                draft: false,
-                review_sub_workflow: Vec::new(),
-                manual_sub_workflows: vec![workflow_spec::ManualSubWorkflowConfig {
-                    id: "fix_lint".to_string(),
-                    name: "Fix Lint".to_string(),
-                    steps: vec![workflow_spec::WorkflowStepInput {
-                        step_type: "script".to_string(),
-                        label: Some("Run Fix".to_string()),
-                        command: "true".to_string(),
-                        config: None,
-                        github_config: None,
-                        commit_push_config: None,
-                        create_pr_config: None,
-                        update_pr_description_config: None,
-                        js_script_config: None,
-                        js_install_config: None,
-                        makefile_config: None,
-                        slack_notification: None,
-                        issue_update: None,
-                        retry_limit: None,
-                        failure_sub_workflow: Vec::new(),
-                    }],
-                }],
-                conflict_sub_workflow: Vec::new(),
-                merged_sub_workflow: Vec::new(),
-                action_failure_sub_workflow: None,
-            };
-            tasks::upsert_task_step_with_config(
-                &conn,
-                task.id,
-                "workflow_step_1",
-                "create_pull_request",
-                "Create PR",
-                "completed",
-                None,
-                "",
-                Some(&serde_json::to_string(&pr_cfg).unwrap()),
-                true,
-                true,
-            )
-            .unwrap();
             task.id
         };
-
-        let mut initial_bb = h.runner.load_or_init_blackboard(task_id, wt_str).unwrap();
-        initial_bb
-            .record_step_output("Create PR", "https://github.com/acme/web/pull/200")
-            .unwrap();
-        h.runner.save_blackboard(task_id, &initial_bb).unwrap();
-
-        h.runner
-            .start_manual_sub_workflow(
-                task_id,
-                "workflow_step_1".to_string(),
-                "fix_lint".to_string(),
-                "  Fix clippy warnings in engine.rs  ".to_string(),
-            )
-            .unwrap();
-        h.runner
-            .start_manual_sub_workflow(
-                task_id,
-                "workflow_step_1".to_string(),
-                "fix_lint".to_string(),
-                "Second manual request".to_string(),
-            )
-            .unwrap();
-
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while Instant::now() < deadline {
-            let conn = h.conn.lock().unwrap();
-            let s2 = tasks::get_task_step(&conn, task_id, "manual_2_step_1").unwrap();
-            if s2.as_ref().is_some_and(|s| s.status == "completed") {
-                break;
-            }
-            drop(conn);
-            std::thread::sleep(Duration::from_millis(10));
-        }
-
-        let bb_manual = h.runner.load_or_init_blackboard(task_id, wt_str).unwrap();
-        assert_eq!(
-            bb_manual.steps["manual_event_1"].resolve_field("prompt"),
-            Some("Fix clippy warnings in engine.rs")
-        );
-        assert_eq!(
-            bb_manual.steps["manual_event_2"].resolve_field("prompt"),
-            Some("Second manual request")
-        );
-
-        let manual_scope_1 =
-            h.runner
-                .resolve_step_blackboard_scope(task_id, "manual_1_step_1", &bb_manual);
-        assert_eq!(
-            manual_scope_1,
-            BlackboardScope::sub_workflow(["create_pr_1", "manual_event_1"])
-        );
-        assert_eq!(
-            render_blackboard_placeholders(
-                "{steps.manual_event.prompt}|{steps.manual_event_1.prompt}|{steps.manual_event_2.prompt}",
-                &bb_manual,
-                &manual_scope_1,
-            ),
-            "Fix clippy warnings in engine.rs|Fix clippy warnings in engine.rs|{steps.manual_event_2.prompt}"
-        );
 
         // Failure sub-workflow records complete failure log under failure_event_<n>.
         let marker = dir.path().join("fail_once");
@@ -8415,22 +7731,11 @@ mod tests {
             slack_notification: None,
             issue_update: None,
             retry_limit: 2,
-            failure_sub_workflow: vec![workflow_spec::WorkflowStepInput {
+            failure_sub_workflow: vec![LegacyExecutionStepInput {
                 step_type: "script".to_string(),
                 label: Some("Repair".to_string()),
                 command: "true".to_string(),
-                config: None,
-                github_config: None,
-                commit_push_config: None,
-                create_pr_config: None,
-                update_pr_description_config: None,
-                js_script_config: None,
-                js_install_config: None,
-                makefile_config: None,
-                slack_notification: None,
-                issue_update: None,
-                retry_limit: None,
-                failure_sub_workflow: Vec::new(),
+                ..LegacyExecutionStepInput::default()
             }],
         }];
         let prepared = prepare_workflow_steps(&fail_steps).unwrap();
@@ -8622,41 +7927,29 @@ mod tests {
         let task_id = {
             let conn = h.conn.lock().unwrap();
             let task = seed_setup_test_task_with_path(&conn, wt_str);
-            let pr_cfg = workflow_spec::CreatePullRequestStepConfig {
-                template_path: None,
-                custom_template: "Body".to_string(),
-                prompt: "Write PR".to_string(),
-                agent: "local".to_string(),
-                model: None,
-                effort: None,
-                base_branch: Some("main".to_string()),
-                draft: false,
-                review_sub_workflow: Vec::new(),
-                manual_sub_workflows: Vec::new(),
-                conflict_sub_workflow: Vec::new(),
-                merged_sub_workflow: Vec::new(),
-                action_failure_sub_workflow: Some(workflow_spec::ActionFailureSubWorkflowConfig {
+            let pr_cfg = LegacyTaskPrStepConfig {
+                base: workflow_spec::CreatePullRequestStepConfig {
+                    template_path: None,
+                    custom_template: "Body".to_string(),
+                    prompt: "Write PR".to_string(),
+                    agent: "local".to_string(),
+                    model: None,
+                    effort: None,
+                    base_branch: Some("main".to_string()),
+                    draft: false,
+                },
+                action_failure_sub_workflow: Some(LegacyActionFailureSubWorkflowConfig {
                     watched_workflows: vec![".github/workflows/ci.yml".to_string()],
                     auto_retry: false,
-                    steps: vec![workflow_spec::WorkflowStepInput {
+                    steps: vec![LegacyExecutionStepInput {
                         step_type: "script".to_string(),
                         label: Some("Record Failure".to_string()),
                         command: "printf '%s|%s|%s' '{workflow}' '{status}' '{step}' > af.txt"
                             .to_string(),
-                        config: None,
-                        github_config: None,
-                        commit_push_config: None,
-                        create_pr_config: None,
-                        update_pr_description_config: None,
-                        js_script_config: None,
-                        js_install_config: None,
-                        makefile_config: None,
-                        slack_notification: None,
-                        issue_update: None,
-                        retry_limit: None,
-                        failure_sub_workflow: Vec::new(),
+                        ..LegacyExecutionStepInput::default()
                     }],
                 }),
+                ..LegacyTaskPrStepConfig::default()
             };
             tasks::upsert_task_step_with_config(
                 &conn,

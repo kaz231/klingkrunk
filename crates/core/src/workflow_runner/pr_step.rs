@@ -830,11 +830,6 @@ mod tests {
             effort: None,
             base_branch: Some("main".to_string()),
             draft: false,
-            review_sub_workflow: Vec::new(),
-            manual_sub_workflows: Vec::new(),
-            conflict_sub_workflow: Vec::new(),
-            merged_sub_workflow: Vec::new(),
-            action_failure_sub_workflow: None,
         };
         let item = WorkflowExecutionStep {
             step_key: "workflow_step_1".to_string(),
@@ -946,11 +941,6 @@ mod tests {
             effort: None,
             base_branch: Some("main".to_string()),
             draft: false,
-            review_sub_workflow: Vec::new(),
-            manual_sub_workflows: Vec::new(),
-            conflict_sub_workflow: Vec::new(),
-            merged_sub_workflow: Vec::new(),
-            action_failure_sub_workflow: None,
         };
         let item = WorkflowExecutionStep {
             step_key: "workflow_step_1".to_string(),
@@ -1058,11 +1048,6 @@ mod tests {
             effort: None,
             base_branch: Some("main".to_string()),
             draft: false,
-            review_sub_workflow: Vec::new(),
-            manual_sub_workflows: Vec::new(),
-            conflict_sub_workflow: Vec::new(),
-            merged_sub_workflow: Vec::new(),
-            action_failure_sub_workflow: None,
         };
         let item = WorkflowExecutionStep {
             step_key: "workflow_step_1".to_string(),
@@ -1987,23 +1972,9 @@ printf '%s\n' '{{"type":"turn.completed"}}'
                 true,
                 "{key}",
                 None,
-                &[workflow_spec::WorkflowStepInput {
-                    step_type: "script".into(),
-                    label: Some("Run".into()),
-                    command: "echo ok".into(),
-                    config: None,
-                    github_config: None,
-                    commit_push_config: None,
-                    create_pr_config: None,
-                    update_pr_description_config: None,
-                    js_script_config: None,
-                    js_install_config: None,
-                    makefile_config: None,
-                    slack_notification: None,
-                    issue_update: None,
-                    retry_limit: None,
-                    failure_sub_workflow: Vec::new(),
-                }],
+                &workflow_spec::WorkflowGraphInput::from_linear_nodes(vec![
+                    workflow_spec::WorkflowNodeInput::script("run", Some("Run"), "echo ok"),
+                ]),
             )
             .unwrap();
             let task_a = seed_setup_test_task_with_path(&conn, work.to_str().unwrap());

@@ -1617,7 +1617,7 @@ mod tests {
     use crate::db::init_schema;
     use crate::domains::projects::add_project;
     use crate::domains::tasks::{NewTask, archive_task, create_task, get_task};
-    use crate::domains::workflows::{WorkflowStepInput, create_workflow};
+    use crate::domains::workflows::{WorkflowGraphInput, WorkflowNodeInput, create_workflow};
     use std::fs;
 
     fn seed_project_and_workflow(conn: &Connection) -> (i64, i64) {
@@ -1632,23 +1632,11 @@ mod tests {
             true,
             "{key}",
             None,
-            &[WorkflowStepInput {
-                step_type: "script".to_string(),
-                label: Some("Run".to_string()),
-                command: "echo ok".to_string(),
-                config: None,
-                github_config: None,
-                commit_push_config: None,
-                create_pr_config: None,
-                update_pr_description_config: None,
-                js_script_config: None,
-                js_install_config: None,
-                makefile_config: None,
-                slack_notification: None,
-                issue_update: None,
-                retry_limit: None,
-                failure_sub_workflow: Vec::new(),
-            }],
+            &WorkflowGraphInput::from_linear_nodes(vec![WorkflowNodeInput::script(
+                "run",
+                Some("Run"),
+                "echo ok",
+            )]),
         )
         .unwrap();
         (proj.id, wf.id)

@@ -614,11 +614,6 @@ mod tests {
                 effort: None,
                 base_branch: Some("develop".to_string()),
                 draft: true,
-                review_sub_workflow: Vec::new(),
-                manual_sub_workflows: Vec::new(),
-                conflict_sub_workflow: Vec::new(),
-                merged_sub_workflow: Vec::new(),
-                action_failure_sub_workflow: None,
             }),
             "Create PR (Draft -> develop, Antigravity)"
         );
@@ -654,11 +649,6 @@ mod tests {
                 effort: None,
                 base_branch: None,
                 draft: false,
-                review_sub_workflow: Vec::new(),
-                manual_sub_workflows: Vec::new(),
-                conflict_sub_workflow: Vec::new(),
-                merged_sub_workflow: Vec::new(),
-                action_failure_sub_workflow: None,
             }),
             "Create PR (Open -> main, Codex)"
         );
@@ -744,11 +734,6 @@ mod tests {
                 effort: None,
                 base_branch: None,
                 draft: true,
-                review_sub_workflow: Vec::new(),
-                manual_sub_workflows: Vec::new(),
-                conflict_sub_workflow: Vec::new(),
-                merged_sub_workflow: Vec::new(),
-                action_failure_sub_workflow: None,
             }),
             "Create PR (Draft -> main, Local LLM)"
         );
@@ -762,11 +747,6 @@ mod tests {
                 effort: None,
                 base_branch: Some(" develop ".to_string()),
                 draft: false,
-                review_sub_workflow: Vec::new(),
-                manual_sub_workflows: Vec::new(),
-                conflict_sub_workflow: Vec::new(),
-                merged_sub_workflow: Vec::new(),
-                action_failure_sub_workflow: None,
             }),
             "Create PR (Open -> develop, Claude Code)"
         );

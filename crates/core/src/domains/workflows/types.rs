@@ -1,5 +1,8 @@
 use serde::{Deserialize, Serialize};
+use std::fmt;
 
+pub const NODE_TYPE_START: &str = "start";
+pub const NODE_TYPE_END: &str = "end";
 pub const STEP_TYPE_SCRIPT: &str = "script";
 pub const STEP_TYPE_AI_AGENT: &str = "ai_agent";
 pub const STEP_TYPE_GITHUB_MCP: &str = "github_mcp";
@@ -12,16 +15,11 @@ pub const STEP_TYPE_ISSUE_UPDATE: &str = "issue_update";
 pub const STEP_TYPE_SLACK_NOTIFICATION: &str = "slack_notification";
 pub const STEP_TYPE_UPDATE_PR_DESCRIPTION: &str = "update_pr_description";
 pub const STEP_TYPE_PR_REVIEW: &str = "pr_review";
-pub const STEP_TYPE_PR_MANUAL: &str = "pr_manual";
 pub const STEP_TYPE_PR_CONFLICT: &str = "pr_conflict";
 pub const STEP_TYPE_PR_MERGED: &str = "pr_merged";
 pub const STEP_TYPE_PR_ACTION_FAILURE: &str = "pr_action_failure";
-pub const STEP_TYPE_MANUAL_SUB_WORKFLOW: &str = "manual_sub_workflow";
 pub const STEP_TYPE_FAILURE_SUB_WORKFLOW: &str = "failure_sub_workflow";
 pub const DEFAULT_SCRIPT_RETRY_LIMIT: u32 = 3;
-pub const STEP_TYPE_CONFLICT_SUB_WORKFLOW: &str = "conflict_sub_workflow";
-pub const STEP_TYPE_MERGED_SUB_WORKFLOW: &str = "merged_sub_workflow";
-pub const STEP_TYPE_ACTION_FAILURE_SUB_WORKFLOW: &str = "action_failure_sub_workflow";
 pub const STEP_TYPE_MERGEABILITY_CHECK: &str = "mergeability_check";
 pub const REVIEW_TYPE_COMMENTS: &str = "comments";
 pub const REVIEW_TYPE_REQUEST_CHANGES: &str = "request_changes";
@@ -47,6 +45,227 @@ pub fn format_review_type_label(review_type: &str) -> &'static str {
         "comments"
     }
 }
+
+/// Typed transition event emitted by a workflow graph node on completion or outcome.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkflowNodeEvent {
+    Completed,
+    Failed,
+    CodeModified,
+    NotModified,
+    CodeReviewAssigned,
+    Merged,
+    PrConflict,
+    PrActionFailed,
+}
+
+impl WorkflowNodeEvent {
+    pub const ALL: &'static [Self] = &[
+        Self::Completed,
+        Self::Failed,
+        Self::CodeModified,
+        Self::NotModified,
+        Self::CodeReviewAssigned,
+        Self::Merged,
+        Self::PrConflict,
+        Self::PrActionFailed,
+    ];
+
+    /// Returns the canonical snake_case event identifier.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Completed => "completed",
+            Self::Failed => "failed",
+            Self::CodeModified => "code_modified",
+            Self::NotModified => "not_modified",
+            Self::CodeReviewAssigned => "code_review_assigned",
+            Self::Merged => "merged",
+            Self::PrConflict => "pr_conflict",
+            Self::PrActionFailed => "pr_action_failed",
+        }
+    }
+
+    /// Parses a snake_case event string into a [`WorkflowNodeEvent`].
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        match raw.trim() {
+            "completed" => Ok(Self::Completed),
+            "failed" => Ok(Self::Failed),
+            "code_modified" => Ok(Self::CodeModified),
+            "not_modified" => Ok(Self::NotModified),
+            "code_review_assigned" => Ok(Self::CodeReviewAssigned),
+            "merged" => Ok(Self::Merged),
+            "pr_conflict" => Ok(Self::PrConflict),
+            "pr_action_failed" => Ok(Self::PrActionFailed),
+            other => Err(format!("Unsupported workflow node event: {other}")),
+        }
+    }
+}
+
+impl fmt::Display for WorkflowNodeEvent {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl TryFrom<&str> for WorkflowNodeEvent {
+    type Error = String;
+
+    fn try_from(value: &str) -> Result<Self, Self::Error> {
+        Self::parse(value)
+    }
+}
+
+/// Supported node kinds in a unified workflow graph.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkflowNodeType {
+    Start,
+    End,
+    Script,
+    AiAgent,
+    GithubMcp,
+    CommitPush,
+    CreatePullRequest,
+    UpdatePrDescription,
+    JsScript,
+    JsInstall,
+    Makefile,
+    IssueUpdate,
+    SlackNotification,
+}
+
+const START_ALLOWED_EVENTS: &[WorkflowNodeEvent] = &[WorkflowNodeEvent::Completed];
+const END_ALLOWED_EVENTS: &[WorkflowNodeEvent] = &[];
+const STANDARD_STEP_ALLOWED_EVENTS: &[WorkflowNodeEvent] =
+    &[WorkflowNodeEvent::Completed, WorkflowNodeEvent::Failed];
+const AI_AGENT_ALLOWED_EVENTS: &[WorkflowNodeEvent] = &[
+    WorkflowNodeEvent::Completed,
+    WorkflowNodeEvent::Failed,
+    WorkflowNodeEvent::CodeModified,
+    WorkflowNodeEvent::NotModified,
+];
+const CREATE_PR_ALLOWED_EVENTS: &[WorkflowNodeEvent] = &[
+    WorkflowNodeEvent::Completed,
+    WorkflowNodeEvent::Failed,
+    WorkflowNodeEvent::CodeReviewAssigned,
+    WorkflowNodeEvent::Merged,
+    WorkflowNodeEvent::PrConflict,
+    WorkflowNodeEvent::PrActionFailed,
+];
+
+impl WorkflowNodeType {
+    pub const ALL: &'static [Self] = &[
+        Self::Start,
+        Self::End,
+        Self::Script,
+        Self::AiAgent,
+        Self::GithubMcp,
+        Self::CommitPush,
+        Self::CreatePullRequest,
+        Self::UpdatePrDescription,
+        Self::JsScript,
+        Self::JsInstall,
+        Self::Makefile,
+        Self::IssueUpdate,
+        Self::SlackNotification,
+    ];
+
+    /// Returns the canonical snake_case node type identifier.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Start => NODE_TYPE_START,
+            Self::End => NODE_TYPE_END,
+            Self::Script => STEP_TYPE_SCRIPT,
+            Self::AiAgent => STEP_TYPE_AI_AGENT,
+            Self::GithubMcp => STEP_TYPE_GITHUB_MCP,
+            Self::CommitPush => STEP_TYPE_COMMIT_PUSH,
+            Self::CreatePullRequest => STEP_TYPE_CREATE_PULL_REQUEST,
+            Self::UpdatePrDescription => STEP_TYPE_UPDATE_PR_DESCRIPTION,
+            Self::JsScript => STEP_TYPE_JS_SCRIPT,
+            Self::JsInstall => STEP_TYPE_JS_INSTALL,
+            Self::Makefile => STEP_TYPE_MAKEFILE,
+            Self::IssueUpdate => STEP_TYPE_ISSUE_UPDATE,
+            Self::SlackNotification => STEP_TYPE_SLACK_NOTIFICATION,
+        }
+    }
+
+    /// Parses a snake_case node type string into a [`WorkflowNodeType`].
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        match raw.trim() {
+            NODE_TYPE_START => Ok(Self::Start),
+            NODE_TYPE_END => Ok(Self::End),
+            STEP_TYPE_SCRIPT => Ok(Self::Script),
+            STEP_TYPE_AI_AGENT => Ok(Self::AiAgent),
+            STEP_TYPE_GITHUB_MCP => Ok(Self::GithubMcp),
+            STEP_TYPE_COMMIT_PUSH => Ok(Self::CommitPush),
+            STEP_TYPE_CREATE_PULL_REQUEST => Ok(Self::CreatePullRequest),
+            STEP_TYPE_UPDATE_PR_DESCRIPTION => Ok(Self::UpdatePrDescription),
+            STEP_TYPE_JS_SCRIPT => Ok(Self::JsScript),
+            STEP_TYPE_JS_INSTALL => Ok(Self::JsInstall),
+            STEP_TYPE_MAKEFILE => Ok(Self::Makefile),
+            STEP_TYPE_ISSUE_UPDATE => Ok(Self::IssueUpdate),
+            STEP_TYPE_SLACK_NOTIFICATION => Ok(Self::SlackNotification),
+            other => Err(format!("Unsupported workflow node type: {other}")),
+        }
+    }
+
+    pub const fn is_start(self) -> bool {
+        matches!(self, Self::Start)
+    }
+
+    pub const fn is_end(self) -> bool {
+        matches!(self, Self::End)
+    }
+
+    pub const fn is_script(self) -> bool {
+        matches!(self, Self::Script | Self::JsScript | Self::Makefile)
+    }
+
+    /// Returns the outgoing edge events permitted for this node type.
+    pub const fn allowed_outgoing_events(self) -> &'static [WorkflowNodeEvent] {
+        match self {
+            Self::Start => START_ALLOWED_EVENTS,
+            Self::End => END_ALLOWED_EVENTS,
+            Self::AiAgent => AI_AGENT_ALLOWED_EVENTS,
+            Self::CreatePullRequest => CREATE_PR_ALLOWED_EVENTS,
+            Self::Script
+            | Self::GithubMcp
+            | Self::CommitPush
+            | Self::UpdatePrDescription
+            | Self::JsScript
+            | Self::JsInstall
+            | Self::Makefile
+            | Self::IssueUpdate
+            | Self::SlackNotification => STANDARD_STEP_ALLOWED_EVENTS,
+        }
+    }
+
+    /// Returns whether `event` is a valid outgoing transition event from this node type.
+    pub fn supports_event(self, event: WorkflowNodeEvent) -> bool {
+        self.allowed_outgoing_events().contains(&event)
+    }
+}
+
+impl fmt::Display for WorkflowNodeType {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl TryFrom<&str> for WorkflowNodeType {
+    type Error = String;
+
+    fn try_from(value: &str) -> Result<Self, Self::Error> {
+        Self::parse(value)
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct StartNodeConfig {}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct EndNodeConfig {}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct PrReviewComment {
@@ -81,19 +300,6 @@ pub struct PrReviewStepConfig {
     pub submitted_at: Option<String>,
     #[serde(default)]
     pub html_url: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct PrManualStepConfig {
-    pub parent_step_key: String,
-    pub manual_run_id: i64,
-    #[serde(default)]
-    pub sub_workflow_id: String,
-    #[serde(default)]
-    pub sub_workflow_name: String,
-    pub prompt: String,
-    #[serde(default)]
-    pub triggered_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -169,16 +375,6 @@ pub struct PrActionFailureStepConfig {
     pub completed_at: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
-pub struct ActionFailureSubWorkflowConfig {
-    #[serde(default)]
-    pub watched_workflows: Vec<String>,
-    #[serde(default)]
-    pub auto_retry: bool,
-    #[serde(default)]
-    pub steps: Vec<WorkflowStepInput>,
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct MergeabilityCheckStepConfig {
     #[serde(default)]
@@ -187,16 +383,6 @@ pub struct MergeabilityCheckStepConfig {
     pub head_branch: String,
     #[serde(default)]
     pub pr_url: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct ManualSubWorkflowConfig {
-    #[serde(default)]
-    pub id: String,
-    #[serde(default)]
-    pub name: String,
-    #[serde(default)]
-    pub steps: Vec<WorkflowStepInput>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -211,7 +397,7 @@ pub struct AiAgentConfig {
     pub prompt: String,
 }
 
-fn default_step_type() -> String {
+fn default_node_type() -> String {
     STEP_TYPE_SCRIPT.to_string()
 }
 
@@ -279,16 +465,6 @@ pub struct CreatePullRequestStepConfig {
     pub base_branch: Option<String>,
     #[serde(default)]
     pub draft: bool,
-    #[serde(default)]
-    pub review_sub_workflow: Vec<WorkflowStepInput>,
-    #[serde(default)]
-    pub manual_sub_workflows: Vec<ManualSubWorkflowConfig>,
-    #[serde(default)]
-    pub conflict_sub_workflow: Vec<WorkflowStepInput>,
-    #[serde(default)]
-    pub merged_sub_workflow: Vec<WorkflowStepInput>,
-    #[serde(default)]
-    pub action_failure_sub_workflow: Option<ActionFailureSubWorkflowConfig>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -389,13 +565,22 @@ pub struct SlackNotificationTaskConfig {
     pub workspace_name: Option<String>,
 }
 
+/// Input representation of a node in a workflow graph.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct WorkflowStepInput {
-    #[serde(default = "default_step_type")]
-    pub step_type: String,
+pub struct WorkflowNodeInput {
+    pub node_key: String,
+    #[serde(default = "default_node_type")]
+    pub node_type: String,
+    #[serde(default)]
     pub label: Option<String>,
     #[serde(default)]
     pub command: String,
+    #[serde(default)]
+    pub loop_group_key: Option<String>,
+    #[serde(default)]
+    pub start_config: Option<StartNodeConfig>,
+    #[serde(default)]
+    pub end_config: Option<EndNodeConfig>,
     #[serde(default)]
     pub config: Option<AiAgentConfig>,
     #[serde(default)]
@@ -418,18 +603,83 @@ pub struct WorkflowStepInput {
     pub issue_update: Option<IssueUpdateConfig>,
     #[serde(default)]
     pub retry_limit: Option<serde_json::Value>,
-    #[serde(default)]
-    pub failure_sub_workflow: Vec<WorkflowStepInput>,
 }
 
+impl Default for WorkflowNodeInput {
+    fn default() -> Self {
+        Self {
+            node_key: String::new(),
+            node_type: default_node_type(),
+            label: None,
+            command: String::new(),
+            loop_group_key: None,
+            start_config: None,
+            end_config: None,
+            config: None,
+            github_config: None,
+            commit_push_config: None,
+            create_pr_config: None,
+            update_pr_description_config: None,
+            js_script_config: None,
+            js_install_config: None,
+            makefile_config: None,
+            slack_notification: None,
+            issue_update: None,
+            retry_limit: None,
+        }
+    }
+}
+
+impl WorkflowNodeInput {
+    /// Builds a `start` node input with the given `node_key`.
+    pub fn start(node_key: impl Into<String>) -> Self {
+        Self {
+            node_key: node_key.into(),
+            node_type: NODE_TYPE_START.to_string(),
+            start_config: Some(StartNodeConfig {}),
+            ..Self::default()
+        }
+    }
+
+    /// Builds an `end` node input with the given `node_key` and optional `label`.
+    pub fn end(node_key: impl Into<String>, label: Option<&str>) -> Self {
+        Self {
+            node_key: node_key.into(),
+            node_type: NODE_TYPE_END.to_string(),
+            label: label.map(ToString::to_string),
+            end_config: Some(EndNodeConfig {}),
+            ..Self::default()
+        }
+    }
+
+    /// Builds a `script` node input with the given key, optional label, and shell command.
+    pub fn script(
+        node_key: impl Into<String>,
+        label: Option<&str>,
+        command: impl Into<String>,
+    ) -> Self {
+        Self {
+            node_key: node_key.into(),
+            node_type: STEP_TYPE_SCRIPT.to_string(),
+            label: label.map(ToString::to_string),
+            command: command.into(),
+            ..Self::default()
+        }
+    }
+}
+
+/// Persisted node in a workflow graph.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct WorkflowStep {
+pub struct WorkflowNode {
     pub id: i64,
     pub workflow_id: i64,
-    pub step_order: i32,
-    pub step_type: String,
+    pub node_key: String,
+    pub node_type: WorkflowNodeType,
     pub label: Option<String>,
     pub command: String,
+    pub loop_group_key: Option<String>,
+    pub start_config: Option<StartNodeConfig>,
+    pub end_config: Option<EndNodeConfig>,
     pub config: Option<AiAgentConfig>,
     pub github_config: Option<GithubMcpStepConfig>,
     pub commit_push_config: Option<CommitPushStepConfig>,
@@ -441,7 +691,118 @@ pub struct WorkflowStep {
     pub slack_notification: Option<SlackNotificationConfig>,
     pub issue_update: Option<IssueUpdateConfig>,
     pub retry_limit: Option<u32>,
-    pub failure_sub_workflow: Vec<WorkflowStepInput>,
+}
+
+/// Input representation of a directed event-labeled edge in a workflow graph.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WorkflowEdgeInput {
+    pub source_node_key: String,
+    pub event: WorkflowNodeEvent,
+    pub target_node_key: String,
+}
+
+impl WorkflowEdgeInput {
+    pub fn new(
+        source_node_key: impl Into<String>,
+        event: WorkflowNodeEvent,
+        target_node_key: impl Into<String>,
+    ) -> Self {
+        Self {
+            source_node_key: source_node_key.into(),
+            event,
+            target_node_key: target_node_key.into(),
+        }
+    }
+}
+
+/// Persisted directed event-labeled edge in a workflow graph.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WorkflowEdge {
+    pub id: i64,
+    pub workflow_id: i64,
+    pub source_node_key: String,
+    pub event: WorkflowNodeEvent,
+    pub target_node_key: String,
+    pub edge_order: i32,
+}
+
+/// Input representation of a bounded loop group in a workflow graph.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WorkflowLoopGroupInput {
+    pub group_key: String,
+    #[serde(default)]
+    pub label: Option<String>,
+    pub iteration_limit: i64,
+    pub entry_node_key: String,
+}
+
+/// Persisted bounded loop group in a workflow graph.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WorkflowLoopGroup {
+    pub id: i64,
+    pub workflow_id: i64,
+    pub group_key: String,
+    pub label: Option<String>,
+    pub iteration_limit: u32,
+    pub entry_node_key: String,
+}
+
+/// Input representation of a complete workflow graph.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WorkflowGraphInput {
+    #[serde(default)]
+    pub nodes: Vec<WorkflowNodeInput>,
+    #[serde(default)]
+    pub edges: Vec<WorkflowEdgeInput>,
+    #[serde(default)]
+    pub loop_groups: Vec<WorkflowLoopGroupInput>,
+}
+
+impl WorkflowGraphInput {
+    /// Builds a minimal valid graph (`start --completed--> end`).
+    pub fn minimal() -> Self {
+        Self {
+            nodes: vec![
+                WorkflowNodeInput::start("start"),
+                WorkflowNodeInput::end("end", None),
+            ],
+            edges: vec![WorkflowEdgeInput::new(
+                "start",
+                WorkflowNodeEvent::Completed,
+                "end",
+            )],
+            loop_groups: Vec::new(),
+        }
+    }
+
+    /// Builds a linear graph connecting `start` -> `steps...` -> `end` via `completed` edges.
+    pub fn from_linear_nodes(steps: Vec<WorkflowNodeInput>) -> Self {
+        let mut nodes = Vec::with_capacity(steps.len() + 2);
+        nodes.push(WorkflowNodeInput::start("start"));
+        let mut edges = Vec::with_capacity(steps.len() + 1);
+        let mut prev_key = "start".to_string();
+        for step in steps {
+            let key = step.node_key.clone();
+            edges.push(WorkflowEdgeInput::new(
+                prev_key,
+                WorkflowNodeEvent::Completed,
+                key.clone(),
+            ));
+            prev_key = key;
+            nodes.push(step);
+        }
+        edges.push(WorkflowEdgeInput::new(
+            prev_key,
+            WorkflowNodeEvent::Completed,
+            "end",
+        ));
+        nodes.push(WorkflowNodeInput::end("end", None));
+        Self {
+            nodes,
+            edges,
+            loop_groups: Vec::new(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -452,7 +813,9 @@ pub struct Workflow {
     pub is_default: bool,
     pub branch_template: String,
     pub base_branch: Option<String>,
-    pub steps: Vec<WorkflowStep>,
+    pub nodes: Vec<WorkflowNode>,
+    pub edges: Vec<WorkflowEdge>,
+    pub loop_groups: Vec<WorkflowLoopGroup>,
     pub updated_at: String,
     pub created_at: String,
 }
@@ -464,9 +827,6 @@ pub fn infer_step_type_from_config(config_json: Option<&str>) -> String {
     };
     if serde_json::from_str::<PrReviewStepConfig>(raw).is_ok() {
         return STEP_TYPE_PR_REVIEW.to_string();
-    }
-    if serde_json::from_str::<PrManualStepConfig>(raw).is_ok() {
-        return STEP_TYPE_PR_MANUAL.to_string();
     }
     if serde_json::from_str::<FailureSubWorkflowStepConfig>(raw).is_ok() {
         return STEP_TYPE_FAILURE_SUB_WORKFLOW.to_string();
@@ -519,6 +879,57 @@ mod tests {
     use super::*;
 
     #[test]
+    fn node_event_serde_and_parse_cover_all_eight_variants() {
+        let expected = [
+            (WorkflowNodeEvent::Completed, "completed"),
+            (WorkflowNodeEvent::Failed, "failed"),
+            (WorkflowNodeEvent::CodeModified, "code_modified"),
+            (WorkflowNodeEvent::NotModified, "not_modified"),
+            (
+                WorkflowNodeEvent::CodeReviewAssigned,
+                "code_review_assigned",
+            ),
+            (WorkflowNodeEvent::Merged, "merged"),
+            (WorkflowNodeEvent::PrConflict, "pr_conflict"),
+            (WorkflowNodeEvent::PrActionFailed, "pr_action_failed"),
+        ];
+        assert_eq!(WorkflowNodeEvent::ALL.len(), expected.len());
+        for (variant, wire) in expected {
+            assert_eq!(variant.as_str(), wire);
+            assert_eq!(WorkflowNodeEvent::parse(wire).unwrap(), variant);
+            let encoded = serde_json::to_string(&variant).unwrap();
+            assert_eq!(encoded, format!("\"{wire}\""));
+            let decoded: WorkflowNodeEvent = serde_json::from_str(&encoded).unwrap();
+            assert_eq!(decoded, variant);
+        }
+        assert!(WorkflowNodeEvent::parse("manual").is_err());
+    }
+
+    #[test]
+    fn node_type_allowed_events_match_semantics() {
+        assert_eq!(
+            WorkflowNodeType::Start.allowed_outgoing_events(),
+            &[WorkflowNodeEvent::Completed]
+        );
+        assert!(WorkflowNodeType::End.allowed_outgoing_events().is_empty());
+        assert!(WorkflowNodeType::AiAgent.supports_event(WorkflowNodeEvent::CodeModified));
+        assert!(WorkflowNodeType::AiAgent.supports_event(WorkflowNodeEvent::NotModified));
+        assert!(!WorkflowNodeType::AiAgent.supports_event(WorkflowNodeEvent::Merged));
+        assert!(
+            WorkflowNodeType::CreatePullRequest
+                .supports_event(WorkflowNodeEvent::CodeReviewAssigned)
+        );
+        assert!(WorkflowNodeType::CreatePullRequest.supports_event(WorkflowNodeEvent::Merged));
+        assert!(WorkflowNodeType::CreatePullRequest.supports_event(WorkflowNodeEvent::PrConflict));
+        assert!(
+            WorkflowNodeType::CreatePullRequest.supports_event(WorkflowNodeEvent::PrActionFailed)
+        );
+        assert!(!WorkflowNodeType::Script.supports_event(WorkflowNodeEvent::CodeModified));
+        assert!(WorkflowNodeType::parse("manual_sub_workflow").is_err());
+        assert!(WorkflowNodeType::parse("pr_manual").is_err());
+    }
+
+    #[test]
     fn infer_step_type_from_config_precedence() {
         assert_eq!(infer_step_type_from_config(None), "script");
         assert_eq!(infer_step_type_from_config(Some("")), "script");
@@ -563,10 +974,17 @@ mod tests {
     }
 
     #[test]
-    fn workflow_spec_serde_defaults_apply() {
-        let step_input: WorkflowStepInput = serde_json::from_str(r#"{"label": null}"#).unwrap();
-        assert_eq!(step_input.step_type, "script");
-        assert_eq!(step_input.command, "");
+    fn workflow_graph_serde_defaults_apply() {
+        let node_input: WorkflowNodeInput =
+            serde_json::from_str(r#"{"node_key":"n1","label":null}"#).unwrap();
+        assert_eq!(node_input.node_type, "script");
+        assert_eq!(node_input.command, "");
+        assert_eq!(node_input.loop_group_key, None);
+
+        let graph_input: WorkflowGraphInput = serde_json::from_str("{}").unwrap();
+        assert!(graph_input.nodes.is_empty());
+        assert!(graph_input.edges.is_empty());
+        assert!(graph_input.loop_groups.is_empty());
 
         let js_script: JsScriptStepConfig =
             serde_json::from_str(r#"{"package_manager":"pnpm","script":"test"}"#).unwrap();

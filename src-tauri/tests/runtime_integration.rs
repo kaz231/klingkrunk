@@ -1082,8 +1082,9 @@ fn diagnostics_records_slow_db_lock_and_slow_ipc_outside_unit_cfg() {
 fn pr_review_sub_workflow_execution_fifo_isolation_and_telemetry_tracking() {
     use klingkrunk_core::domains::workflows::{
         CreatePullRequestStepConfig, PrReviewComment, PrReviewStepConfig, REVIEW_TYPE_COMMENTS,
-        REVIEW_TYPE_REQUEST_CHANGES, STEP_TYPE_PR_REVIEW, WorkflowStepInput,
+        REVIEW_TYPE_REQUEST_CHANGES, STEP_TYPE_PR_REVIEW,
     };
+    use klingkrunk_core::workflow_runner::{LegacyExecutionStepInput, LegacyTaskPrStepConfig};
 
     let tmp = tempdir().unwrap();
     let worktree_dir = tmp.path().join("wt-review");
@@ -1128,59 +1129,36 @@ fn pr_review_sub_workflow_execution_fifo_isolation_and_telemetry_tracking() {
     let order_log_str = order_log.to_str().unwrap();
     let flag_file_str = flag_file.to_str().unwrap();
 
-    let pr_cfg = CreatePullRequestStepConfig {
-        template_path: None,
-        custom_template: "## Summary".to_string(),
-        prompt: "Write PR".to_string(),
-        agent: "local".to_string(),
-        model: None,
-        effort: None,
-        base_branch: Some("main".to_string()),
-        draft: false,
+    let pr_cfg = LegacyTaskPrStepConfig {
+        base: CreatePullRequestStepConfig {
+            template_path: None,
+            custom_template: "## Summary".to_string(),
+            prompt: "Write PR".to_string(),
+            agent: "local".to_string(),
+            model: None,
+            effort: None,
+            base_branch: Some("main".to_string()),
+            draft: false,
+        },
         review_sub_workflow: vec![
-            WorkflowStepInput {
+            LegacyExecutionStepInput {
                 step_type: "script".to_string(),
                 label: Some("Handle Review".to_string()),
                 command: format!(
                     "printf '%s:step1:%s\\n' '{{review_author}}' '{{review_type}}' >> '{order_log_str}'; if [ '{{review_author}}' = 'bob' ] && [ ! -f '{flag_file_str}' ]; then exit 1; fi"
                 ),
-                config: None,
-                github_config: None,
-                commit_push_config: None,
-                create_pr_config: None,
-                update_pr_description_config: None,
-                js_script_config: None,
-                js_install_config: None,
-                makefile_config: None,
-                slack_notification: None,
-                issue_update: None,
-                retry_limit: None,
-                failure_sub_workflow: Vec::new(),
+                ..Default::default()
             },
-            WorkflowStepInput {
+            LegacyExecutionStepInput {
                 step_type: "script".to_string(),
                 label: Some("Verify Review".to_string()),
                 command: format!(
                     "printf '%s:step2:%s\\n' '{{review_author}}' '{{review_comment_count}}' >> '{order_log_str}'"
                 ),
-                config: None,
-                github_config: None,
-                commit_push_config: None,
-                create_pr_config: None,
-                update_pr_description_config: None,
-                js_script_config: None,
-                js_install_config: None,
-                makefile_config: None,
-                slack_notification: None,
-                issue_update: None,
-                retry_limit: None,
-                failure_sub_workflow: Vec::new(),
+                ..Default::default()
             },
         ],
-        manual_sub_workflows: Vec::new(),
-        conflict_sub_workflow: Vec::new(),
-        merged_sub_workflow: Vec::new(),
-        action_failure_sub_workflow: None,
+        ..Default::default()
     };
     {
         let guard = conn.lock().unwrap();
@@ -1426,10 +1404,11 @@ fn pr_sub_workflows_commit_push_and_update_github_pr_description_via_connector()
     };
     use klingkrunk_core::domains::tasks::update_task_pr_url;
     use klingkrunk_core::domains::workflows::{
-        CommitPushStepConfig, CreatePullRequestStepConfig, ManualSubWorkflowConfig,
-        PrReviewStepConfig, REVIEW_TYPE_REQUEST_CHANGES, STEP_TYPE_UPDATE_PR_DESCRIPTION,
-        UpdatePrDescriptionStepConfig, WorkflowStepInput,
+        CommitPushStepConfig, CreatePullRequestStepConfig, PrReviewStepConfig,
+        REVIEW_TYPE_REQUEST_CHANGES, STEP_TYPE_UPDATE_PR_DESCRIPTION,
+        UpdatePrDescriptionStepConfig,
     };
+    use klingkrunk_core::workflow_runner::{LegacyExecutionStepInput, LegacyTaskPrStepConfig};
 
     enable_hermetic_git_for_process();
 
@@ -1738,22 +1717,11 @@ fn pr_sub_workflows_commit_push_and_update_github_pr_description_via_connector()
         }
     }
 
-    let make_step = |step_type: &str, label: &str, command: &str| WorkflowStepInput {
+    let make_step = |step_type: &str, label: &str, command: &str| LegacyExecutionStepInput {
         step_type: step_type.to_string(),
         label: Some(label.to_string()),
         command: command.to_string(),
-        config: None,
-        github_config: None,
-        commit_push_config: None,
-        create_pr_config: None,
-        update_pr_description_config: None,
-        js_script_config: None,
-        js_install_config: None,
-        makefile_config: None,
-        slack_notification: None,
-        issue_update: None,
-        retry_limit: None,
-        failure_sub_workflow: Vec::new(),
+        ..Default::default()
     };
 
     let mut commit_push_step = make_step("commit_push", "Commit & Push", "");
@@ -1775,36 +1743,23 @@ fn pr_sub_workflows_commit_push_and_update_github_pr_description_via_connector()
         base_branch: None,
     });
 
-    let pr_cfg = CreatePullRequestStepConfig {
-        template_path: None,
-        custom_template: "## Summary\n{summary}".to_string(),
-        prompt: "Summarize".to_string(),
-        agent: "local".to_string(),
-        model: None,
-        effort: None,
-        base_branch: Some("main".to_string()),
-        draft: false,
+    let pr_cfg = LegacyTaskPrStepConfig {
+        base: CreatePullRequestStepConfig {
+            template_path: None,
+            custom_template: "## Summary\n{summary}".to_string(),
+            prompt: "Summarize".to_string(),
+            agent: "local".to_string(),
+            model: None,
+            effort: None,
+            base_branch: Some("main".to_string()),
+            draft: false,
+        },
         review_sub_workflow: vec![
             make_step("script", "Apply Fix", "printf 'review-fix\\n' >> app.txt"),
-            commit_push_step.clone(),
-            update_pr_step.clone(),
+            commit_push_step,
+            update_pr_step,
         ],
-        manual_sub_workflows: vec![ManualSubWorkflowConfig {
-            id: "sync_pr".to_string(),
-            name: "Sync PR".to_string(),
-            steps: vec![
-                make_step(
-                    "script",
-                    "Manual Edit",
-                    "printf 'manual-edit\\n' >> app.txt",
-                ),
-                commit_push_step,
-                update_pr_step,
-            ],
-        }],
-        conflict_sub_workflow: Vec::new(),
-        merged_sub_workflow: Vec::new(),
-        action_failure_sub_workflow: None,
+        ..Default::default()
     };
     {
         let guard = conn.lock().unwrap();
@@ -1933,34 +1888,11 @@ fn pr_sub_workflows_commit_push_and_update_github_pr_description_via_connector()
         assert!(prompts[0].contains("+review-fix"));
     }
 
-    // 2. Trigger manual sub-workflow
-    runner
-        .start_manual_sub_workflow(
-            task.id,
-            "workflow_step_1".to_string(),
-            "sync_pr".to_string(),
-            "Add manual edit and refresh PR".to_string(),
-        )
-        .unwrap();
-    wait_with_logs("manual_1_step_3");
-
-    assert_eq!(
-        *pr_body_state.lock().unwrap(),
-        "## Summary\nUpdated PR description pass #2"
-    );
-    {
-        let prompts = llm.raw_prompts.lock().unwrap();
-        assert_eq!(prompts.len(), 2);
-        assert!(prompts[1].contains("Updated PR description pass #1"));
-        assert!(prompts[1].contains("+manual-edit"));
-    }
     {
         let reqs = http_requests.lock().unwrap();
-        assert_eq!(reqs.len(), 4);
+        assert_eq!(reqs.len(), 2);
         assert_eq!(reqs[0].0, "GET");
         assert_eq!(reqs[1].0, "PATCH");
-        assert_eq!(reqs[2].0, "GET");
-        assert_eq!(reqs[3].0, "PATCH");
     }
     {
         let guard = conn.lock().unwrap();
@@ -1970,15 +1902,6 @@ fn pr_sub_workflows_commit_push_and_update_github_pr_description_via_connector()
         assert_eq!(review_step.status, "completed");
         assert!(
             review_step
-                .logs
-                .contains("Updated Pull Request description: https://github.com/acme/web/pull/20")
-        );
-        let manual_step = get_task_step(&guard, task.id, "manual_1_step_3")
-            .unwrap()
-            .unwrap();
-        assert_eq!(manual_step.status, "completed");
-        assert!(
-            manual_step
                 .logs
                 .contains("Updated Pull Request description: https://github.com/acme/web/pull/20")
         );
@@ -2147,11 +2070,11 @@ fn reconciled_interrupted_steps_reconstruct_and_retry_end_to_end() {
     upsert_task_step_with_config(
         &raw_conn,
         task.id,
-        "manual_5_step_0",
-        klingkrunk_core::domains::workflows::STEP_TYPE_PR_MANUAL,
-        "Manual run",
+        "conflict_5_step_0",
+        klingkrunk_core::domains::workflows::STEP_TYPE_PR_CONFLICT,
+        "Conflict run",
         klingkrunk_core::domains::tasks::STEP_STATUS_COMPLETED,
-        Some("Manual"),
+        Some("Conflict"),
         "",
         None,
         true,
@@ -2161,11 +2084,11 @@ fn reconciled_interrupted_steps_reconstruct_and_retry_end_to_end() {
     upsert_task_step_with_config(
         &raw_conn,
         task.id,
-        "manual_5_step_1",
+        "conflict_5_step_1",
         "script",
-        "Manual check",
+        "Conflict check",
         klingkrunk_core::domains::tasks::STEP_STATUS_PENDING,
-        Some("echo recovered_manual"),
+        Some("echo recovered_conflict"),
         "",
         None,
         false,
@@ -2198,10 +2121,10 @@ fn reconciled_interrupted_steps_reconstruct_and_retry_end_to_end() {
     assert_eq!(review_reconstructed.len(), 1);
     assert_eq!(review_reconstructed[0].command, "echo recovered_review");
 
-    let manual_reconstructed =
-        reconstruct_retry_workflow_steps(&reconciled_steps, Some("manual_5_step_1")).unwrap();
-    assert_eq!(manual_reconstructed.len(), 1);
-    assert_eq!(manual_reconstructed[0].command, "echo recovered_manual");
+    let conflict_reconstructed =
+        reconstruct_retry_workflow_steps(&reconciled_steps, Some("conflict_5_step_1")).unwrap();
+    assert_eq!(conflict_reconstructed.len(), 1);
+    assert_eq!(conflict_reconstructed[0].command, "echo recovered_conflict");
 
     // Wire WorkflowRunner to execute retries end-to-end.
     let conn = Arc::new(Mutex::new(raw_conn));
@@ -2258,15 +2181,15 @@ fn reconciled_interrupted_steps_reconstruct_and_retry_end_to_end() {
         .unwrap();
     wait_for_status("review_99_step_1", "completed");
 
-    // 3. Retry reconciled queued manual sub-workflow branch.
+    // 3. Retry reconciled queued conflict sub-workflow branch.
     runner
         .retry_workflow_steps(
             task.id,
             repo_dir.to_str().unwrap().to_string(),
-            Some("manual_5_step_1".to_string()),
+            Some("conflict_5_step_1".to_string()),
         )
         .unwrap();
-    wait_for_status("manual_5_step_1", "completed");
+    wait_for_status("conflict_5_step_1", "completed");
 
     // 4. Rerun reconciled project_setup (skips cleanly without package.json).
     let setup_step = runner
@@ -2308,20 +2231,21 @@ fn reconciled_interrupted_steps_reconstruct_and_retry_end_to_end() {
     assert_eq!(review1.status, "completed");
     assert!(review1.logs.contains("recovered_review"));
 
-    let manual1 = get_task_step(&guard, task.id, "manual_5_step_1")
+    let conflict1 = get_task_step(&guard, task.id, "conflict_5_step_1")
         .unwrap()
         .unwrap();
-    assert_eq!(manual1.status, "completed");
-    assert!(manual1.logs.contains("recovered_manual"));
+    assert_eq!(conflict1.status, "completed");
+    assert!(conflict1.logs.contains("recovered_conflict"));
 }
 
 #[test]
 fn runtime_failure_sub_workflow_retries_script_exposes_output_and_enforces_limits() {
     use klingkrunk_core::domains::workflows::{
-        AiAgentConfig, FailureSubWorkflowStepConfig, MakefileStepConfig, WorkflowStepInput,
+        AiAgentConfig, FailureSubWorkflowStepConfig, MakefileStepConfig,
     };
     use klingkrunk_core::workflow_runner::{
-        build_failure_sub_workflow_execution_steps, run_ai_agent_step_with_binary,
+        LegacyExecutionStepInput, build_failure_sub_workflow_execution_steps,
+        run_ai_agent_step_with_binary,
     };
     use std::os::unix::fs::PermissionsExt;
 
@@ -2336,22 +2260,11 @@ fn runtime_failure_sub_workflow_retries_script_exposes_output_and_enforces_limit
     git_hermetic(&repo_dir, &["add", "."]);
     git_hermetic(&repo_dir, &["commit", "-m", "init"]);
 
-    let make_input = |step_type: &str, label: &str, command: &str| WorkflowStepInput {
+    let make_input = |step_type: &str, label: &str, command: &str| LegacyExecutionStepInput {
         step_type: step_type.to_string(),
         label: Some(label.to_string()),
         command: command.to_string(),
-        config: None,
-        github_config: None,
-        commit_push_config: None,
-        create_pr_config: None,
-        update_pr_description_config: None,
-        js_script_config: None,
-        js_install_config: None,
-        makefile_config: None,
-        slack_notification: None,
-        issue_update: None,
-        retry_limit: None,
-        failure_sub_workflow: Vec::new(),
+        ..Default::default()
     };
 
     // Scenario 1: Script fails twice, failure sub-workflow fixes on try 2, try count displays 2,
@@ -2759,7 +2672,8 @@ fn standalone_issue_update_workflow_execution_and_retry_end_to_end() {
         create_task, get_task_step,
     };
     use klingkrunk_core::domains::workflows::{
-        IssueUpdateConfig, STEP_TYPE_ISSUE_UPDATE, WorkflowStepInput, create_workflow,
+        IssueUpdateConfig, STEP_TYPE_ISSUE_UPDATE, WorkflowGraphInput, WorkflowNodeInput,
+        create_workflow,
     };
     use klingkrunk_core::workflow_runner::{
         SqliteWorkflowRepo, StepLogFlusher, WorkflowExecutionStep, WorkflowRepo, WorkflowRunner,
@@ -2780,86 +2694,34 @@ fn standalone_issue_update_workflow_execution_and_retry_end_to_end() {
         true,
         "feat/{key}",
         None,
-        &[
-            WorkflowStepInput {
-                step_type: "script".to_string(),
-                label: Some("Run checks".to_string()),
-                command: "echo ok".to_string(),
-                config: None,
-                github_config: None,
-                commit_push_config: None,
-                create_pr_config: None,
-                update_pr_description_config: None,
-                js_script_config: None,
-                js_install_config: None,
-                makefile_config: None,
-                slack_notification: None,
-                issue_update: None,
-                retry_limit: None,
-                failure_sub_workflow: Vec::new(),
-            },
-            WorkflowStepInput {
-                step_type: STEP_TYPE_ISSUE_UPDATE.to_string(),
+        &WorkflowGraphInput::from_linear_nodes(vec![
+            WorkflowNodeInput::script("checks", Some("Run checks"), "echo ok"),
+            WorkflowNodeInput {
+                node_key: "skip_failed".to_string(),
+                node_type: STEP_TYPE_ISSUE_UPDATE.to_string(),
                 label: Some("Skip when failed".to_string()),
-                command: String::new(),
-                config: None,
-                github_config: None,
-                commit_push_config: None,
-                create_pr_config: None,
-                update_pr_description_config: None,
-                js_script_config: None,
-                js_install_config: None,
-                makefile_config: None,
-                slack_notification: None,
                 issue_update: Some(IssueUpdateConfig {
                     status: "Todo".to_string(),
                     assign_to_me: false,
                     skip_if_failed: false,
                     status_condition: "failed".to_string(),
                 }),
-                retry_limit: None,
-                failure_sub_workflow: Vec::new(),
+                ..WorkflowNodeInput::default()
             },
-            WorkflowStepInput {
-                step_type: STEP_TYPE_ISSUE_UPDATE.to_string(),
+            WorkflowNodeInput {
+                node_key: "in_review".to_string(),
+                node_type: STEP_TYPE_ISSUE_UPDATE.to_string(),
                 label: Some("Move to In Review".to_string()),
-                command: String::new(),
-                config: None,
-                github_config: None,
-                commit_push_config: None,
-                create_pr_config: None,
-                update_pr_description_config: None,
-                js_script_config: None,
-                js_install_config: None,
-                makefile_config: None,
-                slack_notification: None,
                 issue_update: Some(IssueUpdateConfig {
                     status: "In Review".to_string(),
                     assign_to_me: true,
                     skip_if_failed: false,
                     status_condition: String::new(),
                 }),
-                retry_limit: None,
-                failure_sub_workflow: Vec::new(),
+                ..WorkflowNodeInput::default()
             },
-            WorkflowStepInput {
-                step_type: "script".to_string(),
-                label: Some("Final step".to_string()),
-                command: "echo done".to_string(),
-                config: None,
-                github_config: None,
-                commit_push_config: None,
-                create_pr_config: None,
-                update_pr_description_config: None,
-                js_script_config: None,
-                js_install_config: None,
-                makefile_config: None,
-                slack_notification: None,
-                issue_update: None,
-                retry_limit: None,
-                failure_sub_workflow: Vec::new(),
-            },
-        ],
+            WorkflowNodeInput::script("final", Some("Final step"), "echo done"),
+        ]),
     )
     .unwrap();
 
@@ -2885,29 +2747,30 @@ fn standalone_issue_update_workflow_execution_and_retry_end_to_end() {
     .unwrap();
 
     let exec_steps: Vec<WorkflowExecutionStep> = workflow
-        .steps
+        .nodes
         .into_iter()
+        .filter(|n| !n.node_type.is_start() && !n.node_type.is_end())
         .enumerate()
-        .map(|(idx, step)| WorkflowExecutionStep {
+        .map(|(idx, node)| WorkflowExecutionStep {
             step_key: format!("workflow_step_{}", idx + 1),
-            step_type: step.step_type,
-            title: step.label.unwrap_or_else(|| step.command.clone()),
-            command: step.command,
-            agent_config: step.config,
-            github_config: step.github_config,
-            commit_push_config: step.commit_push_config,
-            create_pr_config: step.create_pr_config,
-            update_pr_description_config: step.update_pr_description_config,
-            js_script_config: step.js_script_config,
-            js_install_config: step.js_install_config,
-            makefile_config: step.makefile_config,
+            step_type: node.node_type.as_str().to_string(),
+            title: node.label.unwrap_or_else(|| node.command.clone()),
+            command: node.command,
+            agent_config: node.config,
+            github_config: node.github_config,
+            commit_push_config: node.commit_push_config,
+            create_pr_config: node.create_pr_config,
+            update_pr_description_config: node.update_pr_description_config,
+            js_script_config: node.js_script_config,
+            js_install_config: node.js_install_config,
+            makefile_config: node.makefile_config,
             mergeability_check_config: None,
-            slack_notification: step.slack_notification,
-            issue_update: step.issue_update,
-            retry_limit: step
+            slack_notification: node.slack_notification,
+            issue_update: node.issue_update,
+            retry_limit: node
                 .retry_limit
                 .unwrap_or(klingkrunk_core::domains::workflows::DEFAULT_SCRIPT_RETRY_LIMIT),
-            failure_sub_workflow: step.failure_sub_workflow,
+            failure_sub_workflow: Vec::new(),
         })
         .collect();
 
@@ -3323,7 +3186,7 @@ fn orchestrator_runtime_orders_subtasks_runs_sequentially_pauses_resumes_and_arc
     };
     use klingkrunk_core::domains::tasks::archive_task;
     use klingkrunk_core::domains::workflows::{
-        DEFAULT_SCRIPT_RETRY_LIMIT, WorkflowStepInput, create_workflow,
+        DEFAULT_SCRIPT_RETRY_LIMIT, WorkflowGraphInput, WorkflowNodeInput, create_workflow,
     };
     use std::sync::atomic::AtomicBool;
 
@@ -3406,23 +3269,14 @@ fn orchestrator_runtime_orders_subtasks_runs_sequentially_pauses_resumes_and_arc
         true,
         "{key}",
         None,
-        &[WorkflowStepInput {
-            step_type: "script".to_string(),
+        &WorkflowGraphInput::from_linear_nodes(vec![WorkflowNodeInput {
+            node_key: "check".to_string(),
+            node_type: "script".to_string(),
             label: Some("Check marker".to_string()),
             command: "test -f ready_flag".to_string(),
-            config: None,
-            github_config: None,
-            commit_push_config: None,
-            create_pr_config: None,
-            update_pr_description_config: None,
-            js_script_config: None,
-            js_install_config: None,
-            makefile_config: None,
-            slack_notification: None,
-            issue_update: None,
             retry_limit: Some(serde_json::json!(1)),
-            failure_sub_workflow: Vec::new(),
-        }],
+            ..WorkflowNodeInput::default()
+        }]),
     )
     .unwrap();
 
@@ -3683,7 +3537,7 @@ fn orchestrator_runtime_orders_subtasks_runs_sequentially_pauses_resumes_and_arc
 
 #[test]
 fn nested_failure_sub_workflow_does_not_fire_workflow_sequence_finished_prematurely() {
-    use klingkrunk_core::domains::workflows::WorkflowStepInput;
+    use klingkrunk_core::workflow_runner::LegacyExecutionStepInput;
 
     let dir = tempdir().unwrap();
     let repo_dir = dir.path().join("repo");
@@ -3753,22 +3607,11 @@ fn nested_failure_sub_workflow_does_not_fire_workflow_sequence_finished_prematur
         sleep_inhibitor: None,
     };
 
-    let fix_sub_step = WorkflowStepInput {
+    let fix_sub_step = LegacyExecutionStepInput {
         step_type: "script".to_string(),
         label: Some("Create marker".to_string()),
         command: "touch marker".to_string(),
-        config: None,
-        github_config: None,
-        commit_push_config: None,
-        create_pr_config: None,
-        update_pr_description_config: None,
-        js_script_config: None,
-        js_install_config: None,
-        makefile_config: None,
-        slack_notification: None,
-        issue_update: None,
-        retry_limit: None,
-        failure_sub_workflow: Vec::new(),
+        ..Default::default()
     };
 
     let step = WorkflowExecutionStep {
@@ -4022,23 +3865,13 @@ fn orchestrator_parallel_stacked_prs_5_limit_pr_advancement_and_failure_isolatio
         true,
         "{key}",
         None,
-        &[klingkrunk_core::domains::workflows::WorkflowStepInput {
-            step_type: "script".into(),
-            label: Some("Run".into()),
-            command: "echo ok".into(),
-            config: None,
-            github_config: None,
-            commit_push_config: None,
-            create_pr_config: None,
-            update_pr_description_config: None,
-            js_script_config: None,
-            js_install_config: None,
-            makefile_config: None,
-            slack_notification: None,
-            issue_update: None,
-            retry_limit: None,
-            failure_sub_workflow: Vec::new(),
-        }],
+        &klingkrunk_core::domains::workflows::WorkflowGraphInput::from_linear_nodes(vec![
+            klingkrunk_core::domains::workflows::WorkflowNodeInput::script(
+                "run",
+                Some("Run"),
+                "echo ok",
+            ),
+        ]),
     )
     .unwrap();
     let _ = wf;
@@ -4217,11 +4050,6 @@ fn orchestrator_parallel_stacked_prs_5_limit_pr_advancement_and_failure_isolatio
             draft: false,
             template_path: None,
             custom_template: "{summary}".into(),
-            review_sub_workflow: Vec::new(),
-            manual_sub_workflows: Vec::new(),
-            conflict_sub_workflow: Vec::new(),
-            merged_sub_workflow: Vec::new(),
-            action_failure_sub_workflow: None,
         }),
         update_pr_description_config: None,
         js_script_config: None,

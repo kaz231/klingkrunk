@@ -6,7 +6,7 @@ use crate::domains::workflows::{
     STEP_TYPE_AI_AGENT, STEP_TYPE_COMMIT_PUSH, STEP_TYPE_CREATE_PULL_REQUEST, STEP_TYPE_GITHUB_MCP,
     STEP_TYPE_ISSUE_UPDATE, STEP_TYPE_JS_INSTALL, STEP_TYPE_JS_SCRIPT, STEP_TYPE_MAKEFILE,
     STEP_TYPE_SCRIPT, STEP_TYPE_SLACK_NOTIFICATION, STEP_TYPE_UPDATE_PR_DESCRIPTION,
-    WorkflowStepInput, validate_workflow_inputs,
+    WorkflowGraphInput, WorkflowNodeInput, validate_workflow_inputs,
 };
 use crate::paths::relative_path_segments;
 use serde::{Deserialize, Serialize};
@@ -363,7 +363,7 @@ pub fn classify_ipc_action(payload: &IpcRequestPayload) -> ActionClassification 
             if req.is_default {
                 reasons.push("Marks workflow as project default".to_string());
             }
-            collect_privileged_step_reasons(&req.steps, "step", &mut reasons);
+            collect_privileged_node_reasons(&req.nodes, &mut reasons);
             let risk_class = if reasons.is_empty() {
                 ActionRiskClass::StandardWrite
             } else {
@@ -376,13 +376,13 @@ pub fn classify_ipc_action(payload: &IpcRequestPayload) -> ActionClassification 
         }
         IpcRequestPayload::UpdateWorkflow(req) => {
             let mut reasons = vec![format!(
-                "Replaces existing workflow {} configuration and steps",
+                "Replaces existing workflow {} configuration and graph",
                 req.workflow_id
             )];
             if req.is_default {
                 reasons.push("Marks workflow as project default".to_string());
             }
-            collect_privileged_step_reasons(&req.steps, "step", &mut reasons);
+            collect_privileged_node_reasons(&req.nodes, &mut reasons);
             ActionClassification {
                 risk_class: ActionRiskClass::Destructive,
                 reasons,
@@ -499,7 +499,7 @@ fn validate_request_inputs(
                 &req.name,
                 &req.branch_template,
                 req.base_branch.as_deref(),
-                &req.steps,
+                &req.graph(),
             )
         }
         IpcRequestPayload::UpdateWorkflow(req) => {
@@ -513,7 +513,7 @@ fn validate_request_inputs(
                 &req.name,
                 &req.branch_template,
                 req.base_branch.as_deref(),
-                &req.steps,
+                &req.graph(),
             )
         }
     }
@@ -554,7 +554,7 @@ fn validate_workflow_payload_on_host(
     name: &str,
     branch_template: &str,
     base_branch: Option<&str>,
-    steps: &[WorkflowStepInput],
+    graph: &WorkflowGraphInput,
 ) -> Result<(), IpcError> {
     if let Some(base) = base_branch
         && (base.contains('\0') || base.chars().any(char::is_control))
@@ -565,57 +565,42 @@ fn validate_workflow_payload_on_host(
         ));
     }
 
-    validate_workflow_inputs(name, branch_template, steps)
+    validate_workflow_inputs(name, branch_template, graph)
         .map_err(|err| IpcError::new(IpcErrorCode::InvalidInput, err))?;
 
-    validate_step_paths_recursive(steps)
+    validate_node_paths(&graph.nodes)
 }
 
-fn validate_step_paths_recursive(steps: &[WorkflowStepInput]) -> Result<(), IpcError> {
-    for (idx, step) in steps.iter().enumerate() {
-        if let Some(pr_cfg) = &step.create_pr_config {
-            if let Some(tpl) = pr_cfg
+fn validate_node_paths(nodes: &[WorkflowNodeInput]) -> Result<(), IpcError> {
+    for (idx, node) in nodes.iter().enumerate() {
+        if let Some(pr_cfg) = &node.create_pr_config
+            && let Some(tpl) = pr_cfg
                 .template_path
                 .as_deref()
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
-                && relative_path_segments(tpl).is_err()
-            {
-                return Err(IpcError::new(
-                    IpcErrorCode::Forbidden,
-                    format!(
-                        "Workflow step {} create_pr_config.template_path must be a safe relative path",
-                        idx + 1
-                    ),
-                ));
-            }
-            validate_step_paths_recursive(&pr_cfg.review_sub_workflow)?;
-            validate_step_paths_recursive(&pr_cfg.conflict_sub_workflow)?;
-            validate_step_paths_recursive(&pr_cfg.merged_sub_workflow)?;
-            for manual in &pr_cfg.manual_sub_workflows {
-                validate_step_paths_recursive(&manual.steps)?;
-            }
-            if let Some(af) = &pr_cfg.action_failure_sub_workflow {
-                validate_step_paths_recursive(&af.steps)?;
-            }
+            && relative_path_segments(tpl).is_err()
+        {
+            return Err(IpcError::new(
+                IpcErrorCode::Forbidden,
+                format!(
+                    "Workflow node {} create_pr_config.template_path must be a safe relative path",
+                    idx + 1
+                ),
+            ));
         }
-        validate_step_paths_recursive(&step.failure_sub_workflow)?;
     }
     Ok(())
 }
 
-fn collect_privileged_step_reasons(
-    steps: &[WorkflowStepInput],
-    prefix: &str,
-    reasons: &mut Vec<String>,
-) {
-    for (idx, step) in steps.iter().enumerate() {
-        let label = format!("{prefix} {}", idx + 1);
-        match step.step_type.as_str() {
+fn collect_privileged_node_reasons(nodes: &[WorkflowNodeInput], reasons: &mut Vec<String>) {
+    for (idx, node) in nodes.iter().enumerate() {
+        let label = format!("node {}", idx + 1);
+        match node.node_type.as_str() {
             STEP_TYPE_SCRIPT | STEP_TYPE_JS_SCRIPT | STEP_TYPE_JS_INSTALL | STEP_TYPE_MAKEFILE => {
                 reasons.push(format!(
                     "{label} executes shell/build commands ({})",
-                    step.step_type
+                    node.node_type
                 ));
             }
             STEP_TYPE_COMMIT_PUSH
@@ -626,11 +611,11 @@ fn collect_privileged_step_reasons(
             | STEP_TYPE_SLACK_NOTIFICATION => {
                 reasons.push(format!(
                     "{label} performs external git/provider mutation ({})",
-                    step.step_type
+                    node.node_type
                 ));
             }
             STEP_TYPE_AI_AGENT => {
-                let is_sandboxed_readonly = step.config.as_ref().is_some_and(|cfg| {
+                let is_sandboxed_readonly = node.config.as_ref().is_some_and(|cfg| {
                     cfg.sandbox && cfg.permission_mode.trim() == PERMISSION_MODE_PLAN
                 });
                 if !is_sandboxed_readonly {
@@ -640,45 +625,6 @@ fn collect_privileged_step_reasons(
                 }
             }
             _ => {}
-        }
-
-        if !step.failure_sub_workflow.is_empty() {
-            collect_privileged_step_reasons(
-                &step.failure_sub_workflow,
-                &format!("{label} failure_sub_workflow"),
-                reasons,
-            );
-        }
-        if let Some(pr_cfg) = &step.create_pr_config {
-            collect_privileged_step_reasons(
-                &pr_cfg.review_sub_workflow,
-                &format!("{label} review_sub_workflow"),
-                reasons,
-            );
-            collect_privileged_step_reasons(
-                &pr_cfg.conflict_sub_workflow,
-                &format!("{label} conflict_sub_workflow"),
-                reasons,
-            );
-            collect_privileged_step_reasons(
-                &pr_cfg.merged_sub_workflow,
-                &format!("{label} merged_sub_workflow"),
-                reasons,
-            );
-            for manual in &pr_cfg.manual_sub_workflows {
-                collect_privileged_step_reasons(
-                    &manual.steps,
-                    &format!("{label} manual_sub_workflow"),
-                    reasons,
-                );
-            }
-            if let Some(af) = &pr_cfg.action_failure_sub_workflow {
-                collect_privileged_step_reasons(
-                    &af.steps,
-                    &format!("{label} action_failure_sub_workflow"),
-                    reasons,
-                );
-            }
         }
     }
 }
@@ -787,11 +733,11 @@ mod tests {
         }
     }
 
-    fn sandboxed_readonly_agent_step() -> WorkflowStepInput {
-        WorkflowStepInput {
-            step_type: STEP_TYPE_AI_AGENT.to_string(),
+    fn sandboxed_readonly_agent_graph() -> WorkflowGraphInput {
+        WorkflowGraphInput::from_linear_nodes(vec![WorkflowNodeInput {
+            node_key: "plan".to_string(),
+            node_type: STEP_TYPE_AI_AGENT.to_string(),
             label: Some("Plan".to_string()),
-            command: String::new(),
             config: Some(AiAgentConfig {
                 agent: "claude".to_string(),
                 model: Some("sonnet".to_string()),
@@ -801,38 +747,16 @@ mod tests {
                 interactive: false,
                 prompt: "Inspect repo".to_string(),
             }),
-            github_config: None,
-            commit_push_config: None,
-            create_pr_config: None,
-            update_pr_description_config: None,
-            js_script_config: None,
-            js_install_config: None,
-            makefile_config: None,
-            slack_notification: None,
-            issue_update: None,
-            retry_limit: None,
-            failure_sub_workflow: Vec::new(),
-        }
+            ..WorkflowNodeInput::default()
+        }])
     }
 
-    fn script_step(command: &str) -> WorkflowStepInput {
-        WorkflowStepInput {
-            step_type: STEP_TYPE_SCRIPT.to_string(),
-            label: Some("Run".to_string()),
-            command: command.to_string(),
-            config: None,
-            github_config: None,
-            commit_push_config: None,
-            create_pr_config: None,
-            update_pr_description_config: None,
-            js_script_config: None,
-            js_install_config: None,
-            makefile_config: None,
-            slack_notification: None,
-            issue_update: None,
-            retry_limit: None,
-            failure_sub_workflow: Vec::new(),
-        }
+    fn script_graph(command: &str) -> WorkflowGraphInput {
+        WorkflowGraphInput::from_linear_nodes(vec![WorkflowNodeInput::script(
+            "run",
+            Some("Run"),
+            command,
+        )])
     }
 
     #[test]
@@ -887,13 +811,18 @@ mod tests {
         // Write scope rejected on read-only policy.
         let write_req = IpcRequest::new(
             None,
-            IpcRequestPayload::CreateWorkflow(CreateWorkflowRequest {
-                project_id: 1,
-                name: "Safe".to_string(),
-                is_default: false,
-                branch_template: "feat/{key}".to_string(),
-                base_branch: None,
-                steps: vec![sandboxed_readonly_agent_step()],
+            IpcRequestPayload::CreateWorkflow({
+                let g = sandboxed_readonly_agent_graph();
+                CreateWorkflowRequest {
+                    project_id: 1,
+                    name: "Safe".to_string(),
+                    is_default: false,
+                    branch_template: "feat/{key}".to_string(),
+                    base_branch: None,
+                    nodes: g.nodes,
+                    edges: g.edges,
+                    loop_groups: g.loop_groups,
+                }
             }),
         );
         assert_eq!(
@@ -944,13 +873,18 @@ mod tests {
         );
 
         // Reject traversal in create_pr_config.template_path.
-        let mut pr_step = sandboxed_readonly_agent_step();
-        pr_step.step_type = STEP_TYPE_CREATE_PULL_REQUEST.to_string();
-        pr_step.create_pr_config = Some(CreatePullRequestStepConfig {
-            agent: "local".to_string(),
-            template_path: Some("../../etc/passwd".to_string()),
-            ..CreatePullRequestStepConfig::default()
-        });
+        let mut pr_node = WorkflowNodeInput {
+            node_key: "pr".to_string(),
+            node_type: STEP_TYPE_CREATE_PULL_REQUEST.to_string(),
+            create_pr_config: Some(CreatePullRequestStepConfig {
+                agent: "local".to_string(),
+                template_path: Some("../../etc/passwd".to_string()),
+                ..CreatePullRequestStepConfig::default()
+            }),
+            ..WorkflowNodeInput::default()
+        };
+        pr_node.label = Some("PR".to_string());
+        let g = WorkflowGraphInput::from_linear_nodes(vec![pr_node]);
         let req = IpcRequest::new(
             None,
             IpcRequestPayload::CreateWorkflow(CreateWorkflowRequest {
@@ -959,7 +893,9 @@ mod tests {
                 is_default: false,
                 branch_template: "feat/{key}".to_string(),
                 base_branch: None,
-                steps: vec![pr_step],
+                nodes: g.nodes,
+                edges: g.edges,
+                loop_groups: g.loop_groups,
             }),
         );
         assert_eq!(
@@ -999,13 +935,18 @@ mod tests {
 
         let safe_create = IpcRequest::new(
             None,
-            IpcRequestPayload::CreateWorkflow(CreateWorkflowRequest {
-                project_id: 1,
-                name: "Plan Only".to_string(),
-                is_default: false,
-                branch_template: "feat/{key}".to_string(),
-                base_branch: None,
-                steps: vec![sandboxed_readonly_agent_step()],
+            IpcRequestPayload::CreateWorkflow({
+                let g = sandboxed_readonly_agent_graph();
+                CreateWorkflowRequest {
+                    project_id: 1,
+                    name: "Plan Only".to_string(),
+                    is_default: false,
+                    branch_template: "feat/{key}".to_string(),
+                    base_branch: None,
+                    nodes: g.nodes,
+                    edges: g.edges,
+                    loop_groups: g.loop_groups,
+                }
             }),
         );
         let safe_class = allow_engine
@@ -1017,13 +958,18 @@ mod tests {
         // Privileged script step requires secondary approval.
         let priv_create = IpcRequest::new(
             None,
-            IpcRequestPayload::CreateWorkflow(CreateWorkflowRequest {
-                project_id: 1,
-                name: "Build".to_string(),
-                is_default: false,
-                branch_template: "feat/{key}".to_string(),
-                base_branch: None,
-                steps: vec![script_step("cargo test")],
+            IpcRequestPayload::CreateWorkflow({
+                let g = script_graph("cargo test");
+                CreateWorkflowRequest {
+                    project_id: 1,
+                    name: "Build".to_string(),
+                    is_default: false,
+                    branch_template: "feat/{key}".to_string(),
+                    base_branch: None,
+                    nodes: g.nodes,
+                    edges: g.edges,
+                    loop_groups: g.loop_groups,
+                }
             }),
         );
         let priv_class = allow_engine
@@ -1041,13 +987,18 @@ mod tests {
         );
         let update_req = IpcRequest::new(
             None,
-            IpcRequestPayload::UpdateWorkflow(UpdateWorkflowRequest {
-                workflow_id: 7,
-                name: "Overwrite".to_string(),
-                is_default: false,
-                branch_template: "feat/{key}".to_string(),
-                base_branch: None,
-                steps: vec![sandboxed_readonly_agent_step()],
+            IpcRequestPayload::UpdateWorkflow({
+                let g = sandboxed_readonly_agent_graph();
+                UpdateWorkflowRequest {
+                    workflow_id: 7,
+                    name: "Overwrite".to_string(),
+                    is_default: false,
+                    branch_template: "feat/{key}".to_string(),
+                    base_branch: None,
+                    nodes: g.nodes,
+                    edges: g.edges,
+                    loop_groups: g.loop_groups,
+                }
             }),
         );
         let deny_err = deny_engine

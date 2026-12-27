@@ -2444,9 +2444,11 @@ async fn pr_poller_review_sub_workflow_detection_304_and_deduplication() {
     };
     use klingkrunk_core::domains::workflows::{
         CreatePullRequestStepConfig, PrReviewStepConfig, REVIEW_TYPE_COMMENTS,
-        REVIEW_TYPE_REQUEST_CHANGES, WorkflowStepInput,
+        REVIEW_TYPE_REQUEST_CHANGES,
     };
-    use klingkrunk_core::workflow_runner::review_step_key;
+    use klingkrunk_core::workflow_runner::{
+        LegacyExecutionStepInput, LegacyTaskPrStepConfig, review_step_key,
+    };
 
     #[derive(Clone, Copy, PartialEq, Eq, Debug)]
     enum Phase {
@@ -2680,36 +2682,24 @@ async fn pr_poller_review_sub_workflow_detection_304_and_deduplication() {
     .unwrap();
     update_task_pr_url(&conn, task.id, "https://github.com/org/repo/pull/77").unwrap();
 
-    let pr_cfg = CreatePullRequestStepConfig {
-        template_path: None,
-        custom_template: "## Summary".to_string(),
-        prompt: "Write PR".to_string(),
-        agent: "local".to_string(),
-        model: None,
-        effort: None,
-        base_branch: Some("main".to_string()),
-        draft: false,
-        review_sub_workflow: vec![WorkflowStepInput {
+    let pr_cfg = LegacyTaskPrStepConfig {
+        base: CreatePullRequestStepConfig {
+            template_path: None,
+            custom_template: "## Summary".to_string(),
+            prompt: "Write PR".to_string(),
+            agent: "local".to_string(),
+            model: None,
+            effort: None,
+            base_branch: Some("main".to_string()),
+            draft: false,
+        },
+        review_sub_workflow: vec![LegacyExecutionStepInput {
             step_type: "script".to_string(),
             label: Some("Run tests".to_string()),
             command: "echo ok".to_string(),
-            config: None,
-            github_config: None,
-            commit_push_config: None,
-            create_pr_config: None,
-            update_pr_description_config: None,
-            js_script_config: None,
-            js_install_config: None,
-            makefile_config: None,
-            slack_notification: None,
-            issue_update: None,
-            retry_limit: None,
-            failure_sub_workflow: Vec::new(),
+            ..Default::default()
         }],
-        manual_sub_workflows: Vec::new(),
-        conflict_sub_workflow: Vec::new(),
-        merged_sub_workflow: Vec::new(),
-        action_failure_sub_workflow: None,
+        ..Default::default()
     };
     upsert_task_step_with_config(
         &conn,
@@ -3391,10 +3381,11 @@ async fn poller_triggers_conflict_sub_workflow_once_per_head_sha_with_mergeabili
     use klingkrunk_core::domains::tasks::{get_task_step, upsert_task_step_with_config};
     use klingkrunk_core::domains::workflows::{
         CreatePullRequestStepConfig, PrConflictStepConfig, STEP_TYPE_MERGEABILITY_CHECK,
-        STEP_TYPE_PR_CONFLICT, WorkflowStepInput,
+        STEP_TYPE_PR_CONFLICT,
     };
     use klingkrunk_core::workflow_runner::{
-        ReviewExecutionQueue, SqliteWorkflowRepo, StepLogFlusher, WorkflowRunner,
+        LegacyExecutionStepInput, LegacyTaskPrStepConfig, ReviewExecutionQueue, SqliteWorkflowRepo,
+        StepLogFlusher, WorkflowRunner,
     };
 
     let tmp = tempdir().unwrap();
@@ -3495,36 +3486,24 @@ async fn poller_triggers_conflict_sub_workflow_once_per_head_sha_with_mergeabili
     update_task_pr_url(&conn, task.id, "https://github.com/org/repo/pull/135").unwrap();
 
     // Configure conflict sub-workflow that checks conflict_context and resolves on sha-2 only.
-    let pr_cfg = CreatePullRequestStepConfig {
-        template_path: None,
-        custom_template: "## Summary".to_string(),
-        prompt: "Write PR".to_string(),
-        agent: "local".to_string(),
-        model: None,
-        effort: None,
-        base_branch: Some("main".to_string()),
-        draft: false,
-        review_sub_workflow: Vec::new(),
-        manual_sub_workflows: Vec::new(),
-        conflict_sub_workflow: vec![WorkflowStepInput {
+    let pr_cfg = LegacyTaskPrStepConfig {
+        base: CreatePullRequestStepConfig {
+            template_path: None,
+            custom_template: "## Summary".to_string(),
+            prompt: "Write PR".to_string(),
+            agent: "local".to_string(),
+            model: None,
+            effort: None,
+            base_branch: Some("main".to_string()),
+            draft: false,
+        },
+        conflict_sub_workflow: vec![LegacyExecutionStepInput {
             step_type: "script".to_string(),
             label: Some("Handle Conflict".to_string()),
             command: "printf '%s' '{conflict_context}' > last_conflict.txt; if grep -q 'sha-2' last_conflict.txt; then GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null git fetch origin main && GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null git merge -X theirs origin/main -m 'resolve'; fi".to_string(),
-            config: None,
-            github_config: None,
-            commit_push_config: None,
-            create_pr_config: None,
-            update_pr_description_config: None,
-            js_script_config: None,
-            js_install_config: None,
-            makefile_config: None,
-            slack_notification: None,
-            issue_update: None,
-            retry_limit: None,
-            failure_sub_workflow: Vec::new(),
+            ..Default::default()
         }],
-        merged_sub_workflow: Vec::new(),
-        action_failure_sub_workflow: None,
+        ..Default::default()
     };
     upsert_task_step_with_config(
         &conn,
@@ -3849,13 +3828,12 @@ async fn poller_triggers_merged_sub_workflow_once_and_executes_steps() {
     use klingkrunk_core::domains::workflows::{
         CreatePullRequestStepConfig, IssueUpdateConfig, PrMergedStepConfig, STEP_TYPE_ISSUE_UPDATE,
         STEP_TYPE_PR_MERGED, STEP_TYPE_SLACK_NOTIFICATION, SlackNotificationConfig,
-        WorkflowStepInput,
     };
     use klingkrunk_core::workflow_runner::{
-        ClaudeHooksPreparer, LlmCompleter, PrRefreshTrigger, ReviewExecutionQueue,
-        SqliteWorkflowRepo, StepLogFlusher, TaskAgentTerminalEvent, TaskPrUpdatedEvent,
-        TaskStepLogEvent, TaskStepUpdatedEvent, TerminalSpawner, WorkflowEventSink,
-        WorkflowMcpBridge, WorkflowRunner,
+        ClaudeHooksPreparer, LegacyExecutionStepInput, LegacyTaskPrStepConfig, LlmCompleter,
+        PrRefreshTrigger, ReviewExecutionQueue, SqliteWorkflowRepo, StepLogFlusher,
+        TaskAgentTerminalEvent, TaskPrUpdatedEvent, TaskStepLogEvent, TaskStepUpdatedEvent,
+        TerminalSpawner, WorkflowEventSink, WorkflowMcpBridge, WorkflowRunner,
     };
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -3917,80 +3895,46 @@ async fn poller_triggers_merged_sub_workflow_once_and_executes_steps() {
     .unwrap();
     update_task_pr_url(&conn, task.id, "https://github.com/org/repo/pull/149").unwrap();
 
-    let pr_cfg = CreatePullRequestStepConfig {
-        template_path: None,
-        custom_template: "Body".to_string(),
-        prompt: "Create PR".to_string(),
-        agent: "local".to_string(),
-        model: None,
-        effort: None,
-        base_branch: Some("main".to_string()),
-        draft: false,
-        review_sub_workflow: Vec::new(),
-        manual_sub_workflows: Vec::new(),
-        conflict_sub_workflow: Vec::new(),
+    let pr_cfg = LegacyTaskPrStepConfig {
+        base: CreatePullRequestStepConfig {
+            template_path: None,
+            custom_template: "Body".to_string(),
+            prompt: "Create PR".to_string(),
+            agent: "local".to_string(),
+            model: None,
+            effort: None,
+            base_branch: Some("main".to_string()),
+            draft: false,
+        },
         merged_sub_workflow: vec![
-            WorkflowStepInput {
+            LegacyExecutionStepInput {
                 step_type: STEP_TYPE_ISSUE_UPDATE.to_string(),
                 label: Some("Move Issue Done".to_string()),
-                command: String::new(),
-                config: None,
-                github_config: None,
-                commit_push_config: None,
-                create_pr_config: None,
-                update_pr_description_config: None,
-                js_script_config: None,
-                js_install_config: None,
-                makefile_config: None,
-                slack_notification: None,
                 issue_update: Some(IssueUpdateConfig {
                     status: "Done".to_string(),
                     assign_to_me: false,
                     skip_if_failed: false,
                     status_condition: String::new(),
                 }),
-                retry_limit: None,
-                failure_sub_workflow: Vec::new(),
+                ..Default::default()
             },
-            WorkflowStepInput {
+            LegacyExecutionStepInput {
                 step_type: STEP_TYPE_SLACK_NOTIFICATION.to_string(),
                 label: Some("Notify Slack".to_string()),
-                command: String::new(),
-                config: None,
-                github_config: None,
-                commit_push_config: None,
-                create_pr_config: None,
-                update_pr_description_config: None,
-                js_script_config: None,
-                js_install_config: None,
-                makefile_config: None,
                 slack_notification: Some(SlackNotificationConfig {
                     channel_id: "C-MERGED".to_string(),
                     message_template: "PR #{pr_number} merged: {pr_title}".to_string(),
                 }),
-                issue_update: None,
-                retry_limit: None,
-                failure_sub_workflow: Vec::new(),
+                ..Default::default()
             },
-            WorkflowStepInput {
+            LegacyExecutionStepInput {
                 step_type: "script".to_string(),
                 label: Some("Post-merge script".to_string()),
                 command: "printf '%s' '{pr_url}' > merged_marker.txt".to_string(),
-                config: None,
-                github_config: None,
-                commit_push_config: None,
-                create_pr_config: None,
-                update_pr_description_config: None,
-                js_script_config: None,
-                js_install_config: None,
-                makefile_config: None,
-                slack_notification: None,
-                issue_update: None,
-                retry_limit: None,
-                failure_sub_workflow: Vec::new(),
+                ..Default::default()
             },
         ],
-        action_failure_sub_workflow: None,
+        ..Default::default()
     };
     upsert_task_step_with_config(
         &conn,

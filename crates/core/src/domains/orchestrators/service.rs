@@ -92,7 +92,7 @@ pub fn validate_project_orchestrator_config(
 
     let workflow = get_workflow(conn, workflow_id)
         .map_err(|e| e.to_string())?
-        .filter(|wf| wf.project_id == project.id && !wf.steps.is_empty())
+        .filter(|wf| wf.project_id == project.id && !wf.nodes.is_empty())
         .ok_or_else(|| {
             "Project has no valid workflow type configured for the orchestrator. Select a workflow in Project Settings.".to_string()
         })?;
@@ -820,7 +820,7 @@ mod tests {
     use crate::db::init_schema;
     use crate::domains::agents::AiAgentProgressEvent;
     use crate::domains::projects::{add_project, set_project_orchestrator_settings};
-    use crate::domains::workflows::{WorkflowStepInput, create_workflow};
+    use crate::domains::workflows::{WorkflowGraphInput, WorkflowNodeInput, create_workflow};
     use std::fs;
 
     struct StubAgent {
@@ -849,24 +849,12 @@ mod tests {
         add_project(conn, dir.to_str().unwrap()).unwrap()
     }
 
-    fn sample_step() -> WorkflowStepInput {
-        WorkflowStepInput {
-            step_type: "script".to_string(),
-            label: Some("Build".to_string()),
-            command: "echo build".to_string(),
-            config: None,
-            github_config: None,
-            commit_push_config: None,
-            create_pr_config: None,
-            update_pr_description_config: None,
-            js_script_config: None,
-            js_install_config: None,
-            makefile_config: None,
-            slack_notification: None,
-            issue_update: None,
-            retry_limit: None,
-            failure_sub_workflow: Vec::new(),
-        }
+    fn sample_graph() -> WorkflowGraphInput {
+        WorkflowGraphInput::from_linear_nodes(vec![WorkflowNodeInput::script(
+            "build",
+            Some("Build"),
+            "echo build",
+        )])
     }
 
     fn sample_start_input(project_id: i64) -> StartOrchestratorInput {
@@ -928,7 +916,7 @@ mod tests {
             true,
             "{key}-{title}",
             None,
-            &[sample_step()],
+            &sample_graph(),
         )
         .unwrap();
 
@@ -1006,7 +994,7 @@ mod tests {
             true,
             "{key}-{title}",
             None,
-            &[sample_step()],
+            &sample_graph(),
         )
         .unwrap();
         let (orch, _) = initialize_orchestrator(&conn, &sample_start_input(proj.id)).unwrap();
@@ -1271,7 +1259,7 @@ mod tests {
             true,
             "{key}-{title}",
             None,
-            &[sample_step()],
+            &sample_graph(),
         )
         .unwrap();
         let (orch, _) = initialize_orchestrator(&conn, &sample_start_input(proj.id)).unwrap();

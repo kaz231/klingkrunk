@@ -22,25 +22,35 @@ pub enum ToolDispatchError {
     InvalidArguments(String),
 }
 
-fn workflow_step_input_schema() -> Value {
+fn workflow_node_input_schema() -> Value {
     json!({
         "type": "object",
         "properties": {
-            "step_type": {
+            "node_key": {
                 "type": "string",
-                "description": "Workflow step type (for example: script, ai_agent, github_mcp, commit_push, create_pull_request, js_script, js_install, makefile)."
+                "description": "Unique identifier for this node within the workflow graph."
+            },
+            "node_type": {
+                "type": "string",
+                "description": "Workflow node type (start, end, script, ai_agent, github_mcp, commit_push, create_pull_request, update_pr_description, js_script, js_install, makefile, issue_update, slack_notification)."
             },
             "label": {
                 "type": ["string", "null"],
-                "description": "Optional display label for the workflow step."
+                "description": "Optional display label for the workflow node."
             },
             "command": {
                 "type": "string",
-                "description": "Shell command when step_type is 'script'."
+                "description": "Shell command when node_type is 'script'."
             },
+            "loop_group_key": {
+                "type": ["string", "null"],
+                "description": "Optional loop group key when this node belongs to a loop group."
+            },
+            "start_config": { "type": ["object", "null"] },
+            "end_config": { "type": ["object", "null"] },
             "config": {
                 "type": ["object", "null"],
-                "description": "AI agent configuration for 'ai_agent' steps."
+                "description": "AI agent configuration for 'ai_agent' nodes."
             },
             "github_config": { "type": ["object", "null"] },
             "commit_push_config": { "type": ["object", "null"] },
@@ -54,18 +64,54 @@ fn workflow_step_input_schema() -> Value {
             "retry_limit": {
                 "type": ["integer", "null"],
                 "minimum": 0
-            },
-            "failure_sub_workflow": {
-                "type": "array",
-                "items": { "type": "object" }
             }
-        }
+        },
+        "required": ["node_key"]
+    })
+}
+
+fn workflow_edge_input_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "source_node_key": { "type": "string" },
+            "event": {
+                "type": "string",
+                "enum": [
+                    "completed",
+                    "failed",
+                    "code_modified",
+                    "not_modified",
+                    "code_review_assigned",
+                    "merged",
+                    "pr_conflict",
+                    "pr_action_failed"
+                ]
+            },
+            "target_node_key": { "type": "string" }
+        },
+        "required": ["source_node_key", "event", "target_node_key"]
+    })
+}
+
+fn workflow_loop_group_input_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "group_key": { "type": "string" },
+            "label": { "type": ["string", "null"] },
+            "iteration_limit": { "type": "integer", "minimum": 0 },
+            "entry_node_key": { "type": "string" }
+        },
+        "required": ["group_key", "iteration_limit", "entry_node_key"]
     })
 }
 
 /// Returns the static catalog of MCP tools exposed by the KlingKrunk server.
 pub fn list_tool_definitions() -> Vec<ToolDefinition> {
-    let step_schema = workflow_step_input_schema();
+    let node_schema = workflow_node_input_schema();
+    let edge_schema = workflow_edge_input_schema();
+    let loop_group_schema = workflow_loop_group_input_schema();
     vec![
         ToolDefinition {
             name: TOOL_LIST_PROJECTS.to_string(),
@@ -139,11 +185,23 @@ pub fn list_tool_definitions() -> Vec<ToolDefinition> {
                         "type": ["string", "null"],
                         "description": "Optional base branch override."
                     },
-                    "steps": {
+                    "nodes": {
                         "type": "array",
-                        "items": &step_schema,
+                        "items": &node_schema,
                         "default": [],
-                        "description": "Ordered workflow steps."
+                        "description": "Workflow graph nodes (must include one start node and at least one end node)."
+                    },
+                    "edges": {
+                        "type": "array",
+                        "items": &edge_schema,
+                        "default": [],
+                        "description": "Directed event-labeled graph edges."
+                    },
+                    "loop_groups": {
+                        "type": "array",
+                        "items": &loop_group_schema,
+                        "default": [],
+                        "description": "Bounded loop groups in the workflow graph."
                     }
                 },
                 "required": ["project_id", "name", "branch_template"],
@@ -179,11 +237,23 @@ pub fn list_tool_definitions() -> Vec<ToolDefinition> {
                         "type": ["string", "null"],
                         "description": "Optional base branch override."
                     },
-                    "steps": {
+                    "nodes": {
                         "type": "array",
-                        "items": &step_schema,
+                        "items": &node_schema,
                         "default": [],
-                        "description": "Replacement ordered workflow steps."
+                        "description": "Replacement workflow graph nodes."
+                    },
+                    "edges": {
+                        "type": "array",
+                        "items": &edge_schema,
+                        "default": [],
+                        "description": "Replacement directed event-labeled edges."
+                    },
+                    "loop_groups": {
+                        "type": "array",
+                        "items": &loop_group_schema,
+                        "default": [],
+                        "description": "Replacement bounded loop groups."
                     }
                 },
                 "required": ["workflow_id", "name", "branch_template"],
@@ -227,13 +297,13 @@ fn build_ipc_payload(
         }
         TOOL_CREATE_WORKFLOW => {
             let mut normalized = args_value;
-            normalize_workflow_steps_field(&mut normalized);
+            normalize_workflow_graph_fields(&mut normalized);
             let req: CreateWorkflowRequest = parse_args(normalized)?;
             Ok(IpcRequestPayload::CreateWorkflow(req))
         }
         TOOL_UPDATE_WORKFLOW => {
             let mut normalized = args_value;
-            normalize_workflow_steps_field(&mut normalized);
+            normalize_workflow_graph_fields(&mut normalized);
             let req: UpdateWorkflowRequest = parse_args(normalized)?;
             Ok(IpcRequestPayload::UpdateWorkflow(req))
         }
@@ -270,25 +340,23 @@ fn parse_args<T: DeserializeOwned>(value: Value) -> Result<T, ToolDispatchError>
         .map_err(|err| ToolDispatchError::InvalidArguments(format!("Invalid arguments: {err}")))
 }
 
-/// Ensures optional `label` fields on `WorkflowStepInput` objects default to `null`
-/// when omitted by an MCP caller, matching the JSON Schema definition.
-fn normalize_workflow_steps_field(args: &mut Value) {
-    if let Some(obj) = args.as_object_mut()
-        && let Some(steps) = obj.get_mut("steps")
-    {
-        normalize_step_array(steps);
-    }
-}
-
-fn normalize_step_array(value: &mut Value) {
-    let Some(items) = value.as_array_mut() else {
+/// Ensures optional `label` fields on `WorkflowNodeInput` and `WorkflowLoopGroupInput`
+/// default to `null` when omitted by an MCP caller.
+fn normalize_workflow_graph_fields(args: &mut Value) {
+    let Some(obj) = args.as_object_mut() else {
         return;
     };
-    for item in items {
-        if let Some(step) = item.as_object_mut() {
-            step.entry("label").or_insert(Value::Null);
-            if let Some(sub) = step.get_mut("failure_sub_workflow") {
-                normalize_step_array(sub);
+    if let Some(items) = obj.get_mut("nodes").and_then(Value::as_array_mut) {
+        for item in items {
+            if let Some(node) = item.as_object_mut() {
+                node.entry("label").or_insert(Value::Null);
+            }
+        }
+    }
+    if let Some(items) = obj.get_mut("loop_groups").and_then(Value::as_array_mut) {
+        for item in items {
+            if let Some(group) = item.as_object_mut() {
+                group.entry("label").or_insert(Value::Null);
             }
         }
     }
@@ -434,14 +502,14 @@ mod tests {
                     "project_id": 1,
                     "name": "CI",
                     "branch_template": "feat/{key}",
-                    "steps": [
-                        {
-                            "step_type": "script",
-                            "command": "cargo test",
-                            "failure_sub_workflow": [
-                                { "step_type": "script", "command": "echo fail" }
-                            ]
-                        }
+                    "nodes": [
+                        { "node_key": "start", "node_type": "start" },
+                        { "node_key": "test", "node_type": "script", "command": "cargo test" },
+                        { "node_key": "end", "node_type": "end" }
+                    ],
+                    "edges": [
+                        { "source_node_key": "start", "event": "completed", "target_node_key": "test" },
+                        { "source_node_key": "test", "event": "completed", "target_node_key": "end" }
                     ]
                 })),
             },

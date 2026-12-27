@@ -9,8 +9,8 @@ use klingkrunk_core::domains::tasks::{
     upsert_task_step,
 };
 use klingkrunk_core::domains::workflows::{
-    AiAgentConfig, JsScriptStepConfig, SlackNotificationConfig, WorkflowStepInput, create_workflow,
-    list_workflows_for_project,
+    AiAgentConfig, JsScriptStepConfig, SlackNotificationConfig, WorkflowGraphInput,
+    WorkflowNodeInput, create_workflow, list_workflows_for_project,
 };
 use klingkrunk_core::workflow_runner::{
     LOG_BATCH_MAX_AGE, LOG_BATCH_MAX_BYTES, PushOutcome, StepLogBuffer,
@@ -19,12 +19,12 @@ use rusqlite::{Connection, params};
 use std::hint::black_box;
 use std::time::Duration;
 
-fn build_workflow_steps() -> Vec<WorkflowStepInput> {
-    vec![
-        WorkflowStepInput {
-            step_type: "ai_agent".to_string(),
+fn build_workflow_graph() -> WorkflowGraphInput {
+    WorkflowGraphInput::from_linear_nodes(vec![
+        WorkflowNodeInput {
+            node_key: "implement".to_string(),
+            node_type: "ai_agent".to_string(),
             label: Some("Implement ticket".to_string()),
-            command: String::new(),
             config: Some(AiAgentConfig {
                 agent: "claude".to_string(),
                 model: Some("sonnet".to_string()),
@@ -34,146 +34,35 @@ fn build_workflow_steps() -> Vec<WorkflowStepInput> {
                 interactive: false,
                 prompt: "Implement {key}: {title}\n\n{description}".to_string(),
             }),
-            github_config: None,
-            commit_push_config: None,
-            create_pr_config: None,
-            update_pr_description_config: None,
-            js_script_config: None,
-            js_install_config: None,
-            makefile_config: None,
             slack_notification: Some(SlackNotificationConfig {
                 channel_id: "C123456".to_string(),
                 message_template: "Step finished for {key}".to_string(),
             }),
-            issue_update: None,
-            retry_limit: None,
-            failure_sub_workflow: vec![],
+            ..WorkflowNodeInput::default()
         },
-        WorkflowStepInput {
-            step_type: "js_script".to_string(),
+        WorkflowNodeInput {
+            node_key: "test".to_string(),
+            node_type: "js_script".to_string(),
             label: Some("Run tests".to_string()),
-            command: String::new(),
-            config: None,
-            github_config: None,
-            commit_push_config: None,
-            create_pr_config: None,
-            update_pr_description_config: None,
             js_script_config: Some(JsScriptStepConfig {
                 package_manager: "pnpm".to_string(),
                 script: "test".to_string(),
                 cwd: ".".to_string(),
                 args: String::new(),
             }),
-            js_install_config: None,
-            makefile_config: None,
-            slack_notification: None,
-            issue_update: None,
-            retry_limit: None,
-            failure_sub_workflow: vec![],
+            ..WorkflowNodeInput::default()
         },
-        WorkflowStepInput {
-            step_type: "script".to_string(),
-            label: Some("Lint".to_string()),
-            command: "pnpm run lint".to_string(),
-            config: None,
-            github_config: None,
-            commit_push_config: None,
-            create_pr_config: None,
-            update_pr_description_config: None,
-            js_script_config: None,
-            js_install_config: None,
-            makefile_config: None,
-            slack_notification: None,
-            issue_update: None,
-            retry_limit: None,
-            failure_sub_workflow: vec![],
-        },
-        WorkflowStepInput {
-            step_type: "script".to_string(),
-            label: Some("Typecheck".to_string()),
-            command: "pnpm run check".to_string(),
-            config: None,
-            github_config: None,
-            commit_push_config: None,
-            create_pr_config: None,
-            update_pr_description_config: None,
-            js_script_config: None,
-            js_install_config: None,
-            makefile_config: None,
-            slack_notification: None,
-            issue_update: None,
-            retry_limit: None,
-            failure_sub_workflow: vec![],
-        },
-        WorkflowStepInput {
-            step_type: "script".to_string(),
-            label: Some("Cargo test".to_string()),
-            command: "cargo test --no-default-features".to_string(),
-            config: None,
-            github_config: None,
-            commit_push_config: None,
-            create_pr_config: None,
-            update_pr_description_config: None,
-            js_script_config: None,
-            js_install_config: None,
-            makefile_config: None,
-            slack_notification: None,
-            issue_update: None,
-            retry_limit: None,
-            failure_sub_workflow: vec![],
-        },
-        WorkflowStepInput {
-            step_type: "script".to_string(),
-            label: Some("Build".to_string()),
-            command: "pnpm build".to_string(),
-            config: None,
-            github_config: None,
-            commit_push_config: None,
-            create_pr_config: None,
-            update_pr_description_config: None,
-            js_script_config: None,
-            js_install_config: None,
-            makefile_config: None,
-            slack_notification: None,
-            issue_update: None,
-            retry_limit: None,
-            failure_sub_workflow: vec![],
-        },
-        WorkflowStepInput {
-            step_type: "script".to_string(),
-            label: Some("Verify".to_string()),
-            command: "echo verified".to_string(),
-            config: None,
-            github_config: None,
-            commit_push_config: None,
-            create_pr_config: None,
-            update_pr_description_config: None,
-            js_script_config: None,
-            js_install_config: None,
-            makefile_config: None,
-            slack_notification: None,
-            issue_update: None,
-            retry_limit: None,
-            failure_sub_workflow: vec![],
-        },
-        WorkflowStepInput {
-            step_type: "script".to_string(),
-            label: Some("Cleanup".to_string()),
-            command: "echo done".to_string(),
-            config: None,
-            github_config: None,
-            commit_push_config: None,
-            create_pr_config: None,
-            update_pr_description_config: None,
-            js_script_config: None,
-            js_install_config: None,
-            makefile_config: None,
-            slack_notification: None,
-            issue_update: None,
-            retry_limit: None,
-            failure_sub_workflow: vec![],
-        },
-    ]
+        WorkflowNodeInput::script("lint", Some("Lint"), "pnpm run lint"),
+        WorkflowNodeInput::script("typecheck", Some("Typecheck"), "pnpm run check"),
+        WorkflowNodeInput::script(
+            "cargo_test",
+            Some("Cargo test"),
+            "cargo test --no-default-features",
+        ),
+        WorkflowNodeInput::script("build", Some("Build"), "pnpm build"),
+        WorkflowNodeInput::script("verify", Some("Verify"), "echo verified"),
+        WorkflowNodeInput::script("cleanup", Some("Cleanup"), "echo done"),
+    ])
 }
 
 struct SeededDb {
@@ -198,7 +87,7 @@ fn seed_bench_db() -> SeededDb {
         project_ids.push(project.id);
     }
 
-    let steps = build_workflow_steps();
+    let graph = build_workflow_graph();
     for (idx, &project_id) in project_ids.iter().enumerate() {
         for wf_idx in 0..2 {
             let name = format!("Workflow {idx}-{wf_idx}");
@@ -209,7 +98,7 @@ fn seed_bench_db() -> SeededDb {
                 wf_idx == 0,
                 "feat/{key}-{title}",
                 Some("main"),
-                &steps,
+                &graph,
             )
             .expect("create workflow");
         }

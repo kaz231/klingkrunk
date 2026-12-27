@@ -1,7 +1,9 @@
 use super::IPC_PROTOCOL_VERSION;
 use super::credentials::{OPAQUE_AUTH_ERROR_MESSAGE, SessionToken};
 use crate::domains::projects::Project;
-use crate::domains::workflows::{Workflow, WorkflowStepInput};
+use crate::domains::workflows::{
+    Workflow, WorkflowEdgeInput, WorkflowGraphInput, WorkflowLoopGroupInput, WorkflowNodeInput,
+};
 use serde::{Deserialize, Serialize};
 
 pub const METHOD_AUTHENTICATE: &str = "authenticate";
@@ -109,7 +111,21 @@ pub struct CreateWorkflowRequest {
     #[serde(default)]
     pub base_branch: Option<String>,
     #[serde(default)]
-    pub steps: Vec<WorkflowStepInput>,
+    pub nodes: Vec<WorkflowNodeInput>,
+    #[serde(default)]
+    pub edges: Vec<WorkflowEdgeInput>,
+    #[serde(default)]
+    pub loop_groups: Vec<WorkflowLoopGroupInput>,
+}
+
+impl CreateWorkflowRequest {
+    pub fn graph(&self) -> WorkflowGraphInput {
+        WorkflowGraphInput {
+            nodes: self.nodes.clone(),
+            edges: self.edges.clone(),
+            loop_groups: self.loop_groups.clone(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -123,7 +139,21 @@ pub struct UpdateWorkflowRequest {
     #[serde(default)]
     pub base_branch: Option<String>,
     #[serde(default)]
-    pub steps: Vec<WorkflowStepInput>,
+    pub nodes: Vec<WorkflowNodeInput>,
+    #[serde(default)]
+    pub edges: Vec<WorkflowEdgeInput>,
+    #[serde(default)]
+    pub loop_groups: Vec<WorkflowLoopGroupInput>,
+}
+
+impl UpdateWorkflowRequest {
+    pub fn graph(&self) -> WorkflowGraphInput {
+        WorkflowGraphInput {
+            nodes: self.nodes.clone(),
+            edges: self.edges.clone(),
+            loop_groups: self.loop_groups.clone(),
+        }
+    }
 }
 
 /// Top-level versioned local IPC response envelope.
@@ -255,7 +285,9 @@ impl IpcError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domains::workflows::WorkflowStep;
+    use crate::domains::workflows::{
+        WorkflowEdge, WorkflowNode, WorkflowNodeEvent, WorkflowNodeType,
+    };
 
     fn sample_project() -> Project {
         Project {
@@ -274,24 +306,12 @@ mod tests {
         }
     }
 
-    fn sample_step_input() -> WorkflowStepInput {
-        WorkflowStepInput {
-            step_type: "script".to_string(),
-            label: Some("Run tests".to_string()),
-            command: "pnpm test".to_string(),
-            config: None,
-            github_config: None,
-            commit_push_config: None,
-            create_pr_config: None,
-            update_pr_description_config: None,
-            js_script_config: None,
-            js_install_config: None,
-            makefile_config: None,
-            slack_notification: None,
-            issue_update: None,
-            retry_limit: None,
-            failure_sub_workflow: Vec::new(),
-        }
+    fn sample_graph_inputs() -> WorkflowGraphInput {
+        WorkflowGraphInput::from_linear_nodes(vec![WorkflowNodeInput::script(
+            "test",
+            Some("Run tests"),
+            "pnpm test",
+        )])
     }
 
     fn sample_workflow() -> Workflow {
@@ -302,26 +322,93 @@ mod tests {
             is_default: true,
             branch_template: "feat/{key}".to_string(),
             base_branch: Some("main".to_string()),
-            steps: vec![WorkflowStep {
-                id: 100,
-                workflow_id: 10,
-                step_order: 0,
-                step_type: "script".to_string(),
-                label: Some("Run tests".to_string()),
-                command: "pnpm test".to_string(),
-                config: None,
-                github_config: None,
-                commit_push_config: None,
-                create_pr_config: None,
-                update_pr_description_config: None,
-                js_script_config: None,
-                js_install_config: None,
-                makefile_config: None,
-                slack_notification: None,
-                issue_update: None,
-                retry_limit: Some(3),
-                failure_sub_workflow: Vec::new(),
-            }],
+            nodes: vec![
+                WorkflowNode {
+                    id: 99,
+                    workflow_id: 10,
+                    node_key: "start".to_string(),
+                    node_type: WorkflowNodeType::Start,
+                    label: None,
+                    command: String::new(),
+                    loop_group_key: None,
+                    start_config: Some(Default::default()),
+                    end_config: None,
+                    config: None,
+                    github_config: None,
+                    commit_push_config: None,
+                    create_pr_config: None,
+                    update_pr_description_config: None,
+                    js_script_config: None,
+                    js_install_config: None,
+                    makefile_config: None,
+                    slack_notification: None,
+                    issue_update: None,
+                    retry_limit: None,
+                },
+                WorkflowNode {
+                    id: 100,
+                    workflow_id: 10,
+                    node_key: "test".to_string(),
+                    node_type: WorkflowNodeType::Script,
+                    label: Some("Run tests".to_string()),
+                    command: "pnpm test".to_string(),
+                    loop_group_key: None,
+                    start_config: None,
+                    end_config: None,
+                    config: None,
+                    github_config: None,
+                    commit_push_config: None,
+                    create_pr_config: None,
+                    update_pr_description_config: None,
+                    js_script_config: None,
+                    js_install_config: None,
+                    makefile_config: None,
+                    slack_notification: None,
+                    issue_update: None,
+                    retry_limit: Some(3),
+                },
+                WorkflowNode {
+                    id: 101,
+                    workflow_id: 10,
+                    node_key: "end".to_string(),
+                    node_type: WorkflowNodeType::End,
+                    label: None,
+                    command: String::new(),
+                    loop_group_key: None,
+                    start_config: None,
+                    end_config: Some(Default::default()),
+                    config: None,
+                    github_config: None,
+                    commit_push_config: None,
+                    create_pr_config: None,
+                    update_pr_description_config: None,
+                    js_script_config: None,
+                    js_install_config: None,
+                    makefile_config: None,
+                    slack_notification: None,
+                    issue_update: None,
+                    retry_limit: None,
+                },
+            ],
+            edges: vec![
+                WorkflowEdge {
+                    id: 1,
+                    workflow_id: 10,
+                    source_node_key: "start".to_string(),
+                    event: WorkflowNodeEvent::Completed,
+                    target_node_key: "test".to_string(),
+                    edge_order: 1,
+                },
+                WorkflowEdge {
+                    id: 2,
+                    workflow_id: 10,
+                    source_node_key: "test".to_string(),
+                    event: WorkflowNodeEvent::Completed,
+                    target_node_key: "end".to_string(),
+                    edge_order: 2,
+                },
+            ],
+            loop_groups: Vec::new(),
             updated_at: "2026-12-21T00:00:00Z".to_string(),
             created_at: "2026-12-21T00:00:00Z".to_string(),
         }
@@ -353,24 +440,34 @@ mod tests {
             ),
             IpcRequest::new(
                 Some("req-4".to_string()),
-                IpcRequestPayload::CreateWorkflow(CreateWorkflowRequest {
-                    project_id: 1,
-                    name: "Build".to_string(),
-                    is_default: false,
-                    branch_template: "feat/{key}".to_string(),
-                    base_branch: Some("main".to_string()),
-                    steps: vec![sample_step_input()],
+                IpcRequestPayload::CreateWorkflow({
+                    let g = sample_graph_inputs();
+                    CreateWorkflowRequest {
+                        project_id: 1,
+                        name: "Build".to_string(),
+                        is_default: false,
+                        branch_template: "feat/{key}".to_string(),
+                        base_branch: Some("main".to_string()),
+                        nodes: g.nodes,
+                        edges: g.edges,
+                        loop_groups: g.loop_groups,
+                    }
                 }),
             ),
             IpcRequest::new(
                 Some("req-5".to_string()),
-                IpcRequestPayload::UpdateWorkflow(UpdateWorkflowRequest {
-                    workflow_id: 10,
-                    name: "Build v2".to_string(),
-                    is_default: true,
-                    branch_template: "feat/{key}".to_string(),
-                    base_branch: None,
-                    steps: vec![sample_step_input()],
+                IpcRequestPayload::UpdateWorkflow({
+                    let g = sample_graph_inputs();
+                    UpdateWorkflowRequest {
+                        workflow_id: 10,
+                        name: "Build v2".to_string(),
+                        is_default: true,
+                        branch_template: "feat/{key}".to_string(),
+                        base_branch: None,
+                        nodes: g.nodes,
+                        edges: g.edges,
+                        loop_groups: g.loop_groups,
+                    }
                 }),
             ),
         ];

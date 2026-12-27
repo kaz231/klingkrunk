@@ -155,6 +155,7 @@ fn handle_create_workflow(
         ));
     }
     policy.authorize_request(peer, request, target_project.as_ref())?;
+    let graph = req.graph();
     let workflow = with_store(store, |conn| {
         workflows::create_workflow(
             conn,
@@ -163,7 +164,7 @@ fn handle_create_workflow(
             req.is_default,
             &req.branch_template,
             req.base_branch.as_deref(),
-            &req.steps,
+            &graph,
         )
     })?;
     Ok(IpcResponseData::CreateWorkflow(CreateWorkflowResponse {
@@ -200,6 +201,7 @@ fn handle_update_workflow(
     }
 
     policy.authorize_request(peer, request, target_project.as_ref())?;
+    let graph = req.graph();
     let workflow = with_store(store, |conn| {
         workflows::update_workflow(
             conn,
@@ -208,7 +210,7 @@ fn handle_update_workflow(
             req.is_default,
             &req.branch_template,
             req.base_branch.as_deref(),
-            &req.steps,
+            &graph,
         )
     })?;
     Ok(IpcResponseData::UpdateWorkflow(UpdateWorkflowResponse {
@@ -255,7 +257,7 @@ mod tests {
     use crate::domains::agents::PERMISSION_MODE_PLAN;
     use crate::domains::projects::add_project;
     use crate::domains::workflows::{
-        AiAgentConfig, STEP_TYPE_AI_AGENT, STEP_TYPE_SCRIPT, WorkflowStepInput,
+        AiAgentConfig, STEP_TYPE_AI_AGENT, WorkflowGraphInput, WorkflowNodeInput,
     };
     use crate::local_ipc::credentials::PeerIdentity;
     use crate::local_ipc::policy::{
@@ -325,11 +327,11 @@ mod tests {
         }
     }
 
-    fn plan_step() -> WorkflowStepInput {
-        WorkflowStepInput {
-            step_type: STEP_TYPE_AI_AGENT.to_string(),
+    fn plan_graph() -> WorkflowGraphInput {
+        WorkflowGraphInput::from_linear_nodes(vec![WorkflowNodeInput {
+            node_key: "plan".to_string(),
+            node_type: STEP_TYPE_AI_AGENT.to_string(),
             label: Some("Plan".to_string()),
-            command: String::new(),
             config: Some(AiAgentConfig {
                 agent: "claude".to_string(),
                 model: Some("sonnet".to_string()),
@@ -339,38 +341,16 @@ mod tests {
                 interactive: false,
                 prompt: "Inspect repo".to_string(),
             }),
-            github_config: None,
-            commit_push_config: None,
-            create_pr_config: None,
-            update_pr_description_config: None,
-            js_script_config: None,
-            js_install_config: None,
-            makefile_config: None,
-            slack_notification: None,
-            issue_update: None,
-            retry_limit: None,
-            failure_sub_workflow: Vec::new(),
-        }
+            ..WorkflowNodeInput::default()
+        }])
     }
 
-    fn script_step(command: &str) -> WorkflowStepInput {
-        WorkflowStepInput {
-            step_type: STEP_TYPE_SCRIPT.to_string(),
-            label: Some("Test".to_string()),
-            command: command.to_string(),
-            config: None,
-            github_config: None,
-            commit_push_config: None,
-            create_pr_config: None,
-            update_pr_description_config: None,
-            js_script_config: None,
-            js_install_config: None,
-            makefile_config: None,
-            slack_notification: None,
-            issue_update: None,
-            retry_limit: None,
-            failure_sub_workflow: Vec::new(),
-        }
+    fn script_graph(command: &str) -> WorkflowGraphInput {
+        WorkflowGraphInput::from_linear_nodes(vec![WorkflowNodeInput::script(
+            "run",
+            Some("Test"),
+            command,
+        )])
     }
 
     #[test]
@@ -436,13 +416,18 @@ mod tests {
             &auth_peer,
             IpcRequest::new(
                 Some("r3".to_string()),
-                IpcRequestPayload::CreateWorkflow(CreateWorkflowRequest {
-                    project_id,
-                    name: "Plan Workflow".to_string(),
-                    is_default: false,
-                    branch_template: "feat/{key}".to_string(),
-                    base_branch: Some("main".to_string()),
-                    steps: vec![plan_step()],
+                IpcRequestPayload::CreateWorkflow({
+                    let g = plan_graph();
+                    CreateWorkflowRequest {
+                        project_id,
+                        name: "Plan Workflow".to_string(),
+                        is_default: false,
+                        branch_template: "feat/{key}".to_string(),
+                        base_branch: Some("main".to_string()),
+                        nodes: g.nodes,
+                        edges: g.edges,
+                        loop_groups: g.loop_groups,
+                    }
                 }),
             ),
         );
@@ -486,13 +471,18 @@ mod tests {
             &auth_peer,
             IpcRequest::new(
                 Some("r5".to_string()),
-                IpcRequestPayload::UpdateWorkflow(UpdateWorkflowRequest {
-                    workflow_id,
-                    name: "Updated Workflow".to_string(),
-                    is_default: true,
-                    branch_template: "fix/{key}".to_string(),
-                    base_branch: None,
-                    steps: vec![script_step("cargo test")],
+                IpcRequestPayload::UpdateWorkflow({
+                    let g = script_graph("cargo test");
+                    UpdateWorkflowRequest {
+                        workflow_id,
+                        name: "Updated Workflow".to_string(),
+                        is_default: true,
+                        branch_template: "fix/{key}".to_string(),
+                        base_branch: None,
+                        nodes: g.nodes,
+                        edges: g.edges,
+                        loop_groups: g.loop_groups,
+                    }
                 }),
             ),
         );
@@ -502,7 +492,7 @@ mod tests {
                 IpcResponseData::UpdateWorkflow(res) => {
                     assert_eq!(res.workflow.name, "Updated Workflow");
                     assert!(res.workflow.is_default);
-                    assert_eq!(res.workflow.steps.len(), 1);
+                    assert_eq!(res.workflow.nodes.len(), 3);
                 }
                 other => panic!("unexpected data: {other:?}"),
             },
@@ -528,13 +518,18 @@ mod tests {
             &auth_peer,
             IpcRequest::new(
                 Some("r-missing".to_string()),
-                IpcRequestPayload::UpdateWorkflow(UpdateWorkflowRequest {
-                    workflow_id: 9999,
-                    name: "Missing".to_string(),
-                    is_default: false,
-                    branch_template: "feat/{key}".to_string(),
-                    base_branch: None,
-                    steps: vec![script_step("echo hi")],
+                IpcRequestPayload::UpdateWorkflow({
+                    let g = script_graph("echo hi");
+                    UpdateWorkflowRequest {
+                        workflow_id: 9999,
+                        name: "Missing".to_string(),
+                        is_default: false,
+                        branch_template: "feat/{key}".to_string(),
+                        base_branch: None,
+                        nodes: g.nodes,
+                        edges: g.edges,
+                        loop_groups: g.loop_groups,
+                    }
                 }),
             ),
         );
@@ -565,13 +560,18 @@ mod tests {
             &auth_peer,
             IpcRequest::new(
                 Some("r-ro".to_string()),
-                IpcRequestPayload::UpdateWorkflow(UpdateWorkflowRequest {
-                    workflow_id: 9999,
-                    name: "Missing".to_string(),
-                    is_default: false,
-                    branch_template: "feat/{key}".to_string(),
-                    base_branch: None,
-                    steps: vec![script_step("echo hi")],
+                IpcRequestPayload::UpdateWorkflow({
+                    let g = script_graph("echo hi");
+                    UpdateWorkflowRequest {
+                        workflow_id: 9999,
+                        name: "Missing".to_string(),
+                        is_default: false,
+                        branch_template: "feat/{key}".to_string(),
+                        base_branch: None,
+                        nodes: g.nodes,
+                        edges: g.edges,
+                        loop_groups: g.loop_groups,
+                    }
                 }),
             ),
         );

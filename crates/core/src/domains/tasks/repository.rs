@@ -330,7 +330,8 @@ mod tests {
     use crate::db::init_schema;
     use crate::domains::projects::{add_project, list_projects, remove_project};
     use crate::domains::workflows::{
-        CreatePullRequestStepConfig, WorkflowStepInput, create_workflow,
+        CreatePullRequestStepConfig, STEP_TYPE_CREATE_PULL_REQUEST, WorkflowGraphInput,
+        WorkflowNodeInput, WorkflowNodeType, create_workflow,
     };
     use std::fs;
 
@@ -412,13 +413,10 @@ mod tests {
             true,
             "feat/{key}-{title}",
             Some("main"),
-            &[WorkflowStepInput {
-                step_type: "create_pull_request".to_string(),
+            &WorkflowGraphInput::from_linear_nodes(vec![WorkflowNodeInput {
+                node_key: "open_pr".to_string(),
+                node_type: STEP_TYPE_CREATE_PULL_REQUEST.to_string(),
                 label: Some("Open PR".to_string()),
-                command: String::new(),
-                config: None,
-                github_config: None,
-                commit_push_config: None,
                 create_pr_config: Some(CreatePullRequestStepConfig {
                     template_path: None,
                     custom_template: "## Summary\n{summary}\n{issue_key}".to_string(),
@@ -428,27 +426,15 @@ mod tests {
                     effort: None,
                     base_branch: Some("main".to_string()),
                     draft: true,
-                    review_sub_workflow: Vec::new(),
-                    manual_sub_workflows: Vec::new(),
-                    conflict_sub_workflow: Vec::new(),
-                    merged_sub_workflow: Vec::new(),
-                    action_failure_sub_workflow: None,
                 }),
-                update_pr_description_config: None,
-                js_script_config: None,
-                js_install_config: None,
-                makefile_config: None,
-                slack_notification: None,
-                issue_update: None,
-                retry_limit: None,
-                failure_sub_workflow: Vec::new(),
-            }],
+                ..WorkflowNodeInput::default()
+            }]),
         )
         .unwrap();
 
-        assert_eq!(wf.steps.len(), 1);
-        assert_eq!(wf.steps[0].step_type, "create_pull_request");
-        let cfg = wf.steps[0].create_pr_config.as_ref().unwrap();
+        assert_eq!(wf.nodes.len(), 3);
+        assert_eq!(wf.nodes[1].node_type, WorkflowNodeType::CreatePullRequest);
+        let cfg = wf.nodes[1].create_pr_config.as_ref().unwrap();
         assert!(cfg.draft);
         assert_eq!(cfg.base_branch.as_deref(), Some("main"));
         assert!(cfg.template_path.is_none());

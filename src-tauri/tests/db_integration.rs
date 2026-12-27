@@ -9,31 +9,16 @@ use klingkrunk_core::domains::tasks::{
 };
 use klingkrunk_core::domains::telemetry::list_task_telemetry;
 use klingkrunk_core::domains::workflows::{
-    WorkflowStepInput, create_workflow, list_workflows_for_project, update_workflow,
+    WorkflowGraphInput, WorkflowNodeInput, create_workflow, list_workflows_for_project,
+    update_workflow,
 };
 use rusqlite::{Connection, params};
 use std::collections::HashSet;
 use std::fs;
 use tempfile::tempdir;
 
-fn make_script_step(label: Option<&str>, command: &str) -> WorkflowStepInput {
-    WorkflowStepInput {
-        step_type: "script".to_string(),
-        label: label.map(ToString::to_string),
-        command: command.to_string(),
-        config: None,
-        github_config: None,
-        commit_push_config: None,
-        create_pr_config: None,
-        update_pr_description_config: None,
-        js_script_config: None,
-        js_install_config: None,
-        makefile_config: None,
-        slack_notification: None,
-        issue_update: None,
-        retry_limit: None,
-        failure_sub_workflow: Vec::new(),
-    }
+fn make_script_graph(label: Option<&str>, command: &str) -> WorkflowGraphInput {
+    WorkflowGraphInput::from_linear_nodes(vec![WorkflowNodeInput::script("s1", label, command)])
 }
 
 fn make_task_input<'a>(
@@ -466,7 +451,7 @@ fn file_backed_wal_busy_timeout_foreign_keys_and_cascades() {
         true,
         "{key}",
         None,
-        &[make_script_step(Some("Step 1"), "echo 1")],
+        &make_script_graph(Some("Step 1"), "echo 1"),
     )
     .unwrap();
     let task = create_task(
@@ -533,23 +518,23 @@ fn file_backed_wal_busy_timeout_foreign_keys_and_cascades() {
     assert!(list_task_telemetry(&conn, task.id).unwrap().is_empty());
     assert!(get_pr_status(&conn, task.id).unwrap().is_none());
 
-    // Once tasks are deleted, remove_project succeeds and cleans workflows + workflow_steps
+    // Once tasks are deleted, remove_project succeeds and cleans workflows + workflow_nodes
     remove_project(&conn, proj.id).unwrap();
     assert!(
         list_workflows_for_project(&conn, proj.id)
             .unwrap()
             .is_empty()
     );
-    let remaining_wf_steps: i64 = conn
+    let remaining_wf_nodes: i64 = conn
         .query_row(
-            "SELECT COUNT(*) FROM workflow_steps WHERE workflow_id = ?1",
+            "SELECT COUNT(*) FROM workflow_nodes WHERE workflow_id = ?1",
             params![wf.id],
             |r| r.get(0),
         )
         .unwrap();
-    assert_eq!(remaining_wf_steps, 0);
+    assert_eq!(remaining_wf_nodes, 0);
 
-    // Raw DELETE FROM projects (with 0 tasks) cascades through workflows to workflow_steps
+    // Raw DELETE FROM projects (with 0 tasks) cascades through workflows to workflow_nodes
     let proj2 = add_project(&conn, proj2_dir.to_str().unwrap()).unwrap();
     let wf2 = create_workflow(
         &conn,
@@ -558,7 +543,7 @@ fn file_backed_wal_busy_timeout_foreign_keys_and_cascades() {
         true,
         "{key}",
         None,
-        &[make_script_step(Some("Step A"), "echo a")],
+        &make_script_graph(Some("Step A"), "echo a"),
     )
     .unwrap();
     conn.execute("DELETE FROM projects WHERE id = ?1", params![proj2.id])
@@ -568,14 +553,14 @@ fn file_backed_wal_busy_timeout_foreign_keys_and_cascades() {
             .unwrap()
             .is_empty()
     );
-    let wf2_steps: i64 = conn
+    let wf2_nodes: i64 = conn
         .query_row(
-            "SELECT COUNT(*) FROM workflow_steps WHERE workflow_id = ?1",
+            "SELECT COUNT(*) FROM workflow_nodes WHERE workflow_id = ?1",
             params![wf2.id],
             |r| r.get(0),
         )
         .unwrap();
-    assert_eq!(wf2_steps, 0);
+    assert_eq!(wf2_nodes, 0);
 }
 
 #[test]
@@ -599,7 +584,7 @@ fn workflow_default_exclusivity_and_rollback() {
         true,
         "{key}",
         None,
-        &[make_script_step(Some("S"), "echo p2")],
+        &make_script_graph(Some("S"), "echo p2"),
     )
     .unwrap();
     assert!(p2_wf.is_default);
@@ -611,7 +596,7 @@ fn workflow_default_exclusivity_and_rollback() {
         true,
         "{key}",
         None,
-        &[make_script_step(Some("S1"), "echo 1")],
+        &make_script_graph(Some("S1"), "echo 1"),
     )
     .unwrap();
     assert!(wf1.is_default);
@@ -623,7 +608,7 @@ fn workflow_default_exclusivity_and_rollback() {
         true,
         "{key}",
         None,
-        &[make_script_step(Some("S2"), "echo 2")],
+        &make_script_graph(Some("S2"), "echo 2"),
     )
     .unwrap();
     assert!(wf2.is_default);
@@ -635,7 +620,7 @@ fn workflow_default_exclusivity_and_rollback() {
         false,
         "{key}",
         None,
-        &[make_script_step(Some("S3"), "echo 3")],
+        &make_script_graph(Some("S3"), "echo 3"),
     )
     .unwrap();
     assert!(!wf3.is_default);
@@ -663,7 +648,7 @@ fn workflow_default_exclusivity_and_rollback() {
         true,
         "{key}",
         None,
-        &[make_script_step(Some("S1"), "echo 1b")],
+        &make_script_graph(Some("S1"), "echo 1b"),
     )
     .unwrap();
     assert!(updated_wf1.is_default);
@@ -680,7 +665,7 @@ fn workflow_default_exclusivity_and_rollback() {
         false,
         "{key}",
         None,
-        &[make_script_step(Some("S1"), "echo 1b")],
+        &make_script_graph(Some("S1"), "echo 1b"),
     )
     .unwrap();
     assert!(!cleared.is_default);
@@ -701,11 +686,22 @@ fn workflow_default_exclusivity_and_rollback() {
         true,
         "{key}",
         None,
-        &[make_script_step(Some("S1"), "echo 1b")],
+        &make_script_graph(Some("S1"), "echo 1b"),
     )
     .unwrap();
 
-    assert!(create_workflow(&conn, p1.id, "", true, "{key}", None, &[]).is_err());
+    assert!(
+        create_workflow(
+            &conn,
+            p1.id,
+            "",
+            true,
+            "{key}",
+            None,
+            &WorkflowGraphInput::minimal()
+        )
+        .is_err()
+    );
     assert!(
         list_workflows_for_project(&conn, p1.id)
             .unwrap()
@@ -716,9 +712,9 @@ fn workflow_default_exclusivity_and_rollback() {
     );
 
     conn.execute_batch(
-        "CREATE TEMP TRIGGER fail_wf_step_insert BEFORE INSERT ON workflow_steps
+        "CREATE TEMP TRIGGER fail_wf_node_insert BEFORE INSERT ON workflow_nodes
          WHEN NEW.command = 'echo fail_tx'
-         BEGIN SELECT RAISE(ABORT, 'injected_step_fail'); END;",
+         BEGIN SELECT RAISE(ABORT, 'injected_node_fail'); END;",
     )
     .unwrap();
 
@@ -730,7 +726,7 @@ fn workflow_default_exclusivity_and_rollback() {
             true,
             "{key}",
             None,
-            &[make_script_step(Some("Fail"), "echo fail_tx")],
+            &make_script_graph(Some("Fail"), "echo fail_tx"),
         )
         .is_err()
     );
@@ -752,7 +748,7 @@ fn workflow_default_exclusivity_and_rollback() {
             true,
             "{key}",
             None,
-            &[make_script_step(Some("Fail"), "echo fail_tx")],
+            &make_script_graph(Some("Fail"), "echo fail_tx"),
         )
         .is_err()
     );
@@ -772,6 +768,187 @@ fn workflow_default_exclusivity_and_rollback() {
             .name,
         "WF 2"
     );
+}
+
+#[test]
+fn workflow_graph_loop_groups_multi_branch_multiple_ends_and_invalid_graphs_on_disk() {
+    use klingkrunk_core::domains::workflows::{
+        AiAgentConfig, CreatePullRequestStepConfig, STEP_TYPE_AI_AGENT,
+        STEP_TYPE_CREATE_PULL_REQUEST, STEP_TYPE_SLACK_NOTIFICATION, SlackNotificationConfig,
+        WorkflowEdgeInput, WorkflowLoopGroupInput, WorkflowNodeEvent, WorkflowNodeType,
+        delete_workflow, get_workflow,
+    };
+
+    let dir = tempdir().unwrap();
+    let db_path = dir.path().join("graph.db");
+    let proj_dir = dir.path().join("repo");
+    fs::create_dir_all(&proj_dir).unwrap();
+
+    let conn = Connection::open(&db_path).unwrap();
+    init_schema(&conn).unwrap();
+    let proj = add_project(&conn, proj_dir.to_str().unwrap()).unwrap();
+
+    let mut test_node = WorkflowNodeInput::script("test", Some("Test"), "cargo test");
+    test_node.loop_group_key = Some("fix_loop".to_string());
+    let fix_node = WorkflowNodeInput {
+        node_key: "fix".to_string(),
+        node_type: STEP_TYPE_AI_AGENT.to_string(),
+        label: Some("AI Fix".to_string()),
+        loop_group_key: Some("fix_loop".to_string()),
+        config: Some(AiAgentConfig {
+            agent: "claude".to_string(),
+            model: Some("sonnet".to_string()),
+            effort: None,
+            permission_mode: "acceptEdits".to_string(),
+            sandbox: false,
+            interactive: false,
+            prompt: "Fix failing tests".to_string(),
+        }),
+        ..WorkflowNodeInput::default()
+    };
+    let pr_node = WorkflowNodeInput {
+        node_key: "pr".to_string(),
+        node_type: STEP_TYPE_CREATE_PULL_REQUEST.to_string(),
+        label: Some("Open PR".to_string()),
+        create_pr_config: Some(CreatePullRequestStepConfig {
+            template_path: None,
+            custom_template: "{summary}".to_string(),
+            prompt: "Summarize PR".to_string(),
+            agent: "claude".to_string(),
+            model: None,
+            effort: None,
+            base_branch: Some("main".to_string()),
+            draft: false,
+        }),
+        ..WorkflowNodeInput::default()
+    };
+    let notify_a = WorkflowNodeInput {
+        node_key: "notify_a".to_string(),
+        node_type: STEP_TYPE_SLACK_NOTIFICATION.to_string(),
+        slack_notification: Some(SlackNotificationConfig {
+            channel_id: "C1".to_string(),
+            message_template: "Merged A".to_string(),
+        }),
+        ..WorkflowNodeInput::default()
+    };
+    let notify_b = WorkflowNodeInput {
+        node_key: "notify_b".to_string(),
+        node_type: STEP_TYPE_SLACK_NOTIFICATION.to_string(),
+        slack_notification: Some(SlackNotificationConfig {
+            channel_id: "C2".to_string(),
+            message_template: "Merged B".to_string(),
+        }),
+        ..WorkflowNodeInput::default()
+    };
+
+    let graph = WorkflowGraphInput {
+        nodes: vec![
+            WorkflowNodeInput::start("start"),
+            test_node,
+            fix_node,
+            pr_node,
+            notify_a,
+            notify_b,
+            WorkflowNodeInput::end("end_ok", Some("Done")),
+            WorkflowNodeInput::end("end_fail", Some("Failed")),
+        ],
+        edges: vec![
+            WorkflowEdgeInput::new("start", WorkflowNodeEvent::Completed, "test"),
+            WorkflowEdgeInput::new("test", WorkflowNodeEvent::Completed, "pr"),
+            WorkflowEdgeInput::new("test", WorkflowNodeEvent::Failed, "fix"),
+            WorkflowEdgeInput::new("fix", WorkflowNodeEvent::Completed, "test"),
+            WorkflowEdgeInput::new("fix", WorkflowNodeEvent::Failed, "end_fail"),
+            WorkflowEdgeInput::new("pr", WorkflowNodeEvent::Completed, "end_ok"),
+            WorkflowEdgeInput::new("pr", WorkflowNodeEvent::Failed, "end_fail"),
+            // Multi-branch outgoing edges for (pr, merged)
+            WorkflowEdgeInput::new("pr", WorkflowNodeEvent::Merged, "notify_a"),
+            WorkflowEdgeInput::new("pr", WorkflowNodeEvent::Merged, "notify_b"),
+            WorkflowEdgeInput::new("notify_a", WorkflowNodeEvent::Completed, "end_ok"),
+            WorkflowEdgeInput::new("notify_a", WorkflowNodeEvent::Failed, "end_fail"),
+            WorkflowEdgeInput::new("notify_b", WorkflowNodeEvent::Completed, "end_ok"),
+            WorkflowEdgeInput::new("notify_b", WorkflowNodeEvent::Failed, "end_fail"),
+        ],
+        loop_groups: vec![WorkflowLoopGroupInput {
+            group_key: "fix_loop".to_string(),
+            label: Some("Test Repair Loop".to_string()),
+            iteration_limit: 3,
+            entry_node_key: "test".to_string(),
+        }],
+    };
+
+    let created = create_workflow(
+        &conn,
+        proj.id,
+        "Full Graph",
+        true,
+        "feat/{key}",
+        Some("main"),
+        &graph,
+    )
+    .unwrap();
+    drop(conn);
+
+    // Reopen SQLite file and verify full graph round-trip.
+    let reopened = Connection::open(&db_path).unwrap();
+    init_schema(&reopened).unwrap();
+    let loaded = get_workflow(&reopened, created.id).unwrap().unwrap();
+    assert_eq!(loaded, created);
+    assert_eq!(loaded.loop_groups.len(), 1);
+    assert_eq!(loaded.loop_groups[0].iteration_limit, 3);
+    assert_eq!(
+        loaded
+            .nodes
+            .iter()
+            .filter(|n| n.node_type == WorkflowNodeType::End)
+            .count(),
+        2
+    );
+
+    // Reject invalid graph updates and verify original persisted graph remains intact.
+    let invalid_cycle = WorkflowGraphInput {
+        nodes: vec![
+            WorkflowNodeInput::start("start"),
+            WorkflowNodeInput::script("a", None, "echo a"),
+            WorkflowNodeInput::script("b", None, "echo b"),
+            WorkflowNodeInput::end("end", None),
+        ],
+        edges: vec![
+            WorkflowEdgeInput::new("start", WorkflowNodeEvent::Completed, "a"),
+            WorkflowEdgeInput::new("a", WorkflowNodeEvent::Failed, "b"),
+            WorkflowEdgeInput::new("b", WorkflowNodeEvent::Completed, "a"),
+            WorkflowEdgeInput::new("a", WorkflowNodeEvent::Completed, "end"),
+        ],
+        loop_groups: Vec::new(),
+    };
+    assert!(
+        update_workflow(
+            &reopened,
+            created.id,
+            "Invalid Cycle",
+            true,
+            "feat/{key}",
+            None,
+            &invalid_cycle
+        )
+        .is_err()
+    );
+    assert_eq!(
+        get_workflow(&reopened, created.id).unwrap().unwrap(),
+        loaded
+    );
+
+    // Deleting workflow removes all graph rows via FK / explicit delete.
+    delete_workflow(&reopened, created.id).unwrap();
+    for table in ["workflow_nodes", "workflow_edges", "workflow_loop_groups"] {
+        let count: i64 = reopened
+            .query_row(
+                &format!("SELECT COUNT(*) FROM {table} WHERE workflow_id = ?1"),
+                params![created.id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 0, "expected 0 rows in {table}");
+    }
 }
 
 fn cache_pr(conn: &Connection, task_id: i64, pr_url: &str, pr_state: &str, merged: bool) {
@@ -1139,7 +1316,7 @@ fn orchestrator_settings_persistence_ordering_sequential_pause_and_auto_archive(
         sync_orchestrator_for_task,
     };
     use klingkrunk_core::domains::projects::{get_project, set_project_orchestrator_settings};
-    use klingkrunk_core::domains::workflows::WorkflowStepInput;
+    use klingkrunk_core::domains::workflows::{WorkflowGraphInput, WorkflowNodeInput};
 
     let dir = tempfile::tempdir().unwrap();
     let db_path = dir.path().join("orchestrator.db");
@@ -1160,23 +1337,11 @@ fn orchestrator_settings_persistence_ordering_sequential_pause_and_auto_archive(
         true,
         "{key}-{title}",
         None,
-        &[WorkflowStepInput {
-            step_type: "script".to_string(),
-            label: Some("Run".to_string()),
-            command: "echo ok".to_string(),
-            config: None,
-            github_config: None,
-            commit_push_config: None,
-            create_pr_config: None,
-            update_pr_description_config: None,
-            js_script_config: None,
-            js_install_config: None,
-            makefile_config: None,
-            slack_notification: None,
-            issue_update: None,
-            retry_limit: None,
-            failure_sub_workflow: Vec::new(),
-        }],
+        &WorkflowGraphInput::from_linear_nodes(vec![WorkflowNodeInput::script(
+            "run",
+            Some("Run"),
+            "echo ok",
+        )]),
     )
     .unwrap();
 
@@ -1380,7 +1545,7 @@ fn transactions_roll_back_atomically_on_mid_flight_errors() {
     init_schema(&conn).unwrap();
     let proj = add_project(&conn, p_dir.to_str().unwrap()).unwrap();
 
-    // 1. create_workflow rollback when workflow_steps insert fails
+    // 1. create_workflow rollback when workflow_nodes insert fails
     let wf_default = create_workflow(
         &conn,
         proj.id,
@@ -1388,13 +1553,13 @@ fn transactions_roll_back_atomically_on_mid_flight_errors() {
         true,
         "{key}",
         None,
-        &[make_script_step(Some("S1"), "echo 1")],
+        &make_script_graph(Some("S1"), "echo 1"),
     )
     .unwrap();
     conn.execute_batch(
-        "CREATE TEMP TRIGGER fail_wf_step_insert BEFORE INSERT ON workflow_steps
+        "CREATE TEMP TRIGGER fail_wf_node_insert BEFORE INSERT ON workflow_nodes
          WHEN NEW.command = 'echo fail'
-         BEGIN SELECT RAISE(ABORT, 'injected_step_fail'); END;",
+         BEGIN SELECT RAISE(ABORT, 'injected_node_fail'); END;",
     )
     .unwrap();
     let err = create_workflow(
@@ -1404,10 +1569,10 @@ fn transactions_roll_back_atomically_on_mid_flight_errors() {
         true,
         "{key}",
         None,
-        &[make_script_step(Some("Fail"), "echo fail")],
+        &make_script_graph(Some("Fail"), "echo fail"),
     )
     .unwrap_err();
-    assert!(err.contains("injected_step_fail"));
+    assert!(err.contains("injected_node_fail"));
     assert_eq!(list_workflows_for_project(&conn, proj.id).unwrap().len(), 1);
     assert!(
         get_workflow(&conn, wf_default.id)
@@ -1416,7 +1581,7 @@ fn transactions_roll_back_atomically_on_mid_flight_errors() {
             .is_default
     );
 
-    // 2. update_workflow rollback when workflow_steps replacement fails
+    // 2. update_workflow rollback when workflow_nodes replacement fails
     let wf_second = create_workflow(
         &conn,
         proj.id,
@@ -1424,7 +1589,7 @@ fn transactions_roll_back_atomically_on_mid_flight_errors() {
         false,
         "{key}",
         None,
-        &[make_script_step(Some("Orig"), "echo orig")],
+        &make_script_graph(Some("Orig"), "echo orig"),
     )
     .unwrap();
     let upd_err = update_workflow(
@@ -1434,22 +1599,22 @@ fn transactions_roll_back_atomically_on_mid_flight_errors() {
         true,
         "feat/{key}",
         Some("main"),
-        &[make_script_step(Some("Fail"), "echo fail")],
+        &make_script_graph(Some("Fail"), "echo fail"),
     )
     .unwrap_err();
-    assert!(upd_err.contains("injected_step_fail"));
+    assert!(upd_err.contains("injected_node_fail"));
     let after_upd_fail = get_workflow(&conn, wf_second.id).unwrap().unwrap();
     assert_eq!(after_upd_fail.name, "Second WF");
     assert!(!after_upd_fail.is_default);
-    assert_eq!(after_upd_fail.steps.len(), 1);
-    assert_eq!(after_upd_fail.steps[0].command, "echo orig");
+    assert_eq!(after_upd_fail.nodes.len(), 3);
+    assert_eq!(after_upd_fail.nodes[1].command, "echo orig");
     assert!(
         get_workflow(&conn, wf_default.id)
             .unwrap()
             .unwrap()
             .is_default
     );
-    conn.execute_batch("DROP TRIGGER fail_wf_step_insert;")
+    conn.execute_batch("DROP TRIGGER fail_wf_node_insert;")
         .unwrap();
 
     // 3. delete_workflow rollback when workflows delete fails
@@ -1464,9 +1629,9 @@ fn transactions_roll_back_atomically_on_mid_flight_errors() {
         get_workflow(&conn, wf_second.id)
             .unwrap()
             .unwrap()
-            .steps
+            .nodes
             .len(),
-        1
+        3
     );
     conn.execute_batch("DROP TRIGGER fail_wf_delete;").unwrap();
 
@@ -1484,9 +1649,9 @@ fn transactions_roll_back_atomically_on_mid_flight_errors() {
         get_workflow(&conn, wf_default.id)
             .unwrap()
             .unwrap()
-            .steps
+            .nodes
             .len(),
-        1
+        3
     );
     conn.execute_batch("DROP TRIGGER fail_proj_delete;")
         .unwrap();

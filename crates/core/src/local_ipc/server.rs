@@ -556,7 +556,7 @@ mod tests {
     use crate::domains::agents::PERMISSION_MODE_PLAN;
     use crate::domains::projects::add_project;
     use crate::domains::workflows::{
-        AiAgentConfig, STEP_TYPE_AI_AGENT, STEP_TYPE_SCRIPT, WorkflowStepInput,
+        AiAgentConfig, STEP_TYPE_AI_AGENT, WorkflowGraphInput, WorkflowNodeInput,
     };
     use crate::local_ipc::credentials::{OPAQUE_AUTH_ERROR_MESSAGE, SessionToken};
     use crate::local_ipc::dispatch::SqliteLocalIpcStore;
@@ -601,11 +601,11 @@ mod tests {
         serde_json::from_str(line.trim()).unwrap()
     }
 
-    fn plan_step() -> WorkflowStepInput {
-        WorkflowStepInput {
-            step_type: STEP_TYPE_AI_AGENT.to_string(),
+    fn plan_graph() -> WorkflowGraphInput {
+        WorkflowGraphInput::from_linear_nodes(vec![WorkflowNodeInput {
+            node_key: "plan".to_string(),
+            node_type: STEP_TYPE_AI_AGENT.to_string(),
             label: Some("Plan".to_string()),
-            command: String::new(),
             config: Some(AiAgentConfig {
                 agent: "claude".to_string(),
                 model: Some("sonnet".to_string()),
@@ -615,38 +615,16 @@ mod tests {
                 interactive: false,
                 prompt: "Inspect repo".to_string(),
             }),
-            github_config: None,
-            commit_push_config: None,
-            create_pr_config: None,
-            update_pr_description_config: None,
-            js_script_config: None,
-            js_install_config: None,
-            makefile_config: None,
-            slack_notification: None,
-            issue_update: None,
-            retry_limit: None,
-            failure_sub_workflow: Vec::new(),
-        }
+            ..WorkflowNodeInput::default()
+        }])
     }
 
-    fn script_step(command: &str) -> WorkflowStepInput {
-        WorkflowStepInput {
-            step_type: STEP_TYPE_SCRIPT.to_string(),
-            label: Some("Script".to_string()),
-            command: command.to_string(),
-            config: None,
-            github_config: None,
-            commit_push_config: None,
-            create_pr_config: None,
-            update_pr_description_config: None,
-            js_script_config: None,
-            js_install_config: None,
-            makefile_config: None,
-            slack_notification: None,
-            issue_update: None,
-            retry_limit: None,
-            failure_sub_workflow: Vec::new(),
-        }
+    fn script_graph(command: &str) -> WorkflowGraphInput {
+        WorkflowGraphInput::from_linear_nodes(vec![WorkflowNodeInput::script(
+            "run",
+            Some("Script"),
+            command,
+        )])
     }
 
     #[test]
@@ -738,13 +716,18 @@ mod tests {
             &mut stream,
             &IpcRequest::new(
                 Some("w-1".to_string()),
-                IpcRequestPayload::CreateWorkflow(CreateWorkflowRequest {
-                    project_id,
-                    name: "Safe Plan".to_string(),
-                    is_default: false,
-                    branch_template: "feat/{key}".to_string(),
-                    base_branch: Some("main".to_string()),
-                    steps: vec![plan_step()],
+                IpcRequestPayload::CreateWorkflow({
+                    let g = plan_graph();
+                    CreateWorkflowRequest {
+                        project_id,
+                        name: "Safe Plan".to_string(),
+                        is_default: false,
+                        branch_template: "feat/{key}".to_string(),
+                        base_branch: Some("main".to_string()),
+                        nodes: g.nodes,
+                        edges: g.edges,
+                        loop_groups: g.loop_groups,
+                    }
                 }),
             ),
         );
@@ -780,13 +763,18 @@ mod tests {
             &mut stream,
             &IpcRequest::new(
                 Some("w-3".to_string()),
-                IpcRequestPayload::UpdateWorkflow(UpdateWorkflowRequest {
-                    workflow_id: wf_id,
-                    name: "Blocked".to_string(),
-                    is_default: false,
-                    branch_template: "feat/{key}".to_string(),
-                    base_branch: None,
-                    steps: vec![script_step("echo blocked")],
+                IpcRequestPayload::UpdateWorkflow({
+                    let g = script_graph("echo blocked");
+                    UpdateWorkflowRequest {
+                        workflow_id: wf_id,
+                        name: "Blocked".to_string(),
+                        is_default: false,
+                        branch_template: "feat/{key}".to_string(),
+                        base_branch: None,
+                        nodes: g.nodes,
+                        edges: g.edges,
+                        loop_groups: g.loop_groups,
+                    }
                 }),
             ),
         );

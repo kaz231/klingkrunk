@@ -904,7 +904,7 @@ mod tests {
 
     #[test]
     fn project_orchestrator_settings_default_persist_and_validate() {
-        use crate::domains::workflows::{WorkflowStepInput, create_workflow};
+        use crate::domains::workflows::{WorkflowGraphInput, WorkflowNodeInput, create_workflow};
 
         let base = crate::test_support::tempdir().unwrap();
         let dir_a = base.path().join("orch-proj-a");
@@ -928,23 +928,11 @@ mod tests {
             true,
             "{key}",
             None,
-            &[WorkflowStepInput {
-                step_type: "script".to_string(),
-                label: Some("Test".to_string()),
-                command: "echo ok".to_string(),
-                config: None,
-                github_config: None,
-                commit_push_config: None,
-                create_pr_config: None,
-                update_pr_description_config: None,
-                js_script_config: None,
-                js_install_config: None,
-                makefile_config: None,
-                slack_notification: None,
-                issue_update: None,
-                retry_limit: None,
-                failure_sub_workflow: Vec::new(),
-            }],
+            &WorkflowGraphInput::from_linear_nodes(vec![WorkflowNodeInput::script(
+                "test",
+                Some("Test"),
+                "echo ok",
+            )]),
         )
         .unwrap();
 
@@ -955,23 +943,11 @@ mod tests {
             true,
             "{key}",
             None,
-            &[WorkflowStepInput {
-                step_type: "script".to_string(),
-                label: Some("Test".to_string()),
-                command: "echo ok".to_string(),
-                config: None,
-                github_config: None,
-                commit_push_config: None,
-                create_pr_config: None,
-                update_pr_description_config: None,
-                js_script_config: None,
-                js_install_config: None,
-                makefile_config: None,
-                slack_notification: None,
-                issue_update: None,
-                retry_limit: None,
-                failure_sub_workflow: Vec::new(),
-            }],
+            &WorkflowGraphInput::from_linear_nodes(vec![WorkflowNodeInput::script(
+                "test",
+                Some("Test"),
+                "echo ok",
+            )]),
         )
         .unwrap();
 

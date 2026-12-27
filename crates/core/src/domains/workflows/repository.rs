@@ -1,33 +1,70 @@
 use super::step_persistence::{
-    RawWorkflowStep, assemble_workflow_steps, build_raw_workflow_step_from_row,
-    replace_workflow_steps,
+    build_workflow_edge_from_row, build_workflow_loop_group_from_row, build_workflow_node_from_row,
+    delete_workflow_graph, replace_workflow_graph,
 };
-use super::types::WorkflowStepInput;
-pub use super::types::{Workflow, WorkflowStep};
+pub use super::types::Workflow;
+use super::types::{WorkflowEdge, WorkflowGraphInput, WorkflowLoopGroup, WorkflowNode};
 use super::validation::validate_workflow_inputs;
 use crate::text::trim_non_empty;
 use rusqlite::{Connection, OptionalExtension, params};
+use std::collections::HashMap;
 
-fn list_workflow_steps(
+fn list_workflow_nodes(
     conn: &Connection,
     workflow_id: i64,
-) -> Result<Vec<WorkflowStep>, rusqlite::Error> {
+) -> Result<Vec<WorkflowNode>, rusqlite::Error> {
     let mut stmt = conn.prepare(
-        "SELECT id, workflow_id, step_order, step_type, label, command, config_json, slack_notification_json, parent_step_id
-         FROM workflow_steps
+        "SELECT id, workflow_id, node_key, node_type, label, command,
+                config_json, slack_notification_json, issue_update_json, loop_group_key
+         FROM workflow_nodes
          WHERE workflow_id = ?1
-         ORDER BY step_order ASC, id ASC",
+         ORDER BY id ASC",
     )?;
     let rows = stmt.query_map(params![workflow_id], |row| {
         let id: i64 = row.get(0)?;
         let wf_id: i64 = row.get(1)?;
-        build_raw_workflow_step_from_row(row, id, wf_id, 2)
+        build_workflow_node_from_row(row, id, wf_id, 2)
     })?;
-    let raw: Vec<RawWorkflowStep> = rows.collect::<Result<_, _>>()?;
-    Ok(assemble_workflow_steps(raw))
+    rows.collect()
 }
 
-/// Fetches a single workflow by ID, including its ordered script steps.
+fn list_workflow_edges(
+    conn: &Connection,
+    workflow_id: i64,
+) -> Result<Vec<WorkflowEdge>, rusqlite::Error> {
+    let mut stmt = conn.prepare(
+        "SELECT id, workflow_id, source_node_key, event, target_node_key, edge_order
+         FROM workflow_edges
+         WHERE workflow_id = ?1
+         ORDER BY edge_order ASC, id ASC",
+    )?;
+    let rows = stmt.query_map(params![workflow_id], |row| {
+        let id: i64 = row.get(0)?;
+        let wf_id: i64 = row.get(1)?;
+        build_workflow_edge_from_row(row, id, wf_id, 2)
+    })?;
+    rows.collect()
+}
+
+fn list_workflow_loop_groups(
+    conn: &Connection,
+    workflow_id: i64,
+) -> Result<Vec<WorkflowLoopGroup>, rusqlite::Error> {
+    let mut stmt = conn.prepare(
+        "SELECT id, workflow_id, group_key, label, iteration_limit, entry_node_key
+         FROM workflow_loop_groups
+         WHERE workflow_id = ?1
+         ORDER BY id ASC",
+    )?;
+    let rows = stmt.query_map(params![workflow_id], |row| {
+        let id: i64 = row.get(0)?;
+        let wf_id: i64 = row.get(1)?;
+        build_workflow_loop_group_from_row(row, id, wf_id, 2)
+    })?;
+    rows.collect()
+}
+
+/// Fetches a single workflow by ID, including its graph nodes, edges, and loop groups.
 pub fn get_workflow(conn: &Connection, id: i64) -> Result<Option<Workflow>, rusqlite::Error> {
     let row = conn
         .query_row(
@@ -44,7 +81,9 @@ pub fn get_workflow(conn: &Connection, id: i64) -> Result<Option<Workflow>, rusq
                     is_default: is_default_int != 0,
                     branch_template: row.get(4)?,
                     base_branch: row.get(5)?,
-                    steps: Vec::new(),
+                    nodes: Vec::new(),
+                    edges: Vec::new(),
+                    loop_groups: Vec::new(),
                     updated_at: row.get(6)?,
                     created_at: row.get(7)?,
                 })
@@ -54,7 +93,9 @@ pub fn get_workflow(conn: &Connection, id: i64) -> Result<Option<Workflow>, rusq
 
     match row {
         Some(mut wf) => {
-            wf.steps = list_workflow_steps(conn, wf.id)?;
+            wf.nodes = list_workflow_nodes(conn, wf.id)?;
+            wf.edges = list_workflow_edges(conn, wf.id)?;
+            wf.loop_groups = list_workflow_loop_groups(conn, wf.id)?;
             Ok(Some(wf))
         }
         None => Ok(None),
@@ -66,52 +107,94 @@ pub fn list_workflows_for_project(
     conn: &Connection,
     project_id: i64,
 ) -> Result<Vec<Workflow>, rusqlite::Error> {
-    let mut stmt = conn.prepare(
-        "SELECT w.id, w.project_id, w.name, w.is_default, w.branch_template, w.base_branch,
-                w.updated_at, w.created_at,
-                ws.id, ws.step_order, ws.step_type, ws.label, ws.command, ws.config_json,
-                ws.slack_notification_json, ws.parent_step_id
-         FROM workflows w
-         LEFT JOIN workflow_steps ws ON ws.workflow_id = w.id
-         WHERE w.project_id = ?1
-         ORDER BY w.is_default DESC, w.updated_at DESC, w.id DESC, ws.step_order ASC, ws.id ASC",
+    let mut wf_stmt = conn.prepare(
+        "SELECT id, project_id, name, is_default, branch_template, base_branch, updated_at, created_at
+         FROM workflows
+         WHERE project_id = ?1
+         ORDER BY is_default DESC, updated_at DESC, id DESC",
     )?;
-    let mut rows = stmt.query(params![project_id])?;
-    let mut workflows: Vec<(Workflow, Vec<RawWorkflowStep>)> = Vec::new();
-    while let Some(row) = rows.next()? {
-        let wf_id: i64 = row.get(0)?;
-        if workflows.last().is_none_or(|(wf, _)| wf.id != wf_id) {
+    let mut workflows: Vec<Workflow> = wf_stmt
+        .query_map(params![project_id], |row| {
             let is_default_int: i64 = row.get(3)?;
-            workflows.push((
-                Workflow {
-                    id: wf_id,
-                    project_id: row.get(1)?,
-                    name: row.get(2)?,
-                    is_default: is_default_int != 0,
-                    branch_template: row.get(4)?,
-                    base_branch: row.get(5)?,
-                    steps: Vec::new(),
-                    updated_at: row.get(6)?,
-                    created_at: row.get(7)?,
-                },
-                Vec::new(),
-            ));
-        }
-        let step_id: Option<i64> = row.get(8)?;
-        if let Some(sid) = step_id {
-            let raw_step = build_raw_workflow_step_from_row(row, sid, wf_id, 9)?;
-            if let Some((_, raw_steps)) = workflows.last_mut() {
-                raw_steps.push(raw_step);
-            }
+            Ok(Workflow {
+                id: row.get(0)?,
+                project_id: row.get(1)?,
+                name: row.get(2)?,
+                is_default: is_default_int != 0,
+                branch_template: row.get(4)?,
+                base_branch: row.get(5)?,
+                nodes: Vec::new(),
+                edges: Vec::new(),
+                loop_groups: Vec::new(),
+                updated_at: row.get(6)?,
+                created_at: row.get(7)?,
+            })
+        })?
+        .collect::<Result<_, _>>()?;
+
+    if workflows.is_empty() {
+        return Ok(workflows);
+    }
+
+    let id_to_pos: HashMap<i64, usize> = workflows
+        .iter()
+        .enumerate()
+        .map(|(pos, wf)| (wf.id, pos))
+        .collect();
+
+    let mut nodes_stmt = conn.prepare(
+        "SELECT n.id, n.workflow_id, n.node_key, n.node_type, n.label, n.command,
+                n.config_json, n.slack_notification_json, n.issue_update_json, n.loop_group_key
+         FROM workflow_nodes n
+         JOIN workflows w ON w.id = n.workflow_id
+         WHERE w.project_id = ?1
+         ORDER BY n.workflow_id ASC, n.id ASC",
+    )?;
+    let mut node_rows = nodes_stmt.query(params![project_id])?;
+    while let Some(row) = node_rows.next()? {
+        let id: i64 = row.get(0)?;
+        let wf_id: i64 = row.get(1)?;
+        let node = build_workflow_node_from_row(row, id, wf_id, 2)?;
+        if let Some(&pos) = id_to_pos.get(&wf_id) {
+            workflows[pos].nodes.push(node);
         }
     }
-    Ok(workflows
-        .into_iter()
-        .map(|(mut wf, raw_steps)| {
-            wf.steps = assemble_workflow_steps(raw_steps);
-            wf
-        })
-        .collect())
+
+    let mut edges_stmt = conn.prepare(
+        "SELECT e.id, e.workflow_id, e.source_node_key, e.event, e.target_node_key, e.edge_order
+         FROM workflow_edges e
+         JOIN workflows w ON w.id = e.workflow_id
+         WHERE w.project_id = ?1
+         ORDER BY e.workflow_id ASC, e.edge_order ASC, e.id ASC",
+    )?;
+    let mut edge_rows = edges_stmt.query(params![project_id])?;
+    while let Some(row) = edge_rows.next()? {
+        let id: i64 = row.get(0)?;
+        let wf_id: i64 = row.get(1)?;
+        let edge = build_workflow_edge_from_row(row, id, wf_id, 2)?;
+        if let Some(&pos) = id_to_pos.get(&wf_id) {
+            workflows[pos].edges.push(edge);
+        }
+    }
+
+    let mut groups_stmt = conn.prepare(
+        "SELECT g.id, g.workflow_id, g.group_key, g.label, g.iteration_limit, g.entry_node_key
+         FROM workflow_loop_groups g
+         JOIN workflows w ON w.id = g.workflow_id
+         WHERE w.project_id = ?1
+         ORDER BY g.workflow_id ASC, g.id ASC",
+    )?;
+    let mut group_rows = groups_stmt.query(params![project_id])?;
+    while let Some(row) = group_rows.next()? {
+        let id: i64 = row.get(0)?;
+        let wf_id: i64 = row.get(1)?;
+        let group = build_workflow_loop_group_from_row(row, id, wf_id, 2)?;
+        if let Some(&pos) = id_to_pos.get(&wf_id) {
+            workflows[pos].loop_groups.push(group);
+        }
+    }
+
+    Ok(workflows)
 }
 
 fn assign_default_orchestrator_workflow_if_unset(
@@ -129,7 +212,7 @@ fn assign_default_orchestrator_workflow_if_unset(
     .map_err(|e| e.to_string())
 }
 
-/// Creates a new workflow for a project with its linear script steps.
+/// Creates a new workflow for a project with a validated directed workflow graph.
 pub fn create_workflow(
     conn: &Connection,
     project_id: i64,
@@ -137,10 +220,10 @@ pub fn create_workflow(
     is_default: bool,
     branch_template: &str,
     base_branch: Option<&str>,
-    steps: &[WorkflowStepInput],
+    graph: &WorkflowGraphInput,
 ) -> Result<Workflow, String> {
-    let (wf_name, template, normalized_steps) =
-        validate_workflow_inputs(name, branch_template, steps)?;
+    let (wf_name, template, normalized_graph) =
+        validate_workflow_inputs(name, branch_template, graph)?;
     let normalized_base = trim_non_empty(base_branch);
 
     let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
@@ -167,7 +250,7 @@ pub fn create_workflow(
     .map_err(|e| e.to_string())?;
 
     let workflow_id = tx.last_insert_rowid();
-    replace_workflow_steps(&tx, workflow_id, &normalized_steps)?;
+    replace_workflow_graph(&tx, workflow_id, &normalized_graph)?;
 
     if is_default {
         assign_default_orchestrator_workflow_if_unset(&tx, project_id, workflow_id)?;
@@ -180,7 +263,7 @@ pub fn create_workflow(
     Ok(workflow)
 }
 
-/// Updates an existing workflow and replaces its script steps.
+/// Updates an existing workflow and replaces its directed workflow graph.
 pub fn update_workflow(
     conn: &Connection,
     workflow_id: i64,
@@ -188,7 +271,7 @@ pub fn update_workflow(
     is_default: bool,
     branch_template: &str,
     base_branch: Option<&str>,
-    steps: &[WorkflowStepInput],
+    graph: &WorkflowGraphInput,
 ) -> Result<Workflow, String> {
     let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
 
@@ -196,8 +279,8 @@ pub fn update_workflow(
         .map_err(|e| e.to_string())?
         .ok_or_else(|| format!("Workflow {workflow_id} not found"))?;
 
-    let (wf_name, template, normalized_steps) =
-        validate_workflow_inputs(name, branch_template, steps)?;
+    let (wf_name, template, normalized_graph) =
+        validate_workflow_inputs(name, branch_template, graph)?;
     let normalized_base = trim_non_empty(base_branch);
 
     if is_default {
@@ -226,7 +309,7 @@ pub fn update_workflow(
     )
     .map_err(|e| e.to_string())?;
 
-    replace_workflow_steps(&tx, workflow_id, &normalized_steps)?;
+    replace_workflow_graph(&tx, workflow_id, &normalized_graph)?;
 
     if is_default {
         assign_default_orchestrator_workflow_if_unset(&tx, existing.project_id, workflow_id)?;
@@ -239,14 +322,10 @@ pub fn update_workflow(
     Ok(workflow)
 }
 
-/// Deletes a workflow and its steps by ID.
+/// Deletes a workflow and its graph rows by ID.
 pub fn delete_workflow(conn: &Connection, workflow_id: i64) -> Result<(), String> {
     let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
-    tx.execute(
-        "DELETE FROM workflow_steps WHERE workflow_id = ?1",
-        params![workflow_id],
-    )
-    .map_err(|e| e.to_string())?;
+    delete_workflow_graph(&tx, workflow_id)?;
     tx.execute("DELETE FROM workflows WHERE id = ?1", params![workflow_id])
         .map_err(|e| e.to_string())?;
     tx.commit().map_err(|e| e.to_string())?;
@@ -256,35 +335,17 @@ pub fn delete_workflow(conn: &Connection, workflow_id: i64) -> Result<(), String
 #[cfg(test)]
 mod tests {
     use super::super::types::{
-        ActionFailureSubWorkflowConfig, AiAgentConfig, CreatePullRequestStepConfig,
-        IssueUpdateConfig, JsScriptStepConfig, MakefileStepConfig, ManualSubWorkflowConfig,
-        STEP_TYPE_ISSUE_UPDATE, STEP_TYPE_SLACK_NOTIFICATION, STEP_TYPE_UPDATE_PR_DESCRIPTION,
-        SlackNotificationConfig, UpdatePrDescriptionStepConfig,
+        AiAgentConfig, CreatePullRequestStepConfig, IssueUpdateConfig, JsScriptStepConfig,
+        MakefileStepConfig, STEP_TYPE_AI_AGENT, STEP_TYPE_CREATE_PULL_REQUEST,
+        STEP_TYPE_ISSUE_UPDATE, STEP_TYPE_JS_SCRIPT, STEP_TYPE_MAKEFILE,
+        STEP_TYPE_SLACK_NOTIFICATION, STEP_TYPE_UPDATE_PR_DESCRIPTION, SlackNotificationConfig,
+        UpdatePrDescriptionStepConfig, WorkflowEdgeInput, WorkflowLoopGroupInput,
+        WorkflowNodeEvent, WorkflowNodeInput, WorkflowNodeType,
     };
     use super::*;
     use crate::db::init_schema;
     use crate::domains::projects::add_project;
     use std::fs;
-
-    fn make_script_step_input(label: Option<&str>, command: &str) -> WorkflowStepInput {
-        WorkflowStepInput {
-            step_type: "script".to_string(),
-            label: label.map(ToString::to_string),
-            command: command.to_string(),
-            config: None,
-            github_config: None,
-            commit_push_config: None,
-            create_pr_config: None,
-            update_pr_description_config: None,
-            js_script_config: None,
-            js_install_config: None,
-            makefile_config: None,
-            slack_notification: None,
-            issue_update: None,
-            retry_limit: None,
-            failure_sub_workflow: Vec::new(),
-        }
-    }
 
     #[test]
     fn test_workflow_crud_and_default_switching() {
@@ -296,6 +357,10 @@ mod tests {
         init_schema(&conn).unwrap();
         let project = add_project(&conn, repo.to_str().unwrap()).unwrap();
 
+        let wf1_graph = WorkflowGraphInput::from_linear_nodes(vec![
+            WorkflowNodeInput::script("install", Some("Install deps"), "pnpm install"),
+            WorkflowNodeInput::script("build", None, "pnpm build"),
+        ]);
         let wf1 = create_workflow(
             &conn,
             project.id,
@@ -303,50 +368,18 @@ mod tests {
             true,
             "feat/{key}-{title}",
             Some("main"),
-            &[
-                WorkflowStepInput {
-                    step_type: "script".to_string(),
-                    label: Some("Install deps".to_string()),
-                    command: "pnpm install".to_string(),
-                    config: None,
-                    github_config: None,
-                    commit_push_config: None,
-                    create_pr_config: None,
-                    update_pr_description_config: None,
-                    js_script_config: None,
-                    js_install_config: None,
-                    makefile_config: None,
-                    slack_notification: None,
-                    issue_update: None,
-                    retry_limit: None,
-                    failure_sub_workflow: Vec::new(),
-                },
-                WorkflowStepInput {
-                    step_type: "script".to_string(),
-                    label: None,
-                    command: "pnpm build".to_string(),
-                    config: None,
-                    github_config: None,
-                    commit_push_config: None,
-                    create_pr_config: None,
-                    update_pr_description_config: None,
-                    js_script_config: None,
-                    js_install_config: None,
-                    makefile_config: None,
-                    slack_notification: None,
-                    issue_update: None,
-                    retry_limit: None,
-                    failure_sub_workflow: Vec::new(),
-                },
-            ],
+            &wf1_graph,
         )
         .unwrap();
         assert!(wf1.is_default);
         assert_eq!(wf1.branch_template, "feat/{key}-{title}");
         assert_eq!(wf1.base_branch.as_deref(), Some("main"));
-        assert_eq!(wf1.steps.len(), 2);
-        assert_eq!(wf1.steps[0].label.as_deref(), Some("Install deps"));
-        assert_eq!(wf1.steps[1].command, "pnpm build");
+        assert_eq!(wf1.nodes.len(), 4);
+        assert_eq!(wf1.nodes[0].node_type, WorkflowNodeType::Start);
+        assert_eq!(wf1.nodes[1].label.as_deref(), Some("Install deps"));
+        assert_eq!(wf1.nodes[2].command, "pnpm build");
+        assert_eq!(wf1.nodes[3].node_type, WorkflowNodeType::End);
+        assert_eq!(wf1.edges.len(), 3);
 
         let wf2 = create_workflow(
             &conn,
@@ -355,7 +388,7 @@ mod tests {
             true,
             "fix/{key}-{title}",
             None,
-            &[],
+            &WorkflowGraphInput::minimal(),
         )
         .unwrap();
         assert!(wf2.is_default);
@@ -365,6 +398,24 @@ mod tests {
         let refreshed_wf1 = get_workflow(&conn, wf1.id).unwrap().unwrap();
         assert!(!refreshed_wf1.is_default);
 
+        let updated_graph = WorkflowGraphInput::from_linear_nodes(vec![
+            WorkflowNodeInput::script("test", Some("Test"), "pnpm test"),
+            WorkflowNodeInput {
+                node_key: "agent".to_string(),
+                node_type: STEP_TYPE_AI_AGENT.to_string(),
+                label: Some("Implement ticket".to_string()),
+                config: Some(AiAgentConfig {
+                    agent: "claude".to_string(),
+                    model: Some("sonnet".to_string()),
+                    effort: Some("high".to_string()),
+                    permission_mode: "acceptEdits".to_string(),
+                    sandbox: false,
+                    interactive: false,
+                    prompt: "Solve {key}: {title}".to_string(),
+                }),
+                ..WorkflowNodeInput::default()
+            },
+        ]);
         let updated_wf1 = update_workflow(
             &conn,
             wf1.id,
@@ -372,63 +423,20 @@ mod tests {
             true,
             "feat/{key}/{title}",
             Some("develop"),
-            &[
-                WorkflowStepInput {
-                    step_type: "script".to_string(),
-                    label: Some("Test".to_string()),
-                    command: "pnpm test".to_string(),
-                    config: None,
-                    github_config: None,
-                    commit_push_config: None,
-                    create_pr_config: None,
-                    update_pr_description_config: None,
-                    js_script_config: None,
-                    js_install_config: None,
-                    makefile_config: None,
-                    slack_notification: None,
-                    issue_update: None,
-                    retry_limit: None,
-                    failure_sub_workflow: Vec::new(),
-                },
-                WorkflowStepInput {
-                    step_type: "ai_agent".to_string(),
-                    label: Some("Implement ticket".to_string()),
-                    command: String::new(),
-                    config: Some(AiAgentConfig {
-                        agent: "claude".to_string(),
-                        model: Some("sonnet".to_string()),
-                        effort: Some("high".to_string()),
-                        permission_mode: "acceptEdits".to_string(),
-                        sandbox: false,
-                        interactive: false,
-                        prompt: "Solve {key}: {title}".to_string(),
-                    }),
-                    github_config: None,
-                    commit_push_config: None,
-                    create_pr_config: None,
-                    update_pr_description_config: None,
-                    js_script_config: None,
-                    js_install_config: None,
-                    makefile_config: None,
-                    slack_notification: None,
-                    issue_update: None,
-                    retry_limit: None,
-                    failure_sub_workflow: Vec::new(),
-                },
-            ],
+            &updated_graph,
         )
         .unwrap();
         assert_eq!(updated_wf1.name, "Frontend Full");
         assert!(updated_wf1.is_default);
-        assert_eq!(updated_wf1.steps.len(), 2);
-        assert_eq!(updated_wf1.steps[0].command, "pnpm test");
-        assert_eq!(updated_wf1.steps[1].step_type, "ai_agent");
+        assert_eq!(updated_wf1.nodes.len(), 4);
+        assert_eq!(updated_wf1.nodes[1].command, "pnpm test");
+        assert_eq!(updated_wf1.nodes[2].node_type, WorkflowNodeType::AiAgent);
         assert_eq!(
-            updated_wf1.steps[1].command,
+            updated_wf1.nodes[2].command,
             "Claude Code (sonnet, high effort)"
         );
         assert_eq!(
-            updated_wf1.steps[1].config.as_ref().unwrap().prompt,
+            updated_wf1.nodes[2].config.as_ref().unwrap().prompt,
             "Solve {key}: {title}"
         );
 
@@ -437,10 +445,18 @@ mod tests {
             list_workflows_for_project(&conn, project.id).unwrap().len(),
             1
         );
+        let wf2_nodes: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM workflow_nodes WHERE workflow_id = ?1",
+                params![wf2.id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(wf2_nodes, 0);
     }
 
     #[test]
-    fn list_workflows_for_project_handles_zero_step_multi_step_ordering_and_isolation() {
+    fn list_workflows_for_project_handles_ordering_and_project_isolation() {
         let base = crate::test_support::tempdir().unwrap();
         let d1 = base.path().join("proj-a");
         let d2 = base.path().join("proj-b");
@@ -452,10 +468,19 @@ mod tests {
         let p1 = add_project(&conn, d1.to_str().unwrap()).unwrap();
         let p2 = add_project(&conn, d2.to_str().unwrap()).unwrap();
 
-        let wf_zero = create_workflow(&conn, p1.id, "Empty WF", false, "{key}", None, &[]).unwrap();
+        let wf_min = create_workflow(
+            &conn,
+            p1.id,
+            "Minimal WF",
+            false,
+            "{key}",
+            None,
+            &WorkflowGraphInput::minimal(),
+        )
+        .unwrap();
         conn.execute(
             "UPDATE workflows SET updated_at = '2026-01-01T00:00:00Z' WHERE id = ?1",
-            params![wf_zero.id],
+            params![wf_min.id],
         )
         .unwrap();
 
@@ -466,10 +491,10 @@ mod tests {
             false,
             "feat/{key}",
             Some("main"),
-            &[
-                make_script_step_input(Some("Install"), "pnpm install"),
-                make_script_step_input(Some("Test"), "pnpm test"),
-            ],
+            &WorkflowGraphInput::from_linear_nodes(vec![
+                WorkflowNodeInput::script("install", Some("Install"), "pnpm install"),
+                WorkflowNodeInput::script("test", Some("Test"), "pnpm test"),
+            ]),
         )
         .unwrap();
         conn.execute(
@@ -485,11 +510,11 @@ mod tests {
             true,
             "fix/{key}",
             None,
-            &[
-                WorkflowStepInput {
-                    step_type: "ai_agent".to_string(),
+            &WorkflowGraphInput::from_linear_nodes(vec![
+                WorkflowNodeInput {
+                    node_key: "impl".to_string(),
+                    node_type: STEP_TYPE_AI_AGENT.to_string(),
                     label: Some("Implement".to_string()),
-                    command: String::new(),
                     config: Some(AiAgentConfig {
                         agent: "claude".to_string(),
                         model: Some("sonnet".to_string()),
@@ -499,13 +524,6 @@ mod tests {
                         interactive: false,
                         prompt: "Fix {key}".to_string(),
                     }),
-                    github_config: None,
-                    commit_push_config: None,
-                    create_pr_config: None,
-                    update_pr_description_config: None,
-                    js_script_config: None,
-                    js_install_config: None,
-                    makefile_config: None,
                     slack_notification: Some(SlackNotificationConfig {
                         channel_id: "C123".to_string(),
                         message_template: "Done {key}".to_string(),
@@ -516,32 +534,21 @@ mod tests {
                         skip_if_failed: false,
                         status_condition: "completed".to_string(),
                     }),
-                    retry_limit: None,
-                    failure_sub_workflow: Vec::new(),
+                    ..WorkflowNodeInput::default()
                 },
-                WorkflowStepInput {
-                    step_type: "js_script".to_string(),
+                WorkflowNodeInput {
+                    node_key: "verify".to_string(),
+                    node_type: STEP_TYPE_JS_SCRIPT.to_string(),
                     label: Some("Verify".to_string()),
-                    command: String::new(),
-                    config: None,
-                    github_config: None,
-                    commit_push_config: None,
-                    create_pr_config: None,
-                    update_pr_description_config: None,
                     js_script_config: Some(JsScriptStepConfig {
                         package_manager: "pnpm".to_string(),
                         script: "verify:fast".to_string(),
                         cwd: ".".to_string(),
                         args: String::new(),
                     }),
-                    js_install_config: None,
-                    makefile_config: None,
-                    slack_notification: None,
-                    issue_update: None,
-                    retry_limit: None,
-                    failure_sub_workflow: Vec::new(),
+                    ..WorkflowNodeInput::default()
                 },
-            ],
+            ]),
         )
         .unwrap();
 
@@ -552,7 +559,11 @@ mod tests {
             true,
             "{key}",
             None,
-            &[make_script_step_input(None, "echo other")],
+            &WorkflowGraphInput::from_linear_nodes(vec![WorkflowNodeInput::script(
+                "other",
+                None,
+                "echo other",
+            )]),
         )
         .unwrap();
 
@@ -560,24 +571,16 @@ mod tests {
         assert_eq!(listed.len(), 3);
         assert_eq!(listed[0].id, wf_default.id);
         assert_eq!(listed[1].id, wf_two.id);
-        assert_eq!(listed[2].id, wf_zero.id);
-        assert!(listed[2].steps.is_empty());
+        assert_eq!(listed[2].id, wf_min.id);
+        assert_eq!(listed[2].nodes.len(), 2);
 
         for wf in &listed {
             let single = get_workflow(&conn, wf.id).unwrap().unwrap();
             assert_eq!(wf, &single);
         }
 
-        let child_count: i64 = conn
-            .query_row(
-                "SELECT COUNT(*) FROM workflow_steps WHERE workflow_id = ?1 AND parent_step_id IS NOT NULL AND step_type = 'issue_update'",
-                params![wf_default.id],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert_eq!(child_count, 1);
         assert_eq!(
-            wf_default.steps[0].issue_update,
+            wf_default.nodes[1].issue_update,
             Some(IssueUpdateConfig {
                 status: "In Progress".to_string(),
                 assign_to_me: true,
@@ -585,675 +588,45 @@ mod tests {
                 status_condition: "completed".to_string(),
             })
         );
-
-        let slack_child_count: i64 = conn
-            .query_row(
-                "SELECT COUNT(*) FROM workflow_steps WHERE workflow_id = ?1 AND parent_step_id IS NOT NULL AND step_type = 'slack_notification'",
-                params![wf_default.id],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert_eq!(slack_child_count, 1);
-        let legacy_slack_cols: i64 = conn
-            .query_row(
-                "SELECT COUNT(*) FROM workflow_steps WHERE workflow_id = ?1 AND slack_notification_json IS NOT NULL",
-                params![wf_default.id],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert_eq!(legacy_slack_cols, 0);
-    }
-
-    #[test]
-    fn create_and_list_workflow_round_trips_manual_sub_workflows_and_sidekicks() {
-        let conn = rusqlite::Connection::open_in_memory().unwrap();
-        init_schema(&conn).unwrap();
-        let dir = crate::test_support::tempdir().unwrap();
-        let proj = add_project(&conn, dir.path().to_str().unwrap()).unwrap();
-
-        let pr_step = WorkflowStepInput {
-            step_type: "create_pull_request".to_string(),
-            label: Some("Open PR".to_string()),
-            command: String::new(),
-            config: None,
-            github_config: None,
-            commit_push_config: None,
-            create_pr_config: Some(CreatePullRequestStepConfig {
-                template_path: None,
-                custom_template: "{title}\n\n{summary}".to_string(),
-                prompt: "Summarize PR".to_string(),
-                agent: "claude".to_string(),
-                model: None,
-                effort: None,
-                base_branch: Some("main".to_string()),
-                draft: false,
-                review_sub_workflow: vec![make_script_step_input(
-                    Some("Review Check"),
-                    "pnpm check",
-                )],
-                manual_sub_workflows: vec![
-                    ManualSubWorkflowConfig {
-                        id: "fix_tests".to_string(),
-                        name: "Fix Tests".to_string(),
-                        steps: vec![
-                            WorkflowStepInput {
-                                step_type: "ai_agent".to_string(),
-                                label: Some("Apply Prompt".to_string()),
-                                command: String::new(),
-                                config: Some(AiAgentConfig {
-                                    agent: "claude".to_string(),
-                                    model: None,
-                                    effort: None,
-                                    permission_mode: "default".to_string(),
-                                    sandbox: false,
-                                    interactive: false,
-                                    prompt: "Handle request: {prompt}".to_string(),
-                                }),
-                                github_config: None,
-                                commit_push_config: None,
-                                create_pr_config: None,
-                                update_pr_description_config: None,
-                                js_script_config: None,
-                                js_install_config: None,
-                                makefile_config: None,
-                                slack_notification: Some(SlackNotificationConfig {
-                                    channel_id: "C123".to_string(),
-                                    message_template: "Done: {prompt}".to_string(),
-                                }),
-                                issue_update: None,
-                                retry_limit: None,
-                                failure_sub_workflow: Vec::new(),
-                            },
-                            make_script_step_input(Some("Run Tests"), "pnpm test"),
-                        ],
-                    },
-                    ManualSubWorkflowConfig {
-                        id: "rebase".to_string(),
-                        name: "Rebase".to_string(),
-                        steps: vec![make_script_step_input(
-                            Some("Rebase Main"),
-                            "git rebase main",
-                        )],
-                    },
-                ],
-                conflict_sub_workflow: vec![make_script_step_input(
-                    Some("Resolve Conflicts"),
-                    "git status",
-                )],
-                merged_sub_workflow: Vec::new(),
-                action_failure_sub_workflow: None,
-            }),
-            update_pr_description_config: None,
-            js_script_config: None,
-            js_install_config: None,
-            makefile_config: None,
-            slack_notification: None,
-            issue_update: None,
-            retry_limit: None,
-            failure_sub_workflow: Vec::new(),
-        };
-
-        let created = create_workflow(
-            &conn,
-            proj.id,
-            "PR With Manual",
-            true,
-            "feat/{key}",
-            Some("main"),
-            &[pr_step],
-        )
-        .unwrap();
-
-        let listed = list_workflows_for_project(&conn, proj.id).unwrap();
-        assert_eq!(listed.len(), 1);
-        assert_eq!(listed[0], created);
-
-        let pr_cfg = created.steps[0].create_pr_config.as_ref().unwrap();
-        assert_eq!(pr_cfg.review_sub_workflow.len(), 1);
-        assert_eq!(pr_cfg.manual_sub_workflows.len(), 2);
-        assert_eq!(pr_cfg.manual_sub_workflows[0].id, "fix_tests");
-        assert_eq!(pr_cfg.manual_sub_workflows[0].name, "Fix Tests");
-        assert_eq!(pr_cfg.manual_sub_workflows[0].steps.len(), 2);
         assert_eq!(
-            pr_cfg.manual_sub_workflows[0].steps[0]
-                .config
-                .as_ref()
-                .unwrap()
-                .prompt,
-            "Handle request: {prompt}"
-        );
-        assert_eq!(
-            pr_cfg.manual_sub_workflows[0].steps[0]
-                .slack_notification
-                .as_ref()
-                .unwrap()
-                .channel_id,
-            "C123"
-        );
-        assert_eq!(pr_cfg.manual_sub_workflows[1].id, "rebase");
-        assert_eq!(pr_cfg.manual_sub_workflows[1].name, "Rebase");
-        assert_eq!(pr_cfg.conflict_sub_workflow.len(), 1);
-        assert_eq!(
-            pr_cfg.conflict_sub_workflow[0].label.as_deref(),
-            Some("Resolve Conflicts")
-        );
-        assert_eq!(pr_cfg.conflict_sub_workflow[0].command, "git status");
-    }
-
-    #[test]
-    fn test_workflow_persists_and_loads_makefile_step() {
-        let base = crate::test_support::tempdir().unwrap();
-        let repo = base.path().join("go-repo");
-        fs::create_dir_all(&repo).unwrap();
-
-        let conn = Connection::open_in_memory().unwrap();
-        init_schema(&conn).unwrap();
-        let project = add_project(&conn, repo.to_str().unwrap()).unwrap();
-
-        let wf = create_workflow(
-            &conn,
-            project.id,
-            "Go CI",
-            true,
-            "feat/{key}",
-            None,
-            &[WorkflowStepInput {
-                step_type: "makefile".to_string(),
-                label: Some("Run Go Tests".to_string()),
-                command: String::new(),
-                config: None,
-                github_config: None,
-                commit_push_config: None,
-                create_pr_config: None,
-                update_pr_description_config: None,
-                js_script_config: None,
-                js_install_config: None,
-                makefile_config: Some(MakefileStepConfig {
-                    makefile_path: "services/api/makefile".to_string(),
-                    target: "test".to_string(),
-                    args: "-v".to_string(),
-                }),
-                slack_notification: None,
-                issue_update: None,
-                retry_limit: None,
-                failure_sub_workflow: Vec::new(),
-            }],
-        )
-        .unwrap();
-
-        assert_eq!(wf.steps.len(), 1);
-        assert_eq!(wf.steps[0].step_type, "makefile");
-        assert_eq!(
-            wf.steps[0].command,
-            "make -f makefile test -v (in services/api)"
-        );
-        assert_eq!(
-            wf.steps[0].makefile_config,
-            Some(MakefileStepConfig {
-                makefile_path: "services/api/makefile".to_string(),
-                target: "test".to_string(),
-                args: "-v".to_string(),
+            wf_default.nodes[1].slack_notification,
+            Some(SlackNotificationConfig {
+                channel_id: "C123".to_string(),
+                message_template: "Done {key}".to_string(),
             })
         );
     }
 
     #[test]
-    fn create_and_list_workflow_round_trips_update_pr_description_in_sub_workflows() {
+    fn create_and_list_workflow_round_trips_loop_groups_multi_branch_edges_and_multiple_end_nodes()
+    {
         let base = crate::test_support::tempdir().unwrap();
-        let proj_dir = base.path().join("proj-update-pr");
-        std::fs::create_dir_all(&proj_dir).unwrap();
-        let conn = Connection::open_in_memory().unwrap();
-        crate::db::init_schema(&conn).unwrap();
-        let proj = add_project(&conn, proj_dir.to_str().unwrap()).unwrap();
-
-        let review_update_step = WorkflowStepInput {
-            step_type: STEP_TYPE_UPDATE_PR_DESCRIPTION.to_string(),
-            label: Some("Update PR Description".to_string()),
-            command: String::new(),
-            config: None,
-            github_config: None,
-            commit_push_config: None,
-            create_pr_config: None,
-            update_pr_description_config: Some(UpdatePrDescriptionStepConfig {
-                prompt: "Update PR from review fixes".to_string(),
-                agent: "local".to_string(),
-                model: Some("qwen3-4b-instruct-2507".to_string()),
-                effort: None,
-                base_branch: Some("main".to_string()),
-            }),
-            js_script_config: None,
-            js_install_config: None,
-            makefile_config: None,
-            slack_notification: None,
-            issue_update: None,
-            retry_limit: None,
-            failure_sub_workflow: Vec::new(),
-        };
-
-        let manual_update_step = WorkflowStepInput {
-            step_type: STEP_TYPE_UPDATE_PR_DESCRIPTION.to_string(),
-            label: None,
-            command: String::new(),
-            config: None,
-            github_config: None,
-            commit_push_config: None,
-            create_pr_config: None,
-            update_pr_description_config: Some(UpdatePrDescriptionStepConfig {
-                prompt: String::new(),
-                agent: "claude".to_string(),
-                model: None,
-                effort: Some("medium".to_string()),
-                base_branch: None,
-            }),
-            js_script_config: None,
-            js_install_config: None,
-            makefile_config: None,
-            slack_notification: None,
-            issue_update: None,
-            retry_limit: None,
-            failure_sub_workflow: Vec::new(),
-        };
-
-        let pr_step = WorkflowStepInput {
-            step_type: "create_pull_request".to_string(),
-            label: Some("Create PR".to_string()),
-            command: String::new(),
-            config: None,
-            github_config: None,
-            commit_push_config: None,
-            create_pr_config: Some(CreatePullRequestStepConfig {
-                template_path: None,
-                custom_template: "{summary}".to_string(),
-                prompt: "Summarize".to_string(),
-                agent: "local".to_string(),
-                model: None,
-                effort: None,
-                base_branch: Some("main".to_string()),
-                draft: false,
-                review_sub_workflow: vec![review_update_step],
-                manual_sub_workflows: vec![ManualSubWorkflowConfig {
-                    id: "sync_pr".to_string(),
-                    name: "Sync PR".to_string(),
-                    steps: vec![manual_update_step],
-                }],
-                conflict_sub_workflow: Vec::new(),
-                merged_sub_workflow: Vec::new(),
-                action_failure_sub_workflow: None,
-            }),
-            update_pr_description_config: None,
-            js_script_config: None,
-            js_install_config: None,
-            makefile_config: None,
-            slack_notification: None,
-            issue_update: None,
-            retry_limit: None,
-            failure_sub_workflow: Vec::new(),
-        };
-
-        let created = create_workflow(
-            &conn,
-            proj.id,
-            "PR Sync Flow",
-            true,
-            "feat/{key}",
-            Some("main"),
-            &[pr_step],
-        )
-        .unwrap();
-
-        let listed = list_workflows_for_project(&conn, proj.id).unwrap();
-        assert_eq!(listed, vec![created.clone()]);
-        let pr_cfg = created.steps[0].create_pr_config.as_ref().unwrap();
-        assert_eq!(
-            pr_cfg.review_sub_workflow[0].step_type,
-            STEP_TYPE_UPDATE_PR_DESCRIPTION
-        );
-        assert_eq!(
-            pr_cfg.review_sub_workflow[0]
-                .update_pr_description_config
-                .as_ref()
-                .unwrap()
-                .prompt,
-            "Update PR from review fixes"
-        );
-        assert_eq!(
-            pr_cfg.manual_sub_workflows[0].steps[0]
-                .update_pr_description_config
-                .as_ref()
-                .unwrap()
-                .agent,
-            "claude"
-        );
-    }
-
-    #[test]
-    fn create_and_list_workflow_round_trips_failure_sub_workflows_and_retry_limits() {
-        let base = crate::test_support::tempdir().unwrap();
-        let proj_dir = base.path().join("proj-failure-sub");
+        let proj_dir = base.path().join("proj-graph");
         fs::create_dir_all(&proj_dir).unwrap();
         let conn = Connection::open_in_memory().unwrap();
         init_schema(&conn).unwrap();
         let proj = add_project(&conn, proj_dir.to_str().unwrap()).unwrap();
 
-        let fix_step = WorkflowStepInput {
-            step_type: "ai_agent".to_string(),
-            label: Some("AI Fix".to_string()),
-            command: String::new(),
-            config: Some(AiAgentConfig {
-                agent: "claude".to_string(),
-                model: None,
-                effort: None,
-                permission_mode: "default".to_string(),
-                sandbox: false,
-                interactive: false,
-                prompt: "Fix failure:\n{script_output}".to_string(),
-            }),
-            github_config: None,
-            commit_push_config: None,
-            create_pr_config: None,
-            update_pr_description_config: None,
-            js_script_config: None,
-            js_install_config: None,
-            makefile_config: None,
-            slack_notification: Some(SlackNotificationConfig {
-                channel_id: "C999".to_string(),
-                message_template: "Fixed".to_string(),
-            }),
-            issue_update: None,
-            retry_limit: None,
-            failure_sub_workflow: Vec::new(),
-        };
-
-        let mut script_step = make_script_step_input(Some("Run Tests"), "cargo test");
-        script_step.retry_limit = Some(serde_json::json!(2));
-        script_step.failure_sub_workflow = vec![fix_step.clone()];
-
-        let js_step = WorkflowStepInput {
-            step_type: "js_script".to_string(),
-            label: Some("JS Lint".to_string()),
-            command: String::new(),
-            config: None,
-            github_config: None,
-            commit_push_config: None,
-            create_pr_config: None,
-            update_pr_description_config: None,
-            js_script_config: Some(JsScriptStepConfig {
-                package_manager: "pnpm".to_string(),
-                script: "lint".to_string(),
-                cwd: ".".to_string(),
-                args: String::new(),
-            }),
-            js_install_config: None,
-            makefile_config: None,
-            slack_notification: None,
-            issue_update: None,
-            retry_limit: None,
-            failure_sub_workflow: vec![fix_step.clone()],
-        };
-
-        let mk_step = WorkflowStepInput {
-            step_type: "makefile".to_string(),
-            label: Some("Make Check".to_string()),
-            command: String::new(),
-            config: None,
-            github_config: None,
-            commit_push_config: None,
-            create_pr_config: None,
-            update_pr_description_config: None,
-            js_script_config: None,
-            js_install_config: None,
+        let mut test_node = WorkflowNodeInput {
+            node_key: "run_tests".to_string(),
+            node_type: STEP_TYPE_MAKEFILE.to_string(),
+            label: Some("Run Make Tests".to_string()),
+            loop_group_key: Some("test_fix_loop".to_string()),
             makefile_config: Some(MakefileStepConfig {
-                makefile_path: "Makefile".to_string(),
-                target: "check".to_string(),
-                args: String::new(),
+                makefile_path: "services/api/makefile".to_string(),
+                target: "test".to_string(),
+                args: "-v".to_string(),
             }),
-            slack_notification: None,
-            issue_update: None,
-            retry_limit: Some(serde_json::json!(4)),
-            failure_sub_workflow: vec![fix_step],
+            retry_limit: Some(serde_json::json!(2)),
+            ..WorkflowNodeInput::default()
         };
+        test_node.loop_group_key = Some("test_fix_loop".to_string());
 
-        let created = create_workflow(
-            &conn,
-            proj.id,
-            "Failure Loop WF",
-            true,
-            "feat/{key}",
-            None,
-            &[script_step, js_step, mk_step],
-        )
-        .unwrap();
-
-        let listed = list_workflows_for_project(&conn, proj.id).unwrap();
-        assert_eq!(listed, vec![created.clone()]);
-
-        assert_eq!(created.steps[0].retry_limit, Some(2));
-        assert_eq!(created.steps[0].failure_sub_workflow.len(), 1);
-        assert_eq!(
-            created.steps[0].failure_sub_workflow[0]
-                .config
-                .as_ref()
-                .unwrap()
-                .prompt,
-            "Fix failure:\n{script_output}"
-        );
-        assert_eq!(
-            created.steps[0].failure_sub_workflow[0]
-                .slack_notification
-                .as_ref()
-                .unwrap()
-                .channel_id,
-            "C999"
-        );
-
-        assert_eq!(created.steps[1].retry_limit, Some(3));
-        assert_eq!(created.steps[1].failure_sub_workflow.len(), 1);
-
-        assert_eq!(created.steps[2].retry_limit, Some(4));
-        assert_eq!(created.steps[2].failure_sub_workflow.len(), 1);
-    }
-
-    #[test]
-    fn create_and_list_workflow_round_trips_standalone_and_sidekick_issue_update_steps() {
-        let conn = Connection::open_in_memory().unwrap();
-        init_schema(&conn).unwrap();
-        let dir = crate::test_support::tempdir().unwrap();
-        let proj = add_project(&conn, dir.path().to_str().unwrap()).unwrap();
-
-        let mut script_with_sidekick = make_script_step_input(Some("Run tests"), "pnpm test");
-        script_with_sidekick.issue_update = Some(IssueUpdateConfig {
-            status: "In Progress".to_string(),
-            assign_to_me: false,
-            skip_if_failed: true,
-            status_condition: String::new(),
-        });
-
-        let standalone_issue_step = WorkflowStepInput {
-            step_type: STEP_TYPE_ISSUE_UPDATE.to_string(),
-            label: Some("Mark Done".to_string()),
-            command: String::new(),
-            config: None,
-            github_config: None,
-            commit_push_config: None,
-            create_pr_config: None,
-            update_pr_description_config: None,
-            js_script_config: None,
-            js_install_config: None,
-            makefile_config: None,
-            slack_notification: Some(SlackNotificationConfig {
-                channel_id: "C777".to_string(),
-                message_template: "Issue updated".to_string(),
-            }),
-            issue_update: Some(IssueUpdateConfig {
-                status: "  Done  ".to_string(),
-                assign_to_me: true,
-                skip_if_failed: false,
-                status_condition: "COMPLETED".to_string(),
-            }),
-            retry_limit: None,
-            failure_sub_workflow: Vec::new(),
-        };
-
-        let created = create_workflow(
-            &conn,
-            proj.id,
-            "Standalone Issue Flow",
-            true,
-            "feat/{key}",
-            None,
-            &[script_with_sidekick, standalone_issue_step],
-        )
-        .unwrap();
-
-        let top_level_issue_rows: i64 = conn
-            .query_row(
-                "SELECT COUNT(*) FROM workflow_steps WHERE workflow_id = ?1 AND parent_step_id IS NULL AND step_type = 'issue_update'",
-                params![created.id],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert_eq!(top_level_issue_rows, 1);
-
-        let sidekick_issue_rows: i64 = conn
-            .query_row(
-                "SELECT COUNT(*) FROM workflow_steps WHERE workflow_id = ?1 AND parent_step_id IS NOT NULL AND step_type = 'issue_update'",
-                params![created.id],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert_eq!(sidekick_issue_rows, 1);
-
-        let listed = list_workflows_for_project(&conn, proj.id).unwrap();
-        assert_eq!(listed, vec![created.clone()]);
-        assert_eq!(created.steps.len(), 2);
-        assert_eq!(created.steps[0].step_type, "script");
-        assert_eq!(
-            created.steps[0].issue_update,
-            Some(IssueUpdateConfig {
-                status: "In Progress".to_string(),
-                assign_to_me: false,
-                skip_if_failed: true,
-                status_condition: String::new(),
-            })
-        );
-        assert_eq!(created.steps[1].step_type, STEP_TYPE_ISSUE_UPDATE);
-        assert_eq!(created.steps[1].label.as_deref(), Some("Mark Done"));
-        assert_eq!(created.steps[1].command, "Issue → Done");
-        assert_eq!(
-            created.steps[1].issue_update,
-            Some(IssueUpdateConfig {
-                status: "Done".to_string(),
-                assign_to_me: true,
-                skip_if_failed: false,
-                status_condition: "completed".to_string(),
-            })
-        );
-        assert_eq!(
-            created.steps[1].slack_notification,
-            Some(SlackNotificationConfig {
-                channel_id: "C777".to_string(),
-                message_template: "Issue updated".to_string(),
-            })
-        );
-
-        let updated = update_workflow(
-            &conn,
-            created.id,
-            "Standalone Issue Flow",
-            true,
-            "feat/{key}",
-            None,
-            &[WorkflowStepInput {
-                step_type: STEP_TYPE_ISSUE_UPDATE.to_string(),
-                label: None,
-                command: String::new(),
-                config: None,
-                github_config: None,
-                commit_push_config: None,
-                create_pr_config: None,
-                update_pr_description_config: None,
-                js_script_config: None,
-                js_install_config: None,
-                makefile_config: None,
-                slack_notification: None,
-                issue_update: Some(IssueUpdateConfig {
-                    status: "In review".to_string(),
-                    assign_to_me: false,
-                    skip_if_failed: true,
-                    status_condition: String::new(),
-                }),
-                retry_limit: None,
-                failure_sub_workflow: Vec::new(),
-            }],
-        )
-        .unwrap();
-        assert_eq!(updated.steps.len(), 1);
-        assert_eq!(updated.steps[0].step_type, STEP_TYPE_ISSUE_UPDATE);
-        assert_eq!(updated.steps[0].command, "Issue → In review");
-        assert_eq!(
-            updated.steps[0].issue_update.as_ref().unwrap().status,
-            "In review"
-        );
-    }
-
-    #[test]
-    fn merged_sub_workflow_round_trips_all_allowed_step_types_in_order() {
-        let base = crate::test_support::tempdir().unwrap();
-        let conn = Connection::open_in_memory().unwrap();
-        crate::db::init_schema(&conn).unwrap();
-        let proj = add_project(&conn, base.path().to_str().unwrap()).unwrap();
-
-        let issue_step = WorkflowStepInput {
-            step_type: STEP_TYPE_ISSUE_UPDATE.to_string(),
-            label: Some("Move to Done".to_string()),
-            command: String::new(),
-            config: None,
-            github_config: None,
-            commit_push_config: None,
-            create_pr_config: None,
-            update_pr_description_config: None,
-            js_script_config: None,
-            js_install_config: None,
-            makefile_config: None,
-            slack_notification: None,
-            issue_update: Some(IssueUpdateConfig {
-                status: "Done".to_string(),
-                assign_to_me: false,
-                skip_if_failed: false,
-                status_condition: String::new(),
-            }),
-            retry_limit: None,
-            failure_sub_workflow: Vec::new(),
-        };
-        let slack_step = WorkflowStepInput {
-            step_type: STEP_TYPE_SLACK_NOTIFICATION.to_string(),
-            label: Some("Notify Release".to_string()),
-            command: String::new(),
-            config: None,
-            github_config: None,
-            commit_push_config: None,
-            create_pr_config: None,
-            update_pr_description_config: None,
-            js_script_config: None,
-            js_install_config: None,
-            makefile_config: None,
-            slack_notification: Some(SlackNotificationConfig {
-                channel_id: "C-RELEASES".to_string(),
-                message_template: "Merged {pr_url}".to_string(),
-            }),
-            issue_update: None,
-            retry_limit: None,
-            failure_sub_workflow: Vec::new(),
-        };
-        let mut script_step = make_script_step_input(Some("Post-merge cleanup"), "echo cleaned");
-        script_step.slack_notification = Some(SlackNotificationConfig {
-            channel_id: "C-OPS".to_string(),
-            message_template: "Cleanup finished".to_string(),
-        });
-        let ai_step = WorkflowStepInput {
-            step_type: "ai_agent".to_string(),
-            label: Some("Draft changelog".to_string()),
-            command: String::new(),
+        let fix_node = WorkflowNodeInput {
+            node_key: "ai_fix".to_string(),
+            node_type: STEP_TYPE_AI_AGENT.to_string(),
+            label: Some("AI Fix".to_string()),
+            loop_group_key: Some("test_fix_loop".to_string()),
             config: Some(AiAgentConfig {
                 agent: "claude".to_string(),
                 model: None,
@@ -1261,161 +634,15 @@ mod tests {
                 permission_mode: "default".to_string(),
                 sandbox: false,
                 interactive: false,
-                prompt: "Write release note for {pr_title}".to_string(),
+                prompt: "Fix test failure".to_string(),
             }),
-            github_config: None,
-            commit_push_config: None,
-            create_pr_config: None,
-            update_pr_description_config: None,
-            js_script_config: None,
-            js_install_config: None,
-            makefile_config: None,
-            slack_notification: None,
-            issue_update: None,
-            retry_limit: None,
-            failure_sub_workflow: Vec::new(),
+            ..WorkflowNodeInput::default()
         };
 
-        let pr_step = WorkflowStepInput {
-            step_type: "create_pull_request".to_string(),
+        let pr_node = WorkflowNodeInput {
+            node_key: "open_pr".to_string(),
+            node_type: STEP_TYPE_CREATE_PULL_REQUEST.to_string(),
             label: Some("Open PR".to_string()),
-            command: String::new(),
-            config: None,
-            github_config: None,
-            commit_push_config: None,
-            create_pr_config: Some(CreatePullRequestStepConfig {
-                template_path: None,
-                custom_template: "PR template".to_string(),
-                prompt: "Describe changes".to_string(),
-                agent: "claude".to_string(),
-                model: None,
-                effort: None,
-                base_branch: Some("main".to_string()),
-                draft: false,
-                review_sub_workflow: Vec::new(),
-                manual_sub_workflows: Vec::new(),
-                conflict_sub_workflow: Vec::new(),
-                merged_sub_workflow: vec![issue_step, slack_step, script_step, ai_step],
-                action_failure_sub_workflow: None,
-            }),
-            update_pr_description_config: None,
-            js_script_config: None,
-            js_install_config: None,
-            makefile_config: None,
-            slack_notification: None,
-            issue_update: None,
-            retry_limit: None,
-            failure_sub_workflow: Vec::new(),
-        };
-
-        let created = create_workflow(
-            &conn,
-            proj.id,
-            "Merged Flow",
-            true,
-            "feat/{key}",
-            None,
-            &[pr_step],
-        )
-        .unwrap();
-        let reloaded = get_workflow(&conn, created.id).unwrap().unwrap();
-        let pr_cfg = reloaded.steps[0].create_pr_config.as_ref().unwrap();
-        assert_eq!(pr_cfg.merged_sub_workflow.len(), 4);
-        assert_eq!(
-            pr_cfg.merged_sub_workflow[0].step_type,
-            STEP_TYPE_ISSUE_UPDATE
-        );
-        assert_eq!(
-            pr_cfg.merged_sub_workflow[0].label.as_deref(),
-            Some("Move to Done")
-        );
-        assert_eq!(
-            pr_cfg.merged_sub_workflow[0]
-                .issue_update
-                .as_ref()
-                .unwrap()
-                .status,
-            "Done"
-        );
-        assert_eq!(
-            pr_cfg.merged_sub_workflow[1].step_type,
-            STEP_TYPE_SLACK_NOTIFICATION
-        );
-        assert_eq!(
-            pr_cfg.merged_sub_workflow[1].label.as_deref(),
-            Some("Notify Release")
-        );
-        assert_eq!(
-            pr_cfg.merged_sub_workflow[1]
-                .slack_notification
-                .as_ref()
-                .unwrap()
-                .channel_id,
-            "C-RELEASES"
-        );
-        assert_eq!(pr_cfg.merged_sub_workflow[2].step_type, "script");
-        assert_eq!(pr_cfg.merged_sub_workflow[2].command, "echo cleaned");
-        assert_eq!(
-            pr_cfg.merged_sub_workflow[2]
-                .slack_notification
-                .as_ref()
-                .unwrap()
-                .channel_id,
-            "C-OPS"
-        );
-        assert_eq!(pr_cfg.merged_sub_workflow[3].step_type, "ai_agent");
-        assert_eq!(
-            pr_cfg.merged_sub_workflow[3]
-                .config
-                .as_ref()
-                .unwrap()
-                .prompt,
-            "Write release note for {pr_title}"
-        );
-    }
-
-    #[test]
-    fn action_failure_sub_workflow_round_trips_watched_workflows_auto_retry_and_steps() {
-        let base = crate::test_support::tempdir().unwrap();
-        let proj_dir = base.path().join("proj-af");
-        std::fs::create_dir_all(&proj_dir).unwrap();
-        let conn = Connection::open_in_memory().unwrap();
-        crate::db::init_schema(&conn).unwrap();
-        let proj = add_project(&conn, proj_dir.to_str().unwrap()).unwrap();
-
-        let ai_step = WorkflowStepInput {
-            step_type: "ai_agent".to_string(),
-            label: Some("Fix CI Failure".to_string()),
-            command: String::new(),
-            config: Some(AiAgentConfig {
-                agent: "claude".to_string(),
-                model: None,
-                effort: None,
-                permission_mode: "default".to_string(),
-                sandbox: false,
-                interactive: false,
-                prompt: "Fix {steps.pr_action_failure_event.workflow} step {steps.pr_action_failure_event.step}".to_string(),
-            }),
-            github_config: None,
-            commit_push_config: None,
-            create_pr_config: None,
-            update_pr_description_config: None,
-            js_script_config: None,
-            js_install_config: None,
-            makefile_config: None,
-            slack_notification: None,
-            issue_update: None,
-            retry_limit: None,
-            failure_sub_workflow: Vec::new(),
-        };
-
-        let pr_step = WorkflowStepInput {
-            step_type: "create_pull_request".to_string(),
-            label: Some("Open PR".to_string()),
-            command: String::new(),
-            config: None,
-            github_config: None,
-            commit_push_config: None,
             create_pr_config: Some(CreatePullRequestStepConfig {
                 template_path: None,
                 custom_template: "{summary}".to_string(),
@@ -1425,57 +652,162 @@ mod tests {
                 effort: None,
                 base_branch: Some("main".to_string()),
                 draft: false,
-                review_sub_workflow: Vec::new(),
-                manual_sub_workflows: Vec::new(),
-                conflict_sub_workflow: Vec::new(),
-                merged_sub_workflow: Vec::new(),
-                action_failure_sub_workflow: Some(ActionFailureSubWorkflowConfig {
-                    watched_workflows: vec![
-                        ".github/workflows/ci.yml".to_string(),
-                        ".github/workflows/lint.yml".to_string(),
-                    ],
-                    auto_retry: true,
-                    steps: vec![ai_step],
-                }),
             }),
-            update_pr_description_config: None,
-            js_script_config: None,
-            js_install_config: None,
-            makefile_config: None,
-            slack_notification: None,
-            issue_update: None,
-            retry_limit: None,
-            failure_sub_workflow: Vec::new(),
+            ..WorkflowNodeInput::default()
+        };
+
+        let update_pr_desc = WorkflowNodeInput {
+            node_key: "sync_pr_desc".to_string(),
+            node_type: STEP_TYPE_UPDATE_PR_DESCRIPTION.to_string(),
+            label: Some("Update PR Description".to_string()),
+            update_pr_description_config: Some(UpdatePrDescriptionStepConfig {
+                prompt: "Refresh PR".to_string(),
+                agent: "local".to_string(),
+                model: None,
+                effort: None,
+                base_branch: Some("main".to_string()),
+            }),
+            ..WorkflowNodeInput::default()
+        };
+
+        let notify_merged = WorkflowNodeInput {
+            node_key: "notify_merged".to_string(),
+            node_type: STEP_TYPE_SLACK_NOTIFICATION.to_string(),
+            label: Some("Notify Slack".to_string()),
+            slack_notification: Some(SlackNotificationConfig {
+                channel_id: "C-RELEASES".to_string(),
+                message_template: "Merged {pr_url}".to_string(),
+            }),
+            ..WorkflowNodeInput::default()
+        };
+
+        let mark_done = WorkflowNodeInput {
+            node_key: "mark_done".to_string(),
+            node_type: STEP_TYPE_ISSUE_UPDATE.to_string(),
+            label: Some("Mark Done".to_string()),
+            issue_update: Some(IssueUpdateConfig {
+                status: "Done".to_string(),
+                assign_to_me: true,
+                skip_if_failed: false,
+                status_condition: String::new(),
+            }),
+            ..WorkflowNodeInput::default()
+        };
+
+        let graph = WorkflowGraphInput {
+            nodes: vec![
+                WorkflowNodeInput::start("start"),
+                test_node,
+                fix_node,
+                pr_node,
+                update_pr_desc,
+                notify_merged,
+                mark_done,
+                WorkflowNodeInput::end("end_merged", Some("Merged")),
+                WorkflowNodeInput::end("end_failed", Some("Failed")),
+            ],
+            edges: vec![
+                WorkflowEdgeInput::new("start", WorkflowNodeEvent::Completed, "run_tests"),
+                WorkflowEdgeInput::new("run_tests", WorkflowNodeEvent::Completed, "open_pr"),
+                WorkflowEdgeInput::new("run_tests", WorkflowNodeEvent::Failed, "ai_fix"),
+                WorkflowEdgeInput::new("ai_fix", WorkflowNodeEvent::Completed, "run_tests"),
+                WorkflowEdgeInput::new("ai_fix", WorkflowNodeEvent::Failed, "end_failed"),
+                WorkflowEdgeInput::new("open_pr", WorkflowNodeEvent::Completed, "sync_pr_desc"),
+                WorkflowEdgeInput::new("open_pr", WorkflowNodeEvent::Failed, "end_failed"),
+                // Multiple outgoing edges for same (open_pr, merged):
+                WorkflowEdgeInput::new("open_pr", WorkflowNodeEvent::Merged, "notify_merged"),
+                WorkflowEdgeInput::new("open_pr", WorkflowNodeEvent::Merged, "mark_done"),
+                WorkflowEdgeInput::new("sync_pr_desc", WorkflowNodeEvent::Completed, "end_merged"),
+                WorkflowEdgeInput::new("sync_pr_desc", WorkflowNodeEvent::Failed, "end_failed"),
+                WorkflowEdgeInput::new("notify_merged", WorkflowNodeEvent::Completed, "end_merged"),
+                WorkflowEdgeInput::new("notify_merged", WorkflowNodeEvent::Failed, "end_failed"),
+                WorkflowEdgeInput::new("mark_done", WorkflowNodeEvent::Completed, "end_merged"),
+                WorkflowEdgeInput::new("mark_done", WorkflowNodeEvent::Failed, "end_failed"),
+            ],
+            loop_groups: vec![WorkflowLoopGroupInput {
+                group_key: "test_fix_loop".to_string(),
+                label: Some("Test & Fix Loop".to_string()),
+                iteration_limit: 3,
+                entry_node_key: "run_tests".to_string(),
+            }],
         };
 
         let created = create_workflow(
             &conn,
             proj.id,
-            "Action Failure Flow",
+            "Unified Graph Flow",
             true,
             "feat/{key}",
-            None,
-            &[pr_step],
+            Some("main"),
+            &graph,
         )
         .unwrap();
+
         let listed = list_workflows_for_project(&conn, proj.id).unwrap();
         assert_eq!(listed, vec![created.clone()]);
-        let af = created.steps[0]
-            .create_pr_config
-            .as_ref()
-            .unwrap()
-            .action_failure_sub_workflow
-            .as_ref()
-            .unwrap();
+
+        assert_eq!(created.loop_groups.len(), 1);
+        assert_eq!(created.loop_groups[0].group_key, "test_fix_loop");
+        assert_eq!(created.loop_groups[0].iteration_limit, 3);
+        assert_eq!(created.loop_groups[0].entry_node_key, "run_tests");
         assert_eq!(
-            af.watched_workflows,
-            vec![
-                ".github/workflows/ci.yml".to_string(),
-                ".github/workflows/lint.yml".to_string(),
-            ]
+            created.loop_groups[0].label.as_deref(),
+            Some("Test & Fix Loop")
         );
-        assert!(af.auto_retry);
-        assert_eq!(af.steps.len(), 1);
-        assert_eq!(af.steps[0].step_type, "ai_agent");
+
+        let end_count = created
+            .nodes
+            .iter()
+            .filter(|n| n.node_type == WorkflowNodeType::End)
+            .count();
+        assert_eq!(end_count, 2);
+
+        let merged_branches: Vec<&str> = created
+            .edges
+            .iter()
+            .filter(|e| e.source_node_key == "open_pr" && e.event == WorkflowNodeEvent::Merged)
+            .map(|e| e.target_node_key.as_str())
+            .collect();
+        assert_eq!(merged_branches, vec!["notify_merged", "mark_done"]);
+
+        let test_loaded = created
+            .nodes
+            .iter()
+            .find(|n| n.node_key == "run_tests")
+            .unwrap();
+        assert_eq!(test_loaded.loop_group_key.as_deref(), Some("test_fix_loop"));
+        assert_eq!(test_loaded.retry_limit, Some(2));
+        assert_eq!(
+            test_loaded.command,
+            "make -f makefile test -v (in services/api)"
+        );
+    }
+
+    #[test]
+    fn create_workflow_rejects_invalid_graphs_and_does_not_persist_partial_rows() {
+        let base = crate::test_support::tempdir().unwrap();
+        let conn = Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+        let proj = add_project(&conn, base.path().to_str().unwrap()).unwrap();
+
+        let invalid = WorkflowGraphInput {
+            nodes: vec![
+                WorkflowNodeInput::start("start"),
+                WorkflowNodeInput::script("orphan", None, "echo hi"),
+                WorkflowNodeInput::end("end", None),
+            ],
+            edges: vec![WorkflowEdgeInput::new(
+                "start",
+                WorkflowNodeEvent::Completed,
+                "end",
+            )],
+            loop_groups: Vec::new(),
+        };
+        assert!(create_workflow(&conn, proj.id, "Broken", true, "{key}", None, &invalid).is_err());
+        assert!(
+            list_workflows_for_project(&conn, proj.id)
+                .unwrap()
+                .is_empty()
+        );
     }
 }

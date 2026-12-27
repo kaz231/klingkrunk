@@ -1,8 +1,10 @@
 use crate::domains::workflows::{
     PrActionFailureStepConfig, PrConflictStepConfig, PrMergedStepConfig, STEP_TYPE_AI_AGENT,
     STEP_TYPE_FAILURE_SUB_WORKFLOW, STEP_TYPE_PR_ACTION_FAILURE, STEP_TYPE_PR_CONFLICT,
-    STEP_TYPE_PR_MANUAL, STEP_TYPE_PR_MERGED, STEP_TYPE_PR_REVIEW, infer_step_type_from_config,
+    STEP_TYPE_PR_MERGED, STEP_TYPE_PR_REVIEW, infer_step_type_from_config,
 };
+
+const LEGACY_STEP_TYPE_PR_MANUAL: &str = "pr_manual";
 use crate::exit_envelope::{AgentExitEnvelope, parse_latest_exit_envelope};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
@@ -531,7 +533,7 @@ fn parse_sub_workflow_child_step<'a>(
     if matches!(
         step_type,
         STEP_TYPE_PR_REVIEW
-            | STEP_TYPE_PR_MANUAL
+            | LEGACY_STEP_TYPE_PR_MANUAL
             | STEP_TYPE_FAILURE_SUB_WORKFLOW
             | STEP_TYPE_PR_CONFLICT
             | STEP_TYPE_PR_MERGED
@@ -1116,7 +1118,7 @@ mod tests {
             &conn,
             task.id,
             "manual_1_step_0",
-            STEP_TYPE_PR_MANUAL,
+            LEGACY_STEP_TYPE_PR_MANUAL,
             "Manual Run",
             STEP_STATUS_COMPLETED,
             Some("Run lint"),
