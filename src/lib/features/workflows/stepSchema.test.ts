@@ -50,7 +50,8 @@ import {
   loadGlobalWorkflowContext,
   loadProjectWorkflowContext,
   loadQuietly,
-  loadWorkflowSteps,
+  loadWorkflowNodes,
+  makeActionFailureSubWorkflow,
   makeAiAgentStep,
   makeCommitPushStep,
   makeCreatePrStep,
@@ -65,7 +66,7 @@ import {
   resolveSelectedIssueStatus,
   resolveSelectedWorkflow,
   saveWorkflowRequest,
-  serializeWorkflowSteps,
+  serializeWorkflowNodes,
   toIntOrNull,
   validateScriptRetryLimit,
 } from "./stepSchema.js";
@@ -389,15 +390,16 @@ describe("step factories & defaultPrBaseBranch", () => {
   });
 });
 
-describe("loadWorkflowSteps & serializeWorkflowSteps", () => {
-  it("loads all 7 step types, slack sidekick, and unknown fallback cleanly", () => {
+describe("loadWorkflowNodes & serializeWorkflowNodes", () => {
+  it("loads all node types, slack sidekick, and unknown fallback cleanly", () => {
     const context = {
       prTemplates: [{ name: "T", relative_path: ".github/pr.md" }],
     };
-    const steps = loadWorkflowSteps(
+    const steps = loadWorkflowNodes(
       [
         {
-          step_type: "script",
+          node_key: "s1",
+          node_type: "script",
           label: "Test",
           command: "pnpm test",
           issue_update: {
@@ -408,7 +410,8 @@ describe("loadWorkflowSteps & serializeWorkflowSteps", () => {
           },
         },
         {
-          step_type: "ai_agent",
+          node_key: "s2",
+          node_type: "ai_agent",
           label: null,
           config: {
             agent: "claude",
@@ -424,7 +427,8 @@ describe("loadWorkflowSteps & serializeWorkflowSteps", () => {
           },
         },
         {
-          step_type: "github_mcp",
+          node_key: "s3",
+          node_type: "github_mcp",
           label: "Comment",
           github_config: {
             tool: "add_issue_comment",
@@ -433,7 +437,8 @@ describe("loadWorkflowSteps & serializeWorkflowSteps", () => {
           },
         },
         {
-          step_type: "commit_push",
+          node_key: "s4",
+          node_type: "commit_push",
           label: "Commit",
           commit_push_config: {
             message_template: "{issue_key}: {ai_summary}",
@@ -442,12 +447,14 @@ describe("loadWorkflowSteps & serializeWorkflowSteps", () => {
           },
         },
         {
-          step_type: "create_pull_request",
+          node_key: "s5",
+          node_type: "create_pull_request",
           label: "PR",
           create_pr_config: null,
         },
         {
-          step_type: "js_script",
+          node_key: "s6",
+          node_type: "js_script",
           label: "Lint",
           js_script_config: {
             package_manager: "pnpm",
@@ -457,7 +464,8 @@ describe("loadWorkflowSteps & serializeWorkflowSteps", () => {
           },
         },
         {
-          step_type: "js_install",
+          node_key: "s7",
+          node_type: "js_install",
           label: "Install",
           js_install_config: {
             package_manager: "npm",
@@ -465,7 +473,12 @@ describe("loadWorkflowSteps & serializeWorkflowSteps", () => {
             args: "--ci",
           },
         },
-        { step_type: "legacy_unknown", label: "Legacy", command: "echo hi" },
+        {
+          node_key: "s8",
+          node_type: "legacy_unknown",
+          label: "Legacy",
+          command: "echo hi",
+        },
       ],
       context,
     );
@@ -493,7 +506,7 @@ describe("loadWorkflowSteps & serializeWorkflowSteps", () => {
     // Loaded create_pull_request with null config keeps templatePath "" instead of prTemplates[0]
     expect((steps[4] as CreatePrStepDraft).templatePath).toBe("");
     expect(steps[7].command).toBe("echo hi");
-    expect(loadWorkflowSteps(null)).toEqual([]);
+    expect(loadWorkflowNodes(null)).toEqual([]);
   });
 
   it("handles toIntOrNull edge cases including 0 and non-finite inputs", () => {
@@ -509,8 +522,8 @@ describe("loadWorkflowSteps & serializeWorkflowSteps", () => {
     expect(toIntOrNull(NaN)).toBeNull();
   });
 
-  it("serializes all 7 step types to exact Rust WorkflowStepInput wire contracts", () => {
-    const serialized = serializeWorkflowSteps([
+  it("serializes all node types to exact Rust WorkflowNodeInput wire contracts", () => {
+    const serialized = serializeWorkflowNodes([
       {
         stepType: "script",
         label: "  ",
@@ -619,9 +632,13 @@ describe("loadWorkflowSteps & serializeWorkflowSteps", () => {
     ]);
 
     expect(serialized[0]).toEqual({
-      step_type: "script",
+      node_key: "step_1",
+      node_type: "script",
       label: null,
       command: "echo ok",
+      loop_group_key: null,
+      start_config: null,
+      end_config: null,
       config: null,
       github_config: null,
       commit_push_config: null,
@@ -631,7 +648,6 @@ describe("loadWorkflowSteps & serializeWorkflowSteps", () => {
       js_install_config: null,
       makefile_config: null,
       retry_limit: 3,
-      failure_sub_workflow: [],
       slack_notification: { channel_id: "C1", message_template: "hi" },
       issue_update: {
         status: "In progress",
@@ -651,7 +667,7 @@ describe("loadWorkflowSteps & serializeWorkflowSteps", () => {
       prompt: "Implement",
     });
 
-    const agySerialized = serializeWorkflowSteps([
+    const agySerialized = serializeWorkflowNodes([
       {
         stepType: "ai_agent",
         label: "Agy Step",
@@ -674,7 +690,7 @@ describe("loadWorkflowSteps & serializeWorkflowSteps", () => {
       prompt: "Build feature",
     });
 
-    const codexSerialized = serializeWorkflowSteps([
+    const codexSerialized = serializeWorkflowNodes([
       {
         stepType: "ai_agent",
         label: "Codex Step",
@@ -770,7 +786,7 @@ describe("loadWorkflowSteps & serializeWorkflowSteps", () => {
     });
 
     expect(serialized[5]).toMatchObject({
-      step_type: "create_pull_request",
+      node_type: "create_pull_request",
       create_pr_config: {
         template_path: null,
         custom_template: "Body",
@@ -1173,8 +1189,8 @@ describe("CWD helpers, previews, and form utilities", () => {
       script: "",
     });
 
-    // 4. Whitespace-padded agent / tool / packageManager in serializeWorkflowSteps & previews
-    const serialized = serializeWorkflowSteps([
+    // 4. Whitespace-padded agent / tool / packageManager in serializeWorkflowNodes & previews
+    const serialized = serializeWorkflowNodes([
       {
         stepType: "commit_push",
         messageTemplate: "{issue_key}",
@@ -1318,29 +1334,135 @@ describe("CWD helpers, previews, and form utilities", () => {
   });
 
   it("loads, validates, and serializes reviewSubWorkflow on create_pull_request steps", () => {
-    const hydrated = loadWorkflowSteps([
-      {
-        step_type: "create_pull_request",
-        label: "Open PR",
-        create_pr_config: {
-          template_path: null,
-          custom_template: "## Summary\n{summary}",
-          prompt: "Write PR",
-          agent: "local",
-          model: "qwen3-4b-instruct-2507",
-          base_branch: "main",
-          draft: false,
-          review_sub_workflow: [
-            {
-              step_type: "script",
-              label: "Run tests",
-              command: "pnpm test",
-            },
-          ],
+    const form = createFormState({
+      id: 1,
+      project_id: 1,
+      name: "PR Flow",
+      is_default: false,
+      branch_template: "{key}",
+      base_branch: "main",
+      updated_at: "",
+      created_at: "",
+      nodes: [
+        {
+          id: 1,
+          workflow_id: 1,
+          node_key: "start",
+          node_type: "start",
+          label: null,
+          command: "",
+          loop_group_key: null,
+          start_config: {},
+          end_config: null,
+          config: null,
+          github_config: null,
+          commit_push_config: null,
+          create_pr_config: null,
+          js_script_config: null,
+          js_install_config: null,
+          slack_notification: null,
         },
-      },
-    ]);
+        {
+          id: 2,
+          workflow_id: 1,
+          node_key: "pr",
+          node_type: "create_pull_request",
+          label: "Open PR",
+          command: "",
+          loop_group_key: null,
+          start_config: null,
+          end_config: null,
+          config: null,
+          github_config: null,
+          commit_push_config: null,
+          create_pr_config: {
+            template_path: null,
+            custom_template: "## Summary\n{summary}",
+            prompt: "Write PR",
+            agent: "local",
+            model: "qwen3-4b-instruct-2507",
+            base_branch: "main",
+            draft: false,
+          },
+          js_script_config: null,
+          js_install_config: null,
+          slack_notification: null,
+        },
+        {
+          id: 3,
+          workflow_id: 1,
+          node_key: "rev_1",
+          node_type: "script",
+          label: "Run tests",
+          command: "pnpm test",
+          loop_group_key: null,
+          start_config: null,
+          end_config: null,
+          config: null,
+          github_config: null,
+          commit_push_config: null,
+          create_pr_config: null,
+          js_script_config: null,
+          js_install_config: null,
+          slack_notification: null,
+        },
+        {
+          id: 4,
+          workflow_id: 1,
+          node_key: "end",
+          node_type: "end",
+          label: null,
+          command: "",
+          loop_group_key: null,
+          start_config: null,
+          end_config: {},
+          config: null,
+          github_config: null,
+          commit_push_config: null,
+          create_pr_config: null,
+          js_script_config: null,
+          js_install_config: null,
+          slack_notification: null,
+        },
+      ],
+      edges: [
+        {
+          id: 1,
+          workflow_id: 1,
+          source_node_key: "start",
+          event: "completed",
+          target_node_key: "pr",
+          edge_order: 1,
+        },
+        {
+          id: 2,
+          workflow_id: 1,
+          source_node_key: "pr",
+          event: "completed",
+          target_node_key: "end",
+          edge_order: 2,
+        },
+        {
+          id: 3,
+          workflow_id: 1,
+          source_node_key: "pr",
+          event: "code_review_assigned",
+          target_node_key: "rev_1",
+          edge_order: 3,
+        },
+        {
+          id: 4,
+          workflow_id: 1,
+          source_node_key: "rev_1",
+          event: "completed",
+          target_node_key: "end",
+          edge_order: 4,
+        },
+      ],
+      loop_groups: [],
+    });
 
+    const hydrated = form.steps;
     const prHydrated = hydrated[0] as CreatePrStepDraft;
     expect(prHydrated.reviewSubWorkflow).toHaveLength(1);
     expect(prHydrated.reviewSubWorkflow[0].command).toBe("pnpm test");
@@ -1363,16 +1485,32 @@ describe("CWD helpers, previews, and form utilities", () => {
       }),
     ).toBe(false);
 
-    // Restored command serializes into create_pr_config.review_sub_workflow
+    // Restored command serializes into graph nodes and code_review_assigned edge
     prHydrated.reviewSubWorkflow[0].command = "pnpm test";
-    const serialized = serializeWorkflowSteps(hydrated);
-    expect(serialized[0].create_pr_config!.review_sub_workflow).toEqual([
-      expect.objectContaining({
-        step_type: "script",
-        label: "Run tests",
-        command: "pnpm test",
-      }),
-    ]);
+    const savedPayload = buildWorkflowSavePayload({
+      name: "PR Flow",
+      branchTemplate: "{key}",
+      steps: hydrated,
+    });
+    expect(savedPayload.nodes).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          node_key: "step_1_review_1",
+          node_type: "script",
+          label: "Run tests",
+          command: "pnpm test",
+        }),
+      ]),
+    );
+    expect(savedPayload.edges).toEqual(
+      expect.arrayContaining([
+        {
+          source_node_key: "step_1",
+          event: "code_review_assigned",
+          target_node_key: "step_1_review_1",
+        },
+      ]),
+    );
     expect(
       canSaveWorkflow({
         name: "W",
@@ -1411,7 +1549,7 @@ describe("CWD helpers, previews, and form utilities", () => {
     ).toBe(true);
   });
 
-  it("validates, loads, and serializes manual sub-workflows on create_pull_request steps", async () => {
+  it("validates manual sub-workflows in editor draft state without emitting legacy IPC fields", async () => {
     const {
       getWorkflowValidationError,
       makeManualSubWorkflow,
@@ -1427,7 +1565,8 @@ describe("CWD helpers, previews, and form utilities", () => {
         name: "",
         steps: [
           {
-            step_type: "ai_agent",
+            node_key: "m1_1",
+            node_type: "ai_agent",
             label: "Run Agent",
             config: {
               agent: "claude",
@@ -1494,19 +1633,10 @@ describe("CWD helpers, previews, and form utilities", () => {
       }),
     ).toBe(true);
 
-    const serialized = serializeWorkflowSteps([singlePr]);
-    expect(serialized[0].create_pr_config!.manual_sub_workflows).toEqual([
-      {
-        id: "m1",
-        name: "",
-        steps: [
-          expect.objectContaining({
-            step_type: "ai_agent",
-            config: expect.objectContaining({ prompt: "Do: {prompt}" }),
-          }),
-        ],
-      },
-    ]);
+    const serialized = serializeWorkflowNodes([singlePr]);
+    expect(serialized[0].create_pr_config).not.toHaveProperty(
+      "manual_sub_workflows",
+    );
   });
 
   it("supports makefile step creation, loading, validation, path changes, previews, and serialization", () => {
@@ -1577,9 +1707,10 @@ describe("CWD helpers, previews, and form utilities", () => {
       }),
     ).toBe(true);
 
-    const hydrated = loadWorkflowSteps([
+    const hydrated = loadWorkflowNodes([
       {
-        step_type: "makefile",
+        node_key: "mk1",
+        node_type: "makefile",
         label: "Run API",
         makefile_config: {
           makefile_path: "services/api/makefile",
@@ -1596,11 +1727,15 @@ describe("CWD helpers, previews, and form utilities", () => {
       args: "-j2",
     });
 
-    const serialized = serializeWorkflowSteps(hydrated);
+    const serialized = serializeWorkflowNodes(hydrated);
     expect(serialized[0]).toEqual({
-      step_type: "makefile",
+      node_key: "step_1",
+      node_type: "makefile",
       label: "Run API",
       command: "",
+      loop_group_key: null,
+      start_config: null,
+      end_config: null,
       config: null,
       github_config: null,
       commit_push_config: null,
@@ -1614,7 +1749,6 @@ describe("CWD helpers, previews, and form utilities", () => {
         args: "-j2",
       },
       retry_limit: 3,
-      failure_sub_workflow: [],
       slack_notification: null,
       issue_update: null,
     });
@@ -1667,50 +1801,25 @@ describe("CWD helpers, previews, and form utilities", () => {
     );
     expect(canSaveWorkflow(topLevelForm)).toBe(false);
 
-    // Valid inside PR review_sub_workflow and manual_sub_workflows
-    const hydrated = loadWorkflowSteps([
+    // Valid inside PR reviewSubWorkflow
+    const prWithUpdateDesc = makeCreatePrStep("Create PR", {
+      custom_template: "{summary}",
+      prompt: "Summarize",
+      agent: "local",
+      base_branch: "main",
+      draft: false,
+    });
+    prWithUpdateDesc.reviewSubWorkflow = loadWorkflowNodes([
       {
-        step_type: "create_pull_request",
-        label: "Create PR",
-        create_pr_config: {
-          template_path: null,
-          custom_template: "{summary}",
-          prompt: "Summarize",
-          agent: "local",
+        node_key: "sync_pr",
+        node_type: "update_pr_description",
+        label: "Sync PR",
+        update_pr_description_config: {
+          prompt: "  Keep updated  ",
+          agent: "claude",
+          model: "claude-sonnet-4-5",
+          effort: "high",
           base_branch: "main",
-          draft: false,
-          review_sub_workflow: [
-            {
-              step_type: "update_pr_description",
-              label: "Sync PR",
-              update_pr_description_config: {
-                prompt: "  Keep updated  ",
-                agent: "claude",
-                model: "claude-sonnet-4-5",
-                effort: "high",
-                base_branch: "main",
-              },
-            },
-          ],
-          manual_sub_workflows: [
-            {
-              id: "sync",
-              name: "Sync",
-              steps: [
-                {
-                  step_type: "update_pr_description",
-                  label: null,
-                  update_pr_description_config: {
-                    prompt: "Manual sync",
-                    agent: "antigravity",
-                    model: "gemini-4-neon-high",
-                    effort: "high",
-                    base_branch: null,
-                  },
-                },
-              ],
-            },
-          ],
         },
       },
     ]);
@@ -1719,46 +1828,41 @@ describe("CWD helpers, previews, and form utilities", () => {
       getWorkflowValidationError({
         name: "PR Flow",
         branchTemplate: "{key}",
-        steps: hydrated,
+        steps: [prWithUpdateDesc],
       }),
     ).toBeNull();
     expect(
       canSaveWorkflow({
         name: "PR Flow",
         branchTemplate: "{key}",
-        steps: hydrated,
+        steps: [prWithUpdateDesc],
       }),
     ).toBe(true);
 
-    const serialized = serializeWorkflowSteps(hydrated);
-    expect(
-      serialized[0].create_pr_config!.review_sub_workflow![0],
-    ).toMatchObject({
-      step_type: "update_pr_description",
-      label: "Sync PR",
-      update_pr_description_config: {
-        prompt: "Keep updated",
-        agent: "claude",
-        model: "claude-sonnet-4-5",
-        effort: "high",
-        base_branch: "main",
-      },
+    const savedGraph = buildWorkflowSavePayload({
+      name: "PR Flow",
+      branchTemplate: "{key}",
+      steps: [prWithUpdateDesc],
     });
-    expect(
-      serialized[0].create_pr_config!.manual_sub_workflows![0].steps![0],
-    ).toMatchObject({
-      step_type: "update_pr_description",
-      update_pr_description_config: {
-        prompt: "Manual sync",
-        agent: "antigravity",
-        model: "gemini-4-neon-high",
-        effort: null,
-        base_branch: null,
-      },
-    });
+    expect(savedGraph.nodes).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          node_key: "step_1_review_1",
+          node_type: "update_pr_description",
+          label: "Sync PR",
+          update_pr_description_config: {
+            prompt: "Keep updated",
+            agent: "claude",
+            model: "claude-sonnet-4-5",
+            effort: "high",
+            base_branch: "main",
+          },
+        }),
+      ]),
+    );
   });
 
-  it("supports failure_sub_workflow attachment and retry limit validation", () => {
+  it("supports failure_sub_workflow loop groups and retry limit validation", () => {
     expect(DEFAULT_SCRIPT_RETRY_LIMIT).toBe(3);
 
     expect(parseScriptRetryLimit(undefined)).toEqual({ value: 3, error: null });
@@ -1781,30 +1885,17 @@ describe("CWD helpers, previews, and form utilities", () => {
       "Retry limit must be a non-negative whole number.",
     );
 
-    const hydrated = loadWorkflowSteps([
+    const hydrated = loadWorkflowNodes([
       {
-        step_type: "script",
+        node_key: "s1",
+        node_type: "script",
         label: "Run tests",
         command: "cargo test",
         retry_limit: 4,
-        failure_sub_workflow: [
-          {
-            step_type: "ai_agent",
-            label: "Auto-fix",
-            config: {
-              agent: "claude",
-              model: "sonnet",
-              effort: "high",
-              permission_mode: "acceptEdits",
-              sandbox: false,
-              interactive: false,
-              prompt: "Fix error:\n{script_output}",
-            },
-          },
-        ],
       },
       {
-        step_type: "js_script",
+        node_key: "s2",
+        node_type: "js_script",
         label: "Unit tests",
         js_script_config: {
           package_manager: "pnpm",
@@ -1813,10 +1904,10 @@ describe("CWD helpers, previews, and form utilities", () => {
           args: "",
         },
         retry_limit: null,
-        failure_sub_workflow: [],
       },
       {
-        step_type: "makefile",
+        node_key: "s3",
+        node_type: "makefile",
         label: "Check",
         makefile_config: {
           makefile_path: "Makefile",
@@ -1824,7 +1915,22 @@ describe("CWD helpers, previews, and form utilities", () => {
           args: "",
         },
         retry_limit: 2,
-        failure_sub_workflow: [],
+      },
+    ]);
+    (hydrated[0] as ScriptStepDraft).failureSubWorkflow = loadWorkflowNodes([
+      {
+        node_key: "fix_1",
+        node_type: "ai_agent",
+        label: "Auto-fix",
+        config: {
+          agent: "claude",
+          model: "sonnet",
+          effort: "high",
+          permission_mode: "acceptEdits",
+          sandbox: false,
+          interactive: false,
+          prompt: "Fix error:\n{script_output}",
+        },
       },
     ]);
 
@@ -1900,15 +2006,37 @@ describe("CWD helpers, previews, and form utilities", () => {
       "Only script, npm/pnpm script, and Makefile steps support failure sub-workflows.",
     );
 
-    const serialized = serializeWorkflowSteps(hydrated);
-    expect(serialized[0]).toMatchObject({
-      step_type: "script",
-      retry_limit: 4,
+    const savedGraph = buildWorkflowSavePayload({
+      name: "Recovery Flow",
+      branchTemplate: "{key}",
+      steps: hydrated,
     });
-    expect(serialized[0].failure_sub_workflow).toHaveLength(1);
-    expect(serialized[0].failure_sub_workflow![0].config!.prompt).toBe(
-      "Fix error:\n{script_output}",
+    expect(savedGraph.nodes[1]).toMatchObject({
+      node_key: "step_1",
+      node_type: "script",
+      retry_limit: 4,
+      loop_group_key: "loop_step_1",
+    });
+    expect(savedGraph.loopGroups).toEqual([
+      {
+        group_key: "loop_step_1",
+        label: "Run tests",
+        iteration_limit: 4,
+        entry_node_key: "step_1",
+      },
+    ]);
+    expect(savedGraph.nodes).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          node_key: "step_1_failure_1",
+          loop_group_key: "loop_step_1",
+          config: expect.objectContaining({
+            prompt: "Fix error:\n{script_output}",
+          }),
+        }),
+      ]),
     );
+    const serialized = serializeWorkflowNodes(hydrated);
     expect(serialized[1].retry_limit).toBe(3);
     expect(serialized[2].retry_limit).toBe(2);
   });
@@ -1941,9 +2069,10 @@ describe("CWD helpers, previews, and form utilities", () => {
     });
     expect(created.issueUpdate).toBeUndefined();
 
-    const loaded = loadWorkflowSteps([
+    const loaded = loadWorkflowNodes([
       {
-        step_type: "issue_update",
+        node_key: "iu1",
+        node_type: "issue_update",
         label: "Move to In Review",
         issue_update: {
           status: "In Review",
@@ -1979,11 +2108,15 @@ describe("CWD helpers, previews, and form utilities", () => {
       }),
     ).toBe(false);
 
-    const serialized = serializeWorkflowSteps(loaded);
+    const serialized = serializeWorkflowNodes(loaded);
     expect(serialized[0]).toEqual({
-      step_type: "issue_update",
+      node_key: "step_1",
+      node_type: "issue_update",
       label: "Move to In Review",
       command: "",
+      loop_group_key: null,
+      start_config: null,
+      end_config: null,
       config: null,
       github_config: null,
       commit_push_config: null,
@@ -1993,6 +2126,7 @@ describe("CWD helpers, previews, and form utilities", () => {
       js_install_config: null,
       makefile_config: null,
       slack_notification: null,
+      retry_limit: null,
       issue_update: {
         status: "In Review",
         assign_to_me: true,
@@ -2044,43 +2178,35 @@ describe("CWD helpers, previews, and form utilities", () => {
     ).toBe(false);
   });
 
-  it("loads, validates, and serializes conflict_sub_workflow on create_pull_request steps", () => {
-    const validHydrated = loadWorkflowSteps([
+  it("loads, validates, and serializes conflict_sub_workflow as pr_conflict graph edges", () => {
+    const prStep = makeCreatePrStep("Open PR", {
+      prompt: "Open PR",
+      agent: "claude",
+      model: "claude-sonnet-4-5",
+      effort: "medium",
+      base_branch: "main",
+      draft: false,
+    });
+    prStep.conflictSubWorkflow = loadWorkflowNodes([
       {
-        step_type: "create_pull_request",
-        label: "Open PR",
-        create_pr_config: {
-          template_path: null,
-          custom_template: undefined,
-          prompt: "Open PR",
+        node_key: "c1",
+        node_type: "ai_agent",
+        label: "Resolve Conflicts",
+        config: {
           agent: "claude",
           model: "claude-sonnet-4-5",
-          effort: "medium",
-          base_branch: "main",
-          draft: false,
-          review_sub_workflow: undefined,
-          conflict_sub_workflow: [
-            {
-              step_type: "ai_agent",
-              label: "Resolve Conflicts",
-              config: {
-                agent: "claude",
-                model: "claude-sonnet-4-5",
-                effort: "high",
-                permission_mode: "acceptEdits",
-                sandbox: false,
-                interactive: false,
-                prompt: "Resolve conflicts cleanly.\n{conflict_context}",
-              },
-            },
-            {
-              step_type: "script",
-              label: "Run Tests",
-              command: "pnpm test",
-            },
-          ],
-          manual_sub_workflows: undefined,
+          effort: "high",
+          permission_mode: "acceptEdits",
+          sandbox: false,
+          interactive: false,
+          prompt: "Resolve conflicts cleanly.\n{conflict_context}",
         },
+      },
+      {
+        node_key: "c2",
+        node_type: "script",
+        label: "Run Tests",
+        command: "pnpm test",
       },
     ]);
 
@@ -2088,345 +2214,324 @@ describe("CWD helpers, previews, and form utilities", () => {
       getWorkflowValidationError({
         name: "Conflict Flow",
         branchTemplate: "{key}",
-        steps: validHydrated,
+        steps: [prStep],
       }),
     ).toBeNull();
     expect(
       canSaveWorkflow({
         name: "Conflict Flow",
         branchTemplate: "{key}",
-        steps: validHydrated,
+        steps: [prStep],
       }),
     ).toBe(true);
 
-    const serialized = serializeWorkflowSteps(validHydrated);
-    expect(serialized[0].create_pr_config!.conflict_sub_workflow).toHaveLength(
-      2,
+    const savedGraph = buildWorkflowSavePayload({
+      name: "Conflict Flow",
+      branchTemplate: "{key}",
+      steps: [prStep],
+    });
+    expect(savedGraph.edges).toEqual(
+      expect.arrayContaining([
+        {
+          source_node_key: "step_1",
+          event: "pr_conflict",
+          target_node_key: "step_1_conflict_1",
+        },
+        {
+          source_node_key: "step_1_conflict_1",
+          event: "completed",
+          target_node_key: "step_1_conflict_2",
+        },
+        {
+          source_node_key: "step_1_conflict_2",
+          event: "completed",
+          target_node_key: "end",
+        },
+      ]),
     );
-    expect(
-      serialized[0].create_pr_config!.conflict_sub_workflow![0],
-    ).toMatchObject({
-      step_type: "ai_agent",
-      label: "Resolve Conflicts",
-      config: expect.objectContaining({
-        prompt: "Resolve conflicts cleanly.\n{conflict_context}",
-      }),
-    });
-    expect(
-      serialized[0].create_pr_config!.conflict_sub_workflow![1],
-    ).toMatchObject({
-      step_type: "script",
-      command: "pnpm test",
-    });
+    expect(savedGraph.nodes).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          node_key: "step_1_conflict_1",
+          node_type: "ai_agent",
+          label: "Resolve Conflicts",
+          config: expect.objectContaining({
+            prompt: "Resolve conflicts cleanly.\n{conflict_context}",
+          }),
+        }),
+        expect.objectContaining({
+          node_key: "step_1_conflict_2",
+          node_type: "script",
+          command: "pnpm test",
+        }),
+      ]),
+    );
 
-    const invalidScriptHydrated = loadWorkflowSteps([
-      {
-        step_type: "create_pull_request",
-        label: "Open PR",
-        create_pr_config: {
-          prompt: "Open PR",
-          agent: "claude",
-          model: "claude-sonnet-4-5",
-          conflict_sub_workflow: [
-            {
-              step_type: "script",
-              label: "Broken Script",
-              command: "   ",
-            },
-          ],
+    const invalidScriptPr = {
+      ...prStep,
+      conflictSubWorkflow: loadWorkflowNodes([
+        {
+          node_key: "bad_c",
+          node_type: "script",
+          label: "Broken Script",
+          command: "   ",
         },
-      },
-    ]);
+      ]),
+    };
     expect(
       canSaveWorkflow({
         name: "Conflict Flow",
         branchTemplate: "{key}",
-        steps: invalidScriptHydrated,
+        steps: [invalidScriptPr],
       }),
     ).toBe(false);
 
-    const nestedPrHydrated = loadWorkflowSteps([
-      {
-        step_type: "create_pull_request",
-        label: "Open PR",
-        create_pr_config: {
-          prompt: "Open PR",
-          agent: "claude",
-          model: "claude-sonnet-4-5",
-          conflict_sub_workflow: [
-            {
-              step_type: "create_pull_request",
-              label: "Nested PR",
-              create_pr_config: {
-                prompt: "Nested",
-                agent: "claude",
-                model: "claude-sonnet-4-5",
-              },
-            },
-          ],
-        },
-      },
-    ]);
-    expect(
-      canSaveWorkflow({
-        name: "Conflict Flow",
-        branchTemplate: "{key}",
-        steps: nestedPrHydrated,
-      }),
-    ).toBe(false);
-  });
-
-  it("loads, validates, and serializes merged_sub_workflow on create_pull_request steps", () => {
-    const validHydrated = loadWorkflowSteps([
-      {
-        step_type: "create_pull_request",
-        label: "Open PR",
-        create_pr_config: {
-          prompt: "Open PR",
-          agent: "claude",
-          model: "claude-sonnet-4-5",
-          merged_sub_workflow: [
-            {
-              step_type: "issue_update",
-              label: "Close Issue",
-              issue_update: {
-                status: "Done",
-                assign_to_me: false,
-                skip_if_failed: false,
-                status_condition: "",
-              },
-            },
-            {
-              step_type: "slack_notification",
-              label: "Announce Merge",
-              slack_notification: {
-                channel_id: "C-RELEASE",
-                message_template: "PR {pr_url} merged!",
-              },
-            },
-            {
-              step_type: "script",
-              label: "Cleanup",
-              command: "echo cleaned",
-            },
-            {
-              step_type: "ai_agent",
-              label: "Release notes",
-              config: {
-                agent: "claude",
-                model: "claude-sonnet-4-5",
-                effort: null,
-                permission_mode: "default",
-                sandbox: false,
-                interactive: false,
-                prompt: "Summarize {pr_title}",
-              },
-            },
-          ],
-        },
-      },
-    ]);
-
-    expect(
-      canSaveWorkflow({
-        name: "Merged Flow",
-        branchTemplate: "{key}",
-        steps: validHydrated,
-      }),
-    ).toBe(true);
-
-    const serialized = serializeWorkflowSteps(validHydrated);
-    expect(serialized[0].create_pr_config!.merged_sub_workflow).toHaveLength(4);
-    expect(
-      serialized[0].create_pr_config!.merged_sub_workflow!.map(
-        (s) => s.step_type,
-      ),
-    ).toEqual(["issue_update", "slack_notification", "script", "ai_agent"]);
-    expect(
-      serialized[0].create_pr_config!.merged_sub_workflow![1]
-        .slack_notification,
-    ).toEqual({
-      channel_id: "C-RELEASE",
-      message_template: "PR {pr_url} merged!",
-    });
-
-    const invalidTypeHydrated = loadWorkflowSteps([
-      {
-        step_type: "create_pull_request",
-        label: "Open PR",
-        create_pr_config: {
-          prompt: "Open PR",
-          agent: "claude",
-          model: "claude-sonnet-4-5",
-          merged_sub_workflow: [
-            {
-              step_type: "commit_push",
-              label: "Push",
-              commit_push_config: {
-                message_template: "msg",
-                agent: "local",
-              },
-            },
-          ],
-        },
-      },
-    ]);
-    expect(
-      canSaveWorkflow({
-        name: "Merged Flow",
-        branchTemplate: "{key}",
-        steps: invalidTypeHydrated,
-      }),
-    ).toBe(false);
-  });
-
-  it("loads, validates, and serializes action_failure_sub_workflow on create_pull_request steps and loads githubWorkflows context", async () => {
-    const validHydrated = loadWorkflowSteps([
-      {
-        step_type: "create_pull_request",
-        label: "Open PR",
-        create_pr_config: {
-          prompt: "Open PR",
-          agent: "claude",
-          model: "claude-sonnet-4-5",
-          action_failure_sub_workflow: {
-            watched_workflows: [
-              ".github/workflows/ci.yml",
-              "  .github/workflows/ci.yml ",
-              "deploy.yaml",
-            ],
-            auto_retry: true,
-            steps: [
-              {
-                step_type: "ai_agent",
-                label: "Fix CI",
-                config: {
-                  agent: "claude",
-                  model: "claude-sonnet-4-5",
-                  effort: null,
-                  permission_mode: "default",
-                  sandbox: false,
-                  interactive: false,
-                  prompt:
-                    "Fix {steps.pr_action_failure_event.workflow} ({steps.pr_action_failure_event.status}) at {steps.pr_action_failure_event.step}:\n{steps.pr_action_failure_event.logs}",
-                },
-              },
-              {
-                step_type: "commit_push",
-                label: "Push Fix",
-                commit_push_config: {
-                  message_template: "fix ci",
-                  agent: "local",
-                },
-              },
-            ],
+    const nestedPr = {
+      ...prStep,
+      conflictSubWorkflow: loadWorkflowNodes([
+        {
+          node_key: "nested_pr",
+          node_type: "create_pull_request",
+          label: "Nested PR",
+          create_pr_config: {
+            prompt: "Nested",
+            agent: "claude",
+            model: "claude-sonnet-4-5",
           },
         },
+      ]),
+    };
+    expect(
+      canSaveWorkflow({
+        name: "Conflict Flow",
+        branchTemplate: "{key}",
+        steps: [nestedPr],
+      }),
+    ).toBe(false);
+  });
+
+  it("loads, validates, and serializes merged_sub_workflow as merged graph edges", () => {
+    const validPr = makeCreatePrStep("Open PR", {
+      prompt: "Open PR",
+      agent: "claude",
+      model: "claude-sonnet-4-5",
+    });
+    validPr.mergedSubWorkflow = loadWorkflowNodes([
+      {
+        node_key: "m1",
+        node_type: "issue_update",
+        label: "Close Issue",
+        issue_update: {
+          status: "Done",
+          assign_to_me: false,
+          skip_if_failed: false,
+          status_condition: "",
+        },
+      },
+      {
+        node_key: "m2",
+        node_type: "slack_notification",
+        label: "Announce Merge",
+        slack_notification: {
+          channel_id: "C-RELEASE",
+          message_template: "PR {pr_url} merged!",
+        },
+      },
+      {
+        node_key: "m3",
+        node_type: "script",
+        label: "Cleanup",
+        command: "echo cleaned",
+      },
+      {
+        node_key: "m4",
+        node_type: "ai_agent",
+        label: "Release notes",
+        config: {
+          agent: "claude",
+          model: "claude-sonnet-4-5",
+          effort: null,
+          permission_mode: "default",
+          sandbox: false,
+          interactive: false,
+          prompt: "Summarize {pr_title}",
+        },
       },
     ]);
 
-    const validPrHydrated = validHydrated[0] as CreatePrStepDraft;
-    expect(validPrHydrated.actionFailureSubWorkflow).toMatchObject({
+    expect(
+      canSaveWorkflow({
+        name: "Merged Flow",
+        branchTemplate: "{key}",
+        steps: [validPr],
+      }),
+    ).toBe(true);
+
+    const savedGraph = buildWorkflowSavePayload({
+      name: "Merged Flow",
+      branchTemplate: "{key}",
+      steps: [validPr],
+    });
+    expect(savedGraph.edges).toEqual(
+      expect.arrayContaining([
+        {
+          source_node_key: "step_1",
+          event: "merged",
+          target_node_key: "step_1_merged_1",
+        },
+      ]),
+    );
+    expect(
+      savedGraph.nodes
+        .filter((n) => n.node_key.startsWith("step_1_merged_"))
+        .map((n) => n.node_type),
+    ).toEqual(["issue_update", "slack_notification", "script", "ai_agent"]);
+
+    const invalidTypePr = {
+      ...validPr,
+      mergedSubWorkflow: loadWorkflowNodes([
+        {
+          node_key: "bad_m",
+          node_type: "commit_push",
+          label: "Push",
+          commit_push_config: {
+            message_template: "msg",
+            agent: "local",
+          },
+        },
+      ]),
+    };
+    expect(
+      canSaveWorkflow({
+        name: "Merged Flow",
+        branchTemplate: "{key}",
+        steps: [invalidTypePr],
+      }),
+    ).toBe(false);
+  });
+
+  it("loads, validates, and serializes action_failure_sub_workflow as pr_action_failed graph edges and loads githubWorkflows context", async () => {
+    const validPr = makeCreatePrStep("Open PR", {
+      prompt: "Open PR",
+      agent: "claude",
+      model: "claude-sonnet-4-5",
+    });
+    validPr.actionFailureSubWorkflow = makeActionFailureSubWorkflow({
+      watched_workflows: [
+        ".github/workflows/ci.yml",
+        "  .github/workflows/ci.yml ",
+        "deploy.yaml",
+      ],
+      auto_retry: true,
+      steps: [
+        {
+          node_key: "af1",
+          node_type: "ai_agent",
+          label: "Fix CI",
+          config: {
+            agent: "claude",
+            model: "claude-sonnet-4-5",
+            effort: null,
+            permission_mode: "default",
+            sandbox: false,
+            interactive: false,
+            prompt:
+              "Fix {steps.pr_action_failure_event.workflow} ({steps.pr_action_failure_event.status}) at {steps.pr_action_failure_event.step}:\n{steps.pr_action_failure_event.logs}",
+          },
+        },
+        {
+          node_key: "af2",
+          node_type: "commit_push",
+          label: "Push Fix",
+          commit_push_config: {
+            message_template: "fix ci",
+            agent: "local",
+          },
+        },
+      ],
+    });
+
+    expect(validPr.actionFailureSubWorkflow).toMatchObject({
       watchedWorkflows: [".github/workflows/ci.yml", "deploy.yaml"],
       autoRetry: true,
     });
-    expect(validPrHydrated.actionFailureSubWorkflow!.steps).toHaveLength(2);
+    expect(validPr.actionFailureSubWorkflow!.steps).toHaveLength(2);
     expect(
       canSaveWorkflow({
         name: "Action Failure Flow",
         branchTemplate: "{key}",
-        steps: validHydrated,
+        steps: [validPr],
       }),
     ).toBe(true);
 
-    const serialized = serializeWorkflowSteps(validHydrated);
-    expect(serialized[0].create_pr_config!.action_failure_sub_workflow).toEqual(
-      {
-        watched_workflows: [".github/workflows/ci.yml", "deploy.yaml"],
-        auto_retry: true,
-        steps: [
-          expect.objectContaining({
-            step_type: "ai_agent",
-            label: "Fix CI",
-          }),
-          expect.objectContaining({
-            step_type: "commit_push",
-            label: "Push Fix",
-          }),
-        ],
-      },
+    const savedGraph = buildWorkflowSavePayload({
+      name: "Action Failure Flow",
+      branchTemplate: "{key}",
+      steps: [validPr],
+    });
+    expect(savedGraph.edges).toEqual(
+      expect.arrayContaining([
+        {
+          source_node_key: "step_1",
+          event: "pr_action_failed",
+          target_node_key: "step_1_action_failure_1",
+        },
+      ]),
+    );
+    expect(savedGraph.nodes).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          node_key: "step_1_action_failure_1",
+          node_type: "ai_agent",
+          label: "Fix CI",
+        }),
+        expect.objectContaining({
+          node_key: "step_1_action_failure_2",
+          node_type: "commit_push",
+          label: "Push Fix",
+        }),
+      ]),
     );
 
-    // Empty watched workflows fails validation when actionFailureSubWorkflow is attached
-    const emptyWatchedHydrated = loadWorkflowSteps([
-      {
-        step_type: "create_pull_request",
-        label: "Open PR",
-        create_pr_config: {
-          prompt: "Open PR",
-          agent: "claude",
-          model: "claude-sonnet-4-5",
-          action_failure_sub_workflow: {
-            watched_workflows: ["   "],
-            steps: [
-              {
-                step_type: "script",
-                label: "Check",
-                command: "echo hi",
-              },
-            ],
-          },
+    const emptyWatchedAf = makeActionFailureSubWorkflow({
+      watched_workflows: ["   "],
+      steps: [
+        {
+          node_key: "af_chk",
+          node_type: "script",
+          label: "Check",
+          command: "echo hi",
         },
-      },
-    ]);
-    expect(
-      (emptyWatchedHydrated[0] as CreatePrStepDraft).actionFailureSubWorkflow!
-        .autoRetry,
-    ).toBe(false);
-    expect(
-      serializeWorkflowSteps(emptyWatchedHydrated)[0].create_pr_config!
-        .action_failure_sub_workflow!.watched_workflows,
-    ).toEqual([]);
-    expect(
-      canSaveWorkflow({
-        name: "Action Failure Flow",
-        branchTemplate: "{key}",
-        steps: emptyWatchedHydrated,
-      }),
-    ).toBe(true);
+      ],
+    });
+    expect(emptyWatchedAf.autoRetry).toBe(false);
+    expect(emptyWatchedAf.watchedWorkflows).toEqual([]);
 
     // Rejects nested create_pull_request inside action_failure_sub_workflow
-    const nestedPrHydrated = loadWorkflowSteps([
-      {
-        step_type: "create_pull_request",
-        label: "Open PR",
-        create_pr_config: {
-          prompt: "Open PR",
-          agent: "claude",
-          model: "claude-sonnet-4-5",
-          action_failure_sub_workflow: {
-            watched_workflows: [".github/workflows/ci.yml"],
-            auto_retry: false,
-            steps: [
-              {
-                step_type: "create_pull_request",
-                label: "Nested PR",
-                create_pr_config: {
-                  prompt: "Nested",
-                  agent: "claude",
-                  model: "claude-sonnet-4-5",
-                },
-              },
-            ],
+    const nestedPr = {
+      ...validPr,
+      actionFailureSubWorkflow: makeActionFailureSubWorkflow({
+        watched_workflows: [".github/workflows/ci.yml"],
+        auto_retry: false,
+        steps: [
+          {
+            node_key: "nested_pr",
+            node_type: "create_pull_request",
+            label: "Nested PR",
+            create_pr_config: {
+              prompt: "Nested",
+              agent: "claude",
+              model: "claude-sonnet-4-5",
+            },
           },
-        },
-      },
-    ]);
+        ],
+      }),
+    };
     expect(
       canSaveWorkflow({
         name: "Action Failure Flow",
         branchTemplate: "{key}",
-        steps: nestedPrHydrated,
+        steps: [nestedPr],
       }),
     ).toBe(false);
 

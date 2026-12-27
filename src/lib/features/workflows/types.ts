@@ -48,17 +48,59 @@ export interface CommitPushStepConfig {
   effort?: string | null;
 }
 
-export interface ManualSubWorkflowConfig {
-  id?: string;
-  name?: string;
-  steps?: WorkflowStepInput[];
+export const WORKFLOW_GRAPH_NODE_TYPE = Object.freeze({
+  START: "start",
+  END: "end",
+  SCRIPT: "script",
+  AI_AGENT: "ai_agent",
+  GITHUB_MCP: "github_mcp",
+  COMMIT_PUSH: "commit_push",
+  CREATE_PULL_REQUEST: "create_pull_request",
+  UPDATE_PR_DESCRIPTION: "update_pr_description",
+  JS_SCRIPT: "js_script",
+  JS_INSTALL: "js_install",
+  MAKEFILE: "makefile",
+  ISSUE_UPDATE: "issue_update",
+  SLACK_NOTIFICATION: "slack_notification",
+} as const);
+
+export type WorkflowGraphNodeType =
+  (typeof WORKFLOW_GRAPH_NODE_TYPE)[keyof typeof WORKFLOW_GRAPH_NODE_TYPE];
+
+export const WORKFLOW_NODE_EVENT = Object.freeze({
+  COMPLETED: "completed",
+  FAILED: "failed",
+  CODE_MODIFIED: "code_modified",
+  NOT_MODIFIED: "not_modified",
+  CODE_REVIEW_ASSIGNED: "code_review_assigned",
+  MERGED: "merged",
+  PR_CONFLICT: "pr_conflict",
+  PR_ACTION_FAILED: "pr_action_failed",
+} as const);
+
+export type WorkflowNodeEvent =
+  (typeof WORKFLOW_NODE_EVENT)[keyof typeof WORKFLOW_NODE_EVENT];
+
+export const WORKFLOW_VALIDATION_ERROR_KIND = Object.freeze({
+  METADATA: "metadata",
+  NODE: "node",
+  EDGE: "edge",
+  LOOP_GROUP: "loop_group",
+  GRAPH: "graph",
+} as const);
+
+export type WorkflowValidationErrorKind =
+  (typeof WORKFLOW_VALIDATION_ERROR_KIND)[keyof typeof WORKFLOW_VALIDATION_ERROR_KIND];
+
+export interface WorkflowValidationErrorDetails {
+  kind: WorkflowValidationErrorKind;
+  field?: string;
+  node_key?: string;
+  group_key?: string;
 }
 
-export interface ActionFailureSubWorkflowConfig {
-  watched_workflows?: string[];
-  auto_retry?: boolean;
-  steps?: WorkflowStepInput[];
-}
+export type StartNodeConfig = Record<string, never>;
+export type EndNodeConfig = Record<string, never>;
 
 export interface CreatePullRequestStepConfig {
   template_path?: string | null;
@@ -69,11 +111,6 @@ export interface CreatePullRequestStepConfig {
   effort?: string | null;
   base_branch?: string | null;
   draft?: boolean;
-  review_sub_workflow?: WorkflowStepInput[];
-  manual_sub_workflows?: ManualSubWorkflowConfig[];
-  conflict_sub_workflow?: WorkflowStepInput[];
-  merged_sub_workflow?: WorkflowStepInput[];
-  action_failure_sub_workflow?: ActionFailureSubWorkflowConfig | null;
 }
 
 export interface UpdatePrDescriptionStepConfig {
@@ -115,10 +152,14 @@ export interface IssueUpdateConfig {
   status_condition: string;
 }
 
-export interface WorkflowStepInput {
-  step_type?: string;
+export interface WorkflowNodeInput {
+  node_key: string;
+  node_type: WorkflowGraphNodeType | string;
   label?: string | null;
   command?: string;
+  loop_group_key?: string | null;
+  start_config?: StartNodeConfig | null;
+  end_config?: EndNodeConfig | null;
   config?: AiAgentConfig | null;
   github_config?: GithubMcpStepConfig | null;
   commit_push_config?: CommitPushStepConfig | null;
@@ -130,16 +171,18 @@ export interface WorkflowStepInput {
   slack_notification?: SlackNotificationConfig | null;
   issue_update?: IssueUpdateConfig | null;
   retry_limit?: number | null;
-  failure_sub_workflow?: WorkflowStepInput[];
 }
 
-export interface WorkflowStep {
+export interface WorkflowNode {
   id: number;
   workflow_id: number;
-  step_order: number;
-  step_type: string;
+  node_key: string;
+  node_type: WorkflowGraphNodeType;
   label: string | null;
   command: string;
+  loop_group_key: string | null;
+  start_config: StartNodeConfig | null;
+  end_config: EndNodeConfig | null;
   config: AiAgentConfig | null;
   github_config: GithubMcpStepConfig | null;
   commit_push_config: CommitPushStepConfig | null;
@@ -151,7 +194,43 @@ export interface WorkflowStep {
   slack_notification: SlackNotificationConfig | null;
   issue_update?: IssueUpdateConfig | null;
   retry_limit?: number | null;
-  failure_sub_workflow?: WorkflowStepInput[];
+}
+
+export interface WorkflowEdgeInput {
+  source_node_key: string;
+  event: WorkflowNodeEvent;
+  target_node_key: string;
+}
+
+export interface WorkflowEdge {
+  id: number;
+  workflow_id: number;
+  source_node_key: string;
+  event: WorkflowNodeEvent;
+  target_node_key: string;
+  edge_order: number;
+}
+
+export interface WorkflowLoopGroupInput {
+  group_key: string;
+  label?: string | null;
+  iteration_limit: number;
+  entry_node_key: string;
+}
+
+export interface WorkflowLoopGroup {
+  id: number;
+  workflow_id: number;
+  group_key: string;
+  label: string | null;
+  iteration_limit: number;
+  entry_node_key: string;
+}
+
+export interface WorkflowGraphInput {
+  nodes: WorkflowNodeInput[];
+  edges: WorkflowEdgeInput[];
+  loop_groups: WorkflowLoopGroupInput[];
 }
 
 export type Workflow = {
@@ -161,7 +240,9 @@ export type Workflow = {
   is_default: boolean;
   branch_template: string;
   base_branch: string | null;
-  steps: WorkflowStep[];
+  nodes: WorkflowNode[];
+  edges: WorkflowEdge[];
+  loop_groups: WorkflowLoopGroup[];
   updated_at: string;
   created_at: string;
 };

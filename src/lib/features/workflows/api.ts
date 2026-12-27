@@ -3,7 +3,9 @@ import type {
   CodingAgentModel,
   DetectedCodingAgent,
   Workflow,
-  WorkflowStepInput,
+  WorkflowEdgeInput,
+  WorkflowLoopGroupInput,
+  WorkflowNodeInput,
 } from "./types.js";
 
 export interface CreateProjectWorkflowParams {
@@ -12,7 +14,9 @@ export interface CreateProjectWorkflowParams {
   isDefault: boolean;
   branchTemplate: string;
   baseBranch?: string | null;
-  steps: WorkflowStepInput[];
+  nodes: WorkflowNodeInput[];
+  edges: WorkflowEdgeInput[];
+  loopGroups: WorkflowLoopGroupInput[];
 }
 
 export interface UpdateProjectWorkflowParams {
@@ -21,7 +25,9 @@ export interface UpdateProjectWorkflowParams {
   isDefault: boolean;
   branchTemplate: string;
   baseBranch?: string | null;
-  steps: WorkflowStepInput[];
+  nodes: WorkflowNodeInput[];
+  edges: WorkflowEdgeInput[];
+  loopGroups: WorkflowLoopGroupInput[];
 }
 
 export function listProjectWorkflows(projectId: number): Promise<Workflow[]> {
@@ -36,7 +42,9 @@ export function createProjectWorkflow({
   isDefault,
   branchTemplate,
   baseBranch = null,
-  steps,
+  nodes,
+  edges,
+  loopGroups,
 }: CreateProjectWorkflowParams): Promise<Workflow> {
   return transport.request<Workflow>("create_project_workflow", {
     projectId,
@@ -44,7 +52,9 @@ export function createProjectWorkflow({
     isDefault,
     branchTemplate,
     baseBranch,
-    steps,
+    nodes,
+    edges,
+    loopGroups,
   });
 }
 
@@ -54,7 +64,9 @@ export function updateProjectWorkflow({
   isDefault,
   branchTemplate,
   baseBranch = null,
-  steps,
+  nodes,
+  edges,
+  loopGroups,
 }: UpdateProjectWorkflowParams): Promise<Workflow> {
   return transport.request<Workflow>("update_project_workflow", {
     workflowId,
@@ -62,7 +74,9 @@ export function updateProjectWorkflow({
     isDefault,
     branchTemplate,
     baseBranch,
-    steps,
+    nodes,
+    edges,
+    loopGroups,
   });
 }
 

@@ -26,46 +26,52 @@ import type {
   UpdateProjectWorkflowParams,
 } from "./api.js";
 import { formatBranchFromTemplate } from "./branchTemplate.js";
+import {
+  deserializeWorkflowToDraftSteps,
+  serializeDraftStepsToGraph,
+} from "./graphCodec.js";
 import { isScriptStepType, WORKFLOW_STEP_TYPE } from "./steps/shared.js";
-import type {
-  ActionFailureSubWorkflowConfig,
-  ActionFailureSubWorkflowDraft,
-  AiAgentConfig,
-  AiAgentStepDraft,
-  CommitPushStepConfig,
-  CommitPushStepDraft,
-  CreatePrStepDraft,
-  CreatePullRequestStepConfig,
-  DetectedCodingAgent,
-  GithubMcpStepConfig,
-  GithubMcpStepDraft,
-  IssueUpdateConfig,
-  IssueUpdateDraft,
-  IssueUpdateStepDraft,
-  JsInstallStepConfig,
-  JsInstallStepDraft,
-  JsScriptStepConfig,
-  JsScriptStepDraft,
-  MakefileStepConfig,
-  MakefileStepDraft,
-  ManualSubWorkflowAny,
-  ManualSubWorkflowConfig,
-  ManualSubWorkflowDraft,
-  ScriptStepDraft,
-  SlackNotificationConfig,
-  SlackNotificationDraft,
-  SlackNotificationStepDraft,
-  UpdatePrDescriptionStepConfig,
-  UpdatePrDescriptionStepDraft,
-  Workflow,
-  WorkflowFormLike,
-  WorkflowFormState,
-  WorkflowProjectContext,
-  WorkflowStepAny,
-  WorkflowStepContext,
-  WorkflowStepDraft,
-  WorkflowStepInput,
+import {
+  WORKFLOW_GRAPH_NODE_TYPE,
+  type AiAgentConfig,
+  type AiAgentStepDraft,
+  type CommitPushStepConfig,
+  type CommitPushStepDraft,
+  type CreatePrStepDraft,
+  type CreatePullRequestStepConfig,
+  type DetectedCodingAgent,
+  type GithubMcpStepConfig,
+  type GithubMcpStepDraft,
+  type IssueUpdateConfig,
+  type IssueUpdateDraft,
+  type IssueUpdateStepDraft,
+  type JsInstallStepConfig,
+  type JsInstallStepDraft,
+  type JsScriptStepConfig,
+  type JsScriptStepDraft,
+  type MakefileStepConfig,
+  type MakefileStepDraft,
+  type ManualSubWorkflowAny,
+  type ManualSubWorkflowDraft,
+  type ScriptStepDraft,
+  type SlackNotificationConfig,
+  type SlackNotificationDraft,
+  type SlackNotificationStepDraft,
+  type UpdatePrDescriptionStepConfig,
+  type UpdatePrDescriptionStepDraft,
+  type Workflow,
+  type WorkflowEdgeInput,
+  type WorkflowFormLike,
+  type WorkflowFormState,
+  type WorkflowLoopGroupInput,
+  type WorkflowNode,
+  type WorkflowNodeInput,
+  type WorkflowProjectContext,
+  type WorkflowStepAny,
+  type WorkflowStepContext,
+  type WorkflowStepDraft,
 } from "./types.js";
+import type { ActionFailureSubWorkflowDraft } from "./types.js";
 
 export {
   CLAUDE_EFFORTS,
@@ -485,8 +491,20 @@ export function defaultPrBaseBranch(
   return remoteBranches[0] ?? "main";
 }
 
+export interface ManualSubWorkflowNodeInput {
+  id?: string;
+  name?: string;
+  steps?: readonly Partial<WorkflowNodeInput>[];
+}
+
+export interface ActionFailureSubWorkflowNodeInput {
+  watched_workflows?: string[];
+  auto_retry?: boolean;
+  steps?: readonly Partial<WorkflowNodeInput>[];
+}
+
 export function makeManualSubWorkflow(
-  cfg: Partial<ManualSubWorkflowConfig> | null = null,
+  cfg: ManualSubWorkflowNodeInput | null = null,
   context: WorkflowStepContext = {},
 ): ManualSubWorkflowDraft {
   const localKey = context.localKey ?? allocLocalKey();
@@ -494,7 +512,7 @@ export function makeManualSubWorkflow(
     localKey,
     id: String(cfg?.id ?? "").trim() || `manual_${localKey}`,
     name: cfg?.name ?? "",
-    steps: loadWorkflowSteps(cfg?.steps ?? [], context),
+    steps: loadWorkflowNodes(cfg?.steps ?? [], context),
   };
 }
 
@@ -517,13 +535,13 @@ function normalizeWatchedWorkflows(rawList: unknown): string[] {
 }
 
 export function makeActionFailureSubWorkflow(
-  cfg: Partial<ActionFailureSubWorkflowConfig> | null = null,
+  cfg: ActionFailureSubWorkflowNodeInput | null = null,
   context: WorkflowStepContext = {},
 ): ActionFailureSubWorkflowDraft {
   return {
     watchedWorkflows: normalizeWatchedWorkflows(cfg?.watched_workflows),
     autoRetry: Boolean(cfg?.auto_retry),
-    steps: loadWorkflowSteps(cfg?.steps ?? [], context),
+    steps: loadWorkflowNodes(cfg?.steps ?? [], context),
   };
 }
 
@@ -553,24 +571,11 @@ export function makeCreatePrStep(
     baseBranch:
       cfg?.base_branch ?? defaultPrBaseBranch(context.remoteBranches ?? []),
     draft: Boolean(cfg?.draft),
-    reviewSubWorkflow: loadWorkflowSteps(
-      cfg?.review_sub_workflow ?? [],
-      context,
-    ),
-    manualSubWorkflows: (cfg?.manual_sub_workflows ?? []).map((mw) =>
-      makeManualSubWorkflow(mw, context),
-    ),
-    conflictSubWorkflow: loadWorkflowSteps(
-      cfg?.conflict_sub_workflow ?? [],
-      context,
-    ),
-    mergedSubWorkflow: loadWorkflowSteps(
-      cfg?.merged_sub_workflow ?? [],
-      context,
-    ),
-    actionFailureSubWorkflow: cfg?.action_failure_sub_workflow
-      ? makeActionFailureSubWorkflow(cfg.action_failure_sub_workflow, context)
-      : null,
+    reviewSubWorkflow: [],
+    manualSubWorkflows: [],
+    conflictSubWorkflow: [],
+    mergedSubWorkflow: [],
+    actionFailureSubWorkflow: null,
     slackNotification: null,
   };
 }
@@ -735,75 +740,79 @@ export function createWorkflowStep(
   }
 }
 
-export function loadWorkflowSteps(
-  rawSteps: readonly WorkflowStepInput[] | null | undefined = [],
+export function loadWorkflowNode(
+  s: Partial<WorkflowNode> | Partial<WorkflowNodeInput>,
+  context: WorkflowStepContext = {},
+): WorkflowStepDraft {
+  const label = s.label ?? "";
+  const nodeType = s.node_type;
+  let base: WorkflowStepDraft;
+  switch (nodeType) {
+    case "ai_agent":
+      base = makeAiAgentStep(label, s.config ?? null, context);
+      break;
+    case "github_mcp":
+      base = makeGithubMcpStep(label, s.github_config ?? null, context);
+      break;
+    case "commit_push":
+      base = makeCommitPushStep(label, s.commit_push_config ?? null, context);
+      break;
+    case "create_pull_request":
+      base = makeCreatePrStep(label, s.create_pr_config ?? {}, context);
+      break;
+    case WORKFLOW_STEP_TYPE.UPDATE_PR_DESCRIPTION:
+      base = makeUpdatePrDescriptionStep(
+        label,
+        s.update_pr_description_config ?? null,
+        context,
+      );
+      break;
+    case WORKFLOW_STEP_TYPE.ISSUE_UPDATE:
+      base = makeIssueUpdateStep(label, s.issue_update ?? null, context);
+      break;
+    case WORKFLOW_STEP_TYPE.SLACK_NOTIFICATION:
+      base = makeSlackNotificationStep(
+        label,
+        s.slack_notification ?? null,
+        context,
+      );
+      break;
+    case "js_script":
+      base = makeJsScriptStep(label, s.js_script_config ?? null, context);
+      break;
+    case "js_install":
+      base = makeJsInstallStep(label, s.js_install_config ?? null, context);
+      break;
+    case WORKFLOW_STEP_TYPE.MAKEFILE:
+      base = makeMakefileStep(label, s.makefile_config ?? null, context);
+      break;
+    default:
+      base = makeScriptStep(label, s.command ?? "", context);
+      break;
+  }
+  if (isScriptStepType(base.stepType)) {
+    const scriptBase = base as
+      ScriptStepDraft | JsScriptStepDraft | MakefileStepDraft;
+    scriptBase.retryLimit = normalizeLoadedRetryLimit(s.retry_limit);
+    scriptBase.failureSubWorkflow = [];
+  }
+  if (
+    s.slack_notification &&
+    nodeType !== WORKFLOW_STEP_TYPE.SLACK_NOTIFICATION
+  ) {
+    base.slackNotification = makeSlackNotification(s.slack_notification);
+  }
+  if (s.issue_update && nodeType !== WORKFLOW_STEP_TYPE.ISSUE_UPDATE) {
+    base.issueUpdate = makeIssueUpdate(s.issue_update);
+  }
+  return base;
+}
+
+export function loadWorkflowNodes(
+  rawNodes: readonly Partial<WorkflowNodeInput>[] | null | undefined = [],
   context: WorkflowStepContext = {},
 ): WorkflowStepDraft[] {
-  return (rawSteps ?? []).map((s) => {
-    const label = s.label ?? "";
-    let base: WorkflowStepDraft;
-    switch (s.step_type) {
-      case "ai_agent":
-        base = makeAiAgentStep(label, s.config ?? null, context);
-        break;
-      case "github_mcp":
-        base = makeGithubMcpStep(label, s.github_config ?? null, context);
-        break;
-      case "commit_push":
-        base = makeCommitPushStep(label, s.commit_push_config ?? null, context);
-        break;
-      case "create_pull_request":
-        base = makeCreatePrStep(label, s.create_pr_config ?? {}, context);
-        break;
-      case WORKFLOW_STEP_TYPE.UPDATE_PR_DESCRIPTION:
-        base = makeUpdatePrDescriptionStep(
-          label,
-          s.update_pr_description_config ?? null,
-          context,
-        );
-        break;
-      case WORKFLOW_STEP_TYPE.ISSUE_UPDATE:
-        base = makeIssueUpdateStep(label, s.issue_update ?? null, context);
-        break;
-      case WORKFLOW_STEP_TYPE.SLACK_NOTIFICATION:
-        base = makeSlackNotificationStep(
-          label,
-          s.slack_notification ?? null,
-          context,
-        );
-        break;
-      case "js_script":
-        base = makeJsScriptStep(label, s.js_script_config ?? null, context);
-        break;
-      case "js_install":
-        base = makeJsInstallStep(label, s.js_install_config ?? null, context);
-        break;
-      case WORKFLOW_STEP_TYPE.MAKEFILE:
-        base = makeMakefileStep(label, s.makefile_config ?? null, context);
-        break;
-      default:
-        base = makeScriptStep(label, s.command ?? "", context);
-        break;
-    }
-    if (isScriptStepType(base.stepType)) {
-      const scriptBase = base as
-        ScriptStepDraft | JsScriptStepDraft | MakefileStepDraft;
-      scriptBase.retryLimit = normalizeLoadedRetryLimit(s.retry_limit);
-      scriptBase.failureSubWorkflow = Array.isArray(s.failure_sub_workflow)
-        ? loadWorkflowSteps(s.failure_sub_workflow, context)
-        : [];
-    }
-    if (
-      s.slack_notification &&
-      s.step_type !== WORKFLOW_STEP_TYPE.SLACK_NOTIFICATION
-    ) {
-      base.slackNotification = makeSlackNotification(s.slack_notification);
-    }
-    if (s.issue_update && s.step_type !== WORKFLOW_STEP_TYPE.ISSUE_UPDATE) {
-      base.issueUpdate = makeIssueUpdate(s.issue_update);
-    }
-    return base;
-  });
+  return (rawNodes ?? []).map((node) => loadWorkflowNode(node, context));
 }
 
 /**
@@ -1063,245 +1072,226 @@ function trimOrNull(val: unknown): string | null {
   return String(val ?? "").trim() || null;
 }
 
-function serializeScriptRetryAndFailure(s: WorkflowStepAny): {
-  retry_limit: number;
-  failure_sub_workflow: WorkflowStepInput[];
-} {
+function serializeScriptRetryLimit(s: WorkflowStepAny): number {
   const { value, error } = parseScriptRetryLimit(s.retryLimit);
+  return error === null ? value : DEFAULT_SCRIPT_RETRY_LIMIT;
+}
+
+export function serializeStepDraftToNodeInput(
+  s: WorkflowStepAny,
+  nodeKey: string,
+  loopGroupKey: string | null = null,
+): WorkflowNodeInput {
+  const slack_notification: SlackNotificationConfig | null = s.slackNotification
+    ? {
+        channel_id: String(s.slackNotification.channelId ?? "").trim(),
+        message_template: String(
+          s.slackNotification.messageTemplate ?? "",
+        ).trim(),
+      }
+    : null;
+
+  const issue_update: IssueUpdateConfig | null = s.issueUpdate
+    ? {
+        status: String(s.issueUpdate.status ?? "").trim(),
+        assign_to_me: Boolean(s.issueUpdate.assignToMe),
+        skip_if_failed: Boolean(s.issueUpdate.skipIfFailed),
+        status_condition: String(s.issueUpdate.statusCondition ?? "")
+          .trim()
+          .toLowerCase(),
+      }
+    : null;
+
+  const base: WorkflowNodeInput = {
+    node_key: nodeKey,
+    node_type: WORKFLOW_GRAPH_NODE_TYPE.SCRIPT,
+    label: trimOrNull(s.label),
+    command: "",
+    loop_group_key: loopGroupKey,
+    start_config: null,
+    end_config: null,
+    config: null,
+    github_config: null,
+    commit_push_config: null,
+    create_pr_config: null,
+    update_pr_description_config: null,
+    js_script_config: null,
+    js_install_config: null,
+    makefile_config: null,
+    slack_notification,
+    issue_update,
+    retry_limit: null,
+  };
+
+  if (s.stepType === "ai_agent") {
+    const agent = String(s.agent ?? "").trim();
+    return {
+      ...base,
+      node_type: WORKFLOW_GRAPH_NODE_TYPE.AI_AGENT,
+      config: {
+        agent,
+        model: trimOrNull(s.model),
+        effort: agentSupportsEffort(agent) ? trimOrNull(s.effort) : null,
+        permission_mode: s.permissionMode || "default",
+        sandbox: agentSupportsSandbox(agent) ? Boolean(s.sandbox) : false,
+        interactive: Boolean(s.interactive),
+        prompt: String(s.prompt ?? "").trim(),
+      },
+    };
+  }
+
+  if (s.stepType === "github_mcp") {
+    const tool = String(s.tool ?? "").trim();
+    return {
+      ...base,
+      node_type: WORKFLOW_GRAPH_NODE_TYPE.GITHUB_MCP,
+      github_config: {
+        tool,
+        owner: trimOrNull(s.owner),
+        repo: trimOrNull(s.repo),
+        title: trimOrNull(s.title),
+        body: trimOrNull(s.body),
+        head: trimOrNull(s.head),
+        base: trimOrNull(s.base),
+        draft: tool === "create_pull_request" ? Boolean(s.draft) : null,
+        pull_number: toIntOrNull(s.pullNumber),
+        issue_number: toIntOrNull(s.issueNumber),
+        event: trimOrNull(s.event),
+        workflow_id: trimOrNull(s.workflowId),
+        ref_name: trimOrNull(s.refName),
+        run_id: toIntOrNull(s.runId),
+        job_id: toIntOrNull(s.jobId),
+        extra_args_json: trimOrNull(s.extraArgsJson),
+      },
+    };
+  }
+
+  if (s.stepType === "commit_push") {
+    const agent = String(s.agent ?? "").trim() || "local";
+    return {
+      ...base,
+      node_type: WORKFLOW_GRAPH_NODE_TYPE.COMMIT_PUSH,
+      commit_push_config: {
+        message_template: String(s.messageTemplate ?? "").trim(),
+        summary_prompt: trimOrNull(s.summaryPrompt),
+        agent,
+        model: trimOrNull(s.model),
+        effort: agentSupportsEffort(agent) ? trimOrNull(s.effort) : null,
+      },
+    };
+  }
+
+  if (s.stepType === "create_pull_request") {
+    const agent = String(s.agent ?? "").trim() || "local";
+    return {
+      ...base,
+      node_type: WORKFLOW_GRAPH_NODE_TYPE.CREATE_PULL_REQUEST,
+      create_pr_config: {
+        template_path: trimOrNull(s.templatePath),
+        custom_template: String(s.customTemplate ?? "").trim(),
+        prompt: String(s.prompt ?? "").trim(),
+        agent,
+        model: trimOrNull(s.model),
+        effort: agentSupportsEffort(agent) ? trimOrNull(s.effort) : null,
+        base_branch: trimOrNull(s.baseBranch),
+        draft: Boolean(s.draft),
+      },
+    };
+  }
+
+  if (s.stepType === WORKFLOW_STEP_TYPE.UPDATE_PR_DESCRIPTION) {
+    const agent = String(s.agent ?? "").trim() || LOCAL_LLM_AGENT;
+    return {
+      ...base,
+      node_type: WORKFLOW_GRAPH_NODE_TYPE.UPDATE_PR_DESCRIPTION,
+      update_pr_description_config: {
+        prompt: String(s.prompt ?? "").trim(),
+        agent,
+        model: trimOrNull(s.model),
+        effort: agentSupportsEffort(agent) ? trimOrNull(s.effort) : null,
+        base_branch: trimOrNull(s.baseBranch),
+      },
+    };
+  }
+
+  if (s.stepType === WORKFLOW_STEP_TYPE.ISSUE_UPDATE) {
+    return {
+      ...base,
+      node_type: WORKFLOW_GRAPH_NODE_TYPE.ISSUE_UPDATE,
+      issue_update: {
+        status: String(s.status ?? "").trim(),
+        assign_to_me: Boolean(s.assignToMe),
+        skip_if_failed: Boolean(s.skipIfFailed),
+        status_condition: String(s.statusCondition ?? "")
+          .trim()
+          .toLowerCase(),
+      },
+    };
+  }
+
+  if (s.stepType === WORKFLOW_STEP_TYPE.SLACK_NOTIFICATION) {
+    return {
+      ...base,
+      node_type: WORKFLOW_GRAPH_NODE_TYPE.SLACK_NOTIFICATION,
+      slack_notification: {
+        channel_id: String(s.channelId ?? "").trim(),
+        message_template: String(s.messageTemplate ?? "").trim(),
+      },
+    };
+  }
+
+  if (s.stepType === "js_script") {
+    return {
+      ...base,
+      retry_limit: serializeScriptRetryLimit(s),
+      node_type: WORKFLOW_GRAPH_NODE_TYPE.JS_SCRIPT,
+      js_script_config: {
+        package_manager: String(s.packageManager ?? "").trim() || "npm",
+        script: String(s.script ?? "").trim(),
+        cwd: String(s.cwd ?? ".").trim() || ".",
+        args: String(s.args ?? "").trim(),
+      },
+    };
+  }
+
+  if (s.stepType === "js_install") {
+    return {
+      ...base,
+      node_type: WORKFLOW_GRAPH_NODE_TYPE.JS_INSTALL,
+      js_install_config: {
+        package_manager: String(s.packageManager ?? "").trim() || "npm",
+        cwd: String(s.cwd ?? ".").trim() || ".",
+        args: String(s.args ?? "").trim(),
+      },
+    };
+  }
+
+  if (s.stepType === WORKFLOW_STEP_TYPE.MAKEFILE) {
+    return {
+      ...base,
+      retry_limit: serializeScriptRetryLimit(s),
+      node_type: WORKFLOW_GRAPH_NODE_TYPE.MAKEFILE,
+      makefile_config: {
+        makefile_path: String(s.makefilePath ?? "").trim() || "Makefile",
+        target: String(s.target ?? "").trim(),
+        args: String(s.args ?? "").trim(),
+      },
+    };
+  }
+
   return {
-    retry_limit: error === null ? value : DEFAULT_SCRIPT_RETRY_LIMIT,
-    failure_sub_workflow: serializeWorkflowSteps(s.failureSubWorkflow ?? []),
+    ...base,
+    retry_limit: serializeScriptRetryLimit(s),
+    command: String(s.command ?? "").trim(),
   };
 }
 
-export function serializeWorkflowSteps(
+export function serializeWorkflowNodes(
   steps: readonly WorkflowStepAny[] = [],
-): WorkflowStepInput[] {
-  return steps.map((s) => {
-    const slack_notification: SlackNotificationConfig | null =
-      s.slackNotification
-        ? {
-            channel_id: String(s.slackNotification.channelId ?? "").trim(),
-            message_template: String(
-              s.slackNotification.messageTemplate ?? "",
-            ).trim(),
-          }
-        : null;
-
-    const issue_update: IssueUpdateConfig | null = s.issueUpdate
-      ? {
-          status: String(s.issueUpdate.status ?? "").trim(),
-          assign_to_me: Boolean(s.issueUpdate.assignToMe),
-          skip_if_failed: Boolean(s.issueUpdate.skipIfFailed),
-          status_condition: String(s.issueUpdate.statusCondition ?? "")
-            .trim()
-            .toLowerCase(),
-        }
-      : null;
-
-    const base: WorkflowStepInput = {
-      step_type: "script",
-      label: trimOrNull(s.label),
-      command: "",
-      config: null,
-      github_config: null,
-      commit_push_config: null,
-      create_pr_config: null,
-      update_pr_description_config: null,
-      js_script_config: null,
-      js_install_config: null,
-      makefile_config: null,
-      slack_notification,
-      issue_update,
-    };
-
-    if (s.stepType === "ai_agent") {
-      const agent = String(s.agent ?? "").trim();
-      return {
-        ...base,
-        step_type: "ai_agent",
-        config: {
-          agent,
-          model: trimOrNull(s.model),
-          effort: agentSupportsEffort(agent) ? trimOrNull(s.effort) : null,
-          permission_mode: s.permissionMode || "default",
-          sandbox: agentSupportsSandbox(agent) ? Boolean(s.sandbox) : false,
-          interactive: Boolean(s.interactive),
-          prompt: String(s.prompt ?? "").trim(),
-        },
-      };
-    }
-
-    if (s.stepType === "github_mcp") {
-      const tool = String(s.tool ?? "").trim();
-      return {
-        ...base,
-        step_type: "github_mcp",
-        github_config: {
-          tool,
-          owner: trimOrNull(s.owner),
-          repo: trimOrNull(s.repo),
-          title: trimOrNull(s.title),
-          body: trimOrNull(s.body),
-          head: trimOrNull(s.head),
-          base: trimOrNull(s.base),
-          draft: tool === "create_pull_request" ? Boolean(s.draft) : null,
-          pull_number: toIntOrNull(s.pullNumber),
-          issue_number: toIntOrNull(s.issueNumber),
-          event: trimOrNull(s.event),
-          workflow_id: trimOrNull(s.workflowId),
-          ref_name: trimOrNull(s.refName),
-          run_id: toIntOrNull(s.runId),
-          job_id: toIntOrNull(s.jobId),
-          extra_args_json: trimOrNull(s.extraArgsJson),
-        },
-      };
-    }
-
-    if (s.stepType === "commit_push") {
-      const agent = String(s.agent ?? "").trim() || "local";
-      return {
-        ...base,
-        step_type: "commit_push",
-        commit_push_config: {
-          message_template: String(s.messageTemplate ?? "").trim(),
-          summary_prompt: trimOrNull(s.summaryPrompt),
-          agent,
-          model: trimOrNull(s.model),
-          effort: agentSupportsEffort(agent) ? trimOrNull(s.effort) : null,
-        },
-      };
-    }
-
-    if (s.stepType === "create_pull_request") {
-      const agent = String(s.agent ?? "").trim() || "local";
-      return {
-        ...base,
-        step_type: "create_pull_request",
-        create_pr_config: {
-          template_path: trimOrNull(s.templatePath),
-          custom_template: String(s.customTemplate ?? "").trim(),
-          prompt: String(s.prompt ?? "").trim(),
-          agent,
-          model: trimOrNull(s.model),
-          effort: agentSupportsEffort(agent) ? trimOrNull(s.effort) : null,
-          base_branch: trimOrNull(s.baseBranch),
-          draft: Boolean(s.draft),
-          review_sub_workflow: serializeWorkflowSteps(
-            s.reviewSubWorkflow ?? [],
-          ),
-          manual_sub_workflows: (s.manualSubWorkflows ?? []).map((mw, idx) => ({
-            id: String(mw?.id ?? "").trim() || `manual_${idx + 1}`,
-            name: String(mw?.name ?? "").trim(),
-            steps: serializeWorkflowSteps(mw?.steps ?? []),
-          })),
-          conflict_sub_workflow: serializeWorkflowSteps(
-            s.conflictSubWorkflow ?? [],
-          ),
-          merged_sub_workflow: serializeWorkflowSteps(
-            s.mergedSubWorkflow ?? [],
-          ),
-          action_failure_sub_workflow: s.actionFailureSubWorkflow
-            ? {
-                watched_workflows: normalizeWatchedWorkflows(
-                  s.actionFailureSubWorkflow.watchedWorkflows,
-                ),
-                auto_retry: Boolean(s.actionFailureSubWorkflow.autoRetry),
-                steps: serializeWorkflowSteps(
-                  s.actionFailureSubWorkflow.steps ?? [],
-                ),
-              }
-            : null,
-        },
-      };
-    }
-
-    if (s.stepType === WORKFLOW_STEP_TYPE.UPDATE_PR_DESCRIPTION) {
-      const agent = String(s.agent ?? "").trim() || LOCAL_LLM_AGENT;
-      return {
-        ...base,
-        step_type: WORKFLOW_STEP_TYPE.UPDATE_PR_DESCRIPTION,
-        update_pr_description_config: {
-          prompt: String(s.prompt ?? "").trim(),
-          agent,
-          model: trimOrNull(s.model),
-          effort: agentSupportsEffort(agent) ? trimOrNull(s.effort) : null,
-          base_branch: trimOrNull(s.baseBranch),
-        },
-      };
-    }
-
-    if (s.stepType === WORKFLOW_STEP_TYPE.ISSUE_UPDATE) {
-      return {
-        ...base,
-        step_type: WORKFLOW_STEP_TYPE.ISSUE_UPDATE,
-        issue_update: {
-          status: String(s.status ?? "").trim(),
-          assign_to_me: Boolean(s.assignToMe),
-          skip_if_failed: Boolean(s.skipIfFailed),
-          status_condition: String(s.statusCondition ?? "")
-            .trim()
-            .toLowerCase(),
-        },
-      };
-    }
-
-    if (s.stepType === WORKFLOW_STEP_TYPE.SLACK_NOTIFICATION) {
-      return {
-        ...base,
-        step_type: WORKFLOW_STEP_TYPE.SLACK_NOTIFICATION,
-        slack_notification: {
-          channel_id: String(s.channelId ?? "").trim(),
-          message_template: String(s.messageTemplate ?? "").trim(),
-        },
-      };
-    }
-
-    if (s.stepType === "js_script") {
-      return {
-        ...base,
-        ...serializeScriptRetryAndFailure(s),
-        step_type: "js_script",
-        js_script_config: {
-          package_manager: String(s.packageManager ?? "").trim() || "npm",
-          script: String(s.script ?? "").trim(),
-          cwd: String(s.cwd ?? ".").trim() || ".",
-          args: String(s.args ?? "").trim(),
-        },
-      };
-    }
-
-    if (s.stepType === "js_install") {
-      return {
-        ...base,
-        step_type: "js_install",
-        js_install_config: {
-          package_manager: String(s.packageManager ?? "").trim() || "npm",
-          cwd: String(s.cwd ?? ".").trim() || ".",
-          args: String(s.args ?? "").trim(),
-        },
-      };
-    }
-
-    if (s.stepType === WORKFLOW_STEP_TYPE.MAKEFILE) {
-      return {
-        ...base,
-        ...serializeScriptRetryAndFailure(s),
-        step_type: WORKFLOW_STEP_TYPE.MAKEFILE,
-        makefile_config: {
-          makefile_path: String(s.makefilePath ?? "").trim() || "Makefile",
-          target: String(s.target ?? "").trim(),
-          args: String(s.args ?? "").trim(),
-        },
-      };
-    }
-
-    return {
-      ...base,
-      ...serializeScriptRetryAndFailure(s),
-      command: String(s.command ?? "").trim(),
-    };
-  });
+): WorkflowNodeInput[] {
+  return steps.map((s, idx) =>
+    serializeStepDraftToNodeInput(s, `step_${idx + 1}`, null),
+  );
 }
 
 export interface JsScriptCwdPatch {
@@ -1501,7 +1491,9 @@ export interface WorkflowSavePayload {
   isDefault: boolean;
   branchTemplate: string;
   baseBranch: string | null;
-  steps: WorkflowStepInput[];
+  nodes: WorkflowNodeInput[];
+  edges: WorkflowEdgeInput[];
+  loopGroups: WorkflowLoopGroupInput[];
 }
 
 export function buildWorkflowSavePayload({
@@ -1511,12 +1503,18 @@ export function buildWorkflowSavePayload({
   baseBranch,
   steps,
 }: WorkflowFormLike): WorkflowSavePayload {
+  const graph = serializeDraftStepsToGraph(
+    steps ?? [],
+    serializeStepDraftToNodeInput,
+  );
   return {
     name: String(name ?? "").trim(),
     isDefault: Boolean(isDefault),
     branchTemplate: String(branchTemplate ?? "").trim(),
     baseBranch: String(baseBranch ?? "").trim() || null,
-    steps: serializeWorkflowSteps(steps ?? []),
+    nodes: graph.nodes,
+    edges: graph.edges,
+    loopGroups: graph.loop_groups,
   };
 }
 
@@ -1539,7 +1537,9 @@ export function createFormState(
     isDefault: wf.is_default,
     branchTemplate: wf.branch_template || DEFAULT_BRANCH_TEMPLATE,
     baseBranch: wf.base_branch ?? "",
-    steps: loadWorkflowSteps(wf.steps, context),
+    steps: deserializeWorkflowToDraftSteps(wf, (node) =>
+      loadWorkflowNode(node, context),
+    ),
   };
 }
 

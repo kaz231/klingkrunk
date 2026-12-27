@@ -12,8 +12,108 @@ use super::types::{
     WorkflowNodeInput, WorkflowNodeType,
 };
 use crate::text::trim_non_empty;
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::fmt;
 use std::path::Path;
+
+/// Category of a workflow metadata or graph validation failure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkflowValidationErrorKind {
+    Metadata,
+    Node,
+    Edge,
+    LoopGroup,
+    Graph,
+}
+
+/// Structured validation error returned when workflow metadata, graph topology, or loop groups fail validation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkflowValidationError {
+    pub kind: WorkflowValidationErrorKind,
+    pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub field: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_key: Option<String>,
+}
+
+impl WorkflowValidationError {
+    pub fn new(kind: WorkflowValidationErrorKind, message: impl Into<String>) -> Self {
+        Self {
+            kind,
+            message: message.into(),
+            field: None,
+            node_key: None,
+            group_key: None,
+        }
+    }
+
+    pub fn with_field(mut self, field: impl Into<String>) -> Self {
+        self.field = Some(field.into());
+        self
+    }
+
+    pub fn with_node_key(mut self, node_key: impl Into<String>) -> Self {
+        self.node_key = Some(node_key.into());
+        self
+    }
+
+    pub fn with_group_key(mut self, group_key: impl Into<String>) -> Self {
+        self.group_key = Some(group_key.into());
+        self
+    }
+
+    /// Returns a stable machine-readable error code for transport envelopes.
+    pub const fn raw_code(&self) -> &'static str {
+        match self.kind {
+            WorkflowValidationErrorKind::Metadata => "invalid_workflow_metadata",
+            WorkflowValidationErrorKind::Node => "invalid_workflow_node",
+            WorkflowValidationErrorKind::Edge => "invalid_workflow_edge",
+            WorkflowValidationErrorKind::LoopGroup => "invalid_loop_group",
+            WorkflowValidationErrorKind::Graph => "invalid_workflow_graph",
+        }
+    }
+
+    /// Serializes structured validation metadata for IPC/Tauri error `details`.
+    pub fn to_details_value(&self) -> serde_json::Value {
+        let mut map = serde_json::Map::new();
+        map.insert(
+            "kind".to_string(),
+            serde_json::to_value(self.kind).unwrap_or(serde_json::Value::Null),
+        );
+        if let Some(ref field) = self.field {
+            map.insert(
+                "field".to_string(),
+                serde_json::Value::String(field.clone()),
+            );
+        }
+        if let Some(ref node_key) = self.node_key {
+            map.insert(
+                "node_key".to_string(),
+                serde_json::Value::String(node_key.clone()),
+            );
+        }
+        if let Some(ref group_key) = self.group_key {
+            map.insert(
+                "group_key".to_string(),
+                serde_json::Value::String(group_key.clone()),
+            );
+        }
+        serde_json::Value::Object(map)
+    }
+}
+
+impl fmt::Display for WorkflowValidationError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for WorkflowValidationError {}
 
 /// Validated retry loop limit for a script step (default: `DEFAULT_SCRIPT_RETRY_LIMIT`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -165,26 +265,44 @@ pub fn normalize_relative_cwd(raw_cwd: &str, label: &str, idx: usize) -> Result<
     Ok(cwd)
 }
 
+/// Validates and normalizes workflow metadata and its directed workflow graph,
+/// returning a structured [`WorkflowValidationError`] on failure.
+pub fn validate_workflow_inputs_structured(
+    name: &str,
+    branch_template: &str,
+    graph: &WorkflowGraphInput,
+) -> Result<(String, String, WorkflowGraphInput), WorkflowValidationError> {
+    let trimmed_name = name.trim();
+    if trimmed_name.is_empty() {
+        return Err(WorkflowValidationError::new(
+            WorkflowValidationErrorKind::Metadata,
+            "Workflow name cannot be empty",
+        )
+        .with_field("name"));
+    }
+    let trimmed_template = branch_template.trim();
+    if trimmed_template.is_empty() {
+        return Err(WorkflowValidationError::new(
+            WorkflowValidationErrorKind::Metadata,
+            "Branch naming template cannot be empty",
+        )
+        .with_field("branch_template"));
+    }
+    let normalized_graph = validate_workflow_graph_structured(graph)?;
+    Ok((
+        trimmed_name.to_string(),
+        trimmed_template.to_string(),
+        normalized_graph,
+    ))
+}
+
 /// Validates and normalizes workflow metadata and its directed workflow graph.
 pub fn validate_workflow_inputs(
     name: &str,
     branch_template: &str,
     graph: &WorkflowGraphInput,
 ) -> Result<(String, String, WorkflowGraphInput), String> {
-    let trimmed_name = name.trim();
-    if trimmed_name.is_empty() {
-        return Err("Workflow name cannot be empty".to_string());
-    }
-    let trimmed_template = branch_template.trim();
-    if trimmed_template.is_empty() {
-        return Err("Branch naming template cannot be empty".to_string());
-    }
-    let normalized_graph = validate_workflow_graph(graph)?;
-    Ok((
-        trimmed_name.to_string(),
-        trimmed_template.to_string(),
-        normalized_graph,
-    ))
+    validate_workflow_inputs_structured(name, branch_template, graph).map_err(|err| err.message)
 }
 
 struct NodeBase {
@@ -734,9 +852,14 @@ struct ValidatedEdges {
     rev_adj: Vec<Vec<usize>>,
 }
 
-fn validate_and_normalize_nodes(raw_nodes: &[WorkflowNodeInput]) -> Result<ValidatedNodes, String> {
+fn validate_and_normalize_nodes(
+    raw_nodes: &[WorkflowNodeInput],
+) -> Result<ValidatedNodes, WorkflowValidationError> {
     if raw_nodes.is_empty() {
-        return Err("Workflow graph must contain at least one start and one end node".to_string());
+        return Err(WorkflowValidationError::new(
+            WorkflowValidationErrorKind::Graph,
+            "Workflow graph must contain at least one start and one end node",
+        ));
     }
 
     let mut nodes = Vec::with_capacity(raw_nodes.len());
@@ -748,12 +871,22 @@ fn validate_and_normalize_nodes(raw_nodes: &[WorkflowNodeInput]) -> Result<Valid
     for (idx, node) in raw_nodes.iter().enumerate() {
         let node_key = node.node_key.trim();
         if node_key.is_empty() {
-            return Err(format!("Workflow node {} key cannot be empty", idx + 1));
+            return Err(WorkflowValidationError::new(
+                WorkflowValidationErrorKind::Node,
+                format!("Workflow node {} key cannot be empty", idx + 1),
+            ));
         }
         if key_to_idx.contains_key(node_key) {
-            return Err(format!("Duplicate workflow node key '{node_key}'"));
+            return Err(WorkflowValidationError::new(
+                WorkflowValidationErrorKind::Node,
+                format!("Duplicate workflow node key '{node_key}'"),
+            )
+            .with_node_key(node_key));
         }
-        let node_type = WorkflowNodeType::parse(&node.node_type)?;
+        let node_type = WorkflowNodeType::parse(&node.node_type).map_err(|msg| {
+            WorkflowValidationError::new(WorkflowValidationErrorKind::Node, msg)
+                .with_node_key(node_key)
+        })?;
         if node_type.is_start() {
             start_count += 1;
         } else if node_type.is_end() {
@@ -765,7 +898,12 @@ fn validate_and_normalize_nodes(raw_nodes: &[WorkflowNodeInput]) -> Result<Valid
             label: trim_non_empty(node.label.as_deref()),
             loop_group_key: trim_non_empty(node.loop_group_key.as_deref()),
             slack_notification: if node_type != WorkflowNodeType::SlackNotification {
-                validate_slack_attachment(node.slack_notification.as_ref(), idx + 1)?
+                validate_slack_attachment(node.slack_notification.as_ref(), idx + 1).map_err(
+                    |msg| {
+                        WorkflowValidationError::new(WorkflowValidationErrorKind::Node, msg)
+                            .with_node_key(node_key)
+                    },
+                )?
             } else {
                 None
             },
@@ -773,31 +911,39 @@ fn validate_and_normalize_nodes(raw_nodes: &[WorkflowNodeInput]) -> Result<Valid
                 node.issue_update
                     .as_ref()
                     .map(|cfg| validate_issue_update_config(cfg, &format!("Node {}", idx + 1)))
-                    .transpose()?
+                    .transpose()
+                    .map_err(|msg| {
+                        WorkflowValidationError::new(WorkflowValidationErrorKind::Node, msg)
+                            .with_node_key(node_key)
+                    })?
             } else {
                 None
             },
         };
 
-        let validated = match node_type {
-            WorkflowNodeType::Start => validate_start_node(node, base)?,
-            WorkflowNodeType::End => validate_end_node(node, base)?,
-            WorkflowNodeType::Script => validate_script_node(node, base, idx)?,
-            WorkflowNodeType::AiAgent => validate_ai_agent_node(node, base, idx)?,
-            WorkflowNodeType::GithubMcp => validate_github_mcp_node(node, base, idx)?,
-            WorkflowNodeType::CommitPush => validate_commit_push_node(node, base, idx)?,
-            WorkflowNodeType::CreatePullRequest => validate_create_pr_node(node, base, idx)?,
-            WorkflowNodeType::JsScript => validate_js_script_node(node, base, idx)?,
-            WorkflowNodeType::JsInstall => validate_js_install_node(node, base, idx)?,
-            WorkflowNodeType::Makefile => validate_makefile_node(node, base, idx)?,
+        let validated_res = match node_type {
+            WorkflowNodeType::Start => validate_start_node(node, base),
+            WorkflowNodeType::End => validate_end_node(node, base),
+            WorkflowNodeType::Script => validate_script_node(node, base, idx),
+            WorkflowNodeType::AiAgent => validate_ai_agent_node(node, base, idx),
+            WorkflowNodeType::GithubMcp => validate_github_mcp_node(node, base, idx),
+            WorkflowNodeType::CommitPush => validate_commit_push_node(node, base, idx),
+            WorkflowNodeType::CreatePullRequest => validate_create_pr_node(node, base, idx),
+            WorkflowNodeType::JsScript => validate_js_script_node(node, base, idx),
+            WorkflowNodeType::JsInstall => validate_js_install_node(node, base, idx),
+            WorkflowNodeType::Makefile => validate_makefile_node(node, base, idx),
             WorkflowNodeType::UpdatePrDescription => {
-                validate_update_pr_description_node(node, base, idx)?
+                validate_update_pr_description_node(node, base, idx)
             }
-            WorkflowNodeType::IssueUpdate => validate_issue_update_node(node, base, idx)?,
+            WorkflowNodeType::IssueUpdate => validate_issue_update_node(node, base, idx),
             WorkflowNodeType::SlackNotification => {
-                validate_slack_notification_node(node, base, idx)?
+                validate_slack_notification_node(node, base, idx)
             }
         };
+        let validated = validated_res.map_err(|msg| {
+            WorkflowValidationError::new(WorkflowValidationErrorKind::Node, msg)
+                .with_node_key(node_key)
+        })?;
 
         key_to_idx.insert(node_key.to_string(), idx);
         node_types.push(node_type);
@@ -805,13 +951,22 @@ fn validate_and_normalize_nodes(raw_nodes: &[WorkflowNodeInput]) -> Result<Valid
     }
 
     if start_count == 0 {
-        return Err("Workflow graph must contain exactly one start node".to_string());
+        return Err(WorkflowValidationError::new(
+            WorkflowValidationErrorKind::Graph,
+            "Workflow graph must contain exactly one start node",
+        ));
     }
     if start_count > 1 {
-        return Err("Workflow graph cannot contain more than one start node".to_string());
+        return Err(WorkflowValidationError::new(
+            WorkflowValidationErrorKind::Graph,
+            "Workflow graph cannot contain more than one start node",
+        ));
     }
     if end_count == 0 {
-        return Err("Workflow graph must contain at least one end node".to_string());
+        return Err(WorkflowValidationError::new(
+            WorkflowValidationErrorKind::Graph,
+            "Workflow graph must contain at least one end node",
+        ));
     }
 
     Ok(ValidatedNodes {
@@ -826,40 +981,67 @@ fn validate_and_normalize_loop_groups(
     nodes: &[WorkflowNodeInput],
     node_types: &[WorkflowNodeType],
     key_to_idx: &HashMap<String, usize>,
-) -> Result<Vec<WorkflowLoopGroupInput>, String> {
+) -> Result<Vec<WorkflowLoopGroupInput>, WorkflowValidationError> {
     let mut normalized = Vec::with_capacity(raw_groups.len());
     let mut seen_groups: HashSet<String> = HashSet::with_capacity(raw_groups.len());
 
     for (idx, group) in raw_groups.iter().enumerate() {
         let group_key = group.group_key.trim();
         if group_key.is_empty() {
-            return Err(format!("Loop group {} key cannot be empty", idx + 1));
+            return Err(WorkflowValidationError::new(
+                WorkflowValidationErrorKind::LoopGroup,
+                format!("Loop group {} key cannot be empty", idx + 1),
+            ));
         }
         if !seen_groups.insert(group_key.to_string()) {
-            return Err(format!("Duplicate loop group key '{group_key}'"));
+            return Err(WorkflowValidationError::new(
+                WorkflowValidationErrorKind::LoopGroup,
+                format!("Duplicate loop group key '{group_key}'"),
+            )
+            .with_group_key(group_key));
         }
-        let limit = LoopIterationLimit::parse(group.iteration_limit, group_key)?.value();
+        let limit = LoopIterationLimit::parse(group.iteration_limit, group_key)
+            .map_err(|msg| {
+                WorkflowValidationError::new(WorkflowValidationErrorKind::LoopGroup, msg)
+                    .with_group_key(group_key)
+            })?
+            .value();
 
         let entry_key = group.entry_node_key.trim();
         if entry_key.is_empty() {
-            return Err(format!(
-                "Loop group '{group_key}' must specify an entry node"
-            ));
+            return Err(WorkflowValidationError::new(
+                WorkflowValidationErrorKind::LoopGroup,
+                format!("Loop group '{group_key}' must specify an entry node"),
+            )
+            .with_group_key(group_key));
         }
         let Some(&entry_idx) = key_to_idx.get(entry_key) else {
-            return Err(format!(
-                "Loop group '{group_key}' references unknown entry node '{entry_key}'"
-            ));
+            return Err(WorkflowValidationError::new(
+                WorkflowValidationErrorKind::LoopGroup,
+                format!("Loop group '{group_key}' references unknown entry node '{entry_key}'"),
+            )
+            .with_group_key(group_key)
+            .with_node_key(entry_key));
         };
         if node_types[entry_idx].is_start() || node_types[entry_idx].is_end() {
-            return Err(format!(
-                "Loop group '{group_key}' entry node '{entry_key}' cannot be a start or end node"
-            ));
+            return Err(WorkflowValidationError::new(
+                WorkflowValidationErrorKind::LoopGroup,
+                format!(
+                    "Loop group '{group_key}' entry node '{entry_key}' cannot be a start or end node"
+                ),
+            )
+            .with_group_key(group_key)
+            .with_node_key(entry_key));
         }
         if nodes[entry_idx].loop_group_key.as_deref() != Some(group_key) {
-            return Err(format!(
-                "Loop group '{group_key}' entry node '{entry_key}' must belong to loop group '{group_key}'"
-            ));
+            return Err(WorkflowValidationError::new(
+                WorkflowValidationErrorKind::LoopGroup,
+                format!(
+                    "Loop group '{group_key}' entry node '{entry_key}' must belong to loop group '{group_key}'"
+                ),
+            )
+            .with_group_key(group_key)
+            .with_node_key(entry_key));
         }
 
         normalized.push(WorkflowLoopGroupInput {
@@ -874,10 +1056,15 @@ fn validate_and_normalize_loop_groups(
         if let Some(ref gk) = node.loop_group_key
             && !seen_groups.contains(gk)
         {
-            return Err(format!(
-                "Node '{}' references unknown loop group '{gk}'",
-                node.node_key
-            ));
+            return Err(WorkflowValidationError::new(
+                WorkflowValidationErrorKind::LoopGroup,
+                format!(
+                    "Node '{}' references unknown loop group '{gk}'",
+                    node.node_key
+                ),
+            )
+            .with_group_key(gk)
+            .with_node_key(&node.node_key));
         }
     }
 
@@ -889,7 +1076,7 @@ fn validate_and_normalize_edges(
     nodes: &[WorkflowNodeInput],
     node_types: &[WorkflowNodeType],
     key_to_idx: &HashMap<String, usize>,
-) -> Result<ValidatedEdges, String> {
+) -> Result<ValidatedEdges, WorkflowValidationError> {
     let n = nodes.len();
     let mut adj = vec![Vec::new(); n];
     let mut rev_adj = vec![Vec::new(); n];
@@ -901,40 +1088,66 @@ fn validate_and_normalize_edges(
         let src_key = edge.source_node_key.trim();
         let tgt_key = edge.target_node_key.trim();
         if src_key.is_empty() {
-            return Err(format!("Edge {} source node key cannot be empty", idx + 1));
+            return Err(WorkflowValidationError::new(
+                WorkflowValidationErrorKind::Edge,
+                format!("Edge {} source node key cannot be empty", idx + 1),
+            ));
         }
         if tgt_key.is_empty() {
-            return Err(format!("Edge {} target node key cannot be empty", idx + 1));
+            return Err(WorkflowValidationError::new(
+                WorkflowValidationErrorKind::Edge,
+                format!("Edge {} target node key cannot be empty", idx + 1),
+            ));
         }
         let Some(&src_idx) = key_to_idx.get(src_key) else {
-            return Err(format!(
-                "Edge {} references unknown source node '{src_key}'",
-                idx + 1
-            ));
+            return Err(WorkflowValidationError::new(
+                WorkflowValidationErrorKind::Edge,
+                format!(
+                    "Edge {} references unknown source node '{src_key}'",
+                    idx + 1
+                ),
+            )
+            .with_node_key(src_key));
         };
         let Some(&tgt_idx) = key_to_idx.get(tgt_key) else {
-            return Err(format!(
-                "Edge {} references unknown target node '{tgt_key}'",
-                idx + 1
-            ));
+            return Err(WorkflowValidationError::new(
+                WorkflowValidationErrorKind::Edge,
+                format!(
+                    "Edge {} references unknown target node '{tgt_key}'",
+                    idx + 1
+                ),
+            )
+            .with_node_key(tgt_key));
         };
 
         let src_type = node_types[src_idx];
         if src_type.is_end() {
-            return Err(format!("End node '{src_key}' cannot have outgoing edges"));
+            return Err(WorkflowValidationError::new(
+                WorkflowValidationErrorKind::Edge,
+                format!("End node '{src_key}' cannot have outgoing edges"),
+            )
+            .with_node_key(src_key));
         }
         if !src_type.supports_event(edge.event) {
-            return Err(format!(
-                "Node '{src_key}' (type '{}') does not support outgoing event '{}'",
-                src_type.as_str(),
-                edge.event.as_str()
-            ));
+            return Err(WorkflowValidationError::new(
+                WorkflowValidationErrorKind::Edge,
+                format!(
+                    "Node '{src_key}' (type '{}') does not support outgoing event '{}'",
+                    src_type.as_str(),
+                    edge.event.as_str()
+                ),
+            )
+            .with_node_key(src_key));
         }
         if !seen_edges.insert((src_idx, edge.event, tgt_idx)) {
-            return Err(format!(
-                "Duplicate edge from '{src_key}' on event '{}' to '{tgt_key}'",
-                edge.event.as_str()
-            ));
+            return Err(WorkflowValidationError::new(
+                WorkflowValidationErrorKind::Edge,
+                format!(
+                    "Duplicate edge from '{src_key}' on event '{}' to '{tgt_key}'",
+                    edge.event.as_str()
+                ),
+            )
+            .with_node_key(src_key));
         }
 
         adj[src_idx].push(tgt_idx);
@@ -978,11 +1191,16 @@ fn validate_connectivity(
     node_types: &[WorkflowNodeType],
     adj: &[Vec<usize>],
     rev_adj: &[Vec<usize>],
-) -> Result<(), String> {
+) -> Result<(), WorkflowValidationError> {
     let start_idx = node_types
         .iter()
         .position(|t| t.is_start())
-        .ok_or_else(|| "Workflow graph must contain exactly one start node".to_string())?;
+        .ok_or_else(|| {
+            WorkflowValidationError::new(
+                WorkflowValidationErrorKind::Graph,
+                "Workflow graph must contain exactly one start node",
+            )
+        })?;
     let end_indices: Vec<usize> = node_types
         .iter()
         .enumerate()
@@ -992,20 +1210,28 @@ fn validate_connectivity(
     let from_start = bfs_reachable(&[start_idx], adj);
     for (idx, reached) in from_start.iter().enumerate() {
         if !reached {
-            return Err(format!(
-                "Node '{}' is disconnected (unreachable from start node)",
-                nodes[idx].node_key
-            ));
+            return Err(WorkflowValidationError::new(
+                WorkflowValidationErrorKind::Graph,
+                format!(
+                    "Node '{}' is disconnected (unreachable from start node)",
+                    nodes[idx].node_key
+                ),
+            )
+            .with_node_key(&nodes[idx].node_key));
         }
     }
 
     let to_end = bfs_reachable(&end_indices, rev_adj);
     for (idx, reaches_end) in to_end.iter().enumerate() {
         if !reaches_end {
-            return Err(format!(
-                "Node '{}' is disconnected (cannot reach any end node)",
-                nodes[idx].node_key
-            ));
+            return Err(WorkflowValidationError::new(
+                WorkflowValidationErrorKind::Graph,
+                format!(
+                    "Node '{}' is disconnected (cannot reach any end node)",
+                    nodes[idx].node_key
+                ),
+            )
+            .with_node_key(&nodes[idx].node_key));
         }
     }
 
@@ -1049,7 +1275,7 @@ fn validate_loop_group_structure(
     nodes: &[WorkflowNodeInput],
     key_to_idx: &HashMap<String, usize>,
     adj: &[Vec<usize>],
-) -> Result<(), String> {
+) -> Result<(), WorkflowValidationError> {
     for group in loop_groups {
         let group_key = group.group_key.as_str();
         let entry_idx = key_to_idx[group.entry_node_key.as_str()];
@@ -1066,10 +1292,15 @@ fn validate_loop_group_structure(
             }
             for &v in targets {
                 if member_set.contains(&v) && v != entry_idx {
-                    return Err(format!(
-                        "Edge from '{}' enters loop group '{group_key}' at non-entry node '{}'",
-                        nodes[u].node_key, nodes[v].node_key
-                    ));
+                    return Err(WorkflowValidationError::new(
+                        WorkflowValidationErrorKind::LoopGroup,
+                        format!(
+                            "Edge from '{}' enters loop group '{group_key}' at non-entry node '{}'",
+                            nodes[u].node_key, nodes[v].node_key
+                        ),
+                    )
+                    .with_group_key(group_key)
+                    .with_node_key(&nodes[v].node_key));
                 }
             }
         }
@@ -1088,15 +1319,24 @@ fn validate_loop_group_structure(
             }
         }
         if !has_loop_back {
-            return Err(format!(
-                "Loop group '{group_key}' must have at least one loop-back edge targeting entry node '{}'",
-                group.entry_node_key
-            ));
+            return Err(WorkflowValidationError::new(
+                WorkflowValidationErrorKind::LoopGroup,
+                format!(
+                    "Loop group '{group_key}' must have at least one loop-back edge targeting entry node '{}'",
+                    group.entry_node_key
+                ),
+            )
+            .with_group_key(group_key)
+            .with_node_key(&group.entry_node_key));
         }
         if !has_exit {
-            return Err(format!(
-                "Loop group '{group_key}' must have at least one exit edge leaving the loop group"
-            ));
+            return Err(WorkflowValidationError::new(
+                WorkflowValidationErrorKind::LoopGroup,
+                format!(
+                    "Loop group '{group_key}' must have at least one exit edge leaving the loop group"
+                ),
+            )
+            .with_group_key(group_key));
         }
 
         // Every node in the loop group must be reachable from entry_node_key within the group.
@@ -1113,10 +1353,15 @@ fn validate_loop_group_structure(
         }
         for &member_idx in &member_set {
             if !visited_in_group.contains(&member_idx) {
-                return Err(format!(
-                    "Node '{}' inside loop group '{group_key}' is unreachable from entry node '{}'",
-                    nodes[member_idx].node_key, group.entry_node_key
-                ));
+                return Err(WorkflowValidationError::new(
+                    WorkflowValidationErrorKind::LoopGroup,
+                    format!(
+                        "Node '{}' inside loop group '{group_key}' is unreachable from entry node '{}'",
+                        nodes[member_idx].node_key, group.entry_node_key
+                    ),
+                )
+                .with_group_key(group_key)
+                .with_node_key(&nodes[member_idx].node_key));
             }
         }
 
@@ -1124,10 +1369,15 @@ fn validate_loop_group_structure(
         let mut body_without_entry = member_set;
         body_without_entry.remove(&entry_idx);
         if has_directed_cycle(&body_without_entry, adj) {
-            return Err(format!(
-                "Loop group '{group_key}' contains a nested cycle that does not pass through entry node '{}'",
-                group.entry_node_key
-            ));
+            return Err(WorkflowValidationError::new(
+                WorkflowValidationErrorKind::LoopGroup,
+                format!(
+                    "Loop group '{group_key}' contains a nested cycle that does not pass through entry node '{}'",
+                    group.entry_node_key
+                ),
+            )
+            .with_group_key(group_key)
+            .with_node_key(&group.entry_node_key));
         }
     }
 
@@ -1195,7 +1445,7 @@ fn tarjan_sccs(adj: &[Vec<usize>]) -> Vec<Vec<usize>> {
 fn validate_cycles_and_nesting(
     nodes: &[WorkflowNodeInput],
     adj: &[Vec<usize>],
-) -> Result<(), String> {
+) -> Result<(), WorkflowValidationError> {
     let sccs = tarjan_sccs(adj);
     for comp in sccs {
         let is_cycle = comp.len() > 1 || (comp.len() == 1 && adj[comp[0]].contains(&comp[0]));
@@ -1206,10 +1456,14 @@ fn validate_cycles_and_nesting(
         let mut distinct_groups: HashSet<&str> = HashSet::new();
         for &idx in &comp {
             let Some(ref group_key) = nodes[idx].loop_group_key else {
-                return Err(format!(
-                    "Arbitrary cycle detected outside loop groups involving node '{}'",
-                    nodes[idx].node_key
-                ));
+                return Err(WorkflowValidationError::new(
+                    WorkflowValidationErrorKind::Graph,
+                    format!(
+                        "Arbitrary cycle detected outside loop groups involving node '{}'",
+                        nodes[idx].node_key
+                    ),
+                )
+                .with_node_key(&nodes[idx].node_key));
             };
             distinct_groups.insert(group_key.as_str());
         }
@@ -1217,9 +1471,12 @@ fn validate_cycles_and_nesting(
         if distinct_groups.len() > 1 {
             let mut names: Vec<&str> = distinct_groups.into_iter().collect();
             names.sort_unstable();
-            return Err(format!(
-                "Nested loop groups are not allowed (cycle spans loop groups: {})",
-                names.join(", ")
+            return Err(WorkflowValidationError::new(
+                WorkflowValidationErrorKind::LoopGroup,
+                format!(
+                    "Nested loop groups are not allowed (cycle spans loop groups: {})",
+                    names.join(", ")
+                ),
             ));
         }
     }
@@ -1227,8 +1484,10 @@ fn validate_cycles_and_nesting(
 }
 
 /// Validates and normalizes an entire workflow graph, including nodes, edges, reachability,
-/// loop groups, and cycle constraints.
-pub fn validate_workflow_graph(graph: &WorkflowGraphInput) -> Result<WorkflowGraphInput, String> {
+/// loop groups, and cycle constraints, returning a structured [`WorkflowValidationError`].
+pub fn validate_workflow_graph_structured(
+    graph: &WorkflowGraphInput,
+) -> Result<WorkflowGraphInput, WorkflowValidationError> {
     let ValidatedNodes {
         nodes,
         node_types,
@@ -1251,6 +1510,12 @@ pub fn validate_workflow_graph(graph: &WorkflowGraphInput) -> Result<WorkflowGra
         edges,
         loop_groups,
     })
+}
+
+/// Validates and normalizes an entire workflow graph, including nodes, edges, reachability,
+/// loop groups, and cycle constraints.
+pub fn validate_workflow_graph(graph: &WorkflowGraphInput) -> Result<WorkflowGraphInput, String> {
+    validate_workflow_graph_structured(graph).map_err(|err| err.message)
 }
 
 #[cfg(test)]

@@ -256,13 +256,6 @@
           onResolveApproval={async (requestId, decision, feedback) => {
             await approvalsStore.resolve(requestId, decision, feedback);
           }}
-          onTriggerManualSubWorkflow={selectedTask.archived_at
-            ? undefined
-            : (payload) =>
-                tasksStore.handleTriggerManualSubWorkflow(
-                  selectedTask,
-                  payload,
-                )}
           onRefreshPr={() =>
             tasksStore.selectedTask &&
             tasksStore.loadTaskPrDetails(tasksStore.selectedTask, {

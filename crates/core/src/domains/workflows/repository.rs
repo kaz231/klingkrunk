@@ -4,10 +4,39 @@ use super::step_persistence::{
 };
 pub use super::types::Workflow;
 use super::types::{WorkflowEdge, WorkflowGraphInput, WorkflowLoopGroup, WorkflowNode};
-use super::validation::validate_workflow_inputs;
+use super::validation::{WorkflowValidationError, validate_workflow_inputs_structured};
 use crate::text::trim_non_empty;
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::HashMap;
+use std::fmt;
+
+/// Structured failure returned when creating or updating a workflow.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WorkflowMutationError {
+    Validation(WorkflowValidationError),
+    NotFound(String),
+    Internal(String),
+}
+
+impl WorkflowMutationError {
+    pub fn into_message(self) -> String {
+        match self {
+            Self::Validation(err) => err.message,
+            Self::NotFound(msg) | Self::Internal(msg) => msg,
+        }
+    }
+}
+
+impl fmt::Display for WorkflowMutationError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Validation(err) => f.write_str(&err.message),
+            Self::NotFound(msg) | Self::Internal(msg) => f.write_str(msg),
+        }
+    }
+}
+
+impl std::error::Error for WorkflowMutationError {}
 
 fn list_workflow_nodes(
     conn: &Connection,
@@ -212,8 +241,9 @@ fn assign_default_orchestrator_workflow_if_unset(
     .map_err(|e| e.to_string())
 }
 
-/// Creates a new workflow for a project with a validated directed workflow graph.
-pub fn create_workflow(
+/// Creates a new workflow for a project with a validated directed workflow graph,
+/// returning a structured [`WorkflowMutationError`] on failure.
+pub fn create_workflow_structured(
     conn: &Connection,
     project_id: i64,
     name: &str,
@@ -221,19 +251,22 @@ pub fn create_workflow(
     branch_template: &str,
     base_branch: Option<&str>,
     graph: &WorkflowGraphInput,
-) -> Result<Workflow, String> {
+) -> Result<Workflow, WorkflowMutationError> {
     let (wf_name, template, normalized_graph) =
-        validate_workflow_inputs(name, branch_template, graph)?;
+        validate_workflow_inputs_structured(name, branch_template, graph)
+            .map_err(WorkflowMutationError::Validation)?;
     let normalized_base = trim_non_empty(base_branch);
 
-    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+    let tx = conn
+        .unchecked_transaction()
+        .map_err(|e| WorkflowMutationError::Internal(e.to_string()))?;
 
     if is_default {
         tx.execute(
             "UPDATE workflows SET is_default = 0 WHERE project_id = ?1",
             params![project_id],
         )
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| WorkflowMutationError::Internal(e.to_string()))?;
     }
 
     tx.execute(
@@ -247,24 +280,50 @@ pub fn create_workflow(
             normalized_base.as_deref(),
         ],
     )
-    .map_err(|e| e.to_string())?;
+    .map_err(|e| WorkflowMutationError::Internal(e.to_string()))?;
 
     let workflow_id = tx.last_insert_rowid();
-    replace_workflow_graph(&tx, workflow_id, &normalized_graph)?;
+    replace_workflow_graph(&tx, workflow_id, &normalized_graph)
+        .map_err(WorkflowMutationError::Internal)?;
 
     if is_default {
-        assign_default_orchestrator_workflow_if_unset(&tx, project_id, workflow_id)?;
+        assign_default_orchestrator_workflow_if_unset(&tx, project_id, workflow_id)
+            .map_err(WorkflowMutationError::Internal)?;
     }
 
     let workflow = get_workflow(&tx, workflow_id)
-        .map_err(|e| e.to_string())?
-        .ok_or_else(|| "Created workflow not found".to_string())?;
-    tx.commit().map_err(|e| e.to_string())?;
+        .map_err(|e| WorkflowMutationError::Internal(e.to_string()))?
+        .ok_or_else(|| WorkflowMutationError::Internal("Created workflow not found".to_string()))?;
+    tx.commit()
+        .map_err(|e| WorkflowMutationError::Internal(e.to_string()))?;
     Ok(workflow)
 }
 
-/// Updates an existing workflow and replaces its directed workflow graph.
-pub fn update_workflow(
+/// Creates a new workflow for a project with a validated directed workflow graph.
+pub fn create_workflow(
+    conn: &Connection,
+    project_id: i64,
+    name: &str,
+    is_default: bool,
+    branch_template: &str,
+    base_branch: Option<&str>,
+    graph: &WorkflowGraphInput,
+) -> Result<Workflow, String> {
+    create_workflow_structured(
+        conn,
+        project_id,
+        name,
+        is_default,
+        branch_template,
+        base_branch,
+        graph,
+    )
+    .map_err(WorkflowMutationError::into_message)
+}
+
+/// Updates an existing workflow and replaces its directed workflow graph,
+/// returning a structured [`WorkflowMutationError`] on failure.
+pub fn update_workflow_structured(
     conn: &Connection,
     workflow_id: i64,
     name: &str,
@@ -272,15 +331,20 @@ pub fn update_workflow(
     branch_template: &str,
     base_branch: Option<&str>,
     graph: &WorkflowGraphInput,
-) -> Result<Workflow, String> {
-    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+) -> Result<Workflow, WorkflowMutationError> {
+    let tx = conn
+        .unchecked_transaction()
+        .map_err(|e| WorkflowMutationError::Internal(e.to_string()))?;
 
     let existing = get_workflow(&tx, workflow_id)
-        .map_err(|e| e.to_string())?
-        .ok_or_else(|| format!("Workflow {workflow_id} not found"))?;
+        .map_err(|e| WorkflowMutationError::Internal(e.to_string()))?
+        .ok_or_else(|| {
+            WorkflowMutationError::NotFound(format!("Workflow {workflow_id} not found"))
+        })?;
 
     let (wf_name, template, normalized_graph) =
-        validate_workflow_inputs(name, branch_template, graph)?;
+        validate_workflow_inputs_structured(name, branch_template, graph)
+            .map_err(WorkflowMutationError::Validation)?;
     let normalized_base = trim_non_empty(base_branch);
 
     if is_default {
@@ -288,7 +352,7 @@ pub fn update_workflow(
             "UPDATE workflows SET is_default = 0 WHERE project_id = ?1 AND id != ?2",
             params![existing.project_id, workflow_id],
         )
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| WorkflowMutationError::Internal(e.to_string()))?;
     }
 
     tx.execute(
@@ -307,19 +371,44 @@ pub fn update_workflow(
             normalized_base.as_deref(),
         ],
     )
-    .map_err(|e| e.to_string())?;
+    .map_err(|e| WorkflowMutationError::Internal(e.to_string()))?;
 
-    replace_workflow_graph(&tx, workflow_id, &normalized_graph)?;
+    replace_workflow_graph(&tx, workflow_id, &normalized_graph)
+        .map_err(WorkflowMutationError::Internal)?;
 
     if is_default {
-        assign_default_orchestrator_workflow_if_unset(&tx, existing.project_id, workflow_id)?;
+        assign_default_orchestrator_workflow_if_unset(&tx, existing.project_id, workflow_id)
+            .map_err(WorkflowMutationError::Internal)?;
     }
 
     let workflow = get_workflow(&tx, workflow_id)
-        .map_err(|e| e.to_string())?
-        .ok_or_else(|| "Updated workflow not found".to_string())?;
-    tx.commit().map_err(|e| e.to_string())?;
+        .map_err(|e| WorkflowMutationError::Internal(e.to_string()))?
+        .ok_or_else(|| WorkflowMutationError::Internal("Updated workflow not found".to_string()))?;
+    tx.commit()
+        .map_err(|e| WorkflowMutationError::Internal(e.to_string()))?;
     Ok(workflow)
+}
+
+/// Updates an existing workflow and replaces its directed workflow graph.
+pub fn update_workflow(
+    conn: &Connection,
+    workflow_id: i64,
+    name: &str,
+    is_default: bool,
+    branch_template: &str,
+    base_branch: Option<&str>,
+    graph: &WorkflowGraphInput,
+) -> Result<Workflow, String> {
+    update_workflow_structured(
+        conn,
+        workflow_id,
+        name,
+        is_default,
+        branch_template,
+        base_branch,
+        graph,
+    )
+    .map_err(WorkflowMutationError::into_message)
 }
 
 /// Deletes a workflow and its graph rows by ID.
