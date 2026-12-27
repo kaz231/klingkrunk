@@ -25,7 +25,7 @@ import {
   openExternalUrl,
 } from "./system.js";
 
-describe("desktop/capabilities.js", () => {
+describe("desktop/capabilities.ts", () => {
   it("groups desktop capabilities into frozen domain namespaces", () => {
     const caps = createDesktopCapabilities();
 

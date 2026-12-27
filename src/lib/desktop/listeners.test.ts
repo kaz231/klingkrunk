@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { mountDesktopListeners } from "./listeners.js";
 
-describe("desktop/listeners.js", () => {
+describe("desktop/listeners.ts", () => {
   afterEach(() => {
     document.body.innerHTML = "";
     vi.restoreAllMocks();

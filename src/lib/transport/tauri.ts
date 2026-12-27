@@ -1,4 +1,3 @@
-// @ts-check
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import {
@@ -6,29 +5,30 @@ import {
   TRANSPORT_ERROR_KIND,
   normalizeTransportError,
 } from "./errors.js";
+import type {
+  EventPayloadHandler,
+  SubscribeOptions,
+  SubscriptionHandle,
+  Transport,
+} from "./types.js";
 
-export const TAURI_TRANSPORT_SOURCE = "tauri";
+export const TAURI_TRANSPORT_SOURCE = "tauri" as const;
 const UNLISTEN_WARN_PREFIX = "Failed to unlisten Tauri event:";
 
-/**
- * @typedef {() => void | Promise<void>} TauriUnlistenFn
- */
+export type TauriUnlistenFn = () => void | Promise<void>;
 
-/**
- * @typedef {Object} TauriTransportDeps
- * @property {typeof invoke} [invoke]
- * @property {typeof listen} [listen]
- */
+export interface TauriTransportDeps {
+  invoke?: typeof invoke;
+  listen?: typeof listen;
+}
 
 /**
  * Invoke an unlisten callback safely, guarding both synchronous throws
  * and async promise rejections (Tauri v2 `listen()` returns an async unlisten).
- *
- * @param {TauriUnlistenFn} fn
  */
-function invokeUnlisten(fn) {
+function invokeUnlisten(fn: TauriUnlistenFn): void {
   try {
-    Promise.resolve(fn()).catch((err) => {
+    Promise.resolve(fn()).catch((err: unknown) => {
       console.warn(UNLISTEN_WARN_PREFIX, err);
     });
   } catch (err) {
@@ -38,27 +38,19 @@ function invokeUnlisten(fn) {
 
 /**
  * Creates a Tauri v2 implementation of the platform-agnostic `Transport` contract.
- *
- * @param {TauriTransportDeps} [deps]
- * @returns {import("./types.js").Transport}
  */
-export function createTauriTransport(deps = {}) {
+export function createTauriTransport(deps: TauriTransportDeps = {}): Transport {
   const invokeFn = deps.invoke ?? invoke;
   const listenFn = deps.listen ?? listen;
 
-  /**
-   * @template [TResult=unknown]
-   * @param {string} command
-   * @param {Record<string, unknown>} [args]
-   * @returns {Promise<TResult>}
-   */
-  async function request(command, args) {
+  async function request<TResult = unknown>(
+    command: string,
+    args?: Record<string, unknown>,
+  ): Promise<TResult> {
     try {
-      return /** @type {TResult} */ (
-        args === undefined
-          ? await invokeFn(command)
-          : await invokeFn(command, args)
-      );
+      return args === undefined
+        ? await invokeFn<TResult>(command)
+        : await invokeFn<TResult>(command, args);
     } catch (err) {
       throw normalizeTransportError(err, {
         kind: TRANSPORT_ERROR_KIND.COMMAND,
@@ -76,24 +68,20 @@ export function createTauriTransport(deps = {}) {
    *
    * If `unsubscribe()` is called before `listen()` resolves, the resolved
    * unlisten handle is immediately invoked and no events are ever delivered.
-   *
-   * @template [TPayload=unknown]
-   * @param {string} eventName
-   * @param {import("./types.js").EventPayloadHandler<TPayload>} handler
-   * @returns {import("./types.js").SubscriptionHandle}
    */
-  function subscribeWithReady(eventName, handler) {
+  function subscribeWithReady<TPayload = unknown>(
+    eventName: string,
+    handler: EventPayloadHandler<TPayload>,
+  ): SubscriptionHandle {
     let disposed = false;
-    /** @type {TauriUnlistenFn | null} */
-    let unlistenFn = null;
+    let unlistenFn: TauriUnlistenFn | null = null;
 
-    /** @type {Promise<TauriUnlistenFn>} */
-    let listenPromise;
+    let listenPromise: Promise<TauriUnlistenFn>;
     try {
       listenPromise = Promise.resolve(
-        listenFn(eventName, (event) => {
+        listenFn<TPayload>(eventName, (event) => {
           if (!disposed) {
-            handler(/** @type {TPayload} */ (event.payload), event);
+            handler(event.payload, event);
           }
         }),
       );
@@ -109,7 +97,7 @@ export function createTauriTransport(deps = {}) {
           unlistenFn = fn;
         }
       },
-      (err) => {
+      (err: unknown) => {
         throw normalizeTransportError(err, {
           kind: TRANSPORT_ERROR_KIND.SUBSCRIPTION,
           defaultCode: TRANSPORT_ERROR_CODE.SUBSCRIPTION_FAILED,
@@ -122,7 +110,7 @@ export function createTauriTransport(deps = {}) {
     // Absorb unhandled rejections when callers only use `unsubscribe()`.
     ready.catch(() => {});
 
-    function unsubscribe() {
+    function unsubscribe(): void {
       if (disposed) return;
       disposed = true;
       if (unlistenFn) {
@@ -139,14 +127,12 @@ export function createTauriTransport(deps = {}) {
    * Subscribe to a Tauri event and synchronously return an idempotent
    * `unsubscribe()` function. Rejections from `listen()` are normalized and
    * handled without producing unhandled promise rejections.
-   *
-   * @template [TPayload=unknown]
-   * @param {string} eventName
-   * @param {import("./types.js").EventPayloadHandler<TPayload>} handler
-   * @param {import("./types.js").SubscribeOptions} [options]
-   * @returns {() => void}
    */
-  function subscribe(eventName, handler, options = {}) {
+  function subscribe<TPayload = unknown>(
+    eventName: string,
+    handler: EventPayloadHandler<TPayload>,
+    options: SubscribeOptions = {},
+  ): () => void {
     let disposed = false;
     const sub = subscribeWithReady(eventName, handler);
 

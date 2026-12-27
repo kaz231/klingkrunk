@@ -1,39 +1,48 @@
-import process from "node:process";
+import type { Mock } from "vitest";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   TRANSPORT_ERROR_CODE,
   TRANSPORT_ERROR_KIND,
   isTransportError,
 } from "./errors.js";
-import { createTauriTransport, TAURI_TRANSPORT_SOURCE } from "./tauri.js";
+import {
+  TAURI_TRANSPORT_SOURCE,
+  createTauriTransport,
+  type TauriTransportDeps,
+} from "./tauri.js";
+import type { Transport, TransportEvent } from "./types.js";
 
-function createDeferred() {
-  let resolve;
-  let reject;
-  const promise = new Promise((res, rej) => {
+function createDeferred<T = unknown>() {
+  let resolve!: (value: T | PromiseLike<T>) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
     resolve = res;
     reject = rej;
   });
   return { promise, resolve, reject };
 }
 
-async function flushMicrotasks(rounds = 6) {
+async function flushMicrotasks(rounds = 6): Promise<void> {
   for (let i = 0; i < rounds; i += 1) {
     await Promise.resolve();
   }
 }
 
-describe("transport/tauri.js", () => {
-  let invokeMock;
-  let listenMock;
-  let transport;
+describe("transport/tauri.ts", () => {
+  let invokeMock: Mock;
+  let listenMock: Mock;
+  let transport: Transport;
 
   beforeEach(() => {
     invokeMock = vi.fn();
     listenMock = vi.fn();
     transport = createTauriTransport({
-      invoke: invokeMock,
-      listen: listenMock,
+      invoke: invokeMock as unknown as NonNullable<
+        TauriTransportDeps["invoke"]
+      >,
+      listen: listenMock as unknown as NonNullable<
+        TauriTransportDeps["listen"]
+      >,
     });
   });
 
@@ -86,7 +95,7 @@ describe("transport/tauri.js", () => {
       });
 
       invokeMock.mockRejectedValueOnce(new Error("pty write failed"));
-      let caught = null;
+      let caught: unknown = null;
       try {
         await transport.request("write_terminal", { id: "t-1", data: "ls" });
       } catch (err) {
@@ -97,7 +106,9 @@ describe("transport/tauri.js", () => {
       expect(Object.getPrototypeOf(caught)).toBe(Object.prototype);
       expect(JSON.parse(JSON.stringify(caught))).toEqual(caught);
       expect(String(caught)).toBe("pty write failed");
-      expect(caught?.target).toBe("write_terminal");
+      if (isTransportError(caught)) {
+        expect(caught.target).toBe("write_terminal");
+      }
     });
 
     it("normalizes synchronous throws from invoke", async () => {
@@ -118,11 +129,13 @@ describe("transport/tauri.js", () => {
   describe("subscribe & subscribeWithReady", () => {
     it("unwraps event payloads and disposes cleanly after listen resolves", async () => {
       const unlistenSpy = vi.fn();
-      let capturedCb = null;
-      listenMock.mockImplementationOnce(async (_name, cb) => {
-        capturedCb = cb;
-        return unlistenSpy;
-      });
+      let capturedCb: ((event: TransportEvent<unknown>) => void) | null = null;
+      listenMock.mockImplementationOnce(
+        async (_name: string, cb: (event: TransportEvent<unknown>) => void) => {
+          capturedCb = cb;
+          return unlistenSpy;
+        },
+      );
 
       const handler = vi.fn();
       const unsubscribe = transport.subscribe("task-step-log", handler);
@@ -136,7 +149,7 @@ describe("transport/tauri.js", () => {
         id: 7,
         payload: { task_id: 1, chunk: "line\n" },
       };
-      capturedCb(rawEvent);
+      capturedCb!(rawEvent);
       expect(handler).toHaveBeenCalledWith(rawEvent.payload, rawEvent);
 
       await flushMicrotasks();
@@ -144,31 +157,33 @@ describe("transport/tauri.js", () => {
       unsubscribe();
       expect(unlistenSpy).toHaveBeenCalledTimes(1);
 
-      capturedCb(rawEvent);
+      capturedCb!(rawEvent);
       expect(handler).toHaveBeenCalledTimes(1);
     });
 
     it("immediately unlistens and suppresses events when disposed before listen resolves", async () => {
-      const deferred = createDeferred();
+      const deferred = createDeferred<() => void>();
       const unlistenSpy = vi.fn();
-      let capturedCb = null;
-      listenMock.mockImplementationOnce((_name, cb) => {
-        capturedCb = cb;
-        return deferred.promise;
-      });
+      let capturedCb: ((event: TransportEvent<unknown>) => void) | null = null;
+      listenMock.mockImplementationOnce(
+        (_name: string, cb: (event: TransportEvent<unknown>) => void) => {
+          capturedCb = cb;
+          return deferred.promise;
+        },
+      );
 
       const handler = vi.fn();
       const sub = transport.subscribeWithReady("terminal-output-1", handler);
       sub.unsubscribe();
 
-      capturedCb({ event: "terminal-output-1", id: 1, payload: [65] });
+      capturedCb!({ event: "terminal-output-1", id: 1, payload: [65] });
       expect(handler).not.toHaveBeenCalled();
 
       deferred.resolve(unlistenSpy);
       await sub.ready;
       expect(unlistenSpy).toHaveBeenCalledTimes(1);
 
-      capturedCb({ event: "terminal-output-1", id: 2, payload: [66] });
+      capturedCb!({ event: "terminal-output-1", id: 2, payload: [66] });
       expect(handler).not.toHaveBeenCalled();
     });
 
@@ -209,7 +224,7 @@ describe("transport/tauri.js", () => {
     });
 
     it("suppresses onError and console.warn if unsubscribed before listen rejects", async () => {
-      const deferred = createDeferred();
+      const deferred = createDeferred<() => void>();
       listenMock.mockReturnValueOnce(deferred.promise);
       const onError = vi.fn();
       const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
@@ -238,9 +253,23 @@ describe("transport/tauri.js", () => {
         .mockResolvedValueOnce(syncUnlisten);
 
       const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
-      const unhandled = [];
-      const onUnhandled = (reason) => unhandled.push(reason);
-      process.on("unhandledRejection", onUnhandled);
+      const nodeProcess = (
+        globalThis as unknown as {
+          process: {
+            on(
+              event: "unhandledRejection",
+              listener: (reason: unknown) => void,
+            ): void;
+            off(
+              event: "unhandledRejection",
+              listener: (reason: unknown) => void,
+            ): void;
+          };
+        }
+      ).process;
+      const unhandled: unknown[] = [];
+      const onUnhandled = (reason: unknown) => unhandled.push(reason);
+      nodeProcess.on("unhandledRejection", onUnhandled);
 
       try {
         const sub1 = transport.subscribeWithReady("e1", vi.fn());
@@ -260,7 +289,7 @@ describe("transport/tauri.js", () => {
         expect(warnSpy).toHaveBeenCalledTimes(2);
         expect(unhandled).toEqual([]);
       } finally {
-        process.off("unhandledRejection", onUnhandled);
+        nodeProcess.off("unhandledRejection", onUnhandled);
       }
     });
   });

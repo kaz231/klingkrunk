@@ -35,7 +35,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe("transport/index.js", () => {
+describe("transport/index.ts", () => {
   it("exposes default Tauri transport instance and top-level helpers", async () => {
     invokeMock.mockResolvedValueOnce({ ok: true });
     await expect(request("list_projects")).resolves.toEqual({ ok: true });

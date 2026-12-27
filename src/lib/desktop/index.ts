@@ -1,6 +1,13 @@
-// @ts-check
 export { createDesktopCapabilities } from "./capabilities.js";
+export type {
+  BrowserCapabilities,
+  DesktopCapabilities,
+  DialogCapabilities,
+  FileManagerCapabilities,
+  VscodeCapabilities,
+} from "./capabilities.js";
 export { mountDesktopListeners } from "./listeners.js";
+export type { MountDesktopListenersOptions } from "./listeners.js";
 export {
   getPrReadyNotificationsEnabled,
   setPrReadyNotificationsEnabled,
@@ -28,8 +35,18 @@ export {
   canTriggerShortcut,
   listenShortcut,
 } from "./shortcuts.js";
+export type {
+  ListenShortcutOptions,
+  ListShortcutsOptions,
+  ShortcutBinding,
+  ShortcutDefinition,
+  ShortcutInfo,
+  ShortcutMatchEvent,
+  ShortcutService,
+} from "./shortcuts.js";
 export {
   isVscodeAvailable,
   openExternalUrl,
   openDirectoryDialog,
 } from "./system.js";
+export type { OpenDirectoryDialogOptions } from "./system.js";

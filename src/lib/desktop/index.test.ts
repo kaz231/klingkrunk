@@ -21,7 +21,7 @@ import * as platform from "../shared/utils/platform.js";
 import * as shortcuts from "./shortcuts.js";
 import * as system from "./system.js";
 
-describe("desktop/index.js", () => {
+describe("desktop/index.ts", () => {
   it("re-exports all desktop shell modules and builds capability callbacks", () => {
     const modules = [
       capabilities,
@@ -33,11 +33,11 @@ describe("desktop/index.js", () => {
       system,
     ];
 
-    const expectedKeys = [];
+    const expectedKeys: string[] = [];
     for (const mod of modules) {
       for (const [key, value] of Object.entries(mod)) {
         expectedKeys.push(key);
-        expect(desktopIndex[key]).toBe(value);
+        expect((desktopIndex as Record<string, unknown>)[key]).toBe(value);
       }
     }
 

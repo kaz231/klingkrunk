@@ -97,6 +97,11 @@ describe("frontend layer directories and path aliases", () => {
 
     const containingFile = path.join(ROOT_DIR, "src/App.svelte");
     for (const layer of LAYER_DIRS) {
+      const expectedIndex = existsSync(
+        path.join(ROOT_DIR, "src/lib", layer, "index.ts"),
+      )
+        ? "index.ts"
+        : "index.js";
       const resolution = ts.resolveModuleName(
         `$lib/${layer}`,
         containingFile,
@@ -104,7 +109,7 @@ describe("frontend layer directories and path aliases", () => {
         host,
       );
       expect(resolution.resolvedModule?.resolvedFileName).toBe(
-        path.join(ROOT_DIR, "src/lib", layer, "index.js"),
+        path.join(ROOT_DIR, "src/lib", layer, expectedIndex),
       );
     }
 

@@ -1,21 +1,22 @@
-// @ts-check
 import { isMacPlatform } from "../shared/utils/platform.js";
-import { listenShortcut, SHORTCUT_ID } from "./shortcuts.js";
+import { SHORTCUT_ID, listenShortcut } from "./shortcuts.js";
 import { openExternalUrl } from "./system.js";
+
+export interface MountDesktopListenersOptions {
+  isMac?: boolean;
+  onProjectSearch?: () => void;
+  openExternal?: (url: string) => Promise<void>;
+  doc?: Document | null;
+  shortcutTarget?: EventTarget | null;
+}
 
 /**
  * Mount global desktop shell listeners (external HTTP(S) link interception
  * and global keyboard shortcut registration) and return an idempotent teardown.
- *
- * @param {Object} [options]
- * @param {boolean} [options.isMac]
- * @param {() => void} [options.onProjectSearch]
- * @param {(url: string) => Promise<void>} [options.openExternal]
- * @param {Document | null} [options.doc]
- * @param {EventTarget | null} [options.shortcutTarget]
- * @returns {() => void}
  */
-export function mountDesktopListeners(options = {}) {
+export function mountDesktopListeners(
+  options: MountDesktopListenersOptions = {},
+): () => void {
   const {
     isMac = isMacPlatform(),
     onProjectSearch,
@@ -26,8 +27,7 @@ export function mountDesktopListeners(options = {}) {
 
   let disposed = false;
 
-  /** @param {MouseEvent} event */
-  const handleExternalLinkClick = (event) => {
+  const handleExternalLinkClick = (event: MouseEvent): void => {
     if (event.defaultPrevented || event.button !== 0) return;
     const target =
       event.target instanceof Element ? event.target.closest("a[href]") : null;
@@ -40,7 +40,7 @@ export function mountDesktopListeners(options = {}) {
       return;
     }
     event.preventDefault();
-    Promise.resolve(openExternal(href)).catch((err) => {
+    Promise.resolve(openExternal(href)).catch((err: unknown) => {
       console.error("Failed to open external URL:", err);
     });
   };
