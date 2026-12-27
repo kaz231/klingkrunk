@@ -16,6 +16,8 @@ describe("lint-design-system helpers", () => {
       true,
     );
     expect(isLintableFile("src/lib/stores/tasksStore.svelte.js")).toBe(true);
+    expect(isLintableFile("src/lib/stores/tasksStore.svelte.ts")).toBe(true);
+    expect(isLintableFile("src/lib/transport/ipc.ts")).toBe(true);
     expect(isLintableFile("scripts/lint-design-system.mjs")).toBe(true);
     expect(isLintableFile("src/lib/shared/ui/tokens/colors.css")).toBe(false);
     expect(isLintableFile("README.md")).toBe(false);
@@ -139,5 +141,27 @@ describe("design system ESLint rules", { timeout: 15_000 }, () => {
       (m) => m.ruleId === "better-tailwindcss/no-restricted-classes",
     );
     expect(restricted).toHaveLength(2);
+  });
+
+  it('lints *_CLASSES constants inside .ts and <script lang="ts"> files', async () => {
+    const tsMessages = await lintText(
+      `export const BAD_CLASSES: string = "bg-slate-900 px-[10px]";\n`,
+      "src/lib/shared/ui/typedTokens.ts",
+    );
+    const tsRestricted = tsMessages.filter(
+      (m) => m.ruleId === "better-tailwindcss/no-restricted-classes",
+    );
+    expect(tsRestricted).toHaveLength(2);
+
+    const svelteTsMessages = await lintText(`
+      <script lang="ts">
+        const BAD_CLASSES: string = "bg-slate-900 px-[10px]";
+      </script>
+      <div class={BAD_CLASSES}>Hello</div>
+    `);
+    const svelteTsRestricted = svelteTsMessages.filter(
+      (m) => m.ruleId === "better-tailwindcss/no-restricted-classes",
+    );
+    expect(svelteTsRestricted).toHaveLength(2);
   });
 });

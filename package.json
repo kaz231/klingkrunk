@@ -14,8 +14,8 @@
     "lint:ui": "node scripts/lint-design-system.mjs",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
-    "check": "svelte-check --tsconfig ./jsconfig.json --fail-on-warnings",
-    "verify:fast": "eslint --quiet . && node scripts/lint-design-system.mjs && prettier --check . && svelte-check --tsconfig ./jsconfig.json --fail-on-warnings && vitest run && cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace --lib --no-default-features",
+    "check": "svelte-check --tsconfig ./tsconfig.json --fail-on-warnings",
+    "verify:fast": "eslint --quiet . && node scripts/lint-design-system.mjs && prettier --check . && svelte-check --tsconfig ./tsconfig.json --fail-on-warnings && vitest run && cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace --lib --no-default-features",
     "verify:integration": "cargo test -p klingkrunk-app --no-default-features --test db_integration --test git_worktree_integration --test mcp_and_poller_integration --test runtime_integration && vite build && playwright test",
     "verify:integration:detect-flaky": "vite build && playwright test --repeat-each=25 --retries=0 --reporter=./scripts/playwright-flaky-reporter.mjs",
     "verify:perf": "cargo bench -p klingkrunk-app --no-default-features --bench db_bench --bench parsers_bench -- --noplot && vitest bench --run && vite build && playwright test tests/e2e/perf.spec.js"
@@ -36,6 +36,7 @@
     "svelte-check": "^4.7.8",
     "tailwindcss": "^4.3.5",
     "typescript": "^6.0.3",
+    "typescript-eslint": "^8.77.0",
     "vite": "^8.3.8",
     "vitest": "^5.1.2"
   },

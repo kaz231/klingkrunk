@@ -4,7 +4,7 @@ import path from "node:path";
 import { ESLint } from "eslint";
 
 const DEFAULT_BASE_REFS = ["origin/main", "main", "origin/master", "master"];
-const ESLINT_EXTENSIONS = [".js", ".mjs", ".svelte"];
+const ESLINT_EXTENSIONS = [".js", ".mjs", ".ts", ".svelte"];
 
 function normalizePath(filePath) {
   return String(filePath || "")

@@ -7,6 +7,7 @@ import {
   SelectorKind,
 } from "eslint-plugin-better-tailwindcss/types";
 import svelte from "eslint-plugin-svelte";
+import tseslint from "typescript-eslint";
 import svelteConfig from "./svelte.config.js";
 
 const DESIGN_SYSTEM_RESTRICTED_CLASSES = [
@@ -34,6 +35,13 @@ const DESIGN_SYSTEM_RESTRICTED_CLASSES = [
       "Raw Tailwind palette color is disallowed; use a semantic color token from src/lib/shared/ui/tokens/colors.css.",
   },
 ];
+
+const UNUSED_VARS_OPTIONS = {
+  argsIgnorePattern: "^_",
+  varsIgnorePattern: "^_",
+  caughtErrorsIgnorePattern: "^_",
+  ignoreRestSiblings: true,
+};
 
 const jsRecommendedRules = Object.fromEntries(
   Array.from(builtinRules.entries())
@@ -128,7 +136,7 @@ const SHARED_LAYER_ALIAS_IMPORT_PATTERNS = [
 const CROSS_FEATURE_ALIAS_IMPORT_PATTERNS = [
   {
     regex:
-      "^(?:\\$lib/|src/lib/|(?:\\.\\./)+|(?:\\.\\./)+lib/)features/[^/]+/(?!index(?:\\.(?:svelte\\.)?(?:js|mjs))?$)",
+      "^(?:\\$lib/|src/lib/|(?:\\.\\./)+|(?:\\.\\./)+lib/)features/[^/]+/(?!index(?:\\.(?:svelte\\.)?(?:js|mjs|ts))?$)",
     message:
       "Deep cross-feature imports are disallowed; import from the feature's public entrypoint ($lib/features/<feature>) instead.",
   },
@@ -144,7 +152,7 @@ function createSharedLayerRelativeImportPattern(upLevels) {
 
 function createCrossFeatureRelativeImportPattern(upLevels) {
   return {
-    regex: `^(?:\\.\\./){${upLevels}}(?!\\.\\./)[^/]+/(?!index(?:\\.(?:svelte\\.)?(?:js|mjs))?$)`,
+    regex: `^(?:\\.\\./){${upLevels}}(?!\\.\\./)[^/]+/(?!index(?:\\.(?:svelte\\.)?(?:js|mjs|ts))?$)`,
     message:
       "Deep cross-feature imports are disallowed; import from the feature's public entrypoint ($lib/features/<feature>) instead.",
   };
@@ -152,7 +160,7 @@ function createCrossFeatureRelativeImportPattern(upLevels) {
 
 const LAYER_BOUNDARY_CONFIGS = [
   {
-    files: ["src/lib/shared/**/*.{js,mjs,svelte}"],
+    files: ["src/lib/shared/**/*.{js,mjs,ts,svelte}"],
     rules: {
       "no-restricted-imports": [
         "error",
@@ -166,7 +174,7 @@ const LAYER_BOUNDARY_CONFIGS = [
     },
   },
   ...Array.from({ length: MAX_LAYER_DEPTH }, (_, depth) => ({
-    files: [`src/lib/shared/${"*/".repeat(depth)}*.{js,mjs,svelte}`],
+    files: [`src/lib/shared/${"*/".repeat(depth)}*.{js,mjs,ts,svelte}`],
     rules: {
       "no-restricted-imports": [
         "error",
@@ -181,7 +189,7 @@ const LAYER_BOUNDARY_CONFIGS = [
     },
   })),
   {
-    files: ["src/lib/features/**/*.{js,mjs,svelte}"],
+    files: ["src/lib/features/**/*.{js,mjs,ts,svelte}"],
     rules: {
       "no-restricted-imports": [
         "error",
@@ -195,7 +203,7 @@ const LAYER_BOUNDARY_CONFIGS = [
     },
   },
   {
-    files: ["src/lib/features/*.{js,mjs,svelte}"],
+    files: ["src/lib/features/*.{js,mjs,ts,svelte}"],
     rules: {
       "no-restricted-imports": [
         "error",
@@ -204,7 +212,7 @@ const LAYER_BOUNDARY_CONFIGS = [
             ...TAURI_RESTRICTED_IMPORT_PATTERNS,
             ...CROSS_FEATURE_ALIAS_IMPORT_PATTERNS,
             {
-              regex: "^\\./[^/]+/(?!index(?:\\.(?:svelte\\.)?(?:js|mjs))?$)",
+              regex: "^\\./[^/]+/(?!index(?:\\.(?:svelte\\.)?(?:js|mjs|ts))?$)",
               message:
                 "Deep cross-feature imports are disallowed; import from the feature's public entrypoint ($lib/features/<feature>) instead.",
             },
@@ -214,7 +222,7 @@ const LAYER_BOUNDARY_CONFIGS = [
     },
   },
   ...Array.from({ length: MAX_LAYER_DEPTH }, (_, depth) => ({
-    files: [`src/lib/features/${"*/".repeat(depth + 1)}*.{js,mjs,svelte}`],
+    files: [`src/lib/features/${"*/".repeat(depth + 1)}*.{js,mjs,ts,svelte}`],
     rules: {
       "no-restricted-imports": [
         "error",
@@ -242,28 +250,46 @@ export default defineConfig([
     "test-results/**",
   ]),
   {
-    files: ["**/*.{js,mjs,svelte}"],
+    files: ["**/*.{js,mjs,ts,svelte}"],
     rules: {
       ...jsRecommendedRules,
-      "no-unused-vars": [
-        "error",
-        {
-          argsIgnorePattern: "^_",
-          varsIgnorePattern: "^_",
-          caughtErrorsIgnorePattern: "^_",
-          ignoreRestSiblings: true,
-        },
-      ],
+      "no-unused-vars": ["error", UNUSED_VARS_OPTIONS],
       "no-unused-expressions": "error",
       eqeqeq: ["error", "always", { null: "ignore" }],
+    },
+  },
+  ...tseslint.configs.recommended.map((config) => ({
+    ...config,
+    files: config.files ?? ["**/*.ts"],
+  })),
+  {
+    files: ["**/*.ts"],
+    rules: {
+      "@typescript-eslint/no-unused-vars": ["error", UNUSED_VARS_OPTIONS],
     },
   },
   ...svelte.configs.recommended,
   ...svelte.configs.prettier,
   {
+    files: ["**/*.svelte"],
+    plugins: {
+      "@typescript-eslint": tseslint.plugin,
+    },
+    rules: {
+      "no-unused-vars": "off",
+      "@typescript-eslint/no-unused-vars": ["error", UNUSED_VARS_OPTIONS],
+      "no-unused-expressions": "off",
+      "@typescript-eslint/no-unused-expressions": "error",
+    },
+  },
+  {
     files: ["**/*.svelte", "**/*.svelte.js"],
     languageOptions: {
       parserOptions: {
+        parser: {
+          ts: tseslint.parser,
+          typescript: tseslint.parser,
+        },
         svelteConfig,
       },
     },
@@ -273,8 +299,21 @@ export default defineConfig([
     },
   },
   {
-    files: ["src/**/*.{js,svelte}"],
-    ignores: ["**/*.test.js", "**/*.bench.js"],
+    files: ["**/*.svelte.ts"],
+    languageOptions: {
+      parserOptions: {
+        parser: tseslint.parser,
+        svelteConfig,
+      },
+    },
+    rules: {
+      "svelte/no-target-blank": "error",
+      "svelte/no-inline-styles": ["warn", { allowTransitions: true }],
+    },
+  },
+  {
+    files: ["src/**/*.{js,ts,svelte}"],
+    ignores: ["**/*.test.{js,ts}", "**/*.bench.{js,ts}"],
     ...betterTailwindcss.configs["recommended-warn"],
     settings: {
       "better-tailwindcss": {
@@ -304,21 +343,21 @@ export default defineConfig([
     },
   },
   {
-    files: ["src/**/*.js", "src/**/*.svelte"],
+    files: ["src/**/*.{js,ts}", "src/**/*.svelte"],
     languageOptions: {
       globals: browserGlobals,
     },
   },
   ...LAYER_BOUNDARY_CONFIGS,
   {
-    files: ["src/**/*.{js,mjs,svelte}"],
+    files: ["src/**/*.{js,mjs,ts,svelte}"],
     ignores: [
       "src/lib/desktop/**",
       "src/lib/transport/**",
       "src/lib/features/**",
       "src/lib/shared/**",
-      "**/*.test.js",
-      "**/*.bench.js",
+      "**/*.test.{js,ts}",
+      "**/*.bench.{js,ts}",
     ],
     rules: {
       "no-restricted-imports": [
@@ -333,7 +372,7 @@ export default defineConfig([
     },
   },
   {
-    files: ["scripts/**/*.{js,mjs}", "*.config.js", "*.config.mjs"],
+    files: ["scripts/**/*.{js,mjs,ts}", "*.config.{js,mjs,ts}"],
     languageOptions: {
       globals: nodeGlobals,
     },
