@@ -1,4 +1,4 @@
-<script>
+<script lang="ts">
   import {
     Alert,
     ALERT_SIZE,
@@ -14,16 +14,28 @@
     formatExactDate,
     formatRelativeTime,
   } from "$lib/shared/utils/date.js";
-  import { ARCHIVED_ITEM_FALLBACK } from "../projectPageHelpers.js";
+  import {
+    ARCHIVED_ITEM_FALLBACK,
+    type FormattedArchivedTaskItem,
+  } from "../projectPageHelpers.js";
+
+  interface Props {
+    items?: FormattedArchivedTaskItem[];
+    loading?: boolean;
+    error?: string;
+    now?: number;
+    onOpenTask?: (taskId: number) => void;
+    onRetry?: () => void;
+  }
 
   let {
     items = [],
     loading = false,
     error = "",
     now = Date.now(),
-    onOpenTask,
-    onRetry,
-  } = $props();
+    onOpenTask = undefined,
+    onRetry = undefined,
+  }: Props = $props();
 </script>
 
 <div

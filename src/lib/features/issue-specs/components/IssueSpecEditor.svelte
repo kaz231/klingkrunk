@@ -1,11 +1,13 @@
-<script>
+<script lang="ts">
   import { onDestroy, untrack } from "svelte";
-  import { listAtlassianIssueTypes, listAtlassianProjects } from "../api.js";
+  import type { Project } from "$lib/features/projects";
   import { detectProjectGithubRepo } from "$lib/features/projects";
   import {
     agentSupportsEffort,
     buildAgentModelOptions,
     CODING_AGENT,
+    type DetectedCodingAgent,
+    type DynamicModelsByAgent,
     formatAgentLabel,
     getEffortOptionsForAgent,
     isCodingAgentWithModels,
@@ -20,12 +22,44 @@
   } from "$lib/ui";
   import {
     ISSUE_HOSTING,
+    type IssueHosting,
     isGithubHosting,
     isJiraHosting,
     normalizeIssueSource,
   } from "$lib/shared/utils/issueHosting.js";
-  import IssueSpecHostingFields from "./IssueSpecHostingFields.svelte";
+  import { listAtlassianIssueTypes, listAtlassianProjects } from "../api.js";
   import { validateAndBuildSpecInput } from "../specForm.js";
+  import type {
+    IssueSpec,
+    IssueSpecInput,
+    JiraIssueType,
+    JiraProject,
+  } from "../types.js";
+  import IssueSpecHostingFields from "./IssueSpecHostingFields.svelte";
+
+  export interface IssueSpecEditorProjectRef {
+    id: number;
+    name: string;
+    path?: string | null;
+    issue_source?: string | null;
+  }
+
+  interface Props {
+    spec?: (Partial<IssueSpec> & Pick<IssueSpec, "id">) | null;
+    projects?: Array<Project | IssueSpecEditorProjectRef>;
+    lockedProject?: Project | IssueSpecEditorProjectRef | null;
+    showBackButton?: boolean;
+    detectedAgents?: DetectedCodingAgent[];
+    agentModels?: DynamicModelsByAgent;
+    atlassianConnected?: boolean;
+    atlassianHasWriteScope?: boolean;
+    githubConnected?: boolean;
+    saving?: boolean;
+    detectGithubRepo?: (path: string) => Promise<[string, string] | null>;
+    onSave?: (input: IssueSpecInput) => Promise<unknown> | void;
+    onCancel?: () => void;
+    onOpenSettings?: () => void;
+  }
 
   let {
     spec = null,
@@ -42,11 +76,11 @@
     onSave,
     onCancel,
     onOpenSettings,
-  } = $props();
+  }: Props = $props();
 
   let title = $state("");
   let projectId = $state("");
-  let issueHosting = $state(ISSUE_HOSTING.JIRA);
+  let issueHosting = $state<IssueHosting>(ISSUE_HOSTING.JIRA);
   let jiraProjectKey = $state("");
   let jiraIssueType = $state("");
   let githubRepo = $state("");
@@ -55,16 +89,16 @@
   let descriptionSpec = $state("");
   let splitSubtasks = $state(false);
   let splitPrompt = $state("");
-  let agentId = $state(CODING_AGENT.CLAUDE);
+  let agentId = $state<string>(CODING_AGENT.CLAUDE);
   let agentModel = $state("");
   let agentEffort = $state("");
   let formError = $state("");
 
-  let jiraProjects = $state([]);
+  let jiraProjects = $state<JiraProject[]>([]);
   let loadingJiraProjects = $state(false);
   let jiraProjectsError = $state("");
 
-  let jiraIssueTypes = $state([]);
+  let jiraIssueTypes = $state<JiraIssueType[]>([]);
   let loadingJiraTypes = $state(false);
   let jiraTypesError = $state("");
 
@@ -156,7 +190,7 @@
     autoDetectGithubRepo(selectedProjectPath);
   });
 
-  async function loadJiraProjects() {
+  async function loadJiraProjects(): Promise<void> {
     const seq = ++projectsReqSeq;
     loadingJiraProjects = true;
     jiraProjectsError = "";
@@ -174,7 +208,7 @@
     }
   }
 
-  async function loadJiraIssueTypes(key) {
+  async function loadJiraIssueTypes(key: string): Promise<void> {
     const seq = ++typesReqSeq;
     loadingJiraTypes = true;
     jiraTypesError = "";
@@ -193,7 +227,7 @@
     }
   }
 
-  async function autoDetectGithubRepo(projectPath) {
+  async function autoDetectGithubRepo(projectPath: string): Promise<void> {
     const seq = ++repoReqSeq;
     detectingRepo = true;
     try {
@@ -211,7 +245,7 @@
     }
   }
 
-  async function handleSubmit(event) {
+  async function handleSubmit(event: Event): Promise<void> {
     event.preventDefault();
     formError = "";
 

@@ -1,4 +1,4 @@
-<script>
+<script lang="ts">
   import {
     Alert,
     ALERT_SIZE,
@@ -17,6 +17,19 @@
     formatRelativeTime,
     formatExactDate,
   } from "$lib/shared/utils/date.js";
+  import type { GitInfo, Project, ProjectTechnologies } from "../types.js";
+
+  interface Props {
+    projects?: readonly Project[];
+    gitInfoByProject?: Record<number, GitInfo>;
+    techInfoByProject?: Record<number, ProjectTechnologies>;
+    loading?: boolean;
+    errorMsg?: string;
+    now?: number;
+    onAddProject?: () => void;
+    onOpenFolder?: (path: string) => void;
+    onOpenProject?: (project: Project) => void;
+  }
 
   let {
     projects = [],
@@ -25,10 +38,10 @@
     loading = false,
     errorMsg = "",
     now = Date.now(),
-    onAddProject,
-    onOpenFolder,
-    onOpenProject,
-  } = $props();
+    onAddProject = undefined,
+    onOpenFolder = undefined,
+    onOpenProject = undefined,
+  }: Props = $props();
 </script>
 
 <div class="flex h-full flex-col overflow-hidden">

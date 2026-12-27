@@ -1,4 +1,4 @@
-<script>
+<script lang="ts">
   import { onDestroy, onMount, untrack } from "svelte";
   import {
     getAtlassianIssue,
@@ -7,6 +7,13 @@
     isConnectorConnected,
     searchAtlassianIssues,
     searchGithubIssues,
+    type GetGithubIssueParams,
+    type GithubAccountStatus,
+    type GithubIssueDetail,
+    type GithubIssueSummary,
+    type JiraIssueDetail,
+    type JiraIssueSummary,
+    type SlackAccountStatus,
   } from "$lib/features/connectors";
   import {
     createProjectNote,
@@ -18,8 +25,13 @@
   import {
     formatGithubRepoUrl,
     parseGithubRepoPair,
+    type GithubOwnerRepo,
+    type IssueHosting,
   } from "$lib/shared/utils/issueHosting.js";
-  import { listProjectArchivedTasks } from "$lib/features/tasks";
+  import {
+    listProjectArchivedTasks,
+    type ArchivedProjectTask,
+  } from "$lib/features/tasks";
   import {
     detectCodingAgents,
     listCodingAgentModels,
@@ -29,15 +41,30 @@
     createGuardedAction,
     resolveActionErrorMessage,
   } from "$lib/shared/utils/asyncAction.js";
-  import { loadCodingAgentsAndModels } from "$lib/shared/utils/codingAgents.js";
+  import {
+    loadCodingAgentsAndModels,
+    type DetectedCodingAgent,
+    type DynamicModelsByAgent,
+  } from "$lib/shared/utils/codingAgents.js";
   import { ProjectName } from "../projectName.js";
-  import { IssueSpecEditor, IssueSpecRunner } from "$lib/features/issue-specs";
+  import {
+    IssueSpecEditor,
+    IssueSpecRunner,
+    type CreatedIssueForSpecResult,
+    type FetchIssueDetailsForRefinementIssue,
+    type IssueSpecInput,
+    type UpdatedIssueForSpecResult,
+  } from "$lib/features/issue-specs";
   import ProjectArchivedTab from "./ProjectArchivedTab.svelte";
   import ProjectHeader from "./ProjectHeader.svelte";
   import ProjectIssuesTab from "./ProjectIssuesTab.svelte";
   import ProjectNotesTab from "./ProjectNotesTab.svelte";
-  import ProjectSettingsTab from "./ProjectSettingsTab.svelte";
-  import ProjectSpecsTab from "./ProjectSpecsTab.svelte";
+  import ProjectSettingsTab, {
+    type ProjectWorkflowOption,
+  } from "./ProjectSettingsTab.svelte";
+  import ProjectSpecsTab, {
+    type ProjectSpecItem,
+  } from "./ProjectSpecsTab.svelte";
   import {
     createTerminalsStore,
     DEFAULT_TAB_ID,
@@ -60,7 +87,134 @@
     resolveProjectActiveTabs,
     resolveProjectGithubConnector,
     setIssueTabGenerating,
+    type CreatedProjectIssueInput,
+    type FormattedArchivedTaskItem,
+    type FormattedProjectIssueItem,
+    type GroupedProjectIssueItem,
+    type TaskMatchList,
   } from "../projectPageHelpers.js";
+  import type {
+    LoadGithubIssuesParams,
+    LoadGithubIssueSubtasksParams,
+    ProjectIssuesConnectorStatus,
+  } from "../state/projectIssuesController.svelte.js";
+  import type {
+    GitInfo,
+    Project,
+    ProjectNote,
+    ProjectOrchestratorSettings,
+    PullStatus,
+  } from "../types.js";
+
+  interface Props {
+    project: Project;
+    gitInfo?: GitInfo | null;
+    localBranches?: string[];
+    pullStatus?: PullStatus | null;
+    checkingSync?: boolean;
+    now?: number;
+    tasks?: TaskMatchList;
+    issueSpecs?: readonly ProjectSpecItem[];
+    issueSpecsLoading?: boolean;
+    issueSpecsError?: string;
+    connectorStatus?: ProjectIssuesConnectorStatus | null;
+    githubAccounts?: readonly GithubAccountStatus[];
+    slackAccounts?: readonly SlackAccountStatus[];
+    onBack?: () => void;
+    onOpenWorkflows?: (project: Project | null) => void;
+    onOpenFolder?: (path: string) => void;
+    onRenameProject?: (
+      projectId: number,
+      name: string,
+    ) => Promise<unknown> | unknown;
+    onUpdateIssueSource?: (
+      projectId: number,
+      issueSource: IssueHosting,
+    ) => Promise<unknown> | unknown;
+    onUpdateJiraJql?: (
+      projectId: number,
+      jiraJql: string,
+    ) => Promise<unknown> | unknown;
+    onUpdateOrchestratorSettings?: (
+      projectId: number,
+      settings: ProjectOrchestratorSettings,
+    ) => Promise<unknown> | unknown;
+    onAssignGithubAccount?: (
+      projectId: number,
+      connectorId: string | null,
+    ) => Promise<unknown> | unknown;
+    onAssignSlackAccount?: (
+      projectId: number,
+      connectorId: string | null,
+    ) => Promise<unknown> | unknown;
+    onDeleteProject?: (projectId: number) => Promise<unknown> | unknown;
+    onRefreshGitState?: (project: Project) => void;
+    onSwitchBranch?: (
+      project: Project,
+      branch: string,
+    ) => Promise<unknown> | unknown;
+    onPullBranch?: (project: Project) => Promise<unknown> | unknown;
+    onOpenTask?: (taskId: number | null) => void;
+    onRunWorkflowForIssue?: (
+      project: Project,
+      issue: FormattedProjectIssueItem["issue"],
+    ) => void;
+    onRunOrchestratorForIssue?: (
+      project: Project,
+      groupedItem: GroupedProjectIssueItem<FormattedProjectIssueItem>,
+    ) => Promise<unknown> | unknown;
+    onCreateIssueSpec?: (input: IssueSpecInput) => Promise<unknown> | unknown;
+    onUpdateIssueSpec?: (
+      specId: number,
+      input: IssueSpecInput,
+    ) => Promise<unknown> | unknown;
+    onDeleteIssueSpec?: (specId: number) => Promise<unknown> | unknown;
+    onOpenSettings?: () => void;
+    onRefineNoChanges?: (payload: {
+      issueKey: string;
+      issue: FetchIssueDetailsForRefinementIssue;
+    }) => void;
+    onIssueCreated?: (payload: CreatedIssueForSpecResult) => void;
+    onIssueUpdated?: (payload: UpdatedIssueForSpecResult) => void;
+    loadArchivedTasks?: (projectId: number) => Promise<ArchivedProjectTask[]>;
+    loadProjectWorkflows?: (
+      projectId: number,
+    ) => Promise<ProjectWorkflowOption[]>;
+    loadProjectNotes?: (projectId: number) => Promise<ProjectNote[]>;
+    createProjectNote?: (
+      projectId: number,
+      content: string,
+    ) => Promise<ProjectNote>;
+    updateProjectNote?: (
+      noteId: number,
+      content: string,
+    ) => Promise<ProjectNote>;
+    deleteProjectNote?: (noteId: number) => Promise<void>;
+    detectGithubRepo?: (path: string) => Promise<[string, string] | null>;
+    loadGithubIssues?: (
+      params: LoadGithubIssuesParams,
+    ) => Promise<GithubIssueSummary[]>;
+    loadGithubIssueSubtasks?: (
+      params: LoadGithubIssueSubtasksParams,
+    ) => Promise<GithubIssueSummary[]>;
+    loadGithubIssueDetail?: (
+      params: GetGithubIssueParams,
+    ) => Promise<GithubIssueDetail | null>;
+    loadJiraIssues?: (
+      jql: string,
+      maxResults: number,
+    ) => Promise<JiraIssueSummary[]>;
+    loadJiraIssueDetail?: (issueKey: string) => Promise<JiraIssueDetail | null>;
+    checkVscodeAvailable?: (() => Promise<boolean>) | undefined;
+    openInVscode?: ((path: string) => Promise<unknown>) | undefined;
+    openExternal?: ((url: string) => Promise<unknown>) | undefined;
+    openFileInVscode?:
+      | ((projectPath: string, relativePath: string) => Promise<unknown>)
+      | undefined;
+    revealFileInFinder?:
+      | ((projectPath: string, relativePath: string) => Promise<unknown>)
+      | undefined;
+  }
 
   let {
     project,
@@ -76,29 +230,29 @@
     connectorStatus = null,
     githubAccounts = [],
     slackAccounts = [],
-    onBack,
-    onOpenWorkflows,
-    onOpenFolder,
-    onRenameProject,
-    onUpdateIssueSource,
-    onUpdateJiraJql,
-    onUpdateOrchestratorSettings,
-    onAssignGithubAccount,
-    onAssignSlackAccount,
-    onDeleteProject,
-    onRefreshGitState,
-    onSwitchBranch,
-    onPullBranch,
-    onOpenTask,
-    onRunWorkflowForIssue,
-    onRunOrchestratorForIssue,
-    onCreateIssueSpec,
-    onUpdateIssueSpec,
-    onDeleteIssueSpec,
-    onOpenSettings,
-    onIssueCreated,
-    onIssueUpdated,
-    onRefineNoChanges,
+    onBack = undefined,
+    onOpenWorkflows = undefined,
+    onOpenFolder = undefined,
+    onRenameProject = undefined,
+    onUpdateIssueSource = undefined,
+    onUpdateJiraJql = undefined,
+    onUpdateOrchestratorSettings = undefined,
+    onAssignGithubAccount = undefined,
+    onAssignSlackAccount = undefined,
+    onDeleteProject = undefined,
+    onRefreshGitState = undefined,
+    onSwitchBranch = undefined,
+    onPullBranch = undefined,
+    onOpenTask = undefined,
+    onRunWorkflowForIssue = undefined,
+    onRunOrchestratorForIssue = undefined,
+    onCreateIssueSpec = undefined,
+    onUpdateIssueSpec = undefined,
+    onDeleteIssueSpec = undefined,
+    onOpenSettings = undefined,
+    onIssueCreated = undefined,
+    onIssueUpdated = undefined,
+    onRefineNoChanges = undefined,
     loadArchivedTasks = listProjectArchivedTasks,
     loadProjectWorkflows = listProjectWorkflows,
     loadProjectNotes = listProjectNotes,
@@ -116,7 +270,7 @@
     openExternal = undefined,
     openFileInVscode = undefined,
     revealFileInFinder = undefined,
-  } = $props();
+  }: Props = $props();
 
   const contextTerminalsStore = getTerminalsContext();
   const terminalsStore = contextTerminalsStore ?? createTerminalsStore();
@@ -137,9 +291,9 @@
   let jiraJqlError = $state("");
   let savingOrchestratorSettings = $state(false);
   let orchestratorSettingsError = $state("");
-  let projectWorkflows = $state([]);
+  let projectWorkflows = $state<ProjectWorkflowOption[]>([]);
   let loadingProjectWorkflows = $state(false);
-  let loadedWorkflowsProjectId = $state(null);
+  let loadedWorkflowsProjectId = $state<number | null>(null);
   let savingGithub = $state(false);
   let savingSlack = $state(false);
   let connectorError = $state("");
@@ -148,21 +302,21 @@
   let switchingBranch = $state(false);
   let pullingBranch = $state(false);
   let gitActionError = $state("");
-  let archivedTasks = $state([]);
+  let archivedTasks = $state<FormattedArchivedTaskItem[]>([]);
   let archivedLoading = $state(false);
   let archivedError = $state("");
-  let loadedArchivedProjectId = $state(null);
-  let generatingIssueTabs = $state({});
-  let detectedAgents = $state([]);
-  let agentModels = $state({});
+  let loadedArchivedProjectId = $state<number | null>(null);
+  let generatingIssueTabs = $state<Record<string, boolean>>({});
+  let detectedAgents = $state<DetectedCodingAgent[]>([]);
+  let agentModels = $state<DynamicModelsByAgent>({});
   let savingNewSpec = $state(false);
   let vscodeAvailable = $state(false);
   let openingInVscode = $state(false);
   let vscodeError = $state("");
-  let githubRepo = $state(null);
+  let githubRepo = $state<[string, string] | null>(null);
   let openingGithubRepo = $state(false);
   let githubRepoError = $state("");
-  let startingOrchestratorKey = $state(null);
+  let startingOrchestratorKey = $state<string | null>(null);
   let orchestratorError = $state("");
 
   onMount(() => {
@@ -193,8 +347,8 @@
       isCancelled: () => disposed,
     });
   });
-  let lastProjectId = null;
-  let lastGitRefreshProjectId = null;
+  let lastProjectId: number | null = null;
+  let lastGitRefreshProjectId: number | null = null;
   let lastDetectedGithubPath = "";
   let archivedReqSeq = 0;
   let workflowsReqSeq = 0;
@@ -361,7 +515,7 @@
     }),
   );
 
-  async function fetchArchivedTasks(targetProjectId) {
+  async function fetchArchivedTasks(targetProjectId: number): Promise<void> {
     if (!targetProjectId) return;
     const reqSeq = ++archivedReqSeq;
     archivedLoading = true;
@@ -386,7 +540,7 @@
     }
   }
 
-  async function fetchProjectWorkflows(targetProjectId) {
+  async function fetchProjectWorkflows(targetProjectId: number): Promise<void> {
     if (!targetProjectId) return;
     const reqSeq = ++workflowsReqSeq;
     loadingProjectWorkflows = true;
@@ -421,7 +575,7 @@
     }
   }
 
-  async function fetchProjectGithubRepo(targetPath) {
+  async function fetchProjectGithubRepo(targetPath: string): Promise<void> {
     if (!targetPath) {
       githubRepo = null;
       return;
@@ -516,54 +670,61 @@
     }
   });
 
-  async function handleProjectNameSave(nextName) {
+  async function handleProjectNameSave(nextName: string): Promise<void> {
     const targetProjectId = project?.id;
     const normalizedNext = ProjectName.parse(nextName);
     const currentName = ProjectName.normalize(project?.name);
     if (!targetProjectId || !normalizedNext || normalizedNext === currentName) {
       return;
     }
-    await projectNameAction.run(() =>
+    await projectNameAction.run(async () =>
       onRenameProject?.(targetProjectId, normalizedNext),
     );
   }
 
-  async function handleIssueSourceChange(nextSource) {
+  async function handleIssueSourceChange(
+    nextSource: IssueHosting,
+  ): Promise<void> {
     const targetProjectId = project?.id;
     if (!targetProjectId || nextSource === info.issueSource) return;
-    await issueSourceAction.run(() =>
+    await issueSourceAction.run(async () =>
       onUpdateIssueSource?.(targetProjectId, nextSource),
     );
   }
 
-  async function handleJiraJqlSave(nextJql) {
+  async function handleJiraJqlSave(nextJql: string): Promise<void> {
     const targetProjectId = project?.id;
     const normalizedNext = typeof nextJql === "string" ? nextJql.trim() : "";
     if (!targetProjectId || normalizedNext === info.jiraJql) return;
-    await jiraJqlAction.run(() =>
+    await jiraJqlAction.run(async () =>
       onUpdateJiraJql?.(targetProjectId, normalizedNext),
     );
   }
 
-  async function handleOrchestratorSettingsChange(nextSettings) {
+  async function handleOrchestratorSettingsChange(
+    nextSettings: ProjectOrchestratorSettings,
+  ): Promise<void> {
     const targetProjectId = project?.id;
     if (!targetProjectId || !onUpdateOrchestratorSettings) return;
-    await orchestratorSettingsAction.run(() =>
+    await orchestratorSettingsAction.run(async () =>
       onUpdateOrchestratorSettings(targetProjectId, nextSettings),
     );
   }
 
-  async function handleBranchSwitch(nextBranch) {
+  async function handleBranchSwitch(nextBranch: string): Promise<void> {
     const targetProject = project;
     if (!targetProject?.id || !nextBranch || isGitActionRunning) return;
-    await gitAction.run(() => onSwitchBranch?.(targetProject, nextBranch), {
-      setBusy: (val) => {
-        switchingBranch = val;
+    await gitAction.run(
+      async () => onSwitchBranch?.(targetProject, nextBranch),
+      {
+        setBusy: (val) => {
+          switchingBranch = val;
+        },
       },
-    });
+    );
   }
 
-  async function handlePullClick() {
+  async function handlePullClick(): Promise<void> {
     const targetProject = project;
     if (
       !targetProject?.id ||
@@ -572,33 +733,35 @@
     ) {
       return;
     }
-    await gitAction.run(() => onPullBranch?.(targetProject), {
+    await gitAction.run(async () => onPullBranch?.(targetProject), {
       setBusy: (val) => {
         pullingBranch = val;
       },
     });
   }
 
-  async function handleOpenInVscode(targetPath) {
+  async function handleOpenInVscode(targetPath: string): Promise<void> {
     const trimmedPath = typeof targetPath === "string" ? targetPath.trim() : "";
     if (!trimmedPath || openingInVscode || typeof openInVscode !== "function") {
       return;
     }
-    await vscodeAction.run(() => openInVscode(trimmedPath));
+    await vscodeAction.run(async () => openInVscode(trimmedPath));
   }
 
-  async function handleOpenGithubRepo(repo = githubRepo) {
+  async function handleOpenGithubRepo(
+    repo: GithubOwnerRepo | readonly [string, string] | null = githubRepo,
+  ): Promise<void> {
     const url = formatGithubRepoUrl(repo);
     if (!url || openingGithubRepo || typeof openExternal !== "function") {
       return;
     }
-    await githubRepoAction.run(() => openExternal(url));
+    await githubRepoAction.run(async () => openExternal(url));
   }
 
-  async function handleDeleteProject() {
+  async function handleDeleteProject(): Promise<void> {
     const targetProjectId = project?.id;
     if (!targetProjectId || deletingProject || !onDeleteProject) return;
-    await deleteAction.run(() => onDeleteProject(targetProjectId));
+    await deleteAction.run(async () => onDeleteProject(targetProjectId));
   }
 
   async function assignConnector({
@@ -606,17 +769,28 @@
     nextConnectorId,
     currentConnectorId,
     handler,
-  }) {
+  }: {
+    action: ReturnType<typeof createGuardedAction>;
+    nextConnectorId: string | null;
+    currentConnectorId: string | null;
+    handler?: (
+      projectId: number,
+      connectorId: string | null,
+    ) => Promise<unknown> | unknown;
+  }): Promise<void> {
     const targetProjectId = project?.id;
     const normalizedNext = nextConnectorId || null;
     const normalizedCurrent = currentConnectorId || null;
     if (!targetProjectId || normalizedNext === normalizedCurrent || !handler) {
       return;
     }
-    await action.run(() => handler(targetProjectId, normalizedNext));
+    await action.run(async () => handler(targetProjectId, normalizedNext));
   }
 
-  function handleIssueTabGeneratingChange(tabId, isGenerating) {
+  function handleIssueTabGeneratingChange(
+    tabId: string,
+    isGenerating: boolean,
+  ): void {
     generatingIssueTabs = setIssueTabGenerating(
       generatingIssueTabs,
       tabId,
@@ -624,12 +798,15 @@
     );
   }
 
-  async function handleCloseTab(tabId) {
+  async function handleCloseTab(tabId: string): Promise<void> {
     generatingIssueTabs = clearIssueTabGenerating(generatingIssueTabs, tabId);
     terminalsStore.closeTab(tabId);
   }
 
-  async function handleCreateNewSpec(tabId, input) {
+  async function handleCreateNewSpec(
+    tabId: string,
+    input: IssueSpecInput,
+  ): Promise<void> {
     const targetProjectId = project?.id ?? null;
     savingNewSpec = true;
     try {
@@ -646,7 +823,9 @@
     }
   }
 
-  async function handleRunOrchestrator(groupedItem) {
+  async function handleRunOrchestrator(
+    groupedItem: GroupedProjectIssueItem<FormattedProjectIssueItem>,
+  ): Promise<void> {
     const targetProject = project;
     const issueKey = groupedItem?.key ?? null;
     if (!targetProject?.id || !issueKey || !onRunOrchestratorForIssue) return;
@@ -665,7 +844,7 @@
     }
   }
 
-  async function handleDeleteSpec(specId) {
+  async function handleDeleteSpec(specId: number): Promise<unknown> {
     const matchingTabs = issueTabs.filter((tab) => tab.specId === specId);
     for (const tab of matchingTabs) {
       generatingIssueTabs = clearIssueTabGenerating(
@@ -677,7 +856,10 @@
     const deleted = await onDeleteIssueSpec?.(specId);
     if (
       deleted === false ||
-      (deleted && typeof deleted === "object" && deleted.ok === false)
+      (deleted &&
+        typeof deleted === "object" &&
+        "ok" in deleted &&
+        deleted.ok === false)
     ) {
       return deleted;
     }
@@ -751,7 +933,8 @@
       {orchestratorError}
       {startingOrchestratorKey}
       refreshTrigger={issuesRefresh?.seq ?? 0}
-      createdIssues={issuesRefresh?.createdIssues ?? []}
+      createdIssues={(issuesRefresh?.createdIssues ??
+        []) as CreatedProjectIssueInput[]}
       onCreatedIssuesIndexed={(keys) =>
         project?.id &&
         terminalsStore.clearIndexedProjectCreatedIssues?.(project.id, keys)}
@@ -905,7 +1088,9 @@
           {checkVscodeAvailable}
           {openFileInVscode}
           {revealFileInFinder}
-          onGeneratingChange={(isGenerating) =>
+          onDiscardEdit={undefined}
+          onBusyChange={undefined}
+          onGeneratingChange={(isGenerating: boolean) =>
             handleIssueTabGeneratingChange(issueTab.id, isGenerating)}
           {onOpenSettings}
           {onIssueCreated}

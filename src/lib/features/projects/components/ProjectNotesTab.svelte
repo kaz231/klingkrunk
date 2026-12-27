@@ -1,4 +1,4 @@
-<script>
+<script lang="ts">
   import { onDestroy, untrack } from "svelte";
   import {
     ActionMenu,
@@ -31,7 +31,21 @@
     removeProjectNoteFromList,
     upsertProjectNoteInList,
   } from "../projectNotes.js";
+  import type { ProjectIssueSpecSummary } from "../state/projectIssuesController.svelte.js";
+  import type { Project, ProjectNote } from "../types.js";
   import ProjectNoteDrawer from "./ProjectNoteDrawer.svelte";
+
+  interface Props {
+    project?: Project | null;
+    issueSpecs?: readonly ProjectIssueSpecSummary[];
+    now?: number;
+    onCreateDraftTask?:
+      ((spec: ProjectIssueSpecSummary, note: ProjectNote) => void) | undefined;
+    loadNotes?: (projectId: number) => Promise<ProjectNote[]>;
+    createNote?: (projectId: number, content: string) => Promise<ProjectNote>;
+    updateNote?: (noteId: number, content: string) => Promise<ProjectNote>;
+    deleteNote?: (noteId: number) => Promise<void>;
+  }
 
   let {
     project = null,
@@ -42,23 +56,23 @@
     createNote = createProjectNote,
     updateNote = updateProjectNote,
     deleteNote = deleteProjectNote,
-  } = $props();
+  }: Props = $props();
 
-  let notes = $state([]);
+  let notes = $state<ProjectNote[]>([]);
   let loading = $state(false);
   let loadError = $state("");
   let actionError = $state("");
   let creating = $state(false);
   let saving = $state(false);
   let deleting = $state(false);
-  let selectedNoteId = $state(null);
-  let renderedDrawerNote = $state(null);
+  let selectedNoteId = $state<number | null>(null);
+  let renderedDrawerNote = $state<ProjectNote | null>(null);
   let isEditing = $state(false);
   let drawerError = $state("");
-  let pendingDeleteNote = $state(null);
+  let pendingDeleteNote = $state<ProjectNote | null>(null);
 
   let disposed = false;
-  let lastProjectId = null;
+  let lastProjectId: number | null = null;
   let loadReqSeq = 0;
 
   onDestroy(() => {
@@ -79,7 +93,7 @@
     }
   });
 
-  async function fetchNotes(targetProjectId) {
+  async function fetchNotes(targetProjectId: number): Promise<void> {
     if (!targetProjectId) return;
     const reqSeq = ++loadReqSeq;
     loading = true;
@@ -140,7 +154,7 @@
     }
   });
 
-  async function handleCreateNote() {
+  async function handleCreateNote(): Promise<void> {
     const targetProjectId = project?.id;
     if (!targetProjectId || creating) return;
     creating = true;
@@ -164,7 +178,7 @@
     }
   }
 
-  function handleOpenNote(note) {
+  function handleOpenNote(note: ProjectNote): void {
     if (!note) return;
     actionError = "";
     drawerError = "";
@@ -173,19 +187,19 @@
     isEditing = false;
   }
 
-  function handleCloseDrawer() {
+  function handleCloseDrawer(): void {
     selectedNoteId = null;
     isEditing = false;
     drawerError = "";
   }
 
-  function handleDrawerAfterClose() {
+  function handleDrawerAfterClose(): void {
     if (!selectedNote) {
       renderedDrawerNote = null;
     }
   }
 
-  async function handleSaveNote(nextContent) {
+  async function handleSaveNote(nextContent: string): Promise<void> {
     const targetNote = selectedNote;
     const targetProjectId = project?.id;
     if (!targetNote || !targetProjectId || saving) return;
@@ -212,13 +226,13 @@
     }
   }
 
-  function requestDeleteNote(note) {
+  function requestDeleteNote(note: ProjectNote): void {
     if (!note || deleting) return;
     actionError = "";
     pendingDeleteNote = note;
   }
 
-  async function handleConfirmDelete() {
+  async function handleConfirmDelete(): Promise<void> {
     const targetNote = pendingDeleteNote;
     const targetProjectId = project?.id;
     if (!targetNote || !targetProjectId || deleting) return;
@@ -286,11 +300,12 @@
             <p class="font-medium">{displayedError}</p>
           </div>
           {#if loadError && project?.id}
+            {@const retryProjectId = project.id}
             <Button
               variant={BUTTON_VARIANT.SECONDARY}
               size={BUTTON_SIZE.SM}
               data-testid="project-notes-retry-button"
-              onclick={() => fetchNotes(project.id)}
+              onclick={() => fetchNotes(retryProjectId)}
             >
               Retry
             </Button>

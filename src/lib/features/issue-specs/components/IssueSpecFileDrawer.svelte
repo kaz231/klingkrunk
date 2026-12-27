@@ -1,6 +1,9 @@
-<script>
+<script lang="ts">
   import { untrack } from "svelte";
-  import { readProjectFile } from "$lib/features/projects";
+  import {
+    type ProjectFileContent,
+    readProjectFile,
+  } from "$lib/features/projects";
   import { normalizeFileLineRange } from "$lib/shared/utils/markdownFileLinks.js";
   import { highlightCode } from "$lib/shared/utils/syntaxHighlight.js";
   import {
@@ -18,6 +21,27 @@
     VsCodeIcon,
   } from "$lib/ui";
 
+  interface Props {
+    open?: boolean;
+    filePath?: string | null;
+    fileLines?: string | null;
+    projectPath?: string;
+    onClose?: () => void;
+    readFileFn?: (
+      projectPath: string,
+      filePath: string,
+    ) => Promise<ProjectFileContent>;
+    openInVscodeFn?: (
+      projectPath: string,
+      filePath: string,
+    ) => Promise<unknown>;
+    revealInFinderFn?: (
+      projectPath: string,
+      filePath: string,
+    ) => Promise<unknown>;
+    checkVscodeAvailableFn?: () => Promise<boolean>;
+  }
+
   let {
     open = false,
     filePath = null,
@@ -28,10 +52,10 @@
     openInVscodeFn = undefined,
     revealInFinderFn = undefined,
     checkVscodeAvailableFn = undefined,
-  } = $props();
+  }: Props = $props();
 
-  let renderedFilePath = $state(null);
-  let renderedFileLines = $state(null);
+  let renderedFilePath = $state<string | null>(null);
+  let renderedFileLines = $state<string | null>(null);
   let renderedProjectPath = $state("");
   let resolvedRelativePath = $state("");
   let content = $state("");
@@ -41,7 +65,7 @@
   let vscodeAvailable = $state(false);
   let openingVscode = $state(false);
   let revealingFinder = $state(false);
-  let codeEl = $state(null);
+  let codeEl = $state<HTMLElement | null>(null);
 
   let loadToken = 0;
   let vscodeChecked = false;
@@ -56,7 +80,9 @@
     loading || Boolean(loadError) || openingVscode || revealingFinder,
   );
 
-  function parseTargetLineRange(rawLines) {
+  function parseTargetLineRange(
+    rawLines: string | null | undefined,
+  ): { start: number; end: number } | null {
     const normalized = normalizeFileLineRange(rawLines);
     if (!normalized) return null;
     const match = normalized.match(/^(\d+)(?:-(\d+))?$/);
@@ -67,7 +93,7 @@
     return end >= start ? { start, end } : { start: end, end: start };
   }
 
-  async function ensureVscodeChecked() {
+  async function ensureVscodeChecked(): Promise<void> {
     if (vscodeChecked) return;
     vscodeChecked = true;
     if (
@@ -130,11 +156,14 @@
     if (!el || !htmlReady || loading || loadError) return;
 
     const lineNodes = el.querySelectorAll(".sh__line");
-    let firstHighlighted = null;
+    let firstHighlighted: Element | null = null;
     lineNodes.forEach((node, idx) => {
       const lineNum = idx + 1;
       const inRange =
-        Boolean(range) && lineNum >= range.start && lineNum <= range.end;
+        Boolean(range) &&
+        range !== null &&
+        lineNum >= range.start &&
+        lineNum <= range.end;
       node.classList.toggle("file-preview-line--highlighted", inRange);
       if (inRange && !firstHighlighted) {
         firstHighlighted = node;
@@ -142,13 +171,14 @@
     });
     if (
       firstHighlighted &&
-      typeof firstHighlighted.scrollIntoView === "function"
+      "scrollIntoView" in firstHighlighted &&
+      typeof (firstHighlighted as Element).scrollIntoView === "function"
     ) {
-      firstHighlighted.scrollIntoView({ block: "center" });
+      (firstHighlighted as Element).scrollIntoView({ block: "center" });
     }
   });
 
-  function handleAfterClose() {
+  function handleAfterClose(): void {
     renderedFilePath = null;
     renderedFileLines = null;
     renderedProjectPath = "";

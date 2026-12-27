@@ -1,4 +1,4 @@
-<script>
+<script lang="ts">
   import {
     ActionMenu,
     Alert,
@@ -16,6 +16,18 @@
     isGithubHosting,
     isJiraHosting,
   } from "$lib/shared/utils/issueHosting.js";
+  import type { IssueSpec } from "../types.js";
+
+  interface Props {
+    specs?: IssueSpec[];
+    selectedSpecId?: number | null;
+    loading?: boolean;
+    error?: string;
+    disabled?: boolean;
+    onSelect?: (id: number) => void;
+    onCreateNew?: () => void;
+    onDuplicate?: (spec: IssueSpec) => void;
+  }
 
   let {
     specs = [],
@@ -26,7 +38,7 @@
     onSelect,
     onCreateNew,
     onDuplicate,
-  } = $props();
+  }: Props = $props();
 </script>
 
 <aside

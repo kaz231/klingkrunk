@@ -1,12 +1,17 @@
-<script>
+<script lang="ts">
   import { onDestroy, untrack } from "svelte";
+  import type { GithubAccountStatus } from "$lib/features/connectors";
   import { onIssueDraftProgress } from "../subscriptions.js";
   import {
     cancelIssueDraft,
     generateIssueDraft,
     refineIssueDraft,
   } from "../api.js";
-  import { createSpecTabDraftState } from "../issueSpecDrafts.js";
+  import {
+    createSpecTabDraftState,
+    type SpecTabDraftState,
+    type SpecTabEditIssue,
+  } from "../issueSpecDrafts.js";
   import {
     Alert,
     ALERT_SIZE,
@@ -19,6 +24,8 @@
   import IssueSpecDraftPreview from "./IssueSpecDraftPreview.svelte";
   import IssueSpecFileDrawer from "./IssueSpecFileDrawer.svelte";
   import {
+    type CreatedIssueForSpecResult,
+    type UpdatedIssueForSpecResult,
     buildRefineIssueDraftParams,
     createInitialEditDraftState,
     createIssueForSpec,
@@ -29,6 +36,76 @@
     updateIssueForSpec,
     validateDraftForApproval,
   } from "../specRunner.js";
+  import type {
+    GeneratedIssueDraft,
+    IssueSpec,
+    RefinedIssueDraft,
+    SubtaskDraft,
+  } from "../types.js";
+
+  export interface IssueSpecRunnerProjectRef {
+    id: number;
+    path?: string | null;
+    name?: string | null;
+  }
+
+  export type IssueSpecRunnerSpec = Partial<IssueSpec> &
+    Pick<IssueSpec, "id" | "title" | "project_id" | "issue_hosting">;
+
+  export interface IssueSpecRunnerTabStore {
+    getIssueTabDraft: (tabId: string) => SpecTabDraftState | null | undefined;
+    updateIssueTabDraft: (
+      tabId: string,
+      patch: Partial<SpecTabDraftState>,
+    ) => void;
+    discardIssueTabDraft: (tabId: string) => void;
+    cancelIssueTabGeneration: (tabId: string) => Promise<void>;
+    generateIssueTabDraft: (params: {
+      tabId: string;
+      spec: IssueSpecRunnerSpec;
+      project: IssueSpecRunnerProjectRef | null;
+      isRegenerate: boolean;
+      mcpBlockedReason: string | null;
+      onIssueCreated?: (created: unknown) => void;
+      onIssueUpdated?: (updated: unknown) => void;
+    }) => Promise<void>;
+    approveIssueTabDraft: (params: {
+      tabId: string;
+      spec: IssueSpecRunnerSpec;
+      project: IssueSpecRunnerProjectRef | null;
+      mcpBlockedReason: string | null;
+      onIssueCreated?: (created: unknown) => void;
+      onIssueUpdated?: (updated: unknown) => void;
+    }) => Promise<void>;
+  }
+
+  interface Props {
+    spec: IssueSpecRunnerSpec;
+    project?: IssueSpecRunnerProjectRef | null;
+    tabId?: string | null;
+    tabStore?: IssueSpecRunnerTabStore | null;
+    editIssue?: SpecTabEditIssue | null;
+    initialDraft?: GeneratedIssueDraft | RefinedIssueDraft | null;
+    atlassianConnected?: boolean;
+    atlassianHasWriteScope?: boolean;
+    githubConnected?: boolean;
+    githubAccount?: GithubAccountStatus | { scope?: string | null } | null;
+    onOpenSettings?: () => void;
+    onIssueCreated?: (issue: CreatedIssueForSpecResult) => void;
+    onIssueUpdated?: (issue: UpdatedIssueForSpecResult) => void;
+    onDiscardEdit?: () => void;
+    onGeneratingChange?: (generating: boolean) => void;
+    onBusyChange?: (busy: boolean) => void;
+    checkVscodeAvailable?: () => Promise<boolean>;
+    openFileInVscode?: (
+      projectPath: string,
+      filePath: string,
+    ) => Promise<unknown>;
+    revealFileInFinder?: (
+      projectPath: string,
+      filePath: string,
+    ) => Promise<unknown>;
+  }
 
   const taskDescId = $props.id();
 
@@ -46,22 +123,22 @@
     onOpenSettings,
     onIssueCreated,
     onIssueUpdated,
-    onDiscardEdit,
-    onGeneratingChange,
-    onBusyChange,
+    onDiscardEdit = undefined,
+    onGeneratingChange = undefined,
+    onBusyChange = undefined,
     checkVscodeAvailable = undefined,
     openFileInVscode = undefined,
     revealFileInFinder = undefined,
-  } = $props();
+  }: Props = $props();
 
-  let localDraft = $state(
+  let localDraft = $state<SpecTabDraftState>(
     createInitialEditDraftState(
       untrack(() => editIssue),
       untrack(() => initialDraft),
     ),
   );
-  let previewFilePath = $state(null);
-  let previewFileLines = $state(null);
+  let previewFilePath = $state<string | null>(null);
+  let previewFileLines = $state<string | null>(null);
 
   let disposed = false;
   let specEpoch = 0;
@@ -70,7 +147,7 @@
 
   let isTabMode = $derived(Boolean(tabId && tabStore));
   let draftState = $derived(
-    isTabMode
+    tabId && tabStore
       ? (tabStore.getIssueTabDraft(tabId) ?? createSpecTabDraftState())
       : localDraft,
   );
@@ -94,8 +171,8 @@
   let busy = $derived(generating || creating);
   let errorMsg = $derived(draftState.errorMsg);
 
-  function updateDraft(patch) {
-    if (isTabMode) {
+  function updateDraft(patch: Partial<SpecTabDraftState>): void {
+    if (tabId && tabStore) {
       tabStore.updateIssueTabDraft(tabId, patch);
     } else {
       localDraft = { ...localDraft, ...patch };
@@ -105,7 +182,7 @@
   /**
    * Returns whether this runner holds active input, a draft, or an in-flight request.
    */
-  export function hasActiveWork() {
+  export function hasActiveWork(): boolean {
     return hasActiveIssueSpecWork({
       userDescription,
       generating,
@@ -120,8 +197,8 @@
   /**
    * Cancels any in-flight draft generation before exiting, switching specs, or on user cancel.
    */
-  export async function cancelActiveGeneration() {
-    if (isTabMode) {
+  export async function cancelActiveGeneration(): Promise<void> {
+    if (tabId && tabStore) {
       await tabStore.cancelIssueTabGeneration(tabId);
       return;
     }
@@ -131,7 +208,7 @@
     await sendCancelDraft(reqId);
   }
 
-  async function sendCancelDraft(reqId) {
+  async function sendCancelDraft(reqId: string | null): Promise<void> {
     if (!reqId) return;
     try {
       await cancelIssueDraft(reqId);
@@ -227,12 +304,15 @@
     }
   });
 
-  function handleFileClick(filePath, fileLines = null) {
+  function handleFileClick(
+    filePath: string,
+    fileLines: string | null = null,
+  ): void {
     previewFilePath = filePath;
     previewFileLines = fileLines ?? null;
   }
 
-  function closeFileDrawer() {
+  function closeFileDrawer(): void {
     previewFilePath = null;
     previewFileLines = null;
   }
@@ -248,7 +328,11 @@
     }),
   );
 
-  async function submitIssueToHosting(title, description, subtasks = []) {
+  async function submitIssueToHosting(
+    title: string,
+    description: string,
+    subtasks: SubtaskDraft[] = [],
+  ): Promise<void> {
     if (mcpBlockedReason) {
       throw new Error(mcpBlockedReason);
     }
@@ -299,16 +383,22 @@
     }
   }
 
-  async function runGeneration({ isRegenerate = false } = {}) {
-    if (isTabMode) {
+  async function runGeneration({
+    isRegenerate = false,
+  }: { isRegenerate?: boolean } = {}): Promise<void> {
+    if (tabId && tabStore) {
       await tabStore.generateIssueTabDraft({
         tabId,
         spec,
         project,
         isRegenerate,
         mcpBlockedReason,
-        onIssueCreated,
-        onIssueUpdated,
+        onIssueCreated: onIssueCreated
+          ? (created) => onIssueCreated(created as CreatedIssueForSpecResult)
+          : undefined,
+        onIssueUpdated: onIssueUpdated
+          ? (updated) => onIssueUpdated(updated as UpdatedIssueForSpecResult)
+          : undefined,
       });
       return;
     }
@@ -395,19 +485,23 @@
     }
   }
 
-  async function handleCancelGeneration() {
+  async function handleCancelGeneration(): Promise<void> {
     await cancelActiveGeneration();
   }
 
-  async function handleApproveDraft() {
-    if (isTabMode) {
+  async function handleApproveDraft(): Promise<void> {
+    if (tabId && tabStore) {
       await tabStore.approveIssueTabDraft({
         tabId,
         spec,
         project,
         mcpBlockedReason,
-        onIssueCreated,
-        onIssueUpdated,
+        onIssueCreated: onIssueCreated
+          ? (created) => onIssueCreated(created as CreatedIssueForSpecResult)
+          : undefined,
+        onIssueUpdated: onIssueUpdated
+          ? (updated) => onIssueUpdated(updated as UpdatedIssueForSpecResult)
+          : undefined,
       });
       return;
     }
@@ -435,7 +529,7 @@
     }
   }
 
-  function handleFormSubmit(event) {
+  function handleFormSubmit(event: Event): void {
     event.preventDefault();
     runGeneration({ isRegenerate: false });
   }
@@ -558,7 +652,7 @@
           onRegenerate={() => runGeneration({ isRegenerate: true })}
           onDiscard={() => {
             closeFileDrawer();
-            if (isTabMode) {
+            if (tabId && tabStore) {
               tabStore.discardIssueTabDraft(tabId);
             } else {
               updateDraft({

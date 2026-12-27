@@ -1,4 +1,5 @@
-<script>
+<script lang="ts">
+  import type { SvelteSet } from "svelte/reactivity";
   import {
     ActionMenu,
     Alert,
@@ -17,7 +18,32 @@
     Tooltip,
     TOOLTIP_POSITION,
   } from "$lib/ui";
-  import { resolveProjectIssueStatusBadgeVariant } from "../projectPageHelpers.js";
+  import {
+    resolveProjectIssueStatusBadgeVariant,
+    type FormattedProjectIssueItem,
+    type GroupedProjectIssueItem,
+  } from "../projectPageHelpers.js";
+
+  interface Props {
+    groupedItems?: Array<GroupedProjectIssueItem<FormattedProjectIssueItem>>;
+    isJira?: boolean;
+    expandedParentKeys: Set<string> | SvelteSet<string>;
+    loadingSubtaskKeys?: Set<string> | SvelteSet<string> | null;
+    subtaskErrorByParentKey?: Record<string, string>;
+    startingOrchestratorKey?: string | null;
+    selectedIssueKey?: string | null;
+    onSelectIssue?: (rowItem: FormattedProjectIssueItem) => void;
+    onToggleParent?: (issueKey: string) => void;
+    onRetrySubtasks?: (
+      item: GroupedProjectIssueItem<FormattedProjectIssueItem>,
+    ) => void;
+    onOpenTask?: (taskId: number | null) => void;
+    onRunWorkflow?: (issue: FormattedProjectIssueItem["issue"]) => void;
+    onRefineIssue?: (issue: FormattedProjectIssueItem["issue"]) => void;
+    onRunOrchestrator?: (
+      item: GroupedProjectIssueItem<FormattedProjectIssueItem>,
+    ) => void;
+  }
 
   let {
     groupedItems = [],
@@ -27,16 +53,16 @@
     subtaskErrorByParentKey = {},
     startingOrchestratorKey = null,
     selectedIssueKey = null,
-    onSelectIssue,
-    onToggleParent,
-    onRetrySubtasks,
-    onOpenTask,
-    onRunWorkflow,
-    onRefineIssue,
-    onRunOrchestrator,
-  } = $props();
+    onSelectIssue = undefined,
+    onToggleParent = undefined,
+    onRetrySubtasks = undefined,
+    onOpenTask = undefined,
+    onRunWorkflow = undefined,
+    onRefineIssue = undefined,
+    onRunOrchestrator = undefined,
+  }: Props = $props();
 
-  function isInteractiveRowTarget(target) {
+  function isInteractiveRowTarget(target: unknown): boolean {
     return (
       target instanceof Element &&
       Boolean(
@@ -47,12 +73,18 @@
     );
   }
 
-  function handleRowClick(event, rowItem) {
+  function handleRowClick(
+    event: MouseEvent,
+    rowItem: FormattedProjectIssueItem,
+  ): void {
     if (isInteractiveRowTarget(event.target)) return;
     onSelectIssue?.(rowItem);
   }
 
-  function handleRowKeydown(event, rowItem) {
+  function handleRowKeydown(
+    event: KeyboardEvent,
+    rowItem: FormattedProjectIssueItem,
+  ): void {
     if (event.target !== event.currentTarget) return;
     if (event.key === "Enter" || event.key === " ") {
       event.preventDefault();
@@ -62,8 +94,16 @@
 </script>
 
 {#snippet issueRowContent(
-  rowItem,
-  { hasSubtasks = false, isExpanded = false, subtaskCount = 0 } = {},
+  rowItem: FormattedProjectIssueItem,
+  {
+    hasSubtasks = false,
+    isExpanded = false,
+    subtaskCount = 0,
+  }: {
+    hasSubtasks?: boolean;
+    isExpanded?: boolean;
+    subtaskCount?: number;
+  } = {},
 )}
   <div class="min-w-0 flex-1">
     <div class="flex flex-wrap items-center gap-ui-2">
@@ -77,7 +117,7 @@
             : `Expand sub-tasks for ${rowItem.key}`}
           data-testid="project-issue-expand"
           class="shrink-0"
-          onclick={(e) => {
+          onclick={(e: MouseEvent) => {
             e.stopPropagation();
             onToggleParent?.(rowItem.key);
           }}
@@ -191,9 +231,13 @@
             aria-describedby={tooltipId}
             data-testid="project-issue-run-orchestrator"
             class="disabled:pointer-events-none"
-            onclick={(e) => {
+            onclick={(e: MouseEvent) => {
               e.stopPropagation();
-              onRunOrchestrator?.(rowItem);
+              onRunOrchestrator?.(
+                "subtasks" in rowItem
+                  ? (rowItem as GroupedProjectIssueItem<FormattedProjectIssueItem>)
+                  : { ...rowItem, subtasks: [] },
+              );
             }}
           >
             <PlayIcon class="size-ui-3-5" />
@@ -207,7 +251,7 @@
         variant={BUTTON_VARIANT.SECONDARY}
         size={BUTTON_SIZE.SM}
         data-testid="project-issue-open-workflow"
-        onclick={(e) => {
+        onclick={(e: MouseEvent) => {
           e.stopPropagation();
           onOpenTask?.(rowItem.taskId);
         }}
@@ -228,7 +272,7 @@
             aria-label="Run Workflow"
             aria-describedby={tooltipId}
             data-testid="project-issue-run-workflow"
-            onclick={(e) => {
+            onclick={(e: MouseEvent) => {
               e.stopPropagation();
               onRunWorkflow?.(rowItem.issue);
             }}
@@ -316,7 +360,7 @@
                 variant={BUTTON_VARIANT.SECONDARY}
                 size={BUTTON_SIZE.SM}
                 data-testid="project-issue-subtasks-retry"
-                onclick={(e) => {
+                onclick={(e: MouseEvent) => {
                   e.stopPropagation();
                   onRetrySubtasks?.(item);
                 }}

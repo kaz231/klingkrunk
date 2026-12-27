@@ -1,4 +1,4 @@
-<script>
+<script lang="ts">
   import { onDestroy, onMount } from "svelte";
   import {
     ActionMenu,
@@ -17,13 +17,24 @@
     detectCodingAgents,
     listCodingAgentModels,
   } from "$lib/features/workflows";
-  import { loadCodingAgentsAndModels } from "$lib/shared/utils/codingAgents.js";
-  import { isConnectorConnected } from "$lib/features/connectors";
+  import {
+    loadCodingAgentsAndModels,
+    type DetectedCodingAgent,
+    type DynamicModelsByAgent,
+  } from "$lib/shared/utils/codingAgents.js";
+  import {
+    isConnectorConnected,
+    type GithubAccountStatus,
+  } from "$lib/features/connectors";
   import {
     isGithubHosting,
     isJiraHosting,
+    type IssueHosting,
   } from "$lib/shared/utils/issueHosting.js";
-  import { IssueSpecEditor } from "$lib/features/issue-specs";
+  import {
+    IssueSpecEditor,
+    type IssueSpecInput,
+  } from "$lib/features/issue-specs";
   import {
     buildProjectSpecItemMenuItems,
     filterIssueSpecsForProject,
@@ -31,11 +42,46 @@
     formatProjectSpecTitle,
     resolveActionErrorMessage,
   } from "../projectPageHelpers.js";
+  import type { ProjectIssuesConnectorStatus } from "../state/projectIssuesController.svelte.js";
+  import type { Project } from "../types.js";
 
   const EDITOR_MODE = Object.freeze({
     CREATE: "create",
     EDIT: "edit",
-  });
+  } as const);
+
+  type EditorMode = (typeof EDITOR_MODE)[keyof typeof EDITOR_MODE];
+
+  export interface ProjectSpecItem {
+    id: number;
+    title: string;
+    project_id: number;
+    issue_hosting: IssueHosting;
+    jira_project_key?: string | null;
+    github_repo?: string | null;
+    agent_id?: string;
+    agent_model?: string | null;
+    [key: string]: unknown;
+  }
+
+  interface Props {
+    project?: Project | null;
+    specs?: readonly ProjectSpecItem[];
+    loading?: boolean;
+    error?: string;
+    connectorStatus?: ProjectIssuesConnectorStatus | null;
+    githubAccounts?: readonly GithubAccountStatus[];
+    detectedAgents?: DetectedCodingAgent[] | null;
+    agentModels?: DynamicModelsByAgent | null;
+    onNewTask?: (spec: ProjectSpecItem) => void;
+    onCreateSpec?: (input: IssueSpecInput) => Promise<unknown> | unknown;
+    onUpdateSpec?: (
+      specId: number,
+      input: IssueSpecInput,
+    ) => Promise<unknown> | unknown;
+    onDeleteSpec?: (specId: number) => Promise<unknown> | unknown;
+    onOpenSettings?: () => void;
+  }
 
   let {
     project = null,
@@ -46,22 +92,22 @@
     githubAccounts = [],
     detectedAgents: externalDetectedAgents = null,
     agentModels: externalAgentModels = null,
-    onNewTask,
-    onCreateSpec,
-    onUpdateSpec,
-    onDeleteSpec,
-    onOpenSettings,
-  } = $props();
+    onNewTask = undefined,
+    onCreateSpec = undefined,
+    onUpdateSpec = undefined,
+    onDeleteSpec = undefined,
+    onOpenSettings = undefined,
+  }: Props = $props();
 
-  let editorMode = $state(null);
-  let editingSpecId = $state(null);
+  let editorMode = $state<EditorMode | null>(null);
+  let editingSpecId = $state<number | null>(null);
   let saving = $state(false);
-  let ownDetectedAgents = $state([]);
-  let ownAgentModels = $state({});
-  let pendingDeleteSpec = $state(null);
+  let ownDetectedAgents = $state<DetectedCodingAgent[]>([]);
+  let ownAgentModels = $state<DynamicModelsByAgent>({});
+  let pendingDeleteSpec = $state<ProjectSpecItem | null>(null);
   let deletingSpec = $state(false);
   let actionError = $state("");
-  let lastProjectId = null;
+  let lastProjectId: number | null = null;
   let disposed = false;
 
   onDestroy(() => {
@@ -119,37 +165,37 @@
     }
   });
 
-  function openCreateEditor() {
+  function openCreateEditor(): void {
     actionError = "";
     editingSpecId = null;
     editorMode = EDITOR_MODE.CREATE;
   }
 
-  function openEditEditor(spec) {
+  function openEditEditor(spec: ProjectSpecItem): void {
     if (!spec) return;
     actionError = "";
     editingSpecId = spec.id;
     editorMode = EDITOR_MODE.EDIT;
   }
 
-  function closeEditor() {
+  function closeEditor(): void {
     editorMode = null;
     editingSpecId = null;
   }
 
-  function handleNewTask(spec) {
+  function handleNewTask(spec: ProjectSpecItem): void {
     if (!spec) return;
     actionError = "";
     onNewTask?.(spec);
   }
 
-  function requestDeleteSpec(spec) {
+  function requestDeleteSpec(spec: ProjectSpecItem): void {
     if (!spec || deletingSpec) return;
     actionError = "";
     pendingDeleteSpec = spec;
   }
 
-  async function handleSaveSpec(input) {
+  async function handleSaveSpec(input: IssueSpecInput): Promise<void> {
     actionError = "";
     saving = true;
     try {
@@ -166,7 +212,7 @@
     }
   }
 
-  async function handleConfirmDelete() {
+  async function handleConfirmDelete(): Promise<void> {
     if (!pendingDeleteSpec || deletingSpec) return;
     const targetSpec = pendingDeleteSpec;
     deletingSpec = true;
@@ -175,7 +221,10 @@
       const result = await onDeleteSpec?.(targetSpec.id);
       if (
         result === false ||
-        (result && typeof result === "object" && result.ok === false)
+        (result &&
+          typeof result === "object" &&
+          "ok" in result &&
+          result.ok === false)
       ) {
         actionError = resolveActionErrorMessage(
           result,
