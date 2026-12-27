@@ -1,4 +1,5 @@
-<script>
+<script lang="ts">
+  import type { GithubAccountStatus } from "$lib/features/connectors";
   import {
     Alert,
     ALERT_SIZE,
@@ -15,7 +16,28 @@
     isGithubHosting,
     isJiraHosting,
   } from "$lib/shared/utils/issueHosting.js";
+  import type { CreateTaskIssueSummary } from "../createTaskActions.js";
   import { GH_ASSIGNED_TO_ME, MY_OPEN_JQL } from "../taskPath.js";
+
+  interface CreateTaskIssueStepProps {
+    issueProvider?: string;
+    isAtlassianConnected?: boolean;
+    isGithubConnected?: boolean;
+    detectedGithubRepo?: [string, string] | null;
+    connectedGithubAccounts?: GithubAccountStatus[];
+    selectedGithubConnectorId?: string;
+    selectedProjectName?: string;
+    query?: string;
+    issues?: CreateTaskIssueSummary[];
+    loadingIssues?: boolean;
+    issuesError?: string;
+    selectedIssueKey?: string | null;
+    onChangeGithubConnector?: (connectorId: string) => void;
+    onQueryChange?: (query: string) => void;
+    onSearch?: (query: string) => void;
+    onSelectIssue?: (issueKey: string) => void;
+    onOpenConnectors?: () => void;
+  }
 
   let {
     issueProvider = ISSUE_HOSTING.JIRA,
@@ -35,9 +57,9 @@
     onSearch,
     onSelectIssue,
     onOpenConnectors,
-  } = $props();
+  }: CreateTaskIssueStepProps = $props();
 
-  function handleFormSubmit(event) {
+  function handleFormSubmit(event?: Event) {
     event?.preventDefault();
     onSearch?.(query);
   }

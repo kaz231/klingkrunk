@@ -1,8 +1,13 @@
-<script>
+<script lang="ts">
   import { MarkdownContent } from "$lib/ui";
   import { safeHttpUrl } from "$lib/shared/utils/format.js";
+  import type { Task } from "../../types.js";
 
-  let { task } = $props();
+  interface Props {
+    task: Task;
+  }
+
+  let { task }: Props = $props();
 
   let safeIssueUrl = $derived(safeHttpUrl(task?.issue_url));
   let safePrUrl = $derived(safeHttpUrl(task?.pr_url));

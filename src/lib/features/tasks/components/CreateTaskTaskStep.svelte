@@ -1,6 +1,34 @@
-<script>
+<script lang="ts">
+  import type { GithubAccountStatus } from "$lib/features/connectors";
+  import type { Project } from "$lib/features/projects";
   import CreateTaskIssueStep from "./CreateTaskIssueStep.svelte";
   import { ISSUE_HOSTING } from "$lib/shared/utils/issueHosting.js";
+  import type { CreateTaskIssueSummary } from "../createTaskActions.js";
+
+  interface CreateTaskTaskStepProps {
+    projects?: Project[];
+    selectedProjectId?: number | null;
+    selectedProject?: Project | null;
+    issueProvider?: string;
+    isAtlassianConnected?: boolean;
+    isGithubConnected?: boolean;
+    detectedGithubRepo?: [string, string] | null;
+    connectedGithubAccounts?: GithubAccountStatus[];
+    selectedGithubConnectorId?: string;
+    query?: string;
+    issues?: CreateTaskIssueSummary[];
+    loadingIssues?: boolean;
+    issuesError?: string;
+    selectedIssueKey?: string | null;
+    disabled?: boolean;
+    onSelectProject?: (projectId: number | null) => void;
+    onAddProject?: () => void;
+    onChangeGithubConnector?: (connectorId: string) => void;
+    onQueryChange?: (query: string) => void;
+    onSearch?: (query: string) => void;
+    onSelectIssue?: (issueKey: string) => void;
+    onOpenConnectors?: () => void;
+  }
 
   let {
     projects = [],
@@ -25,7 +53,7 @@
     onSearch,
     onSelectIssue,
     onOpenConnectors,
-  } = $props();
+  }: CreateTaskTaskStepProps = $props();
 </script>
 
 <div class="space-y-ui-4">

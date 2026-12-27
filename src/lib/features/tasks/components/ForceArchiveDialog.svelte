@@ -1,5 +1,15 @@
-<script>
+<script lang="ts">
   import { Button, BUTTON_VARIANT, Dialog } from "$lib/ui";
+  import type { Task } from "../types.js";
+
+  interface ForceArchiveDialogProps {
+    open?: boolean;
+    task?: Task | null;
+    error?: string;
+    archiving?: boolean;
+    onConfirm?: (task: Task) => Promise<void> | void;
+    onClose?: () => void;
+  }
 
   let {
     open = false,
@@ -8,7 +18,7 @@
     archiving = false,
     onConfirm,
     onClose,
-  } = $props();
+  }: ForceArchiveDialogProps = $props();
 </script>
 
 <Dialog

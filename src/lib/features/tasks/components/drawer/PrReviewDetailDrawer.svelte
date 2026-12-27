@@ -1,14 +1,14 @@
-<script module>
+<script module lang="ts">
   import { DIFF_LINE_TYPE } from "./prReviewDiff.js";
 
-  const DIFF_LINE_CLASSES = Object.freeze({
+  const DIFF_LINE_CLASSES: Readonly<Record<string, string>> = Object.freeze({
     [DIFF_LINE_TYPE.HUNK]: "bg-accent-subtle text-accent-hover select-none",
     [DIFF_LINE_TYPE.ADD]: "bg-status-success-subtle text-text-primary",
     [DIFF_LINE_TYPE.DEL]: "bg-status-danger-subtle text-text-primary",
     [DIFF_LINE_TYPE.CONTEXT]: "text-text-secondary",
   });
 
-  const DIFF_PREFIX_CLASSES = Object.freeze({
+  const DIFF_PREFIX_CLASSES: Readonly<Record<string, string>> = Object.freeze({
     [DIFF_LINE_TYPE.HUNK]: "text-accent-hover",
     [DIFF_LINE_TYPE.ADD]: "text-status-success-text",
     [DIFF_LINE_TYPE.DEL]: "text-status-danger-text",
@@ -16,7 +16,7 @@
   });
 </script>
 
-<script>
+<script lang="ts">
   import { formatExactDate } from "$lib/shared/utils/date.js";
   import { safeHttpUrl } from "$lib/shared/utils/format.js";
   import {
@@ -24,11 +24,16 @@
     formatReviewTypeLabel,
     parseReviewStepConfig,
     REVIEW_TYPE,
+    type TimelineStepLike,
   } from "../../timeline.js";
   import { BADGE_SIZE, BADGE_VARIANT, Badge, MarkdownContent } from "$lib/ui";
   import { parseDiffHunk } from "./prReviewDiff.js";
 
-  let { step } = $props();
+  interface Props {
+    step?: TimelineStepLike | null;
+  }
+
+  let { step = null }: Props = $props();
 
   let review = $derived(parseReviewStepConfig(step));
   let isRequestChanges = $derived(

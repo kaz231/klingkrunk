@@ -1,5 +1,6 @@
-<script>
+<script lang="ts">
   import { parseUnifiedDiff } from "$lib/shared/utils/diffParser.js";
+  import { formatCostUsd } from "$lib/shared/utils/format.js";
   import {
     DIFF_LINE_STEP,
     INITIAL_DIFF_FILE_LIMIT,
@@ -9,7 +10,19 @@
     computeWindowedDiff,
     fileStatusClasses,
   } from "../../diffWindow.js";
-  import { formatCostUsd } from "$lib/shared/utils/format.js";
+  import type {
+    TimelineStepLike,
+    TimelineTelemetryLike,
+  } from "../../timeline.js";
+  import type { Task } from "../../types.js";
+
+  interface Props {
+    task?: Task | null;
+    step?: TimelineStepLike | null;
+    telemetry?: TimelineTelemetryLike | null;
+    collapsedFiles?: Record<string, boolean>;
+    onToggleFileCollapse?: (path: string) => void;
+  }
 
   let {
     task = null,
@@ -17,12 +30,12 @@
     telemetry = null,
     collapsedFiles = {},
     onToggleFileCollapse,
-  } = $props();
+  }: Props = $props();
 
   let diffLineLimit = $state(INITIAL_DIFF_LINE_LIMIT);
   let diffFileLimit = $state(INITIAL_DIFF_FILE_LIMIT);
-  let activeTaskId = null;
-  let activeStepKey = null;
+  let activeTaskId: number | null = null;
+  let activeStepKey: string | null = null;
 
   $effect(() => {
     const nextTaskId = task?.id ?? null;
@@ -47,7 +60,7 @@
   );
   let diffTotals = $derived(computeDiffTotals(parsedDiffFiles));
 
-  function showMoreDiffLines() {
+  function showMoreDiffLines(): void {
     const { nextLineLimit, nextFileLimit } = computeNextDiffLimits(
       parsedDiffFiles,
       collapsedFiles,
@@ -59,7 +72,7 @@
     diffFileLimit = nextFileLimit;
   }
 
-  function showAllDiffLines() {
+  function showAllDiffLines(): void {
     diffLineLimit = Number.POSITIVE_INFINITY;
     diffFileLimit = Number.POSITIVE_INFINITY;
   }
@@ -86,7 +99,7 @@
     <span
       class="rounded-full border border-status-success-border bg-status-success-subtle px-2 py-0.5 font-mono text-caption text-status-success-text"
     >
-      {formatCostUsd(telemetry.cost_usd)}
+      {formatCostUsd(telemetry?.cost_usd ?? 0)}
     </span>
   {/if}
 </div>

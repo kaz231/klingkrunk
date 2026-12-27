@@ -1,11 +1,11 @@
-<script module>
+<script module lang="ts">
   export const EXIT_ENVELOPE_YES_NO = Object.freeze({
     YES: "yes",
     NO: "no",
-  });
+  } as const);
 </script>
 
-<script>
+<script lang="ts">
   import {
     ALERT_SIZE,
     ALERT_VARIANT,
@@ -16,8 +16,15 @@
     MarkdownContent,
   } from "$lib/ui";
   import { statusLabel, stepStatusBadgeVariant } from "../../stepStatus.js";
+  import type { TimelineStepLike } from "../../timeline.js";
+  import type { AgentExitEnvelope } from "../../types.js";
 
-  let { step, envelope = null } = $props();
+  interface Props {
+    step?: TimelineStepLike | null;
+    envelope?: AgentExitEnvelope | null;
+  }
+
+  let { step = null, envelope = null }: Props = $props();
 </script>
 
 <div

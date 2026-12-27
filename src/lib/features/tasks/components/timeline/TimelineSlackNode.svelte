@@ -1,4 +1,4 @@
-<script>
+<script lang="ts">
   import { Handle, Position } from "@xyflow/svelte";
   import {
     BADGE_SIZE,
@@ -14,6 +14,7 @@
     STEP_STATUS,
     stepStatusBadgeVariant,
   } from "../../stepStatus.js";
+  import type { TimelineStepLike } from "../../timeline.js";
   import { TIMELINE_HANDLE } from "../../timelineGraph.js";
   import { getTimelineFlowContext } from "./timelineFlowContext.js";
   import {
@@ -21,7 +22,13 @@
     TIMELINE_SELECTED_NODE_CLASSES,
   } from "./timelineNodeSelection.js";
 
-  let { data } = $props();
+  interface SlackNodeData {
+    step: TimelineStepLike;
+    stepKey: string;
+    parentStepKey: string;
+  }
+
+  let { data }: { data: SlackNodeData } = $props();
 
   const ctx = getTimelineFlowContext();
 
@@ -81,9 +88,11 @@
             ? BUTTON_VARIANT.DANGER
             : BUTTON_VARIANT.SECONDARY}
           size={BUTTON_SIZE.SM}
-          onclick={(e) => {
+          onclick={(e: MouseEvent) => {
             e.stopPropagation();
-            ctx.onRetrySlackNotification(notifyStep.step_key);
+            if (notifyStep.step_key) {
+              ctx.onRetrySlackNotification?.(notifyStep.step_key);
+            }
           }}
           class="rounded-ui-sm px-ui-2 py-0.5 text-caption"
         >

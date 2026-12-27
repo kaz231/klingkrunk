@@ -1,4 +1,4 @@
-<script module>
+<script module lang="ts">
   import { BADGE_VARIANT } from "$lib/ui";
   import {
     PR_CHECKS_BADGE_VARIANT,
@@ -7,8 +7,9 @@
     PR_REVIEW_STATUS,
     PR_STATE_BADGE_VARIANT,
   } from "../../prStatus.js";
+  import type { TaskBadgeVariant } from "../../stepStatus.js";
 
-  const PR_CHECKS_LABEL = Object.freeze({
+  const PR_CHECKS_LABEL: Readonly<Record<string, string>> = Object.freeze({
     [PR_CHECKS_STATUS.FAILED]: "Failed",
     [PR_CHECKS_STATUS.RUNNING]: "Running",
     [PR_CHECKS_STATUS.PASSED]: "All passed",
@@ -18,14 +19,15 @@
     APPROVED: "APPROVED",
     CHANGES_REQUESTED: "CHANGES_REQUESTED",
     DISMISSED: "DISMISSED",
-  });
+  } as const);
 
-  const REVIEW_ITEM_BADGE_VARIANT = Object.freeze({
-    [REVIEW_ITEM_STATE.APPROVED]: BADGE_VARIANT.SUCCESS,
-    [REVIEW_ITEM_STATE.CHANGES_REQUESTED]: BADGE_VARIANT.WARNING,
-  });
+  const REVIEW_ITEM_BADGE_VARIANT: Readonly<Record<string, TaskBadgeVariant>> =
+    Object.freeze({
+      [REVIEW_ITEM_STATE.APPROVED]: BADGE_VARIANT.SUCCESS,
+      [REVIEW_ITEM_STATE.CHANGES_REQUESTED]: BADGE_VARIANT.WARNING,
+    });
 
-  const REVIEW_ITEM_LABEL = Object.freeze({
+  const REVIEW_ITEM_LABEL: Readonly<Record<string, string>> = Object.freeze({
     [REVIEW_ITEM_STATE.APPROVED]: "Approved",
     [REVIEW_ITEM_STATE.CHANGES_REQUESTED]: "Changes requested",
     [REVIEW_ITEM_STATE.DISMISSED]: "Dismissed",
@@ -33,10 +35,10 @@
 
   const PR_COMMENT_KIND = Object.freeze({
     REVIEW: "review",
-  });
+  } as const);
 </script>
 
-<script>
+<script lang="ts">
   import {
     Alert,
     ALERT_SIZE,
@@ -56,6 +58,15 @@
     prCommentsLabel,
     prStateLabel,
   } from "../../stepStatus.js";
+  import type { PullRequestDetails, Task } from "../../types.js";
+
+  interface Props {
+    task: Task;
+    prDetails?: PullRequestDetails | null;
+    prLoading?: boolean;
+    prError?: string | null;
+    onRefreshPr?: () => void;
+  }
 
   let {
     task,
@@ -63,12 +74,12 @@
     prLoading = false,
     prError = null,
     onRefreshPr,
-  } = $props();
+  }: Props = $props();
 
   let safePrDetailsUrl = $derived(safeHttpUrl(prDetails?.url));
   let allCommentsResolved = $derived(
     hasResolvedCommentCounts(prDetails) &&
-      prDetails.resolved_comments_count === prDetails.review_threads_count,
+      prDetails?.resolved_comments_count === prDetails?.review_threads_count,
   );
 </script>
 

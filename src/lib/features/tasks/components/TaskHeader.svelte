@@ -1,4 +1,4 @@
-<script>
+<script lang="ts">
   import {
     ActionMenu,
     ACTION_MENU_ITEM_VARIANT,
@@ -10,12 +10,28 @@
     BUTTON_VARIANT,
     ExternalLinkIcon,
     GitIcon,
+    type ActionMenuEntry,
   } from "$lib/ui";
   import { safeHttpUrl } from "$lib/shared/utils/format.js";
   import {
     formatExactDate,
     formatRelativeTime,
   } from "$lib/shared/utils/date.js";
+  import type { GitInfo } from "$lib/features/projects";
+  import type { Task } from "../types.js";
+
+  interface TaskHeaderProps {
+    task: Task;
+    gitInfo?: GitInfo | null;
+    now?: number;
+    archiving?: boolean;
+    refreshingIssue?: boolean;
+    onArchive?: () => void;
+    onOpenFolder?: (path: string) => void;
+    onOpenProject?: (projectId: number) => void;
+    onRefreshIssue?: () => void;
+    onDelete?: () => void;
+  }
 
   let {
     task,
@@ -28,18 +44,16 @@
     onOpenProject,
     onRefreshIssue,
     onDelete,
-  } = $props();
+  }: TaskHeaderProps = $props();
 
   let safeIssueUrl = $derived(safeHttpUrl(task?.issue_url));
   let trimmedIssueStatus = $derived(task?.issue_status?.trim() || "");
   let canOpenProject = $derived(
-    task?.project_id != null &&
-      task.project_id !== "" &&
-      typeof onOpenProject === "function",
+    typeof task?.project_id === "number" && typeof onOpenProject === "function",
   );
 
-  let actionMenuItems = $derived.by(() => {
-    const items = [];
+  let actionMenuItems = $derived.by((): ActionMenuEntry[] => {
+    const items: ActionMenuEntry[] = [];
     if (!task?.archived_at) {
       items.push({
         id: "archive",
@@ -122,7 +136,11 @@
           {#if canOpenProject}
             <button
               type="button"
-              onclick={() => onOpenProject(task.project_id)}
+              onclick={() => {
+                if (typeof task.project_id === "number") {
+                  onOpenProject?.(task.project_id);
+                }
+              }}
               title={`Open ${task.project_name} project`}
               class="cursor-pointer rounded-ui-sm font-medium text-accent-hover transition hover:underline focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:outline-none"
             >

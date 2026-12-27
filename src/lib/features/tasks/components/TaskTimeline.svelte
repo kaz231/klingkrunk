@@ -1,23 +1,33 @@
-<script>
+<script lang="ts">
   import {
     Background,
     BackgroundVariant,
     Controls,
     SmoothStepEdge,
     SvelteFlow,
+    type Edge,
+    type EdgeTypes,
+    type Node,
+    type NodeTypes,
   } from "@xyflow/svelte";
   import "@xyflow/svelte/dist/style.css";
+  import type { AgentApprovalEvent } from "$lib/features/approvals";
   import { BADGE_SIZE, BADGE_VARIANT, Badge, FlowAutoFit } from "$lib/ui";
   import {
     formatExactDate,
     formatRelativeTime,
   } from "$lib/shared/utils/date.js";
   import { formatCostUsd } from "$lib/shared/utils/format.js";
-  import AgentApprovalDialog from "./timeline/AgentApprovalDialog.svelte";
+  import AgentApprovalDialog, {
+    type AgentApprovalResolvePayload,
+  } from "./timeline/AgentApprovalDialog.svelte";
   import TimelineArchiveStep from "./timeline/TimelineArchiveStep.svelte";
   import TimelineConflictEntryNode from "./timeline/TimelineConflictEntryNode.svelte";
   import TimelineIssueUpdateNode from "./timeline/TimelineIssueUpdateNode.svelte";
-  import { setTimelineFlowContext } from "./timeline/timelineFlowContext.js";
+  import {
+    setTimelineFlowContext,
+    type ManualSubWorkflowDialogTarget,
+  } from "./timeline/timelineFlowContext.js";
   import TimelineFailureEntryNode from "./timeline/TimelineFailureEntryNode.svelte";
   import TimelineManualEntryNode from "./timeline/TimelineManualEntryNode.svelte";
   import TimelineManualTriggerNode from "./timeline/TimelineManualTriggerNode.svelte";
@@ -28,15 +38,19 @@
   import TimelineSlackNode from "./timeline/TimelineSlackNode.svelte";
   import TimelineStartNode from "./timeline/TimelineStartNode.svelte";
   import TimelineStepCard from "./timeline/TimelineStepCard.svelte";
-  import TriggerManualSubWorkflowDialog from "./timeline/TriggerManualSubWorkflowDialog.svelte";
+  import TriggerManualSubWorkflowDialog, {
+    type ManualSubWorkflowSubmitPayload,
+  } from "./timeline/TriggerManualSubWorkflowDialog.svelte";
+  import type { TimelineStepLike, TimelineTelemetryLike } from "../timeline.js";
   import {
     buildTimelineGraph,
     TIMELINE_EDGE_TYPE,
     TIMELINE_FLOW_LAYOUT,
     TIMELINE_NODE_TYPE,
   } from "../timelineGraph.js";
+  import type { PullRequestDetails, Task, TaskStep } from "../types.js";
 
-  const NODE_TYPES = {
+  const NODE_TYPES: NodeTypes = {
     [TIMELINE_NODE_TYPE.START]: TimelineStartNode,
     [TIMELINE_NODE_TYPE.STEP]: TimelineStepCard,
     [TIMELINE_NODE_TYPE.SLACK_NOTIFICATION]: TimelineSlackNode,
@@ -50,9 +64,9 @@
     [TIMELINE_NODE_TYPE.MANUAL_ENTRY]: TimelineManualEntryNode,
     [TIMELINE_NODE_TYPE.FAILURE_ENTRY]: TimelineFailureEntryNode,
     [TIMELINE_NODE_TYPE.ARCHIVE]: TimelineArchiveStep,
-  };
+  } as unknown as NodeTypes;
 
-  const EDGE_TYPES = {
+  const EDGE_TYPES: EdgeTypes = {
     [TIMELINE_EDGE_TYPE.SEQUENCE]: SmoothStepEdge,
     [TIMELINE_EDGE_TYPE.NOTIFICATION]: SmoothStepEdge,
     [TIMELINE_EDGE_TYPE.REVIEW_BRANCH]: SmoothStepEdge,
@@ -69,15 +83,55 @@
     [TIMELINE_EDGE_TYPE.FAILURE_BRANCH]: SmoothStepEdge,
     [TIMELINE_EDGE_TYPE.FAILURE_SEQUENCE]: SmoothStepEdge,
     [TIMELINE_EDGE_TYPE.ARCHIVE]: SmoothStepEdge,
-  };
+  } as unknown as EdgeTypes;
 
   const FIT_VIEW_OPTIONS = {
     padding: 0.16,
     maxZoom: 1,
   };
 
+  interface TriggerManualSubWorkflowPayload extends ManualSubWorkflowSubmitPayload {
+    stepKey: string;
+  }
+
+  interface TaskTimelineProps {
+    task?: Task | null;
+    steps?: TimelineStepLike[];
+    telemetryByStep?: Record<string, TimelineTelemetryLike>;
+    pendingApprovalsByRunId?: Record<string, AgentApprovalEvent[]>;
+    selectedStepKey?: string | null;
+    isTaskSelected?: boolean;
+    now?: number;
+    rerunningSetup?: boolean;
+    prDetails?: PullRequestDetails | null;
+    prLoading?: boolean;
+    prError?: string | null;
+    onSelectTask?: (task: Task | null | undefined) => void;
+    onSelectStep?: (step: TaskStep | TimelineStepLike) => void;
+    onReviewStep?: (step: TaskStep | TimelineStepLike) => void;
+    onResumeSession?: (
+      step: TaskStep | TimelineStepLike,
+      telemetry: TimelineTelemetryLike | null | undefined,
+    ) => void;
+    onRerunSetup?: () => void;
+    onRetryWorkflow?: (stepKey?: string | null) => void;
+    onRetrySlackNotification?: (stepKey: string) => void;
+    onRetryIssueUpdate?: (stepKey: string) => void;
+    onTriggerManualSubWorkflow?: (
+      payload: TriggerManualSubWorkflowPayload,
+    ) => Promise<void> | void;
+    onResolveApproval?: (
+      requestId: string,
+      decision: AgentApprovalResolvePayload["decision"],
+      feedback: string | null,
+    ) => Promise<void> | void;
+    onRefreshPr?: () => void;
+    archiving?: boolean;
+    onArchiveAndRemoveWorktree?: () => void;
+  }
+
   let {
-    task,
+    task = null,
     steps = [],
     telemetryByStep = {},
     pendingApprovalsByRunId = {},
@@ -101,20 +155,20 @@
     onRefreshPr,
     archiving = false,
     onArchiveAndRemoveWorktree,
-  } = $props();
+  }: TaskTimelineProps = $props();
 
-  let manualDialogTarget = $state(null);
+  let manualDialogTarget = $state<ManualSubWorkflowDialogTarget | null>(null);
   let manualSubmitting = $state(false);
   let manualSubmitError = $state("");
 
-  let activeApprovalDialog = $state(null);
+  let activeApprovalDialog = $state<AgentApprovalEvent | null>(null);
   let approvalSubmitting = $state(false);
   let approvalSubmitError = $state("");
 
   $effect(() => {
     if (!activeApprovalDialog) return;
     const stillPending = Object.values(pendingApprovalsByRunId).some((list) =>
-      list.some((item) => item.requestId === activeApprovalDialog.requestId),
+      list.some((item) => item.requestId === activeApprovalDialog?.requestId),
     );
     if (!stillPending && !approvalSubmitting) {
       activeApprovalDialog = null;
@@ -122,7 +176,11 @@
     }
   });
 
-  async function handleResolveApproval({ requestId, decision, feedback }) {
+  async function handleResolveApproval({
+    requestId,
+    decision,
+    feedback,
+  }: AgentApprovalResolvePayload) {
     if (!onResolveApproval || approvalSubmitting) return;
     approvalSubmitting = true;
     approvalSubmitError = "";
@@ -136,7 +194,10 @@
     }
   }
 
-  async function handleSubmitManualSubWorkflow({ subWorkflowId, prompt }) {
+  async function handleSubmitManualSubWorkflow({
+    subWorkflowId,
+    prompt,
+  }: ManualSubWorkflowSubmitPayload) {
     if (!manualDialogTarget || !onTriggerManualSubWorkflow || manualSubmitting)
       return;
     manualSubmitting = true;
@@ -167,17 +228,17 @@
 
   let model = $derived(graph.model);
 
-  let canvasEl = $state(null);
-  let flowNodes = $state.raw([]);
-  let flowEdges = $state.raw([]);
+  let canvasEl = $state<HTMLElement | null>(null);
+  let flowNodes = $state.raw<Node[]>([]);
+  let flowEdges = $state.raw<Edge[]>([]);
   let nodeIdsKey = $derived(flowNodes.map((node) => node.id).join("|"));
 
   $effect.pre(() => {
     flowNodes = graph.nodes.map(({ height, ...node }) => ({
       ...node,
       initialHeight: height,
-    }));
-    flowEdges = graph.edges;
+    })) as unknown as Node[];
+    flowEdges = graph.edges as unknown as Edge[];
   });
 
   setTimelineFlowContext({
@@ -237,7 +298,7 @@
     },
     get onOpenManualSubWorkflowDialog() {
       return onTriggerManualSubWorkflow
-        ? (target) => {
+        ? (target: ManualSubWorkflowDialogTarget) => {
             manualSubmitError = "";
             manualDialogTarget = target;
           }
@@ -253,7 +314,7 @@
       return pendingApprovalsByRunId;
     },
     get onOpenApprovalDialog() {
-      return (approval) => {
+      return (approval: AgentApprovalEvent) => {
         approvalSubmitError = "";
         activeApprovalDialog = approval;
       };
@@ -341,8 +402,8 @@
         edgesFocusable={false}
         panActivationKey={[]}
         deleteKey={[]}
-        defaultMarkerColor={null}
-        colorMode="dark"
+        defaultMarkerColor={undefined}
+        forceColorMode="dark"
         proOptions={{ hideAttribution: true }}
       >
         <Background variant={BackgroundVariant.Dots} gap={20} size={1.5} />

@@ -1,4 +1,4 @@
-<script>
+<script lang="ts">
   import { Handle, Position } from "@xyflow/svelte";
   import {
     BADGE_SIZE,
@@ -9,10 +9,18 @@
   } from "$lib/ui";
   import { isGithubHosting } from "$lib/shared/utils/issueHosting.js";
   import { TIMELINE_HANDLE } from "../../timelineGraph.js";
+  import type { Task } from "../../types.js";
   import { getTimelineFlowContext } from "./timelineFlowContext.js";
   import { TIMELINE_SELECTED_NODE_CLASSES } from "./timelineNodeSelection.js";
 
-  let { data } = $props();
+  interface StartNodeData {
+    task: Task | null;
+    issueKey: string;
+    issueSummary: string;
+    issueProvider: string;
+  }
+
+  let { data }: { data: StartNodeData } = $props();
 
   const ctx = getTimelineFlowContext();
 

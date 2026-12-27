@@ -1,4 +1,4 @@
-<script>
+<script lang="ts">
   import { Handle, Position } from "@xyflow/svelte";
   import {
     BADGE_SIZE,
@@ -13,9 +13,16 @@
     formatRelativeTime,
   } from "$lib/shared/utils/date.js";
   import { TIMELINE_HANDLE } from "../../timelineGraph.js";
+  import type { Task } from "../../types.js";
   import { getTimelineFlowContext } from "./timelineFlowContext.js";
 
-  let { data } = $props();
+  interface ArchiveStepNodeData {
+    task: Task | null;
+    isArchived: boolean;
+    isPrMerged: boolean;
+  }
+
+  let { data }: { data: ArchiveStepNodeData } = $props();
 
   const ctx = getTimelineFlowContext();
 

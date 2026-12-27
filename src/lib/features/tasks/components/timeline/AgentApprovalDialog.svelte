@@ -1,4 +1,4 @@
-<script>
+<script lang="ts">
   import {
     Alert,
     ALERT_SIZE,
@@ -15,9 +15,26 @@
     APPROVAL_AGENT,
     APPROVAL_DECISION,
     APPROVAL_TOOL,
+    type AgentApprovalEvent,
+    type ApprovalDecision,
   } from "$lib/features/approvals";
 
-  const AGENT_LABELS = Object.freeze({
+  export interface AgentApprovalResolvePayload {
+    requestId: string;
+    decision: ApprovalDecision;
+    feedback: string | null;
+  }
+
+  interface Props {
+    open?: boolean;
+    approval?: AgentApprovalEvent | null;
+    submitting?: boolean;
+    submitError?: string;
+    onClose?: () => void;
+    onResolve?: (payload: AgentApprovalResolvePayload) => void;
+  }
+
+  const AGENT_LABELS: Readonly<Record<string, string>> = Object.freeze({
     [APPROVAL_AGENT.CLAUDE]: "Claude Code",
     [APPROVAL_AGENT.AGY]: "Antigravity (agy)",
     [APPROVAL_AGENT.CODEX]: "Codex",
@@ -30,7 +47,7 @@
     submitError = "",
     onClose,
     onResolve,
-  } = $props();
+  }: Props = $props();
 
   let alternativePrompt = $state("");
 
@@ -41,13 +58,15 @@
   });
 
   let agentLabel = $derived(
-    AGENT_LABELS[approval?.agent] ?? approval?.agent ?? "Coding Agent",
+    (approval?.agent ? AGENT_LABELS[approval.agent] : undefined) ??
+      approval?.agent ??
+      "Coding Agent",
   );
   let isExitEnvelopeApproval = $derived(
     approval?.toolName === APPROVAL_TOOL.EXIT_ENVELOPE,
   );
 
-  function handleApprove() {
+  function handleApprove(): void {
     if (!approval || submitting) return;
     onResolve?.({
       requestId: approval.requestId,
@@ -56,7 +75,7 @@
     });
   }
 
-  function handleReject(event) {
+  function handleReject(event?: Event): void {
     event?.preventDefault?.();
     if (!approval || submitting) return;
     onResolve?.({

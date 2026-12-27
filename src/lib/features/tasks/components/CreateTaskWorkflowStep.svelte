@@ -1,4 +1,6 @@
-<script>
+<script lang="ts">
+  import type { Project } from "$lib/features/projects";
+  import type { Workflow } from "$lib/features/workflows";
   import {
     Alert,
     ALERT_SIZE,
@@ -11,13 +13,43 @@
     BUTTON_VARIANT,
     SearchableSelect,
   } from "$lib/ui";
-  import { filterBranchOptions } from "../branchSelector.js";
+  import { filterBranchOptions, type BranchOption } from "../branchSelector.js";
+  import type { CreateTaskIssueSummary } from "../createTaskActions.js";
   import { ISSUE_HOSTING } from "$lib/shared/utils/issueHosting.js";
   import {
     ADDITIONAL_CONTEXT_PLACEHOLDER,
     DEFAULT_ADDITIONAL_CONTEXT,
     formatWorktreePreviewPath,
   } from "../taskPath.js";
+
+  interface CreateTaskWorkflowStepProps {
+    selectedIssue?: CreateTaskIssueSummary | null;
+    issueProvider?: string;
+    selectedProject?: Project | null;
+    workflows?: Workflow[];
+    selectedWorkflowId?: number | null;
+    selectedWorkflow?: Workflow | null;
+    loadingWorkflows?: boolean;
+    branchOptions?: BranchOption[];
+    selectedBaseBranch?: string;
+    loadingBranches?: boolean;
+    branchLoadError?: string;
+    worktreeName?: string;
+    additionalContext?: string;
+    advancedOpen?: boolean;
+    generatingAiTitle?: boolean;
+    usesAiTitle?: boolean;
+    isLlmInstalled?: boolean;
+    aiTitleError?: string;
+    createError?: string;
+    disabled?: boolean;
+    onSelectWorkflow?: (workflowId: number | null) => void;
+    onOpenBranchSelector?: () => void;
+    onSelectBaseBranch?: (branch: string) => void;
+    onWorktreeNameInput?: (value: string) => void;
+    onAdditionalContextInput?: (value: string) => void;
+    onOpenLlmSettings?: () => void;
+  }
 
   let {
     selectedIssue = null,
@@ -46,7 +78,7 @@
     onWorktreeNameInput,
     onAdditionalContextInput,
     onOpenLlmSettings,
-  } = $props();
+  }: CreateTaskWorkflowStepProps = $props();
 
   let previewPath = $derived(
     formatWorktreePreviewPath(selectedProject?.path, worktreeName),

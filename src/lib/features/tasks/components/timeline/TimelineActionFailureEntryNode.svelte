@@ -1,4 +1,4 @@
-<script>
+<script lang="ts">
   import { Handle, Position } from "@xyflow/svelte";
   import { BADGE_SIZE, BADGE_VARIANT, Badge } from "$lib/ui";
   import {
@@ -6,7 +6,11 @@
     formatRelativeTime,
   } from "$lib/shared/utils/date.js";
   import { formatCostUsd } from "$lib/shared/utils/format.js";
-  import { ACTION_FAILURE_STATUS } from "../../timeline.js";
+  import {
+    ACTION_FAILURE_STATUS,
+    type PrActionFailureStepConfig,
+    type TimelineStepLike,
+  } from "../../timeline.js";
   import { TIMELINE_HANDLE } from "../../timelineGraph.js";
   import { getTimelineFlowContext } from "./timelineFlowContext.js";
   import {
@@ -14,7 +18,23 @@
     TIMELINE_SELECTED_NODE_CLASSES,
   } from "./timelineNodeSelection.js";
 
-  let { data } = $props();
+  interface ActionFailureEntryNodeData {
+    step: TimelineStepLike;
+    stepKey: string;
+    actionFailureRunId: number | null;
+    branchIndex: number;
+    parentStepKey: string | null;
+    actionFailureConfig: PrActionFailureStepConfig | null;
+    startedAt: string | null;
+    completedAt: string | null;
+    duration: string;
+    totalCost: number;
+    isInProgress: boolean;
+    hasFailed: boolean;
+    isFinished: boolean;
+  }
+
+  let { data }: { data: ActionFailureEntryNodeData } = $props();
 
   const ctx = getTimelineFlowContext();
 

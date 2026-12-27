@@ -1,8 +1,9 @@
-<script module>
+<script module lang="ts">
   import {
     parseFailureStepConfig,
     STEP_TYPE_AI_AGENT,
     STEP_TYPE_FAILURE_SUB_WORKFLOW,
+    type TimelineStepLike,
   } from "../../timeline.js";
 
   export const STEP_TYPE = Object.freeze({
@@ -10,14 +11,31 @@
     SLACK_NOTIFICATION: "slack_notification",
     ISSUE_UPDATE: "issue_update",
     FAILURE_SUB_WORKFLOW: STEP_TYPE_FAILURE_SUB_WORKFLOW,
-  });
+  } as const);
 
   const STEP_KEY = Object.freeze({
     PROJECT_SETUP: "project_setup",
-  });
+  } as const);
+
+  interface SlackNotificationMeta {
+    workspace_name?: string;
+    channel_id?: string;
+    sent_message?: string | null;
+    message_template?: string;
+  }
+
+  interface IssueUpdateMeta {
+    provider?: string;
+    issue_key?: string;
+    status?: string;
+    assigned_user?: string;
+    status_condition?: string;
+    skip_if_failed?: boolean;
+    error?: string;
+  }
 </script>
 
-<script>
+<script lang="ts">
   import { formatExactDate } from "$lib/shared/utils/date.js";
   import {
     isRetryableFailureStatus,
@@ -37,6 +55,15 @@
     MarkdownContent,
   } from "$lib/ui";
 
+  interface Props {
+    open?: boolean;
+    step: TimelineStepLike;
+    rerunningSetup?: boolean;
+    onRerunSetup?: () => void;
+    onRetrySlackNotification?: (stepKey: string) => void;
+    onRetryIssueUpdate?: (stepKey: string) => void;
+  }
+
   let {
     open = false,
     step,
@@ -44,14 +71,14 @@
     onRerunSetup,
     onRetrySlackNotification,
     onRetryIssueUpdate,
-  } = $props();
+  }: Props = $props();
 
-  let logContainer = $state(null);
-  let scrollRafId = null;
+  let logContainer = $state<HTMLElement | null>(null);
+  let scrollRafId: number | null = null;
 
   let statusBadgeVariant = $derived(stepStatusBadgeVariant(step?.status));
 
-  let slackNotificationMeta = $derived.by(() => {
+  let slackNotificationMeta = $derived.by((): SlackNotificationMeta | null => {
     if (
       step?.step_type !== STEP_TYPE.SLACK_NOTIFICATION ||
       !step?.config_json
@@ -59,7 +86,7 @@
       return null;
     }
     try {
-      return JSON.parse(step.config_json);
+      return JSON.parse(step.config_json) as SlackNotificationMeta;
     } catch (err) {
       console.warn("Invalid slack_notification config_json:", err);
       return null;
@@ -73,19 +100,19 @@
     return parseFailureStepConfig(step);
   });
 
-  let issueUpdateMeta = $derived.by(() => {
+  let issueUpdateMeta = $derived.by((): IssueUpdateMeta | null => {
     if (step?.step_type !== STEP_TYPE.ISSUE_UPDATE || !step?.config_json) {
       return null;
     }
     try {
-      return JSON.parse(step.config_json);
+      return JSON.parse(step.config_json) as IssueUpdateMeta;
     } catch (err) {
       console.warn("Invalid issue_update config_json:", err);
       return null;
     }
   });
 
-  function cancelPendingLogScroll() {
+  function cancelPendingLogScroll(): void {
     if (scrollRafId !== null) {
       cancelAnimationFrame(scrollRafId);
       scrollRafId = null;
@@ -158,7 +185,7 @@
     <Button
       variant={BUTTON_VARIANT.SUBTLE}
       size={BUTTON_SIZE.SM}
-      onclick={() => onRetrySlackNotification(step.step_key)}
+      onclick={() => step.step_key && onRetrySlackNotification?.(step.step_key)}
       class="px-ui-2-5 py-ui-1 text-caption"
     >
       Retry notification
@@ -167,7 +194,7 @@
     <Button
       variant={BUTTON_VARIANT.SUBTLE}
       size={BUTTON_SIZE.SM}
-      onclick={() => onRetryIssueUpdate(step.step_key)}
+      onclick={() => step.step_key && onRetryIssueUpdate?.(step.step_key)}
       class="px-ui-2-5 py-ui-1 text-caption"
     >
       Retry issue update

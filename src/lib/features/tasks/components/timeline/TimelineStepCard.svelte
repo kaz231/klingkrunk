@@ -1,19 +1,22 @@
-<script module>
+<script module lang="ts">
   import { STEP_STATUS } from "../../stepStatus.js";
 
-  const TIMELINE_NODE_CLASSES = Object.freeze({
-    [STEP_STATUS.COMPLETED]: "border-status-success-border text-status-success",
-    [STEP_STATUS.IN_PROGRESS]: "border-accent-primary/50 text-accent-hover",
-    [STEP_STATUS.FAILED]: "border-status-danger-border text-status-danger",
-    [STEP_STATUS.INTERRUPTED]:
-      "border-status-warning-border text-status-warning",
-  });
+  const TIMELINE_NODE_CLASSES: Readonly<Record<string, string>> = Object.freeze(
+    {
+      [STEP_STATUS.COMPLETED]:
+        "border-status-success-border text-status-success",
+      [STEP_STATUS.IN_PROGRESS]: "border-accent-primary/50 text-accent-hover",
+      [STEP_STATUS.FAILED]: "border-status-danger-border text-status-danger",
+      [STEP_STATUS.INTERRUPTED]:
+        "border-status-warning-border text-status-warning",
+    },
+  );
 
   const DEFAULT_TIMELINE_NODE_CLASSES =
     "border-border-default text-text-subtle";
 </script>
 
-<script>
+<script lang="ts">
   import { Handle, Position } from "@xyflow/svelte";
   import {
     Alert,
@@ -49,6 +52,9 @@
     isReviewableStep,
     STEP_TYPE_CREATE_PR,
     STEP_TYPE_ISSUE_UPDATE,
+    type ResumableCodingAgent,
+    type TimelineStepLike,
+    type TimelineTelemetryLike,
   } from "../../timeline.js";
   import { TIMELINE_HANDLE } from "../../timelineGraph.js";
   import { formatPrStepTitle } from "./prSummaryStatus.js";
@@ -59,13 +65,23 @@
   } from "./timelineNodeSelection.js";
   import TimelinePrSummary from "./TimelinePrSummary.svelte";
 
-  const RESUME_AGENT_ICONS = Object.freeze({
+  interface StepNodeData {
+    step: TimelineStepLike;
+    stepKey: string;
+    telemetry: TimelineTelemetryLike | null;
+    isWorktree: boolean;
+    isPrStep: boolean;
+  }
+
+  const RESUME_AGENT_ICONS: Readonly<
+    Record<ResumableCodingAgent, typeof ClaudeIcon>
+  > = Object.freeze({
     [CODING_AGENT.CLAUDE]: ClaudeIcon,
     [CODING_AGENT.ANTIGRAVITY]: AntigravityIcon,
     [CODING_AGENT.CODEX]: CodexIcon,
   });
 
-  let { data } = $props();
+  let { data }: { data: StepNodeData } = $props();
 
   const ctx = getTimelineFlowContext();
 
@@ -133,7 +149,7 @@
       <div class="flex min-w-0 items-center gap-ui-2-5">
         <span
           class="flex size-ui-7 shrink-0 items-center justify-center rounded-ui-full border bg-surface-canvas {TIMELINE_NODE_CLASSES[
-            step.status
+            step.status ?? ''
           ] ?? DEFAULT_TIMELINE_NODE_CLASSES}"
           aria-hidden="true"
         >
@@ -207,10 +223,10 @@
           <Button
             variant={BUTTON_VARIANT.SECONDARY}
             size={BUTTON_SIZE.SM}
-            onclick={(e) => {
+            onclick={(e: MouseEvent) => {
               e.stopPropagation();
               ctx.onSelectStep?.(step);
-              ctx.onRerunSetup();
+              ctx.onRerunSetup?.();
             }}
             disabled={ctx.rerunningSetup}
             class="px-ui-2-5 py-ui-1 text-caption"
@@ -221,14 +237,14 @@
                 ? "Retry"
                 : "Re-run"}
           </Button>
-        {:else if step.step_key.startsWith("workflow_step_") && isRetryableFailureStatus(step.status) && ctx.onRetryWorkflow}
+        {:else if step.step_key?.startsWith("workflow_step_") && isRetryableFailureStatus(step.status) && ctx.onRetryWorkflow}
           <Button
             variant={BUTTON_VARIANT.DANGER}
             size={BUTTON_SIZE.SM}
-            onclick={(e) => {
+            onclick={(e: MouseEvent) => {
               e.stopPropagation();
               ctx.onSelectStep?.(step);
-              ctx.onRetryWorkflow(step.step_key);
+              ctx.onRetryWorkflow?.(step.step_key);
             }}
             disabled={ctx.rerunningSetup}
             class="px-ui-2-5 py-ui-1 text-caption"
@@ -241,9 +257,9 @@
           <Button
             variant={BUTTON_VARIANT.SUBTLE}
             size={BUTTON_SIZE.SM}
-            onclick={(e) => {
+            onclick={(e: MouseEvent) => {
               e.stopPropagation();
-              ctx.onReviewStep(step);
+              ctx.onReviewStep?.(step);
             }}
             class="px-ui-2-5 py-ui-1 text-caption"
           >
@@ -255,9 +271,9 @@
           <Button
             variant={BUTTON_VARIANT.HIGHLIGHT_SUBTLE}
             size={BUTTON_SIZE.ICON}
-            onclick={(e) => {
+            onclick={(e: MouseEvent) => {
               e.stopPropagation();
-              ctx.onResumeSession(step, stepTelemetry);
+              ctx.onResumeSession?.(step, stepTelemetry);
             }}
             aria-label={resumeMeta.label}
             title={resumeMeta.tooltip}
@@ -273,7 +289,7 @@
             class="font-ui-mono"
             title="Claude Code session cost"
           >
-            {formatCostUsd(stepTelemetry.cost_usd)}
+            {formatCostUsd(stepTelemetry?.cost_usd ?? 0)}
           </Badge>
         {/if}
 
@@ -299,7 +315,7 @@
       </div>
     </div>
 
-    {#if !isPrStep && stepTelemetry && (stepTelemetry.skills?.length > 0 || stepTelemetry.mcp_used)}
+    {#if !isPrStep && stepTelemetry && ((stepTelemetry.skills?.length ?? 0) > 0 || stepTelemetry.mcp_used)}
       {@const skills = stepTelemetry.skills ?? []}
       {@const skillsTooltip = formatSkillsTooltip(skills)}
       <div class="mt-ui-2-5 flex flex-wrap items-center gap-ui-1-5">
@@ -382,7 +398,7 @@
           variant={BUTTON_VARIANT.PRIMARY}
           size={BUTTON_SIZE.SM}
           data-testid="open-approval-dialog-btn"
-          onclick={(e) => {
+          onclick={(e: MouseEvent) => {
             e.stopPropagation();
             ctx.onOpenApprovalDialog?.(pendingApproval);
           }}

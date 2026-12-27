@@ -1,5 +1,9 @@
-<script>
+<script lang="ts">
   import { onDestroy } from "svelte";
+  import type {
+    AgentApprovalEvent,
+    ApprovalDecision,
+  } from "$lib/features/approvals";
   import TaskHeader from "./TaskHeader.svelte";
   import TaskTimeline from "./TaskTimeline.svelte";
   import {
@@ -8,6 +12,50 @@
     getTerminalsContext,
     TaskTabBar,
   } from "$lib/features/terminals";
+  import type { TimelineStepLike, TimelineTelemetryLike } from "../timeline.js";
+  import type { GitInfo } from "$lib/features/projects";
+  import type { PullRequestDetails, Task, TaskStep } from "../types.js";
+
+  interface TaskViewProps {
+    task: Task;
+    gitInfo?: GitInfo | null;
+    steps?: TimelineStepLike[];
+    telemetryByStep?: Record<string, TimelineTelemetryLike>;
+    pendingApprovalsByRunId?: Record<string, AgentApprovalEvent[]>;
+    errorMsg?: string;
+    now?: number;
+    selectedStepKey?: string | null;
+    isTaskSelected?: boolean;
+    rerunningSetup?: boolean;
+    archiving?: boolean;
+    refreshingIssue?: boolean;
+    prDetails?: PullRequestDetails | null;
+    prLoading?: boolean;
+    prError?: string | null;
+    onArchive?: () => void;
+    onOpenFolder?: (path: string) => void;
+    onOpenProject?: (projectId: number) => void;
+    onRefreshIssue?: () => void;
+    onDelete?: () => void;
+    onSelectTask?: (task: Task | null | undefined) => void;
+    onSelectStep?: (step: TaskStep | TimelineStepLike) => void;
+    onReviewStep?: (step: TaskStep | TimelineStepLike) => void;
+    onRerunSetup?: () => void;
+    onRetryWorkflow?: (stepKey?: string | null) => void;
+    onRetrySlackNotification?: (stepKey: string) => void;
+    onRetryIssueUpdate?: (stepKey: string) => void;
+    onTriggerManualSubWorkflow?: (payload: {
+      stepKey: string;
+      subWorkflowId: string;
+      prompt: string;
+    }) => Promise<void> | void;
+    onResolveApproval?: (
+      requestId: string,
+      decision: ApprovalDecision,
+      feedback: string | null,
+    ) => Promise<void> | void;
+    onRefreshPr?: () => void;
+  }
 
   let {
     task,
@@ -40,7 +88,7 @@
     onTriggerManualSubWorkflow,
     onResolveApproval,
     onRefreshPr,
-  } = $props();
+  }: TaskViewProps = $props();
 
   const contextTerminalsStore = getTerminalsContext();
   const terminalsStore = contextTerminalsStore ?? createTerminalsStore();
@@ -120,7 +168,11 @@
         onResumeSession={task.archived_at
           ? undefined
           : (step, telemetry) =>
-              terminalsStore.resumeAgentSession(task, step, telemetry)}
+              terminalsStore.resumeAgentSession(
+                task,
+                step as TaskStep,
+                telemetry as Record<string, unknown> | null | undefined,
+              )}
         {onRerunSetup}
         {onRetryWorkflow}
         {onRetrySlackNotification}
